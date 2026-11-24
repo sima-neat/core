@@ -1305,11 +1305,15 @@ uploaded per frame.
 `simaai::neat::set_backend(RunBackend)` (`neat/runtime.h`; Python `pyneat.set_backend`)
 selects the runtime behind the same `Run` surface, once for the process: the first `Model`
 constructed or `Graph` built fixes it, and a later call with the other value throws. No option of
-a Run and no environment variable selects one. There is no fallback: a graph, an option or a
+a Run and no environment variable selects one. The default is the Neat Dataflow backend: a
+program that never calls `set_backend` runs on it (in a library built without
+`SIMANEAT_DATAFLOW_SOURCE_DIR` there is only GStreamer, which is then the default). There is no
+fallback: a graph, an option or a
 model route the Dataflow backend does not carry fails its build with an error that names what is
 not carried and the call that selects GStreamer, and so does a Run whose build on Dataflow fails
-(a model or a device pool it cannot set up). On the Neat
-Dataflow backend (an opt-in build with `SIMANEAT_DATAFLOW_SOURCE_DIR`, for graphs of public
+(a model or a device pool it cannot set up); `set_backend(RunBackend::GStreamer)` before the
+first `Model` or `Graph` runs the program on GStreamer. On the Neat
+Dataflow backend (for graphs of public
 `Input`s feeding public `Output`s, each `Output` fed by one `Input`), each input is one Feed
 with one link and one Fetch per output it feeds. A fan-out (one `Graph::input` handle given
 to several `Graph::output`s, or a `graphs::Branch`) publishes each item once, and every
