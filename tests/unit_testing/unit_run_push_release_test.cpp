@@ -23,7 +23,9 @@
 //    the graph's push timeout (5 s) and returns false, the Run goes on, and a pull then makes
 //    room for the next push. (A plain linear Run's push has no such timeout on either backend:
 //    it waits until there is room, a close_input or a stop.)
-// A stop during a blocked push and during a pending pull is unit_run_torture_test's.
+// 6. a stop during a blocked push (unit_run_torture_test has the push's return): afterwards
+//    Run::last_error() says "input is closed" on both backends, as after close_input.
+// A stop during a pending pull is unit_run_torture_test's.
 // A wait that does not end is reported and the process exits at once (std::_Exit), so a hang in
 // one backend shows as a failure, not a ctest timeout.
 
@@ -428,6 +430,22 @@ void graph_push_gives_up_after_its_timeout() {
   run.close();
 }
 
+// 6. what Run::last_error says after a stop ended a blocked push.
+void stop_names_the_refused_push() {
+  Run run = make_run(1, /*bounded_appsrc=*/true);
+  int accepted = 0;
+  const auto blocked = block_a_push(run, accepted);
+  run.stop();
+  if (!blocked->wait(release_budget())) {
+    hang("stop: the blocked push did not return");
+  }
+  require(blocked->error.empty() && blocked->value == false,
+          "stop: the blocked push returns false");
+  require_contains(run.last_error(), "input is closed",
+                   "stop: Run::last_error says why the push was refused");
+  run.close();
+}
+
 } // namespace
 
 RUN_BACKEND_TEST("unit_run_push_release_test", ([] {
@@ -437,4 +455,5 @@ RUN_BACKEND_TEST("unit_run_push_release_test", ([] {
                    producer_and_deprecated_consumer();
                    deprecated_push_ends_a_waiting_pull();
                    graph_push_gives_up_after_its_timeout();
+                   stop_names_the_refused_push();
                  }));

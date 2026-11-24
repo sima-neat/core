@@ -644,8 +644,9 @@ private:
               const char* where) {
     const PushVerdict v = push_verdict(
         outcome, PushPolicy{block, port.lossy_block(), port.fan_out(), config_.link_policy});
-    if (!v.accepted && port.closed()) {
-      // Run::last_error says why, as on GStreamer: "Run::push: input is closed".
+    if (!v.accepted && (port.closed() || stopped_.load(std::memory_order_acquire))) {
+      // Run::last_error says why, as on GStreamer, whose stop closes the input first:
+      // "Run::push: input is closed".
       core_.push_refused_after_close.store(true, std::memory_order_relaxed);
     }
     if (v.error) {
