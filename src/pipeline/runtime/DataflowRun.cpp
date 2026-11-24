@@ -689,6 +689,24 @@ private:
     return PullStatus::Timeout;
   }
 
+  // A pull that found output `o` closed and drained. A Run that a failed call ended (RunCore's
+  // terminal error: a deprecated form called on this backend) gives that error to every pull, as
+  // GStreamer's Run gives its terminal error; a Run the application closed or stopped is Closed.
+  PullStatus closed(std::size_t o, const std::string& where, PullError* err) {
+    drained_[o].store(true, std::memory_order_release);
+    {
+      std::lock_guard<std::mutex> lock(core_.error_mu);
+      if (core_.terminal_error_detail) {
+        if (err) {
+          *err = *core_.terminal_error_detail;
+        }
+        return PullStatus::Error;
+      }
+    }
+    error_util::set_pull_error(err, error_codes::kRuntimePull, where + ": stream closed");
+    return PullStatus::Closed;
+  }
+
   // The output a pull names, or the Run's only one for the unnamed pull; kNoEndpoint with the
   // error set (GStreamer's texts: RunCore::pull, RunCore::pull_named_output).
   std::size_t output_for_pull(std::optional<std::string_view> output, PullError* err) const {
@@ -748,9 +766,7 @@ private:
       // Nothing was pushed into its input yet: a pull waits for that first push in Core
       // (WORKER.md 18.1).
       if (stopped_.load(std::memory_order_acquire) || port->closed()) {
-        error_util::set_pull_error(err, error_codes::kRuntimePull, where() + ": stream closed");
-        drained_[o].store(true, std::memory_order_release);
-        return PullStatus::Closed;
+        return closed(o, where(), err);
       }
       return timed_out(timeout_ms, where(), err);
     }
@@ -775,8 +791,7 @@ private:
         return timed_out(timeout_ms, where(), err);
       }
       if (mapping.status == PullStatus::Closed) {
-        error_util::set_pull_error(err, error_codes::kRuntimePull, where() + ": stream closed");
-        drained_[o].store(true, std::memory_order_release);
+        const PullStatus status = closed(o, where(), err);
         // Closed and drained after close_input: a Run of one output stops itself, as the GStreamer
         // Run does at its end of stream (RunCore::pull). With several outputs the others
         // may still hold messages; GStreamer's graph path does not stop at a closed output either.
@@ -784,7 +799,7 @@ private:
             !stopped_.load(std::memory_order_acquire)) {
           core_.stop();
         }
-        return PullStatus::Closed;
+        return status;
       }
       const std::string text = pipeline_internal::dataflow_error_text(*error, where());
       error_util::set_pull_error(err, mapping.code, text,

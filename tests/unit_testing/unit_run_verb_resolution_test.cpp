@@ -197,13 +197,10 @@ std::vector<std::uint8_t> bytes_of(const Tensor& t) {
 }
 
 // The int pull, std::optional<Sample>: on GStreamer the deprecated form itself; on Dataflow, where
-// the deprecated form fails at the call (checked here), the structured Sample pull.
+// the deprecated form fails at the call and ends the Run (unit_dataflow_backend_test,
+// unit_run_push_release_test), the structured Sample pull.
 std::optional<Sample> int_pull(Run& run, int timeout_ms, const std::string& output = {}) {
   if (sima_test::on_dataflow()) {
-    require_neat_error(
-        [&] { (void)(output.empty() ? run.pull(timeout_ms) : run.pull(output, timeout_ms)); },
-        error_codes::kPipelineShape,
-        " is deprecated and is not carried by the Dataflow backend: use Run::pull(");
     Sample s;
     PullError e;
     const PullStatus st =

@@ -221,7 +221,8 @@ constexpr const char* kDeprecatedForms[] = {
 // "[WARN] Run::<form> is deprecated ...; use Run::...  It does not work on the Dataflow backend."
 // line however often it is called (the warnings are once per process: the first case of the
 // process). On Dataflow each fails at the call, before anything is pushed or pulled, with the
-// not-carried error that names the replacement and the GStreamer backend.
+// not-carried error that names the replacement and the GStreamer backend, and the Run ends with
+// that error (each form on a Run of its own): Run::last_error() and every later pull give it.
 void deprecated_forms() {
   InputOptions image;
   image.payload_type = PayloadType::Image;
@@ -233,29 +234,43 @@ void deprecated_forms() {
   g.add(nodes::Output("out"));
   const std::vector<cv::Mat> mats{cv::Mat(24, 32, CV_8UC3, cv::Scalar(1, 2, 3))};
   if (sima_test::on_dataflow()) {
-    Run run = g.build(dataflow());
-    const std::function<void()> calls[] = {
-        [&] { (void)run.push(mats); },         [&] { (void)run.push("image", mats); },
-        [&] { (void)run.try_push(mats); },     [&] { (void)run.try_push("image", mats); },
-        [&] { (void)run.pull(2000); },         [&] { (void)run.pull("out", 2000); },
-        [&] { (void)run.pull_tensors(2000); }, [&] { (void)run.pull_tensors("out", 2000); },
-        [&] { (void)run.pull_samples(0); },    [&] { (void)run.pull_samples("out", 0); }};
-    for (int i = 0; i < 2; ++i) {
-      for (std::size_t f = 0; f < std::size(calls); ++f) {
+    const std::function<void(Run&)> calls[] = {
+        [&](Run& run) { (void)run.push(mats); },
+        [&](Run& run) { (void)run.push("image", mats); },
+        [&](Run& run) { (void)run.try_push(mats); },
+        [&](Run& run) { (void)run.try_push("image", mats); },
+        [&](Run& run) { (void)run.pull(2000); },
+        [&](Run& run) { (void)run.pull("out", 2000); },
+        [&](Run& run) { (void)run.pull_tensors(2000); },
+        [&](Run& run) { (void)run.pull_tensors("out", 2000); },
+        [&](Run& run) { (void)run.pull_samples(0); },
+        [&](Run& run) { (void)run.pull_samples("out", 0); }};
+    for (std::size_t f = 0; f < std::size(calls); ++f) {
+      const std::string refusal = std::string(kDeprecatedForms[f]) +
+                                  " is deprecated and is not carried by the Dataflow backend: use "
+                                  "Run::";
+      Run run = g.build(dataflow());
+      require(run.running() && run.last_error().empty(), "the Run before the deprecated call");
+      for (int i = 0; i < 2; ++i) {
         require_neat_error(
-            calls[f], error_codes::kPipelineShape,
-            std::string(kDeprecatedForms[f]) +
-                " is deprecated and is not carried by the Dataflow backend: use Run::",
+            [&] { calls[f](run); }, error_codes::kPipelineShape, refusal,
             ".\nHint: The deprecated form works on the GStreamer backend: call "
             "simaai::neat::set_backend(simaai::neat::RunBackend::GStreamer) (Python: "
             "pyneat.set_backend(pyneat.RunBackend.GStreamer)) before the program constructs its "
             "first Model or builds its first Graph.");
       }
+      require(!run.running(),
+              std::string(kDeprecatedForms[f]) + ": the refused call ended the Run");
+      require_contains(run.last_error(), refusal, "the refused call is the Run's error");
+      const Result<TensorList> later = run.pull(std::chrono::milliseconds(50));
+      require(later.status() == PullStatus::Error &&
+                  later.error().code == error_codes::kPipelineShape &&
+                  later.error().message.find(refusal) != std::string::npos,
+              std::string(kDeprecatedForms[f]) +
+                  ": a later pull gives the Run's error (nothing was pushed): " +
+                  later.error().message);
+      run.close();
     }
-    require(run.pull(std::chrono::milliseconds(50)).status() == PullStatus::Timeout,
-            "a refused deprecated push pushed nothing");
-    require(run.last_error().empty(), "a refused call is no error of the Run: " + run.last_error());
-    run.close();
     return;
   }
   std::string text;

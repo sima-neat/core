@@ -3,7 +3,9 @@
 #include "neat/runtime.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/internal/DataflowNotCarried.h"
+#include "pipeline/NeatError.h"
 #include "pipeline/internal/ErrorUtil.h"
+#include "pipeline/runtime/RunCore.h"
 
 #include <array>
 #include <atomic>
@@ -52,23 +54,33 @@ std::array<std::atomic<bool>, kForms> g_warned{};
 
 } // namespace
 
-void throw_deprecated_on_dataflow(std::string_view form, std::string_view replacement) {
-  pipeline_internal::error_util::throw_session_error(
-      error_codes::kPipelineShape,
-      std::string(form) + " is deprecated and is not carried by the Dataflow backend: use " +
-          std::string(replacement) + ".",
-      {},
-      pipeline_internal::dataflow_backend_action(
-          pipeline_internal::DataflowRemedy::DeprecatedForm));
+void throw_deprecated_on_dataflow(std::string_view form, std::string_view replacement,
+                                  RunCore* run) {
+  try {
+    pipeline_internal::error_util::throw_session_error(
+        error_codes::kPipelineShape,
+        std::string(form) + " is deprecated and is not carried by the Dataflow backend: use " +
+            std::string(replacement) + ".",
+        {},
+        pipeline_internal::dataflow_backend_action(
+            pipeline_internal::DataflowRemedy::DeprecatedForm));
+  } catch (const NeatError& error) {
+    if (run) {
+      // The first error of a Run stays its terminal error; a Run already stopped stays as it is.
+      run->set_terminal_error(error);
+      run->stop();
+    }
+    throw;
+  }
 }
 
-void deprecated_call(DeprecatedRunApi api) {
+void deprecated_call(DeprecatedRunApi api, RunCore* run) {
   const auto index = static_cast<std::size_t>(api);
   if (index >= kForms) {
     return;
   }
   if (backend() == RunBackend::Dataflow) {
-    throw_deprecated_on_dataflow(kTable[index].form, kTable[index].replacement);
+    throw_deprecated_on_dataflow(kTable[index].form, kTable[index].replacement, run);
   }
   if (g_warned[index].exchange(true, std::memory_order_relaxed)) {
     return;

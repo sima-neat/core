@@ -1080,22 +1080,22 @@ bool Run::try_push_mats_impl(std::string_view input_name, const std::vector<cv::
 // the call fails first (deprecated_call). Core's own calls take run_internal::push_mats or the
 // *_impl members and do neither.
 bool Run::push(const std::vector<cv::Mat>& inputs) {
-  runtime::deprecated_call(runtime::DeprecatedRunApi::PushMats);
+  runtime::deprecated_call(runtime::DeprecatedRunApi::PushMats, core_.get());
   return push_mats_impl(inputs);
 }
 
 bool Run::push(std::string_view input_name, const std::vector<cv::Mat>& inputs) {
-  runtime::deprecated_call(runtime::DeprecatedRunApi::PushMatsNamed);
+  runtime::deprecated_call(runtime::DeprecatedRunApi::PushMatsNamed, core_.get());
   return push_mats_impl(input_name, inputs);
 }
 
 bool Run::try_push(const std::vector<cv::Mat>& inputs) {
-  runtime::deprecated_call(runtime::DeprecatedRunApi::TryPushMats);
+  runtime::deprecated_call(runtime::DeprecatedRunApi::TryPushMats, core_.get());
   return try_push_mats_impl(inputs);
 }
 
 bool Run::try_push(std::string_view input_name, const std::vector<cv::Mat>& inputs) {
-  runtime::deprecated_call(runtime::DeprecatedRunApi::TryPushMatsNamed);
+  runtime::deprecated_call(runtime::DeprecatedRunApi::TryPushMatsNamed, core_.get());
   return try_push_mats_impl(input_name, inputs);
 }
 

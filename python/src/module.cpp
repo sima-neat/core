@@ -1524,13 +1524,20 @@ const char* pull_status_name(PullStatus status) {
   return "Error";
 }
 
-// A deprecated Run form called from Python: on the Dataflow backend (the process's) it raises
-// NeatError with the Python names (the same text the C++ forms throw); otherwise the
-// DeprecationWarning `message`, raised with the GIL held and attributed to the caller's line
-// (stacklevel 1 from a C function), so the default warning filters show it once per call site.
-void deprecated_python_call(const char* form, const char* replacement, const std::string& message) {
+// A deprecated Run form called from Python on `run`: on the Dataflow backend (the process's) it
+// raises NeatError with the Python names (the same text the C++ forms throw) and the Run ends with
+// that error, as the C++ forms end it (RunDeprecation.h); otherwise the DeprecationWarning
+// `message`, raised with the GIL held and attributed to the caller's line (stacklevel 1 from a C
+// function), so the default warning filters show it once per call site.
+void deprecated_python_call(Run& run, const char* form, const char* replacement,
+                            const std::string& message) {
   if (simaai::neat::backend() == simaai::neat::RunBackend::Dataflow) {
-    simaai::neat::runtime::throw_deprecated_on_dataflow(form, replacement);
+    const std::shared_ptr<simaai::neat::runtime::RunCore> core =
+        std::const_pointer_cast<simaai::neat::runtime::RunCore>(
+            simaai::neat::run_internal::core(run));
+    // Without the GIL: the Run's stop waits for the calls of other threads to leave it.
+    nb::gil_scoped_release release;
+    simaai::neat::runtime::throw_deprecated_on_dataflow(form, replacement, core.get());
   }
   if (PyErr_WarnEx(PyExc_DeprecationWarning,
                    (message + " " + simaai::neat::runtime::kDeprecatedNotOnDataflow).c_str(),
@@ -1540,9 +1547,9 @@ void deprecated_python_call(const char* form, const char* replacement, const std
 }
 
 // Run.pull(...) -> Sample | None: kept one release with a DeprecationWarning (plan D6).
-void warn_run_pull_deprecated() {
+void warn_run_pull_deprecated(Run& run) {
   deprecated_python_call(
-      "Run.pull() returning Sample | None", "Run.pull_result(name, timeout_ms)",
+      run, "Run.pull() returning Sample | None", "Run.pull_result(name, timeout_ms)",
       "Run.pull() returning Sample | None is deprecated; use Run.pull_result(name, timeout_ms), "
       "which returns a PullResult (status, error, value(): a list of Tensors). Run.pull will "
       "return a PullResult in the release that removes the Sample form.");
@@ -1551,18 +1558,18 @@ void warn_run_pull_deprecated() {
 // Run.pull_tensors(...): kept one release with a DeprecationWarning (H0 C5), raised as Run.pull's
 // is. Like every binding of a deprecated C++ Run form, it calls run_internal:: so the C++
 // runtime's one-time stderr warning (meant for C++ callers) never reaches Python.
-void warn_run_pull_tensors_deprecated() {
+void warn_run_pull_tensors_deprecated(Run& run) {
   deprecated_python_call(
-      "Run.pull_tensors()", "Run.pull_result(name, timeout_ms)",
+      run, "Run.pull_tensors()", "Run.pull_result(name, timeout_ms)",
       "Run.pull_tensors() is deprecated; use Run.pull_result(name, timeout_ms), which returns a "
       "PullResult (status, error, value(): a list of Tensors; Tensor.leaves() flattens a "
       "record). Run.pull_tensors will be removed in the next release.");
 }
 
 // Run.pull_samples(...): kept one release with a DeprecationWarning, raised as Run.pull's is.
-void warn_run_pull_samples_deprecated() {
+void warn_run_pull_samples_deprecated(Run& run) {
   deprecated_python_call(
-      "Run.pull_samples()", "Run.pull_result(name, timeout_ms) per item",
+      run, "Run.pull_samples()", "Run.pull_result(name, timeout_ms) per item",
       "Run.pull_samples() is deprecated; use Run.pull_result(name, timeout_ms) per item, which "
       "returns a PullResult (status, error, value(): a list of Tensors). Run.pull_samples will "
       "be removed in the next release.");
@@ -3463,7 +3470,7 @@ NB_MODULE(_pyneat_core, m) {
       .def(
           "pull",
           [](Run& run, std::string name, int timeout_ms) {
-            warn_run_pull_deprecated();
+            warn_run_pull_deprecated(run);
             nb::gil_scoped_release release;
             return simaai::neat::run_internal::pull_optional(run, name, timeout_ms);
           },
@@ -3473,7 +3480,7 @@ NB_MODULE(_pyneat_core, m) {
       .def(
           "pull",
           [](Run& run, int timeout_ms) {
-            warn_run_pull_deprecated();
+            warn_run_pull_deprecated(run);
             nb::gil_scoped_release release;
             return simaai::neat::run_internal::pull_optional(run, timeout_ms);
           },
@@ -3543,7 +3550,7 @@ NB_MODULE(_pyneat_core, m) {
       .def(
           "pull_tensors",
           [](Run& run, std::string name, int timeout_ms) {
-            warn_run_pull_tensors_deprecated();
+            warn_run_pull_tensors_deprecated(run);
             nb::gil_scoped_release release;
             return simaai::neat::run_internal::pull_tensors(run, name, timeout_ms);
           },
@@ -3553,7 +3560,7 @@ NB_MODULE(_pyneat_core, m) {
       .def(
           "pull_tensors",
           [](Run& run, int timeout_ms) {
-            warn_run_pull_tensors_deprecated();
+            warn_run_pull_tensors_deprecated(run);
             nb::gil_scoped_release release;
             return simaai::neat::run_internal::pull_tensors(run, timeout_ms);
           },
@@ -3563,7 +3570,7 @@ NB_MODULE(_pyneat_core, m) {
       .def(
           "pull_samples",
           [](Run& run, std::string name, int timeout_ms) {
-            warn_run_pull_samples_deprecated();
+            warn_run_pull_samples_deprecated(run);
             nb::gil_scoped_release release;
             return simaai::neat::run_internal::pull_samples(run, name, timeout_ms);
           },
@@ -3573,7 +3580,7 @@ NB_MODULE(_pyneat_core, m) {
       .def(
           "pull_samples",
           [](Run& run, int timeout_ms) {
-            warn_run_pull_samples_deprecated();
+            warn_run_pull_samples_deprecated(run);
             nb::gil_scoped_release release;
             return simaai::neat::run_internal::pull_samples(run, timeout_ms);
           },

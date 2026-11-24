@@ -908,6 +908,24 @@ if (NOT unit_run_torture_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   endif()
 endif()
 
+# What ends a blocked push or a waiting pull when the thread it waits for goes away: close_input,
+# and a deprecated form called by that thread (it works on GStreamer; on Dataflow it fails and ends
+# the Run). Registered per backend as the torture test is.
+if (NOT unit_run_push_release_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+  add_pipeline_test(unit_run_push_release_test
+    ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_run_push_release_test.cpp)
+  set_tests_properties(unit_run_push_release_test PROPERTIES TIMEOUT 300)
+  set_property(TEST unit_run_push_release_test APPEND PROPERTY LABELS "unit")
+  if (SIMANEAT_DATAFLOW_SOURCE_DIR)
+    simaneat_add_test(NAME unit_run_push_release_test_dataflow
+      COMMAND unit_run_push_release_test --backend=dataflow)
+    simaneat_append_ctest_env(unit_run_push_release_test_dataflow)
+    set_tests_properties(unit_run_push_release_test_dataflow PROPERTIES TIMEOUT 300)
+    set_property(TEST unit_run_push_release_test_dataflow APPEND PROPERTY LABELS
+      "strict;unit;dataflow")
+  endif()
+endif()
+
 # W2 (zero-copy push): what a push keeps of the pushed tensor and when it lets go, registered per
 # backend as the torture test is. On Dataflow also which tensors are wrapped and which copied.
 if (NOT unit_run_push_wrap_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)

@@ -118,6 +118,20 @@ def _refused_on_dataflow(call, form: str, replacement: str):
           "pyneat.set_backend(pyneat.RunBackend.GStreamer))") in text
 
 
+def _ended_by_the_refusal(run, form: str):
+  """The Run after a deprecated form was refused on the Dataflow backend: it ended with that error,
+  which Run.last_error() and every later pull give, so that no thread of the program waits on it."""
+  text = f"{form} is deprecated and is not carried by the Dataflow backend"
+  assert text in run.last_error()
+  r = run.pull_result("out", 5000)
+  for _ in range(8):  # a frame the Run still held may come first
+    if not r.ok:
+      break
+    r = run.pull_result("out", 5000)
+  assert not r.ok and r.status == pn.PullStatus.Error, r.status
+  assert r.error.code == "misconfig.pipeline_shape" and text in r.error.message
+
+
 def _named_graph():
   g = pn.Graph()
   image = g.input("image")
@@ -387,10 +401,7 @@ def test_pull_is_deprecated_once_per_call_site(backend):
       for args in (("out", 5000), (5000,)):
         _refused_on_dataflow(lambda: run.pull(*args), "Run.pull() returning Sample | None",
                              "Run.pull_result(name, timeout_ms)")
-      # Refused before the pull: every output is still there.
-      for tag in range(4):
-        r = run.pull_result("out", 5000)
-        assert r.ok and _bytes(r.value()[0]) == _rgb_array(8, 8, tag).tobytes()
+      _ended_by_the_refusal(run, "Run.pull() returning Sample | None")
       return
     with warnings.catch_warnings(record=True) as caught:
       warnings.simplefilter("default")
@@ -430,8 +441,7 @@ def test_pull_tensors_is_deprecated_once_per_call_site(backend, capfd):
       for args in (("out", 5000), (5000,)):
         _refused_on_dataflow(lambda: run.pull_tensors(*args), "Run.pull_tensors()",
                              "Run.pull_result(name, timeout_ms)")
-      r = run.pull_result("out", 5000)
-      assert r.ok and _bytes(r.value()[0]) == _rgb_array(8, 8, 0).tobytes()
+      _ended_by_the_refusal(run, "Run.pull_tensors()")
       return
     with warnings.catch_warnings(record=True) as caught:
       warnings.simplefilter("default")
@@ -473,6 +483,7 @@ def test_python_never_sees_the_cpp_deprecation_line(backend, capfd):
     if backend == "dataflow":
       _refused_on_dataflow(lambda: run.pull_samples("out", 5000), "Run.pull_samples()",
                            "Run.pull_result(name, timeout_ms) per item")
+      _ended_by_the_refusal(run, "Run.pull_samples()")
       return
     with warnings.catch_warnings(record=True) as caught:
       warnings.simplefilter("always")
