@@ -617,6 +617,15 @@ def judge_component(comp, row, expected, differences, g, d, floor, view, forms, 
             out['outcome'] = 'FAIL'
             out['why'] = f'the {who} process wrote no end record'
             return out
+        # The backend each process ran on: the one it selected, and Dataflow for the process that
+        # selected nothing (the default).
+        runs_on = next((r.get('runs_on') for r in proc['records'] if r.get('record') == 'process'), None)
+        if runs_on != who:
+            out['outcome'] = 'FAIL'
+            out['why'] = (f'the process expected on {who} ran on {runs_on}'
+                          + (': a program that selects nothing must run on Dataflow, the default'
+                             if who == 'dataflow' else ''))
+            return out
     # Nothing of GStreamer in a process on the Dataflow backend (DECISIONS.md 31): at its end it has
     # not initialised GStreamer and holds no GStreamer type (compare.cpp's done record).
     gst = next(r for r in d['records'] if r.get('record') == 'done').get('gstreamer')
@@ -820,7 +829,9 @@ def compare(args):
                 if not group_forms:
                     continue
                 procs = {}
-                for who, backend in (('g', 'gstreamer'), ('d', 'dataflow'), ('f', 'gstreamer')):
+                # The Dataflow process selects nothing, as a customer's unchanged program: Dataflow
+                # is the default. The GStreamer processes call set_backend first (the hint's remedy).
+                for who, backend in (('g', 'gstreamer'), ('d', 'default'), ('f', 'gstreamer')):
                     if who == 'f' and not (args.floor and whole):
                         continue
                     rec = out / 'records' / f'{tag}.{who}{suffix}.jsonl'
@@ -982,8 +993,9 @@ def run_script(args, spec, p, script, backend, run_dir):
         (run_dir / stale).unlink(missing_ok=True)
     shutil.rmtree(run_dir / 'report', ignore_errors=True)
     path = pathlib.Path(args.registry) / 'models' / p['model'] / 'scripts' / f'{script}.py'
-    cmd = [args.python, str(LAUNCHER), '--backend', backend, '--record', str(run_dir / 'launch.json'), '--',
-           str(path)] + script_arguments(spec, p, script, args, run_dir / 'report')
+    # The Dataflow run selects nothing, as the customer's unchanged script: Dataflow is the default.
+    cmd = [args.python, str(LAUNCHER), '--backend', 'default' if backend == 'dataflow' else backend, '--record',
+           str(run_dir / 'launch.json'), '--', str(path)] + script_arguments(spec, p, script, args, run_dir / 'report')
     env = dict(os.environ)
     # PYTHONPATH as the registry's run scripts set it: its tools (model_report) and the packages
     # the script's requirements file names; pyneat is the installed one unless --pythonpath adds it.
@@ -1081,6 +1093,13 @@ def judge_script(row, spec, script, g, d, differences):
     if other:
         out.update(outcome='FAIL', why=f'the kernel log grew by lines not accepted: {other[:3]}')
         return out
+    # The backend each run was on (the launcher's record): GStreamer where it was selected, and
+    # Dataflow, the default, for the run that selected nothing.
+    for who, x in zip(('GStreamer', 'Dataflow'), (g, d)):
+        ran_on = x['launch'].get('set_backend')
+        if ran_on is not None and who not in ran_on:
+            out.update(outcome='FAIL', why=f'the run expected on {who} ran on {ran_on}')
+            return out
     if g['rc'] != 0 or not g['reports']:
         out.update(outcome='FAIL', why=f"GStreamer: the script exited {g['rc']}"
                    + ('' if g['reports'] else ' and wrote no report')
@@ -1304,8 +1323,9 @@ def selftest(_args):
     check(check_sentence('misconfig.pipeline_shape', 's', 'it is not supported yet'), 'standard: "yet"')
     check(not check_sentence('misconfig.pipeline_shape', 's', 'it runs 6 kernel invocations'), 'standard: clean fact')
 
-    def proc(frames, extra_sample=None, extra_tensor=None, build_error=None, stderr=''):
-        recs = [{'record': 'process'}]
+    def proc(frames, extra_sample=None, extra_tensor=None, build_error=None, stderr='', runs_on=None):
+        # runs_on None: the backend the judge expects of the process (it fills it in below).
+        recs = [{'record': 'process', 'runs_on': runs_on}]
         if build_error:
             recs.append({'record': 'build', 'form': 'graph', 'group': 'lock', 'ok': False, 'error': build_error})
         else:
@@ -1321,6 +1341,18 @@ def selftest(_args):
         recs.append({'record': 'done', 'gstreamer': {'initialized': False, 'types': []}})
         return {'rc': 0, 'records': recs, 'stderr': stderr}
 
+    def judge(comp, row, expected, differences, g, d, floor, view, forms, **kw):
+        # The judge with each process on the backend it is expected on, unless the record says one.
+        def on(p, name):
+            if p is None:
+                return None
+            q = dict(p)
+            q['records'] = [dict(r, runs_on=r.get('runs_on') or name) if r.get('record') == 'process' else r
+                            for r in p['records']]
+            return q
+        return judge_component(comp, row, expected, differences, on(g, 'gstreamer'), on(d, 'dataflow'),
+                               on(floor, 'gstreamer'), view, forms, **kw)
+
     differences = {'rows': [
         {'id': 'seq', 'state': 'active', 'check': 'fields', 'must_observe': True,
          'fields': ['sample.input_seq'], 'relation': {'offset': 1}},
@@ -1330,34 +1362,38 @@ def selftest(_args):
     comp = {'id': 'c', 'planner': 'accepted'}
     g = proc(3)
     d = proc(3, extra_sample=lambda i: {'input_seq': i})
-    r = judge_component(comp, row, expected, differences, g, d, g, 'app', ['graph'])
+    r = judge(comp, row, expected, differences, g, d, g, 'app', ['graph'])
     check(r['outcome'] == 'equal', f'judge: offset row explains input_seq ({r})')
-    r = judge_component(comp, row, expected, differences, g, g, g, 'app', ['graph'])
+    d_selected = proc(3, extra_sample=lambda i: {'input_seq': i}, runs_on='gstreamer')
+    r = judge(comp, row, expected, differences, g, d_selected, g, 'app', ['graph'])
+    check(r['outcome'] == 'FAIL' and 'the default' in r.get('why', ''),
+          f'judge: the process that selects nothing must run on Dataflow ({r})')
+    r = judge(comp, row, expected, differences, g, g, g, 'app', ['graph'])
     check(r['outcome'] == 'FAIL' and 'seq' in r['stale_rows'], 'judge: a row whose difference is gone is stale')
     d2 = proc(3, extra_sample=lambda i: {'input_seq': i}, extra_tensor=lambda i: {'xxh64': 'ff'})
-    r = judge_component(comp, row, expected, differences, g, d2, g, 'app', ['graph'])
+    r = judge(comp, row, expected, differences, g, d2, g, 'app', ['graph'])
     check(r['outcome'] == 'FAIL' and r['unexplained'], 'judge: a byte difference fails')
     f = proc(3, extra_tensor=lambda i: {'xxh64': 'ee'})
-    r = judge_component(comp, row, expected, differences, g, d2, f, 'app', ['graph'])
+    r = judge(comp, row, expected, differences, g, d2, f, 'app', ['graph'])
     check(r['outcome'] == 'equal' and r['floor_paths'], 'judge: a path GStreamer varies on is the floor')
     d3 = proc(3, extra_sample=lambda i: {'input_seq': i}, stderr='[WARN] ok 12\n[WARN] other\n')
-    r = judge_component(comp, row, expected, differences, g, d3, g, 'app', ['graph'])
+    r = judge(comp, row, expected, differences, g, d3, g, 'app', ['graph'])
     check(r['outcome'] == 'FAIL' and r['stderr'] == ['dataflow only: [WARN] other'], f'judge: stderr rows ({r["stderr"]})')
     comp_r = {'id': 'c', 'planner': 'refused', 'code': 'misconfig.pipeline_shape',
               'subject': "stage 1 'MLA_0' (model on the MLA)",
               'fact': p['fact']}
-    r = judge_component(comp_r, {'outcome': 'not_carried'}, expected, differences, g, proc(0, build_error=good),
+    r = judge(comp_r, {'outcome': 'not_carried'}, expected, differences, g, proc(0, build_error=good),
                         g, 'app', ['graph'])
     check(r['outcome'] == 'not_carried', 'judge: the expected refusal is not_carried')
     g_ran = dict(g, stderr='[1/4] Initializing runtime...\nNEAT Benchmark\n')
-    r = judge_component(comp_r, {'outcome': 'not_carried'}, expected, differences, g_ran,
+    r = judge(comp_r, {'outcome': 'not_carried'}, expected, differences, g_ran,
                         proc(0, build_error=good, stderr='[WARN] other\n'), g_ran, 'app', ['graph'])
     check(r['outcome'] == 'FAIL' and r['stderr'] == ['dataflow only: [WARN] other'],
           f'judge: a refused component compares what Dataflow printed only ({r["stderr"]})')
-    r = judge_component(comp_r, {'outcome': 'not_carried'}, expected, differences, g,
+    r = judge(comp_r, {'outcome': 'not_carried'}, expected, differences, g,
                         proc(0, build_error=good.replace('2 output', '3 output')), g, 'app', ['graph'])
     check(r['outcome'] == 'FAIL', 'judge: another fact fails')
-    r = judge_component(comp_r, {'outcome': 'not_carried'}, expected, differences, g,
+    r = judge(comp_r, {'outcome': 'not_carried'}, expected, differences, g,
                         proc(0, build_error='[misconfig.pipeline_shape] Graph::build: no'), g, 'app', ['graph'])
     check(r['outcome'] == 'FAIL', 'judge: a refusal out of the form fails')
     # A form that refuses at another point than the planner states its own refusal.
@@ -1367,33 +1403,33 @@ def selftest(_args):
                                           'subject': 'model m', 'fact': 'it reads 4 inputs'}])
     as_model = lambda pr: {**pr, 'records': [dict(x, form='model') if 'form' in x else x for x in pr['records']]}
     exp_m = {'forms': {'graph': {'state': 'active'}, 'model': {'state': 'active'}}}
-    r = judge_component(comp_f, {'outcome': 'not_carried'}, exp_m, differences, as_model(g),
+    r = judge(comp_f, {'outcome': 'not_carried'}, exp_m, differences, as_model(g),
                         as_model(proc(0, build_error=early)), None, 'app', ['model'])
     check(r['outcome'] == 'not_carried', f'judge: a form with its own expected refusal ({r})')
-    r = judge_component(comp_f, {'outcome': 'not_carried'}, exp_m, differences, g, proc(0, build_error=early),
+    r = judge(comp_f, {'outcome': 'not_carried'}, exp_m, differences, g, proc(0, build_error=early),
                         None, 'app', ['graph'])
     check(r['outcome'] == 'FAIL', "judge: a form's own refusal does not stand for the other forms")
-    r = judge_component(comp_f, {'outcome': 'not_carried'}, exp_m, differences, as_model(g),
+    r = judge(comp_f, {'outcome': 'not_carried'}, exp_m, differences, as_model(g),
                         as_model(proc(0, build_error=good)), None, 'app', ['model'])
     check(r['outcome'] == 'FAIL', "judge: the planner's refusal does not stand for a form that states its own")
     pend = {'forms': {'graph': {'state': 'pending', 'until': 'S3'}}}
-    r = judge_component(comp, row, pend, differences, g, proc(0, build_error=good), g, 'app', ['graph'])
+    r = judge(comp, row, pend, differences, g, proc(0, build_error=good), g, 'app', ['graph'])
     check(r['outcome'] == 'pending', 'judge: a pending form refused in the one form')
-    r = judge_component(comp, row, pend, differences, g, d, g, 'app', ['graph'])
+    r = judge(comp, row, pend, differences, g, d, g, 'app', ['graph'])
     check(r['outcome'] == 'FAIL' and r['forms']['graph']['outcome'] == 'FLIP', 'judge: a pending form that passes must flip')
     # Nothing of GStreamer in the Dataflow process; GStreamer's own holds what it holds.
     def holding(p, initialized, types):
         p = dict(p, records=[dict(r) for r in p['records']])
         p['records'][-1]['gstreamer'] = {'initialized': initialized, 'types': types}
         return p
-    r = judge_component(comp, row, expected, differences, holding(g, True, ['GstObject']), d, g, 'app', ['graph'])
+    r = judge(comp, row, expected, differences, holding(g, True, ['GstObject']), d, g, 'app', ['graph'])
     check(r['outcome'] == 'equal', 'judge: the GStreamer process may hold GStreamer')
-    r = judge_component(comp, row, expected, differences, g, holding(d, True, []), g, 'app', ['graph'])
+    r = judge(comp, row, expected, differences, g, holding(d, True, []), g, 'app', ['graph'])
     check(r['outcome'] == 'FAIL' and 'holds GStreamer' in r['why'], 'judge: Dataflow initialised GStreamer')
-    r = judge_component(comp, row, expected, differences, g, holding(d, False, ['GstFraction']), g, 'app',
+    r = judge(comp, row, expected, differences, g, holding(d, False, ['GstFraction']), g, 'app',
                         ['graph'])
     check(r['outcome'] == 'FAIL' and 'GstFraction' in r['why'], 'judge: Dataflow made a GStreamer type')
-    r = judge_component(comp, row, expected, differences, g,
+    r = judge(comp, row, expected, differences, g,
                         dict(d, records=[r for r in d['records'] if r.get('record') != 'done'] + [{'record': 'done'}]),
                         g, 'app', ['graph'])
     check(r['outcome'] == 'FAIL', 'judge: an end record without the footprint fails')
@@ -1421,14 +1457,14 @@ def selftest(_args):
     gs = stopped('Error: oriented boxes require equal authoritative affine scales', 'ok', 'Error', 'dead')
     ds = stopped('[misconfig.input_shape] Run::push: this frame is not carried by the Dataflow backend: x.',
                  'threw', '', 'running')
-    r = judge_component(obb, row, expected, with_stop, gs, ds, gs, 'app', ['graph'])
+    r = judge(obb, row, expected, with_stop, gs, ds, gs, 'app', ['graph'])
     check(r['outcome'] == 'equal' and r['explained'].get('stop'), f'judge: a documented stop ({r})')
-    r = judge_component(comp, row, expected, with_stop, gs, ds, gs, 'app', ['graph'])
+    r = judge(comp, row, expected, with_stop, gs, ds, gs, 'app', ['graph'])
     check(r['outcome'] == 'FAIL', 'judge: a stop row out of its components does not excuse a short scenario')
-    r = judge_component(obb, row, expected, with_stop, gs, stopped('other', 'threw', '', 'running'), gs, 'app',
+    r = judge(obb, row, expected, with_stop, gs, stopped('other', 'threw', '', 'running'), gs, 'app',
                         ['graph'])
     check(r['outcome'] == 'FAIL', "judge: a stop with another error is not the row's")
-    r = judge_component(obb, row, expected, with_stop, gs, stopped(ds['records'][-2]['first_error'], 'threw', '',
+    r = judge(obb, row, expected, with_stop, gs, stopped(ds['records'][-2]['first_error'], 'threw', '',
                                                                    'running', at=1), gs, 'app', ['graph'])
     check(r['outcome'] == 'FAIL', 'judge: the backends must stop at the same frame')
     full = proc(3)
@@ -1436,7 +1472,7 @@ def selftest(_args):
                                'push': 'ok', 'pull': 'Ok', 'sample': {'input_seq': 4, 'caps_string': 'x'},
                                'tensors': [{'xxh64': 'aa', 'stamp': {'seq': 0}}]},
                               {'record': 'end', 'form': 'graph', 'sc': 'sizes', 'frames': 1, 'frames_ok': 1}]
-    r = judge_component(obb, row, expected, with_stop, full, full, full, 'app', ['graph'])
+    r = judge(obb, row, expected, with_stop, full, full, full, 'app', ['graph'])
     check(r['outcome'] == 'FAIL' and 'stop' in r['stale_rows'], 'judge: a stop that no longer happens is stale')
     check(judge_row({'outcome': 'equal', 'components': [comp]}, [{'outcome': 'equal'}]) == 'equal', 'row: equal')
     check(judge_row({'outcome': 'not_carried', 'components': [comp_r, comp]},
@@ -1467,6 +1503,10 @@ def selftest(_args):
           f'scripts: measured fields differ in value only ({r})')
     r = js(row_e, 'performance', srun(report=perf(3.3, 746.8)), srun(report=perf(2.3, 0.0)))
     check(r['outcome'] == 'FAIL', 'scripts: a measured field filled on one backend only fails')
+    on_gstreamer = srun(report=perf(2.3, 742.2))
+    on_gstreamer['launch']['set_backend'] = 'RunBackend.GStreamer'
+    r = js(row_e, 'performance', srun(report=perf(3.3, 746.8)), on_gstreamer)
+    check(r['outcome'] == 'FAIL' and 'ran on' in r['why'], 'scripts: the run that selects nothing must be on Dataflow')
     r = js(row_e, 'performance', srun(report=perf(3.3, 746.8)), srun(report=perf(2.3, 742.2, layers=1)))
     check(r['outcome'] == 'FAIL', 'scripts: a report field one backend lacks fails')
     r = js(row_e, 'accuracy', srun(report=acc(0.81), out='{"top1": 0.81}'), srun(report=acc(0.81, 1.2), out='{"top1": 0.81}'))

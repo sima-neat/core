@@ -27,8 +27,16 @@ namespace {
 constexpr std::uint8_t kDataflow = 1U; ///< the value: set = Dataflow, clear = GStreamer
 constexpr std::uint8_t kFixed = 2U;    ///< a Model was constructed or a Graph built
 
+// The setting before any set_backend(): Dataflow in a library built with the Dataflow backend,
+// GStreamer in one built without it.
+#if defined(SIMANEAT_WITH_DATAFLOW)
+constexpr std::uint8_t kInitial = kDataflow;
+#else
+constexpr std::uint8_t kInitial = 0U;
+#endif
+
 // Constant-initialised: a set_backend() or a Model in a static initialiser finds it ready.
-constinit std::atomic<std::uint8_t> g_backend{0U};
+constinit std::atomic<std::uint8_t> g_backend{kInitial};
 
 constexpr RunBackend backend_of(std::uint8_t state) noexcept {
   return (state & kDataflow) != 0U ? RunBackend::Dataflow : RunBackend::GStreamer;

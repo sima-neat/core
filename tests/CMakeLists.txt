@@ -755,6 +755,12 @@ if (SIMANEAT_DATAFLOW_SOURCE_DIR AND
     ARGS --backend=dataflow
   )
   set_property(TEST unit_dataflow_gstreamer_free_test APPEND PROPERTY LABELS "unit;dataflow")
+  # The same in a program that selects nothing: it runs on Dataflow, the default.
+  simaneat_add_test(NAME unit_dataflow_gstreamer_free_test_default
+    COMMAND unit_dataflow_gstreamer_free_test)
+  simaneat_append_ctest_env(unit_dataflow_gstreamer_free_test_default)
+  set_property(TEST unit_dataflow_gstreamer_free_test_default APPEND PROPERTY LABELS
+    "strict;unit;dataflow")
 endif()
 
 # A test that compares the two backends. A process runs on one backend (set_backend), so it is two
@@ -784,14 +790,15 @@ function(simaneat_add_backend_pair name)
 endfunction()
 
 # The process's backend (neat/runtime.h: set_backend, backend). The first Model constructed or
-# Graph built fixes it, so each case runs as a process of its own (--case=<name>).
+# Graph built fixes it, so each case runs as a process of its own (--case=<name>). With the
+# runtime in the build the default is Dataflow (case default: a program that selects nothing).
 if (NOT unit_backend_setting_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
-  add_pipeline_test(unit_backend_setting_test
-    SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_backend_setting_test.cpp
-    ARGS --case=gstreamer)
-  set_property(TEST unit_backend_setting_test APPEND PROPERTY LABELS "unit")
   if (SIMANEAT_DATAFLOW_SOURCE_DIR)
-    foreach(_setting_case dataflow race)
+    add_pipeline_test(unit_backend_setting_test
+      SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_backend_setting_test.cpp
+      ARGS --case=default)
+    set_property(TEST unit_backend_setting_test APPEND PROPERTY LABELS "unit;dataflow")
+    foreach(_setting_case dataflow gstreamer race)
       simaneat_add_test(NAME unit_backend_setting_test_${_setting_case}
         COMMAND unit_backend_setting_test --case=${_setting_case})
       simaneat_append_ctest_env(unit_backend_setting_test_${_setting_case})
@@ -799,11 +806,10 @@ if (NOT unit_backend_setting_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
         "strict;unit;dataflow")
     endforeach()
   else()
-    simaneat_add_test(NAME unit_backend_setting_test_without_dataflow
-      COMMAND unit_backend_setting_test --case=without_dataflow)
-    simaneat_append_ctest_env(unit_backend_setting_test_without_dataflow)
-    set_property(TEST unit_backend_setting_test_without_dataflow APPEND PROPERTY LABELS
-      "strict;unit")
+    add_pipeline_test(unit_backend_setting_test
+      SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_backend_setting_test.cpp
+      ARGS --case=without_dataflow)
+    set_property(TEST unit_backend_setting_test APPEND PROPERTY LABELS "unit")
   endif()
 endif()
 
@@ -836,12 +842,14 @@ if (SIMANEAT_DATAFLOW_SOURCE_DIR AND
 endif()
 
 # H0 C2: Run's Tensor verbs, Graph::input/output and records, on both backends. One executable per
-# test, registered once for GStreamer and, with the runtime in the build, once more with
+# test, registered once with --backend=gstreamer and, with the runtime in the build, once more with
 # --backend=dataflow (label `dataflow`): the process runs on that backend (set_backend), so a Run
 # the Dataflow backend does not carry fails.
 foreach(_c2_test unit_run_verb_resolution_test unit_run_tensor_surface_test)
   if (NOT _c2_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
-    add_pipeline_test(${_c2_test} ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/${_c2_test}.cpp)
+    add_pipeline_test(${_c2_test}
+      SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/${_c2_test}.cpp
+      ARGS --backend=gstreamer)
     set_property(TEST ${_c2_test} APPEND PROPERTY LABELS "unit")
     if (SIMANEAT_DATAFLOW_SOURCE_DIR)
       simaneat_add_test(NAME ${_c2_test}_dataflow COMMAND ${_c2_test} --backend=dataflow)
@@ -856,7 +864,8 @@ endforeach()
 # firmware, which skip otherwise.
 if (NOT unit_run_statistics_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   add_pipeline_test(unit_run_statistics_test
-    ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_run_statistics_test.cpp)
+    SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_run_statistics_test.cpp
+    ARGS --backend=gstreamer)
   set_tests_properties(unit_run_statistics_test PROPERTIES TIMEOUT 600)
   set_property(TEST unit_run_statistics_test APPEND PROPERTY LABELS "unit")
   if (SIMANEAT_DATAFLOW_SOURCE_DIR)
@@ -873,7 +882,8 @@ endif()
 # the Kernels firmware: a long test that skips without them.
 if (NOT unit_run_held_outputs_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   add_pipeline_test_long(unit_run_held_outputs_test
-    SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_run_held_outputs_test.cpp)
+    SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_run_held_outputs_test.cpp
+    ARGS --backend=gstreamer)
   set_tests_properties(unit_run_held_outputs_test PROPERTIES TIMEOUT 600)
   set_property(TEST unit_run_held_outputs_test APPEND PROPERTY LABELS "unit")
   if (SIMANEAT_DATAFLOW_SOURCE_DIR)
@@ -896,7 +906,8 @@ endif()
 # backend as the C2 tests are. Subject of the sanitizer runs.
 if (NOT unit_run_torture_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   add_pipeline_test(unit_run_torture_test
-    ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_run_torture_test.cpp)
+    SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_run_torture_test.cpp
+    ARGS --backend=gstreamer)
   set_tests_properties(unit_run_torture_test PROPERTIES TIMEOUT 300)
   set_property(TEST unit_run_torture_test APPEND PROPERTY LABELS "unit")
   if (SIMANEAT_DATAFLOW_SOURCE_DIR)
@@ -913,7 +924,8 @@ endif()
 # the Run). Registered per backend as the torture test is.
 if (NOT unit_run_push_release_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   add_pipeline_test(unit_run_push_release_test
-    ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_run_push_release_test.cpp)
+    SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_run_push_release_test.cpp
+    ARGS --backend=gstreamer)
   set_tests_properties(unit_run_push_release_test PROPERTIES TIMEOUT 300)
   set_property(TEST unit_run_push_release_test APPEND PROPERTY LABELS "unit")
   if (SIMANEAT_DATAFLOW_SOURCE_DIR)
@@ -930,7 +942,8 @@ endif()
 # backend as the torture test is. On Dataflow also which tensors are wrapped and which copied.
 if (NOT unit_run_push_wrap_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   add_pipeline_test(unit_run_push_wrap_test
-    ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_run_push_wrap_test.cpp)
+    SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_run_push_wrap_test.cpp
+    ARGS --backend=gstreamer)
   set_tests_properties(unit_run_push_wrap_test PROPERTIES TIMEOUT 300)
   set_property(TEST unit_run_push_wrap_test APPEND PROPERTY LABELS "unit")
   if (SIMANEAT_DATAFLOW_SOURCE_DIR)
@@ -3552,28 +3565,27 @@ endforeach()
 target_link_libraries(unit_sima_plugins_test PRIVATE SimaScheduler::frontend)
 
 # ------------------------------------------------------------------------------ H0 C4: the H0-scope
-# tests a second time, on the Dataflow backend
-# ------------------------------------------------------------------------------ Each test below is
-# built a second time as <name>_dataflow, from its own sources unchanged plus
-# support/select_dataflow_backend.cpp, whose static initializer selects the Dataflow backend
+# tests a second time, on the GStreamer backend
+# ------------------------------------------------------------------------------ With the runtime
+# in the build the default backend is Dataflow, so each test below, unchanged, runs on Dataflow.
+# It is built a second time as <name>_gstreamer, from its own sources unchanged plus
+# support/select_gstreamer_backend.cpp, whose static initializer selects the GStreamer backend
 # (set_backend) before main() as an application's first call would; it is registered with the
-# original's properties and the label `dataflow`. Every Run of such a process is on Dataflow: a
-# graph the Dataflow backend does not carry (fan-in and Combine, custom(), realtime links, sources)
-# fails at its build with the not-carried error, so a block of such a test that builds one fails
-# there, and the list of those failures is what the Dataflow backend has left to carry. Not
-# registered on Dataflow (plan D12): unit_run_overflow_policy_parity_test,
-# unit_run_lifecycle_teardown_test and unit_run_api_matrix_test assert GStreamer internals (buffer
-# holders, pipeline_handle(), RunCore's input worker and stream_close_state, bus messages); the
-# public contracts behind them are checked on Dataflow by unit_dataflow_backend_test,
-# unit_dataflow_endpoints_test, unit_run_torture_test and unit_run_backend_differential_test. Not
-# registered on Dataflow (H0c): graph_migration_phaseA3_branch_helper_test, whose one Run (the
-# Branch helper block) asserts the pushed TensorBuffer on both outputs: on Dataflow a fan-out
-# returns a projected Sample, not the pushed TensorBuffer, until W-wrap (zero-copy push, W2). Its
-# Branch topology runs on Dataflow in unit_dataflow_endpoints_test (elided_boundaries).
+# original's properties and the label `gstreamer`. Every Run of the first process is on Dataflow:
+# a graph the Dataflow backend does not carry (fan-in and Combine, custom(), realtime links,
+# sources) fails at its build with the not-carried error, and a deprecated Run form fails at its
+# call, so a block of such a test that builds one or calls one fails there; the list of those
+# failures is what the Dataflow backend has left to carry. The second process shows that the
+# GStreamer backend still passes the same test. Not registered a second time:
+# unit_run_overflow_policy_parity_test, unit_run_lifecycle_teardown_test and
+# unit_run_api_matrix_test assert GStreamer internals (buffer holders, pipeline_handle(),
+# RunCore's input worker and stream_close_state, bus messages) and fail on Dataflow by
+# construction; the public contracts behind them are checked on Dataflow by
+# unit_dataflow_backend_test, unit_dataflow_endpoints_test, unit_run_torture_test and
+# unit_run_backend_differential_test.
 # async_stream_test pushes queue_depth (50) frames before its first pull, with Output max_buffers =
 # 8: on Dataflow the one link holds max(queue_depth, max_buffers) = 50 messages, the deeper of
 # GStreamer's input queue and appsink (DataflowGraphCompiler.cpp, derive_config).
-# perf_runtime_graph_async_rgb_test has no ctest entry to duplicate (PERF_TARGETS are run directly).
 if (SIMANEAT_DATAFLOW_SOURCE_DIR)
   foreach(_h0_test
       graph_migration_phase1_graph_api_surface_test
@@ -3598,29 +3610,29 @@ if (SIMANEAT_DATAFLOW_SOURCE_DIR)
     get_target_property(_h0_libraries ${_h0_test} LINK_LIBRARIES)
     get_target_property(_h0_includes ${_h0_test} INCLUDE_DIRECTORIES)
     get_target_property(_h0_definitions ${_h0_test} COMPILE_DEFINITIONS)
-    add_executable(${_h0_test}_dataflow ${_h0_sources}
-      ${CMAKE_CURRENT_SOURCE_DIR}/support/select_dataflow_backend.cpp)
-    add_dependencies(${_h0_test}_dataflow prepare_test_fixtures)
+    add_executable(${_h0_test}_gstreamer ${_h0_sources}
+      ${CMAKE_CURRENT_SOURCE_DIR}/support/select_gstreamer_backend.cpp)
+    add_dependencies(${_h0_test}_gstreamer prepare_test_fixtures)
     if (_h0_libraries)
-      target_link_libraries(${_h0_test}_dataflow PRIVATE ${_h0_libraries})
+      target_link_libraries(${_h0_test}_gstreamer PRIVATE ${_h0_libraries})
     endif()
     if (_h0_includes)
-      target_include_directories(${_h0_test}_dataflow PRIVATE ${_h0_includes})
+      target_include_directories(${_h0_test}_gstreamer PRIVATE ${_h0_includes})
     endif()
     if (_h0_definitions)
-      target_compile_definitions(${_h0_test}_dataflow PRIVATE ${_h0_definitions})
+      target_compile_definitions(${_h0_test}_gstreamer PRIVATE ${_h0_definitions})
     endif()
-    set_target_properties(${_h0_test}_dataflow PROPERTIES
+    set_target_properties(${_h0_test}_gstreamer PROPERTIES
       INSTALL_RPATH "$ORIGIN/../..;${CMAKE_INSTALL_RPATH}")
-    install(TARGETS ${_h0_test}_dataflow RUNTIME DESTINATION lib/sima-neat/tests COMPONENT extras)
-    simaneat_add_test(NAME ${_h0_test}_dataflow COMMAND ${_h0_test}_dataflow)
+    install(TARGETS ${_h0_test}_gstreamer RUNTIME DESTINATION lib/sima-neat/tests COMPONENT extras)
+    simaneat_add_test(NAME ${_h0_test}_gstreamer COMMAND ${_h0_test}_gstreamer)
     foreach(_h0_prop LABELS ENVIRONMENT TIMEOUT SKIP_RETURN_CODE RESOURCE_LOCK)
       get_test_property(${_h0_test} ${_h0_prop} _h0_value)
       if (_h0_value)
-        set_property(TEST ${_h0_test}_dataflow PROPERTY ${_h0_prop} "${_h0_value}")
+        set_property(TEST ${_h0_test}_gstreamer PROPERTY ${_h0_prop} "${_h0_value}")
       endif()
     endforeach()
-    set_property(TEST ${_h0_test}_dataflow APPEND PROPERTY LABELS "dataflow")
+    set_property(TEST ${_h0_test}_gstreamer APPEND PROPERTY LABELS "gstreamer")
   endforeach()
 endif()
 add_subdirectory(qualification)

@@ -102,7 +102,11 @@ def _pull(run: pn.Run, *args):
     return run.pull(*args)
 
 
-_NOT_ON_DATAFLOW = "It does not work on the Dataflow backend."
+def _not_on_dataflow() -> str:
+  """The sentence a deprecation warning ends with: Dataflow is the default where the build has it."""
+  if _dataflow_available():
+    return "It does not work on the Dataflow backend, which is the default."
+  return "It does not work on the Dataflow backend."
 
 
 def _refused_on_dataflow(call, form: str, replacement: str):
@@ -176,9 +180,11 @@ def test_backend_setting():
   assert pn.backend() == fixed
   assert {m.name for m in pn.RunBackend} == {"Dataflow", "GStreamer"}
   assert not hasattr(pn.RunOptions(), "backend")
-  # Before the first build, in a process of its own: the default, and any number of sets.
+  # Before the first build, in a process of its own: the default (Dataflow where the build has
+  # it), and any number of sets.
+  default = "Dataflow" if _dataflow_available() else "GStreamer"
   values = ["GStreamer"] + (["Dataflow", "GStreamer", "Dataflow"] if _dataflow_available() else [])
-  script = "import pyneat as pn\nassert pn.backend() == pn.RunBackend.GStreamer\n" + "".join(
+  script = f"import pyneat as pn\nassert pn.backend() == pn.RunBackend.{default}\n" + "".join(
       f"pn.set_backend(pn.RunBackend.{v})\nassert pn.backend() == pn.RunBackend.{v}\n"
       for v in values)
   child = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True,
@@ -412,7 +418,7 @@ def test_pull_is_deprecated_once_per_call_site(backend):
     deprecations = [w for w in caught if issubclass(w.category, DeprecationWarning)]
     assert len(deprecations) == 2, [str(w.message) for w in caught]
     assert all("pull_result" in str(w.message) for w in deprecations)
-    assert all(str(w.message).endswith(_NOT_ON_DATAFLOW) for w in deprecations)
+    assert all(str(w.message).endswith(_not_on_dataflow()) for w in deprecations)
     assert all(w.filename == __file__ for w in deprecations)
     assert all(isinstance(s, pn.Sample) for s in pulled)
     assert [_bytes(pn.to_tensor(s)) for s in pulled] == [
@@ -452,7 +458,7 @@ def test_pull_tensors_is_deprecated_once_per_call_site(backend, capfd):
     deprecations = [w for w in caught if issubclass(w.category, DeprecationWarning)]
     assert len(deprecations) == 2, [str(w.message) for w in caught]
     assert all("Run.pull_tensors()" in str(w.message) for w in deprecations)
-    assert all(str(w.message).endswith(_NOT_ON_DATAFLOW) for w in deprecations)
+    assert all(str(w.message).endswith(_not_on_dataflow()) for w in deprecations)
     assert all("pull_result" in str(w.message) for w in deprecations)
     assert all(w.filename == __file__ for w in deprecations)
     # Unchanged: a list of Tensors per item.

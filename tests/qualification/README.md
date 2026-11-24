@@ -30,13 +30,16 @@ takes first.
 | `compare.cpp` | `neat_qualification_compare`: one backend's records of one component (public API only) |
 | `qualify.py` | runs both tools, compares two processes' records, judges against the two JSON files; `selftest` checks its own rules |
 | `make_census_corpus.py` | the census corpus: the packages with the MLA program's section contents zeroed past each section's header |
-| `launch_script.py` | runs a catalogue script unchanged after `pyneat.set_backend(...)` |
+| `launch_script.py` | runs a catalogue script unchanged after `pyneat.set_backend(...)`, or with `--backend default` after no call at all |
 | `scripts.json` | tier T3: per model, the registry's accuracy dataset, which script takes `--resources`, what `performance.py` asks of the benchmark and how `accuracy.py` builds its Models; the report fields that are measurements; the `--limit` |
 | `make_scripts_catalogue.py` | writes the `datasets` and `models` of `scripts.json` from a checkout of the Models registry (reads files, runs nothing) |
 
 ## Forms and records
 
-The comparator drives the customer's forms on each backend in a process of its own (`set_backend` first):
+The comparator drives the customer's forms on each backend in a process of its own. The GStreamer process
+calls `set_backend` first (the remedy every refusal names); the Dataflow process selects nothing, as a
+customer's unchanged program, and the judge requires that it ran on Dataflow, the default (the process
+record's `runs_on`). The forms:
 `graph` (a Graph of the Model's `preprocess()`, `inference()`, `postprocess()` with the Model's placement
 options: lockstep, eight frame sizes, `Run::pull(std::chrono::milliseconds)`, free-running), `model`
 (`Model::build(seed)` + Runner, lockstep and sizes; free-running on `{queue_depth 4, Block, ZeroCopy}`),
@@ -75,8 +78,10 @@ in place (1.06-1.10 ms over a copy) against 6.4 ms; the comparator hashed 530 MB
 
 The customer programs the catalogue has are each model's `scripts/performance.py` and `scripts/accuracy.py`.
 `qualify.py scripts` runs them byte for byte as the registry holds them, each run a process of its own, on
-GStreamer and on Dataflow. The backend is chosen outside the script: `launch_script.py` calls
-`pyneat.set_backend(...)` and then runs the script with `runpy` as `__main__` with the script's own arguments.
+GStreamer and on Dataflow. The backend is chosen outside the script: for the GStreamer run `launch_script.py`
+calls `pyneat.set_backend(...)`; for the Dataflow run it calls nothing (`--backend default`), as the customer's
+unchanged script, and the judge requires that the run was on Dataflow, the default (the launcher's record). It
+then runs the script with `runpy` as `__main__` with the script's own arguments.
 The arguments are the ones the registry's `run_model_performance.sh` and `run_model_accuracy.sh` give:
 `--mpk <archive>` (`<component>=<archive>` each for a multi-component model and for every `accuracy.py`),
 `--dataset <source id>=<extracted directory>` (the model's first accuracy dataset, looking through a single

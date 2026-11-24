@@ -218,11 +218,12 @@ constexpr const char* kDeprecatedForms[] = {
     "Run::pull_samples(std::string_view, int)"};
 
 // Run's ten deprecated forms, each called twice (H0 C5). On GStreamer each works and prints one
-// "[WARN] Run::<form> is deprecated ...; use Run::...  It does not work on the Dataflow backend."
-// line however often it is called (the warnings are once per process: the first case of the
-// process). On Dataflow each fails at the call, before anything is pushed or pulled, with the
-// not-carried error that names the replacement and the GStreamer backend, and the Run ends with
-// that error (each form on a Run of its own): Run::last_error() and every later pull give it.
+// "[WARN] Run::<form> is deprecated ...; use Run::...  It does not work on the Dataflow backend,
+// which is the default." line however often it is called (the warnings are once per process: the
+// first case of the process). On Dataflow each fails at the call, before anything is pushed or
+// pulled, with the not-carried error that names the replacement and the GStreamer backend, and the
+// Run ends with that error (each form on a Run of its own): Run::last_error() and every later pull
+// give it.
 void deprecated_forms() {
   InputOptions image;
   image.payload_type = PayloadType::Image;
@@ -298,8 +299,9 @@ void deprecated_forms() {
                         std::to_string(n) + " times):\n" + text);
   }
   require(lines_starting_with(text, "[WARN] Run::") == 10, "no other Run warning:\n" + text);
-  require(text.find(". It does not work on the Dataflow backend.\n") != std::string::npos,
-          "the warning says the form does not work on the Dataflow backend:\n" + text);
+  require(text.find(". It does not work on the Dataflow backend, which is the default.\n") !=
+              std::string::npos,
+          "the warning says the form does not work on the default backend:\n" + text);
 }
 
 // The options without a counterpart on this backend. An appsrc's own (is_live, do_timestamp,

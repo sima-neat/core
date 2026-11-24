@@ -2,6 +2,7 @@
 
 #include "neat/runtime.h"
 #include "pipeline/ErrorCodes.h"
+#include "pipeline/internal/BackendSetting.h"
 #include "pipeline/internal/DataflowNotCarried.h"
 #include "pipeline/NeatError.h"
 #include "pipeline/internal/ErrorUtil.h"
@@ -74,6 +75,12 @@ void throw_deprecated_on_dataflow(std::string_view form, std::string_view replac
   }
 }
 
+const char* deprecated_not_on_dataflow() noexcept {
+  return pipeline_internal::has_dataflow_backend()
+             ? "It does not work on the Dataflow backend, which is the default."
+             : "It does not work on the Dataflow backend.";
+}
+
 void deprecated_call(DeprecatedRunApi api, RunCore* run) {
   const auto index = static_cast<std::size_t>(api);
   if (index >= kForms) {
@@ -87,7 +94,7 @@ void deprecated_call(DeprecatedRunApi api, RunCore* run) {
   }
   std::fprintf(stderr,
                "[WARN] %s is deprecated and will be removed in the next release; use %s. %s\n",
-               kTable[index].form, kTable[index].replacement, kDeprecatedNotOnDataflow);
+               kTable[index].form, kTable[index].replacement, deprecated_not_on_dataflow());
 }
 
 } // namespace simaai::neat::runtime

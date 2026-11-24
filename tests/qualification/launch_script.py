@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """Run a catalogue script unchanged on a chosen backend (README.md, tier T3).
 
-  launch_script.py --backend gstreamer|dataflow [--record <file.json>] -- <script.py> [script args...]
+  launch_script.py --backend gstreamer|dataflow|default [--record <file.json>] -- <script.py> [script args...]
 
 The script file is not edited and no environment variable is involved: this launcher calls
 pyneat.set_backend(...) first, as a customer's program would, and then runs the script with
 runpy.run_path(script, run_name="__main__") and the script's own arguments (sys.argv as the script
-expects it, its directory first on sys.path). Without the launcher a script runs on the default
-backend. --record writes what the run did: backend, exit status, wall time, and the exception's
-type and text if one escaped (`error` is the text alone, which qualify.py reads as the one
-not-carried form), for qualify.py to put beside the other backend's run. The record is written
+expects it, its directory first on sys.path). --backend default calls nothing: the script runs as
+it does without the launcher, on the default backend, Dataflow (the record's "set_backend" says
+which backend that was). --record writes what the run did: backend, exit status, wall time, and the
+exception's type and text if one escaped (`error` is the text alone, which qualify.py reads as the
+one not-carried form), for qualify.py to put beside the other backend's run. The record is written
 before the script starts too, so a run that dies without unwinding leaves its backend and command.
 """
 import argparse
@@ -27,14 +28,15 @@ def main():
         sys.exit(__doc__)
     split = argv.index('--')
     ap = argparse.ArgumentParser()
-    ap.add_argument('--backend', choices=('gstreamer', 'dataflow'), required=True)
+    ap.add_argument('--backend', choices=('gstreamer', 'dataflow', 'default'), required=True)
     ap.add_argument('--record')
     args = ap.parse_args(argv[:split])
     script, script_args = argv[split + 1], argv[split + 2:]
 
     import pyneat  # the installed package: the launcher adds nothing to it
-    pyneat.set_backend(pyneat.RunBackend.GStreamer if args.backend == 'gstreamer'
-                       else pyneat.RunBackend.Dataflow)
+    if args.backend != 'default':
+        pyneat.set_backend(pyneat.RunBackend.GStreamer if args.backend == 'gstreamer'
+                           else pyneat.RunBackend.Dataflow)
 
     record = {'backend': args.backend, 'script': os.path.abspath(script), 'args': script_args,
               'set_backend': str(pyneat.backend())}

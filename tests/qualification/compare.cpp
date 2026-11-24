@@ -1,7 +1,9 @@
 // neat_qualification_compare: one process of the qualification harness's comparator (README.md).
 //
-// A process runs on one backend: --backend selects it with simaai::neat::set_backend before
-// anything is built. For one component package and one option view it drives the customer's entry
+// A process runs on one backend: --backend gstreamer|dataflow selects it with
+// simaai::neat::set_backend before anything is built, and --backend default selects nothing, as a
+// customer's unchanged program (the process record's "runs_on" says which backend that is: the
+// default, Dataflow). For one component package and one option view it drives the customer's entry
 // forms with fixed inputs and writes one JSON line per event: each build's outcome, every pulled
 // Sample's fields, every output tensor's metadata and the XXH64 of its dense bytes, each run's
 // MeasureReport counters, the execution plan, the benchmark report's fields. It judges nothing:
@@ -25,7 +27,8 @@
 // frame's index. The last record (done) also says what the process holds of GStreamer at its end
 // (tests/support/gstreamer_footprint.h): a process on Dataflow must hold nothing.
 //
-//   neat_qualification_compare --backend gstreamer|dataflow --package <tar.gz> --opts <file|->
+//   neat_qualification_compare --backend gstreamer|dataflow|default --package <tar.gz> --opts
+//   <file|->
 //       --images <dir> --out <file.jsonl> [--forms graph] [--frames 200] [--timeout-ms 20000]
 //       [--route full|pre] [--hash-bench] [--idle-pull]
 // Scenarios of the graph form: lock, lock_tl (16 more frames on the same Run through
@@ -1186,13 +1189,15 @@ int main(int argc, char** argv) {
   c.args = q::Args::parse(argc, argv);
   const q::Args& a = c.args;
   if (!a.has("backend") || !a.has("package") || !a.has("out")) {
-    std::cerr
-        << "usage: neat_qualification_compare --backend gstreamer|dataflow --package <tar.gz> "
-           "--opts <file|-> --images <dir> --out <file.jsonl> [--forms graph,...]\n";
+    std::cerr << "usage: neat_qualification_compare --backend gstreamer|dataflow|default --package "
+                 "<tar.gz> "
+                 "--opts <file|-> --images <dir> --out <file.jsonl> [--forms graph,...]\n";
     return 2;
   }
-  // The process's backend, before anything is built.
-  set_backend(a.get("backend") == "dataflow" ? RunBackend::Dataflow : RunBackend::GStreamer);
+  // The process's backend, before anything is built; "default": no call, as an unchanged program.
+  if (a.get("backend") != "default") {
+    set_backend(a.get("backend") == "dataflow" ? RunBackend::Dataflow : RunBackend::GStreamer);
+  }
   g_out.open(a.get("out"), std::ios::binary | std::ios::trunc);
   if (!g_out) {
     std::cerr << "cannot write " << a.get("out") << "\n";
@@ -1211,6 +1216,7 @@ int main(int argc, char** argv) {
   {
     q::Obj o;
     o.str("record", "process").str("backend", a.get("backend")).str("package", a.get("package"));
+    o.str("runs_on", backend() == RunBackend::Dataflow ? "dataflow" : "gstreamer");
     o.raw("forms", q::json_strings(forms)).integer("frames", c.frames);
     o.boolean("image", c.set.image).str("frame_format", c.set.image ? c.set.frame_format : "");
     o.raw("options_not_applied", q::json_strings(c.set.not_applied)).str("hash", "xxh64");

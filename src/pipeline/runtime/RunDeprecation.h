@@ -31,9 +31,9 @@ struct RunCore;
 // The application's call of `api` on the Run `run` (null: an empty or closed Run). On the Dataflow
 // backend (the process's: a Run is on the backend the process runs on) it throws
 // throw_deprecated_on_dataflow's error for the form. Otherwise it writes
-// "[WARN] Run::<form> is deprecated ...; use <replacement>. It does not work on the Dataflow
-// backend." to stderr the first time it is called for `api` in this process (any thread), and
-// nothing afterwards.
+// "[WARN] Run::<form> is deprecated ...; use <replacement>. <deprecated_not_on_dataflow()>" to
+// stderr the first time it is called for `api` in this process (any thread), and nothing
+// afterwards.
 void deprecated_call(DeprecatedRunApi api, RunCore* run);
 
 // A deprecated form called on the Dataflow backend. Throws the NeatError
@@ -47,7 +47,9 @@ void deprecated_call(DeprecatedRunApi api, RunCore* run);
 [[noreturn]] void throw_deprecated_on_dataflow(std::string_view form, std::string_view replacement,
                                                RunCore* run);
 
-// The sentence a deprecation warning ends with.
-constexpr const char* kDeprecatedNotOnDataflow = "It does not work on the Dataflow backend.";
+// The sentence a deprecation warning ends with: "It does not work on the Dataflow backend, which
+// is the default." in a library built with the Dataflow backend (it is the default there), "It
+// does not work on the Dataflow backend." in one built without it.
+const char* deprecated_not_on_dataflow() noexcept;
 
 } // namespace simaai::neat::runtime

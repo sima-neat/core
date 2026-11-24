@@ -28,7 +28,8 @@
 //                   pushes them (a 1280x720 frame of the view's format, or tensors of the model's
 //                   input specs). A form of a view whose route shape Dataflow does not carry is
 //                   refused in the one not-carried form; the refusal is a scenario like the others
-// Registered with --backend=dataflow only. The model scenarios run where packages are given (a
+// Registered with --backend=dataflow, and once with no argument: a program that selects nothing
+// runs on Dataflow, the default. The model scenarios run where packages are given (a
 // board); without device memory (a host build) the device scenarios are skipped and say so.
 
 #include "model/Model.h"
@@ -507,7 +508,8 @@ int main(int argc, char** argv) {
   }
   const std::vector<ModelCase> models = model_cases(argc, argv);
   return sima_test::run_test("unit_dataflow_gstreamer_free_test", [&] {
-    require(sima_test::on_dataflow(), "registered with --backend=dataflow only");
+    require(sima_test::on_dataflow(),
+            "a process on the Dataflow backend (selected, or the default)");
     untouched("start");
     prewarm();
     cpu_tensors();

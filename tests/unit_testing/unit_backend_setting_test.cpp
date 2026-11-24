@@ -1,6 +1,9 @@
 // The process's backend (neat/runtime.h: set_backend, backend) on the public API. A process runs
 // on one backend, fixed by its first Model constructed or Graph built, so each case is a process
 // of its own (--case=<name>; tests/CMakeLists.txt registers one test per case):
+//   default    a program that selects nothing runs on Dataflow: the setting reads Dataflow, a Run
+//              Dataflow carries runs, a graph it does not carry fails with the not-carried error
+//              (which names set_backend), and GStreamer is then refused with the rule.
 //   dataflow   before anything is built the setting reads back what was set, any number of
 //              times and from several threads; a value that is no backend is refused; a build
 //              takes the setting (a graph Dataflow does not carry fails with the not-carried
@@ -8,13 +11,13 @@
 //              value is then refused with the rule, the same value accepted; the calls that only
 //              the GStreamer backend carries (Graph::validate, Graph::run_rtsp, the source
 //              Graph::run()) fail on Dataflow at the call; a Run that Dataflow carries runs.
-//   gstreamer  a build on the default (GStreamer) fixes it: Dataflow is then refused, and a graph
-//              Dataflow does not carry (a Queue node) runs on GStreamer.
+//   gstreamer  set_backend(GStreamer) before the first build gives GStreamer: the build fixes it,
+//              Dataflow is then refused, and a graph Dataflow does not carry (a Queue node) runs.
 //   race       threads setting both values while another builds that graph: after the build
 //              the other value is refused, and the build ran on the backend the process is fixed
 //              to (on Dataflow it fails with the not-carried error, on GStreamer it builds).
-//   without_dataflow  (a library built without the Dataflow runtime) Dataflow is refused, and the
-//              process runs on GStreamer.
+//   without_dataflow  (a library built without the Dataflow runtime) the default is GStreamer,
+//              Dataflow is refused, and the process runs on GStreamer.
 
 #include "neat/runtime.h"
 #include "nodes/common/Output.h"
@@ -81,8 +84,44 @@ const char* name(RunBackend b) {
   return b == RunBackend::Dataflow ? "Dataflow" : "GStreamer";
 }
 
+// A Run Dataflow carries runs: the pushed bytes come back.
+void round_trip() {
+  Graph g = input_output();
+  Run run = g.build();
+  require(run.push(TensorList{bytes4(7)}), "push");
+  Result<TensorList> out = run.pull(std::chrono::milliseconds(5000));
+  require(static_cast<bool>(out) && out->size() == 1U &&
+              out->front().copy_dense_bytes_tight() == bytes4(7).copy_dense_bytes_tight(),
+          "the pushed bytes come back");
+  run.close();
+}
+
+// A program that selects nothing.
+void default_case() {
+  require(backend() == RunBackend::Dataflow, "the default is Dataflow");
+  round_trip();
+  require(backend() == RunBackend::Dataflow, "the build ran on Dataflow");
+  // What Dataflow does not carry fails, and names the call that selects GStreamer, which comes
+  // too late for this process.
+  bool refused = false;
+  try {
+    (void)with_queue().build(TensorList{bytes4(1)});
+  } catch (const NeatError& e) {
+    const std::string text = e.what();
+    refused = text.find("node Queue is not carried by the Dataflow backend") != std::string::npos &&
+              text.find(kHint) != std::string::npos;
+    require(refused, "the not-carried error and its hint: " + text);
+  }
+  require(refused, "a graph Dataflow does not carry fails at its build");
+  require_neat_error([] { set_backend(RunBackend::GStreamer); }, error_codes::kOptionOutOfRange,
+                     "simaai::neat::set_backend(RunBackend::GStreamer): a process runs on one "
+                     "backend, and this one runs on the Dataflow backend since its first Model was "
+                     "constructed or its first Graph built");
+  set_backend(RunBackend::Dataflow);
+}
+
 void dataflow_case() {
-  require(backend() == RunBackend::GStreamer, "the default is GStreamer");
+  require(backend() == RunBackend::Dataflow, "the default is Dataflow");
   for (int i = 0; i < 3; ++i) {
     set_backend(RunBackend::Dataflow);
     require(backend() == RunBackend::Dataflow, "set Dataflow, read Dataflow");
@@ -137,23 +176,23 @@ void dataflow_case() {
                          std::string(kHint));
 
   // A Run Dataflow carries runs.
-  Graph g = input_output();
-  Run run = g.build();
-  require(run.push(TensorList{bytes4(7)}), "push");
-  Result<TensorList> out = run.pull(std::chrono::milliseconds(5000));
-  require(static_cast<bool>(out) && out->size() == 1U &&
-              out->front().copy_dense_bytes_tight() == bytes4(7).copy_dense_bytes_tight(),
-          "the pushed bytes come back");
-  run.close();
+  round_trip();
 }
 
-void gstreamer_case() {
-  require(backend() == RunBackend::GStreamer, "the default is GStreamer");
+// `selected`: the program called set_backend(GStreamer) (false in a library without Dataflow,
+// whose default it is).
+void gstreamer_case(bool selected = true) {
+  if (selected) {
+    set_backend(RunBackend::GStreamer);
+  }
+  require(backend() == RunBackend::GStreamer, "GStreamer before the first build");
   Graph g = with_queue();
   Run run = g.build(TensorList{bytes4(1)});
-  require_neat_error([] { set_backend(RunBackend::Dataflow); }, error_codes::kOptionOutOfRange,
-                     "this one runs on the GStreamer backend since its first Model was "
-                     "constructed or its first Graph built");
+  if (selected) {
+    require_neat_error([] { set_backend(RunBackend::Dataflow); }, error_codes::kOptionOutOfRange,
+                       "this one runs on the GStreamer backend since its first Model was "
+                       "constructed or its first Graph built");
+  }
   set_backend(RunBackend::GStreamer);
   require(run.push(TensorList{bytes4(9)}), "push");
   Result<TensorList> out = run.pull(std::chrono::milliseconds(5000));
@@ -165,8 +204,8 @@ void without_dataflow_case() {
   require_neat_error([] { set_backend(RunBackend::Dataflow); }, error_codes::kOptionOutOfRange,
                      "simaai::neat::set_backend(RunBackend::Dataflow): this libsima_neat was built "
                      "without the Dataflow backend");
-  require(backend() == RunBackend::GStreamer, "the process runs on GStreamer");
-  gstreamer_case();
+  require(backend() == RunBackend::GStreamer, "the default is GStreamer");
+  gstreamer_case(/*selected=*/false);
 }
 
 void race_case() {
@@ -240,7 +279,7 @@ void race_case() {
 } // namespace
 
 int main(int argc, char** argv) {
-  std::string which = "dataflow";
+  std::string which = "default";
   for (int i = 1; i < argc; ++i) {
     const std::string arg = argv[i];
     if (arg.rfind("--case=", 0) == 0) {
@@ -248,7 +287,9 @@ int main(int argc, char** argv) {
     }
   }
   return sima_test::run_test(("unit_backend_setting_test " + which).c_str(), [&] {
-    if (which == "dataflow") {
+    if (which == "default") {
+      default_case();
+    } else if (which == "dataflow") {
       dataflow_case();
     } else if (which == "gstreamer") {
       gstreamer_case();

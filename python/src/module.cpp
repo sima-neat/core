@@ -1540,7 +1540,7 @@ void deprecated_python_call(Run& run, const char* form, const char* replacement,
     simaai::neat::runtime::throw_deprecated_on_dataflow(form, replacement, core.get());
   }
   if (PyErr_WarnEx(PyExc_DeprecationWarning,
-                   (message + " " + simaai::neat::runtime::kDeprecatedNotOnDataflow).c_str(),
+                   (message + " " + simaai::neat::runtime::deprecated_not_on_dataflow()).c_str(),
                    1) != 0) {
     throw nb::python_error();
   }
@@ -5858,7 +5858,8 @@ NB_MODULE(_pyneat_core, m) {
   m.def("prewarm_runtime", &simaai::neat::prewarm_runtime,
         nb::call_guard<nb::gil_scoped_release>());
   m.def("set_backend", &simaai::neat::set_backend, "backend"_a,
-        "Select the backend that runs this process's Models and Graphs (RunBackend). Call it "
+        "Select the backend that runs this process's Models and Graphs (RunBackend): "
+        "RunBackend.Dataflow unless the program selects another. Call it "
         "before the program constructs its first Model or builds its first Graph: that one fixes "
         "the backend for the rest of the process. Afterwards the same value does nothing and the "
         "other raises NeatError. RunBackend.Dataflow raises NeatError in a build without the "

@@ -53,7 +53,7 @@ std::future<void> prewarm_runtime_async();
 /**
  * @brief Select the backend that runs this process's Models and Graphs.
  *
- * A process runs on one backend, `RunBackend::GStreamer` unless the program selects another. Call
+ * A process runs on one backend, `RunBackend::Dataflow` unless the program selects another. Call
  * this before the program constructs its first `Model` or builds its first `Graph`: every
  * `Model`, `Graph`, `Run`, `Model::Runner` and benchmark of the process then runs on `backend`.
  * This call is the only selector: no option of a Run and no environment variable chooses one.
@@ -65,7 +65,7 @@ std::future<void> prewarm_runtime_async();
  * nothing.
  *
  * `RunBackend::Dataflow` throws `NeatError` in a library built without the Dataflow backend; such
- * a library runs everything on GStreamer.
+ * a library runs everything on GStreamer, which is then the default.
  */
 void set_backend(RunBackend backend);
 

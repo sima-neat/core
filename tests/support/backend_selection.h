@@ -37,10 +37,14 @@ inline std::string arg_value(int argc, char** argv, const std::string& name,
   return fallback;
 }
 
-// Selects the process's backend from --backend=gstreamer|dataflow (GStreamer without one), as an
-// application's first call does, before anything is built.
+// Selects the process's backend from --backend=gstreamer|dataflow, as an application's first call
+// does, before anything is built. Without the argument nothing is selected, as in a program that
+// never calls set_backend: the process runs on the default backend.
 inline simaai::neat::RunBackend select_backend(int argc, char** argv) {
-  const std::string value = arg_value(argc, argv, "backend", "gstreamer");
+  const std::string value = arg_value(argc, argv, "backend");
+  if (value.empty()) {
+    return simaai::neat::backend();
+  }
   if (value != "gstreamer" && value != "dataflow") {
     throw std::runtime_error("--backend=" + value + ": the backends are gstreamer and dataflow");
   }
