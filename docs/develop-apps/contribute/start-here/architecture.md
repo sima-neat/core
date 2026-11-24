@@ -1314,7 +1314,10 @@ Dataflow backend (an opt-in build with `SIMANEAT_DATAFLOW_SOURCE_DIR`, for graph
 with one link and one Fetch per output it feeds. A fan-out (one `Graph::input` handle given
 to several `Graph::output`s, or a `graphs::Branch`) publishes each item once, and every
 output leases the same slot. `push` waits for room on every link without dropping (an
-output with `OutputOptions::drop` evicts its oldest item instead), and `try_push` applies the
+output with `OutputOptions::drop` evicts its oldest item instead); on a graph of named or
+connected endpoints it waits at most 5 s and then returns `false` with nothing published, as on
+GStreamer, and on a plain linear `Input -> ... -> Output` Run until there is room or the Run is
+closed or stopped. `try_push` applies the
 overflow policy on each link and is refused only when every link refuses, before anything is
 copied or kept. Both back the slot with the pushed tensor's own storage, without a copy, when
 it is CPU memory with an owning `TensorBuffer::holder`, laid out exactly as a slot of the input

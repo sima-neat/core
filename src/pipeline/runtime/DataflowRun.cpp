@@ -17,7 +17,9 @@
 // Verbs (WORKER.md 18.1):
 //   push      waits for room on each link of the input and never drops, as GStreamer's input
 //             queue (admit_input_queue_locked); an Output with OutputOptions::drop is lossy for
-//             every push, as appsink drop=true is.
+//             every push, as appsink drop=true is. On a graph Run it waits at most the Run's push
+//             timeout and then returns false with nothing published, as GStreamer's graph ingress
+//             (enqueue_graph_input); a plain linear Run's push waits without one on both.
 //   try_push  each link's policy applies: DroppedIncoming is false and a drop, DroppedOldest true
 //             and a drop, a full Block link false and no drop
 //             (unit_run_overflow_policy_parity_test).

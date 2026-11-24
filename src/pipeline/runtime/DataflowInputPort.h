@@ -338,6 +338,14 @@ private:
   Bound* bound() const noexcept {
     return bound_.load(std::memory_order_acquire);
   }
+  // Until when a blocking push of this Run waits for a slot and for room: now plus the Run's push
+  // timeout (a graph Run), or without a deadline (a plain linear Run, which reads no clock).
+  df::Deadline push_deadline() const {
+    const int timeout_ms = run_.config.push_timeout_ms;
+    return timeout_ms < 0
+               ? df::kNoDeadline
+               : std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+  }
   Bound* wait_bound_slow(df::Deadline deadline);
   Bound* bind_first(std::span<const Tensor> item, const char* where);
   // `where` names the call (Graph::build, `at_build`, or the first push) in the errors of the
@@ -466,8 +474,12 @@ inline DataflowPushOutcome DataflowInputPort::publish_timed(Send&& send, std::in
 //              copied at the binding's layout; a record's fields copied at their offsets;
 //   publish    try_push: the policy push at a passed deadline. push: the waiting push, which
 //              waits for room on every link and never drops; or, when an Output of the input has
-//              OutputOptions::drop, the policy push without a deadline, which waits on the Block
-//              links only and evicts on the DropOldest ones (appsink drop=true).
+//              OutputOptions::drop, the policy push, which waits on the Block links only and
+//              evicts on the DropOldest ones (appsink drop=true).
+// How long a push waits: for the slot and for room it has one deadline, the Run's push timeout
+// (DataflowRunConfig::push_timeout_ms: a graph Run's, after which the push returns false with
+// nothing published, as GStreamer's graph ingress does), or none (a plain linear Run: until there
+// is room, a close_input or a stop).
 inline DataflowPushOutcome DataflowInputPort::publish(Bound& b, const DataflowPushItem& item,
                                                       const df::Stamp& stamp,
                                                       RunAllocation* allocation, bool wrappable,
@@ -475,6 +487,8 @@ inline DataflowPushOutcome DataflowInputPort::publish(Bound& b, const DataflowPu
                                                       const std::type_info* map_fn) {
   const bool block = item.block;
   const char* const where = item.where;
+  // One clock read, by a blocking push of a graph Run only.
+  const df::Deadline room = block ? push_deadline() : df::kNoDeadline;
   df::WriteLoan loan;
   const LentSlot lent(allocation, loan, where);
   const Tensor& first = item.tensors.front();
@@ -523,7 +537,7 @@ inline DataflowPushOutcome DataflowInputPort::publish(Bound& b, const DataflowPu
     const df::Acquire mode = block ? df::Acquire::Block : df::Acquire::Fail;
     alloc_start = dataflow_now_ns();
     df::Result<df::WriteLoan> allocated =
-        b.session.alloc(b.feed, mode, df::kNoDeadline, wrapped ? &wrap : nullptr);
+        b.session.alloc(b.feed, mode, room, wrapped ? &wrap : nullptr);
     if (const df::Error* error = df::failure(allocated)) {
       if (!wrapped || error->code != df::ErrorCode::InvalidArgument) {
         if (!block && wrapped && error->code == df::ErrorCode::Backpressure) {
@@ -535,7 +549,7 @@ inline DataflowPushOutcome DataflowInputPort::publish(Bound& b, const DataflowPu
       // FR15: the runtime refused the wrap itself (dataflow_wrap_layout and wrap_block state its
       // rule, so this is not expected), with the slot returned and nothing kept. The copy.
       wrapped = false;
-      allocated = b.session.alloc(b.feed, mode);
+      allocated = b.session.alloc(b.feed, mode, room);
       if (const df::Error* again = df::failure(allocated)) {
         return {DataflowPushOutcome::Stage::Alloc, *again};
       }
@@ -550,9 +564,9 @@ inline DataflowPushOutcome DataflowInputPort::publish(Bound& b, const DataflowPu
             return b.session.push(b.feed, std::move(loan), stamp, extent, df::Deadline{});
           }
           if (lossy_block_) {
-            return b.session.push(b.feed, std::move(loan), stamp, extent, df::kNoDeadline);
+            return b.session.push(b.feed, std::move(loan), stamp, extent, room);
           }
-          return b.session.push_waiting(b.feed, std::move(loan), stamp, extent, df::kNoDeadline);
+          return b.session.push_waiting(b.feed, std::move(loan), stamp, extent, room);
         },
         alloc_start, alloc_end);
   };

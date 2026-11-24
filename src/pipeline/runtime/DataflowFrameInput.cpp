@@ -190,15 +190,16 @@ DataflowPushOutcome DataflowInputPort::device_push_planes(const DataflowPushItem
       b->wraps && dataflow_planar_frame_wraps(route, frame) &&
       dataflow_device::wrap_tensor(frame, b->binding.spec, b->slot_bytes, b->wrap_mask, wrap);
   const df::Acquire mode = block ? df::Acquire::Block : df::Acquire::Fail;
+  const df::Deadline room = block ? push_deadline() : df::kNoDeadline;
   const std::int64_t alloc_start = dataflow_now_ns();
   df::Result<df::WriteLoan> allocated =
-      b->session.alloc(b->feed, mode, df::kNoDeadline, wrapped ? &wrap : nullptr);
+      b->session.alloc(b->feed, mode, room, wrapped ? &wrap : nullptr);
   if (const df::Error* error = df::failure(allocated)) {
     if (!wrapped || error->code != df::ErrorCode::InvalidArgument) {
       return {DataflowPushOutcome::Stage::Alloc, *error};
     }
     wrapped = false; // the runtime refused the wrap itself: the copy
-    allocated = b->session.alloc(b->feed, mode);
+    allocated = b->session.alloc(b->feed, mode, room);
     if (const df::Error* again = df::failure(allocated)) {
       return {DataflowPushOutcome::Stage::Alloc, *again};
     }
@@ -223,9 +224,9 @@ DataflowPushOutcome DataflowInputPort::device_push_planes(const DataflowPushItem
           return b->session.push(b->feed, std::move(loan), stamp, extent, df::Deadline{});
         }
         if (lossy_block_) {
-          return b->session.push(b->feed, std::move(loan), stamp, extent, df::kNoDeadline);
+          return b->session.push(b->feed, std::move(loan), stamp, extent, room);
         }
-        return b->session.push_waiting(b->feed, std::move(loan), stamp, extent, df::kNoDeadline);
+        return b->session.push_waiting(b->feed, std::move(loan), stamp, extent, room);
       },
       alloc_start, alloc_end);
 }

@@ -518,6 +518,7 @@ DataflowRunConfig derive_config(const Graph& graph, const DataflowGraphView& vie
   const bool graph_path =
       !view.linear || !config.input_names.empty() || !config.output_names.empty();
   config.graph_run = graph_path;
+  config.push_timeout_ms = graph_path ? GraphRuntimeOptions{}.push_timeout_ms : -1;
 
   // RunOptions resolved as GStreamer resolves them for either path, by the same code,
   // resolve_build_opt: a plain linear Run's (prepare_build_input_context, in

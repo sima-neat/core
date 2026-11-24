@@ -145,6 +145,12 @@ struct DataflowRunConfig {
   /// GStreamer builds the same graph as a graph Run (a connected or named graph), not as one
   /// pipeline segment (a plain linear Input -> ... -> Output).
   bool graph_run = false;
+  /// How long a blocking push waits for a slot and for room before it returns false, in ms;
+  /// negative: until there is room, or a close_input or a stop ends the wait. A graph Run's is
+  /// GStreamer's graph-ingress timeout (GraphRuntimeOptions::push_timeout_ms), which GStreamer's
+  /// public push applies there; a plain linear Run's push waits without one, as GStreamer's
+  /// input queue does.
+  int push_timeout_ms = -1;
 };
 
 // "[a, b]": endpoint names in messages.

@@ -19,6 +19,10 @@
 // 4. a producer that calls a deprecated form while a pull waits. On GStreamer the pull gets the
 //    frame. On Dataflow the push throws and the waiting pull returns PullStatus::Error with the
 //    form's error.
+// 5. a graph Run (named endpoints) whose consumer never pulls: the blocked push gives up after
+//    the graph's push timeout (5 s) and returns false, the Run goes on, and a pull then makes
+//    room for the next push. (A plain linear Run's push has no such timeout on either backend:
+//    it waits until there is room, a close_input or a stop.)
 // A stop during a blocked push and during a pending pull is unit_run_torture_test's.
 // A wait that does not end is reported and the process exits at once (std::_Exit), so a hang in
 // one backend shows as a failure, not a ctest timeout.
@@ -361,6 +365,69 @@ void deprecated_push_ends_a_waiting_pull() {
   run.close();
 }
 
+// 5. a graph Run whose consumer never pulls.
+void graph_push_gives_up_after_its_timeout() {
+  InputOptions in;
+  in.payload_type = PayloadType::Image;
+  in.format = FormatTag::RGB;
+  in.memory_policy = InputMemoryPolicy::SystemMemory;
+  in.width = 32;
+  in.height = 24;
+  OutputOptions out;
+  out.max_buffers = 1;
+  Graph g;
+  g.add(nodes::Input("image", in));
+  g.add(nodes::Output("out", out));
+  RunOptions opt;
+  opt.queue_depth = 1;
+  opt.overflow_policy = OverflowPolicy::Block;
+  Run run = g.build(opt);
+  // Frames 1, 2, ... until a push is still waiting after 300 ms.
+  constexpr int kMaxFrames = 64;
+  int accepted = 0;
+  std::shared_ptr<Call<bool>> blocked;
+  Clock::time_point t0;
+  for (; accepted < kMaxFrames && !blocked;) {
+    const Sample s = frame(accepted + 1);
+    t0 = Clock::now();
+    auto push = start<bool>([&run, s] { return run.push("image", Sample{s}); });
+    if (!push->wait(300ms)) {
+      blocked = push;
+      break;
+    }
+    require(push->error.empty() && push->value == true,
+            "graph: a push before the Run filled was refused: " + push->error);
+    ++accepted;
+  }
+  require(blocked != nullptr,
+          "graph: no push blocked within " + std::to_string(kMaxFrames) + " frames");
+  if (!blocked->wait(8000ms)) {
+    hang("graph: the blocked push did not give up within 8 s (the push timeout is 5 s)");
+  }
+  const std::int64_t waited = ms_since(t0);
+  require(blocked->error.empty() && blocked->value == false,
+          "graph: the push that found no room returns false; error='" + blocked->error + "'");
+  require(waited >= 4500 && waited < 8000,
+          "graph: the push gave up after the push timeout; it waited " + std::to_string(waited) +
+              " ms");
+  std::cout << "[INFO] " << backend_name() << ": a graph Run's push gave up after " << waited
+            << " ms with " << accepted << " frames accepted\n";
+  // The Run goes on: its first frame is pulled, and a push finds the room that made.
+  require(run.running() && run.can_push(), "graph: the Run goes on after the refused push");
+  Sample first;
+  PullError err;
+  require(run.pull("out", 5000, first, &err) == PullStatus::Ok && first.frame_id == 1,
+          "graph: the first frame is pulled after the refused push; " + err.message);
+  auto again = start<bool>([&run] { return run.push("image", Sample{frame(77)}); });
+  if (!again->wait(release_budget() + 6000ms)) {
+    hang("graph: a push after a pull made room did not return");
+  }
+  require(again->error.empty() && again->value == true,
+          "graph: a push is accepted once a pull made room; error='" + again->error + "'");
+  run.stop();
+  run.close();
+}
+
 } // namespace
 
 RUN_BACKEND_TEST("unit_run_push_release_test", ([] {
@@ -369,4 +436,5 @@ RUN_BACKEND_TEST("unit_run_push_release_test", ([] {
                    deprecated_pull_ends_a_blocked_push();
                    producer_and_deprecated_consumer();
                    deprecated_push_ends_a_waiting_pull();
+                   graph_push_gives_up_after_its_timeout();
                  }));
