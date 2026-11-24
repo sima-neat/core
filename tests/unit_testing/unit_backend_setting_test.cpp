@@ -180,7 +180,11 @@ void race_case() {
       while (!go.load()) {
         std::this_thread::yield();
       }
-      for (int i = 0; i < 20000; ++i) {
+      // Each setter keeps calling, both values in turn, until it has seen the build return and
+      // called each value once more: the setters are calling when the build fixes the backend,
+      // however long the build takes, and at least one call of each comes after it.
+      int calls_after_build = 0;
+      for (int i = 0; calls_after_build < 2; ++i) {
         const bool was_built = built.load();
         try {
           set_backend((i + t) % 2 == 0 ? RunBackend::Dataflow : RunBackend::GStreamer);
@@ -192,27 +196,33 @@ void race_case() {
             ++refused_before_build;
           }
         }
+        if (was_built) {
+          ++calls_after_build;
+        } else {
+          std::this_thread::yield();
+        }
       }
     });
   }
   go.store(true);
   std::this_thread::sleep_for(std::chrono::milliseconds(1));
-  bool on_dataflow = false;
+  std::string build_error;
   {
     Graph g = with_queue();
     try {
       Run run = g.build(TensorList{bytes4(1)});
       run.close();
     } catch (const NeatError& e) {
-      on_dataflow = std::string(e.what()).find("node Queue is not carried by the Dataflow "
-                                               "backend") != std::string::npos;
-      require(on_dataflow, std::string("the build fails only on Dataflow: ") + e.what());
+      build_error = e.what();
     }
   }
   built.store(true);
   for (auto& t : setters) {
     t.join();
   }
+  const bool on_dataflow = build_error.find("node Queue is not carried by the Dataflow "
+                                            "backend") != std::string::npos;
+  require(build_error.empty() || on_dataflow, "the build fails only on Dataflow: " + build_error);
   const RunBackend fixed = backend();
   require(on_dataflow == (fixed == RunBackend::Dataflow),
           std::string("the build ran on the backend the process is fixed to: ") + name(fixed));
