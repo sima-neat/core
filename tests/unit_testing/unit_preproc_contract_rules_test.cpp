@@ -596,6 +596,47 @@ RUN_TEST(
                                 &original_output, sizeof(original_output)) == 0,
                 "ROI invocation must not mutate the shared model contract");
 
+        // NV12 sources: one channel of height*3/2 rows per frame (luma, then UV).
+        {
+          Model::Options nv12_model_opt = model_opt;
+          nv12_model_opt.preprocess.color_convert.input_format = PreprocessColorFormat::NV12;
+          Model nv12_model(fixture.tar_path, nv12_model_opt);
+          PreprocOptions nv12_opt(nv12_model);
+          require(nv12_opt.compiled_contract != nullptr,
+                  "NV12 model must retain its admitted preproc contract");
+          const auto nv12_admitted = nv12_opt.compiled_contract;
+          require(nv12_admitted->payload.input_img_type == "NV12",
+                  "NV12 model must admit an NV12 preproc source");
+          for (const auto& bad : {std::array<int, 3>{47, 64, 1}, std::array<int, 3>{48, 63, 1},
+                                  std::array<int, 3>{48, 64, 3}}) {
+            bool threw = false;
+            try {
+              (void)pipeline_internal::sima::specialize_preproc_roi_contract(
+                  *nv12_admitted, 2, bad[0], bad[1], bad[2], 2);
+            } catch (const std::invalid_argument&) {
+              threw = true;
+            }
+            require(threw, "NV12 ROI source needs even luma geometry and one channel");
+          }
+          const auto nv12_invocation = pipeline_internal::sima::specialize_preproc_roi_contract(
+              *nv12_admitted, 2, 48, 64, 1, 3);
+          const auto& source = nv12_invocation.payload.input_tensors.front().descriptor();
+          const int admitted_channels = nv12_admitted->payload.input_shapes.empty()
+                                            ? 1
+                                            : nv12_admitted->payload.input_shapes.front().back();
+          require(source.shape.sizes[0] == 2 && source.shape.sizes[1] == 72 &&
+                      source.shape.sizes[2] == 64 && source.shape.sizes[3] == 1 &&
+                      nv12_invocation.payload.input_shapes.front() ==
+                          std::vector<int>({48, 64, admitted_channels}),
+                  "NV12 ROI source carries two frames of 72 rows and keeps luma geometry");
+          require(nv12_invocation.runtime_contract.physical_inputs.front().size_bytes == 9216U &&
+                      nv12_invocation.runtime_contract.logical_inputs.front().stride_bytes ==
+                          std::vector<std::int64_t>({4608, 64, 1, 1}),
+                  "NV12 ROI source binding must cover both frames at one frame pitch");
+          require(nv12_invocation.payload.batch_size == 3,
+                  "NV12 ROI capacity is independent of the source frame count");
+        }
+
         // Explicit batch layouts do not reinterpret unqualified volume descriptors.
         std::uint8_t axes[SIMA_EV_MAX_RANK]{};
         pipeline_internal::sima::tensorsemantics::fill_axis_semantics_from_shape_layout(

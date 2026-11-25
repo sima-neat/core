@@ -150,4 +150,72 @@ RUN_TEST("unit_preprocess_roi_batch_pack_test", ([] {
              require_contains(e, "matching size");
            }
            require(threw_mismatch, "expected mismatched source image geometry to throw");
+
+           // NV12 sources are OpenCV-layout Mats: height*3/2 rows, luma then UV.
+           // Non-contiguous views pack frame by frame without their row padding.
+           cv::Mat nv12_backing0(6, 6, CV_8UC1, cv::Scalar(kPaddingSentinel));
+           cv::Mat nv12_backing1(6, 6, CV_8UC1, cv::Scalar(kPaddingSentinel));
+           cv::Mat nv0 = nv12_backing0(cv::Rect(0, 0, 4, 6));
+           cv::Mat nv1 = nv12_backing1(cv::Rect(0, 0, 4, 6));
+           fill_roi_image(nv0, 5);
+           fill_roi_image(nv1, 50);
+           simaai::neat::InputOptions nv12_opt = src_opt;
+           nv12_opt.format = "NV12";
+           simaai::neat::PreprocessRuntimeMeta nv12_meta = meta;
+           nv12_meta.roi_source_width = 4;
+           nv12_meta.roi_source_height = 4;
+           nv12_meta.roi_source_stride_bytes = 4;
+           nv12_meta.rois = {{0, -1, 1, 3, 3}, {1, 3, 3, 2, 2}};
+           simaai::neat::Tensor nv12 =
+               simaai::neat::stages::internal::make_cpu_packed_preproc_source_batch_for_stage(
+                   std::vector<cv::Mat>{nv0, nv1}, nv12_opt, nv12_meta);
+           require(nv12.shape == std::vector<int64_t>({2, 6, 4, 1}) &&
+                       nv12.strides_bytes == std::vector<int64_t>({24, 4, 1, 1}),
+                   "NV12 source batch must keep each frame's luma and UV rows at one pitch");
+           require(nv12.semantic.image.has_value() &&
+                       nv12.semantic.image->format == simaai::neat::ImageSpec::PixelFormat::NV12,
+                   "NV12 source batch must keep its image format");
+           {
+             simaai::neat::Mapping nv12_mapping = nv12.storage->map(simaai::neat::MapMode::Read);
+             require(nv12_mapping.data != nullptr && nv12_mapping.size_bytes >= 48U,
+                     "NV12 source batch map failed");
+             const auto* nv12_bytes = static_cast<const std::uint8_t*>(nv12_mapping.data);
+             const std::vector<cv::Mat> nv12_refs{nv0, nv1};
+             for (std::size_t n = 0; n < nv12_refs.size(); ++n)
+               for (int y = 0; y < 6; ++y)
+                 for (int x = 0; x < 4; ++x)
+                   require(nv12_bytes[n * 24U + static_cast<std::size_t>(y) * 4U +
+                                      static_cast<std::size_t>(x)] ==
+                               nv12_refs[n].ptr<std::uint8_t>(y)[x],
+                           "NV12 source batch byte layout mismatch");
+           }
+
+           const auto nv12_rejects = [&](const std::vector<cv::Mat>& images,
+                                         const std::string& needle, const char* label) {
+             bool threw = false;
+             try {
+               (void)simaai::neat::stages::internal::make_cpu_packed_preproc_source_batch_for_stage(
+                   images, nv12_opt, nv12_meta);
+             } catch (const std::exception& e) {
+               threw = true;
+               require_contains(e, needle);
+             }
+             require(threw, label);
+           };
+           nv12_rejects({cv::Mat(5, 4, CV_8UC1, cv::Scalar(0))}, "height*3/2 rows",
+                        "NV12 source with a partial UV plane must throw");
+           nv12_rejects({cv::Mat(6, 3, CV_8UC1, cv::Scalar(0))}, "even width",
+                        "NV12 source with an odd width must throw");
+           nv12_rejects({cv::Mat(6, 4, CV_8UC3, cv::Scalar(0, 0, 0))}, "CV_8UC1",
+                        "NV12 source with packed color channels must throw");
+           nv12_rejects({nv0, cv::Mat(9, 4, CV_8UC1, cv::Scalar(0))}, "matching size",
+                        "NV12 source frames of different sizes must throw");
+           bool threw_format = false;
+           try {
+             (void)simaai::neat::stages::internal::make_cpu_packed_preproc_source_batch_for_stage(
+                 std::vector<cv::Mat>{img0}, nv12_opt, nv12_meta);
+           } catch (const std::exception&) {
+             threw_format = true;
+           }
+           require(threw_format, "NV12 input format must not accept packed BGR images");
          }));

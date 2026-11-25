@@ -2411,6 +2411,20 @@ if (NOT preproc_roi_boxdecode_moving_test IN_LIST PIPELINESESSION_TEST_BLACKLIST
 endif()
 
 add_pipeline_test(
+  preproc_roi_nv12_test
+  e2e_pipelines/obj_detection/preproc_roi_nv12_test.cpp
+  e2e_pipelines/e2e_utils.cpp
+  ARGS ${CMAKE_SOURCE_DIR}
+  LOCK_ACCELERATOR
+)
+
+if (NOT preproc_roi_nv12_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+  set_property(TEST preproc_roi_nv12_test APPEND PROPERTY
+    LABELS "e2e;obj_detection;preproc;roi;nv12")
+  set_tests_properties(preproc_roi_nv12_test PROPERTIES TIMEOUT 120)
+endif()
+
+add_pipeline_test(
   yolov8_variant_route_matrix_test
   e2e_pipelines/obj_detection/yolov8_variant_route_matrix_test.cpp
   e2e_pipelines/e2e_utils.cpp
