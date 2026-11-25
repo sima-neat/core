@@ -1474,10 +1474,13 @@ struct PreprocSourceBatchGeometry {
   std::size_t row_bytes = 0;
   std::size_t frame_bytes = 0;
   std::size_t total_bytes = 0;
+  // NV12 frames use OpenCV's layout: one CV_8UC1 Mat of height*3/2 rows, the
+  // luma rows followed by the interleaved UV rows. width/height are luma.
+  bool nv12 = false;
 };
 
 PreprocSourceBatchGeometry preproc_source_batch_geometry(const std::vector<cv::Mat>& inputs,
-                                                         const char* where) {
+                                                         const char* where, bool nv12 = false) {
   const std::string tag = where ? where : "Preproc ROI-list";
   if (inputs.empty()) {
     throw std::invalid_argument(tag + ": inputs must not be empty");
@@ -1495,18 +1498,24 @@ PreprocSourceBatchGeometry preproc_source_batch_geometry(const std::vector<cv::M
   if (first.cols <= 0 || first.rows <= 0) {
     throw std::invalid_argument(tag + ": input image has invalid dimensions");
   }
+  if (nv12 && (first.channels() != 1 || first.rows % 3 != 0 || first.cols % 2 != 0)) {
+    throw std::invalid_argument(
+        tag + ": NV12 ROI source images must be CV_8UC1 with height*3/2 rows (OpenCV NV12 "
+              "layout) and even width and height");
+  }
 
   PreprocSourceBatchGeometry geom;
+  geom.nv12 = nv12;
   geom.width = first.cols;
-  geom.height = first.rows;
+  geom.height = nv12 ? first.rows / 3 * 2 : first.rows;
   geom.channels = first.channels();
   geom.type = first.type();
   geom.row_bytes = static_cast<std::size_t>(geom.width) * static_cast<std::size_t>(geom.channels);
   if (geom.height > 0 && geom.row_bytes > std::numeric_limits<std::size_t>::max() /
-                                              static_cast<std::size_t>(geom.height)) {
+                                              static_cast<std::size_t>(first.rows)) {
     throw std::invalid_argument(tag + ": ROI source batch byte size overflow");
   }
-  geom.frame_bytes = geom.row_bytes * static_cast<std::size_t>(geom.height);
+  geom.frame_bytes = geom.row_bytes * static_cast<std::size_t>(first.rows);
   if (geom.row_bytes == 0U || geom.frame_bytes == 0U ||
       geom.row_bytes > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
     throw std::invalid_argument(tag + ": input image byte geometry is invalid");
@@ -1522,7 +1531,7 @@ PreprocSourceBatchGeometry preproc_source_batch_geometry(const std::vector<cv::M
     if (image.empty()) {
       throw std::invalid_argument(tag + ": input image is empty");
     }
-    if (image.rows != geom.height || image.cols != geom.width || image.type() != geom.type) {
+    if (image.rows != first.rows || image.cols != geom.width || image.type() != geom.type) {
       throw std::invalid_argument(
           tag + ": ROI source batch images must have matching size, type, and channel count");
     }
@@ -1532,8 +1541,8 @@ PreprocSourceBatchGeometry preproc_source_batch_geometry(const std::vector<cv::M
 
 PreprocSourceBatchGeometry validate_preproc_roi_list_request(const std::vector<cv::Mat>& inputs,
                                                              const std::vector<PreprocessRoi>& rois,
-                                                             const char* where) {
-  const PreprocSourceBatchGeometry geom = preproc_source_batch_geometry(inputs, where);
+                                                             const char* where, bool nv12 = false) {
+  const PreprocSourceBatchGeometry geom = preproc_source_batch_geometry(inputs, where, nv12);
   const std::string tag = where ? where : "Preproc ROI-list";
   if (rois.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
     throw std::invalid_argument(tag + ": too many ROIs");
@@ -1559,6 +1568,12 @@ std::string preproc_source_batch_format(const InputOptions& src_opt,
   if (fmt == "GRAY") {
     fmt = "GRAY8";
   }
+  if (geom.nv12 != (fmt == "NV12")) {
+    throw std::invalid_argument(tag + ": NV12 input format requires NV12 source images");
+  }
+  if (geom.nv12) {
+    return fmt;
+  }
   if (geom.channels == 1) {
     if (fmt != "GRAY8") {
       throw std::invalid_argument(tag + ": GRAY8 input format requires CV_8UC1 images");
@@ -1579,14 +1594,20 @@ image_pixel_format_from_preproc_format(const std::string& fmt) {
   if (fmt == "GRAY8") {
     return simaai::neat::ImageSpec::PixelFormat::GRAY8;
   }
+  if (fmt == "NV12") {
+    return simaai::neat::ImageSpec::PixelFormat::NV12;
+  }
   return simaai::neat::ImageSpec::PixelFormat::BGR;
 }
 
 simaai::neat::Tensor make_cpu_packed_preproc_source_batch_tensor(
     const std::vector<cv::Mat>& inputs, const InputOptions& src_opt,
     const PreprocessRuntimeMeta& runtime_meta, const char* where) {
-  const PreprocSourceBatchGeometry geom = preproc_source_batch_geometry(inputs, where);
+  const PreprocSourceBatchGeometry geom =
+      preproc_source_batch_geometry(inputs, where, upper_copy(src_opt.format.str()) == "NV12");
   const std::string fmt = preproc_source_batch_format(src_opt, geom, where);
+  // NV12 frames keep their luma rows followed by their UV rows, as in the Mat.
+  const int rows = geom.nv12 ? geom.height / 2 * 3 : geom.height;
 
   auto storage = simaai::neat::make_cpu_owned_storage(geom.total_bytes);
   {
@@ -1599,7 +1620,7 @@ simaai::neat::Tensor make_cpu_packed_preproc_source_batch_tensor(
     for (std::size_t n = 0; n < inputs.size(); ++n) {
       const cv::Mat& image = inputs[n];
       std::uint8_t* frame = dst + n * geom.frame_bytes;
-      for (int y = 0; y < geom.height; ++y) {
+      for (int y = 0; y < rows; ++y) {
         std::memcpy(frame + static_cast<std::size_t>(y) * geom.row_bytes, image.ptr(y),
                     geom.row_bytes);
       }
@@ -1610,7 +1631,7 @@ simaai::neat::Tensor make_cpu_packed_preproc_source_batch_tensor(
   tensor.storage = storage;
   tensor.dtype = simaai::neat::TensorDType::UInt8;
   tensor.layout = simaai::neat::TensorLayout::HWC;
-  tensor.shape = {static_cast<int64_t>(inputs.size()), geom.height, geom.width, geom.channels};
+  tensor.shape = {static_cast<int64_t>(inputs.size()), rows, geom.width, geom.channels};
   tensor.strides_bytes = {static_cast<int64_t>(geom.frame_bytes),
                           static_cast<int64_t>(geom.row_bytes), static_cast<int64_t>(geom.channels),
                           1};
@@ -1639,6 +1660,27 @@ make_device_packed_preproc_source_batch_tensor(const std::vector<cv::Mat>& input
   std::vector<Segment> segments{{"ifm0", device_bytes}};
   simaai::neat::Tensor device = pipeline_internal::transfer_to_device(
       cpu, simaai::neat::Device{simaai::neat::DeviceType::SIMA_CVU, 0}, &segments);
+  if (cpu.semantic.image && cpu.semantic.image->format == ImageSpec::PixelFormat::NV12) {
+    // Describe the first frame as an NV12 image (Y, then interleaved UV). The
+    // storage keeps every frame at the same pitch; the ROI metadata's source
+    // batch size tells Preproc how many frames it holds.
+    const int64_t height = cpu.shape[1] / 3 * 2, width = cpu.shape[2];
+    simaai::neat::Plane y;
+    y.role = simaai::neat::PlaneRole::Y;
+    y.shape = {height, width};
+    y.strides_bytes = {width, 1};
+    simaai::neat::Plane uv;
+    uv.role = simaai::neat::PlaneRole::UV;
+    uv.shape = {height / 2, width};
+    uv.strides_bytes = {width, 1};
+    uv.byte_offset = height * width;
+    device.shape = {height, width};
+    device.strides_bytes = {width, 1};
+    device.layout = simaai::neat::TensorLayout::HW;
+    device.axis_semantics = {simaai::neat::TensorAxisSemantic::H,
+                             simaai::neat::TensorAxisSemantic::W};
+    device.planes = {y, uv};
+  }
   device.semantic.preprocess = runtime_meta;
   if (GstBuffer* buf = tensor_holder_buffer(device)) {
     (void)write_simaai_preprocess_meta(buf, runtime_meta);
@@ -2484,12 +2526,17 @@ TensorList PreprocRoiList(const std::vector<cv::Mat>& inputs, const simaai::neat
   if (rois.empty()) {
     return {};
   }
-  const PreprocSourceBatchGeometry source_geom =
-      validate_preproc_roi_list_request(inputs, rois, "Preproc ROI-list");
-
   const auto resolved_preproc = model.resolved_preprocess_plan();
+  // NV12 sources are OpenCV-layout Mats (height*3/2 rows); the model's input
+  // format, not the Mat type, selects them.
+  const bool nv12 =
+      resolved_preproc.effective.color_convert.input_format == PreprocessColorFormat::NV12;
+  const PreprocSourceBatchGeometry source_geom =
+      validate_preproc_roi_list_request(inputs, rois, "Preproc ROI-list", nv12);
+
   InputOptions src_opt =
       appsrc_for_mat(inputs.front(), resolved_preproc.effective.color_convert.input_format);
+  src_opt.height = source_geom.height;
   auto base_group =
       simaai::neat::internal::ModelAccess::build_preprocess_nodes_for_input(model, src_opt, true);
   const int roi_capacity = static_cast<int>(rois.size());

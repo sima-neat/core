@@ -1149,6 +1149,27 @@ python_preproc_images_to_cv_mats(const nb::object& images, const simaai::neat::M
   const auto expected = model.resolved_preprocess_plan().effective.color_convert.input_format;
   for (Tensor& tensor : batch.tensors) {
     tensor = tensor.to_cpu_if_needed();
+    if (expected == simaai::neat::PreprocessColorFormat::NV12 && tensor.is_composite()) {
+      // Decoded NV12 tensors (Y and UV planes) become one OpenCV-layout NV12
+      // image of height*3/2 rows; dense (height*3/2, width) arrays need no copy.
+      if (!tensor.is_nv12()) {
+        throw std::runtime_error("pyneat.stages.preproc: NV12 models need NV12 image tensors");
+      }
+      const std::size_t bytes = tensor.nv12_required_bytes();
+      const auto* y = tensor.try_plane(simaai::neat::PlaneRole::Y);
+      if (!y || y->shape.size() < 2U || bytes == 0U) {
+        throw std::runtime_error("pyneat.stages.preproc: NV12 tensor has no Y plane geometry");
+      }
+      const int height = int_dim_or_throw(y->shape[0], "height");
+      const int width = int_dim_or_throw(y->shape[1], "width");
+      cv::Mat packed(height / 2 * 3, width, CV_8UC1);
+      if (static_cast<std::size_t>(packed.total()) != bytes ||
+          !tensor.copy_nv12_contiguous_to(packed.data, bytes)) {
+        throw std::runtime_error("pyneat.stages.preproc: failed to copy NV12 tensor planes");
+      }
+      batch.mats.push_back(std::move(packed));
+      continue;
+    }
     if (!tensor.is_dense()) {
       throw std::runtime_error(
           "pyneat.stages.preproc: ROI/full-frame image inputs must be dense tensors");
@@ -4509,6 +4530,8 @@ NB_MODULE(_pyneat_core, m) {
       "  model:        pyneat.Model whose resolved preprocess route should run.\n"
       "  rois:         Optional list[PreprocessRoi]. When set, output order follows ROI order.\n"
       "  image_format: Optional PixelFormat hint. Use BGR for cv2.imread images, RGB for RGB.\n"
+      "                NV12 models (preprocess.color_convert.input_format = NV12) take\n"
+      "                (height*3/2, width) uint8 NV12 arrays or NV12 pyneat.Tensor frames.\n"
       "  copy:         Copy Python image buffers before running Preproc.\n\n"
       "Returns:\n"
       "  list[Tensor] with dtype/layout selected by the model's preprocess route.",

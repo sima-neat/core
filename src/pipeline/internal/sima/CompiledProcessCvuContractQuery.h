@@ -24,6 +24,7 @@
 #include "pipeline/internal/sima/TensorSemanticsUtil.h"
 
 #include <algorithm>
+#include <cctype>
 #include <limits>
 #include <optional>
 #include <stdexcept>
@@ -62,8 +63,14 @@ inline bool processcvu_contract_primary_output_uses_packed_transport(
 inline CompiledProcessCvuContract
 specialize_preproc_roi_contract(const CompiledProcessCvuContract& admitted, int source_count,
                                 int height, int width, int channels, int roi_capacity) {
+  // An NV12 source frame is one channel of height*3/2 rows: luma, then UV.
+  std::string source_format = admitted.payload.input_img_type;
+  for (char& c : source_format)
+    c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+  const bool nv12 = source_format == "NV12";
   if (source_count <= 0 || source_count > 50 || height <= 0 || width <= 0 ||
       (channels != 1 && channels != 3) || roi_capacity <= 0 || roi_capacity > 50 ||
+      (nv12 && (channels != 1 || height % 2 != 0 || width % 2 != 0)) ||
       admitted.payload.graph_name != "preproc" || !admitted.preproc_single_output_handoff ||
       admitted.payload.batch_size != 1 || admitted.payload.input_tensors.size() != 1U ||
       admitted.payload.output_tensors.size() != 1U ||
@@ -94,10 +101,11 @@ specialize_preproc_roi_contract(const CompiledProcessCvuContract& admitted, int 
        selected_output.stride_bytes.size() != selected_output.shape.size())) {
     throw std::invalid_argument("Preproc ROI-list: inconsistent admitted output descriptor/view");
   }
+  const int rows = nv12 ? height / 2 * 3 : height;
   const auto row_bytes = multiply(static_cast<std::uint64_t>(width), channels);
-  const auto frame_bytes = multiply(row_bytes, height);
+  const auto frame_bytes = multiply(row_bytes, rows);
   const auto source_bytes = multiply(frame_bytes, source_count);
-  const std::vector<int> source_shape{source_count, height, width, channels};
+  const std::vector<int> source_shape{source_count, rows, width, channels};
   std::string detail;
   sima_ev_tensor_desc source_descriptor{};
   if (!tensorsemantics::build_dense_tensor_desc(source_shape, "UINT8", "NHWC", &source_descriptor,
@@ -110,7 +118,12 @@ specialize_preproc_roi_contract(const CompiledProcessCvuContract& admitted, int 
   payload.input_tensors.front() = AuthoredTensorDescriptor(source_descriptor, "UINT8");
   // Public PreprocOptions keeps HWC positional accessors. N is explicit only
   // in the typed/logical source descriptor, not in its image-shape option.
-  payload.input_shapes = {{height, width, channels}};
+  // NV12 keeps the admitted image-channel convention for its luma geometry.
+  const int shape_channels = nv12 && !admitted.payload.input_shapes.empty() &&
+                                     admitted.payload.input_shapes.front().size() == 3U
+                                 ? admitted.payload.input_shapes.front()[2]
+                                 : channels;
+  payload.input_shapes = {{height, width, shape_channels}};
   payload.input_stride = width; // graph-200 RGB/BGR stride is pixels, not bytes
   payload.input_offset = 0;
   payload.batch_size = roi_capacity;
