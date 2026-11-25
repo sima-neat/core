@@ -135,7 +135,7 @@ out = pyneat.stages.preproc(
 | `PreprocessRoi::x`、`y` |，表示原始影像框架中，預處理區域左上角的座標。允許使用負值。|
 | `PreprocessRoi::width`, `height` | ROI 尺寸。兩者都必須為正數。 |
 
-在 ROI 列表呼叫中，所有來源影像都必須具有相同的寬度、高度、OpenCV 類型和通道數。階段 API 支援用於 ROI 列表的 8 位元 RGB/BGR (`CV_8UC3`) 和 GRAY/GRAY8 (`CV_8UC1`) 格式的來源影像。
+在 ROI 列表呼叫中，所有來源影像都必須具有相同的寬度、高度、OpenCV 類型和通道數。階段 API 支援用於 ROI 列表的 8 位元 RGB/BGR (`CV_8UC3`) 和 GRAY/GRAY8 (`CV_8UC1`) 格式的來源影像，以及 [NV12 來源](#nv12-sources) 所述的 NV12 影格。
 
 對於 Python，對於 `cv2.imread` 影像，傳遞 `image_format=pyneat.PixelFormat.BGR`，對於 RGB 陣列，傳遞 `RGB`，對於 HW 灰階陣列，傳遞 `GRAY8`。CHW 張量會被 `pyneat.stages.preproc` 拒絕；在呼叫階段之前，將它們轉換為 HWC 格式。
 
@@ -163,6 +163,41 @@ std::vector<PreprocessRoi> rois = {
 
 將影像中的區域複製，並使用「Preproc pad」值對影像外的區域進行填充。這樣可以保持輸出影像的形狀穩定，並避免在影像邊緣附近出現特殊情況。
 
+## NV12 來源 {#nv12-sources}
+
+解碼後的相機或影片影格通常是 NV12。將模型的輸入格式設為 NV12，並以 OpenCV 的 NV12 佈局傳入每個影格，即可在裝置上裁切：一個 `height * 3 / 2` 列的 `CV_8UC1` Mat，先是亮度列，接著是交錯的 UV 列。寬度與高度必須為偶數。
+
+C++:
+
+```cpp
+Model::Options opt;
+opt.preprocess.color_convert.input_format = PreprocessColorFormat::NV12;
+Model model("/path/to/model.tar.gz", opt);
+
+// 1920x1080 frame: 1080 Y rows, then 540 interleaved UV rows.
+cv::Mat nv12(1080 * 3 / 2, 1920, CV_8UC1, frame_bytes);
+std::vector<PreprocessRoi> rois = {
+    {0, 701, 301, 400, 400},
+    {0, -121, -77, 500, 500},
+};
+TensorList out = stages::Preproc(std::vector<cv::Mat>{nv12}, model, rois);
+```
+
+Python:
+
+```python
+opt = pyneat.ModelOptions()
+opt.preprocess.color_convert.input_format = pyneat.PreprocessColorFormat.NV12
+model = pyneat.Model("/path/to/model.tar.gz", opt)
+
+# nv12 is a (1620, 1920) uint8 array, or a decoded NV12 pyneat.Tensor.
+out = pyneat.stages.preproc([nv12], model, rois=rois)
+```
+
+ROI 座標以亮度像素為單位，可以是奇數或負數；裁切保留影格的色度相位。影格外的像素與 RGB 來源相同，使用 Preproc 的填補值。NV12 以全範圍 BT.601 矩陣轉換，與整幅 NV12 Preproc 相同。輸出仿射將模型座標對應回影格的亮度像素。
+
+NV12 ROI 清單需要支援它的 Kernels 版本，且模型的前處理必須使用預設算術：抗鋸齒縮放、明確的重新縮放係數或量化步長、最近偶數轉換，以及縮放前的色彩轉換都會被拒絕。此階段會像處理 RGB 來源一樣，將每個影格複製到裝置記憶體。
+
 ## 寬螢幕比例和畫面比例
 
 對於 `ResizeMode::Letterbox` 模式，預處理程序會針對每個感興趣區域 (ROI) 計算信箱比例和填充值。因此，一個較高的感興趣區域和一個較寬的感興趣區域可能會產生不同的 `scaled_width`、`scaled_height`、`pad_left` 和 `pad_top` 中繼資料，即使它們共享相同的目標大小。
@@ -178,7 +213,7 @@ std::vector<PreprocessRoi> rois = {
 - Python 的輸入是 uint8 格式的 HW/HWC 圖像，而不是 CHW 格式的張量。
 - 每個感興趣區域 (ROI) 都具有有效的 `batch_index`。
 - 每個感興趣區域（ROI）都具有正的 `width` 和 `height`。
-- 對於 ROI 列表模式，原始影像的格式為 RGB、BGR、GRAY 或 GRAY8。
+- 對於 ROI 列表模式，原始影像的格式為 RGB、BGR、GRAY、GRAY8 或 NV12。
 - 調整後的尺寸模式和正規化方式與模型的訓練前處理方式相符。
 - 下游協調消費者會使用 `tensor.semantic.preprocess` 中繼資料。
 
@@ -188,8 +223,9 @@ std::vector<PreprocessRoi> rois = {
 
 - `preproc_roi_batch_functional_test`
 - `preproc_roi_user_smoke_test`
+- `preproc_roi_nv12_test`
 
-這些功能涵蓋多個影像、多個感興趣區域 (ROI)、超出畫面的填補、調整大小/黑邊處理行為、標準化輸出，以及密集/鑲嵌式的 BF16/INT8 運算路徑。
+這些功能涵蓋多個影像、多個感興趣區域 (ROI)、超出畫面的填補、調整大小/黑邊處理行為、標準化輸出，密集/鑲嵌式的 BF16/INT8 運算路徑，以及與 CPU 參考裁切比對的 NV12 裁切。
 
 ## 請參閱
 

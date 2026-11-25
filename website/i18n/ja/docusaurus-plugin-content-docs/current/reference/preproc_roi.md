@@ -135,7 +135,7 @@ out = pyneat.stages.preproc(
 | `PreprocessRoi::x`, `y` | 署名されたソースフレームの左上座標。負の値も許可されます。 |
 | `PreprocessRoi::width`, `height` | ROIの寸法。どちらも正の値である必要があります。 |
 
-ROIリスト呼び出しで使用するすべてのソース画像は、幅、高さ、OpenCVのタイプ、およびチャンネル数が一致している必要があります。ステージAPIは、ROIリスト用の、パックされた8ビットRGB/BGR（`CV_8UC3`）およびGRAY/GRAY8（`CV_8UC1`）のソース画像をサポートします。
+ROIリスト呼び出しで使用するすべてのソース画像は、幅、高さ、OpenCVのタイプ、およびチャンネル数が一致している必要があります。ステージAPIは、ROIリスト用の、パックされた8ビットRGB/BGR（`CV_8UC3`）およびGRAY/GRAY8（`CV_8UC1`）のソース画像をサポートします。 なお、[NV12 ソース](#nv12-sources)で説明する NV12 フレームにも対応します。
 
 Pythonの場合、`cv2.imread`で読み込んだ画像には`image_format=pyneat.PixelFormat.BGR`を、RGB配列には`RGB`を、HW形式のグレースケール配列には`GRAY8`を渡します。CHW形式のテンソルは`pyneat.stages.preproc`によって拒否されるため、ステージを呼び出す前にHWC形式に変換してください。
 
@@ -163,6 +163,41 @@ std::vector<PreprocessRoi> rois = {
 
 フレーム内の領域はコピーされ、フレーム外の領域は、Preproc パッドの値を使用してパディングされます。これにより、出力形状が安定し、画像の端付近での特別な処理を回避できます。
 
+## NV12 ソース {#nv12-sources}
+
+デコードされたカメラやビデオのフレームは通常 NV12 です。モデルの入力形式を NV12 に設定し、各フレームを OpenCV の NV12 レイアウトで渡すと、デバイス上で切り出せます。これは `height * 3 / 2` 行の `CV_8UC1` Mat 1 つで、輝度の行の後にインターリーブされた UV の行が続きます。幅と高さは偶数である必要があります。
+
+C++:
+
+```cpp
+Model::Options opt;
+opt.preprocess.color_convert.input_format = PreprocessColorFormat::NV12;
+Model model("/path/to/model.tar.gz", opt);
+
+// 1920x1080 frame: 1080 Y rows, then 540 interleaved UV rows.
+cv::Mat nv12(1080 * 3 / 2, 1920, CV_8UC1, frame_bytes);
+std::vector<PreprocessRoi> rois = {
+    {0, 701, 301, 400, 400},
+    {0, -121, -77, 500, 500},
+};
+TensorList out = stages::Preproc(std::vector<cv::Mat>{nv12}, model, rois);
+```
+
+Python:
+
+```python
+opt = pyneat.ModelOptions()
+opt.preprocess.color_convert.input_format = pyneat.PreprocessColorFormat.NV12
+model = pyneat.Model("/path/to/model.tar.gz", opt)
+
+# nv12 is a (1620, 1920) uint8 array, or a decoded NV12 pyneat.Tensor.
+out = pyneat.stages.preproc([nv12], model, rois=rois)
+```
+
+ROI 座標は輝度ピクセル単位で、奇数や負の値も使えます。切り出しはフレームの色差位相を保ちます。フレーム外のピクセルは RGB ソースと同様に Preproc のパディング値になります。NV12 はフルフレームの NV12 Preproc と同じフルレンジ BT.601 行列で変換されます。出力のアフィン変換は、モデル座標をフレームの輝度ピクセルに戻します。
+
+NV12 ROI リストにはそれに対応した Kernels リリースが必要で、モデルの前処理は既定の演算を使う必要があります。アンチエイリアスのリサイズ、明示的なリスケール係数や量子化ステップ、最近接偶数への変換、リサイズ前の色変換は拒否されます。ステージは RGB ソースと同様に、各フレームをデバイスメモリへコピーします。
+
 ## レターボックスとアスペクト比
 
 `ResizeMode::Letterbox` の場合、Preproc は ROI ごとにレターボックスのスケールとパディングを計算します。したがって、縦長の ROI と横長の ROI では、同じターゲットサイズであっても、異なる `scaled_width`、`scaled_height`、`pad_left`、および `pad_top` メタデータが生成される可能性があります。
@@ -178,7 +213,7 @@ std::vector<PreprocessRoi> rois = {
 - Pythonへの入力は、CHWテンソルではなく、uint8形式のHW/HWC画像です。
 - 各関心領域には、有効な`batch_index`が割り当てられています。
 - 各関心領域（ROI）は、正の`width`と`height`を持ちます。
-- ROIリストモードの場合、ソース画像の形式はRGB、BGR、GRAY、またはGRAY8です。
+- ROIリストモードの場合、ソース画像の形式はRGB、BGR、GRAY、GRAY8、またはNV12です。
 - リサイズモードと正規化は、モデルの学習時に使用された前処理と一致します。
 - 下流の座標処理モジュールは、`tensor.semantic.preprocess`メタデータを使用します。
 
@@ -188,8 +223,9 @@ std::vector<PreprocessRoi> rois = {
 
 - `preproc_roi_batch_functional_test`
 - `preproc_roi_user_smoke_test`
+- `preproc_roi_nv12_test`
 
-これらは、複数の画像、複数の関心領域（ROI）、フレーム外のパディング、リサイズ/レターボックス処理、正規化された出力、および高密度/テッセレーションされたBF16/INT8形式の処理を網羅しています。
+これらは、複数の画像、複数の関心領域（ROI）、フレーム外のパディング、リサイズ/レターボックス処理、正規化された出力、高密度/テッセレーションされたBF16/INT8形式の処理、およびCPUの基準クロップと照合したNV12クロップを網羅しています。
 
 ## 関連項目
 

@@ -275,7 +275,7 @@ Use `image_format=pyneat.PixelFormat.BGR` for `cv2.imread` images, `RGB` for RGB
 | Multiple ROIs per image | Supported. Several entries may use the same `batch_index`. |
 | Batched source images | Supported when all source images have matching size, type, and channel count. |
 | Out-of-frame pixels | Supported for RGB/BGR/GRAY images; pixels outside the source bounds are padded with the configured pad value. |
-| Input formats | Runtime ROI-list source images support packed 8-bit RGB/BGR (`CV_8UC3`) and GRAY/GRAY8 (`CV_8UC1`). NV12/I420 ROI lists are intentionally not part of this stage API. |
+| Input formats | Runtime ROI-list source images support packed 8-bit RGB/BGR (`CV_8UC3`), GRAY/GRAY8 (`CV_8UC1`) and, when the model's input format is NV12, NV12 frames in OpenCV's layout (`CV_8UC1`, `height * 3 / 2` rows). I420 ROI lists are not supported. See [Preproc ROI Lists](/reference/preproc_roi#nv12-sources). |
 | Resize behavior | ROIs use the same resize mode, scaling type, aspect-ratio policy, normalization, dtype, and tessellation settings as full-frame Preproc. |
 | Metadata | Each output tensor gets scalar ROI metadata plus an affine mapping from model/preprocessed coordinates back to source-frame coordinates. |
 
