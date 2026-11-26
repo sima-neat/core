@@ -65,6 +65,24 @@
 //     by size: a documented difference). An invocation that reads another's output, a private
 //     buffer, constants or per-frame variants, and such a stage anywhere but behind the MLA, are
 //     not carried.
+//   - A model of several inputs: Model::preprocess(), inference() and what follows, where the pre
+//     stage is one canonical transform per input tensor (a cast or a quantization of each), each
+//     of one input and one output, independent of the others. One push is one frame: its tensors,
+//     one per input in the model's declared order, travel as one message, so nothing pairs
+//     tensors by arrival and every policy of the Run acts on whole frames. The input's port is
+//     one buffer of bytes with each input at a multiple of 64 (DataflowModelRoute::inputs); the
+//     push copies each tensor to its place there. The pre stage is one operator that runs every
+//     invocation per message (soc::KernelOp of several kernels), each one's input a view of the
+//     port's buffer and its output a view of one output buffer; the MLA reads each of its input
+//     buffers as a range of that buffer (soc::MlaOp::Options::pack_inputs: nothing is copied
+//     between the stages). An MLA input buffer longer than the tensor in front of it (the MLA's
+//     padding) is a range longer than the kernel's view at the same place, and its last bytes
+//     are the slot's zeros, as for one input (above). GStreamer forwards the pushed device
+//     tensors to the stage without a copy (one buffer of several memories); here the frame's
+//     bytes are copied once, on the pushing thread. Not carried: an MLA stage of several input
+//     buffers that the application pushes itself (no pre stage in front), a pre stage of several
+//     invocations alone on the route, an invocation that reads another's output, and a batched
+//     model.
 //   - Model::preprocess() of a model whose pre stage is the image preproc (the Kernels package's
 //     "preproc", EV74 only: resize, colour, normalize, quantize and tessellate an RGB or BGR
 //     frame, or an NV12 one), alone or in front of the stages above. GStreamer runs it
@@ -226,13 +244,19 @@ struct DataflowModelStage {
     ::simaai::scheduler::client::TensorSpec tensor;
     std::size_t offset = 0, bytes = 0;
   };
+  // A range of a port's one buffer.
+  struct Range {
+    std::size_t offset = 0, bytes = 0;
+  };
   // A model on the MLA: the admitted MLA ELF, and how many jobs are out at once
-  // (soc::MlaOp::Options::depth). `output_buffers`: a model that writes several output buffers,
-  // each one's place in the stage's one output port (`output_bytes`) and its bytes, in the
-  // model's order (soc::MlaOp::Options::pack_outputs), with the manifest's identity of the
-  // buffer: its carrier in the model's execution plan and where it begins in that carrier, by
-  // which a stage behind names the buffer it reads. Empty: the model writes one output buffer,
-  // which is the port.
+  // (soc::MlaOp::Options::depth). A model of several inputs reads them from the stage's one
+  // input buffer: `inputs` is where each of the model's input buffers lies in it, in the model's
+  // order (soc::MlaOp::Options::pack_inputs). Empty: the buffer is the model's one input.
+  // `output_buffers`: a model that writes several output buffers, each one's place in the
+  // stage's one output port (`output_bytes`) and its bytes, in the model's order
+  // (soc::MlaOp::Options::pack_outputs), with the manifest's identity of the buffer: its carrier
+  // in the model's execution plan and where it begins in that carrier, by which a stage behind
+  // names the buffer it reads. Empty: the model writes one output buffer, which is the port.
   struct Mla {
     struct Buffer {
       std::size_t offset = 0, bytes = 0;
@@ -241,6 +265,7 @@ struct DataflowModelStage {
     };
     std::string model_path;
     std::uint32_t depth = 2;
+    std::vector<Range> inputs;
     std::vector<Buffer> output_buffers;
   };
   // A kernel of the Kernels package: where it runs (the checked recipe's target), and the request
@@ -248,9 +273,10 @@ struct DataflowModelStage {
   // operation's name, its tensors, its parameters. A packed side lists every tensor of the side
   // in the kernel's order, each a view of the port's `input_bytes` or `output_bytes`; `input` or
   // `output` is then not read. An empty list: the side is its one tensor.
-  // A stage of several invocations: this is the first one's request, and `more` the others', in
-  // the stage's order; each invocation has one input and one output, so invocation i's tensors
-  // are packed_inputs[i] and packed_outputs[i] (both sides are packed).
+  // A stage of several invocations (behind the MLA stage, or in front of it for a model of
+  // several inputs): this is the first one's request, and `more` the others', in the stage's
+  // order; each invocation has one input and one output, so invocation i's tensors are
+  // packed_inputs[i] and packed_outputs[i] (both sides are packed).
   struct Invocation {
     std::string operation;
     std::vector<::simaai::scheduler::client::Parameter> parameters;
@@ -325,6 +351,29 @@ struct DataflowModelRoute {
   /// `frames`, and the frames are NV12: the port is one buffer of bytes with the planes at
   /// fixed offsets, and a pushed frame is brought to it by dataflow_planar_frame.
   bool planar_input = false;
+  /// One input of a model of several: what the pushed tensor is (its dtype and exact bytes; its
+  /// shape as the model states it, for messages) and where its bytes lie in the input port's one
+  /// buffer.
+  struct PackedInput {
+    std::string name;
+    TensorDType dtype = TensorDType::UInt8;
+    std::vector<std::int64_t> shape;
+    std::size_t bytes = 0;
+    std::size_t offset = 0;
+  };
+  /// A model of several inputs: one entry per input, in the model's declared order, which is the
+  /// order of a pushed frame's tensors. The port is then one buffer of `input_bytes` bytes
+  /// (`input_shape` is [input_bytes], `input_dtype` UInt8), bound by the route alone whatever
+  /// the seed, and every push takes the packed push (DataflowInputPort::device_push_packed).
+  /// Empty: one input.
+  std::vector<PackedInput> inputs;
+  /// A model of several inputs with BoxDecode behind the MLA and no image preproc in front, whose
+  /// decode takes its image geometry from the frames' preprocess facts (Semantic::preprocess of a
+  /// pushed tensor, as Model::benchmark's inputs carry them): the facts of the build's seed, which
+  /// fixed the Run's decode kernel. A pushed frame states the same facts or is refused at its push
+  /// (check_dataflow_packed_item); GStreamer's stage selects a kernel per frame. Unset on every
+  /// other route.
+  std::optional<PreprocessRuntimeMeta> seed_facts;
   DataflowPulledTensor output;
   std::string text; ///< one line, for the [NEAT] trace and messages
 };
@@ -433,6 +482,22 @@ bool dataflow_planar_frame_wraps(const DataflowModelRoute& route, const Tensor& 
 // the port's plane offsets. False when the tensor's planes cannot be read.
 bool copy_dataflow_planar_frame(const DataflowModelRoute& route, const Tensor& tensor,
                                 std::span<std::byte> slot);
+
+// A route of several inputs (`route.inputs`), before a push of `item`: throws NeatError
+// (misconfig.input_shape) unless the item is one dense tensor per input, in the model's order,
+// each of its input's dtype and exact bytes. With the Model's own input checks in front (a Run a
+// Model built) those have refused such an item already, with GStreamer's texts. On a route whose
+// decode geometry is its seed's (`route.seed_facts`): the not-carried error for a frame that
+// states other preprocess facts, or none.
+void check_dataflow_packed_item(const DataflowModelRoute& route, std::span<const Tensor> item,
+                                const char* where);
+
+// The tensors of `item` (one that check_dataflow_packed_item passed) into `slot`, a slot of the
+// route's input port, each at its input's offset. Bytes of the slot between two inputs are not
+// written. The index of the first tensor whose bytes cannot be read, or the item's size when all
+// were copied.
+std::size_t copy_dataflow_packed_item(const DataflowModelRoute& route, std::span<const Tensor> item,
+                                      std::span<std::byte> slot);
 
 #pragma GCC visibility pop
 

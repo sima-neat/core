@@ -553,8 +553,14 @@ push_as_stage_tensor(DataflowInputPort& port, const DataflowModelRoute& route,
 DataflowPushOutcome push(DataflowInputPort& port, const DataflowPushItem& pushed) {
   const std::span<const Tensor> item = pushed.tensors;
   if (const DataflowModelRoute* const route = port.config().model.get();
-      route && route->kernel_input && item.size() == 1U &&
-      item.front().shape.size() != route->input_shape.size()) [[unlikely]] {
+      route && route->kernel_input &&
+      (!route->inputs.empty() ||
+       (item.size() == 1U && item.front().shape.size() != route->input_shape.size())))
+      [[unlikely]] {
+    if (!route->inputs.empty()) {
+      // A model of several inputs: every push is one frame's tensors into one slot.
+      return port.device_push_packed(pushed);
+    }
     if (std::optional<DataflowPushOutcome> outcome = push_as_stage_tensor(port, *route, pushed)) {
       return *outcome;
     }

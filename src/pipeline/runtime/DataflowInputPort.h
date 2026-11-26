@@ -246,6 +246,15 @@ public:
   // is not used: it carries a frame as the input's own spec states it, and this port's spec is
   // bytes.
   DataflowPushOutcome device_push_planes(const DataflowPushItem& item, std::uint64_t frame_word);
+  // The push of one frame of a model of several inputs (DataflowModelRoute::inputs;
+  // DataflowPackedInput.cpp): `item`'s tensors, one per input in the model's order, copied into
+  // one slot of the input's byte port, each at its input's offset, and published as one message.
+  // Core's checks over the whole item first (the item is the model's inputs; the cross-Run rule;
+  // GStreamer's guard of a device-visible route), then the slot, the copies on the calling
+  // thread, the publish. Nothing of the pushed tensors is kept: they are free when the push
+  // returns. A try_push asks for room before it reads a tensor. The funnel below is not used: it
+  // carries one tensor, or a record into a host port.
+  DataflowPushOutcome device_push_packed(const DataflowPushItem& item);
 
   // Run::alloc: a writable Tensor over a slot of the input's pool. `at` names the call.
   Tensor alloc(const std::string& at);

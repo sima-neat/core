@@ -1,0 +1,451 @@
+// A model of several inputs on the Dataflow backend, on the public API only: Model::build with
+// the model's tensors and its Runner, as the catalogue's applications drive such a model. One
+// push is one frame: its tensors, one per input in the model's declared order. A process runs on
+// one backend (set_backend): the test runs twice, --backend=gstreamer --reference=<file>
+// recording what the comparison rows pull, then --backend=dataflow --reference=<file> running
+// every row and comparing. No runtime type is named.
+// It needs a compiled model package of a model of several Float32 inputs: --model-package
+// <X_mpk.tar.gz>, or SIMA_TEST_INPUTS_MODEL_PACKAGE. Without one the test is skipped (it
+// downloads nothing). LightGlue (four inputs, a pre stage of four invocations on the EV74, an MLA
+// stage of four input buffers) is the one it was written with; the EV74 runs the Kernels firmware.
+// Rows:
+//   frames       four frames of other inputs in rotation, 24 pushes, each through Runner::run:
+//                every output tensor's dtype, shape and bytes, per frame
+//   forms        one frame pushed as a TensorList, as one Sample of its tensors and as a Bundle
+//                of one Sample per tensor: one output each, the frame's
+//   run          Model::run with the frame's tensors: the frame's output
+//   refused      what the Model refuses at a push, with its text: a tensor too few, one too many,
+//                a tensor of another shape, the frame's tensors in another order (where two
+//                inputs differ in shape); the Run takes the next frame after each. And a
+//                frame whose first tensor is in CPU memory, into a Runner of its own:
+//                refused with the words of GStreamer's guard of a device-visible route
+//   threads      two threads push frames of two inputs sets through one Runner while a third
+//                pulls: every output is one of the two frames' outputs and each comes as often
+//                as it was pushed (a frame's tensors are never mixed with another's)
+//   free         RunOptions{queue_depth 4, Block}: a pusher and a puller, 200 frames: every
+//                output in order, each its frame's
+//   keep_latest  RunOptions{queue_depth 1, KeepLatest}: try_push as fast as the calls return,
+//                400 frames: every pulled output is a whole frame's
+//   two_runners  two Runners of the Model alive at once, frames in turn: each output its frame's
+
+#include "model/Model.h"
+#include "pipeline/ErrorCodes.h"
+#include "pipeline/GraphOptions.h"
+#include "pipeline/NeatError.h"
+#include "cli_utils.h"
+#include "support/backend_selection.h"
+#include "test_main.h"
+#include "test_utils.h"
+
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <exception>
+#include <functional>
+#include <iostream>
+#include <map>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace {
+
+using namespace simaai::neat;
+
+constexpr int kSets = 4;
+constexpr int kTimeoutMs = 20000;
+
+// The inputs of frame `set`: one Float32 tensor per input spec, in EV74 memory (as the catalogue's
+// scripts make them) unless `memory` says another, values in [-1, 1) that differ per input and
+// per set.
+TensorList frame_of(const std::vector<TensorSpec>& specs, int set,
+                    TensorMemory memory = TensorMemory::EV74) {
+  TensorList frame;
+  for (std::size_t i = 0; i < specs.size(); ++i) {
+    std::size_t count = 1;
+    for (const std::int64_t dim : specs[i].shape) {
+      count *= static_cast<std::size_t>(dim);
+    }
+    std::vector<float> values(count);
+    std::uint32_t lcg =
+        12345U + static_cast<std::uint32_t>(i) * 7919U + static_cast<std::uint32_t>(set) * 104729U;
+    for (float& value : values) {
+      lcg = lcg * 1664525U + 1013904223U;
+      value = static_cast<float>((lcg >> 8) & 0xFFFFU) / 32768.0F - 1.0F;
+    }
+    frame.push_back(Tensor::from_vector(values, specs[i].shape, memory));
+  }
+  return frame;
+}
+
+// What a pull returned, as one text: every tensor's dtype, shape and bytes.
+void describe(const Sample& sample, std::string& out) {
+  const auto add = [&out](const Tensor& tensor) {
+    out += "{" + sima_test::text(tensor.dtype) + " " + sima_test::text(tensor.shape) + " " +
+           sima_test::bytes_digest(tensor.copy_dense_bytes_tight()) + "}";
+  };
+  if (sample.kind == SampleKind::Bundle) {
+    for (const Sample& field : sample.fields) {
+      describe(field, out);
+    }
+    return;
+  }
+  if (sample.tensor) {
+    add(*sample.tensor);
+  }
+  for (const Tensor& tensor : sample.tensors) {
+    add(tensor);
+  }
+}
+std::string digest(const Sample& sample) {
+  std::string out;
+  describe(sample, out);
+  require(!out.empty(), "a pull returned no tensor");
+  return out;
+}
+std::string digest(const TensorList& tensors) {
+  Sample sample;
+  sample.kind = SampleKind::TensorSet;
+  sample.tensors = tensors;
+  return digest(sample);
+}
+
+struct Fixture {
+  std::string archive;
+  std::vector<TensorSpec> specs;
+  std::vector<TensorList> frames;   // kSets
+  std::vector<std::string> outputs; // per set: the digest of its output, from row `frames`
+};
+
+Model model_of(const Fixture& fx) {
+  Model::Options options;
+  options.preprocess.kind = InputKind::Tensor;
+  return Model(fx.archive, options);
+}
+
+Sample pulled(Model::Runner& runner) {
+  Sample out = runner.pull(kTimeoutMs);
+  require(!out.empty(), "a pull returned nothing within " + std::to_string(kTimeoutMs) + " ms");
+  return out;
+}
+
+void frames(Fixture& fx, sima_test::Reference& ref) {
+  Model model = model_of(fx);
+  Model::Runner runner = model.build(fx.frames[0]);
+  fx.outputs.assign(kSets, std::string());
+  for (int i = 0; i < 24; ++i) {
+    const int set = i % kSets;
+    const std::string got =
+        digest(runner.run(fx.frames[static_cast<std::size_t>(set)], kTimeoutMs));
+    if (fx.outputs[static_cast<std::size_t>(set)].empty()) {
+      fx.outputs[static_cast<std::size_t>(set)] = got;
+      ref.equal("frames.set" + std::to_string(set), got);
+    }
+    require(got == fx.outputs[static_cast<std::size_t>(set)],
+            "frame " + std::to_string(i) + " is not its inputs' output");
+  }
+  for (int a = 0; a < kSets; ++a) {
+    for (int b = a + 1; b < kSets; ++b) {
+      require(fx.outputs[static_cast<std::size_t>(a)] != fx.outputs[static_cast<std::size_t>(b)],
+              "two frames of other inputs give one output: the rows below tell nothing apart");
+    }
+  }
+  runner.close();
+}
+
+void forms(const Fixture& fx) {
+  Model model = model_of(fx);
+  Model::Runner runner = model.build(fx.frames[0]);
+  const auto check = [&](int set, const char* form) {
+    require(digest(pulled(runner)) == fx.outputs[static_cast<std::size_t>(set)],
+            std::string("a frame pushed as ") + form + " is not its inputs' output");
+  };
+  require(runner.push(fx.frames[1]), "push(TensorList)");
+  check(1, "a TensorList");
+  Sample set;
+  set.kind = SampleKind::TensorSet;
+  set.tensors = fx.frames[2];
+  require(runner.push(set), "push(Sample of the tensors)");
+  check(2, "one Sample of its tensors");
+  Sample bundle;
+  for (const Tensor& tensor : fx.frames[3]) {
+    Sample field;
+    field.kind = SampleKind::Tensor;
+    field.tensor = tensor;
+    bundle.push_back(std::move(field));
+  }
+  require(runner.push(bundle), "push(Bundle of a Sample per tensor)");
+  check(3, "a Bundle of one Sample per tensor");
+  runner.close();
+}
+
+void run_once(const Fixture& fx) {
+  Model model = model_of(fx);
+  for (const int set : {2, 0, 2}) {
+    require(digest(model.run(fx.frames[static_cast<std::size_t>(set)], kTimeoutMs)) ==
+                fx.outputs[static_cast<std::size_t>(set)],
+            "Model::run's output is not its inputs'");
+  }
+}
+
+// The text of what `call` throws, without the lines that follow its first (a hint names the
+// backend); "" when it does not throw.
+std::string thrown(const std::function<void()>& call) {
+  try {
+    call();
+  } catch (const std::exception& error) {
+    const std::string text = error.what();
+    return text.substr(0, text.find('\n'));
+  }
+  return {};
+}
+
+void refused(const Fixture& fx, sima_test::Reference& ref) {
+  Model model = model_of(fx);
+  Model::Runner runner = model.build(fx.frames[0]);
+  const auto still_runs = [&](const char* after) {
+    require(digest(runner.run(fx.frames[1], kTimeoutMs)) == fx.outputs[1],
+            std::string("the Run does not take a frame after ") + after);
+  };
+  {
+    TensorList fewer(fx.frames[0].begin(), fx.frames[0].end() - 1);
+    const std::string text = thrown([&] { (void)runner.push(fewer); });
+    require(!text.empty(), "a frame of one tensor too few is pushed");
+    ref.equal("refused.fewer", text);
+    still_runs("a frame of one tensor too few");
+  }
+  {
+    TensorList more = fx.frames[0];
+    more.push_back(fx.frames[0].front());
+    const std::string text = thrown([&] { (void)runner.push(more); });
+    require(!text.empty(), "a frame of one tensor too many is pushed");
+    ref.equal("refused.more", text);
+    still_runs("a frame of one tensor too many");
+  }
+  {
+    // The first input with one element fewer along its last axis.
+    TensorSpec shorter = fx.specs[0];
+    shorter.shape.back() -= 1;
+    TensorList wrong = fx.frames[0];
+    wrong[0] = frame_of({shorter}, 0).front();
+    const std::string text = thrown([&] { (void)runner.push(wrong); });
+    require(!text.empty(), "a frame whose first tensor has another shape is pushed");
+    ref.equal("refused.shape", text);
+    still_runs("a tensor of another shape");
+  }
+  for (std::size_t i = 1; i < fx.specs.size(); ++i) {
+    if (fx.specs[i].shape == fx.specs[0].shape) {
+      continue;
+    }
+    TensorList swapped = fx.frames[0];
+    std::swap(swapped[0], swapped[i]);
+    const std::string text = thrown([&] { (void)runner.push(swapped); });
+    require(!text.empty(), "a frame with two tensors of other shapes exchanged is pushed");
+    ref.equal("refused.order", text);
+    still_runs("two tensors exchanged");
+    break;
+  }
+  runner.close();
+  {
+    // Frame 0 with its first tensor in CPU memory, the same values, into a Runner of its own:
+    // GStreamer's guard of a device-visible route refuses it (without the process's switch for
+    // the copy), and Dataflow refuses it with the guard's words. On GStreamer the refusal comes
+    // from the push; whichever call says it, the words are the guard's.
+    Model::Runner guarded = model.build(fx.frames[0]);
+    TensorList cpu = fx.frames[0];
+    cpu[0] = frame_of({fx.specs[0]}, 0, TensorMemory::CPU).front();
+    std::string text = thrown([&] { (void)guarded.push(cpu); });
+    if (text.empty()) {
+      text = thrown([&] { (void)pulled(guarded); });
+    }
+    require(text.find("CPU-backed Tensor pushed into a device-visible EV74/DMS route") !=
+                std::string::npos,
+            "a frame whose first tensor is in CPU memory is not refused with the guard's words: " +
+                text);
+    guarded.close();
+  }
+}
+
+void threads(const Fixture& fx) {
+  Model model = model_of(fx);
+  RunOptions options;
+  options.queue_depth = 4;
+  options.overflow_policy = OverflowPolicy::Block;
+  Model::Runner runner = model.build(fx.frames[0], Model::RouteOptions{}, options);
+  constexpr int kEach = 150;
+  std::atomic<int> failed{0};
+  const auto pusher = [&](int set) {
+    for (int i = 0; i < kEach; ++i) {
+      if (!runner.push(fx.frames[static_cast<std::size_t>(set)])) {
+        failed.fetch_add(1);
+        return;
+      }
+    }
+  };
+  std::thread first(pusher, 1), second(pusher, 3);
+  std::map<std::string, int> seen;
+  for (int i = 0; i < 2 * kEach; ++i) {
+    ++seen[digest(pulled(runner))];
+  }
+  first.join();
+  second.join();
+  require(failed.load() == 0, "a push from one of two threads returned false");
+  require(seen.size() == 2U && seen[fx.outputs[1]] == kEach && seen[fx.outputs[3]] == kEach,
+          "two threads' frames: " + std::to_string(seen.size()) + " distinct outputs, " +
+              std::to_string(seen[fx.outputs[1]]) + " and " + std::to_string(seen[fx.outputs[3]]) +
+              " of the two frames' (a frame's tensors mixed with another's)");
+  runner.close();
+}
+
+void free_running(const Fixture& fx) {
+  Model model = model_of(fx);
+  RunOptions options;
+  options.queue_depth = 4;
+  options.overflow_policy = OverflowPolicy::Block;
+  Model::Runner runner = model.build(fx.frames[0], Model::RouteOptions{}, options);
+  constexpr int kFrames = 200;
+  std::atomic<bool> push_failed{false};
+  std::thread pusher([&] {
+    for (int i = 0; i < kFrames; ++i) {
+      if (!runner.push(fx.frames[static_cast<std::size_t>(i % kSets)])) {
+        push_failed.store(true);
+        return;
+      }
+    }
+  });
+  int wrong = 0;
+  for (int i = 0; i < kFrames; ++i) {
+    wrong += digest(pulled(runner)) == fx.outputs[static_cast<std::size_t>(i % kSets)] ? 0 : 1;
+  }
+  pusher.join();
+  require(!push_failed.load(), "a blocking push returned false");
+  require(wrong == 0, std::to_string(wrong) + " of " + std::to_string(kFrames) +
+                          " free-running outputs are not their frame's, in order");
+  runner.close();
+}
+
+void keep_latest(const Fixture& fx) {
+  Model model = model_of(fx);
+  RunOptions options;
+  options.queue_depth = 1;
+  options.overflow_policy = OverflowPolicy::KeepLatest;
+  Model::Runner runner = model.build(fx.frames[0], Model::RouteOptions{}, options);
+  constexpr int kFrames = 400;
+  std::atomic<bool> done{false};
+  std::atomic<int> accepted{0};
+  std::thread pusher([&] {
+    for (int i = 0; i < kFrames; ++i) {
+      accepted.fetch_add(runner.try_push(fx.frames[static_cast<std::size_t>(i % kSets)]) ? 1 : 0);
+    }
+    done.store(true);
+  });
+  int pulls = 0, whole = 0;
+  while (true) {
+    const Sample out = runner.pull(done.load() ? 500 : 2000);
+    if (out.empty()) {
+      if (done.load()) {
+        break;
+      }
+      continue;
+    }
+    ++pulls;
+    const std::string got = digest(out);
+    for (const std::string& expected : fx.outputs) {
+      whole += got == expected ? 1 : 0;
+    }
+  }
+  pusher.join();
+  std::cout << "[keep_latest] " << kFrames << " try_push calls, " << accepted.load()
+            << " returned true, " << pulls << " outputs pulled\n";
+  require(pulls > 0 && whole == pulls, std::to_string(pulls - whole) + " of " +
+                                           std::to_string(pulls) +
+                                           " outputs under KeepLatest are no whole frame's");
+  require(pulls <= accepted.load(), "more outputs than accepted pushes");
+  runner.close();
+}
+
+void two_runners(const Fixture& fx) {
+  Model first_model = model_of(fx);
+  Model second_model = model_of(fx);
+  Model::Runner first = first_model.build(fx.frames[0]);
+  Model::Runner second = second_model.build(fx.frames[0]);
+  for (int i = 0; i < 20; ++i) {
+    const int a = i % kSets, b = (i + 1) % kSets;
+    require(first.push(fx.frames[static_cast<std::size_t>(a)]), "push into the first Runner");
+    require(second.push(fx.frames[static_cast<std::size_t>(b)]), "push into the second Runner");
+    require(digest(pulled(second)) == fx.outputs[static_cast<std::size_t>(b)],
+            "the second Runner's output is not its frame's");
+    require(digest(pulled(first)) == fx.outputs[static_cast<std::size_t>(a)],
+            "the first Runner's output is not its frame's");
+  }
+  first.close();
+  second.close();
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+  std::cout.setf(std::ios::unitbuf);
+  std::cerr.setf(std::ios::unitbuf);
+  Fixture fx;
+  sima_test::get_arg(argc, argv, "--model-package", fx.archive);
+  if (const char* staged = std::getenv("SIMA_TEST_INPUTS_MODEL_PACKAGE");
+      fx.archive.empty() && staged) {
+    fx.archive = staged;
+  }
+  if (fx.archive.empty() || !file_exists(fx.archive)) {
+    return skip_test("unit_dataflow_inputs_route_test needs a model package of a model of "
+                     "several inputs: --model-package <X_mpk.tar.gz> or "
+                     "SIMA_TEST_INPUTS_MODEL_PACKAGE");
+  }
+  std::string only;
+  sima_test::get_arg(argc, argv, "--row", only);
+  try {
+    sima_test::select_backend(argc, argv);
+  } catch (const std::exception& e) {
+    std::cerr << "[FAIL] " << e.what() << "\n";
+    return 1;
+  }
+  return sima_test::run_test("unit_dataflow_inputs_route_test", [&] {
+    sima_test::Reference ref = sima_test::Reference::from_args(argc, argv);
+    {
+      const Model model = model_of(fx);
+      fx.specs = model.input_specs();
+    }
+    require(fx.specs.size() > 1U, "the model has one input: the test is of a model of several");
+    for (const TensorSpec& spec : fx.specs) {
+      require(!spec.shape.empty() && !spec.dtypes.empty() &&
+                  spec.dtypes.front() == TensorDType::Float32,
+              "the test makes Float32 inputs of a fixed shape, and the model has another input");
+    }
+    for (int set = 0; set < kSets; ++set) {
+      fx.frames.push_back(frame_of(fx.specs, set));
+    }
+    std::cout << "[inputs] " << fx.specs.size() << " inputs on " << sima_test::backend_name()
+              << "\n";
+    // GStreamer: the comparison rows only (their record); Dataflow: every row.
+    const bool every_row = sima_test::on_dataflow();
+    const auto row = [&](const char* name, const std::function<void()>& body) {
+      if (!only.empty() && only != name && std::string(name) != "frames") {
+        return;
+      }
+      body();
+      std::cout << "[row] " << name << " ok\n";
+    };
+    row("frames", [&] { frames(fx, ref); });
+    row("refused", [&] { refused(fx, ref); });
+    if (every_row) {
+      row("forms", [&] { forms(fx); });
+      row("run", [&] { run_once(fx); });
+      row("threads", [&] { threads(fx); });
+      row("free", [&] { free_running(fx); });
+      row("keep_latest", [&] { keep_latest(fx); });
+      row("two_runners", [&] { two_runners(fx); });
+    }
+    if (only.empty()) {
+      ref.finish();
+    }
+  });
+}

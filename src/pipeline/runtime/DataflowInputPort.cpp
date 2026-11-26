@@ -187,13 +187,22 @@ DataflowInputPort::~DataflowInputPort() = default;
 void DataflowInputPort::bind_at_build(std::span<const Tensor> seed) {
   std::string why;
   Tensor view;
+  if (config_.model && !config_.model->inputs.empty()) {
+    // A model of several inputs: the port is the route's one buffer of the frame's tensors,
+    // whatever the seed (the build's preflight pushes it, and its push says what is wrong with
+    // it).
+    seed = {};
+  }
   if (config_.model && seed.size() == 1U &&
       &dataflow_model_input_view(*config_.model, seed.front(), view) == &view) {
     // A seed without the leading unit axes of the first stage's tensor binds as that tensor.
     seed = std::span<const Tensor>(&view, 1);
   }
-  std::optional<DataflowInputBinding> binding = bind_dataflow_item(
-      config_.input, seed, &why, {run_.config.where.c_str(), error_codes::kInputShape});
+  std::optional<DataflowInputBinding> binding =
+      config_.model && !config_.model->inputs.empty()
+          ? std::nullopt
+          : bind_dataflow_item(config_.input, seed, &why,
+                               {run_.config.where.c_str(), error_codes::kInputShape});
   if (!binding && why.empty() && seed.empty() && config_.model) {
     // A model route binds at the build from what its first stage takes, so that the model, its
     // kernels and the pools are the build's (a refusal is the build's error, never a push's).

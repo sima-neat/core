@@ -236,8 +236,14 @@ std::shared_ptr<RunCore> build_impl(const Graph& graph, const RunOptions& opt, R
   std::string why;
   std::vector<std::optional<DataflowInputBinding>> bindings;
   for (const DataflowInputConfig& input : config.inputs) {
-    bindings.push_back(bind_dataflow_item(input.input, seed.tensors, &why,
-                                          {call.c_str(), error_codes::kInputShape}));
+    // A model of several inputs binds what its route takes, one buffer of a frame's tensors,
+    // whatever the seed's tensors are (the preflight pushes them).
+    const DataflowBindSite site{call.c_str(), error_codes::kInputShape};
+    bindings.push_back(
+        input.model && !input.model->inputs.empty()
+            ? bind_dataflow_item(dataflow_model_input_contract(*input.model, input.input), {}, &why,
+                                 site)
+            : bind_dataflow_item(input.input, seed.tensors, &why, site));
     if (!why.empty()) {
       decline(call.c_str(), {error_codes::kInputShape,
                              "Input " + dataflow_names_text(input.names) +

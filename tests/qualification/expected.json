@@ -769,7 +769,7 @@
   {
    "package": "dfine_n w16a16",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "dfine_n__w16a16__backbone",
@@ -782,34 +782,19 @@
     },
     {
      "id": "dfine_n__w16a16__decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 3 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "dfine_n w16a16",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "dfine_n__w16a16__backbone",
@@ -822,34 +807,19 @@
     },
     {
      "id": "dfine_n__w16a16__decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 3 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "dfine_n w8a8_mixed_w16a16",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "dfine_n__w8a8_mixed_w16a16__backbone",
@@ -862,34 +832,19 @@
     },
     {
      "id": "dfine_n__w8a8_mixed_w16a16__decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 3 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "dfine_n w8a8_mixed_w16a16",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "dfine_n__w8a8_mixed_w16a16__backbone",
@@ -902,34 +857,19 @@
     },
     {
      "id": "dfine_n__w8a8_mixed_w16a16__decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 3 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "dfine_n w8a8_w16a16",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "dfine_n__w8a8_w16a16__backbone",
@@ -942,34 +882,19 @@
     },
     {
      "id": "dfine_n__w8a8_w16a16__decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 3 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "dfine_n w8a8_w16a16",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "dfine_n__w8a8_w16a16__backbone",
@@ -982,29 +907,14 @@
     },
     {
      "id": "dfine_n__w8a8_w16a16__decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 3 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "dinov3_convnext_base w16a16",
@@ -1617,7 +1527,7 @@
   {
    "package": "edgetam w16a16_w8a16_w16a16_w8a8",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "edgetam__w16a16_w8a16_w16a16_w8a8__image_encoder",
@@ -1630,73 +1540,37 @@
     },
     {
      "id": "edgetam__w16a16_w8a16_w16a16_w8a8__mask_decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the A65)",
-     "fact": "it runs 5 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@A65",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     },
     {
      "id": "edgetam__w16a16_w8a16_w16a16_w8a8__memory_attention",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 5 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs"
      ]
     },
     {
      "id": "edgetam__w16a16_w8a16_w16a16_w8a8__memory_encoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'quant' (kernel quant on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "quant@EV74",
       "mla",
       "dequant@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "edgetam w16a16_w8a16_w16a16_w8a8",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "edgetam__w16a16_w8a16_w16a16_w8a8__image_encoder",
@@ -1709,73 +1583,37 @@
     },
     {
      "id": "edgetam__w16a16_w8a16_w16a16_w8a8__mask_decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 5 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     },
     {
      "id": "edgetam__w16a16_w8a16_w16a16_w8a8__memory_attention",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 5 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs"
      ]
     },
     {
      "id": "edgetam__w16a16_w8a16_w16a16_w8a8__memory_encoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'quant' (kernel quant on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "quant@EV74",
       "mla",
       "dequant@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "edgetam w8a8_w8a16_w16a16_w8a8",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "edgetam__w8a8_w8a16_w16a16_w8a8__image_encoder",
@@ -1788,73 +1626,37 @@
     },
     {
      "id": "edgetam__w8a8_w8a16_w16a16_w8a8__mask_decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the A65)",
-     "fact": "it runs 5 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@A65",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     },
     {
      "id": "edgetam__w8a8_w8a16_w16a16_w8a8__memory_attention",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 5 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs"
      ]
     },
     {
      "id": "edgetam__w8a8_w8a16_w16a16_w8a8__memory_encoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'quant' (kernel quant on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "quant@EV74",
       "mla",
       "dequant@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "edgetam w8a8_w8a16_w16a16_w8a8",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "edgetam__w8a8_w8a16_w16a16_w8a8__image_encoder",
@@ -1867,68 +1669,32 @@
     },
     {
      "id": "edgetam__w8a8_w8a16_w16a16_w8a8__mask_decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 5 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     },
     {
      "id": "edgetam__w8a8_w8a16_w16a16_w8a8__memory_attention",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 5 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs"
      ]
     },
     {
      "id": "edgetam__w8a8_w8a16_w16a16_w8a8__memory_encoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'quant' (kernel quant on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "quant@EV74",
       "mla",
       "dequant@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "hrnet_w32 w16a16",
@@ -2061,170 +1827,98 @@
   {
    "package": "lightglue_superpoint w16a16",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "lightglue_superpoint__w16a16__model",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 4 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "lightglue_superpoint w16a16",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "lightglue_superpoint__w16a16__model",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 4 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "lightglue_superpoint w8a8",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "lightglue_superpoint__w8a8__model",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'quant' (kernel quant on the EV74)",
-     "fact": "it runs 4 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "quant@EV74",
       "mla",
       "dequant@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "lightglue_superpoint w8a8",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "lightglue_superpoint__w8a8__model",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'quant' (kernel quant on the EV74)",
-     "fact": "it runs 4 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "quant@EV74",
       "mla",
       "dequant@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "lightglue_superpoint w8a8_mixed",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "lightglue_superpoint__w8a8_mixed__model",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'quant' (kernel quant on the EV74)",
-     "fact": "it runs 4 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "quant@EV74",
       "mla",
       "dequant@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "lightglue_superpoint w8a8_mixed",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "lightglue_superpoint__w8a8_mixed__model",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'quant' (kernel quant on the EV74)",
-     "fact": "it runs 4 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "quant@EV74",
       "mla",
       "dequant@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "lightstereo_l w8a8_mixed",
@@ -2933,7 +2627,7 @@
   {
    "package": "rf_detr_large w8a16_w16a16",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "rf_detr_large__w8a16_w16a16__backbone",
@@ -2946,33 +2640,19 @@
     },
     {
      "id": "rf_detr_large__w8a16_w16a16__decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "rf_detr_large w8a16_w16a16",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "rf_detr_large__w8a16_w16a16__backbone",
@@ -2985,33 +2665,19 @@
     },
     {
      "id": "rf_detr_large__w8a16_w16a16__decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "rf_detr_large w8a8_mixed_w16a16",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "rf_detr_large__w8a8_mixed_w16a16__backbone",
@@ -3024,33 +2690,19 @@
     },
     {
      "id": "rf_detr_large__w8a8_mixed_w16a16__decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "rf_detr_large w8a8_mixed_w16a16",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "rf_detr_large__w8a8_mixed_w16a16__backbone",
@@ -3063,33 +2715,19 @@
     },
     {
      "id": "rf_detr_large__w8a8_mixed_w16a16__decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "rf_detr_large w8a8_w16a16",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "rf_detr_large__w8a8_w16a16__backbone",
@@ -3102,33 +2740,19 @@
     },
     {
      "id": "rf_detr_large__w8a8_w16a16__decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "rf_detr_large w8a8_w16a16",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "rf_detr_large__w8a8_w16a16__backbone",
@@ -3141,33 +2765,19 @@
     },
     {
      "id": "rf_detr_large__w8a8_w16a16__decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "rf_detr_medium w8a16_w16a16",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "rf_detr_medium__w8a16_w16a16__backbone",
@@ -3180,34 +2790,19 @@
     },
     {
      "id": "rf_detr_medium__w8a16_w16a16__decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "rf_detr_medium w8a16_w16a16",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "rf_detr_medium__w8a16_w16a16__backbone",
@@ -3220,34 +2815,19 @@
     },
     {
      "id": "rf_detr_medium__w8a16_w16a16__decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "rf_detr_medium w8a8_mixed_w16a16",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "rf_detr_medium__w8a8_mixed_w16a16__backbone",
@@ -3260,34 +2840,19 @@
     },
     {
      "id": "rf_detr_medium__w8a8_mixed_w16a16__decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "rf_detr_medium w8a8_mixed_w16a16",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "rf_detr_medium__w8a8_mixed_w16a16__backbone",
@@ -3300,34 +2865,19 @@
     },
     {
      "id": "rf_detr_medium__w8a8_mixed_w16a16__decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "rf_detr_medium w8a8_w16a16",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "rf_detr_medium__w8a8_w16a16__backbone",
@@ -3340,34 +2890,19 @@
     },
     {
      "id": "rf_detr_medium__w8a8_w16a16__decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "rf_detr_medium w8a8_w16a16",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "rf_detr_medium__w8a8_w16a16__backbone",
@@ -3380,34 +2915,19 @@
     },
     {
      "id": "rf_detr_medium__w8a8_w16a16__decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "rf_detr_nano w8a16_w16a16",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "rf_detr_nano__w8a16_w16a16__backbone",
@@ -3420,34 +2940,19 @@
     },
     {
      "id": "rf_detr_nano__w8a16_w16a16__decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "rf_detr_nano w8a16_w16a16",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "rf_detr_nano__w8a16_w16a16__backbone",
@@ -3460,34 +2965,19 @@
     },
     {
      "id": "rf_detr_nano__w8a16_w16a16__decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "rf_detr_nano w8a8_mixed_w16a16",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "rf_detr_nano__w8a8_mixed_w16a16__backbone",
@@ -3500,34 +2990,19 @@
     },
     {
      "id": "rf_detr_nano__w8a8_mixed_w16a16__decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "rf_detr_nano w8a8_mixed_w16a16",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "rf_detr_nano__w8a8_mixed_w16a16__backbone",
@@ -3540,34 +3015,19 @@
     },
     {
      "id": "rf_detr_nano__w8a8_mixed_w16a16__decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "rf_detr_nano w8a8_w16a16",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "rf_detr_nano__w8a8_w16a16__backbone",
@@ -3580,34 +3040,19 @@
     },
     {
      "id": "rf_detr_nano__w8a8_w16a16__decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "rf_detr_nano w8a8_w16a16",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "rf_detr_nano__w8a8_w16a16__backbone",
@@ -3620,34 +3065,19 @@
     },
     {
      "id": "rf_detr_nano__w8a8_w16a16__decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "rf_detr_seg_medium w8a16_w16a16",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "rf_detr_seg_medium__w8a16_w16a16__backbone",
@@ -3660,33 +3090,19 @@
     },
     {
      "id": "rf_detr_seg_medium__w8a16_w16a16__decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "rf_detr_seg_medium w8a16_w16a16",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "rf_detr_seg_medium__w8a16_w16a16__backbone",
@@ -3699,33 +3115,19 @@
     },
     {
      "id": "rf_detr_seg_medium__w8a16_w16a16__decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "rf_detr_seg_medium w8a16_w8a8_mixed",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "rf_detr_seg_medium__w8a16_w8a8_mixed__backbone",
@@ -3738,33 +3140,19 @@
     },
     {
      "id": "rf_detr_seg_medium__w8a16_w8a8_mixed__decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'quant' (kernel quant on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "quant@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "rf_detr_seg_medium w8a16_w8a8_mixed",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "rf_detr_seg_medium__w8a16_w8a8_mixed__backbone",
@@ -3777,33 +3165,19 @@
     },
     {
      "id": "rf_detr_seg_medium__w8a16_w8a8_mixed__decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'quant' (kernel quant on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "quant@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "rf_detr_seg_medium w8a8_mixed_w16a16",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "rf_detr_seg_medium__w8a8_mixed_w16a16__backbone",
@@ -3816,33 +3190,19 @@
     },
     {
      "id": "rf_detr_seg_medium__w8a8_mixed_w16a16__decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "rf_detr_seg_medium w8a8_mixed_w16a16",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "rf_detr_seg_medium__w8a8_mixed_w16a16__backbone",
@@ -3855,33 +3215,19 @@
     },
     {
      "id": "rf_detr_seg_medium__w8a8_mixed_w16a16__decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "rf_detr_seg_medium w8a8_w16a16",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "rf_detr_seg_medium__w8a8_w16a16__backbone",
@@ -3894,33 +3240,19 @@
     },
     {
      "id": "rf_detr_seg_medium__w8a8_w16a16__decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "rf_detr_seg_medium w8a8_w16a16",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "rf_detr_seg_medium__w8a8_w16a16__backbone",
@@ -3933,33 +3265,19 @@
     },
     {
      "id": "rf_detr_seg_medium__w8a8_w16a16__decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "rf_detr_seg_nano w8a16_w16a16",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "rf_detr_seg_nano__w8a16_w16a16__backbone",
@@ -3972,33 +3290,19 @@
     },
     {
      "id": "rf_detr_seg_nano__w8a16_w16a16__decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "rf_detr_seg_nano w8a16_w16a16",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "rf_detr_seg_nano__w8a16_w16a16__backbone",
@@ -4011,33 +3315,19 @@
     },
     {
      "id": "rf_detr_seg_nano__w8a16_w16a16__decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "rf_detr_seg_nano w8a16_w8a8_mixed",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "rf_detr_seg_nano__w8a16_w8a8_mixed__backbone",
@@ -4050,34 +3340,19 @@
     },
     {
      "id": "rf_detr_seg_nano__w8a16_w8a8_mixed__decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'quant' (kernel quant on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "quant@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "rf_detr_seg_nano w8a16_w8a8_mixed",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "rf_detr_seg_nano__w8a16_w8a8_mixed__backbone",
@@ -4090,34 +3365,19 @@
     },
     {
      "id": "rf_detr_seg_nano__w8a16_w8a8_mixed__decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'quant' (kernel quant on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "quant@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "rf_detr_seg_nano w8a8_mixed_w16a16",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "rf_detr_seg_nano__w8a8_mixed_w16a16__backbone",
@@ -4130,33 +3390,19 @@
     },
     {
      "id": "rf_detr_seg_nano__w8a8_mixed_w16a16__decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "rf_detr_seg_nano w8a8_mixed_w16a16",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "rf_detr_seg_nano__w8a8_mixed_w16a16__backbone",
@@ -4169,33 +3415,19 @@
     },
     {
      "id": "rf_detr_seg_nano__w8a8_mixed_w16a16__decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "rf_detr_seg_nano w8a8_w16a16",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "rf_detr_seg_nano__w8a8_w16a16__backbone",
@@ -4208,33 +3440,19 @@
     },
     {
      "id": "rf_detr_seg_nano__w8a8_w16a16__decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "rf_detr_seg_nano w8a8_w16a16",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "rf_detr_seg_nano__w8a8_w16a16__backbone",
@@ -4247,33 +3465,19 @@
     },
     {
      "id": "rf_detr_seg_nano__w8a8_w16a16__decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "rf_detr_seg_small w8a16_w16a16",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "rf_detr_seg_small__w8a16_w16a16__backbone",
@@ -4286,33 +3490,19 @@
     },
     {
      "id": "rf_detr_seg_small__w8a16_w16a16__decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "rf_detr_seg_small w8a16_w16a16",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "rf_detr_seg_small__w8a16_w16a16__backbone",
@@ -4325,33 +3515,19 @@
     },
     {
      "id": "rf_detr_seg_small__w8a16_w16a16__decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "rf_detr_seg_small w8a16_w8a8_mixed",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "rf_detr_seg_small__w8a16_w8a8_mixed__backbone",
@@ -4364,33 +3540,19 @@
     },
     {
      "id": "rf_detr_seg_small__w8a16_w8a8_mixed__decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'quant' (kernel quant on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "quant@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "rf_detr_seg_small w8a16_w8a8_mixed",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "rf_detr_seg_small__w8a16_w8a8_mixed__backbone",
@@ -4403,33 +3565,19 @@
     },
     {
      "id": "rf_detr_seg_small__w8a16_w8a8_mixed__decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'quant' (kernel quant on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "quant@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "rf_detr_seg_small w8a8_mixed_w16a16",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "rf_detr_seg_small__w8a8_mixed_w16a16__backbone",
@@ -4442,33 +3590,19 @@
     },
     {
      "id": "rf_detr_seg_small__w8a8_mixed_w16a16__decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "rf_detr_seg_small w8a8_mixed_w16a16",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "rf_detr_seg_small__w8a8_mixed_w16a16__backbone",
@@ -4481,33 +3615,19 @@
     },
     {
      "id": "rf_detr_seg_small__w8a8_mixed_w16a16__decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "rf_detr_seg_small w8a8_w16a16",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "rf_detr_seg_small__w8a8_w16a16__backbone",
@@ -4520,33 +3640,19 @@
     },
     {
      "id": "rf_detr_seg_small__w8a8_w16a16__decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "rf_detr_seg_small w8a8_w16a16",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "rf_detr_seg_small__w8a8_w16a16__backbone",
@@ -4559,33 +3665,19 @@
     },
     {
      "id": "rf_detr_seg_small__w8a8_w16a16__decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "rf_detr_small w8a16_w16a16",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "rf_detr_small__w8a16_w16a16__backbone",
@@ -4598,34 +3690,19 @@
     },
     {
      "id": "rf_detr_small__w8a16_w16a16__decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "rf_detr_small w8a16_w16a16",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "rf_detr_small__w8a16_w16a16__backbone",
@@ -4638,34 +3715,19 @@
     },
     {
      "id": "rf_detr_small__w8a16_w16a16__decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "rf_detr_small w8a8_mixed_w16a16",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "rf_detr_small__w8a8_mixed_w16a16__backbone",
@@ -4678,34 +3740,19 @@
     },
     {
      "id": "rf_detr_small__w8a8_mixed_w16a16__decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "rf_detr_small w8a8_mixed_w16a16",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "rf_detr_small__w8a8_mixed_w16a16__backbone",
@@ -4718,34 +3765,19 @@
     },
     {
      "id": "rf_detr_small__w8a8_mixed_w16a16__decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "rf_detr_small w8a8_w16a16",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "rf_detr_small__w8a8_w16a16__backbone",
@@ -4758,34 +3790,19 @@
     },
     {
      "id": "rf_detr_small__w8a8_w16a16__decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "rf_detr_small w8a8_w16a16",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "rf_detr_small__w8a8_w16a16__backbone",
@@ -4798,29 +3815,14 @@
     },
     {
      "id": "rf_detr_small__w8a8_w16a16__decoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "segformer_b0_ade_512 w16a16",
@@ -5021,114 +4023,66 @@
   {
    "package": "superglue_outdoor w16a16",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "superglue_outdoor__w16a16__model",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 6 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "superglue_outdoor w16a16",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "superglue_outdoor__w16a16__model",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 6 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "superglue_outdoor w8a8_mixed",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "superglue_outdoor__w8a8_mixed__model",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'quant' (kernel quant on the EV74)",
-     "fact": "it runs 6 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "quant@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "superglue_outdoor w8a8_mixed",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "superglue_outdoor__w8a8_mixed__model",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'quant' (kernel quant on the EV74)",
-     "fact": "it runs 6 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "quant@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "superpoint w16a16",
@@ -5269,7 +4223,7 @@
      "planner": "refused",
      "code": "misconfig.pipeline_shape",
      "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 8 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "fact": "it runs 8 kernel invocations per frame in front of a batched MLA model (batch 2), which reads each of this stage's outputs as 2 input buffers",
      "kinds": [
       "cast@EV74",
       "mla",
@@ -5313,7 +4267,7 @@
      "planner": "refused",
      "code": "misconfig.pipeline_shape",
      "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 8 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "fact": "it runs 8 kernel invocations per frame in front of a batched MLA model (batch 2), which reads each of this stage's outputs as 2 input buffers",
      "kinds": [
       "cast@EV74",
       "mla",
@@ -8614,296 +7568,152 @@
   {
    "package": "yolo_world_l w16a16_w8a8_mixed",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "yolo_world_l__w16a16_w8a8_mixed__detector",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'quant' (kernel quant on the EV74)",
-     "fact": "it runs 3 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "quant@EV74",
       "mla",
       "boxdecode@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs"
      ]
     },
     {
      "id": "yolo_world_l__w16a16_w8a8_mixed__text_encoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "yolo_world_l w16a16_w8a8_mixed",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "yolo_world_l__w16a16_w8a8_mixed__detector",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'quant' (kernel quant on the EV74)",
-     "fact": "it runs 3 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "quant@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     },
     {
      "id": "yolo_world_l__w16a16_w8a8_mixed__text_encoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "yolo_world_m w16a16_w8a8_mixed",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "yolo_world_m__w16a16_w8a8_mixed__detector",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'quant' (kernel quant on the EV74)",
-     "fact": "it runs 3 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "quant@EV74",
       "mla",
       "boxdecode@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs"
      ]
     },
     {
      "id": "yolo_world_m__w16a16_w8a8_mixed__text_encoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "yolo_world_m w16a16_w8a8_mixed",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "yolo_world_m__w16a16_w8a8_mixed__detector",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'quant' (kernel quant on the EV74)",
-     "fact": "it runs 3 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "quant@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     },
     {
      "id": "yolo_world_m__w16a16_w8a8_mixed__text_encoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "yolo_world_s w16a16_w8a8_mixed",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "yolo_world_s__w16a16_w8a8_mixed__detector",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'quant' (kernel quant on the EV74)",
-     "fact": "it runs 3 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "quant@EV74",
       "mla",
       "boxdecode@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs"
      ]
     },
     {
      "id": "yolo_world_s__w16a16_w8a8_mixed__text_encoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "yolo_world_s w16a16_w8a8_mixed",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "yolo_world_s__w16a16_w8a8_mixed__detector",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'quant' (kernel quant on the EV74)",
-     "fact": "it runs 3 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "quant@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs",
-      "stages"
      ]
     },
     {
      "id": "yolo_world_s__w16a16_w8a8_mixed__text_encoder",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 2 kernel invocations per frame in front of the MLA stage (a stage of several invocations runs behind it)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-IN-BUFFERS",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 6,
-     "owners": [
-      "inputs"
      ]
     }
-   ],
-   "flips_at_phase": 6
+   ]
   },
   {
    "package": "yolov8l w16a16",

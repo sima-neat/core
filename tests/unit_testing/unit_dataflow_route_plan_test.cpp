@@ -16,7 +16,12 @@
 // A fourth, optional package is a model that writes several output buffers (--buffers-package, or
 // SIMA_TEST_BUFFERS_MODEL_PACKAGE; a DINOv3 backbone is the one the rows were written with: a
 // class embedding and the patch embeddings, a cast behind each); without it the row `buffers` is
-// not run (said in the output). It downloads nothing.
+// not run (said in the output).
+// A fifth, optional package is a model of several inputs (--inputs-package, or
+// SIMA_TEST_INPUTS_MODEL_PACKAGE; LightGlue is the one the rows were written with: four inputs,
+// a pre stage of four invocations, an MLA stage of four input buffers); without it the row
+// `inputs` is not run (said in the output).
+// It downloads nothing.
 //
 // Rows: `accepted` (the unchanged manifests plan), `route` (the route's shape: stage kinds, the
 // stage count, buffers handed on), `mla` (the MLA stage), `frames` (what the build says of the
@@ -26,8 +31,11 @@
 // (the YOLOv8 package with BoxDecode off: a post stage of six dequantizations behind the MLA, on
 // the A65 and on the EV74; each decline of a stage of several invocations), `buffers` (a model of
 // several output buffers: the routes that plan, with the MLA stage last and with kernel stages
-// behind it reading each buffer; each decline of a buffer or a tensor that is not in its place).
-// Each decline's text is checked for the words that say what is not carried.
+// behind it reading each buffer; each decline of a buffer or a tensor that is not in its place),
+// `inputs` (a model of several inputs: its pre stage of one invocation per input in front of an
+// MLA stage of as many input buffers, on the EV74 and on the A65; each decline of such a pre
+// stage and of the MLA stage's input buffers). Each decline's text is checked for the words that
+// say what is not carried.
 
 #include "model/Model.h"
 #include "model/internal/ModelInternal.h"
@@ -778,7 +786,132 @@ void invocations(const Invocations& v) {
   {
     Ask a = v.a65;
     a.manifest = only(v.a65.manifest, {2});
-    declines(a, "in front of the MLA stage", "a stage of several invocations first");
+    declines(a, "the MLA stage is not behind it", "a stage of several invocations alone");
+  }
+}
+
+// A model of several inputs: its pre stage of one invocation per input and its MLA stage of as
+// many input buffers, with the pre stage on the EV74 and on the A65, and its sub-routes.
+struct Inputs {
+  Ask ev74, a65, pre, inf, pre_inf;
+};
+
+void inputs(const Inputs& v) {
+  const si::StageStaticSpec& pre = v.ev74.manifest.stages.at(0);
+  const si::StageStaticSpec& mla = v.ev74.manifest.stages.at(1);
+  const std::size_t n = pre.native_kernel->members.size();
+  check(n > 1U && pre.physical_inputs.size() == n && pre.physical_outputs.size() == n &&
+            mla.physical_inputs.size() == n,
+        "a model of several inputs: a pre stage of one invocation per input, an MLA stage of as "
+        "many input buffers");
+  std::cout << "[inputs] " << n << " inputs:";
+  for (std::size_t k = 0; k < n; ++k) {
+    std::cout << " stage input " << k << " = the model's input "
+              << pre.physical_inputs[k].source_physical_index << " ("
+              << pre.physical_inputs[k].size_bytes << " -> " << pre.physical_outputs[k].size_bytes
+              << " bytes, the MLA reads " << mla.physical_inputs[k].size_bytes << ");";
+  }
+  std::cout << "\n";
+  {
+    // Inference alone: what the manifest says of the MLA's input buffers when the application
+    // pushes them (printed; the route is not carried).
+    const si::StageStaticSpec& alone = v.inf.manifest.stages.at(0);
+    std::cout << "[inputs] inference alone:";
+    for (const si::PhysicalBufferStaticSpec& buffer : alone.physical_inputs) {
+      std::cout << " buffer " << buffer.physical_index << " source " << buffer.source_physical_index
+                << " at " << buffer.source_byte_offset << " " << buffer.size_bytes << " bytes '"
+                << buffer.segment_name << "' address source "
+                << static_cast<int>(buffer.address_source) << ";";
+    }
+    for (const si::LogicalInputStaticSpec& tensor : alone.logical_inputs) {
+      std::cout << " tensor " << tensor.logical_index << " in buffer " << tensor.physical_index
+                << " " << tensor.dtype << " " << tensor.size_bytes << " bytes '"
+                << tensor.logical_name << "';";
+    }
+    for (const si::InputBindingStaticSpec& binding : alone.input_bindings) {
+      std::cout << " binding " << binding.local_logical_input_index << " <- output "
+                << binding.src_physical_output_index << " ('" << binding.source_segment_name
+                << "');";
+    }
+    std::cout << "\n";
+  }
+  accepts(v.ev74, "several inputs: the pre stage on the EV74");
+  accepts(v.a65, "several inputs: the pre stage on the A65");
+  accepts(v.pre_inf, "several inputs: preprocess and inference");
+  declines(v.pre, "the MLA stage is not behind it", "the pre stage of several inputs alone");
+  declines(v.inf, "that the application pushes", "an MLA stage of several inputs first");
+  const auto change =
+      [&v](const std::function<void(si::StageStaticSpec&, si::KernelStageRecipe&)>& edit) {
+        Ask a = v.ev74;
+        edit(a.manifest.stages[0], recipe_of(a.manifest, 0));
+        return a;
+      };
+  declines(change([](si::StageStaticSpec&, si::KernelStageRecipe& r) {
+             r.members[1].dependencies.push_back(0);
+           }),
+           "reads another invocation's output", "a pre invocation that depends on another");
+  declines(change([](si::StageStaticSpec&, si::KernelStageRecipe& r) {
+             r.members[0].inputs.push_back(r.members[0].inputs.front());
+           }),
+           "runs kernels of one input and one output", "a pre invocation of two inputs");
+  declines(change([](si::StageStaticSpec&, si::KernelStageRecipe& r) { r.requests.pop_back(); }),
+           "no recorded kernel request for every invocation", "a pre request missing");
+  declines(change([](si::StageStaticSpec&, si::KernelStageRecipe& r) {
+             r.private_buffers.push_back(si::PhysicalBufferStaticSpec{});
+           }),
+           "per-frame variants, constants or private buffers", "a private buffer in front");
+  declines(change([](si::StageStaticSpec& s, si::KernelStageRecipe&) {
+             s.physical_inputs.push_back(s.physical_inputs.front());
+           }),
+           "each invocation reads one input buffer and writes one output buffer",
+           "one input buffer more than invocations");
+  declines(change([](si::StageStaticSpec&, si::KernelStageRecipe& r) {
+             r.members[1].inputs[0].tensor = r.members[0].inputs[0].tensor;
+           }),
+           "that another invocation reads or writes", "two invocations reading one input");
+  declines(change([](si::StageStaticSpec& s, si::KernelStageRecipe&) {
+             s.physical_inputs[1].source_physical_index =
+                 s.physical_inputs[0].source_physical_index;
+           }),
+           "that another invocation reads or writes", "two stage inputs of one model input");
+  declines(change([](si::StageStaticSpec&, si::KernelStageRecipe& r) {
+             r.members[1].outputs[0].byte_offset = 64;
+           }),
+           "reads or writes inside a shared buffer", "an invocation writing at an offset");
+  declines(change([](si::StageStaticSpec& s, si::KernelStageRecipe&) {
+             s.physical_outputs[1].size_bytes += 64;
+           }),
+           "and its buffers of the stage have", "an output buffer longer than the kernel writes");
+  const auto change_mla = [&v](const std::function<void(si::StageStaticSpec&)>& edit) {
+    Ask a = v.ev74;
+    edit(a.manifest.stages[1]);
+    return a;
+  };
+  declines(change_mla([](si::StageStaticSpec& s) { s.input_bindings.pop_back(); }),
+           "is bound to no one output buffer", "an MLA input without a binding");
+  declines(change_mla([](si::StageStaticSpec& s) {
+             s.input_bindings[1].src_physical_output_index = 1 << 20;
+           }),
+           "is bound to no one output buffer", "an MLA input bound to an output that is not there");
+  declines(change_mla([](si::StageStaticSpec& s) { s.physical_inputs[1].segment_name += ".half"; }),
+           "is not output", "an MLA input buffer named as another view of the outputs");
+  declines(change_mla([](si::StageStaticSpec& s) { s.logical_inputs[0].byte_offset = 16; }),
+           "is not the whole of its input buffer", "an MLA input tensor at an offset");
+  declines(change_mla([](si::StageStaticSpec& s) {
+             s.input_bindings[1].src_physical_output_index =
+                 s.input_bindings[0].src_physical_output_index;
+             s.physical_inputs[1].segment_name = s.physical_inputs[0].segment_name;
+           }),
+           "share bytes of one output buffer", "two MLA inputs reading one output's bytes");
+  declines(change_mla([](si::StageStaticSpec& s) { s.processmla.batch_size = 2; }),
+           "in front of a batched MLA model (batch 2)", "a batched model of several inputs");
+  {
+    // An MLA input buffer longer than the kernel's bytes in front (the MLA's padding): a longer
+    // range at the same place.
+    Ask a = v.ev74;
+    a.manifest.stages[1].physical_inputs[0].size_bytes += 16;
+    a.manifest.stages[1].logical_inputs[0].size_bytes += 16;
+    accepts(a, "several inputs: an MLA input buffer 16 bytes longer than the tensor in front");
   }
 }
 
@@ -1051,6 +1184,12 @@ int main(int argc, char** argv) {
       buffers_archive.empty() && staged) {
     buffers_archive = staged;
   }
+  std::string inputs_archive;
+  sima_test::get_arg(argc, argv, "--inputs-package", inputs_archive);
+  if (const char* staged = std::getenv("SIMA_TEST_INPUTS_MODEL_PACKAGE");
+      inputs_archive.empty() && staged) {
+    inputs_archive = staged;
+  }
   std::string only_row;
   sima_test::get_arg(argc, argv, "--row", only_row);
   return sima_test::run_test("unit_dataflow_route_plan_test", [&] {
@@ -1163,6 +1302,32 @@ int main(int argc, char** argv) {
       row("buffers", [&] { buffers(m, y); });
     } else {
       std::cout << "[buffers] the row needs --buffers-package or SIMA_TEST_BUFFERS_MODEL_PACKAGE: "
+                   "not run\n";
+    }
+    if (!inputs_archive.empty() && file_exists(inputs_archive)) {
+      Model::Options tensor;
+      tensor.preprocess.kind = InputKind::Tensor;
+      const Model model(inputs_archive, tensor);
+      // The declaration of the model's first input, as its own Input carries it.
+      const InputOptions declared = model.input_appsrc_options_list(true).at(0);
+      Inputs v;
+      for (Ask* ask : {&v.ev74, &v.a65, &v.pre, &v.inf, &v.pre_inf}) {
+        ask->declared = declared;
+      }
+      GraphOptions on_a65;
+      on_a65.processcvu.pre_run_target = "A65";
+      v.ev74.manifest = manifest_of(model, declared, true, true, true, defaults);
+      v.a65.manifest = manifest_of(model, declared, true, true, true, on_a65);
+      v.pre.manifest = manifest_of(model, declared, true, false, false, defaults);
+      v.inf.manifest = manifest_of(model, declared, false, true, false, defaults);
+      v.pre_inf.manifest = manifest_of(model, declared, true, true, false, defaults);
+      require(v.ev74.manifest.stages.size() == 3U && v.ev74.manifest.stages[0].native_kernel &&
+                  v.ev74.manifest.stages[0].native_kernel->members.size() > 1U,
+              "the model of several inputs: a pre stage of several invocations, the MLA, a post "
+              "stage");
+      row("inputs", [&] { inputs(v); });
+    } else {
+      std::cout << "[inputs] the row needs --inputs-package or SIMA_TEST_INPUTS_MODEL_PACKAGE: "
                    "not run\n";
     }
     std::cout << "[summary] " << g_declines << " declines executed, " << g_failures.size()

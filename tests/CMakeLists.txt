@@ -1051,6 +1051,22 @@ if (SIMANEAT_DATAFLOW_SOURCE_DIR AND
   simaneat_add_backend_pair(unit_dataflow_packed_route_test)
 endif()
 
+# A model of several inputs: Model::build with the model's tensors and its Runner, on both
+# backends (simaneat_add_backend_pair), public API only. It needs the MLA, the EV74 on the Kernels
+# firmware and a model package of a model of several inputs (--model-package or
+# SIMA_TEST_INPUTS_MODEL_PACKAGE; it downloads nothing), so it is a long test that skips without
+# one.
+if (SIMANEAT_DATAFLOW_SOURCE_DIR AND
+    NOT unit_dataflow_inputs_route_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+  simaneat_backend_pair_args(unit_dataflow_inputs_route_test _pair_args)
+  add_pipeline_test_long(unit_dataflow_inputs_route_test
+    SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_dataflow_inputs_route_test.cpp
+    ARGS ${_pair_args})
+  set_tests_properties(unit_dataflow_inputs_route_test PROPERTIES TIMEOUT 300)
+  set_property(TEST unit_dataflow_inputs_route_test APPEND PROPERTY LABELS "unit;dataflow")
+  simaneat_add_backend_pair(unit_dataflow_inputs_route_test)
+endif()
+
 # BoxDecode behind the MLA (H1, step Y3): Input -> Model::preprocess() -> Model::inference() ->
 # Model::postprocess() -> Output of a detection model on both backends (simaneat_add_backend_pair),
 # public API only. It needs the MLA, the EV74 on the Kernels firmware and a YOLOv8 detection model
