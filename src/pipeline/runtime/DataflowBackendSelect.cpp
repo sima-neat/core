@@ -27,6 +27,7 @@
 #include "pipeline/internal/DataflowNotCarried.h"
 #include "pipeline/internal/EnvUtil.h"
 #include "pipeline/internal/ErrorUtil.h"
+#include "pipeline/internal/InputRouteProcessor.h"
 #include "pipeline/internal/ModelRouteOrigin.h"
 #include "pipeline/internal/SampleUtil.h"
 #include "pipeline/internal/UxLogging.h"
@@ -267,6 +268,12 @@ std::shared_ptr<RunCore> build_impl(const Graph& graph, const RunOptions& opt, R
   initialize_run_identity(*core);
   core->opt = config.run;
   core->mode = RunMode::Async;
+  // The Graph's own checks of what is pushed into it (a Model's): the Run calls them in front of
+  // its route, where GStreamer's Run calls them.
+  if (const auto route = DataflowGraphAccess::input_route(graph);
+      route && route->forwards_tensors()) {
+    core->pipeline.input_route_processor = route;
+  }
   core->dataflow_ = make_dataflow_run_state(*core, config, seed.tensors);
   // What run_to_json and the run exports draw of the Run's topology: the plan GStreamer's build
   // compiles for the same Graph and seed, kept as it keeps it for a Run of one pipeline segment.
@@ -350,6 +357,16 @@ std::shared_ptr<RunCore> DataflowGraphAccess::build(const Graph& graph, const Ru
     }
     DataflowSeed s;
     s.tensors = seed;
+    // A Graph whose Model checks its own inputs checks the seed first, as GStreamer's build does:
+    // a seed that is not the model's inputs is refused here, with the same text.
+    Sample checked;
+    if (const auto route = DataflowGraphAccess::input_route(graph);
+        route && route->forwards_tensors()) {
+      checked = route->seed_tensors(seed, "Graph::build(inputs)");
+      if (sample_has_tensor_list(checked)) {
+        s.tensors = checked.tensors;
+      }
+    }
     return build_impl(graph, opt, mode, s, where,
                       {[&seed](DataflowRunState& run, const char* at) {
                          return run.push(std::nullopt, seed, true, at);
@@ -365,7 +382,15 @@ std::shared_ptr<RunCore> DataflowGraphAccess::build(const Graph& graph, const Ru
     if (seed.empty()) {
       throw std::runtime_error("Graph::build(inputs): empty sample list");
     }
-    return build_impl(graph, opt, mode, seed_from_sample(seed), where,
+    // As for a TensorList seed: the Model's own checks first, whose one Sample of the frame's
+    // tensors is then the seed.
+    Sample checked;
+    const auto route = DataflowGraphAccess::input_route(graph);
+    const bool forwards = route && route->forwards_tensors();
+    if (forwards) {
+      checked = route->seed_samples(seed, "Graph::build(inputs)");
+    }
+    return build_impl(graph, opt, mode, seed_from_sample(forwards ? checked : seed), where,
                       {[&seed](DataflowRunState& run, const char* at) {
                          return run.push(std::nullopt, seed, true, at);
                        },

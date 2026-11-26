@@ -19,6 +19,7 @@
 #include "pipeline/internal/CredentialRedaction.h"
 #include "pipeline/internal/DataflowNotCarried.h"
 #include "pipeline/internal/InputPolicy.h"
+#include "pipeline/internal/InputRouteProcessor.h"
 #include "pipeline/internal/InputStreamUtil.h"
 #include "pipeline/internal/ModelRouteOrigin.h"
 #include "pipeline/internal/PublicInputContract.h"
@@ -51,6 +52,9 @@ struct __attribute__((visibility("hidden"))) DataflowGraphView {
     std::string stream_id; // the edge's stream identity, or its link options'
   };
   bool model_route = false; // Graph::input_route_processor_
+  // That processor only checks and stamps a frame's tensors and returns them together
+  // (InputRouteProcessor::forwards_tensors): the Run calls it in front of the route.
+  bool route_forwards = false;
   // A Model's own build of the Graph (ModelRouteScope): every vertex between its Input and its
   // Output is a stage of that Model.
   std::shared_ptr<const pipeline_internal::ModelRouteOrigin> origin;
@@ -78,6 +82,7 @@ DataflowGraphView DataflowGraphAccess::view(const Graph& graph) {
   const auto composition = graph.composition_view_for_internal_compile();
   DataflowGraphView out;
   out.model_route = static_cast<bool>(graph.input_route_processor_);
+  out.route_forwards = out.model_route && graph.input_route_processor_->forwards_tensors();
   out.linear = composition.linear;
   out.options = composition.options;
   out.options.element_name_prefix = graph.composition_->creator_names.prefix;
@@ -141,6 +146,11 @@ DataflowGraphAccess::model_origin(const Graph& graph) {
   return pipeline_internal::ModelRouteScope::of(graph);
 }
 
+std::shared_ptr<const pipeline_internal::InputRouteProcessor>
+DataflowGraphAccess::input_route(const Graph& graph) {
+  return graph.input_route_processor_;
+}
+
 #if defined(SIMANEAT_WITH_DATAFLOW)
 
 namespace {
@@ -190,16 +200,23 @@ Qualification qualify(const DataflowGraphView& view) {
     q.declined.subject = std::move(subject);
     q.declined.fact = std::move(fact);
   };
-  if (view.model_route) {
+  // A Graph whose Model processes its own input. A Model's own build of a model whose inputs
+  // are checked, stamped and handed on together qualifies as any model route does: the Run calls
+  // those checks in front of the route (DataflowRun.cpp). Not carried: such a Graph that is not a
+  // Model's own build, a model whose inputs are each prepared by a pipeline of their own, and
+  // one whose input goes to the MLA as it is pushed.
+  if (view.model_route && !(view.origin && view.route_forwards)) {
     if (!view.origin) {
       decline(kThisGraph, "its Model processes its own input (Model::graph() with an input route)");
-    } else if (view.origin->inputs > 1U) {
-      decline("model " + view.origin->model,
-              "it reads " + std::to_string(view.origin->inputs) + " inputs");
-    } else {
+    } else if (view.origin->direct_mla) {
       decline("model " + view.origin->model,
               "its input tensor goes to the MLA as it is pushed, with no stage in front of the "
               "MLA");
+    } else {
+      decline("model " + view.origin->model,
+              "its " + std::to_string(view.origin->inputs) +
+                  " inputs are each prepared by a pipeline of their own before they are joined "
+                  "(no one pre stage in front of the MLA)");
     }
     return q;
   }

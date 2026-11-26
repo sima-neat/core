@@ -48,6 +48,7 @@
 #include "pipeline/internal/DataflowRuntime.h"
 #include "pipeline/internal/EnvUtil.h"
 #include "pipeline/internal/ErrorUtil.h"
+#include "pipeline/internal/InputRouteProcessor.h"
 #include "pipeline/internal/InputStream.h"
 #include "pipeline/internal/InputStreamUtil.h"
 #include "pipeline/internal/SampleProjection.h"
@@ -261,6 +262,15 @@ public:
     // The first tensor's stamp proposes the item's identity; a tensor without a stamp proposes
     // nothing (the default stream, no frame_id), as develop's TensorList push.
     const Stamp& proposal = inputs.front().stamp();
+    if (const pipeline_internal::InputRouteProcessorPtr& route = input_route()) [[unlikely]] {
+      // A Model's own checks of its inputs, on the calling thread, before anything is asked of
+      // the Session: their one Sample of the frame's tensors is the item.
+      const std::optional<TensorList> fields = pipeline_internal::list_record_fields(inputs, where);
+      Sample checked = route->process_tensors(fields ? *fields : inputs, where);
+      pipeline_internal::apply_stamp_proposals(proposal, checked);
+      DataflowInputPort::enforce_transferable(checked, where);
+      return push_sample_item(port, checked, block, where);
+    }
     if (std::optional<TensorList> fields = pipeline_internal::list_record_fields(inputs, where)) {
       return push_item(
           port, DataflowPushItem{
@@ -276,6 +286,13 @@ public:
   bool push(std::optional<std::string_view> input, const Sample& msgs, bool block,
             const char* where) override {
     DataflowInputPort& port = input_for_push(input, where);
+    if (const pipeline_internal::InputRouteProcessorPtr& route = input_route()) [[unlikely]] {
+      // As the TensorList push: the Model's own checks make the forms of a frame (one Sample of
+      // its tensors, a Sample per tensor, a Bundle of them) the one item.
+      const Sample checked = route->process_samples(msgs, where);
+      DataflowInputPort::enforce_transferable(checked, where);
+      return push_sample_item(port, checked, block, where);
+    }
     DataflowInputPort::enforce_transferable(msgs, where);
     if (msgs.kind == SampleKind::Bundle) {
       // Core pushes a Bundle as one item per field, stopping at the first refusal
@@ -294,6 +311,9 @@ public:
             const char* where) override {
 #if defined(SIMA_WITH_OPENCV)
     DataflowInputPort& port = input_for_push(input, where);
+    if (const pipeline_internal::InputRouteProcessorPtr& route = input_route()) [[unlikely]] {
+      route->validate_images(inputs, where); // the Model's own refusal of images it does not take
+    }
     if (inputs.size() != 1U) {
       throw std::runtime_error(error_util::decorate_error(
           error_codes::kRuntimePull,
@@ -546,6 +566,12 @@ public:
 private:
   bool owned_output() const noexcept {
     return config_.run.output_memory == OutputMemory::Owned;
+  }
+
+  // The Graph's own checks of what is pushed into it (a Model's input checks: the build keeps
+  // them in the Run's core, where GStreamer's Run keeps them); null on every other Run.
+  const pipeline_internal::InputRouteProcessorPtr& input_route() const noexcept {
+    return core_.pipeline.input_route_processor;
   }
 
   DataflowInputPort* find_input(std::string_view name) const {

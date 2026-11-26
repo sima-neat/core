@@ -29,6 +29,7 @@ namespace simaai::neat {
 class Graph;
 namespace pipeline_internal {
 struct ModelRouteOrigin;
+struct InputRouteProcessor;
 } // namespace pipeline_internal
 } // namespace simaai::neat
 
@@ -52,6 +53,11 @@ struct __attribute__((visibility("hidden"))) DataflowGraphAccess {
   // other build.
   static std::shared_ptr<const pipeline_internal::ModelRouteOrigin>
   model_origin(const Graph& graph);
+
+  // The Graph's input-route processor (a Model's own checks of the inputs pushed into its Graph:
+  // InputRouteProcessor.h); null when it has none.
+  static std::shared_ptr<const pipeline_internal::InputRouteProcessor>
+  input_route(const Graph& graph);
 
   // nullptr: this Run is for GStreamer. Otherwise the RunCore of a Run on Dataflow. Throws when
   // the Run is for Dataflow and Dataflow does not carry it or cannot build it: nothing is built

@@ -21,6 +21,15 @@ struct InputRouteProcessor {
     return {};
   }
 
+  // Cold. True when processing an item only checks and stamps its tensors and returns them as one
+  // item, the model's inputs in its declared order, their storage untouched: no pipeline of the
+  // processor's own runs and no carrier is made. A backend that takes a frame's tensors together
+  // (Dataflow) carries such a processor by calling it in front of its route, on the pushing
+  // thread, as GStreamer's Run does.
+  virtual bool forwards_tensors() const {
+    return false;
+  }
+
   virtual Sample seed_tensors(const TensorList& inputs, const char* where) const {
     return process_tensors(inputs, where);
   }

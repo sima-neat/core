@@ -3470,6 +3470,13 @@ public:
                     : std::vector<std::int64_t>{};
   }
 
+  bool forwards_tensors() const override {
+    // The bundled fan-in route: every input checked and stamped, the tensors returned together.
+    // The direct MLA route may give an input a carrier with the MLA's allocation tail, and the
+    // legacy route runs one pipeline per input.
+    return is_fan_in_route_ && !direct_tensor_set_ingress_;
+  }
+
   void validate_images(const std::vector<cv::Mat>& inputs, const char* where) const override {
     require_exact_ingress_count(inputs.size(), ingress_contracts_, where, "image inputs");
     // The user-facing Preproc source contract, not the MLA resize output, owns
