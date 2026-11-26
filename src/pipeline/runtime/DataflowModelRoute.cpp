@@ -444,10 +444,12 @@ void describe_pulled(const si::StageStaticSpec& stage, const si::LogicalTensorSt
 
 // One MLA stage of the manifest as a route stage; "" or the fact about it that this backend does
 // not carry (DataflowNotCarried::fact, the stage its subject). `next`
-// is the stage behind it, null when the MLA stage is the route's last. The model writes one output
-// buffer; the tensors it publishes in that buffer may be several, each at its byte offset (a
-// detection model's heads). Then the route ends here and the pull returns them as a list, or the
-// stage behind is BoxDecode, whose kernel reads them as views of the one buffer.
+// is the stage behind it, null when the MLA stage is the route's last. The tensors the model
+// publishes in an output buffer may be several, each at its byte offset (a detection model's
+// heads), and the output buffers it writes may be several: the stage's one output port then holds
+// them one behind the other in the model's order, each at a multiple of kSlotAlignment
+// (DataflowModelStage::Mla::output_buffers). The route ends here and the pull returns the tensors
+// as a list, or the stage behind is a kernel stage, whose kernels read them as views of the port.
 std::string plan_mla_stage(const si::StageStaticSpec& stage, bool first,
                            const si::StageStaticSpec* next, DataflowModelRoute& route) {
   const bool last = next == nullptr;
@@ -465,11 +467,29 @@ std::string plan_mla_stage(const si::StageStaticSpec& stage, bool first,
            " tensors): an MLA stage reads one input buffer of one tensor";
   }
   const std::size_t tensors = stage.logical_outputs.size();
-  if (stage.physical_outputs.size() != 1U || tensors == 0U) {
-    return "it writes " + std::to_string(stage.physical_outputs.size()) + " output buffers (" +
-           std::to_string(tensors) +
-           " tensors): an MLA stage writes one output buffer (its tensors may be several, each at "
-           "its offset of that buffer)";
+  const std::size_t buffers = stage.physical_outputs.size();
+  if (buffers == 0U || tensors == 0U) {
+    return "it writes " + std::to_string(buffers) + " output buffers (" + std::to_string(tensors) +
+           " tensors): an MLA stage writes an output buffer and publishes a tensor in it";
+  }
+  // The output port: the model's one output buffer, or its several, one behind the other in the
+  // model's order, each at a multiple of kSlotAlignment.
+  std::vector<DataflowModelStage::Mla::Buffer> placed;
+  placed.reserve(buffers);
+  std::size_t port_bytes = 0;
+  for (std::size_t b = 0; b < buffers; ++b) {
+    const si::PhysicalBufferStaticSpec& buffer = stage.physical_outputs[b];
+    if (buffers > 1U && (buffer.physical_index != static_cast<int>(b) || buffer.size_bytes == 0U)) {
+      return "its " + std::to_string(buffers) +
+             " output buffers are not listed in the model's "
+             "order, each with its bytes (the one at place " +
+             std::to_string(b) + " has the index " + std::to_string(buffer.physical_index) +
+             " and " + std::to_string(buffer.size_bytes) + " bytes)";
+    }
+    const std::size_t at = aligned(port_bytes);
+    placed.push_back({at, static_cast<std::size_t>(buffer.size_bytes), buffer.model_carrier_id,
+                      buffer.source_byte_offset});
+    port_bytes = at + static_cast<std::size_t>(buffer.size_bytes);
   }
   if (tensors > 1U && !last && !next->native_kernel) {
     return "it publishes " + std::to_string(tensors) +
@@ -482,7 +502,6 @@ std::string plan_mla_stage(const si::StageStaticSpec& stage, bool first,
   const si::LogicalInputStaticSpec& in = stage.logical_inputs.front();
   const si::LogicalTensorStaticSpec& out = stage.logical_outputs.front();
   const si::PhysicalBufferStaticSpec& in_buffer = stage.physical_inputs.front();
-  const si::PhysicalBufferStaticSpec& out_buffer = stage.physical_outputs.front();
   const std::optional<TensorDType> in_dtype = dtype_of(in.dtype);
   if (!in_dtype) {
     return "the dtype '" + in.dtype + "' of its input is not a tensor dtype of Core";
@@ -502,30 +521,46 @@ std::string plan_mla_stage(const si::StageStaticSpec& stage, bool first,
     if (!dtype_of(tensor.dtype)) {
       return "the dtype '" + tensor.dtype + "' of " + which + " is not a tensor dtype of Core";
     }
+    // Its buffer: the one buffer of a model that writes one; otherwise the one the manifest names.
+    if (buffers > 1U &&
+        (tensor.physical_index < 0 || static_cast<std::size_t>(tensor.physical_index) >= buffers)) {
+      return which + " lies in output buffer " + std::to_string(tensor.physical_index) +
+             ", and the model writes " + std::to_string(buffers) + " output buffers";
+    }
+    const std::uint64_t held =
+        placed[buffers > 1U ? static_cast<std::size_t>(tensor.physical_index) : 0U].bytes;
     if (tensor.byte_offset < 0 || tensor.size_bytes == 0U ||
-        static_cast<std::uint64_t>(tensor.byte_offset) > out_buffer.size_bytes ||
-        tensor.size_bytes >
-            out_buffer.size_bytes - static_cast<std::uint64_t>(tensor.byte_offset) ||
+        static_cast<std::uint64_t>(tensor.byte_offset) > held ||
+        tensor.size_bytes > held - static_cast<std::uint64_t>(tensor.byte_offset) ||
         tensor.shape.empty()) {
       return which + " does not lie in its output buffer";
     }
-    if (tensors > 1U && (tensor.physical_index > 0 || tensor.logical_index != static_cast<int>(i) ||
+    if (tensors > 1U && ((buffers == 1U && tensor.physical_index > 0) ||
+                         tensor.logical_index != static_cast<int>(i) ||
                          (i < stage.output_order.size() &&
                           (stage.output_order[i].logical_output_index != static_cast<int>(i) ||
                            stage.output_order[i].output_slot != static_cast<int>(i))))) {
-      return which +
-             " is not published in the stage's logical order from its one output buffer "
-             "(logical index " +
-             std::to_string(tensor.logical_index) + ", buffer " +
+      return which + " is not published in the stage's logical order from " +
+             (buffers == 1U ? std::string("its one output buffer") : "its output buffers") +
+             " (logical index " + std::to_string(tensor.logical_index) + ", buffer " +
              std::to_string(tensor.physical_index) + ")";
     }
   }
+  // Where a published tensor lies in the output port: its buffer's place, its offset in the buffer.
+  const auto in_port = [&](const si::LogicalTensorStaticSpec& tensor) {
+    return static_cast<std::int64_t>(
+               placed[buffers > 1U ? static_cast<std::size_t>(tensor.physical_index) : 0U].offset) +
+           tensor.byte_offset;
+  };
   DataflowModelStage planned;
   planned.key = stage_key_of(stage);
   planned.input_bytes = in_buffer.size_bytes;
-  planned.output_bytes = out_buffer.size_bytes;
-  const DataflowModelStage::Mla& model =
-      planned.kind.emplace<DataflowModelStage::Mla>(DataflowModelStage::Mla{mla.model_path});
+  planned.output_bytes = port_bytes;
+  DataflowModelStage::Mla& model = planned.kind.emplace<DataflowModelStage::Mla>();
+  model.model_path = mla.model_path;
+  if (buffers > 1U) {
+    model.output_buffers = placed;
+  }
   if (first) {
     route.input_bytes = planned.input_bytes;
     route.input_dtype = *in_dtype;
@@ -541,7 +576,14 @@ std::string plan_mla_stage(const si::StageStaticSpec& stage, bool first,
     }
   }
   if (last) {
-    describe_pulled(stage, out, *dtype_of(out.dtype), route.output);
+    // A published tensor is a view of the pulled message at its place in the output port.
+    const auto describe = [&](const si::LogicalTensorStaticSpec& tensor,
+                              DataflowPulledTensor& pulled) {
+      describe_pulled(stage, tensor, *dtype_of(tensor.dtype), pulled);
+      pulled.byte_offset = in_port(tensor);
+      pulled.route.physical_byte_offset = pulled.byte_offset;
+    };
+    describe(out, route.output);
     route.output.sample_label = route.output.stage_key;
     if (tensors == 1U) {
       route.output.format = caps_format_of(out.dtype);
@@ -555,7 +597,7 @@ std::string plan_mla_stage(const si::StageStaticSpec& stage, bool first,
       for (std::size_t i = 1; i < tensors; ++i) {
         const si::LogicalTensorStaticSpec& tensor = stage.logical_outputs[i];
         DataflowPulledTensor& next = route.output.more.emplace_back();
-        describe_pulled(stage, tensor, *dtype_of(tensor.dtype), next);
+        describe(tensor, next);
         next.preprocess = route.output.preprocess;
         next.frame_semantics = route.output.frame_semantics;
         next.frames = route.output.frames;
@@ -577,9 +619,16 @@ std::string plan_mla_stage(const si::StageStaticSpec& stage, bool first,
                            : std::string("; ")) +
                   tensor.dtype + " " + dims_text(tensor.shape) + " (" + tensor.layout + ") " +
                   std::to_string(tensor.size_bytes) + " bytes at " +
-                  std::to_string(tensor.byte_offset) + (tensor.quant ? ", quantized" : "");
+                  std::to_string(in_port(tensor)) + (tensor.quant ? ", quantized" : "");
   }
   route.text += " of " + std::to_string(planned.output_bytes);
+  if (buffers > 1U) {
+    route.text += " (the model's " + std::to_string(buffers) + " output buffers at";
+    for (std::size_t b = 0; b < buffers; ++b) {
+      route.text += (b == 0U ? " " : ", ") + std::to_string(placed[b].offset);
+    }
+    route.text += ")";
+  }
   route.stages.push_back(std::move(planned));
   return {};
 }
@@ -645,55 +694,131 @@ std::string pad_to_mla_input(const si::StageStaticSpec* next,
   return {};
 }
 
+// Where a kernel stage's input buffer lies in the output of the MLA stage in front of it: which of
+// the MLA's output buffers it is in (`index`), that buffer's place in the MLA stage's one output
+// port (`offset`) and its bytes, and where the stage's input buffer begins in it (`at`; negative:
+// nowhere).
+struct MlaSource {
+  int index = 0;
+  std::size_t offset = 0;
+  std::uint64_t bytes = 0;
+  std::int64_t at = 0;
+};
+
+// The MLA output buffer that a kernel stage's input buffer `carrier` (the manifest's physical
+// input; null: the stage lists none) is in, behind the MLA stage `mla`.
+//   - A model that writes one output buffer: that buffer, the port itself, at the place the
+//     manifest gives (PhysicalBufferStaticSpec::source_byte_offset); an input that names another
+//     source buffer is in none.
+//   - A model that writes several: the buffer of the same carrier of the model's execution plan
+//     (PhysicalBufferStaticSpec::model_carrier_id, the identity GStreamer's storage placement joins
+//     a stage's input to its producer's output by) that holds the place the manifest gives in that
+//     carrier. The manifest's source index says nothing there: it is 0 for every buffer a stage of
+//     the model writes.
+// Nothing: the input is in none of the MLA's output buffers.
+std::optional<MlaSource> mla_source(const DataflowModelStage& mla,
+                                    const si::PhysicalBufferStaticSpec* carrier) {
+  const std::vector<DataflowModelStage::Mla::Buffer>& buffers =
+      std::get<DataflowModelStage::Mla>(mla.kind).output_buffers;
+  if (buffers.empty()) {
+    if (carrier && carrier->source_physical_index > 0) {
+      return std::nullopt;
+    }
+    return MlaSource{0, 0U, mla.output_bytes, carrier ? carrier->source_byte_offset : 0};
+  }
+  if (!carrier || !carrier->model_carrier_id) {
+    return std::nullopt;
+  }
+  for (std::size_t b = 0; b < buffers.size(); ++b) {
+    const DataflowModelStage::Mla::Buffer& buffer = buffers[b];
+    if (buffer.carrier != carrier->model_carrier_id ||
+        carrier->source_byte_offset < buffer.origin) {
+      continue;
+    }
+    const std::int64_t at = carrier->source_byte_offset - buffer.origin;
+    if (static_cast<std::uint64_t>(at) < buffer.bytes) {
+      return MlaSource{static_cast<int>(b), buffer.offset, buffer.bytes, at};
+    }
+  }
+  return std::nullopt;
+}
+
+// Why a kernel stage's input buffer `carrier` is in none of the output buffers of the MLA stage
+// `mla` (mla_source gave nothing), as the end of a fact that begins "... reads".
+std::string no_mla_source_text(const DataflowModelStage& mla,
+                               const si::PhysicalBufferStaticSpec* carrier) {
+  const std::size_t buffers = std::get<DataflowModelStage::Mla>(mla.kind).output_buffers.size();
+  if (buffers == 0U) {
+    return " output buffer " + std::to_string(carrier ? carrier->source_physical_index : 0) +
+           " of the MLA stage '" + mla.key + "', which writes one output buffer";
+  }
+  return " a buffer that is none of the " + std::to_string(buffers) +
+         " output buffers the MLA stage '" + mla.key + "' writes (" +
+         (carrier && carrier->model_carrier_id
+              ? "it names carrier " + std::to_string(*carrier->model_carrier_id) +
+                    " of the model's plan at offset " + std::to_string(carrier->source_byte_offset)
+              : std::string("it names no carrier of the model's plan")) +
+         ")";
+}
+
+// "the output buffer of 1008 bytes", "output buffer 1 of 150528 bytes": the buffer `source` of the
+// MLA stage `mla`, for a fact.
+std::string mla_buffer_text(const DataflowModelStage& mla, const MlaSource& source) {
+  return (std::get<DataflowModelStage::Mla>(mla.kind).output_buffers.empty()
+              ? std::string("the output buffer")
+              : "output buffer " + std::to_string(source.index)) +
+         " of " + std::to_string(source.bytes) + " bytes";
+}
+
 // A kernel stage's one input tensor (`planned`, as its own port; `needs`: what the kernel asks of
-// it) behind the MLA stage `mla`: the bytes of the MLA's one output buffer at the offset the
-// manifest gives the tensor (where the stage's input buffer begins in the MLA's, the tensor in
-// that, the kernel's port in the tensor). The whole buffer from its first byte: the port stays
-// the tensor's own. Otherwise (a buffer longer than the tensor: the MLA's padding, or a strided
-// view that ends before the buffer does) the stage's input port becomes the MLA's buffer as bytes
-// and the tensor a view of it (soc::KernelOp::Options::Packing): the kernel reads its tensor's
-// bytes and no others, so what the MLA leaves in its padding reaches nobody. "" or the fact about
-// the stage that this backend does not carry.
+// it) behind the MLA stage `mla`: the bytes of the MLA's output port at the place the manifest
+// gives the tensor (the MLA output buffer the stage's input buffer is in and where it begins in
+// it, mla_source; the tensor in that, the kernel's port in the tensor; the buffer's own place in
+// the port). The whole port from its first byte: the port stays the tensor's own.
+// Otherwise (a buffer longer than the tensor: the MLA's padding, or a strided view that ends
+// before the buffer does; one of several output buffers) the stage's input port becomes the MLA's
+// port as bytes and the tensor a view of it (soc::KernelOp::Options::Packing): the kernel reads
+// its tensor's bytes and no others, so what the MLA leaves in its padding reaches nobody. "" or
+// the fact about the stage that this backend does not carry.
 std::string view_of_mla_output(const si::StageStaticSpec& stage,
                                const client::TensorStageMember& member,
                                const client::TensorRequirements& needs,
                                const DataflowModelStage& mla, DataflowModelStage& planned) {
-  const std::uint64_t buffer = mla.output_bytes;
   const std::uint64_t bytes = planned.input_bytes;
-  std::int64_t at = 0;
-  if (!stage.physical_inputs.empty()) {
-    const si::PhysicalBufferStaticSpec& carrier = stage.physical_inputs.front();
-    if (carrier.source_physical_index > 0) {
-      return "it reads output buffer " + std::to_string(carrier.source_physical_index) +
-             " of the MLA stage '" + mla.key + "', which writes one output buffer";
-    }
-    at = carrier.source_byte_offset;
+  const si::PhysicalBufferStaticSpec* const carrier =
+      stage.physical_inputs.empty() ? nullptr : &stage.physical_inputs.front();
+  const std::optional<MlaSource> within = mla_source(mla, carrier);
+  if (!within) {
+    return "it reads" + no_mla_source_text(mla, carrier);
   }
+  const std::uint64_t buffer = within->bytes;
+  std::int64_t at = within->at;
   if (!stage.logical_inputs.empty() && at >= 0) {
     const std::int64_t in_carrier = stage.logical_inputs.front().byte_offset;
     at = in_carrier < 0 ? -1 : at + in_carrier;
   }
+  // In its buffer, then in the port.
   const std::uint64_t offset =
       at < 0 ? buffer + 1U : static_cast<std::uint64_t>(at) + member.inputs.front().byte_offset;
-  if (offset == 0U && bytes == buffer) {
+  if (within->offset == 0U && offset == 0U && bytes == mla.output_bytes) {
     return {};
   }
   if (bytes == 0U || offset > buffer || bytes > buffer - offset) {
     return "its input tensor of " + std::to_string(bytes) + " bytes at offset " +
-           (at < 0 ? std::string("(negative)") : std::to_string(offset)) +
-           " does not lie in the output buffer of " + std::to_string(buffer) +
-           " bytes that the MLA stage '" + mla.key + "' writes";
+           (at < 0 ? std::string("(negative)") : std::to_string(offset)) + " does not lie in " +
+           mla_buffer_text(mla, *within) + " that the MLA stage '" + mla.key + "' writes";
   }
+  const std::uint64_t in_port = within->offset + offset;
   if (needs.alignment_bytes == 0U || kSlotAlignment % needs.alignment_bytes != 0U ||
-      offset % needs.alignment_bytes != 0U) {
+      in_port % needs.alignment_bytes != 0U) {
     return "its input tensor asks for an alignment of " + std::to_string(needs.alignment_bytes) +
-           " bytes, which a view at offset " + std::to_string(offset) +
+           " bytes, which a view at offset " + std::to_string(in_port) +
            " of the MLA's output buffer (a buffer of bytes) does not have";
   }
   DataflowModelStage::Kernel& kernel = std::get<DataflowModelStage::Kernel>(planned.kind);
   kernel.packed_inputs.push_back(
-      {kernel.input, static_cast<std::size_t>(offset), static_cast<std::size_t>(bytes)});
-  planned.input_bytes = buffer;
+      {kernel.input, static_cast<std::size_t>(in_port), static_cast<std::size_t>(bytes)});
+  planned.input_bytes = mla.output_bytes;
   return {};
 }
 
@@ -1207,6 +1332,15 @@ std::string plan_boxdecode_stage(const si::StageStaticSpec& stage, bool first, b
     return "it reads its heads from " + std::to_string(stage.physical_inputs.size()) +
            " buffers: the heads are views of one buffer (a model that writes one output buffer)";
   }
+  if (const auto* mla = route.stages.empty()
+                            ? nullptr
+                            : std::get_if<DataflowModelStage::Mla>(&route.stages.back().kind);
+      mla && !mla->output_buffers.empty()) {
+    return "it reads its heads behind a model that writes " +
+           std::to_string(mla->output_buffers.size()) +
+           " output buffers: the heads are views of one buffer (a model that writes one output "
+           "buffer)";
+  }
   // The frames' geometry: what the route's image preproc publishes with every frame, a constant
   // of the frame size it was planned for. The request is the one GStreamer's resolver selects
   // for such a frame.
@@ -1374,11 +1508,12 @@ struct PlanInput {
 // A kernel stage of several invocations (`recipe.members`, each with its recorded request) behind
 // the MLA stage, at the route's end, as one route stage; "" or the fact about it that this backend
 // does not carry. Each invocation is a canonical transform of one input and one output, independent
-// of the others: its input a view of the MLA's one output buffer at the offset the manifest gives
-// (where the stage's input buffer begins in the MLA's, the tensor in that, the kernel's port in the
-// tensor), its output one of the stage's published tensors. The operator's input port is the MLA's
-// buffer as bytes; its output port is the published tensors one behind the other in their logical
-// order, each at a multiple of kSlotAlignment (DataflowModelRoute.h).
+// of the others: its input a view of the MLA's output port at the place the manifest gives (the MLA
+// output buffer the stage's input buffer is in and where it begins in it, mla_source; the tensor
+// in that, the kernel's port in the tensor; the buffer's own place in the port), its output one
+// of the stage's published tensors. The operator's input port is the MLA's port as
+// bytes; its output port is the published tensors one behind the other in their logical order,
+// each at a multiple of kSlotAlignment (DataflowModelRoute.h).
 std::string plan_invocations(const si::StageStaticSpec& stage, bool first, bool last,
                              DataflowModelRoute& route) {
   const si::KernelStageRecipe& recipe = *stage.native_kernel;
@@ -1485,30 +1620,32 @@ std::string plan_invocations(const si::StageStaticSpec& stage, bool first, bool 
       return which + " reads an input tensor the stage does not have";
     }
     const si::LogicalInputStaticSpec& tensor = stage.logical_inputs[t_in];
-    std::int64_t at = 0;
+    const si::PhysicalBufferStaticSpec* carrier = nullptr;
     if (!stage.physical_inputs.empty()) {
       if (tensor.physical_index < 0 ||
           static_cast<std::size_t>(tensor.physical_index) >= stage.physical_inputs.size()) {
         return which + " reads an input buffer the stage does not have";
       }
-      const si::PhysicalBufferStaticSpec& carrier =
-          stage.physical_inputs[static_cast<std::size_t>(tensor.physical_index)];
-      if (carrier.source_physical_index > 0) {
-        return which + " reads output buffer " + std::to_string(carrier.source_physical_index) +
-               " of the MLA stage '" + mla.key + "', which writes one output buffer";
-      }
-      at = carrier.source_byte_offset;
+      carrier = &stage.physical_inputs[static_cast<std::size_t>(tensor.physical_index)];
     }
-    at = at < 0 || tensor.byte_offset < 0 ? -1 : at + tensor.byte_offset;
-    const std::uint64_t offset =
-        at < 0 ? buffer + 1U : static_cast<std::uint64_t>(at) + member.inputs.front().byte_offset;
+    const std::optional<MlaSource> within = mla_source(mla, carrier);
+    if (!within) {
+      return which + " reads" + no_mla_source_text(mla, carrier);
+    }
+    // In its buffer, then in the port.
+    const std::uint64_t held = within->bytes;
+    const std::int64_t at =
+        within->at < 0 || tensor.byte_offset < 0 ? -1 : within->at + tensor.byte_offset;
+    const std::uint64_t in_buffer =
+        at < 0 ? held + 1U : static_cast<std::uint64_t>(at) + member.inputs.front().byte_offset;
     const std::uint64_t bytes = needs.storage_bytes;
-    if (bytes == 0U || offset > buffer || bytes > buffer - offset) {
+    if (bytes == 0U || in_buffer > held || bytes > held - in_buffer) {
       return which + "'s input tensor of " + std::to_string(bytes) + " bytes at offset " +
-             (at < 0 ? std::string("(negative)") : std::to_string(offset)) +
-             " does not lie in the output buffer of " + std::to_string(buffer) +
-             " bytes that the MLA stage '" + mla.key + "' writes";
+             (at < 0 ? std::string("(negative)") : std::to_string(in_buffer)) +
+             " does not lie in " + mla_buffer_text(mla, *within) + " that the MLA stage '" +
+             mla.key + "' writes";
     }
+    const std::uint64_t offset = within->offset + in_buffer;
     if (needs.alignment_bytes == 0U || kSlotAlignment % needs.alignment_bytes != 0U ||
         offset % needs.alignment_bytes != 0U) {
       return which + "'s input tensor asks for an alignment of " +
@@ -2741,19 +2878,39 @@ std::shared_ptr<df::soc::MlaModel> load_model(const DataflowModelStage& stage, c
       std::get<std::shared_ptr<df::soc::MlaModel>>(std::move(loaded));
   const std::span<const df::PortSpec> inputs = model->inputs();
   const std::span<const df::PortSpec> outputs = model->outputs();
-  if (inputs.size() != 1U || outputs.size() != 1U ||
-      df::slot_bytes(inputs.front()) != stage.input_bytes ||
-      df::slot_bytes(outputs.front()) != stage.output_bytes) {
+  // The model's output buffers as the plan read them from the package's contract: the one that is
+  // the stage's output port, or the several that port holds.
+  std::vector<std::uint64_t> contract;
+  for (const DataflowModelStage::Mla::Buffer& buffer :
+       std::get<DataflowModelStage::Mla>(stage.kind).output_buffers) {
+    contract.push_back(buffer.bytes);
+  }
+  if (contract.empty()) {
+    contract.push_back(stage.output_bytes);
+  }
+  bool same = inputs.size() == 1U && outputs.size() == contract.size() &&
+              df::slot_bytes(inputs.front()) == stage.input_bytes;
+  for (std::size_t b = 0; same && b < contract.size(); ++b) {
+    same = df::slot_bytes(outputs[b]) == contract[b];
+  }
+  if (!same) {
+    const auto list = [](std::size_t count, const auto& bytes_of) {
+      std::string text;
+      for (std::size_t i = 0; i < count; ++i) {
+        text += (i == 0U ? "" : ", ") + std::to_string(bytes_of(i));
+      }
+      return text;
+    };
     pipeline_internal::error_util::throw_session_error(
         error_codes::kPipelineShape,
         std::string(where) + ": the MLA model " + path + " has " + std::to_string(inputs.size()) +
-            " input(s) and " + std::to_string(outputs.size()) + " output(s)" +
-            (inputs.size() == 1U && outputs.size() == 1U
-                 ? " of " + std::to_string(df::slot_bytes(inputs.front())) + " and " +
-                       std::to_string(df::slot_bytes(outputs.front())) + " bytes"
-                 : std::string()) +
-            ", not the " + std::to_string(stage.input_bytes) + " and " +
-            std::to_string(stage.output_bytes) +
+            " input(s) of " +
+            list(inputs.size(), [&](std::size_t i) { return df::slot_bytes(inputs[i]); }) +
+            " bytes and " + std::to_string(outputs.size()) + " output(s) of " +
+            list(outputs.size(), [&](std::size_t i) { return df::slot_bytes(outputs[i]); }) +
+            " bytes, not the one input of " + std::to_string(stage.input_bytes) + " and the " +
+            std::to_string(contract.size()) + " output(s) of " +
+            list(contract.size(), [&](std::size_t i) { return contract[i]; }) +
             " bytes of the model package's contract (Dataflow backend)");
   }
   return model;
@@ -3026,18 +3183,27 @@ std::vector<std::uint32_t> add_dataflow_model_ops(df::Net& net, const DataflowMo
     (void)last; // read with the kernel operator only
     if (std::holds_alternative<DataflowModelStage::Mla>(stage.kind)) {
       const std::shared_ptr<df::soc::MlaModel>& model = loaded->models[i];
+      const DataflowModelStage::Mla& planned = std::get<DataflowModelStage::Mla>(stage.kind);
       df::soc::MlaOp::Options options;
-      options.depth = std::get<DataflowModelStage::Mla>(stage.kind).depth;
+      options.depth = planned.depth;
       options.inputs = {carried};
       // The output port: at the route's end, or in front of a kernel whose tensors are views of
       // this buffer (BoxDecode's heads; one tensor shorter than the buffer, which ends in the
       // MLA's padding), the MLA's output buffer as it is (bytes; a pulled tensor is a view of it,
       // DataflowPulledTensor). In front of a kernel whose one input is the whole buffer, that
-      // kernel's tensor (the MLA's bytes, typed as the kernel reads them). Either way in the
-      // MLA's memory (Dms0) for an A65 kernel, which reads it through the CPU's address, and in
-      // Ev74 memory for a kernel on the EV74, which reaches linux,cma only and reads it by
-      // descriptor.
+      // kernel's tensor (the MLA's bytes, typed as the kernel reads them). A model of several
+      // output buffers: one port of bytes that holds them all, each written at its place
+      // (Options::pack_outputs). Either way in the MLA's memory (Dms0) for an A65 kernel, which
+      // reads it through the CPU's address, and in Ev74 memory for a kernel on the EV74, which
+      // reaches linux,cma only and reads it by descriptor.
       carried = model->outputs().front();
+      if (!planned.output_buffers.empty()) {
+        options.pack_outputs.bytes = stage.output_bytes;
+        for (const DataflowModelStage::Mla::Buffer& buffer : planned.output_buffers) {
+          options.pack_outputs.offsets.push_back(buffer.offset);
+        }
+        carried = byte_port(stage.output_bytes, df::MemoryKind::Dms0);
+      }
 #if defined(SIMANEAT_WITH_DATAFLOW_SOC_KERNELS)
       if (!last) {
         const auto& next = std::get<DataflowModelStage::Kernel>(route.stages[i + 1U].kind);

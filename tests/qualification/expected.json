@@ -1023,954 +1023,546 @@
   {
    "package": "dinov3_convnext_base w16a16",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "dinov3_convnext_base__w16a16__model",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 1 'MLA_0' (model on the MLA)",
-     "fact": "it writes 2 output buffers (2 tensors): an MLA stage writes one output buffer (its tensors may be several, each at its offset of that buffer)",
+     "planner": "accepted",
      "kinds": [
       "preproc@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST"
-     ],
-     "phase": 5,
-     "owners": [
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 5
+   ]
   },
   {
    "package": "dinov3_convnext_base w16a16",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "dinov3_convnext_base__w16a16__model",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 1 'MLA_0' (model on the MLA)",
-     "fact": "it writes 2 output buffers (2 tensors): an MLA stage writes one output buffer (its tensors may be several, each at its offset of that buffer)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST"
-     ],
-     "phase": 5,
-     "owners": [
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 5
+   ]
   },
   {
    "package": "dinov3_convnext_large w16a16",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "dinov3_convnext_large__w16a16__model",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 1 'MLA_0' (model on the MLA)",
-     "fact": "it writes 2 output buffers (2 tensors): an MLA stage writes one output buffer (its tensors may be several, each at its offset of that buffer)",
+     "planner": "accepted",
      "kinds": [
       "preproc@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST"
-     ],
-     "phase": 5,
-     "owners": [
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 5
+   ]
   },
   {
    "package": "dinov3_convnext_large w16a16",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "dinov3_convnext_large__w16a16__model",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 1 'MLA_0' (model on the MLA)",
-     "fact": "it writes 2 output buffers (2 tensors): an MLA stage writes one output buffer (its tensors may be several, each at its offset of that buffer)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST"
-     ],
-     "phase": 5,
-     "owners": [
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 5
+   ]
   },
   {
    "package": "dinov3_convnext_large w8a16",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "dinov3_convnext_large__w8a16__model",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 1 'MLA_0' (model on the MLA)",
-     "fact": "it writes 2 output buffers (2 tensors): an MLA stage writes one output buffer (its tensors may be several, each at its offset of that buffer)",
+     "planner": "accepted",
      "kinds": [
       "preproc@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST"
-     ],
-     "phase": 5,
-     "owners": [
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 5
+   ]
   },
   {
    "package": "dinov3_convnext_large w8a16",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "dinov3_convnext_large__w8a16__model",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 1 'MLA_0' (model on the MLA)",
-     "fact": "it writes 2 output buffers (2 tensors): an MLA stage writes one output buffer (its tensors may be several, each at its offset of that buffer)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST"
-     ],
-     "phase": 5,
-     "owners": [
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 5
+   ]
   },
   {
    "package": "dinov3_convnext_small w16a16",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "dinov3_convnext_small__w16a16__model",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 1 'MLA_0' (model on the MLA)",
-     "fact": "it writes 2 output buffers (2 tensors): an MLA stage writes one output buffer (its tensors may be several, each at its offset of that buffer)",
+     "planner": "accepted",
      "kinds": [
       "preproc@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST"
-     ],
-     "phase": 5,
-     "owners": [
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 5
+   ]
   },
   {
    "package": "dinov3_convnext_small w16a16",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "dinov3_convnext_small__w16a16__model",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 1 'MLA_0' (model on the MLA)",
-     "fact": "it writes 2 output buffers (2 tensors): an MLA stage writes one output buffer (its tensors may be several, each at its offset of that buffer)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST"
-     ],
-     "phase": 5,
-     "owners": [
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 5
+   ]
   },
   {
    "package": "dinov3_convnext_small w8a16",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "dinov3_convnext_small__w8a16__model",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 1 'MLA_0' (model on the MLA)",
-     "fact": "it writes 2 output buffers (2 tensors): an MLA stage writes one output buffer (its tensors may be several, each at its offset of that buffer)",
+     "planner": "accepted",
      "kinds": [
       "preproc@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST"
-     ],
-     "phase": 5,
-     "owners": [
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 5
+   ]
   },
   {
    "package": "dinov3_convnext_small w8a16",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "dinov3_convnext_small__w8a16__model",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 1 'MLA_0' (model on the MLA)",
-     "fact": "it writes 2 output buffers (2 tensors): an MLA stage writes one output buffer (its tensors may be several, each at its offset of that buffer)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST"
-     ],
-     "phase": 5,
-     "owners": [
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 5
+   ]
   },
   {
    "package": "dinov3_convnext_tiny w16a16",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "dinov3_convnext_tiny__w16a16__model",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 1 'MLA_0' (model on the MLA)",
-     "fact": "it writes 2 output buffers (2 tensors): an MLA stage writes one output buffer (its tensors may be several, each at its offset of that buffer)",
+     "planner": "accepted",
      "kinds": [
       "preproc@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST"
-     ],
-     "phase": 5,
-     "owners": [
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 5
+   ]
   },
   {
    "package": "dinov3_convnext_tiny w16a16",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "dinov3_convnext_tiny__w16a16__model",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 1 'MLA_0' (model on the MLA)",
-     "fact": "it writes 2 output buffers (2 tensors): an MLA stage writes one output buffer (its tensors may be several, each at its offset of that buffer)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST"
-     ],
-     "phase": 5,
-     "owners": [
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 5
+   ]
   },
   {
    "package": "dinov3_convnext_tiny w8a16",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "dinov3_convnext_tiny__w8a16__model",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 1 'MLA_0' (model on the MLA)",
-     "fact": "it writes 2 output buffers (2 tensors): an MLA stage writes one output buffer (its tensors may be several, each at its offset of that buffer)",
+     "planner": "accepted",
      "kinds": [
       "preproc@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST"
-     ],
-     "phase": 5,
-     "owners": [
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 5
+   ]
   },
   {
    "package": "dinov3_convnext_tiny w8a16",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "dinov3_convnext_tiny__w8a16__model",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 1 'MLA_0' (model on the MLA)",
-     "fact": "it writes 2 output buffers (2 tensors): an MLA stage writes one output buffer (its tensors may be several, each at its offset of that buffer)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST"
-     ],
-     "phase": 5,
-     "owners": [
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 5
+   ]
   },
   {
    "package": "dinov3_vit_b_16 w16a16",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "dinov3_vit_b_16__w16a16__model",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 1 'MLA_0' (model on the MLA)",
-     "fact": "it writes 2 output buffers (2 tensors): an MLA stage writes one output buffer (its tensors may be several, each at its offset of that buffer)",
+     "planner": "accepted",
      "kinds": [
       "preproc@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST"
-     ],
-     "phase": 5,
-     "owners": [
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 5
+   ]
   },
   {
    "package": "dinov3_vit_b_16 w16a16",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "dinov3_vit_b_16__w16a16__model",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 1 'MLA_0' (model on the MLA)",
-     "fact": "it writes 2 output buffers (2 tensors): an MLA stage writes one output buffer (its tensors may be several, each at its offset of that buffer)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST"
-     ],
-     "phase": 5,
-     "owners": [
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 5
+   ]
   },
   {
    "package": "dinov3_vit_b_16 w8a16",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "dinov3_vit_b_16__w8a16__model",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 1 'MLA_0' (model on the MLA)",
-     "fact": "it writes 2 output buffers (2 tensors): an MLA stage writes one output buffer (its tensors may be several, each at its offset of that buffer)",
+     "planner": "accepted",
      "kinds": [
       "preproc@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST"
-     ],
-     "phase": 5,
-     "owners": [
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 5
+   ]
   },
   {
    "package": "dinov3_vit_b_16 w8a16",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "dinov3_vit_b_16__w8a16__model",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 1 'MLA_0' (model on the MLA)",
-     "fact": "it writes 2 output buffers (2 tensors): an MLA stage writes one output buffer (its tensors may be several, each at its offset of that buffer)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST"
-     ],
-     "phase": 5,
-     "owners": [
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 5
+   ]
   },
   {
    "package": "dinov3_vit_h_plus_16 w16a16",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "dinov3_vit_h_plus_16__w16a16__model",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 1 'MLA_0' (model on the MLA)",
-     "fact": "it writes 2 output buffers (2 tensors): an MLA stage writes one output buffer (its tensors may be several, each at its offset of that buffer)",
+     "planner": "accepted",
      "kinds": [
       "preproc@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST"
-     ],
-     "phase": 5,
-     "owners": [
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 5
+   ]
   },
   {
    "package": "dinov3_vit_h_plus_16 w16a16",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "dinov3_vit_h_plus_16__w16a16__model",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 1 'MLA_0' (model on the MLA)",
-     "fact": "it writes 2 output buffers (2 tensors): an MLA stage writes one output buffer (its tensors may be several, each at its offset of that buffer)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST"
-     ],
-     "phase": 5,
-     "owners": [
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 5
+   ]
   },
   {
    "package": "dinov3_vit_h_plus_16 w8a16",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "dinov3_vit_h_plus_16__w8a16__model",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 1 'MLA_0' (model on the MLA)",
-     "fact": "it writes 2 output buffers (2 tensors): an MLA stage writes one output buffer (its tensors may be several, each at its offset of that buffer)",
+     "planner": "accepted",
      "kinds": [
       "preproc@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST"
-     ],
-     "phase": 5,
-     "owners": [
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 5
+   ]
   },
   {
    "package": "dinov3_vit_h_plus_16 w8a16",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "dinov3_vit_h_plus_16__w8a16__model",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 1 'MLA_0' (model on the MLA)",
-     "fact": "it writes 2 output buffers (2 tensors): an MLA stage writes one output buffer (its tensors may be several, each at its offset of that buffer)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST"
-     ],
-     "phase": 5,
-     "owners": [
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 5
+   ]
   },
   {
    "package": "dinov3_vit_l_16 w16a16",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "dinov3_vit_l_16__w16a16__model",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 1 'MLA_0' (model on the MLA)",
-     "fact": "it writes 2 output buffers (2 tensors): an MLA stage writes one output buffer (its tensors may be several, each at its offset of that buffer)",
+     "planner": "accepted",
      "kinds": [
       "preproc@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST"
-     ],
-     "phase": 5,
-     "owners": [
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 5
+   ]
   },
   {
    "package": "dinov3_vit_l_16 w16a16",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "dinov3_vit_l_16__w16a16__model",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 1 'MLA_0' (model on the MLA)",
-     "fact": "it writes 2 output buffers (2 tensors): an MLA stage writes one output buffer (its tensors may be several, each at its offset of that buffer)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST"
-     ],
-     "phase": 5,
-     "owners": [
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 5
+   ]
   },
   {
    "package": "dinov3_vit_l_16 w8a16",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "dinov3_vit_l_16__w8a16__model",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 1 'MLA_0' (model on the MLA)",
-     "fact": "it writes 2 output buffers (2 tensors): an MLA stage writes one output buffer (its tensors may be several, each at its offset of that buffer)",
+     "planner": "accepted",
      "kinds": [
       "preproc@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST"
-     ],
-     "phase": 5,
-     "owners": [
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 5
+   ]
   },
   {
    "package": "dinov3_vit_l_16 w8a16",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "dinov3_vit_l_16__w8a16__model",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 1 'MLA_0' (model on the MLA)",
-     "fact": "it writes 2 output buffers (2 tensors): an MLA stage writes one output buffer (its tensors may be several, each at its offset of that buffer)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST"
-     ],
-     "phase": 5,
-     "owners": [
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 5
+   ]
   },
   {
    "package": "dinov3_vit_s_16 w16a16",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "dinov3_vit_s_16__w16a16__model",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 1 'MLA_0' (model on the MLA)",
-     "fact": "it writes 2 output buffers (2 tensors): an MLA stage writes one output buffer (its tensors may be several, each at its offset of that buffer)",
+     "planner": "accepted",
      "kinds": [
       "preproc@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST"
-     ],
-     "phase": 5,
-     "owners": [
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 5
+   ]
   },
   {
    "package": "dinov3_vit_s_16 w16a16",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "dinov3_vit_s_16__w16a16__model",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 1 'MLA_0' (model on the MLA)",
-     "fact": "it writes 2 output buffers (2 tensors): an MLA stage writes one output buffer (its tensors may be several, each at its offset of that buffer)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST"
-     ],
-     "phase": 5,
-     "owners": [
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 5
+   ]
   },
   {
    "package": "dinov3_vit_s_16 w8a16",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "dinov3_vit_s_16__w8a16__model",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 1 'MLA_0' (model on the MLA)",
-     "fact": "it writes 2 output buffers (2 tensors): an MLA stage writes one output buffer (its tensors may be several, each at its offset of that buffer)",
+     "planner": "accepted",
      "kinds": [
       "preproc@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST"
-     ],
-     "phase": 5,
-     "owners": [
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 5
+   ]
   },
   {
    "package": "dinov3_vit_s_16 w8a16",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "dinov3_vit_s_16__w8a16__model",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 1 'MLA_0' (model on the MLA)",
-     "fact": "it writes 2 output buffers (2 tensors): an MLA stage writes one output buffer (its tensors may be several, each at its offset of that buffer)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST"
-     ],
-     "phase": 5,
-     "owners": [
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 5
+   ]
   },
   {
    "package": "dinov3_vit_s_plus_16 w16a16",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "dinov3_vit_s_plus_16__w16a16__model",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 1 'MLA_0' (model on the MLA)",
-     "fact": "it writes 2 output buffers (2 tensors): an MLA stage writes one output buffer (its tensors may be several, each at its offset of that buffer)",
+     "planner": "accepted",
      "kinds": [
       "preproc@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST"
-     ],
-     "phase": 5,
-     "owners": [
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 5
+   ]
   },
   {
    "package": "dinov3_vit_s_plus_16 w16a16",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "dinov3_vit_s_plus_16__w16a16__model",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 1 'MLA_0' (model on the MLA)",
-     "fact": "it writes 2 output buffers (2 tensors): an MLA stage writes one output buffer (its tensors may be several, each at its offset of that buffer)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST"
-     ],
-     "phase": 5,
-     "owners": [
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 5
+   ]
   },
   {
    "package": "dinov3_vit_s_plus_16 w8a16",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "dinov3_vit_s_plus_16__w8a16__model",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 1 'MLA_0' (model on the MLA)",
-     "fact": "it writes 2 output buffers (2 tensors): an MLA stage writes one output buffer (its tensors may be several, each at its offset of that buffer)",
+     "planner": "accepted",
      "kinds": [
       "preproc@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST"
-     ],
-     "phase": 5,
-     "owners": [
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 5
+   ]
   },
   {
    "package": "dinov3_vit_s_plus_16 w8a16",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "dinov3_vit_s_plus_16__w8a16__model",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 1 'MLA_0' (model on the MLA)",
-     "fact": "it writes 2 output buffers (2 tensors): an MLA stage writes one output buffer (its tensors may be several, each at its offset of that buffer)",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST"
-     ],
-     "phase": 5,
-     "owners": [
-      "stages"
      ]
     }
-   ],
-   "flips_at_phase": 5
+   ]
   },
   {
    "package": "dla_34 w16a16",

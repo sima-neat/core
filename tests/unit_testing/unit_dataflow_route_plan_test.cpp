@@ -13,7 +13,10 @@
 // the canonical transforms beside the MLA (--padded-package, or SIMA_TEST_PADDED_MODEL_PACKAGE;
 // Inception-v3 is the one the rows were written with: its MLA input is 299x299x3 elements in a
 // buffer rounded up to 16 bytes); without it the row `padding` is not run (said in the output).
-// It downloads nothing.
+// A fourth, optional package is a model that writes several output buffers (--buffers-package, or
+// SIMA_TEST_BUFFERS_MODEL_PACKAGE; a DINOv3 backbone is the one the rows were written with: a
+// class embedding and the patch embeddings, a cast behind each); without it the row `buffers` is
+// not run (said in the output). It downloads nothing.
 //
 // Rows: `accepted` (the unchanged manifests plan), `route` (the route's shape: stage kinds, the
 // stage count, buffers handed on), `mla` (the MLA stage), `frames` (what the build says of the
@@ -21,8 +24,10 @@
 // canonical transform), `padding` (a kernel stage's tensor in an MLA buffer that is longer than
 // it: the routes that plan, and each decline of a tensor that is not such a view), `invocations`
 // (the YOLOv8 package with BoxDecode off: a post stage of six dequantizations behind the MLA, on
-// the A65 and on the EV74; each decline of a stage of several invocations). Each decline's text
-// is checked for the words that say what is not carried.
+// the A65 and on the EV74; each decline of a stage of several invocations), `buffers` (a model of
+// several output buffers: the routes that plan, with the MLA stage last and with kernel stages
+// behind it reading each buffer; each decline of a buffer or a tensor that is not in its place).
+// Each decline's text is checked for the words that say what is not carried.
 
 #include "model/Model.h"
 #include "model/internal/ModelInternal.h"
@@ -308,7 +313,10 @@ void mla(const Yolo& y) {
   declines(mla_stage([](si::StageStaticSpec& s) {
              s.physical_outputs.push_back(s.physical_outputs.front());
            }),
-           "output buffers", "two output buffers");
+           "output buffers are not listed in the model's order",
+           "a second output buffer with the first one's index");
+  declines(mla_stage([](si::StageStaticSpec& s) { s.physical_outputs.clear(); }),
+           "it writes 0 output buffers", "no output buffer");
   declines(mla_stage([](si::StageStaticSpec& s) { s.logical_outputs.clear(); }), "(0 tensors)",
            "no published tensor");
   declines(mla_stage([](si::StageStaticSpec& s) { s.logical_inputs[0].dtype = "NO_IN_DTYPE"; }),
@@ -856,6 +864,158 @@ void padding(const Padded& p) {
   }
 }
 
+// The manifests of a model that writes several output buffers, a cast behind each: the whole
+// model (its post stage on the A65 and on the EV74) and its sub-routes.
+struct Buffers {
+  Ask full, ev74, inf, pre_inf, inf_post;
+};
+
+void buffers(const Buffers& m, const Yolo& y) {
+  const si::StageStaticSpec& mla = m.full.manifest.stages[1];
+  const si::StageStaticSpec& post = m.full.manifest.stages[2];
+  const std::size_t n = mla.physical_outputs.size();
+  // A buffer's identity in the manifest: its carrier in the model's execution plan and where it
+  // begins there.
+  const auto carrier_text = [](const si::PhysicalBufferStaticSpec& buffer) {
+    return (buffer.model_carrier_id ? "carrier " + std::to_string(*buffer.model_carrier_id)
+                                    : std::string("no carrier")) +
+           " at " + std::to_string(buffer.source_byte_offset);
+  };
+  std::cout << "[buffers] the MLA writes " << n << " output buffers:";
+  for (const si::PhysicalBufferStaticSpec& buffer : mla.physical_outputs) {
+    std::cout << " " << buffer.size_bytes << " bytes (index " << buffer.physical_index << ", "
+              << carrier_text(buffer) << ")";
+  }
+  std::cout << "; publishes";
+  for (const si::LogicalTensorStaticSpec& tensor : mla.logical_outputs) {
+    std::cout << " " << tensor.logical_name << " (" << tensor.size_bytes << " bytes at "
+              << tensor.byte_offset << " of buffer " << tensor.physical_index << ")";
+  }
+  std::cout << "; the post stage of " << post.native_kernel->members.size() << " invocations reads";
+  for (const si::PhysicalBufferStaticSpec& carrier : post.physical_inputs) {
+    std::cout << " input buffer " << carrier.physical_index << " (" << carrier.size_bytes
+              << " bytes, source index " << carrier.source_physical_index << ", "
+              << carrier_text(carrier) << ")";
+  }
+  std::cout << "\n";
+  check(n >= 2U && post.native_kernel->members.size() == n && post.physical_inputs.size() == n,
+        "the several-buffers model: an MLA stage of two or more output buffers, a post stage of "
+        "one invocation per buffer");
+  bool carriers = true;
+  for (std::size_t b = 0; b < n && b < post.physical_inputs.size(); ++b) {
+    carriers = carriers && mla.physical_outputs[b].model_carrier_id.has_value() &&
+               post.physical_inputs[b].model_carrier_id == mla.physical_outputs[b].model_carrier_id;
+  }
+  check(carriers, "the several-buffers model: each input buffer of the post stage names the "
+                  "carrier of one of the MLA's output buffers");
+  accepts(m.full, "several buffers: preprocess, inference, postprocess (a cast per buffer)");
+  accepts(m.ev74, "several buffers: the same with the post stage on the EV74");
+  accepts(m.inf, "several buffers: inference alone (the pull returns a tensor per buffer)");
+  accepts(m.pre_inf, "several buffers: preprocess and inference");
+  accepts(m.inf_post, "several buffers: inference and postprocess");
+  // The MLA stage last: each buffer in the model's order with its bytes, each tensor in its own.
+  const auto mla_last = [&m](const std::function<void(si::StageStaticSpec&)>& change) {
+    Ask a = m.inf;
+    change(a.manifest.stages[0]);
+    return a;
+  };
+  declines(mla_last([](si::StageStaticSpec& s) {
+             std::swap(s.physical_outputs[0], s.physical_outputs[1]);
+           }),
+           "output buffers are not listed in the model's order", "output buffers out of order");
+  declines(mla_last([](si::StageStaticSpec& s) { s.physical_outputs[1].size_bytes = 0; }),
+           "each with its bytes", "an output buffer of no bytes");
+  declines(mla_last([n](si::StageStaticSpec& s) {
+             s.logical_outputs[1].physical_index = static_cast<int>(n);
+           }),
+           "lies in output buffer " + std::to_string(n) + ", and the model writes " +
+               std::to_string(n) + " output buffers",
+           "a published tensor in a buffer the model does not write");
+  declines(mla_last([](si::StageStaticSpec& s) {
+             s.logical_outputs[1].byte_offset =
+                 static_cast<std::int64_t>(s.physical_outputs[1].size_bytes);
+           }),
+           "does not lie in its output buffer", "a published tensor outside its own buffer");
+  declines(mla_last([](si::StageStaticSpec& s) { s.logical_outputs[1].logical_index = 7; }),
+           "is not published in the stage's logical order from its output buffers",
+           "published tensors out of order");
+  // Behind it, a stage of one invocation per buffer: each input in the buffer it names.
+  const auto post_stage = [&m](const std::function<void(si::StageStaticSpec&)>& change) {
+    Ask a = m.full;
+    change(a.manifest.stages[2]);
+    return a;
+  };
+  // The buffer an input is in is the one of its carrier; the manifest's source index is not read.
+  accepts(post_stage([n](si::StageStaticSpec& s) {
+            s.physical_inputs[1].source_physical_index = static_cast<int>(n);
+          }),
+          "several buffers: an input's source index is not what names its buffer");
+  declines(
+      post_stage([](si::StageStaticSpec& s) { s.physical_inputs[1].model_carrier_id.reset(); }),
+      "none of the " + std::to_string(n) + " output buffers the MLA stage",
+      "an invocation's input that names no carrier");
+  declines(post_stage([](si::StageStaticSpec& s) {
+             s.physical_inputs[1].model_carrier_id = *s.physical_inputs[1].model_carrier_id + 1000U;
+           }),
+           "none of the " + std::to_string(n) + " output buffers the MLA stage",
+           "an invocation's input in a carrier the MLA does not write");
+  declines(post_stage([&mla](si::StageStaticSpec& s) {
+             s.physical_inputs[0].source_byte_offset +=
+                 static_cast<std::int64_t>(mla.physical_outputs[0].size_bytes);
+           }),
+           "none of the " + std::to_string(n) + " output buffers the MLA stage",
+           "an invocation's input that begins behind its buffer's end");
+  declines(
+      post_stage([](si::StageStaticSpec& s) { s.physical_inputs[0].source_byte_offset += 64; }),
+      "does not lie in output buffer 0 of", "an invocation's tensor that ends past its buffer");
+  if (mla.physical_outputs[1].size_bytes > mla.physical_outputs[0].size_bytes) {
+    declines(post_stage([](si::StageStaticSpec& s) {
+               s.physical_inputs[1].model_carrier_id = s.physical_inputs[0].model_carrier_id;
+               s.physical_inputs[1].source_byte_offset = s.physical_inputs[0].source_byte_offset;
+             }),
+             "does not lie in output buffer 0 of",
+             "the second invocation's tensor in the first, shorter buffer");
+  }
+  {
+    // One canonical transform behind the model, of one of its buffers: the post stage cut down to
+    // one invocation (its first; then its second, which reads the second buffer).
+    for (const std::size_t keep : {std::size_t{0}, std::size_t{1}}) {
+      Ask a = m.full;
+      si::StageStaticSpec& s = a.manifest.stages[2];
+      si::KernelStageRecipe& r = recipe_of(a.manifest, 2);
+      const auto only_one = [keep](auto& list) {
+        if (list.size() > keep) {
+          auto kept = list[keep];
+          list.clear();
+          list.push_back(std::move(kept));
+        }
+      };
+      only_one(r.members);
+      only_one(r.requests);
+      only_one(s.logical_inputs);
+      only_one(s.physical_inputs);
+      only_one(s.logical_outputs);
+      only_one(s.physical_outputs);
+      only_one(s.input_bindings);
+      accepts(a, "several buffers: one cast behind the model, of buffer " + std::to_string(keep));
+      a.manifest.stages[2].physical_inputs[0].model_carrier_id.reset();
+      declines(a, "none of the " + std::to_string(n) + " output buffers the MLA stage",
+               "one cast of a buffer that names no carrier");
+    }
+  }
+  {
+    // BoxDecode reads its heads as views of one buffer: not behind a model of several.
+    Ask a = y.full;
+    si::StageStaticSpec& detector = a.manifest.stages[1];
+    si::PhysicalBufferStaticSpec second = detector.physical_outputs.front();
+    second.physical_index = 1;
+    second.size_bytes = 64;
+    detector.physical_outputs.push_back(second);
+    declines(a, "reads its heads behind a model that writes 2 output buffers",
+             "BoxDecode behind a model of two output buffers");
+  }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -884,6 +1044,12 @@ int main(int argc, char** argv) {
   if (const char* staged = std::getenv("SIMA_TEST_PADDED_MODEL_PACKAGE");
       padded_archive.empty() && staged) {
     padded_archive = staged;
+  }
+  std::string buffers_archive;
+  sima_test::get_arg(argc, argv, "--buffers-package", buffers_archive);
+  if (const char* staged = std::getenv("SIMA_TEST_BUFFERS_MODEL_PACKAGE");
+      buffers_archive.empty() && staged) {
+    buffers_archive = staged;
   }
   std::string only_row;
   sima_test::get_arg(argc, argv, "--row", only_row);
@@ -969,6 +1135,34 @@ int main(int argc, char** argv) {
       row("padding", [&] { padding(p); });
     } else {
       std::cout << "[padding] the row needs --padded-package or SIMA_TEST_PADDED_MODEL_PACKAGE: "
+                   "not run\n";
+    }
+    if (!buffers_archive.empty() && file_exists(buffers_archive)) {
+      Model::Options tensor;
+      tensor.preprocess.kind = InputKind::Tensor;
+      const Model model(buffers_archive, tensor);
+      const InputOptions declared = model.input_appsrc_options(true);
+      Buffers m;
+      for (Ask* ask : {&m.full, &m.ev74, &m.inf, &m.pre_inf, &m.inf_post}) {
+        ask->declared = declared;
+      }
+      GraphOptions post_on_ev74;
+      post_on_ev74.processcvu.post_run_target = "EV74";
+      m.full.manifest = manifest_of(model, declared, true, true, true, defaults);
+      m.ev74.manifest = manifest_of(model, declared, true, true, true, post_on_ev74);
+      m.inf.manifest = manifest_of(model, declared, false, true, false, defaults);
+      m.pre_inf.manifest = manifest_of(model, declared, true, true, false, defaults);
+      m.inf_post.manifest = manifest_of(model, declared, false, true, true, defaults);
+      require(m.full.manifest.stages.size() == 3U && m.full.manifest.stages[2].native_kernel &&
+                  m.inf.manifest.stages.size() == 1U &&
+                  m.inf.manifest.stages[0].physical_outputs.size() >= 2U &&
+                  m.inf.manifest.stages[0].logical_outputs.size() >= 2U &&
+                  m.full.manifest.stages[2].physical_inputs.size() >= 2U,
+              "the several-buffers model's manifest: an MLA stage of several output buffers, a "
+              "kernel stage behind it");
+      row("buffers", [&] { buffers(m, y); });
+    } else {
+      std::cout << "[buffers] the row needs --buffers-package or SIMA_TEST_BUFFERS_MODEL_PACKAGE: "
                    "not run\n";
     }
     std::cout << "[summary] " << g_declines << " declines executed, " << g_failures.size()

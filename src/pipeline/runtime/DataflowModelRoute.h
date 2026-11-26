@@ -7,12 +7,23 @@
 // Output. GStreamer builds it as appsrc ! [neatkernelrunner !] neatprocessmla [! neatkernelrunner]
 // ! appsink; here it is Feed -> [soc::KernelOp ->] soc::MlaOp [-> soc::KernelOp] -> Fetch, one
 // operator per stage:
-//   - Model::inference() of an MLA-only model: the MLA stage alone. A model writes one output
-//     buffer. The tensors it publishes in that buffer may be several, each at its byte offset (the
-//     heads of a detection model): when the MLA stage is the route's last, a pull returns them
-//     as GStreamer's does, a TensorList of views of the one pulled message. Behind it, BoxDecode
-//     reads them as views of the buffer, and so does a post stage of several invocations (below).
-//     A model of several output buffers is not carried: the plan says so and the build fails;
+//   - Model::inference() of an MLA-only model: the MLA stage alone. The tensors a model publishes
+//     in its output buffer may be several, each at its byte offset (the heads of a detection
+//     model): when the MLA stage is the route's last, a pull returns them as GStreamer's does, a
+//     TensorList of views of the one pulled message. Behind it, BoxDecode reads them as views of
+//     the buffer, and so does a post stage of several invocations (below).
+//   - A model that writes several output buffers (an embedding model's class and patch
+//     embeddings). The MLA stage still has one output port: the buffers one behind the other in
+//     the model's order, each at a multiple of 64 bytes, written in place by the MLA
+//     (soc::MlaOp::Options::pack_outputs: one message per inference, no join). A tensor the model
+//     publishes is a view of the port at its buffer's place plus its offset in that buffer; so is
+//     the input of a kernel stage behind (one canonical transform, or a stage of several
+//     invocations: one cast per buffer). Which buffer such an input is, the manifest says by the
+//     carrier of the model's execution plan that both name (GStreamer's storage placement joins
+//     a stage's input to its producer's output by the same identity). A pull at the route's end
+//     returns the tensors as GStreamer's does, views of one storage. Where each buffer lies in
+//     that storage is Dataflow's own (a documented difference, as every route's placement is).
+//     BoxDecode with its heads in several buffers is not carried;
 //   - Model::preprocess(), inference(), postprocess() of a model package whose pre and post stages
 //     are canonical transforms (quanttess, detessdequant, ...), each on the A65 or on the EV74 as
 //     the Graph places it (GraphOptions::processcvu.pre_run_target / post_run_target,
@@ -216,10 +227,21 @@ struct DataflowModelStage {
     std::size_t offset = 0, bytes = 0;
   };
   // A model on the MLA: the admitted MLA ELF, and how many jobs are out at once
-  // (soc::MlaOp::Options::depth).
+  // (soc::MlaOp::Options::depth). `output_buffers`: a model that writes several output buffers,
+  // each one's place in the stage's one output port (`output_bytes`) and its bytes, in the
+  // model's order (soc::MlaOp::Options::pack_outputs), with the manifest's identity of the
+  // buffer: its carrier in the model's execution plan and where it begins in that carrier, by
+  // which a stage behind names the buffer it reads. Empty: the model writes one output buffer,
+  // which is the port.
   struct Mla {
+    struct Buffer {
+      std::size_t offset = 0, bytes = 0;
+      std::optional<std::uint32_t> carrier;
+      std::int64_t origin = 0;
+    };
     std::string model_path;
     std::uint32_t depth = 2;
+    std::vector<Buffer> output_buffers;
   };
   // A kernel of the Kernels package: where it runs (the checked recipe's target), and the request
   // Core's lowering gave the Kernels package for this stage (KernelStageRecipe::Request): the
@@ -261,7 +283,8 @@ struct DataflowModelStage {
   std::string key;                ///< the stage's name (messages, the operator's name)
   /// Its one input buffer and its one output buffer: the bytes of its ports. Beside an MLA stage
   /// whose buffer is longer than the kernel's tensor, a kernel stage's is the MLA's buffer and
-  /// the tensor a view of it (Kernel::packed_inputs, packed_outputs).
+  /// the tensor a view of it (Kernel::packed_inputs, packed_outputs). An MLA stage of several
+  /// output buffers: the port that holds them all (Mla::output_buffers).
   std::uint64_t input_bytes = 0;
   std::uint64_t output_bytes = 0;
   std::variant<Mla, Kernel, Wire> kind;
