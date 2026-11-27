@@ -185,6 +185,21 @@ public:
     }
   }
 
+  // Every kept allocation back to the runtime's source: memory is short (an allocation failed).
+  // Whether there was any.
+  bool release_all() {
+    std::vector<df::Block> freed;
+    {
+      std::lock_guard<std::mutex> lock(mu_);
+      freed.swap(kept_);
+      bytes_ = 0;
+    }
+    for (df::Block& gone : freed) {
+      df::runner::block_source().release(std::move(gone));
+    }
+    return !freed.empty();
+  }
+
 private:
   std::mutex mu_;
   std::vector<df::Block> kept_; ///< the most recently given back first
@@ -288,13 +303,24 @@ make_device_storage(const Device& target, std::size_t bytes,
   allocation->block = DeviceAllocationCache::instance().take(kind, capacity);
   if (!allocation->block.holder) {
     df::Result<df::Block> allocated = source.allocate(kind, capacity);
-    if (const df::Error* error = df::failure(allocated)) {
-      pipeline_internal::error_util::throw_session_error(
-          error_codes::kMemoryAllocationFailed,
-          "transfer: no device memory for a tensor of " + std::to_string(bytes) +
-              " bytes (Dataflow backend): " + std::string(error->message));
+    if (df::failure(allocated)) {
+      // Memory is short. As the GStreamer backend's transfer cache: an allocation another tensor
+      // gave back meanwhile serves; otherwise, when memory was kept for later tensors, it goes back
+      // to the source and the allocation is asked once more.
+      allocation->block = DeviceAllocationCache::instance().take(kind, capacity);
+      if (!allocation->block.holder && DeviceAllocationCache::instance().release_all()) {
+        allocated = source.allocate(kind, capacity);
+      }
     }
-    allocation->block = std::get<df::Block>(std::move(allocated));
+    if (!allocation->block.holder) {
+      if (const df::Error* error = df::failure(allocated)) {
+        pipeline_internal::error_util::throw_session_error(
+            error_codes::kMemoryAllocationFailed,
+            "transfer: no device memory for a tensor of " + std::to_string(bytes) +
+                " bytes (Dataflow backend): " + std::string(error->message));
+      }
+      allocation->block = std::get<df::Block>(std::move(allocated));
+    }
   }
   if (const df::Status refused = source.begin_write(allocation->block)) {
     pipeline_internal::error_util::throw_session_error(
