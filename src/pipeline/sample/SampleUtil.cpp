@@ -3304,6 +3304,152 @@ bool tensor_buffer_descriptor_from_sample(GstSample* sample, TensorBufferView* o
   return tensor_buffer_descriptor_from_sample_impl(sample, out, err);
 }
 
+bool tensor_buffer_view_from_ingress_sample(const Sample& sample, TensorBufferView* out,
+                                            std::string* err) {
+  const auto fail = [err](const std::string& text) {
+    if (err) {
+      *err = "ingress carriers: " + text;
+    }
+    return false;
+  };
+  if (!out) {
+    return fail("missing output view");
+  }
+  *out = TensorBufferView{};
+  const Sample canonical = canonicalize_tensor_transport_sample(sample);
+  if (!sample_has_tensor_list(canonical) || canonical.tensors.empty()) {
+    return fail("a process on the Dataflow backend describes the carriers of a tensor list only "
+                "(a bundle's are GStreamer's segmented buffer)");
+  }
+  const TensorList& tensors = canonical.tensors;
+  const auto cpu = [](const Tensor& t) {
+    return t.storage->kind == StorageKind::CpuOwned || t.storage->kind == StorageKind::CpuExternal;
+  };
+  for (std::size_t i = 0; i < tensors.size(); ++i) {
+    const Tensor& t = tensors[i];
+    const std::string which = "tensor " + std::to_string(i);
+    if (!t.storage) {
+      return fail(which + " has no storage");
+    }
+    if (t.semantic.tess || t.is_composite() || !t.is_dense()) {
+      return fail(which + " is tessellated or planar");
+    }
+    if (t.semantic.image) {
+      return fail(which + " is an image, whose carrier is GStreamer's video buffer");
+    }
+    if (!cpu(t) && t.storage->kind != StorageKind::DeviceHandle) {
+      return fail(which + " is " + storage_kind_name(t.storage->kind) +
+                  " storage, which only GStreamer's envelope describes");
+    }
+    if (tensor_bytes_tight(t) == 0U) {
+      return fail(which + " has no payload");
+    }
+  }
+  if (tensors.size() == 1U && cpu(tensors.front())) {
+    // One tensor of CPU memory: the envelope wraps its bytes, or packs a strided view's, in one
+    // carrier of its tight size (make_sample_holder_from_bundle's single-tensor branch).
+    const Tensor& t = tensors.front();
+    const std::size_t bytes = tensor_bytes_tight(t);
+    std::string name = tensor_runtime_segment_name(t);
+    if (!t.is_contiguous()) {
+      const std::string requested =
+          !name.empty() ? name : (!t.route.name.empty() ? t.route.name : std::string("memory"));
+      name = unique_tensor_set_segment_name(requested, {}, 0U);
+    } else if (name.empty()) {
+      name = "memory";
+    }
+    if (!tensor_buffer_descriptor_from_materialized_tensor_set(
+            tensors, {TensorSetSegmentMaterialization{name, nullptr, bytes}}, out, err)) {
+      return false;
+    }
+    out->segments.push_back(Segment{name, bytes});
+  } else {
+    // The envelope's multi-source backing: each CPU tensor its own carrier at offset zero (its
+    // bytes wrapped, or packed when strided); a device tensor the carrier of its allocation,
+    // shared by every tensor of that allocation, at its own offset. Indices and segment names
+    // as attach_public_tensor_views publishes them.
+    TensorList described = tensors;
+    std::vector<int> memory_indices;
+    std::vector<std::uint64_t> carriers;
+    std::vector<const void*> allocations;
+    for (std::size_t i = 0; i < tensors.size(); ++i) {
+      const Tensor& t = tensors[i];
+      if (cpu(t)) {
+        const std::size_t bytes = tensor_bytes_tight(t);
+        described[i].byte_offset = 0;
+        described[i].strides_bytes = packed_tensor_descriptor_strides(t, bytes, bytes);
+        memory_indices.push_back(static_cast<int>(carriers.size()));
+        carriers.push_back(bytes);
+        allocations.push_back(nullptr);
+        continue;
+      }
+      const void* allocation = t.storage->holder ? t.storage->holder.get() : t.storage.get();
+      const auto same = std::find(allocations.begin(), allocations.end(), allocation);
+      if (same != allocations.end()) {
+        memory_indices.push_back(static_cast<int>(same - allocations.begin()));
+      } else {
+        memory_indices.push_back(static_cast<int>(carriers.size()));
+        carriers.push_back(t.storage->size_bytes);
+        allocations.push_back(allocation);
+      }
+      described[i].route.memory_index = 0;
+    }
+    if (!tensor_buffer_descriptor_from_tensors(described, out, err)) {
+      return false;
+    }
+    for (std::size_t i = 0; i < out->tensors.size(); ++i) {
+      auto& view = out->tensors[i];
+      view.logical_index = static_cast<int>(i);
+      view.physical_index = static_cast<int>(i);
+      view.backend_output_index = static_cast<int>(i);
+      view.route_slot = static_cast<int>(i);
+      view.memory_index = memory_indices[i];
+      view.segment_name = "memory" + std::to_string(view.memory_index);
+      const auto carrier =
+          std::min<std::uint64_t>(carriers[static_cast<std::size_t>(view.memory_index)],
+                                  tensor_runtime_segment_size(described[i]));
+      if (view.byte_offset < 0 || static_cast<std::uint64_t>(view.byte_offset) >= carrier) {
+        return fail("public input view has no readable physical carrier");
+      }
+    }
+    for (std::size_t m = 0; m < carriers.size(); ++m) {
+      out->segments.push_back(Segment{"memory" + std::to_string(m), carriers[m]});
+    }
+  }
+  // As tensor_buffer_view_from_runtime_view reads them back: all-zero strides are the dense
+  // default, and a carrier's required extent is the farthest byte a tensor of it reads.
+  out->required_segment_extents.assign(out->segments.size(), 0U);
+  for (auto& view : out->tensors) {
+    if (!view.stride_bytes.empty() &&
+        std::all_of(view.stride_bytes.begin(), view.stride_bytes.end(),
+                    [](std::int64_t stride) { return stride == 0; })) {
+      view.stride_bytes.clear();
+    }
+    std::uint64_t span = view.size_bytes;
+    std::uint64_t elements = 1U;
+    for (const std::int64_t d : view.shape) {
+      elements *= static_cast<std::uint64_t>(std::max<std::int64_t>(d, 1));
+    }
+    if (!view.stride_bytes.empty() && view.stride_bytes.size() == view.shape.size()) {
+      std::uint64_t last = 0U;
+      for (std::size_t d = 0; d < view.shape.size(); ++d) {
+        if (view.shape[d] > 0 && view.stride_bytes[d] > 0) {
+          last += static_cast<std::uint64_t>(view.shape[d] - 1) *
+                  static_cast<std::uint64_t>(view.stride_bytes[d]);
+        }
+      }
+      span = std::max<std::uint64_t>(span, last + view.size_bytes /
+                                                      std::max<std::uint64_t>(elements, 1U));
+    }
+    auto& extent = out->required_segment_extents[static_cast<std::size_t>(view.memory_index)];
+    extent = std::max<std::uint64_t>(extent, static_cast<std::uint64_t>(view.byte_offset) + span);
+  }
+  if (err) {
+    err->clear();
+  }
+  return true;
+}
+
 std::shared_ptr<void> make_sample_holder_from_bundle(const Sample& bundle, std::string* err,
                                                      bool allow_zero_copy) {
   if (!sample_has_tensor_list(bundle) && bundle.kind != SampleKind::Bundle) {

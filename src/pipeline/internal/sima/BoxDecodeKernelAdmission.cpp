@@ -11,6 +11,7 @@
 
 #include "pipeline/internal/TensorBufferEnvelope.h"
 #include "nodes/sima/internal/LetterboxGeometry.h"
+#include "neat/runtime.h"
 
 #include <gst/gst.h>
 
@@ -249,16 +250,32 @@ CompiledKernelContract compile_boxdecode_kernel(const CompiledBoxDecodeContract&
     throw std::invalid_argument("SimaBoxDecode: upstream carrier has no stage identity");
   TensorBufferView ingress;
   std::shared_ptr<void> ingress_holder;
+  // The ingress carriers' sizes, by memory index, when the heads come from the ingress Sample.
+  bool have_ingress = false;
+  std::vector<std::uint64_t> ingress_carriers;
   if (!upstream && input.ingress.ingress_sample) {
     // Use the same envelope as graph ingress. Owned outputs may retain producer
     // route offsets after their payloads have been copied into independent
     // storage. Those historical offsets are not offsets in the new carrier.
     // This is cold admission only; no new per-frame conversion is introduced.
     std::string error;
-    ingress_holder = sample_to_gst_envelope_holder(*input.ingress.ingress_sample, &error);
-    if (!ingress_holder || !tensor_buffer_descriptor_from_sample(
-                               static_cast<GstSample*>(ingress_holder.get()), &ingress, &error))
-      throw std::invalid_argument("SimaBoxDecode: cannot resolve ingress carriers: " + error);
+    have_ingress = true;
+    if (::simaai::neat::backend() == ::simaai::neat::RunBackend::Dataflow) {
+      // A process on the Dataflow backend starts no GStreamer (DECISIONS.md 31): the envelope's
+      // carriers, worked out without it.
+      if (!tensor_buffer_view_from_ingress_sample(*input.ingress.ingress_sample, &ingress, &error))
+        throw std::invalid_argument("SimaBoxDecode: cannot resolve ingress carriers: " + error);
+      for (const auto& segment : ingress.segments)
+        ingress_carriers.push_back(segment.size_bytes);
+    } else {
+      ingress_holder = sample_to_gst_envelope_holder(*input.ingress.ingress_sample, &error);
+      if (!ingress_holder || !tensor_buffer_descriptor_from_sample(
+                                 static_cast<GstSample*>(ingress_holder.get()), &ingress, &error))
+        throw std::invalid_argument("SimaBoxDecode: cannot resolve ingress carriers: " + error);
+      for (guint memory = 0; memory < gst_buffer_n_memory(ingress.buffer); ++memory)
+        ingress_carriers.push_back(
+            gst_memory_get_sizes(gst_buffer_peek_memory(ingress.buffer, memory), nullptr, nullptr));
+    }
   }
   runtime.physical_inputs.clear();
   for (std::size_t input_index = 0; input_index < runtime.logical_inputs.size(); ++input_index) {
@@ -302,17 +319,16 @@ CompiledKernelContract compile_boxdecode_kernel(const CompiledBoxDecodeContract&
       // Bind the complete carrier; the native port applies the logical
       // tensor offset exactly once, including packed multi-head carriers.
       binding->src_physical_byte_offset = 0;
-    } else if (ingress_holder) {
+    } else if (have_ingress) {
       const auto source =
           std::find_if(ingress.tensors.begin(), ingress.tensors.end(), [&](const auto& tensor) {
             return tensor.logical_index == binding->src_logical_output_index;
           });
       if (source == ingress.tensors.end() || source->memory_index < 0 ||
-          static_cast<guint>(source->memory_index) >= gst_buffer_n_memory(ingress.buffer))
+          static_cast<std::size_t>(source->memory_index) >= ingress_carriers.size())
         throw std::invalid_argument("SimaBoxDecode: ingress head has no physical carrier");
       const int memory = source->memory_index;
-      const auto carrier_bytes =
-          gst_memory_get_sizes(gst_buffer_peek_memory(ingress.buffer, memory), nullptr, nullptr);
+      const auto carrier_bytes = ingress_carriers[static_cast<std::size_t>(memory)];
       logical.physical_index = memory;
       logical.byte_offset = source->byte_offset;
       if (compiled.payload.tensor_storage_kind.at(input_index) ==

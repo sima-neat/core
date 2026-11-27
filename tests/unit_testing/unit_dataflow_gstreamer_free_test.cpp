@@ -10,6 +10,11 @@
 //                   a Sample, try_push, the pull of a Sample and of a TensorList, Graph::run
 //   refusals        an InputOptions::caps_override (refused unparsed) and an RTSP source, each in
 //                   the one not-carried form
+//   kernels         the contracts of a standalone SimaBoxDecode and SimaArgMax compiled from an
+//                   ingress Sample (six YOLOv8 heads in CPU memory; one FP32 tensor), the carriers
+//                   of each head described without GStreamer; a Graph Input -> SimaBoxDecode ->
+//                   Output with that seed, refused in the one not-carried form at its build and at
+//                   Graph::validate
 //   device tensors  where the build has device memory: Tensor::from_vector in EV74 and in MLA
 //                   memory, cvu(), mla(true), to(), their storage the runtime's
 //                   (StorageKind::DeviceHandle) with the bytes; cpu(), clone(), write and read maps
@@ -31,9 +36,14 @@
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
 #include "nodes/io/RTSPInput.h"
+#include "nodes/sima/SimaArgMax.h"
+#include "nodes/sima/SimaBoxDecode.h"
 #include "pipeline/Graph.h"
 #include "pipeline/NeatError.h"
 #include "pipeline/TensorCore.h"
+#include "pipeline/internal/TensorMath.h"
+#include "pipeline/internal/contract/CompiledNodeContractQuery.h"
+#include "pipeline/internal/contract/ContractCompiler.h"
 #include "qualification/qualification_common.h"
 #include "support/backend_selection.h"
 #include "support/gstreamer_footprint.h"
@@ -177,6 +187,96 @@ void refusals() {
   }
   require(threw, "an RTSP source: refused");
   untouched("refusals");
+}
+
+// ---- standalone kernels ---------------------------------------------------------------------
+
+// A YOLOv8 head (HWC FP32) in CPU memory of its own, as an application hands a decode its heads.
+Tensor head(int index, std::int64_t h, std::int64_t w, std::int64_t c, const std::string& name) {
+  Tensor t = Tensor::from_vector(std::vector<float>(static_cast<std::size_t>(h * w * c), 0.25f),
+                                 {h, w, c}, TensorMemory::CPU);
+  t.layout = TensorLayout::HWC;
+  t.route.logical_index = index;
+  t.route.route_slot = index;
+  t.route.name = name;
+  t.route.backend_name = name;
+  t.route.segment_name = name;
+  return t;
+}
+
+TensorList yolov8_heads() {
+  return {head(0, 80, 80, 64, "reg_head_0"), head(1, 40, 40, 64, "reg_head_1"),
+          head(2, 20, 20, 64, "reg_head_2"), head(3, 80, 80, 80, "cls_head_0"),
+          head(4, 40, 40, 80, "cls_head_1"), head(5, 20, 20, 80, "cls_head_2")};
+}
+
+std::shared_ptr<Node> decode(const std::string& name) {
+  return nodes::SimaBoxDecode(BoxDecodeType::YoloV8, 0.25, 0.45, 100, name, 1280, 720, 640, 640,
+                              BoxDecodeTypeOption::Auto, BoxDecodeSourceStorage::DenseHwc);
+}
+
+void kernels() {
+  const TensorList heads = yolov8_heads();
+  {
+    // The contract compile Graph::validate and a build run (the planner reads it): a decode with
+    // no stage in front of it takes its heads' carriers from the ingress Sample.
+    ContractCompileInput input;
+    input.ingress.ingress_sample = sample_from_tensors(heads);
+    pipeline_internal::sima::ManifestBuildDiagnostics diagnostics;
+    const auto compiled = compile_node_contracts({decode("free_decode")}, input, &diagnostics);
+    std::string errors;
+    for (const auto& error : diagnostics.errors) {
+      errors += "\n  " + error;
+    }
+    require(diagnostics.errors.empty(), "a standalone SimaBoxDecode's contract compiles" + errors);
+    require(compiled.stages.size() == 1U, "one decode stage");
+    const auto* runtime = compiled_runtime_contract_from_stage(&compiled.stages[0]);
+    require(runtime && runtime->logical_inputs.size() == heads.size() &&
+                runtime->physical_inputs.size() == heads.size(),
+            "six heads, each its own carrier");
+    for (std::size_t i = 0; i < heads.size(); ++i) {
+      const auto& logical = runtime->logical_inputs[i];
+      const auto& physical = runtime->physical_inputs[i];
+      require(logical.physical_index == static_cast<int>(i) && logical.byte_offset == 0 &&
+                  physical.size_bytes == heads[i].dense_bytes_tight(),
+              "head " + std::to_string(i) + " addresses its own carrier at offset zero");
+    }
+  }
+  {
+    Tensor scores = Tensor::from_vector(std::vector<float>(10U * 8U * 8U, 0.5f), {1, 10, 8, 8},
+                                        TensorMemory::CPU);
+    ContractCompileInput input;
+    input.ingress.ingress_sample = sample_from_tensors(TensorList{scores});
+    pipeline_internal::sima::ManifestBuildDiagnostics diagnostics;
+    (void)compile_node_contracts({nodes::SimaArgMax()}, input, &diagnostics);
+    for (const auto& error : diagnostics.errors) {
+      require(error.find("ingress carriers") == std::string::npos,
+              "a standalone SimaArgMax's ingress carriers resolve: " + error);
+    }
+  }
+  untouched("kernel contracts from an ingress Sample");
+  Graph g;
+  g.add(nodes::Input());
+  g.add(decode("graph_decode"));
+  g.add(nodes::Output());
+  bool threw = false;
+  try {
+    (void)g.validate(ValidateOptions{});
+  } catch (const NeatError& e) {
+    threw = true;
+    require_contains(e.what(), "is not carried by the Dataflow backend", "Graph::validate");
+  }
+  require(threw, "Graph::validate of a standalone decode: refused");
+  threw = false;
+  try {
+    (void)g.build(heads, RunOptions{});
+  } catch (const NeatError& e) {
+    threw = true;
+    require_contains(e.what(), "is not carried by the Dataflow backend", "a standalone decode");
+    require_contains(e.what(), "standalone BoxDecode", "the refusal says why");
+  }
+  require(threw, "Input -> SimaBoxDecode -> Output: refused");
+  untouched("a standalone decode Graph");
 }
 
 // Whether this build of the Dataflow backend has device memory: a device tensor is made, or the
@@ -413,6 +513,7 @@ int main(int argc, char** argv) {
     cpu_tensors();
     host_graph();
     refusals();
+    kernels();
     if (device_memory()) {
       untouched("the device memory probe");
       device_tensors();

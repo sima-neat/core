@@ -1,6 +1,7 @@
 #include "pipeline/internal/sima/StaticSpecBuilders.h"
 #include "pipeline/internal/contract/PluginCompiledContracts.h"
 #include "pipeline/internal/TensorBufferEnvelope.h"
+#include "neat/runtime.h"
 #include "pipeline/internal/sima/TensorSemanticsUtil.h"
 
 #include "pipeline/internal/TensorMath.h"
@@ -327,8 +328,14 @@ bool build_dense_ingress_runtime_contract(const Sample& sample, CompiledRuntimeC
       return contract_error(
           error,
           "ingress requires typed single-plane tensors; detessellate image/tile inputs first");
-  const auto holder = pipeline_internal::sample_to_gst_envelope_holder(sample, error);
   pipeline_internal::TensorBufferView view;
+  if (::simaai::neat::backend() == ::simaai::neat::RunBackend::Dataflow) {
+    // A process on the Dataflow backend starts no GStreamer (DECISIONS.md 31): the envelope's
+    // carriers, worked out without it.
+    return pipeline_internal::tensor_buffer_view_from_ingress_sample(sample, &view, error) &&
+           build_ingress_runtime_contract(view, tensors, out, error);
+  }
+  const auto holder = pipeline_internal::sample_to_gst_envelope_holder(sample, error);
   return holder &&
          pipeline_internal::tensor_buffer_descriptor_from_sample(
              static_cast<GstSample*>(holder.get()), &view, error) &&

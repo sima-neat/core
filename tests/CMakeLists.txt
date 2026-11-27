@@ -611,6 +611,7 @@ set(UNIT_TESTS
   unit_tvm_host_module_graph_test
   unit_modelpack_multi_mla_plan_test
   unit_carrier_packing_test
+  unit_ingress_carrier_view_test
   unit_stage_memory_policy_test
   unit_frame_layout_policy_test
   unit_dmabuf_plan_contract_projection_test
