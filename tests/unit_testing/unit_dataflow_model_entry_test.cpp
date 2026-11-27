@@ -24,8 +24,10 @@
 //   size        a frame of half the size: delivered, as on GStreamer.
 //   mistakes    an empty seed or input list: the same error.
 // On Dataflow only:
-//   not_carried the package's default route, which the backend does not carry, fails at the
-//               customer's call, Model::build or Model::run, in the one form.
+//   not_carried a frame that carries ROI metadata (Semantic::preprocess with an ROI list) in front
+//               of the image preproc, which GStreamer's preproc reads and the backend does not
+//               carry, fails at Model::build (its seed) and in Model::run (the push it makes,
+//               Run::push), in the one form.
 
 #include "model/Model.h"
 #include "pipeline/ErrorCodes.h"
@@ -342,37 +344,36 @@ void mistakes_row(sima_test::Reference& ref, Model& model) {
             error_of([&] { (void)model.run(std::vector<Tensor>{}, kTimeoutMs); }));
 }
 
-// A route Dataflow does not carry (the package's own default route: a tensor input, its MLA's
-// several heads behind it), from the customer's own calls: the error names the call, in the one
-// form.
-void not_carried_row(const std::string& archive) {
-  Model model(archive);
-  const std::vector<TensorSpec> specs = model.input_specs();
-  require(!specs.empty() && !specs.front().shape.empty(), "not_carried: the model's input");
-  std::vector<std::int64_t> shape = specs.front().shape;
-  std::size_t count = 1;
-  for (std::int64_t& d : shape) {
-    d = d > 0 ? d : 1;
-    count *= static_cast<std::size_t>(d);
-  }
-  const Tensor input =
-      Tensor::from_vector(std::vector<float>(count, 0.0F), shape, TensorMemory::EV74);
+// A frame Dataflow does not carry (one that carries ROI metadata in front of the image preproc:
+// GStreamer's preproc crops the ROIs, the backend refuses it), from the customer's own calls: the
+// error names the call, in the one form. (The package's default route was this row's shape until
+// the backend carried it.)
+void not_carried_row(Model& model, const std::vector<cv::Mat>& images) {
+  Tensor frame = bgr(images[0]);
+  // A letterbox upstream builds (upstream row); its ROI list is what the backend refuses.
+  PreprocessRuntimeMeta rois = upstream("letterbox");
+  rois.roi_list_enabled = true;
+  frame.semantic.preprocess = rois;
   for (const char* call : {"Model::build", "Model::run"}) {
     try {
       if (std::string(call) == "Model::build") {
-        (void)model.build(TensorList{input});
+        (void)model.build(TensorList{frame});
       } else {
-        (void)model.run(TensorList{input}, kTimeoutMs);
+        (void)model.run(TensorList{frame}, kTimeoutMs);
       }
     } catch (const NeatError& e) {
       const std::string text = e.what();
-      require_contains(text, std::string(call) + ": ", "names the call: " + text);
+      // Model::build refuses its seed; Model::run builds and then pushes the frame, and a frame's
+      // error names that push on both backends (as the format row's), Run::push.
+      const std::string named =
+          std::string(call) == "Model::run" ? "Run::push: " : "Model::build: ";
+      require_contains(text, named, "names the call: " + text);
       require_contains(text, "is not carried by the Dataflow backend", "the form: " + text);
       require_contains(text, "simaai::neat::set_backend", "the hint: " + text);
       std::cout << "[not_carried] " << text << "\n";
       continue;
     }
-    throw std::runtime_error(std::string("not_carried: ") + call + " built on Dataflow");
+    throw std::runtime_error(std::string("not_carried: ") + call + " ran on Dataflow");
   }
 }
 
@@ -430,7 +431,7 @@ int main(int argc, char** argv) {
     row("size", [&] { size_row(ref, model, images); });
     row("mistakes", [&] { mistakes_row(ref, model); });
     if (sima_test::on_dataflow()) {
-      row("not_carried", [&] { not_carried_row(archive); });
+      row("not_carried", [&] { not_carried_row(model, images); });
     }
     if (only.empty()) {
       ref.finish();
