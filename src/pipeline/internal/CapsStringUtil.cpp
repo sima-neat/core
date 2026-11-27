@@ -1,4 +1,5 @@
 #include "pipeline/internal/CapsStringUtil.h"
+#include "pipeline/internal/CapsTextRead.h"
 
 #include "gst/GstInit.h"
 #include "neat/runtime.h"
@@ -38,10 +39,10 @@ std::string caps_media_type(std::string_view caps) {
   if (caps_string.empty()) {
     return {};
   }
-  // Only GStreamer parses caps. A process on the Dataflow backend starts no GStreamer
-  // (DECISIONS.md 31) and refuses InputOptions::caps_override unparsed.
+  // A process on the Dataflow backend starts no GStreamer (DECISIONS.md 31): the same name, read
+  // without it (its build still refuses InputOptions::caps_override).
   if (simaai::neat::backend() == RunBackend::Dataflow) {
-    return {};
+    return CapsTextRead::media_type(caps_string);
   }
 
   simaai::neat::gst_init_once();
