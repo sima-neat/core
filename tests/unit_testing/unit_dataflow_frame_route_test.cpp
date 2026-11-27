@@ -40,7 +40,8 @@
 //                    refuses another; one that declares a bound (max_width, max_height) takes
 //                    frames up to it.
 //   refused          Dataflow: a frame above the Run's capacity (the seed's size: GStreamer's
-//                    error), one above the stage's capacity, one with ROI metadata, one of
+//                    error), one above the stage's capacity (the same error, on a Run seeded at
+//                    the stage's capacity), one with ROI metadata, one of
 //                    another channel count and a CPU frame are each refused at the push, and the
 //                    Run goes on. A frame with an upstream stage's preprocess metadata without an
 //                    ROI is taken, its metadata not read: the bare frame's wire, as on GStreamer.
@@ -792,14 +793,17 @@ void refused(const Model& model, const std::vector<cv::Mat>& images,
   }
   goes_on("a frame above the Run's capacity");
   {
-    // Above the stage's capacity, on a Run whose seed is that capacity.
+    // Above the stage's capacity, on a Run whose seed is that capacity: the Run's capacity is the
+    // seed's size, which the frame is above too, and GStreamer checks that first.
     Graph large = route_graph(model);
     Run at_capacity = large.build(TensorList{bgr(resized(images[0], 1920, 1080))}, on());
     try {
       (void)at_capacity.push(TensorList{bgr(resized(images[0], 1922, 1082))});
       throw std::runtime_error("refused: a frame above the stage's capacity was pushed");
     } catch (const NeatError& error) {
-      require_contains(error.what(), "takes frames up to 1920x1080",
+      require(error.report().error_code == error_codes::kInputCapacity,
+              std::string("refused: a capacity error: ") + error.what());
+      require_contains(error.what(), "input width 1922 exceeds configured capacity 1920",
                        std::string("refused: ") + error.what());
       std::cout << "[refused] a frame above the stage's capacity: " << error.what() << "\n";
     }
