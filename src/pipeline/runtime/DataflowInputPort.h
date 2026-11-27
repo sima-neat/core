@@ -253,9 +253,9 @@ public:
   // GStreamer's guard of a device-visible route), then the slot, the copies on the calling
   // thread, the publish. Nothing of the pushed tensors is kept: they are free when the push
   // returns. A try_push asks for room before it reads a tensor. The funnel below is not used: it
-  // carries one tensor, or a record into a host port.
+  // carries one tensor, or a record into a host port. An input with a Feed per tensor
+  // (Bound::joined) passes the same checks here and then takes device_push_joined.
   DataflowPushOutcome device_push_packed(const DataflowPushItem& item);
-
   // Run::alloc: a writable Tensor over a slot of the input's pool. `at` names the call.
   Tensor alloc(const std::string& at);
 
@@ -264,6 +264,14 @@ public:
   static void enforce_transferable(const Sample& sample, const char* where);
 
   struct Bound;
+  // The same frame on a route whose first operator has a Feed per input (Bound::joined), after
+  // device_push_packed's checks: each tensor into its Feed, backed by its own storage when it is
+  // device memory the port takes (nothing is copied), else copied into a slot; every slot is
+  // taken before anything is published, so a try_push without room on one Feed publishes
+  // nothing; then one publish per Feed, the first Feed's last (the frame runs from then on, and
+  // its publish instant and the push's statistics are that publish's).
+  DataflowPushOutcome device_push_joined(Bound& b, const DataflowPushItem& item,
+                                         const df::Stamp& stamp);
   // The bound input, once it is bound; waits for that until `deadline`, a close or a stop (then
   // nullptr). One load of the binding per pull: what follows reads the Bound.
   Bound* wait_bound(df::Deadline deadline) {
@@ -309,6 +317,26 @@ public:
     df::Session session;
     df::FeedRef feed;
     std::vector<df::FetchRef> fetches;
+    // A model of several inputs whose pushed tensors each go to their kernel in a buffer of
+    // their own (dataflow_joined_inputs): a Feed per input port of the route's first operator,
+    // in the ports' order (`feed` is the first one's), with what a wrap into it must be and which
+    // tensor of a pushed item it takes. A frame is one message on each; `frame_mu` makes the
+    // frames' publishes follow one another whole. Empty for every other input. Fixed at bind.
+    struct JoinedFeed {
+      df::FeedRef feed;
+      df::PortSpec spec;
+      std::size_t item = 0;
+      std::size_t slot_bytes = 0;
+      std::uintptr_t wrap_mask = 0;
+      df::Extent extent{};
+      /// Where a wrap carries its CPU address (Bound::mapped_wraps is set): this Feed's own
+      /// mappings, so that each input keeps as many pushed buffers mapped as an input of one
+      /// tensor does, whatever the others push.
+      std::shared_ptr<dataflow_device::MappedWraps> mapped_wraps;
+    };
+    std::vector<JoinedFeed> joined;
+    std::mutex frame_mu;
+    std::vector<df::WriteLoan> frame_loans; ///< a frame's slots, one per Feed; under frame_mu
     // A push may wrap (`wraps`): a tensor port, copy_input off. What a wrap must be:
     // `slot_bytes` long, aligned to `wrap_mask` + 1 (the Feed's port, port_spec.h slot_bytes and
     // slot_alignment), and, into a device port, device memory of the port's kind. Fixed at bind.

@@ -1,7 +1,8 @@
 // A model of several inputs on the Dataflow backend (DataflowModelRoute.h): the push of one frame,
-// its tensors copied into one slot of the input's byte port. In a unit of its own: the device
-// push's unit (DataflowDeviceMemory.cpp) does not compile it, and a route of one input never
-// calls it.
+// its tensors copied into one slot of the input's byte port, or, where the input has a Feed per
+// tensor (Bound::joined), each tensor into its own Feed, backed by its own storage. In a unit of
+// its own: the device push's unit (DataflowDeviceMemory.cpp) does not compile it, and a route of
+// one input never calls it.
 #if defined(SIMANEAT_WITH_DATAFLOW)
 
 #include "pipeline/ErrorCodes.h"
@@ -12,9 +13,13 @@
 #include "pipeline/runtime/DataflowModelRoute.h"
 #include "pipeline/runtime/DataflowTensorCodec.h"
 
+#include <cstdint>
+#include <mutex>
 #include <span>
 #include <string>
 #include <utility>
+#include <variant>
+#include <vector>
 
 namespace simaai::neat::runtime {
 
@@ -49,6 +54,9 @@ DataflowPushOutcome DataflowInputPort::device_push_packed(const DataflowPushItem
   }
   const df::Stamp stamp = dataflow_codec::runtime_stamp(pushed.proposal, run_.streams, stream_,
                                                         /*model_route=*/true);
+  if (!b->joined.empty()) {
+    return device_push_joined(*b, pushed, stamp);
+  }
   const std::int64_t alloc_start = dataflow_now_ns();
   df::Result<df::WriteLoan> allocated =
       b->session.alloc(b->feed, block ? df::Acquire::Block : df::Acquire::Fail);
@@ -79,6 +87,96 @@ DataflowPushOutcome DataflowInputPort::device_push_packed(const DataflowPushItem
         return b->session.push_waiting(b->feed, std::move(loan), stamp, extent, df::kNoDeadline);
       },
       alloc_start, alloc_end);
+}
+
+DataflowPushOutcome DataflowInputPort::device_push_joined(Bound& b, const DataflowPushItem& pushed,
+                                                          const df::Stamp& stamp) {
+  const std::span<const Tensor> item = pushed.tensors;
+  const bool block = pushed.block;
+  const df::Acquire mode = block ? df::Acquire::Block : df::Acquire::Fail;
+  const std::size_t feeds = b.joined.size();
+  // One frame at a time: its messages lie at the same place of every Feed's link, which is what
+  // pairs them in front of the first operator.
+  std::lock_guard<std::mutex> frame(b.frame_mu);
+  std::vector<df::WriteLoan>& loans = b.frame_loans;
+  const auto give_back = [&loans] {
+    for (df::WriteLoan& loan : loans) {
+      loan = df::WriteLoan{};
+    }
+  };
+  const std::int64_t alloc_start = dataflow_now_ns();
+  for (std::size_t k = 0; k < feeds; ++k) {
+    const Bound::JoinedFeed& feed = b.joined[k];
+    const Tensor& tensor = item[feed.item];
+    // The tensor's own DMA-BUF when it is device memory the port takes; a refusal of alloc takes
+    // no slot and keeps nothing of it.
+    df::Block wrap;
+    bool wrapped = b.wraps && pushed.may_wrap &&
+                   dataflow_device::wrap_tensor(tensor, feed.spec, feed.slot_bytes, feed.wrap_mask,
+                                                wrap, b.any_device_memory, feed.mapped_wraps.get());
+    df::Result<df::WriteLoan> allocated =
+        b.session.alloc(feed.feed, mode, df::kNoDeadline, wrapped ? &wrap : nullptr);
+    if (const df::Error* error = df::failure(allocated);
+        error && wrapped && error->code == df::ErrorCode::InvalidArgument) {
+      // The runtime refused the wrap itself: the copy.
+      wrapped = false;
+      allocated = b.session.alloc(feed.feed, mode);
+    }
+    if (const df::Error* error = df::failure(allocated)) {
+      give_back();
+      return {DataflowPushOutcome::Stage::Alloc, *error};
+    }
+    loans[k] = std::get<df::WriteLoan>(std::move(allocated));
+    if (wrapped) {
+      if (!b.has_wraps.load(std::memory_order_relaxed)) {
+        b.has_wraps.store(true, std::memory_order_relaxed);
+      }
+    } else if (!tensor.copy_dense_bytes_tight_to(
+                   reinterpret_cast<std::uint8_t*>(loans[k].bytes().data()), feed.slot_bytes)) {
+      give_back();
+      dataflow_codec::throw_input_shape(
+          std::string(pushed.where) + ": the bytes of the model's input " +
+          std::to_string(feed.item) + " (" + config_.model->inputs[feed.item].name +
+          ") cannot be read by the CPU, which copies a tensor that is not device memory the "
+          "route's first stage reads (Dataflow backend)");
+    }
+  }
+  const std::int64_t alloc_end = dataflow_now_ns();
+  // A try_push's frame, once one of its messages is published, is finished: every Feed had room
+  // when its slot was taken and only this thread fills them, so a later Feed refuses for want of
+  // room only where the room itself was taken back in between (the flow limit lowering its
+  // bound), and the frame then waits for it as a push does, so that no Feed ever holds a part of
+  // a frame behind whole ones.
+  bool begun = false;
+  const auto send = [&](std::size_t k) {
+    const Bound::JoinedFeed& feed = b.joined[k];
+    if (block) {
+      return b.session.push_waiting(feed.feed, std::move(loans[k]), stamp, feed.extent,
+                                    df::kNoDeadline);
+    }
+    df::Result<df::PublishResult> answer =
+        b.session.push(feed.feed, std::move(loans[k]), stamp, feed.extent, df::Deadline{});
+    const df::PublishResult* const result = std::get_if<df::PublishResult>(&answer);
+    if (begun && !(result && result->published()) && loans[k]) {
+      answer = b.session.push_waiting(feed.feed, std::move(loans[k]), stamp, feed.extent,
+                                      df::kNoDeadline);
+    }
+    return answer;
+  };
+  // The first Feed's message last: the frame can run from then on.
+  for (std::size_t k = 1; k < feeds; ++k) {
+    df::Result<df::PublishResult> answer = send(k);
+    const df::PublishResult* const published = std::get_if<df::PublishResult>(&answer);
+    if (!published || !published->published()) {
+      // No room on the frame's first publish (nothing of it is out), or the Session stopped or
+      // the Feed closed under the frame: what that leaves on the other Feeds has no partner and
+      // is dropped with them.
+      give_back();
+      return {DataflowPushOutcome::Stage::Publish, std::move(answer), {}};
+    }
+    begun = true;
+  }
+  return publish_timed([&] { return send(0); }, alloc_start, alloc_end);
 }
 
 } // namespace simaai::neat::runtime

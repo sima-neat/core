@@ -68,21 +68,32 @@
 //   - A model of several inputs: Model::preprocess(), inference() and what follows, where the pre
 //     stage is one canonical transform per input tensor (a cast or a quantization of each), each
 //     of one input and one output, independent of the others. One push is one frame: its tensors,
-//     one per input in the model's declared order, travel as one message, so nothing pairs
-//     tensors by arrival and every policy of the Run acts on whole frames. The input's port is
-//     one buffer of bytes with each input at a multiple of 64 (DataflowModelRoute::inputs); the
-//     push copies each tensor to its place there. The pre stage is one operator that runs every
-//     invocation per message (soc::KernelOp of several kernels), each one's input a view of the
-//     port's buffer and its output a view of one output buffer; the MLA reads each of its input
-//     buffers as a range of that buffer (soc::MlaOp::Options::pack_inputs: nothing is copied
-//     between the stages). An MLA input buffer longer than the tensor in front of it (the MLA's
-//     padding) is a range longer than the kernel's view at the same place, and its last bytes
-//     are the slot's zeros, as for one input (above). GStreamer forwards the pushed device
-//     tensors to the stage without a copy (one buffer of several memories); here the frame's
-//     bytes are copied once, on the pushing thread. Not carried: an MLA stage of several input
-//     buffers that the application pushes itself (no pre stage in front), a pre stage of several
-//     invocations alone on the route, an invocation that reads another's output, and a batched
-//     model.
+//     one per input in the model's declared order. The pre stage is one operator that runs every
+//     invocation per frame (soc::KernelOp of several kernels), each one's output a view of one
+//     output buffer; the MLA reads each of its input buffers as a range of that buffer
+//     (soc::MlaOp::Options::pack_inputs: nothing is copied between the stages). An MLA input
+//     buffer longer than the tensor in front of it (the MLA's padding) is a range longer than
+//     the kernel's view at the same place, and its last bytes are the slot's zeros, as for one
+//     input (above). How a frame's tensors reach the pre stage is settled when the input's Net is
+//     compiled (DataflowInputPort.cpp), by the Run's options:
+//       a Feed per input   where the links in front of the first operator block and the Run may
+//                          wrap what is pushed (the default). Each invocation has an input port
+//                          and a Feed of its own (dataflow_joined_inputs); a pushed device tensor
+//                          of the memory the stage reads is its Feed's message by its own
+//                          descriptor, nothing copied, as GStreamer forwards it; any other tensor
+//                          is copied into a slot of its Feed. A frame is one message on each
+//                          Feed: the push takes every slot before it publishes anything (a
+//                          try_push without room publishes nothing), one frame at a time, and
+//                          the operator pairs the messages by their order.
+//       one Feed           under KeepLatest, DropIncoming, an Output that drops, or
+//                          RunOptions::advanced.copy_input: the input's port is one buffer of
+//                          bytes with each input at a multiple of 64
+//                          (DataflowModelRoute::inputs), the push copies each tensor to its
+//                          place there, and each invocation reads a view of it. One message is
+//                          one frame, so a link that drops, drops whole frames.
+//     Not carried: an MLA stage of several input buffers that the application pushes itself (no
+//     pre stage in front), a pre stage of several invocations alone on the route, an invocation
+//     that reads another's output, and a batched model.
 //   - Model::preprocess() of a model whose pre stage is the image preproc (the Kernels package's
 //     "preproc", EV74 only: resize, colour, normalize, quantize and tessellate an RGB or BGR
 //     frame, or an NV12 one), alone or in front of the stages above. GStreamer runs it
@@ -417,14 +428,32 @@ InputOptions dataflow_model_input_contract(const DataflowModelRoute& route,
 const Tensor& dataflow_model_input_view(const DataflowModelRoute& route, const Tensor& tensor,
                                         Tensor& view);
 
+// A route of several inputs (`route.inputs`) whose pushed tensors each reach their kernel in a
+// buffer of their own, without the copy into one buffer: the first operator (the pre stage of one
+// kernel invocation per input) then has one input port per invocation, each fed by a Feed of its
+// own, and a frame is one message on each. One entry per input port of that operator, in its
+// order: the port's spec (the invocation's own input tensor, in Ev74 memory for a stage on the
+// EV74 and in `memory` otherwise) and which tensor of a pushed item it takes. Empty when the
+// route has no such stage or `memory` is the host's.
+struct DataflowJoinedInput {
+  pipeline_internal::df::PortSpec spec;
+  std::size_t item = 0;
+};
+std::vector<DataflowJoinedInput> dataflow_joined_inputs(const DataflowModelRoute& route,
+                                                        const std::shared_ptr<void>& loaded,
+                                                        pipeline_internal::df::MemoryKind memory);
+
 // Adds the route's operators to `net` for an input port of `input` (the Feed's spec), one per
-// stage. Returns their indices in stage order (each has one input and one output) and the spec of
-// the last one's output port in `output`. The caller connects them.
+// stage. Returns their indices in stage order (each has one output; each one input, but the
+// first with `joined`, which has the input ports of dataflow_joined_inputs and reads `input`
+// for their memory only) and the spec of the last one's output port in `output`. The caller
+// connects them.
 std::vector<std::uint32_t> add_dataflow_model_ops(pipeline_internal::df::Net& net,
                                                   const DataflowModelRoute& route,
                                                   const std::shared_ptr<void>& loaded,
                                                   const pipeline_internal::df::PortSpec& input,
-                                                  pipeline_internal::df::PortSpec& output);
+                                                  pipeline_internal::df::PortSpec& output,
+                                                  bool joined = false);
 
 // The pulled tensor's Semantic behind an image preproc stage or a BoxDecode stage
 // (`pulled.frame_semantics`): the tiled output's storage description in Semantic::tess, the

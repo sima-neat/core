@@ -26,6 +26,13 @@
 //                output in order, each its frame's
 //   keep_latest  RunOptions{queue_depth 1, KeepLatest}: try_push as fast as the calls return,
 //                400 frames: every pulled output is a whole frame's
+//   memory       frames whose first tensor, then whose every tensor, is in the MLA's memory
+//                where the others are in the EV74's (the route's first stage reads the one or
+//                both: a tensor it reads is taken by its descriptor, another is copied): each
+//                frame's output
+//   try_push     RunOptions{queue_depth 1, Block}: try_push as fast as the calls return, 400
+//                frames: a refused frame leaves nothing behind (as many outputs as accepted
+//                pushes, each the accepted frame's, in order)
 //   two_runners  two Runners of the Model alive at once, frames in turn: each output its frame's
 
 #include "model/Model.h"
@@ -46,6 +53,7 @@
 #include <functional>
 #include <iostream>
 #include <map>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -299,6 +307,73 @@ void threads(const Fixture& fx) {
   runner.close();
 }
 
+void memory(const Fixture& fx) {
+  Model model = model_of(fx);
+  Model::Runner runner = model.build(fx.frames[0]);
+  for (int round = 0; round < 3; ++round) {
+    for (int set = 0; set < kSets; ++set) {
+      // The same values as frame `set`: its first tensor from the MLA's heap, then every one.
+      TensorList first = fx.frames[static_cast<std::size_t>(set)];
+      first[0] = frame_of({fx.specs[0]}, set, TensorMemory::MLA).front();
+      require(digest(runner.run(first, kTimeoutMs)) == fx.outputs[static_cast<std::size_t>(set)],
+              "a frame whose first tensor is in the MLA's memory is not its inputs' output");
+      const TensorList every = frame_of(fx.specs, set, TensorMemory::MLA);
+      require(digest(runner.run(every, kTimeoutMs)) == fx.outputs[static_cast<std::size_t>(set)],
+              "a frame whose tensors are in the MLA's memory is not its inputs' output");
+      require(digest(runner.run(fx.frames[static_cast<std::size_t>(set)], kTimeoutMs)) ==
+                  fx.outputs[static_cast<std::size_t>(set)],
+              "a frame in the EV74's memory after them is not its inputs' output");
+    }
+  }
+  runner.close();
+}
+
+void try_push(const Fixture& fx) {
+  Model model = model_of(fx);
+  RunOptions options;
+  options.queue_depth = 1;
+  options.overflow_policy = OverflowPolicy::Block;
+  Model::Runner runner = model.build(fx.frames[0], Model::RouteOptions{}, options);
+  constexpr int kFrames = 400;
+  std::atomic<bool> done{false};
+  std::mutex mu;
+  std::vector<int> accepted; // the sets of the frames whose try_push returned true, in order
+  std::thread pusher([&] {
+    for (int i = 0; i < kFrames; ++i) {
+      const int set = i % kSets;
+      if (runner.try_push(fx.frames[static_cast<std::size_t>(set)])) {
+        std::lock_guard<std::mutex> lock(mu);
+        accepted.push_back(set);
+      }
+    }
+    done.store(true);
+  });
+  std::vector<std::string> got;
+  while (true) {
+    const Sample out = runner.pull(done.load() ? 500 : 2000);
+    if (out.empty()) {
+      if (done.load()) {
+        break;
+      }
+      continue;
+    }
+    got.push_back(digest(out));
+  }
+  pusher.join();
+  std::cout << "[try_push] " << kFrames << " try_push calls, " << accepted.size()
+            << " returned true, " << got.size() << " outputs pulled\n";
+  require(!accepted.empty() && got.size() == accepted.size(),
+          std::to_string(got.size()) + " outputs for " + std::to_string(accepted.size()) +
+              " accepted pushes");
+  int wrong = 0;
+  for (std::size_t i = 0; i < got.size(); ++i) {
+    wrong += got[i] == fx.outputs[static_cast<std::size_t>(accepted[i])] ? 0 : 1;
+  }
+  require(wrong == 0, std::to_string(wrong) + " of " + std::to_string(got.size()) +
+                          " outputs are not their accepted frame's, in order");
+  runner.close();
+}
+
 void free_running(const Fixture& fx) {
   Model model = model_of(fx);
   RunOptions options;
@@ -442,6 +517,8 @@ int main(int argc, char** argv) {
       row("threads", [&] { threads(fx); });
       row("free", [&] { free_running(fx); });
       row("keep_latest", [&] { keep_latest(fx); });
+      row("memory", [&] { memory(fx); });
+      row("try_push", [&] { try_push(fx); });
       row("two_runners", [&] { two_runners(fx); });
     }
     if (only.empty()) {

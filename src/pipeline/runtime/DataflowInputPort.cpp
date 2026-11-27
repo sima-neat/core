@@ -70,10 +70,18 @@ struct BindSite {
 // the Run's try_push policy; the links between operators hold one message; every link behind the
 // Feed's is Block (the Worker waits for room: nothing a stage produced is dropped). Throws
 // NeatError on a compile error.
+// A model of several inputs has a Feed per input instead (`joined`, dataflow_joined_inputs), each
+// with a link of the Output's depth into its own input port of the first operator, when a frame's
+// publishes can be all or nothing: the links block (a link that drops on its own would pair one
+// frame's tensor with another's, so KeepLatest, DropIncoming and a dropping Output keep the one
+// Feed of the frame's tensors copied into one buffer), and the Run may wrap what is pushed
+// (RunOptions::advanced.copy_input off: a copy per Feed would cost what the one copy costs).
 struct DataflowNet {
   df::Plan plan;
-  std::uint32_t feed = 0;             ///< the Feed's operator index
+  std::uint32_t feed = 0;             ///< the Feed's operator index (the first one's)
   std::vector<std::uint32_t> fetches; ///< the Fetches' operator indices, the input's output order
+  std::vector<DataflowJoinedInput> joined; ///< a Feed per input: each one's port and item
+  std::vector<std::uint32_t> feeds;        ///< and its operator index, in the same order
 };
 
 DataflowNet compile_dataflow_net(const DataflowRunConfig& config, std::size_t input,
@@ -81,9 +89,24 @@ DataflowNet compile_dataflow_net(const DataflowRunConfig& config, std::size_t in
                                  const std::shared_ptr<void>& loaded, const BindSite& site) {
   const DataflowInputConfig& in = config.inputs[input];
   df::Net net;
-  const df::OperatorRef<df::Feed> feed = net.add<df::Feed>(
-      "input", binding.spec,
-      df::Feed::Options{.stream = df::StreamId{stream}, .loans = in.feed_loans, .max_links = 0});
+  std::vector<DataflowJoinedInput> joined;
+  if (in.model && in.outputs.size() == 1U && !config.run.advanced.copy_input &&
+      !config.outputs[in.outputs.front()].terminal_drop &&
+      config.link_policy != OverflowPolicy::KeepLatest &&
+      config.link_policy != OverflowPolicy::DropIncoming) {
+    joined = dataflow_joined_inputs(*in.model, loaded, binding.spec.memory);
+  }
+  const df::Feed::Options feed_options{
+      .stream = df::StreamId{stream}, .loans = in.feed_loans, .max_links = 0};
+  const df::OperatorRef<df::Feed> feed =
+      net.add<df::Feed>("input", joined.empty() ? binding.spec : joined.front().spec, feed_options);
+  std::vector<std::uint32_t> feeds;
+  for (std::size_t k = 0; k < joined.size(); ++k) {
+    feeds.push_back(
+        k == 0U
+            ? feed.index
+            : net.add<df::Feed>("input" + std::to_string(k), joined[k].spec, feed_options).index);
+  }
   std::vector<std::uint32_t> fetches;
   for (std::size_t k = 0; k < in.outputs.size(); ++k) {
     const DataflowOutputConfig& output = config.outputs[in.outputs[k]];
@@ -98,7 +121,7 @@ DataflowNet compile_dataflow_net(const DataflowRunConfig& config, std::size_t in
       // the Output's link first, as for an Input that feeds its Output directly.
       df::PortSpec produced;
       const std::vector<std::uint32_t> ops =
-          add_dataflow_model_ops(net, *in.model, loaded, binding.spec, produced);
+          add_dataflow_model_ops(net, *in.model, loaded, binding.spec, produced, !joined.empty());
       const auto op = [&ops](std::size_t i) { return df::OperatorRef<df::Operator>{ops[i]}; };
       const df::OperatorRef<df::Fetch> fetch =
           net.add<df::Fetch>("output", produced, df::Fetch::Options{.retained = 1});
@@ -114,6 +137,11 @@ DataflowNet compile_dataflow_net(const DataflowRunConfig& config, std::size_t in
       if (!status) {
         status = net.connect(
             feed.out(), op(0).in(),
+            df::LinkPolicy{.depth = output.link_depth, .overflow = overflow, .stale_after = {}});
+      }
+      for (std::size_t f = 1; !status && f < feeds.size(); ++f) {
+        status = net.connect(
+            df::OperatorRef<df::Feed>{feeds[f]}.out(), op(0).in(static_cast<std::uint32_t>(f)),
             df::LinkPolicy{.depth = output.link_depth, .overflow = overflow, .stale_after = {}});
       }
       if (status) {
@@ -146,7 +174,8 @@ DataflowNet compile_dataflow_net(const DataflowRunConfig& config, std::size_t in
   if (const df::Error* error = df::failure(plan)) {
     pipeline_internal::throw_dataflow_error(*error, site.where, failure.mismatch, site.site);
   }
-  return DataflowNet{std::get<df::Plan>(std::move(plan)), feed.index, std::move(fetches)};
+  return DataflowNet{std::get<df::Plan>(std::move(plan)), feed.index, std::move(fetches),
+                     std::move(joined), std::move(feeds)};
 }
 
 } // namespace
@@ -279,6 +308,17 @@ DataflowInputPort::Bound* DataflowInputPort::bind_locked(DataflowInputBinding bi
     b->wrap_mask = df::slot_alignment(b->binding.spec) - 1U;
     b->wraps = !run_.config.run.advanced.copy_input;
   }
+  for (std::size_t k = 0; k < net.joined.size(); ++k) {
+    const df::PortSpec& spec = net.joined[k].spec;
+    b->joined.push_back({df::FeedRef{df::OperatorRef<df::Feed>{net.feeds[k]}},
+                         spec,
+                         net.joined[k].item,
+                         df::slot_bytes(spec),
+                         df::slot_alignment(spec) - 1U,
+                         df::Extent::at_bound(std::get<df::TensorSpec>(spec.payload).shape),
+                         {}});
+  }
+  b->frame_loans.resize(b->joined.size());
   b->device = b->binding.spec.memory != df::MemoryKind::Host;
   // In front of a kernel on the EV74 a wrap is a tensor of the port's own kind (linux,cma)
   // by its descriptor alone; a tensor of the other device heap is copied into a slot.
@@ -290,6 +330,11 @@ DataflowInputPort::Bound* DataflowInputPort::bind_locked(DataflowInputBinding bi
   if (config_.model && ((config_.model->kernel_input && !ev74_first) ||
                         (config_.model->frames && !config_.model->planar_input))) {
     b->mapped_wraps = dataflow_device::make_mapped_wraps();
+  }
+  for (Bound::JoinedFeed& joined : b->joined) {
+    if (b->mapped_wraps) {
+      joined.mapped_wraps = dataflow_device::make_mapped_wraps();
+    }
   }
   if (const df::Status status = b->session.start()) {
     pipeline_internal::throw_dataflow_error(*status, site.where, {}, site.site);
@@ -326,7 +371,16 @@ void DataflowInputPort::close_feed() {
   if (Bound* b = bound()) {
     // Never waits behind a parked push: that push returns FR3 (Session::close_input). Queued
     // messages stay.
-    (void)b->session.close_input(b->feed, df::kNoDeadline);
+    if (b->joined.empty()) {
+      (void)b->session.close_input(b->feed, df::kNoDeadline);
+      return;
+    }
+    // Every Feed, without the frame mutex: a push parked on one of them holds it, and returns
+    // FR3 from that Feed. What a frame cut short by the close left on the other Feeds has no
+    // partner and is dropped when the first operator ends; the whole frames queued before it run.
+    for (const Bound::JoinedFeed& joined : b->joined) {
+      (void)b->session.close_input(joined.feed, df::kNoDeadline);
+    }
   }
 }
 
@@ -377,6 +431,13 @@ Tensor DataflowInputPort::alloc(const std::string& at) {
   if (!b || run_.stopped.load(std::memory_order_acquire) || closed()) {
     // A declared shape binds at build, so no binding means a closed input or a stopped Run.
     throw closed_error();
+  }
+  if (!b->joined.empty()) {
+    // A Feed per tensor of the frame: there is no one slot a frame is written into.
+    throw std::runtime_error(error_util::decorate_error(
+        error_codes::kInputShape,
+        at + ": the input takes a frame of " + std::to_string(b->joined.size()) +
+            " tensors, each pushed from its own memory; it lends no slot for a frame"));
   }
   df::Result<df::WriteLoan> allocated = b->session.alloc(b->feed, df::Acquire::Block);
   if (const df::Error* error = df::failure(allocated)) {

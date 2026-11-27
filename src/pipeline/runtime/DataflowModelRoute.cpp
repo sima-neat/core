@@ -3603,9 +3603,45 @@ std::shared_ptr<void> load_dataflow_model_route(const DataflowModelRoute& route,
   return loaded;
 }
 
+std::vector<DataflowJoinedInput> dataflow_joined_inputs(const DataflowModelRoute& route,
+                                                        const std::shared_ptr<void>& loaded_route,
+                                                        df::MemoryKind memory) {
+  std::vector<DataflowJoinedInput> ports;
+#if defined(SIMANEAT_WITH_DATAFLOW_SOC_KERNELS)
+  const auto* const pre = route.inputs.empty() || route.stages.empty()
+                              ? nullptr
+                              : std::get_if<DataflowModelStage::Kernel>(&route.stages.front().kind);
+  if (!pre || pre->more.empty() || memory == df::MemoryKind::Host || !loaded_route) {
+    return ports;
+  }
+  const auto loaded = std::static_pointer_cast<LoadedRoute>(loaded_route);
+  const std::vector<std::shared_ptr<df::soc::Kernel>>& kernels = loaded->invocations.front();
+  for (std::size_t k = 0; k < kernels.size(); ++k) {
+    // The pushed tensor an invocation reads: the one whose place in the packed form is its view's.
+    const std::size_t at = pre->packed_inputs[k].offset;
+    const auto pushed = std::find_if(
+        route.inputs.begin(), route.inputs.end(),
+        [at](const DataflowModelRoute::PackedInput& input) { return input.offset == at; });
+    if (pushed == route.inputs.end() || kernels[k]->inputs().size() != 1U ||
+        df::slot_bytes(kernels[k]->inputs().front()) != pushed->bytes) {
+      return {};
+    }
+    df::PortSpec spec = kernels[k]->inputs().front();
+    spec.memory = pre->ev74 ? df::MemoryKind::Ev74 : memory;
+    ports.push_back({std::move(spec), static_cast<std::size_t>(pushed - route.inputs.begin())});
+  }
+#else
+  (void)route;
+  (void)loaded_route;
+  (void)memory;
+#endif
+  return ports;
+}
+
 std::vector<std::uint32_t> add_dataflow_model_ops(df::Net& net, const DataflowModelRoute& route,
                                                   const std::shared_ptr<void>& loaded_route,
-                                                  const df::PortSpec& input, df::PortSpec& output) {
+                                                  const df::PortSpec& input, df::PortSpec& output,
+                                                  bool joined) {
   const auto loaded = std::static_pointer_cast<LoadedRoute>(loaded_route);
   std::vector<std::uint32_t> operators;
   // What the previous operator's output port carries, which the next one's input port must be.
@@ -3681,17 +3717,20 @@ std::vector<std::uint32_t> add_dataflow_model_ops(df::Net& net, const DataflowMo
     if (!request.packed_outputs.empty()) {
       produced = byte_port(stage.output_bytes, produced.memory);
     }
+    // The pre stage of a model of several inputs with a Feed per input (dataflow_joined_inputs):
+    // its input side is not packed, each kernel reads its own port's buffer.
+    const bool joins = joined && i == 0U && !request.more.empty();
     if (!request.ev74) {
       const bool host_out =
           !last && std::holds_alternative<DataflowModelStage::Wire>(route.stages[i + 1U].kind);
-      options.inputs = {carried.memory};
+      options.inputs.assign(joins ? request.more.size() + 1U : 1U, carried.memory);
       options.outputs = {host_out ? df::MemoryKind::Host : df::MemoryKind::Dms0};
       produced.memory = options.outputs.front();
     }
     // A packed side: one port of the side's bytes, each kernel tensor a view of it at its offset
     // (the planes of an NV12 frame in the Feed's buffer; the heads in the MLA's buffer, read
     // through the CPU's address behind the port's invalidate; BoxDecode's outputs).
-    if (!request.packed_inputs.empty()) {
+    if (!request.packed_inputs.empty() && !joins) {
       options.pack_inputs.bytes = stage.input_bytes;
       for (const DataflowModelStage::View& view : request.packed_inputs) {
         options.pack_inputs.offsets.push_back(view.offset);
@@ -3743,9 +3782,14 @@ std::shared_ptr<void> load_dataflow_model_route(const DataflowModelRoute&, const
       std::string(where) + ": this build of libsima_neat has no MLA operator (dataflow::soc)");
 }
 
+std::vector<DataflowJoinedInput>
+dataflow_joined_inputs(const DataflowModelRoute&, const std::shared_ptr<void>&, df::MemoryKind) {
+  return {};
+}
+
 std::vector<std::uint32_t> add_dataflow_model_ops(df::Net&, const DataflowModelRoute&,
                                                   const std::shared_ptr<void>&, const df::PortSpec&,
-                                                  df::PortSpec&) {
+                                                  df::PortSpec&, bool) {
   pipeline_internal::error_util::throw_session_error(
       error_codes::kPipelineShape,
       "Graph::build: this build of libsima_neat has no MLA operator (dataflow::soc)");
