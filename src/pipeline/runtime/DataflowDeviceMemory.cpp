@@ -40,10 +40,11 @@ namespace codec = dataflow_codec;
 
 // The holder of every device wrap with a CPU address (wrap_tensor, wrap_frame): the pushed
 // tensor's storage and the mapping its CPU address comes from, a read map of the storage (a port
-// of bounded shape) or Core's own mmap of its DMA-BUF (MappedWraps). The pull takes `storage`;
-// the mapping ends with the last drop of the Block, before the storage is released. A message
-// wrapped by its descriptor alone holds the pushed tensor's TensorBuffer itself, as a host wrap
-// does, and no mapping.
+// of bounded shape) or Core's own mmap of its DMA-BUF (MappedWraps), or none where the storage
+// has the address already (Core's own device memory: wrap_own). The pull takes `storage`; the
+// mapping ends with the last drop of the Block, before the storage is released. A message wrapped
+// by its descriptor alone holds the pushed tensor's TensorBuffer itself, as a host wrap does, and
+// no mapping.
 struct WrapHold {
   std::shared_ptr<TensorBuffer> storage;
   std::int64_t byte_offset = 0;
@@ -53,7 +54,9 @@ struct WrapHold {
 // The map_fn of a pulled slot's storage: the slot's own mapping, for reading. One type, so that a
 // push recognises a tensor that leases a slot of a device pool (never wrapped) by it, as the
 // codec's SlotLeaseMapper marks a host slot's lease. The pulled tensor is read-only: a CPU write
-// needs the pool's write epoch, which only a push holds.
+// needs the pool's write epoch, which only a push holds. Never wrapped: an operator that admitted
+// a wrapped buffer keeps its holder after the frame (up to soc_context.h's held_buffers of them),
+// which would keep that many of the other Run's slots from its pool.
 struct SlotMapper {
   std::shared_ptr<void>
       holder; ///< the storage's holder: a copy of the Message, which keeps the slot
@@ -108,6 +111,11 @@ std::uint64_t target_flags_of(df::MemoryKind kind) {
 struct DeviceAllocation {
   df::Block block;
   std::atomic<bool> lost{false};
+  // The holders of this memory's wraps that are alive (wrap_own), one per storage and offset: a
+  // wrap of the same tensor again carries the same holder, as the runtime's operators know a
+  // wrapped buffer they admitted by it. Weak: only the wraps keep them.
+  std::mutex wraps_mu;
+  std::vector<std::weak_ptr<WrapHold>> wraps;
   DeviceAllocation() = default;
   DeviceAllocation(const DeviceAllocation&) = delete;
   DeviceAllocation& operator=(const DeviceAllocation&) = delete;
@@ -421,6 +429,45 @@ std::shared_ptr<MappedWraps> make_mapped_wraps() {
   return std::make_shared<MappedWraps>();
 }
 
+namespace {
+
+// A wrap of Core's own device memory: the CPU address is the allocation's own (no second mapping,
+// no MappedWraps entry), and the holder a WrapHold without a mapping, so that the pull finds the
+// pushed storage as it finds it behind every wrap with an address (pulled_storage). The holder is
+// the one a live wrap of the same storage and offset has: an operator of the runtime knows a
+// wrapped buffer again by its holder (an A65 or EV74 kernel's AdmissionCache, the MLA's
+// BufferOwner), so a new one per push would be admitted again on every frame.
+bool wrap_own(const Tensor& t, DeviceAllocation& allocation, std::size_t offset,
+              std::uintptr_t align_mask, df::Block& out) {
+  std::byte* const data = allocation.block.data + offset;
+  if ((reinterpret_cast<std::uintptr_t>(data) & align_mask) != 0U) {
+    return false;
+  }
+  std::shared_ptr<WrapHold> hold;
+  {
+    std::lock_guard<std::mutex> lock(allocation.wraps_mu);
+    std::erase_if(allocation.wraps, [](const std::weak_ptr<WrapHold>& w) { return w.expired(); });
+    for (const std::weak_ptr<WrapHold>& w : allocation.wraps) {
+      std::shared_ptr<WrapHold> live = w.lock();
+      if (live && live->storage == t.storage && live->byte_offset == t.byte_offset) {
+        hold = std::move(live);
+        break;
+      }
+    }
+    if (!hold) {
+      hold = std::make_shared<WrapHold>();
+      hold->storage = t.storage;
+      hold->byte_offset = t.byte_offset;
+      allocation.wraps.push_back(hold);
+    }
+  }
+  out.data = data;
+  out.holder = std::move(hold);
+  return true;
+}
+
+} // namespace
+
 bool wrap_tensor(const Tensor& t, const df::PortSpec& port_spec, std::size_t slot_bytes,
                  std::uintptr_t align_mask, df::Block& out, bool any_device_memory,
                  MappedWraps* mapped) {
@@ -451,11 +498,20 @@ bool wrap_tensor(const Tensor& t, const df::PortSpec& port_spec, std::size_t slo
   out.fd_offset = memory.fd_offset + offset;
   out.kind = port;
   if (mapped) {
-    // The CPU's address of the tensor's first byte, from Core's own mapping of it (MappedWraps).
-    // A DMA-BUF maps at a page, so the address is aligned as the offset is.
     if ((out.fd_offset & align_mask) != 0U) {
       return false;
     }
+    if (const BlockMapper* const own = storage.map_fn.target<BlockMapper>();
+        own && own->allocation && own->allocation->block.data) {
+      // Core's own device memory: its allocation's CPU address, through which the tensor was
+      // written (make_device_storage's fill, or a write map), inside the source's write epoch,
+      // whose end cleaned the bytes for a device. A kernel on the A65 reads them through that same
+      // mapping, so nothing is mapped again and no epoch is begun or ended for the wrap.
+      return wrap_own(t, *own->allocation, offset, align_mask, out);
+    }
+    // Other device memory (a GStreamer object's DMA-BUF): the CPU's address of the tensor's first
+    // byte, from Core's own mapping of it (MappedWraps). A DMA-BUF maps at a page, so the address
+    // is aligned as the offset is.
     std::byte* data = nullptr;
     std::shared_ptr<WrapHold> hold =
         mapped->get(t.storage, t.byte_offset, fd, out.fd_offset, slot_bytes, data);
