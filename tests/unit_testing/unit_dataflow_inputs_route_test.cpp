@@ -34,17 +34,29 @@
 //                frames: a refused frame leaves nothing behind (as many outputs as accepted
 //                pushes, each the accepted frame's, in order)
 //   two_runners  two Runners of the Model alive at once, frames in turn: each output its frame's
+// And on either backend (what a dropping policy leaves is compared by its relations, not by its
+// counts, which follow the timing):
+//   drop_incoming  RunOptions{queue_depth 1, DropIncoming}: 1,200 frames, each stamped with its
+//                number, try_push every 2 ms (several times faster than the model): every output
+//                is the frame's that it names (Sample::frame_id), in order; as many outputs as
+//                pushes that returned true; the Run's counters and input statistics are printed,
+//                and on Dataflow the refused pushes are its inputs_dropped and its statistics'
+//                dropped_frames (none a push_failure), as they are for a model of one input
 
 #include "model/Model.h"
+#include "model/internal/ModelInternal.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/GraphOptions.h"
 #include "pipeline/NeatError.h"
+#include "pipeline/Run.h"
 #include "cli_utils.h"
 #include "support/backend_selection.h"
 #include "test_main.h"
 #include "test_utils.h"
 
+#include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -374,6 +386,112 @@ void try_push(const Fixture& fx) {
   runner.close();
 }
 
+// The frame a pulled output names (Sample::frame_id, which either backend fills with the pushed
+// frame_id); -1 when it names none.
+std::int64_t frame_of_output(const Sample& sample) {
+  if (sample.frame_id >= 0) {
+    return sample.frame_id;
+  }
+  if (sample.kind == SampleKind::Bundle && !sample.fields.empty()) {
+    return frame_of_output(sample.fields.front());
+  }
+  return -1;
+}
+
+// A Run whose policy drops, fed several times faster than the model runs. Frame i is set
+// i % kSets with its number in its tensors' stamps, and neighbouring frames differ in every
+// input: an output made of two frames' tensors is no set's. An output names its frame
+// (Sample::frame_id) and is checked against that frame's set, in order; one that named none
+// would be checked against the sets. Every output must name its frame, on either backend.
+// `strict`: the counters' relations are required (Dataflow); otherwise they are printed.
+void dropping(const Fixture& fx, OverflowPolicy policy, const char* name, bool strict) {
+  Model model = model_of(fx);
+  RunOptions options;
+  options.queue_depth = 1;
+  options.overflow_policy = policy;
+  Model::Runner runner = model.build(fx.frames[0], Model::RouteOptions{}, options);
+  Run& run = internal::ModelAccess::run(runner);
+  MeasureScope scope = run.start_measurement(MeasureOptions{});
+  constexpr int kFrames = 1200;
+  const bool tries = policy == OverflowPolicy::DropIncoming; // its push waits for room
+  std::atomic<bool> done{false};
+  std::atomic<int> accepted{0};
+  std::thread pusher([&] {
+    for (int i = 0; i < kFrames; ++i) {
+      TensorList frame;
+      for (const Tensor& tensor : fx.frames[static_cast<std::size_t>(i % kSets)]) {
+        Stamp stamp;
+        stamp.frame_id = i;
+        frame.push_back(tensor.with_stamp(stamp));
+      }
+      accepted.fetch_add((tries ? runner.try_push(frame) : runner.push(frame)) ? 1 : 0);
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    done.store(true);
+  });
+  int pulls = 0, named = 0, wrong = 0, disordered = 0;
+  std::int64_t last = -1;
+  while (true) {
+    const Sample out = runner.pull(done.load() ? 500 : 2000);
+    if (out.empty()) {
+      if (done.load()) {
+        break;
+      }
+      continue;
+    }
+    ++pulls;
+    const auto got = digest(out);
+    if (const std::int64_t id = frame_of_output(out); id >= 0 && id < kFrames) {
+      ++named;
+      disordered += id <= last ? 1 : 0;
+      last = id;
+      wrong += got == fx.outputs[static_cast<std::size_t>(id % kSets)] ? 0 : 1;
+    } else {
+      // An output that names no frame: one frame's output is one of the sets'.
+      wrong += std::find(fx.outputs.begin(), fx.outputs.end(), got) != fx.outputs.end() ? 0 : 1;
+    }
+  }
+  pusher.join();
+  const MeasureReport report = scope.stop();
+  const int trues = accepted.load();
+  std::cout << "[" << name << "] " << kFrames << " pushes, " << trues << " returned true, " << pulls
+            << " outputs checked (" << named << " name their frame and are checked against it, "
+            << (pulls - named) << " against the sets; " << wrong << " wrong, " << disordered
+            << " out of order), " << (trues - pulls)
+            << " accepted frames without an output; counters: inputs_pushed "
+            << report.counters.inputs_pushed << " inputs_dropped " << report.counters.inputs_dropped
+            << " outputs_dropped " << report.counters.outputs_dropped << " outputs_pulled "
+            << report.counters.outputs_pulled << "; input: push_count " << report.input.push_count
+            << " push_failures " << report.input.push_failures << " dropped_frames "
+            << report.input.dropped_frames << "\n";
+  require(pulls > 0 && wrong == 0 && disordered == 0,
+          std::to_string(wrong) + " of " + std::to_string(pulls) +
+              " outputs are not their own frame's, " + std::to_string(disordered) +
+              " are out of order");
+  if (tries) {
+    require(pulls == trues, std::to_string(pulls) + " outputs for " + std::to_string(trues) +
+                                " accepted pushes under DropIncoming");
+  } else {
+    require(pulls <= trues, "more outputs than accepted pushes");
+  }
+  require(named == pulls, std::to_string(pulls - named) + " outputs do not name their frame");
+  if (strict) {
+    const auto dropped = static_cast<int>(report.counters.inputs_dropped);
+    require(dropped == (tries ? kFrames - trues : trues - pulls),
+            "inputs_dropped is " + std::to_string(dropped) + " where " +
+                std::to_string(tries ? kFrames - trues : trues - pulls) + " frames were dropped");
+    if (tries) {
+      require(report.input.dropped_frames == static_cast<std::uint64_t>(kFrames - trues) &&
+                  report.input.push_failures == 0U,
+              "the input statistics count " + std::to_string(report.input.dropped_frames) +
+                  " dropped frames and " + std::to_string(report.input.push_failures) +
+                  " push failures where " + std::to_string(kFrames - trues) +
+                  " pushes were refused under DropIncoming");
+    }
+  }
+  runner.close();
+}
+
 void free_running(const Fixture& fx) {
   Model model = model_of(fx);
   RunOptions options;
@@ -521,6 +639,8 @@ int main(int argc, char** argv) {
       row("try_push", [&] { try_push(fx); });
       row("two_runners", [&] { two_runners(fx); });
     }
+    row("drop_incoming",
+        [&] { dropping(fx, OverflowPolicy::DropIncoming, "drop_incoming", every_row); });
     if (only.empty()) {
       ref.finish();
     }

@@ -302,6 +302,12 @@ public:
   df::Status stop(df::Deadline deadline);
   // The Session's counters; nullopt when the input never bound.
   std::optional<df::SessionReport> report() const;
+  // A model of several inputs under DropIncoming: a Feed per input behind links that block, a
+  // try_push's frame without room refused whole at a Feed's slot (device_push_joined). The
+  // runtime counts that refusal as the Feed's backpressure (a Feed with a Block link), where the
+  // one Feed's DropIncoming link counts a dropped frame: it is the policy's drop, once a frame
+  // (the first Feed without room ends the push), and the Run's statistics count it as that.
+  bool drops_frames_at_slot() const noexcept;
   // The Session's report as text (SessionReport::to_text, its operators named as the Plan names
   // them); empty when the input never bound.
   std::string report_text() const;

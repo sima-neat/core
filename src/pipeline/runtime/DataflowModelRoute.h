@@ -83,9 +83,10 @@
 //                          descriptor, nothing copied, as GStreamer forwards it; any other tensor
 //                          is copied into a slot of its Feed. A frame is one message on each
 //                          Feed: the push takes every slot before it publishes anything (a
-//                          try_push without room publishes nothing), one frame at a time, and
-//                          the operator pairs the messages by their order.
-//       one Feed           under KeepLatest, DropIncoming, an Output that drops, or
+//                          try_push without room publishes nothing: under DropIncoming that
+//                          is the frame's drop), one frame at a time, and the operator pairs
+//                          the messages by their order.
+//       one Feed           under KeepLatest, an Output that drops, or
 //                          RunOptions::advanced.copy_input: the input's port is one buffer of
 //                          bytes with each input at a multiple of 64
 //                          (DataflowModelRoute::inputs), the push copies each tensor to its

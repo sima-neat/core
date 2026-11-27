@@ -73,9 +73,14 @@ struct BindSite {
 // A model of several inputs has a Feed per input instead (`joined`, dataflow_joined_inputs), each
 // with a link of the Output's depth into its own input port of the first operator, when a frame's
 // publishes can be all or nothing: the links block (a link that drops on its own would pair one
-// frame's tensor with another's, so KeepLatest, DropIncoming and a dropping Output keep the one
-// Feed of the frame's tensors copied into one buffer), and the Run may wrap what is pushed
+// frame's tensor with another's, so KeepLatest and a dropping Output keep the one Feed of the
+// frame's tensors copied into one buffer), and the Run may wrap what is pushed
 // (RunOptions::advanced.copy_input off: a copy per Feed would cost what the one copy costs).
+// Under DropIncoming the Feeds' links block too: what that policy drops is a try_push's frame
+// that finds no room, and the push asks every Feed for room before it publishes anything
+// (device_push_joined), so the frame is refused whole there, where the one Feed's push is
+// refused (Session::alloc's refusal, which push_verdict counts as the input's drop); a push
+// waits for room, as it does on the one Feed.
 struct DataflowNet {
   df::Plan plan;
   std::uint32_t feed = 0;             ///< the Feed's operator index (the first one's)
@@ -92,8 +97,7 @@ DataflowNet compile_dataflow_net(const DataflowRunConfig& config, std::size_t in
   std::vector<DataflowJoinedInput> joined;
   if (in.model && in.outputs.size() == 1U && !config.run.advanced.copy_input &&
       !config.outputs[in.outputs.front()].terminal_drop &&
-      config.link_policy != OverflowPolicy::KeepLatest &&
-      config.link_policy != OverflowPolicy::DropIncoming) {
+      config.link_policy != OverflowPolicy::KeepLatest) {
     joined = dataflow_joined_inputs(*in.model, loaded, binding.spec.memory);
   }
   const df::Feed::Options feed_options{
@@ -113,7 +117,7 @@ DataflowNet compile_dataflow_net(const DataflowRunConfig& config, std::size_t in
     df::Overflow overflow = df::Overflow::Block;
     if (output.terminal_drop || config.link_policy == OverflowPolicy::KeepLatest) {
       overflow = df::Overflow::DropOldest;
-    } else if (config.link_policy == OverflowPolicy::DropIncoming) {
+    } else if (config.link_policy == OverflowPolicy::DropIncoming && joined.empty()) {
       overflow = df::Overflow::DropIncoming;
     }
     if (in.model) {
@@ -399,6 +403,11 @@ df::Status DataflowInputPort::stop(df::Deadline deadline) {
 std::optional<df::SessionReport> DataflowInputPort::report() const {
   Bound* b = bound();
   return b ? std::optional<df::SessionReport>(b->session.report()) : std::nullopt;
+}
+
+bool DataflowInputPort::drops_frames_at_slot() const noexcept {
+  const Bound* const b = bound();
+  return b && !b->joined.empty() && run_.config.link_policy == OverflowPolicy::DropIncoming;
 }
 
 std::string DataflowInputPort::report_text() const {

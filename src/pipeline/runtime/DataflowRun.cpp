@@ -539,7 +539,9 @@ public:
   // pushes that returned true (settle's count), not the Feeds' published messages: a try_push
   // that a full DropIncoming link refused is published and dropped, and one that a dropping Feed
   // keeps at its flow limit's admission and replaces is accepted and never published
-  // (FlowReport::refused). Both are in dropped_frames. The averages are those of the pushes that
+  // (FlowReport::refused). Both are in dropped_frames, and so is a try_push's frame refused whole
+  // at a Feed's slot under DropIncoming (DataflowInputPort::drops_frames_at_slot), which the
+  // runtime counts as that Feed's backpressure. The averages are those of the pushes that
   // returned true (each one's slot, its copy into the slot, its publish: DataflowPushTiming) and
   // of the pulls that returned an output (each one's wait from its call to its output). There is
   // no buffer to map, nothing is decoded, no pool grows and no caps renegotiate: those stay 0.
@@ -550,8 +552,11 @@ public:
     out.poll_count = polls_.load(std::memory_order_relaxed);
     for (const auto& port : ports_) {
       if (const std::optional<df::SessionReport> report = port->report()) {
+        // The frames a try_push was refused at a Feed's slot are the policy's drops there.
+        const bool slot_drops = port->drops_frames_at_slot();
         for (const df::FeedReport& feed : report->feeds) {
-          out.push_failures += feed.push_failures + feed.backpressure;
+          out.push_failures += feed.push_failures;
+          (slot_drops ? out.dropped_frames : out.push_failures) += feed.backpressure;
         }
         out.dropped_frames += report->dropped_frames;
       }
