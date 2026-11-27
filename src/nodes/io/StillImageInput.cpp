@@ -1,6 +1,7 @@
 #include "nodes/io/StillImageInput.h"
 
 #include "gst/GstInit.h"
+#include "neat/runtime.h"
 
 #include <opencv2/opencv.hpp>
 
@@ -115,7 +116,11 @@ StillImageInput::StillImageInput(std::string image_path, ContentWidth content_w,
                                  FramesPerSecond fps)
     : image_path_(std::move(image_path)), content_w_(content_w.value), content_h_(content_h.value),
       enc_w_(enc_w.value), enc_h_(enc_h.value), fps_(fps.value) {
-  gst_init_once();
+  // Its frames feed a GStreamer appsrc. A process on the Dataflow backend starts no GStreamer
+  // (DECISIONS.md 31); its build refuses a Graph without a public Input.
+  if (simaai::neat::backend() != RunBackend::Dataflow) {
+    gst_init_once();
+  }
 
   if (!fs::exists(image_path_)) {
     throw std::runtime_error("StillImageInput: file not found: " + image_path_);
