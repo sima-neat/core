@@ -4,8 +4,9 @@
 // (sample_to_gst_envelope_holder and then tensor_buffer_descriptor_from_sample, the carriers its
 // GstMemory sizes): for each Sample below, every descriptor field a contract reads (indices, name,
 // offset, size, dtype, layout, shape, strides, quantization) and every carrier's size. A Sample it
-// does not describe is refused with a reason, never guessed. The reference is GStreamer's, so this
-// process starts GStreamer itself; it runs on no backend.
+// does not describe is refused with a reason, never guessed; a view the envelope refuses (outside
+// its storage, of no elements, a strided one it cannot copy) is refused by both. The reference is
+// GStreamer's, so this process starts GStreamer itself; it runs on no backend.
 
 #include "gst/GstInit.h"
 #include "pipeline/TensorCore.h"
@@ -168,6 +169,24 @@ void same_carriers(const std::string& what, const Sample& sample) {
             << free_carriers.size() << " carriers\n";
 }
 
+// A Sample GStreamer's envelope refuses (no holder, or no descriptor of it) is refused without it
+// too, with a reason.
+void both_refuse(const std::string& what, const Sample& sample) {
+  std::string error;
+  const std::shared_ptr<void> holder = pi::sample_to_gst_envelope_holder(sample, &error);
+  pi::TensorBufferView gst;
+  const bool described = holder && pi::tensor_buffer_descriptor_from_sample(
+                                       static_cast<GstSample*>(holder.get()), &gst, &error);
+  require(!described, what + ": GStreamer's envelope describes it");
+  pi::TensorBufferView free;
+  std::string reason;
+  require(!pi::tensor_buffer_view_from_ingress_sample(sample, &free, &reason),
+          what + ": described without GStreamer");
+  require(!reason.empty(), what + ": refused without a reason");
+  std::cout << "[both refuse] " << what << ": GStreamer '" << error << "', without it '" << reason
+            << "'\n";
+}
+
 void refused(const std::string& what, const Sample& sample, const std::string& reason) {
   pi::TensorBufferView free;
   std::string error;
@@ -231,6 +250,37 @@ RUN_TEST(
       same_carriers("quantized heads", sample_from_tensors(TensorList{
                                            quantized, cpu_tensor({1, 4, 4, 4}, TensorDType::Int8,
                                                                  TensorLayout::CHW, "r", 1)}));
+      // Views outside their storage, and views the envelope cannot copy: GStreamer the judge.
+      same_carriers("one tensor at an offset inside its storage",
+                    sample_from_tensors(TensorList{cpu_tensor(
+                        {6}, TensorDType::Float32, TensorLayout::Unknown, "scores", 0, 64, 16)}));
+      both_refuse("one tensor at the end of its storage",
+                  sample_from_tensors(TensorList{cpu_tensor(
+                      {6}, TensorDType::Float32, TensorLayout::Unknown, "scores", 0, 64, 64)}));
+      both_refuse("one tensor past the end of its storage",
+                  sample_from_tensors(TensorList{cpu_tensor(
+                      {6}, TensorDType::Float32, TensorLayout::Unknown, "scores", 0, 64, 48)}));
+      both_refuse(
+          "a strided view past the end of its storage",
+          sample_from_tensors(TensorList{cpu_tensor({4, 3}, TensorDType::Float32, TensorLayout::HW,
+                                                    "columns", 0, 80, 0, {24, 4})}));
+      both_refuse(
+          "a view with a negative stride",
+          sample_from_tensors(TensorList{cpu_tensor(
+              {4}, TensorDType::Float32, TensorLayout::Unknown, "reversed", 0, 16, 12, {-4})}));
+      both_refuse("a tensor of no elements",
+                  sample_from_tensors(TensorList{cpu_tensor(
+                      {0}, TensorDType::Float32, TensorLayout::Unknown, "none", 0, 16)}));
+      both_refuse(
+          "several tensors, one past the end of its storage",
+          sample_from_tensors(TensorList{
+              cpu_tensor({4}, TensorDType::Float32, TensorLayout::Unknown, "a", 0),
+              cpu_tensor({6}, TensorDType::Float32, TensorLayout::Unknown, "b", 1, 64, 48)}));
+      both_refuse(
+          "several tensors, one with a negative stride",
+          sample_from_tensors(TensorList{
+              cpu_tensor({4}, TensorDType::Float32, TensorLayout::Unknown, "a", 0),
+              cpu_tensor({4}, TensorDType::Float32, TensorLayout::Unknown, "b", 1, 16, 12, {-4})}));
       Tensor image = cpu_tensor({8, 8, 3}, TensorDType::UInt8, TensorLayout::HWC, "frame", 0);
       image.semantic.image = ImageSpec{ImageSpec::PixelFormat::RGB, ""};
       refused("an image", sample_from_tensors(TensorList{image}), "image");

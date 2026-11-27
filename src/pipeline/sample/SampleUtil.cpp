@@ -3344,6 +3344,24 @@ bool tensor_buffer_view_from_ingress_sample(const Sample& sample, TensorBufferVi
     if (tensor_bytes_tight(t) == 0U) {
       return fail(which + " has no payload");
     }
+    // Its bytes must lie inside its storage, as the envelope reads them: in place (a contiguous
+    // CPU view wrapped) or through the checked dense read (map_dense_tensor_read; a strided view
+    // copied by copy_dense_strided_to_contiguous, which takes positive strides only).
+    if (const char* bounds = dense_storage_bounds_error(t)) {
+      return fail(which + ": " + bounds);
+    }
+    if (cpu(t)) {
+      if (!map_dense_tensor_read(t).data) {
+        return fail(which + " is not inside its storage");
+      }
+      if (!t.is_contiguous() && !t.strides_bytes.empty()) {
+        for (std::size_t d = 0; d < t.shape.size(); ++d) {
+          if (t.shape[d] <= 0 || t.strides_bytes[d] <= 0) {
+            return fail(which + " is a strided view with a stride that is not positive");
+          }
+        }
+      }
+    }
   }
   if (tensors.size() == 1U && cpu(tensors.front())) {
     // One tensor of CPU memory: the envelope wraps its bytes, or packs a strided view's, in one
