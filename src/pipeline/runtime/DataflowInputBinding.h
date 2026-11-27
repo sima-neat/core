@@ -64,28 +64,40 @@ struct DataflowInputBinding {
   }
 };
 
+// Where a binding is asked for, for its capacity error: the customer's call, and the error's code
+// (GStreamer's: misconfig.input_shape for a build's seed, misconfig.input_capacity for a push).
+struct DataflowBindSite {
+  const char* where = nullptr;
+  const char* capacity_code = nullptr;
+};
+
 // The input's binding from its declaration and, when given, a tensor (a seed or the first push).
 // nullopt with `why` set when this backend does not carry it: the fact about the item, in the
 // present tense (DataflowNotCarried::fact, the input its subject). A declared shape
 // (InputOptions::shape) binds from the declaration alone; each of its dynamic axes needs a bound
-// (max_shape).
+// (max_shape). A tensor above the declared capacity (InputOptions::max_height, max_width,
+// max_depth) throws GStreamer's capacity error at the site (DataflowBindSite).
 std::optional<DataflowInputBinding> bind_dataflow_input(const InputOptions& declared,
-                                                        const Tensor* tensor, std::string* why);
+                                                        const Tensor* tensor, std::string* why,
+                                                        const DataflowBindSite& site);
 
 // A record binding from the tensors of one item (2 or more): every field dense, bound by its
 // tensor (dtype and shape fixed). nullopt with `why` set, as above, when this backend does not
 // carry it.
 std::optional<DataflowInputBinding> bind_dataflow_record(const InputOptions& declared,
                                                          std::span<const Tensor> fields,
-                                                         std::string* why);
+                                                         std::string* why,
+                                                         const DataflowBindSite& site);
 
 // The binding of a seed or a first item: a leaf for one tensor (or none: the declaration alone), a
 // record for several.
-inline std::optional<DataflowInputBinding>
-bind_dataflow_item(const InputOptions& declared, std::span<const Tensor> item, std::string* why) {
+inline std::optional<DataflowInputBinding> bind_dataflow_item(const InputOptions& declared,
+                                                              std::span<const Tensor> item,
+                                                              std::string* why,
+                                                              const DataflowBindSite& site) {
   return item.size() > 1U
-             ? bind_dataflow_record(declared, item, why)
-             : bind_dataflow_input(declared, item.empty() ? nullptr : item.data(), why);
+             ? bind_dataflow_record(declared, item, why, site)
+             : bind_dataflow_input(declared, item.empty() ? nullptr : item.data(), why, site);
 }
 
 // Fixes every bounded axis of a dense leaf `binding` at its bound (a model's input has one size)

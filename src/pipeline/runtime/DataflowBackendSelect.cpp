@@ -199,6 +199,14 @@ std::shared_ptr<RunCore> build_impl(const Graph& graph, const RunOptions& opt, R
   BuildProgress progress(graph, !seed.tensors.empty() || !seed.unsupported.empty(),
                          origin && origin->record_plan && forms.gstreamer_build);
   const std::string call = origin ? origin->call : std::string(where ? where : "Graph::build");
+  if (!seed.tensors.empty()) {
+    // A seed above its Input's declared capacity (InputOptions::max_width, max_height, max_depth)
+    // is the seed's mistake, which GStreamer's build refuses with its capacity text before
+    // anything else of the Graph is asked: the same here, at the customer's call.
+    std::string unused;
+    (void)bind_dataflow_item(dataflow_seed_input_options(graph), seed.tensors, &unused,
+                             {call.c_str(), error_codes::kInputShape});
+  }
   DataflowNotCarried declined;
   std::optional<DataflowRunConfig> planned = plan_dataflow_run(graph, opt, seed, where, &declined);
   if (!planned) {
@@ -227,7 +235,8 @@ std::shared_ptr<RunCore> build_impl(const Graph& graph, const RunOptions& opt, R
   std::string why;
   std::vector<std::optional<DataflowInputBinding>> bindings;
   for (const DataflowInputConfig& input : config.inputs) {
-    bindings.push_back(bind_dataflow_item(input.input, seed.tensors, &why));
+    bindings.push_back(bind_dataflow_item(input.input, seed.tensors, &why,
+                                          {call.c_str(), error_codes::kInputShape}));
     if (!why.empty()) {
       decline(call.c_str(), {error_codes::kInputShape,
                              "Input " + dataflow_names_text(input.names) +

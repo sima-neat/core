@@ -2878,15 +2878,8 @@ std::uint64_t dataflow_frame_word(const DataflowModelRoute& route, const Tensor&
   if (tensor.semantic.preprocess && tensor.semantic.preprocess->has_roi_list()) {
     throw_frame_not_carried(where, kFrameWithRois);
   }
-  if (width <= 0 || height <= 0 || width > frames.envelope_width ||
-      height > frames.envelope_height) {
-    refuse("a frame of " + std::to_string(width) + "x" + std::to_string(height) +
-           " where the model's image preproc stage takes frames up to " +
-           std::to_string(frames.envelope_width) + "x" + std::to_string(frames.envelope_height) +
-           " (the capacity it is prepared for): push frames within that size (Dataflow "
-           "backend)");
-  }
-  // Above the Input's capacity (its declared bound, or its seed's size): GStreamer's refusal.
+  // Above the Input's capacity (its declared bound, or its seed's size): GStreamer's refusal, which
+  // GStreamer gives a frame above both before anything of the stage is asked.
   const auto above = [where](const char* axis, std::int64_t actual, std::int64_t capacity) {
     pipeline_internal::error_util::throw_session_error(
         error_codes::kInputCapacity,
@@ -2899,6 +2892,14 @@ std::uint64_t dataflow_frame_word(const DataflowModelRoute& route, const Tensor&
   }
   if (height > frames.max_height) {
     above("height", height, frames.max_height);
+  }
+  if (width <= 0 || height <= 0 || width > frames.envelope_width ||
+      height > frames.envelope_height) {
+    refuse("a frame of " + std::to_string(width) + "x" + std::to_string(height) +
+           " where the model's image preproc stage takes frames up to " +
+           std::to_string(frames.envelope_width) + "x" + std::to_string(frames.envelope_height) +
+           " (the capacity it is prepared for): push frames within that size (Dataflow "
+           "backend)");
   }
   const std::uint64_t word = DataflowFrames::frame_word(width, height);
   if (word == frames.passed.load(std::memory_order_relaxed)) {

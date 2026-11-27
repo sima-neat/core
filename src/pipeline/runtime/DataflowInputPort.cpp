@@ -192,12 +192,13 @@ void DataflowInputPort::bind_at_build(std::span<const Tensor> seed) {
     // A seed without the leading unit axes of the first stage's tensor binds as that tensor.
     seed = std::span<const Tensor>(&view, 1);
   }
-  std::optional<DataflowInputBinding> binding = bind_dataflow_item(config_.input, seed, &why);
+  std::optional<DataflowInputBinding> binding = bind_dataflow_item(
+      config_.input, seed, &why, {run_.config.where.c_str(), error_codes::kInputShape});
   if (!binding && why.empty() && seed.empty() && config_.model) {
     // A model route binds at the build from what its first stage takes, so that the model, its
     // kernels and the pools are the build's (a refusal is the build's error, never a push's).
-    binding =
-        bind_dataflow_item(dataflow_model_input_contract(*config_.model, config_.input), {}, &why);
+    binding = bind_dataflow_item(dataflow_model_input_contract(*config_.model, config_.input), {},
+                                 &why, {run_.config.where.c_str(), error_codes::kInputShape});
   }
   if (!why.empty()) {
     pipeline_internal::throw_dataflow_not_carried(
@@ -234,7 +235,8 @@ DataflowInputPort::Bound* DataflowInputPort::bind_first(std::span<const Tensor> 
     return nullptr;
   }
   std::string why;
-  std::optional<DataflowInputBinding> binding = bind_dataflow_item(config_.input, item, &why);
+  std::optional<DataflowInputBinding> binding =
+      bind_dataflow_item(config_.input, item, &why, {where, error_codes::kInputCapacity});
   if (!binding) {
     pipeline_internal::throw_dataflow_not_carried(
         where, {error_codes::kInputShape,

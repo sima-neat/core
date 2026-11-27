@@ -5,6 +5,9 @@
 
 #include "pipeline/runtime/DataflowInputBinding.h"
 
+#include "pipeline/ErrorCodes.h"
+#include "pipeline/internal/ErrorUtil.h"
+#include "pipeline/internal/InputPolicy.h"
 #include "pipeline/internal/SampleProjection.h"
 #include "pipeline/runtime/DataflowDeviceMemory.h"
 #include "pipeline/runtime/DataflowModelRoute.h"
@@ -75,13 +78,18 @@ std::optional<ImageSpec::PixelFormat> image_format(const InputOptions& declared,
 }
 
 // One axis: max_* bounds it (min 1), a declared size fixes it, otherwise the tensor's size does.
-std::optional<df::Dim> axis_dim(int declared, int max, std::int64_t actual, std::string* why,
-                                const char* axis) {
+// A tensor above max_* is the item's mistake, not a shape this backend does not carry: GStreamer's
+// capacity error (InputPolicy's text and hint, `code`), thrown at `where`.
+std::optional<df::Dim> axis_dim(int declared, int max, std::int64_t actual,
+                                const DataflowBindSite& site, const char* axis) {
   if (max > 0) {
     if (actual > max) {
-      *why = std::string("its ") + axis + " " + std::to_string(actual) +
-             " exceeds InputOptions::max_" + axis + " " + std::to_string(max);
-      return std::nullopt;
+      const char* where = site.where;
+      pipeline_internal::error_util::throw_session_error(
+          site.capacity_code ? site.capacity_code : error_codes::kInputCapacity,
+          pipeline_internal::shape_limit_exceeded_message(where ? where : "", axis,
+                                                          static_cast<int>(actual), max),
+          {}, pipeline_internal::shape_limit_fix_hint(axis, static_cast<int>(actual)));
     }
     return df::Dim(1, max);
   }
@@ -216,7 +224,8 @@ std::optional<DataflowInputBinding> bind_declared_shape(const InputOptions& decl
 } // namespace
 
 std::optional<DataflowInputBinding> bind_dataflow_input(const InputOptions& declared,
-                                                        const Tensor* tensor, std::string* why) {
+                                                        const Tensor* tensor, std::string* why,
+                                                        const DataflowBindSite& site) {
   why->clear();
 #if !defined(SIMANEAT_WITH_DATAFLOW_DEVICE_MEMORY)
   if (memory_kind(declared.memory_policy) != df::MemoryKind::Host) {
@@ -271,8 +280,8 @@ std::optional<DataflowInputBinding> bind_dataflow_input(const InputOptions& decl
     if (nv12 || i420) {
       const int h = tensor->height();
       const int w = tensor->width();
-      const auto hd = axis_dim(declared.height, declared.max_height, h, why, "height");
-      const auto wd = axis_dim(declared.width, declared.max_width, w, why, "width");
+      const auto hd = axis_dim(declared.height, declared.max_height, h, site, "height");
+      const auto wd = axis_dim(declared.width, declared.max_width, w, site, "width");
       if (!hd || !wd) {
         if (why->empty())
           *why = "it has no width or height";
@@ -294,11 +303,11 @@ std::optional<DataflowInputBinding> bind_dataflow_input(const InputOptions& decl
         const std::int64_t actual = tensor->shape[i];
         std::optional<df::Dim> dim;
         if (axis == roles.height) {
-          dim = axis_dim(declared.height, declared.max_height, actual, why, "height");
+          dim = axis_dim(declared.height, declared.max_height, actual, site, "height");
         } else if (axis == roles.width) {
-          dim = axis_dim(declared.width, declared.max_width, actual, why, "width");
+          dim = axis_dim(declared.width, declared.max_width, actual, site, "width");
         } else if (axis == roles.depth && !fmt) {
-          dim = axis_dim(declared.depth, declared.max_depth, actual, why, "depth");
+          dim = axis_dim(declared.depth, declared.max_depth, actual, site, "depth");
         } else if (actual > 0) {
           dim = df::Dim(actual); // channels of an image format, batch and other axes: fixed
         }
@@ -317,9 +326,8 @@ std::optional<DataflowInputBinding> bind_dataflow_input(const InputOptions& decl
                  declared.payload_type != PayloadType::Auto)) {
       return std::nullopt; // bound by the first push
     }
-    std::string unused;
-    const auto hd = axis_dim(declared.height, declared.max_height, 0, &unused, "height");
-    const auto wd = axis_dim(declared.width, declared.max_width, 0, &unused, "width");
+    const auto hd = axis_dim(declared.height, declared.max_height, 0, {}, "height");
+    const auto wd = axis_dim(declared.width, declared.max_width, 0, {}, "width");
     if (!hd || !wd) {
       return std::nullopt;
     }
@@ -427,7 +435,8 @@ std::string dataflow_binding_mismatch(const DataflowInputBinding& binding, const
 
 std::optional<DataflowInputBinding> bind_dataflow_record(const InputOptions& declared,
                                                          std::span<const Tensor> fields,
-                                                         std::string* why) {
+                                                         std::string* why,
+                                                         const DataflowBindSite& site) {
   why->clear();
   if (!declared.shape.empty()) {
     *why = "it is an item of " + std::to_string(fields.size()) +
@@ -457,7 +466,7 @@ std::optional<DataflowInputBinding> bind_dataflow_record(const InputOptions& dec
   df::RecordSchema schema;
   for (std::size_t i = 0; i < fields.size(); ++i) {
     std::optional<DataflowInputBinding> field =
-        bind_dataflow_input(field_declared, &fields[i], why);
+        bind_dataflow_input(field_declared, &fields[i], why, site);
     if (!field) {
       *why = "field " + std::to_string(i) +
              " of the record: " + (why->empty() ? std::string("it binds no spec") : *why);
