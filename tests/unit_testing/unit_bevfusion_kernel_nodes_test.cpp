@@ -1,15 +1,17 @@
-// SimaVoxelize, SimaPillarScatter, SimaBEVPoolPlan, SimaBEVPool and ResizeArgMax
+// SimaVoxelize, SimaPillarScatter, SimaBEVPoolPlan, SimaBEVPool, ResizeArgMax and RankFilter
 // Nodes: deterministic fragments, option validation, cold Scheduler admission of
 // the production requests on A65 and EV74, and the stage contract each Node
 // compiles from an ingress Sample or a producer contract. The request builders
 // themselves are covered without any runtime by unit_bevfusion_kernel_requests_test.
 //
 // Admission needs the published Scheduler cohort to expose voxelize,
-// pillar_scatter, bev_pool_plan, bev_pool and resize_argmax from its Kernels provider.
+// pillar_scatter, bev_pool_plan, bev_pool, resize_argmax and rank_filter from its Kernels
+// provider.
 #include "nodes/sima/SimaBEVPool.h"
 #include "nodes/sima/SimaArgMax.h"
 #include "nodes/sima/SimaBEVPoolPlan.h"
 #include "nodes/sima/SimaPillarScatter.h"
+#include "nodes/sima/RankFilter.h"
 #include "nodes/sima/ResizeArgMax.h"
 #include "nodes/sima/SimaVoxelize.h"
 #include "nodes/sima/internal/LidarBevKernelRequests.h"
@@ -92,6 +94,11 @@ void fragments_and_definitions() {
        "resize_argmax",
        {"scores"},
        {"class_map"}},
+      {nodes::RankFilter({.mode = RankFilterMode::Min, .window = 5}),
+       "RankFilter",
+       "rank_filter",
+       {"image"},
+       {"filtered"}},
   };
   for (const auto& e : nodes) {
     require(e.node->kind() == e.kind, e.kind + " kind");
@@ -164,6 +171,9 @@ void fragments_and_definitions() {
       "SimaBEVPool: output_dtype", "SimaBEVPool rejects an FP32 bev");
   require_throws([] { ResizeArgMax node({.output_width = 0, .output_height = 512}); },
                  "ResizeArgMax: output_width", "ResizeArgMax rejects an empty class map");
+  require_throws([] { RankFilter node({.window = 4}); }, "RankFilter: window",
+                 "RankFilter rejects an even window");
+  require(nodes::RankFilter()->kind() == "RankFilter", "RankFilter has usable defaults");
 }
 
 // --------------------------------------------------------------------------
@@ -886,6 +896,69 @@ void resize_argmax_contracts() {
           "ResizeArgMax treated MLA-tiled ingress as dense");
   require_contains(error, "detessellate", "ResizeArgMax tiled ingress diagnostic");
 }
+
+// --------------------------------------------------------------------------
+// RankFilter: EV74 admission of every implemented window and its ingress contract
+// --------------------------------------------------------------------------
+void rank_filter_contracts() {
+  using Facts = std::vector<kr::TensorFact>;
+  struct Window {
+    RankFilterMode mode;
+    int window;
+  };
+  const std::vector<Window> implemented{
+      {RankFilterMode::Min, 3},    {RankFilterMode::Min, 5},    {RankFilterMode::Min, 7},
+      {RankFilterMode::Max, 3},    {RankFilterMode::Max, 5},    {RankFilterMode::Max, 7},
+      {RankFilterMode::Median, 3}, {RankFilterMode::Median, 5},
+  };
+  for (const auto& shape :
+       {std::vector<std::int64_t>{1080, 1920, 1}, std::vector<std::int64_t>{2, 720, 1280, 1}}) {
+    for (const auto& w : implemented) {
+      const auto plan =
+          kr::rank_filter_request({w.mode, w.window}, Facts{fact(shape, rt::DType::UInt8)});
+      const auto label = std::string("rank_filter ") + kr::rank_filter_mode_name(w.mode) +
+                         std::to_string(w.window) + " rank " + std::to_string(shape.size());
+      admit(plan, label);
+      // The Kernels operation is EV74-only; A65 must fail rather than fall back.
+      require(std::holds_alternative<rt::Error>(rt::check_kernel(
+                  {plan.operation, rt::Target::A65, plan.inputs, plan.outputs, plan.parameters})),
+              label + " has no A65 implementation and must not fall back");
+    }
+  }
+  // Windows and widths outside the EV74 implementation are the provider's rejections.
+  const auto rejected = [](const RankFilterOptions& options, std::vector<std::int64_t> shape) {
+    const auto plan =
+        kr::rank_filter_request(options, Facts{fact(std::move(shape), rt::DType::UInt8)});
+    return std::holds_alternative<rt::Error>(rt::check_kernel(
+        {plan.operation, plan.target, plan.inputs, plan.outputs, plan.parameters}));
+  };
+  require(rejected({RankFilterMode::Median, 7}, {64, 64, 1}), "EV74 has no 7x7 median");
+  require(rejected({RankFilterMode::Max, 9}, {64, 64, 1}), "EV74 has no 9x9 dilation");
+  require(rejected({RankFilterMode::Min, 3}, {8, 4097, 1}), "EV74 rows are at most 4096 pixels");
+
+  // Graph ingress: a dense [H,W,1] frame becomes a same-shaped UINT8 image on the EV74.
+  const auto compiled = compile(
+      RankFilter({.mode = RankFilterMode::Median, .window = 5}),
+      {Tensor::from_vector(std::vector<std::uint8_t>(48 * 64), {48, 64, 1}, TensorMemory::CPU)});
+  const auto& filtered = compiled.kernel->runtime_contract.logical_outputs.front();
+  require(filtered.shape == std::vector<std::int64_t>{48, 64, 1} && filtered.dtype == "UINT8" &&
+              compiled.kernel->recipe->target == rt::Target::EV74,
+          "RankFilter publishes a same-shaped UINT8 image from the EV74");
+
+  ContractCompileInput input;
+  CompiledNodeContract result;
+  std::string error;
+  input.ingress.ingress_sample = sample_from_tensors(
+      {Tensor::from_vector(std::vector<std::uint8_t>(48 * 64), {48, 64}, TensorMemory::CPU)});
+  require(!RankFilter(RankFilterOptions{}).compile_node_contract(input, &result, &error),
+          "RankFilter accepted an [H,W] frame without a channel axis");
+  require_contains(error, "add a trailing channel axis", "RankFilter [H,W] ingress diagnostic");
+  input.ingress.ingress_sample = sample_from_tensors(
+      {Tensor::from_vector(std::vector<std::int8_t>(48 * 64), {48, 64, 1}, TensorMemory::CPU)});
+  require(!RankFilter(RankFilterOptions{}).compile_node_contract(input, &result, &error),
+          "RankFilter accepted INT8 pixels");
+  require_contains(error, "image must be UINT8", "RankFilter INT8 ingress diagnostic");
+}
 } // namespace
 
 int main() {
@@ -895,6 +968,7 @@ int main() {
     ingress_contracts();
     semantic_contracts();
     resize_argmax_contracts();
+    rank_filter_contracts();
   } catch (const std::exception& error) {
     std::cerr << "[FAIL] unit_bevfusion_kernel_nodes_test: " << error.what() << "\n";
     return 1;

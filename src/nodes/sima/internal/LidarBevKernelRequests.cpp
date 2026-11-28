@@ -692,4 +692,52 @@ KernelRequestPlan resize_argmax_request(const ResizeArgMaxOptions& opt,
   return plan;
 }
 
+const char* rank_filter_mode_name(RankFilterMode mode) {
+  switch (mode) {
+  case RankFilterMode::Min:
+    return "min";
+  case RankFilterMode::Max:
+    return "max";
+  case RankFilterMode::Median:
+    return "median";
+  }
+  fail("RankFilter", "mode must be Min, Max or Median");
+}
+
+void validate(const RankFilterOptions& opt) {
+  constexpr const char* node = "RankFilter";
+  rank_filter_mode_name(opt.mode);
+  if (opt.window < 3 || opt.window % 2 == 0)
+    fail(node, "window must be odd and at least 3, got " + std::to_string(opt.window));
+}
+
+KernelRequestPlan rank_filter_request(const RankFilterOptions& opt,
+                                      std::span<const TensorFact> facts) {
+  constexpr const char* node = "RankFilter";
+  validate(opt);
+  if (facts.size() != 1)
+    fail(node, "requires exactly one image tensor, got " + std::to_string(facts.size()));
+  const auto& image = facts.front();
+  const auto rank = image.shape.size();
+  if (rank < 3 || rank > 6 || image.shape.back() != 1)
+    fail(node, "image must be [H,W,1] or [N...,H,W,1] (rank 3 to 6, one channel), got " +
+                   describe(image.shape) + "; add a trailing channel axis to an [H,W] frame");
+  require_dtype(image, rt::DType::UInt8, node, "image");
+  require_dense(image, node, "image");
+
+  KernelRequestPlan plan;
+  plan.operation = "rank_filter";
+  plan.target = rt::Target::EV74; // The Kernels operation is EV74-only.
+  plan.inputs = {rt::TensorSpec{image.shape, rt::DType::UInt8}};
+  plan.outputs = {rt::TensorSpec{image.shape, rt::DType::UInt8}};
+  plan.parameters.push_back({"mode", rank_filter_mode_name(opt.mode)});
+  plan.parameters.push_back({"window", static_cast<std::int64_t>(opt.window)});
+  PublishedOutput published;
+  published.name = "filtered";
+  published.shape = image.shape;
+  published.layout = image.layout;
+  plan.published = {std::move(published)};
+  return plan;
+}
+
 } // namespace simaai::neat::nodes_internal::kernel_requests

@@ -1,11 +1,13 @@
 // The exact named kernels-library requests behind the SimaVoxelize, SimaPillarScatter,
-// SimaBEVPoolPlan, SimaBEVPool and ResizeArgMax Nodes, and the hand-computed known answers of
-// the independent references their numerical tests use. Pure: no Scheduler call, GStreamer or
-// device, so it runs on any host that has the Scheduler client value-type headers.
+// SimaBEVPoolPlan, SimaBEVPool, ResizeArgMax and RankFilter Nodes, and the hand-computed known
+// answers of the independent references their numerical tests use. Pure: no Scheduler call,
+// GStreamer or device, so it runs on any host that has the Scheduler client value-type headers.
 #include "nodes/sima/internal/LidarBevKernelRequests.h"
 
 #include "support/bevfusion_kernel_reference.h"
+#include "support/rank_filter_reference.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <functional>
@@ -14,6 +16,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -806,6 +809,102 @@ void resize_argmax_request() {
                  "resize_argmax rejects a negative output height");
 }
 
+// RankFilter: one dense UINT8 [outer...,H,W,1] image, forwarded unchanged in shape.
+void rank_filter_request() {
+  using Facts = std::vector<kr::TensorFact>;
+  RankFilterOptions opt;
+  auto frame = fact({1080, 1920, 1}, rt::DType::UInt8);
+  frame.layout = "HWC";
+  auto plan = kr::rank_filter_request(opt, Facts{frame});
+  require(plan.operation == "rank_filter" && plan.target == rt::Target::EV74,
+          "rank_filter runs on the EV74");
+  require(plan.inputs.size() == 1 && plan.outputs.size() == 1 && plan.published.size() == 1 &&
+              plan.inputs[0].shape == frame.shape && plan.inputs[0].dtype == rt::DType::UInt8 &&
+              std::holds_alternative<rt::Contiguous>(plan.inputs[0].layout) &&
+              plan.outputs[0].shape == frame.shape && plan.outputs[0].dtype == rt::DType::UInt8,
+          "rank_filter maps one dense UINT8 image to one of the same shape");
+  require(plan.published[0].name == "filtered" && plan.published[0].shape == frame.shape &&
+              plan.published[0].layout == "HWC" && plan.published[0].stride_bytes.empty(),
+          "rank_filter publishes a dense image with the input's logical layout");
+  require(scalar<std::string>(plan, "mode") == "median" &&
+              scalar<std::int64_t>(plan, "window") == 3,
+          "rank_filter defaults to a 3x3 median");
+  const std::vector<std::pair<RankFilterMode, std::string>> modes{
+      {RankFilterMode::Min, "min"},
+      {RankFilterMode::Max, "max"},
+      {RankFilterMode::Median, "median"}};
+  for (const auto& [mode, name] : modes) {
+    opt.mode = mode;
+    opt.window = 7;
+    plan = kr::rank_filter_request(opt, Facts{fact({2, 3, 720, 1280, 1}, rt::DType::UInt8)});
+    require(scalar<std::string>(plan, "mode") == name &&
+                scalar<std::int64_t>(plan, "window") == 7 &&
+                plan.outputs[0].shape == std::vector<std::int64_t>{2, 3, 720, 1280, 1},
+            "rank_filter forwards mode " + name + ", the window and the batch axes");
+  }
+  // The EV74 window bounds (Median 3 or 5, Min/Max up to 7) are the provider's admission.
+  opt.window = 9;
+  kr::rank_filter_request(opt, Facts{frame});
+
+  require_throws([&] { kr::rank_filter_request(opt, {}); }, "exactly one image",
+                 "rank_filter takes one image");
+  require_throws([&] { kr::rank_filter_request(opt, Facts{frame, frame}); }, "exactly one image",
+                 "rank_filter rejects a second image");
+  require_throws([&] { kr::rank_filter_request(opt, Facts{fact({1080, 1920}, rt::DType::UInt8)}); },
+                 "add a trailing channel axis", "rank_filter rejects an [H,W] frame");
+  require_throws(
+      [&] { kr::rank_filter_request(opt, Facts{fact({1080, 1920, 3}, rt::DType::UInt8)}); },
+      "one channel", "rank_filter rejects a colour image");
+  require_throws(
+      [&] { kr::rank_filter_request(opt, Facts{fact({1, 1, 1, 1, 8, 8, 1}, rt::DType::UInt8)}); },
+      "rank 3 to 6", "rank_filter rejects rank 7");
+  require_throws([&] { kr::rank_filter_request(opt, Facts{fact({8, 8, 1}, rt::DType::Int8)}); },
+                 "image must be UINT8", "rank_filter rejects INT8 pixels");
+  require_throws(
+      [&] { kr::rank_filter_request(opt, Facts{fact({8, 8, 1}, rt::DType::UInt8, {16, 1, 1})}); },
+      "must be dense", "rank_filter rejects a strided image");
+
+  opt.window = 4;
+  require_throws([&] { kr::validate(opt); }, "RankFilter: window must be odd and at least 3",
+                 "rank_filter rejects an even window");
+  opt.window = 1;
+  require_throws([&] { kr::validate(opt); }, "window must be odd and at least 3",
+                 "rank_filter rejects a 1x1 window");
+  opt.window = 3;
+  opt.mode = static_cast<RankFilterMode>(7);
+  require_throws([&] { kr::validate(opt); }, "mode must be Min, Max or Median",
+                 "rank_filter rejects an unknown mode");
+}
+
+// Hand-computed answers of the independent rank-filter oracle the device suite uses.
+void rank_filter_reference_known_answers() {
+  namespace rf = ::rank_filter_test::reference;
+  const std::vector<std::uint8_t> ramp{1, 2, 3, 4, 5, 6, 7, 8, 9};
+  // Corner (0,0) with a replicated border sees {1,1,2,1,1,2,4,4,5}.
+  require(rf::rank_filter(ramp, 1, 3, 3, rf::Mode::Min, 3) ==
+              std::vector<std::uint8_t>{1, 1, 2, 1, 1, 2, 4, 4, 5},
+          "3x3 erosion of a ramp");
+  require(rf::rank_filter(ramp, 1, 3, 3, rf::Mode::Max, 3) ==
+              std::vector<std::uint8_t>{5, 6, 6, 8, 9, 9, 8, 9, 9},
+          "3x3 dilation of a ramp");
+  require(rf::rank_filter(ramp, 1, 3, 3, rf::Mode::Median, 3) ==
+              std::vector<std::uint8_t>{2, 3, 3, 4, 5, 6, 7, 7, 8},
+          "3x3 median of a ramp");
+  // A single bright pixel vanishes under a median and an erosion, and grows under a dilation.
+  std::vector<std::uint8_t> spot(25, 10);
+  spot[12] = 200;
+  require(rf::rank_filter(spot, 1, 5, 5, rf::Mode::Median, 3) == std::vector<std::uint8_t>(25, 10),
+          "3x3 median removes an isolated spot");
+  const auto grown = rf::rank_filter(spot, 1, 5, 5, rf::Mode::Max, 3);
+  require(std::count(grown.begin(), grown.end(), 200) == 9 && grown[0] == 10,
+          "3x3 dilation grows a spot to 3x3");
+  // Images of a batch are independent: no window reaches into the neighbouring image.
+  std::vector<std::uint8_t> pair(18, 0);
+  std::fill(pair.begin() + 9, pair.end(), 255);
+  require(rf::rank_filter(pair, 2, 3, 3, rf::Mode::Max, 5) == pair,
+          "batched images are independent");
+}
+
 int main() {
   try {
     voxelize_request();
@@ -820,6 +919,8 @@ int main() {
     bf16_reference_known_answers();
     published_quantization();
     resize_argmax_request();
+    rank_filter_request();
+    rank_filter_reference_known_answers();
   } catch (const std::exception& error) {
     std::cerr << "[FAIL] unit_bevfusion_kernel_requests_test: " << error.what() << "\n";
     return 1;

@@ -65,6 +65,7 @@
 #include "nodes/io/StillImageInput.h"
 #include "nodes/sima/SimaRender.h"
 #include "nodes/sima/SimaArgMax.h"
+#include "nodes/sima/RankFilter.h"
 #include "nodes/sima/ResizeArgMax.h"
 #include "nodes/sima/SimaBEVPool.h"
 #include "nodes/sima/SimaBEVPoolPlan.h"
@@ -4032,6 +4033,14 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("output_width", &simaai::neat::ResizeArgMaxOptions::output_width)
       .def_rw("output_height", &simaai::neat::ResizeArgMaxOptions::output_height)
       .def_rw("align_corners", &simaai::neat::ResizeArgMaxOptions::align_corners);
+  nb::enum_<simaai::neat::RankFilterMode>(m, "RankFilterMode")
+      .value("Min", simaai::neat::RankFilterMode::Min)
+      .value("Max", simaai::neat::RankFilterMode::Max)
+      .value("Median", simaai::neat::RankFilterMode::Median);
+  nb::class_<simaai::neat::RankFilterOptions>(m, "RankFilterOptions")
+      .def(nb::init<>())
+      .def_rw("mode", &simaai::neat::RankFilterOptions::mode)
+      .def_rw("window", &simaai::neat::RankFilterOptions::window);
   // Kernels-library LiDAR/BEV Nodes: one named kernels request each, on an explicit target.
   nb::enum_<simaai::neat::SimaKernelTarget>(m, "SimaKernelTarget")
       .value("A65", simaai::neat::SimaKernelTarget::A65)
@@ -4348,6 +4357,8 @@ NB_MODULE(_pyneat_core, m) {
   nodes_mod.def("sima_argmax", &simaai::neat::nodes::SimaArgMax,
                 "options"_a = simaai::neat::SimaArgMaxOptions{});
   nodes_mod.def("resize_argmax", &simaai::neat::nodes::ResizeArgMax, "options"_a);
+  nodes_mod.def("rank_filter", &simaai::neat::nodes::RankFilter,
+                "options"_a = simaai::neat::RankFilterOptions{});
   nodes_mod.def("sima_voxelize", &simaai::neat::nodes::SimaVoxelize, "options"_a);
   nodes_mod.def("sima_pillar_scatter", &simaai::neat::nodes::SimaPillarScatter, "options"_a);
   nodes_mod.def("sima_bev_pool_plan", &simaai::neat::nodes::SimaBEVPoolPlan, "options"_a);
