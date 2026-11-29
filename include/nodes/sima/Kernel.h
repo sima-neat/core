@@ -74,8 +74,8 @@ struct KernelParameter {
  * @ingroup nodes_sima
  */
 struct KernelOutputSpec {
-  std::vector<std::int64_t> shape; ///< Logical shape; every extent positive.
-  TensorDType dtype;               ///< Element type; any except `Float64`.
+  std::vector<std::int64_t> shape;          ///< Logical shape; every extent positive.
+  TensorDType dtype = TensorDType::Float32; ///< Element type; any except `Float64`.
 };
 
 /**
