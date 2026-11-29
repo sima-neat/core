@@ -52,9 +52,22 @@ def _options(operation: str, **fields) -> pyneat.KernelOptions:
   return options
 
 
-def _graph(options: pyneat.KernelOptions) -> pyneat.Graph:
+def _tensor_set_input() -> pyneat.InputOptions:
+  # One sample holds every input tensor of the node, in order: tensor-set
+  # ingress, as the C++ Kernel Node suite's input. Plain graph ingress takes
+  # exactly one tensor per sample.
+  options = pyneat.InputOptions()
+  options.payload_type = pyneat.PayloadType.Tensor
+  options.memory_policy = pyneat.InputMemoryPolicy.Ev74
+  options.pool_min_buffers = options.pool_max_buffers = 4
+  options.caps_override = ("application/vnd.simaai.tensor, representation=(string)tensor-set, "
+                           "storage=(string)tensorbuffer")
+  return options
+
+
+def _graph(options: pyneat.KernelOptions, inputs: int = 1) -> pyneat.Graph:
   graph = pyneat.Graph()
-  graph.add(pyneat.nodes.input("in"))
+  graph.add(pyneat.nodes.input("in") if inputs == 1 else pyneat.nodes.input(_tensor_set_input()))
   graph.add(pyneat.nodes.kernel(options))
   graph.add(pyneat.nodes.output("out"))
   return graph
@@ -66,7 +79,7 @@ def _tensor(values: np.ndarray) -> pyneat.Tensor:
 
 def _run(options: pyneat.KernelOptions, *values: np.ndarray) -> list[np.ndarray]:
   tensors = [_tensor(value) for value in values]
-  run = _graph(options).build(tensors)
+  run = _graph(options, len(tensors)).build(tensors)
   try:
     assert run.push(tensors)
     outputs = run.pull_tensors(30000)
