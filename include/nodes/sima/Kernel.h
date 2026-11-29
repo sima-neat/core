@@ -26,14 +26,44 @@
 namespace simaai::neat {
 
 /**
+ * @brief One scalar of a parameter record: boolean, signed or unsigned integer, floating point or
+ * string. Signed and unsigned integers stay distinct; the operation checks the range it needs.
+ *
+ * @ingroup nodes_sima
+ */
+using KernelScalar = std::variant<bool, std::int64_t, std::uint64_t, double, std::string>;
+
+/**
+ * @brief One named scalar of a parameter record.
+ *
+ * @ingroup nodes_sima
+ */
+struct KernelRecordField {
+  std::string name;   ///< Field name, as the operation documents it.
+  KernelScalar value; ///< Field value.
+};
+
+/**
+ * @brief A flat record of named scalars, such as one detection head of `boxdecode`.
+ *
+ * @ingroup nodes_sima
+ */
+using KernelRecord = std::vector<KernelRecordField>;
+
+/**
  * @brief One named operation parameter, as the kernels library reads it.
+ *
+ * A value is a scalar, a numeric array (signed, unsigned or floating point; the kernels library
+ * reads no boolean or string arrays) or a list of records. An optional parameter is set by naming
+ * it and left at the operation's default by leaving it out.
  *
  * @ingroup nodes_sima
  */
 struct KernelParameter {
   /// Value types the kernels library accepts for a named parameter.
-  using Value = std::variant<bool, std::int64_t, double, std::string, std::vector<std::int64_t>,
-                             std::vector<double>>;
+  using Value = std::variant<bool, std::int64_t, std::uint64_t, double, std::string,
+                             std::vector<std::int64_t>, std::vector<std::uint64_t>,
+                             std::vector<double>, std::vector<KernelRecord>>;
   std::string name; ///< Parameter name, as the operation documents it.
   Value value;      ///< Parameter value.
 };

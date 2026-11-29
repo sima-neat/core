@@ -1,13 +1,15 @@
-// Kernel Node hardware suite on the A65: a built-in operation with stated
-// outputs, provider operations loaded at runtime (with and without output
-// inference), and the requests graph admission must refuse. Providers come from
-// beside the Kernels registry this process loaded, so they match its build.
+// Kernel Node hardware suite on the A65: built-in operations with stated
+// outputs (one of them reading record and unsigned parameters), provider
+// operations loaded at runtime (with and without output inference), and the
+// requests graph admission must refuse. Providers come from beside the Kernels
+// registry this process loaded, so they match its build.
 #include "../support/bevfusion_kernel_test_utils.h"
 
 #include <simaai/scheduler/testing/kernel_provider.h>
 
 #include <glib.h>
 
+#include <cmath>
 #include <random>
 
 namespace bt = bevfusion_test;
@@ -109,6 +111,67 @@ void loaded_resize_linear() {
               "resize_linear output differs from the directly linked operation's");
 }
 
+// BoxDecode reads records (heads, quantization) and unsigned values: one yolo26
+// cell of a 8 x 8 model input, 2 classes, INT8 at scale 1/4. A class-1 raw
+// score of 20 (sigmoid(5)) passes the 0.5 threshold, a raw -40 does not.
+neat::KernelOptions boxdecode_options() {
+  using neat::KernelRecord;
+  neat::KernelOptions options;
+  options.operation = "boxdecode";
+  options.parameters = {
+      {"profile", "yolo26_v1"},
+      {"heads", std::vector<KernelRecord>{{{"boxes_input", std::uint64_t{0}},
+                                           {"scores_input", std::uint64_t{1}}}}},
+      {"quantization",
+       std::vector<KernelRecord>{
+           {{"input", std::uint64_t{0}}, {"dequant_scale", 0.25}, {"zero_point", std::int64_t{0}}},
+           {{"input", std::uint64_t{1}},
+            {"dequant_scale", 0.25},
+            {"zero_point", std::int64_t{0}}}}},
+      {"model_input_size", std::vector<std::uint64_t>{8, 8}},
+      {"original_image_size", std::vector<std::int64_t>{8, 8}},
+      {"num_classes", std::uint64_t{2}},
+      {"max_detections", std::int64_t{4}},
+      {"detection_threshold", 0.5},
+      {"nms_iou_threshold", 0.5},
+      {"score_activation", "sigmoid"}};
+  options.outputs = std::vector<neat::KernelOutputSpec>{{{4, 4}, neat::TensorDType::Int32},
+                                                        {{4}, neat::TensorDType::Float32},
+                                                        {{4}, neat::TensorDType::Int32},
+                                                        {{1}, neat::TensorDType::Int32}};
+  return options;
+}
+
+std::vector<neat::TensorList> boxdecode_run(std::int8_t class1_score) {
+  const std::vector<std::int8_t> boxes{4, 4, 4, 4};
+  const std::vector<std::int8_t> scores{-40, class1_score};
+  return bt::execute(
+      neat::nodes::Kernel(boxdecode_options()),
+      {{bt::tensor(boxes, {1, 1, 4}, "boxes"), bt::tensor(scores, {1, 1, 2}, "scores")}});
+}
+
+void builtin_boxdecode() {
+  const auto found = boxdecode_run(20);
+  bt::require(found.size() == 1 && found[0].size() == 4, "boxdecode: four outputs per push");
+  const auto count = bt::values<std::int32_t>(found[0][3], neat::TensorDType::Int32, {1}, "count");
+  bt::require(count[0] == 1, "boxdecode: one detection above the threshold");
+  const auto classes =
+      bt::values<std::int32_t>(found[0][2], neat::TensorDType::Int32, {4}, "class ids");
+  const auto confidence =
+      bt::values<float>(found[0][1], neat::TensorDType::Float32, {4}, "confidence");
+  bt::require(classes[0] == 1, "boxdecode: the detection is class 1");
+  bt::require(std::fabs(confidence[0] - 1.0F / (1.0F + std::exp(-5.0F))) < 1e-3F,
+              "boxdecode: confidence is sigmoid(20 / 4)");
+  const auto box = bt::values<std::int32_t>(found[0][0], neat::TensorDType::Int32, {4, 4}, "boxes");
+  bt::require(box[0] >= 0 && box[1] >= 0 && box[2] > 0 && box[3] > 0 && box[0] + box[2] <= 8 &&
+                  box[1] + box[3] <= 8,
+              "boxdecode: the box lies inside the 8 x 8 image");
+
+  const auto none = boxdecode_run(-40);
+  bt::require(bt::values<std::int32_t>(none[0][3], neat::TensorDType::Int32, {1}, "count")[0] == 0,
+              "boxdecode: no detection below the threshold");
+}
+
 void rejections() {
   bt::expect_rejected(neat::nodes::Kernel(argmax_options("argmax")), argmax_input(),
                       "argmax: has no output inference; pass outputs", "built-in without outputs");
@@ -132,9 +195,10 @@ void rejections() {
 
 int main(int argc, char**) {
   return bt::main_test(argc, [] {
-    bt::Suite suite("Kernel", {"builtin_argmax", "loaded_argmax", "loaded_resize_linear",
-                               "rejects_invalid_requests"});
+    bt::Suite suite("Kernel", {"builtin_argmax", "builtin_boxdecode", "loaded_argmax",
+                               "loaded_resize_linear", "rejects_invalid_requests"});
     suite.run("builtin_argmax", builtin_argmax);
+    suite.run("builtin_boxdecode", builtin_boxdecode);
     suite.run("loaded_argmax", loaded_argmax);
     suite.run("loaded_resize_linear", loaded_resize_linear);
     suite.run("rejects_invalid_requests", rejections);

@@ -721,15 +721,29 @@ rt::DType kernel_dtype(TensorDType dtype, const char* node) {
   fail(node, "output dtype has no kernels-library element type");
 }
 
+rt::ParameterScalar kernel_scalar(const KernelScalar& scalar) {
+  return std::visit([](const auto& value) { return rt::ParameterScalar(value); }, scalar);
+}
+
 rt::Parameter kernel_parameter(const KernelParameter& parameter) {
   return std::visit(
       [&](const auto& value) -> rt::Parameter {
         using T = std::decay_t<decltype(value)>;
-        if constexpr (std::is_same_v<T, std::vector<std::int64_t>> ||
-                      std::is_same_v<T, std::vector<double>>)
+        if constexpr (std::is_same_v<T, std::vector<KernelRecord>>) {
+          rt::ParameterRecords records;
+          for (const auto& record : value) {
+            auto& fields = records.emplace_back();
+            for (const auto& field : record)
+              fields.push_back({field.name, kernel_scalar(field.value)});
+          }
+          return {parameter.name, std::move(records)};
+        } else if constexpr (std::is_same_v<T, std::vector<std::int64_t>> ||
+                             std::is_same_v<T, std::vector<std::uint64_t>> ||
+                             std::is_same_v<T, std::vector<double>>) {
           return {parameter.name, rt::ParameterArray(value.begin(), value.end())};
-        else
+        } else {
           return {parameter.name, value};
+        }
       },
       parameter.value);
 }

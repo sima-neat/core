@@ -64,11 +64,11 @@ def _tensor(values: np.ndarray) -> pyneat.Tensor:
   return pyneat.Tensor.from_numpy(values, copy=True, memory=pyneat.TensorMemory.EV74)
 
 
-def _run(options: pyneat.KernelOptions, values: np.ndarray) -> list[np.ndarray]:
-  tensor = _tensor(values)
-  run = _graph(options).build([tensor])
+def _run(options: pyneat.KernelOptions, *values: np.ndarray) -> list[np.ndarray]:
+  tensors = [_tensor(value) for value in values]
+  run = _graph(options).build(tensors)
   try:
-    assert run.push([tensor])
+    assert run.push(tensors)
     outputs = run.pull_tensors(30000)
   finally:
     run.close()
@@ -103,10 +103,28 @@ def test_kernel_options_round_trip():
   assert options.library is None
   options.target = pyneat.SimaKernelTarget.EV74
   assert options.target == pyneat.SimaKernelTarget.EV74
-  with pytest.raises(TypeError, match="list\\[int\\] or list\\[float\\]"):
+  with pytest.raises(TypeError, match="list\\[int\\], list\\[pyneat.KernelUnsigned\\], list\\[float\\]"):
     options.parameters = {"mixed": [1, 2.5]}
   with pytest.raises(TypeError):
     options.parameters = {"none": None}
+  # Unsigned values are spelled explicitly; a plain int is signed 64-bit.
+  unsigned = {"count": pyneat.KernelUnsigned(2**64 - 1),
+              "sizes": [pyneat.KernelUnsigned(8), pyneat.KernelUnsigned(0)],
+              "heads": [{"boxes_input": pyneat.KernelUnsigned(0), "scale": 0.25,
+                         "zero_point": -1, "on": True, "name": "head"}],
+              "none": []}
+  options.parameters = unsigned
+  assert options.parameters == unsigned
+  assert type(options.parameters["heads"][0]["boxes_input"]) is pyneat.KernelUnsigned
+  assert options.parameters["count"].value == 2**64 - 1
+  with pytest.raises(TypeError, match="KernelUnsigned"):
+    options.parameters = {"big": 2**63}
+  with pytest.raises(TypeError, match="KernelUnsigned"):
+    options.parameters = {"heads": [{"big": 2**63}]}
+  with pytest.raises(TypeError, match=re.escape("['heads'][0]['bad']")):
+    options.parameters = {"heads": [{"bad": [1]}]}
+  with pytest.raises(TypeError):
+    pyneat.KernelUnsigned(-1)
   with pytest.raises(ValueError, match="uint8, int8, int32, float32 or bfloat16"):
     options.outputs = [([4], "float64")]
   with pytest.raises(ValueError, match="operation must name"):
@@ -120,6 +138,38 @@ def test_kernel_node_builtin_argmax():
   (result,) = _run(options, values)
   assert result.dtype == np.int32
   np.testing.assert_array_equal(result, np.argmax(values, axis=-1).astype(np.int32))
+
+
+# BoxDecode reads records (heads, quantization) and unsigned values: one yolo26
+# cell of an 8 x 8 model input, 2 classes, INT8 at scale 1/4. A class-1 raw score
+# of 20 (sigmoid(5)) passes the 0.5 threshold, a raw -40 does not.
+def _boxdecode_options() -> pyneat.KernelOptions:
+  unsigned = pyneat.KernelUnsigned
+  return _options("boxdecode", parameters={
+      "profile": "yolo26_v1",
+      "heads": [{"boxes_input": unsigned(0), "scores_input": unsigned(1)}],
+      "quantization": [{"input": unsigned(0), "dequant_scale": 0.25, "zero_point": 0},
+                       {"input": unsigned(1), "dequant_scale": 0.25, "zero_point": 0}],
+      "model_input_size": [unsigned(8), unsigned(8)],
+      "original_image_size": [8, 8],
+      "num_classes": unsigned(2),
+      "max_detections": 4,
+      "detection_threshold": 0.5,
+      "nms_iou_threshold": 0.5,
+      "score_activation": "sigmoid",
+  }, outputs=[([4, 4], "int32"), ([4], "float32"), ([4], "int32"), ([1], "int32")])
+
+
+def test_kernel_node_builtin_boxdecode_records():
+  boxes = np.array([4, 4, 4, 4], dtype=np.int8).reshape(1, 1, 4)
+  found = _run(_boxdecode_options(), boxes, np.array([-40, 20], dtype=np.int8).reshape(1, 1, 2))
+  box, confidence, classes, count = found
+  assert count.tolist() == [1] and classes[0] == 1
+  assert abs(float(confidence[0]) - 1.0 / (1.0 + np.exp(-5.0))) < 1e-3
+  x, y, width, height = box[0].tolist()
+  assert x >= 0 and y >= 0 and width > 0 and height > 0 and x + width <= 8 and y + height <= 8
+  none = _run(_boxdecode_options(), boxes, np.array([-40, -40], dtype=np.int8).reshape(1, 1, 2))
+  assert none[3].tolist() == [0]
 
 
 def test_kernel_node_loaded_argmax(kernels_provider):
