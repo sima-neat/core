@@ -110,13 +110,16 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <mutex>
 #include <nlohmann/json.hpp>
+#include <optional>
 #include <stdexcept>
 #include <sstream>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -292,40 +295,143 @@ std::optional<nlohmann::json> python_to_optional_json(nb::handle value) {
   return python_to_json(value);
 }
 
-// KernelOptions.parameters: a dict of bool, int, float, str, list[int] or list[float].
-simaai::neat::KernelParameter::Value kernel_parameter_value(const std::string& name,
-                                                            nb::handle value) {
+// pyneat.KernelUnsigned: an integer parameter or record field the kernels library receives as
+// unsigned. A plain Python int is signed.
+struct KernelUnsigned {
+  std::uint64_t value;
+};
+
+// A Python int as the kernels library reads a plain int: signed 64-bit.
+std::int64_t python_signed(const std::string& where, nb::handle value) {
+  int overflow = 0;
+  const long long result = PyLong_AsLongLongAndOverflow(value.ptr(), &overflow);
+  if (overflow)
+    throw nb::type_error((where + " is outside the signed 64-bit range; pass "
+                                  "pyneat.KernelUnsigned(value) for an unsigned value")
+                             .c_str());
+  if (result == -1 && PyErr_Occurred())
+    throw nb::python_error();
+  return result;
+}
+
+// bool, int, pyneat.KernelUnsigned, float or str; nullopt for anything else.
+std::optional<simaai::neat::KernelScalar> python_kernel_scalar(const std::string& where,
+                                                                nb::handle value) {
   if (PyBool_Check(value.ptr()))
     return nb::cast<bool>(value);
+  if (nb::isinstance<KernelUnsigned>(value))
+    return nb::cast<KernelUnsigned>(value).value;
   if (PyLong_Check(value.ptr()))
-    return nb::cast<std::int64_t>(value);
+    return python_signed(where, value);
   if (PyFloat_Check(value.ptr()))
     return nb::cast<double>(value);
   if (PyUnicode_Check(value.ptr()))
     return nb::cast<std::string>(value);
+  return std::nullopt;
+}
+
+simaai::neat::KernelRecord python_kernel_record(const std::string& where, nb::handle value) {
+  simaai::neat::KernelRecord record;
+  for (auto [key, field] : nb::borrow<nb::dict>(value)) {
+    if (!PyUnicode_Check(key.ptr()))
+      throw nb::type_error((where + " record keys must be str").c_str());
+    auto name = nb::cast<std::string>(key);
+    auto scalar = python_kernel_scalar(where + "['" + name + "']", field);
+    if (!scalar)
+      throw nb::type_error((where + "['" + name +
+                            "'] must be bool, int, pyneat.KernelUnsigned, float or str")
+                               .c_str());
+    record.push_back({std::move(name), std::move(*scalar)});
+  }
+  return record;
+}
+
+// KernelOptions.parameters: a dict of bool, int, pyneat.KernelUnsigned, float, str, a list of
+// one numeric kind, or a list of records (dicts of those scalars).
+simaai::neat::KernelParameter::Value kernel_parameter_value(const std::string& name,
+                                                            nb::handle value) {
+  const auto where = "KernelOptions.parameters['" + name + "']";
+  if (auto scalar = python_kernel_scalar(where, value))
+    return std::visit([](auto v) -> simaai::neat::KernelParameter::Value { return v; },
+                      std::move(*scalar));
   if (PyList_Check(value.ptr())) {
     const auto items = nb::borrow<nb::list>(value);
     const auto all = [&](auto is) {
       for (auto item : items)
-        if (!is(item.ptr()))
+        if (!is(item))
           return false;
       return true;
     };
-    if (all([](PyObject* item) { return PyLong_Check(item) && !PyBool_Check(item); }))
-      return nb::cast<std::vector<std::int64_t>>(value);
-    if (all([](PyObject* item) { return PyFloat_Check(item) != 0; }))
+    const auto element = [&](std::size_t index) { return where + "[" + std::to_string(index) + "]"; };
+    if (all([](nb::handle item) { return PyLong_Check(item.ptr()) && !PyBool_Check(item.ptr()); })) {
+      std::vector<std::int64_t> result;
+      for (std::size_t i = 0; i < items.size(); ++i)
+        result.push_back(python_signed(element(i), items[i]));
+      return result;
+    }
+    if (all([](nb::handle item) { return nb::isinstance<KernelUnsigned>(item); })) {
+      std::vector<std::uint64_t> result;
+      for (auto item : items)
+        result.push_back(nb::cast<KernelUnsigned>(item).value);
+      return result;
+    }
+    if (all([](nb::handle item) { return PyFloat_Check(item.ptr()) != 0; }))
       return nb::cast<std::vector<double>>(value);
+    if (all([](nb::handle item) { return PyDict_Check(item.ptr()) != 0; })) {
+      std::vector<simaai::neat::KernelRecord> records;
+      for (std::size_t i = 0; i < items.size(); ++i)
+        records.push_back(python_kernel_record(element(i), items[i]));
+      return records;
+    }
   }
-  throw nb::type_error(("KernelOptions.parameters['" + name +
-                        "'] must be bool, int, float, str, list[int] or list[float]")
+  throw nb::type_error((where + " must be bool, int, pyneat.KernelUnsigned, float, str, "
+                                "list[int], list[pyneat.KernelUnsigned], list[float] or "
+                                "list[dict] of those scalars")
                            .c_str());
+}
+
+nb::object kernel_scalar_to_python(const simaai::neat::KernelScalar& scalar) {
+  return std::visit(
+      [](const auto& value) -> nb::object {
+        if constexpr (std::is_same_v<std::decay_t<decltype(value)>, std::uint64_t>)
+          return nb::cast(KernelUnsigned{value});
+        else
+          return nb::cast(value);
+      },
+      scalar);
+}
+
+nb::object kernel_parameter_to_python(const simaai::neat::KernelParameter::Value& parameter) {
+  return std::visit(
+      [](const auto& value) -> nb::object {
+        using T = std::decay_t<decltype(value)>;
+        if constexpr (std::is_same_v<T, std::uint64_t>) {
+          return nb::cast(KernelUnsigned{value});
+        } else if constexpr (std::is_same_v<T, std::vector<std::uint64_t>>) {
+          nb::list list;
+          for (const auto v : value)
+            list.append(nb::cast(KernelUnsigned{v}));
+          return list;
+        } else if constexpr (std::is_same_v<T, std::vector<simaai::neat::KernelRecord>>) {
+          nb::list list;
+          for (const auto& record : value) {
+            nb::dict fields;
+            for (const auto& field : record)
+              fields[nb::str(field.name.c_str())] = kernel_scalar_to_python(field.value);
+            list.append(fields);
+          }
+          return list;
+        } else {
+          return nb::cast(value);
+        }
+      },
+      parameter);
 }
 
 nb::dict kernel_parameters_to_python(const std::vector<simaai::neat::KernelParameter>& parameters) {
   nb::dict out;
   for (const auto& parameter : parameters)
-    out[nb::str(parameter.name.c_str())] =
-        std::visit([](const auto& value) { return nb::cast(value); }, parameter.value);
+    out[nb::str(parameter.name.c_str())] = kernel_parameter_to_python(parameter.value);
   return out;
 }
 
@@ -4192,6 +4298,19 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("output_storage", &simaai::neat::SimaBEVPoolOptions::output_storage)
       .def_rw("output_dtype", &simaai::neat::SimaBEVPoolOptions::output_dtype)
       .def_rw("target", &simaai::neat::SimaBEVPoolOptions::target);
+  nb::class_<KernelUnsigned>(m, "KernelUnsigned",
+                            "An integer kernel parameter or record field passed as unsigned.")
+      .def(nb::init<std::uint64_t>(), "value"_a)
+      .def_ro("value", &KernelUnsigned::value)
+      .def("__eq__",
+           [](const KernelUnsigned& self, nb::handle other) {
+             return nb::isinstance<KernelUnsigned>(other) &&
+                    nb::cast<KernelUnsigned>(other).value == self.value;
+           })
+      .def("__hash__", [](const KernelUnsigned& self) { return std::hash<std::uint64_t>{}(self.value); })
+      .def("__repr__", [](const KernelUnsigned& self) {
+        return "KernelUnsigned(" + std::to_string(self.value) + ")";
+      });
   nb::class_<simaai::neat::KernelOptions>(m, "KernelOptions")
       .def(nb::init<>())
       .def_rw("operation", &simaai::neat::KernelOptions::operation)
@@ -4204,7 +4323,9 @@ NB_MODULE(_pyneat_core, m) {
           [](simaai::neat::KernelOptions& options, const nb::dict& values) {
             options.parameters = kernel_parameters_from_python(values);
           },
-          "dict[str, bool | int | float | str | list[int] | list[float]]")
+          "dict[str, bool | int | KernelUnsigned | float | str | list[int] | "
+          "list[KernelUnsigned] | list[float] | list[dict[str, bool | int | KernelUnsigned | "
+          "float | str]]]")
       .def_prop_rw(
           "outputs",
           [](const simaai::neat::KernelOptions& options) {

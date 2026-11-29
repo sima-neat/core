@@ -334,6 +334,58 @@ void kernel_requests() {
   require_throws([&] { kr::kernel_request(options, dense); },
                  "argmax: has no output inference; pass outputs",
                  "Kernel needs outputs for a built-in operation");
+
+  // Every parameter kind the kernels library reads reaches the request as the
+  // kernels library reads it: unsigned scalars and arrays, string literals as
+  // strings, and records, here BoxDecode's heads and quantization.
+  const std::vector<KernelOutputSpec> detections{{{4, 4}, TensorDType::Int32},
+                                                 {{4}, TensorDType::Float32},
+                                                 {{4}, TensorDType::Int32},
+                                                 {{1}, TensorDType::Int32}};
+  KernelOptions boxdecode{
+      .operation = "boxdecode",
+      .parameters = {{"profile", "yolo26_v1"},
+                     {"heads", std::vector<KernelRecord>{{{"boxes_input", std::uint64_t{0}},
+                                                          {"scores_input", std::uint64_t{1}}}}},
+                     {"quantization",
+                      std::vector<KernelRecord>{{{"input", std::uint64_t{0}},
+                                                 {"dequant_scale", 0.25},
+                                                 {"zero_point", std::int64_t{0}}},
+                                                {{"input", std::uint64_t{1}},
+                                                 {"dequant_scale", 0.25},
+                                                 {"zero_point", std::int64_t{0}}}}},
+                     {"model_input_size", std::vector<std::uint64_t>{8, 8}},
+                     {"original_image_size", std::vector<std::int64_t>{8, 8}},
+                     {"num_classes", std::uint64_t{2}},
+                     {"max_detections", std::int64_t{4}},
+                     {"detection_threshold", 0.5},
+                     {"nms_iou_threshold", 0.5},
+                     {"score_activation", "sigmoid"}},
+      .outputs = detections};
+  const std::array heads{fact({1, 1, 4}, rt::DType::Int8), fact({1, 1, 2}, rt::DType::Int8)};
+  const auto decode = kr::kernel_request(boxdecode, heads);
+  const auto scalar = [&](std::size_t index) {
+    return std::get<rt::ParameterScalar>(decode.parameters[index].value.value).value;
+  };
+  require(std::get<std::string>(scalar(0)) == "yolo26_v1",
+          "Kernel passes a string literal parameter as a string");
+  const auto* records = std::get_if<rt::ParameterRecords>(&decode.parameters[1].value.value);
+  require(records && records->size() == 1 && (*records)[0].size() == 2 &&
+              (*records)[0][0].name == "boxes_input" &&
+              std::get<std::uint64_t>((*records)[0][0].value.value) == 0 &&
+              std::get<std::uint64_t>((*records)[0][1].value.value) == 1,
+          "Kernel forwards a record parameter with its unsigned fields");
+  const auto* quantization =
+      std::get_if<rt::ParameterRecords>(&decode.parameters[2].value.value);
+  require(quantization && quantization->size() == 2 &&
+              std::get<double>((*quantization)[1][1].value.value) == 0.25 &&
+              std::get<std::int64_t>((*quantization)[1][2].value.value) == 0,
+          "Kernel forwards every record and field kind");
+  const auto* sizes = std::get_if<rt::ParameterArray>(&decode.parameters[3].value.value);
+  require(sizes && sizes->size() == 2 && std::get<std::uint64_t>((*sizes)[1].value) == 8,
+          "Kernel forwards an unsigned array");
+  require(std::get<std::uint64_t>(scalar(5)) == 2, "Kernel forwards an unsigned scalar");
+  admit(decode, "Kernel boxdecode");
 }
 
 // --------------------------------------------------------------------------
