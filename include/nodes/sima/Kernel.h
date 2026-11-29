@@ -156,6 +156,18 @@ private:
  */
 std::vector<std::string> load_kernel_library(const std::string& path);
 
+/**
+ * @brief The folder that holds the provider libraries of the installed kernels build.
+ *
+ * Each provider is `libsima_kernel_<name>.so` in it; loading one from there with
+ * `load_kernel_library()` matches the kernels library of this process wherever it is installed.
+ * The folder may be absent when the build ships no providers. Throws `std::runtime_error` when
+ * the kernels library cannot locate it.
+ *
+ * @ingroup nodes_sima
+ */
+std::string kernel_provider_directory();
+
 } // namespace simaai::neat
 
 namespace simaai::neat::nodes {

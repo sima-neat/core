@@ -49,6 +49,13 @@ std::vector<std::string> load_kernel_library(const std::string& path) {
   return std::get<std::vector<std::string>>(std::move(loaded));
 }
 
+std::string kernel_provider_directory() {
+  auto directory = rt::kernel_provider_directory();
+  if (const auto* failure = std::get_if<rt::Error>(&directory))
+    throw std::runtime_error("kernel_provider_directory: " + failure->message);
+  return std::get<std::string>(std::move(directory));
+}
+
 } // namespace simaai::neat
 
 namespace simaai::neat::nodes {

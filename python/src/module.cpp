@@ -4346,6 +4346,8 @@ NB_MODULE(_pyneat_core, m) {
               nb::for_setter(nb::arg("library").none()));
   m.def("load_kernel_library", &simaai::neat::load_kernel_library, "path"_a,
         "Load a kernels provider library for the whole process; returns its operation names.");
+  m.def("kernel_provider_directory", &simaai::neat::kernel_provider_directory,
+        "The folder holding the provider libraries of the installed kernels build.");
   nb::enum_<simaai::neat::SimaEncodeType>(m, "SimaEncodeType")
       .value("H264", simaai::neat::SimaEncodeType::H264)
       .value("H265", simaai::neat::SimaEncodeType::H265)

@@ -1,8 +1,8 @@
 """Kernel Node bindings: built-in and runtime-loaded kernels-library operations.
 
 The graph cases run one Kernel Node on the A65 and need a DevKit. Provider
-libraries come from beside the Kernels registry this process loaded (see
-conftest.py), so they always match its build.
+libraries come from pyneat.kernel_provider_directory() (see conftest.py), so
+they always match the kernels build of this process.
 """
 
 from __future__ import annotations
@@ -170,6 +170,10 @@ def test_kernel_node_builtin_boxdecode_records():
   assert x >= 0 and y >= 0 and width > 0 and height > 0 and x + width <= 8 and y + height <= 8
   none = _run(_boxdecode_options(), boxes, np.array([-40, -40], dtype=np.int8).reshape(1, 1, 2))
   assert none[3].tolist() == [0]
+
+
+def test_kernel_provider_directory(kernels_provider):
+  assert pyneat.load_kernel_library(kernels_provider(ARGMAX_PROVIDER)) == ["argmax_loaded"]
 
 
 def test_kernel_node_loaded_argmax(kernels_provider):

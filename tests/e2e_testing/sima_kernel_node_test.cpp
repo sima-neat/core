@@ -1,11 +1,9 @@
 // Kernel Node hardware suite on the A65: built-in operations with stated
 // outputs (one of them reading record and unsigned parameters), provider
 // operations loaded at runtime (with and without output inference), and the
-// requests graph admission must refuse. Providers come from beside the Kernels
-// registry this process loaded, so they match its build.
+// requests graph admission must refuse. Providers come from
+// kernel_provider_directory(), so they match this process's kernels build.
 #include "../support/bevfusion_kernel_test_utils.h"
-
-#include <simaai/scheduler/testing/kernel_provider.h>
 
 #include <glib.h>
 
@@ -33,7 +31,7 @@ const std::vector<std::int64_t> kResizeInputShape{900, 1600, 3};
 const std::vector<std::int64_t> kResizeOutputShape{540, 960, 3};
 
 std::string provider(const char* file) {
-  return simaai::scheduler::testing::kernels_provider(file);
+  return neat::kernel_provider_directory() + "/" + file;
 }
 
 std::string sha256(const std::vector<std::uint8_t>& bytes) {
