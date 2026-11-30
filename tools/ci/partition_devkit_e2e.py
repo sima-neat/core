@@ -84,6 +84,7 @@ FIXTURES = (
      'rf_detr_small', 'w8a16_w16a16', {'rf_detr_small_pipeline_test'}),
     ({'vector_estimator': 'SIMA_SUPERTONIC_VECTOR_TAR', 'vocoder': 'SIMA_SUPERTONIC_VOCODER_TAR'},
      'supertonic_3', 'w8a16_w16a16', {'supertonic3_batch2_test'}),
+    ('SIMA_YOLO26N_POSE_TAR', 'yolo26n_pose', 'w16a16', {'async_yolo26n_pose_w16a16_tput_test'}),
 )
 
 
