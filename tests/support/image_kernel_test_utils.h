@@ -1,7 +1,7 @@
 #pragma once
 
-// Fixtures shared by the EV74 image-kernel suites (RankFilter, ColumnStrips, ColumnUnstrips and
-// FixedRemap): deterministic pixel tensors and their image geometry.
+// Fixtures shared by the EV74 image-kernel suites (RankFilter, ColumnStrips, ColumnUnstrips,
+// FixedRemap and Lut): deterministic pixel tensors and their image geometry.
 #include "bevfusion_kernel_test_utils.h"
 
 #include <cstddef>

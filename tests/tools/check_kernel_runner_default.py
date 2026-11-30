@@ -222,6 +222,7 @@ class KernelRunnerDefaultContract(unittest.TestCase):
             "src/nodes/sima/ColumnStrips.cpp",
             "src/nodes/sima/ColumnUnstrips.cpp",
             "src/nodes/sima/FixedRemap.cpp",
+            "src/nodes/sima/Lut.cpp",
             "src/nodes/sima/internal/LidarBevKernelRequests.cpp",
             "src/nodes/sima/internal/KernelNodeDescription.cpp",
         ))

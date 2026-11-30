@@ -103,6 +103,7 @@ Use this map before you open the full API reference.
 | Erode, dilate or median-filter a grayscale image | `nodes::RankFilter(RankFilterOptions{...})` | `pyneat.nodes.rank_filter(options)` |
 | Run a grayscale filter as an MLA graph over column strips | `nodes::ColumnStrips(...)` and `nodes::ColumnUnstrips(...)` | `pyneat.nodes.column_strips(options)` and `pyneat.nodes.column_unstrips(options)` |
 | Remap an image through OpenCV fixed-point maps (undistort, warp) | `nodes::FixedRemap(FixedRemapOptions{...})` | `pyneat.nodes.fixed_remap(options)` |
+| Map image bytes through a 256-entry table (tone curves, equalization) | `nodes::Lut()` | `pyneat.nodes.lut()` |
 | Voxelize a LiDAR sweep into pillars | `nodes::SimaVoxelize(SimaVoxelizeOptions{...})` | `pyneat.nodes.sima_voxelize(options)` |
 | Scatter pillar features onto a BEV canvas | `nodes::SimaPillarScatter(SimaPillarScatterOptions{...})` | `pyneat.nodes.sima_pillar_scatter(options)` |
 | Pool camera features into a BEV grid | `nodes::SimaBEVPoolPlan(...)` and `nodes::SimaBEVPool(...)` | `pyneat.nodes.sima_bev_pool_plan(options)` and `pyneat.nodes.sima_bev_pool(options)` |

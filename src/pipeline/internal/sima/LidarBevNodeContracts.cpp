@@ -1,6 +1,7 @@
 // Core describes these operations through Scheduler's standard admission and
 // stopped-stage execution routes. BEV-family semantic projection lives here;
 // carrier/binding construction is shared with other kernel nodes.
+#include "nodes/sima/Lut.h"
 #include "nodes/sima/internal/LidarBevKernelRequests.h"
 
 #include "pipeline/internal/contract/CompiledNodeContractQuery.h"
@@ -282,6 +283,12 @@ bool FixedRemap::compile_node_contract(const ContractCompileInput& input, Compil
                                        std::string* error) const {
   return compile_kernel_node(*this, input, out, error,
                              [this](auto facts) { return kr::fixed_remap_request(opt_, facts); });
+}
+
+bool Lut::compile_node_contract(const ContractCompileInput& input, CompiledNodeContract* out,
+                                std::string* error) const {
+  return compile_kernel_node(*this, input, out, error,
+                             [](auto facts) { return kr::lut_request(facts); });
 }
 
 } // namespace simaai::neat

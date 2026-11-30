@@ -1,6 +1,6 @@
 // The exact named kernels-library requests behind the SimaVoxelize, SimaPillarScatter,
-// SimaBEVPoolPlan, SimaBEVPool, ResizeArgMax, RankFilter, ColumnStrips, ColumnUnstrips and
-// FixedRemap Nodes, and the hand-computed known answers of the independent references their
+// SimaBEVPoolPlan, SimaBEVPool, ResizeArgMax, RankFilter, ColumnStrips, ColumnUnstrips, FixedRemap
+// and Lut Nodes, and the hand-computed known answers of the independent references their
 // numerical tests use. Pure: no Scheduler call, GStreamer or device, so it runs on any host that
 // has the Scheduler client value-type headers.
 #include "nodes/sima/internal/LidarBevKernelRequests.h"
@@ -1243,6 +1243,48 @@ void fixed_remap_reference_known_answers() {
           "per-image maps pick a different pixel in each image");
 }
 
+// Lut: a dense UINT8 image of any rank 1 to 6 and a [256] table -> the mapped image.
+void lut_request() {
+  using Facts = std::vector<kr::TensorFact>;
+  auto image = fact({1080, 1920, 3}, rt::DType::UInt8);
+  image.layout = "HWC";
+  const auto table = fact({256}, rt::DType::UInt8);
+  auto plan = kr::lut_request(Facts{image, table});
+  require(plan.operation == "lut" && plan.target == rt::Target::EV74, "lut runs on the EV74");
+  require(plan.inputs.size() == 2 && plan.outputs.size() == 1 && plan.published.size() == 1 &&
+              plan.inputs[0].shape == image.shape && plan.inputs[0].dtype == rt::DType::UInt8 &&
+              plan.inputs[1].shape == std::vector<std::int64_t>{256} &&
+              plan.inputs[1].dtype == rt::DType::UInt8 &&
+              std::holds_alternative<rt::Contiguous>(plan.inputs[1].layout) &&
+              plan.outputs[0].shape == image.shape && plan.outputs[0].dtype == rt::DType::UInt8 &&
+              plan.parameters.empty(),
+          "lut maps an image through a table, without parameters");
+  require(plan.published[0].name == "mapped" && plan.published[0].shape == image.shape &&
+              plan.published[0].layout == "HWC",
+          "lut publishes the image's shape and logical layout");
+  for (const auto& shape : {std::vector<std::int64_t>{7}, std::vector<std::int64_t>{3, 5},
+                            std::vector<std::int64_t>{1, 2, 3, 4, 5, 6}})
+    require(kr::lut_request(Facts{fact(shape, rt::DType::UInt8), table}).outputs[0].shape == shape,
+            "lut takes any rank from 1 to 6");
+
+  require_throws([&] { kr::lut_request(Facts{image}); }, "expects 2 input tensors (image, table)",
+                 "lut needs a table");
+  require_throws(
+      [&] { kr::lut_request(Facts{fact({1, 1, 1, 1, 1, 2, 3}, rt::DType::UInt8), table}); },
+      "image must have rank 1 to 6", "lut rejects rank 7");
+  require_throws([&] { kr::lut_request(Facts{fact({8, 8, 1}, rt::DType::Int8), table}); },
+                 "image must be UINT8", "lut rejects INT8 pixels");
+  require_throws([&] { kr::lut_request(Facts{image, fact({255}, rt::DType::UInt8)}); },
+                 "table must be [256], got [255]", "lut rejects a short table");
+  require_throws([&] { kr::lut_request(Facts{image, fact({1, 256}, rt::DType::UInt8)}); },
+                 "table must be [256], got [1,256]", "lut rejects a two-axis table");
+  require_throws([&] { kr::lut_request(Facts{image, fact({256}, rt::DType::Int8)}); },
+                 "table must be UINT8", "lut rejects an INT8 table");
+  require_throws(
+      [&] { kr::lut_request(Facts{fact({8, 8, 3}, rt::DType::UInt8, {32, 3, 1}), table}); },
+      "must be dense", "lut rejects a strided image");
+}
+
 int main() {
   try {
     voxelize_request();
@@ -1264,6 +1306,7 @@ int main() {
     column_strips_reference_known_answers();
     fixed_remap_request();
     fixed_remap_reference_known_answers();
+    lut_request();
   } catch (const std::exception& error) {
     std::cerr << "[FAIL] unit_bevfusion_kernel_requests_test: " << error.what() << "\n";
     return 1;

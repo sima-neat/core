@@ -1161,6 +1161,16 @@ if (NOT fixed_remap_ev_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   set_tests_properties(fixed_remap_ev_test PROPERTIES TIMEOUT 300)
 endif()
 
+# Public Lut correctness. The operation runs on the EV74 only.
+add_pipeline_test(lut_ev_test
+  SOURCES e2e_testing/lut_test.cpp LOCK_ACCELERATOR)
+if (NOT lut_ev_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+  target_compile_definitions(lut_ev_test PRIVATE SIMA_BEVFUSION_TARGET_EV74=1)
+  set_property(TEST lut_ev_test APPEND PROPERTY LABELS
+    "e2e;image;ev74;customer_api;kernel-runner;modalix-only")
+  set_tests_properties(lut_ev_test PROPERTIES TIMEOUT 300)
+endif()
+
 add_pipeline_test(kernel_runner_public_cast_test
   SOURCES e2e_testing/kernel_runner_public_cast_test.cpp
   ARGS native LOCK_ACCELERATOR)

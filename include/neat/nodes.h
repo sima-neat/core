@@ -9,7 +9,7 @@
  * (H264CapsFixup, H264Depacketize, RTPJpegDepacketize), and the SiMa-specific MLA-bearing nodes
  * (Cast, CastTess, ColumnStrips, ColumnUnstrips, Dequant, Detess, DetessCast, DetessDequant,
  * H264DecodeSima, FeatureHistogram, FixedRemap, GriderFast, H264EncodeSima, H264Packetize,
- * H264Parse, SimaDecode, PCIeSink/Src, Preproc, QuantTess, RankFilter, ResizeArgMax,
+ * H264Parse, Lut, SimaDecode, PCIeSink/Src, Preproc, QuantTess, RankFilter, ResizeArgMax,
  * TrackDescriptor, TrackKLT, SimaArgMax, SimaBoxDecode, SimaRender).
  *
  * Include this instead of cherry-picking individual node headers.
@@ -62,6 +62,7 @@
 #include "nodes/sima/Preproc.h"
 #include "nodes/sima/MetoakDepth.h"
 #include "nodes/sima/ImageTransform.h"
+#include "nodes/sima/Lut.h"
 #include "nodes/sima/QuantTess.h"
 #include "nodes/sima/RankFilter.h"
 #include "nodes/sima/ResizeArgMax.h"

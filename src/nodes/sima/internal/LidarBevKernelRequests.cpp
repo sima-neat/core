@@ -927,4 +927,32 @@ KernelRequestPlan fixed_remap_request(const FixedRemapOptions& opt,
   return plan;
 }
 
+KernelRequestPlan lut_request(std::span<const TensorFact> facts) {
+  constexpr const char* node = "Lut";
+  require_arity(facts, 2, node, "image, table");
+  const auto& image = facts[0];
+  const auto& table = facts[1];
+  if (image.shape.empty() || image.shape.size() > 6)
+    fail(node, "image must have rank 1 to 6, got " + describe(image.shape));
+  require_dtype(image, rt::DType::UInt8, node, "image");
+  require_dense(image, node, "image");
+  require_dtype(table, rt::DType::UInt8, node, "table");
+  require_dense(table, node, "table");
+  if (table.shape != std::vector<std::int64_t>{256})
+    fail(node, "table must be [256], got " + describe(table.shape));
+
+  KernelRequestPlan plan;
+  plan.operation = "lut";
+  plan.target = rt::Target::EV74; // The Kernels operation is EV74-only.
+  plan.inputs = {rt::TensorSpec{image.shape, rt::DType::UInt8},
+                 rt::TensorSpec{table.shape, rt::DType::UInt8}};
+  plan.outputs = {rt::TensorSpec{image.shape, rt::DType::UInt8}};
+  PublishedOutput published;
+  published.name = "mapped";
+  published.shape = image.shape;
+  published.layout = image.layout;
+  plan.published = {std::move(published)};
+  return plan;
+}
+
 } // namespace simaai::neat::nodes_internal::kernel_requests

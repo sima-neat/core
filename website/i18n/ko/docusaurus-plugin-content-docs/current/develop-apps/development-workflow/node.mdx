@@ -103,6 +103,7 @@ graph.add(pyneat.groups.video_input(vopt))
 | 그레이스케일 이미지에 침식, 팽창 또는 미디언 필터 적용 | `nodes::RankFilter(RankFilterOptions{...})` | `pyneat.nodes.rank_filter(options)` |
 | 그레이스케일 필터를 열 스트립 위의 MLA 그래프로 실행 | `nodes::ColumnStrips(...)` 및 `nodes::ColumnUnstrips(...)` | `pyneat.nodes.column_strips(options)` 및 `pyneat.nodes.column_unstrips(options)` |
 | OpenCV 고정소수점 맵으로 이미지 리매핑(왜곡 보정, 워프) | `nodes::FixedRemap(FixedRemapOptions{...})` | `pyneat.nodes.fixed_remap(options)` |
+| 256개 항목 테이블로 이미지 바이트 매핑(톤 커브, 평활화) | `nodes::Lut()` | `pyneat.nodes.lut()` |
 | LiDAR 스윕을 필러로 복셀화 | `nodes::SimaVoxelize(SimaVoxelizeOptions{...})` | `pyneat.nodes.sima_voxelize(options)` |
 | 필러 특징을 BEV 캔버스에 분산 | `nodes::SimaPillarScatter(SimaPillarScatterOptions{...})` | `pyneat.nodes.sima_pillar_scatter(options)` |
 | 카메라 특징을 BEV 격자로 풀링 | `nodes::SimaBEVPoolPlan(...)` 및 `nodes::SimaBEVPool(...)` | `pyneat.nodes.sima_bev_pool_plan(options)` 및 `pyneat.nodes.sima_bev_pool(options)` |

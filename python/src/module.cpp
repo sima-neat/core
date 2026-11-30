@@ -68,6 +68,7 @@
 #include "nodes/sima/ColumnStrips.h"
 #include "nodes/sima/ColumnUnstrips.h"
 #include "nodes/sima/FixedRemap.h"
+#include "nodes/sima/Lut.h"
 #include "nodes/sima/RankFilter.h"
 #include "nodes/sima/ResizeArgMax.h"
 #include "nodes/sima/SimaBEVPool.h"
@@ -4391,6 +4392,7 @@ NB_MODULE(_pyneat_core, m) {
                 "options"_a = simaai::neat::ColumnUnstripsOptions{});
   nodes_mod.def("fixed_remap", &simaai::neat::nodes::FixedRemap,
                 "options"_a = simaai::neat::FixedRemapOptions{});
+  nodes_mod.def("lut", &simaai::neat::nodes::Lut);
   nodes_mod.def("sima_voxelize", &simaai::neat::nodes::SimaVoxelize, "options"_a);
   nodes_mod.def("sima_pillar_scatter", &simaai::neat::nodes::SimaPillarScatter, "options"_a);
   nodes_mod.def("sima_bev_pool_plan", &simaai::neat::nodes::SimaBEVPoolPlan, "options"_a);

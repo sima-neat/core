@@ -1,15 +1,16 @@
 // SimaVoxelize, SimaPillarScatter, SimaBEVPoolPlan, SimaBEVPool, ResizeArgMax, RankFilter,
-// ColumnStrips, ColumnUnstrips and FixedRemap Nodes: deterministic fragments, option validation,
-// cold Scheduler admission of the production requests on A65 and EV74, and the stage contract each
-// Node compiles from an ingress Sample or a producer contract. The request builders themselves are
-// covered without any runtime by unit_bevfusion_kernel_requests_test.
+// ColumnStrips, ColumnUnstrips, FixedRemap and Lut Nodes: deterministic fragments, option
+// validation, cold Scheduler admission of the production requests on A65 and EV74, and the stage
+// contract each Node compiles from an ingress Sample or a producer contract. The request builders
+// themselves are covered without any runtime by unit_bevfusion_kernel_requests_test.
 //
 // Admission needs the published Scheduler cohort to expose voxelize,
 // pillar_scatter, bev_pool_plan, bev_pool, resize_argmax, rank_filter, column_strips,
-// column_unstrips and fixed_remap from its Kernels provider.
+// column_unstrips, fixed_remap and lut from its Kernels provider.
 #include "nodes/sima/ColumnStrips.h"
 #include "nodes/sima/ColumnUnstrips.h"
 #include "nodes/sima/FixedRemap.h"
+#include "nodes/sima/Lut.h"
 #include "nodes/sima/SimaBEVPool.h"
 #include "nodes/sima/SimaArgMax.h"
 #include "nodes/sima/SimaBEVPoolPlan.h"
@@ -117,6 +118,7 @@ void fragments_and_definitions() {
        "fixed_remap",
        {"image", "map1", "map2"},
        {"remapped"}},
+      {nodes::Lut(), "Lut", "lut", {"image", "table"}, {"mapped"}},
   };
   for (const auto& e : nodes) {
     require(e.node->kind() == e.kind, e.kind + " kind");
@@ -1150,6 +1152,38 @@ void fixed_remap_contracts() {
                                  "FixedRemap accepted an image without maps"),
                    "expects 3 input tensors", "FixedRemap arity diagnostic");
 }
+
+// Lut: images of every rank and channel count with a per-frame table, and its ingress.
+void lut_contracts() {
+  using Facts = std::vector<kr::TensorFact>;
+  const auto table = fact({256}, rt::DType::UInt8);
+  for (const auto& shape :
+       {std::vector<std::int64_t>{1080, 1920, 1}, std::vector<std::int64_t>{720, 1280, 3},
+        std::vector<std::int64_t>{4096}, std::vector<std::int64_t>{2, 3, 4, 5, 6, 3}})
+    admit_ev74_only(kr::lut_request(Facts{fact(shape, rt::DType::UInt8), table}),
+                    "lut rank " + std::to_string(shape.size()));
+
+  const auto compiled = compile(
+      Lut(),
+      {Tensor::from_vector(std::vector<std::uint8_t>(48 * 64 * 3), {48, 64, 3}, TensorMemory::CPU),
+       Tensor::from_vector(std::vector<std::uint8_t>(256), {256}, TensorMemory::CPU)});
+  const auto& mapped = compiled.kernel->runtime_contract.logical_outputs.front();
+  require(mapped.shape == std::vector<std::int64_t>{48, 64, 3} && mapped.dtype == "UINT8" &&
+              compiled.kernel->recipe->target == rt::Target::EV74,
+          "Lut publishes the image's shape from the EV74");
+  require_contains(
+      ingress_error(
+          Lut(),
+          {Tensor::from_vector(std::vector<std::uint8_t>(48 * 64), {48, 64}, TensorMemory::CPU),
+           Tensor::from_vector(std::vector<std::uint8_t>(255), {255}, TensorMemory::CPU)},
+          "Lut accepted a 255-entry table"),
+      "table must be [256]", "Lut short table diagnostic");
+  require_contains(ingress_error(Lut(),
+                                 {Tensor::from_vector(std::vector<std::uint8_t>(48 * 64), {48, 64},
+                                                      TensorMemory::CPU)},
+                                 "Lut accepted an image without a table"),
+                   "expects 2 input tensors", "Lut arity diagnostic");
+}
 } // namespace
 
 int main() {
@@ -1162,6 +1196,7 @@ int main() {
     rank_filter_contracts();
     column_strips_contracts();
     fixed_remap_contracts();
+    lut_contracts();
   } catch (const std::exception& error) {
     std::cerr << "[FAIL] unit_bevfusion_kernel_nodes_test: " << error.what() << "\n";
     return 1;
