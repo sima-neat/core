@@ -56,14 +56,19 @@ std::string shape_text(const std::vector<std::int64_t>& shape) {
   return out.str();
 }
 
-std::int64_t element_count(const std::vector<std::int64_t>& shape) {
-  std::int64_t n = 1;
-  for (std::int64_t d : shape) {
-    if (d < 0)
-      return -1;
-    n *= d;
+const char* dtype_name(simaai::neat::TensorDType dtype) {
+  switch (dtype) {
+  case simaai::neat::TensorDType::Float32:
+    return "Float32";
+  case simaai::neat::TensorDType::BFloat16:
+    return "BFloat16";
+  case simaai::neat::TensorDType::UInt8:
+    return "UInt8";
+  case simaai::neat::TensorDType::Int8:
+    return "Int8";
+  default:
+    return "other";
   }
-  return n;
 }
 
 // Exactly the tensor's elements. map() may also expose trailing bytes of the backing buffer,
@@ -109,10 +114,16 @@ std::vector<std::vector<std::uint8_t>> all_bytes(const TensorList& outputs) {
   return out;
 }
 
+// One declared output: its exact shape and the dtypes it may arrive in.
+struct OutputSpec {
+  std::vector<std::int64_t> shape;
+  std::vector<simaai::neat::TensorDType> dtypes;
+};
+
 struct Contract {
-  // Element count of every output, from the model README. Order-independent: the package
-  // decides the output order and the check compares sorted counts.
-  std::vector<std::int64_t> output_elements;
+  // Every output of the package. Order-independent: the package decides the output order, so
+  // each output must match a distinct entry on shape and dtype.
+  std::vector<OutputSpec> outputs;
   std::function<void(Model::Options&)> configure;
   // Installed test images relative to the shared asset root; the first is the reference input.
   std::vector<std::string> images;
@@ -120,29 +131,41 @@ struct Contract {
   std::function<void(const TensorList&, const std::string&)> known_answer;
 };
 
+bool matches(const Tensor& t, const OutputSpec& spec) {
+  return t.shape == spec.shape &&
+         std::find(spec.dtypes.begin(), spec.dtypes.end(), t.dtype) != spec.dtypes.end();
+}
+
+// Called on every result path (sync, async, second input): each output must match a distinct
+// declared shape and dtype, hold data, and be finite when it is a float.
 void check_outputs(const TensorList& outputs, const Contract& contract, const std::string& run) {
-  check(outputs.size() == contract.output_elements.size(), run + " output count",
+  check(outputs.size() == contract.outputs.size(), run + " output count",
         std::to_string(outputs.size()) + " outputs, expected " +
-            std::to_string(contract.output_elements.size()));
-  std::vector<std::int64_t> seen;
+            std::to_string(contract.outputs.size()));
+  std::vector<bool> used(contract.outputs.size(), false);
   for (std::size_t i = 0; i < outputs.size(); ++i) {
     const Tensor& t = outputs[i];
-    seen.push_back(element_count(t.shape));
-    std::cout << "[OUTPUT] " << run << " " << i << " shape=" << shape_text(t.shape)
-              << " dtype=" << static_cast<int>(t.dtype) << "\n";
+    const std::string label = run + " output " + std::to_string(i);
+    const std::string desc = shape_text(t.shape) + " " + dtype_name(t.dtype);
+    std::cout << "[OUTPUT] " << label << " " << desc << "\n";
+    bool found = false;
+    for (std::size_t k = 0; k < contract.outputs.size() && !found; ++k) {
+      if (!used[k] && matches(t, contract.outputs[k])) {
+        used[k] = true;
+        found = true;
+      }
+    }
+    check(found, label + " shape and dtype are declared", desc);
+    const std::vector<std::uint8_t> raw = bytes_of(t);
+    check(!raw.empty(), label + " has data");
+    const bool is_float = t.dtype == simaai::neat::TensorDType::Float32 ||
+                          t.dtype == simaai::neat::TensorDType::BFloat16;
     const std::vector<double> values = float_values(t);
     const bool finite =
         std::all_of(values.begin(), values.end(), [](double v) { return std::isfinite(v); });
-    check(finite, run + " output " + std::to_string(i) + " finite");
-    check(!bytes_of(t).empty(), run + " output " + std::to_string(i) + " has data");
+    if (is_float)
+      check(!values.empty() && finite, label + " is finite");
   }
-  std::vector<std::int64_t> expected = contract.output_elements;
-  std::sort(seen.begin(), seen.end());
-  std::sort(expected.begin(), expected.end());
-  std::ostringstream detail;
-  for (std::int64_t n : seen)
-    detail << n << " ";
-  check(seen == expected, run + " output element counts match the README", detail.str());
 }
 
 int top1(const Tensor& logits) {
@@ -174,8 +197,9 @@ const Tensor* output_with_hwc(const TensorList& outputs, std::int64_t h, std::in
 }
 
 // YOLOX raw heads are NHWC logits. On the 40x40 head every cell with the strongest objectness
-// must score class 0 (person) highest; ties are possible because the logits are quantized. The
-// 80x80 head is not used: its class tensor is 80x80x80, so the shape cannot show the layout.
+// must score class 0 (person) strictly above every other class; several cells may tie on
+// objectness because the logits are quantized. The 80x80 head is not used: its class tensor is
+// 80x80x80, so the shape cannot show the layout.
 void check_strongest_cell_is_person(const TensorList& outputs, const std::string& image) {
   constexpr std::int64_t grid = 40;
   constexpr std::size_t cells = grid * grid;
@@ -201,29 +225,48 @@ void check_strongest_cell_is_person(const TensorList& outputs, const std::string
     if (obj[cell] != best)
       continue;
     const auto row = cls.begin() + static_cast<std::ptrdiff_t>(cell * classes);
-    const auto top = std::max_element(row, row + classes) - row;
+    // Strictly greater: with an empty class signal max_element would return class 0 on a tie.
+    const double other = *std::max_element(row + 1, row + classes);
     ++strongest;
-    all_person = all_person && top == 0;
-    detail << "cell (" << cell / grid << "," << cell % grid << ") objectness " << best << " class "
-           << top << "; ";
+    all_person = all_person && row[0] > other;
+    detail << "cell (" << cell / grid << "," << cell % grid << ") objectness " << best << " person "
+           << row[0] << " best other " << other << "; ";
   }
   check(strongest > 0 && all_person, name, detail.str());
 }
 
-void rgb_image_input(Model::Options& opt, simaai::neat::PreprocessColorFormat format) {
+// The test images come from cv::imread, so the source is always BGR; `model_format` is the
+// channel order the model was trained on.
+void image_input(Model::Options& opt, simaai::neat::PreprocessColorFormat model_format) {
   opt.preprocess.kind = simaai::neat::InputKind::Image;
   opt.preprocess.enable = AutoFlag::On;
   opt.preprocess.color_convert.enable = AutoFlag::On;
-  opt.preprocess.color_convert.input_format = format;
+  opt.preprocess.color_convert.input_format = simaai::neat::PreprocessColorFormat::BGR;
+  opt.preprocess.color_convert.output_format = model_format;
+}
+
+std::vector<simaai::neat::TensorDType> float_dtypes() {
+  return {simaai::neat::TensorDType::Float32, simaai::neat::TensorDType::BFloat16};
 }
 
 const std::map<std::string, Contract>& contracts() {
   static const std::map<std::string, Contract> table = {
-      // README: 299x299 RGB normalized to -1..1, one `logits` output with 1000 classes.
+      // README: bicubic resize of the shorter side to 341, center crop 299x299, RGB normalized
+      // to -1..1; one `logits` output with 1000 classes.
       {"inception_v3",
-       {{1000},
+       {{{{1, 1000}, float_dtypes()}},
         [](Model::Options& opt) {
-          rgb_image_input(opt, simaai::neat::PreprocessColorFormat::BGR);
+          image_input(opt, simaai::neat::PreprocessColorFormat::RGB);
+          opt.preprocess.resize.enable = AutoFlag::On;
+          opt.preprocess.resize.width = 299;
+          opt.preprocess.resize.height = 299;
+          opt.preprocess.resize.mode = simaai::neat::ResizeMode::Crop;
+          opt.preprocess.resize.shorter_side = 341;
+          // The README resizes with bicubic sampling, but EV74 preproc refuses Bicubic when a crop
+          // sets a resize window; it accepts Identity, Nearest, Bilinear and BilinearAntialiased
+          // there. Antialiased bilinear is the closest of those for a downscale.
+          opt.preprocess.resize.interpolation =
+              simaai::neat::ResizeInterpolation::BilinearAntialiased;
           opt.preprocess.normalize.enable = AutoFlag::On;
           opt.preprocess.normalize.mean = {0.5f, 0.5f, 0.5f};
           opt.preprocess.normalize.stddev = {0.5f, 0.5f, 0.5f};
@@ -235,10 +278,18 @@ const std::map<std::string, Contract>& contracts() {
       // bbox (4), objectness logit (1) and class logits (80) per cell of the 80x80, 40x40 and
       // 20x20 grids, NHWC float.
       {"yolox_s",
-       {{80 * 80 * 4, 40 * 40 * 4, 20 * 20 * 4, 80 * 80, 40 * 40, 20 * 20, 80 * 80 * 80,
-         40 * 40 * 80, 20 * 20 * 80},
+       {{{{1, 80, 80, 4}, float_dtypes()},
+         {{1, 40, 40, 4}, float_dtypes()},
+         {{1, 20, 20, 4}, float_dtypes()},
+         {{1, 80, 80, 1}, float_dtypes()},
+         {{1, 40, 40, 1}, float_dtypes()},
+         {{1, 20, 20, 1}, float_dtypes()},
+         {{1, 80, 80, 80}, float_dtypes()},
+         {{1, 40, 40, 80}, float_dtypes()},
+         {{1, 20, 20, 80}, float_dtypes()}},
         [](Model::Options& opt) {
-          rgb_image_input(opt, simaai::neat::PreprocessColorFormat::BGR);
+          // Keep BGR into the model: with Auto, Core would pick RGB and swap the channels.
+          image_input(opt, simaai::neat::PreprocessColorFormat::BGR);
           opt.preprocess.normalize.enable = AutoFlag::Off;
         },
         {"tests/images/people.jpg", "pcie_host/tutorials/assets/labrador.jpg"},
@@ -302,7 +353,7 @@ int main(int argc, char** argv) {
       std::cout << "[INPUT] spec shape=" << shape_text(spec.shape) << "\n";
     check(model.compiled_batch_size() == 1, "compiled batch size is 1",
           std::to_string(model.compiled_batch_size()));
-    check(model.output_specs().size() == contract.output_elements.size(),
+    check(model.output_specs().size() == contract.outputs.size(),
           "output_specs() count matches the README", std::to_string(model.output_specs().size()));
 
     constexpr int timeout_ms = 30000;
@@ -319,6 +370,7 @@ int main(int argc, char** argv) {
       simaai::neat::Sample sample = runner.pull(timeout_ms);
       const TensorList async_out = simaai::neat::tensors_from_sample(sample);
       runner.close();
+      check_outputs(async_out, contract, "async");
       check(all_bytes(async_out) == first_bytes, "async output is byte-identical to sync");
     }
 
