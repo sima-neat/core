@@ -845,7 +845,8 @@ void numerical() {
                       m.affine_m12 == 0,
                   "chained output-to-original affine was replaced rather than composed");
         },
-        false, [](Run& run) {
+        false,
+        [](Run& run) {
           // The wider frame fits the byte budget of the 36x20 seed.
           const auto oversized = device_tensor(pattern(F::RGB, 40, 16, 6));
           try {
