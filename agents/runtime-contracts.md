@@ -17,8 +17,8 @@ When rebuilding Runner or Scheduler libraries/plugins consumed by Core:
   then select that installed package when configuring Core.
 - Never consume the retired Internals umbrella or its build-tree plugins as a
   fallback. Runner owns execution; Scheduler owns GStreamer and its installed contracts.
-- For AArch64 test binaries, use `dk` or repository DevKit wrappers rather than
-  executing them locally.
+- Run cross-built AArch64 test binaries on the paired DevKit with the SDK's
+  [`dk` command](../CONTRIBUTING.md#run-focused-tests).
 
 ## Runtime transport ownership
 

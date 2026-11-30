@@ -66,8 +66,27 @@ to select the checks. Use `build.sh` to prepare Core and its matching dependenci
 
 Report commands and results, and name any checks that remain unverified. A test
 that was selected but skipped is unverified. Fix crashes, use-after-free, and
-data races on the current branch. A failed
-[crash/correctness gate](scripts/ci/run_crash_correctness_gate.sh) blocks push or merge.
+data races on the current branch. Run the local
+[crash/correctness gate](scripts/ci/run_crash_correctness_gate.sh) before pushing
+runtime or library changes.
+
+### Run focused tests
+
+After a native build with tests enabled, run CTest from the repo root. For
+Python tests, use the environment with the PyNeat build under test and
+`pytest` installed.
+
+```bash
+ctest --test-dir build/tests --output-on-failure --no-tests=error -R '^unit_boxdecode_geometry_test$'
+python3 -m pytest -q python/tests/test_sample_attributes.py
+```
+
+From an SDK checkout under `/workspace`, [`dk` (`devkit-run`)](docs/getting-started/dev-environment/devkit-sync.md#run-on-the-devkit-with-dk)
+runs an AArch64 binary or Python entry-point file on the paired DevKit. With
+matching runtime packages installed, run
+`dk "$PWD/build/tests/unit_boxdecode_geometry_test"`. Use the case's registered
+arguments, environment, and fixtures where required. Run board-only pytest
+cases from the synced checkout on the DevKit.
 
 ### Match the CI formatter
 
@@ -78,7 +97,8 @@ log and compare it with `clang-format --version` in the SDK container. The Ubunt
 `sudo apt-get install clang-format` if needed. If a different installation
 takes precedence, put `/usr/bin` first on `PATH` for the format check.
 
-Use the PR's target branch for these checks. The commands below use `develop`.
+Commit your changes first. These commands select files from the committed diff
+against the PR's target branch, `develop` in this example.
 
 ```bash
 git fetch origin develop

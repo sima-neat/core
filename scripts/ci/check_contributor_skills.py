@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Check the contributor skill layout in a Core checkout."""
+"""Check contributor skill discovery and metadata in a Core checkout."""
 
 import subprocess
 from pathlib import Path
+
+import yaml
 
 
 SKILLS = (
@@ -25,6 +27,28 @@ def check_link(root: Path, path: Path, target: Path):
         raise SystemExit(f"{path}: expected the relative target {target}")
 
 
+def check_skill(root: Path, name: str):
+    path = Path("agents/skills", name, "SKILL.md")
+    skill = root / path
+    if not skill.is_file():
+        raise SystemExit(f"{path}: expected a readable contributor skill")
+
+    lines = skill.read_text(encoding="utf-8").splitlines()
+    if not lines or lines[0] != "---" or "---" not in lines[1:]:
+        raise SystemExit(f"{path}: expected YAML frontmatter")
+    end = lines.index("---", 1)
+    try:
+        metadata = yaml.safe_load("\n".join(lines[1:end]))
+    except yaml.YAMLError as error:
+        raise SystemExit(f"{path}: invalid YAML frontmatter: {error}") from None
+
+    if not isinstance(metadata, dict) or metadata.get("name") != name:
+        raise SystemExit(f"{path}: expected name: {name}")
+    description = metadata.get("description")
+    if not isinstance(description, str) or not description.strip():
+        raise SystemExit(f"{path}: expected a nonempty description")
+
+
 def main():
     root = Path(__file__).resolve().parents[2]
     if (root / "CLAUDE.md").read_bytes() != b"@AGENTS.md\n":
@@ -37,12 +61,9 @@ def main():
 
     for name in SKILLS:
         check_link(root, Path(".claude/skills", name), Path("../../agents/skills", name))
-        path = Path("agents/skills", name, "SKILL.md")
-        skill = root / path
-        if not skill.is_file() or not skill.read_text(encoding="utf-8").strip():
-            raise SystemExit(f"{path}: expected a readable contributor skill")
+        check_skill(root, name)
 
-    print(f"Checked CLAUDE.md and discovery links for {len(SKILLS)} contributor skills")
+    print(f"Checked CLAUDE.md, discovery links, and metadata for {len(SKILLS)} contributor skills")
 
 
 if __name__ == "__main__":

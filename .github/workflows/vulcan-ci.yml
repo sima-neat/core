@@ -181,9 +181,6 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Check contributor skill links
-        run: python3 scripts/ci/check_contributor_skills.py
-
       - name: Install native build-tooling prerequisites
         run: |
           sudo apt-get update
@@ -196,6 +193,7 @@ jobs:
           test_venv="${RUNNER_TEMP}/build-tooling-tests"
           python3 -m venv "${test_venv}"
           "${test_venv}/bin/python" -m pip install --disable-pip-version-check pytest packaging PyYAML
+          "${test_venv}/bin/python" scripts/ci/check_contributor_skills.py
           "${test_venv}/bin/python" -m pytest -q --durations=25 \
             python/tests/test_neat_cli.py \
             python/tests/test_neat_pcie_status.py \

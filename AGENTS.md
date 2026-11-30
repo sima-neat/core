@@ -16,8 +16,7 @@ Keep private and internal material out of public contributions. Follow the
 | Review a Core PR or branch, including your own before requesting review | [core-review-pr](agents/skills/core-review-pr/SKILL.md) |
 
 Use the canonical skill file if your agent does not list it. A runtime fix and
-its regression belong together under `core-fix-bug`. CI infrastructure changes
-such as publishing or updating runner images follow CONTRIBUTING.md.
+its regression belong together under `core-fix-bug`.
 
 ## Core contracts
 
@@ -25,7 +24,7 @@ such as publishing or updating runner images follow CONTRIBUTING.md.
 - Core owns `Model`, `Graph`, `Run`, model and graph policy, and PyNeat. Scheduler owns the installed runtime boundary and GStreamer transport. Core consumes Scheduler and LLiMa packages. Read the [runtime contracts](agents/runtime-contracts.md) for dependency, transport, or numerical changes.
 - Use only `mpk.json` or `*_mpk.json` for model contracts. Preproc accepts user-defined input geometry and produces the model's required input shape. Follow the [MPK contract](docs/develop-apps/contribute/contracts-internals/mpk_contract.md).
 - Keep graph construction deterministic and runtime waits bounded. Preserve structured diagnostics and report the failing API, input, or node. Use the [pipeline diagnostics tutorial](tutorials/012_diagnose_a_pipeline/README.md) when investigating a failure.
-- Use `build.sh` with matching dependencies. Run AArch64 device tests through `dk` or the repo's DevKit wrappers. Follow the [hardware test guidance](docs/develop-apps/contribute/build-test/hardware-test-safety.md).
+- Use `build.sh` with matching dependencies. See [focused tests](CONTRIBUTING.md#run-focused-tests) for CTest, pytest, and the SDK's `dk` command for the paired DevKit. Follow the [hardware test guidance](docs/develop-apps/contribute/build-test/hardware-test-safety.md).
 
 ## Code Review Rules
 

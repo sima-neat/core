@@ -46,10 +46,11 @@ contribution. Include staged and working changes for a local review and check
   fallback paths. For each proposed guard, name how a supported caller reaches
   the state. For each simplification, show the code to change and explain which
   caller behavior it preserves. Keep guards for real runtime failures.
-- Keep implementation comments to at most two lines. Flag comments that
-  narrate the code. Use comments to explain constraints such as ownership,
-  lifetime, or ordering. Put longer design rationale in the PR.
-- Apply the [documentation policy](../../../docs/develop-apps/contribute/start-here/coding_standard.md#documentation-obligations).
+- Keep new or changed implementation comments to at most two lines. Flag
+  comments that narrate the code. Use comments to explain constraints such as
+  ownership, lifetime, or ordering. Put longer design rationale in the PR.
+- Apply the [documentation policy](../../../docs/develop-apps/contribute/start-here/coding_standard.md#documentation-obligations)
+  to docs, including public API comments.
   Check that changed docs help a reader use the API or workflow and that required
   translations and source hashes match.
 - Check the diff, PR text, and test evidence against Core's

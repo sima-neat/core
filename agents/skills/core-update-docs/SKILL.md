@@ -26,7 +26,8 @@ description: Edit Core guides, API reference source, examples, or tutorials. Use
    the technical review requirements in the guides.
 4. **Verify and report.** Check commands, API names, and prerequisites against
    the current source or installed package. Run changed commands or examples
-   in the documented environment when applicable. From the repo root, run
+   in the documented environment when applicable. Install `sima-i18n` with
+   `sima-cli neat install i18n` if needed. From the repo root, run
    `bash scripts/ci/check_documentation_localization.sh` and
    `DOCS_STRICT_LINKS=1 ./build.sh --doc`. Ask the contributor to read the
    changed docs. Link the changed sections and name the instructions, claims,

@@ -26,9 +26,11 @@ description: Add, change, or retire Core tests, replace model or media fixtures,
    known bug must still let the regression pass with the fix. On retirement,
    remove the fixture mapping only if no other test uses it.
 3. **Run the matching profile.** Use the profile affected by the change.
-   Enable `run_long_tests` for changes to a long-only Modalix case.
-   Use the repo's DevKit wrappers for AArch64 binaries. Keep required tests
-   strict so missing fixtures or coverage fail their lane. Follow the
+   For a long-only Modalix case, run a validation build with
+   `gh workflow run "Vulcan CI" --ref '<branch>' -f run_long_tests=true -f validation_only=true`.
+   Use the [focused test commands](../../../CONTRIBUTING.md#run-focused-tests)
+   for local runs. Keep required tests strict so missing fixtures or coverage
+   fail their lane. Follow the
    [test requirements](../../../docs/develop-apps/contribute/build-test/test_requirements.md).
 4. **Verify and report.**
    - When removing a test from a job, confirm the job no longer selects it
@@ -40,5 +42,6 @@ description: Add, change, or retire Core tests, replace model or media fixtures,
      results, report a focused run in the same profile and note any outstanding
      CI verification.
 
-   Use the existing lane coverage check to confirm selection matches execution.
+   For lanes that use the [zero-skip gate](../../../scripts/ci/run_zero_skip_gate.sh),
+   check its coverage result to confirm selection matches execution.
    Link the result and name the tested profile, target, and any fixture in the PR.

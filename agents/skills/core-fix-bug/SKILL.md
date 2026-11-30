@@ -27,9 +27,9 @@ description: Reproduce and fix a Core defect through the affected C++ or PyNeat 
 3. **Write the failing regression.** Add a test at the closest layer that
    exercises the reported behavior. Run it before changing the implementation
    and confirm it fails for the reported reason. Use `python/tests/` for
-   Python behavior and Core's CTest lanes for C++. Follow the
-   [test requirements](../../../docs/develop-apps/contribute/build-test/test_requirements.md)
-   and DevKit wrappers for cases that depend on hardware.
+   Python behavior and Core's CTest lanes for C++. See the
+   [focused test commands](../../../CONTRIBUTING.md#run-focused-tests) for the
+   matching host or DevKit.
 4. **Fix and verify.** Make the smallest change that addresses the cause at
    the owning boundary. Use an existing validator or contract if it covers
    the admitted inputs. Add a guard when a supported caller can reach a failing
