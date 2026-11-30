@@ -5,7 +5,7 @@
   "run_mode": "async",
   "iterations": 400,
   "metrics_thresholds": {
-    "throughput_min": 20.0,
+    "throughput_min": 5782.0,
     "p50_max": 350.0,
     "p95_max": 800.0,
     "startup_max": 12000.0,
