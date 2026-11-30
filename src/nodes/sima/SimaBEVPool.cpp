@@ -26,13 +26,7 @@ std::vector<std::string> SimaBEVPool::element_names(int node_index) const {
 }
 
 OutputSpec SimaBEVPool::output_spec(const OutputSpec& input) const {
-  OutputSpec out;
-  out.media_type = "application/vnd.simaai.tensor";
-  out.format = "BEV_POOL";
-  out.memory = input.memory;
-  out.certainty = SpecCertainty::Hint;
-  out.note = "neatkernelrunner";
-  return out;
+  return kr::kernel_output_spec(input, "BEV_POOL");
 }
 
 NodeContractDefinition SimaBEVPool::contract_definition() const {

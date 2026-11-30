@@ -16,6 +16,16 @@ std::string kernel_runner_fragment(int node_index, const std::string& suffix, co
   return "neatkernelrunner name=" + kernel_runner_element_name(node_index, suffix);
 }
 
+OutputSpec kernel_output_spec(const OutputSpec& input, const char* format) {
+  OutputSpec out;
+  out.media_type = "application/vnd.simaai.tensor";
+  out.format = format;
+  out.memory = input.memory;
+  out.certainty = SpecCertainty::Hint;
+  out.note = "neatkernelrunner";
+  return out;
+}
+
 NodeContractDefinition kernel_contract_definition(const std::string& node_kind,
                                                   std::span<const char* const> inputs,
                                                   std::span<const char* const> outputs) {

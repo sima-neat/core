@@ -26,13 +26,7 @@ std::vector<std::string> SimaVoxelize::element_names(int node_index) const {
 }
 
 OutputSpec SimaVoxelize::output_spec(const OutputSpec& input) const {
-  OutputSpec out;
-  out.media_type = "application/vnd.simaai.tensor";
-  out.format = "VOXELIZE";
-  out.memory = input.memory;
-  out.certainty = SpecCertainty::Hint;
-  out.note = "neatkernelrunner";
-  return out;
+  return kr::kernel_output_spec(input, "VOXELIZE");
 }
 
 NodeContractDefinition SimaVoxelize::contract_definition() const {

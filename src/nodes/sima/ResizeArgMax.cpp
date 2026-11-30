@@ -26,13 +26,7 @@ std::vector<std::string> ResizeArgMax::element_names(int node_index) const {
 }
 
 OutputSpec ResizeArgMax::output_spec(const OutputSpec& input) const {
-  OutputSpec out;
-  out.media_type = "application/vnd.simaai.tensor";
-  out.format = "RESIZE_ARGMAX";
-  out.memory = input.memory;
-  out.certainty = SpecCertainty::Hint;
-  out.note = "neatkernelrunner";
-  return out;
+  return kr::kernel_output_spec(input, "RESIZE_ARGMAX");
 }
 
 NodeContractDefinition ResizeArgMax::contract_definition() const {

@@ -26,13 +26,7 @@ std::vector<std::string> RankFilter::element_names(int node_index) const {
 }
 
 OutputSpec RankFilter::output_spec(const OutputSpec& input) const {
-  OutputSpec out;
-  out.media_type = "application/vnd.simaai.tensor";
-  out.format = "RANK_FILTER";
-  out.memory = input.memory;
-  out.certainty = SpecCertainty::Hint;
-  out.note = "neatkernelrunner";
-  return out;
+  return kr::kernel_output_spec(input, "RANK_FILTER");
 }
 
 NodeContractDefinition RankFilter::contract_definition() const {

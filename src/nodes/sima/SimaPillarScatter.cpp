@@ -26,13 +26,7 @@ std::vector<std::string> SimaPillarScatter::element_names(int node_index) const 
 }
 
 OutputSpec SimaPillarScatter::output_spec(const OutputSpec& input) const {
-  OutputSpec out;
-  out.media_type = "application/vnd.simaai.tensor";
-  out.format = "PILLAR_SCATTER";
-  out.memory = input.memory;
-  out.certainty = SpecCertainty::Hint;
-  out.note = "neatkernelrunner";
-  return out;
+  return kr::kernel_output_spec(input, "PILLAR_SCATTER");
 }
 
 NodeContractDefinition SimaPillarScatter::contract_definition() const {
