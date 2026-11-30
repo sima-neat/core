@@ -101,6 +101,7 @@ graph.add(pyneat.groups.video_input(vopt))
 | Перетворити логіти на індекс класу | `nodes::SimaArgMax(...)` | `pyneat.nodes.sima_argmax(...)` |
 | Масштабувати оцінки сегментації до карти класів | `nodes::ResizeArgMax(ResizeArgMaxOptions{...})` | `pyneat.nodes.resize_argmax(options)` |
 | Застосувати ерозію, дилатацію або медіанний фільтр до зображення у відтінках сірого | `nodes::RankFilter(RankFilterOptions{...})` | `pyneat.nodes.rank_filter(options)` |
+| Виконати фільтр зображення у відтінках сірого як граф MLA над стовпцевими смугами | `nodes::ColumnStrips(...)` і `nodes::ColumnUnstrips(...)` | `pyneat.nodes.column_strips(options)` і `pyneat.nodes.column_unstrips(options)` |
 | Вокселізувати прохід LiDAR у стовпці | `nodes::SimaVoxelize(SimaVoxelizeOptions{...})` | `pyneat.nodes.sima_voxelize(options)` |
 | Розподілити ознаки стовпців на полотно BEV | `nodes::SimaPillarScatter(SimaPillarScatterOptions{...})` | `pyneat.nodes.sima_pillar_scatter(options)` |
 | Об’єднати ознаки камер у сітку BEV | `nodes::SimaBEVPoolPlan(...)` і `nodes::SimaBEVPool(...)` | `pyneat.nodes.sima_bev_pool_plan(options)` і `pyneat.nodes.sima_bev_pool(options)` |

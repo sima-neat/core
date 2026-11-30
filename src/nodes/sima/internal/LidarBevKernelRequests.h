@@ -4,11 +4,14 @@
 #endif
 
 // Pure construction of the named kernels-library requests behind the SimaVoxelize,
-// SimaPillarScatter, SimaBEVPoolPlan, SimaBEVPool, ResizeArgMax and RankFilter Nodes. No Scheduler
-// call, GStreamer or runtime state is involved, so the exact request Core forwards is testable in
-// isolation. Numerical admission remains the kernels provider's: these builders
-// only derive tensor specifications from the upstream contract and the options.
+// SimaPillarScatter, SimaBEVPoolPlan, SimaBEVPool, ResizeArgMax, RankFilter, ColumnStrips and
+// ColumnUnstrips Nodes. No Scheduler call, GStreamer or runtime state is
+// involved, so the exact request Core forwards is testable in isolation. Numerical admission
+// remains the kernels provider's: these builders only derive tensor specifications from the
+// upstream contract and the options.
 
+#include "nodes/sima/ColumnStrips.h"
+#include "nodes/sima/ColumnUnstrips.h"
 #include "nodes/sima/RankFilter.h"
 #include "nodes/sima/ResizeArgMax.h"
 #include "nodes/sima/SimaBEVPool.h"
@@ -79,6 +82,11 @@ KernelRequestPlan bev_pool_request(const SimaBEVPoolOptions&, std::span<const Te
 KernelRequestPlan resize_argmax_request(const ResizeArgMaxOptions&, std::span<const TensorFact>);
 /// One dense UINT8 `[outer...,H,W,1]` image tensor -> one filtered tensor of the same shape.
 KernelRequestPlan rank_filter_request(const RankFilterOptions&, std::span<const TensorFact>);
+/// One dense UINT8 `[outer...,H,W,1]` image -> INT8 or BF16 strips `[outer...,H+2r,W/n+2r,n]`.
+KernelRequestPlan column_strips_request(const ColumnStripsOptions&, std::span<const TensorFact>);
+/// Dense INT8 or BF16 strips `[outer...,H,w,n]` -> one UINT8 or FP32 image `[outer...,H,n*w,1]`.
+KernelRequestPlan column_unstrips_request(const ColumnUnstripsOptions&,
+                                          std::span<const TensorFact>);
 
 /// Worst-case plan bytes for `cameras` cameras, from the kernels' published plan layouts.
 std::uint64_t bev_pool_plan_capacity_bytes(const SimaBEVPoolPlanOptions&, std::int64_t cameras);
@@ -90,6 +98,8 @@ void validate(const SimaBEVPoolPlanOptions&);
 void validate(const SimaBEVPoolOptions&);
 void validate(const ResizeArgMaxOptions&);
 void validate(const RankFilterOptions&);
+void validate(const ColumnStripsOptions&);
+void validate(const ColumnUnstripsOptions&);
 
 rt::Target kernel_target(SimaKernelTarget);
 const char* rounding_name(SimaQuantRounding);

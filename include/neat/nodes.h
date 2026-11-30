@@ -7,10 +7,10 @@
  * JpegParse, MultipartJpegDemux, Output, Queue, VideoConvert/Rate/Scale, VideoTrackSelect, Caps),
  * I/O nodes (HttpSource, Input, MetadataSender, RTSPInput, StillImageInput, UdpOutput), RTP helpers
  * (H264CapsFixup, H264Depacketize, RTPJpegDepacketize), and the SiMa-specific MLA-bearing nodes
- * (Cast, CastTess, Dequant, Detess, DetessCast, DetessDequant, H264DecodeSima,
- * FeatureHistogram, GriderFast, H264EncodeSima, H264Packetize, H264Parse, SimaDecode,
- * PCIeSink/Src, Preproc, QuantTess, RankFilter, ResizeArgMax, TrackDescriptor, TrackKLT,
- * SimaArgMax, SimaBoxDecode, SimaRender).
+ * (Cast, CastTess, ColumnStrips, ColumnUnstrips, Dequant, Detess, DetessCast, DetessDequant,
+ * H264DecodeSima, FeatureHistogram, GriderFast, H264EncodeSima, H264Packetize, H264Parse,
+ * SimaDecode, PCIeSink/Src, Preproc, QuantTess, RankFilter, ResizeArgMax, TrackDescriptor,
+ * TrackKLT, SimaArgMax, SimaBoxDecode, SimaRender).
  *
  * Include this instead of cherry-picking individual node headers.
  */
@@ -44,6 +44,8 @@
 #include "nodes/rtp/RTPJpegDepacketize.h"
 #include "nodes/sima/Cast.h"
 #include "nodes/sima/CastTess.h"
+#include "nodes/sima/ColumnStrips.h"
+#include "nodes/sima/ColumnUnstrips.h"
 #include "nodes/sima/Dequant.h"
 #include "nodes/sima/Detess.h"
 #include "nodes/sima/DetessCast.h"

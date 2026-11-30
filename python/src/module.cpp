@@ -65,6 +65,8 @@
 #include "nodes/io/StillImageInput.h"
 #include "nodes/sima/SimaRender.h"
 #include "nodes/sima/SimaArgMax.h"
+#include "nodes/sima/ColumnStrips.h"
+#include "nodes/sima/ColumnUnstrips.h"
 #include "nodes/sima/RankFilter.h"
 #include "nodes/sima/ResizeArgMax.h"
 #include "nodes/sima/SimaBEVPool.h"
@@ -4104,6 +4106,18 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("output_storage", &simaai::neat::SimaBEVPoolOptions::output_storage)
       .def_rw("output_dtype", &simaai::neat::SimaBEVPoolOptions::output_dtype)
       .def_rw("target", &simaai::neat::SimaBEVPoolOptions::target);
+  // EV74 image kernels around an MLA filter graph over column strips.
+  nb::class_<simaai::neat::ColumnStripsOptions>(m, "ColumnStripsOptions")
+      .def(nb::init<>())
+      .def_rw("strips", &simaai::neat::ColumnStripsOptions::strips)
+      .def_rw("halo", &simaai::neat::ColumnStripsOptions::halo)
+      .def_rw("quantization", &simaai::neat::ColumnStripsOptions::quantization)
+      .def_rw("output_dtype", &simaai::neat::ColumnStripsOptions::output_dtype);
+  nb::class_<simaai::neat::ColumnUnstripsOptions>(m, "ColumnUnstripsOptions")
+      .def(nb::init<>())
+      .def_rw("scale", &simaai::neat::ColumnUnstripsOptions::scale)
+      .def_rw("zero_point", &simaai::neat::ColumnUnstripsOptions::zero_point)
+      .def_rw("output_dtype", &simaai::neat::ColumnUnstripsOptions::output_dtype);
   nb::enum_<simaai::neat::SimaEncodeType>(m, "SimaEncodeType")
       .value("H264", simaai::neat::SimaEncodeType::H264)
       .value("H265", simaai::neat::SimaEncodeType::H265)
@@ -4359,6 +4373,10 @@ NB_MODULE(_pyneat_core, m) {
   nodes_mod.def("resize_argmax", &simaai::neat::nodes::ResizeArgMax, "options"_a);
   nodes_mod.def("rank_filter", &simaai::neat::nodes::RankFilter,
                 "options"_a = simaai::neat::RankFilterOptions{});
+  nodes_mod.def("column_strips", &simaai::neat::nodes::ColumnStrips,
+                "options"_a = simaai::neat::ColumnStripsOptions{});
+  nodes_mod.def("column_unstrips", &simaai::neat::nodes::ColumnUnstrips,
+                "options"_a = simaai::neat::ColumnUnstripsOptions{});
   nodes_mod.def("sima_voxelize", &simaai::neat::nodes::SimaVoxelize, "options"_a);
   nodes_mod.def("sima_pillar_scatter", &simaai::neat::nodes::SimaPillarScatter, "options"_a);
   nodes_mod.def("sima_bev_pool_plan", &simaai::neat::nodes::SimaBEVPoolPlan, "options"_a);

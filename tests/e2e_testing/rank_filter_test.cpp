@@ -2,37 +2,17 @@
 // with the independent oracle. Covers every implemented mode and window, full-HD and 720p
 // frames, images smaller than the window, odd widths, batches, frame sequences on one Run, and
 // admission failures.
-#include "../support/bevfusion_kernel_test_utils.h"
+#include "../support/image_kernel_test_utils.h"
 #include "../support/rank_filter_reference.h"
-
-#include <random>
 
 namespace bt = bevfusion_test;
 namespace neat = bt::neat;
 namespace rf = rank_filter_test::reference;
+namespace ik = image_kernel_test;
 
 namespace {
-struct Image {
-  std::vector<std::int64_t> shape; ///< [H,W,1] or [N...,H,W,1]
-  std::vector<std::uint8_t> pixels;
-};
-
-// Deterministic pixels: raw mt19937 output only (distributions are not portable).
-// `levels` folds values into few distinct pixel values, forcing ties in every window.
-Image make_image(std::vector<std::int64_t> shape, std::uint32_t seed, std::uint32_t levels = 0) {
-  std::size_t count = 1;
-  for (const auto extent : shape)
-    count *= static_cast<std::size_t>(extent);
-  Image image{std::move(shape), std::vector<std::uint8_t>(count)};
-  std::mt19937 rng(seed);
-  for (auto& pixel : image.pixels) {
-    std::uint32_t r = rng();
-    if (levels)
-      r = (r % levels) * (255U / (levels - 1));
-    pixel = static_cast<std::uint8_t>(r);
-  }
-  return image;
-}
+using ik::Image;
+using ik::make_image;
 
 rf::Mode oracle_mode(neat::RankFilterMode mode) {
   switch (mode) {
@@ -47,12 +27,9 @@ rf::Mode oracle_mode(neat::RankFilterMode mode) {
 
 std::vector<std::uint8_t> expected(const Image& image, const neat::RankFilterOptions& o) {
   const auto rank = image.shape.size();
-  std::size_t images = 1;
-  for (std::size_t i = 0; i + 3 < rank; ++i)
-    images *= static_cast<std::size_t>(image.shape[i]);
-  return rf::rank_filter(image.pixels, images, static_cast<std::size_t>(image.shape[rank - 3]),
-                         static_cast<std::size_t>(image.shape[rank - 2]), oracle_mode(o.mode),
-                         o.window);
+  return rf::rank_filter(
+      image.values, ik::image_count(image.shape), static_cast<std::size_t>(image.shape[rank - 3]),
+      static_cast<std::size_t>(image.shape[rank - 2]), oracle_mode(o.mode), o.window);
 }
 
 std::string describe(const neat::RankFilterOptions& o) {
@@ -70,8 +47,7 @@ void check(const neat::TensorList& output, const Image& image, const neat::RankF
 }
 
 void run(const Image& image, const neat::RankFilterOptions& o, const std::string& what) {
-  const auto outputs =
-      bt::execute(neat::nodes::RankFilter(o), {{bt::tensor(image.pixels, image.shape, "image")}});
+  const auto outputs = bt::execute(neat::nodes::RankFilter(o), {{image.tensor("image")}});
   bt::require(outputs.size() == 1, what + ": one output per push");
   check(outputs.front(), image, o, what);
 }
@@ -112,7 +88,7 @@ void frame_sequence() {
   std::vector<neat::TensorList> tensors;
   for (std::uint32_t f = 0; f < 3; ++f) {
     frames.push_back(make_image({90, 160, 1}, 20 + f));
-    tensors.push_back({bt::tensor(frames.back().pixels, frames.back().shape, "image")});
+    tensors.push_back({frames.back().tensor("image")});
   }
   const auto outputs = bt::execute(neat::nodes::RankFilter(o), tensors);
   bt::require(outputs.size() == frames.size(), "frame sequence: one output per push");
@@ -121,15 +97,14 @@ void frame_sequence() {
 }
 void admission_failures() {
   const auto frame = make_image({16, 16}, 30);
-  bt::expect_rejected(neat::nodes::RankFilter(), {bt::tensor(frame.pixels, frame.shape, "image")},
+  bt::expect_rejected(neat::nodes::RankFilter(), {frame.tensor("image")},
                       "add a trailing channel axis", "[H,W] frame");
   bt::expect_rejected(neat::nodes::RankFilter(),
                       {bt::tensor(std::vector<std::int8_t>(16 * 16), {16, 16, 1}, "image")},
                       "image must be UINT8", "INT8 pixels");
   const auto image = make_image({16, 16, 1}, 31);
   bt::expect_rejected(neat::nodes::RankFilter({.mode = M::Median, .window = 7}),
-                      {bt::tensor(image.pixels, image.shape, "image")}, "rank_filter admission",
-                      "7x7 median");
+                      {image.tensor("image")}, "rank_filter admission", "7x7 median");
   bt::expect_invalid_options([] { neat::nodes::RankFilter({.window = 4}); }, "RankFilter: window",
                              "even window");
 }

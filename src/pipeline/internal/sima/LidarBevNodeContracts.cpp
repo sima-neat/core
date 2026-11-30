@@ -265,4 +265,17 @@ bool SimaBEVPool::compile_node_contract(const ContractCompileInput& input,
                              [this](auto facts) { return kr::bev_pool_request(opt_, facts); });
 }
 
+bool ColumnStrips::compile_node_contract(const ContractCompileInput& input,
+                                         CompiledNodeContract* out, std::string* error) const {
+  return compile_kernel_node(*this, input, out, error,
+                             [this](auto facts) { return kr::column_strips_request(opt_, facts); });
+}
+
+bool ColumnUnstrips::compile_node_contract(const ContractCompileInput& input,
+                                           CompiledNodeContract* out, std::string* error) const {
+  return compile_kernel_node(*this, input, out, error, [this](auto facts) {
+    return kr::column_unstrips_request(opt_, facts);
+  });
+}
+
 } // namespace simaai::neat

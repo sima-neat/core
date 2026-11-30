@@ -194,10 +194,9 @@ inline neat::Graph graph(const std::shared_ptr<neat::Node>& node) {
 }
 // Build once, run every frame in order on the same Run, close, then return the
 // owned outputs. Assertions happen after the Run has closed normally.
-inline std::vector<neat::TensorList> execute(const std::shared_ptr<neat::Node>& node,
+inline std::vector<neat::TensorList> execute(neat::Graph& pipeline,
                                              const std::vector<neat::TensorList>& frames) {
   require(!frames.empty(), "empty fixture sequence");
-  auto pipeline = graph(node);
   auto run = pipeline.build(frames.front(), run_options());
   std::vector<neat::TensorList> results;
   try {
@@ -210,6 +209,11 @@ inline std::vector<neat::TensorList> execute(const std::shared_ptr<neat::Node>& 
   run.close();
   std::cout << "KERNEL_RUN_CLOSED frames=" << results.size() << " outputs=owned\n";
   return results;
+}
+inline std::vector<neat::TensorList> execute(const std::shared_ptr<neat::Node>& node,
+                                             const std::vector<neat::TensorList>& frames) {
+  auto pipeline = graph(node);
+  return execute(pipeline, frames);
 }
 // Hold the first borrowed output while three inputs are pending and later
 // outputs rotate through the producer pool. This exercises lifetime/rebinding,

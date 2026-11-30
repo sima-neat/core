@@ -1,12 +1,14 @@
-// SimaVoxelize, SimaPillarScatter, SimaBEVPoolPlan, SimaBEVPool, ResizeArgMax and RankFilter
-// Nodes: deterministic fragments, option validation, cold Scheduler admission of
-// the production requests on A65 and EV74, and the stage contract each Node
-// compiles from an ingress Sample or a producer contract. The request builders
-// themselves are covered without any runtime by unit_bevfusion_kernel_requests_test.
+// SimaVoxelize, SimaPillarScatter, SimaBEVPoolPlan, SimaBEVPool, ResizeArgMax, RankFilter,
+// ColumnStrips and ColumnUnstrips Nodes: deterministic fragments, option validation, cold Scheduler
+// admission of the production requests on A65 and EV74, and the stage contract each Node compiles
+// from an ingress Sample or a producer contract. The request builders themselves are covered
+// without any runtime by unit_bevfusion_kernel_requests_test.
 //
 // Admission needs the published Scheduler cohort to expose voxelize,
-// pillar_scatter, bev_pool_plan, bev_pool, resize_argmax and rank_filter from its Kernels
-// provider.
+// pillar_scatter, bev_pool_plan, bev_pool, resize_argmax, rank_filter, column_strips and
+// column_unstrips from its Kernels provider.
+#include "nodes/sima/ColumnStrips.h"
+#include "nodes/sima/ColumnUnstrips.h"
 #include "nodes/sima/SimaBEVPool.h"
 #include "nodes/sima/SimaArgMax.h"
 #include "nodes/sima/SimaBEVPoolPlan.h"
@@ -99,6 +101,16 @@ void fragments_and_definitions() {
        "rank_filter",
        {"image"},
        {"filtered"}},
+      {nodes::ColumnStrips({.strips = 32, .halo = 2}),
+       "ColumnStrips",
+       "column_strips",
+       {"image"},
+       {"strips"}},
+      {nodes::ColumnUnstrips({.output_dtype = TensorDType::Float32}),
+       "ColumnUnstrips",
+       "column_unstrips",
+       {"strips"},
+       {"image"}},
   };
   for (const auto& e : nodes) {
     require(e.node->kind() == e.kind, e.kind + " kind");
@@ -174,6 +186,17 @@ void fragments_and_definitions() {
   require_throws([] { RankFilter node({.window = 4}); }, "RankFilter: window",
                  "RankFilter rejects an even window");
   require(nodes::RankFilter()->kind() == "RankFilter", "RankFilter has usable defaults");
+  require_throws([] { ColumnStrips node({.strips = 0}); }, "ColumnStrips: strips",
+                 "ColumnStrips rejects zero strips");
+  require_throws([] { ColumnStrips node({.halo = -1}); }, "ColumnStrips: halo",
+                 "ColumnStrips rejects a negative halo");
+  require_throws([] { ColumnStrips node({.output_dtype = TensorDType::Float32}); },
+                 "ColumnStrips: output_dtype", "ColumnStrips rejects FP32 strips");
+  require(nodes::ColumnStrips()->kind() == "ColumnStrips", "ColumnStrips has usable defaults");
+  require_throws([] { ColumnUnstrips node({.output_dtype = TensorDType::Int8}); },
+                 "ColumnUnstrips: output_dtype", "ColumnUnstrips rejects an INT8 image");
+  require(nodes::ColumnUnstrips()->kind() == "ColumnUnstrips",
+          "ColumnUnstrips has usable defaults");
 }
 
 // --------------------------------------------------------------------------
@@ -898,8 +921,34 @@ void resize_argmax_contracts() {
 }
 
 // --------------------------------------------------------------------------
-// RankFilter: EV74 admission of every implemented window and its ingress contract
+// EV74-only image kernels: admission, provider bounds and ingress diagnostics
 // --------------------------------------------------------------------------
+// Admitted on the EV74; the A65 must fail rather than fall back.
+void admit_ev74_only(const kr::KernelRequestPlan& plan, const std::string& label) {
+  admit(plan, label);
+  require(std::holds_alternative<rt::Error>(rt::check_kernel(
+              {plan.operation, rt::Target::A65, plan.inputs, plan.outputs, plan.parameters})),
+          label + " has no A65 implementation and must not fall back");
+}
+
+// Requests outside the EV74 implementation are the provider's rejections, not Core's.
+bool provider_rejects(const kr::KernelRequestPlan& plan) {
+  return std::holds_alternative<rt::Error>(
+      rt::check_kernel({plan.operation, plan.target, plan.inputs, plan.outputs, plan.parameters}));
+}
+
+// The diagnostic of a Node that must refuse `tensors` at graph ingress.
+std::string ingress_error(const NodeContractProvider& node, const TensorList& tensors,
+                          const std::string& what) {
+  ContractCompileInput input;
+  input.ingress.ingress_sample = sample_from_tensors(tensors);
+  CompiledNodeContract result;
+  std::string error;
+  require(!node.compile_node_contract(input, &result, &error), what);
+  return error;
+}
+
+// RankFilter: every implemented window and its ingress contract.
 void rank_filter_contracts() {
   using Facts = std::vector<kr::TensorFact>;
   struct Window {
@@ -912,25 +961,15 @@ void rank_filter_contracts() {
       {RankFilterMode::Median, 3}, {RankFilterMode::Median, 5},
   };
   for (const auto& shape :
-       {std::vector<std::int64_t>{1080, 1920, 1}, std::vector<std::int64_t>{2, 720, 1280, 1}}) {
-    for (const auto& w : implemented) {
-      const auto plan =
-          kr::rank_filter_request({w.mode, w.window}, Facts{fact(shape, rt::DType::UInt8)});
-      const auto label = std::string("rank_filter ") + kr::rank_filter_mode_name(w.mode) +
-                         std::to_string(w.window) + " rank " + std::to_string(shape.size());
-      admit(plan, label);
-      // The Kernels operation is EV74-only; A65 must fail rather than fall back.
-      require(std::holds_alternative<rt::Error>(rt::check_kernel(
-                  {plan.operation, rt::Target::A65, plan.inputs, plan.outputs, plan.parameters})),
-              label + " has no A65 implementation and must not fall back");
-    }
-  }
-  // Windows and widths outside the EV74 implementation are the provider's rejections.
+       {std::vector<std::int64_t>{1080, 1920, 1}, std::vector<std::int64_t>{2, 720, 1280, 1}})
+    for (const auto& w : implemented)
+      admit_ev74_only(
+          kr::rank_filter_request({w.mode, w.window}, Facts{fact(shape, rt::DType::UInt8)}),
+          std::string("rank_filter ") + kr::rank_filter_mode_name(w.mode) +
+              std::to_string(w.window) + " rank " + std::to_string(shape.size()));
   const auto rejected = [](const RankFilterOptions& options, std::vector<std::int64_t> shape) {
-    const auto plan =
-        kr::rank_filter_request(options, Facts{fact(std::move(shape), rt::DType::UInt8)});
-    return std::holds_alternative<rt::Error>(rt::check_kernel(
-        {plan.operation, plan.target, plan.inputs, plan.outputs, plan.parameters}));
+    return provider_rejects(
+        kr::rank_filter_request(options, Facts{fact(std::move(shape), rt::DType::UInt8)}));
   };
   require(rejected({RankFilterMode::Median, 7}, {64, 64, 1}), "EV74 has no 7x7 median");
   require(rejected({RankFilterMode::Max, 9}, {64, 64, 1}), "EV74 has no 9x9 dilation");
@@ -945,19 +984,94 @@ void rank_filter_contracts() {
               compiled.kernel->recipe->target == rt::Target::EV74,
           "RankFilter publishes a same-shaped UINT8 image from the EV74");
 
-  ContractCompileInput input;
-  CompiledNodeContract result;
-  std::string error;
-  input.ingress.ingress_sample = sample_from_tensors(
-      {Tensor::from_vector(std::vector<std::uint8_t>(48 * 64), {48, 64}, TensorMemory::CPU)});
-  require(!RankFilter(RankFilterOptions{}).compile_node_contract(input, &result, &error),
-          "RankFilter accepted an [H,W] frame without a channel axis");
-  require_contains(error, "add a trailing channel axis", "RankFilter [H,W] ingress diagnostic");
-  input.ingress.ingress_sample = sample_from_tensors(
-      {Tensor::from_vector(std::vector<std::int8_t>(48 * 64), {48, 64, 1}, TensorMemory::CPU)});
-  require(!RankFilter(RankFilterOptions{}).compile_node_contract(input, &result, &error),
-          "RankFilter accepted INT8 pixels");
-  require_contains(error, "image must be UINT8", "RankFilter INT8 ingress diagnostic");
+  require_contains(ingress_error(RankFilter(RankFilterOptions{}),
+                                 {Tensor::from_vector(std::vector<std::uint8_t>(48 * 64), {48, 64},
+                                                      TensorMemory::CPU)},
+                                 "RankFilter accepted an [H,W] frame without a channel axis"),
+                   "add a trailing channel axis", "RankFilter [H,W] ingress diagnostic");
+  require_contains(ingress_error(RankFilter(RankFilterOptions{}),
+                                 {Tensor::from_vector(std::vector<std::int8_t>(48 * 64),
+                                                      {48, 64, 1}, TensorMemory::CPU)},
+                                 "RankFilter accepted INT8 pixels"),
+                   "image must be UINT8", "RankFilter INT8 ingress diagnostic");
+}
+
+// ColumnStrips and ColumnUnstrips: every implemented strip count, the EV74 bounds, ingress and
+// the way back from the strips' own contract.
+void column_strips_contracts() {
+  using Facts = std::vector<kr::TensorFact>;
+  const auto frame = [](std::vector<std::int64_t> shape) {
+    return Facts{fact(std::move(shape), rt::DType::UInt8)};
+  };
+  const auto strips = [](std::vector<std::int64_t> shape, rt::DType dtype) {
+    return Facts{fact(std::move(shape), dtype)};
+  };
+  for (const int n : {16, 32, 48, 64})
+    for (const auto dtype : {TensorDType::Int8, TensorDType::BFloat16}) {
+      const auto label =
+          " n=" + std::to_string(n) + (dtype == TensorDType::Int8 ? std::string(" INT8") : " BF16");
+      admit_ev74_only(kr::column_strips_request({.strips = n, .halo = 8, .output_dtype = dtype},
+                                                frame({1080, 1920, 1})),
+                      "column_strips 1080p halo 8" + label);
+      admit_ev74_only(
+          kr::column_strips_request({.strips = n, .output_dtype = dtype}, frame({2, 720, 1920, 1})),
+          "column_strips batch of 720p" + label);
+      const auto wide = dtype == TensorDType::Int8 ? rt::DType::Int8 : rt::DType::BFloat16;
+      for (const auto out : {TensorDType::UInt8, TensorDType::Float32})
+        admit_ev74_only(
+            kr::column_unstrips_request({.output_dtype = out}, strips({1080, 1920 / n, n}, wide)),
+            "column_unstrips 1080p" + label +
+                (out == TensorDType::UInt8 ? std::string(" -> UINT8") : " -> FP32"));
+    }
+  require(provider_rejects(kr::column_strips_request({.strips = 8}, frame({64, 64, 1}))),
+          "EV74 has no 8 strips");
+  require(provider_rejects(kr::column_strips_request({.halo = 9}, frame({64, 64, 1}))),
+          "EV74 halos are at most 8");
+  require(provider_rejects(kr::column_strips_request({.halo = 4}, frame({4, 64, 1}))),
+          "a halo must be smaller than the frame");
+  require(provider_rejects(kr::column_strips_request({}, frame({8, 4112, 1}))),
+          "EV74 strip rows are at most 4096 pixels");
+  require(provider_rejects(kr::column_strips_request(
+              {.quantization = {.multiplier = 0.5f}, .output_dtype = TensorDType::BFloat16},
+              frame({64, 64, 1}))),
+          "BF16 strips admit only the identity quantization");
+  require(provider_rejects(kr::column_unstrips_request({}, strips({64, 8, 8}, rt::DType::Int8))),
+          "EV74 has no 8-strip unstrips");
+  require(provider_rejects(
+              kr::column_unstrips_request({.scale = 0.0f}, strips({64, 4, 16}, rt::DType::Int8))),
+          "a zero dequantization scale");
+  require(provider_rejects(kr::column_unstrips_request({.scale = 0.5f},
+                                                       strips({64, 4, 16}, rt::DType::BFloat16))),
+          "BF16 strips admit only the identity dequantization");
+
+  // Graph ingress, then ColumnUnstrips compiled from the strips' own contract.
+  const auto compiled = compile(
+      ColumnStrips(
+          {.strips = 16, .halo = 2, .quantization = {.multiplier = 0.5f, .zero_point = -3}}),
+      {Tensor::from_vector(std::vector<std::uint8_t>(48 * 64), {48, 64, 1}, TensorMemory::CPU)});
+  const auto& published = compiled.kernel->runtime_contract.logical_outputs.front();
+  require(published.shape == std::vector<std::int64_t>{52, 8, 16} && published.dtype == "INT8" &&
+              compiled.kernel->recipe->target == rt::Target::EV74,
+          "ColumnStrips publishes [H+2r,W/n+2r,n] INT8 strips from the EV74");
+  require(published.quant && published.quant->scales == std::vector<double>{2.0} &&
+              published.quant->zero_points == std::vector<std::int64_t>{-3},
+          "ColumnStrips strips carry scale 1 / multiplier and the zero point");
+  const auto back = compile_upstream(ColumnUnstrips({.scale = 2.0f, .zero_point = -3}), compiled);
+  const auto& image = back.kernel->runtime_contract.logical_outputs.front();
+  require(image.shape == std::vector<std::int64_t>{52, 128, 1} && image.dtype == "UINT8",
+          "ColumnUnstrips writes a [H,n*w,1] UINT8 image from a ColumnStrips producer");
+
+  require_contains(
+      ingress_error(
+          ColumnStrips(ColumnStripsOptions{}),
+          {Tensor::from_vector(std::vector<std::uint8_t>(48 * 72), {48, 72, 1}, TensorMemory::CPU)},
+          "ColumnStrips accepted a width that is not a multiple of the strips"),
+      "must be a multiple of strips", "ColumnStrips width diagnostic");
+  require_contains(ingress_error(ColumnUnstrips(ColumnUnstripsOptions{}),
+                                 {Tensor::from_vector(std::vector<float>(48 * 64), {48, 4, 16},
+                                                      TensorMemory::CPU)},
+                                 "ColumnUnstrips accepted FP32 strips"),
+                   "strips must be INT8 or BF16", "ColumnUnstrips FP32 ingress diagnostic");
 }
 } // namespace
 
@@ -969,6 +1083,7 @@ int main() {
     semantic_contracts();
     resize_argmax_contracts();
     rank_filter_contracts();
+    column_strips_contracts();
   } catch (const std::exception& error) {
     std::cerr << "[FAIL] unit_bevfusion_kernel_nodes_test: " << error.what() << "\n";
     return 1;

@@ -44,6 +44,14 @@ std::int64_t checked_extent_mul(std::int64_t a, std::int64_t b, const char* node
   return a * b;
 }
 
+std::int64_t checked_extent_add(std::int64_t a, std::int64_t b, const char* node) {
+  if (a <= 0 || b < 0)
+    fail(node, "tensor has a nonpositive extent");
+  if (b > std::numeric_limits<std::int64_t>::max() - a)
+    fail(node, "tensor extent overflows");
+  return a + b;
+}
+
 std::int64_t element_count(const std::vector<std::int64_t>& shape, const char* node) {
   std::uint64_t count = 1;
   for (const auto dimension : shape) {
@@ -97,7 +105,8 @@ bool same_strides(const std::vector<std::int64_t>& shape, const std::vector<std:
 void require_arity(std::span<const TensorFact> facts, std::size_t count, const char* node,
                    const char* ports) {
   if (facts.size() != count)
-    fail(node, "expects " + std::to_string(count) + " input tensors (" + ports + "), got " +
+    fail(node, "expects " + std::to_string(count) +
+                   (count == 1 ? " input tensor (" : " input tensors (") + ports + "), got " +
                    std::to_string(facts.size()));
 }
 
@@ -111,6 +120,19 @@ void require_dense(const TensorFact& fact, const char* node, const char* port) {
   if (!dense(fact, node))
     fail(node, std::string(port) + " " + describe(fact.shape) +
                    " must be dense; make it contiguous before this Node");
+}
+
+// A dense UINT8 image [H,W,C] or [N...,H,W,C] of rank 3 to 6, every leading coordinate an
+// independent image, with one channel or, when `rgb`, one or three.
+void require_image(const TensorFact& image, const char* node, bool rgb) {
+  const auto rank = image.shape.size();
+  const auto channels = rank ? image.shape.back() : 0;
+  if (rank < 3 || rank > 6 || (channels != 1 && !(rgb && channels == 3)))
+    fail(node, std::string("image must be [H,W,C] or [N...,H,W,C] (rank 3 to 6, ") +
+                   (rgb ? "one or three channels" : "one channel") + "), got " +
+                   describe(image.shape) + "; add a trailing channel axis to an [H,W] frame");
+  require_dtype(image, rt::DType::UInt8, node, "image");
+  require_dense(image, node, "image");
 }
 
 // A one-element INT32 count, published by the producer as [1] or with extra
@@ -718,12 +740,7 @@ KernelRequestPlan rank_filter_request(const RankFilterOptions& opt,
   if (facts.size() != 1)
     fail(node, "requires exactly one image tensor, got " + std::to_string(facts.size()));
   const auto& image = facts.front();
-  const auto rank = image.shape.size();
-  if (rank < 3 || rank > 6 || image.shape.back() != 1)
-    fail(node, "image must be [H,W,1] or [N...,H,W,1] (rank 3 to 6, one channel), got " +
-                   describe(image.shape) + "; add a trailing channel axis to an [H,W] frame");
-  require_dtype(image, rt::DType::UInt8, node, "image");
-  require_dense(image, node, "image");
+  require_image(image, node, false);
 
   KernelRequestPlan plan;
   plan.operation = "rank_filter";
@@ -736,6 +753,106 @@ KernelRequestPlan rank_filter_request(const RankFilterOptions& opt,
   published.name = "filtered";
   published.shape = image.shape;
   published.layout = image.layout;
+  plan.published = {std::move(published)};
+  return plan;
+}
+
+void validate(const ColumnStripsOptions& opt) {
+  constexpr const char* node = "ColumnStrips";
+  if (opt.strips < 1)
+    fail(node, "strips must be at least 1, got " + std::to_string(opt.strips));
+  if (opt.halo < 0)
+    fail(node, "halo must not be negative, got " + std::to_string(opt.halo));
+  narrow_dtype(opt.output_dtype, node, "output_dtype");
+}
+
+KernelRequestPlan column_strips_request(const ColumnStripsOptions& opt,
+                                        std::span<const TensorFact> facts) {
+  constexpr const char* node = "ColumnStrips";
+  validate(opt);
+  require_arity(facts, 1, node, "image");
+  const auto& image = facts.front();
+  require_image(image, node, false);
+  const auto rank = image.shape.size();
+  const std::int64_t n = opt.strips, r = opt.halo;
+  const auto height = image.shape[rank - 3], width = image.shape[rank - 2];
+  if (width % n != 0)
+    fail(node, "image width " + std::to_string(width) + " must be a multiple of strips (" +
+                   std::to_string(n) + ")");
+  auto shape = image.shape;
+  shape[rank - 3] = checked_extent_add(height, 2 * r, node);
+  shape[rank - 2] = checked_extent_add(width / n, 2 * r, node);
+  shape[rank - 1] = n;
+  const auto dtype = narrow_dtype(opt.output_dtype, node, "output_dtype");
+  checked_tensor_bytes(shape, dtype, node);
+
+  KernelRequestPlan plan;
+  plan.operation = "column_strips";
+  plan.target = rt::Target::EV74; // The Kernels operation is EV74-only.
+  plan.inputs = {rt::TensorSpec{image.shape, rt::DType::UInt8}};
+  plan.outputs = {rt::TensorSpec{shape, dtype}};
+  plan.parameters.push_back({"strips", n});
+  plan.parameters.push_back({"halo", r});
+  // A BF16 output admits only the identity quantization, which the kernels check.
+  append_quantization(plan.parameters, opt.quantization);
+  PublishedOutput published;
+  published.name = "strips";
+  published.shape = std::move(shape);
+  published.layout = image.layout;
+  if (dtype == rt::DType::Int8)
+    published.quant = stored_quant(opt.quantization);
+  plan.published = {std::move(published)};
+  return plan;
+}
+
+namespace {
+rt::DType unstrips_dtype(TensorDType dtype) {
+  switch (dtype) {
+  case TensorDType::UInt8:
+    return rt::DType::UInt8;
+  case TensorDType::Float32:
+    return rt::DType::Float32;
+  default:
+    fail("ColumnUnstrips", "output_dtype must be UInt8 or Float32");
+  }
+}
+} // namespace
+
+void validate(const ColumnUnstripsOptions& opt) {
+  unstrips_dtype(opt.output_dtype);
+}
+
+KernelRequestPlan column_unstrips_request(const ColumnUnstripsOptions& opt,
+                                          std::span<const TensorFact> facts) {
+  constexpr const char* node = "ColumnUnstrips";
+  const auto dtype = unstrips_dtype(opt.output_dtype);
+  require_arity(facts, 1, node, "strips");
+  const auto& strips = facts.front();
+  const auto rank = strips.shape.size();
+  if (rank < 3 || rank > 6)
+    fail(node,
+         "strips must be [H,w,n] or [N...,H,w,n] (rank 3 to 6), got " + describe(strips.shape));
+  if (strips.dtype != rt::DType::Int8 && strips.dtype != rt::DType::BFloat16)
+    fail(node, "strips must be INT8 or BF16, got " + dtype_token(strips.dtype));
+  require_dense(strips, node, "strips");
+  auto shape = strips.shape;
+  shape[rank - 2] = checked_extent_mul(shape[rank - 2], shape[rank - 1], node);
+  shape[rank - 1] = 1;
+  checked_tensor_bytes(shape, dtype, node);
+
+  KernelRequestPlan plan;
+  plan.operation = "column_unstrips";
+  plan.target = rt::Target::EV74; // The Kernels operation is EV74-only.
+  plan.inputs = {rt::TensorSpec{strips.shape, strips.dtype}};
+  plan.outputs = {rt::TensorSpec{shape, dtype}};
+  // A BF16 input admits only the identity, which the kernels check.
+  plan.parameters.push_back({"dequantization_scale", opt.scale});
+  plan.parameters.push_back(
+      {"dequantization_zero_point", static_cast<std::int64_t>(opt.zero_point)});
+  PublishedOutput published;
+  published.name = "image";
+  published.shape = std::move(shape);
+  published.layout = strips.layout;
   plan.published = {std::move(published)};
   return plan;
 }

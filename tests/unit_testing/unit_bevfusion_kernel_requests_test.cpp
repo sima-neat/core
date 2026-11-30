@@ -1,10 +1,12 @@
 // The exact named kernels-library requests behind the SimaVoxelize, SimaPillarScatter,
-// SimaBEVPoolPlan, SimaBEVPool, ResizeArgMax and RankFilter Nodes, and the hand-computed known
-// answers of the independent references their numerical tests use. Pure: no Scheduler call,
-// GStreamer or device, so it runs on any host that has the Scheduler client value-type headers.
+// SimaBEVPoolPlan, SimaBEVPool, ResizeArgMax, RankFilter, ColumnStrips and ColumnUnstrips Nodes,
+// and the hand-computed known answers of the independent references their numerical tests use.
+// Pure: no Scheduler call, GStreamer or device, so it runs on any host that has the Scheduler
+// client value-type headers.
 #include "nodes/sima/internal/LidarBevKernelRequests.h"
 
 #include "support/bevfusion_kernel_reference.h"
+#include "support/column_strips_reference.h"
 #include "support/rank_filter_reference.h"
 
 #include <algorithm>
@@ -905,6 +907,200 @@ void rank_filter_reference_known_answers() {
           "batched images are independent");
 }
 
+// ColumnStrips: one dense UINT8 [outer...,H,W,1] image -> [outer...,H+2r,W/n+2r,n] strips.
+void column_strips_request() {
+  using Facts = std::vector<kr::TensorFact>;
+  ColumnStripsOptions opt;
+  auto frame = fact({1080, 1920, 1}, rt::DType::UInt8);
+  frame.layout = "HWC";
+  auto plan = kr::column_strips_request(opt, Facts{frame});
+  require(plan.operation == "column_strips" && plan.target == rt::Target::EV74,
+          "column_strips runs on the EV74");
+  require(plan.inputs.size() == 1 && plan.outputs.size() == 1 && plan.published.size() == 1 &&
+              plan.inputs[0].shape == frame.shape && plan.inputs[0].dtype == rt::DType::UInt8 &&
+              std::holds_alternative<rt::Contiguous>(plan.inputs[0].layout) &&
+              plan.outputs[0].shape == std::vector<std::int64_t>{1080, 120, 16} &&
+              plan.outputs[0].dtype == rt::DType::Int8 &&
+              std::holds_alternative<rt::Contiguous>(plan.outputs[0].layout),
+          "column_strips defaults to 16 INT8 strips without a halo");
+  require(plan.published[0].name == "strips" && plan.published[0].shape == plan.outputs[0].shape &&
+              plan.published[0].layout == "HWC" && plan.published[0].stride_bytes.empty() &&
+              !plan.published[0].tiled,
+          "column_strips publishes dense channels-last strips");
+  require(scalar<std::int64_t>(plan, "strips") == 16 && scalar<std::int64_t>(plan, "halo") == 0 &&
+              scalar<double>(plan, "quantization_multiplier") == 1.0 &&
+              scalar<std::int64_t>(plan, "quantization_zero_point") == 0 &&
+              scalar<std::string>(plan, "quantization_rounding") == "nearest_even",
+          "column_strips forwards every parameter");
+  require(plan.published[0].quant && plan.published[0].quant->scale == 1.0 &&
+              plan.published[0].quant->zero_point == 0,
+          "INT8 strips carry the identity quantization");
+
+  opt.strips = 48;
+  opt.halo = 3;
+  opt.quantization = {0.5f, -128, SimaQuantRounding::TowardNegative};
+  plan = kr::column_strips_request(opt, Facts{fact({2, 3, 720, 1296, 1}, rt::DType::UInt8)});
+  require(plan.outputs[0].shape == std::vector<std::int64_t>{2, 3, 726, 33, 48},
+          "column_strips pads by the halo on both sides and keeps the batch axes");
+  require(scalar<std::int64_t>(plan, "strips") == 48 && scalar<std::int64_t>(plan, "halo") == 3 &&
+              scalar<double>(plan, "quantization_multiplier") == 0.5 &&
+              scalar<std::int64_t>(plan, "quantization_zero_point") == -128 &&
+              scalar<std::string>(plan, "quantization_rounding") == "toward_negative",
+          "column_strips forwards strips, halo and the quantization");
+  require(plan.published[0].quant && plan.published[0].quant->scale == 2.0 &&
+              plan.published[0].quant->zero_point == -128,
+          "INT8 strips dequantize with 1 / multiplier");
+
+  opt.output_dtype = TensorDType::BFloat16;
+  opt.quantization = {};
+  plan = kr::column_strips_request(opt, Facts{frame});
+  require(plan.outputs[0].dtype == rt::DType::BFloat16 &&
+              plan.outputs[0].shape == std::vector<std::int64_t>{1086, 46, 48} &&
+              !plan.published[0].quant,
+          "BF16 strips carry no quantization");
+  // Strip counts, halos and widths beyond the EV74 implementation are the provider's admission.
+  opt.strips = 1;
+  opt.halo = 1079;
+  kr::column_strips_request(opt, Facts{frame});
+
+  opt = {};
+  require_throws([&] { kr::column_strips_request(opt, {}); }, "expects 1 input tensor (image)",
+                 "column_strips takes one image");
+  require_throws([&] { kr::column_strips_request(opt, Facts{frame, frame}); },
+                 "expects 1 input tensor", "column_strips rejects a second image");
+  require_throws([&] { kr::column_strips_request(opt, Facts{fact({64, 64}, rt::DType::UInt8)}); },
+                 "add a trailing channel axis", "column_strips rejects an [H,W] frame");
+  require_throws(
+      [&] { kr::column_strips_request(opt, Facts{fact({64, 64, 3}, rt::DType::UInt8)}); },
+      "one channel", "column_strips rejects a colour image");
+  require_throws([&] { kr::column_strips_request(opt, Facts{fact({64, 64, 1}, rt::DType::Int8)}); },
+                 "image must be UINT8", "column_strips rejects INT8 pixels");
+  require_throws(
+      [&] {
+        kr::column_strips_request(opt, Facts{fact({8, 16, 1}, rt::DType::UInt8, {32, 1, 1})});
+      },
+      "must be dense", "column_strips rejects a strided image");
+  require_throws(
+      [&] { kr::column_strips_request(opt, Facts{fact({64, 72, 1}, rt::DType::UInt8)}); },
+      "image width 72 must be a multiple of strips (16)", "column_strips needs whole strips");
+
+  opt.strips = 0;
+  require_throws([&] { kr::validate(opt); }, "ColumnStrips: strips must be at least 1",
+                 "column_strips rejects zero strips");
+  opt.strips = 16;
+  opt.halo = -1;
+  require_throws([&] { kr::validate(opt); }, "ColumnStrips: halo must not be negative",
+                 "column_strips rejects a negative halo");
+  opt.halo = 0;
+  opt.output_dtype = TensorDType::UInt8;
+  require_throws([&] { kr::validate(opt); }, "output_dtype must be Int8 or BFloat16",
+                 "column_strips rejects UINT8 strips");
+}
+
+// ColumnUnstrips: dense INT8 or BF16 [outer...,H,w,n] strips -> one [outer...,H,n*w,1] image.
+void column_unstrips_request() {
+  using Facts = std::vector<kr::TensorFact>;
+  ColumnUnstripsOptions opt;
+  auto strips = fact({1080, 120, 16}, rt::DType::Int8);
+  strips.layout = "HWC";
+  auto plan = kr::column_unstrips_request(opt, Facts{strips});
+  require(plan.operation == "column_unstrips" && plan.target == rt::Target::EV74,
+          "column_unstrips runs on the EV74");
+  require(plan.inputs.size() == 1 && plan.outputs.size() == 1 && plan.published.size() == 1 &&
+              plan.inputs[0].shape == strips.shape && plan.inputs[0].dtype == rt::DType::Int8 &&
+              std::holds_alternative<rt::Contiguous>(plan.inputs[0].layout) &&
+              plan.outputs[0].shape == std::vector<std::int64_t>{1080, 1920, 1} &&
+              plan.outputs[0].dtype == rt::DType::UInt8,
+          "column_unstrips writes INT8 strips into one UINT8 image by default");
+  require(plan.published[0].name == "image" && plan.published[0].shape == plan.outputs[0].shape &&
+              plan.published[0].layout == "HWC" && !plan.published[0].quant,
+          "column_unstrips publishes a dense image without quantization");
+  require(scalar<double>(plan, "dequantization_scale") == 1.0 &&
+              scalar<std::int64_t>(plan, "dequantization_zero_point") == 0,
+          "column_unstrips forwards the identity dequantization");
+
+  opt.scale = 0.25f;
+  opt.zero_point = -128;
+  opt.output_dtype = TensorDType::Float32;
+  plan = kr::column_unstrips_request(opt, Facts{fact({2, 720, 20, 64}, rt::DType::BFloat16)});
+  require(plan.inputs[0].dtype == rt::DType::BFloat16 &&
+              plan.outputs[0].dtype == rt::DType::Float32 &&
+              plan.outputs[0].shape == std::vector<std::int64_t>{2, 720, 1280, 1} &&
+              scalar<double>(plan, "dequantization_scale") == 0.25 &&
+              scalar<std::int64_t>(plan, "dequantization_zero_point") == -128,
+          "column_unstrips keeps the batch axes and forwards the dequantization");
+
+  require_throws([&] { kr::column_unstrips_request(opt, {}); }, "expects 1 input tensor (strips)",
+                 "column_unstrips takes one strip tensor");
+  require_throws([&] { kr::column_unstrips_request(opt, Facts{fact({120, 16}, rt::DType::Int8)}); },
+                 "rank 3 to 6", "column_unstrips rejects rank 2");
+  require_throws(
+      [&] {
+        kr::column_unstrips_request(opt, Facts{fact({1, 1, 1, 1, 8, 8, 16}, rt::DType::Int8)});
+      },
+      "rank 3 to 6", "column_unstrips rejects rank 7");
+  require_throws(
+      [&] { kr::column_unstrips_request(opt, Facts{fact({8, 8, 16}, rt::DType::UInt8)}); },
+      "strips must be INT8 or BF16, got UINT8", "column_unstrips rejects UINT8 strips");
+  require_throws(
+      [&] {
+        kr::column_unstrips_request(opt, Facts{fact({8, 8, 16}, rt::DType::Int8, {256, 32, 1})});
+      },
+      "must be dense", "column_unstrips rejects strided strips");
+
+  opt.output_dtype = TensorDType::BFloat16;
+  require_throws([&] { kr::validate(opt); },
+                 "ColumnUnstrips: output_dtype must be UInt8 or Float32",
+                 "column_unstrips rejects a BF16 image");
+}
+
+// Hand-computed answers of the independent strip oracles the device suites use.
+void column_strips_reference_known_answers() {
+  namespace cs = ::column_strips_test::reference;
+  // One 3x4 image, two strips of two columns, halo 1: reflect-101 repeats the neighbour, not the
+  // edge, so padded row -1 is row 1 and padded column -1 is column 1.
+  const std::vector<std::uint8_t> image{0, 1, 2, 3, 10, 11, 12, 13, 20, 21, 22, 23};
+  const auto strips = cs::column_strips_int8(image, 1, 3, 4, 2, 1, {});
+  // Output [5][4][2]: strip 0 covers padded columns -1..2, strip 1 columns 1..4.
+  const std::vector<std::int8_t> row0{11, 11, 10, 12, 11, 13, 12, 12};
+  const std::vector<std::int8_t> row1{1, 1, 0, 2, 1, 3, 2, 2};
+  require(strips.size() == 40 && std::equal(row0.begin(), row0.end(), strips.begin()) &&
+              std::equal(row1.begin(), row1.end(), strips.begin() + 8) &&
+              std::equal(row0.begin(), row0.end(), strips.begin() + 16) &&
+              std::equal(row0.begin(), row0.end(), strips.begin() + 32),
+          "reflect-101 strips of a 3x4 ramp");
+  // Quant's equation: binary32 product first, then the selected rounding, then saturation.
+  require(cs::quantize(5, {0.1f, 0, cs::Rounding::NearestEven}) == 0,
+          "5 * 0.1f is the binary32 value 0.5, which rounds to even 0");
+  require(cs::quantize(3, {0.5f, 0, cs::Rounding::NearestEven}) == 2 &&
+              cs::quantize(3, {0.5f, 0, cs::Rounding::TowardZero}) == 1 &&
+              cs::quantize(3, {0.5f, 0, cs::Rounding::TowardPositive}) == 2 &&
+              cs::quantize(3, {0.5f, 0, cs::Rounding::TowardNegative}) == 1,
+          "1.5 under every rounding");
+  require(cs::quantize(255, {1.0f, -128, cs::Rounding::NearestEven}) == 127 &&
+              cs::quantize(0, {1.0f, -128, cs::Rounding::NearestEven}) == -128 &&
+              cs::quantize(200, {1.0f, 0, cs::Rounding::NearestEven}) == 127,
+          "zero point and saturation");
+  require(cs::column_strips_bf16({1, 2, 255, 128}, 1, 1, 4, 4, 0) ==
+              std::vector<std::uint16_t>{0x3f80, 0x4000, 0x437f, 0x4300},
+          "BF16 strips hold the pixel values exactly");
+  // Unstrips: [H=1][w=2][n=2] -> one row [c0x0, c0x1, c1x0, c1x1].
+  const std::vector<std::int8_t> codes{-128, 0, 127, 1};
+  require(cs::column_unstrips_int8<std::uint8_t>(codes, 1, 1, 2, 2, 1.0f, -128) ==
+              std::vector<std::uint8_t>{0, 255, 128, 129},
+          "INT8 strips back side by side, dequantized and saturated");
+  require(cs::column_unstrips_int8<float>(codes, 1, 1, 2, 2, 0.5f, 0) ==
+              std::vector<float>{-64.0f, 63.5f, 0.0f, 0.5f},
+          "INT8 strips dequantized to FP32");
+  require(cs::saturate_u8(2.5f) == 2 && cs::saturate_u8(3.5f) == 4 && cs::saturate_u8(-0.4f) == 0 &&
+              cs::saturate_u8(255.5f) == 255 &&
+              cs::saturate_u8(std::numeric_limits<float>::quiet_NaN()) == 0,
+          "saturate_cast<uchar> rounds ties to even, clamps and maps NaN to 0");
+  require(cs::column_unstrips_bf16<float>({0x3f80, 0x4040, 0xbf80, 0x4300}, 1, 1, 2, 2) ==
+              std::vector<float>{1.0f, -1.0f, 3.0f, 128.0f},
+          "BF16 strips widened to FP32");
+}
+
 int main() {
   try {
     voxelize_request();
@@ -921,6 +1117,9 @@ int main() {
     resize_argmax_request();
     rank_filter_request();
     rank_filter_reference_known_answers();
+    column_strips_request();
+    column_unstrips_request();
+    column_strips_reference_known_answers();
   } catch (const std::exception& error) {
     std::cerr << "[FAIL] unit_bevfusion_kernel_requests_test: " << error.what() << "\n";
     return 1;

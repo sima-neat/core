@@ -219,6 +219,8 @@ class KernelRunnerDefaultContract(unittest.TestCase):
             "src/nodes/sima/SimaBEVPool.cpp",
             "src/nodes/sima/ResizeArgMax.cpp",
             "src/nodes/sima/RankFilter.cpp",
+            "src/nodes/sima/ColumnStrips.cpp",
+            "src/nodes/sima/ColumnUnstrips.cpp",
             "src/nodes/sima/internal/LidarBevKernelRequests.cpp",
             "src/nodes/sima/internal/KernelNodeDescription.cpp",
         ))
