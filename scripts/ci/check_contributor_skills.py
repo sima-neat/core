@@ -37,8 +37,11 @@ def check_skill(root: Path, name: str):
     if not lines or lines[0] != "---" or "---" not in lines[1:]:
         raise SystemExit(f"{path}: expected YAML frontmatter")
     end = lines.index("---", 1)
+    frontmatter = "\n".join(lines[1:end])
     try:
-        metadata = yaml.safe_load("\n".join(lines[1:end]))
+        metadata = yaml.safe_load(frontmatter)
+        # Mapping nodes preserve duplicate keys.
+        mapping = yaml.compose(frontmatter, Loader=yaml.SafeLoader)
     except yaml.YAMLError as error:
         raise SystemExit(f"{path}: invalid YAML frontmatter: {error}") from None
 
@@ -47,6 +50,9 @@ def check_skill(root: Path, name: str):
     description = metadata.get("description")
     if not isinstance(description, str) or not description.strip():
         raise SystemExit(f"{path}: expected a nonempty description")
+    keys = [key.value for key, _ in mapping.value]
+    if keys.count("name") != 1 or keys.count("description") != 1:
+        raise SystemExit(f"{path}: expected one name and one description in the frontmatter")
 
 
 def main():
