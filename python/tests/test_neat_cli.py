@@ -106,6 +106,7 @@ def make_curl(
         case "$url" in
           https://core.test/main/latest.tag) printf 'abcdef0\\n' ;;
           https://core.test/main/abcdef0/metadata-minimal.json) printf '{{"version":"0.0.0+main-abcdef0"}}\\n' ;;
+          https://core.test/develop/latest.tag) printf '1234567\\n' ;;
           https://core.test/develop/1234567/metadata-minimal.json) printf '{{"version":"0.0.0+develop-1234567"}}\\n' ;;
           https://insight.test/main/latest.tag) printf '{insight_latest_tag}\\n' ;;
           https://insight.test/main/{insight_latest_tag}/metadata.json) printf '{{"version":"{insight_version}"}}\\n' ;;
@@ -1404,6 +1405,35 @@ def test_devkit_status_reports_incomplete_dpkg_packages(tmp_path: Path) -> None:
     assert components["scheduler"]["version"] == "0.6.4"
     assert components["scheduler"]["dpkgState"] == "unpacked"
     assert components["runtime"]["version"] is None
+
+
+def test_devkit_update_repairs_incomplete_core_on_recorded_channel(tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    env = base_env(tmp_path, bin_dir)
+    (bin_dir / "dpkg-query").symlink_to("/usr/bin/dpkg-query")
+    (tmp_path / "status").write_text(
+        "Package: sima-neat\nStatus: install ok half-configured\nVersion: 0.0.0+develop-1234567\n"
+        "Architecture: arm64\nMaintainer: Test <test@example.org>\nDescription: runtime\n",
+        encoding="utf-8",
+    )
+    env["DPKG_ADMINDIR"] = str(tmp_path)
+    make_curl(bin_dir)
+    calls = tmp_path / "calls.log"
+    write_exe(
+        bin_dir / "sima-cli",
+        f"""\
+        #!/usr/bin/env bash
+        echo "$*" >> "{calls}"
+        """,
+    )
+
+    proc = run_neat(tmp_path, ["update", "--yes", "--core-only"], env)
+
+    assert proc.returncode == 0, proc.stderr
+    assert calls.read_text(encoding="utf-8").splitlines() == [
+        "install -m https://core.test/develop/1234567/metadata-minimal.json"
+    ]
 
 
 @pytest.mark.parametrize("component", ["pyneat", "insight"])

@@ -679,27 +679,25 @@ discover_sdk_components() {
 discover_dpkg_package() {
   local package="$1"
   local version_var="$2"
-  local mode="$3"
   local record state version
   have_cmd dpkg-query || return 0
   record="$(dpkg-query -W -f='${db:Status-Status} ${Version}\n' "${package}" 2>/dev/null)" || return 0
   read -r state version <<< "${record}"
   [[ -n "${version}" ]] || return 0
   if [[ "${state}" != "installed" ]]; then
-    [[ "${mode}" == "status" && "${state}" != "config-files" && "${state}" != "not-installed" ]] || return 0
+    [[ "${state}" != "config-files" && "${state}" != "not-installed" ]] || return 0
     DPKG_INCOMPLETE["${package}"]="${state}"
   fi
   printf -v "${version_var}" '%s' "${version}"
 }
 
 discover_devkit_components() {
-  local mode="$1"
-  discover_dpkg_package sima-neat CORE_VERSION "${mode}"
-  discover_dpkg_package neat-runtime RUNTIME_VERSION "${mode}"
-  discover_dpkg_package neat-gst-plugins GST_PLUGINS_VERSION "${mode}"
-  discover_dpkg_package simaai-runner RUNNER_VERSION "${mode}"
-  discover_dpkg_package simaai-scheduler SCHEDULER_VERSION "${mode}"
-  discover_dpkg_package sima-lmm-core LLIMA_VERSION "${mode}"
+  discover_dpkg_package sima-neat CORE_VERSION
+  discover_dpkg_package neat-runtime RUNTIME_VERSION
+  discover_dpkg_package neat-gst-plugins GST_PLUGINS_VERSION
+  discover_dpkg_package simaai-runner RUNNER_VERSION
+  discover_dpkg_package simaai-scheduler SCHEDULER_VERSION
+  discover_dpkg_package sima-lmm-core LLIMA_VERSION
   discover_distribution_version pyneat PYNEAT_VERSION PYNEAT_VERSION_STATE "${HOME}/pyneat"
   if [[ "${PYNEAT_VERSION_STATE}" == "missing" ]]; then
     discover_distribution_version pyneat PYNEAT_VERSION PYNEAT_VERSION_STATE
@@ -862,7 +860,7 @@ discover_all() {
     discover_sdk_components
   else
     discover_devkit_build_version
-    discover_devkit_components "${2:-update}"
+    discover_devkit_components
   fi
   if [[ "${include_insight}" -eq 1 ]]; then
     discover_insight
@@ -989,6 +987,11 @@ component_update_needed() {
   local current_tag="$1"
   local latest_tag="$2"
   ! component_tags_match "${current_tag}" "${latest_tag}"
+}
+
+core_update_needed() {
+  [[ -n "${DPKG_INCOMPLETE[sima-neat]:-}" ]] ||
+    component_update_needed "${CORE_TAG}" "${CORE_LATEST_TAG}"
 }
 
 format_insight_service_state() {
@@ -1687,7 +1690,7 @@ run_skills_update() {
 print_update_plan() {
   printf '%sUpdate Plan%s\n' "${BOLD}" "${RESET}"
   if [[ "${UPDATE_CORE}" -eq 1 ]]; then
-    if component_update_needed "${CORE_TAG}" "${CORE_LATEST_TAG}"; then
+    if core_update_needed; then
       printf '  Neat core     %s -> %s (%s)\n' "${CORE_VERSION:-unknown}" "${CORE_LATEST_VERSION:-${CORE_LATEST_TAG:-unknown}}" "${CORE_METADATA_URL:-unresolved}"
     else
       printf '  Neat core     %s (already current)\n' "${CORE_VERSION:-unknown}"
@@ -1717,7 +1720,7 @@ run_update() {
   fi
   local core_needed=0
   local insight_needed=0
-  if [[ "${UPDATE_CORE}" -eq 1 ]] && component_update_needed "${CORE_TAG}" "${CORE_LATEST_TAG}"; then
+  if [[ "${UPDATE_CORE}" -eq 1 ]] && core_update_needed; then
     core_needed=1
   fi
   if [[ "${UPDATE_INSIGHT}" -eq 1 ]] && component_update_needed "${INSIGHT_TAG}" "${INSIGHT_LATEST_TAG}"; then
@@ -1826,7 +1829,7 @@ main() {
   setup_color
   case "${command}" in
     status)
-      discover_all 1 status
+      discover_all
       if [[ "${ENV_MODE}" == "pcie-host" ]]; then
         local script_dir
         script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
