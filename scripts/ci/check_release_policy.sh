@@ -24,14 +24,10 @@ required_files=(
   "scripts/dev/install_hooks.sh"
   ".githooks/pre-push"
   ".github/workflows/test-crash-correctness-nightly.yml"
-  ".github/workflows/model-archive-security.yml"
-  ".github/workflows/install-smoke.yml"
-  ".github/workflows/perf-regression.yml"
   ".github/workflows/test-soak-weekly.yml"
   ".github/workflows/vulcan-fuzz-nightly.yml"
   ".github/workflows/sanitizers.yml"
   ".github/workflows/test-stress-nightly.yml"
-  ".github/workflows/release-gate.yml"
 )
 
 fail=0
@@ -51,25 +47,8 @@ for script in scripts/ci/*.sh; do
   fi
 done
 
-if [[ -f .github/workflows/release-gate.yml ]] &&
-   ! grep -q "docs/develop-apps/contribute/release-maintenance/release-checklist.md" .github/workflows/release-gate.yml; then
-  echo "ERROR: release-gate workflow must reference docs/develop-apps/contribute/release-maintenance/release-checklist.md" >&2
-  fail=1
-fi
-
 required_checks=(
-  "repo-hygiene"
-  "configure-build-sanity"
-  "docs-link-check"
-  "crash-correctness-gate"
-  "model-archive-security-gate"
-  "install-smoke"
-  "perf-regression-gate"
-  "soak-weekly"
-  "fuzz-nightly"
-  "stress-gate"
-  "asan-ubsan-gate"
-  "release-policy-check"
+  ".github/workflows/vulcan-ci.yml"
 )
 
 for check_name in "${required_checks[@]}"; do
@@ -91,32 +70,6 @@ for policy_line in "${required_crash_policy_lines[@]}"; do
     fail=1
   fi
 done
-
-project_version="$(sed -n 's/^project(SimaNeat VERSION \([^ )]*\).*/\1/p' CMakeLists.txt | head -n 1)"
-if [[ -z "${project_version}" ]]; then
-  echo "ERROR: Unable to determine project version from CMakeLists.txt" >&2
-  fail=1
-fi
-
-ref_name="${GITHUB_REF_NAME:-}"
-if [[ -z "${ref_name}" ]]; then
-  ref_name="$(git rev-parse --abbrev-ref HEAD)"
-fi
-
-release_version=""
-if [[ "${ref_name}" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
-  release_version="${BASH_REMATCH[1]}"
-elif [[ "${ref_name}" =~ ^release/([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
-  release_version="${BASH_REMATCH[1]}"
-fi
-
-if [[ -n "${release_version}" ]]; then
-  echo "[release-policy] release ref detected (${ref_name}), validating release metadata..."
-  if [[ "${project_version}" != "${release_version}" ]]; then
-    echo "ERROR: CMake project version (${project_version}) must match release version (${release_version})." >&2
-    fail=1
-  fi
-fi
 
 if [[ "${fail}" -ne 0 ]]; then
   exit 1

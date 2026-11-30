@@ -100,15 +100,16 @@ HostPcieOutputLayout resolve_output_layout(const PcieModelFacts& facts, const Gs
       const auto span = tensor_span(tensor);
       const auto& region = layout.regions[i];
       if (tensor.payload_offset > facts.packed_output_bytes ||
-          span > facts.packed_output_bytes - tensor.payload_offset || region.size != span)
+          span > facts.packed_output_bytes - tensor.payload_offset || region.size < span ||
+          (region.size != span && region.size != tensor.carrier_span_bytes))
         invalid("logical output extent differs from MPK contract");
       for (std::size_t j = 0; j < i; ++j) {
         const auto& previous = facts.outputs[j];
         const auto& previous_region = layout.regions[j];
+        const auto previous_span = tensor_span(previous);
         const bool aliased =
-            overlaps(tensor.payload_offset, span, previous.payload_offset, previous_region.size);
-        if (aliased !=
-            overlaps(region.offset, region.size, previous_region.offset, previous_region.size))
+            overlaps(tensor.payload_offset, span, previous.payload_offset, previous_span);
+        if (aliased != overlaps(region.offset, span, previous_region.offset, previous_span))
           invalid("logical output alias differs from MPK contract");
         if (aliased) {
           const bool same_relative_offset =

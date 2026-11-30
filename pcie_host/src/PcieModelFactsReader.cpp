@@ -305,10 +305,21 @@ application_output_contracts(const simaai::neat::pipeline_internal::sima::MpkCon
 void add_mla_only_outputs(const simaai::neat::pipeline_internal::sima::MpkContract& contract,
                           PcieModelFacts* facts) {
   using simaai::neat::pipeline_internal::sima::MpkTensorMaterializationKind;
-  const auto carrier =
+  const auto carriers =
       simaai::neat::pipeline_internal::sima::get_mla_boundary_physical_outputs_contract(contract);
-  if (carrier.size() != 1U) {
-    throw std::runtime_error("mla_only supports exactly one MLA output carrier");
+  if (carriers.empty()) {
+    throw std::runtime_error("mla_only requires MLA output carriers");
+  }
+  // Describe a canonical packed layout. RETURN_CAPS later supplies the actual
+  // allocation offsets; each logical view remains relative to its own carrier.
+  std::vector<std::size_t> carrier_bases;
+  std::size_t packed_output_bytes = 0;
+  for (const auto& carrier : carriers) {
+    carrier_bases.push_back(packed_output_bytes);
+    if (!carrier.size_bytes || !simaai::neat::pipeline_internal::safe_add(
+                                   packed_output_bytes, carrier.size_bytes, &packed_output_bytes)) {
+      throw std::runtime_error("mla_only output carrier size is invalid or overflows");
+    }
   }
   const auto logical =
       simaai::neat::pipeline_internal::sima::get_mla_logical_outputs_contract(contract);
@@ -337,7 +348,17 @@ void add_mla_only_outputs(const simaai::neat::pipeline_internal::sima::MpkContra
       throw std::runtime_error("mla_only output '" + fact.name + "' has no usable geometry");
     }
     fact.transport_strides_bytes = head.stride_bytes;
-    fact.payload_offset = static_cast<std::size_t>(head.source_byte_offset);
+    const int source = head.source_physical_index;
+    if (source < 0 || static_cast<std::size_t>(source) >= carriers.size()) {
+      throw std::runtime_error("mla_only output '" + fact.name + "' has no valid source carrier");
+    }
+    const auto offset = static_cast<std::size_t>(head.source_byte_offset);
+    if (offset > carriers[source].size_bytes ||
+        fact.size_bytes > carriers[source].size_bytes - offset) {
+      throw std::runtime_error("mla_only output '" + fact.name + "' exceeds its source carrier");
+    }
+    fact.payload_offset = carrier_bases[source] + offset;
+    fact.carrier_span_bytes = carriers[source].size_bytes - offset;
     padded =
         padded || head.stride_bytes !=
                       simaai::neat::pipeline_internal::contiguous_strides_bytes(fact.shape, elem);
@@ -370,7 +391,7 @@ void add_mla_only_outputs(const simaai::neat::pipeline_internal::sima::MpkContra
   if (!padded) {
     facts->dense_output_bytes = 0;
   }
-  facts->packed_output_bytes = carrier.front().size_bytes;
+  facts->packed_output_bytes = packed_output_bytes;
 }
 
 } // namespace
@@ -614,9 +635,6 @@ PcieModelFacts read_model_facts(const std::string& model_path, const ModelOption
   // The card admits only packages the strict decoder accepts.
   const auto decoded = sc::MpkDecoder{}.decode(loaded->package);
   if (!decoded) {
-    if (decoded.error && decoded.error->code == sc::MpkDecodeErrorCode::ElfTopologyInvalid) {
-      throw std::runtime_error(decoded.error->detail);
-    }
     throw std::runtime_error(
         "MPK is not admissible for execution: " +
         (decoded.error ? decoded.error->detail : std::string("strict decoder returned no plan")));

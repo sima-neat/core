@@ -141,6 +141,16 @@ int main() {
           "MLA-only compaction must use the remapped offset and release the raw owner");
     check(compacted[0].strides_bytes == std::vector<std::int64_t>({2, 1}),
           "compacted output is not contiguous");
+    // Direct MLA output bindings can retain the carrier's trailing padding.
+    facts.outputs[0].carrier_span_bytes = 7;
+    auto* padded_carrier = caps(24, {17, 7});
+    const auto carrier_layout = resolve_output_layout(facts, padded_carrier);
+    check(carrier_layout.facts.outputs[0].payload_offset == 17 &&
+              carrier_layout.facts.outputs[0].size_bytes == 4,
+          "padded carrier must preserve the logical view");
+    gst_caps_unref(padded_carrier);
+    rejects(facts, caps(24, {17, 5}));
+    rejects(facts, caps(24, {16, 8}));
     first.payload_offset = 3; // Six-byte strided span would cross the carrier.
     facts.outputs = {first};
     rejects(facts, padded);

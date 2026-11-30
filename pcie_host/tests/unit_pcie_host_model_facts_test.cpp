@@ -277,6 +277,56 @@ void test_mla_only_facts_describe_ingress_and_heads() {
   require(!facts.has_preprocess && !facts.has_boxdecode, "mla_only publishes no CVU stages");
 }
 
+void test_mla_only_supports_multiple_output_carriers() {
+  for (const std::string dtype : {std::string("INT8"), std::string("BF16")}) {
+    const std::size_t elem = dtype == "INT8" ? 1U : 2U;
+    auto contract = mla_only_contract(1, false, dtype);
+    auto heads = contract.plugins[2].output_tensors;
+    for (std::size_t i = 0; i < heads.size(); ++i) {
+      heads[i].name = "MLA_0_" + std::to_string(i);
+      heads[i].physical_index = static_cast<int>(i);
+    }
+    contract.plugins[1].output_tensors = heads;
+    contract.plugins.erase(contract.plugins.begin() + 2); // Direct MLA outputs need no unpack.
+    contract.plugins[2].input_tensors = {heads[0]};
+    contract.plugins[4].input_tensors = {heads[1]};
+    contract.edges.clear();
+    link(contract, 0, 0, 1, 0);
+    link(contract, 1, 0, 2, 0);
+    link(contract, 2, 0, 3, 0);
+    link(contract, 1, 1, 4, 0);
+    link(contract, 3, 0, 5, 0);
+    link(contract, 4, 0, 5, 1);
+
+    const auto facts = pcie_internal::detail::read_mla_only_facts(contract);
+    require(facts.outputs.size() == 2U && facts.outputs[0].name == "head_0" &&
+                facts.outputs[1].name == "head_1",
+            "separate carriers must preserve the public heads");
+    require(facts.outputs[0].size_bytes == 12U * elem &&
+                facts.outputs[1].size_bytes == 64U * elem && facts.outputs[0].dtype == dtype &&
+                facts.outputs[1].dtype == dtype,
+            "separate carriers must publish logical shapes and activation dtype");
+    require(facts.outputs[0].payload_offset == 0 && facts.outputs[1].payload_offset == 96U * elem &&
+                facts.packed_output_bytes == 160U * elem,
+            "carrier bases must include padding, not just logical bytes");
+    require(facts.outputs[0].carrier_span_bytes == 96U * elem &&
+                facts.outputs[1].carrier_span_bytes == 64U * elem,
+            "carrier spans must retain padding in the returned bindings");
+    require(facts.dense_output_bytes == 76U * elem,
+            "separate padded carriers must retain dense compaction");
+
+    contract.plugins[2].slice_begin = {0, 0, 0, 2};
+    std::swap(contract.plugins.back().input_tensors[0], contract.plugins.back().input_tensors[1]);
+    const auto reordered = pcie_internal::detail::read_mla_only_facts(contract);
+    require(reordered.outputs[0].name == "head_1" &&
+                reordered.outputs[0].payload_offset == 96U * elem &&
+                reordered.outputs[1].name == "head_0" &&
+                reordered.outputs[1].payload_offset == 2U * elem &&
+                reordered.outputs[1].carrier_span_bytes == 94U * elem,
+            "public output reordering must retain carrier-relative slice offsets");
+  }
+}
+
 void test_mla_only_supports_multiple_inputs() {
   const auto facts = pcie_internal::detail::read_mla_only_facts(mla_only_contract(2, true));
 
@@ -404,17 +454,17 @@ void test_mla_only_rejects_unusable_output_geometry() {
                    "a head without a dequantize stage must be rejected");
 }
 
-// One cast feeds an MLA whose two outputs are published directly. Section i
-// carries MPK MLA output i; ofm_extents gives their sizes in that order.
+// One cast feeds an MLA whose two outputs are published directly. The MPK
+// lists them as 16 then 32 bytes; ofm_extents gives the executable port order.
 sc::MpkDecodeResult decode_terminal_mla(const std::string& manifest,
                                         const std::vector<std::uint64_t>& ofm_extents) {
   mpk::MlaElfIoTopology topology;
   topology.valid = true;
-  topology.ifm_symbol_names = {"data.ifm.persistent.input_0/MLA_0/input0.b0"};
+  topology.ifm_symbol_names = {"data.ifm.persistent.MLA_0/input0.b0"};
   topology.ifm_extent_bytes = {8U};
   for (std::size_t i = 0; i < ofm_extents.size(); ++i) {
-    topology.ofm_symbol_names.push_back("data.ofm.persistent.output_" + std::to_string(i) +
-                                        "/MLA_0/output" + std::to_string(i) + ".b0");
+    topology.ofm_symbol_names.push_back("data.ofm.persistent.MLA_0/output" + std::to_string(i) +
+                                        ".b0");
   }
   topology.ofm_extent_bytes = ofm_extents;
   return sc::MpkDecoder{}.decode_json(manifest, topology, "synthetic_mpk.json");
@@ -458,15 +508,7 @@ void test_terminal_mla_outputs_follow_executable_port_order() {
               facts.outputs[0].payload_offset == 0U && facts.outputs[1].payload_offset == 16U,
           "outputs already in executable port order keep their packed layout");
 
-  // The MLA lists head_b first, so executable port 0 carries head_b while the
-  // published outputs keep model order.
-  auto reordered_manifest = manifest;
-  const std::string mla_outputs =
-      R"("output_nodes":[{"name":"head_a","size":16},{"name":"head_b","size":32}])";
-  reordered_manifest.replace(
-      reordered_manifest.find(mla_outputs), mla_outputs.size(),
-      R"("output_nodes":[{"name":"head_b","size":32},{"name":"head_a","size":16}])");
-  const auto reordered = decode_terminal_mla(reordered_manifest, {32U, 16U});
+  const auto reordered = decode_terminal_mla(manifest, {32U, 16U});
   require(static_cast<bool>(reordered), "terminal MLA with reordered ports must decode");
   facts = pcie_internal::detail::read_model_facts(*contract);
   require(facts.outputs[0].physical_index == 0 && facts.outputs[1].physical_index == 1,
@@ -513,6 +555,7 @@ int main() {
     test_mla_only_rejects_unsupported_stages();
     test_mla_only_rejects_non_dense_inputs();
     test_mla_only_facts_describe_ingress_and_heads();
+    test_mla_only_supports_multiple_output_carriers();
     test_mla_only_supports_multiple_inputs();
     test_mla_only_packs_a_single_input();
     test_mla_only_rejects_hybrid_quantization();
