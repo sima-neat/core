@@ -25,6 +25,6 @@
 
 - [ ] Each new option, helper, or fallback serves a concrete case. I removed unrelated changes.
 - [ ] I trimmed comments that repeat the code and limited documentation edits to guidance readers need.
-- [ ] Before marking this PR ready for review, I reviewed the full diff against the PR's target branch using `core-review-pr` and addressed the applicable findings.
+- [ ] Before marking this PR ready for review, I reviewed the full diff against the PR's target branch with `core-review-pr` in a fresh session or subagent and addressed applicable findings.
 
 **Review outcome** <!-- Required. One sentence describing what you fixed during review, or No findings. -->

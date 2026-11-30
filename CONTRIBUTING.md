@@ -4,7 +4,11 @@
 
 Use the [bug report](.github/ISSUE_TEMPLATE/bug_report.md) or [feature request](.github/ISSUE_TEMPLATE/feature_request.md)
 template. Give a minimal failing case for a bug or the caller's use case for a
-feature. Redact credentials and customer data from inputs and logs.
+feature.
+
+Core is public. Keep credentials, customer data, and private or internal
+material out of issues, PRs, commits, and test fixtures. Use public or synthetic
+inputs and redact logs before sharing them.
 
 For a feature that adds or changes a public API, changes a default, or shifts
 responsibility between components, record the design on the issue and get
@@ -23,6 +27,8 @@ and the [coding standard](docs/develop-apps/contribute/start-here/coding_standar
 Core uses C++20, the `simaai::neat` namespace, and stable installed headers under
 `include/`. Keep include groups in the existing order.
 
+- For a bug fix, write and run a failing regression before changing the
+  implementation. Follow the [bug-fix skill](agents/skills/core-fix-bug/SKILL.md).
 - Choose the simplest change that covers supported behavior. Reuse an existing
   API, validator, or helper when it fits. If the decode type determines the output
   format, derive it from the type and avoid a second setting.
@@ -49,7 +55,7 @@ to select the checks. Use `build.sh` to prepare Core and its matching dependenci
 
 | Change | Evidence to include |
 | --- | --- |
-| Runtime bug | The failing case, the regression that now passes, and the target/package for device behavior |
+| Runtime bug | The original failure, the regression result before and after the fix, and the target/package for device behavior |
 | Public API or PyNeat | Compile coverage for supported C++ usage and relevant `python/tests` coverage for Python behavior |
 | Test or fixture update | The affected test passes on the intended target with the chosen fixture |
 | CI test selection | The named test ran and passed in the intended job, including any applicable DevKit lane |
@@ -101,10 +107,10 @@ and [link check](scripts/ci/check_docs_links.sh).
 
 Fill in the [PR template](.github/PULL_REQUEST_TEMPLATE.md) with the issue,
 reason for the change, risk, validation, and any API, ABI, migration, or docs
-impact. After implementation, tests, and docs edits, review the full diff against
-the PR's target branch using [core-review-pr](agents/skills/core-review-pr/SKILL.md).
-You can follow the skill manually. Address applicable findings, check the
-self-review box, and add one sentence about what changed, or write `No findings`.
+impact. Before marking the PR ready, run [core-review-pr](agents/skills/core-review-pr/SKILL.md)
+in a fresh session or subagent. Review the full diff against the PR's target
+branch. Address applicable findings, check the self-review box, and add one
+sentence about what changed, or write `No findings`.
 Repeat after a substantial rewrite. Resolve reviewer findings and check the
 required CI results before merging.
 

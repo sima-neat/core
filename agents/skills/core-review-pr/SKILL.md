@@ -5,6 +5,10 @@ description: Review a Neat Core PR, branch, or working diff for supported behavi
 
 # Review a Core PR
 
+For author self-review, start this skill in a fresh session or subagent with
+independent context. Give the reviewer the linked issue, PR target branch, full
+diff, test evidence, and any approved design.
+
 Read [AGENTS.md](../../../AGENTS.md), the linked rules relevant to the change,
 and the issue or PR description. Review the full diff from the merge base of
 the proposed changes and the PR's target. Use `develop` for a normal Core
@@ -48,6 +52,8 @@ contribution. Include staged and working changes for a local review and check
 - Apply the [documentation policy](../../../docs/develop-apps/contribute/start-here/coding_standard.md#documentation-obligations).
   Check that changed docs help a reader use the API or workflow and that required
   translations and source hashes match.
+- Check the diff, PR text, and test evidence against Core's
+  [public contribution guidance](../../../CONTRIBUTING.md#start-with-the-issue).
 - Check the original failing case, the regression result, and the relevant
   package and device. For CI test selection, confirm that cases the intended
   job should run executed and passed. A selection log or skipped result is

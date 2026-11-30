@@ -2,6 +2,9 @@
 
 Start with [CONTRIBUTING.md](CONTRIBUTING.md), the [coding standard](docs/develop-apps/contribute/start-here/coding_standard.md), and the [test requirements](docs/develop-apps/contribute/build-test/test_requirements.md). Branch from and target `develop` for regular contributions. Use the [PR template](.github/PULL_REQUEST_TEMPLATE.md) and link the issue.
 
+Keep private and internal material out of public contributions. Follow the
+[guidance on sharing code and evidence](CONTRIBUTING.md#start-with-the-issue).
+
 ## Choose a skill
 
 | Task | Skill |
