@@ -135,9 +135,8 @@ Repeat after a substantial rewrite. Resolve reviewer findings and check the
 required CI results before merging.
 
 [AGENTS.md](AGENTS.md) maps tasks to the Core skills in `agents/skills/`.
-Codex uses the `.agents/skills` symlink to that directory. Claude Code uses a
-link for each Core skill in `.claude/skills/` and imports `AGENTS.md` through
-`CLAUDE.md`.
+Each Core skill has a link in `.agents/skills/` for Codex and `.claude/skills/`
+for Claude Code. Claude Code imports `AGENTS.md` through `CLAUDE.md`.
 
 ## Before releasing
 

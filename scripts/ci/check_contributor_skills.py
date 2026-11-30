@@ -60,13 +60,14 @@ def main():
     if (root / "CLAUDE.md").read_bytes() != b"@AGENTS.md\n":
         raise SystemExit("CLAUDE.md must contain only the @AGENTS.md import")
 
-    check_link(root, Path(".agents/skills"), Path("../agents/skills"))
-    claude_skills = root / ".claude/skills"
-    if not claude_skills.is_dir() or claude_skills.is_symlink():
-        raise SystemExit(".claude/skills: expected a directory for individual skill links")
+    for discovery in (Path(".agents/skills"), Path(".claude/skills")):
+        directory = root / discovery
+        if not directory.is_dir() or directory.is_symlink():
+            raise SystemExit(f"{discovery}: expected a directory for individual skill links")
+        for name in SKILLS:
+            check_link(root, discovery / name, Path("../../agents/skills", name))
 
     for name in SKILLS:
-        check_link(root, Path(".claude/skills", name), Path("../../agents/skills", name))
         check_skill(root, name)
 
     print(f"Checked CLAUDE.md, discovery links, and metadata for {len(SKILLS)} contributor skills")

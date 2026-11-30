@@ -10,7 +10,7 @@ description: Add a user capability to Neat Core, including public C++ or PyNeat 
 1. **Validate the need.** For an existing feature request, confirm the caller's
    goal. For a new feature idea, describe the caller's workflow, supported
    inputs, and expected result. In both cases, check whether existing `Model`,
-   `Graph`, `Run`, Node, or NodeGroup APIs can meet the need. Show the existing
+   `Graph`, `Run`, or node APIs can meet the need. Show the existing
    solution when it fits. Before proposing a design, state the missing
    capability and which repository owns it. Use the
    [runtime contracts](../../../agents/runtime-contracts.md) to check runtime

@@ -87,8 +87,8 @@ documented contracts.
 
 Bug fixes, diagnostics, and internal refactoring do not automatically require documentation changes.
 Keep implementation rationale in the PR or source comments, and validation evidence in the PR.
-Select `No docs update needed` when existing guidance remains accurate and no new concept or workflow
-needs explanation.
+Write `No docs update needed` in **Docs impact** when existing guidance remains accurate and no new
+concept or workflow needs explanation.
 
 ## PR quality bar
 

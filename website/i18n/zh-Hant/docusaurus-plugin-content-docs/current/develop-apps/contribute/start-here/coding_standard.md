@@ -82,7 +82,7 @@ bash scripts/check_duplicate_includes.sh --changed-only
 
 當既有說明變得不正確，或變更涉及公開 API、架構、契約或使用者工作流程的重要調整時，才更新說明文件。請修改相關的既有頁面；只有實際架構或已記錄的契約改變時，才更新[架構](/develop-apps/contribute/architecture)。
 
-錯誤修正、診斷與內部重構不會自動要求修改說明文件。實作理由應放在 PR 或原始碼註解中，驗證證據則放在 PR 中。若既有說明仍然正確，且沒有需要解釋的新概念或工作流程，請選擇 `No docs update needed`。
+錯誤修正、診斷與內部重構不會自動要求修改說明文件。實作理由應放在 PR 或原始碼註解中，驗證證據則放在 PR 中。若既有說明仍然正確，且沒有需要解釋的新概念或工作流程，請在 **Docs impact** 區段填寫 `No docs update needed`。
 
 ## PR 品質標準
 
