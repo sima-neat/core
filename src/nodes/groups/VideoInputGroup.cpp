@@ -6,10 +6,9 @@
 #include "nodes/common/Queue.h"
 #include "nodes/common/VideoConvert.h"
 #include "nodes/common/VideoScale.h"
+#include "nodes/groups/internal/ProducibleOutputCaps.h"
 #include "nodes/sima/H264Parse.h"
 #include "nodes/sima/SimaDecode.h"
-#include "pipeline/ErrorCodes.h"
-#include "pipeline/NeatError.h"
 #include "pipeline/internal/SyncBuild.h"
 
 #include <memory>
@@ -22,47 +21,6 @@ namespace {
 
 bool caps_enabled(const VideoInputGroupOptions::OutputCaps& c) {
   return c.enable || c.width > 0 || c.height > 0 || c.fps > 0;
-}
-
-// The decoder emits the file's own size and frame rate, and the group has no
-// rate converter, so a requested size without a scaler or any requested rate
-// can never negotiate; refuse it here instead of stalling at run time.
-void require_producible_output_caps(const VideoInputGroupOptions& opt) {
-  const auto& c = opt.output_caps;
-  std::vector<std::string> fields;
-  std::vector<std::string> remedies;
-  if (!opt.use_videoscale && (c.width > 0 || c.height > 0)) {
-    if (c.width > 0)
-      fields.push_back("output_caps.width=" + std::to_string(c.width));
-    if (c.height > 0)
-      fields.push_back("output_caps.height=" + std::to_string(c.height));
-    remedies.push_back("set use_videoscale=true to resize the decoded frames");
-  }
-  if (c.fps > 0) {
-    fields.push_back("output_caps.fps=" + std::to_string(c.fps));
-    remedies.push_back("remove output_caps.fps (leave it -1); this group has no rate converter "
-                       "and delivers the file's own frame rate");
-  }
-  if (fields.empty())
-    return;
-
-  auto join = [](const std::vector<std::string>& parts, const char* sep) {
-    std::string out;
-    for (size_t i = 0; i < parts.size(); ++i) {
-      if (i > 0)
-        out += sep;
-      out += parts[i];
-    }
-    return out;
-  };
-  const std::string note =
-      "VideoInputGroup: the decoder emits the video file's own size and frame rate and cannot "
-      "produce " +
-      join(fields, ", ") + "; " + join(remedies, "; ");
-  GraphReport rep;
-  rep.error_code = error_codes::kCaps;
-  rep.repro_note = note;
-  throw NeatError("[" + std::string(error_codes::kCaps) + "] " + note, std::move(rep));
 }
 
 } // namespace

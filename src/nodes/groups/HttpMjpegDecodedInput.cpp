@@ -8,10 +8,9 @@
 #include "nodes/common/VideoConvert.h"
 #include "nodes/common/VideoRate.h"
 #include "nodes/common/VideoScale.h"
+#include "nodes/groups/internal/ProducibleOutputCaps.h"
 #include "nodes/io/HttpSource.h"
 #include "nodes/sima/SimaDecode.h"
-#include "pipeline/ErrorCodes.h"
-#include "pipeline/NeatError.h"
 #include "pipeline/internal/SyncBuild.h"
 
 #include <memory>
@@ -81,54 +80,6 @@ void reject_unsupported_capture_topology(const HttpMjpegDecodedInputOptions& opt
         "; per-frame attributes are only guaranteed through the default decode path, "
         "Queue/Branch, and materialized Core boundaries");
   }
-}
-
-// The tail caps constrain what the decoder emits when no scaler or rate converter sits in front
-// of them. A size or rate the decoder is not declared to produce can never negotiate and would
-// stall at run time, so refuse it at construction.
-void require_producible_output_caps(const HttpMjpegDecodedInputOptions& opt,
-                                    const simaai::neat::SimaDecodeOptions& dec) {
-  const auto& c = opt.output_caps;
-  auto mismatch = [](int requested, int declared) {
-    return requested > 0 && (declared <= 0 || requested != declared);
-  };
-  std::vector<std::string> fields;
-  std::vector<std::string> remedies;
-  if (!opt.use_videoscale) {
-    const bool bad_w = mismatch(c.width, dec.dec_width);
-    const bool bad_h = mismatch(c.height, dec.dec_height);
-    if (bad_w)
-      fields.push_back("output_caps.width=" + std::to_string(c.width));
-    if (bad_h)
-      fields.push_back("output_caps.height=" + std::to_string(c.height));
-    if (bad_w || bad_h) {
-      remedies.push_back("declare the decoded size with dec_width/dec_height to match, or set "
-                         "use_videoscale=true to resize");
-    }
-  }
-  if (!opt.use_videorate && mismatch(c.fps, dec.dec_fps)) {
-    fields.push_back("output_caps.fps=" + std::to_string(c.fps));
-    remedies.push_back("set use_videorate=true with video_rate_fps to convert the rate, or "
-                       "declare source_fps to match");
-  }
-  if (fields.empty())
-    return;
-
-  auto join = [](const std::vector<std::string>& parts, const char* sep) {
-    std::string out;
-    for (size_t i = 0; i < parts.size(); ++i) {
-      if (i > 0)
-        out += sep;
-      out += parts[i];
-    }
-    return out;
-  };
-  const std::string note = "HttpMjpegDecodedInput: the decoder is not declared to produce " +
-                           join(fields, ", ") + "; " + join(remedies, "; ");
-  GraphReport rep;
-  rep.error_code = error_codes::kCaps;
-  rep.repro_note = note;
-  throw NeatError("[" + std::string(error_codes::kCaps) + "] " + note, std::move(rep));
 }
 
 } // namespace

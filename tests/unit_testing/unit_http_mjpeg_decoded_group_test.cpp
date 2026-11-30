@@ -280,6 +280,9 @@ int main() {
     require_neat_error(
         [&]() { (void)simaai::neat::nodes::groups::HttpMjpegDecodedInput(bad_size); },
         "misconfig.caps", "use_videoscale");
+    require_neat_error(
+        [&]() { (void)simaai::neat::nodes::groups::HttpMjpegDecodedInputOutputSpec(bad_size); },
+        "misconfig.caps", "use_videoscale");
 
     // Likewise a different frame rate than the declared decoder rate needs a rate converter.
     simaai::neat::nodes::groups::HttpMjpegDecodedInputOptions bad_rate = opt;

@@ -1,6 +1,7 @@
 #include "nodes/groups/ImageInputGroup.h"
 #include "nodes/groups/VideoInputGroup.h"
 #include "nodes/groups/RtspDecodedInput.h"
+#include "nodes/groups/GroupOutputSpec.h"
 
 #include "nodes/common/Caps.h"
 #include "nodes/common/FileInput.h"
@@ -220,6 +221,11 @@ int main(int argc, char** argv) {
     require_neat_error([&] { (void)simaai::neat::nodes::groups::VideoInputGroup(resize_vo); },
                        "misconfig.caps", "use_videoscale");
 
+    // The OutputSpec projection refuses the same options with the same error.
+    require_neat_error(
+        [&] { (void)simaai::neat::nodes::groups::VideoInputGroupOutputSpec(resize_vo); },
+        "misconfig.caps", "use_videoscale");
+
     auto rate_vo = vo;
     rate_vo.output_caps.enable = true;
     rate_vo.output_caps.fps = 30;
@@ -234,6 +240,9 @@ int main(int argc, char** argv) {
     rtsp_resize.output_caps.height = 240;
     require_neat_error([&] { (void)simaai::neat::nodes::groups::RtspDecodedInput(rtsp_resize); },
                        "misconfig.caps");
+    require_neat_error(
+        [&] { (void)simaai::neat::nodes::groups::RtspDecodedInputOutputSpec(rtsp_resize); },
+        "misconfig.caps", "use_videoscale");
 
     // A different frame rate than the declared stream needs a rate converter.
     auto rtsp_rate = ro;

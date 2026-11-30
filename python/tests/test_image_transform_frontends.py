@@ -49,6 +49,7 @@ def test_nv16_group_output_specs_are_planar(height):
         (pyneat.HttpMjpegDecodedInputOptions(), pyneat.groups.http_mjpeg_decoded_output_spec),
         (pyneat.RtspDecodedInputOptions(), pyneat.groups.rtsp_decoded_output_spec),
     ):
+        options.use_videoscale = True
         options.output_caps.enable = True
         options.output_caps.format = pyneat.Format.NV16
         options.output_caps.width, options.output_caps.height = 8, height
@@ -70,6 +71,7 @@ def test_decoded_group_byte_estimates_follow_spatial_overrides(group):
     options.source_fps = 30
     assert project(options).byte_size == 72
     options.output_caps.enable = True
+    options.use_videoscale = True
     for format_, width, height, expected in (
         (pyneat.Format.NV16, -1, -1, 96),
         (pyneat.Format.Auto, 16, -1, 144),
@@ -85,6 +87,8 @@ def test_decoded_group_byte_estimates_follow_spatial_overrides(group):
         options.output_caps.format = format_
         options.output_caps.width, options.output_caps.height = width, height
         assert project(options).byte_size == expected
+    options.use_videorate = True
+    options.video_rate_fps = 24
     for explicit_spatial_caps in (False, True):
         options.output_caps.format = pyneat.Format.NV12 if explicit_spatial_caps else pyneat.Format.Auto
         options.output_caps.width = 8 if explicit_spatial_caps else -1

@@ -1274,6 +1274,9 @@ def test_http_mjpeg_decoded_input_group_is_exposed():
   assert disabled_caps_spec.fps_num == 30
   assert disabled_caps_spec.memory == "SimaAI"
 
+  opt.use_videoscale = True
+  opt.use_videorate = True
+  opt.video_rate_fps = 15
   opt.output_caps.enable = True
   caps_spec = pyneat.groups.http_mjpeg_decoded_output_spec(opt)
   assert caps_spec.width == 320
@@ -1297,6 +1300,11 @@ def test_video_input_group_refuses_resize_without_videoscale():
   with pytest.raises(pyneat.NeatError) as excinfo:
     pyneat.groups.video_input(opt)
   assert excinfo.value.error_code == "misconfig.caps"
+  # The OutputSpec projection refuses with the identical error.
+  with pytest.raises(pyneat.NeatError) as spec_excinfo:
+    pyneat.groups.video_input_output_spec(opt)
+  assert spec_excinfo.value.error_code == "misconfig.caps"
+  assert str(spec_excinfo.value) == str(excinfo.value)
 
 
 def test_mla_group_helper_present_and_accepts_model():
