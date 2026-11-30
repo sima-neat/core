@@ -6,7 +6,7 @@ sidebar_position: 2
 
 # Перелік змінних середовища
 
-Це повний перелік змінних середовища, виявлених у вихідному коді, тестах, навчальних посібниках, скриптах і CI.
+Це повний перелік змінних середовища, виявлених у початковому коді, тестах, навчальних посібниках, скриптах і CI.
 
 ## Середовище виконання / бібліотека (`src/`)
 
@@ -177,6 +177,7 @@ sidebar_position: 2
 - `SIMA_DECODER_COMPARE_MAX_ABS`
 - `SIMA_DECODER_COMPARE_PSNR_MIN`
 - `SIMA_DECODER_MIN_FRAMES`
+- `SIMA_DETR_RESNET50_TAR`
 - `SIMA_DISPATCHER_AUTO_RECOVER` — застаріле налаштування лише для тестів; поточне середовище виконання його ігнорує.
 - `SIMA_DUMP_PIPELINE_ON_FAIL`
 - `SIMA_FILE_READ_TEST_ALARM_S`
@@ -197,6 +198,8 @@ sidebar_position: 2
 - `SIMA_PREPROC_USE_POOL`
 - `SIMA_MODEL_TAR`
 - `SIMA_RESNET50_TAR`
+- `SIMA_RF_DETR_BACKBONE_TAR`
+- `SIMA_RF_DETR_DECODER_TAR`
 - `SIMA_RTSP_ATTEMPTS`
 - `SIMA_RTSP_PORT`
 - `SIMA_RTSP_PORT_BASE`
@@ -209,6 +212,8 @@ sidebar_position: 2
 - `SIMA_STEP_LOG`
 - `SIMA_STRESS_ITERS`
 - `SIMA_STRESS_MODEL_TAR`
+- `SIMA_SUPERTONIC_VECTOR_TAR`
+- `SIMA_SUPERTONIC_VOCODER_TAR`
 - `SIMA_SYNC_ITERS`
 - `SIMA_SYNC_LOG_EVERY`
 - `SIMA_SYNC_NUM_BUFFERS`
