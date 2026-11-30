@@ -67,6 +67,7 @@
 #include "nodes/sima/SimaArgMax.h"
 #include "nodes/sima/ColumnStrips.h"
 #include "nodes/sima/ColumnUnstrips.h"
+#include "nodes/sima/FixedRemap.h"
 #include "nodes/sima/RankFilter.h"
 #include "nodes/sima/ResizeArgMax.h"
 #include "nodes/sima/SimaBEVPool.h"
@@ -4118,6 +4119,17 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("scale", &simaai::neat::ColumnUnstripsOptions::scale)
       .def_rw("zero_point", &simaai::neat::ColumnUnstripsOptions::zero_point)
       .def_rw("output_dtype", &simaai::neat::ColumnUnstripsOptions::output_dtype);
+  nb::enum_<simaai::neat::FixedRemapInterpolation>(m, "FixedRemapInterpolation")
+      .value("Bilinear", simaai::neat::FixedRemapInterpolation::Bilinear)
+      .value("Nearest", simaai::neat::FixedRemapInterpolation::Nearest);
+  nb::enum_<simaai::neat::FixedRemapBorder>(m, "FixedRemapBorder")
+      .value("Constant", simaai::neat::FixedRemapBorder::Constant)
+      .value("Replicate", simaai::neat::FixedRemapBorder::Replicate);
+  nb::class_<simaai::neat::FixedRemapOptions>(m, "FixedRemapOptions")
+      .def(nb::init<>())
+      .def_rw("interpolation", &simaai::neat::FixedRemapOptions::interpolation)
+      .def_rw("border", &simaai::neat::FixedRemapOptions::border)
+      .def_rw("border_value", &simaai::neat::FixedRemapOptions::border_value);
   nb::enum_<simaai::neat::SimaEncodeType>(m, "SimaEncodeType")
       .value("H264", simaai::neat::SimaEncodeType::H264)
       .value("H265", simaai::neat::SimaEncodeType::H265)
@@ -4377,6 +4389,8 @@ NB_MODULE(_pyneat_core, m) {
                 "options"_a = simaai::neat::ColumnStripsOptions{});
   nodes_mod.def("column_unstrips", &simaai::neat::nodes::ColumnUnstrips,
                 "options"_a = simaai::neat::ColumnUnstripsOptions{});
+  nodes_mod.def("fixed_remap", &simaai::neat::nodes::FixedRemap,
+                "options"_a = simaai::neat::FixedRemapOptions{});
   nodes_mod.def("sima_voxelize", &simaai::neat::nodes::SimaVoxelize, "options"_a);
   nodes_mod.def("sima_pillar_scatter", &simaai::neat::nodes::SimaPillarScatter, "options"_a);
   nodes_mod.def("sima_bev_pool_plan", &simaai::neat::nodes::SimaBEVPoolPlan, "options"_a);

@@ -278,4 +278,10 @@ bool ColumnUnstrips::compile_node_contract(const ContractCompileInput& input,
   });
 }
 
+bool FixedRemap::compile_node_contract(const ContractCompileInput& input, CompiledNodeContract* out,
+                                       std::string* error) const {
+  return compile_kernel_node(*this, input, out, error,
+                             [this](auto facts) { return kr::fixed_remap_request(opt_, facts); });
+}
+
 } // namespace simaai::neat

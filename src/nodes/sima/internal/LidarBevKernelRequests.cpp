@@ -857,4 +857,74 @@ KernelRequestPlan column_unstrips_request(const ColumnUnstripsOptions& opt,
   return plan;
 }
 
+namespace {
+const char* interpolation_name(FixedRemapInterpolation interpolation) {
+  switch (interpolation) {
+  case FixedRemapInterpolation::Bilinear:
+    return "bilinear";
+  case FixedRemapInterpolation::Nearest:
+    return "nearest";
+  }
+  fail("FixedRemap", "interpolation must be Bilinear or Nearest");
+}
+
+const char* border_name(FixedRemapBorder border) {
+  switch (border) {
+  case FixedRemapBorder::Constant:
+    return "constant";
+  case FixedRemapBorder::Replicate:
+    return "replicate";
+  }
+  fail("FixedRemap", "border must be Constant or Replicate");
+}
+} // namespace
+
+void validate(const FixedRemapOptions& opt) {
+  interpolation_name(opt.interpolation);
+  border_name(opt.border);
+}
+
+KernelRequestPlan fixed_remap_request(const FixedRemapOptions& opt,
+                                      std::span<const TensorFact> facts) {
+  constexpr const char* node = "FixedRemap";
+  require_arity(facts, 3, node, "image, map1, map2");
+  const auto& image = facts[0];
+  const auto& map1 = facts[1];
+  const auto& map2 = facts[2];
+  require_image(image, node, true);
+  require_dtype(map1, rt::DType::Int16, node, "map1");
+  require_dense(map1, node, "map1");
+  require_dtype(map2, rt::DType::UInt16, node, "map2");
+  require_dense(map2, node, "map2");
+  // Whether a map serves every image or one each, and its consistency with map2, are the
+  // provider's admission; the output only needs the map's output extent.
+  const auto map_rank = map1.shape.size();
+  if (map_rank < 3 || map1.shape.back() != 2)
+    fail(node, "map1 must be [Ho,Wo,2] or [N...,Ho,Wo,2], got " + describe(map1.shape));
+  const auto rank = image.shape.size();
+  auto shape = image.shape;
+  shape[rank - 3] = map1.shape[map_rank - 3];
+  shape[rank - 2] = map1.shape[map_rank - 2];
+  checked_tensor_bytes(shape, rt::DType::UInt8, node);
+
+  KernelRequestPlan plan;
+  plan.operation = "fixed_remap";
+  plan.target = rt::Target::EV74; // The Kernels operation is EV74-only.
+  plan.inputs = {rt::TensorSpec{image.shape, rt::DType::UInt8},
+                 rt::TensorSpec{map1.shape, rt::DType::Int16},
+                 rt::TensorSpec{map2.shape, rt::DType::UInt16}};
+  plan.outputs = {rt::TensorSpec{shape, rt::DType::UInt8}};
+  plan.parameters.push_back({"interpolation", interpolation_name(opt.interpolation)});
+  plan.parameters.push_back({"border", border_name(opt.border)});
+  const std::array<int, 3> border_value{opt.border_value[0], opt.border_value[1],
+                                        opt.border_value[2]};
+  plan.parameters.push_back(int_array("border_value", border_value));
+  PublishedOutput published;
+  published.name = "remapped";
+  published.shape = std::move(shape);
+  published.layout = image.layout;
+  plan.published = {std::move(published)};
+  return plan;
+}
+
 } // namespace simaai::neat::nodes_internal::kernel_requests

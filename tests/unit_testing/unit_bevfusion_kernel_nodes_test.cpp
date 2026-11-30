@@ -1,14 +1,15 @@
 // SimaVoxelize, SimaPillarScatter, SimaBEVPoolPlan, SimaBEVPool, ResizeArgMax, RankFilter,
-// ColumnStrips and ColumnUnstrips Nodes: deterministic fragments, option validation, cold Scheduler
-// admission of the production requests on A65 and EV74, and the stage contract each Node compiles
-// from an ingress Sample or a producer contract. The request builders themselves are covered
-// without any runtime by unit_bevfusion_kernel_requests_test.
+// ColumnStrips, ColumnUnstrips and FixedRemap Nodes: deterministic fragments, option validation,
+// cold Scheduler admission of the production requests on A65 and EV74, and the stage contract each
+// Node compiles from an ingress Sample or a producer contract. The request builders themselves are
+// covered without any runtime by unit_bevfusion_kernel_requests_test.
 //
 // Admission needs the published Scheduler cohort to expose voxelize,
-// pillar_scatter, bev_pool_plan, bev_pool, resize_argmax, rank_filter, column_strips and
-// column_unstrips from its Kernels provider.
+// pillar_scatter, bev_pool_plan, bev_pool, resize_argmax, rank_filter, column_strips,
+// column_unstrips and fixed_remap from its Kernels provider.
 #include "nodes/sima/ColumnStrips.h"
 #include "nodes/sima/ColumnUnstrips.h"
+#include "nodes/sima/FixedRemap.h"
 #include "nodes/sima/SimaBEVPool.h"
 #include "nodes/sima/SimaArgMax.h"
 #include "nodes/sima/SimaBEVPoolPlan.h"
@@ -111,6 +112,11 @@ void fragments_and_definitions() {
        "column_unstrips",
        {"strips"},
        {"image"}},
+      {nodes::FixedRemap({.interpolation = FixedRemapInterpolation::Nearest}),
+       "FixedRemap",
+       "fixed_remap",
+       {"image", "map1", "map2"},
+       {"remapped"}},
   };
   for (const auto& e : nodes) {
     require(e.node->kind() == e.kind, e.kind + " kind");
@@ -197,6 +203,12 @@ void fragments_and_definitions() {
                  "ColumnUnstrips: output_dtype", "ColumnUnstrips rejects an INT8 image");
   require(nodes::ColumnUnstrips()->kind() == "ColumnUnstrips",
           "ColumnUnstrips has usable defaults");
+  require_throws(
+      [] { FixedRemap node({.interpolation = static_cast<FixedRemapInterpolation>(5)}); },
+      "FixedRemap: interpolation", "FixedRemap rejects an unknown interpolation");
+  require_throws([] { FixedRemap node({.border = static_cast<FixedRemapBorder>(5)}); },
+                 "FixedRemap: border", "FixedRemap rejects an unknown border");
+  require(nodes::FixedRemap()->kind() == "FixedRemap", "FixedRemap has usable defaults");
 }
 
 // --------------------------------------------------------------------------
@@ -1073,6 +1085,71 @@ void column_strips_contracts() {
                                  "ColumnUnstrips accepted FP32 strips"),
                    "strips must be INT8 or BF16", "ColumnUnstrips FP32 ingress diagnostic");
 }
+
+// FixedRemap: both samplings and borders, gray and RGB, shared and per-image maps, the EV74
+// bounds and the three-tensor ingress.
+void fixed_remap_contracts() {
+  using Facts = std::vector<kr::TensorFact>;
+  const auto request = [](const FixedRemapOptions& options, std::vector<std::int64_t> image,
+                          std::vector<std::int64_t> map, std::vector<std::int64_t> map2 = {}) {
+    if (map2.empty()) {
+      map2 = map;
+      map2.back() = 1;
+    }
+    return kr::fixed_remap_request(options, Facts{fact(std::move(image), rt::DType::UInt8),
+                                                  fact(std::move(map), rt::DType::Int16),
+                                                  fact(std::move(map2), rt::DType::UInt16)});
+  };
+  using I = FixedRemapInterpolation;
+  using B = FixedRemapBorder;
+  for (const auto interpolation : {I::Bilinear, I::Nearest})
+    for (const auto border : {B::Constant, B::Replicate}) {
+      const FixedRemapOptions o{interpolation, border, {1, 2, 3}};
+      const auto label = std::string(interpolation == I::Bilinear ? " bilinear" : " nearest") +
+                         (border == B::Constant ? " constant" : " replicate");
+      admit_ev74_only(request(o, {1080, 1920, 1}, {1080, 1920, 2}),
+                      "fixed_remap 1080p gray" + label);
+      admit_ev74_only(request(o, {720, 1280, 3}, {1080, 1920, 2}),
+                      "fixed_remap 720p RGB up" + label);
+      admit_ev74_only(request(o, {3, 480, 640, 3}, {240, 320, 2}),
+                      "fixed_remap shared map" + label);
+      admit_ev74_only(request(o, {2, 3, 48, 64, 1}, {2, 3, 30, 40, 2}),
+                      "fixed_remap per-image maps" + label);
+    }
+  require(provider_rejects(request({}, {64, 64, 1}, {8, 16384, 2})),
+          "EV74 output rows are at most 16383 pixels");
+  require(provider_rejects(request({}, {8, 21846, 3}, {8, 8, 2})),
+          "EV74 source rows are at most 65535 bytes");
+  require(provider_rejects(request({}, {64, 64, 1}, {8, 8, 2}, {8, 9, 1})),
+          "map2 must match map1's extent");
+  require(provider_rejects(request({}, {2, 64, 64, 1}, {3, 8, 8, 2})),
+          "per-image maps must match the image batch");
+
+  // Graph ingress: the image and both maps of one Sample, in order.
+  const auto compiled = compile(
+      FixedRemap({.border = B::Replicate}),
+      {Tensor::from_vector(std::vector<std::uint8_t>(48 * 64 * 3), {48, 64, 3}, TensorMemory::CPU),
+       Tensor::from_vector(std::vector<std::int16_t>(30 * 40 * 2), {30, 40, 2}, TensorMemory::CPU),
+       Tensor::from_vector(std::vector<std::uint16_t>(30 * 40), {30, 40, 1}, TensorMemory::CPU)});
+  const auto& remapped = compiled.kernel->runtime_contract.logical_outputs.front();
+  require(remapped.shape == std::vector<std::int64_t>{30, 40, 3} && remapped.dtype == "UINT8" &&
+              compiled.kernel->recipe->target == rt::Target::EV74,
+          "FixedRemap publishes the image at the maps' extent from the EV74");
+  require_contains(
+      ingress_error(
+          FixedRemap(FixedRemapOptions{}),
+          {Tensor::from_vector(std::vector<std::uint8_t>(48 * 64), {48, 64, 1}, TensorMemory::CPU),
+           Tensor::from_vector(std::vector<float>(30 * 40 * 2), {30, 40, 2}, TensorMemory::CPU),
+           Tensor::from_vector(std::vector<std::uint16_t>(30 * 40), {30, 40, 1},
+                               TensorMemory::CPU)},
+          "FixedRemap accepted a float map"),
+      "map1 must be INT16", "FixedRemap float map diagnostic");
+  require_contains(ingress_error(FixedRemap(FixedRemapOptions{}),
+                                 {Tensor::from_vector(std::vector<std::uint8_t>(48 * 64),
+                                                      {48, 64, 1}, TensorMemory::CPU)},
+                                 "FixedRemap accepted an image without maps"),
+                   "expects 3 input tensors", "FixedRemap arity diagnostic");
+}
 } // namespace
 
 int main() {
@@ -1084,6 +1161,7 @@ int main() {
     resize_argmax_contracts();
     rank_filter_contracts();
     column_strips_contracts();
+    fixed_remap_contracts();
   } catch (const std::exception& error) {
     std::cerr << "[FAIL] unit_bevfusion_kernel_nodes_test: " << error.what() << "\n";
     return 1;

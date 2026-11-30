@@ -4,14 +4,15 @@
 #endif
 
 // Pure construction of the named kernels-library requests behind the SimaVoxelize,
-// SimaPillarScatter, SimaBEVPoolPlan, SimaBEVPool, ResizeArgMax, RankFilter, ColumnStrips and
-// ColumnUnstrips Nodes. No Scheduler call, GStreamer or runtime state is
+// SimaPillarScatter, SimaBEVPoolPlan, SimaBEVPool, ResizeArgMax, RankFilter, ColumnStrips,
+// ColumnUnstrips and FixedRemap Nodes. No Scheduler call, GStreamer or runtime state is
 // involved, so the exact request Core forwards is testable in isolation. Numerical admission
 // remains the kernels provider's: these builders only derive tensor specifications from the
 // upstream contract and the options.
 
 #include "nodes/sima/ColumnStrips.h"
 #include "nodes/sima/ColumnUnstrips.h"
+#include "nodes/sima/FixedRemap.h"
 #include "nodes/sima/RankFilter.h"
 #include "nodes/sima/ResizeArgMax.h"
 #include "nodes/sima/SimaBEVPool.h"
@@ -87,6 +88,9 @@ KernelRequestPlan column_strips_request(const ColumnStripsOptions&, std::span<co
 /// Dense INT8 or BF16 strips `[outer...,H,w,n]` -> one UINT8 or FP32 image `[outer...,H,n*w,1]`.
 KernelRequestPlan column_unstrips_request(const ColumnUnstripsOptions&,
                                           std::span<const TensorFact>);
+/// A dense UINT8 `[outer...,H,W,C]` image, INT16 `map1` `[...,Ho,Wo,2]` and UINT16 `map2`
+/// `[...,Ho,Wo,1]` -> one remapped UINT8 image `[outer...,Ho,Wo,C]`.
+KernelRequestPlan fixed_remap_request(const FixedRemapOptions&, std::span<const TensorFact>);
 
 /// Worst-case plan bytes for `cameras` cameras, from the kernels' published plan layouts.
 std::uint64_t bev_pool_plan_capacity_bytes(const SimaBEVPoolPlanOptions&, std::int64_t cameras);
@@ -100,6 +104,7 @@ void validate(const ResizeArgMaxOptions&);
 void validate(const RankFilterOptions&);
 void validate(const ColumnStripsOptions&);
 void validate(const ColumnUnstripsOptions&);
+void validate(const FixedRemapOptions&);
 
 rt::Target kernel_target(SimaKernelTarget);
 const char* rounding_name(SimaQuantRounding);

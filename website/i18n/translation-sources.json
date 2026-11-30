@@ -41,7 +41,7 @@
     "docs/develop-apps/development-workflow/graph.mdx": "52c9b806cb33415b78001a32eeb13cd55ab04b8611e9b961af4b154f351c0b42",
     "docs/develop-apps/development-workflow/index.md": "0c06ddac54da2951bf433ffb3d90ab324de9cec44476a85e6210bbc51ee5e911",
     "docs/develop-apps/development-workflow/model.mdx": "7b75ed1a76d713d7826e3d59ef483dbdd2f3f5e2f6525bd5a864baa752544616",
-    "docs/develop-apps/development-workflow/node.mdx": "c76888cdedb9fee72e8d07bb792f658adf8fd965501e86a680e747001c08e218",
+    "docs/develop-apps/development-workflow/node.mdx": "f6c6dc81c579394142631d20327e779b8b2c6da13f2f51c102e3ff0c2b356e06",
     "docs/develop-apps/development-workflow/overview.mdx": "520e53e333a75b2bae3de623b5d2bab3f43e753ebc801cd2db10563fd3b61a32",
     "docs/develop-apps/development-workflow/pcie-model.mdx": "3ba600e1c0204bb855b81307016658e2ad4af0d15e5341f97fd835a6fa2e548a",
     "docs/develop-apps/development-workflow/pipeline.mdx": "c1dbab731ea15434cbc0c2b84a780b9bee8e1ad25c0a2a17c5b2a0343657841f",
@@ -101,6 +101,7 @@
     "docs/getting-started/dev-environment/containerized-apps.md": "96e30ad8ef289cde179643d4b459d635ffce7a2e0f6007f765a378606d4ff467",
     "docs/reference/column_strips.md": "00addb16d38f60d9ca95e1229b1a9f9949be3e1d49fb6db41182b4025f865db0",
     "docs/reference/devkit-containers.md": "04626a6ce7940a98f978908199ced1202a8fd5a7f19797fe9f5efe69aecb9b34",
+    "docs/reference/fixed_remap.md": "6c2803ff6ac7201bebbd54b742d99c3303b1ecf934b25d41406742ff66883357",
     "docs/tools/model-browser.md": "c1379f8f3b89386e6ab51691de17a2bfdf13e2b93a36926db600f9a7807cf810"
   },
   "ko": {
@@ -145,7 +146,7 @@
     "docs/develop-apps/development-workflow/graph.mdx": "52c9b806cb33415b78001a32eeb13cd55ab04b8611e9b961af4b154f351c0b42",
     "docs/develop-apps/development-workflow/index.md": "0c06ddac54da2951bf433ffb3d90ab324de9cec44476a85e6210bbc51ee5e911",
     "docs/develop-apps/development-workflow/model.mdx": "7b75ed1a76d713d7826e3d59ef483dbdd2f3f5e2f6525bd5a864baa752544616",
-    "docs/develop-apps/development-workflow/node.mdx": "c76888cdedb9fee72e8d07bb792f658adf8fd965501e86a680e747001c08e218",
+    "docs/develop-apps/development-workflow/node.mdx": "f6c6dc81c579394142631d20327e779b8b2c6da13f2f51c102e3ff0c2b356e06",
     "docs/develop-apps/development-workflow/overview.mdx": "520e53e333a75b2bae3de623b5d2bab3f43e753ebc801cd2db10563fd3b61a32",
     "docs/develop-apps/development-workflow/pcie-model.mdx": "3ba600e1c0204bb855b81307016658e2ad4af0d15e5341f97fd835a6fa2e548a",
     "docs/develop-apps/development-workflow/pipeline.mdx": "c1dbab731ea15434cbc0c2b84a780b9bee8e1ad25c0a2a17c5b2a0343657841f",
@@ -205,6 +206,7 @@
     "docs/getting-started/dev-environment/containerized-apps.md": "96e30ad8ef289cde179643d4b459d635ffce7a2e0f6007f765a378606d4ff467",
     "docs/reference/column_strips.md": "00addb16d38f60d9ca95e1229b1a9f9949be3e1d49fb6db41182b4025f865db0",
     "docs/reference/devkit-containers.md": "04626a6ce7940a98f978908199ced1202a8fd5a7f19797fe9f5efe69aecb9b34",
+    "docs/reference/fixed_remap.md": "6c2803ff6ac7201bebbd54b742d99c3303b1ecf934b25d41406742ff66883357",
     "docs/tools/model-browser.md": "c1379f8f3b89386e6ab51691de17a2bfdf13e2b93a36926db600f9a7807cf810"
   },
   "uk": {
@@ -249,7 +251,7 @@
     "docs/develop-apps/development-workflow/graph.mdx": "52c9b806cb33415b78001a32eeb13cd55ab04b8611e9b961af4b154f351c0b42",
     "docs/develop-apps/development-workflow/index.md": "0c06ddac54da2951bf433ffb3d90ab324de9cec44476a85e6210bbc51ee5e911",
     "docs/develop-apps/development-workflow/model.mdx": "7b75ed1a76d713d7826e3d59ef483dbdd2f3f5e2f6525bd5a864baa752544616",
-    "docs/develop-apps/development-workflow/node.mdx": "c76888cdedb9fee72e8d07bb792f658adf8fd965501e86a680e747001c08e218",
+    "docs/develop-apps/development-workflow/node.mdx": "f6c6dc81c579394142631d20327e779b8b2c6da13f2f51c102e3ff0c2b356e06",
     "docs/develop-apps/development-workflow/overview.mdx": "520e53e333a75b2bae3de623b5d2bab3f43e753ebc801cd2db10563fd3b61a32",
     "docs/develop-apps/development-workflow/pcie-model.mdx": "3ba600e1c0204bb855b81307016658e2ad4af0d15e5341f97fd835a6fa2e548a",
     "docs/develop-apps/development-workflow/pipeline.mdx": "c1dbab731ea15434cbc0c2b84a780b9bee8e1ad25c0a2a17c5b2a0343657841f",
@@ -309,6 +311,7 @@
     "docs/getting-started/dev-environment/containerized-apps.md": "96e30ad8ef289cde179643d4b459d635ffce7a2e0f6007f765a378606d4ff467",
     "docs/reference/column_strips.md": "00addb16d38f60d9ca95e1229b1a9f9949be3e1d49fb6db41182b4025f865db0",
     "docs/reference/devkit-containers.md": "04626a6ce7940a98f978908199ced1202a8fd5a7f19797fe9f5efe69aecb9b34",
+    "docs/reference/fixed_remap.md": "6c2803ff6ac7201bebbd54b742d99c3303b1ecf934b25d41406742ff66883357",
     "docs/tools/model-browser.md": "c1379f8f3b89386e6ab51691de17a2bfdf13e2b93a36926db600f9a7807cf810"
   },
   "zh-Hant": {
@@ -353,7 +356,7 @@
     "docs/develop-apps/development-workflow/graph.mdx": "52c9b806cb33415b78001a32eeb13cd55ab04b8611e9b961af4b154f351c0b42",
     "docs/develop-apps/development-workflow/index.md": "0c06ddac54da2951bf433ffb3d90ab324de9cec44476a85e6210bbc51ee5e911",
     "docs/develop-apps/development-workflow/model.mdx": "7b75ed1a76d713d7826e3d59ef483dbdd2f3f5e2f6525bd5a864baa752544616",
-    "docs/develop-apps/development-workflow/node.mdx": "c76888cdedb9fee72e8d07bb792f658adf8fd965501e86a680e747001c08e218",
+    "docs/develop-apps/development-workflow/node.mdx": "f6c6dc81c579394142631d20327e779b8b2c6da13f2f51c102e3ff0c2b356e06",
     "docs/develop-apps/development-workflow/overview.mdx": "520e53e333a75b2bae3de623b5d2bab3f43e753ebc801cd2db10563fd3b61a32",
     "docs/develop-apps/development-workflow/pcie-model.mdx": "3ba600e1c0204bb855b81307016658e2ad4af0d15e5341f97fd835a6fa2e548a",
     "docs/develop-apps/development-workflow/pipeline.mdx": "c1dbab731ea15434cbc0c2b84a780b9bee8e1ad25c0a2a17c5b2a0343657841f",
@@ -413,6 +416,7 @@
     "docs/getting-started/dev-environment/containerized-apps.md": "96e30ad8ef289cde179643d4b459d635ffce7a2e0f6007f765a378606d4ff467",
     "docs/reference/column_strips.md": "00addb16d38f60d9ca95e1229b1a9f9949be3e1d49fb6db41182b4025f865db0",
     "docs/reference/devkit-containers.md": "04626a6ce7940a98f978908199ced1202a8fd5a7f19797fe9f5efe69aecb9b34",
+    "docs/reference/fixed_remap.md": "6c2803ff6ac7201bebbd54b742d99c3303b1ecf934b25d41406742ff66883357",
     "docs/tools/model-browser.md": "c1379f8f3b89386e6ab51691de17a2bfdf13e2b93a36926db600f9a7807cf810"
   }
 }

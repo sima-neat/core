@@ -1,12 +1,13 @@
 // The exact named kernels-library requests behind the SimaVoxelize, SimaPillarScatter,
-// SimaBEVPoolPlan, SimaBEVPool, ResizeArgMax, RankFilter, ColumnStrips and ColumnUnstrips Nodes,
-// and the hand-computed known answers of the independent references their numerical tests use.
-// Pure: no Scheduler call, GStreamer or device, so it runs on any host that has the Scheduler
-// client value-type headers.
+// SimaBEVPoolPlan, SimaBEVPool, ResizeArgMax, RankFilter, ColumnStrips, ColumnUnstrips and
+// FixedRemap Nodes, and the hand-computed known answers of the independent references their
+// numerical tests use. Pure: no Scheduler call, GStreamer or device, so it runs on any host that
+// has the Scheduler client value-type headers.
 #include "nodes/sima/internal/LidarBevKernelRequests.h"
 
 #include "support/bevfusion_kernel_reference.h"
 #include "support/column_strips_reference.h"
+#include "support/fixed_remap_reference.h"
 #include "support/rank_filter_reference.h"
 
 #include <algorithm>
@@ -1101,6 +1102,147 @@ void column_strips_reference_known_answers() {
           "BF16 strips widened to FP32");
 }
 
+std::vector<std::int64_t> ints(const kr::KernelRequestPlan& plan, const std::string& name) {
+  std::vector<std::int64_t> out;
+  for (const auto& v : std::get<rt::ParameterArray>(parameter(plan, name).value.value))
+    out.push_back(std::get<std::int64_t>(v.value));
+  return out;
+}
+
+// FixedRemap: a UINT8 image and OpenCV's fixed-point maps -> the image at the maps' extent.
+void fixed_remap_request() {
+  using Facts = std::vector<kr::TensorFact>;
+  FixedRemapOptions opt;
+  auto image = fact({1080, 1920, 3}, rt::DType::UInt8);
+  image.layout = "HWC";
+  const auto map1 = fact({720, 1280, 2}, rt::DType::Int16);
+  const auto map2 = fact({720, 1280, 1}, rt::DType::UInt16);
+  auto plan = kr::fixed_remap_request(opt, Facts{image, map1, map2});
+  require(plan.operation == "fixed_remap" && plan.target == rt::Target::EV74,
+          "fixed_remap runs on the EV74");
+  require(plan.inputs.size() == 3 && plan.outputs.size() == 1 && plan.published.size() == 1 &&
+              plan.inputs[0].shape == image.shape && plan.inputs[0].dtype == rt::DType::UInt8 &&
+              plan.inputs[1].shape == map1.shape && plan.inputs[1].dtype == rt::DType::Int16 &&
+              plan.inputs[2].shape == map2.shape && plan.inputs[2].dtype == rt::DType::UInt16 &&
+              std::holds_alternative<rt::Contiguous>(plan.inputs[1].layout) &&
+              plan.outputs[0].shape == std::vector<std::int64_t>{720, 1280, 3} &&
+              plan.outputs[0].dtype == rt::DType::UInt8,
+          "fixed_remap maps a 1080p RGB image through 720p maps");
+  require(plan.published[0].name == "remapped" &&
+              plan.published[0].shape == plan.outputs[0].shape && plan.published[0].layout == "HWC",
+          "fixed_remap publishes a dense image with the source's logical layout");
+  require(scalar<std::string>(plan, "interpolation") == "bilinear" &&
+              scalar<std::string>(plan, "border") == "constant" &&
+              ints(plan, "border_value") == std::vector<std::int64_t>{0, 0, 0},
+          "fixed_remap defaults to bilinear with a black constant border");
+
+  opt = {FixedRemapInterpolation::Nearest, FixedRemapBorder::Replicate, {7, 128, 255}};
+  plan = kr::fixed_remap_request(opt, Facts{fact({2, 3, 48, 64, 1}, rt::DType::UInt8),
+                                            fact({2, 3, 30, 40, 2}, rt::DType::Int16),
+                                            fact({2, 3, 30, 40, 1}, rt::DType::UInt16)});
+  require(plan.outputs[0].shape == std::vector<std::int64_t>{2, 3, 30, 40, 1} &&
+              scalar<std::string>(plan, "interpolation") == "nearest" &&
+              scalar<std::string>(plan, "border") == "replicate" &&
+              ints(plan, "border_value") == std::vector<std::int64_t>{7, 128, 255},
+          "fixed_remap keeps the batch axes and forwards every parameter");
+  // One map for every image of a batch; the map forms and extent bounds are the provider's.
+  plan = kr::fixed_remap_request(opt, Facts{fact({4, 48, 64, 3}, rt::DType::UInt8),
+                                            fact({30, 40, 2}, rt::DType::Int16),
+                                            fact({30, 40, 1}, rt::DType::UInt16)});
+  require(plan.outputs[0].shape == std::vector<std::int64_t>{4, 30, 40, 3},
+          "fixed_remap applies one map to every image");
+
+  require_throws([&] { kr::fixed_remap_request(opt, Facts{image, map1}); },
+                 "expects 3 input tensors (image, map1, map2), got 2", "fixed_remap needs map2");
+  require_throws(
+      [&] { kr::fixed_remap_request(opt, Facts{fact({48, 64, 2}, rt::DType::UInt8), map1, map2}); },
+      "one or three channels", "fixed_remap rejects two channels");
+  require_throws(
+      [&] { kr::fixed_remap_request(opt, Facts{fact({48, 64}, rt::DType::UInt8), map1, map2}); },
+      "add a trailing channel axis", "fixed_remap rejects an [H,W] frame");
+  require_throws(
+      [&] {
+        kr::fixed_remap_request(opt, Facts{image, fact({720, 1280, 2}, rt::DType::Float32), map2});
+      },
+      "map1 must be INT16, got FP32", "fixed_remap rejects a float map");
+  require_throws(
+      [&] {
+        kr::fixed_remap_request(opt, Facts{image, map1, fact({720, 1280}, rt::DType::Int16)});
+      },
+      "map2 must be UINT16, got INT16", "fixed_remap rejects a signed fraction map");
+  require_throws(
+      [&] {
+        kr::fixed_remap_request(opt, Facts{image, fact({720, 1280}, rt::DType::Int16), map2});
+      },
+      "map1 must be [Ho,Wo,2] or [N...,Ho,Wo,2]", "fixed_remap rejects a one-channel map1");
+  require_throws(
+      [&] {
+        kr::fixed_remap_request(
+            opt, Facts{image, fact({720, 1280, 2}, rt::DType::Int16, {10240, 4, 2}), map2});
+      },
+      "must be dense", "fixed_remap rejects a strided map");
+
+  opt.interpolation = static_cast<FixedRemapInterpolation>(5);
+  require_throws([&] { kr::validate(opt); },
+                 "FixedRemap: interpolation must be Bilinear or Nearest",
+                 "fixed_remap rejects an unknown interpolation");
+  opt.interpolation = FixedRemapInterpolation::Bilinear;
+  opt.border = static_cast<FixedRemapBorder>(5);
+  require_throws([&] { kr::validate(opt); }, "FixedRemap: border must be Constant or Replicate",
+                 "fixed_remap rejects an unknown border");
+}
+
+// Hand-computed answers of the independent remap oracle the device suite uses.
+void fixed_remap_reference_known_answers() {
+  namespace fr = ::fixed_remap_test::reference;
+  using I = fr::Interpolation;
+  using B = fr::Border;
+  // OpenCV's weight table: exact products except index 0, and every row sums to 2^15.
+  require(fr::bilinear_weights(0) == std::array<int, 4>{32767, 0, 0, 1} &&
+              fr::bilinear_weights(16) == std::array<int, 4>{16384, 16384, 0, 0} &&
+              fr::bilinear_weights(5 * 32 + 3) ==
+                  std::array<int, 4>{32 * 29 * 27, 32 * 3 * 27, 32 * 29 * 5, 32 * 3 * 5},
+          "bilinear weight table");
+  for (unsigned a = 0; a < 1024; ++a) {
+    const auto w = fr::bilinear_weights(a);
+    require(w[0] + w[1] + w[2] + w[3] == 32768, "bilinear weights sum to 2^15");
+  }
+  // One row [10, 20] (H = 1, W = 2), one output pixel per case.
+  const std::vector<std::uint8_t> row{10, 20};
+  const fr::Geometry g{1, 1, 2, 1, 1, 1, false};
+  const auto remap = [&](std::int16_t x, std::uint16_t a, I interpolation, B border) {
+    return fr::fixed_remap(row, {x, 0}, {a}, g, interpolation, border, {100, 0, 0}).front();
+  };
+  require(remap(0, 0, I::Bilinear, B::Constant) == 10, "index 0 copies the pixel");
+  // (16384 * 10 + 16384 * 20 + 2^14) >> 15 = 15.5 -> 15.
+  require(remap(0, 16, I::Bilinear, B::Constant) == 15, "half-pixel blend rounds down");
+  // Left tap outside: (16384 * 100 + 16384 * 10 + 2^14) >> 15 = 55.
+  require(remap(-1, 16, I::Bilinear, B::Constant) == 55, "constant border blends in");
+  require(remap(-2, 16, I::Bilinear, B::Constant) == 100, "far outside is the border value");
+  require(remap(2, 0, I::Bilinear, B::Constant) == 100, "X >= W is the border value");
+  require(remap(-1, 16, I::Bilinear, B::Replicate) == 10, "replicate clamps every tap");
+  require(remap(5, 0, I::Bilinear, B::Replicate) == 20, "replicate clamps far outside");
+  // The row below (Y + 1 = 1 >= H) reads the border with weight 32 * 16 * fy.
+  require(remap(0, 16 * 32, I::Bilinear, B::Constant) == 55, "vertical blend with the border");
+  require(remap(0, 16, I::Nearest, B::Constant) == 20 &&
+              remap(0, 15, I::Nearest, B::Constant) == 10,
+          "nearest rounds a fraction of 16/32 up");
+  require(remap(1, 16, I::Nearest, B::Constant) == 100 &&
+              remap(1, 16, I::Nearest, B::Replicate) == 20,
+          "nearest outside: border value or clamp");
+  require(remap(0, 1024 + 16, I::Nearest, B::Constant) == 20 &&
+              remap(0, 0xfc00, I::Bilinear, B::Constant) == 10,
+          "only the low 10 bits of map2 are used");
+  require(remap(32767, 16, I::Nearest, B::Replicate) == 10,
+          "nearest wraps 32767 + 1 to -32768 like OpenCV");
+  // RGB: the same taps per channel, and per-image maps.
+  const std::vector<std::uint8_t> rgb{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+  const fr::Geometry two{2, 1, 2, 3, 1, 1, true};
+  require(fr::fixed_remap(rgb, {1, 0, 0, 0}, {0, 0}, two, I::Nearest, B::Constant, {0, 0, 0}) ==
+              std::vector<std::uint8_t>{4, 5, 6, 7, 8, 9},
+          "per-image maps pick a different pixel in each image");
+}
+
 int main() {
   try {
     voxelize_request();
@@ -1120,6 +1262,8 @@ int main() {
     column_strips_request();
     column_unstrips_request();
     column_strips_reference_known_answers();
+    fixed_remap_request();
+    fixed_remap_reference_known_answers();
   } catch (const std::exception& error) {
     std::cerr << "[FAIL] unit_bevfusion_kernel_requests_test: " << error.what() << "\n";
     return 1;

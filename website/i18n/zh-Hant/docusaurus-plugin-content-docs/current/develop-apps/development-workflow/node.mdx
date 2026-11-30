@@ -102,6 +102,7 @@ graph.add(pyneat.groups.video_input(vopt))
 | 將分割分數縮放為類別圖。 | `nodes::ResizeArgMax(ResizeArgMaxOptions{...})` | `pyneat.nodes.resize_argmax(options)` |
 | 對灰階影像進行侵蝕、膨脹或中值濾波。 | `nodes::RankFilter(RankFilterOptions{...})` | `pyneat.nodes.rank_filter(options)` |
 | 將灰階濾波器作為欄條帶上的 MLA 圖執行 | `nodes::ColumnStrips(...)` 與 `nodes::ColumnUnstrips(...)` | `pyneat.nodes.column_strips(options)` 與 `pyneat.nodes.column_unstrips(options)` |
+| 以 OpenCV 定點映射表重新映射影像（去畸變、扭曲） | `nodes::FixedRemap(FixedRemapOptions{...})` | `pyneat.nodes.fixed_remap(options)` |
 | 將 LiDAR 掃描體素化為柱體。 | `nodes::SimaVoxelize(SimaVoxelizeOptions{...})` | `pyneat.nodes.sima_voxelize(options)` |
 | 將柱體特徵散佈到 BEV 畫布。 | `nodes::SimaPillarScatter(SimaPillarScatterOptions{...})` | `pyneat.nodes.sima_pillar_scatter(options)` |
 | 將相機特徵池化為 BEV 網格。 | `nodes::SimaBEVPoolPlan(...)` 與 `nodes::SimaBEVPool(...)` | `pyneat.nodes.sima_bev_pool_plan(options)` 與 `pyneat.nodes.sima_bev_pool(options)` |

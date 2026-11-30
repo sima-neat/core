@@ -8,9 +8,9 @@
  * I/O nodes (HttpSource, Input, MetadataSender, RTSPInput, StillImageInput, UdpOutput), RTP helpers
  * (H264CapsFixup, H264Depacketize, RTPJpegDepacketize), and the SiMa-specific MLA-bearing nodes
  * (Cast, CastTess, ColumnStrips, ColumnUnstrips, Dequant, Detess, DetessCast, DetessDequant,
- * H264DecodeSima, FeatureHistogram, GriderFast, H264EncodeSima, H264Packetize, H264Parse,
- * SimaDecode, PCIeSink/Src, Preproc, QuantTess, RankFilter, ResizeArgMax, TrackDescriptor,
- * TrackKLT, SimaArgMax, SimaBoxDecode, SimaRender).
+ * H264DecodeSima, FeatureHistogram, FixedRemap, GriderFast, H264EncodeSima, H264Packetize,
+ * H264Parse, SimaDecode, PCIeSink/Src, Preproc, QuantTess, RankFilter, ResizeArgMax,
+ * TrackDescriptor, TrackKLT, SimaArgMax, SimaBoxDecode, SimaRender).
  *
  * Include this instead of cherry-picking individual node headers.
  */
@@ -51,6 +51,7 @@
 #include "nodes/sima/DetessCast.h"
 #include "nodes/sima/DetessDequant.h"
 #include "nodes/sima/FeatureHistogram.h"
+#include "nodes/sima/FixedRemap.h"
 #include "nodes/sima/GriderFast.h"
 #include "nodes/sima/H264DecodeSima.h"
 #include "nodes/sima/H264EncodeSima.h"
