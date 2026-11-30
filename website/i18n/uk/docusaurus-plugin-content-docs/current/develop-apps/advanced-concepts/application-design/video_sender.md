@@ -129,24 +129,18 @@ graph.add(pyneat.groups.video_sender(opt))
 
 ### Розповсюджуйте закодований сигнал RTSP для обробки та попереднього перегляду.
 
-Коли один кодований джерело RTSP передає дані як для декодування/аналізу, так і для `VideoSender`, під’єднайте джерело безпосередньо до відправника. Для перегляду в реальному часі, наприклад, у Insight, встановіть для кодованого відправника значення `RealtimeLatestByStream`:
+Коли одне джерело кодованого RTSP-відео подає дані і в декодер для інференсу, і у `VideoSender`, під’єднайте джерело безпосередньо до передавача.
 
 ```cpp
-simaai::neat::GraphLinkOptions video_link;
-video_link.policy = simaai::neat::GraphLinkPolicy::RealtimeLatestByStream;
-
 graph.connect(encoded_source, decoder);
 graph.connect(decoder, detector, detector_link);
-graph.connect(encoded_source, video_sender, video_link);
+graph.connect(encoded_source, video_sender);
 ```
 
 ```python
-video_link = pyneat.GraphLinkOptions()
-video_link.policy = pyneat.GraphLinkPolicy.RealtimeLatestByStream
-
 graph.connect(encoded_source, decoder)
 graph.connect(decoder, detector, detector_link)
-graph.connect(encoded_source, video_sender, video_link)
+graph.connect(encoded_source, video_sender)
 ```
 
-Відправна гілка залишається перед `SimaDecode`, тому вона не повторно кодує відео та не копіює декодовані кадри до ЦП. За допомогою `RealtimeLatestByStream`, об’єднана відправна гілка зберігає не більше одного незавершеного закодованого блоку доступу та замінює застарілі дані, якщо швидкість передачі UDP зменшується. За замовчуванням використовується політика без втрат, яка може здійснювати зворотний тиск на спільне джерело кодування, включно з його гілкою декодера. Використовуйте налаштування за замовчуванням лише тоді, коли збереження кожного блоку доступу є важливішим, ніж підтримка актуальності даних для обчислень у реальному часі.
+Гілка передавання відгалужується перед `SimaDecode`, тому відео не кодується повторно, а декодовані кадри не копіюються до ЦП.
