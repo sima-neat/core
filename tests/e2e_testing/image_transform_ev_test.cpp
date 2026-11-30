@@ -639,7 +639,8 @@ using Nodes = std::function<void(Graph&)>;
 using Check = std::function<void(const Sample&, std::size_t)>;
 unsigned cases = 0, frames = 0;
 void run_case(const std::string& label, const std::vector<Image>& inputs, const Nodes& nodes,
-              unsigned stages, const Check& check, bool mixed_ev_a65 = false) {
+              unsigned stages, const Check& check, bool mixed_ev_a65 = false,
+              const std::function<void(Run&)>& after_frames = {}) {
   std::cout << "CASE_BEGIN " << label << "\n" << std::flush;
   std::vector<Tensor> tensors;
   for (const auto& input : inputs)
@@ -690,6 +691,8 @@ void run_case(const std::string& label, const std::vector<Image>& inputs, const 
         held = output;
       check(*held, 0);
     }
+    if (after_frames)
+      after_frames(run);
     run.close();
     check(*held, 0);
     std::cout << "CASE_CLOSED " << label << " frames=" << inputs.size() << "\n" << std::flush;
@@ -808,13 +811,12 @@ void numerical() {
   }
   {
     const std::vector<Image> source{pattern(F::RGB, 36, 20, 1), pattern(F::RGB, 18, 10, 2),
-                                    pattern(F::RGB, 24, 16, 3), pattern(F::RGB, 36, 20, 4),
+                                    pattern(F::RGB, 24, 22, 3), pattern(F::RGB, 36, 20, 4),
                                     pattern(F::RGB, 18, 10, 5)};
     ResizeOptions r;
     r.width = 18;
     r.height = 10;
-    r.max_input_width = 36;
-    r.max_input_height = 20;
+    r.max_input_height = 24;
     r.interpolation = I::Nearest;
     ColorConvertOptions c;
     c.output_format = F::BGR;
@@ -842,6 +844,20 @@ void numerical() {
                       m.affine_m01 == 0 && m.affine_m10 == 0 && m.affine_m02 == 0 &&
                       m.affine_m12 == 0,
                   "chained output-to-original affine was replaced rather than composed");
+        },
+        false, [](Run& run) {
+          // The wider frame fits the byte budget of the 36x20 seed.
+          const auto oversized = device_tensor(pattern(F::RGB, 40, 16, 6));
+          try {
+            run.run(TensorList{oversized}, 20000);
+          } catch (const std::exception& e) {
+            if (std::string_view(e.what()).find(
+                    "Resize input 40x16 exceeds the prepared maximum of 36x24") !=
+                std::string_view::npos)
+              return;
+            uncertain(e.what());
+          }
+          throw std::runtime_error("Resize accepted an input wider than its prepared maximum");
         });
   }
   {

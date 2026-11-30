@@ -802,8 +802,12 @@ void apply_input_contract_to_nodes(const std::vector<std::shared_ptr<Node>>& nod
       const auto& bounds = resize_bounds[i];
       if (bounds.width > 0 && bounds.height > 0 && current.width > 0 && current.height > 0 &&
           (current.width > bounds.width || current.height > bounds.height)) {
-        throw std::invalid_argument(internal::resize_input_capacity_message(
-            current.width, current.height, bounds.width, bounds.height));
+        throw std::invalid_argument(
+            "Resize input " + std::to_string(current.width) + "x" + std::to_string(current.height) +
+            " exceeds the prepared maximum of " + std::to_string(bounds.width) + "x" +
+            std::to_string(bounds.height) +
+            ". Set ResizeOptions.max_input_width or max_input_height before building the graph. "
+            "Unset limits use the first prepared input dimensions.");
       }
     }
     if (auto* configurable = dynamic_cast<InputContractConfigurable*>(node.get())) {
