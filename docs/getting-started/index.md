@@ -14,7 +14,8 @@ application, and validate the result on Modalix hardware.
 Use this overview to understand the main parts of Palette SDK and choose the
 right setup, model preparation, or application development path.
 
-![Palette SDK software stack showing the development environment, Neat Library, Model Compiler, LLiMa, and Modalix DevKit](../images/neat-software-stack-animated.svg)
+![Palette software stack showing the development environment, Library, Model Compiler, LLiMa, and Modalix DevKit](../images/neat-software-stack-animated.svg#gh-light-mode-only)
+![Palette software stack showing the development environment, Library, Model Compiler, LLiMa, and Modalix DevKit](../images/neat-software-stack-animated-dark.svg#gh-dark-mode-only)
 
 <div class="overview-section-label">Developer journey</div>
 
