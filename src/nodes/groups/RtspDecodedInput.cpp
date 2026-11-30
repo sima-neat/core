@@ -6,9 +6,13 @@
 #include "nodes/common/VideoScale.h"
 #include "nodes/groups/internal/RtspCodecMapping.h"
 #include "nodes/sima/SimaDecode.h"
+#include "pipeline/ErrorCodes.h"
+#include "pipeline/NeatError.h"
 
 #include <stdexcept>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace simaai::neat::nodes::groups {
 namespace {
@@ -107,6 +111,58 @@ int resolve_video_rate_fps(const RtspDecodedInputOptions& opt, int source_fps) {
   return fps;
 }
 
+// The decoder emits the size and frame rate it is declared with, and only a
+// scaler or rate converter changes them; a tail request that differs from the
+// declaration can never negotiate, so refuse it here instead of stalling at
+// run time.
+void require_producible_output_caps(const RtspDecodedInputOptions& opt,
+                                    const simaai::neat::SimaDecodeOptions& dec) {
+  const auto& c = opt.output_caps;
+  auto mismatch = [](int requested, int declared) {
+    return requested > 0 && (declared <= 0 || requested != declared);
+  };
+  std::vector<std::string> fields;
+  std::vector<std::string> remedies;
+  if (!opt.use_videoscale) {
+    const bool bad_w = mismatch(c.width, dec.dec_width);
+    const bool bad_h = mismatch(c.height, dec.dec_height);
+    if (bad_w)
+      fields.push_back("output_caps.width=" + std::to_string(c.width));
+    if (bad_h)
+      fields.push_back("output_caps.height=" + std::to_string(c.height));
+    if (bad_w || bad_h) {
+      const char* fields_hint = (opt.codec == RtspCodec::H264)
+                                    ? "h264_width/h264_height or dec_width/dec_height"
+                                    : "dec_width/dec_height";
+      remedies.push_back(std::string("declare the decoded size with ") + fields_hint +
+                         " to match, or set use_videoscale=true to resize");
+    }
+  }
+  if (!opt.use_videorate && mismatch(c.fps, dec.dec_fps)) {
+    fields.push_back("output_caps.fps=" + std::to_string(c.fps));
+    remedies.push_back("set use_videorate=true with video_rate_fps to convert the rate, or "
+                       "declare source_fps to match");
+  }
+  if (fields.empty())
+    return;
+
+  auto join = [](const std::vector<std::string>& parts, const char* sep) {
+    std::string out;
+    for (size_t i = 0; i < parts.size(); ++i) {
+      if (i > 0)
+        out += sep;
+      out += parts[i];
+    }
+    return out;
+  };
+  const std::string note = "RtspDecodedInput: the decoder is not declared to produce " +
+                           join(fields, ", ") + "; " + join(remedies, "; ");
+  GraphReport rep;
+  rep.error_code = error_codes::kCaps;
+  rep.repro_note = note;
+  throw NeatError("[" + std::string(error_codes::kCaps) + "] " + note, std::move(rep));
+}
+
 } // namespace
 
 simaai::neat::Graph RtspDecodedInput(const RtspDecodedInputOptions& opt) {
@@ -153,6 +209,8 @@ simaai::neat::Graph RtspDecodedInput(const RtspDecodedInputOptions& opt) {
     graph.add(nodes::VideoScale());
 
   const bool tail_caps = tail_caps_enabled(opt.output_caps);
+  if (tail_caps)
+    require_producible_output_caps(opt, dec);
   if (tail_caps || opt.use_videorate) {
     const auto& c = opt.output_caps;
     const auto memory = tail_caps ? c.memory : simaai::neat::CapsMemory::Any;

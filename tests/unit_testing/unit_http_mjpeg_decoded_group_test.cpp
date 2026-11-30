@@ -272,6 +272,23 @@ int main() {
         "output_caps.fps conflicts with source_fps",
         "HTTP MJPEG source and output FPS conflict without videorate");
 
+    // Without a scaler the decoder cannot produce a different size: refuse at construction.
+    simaai::neat::nodes::groups::HttpMjpegDecodedInputOptions bad_size = source_fps_opt;
+    bad_size.output_caps.enable = true;
+    bad_size.output_caps.width = 320;
+    bad_size.output_caps.height = 240;
+    require_neat_error(
+        [&]() { (void)simaai::neat::nodes::groups::HttpMjpegDecodedInput(bad_size); },
+        "misconfig.caps", "use_videoscale");
+
+    // Likewise a different frame rate than the declared decoder rate needs a rate converter.
+    simaai::neat::nodes::groups::HttpMjpegDecodedInputOptions bad_rate = opt;
+    bad_rate.output_caps.enable = true;
+    bad_rate.output_caps.fps = 15;
+    require_neat_error(
+        [&]() { (void)simaai::neat::nodes::groups::HttpMjpegDecodedInput(bad_rate); },
+        "misconfig.caps", "use_videorate");
+
     simaai::neat::nodes::groups::HttpMjpegDecodedInputOptions disabled_caps_opt = opt;
     disabled_caps_opt.output_caps.width = 320;
     disabled_caps_opt.output_caps.height = 240;
@@ -311,6 +328,8 @@ int main() {
     opt.output_caps.width = 320;
     opt.output_caps.height = 240;
     opt.output_caps.fps = 15;
+    opt.use_videorate = true;
+    opt.video_rate_fps = 15;
     const Graph tail_group = simaai::neat::nodes::groups::HttpMjpegDecodedInput(opt);
     if (const auto tail_backend = describe_backend_if_available(tail_group, "tail backend")) {
       require_contains(*tail_backend, "videoconvert", "tail backend should include videoconvert");

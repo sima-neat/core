@@ -1286,6 +1286,19 @@ def test_http_mjpeg_decoded_input_group_is_exposed():
   assert system_caps_spec.memory == "SystemMemory"
 
 
+def test_video_input_group_refuses_resize_without_videoscale():
+  # Asking for a size the decoder cannot produce must be refused up front, not stall.
+  opt = pyneat.VideoInputGroupOptions()
+  opt.path = "video.mp4"
+  opt.output_caps.enable = True
+  opt.output_caps.width = 320
+  opt.output_caps.height = 240
+  opt.use_videoscale = False
+  with pytest.raises(pyneat.NeatError) as excinfo:
+    pyneat.groups.video_input(opt)
+  assert excinfo.value.error_code == "misconfig.caps"
+
+
 def test_mla_group_helper_present_and_accepts_model():
   model_path = _strict_resnet50_model_path()
   assert model_path.exists(), f"missing fixture: {model_path}"
