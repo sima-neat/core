@@ -57,10 +57,12 @@ Recommend a value and one sentence explaining impact and workarounds. Leave
 | Medium | Meaningful impact with limited scope or a practical workaround |
 | Low | Minor friction or polish with limited impact on completing the task |
 
-Urgent requires a maintainer's confirmation and assignment. High can be assigned
-automatically in any category. Recommend High or Urgent only when reproducible
-steps or equivalent concrete evidence establish the impact with high confidence.
-Cite that evidence in `priority_evidence`. Set `needs_human_review` for Urgent.
+Automatic High requires an evidenced bug or regression. Maintainers assign Urgent
+in every category and High outside bug reports. Recommend High or Urgent only
+when reproducible steps or equivalent concrete evidence establish the impact with
+high confidence.
+Cite that evidence in `priority_evidence`. Set `needs_human_review` for Urgent
+and for High recommendations on non-bugs.
 An unsupported claim of “release blocker” leaves Priority empty and requires a
 focused question or maintainer review. Set `needs_human_review` when judgment
 or missing evidence requires a maintainer. The runner appends `priority_reason`

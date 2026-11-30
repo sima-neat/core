@@ -6,9 +6,9 @@ investigation and is cleared once enough evidence is available.
 
 The [triage skill](skills/core-triage/SKILL.md) defines classification and
 priority. The bot can assign an empty Priority only in the initial issue-creation
-run. Later runs recommend a priority in their comment. High can be assigned in any
-category with concrete evidence and high confidence. Urgent assignments require
-a maintainer.
+run. Later runs recommend a priority in their comment. Automatic High requires
+a bug or regression with concrete evidence and high confidence. Maintainers
+assign Urgent in every category and High outside bug reports.
 
 Initial High assignments and evidenced Urgent recommendations alert Slack with
 only the repository, issue link, and priority action. Set the organization Actions
