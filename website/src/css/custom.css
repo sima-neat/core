@@ -1971,3 +1971,10 @@ html[data-theme='dark'] .cookie-consent__toggle {
     flex-basis: 100%;
   }
 }
+
+/* Theme-specific images: append #gh-light-mode-only or #gh-dark-mode-only to
+   an image URL to show it only in that site theme (GitHub-style syntax). */
+html[data-theme="light"] img[src$="#gh-dark-mode-only"],
+html[data-theme="dark"] img[src$="#gh-light-mode-only"] {
+  display: none;
+}
