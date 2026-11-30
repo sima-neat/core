@@ -93,17 +93,21 @@ void glib_message_suppressor(const gchar* domain, GLogLevelFlags level, const gc
 }
 
 bool should_suppress_device_line(const std::string& line) {
-  if (line.find("opening /dev/rpmsg_ctrl0") != std::string::npos)
+  // Match only the legacy dispatcher's whole-line device messages.
+  if (line == "Nodes:")
     return true;
-  if (line.find("opened /dev/rpmsg") != std::string::npos)
-    return true;
-  if (line.find("/dev/rpmsg") != std::string::npos)
-    return true;
-  if (line.find("Nodes:") != std::string::npos)
-    return true;
-  if ((line.find("Loading model ") != std::string::npos ||
-       line.find("Done loading ") != std::string::npos) &&
-      line.find("_mla.elf") != std::string::npos) {
+
+  for (const std::string_view prefix :
+       {std::string_view("\t/dev/rpmsg"), std::string_view("opening /dev/rpmsg"),
+        std::string_view("opened /dev/rpmsg")}) {
+    if (line.starts_with(prefix)) {
+      const std::string_view rest = std::string_view(line).substr(prefix.size());
+      return !rest.empty() && rest.find_first_of(" \t") == std::string_view::npos;
+    }
+  }
+
+  if ((line.starts_with("Loading model ") || line.starts_with("Done loading ")) &&
+      line.ends_with("_mla.elf")) {
     return true;
   }
   return false;
