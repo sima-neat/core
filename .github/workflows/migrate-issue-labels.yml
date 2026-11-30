@@ -30,6 +30,7 @@ jobs:
           ASSIGNMENTS: ${{ inputs.assignments }}
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
+          set -o pipefail
           python3 -c 'import os,pathlib; pathlib.Path(os.environ["RUNNER_TEMP"], "assignments.json").write_text(os.environ["ASSIGNMENTS"])'
           python3 tools/ci/migrate_issue_labels.py \
             --assignments "${RUNNER_TEMP}/assignments.json" \

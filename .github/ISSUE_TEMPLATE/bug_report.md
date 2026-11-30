@@ -19,7 +19,8 @@ the problem. For a documentation problem, link the affected page.
 ## Environment
 
 - Core version, commit, or package reference
-- Palette SDK/platform version and host or DevKit used
+- Palette SDK/platform version
+- Board (for example, Modalix or MLSoC) and where the code runs (host, DevKit, or PCIe host)
 - Python/pyneat or compiler version, when relevant
 
 ## Impact and workaround
