@@ -28,8 +28,14 @@ dist/
 # Editor / IDE
 .vscode/
 .idea/
-/.claude/*
-!/.claude/skills
+**/.claude/*
+!/.claude/skills/
+/.claude/skills/*
+!/.claude/skills/core-add-feature
+!/.claude/skills/core-fix-bug
+!/.claude/skills/core-review-pr
+!/.claude/skills/core-update-docs
+!/.claude/skills/core-update-tests
 
 # OS junk
 .DS_Store
