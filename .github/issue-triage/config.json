@@ -8,31 +8,8 @@
       "ci",
       "needs-repro"
     ],
-    "categories": [
-      "bug",
-      "feature",
-      "enhancement",
-      "documentation",
-      "ci"
-    ],
     "managed": [
       "needs-repro"
-    ],
-    "deprecated": [
-      "dependencies",
-      "duplicate",
-      "good first issue",
-      "help wanted",
-      "invalid",
-      "javascript",
-      "manual-triage",
-      "no-ai-triage",
-      "patch-candidate",
-      "question",
-      "security",
-      "triage",
-      "tutorials",
-      "wontfix"
     ]
   },
   "automation": {

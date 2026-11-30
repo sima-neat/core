@@ -13,9 +13,11 @@ maintainer review and explain the evidence.
 
 ## Classification
 
-Choose one primary label and use the same value for `category`.
+Choose one `category` for triage and priority. Include all relevant labels from
+the allowlist in `labels`. A CI regression uses `category: bug` and
+`labels: ["bug", "ci"]`.
 
-| Label | When to use it |
+| Category or label | When to use it |
 | --- | --- |
 | `bug` | Existing behavior fails or produces incorrect results |
 | `feature` | A new user capability is requested |
