@@ -105,11 +105,14 @@ void unstrips(const ik::Pixels<In>& input, const U& o, const std::string& what) 
                      expected.template operator()<float>(), what + " image");
 }
 
-// BF16 bits of finite values in [-512, 512): no NaN payloads to compare.
+// Random BF16 bits with magnitudes in [2^-7, 2^9): fractions, ties, negatives and values above 255,
+// but no NaN payloads to compare.
 ik::Pixels<std::uint16_t> bf16_strips(std::vector<std::int64_t> shape, std::uint32_t seed) {
   auto codes = ik::make_pixels<std::uint16_t>(std::move(shape), seed);
-  for (auto& bits : codes.values)
-    bits = cs::bf16_bits(static_cast<float>(static_cast<int>(bits % 1024) - 512) / 4.0f);
+  for (auto& bits : codes.values) {
+    const unsigned exponent = 120U + (bits >> 7U) % 16U; // biased: 2^-7 .. 2^8
+    bits = static_cast<std::uint16_t>((bits & 0x8000U) | (exponent << 7U) | (bits & 0x7fU));
+  }
   return codes;
 }
 
