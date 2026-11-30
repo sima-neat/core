@@ -543,13 +543,9 @@ port spans for every MLA operation. Ambiguity, missing slots, or conflicting
 evidence is a model-load error; sidecar JSON, substring matching, environment
 state, and runtime buffers are not evidence.
 
-Core binds each MLA input and output section by the index in its name
-(`input_<i>`, `output_<i>`, `qmla_ifm_<i>`, `afe_direct_input_<i>`, or
-`afe_mla_output_<i>`): section `<i>` carries MPK MLA tensor `<i>`, including
-every sample of a batch. An ELF whose persistent I/O sections have no index
-fails to load; recompile the model with a Model Compiler that writes indexed
-sections. Applications keep the model's public tensor names, order, and sample
-order.
+Core can reconcile different input and output buffer orderings when the mapping
+is unambiguous, including batched inputs and outputs. Applications keep the
+model's public tensor names, order, and sample order.
 
 Single-input, batch-one models with normal spatial storage can use automatic
 input channel padding. Applications keep the model's logical tensor shape;
@@ -1855,9 +1851,9 @@ earlier frame's downstream backpressure can extend that residence. Neither metri
 is CPU busy time or device-only execution time. They are not aliases for the legacy
 synchronous plugin components, so compare matching component versions.
 
-The SSD performance profile requires backend p99 at most
-0.7 ms, stage p99 at most 0.93 ms, at least 1,000 samples per component and at least
-99 FPS. Each measured frame must contribute exactly one complete span per required
+The `yolov8s_boxdecode` performance profile caps stage p99 and requires at least
+1,000 stage samples. Backend p99 is reported for diagnosis without a cap. Each
+measured frame must contribute exactly one complete span per required
 component. Missing, duplicate, ambiguous or incomplete observations do not qualify.
 
 Measurement starts the collector before committing an enabled identity snapshot.
