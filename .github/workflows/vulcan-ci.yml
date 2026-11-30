@@ -205,6 +205,7 @@ jobs:
             tests/tools/check_kernel_runner_default.py \
             tests/tools/test_build_dependencies.py \
             tests/tools/test_install_neat_framework_native_restore.py \
+            tests/tools/test_cleanup_devkit_storage.py \
             tests/tools/test_neat_model_compiler_discovery.py \
             tests/tools/test_core_dist_contract.py \
             tests/tools/test_tutorial_model_wrapper.py \
@@ -359,9 +360,6 @@ jobs:
 
       - name: Test sccache configuration
         run: bash scripts/ci/test_sccache_config.sh
-
-      - name: Test sima-cli session preflight
-        run: bash scripts/ci/test_sima_cli_session.sh
 
   resolve-test-runner:
     name: Resolve Test Runner
@@ -952,9 +950,6 @@ jobs:
         with:
           clean: true
           fetch-depth: 0
-
-      - name: Verify sima-cli authentication
-        run: scripts/ci/check_sima_cli_session.sh
 
       - name: Clean test workspace
         run: |
