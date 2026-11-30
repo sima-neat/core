@@ -14,8 +14,9 @@ assign Urgent in every category and High outside bug reports.
 Initial High assignments and evidenced Urgent recommendations alert Slack with
 only the repository, issue link, and priority action. Set the organization Actions
 variable `SLACK_ISSUE_TRIAGE_CHANNEL_ID` with access for Core, make `SLACK_BOT_TOKEN`
-available to Core, and invite that bot to the channel. Dry runs, edits, reopens,
-and reruns do not send alerts.
+available to Core, and invite that bot to the channel. Dry runs, edits, and
+reopens do not send alerts. Rerunning only `notify-priority` can resend the
+original alert.
 
 Issue-event workflows and normal triage configuration load from the repository's
 default branch. Changes merged to `develop` take effect when promoted there.

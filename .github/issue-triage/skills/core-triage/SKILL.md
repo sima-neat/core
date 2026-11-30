@@ -70,8 +70,8 @@ focused question or maintainer review. Set `needs_human_review` when judgment
 or missing evidence requires a maintainer. The runner appends `priority_reason`
 to the public comment and assigns Priority only on the initial issue-creation
 run. Initial High assignments and Urgent recommendations trigger a Slack alert
-with the issue link and priority action. Later runs support a human decision
-without another alert.
+with the issue link and priority action. On edits and reopens, the comment can
+recommend a priority for a maintainer to consider.
 
 ## Routing and comment
 
