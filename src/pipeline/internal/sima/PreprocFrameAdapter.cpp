@@ -789,11 +789,23 @@ Status PreprocFrameAdapter::admitted(const VariantPreparer& preparer) {
   return {};
 }
 
+Error PreprocFrameAdapter::input_capacity_error(const char* field, std::size_t width,
+                                               std::size_t height, const char* fallback) const {
+  const auto& image_transform = policy_->prepared->image_transform;
+  if (image_transform && image_transform->dynamic_input()) {
+    return invalid(field, internal::resize_input_capacity_message(
+                              width, height, policy_->envelope.width, policy_->envelope.height));
+  }
+  return invalid(field, fallback);
+}
+
 Result<std::vector<TensorSpec>> PreprocFrameAdapter::input_specs(const Geometry& geometry) const {
   if (geometry.width == 0 || geometry.height == 0 || geometry.batch == 0 ||
-      geometry.width > policy_->envelope.width || geometry.height > policy_->envelope.height ||
       geometry.format != policy_->envelope.format || geometry.batch > policy_->envelope.batch)
     return invalid("input.geometry", "image exceeds its prepared capacity/format envelope");
+  if (geometry.width > policy_->envelope.width || geometry.height > policy_->envelope.height)
+    return input_capacity_error("input.geometry", geometry.width, geometry.height,
+                                "image exceeds its prepared capacity/format envelope");
   std::vector<TensorSpec> result;
   for (std::size_t i = 0; i < planes(geometry.format); ++i) {
     const bool chroma = i != 0;
@@ -1086,10 +1098,12 @@ Result<GstVideoInfo> PreprocFrameAdapter::parse_caps(const GstCaps* caps) const 
   gst_video_info_init(&info);
   if (!caps || !gst_caps_is_fixed(caps) || !gst_video_info_from_caps(&info, caps))
     return invalid("input.caps", "fixed raw-video geometry is required");
-  if (info.finfo->format != policy_->envelope.format || info.width <= 0 || info.height <= 0 ||
-      std::size_t(info.width) > policy_->envelope.width ||
-      std::size_t(info.height) > policy_->envelope.height)
+  if (info.finfo->format != policy_->envelope.format || info.width <= 0 || info.height <= 0)
     return invalid("input.caps", "video caps exceed the prepared format/capacity envelope");
+  if (std::size_t(info.width) > policy_->envelope.width ||
+      std::size_t(info.height) > policy_->envelope.height)
+    return input_capacity_error("input.caps", info.width, info.height,
+                                "video caps exceed the prepared format/capacity envelope");
   if (policy_->prepared->image_transform && !policy_->prepared->image_transform->dynamic_input() &&
       (std::size_t(info.width) != policy_->initial_geometry.width ||
        std::size_t(info.height) != policy_->initial_geometry.height))

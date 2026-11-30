@@ -69,6 +69,8 @@ private:
                                                   std::int64_t source_height, std::int64_t width,
                                                   std::int64_t height) const;
   Result<GstVideoInfo> parse_caps(const GstCaps*) const;
+  Error input_capacity_error(const char* field, std::size_t width, std::size_t height,
+                             const char* fallback) const;
   Result<std::vector<TensorSpec>> input_specs(const Geometry&) const;
   // Slot order belongs to the bound geometry capability, not the frame metadata.
   enum GeometryField {

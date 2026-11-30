@@ -2,10 +2,15 @@
 
 #include "nodes/sima/ImageTransform.h"
 
+#include <cstddef>
+#include <string>
+
 namespace simaai::neat {
 class Preproc;
 namespace internal {
 enum class ImageTransformMode { Resize, ColorConvert, Normalization };
+std::string resize_input_capacity_message(std::size_t width, std::size_t height,
+                                          std::size_t max_width, std::size_t max_height);
 // Immutable application policy, never a session, producer loan or numerical implementation.
 struct ImageTransformPolicy {
   ImageTransformMode mode = ImageTransformMode::Resize;

@@ -42,6 +42,16 @@ struct Preproc::PreprocConfigHolder {
 const internal::ImageTransformPolicy* internal::ImageTransformAccess::policy(const Preproc& node) {
   return node.config_holder_ ? node.config_holder_->image_transform.get() : nullptr;
 }
+
+std::string internal::resize_input_capacity_message(std::size_t width, std::size_t height,
+                                                    std::size_t max_width, std::size_t max_height) {
+  return "Resize input " + std::to_string(width) + "x" + std::to_string(height) +
+         " exceeds the prepared maximum of " + std::to_string(max_width) + "x" +
+         std::to_string(max_height) +
+         ". Set ResizeOptions.max_input_width and max_input_height before building the graph. "
+         "Unset limits use the first prepared input dimensions.";
+}
+
 void internal::ImageTransformAccess::set_policy(
     Preproc& node, std::shared_ptr<const internal::ImageTransformPolicy> policy) {
   if (!node.config_holder_ || node.config_holder_->has_config ||
@@ -589,7 +599,10 @@ void Preproc::materialize_config_from_input_contract(const InputContract& contra
       throw std::invalid_argument("Image transform: unsupported raw-image format");
     if ((policy->max_input_width > 0 && contract.width > policy->max_input_width) ||
         (policy->max_input_height > 0 && contract.height > policy->max_input_height))
-      throw std::invalid_argument("Resize input exceeds its authored capacity envelope");
+      throw std::invalid_argument(internal::resize_input_capacity_message(
+          contract.width, contract.height,
+          policy->max_input_width > 0 ? policy->max_input_width : contract.width,
+          policy->max_input_height > 0 ? policy->max_input_height : contract.height));
     if (config_holder_->has_config && opt_.input_img_type != format)
       throw std::invalid_argument(
           "Image transform input format is fixed per run; reprepare the graph");
