@@ -114,9 +114,10 @@ void check_output_pool_and_tuning_options() {
   options.memory_opt = true;
   const auto explicit_options = simaai::neat::SimaDecode(options).backend_fragment(0);
   require_contains(explicit_options, "dec-ip-cnt=3", "explicit input pool must be preserved");
-  require_contains(explicit_options, "decoder-tuning=low-memory",
-                   "explicit decoder tuning must be preserved");
-  require_contains(explicit_options, "memory-opt=true", "explicit memory policy must be preserved");
+  require(explicit_options.find("decoder-tuning") == std::string::npos,
+          "decoder tuning is validated, not sent: it has no effect on neatdecoder");
+  require(explicit_options.find("memory-opt") == std::string::npos,
+          "memory_opt has no effect and is not sent");
 }
 
 void check_sync_cache_rebuild_order() {

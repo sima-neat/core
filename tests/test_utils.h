@@ -7,8 +7,11 @@
 #include "pipeline/runtime/RunInternal.h"
 #endif
 
+#include <unistd.h>
+
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -85,6 +88,47 @@ inline void require_contains(const std::string& haystack, const std::string& nee
   if (haystack.find(needle) == std::string::npos) {
     throw std::runtime_error(msg + " (missing: " + needle + ")");
   }
+}
+
+// Runs fn with stderr redirected to a temporary file and returns what it wrote.
+inline std::string capture_stderr_text(const std::function<void()>& fn) {
+  std::fflush(stderr);
+  std::FILE* sink = std::tmpfile();
+  const int saved = sink ? ::dup(STDERR_FILENO) : -1;
+  if (saved < 0 || ::dup2(::fileno(sink), STDERR_FILENO) < 0) {
+    if (saved >= 0)
+      ::close(saved);
+    if (sink)
+      std::fclose(sink);
+    throw std::runtime_error("capture_stderr_text: cannot redirect stderr");
+  }
+  const auto restore = [&] {
+    std::fflush(stderr);
+    ::dup2(saved, STDERR_FILENO);
+    ::close(saved);
+  };
+  try {
+    fn();
+  } catch (...) {
+    restore();
+    std::fclose(sink);
+    throw;
+  }
+  restore();
+  std::string text;
+  std::rewind(sink);
+  for (int c = std::fgetc(sink); c != EOF; c = std::fgetc(sink))
+    text.push_back(static_cast<char>(c));
+  std::fclose(sink);
+  return text;
+}
+
+inline std::size_t count_text_occurrences(const std::string& text, const std::string& needle) {
+  std::size_t count = 0;
+  for (auto pos = text.find(needle); pos != std::string::npos;
+       pos = text.find(needle, pos + needle.size()))
+    ++count;
+  return count;
 }
 
 inline void require_neat_error(const std::function<void()>& fn, const std::string& expected_code,
