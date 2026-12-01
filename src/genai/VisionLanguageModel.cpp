@@ -275,10 +275,8 @@ void VisionLanguageModel::warmup(const GenerationRequest& request) {
   if (runtime.cache_count() != 0)
     return;
   // All slots are unassigned and no other caller can claim one until we return.
-  llima::GenerationOptions options;
-  options.callbacks.text = [](const std::string&, bool, bool) {};
   try {
-    (void)impl_->generate_locked(request, std::move(options));
+    (void)impl_->generate_locked(request, {});
   } catch (...) {
     runtime.clear_caches();
     throw;
@@ -308,9 +306,6 @@ void VisionLanguageModel::unset_lora() {
 }
 
 std::size_t VisionLanguageModel::cache_count() const {
-  std::unique_lock lock(impl_->operations, std::try_to_lock);
-  if (!lock.owns_lock())
-    throw internal::KVCacheBusyError("KV cache control requires an idle model");
   return impl_->runtime->cache_count();
 }
 

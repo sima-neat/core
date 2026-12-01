@@ -176,6 +176,7 @@ int main() {
     std::string text;
     bool final = false;
     while (const auto sample = stream.next()) {
+      require(model->cache_count() == 2, "Cache count was unavailable during streaming");
       text += sample->text;
       if (sample->is_final) {
         final = true;
