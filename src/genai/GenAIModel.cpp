@@ -16,13 +16,13 @@ struct GenAIModel::Impl {
   using ModelVariant = std::variant<VisionLanguageModel, ASRModel>;
 
   static ModelVariant make_model(internal::ModelLoadContext context) {
-    if (context.options.max_kv_cache_slots == 0)
-      throw std::invalid_argument("max_kv_cache_slots must be positive");
+    if (context.options.max_cache_slots == 0)
+      throw std::invalid_argument("max_cache_slots must be positive");
     switch (context.info.task) {
     case GenAITask::VisionLanguage:
       return internal::ModelAccess::vision(std::move(context));
     case GenAITask::ASR:
-      if (context.options.max_kv_cache_slots != 1)
+      if (context.options.max_cache_slots != 1)
         throw std::invalid_argument("Multiple KV caches are not supported for ASR models");
       return internal::ModelAccess::asr(std::move(context));
     }

@@ -22,7 +22,7 @@ slug: /develop-apps/development-workflow/genai-model/genai-server
 int main() {
   simaai::neat::genai::GenAIServer server;
   simaai::neat::genai::GenAIModelOptions llm_options;
-  llm_options.max_kv_cache_slots = 4;
+  llm_options.max_cache_slots = 4;
   server.add_model(
       "/media/nvme/llima/models/Qwen3-4B-Instruct-2507-GPTQ-a16w4",
       "llm",
@@ -42,7 +42,7 @@ import pyneat as neat
 
 server = neat.genai.GenAIServer()
 llm_options = neat.genai.GenAIModelOptions()
-llm_options.max_kv_cache_slots = 4
+llm_options.max_cache_slots = 4
 server.add_model(
     "/media/nvme/llima/models/Qwen3-4B-Instruct-2507-GPTQ-a16w4",
     "llm",
@@ -157,7 +157,7 @@ curl http://<modalix-ip>:9998/v1/chat/completions \
   }'
 ```
 
-モデルの上限は `GenAIModelOptions.max_kv_cache_slots` で設定します。既定値は 1 です。`cache_id` を省略するか `null` を指定すると、上限に含まれる名前なしコンテキストを使用します。空文字列や他の JSON 型には、ストリーミングの開始前に HTTP 400 を返します。コンテキストの自動削除はありません。満杯のときに新しい ID を非ストリーミングで要求すると、HTTP 429 とエラー型 `cache_capacity_error` を返します。ストリーミング開始後は、OpenAI 形式では SSE エラーにこの型が含まれ、`[DONE]` で終了します。Ollama 形式では、最終エラー行の `code` に `cache_capacity_error` が入ります。
+モデルの上限は `GenAIModelOptions.max_cache_slots` で設定します。既定値は 1 です。`cache_id` を省略するか `null` を指定すると、上限に含まれる名前なしコンテキストを使用します。空文字列や他の JSON 型には、ストリーミングの開始前に HTTP 400 を返します。コンテキストの自動削除はありません。満杯のときに新しい ID を非ストリーミングで要求すると、HTTP 429 とエラー型 `cache_capacity_error` を返します。ストリーミング開始後は、OpenAI 形式では SSE エラーにこの型が含まれ、`[DONE]` で終了します。Ollama 形式では、最終エラー行の `code` に `cache_capacity_error` が入ります。
 
 非ストリーミングの生成が成功すると、応答に `cache_created` が含まれます。OpenAI 形式では `usage.cached_prompt_tokens`、Ollama 形式では最上位の `cached_prompt_tokens` でトークン数を返します。どちらの形式もストリーミングの最終チャンクの最上位に `cache_created` と `cached_prompt_tokens` が含まれます。
 

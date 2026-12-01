@@ -828,7 +828,7 @@ int main(int argc, char** argv) {
     simaai::neat::genai::GenAIServer server(options);
     ServerGuard guard(server);
     simaai::neat::genai::GenAIModelOptions text_model_options;
-    text_model_options.max_kv_cache_slots = 2;
+    text_model_options.max_cache_slots = 2;
     server.add_model(text_model_dir, "llm", text_model_options);
     server.add_model(vlm_model_dir, "vlm");
     server.add_model(asr_model_dir, "asr");

@@ -37,8 +37,8 @@ class VisionLanguageModel;
 
 /// Options fixed when a model and its bounded sequence cache pool are loaded.
 struct GenAIModelOptions {
-  /// Includes the unnamed legacy context. Must be positive; no automatic eviction.
-  std::size_t max_kv_cache_slots = 1;
+  /// Maximum number of reusable generation contexts, including the unnamed context when used.
+  std::size_t max_cache_slots = 1;
 };
 
 /// A new context was requested while every cache slot was assigned.

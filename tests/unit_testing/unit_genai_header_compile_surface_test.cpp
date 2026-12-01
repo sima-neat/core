@@ -50,7 +50,7 @@ RUN_TEST("unit_genai_header_compile_surface_test", ([] {
            ImageList images;
            VisionLanguageOptions vision_language_options;
            SpeechTranscriberOptions speech_transcriber_options;
-           require(model_options.max_kv_cache_slots == 1U,
+           require(model_options.max_cache_slots == 1U,
                    "GenAIModelOptions should default to one KV cache slot");
            require(request.cache_id == "session-a", "GenerationRequest cache ID mismatch");
            require(request.language == "auto",

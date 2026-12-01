@@ -22,7 +22,7 @@ slug: /develop-apps/development-workflow/genai-model/genai-server
 int main() {
   simaai::neat::genai::GenAIServer server;
   simaai::neat::genai::GenAIModelOptions llm_options;
-  llm_options.max_kv_cache_slots = 4;
+  llm_options.max_cache_slots = 4;
   server.add_model(
       "/media/nvme/llima/models/Qwen3-4B-Instruct-2507-GPTQ-a16w4",
       "llm",
@@ -42,7 +42,7 @@ import pyneat as neat
 
 server = neat.genai.GenAIServer()
 llm_options = neat.genai.GenAIModelOptions()
-llm_options.max_kv_cache_slots = 4
+llm_options.max_cache_slots = 4
 server.add_model(
     "/media/nvme/llima/models/Qwen3-4B-Instruct-2507-GPTQ-a16w4",
     "llm",
@@ -158,7 +158,7 @@ curl http://<modalix-ip>:9998/v1/chat/completions \
   }'
 ```
 
-Ліміт моделі задається через `GenAIModelOptions.max_kv_cache_slots`. Типове значення — 1. Якщо пропустити `cache_id` або задати `null`, запит використовує безіменний контекст, який також враховується в ліміті. Порожній рядок або інший тип JSON призводить до HTTP 400 до початку потокової передачі. Контексти не витісняються автоматично. Непотоковий запит із новим ID за повного пулу отримує HTTP 429 із типом помилки `cache_capacity_error`. Після початку потокової передачі у форматі OpenAI помилка SSE містить цей тип, а потік завершується повідомленням `[DONE]`. У форматі Ollama останній рядок помилки містить `code` зі значенням `cache_capacity_error`.
+Ліміт моделі задається через `GenAIModelOptions.max_cache_slots`. Типове значення — 1. Якщо пропустити `cache_id` або задати `null`, запит використовує безіменний контекст, який також враховується в ліміті. Порожній рядок або інший тип JSON призводить до HTTP 400 до початку потокової передачі. Контексти не витісняються автоматично. Непотоковий запит із новим ID за повного пулу отримує HTTP 429 із типом помилки `cache_capacity_error`. Після початку потокової передачі у форматі OpenAI помилка SSE містить цей тип, а потік завершується повідомленням `[DONE]`. У форматі Ollama останній рядок помилки містить `code` зі значенням `cache_capacity_error`.
 
 Успішні непотокові відповіді генерації містять `cache_created`. У форматі OpenAI кількість токенів доступна як `usage.cached_prompt_tokens`, а у форматі Ollama — як `cached_prompt_tokens` на верхньому рівні. В обох форматах останній фрагмент потоку містить `cache_created` і `cached_prompt_tokens` на верхньому рівні.
 

@@ -445,9 +445,9 @@ def test_genai_top_level_and_namespace_aliases_exist():
     getattr(pyneat, "_graph")
 
   model_options = pyneat.GenAIModelOptions()
-  assert model_options.max_kv_cache_slots == 1
-  model_options.max_kv_cache_slots = 3
-  assert model_options.max_kv_cache_slots == 3
+  assert model_options.max_cache_slots == 1
+  model_options.max_cache_slots = 3
+  assert model_options.max_cache_slots == 3
 
   options = pyneat.genai.VisionLanguageOptions()
   options.system_prompt = "Answer exactly."
@@ -491,7 +491,7 @@ def test_genai_server_constructor_is_llima_backed():
     raise
   else:
     model_options = pyneat.genai.GenAIModelOptions()
-    model_options.max_kv_cache_slots = 2
+    model_options.max_cache_slots = 2
     with pytest.raises(ValueError, match="non-empty served name"):
       server.add_model(Path("/unused-model-path"), "", model_options)
     server.stop()
@@ -516,7 +516,7 @@ def test_genai_server_start_reports_port_in_use():
 def test_genai_direct_text_generation_and_streaming():
   try:
     model_options = pyneat.GenAIModelOptions()
-    model_options.max_kv_cache_slots = 2
+    model_options.max_cache_slots = 2
     model = pyneat.VisionLanguageModel(_text_model_dir(), model_options)
     assert not model.accepts_image()
 

@@ -22,7 +22,7 @@ slug: /develop-apps/development-workflow/genai-model/genai-server
 int main() {
   simaai::neat::genai::GenAIServer server;
   simaai::neat::genai::GenAIModelOptions llm_options;
-  llm_options.max_kv_cache_slots = 4;
+  llm_options.max_cache_slots = 4;
   server.add_model(
       "/media/nvme/llima/models/Qwen3-4B-Instruct-2507-GPTQ-a16w4",
       "llm",
@@ -42,7 +42,7 @@ import pyneat as neat
 
 server = neat.genai.GenAIServer()
 llm_options = neat.genai.GenAIModelOptions()
-llm_options.max_kv_cache_slots = 4
+llm_options.max_cache_slots = 4
 server.add_model(
     "/media/nvme/llima/models/Qwen3-4B-Instruct-2507-GPTQ-a16w4",
     "llm",
@@ -155,7 +155,7 @@ curl http://<modalix-ip>:9998/v1/chat/completions \
   }'
 ```
 
-模型容量由 `GenAIModelOptions.max_kv_cache_slots` 設定。預設值為 1。省略 `cache_id` 或將其設為 `null` 時，請求會使用同樣計入上限的未命名上下文。若值為空字串或其他 JSON 型別，則在串流開始前傳回 HTTP 400。上下文不會自動淘汰。容量已滿時，要求新 ID 的非串流請求會傳回 HTTP 429，錯誤型別為 `cache_capacity_error`。串流開始後，OpenAI 格式會在 SSE 錯誤中提供此型別，並以 `[DONE]` 結束。Ollama 格式則在最後一列錯誤中將 `code` 設為 `cache_capacity_error`。
+模型容量由 `GenAIModelOptions.max_cache_slots` 設定。預設值為 1。省略 `cache_id` 或將其設為 `null` 時，請求會使用同樣計入上限的未命名上下文。若值為空字串或其他 JSON 型別，則在串流開始前傳回 HTTP 400。上下文不會自動淘汰。容量已滿時，要求新 ID 的非串流請求會傳回 HTTP 429，錯誤型別為 `cache_capacity_error`。串流開始後，OpenAI 格式會在 SSE 錯誤中提供此型別，並以 `[DONE]` 結束。Ollama 格式則在最後一列錯誤中將 `code` 設為 `cache_capacity_error`。
 
 成功的非串流生成回應包含 `cache_created`。OpenAI 格式會在 `usage.cached_prompt_tokens` 回報權杖數，Ollama 格式則在最上層的 `cached_prompt_tokens` 回報權杖數。這兩種格式都會在最後一個串流區塊的最上層提供 `cache_created` 和 `cached_prompt_tokens`。
 

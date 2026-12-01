@@ -137,7 +137,7 @@ stable `cache_id` to every request in the same conversation or prompt context.
 
 ```cpp
 simaai::neat::genai::GenAIModelOptions options;
-options.max_kv_cache_slots = 4;
+options.max_cache_slots = 4;
 simaai::neat::genai::GenAIModel model(model_dir, options);
 
 simaai::neat::genai::GenerationRequest request;
@@ -156,7 +156,7 @@ std::cout << "cached prompt tokens="
 
 ```python
 options = neat.genai.GenAIModelOptions()
-options.max_kv_cache_slots = 4
+options.max_cache_slots = 4
 model = neat.genai.GenAIModel(model_dir, options)
 
 request = neat.genai.GenerationRequest()

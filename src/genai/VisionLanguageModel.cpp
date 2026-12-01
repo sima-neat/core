@@ -105,11 +105,11 @@ struct VisionLanguageModel::Impl {
     internal::ensure_llima_runtime_connected();
     runtime = std::make_unique<llima::VisionLanguageModel>(
         info.root, std::nullopt, std::nullopt, std::move(context.files),
-        llima::ModelOptions{context.options.max_kv_cache_slots});
+        llima::ModelOptions{context.options.max_cache_slots});
     if (info.draft_root) {
       llima::VisionLanguageModel draft(*info.draft_root, std::nullopt, std::nullopt,
                                        std::move(context.draft_files),
-                                       llima::ModelOptions{context.options.max_kv_cache_slots});
+                                       llima::ModelOptions{context.options.max_cache_slots});
       runtime->set_draft_vlm(&draft);
     }
     tool_call_format = runtime->tool_call_format();

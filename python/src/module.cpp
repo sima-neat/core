@@ -2207,7 +2207,7 @@ NB_MODULE(_pyneat_core, m) {
 
   nb::class_<simaai::neat::genai::GenAIModelOptions>(m, "GenAIModelOptions")
       .def(nb::init<>())
-      .def_rw("max_kv_cache_slots", &simaai::neat::genai::GenAIModelOptions::max_kv_cache_slots);
+      .def_rw("max_cache_slots", &simaai::neat::genai::GenAIModelOptions::max_cache_slots);
 
   nb::class_<simaai::neat::genai::ImageList>(m, "ImageList")
       .def(nb::init<>())

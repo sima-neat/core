@@ -96,7 +96,7 @@ int main() {
     std::cout << "GENAI_LLM model_dir=" << model_dir << "\n";
 
     simaai::neat::genai::GenAIModelOptions model_options;
-    model_options.max_kv_cache_slots = 2;
+    model_options.max_cache_slots = 2;
     simaai::neat::genai::VisionLanguageModel model(model_dir, model_options);
     require(!model.accepts_image(), "Text-only LLiMa model should not accept image input");
 

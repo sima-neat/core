@@ -27,7 +27,7 @@ model directory with a stable served name before starting the server:
 int main() {
   simaai::neat::genai::GenAIServer server;
   simaai::neat::genai::GenAIModelOptions llm_options;
-  llm_options.max_kv_cache_slots = 4;
+  llm_options.max_cache_slots = 4;
   server.add_model(
       "/media/nvme/llima/models/Qwen3-4B-Instruct-2507-GPTQ-a16w4",
       "llm",
@@ -47,7 +47,7 @@ import pyneat as neat
 
 server = neat.genai.GenAIServer()
 llm_options = neat.genai.GenAIModelOptions()
-llm_options.max_kv_cache_slots = 4
+llm_options.max_cache_slots = 4
 server.add_model(
     "/media/nvme/llima/models/Qwen3-4B-Instruct-2507-GPTQ-a16w4",
     "llm",
@@ -185,7 +185,7 @@ curl http://<modalix-ip>:9998/v1/chat/completions \
 ```
 
 The server keeps at most the number of contexts configured for that model with
-`GenAIModelOptions.max_kv_cache_slots`. The default is one. Omit `cache_id` or
+`GenAIModelOptions.max_cache_slots`. The default is one. Omit `cache_id` or
 set it to `null` to use the unnamed context, which also counts toward the limit.
 An empty string or another JSON type returns HTTP 400 before streaming begins.
 There is no automatic eviction. A non-streaming request for a new ID at

@@ -22,7 +22,7 @@ slug: /develop-apps/development-workflow/genai-model/genai-server
 int main() {
   simaai::neat::genai::GenAIServer server;
   simaai::neat::genai::GenAIModelOptions llm_options;
-  llm_options.max_kv_cache_slots = 4;
+  llm_options.max_cache_slots = 4;
   server.add_model(
       "/media/nvme/llima/models/Qwen3-4B-Instruct-2507-GPTQ-a16w4",
       "llm",
@@ -42,7 +42,7 @@ import pyneat as neat
 
 server = neat.genai.GenAIServer()
 llm_options = neat.genai.GenAIModelOptions()
-llm_options.max_kv_cache_slots = 4
+llm_options.max_cache_slots = 4
 server.add_model(
     "/media/nvme/llima/models/Qwen3-4B-Instruct-2507-GPTQ-a16w4",
     "llm",
@@ -153,7 +153,7 @@ curl http://<modalix-ip>:9998/v1/chat/completions \
   }'
 ```
 
-모델 한도는 `GenAIModelOptions.max_kv_cache_slots`로 설정합니다. 기본값은 1입니다. `cache_id`를 생략하거나 `null`로 설정하면 한도에 포함되는 이름 없는 컨텍스트를 사용합니다. 빈 문자열이나 다른 JSON 유형은 스트리밍을 시작하기 전에 HTTP 400을 반환합니다. 컨텍스트는 자동으로 제거되지 않습니다. 슬롯이 가득 찼을 때 새 ID로 비스트리밍 요청을 보내면 HTTP 429와 `cache_capacity_error` 오류 유형을 반환합니다. 스트리밍이 시작된 경우 OpenAI SSE 오류에 이 유형이 포함되며 `[DONE]`으로 끝납니다. Ollama 응답은 `code`가 `cache_capacity_error`인 오류 줄로 끝납니다.
+모델 한도는 `GenAIModelOptions.max_cache_slots`로 설정합니다. 기본값은 1입니다. `cache_id`를 생략하거나 `null`로 설정하면 한도에 포함되는 이름 없는 컨텍스트를 사용합니다. 빈 문자열이나 다른 JSON 유형은 스트리밍을 시작하기 전에 HTTP 400을 반환합니다. 컨텍스트는 자동으로 제거되지 않습니다. 슬롯이 가득 찼을 때 새 ID로 비스트리밍 요청을 보내면 HTTP 429와 `cache_capacity_error` 오류 유형을 반환합니다. 스트리밍이 시작된 경우 OpenAI SSE 오류에 이 유형이 포함되며 `[DONE]`으로 끝납니다. Ollama 응답은 `code`가 `cache_capacity_error`인 오류 줄로 끝납니다.
 
 성공한 비스트리밍 생성 응답에는 `cache_created`가 포함됩니다. OpenAI 응답은 `usage.cached_prompt_tokens`로, Ollama 응답은 최상위의 `cached_prompt_tokens`로 토큰 수를 반환합니다. 두 형식 모두 스트리밍의 마지막 청크 최상위에 `cache_created`와 `cached_prompt_tokens`를 포함합니다.
 
