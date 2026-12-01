@@ -95,15 +95,19 @@ Python では同じオプション型と、`pyneat.nodes.sima_voxelize`、
   報告した場合にのみ選択します。既定では `P` は最悪ケースのプランサイズで、
   プランが使用する長さを超えるバイトは書き込まれません。
 - **SimaBEVPool** は各セルのプラン点について `depth x context` を合計し、その和を
-  `quantization` で量子化します。`cells` にはプランの `nx` を設定します。`plan_format`
-  は未設定のままにします。ビルドの入力テンソルにプランがあれば、ノードは `SimaBEVPoolPlan`
-  が書いたプランのヘッダーが記録する形式を使い、なければ `V2` を使います。したがって
-  `SimaBEVPoolPlan` で `V1` を選ぶだけで十分です。プランのヘッダーと矛盾する明示的な
-  `plan_format` は、両方の形式を示して `misconfig.kernel_request` でビルドが失敗します。
-  実行時に初めて渡されるプランはノードの形式でなければならず、別の形式のプランは出力を
-  書き込む前に拒否されます（A65 では `misconfig.kernel_request`、EV74 は実行失敗のみを
-  報告します）。ビルド後に渡すプラン（フレーム間で差し替えるものを含む）は、ノードのビルドに使ったプラン
-  より小さくてはなりません。小さいプランはバインディングで `runtime.kernel_binding` として拒否されます。
+  `quantization` で量子化します。`cells` にはプランの `nx` を設定します。`plan_format` は
+  未設定のままにします。ノードは `SimaBEVPoolPlan` が書いたプランのヘッダーが記録する形式
+  を使うため、`SimaBEVPoolPlan` で `V1` を選ぶだけで十分です。ヘッダーはビルドの入力テン
+  ソルから読み取り、`SimaBEVPoolPlan` が `graphs::Combine` を通してプールに入力する場合は
+  最初に結合されたフレームから読み取ります。このときプールの入力は Combine の順序に並んだ
+  各フィールドのテンソルとなり、ノードはそのフレームでビルドされます。読み取れるプランの
+  ヘッダーがなければ、ノードは `V2` でビルドされます。プランのヘッダーと矛盾する明示的な
+  `plan_format` は、両方の形式を示して `misconfig.kernel_request` で拒否されます。拒否は
+  `Graph::build` で、結合されたプランでは最初に結合されたフレームで行われます。ビルド後
+  に渡すプラン（フレーム間で差し替えるものを含む）はノードの形式でなければならず、別の形
+  式のプランは出力を書き込む前に拒否されます（A65 では `misconfig.kernel_request`、EV74
+  は実行失敗のみを報告します）。また、ノードのビルドに使ったプランより小さくてはなりませ
+  ん。小さいプランはバインディングで `runtime.kernel_binding` として拒否されます。
   INT8 入力の場合は `quantization.multiplier` に
   `depth_scale * context_scale / output_scale` を設定します。既定の
   `SimaBEVPoolStorage::ChannelsLast` では、入力はカメラモデルが出力するとおり

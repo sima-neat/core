@@ -299,10 +299,10 @@ compile_node_contracts(const std::vector<std::shared_ptr<Node>>& nodes,
       stage.renderable = false;
       compiled.fully_renderable = false;
       if (diagnostics) {
+        if (diagnostics->errors.empty() && err == provider_err)
+          diagnostics->error_code = provider_code;
         diagnostics->errors.push_back("contract compiler: node kind '" + node->kind() +
                                       "' failed: " + err);
-        if (diagnostics->error_code.empty() && err == provider_err)
-          diagnostics->error_code = provider_code;
       }
       compiled_node_indices[node_index] = compiled.stages.size();
       compiled.stages.push_back(std::move(stage));

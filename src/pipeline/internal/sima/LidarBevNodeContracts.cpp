@@ -210,9 +210,8 @@ bool compile_bev_contract(const std::string& node_kind, const std::string& eleme
   return true;
 }
 
-// The format a plan in the build's input tensors records in its header (one
-// read-only map of its first eight bytes), or nullopt when there is no such
-// plan, it cannot be mapped, or its header is not a recognised BEV pool plan.
+// The format recorded by a plan in the build's input tensors (one read-only map of eight bytes);
+// nullopt when there is none, it cannot be mapped, or the header is unrecognised.
 std::optional<SimaBEVPoolPlanFormat> ingress_plan_format(const Sample& ingress_sample) {
   const auto tensors = tensors_from_sample(ingress_sample, true);
   if (tensors.size() != 3)
@@ -327,9 +326,8 @@ bool SimaBEVPool::compile_node_contract(const ContractCompileInput& input,
     const auto& upstream = resolve_inputs(input, kind(), ingress);
     const auto facts =
         bev_tensor_facts(upstream, ingress ? nullptr : input.immediate_upstream, kind());
-    // A plan in the build's input tensors states its own format, as SimaBEVPoolPlan
-    // wrote it; a plan from a compiled upstream stage, or first pushed at run time,
-    // is prepared for the declared format (V2 when unset) and checked by the kernel.
+    // Without a readable plan in the build's inputs, the declared format (V2 when unset) is
+    // prepared and the kernel checks the plan.
     auto options = opt_;
     options.plan_format = kr::resolve_bev_pool_plan_format(
         opt_.plan_format,

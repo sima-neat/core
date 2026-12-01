@@ -593,7 +593,8 @@ struct PipelineElementSpec {
 struct ManifestBuildDiagnostics {
   std::vector<std::string> warnings;
   std::vector<std::string> errors;
-  // The first failed stage's specific code; empty selects misconfig.pipeline_shape.
+  // The first error's specific code; empty (or a first error without one) selects
+  // misconfig.pipeline_shape.
   std::string error_code;
 };
 

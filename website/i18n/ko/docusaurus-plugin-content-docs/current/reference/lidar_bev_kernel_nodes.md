@@ -94,14 +94,17 @@ Python에서도 같은 옵션 형식과 `pyneat.nodes.sima_voxelize`,
   기본적으로 `P`는 최악의 경우 계획 크기이며, 계획이 사용한 길이를 넘는 바이트는
   쓰지 않습니다.
 - **SimaBEVPool**은 각 셀의 계획 점에 대해 `depth x context`를 합하고, 그 합을
-  `quantization`으로 양자화합니다. `cells`는 계획의 `nx`로 설정합니다. `plan_format`은
-  설정하지 마세요. 빌드 입력 텐서에 계획이 있으면 노드는 `SimaBEVPoolPlan`이 쓴 계획
-  헤더가 기록한 형식을, 없으면 `V2`를 사용하므로 `SimaBEVPoolPlan`에서 `V1`을 고르는
-  것으로 충분합니다. 계획 헤더와 모순되는 명시적 `plan_format`은 두 형식을 모두 밝히며
-  `misconfig.kernel_request`로 빌드가 실패합니다. 실행 중 처음 전달되는 계획은 노드의
-  형식이어야 하며, 다른 형식의 계획은 출력을 쓰기 전에 거부됩니다(A65에서는
-  `misconfig.kernel_request`, EV74는 실행 실패만 보고). 빌드 후 전달하는 계획(프레임 사이에 교체하는
-  계획 포함)은 노드를 빌드한 계획보다 작으면 안 되며, 더 작은 계획은 바인딩에서
+  `quantization`으로 양자화합니다. `cells`는 계획의 `nx`로 설정합니다. `plan_format`은 설정하지
+  마세요. 노드는 `SimaBEVPoolPlan`이 쓴 계획 헤더가 기록한 형식을 사용하므로
+  `SimaBEVPoolPlan`에서 `V1`을 고르는 것으로 충분합니다. 헤더는 빌드 입력 텐서에서 읽으며,
+  `SimaBEVPoolPlan`이 `graphs::Combine`을 통해 풀에 입력되는 경우에는 처음 결합된 프레임에서
+  읽습니다. 이때 풀의 입력은 Combine 순서대로 놓인 각 필드의 텐서이며, 노드는 그 프레임에서
+  빌드됩니다. 읽을 수 있는 계획 헤더가 없으면 노드는 `V2`로 빌드됩니다. 계획 헤더와 모순되는
+  명시적 `plan_format`은 두 형식을 모두 밝히며 `misconfig.kernel_request`로 거부됩니다.
+  `Graph::build`에서 거부되며, 결합된 계획이면 처음 결합된 프레임에서 거부됩니다. 빌드 후
+  전달하는 계획(프레임 사이에 교체하는 계획 포함)은 노드의 형식이어야 하며, 다른 형식의 계획은
+  출력을 쓰기 전에 거부됩니다(A65에서는 `misconfig.kernel_request`, EV74는 실행 실패만 보고).
+  또한 노드를 빌드한 계획보다 작으면 안 되며, 더 작은 계획은 바인딩에서
   `runtime.kernel_binding`으로 거부됩니다. INT8 입력이면
   `quantization.multiplier`를
   `depth_scale * context_scale / output_scale`로 설정합니다. 기본값인

@@ -677,7 +677,11 @@ GStreamer 域/程式碼僅用於除錯。在 `NeatError` 建立時，會添加�
 
 預設 `neatkernelrunner` 路徑透過版本化的 GStreamer 錯誤詳細資料，保留 Runtime 的
 標準錯誤類別、階段、欄位與選用核心規則／原因。圖準備使用相同診斷對應。
-Core 呈現失敗，不重複核心驗證，也不從錯誤文字推斷支援能力。
+Core 呈現失敗，不從錯誤文字推斷支援能力。
+Core 只在一種情況下修正 Runtime 類別：核心在寫入前拒絕輸入的執行失敗
+（`inputs[...]` 欄位上的 `InvalidShape` 或 `InvalidParameter`）會成為 `misconfig.kernel_request`，
+直到 Runner 將此類拒絕回報為 `invalid_request`（sima-neat/runner#64）。
+`SimaBEVPool` 也會在建置時讀取計畫標頭，以採用或檢查計畫格式。
 要求、不支援實作、綁定與相依失敗分別具有 `misconfig.kernel_request`、
 `misconfig.kernel_unsupported`、`runtime.kernel_binding` 與
 `runtime.kernel_dependency` 碼。缺少規則或階段資訊時保持無法取得。

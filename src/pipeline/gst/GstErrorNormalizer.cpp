@@ -701,16 +701,12 @@ NormalizedDiagnostic kernel_runner_failure(RawGstError raw) {
       category == "execution_failed" &&
       find_structured_detail(raw, {"runtime-phase"}) == "implementation_admission" &&
       find_structured_detail(raw, {"kernel-rule"}) == "memory.allocation_failed";
-  // A kernel that refuses an input's contents (InvalidShape or InvalidParameter on
-  // an inputs[...] field, as BEVPool does for a plan of another format) refuses it
-  // before writing any output. That is a request error, whether the Runtime
-  // reports it as invalid_request or, today, as execution_failed.
-  const auto phase = find_structured_detail(raw, {"runtime-phase"}).value_or("");
+  // Kernels refuse an input's contents before writing any output: a request error, though
+  // Runner reports it as execution_failed until sima-neat/runner#64.
   const auto kernel_code = find_structured_detail(raw, {"kernel-code"}).value_or("");
   const auto field = find_structured_detail(raw, {"runtime-field"}).value_or("");
   constexpr std::string_view kInvalidShape = "2", kInvalidParameter = "11"; // ProviderErrorCode
   const bool input_refused = category == "execution_failed" &&
-                             (phase.empty() || phase == "execution" || phase == "unavailable") &&
                              (kernel_code == kInvalidShape || kernel_code == kInvalidParameter) &&
                              field.rfind("inputs[", 0) == 0;
   const char* code = error_codes::kRuntimeElementFailed;
@@ -724,7 +720,7 @@ NormalizedDiagnostic kernel_runner_failure(RawGstError raw) {
   } else if (input_refused) {
     code = error_codes::kKernelRequest;
     title = "The kernel refused an input before writing any output.";
-    action = "Correct the reported input so it matches the prepared request; for SimaBEVPool, "
+    action = "Correct the reported input so it matches the prepared request. For SimaBEVPool, "
              "supply a plan of the format the Node was built for (its build plan's, or plan_format "
              "when set) and no smaller than its build plan.";
   } else if (category == "invalid_request") {

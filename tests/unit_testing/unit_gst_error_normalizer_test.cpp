@@ -118,13 +118,14 @@ RUN_TEST(
       // A kernel that refuses an input's contents before writing (a BEV pool plan
       // of another format) is a request error, not an accelerator fault, whether
       // the Runtime reports it as execution_failed or invalid_request (core#1528).
-      for (const auto* phase : {"execution", "unavailable"}) {
+      for (const auto* phase : {"execution", "unavailable", ""}) {
         auto raw = raw_error("neatkernelrunner", "gst-stream-error-quark", GST_STREAM_ERROR_FAILED,
                              "inputs[2]: BEVPool plan header records format 1; this call "
                              "expects format 2");
         raw.details["neat-diagnostic-id"] = "neatkernelrunner.failure";
         raw.details["runtime-category"] = "execution_failed";
-        raw.details["runtime-phase"] = phase;
+        if (*phase)
+          raw.details["runtime-phase"] = phase;
         raw.details["runtime-field"] = "inputs[2]";
         raw.details["kernel-code"] = "11"; // ProviderErrorCode::InvalidParameter
         const auto diagnostic = classify_gst_error(std::move(raw));
@@ -132,6 +133,8 @@ RUN_TEST(
         const auto text = render_diagnostic_body(diagnostic, false);
         require_contains(text, "Reason: inputs[2]: BEVPool plan header records format 1",
                          "an input refusal must keep the kernel's field and formats");
+        require_contains(text, "Correct the reported input so it matches the prepared request.",
+                         "an input refusal must give a generic correction first");
         require_contains(text, "plan of the format the Node was built for",
                          "an input refusal must say how to correct the plan");
         require_contains(text, "no smaller than its build plan",

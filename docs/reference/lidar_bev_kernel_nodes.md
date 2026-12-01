@@ -95,16 +95,19 @@ checked when the graph is built.
   admission reports that the geometry exceeds V2's limits. By default `P` is the
   worst-case plan size; bytes past the plan's used length are not written.
 - **SimaBEVPool** sums `depth x context` over each cell's plan points and quantizes the
-  sum with `quantization`. Set `cells` to the plan's `nx`. Leave `plan_format` unset:
-  the Node then takes the format that the plan's header records, as `SimaBEVPoolPlan`
-  wrote it, when the build's input tensors hold the plan, and `V2` otherwise, so choosing
-  `V1` on `SimaBEVPoolPlan` is enough. An explicit `plan_format` that the plan's header
-  contradicts fails the build with `misconfig.kernel_request`, naming both formats. A
-  plan first supplied at run time must have the Node's format; a plan of the other
-  format is refused before any output is written, as `misconfig.kernel_request` on A65
-  (EV74 reports only an execution failure). A plan supplied after the build, including one
-  swapped between frames, must also be no smaller than the plan the Node was built with: a
-  smaller plan is refused at binding, as `runtime.kernel_binding`. For INT8 inputs, set
+  sum with `quantization`. Set `cells` to the plan's `nx`. Leave `plan_format` unset: the Node
+  then takes the format that the plan's header records, as `SimaBEVPoolPlan` wrote it, so
+  choosing `V1` on `SimaBEVPoolPlan` is enough. It reads the header from the build's input
+  tensors or, when `SimaBEVPoolPlan` feeds the pool through `graphs::Combine`, from the first
+  joined frame: the pool's inputs are then the Combine fields' tensors in Combine order, and the
+  Node builds on that frame. Without a readable plan header, the Node is built for `V2`. An
+  explicit `plan_format` that the plan's header contradicts is refused with
+  `misconfig.kernel_request`, naming both formats: at `Graph::build`, or at the first joined
+  frame for a joined plan. A plan supplied after the build, including one swapped between
+  frames, must have the Node's format; a plan of the other format is refused before any output
+  is written, as `misconfig.kernel_request` on A65 (EV74 reports only an execution failure). It
+  must also be no smaller than the plan the Node was built with: a smaller plan is refused at
+  binding, as `runtime.kernel_binding`. For INT8 inputs, set
   `quantization.multiplier` to
   `depth_scale * context_scale / output_scale`. With the default
   `SimaBEVPoolStorage::ChannelsLast`, inputs arrive as `[N,fH,fW,D]` and `[N,fH,fW,C]`,

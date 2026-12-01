@@ -88,13 +88,16 @@ Python 提供相同的選項型別，以及 `pyneat.nodes.sima_voxelize`、
   幾何超出 V2 限制時才選用。根據預設，`P` 是最壞情況的計畫大小；計畫實際使用長度之後的
   位元組不會寫入。
 - **SimaBEVPool** 針對每個格子的計畫點加總 `depth x context`，再以 `quantization` 量化總和。
-  請將 `cells` 設為計畫的 `nx`，並讓 `plan_format` 保持未設定：建置的輸入張量含有計畫時，
-  節點會採用計畫標頭記錄的格式（即 `SimaBEVPoolPlan` 寫入的格式），否則採用 `V2`，因此只需在
-  `SimaBEVPoolPlan` 上選擇 `V1`。與計畫標頭矛盾的明確 `plan_format` 會使建置以
-  `misconfig.kernel_request` 失敗，並列出兩種格式。執行時才首次提供的計畫必須是節點的格式；
-  其他格式的計畫會在寫入任何輸出前被拒絕（A65 回報 `misconfig.kernel_request`，EV74 只回報
-  執行失敗）。建置後才提供的計畫（包括在影格之間替換的計畫）也不得小於建置節點時所用的計畫：
-  較小的計畫會在繫結時以 `runtime.kernel_binding` 被拒絕。INT8 輸入時將 `quantization.multiplier` 設為 `depth_scale * context_scale / output_scale`。使用預設的
+  請將 `cells` 設為計畫的 `nx`，並讓 `plan_format` 保持未設定：節點會採用計畫標頭記錄的格
+  式（即 `SimaBEVPoolPlan` 寫入的格式），因此只需在 `SimaBEVPoolPlan` 上選擇 `V1`。節點從
+  建置的輸入張量讀取標頭；若 `SimaBEVPoolPlan` 經由 `graphs::Combine` 提供給池化節點，則
+  從第一個合併的影格讀取，此時池化節點的輸入是依 Combine 順序排列的各欄位張量，節點也在該
+  影格上建置。沒有可讀取的計畫標頭時，節點會以 `V2` 建置。與計畫標頭矛盾的明確 `plan_format`
+  會以 `misconfig.kernel_request` 被拒絕，並列出兩種格式：於 `Graph::build` 時，或合併計
+  畫於第一個合併的影格時。建置後才提供的計畫（包括在影格之間替換的計畫）必須是節點的格式；
+  其他格式的計畫會在寫入任何輸出前被拒絕（A65 回報 `misconfig.kernel_request`，EV74 只回
+  報執行失敗）。它也不得小於建置節點時所用的計畫：較小的計畫會在繫結時以 `runtime.kernel_binding`
+  被拒絕。INT8 輸入時將 `quantization.multiplier` 設為 `depth_scale * context_scale / output_scale`。使用預設的
   `SimaBEVPoolStorage::ChannelsLast` 時，輸入會以相機模型產生的 `[N,fH,fW,D]` 與
   `[N,fH,fW,C]` 形式傳入。輸出會以帶有通道在後步幅的邏輯形狀 `[1,nZ*C,nX,nY]` 發布，
   因此其位元組為 NHWC `[1,nX,nY,nZ*C]`。`SimaBEVPoolStorage::Contiguous` 使用

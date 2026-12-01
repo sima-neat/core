@@ -54,13 +54,14 @@ struct SimaKernelQuantization {
 };
 
 /**
- * @brief Layout of a `SimaBEVPoolPlan` plan, which `SimaBEVPool` must be told.
+ * @brief Layout of a `SimaBEVPoolPlan` plan. `SimaBEVPool` takes it from the plan's header
+ * unless `SimaBEVPoolOptions::plan_format` is set.
  *
  * @ingroup nodes_sima
  */
 enum class SimaBEVPoolPlanFormat {
-  V1 = 1, ///< Points grouped by BEV cell.
-  V2 = 2, ///< Work tiles with planned cache loads, for EV74 `SimaBEVPool`.
+  V1 = 1, ///< Points grouped by BEV cell; for A65 pipelines that rebuild the plan every frame.
+  V2 = 2, ///< Work tiles with planned cache loads; the default, on A65 and EV74.
 };
 
 } // namespace simaai::neat

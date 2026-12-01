@@ -658,8 +658,9 @@ KernelRequestPlan bev_pool_request(const SimaBEVPoolOptions& opt,
   plan.parameters.push_back({"depth_zero_point", static_cast<std::int64_t>(opt.depth_zero_point)});
   plan.parameters.push_back(
       {"context_zero_point", static_cast<std::int64_t>(opt.context_zero_point)});
-  plan.parameters.push_back({"plan_format", static_cast<std::int64_t>(opt.plan_format.value_or(
-                                                SimaBEVPoolPlanFormat::V2))});
+  plan.parameters.push_back(
+      {"plan_format", static_cast<std::int64_t>(resolve_bev_pool_plan_format(
+                          opt.plan_format, std::nullopt, "the plan records format"))});
   append_quantization(plan.parameters, opt.quantization);
   // An INT8 sum of codes is real only through both input scales; BF16 sums are
   // real already. Without both scales the output scale is unknown.
