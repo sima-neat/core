@@ -409,7 +409,7 @@ InputOptions source_meta_input_options_for_node(const std::vector<std::shared_pt
   InputOptions opt;
   opt.buffer_name = buffer_name;
   opt.use_simaai_pool = true;
-  opt.memory_policy = InputMemoryPolicy::DSP;
+  opt.memory_policy = InputMemoryPolicy::Ev74;
 
   const OutputSpec spec = source_meta_output_spec_for_node(nodes[node_index]);
   if (spec.media_type == "video/x-raw" ||

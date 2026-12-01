@@ -267,7 +267,7 @@ int main() {
       src_opt.payload_type = PayloadType::Encoded;
       src_opt.format = FormatTag::H264;
       src_opt.caps_override = h264_caps;
-      src_opt.memory_policy = InputMemoryPolicy::DSP;
+      src_opt.memory_policy = InputMemoryPolicy::Ev74;
       src_opt.block = true;
 
       GstElement* pipeline = gst_pipeline_new("zero-copy-parent-lifetime");

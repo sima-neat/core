@@ -172,7 +172,7 @@ private:
 inline neat::InputOptions input_options() {
   neat::InputOptions result;
   result.payload_type = neat::PayloadType::Tensor;
-  result.memory_policy = neat::InputMemoryPolicy::DSP;
+  result.memory_policy = neat::InputMemoryPolicy::Ev74;
   result.pool_min_buffers = result.pool_max_buffers = 4;
   result.caps_override = "application/vnd.simaai.tensor, representation=(string)tensor-set, "
                          "storage=(string)tensorbuffer";

@@ -200,7 +200,7 @@ int main() {
     require(input_spec.memory == "SystemMemory", "SystemMemory policy should report SystemMemory");
 
     simaai::neat::InputOptions ev74_opt = appsrc_opt;
-    ev74_opt.memory_policy = simaai::neat::InputMemoryPolicy::DSP;
+    ev74_opt.memory_policy = simaai::neat::InputMemoryPolicy::Ev74;
     auto ev74_input = simaai::neat::nodes::Input(ev74_opt);
     const auto* ev74_provider =
         dynamic_cast<const simaai::neat::OutputSpecProvider*>(ev74_input.get());

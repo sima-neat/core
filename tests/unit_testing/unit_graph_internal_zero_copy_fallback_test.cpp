@@ -537,7 +537,7 @@ void require_device_preferred_input_ownership() {
   using namespace simaai::neat;
   ScopedEnv cap("SIMA_GRAPH_ZERO_COPY_BACKPRESSURE_CAP", "1");
   for (const auto allocation :
-       {InputMemoryPolicy::DSP, InputMemoryPolicy::Dms0, InputMemoryPolicy::SystemMemory}) {
+       {InputMemoryPolicy::Ev74, InputMemoryPolicy::Dms0, InputMemoryPolicy::SystemMemory}) {
     for (const bool dma : {false, true}) {
       for (const bool copy_input : {false, true}) {
         // No streaming worker: inspect ownership at queue admission. Only an
@@ -1112,7 +1112,7 @@ void require_owned_output_reenters_device_input_through_to() {
           "producer must publish one Owned CPU tensor");
   const Tensor owned = produced->tensors[0];
 
-  auto rejecting = build(InputMemoryPolicy::DSP, OutputMemory::Auto);
+  auto rejecting = build(InputMemoryPolicy::Ev74, OutputMemory::Auto);
   std::string error = "accepted";
   try {
     if (!rejecting.push(TensorList{owned})) {
@@ -1127,7 +1127,7 @@ void require_owned_output_reenters_device_input_through_to() {
   require(error.find("device-visible") != std::string::npos,
           "device-visible input must reject an Owned CPU tensor, got: " + error);
 
-  auto accepting = build(InputMemoryPolicy::DSP, OutputMemory::Auto);
+  auto accepting = build(InputMemoryPolicy::Ev74, OutputMemory::Auto);
   require(accepting.push(TensorList{owned.to({DeviceType::DSP, 0})}),
           "device-visible input must accept an Owned tensor copied with Tensor::to");
   const auto delivered = accepting.pull(5000);

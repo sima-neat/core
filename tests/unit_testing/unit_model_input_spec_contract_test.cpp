@@ -244,7 +244,7 @@ void check_ingress_memory_policy() {
   for (const auto& path : {cast_fixture.tar_path, require_yolov9_tar()}) {
     for (const auto* target : {"AUTO", "EV74", "A65"}) {
       const auto expected =
-          std::string(target) == "A65" ? InputMemoryPolicy::Dms0 : InputMemoryPolicy::DSP;
+          std::string(target) == "A65" ? InputMemoryPolicy::Dms0 : InputMemoryPolicy::Ev74;
       for (const bool advanced : {false, true}) {
         Model::Options options;
         options.preprocess.kind = InputKind::Tensor;

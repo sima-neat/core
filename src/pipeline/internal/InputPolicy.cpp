@@ -26,13 +26,13 @@ resolve_memory_policy_from_first_downstream_node(const std::vector<std::shared_p
     }
     if (kind == "Preproc" || kind == "Quant" || kind == "Tess" || kind == "QuantTess" ||
         kind == "CastTess") {
-      return {InputMemoryPolicy::DSP, true};
+      return {InputMemoryPolicy::Ev74, true};
     }
     if (kind == "ModelFragment") {
       return {InputMemoryPolicy::Dms0, true};
     }
     if (node->memory_contract() == MemoryContract::PreferDeviceZeroCopy) {
-      return {InputMemoryPolicy::DSP, false};
+      return {InputMemoryPolicy::Ev74, false};
     }
     return {};
   }
@@ -55,7 +55,7 @@ TensorCompatDims seed_compat_dims_from_spec(const SampleSpec& seed) {
 InputMemoryResolution resolve_input_memory(const InputOptions& options,
                                            const std::vector<std::shared_ptr<Node>>& nodes) {
   if (options.memory_policy != InputMemoryPolicy::Auto) {
-    return {options.memory_policy, options.memory_policy == InputMemoryPolicy::DSP ||
+    return {options.memory_policy, options.memory_policy == InputMemoryPolicy::Ev74 ||
                                        options.memory_policy == InputMemoryPolicy::Dms0};
   }
   if (!options.use_simaai_pool) {

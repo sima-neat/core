@@ -74,7 +74,7 @@ void assert_closed() {
 void check_invalid_dma_pool_releases_validation_pipeline(int minimum, int maximum) {
   reset_observation();
   InputOptions options;
-  options.memory_policy = InputMemoryPolicy::DSP;
+  options.memory_policy = InputMemoryPolicy::Ev74;
   options.pool_min_buffers = minimum;
   options.pool_max_buffers = maximum;
   Graph graph;

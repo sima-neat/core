@@ -220,7 +220,7 @@ neat::Graph graph_for(const Config& c, const neat::Sample& seed, int port) {
   input.pool_min_buffers = ep::kBuffers;
   input.pool_max_buffers = ep::kBuffers;
   input.memory_policy =
-      c.memory == "dma" ? neat::InputMemoryPolicy::DSP : neat::InputMemoryPolicy::SystemMemory;
+      c.memory == "dma" ? neat::InputMemoryPolicy::Ev74 : neat::InputMemoryPolicy::SystemMemory;
   input.fps_n = ep::kInputFps;
   if (c.passthrough()) {
     input.payload_type = neat::PayloadType::Encoded;

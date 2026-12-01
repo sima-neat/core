@@ -72,12 +72,9 @@ struct PreprocessMetaTemplate {
  */
 enum class InputMemoryPolicy {
   Auto = 0,     ///< Let Core infer or choose the default allocation target.
-  DSP,          ///< Allocate in DSP-accessible memory.
+  Ev74,         ///< Allocate in EV74-visible memory.
   Dms0,         ///< Allocate in DMS0 memory.
   SystemMemory, ///< Allocate in plain system memory.
-  Ev74
-  [[deprecated("Use InputMemoryPolicy::DSP. This name will be removed in a future release.")]] =
-      DSP,
 };
 
 /**
@@ -111,7 +108,7 @@ struct InputOptions {
   /// @deprecated Accepted for source compatibility. Use `memory_policy` instead:
   /// `false` maps to `InputMemoryPolicy::SystemMemory`; default SiMa allocation
   /// behavior maps to `InputMemoryPolicy::Auto`; explicit targets use
-  /// `InputMemoryPolicy::DSP` or `InputMemoryPolicy::Dms0`.
+  /// `InputMemoryPolicy::Ev74` or `InputMemoryPolicy::Dms0`.
   /// Older Graph JSON using this field is still accepted. New saved Graph JSON
   /// writes `memory_policy`.
   bool use_simaai_pool = true;

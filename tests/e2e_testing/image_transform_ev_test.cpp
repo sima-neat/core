@@ -655,7 +655,7 @@ void run_case(const std::string& label, const std::vector<Image>& inputs, const 
   InputOptions in;
   in.payload_type = PayloadType::Image;
   in.format = name(inputs[0].format);
-  in.memory_policy = InputMemoryPolicy::DSP;
+  in.memory_policy = InputMemoryPolicy::Ev74;
   in.pool_min_buffers = 3;
   in.pool_max_buffers = 3;
   graph.add(nodes::Input("image", in));
@@ -1166,7 +1166,7 @@ void encoder() {
   in.format = FormatTag::RGB;
   in.fps_n = Handoff::frame_rate;
   in.fps_d = 1;
-  in.memory_policy = InputMemoryPolicy::DSP;
+  in.memory_policy = InputMemoryPolicy::Ev74;
   graph.add(nodes::Input("image", in));
   ColorConvertOptions color;
   color.output_format = F::NV12;

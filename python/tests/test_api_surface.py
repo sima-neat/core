@@ -1729,7 +1729,6 @@ def test_memory_and_image_type_aliases_present():
     (pyneat.TensorMemory, "EV74", "DSP"),
     (pyneat.DeviceType, "SIMA_CVU", "DSP"),
     (pyneat.DeviceType, "SIMA_MLA", "MLA"),
-    (pyneat.InputMemoryPolicy, "Ev74", "DSP"),
     (pyneat.SimaKernelTarget, "A65", "CPU"),
     (pyneat.SimaKernelTarget, "EV74", "DSP"),
 ])

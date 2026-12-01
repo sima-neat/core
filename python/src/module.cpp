@@ -1542,7 +1542,7 @@ NB_MODULE(_pyneat_core, m) {
 
   nb::enum_<simaai::neat::InputMemoryPolicy>(m, "InputMemoryPolicy")
       .value("Auto", simaai::neat::InputMemoryPolicy::Auto)
-      .value("DSP", simaai::neat::InputMemoryPolicy::DSP)
+      .value("Ev74", simaai::neat::InputMemoryPolicy::Ev74)
       .value("Dms0", simaai::neat::InputMemoryPolicy::Dms0)
       .value("SystemMemory", simaai::neat::InputMemoryPolicy::SystemMemory);
 

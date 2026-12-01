@@ -69,7 +69,7 @@ model = pyneat.Model("segformer_b0_ade_512_mpk.tar.gz", options)
 ```cpp
 InputOptions input;
 input.payload_type = PayloadType::Tensor;
-input.memory_policy = InputMemoryPolicy::DSP;
+input.memory_policy = InputMemoryPolicy::Ev74;
 input.caps_override = "application/vnd.simaai.tensor, representation=(string)tensor-set, "
                       "storage=(string)tensorbuffer";
 

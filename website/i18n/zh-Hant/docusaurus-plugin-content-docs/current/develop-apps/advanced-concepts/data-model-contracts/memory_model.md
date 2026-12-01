@@ -31,7 +31,6 @@ Core 規劃儲存空間；Scheduler 透過 Runner 準備緩衝池。Runner 管�
 | `DeviceType::SIMA_MLA` | `DeviceType::MLA` |
 | `DeviceType::SIMA_APU` | `DeviceType::CPU` |
 | `tensor.cvu()` | `tensor.dsp()` |
-| `InputMemoryPolicy::Ev74` | `InputMemoryPolicy::DSP` |
 | `SimaKernelTarget::A65` | `SimaKernelTarget::CPU` |
 | `SimaKernelTarget::EV74` | `SimaKernelTarget::DSP` |
 

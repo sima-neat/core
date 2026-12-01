@@ -63,7 +63,7 @@ C++ 的 `nodes::ResizeArgMax(...)` 與 Python 的 `pyneat.nodes.resize_argmax(op
 ```cpp
 InputOptions input;
 input.payload_type = PayloadType::Tensor;
-input.memory_policy = InputMemoryPolicy::DSP;
+input.memory_policy = InputMemoryPolicy::Ev74;
 input.caps_override = "application/vnd.simaai.tensor, representation=(string)tensor-set, "
                       "storage=(string)tensorbuffer";
 

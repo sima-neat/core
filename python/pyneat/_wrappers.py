@@ -135,7 +135,6 @@ def _tensor_list_from_sequence(core, value, *, copy: bool = False, layout=None,
 def install_wrappers(core) -> None:
   _deprecate_enum_names(core.TensorMemory, EV74="DSP", A65="CPU")
   _deprecate_enum_names(core.DeviceType, SIMA_APU="CPU", SIMA_CVU="DSP", SIMA_MLA="MLA")
-  _deprecate_enum_names(core.InputMemoryPolicy, Ev74="DSP")
   _deprecate_enum_names(core.SimaKernelTarget, A65="CPU", EV74="DSP")
 
   raw_model_build = core.Model.build

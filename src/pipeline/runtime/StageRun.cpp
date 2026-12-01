@@ -1714,7 +1714,7 @@ InputOptions appsrc_for_tensor_wire(const simaai::neat::Tensor& input, const Wir
   if (wire_format.rfind("EVXX_", 0) == 0 || wire_format.rfind("EV74_", 0) == 0) {
     // Staged handoff for EVXX/EV74-packed tensors should preserve the EV-side ingress target.
     // Falling back to the generic ModelFragment=>DMS0 heuristic breaks standalone MLA ingress.
-    opt.memory_policy = InputMemoryPolicy::DSP;
+    opt.memory_policy = InputMemoryPolicy::Ev74;
   }
   return opt;
 }

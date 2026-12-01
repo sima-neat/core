@@ -73,7 +73,7 @@ RUN_TEST(
       input_opt.format = FormatTag::RGB;
       input_opt.width = 16;
       input_opt.height = 16;
-      input_opt.memory_policy = InputMemoryPolicy::DSP;
+      input_opt.memory_policy = InputMemoryPolicy::Ev74;
       const auto input_node = nodes::Input(input_opt);
       const auto output_a = nodes::Output("out_a");
       const auto output_b = nodes::Output("out_b");

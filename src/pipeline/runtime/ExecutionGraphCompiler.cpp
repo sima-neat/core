@@ -1104,7 +1104,7 @@ OutputSpec input_options_to_output_spec(const InputOptions& opt) {
   if (opt.memory_policy == InputMemoryPolicy::SystemMemory ||
       (!opt.use_simaai_pool && opt.memory_policy == InputMemoryPolicy::Auto)) {
     spec.memory = "SystemMemory";
-  } else if (opt.memory_policy == InputMemoryPolicy::DSP ||
+  } else if (opt.memory_policy == InputMemoryPolicy::Ev74 ||
              opt.memory_policy == InputMemoryPolicy::Dms0 ||
              opt.memory_policy == InputMemoryPolicy::Auto) {
     // Match Input::output_spec(): Auto with the default SiMa pool is a stable

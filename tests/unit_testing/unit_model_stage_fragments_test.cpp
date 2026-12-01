@@ -165,7 +165,7 @@ RUN_TEST(
           auto fragment = internal::ModelAccess::build_graph_fragment(overridden, route, &hints);
           require(hints.ingress_inputs.size() == 1U &&
                       hints.ingress_inputs.front().memory_policy == (std::string(target) == "EV74"
-                                                                         ? InputMemoryPolicy::DSP
+                                                                         ? InputMemoryPolicy::Ev74
                                                                          : InputMemoryPolicy::Dms0),
                   "fragment input memory must follow the route override, not the model default");
         }

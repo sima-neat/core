@@ -110,7 +110,7 @@ inline neat::InputOptions input_options(int width, int height, int batch = 1,
   result.height = height;
   result.max_height = height * batch;
   result.depth = result.max_depth = 1;
-  result.memory_policy = neat::InputMemoryPolicy::DSP;
+  result.memory_policy = neat::InputMemoryPolicy::Ev74;
   result.buffer_name = tensor_set ? "prev_image" : "input_image";
   result.pool_min_buffers = result.pool_max_buffers = 4;
   if (tensor_set)

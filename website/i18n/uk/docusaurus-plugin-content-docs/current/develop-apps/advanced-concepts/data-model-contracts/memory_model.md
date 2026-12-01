@@ -31,7 +31,6 @@ Core планує сховище; Scheduler готує його пули чер�
 | `DeviceType::SIMA_MLA` | `DeviceType::MLA` |
 | `DeviceType::SIMA_APU` | `DeviceType::CPU` |
 | `tensor.cvu()` | `tensor.dsp()` |
-| `InputMemoryPolicy::Ev74` | `InputMemoryPolicy::DSP` |
 | `SimaKernelTarget::A65` | `SimaKernelTarget::CPU` |
 | `SimaKernelTarget::EV74` | `SimaKernelTarget::DSP` |
 

@@ -101,7 +101,7 @@ void dynamic_preproc(const std::string& mode, bool benchmark) {
   InputOptions input_options;
   input_options.payload_type = PayloadType::Image;
   input_options.format = FormatTag::RGB;
-  input_options.memory_policy = InputMemoryPolicy::DSP;
+  input_options.memory_policy = InputMemoryPolicy::Ev74;
   graph.add(nodes::Input(input_options));
 
   PreprocOptions options;
@@ -262,7 +262,7 @@ int main(int argc, char** argv) {
     src_opt.is_live = true;
     src_opt.do_timestamp = true;
     src_opt.block = false;
-    src_opt.memory_policy = simaai::neat::InputMemoryPolicy::DSP;
+    src_opt.memory_policy = simaai::neat::InputMemoryPolicy::Ev74;
     src_opt.pool_min_buffers = env_int("SIMA_PREPROC_NUM_BUFFERS", 4);
     src_opt.pool_max_buffers = src_opt.pool_min_buffers;
     src_opt.buffer_name = "decoder";

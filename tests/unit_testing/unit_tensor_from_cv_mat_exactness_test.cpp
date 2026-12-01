@@ -25,7 +25,7 @@ RUN_TEST(
 
       // Exercise the common converter used by connected graph build and push.
       // Check real transport backing, not only the Tensor's device label.
-      for (const auto policy : {InputMemoryPolicy::Auto, InputMemoryPolicy::DSP}) {
+      for (const auto policy : {InputMemoryPolicy::Auto, InputMemoryPolicy::Ev74}) {
         for (const int type : {CV_8UC3, CV_8UC1, CV_32FC3}) {
           cv::Mat parent(5, 7, type);
           cv::randu(parent, cv::Scalar::all(0), cv::Scalar::all(100));

@@ -54,7 +54,7 @@ void check_contract(int width, int height) {
 
   n::InputOptions source;
   source.payload_type = n::PayloadType::Tensor;
-  source.memory_policy = n::InputMemoryPolicy::DSP;
+  source.memory_policy = n::InputMemoryPolicy::Ev74;
   source.width = source.max_width = width;
   source.height = source.max_height = height;
   const std::vector<std::shared_ptr<n::Node>> nodes{

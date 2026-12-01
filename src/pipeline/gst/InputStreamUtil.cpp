@@ -52,8 +52,8 @@ const char* input_memory_policy_name(InputMemoryPolicy policy) {
   switch (policy) {
   case InputMemoryPolicy::Auto:
     return "auto";
-  case InputMemoryPolicy::DSP:
-    return "dsp";
+  case InputMemoryPolicy::Ev74:
+    return "ev74";
   case InputMemoryPolicy::Dms0:
     return "dms0";
   case InputMemoryPolicy::SystemMemory:
@@ -1117,7 +1117,7 @@ ResolvedInputMemoryPolicy resolve_input_memory_policy(const InputOptions& opt) {
   resolved.target_flag = static_cast<std::uint64_t>(GST_SIMAAI_MEMORY_TARGET_EV74);
 
   switch (memory_policy) {
-  case InputMemoryPolicy::DSP:
+  case InputMemoryPolicy::Ev74:
     resolved.target_flag = static_cast<std::uint64_t>(GST_SIMAAI_MEMORY_TARGET_EV74);
     resolved.target_source = "policy";
     break;
@@ -1132,7 +1132,7 @@ ResolvedInputMemoryPolicy resolve_input_memory_policy(const InputOptions& opt) {
   case InputMemoryPolicy::Auto: {
     const std::string target_override =
         upper_copy(pipeline_internal::env_str("SIMA_INPUTSTREAM_TENSOR_TARGET", ""));
-    if (target_override == "DSP" || target_override == "EV74") {
+    if (target_override == "EV74") {
       resolved.target_flag = static_cast<std::uint64_t>(GST_SIMAAI_MEMORY_TARGET_EV74);
       resolved.target_source = "env";
     } else if (target_override == "DMS0") {
@@ -2039,7 +2039,7 @@ simaai::neat::Tensor tensor_from_cv_mat(const cv::Mat& mat, const InputOptions& 
   // it must not be silently promoted to device storage.
   const auto memory_policy =
       opt.memory_policy == InputMemoryPolicy::Auto
-          ? (opt.use_simaai_pool ? InputMemoryPolicy::DSP : InputMemoryPolicy::SystemMemory)
+          ? (opt.use_simaai_pool ? InputMemoryPolicy::Ev74 : InputMemoryPolicy::SystemMemory)
           : opt.memory_policy;
 
   if (geometry.kind == SampleMediaKind::RawVideo) {
@@ -2049,7 +2049,7 @@ simaai::neat::Tensor tensor_from_cv_mat(const cv::Mat& mat, const InputOptions& 
       pf = simaai::neat::ImageSpec::PixelFormat::RGB;
     if (fmt == "GRAY8")
       pf = simaai::neat::ImageSpec::PixelFormat::GRAY8;
-    if (memory_policy == InputMemoryPolicy::DSP) {
+    if (memory_policy == InputMemoryPolicy::Ev74) {
       return simaai::neat::from_cv_mat(mat, pf, simaai::neat::TensorMemory::DSP);
     }
     if (memory_policy == InputMemoryPolicy::Dms0) {
@@ -2083,9 +2083,9 @@ simaai::neat::Tensor tensor_from_cv_mat(const cv::Mat& mat, const InputOptions& 
                            static_cast<int64_t>(holder->elemSize()),
                            static_cast<int64_t>(holder->elemSize1())};
     }
-    if (memory_policy == InputMemoryPolicy::DSP || memory_policy == InputMemoryPolicy::Dms0) {
-      const Device target = memory_policy == InputMemoryPolicy::DSP ? Device{DeviceType::DSP, 0}
-                                                                    : Device{DeviceType::MLA, 0};
+    if (memory_policy == InputMemoryPolicy::Ev74 || memory_policy == InputMemoryPolicy::Dms0) {
+      const Device target = memory_policy == InputMemoryPolicy::Ev74 ? Device{DeviceType::DSP, 0}
+                                                                     : Device{DeviceType::MLA, 0};
       const std::size_t device_bytes = out.dense_bytes_tight();
       if (device_bytes == 0U) {
         throw std::runtime_error(tag + ": unable to determine dense byte size for device tensor");

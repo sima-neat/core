@@ -204,7 +204,7 @@ public:
     gst_caps_unref(caps);
     InputOptions input;
     input.memory_policy =
-        device_allocator ? InputMemoryPolicy::DSP : InputMemoryPolicy::SystemMemory;
+        device_allocator ? InputMemoryPolicy::Ev74 : InputMemoryPolicy::SystemMemory;
     input.do_timestamp = false;
     InputStreamOptions options;
     options.copy_input = false;

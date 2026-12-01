@@ -399,7 +399,7 @@ void physical_authority_contract() {
                                                      std::make_shared<TrackDescriptor>(descriptor)};
   InputOptions public_input;
   public_input.payload_type = PayloadType::Tensor;
-  public_input.memory_policy = InputMemoryPolicy::DSP;
+  public_input.memory_policy = InputMemoryPolicy::Ev74;
   for (const auto& consumer : consumers) {
     const std::vector<std::shared_ptr<Node>> nodes{std::make_shared<Input>(public_input), consumer};
     const auto context_name = consumer->kind() + " public input: ";
