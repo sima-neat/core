@@ -212,8 +212,9 @@ static void test_neatdecoder_failure() {
 
 static void test_neatencoder_dynamic_caps() {
   setenv("SIMA_NEATENCODER_ALLOW_CAPS_CHANGE", "1", 1);
-  const int in_w = 32;
-  const int in_h = 32;
+  // Both sizes at or above the AVC encode minimum of 128x96; the codec library refuses less.
+  const int in_w = 160;
+  const int in_h = 128;
 
   simaai::neat::InputOptions src_opt;
   src_opt.payload_type = simaai::neat::PayloadType::Image;
@@ -226,7 +227,7 @@ static void test_neatencoder_dynamic_caps() {
 
   Graph p;
   p.add(Input(src_opt));
-  p.add(H264EncodeSima(/*w=*/64, /*h=*/64, /*fps=*/30));
+  p.add(H264EncodeSima(/*w=*/320, /*h=*/240, /*fps=*/30));
   p.add(Output(simaai::neat::OutputOptions::Latest()));
 
   simaai::neat::Tensor input = make_nv12_tensor(in_w, in_h);
@@ -262,19 +263,12 @@ int main() {
       std::cout << "[SKIP] neatobjectdecode element missing\n";
     }
 
-    if (simaai::neat::element_exists("neatdecoder")) {
-      test_neatdecoder_failure();
-      ran_any = true;
-    } else {
-      std::cout << "[SKIP] neatdecoder element missing\n";
-    }
-
-    if (simaai::neat::element_exists("neatencoder")) {
-      test_neatencoder_dynamic_caps();
-      ran_any = true;
-    } else {
-      std::cout << "[SKIP] neatencoder element missing\n";
-    }
+    // The codec elements are required: a missing one fails this strict test.
+    require(simaai::neat::element_exists("neatdecoder"), "neatdecoder element missing");
+    test_neatdecoder_failure();
+    require(simaai::neat::element_exists("neatencoder"), "neatencoder element missing");
+    test_neatencoder_dynamic_caps();
+    ran_any = true;
 
     if (!ran_any) {
       return fail_test("no target plugins available for failure-message tests");

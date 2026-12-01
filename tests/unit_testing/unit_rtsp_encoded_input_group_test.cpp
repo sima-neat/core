@@ -82,14 +82,11 @@ void require_throws_with(const std::function<void()>& fn, const std::string& nee
   throw std::runtime_error(label + ": expected exception");
 }
 
+// Strict lane: a missing decoder or a backend render failure fails the test, never skips it.
 std::optional<std::string> describe_backend_if_available(const Graph& graph,
                                                          const std::string& label) {
-  try {
-    return graph.describe_backend(false);
-  } catch (const std::exception& e) {
-    std::cout << "[INFO] " << label << ": backend checks skipped: " << e.what() << "\n";
-    return std::nullopt;
-  }
+  require(simaai::neat::element_exists("neatdecoder"), label + ": neatdecoder is required");
+  return graph.describe_backend(false);
 }
 
 simaai::neat::nodes::groups::RtspEncodedInputOptions make_h264_encoded_options() {
