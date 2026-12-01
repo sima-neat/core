@@ -63,6 +63,33 @@ void require_element_names(const std::vector<std::string>& actual,
   }
 }
 
+// Must run first: each deprecation warning is printed once per process.
+void check_deprecated_options_warn_once() {
+  const std::string quiet = capture_stderr_text([] {
+    (void)simaai::neat::SimaDecode().backend_fragment(0);
+    (void)simaai::neat::H264Decode(2, "NV12", "", true).backend_fragment(0);
+  });
+  require(quiet.find("deprecated") == std::string::npos, "default options must not warn");
+
+  simaai::neat::SimaDecodeOptions opt;
+  opt.decoder_tuning = "low-memory";
+  opt.memory_opt = true;
+  std::string fragment;
+  const std::string warned = capture_stderr_text([&] {
+    for (int i = 0; i < 2; ++i) {
+      fragment = simaai::neat::SimaDecode(opt).backend_fragment(0);
+      (void)simaai::neat::H264Decode(2, "NV12", "", true, "", -1, -1, 30);
+    }
+  });
+  for (const auto* field : {"decoder_tuning", "memory_opt"}) {
+    require(count_text_occurrences(warned, std::string("[WARN] ") + field) == 1,
+            std::string(field) + " must warn exactly once per process: " + warned);
+  }
+  require(warned.find("dec_fps") == std::string::npos, "dec_fps reaches the decoder: no warning");
+  require_not_contains(fragment, "memory-opt", "memory_opt has no effect and is not sent");
+  require_not_contains(fragment, "decoder-tuning", "decoder_tuning has no effect and is not sent");
+}
+
 void check_pool_counts_refused_at_construction() {
   for (const int count : {1, 101, 1000}) {
     for (const bool input : {false, true}) {
@@ -219,8 +246,8 @@ void check_decoder_controls() {
   }
   options.input_buffers = 2;
   options.num_buffers = 4;
-  // Canonical presets, decoder aliases, mixed case and surrounding whitespace are all accepted
-  // and forwarded with the caller's spelling.
+  // Canonical presets, decoder aliases, mixed case and surrounding whitespace are all accepted;
+  // neatdecoder ignores the setting (scheduler gstneatdecoder.cpp:3704-3716), so none is sent.
   for (const auto* tuning :
        {"default", "auto", "low-memory", "throughput-low-latency", "Auto", "LOW-MEMORY",
         "low_memory", "memory", "throughput_low_latency", "throughput", "low-latency-throughput",
@@ -229,7 +256,7 @@ void check_decoder_controls() {
     const auto fragment = simaai::neat::SimaDecode(options).backend_fragment(0);
     require_contains(fragment, "dec-ip-cnt=2", "compressed input override missing");
     require_contains(fragment, "num-buffers=4", "output override missing");
-    require_contains(fragment, std::string("decoder-tuning=") + tuning, "tuning override missing");
+    require_not_contains(fragment, "decoder-tuning", "tuning must not be sent");
   }
   options.out_format = simaai::neat::FormatTag::I420;
   require_contains(simaai::neat::SimaDecode(options).backend_fragment(0), "zero-copy-output=false",
@@ -426,6 +453,7 @@ void check_h264_decode_wrapper_compatibility() {
 
 int main() {
   try {
+    check_deprecated_options_warn_once();
     check_pool_counts_refused_at_construction();
     check_default_h264_raw_output();
     check_avc_alias_uses_canonical_backend_name();
