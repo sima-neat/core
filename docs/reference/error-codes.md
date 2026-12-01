@@ -41,7 +41,9 @@ point as before. So do invalid options of the video groups `RtspEncodedInput`, `
 `HttpMjpegDecodedInput`, and `VideoSender`, and of the factories `SimaEncode`, `RTSPInput`
 (`pyneat.nodes.rtsp_input`), `HttpSource` (`pyneat.nodes.http_source`), and `MultipartJpegDemux`
 (`pyneat.nodes.multipart_jpeg_demux`). `normalize_multipart_header_capture()` still throws
-`std::invalid_argument`. In Python, replace `RuntimeError`-only or `ValueError`-only handlers for
+`std::invalid_argument`. `SimaDecode`, `H264Decode` and the decoded input groups also raise
+`NeatError` with `misconfig.option_out_of_range` for an unsupported raw `out_format` and for a
+positive decoder pool count outside 2 to 100. In Python, replace `RuntimeError`-only or `ValueError`-only handlers for
 these submission and option errors with `except pyneat.NeatError` and branch on `error_code`. In
 C++, catch `NeatError` and read `report().error_code`; `std::invalid_argument` no longer catches
 these failures, but `std::runtime_error` still does.

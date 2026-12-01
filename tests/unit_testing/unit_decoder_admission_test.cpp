@@ -89,14 +89,9 @@ void check_zero_copy_policy_is_producer_owned() {
                    "an explicit compatibility request must retain its adapter");
 
   options.raw_output = true;
-  try {
-    (void)simaai::neat::SimaDecode(options).backend_fragment(0);
-  } catch (const std::invalid_argument& error) {
-    require_contains(error.what(), "raw_output supports only NV12 or I420",
-                     "direct output must preserve format validation");
-    return;
-  }
-  throw std::runtime_error("direct output accepted an unsupported RGB format");
+  require_neat_error([&] { (void)simaai::neat::SimaDecode(options); },
+                     "misconfig.option_out_of_range",
+                     "raw_output supports only NV12 or I420 (or NV16 for JPEG/MJPEG), got RGB");
 }
 
 void check_output_pool_and_tuning_options() {

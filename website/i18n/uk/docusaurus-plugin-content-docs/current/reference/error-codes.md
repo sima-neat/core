@@ -38,7 +38,8 @@ Neat повідомляє про типізовані збої через `NeatE
 `RtspEncodedInput`, `RtspDecodedInput`, `HttpMjpegDecodedInput` і `VideoSender` та фабрик
 `SimaEncode`, `RTSPInput` (`pyneat.nodes.rtsp_input`), `HttpSource` (`pyneat.nodes.http_source`) і
 `MultipartJpegDemux` (`pyneat.nodes.multipart_jpeg_demux`). `normalize_multipart_header_capture()`
-і далі кидає `std::invalid_argument`. У Python замініть обробники, які перехоплюють лише `RuntimeError` або `ValueError`
+і далі кидає `std::invalid_argument`.
+`SimaDecode`, `H264Decode` і вхідні групи з декодуванням також кидають `NeatError` з кодом `misconfig.option_out_of_range` для непідтримуваного raw `out_format` і для додатного розміру пулу декодера поза межами 2–100. У Python замініть обробники, які перехоплюють лише `RuntimeError` або `ValueError`
 для цих помилок подання даних і параметрів, на `except pyneat.NeatError` і розрізняйте їх за `error_code`. У C++
 перехоплюйте `NeatError` і читайте `report().error_code`: `std::invalid_argument` більше
 не перехоплює ці помилки, але `std::runtime_error` і далі їх перехоплює.

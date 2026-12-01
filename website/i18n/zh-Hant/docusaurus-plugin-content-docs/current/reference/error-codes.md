@@ -35,7 +35,8 @@ Neat 透過 `NeatError` 和 `PullError` 呈現類型錯誤。 每次錯誤都會
 `RtspEncodedInput`、`RtspDecodedInput`、`HttpMjpegDecodedInput`、`VideoSender`，以及工廠函式
 `SimaEncode`、`RTSPInput`（`pyneat.nodes.rtsp_input`）、`HttpSource`（`pyneat.nodes.http_source`）、
 `MultipartJpegDemux`（`pyneat.nodes.multipart_jpeg_demux`）的無效選項也是如此。
-`normalize_multipart_header_capture()` 仍會擲出 `std::invalid_argument`。在 Python 中，若原本只捕捉 `RuntimeError` 或 `ValueError` 來處理這些
+`normalize_multipart_header_capture()` 仍會擲出 `std::invalid_argument`。
+`SimaDecode`、`H264Decode` 與解碼輸入群組在遇到不支援的 raw `out_format`，以及超出 2 至 100 的正值解碼器集區數量時，也會擲出帶有 `misconfig.option_out_of_range` 的 `NeatError`。在 Python 中，若原本只捕捉 `RuntimeError` 或 `ValueError` 來處理這些
 提交或選項錯誤，請改用 `except pyneat.NeatError` 並依 `error_code` 分流。在 C++ 中，請捕捉
 `NeatError` 並讀取 `report().error_code`；`std::invalid_argument` 不再捕捉這些錯誤，
 但 `std::runtime_error` 仍可捕捉。
