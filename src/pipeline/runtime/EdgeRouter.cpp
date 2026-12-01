@@ -1,5 +1,4 @@
 #include "EdgeRouter.h"
-#include "builder/NodeContractProvider.h"
 #include "pipeline/internal/EnvUtil.h"
 #include "pipeline/internal/RealtimeLinkOptions.h"
 #include "pipeline/internal/RealtimeFrameCredit.h"
@@ -338,20 +337,6 @@ void apply_link_stream_id(const ExecutionGraphRuntime& runtime, std::size_t edge
   }
 }
 
-// A kernel node reads one dense tensor set. A Bundle carries no tensor-set
-// metadata, so it could never reach one; a joined producer (graphs::Combine
-// into a SimaBEVPool, say) means the fields' tensors in Combine order.
-bool segment_reads_one_kernel_tensor_set(const PipelineSegmentPlan& segment) {
-  for (const auto& node : segment.nodes) {
-    if (!node || node->kind() == "Input") {
-      continue;
-    }
-    const auto* provider = dynamic_cast<const NodeContractProvider*>(node.get());
-    return provider && provider->contract_definition().plugin_kind == "kernel";
-  }
-  return false;
-}
-
 bool append_field_tensors(const simaai::neat::Sample& field, TensorList* out) {
   switch (field.kind) {
   case SampleKind::Tensor:
@@ -383,10 +368,8 @@ bool append_field_tensors(const simaai::neat::Sample& field, TensorList* out) {
 }
 
 // Leaves the sample untouched unless every field is a tensor payload.
-void flatten_bundle_for_kernel_segment(const PipelineSegmentPlan& segment,
-                                       simaai::neat::Sample& sample) {
-  if (sample.kind != SampleKind::Bundle || sample.fields.empty() ||
-      !segment_reads_one_kernel_tensor_set(segment)) {
+void flatten_bundle_into_tensor_set(simaai::neat::Sample& sample) {
+  if (sample.kind != SampleKind::Bundle || sample.fields.empty()) {
     return;
   }
   TensorList tensors;
@@ -1176,7 +1159,9 @@ bool EdgeRouter::dispatch_to_target(const DownstreamTarget& target, Sample&& sam
 
     auto& pipe = *runtime_->pipelines[target.index];
     // Before the lazy build: the segment compiles from, and runs on, the same tensor set.
-    flatten_bundle_for_kernel_segment(pipe.seg, sample);
+    if (pipe.transport.flattens_bundle_input) {
+      flatten_bundle_into_tensor_set(sample);
+    }
     auto& telemetry = pipe.transport.telemetry;
     std::string build_err;
     const auto ensure_start = std::chrono::steady_clock::now();
