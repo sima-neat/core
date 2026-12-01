@@ -725,7 +725,8 @@ NormalizedDiagnostic kernel_runner_failure(RawGstError raw) {
     code = error_codes::kKernelRequest;
     title = "The kernel refused an input before writing any output.";
     action = "Correct the reported input so it matches the prepared request; for SimaBEVPool, "
-             "supply a plan of the format the Node was built for (V2 unless plan_format says V1).";
+             "supply a plan of the format the Node was built for (its build plan's, or plan_format "
+             "when set) and no smaller than its build plan.";
   } else if (category == "invalid_request") {
     code = error_codes::kKernelRequest;
     title = "The kernel request violates its operation contract.";

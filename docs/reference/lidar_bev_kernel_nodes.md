@@ -102,7 +102,9 @@ checked when the graph is built.
   contradicts fails the build with `misconfig.kernel_request`, naming both formats. A
   plan first supplied at run time must have the Node's format; a plan of the other
   format is refused before any output is written, as `misconfig.kernel_request` on A65
-  (EV74 reports only an execution failure). For INT8 inputs, set
+  (EV74 reports only an execution failure). A plan supplied after the build, including one
+  swapped between frames, must also be no smaller than the plan the Node was built with: a
+  smaller plan is refused at binding, as `runtime.kernel_binding`. For INT8 inputs, set
   `quantization.multiplier` to
   `depth_scale * context_scale / output_scale`. With the default
   `SimaBEVPoolStorage::ChannelsLast`, inputs arrive as `[N,fH,fW,D]` and `[N,fH,fW,C]`,

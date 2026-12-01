@@ -134,6 +134,8 @@ RUN_TEST(
                          "an input refusal must keep the kernel's field and formats");
         require_contains(text, "plan of the format the Node was built for",
                          "an input refusal must say how to correct the plan");
+        require_contains(text, "no smaller than its build plan",
+                         "an input refusal must say the plan must fit the prepared size");
       }
       for (const auto& [field, code] : {std::pair{"outputs[0]", "11"}, std::pair{"inputs[2]", "6"},
                                         std::pair{"inputs[0]", ""}}) {
