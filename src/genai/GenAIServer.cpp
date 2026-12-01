@@ -84,6 +84,13 @@ nlohmann::json generation_error(const std::exception& error) {
   return body;
 }
 
+std::string ollama_stream_error(const std::exception& error) {
+  nlohmann::json body = {{"error", error.what()}, {"done", true}};
+  if (dynamic_cast<const KVCacheCapacityError*>(&error))
+    body["code"] = "cache_capacity_error";
+  return body.dump() + "\n";
+}
+
 void set_error(httplib::Response& res, const std::exception& error) {
   set_json(res, generation_error(error),
            dynamic_cast<const KVCacheCapacityError*>(&error) ? 429
@@ -329,7 +336,8 @@ std::string chat_chunk(const std::string& model_name, const std::string& complet
   chunk["created"] = created;
   chunk["model"] = model_name;
   if (metrics.has_value()) {
-    add_cache_metrics(chunk, *metrics);
+    if (finish_reason.has_value())
+      add_cache_metrics(chunk, *metrics);
     if (metrics->time_to_first_token_s > 0.0) {
       chunk["ttft"] = metrics->time_to_first_token_s;
     }
@@ -369,7 +377,6 @@ std::string chat_tool_call_chunk(const std::string& model_name, const std::strin
   chunk["object"] = "chat.completion.chunk";
   chunk["created"] = created;
   chunk["model"] = model_name;
-  add_cache_metrics(chunk, metrics);
   if (metrics.time_to_first_token_s > 0.0) {
     chunk["ttft"] = metrics.time_to_first_token_s;
   }
@@ -419,7 +426,8 @@ std::string completion_chunk(const std::string& model_name, const std::string& c
   chunk["created"] = created;
   chunk["model"] = model_name;
   if (metrics.has_value()) {
-    add_cache_metrics(chunk, *metrics);
+    if (finish_reason.has_value())
+      add_cache_metrics(chunk, *metrics);
     if (metrics->time_to_first_token_s > 0.0) {
       chunk["ttft"] = metrics->time_to_first_token_s;
     }
@@ -501,7 +509,8 @@ std::string ollama_chat_line(const std::string& model_name, const std::string& t
     body["done_reason"] = finish_reason.value_or("stop");
   }
   if (metrics.has_value()) {
-    add_cache_metrics(body, *metrics);
+    if (done)
+      add_cache_metrics(body, *metrics);
     if (metrics->time_to_first_token_s > 0.0) {
       body["ttft"] = metrics->time_to_first_token_s;
     }
@@ -530,7 +539,8 @@ std::string ollama_generate_line(const std::string& model_name, const std::strin
     body["done_reason"] = finish_reason.value_or("stop");
   }
   if (metrics.has_value()) {
-    add_cache_metrics(body, *metrics);
+    if (done)
+      add_cache_metrics(body, *metrics);
     if (metrics->time_to_first_token_s > 0.0) {
       body["ttft"] = metrics->time_to_first_token_s;
     }
@@ -854,12 +864,6 @@ struct GenAIServer::Impl {
     http.Post("/unset_lora", [this](const httplib::Request& req, httplib::Response& res) {
       handle_lora(req, res, false);
     });
-    http.Post("/remove_cache", [this](const httplib::Request& req, httplib::Response& res) {
-      handle_cache(req, res, false);
-    });
-    http.Post("/clear_caches", [this](const httplib::Request& req, httplib::Response& res) {
-      handle_cache(req, res, true);
-    });
     auto options_handler = [](const httplib::Request&, httplib::Response& res) {
       set_cors(res);
       res.status = 200;
@@ -876,8 +880,16 @@ struct GenAIServer::Impl {
     http.Options("/stop", options_handler);
     http.Options("/set_lora", options_handler);
     http.Options("/unset_lora", options_handler);
-    http.Options("/remove_cache", options_handler);
-    http.Options("/clear_caches", options_handler);
+    if (options.enable_cache_management) {
+      http.Post("/remove_cache", [this](const httplib::Request& req, httplib::Response& res) {
+        handle_cache(req, res, false);
+      });
+      http.Post("/clear_caches", [this](const httplib::Request& req, httplib::Response& res) {
+        handle_cache(req, res, true);
+      });
+      http.Options("/remove_cache", options_handler);
+      http.Options("/clear_caches", options_handler);
+    }
   }
 
   static void set_cors(httplib::Response& res) {
@@ -1279,8 +1291,9 @@ struct GenAIServer::Impl {
       set_json(res, {{"status", "ok"},
                      {"model", model_name},
                      {"cache_id", cache_id},
-                     {"removed", removed},
-                     {"cache_count", model->kv_cache_count()}});
+                     {"removed", removed}});
+    } catch (const internal::KVCacheBusyError& e) {
+      set_error(res, e.what(), 409);
     } catch (const std::invalid_argument& e) {
       set_error(res, e.what(), 400);
     } catch (const std::exception& e) {
@@ -1624,7 +1637,6 @@ struct GenAIServer::Impl {
             auto stream = model->stream(request);
             active_stream.attach(stream);
             Json pending_tool_calls = nullptr;
-            GenerationMetrics pending_tool_metrics;
             for (auto sample = stream.next(); sample.has_value(); sample = stream.next()) {
               if (sample->is_final) {
                 if (!pending_tool_calls.is_null()) {
@@ -1636,12 +1648,12 @@ struct GenAIServer::Impl {
                       {"tool_calls", openai_tool_calls_to_ollama(pending_tool_calls)}};
                   body["done"] = true;
                   body["done_reason"] = choice_finish_reason(sample->finish_reason);
-                  add_cache_metrics(body, pending_tool_metrics);
-                  if (pending_tool_metrics.time_to_first_token_s > 0.0) {
-                    body["ttft"] = pending_tool_metrics.time_to_first_token_s;
+                  add_cache_metrics(body, sample->metrics);
+                  if (sample->metrics.time_to_first_token_s > 0.0) {
+                    body["ttft"] = sample->metrics.time_to_first_token_s;
                   }
-                  if (pending_tool_metrics.tokens_per_second > 0.0) {
-                    body["tps"] = pending_tool_metrics.tokens_per_second;
+                  if (sample->metrics.tokens_per_second > 0.0) {
+                    body["tps"] = sample->metrics.tokens_per_second;
                   }
                   if (sample->metrics.generated_tokens > 0U) {
                     body["eval_count"] = sample->metrics.generated_tokens;
@@ -1658,7 +1670,6 @@ struct GenAIServer::Impl {
               }
               if (!sample->tool_calls.empty()) {
                 pending_tool_calls = sample->tool_calls;
-                pending_tool_metrics = sample->metrics;
                 continue;
               }
               const bool reasoning = !sample->reasoning.empty();
@@ -1668,7 +1679,7 @@ struct GenAIServer::Impl {
             }
             write_sink(sink, ollama_chat_line(model_name, "", true, "stop"));
           } catch (const std::exception& e) {
-            write_sink(sink, nlohmann::json({{"error", e.what()}, {"done", true}}).dump() + "\n");
+            write_sink(sink, ollama_stream_error(e));
           }
           sink.done();
           return true;
@@ -1702,7 +1713,7 @@ struct GenAIServer::Impl {
             }
             write_sink(sink, ollama_generate_line(model_name, "", true, "stop"));
           } catch (const std::exception& e) {
-            write_sink(sink, nlohmann::json({{"error", e.what()}, {"done", true}}).dump() + "\n");
+            write_sink(sink, ollama_stream_error(e));
           }
           sink.done();
           return true;
@@ -1833,12 +1844,9 @@ struct GenAIServer::Impl {
   }
 
   void warmup_models_once() {
-    {
-      std::lock_guard<std::mutex> lock(warmup_mutex);
-      if (warmup_complete) {
-        return;
-      }
-    }
+    std::lock_guard warmup_lock(warmup_mutex);
+    if (warmup_complete)
+      return;
 
     std::vector<std::pair<std::string, std::shared_ptr<GenAIModel>>> models;
     {
@@ -1854,23 +1862,13 @@ struct GenAIServer::Impl {
       if (!warmed.insert(model.get()).second)
         continue;
       try {
-        // Shared models may already have all slots assigned by a direct caller.
-        // Their contexts must survive server registration and startup.
-        if (model->task() == GenAITask::VisionLanguage && model->kv_cache_count() != 0)
-          continue;
-        (void)model->run(make_warmup_request(*model));
-        if (model->task() == GenAITask::VisionLanguage) {
-          model->clear_kv_caches();
-        }
+        model->warmup(make_warmup_request(*model));
       } catch (const std::exception& e) {
         throw std::runtime_error("GenAIServer warmup failed for model '" + name + "': " + e.what());
       }
     }
 
-    {
-      std::lock_guard<std::mutex> lock(warmup_mutex);
-      warmup_complete = true;
-    }
+    warmup_complete = true;
   }
 
   void serve() {

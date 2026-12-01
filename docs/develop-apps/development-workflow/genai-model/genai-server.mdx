@@ -184,14 +184,19 @@ curl http://<modalix-ip>:9998/v1/chat/completions \
 The server keeps at most the number of contexts configured for that model with
 `GenAIModelOptions.max_kv_cache_slots`. The default is one, and requests that
 omit `cache_id` use a legacy default context that counts toward the same limit.
-There is no automatic eviction. A request for a new ID at capacity returns HTTP
-429 with error type `cache_capacity_error`.
+There is no automatic eviction. A non-streaming request for a new ID at
+capacity returns HTTP 429 with error type `cache_capacity_error`. Once streaming
+has started, OpenAI responses carry this type in an SSE error and end with
+`[DONE]`. Ollama responses end with an error line whose `code` is
+`cache_capacity_error`.
 
 Non-streaming responses include `cache_created` and
-`usage.cached_prompt_tokens`. Streaming OpenAI and Ollama responses include
-`cache_created` and `cached_prompt_tokens` with their other generation metrics.
+`usage.cached_prompt_tokens`. The final OpenAI and Ollama stream chunks include
+`cache_created` and `cached_prompt_tokens`.
 
-Release a context when the application session ends:
+Enable `GenAIServerOptions.enable_cache_management` to expose the HTTP cache
+management routes. They return HTTP 409 if the model is busy. Release a context
+when the application session ends:
 
 ```bash
 curl http://<modalix-ip>:9998/remove_cache \
@@ -364,7 +369,8 @@ supported for ASR, speculative-decoding packages, or permanently merged
 Explicit endpoint validation failures return HTTP 400, including a missing
 `model`, invalid cache ID, invalid tool configuration, an incompatible model
 capability, or a missing multipart audio `file`. An unknown served model
-returns HTTP 404. Exhausting a model's configured cache slots returns HTTP 429.
+returns HTTP 404. Exhausting a model's configured cache slots returns HTTP 429
+for a non-streaming request.
 Before a response stream is established, other exceptions raised while parsing
 a request or running a model return HTTP 500.
 

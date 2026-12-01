@@ -157,11 +157,11 @@ print(f"cached prompt tokens={result.metrics.cached_prompt_tokens}")
 </CodeTab>
 </CodeTabs>
 
-기본값은 슬롯 하나입니다. `cache_id`를 생략한 기존 컨텍스트도 한도에 포함됩니다. 새 ID의 연결은 첫 요청에서 생성되며 이후 일치하는 프롬프트 접두사를 재사용합니다. `GenerationMetrics.cache_created`는 연결 생성 여부를, `GenerationMetrics.cached_prompt_tokens`는 재사용한 토큰 수를 나타냅니다.
+기본값은 슬롯 하나입니다. `cache_id`를 생략한 기존 컨텍스트도 한도에 포함됩니다. 새 ID의 연결은 첫 요청에서 생성되며 이후 일치하는 프롬프트 접두사를 재사용합니다. `GenerationMetrics.cache_created`는 연결 생성 여부를, `GenerationMetrics.cached_prompt_tokens`는 재사용한 토큰 수를 나타냅니다. 첫 요청이 실패해 재사용 가능한 상태가 남지 않으면 슬롯을 해제합니다. `cached_prompt_tokens`는 프리필에서 실제로 건너뛴 토큰 수입니다.
 
 각 슬롯에는 모델별 전체 장치 캐시가 필요합니다. `kv_cache_bytes_per_slot()`로 용량을 계획하고 `kv_cache_count()`로 할당 수를 확인하세요. 세션 종료 시 `remove_kv_cache(cache_id)`를, 전체 해제 시 `clear_kv_caches()`를 사용합니다. 물리적 할당은 모델이 소멸할 때까지 유지됩니다. 자동 LRU 제거는 없으며 가득 찬 상태에서 새 ID를 요청하면 `KVCacheCapacityError`가 발생합니다.
 
-매번 전체 프롬프트 또는 메시지 기록을 보내세요. ID는 상태를 선택하며 메시지를 자동 추가하지 않습니다. 캐시 제어에는 유휴 모델이 필요하며 생성 중에는 오류가 발생합니다. 슬롯과 순환 상태의 저장소는 생성 시 예약되고 가중치와 실행 작업 공간은 공유됩니다. 공개 값 형식의 레이아웃이 변경되므로 일치하는 LLiMa 및 Core 개발 패키지로 Core, PyNeat와 애플리케이션을 다시 빌드하세요.
+매번 전체 프롬프트 또는 메시지 기록을 보내세요. ID는 상태를 선택하며 메시지를 자동 추가하지 않습니다. 캐시 제어에는 유휴 모델이 필요하며 생성 중에는 오류가 발생합니다. 슬롯과 순환 상태의 저장소는 슬롯의 첫 사용 시 할당되고 가중치와 실행 작업 공간은 공유됩니다. 공개 값 형식의 레이아웃이 변경되므로 일치하는 LLiMa 및 Core 개발 패키지로 Core, PyNeat와 애플리케이션을 다시 빌드하세요.
 
 ID는 텍스트 전용, 비전 언어 및 추측 디코딩 요청을 지원합니다. ASR 요청은 지원하지 않습니다. LoRA 어댑터를 변경하거나 제거하면 보존된 모든 언어 컨텍스트가 무효화됩니다.
 

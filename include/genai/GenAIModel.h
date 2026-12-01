@@ -47,6 +47,7 @@ private:
   explicit GenAIModel(internal::ModelLoadContext context);
   friend struct internal::ModelAccess;
   bool supports_thinking() const;
+  void warmup(const GenerationRequest& request);
 
   struct Impl;
   std::unique_ptr<Impl> impl_;

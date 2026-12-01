@@ -34,7 +34,7 @@ int free_port() {
 
 void check_http(const std::shared_ptr<GenAIModel>& model) {
   const auto port = static_cast<uint16_t>(free_port());
-  GenAIServer server({"127.0.0.1", port});
+  GenAIServer server({"127.0.0.1", port, true});
   server.add_model("llm", model);
   server.add_model("alias", model);
   server.start();
@@ -71,6 +71,8 @@ void check_http(const std::shared_ptr<GenAIModel>& model) {
               response->body.find("cache_capacity_error") != std::string::npos &&
               response->body.find("[DONE]") != std::string::npos,
           "SSE capacity failure did not finish with a typed error");
+  require(post("/api/generate", request, 200).at("code") == "cache_capacity_error",
+          "Ollama capacity failure did not finish with a typed error");
   post("/remove_cache", {{"model", "llm"}, {"cache_id", "a"}}, 200);
   require(server.kv_cache_count("alias") == 1, "HTTP removal did not release a slot");
   require(post("/remove_cache", {{"model", "llm"}, {"cache_id", "a"}}, 200).at("removed") == false,
@@ -93,6 +95,19 @@ void check_http(const std::shared_ptr<GenAIModel>& model) {
   require(model->run(existing).metrics.cached_prompt_tokens > 0,
           "Startup invalidated a pre-existing prompt context");
   server.stop();
+
+  GenAIServer default_server({"127.0.0.1", port});
+  default_server.add_model("llm", model);
+  default_server.start();
+  for (int i = 0; i < 100; ++i) {
+    if (const auto ready = client.Get("/v1/models"); ready && ready->status == 200)
+      break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  }
+  auto disabled = client.Post("/clear_caches", R"({"model":"llm"})", "application/json");
+  require(disabled && disabled->status == 404, "Cache management was enabled by default");
+  require(default_server.kv_cache_count("llm") == 2, "Disabled route changed cache state");
+  default_server.stop();
 }
 } // namespace
 
@@ -106,6 +121,16 @@ int main() {
     a.prompt = "What is the capital of Germany?";
     a.max_new_tokens = 24;
     a.cache_id = "a";
+    auto invalid = a;
+    invalid.cache_id = "invalid";
+    invalid.max_new_tokens = UINT16_MAX;
+    bool bad_budget = false;
+    try {
+      model->run(invalid);
+    } catch (const std::length_error&) {
+      bad_budget = true;
+    }
+    require(bad_budget && model->kv_cache_count() == 0, "Invalid first use claimed a slot");
     auto b = a;
     b.prompt = "What is the capital of France?";
     b.cache_id = "b";
@@ -150,6 +175,8 @@ int main() {
     if (model->accepts_image()) {
       GenerationRequest image;
       image.prompt = "Name the dominant color.";
+      image.system_prompt = "Describe what you see.";
+      for (int i = 0; i < 80; ++i) *image.system_prompt += " Use precise words.";
       image.max_new_tokens = 24;
       image.cache_id = "red";
       const cv::Mat red(64, 64, CV_8UC3, cv::Scalar(0, 0, 255));

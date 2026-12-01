@@ -133,6 +133,11 @@ struct VisionLanguageModel::Impl {
       return cancelled;
     }
     std::lock_guard lock(operations, std::adopt_lock);
+    return generate_locked(request, std::move(options));
+  }
+
+  llima::ChatResult generate_locked(const GenerationRequest& request,
+                                    llima::GenerationOptions options) {
     if (request.max_new_tokens > std::numeric_limits<uint16_t>::max())
       throw std::runtime_error("GenerationRequest::max_new_tokens exceeds LLiMa token limit");
     if (request.max_new_tokens)
@@ -279,6 +284,23 @@ bool VisionLanguageModel::supports_thinking() const {
   return impl_->reasoning_format != simaai::llima::ReasoningFormat::None;
 }
 
+void VisionLanguageModel::warmup(const GenerationRequest& request) {
+  std::lock_guard lock(impl_->operations);
+  auto& runtime = *impl_->runtime;
+  if (runtime.kv_cache_count() != 0)
+    return;
+  // All slots are unassigned and no other caller can claim one until we return.
+  llima::GenerationOptions options;
+  options.callbacks.text = [](const std::string&, bool, bool) {};
+  try {
+    (void)impl_->generate_locked(request, std::move(options));
+  } catch (...) {
+    runtime.clear_kv_caches();
+    throw;
+  }
+  runtime.clear_kv_caches();
+}
+
 std::string VisionLanguageModel::model_id() const {
   return internal::model_id_from_path(impl_->info.package_root);
 }
@@ -303,21 +325,21 @@ void VisionLanguageModel::unset_lora() {
 std::size_t VisionLanguageModel::kv_cache_count() const {
   std::unique_lock lock(impl_->operations, std::try_to_lock);
   if (!lock.owns_lock())
-    throw std::logic_error("KV cache control requires an idle model");
+    throw internal::KVCacheBusyError("KV cache control requires an idle model");
   return impl_->runtime->kv_cache_count();
 }
 
 bool VisionLanguageModel::remove_kv_cache(const std::string& cache_id) {
   std::unique_lock lock(impl_->operations, std::try_to_lock);
   if (!lock.owns_lock())
-    throw std::logic_error("KV cache control requires an idle model");
+    throw internal::KVCacheBusyError("KV cache control requires an idle model");
   return impl_->runtime->remove_kv_cache(cache_id);
 }
 
 void VisionLanguageModel::clear_kv_caches() {
   std::unique_lock lock(impl_->operations, std::try_to_lock);
   if (!lock.owns_lock())
-    throw std::logic_error("KV cache control requires an idle model");
+    throw internal::KVCacheBusyError("KV cache control requires an idle model");
   impl_->runtime->clear_kv_caches();
 }
 
@@ -361,8 +383,7 @@ GenerationStream VisionLanguageModel::stream(const GenerationRequest& request) {
         llima::GenerationOptions options;
         options.stop = token;
         options.callbacks.info = [&producer](const std::string& metric, double value) {
-          if (metric == "ttft" || metric == "tps" || metric == "cache_created" ||
-              metric == "cached_prompt_tokens")
+          if (metric == "ttft" || metric == "tps")
             producer.record_metric(metric, value);
         };
         const bool parse_tools = internal::tool_calls_enabled(request);
@@ -412,6 +433,8 @@ GenerationStream VisionLanguageModel::stream(const GenerationRequest& request) {
           }
         };
         const auto output = model->generate(request, std::move(options));
+        producer.record_metric("cached_prompt_tokens", output.performance.cached_prompt_tokens);
+        producer.record_metric("cache_created", output.performance.cache_created ? 1.0 : 0.0);
         producer.finish(finish_reason(output.finish, emitted_tool_calls),
                         output.performance.generated_tokens);
       },

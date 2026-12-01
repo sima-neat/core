@@ -157,9 +157,9 @@ curl http://<modalix-ip>:9998/v1/chat/completions \
   }'
 ```
 
-モデルの上限は `GenAIModelOptions.max_kv_cache_slots` で設定します。既定値は 1 で、`cache_id` を省略した従来のコンテキストも含みます。自動削除はなく、満杯で新しい ID を要求すると HTTP 429、エラー型 `cache_capacity_error` を返します。
+モデルの上限は `GenAIModelOptions.max_kv_cache_slots` で設定します。既定値は 1 で、`cache_id` を省略した従来のコンテキストも含みます。自動削除はなく、満杯で新しい ID を要求すると HTTP 429、エラー型 `cache_capacity_error` を返します。 HTTP 429 は非ストリーミングの応答です。ストリーミング時は OpenAI の SSE エラーにこの型が含まれ、Ollama の最終エラー行には `code` が含まれます。 HTTP キャッシュ管理ルートは `GenAIServerOptions.enable_cache_management` で有効になります。モデルが処理中の場合は HTTP 409 を返します。
 
-非ストリーミング応答には `cache_created` と `usage.cached_prompt_tokens` が含まれます。OpenAI と Ollama のストリーミング応答には、他のメトリクスとともに `cache_created` と `cached_prompt_tokens` が含まれます。
+非ストリーミング応答には `cache_created` と `usage.cached_prompt_tokens` が含まれます。OpenAI と Ollama のストリーミング応答の最後のチャンクには `cache_created` と `cached_prompt_tokens` が含まれます。
 
 セッション終了時にコンテキストを解放します。
 

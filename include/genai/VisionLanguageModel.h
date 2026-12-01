@@ -56,6 +56,7 @@ private:
   explicit VisionLanguageModel(internal::ModelLoadContext context);
   friend struct internal::ModelAccess;
   bool supports_thinking() const;
+  void warmup(const GenerationRequest& request);
 
   struct Impl;
   std::shared_ptr<Impl> impl_;

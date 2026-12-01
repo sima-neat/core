@@ -77,6 +77,14 @@ bool GenAIModel::supports_thinking() const {
   return model && model->supports_thinking();
 }
 
+void GenAIModel::warmup(const GenerationRequest& request) {
+  if (auto* model = std::get_if<VisionLanguageModel>(&impl_->model)) {
+    model->warmup(request);
+  } else {
+    (void)run(request);
+  }
+}
+
 std::string GenAIModel::model_id() const {
   return internal::model_id_from_path(impl_->info.package_root);
 }

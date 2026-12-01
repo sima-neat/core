@@ -2391,7 +2391,9 @@ NB_MODULE(_pyneat_core, m) {
   nb::class_<simaai::neat::genai::GenAIServerOptions>(m, "GenAIServerOptions")
       .def(nb::init<>())
       .def_rw("host", &simaai::neat::genai::GenAIServerOptions::host)
-      .def_rw("port", &simaai::neat::genai::GenAIServerOptions::port);
+      .def_rw("port", &simaai::neat::genai::GenAIServerOptions::port)
+      .def_rw("enable_cache_management",
+              &simaai::neat::genai::GenAIServerOptions::enable_cache_management);
 
   nb::class_<simaai::neat::genai::GenAIServer>(m, "GenAIServer")
       .def(nb::init<simaai::neat::genai::GenAIServerOptions>(),

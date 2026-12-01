@@ -155,9 +155,9 @@ curl http://<modalix-ip>:9998/v1/chat/completions \
   }'
 ```
 
-模型容量由 `GenAIModelOptions.max_kv_cache_slots` 設定。預設為 1，省略 `cache_id` 的既有上下文也計入上限。不會自動淘汰；容量已滿時要求新 ID 會回傳 HTTP 429，錯誤型別為 `cache_capacity_error`。
+模型容量由 `GenAIModelOptions.max_kv_cache_slots` 設定。預設為 1，省略 `cache_id` 的既有上下文也計入上限。不會自動淘汰；容量已滿時要求新 ID 會回傳 HTTP 429，錯誤型別為 `cache_capacity_error`。 HTTP 429 適用於非串流回應。串流時，OpenAI 的 SSE 錯誤包含此類型，Ollama 的最後一列錯誤則包含 `code`。透過 `GenAIServerOptions.enable_cache_management` 啟用 HTTP 快取管理路由。模型忙碌時會回傳 HTTP 409。
 
-非串流回應包含 `cache_created` 和 `usage.cached_prompt_tokens`。OpenAI 及 Ollama 串流回應會將 `cache_created` 和 `cached_prompt_tokens` 與其他生成指標一併回傳。
+非串流回應包含 `cache_created` 和 `usage.cached_prompt_tokens`。OpenAI 及 Ollama 會在最後一個串流區塊回傳 `cache_created` 和 `cached_prompt_tokens`。
 
 工作階段結束時釋放上下文：
 

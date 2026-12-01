@@ -158,9 +158,9 @@ curl http://<modalix-ip>:9998/v1/chat/completions \
   }'
 ```
 
-Ліміт моделі задається через `GenAIModelOptions.max_kv_cache_slots`. Типове значення — 1; безіменний попередній контекст запитів без `cache_id` також враховується. Автоматичного витіснення немає. Новий ID за повного пулу повертає HTTP 429 із типом помилки `cache_capacity_error`.
+Ліміт моделі задається через `GenAIModelOptions.max_kv_cache_slots`. Типове значення — 1; безіменний попередній контекст запитів без `cache_id` також враховується. Автоматичного витіснення немає. Новий ID за повного пулу повертає HTTP 429 із типом помилки `cache_capacity_error`. HTTP 429 стосується відповідей без потокової передачі. У потоковій відповіді OpenAI помилка SSE містить цей тип, а останній рядок помилки Ollama містить `code`. Маршрути керування кешем HTTP вмикаються параметром `GenAIServerOptions.enable_cache_management`. Якщо модель зайнята, вони повертають HTTP 409.
 
-Непотокові відповіді містять `cache_created` та `usage.cached_prompt_tokens`. Потокові відповіді OpenAI й Ollama містять `cache_created` і `cached_prompt_tokens` разом з іншими метриками генерації.
+Непотокові відповіді містять `cache_created` та `usage.cached_prompt_tokens`. Останні фрагменти потокових відповідей OpenAI й Ollama містять `cache_created` і `cached_prompt_tokens`.
 
 Звільняйте контекст після завершення сеансу:
 

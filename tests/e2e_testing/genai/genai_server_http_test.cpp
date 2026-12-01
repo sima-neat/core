@@ -824,6 +824,7 @@ int main(int argc, char** argv) {
     simaai::neat::genai::GenAIServerOptions options;
     options.host = "127.0.0.1";
     options.port = port;
+    options.enable_cache_management = true;
     simaai::neat::genai::GenAIServer server(options);
     ServerGuard guard(server);
     simaai::neat::genai::GenAIModelOptions text_model_options;

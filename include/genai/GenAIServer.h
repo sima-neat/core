@@ -19,6 +19,7 @@ class GenAIModel;
 struct GenAIServerOptions {
   std::string host = "0.0.0.0";
   std::uint16_t port = 9998;
+  bool enable_cache_management = false;
 };
 
 class GenAIServer {

@@ -153,9 +153,9 @@ curl http://<modalix-ip>:9998/v1/chat/completions \
   }'
 ```
 
-모델 한도는 `GenAIModelOptions.max_kv_cache_slots`로 설정합니다. 기본값은 1이며 `cache_id`를 생략한 기존 컨텍스트도 포함됩니다. 자동 제거는 없으며 한도에서 새 ID를 요청하면 HTTP 429와 `cache_capacity_error` 오류 형식을 반환합니다.
+모델 한도는 `GenAIModelOptions.max_kv_cache_slots`로 설정합니다. 기본값은 1이며 `cache_id`를 생략한 기존 컨텍스트도 포함됩니다. 자동 제거는 없으며 한도에서 새 ID를 요청하면 HTTP 429와 `cache_capacity_error` 오류 형식을 반환합니다. HTTP 429는 비스트리밍 응답에 적용됩니다. 스트리밍에서는 OpenAI SSE 오류에 이 유형이 포함되고, Ollama의 마지막 오류 줄에는 `code`가 포함됩니다. HTTP 캐시 관리 경로는 `GenAIServerOptions.enable_cache_management`로 활성화합니다. 모델이 작업 중이면 HTTP 409를 반환합니다.
 
-비스트리밍 응답에는 `cache_created`와 `usage.cached_prompt_tokens`가 포함됩니다. OpenAI와 Ollama 스트리밍 응답에는 다른 생성 메트릭과 함께 `cache_created`와 `cached_prompt_tokens`가 포함됩니다.
+비스트리밍 응답에는 `cache_created`와 `usage.cached_prompt_tokens`가 포함됩니다. OpenAI와 Ollama 스트리밍 응답의 마지막 청크에는 `cache_created`와 `cached_prompt_tokens`가 포함됩니다.
 
 세션 종료 시 컨텍스트를 해제하세요.
 
