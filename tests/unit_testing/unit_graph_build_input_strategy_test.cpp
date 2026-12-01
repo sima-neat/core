@@ -226,25 +226,25 @@ RUN_TEST(
             {"Auto CPU", InputMemoryPolicy::Auto, true, "Identity",
              MemoryContract::AllowEitherButReport, InputMemoryPolicy::SystemMemory, false},
             {"Auto preference", InputMemoryPolicy::Auto, true, "GenericDeviceConsumer",
-             MemoryContract::PreferDeviceZeroCopy, InputMemoryPolicy::Ev74, false},
+             MemoryContract::PreferDeviceZeroCopy, InputMemoryPolicy::DSP, false},
             {"Auto Preproc", InputMemoryPolicy::Auto, true, "Preproc",
-             MemoryContract::AllowEitherButReport, InputMemoryPolicy::Ev74, true},
+             MemoryContract::AllowEitherButReport, InputMemoryPolicy::DSP, true},
             {"Auto Quant", InputMemoryPolicy::Auto, true, "Quant",
-             MemoryContract::AllowEitherButReport, InputMemoryPolicy::Ev74, true},
+             MemoryContract::AllowEitherButReport, InputMemoryPolicy::DSP, true},
             {"Auto Tess", InputMemoryPolicy::Auto, true, "Tess",
-             MemoryContract::AllowEitherButReport, InputMemoryPolicy::Ev74, true},
+             MemoryContract::AllowEitherButReport, InputMemoryPolicy::DSP, true},
             {"Auto QuantTess", InputMemoryPolicy::Auto, true, "QuantTess",
-             MemoryContract::AllowEitherButReport, InputMemoryPolicy::Ev74, true},
+             MemoryContract::AllowEitherButReport, InputMemoryPolicy::DSP, true},
             {"Auto CastTess", InputMemoryPolicy::Auto, true, "CastTess",
-             MemoryContract::AllowEitherButReport, InputMemoryPolicy::Ev74, true},
+             MemoryContract::AllowEitherButReport, InputMemoryPolicy::DSP, true},
             {"Auto MLA", InputMemoryPolicy::Auto, true, "ModelFragment",
              MemoryContract::AllowEitherButReport, InputMemoryPolicy::Dms0, true},
             {"Pool opt-out", InputMemoryPolicy::Auto, false, "Preproc",
              MemoryContract::PreferDeviceZeroCopy, InputMemoryPolicy::SystemMemory, false},
             {"Explicit CPU", InputMemoryPolicy::SystemMemory, true, "Preproc",
              MemoryContract::PreferDeviceZeroCopy, InputMemoryPolicy::SystemMemory, false},
-            {"Explicit EV74", InputMemoryPolicy::Ev74, false, "Identity",
-             MemoryContract::AllowEitherButReport, InputMemoryPolicy::Ev74, true},
+            {"Explicit EV74", InputMemoryPolicy::DSP, false, "Identity",
+             MemoryContract::AllowEitherButReport, InputMemoryPolicy::DSP, true},
             {"Explicit MLA", InputMemoryPolicy::Dms0, false, "Identity",
              MemoryContract::AllowEitherButReport, InputMemoryPolicy::Dms0, true},
         };
@@ -317,7 +317,7 @@ RUN_TEST(
       {
         runtime::PipelineSegmentPlan segment;
         segment.nodes = {nodes::Input()};
-        segment.resolved_input_memory_policy = InputMemoryPolicy::Ev74;
+        segment.resolved_input_memory_policy = InputMemoryPolicy::DSP;
         segment.boundary_hints.emplace();
         InputOptions first;
         first.payload_type = PayloadType::Image;

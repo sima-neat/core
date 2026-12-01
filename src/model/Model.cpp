@@ -1016,8 +1016,8 @@ const char* input_memory_policy_name(InputMemoryPolicy policy) {
   switch (policy) {
   case InputMemoryPolicy::Auto:
     return "auto";
-  case InputMemoryPolicy::Ev74:
-    return "ev74";
+  case InputMemoryPolicy::DSP:
+    return "dsp";
   case InputMemoryPolicy::Dms0:
     return "dms0";
   case InputMemoryPolicy::SystemMemory:
@@ -1045,7 +1045,7 @@ InputMemoryPolicy resolve_model_ingress_memory_policy(const internal::Preprocess
       payload, input, {}, pipeline_internal::sima::static_contract::PhysicalCommandRole::Ingress);
   return decision.resolved_exec_backend ==
                  pipeline_internal::sima::ProcessCvuResolvedExecBackend::Evxx
-             ? InputMemoryPolicy::Ev74
+             ? InputMemoryPolicy::DSP
              : InputMemoryPolicy::Dms0;
 }
 
@@ -7585,10 +7585,10 @@ Model::Runner Model::build(const Model::RouteOptions& opt,
     const auto* contract =
         tensor_mode && i < ingress_contracts.size() ? &ingress_contracts[i] : nullptr;
     Tensor dummy = make_dummy_tensor(src_opt, contract);
-    if (src_opt.memory_policy == InputMemoryPolicy::Ev74) {
-      dummy = dummy.to({DeviceType::SIMA_CVU, 0});
+    if (src_opt.memory_policy == InputMemoryPolicy::DSP) {
+      dummy = dummy.to({DeviceType::DSP, 0});
     } else if (src_opt.memory_policy == InputMemoryPolicy::Dms0) {
-      dummy = dummy.to({DeviceType::SIMA_MLA, 0});
+      dummy = dummy.to({DeviceType::MLA, 0});
     }
     dummy_inputs.push_back(std::move(dummy));
   }
@@ -8040,7 +8040,7 @@ Tensor materialize_dense_ingress_tail(Tensor tensor, const std::size_t required_
       }
       std::memset(bytes + logical_bytes, 0, required_storage_bytes - logical_bytes);
     }
-    if (tensor.device.type == DeviceType::SIMA_MLA || tensor.device.type == DeviceType::SIMA_CVU) {
+    if (tensor.device.type == DeviceType::MLA || tensor.device.type == DeviceType::DSP) {
       carrier = pipeline_internal::transfer_to_device(carrier, tensor.device, nullptr);
     }
   }

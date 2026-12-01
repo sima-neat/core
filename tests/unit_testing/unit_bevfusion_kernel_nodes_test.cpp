@@ -186,8 +186,8 @@ void admit(const kr::KernelRequestPlan& plan, const std::string& label) {
 }
 
 void scheduler_admission() {
-  for (const auto target : {SimaKernelTarget::A65, SimaKernelTarget::EV74}) {
-    const std::string t = target == SimaKernelTarget::A65 ? " A65" : " EV74";
+  for (const auto target : {SimaKernelTarget::CPU, SimaKernelTarget::DSP}) {
+    const std::string t = target == SimaKernelTarget::CPU ? " A65" : " EV74";
     // PointPillars production geometry.
     SimaVoxelizeOptions vox;
     vox.voxel_size = {0.25f, 0.25f, 8.0f};
@@ -254,14 +254,14 @@ void scheduler_admission() {
   const std::array cf{fact({6, 4, 4}, rt::DType::Float32), fact({6, 4, 4}, rt::DType::Float32),
                       fact({6, 4, 4}, rt::DType::Float32), fact({4, 4}, rt::DType::Float32)};
   admit(kr::bev_pool_plan_request(plan, cf), "bev_pool_plan A65 format 2");
-  plan.target = SimaKernelTarget::EV74;
+  plan.target = SimaKernelTarget::DSP;
   const auto ev = kr::bev_pool_plan_request(plan, cf);
   auto checked = rt::check_kernel({ev.operation, ev.target, ev.inputs, ev.outputs, ev.parameters});
   require(std::holds_alternative<rt::Error>(checked),
           "bev_pool_plan has no EV74 implementation and must not fall back");
   // Qualify Core's size calculation against the provider, including both
   // formats and scalar widths, without duplicating the provider's constants.
-  plan.target = SimaKernelTarget::A65;
+  plan.target = SimaKernelTarget::CPU;
   for (const auto format : {SimaBEVPoolPlanFormat::V1, SimaBEVPoolPlanFormat::V2}) {
     for (const auto dtype : {TensorDType::Int8, TensorDType::BFloat16}) {
       plan.format = format;
@@ -426,7 +426,7 @@ void ingress_contracts() {
               compiled.kernel->recipe->target == rt::Target::A65,
           "SimaBEVPoolPlan stage output");
 
-  for (const auto target : {SimaKernelTarget::A65, SimaKernelTarget::EV74}) {
+  for (const auto target : {SimaKernelTarget::CPU, SimaKernelTarget::DSP}) {
     auto b = ref::bev_pool_case(target);
     compiled = compile(SimaBEVPool(b.options),
                        {Tensor::from_vector(to_channels_last(b.depth, 2, 2, 2, 3), {2, 2, 3, 2},
@@ -539,7 +539,7 @@ void ingress_contracts() {
             "ArgMax replaced the published shape with raw execution dimensions");
   }
   for (const auto output : {TensorDType::BFloat16, TensorDType::Int8}) {
-    auto b = ref::bev_pool_case_bf16(SimaKernelTarget::EV74, output);
+    auto b = ref::bev_pool_case_bf16(SimaKernelTarget::DSP, output);
     compiled = compile(SimaBEVPool(b.options),
                        {bf16_tensor(to_channels_last(b.depth_bf16, 2, 2, 2, 3), {2, 2, 3, 2}),
                         bf16_tensor(to_channels_last(b.context_bf16, 2, 16, 2, 3), {2, 2, 3, 16}),

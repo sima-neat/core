@@ -26,6 +26,22 @@ extent returned by public `map()`.
 
 ## Placement
 
+`TensorMemory` (`Memory`) requests storage at tensor creation, for example `Memory::Auto`. An existing tensor reports its location through `tensor.device.type`, a `DeviceType` value.
+
+These names are deprecated in 0.7 and will be removed in a future release.
+
+| Deprecated name | Use |
+| --- | --- |
+| `TensorMemory::EV74` | `TensorMemory::DSP` |
+| `TensorMemory::A65` | `TensorMemory::CPU` |
+| `DeviceType::SIMA_CVU` | `DeviceType::DSP` |
+| `DeviceType::SIMA_MLA` | `DeviceType::MLA` |
+| `DeviceType::SIMA_APU` | `DeviceType::CPU` |
+| `tensor.cvu()` | `tensor.dsp()` |
+| `InputMemoryPolicy::Ev74` | `InputMemoryPolicy::DSP` |
+| `SimaKernelTarget::A65` | `SimaKernelTarget::CPU` |
+| `SimaKernelTarget::EV74` | `SimaKernelTarget::DSP` |
+
 Core selects routes and resolves executors, compiles checked recipes, resolves carriers and ownership, then packs from the access and lifetime evidence. It finalizes stage layouts and publication once.
 
 - Any EV74 access requires CMA.

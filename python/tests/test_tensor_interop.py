@@ -38,7 +38,7 @@ def test_tensor_from_numpy_copy_isolation():
   arr = np.arange(6, dtype=np.int32).reshape(2, 3)
   tensor = pn.Tensor.from_numpy(arr, copy=True)
 
-  assert tensor.device.type == pn.DeviceType.SIMA_CVU
+  assert tensor.device.type == pn.DeviceType.DSP
 
   arr[0, 0] = -999
   out = tensor.to_numpy(copy=False)
@@ -73,8 +73,8 @@ def test_rank_zero_dlpack_copy_and_lifetime(dtype, copy):
   assert exported.item() == 37
 
 
-@pytest.mark.parametrize("memory", [pn.TensorMemory.CPU, pn.TensorMemory.A65,
-                                   pn.TensorMemory.EV74, pn.TensorMemory.MLA])
+@pytest.mark.parametrize("memory", [pn.TensorMemory.CPU, pn.TensorMemory["A65"],
+                                   pn.TensorMemory.DSP, pn.TensorMemory.MLA])
 def test_tensor_copy_placement_isolates_strided_source(memory):
   source = np.arange(120, dtype=np.float32).reshape(10, 12)
   view = source[1:9:2, 2:12:2]
@@ -87,7 +87,33 @@ def test_tensor_copy_placement_isolates_strided_source(memory):
   assert not tensor.read_only
 
 
-@pytest.mark.parametrize("memory", [pn.TensorMemory.CPU, pn.TensorMemory.EV74,
+def test_dsp_transfer_and_deprecated_cvu_reuse_storage():
+  source = np.arange(8, dtype=np.uint8).reshape(2, 4)
+  cpu = pn.Tensor.from_numpy(source, copy=True, memory="cpu")
+  dsp = cpu.dsp()
+  assert dsp.device.type == pn.DeviceType.DSP
+  np.testing.assert_array_equal(dsp.to_numpy(copy=True), source)
+  with pytest.warns(DeprecationWarning, match=r"Use Tensor\.dsp\(\)"):
+    legacy = dsp.cvu()
+  assert legacy.storage is dsp.storage
+  assert dsp.dsp().storage is dsp.storage
+
+
+@pytest.mark.parametrize("old,new,device", [
+    ("a65", "cpu", pn.DeviceType.CPU),
+    ("ev74", "dsp", pn.DeviceType.DSP),
+    ("cvu", "dsp", pn.DeviceType.DSP),
+])
+def test_deprecated_tensor_memory_strings(old, new, device):
+  data = np.arange(4, dtype=np.int32)
+  with pytest.warns(DeprecationWarning, match=f"Use '{new}'"):
+    legacy = pn.Tensor.from_numpy(data, copy=True, memory=old)
+  canonical = pn.Tensor.from_numpy(data, copy=True, memory=new)
+  assert canonical.device.type == legacy.device.type == device
+  np.testing.assert_array_equal(legacy.to_numpy(copy=True), canonical.to_numpy(copy=True))
+
+
+@pytest.mark.parametrize("memory", [pn.TensorMemory.CPU, pn.TensorMemory.DSP,
                                    pn.TensorMemory.MLA])
 def test_numpy_export_outlives_tensor_and_source(memory):
   source = np.arange(64, dtype=np.float32).reshape(8, 8)
@@ -106,7 +132,7 @@ def test_concurrent_device_import_and_export_keep_owners():
     for offset in range(16):
       source = np.arange(2048, dtype=np.float32) + seed + offset
       expected = source.copy()
-      tensor = pn.Tensor.from_numpy(source, copy=True, memory=pn.TensorMemory.EV74)
+      tensor = pn.Tensor.from_numpy(source, copy=True, memory=pn.TensorMemory.DSP)
       source.fill(-1)
       exported = tensor.to_numpy(copy=False)
       del tensor, source

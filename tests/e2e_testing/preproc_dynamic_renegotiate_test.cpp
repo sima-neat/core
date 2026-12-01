@@ -169,7 +169,7 @@ cv::Mat load_rgb_image(const fs::path& path, const std::string& name) {
 
 simaai::neat::Tensor make_rgb_tensor(const cv::Mat& rgb) {
   return simaai::neat::Tensor::from_cv_mat(rgb, simaai::neat::ImageSpec::PixelFormat::RGB,
-                                           simaai::neat::TensorMemory::EV74);
+                                           simaai::neat::TensorMemory::DSP);
 }
 
 } // namespace
@@ -260,7 +260,7 @@ int main() {
     InputOptions src_opt;
     src_opt.payload_type = PayloadType::Image;
     src_opt.format = simaai::neat::FormatTag::RGB;
-    src_opt.memory_policy = simaai::neat::InputMemoryPolicy::Ev74;
+    src_opt.memory_policy = simaai::neat::InputMemoryPolicy::DSP;
     p.add(nodes::Input(src_opt));
 
     PreprocOptions pre_opt;
@@ -403,7 +403,7 @@ int main() {
       InputOptions fmt_src;
       fmt_src.payload_type = PayloadType::Image;
       fmt_src.format = "";
-      fmt_src.memory_policy = simaai::neat::InputMemoryPolicy::Ev74;
+      fmt_src.memory_policy = simaai::neat::InputMemoryPolicy::DSP;
       p2.add(nodes::Input(fmt_src));
       auto fmt_preproc = std::make_shared<Preproc>(fmt_opt);
       p2.add(fmt_preproc);
@@ -412,10 +412,10 @@ int main() {
       RunOptions fmt_run_opt = run_opt;
       simaai::neat::Tensor tensor_rgb = simaai::neat::Tensor::from_cv_mat(
           images[0].rgb, simaai::neat::ImageSpec::PixelFormat::RGB,
-          simaai::neat::TensorMemory::EV74);
+          simaai::neat::TensorMemory::DSP);
       simaai::neat::Tensor tensor_bgr = simaai::neat::Tensor::from_cv_mat(
           images[0].rgb, simaai::neat::ImageSpec::PixelFormat::BGR,
-          simaai::neat::TensorMemory::EV74);
+          simaai::neat::TensorMemory::DSP);
 
       Run run2 = p2.build(TensorList{tensor_rgb}, fmt_run_opt);
       (void)run2.run(TensorList{tensor_rgb}, 5000);

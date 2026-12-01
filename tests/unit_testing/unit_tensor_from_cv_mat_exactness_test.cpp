@@ -25,7 +25,7 @@ RUN_TEST(
 
       // Exercise the common converter used by connected graph build and push.
       // Check real transport backing, not only the Tensor's device label.
-      for (const auto policy : {InputMemoryPolicy::Auto, InputMemoryPolicy::Ev74}) {
+      for (const auto policy : {InputMemoryPolicy::Auto, InputMemoryPolicy::DSP}) {
         for (const int type : {CV_8UC3, CV_8UC1, CV_32FC3}) {
           cv::Mat parent(5, 7, type);
           cv::randu(parent, cv::Scalar::all(0), cv::Scalar::all(100));
@@ -36,7 +36,7 @@ RUN_TEST(
           Tensor owned = tensor_from_cv_mat(roi, options, "owning Mat ingress");
           require(owned.storage && owned.storage->kind == StorageKind::GstSample,
                   "default/EV74 Mat ingress must retain device-backed storage");
-          require(owned.device.type == DeviceType::SIMA_CVU && owned.is_contiguous(),
+          require(owned.device.type == DeviceType::DSP && owned.is_contiguous(),
                   "owning Mat ingress must publish a dense EV74-addressable tensor");
           require(owned.shape == (roi.channels() == 1 ? std::vector<int64_t>{3, 4}
                                                       : std::vector<int64_t>{3, 4, 3}),

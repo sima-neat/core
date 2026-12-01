@@ -1,5 +1,32 @@
 from __future__ import annotations
 
+from warnings import warn
+
+_LEGACY_MEMORY_NAMES = {"a65": "cpu", "ev74": "dsp", "cvu": "dsp", "sima_cvu": "dsp"}
+
+
+class _DeprecatedEnumName:
+  def __init__(self, value, message):
+    self.value = value
+    self.message = message
+
+  def __get__(self, instance, owner):
+    warn(self.message, DeprecationWarning, stacklevel=2)
+    return self.value
+
+
+def _deprecate_enum_names(enum_type, **names):
+  # Retain Enum[name] and the original numeric members when they differ.
+  members = enum_type._member_map_
+  for old, new in names.items():
+    value = members.get(old, members[new])
+    members[old] = value
+    message = (
+        f"{enum_type.__name__}.{old} is deprecated. Use {enum_type.__name__}.{new}. "
+        "This name will be removed in a future release."
+    )
+    type.__setattr__(enum_type, old, _DeprecatedEnumName(value, message))
+
 
 def _shape_tuple(obj):
   if not hasattr(obj, "shape"):
@@ -13,15 +40,23 @@ def _shape_tuple(obj):
 
 def _normalize_memory(core, memory):
   if memory is None:
-    return core.TensorMemory.EV74
+    return core.TensorMemory.DSP
   if isinstance(memory, str):
     token = memory.strip().lower().replace("-", "_")
     if token in ("auto",):
       return core.TensorMemory.Auto
-    if token in ("cpu", "a65"):
-      return core.TensorMemory.CPU if token == "cpu" else core.TensorMemory.A65
-    if token in ("ev74", "cvu", "sima_cvu"):
-      return core.TensorMemory.EV74
+    replacement = _LEGACY_MEMORY_NAMES.get(token)
+    if replacement:
+      warn(
+          f"Tensor memory placement {memory!r} is deprecated. Use {replacement!r}. "
+          "This spelling will be removed in a future release.",
+          DeprecationWarning, stacklevel=3,
+      )
+      token = replacement
+    if token == "cpu":
+      return core.TensorMemory.CPU
+    if token == "dsp":
+      return core.TensorMemory.DSP
     if token in ("mla", "sima_mla"):
       return core.TensorMemory.MLA
     raise ValueError(f"unsupported tensor memory placement: {memory!r}")
@@ -98,6 +133,11 @@ def _tensor_list_from_sequence(core, value, *, copy: bool = False, layout=None,
 
 
 def install_wrappers(core) -> None:
+  _deprecate_enum_names(core.TensorMemory, EV74="DSP", A65="CPU")
+  _deprecate_enum_names(core.DeviceType, SIMA_APU="CPU", SIMA_CVU="DSP", SIMA_MLA="MLA")
+  _deprecate_enum_names(core.InputMemoryPolicy, Ev74="DSP")
+  _deprecate_enum_names(core.SimaKernelTarget, A65="CPU", EV74="DSP")
+
   raw_model_build = core.Model.build
   raw_model_build_with_route_options = core.Model.build_with_route_options
   has_native_build_overloads = bool(getattr(core, "_HAS_NATIVE_BUILD_OBJECT_OVERLOADS", False))

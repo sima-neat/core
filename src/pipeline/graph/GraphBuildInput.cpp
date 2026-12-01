@@ -358,8 +358,8 @@ const char* input_memory_policy_name(InputMemoryPolicy policy) {
   switch (policy) {
   case InputMemoryPolicy::Auto:
     return "auto";
-  case InputMemoryPolicy::Ev74:
-    return "ev74";
+  case InputMemoryPolicy::DSP:
+    return "dsp";
   case InputMemoryPolicy::Dms0:
     return "dms0";
   case InputMemoryPolicy::SystemMemory:

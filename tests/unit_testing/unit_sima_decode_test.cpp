@@ -128,7 +128,7 @@ void check_jpeg_raw_output_options() {
   opt.sima_allocator_type = 3;
   opt.out_format = simaai::neat::FormatTag::I420;
   opt.decoder_name = "jpeg_decoder";
-  opt.next_element = "CVU";
+  opt.next_element = "DSP";
   opt.dec_width = 640;
   opt.dec_height = 480;
   opt.dec_fps = 30;
@@ -146,6 +146,9 @@ void check_jpeg_raw_output_options() {
   require_contains(fragment, "dec-fmt=YUV420P",
                    "SimaDecode should map public I420 to decoder YUV420P");
   require_contains(fragment, "next-element=CVU", "SimaDecode next-element missing");
+  opt.next_element = "CPU";
+  require_contains(simaai::neat::SimaDecode(opt).backend_fragment(4), "next-element=APU",
+                   "SimaDecode CPU selector did not map to the decoder property");
   require_contains(fragment, "dec-width=640", "SimaDecode width override missing");
   require_contains(fragment, "dec-height=480", "SimaDecode height override missing");
   require_contains(fragment, "dec-fps=30", "SimaDecode fps override missing");

@@ -205,12 +205,12 @@ void retained_plan_handoff() {
       }
       producer_run.close();
       bt::require(!producer_run.running(), "retained Plan producer did not close");
-      auto consumer_plan = bt::on_ev74() ? held_plan.cvu() : held_plan;
+      auto consumer_plan = bt::on_ev74() ? held_plan.dsp() : held_plan;
       consumer_plan.read_only = true;
       bt::require(consumer_plan.dtype == held_plan.dtype && consumer_plan.shape == held_plan.shape,
                   "Plan handoff changed tensor metadata");
       if (bt::on_ev74()) {
-        bt::require(consumer_plan.device.type == neat::DeviceType::SIMA_CVU,
+        bt::require(consumer_plan.device.type == neat::DeviceType::DSP,
                     "Plan handoff did not prepare EV storage");
       } else {
         bt::require(consumer_plan.storage == held_plan.storage &&

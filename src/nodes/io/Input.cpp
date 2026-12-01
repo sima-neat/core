@@ -172,7 +172,7 @@ OutputSpec Input::output_spec(const OutputSpec& input) const {
   }
 
   switch (effective_memory_policy(opt_)) {
-  case InputMemoryPolicy::Ev74:
+  case InputMemoryPolicy::DSP:
   case InputMemoryPolicy::Dms0:
   case InputMemoryPolicy::Auto:
     out.memory = "SimaAI";

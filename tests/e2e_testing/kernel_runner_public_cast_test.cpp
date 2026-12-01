@@ -101,7 +101,7 @@ void qualify_two_cast_stages(bool compact, int a65_workers) {
   Graph graph(graph_options);
   InputOptions input;
   input.payload_type = PayloadType::Tensor;
-  input.memory_policy = InputMemoryPolicy::Ev74;
+  input.memory_policy = InputMemoryPolicy::DSP;
   graph.add(nodes::Input(input));
   CastOptions narrow;
   narrow.direction = CastDirection::Fp32ToBf16;
@@ -129,7 +129,7 @@ void qualify_two_cast_stages(bool compact, int a65_workers) {
     return values;
   };
   auto make_input = [&](int frame) {
-    auto tensor = Tensor::from_vector(values_for(frame), {8, 8, 3}, TensorMemory::EV74);
+    auto tensor = Tensor::from_vector(values_for(frame), {8, 8, 3}, TensorMemory::DSP);
     tensor.layout = TensorLayout::HWC;
     return tensor;
   };
@@ -211,7 +211,7 @@ void measure(Run& run, const std::string& mode, const MeasurementOptions& option
   for (std::size_t i = 0; i < inputs.size(); ++i) {
     inputs[i].kind = SampleKind::TensorSet;
     inputs[i].tensors = {
-        Tensor::from_vector(std::vector<float>(192, values[i]), {8, 8, 3}, TensorMemory::EV74)};
+        Tensor::from_vector(std::vector<float>(192, values[i]), {8, 8, 3}, TensorMemory::DSP)};
     inputs[i].tensors.front().layout = TensorLayout::HWC;
   }
   // Only main's original correctness output stays held during streaming.
@@ -393,7 +393,7 @@ int main(int argc, char** argv) {
     Graph graph(graph_options);
     InputOptions input;
     input.payload_type = PayloadType::Tensor;
-    input.memory_policy = InputMemoryPolicy::Ev74;
+    input.memory_policy = InputMemoryPolicy::DSP;
     graph.add(nodes::Input(input));
     CastOptions cast;
     cast.direction = CastDirection::Fp32ToBf16;
@@ -405,7 +405,7 @@ int main(int argc, char** argv) {
     graph.add(nodes::Output(output));
     auto make_input = [](float value) {
       auto tensor =
-          Tensor::from_vector(std::vector<float>(192, value), {8, 8, 3}, TensorMemory::EV74);
+          Tensor::from_vector(std::vector<float>(192, value), {8, 8, 3}, TensorMemory::DSP);
       tensor.layout =
           TensorLayout::HWC; // Explicit caller-authored image axes, not shape inference.
       return tensor;

@@ -225,8 +225,7 @@ simaai::neat::Tensor proposals_tensor(const std::vector<double>& boxes,
   for (int idx : order)
     for (int k = 0; k < 4; ++k)
       data.push_back(static_cast<float>(boxes[static_cast<std::size_t>(idx) * 4 + k]));
-  return simaai::neat::Tensor::from_vector(data, {1, kQueries, 4},
-                                           simaai::neat::TensorMemory::EV74);
+  return simaai::neat::Tensor::from_vector(data, {1, kQueries, 4}, simaai::neat::TensorMemory::DSP);
 }
 
 // The README's postprocessing: sigmoid on the class logits, the 300 best box-class pairs, drop
@@ -305,7 +304,7 @@ Image load_image(const std::string& label, const fs::path& path) {
   }
   return {label, bgr.cols, bgr.rows,
           simaai::neat::Tensor::from_vector(data, {1, kInputSize, kInputSize, 3},
-                                            simaai::neat::TensorMemory::EV74)};
+                                            simaai::neat::TensorMemory::DSP)};
 }
 #endif
 
@@ -416,7 +415,7 @@ int main(int argc, char** argv) {
     }
 
     auto decoder_runner = decoder.build(simaai::neat::TensorList{
-        people_bb.features.cvu(), proposals_tensor(people_bb.boxes, people_top)});
+        people_bb.features.dsp(), proposals_tensor(people_bb.boxes, people_top)});
 
     auto run_pipeline = [&](const Image& img, BackboneOut* bb_out) {
       BackboneOut bb = read_backbone(backbone_runner.run({img.tensor}, kTimeoutMs), backbone_specs);
@@ -424,7 +423,7 @@ int main(int argc, char** argv) {
       // The decoder's EV74 input stage cannot read the backbone's output memory; cvu() copies the
       // features, as the models repository's application flow does.
       simaai::neat::TensorList outs =
-          decoder_runner.run({bb.features.cvu(), proposals_tensor(bb.boxes, order)}, kTimeoutMs);
+          decoder_runner.run({bb.features.dsp(), proposals_tensor(bb.boxes, order)}, kTimeoutMs);
       if (bb_out)
         *bb_out = bb;
       return outs;

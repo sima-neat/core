@@ -264,11 +264,11 @@ void execute_argmax_graph(bool scalar) {
   const auto shape = scalar ? std::vector<std::int64_t>{6} : std::vector<std::int64_t>{2, 3};
   // GStreamer transport imports DMA-BUFs independently of the A65 execution
   // target. Request shared CMA explicitly through the public Tensor API.
-  auto input = Tensor::from_vector(std::vector<float>(6, 0.f), shape, TensorMemory::EV74);
+  auto input = Tensor::from_vector(std::vector<float>(6, 0.f), shape, TensorMemory::DSP);
   Graph graph;
   InputOptions source;
   source.payload_type = PayloadType::Tensor;
-  source.memory_policy = InputMemoryPolicy::Ev74; // Shared CMA, also A65-mappable.
+  source.memory_policy = InputMemoryPolicy::DSP; // Shared CMA, also A65-mappable.
   graph.add(nodes::Input(source));
   graph.add(nodes::SimaArgMax());
   graph.add(nodes::Output(OutputOptions::EveryFrame(4)));
@@ -284,7 +284,7 @@ void execute_argmax_graph(bool scalar) {
     values[first] = 10;
     values[3 + second] = 20;
     input = Tensor::from_vector(std::vector<float>(values.begin(), values.end()), shape,
-                                TensorMemory::EV74);
+                                TensorMemory::DSP);
     require(run.push(TensorList{input}), "Core ArgMax input was not accepted");
     auto sample = run.pull(5000);
     require(sample.has_value(), "Core ArgMax public output timed out");
@@ -336,7 +336,7 @@ void execute_argmax_shared_carrier_graph() {
         scores[row * row_stride + static_cast<std::size_t>(winner)] = 10.f;
       }
     }
-    frame.carrier = Tensor::from_vector(values, {64}, TensorMemory::EV74);
+    frame.carrier = Tensor::from_vector(values, {64}, TensorMemory::DSP);
     for (std::size_t i = 0; i < offsets.size(); ++i) {
       auto view = frame.carrier;
       view.shape = {2, 3};
@@ -391,7 +391,7 @@ void execute_argmax_shared_carrier_graph() {
   Graph graph;
   InputOptions source;
   source.payload_type = PayloadType::Tensor;
-  source.memory_policy = InputMemoryPolicy::Ev74;
+  source.memory_policy = InputMemoryPolicy::DSP;
   graph.add(nodes::Input(source));
   graph.add(nodes::SimaArgMax());
   graph.add(nodes::Output(OutputOptions::EveryFrame(4)));
@@ -442,8 +442,8 @@ void execute_decode_graph(bool features,
     } else if (active)
       second[cell * 2] = 10.f;
     TensorList tensors{
-        Tensor::from_vector(first, {side, side, features ? 65 : 4}, TensorMemory::EV74),
-        Tensor::from_vector(second, {side, side, features ? 256 : 2}, TensorMemory::EV74)};
+        Tensor::from_vector(first, {side, side, features ? 65 : 4}, TensorMemory::DSP),
+        Tensor::from_vector(second, {side, side, features ? 256 : 2}, TensorMemory::DSP)};
     if (padded_type) {
       // Poison physical-only channels. Native dense readers must ignore them,
       // not reinterpret interleaved scalar storage as MLA byte planes.
@@ -453,14 +453,14 @@ void execute_decode_graph(bool features,
           for (int channel = 0; channel < 65; ++channel)
             packed[pixel * 80 + channel] = static_cast<std::uint16_t>(
                 std::bit_cast<std::uint32_t>(first[pixel * 65 + channel]) >> 16);
-        tensors[0] = Tensor::from_vector(packed, {side, side, 80}, TensorMemory::EV74);
+        tensors[0] = Tensor::from_vector(packed, {side, side, 80}, TensorMemory::DSP);
         tensors[0].dtype = TensorDType::BFloat16;
       } else if (*padded_type == TensorDType::Int8) {
         std::vector<std::int8_t> packed(side * side * 80, 127);
         for (int pixel = 0; pixel < side * side; ++pixel)
           for (int channel = 0; channel < 65; ++channel)
             packed[pixel * 80 + channel] = static_cast<std::int8_t>(first[pixel * 65 + channel]);
-        tensors[0] = Tensor::from_vector(packed, {side, side, 80}, TensorMemory::EV74);
+        tensors[0] = Tensor::from_vector(packed, {side, side, 80}, TensorMemory::DSP);
         QuantSpec quant;
         quant.scales = {1.f};
         quant.zero_points = {0};
@@ -469,7 +469,7 @@ void execute_decode_graph(bool features,
         std::vector<float> packed(side * side * 80, std::numeric_limits<float>::quiet_NaN());
         for (int pixel = 0; pixel < side * side; ++pixel)
           std::copy_n(first.data() + pixel * 65, 65, packed.data() + pixel * 80);
-        tensors[0] = Tensor::from_vector(packed, {side, side, 80}, TensorMemory::EV74);
+        tensors[0] = Tensor::from_vector(packed, {side, side, 80}, TensorMemory::DSP);
       }
     }
     for (std::size_t i = 0; i < tensors.size(); ++i) {
@@ -499,7 +499,7 @@ void execute_decode_graph(bool features,
   Graph graph;
   InputOptions source;
   source.payload_type = PayloadType::Tensor;
-  source.memory_policy = InputMemoryPolicy::Ev74;
+  source.memory_policy = InputMemoryPolicy::DSP;
   graph.add(nodes::Input(source));
   if (padded_type) {
     namespace si = simaai::neat::pipeline_internal::sima;
@@ -583,8 +583,8 @@ void execute_rcnn_stage1_graph() {
       if (active)
         scores[(side / 2 * side + side / 2) * 3 + 1] = float(6 - level);
       result.push_back(Tensor::from_vector(std::vector<float>(side * side * 12, 0.f),
-                                           {side, side, 12}, TensorMemory::EV74));
-      result.push_back(Tensor::from_vector(scores, {side, side, 3}, TensorMemory::EV74));
+                                           {side, side, 12}, TensorMemory::DSP));
+      result.push_back(Tensor::from_vector(scores, {side, side, 3}, TensorMemory::DSP));
       ++level;
     }
     for (std::size_t i = 0; i < result.size(); ++i) {
@@ -603,7 +603,7 @@ void execute_rcnn_stage1_graph() {
   Graph graph;
   InputOptions source;
   source.payload_type = PayloadType::Tensor;
-  source.memory_policy = InputMemoryPolicy::Ev74;
+  source.memory_policy = InputMemoryPolicy::DSP;
   graph.add(nodes::Input(source));
   BoxDecodeOptions options(BoxDecodeType::RcnnStage1);
   options.top_k = 1;

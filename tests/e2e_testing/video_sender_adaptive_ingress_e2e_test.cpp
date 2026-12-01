@@ -1373,7 +1373,7 @@ void run_raw_scenario(const RawScenario& scenario, const RawFrame& input,
   }
 
   Tensor seed =
-      tensor_from_frame(input, scenario.row_padding, scenario.memory == InputMemoryPolicy::Ev74);
+      tensor_from_frame(input, scenario.row_padding, scenario.memory == InputMemoryPolicy::DSP);
   const std::uint64_t seed_hash = fnv1a(seed);
   Sample seed_sample = simaai::neat::sample_from_tensors(simaai::neat::TensorList{seed});
   seed_sample.frame_id = 0;
@@ -1395,7 +1395,7 @@ void run_raw_scenario(const RawScenario& scenario, const RawFrame& input,
   // explicitly through the public streaming API.
   for (int frame_index = 0; frame_index < kFramesPerScenario; ++frame_index) {
     inputs.push_back(
-        tensor_from_frame(input, scenario.row_padding, scenario.memory == InputMemoryPolicy::Ev74));
+        tensor_from_frame(input, scenario.row_padding, scenario.memory == InputMemoryPolicy::DSP));
     input_hashes.push_back(fnv1a(inputs.back()));
     const std::int64_t pts_ns = static_cast<std::int64_t>(frame_index) * 1000000000LL / kFps;
     // sample_from_tensors keeps a GstSample-backed tensor as the transport
@@ -2056,7 +2056,7 @@ int main(int argc, char** argv) {
         {"system_nv12_padded", FormatTag::NV12, InputMemoryPolicy::SystemMemory, 128, false,
          Topology::Connected, false},
         {"auto_nv12", FormatTag::NV12, InputMemoryPolicy::Auto, 0, true, Topology::Fanout, false},
-        {"ev74_nv12", FormatTag::NV12, InputMemoryPolicy::Ev74, 0, true, Topology::Linear, false},
+        {"ev74_nv12", FormatTag::NV12, InputMemoryPolicy::DSP, 0, true, Topology::Linear, false},
         {"system_i420_tight", FormatTag::I420, InputMemoryPolicy::SystemMemory, 0, false,
          Topology::Connected, false},
         {"system_i420_padded", FormatTag::I420, InputMemoryPolicy::SystemMemory, 128, false,

@@ -88,7 +88,7 @@ inline neat::Tensor image(const Image& pixels, int width, int height, int batch,
                           std::string_view route = "input_image") {
   require(pixels.size() == static_cast<std::size_t>(width) * height * batch,
           "fixture image byte count");
-  auto result = neat::Tensor::from_vector(pixels, {batch, height, width}, neat::TensorMemory::EV74);
+  auto result = neat::Tensor::from_vector(pixels, {batch, height, width}, neat::TensorMemory::DSP);
   result.layout = neat::TensorLayout::HW;
   result.axis_semantics = {neat::TensorAxisSemantic::N, neat::TensorAxisSemantic::H,
                            neat::TensorAxisSemantic::W};
@@ -97,7 +97,7 @@ inline neat::Tensor image(const Image& pixels, int width, int height, int batch,
 }
 inline neat::Tensor seeds(const std::vector<std::int32_t>& points, int count, int batch = 1) {
   require(points.size() == static_cast<std::size_t>(2 * count * batch), "fixture seed count");
-  auto result = neat::Tensor::from_vector(points, {batch, count, 2}, neat::TensorMemory::EV74);
+  auto result = neat::Tensor::from_vector(points, {batch, count, 2}, neat::TensorMemory::DSP);
   name(result, "input_points");
   return result;
 }
@@ -110,7 +110,7 @@ inline neat::InputOptions input_options(int width, int height, int batch = 1,
   result.height = height;
   result.max_height = height * batch;
   result.depth = result.max_depth = 1;
-  result.memory_policy = neat::InputMemoryPolicy::Ev74;
+  result.memory_policy = neat::InputMemoryPolicy::DSP;
   result.buffer_name = tensor_set ? "prev_image" : "input_image";
   result.pool_min_buffers = result.pool_max_buffers = 4;
   if (tensor_set)

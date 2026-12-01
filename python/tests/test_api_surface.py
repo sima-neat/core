@@ -1331,7 +1331,7 @@ def test_invalid_preproc_contract_has_error_code(field, value, reason):
   options.scaled_width = options.scaled_height = 640
   setattr(options, field, value)
   frame = pyneat.Tensor.from_numpy(np.zeros((480, 640, 3), dtype=np.uint8), copy=True,
-                                   image_format=pyneat.PixelFormat.RGB, memory=pyneat.TensorMemory.EV74)
+                                   image_format=pyneat.PixelFormat.RGB, memory=pyneat.TensorMemory.DSP)
   with pytest.raises(pyneat.NeatError, match=reason) as error:
     graph = pyneat.Graph()
     graph.add(pyneat.nodes.input("in"))
@@ -1359,7 +1359,7 @@ def test_infer_only_skips_unused_physical_decoder_contract():
   options.preprocess.normalize.enable = pyneat.AutoFlag.On
   model = pyneat.Model(str(_strict_yolo_model_path()), options)
   frame = pyneat.Tensor.from_numpy(np.zeros((640, 640, 3), dtype=np.uint8), copy=True,
-                                   image_format=pyneat.PixelFormat.RGB, memory=pyneat.TensorMemory.EV74)
+                                   image_format=pyneat.PixelFormat.RGB, memory=pyneat.TensorMemory.DSP)
   graph = pyneat.Graph()
   graph.add(pyneat.nodes.input(model.input_appsrc_options(False)))
   graph.add_graph(model.preprocess())
@@ -1401,7 +1401,7 @@ def test_inference_terminal_omits_incompatible_decoder():
   options.preprocess.normalize.enable = pyneat.AutoFlag.On
   model = pyneat.Model(str(_strict_yolo_model_path()), options)
   frame = pyneat.Tensor.from_numpy(np.zeros((640, 640, 3), dtype=np.uint8), copy=True,
-                                   image_format=pyneat.PixelFormat.RGB, memory=pyneat.TensorMemory.EV74)
+                                   image_format=pyneat.PixelFormat.RGB, memory=pyneat.TensorMemory.DSP)
   assert model.run([frame], timeout_ms=10000) is not None
   with pytest.raises(pyneat.NeatError, match="DETR") as error:
     model.postprocess()
@@ -1723,6 +1723,29 @@ def test_error_code_constants_present():
 def test_memory_and_image_type_aliases_present():
   assert pyneat.Memory is pyneat.TensorMemory
   assert pyneat.ImageType is pyneat.PixelFormat
+
+
+@pytest.mark.parametrize("enum,old,new", [
+    (pyneat.TensorMemory, "EV74", "DSP"),
+    (pyneat.DeviceType, "SIMA_CVU", "DSP"),
+    (pyneat.DeviceType, "SIMA_MLA", "MLA"),
+    (pyneat.InputMemoryPolicy, "Ev74", "DSP"),
+    (pyneat.SimaKernelTarget, "A65", "CPU"),
+    (pyneat.SimaKernelTarget, "EV74", "DSP"),
+])
+def test_legacy_processor_names_warn_and_resolve_to_the_same_enum_member(enum, old, new):
+  with pytest.warns(DeprecationWarning, match=f"Use {enum.__name__}\\.{new}"):
+    legacy = getattr(enum, old)
+  assert legacy is enum[old] is enum[new]
+
+
+def test_distinct_legacy_device_and_memory_values_are_retained():
+  with pytest.warns(DeprecationWarning, match=r"Use DeviceType\.CPU"):
+    apu = pyneat.DeviceType.SIMA_APU
+  with pytest.warns(DeprecationWarning, match=r"Use TensorMemory\.CPU"):
+    a65 = pyneat.TensorMemory.A65
+  assert apu is pyneat.DeviceType(1)
+  assert a65 is pyneat.TensorMemory(3)
 
 
 def test_runtime_overload_methods_present():

@@ -201,7 +201,7 @@ RUN_TEST(
             InputMemoryPolicy expected;
           };
           for (const auto& test :
-               {Case{FormatTag::NV12, InputMemoryPolicy::Auto, true, InputMemoryPolicy::Ev74},
+               {Case{FormatTag::NV12, InputMemoryPolicy::Auto, true, InputMemoryPolicy::DSP},
                 Case{FormatTag::NV12, InputMemoryPolicy::SystemMemory, true,
                      InputMemoryPolicy::SystemMemory},
                 Case{FormatTag::RGB, InputMemoryPolicy::Auto, true,

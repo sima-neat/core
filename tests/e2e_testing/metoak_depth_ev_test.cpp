@@ -55,7 +55,7 @@ n::Tensor input(const std::vector<T>& values, const std::vector<std::int64_t>& s
   auto data = values;
   if (offset)
     data.insert(data.begin(), T{});
-  auto tensor = n::Tensor::from_vector(data, {std::int64_t(data.size())}, n::TensorMemory::EV74);
+  auto tensor = n::Tensor::from_vector(data, {std::int64_t(data.size())}, n::TensorMemory::DSP);
   tensor.shape = shape;
   tensor.strides_bytes.clear();
   tensor.byte_offset = offset ? sizeof(T) : 0;
@@ -93,7 +93,7 @@ std::array<n::TensorList, 3> shared_inputs(const std::array<Frame, 3>& frames) {
   // Upload once. Every submission reads this same immutable allocation; only
   // the six selected views change, so cached first-frame offsets cannot pass.
   const auto allocation =
-      n::Tensor::from_vector(bytes, {std::int64_t(bytes.size())}, n::TensorMemory::EV74);
+      n::Tensor::from_vector(bytes, {std::int64_t(bytes.size())}, n::TensorMemory::DSP);
   constexpr std::array types{n::TensorDType::UInt8,   n::TensorDType::UInt8,
                              n::TensorDType::UInt8,   n::TensorDType::UInt16,
                              n::TensorDType::Float32, n::TensorDType::Float32};
@@ -180,7 +180,7 @@ void run_scenario(const std::array<Frame, 3>& data, const std::array<n::TensorLi
   const auto width = data.front().width, height = data.front().height;
   n::InputOptions source;
   source.payload_type = n::PayloadType::Tensor;
-  source.memory_policy = n::InputMemoryPolicy::Ev74;
+  source.memory_policy = n::InputMemoryPolicy::DSP;
   source.buffer_name = "y_src";
   source.width = source.max_width = width;
   source.height = source.max_height = height;

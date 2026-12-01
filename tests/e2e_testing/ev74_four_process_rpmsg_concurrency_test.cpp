@@ -138,7 +138,7 @@ int run_child(int socket) {
       image = image.clone();
     }
     const simaai::neat::Tensor input = simaai::neat::Tensor::from_cv_mat(
-        image, simaai::neat::ImageSpec::PixelFormat::RGB, simaai::neat::TensorMemory::EV74);
+        image, simaai::neat::ImageSpec::PixelFormat::RGB, simaai::neat::TensorMemory::DSP);
 
     simaai::neat::InputOptions input_options;
     input_options.format = simaai::neat::FormatTag::RGB;
@@ -148,7 +148,7 @@ int run_child(int socket) {
     input_options.is_live = true;
     input_options.do_timestamp = true;
     input_options.block = false;
-    input_options.memory_policy = simaai::neat::InputMemoryPolicy::Ev74;
+    input_options.memory_policy = simaai::neat::InputMemoryPolicy::DSP;
     input_options.pool_min_buffers = 4;
     input_options.pool_max_buffers = 4;
     input_options.buffer_name = "decoder";

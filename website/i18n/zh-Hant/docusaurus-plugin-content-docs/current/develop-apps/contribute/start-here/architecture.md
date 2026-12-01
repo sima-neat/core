@@ -466,7 +466,7 @@ Core 不得載入已淘汰的 objectdecode 外掛程式作為備援。
 
 A65 是執行目標，不是 GStreamer 記憶體域。外掛程式仍匯入 DMA-BUF 載體。
 直接張量輸入使用共用 CMA 分配，例如
-`Tensor::from_vector(values, shape, TensorMemory::EV74)`；所選執行物件仍在 A65 執行。
+`Tensor::from_vector(values, shape, TensorMemory::DSP)`；所選執行物件仍在 A65 執行。
 
 ---
 

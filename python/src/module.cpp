@@ -869,9 +869,9 @@ Tensor tensor_from_dlpack_capsule_obj(PyObject* capsule_obj, bool copy,
   out = maybe_convert_chw_image_to_hwc(std::move(out), &chw_to_hwc_converted);
 
   if (memory == TensorMemory::Auto) {
-    memory = TensorMemory::EV74;
+    memory = TensorMemory::DSP;
   }
-  const bool cpu_destination = memory == TensorMemory::CPU || memory == TensorMemory::A65;
+  const bool cpu_destination = simaai::neat::pipeline_internal::tensor_memory_is_cpu(memory);
   if (copy && cpu_destination) {
     if (chw_to_hwc_converted) {
       out.read_only = false;
@@ -887,12 +887,12 @@ Tensor tensor_from_dlpack_capsule_obj(PyObject* capsule_obj, bool copy,
   if (cpu_destination) {
     return out;
   }
-  if (memory == TensorMemory::EV74 || memory == TensorMemory::MLA) {
+  if (memory == TensorMemory::DSP || memory == TensorMemory::MLA) {
     Tensor placed;
     {
       // Keep the DLPack owner alive until Python ownership operations are safe again.
       nb::gil_scoped_release release;
-      placed = memory == TensorMemory::EV74 ? out.cvu() : out.mla(true);
+      placed = memory == TensorMemory::DSP ? out.dsp() : out.mla(true);
     }
     return placed;
   }
@@ -1060,7 +1060,7 @@ Tensor tensor_from_python_input(const nb::object& input, bool copy,
                                 const std::optional<TensorLayout>& layout,
                                 const std::optional<ImageSpec::PixelFormat>& image_format,
                                 const std::optional<ByteFormat>& byte_format = std::nullopt,
-                                TensorMemory memory = TensorMemory::EV74) {
+                                TensorMemory memory = TensorMemory::DSP) {
   if (nb::isinstance<Tensor>(input)) {
     Tensor tensor = nb::cast<Tensor>(input);
     if (image_format.has_value() && !tensor.semantic.image.has_value()) {
@@ -1085,7 +1085,7 @@ tensor_batch_from_python_input(const nb::object& input, bool copy,
                                const std::optional<TensorLayout>& layout,
                                const std::optional<ImageSpec::PixelFormat>& image_format,
                                const std::optional<ByteFormat>& byte_format = std::nullopt,
-                               TensorMemory memory = TensorMemory::EV74) {
+                               TensorMemory memory = TensorMemory::DSP) {
   std::vector<Tensor> tensors;
   if (PyList_Check(input.ptr())) {
     nb::list items = nb::borrow<nb::list>(input);
@@ -1462,8 +1462,8 @@ NB_MODULE(_pyneat_core, m) {
   nb::enum_<TensorMemory>(m, "TensorMemory")
       .value("Auto", TensorMemory::Auto)
       .value("CPU", TensorMemory::CPU)
-      .value("A65", TensorMemory::A65)
-      .value("EV74", TensorMemory::EV74)
+      .value("A65", simaai::neat::pipeline_internal::kLegacyA65TensorMemory)
+      .value("DSP", TensorMemory::DSP)
       .value("MLA", TensorMemory::MLA);
 
   nb::enum_<simaai::neat::TensorAxisSemantic>(m, "TensorAxisSemantic")
@@ -1476,9 +1476,9 @@ NB_MODULE(_pyneat_core, m) {
 
   nb::enum_<DeviceType>(m, "DeviceType")
       .value("CPU", DeviceType::CPU)
-      .value("SIMA_APU", DeviceType::SIMA_APU)
-      .value("SIMA_CVU", DeviceType::SIMA_CVU)
-      .value("SIMA_MLA", DeviceType::SIMA_MLA)
+      .value("SIMA_APU", simaai::neat::pipeline_internal::kLegacyApuDeviceType)
+      .value("DSP", DeviceType::DSP)
+      .value("MLA", DeviceType::MLA)
       .value("UNKNOWN", DeviceType::UNKNOWN);
 
   nb::enum_<simaai::neat::StorageKind>(m, "StorageKind")
@@ -1542,7 +1542,7 @@ NB_MODULE(_pyneat_core, m) {
 
   nb::enum_<simaai::neat::InputMemoryPolicy>(m, "InputMemoryPolicy")
       .value("Auto", simaai::neat::InputMemoryPolicy::Auto)
-      .value("Ev74", simaai::neat::InputMemoryPolicy::Ev74)
+      .value("DSP", simaai::neat::InputMemoryPolicy::DSP)
       .value("Dms0", simaai::neat::InputMemoryPolicy::Dms0)
       .value("SystemMemory", simaai::neat::InputMemoryPolicy::SystemMemory);
 
@@ -1793,7 +1793,20 @@ NB_MODULE(_pyneat_core, m) {
       .def("contiguous", &simaai::neat::Tensor::contiguous)
       .def("clone", &simaai::neat::Tensor::clone)
       .def("cpu", &simaai::neat::Tensor::cpu)
-      .def("cvu", &simaai::neat::Tensor::cvu)
+      .def("dsp", &simaai::neat::Tensor::dsp,
+           "Return a tensor in DSP-accessible memory, copying if needed.")
+      .def(
+          "cvu",
+          [](const simaai::neat::Tensor& tensor) {
+            if (PyErr_WarnEx(PyExc_DeprecationWarning,
+                             "Tensor.cvu() is deprecated. Use Tensor.dsp(). "
+                             "This method will be removed in a future release.",
+                             1) < 0) {
+              throw nb::python_error();
+            }
+            return tensor.dsp();
+          },
+          "Deprecated. Use dsp().")
       .def("mla", &simaai::neat::Tensor::mla, "force"_a = false)
       .def("to_cpu_if_needed", &simaai::neat::Tensor::to_cpu_if_needed)
       .def("validate", &tensor_validate)
@@ -1822,7 +1835,7 @@ NB_MODULE(_pyneat_core, m) {
                                               byte_format);
           },
           "capsule"_a, "copy"_a = false, "layout"_a = nb::none(), "image_format"_a = nb::none(),
-          "memory"_a = TensorMemory::EV74, "byte_format"_a = nb::none())
+          "memory"_a = TensorMemory::DSP, "byte_format"_a = nb::none())
       .def(
           "__dlpack__",
           [](const simaai::neat::Tensor& t, nb::object stream) {
@@ -4034,8 +4047,8 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("align_corners", &simaai::neat::ResizeArgMaxOptions::align_corners);
   // Kernels-library LiDAR/BEV Nodes: one named kernels request each, on an explicit target.
   nb::enum_<simaai::neat::SimaKernelTarget>(m, "SimaKernelTarget")
-      .value("A65", simaai::neat::SimaKernelTarget::A65)
-      .value("EV74", simaai::neat::SimaKernelTarget::EV74);
+      .value("CPU", simaai::neat::SimaKernelTarget::CPU)
+      .value("DSP", simaai::neat::SimaKernelTarget::DSP);
   nb::enum_<simaai::neat::SimaQuantRounding>(m, "SimaQuantRounding")
       .value("NearestEven", simaai::neat::SimaQuantRounding::NearestEven)
       .value("TowardZero", simaai::neat::SimaQuantRounding::TowardZero)

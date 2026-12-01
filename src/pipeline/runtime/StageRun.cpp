@@ -1042,7 +1042,7 @@ const Tensor& resolve_preproc_selected_tensor(const Sample& sample, const Prepro
 
 Tensor own_preproc_output(const Tensor& tensor) {
   // Release the cached producer's buffer while keeping the result usable by Infer and MLA.
-  auto owned = pipeline_internal::transfer_to_device(tensor, {DeviceType::SIMA_CVU, 0}, nullptr);
+  auto owned = pipeline_internal::transfer_to_device(tensor, {DeviceType::DSP, 0}, nullptr);
   auto* buffer = gst_sample_get_buffer(static_cast<GstSample*>(owned.storage->holder.get()));
   std::string error;
   if (!pipeline_internal::attach_tensor_set_meta_from_tensors(buffer, {owned}, &error)) {
@@ -1638,7 +1638,7 @@ make_device_packed_preproc_source_batch_tensor(const std::vector<cv::Mat>& input
   }
   std::vector<Segment> segments{{"ifm0", device_bytes}};
   simaai::neat::Tensor device = pipeline_internal::transfer_to_device(
-      cpu, simaai::neat::Device{simaai::neat::DeviceType::SIMA_CVU, 0}, &segments);
+      cpu, simaai::neat::Device{simaai::neat::DeviceType::DSP, 0}, &segments);
   device.semantic.preprocess = runtime_meta;
   if (GstBuffer* buf = tensor_holder_buffer(device)) {
     (void)write_simaai_preprocess_meta(buf, runtime_meta);
@@ -1714,7 +1714,7 @@ InputOptions appsrc_for_tensor_wire(const simaai::neat::Tensor& input, const Wir
   if (wire_format.rfind("EVXX_", 0) == 0 || wire_format.rfind("EV74_", 0) == 0) {
     // Staged handoff for EVXX/EV74-packed tensors should preserve the EV-side ingress target.
     // Falling back to the generic ModelFragment=>DMS0 heuristic breaks standalone MLA ingress.
-    opt.memory_policy = InputMemoryPolicy::Ev74;
+    opt.memory_policy = InputMemoryPolicy::DSP;
   }
   return opt;
 }

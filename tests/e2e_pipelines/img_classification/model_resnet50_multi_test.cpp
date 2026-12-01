@@ -242,9 +242,9 @@ int main(int argc, char** argv) {
     };
     check_timeout_recovery(std::vector<cv::Mat>{black}, std::vector<cv::Mat>{rgb});
     const auto black_tensor = simaai::neat::Tensor::from_cv_mat(
-        black, simaai::neat::ImageSpec::PixelFormat::RGB, simaai::neat::TensorMemory::EV74);
+        black, simaai::neat::ImageSpec::PixelFormat::RGB, simaai::neat::TensorMemory::DSP);
     const auto rgb_tensor = simaai::neat::Tensor::from_cv_mat(
-        rgb, simaai::neat::ImageSpec::PixelFormat::RGB, simaai::neat::TensorMemory::EV74);
+        rgb, simaai::neat::ImageSpec::PixelFormat::RGB, simaai::neat::TensorMemory::DSP);
     check_timeout_recovery(simaai::neat::TensorList{black_tensor},
                            simaai::neat::TensorList{rgb_tensor});
     simaai::neat::Sample black_sample;

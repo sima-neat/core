@@ -60,14 +60,14 @@ TensorList track_pair(const std::vector<std::uint8_t>& previous,
                      const std::vector<std::int32_t>& xy) {
   constexpr int width = 640, height = 480, count = 64;
   auto image = [&](const auto& pixels, const char* name) {
-    auto tensor = Tensor::from_vector(pixels, {1, height, width}, TensorMemory::EV74);
+    auto tensor = Tensor::from_vector(pixels, {1, height, width}, TensorMemory::DSP);
     tensor.layout = TensorLayout::HW;
     tensor.axis_semantics = {TensorAxisSemantic::N, TensorAxisSemantic::H,
                             TensorAxisSemantic::W};
     tensor.route.name = name;
     return tensor;
   };
-  auto points = Tensor::from_vector(xy, {1, count, 2}, TensorMemory::EV74);
+  auto points = Tensor::from_vector(xy, {1, count, 2}, TensorMemory::DSP);
   points.route.name = "input_points";
   TensorList inputs{image(previous, "prev_image"), image(current, "cur_image"), points};
 
@@ -77,7 +77,7 @@ TensorList track_pair(const std::vector<std::uint8_t>& previous,
   input.width = input.max_width = width;
   input.height = input.max_height = height;
   input.depth = input.max_depth = 1;
-  input.memory_policy = InputMemoryPolicy::Ev74;
+  input.memory_policy = InputMemoryPolicy::DSP;
   input.buffer_name = "prev_image";
   input.caps_override = "application/vnd.simaai.tensor, representation=(string)tensor-set, "
                         "storage=(string)tensorbuffer";
@@ -131,7 +131,7 @@ Core の初期点は Int32、結果は Float32 です。`num_points` はグラ�
 
 ## Python オプション
 
-Python も同じオプションを公開します。`Tensor.from_numpy(..., memory="ev74")` で入力を作り、入力順を保持して C++ と同様にパブリックノードを構築します。
+Python も同じオプションを公開します。`Tensor.from_numpy(..., memory="dsp")` で入力を作り、入力順を保持して C++ と同様にパブリックノードを構築します。
 
 ```python
 import pyneat

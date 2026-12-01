@@ -89,7 +89,7 @@ bool input_prefers_device_storage(const runtime::RunCore& core) {
     return true;
   }
   const auto& options = core.pipeline.tensor_input_opt_for_cv;
-  return options.has_value() && (options->memory_policy == InputMemoryPolicy::Ev74 ||
+  return options.has_value() && (options->memory_policy == InputMemoryPolicy::DSP ||
                                  options->memory_policy == InputMemoryPolicy::Dms0);
 }
 
