@@ -683,7 +683,7 @@ bool is_queue_element(GstElement* element) {
 // it can never deliver. GstIterator matches when the comparator returns zero.
 gint match_not_negotiated_queue(gconstpointer item, gconstpointer) {
   GstElement* element = GST_ELEMENT(g_value_get_object(static_cast<const GValue*>(item)));
-  if (!element || !is_queue_element(element))
+  if (!is_queue_element(element))
     return 1;
 
   g_autoptr(GstPad) pad = gst_element_get_static_pad(element, "src");
@@ -714,10 +714,8 @@ GstMessage* make_queue_flow_error_message(GstElement* queue) {
 }
 
 GstMessage* pop_error_for_parked_queue_flow(GstElement* pipeline, GstBus* bus) {
-  if (failure_reported(pipeline) || !pipeline_target_at_least_paused(pipeline) ||
-      !GST_IS_BIN(pipeline)) {
+  if (failure_reported(pipeline) || !pipeline_target_at_least_paused(pipeline))
     return nullptr;
-  }
 
   g_autoptr(GstIterator) queues = gst_bin_iterate_recurse(GST_BIN(pipeline));
   g_auto(GValue) parked = G_VALUE_INIT; // holds a ref on the queue while it is used

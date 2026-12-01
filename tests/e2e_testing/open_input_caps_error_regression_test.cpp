@@ -15,9 +15,8 @@ namespace {
 
 using namespace simaai::neat;
 
-// A caps request that the converter in front of the capsfilter cannot satisfy. The failure happens
-// in a streaming thread behind a Neat async queue, so no bus error is posted while the input is
-// open.
+// A caps request the converter in front of the capsfilter cannot satisfy; the failure happens in
+// a streaming thread behind a Neat async queue, not on the bus while the input is open.
 constexpr const char* kUnsatisfiableCaps =
     "videoconvert ! capsfilter caps=\"video/x-raw,format=RGB,interlace-mode=interleaved\"";
 
@@ -99,10 +98,8 @@ void check_unnamed_input_build_fails_fast(const Tensor& frame) {
 
 constexpr int kParkedFailureSettleMs = 500;
 
-// Source-only graph (no Input), so the Run is pull-only. Three frames with complete caps fill the
-// output queue (two slots, blocking) and the worker, so nothing consumes the bus. The fourth
-// frame loses its framerate and interlace mode, which the converter in front of the capsfilter
-// cannot satisfy; that failure stays parked behind a Neat async queue without a bus error.
+// Pull-only Run: three good frames fill the output queue and worker, so the bad fourth frame parks
+// behind the Neat queue, which posts its flow ERROR only when the following EOS arrives.
 Run build_pull_only_failing_run() {
   Graph graph("open_input_caps_error_pull_only");
   graph.add(nodes::Custom(

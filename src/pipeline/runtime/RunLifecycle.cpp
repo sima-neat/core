@@ -274,7 +274,7 @@ void runtime::RunCore::close() {
     // EOS must reach stateful decoder/encoder elements while the pipeline is
     // still running.  Stopping first destroys their channels and turns the
     // normal live-source close into forced command cancellation.
-    // The drain is best effort: a caps error it surfaces must not skip stop().
+    // The drain is best effort: an error it surfaces must not skip stop().
     try {
       st->pipeline.stream.drain_before_teardown(drain_ms);
     } catch (const NeatError& e) {
