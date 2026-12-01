@@ -2259,7 +2259,8 @@ int main(int argc, char** argv) {
     require_element_or_skip("rtph264pay");
     if (args.insight_video)
       require_element_or_skip("udpsink");
-    require_element_or_skip("neatdecoder");
+    require(simaai::neat::element_exists("neatdecoder"),
+            "missing neatdecoder for macro mixed stress");
     require_element_or_skip("neatkernelrunner");
     require_element_or_skip("neatprocessmla");
     if (args.yolo_lanes > 0)
