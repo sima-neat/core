@@ -185,17 +185,19 @@ curl http://<modalix-ip>:9998/v1/chat/completions \
 ```
 
 The server keeps at most the number of contexts configured for that model with
-`GenAIModelOptions.max_kv_cache_slots`. The default is one, and requests that
-omit `cache_id` use a legacy default context that counts toward the same limit.
+`GenAIModelOptions.max_kv_cache_slots`. The default is one. Omit `cache_id` or
+set it to `null` to use the unnamed context, which also counts toward the limit.
+An empty string or another JSON type returns HTTP 400 before streaming begins.
 There is no automatic eviction. A non-streaming request for a new ID at
 capacity returns HTTP 429 with error type `cache_capacity_error`. Once streaming
 has started, OpenAI responses carry this type in an SSE error and end with
 `[DONE]`. Ollama responses end with an error line whose `code` is
 `cache_capacity_error`.
 
-Non-streaming responses include `cache_created` and
-`usage.cached_prompt_tokens`. The final OpenAI and Ollama stream chunks include
-`cache_created` and `cached_prompt_tokens`.
+All successful non-streaming generation responses include `cache_created`.
+OpenAI responses report `usage.cached_prompt_tokens`. Ollama responses report
+`cached_prompt_tokens` at the top level. Both formats include
+`cache_created` and `cached_prompt_tokens` at the top level of the final stream chunk.
 
 Enable `GenAIServerOptions.enable_cache_management` to expose the HTTP cache
 management routes. They return HTTP 409 if the model is busy. Release a context
@@ -221,7 +223,8 @@ The owning application can perform the same operations with
 `server.kv_cache_count(served_name)`. Aliases registered with the same
 `GenAIModel` share its context pool.
 
-Startup warmup does not assign an application context and preserves contexts already populated through a shared model.
+Startup warmup leaves the cache slots available for application requests and
+preserves contexts already assigned on a shared model.
 
 ## Ollama-compatible requests
 
@@ -377,7 +380,7 @@ for a non-streaming request.
 Before a response stream is established, other exceptions raised while parsing
 a request or running a model return HTTP 500.
 
-Before streaming starts, failures use the JSON envelope
+Before streaming starts, failures use a JSON envelope, for example
 `{"error":{"message":"...","type":"invalid_request_error"}}`. After a
 streaming response has started, failures are emitted in the endpoint's SSE or
 NDJSON stream instead of changing the HTTP status.

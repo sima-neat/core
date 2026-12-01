@@ -157,13 +157,13 @@ print(f"cached prompt tokens={result.metrics.cached_prompt_tokens}")
 </CodeTab>
 </CodeTabs>
 
-預設為一個槽位。省略 `cache_id` 的既有上下文也計入上限。新 ID 會在首次請求時建立關聯，後續請求則重複使用相符的提示詞前綴。`GenerationMetrics.cache_created` 表示是否建立關聯，`GenerationMetrics.cached_prompt_tokens` 表示重複使用的權杖數量。 如果首次請求失敗且沒有留下可重複使用的狀態，就會釋放槽位。`cached_prompt_tokens` 計算預填充時實際略過的權杖數。
+預設為一個槽位。省略 `cache_id` 時使用的未命名上下文也計入上限。新 ID 會在首次使用時建立關聯，後續請求會重複使用相符的提示詞前綴。`GenerationMetrics.cache_created` 表示該請求是否保留新快取。在串流回應中，請從最後一個樣本讀取快取指標。`GenerationMetrics.cached_prompt_tokens` 計算預填充時實際略過的權杖數。如果首次請求在保留可重複使用的狀態前失敗或遭取消，系統會釋放槽位。
 
-每個槽位都需要完整的模型專用裝置快取。請用 `kv_cache_bytes_per_slot()` 規劃容量，以 `kv_cache_count()` 查看已指派數量。工作階段結束時呼叫 `remove_kv_cache(cache_id)`，以 `clear_kv_caches()` 解除全部關聯。實體配置會保留到模型銷毀。不會自動進行 LRU 淘汰；容量已滿時要求新 ID 會引發 `KVCacheCapacityError`。
+每個槽位都會在裝置 DRAM 中保留模型專用快取。請用 `kv_cache_bytes_per_slot()` 估算目標模型的快取記憶體，以 `kv_cache_count()` 查看已指派的上下文數量。工作階段結束時呼叫 `remove_kv_cache(cache_id)`，以 `clear_kv_caches()` 解除全部關聯。已釋放的實體配置可重複使用，直到模型銷毀。不會自動進行 LRU 淘汰。容量已滿時要求新 ID 會引發 `KVCacheCapacityError`。
 
-每次都應傳送完整提示詞或訊息歷史記錄。ID 只選擇狀態，不會自動附加訊息。快取控制需要閒置模型，生成期間會引發錯誤。槽位和循環狀態空間會在槽位首次使用時配置，權重與執行工作區則共用。公開值型別的配置已變更，因此請使用相符的 LLiMa 和 Core 開發套件重新建置 Core、PyNeat 及應用程式。
+請在每次請求中傳送完整提示詞或訊息歷史記錄。ID 用於選擇狀態，不會自動附加訊息。快取操作需要閒置的模型，生成期間會引發錯誤。執行階段會依需求配置快取記憶體。各槽位共用模型權重與執行工作區。若使用推測解碼，也請將草稿模型的快取納入記憶體估算。
 
-ID 支援純文字、視覺語言及推測解碼請求。ASR 請求不支援 ID。變更或移除 LoRA 轉接器會使所有保留的語言上下文失效。
+快取 ID 適用於純文字和視覺語言請求，包含推測解碼。ASR 請求不接受快取 ID。變更或移除 LoRA 轉接器會使快取的權杖失效，並保留 ID 指派。
 
 ## 為 VLMs 增加圖片
 

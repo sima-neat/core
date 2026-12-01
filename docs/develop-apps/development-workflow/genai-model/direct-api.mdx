@@ -176,30 +176,29 @@ The default is one slot, preserving the existing single-context behavior. The
 legacy context used by requests without `cache_id` also consumes one slot. A
 new ID creates an association lazily; subsequent requests with that ID reuse
 its matching prompt prefix. `GenerationMetrics.cache_created` reports whether
-the current request retained a new cache, and
+the current request retained a new cache. In a streamed response, read the
+cache metrics from the final sample.
 `GenerationMetrics.cached_prompt_tokens` counts the prompt tokens actually
-skipped during prefill. A failed first request that leaves no reusable state
-releases its slot.
+skipped during prefill. A first request that fails or is cancelled before
+retaining reusable state releases its slot.
 
-Each slot retains a full model-specific cache allocation in device DRAM. Use
-`kv_cache_bytes_per_slot()` when planning capacity, `kv_cache_count()` to
-inspect assigned contexts, `remove_kv_cache(cache_id)` when a session ends, and
-`clear_kv_caches()` to release every association. Released physical slots are
-retained for efficient reuse until the model is destroyed. There is no implicit
-LRU eviction: requesting a new ID when all slots are assigned raises
-`KVCacheCapacityError`.
+Each slot retains a model-specific cache allocation in device DRAM. Estimate
+target model cache memory with `kv_cache_bytes_per_slot()` and check how many
+contexts are assigned with `kv_cache_count()`. Call `remove_kv_cache(cache_id)`
+when a session ends or `clear_kv_caches()` to release every association.
+Released slots retain their allocations for reuse until the model is destroyed.
+There is no automatic eviction. Requesting a new ID when all slots are assigned
+raises `KVCacheCapacityError`.
 
 Send the complete prompt or message history on every request; a cache ID selects
 reusable state and does not append messages on the application's behalf. Cache
-control requires an idle model and raises an error during generation. Slot
-allocations are made on first use, including recurrent sequence state;
-weights and the execution workspace are shared by the slots. This API changes
-public value-type layouts, so rebuild Core, PyNeat, and applications against the
-matching LLiMa and Core development packages.
+control requires an idle model and raises an error during generation. The
+runtime allocates cache storage as needed. Slots share model weights and execution
+workspace. For speculative decoding, budget for the draft model's cache as well.
 
 Cache IDs are supported by text-only and vision-language requests, including
 speculative decoding. ASR requests do not accept cache IDs. Changing or
-removing a LoRA adapter invalidates every retained language context.
+removing a LoRA adapter invalidates cached tokens while keeping the IDs assigned.
 
 ## Add images for VLMs
 

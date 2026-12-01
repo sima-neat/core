@@ -157,9 +157,11 @@ curl http://<modalix-ip>:9998/v1/chat/completions \
   }'
 ```
 
-モデルの上限は `GenAIModelOptions.max_kv_cache_slots` で設定します。既定値は 1 で、`cache_id` を省略した従来のコンテキストも含みます。自動削除はなく、満杯で新しい ID を要求すると HTTP 429、エラー型 `cache_capacity_error` を返します。 HTTP 429 は非ストリーミングの応答です。ストリーミング時は OpenAI の SSE エラーにこの型が含まれ、Ollama の最終エラー行には `code` が含まれます。 HTTP キャッシュ管理ルートは `GenAIServerOptions.enable_cache_management` で有効になります。モデルが処理中の場合は HTTP 409 を返します。
+モデルの上限は `GenAIModelOptions.max_kv_cache_slots` で設定します。既定値は 1 です。`cache_id` を省略するか `null` を指定すると、上限に含まれる名前なしコンテキストを使用します。空文字列や他の JSON 型には、ストリーミングの開始前に HTTP 400 を返します。コンテキストの自動削除はありません。満杯のときに新しい ID を非ストリーミングで要求すると、HTTP 429 とエラー型 `cache_capacity_error` を返します。ストリーミング開始後は、OpenAI 形式では SSE エラーにこの型が含まれ、`[DONE]` で終了します。Ollama 形式では、最終エラー行の `code` に `cache_capacity_error` が入ります。
 
-非ストリーミング応答には `cache_created` と `usage.cached_prompt_tokens` が含まれます。OpenAI と Ollama のストリーミング応答の最後のチャンクには `cache_created` と `cached_prompt_tokens` が含まれます。
+非ストリーミングの生成が成功すると、応答に `cache_created` が含まれます。OpenAI 形式では `usage.cached_prompt_tokens`、Ollama 形式では最上位の `cached_prompt_tokens` でトークン数を返します。どちらの形式もストリーミングの最終チャンクの最上位に `cache_created` と `cached_prompt_tokens` が含まれます。
+
+`GenAIServerOptions.enable_cache_management` を有効にすると HTTP キャッシュ管理ルートを利用できます。モデルが処理中の場合、これらのルートは HTTP 409 を返します。
 
 セッション終了時にコンテキストを解放します。
 
@@ -294,9 +296,9 @@ curl http://<modalix-ip>:9998/unset_lora \
 
 ## エラー
 
-明示的なエンドポイントの検証に失敗した場合、HTTP 400が返されます。これには、`model`の欠落、無効なツール構成、互換性のないモデルの機能、またはmultipartオーディオ`file`の欠落が含まれます。提供されているモデルが不明な場合、HTTP 404が返されます。レスポンスストリームが確立される前に、リクエストの解析中またはモデルの実行中に発生した例外は、HTTP 500を返します。
+エンドポイントの検証に失敗した場合、HTTP 400 を返します。たとえば `model` の欠落、無効なキャッシュ ID やツール設定、要求に対応していないモデル、multipart オーディオの `file` の欠落が該当します。指定した提供名のモデルが見つからない場合は HTTP 404 を返します。非ストリーミングの生成では、キャッシュスロットを使い切ると HTTP 429 を返します。応答ストリームが確立される前に、リクエストの解析やモデルの実行でその他の例外が発生した場合は HTTP 500 を返します。
 
-ストリーミングが開始される前に、エラーはJSONエンベロープ`{"error":{"message":"...","type":"invalid_request_error"}}`を使用します。ストリーミングレスポンスが開始された後は、HTTPステータスを変更する代わりに、エンドポイントのSSEまたはNDJSONストリームでエラーが送信されます。
+ストリーミングを開始する前のエラーは、たとえば `{"error":{"message":"...","type":"invalid_request_error"}}` のような JSON 形式で返します。ストリーミング開始後は、エンドポイントの SSE または NDJSON ストリームでエラーを送信します。
 
 ## 次のステップ
 
