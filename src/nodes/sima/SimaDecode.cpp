@@ -1,6 +1,7 @@
 #include "nodes/sima/SimaDecode.h"
 #include "nodes/sima/internal/DecoderNextElement.h"
 #include "nodes/sima/internal/DecoderPoolCount.h"
+#include "nodes/sima/internal/DeprecatedDecoderOptions.h"
 #include "nodes/sima/internal/JpegOutputFormat.h"
 #include "nodes/sima/internal/OptionOutOfRange.h"
 
@@ -80,8 +81,7 @@ constexpr std::array<std::string_view, 9> kAcceptedDecoderTunings = {
     "low-latency-throughput",
 };
 
-// Matching ignores ASCII case and surrounding whitespace, as the decoder does; the caller's
-// original spelling is what gets forwarded.
+// Matching ignores ASCII case and surrounding whitespace; the value is not sent to neatdecoder.
 void require_decoder_tuning_supported(const SimaDecodeOptions& opt) {
   if (opt.decoder_tuning.empty()) {
     return;
@@ -135,12 +135,6 @@ void append_decoder_properties(std::ostringstream& ss, const SimaDecodeOptions& 
   if (opt.input_buffers > 0) {
     ss << " dec-ip-cnt=" << opt.input_buffers;
   }
-  if (!opt.decoder_tuning.empty()) {
-    ss << " decoder-tuning=" << opt.decoder_tuning;
-  }
-  if (opt.memory_opt) {
-    ss << " memory-opt=true";
-  }
 }
 
 } // namespace
@@ -182,6 +176,12 @@ SimaDecode::SimaDecode(SimaDecodeOptions opt) : opt_(std::move(opt)) {
   require_raw_output_format_supported(opt_);
   internal::require_decoder_pool_count("SimaDecode: num_buffers", opt_.num_buffers);
   internal::require_decoder_pool_count("SimaDecode: input_buffers", opt_.input_buffers);
+  if (!opt_.decoder_tuning.empty()) {
+    internal::warn_deprecated_decoder_tuning_once();
+  }
+  if (opt_.memory_opt) {
+    internal::warn_deprecated_memory_opt_once();
+  }
 }
 
 std::string SimaDecode::backend_fragment(int node_index) const {
