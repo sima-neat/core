@@ -158,6 +158,7 @@ OutputSpec rtsp_decoder_spec(const RtspDecodedInputOptions& opt, int source_fps)
                        : ((opt.codec == RtspCodec::H265) ? opt.dec_height : mjpeg_dec_height(opt));
   dec.dec_fps = source_fps;
   dec.num_buffers = opt.num_buffers;
+  dec.input_buffers = opt.decoder_input_buffers;
   simaai::neat::SimaDecode decoder(dec);
   OutputSpec out = decoder.output_spec(
       RtspEncodedInputOutputSpec(encoded_options_from_decoded(opt, source_fps)));
