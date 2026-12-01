@@ -9,6 +9,7 @@
 
 #include <chrono>
 #include <string>
+#include <thread>
 
 namespace {
 
@@ -40,6 +41,21 @@ long elapsed_since_ms(std::chrono::steady_clock::time_point start) {
       .count();
 }
 
+// Runs `op`, requires it to raise a NeatError with the media caps code and returns the error text.
+// Any other outcome fails the test with a message naming `what`.
+template <typename Op> std::string expect_caps_error(const std::string& what, Op&& op) {
+  try {
+    op();
+  } catch (const NeatError& e) {
+    require(e.report().error_code == error_codes::kMediaCaps,
+            what + " raised error_code '" + e.report().error_code + "', expected " +
+                error_codes::kMediaCaps);
+    return e.what();
+  }
+  require(false, what + " did not raise the caps negotiation error");
+  return {};
+}
+
 // The first reported error stays the Run's error: pulling again and closing the input must not turn
 // it into a sample, a timeout or a different code.
 void check_first_error_is_kept(Run& run, const std::string& first_message) {
@@ -51,15 +67,7 @@ void check_first_error_is_kept(Run& run, const std::string& first_message) {
 
   run.close_input();
 
-  std::string code;
-  try {
-    run.pull(kPullTimeoutMs);
-    require(false, "pull() after close_input() should keep raising the first error");
-  } catch (const NeatError& e) {
-    code = e.report().error_code;
-  }
-  require(code == error_codes::kMediaCaps,
-          "pull() after close_input() raised error_code '" + code + "'");
+  expect_caps_error("pull() after close_input()", [&] { run.pull(kPullTimeoutMs); });
   require(run.last_error() == first_message, "last_error() changed after close_input()");
 }
 
@@ -67,14 +75,7 @@ void check_first_error_is_kept(Run& run, const std::string& first_message) {
 void check_infinite_pull_raises(const Tensor& frame) {
   Run run = build_failing_run(frame);
   const auto start = std::chrono::steady_clock::now();
-  std::string code;
-  try {
-    run.pull(-1);
-    require(false, "pull(-1) returned instead of raising the caps negotiation error");
-  } catch (const NeatError& e) {
-    code = e.report().error_code;
-  }
-  require(code == error_codes::kMediaCaps, "pull(-1) raised error_code '" + code + "'");
+  expect_caps_error("pull(-1)", [&] { run.pull(-1); });
   require(elapsed_since_ms(start) < kMaxErrorLatencyMs, "pull(-1) raised too late");
   run.close();
 }
@@ -88,17 +89,63 @@ void check_unnamed_input_build_fails_fast(const Tensor& frame) {
   graph.add(nodes::Output());
 
   const auto start = std::chrono::steady_clock::now();
-  std::string code;
-  try {
+  expect_caps_error("build()", [&] {
     Run run = graph.build(TensorList{frame});
     run.close();
-    require(false, "build() accepted a graph whose caps cannot be negotiated");
-  } catch (const NeatError& e) {
-    code = e.report().error_code;
-  }
-  require(code == error_codes::kMediaCaps, "build() raised error_code '" + code + "'");
+  });
   require(elapsed_since_ms(start) < kMaxBuildMs,
           "build() reported the failure only after its own timeout");
+}
+
+constexpr int kParkedFailureSettleMs = 500;
+
+// Source-only graph (no Input), so the Run is pull-only. Three frames with complete caps fill the
+// output queue (two slots, blocking) and the worker, so nothing consumes the bus. The fourth
+// frame loses its framerate and interlace mode, which the converter in front of the capsfilter
+// cannot satisfy; that failure stays parked behind a Neat async queue without a bus error.
+Run build_pull_only_failing_run() {
+  Graph graph("open_input_caps_error_pull_only");
+  graph.add(nodes::Custom(
+      "videotestsrc num-buffers=3 ! video/x-raw,format=RGB,width=320,height=240,framerate=30/1 ! "
+      "cc. "
+      "videotestsrc num-buffers=1 ! video/x-raw,format=RGB,width=320,height=240,framerate=30/1 ! "
+      "capssetter replace=true caps=video/x-raw,format=RGB,width=320,height=240 ! cc. "
+      "concat name=cc",
+      InputRole::Source));
+  graph.add(nodes::Custom(kUnsatisfiableCaps));
+  graph.add(nodes::Output(OutputOptions::EveryFrame(2)));
+  return graph.build();
+}
+
+// The failure is still raised by an ordinary pull() on the pull-only Run.
+void check_pull_only_pull_raises() {
+  Run run = build_pull_only_failing_run();
+  expect_caps_error("pull-only pull()", [&] {
+    for (int i = 0; i < 10; ++i) {
+      run.pull(kPullTimeoutMs);
+    }
+  });
+  run.close();
+}
+
+// Closing a pull-only Run must finish teardown even though the parked caps failure was never
+// pulled.
+void check_pull_only_close_finishes_teardown() {
+  Run run = build_pull_only_failing_run();
+  std::this_thread::sleep_for(std::chrono::milliseconds(kParkedFailureSettleMs));
+  try {
+    run.close();
+  } catch (const NeatError& e) {
+    require(false, std::string("close() threw '") + e.what() + "' instead of finishing teardown");
+  }
+}
+
+// Destroying such a Run without an explicit close() must not end the process.
+void check_pull_only_destruction_is_safe() {
+  {
+    Run run = build_pull_only_failing_run();
+    std::this_thread::sleep_for(std::chrono::milliseconds(kParkedFailureSettleMs));
+  }
 }
 
 } // namespace
@@ -108,23 +155,11 @@ RUN_TEST("open_input_caps_error_regression_test", ([] {
            Run run = build_failing_run(frame);
 
            // The input stays open on purpose: a negotiation failure must reach the caller anyway.
-           std::string raised;
-           std::string code;
            const auto start = std::chrono::steady_clock::now();
-           try {
-             const auto sample = run.pull(kPullTimeoutMs);
-             require(false, std::string("pull() with the input open returned ") +
-                                (sample.has_value() ? "a sample" : "no sample") +
-                                " instead of raising the caps negotiation error; last_error='" +
-                                run.last_error() + "'");
-           } catch (const NeatError& e) {
-             raised = e.what();
-             code = e.report().error_code;
-           }
+           const std::string raised =
+               expect_caps_error("pull() with the input open", [&] { run.pull(kPullTimeoutMs); });
            const auto elapsed_ms = elapsed_since_ms(start);
 
-           require(code == error_codes::kMediaCaps,
-                   "pull() raised error_code '" + code + "', expected misconfig.media_caps");
            require(elapsed_ms < kMaxErrorLatencyMs,
                    "pull() raised only after " + std::to_string(elapsed_ms) + " ms");
            require(!run.last_error().empty(), "last_error() is empty after pull() raised");
@@ -135,4 +170,7 @@ RUN_TEST("open_input_caps_error_regression_test", ([] {
 
            check_infinite_pull_raises(frame);
            check_unnamed_input_build_fails_fast(frame);
+           check_pull_only_close_finishes_teardown();
+           check_pull_only_pull_raises();
+           check_pull_only_destruction_is_safe();
          }));

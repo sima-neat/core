@@ -1,4 +1,5 @@
 #include "pipeline/Run.h"
+#include "pipeline/NeatError.h"
 #include "RunInternal.h"
 
 #include "pipeline/internal/Diagnostics.h"
@@ -273,7 +274,14 @@ void runtime::RunCore::close() {
     // EOS must reach stateful decoder/encoder elements while the pipeline is
     // still running.  Stopping first destroys their channels and turns the
     // normal live-source close into forced command cancellation.
-    st->pipeline.stream.drain_before_teardown(drain_ms);
+    // The drain is best effort: a caps error it surfaces must not skip stop().
+    try {
+      st->pipeline.stream.drain_before_teardown(drain_ms);
+    } catch (const NeatError& e) {
+      if (stop_trace_enabled()) {
+        std::fprintf(stderr, "[STOP] Run::close drain raised: %s\n", e.what());
+      }
+    }
   }
   stop();
   // A detached worker owns the close; leaking until it exits beats blocking the host.
