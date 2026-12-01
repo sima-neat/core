@@ -104,8 +104,8 @@ curl http://<modalix-ip>:9998/v1/models
 | `POST` | `/stop` | 取消一個模型或所有模型的活動串流。 |
 | `POST` | `/set_lora` | 啟用或替換動態 LoRA 調整器。 |
 | `POST` | `/unset_lora` | 將動態調整的模型恢復到其基準權重。 |
-| `POST` | `/remove_cache` | 釋放一個可重複使用的提示詞上下文。 |
-| `POST` | `/clear_caches` | 釋放提供中模型的全部提示詞上下文。 |
+| `POST` | `/remove_cache` | 啟用快取管理時，釋放一個快取 ID。 |
+| `POST` | `/clear_caches` | 啟用快取管理時，釋放該模型的所有快取 ID。 |
 
 相容性別名 `/audio/transcriptions` 和 `/audio/translations` 也可以接受。 建議在新客戶端中使用 `/v1/audio/...` 路由。
 
@@ -135,51 +135,22 @@ curl http://<modalix-ip>:9998/v1/chat/completions \
 
 對於 VLM 請求，OpenAI 對話 `image_url` 內容部分必須包含一個 base64 資料 URI，例如 `data:image/jpeg;base64,...`。影像解碼需要一個具有 OpenCV 支援的 Neat 版本。
 
-若提示在已編譯的上下文中未留下回覆空間，會傳回 `context_length_exceeded`（HTTP 400；若串流已開始，則傳回 SSE 錯誤）。達到上下文或輸出詞元上限時，會傳回 `finish_reason: "length"`；正常完成則傳回 `"stop"`。對話記錄會保留。
+若提示未留下回覆空間，會傳回 `context_length_exceeded`（HTTP 400，若串流已開始則傳回 SSE 錯誤）。生成達到上下文或輸出詞元上限時，會傳回 `finish_reason: "length"`。正常完成會傳回 `"stop"`。每個聊天請求都要傳送完整的訊息記錄。
 
 ## 重複使用提示詞上下文
 
-對屬於同一提示詞上下文的 OpenAI 或 Ollama 相容請求，加入相同且非空白的 `cache_id`。
+在 OpenAI 或 Ollama 相容的生成請求中，將 `"cache_id": "navigation"` 放在與 `model` 相同的層級。同一個上下文請重複使用該 ID。省略 `cache_id` 或將其設為 `null` 時，會使用未命名的上下文，也計入模型的 `max_cache_slots` 上限。預設上限為一個槽位。伺服器會保留 ID 指派，直到釋放為止。
 
-```bash
-curl http://<modalix-ip>:9998/v1/chat/completions \
-  -H "Content-Type: application/json" \
-  -d '{
-    "model": "llm",
-    "cache_id": "driver-assistant",
-    "messages": [
-      {"role": "system", "content": "<large infotainment and tool prompt>"},
-      {"role": "user", "content": "Navigate home."}
-    ],
-    "stream": false
-  }'
-```
+非串流的生成回應包含 `cache_created`。OpenAI 回應傳回 `usage.cached_prompt_tokens`，Ollama 回應則在頂層傳回 `cached_prompt_tokens`。兩種格式都會在串流最後一個區塊的頂層傳回 `cache_created` 和 `cached_prompt_tokens`。
 
-模型容量由 `GenAIModelOptions.max_cache_slots` 設定。預設值為 1。省略 `cache_id` 或將其設為 `null` 時，請求會使用同樣計入上限的未命名上下文。若值為空字串或其他 JSON 型別，則在串流開始前傳回 HTTP 400。上下文不會自動淘汰。容量已滿時，要求新 ID 的非串流請求會傳回 HTTP 429，錯誤型別為 `cache_capacity_error`。串流開始後，OpenAI 格式會在 SSE 錯誤中提供此型別，並以 `[DONE]` 結束。Ollama 格式則在最後一列錯誤中將 `code` 設為 `cache_capacity_error`。
+設定 `GenAIServerOptions.enable_cache_management` 以啟用以下路由。
 
-成功的非串流生成回應包含 `cache_created`。OpenAI 格式會在 `usage.cached_prompt_tokens` 回報權杖數，Ollama 格式則在最上層的 `cached_prompt_tokens` 回報權杖數。這兩種格式都會在最後一個串流區塊的最上層提供 `cache_created` 和 `cached_prompt_tokens`。
+| 路由 | 必填 JSON 欄位 | 動作 |
+| --- | --- | --- |
+| `POST /remove_cache` | `model`、`cache_id` | 釋放一個 ID。 |
+| `POST /clear_caches` | `model` | 釋放該模型的所有 ID。 |
 
-啟用 `GenAIServerOptions.enable_cache_management` 即可開放 HTTP 快取管理路由。模型忙碌時，這些路由會傳回 HTTP 409。
-
-工作階段結束時釋放上下文：
-
-```bash
-curl http://<modalix-ip>:9998/remove_cache \
-  -H "Content-Type: application/json" \
-  -d '{"model":"llm","cache_id":"driver-assistant"}'
-```
-
-釋放某個提供中模型的所有上下文：
-
-```bash
-curl http://<modalix-ip>:9998/clear_caches \
-  -H "Content-Type: application/json" \
-  -d '{"model":"llm"}'
-```
-
-應用程式也可呼叫 `server.remove_kv_cache(served_name, cache_id)`、`server.clear_kv_caches(served_name)` 和 `server.kv_cache_count(served_name)`。以相同 `GenAIModel` 註冊的別名會共用上下文集區。
-
-啟動暖機不會指派應用程式上下文，並會保留共用模型中已預先填入的上下文。
+應用程式也可呼叫 `server.remove_kv_cache(served_name, cache_id)`、`server.clear_kv_caches(served_name)` 和 `server.kv_cache_count(served_name)`。同一個 `GenAIModel` 的別名共用槽位，啟動暖機會保留現有指派。
 
 ## 與 Ollama 相容的請求
 
@@ -297,9 +268,13 @@ curl http://<modalix-ip>:9998/unset_lora \
 
 ## 錯誤
 
-端點驗證失敗時會傳回 HTTP 400，例如缺少 `model`、快取 ID 或工具設定無效、模型無法處理該請求，或缺少多部分音訊 `file`。若找不到指定名稱的已註冊模型，則傳回 HTTP 404。快取槽位全部使用中時，非串流生成請求會傳回 HTTP 429。在建立回應串流前，剖析請求或執行模型時發生的其他例外會傳回 HTTP 500。
+- 輸入無效（例如缺少 `model` 或音訊 `file`）時傳回 HTTP 400。生成請求中的 `cache_id` 必須是非空字串或 `null`。
+- 要求未知的服務模型時傳回 HTTP 404。
+- 模型忙碌時要求管理快取會傳回 HTTP 409。
+- 所有槽位已指派時，要求新快取 ID 的非串流請求會傳回 HTTP 429，錯誤型別為 `cache_capacity_error`。
+- 串流開始前，其他剖析或執行錯誤會傳回 HTTP 500。
 
-串流開始前會以 JSON 封裝傳回錯誤，例如 `{"error":{"message":"...","type":"invalid_request_error"}}`。串流開始後，錯誤會透過端點的 SSE 或 NDJSON 串流傳送。
+串流開始前會以 JSON 封裝傳回錯誤，例如 `{"error":{"message":"...","type":"invalid_request_error"}}`。串流開始後，錯誤會透過端點的 SSE 或 NDJSON 串流傳送。快取容量已滿時，OpenAI 相容串流會傳送型別為 `cache_capacity_error` 的 SSE 錯誤，並以 `[DONE]` 結束。Ollama 相容串流則將 `code` 設為 `cache_capacity_error` 後結束。
 
 ## 後續步驟
 

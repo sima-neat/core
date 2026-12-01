@@ -127,28 +127,23 @@ or your application times out the generation.
 
 ## Reuse multiple prompt contexts
 
-An application such as an in-vehicle assistant may switch between several large
-system prompts and tool sets while using one model instance. Configure a bounded
-number of reusable KV cache slots when the model is constructed, then attach a
-stable `cache_id` to every request in the same conversation or prompt context.
+Set `max_cache_slots` when loading a text or vision-language model. Use a
+stable `cache_id` for each conversation or system prompt. Send the full prompt
+or message history with every request.
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
 
 ```cpp
-simaai::neat::genai::GenAIModelOptions options;
-options.max_cache_slots = 4;
-simaai::neat::genai::GenAIModel model(model_dir, options);
+simaai::neat::genai::GenAIModel model(model_dir, {.max_cache_slots = 2});
+const simaai::neat::genai::GenerationRequest navigation{
+    .prompt = "Find a charging station.", .max_new_tokens = 32, .cache_id = "navigation"};
+const simaai::neat::genai::GenerationRequest controls{
+    .prompt = "How do I turn on the defroster?", .max_new_tokens = 32, .cache_id = "vehicle_controls"};
 
-simaai::neat::genai::GenerationRequest request;
-request.system_prompt = infotainment_system_prompt;
-request.prompt = "Find a charging station near the destination.";
-request.tools = infotainment_tools;
-request.cache_id = "driver-assistant";
-
-const auto result = model.run(request);
-std::cout << "cached prompt tokens="
-          << result.metrics.cached_prompt_tokens << "\n";
+model.run(navigation);
+model.run(controls);
+const auto result = model.run(navigation);
 ```
 
 </CodeTab>
@@ -156,49 +151,40 @@ std::cout << "cached prompt tokens="
 
 ```python
 options = neat.genai.GenAIModelOptions()
-options.max_cache_slots = 4
+options.max_cache_slots = 2
 model = neat.genai.GenAIModel(model_dir, options)
 
-request = neat.genai.GenerationRequest()
-request.system_prompt = infotainment_system_prompt
-request.prompt = "Find a charging station near the destination."
-request.tools = infotainment_tools
-request.cache_id = "driver-assistant"
-
-result = model.run(request)
-print(f"cached prompt tokens={result.metrics.cached_prompt_tokens}")
+for cache_id, prompt in (
+    ("navigation", "Find a charging station."),
+    ("vehicle_controls", "How do I turn on the defroster?"),
+    ("navigation", "Find a charging station."),
+):
+    request = neat.genai.GenerationRequest()
+    request.cache_id = cache_id
+    request.prompt = prompt
+    request.max_new_tokens = 32
+    result = model.run(request)
 ```
 
 </CodeTab>
 </CodeTabs>
 
-The default is one slot, preserving the existing single-context behavior. The
-legacy context used by requests without `cache_id` also consumes one slot. A
-new ID creates an association lazily; subsequent requests with that ID reuse
-its matching prompt prefix. `GenerationMetrics.cache_created` reports whether
-the current request retained a new cache. In a streamed response, read the
-cache metrics from the final sample.
-`GenerationMetrics.cached_prompt_tokens` counts the prompt tokens actually
-skipped during prefill. A first request that fails or is cancelled before
-retaining reusable state releases its slot.
+The third request returns to `navigation` and can reuse its matching prompt
+prefix. `cached_prompt_tokens` counts the prompt tokens skipped. `cache_created`
+reports whether the request kept a new cache. For streams, read these metrics
+from the final sample.
 
-Each slot retains a model-specific cache allocation in device DRAM. Estimate
-target model cache memory with `kv_cache_bytes_per_slot()` and check how many
-contexts are assigned with `kv_cache_count()`. Call `remove_kv_cache(cache_id)`
-when a session ends or `clear_kv_caches()` to release every association.
-Released slots retain their allocations for reuse until the model is destroyed.
-There is no automatic eviction. Requesting a new ID when all slots are assigned
-raises `KVCacheCapacityError`.
+The default is one slot. Requests without `cache_id` use the unnamed context,
+which counts toward the limit. A new ID at capacity raises `KVCacheCapacityError`.
+If the first request fails or is cancelled before saving reusable state, it
+releases the slot.
 
-Send the complete prompt or message history on every request; a cache ID selects
-reusable state and does not append messages on the application's behalf. Cache
-control requires an idle model and raises an error during generation. The
-runtime allocates cache storage as needed. Slots share model weights and execution
-workspace. For speculative decoding, budget for the draft model's cache as well.
-
-Cache IDs are supported by text-only and vision-language requests, including
-speculative decoding. ASR requests do not accept cache IDs. Changing or
-removing a LoRA adapter invalidates cached tokens while keeping the IDs assigned.
+With the model idle, call `kv_cache_count()` to check how many slots are
+assigned, `remove_kv_cache(cache_id)` to release one ID, or `clear_kv_caches()`
+to release all IDs. Slots allocate device memory on first use and keep it for
+reuse until the model is destroyed. `kv_cache_bytes_per_slot()` estimates the
+target model's cache memory. For speculative decoding, also budget for the
+draft model's cache.
 
 ## Add images for VLMs
 
@@ -277,9 +263,9 @@ model.unset_lora()
 </CodeTab>
 </CodeTabs>
 
-The adapter name must be one directory name, not a path. Switching waits for
-any active generation to finish and clears the language model's cached token
-state before the next request. Dynamic switching is not available for ASR,
+The adapter name must be a single directory name. Switching waits for active
+generation to finish and invalidates cached tokens while keeping cache IDs
+assigned. Dynamic switching is not available for ASR,
 speculative-decoding packages, or permanently merged `LORA_MERGED` weights.
 
 ## Transcribe audio
@@ -439,7 +425,8 @@ fragment = neat.genai.graphs.vision_language(model, options, "vlm")
 - Use `system_prompt` only with `prompt`.
 - Attach images directly only with `prompt`; attach per-message images through
   `ChatMessage.images`.
-- Use either direct images or cached images, not both.
+- Use either direct or cached images per prompt or chat message. A history can
+  mix them across messages, with cached images in at most one message.
 - ASR requests use audio fields, not text or image fields.
 
 Set `GenerationRequest.enable_thinking` for reasoning models like Qwen3 or Gemma 4

@@ -102,8 +102,8 @@ curl http://<modalix-ip>:9998/v1/models
 | `POST` | `/stop` | 하나의 모델 또는 모든 모델에 대한 활성 스트림을 취소합니다. |
 | `POST` | `/set_lora` | 동적 LoRA 어댑터를 활성화하거나 대체합니다. |
 | `POST` | `/unset_lora` | 동적으로 조정된 모델을 기본 가중치로 되돌립니다. |
-| `POST` | `/remove_cache` | 재사용 가능한 프롬프트 컨텍스트 하나를 해제합니다. |
-| `POST` | `/clear_caches` | 제공되는 모델의 모든 프롬프트 컨텍스트를 해제합니다. |
+| `POST` | `/remove_cache` | 캐시 관리가 활성화된 경우 캐시 ID 하나를 해제합니다. |
+| `POST` | `/clear_caches` | 캐시 관리가 활성화된 경우 모델의 모든 캐시 ID를 해제합니다. |
 
 호환성 별칭 `/audio/transcriptions` 및 `/audio/translations`도 허용됩니다. 새 클라이언트에서는 `/v1/audio/...` 경로를 사용하는 것이 좋습니다.
 
@@ -133,51 +133,22 @@ curl http://<modalix-ip>:9998/v1/chat/completions \
 
 VLM 요청의 경우 OpenAI 채팅 `image_url` 콘텐츠 부분에는 `data:image/jpeg;base64,...`와 같은 base64 데이터 URI가 포함되어야 합니다. 이미지 디코딩에는 OpenCV 지원이 있는 Neat 빌드가 필요합니다.
 
-컴파일된 컨텍스트에 응답할 공간이 없는 프롬프트는 `context_length_exceeded`를 반환합니다(HTTP 400 또는 스트리밍이 시작된 경우 SSE 오류). 컨텍스트 또는 출력 토큰 한도에 도달하면 `finish_reason: "length"`를 반환하고 정상적으로 완료되면 `"stop"`을 반환합니다. 대화 기록은 유지됩니다.
+프롬프트가 응답 공간을 남기지 않으면 `context_length_exceeded`를 반환합니다(HTTP 400 또는 스트리밍이 시작된 경우 SSE 오류). 생성이 컨텍스트 또는 출력 토큰 한도에 도달하면 `finish_reason: "length"`를 반환합니다. 정상적으로 완료되면 `"stop"`을 반환합니다. 채팅 요청마다 전체 메시지 기록을 보내세요.
 
 ## 프롬프트 컨텍스트 재사용
 
-동일한 프롬프트 컨텍스트에 속하는 OpenAI 또는 Ollama 호환 요청에 비어 있지 않은 동일한 `cache_id`를 지정하세요.
+OpenAI 또는 Ollama 호환 생성 요청에서 `"cache_id": "navigation"`을 `model` 옆에 추가하세요. 같은 컨텍스트에는 같은 ID를 사용하세요. `cache_id`를 생략하거나 `null`로 설정하면 이름 없는 컨텍스트를 사용합니다. 이 컨텍스트도 기본값이 1인 모델의 `max_cache_slots` 한도에 포함됩니다. 서버는 해제할 때까지 ID 할당을 유지합니다.
 
-```bash
-curl http://<modalix-ip>:9998/v1/chat/completions \
-  -H "Content-Type: application/json" \
-  -d '{
-    "model": "llm",
-    "cache_id": "driver-assistant",
-    "messages": [
-      {"role": "system", "content": "<large infotainment and tool prompt>"},
-      {"role": "user", "content": "Navigate home."}
-    ],
-    "stream": false
-  }'
-```
+비스트리밍 생성 응답에는 `cache_created`가 포함됩니다. OpenAI 응답은 `usage.cached_prompt_tokens`를, Ollama 응답은 최상위의 `cached_prompt_tokens`를 반환합니다. 두 형식 모두 스트림의 마지막 청크 최상위에 `cache_created`와 `cached_prompt_tokens`를 포함합니다.
 
-모델 한도는 `GenAIModelOptions.max_cache_slots`로 설정합니다. 기본값은 1입니다. `cache_id`를 생략하거나 `null`로 설정하면 한도에 포함되는 이름 없는 컨텍스트를 사용합니다. 빈 문자열이나 다른 JSON 유형은 스트리밍을 시작하기 전에 HTTP 400을 반환합니다. 컨텍스트는 자동으로 제거되지 않습니다. 슬롯이 가득 찼을 때 새 ID로 비스트리밍 요청을 보내면 HTTP 429와 `cache_capacity_error` 오류 유형을 반환합니다. 스트리밍이 시작된 경우 OpenAI SSE 오류에 이 유형이 포함되며 `[DONE]`으로 끝납니다. Ollama 응답은 `code`가 `cache_capacity_error`인 오류 줄로 끝납니다.
+`GenAIServerOptions.enable_cache_management`를 설정하여 다음 경로를 활성화하세요.
 
-성공한 비스트리밍 생성 응답에는 `cache_created`가 포함됩니다. OpenAI 응답은 `usage.cached_prompt_tokens`로, Ollama 응답은 최상위의 `cached_prompt_tokens`로 토큰 수를 반환합니다. 두 형식 모두 스트리밍의 마지막 청크 최상위에 `cache_created`와 `cached_prompt_tokens`를 포함합니다.
+| 경로 | 필수 JSON 필드 | 동작 |
+| --- | --- | --- |
+| `POST /remove_cache` | `model`, `cache_id` | ID 하나를 해제합니다. |
+| `POST /clear_caches` | `model` | 모델의 모든 ID를 해제합니다. |
 
-`GenAIServerOptions.enable_cache_management`를 활성화하면 HTTP 캐시 관리 경로를 사용할 수 있습니다. 모델이 작업 중이면 이 경로에서 HTTP 409를 반환합니다.
-
-세션 종료 시 컨텍스트를 해제하세요.
-
-```bash
-curl http://<modalix-ip>:9998/remove_cache \
-  -H "Content-Type: application/json" \
-  -d '{"model":"llm","cache_id":"driver-assistant"}'
-```
-
-제공되는 한 모델의 모든 컨텍스트를 해제하세요.
-
-```bash
-curl http://<modalix-ip>:9998/clear_caches \
-  -H "Content-Type: application/json" \
-  -d '{"model":"llm"}'
-```
-
-애플리케이션은 `server.remove_kv_cache(served_name, cache_id)`, `server.clear_kv_caches(served_name)`, `server.kv_cache_count(served_name)`를 사용할 수 있습니다. 동일한 `GenAIModel`로 등록한 별칭은 컨텍스트 풀을 공유합니다.
-
-시작 워밍업은 애플리케이션 컨텍스트를 할당하지 않으며 공유 모델에 미리 채워진 컨텍스트를 보존합니다.
+애플리케이션도 `server.remove_kv_cache(served_name, cache_id)`, `server.clear_kv_caches(served_name)`, `server.kv_cache_count(served_name)`를 사용할 수 있습니다. 같은 `GenAIModel`의 별칭은 슬롯을 공유하며, 시작 시 워밍업은 기존 할당을 유지합니다.
 
 ## Ollama 호환 요청
 
@@ -293,9 +264,13 @@ curl http://<modalix-ip>:9998/unset_lora \
 
 ## 오류
 
-엔드포인트 검증에 실패하면 HTTP 400을 반환합니다. `model` 누락, 잘못된 캐시 ID 또는 도구 설정, 요청을 지원하지 않는 모델, 다중 부분 오디오 `file` 누락이 여기에 해당합니다. 등록되지 않은 모델 이름은 HTTP 404를 반환합니다. 비스트리밍 생성 중 캐시 슬롯이 모두 사용 중이면 HTTP 429를 반환합니다. 응답 스트림을 설정하기 전에 요청을 구문 분석하거나 모델을 실행하면서 발생하는 기타 예외에는 HTTP 500을 반환합니다.
+- `model`이나 오디오 `file`이 없거나 입력이 잘못되면 HTTP 400을 반환합니다. 생성 요청의 `cache_id`는 비어 있지 않은 문자열 또는 `null`이어야 합니다.
+- 알 수 없는 제공 모델에는 HTTP 404를 반환합니다.
+- 모델이 사용 중일 때 캐시 관리를 요청하면 HTTP 409를 반환합니다.
+- 모든 슬롯이 할당된 상태에서 비스트리밍 요청으로 새 캐시 ID를 요청하면 HTTP 429와 오류 유형 `cache_capacity_error`를 반환합니다.
+- 스트리밍 시작 전 다른 파싱 또는 실행 오류에는 HTTP 500을 반환합니다.
 
-스트리밍 시작 전 오류는 `{"error":{"message":"...","type":"invalid_request_error"}}`와 같은 JSON 형식으로 반환합니다. 스트리밍 시작 후에는 엔드포인트의 SSE 또는 NDJSON 스트림으로 오류를 보냅니다.
+스트리밍 시작 전에는 `{"error":{"message":"...","type":"invalid_request_error"}}`와 같은 JSON 형식으로 오류를 반환합니다. 스트리밍 시작 후에는 엔드포인트의 SSE 또는 NDJSON 스트림으로 오류를 보냅니다. 캐시가 가득 찬 경우 OpenAI 호환 스트림은 `cache_capacity_error` 유형의 SSE 오류를 보내고 `[DONE]`으로 끝납니다. Ollama 호환 스트림은 `code`를 `cache_capacity_error`로 설정하고 끝납니다.
 
 ## 다음 단계
 

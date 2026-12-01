@@ -103,8 +103,8 @@ curl http://<modalix-ip>:9998/v1/models
 | `POST` | `/stop` | 1つのモデルまたはすべてのモデルの、アクティブなストリームをキャンセル。 |
 | `POST` | `/set_lora` | 動的なLoRAアダプターをアクティブにするか、置き換える。 |
 | `POST` | `/unset_lora` | 動的に適応されたモデルを、元のベースラインの重みに戻す。 |
-| `POST` | `/remove_cache` | 再利用可能なプロンプトコンテキストを 1 つ解放します。 |
-| `POST` | `/clear_caches` | 提供中のモデルの全プロンプトコンテキストを解放します。 |
+| `POST` | `/remove_cache` | キャッシュ管理が有効な場合にキャッシュ ID を 1 件解放します。 |
+| `POST` | `/clear_caches` | キャッシュ管理が有効な場合にモデルのすべてのキャッシュ ID を解放します。 |
 
 互換性のあるエイリアス`/audio/transcriptions`と`/audio/translations`も受け入れられます。新しいクライアントでは、`/v1/audio/...`ルートを使用することを推奨します。
 
@@ -137,51 +137,22 @@ curl http://<modalix-ip>:9998/v1/chat/completions \
 VLMリクエストの場合、OpenAIチャット `image_url` コンテンツの一部には、base64でエンコードされたデータURI（例：）が含まれている必要があります。 `data:image/jpeg;base64,...`画像デコードには、 Neat
 OpenCVに対応した状態でビルドします。
 
-コンパイル済みコンテキストに応答用の空きがないプロンプトには、`context_length_exceeded` を返します（HTTP 400、ストリーミング開始後は SSE エラー）。コンテキストまたは出力トークン数の上限に達した場合は `finish_reason: "length"`、正常に完了した場合は `"stop"` を返します。会話履歴は保持されます。
+応答用の空きがないプロンプトには `context_length_exceeded` を返します（HTTP 400、ストリーミング開始後は SSE エラー）。生成がコンテキストまたは出力トークン数の上限に達すると `finish_reason: "length"` を返します。正常に完了した場合は `"stop"` を返します。チャットリクエストごとにメッセージ履歴全体を送信してください。
 
 ## プロンプトコンテキストを再利用する
 
-同じプロンプトコンテキストに属する OpenAI または Ollama 互換リクエストには、同じ空でない `cache_id` を指定します。
+OpenAI または Ollama 互換の生成リクエストで、`"cache_id": "navigation"` を `model` と同じ階層に追加します。同じコンテキストには同じ ID を使用します。`cache_id` を省略するか `null` を指定すると、名前なしのコンテキストを使用します。これは既定値が 1 のモデルの `max_cache_slots` 上限に含まれます。サーバーは解放されるまで ID の割り当てを保持します。
 
-```bash
-curl http://<modalix-ip>:9998/v1/chat/completions \
-  -H "Content-Type: application/json" \
-  -d '{
-    "model": "llm",
-    "cache_id": "driver-assistant",
-    "messages": [
-      {"role": "system", "content": "<large infotainment and tool prompt>"},
-      {"role": "user", "content": "Navigate home."}
-    ],
-    "stream": false
-  }'
-```
+非ストリーミングの生成応答には `cache_created` が含まれます。OpenAI の応答には `usage.cached_prompt_tokens`、Ollama の応答には最上位の `cached_prompt_tokens` が含まれます。どちらの形式でもストリームの最後のチャンクの最上位に `cache_created` と `cached_prompt_tokens` が含まれます。
 
-モデルの上限は `GenAIModelOptions.max_cache_slots` で設定します。既定値は 1 です。`cache_id` を省略するか `null` を指定すると、上限に含まれる名前なしコンテキストを使用します。空文字列や他の JSON 型には、ストリーミングの開始前に HTTP 400 を返します。コンテキストの自動削除はありません。満杯のときに新しい ID を非ストリーミングで要求すると、HTTP 429 とエラー型 `cache_capacity_error` を返します。ストリーミング開始後は、OpenAI 形式では SSE エラーにこの型が含まれ、`[DONE]` で終了します。Ollama 形式では、最終エラー行の `code` に `cache_capacity_error` が入ります。
+`GenAIServerOptions.enable_cache_management` を設定して次のルートを有効にします。
 
-非ストリーミングの生成が成功すると、応答に `cache_created` が含まれます。OpenAI 形式では `usage.cached_prompt_tokens`、Ollama 形式では最上位の `cached_prompt_tokens` でトークン数を返します。どちらの形式もストリーミングの最終チャンクの最上位に `cache_created` と `cached_prompt_tokens` が含まれます。
+| ルート | 必須 JSON フィールド | 操作 |
+| --- | --- | --- |
+| `POST /remove_cache` | `model`、`cache_id` | ID を 1 件解放します。 |
+| `POST /clear_caches` | `model` | モデルのすべての ID を解放します。 |
 
-`GenAIServerOptions.enable_cache_management` を有効にすると HTTP キャッシュ管理ルートを利用できます。モデルが処理中の場合、これらのルートは HTTP 409 を返します。
-
-セッション終了時にコンテキストを解放します。
-
-```bash
-curl http://<modalix-ip>:9998/remove_cache \
-  -H "Content-Type: application/json" \
-  -d '{"model":"llm","cache_id":"driver-assistant"}'
-```
-
-提供中の 1 モデルのすべてのコンテキストを解放します。
-
-```bash
-curl http://<modalix-ip>:9998/clear_caches \
-  -H "Content-Type: application/json" \
-  -d '{"model":"llm"}'
-```
-
-アプリケーションからは `server.remove_kv_cache(served_name, cache_id)`、`server.clear_kv_caches(served_name)`、`server.kv_cache_count(served_name)` を使用できます。同じ `GenAIModel` の別名はコンテキストプールを共有します。
-
-起動時のウォームアップはアプリケーションのコンテキストを割り当てず、共有モデルで事前に作成されたコンテキストを保持します。
+アプリケーションからも `server.remove_kv_cache(served_name, cache_id)`、`server.clear_kv_caches(served_name)`、`server.kv_cache_count(served_name)` を使用できます。同じ `GenAIModel` の別名はスロットを共有し、起動時のウォームアップは既存の割り当てを保持します。
 
 ## Ollama互換のリクエスト
 
@@ -296,9 +267,13 @@ curl http://<modalix-ip>:9998/unset_lora \
 
 ## エラー
 
-エンドポイントの検証に失敗した場合、HTTP 400 を返します。たとえば `model` の欠落、無効なキャッシュ ID やツール設定、要求に対応していないモデル、multipart オーディオの `file` の欠落が該当します。指定した提供名のモデルが見つからない場合は HTTP 404 を返します。非ストリーミングの生成では、キャッシュスロットを使い切ると HTTP 429 を返します。応答ストリームが確立される前に、リクエストの解析やモデルの実行でその他の例外が発生した場合は HTTP 500 を返します。
+- `model` や音声の `file` がないなど、入力が無効な場合は HTTP 400 を返します。生成リクエストの `cache_id` は空でない文字列または `null` を指定します。
+- 提供されていないモデルには HTTP 404 を返します。
+- モデルが使用中にキャッシュ管理を要求すると HTTP 409 を返します。
+- すべてのスロットが割り当て済みのときに非ストリーミングで新しいキャッシュ ID を要求すると、HTTP 429 とエラー型 `cache_capacity_error` を返します。
+- ストリーミング開始前のその他の解析エラーや実行エラーには HTTP 500 を返します。
 
-ストリーミングを開始する前のエラーは、たとえば `{"error":{"message":"...","type":"invalid_request_error"}}` のような JSON 形式で返します。ストリーミング開始後は、エンドポイントの SSE または NDJSON ストリームでエラーを送信します。
+ストリーミング開始前のエラーは、たとえば `{"error":{"message":"...","type":"invalid_request_error"}}` のような JSON 形式で返します。開始後はエンドポイントの SSE または NDJSON ストリームでエラーを送信します。キャッシュが満杯の場合、OpenAI 互換ストリームは `cache_capacity_error` 型の SSE エラーを送り、`[DONE]` で終了します。Ollama 互換ストリームは `code` を `cache_capacity_error` に設定して終了します。
 
 ## 次のステップ
 
