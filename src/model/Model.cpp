@@ -2741,8 +2741,7 @@ Graph build_ingress_branch_graph(const Model& model, const internal::PreprocessP
     return branch;
   }
 
-  branch.add(
-      simaai::neat::internal::InputAccess::create(input_options_from_ingress_contract(ingress)));
+  branch.add(simaai::neat::nodes::Input(input_options_from_ingress_contract(ingress)));
   std::string upstream = input_options_from_ingress_contract(ingress).buffer_name;
   std::size_t emitted = 0U;
   for (std::size_t i = 0; i < ingress.branch_ops.size(); ++i) {

@@ -2440,7 +2440,7 @@ Tensor internal::preproc_tensor(const cv::Mat& input, const Model& model, Prepro
   auto build_runner = [&]() {
     RunOptions opt = stage_run_defaults();
     Graph p;
-    p.add(simaai::neat::internal::InputAccess::create(src_opt));
+    p.add(simaai::neat::nodes::Input(src_opt));
     for (const auto& node : group) {
       p.add(node);
     }
@@ -2550,7 +2550,7 @@ TensorList PreprocRoiList(const std::vector<cv::Mat>& inputs, const simaai::neat
 
   auto runner = get_or_build(key, [&]() {
     RunOptions opt = stage_run_defaults();
-    auto input_node = simaai::neat::internal::InputAccess::create(src_opt);
+    auto input_node = simaai::neat::nodes::Input(src_opt);
     auto output_node = simaai::neat::nodes::Output();
     Graph p;
     p.add(input_node);
