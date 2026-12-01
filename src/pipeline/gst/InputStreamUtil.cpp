@@ -1036,7 +1036,7 @@ void warn_deprecated_use_simaai_pool_once() {
   static std::once_flag warned;
   std::call_once(warned, []() {
     std::fprintf(stderr, "[WARN] InputOptions::use_simaai_pool is deprecated. "
-                         "Set InputOptions::memory_policy instead.\n");
+                         "Leave input allocation to Core in new graphs.\n");
   });
 }
 

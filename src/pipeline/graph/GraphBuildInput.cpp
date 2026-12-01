@@ -17,6 +17,7 @@
 #include "builder/internal/InputSpecSpecialization.h"
 #include "builder/OutputSpec.h"
 #include "nodes/io/Input.h"
+#include "nodes/io/internal/Input.h"
 #include "nodes/io/RTSPInput.h"
 #include "nodes/groups/internal/VideoSenderRawIngress.h"
 #include "nodes/sima/Preproc.h"
@@ -1377,7 +1378,7 @@ replace_first_input_node_for_build(const std::vector<std::shared_ptr<Node>>& nod
                                    const InputOptions& seeded_input_opt) {
   std::vector<std::shared_ptr<Node>> patched = nodes;
   if (!patched.empty()) {
-    patched.front() = nodes::Input(seeded_input_opt);
+    patched.front() = simaai::neat::internal::InputAccess::create(seeded_input_opt);
   }
   return patched;
 }

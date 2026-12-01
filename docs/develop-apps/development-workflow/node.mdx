@@ -492,7 +492,7 @@ If a runtime call says the endpoint name is unknown, inspect `run.input_names()`
 
 Use `nodes::Input` when your application already has the frame or tensor and wants to push it into Neat.
 
-Use `InputOptions` when the boundary needs an explicit payload, format, size, timing, or allocation contract.
+Use `InputOptions` when the boundary needs an explicit payload, format, size, or timing contract.
 
 | Need | Field |
 | --- | --- |
@@ -502,16 +502,10 @@ Use `InputOptions` when the boundary needs an explicit payload, format, size, ti
 | Dynamic input limits | `max_width`, `max_height`, `max_depth`, `max_bytes` |
 | Timing and caps | `fps_n`, `fps_d`, `caps_override` |
 | Live-source behavior | `is_live`, `do_timestamp`, `block`, `stream_type` |
-| Allocation | `memory_policy`, `pool_min_buffers`, `pool_max_buffers` |
+| Buffer pool | `pool_min_buffers`, `pool_max_buffers` |
 | Advanced metadata | `buffer_name`, `preprocess_meta` |
 
-`use_simaai_pool` is deprecated. Use `memory_policy` in new code:
-
-- If existing code used `use_simaai_pool=false`, use `memory_policy=SystemMemory`.
-- For the default SiMa allocation behavior, use `memory_policy=Auto`.
-- Use `Ev74` or `Dms0` only when the input boundary needs a specific target.
-- Existing code and older Graph JSON using `use_simaai_pool` are still accepted for compatibility.
-- New saved Graph JSON writes `memory_policy` instead of `use_simaai_pool`.
+Leave input allocation to Core in new graphs. `InputOptions::memory_policy` and `InputMemoryPolicy` are deprecated in 0.7 and will be removed in a future release. Existing overrides, including the deprecated `use_simaai_pool` option, remain supported during migration.
 
 Leave fields unset unless the graph boundary needs the contract. Guessing caps is how you summon the swamp.
 

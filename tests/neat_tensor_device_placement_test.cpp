@@ -492,7 +492,6 @@ int main() {
       input_options.payload_type = simaai::neat::PayloadType::Tensor;
       input_options.format = "FLOAT32";
       input_options.buffer_name = "ifm0";
-      input_options.memory_policy = simaai::neat::InputMemoryPolicy::Auto;
       input_options.pool_min_buffers = 1;
       input_options.pool_max_buffers = 0; // Unbounded DMA pool.
       simaai::neat::InputBufferPoolGuard pool;

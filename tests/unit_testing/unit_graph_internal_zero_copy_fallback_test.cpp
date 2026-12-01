@@ -27,6 +27,7 @@
 #include "graphs/Fragments.h"
 #include "nodes/io/CameraInput.h"
 #include "nodes/io/HttpSource.h"
+#include "nodes/io/internal/Input.h"
 #include "nodes/io/Input.h"
 
 #include <gst/gst.h>
@@ -1155,6 +1156,26 @@ struct CapturedStderr {
   }
 };
 
+void require_explicit_input_policy_warns_once() {
+  using namespace simaai::neat;
+  const std::string warning = "InputOptions::memory_policy is deprecated in 0.7";
+  CapturedStderr captured;
+
+  (void)nodes::Input();
+  InputOptions options;
+  options.memory_policy = InputMemoryPolicy::Dms0;
+  const auto resolved = internal::InputAccess::create(options, "derived");
+  require(resolved->options().memory_policy == InputMemoryPolicy::Dms0,
+          "Core-generated input must retain its selected allocation");
+  require(captured.count(warning) == 0, "automatic and Core-generated inputs must stay quiet");
+
+  const Input explicit_input("compatibility", options);
+  require(explicit_input.options().memory_policy == InputMemoryPolicy::Dms0,
+          "an explicit legacy override must retain its selected allocation");
+  (void)nodes::Input(options);
+  require(captured.count(warning) == 1, "an explicit legacy input policy must warn once");
+}
+
 void require_loan_stall_warns_once_per_stall() {
   using namespace simaai::neat;
   const std::string warning =
@@ -1239,6 +1260,7 @@ void require_graph_output_loan_stall_warns_once_per_stall() {
 
 RUN_TEST(
     "unit_graph_internal_zero_copy_fallback_test", ([] {
+      require_explicit_input_policy_warns_once();
       require_native_retention_pool_policy();
       require_child_holder_window_uses_parent_policy();
       require_terminal_transport_defers_public_loans();

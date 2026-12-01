@@ -12,6 +12,7 @@
 
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
+#include "nodes/io/internal/Input.h"
 #include "nodes/sima/Cast.h"
 #include "nodes/sima/CastTess.h"
 #include "nodes/sima/Dequant.h"
@@ -2740,7 +2741,8 @@ Graph build_ingress_branch_graph(const Model& model, const internal::PreprocessP
     return branch;
   }
 
-  branch.add(simaai::neat::nodes::Input(input_options_from_ingress_contract(ingress)));
+  branch.add(
+      simaai::neat::internal::InputAccess::create(input_options_from_ingress_contract(ingress)));
   std::string upstream = input_options_from_ingress_contract(ingress).buffer_name;
   std::size_t emitted = 0U;
   for (std::size_t i = 0; i < ingress.branch_ops.size(); ++i) {
@@ -6638,7 +6640,7 @@ build_pipeline_nodes(const Model& model, const internal::ModelPack& pack, const 
                    input_memory_policy_name(src_opt.memory_policy), first_pre,
                    include_preprocess_stage ? 1 : 0, include_postprocess_stage ? 1 : 0);
     }
-    nodes.push_back(simaai::neat::nodes::Input(src_opt));
+    nodes.push_back(simaai::neat::internal::InputAccess::create(src_opt));
   }
 
   std::string upstream =
@@ -7390,7 +7392,7 @@ namespace {} // namespace
 Model::Runner::Runner(simaai::neat::Run run) : run_(std::move(run)), ingress_names_({"ifm0"}) {}
 
 Model::Runner::Runner(simaai::neat::Run run, const simaai::neat::InputOptions& tensor_input_opt)
-    : run_(std::move(run)), tensor_input_opt_for_cv_(tensor_input_opt), ingress_names_({"ifm0"}) {}
+    : Runner(std::move(run), tensor_input_opt, {"ifm0"}) {}
 
 Model::Runner::Runner(simaai::neat::Run run, const simaai::neat::InputOptions& tensor_input_opt,
                       std::vector<std::string> ingress_names)
@@ -7399,6 +7401,7 @@ Model::Runner::Runner(simaai::neat::Run run, const simaai::neat::InputOptions& t
   if (ingress_names_.empty()) {
     ingress_names_.push_back("ifm0");
   }
+  internal::InputAccess::warn_on_override(tensor_input_opt.memory_policy);
 }
 
 Model::Runner::Runner(simaai::neat::Run run, std::vector<std::string> ingress_names)
@@ -7406,6 +7409,14 @@ Model::Runner::Runner(simaai::neat::Run run, std::vector<std::string> ingress_na
   if (ingress_names_.empty()) {
     ingress_names_.push_back("ifm0");
   }
+}
+
+Model::Runner
+internal::ModelAccess::runner_with_resolved_input(Run run, const InputOptions& input,
+                                                  std::vector<std::string> ingress_names) {
+  Model::Runner runner(std::move(run), std::move(ingress_names));
+  runner.tensor_input_opt_for_cv_ = input;
+  return runner;
 }
 
 Model::Runner::operator bool() const noexcept {
@@ -7612,7 +7623,8 @@ Model::Runner Model::build(const Model::RouteOptions& opt,
   Run run = p.build(dummy_inputs, effective_run_opt);
   const auto ingress_names = ingress_names_from_contracts(ingress_contracts);
   if (tensor_mode) {
-    return Runner(std::move(run), src_opts.front(), ingress_names);
+    return internal::ModelAccess::runner_with_resolved_input(std::move(run), src_opts.front(),
+                                                             ingress_names);
   }
   return Runner(std::move(run), ingress_names);
 }
@@ -7681,7 +7693,7 @@ Model::Runner Model::build_with_model_options(const simaai::neat::TensorList& in
                  resolve_input_media_type(src_opt).c_str(), src_opt.format.str().c_str(),
                  src_opt.width, src_opt.height, src_opt.depth);
   }
-  return Runner(std::move(run), src_opt, ingress_names);
+  return internal::ModelAccess::runner_with_resolved_input(std::move(run), src_opt, ingress_names);
 }
 
 Model::Runner Model::build(const simaai::neat::Sample& inputs, const Model::RouteOptions& opt,

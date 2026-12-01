@@ -26,6 +26,10 @@
 
 namespace simaai::neat {
 
+namespace internal {
+struct InputAccess;
+}
+
 /**
  * @brief Preprocess metadata template attached to ingress buffers.
  *
@@ -68,6 +72,8 @@ struct PreprocessMetaTemplate {
  * `Auto` lets Core infer or choose the default allocation target; the explicit
  * values force a specific memory target.
  *
+ * @deprecated Since 0.7. Leave input allocation to Core. This enum will be
+ * removed in a future release.
  * @ingroup nodes_io
  */
 enum class InputMemoryPolicy {
@@ -105,17 +111,13 @@ struct InputOptions {
   int stream_type = 0;         ///< `GST_APP_STREAM_TYPE_STREAM` by default.
   std::uint64_t max_bytes = 0; ///< `appsrc` `max-bytes` back-pressure threshold. `0` = unlimited.
 
-  /// @deprecated Accepted for source compatibility. Use `memory_policy` instead:
-  /// `false` maps to `InputMemoryPolicy::SystemMemory`; default SiMa allocation
-  /// behavior maps to `InputMemoryPolicy::Auto`; explicit targets use
-  /// `InputMemoryPolicy::Ev74` or `InputMemoryPolicy::Dms0`.
-  /// Older Graph JSON using this field is still accepted. New saved Graph JSON
-  /// writes `memory_policy`.
+  /// @deprecated Leave input allocation to Core in new graphs.
+  /// A legacy `false` selects system memory when the allocation policy is automatic.
   bool use_simaai_pool = true;
   int pool_min_buffers = 1; ///< Minimum buffers held by the pool.
   int pool_max_buffers = 2; ///< Maximum buffers held by the pool.
-  /// Ingress allocation target policy used by appsrc input buffer allocation.
-  /// `Auto` lets graph lowering infer from downstream nodes where possible.
+  /// @deprecated Since 0.7. Leave this field unset to let Core choose input allocation.
+  /// This field will be removed in a future release.
   InputMemoryPolicy memory_policy = InputMemoryPolicy::Auto;
 
   /// Optional `GstSimaMeta` buffer name override. Leave empty to avoid forcing a legacy default.
@@ -206,6 +208,9 @@ public:
   std::string caps_string() const;
 
 private:
+  friend struct internal::InputAccess;
+  Input(std::string name, InputOptions opt, bool warn_on_override);
+
   InputOptions opt_;
   std::string endpoint_name_;
 };

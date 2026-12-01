@@ -6,6 +6,7 @@
 #include "gst/GstInit.h"
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
+#include "nodes/io/internal/Input.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/GraphReport.h"
 #include "pipeline/NeatError.h"
@@ -353,7 +354,8 @@ void materialize_pipeline_runtimes(const std::shared_ptr<RunCore>& core) {
 
     if (seg.boundary.needs_input && !seg.boundary.source_like &&
         !simaai::neat::graph::has_input_appsrc(seg.nodes)) {
-      nodes.insert(nodes.begin(), simaai::neat::nodes::Input(injected_boundary_input_options(seg)));
+      nodes.insert(nodes.begin(), simaai::neat::internal::InputAccess::create(
+                                      injected_boundary_input_options(seg)));
       injected_input = true;
     }
 

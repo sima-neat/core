@@ -6,6 +6,7 @@
 #include "genai/internal/VisionLanguageNodeFactory.h"
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
+#include "nodes/io/internal/Input.h"
 #include "pipeline/PayloadType.h"
 
 #include <memory>
@@ -20,7 +21,7 @@ std::size_t add_input_endpoint(Graph& graph, const char* name) {
   InputOptions opt;
   opt.payload_type = PayloadType::Tensor;
   return graph.append_pipeline_vertex_for_internal_graph_(
-      std::make_shared<Input>(std::string(name), std::move(opt)));
+      simaai::neat::internal::InputAccess::create(std::move(opt), name));
 }
 
 std::size_t add_output_endpoint(Graph& graph, const char* name) {

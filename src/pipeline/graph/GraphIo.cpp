@@ -38,6 +38,7 @@
 #include "pipeline/TensorAdapters.h"
 #include "nodes/groups/internal/VideoSenderRawIngress.h"
 #include "nodes/io/RTSPInput.h"
+#include "nodes/io/internal/Input.h"
 #include "nodes/rtp/H264CapsFixup.h"
 #include "nodes/sima/Cast.h"
 #include "nodes/sima/CastTess.h"
@@ -616,7 +617,7 @@ void warn_deprecated_use_simaai_pool_json_once() {
   static std::once_flag warned;
   std::call_once(warned, []() {
     std::fprintf(stderr, "[WARN] Graph JSON field 'use_simaai_pool' is deprecated. "
-                         "Use 'memory_policy' instead.\n");
+                         "Leave input allocation to Core in new graphs.\n");
   });
 }
 
@@ -1875,8 +1876,7 @@ Graph Graph::load(const std::string& path) {
             throw_io_error(error_codes::kIoParse, "Graph::load", path, error.what());
           }
         }
-        node = endpoint.empty() ? simaai::neat::nodes::Input(std::move(opt))
-                                : simaai::neat::nodes::Input(endpoint, std::move(opt));
+        node = simaai::neat::internal::InputAccess::create(std::move(opt), endpoint);
       } else if (kind == "Output") {
         OutputOptions opt;
         if (const JsonValue* output_opt = object_field(nobj, "output_options");

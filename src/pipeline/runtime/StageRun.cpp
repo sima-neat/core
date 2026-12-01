@@ -6,6 +6,7 @@
 #include "model/internal/ModelInternal.h"
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
+#include "nodes/io/internal/Input.h"
 #include "nodes/sima/Preproc.h"
 #include "nodes/sima/SimaBoxDecode.h"
 #include "pipeline/Graph.h"
@@ -2439,7 +2440,7 @@ Tensor internal::preproc_tensor(const cv::Mat& input, const Model& model, Prepro
   auto build_runner = [&]() {
     RunOptions opt = stage_run_defaults();
     Graph p;
-    p.add(simaai::neat::nodes::Input(src_opt));
+    p.add(simaai::neat::internal::InputAccess::create(src_opt));
     for (const auto& node : group) {
       p.add(node);
     }
@@ -2549,7 +2550,7 @@ TensorList PreprocRoiList(const std::vector<cv::Mat>& inputs, const simaai::neat
 
   auto runner = get_or_build(key, [&]() {
     RunOptions opt = stage_run_defaults();
-    auto input_node = simaai::neat::nodes::Input(src_opt);
+    auto input_node = simaai::neat::internal::InputAccess::create(src_opt);
     auto output_node = simaai::neat::nodes::Output();
     Graph p;
     p.add(input_node);
@@ -2662,7 +2663,7 @@ simaai::neat::Sample InferSample(const simaai::neat::Sample& input,
     RunOptions opt = stage_run_defaults();
     // Preserve the GstBuffer so post-processing can reuse plugin metadata.
     opt.output_memory = OutputMemory::ZeroCopy;
-    auto input_node = simaai::neat::nodes::Input(src_opt);
+    auto input_node = simaai::neat::internal::InputAccess::create(src_opt);
     auto output_node = simaai::neat::nodes::Output();
     std::vector<std::shared_ptr<Node>> nodes;
     nodes.reserve(group.size() + 2);
@@ -2792,7 +2793,7 @@ simaai::neat::Sample MLASample(const simaai::neat::Sample& input,
     RunOptions opt = stage_run_defaults();
     // Preserve the GstBuffer so BoxDecode can reuse plugin metadata.
     opt.output_memory = OutputMemory::ZeroCopy;
-    auto input_node = simaai::neat::nodes::Input(src_opt);
+    auto input_node = simaai::neat::internal::InputAccess::create(src_opt);
     auto output_node = simaai::neat::nodes::Output();
     std::vector<std::shared_ptr<Node>> nodes;
     nodes.reserve(group.size() + 2);
@@ -2958,7 +2959,7 @@ Sample Postprocess(const simaai::neat::Sample& input, const simaai::neat::Model&
   auto build_runner = [&]() {
     RunOptions run_opt = stage_run_defaults();
     run_opt.output_memory = OutputMemory::ZeroCopy;
-    auto input_node = simaai::neat::nodes::Input(src_opt);
+    auto input_node = simaai::neat::internal::InputAccess::create(src_opt);
     auto output_node = simaai::neat::nodes::Output();
     std::vector<std::shared_ptr<Node>> nodes;
     nodes.reserve(group.size() + 2);

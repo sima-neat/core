@@ -6,6 +6,7 @@
 #include "gst/GstInit.h"
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
+#include "nodes/io/internal/Input.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/NeatError.h"
 #include "pipeline/internal/BuildTiming.h"
@@ -210,8 +211,8 @@ MaterializedSegmentNodes materialize_segment_nodes(const PipelineSegmentPlan& se
 
   if (segment.boundary.needs_input && !segment.boundary.source_like &&
       !simaai::neat::graph::has_input_appsrc(segment.nodes)) {
-    out.nodes.insert(out.nodes.begin(),
-                     simaai::neat::nodes::Input(injected_boundary_input_options(segment)));
+    out.nodes.insert(out.nodes.begin(), simaai::neat::internal::InputAccess::create(
+                                            injected_boundary_input_options(segment)));
     out.injected_input = true;
   }
 
