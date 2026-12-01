@@ -1436,6 +1436,28 @@ if (SimaLMM_FOUND)
       LABELS "e2e;genai;llima;server;reasoning;long")
     set_property(TEST genai_server_reasoning_http_test APPEND PROPERTY RESOURCE_LOCK "accelerator-device")
   endif()
+
+  add_pipeline_test_long(
+    genai_mla_coexist_llm_first_test
+    SOURCES e2e_testing/genai/genai_mla_coexist_test.cpp
+    ARGS llm-first
+  )
+
+  if (NOT genai_mla_coexist_llm_first_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+    set_property(TEST genai_mla_coexist_llm_first_test APPEND PROPERTY LABELS "e2e;genai;llima;long")
+    set_property(TEST genai_mla_coexist_llm_first_test APPEND PROPERTY RESOURCE_LOCK "accelerator-device")
+  endif()
+
+  add_pipeline_test_long(
+    genai_mla_coexist_model_first_test
+    SOURCES e2e_testing/genai/genai_mla_coexist_test.cpp
+    ARGS model-first
+  )
+
+  if (NOT genai_mla_coexist_model_first_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+    set_property(TEST genai_mla_coexist_model_first_test APPEND PROPERTY LABELS "e2e;genai;llima;long")
+    set_property(TEST genai_mla_coexist_model_first_test APPEND PROPERTY RESOURCE_LOCK "accelerator-device")
+  endif()
 endif()
 
 if (NOT decoder_quality_compare_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
