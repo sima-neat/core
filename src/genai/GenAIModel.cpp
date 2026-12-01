@@ -105,36 +105,36 @@ void GenAIModel::unset_lora() {
   model->unset_lora();
 }
 
-std::size_t GenAIModel::kv_cache_count() const {
+std::size_t GenAIModel::cache_count() const {
   const auto* model = std::get_if<VisionLanguageModel>(&impl_->model);
   if (!model) {
     throw std::invalid_argument("KV caches are not supported for ASR models");
   }
-  return model->kv_cache_count();
+  return model->cache_count();
 }
 
-bool GenAIModel::remove_kv_cache(const std::string& cache_id) {
+bool GenAIModel::remove_cache(const std::string& cache_id) {
   auto* model = std::get_if<VisionLanguageModel>(&impl_->model);
   if (!model) {
     throw std::invalid_argument("KV caches are not supported for ASR models");
   }
-  return model->remove_kv_cache(cache_id);
+  return model->remove_cache(cache_id);
 }
 
-void GenAIModel::clear_kv_caches() {
+void GenAIModel::clear_caches() {
   auto* model = std::get_if<VisionLanguageModel>(&impl_->model);
   if (!model) {
     throw std::invalid_argument("KV caches are not supported for ASR models");
   }
-  model->clear_kv_caches();
+  model->clear_caches();
 }
 
-std::size_t GenAIModel::kv_cache_bytes_per_slot() const {
+std::size_t GenAIModel::cache_bytes_per_slot() const {
   const auto* model = std::get_if<VisionLanguageModel>(&impl_->model);
   if (!model) {
     throw std::invalid_argument("KV caches are not supported for ASR models");
   }
-  return model->kv_cache_bytes_per_slot();
+  return model->cache_bytes_per_slot();
 }
 
 GenerationResult GenAIModel::run(const GenerationRequest& request) {

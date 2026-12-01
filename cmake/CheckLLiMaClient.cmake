@@ -28,15 +28,15 @@ int main(int argc, char** argv) {
     simaai::llima::GenerationOptions options;
     options.cache_id = "probe";
     auto result = model.generate(chat, options);
-    model.remove_kv_cache("probe");
-    model.clear_kv_caches();
+    model.remove_cache("probe");
+    model.clear_caches();
     auto& whisper = *reinterpret_cast<simaai::llima::WhisperModel*>(argv[0]);
     simaai::llima::TranscriptionOptions transcription;
     whisper.transcribe(argv[0], transcription);
     whisper.transcribe_from_pcm({}, 16000, transcription);
-    simaai::llima::VisionLanguageModel candidate(argv[0], simaai::llima::ModelOptions{2});
-    return result.token_ids.empty() && candidate.kv_cache_count() == 0 &&
-            candidate.kv_cache_bytes_per_slot() > 0;
+    simaai::llima::VisionLanguageModel candidate(argv[0], {.max_cache_slots = 2});
+    return result.token_ids.empty() && candidate.cache_count() == 0 &&
+            candidate.cache_bytes_per_slot() > 0;
   }
   return 0;
 }

@@ -150,7 +150,7 @@ curl http://<modalix-ip>:9998/v1/chat/completions \
 | `POST /remove_cache` | `model`、`cache_id` | 釋放一個 ID。 |
 | `POST /clear_caches` | `model` | 釋放該模型的所有 ID。 |
 
-應用程式也可呼叫 `server.remove_kv_cache(served_name, cache_id)`、`server.clear_kv_caches(served_name)` 和 `server.kv_cache_count(served_name)`。同一個 `GenAIModel` 的別名共用槽位，啟動暖機會保留現有指派。
+應用程式也可呼叫 `server.remove_cache(served_name, cache_id)`、`server.clear_caches(served_name)` 和 `server.cache_count(served_name)`。同一個 `GenAIModel` 的別名共用槽位，啟動暖機會保留現有指派。
 
 ## 與 Ollama 相容的請求
 
@@ -245,6 +245,8 @@ curl http://<modalix-ip>:9998/stop \
 ```
 
 省略 `model` 以取消所有正在進行的串流。這個 HTTP 路由會取消正在進行的串流生成；它不會取消同步請求，也不會停止伺服器程序。從擁有應用程式中呼叫 `server.stop()`，以停止使用 `server.start()` 啟動的伺服器。
+
+取消 OpenAI 相容的聊天或文字補全串流時，會先傳送 `request_cancelled` 錯誤事件，再傳送 `[DONE]`。
 
 ## LoRA 轉接器切換
 

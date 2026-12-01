@@ -42,7 +42,7 @@ struct GenAIModelOptions {
 };
 
 /// A new context was requested while every cache slot was assigned.
-class KVCacheCapacityError : public std::runtime_error {
+class CacheCapacityError : public std::runtime_error {
 public:
   using std::runtime_error::runtime_error;
 };

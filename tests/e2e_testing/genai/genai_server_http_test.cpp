@@ -668,7 +668,7 @@ void request_named_contexts(int port, simaai::neat::genai::GenAIServer& server) 
   Json second_session = request;
   second_session["cache_id"] = "session-b";
   (void)post(second_session, "POST /v1/chat/completions session-b cold");
-  require(server.kv_cache_count("llm") == 2U, "server should report two assigned caches");
+  require(server.cache_count("llm") == 2U, "server should report two assigned caches");
 
   Json over_capacity = request;
   over_capacity["cache_id"] = "session-c";
@@ -685,11 +685,11 @@ void request_named_contexts(int port, simaai::neat::genai::GenAIServer& server) 
       client.Post("/remove_cache", R"({"model":"llm","cache_id":"session-a"})", "application/json"),
       "POST /remove_cache");
   require(remove_body.at("removed").get<bool>(), "session-a should be removed");
-  require(server.kv_cache_count("llm") == 1U, "server cache count should decrease after removal");
+  require(server.cache_count("llm") == 1U, "server cache count should decrease after removal");
 
   (void)parse_response(client.Post("/clear_caches", R"({"model":"llm"})", "application/json"),
                        "POST /clear_caches");
-  require(server.kv_cache_count("llm") == 0U, "server cache clear should release all IDs");
+  require(server.cache_count("llm") == 0U, "server cache clear should release all IDs");
   std::cout << "GENAI_SERVER_TEXT text=" << first_text << "\n";
 }
 
@@ -844,7 +844,7 @@ int main(int argc, char** argv) {
         text_model_dir.filename() == simaai::neat::test::kDefaultTextModelName;
     const bool default_asr_model =
         asr_model_dir.filename() == simaai::neat::test::kDefaultAsrModelName;
-    server.clear_kv_caches("llm");
+    server.clear_caches("llm");
     request_named_contexts(port, server);
     request_text_completion(port, default_text_model);
     require_unique_completion_ids(port);

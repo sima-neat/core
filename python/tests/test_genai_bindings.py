@@ -421,8 +421,8 @@ def test_genai_value_types_and_text_sample_helpers():
 
 def test_genai_top_level_and_namespace_aliases_exist():
   assert pyneat.genai.ASRTask is pyneat.ASRTask
-  assert pyneat.genai.KVCacheCapacityError is pyneat.KVCacheCapacityError
-  assert issubclass(pyneat.genai.KVCacheCapacityError, RuntimeError)
+  assert pyneat.genai.CacheCapacityError is pyneat.CacheCapacityError
+  assert issubclass(pyneat.genai.CacheCapacityError, RuntimeError)
   assert pyneat.genai.GenAIModelOptions is pyneat.GenAIModelOptions
   assert pyneat.genai.VisionLanguageModel is pyneat.VisionLanguageModel
   assert pyneat.genai.ASRModel is pyneat.ASRModel
@@ -434,10 +434,10 @@ def test_genai_top_level_and_namespace_aliases_exist():
   for model_type in (pyneat.VisionLanguageModel, pyneat.GenAIModel):
     assert hasattr(model_type, "set_lora")
     assert hasattr(model_type, "unset_lora")
-    assert hasattr(model_type, "kv_cache_count")
-    assert hasattr(model_type, "remove_kv_cache")
-    assert hasattr(model_type, "clear_kv_caches")
-    assert hasattr(model_type, "kv_cache_bytes_per_slot")
+    assert hasattr(model_type, "cache_count")
+    assert hasattr(model_type, "remove_cache")
+    assert hasattr(model_type, "clear_caches")
+    assert hasattr(model_type, "cache_bytes_per_slot")
   assert hasattr(pyneat.genai.graphs, "vision_language")
   assert hasattr(pyneat.genai.graphs, "speech_transcriber")
   assert not hasattr(pyneat.genai, "nodes")
@@ -546,10 +546,10 @@ def test_genai_direct_text_generation_and_streaming():
     assert final_sample.metrics.generated_tokens > 0
     assert final_sample.metrics.cache_created is False
     assert final_sample.metrics.cached_prompt_tokens > 0
-    assert model.kv_cache_count() == 1
-    assert model.kv_cache_bytes_per_slot() > 0
-    assert model.remove_kv_cache("session-a") is True
-    assert model.kv_cache_count() == 0
+    assert model.cache_count() == 1
+    assert model.cache_bytes_per_slot() > 0
+    assert model.remove_cache("session-a") is True
+    assert model.cache_count() == 0
 
     generic = pyneat.GenAIModel(_text_model_dir())
     assert generic.task() == pyneat.GenAITask.VisionLanguage

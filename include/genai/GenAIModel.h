@@ -36,10 +36,10 @@ public:
   std::string model_id() const;
   void set_lora(const std::string& adapter_name);
   void unset_lora();
-  std::size_t kv_cache_count() const;
-  bool remove_kv_cache(const std::string& cache_id);
-  void clear_kv_caches();
-  std::size_t kv_cache_bytes_per_slot() const;
+  std::size_t cache_count() const;
+  bool remove_cache(const std::string& cache_id);
+  void clear_caches();
+  std::size_t cache_bytes_per_slot() const;
   GenerationResult run(const GenerationRequest& request);
   GenerationStream stream(const GenerationRequest& request);
 

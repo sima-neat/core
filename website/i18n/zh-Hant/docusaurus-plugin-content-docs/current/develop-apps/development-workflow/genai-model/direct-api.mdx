@@ -157,9 +157,9 @@ for cache_id, prompt in (
 
 第三個請求回到 `navigation`，可重複使用相符的提示詞前綴。`cached_prompt_tokens` 是略過的提示詞元數。`cache_created` 表示該請求是否保留新快取。在串流中，請從最後一個樣本讀取這些指標。
 
-預設為一個槽位。省略 `cache_id` 的請求使用未命名的上下文，也計入上限。所有槽位都已指派時，要求新 ID 會引發 `KVCacheCapacityError`。如果首次請求在儲存可重複使用的狀態前失敗或遭取消，系統會釋放槽位。
+預設為一個槽位。省略 `cache_id` 的請求使用未命名的上下文，也計入上限。所有槽位都已指派時，要求新 ID 會引發 `CacheCapacityError`。如果首次請求在儲存可重複使用的狀態前失敗或遭取消，系統會釋放槽位。
 
-模型閒置時，可用 `kv_cache_count()` 查詢已指派的槽位數、用 `remove_kv_cache(cache_id)` 釋放一個 ID，或用 `clear_kv_caches()` 釋放所有 ID。槽位在首次使用時配置裝置記憶體，並保留供重複使用，直到模型銷毀。用 `kv_cache_bytes_per_slot()` 估算目標模型的快取記憶體。使用推測式解碼時，也要預留草稿模型的快取記憶體。
+模型閒置時，可用 `cache_count()` 查詢已指派的槽位數、用 `remove_cache(cache_id)` 釋放一個 ID，或用 `clear_caches()` 釋放所有 ID。槽位在首次使用時配置裝置記憶體，並保留供重複使用，直到模型銷毀。用 `cache_bytes_per_slot()` 估算目標模型的快取記憶體。使用推測式解碼時，也要預留草稿模型的快取記憶體。
 
 ## 為 VLMs 增加圖片
 

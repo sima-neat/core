@@ -2202,7 +2202,7 @@ NB_MODULE(_pyneat_core, m) {
       .value("Transcribe", simaai::neat::genai::ASRTask::Transcribe)
       .value("Translate", simaai::neat::genai::ASRTask::Translate);
 
-  nb::exception<simaai::neat::genai::KVCacheCapacityError>(m, "KVCacheCapacityError",
+  nb::exception<simaai::neat::genai::CacheCapacityError>(m, "CacheCapacityError",
                                                            PyExc_RuntimeError);
 
   nb::class_<simaai::neat::genai::GenAIModelOptions>(m, "GenAIModelOptions")
@@ -2366,13 +2366,13 @@ NB_MODULE(_pyneat_core, m) {
            nb::call_guard<nb::gil_scoped_release>())
       .def("unset_lora", &simaai::neat::genai::VisionLanguageModel::unset_lora,
            nb::call_guard<nb::gil_scoped_release>())
-      .def("kv_cache_count", &simaai::neat::genai::VisionLanguageModel::kv_cache_count)
-      .def("remove_kv_cache", &simaai::neat::genai::VisionLanguageModel::remove_kv_cache,
+      .def("cache_count", &simaai::neat::genai::VisionLanguageModel::cache_count)
+      .def("remove_cache", &simaai::neat::genai::VisionLanguageModel::remove_cache,
            "cache_id"_a, nb::call_guard<nb::gil_scoped_release>())
-      .def("clear_kv_caches", &simaai::neat::genai::VisionLanguageModel::clear_kv_caches,
+      .def("clear_caches", &simaai::neat::genai::VisionLanguageModel::clear_caches,
            nb::call_guard<nb::gil_scoped_release>())
-      .def("kv_cache_bytes_per_slot",
-           &simaai::neat::genai::VisionLanguageModel::kv_cache_bytes_per_slot)
+      .def("cache_bytes_per_slot",
+           &simaai::neat::genai::VisionLanguageModel::cache_bytes_per_slot)
       .def("cached_image_count", &simaai::neat::genai::VisionLanguageModel::cached_image_count)
       .def(
           "encode",
@@ -2409,12 +2409,12 @@ NB_MODULE(_pyneat_core, m) {
            nb::call_guard<nb::gil_scoped_release>())
       .def("unset_lora", &simaai::neat::genai::GenAIModel::unset_lora,
            nb::call_guard<nb::gil_scoped_release>())
-      .def("kv_cache_count", &simaai::neat::genai::GenAIModel::kv_cache_count)
-      .def("remove_kv_cache", &simaai::neat::genai::GenAIModel::remove_kv_cache, "cache_id"_a,
+      .def("cache_count", &simaai::neat::genai::GenAIModel::cache_count)
+      .def("remove_cache", &simaai::neat::genai::GenAIModel::remove_cache, "cache_id"_a,
            nb::call_guard<nb::gil_scoped_release>())
-      .def("clear_kv_caches", &simaai::neat::genai::GenAIModel::clear_kv_caches,
+      .def("clear_caches", &simaai::neat::genai::GenAIModel::clear_caches,
            nb::call_guard<nb::gil_scoped_release>())
-      .def("kv_cache_bytes_per_slot", &simaai::neat::genai::GenAIModel::kv_cache_bytes_per_slot)
+      .def("cache_bytes_per_slot", &simaai::neat::genai::GenAIModel::cache_bytes_per_slot)
       .def("run", &simaai::neat::genai::GenAIModel::run, "request"_a,
            nb::call_guard<nb::gil_scoped_release>())
       .def("stream", &simaai::neat::genai::GenAIModel::stream, "request"_a,
@@ -2450,10 +2450,10 @@ NB_MODULE(_pyneat_core, m) {
           "model_dir"_a, "served_name"_a, "model_options"_a)
       .def("remove_model", &simaai::neat::genai::GenAIServer::remove_model, "served_name"_a)
       .def("model_names", &simaai::neat::genai::GenAIServer::model_names)
-      .def("kv_cache_count", &simaai::neat::genai::GenAIServer::kv_cache_count, "served_name"_a)
-      .def("remove_kv_cache", &simaai::neat::genai::GenAIServer::remove_kv_cache, "served_name"_a,
+      .def("cache_count", &simaai::neat::genai::GenAIServer::cache_count, "served_name"_a)
+      .def("remove_cache", &simaai::neat::genai::GenAIServer::remove_cache, "served_name"_a,
            "cache_id"_a, nb::call_guard<nb::gil_scoped_release>())
-      .def("clear_kv_caches", &simaai::neat::genai::GenAIServer::clear_kv_caches, "served_name"_a,
+      .def("clear_caches", &simaai::neat::genai::GenAIServer::clear_caches, "served_name"_a,
            nb::call_guard<nb::gil_scoped_release>())
       .def("start", &simaai::neat::genai::GenAIServer::start,
            nb::call_guard<nb::gil_scoped_release>())
@@ -2463,7 +2463,7 @@ NB_MODULE(_pyneat_core, m) {
   nb::module_ genai_mod = m.def_submodule("genai", "Generative AI aliases and helpers");
   genai_mod.attr("GenAITask") = m.attr("GenAITask");
   genai_mod.attr("ASRTask") = m.attr("ASRTask");
-  genai_mod.attr("KVCacheCapacityError") = m.attr("KVCacheCapacityError");
+  genai_mod.attr("CacheCapacityError") = m.attr("CacheCapacityError");
   genai_mod.attr("GenAIModelOptions") = m.attr("GenAIModelOptions");
   genai_mod.attr("ImageList") = m.attr("ImageList");
   genai_mod.attr("ChatMessage") = m.attr("ChatMessage");

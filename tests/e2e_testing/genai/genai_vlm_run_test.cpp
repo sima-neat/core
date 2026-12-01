@@ -160,6 +160,22 @@ int main(int argc, char** argv) {
       cached_request.use_cached_images = true;
       cached_request.max_new_tokens = 48;
       require_generation_result(model.run(cached_request), "GENAI_VLM_CACHED");
+
+      const cv::Mat red(image_bgr.size(), CV_8UC3, cv::Scalar(0, 0, 255));
+      simaai::neat::genai::GenerationRequest mixed;
+      mixed.max_new_tokens = 16;
+      mixed.messages = {
+          {.role = "user", .content = "Remember this first image.", .use_cached_images = true},
+          {.role = "assistant", .content = "I will."},
+          {.role = "user", .content = "Describe the second image.",
+           .images = {rgb_tensor_from_bgr(red, simaai::neat::TensorMemory::CPU)}}};
+      const auto from_cache = model.run(mixed);
+      mixed.messages.front().use_cached_images = false;
+      mixed.messages.front().images = {
+          rgb_tensor_from_bgr(image_bgr, simaai::neat::TensorMemory::CPU)};
+      const auto all_fresh = model.run(mixed);
+      require(!from_cache.text.empty() && from_cache.text == all_fresh.text,
+              "A cached image followed by a fresh image changed the response");
     }
 
     simaai::neat::genai::GenAIModel generic_model(model_dir);

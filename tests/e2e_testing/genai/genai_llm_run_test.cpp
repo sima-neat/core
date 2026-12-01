@@ -177,16 +177,16 @@ int main() {
     bool full = false;
     try {
       (void)model.run(excess);
-    } catch (const simaai::neat::genai::KVCacheCapacityError&) {
+    } catch (const simaai::neat::genai::CacheCapacityError&) {
       full = true;
     }
     require(full, "Capacity failure lost its public exception type");
-    require(model.kv_cache_count() == 2U, "Capacity failure changed cache assignments");
-    require(model.remove_kv_cache("session-b"), "Expected session-b removal to succeed");
-    require(model.kv_cache_count() == 1U, "Expected one assigned KV cache");
-    require(model.kv_cache_bytes_per_slot() > 0U, "Expected non-zero KV cache slot bytes");
-    require(model.remove_kv_cache("session-a"), "Expected session-a removal to succeed");
-    require(model.kv_cache_count() == 0U, "Expected no assigned KV caches after removal");
+    require(model.cache_count() == 2U, "Capacity failure changed cache assignments");
+    require(model.remove_cache("session-b"), "Expected session-b removal to succeed");
+    require(model.cache_count() == 1U, "Expected one assigned KV cache");
+    require(model.cache_bytes_per_slot() > 0U, "Expected non-zero KV cache slot bytes");
+    require(model.remove_cache("session-a"), "Expected session-a removal to succeed");
+    require(model.cache_count() == 0U, "Expected no assigned KV caches after removal");
 
     simaai::neat::genai::GenAIModel generic_model(model_dir);
     require(generic_model.task() == simaai::neat::genai::GenAITask::VisionLanguage,

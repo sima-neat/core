@@ -152,7 +152,7 @@ OpenAI または Ollama 互換の生成リクエストで、`"cache_id": "naviga
 | `POST /remove_cache` | `model`、`cache_id` | ID を 1 件解放します。 |
 | `POST /clear_caches` | `model` | モデルのすべての ID を解放します。 |
 
-アプリケーションからも `server.remove_kv_cache(served_name, cache_id)`、`server.clear_kv_caches(served_name)`、`server.kv_cache_count(served_name)` を使用できます。同じ `GenAIModel` の別名はスロットを共有し、起動時のウォームアップは既存の割り当てを保持します。
+アプリケーションからも `server.remove_cache(served_name, cache_id)`、`server.clear_caches(served_name)`、`server.cache_count(served_name)` を使用できます。同じ `GenAIModel` の別名はスロットを共有し、起動時のウォームアップは既存の割り当てを保持します。
 
 ## Ollama互換のリクエスト
 
@@ -244,6 +244,8 @@ curl http://<modalix-ip>:9998/stop \
 ```
 
 `model` を省略すると、すべての実行中のストリームがキャンセルされます。この HTTP ルートは、実行中のストリーミング生成をキャンセルしますが、同期リクエストをキャンセルしたり、サーバープロセスを停止したりすることはありません。`server.start()` で起動したサーバーを停止するには、所有アプリケーションから `server.stop()` を呼び出します。
+
+OpenAI 互換のチャットまたはテキスト補完ストリームをキャンセルすると、`request_cancelled` エラーイベントの後に `[DONE]` が送信されます。
 
 ## LoRA アダプターの切り替え
 
