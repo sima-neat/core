@@ -52,6 +52,10 @@ void require_mla_stage_stats(const BenchmarkReport& report) {
           "the CI YOLOv8s fixture has one MLA stage");
   require(std::isfinite(stats.stages[0].latency_us) && stats.stages[0].latency_us > 0,
           "MLA stage latency must be finite and positive");
+  // The synchronous run call contains the hardware run it waits for.
+  require(std::isfinite(stats.stages[0].mla_only_latency_us) &&
+              stats.stages[0].mla_only_latency_us >= stats.stages[0].latency_us,
+          "MLA-only stage latency must be finite and at least the hardware latency");
 }
 
 void require_headlines(const BenchmarkReport& report) {
@@ -144,6 +148,8 @@ int main(int argc, char** argv) {
               "ordinary benchmark lost inputs after profiling");
       std::cerr << "[mla_stats] round=" << round + 1 << " layers=" << layers.size()
                 << " stage_latency_us=" << profiled.mla_stage_stats.stages[0].latency_us
+                << " stage_mla_only_latency_us="
+                << profiled.mla_stage_stats.stages[0].mla_only_latency_us
                 << " cached_inference=correct fresh_inference=correct normal_benchmark=ok\n";
     }
     std::cerr << "[OK] yolov8_model_mla_stats_test passed\n";

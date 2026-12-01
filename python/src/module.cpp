@@ -4991,7 +4991,8 @@ NB_MODULE(_pyneat_core, m) {
 
   nb::class_<simaai::neat::MlaStage>(m, "MlaStage")
       .def_ro("stage_index", &simaai::neat::MlaStage::stage_index)
-      .def_ro("latency_us", &simaai::neat::MlaStage::latency_us);
+      .def_ro("latency_us", &simaai::neat::MlaStage::latency_us)
+      .def_ro("mla_only_latency_us", &simaai::neat::MlaStage::mla_only_latency_us);
 
   nb::class_<simaai::neat::MlaStageStats>(m, "MlaStageStats")
       .def_ro("status", &simaai::neat::MlaStageStats::status)

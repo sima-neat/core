@@ -93,6 +93,10 @@ def test_mla_stats_are_read_only_results():
       setattr(owner, field, value)
   assert report.mla_layer_stats.status == "not requested" and report.mla_layer_stats.layers == []
   assert report.mla_stage_stats.status == "not requested" and report.mla_stage_stats.stages == []
+  # Stage records come only from a benchmark on a devkit, so check the fields on the class.
+  for field in ("stage_index", "latency_us", "mla_only_latency_us"):
+    stage_field = getattr(pyneat.MlaStage, field)
+    assert isinstance(stage_field, property) and stage_field.fset is None
 
 
 def test_invalid_destination(tmp_path):

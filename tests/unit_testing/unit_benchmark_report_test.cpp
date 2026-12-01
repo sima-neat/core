@@ -96,7 +96,7 @@ void saves_exact_path_and_replaces_existing_report(const std::string& extension)
   require(parsed["telemetry"]["cpu_cores_usage_pct"][0]["mean"].as<double>() == 42.25,
           "save must preserve per-core telemetry measurements");
   report.mla_layer_stats = {"ok", {{2, "MLA_0/noop", 0.0}}};
-  report.mla_stage_stats = {"mla-rt failed (exit 1)\nbusy: \"MLA\"", {{2, 655.0}}};
+  report.mla_stage_stats = {"mla-rt failed (exit 1)\nbusy: \"MLA\"", {{2, 655.0, 702.0}}};
   report.save(target);
   if (extension == ".json") {
     const auto json = nlohmann::json::parse(read_file(target));
@@ -107,6 +107,7 @@ void saves_exact_path_and_replaces_existing_report(const std::string& extension)
                 json["mla_layer_stats"]["status"] == "ok" &&
                 json["mla_stage_stats"]["stages"][0]["stage_index"] == 2 &&
                 json["mla_stage_stats"]["stages"][0]["latency_us"] == 655.0 &&
+                json["mla_stage_stats"]["stages"][0]["mla_only_latency_us"] == 702.0 &&
                 json["mla_stage_stats"]["status"] == report.mla_stage_stats.status &&
                 json["telemetry"]["cpu_cores_usage_pct"][0]["mean"] == 42.25,
             "JSON output must preserve headline values, MLA stats, statuses, and telemetry");
@@ -116,8 +117,10 @@ void saves_exact_path_and_replaces_existing_report(const std::string& extension)
   }
   const auto saved = YAML::LoadFile(target.string());
   const auto stage = saved["mla_stage_stats"]["stages"][0];
-  require(stage["stage_index"].as<std::size_t>() == 2 && stage["latency_us"].as<double>() == 655.0,
-          "save must preserve MLA stage latencies");
+  require(stage["stage_index"].as<std::size_t>() == 2 &&
+              stage["latency_us"].as<double>() == 655.0 &&
+              stage["mla_only_latency_us"].as<double>() == 702.0,
+          "save must preserve both MLA stage latencies");
   require(saved["mla_stage_stats"]["status"].as<std::string>() == report.mla_stage_stats.status,
           "save must preserve a multi-line failure reason");
   const auto layer = saved["mla_layer_stats"]["layers"][0];
@@ -164,9 +167,13 @@ void failures_do_not_destroy_a_previous_report(const std::string& extension) {
     require(read_file(target) == original, "invalid layer timings must preserve the existing file");
   }
   report.mla_layer_stats.layers.clear();
-  report.mla_stage_stats.stages = {{0, -1.0}};
-  require_throws([&] { report.save(target); });
-  require(read_file(target) == original, "invalid stage latencies must preserve the existing file");
+  for (const simaai::neat::MlaStage& invalid :
+       {simaai::neat::MlaStage{0, -1.0, 702.0}, simaai::neat::MlaStage{0, 655.0, -1.0}}) {
+    report.mla_stage_stats.stages = {invalid};
+    require_throws([&] { report.save(target); });
+    require(read_file(target) == original,
+            "invalid stage latencies must preserve the existing file");
+  }
   report.mla_stage_stats.stages.clear();
   report.fps = std::numeric_limits<double>::infinity();
   require_throws([&] { report.save(target); });

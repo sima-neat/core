@@ -56,7 +56,8 @@ internal::collect_mla_stage_stats(const pipeline_internal::sima::MpkContract& co
     if (const auto* error = std::get_if<simaai::scheduler::client::Error>(&latency))
       stage_stats_error("MLA stage " + std::to_string(stage.stage_index) + " (" +
                         stage.executable.filename().string() + "): " + error->message);
-    result.push_back({stage.stage_index, std::get<double>(latency)});
+    const auto& measured = std::get<simaai::scheduler::client::MlaStageLatency>(latency);
+    result.push_back({stage.stage_index, measured.tile_latency_us, measured.api_latency_us});
   }
   return result;
 }

@@ -73,20 +73,19 @@ pipeline_internal::sima::MpkContract contract(Fixture& fixture) {
   return result;
 }
 // Mirrors mla-rt -vss: a microsecond header and one root entry keyed by the ELF path as given.
-std::string stats(const std::string& tile) {
-  return "# precision:dt:usec precision:0\n\"$8\":\n  filesize: 11\n  tile.lat:\n" + tile;
-}
+const std::string stats_yaml =
+    "# precision:dt:usec precision:0\n\"$8\":\n  filesize: 11\n"
+    "  tile.lat:\n    avg: 655\n    runcount: 200\n    min: 650\n    max: 700\n    std: 3\n"
+    "  api.lat:\n    avg: 702\n    runcount: 200\n    min: 690\n    max: 760\n    std: 5\n";
 std::string emit(const std::string& text) {
   return "cat > \"${7#--stats=}\" <<YAML\n" + text + "YAML\n";
 }
-const std::string average =
-    "    avg: 655\n    runcount: 200\n    min: 650\n    max: 700\n    std: 3\n";
 
 // Scheduler and Runner own the mla-rt command and stats parsing; these tests cover Core's stages.
 void stages_run_in_execution_order() {
   Fixture fixture;
   const auto log = fixture.root / "commands";
-  fixture.runtime("basename \"$8\" >> '" + log.string() + "'\n" + emit(stats(average)));
+  fixture.runtime("basename \"$8\" >> '" + log.string() + "'\n" + emit(stats_yaml));
   auto model = contract(fixture);
   for (const auto& [mla, a65] : std::vector<std::pair<std::string, std::string>>{
            {"mla", "a65"}, {"MLA", "A65"}, {"mLa", "a65"}}) {
@@ -99,6 +98,8 @@ void stages_run_in_execution_order() {
             "MLA/A65 execution order must determine stage indices in any processor case");
     require(records[0].latency_us == 655 && records[1].latency_us == 655,
             "latency must be the tile.lat average");
+    require(records[0].mla_only_latency_us == 702 && records[1].mla_only_latency_us == 702,
+            "MLA-only latency must be the api.lat average");
     require(read(log) == "demo_stage1_mla.elf\ndemo_stage2_mla.elf\n",
             "each MLA ELF must run once, in execution order");
   }
@@ -115,7 +116,7 @@ void failures_name_the_stage() {
   fixture.runtime("echo 'device busy' >&2\nexit 7\n");
   fails([&] { collect_mla_stage_stats(model); },
         "MLA stage 0 (demo_stage1_mla.elf): mla-rt failed (exit 7)\ndevice busy");
-  fixture.runtime(emit(stats(average)));
+  fixture.runtime(emit(stats_yaml));
   fails([&] { collect_mla_stage_stats(model); },
         "MLA stage 0 (demo_stage1_mla.elf): skipped: an earlier mla-rt run failed");
 }
@@ -124,7 +125,7 @@ void model_problems_are_reported() {
   Fixture fixture;
   auto model = contract(fixture);
   const auto marker = fixture.root / "mla-rt-ran";
-  fixture.runtime("touch '" + marker.string() + "'\n" + emit(stats(average)));
+  fixture.runtime("touch '" + marker.string() + "'\n" + emit(stats_yaml));
   // Only the second stage is missing, so the first must not run either.
   std::filesystem::remove(fixture.root / "share/demo_stage2_mla.elf");
   fails([&] { collect_mla_stage_stats(model); }, "missing MLA ELF");

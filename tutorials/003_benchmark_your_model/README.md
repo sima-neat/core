@@ -83,10 +83,17 @@ and `latency_us`: the hardware run time from one profiling pass that runs that l
 Zero-time no-op entries are retained. Layer latencies do not add up to the stage latency or the
 headline latency.
 
-Read `report.mla_stage_stats.stages` for each MLA stage's `stage_index` and `latency_us`: the mean
-hardware time of 200 uninterrupted runs of that stage. Stage latency includes MLA computation
-and the program's DRAM reads and writes. It excludes model loading, host and EV74 processing,
-and pipeline overhead.
+Read `report.mla_stage_stats.stages` for each MLA stage's `stage_index`, `latency_us`, and
+`mla_only_latency_us`. `mla-rt` runs the stage 200 times without interruption, and both latencies
+are means over those runs:
+
+- `latency_us` is the MLA hardware time of one run. It includes MLA computation and the program's
+  DRAM reads and writes.
+- `mla_only_latency_us` is the time of one synchronous run of the stage through the MLA runtime
+  (MLA-RT). It adds the software and driver work of the run call to the hardware time.
+
+Neither latency includes model loading, preprocessing or postprocessing on the host or EV74, or
+pipeline overhead.
 
 If `mla-rt` is missing, fails, or times out, `benchmark()` still returns the headline measurements,
 leaves the list empty, and sets `report.mla_layer_stats.status` or `report.mla_stage_stats.status`

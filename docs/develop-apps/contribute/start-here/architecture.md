@@ -486,9 +486,9 @@ close, Core measures the extracted model's MLA executables through Scheduler's c
 profiling pass after the other. MLA layer stats covers only the MLA stages in the resolved
 inference route, including its terminal policy. Runner runs `mla-rt` in a separate process for
 each executable. MLA layer stats also uses the compiler stats YAML; MLA stage stats runs each MLA
-executable 200 times without interruption and reads the mean `tile.lat` from the `mla-rt` stats file. Runner
-validates the inputs and outputs and removes temporary files; it stops `mla-rt` if one run takes
-longer than 120 s. MLA-RT owns hardware profiling and the handoff back to
+executable 200 times without interruption and reads the mean `tile.lat` and `api.lat` from the
+`mla-rt` stats file. Runner validates the inputs and outputs and removes temporary files; it stops
+`mla-rt` if one run takes longer than 120 s. MLA-RT owns hardware profiling and the handoff back to
 kernel execution. Profiling requires no overlapping MLA workloads. The benchmark gate serializes
 benchmark calls, not other inference APIs or applications.
 
@@ -503,9 +503,11 @@ Core keeps the headline measurements, leaves that list empty, prints a warning, 
 
 `BenchmarkReport::mla_layer_stats` contains each compiled MLA layer's zero-based executable
 stage index, name, and hardware latency in microseconds from one profiling pass per layer.
-`BenchmarkReport::mla_stage_stats` contains each MLA stage's index, numbered the same way, and its
-mean hardware latency in microseconds. These measurements use separate profiling passes, so layer
-latencies do not sum to the stage or headline latency.
+`BenchmarkReport::mla_stage_stats` contains each MLA stage's index, numbered the same way, and two
+means in microseconds. `latency_us` is the MLA hardware time of one run (`tile.lat`).
+`mla_only_latency_us` is the time of one synchronous MLA-RT run call (`api.lat`), which adds the
+software and driver work of the call to the hardware time. These measurements use separate
+profiling passes, so layer latencies do not sum to the stage or headline latency.
 `BenchmarkReport::save(file_path)` explicitly writes the complete report using the public field
 names and units: `.json` selects JSON; `.yaml` and other endings select YAML. It includes
 telemetry, both statuses, and empty MLA lists when profiling is disabled. It creates missing

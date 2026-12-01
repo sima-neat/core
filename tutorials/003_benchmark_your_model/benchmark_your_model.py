@@ -64,7 +64,8 @@ def main(argv: list[str]) -> int:
   if options.include_mla_stage_stats:
     print(f"mla_stage_stats.status={report.mla_stage_stats.status}")
     for stage in report.mla_stage_stats.stages:
-      print(f"  stage_index={stage.stage_index} latency_us={stage.latency_us}")
+      print(f"  stage_index={stage.stage_index} latency_us={stage.latency_us} "
+            f"mla_only_latency_us={stage.mla_only_latency_us}")
   # END STEP
 
   # STEP save-report

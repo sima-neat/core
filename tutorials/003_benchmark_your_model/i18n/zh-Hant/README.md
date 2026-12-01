@@ -72,7 +72,12 @@ report = model.benchmark(options)
 
 從 `report.mla_layer_stats.layers` 讀取每個已編譯 MLA 層從零開始的 `stage_index`、`name` 與 `latency_us`：在只執行該層的一次剖析執行中測得的硬體執行時間。執行時間為零的 no-op 項目也會保留。各層延遲的總和不等於階段延遲，也不等於整體延遲。
 
-從 `report.mla_stage_stats.stages` 讀取每個 MLA 階段的 `stage_index` 與 `latency_us`：該階段連續不中斷執行 200 次的平均硬體時間。階段延遲包含 MLA 運算，以及程式對 DRAM 的讀取與寫入；不含模型載入、主機與 EV74 處理，以及管線額外負擔。
+從 `report.mla_stage_stats.stages` 讀取每個 MLA 階段的 `stage_index`、`latency_us` 與 `mla_only_latency_us`。`mla-rt` 會將該階段連續不中斷執行 200 次，兩個延遲都是這些執行的平均值：
+
+- `latency_us` 是單次執行的 MLA 硬體時間，包含 MLA 運算，以及程式對 DRAM 的讀取與寫入。
+- `mla_only_latency_us` 是透過 MLA 執行階段 (MLA-RT) 同步執行該階段一次的時間，在硬體時間之外，還包含執行呼叫的軟體與驅動程式處理。
+
+兩個延遲都不含模型載入、主機或 EV74 上的前處理與後處理，以及管線額外負擔。
 
 若找不到 `mla-rt`、其執行失敗或逾時，`benchmark()` 仍會傳回主要測量值，清單保持為空，並將原因寫入 `report.mla_layer_stats.status` 或 `report.mla_stage_stats.status`。其他情況下，各狀態為 `"not requested"` 或 `"ok"`。`mla-rt` 執行失敗、逾時或當機後，MLA 可能仍有未完成的工作，因此同一行程中之後的剖析會略過並記錄此原因。在確認 MLA 已復原之前，請讓 DevKit 保持閒置。
 

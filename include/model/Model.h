@@ -77,15 +77,19 @@ struct MlaLayerStats {
 };
 
 /**
- * @brief Hardware latency of one compiled MLA stage, run uninterrupted.
+ * @brief Latencies of one compiled MLA stage, run uninterrupted.
  *
- * `latency_us` is the mean MLA execution time of 200 back-to-back runs of the stage's ELF,
- * measured by mla-rt with 1 us resolution. `stage_index` uses the same numbering as
+ * mla-rt runs the stage's ELF 200 times back to back and measures each run with 1 us resolution.
+ * `latency_us` is the mean MLA hardware time of one run (mla-rt `tile.lat`).
+ * `mla_only_latency_us` is the mean time of one synchronous MLA-RT run of the stage (mla-rt
+ * `api.lat`): the hardware time plus the software and driver work of the run call, without
+ * preprocessing or postprocessing. `stage_index` uses the same numbering as
  * `MlaLayer::stage_index`.
  */
 struct MlaStage {
   std::size_t stage_index = 0;
   double latency_us = 0.0;
+  double mla_only_latency_us = 0.0;
 };
 
 /// @brief MLA stage latencies from `BenchmarkOptions::include_mla_stage_stats`.
@@ -180,10 +184,10 @@ struct BenchmarkOptions {
   /// route are measured. A failure leaves the measurements intact and names the reason in
   /// `BenchmarkReport::mla_layer_stats.status`.
   bool include_mla_layer_stats = false;
-  /// Advanced: measure each MLA stage's uninterrupted hardware latency with mla-rt after the
-  /// benchmark. Default off. Requires mla-rt in PATH and an idle devkit with no other active
-  /// MLA workloads. A failure leaves the measurements intact and names the reason in
-  /// `BenchmarkReport::mla_stage_stats.status`.
+  /// Advanced: measure each MLA stage's uninterrupted hardware latency and synchronous run time
+  /// with mla-rt after the benchmark. Default off. Requires mla-rt in PATH and an idle devkit with
+  /// no other active MLA workloads. A failure leaves the measurements intact and names the reason
+  /// in `BenchmarkReport::mla_stage_stats.status`.
   bool include_mla_stage_stats = false;
   /// Inputs pushed for every sample: one tensor per model input, in `input_specs()` order, as
   /// `run()` takes them. Empty selects synthetic inputs. Inputs whose count, shape or data type

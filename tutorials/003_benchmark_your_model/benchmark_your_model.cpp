@@ -86,7 +86,7 @@ int main(int argc, char** argv) {
       std::cout << "mla_stage_stats.status=" << report.mla_stage_stats.status << "\n";
       for (const auto& stage : report.mla_stage_stats.stages) {
         std::cout << "  stage_index=" << stage.stage_index << " latency_us=" << stage.latency_us
-                  << "\n";
+                  << " mla_only_latency_us=" << stage.mla_only_latency_us << "\n";
       }
     }
     // END STEP
