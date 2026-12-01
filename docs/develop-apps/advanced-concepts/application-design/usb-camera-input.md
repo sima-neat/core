@@ -189,7 +189,7 @@ graph.connect(source, pyneat.groups.video_sender(sender), video_link)
 </CodeTab>
 </CodeTabs>
 
-The camera captures into CMA buffers that the hardware decoder reads in place, so no frame is copied between capture and decode. The kernel UVC driver still copies the USB packets into each frame buffer. The RTP/JPEG limits in [Send Video](./video_sender.md) apply to the sender.
+The camera captures into CMA buffers, and `neatdecoder` copies each JPEG frame into one of its registered decoder inputs before decoding. The kernel UVC driver also copies the USB packets into each frame buffer. The RTP/JPEG limits in [Send Video](./video_sender.md) apply to the sender.
 
 ## Memory and dropped frames
 

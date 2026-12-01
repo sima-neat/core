@@ -733,18 +733,17 @@ RTSP デコード入力グループは、C++ と Python で同じデコーダー
 
 | `RtspDecodedInputOptions` フィールド | デフォルト | 用途 |
 | --- | --- | --- |
-| `decoder_input_buffers` | `-1` | 圧縮入力バッファー数。未設定ならランタイムのデフォルトを使用します。 |
-| `num_buffers` | `-1` | デコード出力プール数。未設定なら自動設定します。 |
-| `decoder_tuning` | `""` | `throughput-low-latency` などの任意のデコーダープリセット。 |
-| `decoder_memory_opt` | `false` | 従来のメモリプリセット。明示的な `decoder_tuning` が優先されます。 |
+| `decoder_input_buffers` | `-1` | 圧縮入力プール数（2 から 100）。未設定ならデコーダーのデフォルトを使用します。 |
+| `num_buffers` | `-1` | デコード出力プール数（2 から 100）。未設定ならデコーダーのデフォルトを使用します。 |
+| `decoder_tuning` | `""` | 非推奨で効果なし。検証され、設定すると警告を一度出力します。 |
+| `decoder_memory_opt` | `false` | 非推奨で効果なし。true にすると警告を一度出力します。 |
 
-正のバッファー数の指定は、チューニングプリセットと併用しても有効です。未設定の数には `-1` を使用します。従来の 0 以下の値も、プロパティを未設定のままにします。`throughput-low-latency` プリセットは並べ替えを無効にするため、B フレームの表示順の並べ替えを必要としない互換ストリームで使用してください。入力バッファー数はバイト容量を設定しません。これらの制御は、`SimaDecodeOptions` の `input_buffers`、`num_buffers`、`decoder_tuning`、`memory_opt` として既に提供されています。
+未設定の数には `-1` を使用します。従来の 0 以下の値も、プロパティを未設定のままにします。2 から 100 の範囲外の正の数を指定すると、グループは作成時に `misconfig.option_out_of_range` で拒否します。デコーダーが使用する入力は最大 64、出力は最大 50（AV1 では 32）です。これより大きい `decoder_input_buffers` は警告なしに、`num_buffers` は警告を出して引き下げます。入力バッファー数はバイト容量を設定しません。コーデックインターフェースにはチューニング設定がないため、`decoder_tuning` と `decoder_memory_opt` はデコーダーに送信されません。これらの制御は、`SimaDecodeOptions` にも `input_buffers`、`num_buffers`、`decoder_tuning`、`memory_opt` として用意されています。
 
 ```python
 source = pyneat.RtspDecodedInputOptions()
 source.url = "rtsp://camera/stream"
 source.decoder_input_buffers = 2
-source.decoder_tuning = "throughput-low-latency"
 # Leave num_buffers at -1 to use automatic output sizing.
 app.add(pyneat.groups.rtsp_decoded_input(source))
 ```
