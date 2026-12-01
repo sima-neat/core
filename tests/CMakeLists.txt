@@ -1254,6 +1254,18 @@ if (NOT resnet18_async_consumer_visibility_test IN_LIST PIPELINESESSION_TEST_BLA
   set_property(TEST resnet18_async_consumer_visibility_test APPEND PROPERTY LABELS "e2e;img_classification")
 endif()
 
+# Dense depth on both input routes: output contract and storage, near-versus-far regions on two
+# images, image route against tensor route, async against sync and a retained output. CI prepares
+# the Model Browser depth_anything_v2_small w8a16 MPK.
+add_pipeline_test(
+  depth_anything_v2_small_test
+  e2e_testing/depth_anything_v2_small_test.cpp
+)
+
+if (NOT depth_anything_v2_small_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+  set_property(TEST depth_anything_v2_small_test APPEND PROPERTY LABELS "e2e;depth_estimation")
+endif()
+
 # Two-output DETR on a host-preprocessed tensor: output contract, CPU decode, async against sync,
 # retained outputs and input rejection. CI prepares the Model Browser detr_resnet_50 w8a8_mixed MPK.
 add_pipeline_test(
@@ -2885,6 +2897,7 @@ foreach(test
     preproc_standalone_test
     preproc_build_input_repro_test
     resnet18_async_consumer_visibility_test
+    depth_anything_v2_small_test
     detr_resnet50_multi_output_test
     rf_detr_small_pipeline_test
     supertonic3_batch2_test
