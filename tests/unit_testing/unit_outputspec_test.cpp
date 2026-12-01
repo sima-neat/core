@@ -372,6 +372,23 @@ int main() {
         simaai::neat::nodes::groups::RtspDecodedInputOutputSpec(rtsp_decoded);
     require(rtsp_decoded_spec.fps_num == 120,
             "RTSP decoded source_fps should advertise decoder FPS");
+    for (const int count : {1, 101}) {
+      auto refused = rtsp_decoded;
+      refused.url = "rtsp://example";
+      refused.decoder_input_buffers = count;
+      require_neat_error(
+          [&] { (void)simaai::neat::nodes::groups::RtspDecodedInputOutputSpec(refused); },
+          "misconfig.option_out_of_range", "SimaDecode: input_buffers must be in 2..100");
+      require_neat_error([&] { (void)simaai::neat::nodes::groups::RtspDecodedInput(refused); },
+                         "misconfig.option_out_of_range",
+                         "SimaDecode: input_buffers must be in 2..100");
+    }
+    auto raw_rgb = rtsp_decoded;
+    raw_rgb.out_format = simaai::neat::FormatTag::RGB;
+    require_neat_error(
+        [&] { (void)simaai::neat::nodes::groups::RtspDecodedInputOutputSpec(raw_rgb); },
+        "misconfig.option_out_of_range",
+        "SimaDecode: raw_output supports only NV12 or I420 (or NV16 for JPEG/MJPEG), got RGB");
 
     rtsp_decoded.use_videorate = true;
     rtsp_decoded.video_rate_fps = 30;
