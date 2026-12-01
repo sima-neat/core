@@ -2,6 +2,7 @@
 import importlib
 import json
 import socket
+import sys
 import warnings
 
 import numpy as np
@@ -174,6 +175,35 @@ def _assert_not_type_error(call):
     call()
   except Exception as exc:
     assert not isinstance(exc, TypeError), str(exc)
+
+
+def test_deprecated_decoder_options_warn_at_assignment() -> None:
+  rtsp = pyneat.RtspDecodedInputOptions()
+  cases = [
+      (pyneat.SimaDecodeOptions(), "decoder_tuning", "throughput-low-latency", "decoder_tuning"),
+      (pyneat.SimaDecodeOptions(), "memory_opt", True, "memory_opt"),
+      (rtsp, "decoder_tuning", "low-memory", "decoder_tuning"),
+      (rtsp, "decoder_memory_opt", True, "memory_opt"),
+  ]
+  for obj, field, value, text in cases:
+    with warnings.catch_warnings(record=True) as caught:
+      warnings.simplefilter("always")
+      line = sys._getframe().f_lineno + 1
+      setattr(obj, field, value)
+      assert getattr(obj, field) == value
+      warning, = caught
+      assert warning.category is DeprecationWarning
+      assert text in str(warning.message) and "is deprecated" in str(warning.message)
+      assert (warning.filename, warning.lineno) == (__file__, line)
+    with warnings.catch_warnings(record=True) as caught:
+      warnings.simplefilter("always")
+      setattr(obj, field, type(value)())
+      assert not caught
+  with warnings.catch_warnings(record=True) as caught:
+    warnings.simplefilter("always")
+    opts = pyneat.SimaDecodeOptions()
+    opts.num_buffers = 4
+    assert not caught
 
 
 def test_superpoint_named_options_surface():
@@ -1260,8 +1290,8 @@ def test_rtsp_encoded_and_decoded_groups_are_exposed():
     backend = pyneat.groups.rtsp_decoded_input(decoded).describe_backend().lower()
     assert "dec-ip-cnt=2" in backend
     assert "num-buffers=4" in backend
-    assert f"decoder-tuning={tuning}" in backend
-    assert "memory-opt=true" in backend
+    assert "decoder-tuning" not in backend
+    assert "memory-opt" not in backend
   decoded.decoder_input_buffers = -1
   decoded.num_buffers = -1
   decoded.decoder_memory_opt = False
