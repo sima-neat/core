@@ -280,7 +280,7 @@ int main() {
 
     std::cout << "phase=linear-diagnostics-and-closure\n" << std::flush;
     Graph linear;
-    linear.add(source(failing, 0));
+    linear.add(source(failing, 0).set_name("src7"));
     linear.add(nodes::Output());
     Run direct = linear.build();
     require(direct.pull(5000, ignored, &close_error) == PullStatus::Ok,
@@ -305,14 +305,16 @@ int main() {
     const auto close_deadline = std::chrono::steady_clock::now() + 5s;
     PullStatus terminal;
     do {
-      terminal = direct.pull(100, ignored, &close_error);
+      terminal = direct.pull(100, ignored);
     } while ((terminal == PullStatus::Ok || terminal == PullStatus::Timeout) &&
              std::chrono::steady_clock::now() < close_deadline);
-    require(terminal == PullStatus::Closed &&
-                close_error.code == error_codes::kRtspConnectionFailed,
-            "linear source failed to report terminal camera loss");
+    require(terminal == PullStatus::Closed, "linear source failed to close");
     g_autoptr(GstElement) remaining = owner->pipeline.stream.acquire_pipeline_ref();
     require(!direct.running() && !remaining, "linear pipeline still held after Closed");
+    require(direct.pull(0, ignored, &close_error) == PullStatus::Closed &&
+                close_error.code == error_codes::kRtspConnectionFailed &&
+                close_error.source == "src7",
+            "linear source lost the camera error after teardown");
 
     std::cout << "phase=downstream-error\n" << std::flush;
     Graph broken;

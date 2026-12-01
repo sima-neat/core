@@ -871,7 +871,7 @@ static GstPadProbeReturn boundary_probe_cb(GstPad*, GstPadProbeInfo* info, gpoin
 
 // Recovery bins are a Core implementation detail. Inspect their stages without
 // descending into the private elements owned by rtspsrc or other plugin bins.
-static bool next_diagnostic_element(GstIterator* it, GValue* item) {
+bool next_diagnostic_element(GstIterator* it, GValue* item) {
   while (gst_iterator_next(it, item) == GST_ITERATOR_OK) {
     auto* element = GST_ELEMENT(g_value_get_object(item));
     if (!pipeline_internal::is_rtsp_reconnect_bin(element))
@@ -1312,7 +1312,7 @@ void dump_pipeline_element_properties(GstElement* pipeline) {
   if (!it)
     return;
   GValue item = G_VALUE_INIT;
-  while (gst_iterator_next(it, &item) == GST_ITERATOR_OK) {
+  while (next_diagnostic_element(it, &item)) {
     GstElement* elem = GST_ELEMENT(g_value_get_object(&item));
     dump_element_properties(elem);
     g_value_reset(&item);
@@ -1482,7 +1482,7 @@ void attach_debug_all_buffer_probes(GstElement* pipeline) {
   if (!it)
     return;
   GValue item = G_VALUE_INIT;
-  while (gst_iterator_next(it, &item) == GST_ITERATOR_OK) {
+  while (next_diagnostic_element(it, &item)) {
     GstElement* elem = GST_ELEMENT(g_value_get_object(&item));
     if (!elem) {
       g_value_reset(&item);
@@ -1573,7 +1573,7 @@ void attach_debug_element_buffer_probes(GstElement* pipeline) {
   if (!it)
     return;
   GValue item = G_VALUE_INIT;
-  while (gst_iterator_next(it, &item) == GST_ITERATOR_OK) {
+  while (next_diagnostic_element(it, &item)) {
     GstElement* elem = GST_ELEMENT(g_value_get_object(&item));
     if (!elem) {
       g_value_reset(&item);

@@ -416,12 +416,9 @@ void attach_rtsp_reconnect(GstElement* pipeline, const std::vector<RtspReconnect
       +[](gpointer data) { delete static_cast<RtspReconnectController*>(data); });
 }
 
-bool start_rtsp_reconnect(GstElement* pipeline) {
-  if (auto* owner = controller(pipeline)) {
+void start_rtsp_reconnect(GstElement* pipeline) {
+  if (auto* owner = controller(pipeline))
     owner->start();
-    return true;
-  }
-  return false;
 }
 
 void stop_rtsp_reconnect(GstElement* pipeline) {

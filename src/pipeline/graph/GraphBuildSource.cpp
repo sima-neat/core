@@ -888,13 +888,13 @@ PreparedSourcePipeline prepare_source_pipeline_from_nodes(
                                                       !public_output_contract);
   session_build_reserve_kernel_runner_outputs(br, stream_opt);
   pipeline_internal::GstPipelinePtr pipeline(session_build_parse_pipeline_or_throw(br, where));
-  session_build_dump_pipeline_element_properties(pipeline.get());
   if (env_bool("SIMA_GST_ENFORCE_NAMES", false)) {
     enforce_names_contract(pipeline.get(), br);
   }
   pipeline_internal::attach_rtp_jpeg_end_marker_probes(pipeline.get());
   attach_boundary_probes(pipeline.get(), br.diag);
   pipeline_internal::attach_rtsp_reconnect(pipeline.get(), br.rtsp_reconnect_sources);
+  session_build_dump_pipeline_element_properties(pipeline.get());
   attach_stage_timing_probes(pipeline.get(), br.diag, stream_opt.enable_timings);
   attach_element_timing_probes(pipeline.get(), br.diag, stream_opt.enable_timings);
   attach_element_flow_probes(pipeline.get(), br.diag);
@@ -938,8 +938,7 @@ PreparedSourcePipeline prepare_source_pipeline_from_nodes(
   // Use a non-blocking snapshot for graph-internal sources; set_state itself is
   // still bounded by the normal state-change timeout and bus errors are still
   // drained immediately after the call.
-  const int snapshot_wait_override_ms =
-      public_output_contract && br.rtsp_reconnect_sources.empty() ? -1 : 0;
+  const int snapshot_wait_override_ms = public_output_contract ? -1 : 0;
   set_state_or_throw(pipeline.get(), GST_STATE_PAUSED, where, br.diag, snapshot_wait_override_ms);
 
   return PreparedSourcePipeline{
@@ -1470,7 +1469,7 @@ void attach_fused_realtime_pad_probes(GstElement* pipeline) {
     return;
   }
   GValue item = G_VALUE_INIT;
-  while (gst_iterator_next(it, &item) == GST_ITERATOR_OK) {
+  while (next_diagnostic_element(it, &item)) {
     GstElement* elem = GST_ELEMENT(g_value_get_object(&item));
     if (!elem) {
       g_value_reset(&item);
@@ -2592,7 +2591,7 @@ void attach_fused_realtime_branch_counters(GstElement* pipeline, std::size_t bra
     GstIterator* queue_it = gst_bin_iterate_elements(GST_BIN(pipeline));
     if (queue_it) {
       GValue item = G_VALUE_INIT;
-      while (gst_iterator_next(queue_it, &item) == GST_ITERATOR_OK) {
+      while (next_diagnostic_element(queue_it, &item)) {
         GstElement* elem = GST_ELEMENT(g_value_get_object(&item));
         if (!elem) {
           g_value_reset(&item);
@@ -2627,7 +2626,7 @@ void attach_fused_realtime_branch_counters(GstElement* pipeline, std::size_t bra
     return;
   }
   GValue item = G_VALUE_INIT;
-  while (gst_iterator_next(it, &item) == GST_ITERATOR_OK) {
+  while (next_diagnostic_element(it, &item)) {
     GstElement* elem = GST_ELEMENT(g_value_get_object(&item));
     if (!elem) {
       g_value_reset(&item);
@@ -3550,13 +3549,13 @@ SourceStreamBuildContext session_build_fused_realtime_source_stream_internal(
                                                       !public_output_contract);
   session_build_reserve_kernel_runner_outputs(br, stream_opt);
   pipeline_internal::GstPipelinePtr pipeline(session_build_parse_pipeline_or_throw(br, where));
-  session_build_dump_pipeline_element_properties(pipeline.get());
   if (env_bool("SIMA_GST_ENFORCE_NAMES", false)) {
     enforce_names_contract(pipeline.get(), br);
   }
   pipeline_internal::attach_rtp_jpeg_end_marker_probes(pipeline.get());
   attach_boundary_probes(pipeline.get(), br.diag);
   pipeline_internal::attach_rtsp_reconnect(pipeline.get(), br.rtsp_reconnect_sources);
+  session_build_dump_pipeline_element_properties(pipeline.get());
   attach_stage_timing_probes(pipeline.get(), br.diag, stream_opt.enable_timings);
   attach_element_timing_probes(pipeline.get(), br.diag, stream_opt.enable_timings);
   attach_element_flow_probes(pipeline.get(), br.diag);
@@ -3693,8 +3692,7 @@ SourceStreamBuildContext session_build_fused_realtime_source_stream_internal(
     session_build_configure_appsink_allocation_preference(sink.get(), build_consumer_nodes);
   }
 
-  const int snapshot_wait_override_ms =
-      public_output_contract && br.rtsp_reconnect_sources.empty() ? -1 : 0;
+  const int snapshot_wait_override_ms = public_output_contract ? -1 : 0;
   set_state_or_throw(pipeline.get(), GST_STATE_PAUSED, where, br.diag, snapshot_wait_override_ms);
   set_state_or_throw(pipeline.get(), GST_STATE_PLAYING, where, br.diag, snapshot_wait_override_ms);
 

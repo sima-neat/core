@@ -63,7 +63,7 @@ struct RtspReconnectSource {
 
 bool is_rtsp_reconnect_bin(GstElement* element);
 void attach_rtsp_reconnect(GstElement* pipeline, const std::vector<RtspReconnectSource>& sources);
-bool start_rtsp_reconnect(GstElement* pipeline);
+void start_rtsp_reconnect(GstElement* pipeline);
 void stop_rtsp_reconnect(GstElement* pipeline);
 std::optional<PullError> rtsp_reconnect_close_detail(GstElement* pipeline);
 } // namespace simaai::neat::pipeline_internal

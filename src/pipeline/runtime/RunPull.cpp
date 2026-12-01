@@ -786,6 +786,14 @@ PullStatus runtime::RunCore::pull(int timeout_ms, Sample& out, PullError* err,
   }
 
   const bool is_done = done();
+  const bool source_eos =
+      is_done && !st->pipeline.supports_push && st->pipeline.stream.reached_eos();
+  auto& close_detail = st->pipeline.source_close_detail;
+  if (source_eos && !close_detail)
+    close_detail = st->pipeline.stream.source_close_detail();
+  const bool source_disconnected = close_detail.has_value();
+  if (source_disconnected && err)
+    *err = *close_detail;
   lock.unlock();
 
   const std::string late_err = last_error();
@@ -794,17 +802,13 @@ PullStatus runtime::RunCore::pull(int timeout_ms, Sample& out, PullError* err,
   }
 
   if (is_done) {
-    if (!st->pipeline.supports_push && st->pipeline.stream.reached_eos()) {
-      if (auto detail = st->pipeline.stream.source_close_detail()) {
-        if (err)
-          *err = std::move(*detail);
-        // A graph transport publishes this closure before stopping its child.
-        if (defer_source_stop)
-          return PullStatus::Closed;
-      } else {
-        set_terminal_error(error_codes::kSourceEnded,
-                           "Run::pull: input source reached end of stream");
-      }
+    if (source_disconnected) {
+      // A graph transport publishes this closure before stopping its child.
+      if (defer_source_stop)
+        return PullStatus::Closed;
+    } else if (source_eos) {
+      set_terminal_error(error_codes::kSourceEnded,
+                         "Run::pull: input source reached end of stream");
     } else {
       set_terminal_error(error_codes::kRuntimePull, "Run::pull: stream closed");
     }

@@ -213,6 +213,7 @@ struct PipelineSegmentRuntime {
   std::condition_variable out_cv;
   std::deque<InputItem> in_queue;
   std::deque<Sample> out_queue;
+  std::optional<PullError> source_close_detail; // Guarded by out_mu; survives stream teardown.
   std::deque<std::chrono::steady_clock::time_point> pending_times;
   // Guarded by out_mu.
   LoanStall loan_stall;
