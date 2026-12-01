@@ -732,18 +732,17 @@ RTSP 디코딩 그룹은 C++와 Python에서 동일한 디코더 제어 옵션�
 
 | `RtspDecodedInputOptions` 필드 | 기본값 | 용도 |
 | --- | --- | --- |
-| `decoder_input_buffers` | `-1` | 압축 입력 버퍼 수입니다. 설정하지 않으면 런타임 기본값을 사용합니다. |
-| `num_buffers` | `-1` | 디코딩 출력 풀의 버퍼 수입니다. 설정하지 않으면 자동으로 크기를 정합니다. |
-| `decoder_tuning` | `""` | `throughput-low-latency`와 같은 선택적 디코더 프리셋입니다. |
-| `decoder_memory_opt` | `false` | 레거시 메모리 프리셋입니다. 명시적인 `decoder_tuning`이 우선합니다. |
+| `decoder_input_buffers` | `-1` | 압축 입력 풀의 버퍼 수(2~100)입니다. 설정하지 않으면 디코더 기본값을 사용합니다. |
+| `num_buffers` | `-1` | 디코딩 출력 풀의 버퍼 수(2~100)입니다. 설정하지 않으면 디코더 기본값을 사용합니다. |
+| `decoder_tuning` | `""` | 더 이상 사용되지 않으며 효과가 없습니다. 검증되며, 설정하면 경고를 한 번 출력합니다. |
+| `decoder_memory_opt` | `false` | 더 이상 사용되지 않으며 효과가 없습니다. true이면 경고를 한 번 출력합니다. |
 
-튜닝 프리셋을 사용해도 양수로 지정한 버퍼 수는 유지됩니다. 미설정 값으로는 `-1`을 사용합니다. 기존의 0 이하 값도 해당 속성을 설정하지 않습니다. `throughput-low-latency` 프리셋은 재정렬을 비활성화하므로 B 프레임의 표시 순서 재정렬이 없는 호환 스트림이 필요합니다. 입력 버퍼 수는 바이트 용량을 설정하지 않습니다. 이 제어 옵션은 이미 `SimaDecodeOptions`의 `input_buffers`, `num_buffers`, `decoder_tuning`, `memory_opt`로 제공됩니다.
+미설정 값으로는 `-1`을 사용합니다. 기존의 0 이하 값도 해당 속성을 설정하지 않습니다. 2~100 범위를 벗어난 양수 버퍼 수를 지정하면 그룹은 생성 시 `misconfig.option_out_of_range`로 거부합니다. 입력 버퍼 수는 바이트 용량을 설정하지 않습니다. 디코더에는 튜닝 프리셋이 없으므로 `decoder_tuning`과 `decoder_memory_opt`는 디코더로 전송되지 않습니다. 이 제어 옵션은 `SimaDecodeOptions`에도 `input_buffers`, `num_buffers`, `decoder_tuning`, `memory_opt`로 제공됩니다.
 
 ```python
 source = pyneat.RtspDecodedInputOptions()
 source.url = "rtsp://camera/stream"
 source.decoder_input_buffers = 2
-source.decoder_tuning = "throughput-low-latency"
 # Leave num_buffers at -1 to use automatic output sizing.
 app.add(pyneat.groups.rtsp_decoded_input(source))
 ```

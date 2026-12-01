@@ -79,8 +79,8 @@ namespace simaai::neat::nodes {
  * `opt.framerate_num`/`opt.framerate_den`, and captures through V4L2.
  *
  * The node outputs the camera's JPEG frames for `VideoSender` passthrough (MJPEG) and
- * `SimaDecode` (MJPEG) on the same Graph. The camera captures into CMA DMA-BUFs that the
- * hardware decoder reads in place, so no frame is copied between capture and decode.
+ * `SimaDecode` (MJPEG) on the same Graph. The camera captures into CMA DMA-BUFs, and
+ * `neatdecoder` copies each JPEG frame into one of its registered decoder inputs.
  *
  * Building a Graph again after the camera was unplugged, moved or renumbered
  * throws; call UsbCameraInput again to open it.

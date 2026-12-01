@@ -9,9 +9,17 @@ Release notes for the SiMa.ai Neat Library.
 
 ## 0.7.0 {#v070}
 
+### Breaking changes {#v070-breaking}
+
+- `SimaDecode`, `H264Decode` and the decoded input groups now refuse these settings when the node is created, with a `NeatError` (`pyneat.NeatError` in Python) carrying `misconfig.option_out_of_range`; update `catch` and `except` clauses:
+  - With `raw_output`, an `out_format` other than NV12, I420 or (JPEG/MJPEG only) NV16 on `SimaDecode`, or other than NV12 or I420 on `H264Decode`. Before, `SimaDecode` threw `std::invalid_argument` when the graph was built, and `H264Decode` accepted it although the decoder output NV12. `H264Decode` with I420 passes this check but fails when the graph starts; use NV12.
+  - Positive decoder `num_buffers` and `input_buffers` outside 2 to 100; 0 or less keeps the decoder default. Before, the decoder ignored them.
+- When the element after a decoder or encoder refuses its caps (not-negotiated), the run now fails with `misconfig.media_caps`.
+
 ### Deprecations {#v070-deprecations}
 
 - `RunAdvancedOptions::prepare_output_cpu_visible` is deprecated in C++ and PyNeat and will be removed in 1.0. Leave it unset. Core handles CPU visibility when mapping output tensors.
+- `decoder_tuning` and `memory_opt` (`decoder_memory_opt` on `RtspDecodedInputOptions`) are deprecated and have no effect, because the decoder has no tuning presets. Each prints one warning per process when set. `decoder_tuning` is still validated. Remove them.
 
 ## 0.6.2 {#v062}
 

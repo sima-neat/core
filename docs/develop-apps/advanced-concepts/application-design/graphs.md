@@ -769,23 +769,22 @@ The RTSP decoded group exposes the same decoder controls in C++ and Python:
 
 | `RtspDecodedInputOptions` field | Default | Purpose |
 | --- | --- | --- |
-| `decoder_input_buffers` | `-1` | Compressed-input buffer count; leave unset for the runtime default. |
-| `num_buffers` | `-1` | Decoded-output pool count; leave unset for automatic sizing. |
-| `decoder_tuning` | `""` | Optional decoder preset, such as `throughput-low-latency`. |
-| `decoder_memory_opt` | `false` | Legacy memory preset; explicit `decoder_tuning` takes precedence. |
+| `decoder_input_buffers` | `-1` | Compressed-input pool count, 2 to 100; leave unset for the decoder default. |
+| `num_buffers` | `-1` | Decoded-output pool count, 2 to 100; leave unset for the decoder default. |
+| `decoder_tuning` | `""` | Deprecated, no effect: validated, warns once when set. |
+| `decoder_memory_opt` | `false` | Deprecated, no effect: warns once when true. |
 
-Positive count overrides remain in effect with a tuning preset. Use `-1` for
-unset counts; older nonpositive values also leave the property unset. The
-`throughput-low-latency` preset disables reordering and needs compatible streams
-without B-frame display reordering. Input counts do not set byte capacities.
-These controls already exist on `SimaDecodeOptions` as `input_buffers`,
-`num_buffers`, `decoder_tuning`, and `memory_opt`.
+Use `-1` for unset counts; older nonpositive values also leave the property
+unset. Positive counts outside 2 to 100 make the group refuse at creation with
+`misconfig.option_out_of_range`. Input counts do not set byte capacities.
+The decoder has no tuning presets, so `decoder_tuning` and `decoder_memory_opt`
+are not sent to it. These controls also exist on `SimaDecodeOptions` as
+`input_buffers`, `num_buffers`, `decoder_tuning`, and `memory_opt`.
 
 ```python
 source = pyneat.RtspDecodedInputOptions()
 source.url = "rtsp://camera/stream"
 source.decoder_input_buffers = 2
-source.decoder_tuning = "throughput-low-latency"
 # Leave num_buffers at -1 to use automatic output sizing.
 app.add(pyneat.groups.rtsp_decoded_input(source))
 ```

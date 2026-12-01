@@ -160,12 +160,11 @@ H.265 解碼器需要 `codec_name=hevc`、`profile=Main` 和 `pix_fmt=yuv420p`�
 只有需要覆寫上游尺寸或影格率時，才使用 `dec_width`、`dec_height` 與
 `dec_fps`；`-1` 代表由上游決定。這些選項不會預留解碼器容量。
 Core 會將明確的 `num_buffers` 值傳給解碼器，由解碼器套用硬體集區要求；`-1` 保留解碼器原則。
+`num_buffers` 與 `input_buffers` 必須介於 2 至 100，或設為 0 以下（例如 `-1`）以使用解碼器預設值；其他值會使節點在建立時以 `misconfig.option_out_of_range` 拒絕。
 
-將 `decoder_tuning` 留空可保留外掛程式預設值。明確值（包括
-`default` 與 `auto`）會與 `memory_opt` 和緩衝區數量覆寫一起傳給外掛程式，讓解碼器套用調校優先順序。
-標準預設組態為 `auto`、`default`、`low-memory` 與 `throughput-low-latency`，也接受解碼器的別名，例如 `low_memory` 與 `throughput`。比對時忽略大小寫與前後空白；任何其他非空值都會使 `SimaDecode` 與 `RtspDecodedInput` 在建立時以 `misconfig.option_out_of_range` 拒絕。
-`throughput-low-latency` 會停用解碼影像重新排序，720p 以下使用命令深度一，
-更大影格使用深度二。只適用於沒有 B 影格的串流；一般串流請維持未設定調校。
+`decoder_tuning` 與 `memory_opt` 已棄用且沒有作用：解碼器沒有調校預設組態。
+兩者設定時每個處理序各警告一次，且不會傳給解碼器。
+`decoder_tuning` 仍會驗證：接受預設組態 `auto`、`default`、`low-memory` 與 `throughput-low-latency`，以及其別名，例如 `low_memory` 與 `throughput`。比對時忽略大小寫與前後空白；任何其他非空值都會使 `SimaDecode` 與 `RtspDecodedInput` 在建立時以 `misconfig.option_out_of_range` 拒絕。
 
 `nodes::JpegDecode()` 以及 `pyneat.nodes.jpeg_decode()` 是獨立的 CPU/GStreamer
 JPEG 解碼節點。將它們用於簡單的 CPU 影像管線。不要將它們用於模型預處理之前的原生 MJPEG 視訊解碼。
