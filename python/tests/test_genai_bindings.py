@@ -1,7 +1,9 @@
 import base64
+import errno
 import os
 import socket
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -916,6 +918,54 @@ def test_genai_direct_asr_generation_and_streaming():
   except Exception as exc:
     _skip_if_dispatcher_unavailable(exc)
     raise
+
+
+@pytest.mark.parametrize("cancel_queued", [True, False], ids=["queued", "active"])
+def test_genai_asr_request_cancellation(tmp_path, cancel_queued):
+  model = pyneat.ASRModel(_asr_model_dir())
+  audio = _audio_fixture_path().read_bytes()
+  pipe = tmp_path / "active.wav"
+  os.mkfifo(pipe)
+  request = pyneat.GenerationRequest()
+  request.audio_file = str(pipe)
+  active = model.stream(request)
+
+  # Opening the writer confirms that the active stream holds the model and is waiting for audio.
+  deadline = time.monotonic() + 5.0
+  while True:
+    try:
+      fd = os.open(pipe, os.O_WRONLY | os.O_NONBLOCK)
+      break
+    except OSError as exc:
+      if exc.errno != errno.ENXIO or time.monotonic() >= deadline:
+        raise
+      time.sleep(0.01)
+
+  with ThreadPoolExecutor(max_workers=1) as executor:
+    with os.fdopen(fd, "wb") as writer:
+      os.set_blocking(writer.fileno(), True)
+      try:
+        if cancel_queued:
+          request.audio_file = str(_audio_fixture_path())
+          queued = model.stream(request)
+          queued.cancel()
+          final = executor.submit(queued.next).result(timeout=5)
+          assert final.is_final and final.finish_reason == "interrupted"
+          assert queued.next() is None
+        else:
+          active.cancel()
+      finally:
+        writer.write(audio)
+
+  samples = list(active)
+  assert samples[-1].is_final
+  text = _normalize_transcript("".join(sample.text for sample in samples))
+  if cancel_queued:
+    assert samples[-1].finish_reason == "stop"
+    assert text == _EXPECTED_ASR_TEXT
+  else:
+    assert samples[-1].finish_reason == "interrupted"
+    assert not text
 
 
 def test_genai_speech_transcriber_graph_node_generation_and_errors():

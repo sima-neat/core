@@ -1,5 +1,6 @@
 #include "genai/ASRModel.h"
 #include "genai/GenAIInternal.h"
+#include "genai/internal/ModelOperations.h"
 #include "pipeline/TensorAudio.h"
 
 #include <sima_lmm/whisper_model.hpp>
@@ -9,6 +10,7 @@
 #include <mutex>
 #include <span>
 #include <stdexcept>
+#include <stop_token>
 #include <utility>
 
 namespace simaai::neat::genai {
@@ -49,7 +51,7 @@ struct ASRModel::Impl {
     internal::validate_asr_generation_request(request);
     load();
 
-    std::lock_guard<std::mutex> run_lock(run_mutex);
+    std::lock_guard run_lock(operations);
     auto transcription = transcribe(request, {.text = [](const std::string&, bool, bool) {}});
 
     GenerationResult result;
@@ -61,13 +63,15 @@ struct ASRModel::Impl {
     return result;
   }
 
-  // Called after load(), with run_mutex held by the request.
+  // Called after load(), with operations held by the request.
   simaai::llima::WhisperModel::TranscriptionResult
-  transcribe(const GenerationRequest& request, simaai::llima::StreamCallbacks callbacks) {
+  transcribe(const GenerationRequest& request, simaai::llima::StreamCallbacks callbacks,
+             std::stop_token stop = {}) {
     const simaai::llima::TranscriptionOptions options{
         .language = request.language.empty() ? "auto" : request.language,
         .task = asr_task_name(request.asr_task),
-        .callbacks = std::move(callbacks)};
+        .callbacks = std::move(callbacks),
+        .stop = std::move(stop)};
     if (request.audio_file.has_value())
       return whisper_model->run_model(*request.audio_file, options);
     const PcmAudio audio = tensor_to_pcm_audio(*request.audio);
@@ -79,7 +83,7 @@ struct ASRModel::Impl {
   internal::ModelDirectoryInfo info;
   std::shared_ptr<simaai::llima::FileProvider> files;
   std::mutex load_mutex;
-  std::mutex run_mutex;
+  internal::ModelOperations operations;
   std::unique_ptr<simaai::llima::WhisperModel> whisper_model;
 };
 
@@ -114,9 +118,14 @@ GenerationResult ASRModel::run(const GenerationRequest& request) {
 GenerationStream ASRModel::stream(const GenerationRequest& request) {
   internal::validate_asr_generation_request(request);
   impl_->load();
+  std::stop_source stop;
   return GenerationStream(
-      [model = impl_, request](GenerationStream::Producer& producer) {
-        std::lock_guard<std::mutex> run_lock(model->run_mutex);
+      [model = impl_, request, token = stop.get_token()](GenerationStream::Producer& producer) {
+        if (!model->operations.lock(token)) {
+          producer.finish("interrupted", 0);
+          return;
+        }
+        std::lock_guard run_lock(model->operations, std::adopt_lock);
         simaai::llima::StreamCallbacks callbacks;
         callbacks.info = [&producer](const std::string& metric, double value) {
           producer.record_metric(metric, value);
@@ -124,16 +133,12 @@ GenerationStream ASRModel::stream(const GenerationRequest& request) {
         callbacks.text = [&producer](const std::string& text, bool stream_end, bool) {
           producer.record_text(text, stream_end);
         };
-        auto transcription = model->transcribe(request, std::move(callbacks));
-        producer.finish(producer.cancelled() ? "interrupted" : "stop",
+        auto transcription = model->transcribe(request, std::move(callbacks), token);
+        producer.finish(token.stop_requested() ? "interrupted" : "stop",
                         std::optional<std::uint32_t>(0), transcription.language,
                         transcription.no_speech_prob, transcription.avg_logprob);
       },
-      [model = impl_] {
-        if (model && model->whisper_model) {
-          model->whisper_model->stop_model();
-        }
-      });
+      [stop] { stop.request_stop(); });
 }
 
 } // namespace simaai::neat::genai
