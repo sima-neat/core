@@ -1,4 +1,5 @@
 #include "graph/StageExecutor.h"
+#include "graph/nodes/Map.h"
 #include "graph/nodes/StageNode.h"
 #include "nodes/common/Caps.h"
 #include "nodes/common/Output.h"
@@ -37,8 +38,8 @@ struct StreamState {
 simaai::neat::Sample make_text_sample(const std::string& port, const std::string& text) {
   simaai::neat::Sample sample =
       simaai::neat::make_tensor_sample(port, simaai::neat::Tensor::from_text(text));
-  sample.port_name = port;
-  sample.stream_label = port;
+  require(sample.port_name == port && sample.stream_label == port,
+          "make_tensor_sample must retain the requested port");
   sample.stream_id = "stream";
   return sample;
 }
@@ -239,8 +240,10 @@ RUN_TEST("unit_graph_stage_emitter_test", [] {
               "push-backed graph rejected input before close_input");
     }
     run.close_input();
+    require(!run.can_push() && run.can_pull(), "closed input must still allow queued output");
     require(!run.push("in", make_text_sample("prompt", "late")),
             "push-backed graph accepted input after close_input");
+    require_contains(run.last_error(), "input is closed", "late push should explain refusal");
 
     simaai::neat::Sample sample;
     simaai::neat::PullError error;
@@ -254,6 +257,7 @@ RUN_TEST("unit_graph_stage_emitter_test", [] {
             "push-backed graph output did not close after ingress drain");
     require(error.code == simaai::neat::error_codes::kRuntimePull,
             "application-driven graph close should use runtime.pull closure");
+    require(!run.can_pull(), "closed and drained output must stop advertising more samples");
   }
 
   // A downstream pipeline may still be lazy when application ingress closes. Completion must
@@ -282,6 +286,38 @@ RUN_TEST("unit_graph_stage_emitter_test", [] {
             "pull waited for the lazy pipeline build timeout after completion");
     require(error.code == simaai::neat::error_codes::kRuntimePull,
             "lazy application-driven close should use runtime.pull closure");
+  }
+
+  {
+    using namespace simaai::neat;
+    Graph app;
+    const auto input = add_input_endpoint(app, "in");
+    const auto stage =
+        app.append_runtime_vertex_for_internal_graph_(graph::nodes::Map([](Sample& sample) {
+          if (sample.frame_id == 2) {
+            sample.attributes["label"] = std::string("a\0b", 3);
+          }
+        }));
+    const auto pipeline = app.append_pipeline_vertex_for_internal_graph_(nodes::Custom("identity"));
+    const auto output = add_output_endpoint(app, "out");
+    connect_runtime(app, input, "out", stage, "in");
+    connect_runtime(app, stage, "out", pipeline, "in");
+    connect_runtime(app, pipeline, "out", output, "in");
+
+    Run run = app.build();
+    auto input_sample = make_text_sample("prompt", "frame");
+    input_sample.frame_id = 1;
+    require(run.push("in", input_sample), "warm-up push failed");
+    Sample out;
+    PullError error;
+    require(run.pull("out", 2000, out, &error) == PullStatus::Ok, "warm-up pull failed");
+
+    input_sample.frame_id = 2;
+    require(run.push("in", input_sample), "valid input before stage mutation was rejected");
+    require(run.pull("out", 2000, out, &error) == PullStatus::Error,
+            "an invalid stage attribute must stop the graph");
+    require(error.code == error_codes::kSampleAttributes && error.report.has_value(),
+            "the graph must report the original attribute validation error");
   }
 
   // Closure details are per output branch. A finite source ending must not relabel a separate

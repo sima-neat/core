@@ -215,7 +215,7 @@ struct RunCore : std::enable_shared_from_this<RunCore> {
   void graph_request_stop(PullError err);
   void graph_request_stop(const NeatError& err);
   void graph_request_stop_from_pipeline(const std::shared_ptr<RunCore>& pipeline_core,
-                                        std::string fallback_error);
+                                        bool has_pull_worker);
   void graph_encoded_output_completed(PipelineSegmentRuntime& pipe, std::size_t branch,
                                       const PullError* reason);
   void graph_pipeline_completed(std::size_t pipeline_index,
@@ -319,6 +319,7 @@ struct RunCore : std::enable_shared_from_this<RunCore> {
   std::atomic<std::int64_t> next_public_graph_input_seq{0};
 
   std::string error;
+  std::atomic<bool> push_refused_after_close{false};
   std::optional<PullError> terminal_error_detail;
   std::string diag_sysinfo;
 #pragma GCC diagnostic push

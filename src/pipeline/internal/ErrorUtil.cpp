@@ -1,5 +1,7 @@
 #include "pipeline/internal/ErrorUtil.h"
 
+#include "contracts/ConfigurationError.h"
+
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/internal/GstErrorNormalizer.h"
 
@@ -24,6 +26,7 @@ bool is_framework_error_code(std::string_view code) {
       error_codes::kPipelineShape,
       error_codes::kCaps,
       error_codes::kInputShape,
+      error_codes::kSampleAttributes,
       error_codes::kRuntimeAbiMismatch,
       error_codes::kGraphElementName,
       error_codes::kMediaCaps,
@@ -142,3 +145,15 @@ void set_pull_error(PullError* err, std::string code, std::string message,
 }
 
 } // namespace simaai::neat::pipeline_internal::error_util
+
+namespace simaai::neat::contracts {
+
+void throw_invalid_option(std::string_view message) {
+  pipeline_internal::error_util::throw_session_error(error_codes::kOptionOutOfRange, message);
+}
+
+void throw_invalid_caps(std::string_view message) {
+  pipeline_internal::error_util::throw_session_error(error_codes::kCaps, message);
+}
+
+} // namespace simaai::neat::contracts
