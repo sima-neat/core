@@ -1,14 +1,19 @@
+#include "nodes/common/Output.h"
+#include "nodes/io/Input.h"
 #include "pipeline/DetectionTypes.h"
-#include "pipeline/GraphOptions.h"
+#include "pipeline/Graph.h"
 #include "pipeline/TensorCore.h"
 #include "test_main.h"
 #include "test_utils.h"
+
+#include <gst/gst.h>
 
 #include <array>
 #include <cstdint>
 #include <cstring>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -188,6 +193,33 @@ std::vector<float> tensor_float_values(const simaai::neat::Tensor& tensor) {
     std::memcpy(values.data(), bytes.data(), values.size() * sizeof(float));
   }
   return values;
+}
+
+void check_boxdecode_sample_roundtrip(const simaai::neat::Tensor& tensor) {
+  using namespace simaai::neat;
+  const std::string format = read_detection_format(tensor);
+  Sample sample = sample_from_tensors({tensor});
+  sample.format = sample.payload_tag = format;
+
+  InputOptions input;
+  input.memory_policy = InputMemoryPolicy::SystemMemory;
+  Graph graph;
+  graph.add(nodes::Input(input));
+  graph.add(nodes::Output(OutputOptions::Latest()));
+  Run run = graph.build(sample);
+  require(run.push(sample), format + " sample push failed");
+  const auto pulled = run.pull(1000);
+  require(pulled.has_value(), format + " sample pull timed out");
+
+  const std::shared_ptr<GstCaps> caps(gst_caps_from_string(pulled->caps_string.c_str()),
+                                      gst_caps_unref);
+  const auto* structure = caps ? gst_caps_get_structure(caps.get(), 0) : nullptr;
+  const char* actual = structure ? gst_structure_get_string(structure, "format") : nullptr;
+  require(actual && format == actual, format + " sample changed caps to " + pulled->caps_string);
+  const auto tensors = tensors_from_sample(*pulled);
+  require(tensors.size() == 1 &&
+              tensors.front().copy_payload_bytes() == tensor.copy_payload_bytes(),
+          format + " sample changed payload bytes");
 }
 
 bool throws_with(const std::function<void()>& fn, const std::string& needle) {
@@ -375,6 +407,11 @@ RUN_TEST(
 
       const Tensor seg_pose_tensor = make_wire_tensor(make_segmentation_pose_payload(2, 2),
                                                       kDetectionFormatBboxSegmentationPose);
+      for (const auto* tensor :
+           {&pose_tensor_with_bbox_tag, &pose_tensor, &seg_tensor, &seg_pose_tensor}) {
+        check_boxdecode_sample_roundtrip(*tensor);
+      }
+
       const SegmentationPoseDecodeTensorList seg_pose =
           decode_segmentation_pose(TensorList{seg_pose_tensor});
       require(seg_pose.size() == 1, "decode_segmentation_pose should be positional 1:1");
