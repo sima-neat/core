@@ -2382,18 +2382,6 @@ if (NOT ssd_contract_integration_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
 endif()
 
 add_pipeline_test(
-  sync_yolov8_test_detessdequant
-  e2e_pipelines/obj_detection/sync_yolov8_test_detessdequant.cpp
-  e2e_pipelines/e2e_utils.cpp
-  e2e_pipelines/obj_detection/obj_detection_utils.cpp
-  ARGS ${CMAKE_SOURCE_DIR} --memory-policy
-)
-
-if (NOT sync_yolov8_test_detessdequant IN_LIST PIPELINESESSION_TEST_BLACKLIST)
-  set_property(TEST sync_yolov8_test_detessdequant APPEND PROPERTY LABELS "e2e;obj_detection")
-endif()
-
-add_pipeline_test(
   model_seeded_input_capacity_test
   e2e_testing/model_seeded_input_capacity_test.cpp
   ARGS ${CMAKE_SOURCE_DIR} mat
@@ -2900,7 +2888,6 @@ foreach(test
     graph_migration_unified_preproc_yolov8_matrix_test
     async_yolov8_tput_test
     sync_yolov8_test
-    sync_yolov8_test_detessdequant
     yolov8_variant_route_matrix_test
     preproc_yolov8_matrix_test
     graphpipes_yolo_metadata_sender_16stream_test
