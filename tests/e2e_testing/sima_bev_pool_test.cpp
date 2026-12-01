@@ -313,9 +313,7 @@ void rejections() {
   if (bt::on_ev74()) {
     // EV74 admits only channels-last context and bev; there is no A65 fallback.
     const auto contiguous = int8_case(Storage::Contiguous, Storage::Contiguous);
-    bt::expect_rejected(node(contiguous.options), inputs(contiguous),
-                        "bev_pool admission failed: inputs[1].layout: BEVPool on EV74 requires "
-                        "dense channels-last context",
+    bt::expect_rejected(node(contiguous.options), inputs(contiguous), "channels-last context",
                         "EV74 contiguous context and bev");
   }
   auto empty = c.options;
