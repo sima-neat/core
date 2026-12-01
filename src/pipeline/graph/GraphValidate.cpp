@@ -433,6 +433,9 @@ GraphReport Graph::validate(const ValidateOptions& opt, const cv::Mat& input) co
 
   const SampleSpec spec = infer_input_spec(src_node->options(), input, "Graph::validate(input)");
   InputOptions src_opt = src_node->options();
+  auto allocation = pipeline_internal::legacy_input_memory_target(src_opt);
+  if (allocation == pipeline_internal::InputMemoryTarget::Unspecified)
+    allocation = composition_->vertices.front().input_allocation;
   src_opt.max_bytes = resolve_appsrc_max_bytes(src_opt, spec);
 
   GstCaps* caps = caps_from_spec(spec);
@@ -461,7 +464,7 @@ GraphReport Graph::validate(const ValidateOptions& opt, const cv::Mat& input) co
 
   GstBuffer* buf;
   try {
-    buf = allocate_input_buffer(spec.required_bytes_actual, src_opt, pool_guard);
+    buf = allocate_input_buffer(spec.required_bytes_actual, src_opt, pool_guard, allocation);
   } catch (const NeatError& e) {
     rep.error_code = e.report().error_code;
     rep.repro_note = e.report().repro_note;
@@ -516,7 +519,7 @@ GraphReport Graph::validate(const ValidateOptions& opt, const cv::Mat& input) co
     }
     buf = meta_buf;
   }
-  const auto resolved_memory = resolve_input_memory_policy(src_opt);
+  const auto resolved_memory = resolve_input_memory_policy(src_opt, allocation);
   if (pipeline_internal::is_device_input_memory(resolved_memory.allocation) &&
       !maybe_add_simaai_meta(buf, next_input_frame_id(), src_opt)) {
     gst_buffer_unref(buf);
