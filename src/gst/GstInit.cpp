@@ -4,6 +4,7 @@
 
 #include "gst/GstLatestByStreamMux.h"
 #include "gst/GstNeatMultipartJpegDemux.h"
+#include "gst/GstStdioFilter.h"
 #include "gst/NeatCameraMemoryBridge.h"
 #include "gst/SimaTensorSetMetaAbi.h"
 #include "pipeline/internal/BuildTiming.h"
@@ -222,6 +223,21 @@ bool should_suppress_verbosity_line(const std::string& line) {
   return false;
 }
 
+} // namespace
+
+namespace pipeline_internal {
+
+bool should_suppress_stdio_line(int target_fd, const std::string& line) {
+  // The legacy dispatcher writes its device messages to stdout only.
+  if (target_fd == STDOUT_FILENO && should_suppress_device_line(line))
+    return true;
+  return should_suppress_verbosity_line(line);
+}
+
+} // namespace pipeline_internal
+
+namespace {
+
 void start_stdio_filter(int target_fd, std::vector<std::unique_ptr<std::thread>>& threads) {
   int fds[2];
   if (pipe(fds) != 0)
@@ -240,7 +256,7 @@ void start_stdio_filter(int target_fd, std::vector<std::unique_ptr<std::thread>>
   }
   close(fds[1]);
 
-  threads.emplace_back(std::make_unique<std::thread>([read_fd = fds[0], orig_fd]() {
+  threads.emplace_back(std::make_unique<std::thread>([read_fd = fds[0], orig_fd, target_fd]() {
     std::string buffer;
     buffer.reserve(1024);
     char chunk[512];
@@ -253,8 +269,7 @@ void start_stdio_filter(int target_fd, std::vector<std::unique_ptr<std::thread>>
         trimmed.remove_suffix(1);
       }
       std::string line(trimmed);
-      if (!line.empty() &&
-          (should_suppress_device_line(line) || should_suppress_verbosity_line(line))) {
+      if (!line.empty() && pipeline_internal::should_suppress_stdio_line(target_fd, line)) {
         buffer.clear();
         return;
       }
