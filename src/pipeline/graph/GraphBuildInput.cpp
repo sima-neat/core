@@ -52,6 +52,7 @@
 #include <fstream>
 #include <functional>
 #include <optional>
+#include <span>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -780,8 +781,14 @@ template <> InputContract input_contract_from_input(const Sample& sample) {
   return out;
 }
 
+struct ResizeInputBounds {
+  int width = 0;
+  int height = 0;
+};
+
 void apply_input_contract_to_nodes(const std::vector<std::shared_ptr<Node>>& nodes,
-                                   const InputContract& seed_contract) {
+                                   const InputContract& seed_contract,
+                                   std::span<const ResizeInputBounds> resize_bounds = {}) {
   if (nodes.empty()) {
     return;
   }
@@ -790,6 +797,18 @@ void apply_input_contract_to_nodes(const std::vector<std::shared_ptr<Node>>& nod
     const auto& node = nodes[i];
     if (!node) {
       continue;
+    }
+    if (!resize_bounds.empty()) {
+      const auto& bounds = resize_bounds[i];
+      if (bounds.width > 0 && bounds.height > 0 && current.width > 0 && current.height > 0 &&
+          (current.width > bounds.width || current.height > bounds.height)) {
+        throw std::invalid_argument(
+            "Resize input " + std::to_string(current.width) + "x" + std::to_string(current.height) +
+            " exceeds the prepared maximum of " + std::to_string(bounds.width) + "x" +
+            std::to_string(bounds.height) +
+            ". Set ResizeOptions.max_input_width or max_input_height before building the graph. "
+            "Unset limits use the first prepared input dimensions.");
+      }
     }
     if (auto* configurable = dynamic_cast<InputContractConfigurable*>(node.get())) {
       std::string err;
@@ -1486,10 +1505,21 @@ void install_input_contract_caps_change_callback(InputStream& stream,
                                                  const std::vector<std::shared_ptr<Node>>& nodes,
                                                  const SampleSpec& initial_spec) {
   std::vector<std::string> snapshot_paths;
-  for (const auto& node : nodes) {
-    auto* preproc = dynamic_cast<simaai::neat::Preproc*>(node.get());
+  std::vector<ResizeInputBounds> resize_bounds;
+  for (std::size_t i = 0; i < nodes.size(); ++i) {
+    auto* preproc = dynamic_cast<simaai::neat::Preproc*>(nodes[i].get());
     if (!preproc)
       continue;
+    const auto* policy = internal::ImageTransformAccess::policy(*preproc);
+    if (policy && policy->dynamic_input()) {
+      if (resize_bounds.empty())
+        resize_bounds.resize(nodes.size());
+      // Later caps changes update the node's observed size. Keep the bounds of this run.
+      const auto& options = preproc->options();
+      resize_bounds[i] = {
+          policy->max_input_width > 0 ? policy->max_input_width : options.input_width(),
+          policy->max_input_height > 0 ? policy->max_input_height : options.input_height()};
+    }
     const std::string& snap = preproc->config_snapshot_path();
     if (!snap.empty())
       snapshot_paths.push_back(snap);
@@ -1500,11 +1530,10 @@ void install_input_contract_caps_change_callback(InputStream& stream,
     }
   }
   std::string last_format = initial_spec.format;
-  stream.set_on_caps_change([nodes, snapshot_paths, last_format](
-                                const SampleSpec& old_spec, const SampleSpec& new_spec) mutable {
-    (void)old_spec;
-
-    apply_input_contract_to_nodes(nodes, input_contract_from_sample_spec(new_spec));
+  stream.set_on_caps_change([nodes, snapshot_paths, last_format,
+                             resize_bounds = std::move(resize_bounds)](
+                                const SampleSpec&, const SampleSpec& new_spec) mutable {
+    apply_input_contract_to_nodes(nodes, input_contract_from_sample_spec(new_spec), resize_bounds);
 
     if (new_spec.kind != SampleMediaKind::RawVideo)
       return;
