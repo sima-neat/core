@@ -1,10 +1,10 @@
 #include "nodes/sima/SimaDecode.h"
 #include "nodes/sima/internal/DecoderNextElement.h"
+#include "nodes/sima/internal/DecoderPoolCount.h"
 #include "nodes/sima/internal/JpegOutputFormat.h"
+#include "nodes/sima/internal/OptionOutOfRange.h"
 
 #include "gst/GstHelpers.h"
-#include "pipeline/ErrorCodes.h"
-#include "pipeline/NeatError.h"
 
 #include <glib.h>
 
@@ -62,8 +62,9 @@ void require_raw_output_format_supported(const SimaDecodeOptions& opt) {
   if (!opt.raw_output || !native_decoder_output_format(opt).empty()) {
     return;
   }
-  throw std::invalid_argument(
-      "SimaDecode: raw_output supports only NV12 or I420 (or NV16 for JPEG/MJPEG)");
+  internal::throw_option_out_of_range(
+      "SimaDecode: raw_output supports only NV12 or I420 (or NV16 for JPEG/MJPEG), got " +
+      public_output_format(opt.out_format) + "; use raw_output=false to convert on the CPU");
 }
 
 // Presets and aliases accepted by the `neatdecoder` `decoder-tuning` property, in lower case.
@@ -98,13 +99,10 @@ void require_decoder_tuning_supported(const SimaDecodeOptions& opt) {
       kAcceptedDecoderTunings.end()) {
     return;
   }
-  const std::string note = "SimaDecode: decoder_tuning '" + opt.decoder_tuning +
-                           "' is not supported; use auto, default, low-memory or "
-                           "throughput-low-latency, or leave it empty for the decoder default";
-  GraphReport rep;
-  rep.error_code = error_codes::kOptionOutOfRange;
-  rep.repro_note = note;
-  throw NeatError("[" + std::string(error_codes::kOptionOutOfRange) + "] " + note, std::move(rep));
+  internal::throw_option_out_of_range(
+      "SimaDecode: decoder_tuning '" + opt.decoder_tuning +
+      "' is not supported; use auto, default, low-memory or throughput-low-latency, or leave it "
+      "empty for the decoder default");
 }
 
 void append_decoder_properties(std::ostringstream& ss, const SimaDecodeOptions& opt) {
@@ -181,11 +179,13 @@ FormatTag internal::jpeg_output_format(std::span<const std::uint8_t> jpeg) {
 
 SimaDecode::SimaDecode(SimaDecodeOptions opt) : opt_(std::move(opt)) {
   require_decoder_tuning_supported(opt_);
+  require_raw_output_format_supported(opt_);
+  internal::require_decoder_pool_count("SimaDecode: num_buffers", opt_.num_buffers);
+  internal::require_decoder_pool_count("SimaDecode: input_buffers", opt_.input_buffers);
 }
 
 std::string SimaDecode::backend_fragment(int node_index) const {
   require_tensordecoder("SimaDecode::backend_fragment");
-  require_raw_output_format_supported(opt_);
   const std::string dec = opt_.decoder_name.empty()
                               ? ("n" + std::to_string(node_index) + "_decoder")
                               : opt_.decoder_name;

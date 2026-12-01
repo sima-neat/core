@@ -2789,6 +2789,17 @@ def test_http_mjpeg_option_errors(fields, code, reason):
   _assert_option_error(failure.value, code, reason)
 
 
+def test_decoder_pool_counts_outside_range_are_refused() -> None:
+  # neatdecoder pools are 2..100; other positive counts fail at node creation.
+  for field in ("num_buffers", "input_buffers"):
+    opt = pyneat.SimaDecodeOptions()
+    setattr(opt, field, 101)
+    with pytest.raises(pyneat.NeatError) as excinfo:
+      pyneat.nodes.sima_decode(opt)
+    assert "misconfig.option_out_of_range" in str(excinfo.value)
+    assert f"{field} must be in 2..100" in str(excinfo.value)
+
+
 def test_sima_decode_rejects_unknown_decoder_tuning():
   # The factory refuses an unknown tuning; the attribute write itself does not.
   opt = pyneat.SimaDecodeOptions()
