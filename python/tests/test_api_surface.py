@@ -1162,8 +1162,8 @@ def test_rtsp_encoded_and_decoded_groups_are_exposed():
     backend = pyneat.groups.rtsp_decoded_input(decoded).describe_backend().lower()
     assert "dec-ip-cnt=2" in backend
     assert "num-buffers=4" in backend
-    assert f"decoder-tuning={tuning}" in backend
-    assert "memory-opt=true" in backend
+    assert "decoder-tuning" not in backend
+    assert "memory-opt" not in backend
   decoded.decoder_input_buffers = -1
   decoded.num_buffers = -1
   decoded.decoder_memory_opt = False

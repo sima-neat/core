@@ -90,9 +90,9 @@ struct RtspDecodedInputOptions {
   int video_rate_fps = -1; ///< FPS requested from `videorate`; `-1` = use the resolved source FPS.
 
   int decoder_input_buffers = -1;  ///< Decoder input pool: 2..100 or <= 0 for the element default.
-  std::string decoder_tuning;      ///< Optional native decoder tuning; accepted values and
-                                   ///< errors as for `SimaDecodeOptions::decoder_tuning`.
-  bool decoder_memory_opt = false; ///< If true, enable the decoder memory-optimized path.
+  std::string decoder_tuning;      ///< Deprecated, no effect; validated and warns as for
+                                   ///< `SimaDecodeOptions::decoder_tuning`.
+  bool decoder_memory_opt = false; ///< Deprecated, no effect: warns once when true.
 };
 
 /**
