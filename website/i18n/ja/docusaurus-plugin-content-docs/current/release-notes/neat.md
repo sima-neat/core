@@ -7,6 +7,12 @@ sidebar_position: 3
 
 SiMa.ai Neat Library のリリースノート。
 
+## 0.7.0 {#v070}
+
+### 非推奨 {#v070-deprecations}
+
+- `InputOptions::memory_policy` と `InputMemoryPolicy` は C++ と PyNeat で非推奨になり、将来のリリースで削除されます。新しいグラフの入力メモリ割り当ては Core に任せてください。既存の明示的な設定と保存済みグラフは移行期間中もサポートされます。
+
 ## 0.6.2 {#v062}
 
 ### 互換性に影響する変更 {#v062-breaking}

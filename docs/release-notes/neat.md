@@ -7,6 +7,12 @@ sidebar_position: 3
 
 Release notes for the SiMa.ai Neat Library.
 
+## 0.7.0 {#v070}
+
+### Deprecations {#v070-deprecations}
+
+- `InputOptions::memory_policy` and `InputMemoryPolicy` are deprecated in C++ and PyNeat and will be removed in a future release. Leave input allocation to Core in new graphs. Existing overrides and saved graphs remain supported during migration.
+
 ## 0.6.2 {#v062}
 
 ### Breaking changes {#v062-breaking}

@@ -9,6 +9,15 @@ enable_testing()
 include(CMakeParseArguments)
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
 
+# Compatibility fixtures exercise deprecated public APIs.
+if (SIMANEAT_STRICT_WARNINGS)
+  if (MSVC)
+    add_compile_options(/wd4996)
+  else()
+    add_compile_options(-Wno-error=deprecated-declarations)
+  endif()
+endif()
+
 include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/NeatGuardedTests.cmake")
 
 # Package the bootstrap test with its actual Python subject, just like the CLI

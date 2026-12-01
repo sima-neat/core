@@ -431,7 +431,7 @@ camera -> model -> telemetry
 
 アプリケーションがすでにフレームまたはテンソルを持っており、それを Neat にプッシュしたい場合は、`nodes::Input` を使用します。
 
-境界に明示的なペイロード、形式、サイズ、タイミング、または割り当て契約が必要な場合は、`InputOptions` を使用します。
+入力境界のペイロード、形式、サイズ、タイミングを明示する場合は、`InputOptions` を使用します。
 
 | 必要事項 | フィールド |
 |---|---|
@@ -441,16 +441,10 @@ camera -> model -> telemetry
 | 動的な入力制限 | `max_width`、`max_height`、`max_depth`、`max_bytes` |
 | タイミングと制限 | `fps_n`、`fps_d`、`caps_override` |
 | ライブソースの動作 | `is_live`、`do_timestamp`、`block`、`stream_type` |
-| 割り当て | `memory_policy`、`pool_min_buffers`、`pool_max_buffers` |
+| バッファプール | `pool_min_buffers`, `pool_max_buffers` |
 | 高度なメタデータ | `buffer_name`、`preprocess_meta` |
 
-`use_simaai_pool` は非推奨です。新しいコードでは、`memory_policy` を使用してください。
-
-- 既存のコードで `use_simaai_pool=false` を使用していた場合は、`memory_policy=SystemMemory` を使用します。
-- デフォルトの SiMa 割り当て動作を使用する場合は、`memory_policy=Auto` を使用します。
-- 入力境界に特定のターゲットが必要な場合は、`Ev74` または `Dms0` のみを使用します。
-- 既存のコードと古い Graph JSON で `use_simaai_pool` を使用している場合でも、互換性のために受け入れられます。
-- 新しく保存された Graph JSON では、`use_simaai_pool` ではなく、`memory_policy` が書き込まれます。
+新しいグラフの入力メモリ割り当ては Core に任せてください。`InputOptions::memory_policy` と `InputMemoryPolicy` は 0.7 で非推奨になり、将来のリリースで削除されます。非推奨の `use_simaai_pool` を含む既存の明示的な設定は、移行期間中も使用できます。
 
 グラフ境界に契約が必要な場合に限り、フィールドを未設定のままにします。制限値を推測すると、問題が発生する可能性があります。
 

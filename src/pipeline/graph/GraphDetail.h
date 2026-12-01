@@ -138,6 +138,8 @@ struct Graph::CompositionGraph {
     Kind kind = Kind::PipelineNode;
     NodePtr pipeline_node;
     RuntimeNodePtr runtime_node;
+    pipeline_internal::InputMemoryTarget input_allocation =
+        pipeline_internal::InputMemoryTarget::Unspecified;
 
     CompositionVertex() = default;
     CompositionVertex(NodePtr node) : kind(Kind::PipelineNode), pipeline_node(std::move(node)) {}

@@ -7,6 +7,12 @@ sidebar_position: 3
 
 SiMa.ai Neat Library 的版本資訊。
 
+## 0.7.0 {#v070}
+
+### 棄用項目 {#v070-deprecations}
+
+- C++ 和 PyNeat 的 `InputOptions::memory_policy` 和 `InputMemoryPolicy` 已棄用，將於未來版本移除。在新圖中，請讓 Core 選擇如何配置輸入記憶體。移轉期間仍支援現有的覆寫設定和已儲存的圖。
+
 ## 0.6.2 {#v062}
 
 ### 重大變更 {#v062-breaking}

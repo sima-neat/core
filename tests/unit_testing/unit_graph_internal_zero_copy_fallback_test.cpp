@@ -535,9 +535,10 @@ void require_output_policy_matrix() {
 
 void require_device_preferred_input_ownership() {
   using namespace simaai::neat;
+  using pipeline_internal::InputMemoryTarget;
   ScopedEnv cap("SIMA_GRAPH_ZERO_COPY_BACKPRESSURE_CAP", "1");
   for (const auto allocation :
-       {InputMemoryPolicy::Ev74, InputMemoryPolicy::Dms0, InputMemoryPolicy::SystemMemory}) {
+       {InputMemoryTarget::Cma, InputMemoryTarget::Dms0, InputMemoryTarget::SystemMemory}) {
     for (const bool dma : {false, true}) {
       for (const bool copy_input : {false, true}) {
         // No streaming worker: inspect ownership at queue admission. Only an
@@ -546,11 +547,11 @@ void require_device_preferred_input_ownership() {
         core->pipeline.supports_push = true;
         core->opt.queue_depth = 4;
         core->opt.advanced.copy_input = copy_input;
-        core->pipeline.tensor_input_opt_for_cv = InputOptions{};
-        core->pipeline.tensor_input_opt_for_cv->memory_policy = allocation;
+        core->pipeline.tensor_input_opt_for_cv =
+            runtime::PipelineIngress{InputOptions{}, allocation};
         // Also cover the strict requirement when cached allocation is not device.
         core->pipeline.stream_opt.require_device_visible_input =
-            allocation == InputMemoryPolicy::SystemMemory;
+            allocation == InputMemoryTarget::SystemMemory;
         require(core->push_sample_policy == runtime::PushSamplePolicy::PublicCompatibility,
                 "device preference must not require graph-internal sample policy");
 
@@ -596,16 +597,16 @@ void require_device_preferred_input_ownership() {
 
 void require_cpu_admissible_input_preserves_dmabuf_images() {
   using namespace simaai::neat;
+  using pipeline_internal::InputMemoryTarget;
   ScopedEnv cap("SIMA_GRAPH_ZERO_COPY_BACKPRESSURE_CAP", "1");
-  for (const auto allocation : {InputMemoryPolicy::Auto, InputMemoryPolicy::SystemMemory}) {
+  for (const auto allocation : {InputMemoryTarget::Unspecified, InputMemoryTarget::SystemMemory}) {
     // Allocation preference must not materialize storage that the caller already
     // owns. Keep strict device admission disabled to exercise public compatibility.
     auto core = std::make_shared<runtime::RunCore>();
     core->pipeline.supports_push = true;
     core->opt.queue_depth = 4;
     core->opt.advanced.copy_input = false;
-    core->pipeline.tensor_input_opt_for_cv = InputOptions{};
-    core->pipeline.tensor_input_opt_for_cv->memory_policy = allocation;
+    core->pipeline.tensor_input_opt_for_cv = runtime::PipelineIngress{InputOptions{}, allocation};
     core->pipeline.stream_opt.require_device_visible_input = false;
     require(core->push_sample_policy == runtime::PushSamplePolicy::PublicCompatibility,
             "DMA image preservation must not require an internal sample policy");

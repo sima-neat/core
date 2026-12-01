@@ -169,7 +169,9 @@ bool gst_enforce_names_enabled() {
 }
 
 TensorList tensor_list_from_mats(const std::vector<cv::Mat>& inputs, const InputOptions& opt,
-                                 const char* where) {
+                                 const char* where,
+                                 pipeline_internal::InputMemoryTarget target =
+                                     pipeline_internal::InputMemoryTarget::Unspecified) {
   if (inputs.empty()) {
     throw std::runtime_error(std::string(where) + ": empty image list");
   }
@@ -185,7 +187,7 @@ TensorList tensor_list_from_mats(const std::vector<cv::Mat>& inputs, const Input
   for (const auto& input : inputs)
     validate_public_input(input, normalized, InputStreamOptions{}, where);
   for (const auto& input : inputs) {
-    out.emplace_back(tensor_from_cv_mat(input, normalized, where));
+    out.emplace_back(tensor_from_cv_mat(input, normalized, where, target));
   }
   return out;
 }
@@ -204,12 +206,6 @@ connected_default_input_segment_or_throw(const runtime::ExecutionGraphPlan& plan
     throw std::runtime_error(tag + ": graph default input does not resolve to a pipeline segment");
   }
   return plan.pipeline_segments[segment];
-}
-
-std::optional<InputOptions>
-connected_default_ingress_input(const runtime::PipelineSegmentPlan& segment,
-                                std::size_t index = 0) {
-  return runtime::pipeline_segment_ingress_input(segment, index);
 }
 
 pipeline_internal::InputRouteProcessorPtr
@@ -242,9 +238,11 @@ TensorList tensor_list_from_mats_for_connected_default(const std::vector<cv::Mat
       throw std::runtime_error(std::string(where ? where : "Graph::build(inputs)") +
                                ": empty image input at index " + std::to_string(i));
     }
-    const InputOptions opt = connected_default_ingress_input(segment, i).value_or(InputOptions{});
-    out.emplace_back(
-        tensor_from_cv_mat(inputs[i], pipeline_internal::normalize_shape_bounds(opt), where));
+    const auto ingress =
+        runtime::pipeline_segment_ingress_input(segment, i).value_or(runtime::PipelineIngress{});
+    out.emplace_back(tensor_from_cv_mat(inputs[i],
+                                        pipeline_internal::normalize_shape_bounds(ingress.options),
+                                        where, ingress.allocation));
   }
   return out;
 }
@@ -264,8 +262,8 @@ Sample connected_seed_from_tensors(const runtime::ExecutionGraphPlan& plan,
   if (segment.public_input_contract)
     pipeline_internal::validate_ordered_public_input(*segment.public_input_contract,
                                                      sample_from_tensors(inputs));
-  if (auto opt = connected_default_ingress_input(segment)) {
-    return pipeline_internal::sample_from_tensors_for_input(inputs, *opt);
+  if (auto ingress = runtime::pipeline_segment_ingress_input(segment)) {
+    return pipeline_internal::sample_from_tensors_for_input(inputs, ingress->options);
   }
   return sample_from_tensors(inputs);
 }
@@ -279,16 +277,16 @@ Sample connected_seed_from_images(const runtime::ExecutionGraphPlan& plan,
   if (auto route = connected_default_route_processor(segment, std::move(fallback_route))) {
     return route->seed_tensors(tensors, where);
   }
-  const std::optional<InputOptions> input_opt = connected_default_ingress_input(segment);
-  if (lower_copy(resolve_input_media_type(input_opt.value_or(InputOptions{}))) !=
-          "application/vnd.simaai.tensor" &&
+  const auto ingress = runtime::pipeline_segment_ingress_input(segment);
+  if ((!ingress ||
+       lower_copy(resolve_input_media_type(ingress->options)) != "application/vnd.simaai.tensor") &&
       tensors.size() != 1U) {
     throw std::runtime_error(std::string(where ? where : "Graph::build(inputs)") +
                              ": raw-image graph ingress supports exactly one cv::Mat per "
                              "inference item");
   }
-  if (input_opt.has_value()) {
-    return pipeline_internal::sample_from_tensors_for_input(tensors, *input_opt);
+  if (ingress) {
+    return pipeline_internal::sample_from_tensors_for_input(tensors, ingress->options);
   }
   return sample_from_tensors(tensors);
 }
@@ -352,20 +350,6 @@ const char* run_input_kind_name(RunInputKind kind) {
   default:
     return "Unknown";
   }
-}
-
-const char* input_memory_policy_name(InputMemoryPolicy policy) {
-  switch (policy) {
-  case InputMemoryPolicy::Auto:
-    return "auto";
-  case InputMemoryPolicy::Ev74:
-    return "ev74";
-  case InputMemoryPolicy::Dms0:
-    return "dms0";
-  case InputMemoryPolicy::SystemMemory:
-    return "system";
-  }
-  return "auto";
 }
 
 std::string infer_first_effective_downstream_kind(const std::vector<std::shared_ptr<Node>>& nodes) {
@@ -1977,10 +1961,10 @@ InputStream run_input_stream_internal_typed(const std::vector<std::shared_ptr<No
   InputOptions src_opt = session_build_resolve_appsrc_options(normalized_input_opt, name_transform);
   const std::string first_effective_downstream_kind =
       infer_first_effective_downstream_kind(build_nodes);
-  const InputMemoryPolicy requested_memory_policy = src_opt.memory_policy;
-  const auto memory = pipeline_internal::resolve_input_memory(src_opt, build_nodes);
-  const bool memory_policy_auto_applied = requested_memory_policy == InputMemoryPolicy::Auto;
-  src_opt.memory_policy = memory.allocation;
+  const auto requested = pipeline_internal::legacy_input_memory_target(src_opt);
+  const auto planned = stream_opt.input_memory_target;
+  const auto memory = pipeline_internal::resolve_input_memory(src_opt, build_nodes, planned);
+  stream_opt.input_memory_target = memory.allocation;
   if (src_opt.payload_type == PayloadType::Auto) {
     src_opt.payload_type = input_type_from_media_type(seed_spec.media_type);
   }
@@ -2079,13 +2063,14 @@ InputStream run_input_stream_internal_typed(const std::vector<std::shared_ptr<No
 
   {
     std::ostringstream detail;
-    detail << "requested=" << input_memory_policy_name(requested_memory_policy)
-           << " transport=" << input_memory_policy_name(src_opt.memory_policy)
+    detail << "requested=" << pipeline_internal::input_memory_target_name(requested)
+           << " transport=" << pipeline_internal::input_memory_target_name(memory.allocation)
            << " first_downstream=" << first_effective_downstream_kind;
-    add_build_adaptation_action(adaptation, "appsrc_memory_policy", true, detail.str(),
-                                memory_policy_auto_applied
-                                    ? "auto policy resolved before appsrc build"
-                                    : "policy already explicit (not auto-overridden)");
+    using pipeline_internal::InputMemoryTarget;
+    const char* source = requested != InputMemoryTarget::Unspecified ? "legacy input override"
+                         : planned != InputMemoryTarget::Unspecified ? "planned input target"
+                                                                     : "downstream inference";
+    add_build_adaptation_action(adaptation, "appsrc_memory_policy", true, detail.str(), source);
   }
 
   if (br.diag) {
@@ -2747,14 +2732,16 @@ Run Graph::build_seeded_internal(const std::vector<cv::Mat>& inputs, RunMode mod
   const auto nodes = linear_nodes_snapshot("Graph::build(inputs)");
   const BuildInputContext ctx = session_build_prepare_build_input_context(nodes, opt_, mode, opt);
   progress.step("Preparing input stream...");
-  InputOptions src_opt =
+  const InputOptions src_opt =
       linear_seed_input_options(composition_view_for_internal_compile(), *ctx.src_node);
-  src_opt.memory_policy = pipeline_internal::resolve_input_memory(src_opt, nodes).allocation;
+  const auto memory = pipeline_internal::resolve_input_memory(
+      src_opt, nodes, composition_->vertices.front().input_allocation);
   if (!input_options_expect_tensor_media(src_opt) && inputs.size() != 1U) {
     throw std::runtime_error("Graph::build(inputs): raw-image ingress supports exactly one "
                              "cv::Mat per inference item");
   }
-  TensorList tensors = tensor_list_from_mats(inputs, src_opt, "Graph::build(inputs)");
+  TensorList tensors =
+      tensor_list_from_mats(inputs, src_opt, "Graph::build(inputs)", memory.allocation);
   Sample seed = input_route_processor_
                     ? input_route_processor_->process_tensors(tensors, "Graph::build(inputs)")
                     : pipeline_internal::sample_from_tensors_for_input(tensors, src_opt);
