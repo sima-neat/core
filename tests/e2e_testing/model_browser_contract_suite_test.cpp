@@ -1,0 +1,394 @@
+// Contract checks for single-component Model Browser packages. Each CTest runs one entry of the
+// table below on a real DevKit: the declared outputs, finite values, sync and async agreement,
+// output lifetime across runs and one application-level known answer per model.
+// CI prepares the packages into SIMA_MODEL_BROWSER_DIR (tools/ci/partition_devkit_e2e.py).
+#include "asset_utils.h"
+#include "cli_utils.h"
+#include "gst/GstHelpers.h"
+#include "gst/GstInit.h"
+#include "model/Model.h"
+#include "test_utils.h"
+
+#if defined(SIMA_WITH_OPENCV)
+#include <opencv2/core.hpp>
+#include <opencv2/imgcodecs.hpp>
+#endif
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <functional>
+#include <iostream>
+#include <map>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace fs = std::filesystem;
+using simaai::neat::AutoFlag;
+using simaai::neat::Model;
+using simaai::neat::Tensor;
+using simaai::neat::TensorList;
+
+namespace {
+
+int failures = 0;
+
+void check(bool ok, const std::string& name, const std::string& detail = {}) {
+  if (!ok)
+    ++failures;
+  std::cout << (ok ? "[PASS] " : "[FAIL] ") << name;
+  if (!detail.empty())
+    std::cout << ": " << detail;
+  std::cout << "\n";
+}
+
+std::string shape_text(const std::vector<std::int64_t>& shape) {
+  std::ostringstream out;
+  out << "[";
+  for (std::size_t i = 0; i < shape.size(); ++i)
+    out << (i ? "," : "") << shape[i];
+  out << "]";
+  return out.str();
+}
+
+const char* dtype_name(simaai::neat::TensorDType dtype) {
+  switch (dtype) {
+  case simaai::neat::TensorDType::Float32:
+    return "Float32";
+  case simaai::neat::TensorDType::BFloat16:
+    return "BFloat16";
+  case simaai::neat::TensorDType::UInt8:
+    return "UInt8";
+  case simaai::neat::TensorDType::Int8:
+    return "Int8";
+  default:
+    return "other";
+  }
+}
+
+// Exactly the tensor's elements. map() may also expose trailing bytes of the backing buffer,
+// which for a multi-output model hold other data.
+std::vector<std::uint8_t> bytes_of(const Tensor& tensor) {
+  return tensor.copy_dense_bytes_tight();
+}
+
+float bf16_to_fp32(std::uint16_t value) {
+  const std::uint32_t bits = static_cast<std::uint32_t>(value) << 16;
+  float out = 0.0f;
+  std::memcpy(&out, &bits, sizeof(out));
+  return out;
+}
+
+// Float outputs as doubles; empty for integer dtypes, which are always finite.
+std::vector<double> float_values(const Tensor& tensor) {
+  const std::vector<std::uint8_t> raw = bytes_of(tensor);
+  std::vector<double> out;
+  if (tensor.dtype == simaai::neat::TensorDType::Float32) {
+    out.resize(raw.size() / sizeof(float));
+    for (std::size_t i = 0; i < out.size(); ++i) {
+      float v = 0.0f;
+      std::memcpy(&v, raw.data() + i * sizeof(float), sizeof(float));
+      out[i] = v;
+    }
+  } else if (tensor.dtype == simaai::neat::TensorDType::BFloat16) {
+    out.resize(raw.size() / sizeof(std::uint16_t));
+    for (std::size_t i = 0; i < out.size(); ++i) {
+      std::uint16_t v = 0;
+      std::memcpy(&v, raw.data() + i * sizeof(std::uint16_t), sizeof(std::uint16_t));
+      out[i] = bf16_to_fp32(v);
+    }
+  }
+  return out;
+}
+
+std::vector<std::vector<std::uint8_t>> all_bytes(const TensorList& outputs) {
+  std::vector<std::vector<std::uint8_t>> out;
+  out.reserve(outputs.size());
+  for (const Tensor& t : outputs)
+    out.push_back(bytes_of(t));
+  return out;
+}
+
+// One declared output: its exact shape and the dtypes it may arrive in.
+struct OutputSpec {
+  std::vector<std::int64_t> shape;
+  std::vector<simaai::neat::TensorDType> dtypes;
+};
+
+struct Contract {
+  // Every output of the package. Order-independent: the package decides the output order, so
+  // each output must match a distinct entry on shape and dtype.
+  std::vector<OutputSpec> outputs;
+  std::function<void(Model::Options&)> configure;
+  // Installed test images relative to the shared asset root; the first is the reference input.
+  std::vector<std::string> images;
+  // Application-level answer on images[0], checked on the first sync run.
+  std::function<void(const TensorList&, const std::string&)> known_answer;
+};
+
+bool matches(const Tensor& t, const OutputSpec& spec) {
+  return t.shape == spec.shape &&
+         std::find(spec.dtypes.begin(), spec.dtypes.end(), t.dtype) != spec.dtypes.end();
+}
+
+// Called on every result path (sync, async, second input): each output must match a distinct
+// declared shape and dtype, hold data, and be finite when it is a float.
+void check_outputs(const TensorList& outputs, const Contract& contract, const std::string& run) {
+  check(outputs.size() == contract.outputs.size(), run + " output count",
+        std::to_string(outputs.size()) + " outputs, expected " +
+            std::to_string(contract.outputs.size()));
+  std::vector<bool> used(contract.outputs.size(), false);
+  for (std::size_t i = 0; i < outputs.size(); ++i) {
+    const Tensor& t = outputs[i];
+    const std::string label = run + " output " + std::to_string(i);
+    const std::string desc = shape_text(t.shape) + " " + dtype_name(t.dtype);
+    std::cout << "[OUTPUT] " << label << " " << desc << "\n";
+    bool found = false;
+    for (std::size_t k = 0; k < contract.outputs.size() && !found; ++k) {
+      if (!used[k] && matches(t, contract.outputs[k])) {
+        used[k] = true;
+        found = true;
+      }
+    }
+    check(found, label + " shape and dtype are declared", desc);
+    const std::vector<std::uint8_t> raw = bytes_of(t);
+    check(!raw.empty(), label + " has data");
+    const bool is_float = t.dtype == simaai::neat::TensorDType::Float32 ||
+                          t.dtype == simaai::neat::TensorDType::BFloat16;
+    const std::vector<double> values = float_values(t);
+    const bool finite =
+        std::all_of(values.begin(), values.end(), [](double v) { return std::isfinite(v); });
+    if (is_float)
+      check(!values.empty() && finite, label + " is finite");
+  }
+}
+
+int top1(const Tensor& logits) {
+  const std::vector<double> values = float_values(logits);
+  if (values.empty())
+    return -1;
+  return static_cast<int>(std::max_element(values.begin(), values.end()) - values.begin());
+}
+
+void check_top1(const TensorList& outputs, const std::string& image, int expected) {
+  const int got = outputs.empty() ? -1 : top1(outputs.front());
+  check(got == expected, "top-1 class on " + image,
+        std::to_string(got) + ", expected " + std::to_string(expected));
+}
+
+// The one output whose last three dimensions are {h, w, c}; null if none or several match.
+const Tensor* output_with_hwc(const TensorList& outputs, std::int64_t h, std::int64_t w,
+                              std::int64_t c) {
+  const Tensor* found = nullptr;
+  for (const Tensor& t : outputs) {
+    const std::vector<std::int64_t>& s = t.shape;
+    if (s.size() < 3 || s[s.size() - 3] != h || s[s.size() - 2] != w || s.back() != c)
+      continue;
+    if (found)
+      return nullptr;
+    found = &t;
+  }
+  return found;
+}
+
+// YOLOX raw heads are NHWC logits. On the 40x40 head every cell with the strongest objectness
+// must score class 0 (person) strictly above every other class; several cells may tie on
+// objectness because the logits are quantized. The 80x80 head is not used: its class tensor is
+// 80x80x80, so the shape cannot show the layout.
+void check_strongest_cell_is_person(const TensorList& outputs, const std::string& image) {
+  constexpr std::int64_t grid = 40;
+  constexpr std::size_t cells = grid * grid;
+  constexpr std::size_t classes = 80;
+  const std::string name = "strongest 40x40 objectness cell on " + image + " is class 0";
+  const Tensor* objectness = output_with_hwc(outputs, grid, grid, 1);
+  const Tensor* class_logits = output_with_hwc(outputs, grid, grid, classes);
+  if (!objectness || !class_logits) {
+    check(false, name, "no single [..,40,40,1] objectness and [..,40,40,80] class output");
+    return;
+  }
+  const std::vector<double> obj = float_values(*objectness);
+  const std::vector<double> cls = float_values(*class_logits);
+  if (obj.size() != cells || cls.size() != cells * classes) {
+    check(false, name, "objectness or class output is not float");
+    return;
+  }
+  const double best = *std::max_element(obj.begin(), obj.end());
+  std::ostringstream detail;
+  std::size_t strongest = 0;
+  bool all_person = true;
+  for (std::size_t cell = 0; cell < cells; ++cell) {
+    if (obj[cell] != best)
+      continue;
+    const auto row = cls.begin() + static_cast<std::ptrdiff_t>(cell * classes);
+    // Strictly greater: with an empty class signal max_element would return class 0 on a tie.
+    const double other = *std::max_element(row + 1, row + classes);
+    ++strongest;
+    all_person = all_person && row[0] > other;
+    detail << "cell (" << cell / grid << "," << cell % grid << ") objectness " << best << " person "
+           << row[0] << " best other " << other << "; ";
+  }
+  check(strongest > 0 && all_person, name, detail.str());
+}
+
+// The test images come from cv::imread, so the source is always BGR; `model_format` is the
+// channel order the model was trained on.
+void image_input(Model::Options& opt, simaai::neat::PreprocessColorFormat model_format) {
+  opt.preprocess.kind = simaai::neat::InputKind::Image;
+  opt.preprocess.enable = AutoFlag::On;
+  opt.preprocess.color_convert.enable = AutoFlag::On;
+  opt.preprocess.color_convert.input_format = simaai::neat::PreprocessColorFormat::BGR;
+  opt.preprocess.color_convert.output_format = model_format;
+}
+
+std::vector<simaai::neat::TensorDType> float_dtypes() {
+  return {simaai::neat::TensorDType::Float32, simaai::neat::TensorDType::BFloat16};
+}
+
+const std::map<std::string, Contract>& contracts() {
+  static const std::map<std::string, Contract> table = {
+      // README: bicubic resize of the shorter side to 341, center crop 299x299, RGB normalized
+      // to -1..1; one `logits` output with 1000 classes.
+      {"inception_v3",
+       {{{{1, 1000}, float_dtypes()}},
+        [](Model::Options& opt) {
+          image_input(opt, simaai::neat::PreprocessColorFormat::RGB);
+          opt.preprocess.resize.enable = AutoFlag::On;
+          opt.preprocess.resize.width = 299;
+          opt.preprocess.resize.height = 299;
+          opt.preprocess.resize.mode = simaai::neat::ResizeMode::Crop;
+          opt.preprocess.resize.shorter_side = 341;
+          // The README resizes with bicubic sampling, but EV74 preproc refuses Bicubic when a crop
+          // sets a resize window; it accepts Identity, Nearest, Bilinear and BilinearAntialiased
+          // there. Antialiased bilinear is the closest of those for a downscale.
+          opt.preprocess.resize.interpolation =
+              simaai::neat::ResizeInterpolation::BilinearAntialiased;
+          opt.preprocess.normalize.enable = AutoFlag::On;
+          opt.preprocess.normalize.mean = {0.5f, 0.5f, 0.5f};
+          opt.preprocess.normalize.stddev = {0.5f, 0.5f, 0.5f};
+          opt.preprocess.normalize.has_explicit_stats = true;
+        },
+        {"pcie_host/tutorials/assets/labrador.jpg", "tests/images/people.jpg"},
+        [](const TensorList& out, const std::string& image) { check_top1(out, image, 208); }}},
+      // README: 640x640 BGR 0..255 without normalization. The package ends at the raw heads:
+      // bbox (4), objectness logit (1) and class logits (80) per cell of the 80x80, 40x40 and
+      // 20x20 grids, NHWC float.
+      {"yolox_s",
+       {{{{1, 80, 80, 4}, float_dtypes()},
+         {{1, 40, 40, 4}, float_dtypes()},
+         {{1, 20, 20, 4}, float_dtypes()},
+         {{1, 80, 80, 1}, float_dtypes()},
+         {{1, 40, 40, 1}, float_dtypes()},
+         {{1, 20, 20, 1}, float_dtypes()},
+         {{1, 80, 80, 80}, float_dtypes()},
+         {{1, 40, 40, 80}, float_dtypes()},
+         {{1, 20, 20, 80}, float_dtypes()}},
+        [](Model::Options& opt) {
+          // Keep BGR into the model: with Auto, Core would pick RGB and swap the channels.
+          image_input(opt, simaai::neat::PreprocessColorFormat::BGR);
+          opt.preprocess.normalize.enable = AutoFlag::Off;
+        },
+        {"tests/images/people.jpg", "pcie_host/tutorials/assets/labrador.jpg"},
+        check_strongest_cell_is_person}},
+  };
+  return table;
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+#if !defined(SIMA_WITH_OPENCV)
+  (void)argc;
+  (void)argv;
+  std::cerr << "[FAIL] OpenCV required\n";
+  return 1;
+#else
+  try {
+    std::string id;
+    std::string variant;
+    if (!sima_test::get_arg(argc, argv, "--id", id) ||
+        !sima_test::get_arg(argc, argv, "--variant", variant))
+      throw std::runtime_error("usage: model_browser_contract_suite_test --id <id> --variant <v>");
+    const auto entry = contracts().find(id);
+    if (entry == contracts().end())
+      throw std::runtime_error("no contract for model id " + id);
+    const Contract& contract = entry->second;
+
+    const std::string archive_name = id + "_" + variant + "_mpk.tar.gz";
+    const char* dir = std::getenv("SIMA_MODEL_BROWSER_DIR");
+    const fs::path archive = (dir && *dir) ? fs::path(dir) / archive_name : fs::path(archive_name);
+    std::error_code ec;
+    if (!dir || !*dir || !fs::is_regular_file(archive, ec) || fs::file_size(archive, ec) == 0) {
+      throw std::runtime_error(
+          "Model Browser package missing or empty: " + archive.string() +
+          ". Set SIMA_MODEL_BROWSER_DIR to a directory holding it, prepared with "
+          "'python3 scripts/ci/prepare_model_browser_fixture.py --id " +
+          id + " --variant " + variant + " --output <dir>'");
+    }
+    std::cout << "[MODEL] " << id << " " << variant << " " << archive << "\n";
+
+    simaai::neat::gst_init_once();
+    if (!simaai::neat::element_exists("neatkernelrunner") ||
+        !simaai::neat::element_exists("neatprocessmla"))
+      throw std::runtime_error("missing SimaAI plugins");
+
+    std::vector<cv::Mat> images;
+    for (const std::string& rel : contract.images) {
+      const fs::path path = sima_test::test_shared_asset_path(rel);
+      cv::Mat img = cv::imread(path.string(), cv::IMREAD_COLOR);
+      if (img.empty())
+        throw std::runtime_error("cannot read test image " + path.string());
+      images.push_back(img);
+    }
+
+    Model::Options opt;
+    contract.configure(opt);
+    Model model(archive.string(), opt);
+
+    for (const auto& spec : model.input_specs())
+      std::cout << "[INPUT] spec shape=" << shape_text(spec.shape) << "\n";
+    check(model.compiled_batch_size() == 1, "compiled batch size is 1",
+          std::to_string(model.compiled_batch_size()));
+    check(model.output_specs().size() == contract.outputs.size(),
+          "output_specs() count matches the README", std::to_string(model.output_specs().size()));
+
+    constexpr int timeout_ms = 30000;
+    const TensorList first = model.run(std::vector<cv::Mat>{images[0]}, timeout_ms);
+    check_outputs(first, contract, "sync");
+    const auto first_bytes = all_bytes(first);
+
+    contract.known_answer(first, contract.images[0]);
+
+    // Async: the same input through a built runner gives the same bytes as the sync run.
+    {
+      auto runner = model.build(std::vector<cv::Mat>{images[0]});
+      check(runner.push(std::vector<cv::Mat>{images[0]}), "async push");
+      simaai::neat::Sample sample = runner.pull(timeout_ms);
+      const TensorList async_out = simaai::neat::tensors_from_sample(sample);
+      runner.close();
+      check_outputs(async_out, contract, "async");
+      check(all_bytes(async_out) == first_bytes, "async output is byte-identical to sync");
+    }
+
+    // A second input changes the output, and the first output stays as it was.
+    const TensorList second = model.run(std::vector<cv::Mat>{images[1]}, timeout_ms);
+    check_outputs(second, contract, "second");
+    check(all_bytes(second) != first_bytes, "a different input gives a different output");
+    check(all_bytes(first) == first_bytes, "the first output is unchanged after a second run");
+
+    if (failures > 0) {
+      std::cerr << "[FAIL] " << id << ": " << failures << " check(s) failed\n";
+      return 1;
+    }
+    std::cout << "[OK] model_browser_contract_" << id << " passed\n";
+    return 0;
+  } catch (const std::exception& e) {
+    std::cerr << "[FAIL] " << e.what() << "\n";
+    return 1;
+  }
+#endif
+}
