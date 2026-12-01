@@ -1130,6 +1130,25 @@ if (NOT resize_argmax_ev_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   set_tests_properties(resize_argmax_ev_test PROPERTIES TIMEOUT 180)
 endif()
 
+# Public SimaRemap correctness on both targets, which return the same bytes. The
+# oracle evaluates the operation contract per sample; it needs no FMA contraction.
+foreach(remap_target ev74 a65)
+  if (remap_target STREQUAL "ev74")
+    set(remap_test sima_remap_ev_test)
+  else()
+    set(remap_test sima_remap_a65_test)
+  endif()
+  add_pipeline_test(${remap_test} SOURCES e2e_testing/sima_remap_test.cpp LOCK_ACCELERATOR)
+  if (NOT remap_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+    string(TOUPPER "${remap_target}" remap_define)
+    target_compile_definitions(${remap_test} PRIVATE SIMA_BEVFUSION_TARGET_${remap_define}=1)
+    target_compile_options(${remap_test} PRIVATE -ffp-contract=off)
+    set_property(TEST ${remap_test} APPEND PROPERTY LABELS
+      "e2e;remap;${remap_target};customer_api;kernel-runner;modalix-only")
+    set_tests_properties(${remap_test} PROPERTIES TIMEOUT 180)
+  endif()
+endforeach()
+
 add_pipeline_test(kernel_runner_public_cast_test
   SOURCES e2e_testing/kernel_runner_public_cast_test.cpp
   ARGS native LOCK_ACCELERATOR)

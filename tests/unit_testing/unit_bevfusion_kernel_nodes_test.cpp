@@ -1,4 +1,4 @@
-// SimaVoxelize, SimaPillarScatter, SimaBEVPoolPlan, SimaBEVPool and ResizeArgMax
+// SimaVoxelize, SimaPillarScatter, SimaBEVPoolPlan, SimaBEVPool, ResizeArgMax and SimaRemap
 // Nodes: deterministic fragments, option validation, cold Scheduler admission of
 // the production requests on A65 and EV74, and the stage contract each Node
 // compiles from an ingress Sample or a producer contract. The request builders
@@ -11,6 +11,7 @@
 #include "nodes/sima/SimaBEVPoolPlan.h"
 #include "nodes/sima/SimaPillarScatter.h"
 #include "nodes/sima/ResizeArgMax.h"
+#include "nodes/sima/SimaRemap.h"
 #include "nodes/sima/SimaVoxelize.h"
 #include "nodes/sima/internal/LidarBevKernelRequests.h"
 #include "pipeline/GraphOptions.h"
@@ -92,6 +93,7 @@ void fragments_and_definitions() {
        "resize_argmax",
        {"scores"},
        {"class_map"}},
+      {nodes::SimaRemap(), "SimaRemap", "remap", {"y", "uv", "grid"}, {"y", "uv"}},
   };
   for (const auto& e : nodes) {
     require(e.node->kind() == e.kind, e.kind + " kind");
@@ -164,6 +166,10 @@ void fragments_and_definitions() {
       "SimaBEVPool: output_dtype", "SimaBEVPool rejects an FP32 bev");
   require_throws([] { ResizeArgMax node({.output_width = 0, .output_height = 512}); },
                  "ResizeArgMax: output_width", "ResizeArgMax rejects an empty class map");
+  require_throws([] { SimaRemap node({.output_width = -1}); }, "SimaRemap: output_width",
+                 "SimaRemap rejects a negative output size");
+  require_throws([] { SimaRemap node({.target = static_cast<SimaKernelTarget>(9)}); },
+                 "SimaKernelTarget", "SimaRemap rejects an unknown target");
 }
 
 // --------------------------------------------------------------------------
@@ -886,6 +892,34 @@ void resize_argmax_contracts() {
           "ResizeArgMax treated MLA-tiled ingress as dense");
   require_contains(error, "detessellate", "ResizeArgMax tiled ingress diagnostic");
 }
+// SimaRemap ingress refusals that precede Scheduler admission: the arity, the port roles of
+// named tensors and the plane layout.
+void remap_contracts() {
+  const auto y =
+      Tensor::from_vector(std::vector<std::uint8_t>(8 * 4), {4, 8, 1}, TensorMemory::CPU);
+  const auto uv =
+      Tensor::from_vector(std::vector<std::uint8_t>(4 * 2 * 2), {2, 4, 2}, TensorMemory::CPU);
+  const auto grid =
+      Tensor::from_vector(std::vector<float>(2 * 4 * 2), {2, 4, 2}, TensorMemory::CPU);
+  const auto rejected = [](const TensorList& tensors, const std::string& needle,
+                           const std::string& what) {
+    ContractCompileInput input;
+    input.node_index = 3;
+    input.ingress.ingress_sample = sample_from_tensors(tensors);
+    CompiledNodeContract compiled;
+    std::string error;
+    require(!SimaRemap().compile_node_contract(input, &compiled, &error), what + " was accepted");
+    require_contains(error, needle, what);
+  };
+  rejected({y}, "y, uv, grid (NV12) or image, grid (Gray)", "SimaRemap without a grid");
+  auto misnamed = uv;
+  misnamed.route.name = "grid";
+  rejected({y, misnamed, grid}, "does not match expected role", "SimaRemap UV named as the grid");
+  auto planar =
+      Tensor::from_vector(std::vector<std::uint8_t>(4 * 2 * 2), {2, 2, 4}, TensorMemory::CPU);
+  planar.layout = TensorLayout::CHW;
+  rejected({y, planar, grid}, "channels-last", "SimaRemap channels-first UV");
+}
 } // namespace
 
 int main() {
@@ -895,6 +929,7 @@ int main() {
     ingress_contracts();
     semantic_contracts();
     resize_argmax_contracts();
+    remap_contracts();
   } catch (const std::exception& error) {
     std::cerr << "[FAIL] unit_bevfusion_kernel_nodes_test: " << error.what() << "\n";
     return 1;

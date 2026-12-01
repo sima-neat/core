@@ -692,4 +692,108 @@ KernelRequestPlan resize_argmax_request(const ResizeArgMaxOptions& opt,
   return plan;
 }
 
+RemapPorts remap_ports(bool nv12) {
+  static constexpr std::array<const char*, 3> kNv12Inputs{"y", "uv", "grid"};
+  static constexpr std::array<const char*, 2> kNv12Outputs{"y", "uv"};
+  static constexpr std::array<const char*, 2> kGrayInputs{"image", "grid"};
+  static constexpr std::array<const char*, 1> kGrayOutputs{"image"};
+  if (nv12)
+    return {kNv12Inputs, kNv12Outputs};
+  return {kGrayInputs, kGrayOutputs};
+}
+
+void validate(const SimaRemapOptions& opt) {
+  constexpr const char* node = "SimaRemap";
+  if (opt.output_width < 0 || opt.output_height < 0)
+    fail(node, "output_width and output_height must be 0 (the source size) or positive");
+  if (opt.interpolation != SimaRemapInterpolation::Bilinear &&
+      opt.interpolation != SimaRemapInterpolation::Nearest)
+    fail(node, "interpolation must be Bilinear or Nearest");
+  if (opt.border != SimaRemapBorder::Constant && opt.border != SimaRemapBorder::Replicate)
+    fail(node, "border must be Constant or Replicate");
+  kernel_target(opt.target);
+}
+
+KernelRequestPlan remap_request(const SimaRemapOptions& opt, std::span<const TensorFact> facts) {
+  constexpr const char* node = "SimaRemap";
+  validate(opt);
+  if (facts.size() != 2 && facts.size() != 3)
+    fail(node, "expects y, uv, grid (NV12) or image, grid (Gray) input tensors, got " +
+                   std::to_string(facts.size()));
+  const bool nv12 = facts.size() == 3;
+  const auto ports = remap_ports(nv12).inputs;
+  const auto rank = facts.front().shape.size();
+  for (std::size_t i = 0; i < facts.size(); ++i) {
+    const auto& fact = facts[i];
+    const std::string port = ports[i];
+    if (fact.shape.size() != 3 && fact.shape.size() != 4)
+      fail(node, port + " must be [H,W,C] or [N,H,W,C], got " + describe(fact.shape));
+    if (fact.shape.size() != rank || (rank == 4 && fact.shape[0] != facts.front().shape[0]))
+      fail(node, "every input needs the same batch axis; " + port + " is " + describe(fact.shape) +
+                     ", " + ports[0] + " is " + describe(facts.front().shape));
+    if (!fact.layout.empty() && fact.layout != "HWC" && fact.layout != "NHWC")
+      fail(node, port + " must have channels-last logical axes, got " + fact.layout);
+    if (fact.quant &&
+        (fact.quant->axis >= 0 || fact.quant->scale != 1.0 || fact.quant->zero_point != 0))
+      fail(node, port + " must not be quantized");
+    require_dense(fact, node, port.c_str());
+  }
+  const auto& grid = facts.back();
+  require_dtype(grid, rt::DType::Float32, node, "grid");
+  if (grid.shape.back() != 2)
+    fail(node, "grid must be [Gy,Gx,2] source (x, y) coordinates, got " + describe(grid.shape));
+  for (std::size_t i = 0; i + 1 < facts.size(); ++i) {
+    require_dtype(facts[i], rt::DType::UInt8, node, ports[i]);
+    const std::int64_t channels = i == 1 ? 2 : 1;
+    if (facts[i].shape.back() != channels)
+      fail(node, std::string(ports[i]) + " must have " + std::to_string(channels) +
+                     (channels == 1 ? " channel" : " interleaved channels") + ", got " +
+                     describe(facts[i].shape));
+  }
+
+  const auto& source = facts.front().shape;
+  const auto height = opt.output_height ? opt.output_height : source[rank - 3];
+  const auto width = opt.output_width ? opt.output_width : source[rank - 2];
+  if (nv12 && (height % 2 || width % 2))
+    fail(node, std::string("NV12 ") +
+                   (opt.output_width || opt.output_height ? "output" : "source") + " size " +
+                   std::to_string(width) + "x" + std::to_string(height) + " must be even");
+  std::vector<std::int64_t> lead;
+  if (rank == 4)
+    lead.push_back(source[0]);
+  const auto shape = [&](std::int64_t h, std::int64_t w, std::int64_t c) {
+    auto result = lead;
+    result.insert(result.end(), {h, w, c});
+    checked_tensor_bytes(result, rt::DType::UInt8, node);
+    return result;
+  };
+
+  KernelRequestPlan plan;
+  plan.operation = "remap";
+  plan.target = kernel_target(opt.target);
+  for (const auto& fact : facts)
+    plan.inputs.push_back(rt::TensorSpec{fact.shape, fact.dtype});
+  const std::string layout = rank == 4 ? "NHWC" : "HWC";
+  const auto publish = [&](const char* name, std::vector<std::int64_t> dims) {
+    plan.outputs.push_back(rt::TensorSpec{dims, rt::DType::UInt8});
+    PublishedOutput published;
+    published.name = name;
+    published.shape = std::move(dims);
+    published.layout = layout;
+    plan.published.push_back(std::move(published));
+  };
+  const auto outputs = remap_ports(nv12).outputs;
+  publish(outputs[0], shape(height, width, 1));
+  if (nv12)
+    publish(outputs[1], shape(height / 2, width / 2, 2));
+  const std::array<int, 3> fill{opt.fill[0], opt.fill[1], opt.fill[2]};
+  plan.parameters = {{"format", nv12 ? "NV12" : "Gray"},
+                     {"interpolation", opt.interpolation == SimaRemapInterpolation::Bilinear
+                                           ? "bilinear"
+                                           : "nearest"},
+                     {"border", opt.border == SimaRemapBorder::Constant ? "constant" : "replicate"},
+                     int_array("fill", fill)};
+  return plan;
+}
+
 } // namespace simaai::neat::nodes_internal::kernel_requests

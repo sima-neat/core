@@ -1,10 +1,11 @@
 // The exact named kernels-library requests behind the SimaVoxelize, SimaPillarScatter,
-// SimaBEVPoolPlan, SimaBEVPool and ResizeArgMax Nodes, and the hand-computed known answers of
-// the independent references their numerical tests use. Pure: no Scheduler call, GStreamer or
-// device, so it runs on any host that has the Scheduler client value-type headers.
+// SimaBEVPoolPlan, SimaBEVPool, ResizeArgMax and SimaRemap Nodes, and the hand-computed known
+// answers of the independent references their numerical tests use. Pure: no Scheduler call,
+// GStreamer or device, so it runs on any host that has the Scheduler client value-type headers.
 #include "nodes/sima/internal/LidarBevKernelRequests.h"
 
 #include "support/bevfusion_kernel_reference.h"
+#include "support/remap_reference.h"
 
 #include <array>
 #include <cmath>
@@ -806,6 +807,160 @@ void resize_argmax_request() {
                  "resize_argmax rejects a negative output height");
 }
 
+// Video stabilization: 1080p NV12 planes and a quarter-resolution grid, warped on the EV74.
+void remap_request() {
+  using Facts = std::vector<kr::TensorFact>;
+  using Shape = std::vector<std::int64_t>;
+  SimaRemapOptions opt;
+  const Facts nv12{fact({1080, 1920, 1}, rt::DType::UInt8), fact({540, 960, 2}, rt::DType::UInt8),
+                   fact({270, 480, 2}, rt::DType::Float32)};
+  auto plan = kr::remap_request(opt, nv12);
+  require(plan.operation == "remap" && plan.target == rt::Target::EV74,
+          "remap defaults to the EV74");
+  require(plan.inputs.size() == 3 && plan.inputs[0].shape == nv12[0].shape &&
+              plan.inputs[1].shape == nv12[1].shape && plan.inputs[2].shape == nv12[2].shape &&
+              plan.inputs[2].dtype == rt::DType::Float32 &&
+              std::holds_alternative<rt::Contiguous>(plan.inputs[0].layout),
+          "remap forwards the dense planes and grid unchanged");
+  require(plan.outputs.size() == 2 && plan.outputs[0].shape == Shape{1080, 1920, 1} &&
+              plan.outputs[1].shape == Shape{540, 960, 2} &&
+              plan.outputs[1].dtype == rt::DType::UInt8 && plan.published[0].name == "y" &&
+              plan.published[1].name == "uv" && plan.published[1].layout == "HWC" &&
+              plan.published[1].shape == plan.outputs[1].shape,
+          "remap keeps the source size by default and publishes y and uv");
+  require(scalar<std::string>(plan, "format") == "NV12" &&
+              scalar<std::string>(plan, "interpolation") == "bilinear" &&
+              scalar<std::string>(plan, "border") == "constant",
+          "three inputs select NV12; bilinear and constant are the defaults");
+  std::vector<std::int64_t> fill;
+  for (const auto& v : std::get<rt::ParameterArray>(parameter(plan, "fill").value.value))
+    fill.push_back(std::get<std::int64_t>(v.value));
+  require(fill == std::vector<std::int64_t>{0, 128, 128}, "remap fills full-range black");
+
+  opt.output_width = 1280;
+  opt.output_height = 720;
+  opt.interpolation = SimaRemapInterpolation::Nearest;
+  opt.border = SimaRemapBorder::Replicate;
+  opt.fill = {16, 128, 128};
+  opt.target = SimaKernelTarget::A65;
+  const Facts gray{fact({2, 480, 640, 1}, rt::DType::UInt8),
+                   fact({2, 9, 16, 2}, rt::DType::Float32)};
+  plan = kr::remap_request(opt, gray);
+  require(plan.target == rt::Target::A65 && scalar<std::string>(plan, "format") == "Gray" &&
+              scalar<std::string>(plan, "interpolation") == "nearest" &&
+              scalar<std::string>(plan, "border") == "replicate",
+          "two inputs select Gray; the options map to the named parameters");
+  require(plan.outputs.size() == 1 && plan.outputs[0].shape == Shape{2, 720, 1280, 1} &&
+              plan.published[0].name == "image" && plan.published[0].layout == "NHWC",
+          "remap resizes to the requested output and keeps the batch axis");
+  require(std::get<std::int64_t>(
+              std::get<rt::ParameterArray>(parameter(plan, "fill").value.value)[0].value) == 16,
+          "remap forwards fill");
+
+  opt = {};
+  require_throws([&] { kr::remap_request(opt, Facts{nv12[0]}); }, "y, uv, grid",
+                 "remap needs a grid");
+  require_throws([&] { kr::remap_request(opt, Facts{nv12[0], nv12[1], nv12[2], nv12[2]}); },
+                 "got 4", "remap takes at most three tensors");
+  require_throws(
+      [&] {
+        kr::remap_request(opt, Facts{nv12[0], nv12[1], fact({270, 480, 2}, rt::DType::Float16)});
+      },
+      "grid must be FP32", "remap rejects an FP16 grid");
+  require_throws(
+      [&] {
+        kr::remap_request(opt, Facts{nv12[0], nv12[1], fact({270, 480, 3}, rt::DType::Float32)});
+      },
+      "[Gy,Gx,2]", "remap rejects a grid without (x, y) pairs");
+  require_throws(
+      [&] {
+        kr::remap_request(opt, Facts{nv12[0], fact({540, 960, 1}, rt::DType::UInt8), nv12[2]});
+      },
+      "uv must have 2 interleaved channels", "remap rejects planar chroma");
+  require_throws(
+      [&] { kr::remap_request(opt, Facts{fact({1080, 1920, 3}, rt::DType::UInt8), nv12[2]}); },
+      "image must have 1 channel", "remap rejects packed RGB");
+  require_throws(
+      [&] { kr::remap_request(opt, Facts{fact({1080, 1920, 1}, rt::DType::Int8), nv12[2]}); },
+      "image must be UINT8", "remap rejects signed pixels");
+  require_throws(
+      [&] { kr::remap_request(opt, Facts{fact({1, 1080, 1920, 1}, rt::DType::UInt8), nv12[2]}); },
+      "same batch axis", "remap rejects a batched image with an unbatched grid");
+  require_throws(
+      [&] {
+        kr::remap_request(opt, Facts{fact({2, 1080, 1920, 1}, rt::DType::UInt8),
+                                     fact({1, 270, 480, 2}, rt::DType::Float32)});
+      },
+      "same batch axis", "remap rejects mismatched batch sizes");
+  require_throws(
+      [&] { kr::remap_request(opt, Facts{fact({1080, 1920}, rt::DType::UInt8), nv12[2]}); },
+      "[H,W,C] or [N,H,W,C]", "remap rejects rank-2 images");
+  auto chw = nv12[0];
+  chw.layout = "CHW";
+  require_throws([&] { kr::remap_request(opt, Facts{chw, nv12[1], nv12[2]}); }, "channels-last",
+                 "remap rejects channels-first planes");
+  auto quantized = nv12[0];
+  quantized.quant = kr::Quantization{0.5, 0};
+  require_throws([&] { kr::remap_request(opt, Facts{quantized, nv12[1], nv12[2]}); },
+                 "must not be quantized", "remap rejects quantized planes");
+  auto identity = nv12[0];
+  identity.quant = kr::Quantization{1.0, 0};
+  kr::remap_request(opt, Facts{identity, nv12[1], nv12[2]});
+  const auto padded = fact({1080, 1920, 1}, rt::DType::UInt8, {1920 * 2, 1, 1});
+  require_throws([&] { kr::remap_request(opt, Facts{padded, nv12[1], nv12[2]}); }, "dense",
+                 "remap rejects row padding");
+  opt.output_width = 1279;
+  opt.output_height = 720;
+  require_throws([&] { kr::remap_request(opt, nv12); }, "must be even",
+                 "remap rejects an odd NV12 output");
+  kr::remap_request(opt, Facts{nv12[0], nv12[2]});
+
+  opt = {};
+  opt.output_height = -1;
+  require_throws([&] { kr::validate(opt); }, "SimaRemap: output_width",
+                 "remap rejects a negative output size");
+  opt = {};
+  opt.border = static_cast<SimaRemapBorder>(7);
+  require_throws([&] { kr::validate(opt); }, "border", "remap rejects an unknown border");
+}
+
+// Hand-computed answers of the SimaRemap oracle on a 2x2 Gray image {10, 20; 30, 40}.
+void remap_reference_known_answers() {
+  namespace rm = ::remap_test::reference;
+  const std::vector<std::uint8_t> image{10, 20, 30, 40};
+  const rm::Plane plane{image.data(), 2, 2, 1};
+  rm::Options opt;
+  opt.fill[0] = 7;
+  const auto warp = [&](const std::vector<float>& grid, int gx, int gy, int w, int h) {
+    return rm::warp_plane(plane, {grid.data(), gx, gy}, w, h, w, h, false, opt);
+  };
+  using Bytes = std::vector<std::uint8_t>;
+  require(warp({0, 0, 1, 0, 0, 1, 1, 1}, 2, 2, 2, 2) == image,
+          "remap oracle: a dense identity grid copies the image");
+  // x = 0.5: top = (10 + 20) * 64, so (1920 + 64) / 128 = 15 at every sample.
+  require(warp({0.5f, 0}, 1, 1, 2, 2) == Bytes{15, 15, 15, 15},
+          "remap oracle: one grid point is a constant half-pixel shift");
+  // y = 0.25 at x = 0: d = floor((2560 * 32 * 512 + 32768) / 65536) = 640, (1280 + 640 + 64)
+  // / 128 = 15.5 -> 15.
+  require(warp({0, 0.25f}, 1, 1, 1, 1) == Bytes{15}, "remap oracle: vertical blend rounding");
+  // A zero weight keeps the grid point beside a NaN neighbor; the NaN point itself is fill.
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  require(warp({0, 0, nan, 0}, 2, 1, 2, 1) == Bytes{10, 7},
+          "remap oracle: a zero weight ignores a NaN neighbor");
+  require(warp({1048576.0f, 0}, 1, 1, 1, 1) == Bytes{7} &&
+              warp({1048577.0f, 0}, 1, 1, 1, 1) == Bytes{7},
+          "remap oracle: far outside and invalid both fill under Constant");
+  opt.replicate = true;
+  require(warp({1048576.0f, 0}, 1, 1, 1, 1) == Bytes{20} &&
+              warp({1048577.0f, 0}, 1, 1, 1, 1) == Bytes{7} &&
+              warp({-5, -5}, 1, 1, 1, 1) == Bytes{10},
+          "remap oracle: replicate clamps up to 2^20 and fills beyond it");
+  opt.replicate = false;
+  opt.nearest = true;
+  require(warp({0.5f, 0.49f}, 1, 1, 1, 1) == Bytes{20},
+          "remap oracle: nearest rounds half up on x and down below half on y");
+}
+
 int main() {
   try {
     voxelize_request();
@@ -820,6 +975,8 @@ int main() {
     bf16_reference_known_answers();
     published_quantization();
     resize_argmax_request();
+    remap_request();
+    remap_reference_known_answers();
   } catch (const std::exception& error) {
     std::cerr << "[FAIL] unit_bevfusion_kernel_requests_test: " << error.what() << "\n";
     return 1;

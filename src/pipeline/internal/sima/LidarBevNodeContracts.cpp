@@ -1,6 +1,7 @@
 // Core describes these operations through Scheduler's standard admission and
 // stopped-stage execution routes. BEV-family semantic projection lives here;
 // carrier/binding construction is shared with other kernel nodes.
+#include "nodes/sima/internal/KernelNodeDescription.h"
 #include "nodes/sima/internal/LidarBevKernelRequests.h"
 
 #include "pipeline/internal/contract/CompiledNodeContractQuery.h"
@@ -274,6 +275,39 @@ bool ResizeArgMax::compile_node_contract(const ContractCompileInput& input,
     return compile_bev_contract(kind(), element_names(input.node_index).front(),
                                 contract_definition(), upstream, ingress.has_value(), plan, out,
                                 error);
+  } catch (const std::exception& exception) {
+    if (error)
+      *error = exception.what();
+    return false;
+  }
+}
+
+bool SimaRemap::compile_node_contract(const ContractCompileInput& input, CompiledNodeContract* out,
+                                      std::string* error) const {
+  try {
+    std::optional<CompiledRuntimeContract> ingress;
+    const auto& upstream = resolve_inputs(input, kind(), ingress);
+    const auto facts =
+        bev_tensor_facts(upstream, ingress ? nullptr : input.immediate_upstream, kind());
+    const auto plan = kr::remap_request(opt_, facts);
+    // The arity selects the format; describe the ports this graph actually uses.
+    const auto ports = kr::remap_ports(facts.size() == 3);
+    const auto definition = kr::kernel_contract_definition(kind(), ports.inputs, ports.outputs);
+    pipeline_internal::OrderedPublicInputContract public_input;
+    if (ingress) {
+      // The ingress keeps the roles, dtypes and shapes this graph was built for.
+      for (std::size_t i = 0; i < facts.size(); ++i)
+        public_input.inputs.push_back(
+            {ports.inputs[i], i + 1 == facts.size() ? TensorDType::Float32 : TensorDType::UInt8,
+             TensorLayout::HWC, facts[i].shape});
+      pipeline_internal::validate_ordered_public_input(public_input, *input.ingress.ingress_sample);
+    }
+    if (!compile_bev_contract(kind(), element_names(input.node_index).front(), definition, upstream,
+                              ingress.has_value(), plan, out, error))
+      return false;
+    if (ingress)
+      out->public_input_contract = std::move(public_input);
+    return true;
   } catch (const std::exception& exception) {
     if (error)
       *error = exception.what();
