@@ -342,6 +342,8 @@ def test_genai_value_types_and_text_sample_helpers():
   assert req.prompt == "hello"
   assert req.system_prompt == "be concise"
   assert req.cache_id == "session-a"
+  req.cache_id = None
+  assert req.cache_id is None
   assert not hasattr(req, "temperature")
   assert not hasattr(req, "top_p")
   assert req.messages[0].content == "hello"

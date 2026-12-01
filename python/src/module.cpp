@@ -2230,7 +2230,8 @@ NB_MODULE(_pyneat_core, m) {
       .def(nb::init<>())
       .def_rw("prompt", &simaai::neat::genai::GenerationRequest::prompt)
       .def_rw("system_prompt", &simaai::neat::genai::GenerationRequest::system_prompt)
-      .def_rw("cache_id", &simaai::neat::genai::GenerationRequest::cache_id)
+      .def_rw("cache_id", &simaai::neat::genai::GenerationRequest::cache_id,
+              nb::for_setter(nb::arg("cache_id").none()))
       .def_rw("messages", &simaai::neat::genai::GenerationRequest::messages)
       .def_prop_rw(
           "images",
