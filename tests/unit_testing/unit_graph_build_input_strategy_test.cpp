@@ -146,6 +146,7 @@ void check_generic_rank_four_input() {
 RUN_TEST(
     "unit_graph_build_input_strategy_test", ([] {
       using namespace simaai::neat;
+      using pipeline_internal::InputMemoryTarget;
 
       const ScopedEnvVar preflight("SIMA_INPUTSTREAM_PREFLIGHT_RUN", "1");
       check_generic_rank_four_input();
@@ -219,34 +220,34 @@ RUN_TEST(
           bool use_pool;
           const char* downstream;
           MemoryContract contract;
-          InputMemoryPolicy allocation;
+          InputMemoryTarget allocation;
           bool require_device;
         };
         const MemoryCase cases[] = {
             {"Auto CPU", InputMemoryPolicy::Auto, true, "Identity",
-             MemoryContract::AllowEitherButReport, InputMemoryPolicy::SystemMemory, false},
+             MemoryContract::AllowEitherButReport, InputMemoryTarget::SystemMemory, false},
             {"Auto preference", InputMemoryPolicy::Auto, true, "GenericDeviceConsumer",
-             MemoryContract::PreferDeviceZeroCopy, InputMemoryPolicy::Ev74, false},
+             MemoryContract::PreferDeviceZeroCopy, InputMemoryTarget::Cma, false},
             {"Auto Preproc", InputMemoryPolicy::Auto, true, "Preproc",
-             MemoryContract::AllowEitherButReport, InputMemoryPolicy::Ev74, true},
+             MemoryContract::AllowEitherButReport, InputMemoryTarget::Cma, true},
             {"Auto Quant", InputMemoryPolicy::Auto, true, "Quant",
-             MemoryContract::AllowEitherButReport, InputMemoryPolicy::Ev74, true},
+             MemoryContract::AllowEitherButReport, InputMemoryTarget::Cma, true},
             {"Auto Tess", InputMemoryPolicy::Auto, true, "Tess",
-             MemoryContract::AllowEitherButReport, InputMemoryPolicy::Ev74, true},
+             MemoryContract::AllowEitherButReport, InputMemoryTarget::Cma, true},
             {"Auto QuantTess", InputMemoryPolicy::Auto, true, "QuantTess",
-             MemoryContract::AllowEitherButReport, InputMemoryPolicy::Ev74, true},
+             MemoryContract::AllowEitherButReport, InputMemoryTarget::Cma, true},
             {"Auto CastTess", InputMemoryPolicy::Auto, true, "CastTess",
-             MemoryContract::AllowEitherButReport, InputMemoryPolicy::Ev74, true},
+             MemoryContract::AllowEitherButReport, InputMemoryTarget::Cma, true},
             {"Auto MLA", InputMemoryPolicy::Auto, true, "ModelFragment",
-             MemoryContract::AllowEitherButReport, InputMemoryPolicy::Dms0, true},
+             MemoryContract::AllowEitherButReport, InputMemoryTarget::Dms0, true},
             {"Pool opt-out", InputMemoryPolicy::Auto, false, "Preproc",
-             MemoryContract::PreferDeviceZeroCopy, InputMemoryPolicy::SystemMemory, false},
+             MemoryContract::PreferDeviceZeroCopy, InputMemoryTarget::SystemMemory, false},
             {"Explicit CPU", InputMemoryPolicy::SystemMemory, true, "Preproc",
-             MemoryContract::PreferDeviceZeroCopy, InputMemoryPolicy::SystemMemory, false},
+             MemoryContract::PreferDeviceZeroCopy, InputMemoryTarget::SystemMemory, false},
             {"Explicit EV74", InputMemoryPolicy::Ev74, false, "Identity",
-             MemoryContract::AllowEitherButReport, InputMemoryPolicy::Ev74, true},
+             MemoryContract::AllowEitherButReport, InputMemoryTarget::Cma, true},
             {"Explicit MLA", InputMemoryPolicy::Dms0, false, "Identity",
-             MemoryContract::AllowEitherButReport, InputMemoryPolicy::Dms0, true},
+             MemoryContract::AllowEitherButReport, InputMemoryTarget::Dms0, true},
         };
         for (const auto& test : cases) {
           InputOptions options;
@@ -264,11 +265,12 @@ RUN_TEST(
 
           runtime::PipelineSegmentPlan segment;
           segment.nodes = graph_nodes;
-          segment.resolved_input_memory_policy = memory.allocation;
+          segment.input_allocation = memory.allocation;
           const auto unseeded = runtime::pipeline_segment_ingress_input(segment);
-          require(unseeded && unseeded->memory_policy == test.allocation &&
-                      unseeded->payload_type == PayloadType::Auto && unseeded->format.empty() &&
-                      unseeded->width == declared.width,
+          require(unseeded && unseeded->allocation == test.allocation &&
+                      unseeded->options.memory_policy == test.declared &&
+                      unseeded->options.payload_type == PayloadType::Auto &&
+                      unseeded->options.format.empty() && unseeded->options.width == declared.width,
                   std::string(test.label) + ": unseeded source lost policy or invented media");
 
           segment.input_spec.media_type = "video/x-raw";
@@ -277,9 +279,10 @@ RUN_TEST(
           segment.input_spec.height = 720;
           segment.input_complete = true;
           const auto seeded = runtime::pipeline_segment_ingress_input(segment);
-          require(seeded && seeded->memory_policy == test.allocation &&
-                      seeded->payload_type == PayloadType::Image && seeded->format.str() == "BGR" &&
-                      seeded->width == 1280 && seeded->height == 720,
+          require(seeded && seeded->allocation == test.allocation &&
+                      seeded->options.payload_type == PayloadType::Image &&
+                      seeded->options.format.str() == "BGR" && seeded->options.width == 1280 &&
+                      seeded->options.height == 720,
                   std::string(test.label) + ": seeded ingress lost allocation or source geometry");
 
           segment.boundary_hints.emplace();
@@ -293,10 +296,11 @@ RUN_TEST(
           const auto hint_allocation =
               declared.memory_policy != InputMemoryPolicy::Auto || !declared.use_simaai_pool
                   ? test.allocation
-                  : hint.memory_policy;
-          require(hinted && hinted->memory_policy == hint_allocation &&
-                      hinted->payload_type == hint.payload_type && hinted->format == hint.format &&
-                      hinted->width == hint.width,
+                  : InputMemoryTarget::Dms0;
+          require(hinted && hinted->allocation == hint_allocation &&
+                      hinted->options.memory_policy == hint.memory_policy &&
+                      hinted->options.payload_type == hint.payload_type &&
+                      hinted->options.format == hint.format && hinted->options.width == hint.width,
                   std::string(test.label) + ": source policy and port metadata were conflated");
 
           const auto* input = dynamic_cast<const Input*>(graph_nodes.front().get());
@@ -307,7 +311,7 @@ RUN_TEST(
         const InputOptions standalone;
         const auto memory =
             session_test::resolve_input_memory_for_test(standalone, {nodes::Input(standalone)});
-        require(memory.allocation == InputMemoryPolicy::SystemMemory &&
+        require(memory.allocation == InputMemoryTarget::SystemMemory &&
                     !memory.require_device_visible_input,
                 "standalone Input should not infer a device requirement");
       }
@@ -317,7 +321,7 @@ RUN_TEST(
       {
         runtime::PipelineSegmentPlan segment;
         segment.nodes = {nodes::Input()};
-        segment.resolved_input_memory_policy = InputMemoryPolicy::Ev74;
+        segment.input_allocation = InputMemoryTarget::Cma;
         segment.boundary_hints.emplace();
         InputOptions first;
         first.payload_type = PayloadType::Image;
@@ -333,9 +337,13 @@ RUN_TEST(
         for (std::size_t i = 0; i < 2; ++i) {
           const auto actual = runtime::pipeline_segment_ingress_input(segment, i);
           const auto& expected = segment.boundary_hints->ingress_inputs[i];
-          require(actual && actual->memory_policy == expected.memory_policy &&
-                      actual->use_simaai_pool == expected.use_simaai_pool &&
-                      actual->format == expected.format && actual->width == expected.width,
+          const auto allocation =
+              i == 0 ? InputMemoryTarget::Dms0 : InputMemoryTarget::SystemMemory;
+          require(actual && actual->allocation == allocation &&
+                      actual->options.memory_policy == expected.memory_policy &&
+                      actual->options.use_simaai_pool == expected.use_simaai_pool &&
+                      actual->options.format == expected.format &&
+                      actual->options.width == expected.width,
                   "indexed ingress must preserve its own policy and geometry");
         }
         require(!runtime::pipeline_segment_ingress_input(segment, 2),
@@ -343,22 +351,22 @@ RUN_TEST(
         segment.input_complete = true;
         segment.input_spec.media_type = "video/x-raw";
         const auto unknown = runtime::pipeline_segment_ingress_input(segment, 2);
-        require(unknown && unknown->memory_policy == InputMemoryPolicy::Auto,
+        require(unknown && unknown->allocation == InputMemoryTarget::Unspecified,
                 "unknown indexed fallback must not inherit the segment allocation");
 
         InputOptions explicit_source;
         explicit_source.memory_policy = InputMemoryPolicy::SystemMemory;
         segment.nodes = {nodes::Input(explicit_source)};
         const auto overridden = runtime::pipeline_segment_ingress_input(segment, 1);
-        require(overridden && overridden->memory_policy == explicit_source.memory_policy &&
-                    overridden->format == second.format,
+        require(overridden && overridden->allocation == InputMemoryTarget::SystemMemory &&
+                    overridden->options.format == second.format,
                 "aggregate source allocation must apply without replacing port interpretation");
         const auto unknown_explicit = runtime::pipeline_segment_ingress_input(segment, 2);
-        require(unknown_explicit && unknown_explicit->memory_policy == InputMemoryPolicy::Auto,
+        require(unknown_explicit && unknown_explicit->allocation == InputMemoryTarget::Unspecified,
                 "unknown indexed fallback must not acquire an explicit source policy");
         segment.input_edges = {0};
         const auto boundary = runtime::pipeline_segment_ingress_input(segment);
-        require(boundary && boundary->memory_policy == first.memory_policy,
+        require(boundary && boundary->allocation == InputMemoryTarget::Dms0,
                 "internal Input must not override port allocation as a public source");
 
         segment.boundary_hints.reset();

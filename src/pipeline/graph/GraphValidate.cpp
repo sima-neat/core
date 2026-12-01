@@ -517,7 +517,7 @@ GraphReport Graph::validate(const ValidateOptions& opt, const cv::Mat& input) co
     buf = meta_buf;
   }
   const auto resolved_memory = resolve_input_memory_policy(src_opt);
-  if (resolved_memory.use_simaai_memory &&
+  if (pipeline_internal::is_device_input_memory(resolved_memory.allocation) &&
       !maybe_add_simaai_meta(buf, next_input_frame_id(), src_opt)) {
     gst_buffer_unref(buf);
     rep.error_code = error_codes::kCaps;

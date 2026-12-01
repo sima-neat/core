@@ -120,7 +120,7 @@ struct RunCoreStartOptions {
   RunMode mode = RunMode::Async;
   std::shared_ptr<const cv::Mat> image_seed;
   std::optional<Sample> seed;
-  std::optional<InputOptions> tensor_input_opt_for_cv;
+  std::optional<PipelineIngress> tensor_input_opt_for_cv;
   std::shared_ptr<void> guard;
   pipeline_internal::InputRouteProcessorPtr input_route_processor;
   std::string* last_pipeline = nullptr;
@@ -161,12 +161,12 @@ struct RunCore : std::enable_shared_from_this<RunCore> {
   static std::shared_ptr<RunCore> start_pipeline_segment(const PipelineSegmentPlan& segment,
                                                          RunCoreStartOptions opt);
 
-  static std::shared_ptr<RunCore>
-  start_single_pipeline(InputStream stream, const RunOptions& opt,
-                        const InputStreamOptions& stream_opt, RunMode mode = RunMode::Async,
-                        const std::optional<InputOptions>& tensor_input_opt_for_cv = std::nullopt,
-                        pipeline_internal::InputRouteProcessorPtr input_route_processor = nullptr,
-                        std::function<void()> after_pipeline_start_for_test = {});
+  static std::shared_ptr<RunCore> start_single_pipeline(
+      InputStream stream, const RunOptions& opt, const InputStreamOptions& stream_opt,
+      RunMode mode = RunMode::Async,
+      const std::optional<PipelineIngress>& tensor_input_opt_for_cv = std::nullopt,
+      pipeline_internal::InputRouteProcessorPtr input_route_processor = nullptr,
+      std::function<void()> after_pipeline_start_for_test = {});
 
   ~RunCore();
 
@@ -261,6 +261,8 @@ struct RunCore : std::enable_shared_from_this<RunCore> {
 
   RunOptions opt;
   RunMode mode = RunMode::Async;
+  pipeline_internal::InputMemoryTarget model_input_allocation =
+      pipeline_internal::InputMemoryTarget::Unspecified;
 
   // Phase 3B: the existing linear Run path is represented as one default
   // pipeline segment. Later Phase 3 slices will generalize this to a vector of

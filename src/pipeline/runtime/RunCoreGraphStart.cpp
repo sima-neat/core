@@ -6,7 +6,6 @@
 #include "gst/GstInit.h"
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
-#include "nodes/io/internal/Input.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/GraphReport.h"
 #include "pipeline/NeatError.h"
@@ -329,6 +328,7 @@ void materialize_pipeline_runtimes(const std::shared_ptr<RunCore>& core) {
     sess_opt.verbose.progress = false;
 
     std::vector<std::shared_ptr<simaai::neat::Node>> nodes = seg.nodes;
+    auto input_allocation = seg.stream_options.input_memory_target;
     bool injected_input = false;
     bool injected_output = false;
 
@@ -354,8 +354,9 @@ void materialize_pipeline_runtimes(const std::shared_ptr<RunCore>& core) {
 
     if (seg.boundary.needs_input && !seg.boundary.source_like &&
         !simaai::neat::graph::has_input_appsrc(seg.nodes)) {
-      nodes.insert(nodes.begin(), simaai::neat::internal::InputAccess::create(
-                                      injected_boundary_input_options(seg)));
+      auto ingress = injected_boundary_ingress(seg);
+      nodes.insert(nodes.begin(), simaai::neat::nodes::Input(std::move(ingress.options)));
+      input_allocation = ingress.allocation;
       injected_input = true;
     }
 
@@ -389,6 +390,7 @@ void materialize_pipeline_runtimes(const std::shared_ptr<RunCore>& core) {
       }
     }
     runtime->seg.nodes = runtime->nodes;
+    runtime->seg.stream_options.input_memory_target = input_allocation;
     runtime->seg.route_options = runtime->route_options;
     runtime->seg.run_options = runtime->run_options;
     runtime->seg.materialized_node_attribution =

@@ -87,8 +87,6 @@ struct ModelAccess {
   static std::string source_path(const Model& model);
   static Run& run(Model::Runner& runner);
   static const Run& run(const Model::Runner& runner);
-  static Model::Runner runner_with_resolved_input(Run run, const InputOptions& input,
-                                                  std::vector<std::string> ingress_names);
   static Model::Runner build_benchmark_runner(Model& model, const TensorList& inputs,
                                               const RunOptions& run_options,
                                               const Model::Options& model_options);

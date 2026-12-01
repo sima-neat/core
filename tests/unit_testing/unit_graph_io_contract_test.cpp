@@ -2,6 +2,7 @@
 #include "sam_decoder_fixtures.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
+#include "pipeline/internal/InputMemoryTarget.h"
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
 #include "test_main.h"
@@ -96,6 +97,16 @@ RUN_TEST(
       require_contains(
           read_text(memory_policy_roundtrip_path), "\"memory_policy\":1",
           io_case("memory_policy_roundtrip", "input memory policy should survive save/load"));
+
+      Graph planned_input;
+      input_opt.memory_policy = InputMemoryPolicy::Auto;
+      planned_input.add_node_for_internal_graph_(nodes::Input(input_opt),
+                                                 pipeline_internal::InputMemoryTarget::Dms0);
+      planned_input.add(nodes::Output());
+      const auto planned_input_path = tmp_json_path("planned_input.json");
+      planned_input.save(planned_input_path);
+      require_contains(read_text(planned_input_path), "\"memory_policy\":2",
+                       "saved planned input must retain the legacy DMS0 value");
 
       std::string legacy_memory_policy_json = saved_memory_policy_json;
       const std::string memory_policy_key = "\"memory_policy\":1";

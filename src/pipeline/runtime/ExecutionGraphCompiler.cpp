@@ -19,6 +19,7 @@
 #include "nodes/sima/PCIeSrc.h"
 #include "nodes/sima/SimaDecode.h"
 #include "pipeline/Graph.h"
+#include "pipeline/graph/GraphDetail.h"
 #include "pipeline/internal/BuildTiming.h"
 #include "pipeline/internal/CapsStringUtil.h"
 #include "pipeline/internal/EnvUtil.h"
@@ -1102,16 +1103,10 @@ OutputSpec input_options_to_output_spec(const InputOptions& opt) {
   if (spec.depth <= 0 && opt.max_depth > 0) {
     spec.depth = opt.max_depth;
   }
-  if (opt.memory_policy == InputMemoryPolicy::SystemMemory ||
-      (!opt.use_simaai_pool && opt.memory_policy == InputMemoryPolicy::Auto)) {
-    spec.memory = "SystemMemory";
-  } else if (opt.memory_policy == InputMemoryPolicy::Ev74 ||
-             opt.memory_policy == InputMemoryPolicy::Dms0 ||
-             opt.memory_policy == InputMemoryPolicy::Auto) {
-    // Match Input::output_spec(): Auto with the default SiMa pool is a stable
-    // SimaAI memory contract; the legacy false flag was handled above.
-    spec.memory = "SimaAI";
-  }
+  spec.memory = pipeline_internal::legacy_input_memory_target(opt) ==
+                        pipeline_internal::InputMemoryTarget::SystemMemory
+                    ? "SystemMemory"
+                    : "SimaAI";
   spec.certainty = SpecCertainty::Authoritative;
   spec.note = "Explicit fragment input options";
   return spec;
@@ -2939,6 +2934,7 @@ void apply_public_fragment_metadata(
     if (ingress_fragment) {
       const auto& ingress_hints = *ingress_fragment->boundary_hints;
       hints.ingress_inputs = ingress_hints.ingress_inputs;
+      hints.ingress_allocation = ingress_hints.ingress_allocation;
       hints.ingress_endpoint_names = ingress_hints.ingress_endpoint_names;
       hints.input_route_processor = ingress_hints.input_route_processor;
       hints.tensor_mode = ingress_hints.tensor_mode;
@@ -2949,6 +2945,7 @@ void apply_public_fragment_metadata(
             hints.input_route_processor->model_input_shape(view.vertices[ingress_vertex]);
     } else {
       hints.ingress_inputs.clear();
+      hints.ingress_allocation = pipeline_internal::InputMemoryTarget::Unspecified;
       hints.ingress_endpoint_names.clear();
       hints.input_route_processor.reset();
       hints.tensor_mode = false;
@@ -2974,6 +2971,18 @@ bool plan_has_input_spec_specializer(const ExecutionGraphPlan& plan) {
       });
 }
 
+using InputAllocations = std::unordered_map<const Node*, pipeline_internal::InputMemoryTarget>;
+
+void attach_input_allocations(ExecutionGraphPlan& plan, const InputAllocations& allocations) {
+  for (auto& segment : plan.pipeline_segments) {
+    if (segment.nodes.empty())
+      continue;
+    const auto allocation = allocations.find(segment.nodes.front().get());
+    if (allocation != allocations.end())
+      segment.stream_options.input_memory_target = allocation->second;
+  }
+}
+
 void resolve_pipeline_input_memory(ExecutionGraphPlan& plan) {
   for (auto& segment : plan.pipeline_segments) {
     if (segment.nodes.empty()) {
@@ -2983,8 +2992,10 @@ void resolve_pipeline_input_memory(ExecutionGraphPlan& plan) {
     if (!input) {
       continue;
     }
-    segment.resolved_input_memory_policy =
-        pipeline_internal::resolve_input_memory(input->options(), segment.nodes).allocation;
+    segment.input_allocation =
+        pipeline_internal::resolve_input_memory(input->options(), segment.nodes,
+                                                segment.stream_options.input_memory_target)
+            .allocation;
   }
 }
 
@@ -3252,6 +3263,7 @@ ExecutionGraphPlan compile_public_graph(const simaai::neat::Graph& public_graph,
                                         const RunOptions& opt, std::optional<Sample> seed) {
   const auto total_start = pipeline_internal::build_timing_now();
   auto view = public_graph.composition_view_for_internal_compile();
+  InputAllocations input_allocations;
   for (std::size_t vertex = 0; vertex < view.vertices.size(); ++vertex) {
     const auto* input = dynamic_cast<const simaai::neat::Input*>(view.vertices[vertex].get());
     if (!input) {
@@ -3259,6 +3271,9 @@ ExecutionGraphPlan compile_public_graph(const simaai::neat::Graph& public_graph,
     }
     auto resolved = simaai::neat::internal::InputAccess::create(
         pipeline_internal::public_input_options(view, vertex), input->endpoint_name());
+    const auto allocation = public_graph.composition_->vertices[vertex].input_allocation;
+    if (allocation != pipeline_internal::InputMemoryTarget::Unspecified)
+      input_allocations.emplace(resolved.get(), allocation);
     for (auto& node : view.linear_nodes) {
       if (node.get() == input) {
         node = resolved;
@@ -3375,6 +3390,7 @@ ExecutionGraphPlan compile_public_graph(const simaai::neat::Graph& public_graph,
     apply_lowered_link_policies(lowering.lowered_edges, &plan);
     apply_normalized_link_policies(normalized, lowering.runtime_node_for_vertex, &plan);
     apply_public_fragment_metadata(view, graph_range_by_node, &plan);
+    attach_input_allocations(plan, input_allocations);
     specialize_pipeline_segments_with_discovered_context(&plan);
     validate_static_connected_input_capacities(plan);
     normalize_public_graph_boundaries(lowering.graph, &plan);
@@ -3427,6 +3443,7 @@ ExecutionGraphPlan compile_public_graph(const simaai::neat::Graph& public_graph,
   graph_range_by_node[runtime_id] = {0U, view.vertices.size()};
   std::vector<graph::NodeId> runtime_node_for_vertex(view.vertices.size(), runtime_id);
   apply_public_fragment_metadata(view, graph_range_by_node, &plan);
+  attach_input_allocations(plan, input_allocations);
   specialize_pipeline_segments_with_discovered_context(&plan);
   resolve_single_pipeline_endpoints(&plan);
   if (plan.default_input.has_value() && !view.vertices.empty()) {

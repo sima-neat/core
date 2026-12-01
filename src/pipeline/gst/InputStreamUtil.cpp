@@ -43,24 +43,12 @@
 #include <vector>
 
 namespace simaai::neat {
+using pipeline_internal::InputMemoryTarget;
+using pipeline_internal::legacy_input_memory_target;
 using pipeline_internal::upper_copy;
 namespace {
 
 size_t tensor_dense_bytes_tight(const simaai::neat::Tensor& input);
-
-const char* input_memory_policy_name(InputMemoryPolicy policy) {
-  switch (policy) {
-  case InputMemoryPolicy::Auto:
-    return "auto";
-  case InputMemoryPolicy::Ev74:
-    return "ev74";
-  case InputMemoryPolicy::Dms0:
-    return "dms0";
-  case InputMemoryPolicy::SystemMemory:
-    return "system";
-  }
-  return "auto";
-}
 
 size_t dtype_bytes(TensorDType dtype) {
   switch (dtype) {
@@ -1017,18 +1005,15 @@ void debug_pool_log(const char* msg) {
 }
 
 void debug_pool_log_alloc_policy(const InputOptions& opt, bool tensor_media,
-                                 GstMemoryFlags target_flag, const char* source,
-                                 bool use_simaai_memory) {
+                                 const ResolvedInputMemoryPolicy& resolved) {
   if (!pipeline_internal::env_bool("SIMA_DEBUG_INPUT_POOL", false) &&
       !pipeline_internal::env_bool("SIMA_INPUTSTREAM_ALLOC_DEBUG", false)) {
     return;
   }
   std::fprintf(stderr,
-               "[DBG] input_alloc_policy policy=%s use_simaai_memory=%d media=%s "
-               "format=%s target=0x%x source=%s buffer_name=%s\n",
-               input_memory_policy_name(opt.memory_policy), use_simaai_memory ? 1 : 0,
-               tensor_media ? "tensor" : "other", opt.format.str().c_str(),
-               static_cast<unsigned>(target_flag), source ? source : "unknown",
+               "[DBG] input_alloc_policy target=%s media=%s format=%s source=%s buffer_name=%s\n",
+               pipeline_internal::input_memory_target_name(resolved.allocation),
+               tensor_media ? "tensor" : "other", opt.format.str().c_str(), resolved.target_source,
                opt.buffer_name.empty() ? "<default>" : opt.buffer_name.c_str());
 }
 
@@ -1038,13 +1023,6 @@ void warn_deprecated_use_simaai_pool_once() {
     std::fprintf(stderr, "[WARN] InputOptions::use_simaai_pool is deprecated. "
                          "Leave input allocation to Core in new graphs.\n");
   });
-}
-
-InputMemoryPolicy effective_input_memory_policy(const InputOptions& opt) {
-  if (!opt.use_simaai_pool && opt.memory_policy == InputMemoryPolicy::Auto) {
-    return InputMemoryPolicy::SystemMemory;
-  }
-  return opt.memory_policy;
 }
 
 bool pool_stats_enabled() {
@@ -1100,12 +1078,23 @@ void log_pool_stats(const char* stage, GstBufferPool* pool, const PoolStats& sta
 
 } // namespace
 
-ResolvedInputMemoryPolicy resolve_input_memory_policy(const InputOptions& opt) {
-  ResolvedInputMemoryPolicy resolved;
+ResolvedInputMemoryPolicy resolve_input_memory_policy(const InputOptions& opt,
+                                                      InputMemoryTarget target) {
   if (!opt.use_simaai_pool) {
     warn_deprecated_use_simaai_pool_once();
   }
-  const InputMemoryPolicy memory_policy = effective_input_memory_policy(opt);
+  if (target == InputMemoryTarget::Unspecified)
+    target = legacy_input_memory_target(opt);
+  if (target != InputMemoryTarget::Unspecified)
+    return {target, "policy"};
+
+  const std::string target_override =
+      upper_copy(pipeline_internal::env_str("SIMA_INPUTSTREAM_TENSOR_TARGET", ""));
+  if (target_override == "EV74")
+    return {InputMemoryTarget::Cma, "env"};
+  if (target_override == "DMS0")
+    return {InputMemoryTarget::Dms0, "env"};
+
   const std::string media_type_up = upper_copy(resolve_input_media_type(opt));
   const std::string format_up = upper_copy(opt.format.str());
   const bool tensor_media = (media_type_up == "APPLICATION/VND.SIMAAI.TENSOR");
@@ -1113,40 +1102,8 @@ ResolvedInputMemoryPolicy resolve_input_memory_policy(const InputOptions& opt) {
                                             format_up.find("BFLOAT16") != std::string::npos);
   const bool ifm0_hint = upper_copy(opt.buffer_name) == "IFM0";
 
-  resolved.use_simaai_memory = true;
-  resolved.target_flag = static_cast<std::uint64_t>(GST_SIMAAI_MEMORY_TARGET_EV74);
-
-  switch (memory_policy) {
-  case InputMemoryPolicy::Ev74:
-    resolved.target_flag = static_cast<std::uint64_t>(GST_SIMAAI_MEMORY_TARGET_EV74);
-    resolved.target_source = "policy";
-    break;
-  case InputMemoryPolicy::Dms0:
-    resolved.target_flag = static_cast<std::uint64_t>(GST_SIMAAI_MEMORY_TARGET_DMS0);
-    resolved.target_source = "policy";
-    break;
-  case InputMemoryPolicy::SystemMemory:
-    resolved.use_simaai_memory = false;
-    resolved.target_source = "policy";
-    break;
-  case InputMemoryPolicy::Auto: {
-    const std::string target_override =
-        upper_copy(pipeline_internal::env_str("SIMA_INPUTSTREAM_TENSOR_TARGET", ""));
-    if (target_override == "EV74") {
-      resolved.target_flag = static_cast<std::uint64_t>(GST_SIMAAI_MEMORY_TARGET_EV74);
-      resolved.target_source = "env";
-    } else if (target_override == "DMS0") {
-      resolved.target_flag = static_cast<std::uint64_t>(GST_SIMAAI_MEMORY_TARGET_DMS0);
-      resolved.target_source = "env";
-    } else {
-      resolved.target_flag =
-          static_cast<std::uint64_t>((bf16_tensor || ifm0_hint) ? GST_SIMAAI_MEMORY_TARGET_DMS0
-                                                                : GST_SIMAAI_MEMORY_TARGET_EV74);
-      resolved.target_source = "heuristic";
-    }
-  } break;
-  }
-  return resolved;
+  return {(bf16_tensor || ifm0_hint) ? InputMemoryTarget::Dms0 : InputMemoryTarget::Cma,
+          "heuristic"};
 }
 
 std::vector<int64_t> tensor_shape_from_compat_dims(int width, int height, int depth,
@@ -2030,17 +1987,15 @@ SampleSpec derive_mat_spec_or_throw(const cv::Mat& input, const InputOptions& op
 }
 
 simaai::neat::Tensor tensor_from_cv_mat(const cv::Mat& mat, const InputOptions& opt,
-                                        const char* where) {
+                                        const char* where, InputMemoryTarget target) {
   const auto geometry = describe_mat_geometry_or_throw(mat, opt, where);
   const std::string tag = where ? where : "tensor_from_cv_mat";
 
-  // Owning cv::Mat ingress follows Tensor creators' EV74 default. Keep an
-  // explicit host request (including the compatibility pool opt-out) borrowed;
-  // it must not be silently promoted to device storage.
-  const auto memory_policy =
-      opt.memory_policy == InputMemoryPolicy::Auto
-          ? (opt.use_simaai_pool ? InputMemoryPolicy::Ev74 : InputMemoryPolicy::SystemMemory)
-          : opt.memory_policy;
+  // An unspecified cv::Mat input follows the Tensor creators' CMA default.
+  if (target == InputMemoryTarget::Unspecified)
+    target = legacy_input_memory_target(opt);
+  if (target == InputMemoryTarget::Unspecified)
+    target = InputMemoryTarget::Cma;
 
   if (geometry.kind == SampleMediaKind::RawVideo) {
     const auto& fmt = geometry.format;
@@ -2049,10 +2004,10 @@ simaai::neat::Tensor tensor_from_cv_mat(const cv::Mat& mat, const InputOptions& 
       pf = simaai::neat::ImageSpec::PixelFormat::RGB;
     if (fmt == "GRAY8")
       pf = simaai::neat::ImageSpec::PixelFormat::GRAY8;
-    if (memory_policy == InputMemoryPolicy::Ev74) {
+    if (target == InputMemoryTarget::Cma) {
       return simaai::neat::from_cv_mat(mat, pf, simaai::neat::TensorMemory::EV74);
     }
-    if (memory_policy == InputMemoryPolicy::Dms0) {
+    if (target == InputMemoryTarget::Dms0) {
       return simaai::neat::from_cv_mat(mat, pf, simaai::neat::TensorMemory::MLA);
     }
     return simaai::neat::from_cv_mat_view(mat, pf, /*read_only=*/true);
@@ -2083,16 +2038,15 @@ simaai::neat::Tensor tensor_from_cv_mat(const cv::Mat& mat, const InputOptions& 
                            static_cast<int64_t>(holder->elemSize()),
                            static_cast<int64_t>(holder->elemSize1())};
     }
-    if (memory_policy == InputMemoryPolicy::Ev74 || memory_policy == InputMemoryPolicy::Dms0) {
-      const Device target = memory_policy == InputMemoryPolicy::Ev74
-                                ? Device{DeviceType::SIMA_CVU, 0}
-                                : Device{DeviceType::SIMA_MLA, 0};
+    if (pipeline_internal::is_device_input_memory(target)) {
+      const Device device = target == InputMemoryTarget::Cma ? Device{DeviceType::SIMA_CVU, 0}
+                                                             : Device{DeviceType::SIMA_MLA, 0};
       const std::size_t device_bytes = out.dense_bytes_tight();
       if (device_bytes == 0U) {
         throw std::runtime_error(tag + ": unable to determine dense byte size for device tensor");
       }
       std::vector<Segment> segments{{"ifm0", device_bytes}};
-      return pipeline_internal::transfer_to_device(out, target, &segments);
+      return pipeline_internal::transfer_to_device(out, device, &segments);
     }
     return out;
   }
@@ -2524,17 +2478,14 @@ GstCaps* caps_from_spec(const SampleSpec& spec) {
   return caps;
 }
 
-GstBuffer* allocate_input_buffer(size_t bytes, const InputOptions& opt,
-                                 InputBufferPoolGuard& guard) {
+GstBuffer* allocate_input_buffer(size_t bytes, const InputOptions& opt, InputBufferPoolGuard& guard,
+                                 InputMemoryTarget target) {
   const std::string media_type_up = upper_copy(resolve_input_media_type(opt));
   const bool tensor_media = (media_type_up == "APPLICATION/VND.SIMAAI.TENSOR");
-  const ResolvedInputMemoryPolicy resolved = resolve_input_memory_policy(opt);
-  const auto target_flag = static_cast<GstMemoryFlags>(resolved.target_flag);
+  const ResolvedInputMemoryPolicy resolved = resolve_input_memory_policy(opt, target);
+  debug_pool_log_alloc_policy(opt, tensor_media, resolved);
 
-  debug_pool_log_alloc_policy(opt, tensor_media, target_flag, resolved.target_source,
-                              resolved.use_simaai_memory);
-
-  if (resolved.use_simaai_memory) {
+  if (pipeline_internal::is_device_input_memory(resolved.allocation)) {
     if (opt.pool_min_buffers <= 0)
       pipeline_internal::error_util::throw_session_error(
           error_codes::kOptionOutOfRange,
@@ -2546,7 +2497,7 @@ GstBuffer* allocate_input_buffer(size_t bytes, const InputOptions& opt,
     if (!pool) {
       const auto t_create_start = std::chrono::steady_clock::now();
       ::simaai::scheduler::client::dma::Error error;
-      const auto heap = target_flag == GST_SIMAAI_MEMORY_TARGET_DMS0
+      const auto heap = resolved.allocation == InputMemoryTarget::Dms0
                             ? ::simaai::scheduler::client::dma::HeapKind::MlaDms
                             : ::simaai::scheduler::client::dma::HeapKind::Cma;
       GstBufferPool* new_pool = ::simaai::scheduler::client::dma::createDmaBufPool(
@@ -2600,7 +2551,7 @@ int64_t next_input_frame_id() {
 
 bool maybe_add_simaai_meta(GstBuffer* buffer, int64_t frame_id, const InputOptions& opt) {
 #if SIMA_HAS_SIMAAI_POOL
-  if (!buffer || !resolve_input_memory_policy(opt).use_simaai_memory)
+  if (!buffer)
     return false;
   dump_sima_meta(buffer, "maybe_add_simaai_meta(before)");
   GstCustomMeta* meta = gst_buffer_get_custom_meta(buffer, "GstSimaMeta");

@@ -176,6 +176,7 @@ RUN_TEST(
     "unit_video_sender_adaptive_ingress_test", ([] {
       using simaai::neat::FormatTag;
       using simaai::neat::InputMemoryPolicy;
+      using simaai::neat::pipeline_internal::InputMemoryTarget;
       using simaai::neat::internal::InputSpecSpecializationContext;
       using simaai::neat::OutputSpec;
       using simaai::neat::SpecCertainty;
@@ -198,16 +199,16 @@ RUN_TEST(
             FormatTag format;
             InputMemoryPolicy requested;
             bool layout_aware;
-            InputMemoryPolicy expected;
+            InputMemoryTarget expected;
           };
           for (const auto& test :
-               {Case{FormatTag::NV12, InputMemoryPolicy::Auto, true, InputMemoryPolicy::Ev74},
+               {Case{FormatTag::NV12, InputMemoryPolicy::Auto, true, InputMemoryTarget::Cma},
                 Case{FormatTag::NV12, InputMemoryPolicy::SystemMemory, true,
-                     InputMemoryPolicy::SystemMemory},
+                     InputMemoryTarget::SystemMemory},
                 Case{FormatTag::RGB, InputMemoryPolicy::Auto, true,
-                     InputMemoryPolicy::SystemMemory},
+                     InputMemoryTarget::SystemMemory},
                 Case{FormatTag::NV12, InputMemoryPolicy::Auto, false,
-                     InputMemoryPolicy::SystemMemory}}) {
+                     InputMemoryTarget::SystemMemory}}) {
             InputSpecSpecializationContext context;
             context.set_capability(kNeatEncoderInputLayoutAwareCapability, test.layout_aware);
             auto graph = make_explicit_push_source(test.format, test.requested);
@@ -215,7 +216,7 @@ RUN_TEST(
             const auto plan = compile_with_context(graph, context);
             require(plan.pipeline_segments.size() == 1U,
                     "standalone encoder must remain one pipeline");
-            require(plan.pipeline_segments.front().resolved_input_memory_policy == test.expected,
+            require(plan.pipeline_segments.front().input_allocation == test.expected,
                     "standalone encoder must resolve allocation from its selected input adapter");
             const auto backend = plan_backend_for_kind(plan, "SimaEncode");
             require(count_substrings(backend, "neatencoderinput name=") == 1U &&

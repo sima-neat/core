@@ -28,6 +28,7 @@
 #include <linux/dma-heap.h>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <sys/ioctl.h>
@@ -494,22 +495,49 @@ int main() {
       input_options.buffer_name = "ifm0";
       input_options.pool_min_buffers = 1;
       input_options.pool_max_buffers = 0; // Unbounded DMA pool.
-      simaai::neat::InputBufferPoolGuard pool;
-      std::unique_ptr<GstBuffer, decltype(&gst_buffer_unref)> buffer(
-          simaai::neat::allocate_input_buffer(4096U, input_options, pool), gst_buffer_unref);
-      require(buffer != nullptr && gst_buffer_n_memory(buffer.get()) == 1U,
-              "Auto tensor ingress did not allocate one DMA-BUF memory");
-      auto memory = simaai::scheduler::client::dma::DmaBufMemory::retain(
-          gst_buffer_peek_memory(buffer.get(), 0U));
-      require(memory.has_value() &&
-                  memory->knownHeapKind() == simaai::scheduler::client::dma::HeapKind::MlaDms,
-              "Auto tensor ingress must allocate from the resolved DMS heap");
+      namespace dma = simaai::scheduler::client::dma;
+      using simaai::neat::InputMemoryPolicy;
+      using simaai::neat::pipeline_internal::InputMemoryTarget;
+      struct PoolCase {
+        InputMemoryPolicy request;
+        InputMemoryTarget allocation;
+        std::optional<dma::HeapKind> heap;
+      };
+      for (const auto& test : {
+               PoolCase{InputMemoryPolicy::Auto, InputMemoryTarget::Unspecified,
+                        dma::HeapKind::MlaDms},
+               PoolCase{InputMemoryPolicy::Auto, InputMemoryTarget::Cma, dma::HeapKind::Cma},
+               PoolCase{InputMemoryPolicy::Auto, InputMemoryTarget::Dms0, dma::HeapKind::MlaDms},
+               PoolCase{InputMemoryPolicy::Ev74, InputMemoryTarget::Unspecified,
+                        dma::HeapKind::Cma},
+               PoolCase{InputMemoryPolicy::Dms0, InputMemoryTarget::Unspecified,
+                        dma::HeapKind::MlaDms},
+               PoolCase{InputMemoryPolicy::SystemMemory, InputMemoryTarget::Unspecified,
+                        std::nullopt},
+           }) {
+        input_options.memory_policy = test.request;
+        simaai::neat::InputBufferPoolGuard pool;
+        std::unique_ptr<GstBuffer, decltype(&gst_buffer_unref)> buffer(
+            simaai::neat::allocate_input_buffer(4096U, input_options, pool, test.allocation),
+            gst_buffer_unref);
+        require(buffer && gst_buffer_n_memory(buffer.get()) == 1U,
+                "input pool must allocate one memory");
+        auto* storage = gst_buffer_peek_memory(buffer.get(), 0U);
+        if (test.heap) {
+          auto memory = dma::DmaBufMemory::retain(storage);
+          require(memory && memory->knownHeapKind() == *test.heap,
+                  "input pool must use the selected DMA heap");
+        } else {
+          require(!gst_is_dmabuf_memory(storage), "system memory input must use host storage");
+        }
+      }
 
+      input_options.memory_policy = InputMemoryPolicy::Auto;
       const auto expect_invalid_pool = [&](int minimum, int maximum) {
         input_options.pool_min_buffers = minimum;
         input_options.pool_max_buffers = maximum;
         try {
-          decltype(pool) unused_pool;
+          simaai::neat::InputBufferPoolGuard unused_pool;
           std::unique_ptr<GstBuffer, decltype(&gst_buffer_unref)> invalid(
               simaai::neat::allocate_input_buffer(4096U, input_options, unused_pool),
               gst_buffer_unref);

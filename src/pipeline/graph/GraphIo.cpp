@@ -795,7 +795,12 @@ PreprocessMetaTemplate parse_preprocess_meta(const JsonValue::JsonObject& obj) {
   return meta;
 }
 
-void write_input_options_json(std::ostream& oss, const InputOptions& opt) {
+void write_input_options_json(std::ostream& oss, const InputOptions& opt,
+                              pipeline_internal::InputMemoryTarget allocation) {
+  const auto requested = effective_input_memory_policy(opt);
+  const auto saved_policy = requested == InputMemoryPolicy::Auto
+                                ? pipeline_internal::legacy_input_memory_policy(allocation)
+                                : requested;
   oss << "{\"payload_type\":" << static_cast<int>(opt.payload_type) << "," << "\"format\":\""
       << json_escape(opt.format.str()) << "\"," << "\"width\":" << opt.width << ","
       << "\"height\":" << opt.height << "," << "\"depth\":" << opt.depth << ","
@@ -807,7 +812,7 @@ void write_input_options_json(std::ostream& oss, const InputOptions& opt) {
       << "\"do_timestamp\":" << (opt.do_timestamp ? "true" : "false") << ","
       << "\"block\":" << (opt.block ? "true" : "false") << ","
       << "\"stream_type\":" << opt.stream_type << "," << "\"max_bytes\":" << opt.max_bytes << ","
-      << "\"memory_policy\":" << static_cast<int>(effective_input_memory_policy(opt)) << ","
+      << "\"memory_policy\":" << static_cast<int>(saved_policy) << ","
       << "\"pool_min_buffers\":" << opt.pool_min_buffers << ","
       << "\"pool_max_buffers\":" << opt.pool_max_buffers << "," << "\"buffer_name\":\""
       << json_escape(opt.buffer_name) << '"';
@@ -1664,7 +1669,7 @@ void Graph::save(const std::string& path) const {
       if (const auto* input = dynamic_cast<const Input*>(n.get())) {
         oss << "\"endpoint\":\"" << json_escape(input->endpoint_name()) << "\",";
         oss << "\"input_options\":";
-        write_input_options_json(oss, input->options());
+        write_input_options_json(oss, input->options(), composition_->vertices[i].input_allocation);
         oss << ",";
       }
       if (const auto* output = dynamic_cast<const Output*>(n.get())) {

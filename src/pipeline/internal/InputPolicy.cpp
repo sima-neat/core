@@ -26,13 +26,13 @@ resolve_memory_policy_from_first_downstream_node(const std::vector<std::shared_p
     }
     if (kind == "Preproc" || kind == "Quant" || kind == "Tess" || kind == "QuantTess" ||
         kind == "CastTess") {
-      return {InputMemoryPolicy::Ev74, true};
+      return {InputMemoryTarget::Cma, true};
     }
     if (kind == "ModelFragment") {
-      return {InputMemoryPolicy::Dms0, true};
+      return {InputMemoryTarget::Dms0, true};
     }
     if (node->memory_contract() == MemoryContract::PreferDeviceZeroCopy) {
-      return {InputMemoryPolicy::Ev74, false};
+      return {InputMemoryTarget::Cma, false};
     }
     return {};
   }
@@ -52,15 +52,56 @@ TensorCompatDims seed_compat_dims_from_spec(const SampleSpec& seed) {
 
 } // namespace
 
+InputMemoryTarget legacy_input_memory_target(const InputOptions& options) {
+  switch (options.memory_policy) {
+  case InputMemoryPolicy::Ev74:
+    return InputMemoryTarget::Cma;
+  case InputMemoryPolicy::Dms0:
+    return InputMemoryTarget::Dms0;
+  case InputMemoryPolicy::SystemMemory:
+    return InputMemoryTarget::SystemMemory;
+  case InputMemoryPolicy::Auto:
+    return options.use_simaai_pool ? InputMemoryTarget::Unspecified
+                                   : InputMemoryTarget::SystemMemory;
+  }
+  return InputMemoryTarget::Unspecified;
+}
+
+InputMemoryPolicy legacy_input_memory_policy(InputMemoryTarget target) {
+  switch (target) {
+  case InputMemoryTarget::Cma:
+    return InputMemoryPolicy::Ev74;
+  case InputMemoryTarget::Dms0:
+    return InputMemoryPolicy::Dms0;
+  case InputMemoryTarget::SystemMemory:
+    return InputMemoryPolicy::SystemMemory;
+  case InputMemoryTarget::Unspecified:
+    return InputMemoryPolicy::Auto;
+  }
+  return InputMemoryPolicy::Auto;
+}
+
+const char* input_memory_target_name(InputMemoryTarget target) {
+  switch (target) {
+  case InputMemoryTarget::Cma:
+    return "cma";
+  case InputMemoryTarget::Dms0:
+    return "dms0";
+  case InputMemoryTarget::SystemMemory:
+    return "system";
+  case InputMemoryTarget::Unspecified:
+    return "auto";
+  }
+  return "auto";
+}
+
 InputMemoryResolution resolve_input_memory(const InputOptions& options,
-                                           const std::vector<std::shared_ptr<Node>>& nodes) {
-  if (options.memory_policy != InputMemoryPolicy::Auto) {
-    return {options.memory_policy, options.memory_policy == InputMemoryPolicy::Ev74 ||
-                                       options.memory_policy == InputMemoryPolicy::Dms0};
-  }
-  if (!options.use_simaai_pool) {
-    return {};
-  }
+                                           const std::vector<std::shared_ptr<Node>>& nodes,
+                                           InputMemoryTarget planned) {
+  const auto requested = legacy_input_memory_target(options);
+  const auto target = requested == InputMemoryTarget::Unspecified ? planned : requested;
+  if (target != InputMemoryTarget::Unspecified)
+    return {target, is_device_input_memory(target)};
   return resolve_memory_policy_from_first_downstream_node(nodes);
 }
 

@@ -2,6 +2,7 @@
 
 #include "nodes/io/internal/Input.h"
 #include "pipeline/internal/CapsStringUtil.h"
+#include "pipeline/internal/InputMemoryTarget.h"
 
 #include <iostream>
 #include <mutex>
@@ -23,13 +24,6 @@ const char* stream_type_string(int stream_type) {
   default:
     return "stream";
   }
-}
-
-InputMemoryPolicy effective_memory_policy(const InputOptions& opt) {
-  if (!opt.use_simaai_pool && opt.memory_policy == InputMemoryPolicy::Auto) {
-    return InputMemoryPolicy::SystemMemory;
-  }
-  return opt.memory_policy;
 }
 
 std::string build_caps_string(const InputOptions& opt) {
@@ -190,16 +184,10 @@ OutputSpec Input::output_spec(const OutputSpec& input) const {
     }
   }
 
-  switch (effective_memory_policy(opt_)) {
-  case InputMemoryPolicy::Ev74:
-  case InputMemoryPolicy::Dms0:
-  case InputMemoryPolicy::Auto:
-    out.memory = "SimaAI";
-    break;
-  case InputMemoryPolicy::SystemMemory:
-    out.memory = "SystemMemory";
-    break;
-  }
+  out.memory = pipeline_internal::legacy_input_memory_target(opt_) ==
+                       pipeline_internal::InputMemoryTarget::SystemMemory
+                   ? "SystemMemory"
+                   : "SimaAI";
   out.byte_size = expected_byte_size(out);
   return out;
 }
