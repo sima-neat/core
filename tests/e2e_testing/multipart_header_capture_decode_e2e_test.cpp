@@ -9,6 +9,8 @@
  * identify the frame independently of arrival order. The test asserts pixel identity and
  * attributes together — a shifted, stale, or cross-branch attribute shows up as a mismatch
  * between what the pixels say and what the attributes say.
+ *
+ * Each part's attributes are also checked at the decoder input.
  */
 #include "gst/GstHelpers.h"
 #include "gst/GstInit.h"
@@ -33,6 +35,7 @@
 #include <cstdint>
 #include <cstring>
 #include <future>
+#include <mutex>
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -338,6 +341,35 @@ int index_from_luma(int luma, const std::vector<int>& reference) {
   return best_delta <= 8 ? best : -1;
 }
 
+// What the decoder's sink pad received, in arrival order.
+struct DecoderInputs {
+  std::mutex mutex;
+  std::vector<SampleAttributes> attributes;
+};
+
+GstPadProbeReturn record_decoder_input(GstPad*, GstPadProbeInfo* info, gpointer data) {
+  if (GstBuffer* buffer = GST_PAD_PROBE_INFO_BUFFER(info)) {
+    SampleAttributes attributes;
+    simaai::neat::gst_internal::read_attributes(buffer, &attributes);
+    auto* inputs = static_cast<DecoderInputs*>(data);
+    std::lock_guard<std::mutex> lock(inputs->mutex);
+    inputs->attributes.push_back(std::move(attributes));
+  }
+  return GST_PAD_PROBE_OK;
+}
+
+// The capture element must hand the decoder every part with its own attributes.
+void verify_decoder_inputs(DecoderInputs& inputs) {
+  std::lock_guard<std::mutex> lock(inputs.mutex);
+  require(inputs.attributes.size() == static_cast<std::size_t>(kFrameCount),
+          "decoder sink received " + std::to_string(inputs.attributes.size()) + " parts, want " +
+              std::to_string(kFrameCount));
+  for (int i = 0; i < kFrameCount; ++i) {
+    require(inputs.attributes[static_cast<std::size_t>(i)] == expected_attributes(i),
+            "decoder input " + std::to_string(i) + " does not carry its part's attributes");
+  }
+}
+
 void verify_branch(const std::vector<Decoded>& frames, const std::vector<int>& reference,
                    const std::string& label) {
   require(frames.size() == static_cast<std::size_t>(kFrameCount),
@@ -425,6 +457,17 @@ void test_attributes_survive_decode() {
   GstElement* fast = gst_bin_get_by_name(GST_BIN(pipeline), "fast");
   GstElement* slow = gst_bin_get_by_name(GST_BIN(pipeline), "slow");
   require(fast && slow, "both appsinks must be present");
+  DecoderInputs decoder_inputs;
+  {
+    GstElement* dec = gst_bin_get_by_name(GST_BIN(pipeline), "dec");
+    require(dec != nullptr, "the decoder must be present");
+    GstPad* dec_sink = gst_element_get_static_pad(dec, "sink");
+    require(dec_sink != nullptr, "the decoder must have a sink pad");
+    gst_pad_add_probe(dec_sink, GST_PAD_PROBE_TYPE_BUFFER, record_decoder_input, &decoder_inputs,
+                      nullptr);
+    gst_object_unref(dec_sink);
+    gst_object_unref(dec);
+  }
 
   const GstStateChangeReturn state_ret = gst_element_set_state(pipeline, GST_STATE_PLAYING);
   if (state_ret == GST_STATE_CHANGE_FAILURE) {
@@ -482,6 +525,7 @@ void test_attributes_survive_decode() {
     }
   }
 
+  verify_decoder_inputs(decoder_inputs);
   verify_branch(fast_frames, reference, "fast branch");
   verify_branch(slow_frames, reference, "slow branch");
 }
