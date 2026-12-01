@@ -13,7 +13,12 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 
 - Neat Library C++ ABI는 이제 8(`libsima_neat.so.8`)입니다. `UsbCameraInputOptions`, `UsbCameraInfo`, `PreprocOptions`, `ColorConvertOptions`, `SimaEncodeOptions`에 필드가 추가되었습니다. `usb_camera_info()`가 더 커진 `UsbCameraInfo`를 값으로 반환하므로 MJPEG 카메라만 사용하는 C++ 애플리케이션도 영향을 받습니다. 일치하는 헤더와 런타임 패키지로 C++ 애플리케이션, 플러그인, Python 바인딩을 다시 빌드하세요. 소스 코드는 변경할 필요가 없습니다. ABI 7 바이너리(0.6.2)를 재사용하거나 호환용 심볼릭 링크를 추가하지 마세요.
 - `SimaBEVPool`은 항상 밀집 NHWC `[1,nX,nY,nZ*C]` 텐서를 출력하며, BEV 모델은 이를 입력으로 바로 받습니다. `SimaBEVPoolOptions::output_storage`와 `pyneat.SimaBEVPoolOptions.output_storage`는 이들이 선택하던 NCHW 출력과 함께 제거되었습니다. NCHW가 필요하면 bev를 직접 전치하세요. bev의 채널은 축 3에서 축소하세요(예: `SimaArgMaxOptions::axis = 3`). `SimaBEVPoolOptions`의 레이아웃은 ABI 8(`libsima_neat.so.8`)에서 변경됩니다. 일치하는 헤더로 C++ 애플리케이션, 플러그인, Python 바인딩을 다시 빌드하세요.
-- Neat Library C++ ABI는 이제 8(`libsima_neat.so.8`)입니다. `OutputOptions`와 `Model::RouteOptions`에 필드가 추가되었습니다. 일치하는 헤더와 런타임 패키지로 C++ 애플리케이션, 플러그인, Python 바인딩을 다시 빌드하세요.
+- Neat Library C++ ABI는 이제 8(`libsima_neat.so.8`)입니다. `OutputOptions`, `Model::RouteOptions`, `SimaDecodeOptions`, `RtspDecodedInputOptions`에 필드가 추가되어 `SimaDecode`도 커졌습니다. 일치하는 헤더와 런타임 패키지로 C++ 애플리케이션, 플러그인, Python 바인딩을 다시 빌드하세요.
+- `SimaDecode`, `H264Decode` 및 디코딩 입력 그룹은 이제 노드 생성 시 다음 설정을 거부합니다. 오류는 `misconfig.option_out_of_range`를 담은 `NeatError`(Python에서는 `pyneat.NeatError`)입니다. `catch` 및 `except` 절을 업데이트하십시오.
+  - `raw_output`을 사용할 때 `SimaDecode`에서는 NV12, I420, NV16(JPEG/MJPEG만) 이외, `H264Decode`에서는 NV12, I420 이외의 `out_format`. 이전에는 `SimaDecode`가 그래프 빌드 시 `std::invalid_argument`(Python에서는 `ValueError`)를 던졌고, `H264Decode`는 디코더가 NV12를 출력하는데도 이를 받아들였습니다. `H264Decode`는 대소문자에 관계없이 NV12와 I420을 받으며, `YUV420`과 `YUV420P`는 I420의 다른 이름입니다. 이제 I420으로도 디코딩합니다. 이제 모든 `FormatSpec`에서 `YUV420P`는 I420을 뜻합니다. 이전에는 형식 미지정으로 처리되어 `SimaDecode`가 NV12로 디코딩했습니다. `raw_output`을 사용하지 않는 `H264Decode`는 이제 `FormatSpec`과 같은 표기로 형식을 지정하므로 소문자 형식 이름도 사용할 수 있습니다.
+  - 2~100 범위를 벗어난 양수 디코더 `num_buffers`와 `input_buffers`(0 이하는 디코더 기본값). 이전에는 디코더가 이 값을 무시했습니다.
+- `SimaEncode`는 실행을 시작할 때 하드웨어 인코더 제한을 벗어난 프레임 크기를 거부합니다. H.264는 128x96 미만, H.265는 256x128 미만, MJPEG는 32x32 미만이거나 너비가 16의 배수가 아닌 경우, 4096을 넘는 크기(MJPEG 높이는 8192), H.264 또는 H.265의 홀수 크기가 해당합니다. 이 크기 중 일부는 이전에는 인코딩되었습니다. 표는 'Hardware encoding' in the node documentation을 참조하십시오.
+- 디코더 또는 인코더 다음 요소가 caps를 거부하면(not-negotiated) 이제 실행이 `misconfig.media_caps`로 실패합니다.
 
 ### 출력 배치 {#v070-output-placement}
 
@@ -27,6 +32,17 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 
 - C++과 PyNeat의 `RunAdvancedOptions::prepare_output_cpu_visible`은 사용이 권장되지 않으며 1.0에서 제거됩니다. 이 필드는 설정하지 마세요. 출력 텐서를 매핑할 때 Core가 CPU 접근에 필요한 동기화를 처리합니다.
 - C++과 PyNeat의 `InputOptions::memory_policy`와 `InputMemoryPolicy`는 사용이 권장되지 않으며 향후 릴리스에서 제거됩니다. 새 그래프에서는 입력 메모리 할당을 Core에 맡기세요. 기존 재정의와 저장된 그래프는 마이그레이션 기간 동안 계속 지원됩니다.
+- `decoder_tuning`과 `memory_opt`(`RtspDecodedInputOptions`에서는 `decoder_memory_opt`)는 코덱 인터페이스에 튜닝 설정이 없으므로 더 이상 사용되지 않으며 효과가 없습니다. 설정하면 각각 프로세스마다 경고를 한 번 출력합니다. `decoder_tuning`은 계속 검증됩니다. 이 옵션을 제거하십시오.
+
+### 디코더 {#v070-decoder}
+
+- 새 `SimaDecodeOptions::dpb_mode`(`RtspDecodedInputOptions::decoder_dpb_mode`, `pyneat`에는 둘 다 있음)는 디코더 DPB 모드 `normal` 또는 `no-reordering`을 요청하며 `dpb-mode`로 `neatdecoder`에 전달됩니다. 이것은 요청입니다. `no-reordering`은 H.264 스트림이 재정렬이 없다고 선언한 경우에만 적용되며, 그렇지 않으면 디코더는 경고와 함께 일반 모드로 동작합니다. HEVC와 다른 코덱은 이 경고를 제외하고 변경되지 않습니다. `dpb-mode` 속성이 없는 `neatdecoder`는 파이프라인 파싱에 실패하므로, 이 속성이 있는 스케줄러에서만 사용하십시오.
+
+### 진단 {#v070-diagnostics}
+
+- Neat GStreamer 요소(`neat*`, `sima*`)의 WARNING은 요소와 텍스트 조합당 한 번, 파이프라인마다 처음 64개 조합까지 `[WARN] <element>: <text>` 형식으로 stderr에 출력되고 `GraphReport::bus`에 보관됩니다. 이 bus는 모든 ERROR와 그 밖의 메시지 중 처음 64개와 마지막 192개를 보관하고, 생략한 개수는 `DROPPED` 항목 하나로 표시합니다. 앱은 실행이 실패하면 `NeatError::report()` 또는 `PullError::report`에서 이 bus를 읽습니다. 원시 포인터, 소스 경로 또는 `gst_`를 포함하거나, 240바이트를 넘거나, 여러 줄인 텍스트는 출력되지 않으며, URL 자격 증명은 가려집니다.
+- 이런 요소의 구성 오류에 구조화된 이유가 없거나 비슷한 필터가 그 이유를 거부하면, 위 필터가 허용하는 경우 요소의 메시지가 `io.parse` 진단의 `Reason:` 줄에 표시됩니다.
+- 스트림에 대한 디코더 권장값보다 작은 명시적 디코더 `num_buffers`(최솟값보다 작은 경우 포함)는 경고를 한 번 출력하고 디코딩하지만, 디코딩이 오류 없이 멈출 수 있습니다. `num_buffers`를 설정하지 않은 상태(`-1`)로 두거나 권장값 이상을 사용하십시오.
 
 ## 0.6.2 {#v062}
 

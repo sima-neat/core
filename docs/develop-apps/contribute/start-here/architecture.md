@@ -1696,10 +1696,11 @@ stalling first.
 `nodes::UsbCameraInput` is `v4l2src io-mode=dmabuf-import`, a JPEG capsfilter,
 `neatcapturepool`, an `identity` that drops frames the driver flags as corrupted,
 and an optional queue. `neatcapturepool` answers the camera's allocation query
-with CMA DMA-BUFs, so the camera captures each encoded JPEG frame into memory
-that `neatdecoder` reads in place, with no copy between capture and decode. The
-frames can feed both `VideoSender` passthrough (MJPEG) and `SimaDecode` (MJPEG),
-which decodes to the camera's native layout, NV12 for 4:2:0 and NV16 for 4:2:2.
+with CMA DMA-BUFs, so the camera captures each encoded JPEG frame into CMA
+memory, and `neatdecoder` copies each frame into one of its registered decoder
+inputs. The frames can feed both `VideoSender` passthrough (MJPEG) and
+`SimaDecode` (MJPEG), which decodes to the camera's native layout, NV12 for
+4:2:0 and NV16 for 4:2:2.
 
 An MJPEG `VideoSender` is the internal `JpegRtpUdpSink` (`neatjpegudpsink`) alone
 when that factory is registered, and `JpegParse`, `JpegPacketize` (`rtpjpegpay`) and

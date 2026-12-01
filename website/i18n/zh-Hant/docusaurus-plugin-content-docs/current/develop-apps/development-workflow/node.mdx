@@ -160,13 +160,21 @@ H.265 解碼器需要 `codec_name=hevc`、`profile=Main` 和 `pix_fmt=yuv420p`�
 
 只有需要覆寫上游尺寸或影格率時，才使用 `dec_width`、`dec_height` 與
 `dec_fps`；`-1` 代表由上游決定。這些選項不會預留解碼器容量。
-Core 會將明確的 `num_buffers` 值傳給解碼器，由解碼器套用硬體集區要求；`-1` 保留解碼器原則。
+Core 會將明確的 `num_buffers` 值傳給解碼器，解碼器會直接使用該值，只會將超過編解碼器上限的數量調低；`-1` 保留解碼器原則。
+`num_buffers` 與 `input_buffers` 必須介於 2 至 100，或設為 0 以下（例如 `-1`）以使用解碼器預設值；其他值會使節點在建立時以 `misconfig.option_out_of_range` 拒絕。解碼器最多使用 64 個輸入與 50 個輸出（AV1 為 32 個）：較大的 `input_buffers` 會被調低且不發出警告，較大的 `num_buffers` 則會調低並發出警告。
 
-將 `decoder_tuning` 留空可保留外掛程式預設值。明確值（包括
-`default` 與 `auto`）會與 `memory_opt` 和緩衝區數量覆寫一起傳給外掛程式，讓解碼器套用調校優先順序。
-標準預設組態為 `auto`、`default`、`low-memory` 與 `throughput-low-latency`，也接受解碼器的別名，例如 `low_memory` 與 `throughput`。比對時忽略大小寫與前後空白；任何其他非空值都會使 `SimaDecode` 與 `RtspDecodedInput` 在建立時以 `misconfig.option_out_of_range` 拒絕。
-`throughput-low-latency` 會停用解碼影像重新排序，720p 以下使用命令深度一，
-更大影格使用深度二。只適用於沒有 B 影格的串流；一般串流請維持未設定調校。
+明確設定且低於該串流解碼器建議數量的 `num_buffers`（包括低於最小值者）會讓解碼器發出一次警告，並以該數量解碼，但解碼可能停止且不會回報錯誤。Core 會將 Neat 元素（`neat*`、`sima*`）的警告以 `[WARN] <element>: <text>` 輸出到 stderr，並保留在 `GraphReport::bus` 中。請將 `num_buffers` 保持未設定（`-1`），或至少使用建議數量。
+
+`decoder_tuning` 與 `memory_opt` 已棄用且沒有作用：編解碼器介面沒有調校設定。
+兩者設定時每個處理序各警告一次，且不會傳給解碼器。
+`decoder_tuning` 仍會驗證：接受預設組態 `auto`、`default`、`low-memory` 與 `throughput-low-latency`，以及其別名，例如 `low_memory` 與 `throughput`。比對時忽略大小寫與前後空白；任何其他非空值都會使 `SimaDecode` 與 `RtspDecodedInput` 在建立時以 `misconfig.option_out_of_range` 拒絕。
+
+`dpb_mode`（在 `RtspDecodedInputOptions` 中為 `decoder_dpb_mode`）用於請求解碼器的 DPB 模式：
+`""`（解碼器預設值）、`normal` 或 `no-reordering`，不分大小寫，並忽略前後空白。其他任何值都會使
+`SimaDecode` 與 `RtspDecodedInput` 在建立時以 `misconfig.option_out_of_range` 拒絕。此值會以
+`dpb-mode` 傳送給 `neatdecoder`。這是一項請求：對 H.264 而言，只有在串流宣告沒有重新排序時才會採用
+`no-reordering`；否則解碼器以一般模式執行並輸出警告。除這項警告外，HEVC 與其他編解碼器不受影響。
+沒有 `dpb-mode` 屬性的 `neatdecoder` 會導致管線解析失敗，因此請僅在搭配相符的排程器時設定此選項。
 
 `nodes::JpegDecode()` 以及 `pyneat.nodes.jpeg_decode()` 是獨立的 CPU/GStreamer
 JPEG 解碼節點。將它們用於簡單的 CPU 影像管線。不要將它們用於模型預處理之前的原生 MJPEG 視訊解碼。
@@ -728,6 +736,16 @@ encode.fps = 30
 encode.quality = 80
 graph.add(pyneat.nodes.sima_encode(encode))
 ```
+
+硬體編碼器的尺寸限制（編碼開始前由編解碼器檢查；超出範圍的尺寸會使執行失敗）：
+
+| 編解碼器 | 最小尺寸 | 最大尺寸 | 其他規則 |
+|---|---|---|---|
+| H.264 | 128x96 | 4096x4096 | 寬度與高度為偶數 |
+| H.265 | 256x128 | 4096x4096 | 寬度與高度為偶數 |
+| MJPEG | 32x32 | 4096x8192 | 寬度為 16 的倍數，高度為偶數 |
+
+寬度超過 2048 的影格會使用兩個編碼器核心。編碼器接受 8 位元 4:2:0 輸入。
 
 編碼開始時會從輸入影格取得解析度。編碼器不會縮放影格；要編碼不同解析度，請開始新的執行。
 輸入尺寸必須為正偶數。

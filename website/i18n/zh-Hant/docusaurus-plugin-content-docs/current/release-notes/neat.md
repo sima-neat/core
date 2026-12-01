@@ -13,7 +13,12 @@ SiMa.ai Neat Library 的版本資訊。
 
 - Neat Library 的 C++ ABI 現在是 8（`libsima_neat.so.8`）。`UsbCameraInputOptions`、`UsbCameraInfo`、`PreprocOptions`、`ColorConvertOptions` 和 `SimaEncodeOptions` 新增了欄位，且 `usb_camera_info()` 以傳值方式傳回變大的 `UsbCameraInfo`，因此只使用 MJPEG 攝影機的 C++ 應用程式也會受到影響。請使用相符的標頭及執行階段套件，重新建置 C++ 應用程式、外掛程式和 Python 繫結；原始碼不需要修改。請勿重複使用 ABI 7 的二進位檔（0.6.2），也不要新增相容性符號連結。
 - `SimaBEVPool` 一律輸出密集的 NHWC `[1,nX,nY,nZ*C]` 張量，BEV 模型可直接將其作為輸入。`SimaBEVPoolOptions::output_storage` 與 `pyneat.SimaBEVPoolOptions.output_storage` 已連同其所選的 NCHW 輸出一併移除；若需要 NCHW，請自行轉置 bev。請在軸 3 上縮減 bev 的通道，例如 `SimaArgMaxOptions::axis = 3`。`SimaBEVPoolOptions` 的佈局在 ABI 8（`libsima_neat.so.8`）中變更：請使用相符的標頭重新建置 C++ 應用程式、外掛程式與 Python 繫結。
-- Neat Library 的 C++ ABI 現在是 8（`libsima_neat.so.8`）。`OutputOptions` 和 `Model::RouteOptions` 新增了欄位。請使用相符的標頭及執行階段套件，重新建置 C++ 應用程式、外掛程式與 Python 繫結。
+- Neat Library 的 C++ ABI 現在是 8（`libsima_neat.so.8`）。`OutputOptions`、`Model::RouteOptions`、`SimaDecodeOptions` 和 `RtspDecodedInputOptions` 新增了欄位，因此 `SimaDecode` 也變大了。請使用相符的標頭及執行階段套件，重新建置 C++ 應用程式、外掛程式與 Python 繫結。
+- `SimaDecode`、`H264Decode` 與解碼輸入群組現在會在建立節點時拒絕下列設定，錯誤為帶有 `misconfig.option_out_of_range` 的 `NeatError`（Python 中為 `pyneat.NeatError`）；請更新 `catch` 與 `except` 子句：
+  - 使用 `raw_output` 時，`SimaDecode` 上 NV12、I420、NV16（僅 JPEG/MJPEG）以外，以及 `H264Decode` 上 NV12、I420 以外的 `out_format`。先前 `SimaDecode` 會在建置圖時擲出 `std::invalid_argument`（Python 中為 `ValueError`），而 `H264Decode` 會接受它，儘管解碼器輸出的是 NV12。`H264Decode` 接受不分大小寫的 NV12 與 I420，`YUV420` 與 `YUV420P` 為 I420 的別名，且現在可解碼為 I420。現在 `YUV420P` 在所有 `FormatSpec` 中都代表 I420；先前它代表未指定格式，`SimaDecode` 會解碼為 NV12。未使用 `raw_output` 的 `H264Decode` 現在以與 `FormatSpec` 相同的寫法指定格式，因此小寫的格式名稱也可使用。
+  - 超出 2 至 100 的正數解碼器 `num_buffers` 與 `input_buffers`（0 以下使用解碼器預設值）。先前解碼器會忽略這些值。
+- `SimaEncode` 會在執行開始時拒絕超出硬體編碼器限制的影格尺寸：H.264 小於 128x96、H.265 小於 256x128、MJPEG 小於 32x32 或寬度不是 16 的倍數、任何大於 4096 的尺寸（MJPEG 高度為 8192），以及 H.264 或 H.265 的奇數尺寸。其中部分尺寸以前可以編碼。表格請見 'Hardware encoding' in the node documentation。
+- 解碼器或編碼器之後的元素拒絕 caps（not-negotiated）時，執行現在會以 `misconfig.media_caps` 失敗。
 
 ### 輸出配置 {#v070-output-placement}
 
@@ -27,6 +32,17 @@ SiMa.ai Neat Library 的版本資訊。
 
 - C++ 和 PyNeat 的 `RunAdvancedOptions::prepare_output_cpu_visible` 已棄用，並將於 1.0 移除。請勿設定此欄位。Core 會在對應輸出張量時處理 CPU 存取所需的同步。
 - C++ 和 PyNeat 的 `InputOptions::memory_policy` 和 `InputMemoryPolicy` 已棄用，將於未來版本移除。在新圖中，請讓 Core 選擇如何配置輸入記憶體。移轉期間仍支援現有的覆寫設定和已儲存的圖。
+- `decoder_tuning` 與 `memory_opt`（在 `RtspDecodedInputOptions` 上為 `decoder_memory_opt`）已棄用且沒有作用，因為編解碼器介面沒有調校設定。設定時每個處理序各警告一次。`decoder_tuning` 仍會驗證。請移除這些選項。
+
+### 解碼器 {#v070-decoder}
+
+- 新增的 `SimaDecodeOptions::dpb_mode`（`RtspDecodedInputOptions::decoder_dpb_mode`；`pyneat` 兩者皆有）用於請求解碼器的 DPB 模式 `normal` 或 `no-reordering`，並以 `dpb-mode` 傳送給 `neatdecoder`。這是一項請求：只有在 H.264 串流宣告沒有重新排序時才會採用 `no-reordering`，否則解碼器以一般模式執行並輸出警告。除這項警告外，HEVC 與其他編解碼器不受影響。沒有 `dpb-mode` 屬性的 `neatdecoder` 會導致管線解析失敗，因此僅在排程器具有此屬性時使用。
+
+### 診斷 {#v070-diagnostics}
+
+- Neat GStreamer 元素（`neat*`、`sima*`）的 WARNING 會以 `[WARN] <element>: <text>` 輸出到 stderr，每個元素與文字組合各一次，每條管線最多前 64 組，並保留在 `GraphReport::bus` 中；此 bus 會保留所有 ERROR，以及其他訊息的前 64 則與最後 192 則，並以一則 `DROPPED` 項目列出省略的數量。執行失敗時，應用程式可從 `NeatError::report()` 或 `PullError::report` 讀取此 bus。含有原始指標、原始碼路徑或 `gst_`、超過 240 位元組或多於一行的文字不會輸出；URL 中的憑證會被遮蔽。
+- 此類元素的組態錯誤若未帶結構化原因，或其原因遭類似的過濾條件拒絕，則在上述過濾條件允許時，會將元素的訊息顯示為 `io.parse` 診斷的 `Reason:` 行。
+- 明確設定且低於該串流解碼器建議數量的解碼器 `num_buffers`（包括低於最小值者）會發出一次警告並解碼，但解碼可能停止且不會回報錯誤。請將 `num_buffers` 保持未設定（`-1`），或至少使用建議數量。
 
 ## 0.6.2 {#v062}
 
@@ -97,7 +113,7 @@ SiMa.ai Neat Library 的版本資訊。
 - C++ 和 Python 可透過 `SimaDecode` 與 `RtspDecodedInput` 使用原生 H.265/HEVC 解碼。`RtspEncodedInput` 無需解碼即可提供已剖析的 H.265 存取單元。H.265 輸入必須使用 HEVC Main 設定檔、8 位元、4:2:0。編解碼器選擇器接受 `H265` 和 `HEVC`；H.264 選擇器也接受 `AVC`。`FormatTag` / `pyneat.Format` 在編碼資料的圖邊界接受相同別名，並仍序列化為 `H264` 和 `H265`。
 - `VideoSender` 透過 `VideoSenderOptions::Passthrough(codec)` / `pyneat.VideoSenderOptions.passthrough(codec)`，將已編碼的 H.264 或 H.265 以 RTP over UDP 轉送，全程不重新編碼。H.265 預設使用 RTP 負載類型 98；H.264 維持 96。`H264RtpUdpFromEncoded()` 已棄用，請改用 `Passthrough(RtspCodec::H264)`。
 - 若原始 `VideoSender` 輸入是相容的 DMA 支援 NV12，且已安裝的編碼器宣告 `input-layout-aware=true`，現在會自動省略格式轉換。既有的編碼器輸入邊界會在最終編碼器儲存空間中準備其他原始輸入。`H264RtpUdpFromRaw(...)` C++ 與 Python API 維持不變。
-- `InputMemoryPolicy::Auto` 區分偏好的配置與必要的輸入儲存空間。偏好裝置的路徑會保留呼叫端擁有的 `Tensor` 與 `Sample` 儲存空間，而不經由 CPU 影像轉換。相容的 DMA-BUF 輸入維持零複製；既有 CPU 輸入仍可能需要在裝置輸入處實體化。明確的 EV74／DMS0 輸入要求仍會執行。
+- `InputMemoryPolicy::Auto` 區分偏好的設定與必要的輸入儲存空間。偏好裝置的路徑會保留呼叫端擁有的 `Tensor` 與 `Sample` 儲存空間，而不經由 CPU 影像轉換。相容的 DMA-BUF 輸入維持零複製；既有 CPU 輸入仍可能需要在裝置輸入處實體化。明確的 EV74／DMS0 輸入要求仍會執行。
 - RTSP 輸入使用 `RtspEncodedInputOptions` 和 `RtspDecodedInputOptions` 上單一且不依賴編解碼器的 `payload_type` 欄位來選擇 RTP 負載類型：`-1` 選擇編解碼器預設值（H.264/H.265 為 96，MJPEG 為 26）、`0` 停用負載篩選，而正值則選擇指定的負載。`RtspEncodedInputOptions::h264_payload_type` 和 `mjpeg_payload_type` 已棄用；若它們改變解析後的負載，執行階段會發出一次警告。
 - 一般的 `build()` 現在會針對符合條件的即時扇入自動選擇融合式 lowering。直接編碼的 H.264 或 H.265 `VideoSender` 分支會在解碼前融合，無需將解碼後的影格複製至 CPU。來源、解碼器與傳送端的編解碼器必須一致；不一致的組合仍會留在不同的管線區段中。若要進行即時預覽，請將該邊緣設為 `RealtimeLatestByStream`，讓速度較慢的視訊接收器以新存取單元取代過時的存取單元，而不是對解碼器分支施加背壓。
 

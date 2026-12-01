@@ -13,7 +13,12 @@ SiMa.ai Neat Library のリリースノート。
 
 - Neat Library の C++ ABI は 8（`libsima_neat.so.8`）になりました。`UsbCameraInputOptions`、`UsbCameraInfo`、`PreprocOptions`、`ColorConvertOptions`、`SimaEncodeOptions` にフィールドが追加されました。`usb_camera_info()` は大きくなった `UsbCameraInfo` を値で返すため、MJPEG カメラだけを使う C++ アプリケーションも影響を受けます。対応するヘッダーとランタイムパッケージで C++ アプリケーション、プラグイン、Python バインディングを再ビルドしてください。ソースコードの変更は不要です。ABI 7 のバイナリ（0.6.2）を再利用したり、互換用のシンボリックリンクを追加したりしないでください。
 - `SimaBEVPool` は常に密な NHWC `[1,nX,nY,nZ*C]` テンソルを出力し、BEV モデルはこれをそのまま入力として受け取ります。`SimaBEVPoolOptions::output_storage` と `pyneat.SimaBEVPoolOptions.output_storage` は、それらが選択していた NCHW 出力とともに削除されました。NCHW が必要な場合は、bev を自分で転置してください。bev のチャネルは軸 3 で縮約してください（例: `SimaArgMaxOptions::axis = 3`）。`SimaBEVPoolOptions` のレイアウトは ABI 8（`libsima_neat.so.8`）で変更されます。対応するヘッダーで C++ アプリケーション、プラグイン、Python バインディングを再ビルドしてください。
-- Neat Library の C++ ABI は 8（`libsima_neat.so.8`）になりました。`OutputOptions` と `Model::RouteOptions` にフィールドが追加されました。対応するヘッダーとランタイムパッケージで C++ アプリケーション、プラグイン、Python バインディングを再ビルドしてください。
+- Neat Library の C++ ABI は 8（`libsima_neat.so.8`）になりました。`OutputOptions`、`Model::RouteOptions`、`SimaDecodeOptions`、`RtspDecodedInputOptions` にフィールドが追加されたため、`SimaDecode` も大きくなりました。対応するヘッダーとランタイムパッケージで C++ アプリケーション、プラグイン、Python バインディングを再ビルドしてください。
+- `SimaDecode`、`H264Decode`、およびデコード入力グループは、ノードの作成時に次の設定を拒否するようになりました。エラーは `misconfig.option_out_of_range` を持つ `NeatError`（Python では `pyneat.NeatError`）です。`catch` と `except` の節を更新してください。
+  - `raw_output` を指定した場合の、`SimaDecode` では NV12、I420、NV16（JPEG/MJPEG のみ）以外、`H264Decode` では NV12、I420 以外の `out_format`。以前は `SimaDecode` がグラフのビルド時に `std::invalid_argument`（Python では `ValueError`）をスローし、`H264Decode` はデコーダーが NV12 を出力するにもかかわらずそれを受け付けていました。`H264Decode` は NV12 と I420 を大文字・小文字を問わず受け付け、`YUV420` と `YUV420P` は I420 の別名です。I420 へのデコードも動作するようになりました。`YUV420P` はすべての `FormatSpec` で I420 を表すようになりました。以前はフォーマット未指定として扱われ、`SimaDecode` は NV12 にデコードしていました。`raw_output` を指定しない `H264Decode` は `FormatSpec` と同じ表記でフォーマットを指定するようになったため、小文字のフォーマット名も使用できます。
+  - 2 から 100 の範囲外の正の値のデコーダーの `num_buffers` と `input_buffers`（0 以下はデコーダーのデフォルト）。以前はデコーダーがこれらを無視していました。
+- `SimaEncode` は、実行の開始時にハードウェアエンコーダーの制限を超えるフレームサイズを拒否します。H.264 は 128x96 未満、H.265 は 256x128 未満、MJPEG は 32x32 未満または幅が 16 の倍数でないもの、4096 を超えるサイズ（MJPEG の高さは 8192）、H.264 または H.265 の奇数の寸法が対象です。これらのサイズの一部は以前はエンコードできました。表は 'Hardware encoding' in the node documentation を参照してください。
+- デコーダーまたはエンコーダーの後段の要素がキャップを拒否した場合（not-negotiated）、実行は `misconfig.media_caps` で失敗するようになりました。
 
 ### 出力の配置 {#v070-output-placement}
 
@@ -27,6 +32,17 @@ SiMa.ai Neat Library のリリースノート。
 
 - C++ と PyNeat の `RunAdvancedOptions::prepare_output_cpu_visible` は非推奨になり、1.0 で削除されます。このフィールドは設定しないでください。出力テンソルのマッピング時に、Core が CPU からのアクセスに必要な同期を行います。
 - `InputOptions::memory_policy` と `InputMemoryPolicy` は C++ と PyNeat で非推奨になり、将来のリリースで削除されます。新しいグラフの入力メモリ割り当ては Core に任せてください。既存の明示的な設定と保存済みグラフは移行期間中もサポートされます。
+- `decoder_tuning` と `memory_opt`（`RtspDecodedInputOptions` では `decoder_memory_opt`）は非推奨で、コーデックインターフェースにチューニング設定がないため効果はありません。設定するとそれぞれプロセスごとに警告を一度出力します。`decoder_tuning` は引き続き検証されます。これらを削除してください。
+
+### デコーダー {#v070-decoder}
+
+- 新しい `SimaDecodeOptions::dpb_mode`（`RtspDecodedInputOptions::decoder_dpb_mode`。`pyneat` には両方あります）は、デコーダーの DPB モード `normal` または `no-reordering` を要求し、`dpb-mode` として `neatdecoder` に送られます。これは要求です。`no-reordering` は、H.264 ストリームが並べ替えなしと宣言している場合にのみ適用され、それ以外の場合、デコーダーは警告付きで通常モードで動作します。HEVC とその他のコーデックは、この警告を除いて変更されません。`dpb-mode` プロパティを持たない `neatdecoder` ではパイプラインの解析が失敗するため、このプロパティを持つスケジューラーでのみ使用してください。
+
+### 診断 {#v070-diagnostics}
+
+- Neat の GStreamer 要素（`neat*`、`sima*`）の WARNING は、要素とテキストの組み合わせにつき一度、パイプラインごとに最初の 64 組まで `[WARN] <element>: <text>` として stderr に出力され、`GraphReport::bus` に保持されます。この bus はすべての ERROR と、それ以外のメッセージの最初の 64 件と最後の 192 件を保持し、省略した件数を 1 件の `DROPPED` エントリーで示します。アプリは実行が失敗したときに、`NeatError::report()` または `PullError::report` からこの bus を読み取ります。生のポインター、ソースパス、`gst_` を含むテキスト、240 バイトを超えるテキスト、複数行のテキストは出力されません。URL の認証情報は伏せられます。
+- そのような要素の構成エラーに構造化された理由がない場合、または同様のフィルターがその理由を拒否した場合は、上記のフィルターが許可すれば、要素のメッセージが `io.parse` 診断の `Reason:` 行として示されます。
+- ストリームに対するデコーダーの推奨数より少ない明示的なデコーダーの `num_buffers`（最小数より少ない場合を含む）では、警告を一度出してデコードしますが、デコードはエラーなしで停止することがあります。`num_buffers` を未設定（`-1`）のままにするか、推奨数以上を使用してください。
 
 ## 0.6.2 {#v062}
 

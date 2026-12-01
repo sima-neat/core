@@ -736,20 +736,26 @@ RTSP 解碼群組在 C++ 與 Python 中提供相同的解碼器控制選項：
 
 | `RtspDecodedInputOptions` 欄位 | 預設值 | 用途 |
 | --- | --- | --- |
-| `decoder_input_buffers` | `-1` | 壓縮輸入緩衝區數量；不設定時採用執行階段預設值。 |
-| `num_buffers` | `-1` | 解碼輸出集區數量；不設定時自動決定大小。 |
-| `decoder_tuning` | `""` | 選用的解碼器預設組態，例如 `throughput-low-latency`。 |
-| `decoder_memory_opt` | `false` | 舊版記憶體預設組態；明確設定的 `decoder_tuning` 優先。 |
+| `decoder_input_buffers` | `-1` | 壓縮輸入集區數量，2 至 100；不設定時採用解碼器預設值。 |
+| `num_buffers` | `-1` | 解碼輸出集區數量，2 至 100；不設定時採用解碼器預設值。 |
+| `decoder_tuning` | `""` | 已棄用且沒有作用：會驗證，設定時警告一次。 |
+| `decoder_memory_opt` | `false` | 已棄用且沒有作用：設為 true 時警告一次。 |
+| `decoder_dpb_mode` | `""` | DPB 模式請求：`normal` 或 `no-reordering`；留空則使用解碼器預設值。 |
 
-即使使用調校預設組態，正值的數量覆寫仍然有效。使用 `-1` 表示未設定數量；舊版的非正值也會讓屬性維持未設定。`throughput-low-latency` 預設組態會停用重新排序，因此串流必須相容，且不能需要 B 影格顯示順序重排。輸入數量不會設定位元組容量。
-這些控制項已存在於 `SimaDecodeOptions` 中，名稱為 `input_buffers`、
+使用 `-1` 表示未設定數量；舊版的非正值也會讓屬性維持未設定。超出 2 至 100 的正數數量會使群組在建立時以 `misconfig.option_out_of_range` 拒絕。解碼器最多使用 64 個輸入與 50 個輸出（AV1 為 32 個）：較大的 `decoder_input_buffers` 會被調低且不發出警告，較大的 `num_buffers` 則會調低並發出警告。輸入數量不會設定位元組容量。
+編解碼器介面沒有調校設定，因此不會將 `decoder_tuning` 與 `decoder_memory_opt` 傳給解碼器。
+這些控制項也存在於 `SimaDecodeOptions` 中，名稱為 `input_buffers`、
 `num_buffers`、`decoder_tuning` 和 `memory_opt`。
+
+`decoder_dpb_mode`（在 `SimaDecodeOptions` 中為 `dpb_mode`）是一項請求，會以 `dpb-mode` 傳送給
+`neatdecoder`。對 H.264 而言，只有在串流宣告沒有重新排序時才會採用 `no-reordering`；否則解碼器以
+一般模式執行並輸出警告。除這項警告外，HEVC 與其他編解碼器不受影響。沒有 `dpb-mode` 屬性的
+`neatdecoder` 會導致管線解析失敗。
 
 ```python
 source = pyneat.RtspDecodedInputOptions()
 source.url = "rtsp://camera/stream"
 source.decoder_input_buffers = 2
-source.decoder_tuning = "throughput-low-latency"
 # Leave num_buffers at -1 to use automatic output sizing.
 app.add(pyneat.groups.rtsp_decoded_input(source))
 ```

@@ -13,7 +13,12 @@ Release notes for the SiMa.ai Neat Library.
 
 - The Neat Library C++ ABI is now 8 (`libsima_neat.so.8`). `UsbCameraInputOptions`, `UsbCameraInfo`, `PreprocOptions`, `ColorConvertOptions` and `SimaEncodeOptions` gained fields, and `usb_camera_info()` returns the larger `UsbCameraInfo` by value, so C++ applications that only use MJPEG cameras are affected too. Rebuild C++ applications, plugins and Python bindings with matching headers and runtime packages; source code needs no changes. Do not reuse ABI 7 binaries (0.6.2) or add compatibility symlinks.
 - `SimaBEVPool` always publishes a dense NHWC `[1,nX,nY,nZ*C]` tensor, which a BEV model takes as its input. `SimaBEVPoolOptions::output_storage` and `pyneat.SimaBEVPoolOptions.output_storage` are removed, with the NCHW output they selected; transpose the bev yourself if you need NCHW. Reduce the bev's channels over axis 3, for example with `SimaArgMaxOptions::axis = 3`. `SimaBEVPoolOptions` changes layout under ABI 8 (`libsima_neat.so.8`): rebuild C++ applications, plugins and Python bindings against matching headers.
-- The Neat Library C++ ABI is now 8 (`libsima_neat.so.8`). `OutputOptions` and `Model::RouteOptions` gained fields. Rebuild C++ applications, plugins, and Python bindings with matching headers and runtime packages.
+- The Neat Library C++ ABI is now 8 (`libsima_neat.so.8`). `OutputOptions`, `Model::RouteOptions`, `SimaDecodeOptions` and `RtspDecodedInputOptions` gained fields, so `SimaDecode` is larger too. Rebuild C++ applications, plugins, and Python bindings with matching headers and runtime packages.
+- `SimaDecode`, `H264Decode` and the decoded input groups now refuse these settings when the node is created, with a `NeatError` (`pyneat.NeatError` in Python) carrying `misconfig.option_out_of_range`; update `catch` and `except` clauses:
+  - With `raw_output`, an `out_format` other than NV12, I420 or (JPEG/MJPEG only) NV16 on `SimaDecode`, or other than NV12 or I420 on `H264Decode`. Before, `SimaDecode` threw `std::invalid_argument` (`ValueError` in Python) when the graph was built, and `H264Decode` accepted it although the decoder output NV12. `H264Decode` takes NV12 and I420 in any letter case, with `YUV420` and `YUV420P` as names of I420, and now decodes to I420. `YUV420P` now names I420 in every `FormatSpec`; before, it meant no format, and `SimaDecode` decoded NV12. Without `raw_output`, `H264Decode` now spells the format as `FormatSpec` does, so a lower-case format works.
+  - Positive decoder `num_buffers` and `input_buffers` outside 2 to 100; 0 or less keeps the decoder default. Before, the decoder ignored them.
+- `SimaEncode` refuses frame sizes outside the hardware encoder's limits when the run starts: H.264 below 128x96, H.265 below 256x128, MJPEG below 32x32 or with a width that is not a multiple of 16, any size above 4096 (MJPEG height 8192), and odd H.264 or H.265 dimensions. Some of these sizes encoded before. See 'Hardware encoding' in the node documentation for the table.
+- When the element after a decoder or encoder refuses its caps (not-negotiated), the run now fails with `misconfig.media_caps`.
 
 ### Output placement {#v070-output-placement}
 
@@ -27,6 +32,17 @@ Release notes for the SiMa.ai Neat Library.
 
 - `RunAdvancedOptions::prepare_output_cpu_visible` is deprecated in C++ and PyNeat and will be removed in 1.0. Leave it unset. Core handles CPU visibility when mapping output tensors.
 - `InputOptions::memory_policy` and `InputMemoryPolicy` are deprecated in C++ and PyNeat and will be removed in a future release. Leave input allocation to Core in new graphs. Existing overrides and saved graphs remain supported during migration.
+- `decoder_tuning` and `memory_opt` (`decoder_memory_opt` on `RtspDecodedInputOptions`) are deprecated and have no effect, because the codec interface has no tuning setting. Each prints one warning per process when set. `decoder_tuning` is still validated. Remove them.
+
+### Decoder {#v070-decoder}
+
+- New `SimaDecodeOptions::dpb_mode` (`RtspDecodedInputOptions::decoder_dpb_mode`; `pyneat` has both) requests a decoder DPB mode, `normal` or `no-reordering`, and is sent to `neatdecoder` as `dpb-mode`. It is a request: `no-reordering` is honoured only when an H.264 stream declares no reordering; otherwise the decoder runs in normal mode with a warning. HEVC and other codecs are unchanged except for the warning. A `neatdecoder` without the `dpb-mode` property fails the pipeline parse, so use the option only with a scheduler that has it.
+
+### Diagnostics {#v070-diagnostics}
+
+- A WARNING from a Neat GStreamer element (`neat*`, `sima*`) is printed to stderr as `[WARN] <element>: <text>`, once per element and text, for the first 64 such pairs per pipeline, and kept in `GraphReport::bus`, which keeps every ERROR and the first 64 and last 192 other messages, with one `DROPPED` entry giving the number left out. An app reads this bus when a run fails, from `NeatError::report()` or `PullError::report`. Texts with a raw pointer, a source path or `gst_`, longer than 240 bytes or of more than one line are not printed; URL credentials are redacted.
+- If a configuration error of such an element has no structured reason, or one that a similar filter refuses, the `Reason:` line of the `io.parse` diagnostic shows the element's message when the filter above allows it.
+- An explicit decoder `num_buffers` below the decoder's recommended count for the stream, including one below its minimum, decodes with one warning and may stall with no error. Leave `num_buffers` unset (`-1`) or use at least the recommended count.
 
 ## 0.6.2 {#v062}
 
