@@ -73,9 +73,9 @@ struct ASRModel::Impl {
         .callbacks = std::move(callbacks),
         .stop = std::move(stop)};
     if (request.audio_file.has_value())
-      return whisper_model->run_model(*request.audio_file, options);
+      return whisper_model->transcribe(*request.audio_file, options);
     const PcmAudio audio = tensor_to_pcm_audio(*request.audio);
-    return whisper_model->run_model_from_pcm(
+    return whisper_model->transcribe_from_pcm(
         std::span<const float>{audio.samples.data(), audio.samples.size()}, audio.sample_rate,
         options);
   }
