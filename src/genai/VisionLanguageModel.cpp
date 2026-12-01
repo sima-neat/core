@@ -108,8 +108,7 @@ struct VisionLanguageModel::Impl {
         llima::ModelOptions{context.options.max_cache_slots});
     if (info.draft_root) {
       llima::VisionLanguageModel draft(*info.draft_root, std::nullopt, std::nullopt,
-                                       std::move(context.draft_files),
-                                       llima::ModelOptions{context.options.max_cache_slots});
+                                       std::move(context.draft_files));
       runtime->set_draft_vlm(&draft);
     }
     tool_call_format = runtime->tool_call_format();
