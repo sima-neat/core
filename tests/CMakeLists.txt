@@ -1303,6 +1303,17 @@ if (NOT supertonic3_batch2_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   set_property(TEST supertonic3_batch2_test APPEND PROPERTY LABELS "e2e;tts")
 endif()
 
+# EdgeTAM: four components and the CPU steps between them track a clicked object through shifted
+# frames. CI prepares the Model Browser edgetam w16a16_w8a16_w16a16_w8a8 component MPKs.
+add_pipeline_test_long(
+  edgetam_tracking_test
+  e2e_testing/edgetam_tracking_test.cpp
+)
+
+if (NOT edgetam_tracking_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+  set_property(TEST edgetam_tracking_test APPEND PROPERTY LABELS "e2e;segmentation")
+endif()
+
 # One executable, one CTest per Model Browser package. CI prepares each package only on the
 # DevKit shard that runs its test (tools/ci/partition_devkit_e2e.py).
 if (NOT model_browser_contract_suite_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
@@ -2898,6 +2909,7 @@ foreach(test
     detr_resnet50_multi_output_test
     rf_detr_small_pipeline_test
     supertonic3_batch2_test
+    edgetam_tracking_test
     preproc_dynamic_renegotiate_test
     graph_migration_legacy_hybrid_graph_stage_model_test
     graph_migration_legacy_yolov8_variant_route_matrix_test
