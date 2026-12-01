@@ -85,9 +85,6 @@ GenAIServer& GenAIServer::operator=(GenAIServer&&) noexcept = default;
 std::string GenAIServer::add_model(std::filesystem::path) {
   throw_genai_unavailable();
 }
-std::string GenAIServer::add_model(std::filesystem::path, GenAIModelOptions) {
-  throw_genai_unavailable();
-}
 std::string GenAIServer::add_model(std::filesystem::path, std::string) {
   throw_genai_unavailable();
 }

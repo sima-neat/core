@@ -2439,13 +2439,6 @@ NB_MODULE(_pyneat_core, m) {
       .def(
           "add_model",
           [](simaai::neat::genai::GenAIServer& server, const std::filesystem::path& model_dir,
-             simaai::neat::genai::GenAIModelOptions model_options) {
-            return server.add_model(model_dir, model_options);
-          },
-          "model_dir"_a, "model_options"_a)
-      .def(
-          "add_model",
-          [](simaai::neat::genai::GenAIServer& server, const std::filesystem::path& model_dir,
              const std::string& served_name) { return server.add_model(model_dir, served_name); },
           "model_dir"_a, "served_name"_a)
       .def(

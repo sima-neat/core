@@ -115,6 +115,10 @@ RUN_TEST("unit_genai_header_compile_surface_test", ([] {
            static_assert(!std::is_copy_constructible_v<GenAIModel>);
            static_assert(std::is_move_constructible_v<GenAIServer>);
            static_assert(!std::is_copy_constructible_v<GenAIServer>);
+           static_assert(requires(GenAIServer& server, const std::filesystem::path& path) {
+             server.add_model(path, {});
+             server.add_model(path, "llm", GenAIModelOptions{});
+           });
 
            auto vlm = static_cast<VisionLanguageModel*>(nullptr);
            auto asr = static_cast<ASRModel*>(nullptr);

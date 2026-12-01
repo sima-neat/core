@@ -34,7 +34,6 @@ public:
   GenAIServer& operator=(const GenAIServer&) = delete;
 
   std::string add_model(std::filesystem::path model_dir);
-  std::string add_model(std::filesystem::path model_dir, GenAIModelOptions model_options);
   std::string add_model(std::filesystem::path model_dir, std::string served_name);
   std::string add_model(std::filesystem::path model_dir, std::string served_name,
                         GenAIModelOptions model_options);

@@ -73,6 +73,9 @@ void check_http(const std::shared_ptr<GenAIModel>& model) {
           "SSE capacity failure did not finish with a typed error");
   require(post("/api/generate", request, 200).at("code") == "cache_capacity_error",
           "Ollama capacity failure did not finish with a typed error");
+  post("/remove_cache", {{"model", 42}, {"cache_id", "a"}}, 400);
+  post("/clear_caches", {{"model", nullptr}}, 400);
+  require(server.kv_cache_count("llm") == 2, "Invalid cache requests changed associations");
   post("/remove_cache", {{"model", "llm"}, {"cache_id", "a"}}, 200);
   require(server.kv_cache_count("alias") == 1, "HTTP removal did not release a slot");
   require(post("/remove_cache", {{"model", "llm"}, {"cache_id", "a"}}, 200).at("removed") == false,
@@ -176,7 +179,8 @@ int main() {
       GenerationRequest image;
       image.prompt = "Name the dominant color.";
       image.system_prompt = "Describe what you see.";
-      for (int i = 0; i < 80; ++i) *image.system_prompt += " Use precise words.";
+      for (int i = 0; i < 80; ++i)
+        *image.system_prompt += " Use precise words.";
       image.max_new_tokens = 24;
       image.cache_id = "red";
       const cv::Mat red(64, 64, CV_8UC3, cv::Scalar(0, 0, 255));

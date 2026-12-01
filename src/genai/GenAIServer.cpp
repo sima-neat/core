@@ -906,12 +906,8 @@ struct GenAIServer::Impl {
   }
 
   std::string add_model(std::filesystem::path model_dir) {
-    return add_model(std::move(model_dir), GenAIModelOptions{});
-  }
-
-  std::string add_model(std::filesystem::path model_dir, GenAIModelOptions model_options) {
     const auto info = internal::inspect_model_directory(model_dir);
-    return add_model(info.package_root, default_served_name(info.root), model_options);
+    return add_model(info.package_root, default_served_name(info.root));
   }
 
   std::string add_model(std::filesystem::path model_dir, std::string served_name) {
@@ -1272,12 +1268,17 @@ struct GenAIServer::Impl {
   void handle_cache(const httplib::Request& req, httplib::Response& res, bool clear_all) {
     set_cors(res);
     try {
-      const auto body = parse_json_body(req);
+      const auto body = nlohmann::json::parse(req.body, nullptr, false);
       if (!body.is_object()) {
         set_error(res, "Cache request body must be a JSON object", 400);
         return;
       }
-      const std::string model_name = body.value("model", std::string{});
+      const auto model_field = body.find("model");
+      if (model_field == body.end() || !model_field->is_string()) {
+        set_error(res, "Cache request requires a string model name", 400);
+        return;
+      }
+      const auto& model_name = model_field->get_ref<const std::string&>();
       auto model = require_model(model_name, res, "Cache");
       if (!model || !require_text_or_vision_model(*model, model_name, res)) {
         return;
@@ -1295,10 +1296,9 @@ struct GenAIServer::Impl {
       }
       const auto cache_id = body.at("cache_id").get<std::string>();
       const bool removed = model->remove_kv_cache(cache_id);
-      set_json(res, {{"status", "ok"},
-                     {"model", model_name},
-                     {"cache_id", cache_id},
-                     {"removed", removed}});
+      set_json(
+          res,
+          {{"status", "ok"}, {"model", model_name}, {"cache_id", cache_id}, {"removed", removed}});
     } catch (const internal::KVCacheBusyError& e) {
       set_error(res, e.what(), 409);
     } catch (const std::invalid_argument& e) {
@@ -1989,11 +1989,6 @@ GenAIServer& GenAIServer::operator=(GenAIServer&&) noexcept = default;
 
 std::string GenAIServer::add_model(std::filesystem::path model_dir) {
   return impl_->add_model(std::move(model_dir));
-}
-
-std::string GenAIServer::add_model(std::filesystem::path model_dir,
-                                   GenAIModelOptions model_options) {
-  return impl_->add_model(std::move(model_dir), model_options);
 }
 
 std::string GenAIServer::add_model(std::filesystem::path model_dir, std::string served_name) {
