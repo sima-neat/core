@@ -1990,13 +1990,12 @@ def test_input_options_automatic_memory_policy_is_quiet():
     pyneat.InputMemoryPolicy.Dms0,
     pyneat.InputMemoryPolicy.SystemMemory,
 ])
-def test_input_options_explicit_memory_policy_warns_and_is_retained(policy, capfd):
+def test_input_options_explicit_memory_policy_warns_and_is_retained(policy):
   options = pyneat.InputOptions()
   with pytest.warns(DeprecationWarning, match=r"InputOptions\.memory_policy is deprecated in 0\.7"):
     options.memory_policy = policy
   assert options.memory_policy == policy
   pyneat.nodes.input("in", options)
-  assert "memory_policy is deprecated" not in capfd.readouterr().err
 
 
 @pytest.mark.parametrize("field,value", [

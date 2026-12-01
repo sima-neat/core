@@ -52,6 +52,14 @@ TensorCompatDims seed_compat_dims_from_spec(const SampleSpec& seed) {
 
 } // namespace
 
+// Compatibility conversion for the deprecated input API.
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4996)
+#else
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#endif
 InputMemoryTarget legacy_input_memory_target(const InputOptions& options) {
   switch (options.memory_policy) {
   case InputMemoryPolicy::Ev74:
@@ -80,6 +88,11 @@ InputMemoryPolicy legacy_input_memory_policy(InputMemoryTarget target) {
   }
   return InputMemoryPolicy::Auto;
 }
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#else
+#pragma GCC diagnostic pop
+#endif
 
 const char* input_memory_target_name(InputMemoryTarget target) {
   switch (target) {

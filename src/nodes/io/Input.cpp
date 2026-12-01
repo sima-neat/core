@@ -1,11 +1,8 @@
 #include "nodes/io/Input.h"
 
-#include "nodes/io/internal/Input.h"
 #include "pipeline/internal/CapsStringUtil.h"
 #include "pipeline/internal/InputMemoryTarget.h"
 
-#include <iostream>
-#include <mutex>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -71,28 +68,12 @@ std::string build_caps_string(const InputOptions& opt) {
 
 } // namespace
 
-Input::Input(InputOptions opt) : Input(std::string{}, std::move(opt)) {}
+Input::Input(InputOptions opt) : opt_(std::move(opt)) {}
 
 Input::Input(std::string name) : endpoint_name_(std::move(name)) {}
 
-Input::Input(std::string name, InputOptions opt) : Input(std::move(name), std::move(opt), true) {}
-
-Input::Input(std::string name, InputOptions opt, bool warn_on_override)
-    : opt_(std::move(opt)), endpoint_name_(std::move(name)) {
-  if (warn_on_override)
-    internal::InputAccess::warn_on_override(opt_.memory_policy);
-}
-
-void internal::InputAccess::warn_on_override(InputMemoryPolicy policy) {
-  if (policy != InputMemoryPolicy::Auto) {
-    static std::once_flag warned;
-    std::call_once(warned, [] {
-      std::cerr
-          << "[WARN] InputOptions::memory_policy is deprecated in 0.7 and will be "
-             "removed in a future release. Leave it unset to let Core choose input allocation.\n";
-    });
-  }
-}
+Input::Input(std::string name, InputOptions opt)
+    : opt_(std::move(opt)), endpoint_name_(std::move(name)) {}
 
 std::string Input::caps_string() const {
   return build_caps_string(opt_);

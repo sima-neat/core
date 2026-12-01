@@ -12,7 +12,6 @@
 
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
-#include "nodes/io/internal/Input.h"
 #include "nodes/sima/Cast.h"
 #include "nodes/sima/CastTess.h"
 #include "nodes/sima/Dequant.h"
@@ -7369,7 +7368,7 @@ namespace {} // namespace
 Model::Runner::Runner(simaai::neat::Run run) : run_(std::move(run)), ingress_names_({"ifm0"}) {}
 
 Model::Runner::Runner(simaai::neat::Run run, const simaai::neat::InputOptions& tensor_input_opt)
-    : Runner(std::move(run), tensor_input_opt, {"ifm0"}) {}
+    : run_(std::move(run)), tensor_input_opt_for_cv_(tensor_input_opt), ingress_names_({"ifm0"}) {}
 
 Model::Runner::Runner(simaai::neat::Run run, const simaai::neat::InputOptions& tensor_input_opt,
                       std::vector<std::string> ingress_names)
@@ -7378,7 +7377,6 @@ Model::Runner::Runner(simaai::neat::Run run, const simaai::neat::InputOptions& t
   if (ingress_names_.empty()) {
     ingress_names_.push_back("ifm0");
   }
-  internal::InputAccess::warn_on_override(tensor_input_opt.memory_policy);
 }
 
 Model::Runner::Runner(simaai::neat::Run run, std::vector<std::string> ingress_names)

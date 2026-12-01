@@ -38,7 +38,7 @@
 #include "pipeline/TensorAdapters.h"
 #include "nodes/groups/internal/VideoSenderRawIngress.h"
 #include "nodes/io/RTSPInput.h"
-#include "nodes/io/internal/Input.h"
+#include "pipeline/internal/InputMemoryTarget.h"
 #include "nodes/rtp/H264CapsFixup.h"
 #include "nodes/sima/Cast.h"
 #include "nodes/sima/CastTess.h"
@@ -623,7 +623,8 @@ void warn_deprecated_use_simaai_pool_json_once() {
 
 InputMemoryPolicy effective_input_memory_policy(const InputOptions& opt) {
   if (!opt.use_simaai_pool && opt.memory_policy == InputMemoryPolicy::Auto) {
-    return InputMemoryPolicy::SystemMemory;
+    return pipeline_internal::legacy_input_memory_policy(
+        pipeline_internal::InputMemoryTarget::SystemMemory);
   }
   return opt.memory_policy;
 }
@@ -866,7 +867,8 @@ InputOptions parse_input_options(const JsonValue::JsonObject& obj) {
     if (deprecated_pool->type == JsonValue::Type::Bool) {
       opt.use_simaai_pool = deprecated_pool->b;
       if (!opt.use_simaai_pool && !memory_policy_value) {
-        opt.memory_policy = InputMemoryPolicy::SystemMemory;
+        opt.memory_policy = pipeline_internal::legacy_input_memory_policy(
+            pipeline_internal::InputMemoryTarget::SystemMemory);
       }
     }
   }
@@ -1881,7 +1883,8 @@ Graph Graph::load(const std::string& path) {
             throw_io_error(error_codes::kIoParse, "Graph::load", path, error.what());
           }
         }
-        node = simaai::neat::internal::InputAccess::create(std::move(opt), endpoint);
+        node = endpoint.empty() ? simaai::neat::nodes::Input(std::move(opt))
+                                : simaai::neat::nodes::Input(endpoint, std::move(opt));
       } else if (kind == "Output") {
         OutputOptions opt;
         if (const JsonValue* output_opt = object_field(nobj, "output_options");

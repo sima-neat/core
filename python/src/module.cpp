@@ -48,7 +48,7 @@
 #include "nodes/io/CameraInput.h"
 #include "nodes/io/UsbCameraInput.h"
 #include "nodes/io/Input.h"
-#include "nodes/io/internal/Input.h"
+#include "pipeline/internal/InputMemoryTarget.h"
 #include "nodes/io/MetadataSender.h"
 #include "nodes/io/UdpOutput.h"
 #include "nodes/common/Caps.h"
@@ -1545,12 +1545,14 @@ NB_MODULE(_pyneat_core, m) {
       .value("Encoded", simaai::neat::PayloadType::Encoded);
   m.attr("InputType") = m.attr("PayloadType");
 
+  using simaai::neat::pipeline_internal::InputMemoryTarget;
+  using simaai::neat::pipeline_internal::legacy_input_memory_policy;
   nb::enum_<simaai::neat::InputMemoryPolicy>(m, "InputMemoryPolicy",
                                              "Deprecated in 0.7. Leave input allocation to Core.")
       .value("Auto", simaai::neat::InputMemoryPolicy::Auto)
-      .value("Ev74", simaai::neat::InputMemoryPolicy::Ev74)
-      .value("Dms0", simaai::neat::InputMemoryPolicy::Dms0)
-      .value("SystemMemory", simaai::neat::InputMemoryPolicy::SystemMemory);
+      .value("Ev74", legacy_input_memory_policy(InputMemoryTarget::Cma))
+      .value("Dms0", legacy_input_memory_policy(InputMemoryTarget::Dms0))
+      .value("SystemMemory", legacy_input_memory_policy(InputMemoryTarget::SystemMemory));
 
   nb::enum_<PullStatus>(m, "PullStatus")
       .value("Ok", PullStatus::Ok)
@@ -4257,18 +4259,14 @@ NB_MODULE(_pyneat_core, m) {
                 "h264_height"_a = -1, "enforce_h264_caps"_a = true);
   nodes_mod.def("h265_depacketize", &simaai::neat::nodes::H265Depacketize, "payload_type"_a = 96,
                 "source_fps"_a = -1);
+  nodes_mod.def("input",
+                static_cast<std::shared_ptr<simaai::neat::Node> (*)(simaai::neat::InputOptions)>(
+                    &simaai::neat::nodes::Input),
+                "options"_a = simaai::neat::InputOptions{});
   nodes_mod.def(
       "input",
-      [](simaai::neat::InputOptions options) -> std::shared_ptr<simaai::neat::Node> {
-        return simaai::neat::internal::InputAccess::create(std::move(options));
-      },
-      "options"_a = simaai::neat::InputOptions{});
-  nodes_mod.def(
-      "input",
-      [](std::string name,
-         simaai::neat::InputOptions options) -> std::shared_ptr<simaai::neat::Node> {
-        return simaai::neat::internal::InputAccess::create(std::move(options), std::move(name));
-      },
+      static_cast<std::shared_ptr<simaai::neat::Node> (*)(std::string, simaai::neat::InputOptions)>(
+          &simaai::neat::nodes::Input),
       "name"_a, "options"_a = simaai::neat::InputOptions{});
   nodes_mod.def(
       "camera_input",

@@ -11,7 +11,6 @@
 #include "graph/nodes/StreamScheduler.h"
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
-#include "nodes/io/internal/Input.h"
 #include "nodes/io/UdpOutput.h"
 #include "nodes/io/internal/JpegRtpUdpSink.h"
 #include "nodes/rtp/H264Depacketize.h"
@@ -3269,8 +3268,8 @@ ExecutionGraphPlan compile_public_graph(const simaai::neat::Graph& public_graph,
     if (!input) {
       continue;
     }
-    auto resolved = simaai::neat::internal::InputAccess::create(
-        pipeline_internal::public_input_options(view, vertex), input->endpoint_name());
+    auto resolved = std::make_shared<simaai::neat::Input>(
+        input->endpoint_name(), pipeline_internal::public_input_options(view, vertex));
     const auto allocation = public_graph.composition_->vertices[vertex].input_allocation;
     if (allocation != pipeline_internal::InputMemoryTarget::Unspecified)
       input_allocations.emplace(resolved.get(), allocation);

@@ -26,10 +26,6 @@
 
 namespace simaai::neat {
 
-namespace internal {
-struct InputAccess;
-}
-
 /**
  * @brief Preprocess metadata template attached to ingress buffers.
  *
@@ -77,10 +73,13 @@ struct PreprocessMetaTemplate {
  * @ingroup nodes_io
  */
 enum class InputMemoryPolicy {
-  Auto = 0,     ///< Let Core infer or choose the default allocation target.
-  Ev74,         ///< Allocate in EV74-visible memory.
-  Dms0,         ///< Allocate in DMS0 memory.
-  SystemMemory, ///< Allocate in plain system memory.
+  Auto = 0, ///< Let Core infer or choose the default allocation target.
+  Ev74 [[deprecated("Leave InputOptions::memory_policy at Auto. This override will be removed "
+                    "in a future release.")]] = 1, ///< Allocate in EV74-visible memory.
+  Dms0 [[deprecated("Leave InputOptions::memory_policy at Auto. This override will be removed "
+                    "in a future release.")]] = 2, ///< Allocate in DMS0 memory.
+  SystemMemory [[deprecated("Leave InputOptions::memory_policy at Auto. This override will be "
+                            "removed in a future release.")]] = 3, ///< Allocate in system memory.
 };
 
 /**
@@ -208,9 +207,6 @@ public:
   std::string caps_string() const;
 
 private:
-  friend struct internal::InputAccess;
-  Input(std::string name, InputOptions opt, bool warn_on_override);
-
   InputOptions opt_;
   std::string endpoint_name_;
 };
