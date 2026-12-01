@@ -41,8 +41,8 @@ struct SimaDecodeOptions {
   int dec_width = -1;       ///< Decoded frame width override; `-1` = upstream-defined.
   int dec_height = -1;      ///< Decoded frame height override; `-1` = upstream-defined.
   int dec_fps = -1;         ///< Decoded frame rate override; `-1` = upstream-defined.
-  int num_buffers = -1;     ///< Output buffer pool size override; `-1` = element default.
-  int input_buffers = -1;   ///< Decoder input buffer count override; `-1` = element default.
+  int num_buffers = -1;     ///< Output pool 2..100, decoder caps at 50; <= 0 = element default.
+  int input_buffers = -1;   ///< Decoder input buffer count: 2..100; <= 0 = element default.
   std::string decoder_tuning; ///< Optional native decoder tuning. Canonical presets: "auto",
                               ///< "default", "low-memory" and "throughput-low-latency"; the
                               ///< decoder's aliases ("low_memory", "memory", "throughput",
@@ -65,6 +65,8 @@ struct SimaDecodeOptions {
  */
 class SimaDecode final : public Node, public OutputSpecProvider {
 public:
+  /// @throws NeatError `misconfig.option_out_of_range`: num_buffers or input_buffers above 0 and
+  /// outside 2..100, an unknown decoder_tuning, or raw_output with an out_format it does not take.
   explicit SimaDecode(SimaDecodeOptions opt = {});
 
   std::string kind() const override {
@@ -90,5 +92,6 @@ private:
 
 namespace simaai::neat::nodes {
 /// Convenience factory for a native `SimaDecode` node.
+/// @throws NeatError as the SimaDecode constructor.
 std::shared_ptr<simaai::neat::Node> SimaDecode(SimaDecodeOptions opt = {});
 } // namespace simaai::neat::nodes

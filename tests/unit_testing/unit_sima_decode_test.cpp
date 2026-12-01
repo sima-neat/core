@@ -9,6 +9,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -59,6 +60,30 @@ void require_element_names(const std::vector<std::string>& actual,
   for (std::size_t i = 0; i < expected.size(); ++i) {
     require(actual[i] == expected[i],
             label + " element name mismatch at index " + std::to_string(i));
+  }
+}
+
+void check_pool_counts_refused_at_construction() {
+  for (const int count : {1, 101, 1000}) {
+    for (const bool input : {false, true}) {
+      simaai::neat::SimaDecodeOptions opt;
+      (input ? opt.input_buffers : opt.num_buffers) = count;
+      require_neat_error([&] { simaai::neat::SimaDecode decode(opt); },
+                         "misconfig.option_out_of_range",
+                         input ? "SimaDecode: input_buffers must be in 2..100"
+                               : "SimaDecode: num_buffers must be in 2..100");
+    }
+    require_neat_error(
+        [&] { simaai::neat::H264Decode decode(2, "NV12", "", true, "", -1, -1, -1, count); },
+        "misconfig.option_out_of_range", "H264Decode: num_buffers must be in 2..100");
+  }
+  for (const int count : {2, 64, 100}) {
+    simaai::neat::SimaDecodeOptions opt;
+    opt.num_buffers = count;
+    opt.input_buffers = count;
+    const std::string fragment = simaai::neat::SimaDecode(opt).backend_fragment(0);
+    require_contains(fragment, "num-buffers=" + std::to_string(count), "pool bound refused");
+    require_contains(fragment, "dec-ip-cnt=" + std::to_string(count), "pool bound refused");
   }
 }
 
@@ -211,6 +236,56 @@ void check_decoder_controls() {
                    "I420 must select decoder conversion");
 }
 
+void check_h264_decode_raw_formats() {
+  // One canonical format, any case, for the check, the fragment and output_spec.
+  for (const auto* format : {"I420", "i420", "YUV420", "yuv420p", "YUV420P", "NV12", "nv12"}) {
+    const simaai::neat::H264Decode decode(2, format, "", true);
+    const bool i420 = std::string(format) != "NV12" && std::string(format) != "nv12";
+    const std::string fragment = decode.backend_fragment(1);
+    const auto spec = decode.output_spec(simaai::neat::OutputSpec{});
+    require(decode.out_format() == (i420 ? "I420" : "NV12") && spec.format == decode.out_format() &&
+                spec.layout == "Planar",
+            std::string("H264Decode canonical format and output_spec for ") + format);
+    if (i420) {
+      require_contains(fragment, "dec-fmt=YUV420P", "H264Decode should map I420 to YUV420P");
+      require_contains(fragment, "zero-copy-output=false", "I420 must select decoder conversion");
+    } else {
+      require_contains(fragment, "dec-fmt=NV12", "H264Decode NV12 must be sent");
+      require_not_contains(fragment, "zero-copy-output", "NV12 keeps the plugin default");
+    }
+  }
+  require_contains(simaai::neat::H264Decode(2, "i420", "", false).backend_fragment(1),
+                   "format=I420", "H264Decode raw_output=false converts to the canonical I420");
+  const std::vector<std::pair<std::string, std::string>> converted = {
+      {"NV16", "NV16"}, {"nv16", "NV16"},   {"RGB", "RGB"},    {"rgb", "RGB"},
+      {"BGR", "BGR"},   {"GRAY8", "GRAY8"}, {"gray", "GRAY8"}, {"YUYV", "YUYV"}};
+  for (const auto& [format, caps_format] : converted) {
+    require_neat_error([&] { simaai::neat::H264Decode decode(2, format, "", true); },
+                       "misconfig.option_out_of_range",
+                       std::string("H264Decode: raw_output supports only NV12 or I420 (or YUV420, "
+                                   "YUV420P), got ") +
+                           format);
+    const std::string converted_legacy =
+        simaai::neat::H264Decode(2, format, "", false).backend_fragment(1);
+    require_contains(converted_legacy, "format=" + caps_format + "\"",
+                     "H264Decode raw_output=false converts to the canonical " + caps_format);
+  }
+}
+
+void check_sima_decode_yuv420p_token() {
+  for (const std::string token : {"YUV420P", "yuv420p"}) {
+    simaai::neat::SimaDecodeOptions options;
+    options.out_format = token;
+    const simaai::neat::SimaDecode decode(options);
+    const std::string fragment = decode.backend_fragment(1);
+    require(options.out_format.tag == simaai::neat::FormatTag::I420 &&
+                decode.output_spec(simaai::neat::OutputSpec{}).format == "I420",
+            "SimaDecode out_format " + token + " must name I420");
+    require_contains(fragment, "dec-fmt=YUV420P", "SimaDecode " + token + " must decode to I420");
+    require_contains(fragment, "zero-copy-output=false", "SimaDecode " + token + " converts");
+  }
+}
+
 void check_unknown_decoder_tuning_is_refused() {
   simaai::neat::SimaDecodeOptions options;
   options.decoder_tuning = "bogus_value";
@@ -241,14 +316,16 @@ void check_invalid_options() {
       "unsupported decode type", "invalid SimaDecode type");
 
   simaai::neat::SimaDecodeOptions unsupported_raw_format;
-  for (const auto format : {simaai::neat::FormatTag::RGB, simaai::neat::FormatTag::NV16}) {
+  for (const auto format : {simaai::neat::FormatTag::RGB, simaai::neat::FormatTag::BGR,
+                            simaai::neat::FormatTag::GRAY8, simaai::neat::FormatTag::YUYV,
+                            simaai::neat::FormatTag::NV16}) {
     unsupported_raw_format.out_format = format;
-    require_throws_with(
-        [&] {
-          simaai::neat::SimaDecode decode(unsupported_raw_format);
-          (void)decode.backend_fragment(2);
-        },
-        "raw_output supports only NV12 or I420", "unsupported raw SimaDecode format");
+    require_neat_error(
+        [&] { simaai::neat::SimaDecode decode(unsupported_raw_format); },
+        "misconfig.option_out_of_range",
+        std::string("SimaDecode: raw_output supports only NV12 or I420 (or NV16 for JPEG/MJPEG), "
+                    "got ") +
+            simaai::neat::format_tag_name(format));
   }
 
   unsupported_raw_format.out_format = simaai::neat::FormatTag::RGB;
@@ -349,12 +426,15 @@ void check_h264_decode_wrapper_compatibility() {
 
 int main() {
   try {
+    check_pool_counts_refused_at_construction();
     check_default_h264_raw_output();
     check_avc_alias_uses_canonical_backend_name();
     check_h265_aliases_use_canonical_backend_name();
     check_jpeg_raw_output_options();
     check_mjpeg_system_memory_output();
     check_decoder_controls();
+    check_h264_decode_raw_formats();
+    check_sima_decode_yuv420p_token();
     check_unknown_decoder_tuning_is_refused();
     check_invalid_options();
     check_mjpeg_native_nv16();
