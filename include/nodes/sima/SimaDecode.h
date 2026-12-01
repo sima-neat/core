@@ -41,8 +41,8 @@ struct SimaDecodeOptions {
   int dec_width = -1;       ///< Decoded frame width override; `-1` = upstream-defined.
   int dec_height = -1;      ///< Decoded frame height override; `-1` = upstream-defined.
   int dec_fps = -1;         ///< Decoded frame rate override; `-1` = upstream-defined.
-  int num_buffers = -1;     ///< Output buffer pool size override; `-1` = element default.
-  int input_buffers = -1;   ///< Decoder input buffer count override; `-1` = element default.
+  int num_buffers = -1;     ///< Output pool 2..100, decoder caps at 50; <= 0 = element default.
+  int input_buffers = -1;   ///< Decoder input buffer count: 2..100; <= 0 = element default.
   std::string decoder_tuning; ///< Optional native decoder tuning. Canonical presets: "auto",
                               ///< "default", "low-memory" and "throughput-low-latency"; the
                               ///< decoder's aliases ("low_memory", "memory", "throughput",
