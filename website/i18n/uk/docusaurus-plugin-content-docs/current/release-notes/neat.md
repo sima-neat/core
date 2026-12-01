@@ -93,6 +93,7 @@ sidebar_position: 3
 
 | Випуск | ABI C++ | Сумісна версія Palette SDK | Примітки |
 | --- | --- | --- | --- |
+| 0.7.0 | — | — | У розробці. |
 | 0.6.2 | 7 | 3.0.0.2 | [Neat Library 0.6.2](https://github.com/sima-neat/core/releases/tag/v0.6.2) |
 | 0.6.1 | 6 | 3.0.0.1 | [Neat Library 0.6.1](https://github.com/sima-neat/core/releases/tag/v0.6.1) |
 | 0.6.0 | 6 | 3.0.0.0 | [Neat Library 0.6.0](https://github.com/sima-neat/core/releases/tag/v0.6.0) |
