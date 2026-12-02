@@ -759,6 +759,7 @@ def test_yolo_model_run_respects_input_format():
   with pytest.raises(pyneat.NeatError) as error:
     detect(bgr, pyneat.PixelFormat.BGR)
   assert error.value.error_code == "misconfig.media_caps"
+  assert "Input tensor is BGR. Preprocessing expects RGB." in str(error.value)
 
 
 def test_tensor_input_model_uses_quantize_frontend_contract():
