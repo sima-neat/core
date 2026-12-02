@@ -143,7 +143,7 @@ CLI 會在執行 MSI 前檢查 Windows OpenSSH、Platform 服務、GStreamer，�
 & "$env:ProgramFiles\SimaPCIeHost\bin\pcie-setup.cmd"
 ```
 
-此工具會從 Platform 的 PCIe 網路介面卡的本機 `10.0.N.1` 位址探索卡片位址。若無法自動探索，請傳入 `-Hosts 10.0.0.2`。每次執行都會記錄卡片目前的 SSH 主機金鑰，因此重新刷寫或更換過的卡片會再次受到信任。`.cmd` 包裝指令碼只會在其自身的 PowerShell 程序中允許執行此已安裝的指令碼，不會變更使用者或電腦的執行原則。
+此工具會從 Platform 的 PCIe 網路介面卡的本機 `10.0.N.1` 位址探索卡片位址。若無法自動探索，請傳入 `-Hosts 10.0.0.2`。首次執行會記錄卡片的 SSH 主機金鑰。若之後卡片提供不同的金鑰，此工具會在要求輸入密碼之前停止。重新刷寫或更換卡片後，請使用 `ssh-keygen -R 10.0.0.2` 移除已儲存的金鑰，再重新執行此工具。`.cmd` 包裝指令碼只會在其自身的 PowerShell 程序中允許執行此已安裝的指令碼，不會變更使用者或電腦的執行原則。
 
 匯入擴充模組前，Python 套件會在預設安裝根目錄和一個 GStreamer 根目錄下尋找 DLL。它會使用 `GSTREAMER_ROOT_X86_64`、`GSTREAMER_1_0_ROOT_MSVC_X86_64` 與預設 x64 GStreamer 位置中第一個包含 GStreamer 的位置；若要選用其他 GStreamer 安裝，請設定 `GSTREAMER_ROOT_X86_64`。若使用其他安裝根目錄，請將 `SIMA_PCIE_HOST_LIBRARY_PATH` 設為包含 PCIe 主機及 GStreamer DLL 的目錄。如果必要的 DLL 已從核准位置以外的地方載入，匯入將會失敗。請先讓安裝版本一致並啟動新程序，不要繼續使用混合的執行階段。
 
@@ -249,7 +249,7 @@ ssh -t -i "$env:USERPROFILE\.ssh\sima_neat_pcie_ed25519" sima@10.0.0.2 "cd /var/
 | 症狀 | 原因 | 處理方式 |
 | --- | --- | --- |
 | SSH 佈建找不到卡片 | 無法連線到卡片，或其管理連線尚未設定 | 在 Ubuntu 上使用 `ping -c 1 10.0.0.2`，或在 Windows 上使用 `Test-Connection -ComputerName 10.0.0.2 -Count 1` 檢查連線，然後執行設定工具，並在 Ubuntu 上加上 `--hosts 10.0.0.2`，或在 Windows 上加上 `-Hosts 10.0.0.2`。 |
-| `REMOTE HOST IDENTIFICATION HAS CHANGED` 或 `Host key verification failed` | 卡片已重新刷寫或更換，因此有新的 SSH 主機金鑰 | 再次執行設定工具。它會記錄卡片目前的金鑰。 |
+| `REMOTE HOST IDENTIFICATION HAS CHANGED` 或 `Host key verification failed` | 卡片已重新刷寫或更換，因此有新的 SSH 主機金鑰 | 若已重新刷寫或更換卡片，請使用 `ssh-keygen -R 10.0.0.2` 移除已儲存的金鑰，再次執行設定工具。 |
 | `Permission denied (publickey)` | 卡片上沒有此主機的 Neat SSH 金鑰 | 執行設定工具，並在 OpenSSH 詢問時輸入卡片的 `sima` 密碼。 |
 | 模型啟動時出現 `missing_builder` | 卡片上未安裝 Neat | 從與主機套件相同的版本[在卡片上安裝 Neat](#install-neat-on-the-card)。 |
 | 模型啟動時出現 `queue_busy` | 卡片上的工作程序仍佔用該佇列，例如主機應用程式結束時未關閉其模型 | 若沒有其他應用程式使用該佇列，請依下方說明停止殘留的工作程序，然後再次啟動模型。 |

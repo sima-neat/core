@@ -128,6 +128,18 @@
       "reason": "Minimum supported offline package version"
     },
     {
+      "path": "docs/getting-started/neat-library/pcie-host.mdx",
+      "line": "`ssh-keygen -R 10.0.0.2`, then run the utility again. The `.cmd` wrapper allows",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
+      "path": "docs/getting-started/neat-library/pcie-host.mdx",
+      "line": "| `REMOTE HOST IDENTIFICATION HAS CHANGED` or `Host key verification failed` | The card was reflashed or replaced and has a new SSH host key | If you reflashed or replaced the card, remove its saved key with `ssh-keygen -R 10.0.0.2`, then run the setup utility again. |",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
       "path": "website/i18n/ja/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
       "line": "  ホストからアクセス可能な状態。カード0のデフォルトアドレスは`10.0.0.2`です。",
       "count": 1,
@@ -141,7 +153,7 @@
     },
     {
       "path": "website/i18n/ja/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
-      "line": "このユーティリティは、PlatformのPCIeネットワークアダプターに割り当てられたローカルの`10.0.N.1`アドレスから、カードのアドレスを検出します。自動検出できない場合は、`-Hosts 10.0.0.2`を指定してください。実行するたびにカードの現在のSSHホストキーを記録するため、再フラッシュまたは交換したカードも再び信頼されます。`.cmd`ラッパーは、自身のPowerShellプロセスに限ってこのインストール済みスクリプトの実行を許可し、ユーザーやマシンの実行ポリシーは変更しません。",
+      "line": "このユーティリティは、PlatformのPCIeネットワークアダプターに割り当てられたローカルの`10.0.N.1`アドレスから、カードのアドレスを検出します。自動検出できない場合は、`-Hosts 10.0.0.2`を指定してください。初回の実行でカードのSSHホストキーを記録します。その後カードが異なるキーを提示した場合、ユーティリティはパスワードを尋ねる前に停止します。カードを再フラッシュまたは交換した場合は、`ssh-keygen -R 10.0.0.2`で保存済みのキーを削除してから、ユーティリティを再度実行してください。`.cmd`ラッパーは、自身のPowerShellプロセスに限ってこのインストール済みスクリプトの実行を許可し、ユーザーやマシンの実行ポリシーは変更しません。",
       "count": 1,
       "reason": "Network address example, not a release version"
     },
@@ -230,6 +242,12 @@
       "reason": "Minimum supported offline package version"
     },
     {
+      "path": "website/i18n/ja/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "| `REMOTE HOST IDENTIFICATION HAS CHANGED`または`Host key verification failed` | カードが再フラッシュまたは交換され、SSHホストキーが新しくなった | カードを再フラッシュまたは交換した場合は、`ssh-keygen -R 10.0.0.2`で保存済みのキーを削除してから、セットアップユーティリティを再度実行します。 |",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
       "path": "website/i18n/ko/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
       "line": "  호스트에서 접근할 수 있습니다. 카드 0의 기본 주소는 `10.0.0.2`입니다.",
       "count": 1,
@@ -243,7 +261,7 @@
     },
     {
       "path": "website/i18n/ko/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
-      "line": "이 유틸리티는 Platform PCIe 네트워크 어댑터의 로컬 `10.0.N.1` 주소에서 카드 주소를 검색합니다. 자동 검색을 사용할 수 없으면 `-Hosts 10.0.0.2`를 전달하세요. 실행할 때마다 카드의 현재 SSH 호스트 키를 기록하므로 다시 플래시하거나 교체한 카드도 다시 신뢰됩니다. `.cmd` 래퍼는 자체 PowerShell 프로세스에서만 설치된 이 스크립트의 실행을 허용하며, 사용자 또는 컴퓨터의 실행 정책은 변경하지 않습니다.",
+      "line": "이 유틸리티는 Platform PCIe 네트워크 어댑터의 로컬 `10.0.N.1` 주소에서 카드 주소를 검색합니다. 자동 검색을 사용할 수 없으면 `-Hosts 10.0.0.2`를 전달하세요. 첫 실행 시 카드의 SSH 호스트 키를 기록합니다. 이후 카드가 다른 키를 제시하면 유틸리티는 암호를 묻기 전에 중지합니다. 카드를 다시 플래시하거나 교체한 경우 `ssh-keygen -R 10.0.0.2`로 저장된 키를 제거한 다음 유틸리티를 다시 실행하세요. `.cmd` 래퍼는 자체 PowerShell 프로세스에서만 설치된 이 스크립트의 실행을 허용하며, 사용자 또는 컴퓨터의 실행 정책은 변경하지 않습니다.",
       "count": 1,
       "reason": "Network address example, not a release version"
     },
@@ -332,6 +350,12 @@
       "reason": "Minimum supported offline package version"
     },
     {
+      "path": "website/i18n/ko/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "| `REMOTE HOST IDENTIFICATION HAS CHANGED` 또는 `Host key verification failed` | 카드를 다시 플래시하거나 교체하여 SSH 호스트 키가 바뀜 | 카드를 다시 플래시하거나 교체했다면 `ssh-keygen -R 10.0.0.2`로 저장된 키를 제거한 다음 설정 유틸리티를 다시 실행하세요. |",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
       "path": "website/i18n/uk/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
       "line": "  доступний із хоста. Адреса для карти 0 за замовчуванням — `10.0.0.2`.",
       "count": 1,
@@ -345,7 +369,7 @@
     },
     {
       "path": "website/i18n/uk/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
-      "line": "Програма знаходить адресу карти за локальною адресою `10.0.N.1` мережевого адаптера PCIe від Platform. Якщо автоматичне виявлення недоступне, передайте `-Hosts 10.0.0.2`. Під час кожного запуску програма записує поточний ключ хоста SSH карти, тож перепрошита або замінена карта знову стає довіреною. Обгортка `.cmd` дозволяє виконувати цей встановлений сценарій лише у власному процесі PowerShell; вона не змінює політику виконання для користувача чи комп’ютера.",
+      "line": "Програма знаходить адресу карти за локальною адресою `10.0.N.1` мережевого адаптера PCIe від Platform. Якщо автоматичне виявлення недоступне, передайте `-Hosts 10.0.0.2`. Під час першого запуску програма записує ключ хоста SSH карти. Якщо згодом карта надасть інший ключ, програма зупиниться, перш ніж запитати пароль. Після перепрошивання або заміни карти видаліть збережений ключ командою `ssh-keygen -R 10.0.0.2`, а потім запустіть програму ще раз. Обгортка `.cmd` дозволяє виконувати цей встановлений сценарій лише у власному процесі PowerShell; вона не змінює політику виконання для користувача чи комп’ютера.",
       "count": 1,
       "reason": "Network address example, not a release version"
     },
@@ -434,6 +458,12 @@
       "reason": "Minimum supported offline package version"
     },
     {
+      "path": "website/i18n/uk/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "| `REMOTE HOST IDENTIFICATION HAS CHANGED` або `Host key verification failed` | Карту перепрошито або замінено, і вона має новий ключ хоста SSH | Якщо ви перепрошили або замінили карту, видаліть її збережений ключ командою `ssh-keygen -R 10.0.0.2`, а потім знову запустіть програму налаштування. |",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
       "path": "website/i18n/zh-Hant/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
       "line": "  可以從主機存取。預設的卡片 0 位址為 `10.0.0.2`。",
       "count": 1,
@@ -447,7 +477,7 @@
     },
     {
       "path": "website/i18n/zh-Hant/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
-      "line": "此工具會從 Platform 的 PCIe 網路介面卡的本機 `10.0.N.1` 位址探索卡片位址。若無法自動探索，請傳入 `-Hosts 10.0.0.2`。每次執行都會記錄卡片目前的 SSH 主機金鑰，因此重新刷寫或更換過的卡片會再次受到信任。`.cmd` 包裝指令碼只會在其自身的 PowerShell 程序中允許執行此已安裝的指令碼，不會變更使用者或電腦的執行原則。",
+      "line": "此工具會從 Platform 的 PCIe 網路介面卡的本機 `10.0.N.1` 位址探索卡片位址。若無法自動探索，請傳入 `-Hosts 10.0.0.2`。首次執行會記錄卡片的 SSH 主機金鑰。若之後卡片提供不同的金鑰，此工具會在要求輸入密碼之前停止。重新刷寫或更換卡片後，請使用 `ssh-keygen -R 10.0.0.2` 移除已儲存的金鑰，再重新執行此工具。`.cmd` 包裝指令碼只會在其自身的 PowerShell 程序中允許執行此已安裝的指令碼，不會變更使用者或電腦的執行原則。",
       "count": 1,
       "reason": "Network address example, not a release version"
     },
@@ -534,6 +564,12 @@
       "line": "選擇適用於目標主機的 0.6.0 或更新版本。",
       "count": 1,
       "reason": "Minimum supported offline package version"
+    },
+    {
+      "path": "website/i18n/zh-Hant/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "| `REMOTE HOST IDENTIFICATION HAS CHANGED` 或 `Host key verification failed` | 卡片已重新刷寫或更換，因此有新的 SSH 主機金鑰 | 若已重新刷寫或更換卡片，請使用 `ssh-keygen -R 10.0.0.2` 移除已儲存的金鑰，再次執行設定工具。 |",
+      "count": 1,
+      "reason": "Network address example, not a release version"
     },
     {
       "path": "docs/getting-started/neat-library/neat-cli.md",

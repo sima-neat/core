@@ -232,10 +232,12 @@ example after you add or replace a card:
 
 The utility discovers a card address from the local `10.0.N.1` address of the
 Platform's PCIe network adapter. Pass `-Hosts 10.0.0.2` when discovery is
-unavailable. Each run records the card's current SSH host key, so a card that
-was reflashed or replaced is trusted again. The `.cmd` wrapper allows this
-installed script for its own PowerShell process only; it does not change the
-user or machine execution policy.
+unavailable. The first run records the card's SSH host key. If the card later
+presents a different key, the utility stops before it asks for the password.
+After you reflash or replace the card, remove the saved key with
+`ssh-keygen -R 10.0.0.2`, then run the utility again. The `.cmd` wrapper allows
+this installed script for its own PowerShell process only; it does not change
+the user or machine execution policy.
 
 The Python package discovers DLLs under the default install root and one
 GStreamer root before importing its extension. It uses the first of
@@ -401,7 +403,7 @@ common cases on Ubuntu and Windows. On Ubuntu the setup utility is
 | Symptom | Cause | What to do |
 | --- | --- | --- |
 | SSH provisioning finds no card | The card is not reachable, or its management link is not configured | Check the link with `ping -c 1 10.0.0.2` on Ubuntu or `Test-Connection -ComputerName 10.0.0.2 -Count 1` on Windows, then run the setup utility with `--hosts 10.0.0.2` on Ubuntu or `-Hosts 10.0.0.2` on Windows. |
-| `REMOTE HOST IDENTIFICATION HAS CHANGED` or `Host key verification failed` | The card was reflashed or replaced and has a new SSH host key | Run the setup utility again. It records the card's current key. |
+| `REMOTE HOST IDENTIFICATION HAS CHANGED` or `Host key verification failed` | The card was reflashed or replaced and has a new SSH host key | If you reflashed or replaced the card, remove its saved key with `ssh-keygen -R 10.0.0.2`, then run the setup utility again. |
 | `Permission denied (publickey)` | The card does not have this host's Neat SSH key | Run the setup utility and enter the card's `sima` password when OpenSSH asks. |
 | `missing_builder` when a model starts | Neat is not installed on the card | [Install Neat on the card](#install-neat-on-the-card) from the same release as the host package. |
 | `queue_busy` when a model starts | A card worker still holds the queue, for example after a host application ended without closing its model | If no other application uses that queue, stop the leftover worker as shown below, then start the model again. |

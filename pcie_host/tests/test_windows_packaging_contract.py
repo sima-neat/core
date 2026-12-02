@@ -445,22 +445,31 @@ class WindowsPackagingContract(unittest.TestCase):
                      source.count("-o $knownHostsOption"), 3)
     self.assertNotRegex(source, r"UserKnownHostsFile=\$(?!{)")
 
-  def test_setup_refreshes_the_card_host_key_on_every_run(self):
+  def test_setup_stops_on_a_changed_card_host_key(self):
     source = SETUP_SCRIPT.read_text(encoding="utf-8")
     loop = source.split("foreach ($cardHost in $targets) {", 1)[1]
-    # pcie-setup.sh rescans every run; a reflashed or replaced card must be trusted again
-    # without losing the saved key when the card does not answer.
+    # The current key is read into a scratch file, so a card that does not answer keeps
+    # its saved key. Setup never replaces a saved key itself: a changed key stops this
+    # card before the password prompt, and the user re-enrolls a reflashed card.
     self.assertNotIn("$findExitCode", source)
+    self.assertNotIn("& $sshKeygen -R", source)
     probe = loop.index('"-o", $scanHostsOption, $target, "true"')
     retrieved = loop.index("if ($currentEntries.Count -eq 0) {")
-    removed = loop.index("& $sshKeygen -R $cardHost -f $knownHostsPath")
+    changed = loop.index("if ($newKeys.Count -gt 0 -and $savedKeys.Count -gt 0) {")
+    recorded = loop.index("[System.IO.File]::AppendAllText(")
+    prompt = loop.index("Enter the card password when OpenSSH prompts.")
     self.assertLess(probe, retrieved)
-    self.assertLess(retrieved, removed)
+    self.assertLess(retrieved, changed)
+    self.assertLess(changed, recorded)
+    self.assertLess(recorded, prompt)
     self.assertIn("Remove-Item -LiteralPath $scanHostsPath", loop)
-    self.assertIn("The SSH host key of $cardHost changed; recorded its current key.", loop)
-    failure = loop[retrieved:removed]
+    failure = loop[retrieved:changed]
     self.assertIn("Test-Connection -ComputerName $cardHost -Count 1", failure)
     self.assertIn("-Hosts $cardHost", failure)
+    mismatch = loop[changed:recorded]
+    self.assertIn('ssh-keygen -R $cardHost -f `"$knownHostsPath`"', mismatch)
+    self.assertIn("$failed += 1\n      continue\n", mismatch)
+    self.assertNotIn("AppendAllText", mismatch)
 
   def test_setup_records_host_keys_where_runtime_ssh_reads_them(self):
     source = SETUP_SCRIPT.read_text(encoding="utf-8")

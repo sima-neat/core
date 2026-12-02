@@ -257,14 +257,14 @@ foreach ($cardHost in $targets) {
   Write-Host "==> ${target}:$Port"
 
   if ($DryRun) {
-    Write-Host "[dry-run] Would refresh the host key, enroll the public key if needed, and verify SSH."
+    Write-Host "[dry-run] Would check or record the host key, enroll the public key if needed, and verify SSH."
     $success += 1
     continue
   }
 
-  # Like pcie-setup.sh, renew the card's host key on every run so a reflashed or replaced
-  # card is trusted again. ssh-keyscan can hang here, so a bounded accept-new login records
-  # the current key, in a scratch file so that an unreachable card keeps its saved entry.
+  # ssh-keyscan can hang here, so a bounded accept-new login reads the card's current key
+  # into a scratch file. A key that differs from the saved one stops setup for this card
+  # (pcie-setup.sh appends it instead), so no password goes to an unverified host.
   $scanHostsPath = [System.IO.Path]::GetTempFileName()
   try {
     $env:SIMA_NEAT_PCIE_SCAN_HOSTS = $scanHostsPath
@@ -293,11 +293,16 @@ foreach ($cardHost in $targets) {
       Where-Object { $_ -and -not $_.StartsWith("#") } |
       ForEach-Object { ($_ -split '\s+')[1..2] -join " " })
     $currentKeys = @($currentEntries | ForEach-Object { ($_ -split '\s+')[1..2] -join " " })
-    if (@($currentKeys | Where-Object { $savedKeys -notcontains $_ }).Count -gt 0) {
-      if ($savedKeys.Count -gt 0) {
-        & $sshKeygen -R $cardHost -f $knownHostsPath *> $null
-        Write-Host "The SSH host key of $cardHost changed; recorded its current key."
-      }
+    $newKeys = @($currentKeys | Where-Object { $savedKeys -notcontains $_ })
+    if ($newKeys.Count -gt 0 -and $savedKeys.Count -gt 0) {
+      Write-Warning "The SSH host key of $cardHost does not match the key saved in $knownHostsPath."
+      Write-Host "If you reflashed or replaced the card, remove the saved key and run pcie-setup again:"
+      Write-Host "  ssh-keygen -R $cardHost -f `"$knownHostsPath`""
+      Write-Host "If you did not, keep the saved key: another device may be answering at $cardHost."
+      $failed += 1
+      continue
+    }
+    if ($newKeys.Count -gt 0) {
       $existing = [System.IO.File]::ReadAllText($knownHostsPath)
       $separator = if ($existing.Length -gt 0 -and -not $existing.EndsWith("`n")) { "`n" } else { "" }
       [System.IO.File]::AppendAllText(
