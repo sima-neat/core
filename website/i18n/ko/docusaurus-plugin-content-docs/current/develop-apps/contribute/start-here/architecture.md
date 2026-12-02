@@ -665,17 +665,13 @@ GStreamer 오류는 하나의 내부 파서, 분류기 및 렌더러를 거칩�
 
 ##### 수치 Runner 진단
 
-기본 `neatkernelrunner` 경로는 버전이 지정된 GStreamer 오류 상세 정보로 Runtime의 표준 오류
-범주, 단계, 필드와 선택적 커널 규칙/원인을 보존합니다. 그래프 준비도 같은 진단 매핑을
-사용합니다. Core는 오류를 표시하며 오류 문구로 지원 여부를 추론하지 않습니다. Runtime 범주를
-보정하는 경우는 하나뿐입니다. 커널이 쓰기 전에 입력을 거부한 실행 실패(`inputs[...]` 필드의
-`InvalidShape` 또는 `InvalidParameter`)는 Runner가 이러한 거부를 `invalid_request`로 보고할
-때까지(sima-neat/runner#64) `misconfig.kernel_request`가 됩니다. 또한 `SimaBEVPool`은 계획
-형식을 따르거나 확인하기 위해 빌드 시 계획 헤더를 읽습니다. 요청, 미지원 구현, 바인딩,
-의존성 오류는 각각 `misconfig.kernel_request`, `misconfig.kernel_unsupported`,
-`runtime.kernel_binding`, `runtime.kernel_dependency` 코드로 구분됩니다. 없는 규칙/단계
-정보는 미상으로 남습니다. 시간 초과는 장치의 안전한 종료가 아니며 버퍼 재사용을 허용하지
-않습니다.
+기본 `neatkernelrunner` 경로는 버전이 지정된 GStreamer 오류 상세 정보로 Runtime의
+표준 오류 범주, 단계, 필드와 선택적 커널 규칙/원인을 보존합니다. 그래프 준비도 같은 진단
+매핑을 사용합니다. Core는 오류를 표시하며 커널 검증을 중복하거나 오류 문구로 지원 여부를
+추론하지 않습니다. 요청, 미지원 구현, 바인딩, 의존성 오류는 각각
+`misconfig.kernel_request`, `misconfig.kernel_unsupported`, `runtime.kernel_binding`,
+`runtime.kernel_dependency` 코드로 구분됩니다. 없는 규칙/단계 정보는 미상으로 남습니다.
+시간 초과는 장치의 안전한 종료가 아니며 버퍼 재사용을 허용하지 않습니다.
 
 #### 내부 파이프라인 진단
 

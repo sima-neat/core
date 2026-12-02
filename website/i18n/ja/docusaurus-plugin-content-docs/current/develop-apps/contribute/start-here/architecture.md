@@ -521,7 +521,7 @@ GStreamerのエラーは、1つの内部パーサー、分類器、およびレ�
 
 ##### 数値演算 Runner の診断
 
-デフォルトの `neatkernelrunner` パスは、バージョン付き GStreamer エラー詳細を通じて、Runtime の標準エラーカテゴリー、フェーズ、フィールド、任意のカーネル規則／原因を保持します。グラフ準備も同じ診断マッピングを使用します。Core はこれらの失敗を提示し、エラー文からサポート状況を推測しません。Runtime のカテゴリーを補正するのは 1 つの場合だけです。カーネルが書き込み前に入力を拒否した実行失敗（`inputs[...]` フィールドに対する `InvalidShape` または `InvalidParameter`）は、Runner がそのような拒否を `invalid_request` として報告するまで（sima-neat/runner#64）`misconfig.kernel_request` になります。また `SimaBEVPool` は、プラン形式を採用または確認するため、ビルド時にプランのヘッダーを読み取ります。リクエスト、未対応実装、バインディング、依存関係の失敗には、それぞれ異なる `misconfig.kernel_request`、`misconfig.kernel_unsupported`、`runtime.kernel_binding`、`runtime.kernel_dependency` コードがあります。欠けている規則やフェーズの情報は取得不可のままです。タイムアウトはデバイスの使用完了ではなく、バッファーの再利用を許可しません。
+デフォルトの `neatkernelrunner` パスは、バージョン付き GStreamer エラー詳細を通じて、Runtime の標準エラーカテゴリー、フェーズ、フィールド、任意のカーネル規則／原因を保持します。グラフ準備も同じ診断マッピングを使用します。Core はこれらの失敗を提示し、カーネル検証を重複実装したり、エラー文からサポート状況を推測したりしません。リクエスト、未対応実装、バインディング、依存関係の失敗には、それぞれ異なる `misconfig.kernel_request`、`misconfig.kernel_unsupported`、`runtime.kernel_binding`、`runtime.kernel_dependency` コードがあります。欠けている規則やフェーズの情報は取得不可のままです。タイムアウトはデバイスの使用完了ではなく、バッファーの再利用を許可しません。
 
 #### 内部パイプライン診断
 

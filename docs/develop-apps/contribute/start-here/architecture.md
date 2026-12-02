@@ -903,15 +903,10 @@ preserve both the exception message and structured report.
 The default `neatkernelrunner` path preserves Runtime's canonical error category,
 phase, field and optional kernel rule/cause through the versioned GStreamer error
 details. Graph preparation uses the same diagnostic mapping. Core presents these
-failures and does not infer support from error prose. It refines one Runtime
-category: an execution failure in which the kernel refused an input before writing
-(`InvalidShape` or `InvalidParameter` on an `inputs[...]` field) is
-`misconfig.kernel_request`, until Runner reports such refusals as `invalid_request`
-(sima-neat/runner#64). `SimaBEVPool` also reads its plan's header at build to take
-or check the plan format. Request, unsupported-implementation, binding and
-dependency failures have distinct `misconfig.kernel_request`,
-`misconfig.kernel_unsupported`, `runtime.kernel_binding` and
-`runtime.kernel_dependency` codes. Missing rule or phase information remains
+failures; it does not duplicate kernel validation or infer support from error prose.
+Request, unsupported-implementation, binding and dependency failures have distinct
+`misconfig.kernel_request`, `misconfig.kernel_unsupported`, `runtime.kernel_binding`
+and `runtime.kernel_dependency` codes. Missing rule or phase information remains
 unavailable. A timeout is not device retirement and does not permit buffer reuse.
 
 #### Internal pipeline diagnostics
