@@ -13,6 +13,9 @@ _MODEL_PATH_CACHE: dict[str, Path] = {}
 MODEL_FIXTURES = {
     "SIMA_RESNET50_TAR": ("resnet_50", "w8a8"),
     "SIMA_YOLO_TAR": ("yolov8s", "w8a8"),
+    "SIMA_DETR_RESNET50_TAR": ("detr_resnet_50", "w8a8_mixed"),
+    "SIMA_RF_DETR_BACKBONE_TAR": ("rf_detr_small", "w8a16_w16a16", "backbone"),
+    "SIMA_RF_DETR_DECODER_TAR": ("rf_detr_small", "w8a16_w16a16", "decoder"),
 }
 
 
@@ -34,9 +37,10 @@ def resolve_model_tar(name: str) -> Path:
       _MODEL_PATH_CACHE[name] = env_path
       return env_path
 
-  model_id, variant = MODEL_FIXTURES[name]
+  model_id, variant, *component = MODEL_FIXTURES[name]
+  stem = "_".join([model_id, variant, *component])
   pytest.fail(
-      f"{name} is not set. Set it, or SIMA_MODEL_TAR, to the {model_id}_{variant}_mpk.tar.gz "
+      f"{name} is not set. Set it, or SIMA_MODEL_TAR, to the {stem}_mpk.tar.gz "
       f"from 'sima-cli models download --id {model_id} --variant {variant}'."
   )
 

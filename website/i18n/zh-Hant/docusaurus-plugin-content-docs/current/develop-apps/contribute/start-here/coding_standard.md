@@ -43,7 +43,7 @@ bash scripts/check_duplicate_includes.sh --changed-only
 
 在合併破壞性 API 變更之前：
 
-1. 在 PR 描述中的專用 `Breaking API Change` 區段中記錄變更。
+1. 在 PR 說明的 `API, ABI, and migration` 區段記錄變更。
 2. 包含影響分析：受影響的標頭檔/符號、預期的下游影響以及遷移步驟。
 3. 包含版本控制/發布意圖（何時允許發布此變更）。
 4. 在相同的變更集中更新檔案和範例，以反映新的 API。
@@ -82,7 +82,7 @@ bash scripts/check_duplicate_includes.sh --changed-only
 
 當既有說明變得不正確，或變更涉及公開 API、架構、契約或使用者工作流程的重要調整時，才更新說明文件。請修改相關的既有頁面；只有實際架構或已記錄的契約改變時，才更新[架構](/develop-apps/contribute/architecture)。
 
-錯誤修正、診斷與內部重構不會自動要求修改說明文件。實作理由應放在 PR 或原始碼註解中，驗證證據則放在 PR 中。若既有說明仍然正確，且沒有需要解釋的新概念或工作流程，請選擇 `No docs update needed`。
+錯誤修正、診斷與內部重構不會自動要求修改說明文件。實作理由應放在 PR 或原始碼註解中，驗證證據則放在 PR 中。若既有說明仍然正確，且沒有需要解釋的新概念或工作流程，請在 **Docs impact** 區段填寫 `No docs update needed`。
 
 ## PR 品質標準
 

@@ -123,13 +123,6 @@ simaneat_add_test(
     ${CMAKE_SOURCE_DIR}/src/pipeline/internal/sima/static_contract/generated/AfePublicationLedger.inc
     --check)
 
-if (NOT DEFINED SIMANEAT_MODELZOO_VERSION OR SIMANEAT_MODELZOO_VERSION STREQUAL "")
-  message(FATAL_ERROR "SIMANEAT_MODELZOO_VERSION must be resolved from deps/manifest.json")
-endif()
-add_compile_definitions(
-  SIMA_NEAT_MODELZOO_VERSION_STRING="${SIMANEAT_MODELZOO_VERSION}"
-)
-
 option(SIMANEAT_CTEST_FOR_DEVKIT
   "Emit CTestTestfile with absolute DevKit /usr/lib paths (skip configure-time EXISTS checks)"
   OFF)
@@ -1005,6 +998,7 @@ set(E2E_TESTS
   hybrid_graph_fanout_test
   hybrid_graph_multistream_scheduler_test
   hybrid_graph_stage_model_test
+  open_input_caps_error_regression_test
   output_appsink_policy_test
   gst_data_adapter_runtime_regression_test
   preproc_standalone_test
@@ -1261,6 +1255,18 @@ if (NOT resnet18_async_consumer_visibility_test IN_LIST PIPELINESESSION_TEST_BLA
   set_property(TEST resnet18_async_consumer_visibility_test APPEND PROPERTY LABELS "e2e;img_classification")
 endif()
 
+# Dense depth on both input routes: output contract and storage, near-versus-far regions on two
+# images, image route against tensor route, async against sync and a retained output. CI prepares
+# the Model Browser depth_anything_v2_small w8a16 MPK.
+add_pipeline_test(
+  depth_anything_v2_small_test
+  e2e_testing/depth_anything_v2_small_test.cpp
+)
+
+if (NOT depth_anything_v2_small_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+  set_property(TEST depth_anything_v2_small_test APPEND PROPERTY LABELS "e2e;depth_estimation")
+endif()
+
 # Two-output DETR on a host-preprocessed tensor: output contract, CPU decode, async against sync,
 # retained outputs and input rejection. CI prepares the Model Browser detr_resnet_50 w8a8_mixed MPK.
 add_pipeline_test(
@@ -1295,13 +1301,39 @@ if (NOT supertonic3_batch2_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   set_property(TEST supertonic3_batch2_test APPEND PROPERTY LABELS "e2e;tts")
 endif()
 
-add_pipeline_test_long(
-  modelzoo_bulk_models_test
-  e2e_testing/modelzoo_bulk_models_test.cpp
-)
-
-if (NOT modelzoo_bulk_models_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
-  set_property(TEST modelzoo_bulk_models_test APPEND PROPERTY LABELS "e2e;modelzoo;long")
+# One executable, one CTest per Model Browser package. CI prepares each package only on the
+# DevKit shard that runs its test (tools/ci/partition_devkit_e2e.py).
+if (NOT model_browser_contract_suite_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+  add_executable(
+    model_browser_contract_suite_test
+    e2e_testing/model_browser_contract_suite_test.cpp
+  )
+  add_dependencies(model_browser_contract_suite_test prepare_test_fixtures)
+  target_link_libraries(model_browser_contract_suite_test PRIVATE
+    sima_neat sima_neat_internal_headers)
+  target_include_directories(model_browser_contract_suite_test
+    PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}
+      ${CMAKE_CURRENT_SOURCE_DIR}/e2e_pipelines
+      ${CMAKE_CURRENT_SOURCE_DIR}/e2e_pipelines/obj_detection
+  )
+  list(APPEND PIPELINESESSION_TEST_TARGETS model_browser_contract_suite_test)
+  foreach(_mb inception_v3:w8a8 yolox_s:w8a8)
+    string(REPLACE ":" ";" _mb_parts "${_mb}")
+    list(GET _mb_parts 0 _mb_id)
+    list(GET _mb_parts 1 _mb_variant)
+    simaneat_add_test(
+      NAME model_browser_contract_${_mb_id}
+      COMMAND model_browser_contract_suite_test --id ${_mb_id} --variant ${_mb_variant}
+    )
+    simaneat_append_ctest_env(model_browser_contract_${_mb_id})
+    set_property(TEST model_browser_contract_${_mb_id} APPEND PROPERTY
+      LABELS "strict;e2e;long;modalix-only")
+    set_property(TEST model_browser_contract_${_mb_id} APPEND PROPERTY
+      RESOURCE_LOCK "accelerator-device")
+    set_property(TEST model_browser_contract_${_mb_id} APPEND PROPERTY
+      ENVIRONMENT "SIMA_TEST_IS_LONG=1")
+  endforeach()
 endif()
 
 add_pipeline_test_long(
@@ -2363,18 +2395,6 @@ if (NOT ssd_contract_integration_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
 endif()
 
 add_pipeline_test(
-  sync_yolov8_test_detessdequant
-  e2e_pipelines/obj_detection/sync_yolov8_test_detessdequant.cpp
-  e2e_pipelines/e2e_utils.cpp
-  e2e_pipelines/obj_detection/obj_detection_utils.cpp
-  ARGS ${CMAKE_SOURCE_DIR} --memory-policy
-)
-
-if (NOT sync_yolov8_test_detessdequant IN_LIST PIPELINESESSION_TEST_BLACKLIST)
-  set_property(TEST sync_yolov8_test_detessdequant APPEND PROPERTY LABELS "e2e;obj_detection")
-endif()
-
-add_pipeline_test(
   model_seeded_input_capacity_test
   e2e_testing/model_seeded_input_capacity_test.cpp
   ARGS ${CMAKE_SOURCE_DIR} mat
@@ -2865,8 +2885,8 @@ foreach(test
     hybrid_graph_stage_model_test
     preproc_standalone_test
     preproc_build_input_repro_test
-    modelzoo_bulk_models_test
     resnet18_async_consumer_visibility_test
+    depth_anything_v2_small_test
     detr_resnet50_multi_output_test
     rf_detr_small_pipeline_test
     supertonic3_batch2_test
@@ -2882,7 +2902,6 @@ foreach(test
     graph_migration_unified_preproc_yolov8_matrix_test
     async_yolov8_tput_test
     sync_yolov8_test
-    sync_yolov8_test_detessdequant
     yolov8_variant_route_matrix_test
     preproc_yolov8_matrix_test
     graphpipes_yolo_metadata_sender_16stream_test
@@ -2910,7 +2929,8 @@ foreach(test
     graph_migration_legacy_preproc_yolov8_matrix_test
     graph_migration_unified_preproc_yolov8_matrix_test
     preproc_yolov8_matrix_test
-    modelzoo_bulk_models_test
+    model_browser_contract_inception_v3
+    model_browser_contract_yolox_s
     unit_yolov8_contract_subset_test)
   set_pipeline_test_cost(${test} 90)
 endforeach()
