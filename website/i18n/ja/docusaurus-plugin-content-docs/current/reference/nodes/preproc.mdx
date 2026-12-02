@@ -210,6 +210,7 @@ opt.preprocess.resize.placement = pyneat.LetterboxPlacement.TopLeft
 | `opt.preprocess.normalize.has_explicit_stats` | 平均値と標準偏差を指定するときは `true` にします。プリセットで指定することもできます。正規化を省略しても、Core は MPK の量子化を適用します。 |
 | `opt.preprocess.normalize.mean` | チャンネルごとの平均値。モデルの学習時に使用した前処理と一致させる。 |
 | `opt.preprocess.normalize.stddev` | チャンネルごとの除数。モデルのトレーニング中に使用されたのと同じ正規化されたチャンネル統計を使用します。たとえば、ImageNetスタイルの値（`{0.229,0.224,0.225}`付近の値）などです。|
+| `opt.preprocess.rescale_factor` | 入力画素に掛けるオプションの係数です。`1.0 / 255.0` は画素値を `0–255` から `0–1` に変換し、`1.0` は平均値と標準偏差を適用する前の画素値の単位を保ちます。このオプションを設定すると、[固定順序の元の演算](#fixed-source-arithmetic)を使用します。 |
 
 ## ランタイムにおける投資対効果のリスト
 

@@ -442,7 +442,7 @@ RUN_TEST(
       for (int placement : {0, 1}) {
         auto placed = typed_options;
         auto& resize = placed["model_fragments"][0]["model_options"]["preprocess"]["resize"];
-        resize = {{"enable", 1}, {"mode", 1}, {"placement", placement}};
+        resize = {{"mode", 1}, {"placement", placement}};
         const auto path = tmp_json_path("graph_io_letterbox_placement.json");
         write_text(path, placed.dump());
         const auto roundtrip_path = tmp_json_path("graph_io_letterbox_placement_roundtrip.json");

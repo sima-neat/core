@@ -31,13 +31,12 @@ simaai::neat::Model::Options make_options(bool set_input_max) {
   options.preprocess.kind = simaai::neat::InputKind::Image;
   options.preprocess.enable = simaai::neat::AutoFlag::On;
   options.preprocess.color_convert.input_format = simaai::neat::PreprocessColorFormat::BGR;
-  options.preprocess.normalize.enable = simaai::neat::AutoFlag::On;
+  options.preprocess.normalize.has_explicit_stats = true;
   if (set_input_max) {
     options.preprocess.input_max_width = 1280;
     options.preprocess.input_max_height = 960;
     options.preprocess.input_max_depth = 3;
   }
-  options.preprocess.resize.enable = simaai::neat::AutoFlag::On;
   options.preprocess.resize.width = 640;
   options.preprocess.resize.height = 640;
   options.preprocess.resize.mode = simaai::neat::ResizeMode::Letterbox;

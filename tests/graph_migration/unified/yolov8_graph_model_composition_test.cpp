@@ -26,15 +26,12 @@ simaai::neat::Model::Options graph_image_model_options() {
   opt.preprocess.kind = simaai::neat::InputKind::Image;
   opt.preprocess.enable = simaai::neat::AutoFlag::On;
   opt.preprocess.preset = simaai::neat::NormalizePreset::COCO_YOLO;
-  opt.preprocess.resize.enable = simaai::neat::AutoFlag::On;
   opt.preprocess.resize.width = 640;
   opt.preprocess.resize.height = 640;
   opt.preprocess.resize.mode = simaai::neat::ResizeMode::Letterbox;
   opt.preprocess.resize.pad_value = 114;
   opt.preprocess.resize.scaling_type = "BILINEAR";
-  opt.preprocess.normalize.enable = simaai::neat::AutoFlag::On;
   opt.preprocess.normalize.mean = {0.0f, 0.0f, 0.0f};
-  opt.preprocess.color_convert.enable = simaai::neat::AutoFlag::On;
   opt.preprocess.color_convert.input_format = simaai::neat::PreprocessColorFormat::BGR;
   opt.preprocess.color_convert.output_format = simaai::neat::PreprocessColorFormat::RGB;
   opt.upstream_name = "decoder";

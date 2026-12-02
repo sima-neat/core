@@ -396,17 +396,15 @@ simaai::neat::Model::Options forced_preproc_options() {
   opt.preprocess.kind = simaai::neat::InputKind::Image;
   opt.preprocess.enable = simaai::neat::AutoFlag::On;
   opt.preprocess.preset = simaai::neat::NormalizePreset::COCO_YOLO;
-  opt.preprocess.resize.enable = simaai::neat::AutoFlag::On;
   opt.preprocess.resize.width = 640;
   opt.preprocess.resize.height = 640;
   opt.preprocess.resize.mode = simaai::neat::ResizeMode::Letterbox;
   opt.preprocess.resize.pad_value = 114;
   opt.preprocess.resize.scaling_type = "BILINEAR";
 
-  opt.preprocess.normalize.enable = simaai::neat::AutoFlag::On;
+  opt.preprocess.normalize.has_explicit_stats = true;
   opt.preprocess.normalize.mean = {0.0f, 0.0f, 0.0f};
 
-  opt.preprocess.color_convert.enable = simaai::neat::AutoFlag::On;
   opt.preprocess.color_convert.input_format = simaai::neat::PreprocessColorFormat::BGR;
   // Keep kernel output in RGB for parity with BF16 path support in preproc kernel.
   opt.preprocess.color_convert.output_format = simaai::neat::PreprocessColorFormat::RGB;
@@ -429,28 +427,15 @@ void require_forced_preproc_options_complete(const simaai::neat::Model::Options&
     fail_missing("preprocess.kind", "must be Image for this test");
   }
 
-  if (p.resize.enable != simaai::neat::AutoFlag::On) {
-    fail_missing("preprocess.resize.enable",
-                 "must be On; observed=" + auto_flag_name(p.resize.enable));
-  }
   if (p.resize.width <= 0 || p.resize.height <= 0) {
     fail_missing("preprocess.resize.width/height", "both must be > 0");
   }
 
-  if (p.normalize.enable != simaai::neat::AutoFlag::On) {
-    fail_missing("preprocess.normalize.enable",
-                 "must be On; observed=" + auto_flag_name(p.normalize.enable));
-  }
-  if (!p.normalize.has_explicit_stats && p.preset != simaai::neat::NormalizePreset::COCO_YOLO &&
-      p.preset != simaai::neat::NormalizePreset::ImageNet) {
-    fail_missing("preprocess.normalize.{mean,stddev}",
-                 "set explicit stats or use a preset that provides normalize defaults");
+  if (!p.normalize.has_explicit_stats) {
+    fail_missing("preprocess.normalize.has_explicit_stats",
+                 "set explicit normalization statistics");
   }
 
-  if (p.color_convert.enable != simaai::neat::AutoFlag::On) {
-    fail_missing("preprocess.color_convert.enable",
-                 "must be On; observed=" + auto_flag_name(p.color_convert.enable));
-  }
   if (p.color_convert.input_format == simaai::neat::PreprocessColorFormat::Auto ||
       p.color_convert.output_format == simaai::neat::PreprocessColorFormat::Auto) {
     fail_missing("preprocess.color_convert.{input_format,output_format}",
@@ -592,7 +577,7 @@ std::vector<uint8_t> build_host_preproc_bf16_tensor(const cv::Mat& frame_bgr,
 
   cv::Mat fp32;
   resized.convertTo(fp32, CV_32F);
-  if (p.normalize.enable == simaai::neat::AutoFlag::On) {
+  if (p.normalize.has_explicit_stats) {
     const std::array<float, 3> mean = p.normalize.mean;
     const std::array<float, 3> stddev = p.normalize.stddev;
     const cv::Scalar mean255(static_cast<double>(mean[0]) * 255.0,
@@ -696,8 +681,8 @@ void compare_runtime_vs_host_preproc_debug(const simaai::neat::Tensor& pre_tenso
   const size_t tail_off = (common > win) ? (common - win) : 0U;
   std::cout << "PREPROC_PARITY model=" << model_id << " runtime_bytes=" << runtime.size()
             << " host_bytes=" << host.size() << " common_bytes=" << common
-            << " window_bytes=" << win << " normalize="
-            << (forced_opt.preprocess.normalize.enable == simaai::neat::AutoFlag::On ? 1 : 0)
+            << " window_bytes=" << win
+            << " normalize=" << (forced_opt.preprocess.normalize.has_explicit_stats ? 1 : 0)
             << " mean=[" << forced_opt.preprocess.normalize.mean[0] << ","
             << forced_opt.preprocess.normalize.mean[1] << ","
             << forced_opt.preprocess.normalize.mean[2] << "]" << " stddev=["

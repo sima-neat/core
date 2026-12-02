@@ -210,6 +210,7 @@ The output tensor's `semantic.preprocess` metadata records the actual pads and t
 | `opt.preprocess.normalize.has_explicit_stats` | Set to `true` when supplying mean and standard deviation. A preset can supply them instead. Core applies MPK quantization even when normalization is omitted. |
 | `opt.preprocess.normalize.mean` | Per-channel mean. Match the model's training preprocessing. |
 | `opt.preprocess.normalize.stddev` | Per-channel divisor. Use the same normalized channel statistics used during model training, for example ImageNet-style values near `{0.229,0.224,0.225}`. |
+| `opt.preprocess.rescale_factor` | Optional source pixel multiplier. Use `1.0 / 255.0` to scale `0–255` to `0–1`, or `1.0` to keep raw pixel units before applying mean and standard deviation. Setting this option selects [fixed source arithmetic](#fixed-source-arithmetic). |
 
 ## Runtime ROI lists
 

@@ -77,8 +77,6 @@ The public enums expose values used across several fields, but not every combina
 - `preprocess.resize.width` and `height` must remain zero because inference sizing is model-derived.
 - Color-conversion `input_format` can use the declared image formats, but `output_format` is limited
   to `Auto`, `RGB`, or `BGR`.
-- When color conversion is `Off`, both formats must remain `Auto`.
-- When normalization is `Off`, do not set a preset or explicit mean and standard deviation.
 - Any preprocessing request requires `InputKind::Image`. Tensor mode accepts only its default,
   empty preprocessing configuration.
 

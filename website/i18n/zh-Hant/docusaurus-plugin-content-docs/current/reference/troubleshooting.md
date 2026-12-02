@@ -358,11 +358,11 @@ case simaai::neat::PullStatus::Error:
 ### 23. 量化 INT8 模型上的影像輸入 Model 回傳很少、沒有或品質不佳的偵測結果
 
 :::info 原因
-正規化為 Off。可能是明確設為 `Off`（不會有警告），或保留 `Auto` 但沒有預設也沒有明確統計值，此時規劃器會警告 `preprocess.normalize=Auto resolved Off`。正規化為 Off 時，該階段會量化原始 0–255 像素值。
+若未指定預設或明確的統計值，Core 會回報 `preprocess.normalize=Auto resolved Off`，並量化 0–255 的原始像素值。
 :::
 
 :::tip 修正
-對於以 `[0,1]` 輸入訓練的偵測器，請啟用正規化。對於以原始 `0–255` 像素訓練的模型，請保持正規化關閉。
+對於使用 `[0,1]` 輸入訓練的偵測器，請設定 `preprocess.normalize.has_explicit_stats = true`，並保留預設的平均值及標準差。對於使用 `0–255` 原始像素訓練的模型，請保留預設的正規化設定。
 :::
 
 ## 來自另一個堆疊。

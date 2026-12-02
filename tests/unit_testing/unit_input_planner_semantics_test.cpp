@@ -45,14 +45,6 @@ PreprocessCapabilities all_caps() {
   return caps;
 }
 
-bool has_warning(const PreprocessPlannerResult& out, const std::string& needle) {
-  for (const auto& warn : out.resolved_plan.warnings) {
-    if (warn.find(needle) != std::string::npos)
-      return true;
-  }
-  return false;
-}
-
 void require_throws_contains(const std::function<void()>& fn, const std::string& needle,
                              const std::string& msg) {
   try {
@@ -90,7 +82,6 @@ RUN_TEST(
           typed.preprocess.resize.interpolation = sampler;
           const auto planned = plan_preprocess(typed, caps);
           require(planned.resolved_plan.effective.resize.scaling_type == token &&
-                      planned.resolved_plan.effective.resize.enable == AutoFlag::On &&
                       planned.resolved_plan.resolved_kind == InputKind::Image &&
                       planned.resolved_plan.graph_family == PreprocessGraphFamily::Preproc,
                   "typed sampler was ignored or lowered differently");
@@ -104,7 +95,6 @@ RUN_TEST(
                     "NEAREST",
                 "legacy nearest alias did not agree with typed Nearest");
         legacy.preprocess.resize.interpolation.reset();
-        legacy.preprocess.resize.enable = AutoFlag::On;
         require(plan_preprocess(legacy, caps).resolved_plan.effective.resize.scaling_type ==
                     "NEAREST_NEIGHBOUR",
                 "legacy-only string behavior changed");
@@ -115,17 +105,15 @@ RUN_TEST(
         require_throws_contains([&] { (void)plan_preprocess(legacy, caps); },
                                 "interpolation is invalid",
                                 "invalid typed sampler silently fell back");
-        for (int fault = 0; fault < 3; ++fault) {
+        for (int fault = 0; fault < 2; ++fault) {
           Model::Options typed;
           typed.preprocess.resize.interpolation = ResizeInterpolation::Nearest;
           if (fault == 0)
             typed.preprocess.kind = InputKind::Tensor;
           if (fault == 1)
             typed.preprocess.enable = AutoFlag::Off;
-          if (fault == 2)
-            typed.preprocess.resize.enable = AutoFlag::Off;
           require_throws_contains([&] { (void)plan_preprocess(typed, caps); },
-                                  fault == 2 ? "resize.enable=Off" : "fixed image preprocessing",
+                                  "fixed image preprocessing",
                                   "typed sampler was silently routed away");
         }
       }
@@ -141,13 +129,12 @@ RUN_TEST(
           require(planned.resolved_plan.enabled &&
                       planned.resolved_plan.graph_family == PreprocessGraphFamily::Preproc &&
                       planned.resolved_plan.resolved_kind == InputKind::Image &&
-                      planned.resolved_plan.effective.resize.enable == AutoFlag::On &&
                       planned.resolved_plan.effective.resize.shorter_side == shorter &&
                       planned.resolved_plan.effective.resize.width == 0 &&
                       planned.resolved_plan.effective.resize.height == 0,
                   "Crop was ignored or replaced output contract authority");
         }
-        for (int fault = 0; fault < 6; ++fault) {
+        for (int fault = 0; fault < 5; ++fault) {
           auto bad = opt;
           if (fault == 0)
             bad.preprocess.resize.mode = ResizeMode::Stretch;
@@ -156,21 +143,16 @@ RUN_TEST(
           if (fault == 2)
             bad.preprocess.resize.shorter_side = 4097;
           if (fault == 3)
-            bad.preprocess.resize.enable = AutoFlag::Off;
-          if (fault == 4)
             bad.preprocess.kind = InputKind::Tensor;
-          if (fault == 5)
+          if (fault == 4)
             bad.preprocess.enable = AutoFlag::Off;
           require_throws_contains([&] { (void)plan_preprocess(bad, caps); },
-                                  fault < 3    ? "shorter_side"
-                                  : fault == 3 ? "resize.enable=Off"
-                                               : "fixed image preprocessing",
+                                  fault < 3 ? "shorter_side" : "fixed image preprocessing",
                                   "incompatible Crop policy was silently accepted");
         }
       }
 
-      // Ordinary fixed options are real image intent, even without an
-      // explicit kind/resize/normalize enable flag.
+      // Fixed preprocessing settings imply image input.
       {
         Model::Options opt;
         opt.preprocess.rescale_factor = 1.f / 255.f;
@@ -179,22 +161,19 @@ RUN_TEST(
         require(planned.resolved_plan.enabled &&
                     planned.resolved_plan.resolved_kind == InputKind::Image &&
                     planned.resolved_plan.graph_family == PreprocessGraphFamily::Preproc &&
-                    planned.resolved_plan.effective.resize.enable == AutoFlag::On &&
                     planned.resolved_plan.effective.rescale_factor == opt.preprocess.rescale_factor,
                 "fixed options disappeared during input planning");
-        for (int fault = 0; fault < 3; ++fault) {
+        for (int fault = 0; fault < 2; ++fault) {
           auto bad = opt;
           if (fault == 0)
             bad.preprocess.enable = AutoFlag::Off;
           if (fault == 1)
             bad.preprocess.kind = InputKind::Tensor;
-          if (fault == 2)
-            bad.preprocess.resize.enable = AutoFlag::Off;
           require_throws_contains([&] { (void)plan_preprocess(bad, caps); },
-                                  fault == 2 ? "resize.enable=Off" : "fixed image preprocessing",
+                                  "fixed image preprocessing",
                                   "contradictory fixed intent was silently ignored");
         }
-        opt.preprocess.normalize.enable = AutoFlag::On;
+        opt.preprocess.normalize.has_explicit_stats = true;
         opt.preprocess.normalize.stddev = {1.f, -0.25f, 0.5f};
         const auto signed_divisor = plan_preprocess(opt, caps);
         require(signed_divisor.resolved_plan.effective.normalize.stddev[1] == -0.25f,
@@ -217,7 +196,6 @@ RUN_TEST(
         require(planned.resolved_plan.effective.resize.placement == LetterboxPlacement::TopLeft &&
                     planned.resolved_plan.effective.resize.mode == ResizeMode::Letterbox &&
                     planned.resolved_plan.effective.resize.pad_value == 116 &&
-                    planned.resolved_plan.effective.resize.enable == AutoFlag::On &&
                     planned.resolved_plan.graph_family == PreprocessGraphFamily::Preproc,
                 "TopLeft letterbox was not retained by planning");
         Model::Options preset = top_left;
@@ -226,19 +204,16 @@ RUN_TEST(
         require(plan_preprocess(preset, caps).resolved_plan.effective.resize.placement ==
                     LetterboxPlacement::TopLeft,
                 "the COCO_YOLO letterbox preset must keep an explicit placement");
-        for (int fault = 0; fault < 4; ++fault) {
+        for (int fault = 0; fault < 3; ++fault) {
           auto bad = top_left;
           const char* needle = "requires ResizeMode.Letterbox";
           if (fault == 0) {
             bad.preprocess.resize.mode = ResizeMode::Stretch;
           } else if (fault == 1) {
             bad.preprocess.resize.mode = ResizeMode::Crop;
-          } else if (fault == 2) {
+          } else {
             bad.preprocess.resize.placement = static_cast<LetterboxPlacement>(7);
             needle = "placement is invalid";
-          } else {
-            bad.preprocess.resize.enable = AutoFlag::Off;
-            needle = "enabled letterbox resize";
           }
           require_throws_contains([&] { (void)plan_preprocess(bad, caps); }, needle,
                                   "invalid letterbox placement was silently ignored");
@@ -251,36 +226,31 @@ RUN_TEST(
         opt.preprocess.kind = InputKind::Image;
         opt.preprocess.preset = NormalizePreset::COCO_YOLO;
         const PreprocessPlannerResult out = plan_preprocess(opt, caps);
-        require(out.resolved_plan.effective.resize.enable == AutoFlag::On,
-                "planner: COCO_YOLO should enable resize");
         require(out.resolved_plan.effective.resize.mode == ResizeMode::Letterbox,
                 "planner: COCO_YOLO should set letterbox");
         require(out.resolved_plan.effective.resize.pad_value == 114,
                 "planner: COCO_YOLO pad value must be 114");
-        require(out.resolved_plan.effective.normalize.enable == AutoFlag::On,
-                "planner: COCO_YOLO should enable normalize");
+        require(out.normalize, "planner: COCO_YOLO should enable normalize");
         require(out.resolved_plan.effective.normalize.stddev[0] == 1.0f &&
                     out.resolved_plan.effective.normalize.stddev[1] == 1.0f &&
                     out.resolved_plan.effective.normalize.stddev[2] == 1.0f,
                 "planner: COCO_YOLO stddev must default to 1");
       }
 
-      // The EfficientSAM3 encoder recipe in the BoxDecode reference: statistics alone leave
-      // normalization Auto, which resolves off without a preset; enable=On applies them.
+      // The EfficientSAM3 encoder recipe applies statistics only when marked explicit.
       {
         Model::Options opt;
         opt.preprocess.kind = InputKind::Image;
         opt.preprocess.normalize.mean = {0.5f, 0.5f, 0.5f};
         opt.preprocess.normalize.stddev = {0.5f, 0.5f, 0.5f};
-        require(plan_preprocess(opt, caps).resolved_plan.effective.normalize.enable != AutoFlag::On,
-                "planner: statistics without normalize.enable must not enable normalize");
-        opt.preprocess.normalize.enable = AutoFlag::On;
+        require(!plan_preprocess(opt, caps).normalize,
+                "planner: statistics without has_explicit_stats must not enable normalization");
+        opt.preprocess.normalize.has_explicit_stats = true;
         const auto out = plan_preprocess(opt, caps);
         const auto& normalize = out.resolved_plan.effective.normalize;
-        require(normalize.enable == AutoFlag::On &&
-                    normalize.mean == std::array{0.5f, 0.5f, 0.5f} &&
+        require(out.normalize && normalize.mean == std::array{0.5f, 0.5f, 0.5f} &&
                     normalize.stddev == std::array{0.5f, 0.5f, 0.5f},
-                "planner: EfficientSAM3 normalize.enable=On must apply mean and stddev 0.5");
+                "planner: EfficientSAM3 explicit statistics must apply mean and stddev 0.5");
       }
 
       // Tensor auto-family should lower tensor ingress to QuantTess when available.
@@ -300,13 +270,6 @@ RUN_TEST(
                 "planner: tensor auto-family should set QuantTess pipeline type");
         require(out.modelpack_media_type == "application/vnd.simaai.tensor",
                 "planner: tensor auto-family should preserve tensor ingress media type");
-
-        opt.preprocess.resize.enable = AutoFlag::Off;
-        opt.preprocess.color_convert.enable = AutoFlag::Off;
-        opt.preprocess.normalize.enable = AutoFlag::Off;
-        require(plan_preprocess(opt, auto_caps).resolved_plan.graph_family ==
-                    PreprocessGraphFamily::QuantTess,
-                "plain Off flags must allow MPK-required tensor adapters");
       }
 
       // Explicit tensor input must reject image requests before selecting a family.
@@ -329,8 +292,6 @@ RUN_TEST(
           p.color_convert.input_format = PreprocessColorFormat::BGR;
           p.color_convert.output_format = PreprocessColorFormat::RGB;
         });
-        check_conflict("preprocess.color_convert",
-                       [](auto& p) { p.color_convert.enable = AutoFlag::On; });
         check_conflict("preprocess.resize", [](auto& p) { p.resize.mode = ResizeMode::Stretch; });
         check_conflict("preprocess.normalize",
                        [](auto& p) { p.normalize.has_explicit_stats = true; });
@@ -343,13 +304,13 @@ RUN_TEST(
         opt.preprocess.resize.mode = ResizeMode::Stretch;
         opt.preprocess.color_convert.input_format = PreprocessColorFormat::BGR;
         opt.preprocess.normalize.has_explicit_stats = true;
-        const auto plan = plan_preprocess(opt, caps).resolved_plan;
+        const auto out = plan_preprocess(opt, caps);
+        const auto& plan = out.resolved_plan;
         require(plan.resolved_kind == InputKind::Image &&
                     plan.graph_family == PreprocessGraphFamily::Preproc &&
-                    plan.effective.resize.enable == AutoFlag::On &&
-                    plan.effective.color_convert.enable == AutoFlag::On &&
-                    plan.effective.normalize.enable == AutoFlag::On,
-                "direct image settings must request their operations with Auto flags");
+                    plan.effective.resize.mode == ResizeMode::Stretch &&
+                    out.modelpack_format == "BGR" && out.normalize,
+                "direct image settings must select the configured preprocessing route");
       }
 
       // Capability gating: missing requested graph family => hard error.
@@ -398,23 +359,6 @@ RUN_TEST(
                 "planner: meta contract should require preproc_normalize");
       }
 
-      // Explicit normalize off with ImageNet preset should emit requirement warning.
-      {
-        Model::Options opt;
-        opt.preprocess.kind = InputKind::Image;
-        opt.preprocess.preset = NormalizePreset::ImageNet;
-        opt.preprocess.normalize.enable = AutoFlag::Off;
-        opt.preprocess.resize.enable = AutoFlag::On;
-        opt.preprocess.resize.width = 224;
-        opt.preprocess.resize.height = 224;
-
-        const PreprocessPlannerResult out = plan_preprocess(opt, caps);
-        require(has_warning(out, "code=PREPROC_REQ_WARN_MODEL_DEFAULT"),
-                "planner: expected warning code for normalize off");
-        require(has_warning(out, "op=normalize"),
-                "planner: expected normalize op warning when preset expects normalize");
-      }
-
       // Tensor auto-family should resolve individual Quant and Tess families too.
       {
         Model::Options quant_opt;
@@ -434,19 +378,5 @@ RUN_TEST(
         const PreprocessPlannerResult tess_out = plan_preprocess(tess_opt, tess_caps);
         require(tess_out.resolved_plan.graph_family == PreprocessGraphFamily::Tess,
                 "planner: tensor auto-family Tess should resolve to Tess");
-      }
-
-      // Explicit normalize off with no preset expectation should not emit requirement warning.
-      {
-        Model::Options opt;
-        opt.preprocess.kind = InputKind::Image;
-        opt.preprocess.resize.enable = AutoFlag::On;
-        opt.preprocess.resize.width = 224;
-        opt.preprocess.resize.height = 224;
-        opt.preprocess.normalize.enable = AutoFlag::Off;
-
-        const PreprocessPlannerResult out = plan_preprocess(opt, caps);
-        require(!has_warning(out, "op=normalize"),
-                "planner: should not warn normalize off without model/preset expectation");
       }
     }));

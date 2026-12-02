@@ -211,6 +211,7 @@ opt.preprocess.resize.placement = pyneat.LetterboxPlacement.TopLeft
 | `opt.preprocess.normalize.has_explicit_stats` | 평균과 표준 편차를 지정할 때 `true`로 설정합니다. 프리셋으로 지정할 수도 있습니다. 정규화를 생략해도 Core는 MPK 양자화를 적용합니다. |
 | `opt.preprocess.normalize.mean` | 채널별 평균. 모델 학습 시 사용된 전처리 방식과 일치시켜야 합니다. |
 | `opt.preprocess.normalize.stddev` | 채널별 나눗셈 값입니다. 모델 학습 중에 사용된 것과 동일한 정규화된 채널 통계(예: ImageNet 스타일 값)를 사용합니다. `{0.229,0.224,0.225}`. |
+| `opt.preprocess.rescale_factor` | 원본 픽셀에 곱하는 선택적 계수입니다. `1.0 / 255.0`은 `0–255`를 `0–1`로 변환하고, `1.0`은 평균과 표준 편차를 적용하기 전에 원본 픽셀 단위를 유지합니다. 이 옵션을 설정하면 [고정 순서 원본 연산](#fixed-source-arithmetic)을 사용합니다. |
 
 ## 런타임 ROI 목록
 

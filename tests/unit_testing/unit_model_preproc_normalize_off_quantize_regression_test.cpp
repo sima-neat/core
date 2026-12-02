@@ -20,7 +20,6 @@ using namespace simaai::neat;
 
 Model::Options letterbox_options() {
   Model::Options options;
-  options.preprocess.resize.enable = AutoFlag::On;
   options.preprocess.resize.width = 640;
   options.preprocess.resize.height = 640;
   options.preprocess.resize.mode = ResizeMode::Letterbox;
@@ -82,9 +81,8 @@ void require_quantized_stage(const sima_test::ModelArchiveFixture& fixture,
 
 } // namespace
 
-// A Model-managed Preproc stage on a quantized INT8 pack must still quantize raw pixels when
-// normalization is Off (explicitly, with a preset, or because Auto resolved Off), and it must
-// keep the combined normalize + quantize lowering when normalization is On.
+// Model-managed Preproc must quantize raw pixels and preserve normalize + quantize lowering
+// when normalization is configured.
 RUN_TEST("unit_model_preproc_normalize_off_quantize_regression_test", ([] {
            const auto strict = sima_test::make_strict_model_archive_fixture(
                "model_preproc_normalize_off_quantize", {}, true, "yolo_v9c_seg",
@@ -93,26 +91,20 @@ RUN_TEST("unit_model_preproc_normalize_off_quantize_regression_test", ([] {
                "model_preproc_normalize_off_quantize_half", 0.5, 0);
 
            const auto auto_options = letterbox_options();
-           auto off = auto_options;
-           off.preprocess.normalize.enable = AutoFlag::Off;
-           auto off_preset = off;
-           off_preset.preprocess.preset = NormalizePreset::COCO_YOLO;
-           auto on = auto_options;
-           on.preprocess.normalize.enable = AutoFlag::On;
+           auto normalized = auto_options;
+           normalized.preprocess.normalize.has_explicit_stats = true;
            auto preset = auto_options;
            preset.preprocess.preset = NormalizePreset::COCO_YOLO;
 
            for (const auto* fixture : {&strict, &half}) {
              const std::string name = fixture == &strict ? "strict 255.07/-128: " : "0.5/0: ";
-             require_quantized_stage(*fixture, off, false, name + "normalize Off");
-             require_quantized_stage(*fixture, off_preset, false, name + "Off with preset");
-             require_quantized_stage(*fixture, auto_options, false, name + "normalize Auto");
-             require_quantized_stage(*fixture, on, true, name + "normalize On");
+             require_quantized_stage(*fixture, auto_options, false, name + "raw pixels");
+             require_quantized_stage(*fixture, normalized, true, name + "explicit statistics");
              require_quantized_stage(*fixture, preset, true, name + "preset");
            }
 
            {
-             const PreprocOptions opt(Model(half.tar_path, off));
+             const PreprocOptions opt(Model(half.tar_path, auto_options));
              require(opt.q_scale == 0.5 && opt.q_zp == 0, "expected multiplier 0.5, zero point 0");
            }
 
@@ -128,11 +120,5 @@ RUN_TEST("unit_model_preproc_normalize_off_quantize_regression_test", ([] {
                require_contains(warning, "preprocess.preset", "advisory must mention presets");
              }
              require(advisories == 1U, "exactly one Auto advisory is expected");
-           }
-
-           for (const auto& warning :
-                Model(strict.tar_path, off).resolved_preprocess_plan().warnings) {
-             require(warning.find("preprocess.normalize=Auto resolved Off") == std::string::npos,
-                     "explicit Off must not produce the Auto advisory");
            }
          }));

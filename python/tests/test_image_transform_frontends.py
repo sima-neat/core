@@ -108,7 +108,7 @@ def test_fixed_preproc_options_are_additive_and_round_trip():
     assert p.color_conversion_placement == pyneat.PreprocColorConversionPlacement.AfterResize
     p.rescale_factor = 1.0 / 255.0
     p.resize.interpolation = pyneat.ResizeInterpolation.BilinearAntialiased
-    p.normalize.enable = pyneat.AutoFlag.On
+    p.normalize.has_explicit_stats = True
     p.normalize.mean = [0.485, 0.456, 0.406]
     p.normalize.stddev = [0.229, 0.224, 0.225]
     p.floating_conversion = pyneat.PreprocFloatingConversion.NearestEven

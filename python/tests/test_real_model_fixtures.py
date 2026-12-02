@@ -113,8 +113,8 @@ def _image_input_model(
   opt = pyneat.ModelOptions()
   opt.preprocess.kind = pyneat.InputKind.Image
   opt.preprocess.enable = pyneat.AutoFlag.On
-  opt.preprocess.resize.enable = pyneat.AutoFlag.On
-  opt.preprocess.normalize.enable = pyneat.AutoFlag.On
+  opt.preprocess.resize.interpolation = pyneat.ResizeInterpolation.Bilinear
+  opt.preprocess.normalize.has_explicit_stats = True
   opt.decode_type = decode_type
   opt.top_k = top_k
   return pyneat.Model(str(model_tar), opt)
@@ -626,7 +626,7 @@ def test_real_fixture_paths_resolve():
 
 def test_model_backed_option_structs_preserve_real_fixture_semantics():
   resnet_preproc_opt = pyneat.ModelOptions()
-  resnet_preproc_opt.preprocess.normalize.enable = pyneat.AutoFlag.On
+  resnet_preproc_opt.preprocess.normalize.has_explicit_stats = True
   resnet_preproc_model = pyneat.Model(str(_env_path("SIMA_RESNET50_TAR")), resnet_preproc_opt)
 
   pre = pyneat.PreprocOptions(resnet_preproc_model)

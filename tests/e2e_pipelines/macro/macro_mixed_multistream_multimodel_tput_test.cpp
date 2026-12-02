@@ -2410,7 +2410,7 @@ int main(int argc, char** argv) {
       simaai::neat::Model::Options yolo_cfg;
       yolo_cfg.preprocess.kind = simaai::neat::InputKind::Image;
       yolo_cfg.preprocess.enable = simaai::neat::AutoFlag::On;
-      yolo_cfg.preprocess.normalize.enable = simaai::neat::AutoFlag::On;
+      yolo_cfg.preprocess.normalize.has_explicit_stats = true;
       yolo_cfg.preprocess.color_convert.input_format = simaai::neat::PreprocessColorFormat::NV12;
       yolo_cfg.decode_type = args.yolo_decode_type;
       yolo_cfg.score_threshold = args.yolo_score_threshold;

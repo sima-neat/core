@@ -210,6 +210,7 @@ opt.preprocess.resize.placement = pyneat.LetterboxPlacement.TopLeft
 | `opt.preprocess.normalize.has_explicit_stats` | 指定平均值與標準差時，請設為 `true`。也可使用預設集指定。省略正規化時，Core 仍會套用 MPK 量化。 |
 | `opt.preprocess.normalize.mean` | 每個通道的平均值。與模型的訓練預處理方式相符。|
 | `opt.preprocess.normalize.stddev` | 每個通道的除數。使用與模型訓練期間相同的正規化通道統計資訊，例如 ImageNet 樣式的數值，接近 `{0.229,0.224,0.225}`。|
+| `opt.preprocess.rescale_factor` | 選用的來源像素乘數。使用 `1.0 / 255.0` 將 `0–255` 縮放至 `0–1`，或使用 `1.0` 在套用平均值與標準差前保留原始像素單位。設定此選項會採用[固定順序的來源運算](#fixed-source-arithmetic)。 |
 
 ## 執行階段投資報酬率清單
 
