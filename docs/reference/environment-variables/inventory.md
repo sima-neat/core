@@ -171,6 +171,9 @@ This is the full environment-variable inventory detected from source, tests, tut
 - `GITHUB_STEP_SUMMARY`
 - `HOME`
 - `JUNIT_PATH`
+- `SIMA_CLIP_IMAGE_ENCODER_TAR`
+- `SIMA_CLIP_TEXT_ENCODER_TAR`
+- `SIMA_CLIP_TOKEN_EMBEDDINGS`
 - `SIMA_COCO_URL`
 - `SIMA_DECODER_COMPARE_DUMP`
 - `SIMA_DECODER_COMPARE_MAE_MAX`
