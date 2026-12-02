@@ -21,10 +21,11 @@ Python wheelhouse, and the bootstrap sima-cli with its dependencies. CPython
 As on Linux, the bootstrap sima-cli comes from a sima-cli publication on the
 approved artifact endpoint. Released sima-cli cannot read the MSI-style
 `installation` metadata of Scheduler's Windows profile ("Missing 'script'"), so
-the wheel is pinned to the first build that can (`sima_cli_publication` in
-`windows_build_inputs.json`, sima-cli PR 396). After that change merges, re-pin
-the wheel URL and SHA-256 to the merged publication, and later to the sima-cli
-release that contains it.
+the wheel is pinned to a build that can (`sima_cli_publication` in
+`windows_build_inputs.json`): a build of sima-cli PR 435, which contains PR 396
+and the offline profile. After those changes merge, re-pin the wheel URL and
+SHA-256 to the merged publication, and later to the sima-cli release that
+contains them.
 
 As on Linux, the build downloads no Platform files and needs no Platform
 installation. Core takes the Platform service headers (`simaai_svc.h`,
@@ -620,12 +621,12 @@ The `offline` job needs a pinned `sima-cli` build that contains the offline
 profile. The target installs from a local `windows-msi` metadata file, which
 needs a `sima-cli` that reads resources from the metadata's folder and installs
 `installation.python.wheelhouse` without an index (sima-cli branch
-`feat/windows-offline-install`). The job downloads with, and the bundle
-carries, the `sima-cli` that `windows_build_inputs.json` pins, so re-pin
-`sima_cli_version`, `sima_cli_publication` and the `sima_cli-*.whl` entry to a
-publication that contains it, and later to the release that does, as described
-in Runner setup; `publish-offline` accepts only a release or a `main` build.
-Until then the gate's install step fails.
+`feat/windows-offline-install`, PR 435). The job downloads with, and the
+bundle carries, the `sima-cli` that `windows_build_inputs.json` pins, which is a
+build of that branch. `publish-offline` accepts only a release or a `main`
+build, so before a release tag re-pin `sima_cli_version`,
+`sima_cli_publication` and the `sima_cli-*.whl` entry to a publication that
+contains the offline profile, as described in Runner setup.
 
 When the pinned `sima-cli` release has a per-user Windows installer, replace
 the bundle's `sima-cli` folder with that installer as a fourth resource of

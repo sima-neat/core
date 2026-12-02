@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "sima_cli_version": "2.1.23+codex.1074.windows.msi.install.91d5420c7db9",
-  "sima_cli_publication": "sima-cli@codex/1074-windows-msi-install:91d5420c7db9",
+  "sima_cli_version": "2.1.23+feat.windows.offline.install.fa289d46d9c7",
+  "sima_cli_publication": "sima-cli@feat/windows-offline-install:fa289d46d9c7",
   "files": [
     {
       "use": "gstreamer",
@@ -265,9 +265,9 @@
     },
     {
       "use": "sima-cli",
-      "name": "sima_cli-2.1.23+codex.1074.windows.msi.install.91d5420c7db9-py3-none-any.whl",
-      "url": "https://artifacts.neat.sima.ai/sima-cli/codex%252F1074-windows-msi-install/91d5420c7db9/sima_cli-2.1.23%2Bcodex.1074.windows.msi.install.91d5420c7db9-py3-none-any.whl",
-      "sha256": "7a060121fbcf355582de3c652826e3773d40b643d10c15fc7f3493e2a56ed712"
+      "name": "sima_cli-2.1.23+feat.windows.offline.install.fa289d46d9c7-py3-none-any.whl",
+      "url": "https://artifacts.neat.sima.ai/sima-cli/feat%252Fwindows-offline-install/fa289d46d9c7/sima_cli-2.1.23%2Bfeat.windows.offline.install.fa289d46d9c7-py3-none-any.whl",
+      "sha256": "0d39e36cef224fc282b05f159304686b5c57e5dad76b3d9fdd68f3a490cce76d"
     },
     {
       "use": "sima-cli",
