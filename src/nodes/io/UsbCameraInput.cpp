@@ -155,6 +155,13 @@ void validate_capture_info_format(UsbCameraFormat format, const UsbCameraInfo& i
         "pass the complete UsbCameraInfo returned by usb_camera_info");
 }
 
+internal::uvc::ResolvedCamera resolve_request(const UsbCameraInputOptions& opt) {
+  validate_options(opt);
+  if (opt.format == UsbCameraFormat::YUYV && (opt.width & 1U))
+    throw std::invalid_argument("UsbCameraInput: YUYV requires an even width");
+  return internal::uvc::resolve_camera(opt, opt.format);
+}
+
 } // namespace
 
 namespace internal::uvc {
@@ -170,10 +177,7 @@ std::vector<std::string> usb_camera_ids() {
 }
 
 UsbCameraInfo usb_camera_info(const UsbCameraInputOptions& opt) {
-  validate_options(opt);
-  if (opt.format == UsbCameraFormat::YUYV && (opt.width & 1U))
-    throw std::invalid_argument("UsbCameraInput: YUYV requires an even width");
-  const auto camera = internal::uvc::resolve_camera(opt, opt.format);
+  const auto camera = resolve_request(opt);
   return {.device = camera.device,
           .decoded_format = camera.sampling,
           .node_index = camera.index,
@@ -193,14 +197,7 @@ UsbCameraInfo usb_camera_info(const UsbCameraInputOptions& opt) {
 namespace simaai::neat::nodes {
 
 std::shared_ptr<simaai::neat::Node> UsbCameraInput(simaai::neat::UsbCameraInputOptions opt) {
-  if (opt.format == UsbCameraFormat::YUYV) {
-    const auto info = usb_camera_info(opt);
-    return UsbCameraInput(std::move(opt), info);
-  }
-  validate_options(opt);
-  const auto camera = internal::uvc::resolve_mjpeg_camera(opt.camera_name, opt.width, opt.height,
-                                                          opt.framerate_num, opt.framerate_den);
-  return internal::uvc::camera_node(opt, camera);
+  return internal::uvc::camera_node(opt, resolve_request(opt));
 }
 
 std::shared_ptr<simaai::neat::Node> UsbCameraInput(simaai::neat::UsbCameraInputOptions opt,
