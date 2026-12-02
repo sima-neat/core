@@ -4,7 +4,6 @@
 #endif
 
 #include "builder/Node.h"
-#include "builder/NodeContractProvider.h"
 #include "builder/OutputSpec.h"
 #include "graph/GraphTypes.h"
 #include "internal/InputStream.h"
@@ -301,19 +300,6 @@ inline bool segment_copies_encoded_input(const PipelineSegmentPlan& segment) {
     return dynamic_cast<const UdpOutput*>(node.get()) != nullptr ||
            dynamic_cast<const simaai::neat::internal::JpegRtpUdpSink*>(node.get()) != nullptr;
   });
-}
-
-// A kernel segment reads one dense tensor set, so a joined (graphs::Combine) Bundle reaches it as
-// its fields' tensors in Combine order.
-inline bool segment_reads_one_kernel_tensor_set(const PipelineSegmentPlan& segment) {
-  for (const auto& node : segment.nodes) {
-    if (!node || node->kind() == "Input") {
-      continue;
-    }
-    const auto* provider = dynamic_cast<const NodeContractProvider*>(node.get());
-    return provider && provider->contract_definition().plugin_kind == "kernel";
-  }
-  return false;
 }
 
 inline graph::NodeId attributed_runtime_node_for_segment_node(const PipelineSegmentPlan& segment,
