@@ -5,7 +5,7 @@
   "run_mode": "model_archive_cold_load",
   "iterations": 10,
   "metrics_thresholds": {
-    "throughput_min": 2.8,
+    "throughput_min": 4.86,
     "p50_max": 380.0,
     "p95_max": 480.0,
     "startup_max": 700.0,

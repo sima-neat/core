@@ -6,83 +6,79 @@
 | --- | --- |
 | Category | PCIe Co-Processing |
 | Difficulty | Beginner |
-| Estimated Read Time | 15 minutes |
+| Estimated Read Time | 15 хвилин |
 | Model | resnet_50, yolo_v8s |
 | Labels | PCIe, queues, concurrency, classification, detection |
 
 ## Concept
 
-PCIe-карта Modalix надає доступ до черг співобробки з 0 по 5. Кожна активна `Model` має одну чергу, тому незалежні моделі можуть виконуватися одночасно шляхом призначення кожній інстанції окремої `ConnectionOptions.queue`. У цьому посібнику використовується ResNet-50 у черзі 0 і YOLOv8s у черзі 1 без додавання глобального координатора.
+PCIe-карта Modalix надає черги співобробки з 0 по 5. Кожна активна `Model` володіє однією чергою, тому незалежні моделі можуть виконуватися одночасно, якщо кожному екземпляру призначити окреме значення `ConnectionOptions.queue`. У цьому навчальному посібнику ResNet-50 працює в черзі 0, а YOLOv8s — у черзі 1, без глобального координатора.
 
 ## Walkthrough
 
-Обидві моделі навмисно використовують різні зображення: ResNet-50 класифікує чітке фото лабрадора, а YOLOv8s виявляє людей і автомобілі на жвавій міській сцені.
+Дві моделі навмисно використовують різні зображення: ResNet-50 класифікує чітку фотографію лабрадора, а YOLOv8s виявляє людей і автомобілі на жвавій вуличній сцені.
 
-### Завантаження специфічних для моделі зображень {#step-load-assets}
+### Завантаження зображень для кожної моделі {#step-load-assets}
 
-Перевірте обидва архіви моделей і декодуйте обидва упаковані ресурси, перш ніж займати чергу. Зберігання зображень окремо робить кожен результат значущим і запобігає використанню класифікаційного портрета як навантаження для виявлення об’єктів.
+Перевірте обидва архіви моделей і декодуйте обидва упаковані ресурси, перш ніж займати чергу. Окремі зображення роблять кожен результат змістовним і не дають використати портрет для класифікації як навантаження для виявлення об’єктів.
 
-### Призначте одну модель кожній черзі {#step-assign-queues}
+### Призначення однієї моделі кожній черзі {#step-assign-queues}
 
-Створіть два звичайні об’єкти `Model`. Налаштуйте ResNet-50 із попередньою обробкою зображень ImageNet у черзі 0 і YOLOv8s із попередньою обробкою зображень COCO плюс декодуванням обмежувальних рамок у черзі 1. Помилки під час збирання ідентифікують чергу та модель, які не вдалися; модель, яка вже була зібрана, закривається, якщо друга збірка не вдається.
+Створіть два звичайні об’єкти `Model`. Налаштуйте ResNet-50 на попередню обробку зображень ImageNet у черзі 0, а YOLOv8s — на попередню обробку зображень COCO з декодуванням рамок у черзі 1. Помилка побудови вказує чергу й модель, на яких стався збій; якщо не вдається побудувати другу модель, уже побудовану модель закривають.
 
-### Запустіть обидві черги одночасно {#step-run-concurrently}
+### Одночасний запуск обох черг {#step-run-concurrently}
 
-Запустіть один блокуючий процес виведення зображень для кожної моделі в окремих потоках хоста. Кожен виклик все ще використовує просту синхронну поведінку `run`, але виклики перекриваються, оскільки вони націлені на різні фізичні черги.
+Запустіть по одному блокувальному інференсу зображення для кожної моделі в окремих потоках хоста. Кожен виклик, як і раніше, має просту синхронну поведінку `run`, але виклики перекриваються в часі, бо звертаються до різних фізичних черг.
 
-### Інтерпретуйте кожен результат незалежно {#step-read-results}
+### Окрема інтерпретація кожного результату {#step-read-results}
 
-Черга 0 повертає один тензор класифікації FP32 і виводить його клас ImageNet з найвищим балом. Черга 1 повертає декодовані записи BBOX і виводить клас виявлення, впевненість і координати вихідного зображення. Закриття будь-якої моделі звільняє лише призначену їй чергу.
+Черга 0 повертає один тензор класифікації FP32 і виводить клас ImageNet із найвищою оцінкою. Черга 1 повертає декодовані записи BBOX і виводить клас виявленого об’єкта, упевненість і координати на вхідному зображенні. Закриття будь-якої з моделей звільняє лише призначену їй чергу.
 
 ## Run
 
-Установіть пакет хоста PCIe та завантажте набір навчальних матеріалів, як описано в розділі [Налаштування навчальних матеріалів](/tutorials/before-you-run). Виконайте наведені нижче команди в корені розпакованих додаткових матеріалів PCIe. У Windows налаштуйте навчальні матеріали та запускайте програми, як описано в розділі [Запуск застосунків у Windows](/getting-started/neat-library/pcie-host/#run-applications-on-windows).
-
-Програмі потрібні точні шляхи `resnet_50_mpk.tar.gz` і `yolo_v8s_mpk.tar.gz` у цьому каталозі. Завантажте обидві моделі з [Model Browser](/tools/model-browser/), видобудьте архіви із завантажених ZIP-файлів і збережіть їх під цими назвами:
+Установіть пакет хоста PCIe і завантажте набір навчальних матеріалів, як описано в розділі [Налаштування навчального посібника](/tutorials/before-you-run). З кореневої теки розпакованих додаткових матеріалів PCIe завантажте обидві моделі:
 
 ```bash
-sima-cli models download --id resnet_50 --variant w8a8 --output models --force
-sima-cli models download --id yolov8s --variant w8a8 --output models --force
-unzip -o models/resnet_50/w8a8/*.zip resnet_50_w8a8_mpk.tar.gz
-unzip -o models/yolov8s/w8a8/*.zip yolov8s_w8a8_mpk.tar.gz
-mv resnet_50_w8a8_mpk.tar.gz resnet_50_mpk.tar.gz
-mv yolov8s_w8a8_mpk.tar.gz yolo_v8s_mpk.tar.gz
+sima-cli models download --id resnet_50 --variant w8a8 --force
+unzip -p models/resnet_50/w8a8/resnet_50_w8a8_default.zip resnet_50_w8a8_mpk.tar.gz > resnet_50_mpk.tar.gz
+sima-cli models download --id yolov8s --variant w8a8 --force
+unzip -p models/yolov8s/w8a8/yolov8s_w8a8_default.zip yolov8s_w8a8_mpk.tar.gz > yolo_v8s_mpk.tar.gz
 ```
 
-У Windows завантажте моделі в PowerShell і видобудьте архіви за допомогою `Expand-Archive`:
+Програмі потрібні саме шляхи `resnet_50_mpk.tar.gz` і `yolo_v8s_mpk.tar.gz` у цій теці. Кожна команда `unzip` видобуває один із цих файлів із відповідного завантаженого ZIP-файлу.
+
+У Windows налаштуйте навчальні матеріали та запускайте програми, як описано в розділі [Запуск застосунків у Windows](/getting-started/neat-library/pcie-host/#run-applications-on-windows). Завантажте моделі в PowerShell і видобудьте архіви за допомогою `Expand-Archive`:
 
 ```powershell
-sima-cli models download --id resnet_50 --variant w8a8 --output models --force
-sima-cli models download --id yolov8s --variant w8a8 --output models --force
-Expand-Archive models\resnet_50\w8a8\*.zip -DestinationPath models\resnet_50\w8a8 -Force
-Expand-Archive models\yolov8s\w8a8\*.zip -DestinationPath models\yolov8s\w8a8 -Force
+sima-cli models download --id resnet_50 --variant w8a8 --force
+Expand-Archive models\resnet_50\w8a8\resnet_50_w8a8_default.zip -DestinationPath models\resnet_50\w8a8 -Force
 Copy-Item models\resnet_50\w8a8\resnet_50_w8a8_mpk.tar.gz resnet_50_mpk.tar.gz
+sima-cli models download --id yolov8s --variant w8a8 --force
+Expand-Archive models\yolov8s\w8a8\yolov8s_w8a8_default.zip -DestinationPath models\yolov8s\w8a8 -Force
 Copy-Item models\yolov8s\w8a8\yolov8s_w8a8_mpk.tar.gz yolo_v8s_mpk.tar.gz
 ```
 
-Якщо завантажено файл `<id>_<variant>_mpk.tar.gz`, а не ZIP-файл (так буває з моделлю, востаннє зібраною до того, як Model Browser почав пакувати моделі у ZIP-файли), скопіюйте цей файл із `models/<id>/<variant>` замість розпакування.
-
-Запустіть Python:
+Запустіть версію для Python:
 
 ```bash
 source ~/pyneatpcie/bin/activate
 python3 share/sima-pcie-host/tutorials/026_run_multiple_models/run_multiple_models.py
 ```
 
-Запустіть попередньо зібраний посібник C++:
+Запустіть попередньо зібрану версію для C++:
 
 ```bash
 ./lib/sima-pcie-host/tutorials/tutorial_026_run_multiple_models
 ```
 
-Або перезберіть його:
+Або зберіть її заново:
 
 ```bash
 ./build.sh --target tutorial_026_run_multiple_models
 ./build/tutorials-standalone/tutorial_026_run_multiple_models
 ```
 
-У Windows перезберіть її за допомогою CMake з **x64 Native Tools Command Prompt** у своїй копії навчальних матеріалів. Замініть `C:\opencv\build` на каталог `build` пакета OpenCV, описаного в розділі [Запуск застосунків у Windows](/getting-started/neat-library/pcie-host/#run-applications-on-windows):
+У Windows перезберіть її за допомогою CMake з **x64 Native Tools Command Prompt** у своїй копії навчальних матеріалів. Замініть `C:\opencv\build` на теку `build` пакета OpenCV, описаного в розділі [Запуск застосунків у Windows](/getting-started/neat-library/pcie-host/#run-applications-on-windows):
 
 ```bat
 call "%ProgramFiles%\SimaPCIeHost\bin\sima-pcie-host-env.cmd"
@@ -93,7 +89,7 @@ set "PATH=%OpenCV_DIR%\x64\vc16\bin;%PATH%"
 build\Release\tutorial_026_run_multiple_models.exe
 ```
 
-За наявності задокументованих моделей і ресурсів, обидві версії виводять результати, подібні до:
+Із задокументованими моделями й ресурсами обидві версії виводять приблизно такий результат:
 
 ```text
 queue=0 model=resnet_50 output_shape=[1, 1000] top1=208 (Labrador retriever)
@@ -102,15 +98,15 @@ queue=1 model=yolo_v8s detections=...
 [OK] 026_run_multiple_models
 ```
 
-У посібнику ResNet-50 навмисно фіксується до черги 0, а YOLOv8s – до черги 1. Передавайте `--card N` лише під час використання іншої карти.
+У навчальному посібнику ResNet-50 навмисно закріплено за чергою 0, а YOLOv8s — за чергою 1. Передавайте `--card N` лише тоді, коли використовуєте іншу карту.
 
 ## In Practice
 
-Призначення черги є рішенням щодо ресурсів застосунку: дві активні моделі не можуть використовувати одну й ту саму фізичну чергу. Збирайте моделі перед початком роботи, повідомляйте про конкретну чергу у разі збою та закривайте кожну успішно зібрану модель як у звичайних, так і в аварійних сценаріях. Окремі екземпляри `Model` зберігають результати та збої ізольованими, залишаючись при цьому простими для розуміння.
+Призначення черг — це рішення застосунку щодо ресурсів: дві активні моделі не можуть володіти однією фізичною чергою. Будуйте моделі до початку роботи, у разі збою вказуйте конкретну чергу й закривайте кожну успішно побудовану модель як за звичайного завершення, так і в разі помилки. Окремі екземпляри `Model` ізолюють результати й збої кожної моделі, і їхню поведінку при цьому легко зрозуміти.
 
-Для діагностики розгортання продовжуйте роботу з [Модель робочого процесу PCIe](/develop-apps/development-workflow/pcie-model/) і [посібник з усунення несправностей](/reference/troubleshooting/).
+Діагностику розгортання описано далі на сторінках [Співобробка через PCIe](/develop-apps/development-workflow/pcie-model/) і [Усунення несправностей](/reference/troubleshooting/).
 
-## Файли коду
+## Файли початкового коду
 
 - `run_multiple_models.cpp`
 - `run_multiple_models.py`
