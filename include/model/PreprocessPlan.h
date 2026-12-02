@@ -231,8 +231,10 @@ struct Transform {
   ColorConvertSpec color_convert;             ///< Active when `type == ColorConvert`.
   LayoutConvertSpec layout_convert;           ///< Active when `type == LayoutConvert`.
   NormalizeSpec normalize;                    ///< Active when `type == Normalize`.
-  QuantizeSpec quantize;                      ///< Active when `type == Quantize`.
-  TessellateSpec tessellate;                  ///< Active when `type == Tessellate`.
+  /// @deprecated Since 0.7. Use the model package's quantization. Removal is planned for 1.0.
+  QuantizeSpec quantize;
+  /// @deprecated Since 0.7. Use the model package's tile geometry. Removal is planned for 1.0.
+  TessellateSpec tessellate;
 };
 
 /**
@@ -256,8 +258,10 @@ struct PreprocessOptions {
   ColorConvertSpec color_convert;   ///< Color-format conversion intent.
   LayoutConvertSpec layout_convert; ///< Axis-permutation intent.
   NormalizeSpec normalize;          ///< Normalize intent.
-  QuantizeSpec quantize;            ///< Quantize intent.
-  TessellateSpec tessellate;        ///< Tessellate intent.
+  /// @deprecated Since 0.7. Use the model package's quantization. Removal is planned for 1.0.
+  QuantizeSpec quantize;
+  /// @deprecated Since 0.7. Use the model package's tile geometry. Removal is planned for 1.0.
+  TessellateSpec tessellate;
 
   std::vector<Transform> transforms; ///< Ordered explicit transforms; if non-empty, overrides the
                                      ///< per-stage specs above.

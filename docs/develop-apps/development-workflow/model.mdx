@@ -211,9 +211,9 @@ The legacy `preprocess.enable = Off` setting does not select MLA-only execution 
 | Convert RGB, BGR, NV12, I420, or grayscale | `preprocess.color_convert` |
 | Convert HWC, CHW, or another axis order | `preprocess.layout_convert` |
 | Apply mean/std normalization | `preprocess.normalize` or `preprocess.preset` |
-| Quantize before inference | `preprocess.quantize` |
-| Tessellate before inference | `preprocess.tessellate` |
 | Override with an ordered transform list | `preprocess.transforms` |
+
+Core uses the quantization and tile geometry from the MPK.
 
 Set the smallest option set that describes the input you actually send. The specs are the contract; the resolved preprocess plan is the receipt.
 

@@ -4729,8 +4729,10 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("color_convert", &simaai::neat::Transform::color_convert)
       .def_rw("layout_convert", &simaai::neat::Transform::layout_convert)
       .def_rw("normalize", &simaai::neat::Transform::normalize)
-      .def_rw("quantize", &simaai::neat::Transform::quantize)
-      .def_rw("tessellate", &simaai::neat::Transform::tessellate);
+      .def_rw("quantize", &simaai::neat::Transform::quantize,
+              "Deprecated in 0.7. Use the model package's quantization.")
+      .def_rw("tessellate", &simaai::neat::Transform::tessellate,
+              "Deprecated in 0.7. Use the model package's tile geometry.");
 
   nb::class_<simaai::neat::PreprocessOptions>(m, "PreprocessOptions")
       .def(nb::init<>())
@@ -4750,8 +4752,10 @@ NB_MODULE(_pyneat_core, m) {
               &simaai::neat::PreprocessOptions::color_conversion_placement)
       .def_rw("floating_conversion", &simaai::neat::PreprocessOptions::floating_conversion)
       .def_rw("normalize", &simaai::neat::PreprocessOptions::normalize)
-      .def_rw("quantize", &simaai::neat::PreprocessOptions::quantize)
-      .def_rw("tessellate", &simaai::neat::PreprocessOptions::tessellate)
+      .def_rw("quantize", &simaai::neat::PreprocessOptions::quantize,
+              "Deprecated in 0.7. Use the model package's quantization.")
+      .def_rw("tessellate", &simaai::neat::PreprocessOptions::tessellate,
+              "Deprecated in 0.7. Use the model package's tile geometry.")
       .def_rw("transforms", &simaai::neat::PreprocessOptions::transforms)
       .def_rw("preset", &simaai::neat::PreprocessOptions::preset);
 

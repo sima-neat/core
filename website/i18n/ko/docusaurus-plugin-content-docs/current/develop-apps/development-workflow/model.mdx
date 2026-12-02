@@ -211,9 +211,9 @@ model = pyneat.Model(model_path)
 | RGB, BGR, NV12, I420 또는 흑백으로 변환 | `preprocess.color_convert` |
 | HWC, CHW 또는 다른 축 순서로 변환 | `preprocess.layout_convert` |
 | 평균/표준 편차 정규화 적용 | `preprocess.normalize` 또는 `preprocess.preset` |
-| 추론 전에 양자화 | `preprocess.quantize` |
-| 추론 전에 테셀레이션 | `preprocess.tessellate` |
 | 순서가 지정된 변환 목록으로 재정의 | `preprocess.transforms` |
+
+Core는 MPK의 양자화 매개변수와 타일 형상을 사용합니다.
 
 실제로 전송하는 입력에 대한 가장 작은 옵션 세트를 설정하세요. 사양은 계약이고, 결정된 전처리 계획은 영수증입니다.
 

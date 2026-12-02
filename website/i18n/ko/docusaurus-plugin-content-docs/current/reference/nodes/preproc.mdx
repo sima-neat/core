@@ -72,7 +72,7 @@ tensors = pyneat.stages.preproc(
 
 BF16 입력 모델에서는 일반 옵션으로 원본 이미지 연산을 설정합니다.
 
-Model 이미지 전처리에서는 `preprocess.quantize.enable`과 `preprocess.tessellate.enable`을 `Auto`로 두세요. 명시적인 텐서 경로는 이러한 고정 이미지 옵션을 처리할 수 없으므로 거부됩니다.
+고정 소스 연산에는 이미지 입력을 사용하세요.
 
 Model의 `preprocess.resize.interpolation`과 독립형 `ResizeOptions.interpolation`은 같은 `ResizeInterpolation` 열거형을 사용합니다. 새 코드에서는 형식이 지정된 옵션을 사용하세요. 기본값 `None`은 기존 `scaling_type` 문자열과 Bilinear 기본 동작을 유지합니다. 열거형 값은 기존 기본값보다 우선하며, 충돌하는 기본값 이외의 문자열은 거부됩니다.
 
@@ -218,10 +218,6 @@ opt.preprocess.resize.placement = pyneat.LetterboxPlacement.TopLeft
 | `opt.preprocess.normalize.enable` | 평균/표준 편차 정규화를 활성화하거나 비활성화합니다. `Auto`는 정규화 프리셋이 선택되었거나 `normalize.has_explicit_stats`가 true이면 정규화를 활성화합니다. 정규화가 `Off`여도 모델이 관리하는 INT8 이미지 스테이지는 팩의 양자화기를 그대로 적용합니다. |
 | `opt.preprocess.normalize.mean` | 채널별 평균. 모델 학습 시 사용된 전처리 방식과 일치시켜야 합니다. |
 | `opt.preprocess.normalize.stddev` | 채널별 나눗셈 값입니다. 모델 학습 중에 사용된 것과 동일한 정규화된 채널 통계(예: ImageNet 스타일 값)를 사용합니다. `{0.229,0.224,0.225}`. |
-| 모델이 양자화된 출력을 예상할 때, 양자화된 출력에 대한 플래너/사용자 제어 기능입니다. | `opt.preprocess.quantize.enable` |
-| `opt.preprocess.quantize.zero_point` / `scale` | 명시적인 양자화 매개변수입니다. 모델 보정 설정을 재정의하지 않는 한 설정하지 마십시오. |
-| `opt.preprocess.tessellate.enable` | MLA 타일 레이아웃 출력을 위한 플래너/사용자 제어 기능입니다. 활성화하면 `Preproc`에서 테셀레이션된 텐서를 반환합니다. |
-| `opt.preprocess.tessellate.slice_shape` | 고급 타일 기하학적 재정의. 모델 계약에서 재정의를 요구하는 경우가 아니면 비워 두십시오. |
 
 ## 런타임 ROI 목록
 

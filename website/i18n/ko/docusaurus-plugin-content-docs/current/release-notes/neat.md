@@ -12,6 +12,7 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 ### 사용 중단 예정 {#v070-deprecations}
 
 - C++과 PyNeat의 `RunAdvancedOptions::prepare_output_cpu_visible`은 사용이 권장되지 않으며 1.0에서 제거됩니다. 이 필드는 설정하지 마세요. 출력 텐서를 매핑할 때 Core가 CPU 접근에 필요한 동기화를 처리합니다.
+- C++과 PyNeat에서 모델 전처리의 양자화 및 타일 형상 재정의 옵션은 사용이 권장되지 않으며 1.0에서 제거됩니다. 모델 패키지의 값을 사용하세요.
 
 ## 0.6.2 {#v062}
 

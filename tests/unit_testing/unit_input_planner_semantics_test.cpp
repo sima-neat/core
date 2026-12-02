@@ -127,7 +127,7 @@ RUN_TEST(
                     transformed_plan.resolved_plan.effective.resize.scaling_type == "NEAREST" &&
                     transformed_plan.resolved_plan.graph_family == PreprocessGraphFamily::Preproc,
                 "typed legacy transform must preserve explicit resize intent");
-        for (int fault = 0; fault < 4; ++fault) {
+        for (int fault = 0; fault < 3; ++fault) {
           Model::Options typed;
           typed.preprocess.resize.interpolation = ResizeInterpolation::Nearest;
           if (fault == 0)
@@ -136,12 +136,8 @@ RUN_TEST(
             typed.preprocess.enable = AutoFlag::Off;
           if (fault == 2)
             typed.preprocess.resize.enable = AutoFlag::Off;
-          if (fault == 3)
-            typed.preprocess.quantize.enable = AutoFlag::On;
           require_throws_contains([&] { (void)plan_preprocess(typed, caps); },
-                                  fault == 2   ? "resize.enable=Off"
-                                  : fault == 3 ? "Preproc image route"
-                                               : "fixed image preprocessing",
+                                  fault == 2 ? "resize.enable=Off" : "fixed image preprocessing",
                                   "typed sampler was silently routed away");
         }
       }
@@ -163,7 +159,7 @@ RUN_TEST(
                       planned.resolved_plan.effective.resize.height == 0,
                   "Crop was ignored or replaced output contract authority");
         }
-        for (int fault = 0; fault < 7; ++fault) {
+        for (int fault = 0; fault < 6; ++fault) {
           auto bad = opt;
           if (fault == 0)
             bad.preprocess.resize.mode = ResizeMode::Stretch;
@@ -177,12 +173,9 @@ RUN_TEST(
             bad.preprocess.kind = InputKind::Tensor;
           if (fault == 5)
             bad.preprocess.enable = AutoFlag::Off;
-          if (fault == 6)
-            bad.preprocess.quantize.enable = AutoFlag::On;
           require_throws_contains([&] { (void)plan_preprocess(bad, caps); },
                                   fault < 3    ? "shorter_side"
                                   : fault == 3 ? "resize.enable=Off"
-                                  : fault == 6 ? "Preproc image route"
                                                : "fixed image preprocessing",
                                   "incompatible Crop policy was silently accepted");
         }
@@ -221,20 +214,6 @@ RUN_TEST(
           require_throws_contains([&] { (void)plan_preprocess(bad, caps); },
                                   fault == 3 ? "resize.enable=Off" : "fixed image preprocessing",
                                   "contradictory fixed intent was silently ignored");
-        }
-        // Quant/Tess families cannot carry source image arithmetic. With
-        // resize disabled this used to pass without applying the new factor.
-        for (int tensor_route = 0; tensor_route < 3; ++tensor_route) {
-          Model::Options bad;
-          bad.preprocess.rescale_factor = 1.f;
-          bad.preprocess.resize.enable = AutoFlag::Off;
-          bad.preprocess.resize.scaling_type = "NO_SCALING";
-          if (tensor_route != 1)
-            bad.preprocess.quantize.enable = AutoFlag::On;
-          if (tensor_route != 0)
-            bad.preprocess.tessellate.enable = AutoFlag::On;
-          require_throws_contains([&] { (void)plan_preprocess(bad, caps); }, "Preproc image route",
-                                  "tensor route silently discarded source image arithmetic");
         }
         opt.preprocess.normalize.enable = AutoFlag::On;
         opt.preprocess.normalize.stddev = {1.f, -0.25f, 0.5f};
@@ -410,10 +389,6 @@ RUN_TEST(
                 "planner: tensor auto-family should resolve to QuantTess");
         require(out.pipeline_type == simaai::neat::internal::PipelineType::QuantTess,
                 "planner: tensor auto-family should set QuantTess pipeline type");
-        require(out.resolved_plan.effective.quantize.enable == AutoFlag::On,
-                "planner: tensor auto-family should enable quantize");
-        require(out.resolved_plan.effective.tessellate.enable == AutoFlag::On,
-                "planner: tensor auto-family should enable tessellate");
         require(out.modelpack_media_type == "application/vnd.simaai.tensor",
                 "planner: tensor auto-family should preserve tensor ingress media type");
       }
@@ -422,10 +397,8 @@ RUN_TEST(
       {
         Model::Options opt;
         opt.preprocess.kind = InputKind::Tensor;
-        opt.preprocess.quantize.enable = AutoFlag::On;
-        opt.preprocess.tessellate.enable = AutoFlag::Off;
-
         PreprocessCapabilities missing_quant = caps;
+        missing_quant.tensor_auto_family = PreprocessGraphFamily::Quant;
         missing_quant.quant = all_ops_family(false);
         require_throws_contains([&]() { (void)plan_preprocess(opt, missing_quant); }, "unavailable",
                                 "planner: quant family unavailability should throw");
@@ -435,11 +408,10 @@ RUN_TEST(
       {
         Model::Options opt;
         opt.preprocess.kind = InputKind::Tensor;
-        opt.preprocess.quantize.enable = AutoFlag::On;
-        opt.preprocess.tessellate.enable = AutoFlag::Off;
         opt.preprocess.color_convert.enable = AutoFlag::On;
 
         PreprocessCapabilities limited = caps;
+        limited.tensor_auto_family = PreprocessGraphFamily::Quant;
         limited.quant.supports_color_convert = false;
         require_throws_contains([&]() { (void)plan_preprocess(opt, limited); }, "color_convert",
                                 "planner: unsupported op should throw");
@@ -469,20 +441,6 @@ RUN_TEST(
                 "planner: meta contract should require preproc_normalize");
       }
 
-      // Quant+Tess route should select QuantTess when requested and available.
-      {
-        Model::Options opt;
-        opt.preprocess.kind = InputKind::Tensor;
-        opt.preprocess.quantize.enable = AutoFlag::On;
-        opt.preprocess.tessellate.enable = AutoFlag::On;
-
-        const PreprocessPlannerResult out = plan_preprocess(opt, caps);
-        require(out.resolved_plan.graph_family == PreprocessGraphFamily::QuantTess,
-                "planner: quant+tess should lower to QuantTess");
-        require(out.pipeline_type == simaai::neat::internal::PipelineType::QuantTess,
-                "planner: pipeline type should be QuantTess");
-      }
-
       // Explicit normalize off with ImageNet preset should emit requirement warning.
       {
         Model::Options opt;
@@ -498,26 +456,6 @@ RUN_TEST(
                 "planner: expected warning code for normalize off");
         require(has_warning(out, "op=normalize"),
                 "planner: expected normalize op warning when preset expects normalize");
-      }
-
-      // Explicit quantize off with tensor auto-family should keep quantize disabled.
-      {
-        Model::Options opt;
-        opt.preprocess.kind = InputKind::Tensor;
-        opt.preprocess.quantize.enable = AutoFlag::Off;
-        opt.preprocess.tessellate.enable = AutoFlag::Off;
-        opt.preprocess.resize.enable = AutoFlag::On;
-        opt.preprocess.resize.width = 320;
-        opt.preprocess.resize.height = 320;
-
-        PreprocessCapabilities quant_default_caps = caps;
-        quant_default_caps.tensor_auto_family = PreprocessGraphFamily::QuantTess;
-
-        const PreprocessPlannerResult out = plan_preprocess(opt, quant_default_caps);
-        require(out.resolved_plan.effective.quantize.enable == AutoFlag::Off,
-                "planner: explicit quantize Off should override tensor auto-family");
-        require(out.resolved_plan.graph_family == PreprocessGraphFamily::Preproc,
-                "planner: explicit quantize/tess Off should fall back to Preproc");
       }
 
       // Tensor auto-family should resolve individual Quant and Tess families too.

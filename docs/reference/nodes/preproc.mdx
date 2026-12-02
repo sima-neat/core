@@ -72,7 +72,7 @@ tensors = pyneat.stages.preproc(
 
 For a BF16-input model, configure the original image arithmetic with ordinary options:
 
-For Model image preprocessing, leave `preprocess.quantize.enable` and `preprocess.tessellate.enable` as `Auto`. Explicit tensor-route selections cannot carry these fixed image options and are rejected.
+Use image input for fixed source arithmetic.
 
 Model `preprocess.resize.interpolation` and standalone `ResizeOptions.interpolation` use the same `ResizeInterpolation` enum. Prefer this typed option for new code. Its default `None` preserves the legacy `scaling_type` string and Bilinear default. A typed value overrides that legacy default; a conflicting nondefault string is rejected.
 
@@ -217,10 +217,6 @@ The output tensor's `semantic.preprocess` metadata records the actual pads and t
 | `opt.preprocess.normalize.enable` | Enable or disable mean/stddev normalization. `Auto` enables normalization when a normalization preset is selected or `normalize.has_explicit_stats` is true. With normalization `Off`, a model-managed INT8 image stage still applies the pack's quantizer. |
 | `opt.preprocess.normalize.mean` | Per-channel mean. Match the model's training preprocessing. |
 | `opt.preprocess.normalize.stddev` | Per-channel divisor. Use the same normalized channel statistics used during model training, for example ImageNet-style values near `{0.229,0.224,0.225}`. |
-| `opt.preprocess.quantize.enable` | Planner/user control for quantized output when the model expects it. |
-| `opt.preprocess.quantize.zero_point` / `scale` | Explicit quantization parameters. Leave unset unless overriding model calibration. |
-| `opt.preprocess.tessellate.enable` | Planner/user control for MLA tile-layout output. When enabled, `Preproc` returns tessellated tensors. |
-| `opt.preprocess.tessellate.slice_shape` | Advanced tile geometry override. Leave empty unless the model contract requires an override. |
 
 ## Runtime ROI lists
 

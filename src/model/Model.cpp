@@ -4511,10 +4511,33 @@ internal::PreprocessPlannerResult build_preprocess_plan(const std::string& tar_g
   return plan;
 }
 
+void warn_deprecated_model_preprocess_overrides(const PreprocessOptions& options) {
+  const auto& quant = options.quantize;
+  const auto& tess = options.tessellate;
+  bool quantize = quant.enable != AutoFlag::Auto || quant.scale != 0.0 || quant.zero_point != 0 ||
+                  !quant.output_dtype.empty();
+  bool tessellate = tess.enable != AutoFlag::Auto || tess.has_slice_shape();
+  for (const auto& transform : options.transforms) {
+    quantize |= transform.type == TransformType::Quantize;
+    tessellate |= transform.type == TransformType::Tessellate;
+  }
+  const auto warn = [](const char* option) {
+    std::fprintf(stderr,
+                 "[WARN] Model preprocess.%s is deprecated in 0.7 and will be removed in 1.0. "
+                 "Use the model package's quantization and tile geometry.\n",
+                 option);
+  };
+  if (quantize)
+    warn("quantize");
+  if (tessellate)
+    warn("tessellate");
+}
+
 internal::PreprocessPlannerResult
 build_preprocess_plan_with_verbosity(const std::string& tar_gz, const Model::Options& options) {
   pipeline_internal::ux::ScopedVerboseContext verbose_ctx(options.verbose);
   auto verbose_guard = pipeline_internal::ux::acquire_runtime_verbosity(options.verbose);
+  warn_deprecated_model_preprocess_overrides(options.preprocess);
   return build_preprocess_plan(tar_gz, options);
 }
 

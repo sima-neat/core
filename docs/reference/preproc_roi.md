@@ -94,7 +94,6 @@ opt.preprocess.resize.scaling_type = "BILINEAR";
 opt.preprocess.normalize.enable = AutoFlag::On;
 opt.preprocess.normalize.mean = {0.0f, 0.0f, 0.0f};
 opt.preprocess.normalize.stddev = {1.0f, 1.0f, 1.0f};
-opt.preprocess.tessellate.enable = AutoFlag::Auto;
 
 Model model("/path/to/model.tar.gz", opt);
 TensorList out = stages::Preproc(images, model, rois);
@@ -112,7 +111,6 @@ opt.preprocess.resize.scaling_type = "BILINEAR"
 opt.preprocess.normalize.enable = pyneat.AutoFlag.On
 opt.preprocess.normalize.mean = [0.0, 0.0, 0.0]
 opt.preprocess.normalize.stddev = [1.0, 1.0, 1.0]
-opt.preprocess.tessellate.enable = pyneat.AutoFlag.Auto
 
 model = pyneat.Model("/path/to/model.tar.gz", opt)
 out = pyneat.stages.preproc(

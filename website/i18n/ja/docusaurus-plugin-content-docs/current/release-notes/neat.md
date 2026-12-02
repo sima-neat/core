@@ -12,6 +12,7 @@ SiMa.ai Neat Library のリリースノート。
 ### 非推奨 {#v070-deprecations}
 
 - C++ と PyNeat の `RunAdvancedOptions::prepare_output_cpu_visible` は非推奨になり、1.0 で削除されます。このフィールドは設定しないでください。出力テンソルのマッピング時に、Core が CPU からのアクセスに必要な同期を行います。
+- C++ と PyNeat では、モデル前処理の量子化とタイル形状を上書きするオプションは非推奨になり、1.0 で削除されます。モデルパッケージの値を使用してください。
 
 ## 0.6.2 {#v062}
 

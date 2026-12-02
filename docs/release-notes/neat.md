@@ -12,6 +12,7 @@ Release notes for the SiMa.ai Neat Library.
 ### Deprecations {#v070-deprecations}
 
 - `RunAdvancedOptions::prepare_output_cpu_visible` is deprecated in C++ and PyNeat and will be removed in 1.0. Leave it unset. Core handles CPU visibility when mapping output tensors.
+- Model preprocessing overrides for quantization and tile geometry are deprecated in C++ and PyNeat and will be removed in 1.0. Use the values from the model package.
 
 ## 0.6.2 {#v062}
 

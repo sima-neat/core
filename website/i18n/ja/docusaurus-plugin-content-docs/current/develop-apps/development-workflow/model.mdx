@@ -211,9 +211,9 @@ model = pyneat.Model(model_path)
 | RGB、BGR、NV12、I420、またはグレースケールに変換します。 | `preprocess.color_convert` |
 | HWC、CHW、またはその他の軸の順序を変換します。 | `preprocess.layout_convert` |
 | 平均値/標準偏差による正規化を適用します。 | `preprocess.normalize`または`preprocess.preset` |
-| 推論前に量子化する | `preprocess.quantize` |
-| 推論の前にテッセレーションを実行する | `preprocess.tessellate` |
 | 順序付きの変換リストで上書きする | `preprocess.transforms` |
+
+Core は MPK の量子化パラメーターとタイル形状を使用します。
 
 実際に送信する入力内容を最も簡潔に記述するオプションセットを設定します。仕様は契約書であり、決定されたプリプロセス計画は領収書です。
 

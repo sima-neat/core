@@ -211,9 +211,9 @@ model = pyneat.Model(model_path)
 | 轉換 RGB、BGR、NV12、I420 或灰度 | `preprocess.color_convert` |
 | 轉換 HWC、CHW 或其他軸順序 | `preprocess.layout_convert` |
 | 應用平均值/標準差正規化 | `preprocess.normalize` 或 `preprocess.preset` |
-| 在推理之前進行量化 | `preprocess.quantize` |
-| 在推理之前進行鑲嵌 | `preprocess.tessellate` |
 | 使用有序轉換列表進行覆寫 | `preprocess.transforms` |
+
+Core 使用 MPK 的量化參數和圖塊形狀。
 
 設定描述您實際發送的輸入的最小選項集。規格是合約；解析後的預處理計畫是收據。
 
