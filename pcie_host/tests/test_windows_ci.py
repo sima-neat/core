@@ -4883,8 +4883,8 @@ class HostedWindowsBuildContracts(unittest.TestCase):
       stale = root / "assets" / "model-browser" / "yolov8s" / "w8a8" / "old.zip"
       stale.parent.mkdir(parents=True)
       stale.write_bytes(b"old")
-      prepare = mock.Mock(side_effect=lambda _cli, model_id, variant, output: (
-          output / f"{model_id}_{variant}_mpk.tar.gz"))
+      prepare = mock.Mock(side_effect=lambda _cli, model_id, variant, output: [
+          output / f"{model_id}_{variant}_mpk.tar.gz"])
       with mock.patch.object(module.prepare_model_browser_fixture, "prepare", prepare), \
           mock.patch.dict(os.environ, {"SIMA_CLI_CHECK_FOR_UPDATE": "1"}):
         models = module.resolve_model_browser_models(root / "assets", Path("sima-cli.exe"))
