@@ -43,6 +43,7 @@ class RtspReconnectController {
     std::atomic<Clock::time_point> last_activity{};
     std::atomic<bool> awaiting_media{false};
     std::atomic<GstClockTime> playback_stop{GST_CLOCK_TIME_NONE};
+    std::atomic<GstClockTime> frame_period{0};
     std::atomic<bool> reached_playback_stop{false};
     bool failed = false; // Protected by the controller mutex.
     std::atomic<bool> resetting{false};
@@ -226,7 +227,9 @@ private:
         const auto duration = GST_BUFFER_DURATION(buffer);
         if (GST_CLOCK_TIME_IS_VALID(pts)) {
           const auto remaining = pts < stop ? stop - pts : 0;
-          const auto covered = GST_CLOCK_TIME_IS_VALID(duration) ? duration : 0;
+          // RTSP frames such as MJPEG can carry PTS without a duration.
+          const auto covered =
+              GST_CLOCK_TIME_IS_VALID(duration) ? duration : slot.frame_period.load();
           // A frame end can round down when converting between RTP and nanoseconds.
           if (remaining <= covered || remaining - covered <= kVideoRtpClockTick)
             slot.reached_playback_stop.store(true);
@@ -247,6 +250,19 @@ private:
     }
     GstEvent* event = GST_PAD_PROBE_INFO_EVENT(info);
     switch (GST_EVENT_TYPE(event)) {
+    case GST_EVENT_CAPS: {
+      GstCaps* caps = nullptr;
+      gst_event_parse_caps(event, &caps);
+      int numerator = 0, denominator = 0;
+      const auto* structure = gst_caps_get_structure(caps, 0);
+      if (gst_structure_get_fraction(structure, "framerate", &numerator, &denominator) &&
+          numerator > 0) {
+        slot.frame_period.store(gst_util_uint64_scale_round(GST_SECOND, denominator, numerator));
+      } else {
+        slot.frame_period.store(0);
+      }
+      return GST_PAD_PROBE_OK;
+    }
     case GST_EVENT_SEGMENT: {
       // The RTP depayloader sets the time segment stop from the negotiated finite range.
       const GstSegment* segment = nullptr;
@@ -399,6 +415,7 @@ private:
       g_object_set(slot.handoff, "leaky", 2, "max-size-buffers", 1U, nullptr);
     gst_element_set_state(slot.bin, GST_STATE_NULL);
     slot.playback_stop.store(GST_CLOCK_TIME_NONE);
+    slot.frame_period.store(0);
     slot.reached_playback_stop.store(false);
     if (slot.handoff)
       g_object_set(slot.handoff, "leaky", 0, nullptr);
