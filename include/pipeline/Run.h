@@ -109,13 +109,8 @@ struct RunAdvancedOptions {
   std::size_t max_input_bytes = 0; ///< Reject pushes larger than this many bytes (0 = no cap).
   int sync_num_buffers_override =
       -1; ///< Override the appsrc `num-buffers` for sync-mode runs (-1 = auto).
-  /**
-   * @brief Reserved compatibility hint for output CPU visibility.
-   *
-   * Runtime now acquires CPU visibility as part of each retained Tensor/GstMemory
-   * mapping. No separate eager synchronization is performed, regardless of this
-   * field. Keeping the field preserves the Run options layout for existing callers.
-   */
+  /// @deprecated Since 0.7. Leave this unset. Mapping output tensors handles CPU visibility.
+  /// This field will be removed in 1.0.
   bool prepare_output_cpu_visible = false;
 };
 
