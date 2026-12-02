@@ -93,6 +93,7 @@
 #include "pipeline/FeatureTypes.h"
 #include "pipeline/Tensor.h"
 #include "pipeline/TensorCore.h"
+#include "pipeline/internal/TensorMath.h"
 #include "pipeline/internal/TensorUtil.h"
 #include "pipeline/FormatSpec.h"
 #include "pipeline/EncodedSampleUtil.h"
@@ -115,6 +116,7 @@
 #include <stdexcept>
 #include <sstream>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -452,6 +454,33 @@ void warn_deprecated_h264_decode_python() {
   if (PyErr_WarnEx(PyExc_DeprecationWarning, msg, 1) < 0) {
     throw nb::python_error();
   }
+}
+
+void warn_deprecated_executor_target(const std::string& value) {
+  const auto target = simaai::neat::pipeline_internal::upper_copy(value);
+  const char* replacement = nullptr;
+  if (target == "EV74" || target == "CVU") {
+    replacement = "DSP";
+  } else if (target == "A65") {
+    replacement = "CPU";
+  }
+  if (replacement && PyErr_WarnFormat(PyExc_DeprecationWarning, 1,
+                                      "Executor target '%s' is deprecated in 0.7. Use '%s'. "
+                                      "This spelling will be removed in 1.0.",
+                                      value.c_str(), replacement) < 0) {
+    throw nb::python_error();
+  }
+}
+
+template <typename C, typename T> auto executor_target_setter(T C::*member) {
+  return [member](C& options, T value) {
+    if constexpr (std::is_same_v<T, std::string>) {
+      warn_deprecated_executor_target(value);
+    } else if (value) {
+      warn_deprecated_executor_target(*value);
+    }
+    options.*member = std::move(value);
+  };
 }
 
 std::size_t int64_to_size_or_throw(int64_t value, const char* what) {
@@ -2501,10 +2530,17 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("ring_depth", &simaai::neat::PreparedRunnerOptions::ring_depth)
       .def_rw("profile", &simaai::neat::PreparedRunnerOptions::profile)
       .def_rw("dequant_flags", &simaai::neat::PreparedRunnerOptions::dequant_flags);
-  nb::class_<simaai::neat::AdvancedExecutionOptions>(m, "AdvancedExecutionOptions")
+  using simaai::neat::AdvancedExecutionOptions;
+  nb::class_<AdvancedExecutionOptions>(m, "AdvancedExecutionOptions")
       .def(nb::init<>())
-      .def_rw("preprocess_target", &simaai::neat::AdvancedExecutionOptions::preprocess_target)
-      .def_rw("postprocess_target", &simaai::neat::AdvancedExecutionOptions::postprocess_target)
+      .def_prop_rw(
+          "preprocess_target",
+          [](const AdvancedExecutionOptions& opt) { return opt.preprocess_target; },
+          executor_target_setter(&AdvancedExecutionOptions::preprocess_target))
+      .def_prop_rw(
+          "postprocess_target",
+          [](const AdvancedExecutionOptions& opt) { return opt.postprocess_target; },
+          executor_target_setter(&AdvancedExecutionOptions::postprocess_target))
       .def_rw("preprocess_async", &simaai::neat::AdvancedExecutionOptions::preprocess_async)
       .def_rw("inference_async", &simaai::neat::AdvancedExecutionOptions::inference_async)
       .def_rw("inference_output_buffers",
@@ -4771,11 +4807,16 @@ NB_MODULE(_pyneat_core, m) {
       .def_static("debug_plugins", &simaai::neat::VerboseOptions::debug_plugins)
       .def_static("debug_all", &simaai::neat::VerboseOptions::debug_all);
 
-  nb::class_<simaai::neat::ProcessCvuOptions>(m, "ProcessCvuOptions")
+  using simaai::neat::ProcessCvuOptions;
+  nb::class_<ProcessCvuOptions>(m, "ProcessCvuOptions")
       .def(nb::init<>())
-      .def_rw("pre_run_target", &simaai::neat::ProcessCvuOptions::pre_run_target)
-      .def_rw("post_run_target", &simaai::neat::ProcessCvuOptions::post_run_target)
-      .def_rw("async_", &simaai::neat::ProcessCvuOptions::async);
+      .def_prop_rw(
+          "pre_run_target", [](const ProcessCvuOptions& opt) { return opt.pre_run_target; },
+          executor_target_setter(&ProcessCvuOptions::pre_run_target))
+      .def_prop_rw(
+          "post_run_target", [](const ProcessCvuOptions& opt) { return opt.post_run_target; },
+          executor_target_setter(&ProcessCvuOptions::post_run_target))
+      .def_rw("async_", &ProcessCvuOptions::async);
 
   nb::class_<simaai::neat::ProcessMlaOptions>(m, "ProcessMlaOptions")
       .def(nb::init<>())
@@ -5540,7 +5581,9 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("node_name", &simaai::neat::PreprocOptions::node_name)
       .def_rw("element_name", &simaai::neat::PreprocOptions::element_name)
       .def_rw("cpu", &simaai::neat::PreprocOptions::cpu)
-      .def_rw("next_cpu", &simaai::neat::PreprocOptions::next_cpu)
+      .def_rw("next_cpu", &simaai::neat::PreprocOptions::next_cpu,
+              "Downstream processor. Use CPU or DSP. Legacy APU and CVU are planned for "
+              "removal in 1.0.")
       .def_rw("debug", &simaai::neat::PreprocOptions::debug)
       .def_rw("upstream_name", &simaai::neat::PreprocOptions::upstream_name)
       .def_rw("graph_input_name", &simaai::neat::PreprocOptions::graph_input_name)

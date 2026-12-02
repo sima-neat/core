@@ -1989,6 +1989,29 @@ def test_graph_video_push_uses_input_format_without_image_semantic():
     run.close()
 
 
+@pytest.mark.parametrize("options_type,field", [
+    (pyneat.ProcessCvuOptions, "pre_run_target"),
+    (pyneat.ProcessCvuOptions, "post_run_target"),
+    (pyneat.AdvancedExecutionOptions, "preprocess_target"),
+    (pyneat.AdvancedExecutionOptions, "postprocess_target"),
+])
+def test_legacy_executor_target_assignments_warn(options_type, field):
+  options = options_type()
+  if options_type is pyneat.AdvancedExecutionOptions:
+    assert getattr(options, field) is None
+
+  for legacy, canonical in (("EV74", "DSP"), ("cvu", "DSP"), ("A65", "CPU")):
+    with pytest.warns(DeprecationWarning, match=rf"Use '{canonical}'.*removed in 1\.0"):
+      setattr(options, field, legacy)
+    assert getattr(options, field) == legacy
+
+  with warnings.catch_warnings():
+    warnings.simplefilter("error", DeprecationWarning)
+    for canonical in ("CPU", "DSP", "AUTO"):
+      setattr(options, field, canonical)
+      assert getattr(options, field) == canonical
+
+
 def test_input_options_use_simaai_pool_is_deprecated_compatibility_property():
   opt = pyneat.InputOptions()
   with warnings.catch_warnings(record=True) as caught:
