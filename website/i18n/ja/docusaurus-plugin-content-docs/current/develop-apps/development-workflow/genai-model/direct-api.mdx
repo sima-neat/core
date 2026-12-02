@@ -113,6 +113,54 @@ print()
 
 ユーザーがリクエストを閉じたり、プロンプトを変更したり、アプリケーションが生成処理のタイムアウトに達した場合、ストリームに対して`cancel()`を呼び出します。
 
+## 複数のプロンプトコンテキストを再利用する
+
+テキストモデルまたはビジョン言語モデルの読み込み時に `max_cache_slots` を設定します。会話やシステムプロンプトごとに同じ `cache_id` を使用します。リクエストごとにプロンプト全体またはメッセージ履歴全体を送信してください。
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+simaai::neat::genai::GenAIModel model(model_dir, {.max_cache_slots = 2});
+const simaai::neat::genai::GenerationRequest navigation{
+    .prompt = "Find a charging station.", .max_new_tokens = 32, .cache_id = "navigation"};
+const simaai::neat::genai::GenerationRequest controls{
+    .prompt = "How do I turn on the defroster?", .max_new_tokens = 32, .cache_id = "vehicle_controls"};
+
+model.run(navigation);
+model.run(controls);
+const auto result = model.run(navigation);
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+options = neat.genai.GenAIModelOptions()
+options.max_cache_slots = 2
+model = neat.genai.GenAIModel(model_dir, options)
+
+for cache_id, prompt in (
+    ("navigation", "Find a charging station."),
+    ("vehicle_controls", "How do I turn on the defroster?"),
+    ("navigation", "Find a charging station."),
+):
+    request = neat.genai.GenerationRequest()
+    request.cache_id = cache_id
+    request.prompt = prompt
+    request.max_new_tokens = 32
+    result = model.run(request)
+```
+
+</CodeTab>
+</CodeTabs>
+
+3 番目のリクエストは `navigation` に戻り、一致するプロンプトのプレフィックスを再利用できます。`cached_prompt_tokens` は省略したプロンプトトークン数です。`cache_created` はリクエストが新しいキャッシュを保持したかどうかを示します。ストリーミングでは最後のサンプルからこれらのメトリクスを取得します。
+
+既定値は 1 スロットです。`cache_id` を省略したリクエストは、上限に含まれる名前なしのコンテキストを使用します。すべてのスロットが割り当て済みのときに新しい ID を要求すると `KVCacheCapacityError` が発生します。最初のリクエストが再利用可能な状態を保存する前に失敗またはキャンセルされた場合、スロットは解放されます。
+
+モデルがアイドル状態のときに `kv_cache_count()` で割り当て済みスロット数を確認し、`remove_kv_cache(cache_id)` で 1 件の ID、`clear_kv_caches()` ですべての ID を解放できます。スロットは最初の使用時にデバイスメモリを割り当て、モデルが破棄されるまで再利用のために保持します。`kv_cache_bytes_per_slot()` でターゲットモデルのキャッシュメモリを見積もります。投機的デコーディングではドラフトモデルのキャッシュメモリも考慮してください。
+
 ## VLMに画像を追加する
 
 VLMは、テキストに加えて1つ以上の画像を受け入れます。画像は、単純なプロンプトの場合は`GenerationRequest.images`を介して、チャット履歴を使用する場合は`ChatMessage.images`を介して渡されます。
@@ -184,7 +232,7 @@ model.unset_lora()
 </CodeTab>
 </CodeTabs>
 
-アダプター名は、パスではなく、単一のディレクトリ名である必要があります。切り替え時には、現在実行中の生成処理が完了するまで待機し、次のリクエストの前に、言語モデルのキャッシュされたトークン状態をクリアします。動的な切り替えは、ASR、推測デコーディングパッケージ、または永続的にマージされた`LORA_MERGED`の重みに対しては利用できません。
+アダプター名には 1 つのディレクトリ名を指定します。切り替えは実行中の生成が完了するまで待機し、割り当てられたキャッシュ ID を保持したままキャッシュ済みトークンを無効にします。ASR、投機的デコーディングパッケージ、または永続的にマージされた `LORA_MERGED` の重みでは動的な切り替えを使用できません。
 
 ## 音声の文字起こし
 
@@ -329,7 +377,7 @@ fragment = neat.genai.graphs.vision_language(model, options, "vlm")
 - `prompt` または `messages` のいずれか一方のみを使用し、両方を同時に使用しないでください。
 - `system_prompt` は、`prompt` と組み合わせてのみ使用してください。
 - 画像を直接添付する場合は、`prompt` のみを使用し、メッセージごとの画像を添付する場合は、`ChatMessage.images` を使用します。
-- 直接添付する画像とキャッシュされた画像のいずれか一方のみを使用し、両方を同時に使用しないでください。
+- 1 つのプロンプトまたはチャットメッセージでは、直接添付する画像かキャッシュされた画像のいずれかを使用します。履歴の別々のメッセージには両方の種類を使用でき、キャッシュされた画像を使うメッセージは 1 件までです。
 - ASRリクエストでは、テキストまたは画像フィールドではなく、オーディオフィールドを使用します。
 
 Qwen3やGemma 4 E2B/E4Bなどの推論モデルに対して、`GenerationRequest.enable_thinking` を設定することで、推論を有効にします。完全な結果では、推論を `GenerationResult.reasoning` に、最終的な回答を `GenerationResult.text` に格納します。ストリーミングされる `TokenSample` オブジェクトも同様に、`reasoning` と `text` を使用します。

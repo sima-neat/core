@@ -113,6 +113,54 @@ print()
 
 사용자가 요청을 닫거나, 프롬프트를 변경하거나, 애플리케이션에서 이미지 생성 시간이 초과되면 스트림에서 `cancel()`을 호출합니다.
 
+## 여러 프롬프트 컨텍스트 재사용
+
+텍스트 또는 비전-언어 모델을 로드할 때 `max_cache_slots`를 설정하세요. 대화나 시스템 프롬프트마다 일정한 `cache_id`를 사용하세요. 요청할 때마다 전체 프롬프트 또는 메시지 기록을 보내세요.
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+simaai::neat::genai::GenAIModel model(model_dir, {.max_cache_slots = 2});
+const simaai::neat::genai::GenerationRequest navigation{
+    .prompt = "Find a charging station.", .max_new_tokens = 32, .cache_id = "navigation"};
+const simaai::neat::genai::GenerationRequest controls{
+    .prompt = "How do I turn on the defroster?", .max_new_tokens = 32, .cache_id = "vehicle_controls"};
+
+model.run(navigation);
+model.run(controls);
+const auto result = model.run(navigation);
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+options = neat.genai.GenAIModelOptions()
+options.max_cache_slots = 2
+model = neat.genai.GenAIModel(model_dir, options)
+
+for cache_id, prompt in (
+    ("navigation", "Find a charging station."),
+    ("vehicle_controls", "How do I turn on the defroster?"),
+    ("navigation", "Find a charging station."),
+):
+    request = neat.genai.GenerationRequest()
+    request.cache_id = cache_id
+    request.prompt = prompt
+    request.max_new_tokens = 32
+    result = model.run(request)
+```
+
+</CodeTab>
+</CodeTabs>
+
+세 번째 요청은 `navigation`으로 돌아가며 일치하는 프롬프트 접두사를 재사용할 수 있습니다. `cached_prompt_tokens`는 건너뛴 프롬프트 토큰 수입니다. `cache_created`는 요청이 새 캐시를 유지했는지 나타냅니다. 스트리밍에서는 마지막 샘플에서 이 지표를 읽으세요.
+
+기본값은 슬롯 하나입니다. `cache_id`가 없는 요청은 한도에 포함되는 이름 없는 컨텍스트를 사용합니다. 모든 슬롯이 할당된 상태에서 새 ID를 요청하면 `KVCacheCapacityError`가 발생합니다. 첫 요청이 재사용 가능한 상태를 저장하기 전에 실패하거나 취소되면 슬롯을 해제합니다.
+
+모델이 유휴 상태일 때 `kv_cache_count()`로 할당된 슬롯 수를 확인하고, `remove_kv_cache(cache_id)`로 한 ID를 해제하거나 `clear_kv_caches()`로 모든 ID를 해제하세요. 슬롯은 처음 사용할 때 장치 메모리를 할당하고 모델이 소멸할 때까지 재사용을 위해 유지합니다. `kv_cache_bytes_per_slot()`로 대상 모델의 캐시 메모리를 추정합니다. 추측 디코딩을 사용하는 경우 초안 모델의 캐시 메모리도 고려하세요.
+
 ## VLM에 이미지 추가
 
 VLM은 텍스트와 하나 이상의 이미지를 입력으로 받습니다. 이미지는 간단한 프롬프트에 대해 `GenerationRequest.images`를 통해 전달되거나, 채팅 기록을 사용할 때 `ChatMessage.images`를 통해 전달됩니다.
@@ -184,7 +232,7 @@ model.unset_lora()
 </CodeTab>
 </CodeTabs>
 
-어댑터 이름은 경로가 아닌 단일 디렉터리 이름이어야 합니다. 전환 작업은 현재 진행 중인 모든 생성 작업이 완료될 때까지 기다린 후 다음 요청 전에 언어 모델의 캐시된 토큰 상태를 지웁니다. ASR, 추론 디코딩 패키지 또는 영구적으로 병합된 `LORA_MERGED` 가중치에 대해서는 동적 전환을 사용할 수 없습니다.
+어댑터 이름은 단일 디렉터리 이름이어야 합니다. 전환은 활성 생성이 끝날 때까지 기다린 후 할당된 캐시 ID를 유지하면서 캐시된 토큰을 무효화합니다. ASR, 추측 디코딩 패키지 또는 영구적으로 병합된 `LORA_MERGED` 가중치에서는 동적 전환을 사용할 수 없습니다.
 
 ## 오디오 텍스트 변환
 
@@ -329,7 +377,7 @@ fragment = neat.genai.graphs.vision_language(model, options, "vlm")
 - `prompt` 또는 `messages` 중 하나만 사용하고, 둘 다 사용하지 마십시오.
 - `system_prompt`는 `prompt`와 함께만 사용하십시오.
 - 이미지는 `prompt`를 사용하여 직접 첨부하고, 메시지별 이미지는 `ChatMessage.images`를 통해 첨부하십시오.
-- 직접 이미지 또는 캐시된 이미지 중 하나만 사용하고, 둘 다 사용하지 마십시오.
+- 각 프롬프트나 채팅 메시지에는 직접 이미지 또는 캐시된 이미지 중 한 종류만 사용하세요. 메시지 기록에서는 두 종류를 서로 다른 메시지에 사용할 수 있으며, 캐시된 이미지는 최대 한 메시지에만 넣을 수 있습니다.
 - ASR 요청은 텍스트 또는 이미지 필드가 아닌 오디오 필드를 사용합니다.
 
 Qwen3 또는 Gemma 4 E2B/E4B와 같은 추론 모델의 경우 `GenerationRequest.enable_thinking`를 설정하여 추론을 활성화하십시오. 완전한 결과는 `GenerationResult.reasoning`에 추론 내용을, 최종 답변은 `GenerationResult.text`에 저장합니다. 스트리밍되는 `TokenSample` 객체도 마찬가지로 `reasoning` 및 `text`를 사용합니다.

@@ -113,6 +113,54 @@ print()
 
 Викличте `cancel()` для потоку, якщо користувач закриває запит, змінює промпт або ваш застосунок перериває генерування за тайм-аутом.
 
+## Повторне використання кількох контекстів підказок
+
+Під час завантаження текстової або візуально-мовної моделі задайте `max_cache_slots`. Використовуйте сталий `cache_id` для кожної розмови або системної підказки. У кожному запиті надсилайте повну підказку або всю історію повідомлень.
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+simaai::neat::genai::GenAIModel model(model_dir, {.max_cache_slots = 2});
+const simaai::neat::genai::GenerationRequest navigation{
+    .prompt = "Find a charging station.", .max_new_tokens = 32, .cache_id = "navigation"};
+const simaai::neat::genai::GenerationRequest controls{
+    .prompt = "How do I turn on the defroster?", .max_new_tokens = 32, .cache_id = "vehicle_controls"};
+
+model.run(navigation);
+model.run(controls);
+const auto result = model.run(navigation);
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+options = neat.genai.GenAIModelOptions()
+options.max_cache_slots = 2
+model = neat.genai.GenAIModel(model_dir, options)
+
+for cache_id, prompt in (
+    ("navigation", "Find a charging station."),
+    ("vehicle_controls", "How do I turn on the defroster?"),
+    ("navigation", "Find a charging station."),
+):
+    request = neat.genai.GenerationRequest()
+    request.cache_id = cache_id
+    request.prompt = prompt
+    request.max_new_tokens = 32
+    result = model.run(request)
+```
+
+</CodeTab>
+</CodeTabs>
+
+Третій запит повертається до `navigation` і може повторно використати відповідний префікс підказки. `cached_prompt_tokens` показує кількість пропущених токенів підказки. `cache_created` показує, чи зберіг запит новий кеш. У потоковій відповіді читайте ці показники з останнього зразка.
+
+Типово доступний один слот. Запити без `cache_id` використовують безіменний контекст, який також враховується в ліміті. Новий ID за повного пулу спричиняє `KVCacheCapacityError`. Якщо перший запит зазнає помилки або скасовується до збереження придатного стану, слот звільняється.
+
+Коли модель не виконує запит, через `kv_cache_count()` можна перевірити кількість призначених слотів, через `remove_kv_cache(cache_id)` звільнити один ID, а через `clear_kv_caches()` звільнити всі ID. Слоти виділяють пам’ять пристрою під час першого використання й зберігають її до знищення моделі. `kv_cache_bytes_per_slot()` дає оцінку пам’яті кешу цільової моделі. Для спекулятивного декодування враховуйте також кеш чернеткової моделі.
+
 ## Додавання зображень для VLM
 
 VLM приймають текст і одне або кілька зображень. Зображення передаються через `GenerationRequest.images` для простого промпту або через `ChatMessage.images`, коли ви використовуєте історію чату.
@@ -184,7 +232,7 @@ model.unset_lora()
 </CodeTab>
 </CodeTabs>
 
-Назва адаптера має бути назвою однієї теки, а не шляхом до неї. Перемикання чекає завершення будь-якого активного процесу генерації та очищає кешований стан токенів мовної моделі перед наступним запитом. Динамічне перемикання недоступне для ASR, пакетів спекулятивного декодування або остаточно злитих ваг `LORA_MERGED`.
+Назва адаптера має бути назвою однієї теки. Перемикання чекає завершення активної генерації та робить кешовані токени недійсними, зберігаючи призначені ID кешу. Динамічне перемикання недоступне для ASR, пакетів спекулятивного декодування або остаточно злитих ваг `LORA_MERGED`.
 
 ## Транскрибування аудіо
 
@@ -338,7 +386,7 @@ fragment = neat.genai.graphs.vision_language(model, options, "vlm")
 - Використовуйте `system_prompt` лише разом із `prompt`.
 - Додавайте зображення безпосередньо лише за допомогою `prompt`; додавайте зображення для кожного окремого повідомлення через
   `ChatMessage.images`.
-- Використовуйте або прямі зображення, або зображення, збережені в кеші, але не обидва варіанти одночасно.
+- В одній підказці або повідомленні використовуйте вкладені або кешовані зображення. Історія може містити обидва типи в різних повідомленнях, причому кешовані зображення можна використати щонайбільше в одному повідомленні.
 - Запити ASR використовують аудіополя, а не текстові чи графічні поля.
 
 Щоб увімкнути міркування в моделях із міркуваннями, як-от Qwen3 або Gemma 4 E2B/E4B, установіть `GenerationRequest.enable_thinking`.

@@ -21,9 +21,12 @@ slug: /develop-apps/development-workflow/genai-model/genai-server
 
 int main() {
   simaai::neat::genai::GenAIServer server;
+  simaai::neat::genai::GenAIModelOptions llm_options;
+  llm_options.max_cache_slots = 4;
   server.add_model(
       "/media/nvme/llima/models/Qwen3-4B-Instruct-2507-GPTQ-a16w4",
-      "llm");
+      "llm",
+      llm_options);
   server.add_model(
       "/media/nvme/llima/models/Qwen3-VL-4B-Instruct-GPTQ-a16w4",
       "vlm");
@@ -38,9 +41,12 @@ int main() {
 import pyneat as neat
 
 server = neat.genai.GenAIServer()
+llm_options = neat.genai.GenAIModelOptions()
+llm_options.max_cache_slots = 4
 server.add_model(
     "/media/nvme/llima/models/Qwen3-4B-Instruct-2507-GPTQ-a16w4",
     "llm",
+    llm_options,
 )
 server.add_model(
     "/media/nvme/llima/models/Qwen3-VL-4B-Instruct-GPTQ-a16w4",
@@ -96,6 +102,8 @@ curl http://<modalix-ip>:9998/v1/models
 | `POST` | `/stop` | Скасування активних потоків для однієї моделі або для всіх моделей. |
 | `POST` | `/set_lora` | Активація або заміна динамічного адаптера LoRA. |
 | `POST` | `/unset_lora` | Повернення динамічно адаптованої моделі до її базових ваг. |
+| `POST` | `/remove_cache` | Звільнити один ID кешу, якщо ввімкнено керування кешем. |
+| `POST` | `/clear_caches` | Звільнити всі ID кешу моделі, якщо ввімкнено керування кешем. |
 
 Також приймаються альтернативні назви для забезпечення сумісності: `/audio/transcriptions` та `/audio/translations`. У нових клієнтах рекомендується використовувати маршрути `/v1/audio/...`.
 
@@ -130,7 +138,22 @@ curl http://<modalix-ip>:9998/v1/chat/completions \
 
 Для запитів VLM частина вмісту OpenAI chat `image_url` повинна містити URI даних у форматі base64, наприклад `data:image/jpeg;base64,...`. Для декодування зображення потрібна збірка Neat з підтримкою OpenCV.
 
-Якщо промпт не залишає місця для відповіді в скомпільованому контексті, повертається `context_length_exceeded` (HTTP 400 або помилка SSE, якщо потокове передавання вже почалося). Досягнення межі контексту чи кількості вихідних токенів повертає `finish_reason: "length"`, а звичайне завершення — `"stop"`. Історія розмови зберігається.
+Якщо підказка не залишає місця для відповіді, повертається `context_length_exceeded` (HTTP 400 або помилка SSE, якщо потік уже розпочато). Досягнення межі контексту чи кількості вихідних токенів повертає `finish_reason: "length"`. Звичайне завершення повертає `"stop"`. Надсилайте повну історію повідомлень із кожним запитом чату.
+
+## Повторне використання контекстів підказок
+
+Додайте `"cache_id": "navigation"` поруч із `model` у запиті генерації, сумісному з OpenAI або Ollama. Використовуйте той самий ID для одного контексту. Якщо пропустити `cache_id` або задати `null`, запит використовує безіменний контекст. Він враховується в ліміті `max_cache_slots` моделі, типовим значенням якого є один слот. Сервер зберігає призначення ID до звільнення.
+
+Непотокові відповіді генерації містять `cache_created`. OpenAI повертає `usage.cached_prompt_tokens`, а Ollama повертає `cached_prompt_tokens` на верхньому рівні. Обидва формати містять `cache_created` і `cached_prompt_tokens` на верхньому рівні останнього фрагмента потоку.
+
+Установіть `GenAIServerOptions.enable_cache_management`, щоб увімкнути ці маршрути.
+
+| Маршрут | Обов’язкові поля JSON | Дія |
+| --- | --- | --- |
+| `POST /remove_cache` | `model`, `cache_id` | Звільнити один ID. |
+| `POST /clear_caches` | `model` | Звільнити всі ID моделі. |
+
+Застосунок також може викликати `server.remove_kv_cache(served_name, cache_id)`, `server.clear_kv_caches(served_name)` і `server.kv_cache_count(served_name)`. Псевдоніми одного `GenAIModel` використовують спільні слоти. Прогрів під час запуску зберігає наявні призначення.
 
 ## Запити, сумісні з Ollama
 
@@ -255,13 +278,13 @@ curl http://<modalix-ip>:9998/unset_lora \
 
 ## Помилки
 
-У разі явних помилок під час перевірки кінцевої точки повертається HTTP 400, зокрема, якщо відсутнє поле
-`model`, якщо конфігурація інструментів недійсна, якщо можливості моделі несумісні із запитом або якщо в multipart-формі відсутнє аудіополе `file`. Для невідомої обслуговуваної моделі повертається HTTP 404.
+- HTTP 400 для некоректних даних, зокрема коли немає `model` або аудіополя `file`. У запитах генерації значення `cache_id` має бути непорожнім рядком або `null`.
+- HTTP 404 для невідомої обслуговуваної моделі.
+- HTTP 409 для запиту керування кешем, коли модель зайнята.
+- HTTP 429 із типом помилки `cache_capacity_error` для непотокового запиту з новим ID кешу, коли всі слоти призначено.
+- HTTP 500 для інших помилок розбору або виконання до початку потоку.
 
-Перш ніж буде встановлено потік відповіді, винятки, що виникають під час обробки запиту або виконання моделі, призводять до повернення HTTP 500.
-
-Перед початком потокової передачі помилки використовують JSON-обгортку
-`{"error":{"message":"...","type":"invalid_request_error"}}`. Після початку потокової відповіді помилки передаються в потоці SSE або NDJSON кінцевої точки, а не змінюють HTTP-статус.
+До початку потоку помилки повертаються в JSON-обгортці, наприклад `{"error":{"message":"...","type":"invalid_request_error"}}`. Після початку потоку помилки передаються в SSE або NDJSON-потоці кінцевої точки. Якщо кеш заповнений, сумісний з OpenAI потік надсилає помилку SSE типу `cache_capacity_error` і завершується повідомленням `[DONE]`. Сумісний з Ollama потік завершується зі значенням `code`, установленим у `cache_capacity_error`.
 
 ## Наступні кроки
 

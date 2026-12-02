@@ -5,7 +5,9 @@ if(SimaLMM_FOUND)
   include(CMakePushCheckState)
   cmake_push_check_state(RESET)
   set(CMAKE_REQUIRED_INCLUDES ${OPENCV_INCLUDE_DIRS})
-  set(CMAKE_REQUIRED_LIBRARIES nlohmann_json::nlohmann_json SimaLMM::sima_lmm_runtime)
+  # Match Core's real platform include context, including the Scheduler headers.
+  set(CMAKE_REQUIRED_LIBRARIES
+    nlohmann_json::nlohmann_json SimaLMM::sima_lmm_runtime SimaScheduler::frontend)
   set(_neat_try_compile_type "${CMAKE_TRY_COMPILE_TARGET_TYPE}")
   set(CMAKE_TRY_COMPILE_TARGET_TYPE EXECUTABLE)
   # Re-evaluate after a dependency/header change in an existing build directory.
@@ -13,13 +15,28 @@ if(SimaLMM_FOUND)
   check_cxx_source_compiles([=[
 #include <nlohmann/json.hpp>
 #include <sima_lmm/chat.hpp>
-// This executable is linked, never run. Referencing both methods from main
+#include <sima_lmm/vision_language_model.hpp>
+#include <sima_lmm/whisper_model.hpp>
+// This executable is linked, never run. Referencing the public chat and generation methods from main
 // keeps --gc-sections/LTO from discarding the ABI check as unused code.
 int main(int argc, char** argv) {
   if (argc > 1) {
     auto& chat = *reinterpret_cast<simaai::llima::Chat*>(argv[1]);
     chat.set_messages(nlohmann::ordered_json::array());
     chat.set_tools(nlohmann::ordered_json::array());
+    auto& model = *reinterpret_cast<simaai::llima::VisionLanguageModel*>(argv[0]);
+    simaai::llima::GenerationOptions options;
+    options.cache_id = "probe";
+    auto result = model.generate(chat, options);
+    model.remove_kv_cache("probe");
+    model.clear_kv_caches();
+    auto& whisper = *reinterpret_cast<simaai::llima::WhisperModel*>(argv[0]);
+    simaai::llima::TranscriptionOptions transcription;
+    whisper.transcribe(argv[0], transcription);
+    whisper.transcribe_from_pcm({}, 16000, transcription);
+    simaai::llima::VisionLanguageModel candidate(argv[0], simaai::llima::ModelOptions{2});
+    return result.token_ids.empty() && candidate.kv_cache_count() == 0 &&
+            candidate.kv_cache_bytes_per_slot() > 0;
   }
   return 0;
 }
@@ -30,7 +47,8 @@ int main(int argc, char** argv) {
   if(NOT SIMANEAT_LLIMA_CLIENT_LINKS)
     message(FATAL_ERROR
       "LLiMa client header/link check failed. Use the JSON development package "
-      "matching the selected LLiMa C++ ABI and complete its runtime dependencies; "
-      "see CMakeConfigureLog.yaml. No GenAI stub fallback is allowed for a found provider.")
+      "matching the selected LLiMa C++ ABI. Select LLiMa with named KV cache support "
+      "and request-scoped Whisper transcription. Check its runtime dependencies and "
+      "see CMakeConfigureLog.yaml for details.")
   endif()
 endif()
