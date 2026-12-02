@@ -59,8 +59,8 @@ struct ASRModel::Impl {
     result.language = std::move(transcription.Language);
     result.no_speech_prob = transcription.NoSpeechProb;
     result.avg_logprob = transcription.AvgLogprob;
-    result.finish_reason = transcription.Finish == simaai::llima::FinishReason::Cancelled
-                               ? "interrupted" : "stop";
+    result.finish_reason =
+        transcription.Finish == simaai::llima::FinishReason::Cancelled ? "interrupted" : "stop";
     return result;
   }
 
@@ -135,10 +135,10 @@ GenerationStream ASRModel::stream(const GenerationRequest& request) {
           producer.record_text(text, stream_end);
         };
         auto transcription = model->transcribe(request, std::move(callbacks), token);
-        producer.finish(transcription.Finish == simaai::llima::FinishReason::Cancelled
-                            ? "interrupted" : "stop",
-                        std::optional<std::uint32_t>(0), transcription.Language,
-                        transcription.NoSpeechProb, transcription.AvgLogprob);
+        producer.finish(
+            transcription.Finish == simaai::llima::FinishReason::Cancelled ? "interrupted" : "stop",
+            std::optional<std::uint32_t>(0), transcription.Language, transcription.NoSpeechProb,
+            transcription.AvgLogprob);
       },
       [stop] { stop.request_stop(); });
 }
