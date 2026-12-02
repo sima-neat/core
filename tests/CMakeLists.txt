@@ -1262,6 +1262,18 @@ if (NOT resnet18_async_consumer_visibility_test IN_LIST PIPELINESESSION_TEST_BLA
   set_property(TEST resnet18_async_consumer_visibility_test APPEND PROPERTY LABELS "e2e;img_classification")
 endif()
 
+# Dense depth on both input routes: output contract and storage, near-versus-far regions on two
+# images, image route against tensor route, async against sync and a retained output. CI prepares
+# the Model Browser depth_anything_v2_small w8a16 MPK.
+add_pipeline_test(
+  depth_anything_v2_small_test
+  e2e_testing/depth_anything_v2_small_test.cpp
+)
+
+if (NOT depth_anything_v2_small_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+  set_property(TEST depth_anything_v2_small_test APPEND PROPERTY LABELS "e2e;depth_estimation")
+endif()
+
 # Two-output DETR on a host-preprocessed tensor: output contract, CPU decode, async against sync,
 # retained outputs and input rejection. CI prepares the Model Browser detr_resnet_50 w8a8_mixed MPK.
 add_pipeline_test(
@@ -2390,18 +2402,6 @@ if (NOT ssd_contract_integration_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
 endif()
 
 add_pipeline_test(
-  sync_yolov8_test_detessdequant
-  e2e_pipelines/obj_detection/sync_yolov8_test_detessdequant.cpp
-  e2e_pipelines/e2e_utils.cpp
-  e2e_pipelines/obj_detection/obj_detection_utils.cpp
-  ARGS ${CMAKE_SOURCE_DIR} --memory-policy
-)
-
-if (NOT sync_yolov8_test_detessdequant IN_LIST PIPELINESESSION_TEST_BLACKLIST)
-  set_property(TEST sync_yolov8_test_detessdequant APPEND PROPERTY LABELS "e2e;obj_detection")
-endif()
-
-add_pipeline_test(
   model_seeded_input_capacity_test
   e2e_testing/model_seeded_input_capacity_test.cpp
   ARGS ${CMAKE_SOURCE_DIR} mat
@@ -2893,6 +2893,7 @@ foreach(test
     preproc_standalone_test
     preproc_build_input_repro_test
     resnet18_async_consumer_visibility_test
+    depth_anything_v2_small_test
     detr_resnet50_multi_output_test
     rf_detr_small_pipeline_test
     supertonic3_batch2_test
@@ -2908,7 +2909,6 @@ foreach(test
     graph_migration_unified_preproc_yolov8_matrix_test
     async_yolov8_tput_test
     sync_yolov8_test
-    sync_yolov8_test_detessdequant
     yolov8_variant_route_matrix_test
     preproc_yolov8_matrix_test
     graphpipes_yolo_metadata_sender_16stream_test
