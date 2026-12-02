@@ -221,7 +221,7 @@ runner while it is busy; if the runner is offline, GitHub fails the job after
 Without a `sima_cli_run_id` selector, the lane's customer-flow sima-cli is the
 publication that the bootstrap pins (`sima_cli_publication` in
 `windows_build_inputs.json`), because no released sima-cli reads the MSI-style
-metadata yet. A direct release dispatch still resolves sima-cli `main`.
+metadata yet. A direct release dispatch resolves sima-cli `main:latest`.
 
 ### Run the Windows card lane by hand
 
@@ -293,8 +293,7 @@ boot test-signing and integrity-check options, WDAC and HVCI enforcement)
 without changing policy, and removes Python, Core and Scheduler in reverse order.
 
 This is the normal validation path. It does not require maintainers to copy workflow
-run IDs between repositories. Scheduler follows Core's branch/snap policy;
-sima-cli resolves from its supported `main` channel.
+run IDs between repositories.
 
 Once a previous Windows release exists, release qualification installs that
 published release through `sima-cli` in a separate customer profile and
