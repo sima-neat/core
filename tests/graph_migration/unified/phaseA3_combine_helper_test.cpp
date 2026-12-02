@@ -142,6 +142,37 @@ RUN_TEST("graph_migration_phaseA3_combine_helper_test", [] {
   }
 
   {
+    // Connected producers: the fields follow the connect order, not the Combine's input list.
+    // A kernel consumer receives the fields' tensors in this order.
+    simaai::neat::Graph left("left");
+    left.add(simaai::neat::nodes::Input("left"));
+    simaai::neat::Graph right("right");
+    right.add(simaai::neat::nodes::Input("right"));
+    simaai::neat::Graph join = simaai::neat::graphs::Combine({"left", "right"}, "combined",
+                                                             simaai::neat::CombinePolicy::ByFrame);
+    simaai::neat::Graph passthrough;
+    passthrough.add(simaai::neat::nodes::Input("combined"));
+    passthrough.custom("identity");
+    passthrough.add(simaai::neat::nodes::Output("out"));
+    simaai::neat::Graph app;
+    app.connect(right, join);
+    app.connect(left, join);
+    app.connect(join, passthrough);
+    simaai::neat::Run run = app.build();
+    require(run.push("left", simaai::neat::Sample{sample_with_frame(7, "cam-left", 0x51)}),
+            "Connected Combine left push failed: " + run.last_error());
+    require(run.push("right", simaai::neat::Sample{sample_with_frame(7, "cam-right", 0x52)}),
+            "Connected Combine right push failed: " + run.last_error());
+    auto out = run.pull("out", 5000);
+    require(out.has_value(), "Connected Combine pull timed out: " + run.last_error());
+    require(out->kind == simaai::neat::SampleKind::Bundle && out->fields.size() == 2U,
+            "Connected Combine should emit a two-field bundle");
+    require(out->fields[0].stream_label == "right" && out->fields[1].stream_label == "left",
+            "Connected Combine fields should follow the connect order (right, then left)");
+    run.close();
+  }
+
+  {
     simaai::neat::Graph join = simaai::neat::graphs::Combine({"left", "right"}, "combined",
                                                              simaai::neat::CombinePolicy::ByPts);
     simaai::neat::Run run = join.build();

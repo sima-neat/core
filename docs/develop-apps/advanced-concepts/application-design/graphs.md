@@ -489,6 +489,8 @@ Plain language:
 - `ByFrame` means “give me left and right samples with the same frame number.”
 - `ByPts` means “give me samples with the same media timestamp.”
 
+With `ByFrame` or `ByPts`, the combined output is a Bundle with one field per input. The fields follow the order in which the producers are connected to the `Combine`, or the order of its input list when you push its inputs directly. When it feeds a kernel Node, such as `SimaVoxelize` or `SimaBEVPool`, the kernel receives the fields' tensors as one tensor set in that order. Give the kernel's graph an explicit tensor-set `Input`, because the `Combine` output describes only its first field. Other consumers receive the Bundle.
+
 Example:
 
 ```cpp

@@ -337,6 +337,23 @@ void apply_link_stream_id(const ExecutionGraphRuntime& runtime, std::size_t edge
   }
 }
 
+// A kernel reads one dense tensor set: the Bundle's tensors in field order, nested Bundles
+// flattened in place (tensors_from_sample keeps each Tensor field's route metadata).
+void flatten_bundle_into_tensor_set(simaai::neat::Sample& sample) {
+  if (sample.kind != SampleKind::Bundle) {
+    return;
+  }
+  TensorList tensors = simaai::neat::tensors_from_sample(sample, /*require_nonempty=*/false);
+  if (tensors.empty()) {
+    return;
+  }
+  sample.kind = SampleKind::TensorSet;
+  sample.fields.clear();
+  sample.tensors = std::move(tensors);
+  sample.payload_type = PayloadType::Tensor;
+  sample.media_type = "application/vnd.simaai.tensor";
+}
+
 } // namespace
 
 RealtimeLatestLink::RealtimeLatestLink(DownstreamTarget downstream, GraphLinkOptions options,
@@ -1111,6 +1128,10 @@ bool EdgeRouter::dispatch_to_target(const DownstreamTarget& target, Sample&& sam
     }
 
     auto& pipe = *runtime_->pipelines[target.index];
+    // Before the lazy build: the segment compiles from, and runs on, the same tensor set.
+    if (pipe.transport.flattens_bundle_input) {
+      flatten_bundle_into_tensor_set(sample);
+    }
     auto& telemetry = pipe.transport.telemetry;
     std::string build_err;
     const auto ensure_start = std::chrono::steady_clock::now();
