@@ -1297,6 +1297,24 @@ jobs:
               --id yolov8s --variant w8a8 --output "${MODEL_DIR}")"
             printf 'SIMA_NEAT_TUTORIAL_MODEL_YOLO=%s\n' "${YOLO_MPK}" >> "${GITHUB_ENV}"
           fi
+          # The Python bindings pytest also runs DETR ResNet-50 and RF-DETR Small.
+          if [[ "${HAS_TUTORIALS}" == true ]]; then
+            if [[ -z "${SIMA_DETR_RESNET50_TAR:-}" ]]; then
+              DETR_MPK="$(python3 scripts/ci/prepare_model_browser_fixture.py \
+                --id detr_resnet_50 --variant w8a8_mixed --output "${MODEL_DIR}")"
+              printf 'SIMA_DETR_RESNET50_TAR=%s\n' "${DETR_MPK}" >> "${GITHUB_ENV}"
+            fi
+            if [[ -z "${SIMA_RF_DETR_BACKBONE_TAR:-}" || -z "${SIMA_RF_DETR_DECODER_TAR:-}" ]]; then
+              RF_DETR_OUT="$(python3 scripts/ci/prepare_model_browser_fixture.py \
+                --id rf_detr_small --variant w8a16_w16a16 \
+                --component backbone --component decoder --output "${MODEL_DIR}")"
+              mapfile -t RF_DETR_MPKS <<< "${RF_DETR_OUT}"
+              {
+                printf 'SIMA_RF_DETR_BACKBONE_TAR=%s\n' "${SIMA_RF_DETR_BACKBONE_TAR:-${RF_DETR_MPKS[0]}}"
+                printf 'SIMA_RF_DETR_DECODER_TAR=%s\n' "${SIMA_RF_DETR_DECODER_TAR:-${RF_DETR_MPKS[1]}}"
+              } >> "${GITHUB_ENV}"
+            fi
+          fi
 
       - name: Run Fast Non-E2E Tests (Parallel)
         if: ${{ contains(fromJSON(matrix.tasks), 'fast') }}
