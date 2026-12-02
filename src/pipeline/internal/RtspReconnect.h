@@ -57,7 +57,7 @@ struct RtspReconnectSource {
   std::string handoff_name;
   int interval_sec = 0;
   int attempts = -1;
-  std::function<void(const PullError&)> on_exhausted;
+  std::function<void(const PullError&)> on_closed;
   std::shared_ptr<std::atomic_bool> interrupt_encoded_push;
 };
 

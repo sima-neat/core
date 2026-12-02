@@ -3514,7 +3514,7 @@ SourceStreamBuildContext session_build_fused_realtime_source_stream_internal(
       source.interrupt_encoded_push = interrupts[i];
     }
     if (encoded_output_close)
-      source.on_exhausted = [encoded_output_close, i](const PullError& error) {
+      source.on_closed = [encoded_output_close, i](const PullError& error) {
         encoded_output_close(i, error);
       };
   }

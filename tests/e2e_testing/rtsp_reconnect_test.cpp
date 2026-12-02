@@ -10,8 +10,10 @@
 
 #include <chrono>
 #include <iostream>
+#include <memory>
 #include <mutex>
 #include <thread>
+#include <unistd.h>
 #include <vector>
 
 namespace {
@@ -33,13 +35,20 @@ public:
     g_main_context_unref(context);
   }
 
-  void start(const char* pattern = "smpte") {
+  void start(const char* pattern = "smpte", const char* recording = nullptr) {
     server = gst_rtsp_server_new();
     gst_rtsp_server_set_service(server, std::to_string(port).c_str());
     GstRTSPMediaFactory* factory = gst_rtsp_media_factory_new();
-    const std::string launch = std::string("( videotestsrc is-live=true pattern=") + pattern +
-                               " ! video/x-raw,format=I420,width=160,height=120,framerate=20/1 "
-                               "! valve name=gate ! jpegenc ! rtpjpegpay name=pay0 pt=26 )";
+    std::string launch;
+    if (recording) {
+      g_autofree gchar* path = g_strescape(recording, nullptr);
+      launch = std::string("( filesrc location=\"") + path +
+               "\" ! avidemux ! rtpjpegpay name=pay0 pt=26 )";
+    } else {
+      launch = std::string("( videotestsrc is-live=true pattern=") + pattern +
+               " ! video/x-raw,format=I420,width=160,height=120,framerate=20/1 "
+               "! valve name=gate ! jpegenc ! rtpjpegpay name=pay0 pt=26 )";
+    }
     gst_rtsp_media_factory_set_launch(factory, launch.c_str());
     g_signal_connect(factory, "media-configure",
                      G_CALLBACK(+[](GstRTSPMediaFactory*, GstRTSPMedia* media, gpointer data) {
@@ -48,7 +57,8 @@ public:
                        GstElement* gate = gst_bin_get_by_name(GST_BIN(pipeline), "gate");
                        gst_object_unref(pipeline);
                        std::lock_guard<std::mutex> lock(self.mutex);
-                       self.gates.push_back(gate);
+                       if (gate)
+                         self.gates.push_back(gate);
                      }),
                      this);
     GstRTSPMountPoints* mounts = gst_rtsp_server_get_mount_points(server);
@@ -100,11 +110,11 @@ private:
   std::vector<GstElement*> gates;
 };
 
-Graph source(const Publisher& publisher, int timeout = 1, int attempts = -1) {
+Graph source(const Publisher& publisher, int timeout = 1, int attempts = -1, int fps = 20) {
   nodes::groups::RtspEncodedInputOptions options;
   options.url = publisher.url();
   options.codec = nodes::groups::RtspCodec::MJPEG;
-  options.source_fps = 20;
+  options.source_fps = fps;
   options.reconnect_interval_sec = timeout;
   options.reconnect_attempts = attempts;
   return nodes::groups::RtspEncodedInput(options);
@@ -154,6 +164,51 @@ void transition(Run& run, SourceStatus expected) {
   }
   throw std::runtime_error("missing source transition");
 }
+
+void check_finite_playback() {
+  constexpr int frame_count = 9;
+  gchar* path = nullptr;
+  const int fd = g_file_open_tmp("neat-rtsp-recording-XXXXXX", &path, nullptr);
+  require(fd >= 0, "could not create temporary RTSP recording");
+  close(fd);
+  const auto remove_recording = [](gchar* name) {
+    unlink(name);
+    g_free(name);
+  };
+  const std::unique_ptr<gchar, decltype(remove_recording)> recording(path, remove_recording);
+  g_autofree gchar* quoted_path = g_strescape(recording.get(), nullptr);
+  const std::string launch = "videotestsrc num-buffers=" + std::to_string(frame_count) +
+                             " ! video/x-raw,format=I420,width=160,height=120,framerate=15/1 "
+                             "! jpegenc ! avimux ! filesink location=\"" +
+                             quoted_path + "\"";
+  g_autoptr(GError) parse_error = nullptr;
+  g_autoptr(GstElement) writer = gst_parse_launch(launch.c_str(), &parse_error);
+  require(writer && !parse_error, "could not create MJPEG recording pipeline");
+  g_autoptr(GstBus) bus = gst_element_get_bus(writer);
+  gst_element_set_state(writer, GST_STATE_PLAYING);
+  g_autoptr(GstMessage) done = gst_bus_timed_pop_filtered(
+      bus, 5 * GST_SECOND, static_cast<GstMessageType>(GST_MESSAGE_EOS | GST_MESSAGE_ERROR));
+  gst_element_set_state(writer, GST_STATE_NULL);
+  require(done && GST_MESSAGE_TYPE(done) == GST_MESSAGE_EOS, "could not write MJPEG recording");
+
+  Publisher publisher;
+  publisher.start("smpte", recording.get());
+  for (const int interval : {0, 1}) {
+    Graph graph;
+    graph.add(source(publisher, interval, 1, 15));
+    graph.add(nodes::Output("recording", OutputOptions::EveryFrame()));
+    Run run = graph.build();
+    Sample sample;
+    PullError error;
+    for (int i = 0; i < frame_count; ++i)
+      require(run.pull(5000, sample, &error) == PullStatus::Ok,
+              "recording ended before its last frame: " + error.message);
+    require(run.pull(5000, sample, &error) == PullStatus::Closed &&
+                error.code == error_codes::kSourceEnded,
+            "finite RTSP playback did not close normally: " + error.message);
+    require(!run.poll_source_event(), "finite RTSP playback emitted a recovery event");
+  }
+}
 } // namespace
 
 int main() {
@@ -161,6 +216,8 @@ int main() {
     setenv("SIMA_GST_STAGE_TIMINGS", "1", 1);
     setenv("SIMA_GST_FLOW_DEBUG", "1", 1);
     simaai::neat::gst_init_once();
+    std::cout << "phase=finite-playback\n" << std::flush;
+    check_finite_playback();
     Publisher healthy, failing;
     healthy.start();
     failing.start();
