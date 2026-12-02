@@ -625,7 +625,8 @@ NB_MODULE(_pyneatpcie_core, m) {
   nb::class_<pcie::ModelOptions::Preprocess>(m, "PreprocessOptions")
       .def(nb::init<>())
       .def_rw("kind", &pcie::ModelOptions::Preprocess::kind)
-      .def_rw("enable", &pcie::ModelOptions::Preprocess::enable)
+      .def_rw("enable", &pcie::ModelOptions::Preprocess::enable,
+              "Deprecated in 0.7. Set kind and configure individual preprocessing operations.")
       .def_rw("input_max_width", &pcie::ModelOptions::Preprocess::input_max_width)
       .def_rw("input_max_height", &pcie::ModelOptions::Preprocess::input_max_height)
       .def_rw("input_max_depth", &pcie::ModelOptions::Preprocess::input_max_depth)

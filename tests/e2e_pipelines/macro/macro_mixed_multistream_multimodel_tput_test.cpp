@@ -2399,7 +2399,6 @@ int main(int argc, char** argv) {
     if (args.resnet_lanes > 0) {
       simaai::neat::Model::Options resnet_cfg;
       resnet_cfg.preprocess.kind = simaai::neat::InputKind::Image;
-      resnet_cfg.preprocess.enable = simaai::neat::AutoFlag::On;
       resnet_cfg.preprocess.color_convert.input_format = simaai::neat::PreprocessColorFormat::NV12;
       resnet_cfg.preprocess.preset = simaai::neat::NormalizePreset::ImageNet;
       resnet_cfg.processcvu.pre_run_target = args.processcvu_target;
@@ -2409,7 +2408,6 @@ int main(int argc, char** argv) {
     if (args.yolo_lanes > 0) {
       simaai::neat::Model::Options yolo_cfg;
       yolo_cfg.preprocess.kind = simaai::neat::InputKind::Image;
-      yolo_cfg.preprocess.enable = simaai::neat::AutoFlag::On;
       yolo_cfg.preprocess.normalize.enable = simaai::neat::AutoFlag::On;
       yolo_cfg.preprocess.color_convert.input_format = simaai::neat::PreprocessColorFormat::NV12;
       yolo_cfg.decode_type = args.yolo_decode_type;

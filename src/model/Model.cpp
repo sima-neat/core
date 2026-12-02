@@ -4515,6 +4515,15 @@ internal::PreprocessPlannerResult
 build_preprocess_plan_with_verbosity(const std::string& tar_gz, const Model::Options& options) {
   pipeline_internal::ux::ScopedVerboseContext verbose_ctx(options.verbose);
   auto verbose_guard = pipeline_internal::ux::acquire_runtime_verbosity(options.verbose);
+  if (options.preprocess.enable != AutoFlag::Auto) {
+    static std::once_flag warning_once;
+    std::call_once(warning_once, [] {
+      std::fprintf(
+          stderr,
+          "[WARN] Model preprocess.enable is deprecated in 0.7 and will be removed in 1.0. "
+          "Set preprocess.kind and configure individual preprocessing operations directly.\n");
+    });
+  }
   return build_preprocess_plan(tar_gz, options);
 }
 

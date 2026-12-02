@@ -1366,7 +1366,6 @@ def test_infer_only_skips_unused_physical_decoder_contract():
   options.decode_type = pyneat.BoxDecodeType.YoloV8
   options.num_classes = 37  # Different from the fixture's 80-class export.
   options.preprocess.kind = pyneat.InputKind.Image
-  options.preprocess.enable = pyneat.AutoFlag.On
   options.preprocess.resize.enable = pyneat.AutoFlag.On
   options.preprocess.normalize.enable = pyneat.AutoFlag.On
   model = pyneat.Model(str(_strict_yolo_model_path()), options)
@@ -1408,7 +1407,6 @@ def test_inference_terminal_omits_incompatible_decoder():
   options.decode_type = pyneat.BoxDecodeType.Detr
   options.inference_terminal.mla_only = True
   options.preprocess.kind = pyneat.InputKind.Image
-  options.preprocess.enable = pyneat.AutoFlag.On
   options.preprocess.resize.enable = pyneat.AutoFlag.On
   options.preprocess.normalize.enable = pyneat.AutoFlag.On
   model = pyneat.Model(str(_strict_yolo_model_path()), options)
@@ -1850,7 +1848,6 @@ def test_model_build_requires_explicit_image_semantic_for_image_tensor():
 
   opt = pyneat.ModelOptions()
   opt.preprocess.kind = pyneat.InputKind.Image
-  opt.preprocess.enable = pyneat.AutoFlag.On
   opt.preprocess.resize.enable = pyneat.AutoFlag.On
   opt.preprocess.normalize.enable = pyneat.AutoFlag.On
   model = pyneat.Model(str(model_path), opt)

@@ -78,7 +78,6 @@ static cv::Mat load_rgb_resized(const std::string& image_path, int w, int h) {
 static simaai::neat::Model make_resnet_model(const std::string& tar_gz, bool mla_only) {
   simaai::neat::Model::Options opt;
   opt.preprocess.kind = simaai::neat::InputKind::Image;
-  opt.preprocess.enable = simaai::neat::AutoFlag::On;
   opt.preprocess.color_convert.input_format = simaai::neat::PreprocessColorFormat::RGB;
   opt.preprocess.preset = simaai::neat::NormalizePreset::ImageNet;
   if (mla_only) {

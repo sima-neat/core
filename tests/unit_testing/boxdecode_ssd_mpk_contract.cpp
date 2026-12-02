@@ -410,7 +410,6 @@ void check_ssd_model_carrier_contract_case(const std::string& archive, BoxDecode
                                            bool manual_route) {
   Model::Options options;
   options.preprocess.kind = InputKind::Image;
-  options.preprocess.enable = AutoFlag::On;
   options.preprocess.resize.enable = AutoFlag::On;
   options.preprocess.resize.mode = ResizeMode::Stretch;
   options.preprocess.normalize.enable = AutoFlag::On;

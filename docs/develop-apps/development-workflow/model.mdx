@@ -196,8 +196,6 @@ model = pyneat.Model(model_path)
 </CodeTab>
 </CodeTabs>
 
-The legacy `preprocess.enable = Off` setting does not select MLA-only execution or remove MPK-required Cast/Quant/Tess adapters. A non-empty `preprocess.transforms` list takes precedence over `Off`.
-
 ### Preprocess field guide
 
 `ModelOptions.preprocess` states what kind of input you will provide and what Neat may adapt before inference.
@@ -205,7 +203,6 @@ The legacy `preprocess.enable = Off` setting does not select MLA-only execution 
 | Need | Field |
 | --- | --- |
 | Choose image or tensor input | `preprocess.kind` |
-| Legacy preprocessing control (required MPK adapters remain) | `preprocess.enable` |
 | Bound dynamic image input | `preprocess.input_max_width`, `preprocess.input_max_height`, `preprocess.input_max_depth` |
 | Resize, crop, or letterbox (centered or top-left) | `preprocess.resize`, `preprocess.resize.placement` |
 | Convert RGB, BGR, NV12, I420, or grayscale | `preprocess.color_convert` |
