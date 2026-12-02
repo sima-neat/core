@@ -448,6 +448,10 @@ void warn_use_telemetry_monitor(const char* api) {
   }
 }
 
+constexpr char kPrepareOutputCpuVisibleDeprecation[] =
+    "RunAdvancedOptions.prepare_output_cpu_visible is deprecated in 0.7 and will be removed "
+    "in 1.0. Leave it unset. Mapping output tensors handles CPU visibility.";
+
 void warn_deprecated_h264_decode_python() {
   const char* msg = "pyneat.nodes.h264_decode is deprecated; use pyneat.nodes.sima_decode with "
                     "SimaDecodeOptions.type = SimaDecodeType.H264";
@@ -2540,7 +2544,17 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("copy_input", &RunAdvancedOptions::copy_input)
       .def_rw("max_input_bytes", &RunAdvancedOptions::max_input_bytes)
       .def_rw("sync_num_buffers_override", &RunAdvancedOptions::sync_num_buffers_override)
-      .def_rw("prepare_output_cpu_visible", &RunAdvancedOptions::prepare_output_cpu_visible);
+      .def_prop_rw(
+          "prepare_output_cpu_visible",
+          [](const RunAdvancedOptions& opt) { return opt.prepare_output_cpu_visible; },
+          [](RunAdvancedOptions& opt, bool value) {
+            if (value && PyErr_WarnEx(PyExc_DeprecationWarning, kPrepareOutputCpuVisibleDeprecation,
+                                      1) < 0) {
+              throw nb::python_error();
+            }
+            opt.prepare_output_cpu_visible = value;
+          },
+          kPrepareOutputCpuVisibleDeprecation);
 
   nb::class_<PowerRailConfig>(m, "PowerRailConfig")
       .def(nb::init<>())
