@@ -93,7 +93,8 @@ class Fixture:
     self.metadata = {
         "name": "gh:sima-neat/core/pciehost/windows/amd64",
         "version": VERSION, "release": "v0.7.0",
-        "platforms": [{"type": "host", "os": ["windows"], "arch": ["amd64"]}],
+        "platforms": [{"type": "host", "os": ["windows"], "versions": {"windows": [">=11"]},
+                       "arch": ["amd64"]}],
         "resources": list(resources), "resources-checksum": resources,
         "selectable-resources": [],
         "installation": {
@@ -445,10 +446,12 @@ class GateContracts(unittest.TestCase):
     derived, removed = GATE.hosted_gate_metadata(original)
     self.assertEqual(removed, ["prerequisite SiMa Platform MLA driver",
                                "prerequisite SiMa Platform PCIe service",
-                               "verification", "setup"])
+                               "verification", "setup", "Windows version >=11"])
     self.assertEqual([item["type"] for item in derived["installation"]["prerequisites"]],
                      ["executable", "command-version"])
+    self.assertEqual(derived["platforms"], [{"type": "host", "os": ["windows"], "arch": ["amd64"]}])
     restored = copy.deepcopy(derived)
+    restored["platforms"] = original["platforms"]
     restored["installation"]["prerequisites"] = original["installation"]["prerequisites"]
     restored["installation"]["verification"] = original["installation"]["verification"]
     restored["installation"]["setup"] = original["installation"]["setup"]
