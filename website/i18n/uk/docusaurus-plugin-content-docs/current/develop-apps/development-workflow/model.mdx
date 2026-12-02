@@ -196,8 +196,6 @@ model = pyneat.Model(model_path)
 </CodeTab>
 </CodeTabs>
 
-Застарілий параметр `preprocess.enable = Off` не вибирає виконання лише на MLA і не видаляє потрібні для MPK адаптери Cast/Quant/Tess. Непорожній список `preprocess.transforms` має пріоритет над `Off`.
-
 ### Довідник полів попередньої обробки
 
 `ModelOptions.preprocess` визначає, який тип вхідних даних ви надаватимете і що Neat може адаптувати перед інференсом.
@@ -205,7 +203,6 @@ model = pyneat.Model(model_path)
 | Потрібно | Поле |
 | --- | --- |
 | Обрати вхід: зображення чи тензор | `preprocess.kind` |
-| Застаріле керування попередньою обробкою (потрібні для MPK адаптери залишаються) | `preprocess.enable` |
 | Обмежити розміри динамічного вхідного зображення | `preprocess.input_max_width`, `preprocess.input_max_height`, `preprocess.input_max_depth` |
 | Змінити розмір, обрізати або додати поля (letterbox) з розміщенням по центру чи у верхньому лівому куті | `preprocess.resize`, `preprocess.resize.placement` |
 | Перетворити колір: RGB, BGR, NV12, I420 або відтінки сірого | `preprocess.color_convert` |

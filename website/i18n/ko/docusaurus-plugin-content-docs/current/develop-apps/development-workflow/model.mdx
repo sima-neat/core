@@ -196,8 +196,6 @@ model = pyneat.Model(model_path)
 </CodeTab>
 </CodeTabs>
 
-기존 `preprocess.enable = Off` 설정은 MLA 전용 실행을 선택하거나 MPK에 필요한 Cast/Quant/Tess 어댑터를 제거하지 않습니다. 비어 있지 않은 `preprocess.transforms` 목록은 `Off`보다 우선합니다.
-
 ### 전처리 필드 가이드
 
 `ModelOptions.preprocess`는 어떤 종류의 입력을 제공할지, 그리고 Neat이 추론 전에 어떤 방식으로 조정할지를 나타냅니다.
@@ -205,7 +203,6 @@ model = pyneat.Model(model_path)
 | 필요 | 필드 |
 |---|---|
 | 이미지 또는 텐서 입력 선택 | `preprocess.kind` |
-| 기존 전처리 제어(필수 MPK 어댑터는 유지됨) | `preprocess.enable` |
 | 동적 이미지 입력 제한 | `preprocess.input_max_width`, `preprocess.input_max_height`, `preprocess.input_max_depth` |
 | 크기 조정, 자르기 또는 레터박스 적용(가운데 또는 왼쪽 위 배치) | `preprocess.resize`, `preprocess.resize.placement` |
 | RGB, BGR, NV12, I420 또는 흑백으로 변환 | `preprocess.color_convert` |

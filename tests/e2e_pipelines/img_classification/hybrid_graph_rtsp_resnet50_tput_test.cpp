@@ -585,7 +585,6 @@ int main(int argc, char** argv) {
       std::cerr << "[model] loading simaai::neat::Model\n";
     simaai::neat::Model::Options model_cfg;
     model_cfg.preprocess.kind = simaai::neat::InputKind::Image;
-    model_cfg.preprocess.enable = simaai::neat::AutoFlag::On;
     model_cfg.preprocess.color_convert.input_format = simaai::neat::PreprocessColorFormat::NV12;
     model_cfg.preprocess.preset = simaai::neat::NormalizePreset::ImageNet;
     simaai::neat::Model model(model_tar, model_cfg);

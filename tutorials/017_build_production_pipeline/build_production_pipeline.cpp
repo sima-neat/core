@@ -59,7 +59,6 @@ int main(int argc, char** argv) {
     // STEP configure-model
     simaai::neat::Model::Options model_opt;
     model_opt.preprocess.kind = simaai::neat::InputKind::Image;
-    model_opt.preprocess.enable = simaai::neat::AutoFlag::On;
     model_opt.preprocess.color_convert.input_format = simaai::neat::PreprocessColorFormat::RGB;
     model_opt.preprocess.input_max_width = rgb.cols;
     model_opt.preprocess.input_max_height = rgb.rows;

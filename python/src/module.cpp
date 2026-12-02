@@ -4735,7 +4735,8 @@ NB_MODULE(_pyneat_core, m) {
   nb::class_<simaai::neat::PreprocessOptions>(m, "PreprocessOptions")
       .def(nb::init<>())
       .def_rw("kind", &simaai::neat::PreprocessOptions::kind)
-      .def_rw("enable", &simaai::neat::PreprocessOptions::enable)
+      .def_rw("enable", &simaai::neat::PreprocessOptions::enable,
+              "Deprecated in 0.7. Set kind and configure individual preprocessing operations.")
       .def_rw("input_max_width", &simaai::neat::PreprocessOptions::input_max_width)
       .def_rw("input_max_height", &simaai::neat::PreprocessOptions::input_max_height)
       .def_rw("input_max_depth", &simaai::neat::PreprocessOptions::input_max_depth)

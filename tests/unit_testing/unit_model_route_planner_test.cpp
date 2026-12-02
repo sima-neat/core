@@ -616,7 +616,6 @@ RoutePlannerFixtureResult route_plan_for_fixture(const sima_test::ModelArchiveFi
 
   Model::Options opt;
   opt.preprocess.kind = InputKind::Tensor;
-  opt.preprocess.enable = AutoFlag::On;
   Model model(fixture.tar_path, opt);
   for (const auto& warning : model.resolved_preprocess_plan().warnings) {
     require(warning.rfind("route: ", 0U) != 0U,
@@ -812,7 +811,7 @@ RUN_TEST(
       {
         const auto fixture = make_bf16_mla_tess_fixture("model_route_bf16_mla_tess");
         Model::Options options;
-        options.preprocess.enable = AutoFlag::Off;
+        options.preprocess.kind = InputKind::Tensor;
         Model model(fixture.tar_path, options);
 
         const auto pre = ModelAccess::build_public_preprocess_nodes(model);
@@ -823,13 +822,13 @@ RUN_TEST(
         const std::string pre_kind = pre.front() ? pre.front()->kind() : "";
         const std::string post_kind = post.front() ? post.front()->kind() : "";
         require(pre_kind == "QuantTess",
-                "preprocess Off must preserve MPK-required Quant/Tess adapters");
+                "the tensor route must preserve MPK-required Quant/Tess adapters");
         require(post_kind == "DetessDequant",
                 "strict MPK route should select DetessDequant postprocess stage");
 
         const TensorSpec in_spec = model.input_specs().front();
         require(!in_spec.dtypes.empty() && in_spec.dtypes[0] == TensorDType::Float32,
-                "preprocess Off must preserve the public FP32 input contract");
+                "the tensor route must preserve the public FP32 input contract");
       }
 
       {
@@ -927,12 +926,11 @@ RUN_TEST(
             make_multi_ingress_cast_join_fixture("model_route_multi_ingress_cast_join");
         Model::Options opt;
         opt.preprocess.kind = InputKind::Tensor;
-        opt.preprocess.enable = AutoFlag::Off;
         Model model(fixture.tar_path, opt);
 
         for (const auto& input : model.input_specs()) {
           require(input.dtypes == std::vector<TensorDType>{TensorDType::Float32},
-                  "preprocess Off must preserve FP32 inputs to the Cast adapters");
+                  "the tensor route must preserve FP32 inputs to the Cast adapters");
         }
 
         const auto& pack = ModelAccess::pack(model);
@@ -1016,7 +1014,6 @@ RUN_TEST(
 
         Model::Options opt;
         opt.preprocess.kind = InputKind::Tensor;
-        opt.preprocess.enable = AutoFlag::On;
         Model model(fixture.tar_path, opt);
         const auto input_specs = model.input_specs();
         require(input_specs.size() == 1U, "single MLA public BF16 route should expose one input");
@@ -1107,7 +1104,6 @@ RUN_TEST(
 
             Model::Options opt;
             opt.preprocess.kind = InputKind::Tensor;
-            opt.preprocess.enable = AutoFlag::On;
             Model model(model_path.string(), opt);
 
             const auto& pack = ModelAccess::pack(model);
@@ -1181,7 +1177,6 @@ RUN_TEST(
       if (std::filesystem::exists(evo_bf16_mlatess_model_path())) {
         Model::Options opt;
         opt.preprocess.kind = InputKind::Tensor;
-        opt.preprocess.enable = AutoFlag::On;
         Model model(evo_bf16_mlatess_model_path().string(), opt);
 
         const auto& pack = ModelAccess::pack(model);
@@ -1230,7 +1225,6 @@ RUN_TEST(
       if (std::filesystem::exists(evo_int8_ev74tess_model_path())) {
         Model::Options opt;
         opt.preprocess.kind = InputKind::Tensor;
-        opt.preprocess.enable = AutoFlag::On;
         Model model(evo_int8_ev74tess_model_path().string(), opt);
 
         const auto& pack = ModelAccess::pack(model);

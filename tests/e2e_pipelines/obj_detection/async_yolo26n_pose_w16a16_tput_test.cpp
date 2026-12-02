@@ -52,7 +52,6 @@ int main(int argc, char** argv) {
     const auto image = sima_yolov8_test::load_people_image_or_skip(root);
     Model::Options options;
     options.preprocess.kind = InputKind::Image;
-    options.preprocess.enable = AutoFlag::On;
     options.preprocess.color_convert.input_format = PreprocessColorFormat::BGR;
     options.decode_type = BoxDecodeType::YoloV26Pose;
     options.score_threshold = 0.25f;

@@ -196,8 +196,6 @@ model = pyneat.Model(model_path)
 </CodeTab>
 </CodeTabs>
 
-既有的 `preprocess.enable = Off` 設定不會選擇僅執行 MLA，也不會移除 MPK 所需的 Cast/Quant/Tess 轉接器。非空的 `preprocess.transforms` 清單優先於 `Off`。
-
 ### 預處理欄位指南
 
 `ModelOptions.preprocess` 指明您將提供的輸入類型，以及 Neat 在推理之前可能執行的調整。
@@ -205,7 +203,6 @@ model = pyneat.Model(model_path)
 | 需求 | 欄位 |
 |---|---|
 | 選擇圖像或張量輸入 | `preprocess.kind` |
-| 既有前處理控制（保留 MPK 所需的轉接器） | `preprocess.enable` |
 | 限制動態圖像輸入 | `preprocess.input_max_width`、`preprocess.input_max_height`、`preprocess.input_max_depth` |
 | 調整大小、裁剪或使用信箱格式（置中或左上角放置） | `preprocess.resize`、`preprocess.resize.placement` |
 | 轉換 RGB、BGR、NV12、I420 或灰度 | `preprocess.color_convert` |

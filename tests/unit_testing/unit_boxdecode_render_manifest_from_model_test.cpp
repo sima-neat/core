@@ -259,7 +259,6 @@ void efficientsam3_concept_reads_its_mla_outputs() {
   require(std::system(archive.c_str()) == 0, "failed to archive the EfficientSAM3 fixture");
   Model::Options options;
   options.preprocess.kind = InputKind::Tensor;
-  options.preprocess.enable = AutoFlag::Off;
   options.decode_type = BoxDecodeType::EfficientSam3;
   options.top_k = 5;
   options.score_threshold = 0.5f;
@@ -353,13 +352,13 @@ RUN_TEST(
       // already-prepared tensor so it does not claim graph-200 absorption
       // without a compiler-authored physical graph-200 plan.
       base_opt.preprocess.kind = InputKind::Tensor;
-      base_opt.preprocess.enable = AutoFlag::Off;
 
       Model default_model(tar_path, base_opt);
       sima_test::require_exact_yolo_v9c_seg_parsed_contract(
           internal::ModelAccess::pack(default_model));
-      require(!default_model.resolved_preprocess_plan().enabled,
-              "tensor/infer-only render fixture must keep user preprocess disabled");
+      require(!internal::ModelAccess::has_model_managed_stage(default_model,
+                                                              internal::StageNodeKind::Preproc),
+              "tensor render fixture must omit image Preproc");
       require(!internal::ModelAccess::has_model_managed_stage(default_model,
                                                               internal::StageNodeKind::BoxDecode),
               "default Model route must not auto-select BoxDecode from inferred MPK topology");
@@ -379,10 +378,7 @@ RUN_TEST(
       // A non-SSD model route with external preprocessing has no Preproc element that can emit
       // preproc metadata. Complete dimensions plus the explicit resize policy are the established
       // provenance contract for this route and must discharge that bucket.
-      Model::Options external_opt = model_opt;
-      external_opt.preprocess.kind = InputKind::Tensor;
-      external_opt.preprocess.enable = AutoFlag::Off;
-      Model external_model(tar_path, external_opt);
+      Model external_model(tar_path, model_opt);
       auto external_node = simaai::neat::nodes::SimaBoxDecode(
           external_model, BoxDecodeType::YoloV8Seg, 0.25, 0.45, 100, "", std::nullopt, std::nullopt,
           1280, 720, 640, 640, ResizeMode::Letterbox);
@@ -397,7 +393,7 @@ RUN_TEST(
       // The Model route reaches the same contract from explicit original dimensions alone: with
       // no resize stage and no explicit boxdecode_resize_mode, the canvas falls back to the MLA
       // input and the non-SSD resize hint discharges the metadata bucket.
-      Model::Options route_opt = external_opt;
+      Model::Options route_opt = model_opt;
       route_opt.boxdecode_original_width = 1280;
       route_opt.boxdecode_original_height = 720;
       Model route_model(tar_path, route_opt);
