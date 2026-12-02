@@ -99,8 +99,7 @@ Python에서도 같은 옵션 형식과 `pyneat.nodes.sima_voxelize`,
   `misconfig.kernel_request`로 실패합니다. 빌드 후 전달하는 계획(프레임 사이에 교체하는 계획
   포함)은 노드를 빌드한 형식이어야 하고, 빌드에 쓴 계획보다 작으면 안 됩니다. 더 작은 계획은
   바인딩에서 `runtime.kernel_binding`으로 거부됩니다. 다른 형식의 계획은 출력을 쓰기 전에
-  거부되며, A65에서는 `inputs[2]`와 두 형식을 밝히는 `misconfig.kernel_request`, EV74에서는
-  실행 실패가 됩니다. INT8 입력이면
+  커널이 거부하며, 실행 실패로 보고됩니다. INT8 입력이면
   `quantization.multiplier`를
   `depth_scale * context_scale / output_scale`로 설정합니다. 기본값인
   `SimaBEVPoolStorage::ChannelsLast`에서는 입력이 카메라 모델이 출력하는 그대로

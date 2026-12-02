@@ -100,8 +100,7 @@ Python では同じオプション型と、`pyneat.nodes.sima_voxelize`、
   形式を示して `misconfig.kernel_request` で失敗します。ビルド後に渡すプラン（フレーム間で
   差し替えるものを含む）は、ノードのビルド時の形式で、ビルドに使ったプラン以上の大きさで
   なければなりません。小さいプランはバインディングで `runtime.kernel_binding` として拒否されます。
-  別の形式のプランは出力を書き込む前に拒否され、A65 では `inputs[2]` と両方の形式を示す
-  `misconfig.kernel_request`、EV74 では実行失敗になります。
+  別の形式のプランは、出力を書き込む前にカーネルが拒否し、実行失敗として報告されます。
   INT8 入力の場合は `quantization.multiplier` に
   `depth_scale * context_scale / output_scale` を設定します。既定の
   `SimaBEVPoolStorage::ChannelsLast` では、入力はカメラモデルが出力するとおり

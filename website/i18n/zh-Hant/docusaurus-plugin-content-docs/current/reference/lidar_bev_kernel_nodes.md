@@ -91,8 +91,7 @@ Python 提供相同的選項型別，以及 `pyneat.nodes.sima_voxelize`、
   兩者皆無時以 `V2` 建置。與其不符的明確 `plan_format` 會使 `Graph::build` 以
   `misconfig.kernel_request` 失敗，並列出兩種格式。建置後才提供的計畫（包括在影格之間替換的
   計畫）必須是節點建置時的格式，且不得小於建置時的計畫。較小的計畫會在繫結時以
-  `runtime.kernel_binding` 被拒絕。其他格式的計畫會在寫入任何輸出前被拒絕：A65 回報列出
-  `inputs[2]` 與兩種格式的 `misconfig.kernel_request`，EV74 回報執行失敗。INT8 輸入時將 `quantization.multiplier` 設為 `depth_scale * context_scale / output_scale`。使用預設的
+  `runtime.kernel_binding` 被拒絕。其他格式的計畫會在寫入任何輸出前由核心拒絕，並回報為執行失敗。INT8 輸入時將 `quantization.multiplier` 設為 `depth_scale * context_scale / output_scale`。使用預設的
   `SimaBEVPoolStorage::ChannelsLast` 時，輸入會以相機模型產生的 `[N,fH,fW,D]` 與
   `[N,fH,fW,C]` 形式傳入。輸出會以帶有通道在後步幅的邏輯形狀 `[1,nZ*C,nX,nY]` 發布，
   因此其位元組為 NHWC `[1,nX,nY,nZ*C]`。`SimaBEVPoolStorage::Contiguous` 使用

@@ -12,9 +12,12 @@
 #include "nodes/sima/SimaPillarScatter.h"
 #include "nodes/sima/ResizeArgMax.h"
 #include "nodes/sima/SimaVoxelize.h"
+#include "nodes/common/Output.h"
+#include "nodes/io/Input.h"
 #include "nodes/sima/internal/LidarBevKernelRequests.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/GraphOptions.h"
+#include "pipeline/NeatError.h"
 #include "pipeline/internal/contract/CompiledNodeContract.h"
 #include "pipeline/internal/contract/CompiledKernelTensor.h"
 #include "pipeline/internal/contract/ContractCompiler.h"
@@ -38,6 +41,7 @@
 #include <stdexcept>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -833,6 +837,33 @@ void plan_format_contracts() {
   pool.plan_format = v1;
   require(prepared(std::vector<std::uint8_t>(228, 0)) == v1 && prepared(with_version(3)) == v1,
           "a plan without a recognised header is left to the kernel");
+  const auto compiles = [&](SimaBEVPoolPlanFormat declared, const std::vector<std::uint8_t>& plan,
+                            std::string* error) {
+    pool.plan_format = declared;
+    ContractCompileInput input;
+    input.node_index = 3;
+    input.ingress.ingress_sample = sample(plan);
+    CompiledNodeContract out;
+    return SimaBEVPool(pool).compile_node_contract(input, &out, error);
+  };
+  for (const auto declared : {v1, v2}) {
+    std::string error;
+    require(compiles(declared, with_version(3), &error),
+            "a version-3 plan still compiles; the kernel owns versions: " + error);
+  }
+  {
+    std::string error;
+    require(compiles(v2, std::vector<std::uint8_t>(228, 0), &error),
+            "an all-zero plan with plan_format V2 still compiles: " + error);
+    // Below V1's 228-byte worst case: the format conflict is reported, not the size.
+    auto small = std::vector<std::uint8_t>(100, 0);
+    ref::detail::put_u32(small, 0, 0x4C505642U);
+    ref::detail::put_u32(small, 4, 2);
+    require(!compiles(v1, small, &error), "a small V2 plan was accepted by plan_format V1");
+    require_contains(error, "plan header records format V2", "a small V2 plan names its format");
+    require(error.find("smaller than a worst-case plan") == std::string::npos,
+            "a small V2 plan reports the format, not the size: " + error);
+  }
   for (const auto& [declared, plan, want, have] :
        {std::tuple{v2, fixture.plan, "V2", "V1"}, std::tuple{v1, with_version(2), "V1", "V2"}}) {
     pool.plan_format = declared;
@@ -888,6 +919,102 @@ void plan_format_contracts() {
             "a V2 plan without context_channels is misconfig.kernel_request");
     require_contains(error, "needs context_channels", "the refusal names the missing option");
   }
+}
+
+// graphs::Combine joins producers into the pool through Output/Input endpoint vertices.
+void connected_plan_formats() {
+  namespace si = pipeline_internal::sima;
+  using Edges = std::vector<std::pair<std::size_t, std::size_t>>;
+  const auto plan_node = [](SimaBEVPoolPlanFormat format) {
+    auto options = ref::bev_pool_plan_case().options;
+    options.format = format;
+    options.context_channels = 16;
+    return nodes::SimaBEVPoolPlan(options);
+  };
+  struct Composed {
+    std::vector<std::shared_ptr<Node>> vertices, linear;
+    Edges edges;
+  };
+  // plan producers → Output("plan") → Input("plan") ─┐
+  // Input("camera") → Output("pool_in") ──────────────┴→ Input("pool_in") → SimaBEVPool
+  const auto composed = [&](SimaBEVPoolPlanFormat declared,
+                            std::vector<std::shared_ptr<Node>> producers) {
+    auto options = ref::bev_pool_case().options;
+    options.plan_format = declared;
+    Composed c;
+    c.vertices = {nodes::Output("plan"),    nodes::Input("plan"),    nodes::Input("camera"),
+                  nodes::Output("pool_in"), nodes::Input("pool_in"), nodes::SimaBEVPool(options)};
+    c.edges = {{0, 1}, {1, 4}, {2, 3}, {3, 4}, {4, 5}};
+    for (auto& producer : producers) {
+      c.edges.emplace_back(c.vertices.size(), 0);
+      c.vertices.push_back(std::move(producer));
+    }
+    c.linear = c.vertices;
+    return c;
+  };
+  const auto pool_format = [](const Composed& c) {
+    return std::dynamic_pointer_cast<SimaBEVPool>(c.vertices[5])->options().plan_format;
+  };
+  const auto v1 = SimaBEVPoolPlanFormat::V1, v2 = SimaBEVPoolPlanFormat::V2,
+             automatic = SimaBEVPoolPlanFormat::Auto;
+  const auto resolve = [](Composed& c) {
+    si::resolve_connected_bev_pool_plan_formats(c.vertices, c.linear, c.edges);
+  };
+  const auto refused = [&](Composed c, const std::vector<std::string>& needles,
+                           const std::string& what) {
+    try {
+      resolve(c);
+    } catch (const NeatError& error) {
+      require(error.report().error_code == error_codes::kKernelRequest,
+              what + ": expected misconfig.kernel_request, got '" + error.report().error_code +
+                  "'");
+      for (const auto& needle : needles)
+        require_contains(error.what(), needle, what);
+      return;
+    }
+    throw std::runtime_error(what + ": Graph::build accepted it");
+  };
+
+  {
+    auto c = composed(automatic, {plan_node(v1)});
+    const auto original = c.vertices[5];
+    resolve(c);
+    require(pool_format(c) == v1, "an Auto pool takes the connected producer's V1");
+    require(c.vertices[5] != original && c.linear[5] == c.vertices[5],
+            "the compile view holds the resolved copy, and linear_nodes follow it");
+    require(std::dynamic_pointer_cast<SimaBEVPool>(original)->options().plan_format == automatic,
+            "the caller's Node keeps Auto");
+  }
+  {
+    auto c = composed(v1, {plan_node(v1)});
+    const auto original = c.vertices[5];
+    resolve(c);
+    require(c.vertices[5] == original, "an explicit format that matches leaves the pool alone");
+  }
+  {
+    auto c = composed(automatic, {plan_node(v1), plan_node(v1)});
+    resolve(c);
+    require(pool_format(c) == v1, "producers that agree resolve the pool");
+  }
+  {
+    // A plan that reaches the pool through any other Node is not a known plan format.
+    auto c = composed(automatic, {});
+    auto options = ref::voxelize_case().options;
+    c.edges.emplace_back(c.vertices.size(), c.vertices.size() + 1);
+    c.vertices.push_back(plan_node(v1));
+    c.edges.emplace_back(c.vertices.size(), 0);
+    c.vertices.push_back(nodes::SimaVoxelize(options));
+    c.linear = c.vertices;
+    const auto original = c.vertices[5];
+    resolve(c);
+    require(c.vertices[5] == original, "a plan behind a non-endpoint Node is ignored");
+  }
+  refused(composed(v2, {plan_node(v1)}),
+          {"SimaBEVPool (graph vertex 5)", "plan_format is V2",
+           "the connected SimaBEVPoolPlan has format V1"},
+          "an explicit V2 pool joined to a V1 producer");
+  refused(composed(automatic, {plan_node(v1), plan_node(v2)}), {"formats V1 and V2"},
+          "producers of different formats");
 }
 
 void resize_argmax_contracts() {
@@ -994,6 +1121,7 @@ int main() {
     ingress_contracts();
     semantic_contracts();
     plan_format_contracts();
+    connected_plan_formats();
     resize_argmax_contracts();
   } catch (const std::exception& error) {
     std::cerr << "[FAIL] unit_bevfusion_kernel_nodes_test: " << error.what() << "\n";

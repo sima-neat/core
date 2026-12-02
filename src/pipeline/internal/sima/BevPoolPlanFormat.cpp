@@ -14,6 +14,7 @@
 #include <exception>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace simaai::neat::pipeline_internal::sima {
@@ -82,22 +83,36 @@ void resolve_connected_bev_pool_plan_formats(
     const auto* pool = dynamic_cast<const SimaBEVPool*>(vertices[vertex].get());
     if (!pool)
       continue;
-    const auto formats = connected_plan_formats(vertices, edges, vertex);
-    // Without exactly one producer the plan's header, or the kernel, decides at run time.
-    if (formats.size() != 1)
+    auto formats = connected_plan_formats(vertices, edges, vertex);
+    std::sort(formats.begin(), formats.end());
+    formats.erase(std::unique(formats.begin(), formats.end()), formats.end());
+    if (formats.empty())
       continue;
+    const std::string label =
+        pool->user_label().empty() ? "graph vertex " + std::to_string(vertex) : pool->user_label();
+    const auto refuse = [&](const std::string& reason) {
+      error_util::throw_session_error(
+          error_codes::kKernelRequest, "SimaBEVPool (" + label + "): " + reason, {},
+          "Choose one plan format on SimaBEVPoolPlan and leave SimaBEVPool's plan_format Auto.");
+    };
+    // A pool is prepared for one format, so every connected producer must agree.
+    if (formats.size() > 1)
+      refuse("the connected SimaBEVPoolPlan Nodes have formats V1 and V2; a pool reads one format");
     auto options = pool->options();
     try {
       options.plan_format = kr::resolve_bev_pool_plan_format(
           options.plan_format, formats.front(), "the connected SimaBEVPoolPlan has format");
     } catch (const kr::KernelRequestError& error) {
-      error_util::throw_session_error(
-          error_codes::kKernelRequest, std::string("Graph::build: ") + error.what(), {},
-          "Choose one plan format on SimaBEVPoolPlan and leave SimaBEVPool's plan_format Auto.");
+      std::string reason = error.what();
+      constexpr std::string_view prefix = "SimaBEVPool: ";
+      if (reason.rfind(prefix, 0) == 0)
+        reason.erase(0, prefix.size());
+      refuse(reason);
     }
     if (options.plan_format == pool->options().plan_format)
       continue;
-    // The compile view holds a resolved copy; the caller's Node keeps Auto.
+    // Decides the format when the first sample's plan header can't be read (an unmappable
+    // device plan); otherwise it agrees with that header. The caller's Node keeps Auto.
     auto resolved = std::make_shared<SimaBEVPool>(options);
     for (auto& node : linear_nodes) {
       if (node.get() == pool)

@@ -100,9 +100,8 @@ checked when the graph is built.
   `misconfig.kernel_request`, naming both formats. A plan supplied after the build,
   including one replaced between frames, must have the format the Node was built for and
   be no smaller than its build plan. A smaller plan is refused at binding, as
-  `runtime.kernel_binding`. A plan of the other format is refused before any output is
-  written: on A65 as `misconfig.kernel_request` naming `inputs[2]` and both formats, on
-  EV74 as an execution failure. For INT8 inputs, set `quantization.multiplier` to
+  `runtime.kernel_binding`. A plan of the other format is refused by the kernel before any
+  output is written, and is reported as an execution failure. For INT8 inputs, set `quantization.multiplier` to
   `depth_scale * context_scale / output_scale`. With the default
   `SimaBEVPoolStorage::ChannelsLast`, inputs arrive as `[N,fH,fW,D]` and `[N,fH,fW,C]`,
   as camera models produce them. The output is published as logical

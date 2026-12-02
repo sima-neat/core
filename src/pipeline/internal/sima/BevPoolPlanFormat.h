@@ -22,9 +22,8 @@ std::optional<SimaBEVPoolPlanFormat> ingress_bev_pool_plan_format(const Sample& 
 SimaBEVPoolPlanFormat prepared_bev_pool_plan_format(const SimaBEVPoolOptions& options,
                                                     const Sample* ingress);
 
-/// Gives each SimaBEVPool vertex fed by one SimaBEVPoolPlan, through endpoints and
-/// graphs::Combine (`edges` are from/to vertex indices), the producer's format; `linear_nodes`
-/// follow the replaced vertex. Throws misconfig.kernel_request when an explicit format conflicts.
+/// Resolves each SimaBEVPool fed by SimaBEVPoolPlan Nodes through endpoints (graphs::Combine)
+/// to their format; throws misconfig.kernel_request on a conflict. `edges` are vertex indices.
 void resolve_connected_bev_pool_plan_formats(
     std::vector<std::shared_ptr<Node>>& vertices, std::vector<std::shared_ptr<Node>>& linear_nodes,
     std::span<const std::pair<std::size_t, std::size_t>> edges);
