@@ -51,7 +51,7 @@ def resolve_model_browser_models(cache: Path, sima_cli: Path) -> dict[str, Path]
   if output.exists():
     shutil.rmtree(output)
   os.environ["SIMA_CLI_CHECK_FOR_UPDATE"] = "0"  # Keep the exact sima-cli candidate.
-  return {name: prepare_model_browser_fixture.prepare(str(sima_cli), model_id, variant, output)
+  return {name: prepare_model_browser_fixture.prepare(str(sima_cli), model_id, variant, output)[0]
           for name, (model_id, variant) in MODEL_BROWSER_MODELS.items()}
 
 
