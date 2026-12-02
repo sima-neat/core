@@ -1,6 +1,7 @@
 #include <neat.h>
 
 #include "gst/GstInit.h"
+#include "model/internal/ModelInternal.h"
 #include "pipeline/internal/sima/BoxDecodeTypeUtils.h"
 #include "pipeline/runtime/RunCore.h"
 #include "pcie_output_capacity.h"
@@ -771,7 +772,8 @@ Graph compose_graph(const CliOptions& opt, const ResolvedOptions& resolved,
                     const std::filesystem::path& model_path, std::unique_ptr<Model>* model_owner) {
   Model::Options model_options = resolved.model_options;
   model_options.upstream_name = pcie_source_element_name(opt.queue);
-  auto model = std::make_unique<Model>(model_path.string(), model_options);
+  auto model = std::make_unique<Model>(
+      simaai::neat::internal::ModelAccess::load_for_pcie(model_path.string(), model_options));
 
   GraphOptions graph_options;
   graph_options.element_name_suffix = pcie_graph_suffix(opt.queue);

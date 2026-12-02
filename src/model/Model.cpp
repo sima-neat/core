@@ -4512,7 +4512,8 @@ internal::PreprocessPlannerResult build_preprocess_plan(const std::string& tar_g
   return plan;
 }
 
-void warn_deprecated_model_preprocess_overrides(const PreprocessOptions& options) {
+void warn_deprecated_model_preprocess_overrides(const PreprocessOptions& options,
+                                                bool warn_deprecated_resize_sampler) {
   const auto& layout = options.layout_convert;
   const auto& quant = options.quantize;
   const auto& tess = options.tessellate;
@@ -4563,7 +4564,7 @@ void warn_deprecated_model_preprocess_overrides(const PreprocessOptions& options
     std::call_once(resize_width_warning, warn, "resize.width", use_model_size);
   if (resize_height)
     std::call_once(resize_height_warning, warn, "resize.height", use_model_size);
-  if (legacy_sampler)
+  if (warn_deprecated_resize_sampler && legacy_sampler)
     std::call_once(sampler_warning, warn, "resize.scaling_type",
                    "Use resize.interpolation for resampling.");
   if (resize_enable)
@@ -4586,10 +4587,11 @@ void warn_deprecated_model_preprocess_overrides(const PreprocessOptions& options
 }
 
 internal::PreprocessPlannerResult
-build_preprocess_plan_with_verbosity(const std::string& tar_gz, const Model::Options& options) {
+build_preprocess_plan_with_verbosity(const std::string& tar_gz, const Model::Options& options,
+                                     bool warn_deprecated_resize_sampler) {
   pipeline_internal::ux::ScopedVerboseContext verbose_ctx(options.verbose);
   auto verbose_guard = pipeline_internal::ux::acquire_runtime_verbosity(options.verbose);
-  warn_deprecated_model_preprocess_overrides(options.preprocess);
+  warn_deprecated_model_preprocess_overrides(options.preprocess, warn_deprecated_resize_sampler);
   return build_preprocess_plan(tar_gz, options);
 }
 
@@ -4598,6 +4600,7 @@ build_preprocess_plan_with_verbosity(const std::string& tar_gz, const Model::Opt
 struct Model::Impl {
   std::string source_path;
   Options options;
+  bool warn_deprecated_resize_sampler;
   internal::PreprocessPlannerResult preprocess_plan;
   internal::ModelPack pack;
   mutable std::optional<internal::ModelPack> sync_pack;
@@ -4641,9 +4644,11 @@ struct Model::Impl {
     }
   }
 
-  Impl(const std::string& tar_gz, Options opt)
+  Impl(const std::string& tar_gz, Options opt, bool warn_resize_sampler)
       : source_path(tar_gz), options(std::move(opt)),
-        preprocess_plan(build_preprocess_plan_with_verbosity(tar_gz, options)),
+        warn_deprecated_resize_sampler(warn_resize_sampler),
+        preprocess_plan(
+            build_preprocess_plan_with_verbosity(tar_gz, options, warn_deprecated_resize_sampler)),
         pack(tar_gz, preprocess_plan.modelpack_media_type, preprocess_plan.modelpack_format,
              preprocess_plan.modelpack_input_depth, preprocess_plan.modelpack_max_width,
              preprocess_plan.modelpack_max_height, preprocess_plan.modelpack_max_depth,
@@ -4896,7 +4901,10 @@ void validate_boxdecode_selection(const internal::ModelPack& pack, BoxDecodeType
 Model::Model(const std::string& model_path) : Model(model_path, Options{}) {}
 
 Model::Model(const std::string& model_path, const Options& opt)
-    : impl_(std::make_unique<Impl>(model_path, opt)) {
+    : Model(model_path, opt, /*warn_deprecated_resize_sampler=*/true) {}
+
+Model::Model(const std::string& model_path, const Options& opt, bool warn_deprecated_resize_sampler)
+    : impl_(std::make_unique<Impl>(model_path, opt, warn_deprecated_resize_sampler)) {
   const auto& route = impl_->preprocess_plan.session_route_plan;
   if (route.boxdecode_selected && includes_postprocess(impl_->pack, route))
     validate_boxdecode_selection(impl_->pack, opt.decode_type);
@@ -8266,8 +8274,13 @@ Model::Options ModelAccess::options(const Model& model) {
   return model.impl_->options;
 }
 
+Model ModelAccess::load_for_pcie(const std::string& model_path, const Model::Options& opt) {
+  // PCIe uses the string sampler in its model-options schema.
+  return Model(model_path, opt, /*warn_deprecated_resize_sampler=*/false);
+}
+
 Model ModelAccess::clone_with_options(const Model& model, const Model::Options& opt) {
-  return Model(model.impl_->source_path, opt);
+  return Model(model.impl_->source_path, opt, model.impl_->warn_deprecated_resize_sampler);
 }
 
 bool ModelAccess::uses_direct_mla_public_output_boundary(const Model& model) {

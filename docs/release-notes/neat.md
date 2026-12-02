@@ -16,7 +16,7 @@ Release notes for the SiMa.ai Neat Library.
 - Model preprocessing options `layout_convert` and `transforms` are deprecated in C++ and PyNeat and will be removed in 1.0. Supply inputs in the layout required by the model. Set resize, color conversion, and normalization directly.
 - The model resize, color conversion, and normalization `enable` flags are deprecated and will be removed in 1.0. Configure each operation directly.
 - Model options `preprocess.resize.width` and `preprocess.resize.height` are deprecated in 0.7 and will be removed in 1.0. Core automatically detects the resize target resolution from the compiled model.
-- Model option `preprocess.resize.scaling_type` is deprecated in 0.7 and will be removed in 1.0. Use typed `preprocess.resize.interpolation` for resampling. Legacy `NO_SCALING` still works in 0.7.
+- The native Model option `preprocess.resize.scaling_type` is deprecated in 0.7 and will be removed in 1.0. Use typed `preprocess.resize.interpolation` for resampling. Legacy `NO_SCALING` still works in 0.7. PCIe host models use `resize.scaling_type`.
 
 ## 0.6.2 {#v062}
 

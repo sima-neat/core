@@ -16,7 +16,7 @@ SiMa.ai Neat Library のリリースノート。
 - C++ と PyNeat のモデル前処理オプション `layout_convert` と `transforms` は非推奨になり、1.0 で削除されます。モデルが要求するレイアウトで入力を渡してください。リサイズ、色変換、正規化はそれぞれ直接設定してください。
 - モデルのリサイズ、色変換、正規化の `enable` フラグは非推奨になり、1.0 で削除されます。各処理を直接設定してください。
 - モデルオプションの `preprocess.resize.width` と `preprocess.resize.height` は 0.7 で非推奨になり、1.0 で削除されます。 Core はコンパイル済みモデルからリサイズ先の解像度を自動的に取得します。
-- モデルオプションの `preprocess.resize.scaling_type` は 0.7 で非推奨になり、1.0 で削除されます。リサンプリングには型付きの `preprocess.resize.interpolation` を使用してください。従来の `NO_SCALING` は 0.7 でも動作します。
+- ネイティブのモデルオプション `preprocess.resize.scaling_type` は 0.7 で非推奨になり、1.0 で削除されます。リサンプリングには型付きの `preprocess.resize.interpolation` を使用してください。従来の `NO_SCALING` は 0.7 でも動作します。PCIe ホストのモデルでは `resize.scaling_type` を使用します。
 
 ## 0.6.2 {#v062}
 
