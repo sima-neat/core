@@ -21,7 +21,7 @@ C++:
 using namespace simaai::neat;
 
 Model::Options opt;
-opt.preprocess.resize.enable = AutoFlag::On;
+opt.preprocess.resize.interpolation = ResizeInterpolation::Bilinear;
 Model model("/path/to/model.tar.gz", opt);
 
 std::vector<cv::Mat> images = {
@@ -51,7 +51,7 @@ import cv2
 import pyneat
 
 opt = pyneat.ModelOptions()
-opt.preprocess.resize.enable = pyneat.AutoFlag.On
+opt.preprocess.resize.interpolation = pyneat.ResizeInterpolation.Bilinear
 model = pyneat.Model("/path/to/model.tar.gz", opt)
 
 images = [
@@ -91,7 +91,7 @@ opt.preprocess.resize.height = 640;
 opt.preprocess.resize.mode = ResizeMode::Letterbox;
 opt.preprocess.resize.pad_value = 114;
 opt.preprocess.resize.scaling_type = "BILINEAR";
-opt.preprocess.normalize.enable = AutoFlag::On;
+opt.preprocess.normalize.has_explicit_stats = true;
 opt.preprocess.normalize.mean = {0.0f, 0.0f, 0.0f};
 opt.preprocess.normalize.stddev = {1.0f, 1.0f, 1.0f};
 
@@ -108,7 +108,7 @@ opt.preprocess.resize.height = 640
 opt.preprocess.resize.mode = pyneat.ResizeMode.Letterbox
 opt.preprocess.resize.pad_value = 114
 opt.preprocess.resize.scaling_type = "BILINEAR"
-opt.preprocess.normalize.enable = pyneat.AutoFlag.On
+opt.preprocess.normalize.has_explicit_stats = True
 opt.preprocess.normalize.mean = [0.0, 0.0, 0.0]
 opt.preprocess.normalize.stddev = [1.0, 1.0, 1.0]
 

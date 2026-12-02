@@ -200,6 +200,8 @@ model = pyneat.Model(model_path)
 
 ### 전처리 필드 가이드
 
+이미지 설정에서 이미지 입력을 추론하려면 `preprocess.kind`를 `Auto`로 두세요. `Tensor`를 명시하면 모델을 로드할 때 이미지 설정이 거부됩니다. Core는 MPK에 필요한 텐서 어댑터를 적용합니다.
+
 `ModelOptions.preprocess`는 어떤 종류의 입력을 제공할지, 그리고 Neat이 추론 전에 어떤 방식으로 조정할지를 나타냅니다.
 
 | 필요 | 필드 |

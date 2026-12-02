@@ -200,6 +200,8 @@ model = pyneat.Model(model_path)
 
 ### 預處理欄位指南
 
+將 `preprocess.kind` 保留為 `Auto`，即可依影像設定推斷影像輸入。明確指定 `Tensor` 時，載入模型會拒絕影像設定。Core 會套用 MPK 所需的張量轉接器。
+
 `ModelOptions.preprocess` 指明您將提供的輸入類型，以及 Neat 在推理之前可能執行的調整。
 
 | 需求 | 欄位 |

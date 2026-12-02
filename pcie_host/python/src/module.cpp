@@ -601,7 +601,8 @@ NB_MODULE(_pyneatpcie_core, m) {
 
   nb::class_<pcie::ModelOptions::Preprocess::Resize>(m, "PreprocessResizeOptions")
       .def(nb::init<>())
-      .def_rw("enable", &pcie::ModelOptions::Preprocess::Resize::enable)
+      .def_rw("enable", &pcie::ModelOptions::Preprocess::Resize::enable,
+              "Deprecated in 0.7. Configure the image resize policy or use a preset.")
       .def_rw("width", &pcie::ModelOptions::Preprocess::Resize::width)
       .def_rw("height", &pcie::ModelOptions::Preprocess::Resize::height)
       .def_rw("mode", &pcie::ModelOptions::Preprocess::Resize::mode)
@@ -610,13 +611,15 @@ NB_MODULE(_pyneatpcie_core, m) {
 
   nb::class_<pcie::ModelOptions::Preprocess::ColorConvert>(m, "PreprocessColorConvertOptions")
       .def(nb::init<>())
-      .def_rw("enable", &pcie::ModelOptions::Preprocess::ColorConvert::enable)
+      .def_rw("enable", &pcie::ModelOptions::Preprocess::ColorConvert::enable,
+              "Deprecated in 0.7. Set the input and output formats directly.")
       .def_rw("input_format", &pcie::ModelOptions::Preprocess::ColorConvert::input_format)
       .def_rw("output_format", &pcie::ModelOptions::Preprocess::ColorConvert::output_format);
 
   nb::class_<pcie::ModelOptions::Preprocess::Normalize>(m, "PreprocessNormalizeOptions")
       .def(nb::init<>())
-      .def_rw("enable", &pcie::ModelOptions::Preprocess::Normalize::enable)
+      .def_rw("enable", &pcie::ModelOptions::Preprocess::Normalize::enable,
+              "Deprecated in 0.7. Configure explicit statistics or use a preset.")
       .def_rw("preset", &pcie::ModelOptions::Preprocess::Normalize::preset)
       .def_rw("has_explicit_stats", &pcie::ModelOptions::Preprocess::Normalize::has_explicit_stats)
       .def_rw("mean", &pcie::ModelOptions::Preprocess::Normalize::mean)

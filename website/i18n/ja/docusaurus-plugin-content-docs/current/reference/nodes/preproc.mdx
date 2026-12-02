@@ -21,7 +21,6 @@ C++：
 using namespace simaai::neat;
 
 Model::Options opt;
-opt.preprocess.resize.enable = AutoFlag::On;
 opt.preprocess.resize.width = 640;
 opt.preprocess.resize.height = 640;
 opt.preprocess.resize.mode = ResizeMode::Letterbox;
@@ -29,7 +28,7 @@ opt.preprocess.resize.pad_value = 114;
 opt.preprocess.resize.scaling_type = "BILINEAR";
 opt.preprocess.color_convert.input_format = PreprocessColorFormat::BGR;
 opt.preprocess.color_convert.output_format = PreprocessColorFormat::RGB;
-opt.preprocess.normalize.enable = AutoFlag::On;
+opt.preprocess.normalize.has_explicit_stats = true;
 opt.preprocess.normalize.mean = {0.0f, 0.0f, 0.0f};
 opt.preprocess.normalize.stddev = {1.0f, 1.0f, 1.0f};
 
@@ -46,7 +45,6 @@ import cv2
 import pyneat
 
 opt = pyneat.ModelOptions()
-opt.preprocess.resize.enable = pyneat.AutoFlag.On
 opt.preprocess.resize.width = 640
 opt.preprocess.resize.height = 640
 opt.preprocess.resize.mode = pyneat.ResizeMode.Letterbox
@@ -54,7 +52,7 @@ opt.preprocess.resize.pad_value = 114
 opt.preprocess.resize.scaling_type = "BILINEAR"
 opt.preprocess.color_convert.input_format = pyneat.PreprocessColorFormat.BGR
 opt.preprocess.color_convert.output_format = pyneat.PreprocessColorFormat.RGB
-opt.preprocess.normalize.enable = pyneat.AutoFlag.On
+opt.preprocess.normalize.has_explicit_stats = True
 opt.preprocess.normalize.mean = [0.0, 0.0, 0.0]
 opt.preprocess.normalize.stddev = [1.0, 1.0, 1.0]
 
@@ -83,11 +81,9 @@ options = pyneat.ModelOptions()
 p = options.preprocess
 p.kind = pyneat.InputKind.Image
 p.input_max_width, p.input_max_height = 1280, 720
-p.resize.enable = pyneat.AutoFlag.On
 p.resize.mode = pyneat.ResizeMode.Stretch
 p.resize.interpolation = pyneat.ResizeInterpolation.BilinearAntialiased
 p.rescale_factor = 1.0 / 255.0
-p.normalize.enable = pyneat.AutoFlag.On
 p.normalize.mean = [0.485, 0.456, 0.406]
 p.normalize.stddev = [0.229, 0.224, 0.225]
 p.normalize.has_explicit_stats = True
@@ -115,7 +111,6 @@ YUV-to-RGB では `color_conversion_placement` の既定値 `PreprocColorConvers
 options = pyneat.ModelOptions()
 p = options.preprocess
 p.kind = pyneat.InputKind.Image
-p.resize.enable = pyneat.AutoFlag.On
 p.resize.mode = pyneat.ResizeMode.Crop
 p.resize.shorter_side = 256
 p.resize.interpolation = pyneat.ResizeInterpolation.BilinearAntialiased
@@ -189,7 +184,6 @@ pyneat.stages.preproc(
 
 | オプション | 意味 |
 | --- | --- |
-| `opt.preprocess.resize.enable` を |、`Auto`、`On`、または `Off` に設定します。`Auto` を選択すると、プランナーがリサイズが必要かどうかを推測します。|
 | `opt.preprocess.resize.width` / `height` | は、ターゲットモデルへの入力サイズです。`0` は、可能な場合はモデルの定義から推測することを意味します。|
 | `opt.preprocess.resize.mode` | `ResizeMode::Stretch`, `ResizeMode::Letterbox`または `ResizeMode::Crop`. |
 | `opt.preprocess.resize.pad_value` | レターボックスパディングに使用する塗りつぶし値。`114` は一般的な YOLO のデフォルト値です。|
@@ -201,7 +195,6 @@ pyneat.stages.preproc(
 既定では、レターボックスは YOLO モデルが想定するとおり、パディングを両側に均等に配分します。Segment Anything のように画像をキャンバスの原点に置いて学習したモデルには `LetterboxPlacement::TopLeft` が必要です。この場合、パディングはすべて右側と下側に入り、短い辺は Segment Anything と同じく最も近いピクセルに丸められます。1024×1024 の入力では、640×427 のフレームは 1024×683 の画像になり、その下に 341 行のパディングが入ります。中央配置のレターボックスでは、代わりに 684 行に切り上げられます。配置を指定するには、レターボックスのサイズ変更が有効になっている必要があります。他のサイズ変更モードや、サイズ変更が無効な場合は `TopLeft` が拒否されます。
 
 ```python
-opt.preprocess.resize.enable = pyneat.AutoFlag.On
 opt.preprocess.resize.mode = pyneat.ResizeMode.Letterbox
 opt.preprocess.resize.placement = pyneat.LetterboxPlacement.TopLeft
 ```
@@ -214,7 +207,7 @@ opt.preprocess.resize.placement = pyneat.LetterboxPlacement.TopLeft
 | --- | --- |
 | `opt.preprocess.color_convert.input_format` | 入力フォーマットのヒント：`RGB`、`BGR`、`GRAY8`、`NV12`、`NV16`、`I420`、または`Auto`。|
 | `opt.preprocess.color_convert.output_format` | モデルへの入力カラーフォーマット。通常は、`RGB`、`BGR`、または`GRAY8`です。|
-| `opt.preprocess.normalize.enable` | 平均値/標準偏差による正規化を有効または無効にします。`Auto` は、正規化プリセットが選択されているか `normalize.has_explicit_stats` が true の場合に正規化を有効にします。正規化が `Off` でも、モデル管理の INT8 画像ステージはパックの量子化器を適用します。 |
+| `opt.preprocess.normalize.has_explicit_stats` | 平均値と標準偏差を指定するときは `true` にします。プリセットで指定することもできます。正規化を省略しても、Core は MPK の量子化を適用します。 |
 | `opt.preprocess.normalize.mean` | チャンネルごとの平均値。モデルの学習時に使用した前処理と一致させる。 |
 | `opt.preprocess.normalize.stddev` | チャンネルごとの除数。モデルのトレーニング中に使用されたのと同じ正規化されたチャンネル統計を使用します。たとえば、ImageNetスタイルの値（`{0.229,0.224,0.225}`付近の値）などです。|
 

@@ -23,9 +23,9 @@
 
 Ці параметри оголошують контракт, який забезпечує етап попередньої обробки. `format` (або `color_convert.input_format`) фіксує порядок кольорів на вході; поля `input_max_*` обмежують динамічні вхідні дані, які прийматиме середовище виконання; цільові розміри масштабування й виходу задають розмір тензора, що подається на інференс; а `normalize` разом зі сталими `mean`/`stddev` для кожного каналу виконують масштабування значень. Сталі нормалізації мають відповідати рецепту, з яким модель навчали, — невідповідна статистика найчастіше спричиняє вихід із низькою впевненістю.
 
-**C++:** Поля містяться в `Model::Options::preprocess`: `color_convert.input_format` приймає значення переліку `PreprocessColorFormat`, `normalize.enable` має тип `AutoFlag`, а `normalize.mean` / `normalize.stddev` — `std::array<float, 3>`.
+**C++:** Поля містяться в `Model::Options::preprocess`: `color_convert.input_format` приймає значення переліку `PreprocessColorFormat`, `normalize.has_explicit_stats` має тип `bool`, а `normalize.mean` / `normalize.stddev` — `std::array<float, 3>`.
 
-**Python:** Поля містяться в `ModelOptions.preprocess`: `color_convert.input_format` приймає значення переліку `PreprocessColorFormat`, `normalize.enable` має тип `AutoFlag`, а сталі — це списки, які присвоюють `normalize.mean` / `normalize.stddev`.
+**Python:** Поля містяться в `ModelOptions.preprocess`: `color_convert.input_format` приймає значення переліку `PreprocessColorFormat`, `normalize.has_explicit_stats` має тип `bool`, а сталі — це списки, які присвоюють `normalize.mean` / `normalize.stddev`.
 
 ### Створення моделі {#step-load-model}
 

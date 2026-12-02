@@ -23,9 +23,9 @@
 
 これらのオプションは、前処理段階で適用される契約を宣言します。`format`（または`color_convert.input_format`）は、入力時の色の順序を固定します。`input_max_*`フィールドは、ランタイムが受け入れる動的な入力を制限します。リサイズ/出力の次元は、推論のために生成されるテンソルのサイズを設定します。そして、`normalize`とチャネルごとの`mean`/`stddev`定数は、値のスケーリングを適用します。正規化定数は、モデルの学習時のレシピと一致する必要があります。一致しない統計は、信頼性の低い出力の最も一般的な原因です。
 
-**C++:** フィールドは`Model::Options::preprocess`の下に存在します。`color_convert.input_format`は`PreprocessColorFormat`列挙型を受け取り、`normalize.enable`は`AutoFlag`であり、`normalize.mean` / `normalize.stddev`は`std::array<float, 3>`です。
+**C++:** フィールドは`Model::Options::preprocess`の下に存在します。`color_convert.input_format`は`PreprocessColorFormat`列挙型を受け取り、`normalize.has_explicit_stats`は`bool`であり、`normalize.mean` / `normalize.stddev`は`std::array<float, 3>`です。
 
-**Python:** フィールドは`ModelOptions.preprocess`の下に存在します。`color_convert.input_format`は`PreprocessColorFormat`列挙型を受け取り、`normalize.enable`は`AutoFlag`であり、定数は`normalize.mean` / `normalize.stddev`に割り当てられたリストです。
+**Python:** フィールドは`ModelOptions.preprocess`の下に存在します。`color_convert.input_format`は`PreprocessColorFormat`列挙型を受け取り、`normalize.has_explicit_stats`は`bool`であり、定数は`normalize.mean` / `normalize.stddev`に割り当てられたリストです。
 
 ### モデルを構築する{#step-load-model}
 

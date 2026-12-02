@@ -23,9 +23,9 @@ This chapter configures the preprocessing controls you reach for most — color 
 
 These options declare the contract the preprocessing stage enforces. `format` (or `color_convert.input_format`) fixes the color order at ingress; the `input_max_*` fields bound the dynamic input the runtime will accept; the resize/output dimensions set the tensor size produced for inference; and `normalize` plus the per-channel `mean`/`stddev` constants apply the value scaling. The normalization constants must match the model's training-time recipe — mismatched stats are the most common cause of low-confidence output.
 
-**C++:** Fields live under `Model::Options::preprocess` — `color_convert.input_format` takes a `PreprocessColorFormat` enum, `normalize.enable` is an `AutoFlag`, and `normalize.mean` / `normalize.stddev` are `std::array<float, 3>`.
+**C++:** Fields live under `Model::Options::preprocess` — `color_convert.input_format` takes a `PreprocessColorFormat` enum, `normalize.has_explicit_stats` is a `bool`, and `normalize.mean` / `normalize.stddev` are `std::array<float, 3>`.
 
-**Python:** Fields live under `ModelOptions.preprocess` — `color_convert.input_format` takes a `PreprocessColorFormat` enum, `normalize.enable` is an `AutoFlag`, and the constants are lists assigned to `normalize.mean` / `normalize.stddev`.
+**Python:** Fields live under `ModelOptions.preprocess` — `color_convert.input_format` takes a `PreprocessColorFormat` enum, `normalize.has_explicit_stats` is a `bool`, and the constants are lists assigned to `normalize.mean` / `normalize.stddev`.
 
 ### Build the model {#step-load-model}
 

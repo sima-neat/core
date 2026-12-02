@@ -61,13 +61,12 @@ application requires:
 pcie::ModelOptions options;
 options.preprocess.kind = pcie::InputKind::Image;
 options.preprocess.color_convert.input_format = pcie::ColorFormat::BGR;
-options.preprocess.resize.enable = pcie::AutoFlag::On;
-options.preprocess.resize.mode = pcie::ResizeMode::Letterbox;
+options.preprocess.resize.mode = pcie::ResizeMode::Stretch;
 ```
 
 The available controls cover:
 
-- resize enablement, stretch/letterbox/crop mode, padding, and scaling type;
+- stretch/letterbox/crop mode, padding, and scaling type;
 - input/output color format;
 - normalization preset or explicit three-channel mean and standard deviation;
 - optional maximum dynamic input dimensions.

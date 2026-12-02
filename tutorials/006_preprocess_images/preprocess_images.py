@@ -34,10 +34,9 @@ def main(argv: list[str]) -> int:
   opt.preprocess.input_max_width = args.size
   opt.preprocess.input_max_height = args.size
   opt.preprocess.input_max_depth = 3
-  opt.preprocess.resize.enable = pyneat.AutoFlag.On
   opt.preprocess.resize.width = args.size
   opt.preprocess.resize.height = args.size
-  opt.preprocess.normalize.enable = pyneat.AutoFlag.On
+  opt.preprocess.normalize.has_explicit_stats = True
   opt.preprocess.normalize.mean = [0.5, 0.5, 0.5]
   opt.preprocess.normalize.stddev = [0.5, 0.5, 0.5]
   # END STEP

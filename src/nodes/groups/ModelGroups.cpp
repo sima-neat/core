@@ -26,7 +26,7 @@ simaai::neat::Model load_model(const std::string& tar_gz, const InferOptions& op
     model_opt.upstream_name = opt.upstream_name;
   }
 
-  model_opt.preprocess.normalize.enable = opt.normalize ? AutoFlag::On : AutoFlag::Off;
+  model_opt.preprocess.normalize.has_explicit_stats = opt.normalize;
   if (!opt.mean.empty()) {
     std::array<float, 3> mean = {0.0f, 0.0f, 0.0f};
     if (opt.mean.size() == 1) {
@@ -34,7 +34,6 @@ simaai::neat::Model load_model(const std::string& tar_gz, const InferOptions& op
     } else if (opt.mean.size() >= 3) {
       mean = {opt.mean[0], opt.mean[1], opt.mean[2]};
     }
-    model_opt.preprocess.normalize.enable = AutoFlag::On;
     model_opt.preprocess.normalize.mean = mean;
     model_opt.preprocess.normalize.has_explicit_stats = true;
   }
@@ -45,7 +44,6 @@ simaai::neat::Model load_model(const std::string& tar_gz, const InferOptions& op
     } else if (opt.stddev.size() >= 3) {
       stddev = {opt.stddev[0], opt.stddev[1], opt.stddev[2]};
     }
-    model_opt.preprocess.normalize.enable = AutoFlag::On;
     model_opt.preprocess.normalize.stddev = stddev;
     model_opt.preprocess.normalize.has_explicit_stats = true;
   }

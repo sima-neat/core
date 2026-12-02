@@ -228,9 +228,7 @@ while pulled < len(inputs):
 pcie::ModelOptions options;
 options.preprocess.kind = pcie::InputKind::Image;
 options.preprocess.color_convert.input_format = pcie::ColorFormat::BGR;
-options.preprocess.normalize.enable = pcie::AutoFlag::On;
-options.preprocess.resize.enable = pcie::AutoFlag::On;
-options.preprocess.resize.mode = pcie::ResizeMode::Letterbox;
+options.preprocess.normalize.preset = pcie::NormalizePreset::COCO_YOLO;
 options.decode_type = pcie::BoxDecodeType::YoloV8;
 options.score_threshold = 0.25f;
 options.nms_iou_threshold = 0.45f;
@@ -254,9 +252,7 @@ import pyneatpcie as pcie
 options = pcie.ModelOptions()
 options.preprocess.kind = pcie.InputKind.Image
 options.preprocess.color_convert.input_format = pcie.ColorFormat.BGR
-options.preprocess.normalize.enable = pcie.AutoFlag.On
-options.preprocess.resize.enable = pcie.AutoFlag.On
-options.preprocess.resize.mode = pcie.ResizeMode.Letterbox
+options.preprocess.normalize.preset = pcie.NormalizePreset.COCO_YOLO
 options.decode_type = pcie.BoxDecodeType.YoloV8
 options.score_threshold = 0.25
 options.nms_iou_threshold = 0.45

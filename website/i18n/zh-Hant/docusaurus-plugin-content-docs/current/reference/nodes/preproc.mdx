@@ -21,7 +21,6 @@ C++：
 using namespace simaai::neat;
 
 Model::Options opt;
-opt.preprocess.resize.enable = AutoFlag::On;
 opt.preprocess.resize.width = 640;
 opt.preprocess.resize.height = 640;
 opt.preprocess.resize.mode = ResizeMode::Letterbox;
@@ -29,7 +28,7 @@ opt.preprocess.resize.pad_value = 114;
 opt.preprocess.resize.scaling_type = "BILINEAR";
 opt.preprocess.color_convert.input_format = PreprocessColorFormat::BGR;
 opt.preprocess.color_convert.output_format = PreprocessColorFormat::RGB;
-opt.preprocess.normalize.enable = AutoFlag::On;
+opt.preprocess.normalize.has_explicit_stats = true;
 opt.preprocess.normalize.mean = {0.0f, 0.0f, 0.0f};
 opt.preprocess.normalize.stddev = {1.0f, 1.0f, 1.0f};
 
@@ -46,7 +45,6 @@ import cv2
 import pyneat
 
 opt = pyneat.ModelOptions()
-opt.preprocess.resize.enable = pyneat.AutoFlag.On
 opt.preprocess.resize.width = 640
 opt.preprocess.resize.height = 640
 opt.preprocess.resize.mode = pyneat.ResizeMode.Letterbox
@@ -54,7 +52,7 @@ opt.preprocess.resize.pad_value = 114
 opt.preprocess.resize.scaling_type = "BILINEAR"
 opt.preprocess.color_convert.input_format = pyneat.PreprocessColorFormat.BGR
 opt.preprocess.color_convert.output_format = pyneat.PreprocessColorFormat.RGB
-opt.preprocess.normalize.enable = pyneat.AutoFlag.On
+opt.preprocess.normalize.has_explicit_stats = True
 opt.preprocess.normalize.mean = [0.0, 0.0, 0.0]
 opt.preprocess.normalize.stddev = [1.0, 1.0, 1.0]
 
@@ -83,11 +81,9 @@ options = pyneat.ModelOptions()
 p = options.preprocess
 p.kind = pyneat.InputKind.Image
 p.input_max_width, p.input_max_height = 1280, 720
-p.resize.enable = pyneat.AutoFlag.On
 p.resize.mode = pyneat.ResizeMode.Stretch
 p.resize.interpolation = pyneat.ResizeInterpolation.BilinearAntialiased
 p.rescale_factor = 1.0 / 255.0
-p.normalize.enable = pyneat.AutoFlag.On
 p.normalize.mean = [0.485, 0.456, 0.406]
 p.normalize.stddev = [0.229, 0.224, 0.225]
 p.normalize.has_explicit_stats = True
@@ -115,7 +111,6 @@ YUV-to-RGB 的 `color_conversion_placement` 預設為 `PreprocColorConversionPla
 options = pyneat.ModelOptions()
 p = options.preprocess
 p.kind = pyneat.InputKind.Image
-p.resize.enable = pyneat.AutoFlag.On
 p.resize.mode = pyneat.ResizeMode.Crop
 p.resize.shorter_side = 256
 p.resize.interpolation = pyneat.ResizeInterpolation.BilinearAntialiased
@@ -189,7 +184,6 @@ pyneat.stages.preproc(
 
 | 選項 | 意義 |
 | --- | --- |
-| `opt.preprocess.resize.enable` | `Auto`, `On`，或 `Off`. `Auto` 讓規劃器推斷是否需要重新調整大小。 |
 | `opt.preprocess.resize.width` / `height` | 目標模型輸入大小。`0` 表示在可行時，從模型合約中推斷。|
 | `opt.preprocess.resize.mode` | `ResizeMode::Stretch`, `ResizeMode::Letterbox`，或 `ResizeMode::Crop`. |
 | `opt.preprocess.resize.pad_value` | 用於信箱式填充的填充值。`114` 是常用的 YOLO 預設值。|
@@ -201,7 +195,6 @@ pyneat.stages.preproc(
 預設情況下，信箱式調整會依 YOLO 模型的預期，將填充平均分配在兩側。以影像位於畫布原點方式訓練的模型（例如 Segment Anything）需要 `LetterboxPlacement::TopLeft`：所有填充都放在右側和下方，且較短的一邊會像 Segment Anything 一樣四捨五入到最接近的像素。在 1024×1024 的輸入上，640×427 的影格會變成 1024×683 的影像，下方有 341 列填充；置中的信箱式調整則會無條件進位為 684 列。指定放置位置需要啟用信箱式調整大小；其他調整大小模式或停用調整大小時，會拒絕 `TopLeft`。
 
 ```python
-opt.preprocess.resize.enable = pyneat.AutoFlag.On
 opt.preprocess.resize.mode = pyneat.ResizeMode.Letterbox
 opt.preprocess.resize.placement = pyneat.LetterboxPlacement.TopLeft
 ```
@@ -214,7 +207,7 @@ opt.preprocess.resize.placement = pyneat.LetterboxPlacement.TopLeft
 | --- | --- |
 | `opt.preprocess.color_convert.input_format` | 來源格式提示：`RGB`、`BGR`、`GRAY8`、`NV12`、`NV16`、`I420` 或 `Auto`。|
 | `opt.preprocess.color_convert.output_format` | 模型輸入的色彩空間，通常為 `RGB`、`BGR` 或 `GRAY8`。|
-| `opt.preprocess.normalize.enable` | 啟用或停用平均值/標準差正規化。`Auto` 會在選取了正規化預設，或 `normalize.has_explicit_stats` 為 true 時啟用正規化。正規化為 `Off` 時，由模型管理的 INT8 影像階段仍會套用模型包的量化器。 |
+| `opt.preprocess.normalize.has_explicit_stats` | 指定平均值與標準差時，請設為 `true`。也可使用預設集指定。省略正規化時，Core 仍會套用 MPK 量化。 |
 | `opt.preprocess.normalize.mean` | 每個通道的平均值。與模型的訓練預處理方式相符。|
 | `opt.preprocess.normalize.stddev` | 每個通道的除數。使用與模型訓練期間相同的正規化通道統計資訊，例如 ImageNet 樣式的數值，接近 `{0.229,0.224,0.225}`。|
 

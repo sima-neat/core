@@ -43,7 +43,7 @@ enum class AutoFlag {
 enum class InputKind {
   Auto = 0,   ///< Planner infers from caps / sample type.
   Image = 1,  ///< Decoded image (planar/packed pixels).
-  Tensor = 2, ///< Already-shaped tensor; preprocess is mostly a pass-through.
+  Tensor = 2, ///< Already-shaped tensor with any adapters required by the MPK.
 };
 
 /// Color format hint for the color-convert stage.
@@ -100,7 +100,8 @@ enum class LetterboxPlacement {
 /// Resize / letterbox / crop parameters.
 /// @ingroup model
 struct ResizeSpec {
-  AutoFlag enable = AutoFlag::Auto;        ///< On/off/auto.
+  /// @deprecated Since 0.7. Set the resize policy directly. Removal is planned for 1.0.
+  AutoFlag enable = AutoFlag::Auto;
   int width = 0;                           ///< Target width (px). `0` = inferred from contract.
   int height = 0;                          ///< Target height (px). `0` = inferred from contract.
   ResizeMode mode = ResizeMode::Letterbox; ///< How to handle aspect-ratio mismatch.
@@ -120,7 +121,8 @@ struct ResizeSpec {
 /// Color-format conversion parameters.
 /// @ingroup model
 struct ColorConvertSpec {
-  AutoFlag enable = AutoFlag::Auto; ///< On/off/auto.
+  /// @deprecated Since 0.7. Set the input and output formats directly. Removal is planned for 1.0.
+  AutoFlag enable = AutoFlag::Auto;
   PreprocessColorFormat input_format =
       PreprocessColorFormat::Auto; ///< Source color format (or `Auto` to infer from caps).
   PreprocessColorFormat output_format =
@@ -142,7 +144,8 @@ struct LayoutConvertSpec {
 /// Mean/stddev normalization parameters.
 /// @ingroup model
 struct NormalizeSpec {
-  AutoFlag enable = AutoFlag::Auto;                 ///< On/off/auto.
+  /// @deprecated Since 0.7. Configure explicit statistics or a preset. Removal is planned for 1.0.
+  AutoFlag enable = AutoFlag::Auto;
   std::array<float, 3> mean = {0.0f, 0.0f, 0.0f};   ///< Per-channel mean to subtract.
   std::array<float, 3> stddev = {1.0f, 1.0f, 1.0f}; ///< Per-channel stddev to divide by.
   bool has_explicit_stats =

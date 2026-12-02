@@ -202,6 +202,8 @@ The legacy `preprocess.enable = Off` setting does not select MLA-only execution 
 
 `ModelOptions.preprocess` states what kind of input you will provide and what Neat may adapt before inference.
 
+Leave `preprocess.kind` at `Auto` to infer image input from image settings. Explicit `Tensor` rejects image settings at model load. Core applies the tensor adapters required by the MPK.
+
 | Need | Field |
 | --- | --- |
 | Choose image or tensor input | `preprocess.kind` |

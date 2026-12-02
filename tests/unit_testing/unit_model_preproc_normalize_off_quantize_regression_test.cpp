@@ -123,7 +123,7 @@ RUN_TEST("unit_model_preproc_normalize_off_quantize_regression_test", ([] {
                if (warning.find("preprocess.normalize=Auto resolved Off") == std::string::npos)
                  continue;
                ++advisories;
-               require_contains(warning, "preprocess.normalize.enable=On",
+               require_contains(warning, "preprocess.normalize.has_explicit_stats",
                                 "advisory must point to explicit normalization");
                require_contains(warning, "preprocess.preset", "advisory must mention presets");
              }

@@ -202,6 +202,8 @@ model = pyneat.Model(model_path)
 
 `ModelOptions.preprocess` どのような種類の入力を提供するか、また Neat 推論前に適応する場合があります。
 
+画像設定から画像入力を推定するには、`preprocess.kind` を `Auto` のままにします。`Tensor` を明示すると、モデル読み込み時に画像設定が拒否されます。Core は MPK が要求するテンソルアダプターを適用します。
+
 | 必要です | フィールド |
 | --- | --- |
 | 画像またはテンソルを入力として選択してください。 | `preprocess.kind` |

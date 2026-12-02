@@ -3023,98 +3023,12 @@ bool extract_route_capability_from_mpk_graph(const ModelPack& pack, RouteCapabil
 }
 
 bool preprocess_auto_mode(const PreprocessOptions& p) {
-  if (p.resize.mode == ResizeMode::Crop || p.resize.shorter_side || p.resize.interpolation ||
-      fixed_preprocess_arithmetic_requested(p) || antialiased_preprocess_resize_requested(p))
-    return false;
-  if (p.enable != AutoFlag::Auto)
-    return false;
-  if (p.kind != InputKind::Auto)
-    return false;
-  if (p.preset != NormalizePreset::None)
-    return false;
-  if (!p.transforms.empty())
-    return false;
-  if (p.input_max_width > 0 || p.input_max_height > 0 || p.input_max_depth > 0)
-    return false;
-  if (p.resize.enable != AutoFlag::Auto || p.resize.width > 0 || p.resize.height > 0)
-    return false;
-  if (p.color_convert.enable != AutoFlag::Auto ||
-      p.color_convert.input_format != PreprocessColorFormat::Auto ||
-      p.color_convert.output_format != PreprocessColorFormat::Auto) {
-    return false;
-  }
-  if (p.layout_convert.enable != AutoFlag::Auto || p.layout_convert.has_perm()) {
-    return false;
-  }
-  if (p.normalize.enable != AutoFlag::Auto || p.normalize.has_explicit_stats)
-    return false;
-  if (p.quantize.enable != AutoFlag::Auto)
-    return false;
-  if (p.tessellate.enable != AutoFlag::Auto)
-    return false;
-  return true;
-}
-
-bool generic_preproc_requested(const PreprocessOptions& p) {
-  if (p.resize.mode == ResizeMode::Crop || p.resize.shorter_side || p.resize.interpolation ||
-      fixed_preprocess_arithmetic_requested(p) || antialiased_preprocess_resize_requested(p))
-    return true;
-  if (p.kind == InputKind::Image) {
-    return true;
-  }
-
-  const auto resize_requested = [&]() {
-    return p.resize.enable == AutoFlag::On || p.resize.width > 0 || p.resize.height > 0;
-  };
-  const auto color_requested = [&]() {
-    return p.color_convert.enable == AutoFlag::On ||
-           p.color_convert.input_format != PreprocessColorFormat::Auto ||
-           p.color_convert.output_format != PreprocessColorFormat::Auto;
-  };
-  const auto layout_requested = [&]() {
-    return p.layout_convert.enable == AutoFlag::On || p.layout_convert.has_perm();
-  };
-  const auto normalize_requested = [&]() {
-    return p.normalize.enable == AutoFlag::On || p.normalize.has_explicit_stats ||
-           p.preset != NormalizePreset::None;
-  };
-  if (resize_requested() || color_requested() || layout_requested() || normalize_requested()) {
-    return true;
-  }
-
-  for (const auto& t : p.transforms) {
-    switch (t.type) {
-    case TransformType::Resize:
-      if (t.resize.enable == AutoFlag::On || t.resize.width > 0 || t.resize.height > 0 ||
-          t.resize.interpolation.has_value() || t.resize.mode == ResizeMode::Crop ||
-          t.resize.shorter_side) {
-        return true;
-      }
-      break;
-    case TransformType::ColorConvert:
-      if (t.color_convert.enable == AutoFlag::On ||
-          t.color_convert.input_format != PreprocessColorFormat::Auto ||
-          t.color_convert.output_format != PreprocessColorFormat::Auto) {
-        return true;
-      }
-      break;
-    case TransformType::LayoutConvert:
-      if (t.layout_convert.enable == AutoFlag::On || t.layout_convert.has_perm()) {
-        return true;
-      }
-      break;
-    case TransformType::Normalize:
-      if (t.normalize.enable == AutoFlag::On || t.normalize.has_explicit_stats) {
-        return true;
-      }
-      break;
-    case TransformType::Quantize:
-    case TransformType::Tessellate:
-      break;
-    }
-  }
-
-  return false;
+  return p.enable == AutoFlag::Auto && p.kind == InputKind::Auto && p.transforms.empty() &&
+         !fixed_preprocess_arithmetic_requested(p) && !requested_image_preprocess_option(p) &&
+         p.input_max_width <= 0 && p.input_max_height <= 0 && p.input_max_depth <= 0 &&
+         p.resize.enable == AutoFlag::Auto && p.color_convert.enable == AutoFlag::Auto &&
+         p.layout_convert.enable == AutoFlag::Auto && p.normalize.enable == AutoFlag::Auto &&
+         p.quantize.enable == AutoFlag::Auto && p.tessellate.enable == AutoFlag::Auto;
 }
 
 bool postprocess_auto_mode(const Model::Options& options) {
@@ -3435,7 +3349,10 @@ SessionRoutePlan build_route_plan(const Model::Options& options, const ModelSema
   out.preproc_context.tess_needed = false;
   out.preproc_context.pre_cast_needed = semantics.pre_cast_needed;
 
-  const bool user_requested_preproc = generic_preproc_requested(options.preprocess);
+  const auto& preprocess = options.preprocess;
+  const bool user_requested_preproc = preprocess.kind == InputKind::Image ||
+                                      fixed_preprocess_arithmetic_requested(preprocess) ||
+                                      requested_image_preprocess_option(preprocess);
   out.use_preproc = user_requested_preproc;
   out.boxdecode_selected = user_requested_boxdecode(options);
 

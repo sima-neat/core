@@ -23,9 +23,9 @@
 
 이 옵션들은 전처리 단계에서 적용되는 계약을 선언합니다. `format` (또는 `color_convert.input_format`)는 입력 시 색상 순서를 고정합니다. `input_max_*` 필드는 런타임에서 허용할 동적 입력을 제한합니다. 크기 조정/출력 차원은 추론에 사용되는 텐서의 크기를 설정합니다. `normalize`와 채널별 `mean`/`stddev` 상수는 값 스케일링을 적용합니다. 정규화 상수는 모델의 학습 시 레시피와 일치해야 합니다. 불일치하는 통계는 낮은 신뢰도의 출력의 가장 흔한 원인입니다.
 
-**C++:** 필드는 `Model::Options::preprocess` 아래에 있습니다. `color_convert.input_format`은 `PreprocessColorFormat` 열거형을 사용하고, `normalize.enable`은 `AutoFlag`이며, `normalize.mean` / `normalize.stddev`는 `std::array<float, 3>`입니다.
+**C++:** 필드는 `Model::Options::preprocess` 아래에 있습니다. `color_convert.input_format`은 `PreprocessColorFormat` 열거형을 사용하고, `normalize.has_explicit_stats`은 `bool`이며, `normalize.mean` / `normalize.stddev`는 `std::array<float, 3>`입니다.
 
-**Python:** 필드는 `ModelOptions.preprocess` 아래에 있습니다. `color_convert.input_format`은 `PreprocessColorFormat` 열거형을 사용하고, `normalize.enable`은 `AutoFlag`이며, 상수는 `normalize.mean` / `normalize.stddev`에 할당된 목록입니다.
+**Python:** 필드는 `ModelOptions.preprocess` 아래에 있습니다. `color_convert.input_format`은 `PreprocessColorFormat` 열거형을 사용하고, `normalize.has_explicit_stats`은 `bool`이며, 상수는 `normalize.mean` / `normalize.stddev`에 할당된 목록입니다.
 
 ### 모델 구축 {#step-load-model}
 

@@ -382,44 +382,50 @@ void apply_preprocess_model_options(const nlohmann::json& preprocess, Model::Opt
   if (const auto it = preprocess.find("resize"); it != preprocess.end()) {
     reject_unknown_fields(*it, {"enable", "mode", "pad_value", "scaling_type"},
                           "preprocess.resize");
-    opt->preprocess.resize.enable = AutoFlag::On;
-    if (const auto enable = it->find("enable"); enable != it->end()) {
+    auto& resize = opt->preprocess.resize;
+    const auto enable = it->find("enable");
+    if (enable != it->end()) {
       if (!enable->is_boolean()) {
         throw PciePipelineError("model_options", "preprocess.resize.enable must be a boolean");
       }
-      opt->preprocess.resize.enable = enable->get<bool>() ? AutoFlag::On : AutoFlag::Off;
+      resize.enable = enable->get<bool>() ? AutoFlag::On : AutoFlag::Off;
     }
     if (it->contains("mode"))
-      opt->preprocess.resize.mode =
-          parse_resize_mode(json_string_field(*it, "mode", "preprocess.resize"));
+      resize.mode = parse_resize_mode(json_string_field(*it, "mode", "preprocess.resize"));
     if (it->contains("pad_value")) {
-      opt->preprocess.resize.pad_value =
-          json_int_field(*it, "pad_value", "preprocess.resize", 0, 255);
+      resize.pad_value = json_int_field(*it, "pad_value", "preprocess.resize", 0, 255);
     }
     if (it->contains("scaling_type"))
-      opt->preprocess.resize.scaling_type =
-          json_string_field(*it, "scaling_type", "preprocess.resize");
+      resize.scaling_type = json_string_field(*it, "scaling_type", "preprocess.resize");
+    // Older JSON can request a resize using only the default settings.
+    if (enable == it->end() && resize.mode == ResizeMode::Letterbox && resize.pad_value == 114 &&
+        resize.scaling_type == "BILINEAR")
+      resize.enable = AutoFlag::On;
   }
 
   if (const auto it = preprocess.find("color_convert"); it != preprocess.end()) {
     reject_unknown_fields(*it, {"enable", "input_format", "output_format"},
                           "preprocess.color_convert");
-    opt->preprocess.color_convert.enable = AutoFlag::On;
-    if (const auto enable = it->find("enable"); enable != it->end()) {
+    auto& color = opt->preprocess.color_convert;
+    const auto enable = it->find("enable");
+    if (enable != it->end()) {
       if (!enable->is_boolean()) {
         throw PciePipelineError("model_options",
                                 "preprocess.color_convert.enable must be a boolean");
       }
-      opt->preprocess.color_convert.enable = enable->get<bool>() ? AutoFlag::On : AutoFlag::Off;
+      color.enable = enable->get<bool>() ? AutoFlag::On : AutoFlag::Off;
     }
     if (it->contains("input_format")) {
-      opt->preprocess.color_convert.input_format = parse_input_color_format(
+      color.input_format = parse_input_color_format(
           json_string_field(*it, "input_format", "preprocess.color_convert"));
     }
     if (it->contains("output_format")) {
-      opt->preprocess.color_convert.output_format = parse_output_color_format(
+      color.output_format = parse_output_color_format(
           json_string_field(*it, "output_format", "preprocess.color_convert"));
     }
+    if (enable == it->end() && color.input_format == PreprocessColorFormat::Auto &&
+        color.output_format == PreprocessColorFormat::Auto)
+      color.enable = AutoFlag::On;
   }
 
   if (const auto it = preprocess.find("normalize"); it != preprocess.end()) {
@@ -431,16 +437,13 @@ void apply_preprocess_model_options(const nlohmann::json& preprocess, Model::Opt
       }
       opt->preprocess.normalize.enable = enable->get<bool>() ? AutoFlag::On : AutoFlag::Off;
     }
-    bool normalize_requested = false;
     if (it->contains("preset")) {
       opt->preprocess.preset =
           parse_normalize_preset(json_string_field(*it, "preset", "preprocess.normalize"));
-      normalize_requested = opt->preprocess.preset != NormalizePreset::None;
     }
     if (it->contains("mean")) {
       opt->preprocess.normalize.mean = json_float3_field(*it, "mean", "preprocess.normalize");
       opt->preprocess.normalize.has_explicit_stats = true;
-      normalize_requested = true;
     }
     if (it->contains("stddev")) {
       opt->preprocess.normalize.stddev = json_float3_field(*it, "stddev", "preprocess.normalize");
@@ -451,10 +454,7 @@ void apply_preprocess_model_options(const nlohmann::json& preprocess, Model::Opt
         }
       }
       opt->preprocess.normalize.has_explicit_stats = true;
-      normalize_requested = true;
     }
-    if (normalize_requested && enable == it->end())
-      opt->preprocess.normalize.enable = AutoFlag::On;
   }
 }
 

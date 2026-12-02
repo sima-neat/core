@@ -16,6 +16,7 @@ using simaai::neat::InputKind;
 using simaai::neat::LetterboxPlacement;
 using simaai::neat::Model;
 using simaai::neat::NormalizePreset;
+using simaai::neat::PreprocessColorFormat;
 using simaai::neat::PreprocessGraphFamily;
 using simaai::neat::ResizeInterpolation;
 using simaai::neat::ResizeMode;
@@ -209,7 +210,6 @@ RUN_TEST(
                 "letterbox placement default changed");
         Model::Options top_left;
         top_left.preprocess.kind = InputKind::Image;
-        top_left.preprocess.resize.enable = AutoFlag::On;
         top_left.preprocess.resize.mode = ResizeMode::Letterbox;
         top_left.preprocess.resize.pad_value = 116;
         top_left.preprocess.resize.placement = LetterboxPlacement::TopLeft;
@@ -226,7 +226,7 @@ RUN_TEST(
         require(plan_preprocess(preset, caps).resolved_plan.effective.resize.placement ==
                     LetterboxPlacement::TopLeft,
                 "the COCO_YOLO letterbox preset must keep an explicit placement");
-        for (int fault = 0; fault < 5; ++fault) {
+        for (int fault = 0; fault < 4; ++fault) {
           auto bad = top_left;
           const char* needle = "requires ResizeMode.Letterbox";
           if (fault == 0) {
@@ -236,11 +236,8 @@ RUN_TEST(
           } else if (fault == 2) {
             bad.preprocess.resize.placement = static_cast<LetterboxPlacement>(7);
             needle = "placement is invalid";
-          } else if (fault == 3) {
-            bad.preprocess.resize.enable = AutoFlag::Off;
-            needle = "enabled letterbox resize";
           } else {
-            bad.preprocess.resize.enable = AutoFlag::Auto;
+            bad.preprocess.resize.enable = AutoFlag::Off;
             needle = "enabled letterbox resize";
           }
           require_throws_contains([&] { (void)plan_preprocess(bad, caps); }, needle,
@@ -303,6 +300,56 @@ RUN_TEST(
                 "planner: tensor auto-family should set QuantTess pipeline type");
         require(out.modelpack_media_type == "application/vnd.simaai.tensor",
                 "planner: tensor auto-family should preserve tensor ingress media type");
+
+        opt.preprocess.resize.enable = AutoFlag::Off;
+        opt.preprocess.color_convert.enable = AutoFlag::Off;
+        opt.preprocess.normalize.enable = AutoFlag::Off;
+        require(plan_preprocess(opt, auto_caps).resolved_plan.graph_family ==
+                    PreprocessGraphFamily::QuantTess,
+                "plain Off flags must allow MPK-required tensor adapters");
+      }
+
+      // Explicit tensor input must reject image requests before selecting a family.
+      {
+        const auto check_conflict = [&](const char* field, auto configure) {
+          Model::Options opt;
+          opt.preprocess.kind = InputKind::Tensor;
+          configure(opt.preprocess);
+          for (const auto family :
+               {PreprocessGraphFamily::Disabled, PreprocessGraphFamily::Quant,
+                PreprocessGraphFamily::Tess, PreprocessGraphFamily::QuantTess}) {
+            PreprocessCapabilities test_caps = caps;
+            test_caps.tensor_auto_family = family;
+            require_throws_contains([&] { (void)plan_preprocess(opt, test_caps); },
+                                    std::string(field) + " requires image input",
+                                    "tensor input must reject explicit image preprocessing");
+          }
+        };
+        check_conflict("preprocess.color_convert", [](auto& p) {
+          p.color_convert.input_format = PreprocessColorFormat::BGR;
+          p.color_convert.output_format = PreprocessColorFormat::RGB;
+        });
+        check_conflict("preprocess.color_convert",
+                       [](auto& p) { p.color_convert.enable = AutoFlag::On; });
+        check_conflict("preprocess.resize", [](auto& p) { p.resize.mode = ResizeMode::Stretch; });
+        check_conflict("preprocess.normalize",
+                       [](auto& p) { p.normalize.has_explicit_stats = true; });
+        check_conflict("preprocess.preset", [](auto& p) { p.preset = NormalizePreset::COCO_YOLO; });
+      }
+
+      // Direct image settings infer image input and request preprocessing.
+      {
+        Model::Options opt;
+        opt.preprocess.resize.mode = ResizeMode::Stretch;
+        opt.preprocess.color_convert.input_format = PreprocessColorFormat::BGR;
+        opt.preprocess.normalize.has_explicit_stats = true;
+        const auto plan = plan_preprocess(opt, caps).resolved_plan;
+        require(plan.resolved_kind == InputKind::Image &&
+                    plan.graph_family == PreprocessGraphFamily::Preproc &&
+                    plan.effective.resize.enable == AutoFlag::On &&
+                    plan.effective.color_convert.enable == AutoFlag::On &&
+                    plan.effective.normalize.enable == AutoFlag::On,
+                "direct image settings must request their operations with Auto flags");
       }
 
       // Capability gating: missing requested graph family => hard error.
@@ -319,12 +366,10 @@ RUN_TEST(
       // Capability gating: op unsupported by selected family => hard error.
       {
         Model::Options opt;
-        opt.preprocess.kind = InputKind::Tensor;
-        opt.preprocess.color_convert.enable = AutoFlag::On;
+        opt.preprocess.color_convert.input_format = PreprocessColorFormat::BGR;
 
         PreprocessCapabilities limited = caps;
-        limited.tensor_auto_family = PreprocessGraphFamily::Quant;
-        limited.quant.supports_color_convert = false;
+        limited.preproc.supports_color_convert = false;
         require_throws_contains([&]() { (void)plan_preprocess(opt, limited); }, "color_convert",
                                 "planner: unsupported op should throw");
       }

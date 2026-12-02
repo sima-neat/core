@@ -372,7 +372,7 @@ RUN_TEST(
             if (warning.find("preprocess.normalize=Auto resolved Off") == std::string::npos)
               continue;
             ++advisories;
-            require_contains(warning, "preprocess.normalize.enable=On",
+            require_contains(warning, "preprocess.normalize.has_explicit_stats",
                              label + ": diagnostic must explain explicit normalization");
             require_contains(warning, "preprocess.preset",
                              label + ": diagnostic must mention presets");

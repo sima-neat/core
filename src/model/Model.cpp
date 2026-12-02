@@ -4270,8 +4270,9 @@ internal::PreprocessPlannerResult build_preprocess_plan(const std::string& tar_g
   }
   if (route_uses_image_ingress(session_route_plan) && plan.normalize_auto_without_config) {
     plan.resolved_plan.warnings.push_back(
-        "preprocess.normalize=Auto resolved Off. If your model expects normalized input, set "
-        "preprocess.normalize.enable=On or choose a preprocess.preset.");
+        "preprocess.normalize=Auto resolved Off. If your model expects normalized input, configure "
+        "preprocess.normalize.has_explicit_stats with mean and stddev, or choose "
+        "preprocess.preset.");
   }
   if (options.decode_type == BoxDecodeType::EdgeTamTrack && session_route_plan.boxdecode_selected) {
     // EdgeTAM tracking: the raw outputs are exactly what the same Model returns without BoxDecode.
@@ -4529,6 +4530,15 @@ void warn_deprecated_model_preprocess_overrides(const PreprocessOptions& options
                  "[WARN] Model preprocess.%s is deprecated in 0.7 and will be removed in 1.0. %s\n",
                  option, migration);
   };
+  static std::once_flag resize_warning, color_warning, normalize_warning;
+  if (options.resize.enable != AutoFlag::Auto)
+    std::call_once(resize_warning, warn, "resize.enable", "Configure the resize policy directly.");
+  if (options.color_convert.enable != AutoFlag::Auto)
+    std::call_once(color_warning, warn, "color_convert.enable",
+                   "Set the input and output color formats directly.");
+  if (options.normalize.enable != AutoFlag::Auto)
+    std::call_once(normalize_warning, warn, "normalize.enable",
+                   "Configure explicit normalization statistics or a preset.");
   if (layout_convert)
     warn("layout_convert", "Supply inputs in the layout required by the model.");
   if (!options.transforms.empty())
@@ -4729,8 +4739,8 @@ struct Model::Impl {
                                "PREPROC_REQ_WARN_MODEL_DEFAULT",
                                "normalize was explicitly disabled, but selected preset expects "
                                "normalize to remain enabled.",
-                               "Use preprocess.normalize.enable=Auto/On, or set "
-                               "preprocess.preset=None for full manual control.");
+                               "Leave normalization at Auto to apply the preset, or configure "
+                               "image preprocessing without a preset.");
     }
 
     const bool mla_quantized_ingress = format_is_quantized_tensor(mla_input_dtype);

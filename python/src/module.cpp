@@ -4677,7 +4677,8 @@ NB_MODULE(_pyneat_core, m) {
 
   nb::class_<simaai::neat::ResizeSpec>(m, "ResizeSpec")
       .def(nb::init<>())
-      .def_rw("enable", &simaai::neat::ResizeSpec::enable)
+      .def_rw("enable", &simaai::neat::ResizeSpec::enable,
+              "Deprecated in 0.7. Configure the resize policy directly.")
       .def_rw("width", &simaai::neat::ResizeSpec::width)
       .def_rw("height", &simaai::neat::ResizeSpec::height)
       .def_rw("mode", &simaai::neat::ResizeSpec::mode)
@@ -4691,7 +4692,8 @@ NB_MODULE(_pyneat_core, m) {
 
   nb::class_<simaai::neat::ColorConvertSpec>(m, "ColorConvertSpec")
       .def(nb::init<>())
-      .def_rw("enable", &simaai::neat::ColorConvertSpec::enable)
+      .def_rw("enable", &simaai::neat::ColorConvertSpec::enable,
+              "Deprecated in 0.7. Set the input and output color formats.")
       .def_rw("input_format", &simaai::neat::ColorConvertSpec::input_format)
       .def_rw("output_format", &simaai::neat::ColorConvertSpec::output_format);
 
@@ -4703,7 +4705,8 @@ NB_MODULE(_pyneat_core, m) {
 
   nb::class_<simaai::neat::NormalizeSpec>(m, "NormalizeSpec")
       .def(nb::init<>())
-      .def_rw("enable", &simaai::neat::NormalizeSpec::enable)
+      .def_rw("enable", &simaai::neat::NormalizeSpec::enable,
+              "Deprecated in 0.7. Configure explicit normalization statistics or a preset.")
       .def_rw("mean", &simaai::neat::NormalizeSpec::mean)
       .def_rw("stddev", &simaai::neat::NormalizeSpec::stddev)
       .def_rw("has_explicit_stats", &simaai::neat::NormalizeSpec::has_explicit_stats);

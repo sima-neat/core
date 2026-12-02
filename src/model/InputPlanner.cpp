@@ -33,6 +33,17 @@ bool layout_convert_explicit(const LayoutConvertSpec& spec) {
   return spec.enable != AutoFlag::Auto || spec.has_perm();
 }
 
+bool resize_configured(const ResizeSpec& spec) {
+  return spec.width > 0 || spec.height > 0 || spec.mode != ResizeMode::Letterbox ||
+         spec.pad_value != 114 || spec.scaling_type != "BILINEAR" || spec.interpolation ||
+         spec.shorter_side || spec.placement != LetterboxPlacement::Center;
+}
+
+bool color_formats_configured(const ColorConvertSpec& spec) {
+  return spec.input_format != PreprocessColorFormat::Auto ||
+         spec.output_format != PreprocessColorFormat::Auto;
+}
+
 void validate_layout_convert_spec(const LayoutConvertSpec& spec) {
   if (spec.enable == AutoFlag::On && spec.perm.empty()) {
     throw std::invalid_argument(
@@ -54,18 +65,13 @@ void validate_layout_convert_spec(const LayoutConvertSpec& spec) {
 }
 
 bool has_non_default_simple_preprocess(const PreprocessOptions& p) {
-  if (p.resize.mode == ResizeMode::Crop || p.resize.shorter_side || p.resize.interpolation ||
-      fixed_preprocess_arithmetic_requested(p) || antialiased_preprocess_resize_requested(p))
+  if (fixed_preprocess_arithmetic_requested(p))
     return true;
   if (p.preset != NormalizePreset::None)
     return true;
-  if (p.resize.placement != LetterboxPlacement::Center)
+  if (p.resize.enable != AutoFlag::Auto || resize_configured(p.resize))
     return true;
-  if (p.resize.enable != AutoFlag::Auto || p.resize.width > 0 || p.resize.height > 0)
-    return true;
-  if (p.color_convert.enable != AutoFlag::Auto ||
-      p.color_convert.input_format != PreprocessColorFormat::Auto ||
-      p.color_convert.output_format != PreprocessColorFormat::Auto) {
+  if (p.color_convert.enable != AutoFlag::Auto || color_formats_configured(p.color_convert)) {
     return true;
   }
   if (layout_convert_explicit(p.layout_convert)) {
@@ -631,6 +637,44 @@ bool antialiased_preprocess_resize_requested(const PreprocessOptions& p) {
          "BILINEAR_ANTIALIASED";
 }
 
+const char* requested_image_preprocess_option(const PreprocessOptions& p) {
+  if (p.resize.enable == AutoFlag::On || resize_configured(p.resize))
+    return "preprocess.resize";
+  if (p.color_convert.enable == AutoFlag::On || color_formats_configured(p.color_convert))
+    return "preprocess.color_convert";
+  if (p.layout_convert.enable == AutoFlag::On || p.layout_convert.has_perm())
+    return "preprocess.layout_convert";
+  if (p.normalize.enable == AutoFlag::On || p.normalize.has_explicit_stats)
+    return "preprocess.normalize";
+  if (p.preset != NormalizePreset::None)
+    return "preprocess.preset";
+
+  for (const auto& t : p.transforms) {
+    switch (t.type) {
+    case TransformType::Resize:
+      if (t.resize.enable == AutoFlag::On || resize_configured(t.resize))
+        return "preprocess.transforms Resize";
+      break;
+    case TransformType::ColorConvert:
+      if (t.color_convert.enable == AutoFlag::On || color_formats_configured(t.color_convert))
+        return "preprocess.transforms ColorConvert";
+      break;
+    case TransformType::LayoutConvert:
+      if (t.layout_convert.enable == AutoFlag::On || t.layout_convert.has_perm())
+        return "preprocess.transforms LayoutConvert";
+      break;
+    case TransformType::Normalize:
+      if (t.normalize.enable == AutoFlag::On || t.normalize.has_explicit_stats)
+        return "preprocess.transforms Normalize";
+      break;
+    case TransformType::Quantize:
+    case TransformType::Tessellate:
+      break;
+    }
+  }
+  return nullptr;
+}
+
 PreprocessPlannerResult plan_preprocess(const Model::Options& options,
                                         const PreprocessCapabilities& capabilities) {
   PreprocessPlannerResult out;
@@ -666,6 +710,11 @@ PreprocessPlannerResult plan_preprocess(const Model::Options& options,
     throw std::invalid_argument(
         "fixed image preprocessing requires image input and preprocessing enabled, without a "
         "preprocess.transforms override");
+  if (effective.kind == InputKind::Tensor) {
+    if (const char* option = requested_image_preprocess_option(effective))
+      throw std::invalid_argument(std::string(option) +
+                                  " requires image input. Set preprocess.kind to Image or Auto.");
+  }
   if ((crop || typed_resize || antialiased_resize) && effective.resize.enable == AutoFlag::Off)
     throw std::invalid_argument("resize policy conflicts with preprocess.resize.enable=Off");
   for (const auto& transform : effective.transforms)
@@ -675,13 +724,10 @@ PreprocessPlannerResult plan_preprocess(const Model::Options& options,
       throw std::invalid_argument("configure Crop and antialiased sampling through "
                                   "preprocess.resize, not preprocess.transforms");
   PreprocessExplicitKnobs explicit_knobs;
-  explicit_knobs.resize =
-      options.preprocess.resize.enable != AutoFlag::Auto || options.preprocess.resize.width > 0 ||
-      options.preprocess.resize.height > 0 || crop || typed_resize || antialiased_resize;
-  explicit_knobs.color_convert =
-      options.preprocess.color_convert.enable != AutoFlag::Auto ||
-      options.preprocess.color_convert.input_format != PreprocessColorFormat::Auto ||
-      options.preprocess.color_convert.output_format != PreprocessColorFormat::Auto;
+  explicit_knobs.resize = options.preprocess.resize.enable != AutoFlag::Auto ||
+                          resize_configured(options.preprocess.resize);
+  explicit_knobs.color_convert = options.preprocess.color_convert.enable != AutoFlag::Auto ||
+                                 color_formats_configured(options.preprocess.color_convert);
   explicit_knobs.layout_convert = layout_convert_explicit(options.preprocess.layout_convert);
   explicit_knobs.normalize = options.preprocess.normalize.enable != AutoFlag::Auto;
   explicit_knobs.normalize_stats = options.preprocess.normalize.has_explicit_stats;
@@ -712,14 +758,12 @@ PreprocessPlannerResult plan_preprocess(const Model::Options& options,
       switch (t.type) {
       case TransformType::Resize:
         explicit_knobs.resize = explicit_knobs.resize || t.resize.enable != AutoFlag::Auto ||
-                                t.resize.width > 0 || t.resize.height > 0 ||
-                                t.resize.interpolation.has_value();
+                                resize_configured(t.resize);
         break;
       case TransformType::ColorConvert:
-        explicit_knobs.color_convert =
-            explicit_knobs.color_convert || t.color_convert.enable != AutoFlag::Auto ||
-            t.color_convert.input_format != PreprocessColorFormat::Auto ||
-            t.color_convert.output_format != PreprocessColorFormat::Auto;
+        explicit_knobs.color_convert = explicit_knobs.color_convert ||
+                                       t.color_convert.enable != AutoFlag::Auto ||
+                                       color_formats_configured(t.color_convert);
         break;
       case TransformType::LayoutConvert:
         explicit_knobs.layout_convert =
@@ -770,15 +814,11 @@ PreprocessPlannerResult plan_preprocess(const Model::Options& options,
     effective.enable = AutoFlag::On;
   }
 
-  bool resize_enabled =
-      resolve_step_enabled(effective.resize.enable,
-                           effective.resize.width > 0 || effective.resize.height > 0 ||
-                               effective.preset == NormalizePreset::COCO_YOLO || crop ||
-                               antialiased_resize || effective.resize.interpolation.has_value());
-  bool color_enabled = resolve_step_enabled(
-      effective.color_convert.enable,
-      effective.color_convert.input_format != PreprocessColorFormat::Auto ||
-          effective.color_convert.output_format != PreprocessColorFormat::Auto);
+  bool resize_enabled = resolve_step_enabled(effective.resize.enable,
+                                             resize_configured(effective.resize) ||
+                                                 effective.preset == NormalizePreset::COCO_YOLO);
+  bool color_enabled = resolve_step_enabled(effective.color_convert.enable,
+                                            color_formats_configured(effective.color_convert));
   bool layout_enabled =
       resolve_step_enabled(effective.layout_convert.enable, effective.layout_convert.has_perm());
   const bool normalize_requested_or_preset = effective.normalize.has_explicit_stats ||
@@ -836,7 +876,7 @@ PreprocessPlannerResult plan_preprocess(const Model::Options& options,
   }
   if (effective.resize.placement != LetterboxPlacement::Center && !resize_enabled)
     throw std::invalid_argument("preprocess.resize.placement TopLeft requires an enabled "
-                                "letterbox resize (preprocess.resize.enable=On or a target size)");
+                                "letterbox resize");
 
   if (normalize_enabled) {
     enforce_normalize_stats(effective.normalize, fixed_arithmetic);
@@ -920,7 +960,7 @@ PreprocessPlannerResult plan_preprocess(const Model::Options& options,
       issue.code = "PREPROC_REQ_WARN_MODEL_DEFAULT";
       issue.reason = "normalize was explicitly disabled, but the selected preset expects normalize "
                      "to stay enabled.";
-      issue.fix_hint = "Use preprocess.normalize.enable=Auto/On, or set explicit mean/std.";
+      issue.fix_hint = "Leave normalization at Auto to apply the preset.";
       emit_issue(issue);
     }
     if (explicit_off_resize && effective.preset == NormalizePreset::COCO_YOLO) {
@@ -931,8 +971,7 @@ PreprocessPlannerResult plan_preprocess(const Model::Options& options,
       issue.code = "PREPROC_REQ_WARN_MODEL_DEFAULT";
       issue.reason =
           "resize was explicitly disabled while COCO_YOLO preset expects letterbox resize.";
-      issue.fix_hint =
-          "Use preprocess.resize.enable=Auto/On, or switch preset to None for manual control.";
+      issue.fix_hint = "Leave resize at Auto to apply the preset.";
       emit_issue(issue);
     }
   }

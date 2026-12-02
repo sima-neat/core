@@ -23,9 +23,9 @@
 
 這些選項定義了預處理階段強制執行的合約。`format`（或 `color_convert.input_format`）會在輸入時固定色彩順序；`input_max_*` 欄位會限制執行階段將接受的動態輸入；調整大小/輸出尺寸會設定用於推論的張量大小；`normalize` 加上每個通道的 `mean`/`stddev` 常數會應用值縮放。正規化常數必須與模型訓練時使用的配方相符——不匹配的統計資料是最常見的低信度輸出原因。
 
-**C++：** 欄位位於 `Model::Options::preprocess` 下——`color_convert.input_format` 採用 `PreprocessColorFormat` 列舉，`normalize.enable` 是一個 `AutoFlag`，而 `normalize.mean` / `normalize.stddev` 是 `std::array<float, 3>`。
+**C++：** 欄位位於 `Model::Options::preprocess` 下——`color_convert.input_format` 採用 `PreprocessColorFormat` 列舉，`normalize.has_explicit_stats` 是一個 `bool`，而 `normalize.mean` / `normalize.stddev` 是 `std::array<float, 3>`。
 
-**Python：** 欄位位於 `ModelOptions.preprocess` 下——`color_convert.input_format` 採用 `PreprocessColorFormat` 列舉，`normalize.enable` 是一個 `AutoFlag`，常數是分配給 `normalize.mean` / `normalize.stddev` 的列表。
+**Python：** 欄位位於 `ModelOptions.preprocess` 下——`color_convert.input_format` 採用 `PreprocessColorFormat` 列舉，`normalize.has_explicit_stats` 是一個 `bool`，常數是分配給 `normalize.mean` / `normalize.stddev` 的列表。
 
 ### 建立模型 {#step-load-model}
 

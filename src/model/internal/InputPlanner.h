@@ -20,6 +20,7 @@ std::string resolve_resize_scaling_type(const ResizeSpec&);
 
 bool fixed_preprocess_arithmetic_requested(const PreprocessOptions&);
 bool antialiased_preprocess_resize_requested(const PreprocessOptions&);
+const char* requested_image_preprocess_option(const PreprocessOptions&);
 
 enum class RequiredPreprocessOp {
   Resize = 0,
