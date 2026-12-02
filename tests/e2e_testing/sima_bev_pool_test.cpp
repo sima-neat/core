@@ -4,6 +4,8 @@
 // builder or from SimaBEVPoolPlan's own output, v1 and v2.
 #include "../support/bevfusion_kernel_test_utils.h"
 
+#include <algorithm>
+
 namespace bt = bevfusion_test;
 namespace neat = bt::neat;
 namespace ref = bt::ref;
@@ -331,6 +333,48 @@ void rejections() {
                              "empty grid");
 }
 
+// A65: a V2 plan supplied after a V1 build reaches the kernel, which refuses it before writing.
+// The application sees inputs[2] and both formats (kernels#167, runner#64).
+void rejects_a_swapped_plan_of_the_other_format() {
+  auto c = int8_case();
+  const auto node_plan = [&](neat::SimaBEVPoolPlanFormat format, std::int64_t capacity) {
+    auto p = ref::bev_pool_plan_case();
+    p.options.format = format;
+    p.options.context_channels = static_cast<int>(c.channels);
+    p.options.input_dtype = neat::TensorDType::Int8;
+    p.options.plan_capacity_bytes = capacity;
+    return bt::plan_from_node(p.options, p.calibration);
+  };
+  // Complete plans of both formats at one capacity, so binding admits the swapped plan and
+  // the kernel reads its header.
+  const auto capacity =
+      static_cast<std::int64_t>(std::max(node_plan(neat::SimaBEVPoolPlanFormat::V1, 0).size(),
+                                         node_plan(neat::SimaBEVPoolPlanFormat::V2, 0).size()));
+  c.plan = node_plan(neat::SimaBEVPoolPlanFormat::V1, capacity);
+  c.options.plan_format = neat::SimaBEVPoolPlanFormat::Auto;
+  auto swapped = c;
+  swapped.plan = node_plan(neat::SimaBEVPoolPlanFormat::V2, capacity);
+  auto pipeline = bt::graph(neat::nodes::SimaBEVPool(c.options));
+  auto run = pipeline.build(inputs(c), bt::run_options());
+  std::string failure;
+  try {
+    check(run.run(inputs(c), bt::kTimeoutMs), c, "V1 frame before the swap");
+    (void)run.run(inputs(swapped), bt::kTimeoutMs);
+  } catch (const bt::Failure&) {
+    run.close();
+    throw;
+  } catch (const std::exception& e) {
+    failure = std::string(e.what()) + " " + run.last_error();
+  }
+  run.close();
+  bt::require(!failure.empty(), "a format 2 plan swapped into a V1 pool was pooled");
+  for (const std::string& needle :
+       {std::string(neat::error_codes::kKernelRequest), std::string("inputs[2]"),
+        std::string("BEVPool plan header records format 2; this call expects format 1")})
+    bt::require(failure.find(needle) != std::string::npos,
+                "swapped plan refusal without '" + needle + "': " + failure);
+}
+
 std::vector<std::string> scenarios() {
   std::vector<std::string> names{"int8_v1_channels_last"};
   if (!bt::on_ev74()) // EV74 admits channels-last context and bev only
@@ -344,6 +388,8 @@ std::vector<std::string> scenarios() {
   names.insert(names.end(),
                {"reuse_across_pushes", "retained_outputs_in_flight", "argmax_graph_handoff",
                 "retained_plan_handoff", "shared_offset_view", "rejects_invalid_requests"});
+  if (!bt::on_ev74()) // EV74's native entry reports only a status
+    names.push_back("rejects_a_swapped_plan_of_the_other_format");
   return names;
 }
 } // namespace
@@ -402,6 +448,9 @@ int main(int argc, char**) {
     suite.run("retained_plan_handoff", retained_plan_handoff);
     suite.run("shared_offset_view", shared_offset_view);
     suite.run("rejects_invalid_requests", rejections);
+    if (!bt::on_ev74())
+      suite.run("rejects_a_swapped_plan_of_the_other_format",
+                rejects_a_swapped_plan_of_the_other_format);
     suite.finish();
   });
 }
