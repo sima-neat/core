@@ -183,6 +183,23 @@ class PrepareModelBrowserFixtureTests(unittest.TestCase):
             "rf_detr_small_w8a8_w16a16_backbone_mpk.tar.gz, "
             "rf_detr_small_w8a8_w16a16_decoder_mpk.tar.gz", stderr)
 
+    def test_a_component_with_a_slash_is_a_zip_member(self):
+        cli, calls = self.counting_cli({
+            "clip_vit_b_16_w16a16_text_encoder_mpk.tar.gz": b"text",
+            "text_encoder/token_embeddings.npy": b"table",
+        })
+        code, stdout, stderr = self.run_main(
+            cli, "clip_vit_b_16", "w16a16",
+            ["--component", "text_encoder", "--component", "text_encoder/token_embeddings.npy"])
+        self.assertEqual(code, 0, stderr)
+        paths = [Path(line) for line in stdout.splitlines()]
+        self.assertEqual(paths, [
+            self.out / "clip_vit_b_16_w16a16_text_encoder_mpk.tar.gz",
+            self.out / "text_encoder" / "token_embeddings.npy",
+        ])
+        self.assertEqual([p.read_bytes() for p in paths], [b"text", b"table"])
+        self.assertEqual(calls.read_text().splitlines(), ["download"])
+
     def test_without_components_stdout_is_one_path(self):
         cli = self.cli_returning({"resnet_50_w8a8_mpk.tar.gz": MPK})
         code, stdout, stderr = self.run_main(cli)
