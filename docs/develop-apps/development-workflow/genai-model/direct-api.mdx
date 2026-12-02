@@ -175,14 +175,14 @@ reports whether the request kept a new cache. For streams, read these metrics
 from the final sample.
 
 The default is one slot. Requests without `cache_id` use the unnamed context,
-which counts toward the limit. A new ID at capacity raises `KVCacheCapacityError`.
+which counts toward the limit. A new ID at capacity raises `CacheCapacityError`.
 If the first request fails or is cancelled before saving reusable state, it
 releases the slot.
 
-With the model idle, call `kv_cache_count()` to check how many slots are
-assigned, `remove_kv_cache(cache_id)` to release one ID, or `clear_kv_caches()`
-to release all IDs. Slots allocate device memory on first use and keep it for
-reuse until the model is destroyed. `kv_cache_bytes_per_slot()` estimates the
+Call `cache_count()` to check how many slots are assigned, including during
+generation. With the model idle, call `remove_cache(cache_id)` to release one ID
+or `clear_caches()` to release all IDs. Slots allocate device memory on first use and keep it for
+reuse until the model is destroyed. `cache_bytes_per_slot()` estimates the
 target model's cache memory. For speculative decoding, also budget for the
 draft model's cache.
 

@@ -1,10 +1,10 @@
 #include "genai/GenAIInternal.h"
 
-#include <sima_lmm/image_processor.hpp>
-#include <sima_lmm/file_provider.hpp>
-#include <sima_lmm/mla_model.hpp>
-#include <sima_lmm/setup.hpp>
-#include <sima_lmm/utils.hpp>
+#include <sima_lmm/ImageProcessor.hpp>
+#include <sima_lmm/FileProvider.hpp>
+#include <sima_lmm/MlaModel.hpp>
+#include <sima_lmm/Setup.hpp>
+#include <sima_lmm/Utils.hpp>
 
 #include <spdlog/spdlog.h>
 
@@ -63,7 +63,7 @@ void ensure_llima_runtime_connected() {
   std::call_once(once, [] {
     simaai::llima::set_log_level(spdlog::level::warn);
     simaai::llima::connect_mla_rt({});
-    simaai::llima::MLAModelWithBuffer::read_env_vars();
+    simaai::llima::MlaModelWithBuffer::read_env_vars();
     simaai::llima::ImageProcessor::read_env_vars();
     simaai::llima::initialize_default_sample_files();
   });

@@ -14,9 +14,9 @@ if(SimaLMM_FOUND)
   unset(SIMANEAT_LLIMA_CLIENT_LINKS CACHE)
   check_cxx_source_compiles([=[
 #include <nlohmann/json.hpp>
-#include <sima_lmm/chat.hpp>
-#include <sima_lmm/vision_language_model.hpp>
-#include <sima_lmm/whisper_model.hpp>
+#include <sima_lmm/Chat.hpp>
+#include <sima_lmm/VisionLanguageModel.hpp>
+#include <sima_lmm/WhisperModel.hpp>
 // This executable is linked, never run. Referencing the public chat and generation methods from main
 // keeps --gc-sections/LTO from discarding the ABI check as unused code.
 int main(int argc, char** argv) {
@@ -34,10 +34,9 @@ int main(int argc, char** argv) {
     simaai::llima::TranscriptionOptions transcription;
     whisper.transcribe(argv[0], transcription);
     whisper.transcribe_from_pcm({}, 16000, transcription);
-    simaai::llima::VisionLanguageModel candidate(
-        argv[0], simaai::llima::ModelOptions{.max_cache_slots = 2});
-    return result.token_ids.empty() && candidate.cache_count() == 0 &&
-            candidate.cache_bytes_per_slot() > 0;
+    simaai::llima::VisionLanguageModel candidate(argv[0], {.max_cache_slots = 2});
+    return result.token_ids.empty() && candidate.get_cache_count() == 0 &&
+            candidate.get_cache_bytes_per_slot() > 0;
   }
   return 0;
 }

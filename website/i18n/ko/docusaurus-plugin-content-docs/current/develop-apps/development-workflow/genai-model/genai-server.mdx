@@ -148,7 +148,7 @@ OpenAI 또는 Ollama 호환 생성 요청에서 `"cache_id": "navigation"`을 `m
 | `POST /remove_cache` | `model`, `cache_id` | ID 하나를 해제합니다. |
 | `POST /clear_caches` | `model` | 모델의 모든 ID를 해제합니다. |
 
-애플리케이션도 `server.remove_kv_cache(served_name, cache_id)`, `server.clear_kv_caches(served_name)`, `server.kv_cache_count(served_name)`를 사용할 수 있습니다. 같은 `GenAIModel`의 별칭은 슬롯을 공유하며, 시작 시 워밍업은 기존 할당을 유지합니다.
+애플리케이션도 `server.remove_cache(served_name, cache_id)`, `server.clear_caches(served_name)`, `server.cache_count(served_name)`를 사용할 수 있습니다. 같은 `GenAIModel`의 별칭은 슬롯을 공유하며, 시작 시 워밍업은 기존 할당을 유지합니다.
 
 ## Ollama 호환 요청
 
@@ -241,6 +241,8 @@ curl http://<modalix-ip>:9998/stop \
 ```
 
 `model`을 생략하면 활성 상태의 모든 스트림이 취소됩니다. 이 HTTP 경로를 통해 활성 스트리밍 생성이 취소되지만, 동기 요청이 취소되거나 서버 프로세스가 중지되지는 않습니다. `server.start()`로 시작된 서버를 중지하려면 해당 서버를 소유한 애플리케이션에서 `server.stop()`을 호출합니다.
+
+OpenAI 호환 채팅 또는 텍스트 완성 스트림이 취소되면 `request_cancelled` 오류 이벤트에 이어 `[DONE]`이 전송됩니다.
 
 ## LoRA 어댑터 전환
 

@@ -99,7 +99,7 @@ RUN_TEST("unit_genai_header_compile_surface_test", ([] {
            result.tool_calls = message.tool_calls;
            token.tool_calls = message.tool_calls;
 
-           static_assert(std::is_base_of_v<std::runtime_error, KVCacheCapacityError>);
+           static_assert(std::is_base_of_v<std::runtime_error, CacheCapacityError>);
            static_assert(std::is_default_constructible_v<GenAIModelOptions>);
            static_assert(std::is_default_constructible_v<ImageList>);
            static_assert(std::is_move_constructible_v<GenerationStream>);
@@ -128,17 +128,17 @@ RUN_TEST("unit_genai_header_compile_surface_test", ([] {
            auto genai_stream = &GenAIModel::stream;
            auto vlm_set_lora = &VisionLanguageModel::set_lora;
            auto vlm_unset_lora = &VisionLanguageModel::unset_lora;
-           auto vlm_cache_count = &VisionLanguageModel::kv_cache_count;
-           auto vlm_remove_cache = &VisionLanguageModel::remove_kv_cache;
-           auto vlm_clear_caches = &VisionLanguageModel::clear_kv_caches;
+           auto vlm_cache_count = &VisionLanguageModel::cache_count;
+           auto vlm_remove_cache = &VisionLanguageModel::remove_cache;
+           auto vlm_clear_caches = &VisionLanguageModel::clear_caches;
            auto genai_set_lora = &GenAIModel::set_lora;
            auto genai_unset_lora = &GenAIModel::unset_lora;
-           auto genai_cache_count = &GenAIModel::kv_cache_count;
-           auto genai_remove_cache = &GenAIModel::remove_kv_cache;
-           auto genai_clear_caches = &GenAIModel::clear_kv_caches;
-           auto server_cache_count = &GenAIServer::kv_cache_count;
-           auto server_remove_cache = &GenAIServer::remove_kv_cache;
-           auto server_clear_caches = &GenAIServer::clear_kv_caches;
+           auto genai_cache_count = &GenAIModel::cache_count;
+           auto genai_remove_cache = &GenAIModel::remove_cache;
+           auto genai_clear_caches = &GenAIModel::clear_caches;
+           auto server_cache_count = &GenAIServer::cache_count;
+           auto server_remove_cache = &GenAIServer::remove_cache;
+           auto server_clear_caches = &GenAIServer::clear_caches;
            bool vision_language_rejected_null = false;
            try {
              (void)graphs::VisionLanguage(nullptr);

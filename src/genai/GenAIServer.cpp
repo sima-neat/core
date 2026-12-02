@@ -74,9 +74,13 @@ void set_error(httplib::Response& res, const std::string& message, int status) {
   set_json(res, {{"error", {{"message", message}, {"type", "invalid_request_error"}}}}, status);
 }
 
+nlohmann::json cancellation_error() {
+  return {{"error", {{"message", "Request was interrupted"}, {"type", "request_cancelled"}}}};
+}
+
 nlohmann::json generation_error(const std::exception& error) {
   nlohmann::json body = {{"error", {{"message", error.what()}, {"type", "invalid_request_error"}}}};
-  if (dynamic_cast<const KVCacheCapacityError*>(&error)) {
+  if (dynamic_cast<const CacheCapacityError*>(&error)) {
     body["error"]["type"] = "cache_capacity_error";
   } else if (dynamic_cast<const std::length_error*>(&error)) {
     body["error"]["code"] = "context_length_exceeded";
@@ -86,14 +90,14 @@ nlohmann::json generation_error(const std::exception& error) {
 
 std::string ollama_stream_error(const std::exception& error) {
   nlohmann::json body = {{"error", error.what()}, {"done", true}};
-  if (dynamic_cast<const KVCacheCapacityError*>(&error))
+  if (dynamic_cast<const CacheCapacityError*>(&error))
     body["code"] = "cache_capacity_error";
   return body.dump() + "\n";
 }
 
 void set_error(httplib::Response& res, const std::exception& error) {
   set_json(res, generation_error(error),
-           dynamic_cast<const KVCacheCapacityError*>(&error) ? 429
+           dynamic_cast<const CacheCapacityError*>(&error) ? 429
            : dynamic_cast<const std::length_error*>(&error)  ? 400
                                                              : 500);
 }
@@ -961,28 +965,28 @@ struct GenAIServer::Impl {
     return names;
   }
 
-  std::size_t kv_cache_count(const std::string& served_name) const {
+  std::size_t cache_count(const std::string& served_name) const {
     auto model = find_model(served_name);
     if (!model) {
       throw std::invalid_argument("Unknown model: " + served_name);
     }
-    return model->kv_cache_count();
+    return model->cache_count();
   }
 
-  bool remove_kv_cache(const std::string& served_name, const std::string& cache_id) {
+  bool remove_cache(const std::string& served_name, const std::string& cache_id) {
     auto model = find_model(served_name);
     if (!model) {
       throw std::invalid_argument("Unknown model: " + served_name);
     }
-    return model->remove_kv_cache(cache_id);
+    return model->remove_cache(cache_id);
   }
 
-  void clear_kv_caches(const std::string& served_name) {
+  void clear_caches(const std::string& served_name) {
     auto model = find_model(served_name);
     if (!model) {
       throw std::invalid_argument("Unknown model: " + served_name);
     }
-    model->clear_kv_caches();
+    model->clear_caches();
   }
 
   std::shared_ptr<GenAIModel> find_model(const std::string& served_name) const {
@@ -1285,7 +1289,7 @@ struct GenAIServer::Impl {
       }
 
       if (clear_all) {
-        model->clear_kv_caches();
+        model->clear_caches();
         set_json(res, {{"status", "ok"}, {"model", model_name}, {"cache_count", 0}});
         return;
       }
@@ -1295,7 +1299,7 @@ struct GenAIServer::Impl {
         return;
       }
       const auto cache_id = body.at("cache_id").get<std::string>();
-      const bool removed = model->remove_kv_cache(cache_id);
+      const bool removed = model->remove_cache(cache_id);
       set_json(
           res,
           {{"status", "ok"}, {"model", model_name}, {"cache_id", cache_id}, {"removed", removed}});
@@ -1349,6 +1353,10 @@ struct GenAIServer::Impl {
         handle_chat_stream(res, model_name, std::move(model), std::move(request));
       } else {
         const auto result = model->run(request);
+        if (result.finish_reason == "interrupted") {
+          set_json(res, cancellation_error(), 409);
+          return;
+        }
         const nlohmann::json message = chat_message_response(result);
         set_json(res, {{"id", make_completion_id("chatcmpl-")},
                        {"object", "chat.completion"},
@@ -1403,6 +1411,10 @@ struct GenAIServer::Impl {
         handle_completion_stream(res, model_name, std::move(model), std::move(request));
       } else {
         const auto result = model->run(request);
+        if (result.finish_reason == "interrupted") {
+          set_json(res, cancellation_error(), 409);
+          return;
+        }
         set_json(res, {{"id", make_completion_id("cmpl-")},
                        {"object", "text_completion"},
                        {"created", unix_time_s()},
@@ -1560,6 +1572,11 @@ struct GenAIServer::Impl {
             for (auto sample = stream.next(); sample.has_value(); sample = stream.next()) {
               const auto metrics = metrics_with_ttft_once(sample->metrics, ttft_sent);
               if (sample->is_final) {
+                if (sample->finish_reason == "interrupted") {
+                  write_sink(sink, "data: " + cancellation_error().dump() + "\n\ndata: [DONE]\n\n");
+                  sink.done();
+                  return true;
+                }
                 const auto final_chunk =
                     chat_chunk(model_name, completion_id, created, "",
                                choice_finish_reason(sample->finish_reason), metrics) +
@@ -1609,6 +1626,11 @@ struct GenAIServer::Impl {
             active_stream.attach(stream);
             for (auto sample = stream.next(); sample.has_value(); sample = stream.next()) {
               if (sample->is_final) {
+                if (sample->finish_reason == "interrupted") {
+                  write_sink(sink, "data: " + cancellation_error().dump() + "\n\ndata: [DONE]\n\n");
+                  sink.done();
+                  return true;
+                }
                 const auto final_chunk =
                     completion_chunk(model_name, completion_id, created, "",
                                      choice_finish_reason(sample->finish_reason), sample->metrics) +
@@ -2012,16 +2034,16 @@ std::vector<std::string> GenAIServer::model_names() const {
   return impl_->model_names();
 }
 
-std::size_t GenAIServer::kv_cache_count(const std::string& served_name) const {
-  return impl_->kv_cache_count(served_name);
+std::size_t GenAIServer::cache_count(const std::string& served_name) const {
+  return impl_->cache_count(served_name);
 }
 
-bool GenAIServer::remove_kv_cache(const std::string& served_name, const std::string& cache_id) {
-  return impl_->remove_kv_cache(served_name, cache_id);
+bool GenAIServer::remove_cache(const std::string& served_name, const std::string& cache_id) {
+  return impl_->remove_cache(served_name, cache_id);
 }
 
-void GenAIServer::clear_kv_caches(const std::string& served_name) {
-  impl_->clear_kv_caches(served_name);
+void GenAIServer::clear_caches(const std::string& served_name) {
+  impl_->clear_caches(served_name);
 }
 
 void GenAIServer::serve() {

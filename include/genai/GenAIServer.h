@@ -40,9 +40,9 @@ public:
   void add_model(std::string served_name, std::shared_ptr<GenAIModel> model);
   bool remove_model(const std::string& served_name);
   std::vector<std::string> model_names() const;
-  std::size_t kv_cache_count(const std::string& served_name) const;
-  bool remove_kv_cache(const std::string& served_name, const std::string& cache_id);
-  void clear_kv_caches(const std::string& served_name);
+  std::size_t cache_count(const std::string& served_name) const;
+  bool remove_cache(const std::string& served_name, const std::string& cache_id);
+  void clear_caches(const std::string& served_name);
 
   void serve();
   /**

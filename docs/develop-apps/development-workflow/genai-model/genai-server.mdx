@@ -190,9 +190,9 @@ Set `GenAIServerOptions.enable_cache_management` to enable these routes.
 | `POST /clear_caches` | `model` | Release all IDs for the model. |
 
 The owning application can perform the same operations with
-`server.remove_kv_cache(served_name, cache_id)`,
-`server.clear_kv_caches(served_name)`, and
-`server.kv_cache_count(served_name)`. Aliases of the same `GenAIModel` share its
+`server.remove_cache(served_name, cache_id)`,
+`server.clear_caches(served_name)`, and
+`server.cache_count(served_name)`. Aliases of the same `GenAIModel` share its
 slots, and startup warmup preserves existing assignments.
 
 ## Ollama-compatible requests
@@ -312,6 +312,8 @@ Omit `model` to cancel all active streams. This HTTP route cancels active
 streaming generation; it does not cancel synchronous requests or stop the
 server process. Call `server.stop()` from the owning application to stop a
 server started with `server.start()`.
+
+A cancelled OpenAI-compatible chat or text completion stream sends a `request_cancelled` error event followed by `[DONE]`.
 
 ## LoRA adapter switching
 

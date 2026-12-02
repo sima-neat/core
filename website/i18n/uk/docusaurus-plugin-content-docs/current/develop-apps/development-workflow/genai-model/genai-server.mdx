@@ -153,7 +153,7 @@ curl http://<modalix-ip>:9998/v1/chat/completions \
 | `POST /remove_cache` | `model`, `cache_id` | Звільнити один ID. |
 | `POST /clear_caches` | `model` | Звільнити всі ID моделі. |
 
-Застосунок також може викликати `server.remove_kv_cache(served_name, cache_id)`, `server.clear_kv_caches(served_name)` і `server.kv_cache_count(served_name)`. Псевдоніми одного `GenAIModel` використовують спільні слоти. Прогрів під час запуску зберігає наявні призначення.
+Застосунок також може викликати `server.remove_cache(served_name, cache_id)`, `server.clear_caches(served_name)` і `server.cache_count(served_name)`. Псевдоніми одного `GenAIModel` використовують спільні слоти. Прогрів під час запуску зберігає наявні призначення.
 
 ## Запити, сумісні з Ollama
 
@@ -254,6 +254,8 @@ curl http://<modalix-ip>:9998/stop \
 ```
 
 Пропустіть `model`, щоб скасувати всі активні потоки. Цей HTTP-маршрут скасовує активне потокове генерування; він не скасовує синхронні запити й не зупиняє процес сервера. Щоб зупинити сервер, запущений через `server.start()`, викличте `server.stop()` із застосунку, якому цей сервер належить.
+
+Скасований OpenAI-сумісний потік чату чи доповнення тексту надсилає подію помилки `request_cancelled`, а потім `[DONE]`.
 
 ## Перемикання адаптера LoRA
 

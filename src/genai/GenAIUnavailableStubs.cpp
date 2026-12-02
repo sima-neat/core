@@ -57,16 +57,16 @@ void GenAIModel::set_lora(const std::string&) {
 void GenAIModel::unset_lora() {
   throw_genai_unavailable();
 }
-std::size_t GenAIModel::kv_cache_count() const {
+std::size_t GenAIModel::cache_count() const {
   throw_genai_unavailable();
 }
-bool GenAIModel::remove_kv_cache(const std::string&) {
+bool GenAIModel::remove_cache(const std::string&) {
   throw_genai_unavailable();
 }
-void GenAIModel::clear_kv_caches() {
+void GenAIModel::clear_caches() {
   throw_genai_unavailable();
 }
-std::size_t GenAIModel::kv_cache_bytes_per_slot() const {
+std::size_t GenAIModel::cache_bytes_per_slot() const {
   throw_genai_unavailable();
 }
 GenerationResult GenAIModel::run(const GenerationRequest&) {
@@ -100,13 +100,13 @@ bool GenAIServer::remove_model(const std::string&) {
 std::vector<std::string> GenAIServer::model_names() const {
   throw_genai_unavailable();
 }
-std::size_t GenAIServer::kv_cache_count(const std::string&) const {
+std::size_t GenAIServer::cache_count(const std::string&) const {
   throw_genai_unavailable();
 }
-bool GenAIServer::remove_kv_cache(const std::string&, const std::string&) {
+bool GenAIServer::remove_cache(const std::string&, const std::string&) {
   throw_genai_unavailable();
 }
-void GenAIServer::clear_kv_caches(const std::string&) {
+void GenAIServer::clear_caches(const std::string&) {
   throw_genai_unavailable();
 }
 void GenAIServer::serve() {
@@ -162,16 +162,16 @@ void VisionLanguageModel::set_lora(const std::string&) {
 void VisionLanguageModel::unset_lora() {
   throw_genai_unavailable();
 }
-std::size_t VisionLanguageModel::kv_cache_count() const {
+std::size_t VisionLanguageModel::cache_count() const {
   throw_genai_unavailable();
 }
-bool VisionLanguageModel::remove_kv_cache(const std::string&) {
+bool VisionLanguageModel::remove_cache(const std::string&) {
   throw_genai_unavailable();
 }
-void VisionLanguageModel::clear_kv_caches() {
+void VisionLanguageModel::clear_caches() {
   throw_genai_unavailable();
 }
-std::size_t VisionLanguageModel::kv_cache_bytes_per_slot() const {
+std::size_t VisionLanguageModel::cache_bytes_per_slot() const {
   throw_genai_unavailable();
 }
 std::size_t VisionLanguageModel::cached_image_count() const {

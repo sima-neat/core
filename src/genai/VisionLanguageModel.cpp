@@ -2,10 +2,10 @@
 #include "genai/GenAIInternal.h"
 #include "genai/internal/ModelOperations.h"
 
-#include <sima_lmm/chat.hpp>
-#include <sima_lmm/reasoning_parser.hpp>
-#include <sima_lmm/tool_call_parser.hpp>
-#include <sima_lmm/vision_language_model.hpp>
+#include <sima_lmm/Chat.hpp>
+#include <sima_lmm/ReasoningParser.hpp>
+#include <sima_lmm/ToolCallParser.hpp>
+#include <sima_lmm/VisionLanguageModel.hpp>
 
 #include <atomic>
 #include <limits>
@@ -86,10 +86,10 @@ Json message_content(const ChatMessage& message, std::size_t image_count) {
   return content;
 }
 
-std::string finish_reason(llima::ChatResult::Finish finish, bool tool_calls) {
-  if (finish == llima::ChatResult::Finish::Cancelled)
+std::string finish_reason(llima::FinishReason finish, bool tool_calls) {
+  if (finish == llima::FinishReason::Cancelled)
     return "interrupted";
-  if (finish == llima::ChatResult::Finish::Length)
+  if (finish == llima::FinishReason::Length)
     return "length";
   return tool_calls ? "tool_calls" : "stop";
 }
@@ -104,17 +104,14 @@ struct VisionLanguageModel::Impl {
 
     internal::ensure_llima_runtime_connected();
     runtime = std::make_unique<llima::VisionLanguageModel>(
-        info.root, llima::ModelOptions{.file_provider = std::move(context.files),
+        info.root, llima::ModelOptions{.files = std::move(context.files),
                                        .max_cache_slots = context.options.max_cache_slots});
     if (info.draft_root) {
-      llima::VisionLanguageModel draft(
-          *info.draft_root,
-          llima::ModelOptions{.file_provider = std::move(context.draft_files),
-                              .max_cache_slots = context.options.max_cache_slots});
+      llima::VisionLanguageModel draft(*info.draft_root, {.files = std::move(context.draft_files)});
       runtime->set_draft_vlm(&draft);
     }
-    tool_call_format = runtime->tool_call_format();
-    reasoning_format = llima::reasoning_format_for_model(runtime->model_type());
+    tool_call_format = runtime->get_tool_call_format();
+    reasoning_format = llima::get_reasoning_format_for_model(runtime->get_model_type());
   }
 
   void validate_thinking_request(const GenerationRequest& request) const {
@@ -130,7 +127,7 @@ struct VisionLanguageModel::Impl {
   llima::ChatResult generate(const GenerationRequest& request, llima::GenerationOptions options) {
     if (!operations.lock(options.stop)) {
       llima::ChatResult cancelled;
-      cancelled.finish = llima::ChatResult::Finish::Cancelled;
+      cancelled.finish = llima::FinishReason::Cancelled;
       return cancelled;
     }
     std::lock_guard lock(operations, std::adopt_lock);
@@ -154,8 +151,7 @@ struct VisionLanguageModel::Impl {
       chat.set_tools(request.tools);
 
     auto messages = Json::array();
-    std::vector<cv::Mat> images;
-    std::optional<std::size_t> cached_at;
+    std::vector<llima::ImageInput> images;
     for (const auto& message : internal::build_text_messages(request)) {
       if ((!message.images.empty() || message.use_cached_images) && !info.accepts_image)
         throw std::runtime_error(
@@ -163,31 +159,20 @@ struct VisionLanguageModel::Impl {
       if (message.use_cached_images) {
         if (cached_images.empty())
           throw std::runtime_error("GenerationRequest requested cached images but none are cached");
-        cached_at = images.size();
+        images.insert(images.end(), cached_images.begin(), cached_images.end());
       }
       for (const auto& tensor : message.images.tensors())
-        images.push_back(require_genai_rgb_image_tensor(tensor));
+        images.emplace_back(require_genai_rgb_image_tensor(tensor));
       const auto count = message.use_cached_images ? cached_images.size() : message.images.size();
       messages.push_back(make_llima_message(message, message_content(message, count)));
     }
     chat.set_messages(std::move(messages));
+    options.images = images;
 
-    // LLiMa takes images in placeholder order. Raw images after the cached turn are encoded
-    // first, so every image from the cached turn onwards reaches LLiMa encoded.
-    const auto raw_count = cached_at.value_or(images.size());
-    std::vector<llima::ImageInput> ordered(images.begin(), images.begin() + raw_count);
-    if (cached_at) {
-      ordered.insert(ordered.end(), cached_images.begin(), cached_images.end());
-      if (*cached_at < images.size()) {
-        auto suffix = runtime->encode_images(std::span<const cv::Mat>(images).subspan(*cached_at));
-        ordered.insert(ordered.end(), suffix.begin(), suffix.end());
-      }
-    }
-    options.images = ordered;
     try {
       return runtime->generate(chat, options);
     } catch (const llima::CacheCapacityError& e) {
-      throw KVCacheCapacityError(e.what());
+      throw CacheCapacityError(e.what());
     }
   }
 
@@ -286,13 +271,11 @@ bool VisionLanguageModel::supports_thinking() const {
 void VisionLanguageModel::warmup(const GenerationRequest& request) {
   std::lock_guard lock(impl_->operations);
   auto& runtime = *impl_->runtime;
-  if (runtime.cache_count() != 0)
+  if (runtime.get_cache_count() != 0)
     return;
   // All slots are unassigned and no other caller can claim one until we return.
-  llima::GenerationOptions options;
-  options.callbacks.text = [](const std::string&, bool, bool) {};
   try {
-    (void)impl_->generate_locked(request, std::move(options));
+    (void)impl_->generate_locked(request, {});
   } catch (...) {
     runtime.clear_caches();
     throw;
@@ -321,29 +304,26 @@ void VisionLanguageModel::unset_lora() {
   impl_->runtime->unset_reloc();
 }
 
-std::size_t VisionLanguageModel::kv_cache_count() const {
-  std::unique_lock lock(impl_->operations, std::try_to_lock);
-  if (!lock.owns_lock())
-    throw internal::KVCacheBusyError("KV cache control requires an idle model");
-  return impl_->runtime->cache_count();
+std::size_t VisionLanguageModel::cache_count() const {
+  return impl_->runtime->get_cache_count();
 }
 
-bool VisionLanguageModel::remove_kv_cache(const std::string& cache_id) {
+bool VisionLanguageModel::remove_cache(const std::string& cache_id) {
   std::unique_lock lock(impl_->operations, std::try_to_lock);
   if (!lock.owns_lock())
     throw internal::KVCacheBusyError("KV cache control requires an idle model");
   return impl_->runtime->remove_cache(cache_id);
 }
 
-void VisionLanguageModel::clear_kv_caches() {
+void VisionLanguageModel::clear_caches() {
   std::unique_lock lock(impl_->operations, std::try_to_lock);
   if (!lock.owns_lock())
     throw internal::KVCacheBusyError("KV cache control requires an idle model");
   impl_->runtime->clear_caches();
 }
 
-std::size_t VisionLanguageModel::kv_cache_bytes_per_slot() const {
-  return impl_->runtime->cache_bytes_per_slot();
+std::size_t VisionLanguageModel::cache_bytes_per_slot() const {
+  return impl_->runtime->get_cache_bytes_per_slot();
 }
 
 std::size_t VisionLanguageModel::cached_image_count() const {

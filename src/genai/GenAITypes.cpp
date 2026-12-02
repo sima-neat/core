@@ -211,7 +211,8 @@ void GenerationStream::Producer::finish(std::string finish_reason,
     if (generated_tokens.has_value()) {
       impl_.metrics.generated_tokens = *generated_tokens;
     }
-    if (!finish_reason.empty() && impl_.finish_reason != "length") {
+    if (finish_reason == "interrupted" ||
+        (!finish_reason.empty() && impl_.finish_reason != "length")) {
       impl_.finish_reason = std::move(finish_reason);
     }
     if (impl_.finish_reason.empty()) {

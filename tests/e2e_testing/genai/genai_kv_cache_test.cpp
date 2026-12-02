@@ -45,7 +45,7 @@ void check_http(const std::shared_ptr<GenAIModel>& model) {
       break;
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
   }
-  require(server.kv_cache_count("llm") == 0, "Server warmup retained an assigned slot");
+  require(server.cache_count("llm") == 0, "Server warmup retained an assigned slot");
   auto post = [&](const std::string& route, const Json& body, int status) {
     const auto response = client.Post(route, body.dump(), "application/json");
     require(response && response->status == status, "Unexpected HTTP status for " + route);
@@ -75,15 +75,41 @@ void check_http(const std::shared_ptr<GenAIModel>& model) {
           "Ollama capacity failure did not finish with a typed error");
   post("/remove_cache", {{"model", 42}, {"cache_id", "a"}}, 400);
   post("/clear_caches", {{"model", nullptr}}, 400);
-  require(server.kv_cache_count("llm") == 2, "Invalid cache requests changed associations");
+  require(server.cache_count("llm") == 2, "Invalid cache requests changed associations");
   post("/remove_cache", {{"model", "llm"}, {"cache_id", "a"}}, 200);
-  require(server.kv_cache_count("alias") == 1, "HTTP removal did not release a slot");
+  require(server.cache_count("alias") == 1, "HTTP removal did not release a slot");
   require(post("/remove_cache", {{"model", "llm"}, {"cache_id", "a"}}, 200).at("removed") == false,
           "Removal should be idempotent");
   request["cache_id"] = "";
   post("/v1/completions", request, 400);
   post("/clear_caches", {{"model", "alias"}}, 200);
-  require(server.kv_cache_count("llm") == 0, "HTTP clear retained cache associations");
+  require(server.cache_count("llm") == 0, "HTTP clear retained cache associations");
+
+  std::optional<httplib::Result> streaming;
+  std::jthread reader([&] {
+    httplib::Client stream_client("127.0.0.1", port);
+    stream_client.set_read_timeout(120, 0);
+    const Json body = {{"model", "llm"}, {"stream", true}, {"max_tokens", 256},
+                       {"messages", {{{"role", "user"},
+                                      {"content", "Count from 1 to 1000, writing every number."}}}}};
+    streaming.emplace(stream_client.Post("/v1/chat/completions", body.dump(), "application/json"));
+  });
+  bool stopped = false;
+  for (int attempt = 0; attempt < 100 && !stopped; ++attempt) {
+    stopped = post("/stop", {{"model", "llm"}}, 200).at("cancelled_streams") == 1;
+    if (!stopped)
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  reader.join();
+  require(stopped && streaming && *streaming && (*streaming)->status == 200,
+          "HTTP stop did not cancel an active stream");
+  const auto& cancelled_body = (*streaming)->body;
+  const auto cancellation = cancelled_body.find("request_cancelled");
+  require(cancellation != std::string::npos &&
+              cancelled_body.find("data: [DONE]", cancellation) != std::string::npos,
+          "OpenAI SSE cancellation did not send an error followed by completion");
+  require(server.cache_count("llm") == 0, "Cancelled stream retained an assigned cache");
+
   server.stop();
   GenerationRequest existing;
   existing.prompt = "Say hello.";
@@ -94,7 +120,7 @@ void check_http(const std::shared_ptr<GenAIModel>& model) {
   model->run(existing);
   server.add_model("llm", model);
   server.start();
-  require(server.kv_cache_count("llm") == 2, "Startup changed pre-existing associations");
+  require(server.cache_count("llm") == 2, "Startup changed pre-existing associations");
   require(model->run(existing).metrics.cached_prompt_tokens > 0,
           "Startup invalidated a pre-existing prompt context");
   server.stop();
@@ -109,7 +135,7 @@ void check_http(const std::shared_ptr<GenAIModel>& model) {
   }
   auto disabled = client.Post("/clear_caches", R"({"model":"llm"})", "application/json");
   require(disabled && disabled->status == 404, "Cache management was enabled by default");
-  require(default_server.kv_cache_count("llm") == 2, "Disabled route changed cache state");
+  require(default_server.cache_count("llm") == 2, "Disabled route changed cache state");
   default_server.stop();
 }
 } // namespace
@@ -133,7 +159,7 @@ int main() {
     } catch (const std::length_error&) {
       bad_budget = true;
     }
-    require(bad_budget && model->kv_cache_count() == 0, "Invalid first use claimed a slot");
+    require(bad_budget && model->cache_count() == 0, "Invalid first use claimed a slot");
     auto b = a;
     b.prompt = "What is the capital of France?";
     b.cache_id = "b";
@@ -150,6 +176,7 @@ int main() {
     std::string text;
     bool final = false;
     while (const auto sample = stream.next()) {
+      require(model->cache_count() == 2, "Cache count was unavailable during streaming");
       text += sample->text;
       if (sample->is_final) {
         final = true;
@@ -163,17 +190,17 @@ int main() {
     bool typed = false;
     try {
       model->run(excess);
-    } catch (const KVCacheCapacityError&) {
+    } catch (const CacheCapacityError&) {
       typed = true;
     }
     require(typed, "Direct API lost the capacity exception type");
-    require(model->kv_cache_count() == 2 && model->kv_cache_bytes_per_slot() > 0,
+    require(model->cache_count() == 2 && model->cache_bytes_per_slot() > 0,
             "Cache count or memory accounting incorrect");
-    require(model->remove_kv_cache("a"), "Direct removal failed");
+    require(model->remove_cache("a"), "Direct removal failed");
     a.cache_id.reset();
     require(model->run(a).metrics.cache_created, "Legacy context did not acquire released slot");
-    require(model->kv_cache_count() == 2, "Legacy context bypassed slot accounting");
-    model->clear_kv_caches();
+    require(model->cache_count() == 2, "Legacy context bypassed slot accounting");
+    model->clear_caches();
 #if defined(SIMA_WITH_OPENCV)
     if (model->accepts_image()) {
       GenerationRequest image;
@@ -207,7 +234,7 @@ int main() {
       const auto unchanged = model->run(image);
       require(unchanged.text == blue_result.text && unchanged.metrics.cached_prompt_tokens > 0,
               "Changing one image context invalidated another");
-      model->clear_kv_caches();
+      model->clear_caches();
       std::cout << "GENAI_KV_CACHE_IMAGE result=PASS\n";
     }
 #endif
