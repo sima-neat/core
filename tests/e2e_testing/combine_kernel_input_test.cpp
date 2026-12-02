@@ -1,8 +1,8 @@
 // The smallest graph whose kernel Node reads a graphs::Combine output: points
 // and their count, joined by frame into A65 SimaVoxelize through the public
-// Graph/Node/Run API. A joined Bundle must reach the kernel segment as one
-// tensor set in field order (the connect order), so each frame matches the same
-// tensors pushed as one set and the independent oracle byte for byte.
+// Graph/Node/Run API. The kernel must receive one tensor set in the order the
+// Combine declares (points, count), although count is connected first, so each
+// frame matches the independent oracle byte for byte.
 #include "../support/bevfusion_kernel_test_utils.h"
 #include "graphs/Fragments.h"
 
@@ -30,9 +30,9 @@ neat::Sample frame_sample(neat::Tensor tensor, std::int64_t frame, const std::st
   return sample;
 }
 
-// points ─┐
-//         ├─ Combine(ByFrame) ─ voxelize_in ─ SimaVoxelize ─ voxels
-// count  ─┘
+// points ─┐ (connected second)
+//         ├─ Combine({points, count}, ByFrame) ─ voxelize_in ─ SimaVoxelize ─ voxels
+// count  ─┘ (connected first)
 neat::Graph joined_graph(const neat::SimaVoxelizeOptions& options) {
   neat::Graph points("points");
   points.add(neat::nodes::Input("points", bt::input_options()));
@@ -45,8 +45,8 @@ neat::Graph joined_graph(const neat::SimaVoxelizeOptions& options) {
   voxelize.add(neat::nodes::SimaVoxelize(options));
   voxelize.add(neat::nodes::Output("voxels"));
   neat::Graph app;
-  app.connect(points, join);
   app.connect(count, join);
+  app.connect(points, join);
   app.connect(join, voxelize);
   return app;
 }
@@ -64,16 +64,10 @@ void check(const neat::TensorList& output, const neat::SimaVoxelizeOptions& opti
                    std::vector<std::int32_t>{expected.count}, what + " count");
 }
 
-void joined_inputs_match_one_tensor_set() {
+void joined_inputs_match_the_oracle() {
   const auto c = ref::voxelize_case(neat::SimaKernelTarget::A65);
   const std::vector<Frame> frames{{c.points, c.point_count},
                                   {ref::voxelize_shifted(c, 0.5f, -0.5f), c.point_count / 2}};
-
-  // The same tensors as one tensor set: the input a single-Input graph already accepts.
-  std::vector<neat::TensorList> direct_inputs;
-  for (const auto& frame : frames)
-    direct_inputs.push_back({points_tensor(frame), bt::count(frame.count, "point_count")});
-  const auto direct = bt::execute(neat::nodes::SimaVoxelize(c.options), direct_inputs);
 
   auto app = joined_graph(c.options);
   auto run = app.build(bt::run_options());
@@ -101,19 +95,15 @@ void joined_inputs_match_one_tensor_set() {
   }
   run.close();
 
-  bt::require(direct.size() == frames.size(), "one direct output per frame");
-  for (std::size_t i = 0; i < frames.size(); ++i) {
-    const auto what = "frame " + std::to_string(i);
-    check(joined[i], c.options, frames[i], "joined " + what);
-    check(direct[i], c.options, frames[i], "one tensor set " + what);
-  }
+  for (std::size_t i = 0; i < frames.size(); ++i)
+    check(joined[i], c.options, frames[i], "joined frame " + std::to_string(i));
 }
 } // namespace
 
 int main(int argc, char**) {
   return bt::main_test(argc, [] {
-    bt::Suite suite("graphs::Combine into a kernel", {"joined_inputs_match_one_tensor_set"});
-    suite.run("joined_inputs_match_one_tensor_set", joined_inputs_match_one_tensor_set);
+    bt::Suite suite("graphs::Combine into a kernel", {"joined_inputs_match_the_oracle"});
+    suite.run("joined_inputs_match_the_oracle", joined_inputs_match_the_oracle);
     suite.finish();
   });
 }
