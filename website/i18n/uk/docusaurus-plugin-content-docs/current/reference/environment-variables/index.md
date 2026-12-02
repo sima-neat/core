@@ -119,7 +119,7 @@ slug: /reference/environment-variables
 - `SIMA_INPUTSTREAM_PREFLIGHT_RUN=1` — попередній запуск для InputStream.
 - `SIMA_SAMPLE_DEBUG=1` — журналювати перетворення зразків.
 - `SIMA_SAMPLE_BYTES=1` — журналювати розміри зразків у байтах.
-- `SIMA_SAMPLE_FORCE_BUNDLE=1` — примусово видавати вихід у форматі bundle для налагодження.
+- `SIMA_SAMPLE_FORCE_BUNDLE=1` — примусово видавати вихід у вигляді набору для налагодження.
 - `SIMA_NEAT_CAPS_TRACE=1` — трасувати виведення caps для Tensor.
 
 ## Попередня обробка / Detess / з’єднання
@@ -220,11 +220,11 @@ slug: /reference/environment-variables
   пакетів, встановлених на DevKit, разом із вибраним переліком пакетів. Не створюйте цей базовий
   стан заново зі стану після встановлення.
 
-Про вибір груп фікстур і профілі встановлених пакетів див. [Вимоги до тестування](../../develop-apps/contribute/build-test/test_requirements.md).
+Про профілі встановлених пакетів див. [Вимоги до тестування](../../develop-apps/contribute/build-test/test_requirements.md).
 
 ## Стан хоста й карт PCIe
 
-`NEAT_PCIE_SSH_USER` задає користувача SSH на карті (типово `sima`). `NEAT_PCIE_SSH_KEY` задає приватний ключ (типово `~/.ssh/sima_neat_pcie_ed25519`). В Ubuntu наявна конфігурація SSH і автентифікація через агент лишаються доступними. У Windows, якщо цей файл ключа існує, OpenSSH пропонує лише його та ключі, зазначені в `IdentityFile` конфігурації SSH, але не ключі ssh-agent. `--offline` пропускає перевірку оновлень через інтернет, але все одно опитує під’єднані карти через локальний SSH. Під час визначення стану хоста PCIe оновлення артефактів не перевіряються; щоб оновити пакет хоста, використовуйте `sima-cli neat install core/pciehost/<distro>/<arch>@<ref>`. `neat update` не оновлює карти PCIe.
+`NEAT_PCIE_SSH_USER` задає користувача SSH на карті (за замовчуванням `sima`). `NEAT_PCIE_SSH_KEY` задає приватний ключ (за замовчуванням `~/.ssh/sima_neat_pcie_ed25519`). В Ubuntu наявна конфігурація SSH і автентифікація через агент лишаються доступними. У Windows, якщо цей файл ключа існує, OpenSSH пропонує лише його та ключі, зазначені в `IdentityFile` конфігурації SSH, але не ключі ssh-agent. `--offline` пропускає перевірку оновлень через інтернет, але все одно опитує під’єднані карти через локальний SSH. Під час визначення стану хоста PCIe оновлення артефактів не перевіряються; щоб оновити пакет хоста, використовуйте `sima-cli neat install core/pciehost/<distro>/<arch>@<ref>`. `neat update` не оновлює карти PCIe.
 
 ## Середовище виконання хоста PCIe у Windows
 
