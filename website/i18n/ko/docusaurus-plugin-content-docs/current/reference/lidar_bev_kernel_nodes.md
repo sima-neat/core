@@ -84,28 +84,23 @@ Python에서도 같은 옵션 형식과 `pyneat.nodes.sima_voxelize`,
   양자화가 0.0에 할당하는 INT8 코드여야 합니다. INT8 캔버스 바이트는 조밀한 NHWC
   순서입니다.
 - **SimaBEVPoolPlan**은 절두체(`xs`, `ys`, `ds`)와 격자(`bx`, `dx`, `nx`)를
-  체크포인트의 뷰 변환에서 가져옵니다. 기본값인 `SimaBEVPoolPlanFormat::V2`는 캐시
-  로드를 계획한 작업 타일에 점을 배치합니다. A65에서 더 빠르게 풀링하고 EV74의 유일한
-  빠른 경로이며, `context_channels`(소비하는 `SimaBEVPool` 컨텍스트의 채널 수 `C`)가
-  필요합니다. 지정하지 않으면 빌드가 `misconfig.kernel_request`로 실패합니다. `C`를
-  전달하는 그래프 입력이 없으므로 직접 설정하세요. 점을 BEV 셀별로 묶는
-  `SimaBEVPoolPlanFormat::V1`은 매 프레임 계획을 다시 만드는 A65 파이프라인(V1 생성이
-  약 2배 빠름)이거나, 형상이 V2 한도를 넘는다고 승인 단계가 보고할 때만 선택하세요.
-  기본적으로 `P`는 최악의 경우 계획 크기이며, 계획이 사용한 길이를 넘는 바이트는
-  쓰지 않습니다.
+  체크포인트의 뷰 변환에서 가져옵니다. 기본값인 `SimaBEVPoolPlanFormat::V2`는 A65에서 더
+  빠르게 풀링하고 EV74의 유일한 빠른 경로입니다. `context_channels`는 소비하는
+  `SimaBEVPool` 컨텍스트의 채널 수 `C`로 설정하세요. V2는 이 값으로 캐시 크기를 정하므로,
+  지정하지 않으면 빌드가 `misconfig.kernel_request`로 실패합니다. `V1`은 매 프레임 계획을
+  다시 만드는 A65 파이프라인(V1 생성이 약 2배 빠름)이거나, 형상이 V2 한도를 넘는다고 승인
+  단계가 보고할 때만 선택하세요. 기본적으로 `P`는 최악의 경우 계획 크기이며, 계획이 사용한
+  길이를 넘는 바이트는 쓰지 않습니다.
 - **SimaBEVPool**은 각 셀의 계획 점에 대해 `depth x context`를 합하고, 그 합을
-  `quantization`으로 양자화합니다. `cells`는 계획의 `nx`로 설정합니다. `plan_format`은 설정하지
-  마세요. 노드는 `SimaBEVPoolPlan`이 쓴 계획 헤더가 기록한 형식을 사용하므로
-  `SimaBEVPoolPlan`에서 `V1`을 고르는 것으로 충분합니다. 헤더는 빌드 입력 텐서에서 읽으며,
-  `SimaBEVPoolPlan`이 `graphs::Combine`을 통해 풀에 입력되는 경우에는 처음 결합된 프레임에서
-  읽습니다. 이때 풀의 입력은 Combine 순서대로 놓인 각 필드의 텐서이며, 노드는 그 프레임에서
-  빌드됩니다. 읽을 수 있는 계획 헤더가 없으면 노드는 `V2`로 빌드됩니다. 계획 헤더와 모순되는
-  명시적 `plan_format`은 두 형식을 모두 밝히며 `misconfig.kernel_request`로 거부됩니다.
-  `Graph::build`에서 거부되며, 결합된 계획이면 처음 결합된 프레임에서 거부됩니다. 빌드 후
-  전달하는 계획(프레임 사이에 교체하는 계획 포함)은 노드의 형식이어야 하며, 다른 형식의 계획은
-  출력을 쓰기 전에 거부됩니다(A65에서는 `misconfig.kernel_request`, EV74는 실행 실패만 보고).
-  또한 노드를 빌드한 계획보다 작으면 안 되며, 더 작은 계획은 바인딩에서
-  `runtime.kernel_binding`으로 거부됩니다. INT8 입력이면
+  `quantization`으로 양자화합니다. `cells`는 계획의 `nx`로 설정합니다. `plan_format`은
+  `Auto`로 두세요. 노드는 연결된 `SimaBEVPoolPlan` 또는 빌드 입력 텐서에 있는 계획의 형식을
+  사용하므로 `SimaBEVPoolPlan`에서 `V1`을 고르는 것으로 충분합니다. 둘 다 없으면 `V2`로
+  빌드됩니다. 이와 다른 명시적 `plan_format`이 있으면 `Graph::build`가 두 형식을 모두 밝히며
+  `misconfig.kernel_request`로 실패합니다. 빌드 후 전달하는 계획(프레임 사이에 교체하는 계획
+  포함)은 노드를 빌드한 형식이어야 하고, 빌드에 쓴 계획보다 작으면 안 됩니다. 더 작은 계획은
+  바인딩에서 `runtime.kernel_binding`으로 거부됩니다. 다른 형식의 계획은 출력을 쓰기 전에
+  거부되며, A65에서는 `inputs[2]`와 두 형식을 밝히는 `misconfig.kernel_request`, EV74에서는
+  실행 실패가 됩니다. INT8 입력이면
   `quantization.multiplier`를
   `depth_scale * context_scale / output_scale`로 설정합니다. 기본값인
   `SimaBEVPoolStorage::ChannelsLast`에서는 입력이 카메라 모델이 출력하는 그대로

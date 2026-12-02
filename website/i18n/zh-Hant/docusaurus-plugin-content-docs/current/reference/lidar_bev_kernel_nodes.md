@@ -80,24 +80,19 @@ Python 提供相同的選項型別，以及 `pyneat.nodes.sima_voxelize`、
   特徵模型輸出的 `[1,M,1,C]`。`C` 必須是 16 的倍數。空白格存放 `zero_point`，此值必須是
   讀取畫布的模型其輸入量化對應到 0.0 的 INT8 代碼。INT8 畫布的位元組採用密集的 NHWC 順序。
 - **SimaBEVPoolPlan** 從檢查點的視角轉換取得視錐（`xs`、`ys`、`ds`）與網格（`bx`、`dx`、
-  `nx`）。預設的 `SimaBEVPoolPlanFormat::V2` 將各點排入已規劃快取載入的工作分塊；它在 A65
-  上彙集更快，也是 EV74 唯一的快速路徑，並需要 `context_channels`，即使用此計畫的
-  `SimaBEVPool` 之 context 通道數 `C`。未設定時建置會以 `misconfig.kernel_request` 失敗；
-  沒有任何圖輸入會帶入 `C`，因此請自行設定。依 BEV 格子分組各點的
-  `SimaBEVPoolPlanFormat::V1`，只在每幀重建計畫的 A65 管線（V1 建置約快兩倍），或准入回報
-  幾何超出 V2 限制時才選用。根據預設，`P` 是最壞情況的計畫大小；計畫實際使用長度之後的
-  位元組不會寫入。
+  `nx`）。預設的 `SimaBEVPoolPlanFormat::V2` 在 A65 上彙集更快，也是 EV74 唯一的快速路徑。
+  請將 `context_channels` 設為使用此計畫的 `SimaBEVPool` 之 context 通道數 `C`：V2 依此決定
+  快取大小，未設定時建置會以 `misconfig.kernel_request` 失敗。只在每幀重建計畫的 A65 管線
+  （V1 建置約快兩倍），或准入回報幾何超出 V2 限制時才選用 `V1`。根據預設，`P` 是最壞情況的
+  計畫大小；計畫實際使用長度之後的位元組不會寫入。
 - **SimaBEVPool** 針對每個格子的計畫點加總 `depth x context`，再以 `quantization` 量化總和。
-  請將 `cells` 設為計畫的 `nx`，並讓 `plan_format` 保持未設定：節點會採用計畫標頭記錄的格
-  式（即 `SimaBEVPoolPlan` 寫入的格式），因此只需在 `SimaBEVPoolPlan` 上選擇 `V1`。節點從
-  建置的輸入張量讀取標頭；若 `SimaBEVPoolPlan` 經由 `graphs::Combine` 提供給池化節點，則
-  從第一個合併的影格讀取，此時池化節點的輸入是依 Combine 順序排列的各欄位張量，節點也在該
-  影格上建置。沒有可讀取的計畫標頭時，節點會以 `V2` 建置。與計畫標頭矛盾的明確 `plan_format`
-  會以 `misconfig.kernel_request` 被拒絕，並列出兩種格式：於 `Graph::build` 時，或合併計
-  畫於第一個合併的影格時。建置後才提供的計畫（包括在影格之間替換的計畫）必須是節點的格式；
-  其他格式的計畫會在寫入任何輸出前被拒絕（A65 回報 `misconfig.kernel_request`，EV74 只回
-  報執行失敗）。它也不得小於建置節點時所用的計畫：較小的計畫會在繫結時以 `runtime.kernel_binding`
-  被拒絕。INT8 輸入時將 `quantization.multiplier` 設為 `depth_scale * context_scale / output_scale`。使用預設的
+  請將 `cells` 設為計畫的 `nx`，並讓 `plan_format` 保持 `Auto`：節點會採用所連接的
+  `SimaBEVPoolPlan`，或建置輸入張量中計畫的格式，因此只需在 `SimaBEVPoolPlan` 上選擇 `V1`；
+  兩者皆無時以 `V2` 建置。與其不符的明確 `plan_format` 會使 `Graph::build` 以
+  `misconfig.kernel_request` 失敗，並列出兩種格式。建置後才提供的計畫（包括在影格之間替換的
+  計畫）必須是節點建置時的格式，且不得小於建置時的計畫。較小的計畫會在繫結時以
+  `runtime.kernel_binding` 被拒絕。其他格式的計畫會在寫入任何輸出前被拒絕：A65 回報列出
+  `inputs[2]` 與兩種格式的 `misconfig.kernel_request`，EV74 回報執行失敗。INT8 輸入時將 `quantization.multiplier` 設為 `depth_scale * context_scale / output_scale`。使用預設的
   `SimaBEVPoolStorage::ChannelsLast` 時，輸入會以相機模型產生的 `[N,fH,fW,D]` 與
   `[N,fH,fW,C]` 形式傳入。輸出會以帶有通道在後步幅的邏輯形狀 `[1,nZ*C,nX,nY]` 發布，
   因此其位元組為 NHWC `[1,nX,nY,nZ*C]`。`SimaBEVPoolStorage::Contiguous` 使用

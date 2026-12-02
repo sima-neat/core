@@ -85,30 +85,24 @@ checked when the graph is built.
   code that the consuming model's input quantization assigns to 0.0. An INT8
   canvas's bytes are in dense NHWC order.
 - **SimaBEVPoolPlan** takes its frustum (`xs`, `ys`, `ds`) and grid (`bx`, `dx`, `nx`)
-  from the checkpoint's view transform. `SimaBEVPoolPlanFormat::V2`, the default,
-  schedules the points in work tiles with planned cache loads. It pools faster on A65
-  and is the only fast EV74 route, and it needs `context_channels`, the channel count `C`
-  of the consuming `SimaBEVPool`'s context. Without it the build fails with
-  `misconfig.kernel_request`; no graph input carries `C`, so set it. Choose
-  `SimaBEVPoolPlanFormat::V1`, which groups the points by BEV cell, only for an A65
+  from the checkpoint's view transform. `SimaBEVPoolPlanFormat::V2`, the default, pools
+  faster on A65 and is the only fast EV74 route. Set `context_channels` to the channel
+  count `C` of the consuming `SimaBEVPool`'s context: V2 sizes its caches by it, and the
+  build fails with `misconfig.kernel_request` without it. Choose `V1` only for an A65
   pipeline that rebuilds its plan every frame (V1 builds about twice as fast), or when
   admission reports that the geometry exceeds V2's limits. By default `P` is the
   worst-case plan size; bytes past the plan's used length are not written.
 - **SimaBEVPool** sums `depth x context` over each cell's plan points and quantizes the
-  sum with `quantization`. Set `cells` to the plan's `nx`. Leave `plan_format` unset: the Node
-  then takes the format that the plan's header records, as `SimaBEVPoolPlan` wrote it, so
-  choosing `V1` on `SimaBEVPoolPlan` is enough. It reads the header from the build's input
-  tensors or, when `SimaBEVPoolPlan` feeds the pool through `graphs::Combine`, from the first
-  joined frame: the pool's inputs are then the Combine fields' tensors in Combine order, and the
-  Node builds on that frame. Without a readable plan header, the Node is built for `V2`. An
-  explicit `plan_format` that the plan's header contradicts is refused with
-  `misconfig.kernel_request`, naming both formats: at `Graph::build`, or at the first joined
-  frame for a joined plan. A plan supplied after the build, including one swapped between
-  frames, must have the Node's format; a plan of the other format is refused before any output
-  is written, as `misconfig.kernel_request` on A65 (EV74 reports only an execution failure). It
-  must also be no smaller than the plan the Node was built with: a smaller plan is refused at
-  binding, as `runtime.kernel_binding`. For INT8 inputs, set
-  `quantization.multiplier` to
+  sum with `quantization`. Set `cells` to the plan's `nx`. Leave `plan_format` at `Auto`:
+  the Node takes the format of the connected `SimaBEVPoolPlan`, or of a plan in the
+  build's input tensors, so choosing `V1` on `SimaBEVPoolPlan` is enough; otherwise it is
+  built for `V2`. An explicit `plan_format` that disagrees fails `Graph::build` with
+  `misconfig.kernel_request`, naming both formats. A plan supplied after the build,
+  including one replaced between frames, must have the format the Node was built for and
+  be no smaller than its build plan. A smaller plan is refused at binding, as
+  `runtime.kernel_binding`. A plan of the other format is refused before any output is
+  written: on A65 as `misconfig.kernel_request` naming `inputs[2]` and both formats, on
+  EV74 as an execution failure. For INT8 inputs, set `quantization.multiplier` to
   `depth_scale * context_scale / output_scale`. With the default
   `SimaBEVPoolStorage::ChannelsLast`, inputs arrive as `[N,fH,fW,D]` and `[N,fH,fW,C]`,
   as camera models produce them. The output is published as logical
