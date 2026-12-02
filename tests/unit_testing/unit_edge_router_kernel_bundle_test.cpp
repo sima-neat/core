@@ -1,18 +1,24 @@
-// A joined (graphs::Combine) Bundle reaches a kernel segment as one tensor set of its fields'
-// tensors in field order. Other segments keep the Bundle.
+// A joined (graphs::Combine) Bundle reaches a kernel segment as one tensor set, in the order the
+// Combine declared its inputs. Other segments keep the Bundle.
 #ifndef SIMA_NEAT_INTERNAL
 #define SIMA_NEAT_INTERNAL 1
 #endif
 
 #include "builder/NodeContractProvider.h"
+#include "graphs/Fragments.h"
+#include "gst/GstInit.h"
+#include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
+#include "pipeline/Graph.h"
 #include "pipeline/runtime/EdgeRouter.h"
+#include "pipeline/runtime/ExecutionGraphPlan.h"
 #include "pipeline/runtime/PipelineSegmentRuntime.h"
 #include "test_utils.h"
 
 #include <cstddef>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -98,27 +104,44 @@ void kernel_segments_are_recognised_after_their_input() {
           "an Input-only segment keeps its Bundle input");
 }
 
-// Pushes one sample into a segment of `nodes` and returns what the segment build received. The
-// flag is derived from the nodes as graph start derives it.
-Sample routed_into_segment(std::vector<std::shared_ptr<Node>> nodes, Sample sample) {
+struct Routed {
+  Sample built_from; // what the segment build received
+  bool built = false;
+  std::string stop; // the router's stop reason when it refused the sample
+};
+
+// Pushes one sample into a segment of `nodes`, as fed by a Combine with `combine_order` when set.
+// The flag is derived from the nodes as graph start derives it.
+Routed route(std::vector<std::shared_ptr<Node>> nodes, Sample sample,
+             std::optional<std::vector<std::string>> combine_order = std::nullopt) {
   runtime::ExecutionGraphRuntime graph;
   auto pipe = std::make_unique<runtime::PipelineSegmentRuntime>();
   pipe->seg = segment_of(std::move(nodes));
+  pipe->seg.combine_input_order = std::move(combine_order);
   pipe->transport.flattens_bundle_input = runtime::segment_reads_one_kernel_tensor_set(pipe->seg);
   graph.pipelines.push_back(std::move(pipe));
   runtime::EdgeRouter router(graph);
-  Sample received;
+  Routed routed;
   runtime::EdgeRouterCallbacks callbacks;
   callbacks.stop_requested = [] { return false; };
-  callbacks.request_stop = [](const std::string&) {};
+  callbacks.request_stop = [&](const std::string& why) {
+    if (routed.stop.empty()) {
+      routed.stop = why;
+    }
+  };
   callbacks.ensure_pipeline_built = [&](std::size_t, const Sample& built_from, std::string* err) {
-    received = built_from;
+    routed.built_from = built_from;
+    routed.built = true;
     *err = "stop after the build input is observed";
     return false;
   };
   runtime::DownstreamTarget target{runtime::DownstreamTarget::Kind::PipelineInput, 0};
   router.dispatch_to_target(target, std::move(sample), runtime::EdgeRouterOptions{}, callbacks);
-  return received;
+  return routed;
+}
+
+Sample routed_into_segment(std::vector<std::shared_ptr<Node>> nodes, Sample sample) {
+  return route(std::move(nodes), std::move(sample)).built_from;
 }
 
 std::vector<std::shared_ptr<Node>> kernel_nodes() {
@@ -160,6 +183,91 @@ void a_kernel_segment_takes_the_fields_tensors_in_field_order() {
           "a nested Bundle is flattened in place");
 }
 
+// The Bundle's field order is the compiler's fan-in order; the kernel reads the declared order.
+void a_combine_feeds_a_kernel_in_its_declared_order() {
+  const Tensor depth = tensor_of(4), context = tensor_of(8), plan = tensor_of(16);
+  const Routed declared =
+      route(kernel_nodes(),
+            bundle_of({tensor_field(context, "context"), tensor_field(plan, "plan"),
+                       tensor_field(depth, "depth")}),
+            std::vector<std::string>{"depth", "context", "plan"});
+  require(declared.built && declared.built_from.kind == SampleKind::TensorSet &&
+              declared.built_from.tensors.size() == 3 &&
+              declared.built_from.tensors[0].storage == depth.storage &&
+              declared.built_from.tensors[1].storage == context.storage &&
+              declared.built_from.tensors[2].storage == plan.storage,
+          "a kernel receives a Combine's tensors in its declared order, not the field order");
+
+  const Routed not_kernel =
+      route(non_kernel_nodes(),
+            bundle_of({tensor_field(context, "context"), tensor_field(depth, "depth")}),
+            std::vector<std::string>{"depth", "context"});
+  require(not_kernel.built && not_kernel.built_from.kind == SampleKind::Bundle &&
+              not_kernel.built_from.fields[0].stream_label == "context",
+          "a non-kernel consumer of a Combine keeps the Bundle in its field order");
+
+  const auto refused = [&](Sample bundle, std::vector<std::string> order, const char* reason,
+                           const char* what) {
+    const Routed r = route(kernel_nodes(), std::move(bundle), std::move(order));
+    require(!r.built && r.stop.find(reason) != std::string::npos,
+            std::string(what) + " must be refused before the build, got: " + r.stop);
+  };
+  refused(bundle_of({tensor_field(depth, "depth")}), {}, "declared input order is unknown",
+          "a Combine feed of unknown order");
+  refused(bundle_of({tensor_field(depth, "depth"), tensor_field(plan, "plan")}),
+          {"depth", "context"}, "no field for input 'context'", "a missing declared input");
+  refused(bundle_of({tensor_field(depth, "depth")}), {"depth", "context"}, "expected 2 fields",
+          "a partial Bundle");
+  refused(bundle_of({bundle_of({tensor_field(depth, "depth")}), tensor_field(plan, "plan")}),
+          {"camera", "plan"}, "no field for input 'camera'", "an unlabelled nested Combine");
+  Sample nested = bundle_of({tensor_field(depth, "depth")});
+  nested.stream_label = "camera";
+  refused(bundle_of({nested, tensor_field(plan, "plan")}), {"camera", "plan"},
+          "input 'camera' is itself a Combine", "a Combine of a Combine");
+}
+
+// The compiler records the declared order even when it visits a producer first because that
+// producer already feeds another consumer (here a preview), which reorders the fan-in.
+void the_plan_keeps_the_declared_combine_order() {
+  for (const bool preview_first : {true, false}) {
+    Graph left("left");
+    left.add(nodes::Input("left"));
+    Graph right("right");
+    right.add(nodes::Input("right"));
+    Graph join = graphs::Combine({"left", "right"}, "combined", CombinePolicy::ByFrame);
+    Graph preview;
+    preview.add(nodes::Input("left"));
+    preview.custom("identity");
+    preview.add(nodes::Output("preview"));
+    Graph consumer;
+    consumer.add(nodes::Input("combined"));
+    consumer.custom("identity");
+    consumer.add(nodes::Output("out"));
+    Graph app;
+    if (preview_first) {
+      app.connect(left, preview);
+    }
+    app.connect(right, join);
+    app.connect(left, join);
+    if (!preview_first) {
+      app.connect(left, preview);
+    }
+    app.connect(join, consumer);
+    const auto plan = runtime::compile_public_graph(app, RunOptions{}, std::nullopt);
+    int fed = 0;
+    for (const auto& segment : plan.pipeline_segments) {
+      if (!segment.combine_input_order) {
+        continue;
+      }
+      ++fed;
+      require(*segment.combine_input_order == std::vector<std::string>{"left", "right"},
+              std::string("the segment fed by the Combine records its declared order (preview ") +
+                  (preview_first ? "first)" : "last)"));
+    }
+    require(fed == 1, "exactly the Combine's consumer records a declared order");
+  }
+}
+
 void other_inputs_are_unchanged() {
   const Tensor depth = tensor_of(4), plan = tensor_of(16);
   const Sample not_kernel = routed_into_segment(
@@ -187,6 +295,9 @@ int main() {
   try {
     kernel_segments_are_recognised_after_their_input();
     a_kernel_segment_takes_the_fields_tensors_in_field_order();
+    a_combine_feeds_a_kernel_in_its_declared_order();
+    gst_init_once();
+    the_plan_keeps_the_declared_combine_order();
     other_inputs_are_unchanged();
   } catch (const std::exception& e) {
     return fail_test(e.what());

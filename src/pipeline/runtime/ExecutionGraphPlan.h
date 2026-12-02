@@ -201,6 +201,9 @@ struct PipelineSegmentPlan {
 
   std::vector<std::size_t> input_edges;
   std::vector<std::size_t> output_edges;
+  // Set when a ByFrame/ByPts graphs::Combine feeds the segment: its declared input names, or
+  // empty when no single declared order is known.
+  std::optional<std::vector<std::string>> combine_input_order;
 
   BoundaryPolicy boundary;
   // Allocation decision, separate from the declarative Input memory contract.
@@ -304,7 +307,7 @@ inline bool segment_copies_encoded_input(const PipelineSegmentPlan& segment) {
 }
 
 // A kernel segment reads one dense tensor set, so a joined (graphs::Combine) Bundle reaches it as
-// its fields' tensors in field order.
+// the fields' tensors in the Combine's declared order (combine_input_order).
 inline bool segment_reads_one_kernel_tensor_set(const PipelineSegmentPlan& segment) {
   for (const auto& node : segment.nodes) {
     if (!node || node->kind() == "Input") {
