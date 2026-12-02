@@ -112,59 +112,31 @@ INSIGHT_OPENAPI_SPEC=../insight/neat_insight/openapi.json ./build.sh --doc
 
 Python wheel 會封裝主要 CMake 建構產生的 `_pyneat_core` 擴充功能。建立 wheel 不會設定或編譯第二個 CMake 樹，因此，函式庫、DEB、額外檔案和 wheel 會共用一次編譯。
 
-## 建構設定檔與 CMake 選項
+## CMake 選項
 
-框架的頂層 `CMakeLists.txt` 公開了一些選項，用於控制要建構的內容以及建構方式。以下選項是最重要的選項。
+`build.sh` 會將下列選項傳給 CMake。只有在直接設定 CMake 時才需要自行設定。選項名稱與預設值以最上層的 `CMakeLists.txt` 為權威來源。
 
-### 建構設定檔
+| 選項 | CMake 預設值 | 由 `build.sh` 啟用的旗標 | 作用 |
+|--------|---------|---------|--------|
+| `SIMANEAT_BUILD_TESTS` | `ON` | `--all`, `--install`, `--fuzz` | 建置測試目標。 |
+| `SIMANEAT_BUILD_TUTORIALS` | `ON` | `--all`, `--install`, `--fuzz` | 建置教學應用程式。 |
+| `SIMANEAT_BUILD_PYTHON` | `OFF` | `--python`, `--all`, `--install`, `--fuzz` | 建置 `pyneat` nanobind 模組。 |
+| `SIMANEAT_BUILD_DOCS` | `OFF` | `--doc`, `--all`, `--install` | 設定文件目標。 |
+| `SIMANEAT_STRICT_WARNINGS` | `OFF` | `SIMANEAT_STRICT_WARNINGS=ON` | 啟用嚴格的編譯器警告，並將警告視為錯誤。`build.sh` 會讀取此環境變數。 |
+| `SIMA_ENABLE_ASAN`, `SIMA_ENABLE_UBSAN` | `OFF` | `--asan-ubsan` | 啟用 AddressSanitizer 與 UndefinedBehaviorSanitizer 檢測。 |
+| `SIMA_ENABLE_TSAN` | `OFF` | `--tsan` | 啟用 ThreadSanitizer 檢測。 |
+| `FUZZING` | `OFF` | `--fuzz` | 建置模糊測試框架與語料庫執行器。 |
+| `SIMA_WITH_OPENCV` | `ON` | 不設定 | 啟用 OpenCV 便利 API。 |
 
-框架支援三個命名設定檔：
+`build.sh` 會傳遞表中除 `SIMA_WITH_OPENCV` 以外的所有選項。沒有這些旗標時會傳遞 `OFF`，因此 `./build.sh` 不會建置測試、教學或 Python 繫結；而直接執行 `cmake` 設定時會建置測試與教學，但不會建置 Python 繫結。Sanitizer 旗標也會關閉教學。
 
-| 設定檔 | 使用案例 | 建構內容 |
-|---------|----------|-----------------|
-| **Production** | 面向客戶的建構 | 所有公用節點、模型檔案載入、Modalix 後端、最佳化 |
-| **Developer** | 框架工程師 | Production 集合 + 偵錯節點 + 擴展診斷 + 測試 |
-| **Sandbox** | 多租戶部署 | Production 集合 + 嚴格的模型檔案安全預設值 |
+沒有 CMake 工具鏈檔案。在 Palette SDK 中為 Modalix 交叉編譯時，`build.sh` 會讓 CMake 使用 SDK 的 sysroot；這類建置請使用 `build.sh`。
 
-在設定時，透過 `-DSIMA_NEAT_PROFILE=Production|Developer|Sandbox` 進行選擇，或者在 `CMakeLists.txt` 中接受預設值。
-
-### 常用的 CMake 選項
-
-| 選項 | 預設值 | 效果 |
-|--------|---------|--------|
-| `SIMA_NEAT_BUILD_TESTS` | `ON`（Developer） | 建構 gtest 套件。為了加快生產建構的 CI，請停用。 |
-| `SIMA_NEAT_BUILD_TUTORIALS` | `OFF` | 建構教學二進位檔。 |
-| `SIMA_NEAT_BUILD_PYTHON` | `ON` | 建構 `pyneat` nanobind 模組。 |
-| `SIMA_NEAT_BUILD_INTERNALS` | `OFF`（公用） | 建構內部穿透層（`core/src/pipeline/internal/sima/`）。 |
-| `SIMA_NEAT_ENABLE_TVM_FALLBACK` | `ON` | 編譯 TVM 後端回退核心，用於 MLA 無法處理的操作。 |
-| `SIMA_NEAT_ENABLE_RTSP` | `ON` | 建構 RTSP 來源/接收節點。 |
-| `SIMA_NEAT_DEBUG_PLUGINS` | `OFF` | 將 GStreamer 外掛程式偵錯轉發到 stdout。 |
-| `SIMA_NEAT_USE_SYSTEM_GSTREAMER` | `ON`（主機）/ `OFF`（交叉） | 連結到系統的 GStreamer，而不是捆綁。 |
-| `SIMA_NEAT_WARN_AS_ERROR` | `OFF` | 將編譯警告升級為錯誤。建議用於 CI。 |
-
-### 工具鏈旋鈕
-
-針對 Modalix 的交叉編譯：
-
-```bash
-cmake -B build \
-  -DCMAKE_TOOLCHAIN_FILE=cmake/modalix.cmake \
-  -DSIMA_NEAT_PROFILE=Production
-```
-
-針對主機端開發：
-
-```bash
-cmake -B build -DSIMA_NEAT_PROFILE=Developer
-```
-
-列出您的樹狀結構所公開的內容：
+若要列出已設定之建置樹的快取變數：
 
 ```bash
 cmake -L -B build       # list all cache variables
 cmake -LA -B build      # include advanced
 ```
-
-最上層的 `CMakeLists.txt` 檔案是選項名稱的權威來源。
 
 Core 從所選 Scheduler 套件的收據繼承韌體及確切的 sysroot，不再另行宣告韌體。收據的平台與 SDK 通道必須符合 Core。CI 將此政策保留在建置產物中，並用它選取韌體完全相符的 DevKit，不使用備援版本。安裝 LLiMa 前，Core 會將其已發佈的韌體、平台及 SDK 通道與 Scheduler 比對，並驗證所選 DEB 屬於同一份發佈產物。LLiMa 未發佈確切的 sysroot 收據，因此此檢查確認的是宣告的韌體相容性，而非 sysroot 套件清單完全相同。使用本機 `--llima PATH` 建置時，請提供包含 core/dev/cli DEB、`llima-package-manifest.json` 及 `metadata.json` 的 LLiMa 發佈根目錄。缺少證據或證據不符時會停止建置。重新建置 Core 前，請先重新建置並發佈 Kernels → Runner → Scheduler，以及相符的 LLiMa。

@@ -112,59 +112,31 @@ INSIGHT_OPENAPI_SPEC=../insight/neat_insight/openapi.json ./build.sh --doc
 
 Pythonホイールは、メインのCMakeビルドによって生成された`_pyneat_core`拡張をパッケージ化します。ホイールの作成は、2番目のCMakeツリーを構成またはコンパイルしないため、ライブラリ、DEB、Extrasアーカイブ、およびホイールは、1つのコンパイルを共有します。
 
-## ビルドプロファイルとCMakeオプション
+## CMake オプション
 
-フレームワークの最上位の`CMakeLists.txt`は、何がビルドされ、どのようにビルドされるかを制御するいくつかのオプションを公開します。以下に、重要なオプションを示します。
+`build.sh` は以下のオプションを CMake に渡します。CMake を直接構成する場合にのみ、自分で設定してください。オプション名とデフォルト値の定義元は最上位の `CMakeLists.txt` です。
 
-### ビルドプロファイル
+| オプション | CMake のデフォルト | `build.sh` で有効にするフラグ | 効果 |
+|--------|---------|---------|--------|
+| `SIMANEAT_BUILD_TESTS` | `ON` | `--all`, `--install`, `--fuzz` | テストターゲットをビルドします。 |
+| `SIMANEAT_BUILD_TUTORIALS` | `ON` | `--all`, `--install`, `--fuzz` | チュートリアルアプリケーションをビルドします。 |
+| `SIMANEAT_BUILD_PYTHON` | `OFF` | `--python`, `--all`, `--install`, `--fuzz` | `pyneat` nanobind モジュールをビルドします。 |
+| `SIMANEAT_BUILD_DOCS` | `OFF` | `--doc`, `--all`, `--install` | ドキュメントターゲットを構成します。 |
+| `SIMANEAT_STRICT_WARNINGS` | `OFF` | `SIMANEAT_STRICT_WARNINGS=ON` | 厳格なコンパイラ警告を有効にし、警告をエラーとして扱います。`build.sh` はこの環境変数を読み取ります。 |
+| `SIMA_ENABLE_ASAN`, `SIMA_ENABLE_UBSAN` | `OFF` | `--asan-ubsan` | AddressSanitizer と UndefinedBehaviorSanitizer の計装を有効にします。 |
+| `SIMA_ENABLE_TSAN` | `OFF` | `--tsan` | ThreadSanitizer の計装を有効にします。 |
+| `FUZZING` | `OFF` | `--fuzz` | ファジングハーネスとコーパスランナーをビルドします。 |
+| `SIMA_WITH_OPENCV` | `ON` | 設定しません | OpenCV の便利な API を有効にします。 |
 
-フレームワークは、次の3つの名前付きプロファイルをサポートしています。
+`build.sh` は表のうち `SIMA_WITH_OPENCV` 以外のすべてのオプションを渡します。これらのフラグがない場合は `OFF` を渡すため、`./build.sh` はテスト、チュートリアル、Python バインディングをビルドしません。一方、`cmake` をそのまま構成すると、テストとチュートリアルはビルドされますが、Python バインディングはビルドされません。サニタイザーのフラグはチュートリアルも無効にします。
 
-| プロファイル | 使用例 | ビルドされるもの |
-|---|---|---|
-| **Production** | 顧客向けのビルド | すべてのパブリックノード、モデルアーカイブのロード、Modalixバックエンド、最適化 |
-| **Developer** | フレームワークエンジニア | Productionセット + デバッグノード + 拡張診断 + テスト |
-| **Sandbox** | マルチテナントのデプロイ | Productionセット + 強化されたモデルアーカイブのセキュリティデフォルト |
+CMake ツールチェーンファイルはありません。Palette SDK での Modalix 向けクロスコンパイルでは、`build.sh` が CMake に SDK の sysroot を指定します。これらのビルドには `build.sh` を使用してください。
 
-構成時に`-DSIMA_NEAT_PROFILE=Production|Developer|Sandbox`を使用して選択するか、`CMakeLists.txt`でデフォルトを受け入れます。
-
-### 共通のCMakeオプション
-
-| オプション | デフォルト | 効果 |
-|---|---|---|
-| `SIMA_NEAT_BUILD_TESTS` | `ON`（Developer） | gtestスイートをビルドします。Productionビルドでの高速なCIのために無効にします。 |
-| `SIMA_NEAT_BUILD_TUTORIALS` | `OFF` | チュートリアルのバイナリをビルドします。 |
-| `SIMA_NEAT_BUILD_PYTHON` | `ON` | `pyneat` nanobindモジュールをビルドします。 |
-| `SIMA_NEAT_BUILD_INTERNALS` | `OFF`（パブリック） | 内部のreach-through層（`core/src/pipeline/internal/sima/`）をビルドします。 |
-| `SIMA_NEAT_ENABLE_TVM_FALLBACK` | `ON` | MLAが処理できないオペレーションに対して、TVMベースのフォールバックカーネルをコンパイルします。 |
-| `SIMA_NEAT_ENABLE_RTSP` | `ON` | RTSPソース/シンクノードをビルドします。 |
-| `SIMA_NEAT_DEBUG_PLUGINS` | `OFF` | GStreamerプラグインのデバッグをstdoutに出力します。 |
-| `SIMA_NEAT_USE_SYSTEM_GSTREAMER` | `ON`（ホスト）/ `OFF`（クロス） | バンドルする代わりに、システムのGStreamerにリンクします。 |
-| `SIMA_NEAT_WARN_AS_ERROR` | `OFF` | コンパイル時の警告をエラーとして扱うようにします。CIに推奨されます。 |
-
-### ツールチェーンの調整
-
-Modalixへのクロスコンパイルの場合：
-
-```bash
-cmake -B build \
-  -DCMAKE_TOOLCHAIN_FILE=cmake/modalix.cmake \
-  -DSIMA_NEAT_PROFILE=Production
-```
-
-ホスト側での開発について：
-
-```bash
-cmake -B build -DSIMA_NEAT_PROFILE=Developer
-```
-
-ツリー構造で公開されている要素を列挙するには：
+構成済みのビルドツリーのキャッシュ変数を一覧表示するには：
 
 ```bash
 cmake -L -B build       # list all cache variables
 cmake -LA -B build      # include advanced
 ```
-
-最上位の `CMakeLists.txt` は、オプション名の定義元となります。
 
 Core は選択した Scheduler パッケージのレシートからファームウェアと正確な sysroot を継承し、ファームウェアを別途宣言しません。レシートのプラットフォームと SDK チャネルは Core と一致する必要があります。CI はこのポリシーをビルド成果物に保存し、フォールバックせずに完全一致する DevKit を選択します。LLiMa のインストール前に、公開されたファームウェア、プラットフォーム、SDK チャネルを Scheduler と比較し、選択した DEB が同じ公開成果物に属することを検証します。LLiMa は正確な sysroot レシートを公開しないため、この確認は宣言されたファームウェアの互換性を示し、sysroot インベントリの同一性は証明しません。ローカルの `--llima PATH` には、core/dev/cli DEB、`llima-package-manifest.json`、`metadata.json` を含む LLiMa 配布物のルートを指定してください。証拠が不足または不一致の場合、ビルドは停止します。Core の再ビルド前に Kernels → Runner → Scheduler と、一致する LLiMa を再ビルドして公開してください。
