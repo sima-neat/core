@@ -56,11 +56,8 @@ struct MessageMetaOverrides {
   SampleAttributes attributes;
 };
 
-std::atomic<DeferredPoolBufferReleaser*> started_deferred_pool_buffer_releaser{nullptr};
-
 DeferredPoolBufferReleaser& deferred_pool_buffer_releaser() {
   static DeferredPoolBufferReleaser releaser;
-  started_deferred_pool_buffer_releaser.store(&releaser, std::memory_order_release);
   return releaser;
 }
 
@@ -915,13 +912,6 @@ GstSample* holder_as_gstsample(const std::shared_ptr<void>& holder) {
 }
 
 } // namespace
-
-void wake_deferred_pool_buffer_releaser() {
-  // Only roots enqueued earlier can need a re-check; never start the worker here.
-  if (auto* releaser = started_deferred_pool_buffer_releaser.load(std::memory_order_acquire)) {
-    releaser->wake();
-  }
-}
 
 bool prepare_holder_buffer_for_zero_copy_transfer(GstBuffer** buffer, const Sample* sample,
                                                   const std::shared_ptr<void>& holder,

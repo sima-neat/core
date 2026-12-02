@@ -20,10 +20,10 @@ namespace simaai::neat {
 
 // Returns pooled parent buffers to their pool only after every downstream
 // reference is gone. A root is re-checked when a reference reaches the
-// releaser (enqueue) or when a holder outside the releaser reports a release
-// (wake). Releases that report nothing, such as a GStreamer release that
-// finalizes parent metadata before the shared memory, are found by a timed
-// re-check that starts at 1 ms and backs off to kMaxRecheckInterval.
+// releaser (enqueue). Releases by holders outside the releaser, such as a
+// GStreamer release that finalizes parent metadata before the shared memory,
+// are found by a timed re-check that starts at 1 ms and backs off to
+// kMaxRecheckInterval.
 class DeferredPoolBufferReleaser {
 public:
   static constexpr std::chrono::milliseconds kMaxRecheckInterval{4};
@@ -84,8 +84,13 @@ public:
     }
   }
 
-  // Re-check pending roots now: a holder outside the releaser dropped a
-  // reference, for example GstAppSink replacing the sample it retains.
+  // Number of passes over the pending roots so far.
+  std::uint64_t checks() const {
+    return checks_.load(std::memory_order_relaxed);
+  }
+
+private:
+  // Re-check pending roots now instead of at the next timed re-check.
   void wake() {
     {
       std::lock_guard<std::mutex> lock(mu_);
@@ -99,12 +104,6 @@ public:
     cv_.notify_one();
   }
 
-  // Number of passes over the pending roots so far.
-  std::uint64_t checks() const {
-    return checks_.load(std::memory_order_relaxed);
-  }
-
-private:
   void run() {
     std::unique_lock<std::mutex> lock(mu_);
     while (!stopping_) {

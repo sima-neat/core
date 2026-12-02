@@ -1,6 +1,6 @@
 // DeferredPoolBufferReleaser returns a pooled parent only after every other buffer and memory
-// reference is gone. Re-checks follow enqueue() and wake(); a release that reports nothing is
-// still found by the backed-off timed re-check, and stopping the releaser drops what it holds.
+// reference is gone. Re-checks follow enqueue(); a release by another holder is found by the
+// backed-off timed re-check, and stopping the releaser drops what it holds.
 #include "pipeline/gst/DeferredPoolBufferReleaser.h"
 #include "test_main.h"
 #include "test_utils.h"
@@ -72,11 +72,9 @@ void root_held_elsewhere_is_rechecked_with_backoff() {
           "unexpected number of re-checks while the root stayed shared: " + std::to_string(checks) +
               " in " + std::to_string(elapsed_ms) + " ms");
 
-  const auto released_from = Clock::now();
   gst_buffer_unref(other_holder);
-  releaser.wake();
-  require(wait_finalized(probe, std::chrono::seconds(2)), "root not released after wake()");
-  require(since(released_from, probe) < kPrompt, "wake() did not trigger a prompt re-check");
+  require(wait_finalized(probe, std::chrono::seconds(2)),
+          "root not released after its other holder dropped it");
 }
 
 void silent_release_is_found_by_timed_recheck() {
@@ -88,7 +86,7 @@ void silent_release_is_found_by_timed_recheck() {
   releaser.enqueue({root});
   std::this_thread::sleep_for(std::chrono::milliseconds(50));
   const auto released_from = Clock::now();
-  gst_buffer_unref(other_holder); // no wake(): nothing reports this release
+  gst_buffer_unref(other_holder);
   require(wait_finalized(probe, std::chrono::seconds(2)),
           "root not released after its last other holder dropped it");
   require(since(released_from, probe) < DeferredPoolBufferReleaser::kMaxRecheckInterval + kPrompt,
@@ -136,7 +134,6 @@ void stop_releases_pending_roots() {
   GstBuffer* other_holder = gst_buffer_ref(root);
   {
     DeferredPoolBufferReleaser releaser;
-    releaser.wake(); // nothing pending: no effect
     releaser.enqueue({root});
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
