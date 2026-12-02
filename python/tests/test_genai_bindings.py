@@ -559,7 +559,7 @@ def test_genai_direct_vlm_generation_and_cached_image():
         image,
         copy=True,
         image_format=pyneat.PixelFormat.RGB,
-        memory=pyneat.TensorMemory.EV74,
+        memory=pyneat.TensorMemory.DSP,
     )
     ev74_request = pyneat.GenerationRequest()
     ev74_request.prompt = _VLM_PROMPT
@@ -720,7 +720,7 @@ def test_genai_vision_language_graph_node_generation_and_errors():
       assert int(_bundle_field_text(done, "generated_tokens")) > 0
 
       assert streaming_run.push(
-          "image", [_make_image_sample(image, pyneat.TensorMemory.EV74)]
+          "image", [_make_image_sample(image, pyneat.TensorMemory.DSP)]
       )
       encoded = _pull_public_encoded(streaming_run)
       assert _bundle_field_text(encoded, "mode") == "direct"

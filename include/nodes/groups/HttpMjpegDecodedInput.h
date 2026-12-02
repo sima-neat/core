@@ -46,7 +46,7 @@ struct HttpMjpegDecodedInputOptions {
   std::string decoder_name;                ///< Optional element instance name for the decoder.
   bool decoder_raw_output = true;          ///< Request decoder-native raw output.
   std::string
-      decoder_next_element; ///< Optional next-element selector ("CVU" or "APU") for `neatdecoder`.
+      decoder_next_element; ///< Optional output consumer ("DSP" or "CPU") for `neatdecoder`.
   int dec_width = -1;       ///< Decoded frame width override; `-1` = upstream-defined.
   int dec_height = -1;      ///< Decoded frame height override; `-1` = upstream-defined.
   int dec_fps = -1;         ///< Decoded frame rate override; also fixes missing input caps.

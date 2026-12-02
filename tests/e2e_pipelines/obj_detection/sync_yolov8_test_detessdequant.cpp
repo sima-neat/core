@@ -146,11 +146,9 @@ const char* device_type_name(simaai::neat::DeviceType type) {
   switch (type) {
   case simaai::neat::DeviceType::CPU:
     return "CPU";
-  case simaai::neat::DeviceType::SIMA_APU:
-    return "APU";
-  case simaai::neat::DeviceType::SIMA_CVU:
-    return "CVU";
-  case simaai::neat::DeviceType::SIMA_MLA:
+  case simaai::neat::DeviceType::DSP:
+    return "DSP";
+  case simaai::neat::DeviceType::MLA:
     return "MLA";
   case simaai::neat::DeviceType::UNKNOWN:
   default:
@@ -501,7 +499,7 @@ RunSummary run_yolov8_sync(const std::string& tar_gz, const cv::Mat& img, const 
   step_log("sync: before build");
   simaai::neat::Run runner = p.build_seeded_internal(
       simaai::neat::Sample{simaai::neat::Sample::from_image(
-          img, simaai::neat::ImageSpec::PixelFormat::BGR, simaai::neat::TensorMemory::EV74)},
+          img, simaai::neat::ImageSpec::PixelFormat::BGR, simaai::neat::TensorMemory::DSP)},
       simaai::neat::RunMode::Sync, run_opt);
   step_log("sync: after build");
 
@@ -528,7 +526,7 @@ RunSummary run_yolov8_sync(const std::string& tar_gz, const cv::Mat& img, const 
       auto outs = runner.run(
           simaai::neat::Sample{simaai::neat::Sample::from_image(
               i == 1 && retained_first ? replacement_input : img,
-              simaai::neat::ImageSpec::PixelFormat::BGR, simaai::neat::TensorMemory::EV74)},
+              simaai::neat::ImageSpec::PixelFormat::BGR, simaai::neat::TensorMemory::DSP)},
           pull_timeout_ms);
       require(outs.size() == 1, "sync: expected one output sample");
       out = std::move(outs.front());

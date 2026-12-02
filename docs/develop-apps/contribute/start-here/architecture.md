@@ -665,7 +665,7 @@ load the retired objectdecode plugin as a fallback.
 
 A65 is an execution target, not a GStreamer memory domain. The plugin still imports
 DMA-BUF carriers. Direct tensor ingress uses shared-CMA allocations, for example
-`Tensor::from_vector(values, shape, TensorMemory::EV74)`; the selected executable
+`Tensor::from_vector(values, shape, TensorMemory::DSP)`; the selected executable
 continues to run on A65.
 
 ---

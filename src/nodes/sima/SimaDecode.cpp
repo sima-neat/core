@@ -119,7 +119,13 @@ void append_decoder_properties(std::ostringstream& ss, const SimaDecodeOptions& 
     ss << " dec-fmt=" << dec_fmt;
   }
   if (!opt.next_element.empty()) {
-    ss << " next-element=" << opt.next_element;
+    std::string_view next_element = opt.next_element;
+    // Scheduler's property still uses the transport names.
+    if (next_element == "DSP")
+      next_element = "CVU";
+    else if (next_element == "CPU")
+      next_element = "APU";
+    ss << " next-element=" << next_element;
   }
   if (opt.dec_width > 0) {
     ss << " dec-width=" << opt.dec_width;

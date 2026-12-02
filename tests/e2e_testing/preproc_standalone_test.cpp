@@ -95,7 +95,7 @@ void dynamic_preproc(const std::string& mode, bool benchmark) {
   for (auto& image : images) {
     cv::Mat pixels(image.height, image.width, CV_8UC3,
                    cv::Scalar(image.rgb[0], image.rgb[1], image.rgb[2]));
-    image.tensor = Tensor::from_cv_mat(pixels, ImageSpec::PixelFormat::RGB, TensorMemory::EV74);
+    image.tensor = Tensor::from_cv_mat(pixels, ImageSpec::PixelFormat::RGB, TensorMemory::DSP);
   }
   Graph graph;
   InputOptions input_options;
@@ -248,7 +248,7 @@ int main(int argc, char** argv) {
     if (!img.isContinuous())
       img = img.clone();
     const simaai::neat::Tensor tensor_rgb = simaai::neat::Tensor::from_cv_mat(
-        img, simaai::neat::ImageSpec::PixelFormat::RGB, simaai::neat::TensorMemory::EV74);
+        img, simaai::neat::ImageSpec::PixelFormat::RGB, simaai::neat::TensorMemory::DSP);
 
     simaai::neat::GraphOptions graph_options;
     graph_options.verbose.gstreamer = env_bool("SIMA_TEST_PREPROC_GST_VERBOSE", false);
