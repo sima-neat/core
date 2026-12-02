@@ -423,23 +423,16 @@ RUN_TEST(
           check(fixture, options, true, false, "preset normalization");
         }
 
-        // The effective transform list owns intent, including an Auto-only list
-        // whose image route is selected from the MPK with InputKind::Auto.
-        const auto transform_fixture = make_preproc_fixture(
-            "normalize_transform_route", 640, nlohmann::json::array({0.2, 0.8}), true);
+        const auto image_fixture = make_preproc_fixture("normalize_mpk_image_route", 640,
+                                                        nlohmann::json::array({0.2, 0.8}), true);
         options = {};
+        options.preprocess.normalize.enable = AutoFlag::Off;
+        check(image_fixture, options, false, false, "MPK image route with explicit Off");
         options.preprocess.normalize.enable = AutoFlag::On;
-        Transform transform;
-        transform.type = TransformType::Normalize;
-        options.preprocess.transforms = {transform};
-        check(transform_fixture, options, false, true, "transform Auto overrides simple On");
-        options.preprocess.transforms[0].normalize.enable = AutoFlag::Off;
-        check(transform_fixture, options, false, false, "transform Off");
-        options.preprocess.transforms[0].normalize.enable = AutoFlag::On;
-        check(transform_fixture, options, true, false, "transform On");
-        options.preprocess.transforms[0].normalize.enable = AutoFlag::Auto;
-        options.preprocess.transforms[0].normalize.has_explicit_stats = true;
-        check(transform_fixture, options, true, false, "transform statistics");
+        check(image_fixture, options, true, false, "MPK image route with explicit On");
+        options.preprocess.normalize.enable = AutoFlag::Auto;
+        options.preprocess.normalize.has_explicit_stats = true;
+        check(image_fixture, options, true, false, "MPK image route with explicit statistics");
 
         const auto tensor_fixture = make_preproc_fixture("normalize_tensor_route");
         options = {};

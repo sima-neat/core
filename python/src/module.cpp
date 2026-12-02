@@ -4727,7 +4727,8 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("type", &simaai::neat::Transform::type)
       .def_rw("resize", &simaai::neat::Transform::resize)
       .def_rw("color_convert", &simaai::neat::Transform::color_convert)
-      .def_rw("layout_convert", &simaai::neat::Transform::layout_convert)
+      .def_rw("layout_convert", &simaai::neat::Transform::layout_convert,
+              "Deprecated in 0.7. Supply inputs in the layout required by the model.")
       .def_rw("normalize", &simaai::neat::Transform::normalize)
       .def_rw("quantize", &simaai::neat::Transform::quantize,
               "Deprecated in 0.7. Use the model package's quantization.")
@@ -4743,7 +4744,8 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("input_max_depth", &simaai::neat::PreprocessOptions::input_max_depth)
       .def_rw("resize", &simaai::neat::PreprocessOptions::resize)
       .def_rw("color_convert", &simaai::neat::PreprocessOptions::color_convert)
-      .def_rw("layout_convert", &simaai::neat::PreprocessOptions::layout_convert)
+      .def_rw("layout_convert", &simaai::neat::PreprocessOptions::layout_convert,
+              "Deprecated in 0.7. Supply inputs in the layout required by the model.")
       .def_rw("rescale_factor", &simaai::neat::PreprocessOptions::rescale_factor,
               nb::for_setter(nb::arg("rescale_factor").none()))
       .def_rw("quantization_step", &simaai::neat::PreprocessOptions::quantization_step,
@@ -4756,7 +4758,8 @@ NB_MODULE(_pyneat_core, m) {
               "Deprecated in 0.7. Use the model package's quantization.")
       .def_rw("tessellate", &simaai::neat::PreprocessOptions::tessellate,
               "Deprecated in 0.7. Use the model package's tile geometry.")
-      .def_rw("transforms", &simaai::neat::PreprocessOptions::transforms)
+      .def_rw("transforms", &simaai::neat::PreprocessOptions::transforms,
+              "Deprecated in 0.7. Set resize, color_convert, and normalize directly.")
       .def_rw("preset", &simaai::neat::PreprocessOptions::preset);
 
   nb::class_<simaai::neat::VerboseOptions>(m, "VerboseOptions")

@@ -89,7 +89,6 @@ simaai::neat::Model::Options int8_model_options() {
   opt.preprocess.enable = simaai::neat::AutoFlag::Auto;
   opt.preprocess.resize.enable = simaai::neat::AutoFlag::Off;
   opt.preprocess.color_convert.enable = simaai::neat::AutoFlag::Off;
-  opt.preprocess.layout_convert.enable = simaai::neat::AutoFlag::Off;
   opt.preprocess.normalize.enable = simaai::neat::AutoFlag::Off;
   opt.preprocess.color_convert.input_format = simaai::neat::PreprocessColorFormat::Auto;
   opt.upstream_name = "decoder";

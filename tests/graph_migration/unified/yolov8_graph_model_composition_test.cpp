@@ -37,8 +37,6 @@ simaai::neat::Model::Options graph_image_model_options() {
   opt.preprocess.color_convert.enable = simaai::neat::AutoFlag::On;
   opt.preprocess.color_convert.input_format = simaai::neat::PreprocessColorFormat::BGR;
   opt.preprocess.color_convert.output_format = simaai::neat::PreprocessColorFormat::RGB;
-  opt.preprocess.layout_convert.enable = simaai::neat::AutoFlag::On;
-  opt.preprocess.layout_convert.perm = {0, 1, 2};
   opt.upstream_name = "decoder";
   return opt;
 }

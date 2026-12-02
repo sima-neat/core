@@ -196,7 +196,7 @@ model = pyneat.Model(model_path)
 </CodeTab>
 </CodeTabs>
 
-기존 `preprocess.enable = Off` 설정은 MLA 전용 실행을 선택하거나 MPK에 필요한 Cast/Quant/Tess 어댑터를 제거하지 않습니다. 비어 있지 않은 `preprocess.transforms` 목록은 `Off`보다 우선합니다.
+기존 `preprocess.enable = Off` 설정은 MLA 전용 실행을 선택하거나 MPK에 필요한 Cast/Quant/Tess 어댑터를 제거하지 않습니다.
 
 ### 전처리 필드 가이드
 
@@ -209,9 +209,7 @@ model = pyneat.Model(model_path)
 | 동적 이미지 입력 제한 | `preprocess.input_max_width`, `preprocess.input_max_height`, `preprocess.input_max_depth` |
 | 크기 조정, 자르기 또는 레터박스 적용(가운데 또는 왼쪽 위 배치) | `preprocess.resize`, `preprocess.resize.placement` |
 | RGB, BGR, NV12, I420 또는 흑백으로 변환 | `preprocess.color_convert` |
-| HWC, CHW 또는 다른 축 순서로 변환 | `preprocess.layout_convert` |
 | 평균/표준 편차 정규화 적용 | `preprocess.normalize` 또는 `preprocess.preset` |
-| 순서가 지정된 변환 목록으로 재정의 | `preprocess.transforms` |
 
 Core는 MPK의 양자화 매개변수와 타일 형상을 사용합니다.
 

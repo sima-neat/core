@@ -196,7 +196,7 @@ model = pyneat.Model(model_path)
 </CodeTab>
 </CodeTabs>
 
-Застарілий параметр `preprocess.enable = Off` не вибирає виконання лише на MLA і не видаляє потрібні для MPK адаптери Cast/Quant/Tess. Непорожній список `preprocess.transforms` має пріоритет над `Off`.
+Застарілий параметр `preprocess.enable = Off` не вибирає виконання лише на MLA і не видаляє потрібні для MPK адаптери Cast/Quant/Tess.
 
 ### Довідник полів попередньої обробки
 
@@ -209,9 +209,7 @@ model = pyneat.Model(model_path)
 | Обмежити розміри динамічного вхідного зображення | `preprocess.input_max_width`, `preprocess.input_max_height`, `preprocess.input_max_depth` |
 | Змінити розмір, обрізати або додати поля (letterbox) з розміщенням по центру чи у верхньому лівому куті | `preprocess.resize`, `preprocess.resize.placement` |
 | Перетворити колір: RGB, BGR, NV12, I420 або відтінки сірого | `preprocess.color_convert` |
-| Перетворити порядок осей: HWC, CHW або інший | `preprocess.layout_convert` |
 | Застосувати нормалізацію за середнім значенням і стандартним відхиленням (mean/std) | `preprocess.normalize` або `preprocess.preset` |
-| Перевизначити впорядкованим списком перетворень | `preprocess.transforms` |
 
 Core використовує параметри квантування й геометрію тайлів із MPK.
 

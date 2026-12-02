@@ -410,9 +410,6 @@ simaai::neat::Model::Options forced_preproc_options() {
   opt.preprocess.color_convert.input_format = simaai::neat::PreprocessColorFormat::BGR;
   // Keep kernel output in RGB for parity with BF16 path support in preproc kernel.
   opt.preprocess.color_convert.output_format = simaai::neat::PreprocessColorFormat::RGB;
-
-  opt.preprocess.layout_convert.enable = simaai::neat::AutoFlag::On;
-  opt.preprocess.layout_convert.perm = {0, 1, 2};
   return opt;
 }
 
@@ -457,14 +454,6 @@ void require_forced_preproc_options_complete(const simaai::neat::Model::Options&
       p.color_convert.output_format == simaai::neat::PreprocessColorFormat::Auto) {
     fail_missing("preprocess.color_convert.{input_format,output_format}",
                  "both must be explicitly set (non-Auto)");
-  }
-
-  if (p.layout_convert.enable != simaai::neat::AutoFlag::On) {
-    fail_missing("preprocess.layout_convert.enable",
-                 "must be On; observed=" + auto_flag_name(p.layout_convert.enable));
-  }
-  if (p.layout_convert.perm.empty()) {
-    fail_missing("preprocess.layout_convert.perm", "axis permutation must be non-empty");
   }
 }
 
@@ -928,8 +917,6 @@ void run_model_case(const fs::path& tar_path, const cv::Mat& frame_bgr, bool acc
   require(upper_copy(meta.color_out) == "RGB",
           "runtime color_out must be RGB from test-defined options: " + model_id +
               " observed=" + meta.color_out);
-  require(meta.axis_perm == forced_opt.preprocess.layout_convert.perm,
-          "runtime axis_perm must match permutation-based layout_convert: " + model_id);
 
   AccuracyResult acc;
   if (accuracy_enabled) {

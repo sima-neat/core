@@ -196,7 +196,7 @@ model = pyneat.Model(model_path)
 </CodeTab>
 </CodeTabs>
 
-The legacy `preprocess.enable = Off` setting does not select MLA-only execution or remove MPK-required Cast/Quant/Tess adapters. A non-empty `preprocess.transforms` list takes precedence over `Off`.
+The legacy `preprocess.enable = Off` setting does not select MLA-only execution or remove MPK-required Cast/Quant/Tess adapters.
 
 ### Preprocess field guide
 
@@ -209,9 +209,7 @@ The legacy `preprocess.enable = Off` setting does not select MLA-only execution 
 | Bound dynamic image input | `preprocess.input_max_width`, `preprocess.input_max_height`, `preprocess.input_max_depth` |
 | Resize, crop, or letterbox (centered or top-left) | `preprocess.resize`, `preprocess.resize.placement` |
 | Convert RGB, BGR, NV12, I420, or grayscale | `preprocess.color_convert` |
-| Convert HWC, CHW, or another axis order | `preprocess.layout_convert` |
 | Apply mean/std normalization | `preprocess.normalize` or `preprocess.preset` |
-| Override with an ordered transform list | `preprocess.transforms` |
 
 Core uses the quantization and tile geometry from the MPK.
 

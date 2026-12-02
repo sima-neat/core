@@ -2253,7 +2253,6 @@ simaai::neat::Model::Options canonical_model_options(BoxDecodeRunMode boxdecode_
   opt.preprocess.enable = simaai::neat::AutoFlag::Auto;
   opt.preprocess.resize.enable = simaai::neat::AutoFlag::Off;
   opt.preprocess.color_convert.enable = simaai::neat::AutoFlag::Off;
-  opt.preprocess.layout_convert.enable = simaai::neat::AutoFlag::Off;
   opt.preprocess.normalize.enable = simaai::neat::AutoFlag::Off;
   if (boxdecode_mode == BoxDecodeRunMode::Model) {
     // Force the model route itself to terminate in the NEAT boxdecode plugin.

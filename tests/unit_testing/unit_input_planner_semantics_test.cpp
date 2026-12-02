@@ -19,8 +19,6 @@ using simaai::neat::NormalizePreset;
 using simaai::neat::PreprocessGraphFamily;
 using simaai::neat::ResizeInterpolation;
 using simaai::neat::ResizeMode;
-using simaai::neat::Transform;
-using simaai::neat::TransformType;
 using simaai::neat::internal::GraphFamilyCapabilities;
 using simaai::neat::internal::plan_preprocess;
 using simaai::neat::internal::PreprocessCapabilities;
@@ -31,7 +29,6 @@ GraphFamilyCapabilities all_ops_family(bool available) {
   fam.available = available;
   fam.supports_resize = true;
   fam.supports_color_convert = true;
-  fam.supports_layout_convert = true;
   fam.supports_normalize = true;
   fam.supports_quantize = true;
   fam.supports_tessellate = true;
@@ -117,16 +114,6 @@ RUN_TEST(
         require_throws_contains([&] { (void)plan_preprocess(legacy, caps); },
                                 "interpolation is invalid",
                                 "invalid typed sampler silently fell back");
-        Model::Options transformed;
-        Transform resize_transform;
-        resize_transform.type = TransformType::Resize;
-        resize_transform.resize.interpolation = ResizeInterpolation::Nearest;
-        transformed.preprocess.transforms.push_back(resize_transform);
-        const auto transformed_plan = plan_preprocess(transformed, caps);
-        require(transformed_plan.resolved_plan.effective.resize.enable == AutoFlag::On &&
-                    transformed_plan.resolved_plan.effective.resize.scaling_type == "NEAREST" &&
-                    transformed_plan.resolved_plan.graph_family == PreprocessGraphFamily::Preproc,
-                "typed legacy transform must preserve explicit resize intent");
         for (int fault = 0; fault < 3; ++fault) {
           Model::Options typed;
           typed.preprocess.resize.interpolation = ResizeInterpolation::Nearest;
@@ -179,13 +166,6 @@ RUN_TEST(
                                                : "fixed image preprocessing",
                                   "incompatible Crop policy was silently accepted");
         }
-        Model::Options transformed;
-        Transform transform;
-        transform.type = TransformType::Resize;
-        transform.resize.mode = ResizeMode::Crop;
-        transformed.preprocess.transforms.push_back(transform);
-        require_throws_contains([&] { (void)plan_preprocess(transformed, caps); },
-                                "preprocess.transforms", "Crop bypassed canonical geometry policy");
       }
 
       // Ordinary fixed options are real image intent, even without an
@@ -201,18 +181,16 @@ RUN_TEST(
                     planned.resolved_plan.effective.resize.enable == AutoFlag::On &&
                     planned.resolved_plan.effective.rescale_factor == opt.preprocess.rescale_factor,
                 "fixed options disappeared during input planning");
-        for (int fault = 0; fault < 4; ++fault) {
+        for (int fault = 0; fault < 3; ++fault) {
           auto bad = opt;
           if (fault == 0)
             bad.preprocess.enable = AutoFlag::Off;
           if (fault == 1)
             bad.preprocess.kind = InputKind::Tensor;
           if (fault == 2)
-            bad.preprocess.transforms.push_back(Transform{});
-          if (fault == 3)
             bad.preprocess.resize.enable = AutoFlag::Off;
           require_throws_contains([&] { (void)plan_preprocess(bad, caps); },
-                                  fault == 3 ? "resize.enable=Off" : "fixed image preprocessing",
+                                  fault == 2 ? "resize.enable=Off" : "fixed image preprocessing",
                                   "contradictory fixed intent was silently ignored");
         }
         opt.preprocess.normalize.enable = AutoFlag::On;
@@ -222,8 +200,7 @@ RUN_TEST(
                 "source divisor sign was changed");
       }
 
-      // Letterbox placement is resize intent of a letterbox only. Center keeps
-      // the established default; TopLeft survives planning and transforms.
+      // Letterbox placement defaults to Center and preserves explicit TopLeft intent.
       {
         static_assert(static_cast<int>(LetterboxPlacement::Center) == 0);
         static_assert(static_cast<int>(LetterboxPlacement::TopLeft) == 1);
@@ -249,15 +226,7 @@ RUN_TEST(
         require(plan_preprocess(preset, caps).resolved_plan.effective.resize.placement ==
                     LetterboxPlacement::TopLeft,
                 "the COCO_YOLO letterbox preset must keep an explicit placement");
-        Model::Options transformed;
-        Transform letterbox;
-        letterbox.type = TransformType::Resize;
-        letterbox.resize = top_left.preprocess.resize;
-        transformed.preprocess.transforms.push_back(letterbox);
-        require(plan_preprocess(transformed, caps).resolved_plan.effective.resize.placement ==
-                    LetterboxPlacement::TopLeft,
-                "a Resize transform must carry its letterbox placement");
-        for (int fault = 0; fault < 6; ++fault) {
+        for (int fault = 0; fault < 5; ++fault) {
           auto bad = top_left;
           const char* needle = "requires ResizeMode.Letterbox";
           if (fault == 0) {
@@ -270,70 +239,13 @@ RUN_TEST(
           } else if (fault == 3) {
             bad.preprocess.resize.enable = AutoFlag::Off;
             needle = "enabled letterbox resize";
-          } else if (fault == 4) {
+          } else {
             bad.preprocess.resize.enable = AutoFlag::Auto;
             needle = "enabled letterbox resize";
-          } else {
-            bad.preprocess.transforms = transformed.preprocess.transforms;
-            bad.preprocess.transforms.front().resize.mode = ResizeMode::Stretch;
           }
           require_throws_contains([&] { (void)plan_preprocess(bad, caps); }, needle,
                                   "invalid letterbox placement was silently ignored");
         }
-        auto mixed = transformed;
-        mixed.preprocess.resize.placement = LetterboxPlacement::TopLeft;
-        mixed.preprocess.transforms.front().resize.placement = LetterboxPlacement::Center;
-        const auto mixed_plan = plan_preprocess(mixed, caps);
-        require(mixed_plan.resolved_plan.effective.resize.placement == LetterboxPlacement::Center &&
-                    has_warning(mixed_plan, "using transforms"),
-                "transforms must own placement and warn about the ignored simple field");
-      }
-
-      // transforms + simple flags => warn + transforms override.
-      {
-        Model::Options opt;
-        opt.preprocess.kind = InputKind::Image;
-        opt.preprocess.resize.enable = AutoFlag::On;
-
-        Transform t;
-        t.type = TransformType::Resize;
-        t.resize.enable = AutoFlag::On;
-        t.resize.width = 320;
-        t.resize.height = 320;
-        t.resize.mode = ResizeMode::Stretch;
-        opt.preprocess.transforms.push_back(t);
-
-        const PreprocessPlannerResult out = plan_preprocess(opt, caps);
-        require(out.resolved_plan.transforms_override,
-                "planner: transforms override flag should be true");
-        require(has_warning(out, "using transforms"),
-                "planner: expected transforms precedence warning");
-        require(out.resolved_plan.effective.resize.width == 320,
-                "planner: transform resize width should override simple flags");
-        require(out.resolved_plan.effective.resize.height == 320,
-                "planner: transform resize height should override simple flags");
-      }
-
-      // preprocess.enable=Off + transforms => warn + apply transforms.
-      {
-        Model::Options opt;
-        opt.preprocess.kind = InputKind::Image;
-        opt.preprocess.enable = AutoFlag::Off;
-
-        Transform t;
-        t.type = TransformType::Normalize;
-        t.normalize.enable = AutoFlag::On;
-        t.normalize.has_explicit_stats = true;
-        t.normalize.mean = {0.0f, 0.0f, 0.0f};
-        t.normalize.stddev = {255.0f, 255.0f, 255.0f};
-        opt.preprocess.transforms.push_back(t);
-
-        const PreprocessPlannerResult out = plan_preprocess(opt, caps);
-        require(out.resolved_plan.enabled, "planner: transforms should keep preprocess enabled");
-        require(has_warning(out, "enable=Off with non-empty transforms"),
-                "planner: expected enable-off transform warning");
-        require(out.resolved_plan.effective.normalize.enable == AutoFlag::On,
-                "planner: normalize should stay enabled from transforms");
       }
 
       // COCO_YOLO preset expansion defaults.

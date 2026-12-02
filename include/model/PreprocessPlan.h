@@ -77,12 +77,12 @@ enum class PreprocessGraphFamily {
   QuantTess = 4, ///< Preprocess + quant + tess; nothing happens inside the MLA.
 };
 
-/// Which transformation a `Transform` represents — used in user-supplied transform lists.
+/// Which option a legacy `Transform` entry configures.
 /// @ingroup model
 enum class TransformType {
   Resize = 0,        ///< Resize / letterbox / crop.
   ColorConvert = 1,  ///< Color-format conversion.
-  LayoutConvert = 2, ///< Axis permutation (e.g., HWC → CHW).
+  LayoutConvert = 2, ///< Axis permutation metadata.
   Normalize = 3,     ///< Mean/stddev normalization.
   Quantize = 4,      ///< INT8 quantization.
   Tessellate = 5,    ///< MLA-tile reshuffle.
@@ -127,12 +127,11 @@ struct ColorConvertSpec {
       PreprocessColorFormat::Auto; ///< Target color format (or `Auto` to use the contract).
 };
 
-/// Axis-permutation parameters for HWC↔CHW-style layout conversions.
+/// Legacy axis-permutation metadata parameters.
 /// @ingroup model
 struct LayoutConvertSpec {
   AutoFlag enable = AutoFlag::Auto; ///< On/off/auto.
-  std::vector<int>
-      perm; ///< Permutation indices applied to input axes (e.g., `{2,0,1}` for HWC→CHW).
+  std::vector<int> perm;            ///< Axis permutation recorded in the output metadata.
 
   /// True iff `perm` was explicitly set.
   bool has_perm() const {
@@ -218,19 +217,16 @@ struct PreprocessExplicitKnobs {
 };
 
 /**
- * @brief Discriminated union of all per-stage transform specs.
- *
- * Used inside `PreprocessOptions::transforms` to express an ordered list of explicit
- * transformations (overrides the auto-planner). Read the field that corresponds to
- * `type`.
+ * @brief Legacy per-stage override for `PreprocessOptions::transforms`.
  * @ingroup model
  */
 struct Transform {
   TransformType type = TransformType::Resize; ///< Which spec field is active.
   ResizeSpec resize;                          ///< Active when `type == Resize`.
   ColorConvertSpec color_convert;             ///< Active when `type == ColorConvert`.
-  LayoutConvertSpec layout_convert;           ///< Active when `type == LayoutConvert`.
-  NormalizeSpec normalize;                    ///< Active when `type == Normalize`.
+  /// @deprecated Since 0.7. Supply inputs in the layout required by the model.
+  LayoutConvertSpec layout_convert;
+  NormalizeSpec normalize; ///< Active when `type == Normalize`.
   /// @deprecated Since 0.7. Use the model package's quantization. Removal is planned for 1.0.
   QuantizeSpec quantize;
   /// @deprecated Since 0.7. Use the model package's tile geometry. Removal is planned for 1.0.
@@ -254,17 +250,21 @@ struct PreprocessOptions {
   int input_max_height = 0; ///< Input-height capacity; `0` uses the image default (1080 px).
   int input_max_depth = 0;  ///< Channel capacity; `0` infers it from the input image format.
 
-  ResizeSpec resize;                ///< Resize / letterbox / crop intent.
-  ColorConvertSpec color_convert;   ///< Color-format conversion intent.
-  LayoutConvertSpec layout_convert; ///< Axis-permutation intent.
-  NormalizeSpec normalize;          ///< Normalize intent.
+  ResizeSpec resize;              ///< Resize / letterbox / crop intent.
+  ColorConvertSpec color_convert; ///< Color-format conversion intent.
+  /// @deprecated Since 0.7. Supply inputs in the layout required by the model.
+  /// Removal is planned for 1.0.
+  LayoutConvertSpec layout_convert;
+  NormalizeSpec normalize; ///< Normalize intent.
   /// @deprecated Since 0.7. Use the model package's quantization. Removal is planned for 1.0.
   QuantizeSpec quantize;
   /// @deprecated Since 0.7. Use the model package's tile geometry. Removal is planned for 1.0.
   TessellateSpec tessellate;
 
-  std::vector<Transform> transforms; ///< Ordered explicit transforms; if non-empty, overrides the
-                                     ///< per-stage specs above.
+  /// Non-empty lists override the per-stage specs. The last entry of each type supplies the spec.
+  /// @deprecated Since 0.7. Set `resize`, `color_convert`, and `normalize` directly.
+  /// Removal is planned for 1.0.
+  std::vector<Transform> transforms;
   NormalizePreset preset =
       NormalizePreset::None; ///< If non-`None`, supplies `mean`/`stddev` defaults.
 

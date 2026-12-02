@@ -780,16 +780,13 @@ RUN_TEST(
         require(authored.pre_chain == std::vector<SessionPreStageOp>{SessionPreStageOp::QuantTess},
                 "typed resize regression must start with the authored tensor pre-chain");
         Model::Options options;
-        Transform resize;
-        resize.type = TransformType::Resize;
-        resize.resize.interpolation = ResizeInterpolation::Nearest;
-        options.preprocess.transforms.push_back(resize);
+        options.preprocess.resize.interpolation = ResizeInterpolation::Nearest;
         const auto planned = build_route_plan(options, semantics, &capability, nullptr);
         require(planned.use_preproc && planned.pre_adapter == SessionPreAdapterKind::None &&
                     planned.pre_chain ==
                         std::vector<SessionPreStageOp>{SessionPreStageOp::Preproc} &&
                     planned.pipeline_type == PipelineType::Preproc,
-                "typed transform sampler must replace rather than retain the tensor pre-chain");
+                "typed resize must select the image Preproc stage");
       }
 
       for (const int batch : {1, 4}) {

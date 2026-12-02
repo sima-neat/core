@@ -173,7 +173,6 @@ simaai::neat::ResolvedPreprocessPlan make_benchmark_preprocess_plan() {
   plan.effective.resize.height = 640;
   plan.effective.resize.mode = ResizeMode::Stretch;
   plan.effective.normalize.enable = AutoFlag::On;
-  plan.effective.layout_convert.perm = {2, 0, 1};
   plan.mla_contract.width = 640;
   plan.mla_contract.height = 640;
   return plan;
@@ -577,8 +576,6 @@ void benchmark_preprocess_meta_defaults_to_model_geometry() {
   require(meta.resize_mode == "stretch", "resolved preprocess resize mode should be preserved");
   require(meta.normalize && meta.quantize && meta.tessellate,
           "benchmark metadata should preserve preprocess operation flags");
-  require(meta.axis_perm == std::vector<int>({2, 0, 1}),
-          "benchmark metadata should preserve the resolved axis permutation");
 }
 
 void benchmark_disabled_resize_keeps_decode_recipe_geometry() {

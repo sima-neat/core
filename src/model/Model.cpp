@@ -4512,25 +4512,32 @@ internal::PreprocessPlannerResult build_preprocess_plan(const std::string& tar_g
 }
 
 void warn_deprecated_model_preprocess_overrides(const PreprocessOptions& options) {
+  const auto& layout = options.layout_convert;
   const auto& quant = options.quantize;
   const auto& tess = options.tessellate;
+  bool layout_convert = layout.enable != AutoFlag::Auto || layout.has_perm();
   bool quantize = quant.enable != AutoFlag::Auto || quant.scale != 0.0 || quant.zero_point != 0 ||
                   !quant.output_dtype.empty();
   bool tessellate = tess.enable != AutoFlag::Auto || tess.has_slice_shape();
   for (const auto& transform : options.transforms) {
+    layout_convert |= transform.type == TransformType::LayoutConvert;
     quantize |= transform.type == TransformType::Quantize;
     tessellate |= transform.type == TransformType::Tessellate;
   }
-  const auto warn = [](const char* option) {
+  const auto warn = [](const char* option, const char* migration) {
     std::fprintf(stderr,
-                 "[WARN] Model preprocess.%s is deprecated in 0.7 and will be removed in 1.0. "
-                 "Use the model package's quantization and tile geometry.\n",
-                 option);
+                 "[WARN] Model preprocess.%s is deprecated in 0.7 and will be removed in 1.0. %s\n",
+                 option, migration);
   };
+  if (layout_convert)
+    warn("layout_convert", "Supply inputs in the layout required by the model.");
+  if (!options.transforms.empty())
+    warn("transforms", "Set resize, color_convert, and normalize directly.");
+  constexpr auto* use_mpk = "Use the model package's quantization and tile geometry.";
   if (quantize)
-    warn("quantize");
+    warn("quantize", use_mpk);
   if (tessellate)
-    warn("tessellate");
+    warn("tessellate", use_mpk);
 }
 
 internal::PreprocessPlannerResult
