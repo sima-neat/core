@@ -79,7 +79,7 @@ Start with default `ModelOptions`. Add options only when the model contract or i
 
 | Goal | Options to use | Notes |
 | --- | --- | --- |
-| Send decoded image input | `preprocess.kind`, `preprocess.preset`, and specific preprocess fields such as resize, color, layout, normalize, quantize, or tessellate | Use this when your app sends pixels and Neat should adapt them to the model contract. |
+| Send decoded image input | `preprocess.kind`, `preprocess.resize`, `preprocess.color_convert`, `preprocess.normalize`, `preprocess.preset` | The compiled model supplies the resize target, quantization, and tile geometry. |
 | Supply tensors matching the model's public inputs | Leave preprocessing options unset | Preserves required Cast/Quant/Tess adapters, including for resized, normalized FP32 inputs. |
 | Decode detection output | `decode_type`, `decode_type_option`, `score_threshold`, `nms_iou_threshold`, `top_k`, `num_classes` | Detection models need explicit decode intent. |
 | Keep extracted model files for inspection | `cleanup_extracted_model_data = false` | Useful while debugging. Leave the default for normal runs. |

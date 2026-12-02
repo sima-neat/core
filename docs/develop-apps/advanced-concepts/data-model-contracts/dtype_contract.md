@@ -44,7 +44,7 @@ The matching detessellation happens after MLA output when the route needs to ret
 
 Neat can add higher-level route stages on top of the four-case dtype decision:
 
-- **Generic Preproc**: uses `PreprocessOptions` to apply resize, color, layout, normalize, quantize, tessellate, or explicit transform intent before inference.
+- **Generic Preproc**: fuses image preprocessing with the tensor operations required by the compiled model.
 - **BoxDecode**: decodes detection heads for models that need a detection postprocess stage. The app selects the family with `BoxDecodeType`, such as `YoloV8`, and filtering fields such as `score_threshold`, `nms_iou_threshold`, and `top_k`.
 
 These upgrades change which kernels run and what output contract the app receives. For example, a raw model output tensor and a decoded detection tensor are not the same public contract.
@@ -52,7 +52,7 @@ These upgrades change which kernels run and what output contract the app receive
 ## What this means for app code
 
 - Inspect `model.input_specs()` and `model.output_specs()` before allocating inputs or decoding outputs.
-- Use `ModelOptions.preprocess` to state what kind of input you provide: image input, tensor input, resize, color, layout, normalization, quantization, or tessellation intent.
+- Use `ModelOptions.preprocess` to describe your input and set any resize, color conversion, or normalization your model needs.
 - Use `model.resolved_preprocess_plan()` / `model.preprocess_plan()` to see what Neat planned from your options plus the model archive.
 - Do not assume output dtype, shape, or layout. Read the output spec and, when needed, the returned tensor metadata.
 - Decode boxes, pose, or segmentation only when the output contract is the matching packed format.

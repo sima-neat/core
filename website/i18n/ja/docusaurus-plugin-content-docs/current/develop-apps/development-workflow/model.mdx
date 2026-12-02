@@ -79,7 +79,7 @@ outputs = model.output_specs()
 
 | 目標 | 利用可能なオプション | 備考 |
 | --- | --- | --- |
-| デコードされた画像を送信 | `preprocess.kind`、`preprocess.preset`、および、リサイズ、カラー、レイアウト、正規化、量子化、またはテッセレーションなどの特定のプリプロセスフィールド。 | アプリがピクセルデータを送信する場合にこれを使用し、Neat がそれらをモデル契約に適合するように調整します。 |
+| デコードされた画像を送信 | `preprocess.kind`, `preprocess.resize`, `preprocess.color_convert`, `preprocess.normalize`, `preprocess.preset` | リサイズ先の寸法、量子化、タイルの形状はコンパイル済みモデルから取得します。 |
 | モデルの公開入力に一致するテンソルを渡す | 前処理オプションを未設定にします。 | リサイズ・正規化済みのFP32入力にも必要なCast/Quant/Tessアダプターを維持します。 |
 | 検出結果を解析する。 | `decode_type`, `decode_type_option`, `score_threshold`, `nms_iou_threshold`, `top_k`, `num_classes` | 検出モデルには、明確なデコード意図が必要です。 |
 | 抽出したモデルファイルを保管し、必要に応じて確認できるようにします。 | `cleanup_extracted_model_data = false` | デバッグ時に役立ちます。通常の使用時には、デフォルト設定のままにしておいてください。 |

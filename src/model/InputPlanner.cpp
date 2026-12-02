@@ -904,9 +904,8 @@ PreprocessPlannerResult plan_preprocess(const Model::Options& options,
       (crop || fixed_arithmetic || antialiased_resize || effective.resize.interpolation) &&
       (quant_enabled || tess_enabled)) {
     throw std::invalid_argument(
-        "fixed image preprocessing requires the Preproc image route; leave "
-        "preprocess.quantize.enable and preprocess.tessellate.enable as Auto instead of "
-        "selecting a tensor route");
+        "fixed image preprocessing requires the Preproc image route. Use image input and "
+        "remove legacy quantization and tessellation overrides");
   }
 
   PreprocessGraphFamily family = PreprocessGraphFamily::Disabled;

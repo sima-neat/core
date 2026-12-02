@@ -4519,14 +4519,37 @@ void warn_deprecated_model_preprocess_overrides(const PreprocessOptions& options
   bool layout_convert = layout.enable != AutoFlag::Auto || layout.has_perm();
   bool quantize = quant.enable != AutoFlag::Auto || quant.scale != 0.0 || quant.zero_point != 0 ||
                   !quant.output_dtype.empty();
-  bool tessellate = tess.enable != AutoFlag::Auto || tess.has_slice_shape();
+  bool tessellate = tess.enable != AutoFlag::Auto || !tess.slice_shape.empty();
+  bool resize_width = options.resize.width != 0;
+  bool resize_height = options.resize.height != 0;
   bool legacy_sampler = options.resize.scaling_type != "BILINEAR";
+  bool resize_enable = options.resize.enable != AutoFlag::Auto;
+  bool color_enable = options.color_convert.enable != AutoFlag::Auto;
+  bool normalize_enable = options.normalize.enable != AutoFlag::Auto;
   for (const auto& transform : options.transforms) {
-    layout_convert |= transform.type == TransformType::LayoutConvert;
-    quantize |= transform.type == TransformType::Quantize;
-    tessellate |= transform.type == TransformType::Tessellate;
-    legacy_sampler |=
-        transform.type == TransformType::Resize && transform.resize.scaling_type != "BILINEAR";
+    switch (transform.type) {
+    case TransformType::Resize:
+      resize_width |= transform.resize.width != 0;
+      resize_height |= transform.resize.height != 0;
+      legacy_sampler |= transform.resize.scaling_type != "BILINEAR";
+      resize_enable |= transform.resize.enable != AutoFlag::Auto;
+      break;
+    case TransformType::ColorConvert:
+      color_enable |= transform.color_convert.enable != AutoFlag::Auto;
+      break;
+    case TransformType::LayoutConvert:
+      layout_convert = true;
+      break;
+    case TransformType::Normalize:
+      normalize_enable |= transform.normalize.enable != AutoFlag::Auto;
+      break;
+    case TransformType::Quantize:
+      quantize = true;
+      break;
+    case TransformType::Tessellate:
+      tessellate = true;
+      break;
+    }
   }
   const auto warn = [](const char* option, const char* migration) {
     std::fprintf(stderr,
@@ -4536,19 +4559,19 @@ void warn_deprecated_model_preprocess_overrides(const PreprocessOptions& options
   static std::once_flag resize_warning, color_warning, normalize_warning;
   static std::once_flag resize_width_warning, resize_height_warning, sampler_warning;
   constexpr auto* use_model_size = "Leave it at zero to use the compiled model's input size.";
-  if (options.resize.width != 0)
+  if (resize_width)
     std::call_once(resize_width_warning, warn, "resize.width", use_model_size);
-  if (options.resize.height != 0)
+  if (resize_height)
     std::call_once(resize_height_warning, warn, "resize.height", use_model_size);
   if (legacy_sampler)
     std::call_once(sampler_warning, warn, "resize.scaling_type",
                    "Use resize.interpolation for resampling.");
-  if (options.resize.enable != AutoFlag::Auto)
+  if (resize_enable)
     std::call_once(resize_warning, warn, "resize.enable", "Configure the resize policy directly.");
-  if (options.color_convert.enable != AutoFlag::Auto)
+  if (color_enable)
     std::call_once(color_warning, warn, "color_convert.enable",
                    "Set the input and output color formats directly.");
-  if (options.normalize.enable != AutoFlag::Auto)
+  if (normalize_enable)
     std::call_once(normalize_warning, warn, "normalize.enable",
                    "Configure explicit normalization statistics or a preset.");
   if (layout_convert)
@@ -4748,8 +4771,8 @@ struct Model::Impl {
                                "PREPROC_REQ_WARN_MODEL_DEFAULT",
                                "normalize was explicitly disabled, but selected preset expects "
                                "normalize to remain enabled.",
-                               "Leave normalization at Auto to apply the preset, or configure "
-                               "image preprocessing without a preset.");
+                               "Remove the legacy normalization override to apply the preset, or "
+                               "configure normalization without a preset.");
     }
 
     const bool mla_quantized_ingress = format_is_quantized_tensor(mla_input_dtype);
@@ -4759,8 +4782,8 @@ struct Model::Impl {
           internal::RequiredPreprocessOp::Quantize, internal::RequirementSource::MlaContract,
           "PREPROC_REQ_WARN_DYNAMIC_INPUT_UNKNOWN",
           "quantize was explicitly disabled while MLA ingress format appears quantized.",
-          "Ensure upstream input tensors already match MLA quantized contract, or set "
-          "preprocess.quantize=Auto/On.");
+          "Remove the legacy quantization override or supply tensors that already match the "
+          "quantized MLA input contract.");
     }
 
     if (rp.enabled && tessellate_explicit_off && rp.effective.tessellate.enable == AutoFlag::Off &&
@@ -4769,7 +4792,7 @@ struct Model::Impl {
           internal::RequiredPreprocessOp::Tessellate, internal::RequirementSource::MlaContract,
           "PREPROC_REQ_WARN_DYNAMIC_INPUT_UNKNOWN",
           "tessellate was explicitly disabled while MLA input layout is CHW.",
-          "If downstream expects tiled tensors, keep preprocess.tessellate=Auto/On.");
+          "Remove the legacy tessellation override or supply tensors in the model's tile layout.");
     }
 
     if (rp.enabled && layout_explicit_off && rp.effective.layout_convert.enable == AutoFlag::Off &&
@@ -4778,8 +4801,7 @@ struct Model::Impl {
           internal::RequiredPreprocessOp::LayoutConvert, internal::RequirementSource::MlaContract,
           "PREPROC_REQ_WARN_DYNAMIC_INPUT_UNKNOWN",
           "layout_convert was explicitly disabled while MLA contract has a fixed input layout.",
-          "Keep layout_convert Auto/On when source tensor/image layout may differ from MLA "
-          "contract.");
+          "Supply inputs in the layout required by the model.");
     }
 
     if (rp.enabled && resize_explicit_off && rp.effective.resize.enable == AutoFlag::Off &&
@@ -4788,7 +4810,7 @@ struct Model::Impl {
           internal::RequiredPreprocessOp::Resize, internal::RequirementSource::MlaContract,
           "PREPROC_REQ_WARN_DYNAMIC_INPUT_UNKNOWN",
           "resize was explicitly disabled while MLA contract expects fixed spatial dimensions.",
-          "Provide already-matched input dimensions at runtime, or set preprocess.resize=Auto/On.");
+          "Remove the legacy resize override or supply inputs at the model's required size.");
     }
 
     emit_model_planner_messages(options.verbose, rp.warnings, preprocess_plan.route_diagnostics);
