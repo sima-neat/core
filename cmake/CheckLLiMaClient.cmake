@@ -22,21 +22,21 @@ if(SimaLMM_FOUND)
 int main(int argc, char** argv) {
   if (argc > 1) {
     auto& chat = *reinterpret_cast<simaai::llima::Chat*>(argv[1]);
-    chat.SetMessages(nlohmann::ordered_json::array());
-    chat.SetTools(nlohmann::ordered_json::array());
+    chat.set_messages(nlohmann::ordered_json::array());
+    chat.set_tools(nlohmann::ordered_json::array());
     auto& model = *reinterpret_cast<simaai::llima::VisionLanguageModel*>(argv[0]);
     simaai::llima::GenerationOptions options;
-    options.CacheId = "probe";
-    auto result = model.Generate(chat, options);
-    model.RemoveCache("probe");
-    model.ClearCaches();
+    options.cache_id = "probe";
+    auto result = model.generate(chat, options);
+    model.remove_cache("probe");
+    model.clear_caches();
     auto& whisper = *reinterpret_cast<simaai::llima::WhisperModel*>(argv[0]);
     simaai::llima::TranscriptionOptions transcription;
-    whisper.Transcribe(argv[0], transcription);
-    whisper.TranscribeFromPcm({}, 16000, transcription);
-    simaai::llima::VisionLanguageModel candidate(argv[0], {.MaxCacheSlots = 2});
-    return result.TokenIds.empty() && candidate.GetCacheCount() == 0 &&
-            candidate.GetCacheBytesPerSlot() > 0;
+    whisper.transcribe(argv[0], transcription);
+    whisper.transcribe_from_pcm({}, 16000, transcription);
+    simaai::llima::VisionLanguageModel candidate(argv[0], {.max_cache_slots = 2});
+    return result.token_ids.empty() && candidate.get_cache_count() == 0 &&
+            candidate.get_cache_bytes_per_slot() > 0;
   }
   return 0;
 }

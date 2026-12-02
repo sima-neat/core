@@ -12,29 +12,29 @@ public:
     if (!files_)
       throw std::invalid_argument("GenAI asset provider is required");
   }
-  std::filesystem::path GetPath(std::string_view name) override {
-    return files_->GetPath(prefixed(name));
+  std::filesystem::path get_path(std::string_view name) override {
+    return files_->get_path(prefixed(name));
   }
-  std::filesystem::path Reserve(std::string_view name) override {
-    return files_->Reserve(prefixed(name));
+  std::filesystem::path reserve(std::string_view name) override {
+    return files_->reserve(prefixed(name));
   }
-  std::unique_ptr<std::istream> OpenStream(std::string_view name) override {
-    return files_->OpenStream(prefixed(name));
+  std::unique_ptr<std::istream> open_stream(std::string_view name) override {
+    return files_->open_stream(prefixed(name));
   }
-  bool Exists(std::string_view name) override {
-    return files_->Exists(prefixed(name));
+  bool exists(std::string_view name) override {
+    return files_->exists(prefixed(name));
   }
-  void Release(std::string_view name) override {
-    files_->Release(prefixed(name));
+  void release(std::string_view name) override {
+    files_->release(prefixed(name));
   }
-  void Fetch(const std::filesystem::path& path) override {
-    files_->Fetch(path);
+  void fetch(const std::filesystem::path& path) override {
+    files_->fetch(path);
   }
-  void Evict(const std::filesystem::path& path) override {
-    files_->Evict(path);
+  void evict(const std::filesystem::path& path) override {
+    files_->evict(path);
   }
-  bool PullsFiles() const override {
-    return files_->PullsFiles();
+  bool pulls_files() const override {
+    return files_->pulls_files();
   }
 
 private:

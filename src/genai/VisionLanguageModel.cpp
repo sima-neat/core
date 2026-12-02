@@ -104,14 +104,14 @@ struct VisionLanguageModel::Impl {
 
     internal::ensure_llima_runtime_connected();
     runtime = std::make_unique<llima::VisionLanguageModel>(
-        info.root, llima::ModelOptions{.Files = std::move(context.files),
-                                       .MaxCacheSlots = context.options.max_cache_slots});
+        info.root, llima::ModelOptions{.files = std::move(context.files),
+                                       .max_cache_slots = context.options.max_cache_slots});
     if (info.draft_root) {
-      llima::VisionLanguageModel draft(*info.draft_root, {.Files = std::move(context.draft_files)});
-      runtime->SetDraftVlm(&draft);
+      llima::VisionLanguageModel draft(*info.draft_root, {.files = std::move(context.draft_files)});
+      runtime->set_draft_vlm(&draft);
     }
-    tool_call_format = runtime->GetToolCallFormat();
-    reasoning_format = llima::GetReasoningFormatForModel(runtime->GetModelType());
+    tool_call_format = runtime->get_tool_call_format();
+    reasoning_format = llima::get_reasoning_format_for_model(runtime->get_model_type());
   }
 
   void validate_thinking_request(const GenerationRequest& request) const {
@@ -125,9 +125,9 @@ struct VisionLanguageModel::Impl {
   }
 
   llima::ChatResult generate(const GenerationRequest& request, llima::GenerationOptions options) {
-    if (!operations.lock(options.Stop)) {
+    if (!operations.lock(options.stop)) {
       llima::ChatResult cancelled;
-      cancelled.Finish = llima::FinishReason::Cancelled;
+      cancelled.finish = llima::FinishReason::Cancelled;
       return cancelled;
     }
     std::lock_guard lock(operations, std::adopt_lock);
@@ -139,16 +139,16 @@ struct VisionLanguageModel::Impl {
     if (request.max_new_tokens > std::numeric_limits<uint16_t>::max())
       throw std::runtime_error("GenerationRequest::max_new_tokens exceeds LLiMa token limit");
     if (request.max_new_tokens)
-      options.MaxNewTokens = static_cast<uint16_t>(request.max_new_tokens);
-    options.PerformanceSummary = false;
-    options.RejectOversizedPrompt = true;
-    options.CacheId = request.cache_id;
+      options.max_new_tokens = static_cast<uint16_t>(request.max_new_tokens);
+    options.performance_summary = false;
+    options.reject_oversized_prompt = true;
+    options.cache_id = request.cache_id;
 
-    auto chat = runtime->CreateChat();
-    chat.SetEnableThinking(request.enable_thinking);
-    chat.SetReasoningEffort(request.reasoning_effort);
+    auto chat = runtime->create_chat();
+    chat.set_enable_thinking(request.enable_thinking);
+    chat.set_reasoning_effort(request.reasoning_effort);
     if (internal::tool_calls_enabled(request))
-      chat.SetTools(request.tools);
+      chat.set_tools(request.tools);
 
     auto messages = Json::array();
     std::vector<llima::ImageInput> images;
@@ -166,11 +166,11 @@ struct VisionLanguageModel::Impl {
       const auto count = message.use_cached_images ? cached_images.size() : message.images.size();
       messages.push_back(make_llima_message(message, message_content(message, count)));
     }
-    chat.SetMessages(std::move(messages));
-    options.Images = images;
+    chat.set_messages(std::move(messages));
+    options.images = images;
 
     try {
-      return runtime->Generate(chat, options);
+      return runtime->generate(chat, options);
     } catch (const llima::CacheCapacityError& e) {
       throw CacheCapacityError(e.what());
     }
@@ -180,35 +180,35 @@ struct VisionLanguageModel::Impl {
     validate_thinking_request(request);
     GenerationResult result;
     llima::GenerationOptions options;
-    options.Callbacks.Info = [&](const std::string& metric, double value) {
+    options.callbacks.info = [&](const std::string& metric, double value) {
       if (metric == "ttft")
         result.metrics.time_to_first_token_s = value;
       if (metric == "tps")
         result.metrics.tokens_per_second = value;
     };
-    options.Callbacks.Text = [](const std::string&, bool, bool) {};
+    options.callbacks.text = [](const std::string&, bool, bool) {};
     const auto output = generate(request, std::move(options));
-    result.metrics.generated_tokens = output.Performance.GeneratedTokens;
-    result.metrics.cached_prompt_tokens = output.Performance.CachedPromptTokens;
-    result.metrics.cache_created = output.Performance.CacheCreated;
+    result.metrics.generated_tokens = output.performance.generated_tokens;
+    result.metrics.cached_prompt_tokens = output.performance.cached_prompt_tokens;
+    result.metrics.cache_created = output.performance.cache_created;
     simaai::llima::ReasoningStreamParser reasoning_parser(reasoning_format, request.enable_thinking,
                                                           prompt_opens_reasoning(request));
-    for (auto& event : reasoning_parser.Add(output.Text, true)) {
-      if (event.Reasoning) {
-        result.reasoning += event.Text;
+    for (auto& event : reasoning_parser.add(output.text, true)) {
+      if (event.reasoning) {
+        result.reasoning += event.text;
       } else {
-        result.text += event.Text;
+        result.text += event.text;
       }
     }
     if (internal::tool_calls_enabled(request)) {
-      auto tool_calls = simaai::llima::TryParseToolCalls(
+      auto tool_calls = simaai::llima::try_parse_tool_calls(
           tool_call_format, result.text, tool_names_from_definitions(request.tools));
       if (!tool_calls.is_null()) {
         result.tool_calls = std::move(tool_calls);
         result.text.clear();
       }
     }
-    result.finish_reason = finish_reason(output.Finish, !result.tool_calls.empty());
+    result.finish_reason = finish_reason(output.finish, !result.tool_calls.empty());
     return result;
   }
 
@@ -222,7 +222,7 @@ struct VisionLanguageModel::Impl {
     for (const auto& image : images)
       pixels.push_back(require_genai_rgb_image_tensor(image));
     std::lock_guard lock(operations);
-    cached_images = runtime->EncodeImages(pixels);
+    cached_images = runtime->encode_images(pixels);
     cached_count.store(cached_images.size());
     return true;
   }
@@ -271,16 +271,16 @@ bool VisionLanguageModel::supports_thinking() const {
 void VisionLanguageModel::warmup(const GenerationRequest& request) {
   std::lock_guard lock(impl_->operations);
   auto& runtime = *impl_->runtime;
-  if (runtime.GetCacheCount() != 0)
+  if (runtime.get_cache_count() != 0)
     return;
   // All slots are unassigned and no other caller can claim one until we return.
   try {
     (void)impl_->generate_locked(request, {});
   } catch (...) {
-    runtime.ClearCaches();
+    runtime.clear_caches();
     throw;
   }
-  runtime.ClearCaches();
+  runtime.clear_caches();
 }
 
 std::string VisionLanguageModel::model_id() const {
@@ -293,7 +293,7 @@ void VisionLanguageModel::set_lora(const std::string& adapter_name) {
     throw std::invalid_argument("Dynamic LoRA is not supported with speculative decoding");
   }
   std::lock_guard lock(impl_->operations);
-  impl_->runtime->SetReloc(adapter_name);
+  impl_->runtime->set_reloc(adapter_name);
 }
 
 void VisionLanguageModel::unset_lora() {
@@ -301,29 +301,29 @@ void VisionLanguageModel::unset_lora() {
     throw std::invalid_argument("Dynamic LoRA is not supported with speculative decoding");
   }
   std::lock_guard lock(impl_->operations);
-  impl_->runtime->UnsetReloc();
+  impl_->runtime->unset_reloc();
 }
 
 std::size_t VisionLanguageModel::cache_count() const {
-  return impl_->runtime->GetCacheCount();
+  return impl_->runtime->get_cache_count();
 }
 
 bool VisionLanguageModel::remove_cache(const std::string& cache_id) {
   std::unique_lock lock(impl_->operations, std::try_to_lock);
   if (!lock.owns_lock())
     throw internal::KVCacheBusyError("KV cache control requires an idle model");
-  return impl_->runtime->RemoveCache(cache_id);
+  return impl_->runtime->remove_cache(cache_id);
 }
 
 void VisionLanguageModel::clear_caches() {
   std::unique_lock lock(impl_->operations, std::try_to_lock);
   if (!lock.owns_lock())
     throw internal::KVCacheBusyError("KV cache control requires an idle model");
-  impl_->runtime->ClearCaches();
+  impl_->runtime->clear_caches();
 }
 
 std::size_t VisionLanguageModel::cache_bytes_per_slot() const {
-  return impl_->runtime->GetCacheBytesPerSlot();
+  return impl_->runtime->get_cache_bytes_per_slot();
 }
 
 std::size_t VisionLanguageModel::cached_image_count() const {
@@ -360,8 +360,8 @@ GenerationStream VisionLanguageModel::stream(const GenerationRequest& request) {
   return GenerationStream(
       [model = impl_, request, token = stop.get_token()](GenerationStream::Producer& producer) {
         llima::GenerationOptions options;
-        options.Stop = token;
-        options.Callbacks.Info = [&producer](const std::string& metric, double value) {
+        options.stop = token;
+        options.callbacks.info = [&producer](const std::string& metric, double value) {
           if (metric == "ttft" || metric == "tps")
             producer.record_metric(metric, value);
         };
@@ -380,42 +380,42 @@ GenerationStream VisionLanguageModel::stream(const GenerationRequest& request) {
                 sample.metrics = producer.current_metrics();
                 if (std::holds_alternative<simaai::llima::ToolCallStreamParser::Content>(event)) {
                   sample.text =
-                      std::move(std::get<simaai::llima::ToolCallStreamParser::Content>(event).Text);
+                      std::move(std::get<simaai::llima::ToolCallStreamParser::Content>(event).text);
                 } else {
                   sample.tool_calls = std::move(
-                      std::get<simaai::llima::ToolCallStreamParser::ToolCalls>(event).Calls);
+                      std::get<simaai::llima::ToolCallStreamParser::ToolCalls>(event).calls);
                   emitted_tool_calls = true;
                 }
                 producer.push(std::move(sample));
               }
             };
-        options.Callbacks.Text = [&producer, parse_tools, &reasoning_parser, &tool_parser,
+        options.callbacks.text = [&producer, parse_tools, &reasoning_parser, &tool_parser,
                                   &handle_tool_parser_events](const std::string& text,
                                                               bool stream_end, bool) {
-          for (auto& event : reasoning_parser.Add(text, stream_end)) {
-            if (event.Reasoning) {
+          for (auto& event : reasoning_parser.add(text, stream_end)) {
+            if (event.reasoning) {
               TokenSample sample;
-              sample.reasoning = std::move(event.Text);
+              sample.reasoning = std::move(event.text);
               sample.metrics = producer.current_metrics();
               producer.push(std::move(sample));
             } else if (parse_tools) {
-              handle_tool_parser_events(tool_parser.Add(event.Text, false));
+              handle_tool_parser_events(tool_parser.add(event.text, false));
             } else {
-              producer.record_text(event.Text, false);
+              producer.record_text(event.text, false);
             }
           }
           if (stream_end) {
             if (parse_tools) {
-              handle_tool_parser_events(tool_parser.Add("", true));
+              handle_tool_parser_events(tool_parser.add("", true));
             }
             producer.record_text("", true);
           }
         };
         const auto output = model->generate(request, std::move(options));
-        producer.record_metric("cached_prompt_tokens", output.Performance.CachedPromptTokens);
-        producer.record_metric("cache_created", output.Performance.CacheCreated ? 1.0 : 0.0);
-        producer.finish(finish_reason(output.Finish, emitted_tool_calls),
-                        output.Performance.GeneratedTokens);
+        producer.record_metric("cached_prompt_tokens", output.performance.cached_prompt_tokens);
+        producer.record_metric("cache_created", output.performance.cache_created ? 1.0 : 0.0);
+        producer.finish(finish_reason(output.finish, emitted_tool_calls),
+                        output.performance.generated_tokens);
       },
       [stop] { stop.request_stop(); });
 }

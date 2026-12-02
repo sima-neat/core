@@ -16,13 +16,13 @@ ModelLoadContext provider_model_context(const std::filesystem::path& root,
                                         std::shared_ptr<simaai::llima::FileProvider> draft_files) {
   if (!files)
     throw std::invalid_argument("GenAI asset provider is required");
-  const bool vlm = files->Exists("devkit/vlm_config.json");
-  const bool asr = files->Exists("devkit/whisper_config.json");
+  const bool vlm = files->exists("devkit/vlm_config.json");
+  const bool asr = files->exists("devkit/whisper_config.json");
   if (vlm == asr)
     throw std::runtime_error(
         "Model must contain exactly one devkit/vlm_config.json or devkit/whisper_config.json");
   const auto config = nlohmann::json::parse(
-      *files->OpenStream(vlm ? "devkit/vlm_config.json" : "devkit/whisper_config.json"));
+      *files->open_stream(vlm ? "devkit/vlm_config.json" : "devkit/whisper_config.json"));
   const auto role = vlm ? speculative_role(config) : std::nullopt;
   if (role.has_value() != bool(draft_files) || role.value_or(false))
     throw std::invalid_argument(
@@ -30,12 +30,12 @@ ModelLoadContext provider_model_context(const std::filesystem::path& root,
   ModelDirectoryInfo info;
   info.package_root = info.root = root;
   if (draft_files) {
-    if (!draft_files->Exists("devkit/vlm_config.json") ||
-        draft_files->Exists("devkit/whisper_config.json") ||
+    if (!draft_files->exists("devkit/vlm_config.json") ||
+        draft_files->exists("devkit/whisper_config.json") ||
         speculative_role(nlohmann::json::parse(
-            *draft_files->OpenStream("devkit/vlm_config.json"))) != std::optional<bool>(true))
+            *draft_files->open_stream("devkit/vlm_config.json"))) != std::optional<bool>(true))
       throw std::invalid_argument("Speculative-decoding draft must declare is_draft=true");
-    info.draft_root = draft_files->Reserve("devkit/vlm_config.json").parent_path().parent_path();
+    info.draft_root = draft_files->reserve("devkit/vlm_config.json").parent_path().parent_path();
   }
   info.task = vlm ? GenAITask::VisionLanguage : GenAITask::ASR;
   info.accepts_text = vlm;
@@ -61,11 +61,11 @@ std::string model_id_from_path(const std::filesystem::path& path) {
 void ensure_llima_runtime_connected() {
   static std::once_flag once;
   std::call_once(once, [] {
-    simaai::llima::SetLogLevel(spdlog::level::warn);
-    simaai::llima::ConnectMlaRt({});
-    simaai::llima::MlaModelWithBuffer::ReadEnvVars();
-    simaai::llima::ImageProcessor::ReadEnvVars();
-    simaai::llima::InitializeDefaultSampleFiles();
+    simaai::llima::set_log_level(spdlog::level::warn);
+    simaai::llima::connect_mla_rt({});
+    simaai::llima::MlaModelWithBuffer::read_env_vars();
+    simaai::llima::ImageProcessor::read_env_vars();
+    simaai::llima::initialize_default_sample_files();
   });
 }
 

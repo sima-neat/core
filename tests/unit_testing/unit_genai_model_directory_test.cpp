@@ -20,35 +20,35 @@ namespace fs = std::filesystem;
 class TrackingProvider : public simaai::llima::FileProvider {
 public:
   explicit TrackingProvider(const fs::path& root) : root_(root) {}
-  fs::path GetPath(std::string_view name) override {
+  fs::path get_path(std::string_view name) override {
     names.emplace_back(name);
     return root_ / name;
   }
-  fs::path Reserve(std::string_view name) override {
+  fs::path reserve(std::string_view name) override {
     names.emplace_back(name);
     return root_ / name;
   }
-  bool Exists(std::string_view name) override {
+  bool exists(std::string_view name) override {
     names.emplace_back(name);
     return fs::is_regular_file(root_ / name);
   }
-  std::unique_ptr<std::istream> OpenStream(std::string_view name) override {
+  std::unique_ptr<std::istream> open_stream(std::string_view name) override {
     names.emplace_back(name);
     auto stream = std::make_unique<std::ifstream>(root_ / name);
     if (!*stream)
       throw std::runtime_error("Missing test model asset");
     return stream;
   }
-  void Release(std::string_view name) override {
+  void release(std::string_view name) override {
     released = name;
   }
-  void Fetch(const fs::path& path) override {
+  void fetch(const fs::path& path) override {
     fetched = path;
   }
-  void Evict(const fs::path& path) override {
+  void evict(const fs::path& path) override {
     evicted = path;
   }
-  bool PullsFiles() const override {
+  bool pulls_files() const override {
     return true;
   }
   std::vector<std::string> names;
@@ -187,23 +187,23 @@ RUN_TEST(
       require(remote.info.root == target_root && remote.info.draft_root == draft_root &&
                   remote.info.accepts_text && remote.draft_files == draft_files,
               "provider-backed pair must retain both models");
-      const auto target_elf = target_files->Reserve("elf_files/model.elf");
-      const auto draft_elf = draft_files->Reserve("elf_files/model.elf");
+      const auto target_elf = target_files->reserve("elf_files/model.elf");
+      const auto draft_elf = draft_files->reserve("elf_files/model.elf");
       require(target_elf == target_root / "elf_files/model.elf" &&
                   draft_elf == draft_root / "elf_files/model.elf",
               "same ELF names must remain isolated between target and draft");
-      draft_files->Fetch(draft_elf);
-      draft_files->Evict(draft_elf);
-      draft_files->Release("devkit/vlm_config.json");
+      draft_files->fetch(draft_elf);
+      draft_files->evict(draft_elf);
+      draft_files->release("devkit/vlm_config.json");
       require(files->fetched == draft_elf && files->evicted == draft_elf &&
-                  files->released == "draft/devkit/vlm_config.json" && draft_files->PullsFiles(),
+                  files->released == "draft/devkit/vlm_config.json" && draft_files->pulls_files(),
               "scoped providers must preserve deferred fetch/load/evict semantics");
       for (const auto& name : files->names)
         require(name.starts_with("target/") || name.starts_with("draft/"),
                 "all requests must retain the model prefix");
-      require_throws_contains([&] { (void)draft_files->GetPath("../target/weights.bin"); },
+      require_throws_contains([&] { (void)draft_files->get_path("../target/weights.bin"); },
                               "Unsafe model asset path");
-      require_throws_contains([&] { (void)draft_files->Reserve("/tmp/weights.bin"); },
+      require_throws_contains([&] { (void)draft_files->reserve("/tmp/weights.bin"); },
                               "relative model asset path");
       require_throws_contains(
           [&] { (void)internal::provider_model_context(target_root, target_files); },
