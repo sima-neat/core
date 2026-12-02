@@ -637,44 +637,6 @@ bool antialiased_preprocess_resize_requested(const PreprocessOptions& p) {
          "BILINEAR_ANTIALIASED";
 }
 
-const char* requested_image_preprocess_option(const PreprocessOptions& p) {
-  if (p.resize.enable == AutoFlag::On || resize_configured(p.resize))
-    return "preprocess.resize";
-  if (p.color_convert.enable == AutoFlag::On || color_formats_configured(p.color_convert))
-    return "preprocess.color_convert";
-  if (p.layout_convert.enable == AutoFlag::On || p.layout_convert.has_perm())
-    return "preprocess.layout_convert";
-  if (p.normalize.enable == AutoFlag::On || p.normalize.has_explicit_stats)
-    return "preprocess.normalize";
-  if (p.preset != NormalizePreset::None)
-    return "preprocess.preset";
-
-  for (const auto& t : p.transforms) {
-    switch (t.type) {
-    case TransformType::Resize:
-      if (t.resize.enable == AutoFlag::On || resize_configured(t.resize))
-        return "preprocess.transforms Resize";
-      break;
-    case TransformType::ColorConvert:
-      if (t.color_convert.enable == AutoFlag::On || color_formats_configured(t.color_convert))
-        return "preprocess.transforms ColorConvert";
-      break;
-    case TransformType::LayoutConvert:
-      if (t.layout_convert.enable == AutoFlag::On || t.layout_convert.has_perm())
-        return "preprocess.transforms LayoutConvert";
-      break;
-    case TransformType::Normalize:
-      if (t.normalize.enable == AutoFlag::On || t.normalize.has_explicit_stats)
-        return "preprocess.transforms Normalize";
-      break;
-    case TransformType::Quantize:
-    case TransformType::Tessellate:
-      break;
-    }
-  }
-  return nullptr;
-}
-
 PreprocessPlannerResult plan_preprocess(const Model::Options& options,
                                         const PreprocessCapabilities& capabilities) {
   PreprocessPlannerResult out;
@@ -710,11 +672,6 @@ PreprocessPlannerResult plan_preprocess(const Model::Options& options,
     throw std::invalid_argument(
         "fixed image preprocessing requires image input and preprocessing enabled, without a "
         "preprocess.transforms override");
-  if (effective.kind == InputKind::Tensor) {
-    if (const char* option = requested_image_preprocess_option(effective))
-      throw std::invalid_argument(std::string(option) +
-                                  " requires image input. Set preprocess.kind to Image or Auto.");
-  }
   if ((crop || typed_resize || antialiased_resize) && effective.resize.enable == AutoFlag::Off)
     throw std::invalid_argument("resize policy conflicts with preprocess.resize.enable=Off");
   for (const auto& transform : effective.transforms)
@@ -830,20 +787,32 @@ PreprocessPlannerResult plan_preprocess(const Model::Options& options,
                                       effective.normalize.enable == AutoFlag::Auto &&
                                       !normalize_requested_or_preset;
 
+  // Classify image intent after transform precedence and stage enable resolution.
+  const char* image_option = nullptr;
+  if (effective.enable != AutoFlag::Off) {
+    if (effective.preset != NormalizePreset::None &&
+        (normalize_enabled || (effective.preset == NormalizePreset::COCO_YOLO && resize_enabled)))
+      image_option = "preprocess.preset";
+    else if (resize_enabled)
+      image_option = "preprocess.resize";
+    else if (color_enabled)
+      image_option = "preprocess.color_convert";
+    else if (layout_enabled)
+      image_option = "preprocess.layout_convert";
+    else if (normalize_enabled)
+      image_option = "preprocess.normalize";
+  }
+  if (effective.kind == InputKind::Tensor && image_option)
+    throw std::invalid_argument(std::string(image_option) +
+                                " requires image input. Set preprocess.kind to Image or Auto.");
+  out.image_preprocess_requested =
+      effective.kind == InputKind::Image || fixed_arithmetic || image_option != nullptr;
+
   InputKind kind = effective.kind;
   if (kind == InputKind::Auto) {
-    const bool image_like = resize_enabled || color_enabled || layout_enabled ||
-                            normalize_enabled || effective.preset != NormalizePreset::None ||
-                            fixed_arithmetic || effective.resize.interpolation.has_value();
     const bool tensor_like =
         effective.quantize.enable == AutoFlag::On || effective.tessellate.enable == AutoFlag::On;
-    if (image_like) {
-      kind = InputKind::Image;
-    } else if (tensor_like) {
-      kind = InputKind::Tensor;
-    } else {
-      kind = InputKind::Image;
-    }
+    kind = tensor_like && !out.image_preprocess_requested ? InputKind::Tensor : InputKind::Image;
   }
 
   const bool tensor_auto_quant =

@@ -3022,13 +3022,14 @@ bool extract_route_capability_from_mpk_graph(const ModelPack& pack, RouteCapabil
   return true;
 }
 
-bool preprocess_auto_mode(const PreprocessOptions& p) {
-  return p.enable == AutoFlag::Auto && p.kind == InputKind::Auto && p.transforms.empty() &&
-         !fixed_preprocess_arithmetic_requested(p) && !requested_image_preprocess_option(p) &&
-         p.input_max_width <= 0 && p.input_max_height <= 0 && p.input_max_depth <= 0 &&
-         p.resize.enable == AutoFlag::Auto && p.color_convert.enable == AutoFlag::Auto &&
-         p.layout_convert.enable == AutoFlag::Auto && p.normalize.enable == AutoFlag::Auto &&
-         p.quantize.enable == AutoFlag::Auto && p.tessellate.enable == AutoFlag::Auto;
+bool preprocess_auto_mode(const PreprocessPlannerResult& plan) {
+  const auto& p = plan.resolved_plan.requested;
+  return !plan.image_preprocess_requested && p.enable == AutoFlag::Auto &&
+         p.kind == InputKind::Auto && p.transforms.empty() && p.input_max_width <= 0 &&
+         p.input_max_height <= 0 && p.input_max_depth <= 0 && p.resize.enable == AutoFlag::Auto &&
+         p.color_convert.enable == AutoFlag::Auto && p.layout_convert.enable == AutoFlag::Auto &&
+         p.normalize.enable == AutoFlag::Auto && p.quantize.enable == AutoFlag::Auto &&
+         p.tessellate.enable == AutoFlag::Auto;
 }
 
 bool postprocess_auto_mode(const Model::Options& options) {
@@ -3320,7 +3321,9 @@ ModelSemantics build_model_semantics(const ModelPack& pack) {
   return out;
 }
 
-SessionRoutePlan build_route_plan(const Model::Options& options, const ModelSemantics& semantics,
+SessionRoutePlan build_route_plan(const Model::Options& options,
+                                  const PreprocessPlannerResult& preprocess_plan,
+                                  const ModelSemantics& semantics,
                                   const RouteCapability* capability, const ModelPack* pack) {
   SessionRoutePlan out;
   out.output_physical_count = semantics.output_physical_count;
@@ -3349,10 +3352,7 @@ SessionRoutePlan build_route_plan(const Model::Options& options, const ModelSema
   out.preproc_context.tess_needed = false;
   out.preproc_context.pre_cast_needed = semantics.pre_cast_needed;
 
-  const auto& preprocess = options.preprocess;
-  const bool user_requested_preproc = preprocess.kind == InputKind::Image ||
-                                      fixed_preprocess_arithmetic_requested(preprocess) ||
-                                      requested_image_preprocess_option(preprocess);
+  const bool user_requested_preproc = preprocess_plan.image_preprocess_requested;
   out.use_preproc = user_requested_preproc;
   out.boxdecode_selected = user_requested_boxdecode(options);
 
@@ -4006,7 +4006,7 @@ RouteSelection plan_route_selection(const Model::Options& options,
   out.modelpack_max_depth = preprocess_plan.modelpack_max_depth;
   effective.mla_tessellation = capability.tessellation_location == TessellationLocation::MLA;
 
-  intent.pre_auto = preprocess_auto_mode(options.preprocess);
+  intent.pre_auto = preprocess_auto_mode(preprocess_plan);
   intent.post_auto = postprocess_auto_mode(options);
   intent.requested_boxdecode = user_requested_boxdecode(options);
   const bool pre_auto = intent.pre_auto;

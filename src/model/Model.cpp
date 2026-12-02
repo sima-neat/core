@@ -4263,7 +4263,7 @@ internal::PreprocessPlannerResult build_preprocess_plan(const std::string& tar_g
       internal::extract_route_capability(capability_pack, plan);
   const internal::ModelSemantics model_semantics = internal::build_model_semantics(capability_pack);
   internal::SessionRoutePlan session_route_plan =
-      internal::build_route_plan(options, model_semantics, &capability, &capability_pack);
+      internal::build_route_plan(options, plan, model_semantics, &capability, &capability_pack);
   const internal::RouteSelection route = internal::plan_route_selection(options, plan, capability);
   if (route.ambiguous) {
     session_route_plan.diagnostics.push_back("route-ambiguous=" + route.ambiguity_reason);
@@ -4282,7 +4282,7 @@ internal::PreprocessPlannerResult build_preprocess_plan(const std::string& tar_g
     raw.nms_iou_threshold = 0.0f;
     raw.top_k = 0;
     const internal::SessionRoutePlan raw_plan =
-        internal::build_route_plan(raw, model_semantics, &capability, &capability_pack);
+        internal::build_route_plan(raw, plan, model_semantics, &capability, &capability_pack);
     if (raw_plan.boxdecode_selected || !raw_plan.include_post_stage ||
         raw_plan.selected_post_kind == internal::PostRouteStageKind::BoxDecode)
       throw_model_error(

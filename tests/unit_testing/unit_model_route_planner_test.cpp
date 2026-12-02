@@ -629,7 +629,7 @@ RoutePlannerFixtureResult route_plan_for_fixture(const sima_test::ModelArchiveFi
   RoutePlannerFixtureResult out;
   out.capability = extract_route_capability(pack, preprocess_plan);
   const ModelSemantics semantics = build_model_semantics(pack);
-  out.route_plan = build_route_plan(opt, semantics, &out.capability, &pack);
+  out.route_plan = build_route_plan(opt, preprocess_plan, semantics, &out.capability, &pack);
   return out;
 }
 
@@ -776,12 +776,16 @@ RUN_TEST(
             OrderedRouteOp{.kind = OrderedRouteOp::Kind::Quant, .before_mla = true},
             OrderedRouteOp{.kind = OrderedRouteOp::Kind::Tess, .before_mla = true}};
         ModelSemantics semantics;
-        const auto authored = build_route_plan(Model::Options{}, semantics, &capability, nullptr);
+        const auto authored = build_route_plan(Model::Options{}, {}, semantics, &capability);
         require(authored.pre_chain == std::vector<SessionPreStageOp>{SessionPreStageOp::QuantTess},
                 "typed resize regression must start with the authored tensor pre-chain");
         Model::Options options;
         options.preprocess.resize.interpolation = ResizeInterpolation::Nearest;
-        const auto planned = build_route_plan(options, semantics, &capability, nullptr);
+        PreprocessCapabilities caps;
+        caps.preproc.available = true;
+        caps.preproc.supports_resize = true;
+        const auto preprocess_plan = plan_preprocess(options, caps);
+        const auto planned = build_route_plan(options, preprocess_plan, semantics, &capability);
         require(planned.use_preproc && planned.pre_adapter == SessionPreAdapterKind::None &&
                     planned.pre_chain ==
                         std::vector<SessionPreStageOp>{SessionPreStageOp::Preproc} &&
@@ -937,7 +941,8 @@ RUN_TEST(
         const PreprocessPlannerResult preprocess_plan = plan_preprocess(opt, capabilities);
         const RouteCapability capability = extract_route_capability(pack, preprocess_plan);
         const ModelSemantics semantics = build_model_semantics(pack);
-        const SessionRoutePlan route_plan = build_route_plan(opt, semantics, &capability, &pack);
+        const SessionRoutePlan route_plan =
+            build_route_plan(opt, preprocess_plan, semantics, &capability, &pack);
 
         require(capability.ingress_contracts.size() == 2U,
                 "multi-ingress route should preserve ordered ingress contracts");
@@ -1113,7 +1118,7 @@ RUN_TEST(
             const RouteCapability capability = extract_route_capability(pack, preprocess_plan);
             const ModelSemantics semantics = build_model_semantics(pack);
             const SessionRoutePlan route_plan =
-                build_route_plan(opt, semantics, &capability, &pack);
+                build_route_plan(opt, preprocess_plan, semantics, &capability, &pack);
 
             require(route_plan.post_regions.size() == expected_regions.size(),
                     "unexpected post region count for " + model_path.filename().string());
@@ -1186,7 +1191,8 @@ RUN_TEST(
         const PreprocessPlannerResult preprocess_plan = plan_preprocess(opt, capabilities);
         const RouteCapability capability = extract_route_capability(pack, preprocess_plan);
         const ModelSemantics semantics = build_model_semantics(pack);
-        const SessionRoutePlan route_plan = build_route_plan(opt, semantics, &capability, &pack);
+        const SessionRoutePlan route_plan =
+            build_route_plan(opt, preprocess_plan, semantics, &capability, &pack);
 
         const auto graph_chain_it =
             std::find_if(route_plan.diagnostics.begin(), route_plan.diagnostics.end(),
@@ -1235,7 +1241,8 @@ RUN_TEST(
         const PreprocessPlannerResult preprocess_plan = plan_preprocess(opt, capabilities);
         const RouteCapability capability = extract_route_capability(pack, preprocess_plan);
         const ModelSemantics semantics = build_model_semantics(pack);
-        const SessionRoutePlan route_plan = build_route_plan(opt, semantics, &capability, &pack);
+        const SessionRoutePlan route_plan =
+            build_route_plan(opt, preprocess_plan, semantics, &capability, &pack);
 
         require(route_plan.pre_chain.size() == 1U &&
                     route_plan.pre_chain.front() == SessionPreStageOp::QuantTess,
