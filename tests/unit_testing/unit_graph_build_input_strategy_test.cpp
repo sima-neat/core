@@ -9,6 +9,7 @@
 #include "pipeline/runtime/ExecutionGraphPlan.h"
 #include "test_main.h"
 #include "test_utils.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include <opencv2/core.hpp>
 
@@ -79,7 +80,7 @@ simaai::neat::Graph make_rgb_graph() {
   InputOptions src_opt;
   src_opt.payload_type = simaai::neat::PayloadType::Image;
   src_opt.format = simaai::neat::FormatTag::RGB;
-  src_opt.memory_policy = simaai::neat::InputMemoryPolicy::SystemMemory;
+  src_opt.memory_policy = sima_test::legacy_input_policy::SystemMemory;
   src_opt.max_width = 96;
   src_opt.max_height = 96;
   src_opt.max_depth = 3;
@@ -116,7 +117,7 @@ void check_generic_rank_four_input() {
   for (const bool envelope : {false, true}) {
     InputOptions input;
     input.payload_type = PayloadType::Tensor;
-    input.memory_policy = InputMemoryPolicy::SystemMemory;
+    input.memory_policy = sima_test::legacy_input_policy::SystemMemory;
     Graph graph;
     graph.add(nodes::Input(input));
     graph.custom("capsfilter caps=\"application/vnd.simaai.tensor,rank=(int)4,dim0=(int)1,"
@@ -242,11 +243,11 @@ RUN_TEST(
              MemoryContract::AllowEitherButReport, InputMemoryTarget::Dms0, true},
             {"Pool opt-out", InputMemoryPolicy::Auto, false, "Preproc",
              MemoryContract::PreferDeviceZeroCopy, InputMemoryTarget::SystemMemory, false},
-            {"Explicit CPU", InputMemoryPolicy::SystemMemory, true, "Preproc",
+            {"Explicit CPU", sima_test::legacy_input_policy::SystemMemory, true, "Preproc",
              MemoryContract::PreferDeviceZeroCopy, InputMemoryTarget::SystemMemory, false},
-            {"Explicit EV74", InputMemoryPolicy::Ev74, false, "Identity",
+            {"Explicit EV74", sima_test::legacy_input_policy::Cma, false, "Identity",
              MemoryContract::AllowEitherButReport, InputMemoryTarget::Cma, true},
-            {"Explicit MLA", InputMemoryPolicy::Dms0, false, "Identity",
+            {"Explicit MLA", sima_test::legacy_input_policy::Dms0, false, "Identity",
              MemoryContract::AllowEitherButReport, InputMemoryTarget::Dms0, true},
         };
         for (const auto& test : cases) {
@@ -290,7 +291,7 @@ RUN_TEST(
           hint.payload_type = PayloadType::Tensor;
           hint.format = "FP32";
           hint.width = 300;
-          hint.memory_policy = InputMemoryPolicy::Dms0;
+          hint.memory_policy = sima_test::legacy_input_policy::Dms0;
           segment.boundary_hints->ingress_inputs.push_back(hint);
           const auto hinted = runtime::pipeline_segment_ingress_input(segment);
           const auto hint_allocation =
@@ -327,7 +328,7 @@ RUN_TEST(
         first.payload_type = PayloadType::Image;
         first.format = "RGB";
         first.width = 640;
-        first.memory_policy = InputMemoryPolicy::Dms0;
+        first.memory_policy = sima_test::legacy_input_policy::Dms0;
         InputOptions second = first;
         second.format = "BGR";
         second.width = 320;
@@ -355,7 +356,7 @@ RUN_TEST(
                 "unknown indexed fallback must not inherit the segment allocation");
 
         InputOptions explicit_source;
-        explicit_source.memory_policy = InputMemoryPolicy::SystemMemory;
+        explicit_source.memory_policy = sima_test::legacy_input_policy::SystemMemory;
         segment.nodes = {nodes::Input(explicit_source)};
         const auto overridden = runtime::pipeline_segment_ingress_input(segment, 1);
         require(overridden && overridden->allocation == InputMemoryTarget::SystemMemory &&

@@ -9,6 +9,7 @@
 #include "pipeline/internal/SimaaiGstCompat.h"
 #include "gst/GstInit.h"
 #include "gst/GstSampleAttributes.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include "test_utils.h"
 
@@ -508,12 +509,12 @@ int main() {
                         dma::HeapKind::MlaDms},
                PoolCase{InputMemoryPolicy::Auto, InputMemoryTarget::Cma, dma::HeapKind::Cma},
                PoolCase{InputMemoryPolicy::Auto, InputMemoryTarget::Dms0, dma::HeapKind::MlaDms},
-               PoolCase{InputMemoryPolicy::Ev74, InputMemoryTarget::Unspecified,
+               PoolCase{sima_test::legacy_input_policy::Cma, InputMemoryTarget::Unspecified,
                         dma::HeapKind::Cma},
-               PoolCase{InputMemoryPolicy::Dms0, InputMemoryTarget::Unspecified,
+               PoolCase{sima_test::legacy_input_policy::Dms0, InputMemoryTarget::Unspecified,
                         dma::HeapKind::MlaDms},
-               PoolCase{InputMemoryPolicy::SystemMemory, InputMemoryTarget::Unspecified,
-                        std::nullopt},
+               PoolCase{sima_test::legacy_input_policy::SystemMemory,
+                        InputMemoryTarget::Unspecified, std::nullopt},
            }) {
         input_options.memory_policy = test.request;
         simaai::neat::InputBufferPoolGuard pool;

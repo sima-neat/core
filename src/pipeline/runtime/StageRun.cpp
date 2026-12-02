@@ -9,7 +9,7 @@
 #include "nodes/sima/Preproc.h"
 #include "nodes/sima/SimaBoxDecode.h"
 #include "pipeline/Graph.h"
-#include "pipeline/internal/InputMemoryTarget.h"
+#include "nodes/io/internal/InputMemoryTarget.h"
 #include "pipeline/internal/PipelineBuild.h"
 #include "pipeline/internal/contract/ContractApply.h"
 #include "pipeline/internal/contract/ContractCompiler.h"

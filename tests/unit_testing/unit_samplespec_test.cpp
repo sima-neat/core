@@ -9,6 +9,7 @@
 #include "pipeline/TensorAdapters.h"
 #include "pipeline/TensorCore.h"
 #include "pipeline/GraphOptions.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include "test_utils.h"
 
@@ -571,7 +572,7 @@ int main() {
       };
       InputOptions source;
       source.max_width = 4096;
-      source.memory_policy = InputMemoryPolicy::SystemMemory;
+      source.memory_policy = sima_test::legacy_input_policy::SystemMemory;
       source.do_timestamp = false;
       View view;
       view.vertices.push_back(std::make_shared<Input>("image", source));

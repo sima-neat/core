@@ -3,7 +3,7 @@
 #error "Internal header. Not part of the public API."
 #endif
 
-#include "pipeline/internal/InputMemoryTarget.h"
+#include "nodes/io/internal/InputMemoryTarget.h"
 #include "pipeline/internal/InputStreamStats.h"
 #include "pipeline/internal/InputStreamTeardownPolicy.h"
 #include "pipeline/Tensor.h"

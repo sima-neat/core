@@ -9,6 +9,7 @@
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
 #include "test_utils.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include <gst/app/gstappsink.h>
 #include <gst/app/gstappsrc.h>
@@ -134,7 +135,7 @@ int main() {
       src_opt.payload_type = simaai::neat::PayloadType::Encoded;
       src_opt.format = simaai::neat::FormatTag::H264;
       src_opt.caps_override = h264_caps;
-      src_opt.memory_policy = simaai::neat::InputMemoryPolicy::SystemMemory;
+      src_opt.memory_policy = sima_test::legacy_input_policy::SystemMemory;
       roundtrip.add(nodes::Input(src_opt));
       roundtrip.add(nodes::Output(OutputOptions::Latest()));
 
@@ -154,7 +155,7 @@ int main() {
       src_opt.payload_type = simaai::neat::PayloadType::Encoded;
       src_opt.format = simaai::neat::FormatTag::H264;
       src_opt.caps_override = h264_caps;
-      src_opt.memory_policy = simaai::neat::InputMemoryPolicy::SystemMemory;
+      src_opt.memory_policy = sima_test::legacy_input_policy::SystemMemory;
       roundtrip.add(nodes::Input(src_opt));
       roundtrip.add(nodes::Output(OutputOptions::Latest()));
 
@@ -187,7 +188,7 @@ int main() {
       src_opt.payload_type = PayloadType::Encoded;
       src_opt.format = FormatTag::H264;
       src_opt.caps_override = h264_caps;
-      src_opt.memory_policy = InputMemoryPolicy::SystemMemory;
+      src_opt.memory_policy = sima_test::legacy_input_policy::SystemMemory;
       roundtrip.add(nodes::Input(src_opt));
       roundtrip.add(nodes::Output(OutputOptions::EveryFrame(8)));
 
@@ -267,7 +268,7 @@ int main() {
       src_opt.payload_type = PayloadType::Encoded;
       src_opt.format = FormatTag::H264;
       src_opt.caps_override = h264_caps;
-      src_opt.memory_policy = InputMemoryPolicy::Ev74;
+      src_opt.memory_policy = sima_test::legacy_input_policy::Cma;
       src_opt.block = true;
 
       GstElement* pipeline = gst_pipeline_new("zero-copy-parent-lifetime");
@@ -639,7 +640,7 @@ int main() {
       src_opt.payload_type = PayloadType::Encoded;
       src_opt.format = FormatTag::H264;
       src_opt.caps_override = h264_caps;
-      src_opt.memory_policy = InputMemoryPolicy::SystemMemory;
+      src_opt.memory_policy = sima_test::legacy_input_policy::SystemMemory;
       p.add(nodes::Input(src_opt));
       p.custom("fakesink name=encoded_holder_sink sync=false");
 
@@ -656,7 +657,7 @@ int main() {
       Graph p;
       InputOptions src_opt;
       src_opt.payload_type = simaai::neat::PayloadType::Auto;
-      src_opt.memory_policy = simaai::neat::InputMemoryPolicy::SystemMemory;
+      src_opt.memory_policy = sima_test::legacy_input_policy::SystemMemory;
       p.add(nodes::Input(src_opt));
       p.custom("fakesink name=encoded_seed_caps_sink sync=false");
 
@@ -677,7 +678,7 @@ int main() {
     Graph p;
     InputOptions src_opt;
     src_opt.payload_type = simaai::neat::PayloadType::Auto;
-    src_opt.memory_policy = simaai::neat::InputMemoryPolicy::SystemMemory;
+    src_opt.memory_policy = sima_test::legacy_input_policy::SystemMemory;
     p.add(nodes::Input(src_opt));
     p.custom("fakesink name=encoded_sink sync=false");
 

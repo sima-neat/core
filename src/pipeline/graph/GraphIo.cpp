@@ -38,7 +38,7 @@
 #include "pipeline/TensorAdapters.h"
 #include "nodes/groups/internal/VideoSenderRawIngress.h"
 #include "nodes/io/RTSPInput.h"
-#include "pipeline/internal/InputMemoryTarget.h"
+#include "nodes/io/internal/InputMemoryTarget.h"
 #include "nodes/rtp/H264CapsFixup.h"
 #include "nodes/sima/Cast.h"
 #include "nodes/sima/CastTess.h"

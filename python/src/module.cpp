@@ -48,7 +48,7 @@
 #include "nodes/io/CameraInput.h"
 #include "nodes/io/UsbCameraInput.h"
 #include "nodes/io/Input.h"
-#include "pipeline/internal/InputMemoryTarget.h"
+#include "nodes/io/internal/InputMemoryTarget.h"
 #include "nodes/io/MetadataSender.h"
 #include "nodes/io/UdpOutput.h"
 #include "nodes/common/Caps.h"

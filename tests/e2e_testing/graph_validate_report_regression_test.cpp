@@ -2,9 +2,10 @@
 #include "nodes/io/Input.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
-#include "pipeline/internal/InputMemoryTarget.h"
+#include "nodes/io/internal/InputMemoryTarget.h"
 #include "test_main.h"
 #include "test_utils.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include <opencv2/core.hpp>
 
@@ -81,7 +82,7 @@ RUN_TEST(
         InputOptions src_opt;
         src_opt.payload_type = simaai::neat::PayloadType::Image;
         src_opt.format = simaai::neat::FormatTag::RGB;
-        src_opt.memory_policy = simaai::neat::InputMemoryPolicy::SystemMemory;
+        src_opt.memory_policy = sima_test::legacy_input_policy::SystemMemory;
         with_input.add(nodes::Input(src_opt));
         with_input.add(nodes::Output(OutputOptions::Latest()));
 

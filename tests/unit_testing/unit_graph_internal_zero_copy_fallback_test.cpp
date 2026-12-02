@@ -28,6 +28,7 @@
 #include "nodes/io/CameraInput.h"
 #include "nodes/io/HttpSource.h"
 #include "nodes/io/Input.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include <gst/gst.h>
 #include <simaai/scheduler/client/frame_layout.h>
@@ -1103,7 +1104,7 @@ void require_owned_output_reenters_device_input_through_to() {
     return graph.build(TensorList{Tensor::from_vector(values, shape)}, options);
   };
 
-  auto producer = build(InputMemoryPolicy::SystemMemory, OutputMemory::Owned);
+  auto producer = build(sima_test::legacy_input_policy::SystemMemory, OutputMemory::Owned);
   require(producer.push(TensorList{Tensor::from_vector(values, shape, TensorMemory::CPU)}),
           "Owned producer push");
   const auto produced = producer.pull(5000);
@@ -1113,7 +1114,7 @@ void require_owned_output_reenters_device_input_through_to() {
           "producer must publish one Owned CPU tensor");
   const Tensor owned = produced->tensors[0];
 
-  auto rejecting = build(InputMemoryPolicy::Ev74, OutputMemory::Auto);
+  auto rejecting = build(sima_test::legacy_input_policy::Cma, OutputMemory::Auto);
   std::string error = "accepted";
   try {
     if (!rejecting.push(TensorList{owned})) {
@@ -1128,7 +1129,7 @@ void require_owned_output_reenters_device_input_through_to() {
   require(error.find("device-visible") != std::string::npos,
           "device-visible input must reject an Owned CPU tensor, got: " + error);
 
-  auto accepting = build(InputMemoryPolicy::Ev74, OutputMemory::Auto);
+  auto accepting = build(sima_test::legacy_input_policy::Cma, OutputMemory::Auto);
   require(accepting.push(TensorList{owned.to({DeviceType::SIMA_CVU, 0})}),
           "device-visible input must accept an Owned tensor copied with Tensor::to");
   const auto delivered = accepting.pull(5000);

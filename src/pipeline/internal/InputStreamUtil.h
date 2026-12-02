@@ -17,7 +17,7 @@
 
 #include "pipeline/TensorTypes.h"
 #include "pipeline/TensorCore.h"
-#include "pipeline/internal/InputMemoryTarget.h"
+#include "nodes/io/internal/InputMemoryTarget.h"
 #include "pipeline/internal/InputStreamTeardownPolicy.h"
 
 #include <gst/gst.h>

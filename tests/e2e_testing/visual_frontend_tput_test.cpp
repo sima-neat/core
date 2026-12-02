@@ -4,6 +4,7 @@
 #include "gst/GstHelpers.h"
 #include "pipeline/ErrorCodes.h"
 #include "test_utils.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include <neat.h>
 #include <algorithm>
@@ -1661,7 +1662,7 @@ bool run_case(const BenchCase& c, int warmup, int iterations, int timeout_ms, in
   src_opt.block = true;
   src_opt.pool_min_buffers = std::max(2, env_int_local("SIMA_VISUAL_TPUT_NUM_BUFFERS", 4));
   src_opt.pool_max_buffers = src_opt.pool_min_buffers;
-  src_opt.memory_policy = simaai::neat::InputMemoryPolicy::Ev74;
+  src_opt.memory_policy = sima_test::legacy_input_policy::Cma;
   src_opt.buffer_name = c.input_names.empty() ? "input_tensor" : c.input_names.front();
   src_opt.max_bytes = 0;
   if (c.inputs.size() > 1U) {

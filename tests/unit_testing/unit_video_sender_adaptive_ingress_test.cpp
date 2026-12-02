@@ -20,6 +20,7 @@
 #include "pipeline/runtime/ExecutionGraphPlan.h"
 #include "test_main.h"
 #include "test_utils.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include <array>
 #include <filesystem>
@@ -203,7 +204,7 @@ RUN_TEST(
           };
           for (const auto& test :
                {Case{FormatTag::NV12, InputMemoryPolicy::Auto, true, InputMemoryTarget::Cma},
-                Case{FormatTag::NV12, InputMemoryPolicy::SystemMemory, true,
+                Case{FormatTag::NV12, sima_test::legacy_input_policy::SystemMemory, true,
                      InputMemoryTarget::SystemMemory},
                 Case{FormatTag::RGB, InputMemoryPolicy::Auto, true,
                      InputMemoryTarget::SystemMemory},
@@ -341,7 +342,8 @@ RUN_TEST(
         // specialize from them without making the application repeat the format
         // in VideoSenderOptions.
         simaai::neat::Graph linear;
-        linear.add(make_explicit_push_source(FormatTag::NV12, InputMemoryPolicy::SystemMemory));
+        linear.add(make_explicit_push_source(FormatTag::NV12,
+                                             sima_test::legacy_input_policy::SystemMemory));
         linear.add(make_raw_sender());
         const auto plan = compile_with_context(linear, layout_aware_context);
         require(count_plan_kinds(plan, kConvertKind) == 1U,
@@ -396,7 +398,8 @@ RUN_TEST(
         std::error_code ec;
         std::filesystem::remove(path, ec);
 
-        auto source = make_explicit_push_source(FormatTag::NV12, InputMemoryPolicy::SystemMemory);
+        auto source = make_explicit_push_source(FormatTag::NV12,
+                                                sima_test::legacy_input_policy::SystemMemory);
         auto sender = make_raw_sender();
         simaai::neat::GraphOptions naming;
         naming.element_name_prefix = "saved_";
@@ -431,7 +434,8 @@ RUN_TEST(
       {
         // A connected edge carries the same static boundary contract into the
         // sender segment.
-        auto source = make_explicit_push_source(FormatTag::NV12, InputMemoryPolicy::SystemMemory);
+        auto source = make_explicit_push_source(FormatTag::NV12,
+                                                sima_test::legacy_input_policy::SystemMemory);
         auto sender = make_raw_sender();
         simaai::neat::Graph connected("connected_nv12_sender");
         connected.connect(source, sender);
@@ -448,7 +452,8 @@ RUN_TEST(
       {
         // FanOut is spec-preserving. Adding a preview branch must not discard
         // the format evidence on the sender branch.
-        auto source = make_explicit_push_source(FormatTag::NV12, InputMemoryPolicy::SystemMemory);
+        auto source = make_explicit_push_source(FormatTag::NV12,
+                                                sima_test::legacy_input_policy::SystemMemory);
         auto sender = make_raw_sender();
         simaai::neat::Graph fanout("fanout_nv12_sender");
         fanout.connect(source, sender);

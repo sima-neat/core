@@ -5,7 +5,7 @@
 
 #include "internal/InputStream.h"
 #include "nodes/io/Input.h"
-#include "pipeline/internal/InputMemoryTarget.h"
+#include "nodes/io/internal/InputMemoryTarget.h"
 
 #include <cstddef>
 #include <memory>

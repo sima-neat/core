@@ -3,6 +3,7 @@
 // Public-API fixtures and independent numerical oracles. No provider headers,
 // physical route IDs, native numerical calls, or compatibility-copy paths.
 #include <neat.h>
+#include "support/legacy_input_memory_policy.h"
 
 #include <algorithm>
 #include <array>
@@ -110,7 +111,7 @@ inline neat::InputOptions input_options(int width, int height, int batch = 1,
   result.height = height;
   result.max_height = height * batch;
   result.depth = result.max_depth = 1;
-  result.memory_policy = neat::InputMemoryPolicy::Ev74;
+  result.memory_policy = sima_test::legacy_input_policy::Cma;
   result.buffer_name = tensor_set ? "prev_image" : "input_image";
   result.pool_min_buffers = result.pool_max_buffers = 4;
   if (tensor_set)

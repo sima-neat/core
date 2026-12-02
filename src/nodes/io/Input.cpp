@@ -1,7 +1,7 @@
 #include "nodes/io/Input.h"
 
 #include "pipeline/internal/CapsStringUtil.h"
-#include "pipeline/internal/InputMemoryTarget.h"
+#include "nodes/io/internal/InputMemoryTarget.h"
 
 #include <sstream>
 #include <string>

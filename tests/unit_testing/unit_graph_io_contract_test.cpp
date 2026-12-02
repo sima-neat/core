@@ -2,11 +2,12 @@
 #include "sam_decoder_fixtures.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
-#include "pipeline/internal/InputMemoryTarget.h"
+#include "nodes/io/internal/InputMemoryTarget.h"
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
 #include "test_main.h"
 #include "test_utils.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include <cstdlib>
 #include <bit>
@@ -74,7 +75,7 @@ RUN_TEST(
       input_opt.format = FormatTag::RGB;
       input_opt.width = 16;
       input_opt.height = 16;
-      input_opt.memory_policy = InputMemoryPolicy::Ev74;
+      input_opt.memory_policy = sima_test::legacy_input_policy::Cma;
       const auto input_node = nodes::Input(input_opt);
       const auto output_a = nodes::Output("out_a");
       const auto output_b = nodes::Output("out_b");
