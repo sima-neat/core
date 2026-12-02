@@ -26,7 +26,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 
 class FixtureError(RuntimeError):
@@ -35,6 +35,9 @@ class FixtureError(RuntimeError):
 
 def mpk_member(model_id: str, variant: str, component: str | None = None) -> str:
     if component and "/" in component:
+        path = PurePosixPath(component)
+        if path.is_absolute() or ".." in path.parts or str(path) != component:
+            raise FixtureError(f"--component {component!r} must be a relative path inside the ZIP")
         return component
     if component:
         return f"{model_id}_{variant}_{component}_mpk.tar.gz"
@@ -78,6 +81,8 @@ def extract_mpk(zip_path: Path, member: str, destination: Path) -> Path:
                 f"{zip_path.name} has no {member}; MPKs in it: {', '.join(mpks) or 'none'}"
             )
         target = destination / member
+        if not target.resolve().is_relative_to(destination.resolve()):
+            raise FixtureError(f"{member} would be extracted outside {destination}")
         target.parent.mkdir(parents=True, exist_ok=True)
         with archive.open(member) as source, target.open("wb") as sink:
             shutil.copyfileobj(source, sink)

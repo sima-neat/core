@@ -200,6 +200,18 @@ class PrepareModelBrowserFixtureTests(unittest.TestCase):
         self.assertEqual([p.read_bytes() for p in paths], [b"text", b"table"])
         self.assertEqual(calls.read_text().splitlines(), ["download"])
 
+    def test_a_member_path_outside_the_output_is_refused(self):
+        outside = self.tmp / "outside.npy"
+        for component in (str(outside), "../outside.npy", "text_encoder/../../outside.npy",
+                          "./text_encoder/x.npy"):
+            cli, _ = self.counting_cli({component: b"payload"})
+            code, stdout, stderr = self.run_main(cli, "clip_vit_b_16", "w16a16",
+                                                 ["--component", component])
+            self.assertEqual(code, 1, component)
+            self.assertEqual(stdout, "")
+            self.assertIn("must be a relative path inside the ZIP", stderr)
+            self.assertFalse(outside.exists())
+
     def test_without_components_stdout_is_one_path(self):
         cli = self.cli_returning({"resnet_50_w8a8_mpk.tar.gz": MPK})
         code, stdout, stderr = self.run_main(cli)
