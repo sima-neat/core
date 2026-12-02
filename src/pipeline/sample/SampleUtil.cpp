@@ -69,15 +69,12 @@ std::string join_dims(const std::vector<int64_t>& dims, char sep) {
   return ss.str();
 }
 
-// Checked for every sample conversion.
 bool sample_debug_enabled() {
-  static CachedEnvBool enabled("SIMA_SAMPLE_DEBUG");
-  return enabled.get();
+  return env_bool("SIMA_SAMPLE_DEBUG", false);
 }
 
 bool sample_bytes_enabled() {
-  static CachedEnvBool enabled("SIMA_SAMPLE_BYTES");
-  return enabled.get();
+  return env_bool("SIMA_SAMPLE_BYTES", false);
 }
 
 struct TensorBufferRuntimeSidecar {

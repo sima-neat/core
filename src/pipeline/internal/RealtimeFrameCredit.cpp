@@ -103,10 +103,8 @@ std::atomic<std::uint64_t>& credit_namespace_counter() {
   return counter;
 }
 
-// Checked for every frame credit.
 bool credit_debug_enabled() {
-  static CachedEnvBool enabled("SIMA_GRAPH_REALTIME_CREDIT_DEBUG");
-  return enabled.get();
+  return env_bool("SIMA_GRAPH_REALTIME_CREDIT_DEBUG", false);
 }
 
 std::atomic<int>& credit_miss_debug_logs() {

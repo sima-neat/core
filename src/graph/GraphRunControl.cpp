@@ -3,10 +3,8 @@
 #include <stdexcept>
 
 namespace simaai::neat::graph {
-// Checked for every routed frame.
 bool graph_debug_enabled() {
-  static pipeline_internal::CachedEnvBool enabled("SIMA_GRAPH_DEBUG");
-  return enabled.get();
+  return env_bool("SIMA_GRAPH_DEBUG", false);
 }
 
 bool graph_push_fail_debug_enabled() {
@@ -52,8 +50,7 @@ GraphOutputRateState& graph_output_rate_state() {
 }
 
 bool graph_sched_debug_enabled() {
-  static pipeline_internal::CachedEnvBool enabled("SIMA_GRAPH_SCHED_DEBUG");
-  return enabled.get();
+  return env_bool("SIMA_GRAPH_SCHED_DEBUG", false);
 }
 
 int graph_sched_log_every() {

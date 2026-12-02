@@ -271,8 +271,6 @@ void enforce_device_visible_push_or_throw(bool require_device_visible,
   }
 }
 
-// Read live: this bypasses a buffer-lifetime check, so every push path must agree with
-// GraphRunControl and the graph build path, which read it directly.
 bool allow_cross_run_gstsample_push() {
   return pipeline_internal::env_bool("SIMA_ALLOW_CROSS_RUN_GSTSAMPLE_PUSH", false);
 }
