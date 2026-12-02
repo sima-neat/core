@@ -7,4 +7,10 @@ cd "${repo_root}"
 
 npm --prefix website run check:i18n-complete
 python3 tools/generate_tutorial_docs.py --repo-root .
+# Fail when committed generated tutorial files differ from the tutorial sources.
+git diff --exit-code -- \
+  docs/develop-apps/tutorials \
+  website/static/img/tutorials \
+  website/src/generated \
+  ':(glob)website/i18n/*/docusaurus-plugin-content-docs/current/develop-apps/tutorials/**'
 npm --prefix website run check:i18n-navigation
