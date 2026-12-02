@@ -84,7 +84,7 @@ To change SDK settings after installation, see
 network environments, see
 [Offline Installation](/getting-started/dev-environment/offline-installation/).
 
-## Access the SDK
+## Access the SDK {#access-the-sdk}
 
 After setup succeeds, you can access the SDK from a terminal, Chrome browser,
 or VS Code.

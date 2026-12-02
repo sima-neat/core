@@ -374,7 +374,7 @@ For a detector trained on `[0,1]` input, enable normalization. For a model train
 - **"How do I pin work to a CUDA stream / OpenCL queue?"** — you don't; decouple producer/consumer with async `push`/`pull` and tune `RunOptions` instead.
 - **"Why is throughput below the headline TOPS?"** — usually host overhead, queue starvation, output backpressure, or drop policy rather than the accelerator. See [Run a Graph](/develop-apps/development-workflow/pipeline).
 
-## When you're stuck: diagnostics
+## When you're stuck: diagnostics {#when-youre-stuck-diagnostics}
 
 Reach for these before guessing.
 
@@ -428,12 +428,12 @@ export SIMA_GST_DOT_DIR=/tmp     # writes .dot graphs on build/failure; default:
 ## Error codes
 
 `NeatError` (and `GraphReport::error_code` / `PullError::code`) report a
-`domain.reason` code. The framework defines exactly these — switch on the code,
+`domain.reason` code. The table below lists common codes — switch on the code,
 read the message for specifics.
 
 | Code | Raised when |
 |---|---|
-| `io.open` | A file or device path couldn't be opened — missing file, permission denied, or kernel device absent (e.g. `/dev/rpmsg*`). |
+| `io.open` | Neat cannot open a file, device, or remote resource — for example, a kernel device is absent (e.g. `/dev/rpmsg*`). Some missing-file and permission failures report `io.file_not_found` or `io.permission_denied` instead. |
 | `io.parse` | JSON/config parse error — typically a bad MPK contract or per-stage config. |
 | `misconfig.pipeline_shape` | Pipeline geometry or final name integrity is wrong — for example, a bad sink count, cycle, missing terminal `Output`, or duplicate element name. |
 | `misconfig.caps` | A caps override or adjacent Node contract failed framework validation before streaming. |
