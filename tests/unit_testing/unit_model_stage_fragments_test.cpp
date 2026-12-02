@@ -153,12 +153,12 @@ RUN_TEST(
       output_route.include_output = true;
       output_route.output = OutputOptions::Latest();
       output_route.output.sync = true;
-      output_route.output.placement = OutputPlacement::EV74;
+      output_route.output.placement = OutputPlacement::DSP;
       const auto output_nodes =
           internal::ModelAccess::build_public_route_nodes(model, output_route);
       const auto* output = dynamic_cast<const Output*>(output_nodes.back().get());
       require(output && output->options().max_buffers == 1 && output->options().drop &&
-                  output->options().sync && output->options().placement == OutputPlacement::EV74,
+                  output->options().sync && output->options().placement == OutputPlacement::DSP,
               "model routes must forward all OutputOptions to their generated Output");
       output_route.include_output = false;
       const auto open_nodes = internal::ModelAccess::build_public_route_nodes(model, output_route);
@@ -171,7 +171,7 @@ RUN_TEST(
         Graph graph;
         graph.add(model);
         OutputOptions placement;
-        placement.placement = OutputPlacement::EV74;
+        placement.placement = OutputPlacement::DSP;
         graph.add(nodes::Output(name, placement));
         const auto plan = runtime::compile_public_graph(graph, {});
         require(plan.pipeline_segments.size() == 1, "model route should remain a linear fragment");

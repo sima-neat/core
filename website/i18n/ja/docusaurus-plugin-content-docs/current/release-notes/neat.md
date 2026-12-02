@@ -9,6 +9,14 @@ SiMa.ai Neat Library のリリースノート。
 
 ## 0.7.0 {#v070}
 
+### 互換性に影響する変更 {#v070-breaking}
+
+- Neat Library の C++ ABI は 8（`libsima_neat.so.8`）になりました。`OutputOptions` と `Model::RouteOptions` にフィールドが追加されました。対応するヘッダーとランタイムパッケージで C++ アプリケーション、プラグイン、Python バインディングを再ビルドしてください。
+
+### 出力の配置 {#v070-output-placement}
+
+- テンソル出力を DSP からアクセスできるメモリ（Modalix では CMA）に割り当てるには、`OutputOptions::placement` を `OutputPlacement::DSP` に設定します。`Model::RouteOptions::output` では、バッファリング、ドロップ、クロック同期も設定できます。
+
 ### 非推奨 {#v070-deprecations}
 
 - C++ と PyNeat の `RunAdvancedOptions::prepare_output_cpu_visible` は非推奨になり、1.0 で削除されます。このフィールドは設定しないでください。出力テンソルのマッピング時に、Core が CPU からのアクセスに必要な同期を行います。
@@ -99,7 +107,7 @@ SiMa.ai Neat Library のリリースノート。
 
 | リリース | C++ ABI | 互換性のある Palette SDK | 備考 |
 |---|---|---|---|
-| 0.7.0 | — | — | 開発中。 |
+| 0.7.0 | 8 | — | 開発中。 |
 | 0.6.2 | 7 | 3.0.0.2 | [Neat Library 0.6.2](https://github.com/sima-neat/core/releases/tag/v0.6.2) |
 | 0.6.1 | 6 | 3.0.0.1 | [Neat Library 0.6.1](https://github.com/sima-neat/core/releases/tag/v0.6.1) |
 | 0.6.0 | 6 | 3.0.0.0 | [Neat Library 0.6.0](https://github.com/sima-neat/core/releases/tag/v0.6.0) |

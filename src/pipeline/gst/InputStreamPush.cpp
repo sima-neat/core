@@ -354,8 +354,8 @@ bool sample_has_cpu_backed_tensor_for_device_push(const simaai::neat::Sample& sa
 const char* device_visible_push_guard_message() {
   return "CPU-backed Tensor pushed into a device-visible EV74/DMS route. Copy the input with "
          "tensor.cvu(). If the input comes from another graph, set that graph's "
-         "OutputOptions.placement to EV74 before building it. The graph will allocate its output "
-         "in EV74-accessible memory, allowing the tensor to be passed directly without an extra "
+         "OutputOptions.placement to DSP before building it. The graph will allocate its output "
+         "in DSP-accessible memory, allowing the tensor to be passed directly without an extra "
          "copy.";
 }
 

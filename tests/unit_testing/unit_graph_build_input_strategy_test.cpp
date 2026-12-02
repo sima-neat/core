@@ -166,14 +166,14 @@ RUN_TEST(
         const ScopedEnvVar owned_default("SIMA_OUTPUT_MEMORY_DEFAULT", "owned");
         auto placement_options = run_opt;
         const auto stream =
-            session_build_make_stream_options(placement_options, mode, OutputPlacement::EV74);
+            session_build_make_stream_options(placement_options, mode, OutputPlacement::DSP);
         require(!stream.copy_output && stream.preserve_framework_output &&
-                    stream.output_placement == OutputPlacement::EV74,
+                    stream.output_placement == OutputPlacement::DSP,
                 "explicit CMA must retain its output despite the Auto ownership fallback");
         placement_options.output_memory = OutputMemory::Owned;
         bool rejected = false;
         try {
-          (void)session_build_make_stream_options(placement_options, mode, OutputPlacement::EV74,
+          (void)session_build_make_stream_options(placement_options, mode, OutputPlacement::DSP,
                                                   "features");
         } catch (const NeatError& error) {
           rejected = error.report().error_code == error_codes::kPipelineShape &&
@@ -190,7 +190,7 @@ RUN_TEST(
         input.memory_policy = InputMemoryPolicy::SystemMemory;
         const auto source = nodes::Input("input", input);
         OutputOptions output;
-        output.placement = OutputPlacement::EV74;
+        output.placement = OutputPlacement::DSP;
         auto terminal = source;
         if (queued) {
           terminal = nodes::Queue();

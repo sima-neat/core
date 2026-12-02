@@ -1616,7 +1616,7 @@ void RunCore::graph_finish_sink_pull(Sample& sample, graph::NodeId sink) {
     const auto* output = found == graph_execution_->sinks.end() || !found->second
                              ? nullptr
                              : found->second->output_options();
-    if (output && output->placement == OutputPlacement::EV74)
+    if (output && output->placement == OutputPlacement::DSP)
       return;
   }
   // Graph-internal segments forward their outputs zero-copy, so Owned copies them here to

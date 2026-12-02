@@ -488,11 +488,11 @@ struct OutputMemoryResolution {
 OutputMemoryResolution resolve_output_memory(const RunOptions& opt, RunMode mode,
                                              OutputPlacement placement,
                                              const std::string& output_name) {
-  if (placement == OutputPlacement::EV74) {
+  if (placement == OutputPlacement::DSP) {
     if (opt.output_memory == OutputMemory::Owned)
       session_build_throw_session_error_simple(
           error_codes::kPipelineShape,
-          "Output '" + output_name + "': EV74 is incompatible with OutputMemory::Owned.",
+          "Output '" + output_name + "': DSP placement is incompatible with OutputMemory::Owned.",
           "Use Auto or ZeroCopy to retain CMA output storage.");
     return {true, true};
   }
@@ -3051,7 +3051,7 @@ void session_build_configure_output_storage(BuildResult& build,
                                             const InputStreamOptions& stream_opt,
                                             std::span<const std::string> compatible_output_names) {
   if (graph_build_internal::explicit_public_terminal_output(stream_opt, nodes) ||
-      stream_opt.output_placement == OutputPlacement::EV74)
+      stream_opt.output_placement == OutputPlacement::DSP)
     build.public_output_endpoint = public_output_endpoint_selector_local(nodes);
   build.output_placement = stream_opt.output_placement;
   build.public_output_name = nodes.empty() ? std::string{} : nodes.back()->user_label();
