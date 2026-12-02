@@ -3953,6 +3953,85 @@ class WindowsCiContracts(unittest.TestCase):
             ValueError, "newer than the baseline"):
           load_upgrade_base(candidate, published.root, baseline_commit)
 
+  def test_upgrade_installs_the_candidate_once_over_the_intact_previous_release(self):
+    source = (SCRIPT_DIR / "qualify_windows_hardware.py").read_text(encoding="utf-8")
+    qualify = source.split("\ndef qualify(", 1)[1].split("\ndef ", 1)[0]
+    # The native-only and wheel-failure flows start after the upgrade has been removed.
+    self.assertLess(qualify.index("upgrade_previous_release("),
+                    qualify.index('"--native-only")'))
+    self.assertIn('upgrade_home = work / "upgrade customer home with spaces"', qualify)
+
+    def scenario(keep_old_wheel=False, keep_old_core=False):
+      with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        packages = {}
+        for name, commit, version in (("baseline", "b" * 40, "0.6.2"),
+                                      ("candidate", "c" * 40, "0.6.3")):
+          (root / name).mkdir()
+          self.windows_candidate(root / name, commit=commit, version=version)
+          packages[name] = validate_candidate(root / name)
+        baseline, candidate = packages["baseline"], packages["candidate"]
+        work = root / "work"
+        evidence = root / "evidence"
+        work.mkdir()
+        evidence.mkdir()
+        install_root = root / "SimaPCIeHost"
+        python = root / "upgrade home" / "pyneatpcie" / "Scripts" / "python.exe"
+        versions = {baseline.wheel: "0.6.2", candidate.wheel: "0.6.3"}
+        # What Windows Installer and the managed environment report.
+        host = {"msis": set(), "wheel": None}
+        installs = []
+        removed = []
+
+        def install(registry_url, download_root, log, install_target):
+          package = baseline if install_target.endswith("@v0.6.2") else candidate
+          installs.append((log, install_target, sorted(host["msis"]), host["wheel"]))
+          old_core = {str(baseline.core_msi)} & host["msis"] if keep_old_core else set()
+          host["msis"] = {str(package.scheduler_msi), str(package.core_msi)} | old_core
+          if not (keep_old_wheel and host["wheel"]):
+            host["wheel"] = versions[package.wheel]
+          install_root.mkdir(exist_ok=True)
+
+        def remove_msi(msi, log):
+          removed.append(msi)
+          host["msis"].discard(str(msi))
+          if not host["msis"]:
+            install_root.rmdir()
+          return "PASS"
+
+        def run(command, **kwargs):
+          self.assertEqual(command[0], python)
+          return subprocess.CompletedProcess(command, 0, stdout=f"{host['wheel']}\n")
+
+        with mock.patch.object(HARDWARE, "msi_product_code", side_effect=str), \
+            mock.patch.object(HARDWARE, "msi_product_state",
+                              side_effect=lambda code: 5 if code in host["msis"] else -1), \
+            mock.patch.object(HARDWARE, "wheel_version", side_effect=versions.__getitem__), \
+            mock.patch.object(HARDWARE, "remove_msi", side_effect=remove_msi), \
+            mock.patch.object(HARDWARE.subprocess, "run", side_effect=run):
+          upgrade = HARDWARE.upgrade_previous_release(
+              baseline, candidate, install, python, install_root, work, evidence)
+        return baseline, candidate, installs, removed, upgrade, install_root
+
+    baseline, candidate, installs, removed, upgrade, install_root = scenario()
+    self.assertEqual(installs, [
+        ("sima-cli-upgrade-baseline-install.log", "core/pciehost/windows/amd64@v0.6.2",
+         [], None),
+        # The one candidate install starts from both previous MSIs and the previous wheel.
+        ("sima-cli-upgrade-candidate-install.log", "core/pciehost/windows/amd64@v0.6.3",
+         sorted([str(baseline.scheduler_msi), str(baseline.core_msi)]), "0.6.2"),
+    ])
+    self.assertEqual(upgrade["baseline"]["wheel"], "0.6.2")
+    self.assertEqual(upgrade["candidate"]["wheel"], "0.6.3")
+    self.assertEqual((upgrade["baseline_version"], upgrade["candidate_version"], upgrade["status"]),
+                     ("0.6.2", "0.6.3", "PASS"))
+    self.assertEqual(removed, [candidate.core_msi, candidate.scheduler_msi])
+    self.assertFalse(install_root.exists())
+    with self.assertRaisesRegex(RuntimeError, "imports pyneatpcie 0.6.2, expected 0.6.3"):
+      scenario(keep_old_wheel=True)
+    with self.assertRaisesRegex(RuntimeError, "the upgrade left core.msi installed"):
+      scenario(keep_old_core=True)
+
   def test_release_gate_rejects_a_different_card_pc_platform_runtime(self):
     self.assert_release_rejected(
         "different Platform runtime",

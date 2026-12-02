@@ -297,12 +297,15 @@ run IDs between repositories. Scheduler follows Core's branch/snap policy;
 sima-cli resolves from its supported `main` channel.
 
 Once a previous Windows release exists, release qualification installs that
-published release through `sima-cli`, upgrades to the candidate through
-`sima-cli`, and verifies that the candidate's Scheduler MSI, Core MSI and
-`pyneatpcie` wheel work together. Synthetic version metadata is not accepted as
-upgrade evidence. After a successful upgrade, the qualifier does not remove the
-candidate and reinstall the previous release; Windows Installer's
-failed-transaction rollback is the separate CI fixture gate below.
+published release through `sima-cli` in a separate customer profile and
+verifies its Scheduler MSI, Core MSI and importable `pyneatpcie` wheel. One full
+`sima-cli` install of the candidate then upgrades it in place; the qualifier
+requires both candidate MSIs, no remaining previous MSI, and the candidate wheel
+in the same managed environment. It then removes the candidate, so the native-only,
+wheel-failure and recovery checks start from a clean host. Synthetic version
+metadata is not accepted as upgrade evidence. The qualifier does not reinstall
+the previous release afterwards; Windows Installer's failed-transaction rollback
+is the separate CI fixture gate below.
 
 Native CTest and Python hardware/GenAI runs emit JUnit evidence. The candidate is
 rejected if the observed case set differs from the required set or contains any
