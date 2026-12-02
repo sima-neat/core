@@ -1365,17 +1365,15 @@ jobs:
           echo "SIMA_CTEST_TAIL_ONLY=${SIMA_CTEST_TAIL_ONLY:-<unset>}"
           echo "SIMA_CTEST_E2E_JOBS=${SIMA_CTEST_E2E_JOBS:-<unset>}"
 
-          TAIL_REGEX='^(sync_yolov8_test|sync_yolov8_test_detessdequant|yolov8_variant_route_matrix_test|boxdecode_yolo_layout_matrix_e2e_test|preproc_yolov8_matrix_test|graphpipes_yolo_metadata_sender_16stream_test)$'
+          TAIL_REGEX='^(sync_yolov8_test|yolov8_variant_route_matrix_test|boxdecode_yolo_layout_matrix_e2e_test|preproc_yolov8_matrix_test|graphpipes_yolo_metadata_sender_16stream_test)$'
           # Temporary external RTSP exclusions; remove under core#890.
           EXTERNAL_RTSP_TESTS='rtsp_encoded_boundary_caps_test|decoder_multirun_admission_boundary_test|h265_rtsp_resnet50_e2e_test'
-          # Needs a model with a DetessDequant stage; remove under core#1454.
-          TESS_FIXTURE_TESTS='|sync_yolov8_test_detessdequant'
           USB_CAMERA_TESTS=''
           if [[ -z "${SIMA_NEAT_TEST_USB_CAMERA}" ]]; then
             USB_CAMERA_TESTS='|usb_camera_input_e2e_test'
             echo 'EXCLUDED profile: USB camera hardware; set vars.SIMA_NEAT_TEST_USB_CAMERA to a camera ID.'
           fi
-          SKIP_REGEX="^(unit_dispatcher_watchdog_test|${EXTERNAL_RTSP_TESTS}${TESS_FIXTURE_TESTS}${USB_CAMERA_TESTS})$"
+          SKIP_REGEX="^(unit_dispatcher_watchdog_test|${EXTERNAL_RTSP_TESTS}${USB_CAMERA_TESTS})$"
           E2E_LABEL_EXCLUDE='perf|llima|codec_stream|codec_aggregate'
           if [[ "${{ inputs.run_long_tests }}" != "true" ]]; then
             E2E_LABEL_EXCLUDE+='|long'
@@ -1418,17 +1416,15 @@ jobs:
           echo "SIMA_CTEST_TAIL_ONLY=${SIMA_CTEST_TAIL_ONLY:-<unset>}"
           echo "SIMA_CTEST_E2E_JOBS=${SIMA_CTEST_E2E_JOBS:-<unset>}"
 
-          TAIL_REGEX='^(sync_yolov8_test|sync_yolov8_test_detessdequant|yolov8_variant_route_matrix_test|boxdecode_yolo_layout_matrix_e2e_test|preproc_yolov8_matrix_test|graphpipes_yolo_metadata_sender_16stream_test)$'
+          TAIL_REGEX='^(sync_yolov8_test|yolov8_variant_route_matrix_test|boxdecode_yolo_layout_matrix_e2e_test|preproc_yolov8_matrix_test|graphpipes_yolo_metadata_sender_16stream_test)$'
           # Temporary external RTSP exclusions; remove under core#890.
           EXTERNAL_RTSP_TESTS='rtsp_encoded_boundary_caps_test|decoder_multirun_admission_boundary_test|h265_rtsp_resnet50_e2e_test'
-          # Needs a model with a DetessDequant stage; remove under core#1454.
-          TESS_FIXTURE_TESTS='|sync_yolov8_test_detessdequant'
           USB_CAMERA_TESTS=''
           if [[ -z "${SIMA_NEAT_TEST_USB_CAMERA}" ]]; then
             USB_CAMERA_TESTS='|usb_camera_input_e2e_test'
             echo 'EXCLUDED profile: USB camera hardware; set vars.SIMA_NEAT_TEST_USB_CAMERA to a camera ID.'
           fi
-          SKIP_REGEX="^(unit_dispatcher_watchdog_test|${EXTERNAL_RTSP_TESTS}${TESS_FIXTURE_TESTS}${USB_CAMERA_TESTS})$"
+          SKIP_REGEX="^(unit_dispatcher_watchdog_test|${EXTERNAL_RTSP_TESTS}${USB_CAMERA_TESTS})$"
           E2E_LABEL_EXCLUDE='perf|llima|codec_stream|codec_aggregate'
           if [[ "${{ inputs.run_long_tests }}" != "true" ]]; then
             E2E_LABEL_EXCLUDE+='|long'

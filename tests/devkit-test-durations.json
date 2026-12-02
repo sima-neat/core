@@ -89,7 +89,6 @@
     "core_scheduler_yolov8_render_integration_test": 3.19,
     "yolov8_dynamic_boxdecode_geometry_sync_test": 3.38,
     "yolov8_dynamic_boxdecode_geometry_async_test": 3.33,
-    "sync_yolov8_test_detessdequant": 4.27,
     "model_seeded_input_capacity_test": 3.11,
     "model_seeded_input_capacity_tensor_test": 3.1,
     "model_seeded_input_capacity_sample_test": 3.06,
