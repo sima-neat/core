@@ -80,17 +80,15 @@ for i, tensor in enumerate(out):
 
 ## リサイズ、レターボックス、および正規化の設定を行います。
 
-ROIリストの前処理は、フルフレームの前処理と同じモデル前処理オプションを使用します。
+ROIリストの前処理は、フルフレームの前処理と同じモデル前処理オプションを使用します。 Core はコンパイル済みモデルからリサイズ先の解像度を自動的に取得します。
 
 C++:
 
 ```cpp
 Model::Options opt;
-opt.preprocess.resize.width = 640;
-opt.preprocess.resize.height = 640;
 opt.preprocess.resize.mode = ResizeMode::Letterbox;
 opt.preprocess.resize.pad_value = 114;
-opt.preprocess.resize.scaling_type = "BILINEAR";
+opt.preprocess.resize.interpolation = ResizeInterpolation::Bilinear;
 opt.preprocess.normalize.has_explicit_stats = true;
 opt.preprocess.normalize.mean = {0.0f, 0.0f, 0.0f};
 opt.preprocess.normalize.stddev = {1.0f, 1.0f, 1.0f};
@@ -103,11 +101,9 @@ Python：
 
 ```python
 opt = pyneat.ModelOptions()
-opt.preprocess.resize.width = 640
-opt.preprocess.resize.height = 640
 opt.preprocess.resize.mode = pyneat.ResizeMode.Letterbox
 opt.preprocess.resize.pad_value = 114
-opt.preprocess.resize.scaling_type = "BILINEAR"
+opt.preprocess.resize.interpolation = pyneat.ResizeInterpolation.Bilinear
 opt.preprocess.normalize.has_explicit_stats = True
 opt.preprocess.normalize.mean = [0.0, 0.0, 0.0]
 opt.preprocess.normalize.stddev = [1.0, 1.0, 1.0]

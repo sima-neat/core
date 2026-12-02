@@ -37,8 +37,7 @@ simaai::neat::Model::Options make_options(bool set_input_max) {
     options.preprocess.input_max_height = 960;
     options.preprocess.input_max_depth = 3;
   }
-  options.preprocess.resize.width = 640;
-  options.preprocess.resize.height = 640;
+  options.preprocess.resize.interpolation = simaai::neat::ResizeInterpolation::Bilinear;
   options.preprocess.resize.mode = simaai::neat::ResizeMode::Letterbox;
   return options;
 }

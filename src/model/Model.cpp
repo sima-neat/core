@@ -4531,6 +4531,12 @@ void warn_deprecated_model_preprocess_overrides(const PreprocessOptions& options
                  option, migration);
   };
   static std::once_flag resize_warning, color_warning, normalize_warning;
+  static std::once_flag resize_width_warning, resize_height_warning;
+  constexpr auto* use_model_size = "Leave it at zero to use the compiled model's input size.";
+  if (options.resize.width != 0)
+    std::call_once(resize_width_warning, warn, "resize.width", use_model_size);
+  if (options.resize.height != 0)
+    std::call_once(resize_height_warning, warn, "resize.height", use_model_size);
   if (options.resize.enable != AutoFlag::Auto)
     std::call_once(resize_warning, warn, "resize.enable", "Configure the resize policy directly.");
   if (options.color_convert.enable != AutoFlag::Auto)
@@ -4692,9 +4698,7 @@ struct Model::Impl {
             << ", mla height=" << mla_dims.height << "). Selected graph kernel='" << rp.graph_kernel
             << "', config='"
             << (rp.graph_config_path.empty() ? std::string("<none>") : rp.graph_config_path)
-            << "'. No host fallback is allowed. Fix by restoring MLA input dims in MPK/infer "
-               "wiring or explicitly setting preprocess.resize.width and "
-               "preprocess.resize.height.";
+            << "'. Use a compiled model with a fixed input width and height.";
         throw std::runtime_error(oss.str());
       }
       if (rp.effective.resize.width <= 0) {
@@ -4703,7 +4707,6 @@ struct Model::Impl {
       if (rp.effective.resize.height <= 0) {
         rp.effective.resize.height = mla_dims.height;
       }
-      rp.warnings.push_back("preprocess.resize width/height inferred from MLA input contract.");
     }
 
     auto emit_requirement_warning = [&](internal::RequiredPreprocessOp op,

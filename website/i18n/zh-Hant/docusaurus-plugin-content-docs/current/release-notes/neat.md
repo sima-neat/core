@@ -15,6 +15,7 @@ SiMa.ai Neat Library 的版本資訊。
 - C++ 和 PyNeat 中用於覆寫模型前處理量化參數和圖塊形狀的選項已棄用，並將於 1.0 移除。請使用模型套件中的值。
 - C++ 和 PyNeat 的模型前處理選項 `layout_convert` 和 `transforms` 已棄用，並將於 1.0 移除。請以模型所需的配置提供輸入，並直接設定縮放、色彩轉換與正規化。
 - 模型的縮放、色彩轉換及正規化 `enable` 旗標已棄用，並將於 1.0 移除。請直接設定各項作業。
+- 模型選項 `preprocess.resize.width` 和 `preprocess.resize.height` 自 0.7 起棄用，並將於 1.0 移除。 Core 會從已編譯的模型自動判斷調整大小後的目標解析度。
 
 ## 0.6.2 {#v062}
 

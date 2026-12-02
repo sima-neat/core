@@ -4679,8 +4679,10 @@ NB_MODULE(_pyneat_core, m) {
       .def(nb::init<>())
       .def_rw("enable", &simaai::neat::ResizeSpec::enable,
               "Deprecated in 0.7. Configure the resize policy directly.")
-      .def_rw("width", &simaai::neat::ResizeSpec::width)
-      .def_rw("height", &simaai::neat::ResizeSpec::height)
+      .def_rw("width", &simaai::neat::ResizeSpec::width,
+              "Deprecated in 0.7. Leave at zero to use the compiled model's input width.")
+      .def_rw("height", &simaai::neat::ResizeSpec::height,
+              "Deprecated in 0.7. Leave at zero to use the compiled model's input height.")
       .def_rw("mode", &simaai::neat::ResizeSpec::mode)
       .def_rw("pad_value", &simaai::neat::ResizeSpec::pad_value)
       .def_rw("placement", &simaai::neat::ResizeSpec::placement)

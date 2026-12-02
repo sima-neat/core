@@ -21,11 +21,9 @@ C++：
 using namespace simaai::neat;
 
 Model::Options opt;
-opt.preprocess.resize.width = 640;
-opt.preprocess.resize.height = 640;
 opt.preprocess.resize.mode = ResizeMode::Letterbox;
 opt.preprocess.resize.pad_value = 114;
-opt.preprocess.resize.scaling_type = "BILINEAR";
+opt.preprocess.resize.interpolation = ResizeInterpolation::Bilinear;
 opt.preprocess.color_convert.input_format = PreprocessColorFormat::BGR;
 opt.preprocess.color_convert.output_format = PreprocessColorFormat::RGB;
 opt.preprocess.normalize.has_explicit_stats = true;
@@ -45,11 +43,9 @@ import cv2
 import pyneat
 
 opt = pyneat.ModelOptions()
-opt.preprocess.resize.width = 640
-opt.preprocess.resize.height = 640
 opt.preprocess.resize.mode = pyneat.ResizeMode.Letterbox
 opt.preprocess.resize.pad_value = 114
-opt.preprocess.resize.scaling_type = "BILINEAR"
+opt.preprocess.resize.interpolation = pyneat.ResizeInterpolation.Bilinear
 opt.preprocess.color_convert.input_format = pyneat.PreprocessColorFormat.BGR
 opt.preprocess.color_convert.output_format = pyneat.PreprocessColorFormat.RGB
 opt.preprocess.normalize.has_explicit_stats = True
@@ -182,9 +178,10 @@ pyneat.stages.preproc(
 
 ### サイズ変更とアスペクト比 {#resize-and-aspect-ratio}
 
+Core はコンパイル済みモデルからリサイズ先の解像度を自動的に取得します。
+
 | オプション | 意味 |
 | --- | --- |
-| `opt.preprocess.resize.width` / `height` | は、ターゲットモデルへの入力サイズです。`0` は、可能な場合はモデルの定義から推測することを意味します。|
 | `opt.preprocess.resize.mode` | `ResizeMode::Stretch`, `ResizeMode::Letterbox`または `ResizeMode::Crop`. |
 | `opt.preprocess.resize.pad_value` | レターボックスパディングに使用する塗りつぶし値。`114` は一般的な YOLO のデフォルト値です。|
 | `opt.preprocess.resize.placement` | レターボックスの配置：`LetterboxPlacement::Center`（デフォルト）または `LetterboxPlacement::TopLeft`。`ResizeMode::Letterbox` の場合にのみ有効です。 |

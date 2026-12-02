@@ -24,7 +24,7 @@ import numpy as np
 def main(argv: list[str]) -> int:
   ap = argparse.ArgumentParser(description=__doc__)
   ap.add_argument("--model", type=Path, required=True)
-  ap.add_argument("--size", type=int, default=224)
+  ap.add_argument("--size", type=int, default=224, help="side length of the source image")
   args = ap.parse_args(argv[1:])
 
   # STEP configure-preproc
@@ -34,8 +34,7 @@ def main(argv: list[str]) -> int:
   opt.preprocess.input_max_width = args.size
   opt.preprocess.input_max_height = args.size
   opt.preprocess.input_max_depth = 3
-  opt.preprocess.resize.width = args.size
-  opt.preprocess.resize.height = args.size
+  opt.preprocess.resize.interpolation = pyneat.ResizeInterpolation.Bilinear
   opt.preprocess.normalize.has_explicit_stats = True
   opt.preprocess.normalize.mean = [0.5, 0.5, 0.5]
   opt.preprocess.normalize.stddev = [0.5, 0.5, 0.5]

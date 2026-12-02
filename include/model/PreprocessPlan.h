@@ -102,8 +102,10 @@ enum class LetterboxPlacement {
 struct ResizeSpec {
   /// @deprecated Since 0.7. Set the resize policy directly. Removal is planned for 1.0.
   AutoFlag enable = AutoFlag::Auto;
-  int width = 0;                           ///< Target width (px). `0` = inferred from contract.
-  int height = 0;                          ///< Target height (px). `0` = inferred from contract.
+  /// @deprecated Since 0.7. Leave at zero to use the compiled model's input width.
+  int width = 0;
+  /// @deprecated Since 0.7. Leave at zero to use the compiled model's input height.
+  int height = 0;
   ResizeMode mode = ResizeMode::Letterbox; ///< How to handle aspect-ratio mismatch.
   int pad_value = 114; ///< Pad fill value when `mode == Letterbox` (default 114, YOLO convention).
   /// Legacy compatibility spelling. Prefer interpolation for new code.

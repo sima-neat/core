@@ -21,11 +21,9 @@ C++:
 using namespace simaai::neat;
 
 Model::Options opt;
-opt.preprocess.resize.width = 640;
-opt.preprocess.resize.height = 640;
 opt.preprocess.resize.mode = ResizeMode::Letterbox;
 opt.preprocess.resize.pad_value = 114;
-opt.preprocess.resize.scaling_type = "BILINEAR";
+opt.preprocess.resize.interpolation = ResizeInterpolation::Bilinear;
 opt.preprocess.color_convert.input_format = PreprocessColorFormat::BGR;
 opt.preprocess.color_convert.output_format = PreprocessColorFormat::RGB;
 opt.preprocess.normalize.has_explicit_stats = true;
@@ -45,11 +43,9 @@ import cv2
 import pyneat
 
 opt = pyneat.ModelOptions()
-opt.preprocess.resize.width = 640
-opt.preprocess.resize.height = 640
 opt.preprocess.resize.mode = pyneat.ResizeMode.Letterbox
 opt.preprocess.resize.pad_value = 114
-opt.preprocess.resize.scaling_type = "BILINEAR"
+opt.preprocess.resize.interpolation = pyneat.ResizeInterpolation.Bilinear
 opt.preprocess.color_convert.input_format = pyneat.PreprocessColorFormat.BGR
 opt.preprocess.color_convert.output_format = pyneat.PreprocessColorFormat.RGB
 opt.preprocess.normalize.has_explicit_stats = True
@@ -182,9 +178,10 @@ pyneat.stages.preproc(
 
 ### Зміна розміру та пропорцій {#resize-and-aspect-ratio}
 
+Core автоматично визначає цільову роздільну здатність масштабування зі скомпільованої моделі.
+
 | Параметр | Значення |
 | --- | --- |
-| `opt.preprocess.resize.width` / `height` | – цільовий розмір вхідних даних для моделі. `0` означає, що, якщо можливо, розмір визначається на основі специфікацій моделі. |
 | `opt.preprocess.resize.mode` | `ResizeMode::Stretch`, `ResizeMode::Letterbox`, або `ResizeMode::Crop`. |
 | `opt.preprocess.resize.pad_value` | Значення для заповнення при додаванні полів навколо зображення. `114` є стандартним значенням за замовчуванням для YOLO. |
 | `opt.preprocess.resize.placement` | Розміщення зображення з полями: `LetterboxPlacement::Center` (за замовчуванням) або `LetterboxPlacement::TopLeft`. Дійсне лише з `ResizeMode::Letterbox`. |

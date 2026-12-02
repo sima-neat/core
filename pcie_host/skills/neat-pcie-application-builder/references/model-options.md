@@ -74,7 +74,7 @@ The available controls cover:
 The public enums expose values used across several fields, but not every combination is supported:
 
 - `preprocess.enable` must be `Auto` or `On`; `Off` is rejected.
-- `preprocess.resize.width` and `height` must remain zero because inference sizing is model-derived.
+- Core detects the resize target resolution from the compiled model.
 - Color-conversion `input_format` can use the declared image formats, but `output_format` is limited
   to `Auto`, `RGB`, or `BGR`.
 - Any preprocessing request requires `InputKind::Image`. Tensor mode accepts only its default,

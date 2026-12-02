@@ -20,8 +20,7 @@ using namespace simaai::neat;
 
 Model::Options letterbox_options() {
   Model::Options options;
-  options.preprocess.resize.width = 640;
-  options.preprocess.resize.height = 640;
+  options.preprocess.resize.interpolation = ResizeInterpolation::Bilinear;
   options.preprocess.resize.mode = ResizeMode::Letterbox;
   options.preprocess.resize.pad_value = 114;
   return options;

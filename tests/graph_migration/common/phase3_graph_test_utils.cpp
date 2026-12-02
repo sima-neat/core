@@ -137,8 +137,6 @@ simaai::neat::Model::Options yolo_image_bgr_to_rgb_bf16_options() {
   opt.preprocess.kind = simaai::neat::InputKind::Image;
   opt.preprocess.enable = simaai::neat::AutoFlag::On;
   opt.preprocess.preset = simaai::neat::NormalizePreset::COCO_YOLO;
-  opt.preprocess.resize.width = 640;
-  opt.preprocess.resize.height = 640;
   opt.preprocess.resize.mode = simaai::neat::ResizeMode::Letterbox;
   opt.preprocess.resize.pad_value = 114;
   opt.preprocess.resize.scaling_type = "BILINEAR";

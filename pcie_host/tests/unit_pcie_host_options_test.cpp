@@ -73,20 +73,6 @@ int main() {
       require(!contains(*json.json, "\"height\""), "resize height must be core-inferred");
     }
 
-    for (const auto [width, height] : {std::pair{640, 0}, std::pair{0, 640}}) {
-      pcie::ModelOptions opt;
-      opt.preprocess.kind = pcie::InputKind::Image;
-      opt.preprocess.resize.width = width;
-      opt.preprocess.resize.height = height;
-      bool threw = false;
-      try {
-        (void)pcie_internal::write_model_options_json(opt);
-      } catch (const std::invalid_argument&) {
-        threw = true;
-      }
-      require(threw, "explicit resize dimensions must throw");
-    }
-
     {
       pcie::ModelOptions opt;
       opt.preprocess.kind = pcie::InputKind::Image;

@@ -129,9 +129,8 @@ RUN_TEST(
           require(planned.resolved_plan.enabled &&
                       planned.resolved_plan.graph_family == PreprocessGraphFamily::Preproc &&
                       planned.resolved_plan.resolved_kind == InputKind::Image &&
-                      planned.resolved_plan.effective.resize.shorter_side == shorter &&
-                      planned.resolved_plan.effective.resize.width == 0 &&
-                      planned.resolved_plan.effective.resize.height == 0,
+                      planned.resolved_plan.effective.resize.mode == ResizeMode::Crop &&
+                      planned.resolved_plan.effective.resize.shorter_side == shorter,
                   "Crop was ignored or replaced output contract authority");
         }
         for (int fault = 0; fault < 5; ++fault) {

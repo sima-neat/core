@@ -256,8 +256,6 @@ const std::map<std::string, Contract>& contracts() {
        {{{{1, 1000}, float_dtypes()}},
         [](Model::Options& opt) {
           image_input(opt, simaai::neat::PreprocessColorFormat::RGB);
-          opt.preprocess.resize.width = 299;
-          opt.preprocess.resize.height = 299;
           opt.preprocess.resize.mode = simaai::neat::ResizeMode::Crop;
           opt.preprocess.resize.shorter_side = 341;
           // The README resizes with bicubic sampling, but EV74 preproc refuses Bicubic when a crop

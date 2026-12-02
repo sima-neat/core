@@ -631,9 +631,8 @@ RUN_TEST(
         model_opt.preprocess.input_max_height = 1080;
         model_opt.preprocess.input_max_depth = 3;
         model_opt.preprocess.color_convert.input_format = PreprocessColorFormat::RGB;
-        model_opt.preprocess.resize.width = 640;
-        model_opt.preprocess.resize.height = 640;
         model_opt.preprocess.resize.mode = ResizeMode::Letterbox;
+        model_opt.preprocess.resize.interpolation = ResizeInterpolation::Bilinear;
         Model model(fixture.tar_path, model_opt);
 
         PreprocOptions opt(model);
@@ -817,9 +816,8 @@ RUN_TEST(
         model_opt.preprocess.kind = InputKind::Image;
         model_opt.preprocess.enable = AutoFlag::On;
         model_opt.preprocess.color_convert.input_format = PreprocessColorFormat::RGB;
-        model_opt.preprocess.resize.width = 640;
-        model_opt.preprocess.resize.height = 640;
         model_opt.preprocess.resize.mode = ResizeMode::Letterbox;
+        model_opt.preprocess.resize.interpolation = ResizeInterpolation::Bilinear;
         Model model(fixture.tar_path, model_opt);
 
         InputOptions seed;
@@ -1098,7 +1096,7 @@ RUN_TEST(
 
       // An existing positional ResizeSpec initializer keeps its meaning; placement is appended.
       {
-        const ResizeSpec legacy{AutoFlag::Auto, 640, 480, ResizeMode::Letterbox, 114, "BILINEAR"};
+        const ResizeSpec legacy{AutoFlag::Auto, 0, 0, ResizeMode::Letterbox, 114, "BILINEAR"};
         require(legacy.scaling_type == "BILINEAR" && legacy.pad_value == 114 &&
                     legacy.placement == LetterboxPlacement::Center && !legacy.interpolation &&
                     !legacy.shorter_side,

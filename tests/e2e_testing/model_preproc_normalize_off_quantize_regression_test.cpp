@@ -20,8 +20,7 @@ constexpr int kCanvas = 640;
 
 Model::Options letterbox_options() {
   Model::Options options;
-  options.preprocess.resize.width = kCanvas;
-  options.preprocess.resize.height = kCanvas;
+  options.preprocess.resize.interpolation = ResizeInterpolation::Bilinear;
   options.preprocess.resize.mode = ResizeMode::Letterbox;
   options.preprocess.resize.pad_value = 114;
   return options;

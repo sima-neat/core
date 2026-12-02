@@ -96,9 +96,9 @@ struct ModelOptions {
     struct Resize {
       /// @deprecated Since 0.7. Configure the image resize policy or use a preset.
       AutoFlag enable = AutoFlag::Auto;
-      /// Reserved for explicit sizing; must remain zero for model-inferred sizing.
+      /// @deprecated Since 0.7. Leave at zero to use the compiled model's input size.
       int width = 0;
-      /// Reserved for explicit sizing; must remain zero for model-inferred sizing.
+      /// @deprecated Since 0.7. Leave at zero to use the compiled model's input size.
       int height = 0;
       /// Resize geometry used when resize is active.
       ResizeMode mode = ResizeMode::Letterbox;

@@ -11,7 +11,7 @@
     "tutorials/003_benchmark_your_model/README.md": "e2a4b303d398ba1db88b622da0285b8ecd82614a3b3b0954ef1667bc0787a518",
     "tutorials/004_build_inference_pipeline/README.md": "2c73b419c60f47de327e3806d650c875f8097cb36dee9e3f654139802c7a85bf",
     "tutorials/005_configure_model_options/README.md": "af74f8104137067ee6b6be70cfb5e13da5522ee106dcb5faa7cfcda07d585d41",
-    "tutorials/006_preprocess_images/README.md": "168f6c066054c036d9e1c3fe7e5712b307f098ca769fba4d662796bf3fe72e37",
+    "tutorials/006_preprocess_images/README.md": "8c3f46e30bd5631b5370f26b5bbea8c5e50ef70a4f571cf3154a3b019eeb06b6",
     "tutorials/007_read_detection_boxes/README.md": "d1c4db038b45ca143bd11e3b614061558022122aabf8ed25443aa9ba6e7633fe",
     "tutorials/008_plug_model_into_pipeline/README.md": "4bfcfeb1c8e180cb299424f643090de6d93455962df549f27300521416e6f5eb",
     "tutorials/009_pass_numpy_to_model/README.md": "80ee4e852e84f9d33a18761884397e7b0dd3d43432b2d0ced013c8a1109dd95c",
@@ -28,7 +28,7 @@
     "tutorials/020_run_a_vlm/README.md": "ad2d66a46781d2a51d937f718fb2aee17c999a1308d06570e75c72bb9257df52",
     "tutorials/021_serve_genai_models/README.md": "0110b687e12975adc41e9c6a96a89ece5e9588f492baca461b2bd60c891fef92",
     "tutorials/022_compose_genai_into_graph/README.md": "7d755839351cdb2842100301bd4c4d4f52834128f74c5c0e859a5ef978589463",
-    "tutorials/023_run_mipi_camera_model/README.md": "b62bc9d7d61ded672ac8577b6731623ab1ad03433f2feab1e00831208e22a3ac"
+    "tutorials/023_run_mipi_camera_model/README.md": "2ff0f81aaaf66de0b2a6fb8e25c71b903e764abb17b28b64cacab754f01100b1"
   },
   "ko": {
     "pcie_host/tutorials/024_run_your_first_model_over_pcie/README.md": "82d76fe187d2adb1eab1395c5c54539b075837af4c43c15954213c5231f33f72",
@@ -42,7 +42,7 @@
     "tutorials/003_benchmark_your_model/README.md": "e2a4b303d398ba1db88b622da0285b8ecd82614a3b3b0954ef1667bc0787a518",
     "tutorials/004_build_inference_pipeline/README.md": "2c73b419c60f47de327e3806d650c875f8097cb36dee9e3f654139802c7a85bf",
     "tutorials/005_configure_model_options/README.md": "af74f8104137067ee6b6be70cfb5e13da5522ee106dcb5faa7cfcda07d585d41",
-    "tutorials/006_preprocess_images/README.md": "168f6c066054c036d9e1c3fe7e5712b307f098ca769fba4d662796bf3fe72e37",
+    "tutorials/006_preprocess_images/README.md": "8c3f46e30bd5631b5370f26b5bbea8c5e50ef70a4f571cf3154a3b019eeb06b6",
     "tutorials/007_read_detection_boxes/README.md": "d1c4db038b45ca143bd11e3b614061558022122aabf8ed25443aa9ba6e7633fe",
     "tutorials/008_plug_model_into_pipeline/README.md": "4bfcfeb1c8e180cb299424f643090de6d93455962df549f27300521416e6f5eb",
     "tutorials/009_pass_numpy_to_model/README.md": "80ee4e852e84f9d33a18761884397e7b0dd3d43432b2d0ced013c8a1109dd95c",
@@ -59,7 +59,7 @@
     "tutorials/020_run_a_vlm/README.md": "ad2d66a46781d2a51d937f718fb2aee17c999a1308d06570e75c72bb9257df52",
     "tutorials/021_serve_genai_models/README.md": "0110b687e12975adc41e9c6a96a89ece5e9588f492baca461b2bd60c891fef92",
     "tutorials/022_compose_genai_into_graph/README.md": "7d755839351cdb2842100301bd4c4d4f52834128f74c5c0e859a5ef978589463",
-    "tutorials/023_run_mipi_camera_model/README.md": "b62bc9d7d61ded672ac8577b6731623ab1ad03433f2feab1e00831208e22a3ac"
+    "tutorials/023_run_mipi_camera_model/README.md": "2ff0f81aaaf66de0b2a6fb8e25c71b903e764abb17b28b64cacab754f01100b1"
   },
   "uk": {
     "pcie_host/tutorials/024_run_your_first_model_over_pcie/README.md": "82d76fe187d2adb1eab1395c5c54539b075837af4c43c15954213c5231f33f72",
@@ -73,7 +73,7 @@
     "tutorials/003_benchmark_your_model/README.md": "e2a4b303d398ba1db88b622da0285b8ecd82614a3b3b0954ef1667bc0787a518",
     "tutorials/004_build_inference_pipeline/README.md": "2c73b419c60f47de327e3806d650c875f8097cb36dee9e3f654139802c7a85bf",
     "tutorials/005_configure_model_options/README.md": "af74f8104137067ee6b6be70cfb5e13da5522ee106dcb5faa7cfcda07d585d41",
-    "tutorials/006_preprocess_images/README.md": "168f6c066054c036d9e1c3fe7e5712b307f098ca769fba4d662796bf3fe72e37",
+    "tutorials/006_preprocess_images/README.md": "8c3f46e30bd5631b5370f26b5bbea8c5e50ef70a4f571cf3154a3b019eeb06b6",
     "tutorials/007_read_detection_boxes/README.md": "d1c4db038b45ca143bd11e3b614061558022122aabf8ed25443aa9ba6e7633fe",
     "tutorials/008_plug_model_into_pipeline/README.md": "4bfcfeb1c8e180cb299424f643090de6d93455962df549f27300521416e6f5eb",
     "tutorials/009_pass_numpy_to_model/README.md": "80ee4e852e84f9d33a18761884397e7b0dd3d43432b2d0ced013c8a1109dd95c",
@@ -90,7 +90,7 @@
     "tutorials/020_run_a_vlm/README.md": "ad2d66a46781d2a51d937f718fb2aee17c999a1308d06570e75c72bb9257df52",
     "tutorials/021_serve_genai_models/README.md": "0110b687e12975adc41e9c6a96a89ece5e9588f492baca461b2bd60c891fef92",
     "tutorials/022_compose_genai_into_graph/README.md": "7d755839351cdb2842100301bd4c4d4f52834128f74c5c0e859a5ef978589463",
-    "tutorials/023_run_mipi_camera_model/README.md": "b62bc9d7d61ded672ac8577b6731623ab1ad03433f2feab1e00831208e22a3ac"
+    "tutorials/023_run_mipi_camera_model/README.md": "2ff0f81aaaf66de0b2a6fb8e25c71b903e764abb17b28b64cacab754f01100b1"
   },
   "zh-Hant": {
     "pcie_host/tutorials/024_run_your_first_model_over_pcie/README.md": "82d76fe187d2adb1eab1395c5c54539b075837af4c43c15954213c5231f33f72",
@@ -104,7 +104,7 @@
     "tutorials/003_benchmark_your_model/README.md": "e2a4b303d398ba1db88b622da0285b8ecd82614a3b3b0954ef1667bc0787a518",
     "tutorials/004_build_inference_pipeline/README.md": "2c73b419c60f47de327e3806d650c875f8097cb36dee9e3f654139802c7a85bf",
     "tutorials/005_configure_model_options/README.md": "af74f8104137067ee6b6be70cfb5e13da5522ee106dcb5faa7cfcda07d585d41",
-    "tutorials/006_preprocess_images/README.md": "168f6c066054c036d9e1c3fe7e5712b307f098ca769fba4d662796bf3fe72e37",
+    "tutorials/006_preprocess_images/README.md": "8c3f46e30bd5631b5370f26b5bbea8c5e50ef70a4f571cf3154a3b019eeb06b6",
     "tutorials/007_read_detection_boxes/README.md": "d1c4db038b45ca143bd11e3b614061558022122aabf8ed25443aa9ba6e7633fe",
     "tutorials/008_plug_model_into_pipeline/README.md": "4bfcfeb1c8e180cb299424f643090de6d93455962df549f27300521416e6f5eb",
     "tutorials/009_pass_numpy_to_model/README.md": "80ee4e852e84f9d33a18761884397e7b0dd3d43432b2d0ced013c8a1109dd95c",
@@ -121,6 +121,6 @@
     "tutorials/020_run_a_vlm/README.md": "ad2d66a46781d2a51d937f718fb2aee17c999a1308d06570e75c72bb9257df52",
     "tutorials/021_serve_genai_models/README.md": "0110b687e12975adc41e9c6a96a89ece5e9588f492baca461b2bd60c891fef92",
     "tutorials/022_compose_genai_into_graph/README.md": "7d755839351cdb2842100301bd4c4d4f52834128f74c5c0e859a5ef978589463",
-    "tutorials/023_run_mipi_camera_model/README.md": "b62bc9d7d61ded672ac8577b6731623ab1ad03433f2feab1e00831208e22a3ac"
+    "tutorials/023_run_mipi_camera_model/README.md": "2ff0f81aaaf66de0b2a6fb8e25c71b903e764abb17b28b64cacab754f01100b1"
   }
 }

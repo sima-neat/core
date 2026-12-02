@@ -603,8 +603,10 @@ NB_MODULE(_pyneatpcie_core, m) {
       .def(nb::init<>())
       .def_rw("enable", &pcie::ModelOptions::Preprocess::Resize::enable,
               "Deprecated in 0.7. Configure the image resize policy or use a preset.")
-      .def_rw("width", &pcie::ModelOptions::Preprocess::Resize::width)
-      .def_rw("height", &pcie::ModelOptions::Preprocess::Resize::height)
+      .def_rw("width", &pcie::ModelOptions::Preprocess::Resize::width,
+              "Deprecated in 0.7. Leave at zero to use the compiled model's input width.")
+      .def_rw("height", &pcie::ModelOptions::Preprocess::Resize::height,
+              "Deprecated in 0.7. Leave at zero to use the compiled model's input height.")
       .def_rw("mode", &pcie::ModelOptions::Preprocess::Resize::mode)
       .def_rw("pad_value", &pcie::ModelOptions::Preprocess::Resize::pad_value)
       .def_rw("scaling_type", &pcie::ModelOptions::Preprocess::Resize::scaling_type);

@@ -169,8 +169,6 @@ void require_near(double actual, double expected, const std::string& label) {
 simaai::neat::ResolvedPreprocessPlan make_benchmark_preprocess_plan() {
   using namespace simaai::neat;
   Model::Options options;
-  options.preprocess.resize.width = 640;
-  options.preprocess.resize.height = 640;
   options.preprocess.resize.mode = ResizeMode::Stretch;
   options.preprocess.normalize.has_explicit_stats = true;
   internal::PreprocessCapabilities caps;

@@ -396,8 +396,6 @@ simaai::neat::Model::Options forced_preproc_options() {
   opt.preprocess.kind = simaai::neat::InputKind::Image;
   opt.preprocess.enable = simaai::neat::AutoFlag::On;
   opt.preprocess.preset = simaai::neat::NormalizePreset::COCO_YOLO;
-  opt.preprocess.resize.width = 640;
-  opt.preprocess.resize.height = 640;
   opt.preprocess.resize.mode = simaai::neat::ResizeMode::Letterbox;
   opt.preprocess.resize.pad_value = 114;
   opt.preprocess.resize.scaling_type = "BILINEAR";
@@ -424,10 +422,6 @@ void require_forced_preproc_options_complete(const simaai::neat::Model::Options&
   }
   if (p.kind != simaai::neat::InputKind::Image) {
     fail_missing("preprocess.kind", "must be Image for this test");
-  }
-
-  if (p.resize.width <= 0 || p.resize.height <= 0) {
-    fail_missing("preprocess.resize.width/height", "both must be > 0");
   }
 
   if (!p.normalize.has_explicit_stats) {
@@ -561,17 +555,17 @@ cv::Mat resize_letterbox_center(const cv::Mat& src, int dst_w, int dst_h, int pa
 }
 
 std::vector<uint8_t> build_host_preproc_bf16_tensor(const cv::Mat& frame_bgr,
-                                                    const simaai::neat::Model::Options& opt) {
+                                                    const simaai::neat::Model::Options& opt,
+                                                    cv::Size target) {
   const auto& p = opt.preprocess;
-  require(p.resize.width > 0 && p.resize.height > 0, "host preproc requires positive resize dims");
+  require(target.width > 0 && target.height > 0, "model resize target must be known");
 
   cv::Mat color = convert_to_output_color(frame_bgr, p.color_convert.output_format);
   cv::Mat resized;
   if (p.resize.mode == simaai::neat::ResizeMode::Letterbox) {
-    resized = resize_letterbox_center(color, p.resize.width, p.resize.height, p.resize.pad_value);
+    resized = resize_letterbox_center(color, target.width, target.height, p.resize.pad_value);
   } else {
-    cv::resize(color, resized, cv::Size(p.resize.width, p.resize.height), 0.0, 0.0,
-               cv::INTER_LINEAR);
+    cv::resize(color, resized, target, 0.0, 0.0, cv::INTER_LINEAR);
   }
 
   cv::Mat fp32;
@@ -605,6 +599,7 @@ std::vector<uint8_t> build_host_preproc_bf16_tensor(const cv::Mat& frame_bgr,
 void compare_runtime_vs_host_preproc_debug(const simaai::neat::Tensor& pre_tensor,
                                            const cv::Mat& frame_bgr,
                                            const simaai::neat::Model::Options& forced_opt,
+                                           const simaai::neat::Model& model,
                                            const ExpectedRoute& expected,
                                            const std::string& model_id) {
   if (!preproc_parity_debug_enabled()) {
@@ -623,7 +618,9 @@ void compare_runtime_vs_host_preproc_debug(const simaai::neat::Tensor& pre_tenso
   }
 
   const std::vector<uint8_t> runtime = extract_tensor_payload_debug(pre_tensor, model_id);
-  const std::vector<uint8_t> host = build_host_preproc_bf16_tensor(frame_bgr, forced_opt);
+  const auto& contract = model.resolved_preprocess_plan().mla_contract;
+  const std::vector<uint8_t> host =
+      build_host_preproc_bf16_tensor(frame_bgr, forced_opt, {contract.width, contract.height});
   if (runtime.empty() || host.empty()) {
     std::cout << "PREPROC_PARITY model=" << model_id
               << " skipped=1 reason=empty_payload runtime=" << runtime.size()
@@ -875,7 +872,8 @@ void run_model_case(const fs::path& tar_path, const cv::Mat& frame_bgr, bool acc
       simaai::neat::stages::Preproc(std::vector<cv::Mat>{model_input}, *forced_model);
   require(pre_outputs.size() == 1U, "Preproc should return exactly one tensor for " + model_id);
   const simaai::neat::Tensor pre = pre_outputs.front();
-  compare_runtime_vs_host_preproc_debug(pre, model_input, forced_opt, expected, model_id);
+  compare_runtime_vs_host_preproc_debug(pre, model_input, forced_opt, *forced_model, expected,
+                                        model_id);
   const simaai::neat::TensorList infer_outputs =
       simaai::neat::stages::Infer(simaai::neat::TensorList{pre}, *forced_model);
   require(infer_outputs.size() == 1U, "Infer should return exactly one tensor for " + model_id);

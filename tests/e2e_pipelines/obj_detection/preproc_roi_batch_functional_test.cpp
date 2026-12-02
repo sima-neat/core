@@ -165,8 +165,6 @@ simaai::neat::Model::Options make_roi_batch_model_options() {
   // geometry rather than the public 1920x1080 default dynamic-image capacity.
   model_opt.preprocess.input_max_width = 64;
   model_opt.preprocess.input_max_height = 48;
-  model_opt.preprocess.resize.width = 64;
-  model_opt.preprocess.resize.height = 48;
   model_opt.preprocess.resize.mode = simaai::neat::ResizeMode::Stretch;
   model_opt.preprocess.resize.scaling_type = "BILINEAR";
   model_opt.preprocess.normalize.has_explicit_stats = true;

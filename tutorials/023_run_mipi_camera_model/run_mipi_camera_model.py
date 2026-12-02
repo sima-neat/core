@@ -46,8 +46,6 @@ def model_options_for_camera(camera: pyneat.CameraInputOptions, decode_type) -> 
   options.preprocess.input_max_depth = 3
   options.preprocess.color_convert.input_format = pyneat.PreprocessColorFormat.NV12
   options.preprocess.color_convert.output_format = pyneat.PreprocessColorFormat.RGB
-  options.preprocess.resize.width = 640
-  options.preprocess.resize.height = 640
   options.preprocess.resize.mode = pyneat.ResizeMode.Letterbox
   options.preprocess.resize.pad_value = 114
   options.preprocess.preset = pyneat.NormalizePreset.COCO_YOLO

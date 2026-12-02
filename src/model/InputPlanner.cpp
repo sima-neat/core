@@ -976,12 +976,6 @@ PreprocessPlannerResult plan_preprocess(const Model::Options& options,
     }
   }
 
-  if (resize_enabled && (effective.resize.width <= 0 || effective.resize.height <= 0)) {
-    out.resolved_plan.warnings.push_back(
-        "preprocess.resize enabled without explicit width/height; "
-        "Model path will infer missing dimensions from MLA input contract.");
-  }
-
   out.resolved_plan.effective = effective;
   out.resolved_plan.explicit_knobs = explicit_knobs;
   out.resolved_plan.resolved_kind = kind;
