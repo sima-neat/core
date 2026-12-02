@@ -195,31 +195,31 @@ std::vector<float> tensor_float_values(const simaai::neat::Tensor& tensor) {
   return values;
 }
 
-void check_boxdecode_sample_roundtrip(const simaai::neat::Tensor& tensor) {
+void check_boxdecode_tensor_roundtrip(const simaai::neat::Tensor& tensor) {
   using namespace simaai::neat;
   const std::string format = read_detection_format(tensor);
-  Sample sample = sample_from_tensors({tensor});
-  sample.format = sample.payload_tag = format;
+  const TensorList inputs{tensor};
 
   InputOptions input;
   input.memory_policy = InputMemoryPolicy::SystemMemory;
   Graph graph;
   graph.add(nodes::Input(input));
   graph.add(nodes::Output(OutputOptions::Latest()));
-  Run run = graph.build(sample);
-  require(run.push(sample), format + " sample push failed");
+  Run run = graph.build(inputs);
+  require(run.push(inputs), format + " tensor push failed");
   const auto pulled = run.pull(1000);
-  require(pulled.has_value(), format + " sample pull timed out");
+  require(pulled.has_value(), format + " tensor pull timed out");
 
   const std::shared_ptr<GstCaps> caps(gst_caps_from_string(pulled->caps_string.c_str()),
                                       gst_caps_unref);
   const auto* structure = caps ? gst_caps_get_structure(caps.get(), 0) : nullptr;
   const char* actual = structure ? gst_structure_get_string(structure, "format") : nullptr;
-  require(actual && format == actual, format + " sample changed caps to " + pulled->caps_string);
+  require(actual && format == actual, format + " tensor changed caps to " + pulled->caps_string);
   const auto tensors = tensors_from_sample(*pulled);
-  require(tensors.size() == 1 &&
-              tensors.front().copy_payload_bytes() == tensor.copy_payload_bytes(),
-          format + " sample changed payload bytes");
+  require(tensors.size() == 1, format + " tensor round trip changed tensor count");
+  require(read_detection_format(tensors.front()) == format, format + " tensor lost detection tag");
+  require(tensors.front().copy_payload_bytes() == tensor.copy_payload_bytes(),
+          format + " tensor changed payload bytes");
 }
 
 bool throws_with(const std::function<void()>& fn, const std::string& needle) {
@@ -409,7 +409,7 @@ RUN_TEST(
                                                       kDetectionFormatBboxSegmentationPose);
       for (const auto* tensor :
            {&pose_tensor_with_bbox_tag, &pose_tensor, &seg_tensor, &seg_pose_tensor}) {
-        check_boxdecode_sample_roundtrip(*tensor);
+        check_boxdecode_tensor_roundtrip(*tensor);
       }
 
       const SegmentationPoseDecodeTensorList seg_pose =
