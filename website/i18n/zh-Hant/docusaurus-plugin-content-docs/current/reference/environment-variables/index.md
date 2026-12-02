@@ -70,10 +70,11 @@ slug: /reference/environment-variables
 - `SIMA_GST_POLL_SLICE_MS=<ms>` — 用於應用程式接收器（app sink）拉取資料時的輪詢間隔（預設值為 200）。
 - 偏好的 API 設定選項：
   - `ValidateOptions.preroll_timeout_ms` — validate() 預先載入逾時。
-  - `RunOptions.input_timeout_ms` — build()/run() 輸入模式逾時。
+  - `RunOptions.input_timeout_ms` — 輸入模式 `Graph::run()` 和支援的帶初始輸入建置預檢的輸出等待時間。
+  - `Run::run(..., timeout_ms)` / `Model::run(..., timeout_ms)` — 各次呼叫的輸出等待時間；`-1` 表示無限等待，與 `Run::pull(-1)` 相同。
 - 舊版備援環境變數（僅在無法傳遞選項時使用）：
   - `SIMA_GST_VALIDATE_TIMEOUT_MS=<ms>` — validate() 超時時間（預設值為 2000/10000）。
-  - `SIMA_GST_RUN_INPUT_TIMEOUT_MS=<ms>` — run() 函數的輸入逾時時間（預設為 10000）。
+  - `SIMA_GST_RUN_INPUT_TIMEOUT_MS=<ms>` — 上述 `Graph::run()`／預檢輸出等待的備援設定（預設為 10000）。
 
 ## 診斷工具與探測器
 
@@ -108,7 +109,6 @@ slug: /reference/environment-variables
 - `SIMA_INPUTSTREAM_DEBUG=1` ——詳細的 InputStream 日誌。
 - `SIMA_INPUTSTREAM_WARN=1` ——關於 InputStream 事件的警告。
 - `SIMA_INPUTSTREAM_POLL_MS=<ms>` — 輸入串流輪詢間隔（預設值為 50 毫秒）。
-- `SIMA_INPUTSTREAM_DOT_ON_TIMEOUT=1` — 在逾時時輸出 DOT 資訊。
 - `SIMA_INPUTSTREAM_META_DEBUG=1` — 記錄 GstSimaMeta 的詳細資訊。
 - `SIMA_INPUTSTREAM_ALLOC_DEBUG=1` — 設定除錯。
 - `SIMA_INPUTSTREAM_PUSH_TIMING=1` — 推送時間記錄。
@@ -180,12 +180,8 @@ ProcessCVU 階段預設透過 Runtime 的 `neatkernelrunner` 執行。
   `tools/ci/verify_core_dist.py --capture-platform-baseline` **在安裝前**擷取的
   原生平台套件存在／不存在狀態、套件身分與 OTA 可用性／身分。已安裝 DevKit 的
   套件清單測試需要它與所選套件清單。不要從安裝後狀態重新產生此基準。
-- `SIMA_RUN_MNIST_PREPROC_CHANNELS1=1` — 選擇執行長時間 MNIST 前處理準確度測試。
-  請在測試固定資料驗證後，從 `tools/ci/prepare_weekly_fixtures.py` 取得此值，
-  而不是只為避免略過而手動設定。本機啟動程式使用 `--environment-json`；
-  CI 則透過 `--github-env` 使用相同的對應資料。
 
-測試固定資料群組選擇與已安裝套件設定組合，請參閱
+已安裝套件設定組合，請參閱
 [測試需求](../../develop-apps/contribute/build-test/test_requirements.md)。
 
 ## PCIe 主機與卡片狀態

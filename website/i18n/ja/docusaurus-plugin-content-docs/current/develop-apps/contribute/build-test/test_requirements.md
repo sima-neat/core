@@ -92,8 +92,7 @@ slug: /develop-apps/contribute/test_requirements
 
 - 追加/更新されたテストは、変更された動作仕様に対応しています。
 - 既存の関連テストはすべて正常に完了します。
-- ユーザーが直接操作する際の動作に関するドキュメントが更新されました。
-- API/アーキテクチャの変更は、[アーキテクチャ](/develop-apps/contribute/architecture)に反映されます。
+- ドキュメントへの影響は、[ドキュメント更新ポリシー](/develop-apps/contribute/coding_standard)に従って評価します。
 - 公開 API の変更は、[コーディング規約](/develop-apps/contribute/coding_standard) に記載されている API 互換性ポリシーに準拠します。
 
 ## 必須カバレッジと機能プロファイル
@@ -111,22 +110,14 @@ Python レーンは、選択した node ID と明示的に除外した node ID �
 | Python ランタイム | `NEAT_CI_PYTHON_PROFILE=runtime`（既定） | 準備済み ResNet フィクスチャで Graph Phase 3 を有効化し、Torch は明示的に除外します。 |
 | Torch 統合 | `NEAT_CI_PYTHON_PROFILE=torch` | レビュー済みの正確な `NEAT_CI_TORCH_VERSION` を設定し、インストール/インポートを成功させる必要があります。 |
 | MIPI カメラ | `SIMA_NEAT_TEST_MIPI_CAMERA=1` | カメラハードウェア、`SIMA_NEAT_TUTORIAL_MODEL_MIPI`、`SIMA_NEAT_TUTORIAL_MIPI_DECODE` を用意します。 |
-| 週次 HTTP ストリーム | `NEAT_CI_STREAM_PROFILE=http`（既定） | HTTP MJPEG URL と正の FPS を用意します。両方の HTTP ケースと同期スモークチェックは必須です。 |
-| 週次 HTTP + RTSP ストリーム | `NEAT_CI_STREAM_PROFILE=all` | さらに H264、H265、MJPEG の RTSP URL と正の MJPEG FPS を用意します。 |
+| 週次 HTTP ストリーム | `stream_profile: http`（既定） | Colo カタログから HTTP MJPEG URL と正の整数の FPS を取得します。両方の HTTP ケースと同期スモークチェックは必須です。 |
+| 週次 HTTP + RTSP ストリーム | `stream_profile: all` | カタログから H.264、H.265、MJPEG の RTSP URL と正の整数の MJPEG FPS も取得します。 |
+
+週次ストリームジョブは、割り当てられた DevKit の `/etc/colo-services.json` からカタログを検出します。ストリームケースを省略するには `stream_profile: none` を選択します。
 
 ハードウェア不要のカメラ API テストは常にランタイムプロファイルに含まれます。カメラや Torch の除外はカバレッジの欠落であり、合格ではありません。ストリームプロファイルが対象とするのは `codec_stream` ケースの登録であり、除外された他の RTSP レーンまで検証するものではありません。各ストリームケースにはスモークと反復契約の別々の結果があるため、HTTP ストリームが利用できても、未実行の RTSP ケースを集計 PASS に隠すことはできません。
 
-週次モデルの準備では、`SIMA_CI_MNIST_MODEL`、`SIMA_CI_SSD300_MODEL`、`SIMA_CI_MNIST_IMAGES`、`SIMA_CI_MNIST_LABELS` それぞれについて、ローカルパスまたは HTTPS の場所と、レビュー済み SHA-256 を設定します。チェックサムには対応する `_SHA256` 変数を使用します。データセット入力は圧縮された MNIST IDX テストファイルです。準備処理は正確なバイト列を検証し、既存テストのキャッシュ/変数をステージングします。入力の欠落や不一致は準備失敗です。無関係な既存キャッシュを変更することはありません。モデル準備は RTSP の利用可否には依存しません。
-
 選択対象、結果、プロファイル除外レポートをレーン結果と一緒に保持してください。選択したプロファイルの合格は、任意のハードウェア/統合プロファイルがすべて合格したという主張ではありません。
-
-### ローカルでの週次準備
-
-CI と同様に、ローカル実行でも `tools/ci/prepare_weekly_fixtures.py` を使用します。既定では準備に `mnist` と `ssd300` の両方が必要です。MNIST だけを検証する場合は `--fixture-group mnist` を明示してください。レポートは SSD300 を未検証として示します。この選択は CTest の選択を変更したり、スキップされた必須ケースを合格にしたりしません。完全な週次検証には引き続き両グループが必要です。
-
-ローカルランチャーには `--environment-json <file>`、GitHub Actions には `--github-env <file>`、またはその両方を使用します。両出力には同じ環境マッピングが含まれます。ローカルランチャーは選択の記録やハードウェアプロセスの実行許可の前に、JSON マッピングをテストプロセス環境へ統合する必要があります。この JSON はシェルスクリプトでもテスト結果でもなく、作成するだけでは変数をエクスポートしません。
-
-ヘルパーは、選択したモデルと MNIST gzip/IDX ファイルの検証後にのみ `SIMA_RUN_MNIST_PREPROC_CHANNELS1=1` をエクスポートします。gzip CRC、IDX 形状、長さ、画像/ラベル数、ラベル範囲を確認し、矛盾する圧縮済み/未圧縮キャッシュエントリーを拒否します。準備試行ごとに新しい出力ディレクトリを使用してください。失敗したステージング済みバイト列は診断用に保持されます。
 
 ### インストール済みパッケージと非公開プレフィックス統合の違い
 

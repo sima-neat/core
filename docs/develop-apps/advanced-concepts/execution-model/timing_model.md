@@ -78,16 +78,15 @@ Use reusable mode for:
 
 ## Push timing
 
-`Run::push(...)` returns after the input is accepted at the graph boundary. It does not wait for that input to traverse every node.
+`push()` waits for input space under every overflow policy. If a graph input times out, it returns `false`. Drain accepted work before retrying an individual sample.
 
-When the input queue is full:
+Both `push()` and `try_push()` can accept the first items in a bundle or Python list of samples before returning `false`. Submit one sample per call when you need to retry.
 
-- `OverflowPolicy::Block` applies backpressure to the producer;
-- `OverflowPolicy::DropIncoming` rejects the new input;
-- `OverflowPolicy::KeepLatest` drops older queued input so the live path stays fresh;
-- `try_push(...)` returns `false` instead of blocking.
+`try_push()` returns immediately when the input queue is full.
 
-Choose the policy that matches the source. File and batch jobs usually want `Block`. Live streams usually want a freshness policy.
+- `Block` returns `false`. The caller can retry.
+- `DropIncoming` returns `false` and counts the incoming sample as dropped.
+- `KeepLatest` replaces the oldest pending sample, counts one drop, and returns `true`.
 
 ## Inline queues
 
@@ -112,6 +111,8 @@ Leave `max_buffers` unset to use the default queue limits. Setting it to a posit
 ## Pull timing
 
 `Run::pull(...)` returns the next available `Sample` from an output boundary.
+
+Your application can pause submissions and resume the same `Run`; output silence alone does not fail it. A finite `pull()` timeout ends that wait without stopping the Run. `RunOptions::input_timeout_ms` controls output waits for input-mode `Graph::run()` and supported seeded build preflight. `Run::run()` and `Model::run()` use their per-call timeout instead; `-1` means unlimited, as in `pull(-1)`. Applications that need stall detection should set deadlines for pending work.
 
 Use the convenience overload when timeout and EOS can share the same “no sample” path:
 

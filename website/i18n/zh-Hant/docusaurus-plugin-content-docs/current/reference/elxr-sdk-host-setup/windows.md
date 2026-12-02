@@ -10,12 +10,12 @@ sidebar_position: 2
 
 - Windows 11 主機。
 - [WSL](https://learn.microsoft.com/en-us/windows/wsl/install) 已安裝並正常運作。
-- Docker Engine 安裝在 WSL 內部。
+- Docker Engine %%dependency.docker.minimum%% 或更新版本安裝在 WSL 內部。可使用 `docker --version` 檢查版本。
 - `sima-cli` 已安裝在 WSL 內部。
 
 ## 從 WSL 開始。
 
-請從您的 WSL Linux 發行版內部執行 Palette SDK 指令，而不是從 PowerShell 或命令提示字元執行。這包括 `sima-cli neat install sdk@%%release.sdk_channel%%`。
+請從您的 WSL Linux 發行版內部執行 Palette SDK 指令，而不是從 PowerShell 或命令提示字元執行。這包括 `sima-cli neat install sdk@v%%release.sdk%%`。
 
 ## WSL 網路模式
 

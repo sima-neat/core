@@ -236,6 +236,9 @@ void failed_start_releases_runtime_guard(bool connected, bool realtime = false) 
   start_options.guard = std::make_shared<int>(0);
   start_options.graph_verbose_guard = start_options.guard;
   const std::weak_ptr<void> resource = start_options.guard;
+  const std::string previous_launch_string = "previous launch string";
+  std::string last_pipeline = previous_launch_string;
+  start_options.last_pipeline = &last_pipeline;
   start_options.after_pipeline_start_for_test = [] {
     throw std::runtime_error("injected failure after pipeline start");
   };
@@ -256,6 +259,9 @@ void failed_start_releases_runtime_guard(bool connected, bool realtime = false) 
             "startup rollback must preserve the same code and detail in its structured report");
   }
   require(threw, "startup failure injection did not throw");
+  require(last_pipeline == previous_launch_string,
+          "failed startup must leave the caller's last_pipeline unchanged; actual=" +
+              last_pipeline);
   require(wait_until([&] { return resource.expired(); }, std::chrono::seconds(3)),
           "failed startup did not release its runtime resource guard after teardown");
 }
@@ -303,7 +309,7 @@ void lazy_failure_after_completed_run_closes_on_assertion(bool explicit_close) {
   const Tensor seed = make_color_tensor(32, 24, ImageSpec::PixelFormat::RGB, 0x37);
   {
     // A failed second graph must not make qualification forget work completed
-    // earlier in the same process (the original test runs ResNet before MNIST).
+    // earlier in the same process (the original test runs ResNet BGR before ResNet GRAY8).
     Run prior = sima_test::make_async_rgb_run(seed, 2, 2);
     require(prior.try_push(TensorList{seed}), "prior CPU sub-run must accept work");
     const auto output = prior.pull(2000);

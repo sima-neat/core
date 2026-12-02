@@ -71,10 +71,11 @@ Palette SDK 3.0 이상에서는 `sima-cli sdk setup`이 컨테이너 환경에 `
 - `SIMA_GST_POLL_SLICE_MS=<ms>` — 앱 싱크 풀 요청에 대한 폴링 간격(기본값: 200).
 - 선호하는 API 설정:
   - `ValidateOptions.preroll_timeout_ms` — validate() 함수의 프리롤 제한 시간입니다.
-  - `RunOptions.input_timeout_ms` — build()/run() 입력 모드 풀(pull) 작업 시간 제한.
+  - `RunOptions.input_timeout_ms` — 입력 모드 `Graph::run()`과 지원되는 시드 기반 빌드 사전 검증의 출력 대기 시간.
+  - `Run::run(..., timeout_ms)` / `Model::run(..., timeout_ms)` — 호출별 출력 대기 시간. `Run::pull(-1)`과 마찬가지로 `-1`은 무제한입니다.
 - 기존 방식의 환경 변수(옵션을 전달할 수 없는 경우에만 사용):
   - `SIMA_GST_VALIDATE_TIMEOUT_MS=<ms>` — validate() 함수 실행 시간 제한(기본값: 2000/10000).
-  - `SIMA_GST_RUN_INPUT_TIMEOUT_MS=<ms>` — run() 함수 입력 시간 초과(기본값: 10000).
+  - `SIMA_GST_RUN_INPUT_TIMEOUT_MS=<ms>` — 위 `Graph::run()` / 사전 검증 출력 대기의 대체 설정(기본값: 10000).
 
 ## 진단 및 프로브
 
@@ -109,7 +110,6 @@ Palette SDK 3.0 이상에서는 `sima-cli sdk setup`이 컨테이너 환경에 `
 - `SIMA_INPUTSTREAM_DEBUG=1` — 자세한 InputStream 로그.
 - `SIMA_INPUTSTREAM_WARN=1` — InputStream 이벤트에 대한 경고.
 - `SIMA_INPUTSTREAM_POLL_MS=<ms>` — InputStream 폴링 간격(기본값: 50ms).
-- `SIMA_INPUTSTREAM_DOT_ON_TIMEOUT=1` — 시간 초과 시 DOT 데이터를 덤프합니다.
 - `SIMA_INPUTSTREAM_META_DEBUG=1` — GstSimaMeta 세부 정보를 기록합니다.
 - `SIMA_INPUTSTREAM_ALLOC_DEBUG=1` — 할당 디버그.
 - `SIMA_INPUTSTREAM_PUSH_TIMING=1` — 푸시 타이밍 로그.
@@ -184,12 +184,8 @@ ProcessCVU 단계는 기본적으로 Runtime의 `neatkernelrunner`를 통해 실
   패키지의 존재/부재, 패키지 식별 정보 및 OTA 가용성/식별 정보입니다. 설치된 DevKit
   패키지 인벤토리 테스트에는 선택한 패키지 인벤토리와 함께 이 기준 정보가 필요합니다.
   설치 후의 상태에서 이 기준 정보를 다시 생성하지 마세요.
-- `SIMA_RUN_MNIST_PREPROC_CHANNELS1=1` — 장시간 MNIST 전처리 정확도 테스트를
-  명시적으로 활성화합니다. 건너뛰기를 막기 위해 임의로 설정하지 말고, 픽스처 검증 후
-  `tools/ci/prepare_weekly_fixtures.py`에서 이 값을 얻으세요. 로컬 실행기는
-  `--environment-json`을 사용하며, CI는 `--github-env`를 통해 같은 매핑을 사용합니다.
 
-픽스처 그룹 선택 및 설치된 패키지 프로파일은
+설치된 패키지 프로파일은
 [테스트 요구 사항](../../develop-apps/contribute/build-test/test_requirements.md)을 참조하세요.
 
 ## PCIe 호스트 및 카드 상태

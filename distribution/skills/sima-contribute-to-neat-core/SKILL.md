@@ -11,8 +11,8 @@ For deeper architecture notes distilled from the architect-level PDF, read `refe
 
 ## First Pass
 
-1. Read the local guardrails first:
-   - `AGENTS.md`
+1. From the Core checkout, read `AGENTS.md` and use its task-to-skill index to
+   find the repo-specific workflow. Read the rules relevant to the change:
    - `docs/develop-apps/contribute/start-here/coding_standard.md`
    - `docs/develop-apps/contribute/build-test/test_requirements.md`
    - `docs/develop-apps/contribute/start-here/architecture.md`
@@ -67,6 +67,7 @@ Prefer the repo entrypoints when feasible:
 
 ```bash
 ./build.sh --all
+# For documentation changes:
 ./build.sh --doc
 ```
 
@@ -86,7 +87,6 @@ If a check cannot run because hardware, model archives, `pyneat`, or DevKit fixt
 ## Done Criteria
 
 - Relevant tests pass or documented blockers are explicit.
-- Docs/tutorials/examples are updated for user-visible behavior.
+- Documentation impact follows the Coding Standard's documentation policy, including `No docs update needed` when appropriate.
 - API compatibility impact is assessed.
-- Architecture docs are updated if contracts, module responsibilities, or runtime semantics changed.
 - The final response calls out changed files, validation, skipped checks, and residual risk.

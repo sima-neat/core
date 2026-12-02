@@ -21,6 +21,7 @@
 #include "nodes/sima/Preproc.h"
 #include "nodes/sima/Quant.h"
 #include "nodes/sima/QuantTess.h"
+#include "nodes/sima/ResizeArgMax.h"
 #include "nodes/sima/SimaBoxDecode.h"
 #include "nodes/sima/Tess.h"
 #include "pipeline/Graph.h"
@@ -41,6 +42,7 @@
 #include "pipeline/runtime/RunCore.h"
 #include "pipeline/runtime/RunInternal.h"
 #include "pipeline/internal/contract/PluginCompiledContracts.h"
+#include "pipeline/internal/sima/BoxDecodeKernelRecipe.h"
 #include "pipeline/internal/sima/BoxDecodeStaticContractExtractor.h"
 #include "pipeline/internal/sima/BoxDecodeTypeUtils.h"
 #include "pipeline/internal/sima/MlaStaticContractExtractor.h"
@@ -75,6 +77,7 @@
 #include <optional>
 #include <sstream>
 #include <stdexcept>
+#include <type_traits>
 #include <string_view>
 #include <unordered_set>
 #include <utility>
@@ -93,9 +96,11 @@ namespace {
                                                                    /*pipeline_string=*/{}, hint);
 }
 
-void validate_requested_boxdecode_contract_type(BoxDecodeType contract_type,
-                                                BoxDecodeType requested_type,
-                                                std::string_view context) {
+} // namespace
+
+void internal::ModelAccess::validate_requested_boxdecode_contract_type(BoxDecodeType contract_type,
+                                                                       BoxDecodeType requested_type,
+                                                                       std::string_view context) {
   using pipeline_internal::sima::box_decode_type_matches_requested_contract;
   using pipeline_internal::sima::box_decode_type_token_string;
   if (box_decode_type_matches_requested_contract(contract_type, requested_type)) {
@@ -110,8 +115,10 @@ void validate_requested_boxdecode_contract_type(BoxDecodeType contract_type,
       << ", mpk_contract=" << (contract_token.empty() ? "unspecified" : contract_token)
       << "). Use the matching BoxDecodeType for this model, or leave the default Model route as "
          "raw tensors and attach an explicit compatible postprocess stage.";
-  throw std::runtime_error(oss.str());
+  throw_model_error(error_codes::kPipelineShape, oss.str());
 }
+
+namespace {
 
 void apply_model_superpoint_options(pipeline_internal::sima::BoxDecodeStagePayload* payload,
                                     const Model::Options& options, const char* context) {
@@ -2084,6 +2091,75 @@ std::vector<std::string> egress_names_from_contracts(const internal::SessionRout
   return make_unique_endpoint_names(std::move(names), "ofm");
 }
 
+const char* tensor_dtype_token(TensorDType dtype) {
+  switch (dtype) {
+  case TensorDType::UInt8:
+    return "UINT8";
+  case TensorDType::Int8:
+    return "INT8";
+  case TensorDType::UInt16:
+    return "UINT16";
+  case TensorDType::Int16:
+    return "INT16";
+  case TensorDType::Int32:
+    return "INT32";
+  case TensorDType::BFloat16:
+    return "BF16";
+  case TensorDType::Float64:
+    return "FP64";
+  default:
+    return "FP32";
+  }
+}
+
+// The tensors a postprocess route publishes, as Model::output_specs() reports
+// them: route egress with its final dtype (FP32 when unset or after a terminal
+// BF16->FP32 cast) and its unique endpoint name in source_tensor_name.
+// The tensors a route returns, in order. Their names are graph endpoint tokens by
+// default; `published_names` keeps the tensor names the route publishes instead (for
+// example "cast_7/detections" rather than the token "cast_7_detections").
+std::vector<internal::EgressTensorContract>
+public_post_route_egress(const internal::SessionRoutePlan& route_plan,
+                         bool published_names = false) {
+  std::vector<internal::EgressTensorContract> contracts = route_plan.egress_contracts;
+  if (contracts.empty() && route_plan.egress_contract.valid)
+    contracts.push_back(route_plan.egress_contract);
+  auto names = egress_names_from_contracts(route_plan);
+  for (std::size_t i = 0; published_names && i < contracts.size() && i < names.size(); ++i)
+    if (!contracts[i].source_tensor_name.empty())
+      names[i] = contracts[i].source_tensor_name;
+  std::vector<internal::EgressTensorContract> out;
+  for (std::size_t i = 0; i < contracts.size(); ++i) {
+    auto contract = contracts[i];
+    if (!contract.valid || contract.logical_shape.empty())
+      continue;
+    contract.dtype = tensor_dtype_token(contract.dtype.empty() ? TensorDType::Float32
+                                                               : dtype_from_format(contract.dtype));
+    if (i < names.size())
+      contract.source_tensor_name = names[i];
+    out.push_back(std::move(contract));
+  }
+  if (route_plan.post_cast_bf16_to_fp32) {
+    std::vector<internal::EgressTensorContract> fp32;
+    for (const auto& contract : out)
+      if (contract.dtype == std::string("FP32"))
+        fp32.push_back(contract);
+    if (!fp32.empty())
+      return fp32;
+    for (auto& contract : out)
+      contract.dtype = "FP32";
+  }
+  return out;
+}
+
+TensorSpec tensor_spec_from_public_egress(const internal::EgressTensorContract& contract) {
+  TensorSpec spec;
+  spec.dtypes = {dtype_from_format(contract.dtype)};
+  spec.shape = contract.logical_shape;
+  spec.rank = static_cast<int>(spec.shape.size());
+  return spec;
+}
+
 std::vector<std::string> aggregate_egress_name_for_model_route(const std::string& model_id,
                                                                const Model::RouteOptions& opt) {
   std::string name = !opt.buffer_name.empty() ? opt.buffer_name : model_id;
@@ -3462,6 +3538,7 @@ public:
   Sample seed_samples(const Sample& inputs, const char* where) const override {
     if (inputs.size() == 1U &&
         sample_represents_atomic_tensor_set_ingress_item(inputs.front(), ingress_contracts_)) {
+      validate_sample_attributes(inputs.front(), where);
       Sample seed = seed_tensors(inputs.front().tensors, where);
       propagate_atomic_sample_identity(inputs.front(), &seed);
       return seed;
@@ -3501,6 +3578,7 @@ public:
   Sample process_samples(const Sample& inputs, const char* where) const override {
     if (inputs.size() == 1U &&
         sample_represents_atomic_tensor_set_ingress_item(inputs.front(), ingress_contracts_)) {
+      validate_sample_attributes(inputs.front(), where);
       Sample processed = process_tensors(inputs.front().tensors, where);
       propagate_atomic_sample_identity(inputs.front(), &processed);
       return processed;
@@ -4190,6 +4268,34 @@ internal::PreprocessPlannerResult build_preprocess_plan(const std::string& tar_g
   if (route.ambiguous) {
     session_route_plan.diagnostics.push_back("route-ambiguous=" + route.ambiguity_reason);
   }
+  if (route_uses_image_ingress(session_route_plan) && plan.normalize_auto_without_config) {
+    plan.resolved_plan.warnings.push_back(
+        "preprocess.normalize=Auto resolved Off. If your model expects normalized input, set "
+        "preprocess.normalize.enable=On or choose a preprocess.preset.");
+  }
+  if (options.decode_type == BoxDecodeType::EdgeTamTrack && session_route_plan.boxdecode_selected) {
+    // EdgeTAM tracking: the raw outputs are exactly what the same Model returns without BoxDecode.
+    Model::Options raw = options;
+    raw.decode_type = BoxDecodeType::Unspecified;
+    raw.score_threshold = 0.0f;
+    raw.nms_iou_threshold = 0.0f;
+    raw.top_k = 0;
+    const internal::SessionRoutePlan raw_plan =
+        internal::build_route_plan(raw, model_semantics, &capability, &capability_pack);
+    if (raw_plan.boxdecode_selected || !raw_plan.include_post_stage ||
+        raw_plan.selected_post_kind == internal::PostRouteStageKind::BoxDecode)
+      throw_model_error(
+          error_codes::kPipelineShape,
+          "BoxDecodeType::EdgeTamTrack: this model's route without BoxDecode does not return its "
+          "output tensors through a postprocess stage, so there are no raw outputs to return "
+          "next to the BoxDecode tensor; use EdgeTamSeg for the mask alone");
+    // Exactly what the same Model returns without BoxDecode, names included.
+    session_route_plan.boxdecode_raw_outputs =
+        public_post_route_egress(raw_plan, /*published_names=*/true);
+    if (session_route_plan.boxdecode_raw_outputs.empty())
+      throw std::runtime_error("BoxDecodeType::EdgeTamTrack: the route without BoxDecode "
+                               "declares no output tensors");
+  }
   plan.session_route_plan = session_route_plan;
   populate_effective_model_managed_contract_fields(&plan, capability_pack);
 
@@ -4427,6 +4533,38 @@ struct Model::Impl {
   mutable bool sync_ready = false;
   mutable InputKey sync_key{};
   mutable Runner sync_runner{};
+  // The original image size a fixed-size runner serves (see
+  // internal::fixed_boxdecode_original_size); unset for every other route.
+  mutable std::optional<std::pair<int, int>> sync_original_size;
+
+  template <typename Inputs> auto run_sync(Model& model, const Inputs& inputs, int timeout_ms) {
+    std::lock_guard<std::mutex> lock(sync_mu);
+    // A Segment Anything BoxDecode runner publishes masks of one original
+    // image size; another frame size gets its own runner.
+    std::optional<std::pair<int, int>> original_size;
+    if constexpr (std::is_same_v<Inputs, std::vector<Tensor>>)
+      original_size = internal::ModelAccess::fixed_boxdecode_original_size(model, inputs);
+    else if constexpr (std::is_same_v<Inputs, simaai::neat::Sample>)
+      original_size = internal::ModelAccess::fixed_boxdecode_original_size(
+          model, tensors_from_sample(inputs, false));
+    if (sync_ready && original_size && original_size != sync_original_size) {
+      sync_ready = false;
+      sync_runner = Runner{};
+    }
+    if (!sync_ready) {
+      sync_runner = model.build(inputs);
+      sync_ready = true;
+      sync_original_size = original_size;
+    }
+    try {
+      return sync_runner.run(inputs, timeout_ms);
+    } catch (...) {
+      // A timed-out submission may still complete; do not reuse it for the next call.
+      sync_ready = false;
+      sync_runner = Runner{};
+      throw;
+    }
+  }
 
   Impl(const std::string& tar_gz, Options opt)
       : source_path(tar_gz), options(std::move(opt)),
@@ -4443,6 +4581,11 @@ struct Model::Impl {
              /*queue_leaky=*/{}, options.name_suffix,
              to_internal_terminal_policy(options.inference_terminal),
              options.cleanup_extracted_model_data) {
+    // Reject a class-map decode the route cannot run before info() can report it.
+    if (options.semantic_segmentation.enable) {
+      internal::validate_semantic_segmentation(options, preprocess_plan.session_route_plan,
+                                               pack.has_terminal_policy());
+    }
     // Names where the package was extracted. Callers debugging load time or eMMC wear need to see
     // which filesystem the automatic selection landed on, and it is not otherwise reported.
     const std::string package_root = std::filesystem::path(pack.etc_dir()).parent_path().string();
@@ -4623,10 +4766,69 @@ struct Model::Impl {
   }
 };
 
+namespace {
+
+bool includes_postprocess(const internal::ModelPack& pack,
+                          const internal::SessionRoutePlan& route) {
+  return route.include_post_stage && !pack.has_terminal_policy();
+}
+
+void validate_boxdecode_selection(const internal::ModelPack& pack, BoxDecodeType requested) {
+  if (requested == BoxDecodeType::Unspecified)
+    return;
+  if (const auto* terminal = pack.semantic_boxdecode_terminal()) {
+    if (const auto declared =
+            pipeline_internal::sima::parse_box_decode_type_token(terminal->decode_type))
+      internal::ModelAccess::validate_requested_boxdecode_contract_type(*declared, requested,
+                                                                        "Model");
+    return;
+  }
+
+  if (!pack.mpk_contract() ||
+      (requested != BoxDecodeType::Detr && requested != BoxDecodeType::YoloV8))
+    return;
+  const auto& mpk = *pack.mpk_contract();
+  std::unordered_set<std::size_t> producers;
+  for (const auto& edge : mpk.edges)
+    producers.insert(edge.src_plugin_index);
+  // A single terminal pass-through explicitly publishes its logical heads in order.
+  if (producers.size() + 1 != mpk.plugins.size())
+    return;
+  for (std::size_t i = 0; i < mpk.plugins.size(); ++i) {
+    const auto& output = mpk.plugins[i];
+    if (producers.contains(i) || output.kernel != "pass_through" ||
+        output.input_tensors.size() != output.output_tensors.size())
+      continue;
+    const auto& heads = output.input_tensors;
+    if (requested == BoxDecodeType::Detr && heads.size() > 2)
+      throw_model_error(error_codes::kPipelineShape,
+                        "Classic DETR BoxDecode requires two logical heads.");
+    if (requested == BoxDecodeType::YoloV8 && heads.size() == 10) {
+      // Accept arbitrary export names; only the complete authored segmentation
+      // signature proves that the plain detection decoder is incompatible.
+      constexpr std::array<std::string_view, 10> mask_heads{
+          "bbox_0",       "bbox_1",       "bbox_2",       "class_prob_0", "class_prob_1",
+          "class_prob_2", "mask_coeff_0", "mask_coeff_1", "mask_coeff_2", "mask"};
+      if (std::equal(heads.begin(), heads.end(), mask_heads.begin(),
+                     [](const auto& head, std::string_view name) {
+                       const auto pos = head.name.rfind('/');
+                       return std::string_view(head.name).substr(pos + 1) == name;
+                     }))
+        throw_model_error(error_codes::kPipelineShape,
+                          "YOLOv8 BoxDecode cannot consume the MPK's instance-segmentation heads.");
+    }
+  }
+}
+
+} // namespace
+
 Model::Model(const std::string& model_path) : Model(model_path, Options{}) {}
 
-Model::Model(const std::string& model_path, const Options& opt) {
-  impl_ = std::make_unique<Impl>(model_path, opt);
+Model::Model(const std::string& model_path, const Options& opt)
+    : impl_(std::make_unique<Impl>(model_path, opt)) {
+  const auto& route = impl_->preprocess_plan.session_route_plan;
+  if (route.boxdecode_selected && includes_postprocess(impl_->pack, route))
+    validate_boxdecode_selection(impl_->pack, opt.decode_type);
 }
 
 Model::Model(Model&&) noexcept = default;
@@ -5209,15 +5411,23 @@ void populate_model_managed_preproc_options(PreprocOptions* opt,
   opt->normalize = plan.normalize;
   opt->channel_mean = plan.mean;
   opt->channel_stddev = plan.stddev;
+  opt->shorter_side = effective.resize.shorter_side;
+  opt->rescale_factor = effective.rescale_factor;
+  opt->quantization_step = effective.quantization_step;
+  opt->color_conversion_placement = effective.color_conversion_placement;
+  opt->floating_conversion = effective.floating_conversion;
+
   opt->tessellate = flags.tess_needed;
   opt->single_output_handoff = true;
   if (effective.resize.enable == AutoFlag::On) {
-    opt->scaling_type = effective.resize.scaling_type;
+    opt->scaling_type = internal::resolve_resize_scaling_type(effective.resize);
     opt->pad_value = effective.resize.pad_value;
     switch (effective.resize.mode) {
     case ResizeMode::Letterbox:
       opt->aspect_ratio = true;
-      opt->padding_type = "CENTER";
+      // The frame adapter publishes the placed rectangle and its affine.
+      opt->padding_type =
+          effective.resize.placement == LetterboxPlacement::TopLeft ? "TOPLEFT" : "CENTER";
       break;
     case ResizeMode::Stretch:
       opt->aspect_ratio = false;
@@ -5227,8 +5437,9 @@ void populate_model_managed_preproc_options(PreprocOptions* opt,
       opt->padding_type = "CENTER";
       break;
     case ResizeMode::Crop:
+      opt->resize_mode = ResizeMode::Crop;
       opt->aspect_ratio = true;
-      opt->padding_type = "NONE";
+      opt->padding_type = "CENTER";
       break;
     }
   }
@@ -5254,6 +5465,20 @@ void populate_model_managed_preproc_options(PreprocOptions* opt,
     opt->q_scale.reset();
     opt->q_zp.reset();
   }
+}
+
+// The Model's top-left letterbox resizes as Segment Anything does, rounding the
+// shorter side to the nearest pixel. Centered letterboxes and the Preproc
+// node's own placements keep the legacy upward rounding.
+std::shared_ptr<const CompiledProcessCvuContract>
+project_model_managed_preproc(const internal::ModelPack& pack, const PreprocOptions& opt,
+                              const internal::PreprocessPlannerResult& plan) {
+  auto compiled = pack.project_model_managed_preproc_contract(opt);
+  const auto& resize = plan.resolved_plan.effective.resize;
+  compiled.payload.letterbox_nearest_extent = resize.enable == AutoFlag::On &&
+                                              resize.mode == ResizeMode::Letterbox &&
+                                              resize.placement == LetterboxPlacement::TopLeft;
+  return std::make_shared<const CompiledProcessCvuContract>(std::move(compiled));
 }
 
 PreprocOptions make_model_managed_preproc_options_base(const Model& model, bool sync) {
@@ -5314,8 +5539,7 @@ PreprocOptions make_preproc_options_from_typed_adapter(
   populate_model_managed_preproc_options(&opt, plan, input);
   const auto& selected_pack =
       sync ? internal::ModelAccess::pack_for_sync(model) : internal::ModelAccess::pack(model);
-  opt.compiled_contract = std::make_shared<const CompiledProcessCvuContract>(
-      selected_pack.project_model_managed_preproc_contract(opt));
+  opt.compiled_contract = project_model_managed_preproc(selected_pack, opt, plan);
   return opt;
 }
 
@@ -5750,7 +5974,10 @@ std::shared_ptr<Node> build_postprocess_node_from_region(
     const ResolvedPreprocessPlan resolved = model.resolved_preprocess_plan();
     int model_width = 0;
     int model_height = 0;
-    if (resolved.effective.resize.width > 0 && resolved.effective.resize.height > 0) {
+    if (pipeline_internal::sima::box_decode_type_is_sam(decode_type)) {
+      // The SAM canvas comes from the inputs' published preprocess facts,
+      // never the decoder's embedding input; BoxDecode admission derives it.
+    } else if (resolved.effective.resize.width > 0 && resolved.effective.resize.height > 0) {
       model_width = resolved.effective.resize.width;
       model_height = resolved.effective.resize.height;
     } else if (resolved.mla_contract.width > 0 && resolved.mla_contract.height > 0) {
@@ -5949,6 +6176,53 @@ build_preprocess_nodes_impl(const Model& model, const internal::ModelPack& pack,
   return nodes;
 }
 
+// Class-map size: the requested one, or the model input size when both are 0.
+std::pair<int, int> semantic_segmentation_size(const Model& model, const Model::Options& opt) {
+  const auto& seg = opt.semantic_segmentation;
+  if (seg.output_width > 0 && seg.output_height > 0) {
+    return {seg.output_width, seg.output_height};
+  }
+  const ResolvedPreprocessPlan resolved = model.resolved_preprocess_plan();
+  return {resolved.mla_contract.width, resolved.mla_contract.height};
+}
+
+// SegFormer-style decode: one ResizeArgMax Node reads the MLA class scores in place.
+std::shared_ptr<Node> build_semantic_segmentation_node(const Model& model,
+                                                       const internal::ModelPack& pack,
+                                                       const Model::Options& opt,
+                                                       const internal::SessionRoutePlan& route) {
+  internal::validate_semantic_segmentation(opt, route, pack.has_terminal_policy());
+  ResizeArgMaxOptions decode;
+  const auto [width, height] = semantic_segmentation_size(model, opt);
+  decode.output_width = width;
+  decode.output_height = height;
+  decode.align_corners = opt.semantic_segmentation.align_corners;
+  return simaai::neat::nodes::ResizeArgMax(decode);
+}
+
+// The class map that replaces the score egress: [N, H, W], UINT8 for at most 256 classes.
+TensorSpec semantic_segmentation_output_spec(const Model& model, const Model::Options& opt,
+                                             const internal::SessionRoutePlan& route_plan) {
+  const auto& egress = route_plan.egress_contracts.empty() ? route_plan.egress_contract
+                                                           : route_plan.egress_contracts.front();
+  TensorSpec scores;
+  TensorSpec map;
+  if (!populate_spec_from_route_contract(egress, &scores) ||
+      (scores.shape.size() != 3 && scores.shape.size() != 4)) {
+    map.dtypes = {TensorDType::UInt8, TensorDType::Int32};
+    return map;
+  }
+  const auto [width, height] = semantic_segmentation_size(model, opt);
+  if (scores.shape.size() == 4) {
+    map.shape.push_back(scores.shape.front());
+  }
+  map.shape.push_back(height);
+  map.shape.push_back(width);
+  map.rank = static_cast<int>(map.shape.size());
+  map.dtypes = {scores.shape.back() <= 256 ? TensorDType::UInt8 : TensorDType::Int32};
+  return map;
+}
+
 std::vector<std::shared_ptr<Node>>
 build_postprocess_nodes_impl(const Model& model, const internal::ModelPack& pack,
                              const Model::Options& opt, bool sync,
@@ -5957,6 +6231,9 @@ build_postprocess_nodes_impl(const Model& model, const internal::ModelPack& pack
     return {};
   }
   const auto& post_regions = route_plan.post_regions;
+  if (opt.semantic_segmentation.enable) {
+    return {build_semantic_segmentation_node(model, pack, opt, route_plan)};
+  }
   if (post_regions.empty()) {
     return {};
   }
@@ -6266,8 +6543,7 @@ build_pipeline_nodes(const Model& model, const internal::ModelPack& pack, const 
   const bool tensor_mode = externalize_preprocess ? true : pipeline_requires_tensor_input(plan);
   const bool include_preprocess_stage =
       externalize_preprocess ? false : plan.session_route_plan.include_pre_stage;
-  const bool include_postprocess_stage =
-      plan.session_route_plan.include_post_stage && !pack.has_terminal_policy();
+  const bool include_postprocess_stage = includes_postprocess(pack, plan.session_route_plan);
   const std::string pre_name =
       include_preprocess_stage ? resolved_pre_stage_name(pack, plan) : std::string{};
 
@@ -6481,12 +6757,22 @@ template <typename EnumT> int model_options_enum_int(EnumT value) {
 }
 
 nlohmann::ordered_json resize_spec_json(const ResizeSpec& spec) {
-  return {{"enable", model_options_enum_int(spec.enable)},
-          {"width", spec.width},
-          {"height", spec.height},
-          {"mode", model_options_enum_int(spec.mode)},
-          {"pad_value", spec.pad_value},
-          {"scaling_type", spec.scaling_type}};
+  nlohmann::ordered_json out{{"enable", model_options_enum_int(spec.enable)},
+                             {"width", spec.width},
+                             {"height", spec.height},
+                             {"mode", model_options_enum_int(spec.mode)},
+                             {"pad_value", spec.pad_value},
+                             {"scaling_type", internal::resolve_resize_scaling_type(spec)}};
+  // Default placement keeps the established identity of centered letterboxes.
+  if (spec.placement != LetterboxPlacement::Center)
+    out["placement"] = model_options_enum_int(spec.placement);
+  // A typed selection is explicit resize intent even when its token equals
+  // the legacy default. Preserve that distinction in stage cache identity.
+  if (spec.interpolation)
+    out["interpolation"] = model_options_enum_int(*spec.interpolation);
+  if (spec.shorter_side)
+    out["shorter_side"] = *spec.shorter_side;
+  return out;
 }
 
 nlohmann::ordered_json color_convert_spec_json(const ColorConvertSpec& spec) {
@@ -6532,19 +6818,28 @@ nlohmann::ordered_json preprocess_options_json(const PreprocessOptions& opt) {
   for (const auto& transform : opt.transforms) {
     transforms.push_back(transform_json(transform));
   }
-  return {{"kind", model_options_enum_int(opt.kind)},
-          {"enable", model_options_enum_int(opt.enable)},
-          {"input_max_width", opt.input_max_width},
-          {"input_max_height", opt.input_max_height},
-          {"input_max_depth", opt.input_max_depth},
-          {"resize", resize_spec_json(opt.resize)},
-          {"color_convert", color_convert_spec_json(opt.color_convert)},
-          {"layout_convert", layout_convert_spec_json(opt.layout_convert)},
-          {"normalize", normalize_spec_json(opt.normalize)},
-          {"quantize", quantize_spec_json(opt.quantize)},
-          {"tessellate", tessellate_spec_json(opt.tessellate)},
-          {"transforms", std::move(transforms)},
-          {"preset", model_options_enum_int(opt.preset)}};
+  nlohmann::ordered_json out{{"kind", model_options_enum_int(opt.kind)},
+                             {"enable", model_options_enum_int(opt.enable)},
+                             {"input_max_width", opt.input_max_width},
+                             {"input_max_height", opt.input_max_height},
+                             {"input_max_depth", opt.input_max_depth},
+                             {"resize", resize_spec_json(opt.resize)},
+                             {"color_convert", color_convert_spec_json(opt.color_convert)},
+                             {"layout_convert", layout_convert_spec_json(opt.layout_convert)},
+                             {"normalize", normalize_spec_json(opt.normalize)},
+                             {"quantize", quantize_spec_json(opt.quantize)},
+                             {"tessellate", tessellate_spec_json(opt.tessellate)},
+                             {"transforms", std::move(transforms)},
+                             {"preset", model_options_enum_int(opt.preset)}};
+  if (opt.rescale_factor)
+    out["rescale_factor"] = *opt.rescale_factor;
+  if (opt.quantization_step)
+    out["quantization_step"] = *opt.quantization_step;
+  if (opt.color_conversion_placement != PreprocColorConversionPlacement::AfterResize)
+    out["color_conversion_placement"] = model_options_enum_int(opt.color_conversion_placement);
+  if (opt.floating_conversion != PreprocFloatingConversion::Legacy)
+    out["floating_conversion"] = model_options_enum_int(opt.floating_conversion);
+  return out;
 }
 
 nlohmann::ordered_json processcvu_options_json(const ProcessCvuOptions& opt) {
@@ -6596,6 +6891,10 @@ std::string model_options_json_for_graph_provenance(const Model::Options& opt) {
   out["nms_iou_threshold"] = opt.nms_iou_threshold;
   out["top_k"] = opt.top_k;
   out["yolox_seg_pose"] = {{"pose_classes", opt.yolox_seg_pose.pose_classes}};
+  out["semantic_segmentation"] = {{"enable", opt.semantic_segmentation.enable},
+                                  {"output_width", opt.semantic_segmentation.output_width},
+                                  {"output_height", opt.semantic_segmentation.output_height},
+                                  {"align_corners", opt.semantic_segmentation.align_corners}};
   out["num_classes"] = opt.num_classes;
   out["boxdecode_original_width"] = opt.boxdecode_original_width;
   out["boxdecode_original_height"] = opt.boxdecode_original_height;
@@ -6630,6 +6929,9 @@ std::string model_options_json_for_graph_provenance(const Model::Options& opt) {
   if (execution.internal_queue_depth)
     advanced["internal_queue_depth"] = *execution.internal_queue_depth;
   out["advanced_execution"] = std::move(advanced);
+  // Added only when set, so existing stage identities are unchanged.
+  if (!opt.multimask_output)
+    out["multimask_output"] = false;
   return out.dump();
 }
 
@@ -6745,51 +7047,30 @@ std::vector<TensorSpec> Model::input_specs() const {
 std::vector<TensorSpec> Model::output_specs() const {
   std::vector<TensorSpec> specs;
   const auto& route_plan = impl_->preprocess_plan.session_route_plan;
+  if (impl_->options.semantic_segmentation.enable) {
+    specs.push_back(semantic_segmentation_output_spec(*this, impl_->options, route_plan));
+    return specs;
+  }
   if (route_plan.include_post_stage &&
       route_plan.selected_post_kind == internal::PostRouteStageKind::BoxDecode) {
     TensorSpec spec;
     spec.dtypes = {TensorDType::UInt8};
     spec.rank = -1;
     specs.push_back(std::move(spec));
+    // BoxDecodeType::EdgeTamTrack: the route's raw tensors follow the BoxDecode tensor.
+    for (const auto& raw : route_plan.boxdecode_raw_outputs)
+      specs.push_back(tensor_spec_from_public_egress(raw));
     return specs;
   }
 
   if (route_plan.include_post_stage) {
     // Route egress is already the selected postprocess contract. Describing it
     // must not render executable nodes or require an MLA artifact.
-    const auto append_egress = [&](const internal::EgressTensorContract& egress) {
-      TensorSpec spec;
-      if (populate_spec_from_route_contract(egress, &spec) && !spec.shape.empty()) {
-        if (spec.dtypes.empty()) {
-          spec.dtypes = {TensorDType::Float32};
-        }
-        specs.push_back(std::move(spec));
-      }
-    };
-    if (!route_plan.egress_contracts.empty()) {
-      for (const auto& egress : route_plan.egress_contracts) {
-        append_egress(egress);
-      }
-    } else {
-      append_egress(route_plan.egress_contract);
-    }
+    for (const auto& egress : public_post_route_egress(route_plan))
+      specs.push_back(tensor_spec_from_public_egress(egress));
     if (specs.empty()) {
       throw std::runtime_error("Model::output_specs: selected postprocess route requires explicit "
                                "MPK egress contracts.");
-    }
-    if (route_plan.post_cast_bf16_to_fp32) {
-      std::vector<TensorSpec> fp32_specs;
-      for (const auto& spec : specs) {
-        if (spec.dtypes.front() == TensorDType::Float32) {
-          fp32_specs.push_back(spec);
-        }
-      }
-      if (!fp32_specs.empty()) {
-        return fp32_specs;
-      }
-      for (auto& spec : specs) {
-        spec.dtypes = {TensorDType::Float32};
-      }
     }
     return specs;
   }
@@ -6985,6 +7266,9 @@ Model::ModelInfo Model::info() const {
       preprocess_graph_family_name(impl_->preprocess_plan.resolved_plan.graph_family);
   out.selection.selected_post_kind =
       post_route_stage_kind_name(impl_->preprocess_plan.session_route_plan.selected_post_kind);
+  if (impl_->options.semantic_segmentation.enable) {
+    out.selection.selected_post_kind = "resize_argmax";
+  }
 
   out.output_topology.physical_outputs = parsed.outputs.physical.size();
   out.output_topology.logical_outputs = parsed.outputs.logical.size();
@@ -7567,24 +7851,14 @@ simaai::neat::TensorList Model::run(const std::vector<Tensor>& inputs, int timeo
   if (inputs.empty()) {
     throw std::runtime_error("Model::run: empty input list");
   }
-  std::lock_guard<std::mutex> lock(impl_->sync_mu);
-  if (!impl_->sync_ready) {
-    impl_->sync_runner = build(inputs);
-    impl_->sync_ready = true;
-  }
-  return impl_->sync_runner.run(inputs, timeout_ms);
+  return impl_->run_sync(*this, inputs, timeout_ms);
 }
 
 simaai::neat::Sample Model::run(const simaai::neat::Sample& inputs, int timeout_ms) {
   if (inputs.empty()) {
     throw std::runtime_error("Model::run: empty sample list");
   }
-  std::lock_guard<std::mutex> lock(impl_->sync_mu);
-  if (!impl_->sync_ready) {
-    impl_->sync_runner = build(inputs);
-    impl_->sync_ready = true;
-  }
-  return impl_->sync_runner.run(inputs, timeout_ms);
+  return impl_->run_sync(*this, inputs, timeout_ms);
 }
 
 #if defined(SIMA_WITH_OPENCV)
@@ -7592,12 +7866,7 @@ simaai::neat::TensorList Model::run(const std::vector<cv::Mat>& inputs, int time
   if (inputs.empty()) {
     throw std::runtime_error("Model::run: empty image list");
   }
-  std::lock_guard<std::mutex> lock(impl_->sync_mu);
-  if (!impl_->sync_ready) {
-    impl_->sync_runner = build(inputs);
-    impl_->sync_ready = true;
-  }
-  return impl_->sync_runner.run(inputs, timeout_ms);
+  return impl_->run_sync(*this, inputs, timeout_ms);
 }
 #endif
 
@@ -7625,6 +7894,50 @@ BenchmarkReport Model::benchmark(bool include_plugin_latency) {
 }
 
 namespace internal {
+
+void validate_semantic_segmentation(const Model::Options& options, const SessionRoutePlan& route,
+                                    bool stops_before_postprocess) {
+  using GraphKind = pipeline_internal::sima::RouteGraphKernelKind;
+  const std::string prefix = "Model::Options::semantic_segmentation: ";
+  const auto& seg = options.semantic_segmentation;
+  if (seg.output_width < 0 || seg.output_height < 0 ||
+      (seg.output_width == 0) != (seg.output_height == 0)) {
+    throw std::invalid_argument(prefix +
+                                "set output_width and output_height both positive, or leave both "
+                                "0 to use the model input size (got " +
+                                std::to_string(seg.output_width) + "x" +
+                                std::to_string(seg.output_height) + ")");
+  }
+  if (options.decode_type != BoxDecodeType::Unspecified) {
+    throw std::invalid_argument(prefix +
+                                "the class-map decode replaces the postprocess and cannot be "
+                                "combined with a BoxDecode decode_type");
+  }
+  if (stops_before_postprocess) {
+    throw std::invalid_argument(prefix +
+                                "inference_terminal stops the model before its postprocess, so "
+                                "the class-map decode would never run");
+  }
+  // The decode replaces a dtype-only postprocess (dequantize or cast; slice and unpack are
+  // already read views), so it needs dense MLA class scores.
+  if (!route.include_post_stage || route.post_regions.empty()) {
+    throw std::invalid_argument(prefix +
+                                "the model has no dequantize or cast postprocess for the "
+                                "class-map decode to replace; add nodes::ResizeArgMax after "
+                                "the model in a Graph instead");
+  }
+  for (const auto& region : route.post_regions) {
+    const bool dtype_only =
+        region.kind == RouteRegionKind::Linear &&
+        (region.op_kind == GraphKind::Dequantize || region.op_kind == GraphKind::Cast);
+    if (!dtype_only) {
+      throw std::invalid_argument(
+          prefix +
+          "the model's postprocess must only dequantize or cast its class scores, but it runs '" +
+          pipeline_internal::sima::route_graph_kernel_name(region.op_kind) + "'");
+    }
+  }
+}
 
 Tensor remap_tensor_to_consumer_identity(Tensor tensor,
                                          const IngressConsumerTensorIdentity& identity) {
@@ -7777,11 +8090,27 @@ const std::string& ModelAccess::stage_cache_identity(const Model& model) {
   return model.impl_->stage_cache_identity;
 }
 
+std::optional<std::pair<int, int>>
+ModelAccess::fixed_boxdecode_original_size(const Model& model, const TensorList& inputs) {
+  const auto& impl = *model.impl_;
+  if (!impl.preprocess_plan.session_route_plan.boxdecode_selected ||
+      !pipeline_internal::sima::box_decode_type_is_sam(impl.options.decode_type))
+    return std::nullopt;
+  for (const auto& tensor : inputs)
+    if (tensor.semantic.preprocess && tensor.semantic.preprocess->original_width > 0 &&
+        tensor.semantic.preprocess->original_height > 0)
+      return std::pair{tensor.semantic.preprocess->original_width,
+                       tensor.semantic.preprocess->original_height};
+  return std::nullopt;
+}
+
 bool ModelAccess::stage_cache_has_dynamic_boxdecode_geometry(const Model& model) {
   const auto& impl = *model.impl_;
+  // SAM mask extents equal the original image: each frame size needs its own runner.
   return impl.preprocess_plan.session_route_plan.boxdecode_selected &&
          impl.options.decode_type != BoxDecodeType::Unspecified &&
-         impl.options.decode_type != BoxDecodeType::SuperPoint;
+         impl.options.decode_type != BoxDecodeType::SuperPoint &&
+         !pipeline_internal::sima::box_decode_type_is_sam(impl.options.decode_type);
 }
 
 std::string model_stage_options_cache_identity(const Model::Options& options) {
@@ -7925,8 +8254,7 @@ PreprocOptions ModelAccess::build_preprocess_stage_options(const Model& model, b
   PreprocOptions opt = make_model_managed_preproc_options_base(model, sync);
   populate_model_managed_preproc_options(&opt, model.impl_->preprocess_plan, nullptr);
   const auto& pack = sync ? model.impl_->pack_for_sync() : model.impl_->pack;
-  opt.compiled_contract = std::make_shared<const CompiledProcessCvuContract>(
-      pack.project_model_managed_preproc_contract(opt));
+  opt.compiled_contract = project_model_managed_preproc(pack, opt, model.impl_->preprocess_plan);
   return opt;
 }
 
@@ -8037,15 +8365,73 @@ DetessDequantOptions ModelAccess::build_detessdequant_stage_options(const Model&
   return opt;
 }
 
-CompiledBoxDecodeContract ModelAccess::build_boxdecode_stage_contract(const Model& model,
-                                                                      bool sync) {
-  require_model_managed_stage(model, StageNodeKind::BoxDecode, "SimaBoxDecode(Model)");
-  const auto& pack = sync ? model.impl_->pack_for_sync() : model.impl_->pack;
-  const auto& opt = model.impl_->options;
-  if (auto compiled = try_model_managed_boxdecode_contract(pack); compiled.has_value()) {
-    validate_requested_boxdecode_contract_type(compiled->payload.decode_type, opt.decode_type,
-                                               "Model-managed boxdecode stage");
-    if (model.impl_->options.num_classes > 0) {
+namespace {
+// BoxDecodeType::EdgeTamTrack: the route without BoxDecode publishes one tensor per BoxDecode
+// input, in input order; the BoxDecode stage publishes the same tensors after its own.
+CompiledBoxDecodeContract with_boxdecode_raw_outputs(CompiledBoxDecodeContract compiled,
+                                                     const internal::SessionRoutePlan& route_plan) {
+  const auto& raw = route_plan.boxdecode_raw_outputs;
+  if (raw.empty())
+    return compiled;
+  const auto inputs = compiled.runtime_contract.logical_inputs.size();
+  if (raw.size() != inputs)
+    throw std::runtime_error("BoxDecodeType::EdgeTamTrack: the route without BoxDecode returns " +
+                             std::to_string(raw.size()) + " tensors, but BoxDecode reads " +
+                             std::to_string(inputs) + "; they must correspond one to one");
+  compiled.payload.raw_outputs.clear();
+  for (const auto& contract : raw)
+    compiled.payload.raw_outputs.push_back(
+        {contract.source_tensor_name, contract.dtype, contract.logical_shape});
+  return compiled;
+}
+
+// Options::multimask_output belongs to the Segment Anything decode types; any
+// other decode type rejects a non-default value, as pose_classes does. The
+// mapping is checked here so a wrong combination fails before Kernels.
+void apply_model_sam_options(pipeline_internal::sima::BoxDecodeStagePayload* payload,
+                             const Model::Options& options, const char* context) {
+  using pipeline_internal::sima::box_decode_type_is_sam;
+  if (!box_decode_type_is_sam(payload->decode_type)) {
+    if (!options.multimask_output)
+      throw std::invalid_argument(
+          std::string(context) +
+          ": multimask_output applies only to the Segment Anything decode types (mobilesam, "
+          "edgetam-seg, edgetam-track, efficientsam, efficientsam3), but decode_type=" +
+          pipeline_internal::sima::box_decode_type_token_string(payload->decode_type));
+    return;
+  }
+  payload->multimask_output = options.multimask_output;
+  const auto& roles = payload->tensor_roles;
+  if (std::find(roles.begin(), roles.end(),
+                pipeline_internal::sima::BoxDecodeTensorRole::SamConceptDetections) !=
+      roles.end()) {
+    if (!options.multimask_output)
+      throw std::invalid_argument(std::string(context) +
+                                  ": EfficientSAM3 concept detection has no multimask choice; "
+                                  "leave multimask_output true");
+    return;
+  }
+  (void)pipeline_internal::sima::resolve_sam_mask_selection(
+      payload->decode_type, payload->num_classes, options.multimask_output);
+}
+
+CompiledBoxDecodeContract finish_model_boxdecode_contract(CompiledBoxDecodeContract compiled,
+                                                          const Model::Options& options,
+                                                          const internal::SessionRoutePlan& plan) {
+  apply_model_sam_options(&compiled.payload, options, "Model-managed boxdecode stage");
+  return with_boxdecode_raw_outputs(std::move(compiled), plan);
+}
+
+CompiledBoxDecodeContract
+compile_selected_boxdecode_contract(std::optional<CompiledBoxDecodeContract> compiled,
+                                    const std::optional<pipeline_internal::sima::MpkContract>& mpk,
+                                    const pipeline_internal::sima::MpkPluginIoContract* terminal,
+                                    const Model::Options& opt,
+                                    const internal::PreprocessPlannerResult& plan) {
+  if (compiled) {
+    ModelAccess::validate_requested_boxdecode_contract_type(
+        compiled->payload.decode_type, opt.decode_type, "Model-managed boxdecode stage");
+    if (opt.num_classes > 0) {
       // The MPK depth is authoritative for SSD; the resolved profile decides whether an explicit
       // class count must match exactly or may select a contiguous prefix.
       const int encoded_num_classes =
@@ -8053,12 +8439,12 @@ CompiledBoxDecodeContract ModelAccess::build_boxdecode_stage_contract(const Mode
               compiled->payload.decode_type, compiled->payload.ssd_class_selection,
               compiled->payload.num_classes);
       pipeline_internal::sima::stagesemantics::validate_ssd_num_classes(
-          compiled->payload.decode_type, compiled->payload.ssd_recipe_id,
-          model.impl_->options.num_classes, encoded_num_classes, "Model-managed boxdecode stage");
+          compiled->payload.decode_type, compiled->payload.ssd_recipe_id, opt.num_classes,
+          encoded_num_classes, "Model-managed boxdecode stage");
       const int resolved_num_classes =
           pipeline_internal::sima::stagesemantics::resolve_boxdecode_num_classes_override(
-              compiled->payload.decode_type, compiled->payload.num_classes,
-              model.impl_->options.num_classes, "Model-managed BoxDecode");
+              compiled->payload.decode_type, compiled->payload.num_classes, opt.num_classes,
+              "Model-managed BoxDecode");
       if (compiled->payload.num_classes > 0 &&
           compiled->payload.num_classes != resolved_num_classes &&
           !box_decode_type_is_ssd_family(compiled->payload.decode_type)) {
@@ -8082,7 +8468,7 @@ CompiledBoxDecodeContract ModelAccess::build_boxdecode_stage_contract(const Mode
               compiled->payload.decode_type, opt.yolox_seg_pose.pose_classes,
               compiled->payload.num_classes, "Model-managed boxdecode stage");
     }
-    return *compiled;
+    return finish_model_boxdecode_contract(std::move(*compiled), opt, plan.session_route_plan);
   }
 
   if (!pipeline_internal::sima::is_box_decode_type_specified(opt.decode_type)) {
@@ -8092,12 +8478,10 @@ CompiledBoxDecodeContract ModelAccess::build_boxdecode_stage_contract(const Mode
         "exported heads, such as YoloV8 for raw DFL or Yolo for decoded model-pixel cx/cy/w/h.");
   }
 
-  const auto& mpk = pack.mpk_contract();
   if (!mpk.has_value()) {
     throw std::runtime_error("Model-managed boxdecode derivation requires a parsed MPK contract");
   }
-  auto route_flags =
-      model_route_flags_for_boxdecode_stage(model.impl_->preprocess_plan.session_route_plan);
+  auto route_flags = model_route_flags_for_boxdecode_stage(plan.session_route_plan);
   if (!route_flags.has_value()) {
     throw std::runtime_error(
         "Model-managed boxdecode derivation requires the resolved route to select BoxDecode");
@@ -8105,28 +8489,34 @@ CompiledBoxDecodeContract ModelAccess::build_boxdecode_stage_contract(const Mode
   std::string exact_route_error;
   auto exact_route_flags =
       pipeline_internal::sima::resolve_model_managed_boxdecode_route_flags_from_mpk(
-          *mpk, nullptr, &exact_route_error);
+          *mpk, terminal, &exact_route_error, opt.decode_type);
   if (!exact_route_flags.has_value()) {
-    throw std::runtime_error(
+    throw_model_error(
+        error_codes::kPipelineShape,
         "Model-managed external boxdecode route facts could not be derived from exact MPK "
         "lineages: " +
-        (exact_route_error.empty() ? std::string("missing MPK/upstream route facts")
-                                   : exact_route_error));
+            (exact_route_error.empty() ? std::string("missing MPK/upstream route facts")
+                                       : exact_route_error));
   }
   *route_flags = pipeline_internal::sima::reconcile_exact_boxdecode_route_flags(*route_flags,
                                                                                 *exact_route_flags);
 
   std::string contract_error;
   auto contract = pipeline_internal::sima::build_boxdecode_static_contract_from_mpk(
-      *mpk, *route_flags, &contract_error);
+      *mpk, *route_flags, terminal, &contract_error,
+      (opt.decode_type == BoxDecodeType::Detr || opt.decode_type == BoxDecodeType::DetrFocal ||
+       pipeline_internal::sima::box_decode_type_is_sam(opt.decode_type))
+          ? opt.decode_type
+          : BoxDecodeType::Unspecified);
   if (!contract.has_value()) {
-    throw std::runtime_error(
+    throw_model_error(
+        error_codes::kPipelineShape,
         "Model-managed boxdecode derivation failed to derive tensor contract from MPK: " +
-        (contract_error.empty() ? std::string("missing MPK/upstream facts") : contract_error));
+            (contract_error.empty() ? std::string("missing MPK/upstream facts") : contract_error));
   }
 
-  validate_requested_boxdecode_contract_type(contract->decode_type, opt.decode_type,
-                                             "Model-managed boxdecode derivation");
+  ModelAccess::validate_requested_boxdecode_contract_type(contract->decode_type, opt.decode_type,
+                                                          "Model-managed boxdecode derivation");
 
   contract->decode_type = opt.decode_type;
   contract->topk = opt.top_k;
@@ -8135,8 +8525,7 @@ CompiledBoxDecodeContract ModelAccess::build_boxdecode_stage_contract(const Mode
   contract->pose_classes = opt.yolox_seg_pose.pose_classes;
   contract->model_owned_flags = true;
   contract->quant_contract_required = route_flags->quant_contract_required;
-  contract->required_preprocess_meta_fields =
-      model.impl_->preprocess_plan.resolved_plan.meta_contract.required_fields;
+  contract->required_preprocess_meta_fields = plan.resolved_plan.meta_contract.required_fields;
   if (contract->decode_type == BoxDecodeType::SuperPoint) {
     pipeline_internal::sima::apply_superpoint_profile_override(&contract->superpoint,
                                                                opt.superpoint.profile);
@@ -8149,28 +8538,31 @@ CompiledBoxDecodeContract ModelAccess::build_boxdecode_stage_contract(const Mode
   auto finalized = pipeline_internal::sima::stagesemantics::finalize_boxdecode_static_contract(
       *contract, opt.decode_type, std::nullopt, route_flags, opt.decode_type_option,
       opt.score_threshold, opt.nms_iou_threshold, opt.top_k, opt.num_classes,
-      model.impl_->preprocess_plan.resolved_plan.meta_contract.required_fields);
+      plan.resolved_plan.meta_contract.required_fields);
   const int effective_num_classes = finalized.num_classes;
 
   if (boxdecode_type_expects_grouped_yolo_dfl_local(opt.decode_type)) {
     if (effective_num_classes <= 0) {
-      throw std::runtime_error(
+      throw_model_error(
+          error_codes::kPipelineShape,
           "YOLO BoxDecode fallback requires Model::Options.num_classes for split raw DFL heads "
           "(for the Anti-UAV one-class model, set opts.num_classes = 1).");
     }
     if (boxdecode_looks_interleaved_yolo_dfl_local(*contract, effective_num_classes)) {
-      throw std::runtime_error(
+      throw_model_error(
+          error_codes::kPipelineShape,
           "YOLO BoxDecode contract has interleaved raw DFL outputs. Expected grouped-by-role "
           "order [reg_p3, reg_p4, reg_p5, cls_p3, cls_p4, cls_p5], but observed [" +
-          boxdecode_tensor_order_summary_local(*contract) +
-          "]. Fix the ONNX graph surgery/export output order and recompile the MPK.");
+              boxdecode_tensor_order_summary_local(*contract) +
+              "]. Fix the ONNX graph surgery/export output order and recompile the MPK.");
     }
     if (!boxdecode_looks_grouped_yolo_dfl_local(*contract, effective_num_classes)) {
-      throw std::runtime_error(
+      throw_model_error(
+          error_codes::kPipelineShape,
           "YOLO BoxDecode fallback could not validate grouped-by-role raw DFL output order. "
           "Expected [reg_p3, reg_p4, reg_p5, cls_p3, cls_p4, cls_p5] with class depth equal to "
           "Model::Options.num_classes; observed [" +
-          boxdecode_tensor_order_summary_local(*contract) + "].");
+              boxdecode_tensor_order_summary_local(*contract) + "].");
     }
     // Grouped DFL describes tensor arrangement, not score domain.  Preserve
     // the domain inferred from semantic names/quantization (class_prob versus
@@ -8179,7 +8571,28 @@ CompiledBoxDecodeContract ModelAccess::build_boxdecode_stage_contract(const Mode
     pipeline_internal::sima::stagesemantics::resolve_grouped_yolo_dfl_score_domain(&finalized);
   }
 
-  return pipeline_internal::sima::stagesemantics::build_boxdecode_compiled_contract(finalized);
+  return finish_model_boxdecode_contract(
+      pipeline_internal::sima::stagesemantics::build_boxdecode_compiled_contract(finalized), opt,
+      plan.session_route_plan);
+}
+} // namespace
+
+CompiledBoxDecodeContract ModelAccess::build_boxdecode_stage_contract(const Model& model,
+                                                                      bool sync) {
+  require_model_managed_stage(model, StageNodeKind::BoxDecode, "SimaBoxDecode(Model)");
+  const auto& pack = sync ? model.impl_->pack_for_sync() : model.impl_->pack;
+  const auto& opt = model.impl_->options;
+  // A caller can explicitly bind BoxDecode even when the full route ends at MLA.
+  if (pack.has_terminal_policy())
+    validate_boxdecode_selection(pack, opt.decode_type);
+  auto compiled = try_model_managed_boxdecode_contract(pack);
+  try {
+    return compile_selected_boxdecode_contract(std::move(compiled), pack.mpk_contract(),
+                                               pack.semantic_boxdecode_terminal(), opt,
+                                               model.impl_->preprocess_plan);
+  } catch (const std::invalid_argument& error) {
+    throw_model_error(error_codes::kPipelineShape, error.what());
+  }
 }
 
 void ModelAccess::configure_session_input_route(simaai::neat::Graph& session, const Model& model,

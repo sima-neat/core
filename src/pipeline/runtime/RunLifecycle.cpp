@@ -1,4 +1,5 @@
 #include "pipeline/Run.h"
+#include "pipeline/NeatError.h"
 #include "RunInternal.h"
 
 #include "pipeline/internal/Diagnostics.h"
@@ -273,7 +274,14 @@ void runtime::RunCore::close() {
     // EOS must reach stateful decoder/encoder elements while the pipeline is
     // still running.  Stopping first destroys their channels and turns the
     // normal live-source close into forced command cancellation.
-    st->pipeline.stream.drain_before_teardown(drain_ms);
+    // The drain is best effort: an error it surfaces must not skip stop().
+    try {
+      st->pipeline.stream.drain_before_teardown(drain_ms);
+    } catch (const NeatError& e) {
+      if (stop_trace_enabled()) {
+        std::fprintf(stderr, "[STOP] Run::close drain raised: %s\n", e.what());
+      }
+    }
   }
   stop();
   // A detached worker owns the close; leaking until it exits beats blocking the host.
@@ -285,8 +293,9 @@ void runtime::RunCore::close() {
       const auto diag = st_ref.pipeline.stream.diag_ctx();
       std::ostringstream oss;
       oss << "[DIAG] async_tput\n";
-      if (diag && !diag->pipeline_string.empty()) {
-        oss << "Pipeline:\n" << diag->pipeline_string << "\n";
+      const std::string pipeline = diag ? diag->redacted_pipeline_string() : std::string();
+      if (!pipeline.empty()) {
+        oss << "Pipeline:\n" << pipeline << "\n";
       }
       if (diag) {
         const std::string boundary = pipeline_internal::boundary_summary(diag);
@@ -336,7 +345,6 @@ void runtime::RunCore::close() {
         }
       }
 
-      const std::string pipeline = diag ? diag->pipeline_string : std::string();
       const int queue2_depth = (diag && diag->queue2_enabled)
                                    ? diag->queue2_depth
                                    : run_internal::parse_queue2_depth(pipeline);

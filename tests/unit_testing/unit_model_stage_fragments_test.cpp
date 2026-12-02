@@ -47,8 +47,9 @@ bool imports_model_input(const si::StageStaticSpec& stage) {
   if (!stage.frame_layout || stage.frame_layout->inputs.size() != 1U ||
       stage.physical_inputs.size() != 1U)
     return false;
-  const auto* input = std::get_if<client::DirectMemory>(&stage.frame_layout->inputs.front().source);
-  return input && input->pad == 0 && input->memory_index == 0 && input->byte_offset == 0 &&
+  const auto* input =
+      std::get_if<client::PhysicalBinding>(&stage.frame_layout->inputs.front().source);
+  return input && input->pad == 0 && input->binding_index == 0 && input->byte_offset == 0 &&
          input->size_bytes == stage.physical_inputs.front().size_bytes;
 }
 
@@ -242,6 +243,7 @@ RUN_TEST(
       live_options.preprocess.kind = InputKind::Image;
       live_options.preprocess.enable = AutoFlag::On;
       live_options.preprocess.color_convert.input_format = PreprocessColorFormat::NV12;
+      live_options.preprocess.normalize.enable = AutoFlag::On;
       Model live_model(fixture.tar_path, live_options);
       const auto live_nodes = internal::ModelAccess::build_public_route_nodes(live_model, {});
       GraphOptions live_graph_options;

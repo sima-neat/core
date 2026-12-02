@@ -52,7 +52,9 @@
 #include <cstdlib>
 #include <fstream>
 #include <functional>
+#include <mutex>
 #include <optional>
+#include <span>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -443,23 +445,10 @@ int preset_default_queue_depth(RunPreset preset) {
   return 4;
 }
 
-OverflowPolicy preset_default_overflow_policy(RunPreset preset) {
-  switch (preset) {
-  case RunPreset::Realtime:
-    return OverflowPolicy::KeepLatest;
-  case RunPreset::Balanced:
-    return OverflowPolicy::Block;
-  case RunPreset::Reliable:
-    return OverflowPolicy::Block;
-  }
-  return OverflowPolicy::Block;
-}
-
 RunOptions sync_run_defaults() {
   RunOptions opt;
   opt.preset = RunPreset::Reliable;
   opt.queue_depth = 1;
-  opt.overflow_policy = OverflowPolicy::Block;
   opt.output_memory = OutputMemory::Auto;
   opt.advanced.copy_input = false;
   opt.advanced.max_input_bytes = 0;
@@ -791,8 +780,14 @@ template <> InputContract input_contract_from_input(const Sample& sample) {
   return out;
 }
 
+struct ResizeInputBounds {
+  int width = 0;
+  int height = 0;
+};
+
 void apply_input_contract_to_nodes(const std::vector<std::shared_ptr<Node>>& nodes,
-                                   const InputContract& seed_contract) {
+                                   const InputContract& seed_contract,
+                                   std::span<const ResizeInputBounds> resize_bounds = {}) {
   if (nodes.empty()) {
     return;
   }
@@ -801,6 +796,18 @@ void apply_input_contract_to_nodes(const std::vector<std::shared_ptr<Node>>& nod
     const auto& node = nodes[i];
     if (!node) {
       continue;
+    }
+    if (!resize_bounds.empty()) {
+      const auto& bounds = resize_bounds[i];
+      if (bounds.width > 0 && bounds.height > 0 && current.width > 0 && current.height > 0 &&
+          (current.width > bounds.width || current.height > bounds.height)) {
+        throw std::invalid_argument(
+            "Resize input " + std::to_string(current.width) + "x" + std::to_string(current.height) +
+            " exceeds the prepared maximum of " + std::to_string(bounds.width) + "x" +
+            std::to_string(bounds.height) +
+            ". Set ResizeOptions.max_input_width or max_input_height before building the graph. "
+            "Unset limits use the first prepared input dimensions.");
+      }
     }
     if (auto* configurable = dynamic_cast<InputContractConfigurable*>(node.get())) {
       std::string err;
@@ -1030,7 +1037,7 @@ InputStreamOptions make_stream_options(const RunOptions& opt, RunMode mode,
   const OutputMemoryResolution output_mem =
       resolve_output_memory(opt, mode, placement, output_name);
   stream_opt.appsink_sync = false;
-  stream_opt.appsink_drop = (opt.overflow_policy != OverflowPolicy::Block);
+  stream_opt.appsink_drop = runtime::resolve_overflow_policy(opt) != OverflowPolicy::Block;
   stream_opt.appsink_max_buffers = queue_depth;
   stream_opt.stability_frames = preset_default_stability_frames(opt.preset);
   stream_opt.max_input_bytes = opt.advanced.max_input_bytes;
@@ -1378,6 +1385,19 @@ replace_first_input_node_for_build(const std::vector<std::shared_ptr<Node>>& nod
 }
 
 RunOptions resolve_build_opt(RunMode mode, const RunOptions& opt) {
+  if (opt.advanced.prepare_output_cpu_visible) {
+    static std::once_flag warned;
+    std::call_once(warned, []() {
+      std::fprintf(stderr,
+                   "[WARN] RunAdvancedOptions::prepare_output_cpu_visible is deprecated in 0.7 "
+                   "and will be removed in 1.0. Leave it unset. Mapping output tensors handles "
+                   "CPU visibility.\n");
+    });
+  }
+  if (opt.queue_depth < 0) {
+    session_build_throw_session_error_simple(error_codes::kOptionOutOfRange,
+                                             "RunOptions.queue_depth must be >= 0");
+  }
   RunOptions out = opt;
   const RunOptions defaults{};
   if (mode == RunMode::Sync) {
@@ -1387,9 +1407,6 @@ RunOptions resolve_build_opt(RunMode mode, const RunOptions& opt) {
     }
     if (out.queue_depth == defaults.queue_depth) {
       out.queue_depth = sync_defaults.queue_depth;
-    }
-    if (out.overflow_policy == defaults.overflow_policy) {
-      out.overflow_policy = sync_defaults.overflow_policy;
     }
     if (out.output_memory == defaults.output_memory) {
       out.output_memory = sync_defaults.output_memory;
@@ -1407,9 +1424,7 @@ RunOptions resolve_build_opt(RunMode mode, const RunOptions& opt) {
   if (out.queue_depth == defaults.queue_depth) {
     out.queue_depth = preset_default_queue_depth(out.preset);
   }
-  if (out.overflow_policy == defaults.overflow_policy) {
-    out.overflow_policy = preset_default_overflow_policy(out.preset);
-  }
+  out.overflow_policy = runtime::resolve_overflow_policy(out);
   return out;
 }
 
@@ -1503,10 +1518,21 @@ void install_input_contract_caps_change_callback(InputStream& stream,
                                                  const std::vector<std::shared_ptr<Node>>& nodes,
                                                  const SampleSpec& initial_spec) {
   std::vector<std::string> snapshot_paths;
-  for (const auto& node : nodes) {
-    auto* preproc = dynamic_cast<simaai::neat::Preproc*>(node.get());
+  std::vector<ResizeInputBounds> resize_bounds;
+  for (std::size_t i = 0; i < nodes.size(); ++i) {
+    auto* preproc = dynamic_cast<simaai::neat::Preproc*>(nodes[i].get());
     if (!preproc)
       continue;
+    const auto* policy = internal::ImageTransformAccess::policy(*preproc);
+    if (policy && policy->dynamic_input()) {
+      if (resize_bounds.empty())
+        resize_bounds.resize(nodes.size());
+      // Later caps changes update the node's observed size. Keep the bounds of this run.
+      const auto& options = preproc->options();
+      resize_bounds[i] = {
+          policy->max_input_width > 0 ? policy->max_input_width : options.input_width(),
+          policy->max_input_height > 0 ? policy->max_input_height : options.input_height()};
+    }
     const std::string& snap = preproc->config_snapshot_path();
     if (!snap.empty())
       snapshot_paths.push_back(snap);
@@ -1517,11 +1543,10 @@ void install_input_contract_caps_change_callback(InputStream& stream,
     }
   }
   std::string last_format = initial_spec.format;
-  stream.set_on_caps_change([nodes, snapshot_paths, last_format](
-                                const SampleSpec& old_spec, const SampleSpec& new_spec) mutable {
-    (void)old_spec;
-
-    apply_input_contract_to_nodes(nodes, input_contract_from_sample_spec(new_spec));
+  stream.set_on_caps_change([nodes, snapshot_paths, last_format,
+                             resize_bounds = std::move(resize_bounds)](
+                                const SampleSpec&, const SampleSpec& new_spec) mutable {
+    apply_input_contract_to_nodes(nodes, input_contract_from_sample_spec(new_spec), resize_bounds);
 
     if (new_spec.kind != SampleMediaKind::RawVideo)
       return;
@@ -1545,21 +1570,6 @@ bool resolve_startup_preflight(const InputStreamOptions& opt) {
   if (env && *env)
     return std::atoi(env) != 0;
   return opt.startup_preflight;
-}
-
-void validate_caps_override_or_throw(const InputOptions& src_opt, const char* where,
-                                     const std::string& pipeline_hint) {
-  if (src_opt.caps_override.empty())
-    return;
-  GstCaps* parsed = gst_caps_from_string(src_opt.caps_override.c_str());
-  if (!parsed) {
-    session_build_throw_session_error_simple(
-        error_codes::kCaps,
-        std::string(where ? where : "Graph::build(input)") +
-            ": invalid caps_override: " + src_opt.caps_override,
-        "Provide a valid GstCaps string matching the input payload.", pipeline_hint);
-  }
-  gst_caps_unref(parsed);
 }
 
 std::string parse_named_element_for_error(const std::string& pipeline, const std::string& element) {
@@ -1669,12 +1679,27 @@ std::string summarize_pipeline_stage_chain(const std::string& pipeline) {
   throw NeatError(message, std::move(rep));
 }
 
-std::string single_sample_preflight_unsupported_reason(const std::string& pipeline,
+std::string single_sample_preflight_unsupported_reason(GstElement* parsed_pipeline,
+                                                       const std::string& pipeline,
                                                        const InputStreamOptions& opt) {
   const std::string lower = lower_copy(pipeline);
   if (lower.find("neatencoder") != std::string::npos) {
     return "pipeline contains neatencoder";
   }
+
+  g_autoptr(GstIterator) decoders =
+      gst_bin_iterate_all_by_element_factory_name(GST_BIN(parsed_pipeline), "neatdecoder");
+  g_auto(GValue) decoder = G_VALUE_INIT;
+  const auto is_buffered_video = [](gconstpointer item, gconstpointer) -> gint {
+    g_autofree gchar* type = nullptr;
+    g_object_get(g_value_get_object(static_cast<const GValue*>(item)), "dec-type", &type, nullptr);
+    // Before negotiation a bare decoder reports H264. Skip the speculative single-frame
+    // probe in that case; the first real buffer still negotiates its actual codec.
+    // GstIterator matches when the comparator returns zero.
+    return g_strcmp0(type, "h264") != 0 && g_strcmp0(type, "h265") != 0;
+  };
+  if (decoders && gst_iterator_find_custom(decoders, is_buffered_video, &decoder, nullptr))
+    return "video decoder can require multiple access units before producing a frame";
 
   const bool has_async_hardware_stage = (lower.find("neatprocessmla") != std::string::npos ||
                                          lower.find("neatkernelrunner") != std::string::npos) &&
@@ -1851,7 +1876,8 @@ InputStream run_input_stream_internal_typed(const std::vector<std::shared_ptr<No
       pipeline_internal::complete_input_options_from_seed_spec(src_node->options(), seed_spec);
   std::vector<std::shared_ptr<Node>> build_nodes =
       replace_first_input_node_for_build(nodes, seeded_input_opt);
-  build_nodes = session_build_materialize_model_bound_nodes(build_nodes, sync_mode);
+  build_nodes =
+      session_build_materialize_model_bound_nodes(build_nodes, sync_mode, &seeded_input_opt);
   apply_input_contract_to_nodes(build_nodes, input_contract_from_input(sample));
   validate_inference_only_ingress_or_throw(build_nodes, seed_spec);
 
@@ -1911,7 +1937,6 @@ InputStream run_input_stream_internal_typed(const std::vector<std::shared_ptr<No
     session_build_maybe_dump_pipeline_string(last_pipeline, "build_input");
   }
   enforce_mla_pipeline_guard("Graph::build(input)", last_pipeline, owner);
-  validate_caps_override_or_throw(src_node->options(), "Graph::build(input)", last_pipeline);
 
   GstElement* pipeline = session_build_parse_pipeline_or_throw(br, "Graph::build(input)");
   session_build_dump_pipeline_element_properties(pipeline);
@@ -2135,7 +2160,7 @@ InputStream run_input_stream_internal_typed(const std::vector<std::shared_ptr<No
   const int max_buffers = max_num_buffers_in_pipeline_local(last_pipeline);
   const bool want_preflight = resolve_startup_preflight(opt);
   const std::string pipeline_preflight_unsupported_reason =
-      single_sample_preflight_unsupported_reason(last_pipeline, stream_opt);
+      single_sample_preflight_unsupported_reason(pipeline, last_pipeline, stream_opt);
   const bool pipeline_preflight_supported = pipeline_preflight_unsupported_reason.empty();
   const bool input_preflight_supported = supports_single_sample_preflight_input(sample);
   const bool preflight_supported = pipeline_preflight_supported && input_preflight_supported;
@@ -2233,10 +2258,12 @@ bool is_run_timeout_exception(const std::exception& e) {
          msg.find("timeout waiting for output") != std::string_view::npos;
 }
 
-template <typename InputT>
-Sample run_sync_prefill_typed(Run& runner, const InputT& input, int timeout_ms, int count,
+template <typename CachePtrT, typename InputT>
+Sample run_sync_prefill_typed(CachePtrT& run_cache, const InputT& input, int timeout_ms, int count,
                               bool allow_startup_lag) {
+  Run& runner = run_cache->runner;
   Sample out;
+  bool timed_out = false;
   bool saw_output = false;
   std::string last_timeout;
   int startup_lag_budget = allow_startup_lag ? std::max(1, count * 3) : 0;
@@ -2250,6 +2277,7 @@ Sample run_sync_prefill_typed(Run& runner, const InputT& input, int timeout_ms, 
       if (!is_run_timeout_exception(e)) {
         throw;
       }
+      timed_out = true;
       last_timeout = e.what();
     }
 
@@ -2282,22 +2310,13 @@ Sample run_sync_prefill_typed(Run& runner, const InputT& input, int timeout_ms, 
                                              "Inspect the attached GraphReport diagnostics.");
   }
 
+  if (timed_out) {
+    // Prefill may succeed with other submissions still unresolved.
+    run_cache.reset();
+  } else {
+    run_cache->sync_prefill_warmed = true;
+  }
   return out;
-}
-
-Sample run_sync_prefill(Run& runner, const cv::Mat& input, int timeout_ms, int count,
-                        bool allow_startup_lag) {
-  return run_sync_prefill_typed(runner, input, timeout_ms, count, allow_startup_lag);
-}
-
-Sample run_sync_prefill(Run& runner, const simaai::neat::Tensor& input, int timeout_ms, int count,
-                        bool allow_startup_lag) {
-  return run_sync_prefill_typed(runner, input, timeout_ms, count, allow_startup_lag);
-}
-
-Sample run_sync_prefill(Run& runner, const Sample& input, int timeout_ms, int count,
-                        bool allow_startup_lag) {
-  return run_sync_prefill_typed(runner, input, timeout_ms, count, allow_startup_lag);
 }
 
 bool run_options_equal_for_cache_local(const RunOptions& a, const RunOptions& b) {
@@ -2428,15 +2447,18 @@ Sample run_sync_cached_input(const std::vector<std::shared_ptr<Node>>& nodes,
           run_cache ? static_cast<void*>(std::addressof(run_cache->runner)) : nullptr, max_buffers,
           timeout_ms, run_cache && run_cache->sync_prefill_warmed ? 1 : 0);
     }
-    if (max_buffers > 1) {
-      const bool allow_startup_lag = !run_cache->sync_prefill_warmed;
-      Sample out =
-          run_sync_prefill(run_cache->runner, input, timeout_ms, max_buffers, allow_startup_lag);
+    try {
+      if (max_buffers > 1) {
+        const bool allow_startup_lag = !run_cache->sync_prefill_warmed;
+        return run_sync_prefill_typed(run_cache, input, timeout_ms, max_buffers, allow_startup_lag);
+      }
       run_cache->sync_prefill_warmed = true;
-      return out;
+      return run_sync_once_typed(run_cache->runner, input, timeout_ms);
+    } catch (...) {
+      // A failed call may still produce output; it must not satisfy the next call.
+      run_cache.reset();
+      throw;
     }
-    run_cache->sync_prefill_warmed = true;
-    return run_sync_once_typed(run_cache->runner, input, timeout_ms);
   };
 
   try {
@@ -2493,6 +2515,21 @@ Sample run_sync_cached_input(const std::vector<std::shared_ptr<Node>>& nodes,
 } // namespace
 
 namespace session_test {
+
+Sample run_sync_prefill_for_test(Run& runner, const Tensor& input, int timeout_ms, int count,
+                                 bool warmed) {
+  struct Cache {
+    Run runner;
+    bool sync_prefill_warmed = false;
+  };
+  auto cache = std::make_unique<Cache>();
+  cache->runner = std::move(runner);
+  Sample output = run_sync_prefill_typed(cache, input, timeout_ms, count, !warmed);
+  if (cache) {
+    runner = std::move(cache->runner);
+  }
+  return output;
+}
 
 std::vector<std::string> sync_cache_rebuild_events_for_test(bool fail_build) {
   struct Probe {
@@ -2707,7 +2744,8 @@ Run Graph::build_seeded_internal(const std::vector<cv::Mat>& inputs, RunMode mod
     runtime::RunCoreStartOptions start_opt;
     start_opt.run_options = opt;
     start_opt.mode = mode;
-    start_opt.graph_options = runtime::graph_runtime_options_from_run_options(opt, opt_.verbose);
+    start_opt.graph_options =
+        runtime::graph_runtime_options_from_run_options(opt, opt_.verbose, mode);
     start_opt.seed = std::move(seed);
     start_opt.guard = guard_;
     start_opt.input_route_processor = input_route_processor_;
@@ -2737,7 +2775,8 @@ Run Graph::build_seeded_internal(const std::vector<cv::Mat>& inputs, RunMode mod
   runtime::RunCoreStartOptions start_opt;
   start_opt.run_options = opt;
   start_opt.mode = mode;
-  start_opt.graph_options = runtime::graph_runtime_options_from_run_options(opt, opt_.verbose);
+  start_opt.graph_options =
+      runtime::graph_runtime_options_from_run_options(opt, opt_.verbose, mode);
   start_opt.seed = std::move(seed);
   start_opt.guard = guard_;
   start_opt.input_route_processor = input_route_processor_;
@@ -2769,7 +2808,8 @@ Run Graph::build_seeded_internal(const TensorList& inputs, RunMode mode, const R
     runtime::RunCoreStartOptions start_opt;
     start_opt.run_options = opt;
     start_opt.mode = mode;
-    start_opt.graph_options = runtime::graph_runtime_options_from_run_options(opt, opt_.verbose);
+    start_opt.graph_options =
+        runtime::graph_runtime_options_from_run_options(opt, opt_.verbose, mode);
     start_opt.seed = std::move(seed);
     start_opt.guard = guard_;
     start_opt.input_route_processor = input_route_processor_;
@@ -2795,7 +2835,8 @@ Run Graph::build_seeded_internal(const TensorList& inputs, RunMode mode, const R
   runtime::RunCoreStartOptions start_opt;
   start_opt.run_options = opt;
   start_opt.mode = mode;
-  start_opt.graph_options = runtime::graph_runtime_options_from_run_options(opt, opt_.verbose);
+  start_opt.graph_options =
+      runtime::graph_runtime_options_from_run_options(opt, opt_.verbose, mode);
   start_opt.seed = std::move(seed);
   start_opt.guard = guard_;
   start_opt.input_route_processor = input_route_processor_;
@@ -2827,7 +2868,8 @@ Run Graph::build_seeded_internal(const Sample& inputs, RunMode mode, const RunOp
     runtime::RunCoreStartOptions start_opt;
     start_opt.run_options = opt;
     start_opt.mode = mode;
-    start_opt.graph_options = runtime::graph_runtime_options_from_run_options(opt, opt_.verbose);
+    start_opt.graph_options =
+        runtime::graph_runtime_options_from_run_options(opt, opt_.verbose, mode);
     start_opt.seed = std::move(seed);
     start_opt.guard = guard_;
     start_opt.input_route_processor = input_route_processor_;
@@ -2847,7 +2889,8 @@ Run Graph::build_seeded_internal(const Sample& inputs, RunMode mode, const RunOp
   runtime::RunCoreStartOptions start_opt;
   start_opt.run_options = opt;
   start_opt.mode = mode;
-  start_opt.graph_options = runtime::graph_runtime_options_from_run_options(opt, opt_.verbose);
+  start_opt.graph_options =
+      runtime::graph_runtime_options_from_run_options(opt, opt_.verbose, mode);
   start_opt.seed = std::move(seed);
   start_opt.guard = guard_;
   start_opt.input_route_processor = input_route_processor_;

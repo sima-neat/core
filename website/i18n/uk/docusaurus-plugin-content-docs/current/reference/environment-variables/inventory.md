@@ -1,16 +1,14 @@
 ---
-title: "Інвентаризація змінних середовища"
-description: "Повний перелік змінних середовища, які використовуються в цьому репозиторії."
+title: "Перелік змінних середовища"
+description: "Повний перелік змінних середовища, на які є посилання в цьому репозиторії"
 sidebar_position: 2
 ---
 
-# Інвентаризація змінних середовища
+# Перелік змінних середовища
 
-Це повний перелік змінних середовища, виявлених у вихідному коді, тестах, навчальних матеріалах, скриптах і системах безперервної інтеграції.
+Це повний перелік змінних середовища, виявлених у початковому коді, тестах, навчальних посібниках, скриптах і CI.
 
-## Середовище виконання / Бібліотека (`src/`)
-
-Кількість: 153
+## Середовище виконання / бібліотека (`src/`)
 
 - `GST_PLUGIN_PATH`
 - `GST_PLUGIN_PATH_1_0`
@@ -109,7 +107,6 @@ sidebar_position: 2
 - `SIMA_INPUTSTREAM_ALLOC_DEBUG`
 - `SIMA_INPUTSTREAM_CB_STOP_TIMEOUT_MS`
 - `SIMA_INPUTSTREAM_DEBUG`
-- `SIMA_INPUTSTREAM_DOT_ON_TIMEOUT`
 - `SIMA_INPUTSTREAM_DROP_HOLDER_AFTER_PUSH`
 - `SIMA_INPUTSTREAM_ELASTIC_MAX_MB`
 - `SIMA_INPUTSTREAM_EOS_DEBUG`
@@ -168,9 +165,7 @@ sidebar_position: 2
 - `SIMA_TENSOR_MAPFAIL_DEBUG`
 - `TMPDIR`
 
-## Тільки для тестування / навчання / використання як інструмент (не використовується в `src/`).
-
-Кількість: 59
+## Лише тести / навчальні посібники / інструменти (не використовуються в `src/`)
 
 - `CMAKE_BUILD_PARALLEL_LEVEL`
 - `GITHUB_STEP_SUMMARY`
@@ -182,6 +177,8 @@ sidebar_position: 2
 - `SIMA_DECODER_COMPARE_MAX_ABS`
 - `SIMA_DECODER_COMPARE_PSNR_MIN`
 - `SIMA_DECODER_MIN_FRAMES`
+- `SIMA_DEPTH_ANYTHING_V2_TAR`
+- `SIMA_DETR_RESNET50_TAR`
 - `SIMA_DISPATCHER_AUTO_RECOVER` — застаріле налаштування лише для тестів; поточне середовище виконання його ігнорує.
 - `SIMA_DUMP_PIPELINE_ON_FAIL`
 - `SIMA_FILE_READ_TEST_ALARM_S`
@@ -202,6 +199,8 @@ sidebar_position: 2
 - `SIMA_PREPROC_USE_POOL`
 - `SIMA_MODEL_TAR`
 - `SIMA_RESNET50_TAR`
+- `SIMA_RF_DETR_BACKBONE_TAR`
+- `SIMA_RF_DETR_DECODER_TAR`
 - `SIMA_RTSP_ATTEMPTS`
 - `SIMA_RTSP_PORT`
 - `SIMA_RTSP_PORT_BASE`
@@ -214,6 +213,8 @@ sidebar_position: 2
 - `SIMA_STEP_LOG`
 - `SIMA_STRESS_ITERS`
 - `SIMA_STRESS_MODEL_TAR`
+- `SIMA_SUPERTONIC_VECTOR_TAR`
+- `SIMA_SUPERTONIC_VOCODER_TAR`
 - `SIMA_SYNC_ITERS`
 - `SIMA_SYNC_LOG_EVERY`
 - `SIMA_SYNC_NUM_BUFFERS`
@@ -229,12 +230,10 @@ sidebar_position: 2
 - `SIMA_WATCHDOG_MODEL_PACK`
 - `SIMA_WATCHDOG_TEST_HANDLE`
 - `SIMA_WATCHDOG_TEST_MODEL`
-- `SIMA_YOLO11_POSE_BF16_TAR`
+- `SIMA_YOLO26N_POSE_TAR`
 - `SIMA_YOLO_TAR`
 
-## Налаштування оболонки / безперервної інтеграції та передавання параметрів.
-
-Кількість: 63
+## Значення за замовчуванням для оболонки / CI і наскрізна передача
 
 - `ARTIFACT_DIR`
 - `ASAN_OPTIONS`
@@ -300,9 +299,7 @@ sidebar_position: 2
 - `TSAN_OPTIONS`
 - `UBSAN_OPTIONS`
 
-## Список документації, орієнтованої на користувачів `SIMA_*` (`docs/reference/environment-variables/index.md`).
-
-Кількість: 60
+## Список `SIMA_*` у документації для користувачів (`docs/reference/environment-variables/index.md`)
 
 - `SIMA_ALLOW_GST_INIT`
 - `SIMA_ASYNC_TPUT_DIAG`
@@ -341,7 +338,6 @@ sidebar_position: 2
 - `SIMA_H264_SPS_FIXUP_STREAM`
 - `SIMA_INPUTSTREAM_ALLOC_DEBUG`
 - `SIMA_INPUTSTREAM_DEBUG`
-- `SIMA_INPUTSTREAM_DOT_ON_TIMEOUT`
 - `SIMA_INPUTSTREAM_META_DEBUG`
 - `SIMA_INPUTSTREAM_POLL_MS`
 - `SIMA_INPUTSTREAM_PREFLIGHT_RUN`

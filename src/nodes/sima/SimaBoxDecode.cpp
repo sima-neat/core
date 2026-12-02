@@ -11,6 +11,8 @@
 #include "pipeline/internal/sima/BoxDecodeStaticContractExtractor.h"
 #include "pipeline/internal/sima/BoxDecodeTypeUtils.h"
 #include "pipeline/internal/sima/BoxDecodeKernelAdmission.h"
+#include "contracts/BoxDecodeWireFormat.h"
+#include "pipeline/DetectionTypes.h"
 #include "pipeline/internal/sima/stagesemantics/BoxDecodeStageSemantics.h"
 #include "pipeline/internal/sima/stagesemantics/SsdDecodeContract.h"
 
@@ -101,26 +103,6 @@ source_storage_kind_from_public(BoxDecodeSourceStorage storage) {
   default:
     return pipeline_internal::sima::BoxDecodeSourceStorageKind::DenseHwcPhysical;
   }
-}
-
-void validate_requested_boxdecode_contract_type_local(BoxDecodeType contract_type,
-                                                      BoxDecodeType requested_type,
-                                                      std::string_view context) {
-  using pipeline_internal::sima::box_decode_type_matches_requested_contract;
-  using pipeline_internal::sima::box_decode_type_token_string;
-  if (box_decode_type_matches_requested_contract(contract_type, requested_type)) {
-    return;
-  }
-  const std::string contract_token = box_decode_type_token_string(contract_type);
-  const std::string requested_token = box_decode_type_token_string(requested_type);
-  std::ostringstream oss;
-  oss << context
-      << ": requested BoxDecode decode_type does not match the MPK-derived tensor contract "
-      << "(requested=" << (requested_token.empty() ? "unspecified" : requested_token)
-      << ", mpk_contract=" << (contract_token.empty() ? "unspecified" : contract_token)
-      << "). Use the matching BoxDecodeType for this model, or leave the default Model route as "
-         "raw tensors and attach an explicit compatible postprocess stage.";
-  throw std::runtime_error(oss.str());
 }
 
 bool boxdecode_name_has_class_score_semantics_local(const std::string& raw_name) {
@@ -905,22 +887,14 @@ SimaBoxDecode::SimaBoxDecode(const simaai::neat::Model& model, BoxDecodeType dec
   auto effective_route_flags = resolved_route_flags;
   simaai::neat::internal::ModelAccess::require_model_managed_stage(
       model, simaai::neat::internal::StageNodeKind::BoxDecode, "SimaBoxDecode(Model)");
-  CompiledBoxDecodeContract compiled_contract;
-  try {
-    compiled_contract =
-        simaai::neat::internal::ModelAccess::build_boxdecode_stage_contract(model, false);
-    effective_route_flags.tess_needed = compiled_contract.payload.tess_needed;
-    effective_route_flags.quant_needed = compiled_contract.payload.quant_needed;
-    effective_route_flags.quant_contract_required =
-        compiled_contract.payload.quant_contract_required;
-  } catch (const std::exception& e) {
-    throw std::runtime_error(
-        "SimaBoxDecode(Model): failed to issue model-managed boxdecode contract: " +
-        std::string(e.what()));
-  }
+  auto compiled_contract =
+      simaai::neat::internal::ModelAccess::build_boxdecode_stage_contract(model, false);
+  effective_route_flags.tess_needed = compiled_contract.payload.tess_needed;
+  effective_route_flags.quant_needed = compiled_contract.payload.quant_needed;
+  effective_route_flags.quant_contract_required = compiled_contract.payload.quant_contract_required;
   if (decode_type != BoxDecodeType::Unspecified) {
-    validate_requested_boxdecode_contract_type_local(compiled_contract.payload.decode_type,
-                                                     decode_type, "SimaBoxDecode(Model)");
+    internal::ModelAccess::validate_requested_boxdecode_contract_type(
+        compiled_contract.payload.decode_type, decode_type, "SimaBoxDecode(Model)");
     if (decode_type != BoxDecodeType::Ssd) {
       compiled_contract.payload.decode_type = decode_type;
     }
@@ -941,7 +915,9 @@ SimaBoxDecode::SimaBoxDecode(const simaai::neat::Model& model, BoxDecodeType dec
     } else if (decode_type_option == BoxDecodeTypeOption::GroupedByRoleLogit ||
                decode_type_option == BoxDecodeTypeOption::InterleavedByHeadLogit) {
       compiled_contract.payload.score_activation =
-          pipeline_internal::sima::BoxDecodeScoreActivation::Sigmoid;
+          compiled_contract.payload.decode_type == BoxDecodeType::Detr
+              ? pipeline_internal::sima::BoxDecodeScoreActivation::Softmax
+              : pipeline_internal::sima::BoxDecodeScoreActivation::Sigmoid;
     }
   }
   apply_yolov26_compiled_payload_overrides(&compiled_contract);
@@ -963,8 +939,11 @@ SimaBoxDecode::SimaBoxDecode(const simaai::neat::Model& model, BoxDecodeType dec
   opt->requested_post_route = simaai::neat::internal::RequestedPostRouteKind::BoxDecode;
   opt->element_name = element_name;
   const auto resolved = model.resolved_preprocess_plan();
-  opt->native_model_width = resolved.mla_contract.width;
-  opt->native_model_height = resolved.mla_contract.height;
+  // SAM types derive their canvas from the published preprocess facts, not the MLA input.
+  if (!pipeline_internal::sima::box_decode_type_is_sam(compiled_contract.payload.decode_type)) {
+    opt->native_model_width = resolved.mla_contract.width;
+    opt->native_model_height = resolved.mla_contract.height;
+  }
   if (resolved.enabled && resolved.effective.resize.enable != AutoFlag::Off)
     opt->native_resize_mode = resolved.effective.resize.mode;
   std::optional<ResizeMode> effective_resize_mode = resize_mode_override;
@@ -1385,16 +1364,14 @@ std::vector<std::string> SimaBoxDecode::element_names(int node_index) const {
 OutputSpec SimaBoxDecode::output_spec(const OutputSpec& input) const {
   OutputSpec out;
   out.media_type = "application/vnd.simaai.tensor";
-  if (opt_ && opt_->decode_type == BoxDecodeType::SuperPoint) {
-    SuperPointOutputFormat format = opt_->superpoint.output_format;
-    if (opt_->compiled_contract) {
-      format = opt_->compiled_contract->payload.superpoint.output_format;
-    }
-    out.format = format == SuperPointOutputFormat::LegacyA65InterleavedV0
-                     ? kFeatureFormatLegacyA65V0
-                     : kFeatureFormatPointsV1;
+  if (opt_) {
+    const auto feature_format = opt_->compiled_contract
+                                    ? opt_->compiled_contract->payload.superpoint.output_format
+                                    : opt_->superpoint.output_format;
+    out.format = contracts::boxdecode_output_format(
+        contracts::boxdecode_wire_hint(opt_->decode_type, feature_format));
   } else {
-    out.format = opt_ && box_decode_type_is_oriented(opt_->decode_type) ? "BBOX_OBB_V1" : "BBOX";
+    out.format = kDetectionFormatBbox;
   }
   out.memory = input.memory;
   out.certainty = SpecCertainty::Hint;

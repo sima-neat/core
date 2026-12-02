@@ -6120,6 +6120,7 @@ initialize_preproc_payload_from_options_local(const ::simaai::neat::PreprocOptio
   payload.default_input_name =
       opt.graph_input_name.empty() ? std::string("input_image") : opt.graph_input_name;
   payload.preproc_single_output_handoff = opt.single_output_handoff;
+  payload.model_managed_preproc = opt.model_managed_contract;
   if (!opt.input_shape.empty()) {
     payload.input_shapes = {opt.input_shape};
   }
@@ -6141,6 +6142,13 @@ initialize_preproc_payload_from_options_local(const ::simaai::neat::PreprocOptio
   payload.tessellate = opt.tessellate ? 1 : 0;
   payload.channel_mean.assign(opt.channel_mean.begin(), opt.channel_mean.end());
   payload.channel_stddev.assign(opt.channel_stddev.begin(), opt.channel_stddev.end());
+  payload.resize_mode = opt.resize_mode;
+  payload.shorter_side = opt.shorter_side;
+  payload.rescale_factor = opt.rescale_factor;
+  payload.quantization_step = opt.quantization_step;
+  payload.color_conversion_placement = opt.color_conversion_placement;
+  payload.floating_conversion = opt.floating_conversion;
+
   payload.input_img_type = opt.input_img_type;
   payload.output_img_type = opt.output_img_type;
   payload.input_dtype = "UINT8";

@@ -129,7 +129,8 @@ std::uint64_t session_build_estimate_frame_bytes_limit(const InputOptions& opt,
                                                        const SampleSpec& spec);
 std::vector<std::shared_ptr<Node>>
 session_build_materialize_model_bound_nodes(const std::vector<std::shared_ptr<Node>>& nodes,
-                                            bool sync_mode);
+                                            bool sync_mode,
+                                            const InputOptions* seeded_input = nullptr);
 
 bool session_build_has_output_appsink(const std::vector<std::shared_ptr<Node>>& nodes);
 
@@ -143,10 +144,10 @@ void session_build_attach_debug_appsink_probes(GstElement* pipeline);
 void session_build_attach_debug_all_buffer_probes(GstElement* pipeline);
 void session_build_attach_debug_element_buffer_probes(GstElement* pipeline);
 void session_build_attach_boxdecode_debug_probes(GstElement* pipeline);
-void session_build_attach_rtsp_debug(GstElement* pipeline,
-                                     const std::vector<std::shared_ptr<Node>>& nodes,
-                                     const NameTransform& name_transform,
-                                     const std::vector<int>* node_indices = nullptr);
+void session_build_attach_rtsp_diagnostics(GstElement* pipeline,
+                                           const std::vector<std::shared_ptr<Node>>& nodes,
+                                           const NameTransform& name_transform,
+                                           const std::vector<int>* node_indices = nullptr);
 void session_build_attach_h264_caps_fixups(GstElement* pipeline,
                                            const std::vector<std::shared_ptr<Node>>& nodes,
                                            const NameTransform& name_transform,

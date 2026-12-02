@@ -35,7 +35,6 @@ def plan(runners=None, **kwargs):
 @pytest.mark.parametrize('count', range(1, 10))
 def test_adapts_to_capacity_and_preserves_every_lane(count):
     p = plan([runner(i) for i in range(count)])
-    assert len(p['shards']) <= 7
     assert sorted(t for s in p['shards'] for t in s['tasks']) == sorted(planner.LANES)
     assert all('rtsp' not in s['labels'] for s in p['shards'])
     assert len({s['candidate'] for s in p['shards']}) == min(count, 7)
@@ -53,17 +52,14 @@ def test_standard_lanes_and_memory_admission():
 
 
 @pytest.mark.parametrize('profile', ('http', 'all', 'none'))
-def test_weekly_external_sources_only_use_rtsp_pool(profile):
-    runners = [runner(i) for i in range(9)] + [runner('rtsp', labels=('firmware', 'rtsp'))]
-    p = plan(runners, weekly=True, stream_profile=profile)
+def test_weekly_streams_use_the_default_pool_without_rtsp_runners(profile):
+    p = plan(weekly=True, stream_profile=profile)
     stream = next(s for s in p['shards'] if 'streams' in s['tasks'])
-    assert stream['pool'] == ('default' if profile == 'none' else 'rtsp')
-    for s in p['shards']:
-        if s['pool'] == 'rtsp': assert s['tasks'] == ['streams']
-    assert len(p['shards']) <= 8
-    if profile != 'none':
-        with pytest.raises(ValueError, match='rtsp'):
-            plan(weekly=True, stream_profile=profile)
+    assert stream['pool'] == 'default'
+    assert sum(s['pool'] == 'default' for s in p['shards']) == 6
+    assert sum(s['pool'] == 'llm-16gb' for s in p['shards']) == 2
+    assert len({s['candidate'] for s in p['shards']}) == 8
+    assert all('rtsp' not in s['labels'] for s in p['shards'])
 
 
 def test_busy_fallback_exact_firmware_and_no_online_runner():
@@ -77,16 +73,11 @@ def test_busy_fallback_exact_firmware_and_no_online_runner():
         planner.make_plan([runner(1)], ['rtsp'], 'sha')
 
 
-@pytest.mark.parametrize('status', ('online', 'offline'))
-def test_regular_selector_cannot_match_any_rtsp_registration(status):
-    # Dropping rtsp from required labels is insufficient: the scheduler could
-    # still match a RTSP runner carrying a superset of all candidate labels.
-    blocked = runner('rtsp', status=status,
-                     labels=('firmware', 'regular-only', 'modalix-som-16gig', 'rtsp'))
-    with pytest.raises(ValueError, match='No safe online'):
-        plan([runner(1), blocked])
-    safe = runner(2, labels=('firmware', 'non-rtsp-pool', 'modalix-som-16gig'))
-    assert all(s['candidate'] == safe['name'] for s in plan([runner(1), blocked, safe])['shards'])
+def test_legacy_rtsp_runner_is_eligible_without_its_label():
+    legacy = runner(1, labels=('firmware', 'modalix-som-16gig', 'rtsp'))
+    p = plan([legacy], weekly=True, stream_profile='all')
+    assert {s['candidate'] for s in p['shards']} == {legacy['name']}
+    assert all('rtsp' not in s['labels'] for s in p['shards'])
 
 
 def test_unready_runner_exclusion_applies_to_full_selector():
@@ -148,6 +139,81 @@ def test_weighted_partition_is_deterministic_and_complete():
     with pytest.raises(ValueError): partitioner.partition(['a', 'a'], {})
 
 
+def test_fixtures_are_prepared_only_for_selected_tests(monkeypatch):
+    calls = []
+
+    def fake_prepare(model_id, variant, output, components=()):
+        calls.append((model_id, variant, tuple(components)))
+        if components:
+            return [f'/fixtures/{model_id}_{variant}_{c}_mpk.tar.gz' for c in components]
+        return f'/fixtures/{model_id}_{variant}_mpk.tar.gz'
+
+    monkeypatch.setattr(partitioner, 'prepare_fixture', fake_prepare)
+    env = {}
+    partitioner.prepare_selected_fixtures(['detr_resnet50_multi_output_test', 'other_test'], env,
+                                          '/tmp')
+    assert calls == [('detr_resnet_50', 'w8a8_mixed', ())]
+    assert env == {'SIMA_DETR_RESNET50_TAR': '/fixtures/detr_resnet_50_w8a8_mixed_mpk.tar.gz'}
+    calls.clear()
+    preset = {'SIMA_DETR_RESNET50_TAR': '/preset.tar.gz'}
+    partitioner.prepare_selected_fixtures(['detr_resnet50_multi_output_test', 'sync_yolov8_test'],
+                                          preset, '/tmp')
+    assert calls == [('yolov8s', 'w8a8', ())]
+    assert preset['SIMA_DETR_RESNET50_TAR'] == '/preset.tar.gz'
+    calls.clear()
+    env = {}
+    partitioner.prepare_selected_fixtures(['rf_detr_small_pipeline_test', 'other_test'], env,
+                                          '/tmp')
+    assert calls == [('rf_detr_small', 'w8a16_w16a16', ('backbone', 'decoder'))]
+    assert env == {
+        'SIMA_RF_DETR_BACKBONE_TAR': '/fixtures/rf_detr_small_w8a16_w16a16_backbone_mpk.tar.gz',
+        'SIMA_RF_DETR_DECODER_TAR': '/fixtures/rf_detr_small_w8a16_w16a16_decoder_mpk.tar.gz',
+    }
+    calls.clear()
+    preset = {'SIMA_RF_DETR_BACKBONE_TAR': '/b.tar.gz', 'SIMA_RF_DETR_DECODER_TAR': '/d.tar.gz'}
+    partitioner.prepare_selected_fixtures(['rf_detr_small_pipeline_test', 'sync_yolov8_test'],
+                                          preset, '/tmp')
+    assert calls == [('yolov8s', 'w8a8', ())]
+    assert preset['SIMA_RF_DETR_BACKBONE_TAR'] == '/b.tar.gz'
+    assert preset['SIMA_RF_DETR_DECODER_TAR'] == '/d.tar.gz'
+
+
+def test_supertonic_fixture_prepares_both_components(monkeypatch):
+    calls = []
+
+    def fake_prepare(model_id, variant, output, components=()):
+        calls.append((model_id, variant, tuple(components)))
+        return [f'/fixtures/{c}_mpk.tar.gz' for c in components]
+
+    monkeypatch.setattr(partitioner, 'prepare_fixture', fake_prepare)
+    env = {}
+    partitioner.prepare_selected_fixtures(['supertonic3_batch2_test'], env, '/tmp')
+    assert calls == [('supertonic_3', 'w8a16_w16a16', ('vector_estimator', 'vocoder'))]
+    assert env == {
+        'SIMA_SUPERTONIC_VECTOR_TAR': '/fixtures/vector_estimator_mpk.tar.gz',
+        'SIMA_SUPERTONIC_VOCODER_TAR': '/fixtures/vocoder_mpk.tar.gz',
+    }
+
+
+def test_model_browser_suite_prepares_only_selected_packages(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(partitioner, 'prepare_fixture',
+                        lambda model_id, variant, output: calls.append((model_id, variant, output)))
+    env = {}
+    partitioner.prepare_model_browser_suite({'model_browser_contract_yolox_s', 'other'}, env, tmp_path)
+    assert calls == [('yolox_s', 'w8a8', tmp_path / 'model-browser-suite')]
+    assert env['SIMA_MODEL_BROWSER_DIR'] == str(tmp_path / 'model-browser-suite')
+
+    calls.clear()
+    preset = {'SIMA_MODEL_BROWSER_DIR': '/preset'}
+    partitioner.prepare_model_browser_suite(set(partitioner.MODEL_BROWSER_SUITE), preset, tmp_path)
+    assert calls == [] and preset == {'SIMA_MODEL_BROWSER_DIR': '/preset'}
+
+    empty = {}
+    partitioner.prepare_model_browser_suite({'other'}, empty, tmp_path)
+    assert calls == [] and empty == {}
+
+
 def test_real_ctest_partition_executes_all_selected_tests(tmp_path):
     # Uses harmless host Python registrations; no aarch64 binary is executed.
     marker = tmp_path / 'executed'
@@ -176,7 +242,12 @@ def test_workflow_guards_and_reruns():
         assert {'plan-devkit-tests', 'test-devkit-shard', 'test-devkit'} <= set(jobs[gate]['needs'])
     assert 'test-devkit' in jobs['promote-latest-tag']['needs']
     steps = {s.get('name'): s for s in shard['steps']}
-    assert "'streams'" in steps['Run declared weekly stream capability profile']['if']
+    stream_test = steps['Run declared weekly stream capability profile']
+    media_setup = steps['Set up Colo media fixtures']
+    assert "'streams'" in stream_test['if']
+    assert media_setup['if'] == stream_test['if']
+    assert shard['steps'].index(media_setup) < shard['steps'].index(stream_test)
+    assert 'vars.SIMANEAT_TEST_' not in (ROOT / '.github/workflows/vulcan-ci.yml').read_text()
     assert "'genai-python'" in steps['Run Python GenAI E2E tests from installed extras']['if']
     assert "'genai-python'" in steps['Prepare GenAI models']['if']
     assert "'python-tutorials'" not in steps['Prepare GenAI models']['if']
@@ -250,6 +321,5 @@ def test_default_selectors_do_not_inherit_memory_or_appliance_labels():
     p = plan(runners)
     for shard in p['shards']:
         assert 'appliance-specific' not in shard['labels']
-        assert 'model-registry' in shard['labels']
+        assert 'rtsp' not in shard['labels']
         assert ('modalix-som-16gig' in shard['labels']) == (shard['pool'] == 'llm-16gb')
-        assert not set(shard['labels']) <= planner.label_set(runners[-1])

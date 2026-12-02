@@ -70,10 +70,11 @@ Palette SDK 3.0 以降では、`sima-cli sdk setup` がコンテナー環境に 
 - `SIMA_GST_POLL_SLICE_MS=<ms>` — アプリシンクからのデータ取得に使用するポーリング間隔（デフォルトは200ミリ秒）。
 - 推奨される API 設定項目：
   - `ValidateOptions.preroll_timeout_ms` — validate() のプリロールタイムアウト。
-  - `RunOptions.input_timeout_ms` — build()/run() の入力モードにおけるタイムアウト時間。
+  - `RunOptions.input_timeout_ms` — 入力モードの `Graph::run()` と、シードを渡すビルドの対応する事前検証での出力待機時間。
+  - `Run::run(..., timeout_ms)` / `Model::run(..., timeout_ms)` — 呼び出しごとの出力待機時間。`Run::pull(-1)` と同様に、`-1` は無制限です。
 - 従来のフォールバック環境変数は、オプションを渡せない場合にのみ使用してください。
   - `SIMA_GST_VALIDATE_TIMEOUT_MS=<ms>` — validate() のタイムアウト時間（デフォルトは 2000/10000）。
-  - `SIMA_GST_RUN_INPUT_TIMEOUT_MS=<ms>` — run() 関数の入力タイムアウト時間（デフォルトは 10000 ミリ秒）。
+  - `SIMA_GST_RUN_INPUT_TIMEOUT_MS=<ms>` — 上記の `Graph::run()` / 事前検証の出力待機に対するフォールバック（デフォルトは 10000 ミリ秒）。
 
 ## 診断機能とプローブ
 
@@ -108,7 +109,6 @@ Palette SDK 3.0 以降では、`sima-cli sdk setup` がコンテナー環境に 
 - `SIMA_INPUTSTREAM_DEBUG=1` — 詳細な InputStream ログ。
 - `SIMA_INPUTSTREAM_WARN=1` — InputStream イベントに関する警告。
 - `SIMA_INPUTSTREAM_POLL_MS=<ms>` — InputStream のポーリング間隔（デフォルトは 50 ミリ秒）。
-- `SIMA_INPUTSTREAM_DOT_ON_TIMEOUT=1` — タイムアウト時に DOT をダンプします。
 - `SIMA_INPUTSTREAM_META_DEBUG=1` — GstSimaMeta の詳細をログに出力します。
 - `SIMA_INPUTSTREAM_ALLOC_DEBUG=1` — メモリ割り当てデバッグ。
 - `SIMA_INPUTSTREAM_PUSH_TIMING=1` — プッシュタイミングのログ。
@@ -168,9 +168,8 @@ ProcessCVU ステージはデフォルトで Runtime の `neatkernelrunner` を�
 
 - `SIMA_TEST_PACKAGE_INVENTORY=<absolute-path>` — 選択して検証した配布アーカイブから `tools/ci/verify_core_dist.py --write-package-inventory` で生成する、期待するパッケージ制御情報とペイロード識別情報です。インストール済み DevKit のパッケージインベントリテストで必要です。`dpkg` をプライベートプレフィックスへ向けるものでも、インストール結果レポートでもありません。
 - `SIMA_TEST_PLATFORM_BASELINE=<absolute-path>` — `tools/ci/verify_core_dist.py --capture-platform-baseline` で**インストール前**に取得した、ネイティブプラットフォームの存在・不在、パッケージ識別情報、OTA の利用可否と識別情報です。インストール済み DevKit のパッケージインベントリテストでは、選択したパッケージインベントリとともに必要です。インストール後の状態からこのベースラインを再生成しないでください。
-- `SIMA_RUN_MNIST_PREPROC_CHANNELS1=1` — 長時間の MNIST 前処理精度テストを有効にします。単にスキップを抑制するために設定せず、フィクスチャの検証後に `tools/ci/prepare_weekly_fixtures.py` から値を取得してください。ローカルランチャーは `--environment-json` を使い、CI は同じマッピングを `--github-env` で受け取ります。
 
-フィクスチャグループの選択とインストール済みパッケージのプロファイルについては、[テスト要件](../../develop-apps/contribute/build-test/test_requirements.md)を参照してください。
+インストール済みパッケージのプロファイルについては、[テスト要件](../../develop-apps/contribute/build-test/test_requirements.md)を参照してください。
 
 ## PCIe ホストとカードの状態
 

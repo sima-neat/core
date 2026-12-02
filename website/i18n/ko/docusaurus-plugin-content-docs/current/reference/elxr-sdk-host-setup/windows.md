@@ -10,12 +10,12 @@ sidebar_position: 2
 
 - Windows 11 호스트.
 - [WSL](https://learn.microsoft.com/en-us/windows/wsl/install)이 설치되었고 정상적으로 작동합니다.
-- WSL 내부에 설치된 Docker 엔진입니다.
+- WSL 내부에 설치된 Docker 엔진 %%dependency.docker.minimum%% 이상입니다. 버전은 `docker --version`으로 확인할 수 있습니다.
 - `sima-cli`가 WSL 내부에 설치되었습니다.
 
 ## WSL에서 시작하세요.
 
-WSL Linux 배포판 내에서 Palette SDK 명령을 실행하세요. PowerShell 또는 명령 프롬프트에서 실행하지 마세요. 여기에는 `sima-cli neat install sdk@%%release.sdk_channel%%`이 포함됩니다.
+WSL Linux 배포판 내에서 Palette SDK 명령을 실행하세요. PowerShell 또는 명령 프롬프트에서 실행하지 마세요. 여기에는 `sima-cli neat install sdk@v%%release.sdk%%`이 포함됩니다.
 
 ## WSL 네트워크 모드
 

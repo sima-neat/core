@@ -11,14 +11,14 @@ SDK with DevKit-Sync.
 
 - Windows 11 host.
 - [WSL](https://learn.microsoft.com/en-us/windows/wsl/install) installed and working.
-- Docker Engine installed inside WSL.
+- Docker Engine %%dependency.docker.minimum%% or later, installed inside WSL. Check the version with `docker --version`.
 - `sima-cli` installed inside WSL.
 
 ## Start from WSL
 
 Run Palette SDK commands from inside your WSL Linux
 distribution, not from PowerShell or Command Prompt. This includes
-`sima-cli neat install sdk@%%release.sdk_channel%%`.
+`sima-cli neat install sdk@v%%release.sdk%%`.
 
 ## WSL network mode
 

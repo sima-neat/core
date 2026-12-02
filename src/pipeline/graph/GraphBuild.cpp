@@ -40,6 +40,7 @@
 #include "pipeline/internal/SyncBuild.h"
 #include "pipeline/internal/TensorUtil.h"
 #include "pipeline/internal/SimaaiGstCompat.h"
+#include "model/internal/ModelFormat.h"
 #include "model/internal/ModelInternal.h"
 #include "model/internal/ModelRouteRetarget.h"
 #include "nodes/sima/Cast.h"
@@ -52,6 +53,7 @@
 #include "builder/OutputSpec.h"
 #include "pipeline/Tensor.h"
 #include "nodes/io/Input.h"
+#include "nodes/io/StillImageInput.h"
 #include "nodes/sima/Preproc.h"
 #include "nodes/common/Output.h"
 
@@ -1795,20 +1797,7 @@ void attach_boundary_probes(GstElement* pipeline, const std::shared_ptr<DiagCtx>
 void drain_bus_into_diag(GstElement* pipeline, const std::shared_ptr<DiagCtx>& diag) {
   if (!pipeline || !diag)
     return;
-  GstBus* bus = gst_element_get_bus(pipeline);
-  if (!bus)
-    return;
-
-  const GstMessageType mask = static_cast<GstMessageType>(GST_MESSAGE_ANY & ~GST_MESSAGE_ERROR);
-  while (GstMessage* msg = gst_bus_pop_filtered(bus, mask)) {
-    std::string line = pipeline_internal::sanitize_gst_diagnostic_text(gst_message_to_string(msg));
-    const char* src = (GST_MESSAGE_SRC(msg) && GST_IS_OBJECT(GST_MESSAGE_SRC(msg)))
-                          ? GST_OBJECT_NAME(GST_MESSAGE_SRC(msg))
-                          : "<unknown>";
-    diag->push_bus(gst_message_type_get_name(GST_MESSAGE_TYPE(msg)), src ? src : "<unknown>", line);
-    gst_message_unref(msg);
-  }
-  gst_object_unref(bus);
+  pipeline_internal::drain_bus(pipeline, diag, "drain_bus_into_diag");
 }
 
 void throw_if_bus_error_local(GstElement* pipeline, const std::shared_ptr<DiagCtx>& diag,
@@ -3169,7 +3158,7 @@ BuildResult build_pipeline_full(const std::vector<std::shared_ptr<Node>>& nodes,
 
 std::vector<std::shared_ptr<Node>>
 session_build_materialize_model_bound_nodes(const std::vector<std::shared_ptr<Node>>& nodes,
-                                            bool sync_mode) {
+                                            bool sync_mode, const InputOptions* seeded_input) {
   struct RequestedPostState {
     internal::ModelLineageBinding binding;
     BoxDecodeType decode_type = BoxDecodeType::Unspecified;
@@ -3264,15 +3253,34 @@ session_build_materialize_model_bound_nodes(const std::vector<std::shared_ptr<No
       ++j;
     }
 
+    const Model& effective_model = *it->second.effective_model;
     std::vector<std::shared_ptr<Node>> replacement;
     switch (binding->stage_role) {
     case internal::ModelLineageStageRole::Preprocess:
-      replacement = internal::ModelAccess::rebuild_preprocess_route_nodes(
-          *it->second.effective_model, sync_mode);
+      // The seed describes the image consumed by Preproc only when it directly follows Input.
+      if (i == 1 && seeded_input && dynamic_cast<const Preproc*>(nodes[i].get()) &&
+          seeded_input->payload_type == PayloadType::Image && seeded_input->caps_override.empty() &&
+          !seeded_input->format.empty()) {
+        const auto configured_format =
+            effective_model.resolved_preprocess_plan().effective.color_convert.input_format;
+        if (configured_format == PreprocessColorFormat::Auto) {
+          replacement = internal::ModelAccess::build_preprocess_nodes_for_input(
+              effective_model, *seeded_input, sync_mode);
+          break;
+        }
+        const auto input_format = seeded_input->format.str();
+        const auto expected_format = internal::preprocess_color_format_name(configured_format);
+        if (input_format != expected_format) {
+          const std::string message = "Input tensor is " + input_format +
+                                      ". Preprocessing expects " + expected_format + ".";
+          throw_session_error_simple(error_codes::kMediaCaps, message);
+        }
+      }
+      replacement =
+          internal::ModelAccess::rebuild_preprocess_route_nodes(effective_model, sync_mode);
       break;
     case internal::ModelLineageStageRole::Infer:
-      replacement =
-          internal::ModelAccess::build_infer_nodes(*it->second.effective_model, sync_mode);
+      replacement = internal::ModelAccess::build_infer_nodes(effective_model, sync_mode);
       break;
     case internal::ModelLineageStageRole::ManualPost:
       break;
@@ -3574,8 +3582,37 @@ static bool has_input_role(const std::vector<std::shared_ptr<Node>>& nodes, Inpu
   return false;
 }
 
+static const StillImageInput* rtsp_still_image(const Node* node, const std::string& where) {
+  if (!node || node->kind() != "StillImageInput")
+    return nullptr;
+  if (const auto* image = dynamic_cast<const StillImageInput*>(node))
+    return image;
+  throw_session_error_simple(error_codes::kPipelineShape,
+                             where + ": recreate the saved StillImageInput from its image path "
+                                     "before calling Graph::run_rtsp().");
+}
+
+const StillImageInput* find_rtsp_still_image(const std::vector<std::shared_ptr<Node>>& nodes,
+                                             const std::string& where) {
+  for (const auto& node : nodes)
+    if (const auto* image = rtsp_still_image(node.get(), where))
+      return image;
+  return nullptr;
+}
+
+void enforce_still_image_source_mode(const Node* node, const std::string& where) {
+  if (rtsp_still_image(node, where))
+    throw_session_error_simple(
+        error_codes::kPipelineShape,
+        where + ": To process this image locally, use groups.image_input() "
+                "(C++: nodes::groups::ImageInputGroup). To serve it over RTSP, use "
+                "still_image_input() with an H.264 RTP output and Graph::run_rtsp().");
+}
+
 void enforce_source_run_mode(const std::vector<std::shared_ptr<Node>>& nodes,
                              const std::string& where) {
+  for (const auto& node : nodes)
+    enforce_still_image_source_mode(node.get(), where);
   if (has_input_role(nodes, InputRole::Push)) {
     throw_session_error_simple(error_codes::kPipelineShape,
                                where + ": Input is present; use run(input) for push pipelines.");

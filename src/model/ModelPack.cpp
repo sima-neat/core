@@ -2549,6 +2549,8 @@ private:
             child_input.upstream_preprocess =
                 last_preprocess_contract(stages, input.upstream_preprocess);
             auto geometry = boxdecode_model_geometry();
+            if (si::box_decode_type_is_sam(compiled_stage.boxdecode->payload.decode_type))
+              geometry = {}; // The SAM canvas comes from the published preprocess facts.
             std::optional<ResizeMode> resize;
             if (model_lineage_ && model_lineage_->base_options.preprocess.enable != AutoFlag::Off &&
                 model_lineage_->base_options.preprocess.resize.enable != AutoFlag::Off) {
@@ -3667,6 +3669,14 @@ ExecutionPlan ModelPack::semantic_execution_plan() const {
   }
   return build_execution_plan_from_mpk_contract(
       *mpk_contract_, pipeline_type_, model_managed_route_flags_, model_managed_post_kinds_);
+}
+
+const pipeline_internal::sima::MpkPluginIoContract* ModelPack::semantic_boxdecode_terminal() const {
+  for (const auto& stage : semantic_execution_plan().post) {
+    if (stage.kind == ExecutionStageKind::BoxDecode)
+      return find_mpk_stage_for_execution_stage(mpk_contract_, stage);
+  }
+  return nullptr;
 }
 
 ExecutionPlan ModelPack::execution_plan() const {

@@ -1,5 +1,7 @@
 #include "nodes/sima/Preproc.h"
+#include "contracts/ConfigurationError.h"
 #include "nodes/sima/internal/ImageTransformPolicy.h"
+#include "nodes/sima/internal/ResizeInterpolation.h"
 
 #include "builder/InputContractConfigurable.h"
 #include "model/internal/ModelInternal.h"
@@ -131,7 +133,7 @@ void require_supported_single_output_handoff(const PreprocOptions& opt) {
   if (opt.single_output_handoff) {
     return;
   }
-  throw std::runtime_error(
+  contracts::throw_invalid_option(
       "Preproc dual-output contract is currently unsupported; use single_output_handoff=true.");
 }
 
@@ -140,8 +142,8 @@ void require_quantized_output_params(const PreprocOptions& opt, const char* wher
     return;
   }
   if (!opt.q_scale.has_value() || !opt.q_zp.has_value()) {
-    throw std::runtime_error(std::string("Preproc: ") + (where ? where : "strict contract") +
-                             " requires explicit q_scale and q_zp for quantized output.");
+    contracts::throw_invalid_option(std::string("Preproc: ") + (where ? where : "strict contract") +
+                                    " requires explicit q_scale and q_zp for quantized output.");
   }
 }
 
@@ -150,7 +152,16 @@ void canonicalize_quantized_output_defaults(PreprocOptions* opt) {
     return;
   }
   if (!opt->q_scale.has_value()) {
-    opt->q_scale = 1.0;
+    if (opt->quantization_step) {
+      const float step = *opt->quantization_step;
+      if (!std::isfinite(step) || step <= 0)
+        throw std::invalid_argument("Preproc quantization_step must be finite and positive");
+      // Populate the existing transport metadata from the authored source
+      // step, not the other way round. Execution still receives that step.
+      opt->q_scale = float(1.0f / step);
+    } else {
+      opt->q_scale = 1.0;
+    }
   }
   if (!opt->q_zp.has_value()) {
     opt->q_zp = 0;
@@ -235,6 +246,9 @@ std::string canonical_preproc_output_dtype_or_throw(const std::string& raw_token
   }
   if (token == "EVXX_BFLOAT16" || token == "BFLOAT16" || token == "BF16") {
     return "EVXX_BFLOAT16";
+  }
+  if (token == "FP16" || token == "FLOAT16" || token == "EVXX_FLOAT16") {
+    return "FP16";
   }
   throw std::runtime_error("Preproc: unsupported output_dtype token '" + raw_token + "'");
 }
@@ -384,6 +398,18 @@ json build_preproc_json(const PreprocOptions& opt) {
   j["q_scale"] = opt.q_scale.value_or(1.0);
   j["channel_mean"] = json::array({mean3[0], mean3[1], mean3[2]});
   j["channel_stddev"] = json::array({std3[0], std3[1], std3[2]});
+  if (opt.resize_mode)
+    j["resize_mode"] = static_cast<int>(*opt.resize_mode);
+  if (opt.shorter_side)
+    j["shorter_side"] = *opt.shorter_side;
+  if (opt.rescale_factor)
+    j["rescale_factor"] = *opt.rescale_factor;
+  if (opt.quantization_step)
+    j["quantization_step"] = *opt.quantization_step;
+  if (opt.color_conversion_placement != PreprocColorConversionPlacement::AfterResize)
+    j["color_conversion_placement"] = static_cast<int>(opt.color_conversion_placement);
+  if (opt.floating_conversion != PreprocFloatingConversion::Legacy)
+    j["floating_conversion"] = static_cast<int>(opt.floating_conversion);
 
   j["input_img_type"] = in_fmt;
   j["output_img_type"] = out_fmt;
@@ -453,10 +479,11 @@ json build_preproc_json(const PreprocOptions& opt) {
 Preproc::Preproc(PreprocOptions opt) : opt_(std::move(opt)) {
   if (opt_.num_buffers_locked) {
     if (opt_.num_buffers != opt_.num_buffers_model) {
-      throw std::runtime_error("Preproc: num_buffers override is not allowed; must match model.");
+      contracts::throw_invalid_option(
+          "Preproc: num_buffers override is not allowed; must match model.");
     }
     if (opt_.num_buffers != 4 && opt_.num_buffers != 1) {
-      throw std::runtime_error(
+      contracts::throw_invalid_option(
           "Preproc: num_buffers must be 4 (async) or 1 (sync) for model pipelines.");
     }
   }
@@ -476,14 +503,15 @@ Preproc::Preproc(PreprocOptions opt) : opt_(std::move(opt)) {
   }
 
   if (!opt_.has_input_shape() || opt_.input_img_type.empty()) {
-    throw std::runtime_error("Preproc: invalid model-managed input contract");
+    contracts::throw_invalid_option("Preproc: invalid model-managed input contract");
   }
   if (!opt_.has_output_shape() || opt_.scaled_width <= 0 || opt_.scaled_height <= 0) {
-    throw std::runtime_error(
+    contracts::throw_invalid_option(
         "Preproc: model-managed preproc requires explicit output/scaled geometry.");
   }
   if (opt_.output_dtype.empty()) {
-    throw std::runtime_error("Preproc: model-managed preproc requires explicit output_dtype.");
+    contracts::throw_invalid_option(
+        "Preproc: model-managed preproc requires explicit output_dtype.");
   }
   if (opt_.input_channels() <= 0) {
     opt_.set_input_shape(compact_shape(
@@ -499,7 +527,7 @@ Preproc::Preproc(PreprocOptions opt) : opt_(std::move(opt)) {
   }
   if (opt_.tessellate) {
     if (!opt_.has_slice_shape()) {
-      throw std::runtime_error("Preproc: tessellate=true requires explicit slice_shape.");
+      contracts::throw_invalid_option("Preproc: tessellate=true requires explicit slice_shape.");
     }
   } else if (tile_geometry_present(opt_)) {
     warn_preproc_option("tile geometry was provided while tessellate=false; it will be ignored.");
@@ -942,33 +970,28 @@ std::shared_ptr<Node> image_node(PreprocOptions options, internal::ImageTransfor
 std::shared_ptr<Node> Resize(ResizeOptions options) {
   if (options.width <= 0 || options.height <= 0 || options.max_input_width < 0 ||
       options.max_input_height < 0 ||
-      (options.fit != ResizeFit::Stretch && options.fit != ResizeFit::Contain) ||
+      (options.fit != ResizeFit::Stretch && options.fit != ResizeFit::Contain &&
+       options.fit != ResizeFit::Cover) ||
       options.pad_value < 0 || options.pad_value > 255)
     throw std::invalid_argument(
         "Resize requires positive output dimensions and valid bounds/padding");
+  if (options.shorter_side && (options.fit != ResizeFit::Cover || *options.shorter_side <= 0 ||
+                               *options.shorter_side > 4096))
+    throw std::invalid_argument("Resize shorter_side requires Cover and a size in 1..4096");
   auto opt = image_options(options.element_name);
+  if (options.fit == ResizeFit::Cover)
+    opt.resize_mode = ResizeMode::Crop;
+  opt.shorter_side = options.shorter_side;
   opt.output_shape = {options.height, options.width, 3};
   opt.scaled_width = options.width;
   opt.scaled_height = options.height;
   opt.dynamic_input_dims = true;
   opt.aspect_ratio = options.fit == ResizeFit::Contain;
   opt.pad_value = options.pad_value;
-  switch (options.interpolation) {
-  case ResizeInterpolation::Nearest:
-    opt.scaling_type = "NEAREST";
-    break;
-  case ResizeInterpolation::Bilinear:
-    opt.scaling_type = "BILINEAR";
-    break;
-  case ResizeInterpolation::Bicubic:
-    opt.scaling_type = "BICUBIC";
-    break;
-  case ResizeInterpolation::BoxAverage:
-    opt.scaling_type = "INTERAREA";
-    break;
-  default:
+  const auto* interpolation = internal::resize_interpolation_token(options.interpolation);
+  if (!interpolation)
     throw std::invalid_argument("Resize: invalid interpolation");
-  }
+  opt.scaling_type = interpolation;
   internal::ImageTransformPolicy policy;
   policy.mode = internal::ImageTransformMode::Resize;
   policy.color = options.color;
@@ -992,14 +1015,18 @@ std::shared_ptr<Node> ColorConvert(ColorConvertOptions options) {
 std::shared_ptr<Node> Normalization(NormalizationOptions options) {
   for (std::size_t i = 0; i < options.mean.size(); ++i)
     if (!std::isfinite(options.mean[i]) || !std::isfinite(options.stddev[i]) ||
-        options.stddev[i] <= 0)
+        (options.rescale_factor ? options.stddev[i] == 0 : options.stddev[i] <= 0))
       throw std::invalid_argument(
-          "Normalization requires finite means and positive finite standard deviations");
+          options.rescale_factor
+              ? "Normalization requires finite means and nonzero finite source divisors"
+              : "Normalization requires finite means and positive finite standard deviations");
   auto opt = image_options(options.element_name);
   opt.normalize = true;
   opt.output_dtype = "BF16";
   opt.channel_mean.assign(options.mean.begin(), options.mean.end());
   opt.channel_stddev.assign(options.stddev.begin(), options.stddev.end());
+  opt.rescale_factor = options.rescale_factor;
+  opt.floating_conversion = options.floating_conversion;
   internal::ImageTransformPolicy policy;
   policy.mode = internal::ImageTransformMode::Normalization;
   return image_node(std::move(opt), std::move(policy));

@@ -131,11 +131,13 @@ bool InputStream::can_pull() const noexcept {
 }
 
 bool InputStream::running() const {
-  return state_ && state_->running.load();
+  const auto state = std::atomic_load_explicit(&state_, std::memory_order_acquire);
+  return state && state->running.load();
 }
 
 bool InputStream::reached_eos() const {
-  return state_ && state_->eos_seen.load();
+  const auto state = std::atomic_load_explicit(&state_, std::memory_order_acquire);
+  return state && state->eos_seen.load();
 }
 
 std::string InputStream::last_error() const {
@@ -185,7 +187,7 @@ std::string InputStream::diagnostics_summary() const {
     return {};
   std::ostringstream oss;
   if (!state_->diag->pipeline_string.empty()) {
-    oss << "Pipeline:\n" << state_->diag->pipeline_string << "\n";
+    oss << "Pipeline:\n" << state_->diag->redacted_pipeline_string() << "\n";
   }
   const std::string boundary = pipeline_internal::boundary_summary(state_->diag);
   if (!boundary.empty())
@@ -249,7 +251,8 @@ void InputStream::set_on_caps_change(std::function<void(const SampleSpec&, const
   state_->on_caps_change = std::move(cb);
 }
 
-void InputStream::start(std::function<void(Sample)> on_output) {
+void InputStream::start(std::function<void(Sample)> on_output,
+                        std::function<void()> on_downstream_eos) {
   if (!state_ || !state_->pipeline) {
     throw std::runtime_error("InputStream::start: stream is closed");
   }
@@ -283,13 +286,11 @@ void InputStream::start(std::function<void(Sample)> on_output) {
   state_->running.store(true);
 
   auto st = state_;
-  st->worker = std::thread([st]() {
+  st->worker = std::thread([st, on_downstream_eos = std::move(on_downstream_eos)]() {
     const int worker_poll_ms = (st->opt.worker_poll_ms > 0) ? st->opt.worker_poll_ms
                                                             : inputstream_worker_poll_ms_default();
-    const int timeout_ms = st->opt.timeout_ms;
     const bool timings = st->timing_enabled;
     auto cb = st->callback;
-    std::int64_t last_output_ns = 0;
     try {
       if (st->use_callbacks && st->appsink) {
         st->cb_handlers = GstAppSinkCallbacks{
@@ -356,6 +357,16 @@ void InputStream::start(std::function<void(Sample)> on_output) {
             sink_eos = gst_app_sink_is_eos(GST_APP_SINK(st->appsink));
           }
           if (eos_seen || sink_eos) {
+            // A queue posts its flow ERROR before forwarding a queued EOS, so one may still be
+            // pending after the bus check above; surface it rather than end as a clean EOS.
+            if (!st->teardown_started.load() && st->pipeline) {
+              GstCallGuard guard(*st);
+              pipeline_internal::throw_if_bus_error(st->pipeline, st->diag, "InputStream::start");
+            }
+            if (on_downstream_eos && st->appsrc && !st->eos_sent.load() &&
+                !st->stop_requested.load() && !st->teardown_started.load()) {
+              on_downstream_eos();
+            }
             st->eos_seen.store(true);
             if (eos_debug_enabled()) {
               const char* pipeline_name =
@@ -365,35 +376,6 @@ void InputStream::start(std::function<void(Sample)> on_output) {
             }
             st->stop_requested.store(true);
             break;
-          }
-          if (timeout_ms > 0) {
-            const std::int64_t last_push_ns = st->last_push_ns.load(std::memory_order_relaxed);
-            if (last_push_ns > 0) {
-              const auto now_tp = std::chrono::steady_clock::now();
-              const std::int64_t now_ns = static_cast<std::int64_t>(
-                  std::chrono::duration_cast<std::chrono::nanoseconds>(now_tp.time_since_epoch())
-                      .count());
-              const std::int64_t last_activity_ns =
-                  (last_output_ns > last_push_ns) ? last_output_ns : last_push_ns;
-              const std::int64_t timeout_ns = static_cast<std::int64_t>(timeout_ms) * 1000000;
-              if (now_ns - last_activity_ns > timeout_ns) {
-                if (inputstream_dot_on_timeout_enabled()) {
-                  pipeline_internal::maybe_dump_dot(st->pipeline, "inputstream_timeout");
-                }
-                const std::string timeout_message =
-                    "No output was received before the input-stream timeout expired.\n\n"
-                    "How to fix:\n"
-                    "- Verify that the source is still producing frames.\n"
-                    "- Increase the timeout if this delay is expected.\n\n"
-                    "Diagnostic ID: runtime.output_timeout";
-                GraphReport report = st->diag ? st->diag->snapshot_basic() : GraphReport{};
-                report.error_code = error_codes::kOutputTimeout;
-                report.repro_note = timeout_message;
-                set_stream_error(*st, report.error_code, timeout_message, std::move(report));
-                st->stop_requested.store(true);
-                break;
-              }
-            }
           }
           continue;
         }
@@ -482,14 +464,6 @@ void InputStream::start(std::function<void(Sample)> on_output) {
                                              .count()),
               std::memory_order_relaxed);
           st->pull_count.fetch_add(1, std::memory_order_relaxed);
-          last_output_ns = static_cast<std::int64_t>(
-              std::chrono::duration_cast<std::chrono::nanoseconds>(t_decode_end.time_since_epoch())
-                  .count());
-        } else {
-          const auto now_tp = std::chrono::steady_clock::now();
-          last_output_ns = static_cast<std::int64_t>(
-              std::chrono::duration_cast<std::chrono::nanoseconds>(now_tp.time_since_epoch())
-                  .count());
         }
         if (cb)
           cb(std::move(out));
