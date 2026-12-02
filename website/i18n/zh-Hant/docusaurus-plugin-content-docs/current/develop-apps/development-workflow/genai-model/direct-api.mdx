@@ -113,6 +113,54 @@ print()
 
 如果使用者關閉請求、變更提示詞，或您的應用程式產生內容時逾時，請呼叫 `cancel()` 以停止串流。
 
+## 重複使用多個提示詞上下文
+
+載入文字或視覺語言模型時，請設定 `max_cache_slots`。同一段對話或同一系統提示詞請使用固定的 `cache_id`。每個請求都要傳送完整的提示詞或訊息記錄。
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+simaai::neat::genai::GenAIModel model(model_dir, {.max_cache_slots = 2});
+const simaai::neat::genai::GenerationRequest navigation{
+    .prompt = "Find a charging station.", .max_new_tokens = 32, .cache_id = "navigation"};
+const simaai::neat::genai::GenerationRequest controls{
+    .prompt = "How do I turn on the defroster?", .max_new_tokens = 32, .cache_id = "vehicle_controls"};
+
+model.run(navigation);
+model.run(controls);
+const auto result = model.run(navigation);
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+options = neat.genai.GenAIModelOptions()
+options.max_cache_slots = 2
+model = neat.genai.GenAIModel(model_dir, options)
+
+for cache_id, prompt in (
+    ("navigation", "Find a charging station."),
+    ("vehicle_controls", "How do I turn on the defroster?"),
+    ("navigation", "Find a charging station."),
+):
+    request = neat.genai.GenerationRequest()
+    request.cache_id = cache_id
+    request.prompt = prompt
+    request.max_new_tokens = 32
+    result = model.run(request)
+```
+
+</CodeTab>
+</CodeTabs>
+
+第三個請求回到 `navigation`，可重複使用相符的提示詞前綴。`cached_prompt_tokens` 是略過的提示詞元數。`cache_created` 表示該請求是否保留新快取。在串流中，請從最後一個樣本讀取這些指標。
+
+預設為一個槽位。省略 `cache_id` 的請求使用未命名的上下文，也計入上限。所有槽位都已指派時，要求新 ID 會引發 `CacheCapacityError`。如果首次請求在儲存可重複使用的狀態前失敗或遭取消，系統會釋放槽位。
+
+生成期間也可用 `cache_count()` 查詢已指派的槽位數。模型閒置時，可用 `remove_cache(cache_id)` 釋放一個 ID，或用 `clear_caches()` 釋放所有 ID。槽位在首次使用時配置裝置記憶體，並保留供重複使用，直到模型銷毀。用 `cache_bytes_per_slot()` 估算目標模型的快取記憶體。使用推測式解碼時，也要預留草稿模型的快取記憶體。
+
 ## 為 VLMs 增加圖片
 
 VLMs 接受文字以及一張或多張圖片。圖片會透過 `GenerationRequest.images` 傳遞，以用於簡單的提示詞，或在您使用聊天記錄時，透過 `ChatMessage.images` 傳遞。
@@ -184,7 +232,7 @@ model.unset_lora()
 </CodeTab>
 </CodeTabs>
 
-配接器名稱必須是單個目錄名稱，而不是路徑。切換操作會等待任何正在進行的生成完成，並在下一個請求之前清除語言模型的快取 token 狀態。動態切換不適用於 ASR、推測式解碼套件，或永久合併的 `LORA_MERGED` 權重。
+轉接器名稱必須是單一目錄名稱。切換會等待執行中的生成完成，使快取詞元失效並保留已指派的快取 ID。ASR、推測式解碼套件或永久合併的 `LORA_MERGED` 權重不支援動態切換。
 
 ## 轉錄音訊
 
@@ -330,7 +378,7 @@ fragment = neat.genai.graphs.vision_language(model, options, "vlm")
 - 使用 `prompt` 或 `messages` 其中之一，不要同時使用。
 - 僅在搭配 `prompt` 時使用 `system_prompt`。
 - 僅透過 `prompt` 直接附加圖片；透過 `ChatMessage.images` 附加每個訊息的圖片。
-- 使用直接圖片或快取圖片其中之一，不要同時使用。
+- 每個提示詞或聊天訊息可使用直接附加的圖片或快取圖片。訊息記錄可在不同訊息中混用兩種圖片，其中最多一個訊息可使用快取圖片。
 - ASR 請求使用音訊欄位，而不是文字或圖片欄位。
 
 對於 Qwen3 或 Gemma 4 E2B/E4B 等推理模型，設定 `GenerationRequest.enable_thinking` 以啟用推理功能。完整的結果將推理過程保留在 `GenerationResult.reasoning` 中，最終答案則保留在 `GenerationResult.text` 中；串流的 `TokenSample` 物件同樣使用 `reasoning` 和 `text`。

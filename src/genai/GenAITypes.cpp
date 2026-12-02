@@ -176,6 +176,10 @@ void GenerationStream::Producer::record_metric(const std::string& metric, double
     impl_.metrics.time_to_first_token_s = value;
   } else if (metric == "tps") {
     impl_.metrics.tokens_per_second = value;
+  } else if (metric == "cached_prompt_tokens") {
+    impl_.metrics.cached_prompt_tokens = static_cast<std::uint32_t>(value);
+  } else if (metric == "cache_created") {
+    impl_.metrics.cache_created = value != 0.0;
   } else if (metric == "FULL") {
     impl_.finish_reason = "length";
   }
@@ -207,7 +211,8 @@ void GenerationStream::Producer::finish(std::string finish_reason,
     if (generated_tokens.has_value()) {
       impl_.metrics.generated_tokens = *generated_tokens;
     }
-    if (!finish_reason.empty() && impl_.finish_reason != "length") {
+    if (finish_reason == "interrupted" ||
+        (!finish_reason.empty() && impl_.finish_reason != "length")) {
       impl_.finish_reason = std::move(finish_reason);
     }
     if (impl_.finish_reason.empty()) {
