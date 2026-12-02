@@ -299,7 +299,8 @@ void validate(const SimaBEVPoolPlanOptions& opt) {
   if (std::any_of(opt.nx.begin(), opt.nx.end(), [](int n) { return n <= 0; }))
     fail("SimaBEVPoolPlan", "every nx cell count must be positive");
   if (opt.format != SimaBEVPoolPlanFormat::V1 && opt.format != SimaBEVPoolPlanFormat::V2)
-    fail("SimaBEVPoolPlan", "format must be V1 or V2");
+    fail("SimaBEVPoolPlan", "format must be V1 or V2; Auto applies only to SimaBEVPool's "
+                            "plan_format");
   if (opt.plan_capacity_bytes < 0)
     fail("SimaBEVPoolPlan", "plan_capacity_bytes must be zero (worst case) or positive");
   narrow_dtype(opt.input_dtype, "SimaBEVPoolPlan", "input_dtype");
@@ -308,9 +309,9 @@ void validate(const SimaBEVPoolPlanOptions& opt) {
 void validate(const SimaBEVPoolOptions& opt) {
   if (std::any_of(opt.cells.begin(), opt.cells.end(), [](int n) { return n <= 0; }))
     fail("SimaBEVPool", "every cell count must be positive");
-  if (opt.plan_format && *opt.plan_format != SimaBEVPoolPlanFormat::V1 &&
-      *opt.plan_format != SimaBEVPoolPlanFormat::V2)
-    fail("SimaBEVPool", "plan_format must be V1, V2 or unset");
+  if (opt.plan_format != SimaBEVPoolPlanFormat::Auto &&
+      opt.plan_format != SimaBEVPoolPlanFormat::V1 && opt.plan_format != SimaBEVPoolPlanFormat::V2)
+    fail("SimaBEVPool", "plan_format must be Auto, V1 or V2");
   const auto valid_storage = [](SimaBEVPoolStorage storage) {
     return storage == SimaBEVPoolStorage::Contiguous || storage == SimaBEVPoolStorage::ChannelsLast;
   };
@@ -347,19 +348,18 @@ bev_pool_plan_header_format(std::span<const std::uint8_t> prefix) {
   }
 }
 
-SimaBEVPoolPlanFormat resolve_bev_pool_plan_format(std::optional<SimaBEVPoolPlanFormat> declared,
+SimaBEVPoolPlanFormat resolve_bev_pool_plan_format(SimaBEVPoolPlanFormat declared,
                                                    std::optional<SimaBEVPoolPlanFormat> plan,
                                                    const std::string& plan_format_source) {
-  if (declared && plan && *declared != *plan) {
-    const std::string want = format_name(*declared), have = format_name(*plan);
-    throw KernelRequestError(
-        "SimaBEVPool: plan_format is " + want + " but " + plan_format_source + " " + have +
-        "; build the plan with SimaBEVPoolPlanOptions.format = " + want +
-        ", or leave SimaBEVPoolOptions.plan_format unset (or set it to " + have + ")");
+  if (declared == SimaBEVPoolPlanFormat::Auto)
+    return plan.value_or(SimaBEVPoolPlanFormat::V2);
+  if (plan && declared != *plan) {
+    const std::string want = format_name(declared), have = format_name(*plan);
+    throw KernelRequestError("SimaBEVPool: plan_format is " + want + " but " + plan_format_source +
+                             " " + have + "; build the plan with SimaBEVPoolPlanOptions.format = " +
+                             want + ", or set SimaBEVPoolOptions.plan_format to Auto or " + have);
   }
-  if (declared)
-    return *declared;
-  return plan.value_or(SimaBEVPoolPlanFormat::V2);
+  return declared;
 }
 
 KernelRequestPlan voxelize_request(const SimaVoxelizeOptions& opt,
@@ -658,9 +658,9 @@ KernelRequestPlan bev_pool_request(const SimaBEVPoolOptions& opt,
   plan.parameters.push_back({"depth_zero_point", static_cast<std::int64_t>(opt.depth_zero_point)});
   plan.parameters.push_back(
       {"context_zero_point", static_cast<std::int64_t>(opt.context_zero_point)});
-  plan.parameters.push_back(
-      {"plan_format", static_cast<std::int64_t>(resolve_bev_pool_plan_format(
-                          opt.plan_format, std::nullopt, "the plan records format"))});
+  if (opt.plan_format == SimaBEVPoolPlanFormat::Auto)
+    fail(node, "plan_format must be resolved to V1 or V2 before the request is formed");
+  plan.parameters.push_back({"plan_format", static_cast<std::int64_t>(opt.plan_format)});
   append_quantization(plan.parameters, opt.quantization);
   // An INT8 sum of codes is real only through both input scales; BF16 sums are
   // real already. Without both scales the output scale is unknown.

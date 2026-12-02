@@ -13,17 +13,22 @@
 #include "nodes/sima/ResizeArgMax.h"
 #include "nodes/sima/SimaVoxelize.h"
 #include "nodes/sima/internal/LidarBevKernelRequests.h"
+#include "pipeline/ErrorCodes.h"
 #include "pipeline/GraphOptions.h"
 #include "pipeline/internal/contract/CompiledNodeContract.h"
 #include "pipeline/internal/contract/CompiledKernelTensor.h"
+#include "pipeline/internal/contract/ContractCompiler.h"
 #include "pipeline/internal/contract/ContractFacts.h"
+#include "pipeline/internal/sima/BevPoolPlanFormat.h"
 #include "pipeline/internal/sima/KernelStageRecipe.h"
+#include "pipeline/internal/sima/SimaPluginStaticManifest.h"
 #include "pipeline/internal/sima/StaticSpecBuilders.h"
 #include "pipeline/internal/TensorUtil.h"
 #include <simaai/scheduler/client/kernel.h>
 #include <gst/gst.h>
 
 #include "support/bevfusion_kernel_reference.h"
+#include "support/cold_contract_gst_init.h"
 #include "test_utils.h"
 
 #include <array>
@@ -32,6 +37,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <variant>
 #include <vector>
 
@@ -791,6 +797,99 @@ CompiledNodeContract strided_producer(const kr::TensorFact& fact) {
   return result;
 }
 
+// Plan formats from a prebuilt plan in the build's inputs (core#1528, from #1568): an Auto pool
+// takes the header's format and V2 without one; an explicit conflict is misconfig.kernel_request.
+void plan_format_contracts() {
+  namespace si = pipeline_internal::sima;
+  sima_test::initialize_cold_contract_gstreamer();
+  const auto fixture = ref::bev_pool_case();
+  const auto v1 = SimaBEVPoolPlanFormat::V1, v2 = SimaBEVPoolPlanFormat::V2;
+  require(fixture.plan.size() > 8 && fixture.plan[4] == 1, "the reference plan is format 1");
+  const auto with_version = [&](std::uint32_t version) {
+    auto plan = fixture.plan;
+    ref::detail::put_u32(plan, 4, version);
+    return plan;
+  };
+  const auto sample = [&](const std::vector<std::uint8_t>& plan) {
+    const auto depth = Tensor::from_vector(ref::to_channels_last(fixture.depth, 2, 2, 2, 3),
+                                           {2, 2, 3, 2}, TensorMemory::CPU);
+    const auto context = Tensor::from_vector(ref::to_channels_last(fixture.context, 2, 16, 2, 3),
+                                             {2, 2, 3, 16}, TensorMemory::CPU);
+    return sample_from_tensors(
+        {depth, context,
+         Tensor::from_vector(plan, {static_cast<std::int64_t>(plan.size())}, TensorMemory::CPU)});
+  };
+  auto pool = fixture.options;
+  require(pool.plan_format == SimaBEVPoolPlanFormat::Auto, "the fixture leaves plan_format Auto");
+  const auto prepared = [&](const std::vector<std::uint8_t>& plan) {
+    const auto ingress = sample(plan);
+    return si::prepared_bev_pool_plan_format(pool, &ingress);
+  };
+  require(prepared(fixture.plan) == v1 && prepared(with_version(2)) == v2 &&
+              prepared(std::vector<std::uint8_t>(228, 0)) == v2 &&
+              prepared(with_version(3)) == v2 &&
+              si::prepared_bev_pool_plan_format(pool, nullptr) == v2,
+          "Auto takes the plan header's format, else V2");
+  pool.plan_format = v1;
+  require(prepared(std::vector<std::uint8_t>(228, 0)) == v1 && prepared(with_version(3)) == v1,
+          "a plan without a recognised header is left to the kernel");
+  for (const auto& [declared, plan, want, have] :
+       {std::tuple{v2, fixture.plan, "V2", "V1"}, std::tuple{v1, with_version(2), "V1", "V2"}}) {
+    pool.plan_format = declared;
+    ContractCompileInput input;
+    input.node_index = 3;
+    input.ingress.ingress_sample = sample(plan);
+    CompiledNodeContract out;
+    std::string error;
+    require(!SimaBEVPool(pool).compile_node_contract(input, &out, &error),
+            std::string("plan_format ") + want + " accepted a format " + have + " plan");
+    require_contains(error,
+                     std::string("plan_format is ") + want +
+                         " but the plan header records format " + have,
+                     "the conflict names both formats");
+    require(out.failure_error_code == error_codes::kKernelRequest,
+            "a format conflict is misconfig.kernel_request, got '" + out.failure_error_code + "'");
+  }
+  // The contract compiler hands that code to Graph::build instead of misconfig.pipeline_shape.
+  {
+    pool.plan_format = v2;
+    ContractCompileInput input;
+    input.ingress.ingress_sample = sample(fixture.plan);
+    pipeline_internal::sima::ManifestBuildDiagnostics diagnostics;
+    (void)compile_node_contracts({nodes::SimaBEVPool(pool)}, input, &diagnostics);
+    require(!diagnostics.errors.empty() && diagnostics.error_code == error_codes::kKernelRequest,
+            "compile_node_contracts carries misconfig.kernel_request, got '" +
+                diagnostics.error_code + "'");
+  }
+  // SimaBEVPoolPlan's default V2 needs the consumer's context channel count.
+  {
+    auto plan_case = ref::bev_pool_plan_case();
+    plan_case.options.format = v2;
+    plan_case.options.context_channels = 0;
+    std::vector<float> c2l, k, aug;
+    for (std::size_t i = 0; i < 2; ++i) {
+      const auto& cal = plan_case.calibration;
+      c2l.insert(c2l.end(), cal.camera2lidar[i].begin(), cal.camera2lidar[i].end());
+      k.insert(k.end(), cal.intrinsics[i].begin(), cal.intrinsics[i].end());
+      aug.insert(aug.end(), cal.img_aug[i].begin(), cal.img_aug[i].end());
+    }
+    const std::vector<float> lidar(plan_case.calibration.lidar_aug.begin(),
+                                   plan_case.calibration.lidar_aug.end());
+    ContractCompileInput input;
+    input.ingress.ingress_sample =
+        sample_from_tensors({Tensor::from_vector(c2l, {2, 4, 4}, TensorMemory::CPU),
+                             Tensor::from_vector(k, {2, 4, 4}, TensorMemory::CPU),
+                             Tensor::from_vector(aug, {2, 4, 4}, TensorMemory::CPU),
+                             Tensor::from_vector(lidar, {4, 4}, TensorMemory::CPU)});
+    CompiledNodeContract out;
+    std::string error;
+    require(!SimaBEVPoolPlan(plan_case.options).compile_node_contract(input, &out, &error) &&
+                out.failure_error_code == error_codes::kKernelRequest,
+            "a V2 plan without context_channels is misconfig.kernel_request");
+    require_contains(error, "needs context_channels", "the refusal names the missing option");
+  }
+}
+
 void resize_argmax_contracts() {
   using Facts = std::vector<kr::TensorFact>;
   // SegFormer-B0 MLA outputs: 150 of 160 stored INT8 channels; BF16 keeps 152.
@@ -894,6 +993,7 @@ int main() {
     scheduler_admission();
     ingress_contracts();
     semantic_contracts();
+    plan_format_contracts();
     resize_argmax_contracts();
   } catch (const std::exception& error) {
     std::cerr << "[FAIL] unit_bevfusion_kernel_nodes_test: " << error.what() << "\n";

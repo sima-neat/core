@@ -1,8 +1,8 @@
-// SimaBEVPool fed by a connected SimaBEVPoolPlan (core#1528, point 1): a camera
-// fragment and an A65 plan fragment joined with graphs::Combine into the pool,
-// through the public Graph/Node/Run API. With plan_format unset the pool takes
-// the joined plan's header format; an explicit format that the header
-// contradicts is a kernel-request error naming both formats.
+// SimaBEVPool fed by a connected SimaBEVPoolPlan (core#1528): a camera fragment and an A65
+// plan fragment joined with graphs::Combine into the pool, through the public Graph/Node/Run
+// API. Choosing V1 on the producer is enough: an Auto pool takes the producer's format at
+// Graph::build. An explicit pool format that conflicts fails Graph::build with
+// misconfig.kernel_request, naming both formats.
 #include "../support/bevfusion_kernel_test_utils.h"
 #include "graphs/Fragments.h"
 
@@ -26,7 +26,7 @@ Joined joined_case() {
   j.plan.options.input_dtype = neat::TensorDType::Int8;
   // The oracle pools through the same plan bytes the joined graph produces.
   j.pool.plan = bt::plan_from_node(j.plan.options, j.plan.calibration);
-  j.pool.options.plan_format.reset();
+  j.pool.options.plan_format = neat::SimaBEVPoolPlanFormat::Auto;
   return j;
 }
 
@@ -112,36 +112,22 @@ void inherits_v1_from_the_joined_plan() {
   run.close();
 }
 
-// The joined segment builds on its first sample, so the refusal can surface at
-// build, push or pull; it must be the kernel-request error either way.
+// Both formats are known before the first frame, so Graph::build itself refuses the graph.
 void refuses_an_explicit_conflicting_format() {
   const auto j = joined_case();
   auto options = j.pool.options;
   options.plan_format = neat::SimaBEVPoolPlanFormat::V2;
   std::string failure;
-  std::optional<neat::Run> run;
   try {
-    run.emplace(joined_graph(j, options).build(bt::run_options()));
-    push_frame(*run, j, 0);
-    neat::Sample output;
-    neat::PullError error;
-    const auto status = run->pull("bev", bt::kTimeoutMs, output, &error);
-    bt::require(status != neat::PullStatus::Ok, "a V1 plan joined into plan_format V2 pooled");
-    failure = "[" + error.code + "] " + error.message + " " + run->last_error();
-  } catch (const bt::Failure&) {
-    if (run)
-      run->close();
-    throw;
+    auto run = joined_graph(j, options).build(bt::run_options());
+    run.close();
   } catch (const std::exception& e) {
     failure = e.what();
-    if (run)
-      failure += std::string(" ") + run->last_error();
   }
-  if (run)
-    run->close();
+  bt::require(!failure.empty(), "Graph::build accepted a V1 producer joined into plan_format V2");
   for (const std::string& needle :
        {std::string(neat::error_codes::kKernelRequest), std::string("plan_format is V2"),
-        std::string("the plan header records format V1")})
+        std::string("the connected SimaBEVPoolPlan has format V1")})
     bt::require(failure.find(needle) != std::string::npos,
                 "joined conflict without '" + needle + "': " + failure);
 }

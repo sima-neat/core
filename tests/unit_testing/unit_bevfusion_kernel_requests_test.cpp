@@ -250,8 +250,15 @@ void bev_pool_plan_request() {
       "camera_intrinsics must be [N,4,4] with the same N", "bev_pool_plan camera mismatch");
 }
 
+// The reference plan is format 1; the Node resolves Auto before it forms a request.
+SimaBEVPoolOptions pool_options() {
+  auto options = ref::bev_pool_case().options;
+  options.plan_format = SimaBEVPoolPlanFormat::V1;
+  return options;
+}
+
 void bev_pool_request() {
-  auto opt = ref::bev_pool_case().options;
+  auto opt = pool_options();
   // Dense NHWC camera outputs [N,fH,fW,D] / [N,fH,fW,C].
   const std::array facts{fact({2, 2, 3, 2}, rt::DType::Int8), fact({2, 2, 3, 16}, rt::DType::Int8),
                          fact({228}, rt::DType::UInt8)};
@@ -274,14 +281,14 @@ void bev_pool_request() {
           "bev_pool bev is channels-last [1,nZ*C,nX,nY]");
   require(scalar<std::int64_t>(plan, "depth_zero_point") == -128 &&
               scalar<std::int64_t>(plan, "context_zero_point") == -5 &&
-              scalar<std::int64_t>(plan, "plan_format") == 2 &&
+              scalar<std::int64_t>(plan, "plan_format") == 1 &&
               scalar<double>(plan, "quantization_multiplier") == 0.0625 &&
               scalar<std::int64_t>(plan, "quantization_zero_point") == 3,
-          "bev_pool parameters (an unset plan_format requests V2)");
-  opt.plan_format = SimaBEVPoolPlanFormat::V1;
-  require(scalar<std::int64_t>(kr::bev_pool_request(opt, facts), "plan_format") == 1,
-          "bev_pool requests an explicit plan_format");
-  opt.plan_format.reset();
+          "bev_pool parameters");
+  auto unresolved = opt;
+  unresolved.plan_format = SimaBEVPoolPlanFormat::Auto;
+  require_throws([&] { kr::bev_pool_request(unresolved, facts); }, "plan_format must be resolved",
+                 "the request needs a resolved plan format");
   // A producer that already publishes logical [N,D,fH,fW] with channels-last
   // strides is the same request.
   const std::array strided{fact({2, 2, 2, 3}, rt::DType::Int8, {12, 1, 6, 2}),
@@ -322,7 +329,7 @@ void bev_pool_request() {
 
 // Singleton dimensions cannot determine logical axis order from strides.
 void bev_pool_logical_axes() {
-  const auto options = ref::bev_pool_case().options;
+  const auto options = pool_options();
   for (const auto geometry :
        {std::array<std::int64_t, 3>{1, 2, 3}, {16, 1, 3}, {16, 2, 1}, {16, 1, 1}, {1, 1, 1}}) {
     const auto [channels, height, width] = geometry;
@@ -406,7 +413,7 @@ void checked_extent_boundaries() {
     }
   }
 
-  auto pool = ref::bev_pool_case().options;
+  auto pool = pool_options();
   pool.cells = {1, 1, 4};
   const std::array channel_overflow{fact({1, 1, 1, 1}, rt::DType::Int8),
                                     fact({1, 1, 1, std::int64_t{1} << 62}, rt::DType::Int8),
@@ -437,7 +444,7 @@ void checked_extent_boundaries() {
                    "tensor or plan extent overflows", "plan point-count multiplication is checked");
   }
 
-  pool = ref::bev_pool_case().options;
+  pool = pool_options();
   for (const bool input : {false, true}) {
     auto invalid = pool;
     (input ? invalid.input_storage : invalid.output_storage) = static_cast<SimaBEVPoolStorage>(-1);
@@ -550,6 +557,7 @@ void bf16_requests() {
 
   // BEVPool: BF16 inputs with two-byte channels-last strides, BF16 or INT8 bev.
   auto pool = ref::bev_pool_case_bf16().options;
+  pool.plan_format = SimaBEVPoolPlanFormat::V1;
   const std::array bf{fact({2, 2, 3, 2}, rt::DType::BFloat16),
                       fact({2, 2, 3, 16}, rt::DType::BFloat16), fact({228}, rt::DType::UInt8)};
   plan = kr::bev_pool_request(pool, bf);
@@ -605,12 +613,12 @@ void bf16_reference_known_answers() {
           "SimaBEVPool BF16 sums in binary32: 1 + 2^-8 + 10 * 2^-30 stays on the tie");
 }
 
-// Plan formats: V2 by default, a plan's own header format when the consumer's is
-// unset, and an explicit conflict refused as a kernel-request error.
+// Plan formats: V2 by default, a plan's own format for an Auto consumer, and an explicit
+// conflict refused as a kernel-request error.
 void bev_pool_plan_formats() {
   require(SimaBEVPoolPlanOptions{}.format == SimaBEVPoolPlanFormat::V2 &&
-              !SimaBEVPoolOptions{}.plan_format,
-          "plans default to V2 and SimaBEVPool's plan_format to unset");
+              SimaBEVPoolOptions{}.plan_format == SimaBEVPoolPlanFormat::Auto,
+          "plans default to V2 and SimaBEVPool's plan_format to Auto");
   const auto header = [](std::uint32_t magic, std::uint32_t version) {
     std::vector<std::uint8_t> bytes(8);
     for (int i = 0; i < 4; ++i) {
@@ -626,12 +634,13 @@ void bev_pool_plan_formats() {
               !kr::bev_pool_plan_header_format(header(0, 1)) &&
               !kr::bev_pool_plan_header_format(std::vector<std::uint8_t>(7, 0)),
           "unknown versions, missing magic and short prefixes are left to the kernel");
-  const auto v1 = SimaBEVPoolPlanFormat::V1, v2 = SimaBEVPoolPlanFormat::V2;
-  require(kr::resolve_bev_pool_plan_format(std::nullopt, std::nullopt, "x") == v2 &&
-              kr::resolve_bev_pool_plan_format(std::nullopt, v1, "x") == v1 &&
+  const auto v1 = SimaBEVPoolPlanFormat::V1, v2 = SimaBEVPoolPlanFormat::V2,
+             automatic = SimaBEVPoolPlanFormat::Auto;
+  require(kr::resolve_bev_pool_plan_format(automatic, std::nullopt, "x") == v2 &&
+              kr::resolve_bev_pool_plan_format(automatic, v1, "x") == v1 &&
               kr::resolve_bev_pool_plan_format(v1, std::nullopt, "x") == v1 &&
               kr::resolve_bev_pool_plan_format(v2, v2, "x") == v2,
-          "declared, else the plan's own, else V2");
+          "declared, else for Auto the plan's own, else V2");
   try {
     (void)kr::resolve_bev_pool_plan_format(v2, v1, "the plan header records format");
     throw std::runtime_error("a conflicting plan format must be refused");
@@ -639,6 +648,7 @@ void bev_pool_plan_formats() {
     require_contains(error.what(), "plan_format is V2 but the plan header records format V1",
                      "the refusal names both formats");
     require_contains(error.what(), "SimaBEVPoolPlanOptions.format = V2", "the refusal's remedy");
+    require_contains(error.what(), "plan_format to Auto or V1", "the consumer's remedy");
   }
 
   // V2 sizes its context caches by C, which the caller supplies.
@@ -762,7 +772,7 @@ void published_quantization() {
   require_throws([&] { kr::pillar_scatter_request(scatter, features); }, "scalar empty-cell",
                  "Scatter cannot fill channel-dependent zero codes with a scalar");
 
-  auto pool = ref::bev_pool_case().options;
+  auto pool = pool_options();
   pool.quantization.multiplier = 0.5f;
   pool.quantization.zero_point = 4;
   std::array inputs{fact({2, 2, 3, 2}, rt::DType::Int8), fact({2, 2, 3, 16}, rt::DType::Int8),

@@ -79,9 +79,9 @@ struct KernelRequestError : std::invalid_argument {
 std::optional<SimaBEVPoolPlanFormat>
 bev_pool_plan_header_format(std::span<const std::uint8_t> prefix);
 
-/// The declared format, else the plan's own, else V2. Throws KernelRequestError naming both
-/// when they differ; `plan_format_source` (e.g. "the plan header records format") leads the plan's.
-SimaBEVPoolPlanFormat resolve_bev_pool_plan_format(std::optional<SimaBEVPoolPlanFormat> declared,
+/// The declared format, or for Auto the plan's own, else V2. Throws KernelRequestError naming
+/// both when they differ; `plan_format_source` (e.g. "the plan header records format") leads.
+SimaBEVPoolPlanFormat resolve_bev_pool_plan_format(SimaBEVPoolPlanFormat declared,
                                                    std::optional<SimaBEVPoolPlanFormat> plan,
                                                    const std::string& plan_format_source);
 
@@ -92,8 +92,7 @@ KernelRequestPlan voxelize_request(const SimaVoxelizeOptions&, std::span<const T
 KernelRequestPlan pillar_scatter_request(const SimaPillarScatterOptions&,
                                          std::span<const TensorFact>);
 KernelRequestPlan bev_pool_plan_request(const SimaBEVPoolPlanOptions&, std::span<const TensorFact>);
-/// Requests resolve_bev_pool_plan_format(options.plan_format); set plan_format to the resolved
-/// format when the plan's own is known.
+/// `plan_format` must already be resolved to V1 or V2 (resolve_bev_pool_plan_format).
 KernelRequestPlan bev_pool_request(const SimaBEVPoolOptions&, std::span<const TensorFact>);
 /// One `[h,w,C]` or `[N,h,w,C]` score tensor -> one dense class map `[H,W]` or `[N,H,W]`.
 KernelRequestPlan resize_argmax_request(const ResizeArgMaxOptions&, std::span<const TensorFact>);

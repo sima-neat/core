@@ -4057,7 +4057,8 @@ NB_MODULE(_pyneat_core, m) {
       .value("TowardNegative", simaai::neat::SimaQuantRounding::TowardNegative);
   nb::enum_<simaai::neat::SimaBEVPoolPlanFormat>(m, "SimaBEVPoolPlanFormat")
       .value("V1", simaai::neat::SimaBEVPoolPlanFormat::V1)
-      .value("V2", simaai::neat::SimaBEVPoolPlanFormat::V2);
+      .value("V2", simaai::neat::SimaBEVPoolPlanFormat::V2)
+      .value("Auto", simaai::neat::SimaBEVPoolPlanFormat::Auto);
   nb::class_<simaai::neat::SimaKernelQuantization>(m, "SimaKernelQuantization")
       .def(nb::init<>())
       .def_rw("multiplier", &simaai::neat::SimaKernelQuantization::multiplier)
@@ -4103,8 +4104,7 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("cells", &simaai::neat::SimaBEVPoolOptions::cells)
       .def_rw("depth_zero_point", &simaai::neat::SimaBEVPoolOptions::depth_zero_point)
       .def_rw("context_zero_point", &simaai::neat::SimaBEVPoolOptions::context_zero_point)
-      .def_rw("plan_format", &simaai::neat::SimaBEVPoolOptions::plan_format,
-              nb::for_setter(nb::arg("plan_format").none()))
+      .def_rw("plan_format", &simaai::neat::SimaBEVPoolOptions::plan_format)
       .def_rw("quantization", &simaai::neat::SimaBEVPoolOptions::quantization)
       .def_rw("input_storage", &simaai::neat::SimaBEVPoolOptions::input_storage)
       .def_rw("output_storage", &simaai::neat::SimaBEVPoolOptions::output_storage)

@@ -92,6 +92,9 @@ def test_bev_pool_plan_options_and_node():
   assert opt.input_dtype == pyneat.TensorDType.BFloat16
   assert opt.format == pyneat.SimaBEVPoolPlanFormat.V1
   assert pyneat.nodes.sima_bev_pool_plan(opt).kind() == "SimaBEVPoolPlan"
+  opt.format = pyneat.SimaBEVPoolPlanFormat.Auto
+  with pytest.raises(ValueError, match="Auto applies only to SimaBEVPool"):
+    pyneat.nodes.sima_bev_pool_plan(opt)
 
 
 def test_bev_pool_options_and_node():
@@ -99,15 +102,15 @@ def test_bev_pool_options_and_node():
   assert opt.input_storage == pyneat.SimaBEVPoolStorage.ChannelsLast
   assert opt.output_storage == pyneat.SimaBEVPoolStorage.ChannelsLast
   assert opt.output_dtype == pyneat.TensorDType.Int8
-  # Unset: the plan's own format, else V2.
-  assert opt.plan_format is None
+  # Auto: the plan's own format, else V2.
+  assert opt.plan_format == pyneat.SimaBEVPoolPlanFormat.Auto
   opt.cells = [256, 256, 1]
   opt.depth_zero_point = -128
   opt.context_zero_point = -5
   opt.plan_format = pyneat.SimaBEVPoolPlanFormat.V1
   assert opt.plan_format == pyneat.SimaBEVPoolPlanFormat.V1
-  opt.plan_format = None
-  assert opt.plan_format is None
+  opt.plan_format = pyneat.SimaBEVPoolPlanFormat.Auto
+  assert opt.plan_format == pyneat.SimaBEVPoolPlanFormat.Auto
   opt.output_storage = pyneat.SimaBEVPoolStorage.Contiguous
   assert list(opt.cells) == [256, 256, 1]
   assert pyneat.nodes.sima_bev_pool(opt).kind() == "SimaBEVPool"
