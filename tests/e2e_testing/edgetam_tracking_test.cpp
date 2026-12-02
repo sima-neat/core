@@ -384,7 +384,6 @@ int main(int argc, char** argv) {
     // read; the decoder's A65 input stage reads the memory attention's CPU-written output.
     Model::Options image_opt;
     image_opt.preprocess.kind = simaai::neat::InputKind::Image;
-    image_opt.preprocess.enable = simaai::neat::AutoFlag::On;
     image_opt.preprocess.resize.enable = simaai::neat::AutoFlag::On;
     image_opt.preprocess.resize.mode = simaai::neat::ResizeMode::Stretch;
     image_opt.preprocess.normalize.enable = simaai::neat::AutoFlag::On;
