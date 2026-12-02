@@ -275,6 +275,25 @@ void packed_view(bool copy_input, int extra_capacity = 0) {
   tensor.strides_bytes[0] = 4;
   require(!tensor.validate(&error), "overlapping rows must fail");
 }
+void rgb_plane_offset_stays_admissible() {
+  constexpr int width = 4, height = 2, pitch = 12, offset = 8;
+  GstBuffer* buffer = gst_buffer_new_allocate(nullptr, offset + height * pitch, nullptr);
+  gsize offsets[GST_VIDEO_MAX_PLANES] = {offset};
+  gint strides[GST_VIDEO_MAX_PLANES] = {pitch};
+  require(gst_buffer_add_video_meta_full(buffer, GST_VIDEO_FRAME_FLAG_NONE, GST_VIDEO_FORMAT_RGB,
+                                         width, height, 1, offsets, strides),
+          "RGB video meta");
+  GstCaps* caps = gst_caps_from_string("video/x-raw,format=RGB,width=4,height=2");
+  GstSample* sample = gst_sample_new(buffer, caps, nullptr, nullptr);
+  const Tensor tensor = from_gst_sample(sample);
+  gst_sample_unref(sample);
+  gst_caps_unref(caps);
+  gst_buffer_unref(buffer);
+  const auto spec = derive_sample_spec_or_throw(sample_from_tensors(TensorList{tensor}));
+  require(tensor.byte_offset == 0 && spec.format == "RGB" && spec.width == width &&
+              spec.height == height,
+          "RGB with a plane offset must remain transferable");
+}
 } // namespace
 int main(int argc, char** argv) {
   gst_init(&argc, &argv);
@@ -311,6 +330,7 @@ int main(int argc, char** argv) {
       rejected = true;
     }
     require(rejected, "unqualified strict codec must fail");
+    rgb_plane_offset_stays_admissible();
     packed_view(false);
     packed_view(true);
     packed_view(true, 21);
