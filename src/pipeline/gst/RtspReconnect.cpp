@@ -4,7 +4,6 @@
 #include "pipeline/internal/GstErrorNormalizer.h"
 
 #include <gst/gst.h>
-#include <gst/rtp/gstrtpbuffer.h>
 
 #include <atomic>
 #include <chrono>
@@ -16,7 +15,6 @@
 namespace simaai::neat::pipeline_internal {
 namespace {
 using Clock = std::chrono::steady_clock;
-constexpr GstClockTime kVideoRtpClockTick = (GST_SECOND + 89999) / 90000;
 
 GQuark controller_key() {
   static const GQuark key = g_quark_from_static_string("neat-rtsp-reconnect");
@@ -29,12 +27,6 @@ GQuark source_bin_key() {
 }
 
 class RtspReconnectController {
-  struct RtpPlaybackClock {
-    guint64 start;
-    guint64 timestamp;
-    int rate;
-  };
-
   struct Source {
     RtspReconnectSource settings;
     GstElement* bin = nullptr;
@@ -49,10 +41,6 @@ class RtspReconnectController {
     gulong pad_added = 0;
     std::atomic<Clock::time_point> last_activity{};
     std::atomic<bool> awaiting_media{false};
-    std::atomic<GstClockTime> playback_stop{GST_CLOCK_TIME_NONE};
-    std::atomic<GstClockTime> frame_period{0};
-    std::atomic<bool> reached_playback_stop{false};
-    std::optional<RtpPlaybackClock> rtp_playback;
     bool failed = false; // Protected by the controller mutex.
     std::atomic<bool> resetting{false};
     std::atomic<bool> exhausted{false};
@@ -153,8 +141,9 @@ public:
             },
             slot.get(), nullptr);
       }
-      const auto probe_types = GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM |
-                               GST_PAD_PROBE_TYPE_EVENT_FLUSH | GST_PAD_PROBE_TYPE_BUFFER;
+      auto probe_types = GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM | GST_PAD_PROBE_TYPE_EVENT_FLUSH;
+      if (spec.interval_sec > 0 && spec.attempts != 0)
+        probe_types |= GST_PAD_PROBE_TYPE_BUFFER;
       slot->boundary_probe =
           gst_pad_add_probe(slot->boundary, static_cast<GstPadProbeType>(probe_types),
                             boundary_probe, slot.get(), nullptr);
@@ -221,61 +210,13 @@ private:
       gst_pad_link(pad, slot.rtp_sink);
   }
 
-  static GstClockTime rtp_playback_position(RtpPlaybackClock& clock, GstBuffer* buffer) {
-    GstRTPBuffer packet = GST_RTP_BUFFER_INIT;
-    if (!gst_rtp_buffer_map(buffer, GST_MAP_READ, &packet))
-      return GST_CLOCK_TIME_NONE;
-    const bool frame_end = gst_rtp_buffer_get_marker(&packet);
-    const auto timestamp = gst_rtp_buffer_get_timestamp(&packet);
-    gst_rtp_buffer_unmap(&packet);
-    const auto position = gst_rtp_buffer_ext_timestamp(&clock.timestamp, timestamp);
-    if (!frame_end || position < clock.start)
-      return GST_CLOCK_TIME_NONE;
-    return gst_util_uint64_scale(position - clock.start, GST_SECOND, clock.rate);
-  }
-
-  static void set_rtp_playback_range(Source& slot, const GstStructure* caps) {
-    slot.rtp_playback.reset();
-    slot.reached_playback_stop.store(false);
-    slot.playback_stop.store(GST_CLOCK_TIME_NONE);
-    guint64 start = 0, stop = 0;
-    guint clock_base = 0;
-    int clock_rate = 0;
-    if (g_strcmp0(gst_structure_get_string(caps, "media"), "video") != 0 ||
-        !gst_structure_get_uint64(caps, "npt-start", &start) ||
-        !gst_structure_get_uint64(caps, "npt-stop", &stop) || !GST_CLOCK_TIME_IS_VALID(stop) ||
-        stop <= start || !gst_structure_get_uint(caps, "clock-base", &clock_base) ||
-        !gst_structure_get_int(caps, "clock-rate", &clock_rate) || clock_rate <= 0)
-      return;
-    guint64 timestamp = GST_CLOCK_TIME_NONE;
-    const auto base = gst_rtp_buffer_ext_timestamp(&timestamp, clock_base);
-    slot.rtp_playback = RtpPlaybackClock{base, timestamp, clock_rate};
-    slot.playback_stop.store(stop - start);
-  }
-
   static GstPadProbeReturn boundary_probe(GstPad*, GstPadProbeInfo* info, gpointer data) {
     auto& slot = *static_cast<Source*>(data);
-    if (slot.owner->stopping_.load() || slot.exhausted.load())
+    if (slot.owner->stopping_.load())
       return GST_PAD_PROBE_OK;
     if (GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER) {
       if (slot.resetting.load())
         return GST_PAD_PROBE_DROP;
-      const auto stop = slot.playback_stop.load();
-      if (GST_CLOCK_TIME_IS_VALID(stop) && !slot.reached_playback_stop.load()) {
-        auto* buffer = GST_PAD_PROBE_INFO_BUFFER(info);
-        const auto pts = slot.rtp_playback ? rtp_playback_position(*slot.rtp_playback, buffer)
-                                           : GST_BUFFER_PTS(buffer);
-        const auto duration = GST_BUFFER_DURATION(buffer);
-        if (GST_CLOCK_TIME_IS_VALID(pts)) {
-          const auto remaining = pts < stop ? stop - pts : 0;
-          // RTSP frames such as MJPEG can carry PTS without a duration.
-          const auto covered =
-              GST_CLOCK_TIME_IS_VALID(duration) ? duration : slot.frame_period.load();
-          // A frame end can round down when converting between RTP and nanoseconds.
-          if (remaining <= covered || remaining - covered <= kVideoRtpClockTick)
-            slot.reached_playback_stop.store(true);
-        }
-      }
       if (slot.awaiting_media.exchange(false)) {
         GstBuffer* buffer = gst_buffer_make_writable(GST_PAD_PROBE_INFO_BUFFER(info));
         GST_BUFFER_FLAG_SET(buffer, GST_BUFFER_FLAG_DISCONT);
@@ -291,47 +232,9 @@ private:
     }
     GstEvent* event = GST_PAD_PROBE_INFO_EVENT(info);
     switch (GST_EVENT_TYPE(event)) {
-    case GST_EVENT_CAPS: {
-      GstCaps* caps = nullptr;
-      gst_event_parse_caps(event, &caps);
-      int numerator = 0, denominator = 0;
-      const auto* structure = gst_caps_get_structure(caps, 0);
-      gst_structure_get_fraction(structure, "framerate", &numerator, &denominator);
-      if (gst_structure_has_name(structure, "application/x-rtp")) {
-        set_rtp_playback_range(slot, structure);
-        if (slot.rtp_playback && numerator <= 0) {
-          if (const char* rate = gst_structure_get_string(structure, "a-framerate")) {
-            char* end = nullptr;
-            const double fps = g_ascii_strtod(rate, &end);
-            if (*end == '\0' && fps > 0 && fps <= G_MAXINT)
-              gst_util_double_to_fraction(fps, &numerator, &denominator);
-          }
-        }
-      }
-      if (numerator > 0) {
-        slot.frame_period.store(gst_util_uint64_scale_round(GST_SECOND, denominator, numerator));
-      } else {
-        slot.frame_period.store(0);
-      }
-      return GST_PAD_PROBE_OK;
-    }
-    case GST_EVENT_SEGMENT: {
-      // Only the depayloader translates the finite RTSP range into a segment stop.
-      slot.reached_playback_stop.store(false);
-      if (slot.rtp_playback)
-        return GST_PAD_PROBE_OK;
-      const GstSegment* segment = nullptr;
-      gst_event_parse_segment(event, &segment);
-      slot.playback_stop.store(segment->format == GST_FORMAT_TIME ? segment->stop
-                                                                  : GST_CLOCK_TIME_NONE);
-      return GST_PAD_PROBE_OK;
-    }
     case GST_EVENT_EOS:
-      if (slot.reached_playback_stop.load() && slot.owner->finish_playback(slot))
-        return GST_PAD_PROBE_OK;
-      if (!slot.resetting.load())
-        slot.owner->failure(slot, "source reached end of stream");
-      return GST_PAD_PROBE_DROP;
+      // The bus handler records transport failures before rtspsrc sends EOS.
+      return slot.owner->finish_source(slot) ? GST_PAD_PROBE_OK : GST_PAD_PROBE_DROP;
     case GST_EVENT_FLUSH_START:
     case GST_EVENT_FLUSH_STOP:
       return slot.resetting.load() ? GST_PAD_PROBE_DROP : GST_PAD_PROBE_OK;
@@ -352,7 +255,7 @@ private:
            code == GST_RESOURCE_ERROR_NOT_FOUND;
   }
 
-  bool finish_playback(Source& source) {
+  bool finish_source(Source& source) {
     {
       std::lock_guard lock(mutex_);
       if (stopping_.load() || source.exhausted.load() || source.resetting.load() || source.failed)
@@ -364,7 +267,7 @@ private:
     if (source.settings.on_closed) {
       PullError ended;
       ended.code = error_codes::kSourceEnded;
-      ended.message = "RTSP playback reached the end of its advertised range";
+      ended.message = "RTSP source reached end of stream";
       source.settings.on_closed(ended);
     }
     return true;
@@ -374,8 +277,18 @@ private:
     auto& slot = *static_cast<Source*>(data);
     auto& owner = *slot.owner;
     const auto type = GST_MESSAGE_TYPE(message);
-    if (!owner.stopping_.load() && (type == GST_MESSAGE_ERROR || type == GST_MESSAGE_WARNING) &&
-        GST_MESSAGE_SRC(message) == GST_OBJECT(slot.source)) {
+    if (owner.stopping_.load() || GST_MESSAGE_SRC(message) != GST_OBJECT(slot.source))
+      return forward_bin_message(bus, message, slot.bin);
+    if (type == GST_MESSAGE_ELEMENT && gst_message_has_name(message, "GstRTSPSrcTimeout")) {
+      // Timeout messages are per RTP stream, including streams we do not consume.
+      g_autoptr(GstCaps) caps = gst_pad_get_current_caps(slot.rtp_sink);
+      guint timed_out_ssrc = 0, selected_ssrc = 0;
+      if (caps &&
+          gst_structure_get_uint(gst_message_get_structure(message), "ssrc", &timed_out_ssrc) &&
+          gst_structure_get_uint(gst_caps_get_structure(caps, 0), "ssrc", &selected_ssrc) &&
+          selected_ssrc == timed_out_ssrc)
+        owner.failure(slot, "RTSP media timed out");
+    } else if (type == GST_MESSAGE_ERROR || type == GST_MESSAGE_WARNING) {
       g_autoptr(GError) error = nullptr;
       g_autofree gchar* debug = nullptr;
       if (type == GST_MESSAGE_ERROR)
@@ -388,9 +301,7 @@ private:
       if (error && error->domain == GST_RESOURCE_ERROR &&
           ((server_closed && error->code == GST_RESOURCE_ERROR_READ) ||
            (type == GST_MESSAGE_ERROR && is_connection_error(error->code)))) {
-        // For finite playback, classify the following EOS after the queued media arrives.
-        if (!server_closed || !GST_CLOCK_TIME_IS_VALID(slot.playback_stop.load()))
-          owner.failure(slot, sanitize_gst_diagnostic_text(error->message));
+        owner.failure(slot, sanitize_gst_diagnostic_text(error->message));
         gst_message_unref(message);
         return GST_BUS_DROP;
       }
@@ -468,10 +379,6 @@ private:
     if (slot.handoff)
       g_object_set(slot.handoff, "leaky", 2, "max-size-buffers", 1U, nullptr);
     gst_element_set_state(slot.bin, GST_STATE_NULL);
-    slot.rtp_playback.reset();
-    slot.playback_stop.store(GST_CLOCK_TIME_NONE);
-    slot.frame_period.store(0);
-    slot.reached_playback_stop.store(false);
     if (slot.handoff)
       g_object_set(slot.handoff, "leaky", 0, nullptr);
     if (stopping_.load())

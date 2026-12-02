@@ -20,6 +20,30 @@ namespace {
 using namespace simaai::neat;
 using namespace std::chrono_literals;
 
+struct RecordingMedia {
+  GstRTSPMedia parent;
+};
+using RecordingMediaClass = GstRTSPMediaClass;
+G_DEFINE_TYPE(RecordingMedia, recording_media, GST_TYPE_RTSP_MEDIA)
+
+void recording_media_init(RecordingMedia*) {}
+
+void recording_media_class_init(RecordingMediaClass* klass) {
+  klass->setup_sdp = [](GstRTSPMedia* self, GstSDPMessage* sdp, GstSDPInfo* info) -> gboolean {
+    if (!GST_RTSP_MEDIA_CLASS(recording_media_parent_class)->setup_sdp(self, sdp, info))
+      return FALSE;
+    auto* media = &g_array_index(sdp->medias, GstSDPMedia, 0);
+    for (guint i = gst_sdp_media_attributes_len(media); i > 0; --i) {
+      if (g_str_equal(gst_sdp_media_get_attribute(media, i - 1)->key, "framerate"))
+        gst_sdp_media_remove_attribute(media, i - 1);
+    }
+    const int fps = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(self), "advertised-fps"));
+    if (fps > 0)
+      gst_sdp_media_add_attribute(media, "framerate", std::to_string(fps).c_str());
+    return TRUE;
+  };
+}
+
 class Publisher {
 public:
   Publisher()
@@ -35,12 +59,15 @@ public:
     g_main_context_unref(context);
   }
 
-  void start(const char* pattern = "smpte", const char* recording = nullptr) {
+  void start(const char* pattern = "smpte", const char* recording = nullptr,
+             int advertised_fps = 0) {
     server = gst_rtsp_server_new();
     gst_rtsp_server_set_service(server, std::to_string(port).c_str());
     GstRTSPMediaFactory* factory = gst_rtsp_media_factory_new();
     std::string launch;
     if (recording) {
+      gst_rtsp_media_factory_set_media_gtype(factory, recording_media_get_type());
+      g_object_set_data(G_OBJECT(factory), "advertised-fps", GINT_TO_POINTER(advertised_fps));
       g_autofree gchar* path = g_strescape(recording, nullptr);
       launch = std::string("( filesrc location=\"") + path +
                "\" ! avidemux ! rtpjpegpay name=pay0 pt=26 )";
@@ -50,17 +77,20 @@ public:
                "! valve name=gate ! jpegenc ! rtpjpegpay name=pay0 pt=26 )";
     }
     gst_rtsp_media_factory_set_launch(factory, launch.c_str());
-    g_signal_connect(factory, "media-configure",
-                     G_CALLBACK(+[](GstRTSPMediaFactory*, GstRTSPMedia* media, gpointer data) {
-                       auto& self = *static_cast<Publisher*>(data);
-                       GstElement* pipeline = gst_rtsp_media_get_element(media);
-                       GstElement* gate = gst_bin_get_by_name(GST_BIN(pipeline), "gate");
-                       gst_object_unref(pipeline);
-                       std::lock_guard<std::mutex> lock(self.mutex);
-                       if (gate)
-                         self.gates.push_back(gate);
-                     }),
-                     this);
+    g_signal_connect(
+        factory, "media-configure",
+        G_CALLBACK(+[](GstRTSPMediaFactory* factory, GstRTSPMedia* media, gpointer data) {
+          auto& self = *static_cast<Publisher*>(data);
+          g_object_set_data(G_OBJECT(media), "advertised-fps",
+                            g_object_get_data(G_OBJECT(factory), "advertised-fps"));
+          GstElement* pipeline = gst_rtsp_media_get_element(media);
+          GstElement* gate = gst_bin_get_by_name(GST_BIN(pipeline), "gate");
+          gst_object_unref(pipeline);
+          std::lock_guard<std::mutex> lock(self.mutex);
+          if (gate)
+            self.gates.push_back(gate);
+        }),
+        this);
     GstRTSPMountPoints* mounts = gst_rtsp_server_get_mount_points(server);
     gst_rtsp_mount_points_add_factory(mounts, "/camera", factory);
     g_object_unref(mounts);
@@ -165,8 +195,8 @@ void transition(Run& run, SourceStatus expected) {
   throw std::runtime_error("missing source transition");
 }
 
-void check_finite_playback() {
-  constexpr int frame_count = 9;
+void check_finite_playback(int advertised_fps, bool cut_short = false) {
+  const int frame_count = cut_short ? 45 : 9;
   gchar* path = nullptr;
   const int fd = g_file_open_tmp("neat-rtsp-recording-XXXXXX", &path, nullptr);
   require(fd >= 0, "could not create temporary RTSP recording");
@@ -192,8 +222,24 @@ void check_finite_playback() {
   require(done && GST_MESSAGE_TYPE(done) == GST_MESSAGE_EOS, "could not write MJPEG recording");
 
   Publisher publisher;
-  publisher.start("smpte", recording.get());
-  const auto check_playback = [](Graph graph) {
+  publisher.start("smpte", recording.get(), advertised_fps);
+  const auto standalone_input = [&](int interval) {
+    Graph graph;
+    graph.add(nodes::RTSPInput(publisher.url(), 200, true, true, "", interval, 1));
+    graph.add(nodes::RTPJpegDepacketize(26));
+    return graph;
+  };
+  if (cut_short) {
+    Graph graph = standalone_input(0);
+    graph.add(nodes::Output("recording", OutputOptions::EveryFrame()));
+    Run run = graph.build();
+    for (int i = 0; i < 3; ++i)
+      frame(run, "recording");
+    publisher.stop();
+    closed(run, "recording", "linear");
+    return;
+  }
+  const auto check_playback = [&](Graph graph) {
     graph.add(nodes::Output("recording", OutputOptions::EveryFrame()));
     Run run = graph.build();
     Sample sample;
@@ -207,12 +253,8 @@ void check_finite_playback() {
     require(!run.poll_source_event(), "finite RTSP playback emitted a recovery event");
   };
   for (const int interval : {0, 1}) {
-    check_playback(source(publisher, interval, 1, 15));
-
-    Graph standalone;
-    standalone.add(nodes::RTSPInput(publisher.url(), 200, true, true, "", interval, 1));
-    standalone.add(nodes::RTPJpegDepacketize(26));
-    check_playback(std::move(standalone));
+    check_playback(source(publisher, interval, 1, -1));
+    check_playback(standalone_input(interval));
   }
 }
 } // namespace
@@ -223,7 +265,9 @@ int main() {
     setenv("SIMA_GST_FLOW_DEBUG", "1", 1);
     simaai::neat::gst_init_once();
     std::cout << "phase=finite-playback\n" << std::flush;
-    check_finite_playback();
+    check_finite_playback(0);
+    check_finite_playback(30);
+    check_finite_playback(0, true);
     Publisher healthy, failing;
     healthy.start();
     failing.start();
