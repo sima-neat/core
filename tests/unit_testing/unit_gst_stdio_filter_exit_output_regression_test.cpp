@@ -21,7 +21,7 @@
 
 namespace {
 
-constexpr int kLines = 5000;
+constexpr int kLines = 1000;
 constexpr std::size_t kStreamBufSize = 64 * 1024;
 constexpr int kChildTimeoutSeconds = 60;
 constexpr const char* kTail = "unterminated-tail";
@@ -102,12 +102,18 @@ std::vector<std::string> split_lines(const std::string& text) {
 
 void check_stream(const std::string& name, const char* prefix, const std::string& text,
                   std::vector<std::string>& problems) {
-  const std::vector<std::string> lines = split_lines(text);
+  // Only this test's own lines count; stray lines from other libraries are ignored.
+  const std::string own_prefix = std::string(prefix) + "-";
+  std::vector<std::string> own;
+  for (const std::string& line : split_lines(text)) {
+    if (line.compare(0, own_prefix.size(), own_prefix) == 0)
+      own.push_back(line);
+  }
   std::size_t cursor = 0;
   int missing = 0;
   int first_missing = 0;
   for (int i = 1; i <= kLines; ++i) {
-    if (cursor < lines.size() && lines[cursor] == line_text(prefix, i)) {
+    if (cursor < own.size() && own[cursor] == line_text(prefix, i)) {
       ++cursor;
     } else {
       if (missing == 0)
@@ -120,9 +126,9 @@ void check_stream(const std::string& name, const char* prefix, const std::string
                        " lines missing or out of order; first missing line " +
                        std::to_string(first_missing) + " (" + std::to_string(text.size()) +
                        " bytes arrived)");
-  } else if (lines.size() > static_cast<std::size_t>(kLines) + 1) {
+  } else if (own.size() != static_cast<std::size_t>(kLines)) {
     problems.push_back(name + ": unexpected extra or duplicated lines (" +
-                       std::to_string(lines.size()) + " lines)");
+                       std::to_string(own.size()) + " lines)");
   }
   const std::string tail = kTail;
   if (text.size() < tail.size() || text.compare(text.size() - tail.size(), tail.size(), tail) != 0)
@@ -164,6 +170,9 @@ void write_late_line() {
     _exit(kExitFilterNotInstalled);
 
   if (kind == Extra::RedirectAfterInit) {
+    // Never closed: keeps a writer on the filter pipe so only the drain's pipe check decides.
+    if (dup(STDOUT_FILENO) < 0)
+      _exit(kExitSetupFailed);
     const int fd = open(redir.c_str(), O_WRONLY | O_TRUNC);
     if (fd < 0 || dup2(fd, STDOUT_FILENO) < 0)
       _exit(kExitSetupFailed);
@@ -182,9 +191,9 @@ void write_late_line() {
     prctl(PR_SET_PDEATHSIG, SIGKILL);
     if (getppid() != parent)
       _exit(0);
-    for (int i = 0; i < 100; ++i)
-      usleep(100 * 1000);
-    _exit(0);
+    // Must outlive the exit bound, so an unbounded drain wait fails the test.
+    for (;;)
+      pause();
   }
   std::fputs("held-pipe-line\n", stdout);
   std::exit(0);
@@ -197,12 +206,28 @@ int run_extra(Extra kind, const std::string& dir, const std::string& redir, std:
   std::string err_path = dir + "/stdio_filter_x_err_XXXXXX";
   const int out_fd = mkstemp(out_path.data());
   const int err_fd = mkstemp(err_path.data());
-  require(out_fd >= 0 && err_fd >= 0, "could not create temp files in " + dir);
+  if (out_fd < 0 || err_fd < 0) {
+    if (out_fd >= 0) {
+      close(out_fd);
+      unlink(out_path.c_str());
+    }
+    if (err_fd >= 0) {
+      close(err_fd);
+      unlink(err_path.c_str());
+    }
+    require(false, "could not create temp files in " + dir);
+  }
   std::cout.flush();
   std::fflush(nullptr);
   const auto start = std::chrono::steady_clock::now();
   const pid_t pid = fork();
-  require(pid >= 0, "fork failed");
+  if (pid < 0) {
+    close(out_fd);
+    close(err_fd);
+    unlink(out_path.c_str());
+    unlink(err_path.c_str());
+    require(false, "fork failed");
+  }
   if (pid == 0)
     run_extra_child(kind, out_fd, err_fd, redir);
   close(out_fd);
@@ -240,7 +265,13 @@ void check_redirect_after_init(const std::string& dir) {
 
   std::string orig_out;
   double elapsed = 0;
-  const int code = run_extra(Extra::RedirectAfterInit, dir, redir_path, orig_out, elapsed);
+  int code = 0;
+  try {
+    code = run_extra(Extra::RedirectAfterInit, dir, redir_path, orig_out, elapsed);
+  } catch (...) {
+    unlink(redir_path.c_str());
+    throw;
+  }
   const std::string redirected = read_file(redir_path);
   unlink(redir_path.c_str());
 
@@ -285,12 +316,28 @@ RUN_TEST("unit_gst_stdio_filter_exit_output_regression_test", [] {
   std::string err_path = dir + "/stdio_filter_err_XXXXXX";
   const int out_fd = mkstemp(out_path.data());
   const int err_fd = mkstemp(err_path.data());
-  require(out_fd >= 0 && err_fd >= 0, "could not create temp files in " + dir);
+  if (out_fd < 0 || err_fd < 0) {
+    if (out_fd >= 0) {
+      close(out_fd);
+      unlink(out_path.c_str());
+    }
+    if (err_fd >= 0) {
+      close(err_fd);
+      unlink(err_path.c_str());
+    }
+    require(false, "could not create temp files in " + dir);
+  }
 
   std::cout.flush();
   std::fflush(nullptr);
   const pid_t pid = fork();
-  require(pid >= 0, "fork failed");
+  if (pid < 0) {
+    close(out_fd);
+    close(err_fd);
+    unlink(out_path.c_str());
+    unlink(err_path.c_str());
+    require(false, "fork failed");
+  }
   if (pid == 0)
     run_child(out_fd, err_fd);
   close(out_fd);

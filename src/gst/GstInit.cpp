@@ -221,12 +221,11 @@ bool should_suppress_verbosity_line(const std::string& line) {
   return false;
 }
 
-// Exit-time view of one stdio filter. Instances are intentionally never freed, so a
-// forwarder thread that outlives a bounded exit wait never touches destroyed objects.
+// Never freed, so a forwarder that outlives the bounded exit wait never touches freed exit
+// state.
 struct StdioFilterExitState {
   int target_fd = -1;
   int orig_fd = -1;
-  bool has_pipe_identity = false;
   dev_t pipe_dev = 0;
   ino_t pipe_ino = 0;
   std::mutex mu;
@@ -275,7 +274,6 @@ StdioFilterExitState* start_stdio_filter(int target_fd,
   if (fstat(target_fd, &st) == 0) {
     state->pipe_dev = st.st_dev;
     state->pipe_ino = st.st_ino;
-    state->has_pipe_identity = true;
   }
 
   threads.emplace_back(std::make_unique<std::thread>([read_fd = fds[0], orig_fd, state]() {
@@ -325,10 +323,8 @@ StdioFilterExitState* start_stdio_filter(int target_fd,
   return state;
 }
 
-// At normal exit the stdio buffers reach the filter pipe only at the very end, so without this
-// handler the process can end before the forwarders copy that output to the original
-// descriptors. Registered at install time so it also runs before this library's statics are
-// destroyed.
+// stdio buffers reach the filter pipe only at the end of exit(); registered at install time so
+// this runs before this library's statics are destroyed.
 void drain_stdio_filters_at_exit() {
   if (getpid() != g_stdio_filter_owner_pid)
     return;
@@ -351,7 +347,7 @@ void drain_stdio_filters_at_exit() {
       continue;
     StdioFilterExitState& s = *state;
     std::lock_guard<std::mutex> lock(s.mu);
-    if (s.finished || !s.has_pipe_identity)
+    if (s.finished)
       continue;
     struct stat st {};
     if (fstat(s.target_fd, &st) == 0 && st.st_dev == s.pipe_dev && st.st_ino == s.pipe_ino) {
@@ -359,7 +355,7 @@ void drain_stdio_filters_at_exit() {
     }
   }
 
-  // Bounded wait with one shared deadline; silent on timeout.
+  // Silent on timeout: exit must neither hang nor print.
   const auto deadline = std::chrono::steady_clock::now() + kStdioFilterExitDrainTimeout;
   for (StdioFilterExitState* state : g_stdio_filter_exit_states) {
     if (!state)
