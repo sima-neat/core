@@ -3,6 +3,8 @@
 #include "model/internal/ModelInternal.h"
 #include "model/internal/ModelPack.h"
 #include "nodes/sima/SimaBoxDecode.h"
+#include "pipeline/ErrorCodes.h"
+#include "pipeline/NeatError.h"
 #include "model_archive_fixture_utils.h"
 #include "test_main.h"
 #include "test_utils.h"
@@ -234,6 +236,24 @@ RUN_TEST(
                                                               0.25, 0.45, 100, "metadata_yolo");
       auto metadata_ssd = simaai::neat::nodes::SimaBoxDecode(simaai::neat::BoxDecodeType::Ssd, 0.30,
                                                              0.60, 100, "metadata_ssd");
+      // The SSD decoder inverts a stretch remap, so an explicit letterbox assertion is refused
+      // before any model is involved, and an explicit stretch is accepted.
+      bool ssd_letterbox_refused = false;
+      try {
+        (void)simaai::neat::nodes::SimaBoxDecode(
+            simaai::neat::BoxDecodeType::Ssd, 0.30, 0.60, 100, "ssd_letterbox", 0, 0, 0, 0,
+            simaai::neat::BoxDecodeTypeOption::Auto, std::nullopt, std::nullopt, std::nullopt,
+            simaai::neat::ResizeMode::Letterbox);
+      } catch (const std::invalid_argument& e) {
+        ssd_letterbox_refused =
+            std::string(e.what()).find("requires a stretch") != std::string::npos;
+      }
+      require(ssd_letterbox_refused, "SSD BoxDecode must refuse a letterbox resize assertion");
+      require(simaai::neat::nodes::SimaBoxDecode(
+                  simaai::neat::BoxDecodeType::Ssd, 0.30, 0.60, 100, "ssd_stretch", 0, 0, 0, 0,
+                  simaai::neat::BoxDecodeTypeOption::Auto, std::nullopt, std::nullopt, std::nullopt,
+                  simaai::neat::ResizeMode::Stretch) != nullptr,
+              "SSD BoxDecode must accept a stretch resize assertion");
       simaai::neat::BoxDecodeOptions superpoint_options(simaai::neat::BoxDecodeType::SuperPoint);
       superpoint_options.superpoint.profile = simaai::neat::SuperPointProfile::A65V1;
       auto metadata_superpoint =
@@ -280,13 +300,12 @@ RUN_TEST(
 
       simaai::neat::Model::Options mismatched_opt = model_opt;
       mismatched_opt.decode_type = simaai::neat::BoxDecodeType::YoloV8;
-      simaai::neat::Model mismatched_model(tar_path, mismatched_opt);
       bool boxdecode_mismatch_rejected = false;
       try {
-        (void)simaai::neat::internal::ModelAccess::build_boxdecode_stage_contract(mismatched_model,
-                                                                                  false);
-      } catch (const std::exception&) {
-        boxdecode_mismatch_rejected = true;
+        simaai::neat::Model mismatched_model(tar_path, mismatched_opt);
+      } catch (const simaai::neat::NeatError& error) {
+        boxdecode_mismatch_rejected =
+            error.report().error_code == simaai::neat::error_codes::kPipelineShape;
       }
       require(boxdecode_mismatch_rejected,
               "explicit BoxDecode must reject a detection decoder for a segmentation MPK "
