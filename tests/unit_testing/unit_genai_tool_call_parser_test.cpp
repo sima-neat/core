@@ -1,6 +1,6 @@
 #include "test_main.h"
 
-#include <sima_lmm/tool_call_parser.hpp>
+#include <sima_lmm/ToolCallParser.hpp>
 
 #include <nlohmann/json.hpp>
 
@@ -19,16 +19,16 @@ std::vector<std::string> collect_content(const std::vector<std::string>& chunks,
   ToolCallStreamParser parser(format);
   std::vector<std::string> content;
   for (const auto& chunk : chunks) {
-    for (auto& event : parser.add(chunk, false)) {
+    for (auto& event : parser.Add(chunk, false)) {
       require(std::holds_alternative<ToolCallStreamParser::Content>(event),
               "expected only content event");
-      content.push_back(std::move(std::get<ToolCallStreamParser::Content>(event).text));
+      content.push_back(std::move(std::get<ToolCallStreamParser::Content>(event).Text));
     }
   }
-  for (auto& event : parser.add("", true)) {
+  for (auto& event : parser.Add("", true)) {
     require(std::holds_alternative<ToolCallStreamParser::Content>(event),
             "expected only content flush event");
-    content.push_back(std::move(std::get<ToolCallStreamParser::Content>(event).text));
+    content.push_back(std::move(std::get<ToolCallStreamParser::Content>(event).Text));
   }
   return content;
 }
@@ -37,16 +37,16 @@ nlohmann::json collect_tool_calls(ToolCallFormat format, const std::vector<std::
   ToolCallStreamParser parser(format);
   nlohmann::json tool_calls = nullptr;
   for (const auto& chunk : chunks) {
-    for (auto& event : parser.add(chunk, false)) {
+    for (auto& event : parser.Add(chunk, false)) {
       require(std::holds_alternative<ToolCallStreamParser::ToolCalls>(event),
               "expected only tool call event");
-      tool_calls = std::move(std::get<ToolCallStreamParser::ToolCalls>(event).calls);
+      tool_calls = std::move(std::get<ToolCallStreamParser::ToolCalls>(event).Calls);
     }
   }
-  for (auto& event : parser.add("", true)) {
+  for (auto& event : parser.Add("", true)) {
     require(std::holds_alternative<ToolCallStreamParser::ToolCalls>(event),
             "expected only tool call flush event");
-    tool_calls = std::move(std::get<ToolCallStreamParser::ToolCalls>(event).calls);
+    tool_calls = std::move(std::get<ToolCallStreamParser::ToolCalls>(event).Calls);
   }
   require(!tool_calls.is_null(), "missing tool call event");
   return tool_calls;
@@ -151,17 +151,17 @@ RUN_TEST(
                                                        "\"arguments\":{\"city\":\"Tokyo\"}}]"}),
           "get_weather", "Tokyo");
 
-      require(simaai::llima::tool_call_format_for_model("vlm-lfm2_vl") == ToolCallFormat::Lfm,
+      require(simaai::llima::GetToolCallFormatForModel("vlm-lfm2_vl") == ToolCallFormat::Lfm,
               "LFM format lookup mismatch");
-      require(simaai::llima::tool_call_special_tokens(ToolCallFormat::Lfm) ==
+      require(simaai::llima::GetToolCallSpecialTokens(ToolCallFormat::Lfm) ==
                   std::vector<std::string>{"<|tool_call_start|>", "<|tool_call_end|>"},
               "LFM special token table mismatch");
-      require(simaai::llima::tool_call_special_tokens(ToolCallFormat::Gemma) ==
+      require(simaai::llima::GetToolCallSpecialTokens(ToolCallFormat::Gemma) ==
                   std::vector<std::string>{"<|tool_call>", "<tool_call|>", "<|\"|>"},
               "Gemma special token table mismatch");
-      require(simaai::llima::tool_call_format_for_model("llm-qwen3") == ToolCallFormat::Qwen,
+      require(simaai::llima::GetToolCallFormatForModel("llm-qwen3") == ToolCallFormat::Qwen,
               "Qwen format lookup mismatch");
-      require(simaai::llima::tool_call_special_tokens(ToolCallFormat::Qwen).empty(),
+      require(simaai::llima::GetToolCallSpecialTokens(ToolCallFormat::Qwen).empty(),
               "Qwen tool tags are visible tokens and must not be preserved");
 
       const auto quoted_brace = collect_tool_calls(
@@ -185,15 +185,15 @@ RUN_TEST(
           {"<tool_call>{\"name\":\"weather\",\"arguments\":{}}</tool_call> more"});
 
       const std::string weather_call = "{\"name\":\"weather\",\"arguments\":{\"city\":\"Tokyo\"}}";
-      require(simaai::llima::try_parse_tool_calls(ToolCallFormat::Llama, weather_call, {"search"})
+      require(simaai::llima::TryParseToolCalls(ToolCallFormat::Llama, weather_call, {"search"})
                   .is_null(),
               "undeclared tool name should be rejected");
-      require(!simaai::llima::try_parse_tool_calls(ToolCallFormat::Llama, weather_call, {"weather"})
+      require(!simaai::llima::TryParseToolCalls(ToolCallFormat::Llama, weather_call, {"weather"})
                    .is_null(),
               "declared tool name should be accepted");
 
       ToolCallStreamParser restricted_parser(ToolCallFormat::Llama, {"search"});
-      const auto rejected_events = restricted_parser.add(weather_call, true);
+      const auto rejected_events = restricted_parser.Add(weather_call, true);
       require(rejected_events.size() == 1U, "rejected call should fall back to content");
       require(std::holds_alternative<ToolCallStreamParser::Content>(rejected_events.at(0)),
               "undeclared streamed tool should be content");

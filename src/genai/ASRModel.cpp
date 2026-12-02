@@ -3,7 +3,7 @@
 #include "genai/internal/ModelOperations.h"
 #include "pipeline/TensorAudio.h"
 
-#include <sima_lmm/whisper_model.hpp>
+#include <sima_lmm/WhisperModel.hpp>
 
 #include <cstdint>
 #include <memory>
@@ -44,7 +44,7 @@ struct ASRModel::Impl {
 
     internal::ensure_llima_runtime_connected();
     whisper_model = std::make_unique<simaai::llima::WhisperModel>(info.root, files);
-    whisper_model->set_performance_summary_enabled(false);
+    whisper_model->SetPerformanceSummaryEnabled(false);
   }
 
   GenerationResult run(const GenerationRequest& request) {
@@ -52,15 +52,15 @@ struct ASRModel::Impl {
     load();
 
     std::lock_guard run_lock(operations);
-    auto transcription = transcribe(request, {.text = [](const std::string&, bool, bool) {}});
+    auto transcription = transcribe(request, {.Text = [](const std::string&, bool, bool) {}});
 
     GenerationResult result;
-    result.text = std::move(transcription.text);
-    result.language = std::move(transcription.language);
-    result.no_speech_prob = transcription.no_speech_prob;
-    result.avg_logprob = transcription.avg_logprob;
-    result.finish_reason = transcription.finish == simaai::llima::FinishReason::Cancelled
-                               ? "interrupted" : "stop";
+    result.text = std::move(transcription.Text);
+    result.language = std::move(transcription.Language);
+    result.no_speech_prob = transcription.NoSpeechProb;
+    result.avg_logprob = transcription.AvgLogprob;
+    result.finish_reason =
+        transcription.Finish == simaai::llima::FinishReason::Cancelled ? "interrupted" : "stop";
     return result;
   }
 
@@ -69,14 +69,14 @@ struct ASRModel::Impl {
   transcribe(const GenerationRequest& request, simaai::llima::StreamCallbacks callbacks,
              std::stop_token stop = {}) {
     const simaai::llima::TranscriptionOptions options{
-        .language = request.language.empty() ? "auto" : request.language,
-        .task = asr_task_name(request.asr_task),
-        .callbacks = std::move(callbacks),
-        .stop = std::move(stop)};
+        .Language = request.language.empty() ? "auto" : request.language,
+        .Task = asr_task_name(request.asr_task),
+        .Callbacks = std::move(callbacks),
+        .Stop = std::move(stop)};
     if (request.audio_file.has_value())
-      return whisper_model->transcribe(*request.audio_file, options);
+      return whisper_model->Transcribe(*request.audio_file, options);
     const PcmAudio audio = tensor_to_pcm_audio(*request.audio);
-    return whisper_model->transcribe_from_pcm(
+    return whisper_model->TranscribeFromPcm(
         std::span<const float>{audio.samples.data(), audio.samples.size()}, audio.sample_rate,
         options);
   }
@@ -128,17 +128,17 @@ GenerationStream ASRModel::stream(const GenerationRequest& request) {
         }
         std::lock_guard run_lock(model->operations, std::adopt_lock);
         simaai::llima::StreamCallbacks callbacks;
-        callbacks.info = [&producer](const std::string& metric, double value) {
+        callbacks.Info = [&producer](const std::string& metric, double value) {
           producer.record_metric(metric, value);
         };
-        callbacks.text = [&producer](const std::string& text, bool stream_end, bool) {
+        callbacks.Text = [&producer](const std::string& text, bool stream_end, bool) {
           producer.record_text(text, stream_end);
         };
         auto transcription = model->transcribe(request, std::move(callbacks), token);
-        producer.finish(transcription.finish == simaai::llima::FinishReason::Cancelled
-                            ? "interrupted" : "stop",
-                        std::optional<std::uint32_t>(0), transcription.language,
-                        transcription.no_speech_prob, transcription.avg_logprob);
+        producer.finish(
+            transcription.Finish == simaai::llima::FinishReason::Cancelled ? "interrupted" : "stop",
+            std::optional<std::uint32_t>(0), transcription.Language, transcription.NoSpeechProb,
+            transcription.AvgLogprob);
       },
       [stop] { stop.request_stop(); });
 }

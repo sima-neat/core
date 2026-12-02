@@ -14,29 +14,29 @@ if(SimaLMM_FOUND)
   unset(SIMANEAT_LLIMA_CLIENT_LINKS CACHE)
   check_cxx_source_compiles([=[
 #include <nlohmann/json.hpp>
-#include <sima_lmm/chat.hpp>
-#include <sima_lmm/vision_language_model.hpp>
-#include <sima_lmm/whisper_model.hpp>
+#include <sima_lmm/Chat.hpp>
+#include <sima_lmm/VisionLanguageModel.hpp>
+#include <sima_lmm/WhisperModel.hpp>
 // This executable is linked, never run. Referencing the public chat and generation methods from main
 // keeps --gc-sections/LTO from discarding the ABI check as unused code.
 int main(int argc, char** argv) {
   if (argc > 1) {
     auto& chat = *reinterpret_cast<simaai::llima::Chat*>(argv[1]);
-    chat.set_messages(nlohmann::ordered_json::array());
-    chat.set_tools(nlohmann::ordered_json::array());
+    chat.SetMessages(nlohmann::ordered_json::array());
+    chat.SetTools(nlohmann::ordered_json::array());
     auto& model = *reinterpret_cast<simaai::llima::VisionLanguageModel*>(argv[0]);
     simaai::llima::GenerationOptions options;
-    options.cache_id = "probe";
-    auto result = model.generate(chat, options);
-    model.remove_cache("probe");
-    model.clear_caches();
+    options.CacheId = "probe";
+    auto result = model.Generate(chat, options);
+    model.RemoveCache("probe");
+    model.ClearCaches();
     auto& whisper = *reinterpret_cast<simaai::llima::WhisperModel*>(argv[0]);
     simaai::llima::TranscriptionOptions transcription;
-    whisper.transcribe(argv[0], transcription);
-    whisper.transcribe_from_pcm({}, 16000, transcription);
-    simaai::llima::VisionLanguageModel candidate(argv[0], {.max_cache_slots = 2});
-    return result.token_ids.empty() && candidate.cache_count() == 0 &&
-            candidate.cache_bytes_per_slot() > 0;
+    whisper.Transcribe(argv[0], transcription);
+    whisper.TranscribeFromPcm({}, 16000, transcription);
+    simaai::llima::VisionLanguageModel candidate(argv[0], {.MaxCacheSlots = 2});
+    return result.TokenIds.empty() && candidate.GetCacheCount() == 0 &&
+            candidate.GetCacheBytesPerSlot() > 0;
   }
   return 0;
 }
