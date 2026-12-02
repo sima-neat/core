@@ -3,6 +3,7 @@
 #include "RunInternal.h"
 
 #include "builder/OutputSpec.h"
+#include "contracts/ConfigurationError.h"
 #include "model/internal/ModelRouteRetarget.h"
 #include "nodes/common/FileInput.h"
 #include "nodes/common/Output.h"
@@ -43,6 +44,7 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <unordered_map>
 #include <vector>
@@ -56,6 +58,19 @@ namespace simaai::neat {
 namespace {
 
 using json = nlohmann::ordered_json;
+
+// nlohmann::json starts with a 512-space indent buffer and doubles it at most once per
+// nesting level, so a larger indent reads past the end of that buffer.
+constexpr int kMaxJsonIndent = 1024;
+
+std::string dump_json(const json& doc, int indent, std::string_view option) {
+  if (indent > kMaxJsonIndent) {
+    contracts::throw_invalid_option(
+        std::string(option) + " " + std::to_string(indent) + " is out of range; use at most " +
+        std::to_string(kMaxJsonIndent) + ", or a negative value for one-line JSON");
+  }
+  return doc.dump(indent);
+}
 
 const char* graph_link_policy_name(GraphLinkPolicy policy) {
   switch (policy) {
@@ -1503,7 +1518,7 @@ std::string run_to_json(const Run& run, const RunExportOptions& opt, std::string
     root["graph"] = graph_topology_to_json(*core);
     root["run"] = opt.include_metrics ? run_metrics_to_json(run, *core, opt) : json::object();
     ensure_graph_topology_from_node_metrics(root);
-    return root.dump(opt.indent);
+    return dump_json(root, opt.indent, "RunExportOptions.indent");
   } catch (const std::exception& e) {
     if (err) {
       *err = std::string("run_to_json failed: ") + e.what();
@@ -1513,7 +1528,8 @@ std::string run_to_json(const Run& run, const RunExportOptions& opt, std::string
 }
 
 std::string MeasureReport::to_json(int indent) const {
-  return measure_report_to_json(*this, true, true, true, true).dump(indent);
+  return dump_json(measure_report_to_json(*this, true, true, true, true), indent,
+                   "MeasureReport::to_json indent");
 }
 
 std::string run_to_json(const Run& run, const MeasureReport& report, const RunExportOptions& opt,
@@ -1574,7 +1590,7 @@ std::string run_to_json(const Run& run, const MeasureReport& report, const RunEx
     run_json["edge_metrics_unattributed"] = measured.at("edge_metrics_unattributed");
     run_json["measurement"] = measured.at("measurement");
     ensure_graph_topology_from_node_metrics(root);
-    return root.dump(opt.indent);
+    return dump_json(root, opt.indent, "RunExportOptions.indent");
   } catch (const std::exception& e) {
     if (err) {
       *err = std::string("run_to_json measured report failed: ") + e.what();

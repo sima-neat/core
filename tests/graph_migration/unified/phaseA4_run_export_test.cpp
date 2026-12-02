@@ -1,6 +1,8 @@
 #include "graph_migration/common/phase3_graph_test_utils.h"
 #include "nodes/io/Input.h"
 #include "nodes/common/Output.h"
+#include "pipeline/ErrorCodes.h"
+#include "pipeline/ExecutionPlan.h"
 #include "pipeline/Graph.h"
 #include "pipeline/RunExport.h"
 #include "test_main.h"
@@ -301,6 +303,26 @@ RUN_TEST("graph_migration_phaseA4_run_export_test", [] {
     require(saw_direct_nested_plugin,
             "measured export should nest plugin metrics with explicit runtime_node_id");
   }
+
+  RunExportOptions wide = opt;
+  wide.indent = 1024;
+  err.clear();
+  const std::string wide_body = run_to_json(run, wide, &err);
+  require(err.empty() && !wide_body.empty(), "run_to_json with indent 1024 failed: " + err);
+  (void)nlohmann::json::parse(wide_body);
+  wide.indent = 1025;
+  err.clear();
+  require(run_to_json(run, wide, &err).empty(), "run_to_json must refuse indent 1025");
+  require_contains(err, "[misconfig.option_out_of_range] RunExportOptions.indent 1025",
+                   "run_to_json indent 1025 error");
+  err.clear();
+  require(run_to_json(run, measured, wide, &err).empty(),
+          "measured run_to_json must refuse indent 1025");
+  require_contains(err, "misconfig.option_out_of_range", "measured run_to_json indent 1025 error");
+  require_neat_error([&] { (void)measured.to_json(1025); }, error_codes::kOptionOutOfRange,
+                     "MeasureReport::to_json indent 1025");
+  require_neat_error([] { (void)ExecutionPlan{}.to_json(1025); }, error_codes::kOptionOutOfRange,
+                     "ExecutionPlan::to_json indent 1025");
 
   const std::filesystem::path path = tmp_path("run_export.neat.graph_run.json");
   std::filesystem::remove(path);

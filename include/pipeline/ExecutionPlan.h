@@ -42,7 +42,7 @@ public:
 
   /// Version of the JSON schema `to_json()` emits.
   int schema_version() const;
-  /// Serialize the plan as JSON; `indent < 0` emits one line.
+  /// Serialize the plan as JSON; `indent < 0` emits one line, and `indent` is at most 1024.
   std::string to_json(int indent = 2) const;
 
 private:

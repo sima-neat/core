@@ -132,7 +132,7 @@ struct RunAutoExportOptions {
   bool include_node_metrics = true;       ///< Include node-level latency rows.
   bool include_plugin_metrics = true;     ///< Include plugin/kernel latency rows when available.
   bool include_empty_node_metrics = true; ///< Keep attributed node rows even before samples arrive.
-  int indent = 2;
+  int indent = 2; ///< Pretty-print indentation, at most 1024; negative emits one-line JSON.
 };
 
 /// Backward-compatible name for the previous graph-run export option spelling.
@@ -536,7 +536,7 @@ struct MeasureReport {
 
   /// Render a compact customer-facing terminal report.
   std::string to_text() const;
-  /// Render the same measured-window report as JSON.
+  /// Render the same measured-window report as JSON; `indent` is at most 1024.
   std::string to_json(int indent = 2) const;
 };
 
