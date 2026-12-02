@@ -193,9 +193,7 @@ void check_finite_playback() {
 
   Publisher publisher;
   publisher.start("smpte", recording.get());
-  for (const int interval : {0, 1}) {
-    Graph graph;
-    graph.add(source(publisher, interval, 1, 15));
+  const auto check_playback = [](Graph graph) {
     graph.add(nodes::Output("recording", OutputOptions::EveryFrame()));
     Run run = graph.build();
     Sample sample;
@@ -207,6 +205,14 @@ void check_finite_playback() {
                 error.code == error_codes::kSourceEnded,
             "finite RTSP playback did not close normally: " + error.message);
     require(!run.poll_source_event(), "finite RTSP playback emitted a recovery event");
+  };
+  for (const int interval : {0, 1}) {
+    check_playback(source(publisher, interval, 1, 15));
+
+    Graph standalone;
+    standalone.add(nodes::RTSPInput(publisher.url(), 200, true, true, "", interval, 1));
+    standalone.add(nodes::RTPJpegDepacketize(26));
+    check_playback(std::move(standalone));
   }
 }
 } // namespace
