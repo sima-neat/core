@@ -23,7 +23,7 @@
 
 これらのオプションは、入力の契約と後処理の動作の両方を設定します。`decode_type`（ここでは`YoloV8`）は、モデルファミリーのデコードパスを選択します。信頼度しきい値は、NMSの前に弱い候補を削除します。NMS IoUしきい値は、重複するバウンディングボックスの結合をどの程度積極的に行うかを制御します。`top_k`は、決定的な下流のコストのために最終的なカウントを制限します。そして、`boxdecode_original_width`/`boxdecode_original_height`は、デコードされた座標をソース画像のピクセルにマッピングします。これらの各項目の調整に関するガイダンスは、以下に示す「実践」にあります。
 
-この YOLO モデルは `[0,1]` の RGB 値を想定しているため、この例では `normalize.enable = On` を設定しています。
+この YOLO モデルは `[0,1]` の RGB 値を想定しているため、この例では `normalize.has_explicit_stats = true` を設定しています。
 
 **C++:** `decode_type`は、`BoxDecodeType::YoloV8` enumを受け取ります。しきい値/NMS/`top_k`の値は、`Model::Options`ではなく、後で`stages::BoxDecodeOptions`を通じて渡されます。
 

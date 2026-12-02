@@ -4677,13 +4677,17 @@ NB_MODULE(_pyneat_core, m) {
 
   nb::class_<simaai::neat::ResizeSpec>(m, "ResizeSpec")
       .def(nb::init<>())
-      .def_rw("enable", &simaai::neat::ResizeSpec::enable)
-      .def_rw("width", &simaai::neat::ResizeSpec::width)
-      .def_rw("height", &simaai::neat::ResizeSpec::height)
+      .def_rw("enable", &simaai::neat::ResizeSpec::enable,
+              "Deprecated in 0.7. Configure the resize policy directly.")
+      .def_rw("width", &simaai::neat::ResizeSpec::width,
+              "Deprecated in 0.7. Leave at zero to use the compiled model's input width.")
+      .def_rw("height", &simaai::neat::ResizeSpec::height,
+              "Deprecated in 0.7. Leave at zero to use the compiled model's input height.")
       .def_rw("mode", &simaai::neat::ResizeSpec::mode)
       .def_rw("pad_value", &simaai::neat::ResizeSpec::pad_value)
       .def_rw("placement", &simaai::neat::ResizeSpec::placement)
-      .def_rw("scaling_type", &simaai::neat::ResizeSpec::scaling_type)
+      .def_rw("scaling_type", &simaai::neat::ResizeSpec::scaling_type,
+              "Deprecated in 0.7. Use resize.interpolation to select a sampler.")
       .def_rw("interpolation", &simaai::neat::ResizeSpec::interpolation,
               nb::for_setter(nb::arg("interpolation").none()))
       .def_rw("shorter_side", &simaai::neat::ResizeSpec::shorter_side,
@@ -4691,7 +4695,8 @@ NB_MODULE(_pyneat_core, m) {
 
   nb::class_<simaai::neat::ColorConvertSpec>(m, "ColorConvertSpec")
       .def(nb::init<>())
-      .def_rw("enable", &simaai::neat::ColorConvertSpec::enable)
+      .def_rw("enable", &simaai::neat::ColorConvertSpec::enable,
+              "Deprecated in 0.7. Set the input and output color formats.")
       .def_rw("input_format", &simaai::neat::ColorConvertSpec::input_format)
       .def_rw("output_format", &simaai::neat::ColorConvertSpec::output_format);
 
@@ -4703,7 +4708,8 @@ NB_MODULE(_pyneat_core, m) {
 
   nb::class_<simaai::neat::NormalizeSpec>(m, "NormalizeSpec")
       .def(nb::init<>())
-      .def_rw("enable", &simaai::neat::NormalizeSpec::enable)
+      .def_rw("enable", &simaai::neat::NormalizeSpec::enable,
+              "Deprecated in 0.7. Configure explicit normalization statistics or a preset.")
       .def_rw("mean", &simaai::neat::NormalizeSpec::mean)
       .def_rw("stddev", &simaai::neat::NormalizeSpec::stddev)
       .def_rw("has_explicit_stats", &simaai::neat::NormalizeSpec::has_explicit_stats);
@@ -4727,10 +4733,13 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("type", &simaai::neat::Transform::type)
       .def_rw("resize", &simaai::neat::Transform::resize)
       .def_rw("color_convert", &simaai::neat::Transform::color_convert)
-      .def_rw("layout_convert", &simaai::neat::Transform::layout_convert)
+      .def_rw("layout_convert", &simaai::neat::Transform::layout_convert,
+              "Deprecated in 0.7. Supply inputs in the layout required by the model.")
       .def_rw("normalize", &simaai::neat::Transform::normalize)
-      .def_rw("quantize", &simaai::neat::Transform::quantize)
-      .def_rw("tessellate", &simaai::neat::Transform::tessellate);
+      .def_rw("quantize", &simaai::neat::Transform::quantize,
+              "Deprecated in 0.7. Use the model package's quantization.")
+      .def_rw("tessellate", &simaai::neat::Transform::tessellate,
+              "Deprecated in 0.7. Use the model package's tile geometry.");
 
   nb::class_<simaai::neat::PreprocessOptions>(m, "PreprocessOptions")
       .def(nb::init<>())
@@ -4741,7 +4750,8 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("input_max_depth", &simaai::neat::PreprocessOptions::input_max_depth)
       .def_rw("resize", &simaai::neat::PreprocessOptions::resize)
       .def_rw("color_convert", &simaai::neat::PreprocessOptions::color_convert)
-      .def_rw("layout_convert", &simaai::neat::PreprocessOptions::layout_convert)
+      .def_rw("layout_convert", &simaai::neat::PreprocessOptions::layout_convert,
+              "Deprecated in 0.7. Supply inputs in the layout required by the model.")
       .def_rw("rescale_factor", &simaai::neat::PreprocessOptions::rescale_factor,
               nb::for_setter(nb::arg("rescale_factor").none()))
       .def_rw("quantization_step", &simaai::neat::PreprocessOptions::quantization_step,
@@ -4750,9 +4760,12 @@ NB_MODULE(_pyneat_core, m) {
               &simaai::neat::PreprocessOptions::color_conversion_placement)
       .def_rw("floating_conversion", &simaai::neat::PreprocessOptions::floating_conversion)
       .def_rw("normalize", &simaai::neat::PreprocessOptions::normalize)
-      .def_rw("quantize", &simaai::neat::PreprocessOptions::quantize)
-      .def_rw("tessellate", &simaai::neat::PreprocessOptions::tessellate)
-      .def_rw("transforms", &simaai::neat::PreprocessOptions::transforms)
+      .def_rw("quantize", &simaai::neat::PreprocessOptions::quantize,
+              "Deprecated in 0.7. Use the model package's quantization.")
+      .def_rw("tessellate", &simaai::neat::PreprocessOptions::tessellate,
+              "Deprecated in 0.7. Use the model package's tile geometry.")
+      .def_rw("transforms", &simaai::neat::PreprocessOptions::transforms,
+              "Deprecated in 0.7. Set resize, color_convert, and normalize directly.")
       .def_rw("preset", &simaai::neat::PreprocessOptions::preset);
 
   nb::class_<simaai::neat::VerboseOptions>(m, "VerboseOptions")

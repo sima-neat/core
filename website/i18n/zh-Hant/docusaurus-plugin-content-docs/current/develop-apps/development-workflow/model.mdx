@@ -79,7 +79,7 @@ outputs = model.output_specs()
 
 | 目標 | 使用的選項 | 備註 |
 |---|---|---|
-| 傳送已解碼的影像輸入 | `preprocess.kind`、`preprocess.preset` 以及特定的預處理欄位，例如調整大小、顏色、佈局、正規化、量化或鑲嵌 | 當您的應用程式傳送像素，且 Neat 應將其調整為模型合約時，請使用此選項。 |
+| 傳送已解碼的影像輸入 | `preprocess.kind`, `preprocess.resize`, `preprocess.color_convert`, `preprocess.normalize`, `preprocess.preset` | 調整大小的目標尺寸、量化與分塊形狀由編譯後的模型提供。 |
 | 提供符合模型公開輸入的張量 | 不設定前處理選項 | 保留所需的 Cast/Quant/Tess 轉接器，包括已調整大小及正規化的 FP32 輸入。 |
 | 解碼偵測輸出 | `decode_type`、`decode_type_option`、`score_threshold`、`nms_iou_threshold`、`top_k`、`num_classes` | 偵測模型需要明確的解碼意圖。 |
 | 保留提取的模型檔案以供檢查 | `cleanup_extracted_model_data = false` | 在偵錯時很有用。對於正常執行，請保留預設值。 |
@@ -196,9 +196,11 @@ model = pyneat.Model(model_path)
 </CodeTab>
 </CodeTabs>
 
-既有的 `preprocess.enable = Off` 設定不會選擇僅執行 MLA，也不會移除 MPK 所需的 Cast/Quant/Tess 轉接器。非空的 `preprocess.transforms` 清單優先於 `Off`。
+既有的 `preprocess.enable = Off` 設定不會選擇僅執行 MLA，也不會移除 MPK 所需的 Cast/Quant/Tess 轉接器。
 
 ### 預處理欄位指南
+
+將 `preprocess.kind` 保留為 `Auto`，即可依影像設定推斷影像輸入。明確指定 `Tensor` 時，載入模型會拒絕影像設定。Core 會套用 MPK 所需的張量轉接器。
 
 `ModelOptions.preprocess` 指明您將提供的輸入類型，以及 Neat 在推理之前可能執行的調整。
 
@@ -209,11 +211,9 @@ model = pyneat.Model(model_path)
 | 限制動態圖像輸入 | `preprocess.input_max_width`、`preprocess.input_max_height`、`preprocess.input_max_depth` |
 | 調整大小、裁剪或使用信箱格式（置中或左上角放置） | `preprocess.resize`、`preprocess.resize.placement` |
 | 轉換 RGB、BGR、NV12、I420 或灰度 | `preprocess.color_convert` |
-| 轉換 HWC、CHW 或其他軸順序 | `preprocess.layout_convert` |
 | 應用平均值/標準差正規化 | `preprocess.normalize` 或 `preprocess.preset` |
-| 在推理之前進行量化 | `preprocess.quantize` |
-| 在推理之前進行鑲嵌 | `preprocess.tessellate` |
-| 使用有序轉換列表進行覆寫 | `preprocess.transforms` |
+
+Core 使用 MPK 的量化參數和圖塊形狀。
 
 設定描述您實際發送的輸入的最小選項集。規格是合約；解析後的預處理計畫是收據。
 

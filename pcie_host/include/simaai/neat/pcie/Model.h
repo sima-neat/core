@@ -94,11 +94,11 @@ enum class BoxDecodeTypeOption {
 struct ModelOptions {
   struct Preprocess {
     struct Resize {
-      /// Whether resize is inferred, explicitly enabled, or disabled.
+      /// @deprecated Since 0.7. Configure the image resize policy or use a preset.
       AutoFlag enable = AutoFlag::Auto;
-      /// Reserved for explicit sizing; must remain zero for model-inferred sizing.
+      /// @deprecated Since 0.7. Leave at zero to use the compiled model's input size.
       int width = 0;
-      /// Reserved for explicit sizing; must remain zero for model-inferred sizing.
+      /// @deprecated Since 0.7. Leave at zero to use the compiled model's input size.
       int height = 0;
       /// Resize geometry used when resize is active.
       ResizeMode mode = ResizeMode::Letterbox;
@@ -109,7 +109,7 @@ struct ModelOptions {
     };
 
     struct ColorConvert {
-      /// Whether color conversion is inferred, explicitly enabled, or disabled.
+      /// @deprecated Since 0.7. Set the input and output formats directly.
       AutoFlag enable = AutoFlag::Auto;
       /// Input image format. Auto uses the model/runtime contract.
       ColorFormat input_format = ColorFormat::Auto;
@@ -118,7 +118,7 @@ struct ModelOptions {
     };
 
     struct Normalize {
-      /// Whether normalization is inferred, explicitly enabled, or disabled.
+      /// @deprecated Since 0.7. Configure explicit statistics or use a preset.
       AutoFlag enable = AutoFlag::Auto;
       /// Named normalization preset. None leaves the model/default configuration unchanged.
       NormalizePreset preset = NormalizePreset::None;

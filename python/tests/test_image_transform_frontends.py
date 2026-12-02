@@ -108,7 +108,7 @@ def test_fixed_preproc_options_are_additive_and_round_trip():
     assert p.color_conversion_placement == pyneat.PreprocColorConversionPlacement.AfterResize
     p.rescale_factor = 1.0 / 255.0
     p.resize.interpolation = pyneat.ResizeInterpolation.BilinearAntialiased
-    p.normalize.enable = pyneat.AutoFlag.On
+    p.normalize.has_explicit_stats = True
     p.normalize.mean = [0.485, 0.456, 0.406]
     p.normalize.stddev = [0.229, 0.224, 0.225]
     p.floating_conversion = pyneat.PreprocFloatingConversion.NearestEven
@@ -143,7 +143,6 @@ def test_fixed_preproc_options_are_additive_and_round_trip():
 def test_model_and_standalone_resize_share_interpolation_enum(name):
     model = pyneat.ModelOptions()
     assert model.preprocess.resize.interpolation is None
-    assert model.preprocess.resize.scaling_type == "BILINEAR"
     sampler = getattr(pyneat.ResizeInterpolation, name)
     model.preprocess.resize.interpolation = sampler
     standalone = pyneat.ResizeOptions()
@@ -151,8 +150,6 @@ def test_model_and_standalone_resize_share_interpolation_enum(name):
     assert model.preprocess.resize.interpolation == standalone.interpolation
     model.preprocess.resize.interpolation = None
     assert model.preprocess.resize.interpolation is None
-    model.preprocess.resize.scaling_type = "NEAREST_NEIGHBOUR"
-    assert model.preprocess.resize.scaling_type == "NEAREST_NEIGHBOUR"
     with pytest.raises(TypeError):
         model.preprocess.resize.interpolation = "BILINEAR_ANTIALIASED"
 

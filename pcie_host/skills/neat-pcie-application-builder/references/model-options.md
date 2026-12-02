@@ -61,13 +61,12 @@ application requires:
 pcie::ModelOptions options;
 options.preprocess.kind = pcie::InputKind::Image;
 options.preprocess.color_convert.input_format = pcie::ColorFormat::BGR;
-options.preprocess.resize.enable = pcie::AutoFlag::On;
-options.preprocess.resize.mode = pcie::ResizeMode::Letterbox;
+options.preprocess.resize.mode = pcie::ResizeMode::Stretch;
 ```
 
 The available controls cover:
 
-- resize enablement, stretch/letterbox/crop mode, padding, and scaling type;
+- stretch/letterbox/crop mode, padding, and scaling type;
 - input/output color format;
 - normalization preset or explicit three-channel mean and standard deviation;
 - optional maximum dynamic input dimensions.
@@ -75,11 +74,9 @@ The available controls cover:
 The public enums expose values used across several fields, but not every combination is supported:
 
 - `preprocess.enable` must be `Auto` or `On`; `Off` is rejected.
-- `preprocess.resize.width` and `height` must remain zero because inference sizing is model-derived.
+- Core detects the resize target resolution from the compiled model.
 - Color-conversion `input_format` can use the declared image formats, but `output_format` is limited
   to `Auto`, `RGB`, or `BGR`.
-- When color conversion is `Off`, both formats must remain `Auto`.
-- When normalization is `Off`, do not set a preset or explicit mean and standard deviation.
 - Any preprocessing request requires `InputKind::Image`. Tensor mode accepts only its default,
   empty preprocessing configuration.
 

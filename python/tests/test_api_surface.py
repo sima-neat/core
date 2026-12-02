@@ -1312,14 +1312,13 @@ def test_mla_group_helper_present_and_accepts_model():
   assert isinstance(pyneat.groups.mla(model), pyneat.Graph)
 
 
-def _resnet_model_with_preproc(*, normalize: pyneat.AutoFlag = pyneat.AutoFlag.On):
+def _resnet_model_with_preproc(*, normalize: bool = True):
   opt = pyneat.ModelOptions()
-  # Force a real Preproc route through explicit planner intent.  When normalize
-  # is disabled, resize=On keeps the route in the Preproc family without relying
-  # on legacy per-stage JSON files.
-  opt.preprocess.normalize.enable = normalize
-  if normalize == pyneat.AutoFlag.Off:
-    opt.preprocess.resize.enable = pyneat.AutoFlag.On
+  if normalize:
+    opt.preprocess.normalize.has_explicit_stats = True
+  else:
+    # Preserve the image route when normalization is unset.
+    opt.preprocess.resize.interpolation = pyneat.ResizeInterpolation.Bilinear
   return pyneat.Model(str(_strict_resnet50_model_path()), opt)
 
 
@@ -1367,8 +1366,8 @@ def test_infer_only_skips_unused_physical_decoder_contract():
   options.num_classes = 37  # Different from the fixture's 80-class export.
   options.preprocess.kind = pyneat.InputKind.Image
   options.preprocess.enable = pyneat.AutoFlag.On
-  options.preprocess.resize.enable = pyneat.AutoFlag.On
-  options.preprocess.normalize.enable = pyneat.AutoFlag.On
+  options.preprocess.resize.interpolation = pyneat.ResizeInterpolation.Bilinear
+  options.preprocess.normalize.has_explicit_stats = True
   model = pyneat.Model(str(_strict_yolo_model_path()), options)
   frame = pyneat.Tensor.from_numpy(np.zeros((640, 640, 3), dtype=np.uint8), copy=True,
                                    image_format=pyneat.PixelFormat.RGB, memory=pyneat.TensorMemory.EV74)
@@ -1409,8 +1408,8 @@ def test_inference_terminal_omits_incompatible_decoder():
   options.inference_terminal.mla_only = True
   options.preprocess.kind = pyneat.InputKind.Image
   options.preprocess.enable = pyneat.AutoFlag.On
-  options.preprocess.resize.enable = pyneat.AutoFlag.On
-  options.preprocess.normalize.enable = pyneat.AutoFlag.On
+  options.preprocess.resize.interpolation = pyneat.ResizeInterpolation.Bilinear
+  options.preprocess.normalize.has_explicit_stats = True
   model = pyneat.Model(str(_strict_yolo_model_path()), options)
   frame = pyneat.Tensor.from_numpy(np.zeros((640, 640, 3), dtype=np.uint8), copy=True,
                                    image_format=pyneat.PixelFormat.RGB, memory=pyneat.TensorMemory.EV74)
@@ -1494,8 +1493,8 @@ def test_graph_describe_backend_includes_sima_box_decode_stage(tmp_path):
   assert "boxdecode" in text
 
 
-def test_model_preproc_normalize_explicit_on_resolves_preproc_semantics(tmp_path):
-  model = _resnet_model_with_preproc(normalize=pyneat.AutoFlag.On)
+def test_model_preproc_explicit_stats_resolve_preproc_semantics():
+  model = _resnet_model_with_preproc()
   pre = pyneat.PreprocOptions(model)
 
   graph = pyneat.Graph()
@@ -1508,11 +1507,10 @@ def test_model_preproc_normalize_explicit_on_resolves_preproc_semantics(tmp_path
   assert pre.normalize is True
 
 
-def test_model_preproc_normalize_false_keeps_pack_quantizer_for_quantized_model_pack(tmp_path):
-  model = _resnet_model_with_preproc(normalize=pyneat.AutoFlag.Off)
+def test_model_preproc_quantizes_raw_pixels_without_normalization():
+  model = _resnet_model_with_preproc(normalize=False)
 
-  # Normalization Off is valid for raw 0-255 models; the stage still quantizes with the
-  # pack's quantizer rather than handing raw bytes to the MLA.
+  # The stage still uses the model package's quantizer for raw 0-255 pixels.
   requirements = model.preprocess_requirements()
   pre = pyneat.PreprocOptions(model)
   assert pre.normalize is False
@@ -1851,8 +1849,8 @@ def test_model_build_requires_explicit_image_semantic_for_image_tensor():
   opt = pyneat.ModelOptions()
   opt.preprocess.kind = pyneat.InputKind.Image
   opt.preprocess.enable = pyneat.AutoFlag.On
-  opt.preprocess.resize.enable = pyneat.AutoFlag.On
-  opt.preprocess.normalize.enable = pyneat.AutoFlag.On
+  opt.preprocess.resize.interpolation = pyneat.ResizeInterpolation.Bilinear
+  opt.preprocess.normalize.has_explicit_stats = True
   model = pyneat.Model(str(model_path), opt)
   tensor = pyneat.Tensor.from_numpy(np.zeros((8, 8, 3), dtype=np.uint8), copy=True)
 

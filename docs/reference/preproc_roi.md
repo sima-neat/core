@@ -21,7 +21,7 @@ C++:
 using namespace simaai::neat;
 
 Model::Options opt;
-opt.preprocess.resize.enable = AutoFlag::On;
+opt.preprocess.resize.interpolation = ResizeInterpolation::Bilinear;
 Model model("/path/to/model.tar.gz", opt);
 
 std::vector<cv::Mat> images = {
@@ -51,7 +51,7 @@ import cv2
 import pyneat
 
 opt = pyneat.ModelOptions()
-opt.preprocess.resize.enable = pyneat.AutoFlag.On
+opt.preprocess.resize.interpolation = pyneat.ResizeInterpolation.Bilinear
 model = pyneat.Model("/path/to/model.tar.gz", opt)
 
 images = [
@@ -80,21 +80,18 @@ for i, tensor in enumerate(out):
 
 ## Configure resize, letterbox, and normalization
 
-ROI-list Preproc uses the same model preprocessing options as full-frame Preproc.
+ROI-list Preproc uses the same model preprocessing options as full-frame Preproc. Core automatically detects the resize target resolution from the compiled model.
 
 C++:
 
 ```cpp
 Model::Options opt;
-opt.preprocess.resize.width = 640;
-opt.preprocess.resize.height = 640;
 opt.preprocess.resize.mode = ResizeMode::Letterbox;
 opt.preprocess.resize.pad_value = 114;
-opt.preprocess.resize.scaling_type = "BILINEAR";
-opt.preprocess.normalize.enable = AutoFlag::On;
+opt.preprocess.resize.interpolation = ResizeInterpolation::Bilinear;
+opt.preprocess.normalize.has_explicit_stats = true;
 opt.preprocess.normalize.mean = {0.0f, 0.0f, 0.0f};
 opt.preprocess.normalize.stddev = {1.0f, 1.0f, 1.0f};
-opt.preprocess.tessellate.enable = AutoFlag::Auto;
 
 Model model("/path/to/model.tar.gz", opt);
 TensorList out = stages::Preproc(images, model, rois);
@@ -104,15 +101,12 @@ Python:
 
 ```python
 opt = pyneat.ModelOptions()
-opt.preprocess.resize.width = 640
-opt.preprocess.resize.height = 640
 opt.preprocess.resize.mode = pyneat.ResizeMode.Letterbox
 opt.preprocess.resize.pad_value = 114
-opt.preprocess.resize.scaling_type = "BILINEAR"
-opt.preprocess.normalize.enable = pyneat.AutoFlag.On
+opt.preprocess.resize.interpolation = pyneat.ResizeInterpolation.Bilinear
+opt.preprocess.normalize.has_explicit_stats = True
 opt.preprocess.normalize.mean = [0.0, 0.0, 0.0]
 opt.preprocess.normalize.stddev = [1.0, 1.0, 1.0]
-opt.preprocess.tessellate.enable = pyneat.AutoFlag.Auto
 
 model = pyneat.Model("/path/to/model.tar.gz", opt)
 out = pyneat.stages.preproc(
@@ -123,7 +117,7 @@ out = pyneat.stages.preproc(
 )
 ```
 
-Supported `scaling_type` tokens are `BILINEAR`, `NEAREST_NEIGHBOUR`, `BICUBIC`, `INTERAREA`, and `NO_SCALING`. `NEAREST_NEIGHBOR` and `INTER_AREA` are accepted aliases.
+Choose the sampler with `preprocess.resize.interpolation`.
 
 ## Batch semantics
 

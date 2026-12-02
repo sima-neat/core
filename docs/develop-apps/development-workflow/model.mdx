@@ -79,7 +79,7 @@ Start with default `ModelOptions`. Add options only when the model contract or i
 
 | Goal | Options to use | Notes |
 | --- | --- | --- |
-| Send decoded image input | `preprocess.kind`, `preprocess.preset`, and specific preprocess fields such as resize, color, layout, normalize, quantize, or tessellate | Use this when your app sends pixels and Neat should adapt them to the model contract. |
+| Send decoded image input | `preprocess.kind`, `preprocess.resize`, `preprocess.color_convert`, `preprocess.normalize`, `preprocess.preset` | The compiled model supplies the resize target, quantization, and tile geometry. |
 | Supply tensors matching the model's public inputs | Leave preprocessing options unset | Preserves required Cast/Quant/Tess adapters, including for resized, normalized FP32 inputs. |
 | Decode detection output | `decode_type`, `decode_type_option`, `score_threshold`, `nms_iou_threshold`, `top_k`, `num_classes` | Detection models need explicit decode intent. |
 | Keep extracted model files for inspection | `cleanup_extracted_model_data = false` | Useful while debugging. Leave the default for normal runs. |
@@ -196,11 +196,13 @@ model = pyneat.Model(model_path)
 </CodeTab>
 </CodeTabs>
 
-The legacy `preprocess.enable = Off` setting does not select MLA-only execution or remove MPK-required Cast/Quant/Tess adapters. A non-empty `preprocess.transforms` list takes precedence over `Off`.
+The legacy `preprocess.enable = Off` setting does not select MLA-only execution or remove MPK-required Cast/Quant/Tess adapters.
 
 ### Preprocess field guide
 
 `ModelOptions.preprocess` states what kind of input you will provide and what Neat may adapt before inference.
+
+Leave `preprocess.kind` at `Auto` to infer image input from image settings. Explicit `Tensor` rejects image settings at model load. Core applies the tensor adapters required by the MPK.
 
 | Need | Field |
 | --- | --- |
@@ -209,11 +211,9 @@ The legacy `preprocess.enable = Off` setting does not select MLA-only execution 
 | Bound dynamic image input | `preprocess.input_max_width`, `preprocess.input_max_height`, `preprocess.input_max_depth` |
 | Resize, crop, or letterbox (centered or top-left) | `preprocess.resize`, `preprocess.resize.placement` |
 | Convert RGB, BGR, NV12, I420, or grayscale | `preprocess.color_convert` |
-| Convert HWC, CHW, or another axis order | `preprocess.layout_convert` |
 | Apply mean/std normalization | `preprocess.normalize` or `preprocess.preset` |
-| Quantize before inference | `preprocess.quantize` |
-| Tessellate before inference | `preprocess.tessellate` |
-| Override with an ordered transform list | `preprocess.transforms` |
+
+Core uses the quantization and tile geometry from the MPK.
 
 Set the smallest option set that describes the input you actually send. The specs are the contract; the resolved preprocess plan is the receipt.
 

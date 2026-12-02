@@ -12,6 +12,11 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 ### 사용 중단 예정 {#v070-deprecations}
 
 - C++과 PyNeat의 `RunAdvancedOptions::prepare_output_cpu_visible`은 사용이 권장되지 않으며 1.0에서 제거됩니다. 이 필드는 설정하지 마세요. 출력 텐서를 매핑할 때 Core가 CPU 접근에 필요한 동기화를 처리합니다.
+- C++과 PyNeat에서 모델 전처리의 양자화 및 타일 형상 재정의 옵션은 사용이 권장되지 않으며 1.0에서 제거됩니다. 모델 패키지의 값을 사용하세요.
+- C++과 PyNeat에서 모델 전처리 옵션 `layout_convert`과 `transforms`는 사용이 권장되지 않으며 1.0에서 제거됩니다. 모델에 필요한 레이아웃으로 입력을 제공하세요. 크기 조정, 색상 변환, 정규화는 각각 직접 설정하세요.
+- 모델의 크기 조정, 색상 변환, 정규화에 사용하는 `enable` 플래그가 지원 중단 예정이며 1.0에서 제거됩니다. 각 작업을 직접 설정하세요.
+- 모델 옵션 `preprocess.resize.width` 및 `preprocess.resize.height`는 0.7에서 지원 중단 예정으로 표시되었으며 1.0에서 제거됩니다. Core는 컴파일된 모델에서 크기 조정의 대상 해상도를 자동으로 감지합니다.
+- 네이티브 모델 옵션 `preprocess.resize.scaling_type`은 0.7에서 지원 중단 예정으로 표시되었으며 1.0에서 제거됩니다. 리샘플링에는 형식이 지정된 `preprocess.resize.interpolation`을 사용합니다. 기존 `NO_SCALING`은 0.7에서도 동작합니다. PCIe 호스트 모델에서는 `resize.scaling_type`을 사용합니다.
 
 ## 0.6.2 {#v062}
 
@@ -33,7 +38,7 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 
 - `preprocess.resize.placement = LetterboxPlacement.TopLeft`는 MobileSAM이 기대하는 대로 레터박스 이미지를 캔버스 원점에 두고 모든 패딩을 오른쪽과 아래쪽에 배치합니다. 검출 BoxDecode 프로필은 게시된 아핀 변환으로 박스를 매핑하며, 포즈, 세그멘테이션, 제안 프로필은 중앙에 있지 않은 레터박스를 거부합니다. [Preproc](/reference/nodes/preproc)를 참조하세요.
 
-- Model 전처리와 독립형 Resize는 `ResizeInterpolation`을 공유합니다. 새 코드에서는 샘플러 문자열 대신 `preprocess.resize.interpolation = ResizeInterpolation.BilinearAntialiased`를 사용하세요. 기존 `scaling_type` 문자열의 호환성은 유지되며 충돌하는 기본값 이외의 문자열은 거부됩니다.
+- 모델 전처리와 독립형 Resize는 `ResizeInterpolation`을 공유합니다. 안티앨리어싱을 적용한 이중 선형 리사이즈에는 `preprocess.resize.interpolation = ResizeInterpolation.BilinearAntialiased`를 설정합니다.
 
 - 기존 전처리 옵션에서 안티앨리어싱 이중선형 크기 조정, 명시적인 원본 재조정 계수, 색 변환 위치, 부동소수점 변환 정책을 지정할 수 있습니다. 고정 원본 산술 경로에서는 평균과 표준편차 필드가 합성된 아핀 변환 대신 원래 평균과 제수를 유지합니다. BF16은 기존 절삭이 기본이며 최근접 짝수 반올림은 명시적으로 선택합니다. FP16은 최근접 짝수 반올림을 사용합니다. 정밀 INT8 양자화에는 모델의 승수와 일치하는 원본 스텝이 필요하며, 승수로 이 스텝을 복원할 수 없습니다. 새 옵션을 지정하지 않으면 기존 경로를 유지합니다. [Preproc](/reference/nodes/preproc)를 참조하세요.
 

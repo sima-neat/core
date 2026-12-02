@@ -240,7 +240,6 @@ void check_strongest_cell_is_person(const TensorList& outputs, const std::string
 void image_input(Model::Options& opt, simaai::neat::PreprocessColorFormat model_format) {
   opt.preprocess.kind = simaai::neat::InputKind::Image;
   opt.preprocess.enable = AutoFlag::On;
-  opt.preprocess.color_convert.enable = AutoFlag::On;
   opt.preprocess.color_convert.input_format = simaai::neat::PreprocessColorFormat::BGR;
   opt.preprocess.color_convert.output_format = model_format;
 }
@@ -257,9 +256,6 @@ const std::map<std::string, Contract>& contracts() {
        {{{{1, 1000}, float_dtypes()}},
         [](Model::Options& opt) {
           image_input(opt, simaai::neat::PreprocessColorFormat::RGB);
-          opt.preprocess.resize.enable = AutoFlag::On;
-          opt.preprocess.resize.width = 299;
-          opt.preprocess.resize.height = 299;
           opt.preprocess.resize.mode = simaai::neat::ResizeMode::Crop;
           opt.preprocess.resize.shorter_side = 341;
           // The README resizes with bicubic sampling, but EV74 preproc refuses Bicubic when a crop
@@ -267,7 +263,6 @@ const std::map<std::string, Contract>& contracts() {
           // there. Antialiased bilinear is the closest of those for a downscale.
           opt.preprocess.resize.interpolation =
               simaai::neat::ResizeInterpolation::BilinearAntialiased;
-          opt.preprocess.normalize.enable = AutoFlag::On;
           opt.preprocess.normalize.mean = {0.5f, 0.5f, 0.5f};
           opt.preprocess.normalize.stddev = {0.5f, 0.5f, 0.5f};
           opt.preprocess.normalize.has_explicit_stats = true;
@@ -290,7 +285,6 @@ const std::map<std::string, Contract>& contracts() {
         [](Model::Options& opt) {
           // Keep BGR into the model: with Auto, Core would pick RGB and swap the channels.
           image_input(opt, simaai::neat::PreprocessColorFormat::BGR);
-          opt.preprocess.normalize.enable = AutoFlag::Off;
         },
         {"tests/images/people.jpg", "pcie_host/tutorials/assets/labrador.jpg"},
         check_strongest_cell_is_person}},

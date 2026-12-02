@@ -357,7 +357,7 @@ public:
     std::string input_format;  ///< Expected input format token (e.g., `"NV12"`, `"RGB"`, `"FP32"`).
     std::string output_format; ///< Format produced after preprocess (handed to MLA).
     std::string output_dtype;  ///< Dtype produced after preprocess (e.g., `"INT8"`, `"BF16"`).
-    /// Axis permutation applied by `layout_convert`, if any (empty if no permutation).
+    /// Recorded axis permutation, if any.
     std::vector<int> axis_perm;
     std::vector<int> output_shape; ///< Output tensor shape after preprocess.
     std::vector<int> slice_shape;  ///< Tile geometry when `tess_needed` is true; empty otherwise.
@@ -840,6 +840,7 @@ public:
   BenchmarkReport benchmark(bool include_plugin_latency);
 
 private:
+  Model(const std::string& model_path, const Options& opt, bool warn_deprecated_resize_sampler);
   Runner build_with_model_options(const simaai::neat::TensorList& inputs,
                                   const Model::RouteOptions& opt,
                                   const simaai::neat::RunOptions& run_opt,

@@ -347,6 +347,7 @@ using SessionRoutePlan = RouteMaterializationPlan;
 
 ModelSemantics build_model_semantics(const ModelPack& pack);
 RouteMaterializationPlan build_route_plan(const Model::Options& options,
+                                          const PreprocessPlannerResult& preprocess_plan,
                                           const ModelSemantics& semantics,
                                           const RouteCapability* capability = nullptr,
                                           const ModelPack* pack = nullptr);

@@ -39,7 +39,7 @@ Combinations the planner picks when a model's contract demands the boundary kern
 
 ### Generic Preproc
 
-When the application supplies arbitrary user-defined transforms, the planner upgrades the preprocess graph to a generic variant that fuses those transforms into a single CVU kernel. The contract at the MLA boundary doesn't change.
+Generic Preproc fuses configured resize, color conversion, and normalization with the tensor operations needed to match the MLA input contract.
 
 ### BoxDecode
 

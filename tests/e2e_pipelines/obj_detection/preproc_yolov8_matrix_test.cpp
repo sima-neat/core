@@ -396,23 +396,15 @@ simaai::neat::Model::Options forced_preproc_options() {
   opt.preprocess.kind = simaai::neat::InputKind::Image;
   opt.preprocess.enable = simaai::neat::AutoFlag::On;
   opt.preprocess.preset = simaai::neat::NormalizePreset::COCO_YOLO;
-  opt.preprocess.resize.enable = simaai::neat::AutoFlag::On;
-  opt.preprocess.resize.width = 640;
-  opt.preprocess.resize.height = 640;
   opt.preprocess.resize.mode = simaai::neat::ResizeMode::Letterbox;
   opt.preprocess.resize.pad_value = 114;
-  opt.preprocess.resize.scaling_type = "BILINEAR";
 
-  opt.preprocess.normalize.enable = simaai::neat::AutoFlag::On;
+  opt.preprocess.normalize.has_explicit_stats = true;
   opt.preprocess.normalize.mean = {0.0f, 0.0f, 0.0f};
 
-  opt.preprocess.color_convert.enable = simaai::neat::AutoFlag::On;
   opt.preprocess.color_convert.input_format = simaai::neat::PreprocessColorFormat::BGR;
   // Keep kernel output in RGB for parity with BF16 path support in preproc kernel.
   opt.preprocess.color_convert.output_format = simaai::neat::PreprocessColorFormat::RGB;
-
-  opt.preprocess.layout_convert.enable = simaai::neat::AutoFlag::On;
-  opt.preprocess.layout_convert.perm = {0, 1, 2};
   return opt;
 }
 
@@ -431,40 +423,15 @@ void require_forced_preproc_options_complete(const simaai::neat::Model::Options&
     fail_missing("preprocess.kind", "must be Image for this test");
   }
 
-  if (p.resize.enable != simaai::neat::AutoFlag::On) {
-    fail_missing("preprocess.resize.enable",
-                 "must be On; observed=" + auto_flag_name(p.resize.enable));
-  }
-  if (p.resize.width <= 0 || p.resize.height <= 0) {
-    fail_missing("preprocess.resize.width/height", "both must be > 0");
+  if (!p.normalize.has_explicit_stats) {
+    fail_missing("preprocess.normalize.has_explicit_stats",
+                 "set explicit normalization statistics");
   }
 
-  if (p.normalize.enable != simaai::neat::AutoFlag::On) {
-    fail_missing("preprocess.normalize.enable",
-                 "must be On; observed=" + auto_flag_name(p.normalize.enable));
-  }
-  if (!p.normalize.has_explicit_stats && p.preset != simaai::neat::NormalizePreset::COCO_YOLO &&
-      p.preset != simaai::neat::NormalizePreset::ImageNet) {
-    fail_missing("preprocess.normalize.{mean,stddev}",
-                 "set explicit stats or use a preset that provides normalize defaults");
-  }
-
-  if (p.color_convert.enable != simaai::neat::AutoFlag::On) {
-    fail_missing("preprocess.color_convert.enable",
-                 "must be On; observed=" + auto_flag_name(p.color_convert.enable));
-  }
   if (p.color_convert.input_format == simaai::neat::PreprocessColorFormat::Auto ||
       p.color_convert.output_format == simaai::neat::PreprocessColorFormat::Auto) {
     fail_missing("preprocess.color_convert.{input_format,output_format}",
                  "both must be explicitly set (non-Auto)");
-  }
-
-  if (p.layout_convert.enable != simaai::neat::AutoFlag::On) {
-    fail_missing("preprocess.layout_convert.enable",
-                 "must be On; observed=" + auto_flag_name(p.layout_convert.enable));
-  }
-  if (p.layout_convert.perm.empty()) {
-    fail_missing("preprocess.layout_convert.perm", "axis permutation must be non-empty");
   }
 }
 
@@ -587,22 +554,22 @@ cv::Mat resize_letterbox_center(const cv::Mat& src, int dst_w, int dst_h, int pa
 }
 
 std::vector<uint8_t> build_host_preproc_bf16_tensor(const cv::Mat& frame_bgr,
-                                                    const simaai::neat::Model::Options& opt) {
+                                                    const simaai::neat::Model::Options& opt,
+                                                    cv::Size target) {
   const auto& p = opt.preprocess;
-  require(p.resize.width > 0 && p.resize.height > 0, "host preproc requires positive resize dims");
+  require(target.width > 0 && target.height > 0, "model resize target must be known");
 
   cv::Mat color = convert_to_output_color(frame_bgr, p.color_convert.output_format);
   cv::Mat resized;
   if (p.resize.mode == simaai::neat::ResizeMode::Letterbox) {
-    resized = resize_letterbox_center(color, p.resize.width, p.resize.height, p.resize.pad_value);
+    resized = resize_letterbox_center(color, target.width, target.height, p.resize.pad_value);
   } else {
-    cv::resize(color, resized, cv::Size(p.resize.width, p.resize.height), 0.0, 0.0,
-               cv::INTER_LINEAR);
+    cv::resize(color, resized, target, 0.0, 0.0, cv::INTER_LINEAR);
   }
 
   cv::Mat fp32;
   resized.convertTo(fp32, CV_32F);
-  if (p.normalize.enable == simaai::neat::AutoFlag::On) {
+  if (p.normalize.has_explicit_stats) {
     const std::array<float, 3> mean = p.normalize.mean;
     const std::array<float, 3> stddev = p.normalize.stddev;
     const cv::Scalar mean255(static_cast<double>(mean[0]) * 255.0,
@@ -631,6 +598,7 @@ std::vector<uint8_t> build_host_preproc_bf16_tensor(const cv::Mat& frame_bgr,
 void compare_runtime_vs_host_preproc_debug(const simaai::neat::Tensor& pre_tensor,
                                            const cv::Mat& frame_bgr,
                                            const simaai::neat::Model::Options& forced_opt,
+                                           const simaai::neat::Model& model,
                                            const ExpectedRoute& expected,
                                            const std::string& model_id) {
   if (!preproc_parity_debug_enabled()) {
@@ -649,7 +617,9 @@ void compare_runtime_vs_host_preproc_debug(const simaai::neat::Tensor& pre_tenso
   }
 
   const std::vector<uint8_t> runtime = extract_tensor_payload_debug(pre_tensor, model_id);
-  const std::vector<uint8_t> host = build_host_preproc_bf16_tensor(frame_bgr, forced_opt);
+  const auto& contract = model.resolved_preprocess_plan().mla_contract;
+  const std::vector<uint8_t> host =
+      build_host_preproc_bf16_tensor(frame_bgr, forced_opt, {contract.width, contract.height});
   if (runtime.empty() || host.empty()) {
     std::cout << "PREPROC_PARITY model=" << model_id
               << " skipped=1 reason=empty_payload runtime=" << runtime.size()
@@ -706,8 +676,8 @@ void compare_runtime_vs_host_preproc_debug(const simaai::neat::Tensor& pre_tenso
   const size_t tail_off = (common > win) ? (common - win) : 0U;
   std::cout << "PREPROC_PARITY model=" << model_id << " runtime_bytes=" << runtime.size()
             << " host_bytes=" << host.size() << " common_bytes=" << common
-            << " window_bytes=" << win << " normalize="
-            << (forced_opt.preprocess.normalize.enable == simaai::neat::AutoFlag::On ? 1 : 0)
+            << " window_bytes=" << win
+            << " normalize=" << (forced_opt.preprocess.normalize.has_explicit_stats ? 1 : 0)
             << " mean=[" << forced_opt.preprocess.normalize.mean[0] << ","
             << forced_opt.preprocess.normalize.mean[1] << ","
             << forced_opt.preprocess.normalize.mean[2] << "]" << " stddev=["
@@ -901,7 +871,8 @@ void run_model_case(const fs::path& tar_path, const cv::Mat& frame_bgr, bool acc
       simaai::neat::stages::Preproc(std::vector<cv::Mat>{model_input}, *forced_model);
   require(pre_outputs.size() == 1U, "Preproc should return exactly one tensor for " + model_id);
   const simaai::neat::Tensor pre = pre_outputs.front();
-  compare_runtime_vs_host_preproc_debug(pre, model_input, forced_opt, expected, model_id);
+  compare_runtime_vs_host_preproc_debug(pre, model_input, forced_opt, *forced_model, expected,
+                                        model_id);
   const simaai::neat::TensorList infer_outputs =
       simaai::neat::stages::Infer(simaai::neat::TensorList{pre}, *forced_model);
   require(infer_outputs.size() == 1U, "Infer should return exactly one tensor for " + model_id);
@@ -928,8 +899,6 @@ void run_model_case(const fs::path& tar_path, const cv::Mat& frame_bgr, bool acc
   require(upper_copy(meta.color_out) == "RGB",
           "runtime color_out must be RGB from test-defined options: " + model_id +
               " observed=" + meta.color_out);
-  require(meta.axis_perm == forced_opt.preprocess.layout_convert.perm,
-          "runtime axis_perm must match permutation-based layout_convert: " + model_id);
 
   AccuracyResult acc;
   if (accuracy_enabled) {

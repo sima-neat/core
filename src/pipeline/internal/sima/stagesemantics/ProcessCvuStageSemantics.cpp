@@ -8155,6 +8155,8 @@ CompiledProcessCvuContract build_image_transform_compiled_contract_from_options(
   }
   auto& payload = compiled.payload;
   payload.image_transform = std::move(image_transform);
+  if (payload.image_transform->mode != ::simaai::neat::internal::ImageTransformMode::Resize)
+    payload.scaling_type = "NO_SCALING";
   payload.output_dtype = payload.out_dtype = raw ? "UINT8" : "BF16";
   payload.resolved_exec_backend = "EV74";
   auto checked = Adapter::check_policy(payload);

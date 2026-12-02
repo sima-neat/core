@@ -427,7 +427,7 @@ void qualify(const fs::path& model_path, const fs::path& image_path, bool& nativ
   neat::Model::Options options;
   options.preprocess.kind = neat::InputKind::Image;
   options.preprocess.enable = neat::AutoFlag::On;
-  options.preprocess.normalize.enable = neat::AutoFlag::On;
+  options.preprocess.normalize.has_explicit_stats = true;
   options.preprocess.color_convert.input_format = neat::PreprocessColorFormat::BGR;
   options.decode_type = neat::BoxDecodeType::YoloV8;
   options.score_threshold = threshold;

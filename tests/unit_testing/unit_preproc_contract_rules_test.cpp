@@ -365,14 +365,14 @@ RUN_TEST(
                               const std::string& label) {
           Model model(fixture.tar_path, options);
           const auto plan = model.resolved_preprocess_plan();
-          require(plan.effective.normalize.enable == (normalize ? AutoFlag::On : AutoFlag::Off),
-                  label + ": normalization must follow explicit configuration only");
+          require(plan.effective.normalize.has_explicit_stats == normalize,
+                  label + ": resolved normalization statistics must follow configuration");
           std::size_t advisories = 0;
           for (const auto& warning : plan.warnings) {
             if (warning.find("preprocess.normalize=Auto resolved Off") == std::string::npos)
               continue;
             ++advisories;
-            require_contains(warning, "preprocess.normalize.enable=On",
+            require_contains(warning, "preprocess.normalize.has_explicit_stats",
                              label + ": diagnostic must explain explicit normalization");
             require_contains(warning, "preprocess.preset",
                              label + ": diagnostic must mention presets");
@@ -387,8 +387,8 @@ RUN_TEST(
         for (const auto& range : ranges) {
           const auto fixture = make_preproc_fixture("normalize_observed_range", 640, range, true);
           const auto plan = check(fixture, {}, false, true, "MPK image route " + range.dump());
-          require(plan.requested.normalize.enable == AutoFlag::Auto,
-                  "the public Auto option must be preserved");
+          require(!plan.requested.normalize.has_explicit_stats,
+                  "normalization statistics must remain unset");
           require(plan.effective.normalize.mean == std::array{0.0f, 0.0f, 0.0f} &&
                       plan.effective.normalize.stddev == std::array{1.0f, 1.0f, 1.0f},
                   "observed extrema must not replace the default statistics");
@@ -404,18 +404,13 @@ RUN_TEST(
                 "model-managed Preproc must keep unconfigured normalization Off");
 
         auto options = image;
-        options.preprocess.normalize.enable = AutoFlag::Off;
-        check(fixture, options, false, false, "explicit Off");
-        options.preprocess.normalize.enable = AutoFlag::On;
         options.preprocess.normalize.mean = {0.1f, 0.2f, 0.3f};
         options.preprocess.normalize.stddev = {0.4f, 0.5f, 0.6f};
-        const auto explicit_plan = check(fixture, options, true, false, "explicit On");
+        options.preprocess.normalize.has_explicit_stats = true;
+        const auto explicit_plan = check(fixture, options, true, false, "explicit statistics");
         require(explicit_plan.effective.normalize.mean == options.preprocess.normalize.mean &&
                     explicit_plan.effective.normalize.stddev == options.preprocess.normalize.stddev,
-                "explicit On must preserve the authored statistics");
-        options.preprocess.normalize.enable = AutoFlag::Auto;
-        options.preprocess.normalize.has_explicit_stats = true;
-        check(fixture, options, true, false, "Auto with explicit statistics");
+                "normalization must preserve the authored statistics");
 
         for (const auto preset : {NormalizePreset::ImageNet, NormalizePreset::COCO_YOLO}) {
           options = image;
@@ -423,23 +418,11 @@ RUN_TEST(
           check(fixture, options, true, false, "preset normalization");
         }
 
-        // The effective transform list owns intent, including an Auto-only list
-        // whose image route is selected from the MPK with InputKind::Auto.
-        const auto transform_fixture = make_preproc_fixture(
-            "normalize_transform_route", 640, nlohmann::json::array({0.2, 0.8}), true);
+        const auto image_fixture = make_preproc_fixture("normalize_mpk_image_route", 640,
+                                                        nlohmann::json::array({0.2, 0.8}), true);
         options = {};
-        options.preprocess.normalize.enable = AutoFlag::On;
-        Transform transform;
-        transform.type = TransformType::Normalize;
-        options.preprocess.transforms = {transform};
-        check(transform_fixture, options, false, true, "transform Auto overrides simple On");
-        options.preprocess.transforms[0].normalize.enable = AutoFlag::Off;
-        check(transform_fixture, options, false, false, "transform Off");
-        options.preprocess.transforms[0].normalize.enable = AutoFlag::On;
-        check(transform_fixture, options, true, false, "transform On");
-        options.preprocess.transforms[0].normalize.enable = AutoFlag::Auto;
-        options.preprocess.transforms[0].normalize.has_explicit_stats = true;
-        check(transform_fixture, options, true, false, "transform statistics");
+        options.preprocess.normalize.has_explicit_stats = true;
+        check(image_fixture, options, true, false, "MPK image route with explicit statistics");
 
         const auto tensor_fixture = make_preproc_fixture("normalize_tensor_route");
         options = {};
@@ -648,10 +631,8 @@ RUN_TEST(
         model_opt.preprocess.input_max_height = 1080;
         model_opt.preprocess.input_max_depth = 3;
         model_opt.preprocess.color_convert.input_format = PreprocessColorFormat::RGB;
-        model_opt.preprocess.resize.enable = AutoFlag::On;
-        model_opt.preprocess.resize.width = 640;
-        model_opt.preprocess.resize.height = 640;
         model_opt.preprocess.resize.mode = ResizeMode::Letterbox;
+        model_opt.preprocess.resize.interpolation = ResizeInterpolation::Bilinear;
         Model model(fixture.tar_path, model_opt);
 
         PreprocOptions opt(model);
@@ -787,7 +768,6 @@ RUN_TEST(
         model_opt.preprocess.enable = AutoFlag::On;
         model_opt.preprocess.input_max_depth = 1;
         model_opt.preprocess.color_convert.input_format = PreprocessColorFormat::GRAY8;
-        model_opt.preprocess.normalize.enable = AutoFlag::On;
         model_opt.preprocess.normalize.mean = {0.1307f, 0.1307f, 0.1307f};
         model_opt.preprocess.normalize.stddev = {0.3081f, 0.3081f, 0.3081f};
         model_opt.preprocess.normalize.has_explicit_stats = true;
@@ -836,10 +816,8 @@ RUN_TEST(
         model_opt.preprocess.kind = InputKind::Image;
         model_opt.preprocess.enable = AutoFlag::On;
         model_opt.preprocess.color_convert.input_format = PreprocessColorFormat::RGB;
-        model_opt.preprocess.resize.enable = AutoFlag::On;
-        model_opt.preprocess.resize.width = 640;
-        model_opt.preprocess.resize.height = 640;
         model_opt.preprocess.resize.mode = ResizeMode::Letterbox;
+        model_opt.preprocess.resize.interpolation = ResizeInterpolation::Bilinear;
         Model model(fixture.tar_path, model_opt);
 
         InputOptions seed;
@@ -1118,10 +1096,9 @@ RUN_TEST(
 
       // An existing positional ResizeSpec initializer keeps its meaning; placement is appended.
       {
-        const ResizeSpec legacy{AutoFlag::On, 640, 480, ResizeMode::Letterbox, 114, "BILINEAR"};
-        require(legacy.scaling_type == "BILINEAR" && legacy.pad_value == 114 &&
-                    legacy.placement == LetterboxPlacement::Center && !legacy.interpolation &&
-                    !legacy.shorter_side,
+        const ResizeSpec legacy{AutoFlag::Auto, 0, 0, ResizeMode::Letterbox, 116};
+        require(legacy.pad_value == 116 && legacy.placement == LetterboxPlacement::Center &&
+                    !legacy.interpolation && !legacy.shorter_side,
                 "positional ResizeSpec initializer changed meaning");
       }
 
@@ -1136,7 +1113,6 @@ RUN_TEST(
           model_opt.preprocess.input_max_width = 1280;
           model_opt.preprocess.input_max_height = 720;
           model_opt.preprocess.color_convert.input_format = PreprocessColorFormat::RGB;
-          model_opt.preprocess.resize.enable = AutoFlag::On;
           model_opt.preprocess.resize.mode = ResizeMode::Letterbox;
           model_opt.preprocess.resize.pad_value = 116;
           model_opt.preprocess.resize.placement = placement;
@@ -1200,7 +1176,6 @@ RUN_TEST(
           model_opt.preprocess.input_max_width = c.width;
           model_opt.preprocess.input_max_height = c.height;
           model_opt.preprocess.color_convert.input_format = PreprocessColorFormat::RGB;
-          model_opt.preprocess.resize.enable = AutoFlag::On;
           model_opt.preprocess.resize.mode = ResizeMode::Letterbox;
           model_opt.preprocess.resize.pad_value = 116;
           model_opt.preprocess.resize.placement = c.placement;

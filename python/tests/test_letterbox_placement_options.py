@@ -12,7 +12,6 @@ def test_letterbox_placement_defaults_to_center():
 
 def test_top_left_letterbox_option():
     options = pyneat.ModelOptions()
-    options.preprocess.resize.enable = pyneat.AutoFlag.On
     options.preprocess.resize.mode = pyneat.ResizeMode.Letterbox
     options.preprocess.resize.pad_value = 116
     options.preprocess.resize.placement = pyneat.LetterboxPlacement.TopLeft

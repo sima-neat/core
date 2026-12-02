@@ -26,11 +26,12 @@ def test_options_surface():
   opt = pcie.ModelOptions()
   opt.preprocess.kind = pcie.InputKind.Image
   opt.preprocess.color_convert.input_format = pcie.ColorFormat.BGR
-  opt.preprocess.resize.enable = pcie.AutoFlag.On
+  opt.preprocess.resize.mode = pcie.ResizeMode.Stretch
   opt.decode_type = pcie.BoxDecodeType.YoloV8
   opt.mla_only = True
 
   assert opt.preprocess.kind == pcie.InputKind.Image
+  assert opt.preprocess.resize.mode == pcie.ResizeMode.Stretch
   assert opt.preprocess.color_convert.input_format == pcie.ColorFormat.BGR
   assert opt.decode_type == pcie.BoxDecodeType.YoloV8
   assert opt.mla_only is True

@@ -57,7 +57,7 @@ Terms and acronyms that appear across the framework's docs and code.
 
 | Term | Definition |
 |---|---|
-| **Generic Preproc** | A preprocess upgrade that fuses arbitrary user-supplied transforms into the standard preprocess graph. |
+| **Generic Preproc** | A fused preprocessing route that applies image operations and produces the tensor the MLA expects. |
 | **BoxDecode** | A postprocess fusion that runs NMS / decode for detection models on the EV74. |
 | **DetectionMeta** | The metadata struct attached to detection-model output samples by BoxDecode. |
 | **GstSimaMeta** | The framework's GStreamer metadata struct, attached to every framework-managed buffer. |

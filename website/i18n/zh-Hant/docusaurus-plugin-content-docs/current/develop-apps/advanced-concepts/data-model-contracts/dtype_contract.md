@@ -44,7 +44,7 @@ slug: /develop-apps/advanced-concepts/dtype_contract
 
 Neat 可以在四種案例的資料類型決策之上添加更高層級的路徑階段：
 
-- **通用預處理**：使用 `PreprocessOptions` 在推理之前應用調整大小、色彩、佈局、正規化、量化、鑲嵌或明確的轉換意圖。
+- **通用預處理**：將影像預處理與編譯後的模型所需的張量運算融合。
 - **框解碼**：為需要檢測後處理階段的模型解碼檢測頭。應用程式使用 `BoxDecodeType` 選擇族，例如 `YoloV8`，以及過濾欄位，例如 `score_threshold`、`nms_iou_threshold` 和 `top_k`。
 
 這些升級會改變執行的內核以及應用程式接收到的輸出合約。例如，原始模型輸出張量和解碼後的檢測張量不是相同的公開合約。
@@ -52,7 +52,7 @@ Neat 可以在四種案例的資料類型決策之上添加更高層級的路徑
 ## 這對應用程式程式碼有什麼影響
 
 - 在分配輸入或解碼輸出之前，請檢查 `model.input_specs()` 和 `model.output_specs()`。
-- 使用 `ModelOptions.preprocess` 來指定您提供的輸入類型：圖像輸入、張量輸入、調整大小、顏色、佈局、正規化、量化或鑲嵌意圖。
+- 使用 `ModelOptions.preprocess` 指定輸入類型，並設定模型所需的大小調整、色彩轉換或正規化。
 - 使用 `model.resolved_preprocess_plan()` / `model.preprocess_plan()` 來查看 Neat 根據您的選項以及模型封存檔所規劃的內容。
 - 不要假設輸出 dtype、形狀或佈局。請閱讀輸出規格，並在需要時，閱讀傳回的張量元資料。
 - 僅當輸出合約是匹配的打包格式時，才解碼框、姿勢或分割。

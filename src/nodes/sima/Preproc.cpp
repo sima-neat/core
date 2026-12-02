@@ -928,7 +928,6 @@ PreprocOptions image_options(const std::string& name) {
   result.dynamic_input_dims = false;
   result.output_dtype = "UINT8";
   result.output_img_type.clear();
-  result.scaling_type = "NO_SCALING";
   result.element_name = name;
   return result;
 }

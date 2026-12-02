@@ -21,7 +21,7 @@ C++:
 using namespace simaai::neat;
 
 Model::Options opt;
-opt.preprocess.resize.enable = AutoFlag::On;
+opt.preprocess.resize.interpolation = ResizeInterpolation::Bilinear;
 Model model("/path/to/model.tar.gz", opt);
 
 std::vector<cv::Mat> images = {
@@ -51,7 +51,7 @@ import cv2
 import pyneat
 
 opt = pyneat.ModelOptions()
-opt.preprocess.resize.enable = pyneat.AutoFlag.On
+opt.preprocess.resize.interpolation = pyneat.ResizeInterpolation.Bilinear
 model = pyneat.Model("/path/to/model.tar.gz", opt)
 
 images = [
@@ -80,21 +80,18 @@ for i, tensor in enumerate(out):
 
 ## 크기 조정, 레터박스, 정규화 설정을 구성합니다.
 
-ROI 목록 전처리 기능은 전체 프레임 전처리 기능과 동일한 모델 전처리 옵션을 사용합니다.
+ROI 목록 전처리 기능은 전체 프레임 전처리 기능과 동일한 모델 전처리 옵션을 사용합니다. Core는 컴파일된 모델에서 크기 조정의 대상 해상도를 자동으로 감지합니다.
 
 C++:
 
 ```cpp
 Model::Options opt;
-opt.preprocess.resize.width = 640;
-opt.preprocess.resize.height = 640;
 opt.preprocess.resize.mode = ResizeMode::Letterbox;
 opt.preprocess.resize.pad_value = 114;
-opt.preprocess.resize.scaling_type = "BILINEAR";
-opt.preprocess.normalize.enable = AutoFlag::On;
+opt.preprocess.resize.interpolation = ResizeInterpolation::Bilinear;
+opt.preprocess.normalize.has_explicit_stats = true;
 opt.preprocess.normalize.mean = {0.0f, 0.0f, 0.0f};
 opt.preprocess.normalize.stddev = {1.0f, 1.0f, 1.0f};
-opt.preprocess.tessellate.enable = AutoFlag::Auto;
 
 Model model("/path/to/model.tar.gz", opt);
 TensorList out = stages::Preproc(images, model, rois);
@@ -104,15 +101,12 @@ TensorList out = stages::Preproc(images, model, rois);
 
 ```python
 opt = pyneat.ModelOptions()
-opt.preprocess.resize.width = 640
-opt.preprocess.resize.height = 640
 opt.preprocess.resize.mode = pyneat.ResizeMode.Letterbox
 opt.preprocess.resize.pad_value = 114
-opt.preprocess.resize.scaling_type = "BILINEAR"
-opt.preprocess.normalize.enable = pyneat.AutoFlag.On
+opt.preprocess.resize.interpolation = pyneat.ResizeInterpolation.Bilinear
+opt.preprocess.normalize.has_explicit_stats = True
 opt.preprocess.normalize.mean = [0.0, 0.0, 0.0]
 opt.preprocess.normalize.stddev = [1.0, 1.0, 1.0]
-opt.preprocess.tessellate.enable = pyneat.AutoFlag.Auto
 
 model = pyneat.Model("/path/to/model.tar.gz", opt)
 out = pyneat.stages.preproc(
@@ -123,7 +117,7 @@ out = pyneat.stages.preproc(
 )
 ```
 
-지원되는 `scaling_type` 토큰은 `BILINEAR`, `NEAREST_NEIGHBOUR`, `BICUBIC`, `INTERAREA` 및 `NO_SCALING`입니다. `NEAREST_NEIGHBOR` 및 `INTER_AREA`는 허용되는 별칭입니다.
+`preprocess.resize.interpolation`으로 보간 방식을 선택합니다.
 
 ## 배치 의미론
 

@@ -211,7 +211,6 @@ def test_graph_add_model_resnet_runtime_smoke():
     opt = pyneat.ModelOptions()
     opt.preprocess.kind = pyneat.InputKind.Image
     opt.preprocess.enable = pyneat.AutoFlag.On
-    opt.preprocess.color_convert.enable = pyneat.AutoFlag.On
     opt.preprocess.color_convert.input_format = pyneat.PreprocessColorFormat.BGR
     opt.preprocess.preset = pyneat.NormalizePreset.ImageNet
     opt.upstream_name = "decoder"
