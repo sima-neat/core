@@ -621,9 +621,13 @@ void drain_bus(GstElement* pipeline, const std::shared_ptr<DiagCtx>& diag, const
   if (!bus)
     return;
 
-  const GstMessageType mask = static_cast<GstMessageType>(GST_MESSAGE_ANY & ~GST_MESSAGE_ERROR);
-  while (GstMessage* msg = gst_bus_pop_filtered(bus, mask)) {
+  while (GstMessage* msg = gst_bus_pop(bus)) {
     const GstMessageType t = GST_MESSAGE_TYPE(msg);
+    // A filtered pop would silently discard ERROR; hand it back so throw_if_bus_error() sees it.
+    if (t == GST_MESSAGE_ERROR) {
+      gst_bus_post(bus, msg);
+      break;
+    }
     const char* src = (GST_MESSAGE_SRC(msg) && GST_IS_OBJECT(GST_MESSAGE_SRC(msg)))
                           ? GST_OBJECT_NAME(GST_MESSAGE_SRC(msg))
                           : "<unknown>";
@@ -641,6 +645,96 @@ void drain_bus(GstElement* pipeline, const std::shared_ptr<DiagCtx>& diag, const
   gst_object_unref(bus);
 }
 
+namespace {
+
+GQuark reported_failure_quark() {
+  static const GQuark quark = g_quark_from_static_string("simaai-neat-failure-reported");
+  return quark;
+}
+
+void mark_failure_reported(GstElement* pipeline) {
+  g_object_set_qdata(G_OBJECT(pipeline), reported_failure_quark(), GINT_TO_POINTER(1));
+}
+
+bool failure_reported(GstElement* pipeline) {
+  return g_object_get_qdata(G_OBJECT(pipeline), reported_failure_quark()) != nullptr;
+}
+
+bool claim_failure_report(GstElement* pipeline) {
+  return g_object_replace_qdata(G_OBJECT(pipeline), reported_failure_quark(), nullptr,
+                                GINT_TO_POINTER(1), nullptr, nullptr) != FALSE;
+}
+
+bool pipeline_target_at_least_paused(GstElement* pipeline) {
+  GST_OBJECT_LOCK(pipeline);
+  const GstState target = GST_STATE_TARGET(pipeline);
+  GST_OBJECT_UNLOCK(pipeline);
+  return target >= GST_STATE_PAUSED;
+}
+
+bool is_queue_element(GstElement* element) {
+  GstElementFactory* factory = gst_element_get_factory(element); // borrowed
+  const gchar* factory_name =
+      factory ? gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(factory)) : nullptr;
+  return g_strcmp0(factory_name, "queue") == 0 || g_strcmp0(factory_name, "queue2") == 0;
+}
+
+// A queue whose src pad is live but whose last downstream flow was not-negotiated holds buffers
+// it can never deliver. GstIterator matches when the comparator returns zero.
+gint match_not_negotiated_queue(gconstpointer item, gconstpointer) {
+  GstElement* element = GST_ELEMENT(g_value_get_object(static_cast<const GValue*>(item)));
+  if (!is_queue_element(element))
+    return 1;
+
+  g_autoptr(GstPad) pad = gst_element_get_static_pad(element, "src");
+  if (!pad)
+    return 1;
+
+  const GstFlowReturn last = gst_pad_get_last_flow_return(pad);
+  GST_OBJECT_LOCK(pad);
+  const bool flushing = GST_PAD_IS_FLUSHING(pad);
+  GST_OBJECT_UNLOCK(pad);
+  return (!flushing && last == GST_FLOW_NOT_NEGOTIATED) ? 0 : 1;
+}
+
+// Mirrors the error GstQueue posts at EOS for a not-negotiated downstream flow, without
+// posting it.
+GstMessage* make_queue_flow_error_message(GstElement* queue) {
+  constexpr GstFlowReturn flow = GST_FLOW_NOT_NEGOTIATED;
+  GError* error =
+      g_error_new_literal(GST_STREAM_ERROR, GST_STREAM_ERROR_FAILED, "Internal data stream error.");
+  const std::string debug = std::string("streaming stopped, reason ") + gst_flow_get_name(flow) +
+                            " (" + std::to_string(static_cast<int>(flow)) + ")";
+  GstStructure* details =
+      gst_structure_new("details", "flow-return", G_TYPE_INT, static_cast<gint>(flow), nullptr);
+  GstMessage* msg =
+      gst_message_new_error_with_details(GST_OBJECT(queue), error, debug.c_str(), details);
+  g_error_free(error);
+  return msg;
+}
+
+GstMessage* pop_error_for_parked_queue_flow(GstElement* pipeline, GstBus* bus) {
+  if (failure_reported(pipeline) || !pipeline_target_at_least_paused(pipeline))
+    return nullptr;
+
+  g_autoptr(GstIterator) queues = gst_bin_iterate_recurse(GST_BIN(pipeline));
+  g_auto(GValue) parked = G_VALUE_INIT; // holds a ref on the queue while it is used
+  if (!queues || !gst_iterator_find_custom(queues, match_not_negotiated_queue, &parked, nullptr))
+    return nullptr;
+
+  // Elements post their ERROR before returning the flow the queue records, so a real error
+  // that raced in after the first pop takes precedence.
+  GstMessage* msg = gst_bus_pop_filtered(bus, GST_MESSAGE_ERROR);
+  if (msg) {
+    mark_failure_reported(pipeline);
+  } else if (claim_failure_report(pipeline)) {
+    msg = make_queue_flow_error_message(GST_ELEMENT(g_value_get_object(&parked)));
+  }
+  return msg;
+}
+
+} // namespace
+
 void throw_if_bus_error(GstElement* pipeline, const std::shared_ptr<DiagCtx>& diag,
                         const char* where) {
   if (!pipeline)
@@ -651,9 +745,15 @@ void throw_if_bus_error(GstElement* pipeline, const std::shared_ptr<DiagCtx>& di
     return;
 
   GstMessage* msg = gst_bus_pop_filtered(bus, GST_MESSAGE_ERROR);
-  if (!msg) {
-    gst_object_unref(bus);
-    return;
+  if (msg) {
+    // A parked queue flow is reported once per pipeline and never after a bus ERROR.
+    mark_failure_reported(pipeline);
+  } else {
+    msg = pop_error_for_parked_queue_flow(pipeline, bus);
+    if (!msg) {
+      gst_object_unref(bus);
+      return;
+    }
   }
 
   std::optional<NormalizedDiagnostic> primary;

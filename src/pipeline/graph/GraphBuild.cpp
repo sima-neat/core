@@ -1796,20 +1796,7 @@ void attach_boundary_probes(GstElement* pipeline, const std::shared_ptr<DiagCtx>
 void drain_bus_into_diag(GstElement* pipeline, const std::shared_ptr<DiagCtx>& diag) {
   if (!pipeline || !diag)
     return;
-  GstBus* bus = gst_element_get_bus(pipeline);
-  if (!bus)
-    return;
-
-  const GstMessageType mask = static_cast<GstMessageType>(GST_MESSAGE_ANY & ~GST_MESSAGE_ERROR);
-  while (GstMessage* msg = gst_bus_pop_filtered(bus, mask)) {
-    std::string line = pipeline_internal::sanitize_gst_diagnostic_text(gst_message_to_string(msg));
-    const char* src = (GST_MESSAGE_SRC(msg) && GST_IS_OBJECT(GST_MESSAGE_SRC(msg)))
-                          ? GST_OBJECT_NAME(GST_MESSAGE_SRC(msg))
-                          : "<unknown>";
-    diag->push_bus(gst_message_type_get_name(GST_MESSAGE_TYPE(msg)), src ? src : "<unknown>", line);
-    gst_message_unref(msg);
-  }
-  gst_object_unref(bus);
+  pipeline_internal::drain_bus(pipeline, diag, "drain_bus_into_diag");
 }
 
 void throw_if_bus_error_local(GstElement* pipeline, const std::shared_ptr<DiagCtx>& diag,

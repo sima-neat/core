@@ -5086,7 +5086,22 @@ NB_MODULE(_pyneat_core, m) {
   // Format string<->tag converters are caps/jargon utilities → advanced tier (S8).
   advanced_mod.def("format_tag_name", &simaai::neat::format_tag_name, "tag"_a);
   advanced_mod.def("format_tag_to_string", &simaai::neat::format_tag_to_string, "tag"_a);
-  advanced_mod.def("format_tag_from_string", &simaai::neat::format_tag_from_string, "value"_a);
+  advanced_mod.def(
+      "format_tag_from_string",
+      [](const std::string& value) {
+        using simaai::neat::FormatTag;
+        const auto tag = simaai::neat::format_tag_from_string(value);
+        // BoxDecode payload tags are caps metadata, outside the Python Format enum.
+        switch (tag) {
+        case FormatTag::BBOX_POSE:
+        case FormatTag::BBOX_SEGMENTATION:
+        case FormatTag::BBOX_SEGMENTATION_POSE:
+          return FormatTag::Auto;
+        default:
+          return tag;
+        }
+      },
+      "value"_a);
   advanced_mod.def("is_raw_video_format", &simaai::neat::is_raw_video_format, "tag"_a);
   advanced_mod.def("is_tensor_payload_format", &simaai::neat::is_tensor_payload_format, "tag"_a);
 
