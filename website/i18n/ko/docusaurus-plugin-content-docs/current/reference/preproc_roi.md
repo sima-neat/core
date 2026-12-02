@@ -117,7 +117,7 @@ out = pyneat.stages.preproc(
 )
 ```
 
-지원되는 `scaling_type` 토큰은 `BILINEAR`, `NEAREST_NEIGHBOUR`, `BICUBIC`, `INTERAREA` 및 `NO_SCALING`입니다. `NEAREST_NEIGHBOR` 및 `INTER_AREA`는 허용되는 별칭입니다.
+`preprocess.resize.interpolation`으로 보간 방식을 선택합니다.
 
 ## 배치 의미론
 

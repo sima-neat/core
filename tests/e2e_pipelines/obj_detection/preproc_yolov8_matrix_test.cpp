@@ -398,7 +398,6 @@ simaai::neat::Model::Options forced_preproc_options() {
   opt.preprocess.preset = simaai::neat::NormalizePreset::COCO_YOLO;
   opt.preprocess.resize.mode = simaai::neat::ResizeMode::Letterbox;
   opt.preprocess.resize.pad_value = 114;
-  opt.preprocess.resize.scaling_type = "BILINEAR";
 
   opt.preprocess.normalize.has_explicit_stats = true;
   opt.preprocess.normalize.mean = {0.0f, 0.0f, 0.0f};

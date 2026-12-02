@@ -1096,10 +1096,9 @@ RUN_TEST(
 
       // An existing positional ResizeSpec initializer keeps its meaning; placement is appended.
       {
-        const ResizeSpec legacy{AutoFlag::Auto, 0, 0, ResizeMode::Letterbox, 114, "BILINEAR"};
-        require(legacy.scaling_type == "BILINEAR" && legacy.pad_value == 114 &&
-                    legacy.placement == LetterboxPlacement::Center && !legacy.interpolation &&
-                    !legacy.shorter_side,
+        const ResizeSpec legacy{AutoFlag::Auto, 0, 0, ResizeMode::Letterbox, 116};
+        require(legacy.pad_value == 116 && legacy.placement == LetterboxPlacement::Center &&
+                    !legacy.interpolation && !legacy.shorter_side,
                 "positional ResizeSpec initializer changed meaning");
       }
 

@@ -618,12 +618,12 @@ RUN_TEST(
       require(cover_key != short_key &&
                   short_key != internal::model_stage_options_cache_identity(crop),
               "shorter-side geometry reused an incompatible cached Model stage");
-      Model::Options typed_nearest = defaults, legacy_nearest = defaults;
-      typed_nearest.preprocess.resize.interpolation = ResizeInterpolation::Nearest;
-      legacy_nearest.preprocess.resize.scaling_type = "NEAREST";
-      require(internal::model_stage_options_cache_identity(typed_nearest) !=
-                  internal::model_stage_options_cache_identity(legacy_nearest),
-              "explicit typed resize intent must not collide with a dormant legacy token");
+      Model::Options nearest = defaults, bicubic = defaults;
+      nearest.preprocess.resize.interpolation = ResizeInterpolation::Nearest;
+      bicubic.preprocess.resize.interpolation = ResizeInterpolation::Bicubic;
+      require(internal::model_stage_options_cache_identity(nearest) !=
+                  internal::model_stage_options_cache_identity(bicubic),
+              "different resize samplers must have different stage identities");
       Model::Options next_factor = defaults;
       next_factor.preprocess.rescale_factor = 0.25f;
       const auto factor_key = internal::model_stage_options_cache_identity(next_factor);

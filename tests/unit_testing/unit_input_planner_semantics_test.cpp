@@ -73,36 +73,24 @@ RUN_TEST(
             {ResizeInterpolation::Bicubic, "BICUBIC"},
             {ResizeInterpolation::BoxAverage, "INTERAREA"},
             {ResizeInterpolation::BilinearAntialiased, "BILINEAR_ANTIALIASED"}};
-        Model::Options legacy;
-        require(!legacy.preprocess.resize.interpolation &&
-                    legacy.preprocess.resize.scaling_type == "BILINEAR",
-                "legacy resize default changed");
+        const Model::Options defaults;
+        require(!defaults.preprocess.resize.interpolation &&
+                    simaai::neat::internal::resolve_resize_scaling_type(
+                        defaults.preprocess.resize) == "BILINEAR",
+                "omitted interpolation must still use Bilinear");
         for (const auto& [sampler, token] : samplers) {
           Model::Options typed;
           typed.preprocess.resize.interpolation = sampler;
           const auto planned = plan_preprocess(typed, caps);
-          require(planned.resolved_plan.effective.resize.scaling_type == token &&
+          require(simaai::neat::internal::resolve_resize_scaling_type(
+                      planned.resolved_plan.effective.resize) == token &&
                       planned.resolved_plan.resolved_kind == InputKind::Image &&
                       planned.resolved_plan.graph_family == PreprocessGraphFamily::Preproc,
                   "typed sampler was ignored or lowered differently");
-          typed.preprocess.resize.scaling_type = token;
-          require(plan_preprocess(typed, caps).resolved_plan.effective.resize.scaling_type == token,
-                  "matching legacy/typed samplers conflict");
         }
-        legacy.preprocess.resize.scaling_type = "NEAREST_NEIGHBOUR";
-        legacy.preprocess.resize.interpolation = ResizeInterpolation::Nearest;
-        require(plan_preprocess(legacy, caps).resolved_plan.effective.resize.scaling_type ==
-                    "NEAREST",
-                "legacy nearest alias did not agree with typed Nearest");
-        legacy.preprocess.resize.interpolation.reset();
-        require(plan_preprocess(legacy, caps).resolved_plan.effective.resize.scaling_type ==
-                    "NEAREST_NEIGHBOUR",
-                "legacy-only string behavior changed");
-        legacy.preprocess.resize.interpolation = ResizeInterpolation::Bicubic;
-        require_throws_contains([&] { (void)plan_preprocess(legacy, caps); }, "conflicts",
-                                "conflicting nondefault legacy/typed samplers were accepted");
-        legacy.preprocess.resize.interpolation = static_cast<ResizeInterpolation>(999);
-        require_throws_contains([&] { (void)plan_preprocess(legacy, caps); },
+        Model::Options invalid;
+        invalid.preprocess.resize.interpolation = static_cast<ResizeInterpolation>(999);
+        require_throws_contains([&] { (void)plan_preprocess(invalid, caps); },
                                 "interpolation is invalid",
                                 "invalid typed sampler silently fell back");
         for (int fault = 0; fault < 2; ++fault) {

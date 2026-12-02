@@ -117,7 +117,7 @@ out = pyneat.stages.preproc(
 )
 ```
 
-サポートされている`scaling_type`トークンは、`BILINEAR`、`NEAREST_NEIGHBOUR`、`BICUBIC`、`INTERAREA`、および`NO_SCALING`です。`NEAREST_NEIGHBOR`と`INTER_AREA`は、有効な別名として受け入れられます。
+`preprocess.resize.interpolation` で補間方式を選択します。
 
 ## バッチ処理のセマンティクス
 

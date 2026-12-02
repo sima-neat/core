@@ -4686,7 +4686,8 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("mode", &simaai::neat::ResizeSpec::mode)
       .def_rw("pad_value", &simaai::neat::ResizeSpec::pad_value)
       .def_rw("placement", &simaai::neat::ResizeSpec::placement)
-      .def_rw("scaling_type", &simaai::neat::ResizeSpec::scaling_type)
+      .def_rw("scaling_type", &simaai::neat::ResizeSpec::scaling_type,
+              "Deprecated in 0.7. Use resize.interpolation to select a sampler.")
       .def_rw("interpolation", &simaai::neat::ResizeSpec::interpolation,
               nb::for_setter(nb::arg("interpolation").none()))
       .def_rw("shorter_side", &simaai::neat::ResizeSpec::shorter_side,

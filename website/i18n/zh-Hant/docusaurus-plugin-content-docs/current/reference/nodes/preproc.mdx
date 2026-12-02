@@ -68,7 +68,7 @@ tensors = pyneat.stages.preproc(
 
 固定來源運算需要影像輸入。
 
-Model 的 `preprocess.resize.interpolation` 與獨立的 `ResizeOptions.interpolation` 使用相同的 `ResizeInterpolation` 列舉。新程式碼請優先使用此型別選項。預設值 `None` 保留既有的 `scaling_type` 字串與 Bilinear 預設行為。型別值會覆寫既有預設值；與其衝突的非預設字串會被拒絕。
+Model 的 `preprocess.resize.interpolation` 與獨立的 `ResizeOptions.interpolation` 使用相同的 `ResizeInterpolation` 列舉。Model 的預設插值方式為 `Bilinear`。
 
 ```python
 import pyneat
@@ -87,7 +87,7 @@ p.floating_conversion = pyneat.PreprocFloatingConversion.NearestEven
 model = pyneat.Model("/path/to/bf16_model.tar.gz", options)
 ```
 
-對 RGB/Gray，`rescale_factor` 會在縮放尺寸前乘上來源像素；啟用的正規化接著在縮放後減去 `normalize.mean`，再除以 `normalize.stddev`。此路徑不會隱含加入 `/255`。若保留原始像素範圍，請將係數設為 `1`。請保留原始 FP32 係數，不要折疊成舊版仿射參數。固定運算支援 `NO_SCALING`、`NEAREST`、`BILINEAR_ANTIALIASED`，不支援一般 bilinear 或 bicubic。
+對 RGB/Gray，`rescale_factor` 會在縮放尺寸前乘上來源像素；啟用的正規化接著在縮放後減去 `normalize.mean`，再除以 `normalize.stddev`。此路徑不會隱含加入 `/255`。若保留原始像素範圍，請將係數設為 `1`。請保留原始 FP32 係數，不要折疊成舊版仿射參數。使用固定來源運算進行重新取樣時，請選擇 `Nearest` 或 `BilinearAntialiased`。獨立的 Preproc 也支援 1:1 取樣。
 
 BF16 預設仍使用截斷。只有明確指定 `PreprocFloatingConversion.NearestEven` 才會使用最接近偶數捨入。獨立的 `PreprocOptions.output_dtype="FP16"` 會選擇 binary16，且一律使用最接近偶數捨入。獨立 `PreprocOptions` 也提供相同固定選項；`NormalizationOptions` 另接受 `rescale_factor` 與 `floating_conversion`，而 `ResizeInterpolation.BilinearAntialiased` 可選擇 `nodes.resize` 的取樣方式。
 
@@ -118,7 +118,7 @@ model = pyneat.Model("/path/to/model_224_mpk.tar.gz", options)
 裁切會計算完整縮放結果中的視窗，並保留可見裁切範圍外的濾波取樣；不會以捨入來源 ROI 的方式近似。既有插值及來源運算規則仍適用，抗鋸齒雙線性插值並不保證與 Pillow 逐位元相同。初始視窗路徑接受 RGB/BGR/Gray，不接受 YUV 或明確 ROI 選取。支援的偵測設定檔會使用實際反向轉換，將框映射回原始影像。
 
 
-裁切視窗支援 Nearest、Bilinear 及 BilinearAntialiased。原始 NO_SCALING 僅在來源與虛擬縮放尺寸相同時有效。Bicubic 與 BoxAverage 視窗要求會被拒絕。
+裁切視窗支援 Nearest、Bilinear 及 BilinearAntialiased。來源與虛擬縮放尺寸相同時，獨立的 Preproc 可使用 1:1 取樣。
 
 ## 使用方式
 
@@ -185,7 +185,7 @@ Core 會從已編譯的模型自動判斷調整大小後的目標解析度。
 | `opt.preprocess.resize.mode` | `ResizeMode::Stretch`, `ResizeMode::Letterbox`，或 `ResizeMode::Crop`. |
 | `opt.preprocess.resize.pad_value` | 用於信箱式填充的填充值。`114` 是常用的 YOLO 預設值。|
 | `opt.preprocess.resize.placement` | 信箱式放置位置：`LetterboxPlacement::Center`（預設）或 `LetterboxPlacement::TopLeft`。僅適用於 `ResizeMode::Letterbox`。 |
-| `opt.preprocess.resize.scaling_type` | 插值參數。支援的參數包括 `BILINEAR`、`NEAREST_NEIGHBOUR`、`BICUBIC`、`INTERAREA` 和 `NO_SCALING`。`NEAREST_NEIGHBOR` 和 `INTER_AREA` 也是可接受的別名。|
+| `opt.preprocess.resize.interpolation` | 調整大小時的插值方式。可選擇 `Nearest`、`Bilinear`、`Bicubic`、`BoxAverage` 或 `BilinearAntialiased`。 |
 
 `ResizeMode::Letterbox` 會保留長寬比，方法是縮放影像或感興趣區域 (ROI)，使其符合目標大小，然後用空白填滿剩餘區域。`ResizeMode::Stretch` 會獨立地縮放寬度和高度。`ResizeMode::Crop` 會先進行各向同性縮放，然後從中心裁剪。
 

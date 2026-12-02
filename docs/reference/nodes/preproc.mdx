@@ -68,7 +68,7 @@ For a BF16-input model, configure the original image arithmetic with ordinary op
 
 Use image input for fixed source arithmetic.
 
-Model `preprocess.resize.interpolation` and standalone `ResizeOptions.interpolation` use the same `ResizeInterpolation` enum. Prefer this typed option for new code. Its default `None` preserves the legacy `scaling_type` string and Bilinear default. A typed value overrides that legacy default; a conflicting nondefault string is rejected.
+Model `preprocess.resize.interpolation` and standalone `ResizeOptions.interpolation` use the same `ResizeInterpolation` enum. The Model sampler defaults to `Bilinear`.
 
 ```python
 import pyneat
@@ -87,7 +87,7 @@ p.floating_conversion = pyneat.PreprocFloatingConversion.NearestEven
 model = pyneat.Model("/path/to/bf16_model.tar.gz", options)
 ```
 
-For RGB/Gray, `rescale_factor` multiplies source pixels before resizing; enabled normalization then subtracts `normalize.mean` and divides by `normalize.stddev` after resizing. No implicit `/255` is added on this route. Set the factor to `1` for unscaled input. Preserve the original FP32 coefficients rather than converting them to legacy affine parameters. The fixed arithmetic supports `NO_SCALING`, `NEAREST` and `BILINEAR_ANTIALIASED`, not ordinary bilinear or bicubic.
+For RGB/Gray, `rescale_factor` multiplies source pixels before resizing; enabled normalization then subtracts `normalize.mean` and divides by `normalize.stddev` after resizing. No implicit `/255` is added on this route. Set the factor to `1` for unscaled input. Preserve the original FP32 coefficients rather than converting them to legacy affine parameters. Use `Nearest` or `BilinearAntialiased` for resampling with fixed source arithmetic. Standalone Preproc also supports identity sampling.
 
 BF16 still truncates by default; only explicit `PreprocFloatingConversion.NearestEven` selects nearest-even. Standalone `PreprocOptions.output_dtype="FP16"` selects binary16, which always rounds nearest-even. The same fixed options are available on standalone `PreprocOptions`; `NormalizationOptions` also accepts `rescale_factor` and `floating_conversion`, and `ResizeInterpolation.BilinearAntialiased` selects the sampler on `nodes.resize`.
 
@@ -118,7 +118,7 @@ The longer resized dimension is rounded down for an explicit shorter side; cente
 Crop samples a window of the full resize, retaining filter support outside the visible crop. It does not approximate the operation by rounding a source ROI. Existing interpolation and source-arithmetic rules still apply; antialiased bilinear does not promise bit-exact Pillow output. The window route initially accepts RGB/BGR/Gray, not YUV or explicit ROI selections. Supported detection profiles use the actual inverse transform to map boxes to the original image.
 
 
-Crop windows support Nearest, Bilinear and BilinearAntialiased. Raw NO_SCALING is valid only when source and virtual resize dimensions match. Bicubic and BoxAverage window requests are rejected.
+Crop windows support Nearest, Bilinear, and BilinearAntialiased. Standalone Preproc can use identity sampling when the source and virtual resize dimensions match.
 
 ## Ways to use it
 
@@ -185,7 +185,7 @@ Core automatically detects the resize target resolution from the compiled model.
 | `opt.preprocess.resize.mode` | `ResizeMode::Stretch`, `ResizeMode::Letterbox`, or `ResizeMode::Crop`. |
 | `opt.preprocess.resize.pad_value` | Fill value for letterbox padding. `114` is the common YOLO default. |
 | `opt.preprocess.resize.placement` | Letterbox placement: `LetterboxPlacement::Center` (default) or `LetterboxPlacement::TopLeft`. Valid only with `ResizeMode::Letterbox`. |
-| `opt.preprocess.resize.scaling_type` | Interpolation token. Supported tokens include `BILINEAR`, `NEAREST_NEIGHBOUR`, `BICUBIC`, `INTERAREA`, and `NO_SCALING`. `NEAREST_NEIGHBOR` and `INTER_AREA` are accepted aliases. |
+| `opt.preprocess.resize.interpolation` | Resize sampler. Choose `Nearest`, `Bilinear`, `Bicubic`, `BoxAverage`, or `BilinearAntialiased`. |
 
 `ResizeMode::Letterbox` preserves aspect ratio by scaling the image or ROI to fit the target and padding the remaining area. `ResizeMode::Stretch` scales width and height independently. `ResizeMode::Crop` center-crops after isotropic scaling.
 

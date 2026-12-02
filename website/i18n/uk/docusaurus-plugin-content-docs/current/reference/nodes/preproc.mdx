@@ -68,7 +68,7 @@ tensors = pyneat.stages.preproc(
 
 Для фіксованих вхідних обчислень використовуйте зображення.
 
-Model `preprocess.resize.interpolation` і окремий `ResizeOptions.interpolation` використовують той самий перелік `ResizeInterpolation`. У новому коді використовуйте типізований параметр. Типове значення `None` зберігає попередній рядок `scaling_type` та типовий режим Bilinear. Типізоване значення має перевагу над цим попереднім типовим значенням; суперечливий нетиповий рядок відхиляється.
+Model `preprocess.resize.interpolation` і окремий `ResizeOptions.interpolation` використовують той самий перелік `ResizeInterpolation`. Типовий метод інтерполяції Model — `Bilinear`.
 
 ```python
 import pyneat
@@ -87,7 +87,7 @@ p.floating_conversion = pyneat.PreprocFloatingConversion.NearestEven
 model = pyneat.Model("/path/to/bf16_model.tar.gz", options)
 ```
 
-Для RGB/Gray `rescale_factor` множить пікселі до зміни розміру; увімкнена нормалізація потім віднімає `normalize.mean` і ділить на `normalize.stddev`. Цей шлях не додає неявне `/255`. Для немасштабованих пікселів задайте коефіцієнт `1`. Зберігайте початкові коефіцієнти FP32, не перетворюючи їх на старі афінні параметри. Фіксована арифметика підтримує `NO_SCALING`, `NEAREST` і `BILINEAR_ANTIALIASED`, але не звичайну bilinear чи bicubic.
+Для RGB/Gray `rescale_factor` множить пікселі до зміни розміру; увімкнена нормалізація потім віднімає `normalize.mean` і ділить на `normalize.stddev`. Цей шлях не додає неявне `/255`. Для немасштабованих пікселів задайте коефіцієнт `1`. Зберігайте початкові коефіцієнти FP32, не перетворюючи їх на старі афінні параметри. Для інтерполяції з фіксованою арифметикою вхідних пікселів використовуйте `Nearest` або `BilinearAntialiased`. Окремий Preproc також підтримує вибірку 1:1.
 
 BF16 за замовчуванням і далі використовує відсікання. Лише явне `PreprocFloatingConversion.NearestEven` обирає округлення до найближчого парного. Окремий `PreprocOptions.output_dtype="FP16"` обирає binary16, який завжди використовує таке округлення. Окремий `PreprocOptions` має ті самі фіксовані параметри. `NormalizationOptions` також приймає `rescale_factor` і `floating_conversion`, а `ResizeInterpolation.BilinearAntialiased` обирає інтерполяцію для `nodes.resize`.
 
@@ -118,7 +118,7 @@ model = pyneat.Model("/path/to/model_224_mpk.tar.gz", options)
 Обрізання обчислює вікно повного масштабування зі збереженням вибірок фільтра за межами видимої ділянки. Воно не наближає операцію округленням ROI джерела. Чинні правила інтерполяції та арифметики джерела зберігаються; білінійна інтерполяція зі згладжуванням не гарантує побітової тотожності Pillow. Початковий шлях вікна приймає RGB/BGR/Gray, але не YUV чи явний вибір ROI. Підтримувані профілі виявлення використовують фактичне обернене перетворення для відображення рамок на початкове зображення.
 
 
-Вікна обрізання підтримують Nearest, Bilinear та BilinearAntialiased. Сирий NO_SCALING допустимий лише за однакових розмірів джерела й віртуального масштабування. Запити вікна з Bicubic і BoxAverage відхиляються.
+Вікна обрізання підтримують Nearest, Bilinear та BilinearAntialiased. Окремий Preproc може використовувати вибірку 1:1, коли розміри джерела й віртуального масштабування збігаються.
 
 ## Способи використання.
 
@@ -185,7 +185,7 @@ Core автоматично визначає цільову роздільну �
 | `opt.preprocess.resize.mode` | `ResizeMode::Stretch`, `ResizeMode::Letterbox`, або `ResizeMode::Crop`. |
 | `opt.preprocess.resize.pad_value` | Значення для заповнення при додаванні полів навколо зображення. `114` є стандартним значенням за замовчуванням для YOLO. |
 | `opt.preprocess.resize.placement` | Розміщення зображення з полями: `LetterboxPlacement::Center` (за замовчуванням) або `LetterboxPlacement::TopLeft`. Дійсне лише з `ResizeMode::Letterbox`. |
-| `opt.preprocess.resize.scaling_type` | Токен інтерполяції. Підтримувані токени включають `BILINEAR`, `NEAREST_NEIGHBOUR`, `BICUBIC`, `INTERAREA` та `NO_SCALING`. `NEAREST_NEIGHBOR` і `INTER_AREA` є допустимими альтернативними назвами. |
+| `opt.preprocess.resize.interpolation` | Метод інтерполяції. Виберіть `Nearest`, `Bilinear`, `Bicubic`, `BoxAverage` або `BilinearAntialiased`. |
 
 `ResizeMode::Letterbox` зберігає пропорції, масштабуючи зображення або область інтересу, щоб воно відповідало заданим розмірам, і заповнює решту області. `ResizeMode::Stretch` масштабує ширину та висоту незалежно одна від одної. `ResizeMode::Crop` виконує центральне кадрування після ізотропного масштабування.
 

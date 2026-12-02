@@ -117,7 +117,7 @@ out = pyneat.stages.preproc(
 )
 ```
 
-Supported `scaling_type` tokens are `BILINEAR`, `NEAREST_NEIGHBOUR`, `BICUBIC`, `INTERAREA`, and `NO_SCALING`. `NEAREST_NEIGHBOR` and `INTER_AREA` are accepted aliases.
+Choose the sampler with `preprocess.resize.interpolation`.
 
 ## Batch semantics
 

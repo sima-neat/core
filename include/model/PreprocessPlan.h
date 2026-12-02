@@ -108,7 +108,7 @@ struct ResizeSpec {
   int height = 0;
   ResizeMode mode = ResizeMode::Letterbox; ///< How to handle aspect-ratio mismatch.
   int pad_value = 114; ///< Pad fill value when `mode == Letterbox` (default 114, YOLO convention).
-  /// Legacy compatibility spelling. Prefer interpolation for new code.
+  /// @deprecated Since 0.7. Use interpolation. Removal is planned for 1.0.
   std::string scaling_type = "BILINEAR";
   /// Typed sampler; omitted retains scaling_type and its legacy Bilinear default.
   /// When set, the legacy default is ignored; a conflicting nondefault string is rejected.

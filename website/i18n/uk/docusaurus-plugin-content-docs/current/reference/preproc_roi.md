@@ -117,7 +117,7 @@ out = pyneat.stages.preproc(
 )
 ```
 
-Підтримувані значення `scaling_type`: `BILINEAR`, `NEAREST_NEIGHBOUR`, `BICUBIC`, `INTERAREA` і `NO_SCALING`. `NEAREST_NEIGHBOR` і `INTER_AREA` приймаються як псевдоніми.
+Виберіть метод інтерполяції через `preprocess.resize.interpolation`.
 
 ## Семантика пакета
 

@@ -68,7 +68,7 @@ BF16 입력 모델에서는 일반 옵션으로 원본 이미지 연산을 설�
 
 고정 소스 연산에는 이미지 입력을 사용하세요.
 
-Model의 `preprocess.resize.interpolation`과 독립형 `ResizeOptions.interpolation`은 같은 `ResizeInterpolation` 열거형을 사용합니다. 새 코드에서는 형식이 지정된 옵션을 사용하세요. 기본값 `None`은 기존 `scaling_type` 문자열과 Bilinear 기본 동작을 유지합니다. 열거형 값은 기존 기본값보다 우선하며, 충돌하는 기본값 이외의 문자열은 거부됩니다.
+Model의 `preprocess.resize.interpolation`과 독립형 `ResizeOptions.interpolation`은 같은 `ResizeInterpolation` 열거형을 사용합니다. Model의 기본 보간 방식은 `Bilinear`입니다.
 
 ```python
 import pyneat
@@ -87,7 +87,7 @@ p.floating_conversion = pyneat.PreprocFloatingConversion.NearestEven
 model = pyneat.Model("/path/to/bf16_model.tar.gz", options)
 ```
 
-RGB/Gray에서는 `rescale_factor`를 크기 조정 전 픽셀에 곱한 다음, 활성화된 정규화가 크기 조정 후 `normalize.mean`을 빼고 `normalize.stddev`로 나눕니다. 이 경로에는 암묵적인 `/255`가 없습니다. 원래 픽셀 값을 사용하려면 계수를 `1`로 설정하세요. 원본 FP32 계수를 유지하고 기존 아핀 계수로 변환하지 마세요. 고정 연산은 `NO_SCALING`, `NEAREST`, `BILINEAR_ANTIALIASED`를 지원하며 일반 bilinear 또는 bicubic은 지원하지 않습니다.
+RGB/Gray에서는 `rescale_factor`를 크기 조정 전 픽셀에 곱한 다음, 활성화된 정규화가 크기 조정 후 `normalize.mean`을 빼고 `normalize.stddev`로 나눕니다. 이 경로에는 암묵적인 `/255`가 없습니다. 원래 픽셀 값을 사용하려면 계수를 `1`로 설정하세요. 원본 FP32 계수를 유지하고 기존 아핀 계수로 변환하지 마세요. 고정 소스 연산에서 리샘플링할 때는 `Nearest` 또는 `BilinearAntialiased`를 사용합니다. 독립형 Preproc은 1:1 샘플링도 지원합니다.
 
 BF16의 기본값은 여전히 절삭입니다. 명시적인 `PreprocFloatingConversion.NearestEven`만 최근접 짝수 반올림을 선택합니다. 독립형 `PreprocOptions.output_dtype="FP16"`은 항상 최근접 짝수 반올림을 쓰는 binary16을 선택합니다. 독립형 `PreprocOptions`에서도 동일한 고정 옵션을 사용할 수 있습니다. `NormalizationOptions`에는 `rescale_factor`와 `floating_conversion`이 추가되며, `ResizeInterpolation.BilinearAntialiased`는 `nodes.resize`의 샘플러를 선택합니다.
 
@@ -118,7 +118,7 @@ model = pyneat.Model("/path/to/model_224_mpk.tar.gz", options)
 자르기는 전체 크기 조정 결과의 창을 계산하며 보이는 영역 밖의 필터 샘플도 유지합니다. 원본 ROI 좌표를 반올림하는 근사가 아닙니다. 기존 보간 및 원본 연산 규칙이 적용되며 안티앨리어싱 양선형 보간도 Pillow와 비트 단위 일치를 보장하지 않습니다. 초기 창 경로는 RGB/BGR/Gray만 허용하며 YUV 및 명시적 ROI 선택은 허용하지 않습니다. 지원되는 검출 프로파일은 실제 역변환으로 상자를 원본 이미지에 매핑합니다.
 
 
-자르기 창은 Nearest, Bilinear, BilinearAntialiased를 지원합니다. 원시 NO_SCALING은 원본과 가상 크기가 같을 때만 유효합니다. Bicubic과 BoxAverage 창 요청은 거부됩니다.
+자르기 창은 Nearest, Bilinear, BilinearAntialiased를 지원합니다. 원본과 가상 리사이즈 크기가 같으면 독립형 Preproc에서 1:1 샘플링을 사용할 수 있습니다.
 
 ## 사용 방법
 
@@ -186,7 +186,7 @@ Core는 컴파일된 모델에서 크기 조정의 대상 해상도를 자동으
 | `opt.preprocess.resize.mode` | `ResizeMode::Stretch`, `ResizeMode::Letterbox`또는 `ResizeMode::Crop`. |
 | `opt.preprocess.resize.pad_value` | 레터박스 패딩에 사용되는 채우기 값입니다. `114`는 일반적인 YOLO 기본값입니다. |
 | `opt.preprocess.resize.placement` | 레터박스 배치: `LetterboxPlacement::Center`(기본값) 또는 `LetterboxPlacement::TopLeft`. `ResizeMode::Letterbox`에서만 유효합니다. |
-| `opt.preprocess.resize.scaling_type` | 보간 토큰입니다. 지원되는 토큰에는 `BILINEAR`, `NEAREST_NEIGHBOUR`, `BICUBIC`, `INTERAREA` 및 `NO_SCALING`이 포함됩니다. `NEAREST_NEIGHBOR` 및 `INTER_AREA`는 허용되는 별칭입니다. |
+| `opt.preprocess.resize.interpolation` | 크기 조정 보간 방식입니다. `Nearest`, `Bilinear`, `Bicubic`, `BoxAverage` 또는 `BilinearAntialiased`를 선택합니다. |
 
 `ResizeMode::Letterbox`는 이미지 또는 ROI를 대상에 맞게 조정하고 나머지 영역을 채워서 종횡비를 유지합니다. `ResizeMode::Stretch`는 너비와 높이를 독립적으로 조정합니다. `ResizeMode::Crop`는 등방성 조정 후 중앙 부분을 잘라냅니다.
 

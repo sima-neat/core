@@ -4520,10 +4520,13 @@ void warn_deprecated_model_preprocess_overrides(const PreprocessOptions& options
   bool quantize = quant.enable != AutoFlag::Auto || quant.scale != 0.0 || quant.zero_point != 0 ||
                   !quant.output_dtype.empty();
   bool tessellate = tess.enable != AutoFlag::Auto || tess.has_slice_shape();
+  bool legacy_sampler = options.resize.scaling_type != "BILINEAR";
   for (const auto& transform : options.transforms) {
     layout_convert |= transform.type == TransformType::LayoutConvert;
     quantize |= transform.type == TransformType::Quantize;
     tessellate |= transform.type == TransformType::Tessellate;
+    legacy_sampler |=
+        transform.type == TransformType::Resize && transform.resize.scaling_type != "BILINEAR";
   }
   const auto warn = [](const char* option, const char* migration) {
     std::fprintf(stderr,
@@ -4531,12 +4534,15 @@ void warn_deprecated_model_preprocess_overrides(const PreprocessOptions& options
                  option, migration);
   };
   static std::once_flag resize_warning, color_warning, normalize_warning;
-  static std::once_flag resize_width_warning, resize_height_warning;
+  static std::once_flag resize_width_warning, resize_height_warning, sampler_warning;
   constexpr auto* use_model_size = "Leave it at zero to use the compiled model's input size.";
   if (options.resize.width != 0)
     std::call_once(resize_width_warning, warn, "resize.width", use_model_size);
   if (options.resize.height != 0)
     std::call_once(resize_height_warning, warn, "resize.height", use_model_size);
+  if (legacy_sampler)
+    std::call_once(sampler_warning, warn, "resize.scaling_type",
+                   "Use resize.interpolation for resampling.");
   if (options.resize.enable != AutoFlag::Auto)
     std::call_once(resize_warning, warn, "resize.enable", "Configure the resize policy directly.");
   if (options.color_convert.enable != AutoFlag::Auto)

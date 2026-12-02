@@ -117,7 +117,7 @@ out = pyneat.stages.preproc(
 )
 ```
 
-支援的 `scaling_type` 參數包括 `BILINEAR`、`NEAREST_NEIGHBOUR`、`BICUBIC`、`INTERAREA` 和 `NO_SCALING`。`NEAREST_NEIGHBOR` 和 `INTER_AREA` 也是可接受的別名。
+使用 `preprocess.resize.interpolation` 選擇插值方式。
 
 ## 批次語義
 

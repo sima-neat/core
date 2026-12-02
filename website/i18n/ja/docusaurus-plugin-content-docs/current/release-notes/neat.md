@@ -16,6 +16,7 @@ SiMa.ai Neat Library のリリースノート。
 - C++ と PyNeat のモデル前処理オプション `layout_convert` と `transforms` は非推奨になり、1.0 で削除されます。モデルが要求するレイアウトで入力を渡してください。リサイズ、色変換、正規化はそれぞれ直接設定してください。
 - モデルのリサイズ、色変換、正規化の `enable` フラグは非推奨になり、1.0 で削除されます。各処理を直接設定してください。
 - モデルオプションの `preprocess.resize.width` と `preprocess.resize.height` は 0.7 で非推奨になり、1.0 で削除されます。 Core はコンパイル済みモデルからリサイズ先の解像度を自動的に取得します。
+- モデルオプションの `preprocess.resize.scaling_type` は 0.7 で非推奨になり、1.0 で削除されます。リサンプリングには型付きの `preprocess.resize.interpolation` を使用してください。従来の `NO_SCALING` は 0.7 でも動作します。
 
 ## 0.6.2 {#v062}
 
@@ -37,7 +38,7 @@ SiMa.ai Neat Library のリリースノート。
 
 - `preprocess.resize.placement = LetterboxPlacement.TopLeft` は、MobileSAM が想定するとおり、レターボックス処理した画像をキャンバスの原点に置き、パディングをすべて右と下に配置します。検出用の BoxDecode プロファイルは公開されたアフィン変換でボックスを変換し、ポーズ、セグメンテーション、提案のプロファイルは中央以外のレターボックスを拒否します。[Preproc](/reference/nodes/preproc)を参照してください。
 
-- Model の前処理と単独の Resize は `ResizeInterpolation` を共有します。新しいコードではサンプラー文字列の代わりに `preprocess.resize.interpolation = ResizeInterpolation.BilinearAntialiased` を使ってください。従来の `scaling_type` 文字列は互換性を維持し、矛盾する既定値以外の文字列は拒否されます。
+- モデルの前処理とスタンドアロンの Resize は `ResizeInterpolation` を共用します。アンチエイリアス付きのバイリニア補間には `preprocess.resize.interpolation = ResizeInterpolation.BilinearAntialiased` を設定します。
 
 - 既存の前処理オプションで、アンチエイリアス付きバイリニアリサイズ、明示的な元のリスケール係数、色変換の位置、浮動小数点変換方針を指定できます。固定の元算術経路では、平均と標準偏差のフィールドは合成済みアフィン変換ではなく、元の平均と除数を保持します。BF16 は従来の切り捨てが既定で、最近接偶数丸めは明示的に指定します。FP16 は最近接偶数丸めを使います。精密な INT8 量子化には、モデルの乗数と整合する元のステップが必要です。乗数からそのステップを復元することはできません。新しいオプションを指定しなければ既存の経路を維持します。[Preproc](/reference/nodes/preproc) を参照してください。
 
