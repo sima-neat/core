@@ -124,24 +124,18 @@ graph.add(pyneat.groups.video_sender(opt))
 
 ### エンコードされた RTSP を推論およびプレビューに分散する
 
-1 つのエンコードされた RTSP ソースが、デコード/推論と `VideoSender` の両方に供給される場合、ソースを直接送信先に接続します。Insight のようなライブプレビューの場合、エンコードされた送信エッジを `RealtimeLatestByStream` に設定します。
+1 つのエンコードされた RTSP ソースをデコード・推論と `VideoSender` の両方に供給する場合は、ソースを送信側に直接接続します。
 
 ```cpp
-simaai::neat::GraphLinkOptions video_link;
-video_link.policy = simaai::neat::GraphLinkPolicy::RealtimeLatestByStream;
-
 graph.connect(encoded_source, decoder);
 graph.connect(decoder, detector, detector_link);
-graph.connect(encoded_source, video_sender, video_link);
+graph.connect(encoded_source, video_sender);
 ```
 
 ```python
-video_link = pyneat.GraphLinkOptions()
-video_link.policy = pyneat.GraphLinkPolicy.RealtimeLatestByStream
-
 graph.connect(encoded_source, decoder)
 graph.connect(decoder, detector, detector_link)
-graph.connect(encoded_source, video_sender, video_link)
+graph.connect(encoded_source, video_sender)
 ```
 
-送信元ブランチは、`SimaDecode` の前に留まるため、ビデオを再エンコードしたり、デコードされたフレームを CPU にコピーしたりすることはありません。`RealtimeLatestByStream` を使用すると、統合された送信元ブランチは、保留中のエンコードされたアクセスユニットを最大 1 つだけ保持し、UDP 送出が遅延した場合に古いデータを置き換えます。デフォルトのエッジポリシーは、損失のない状態を維持し、そのデコーダーブランチを含む、共有されたエンコードされたソースに対してバックプレッシャーをかけることができます。すべてのアクセスユニットを保持することが、リアルタイム推論を最新の状態に保つことよりも重要な場合にのみ、デフォルトを使用してください。
+送信側の分岐は `SimaDecode` の前にあるため、映像を再エンコードしたり、デコード済みのフレームを CPU にコピーしたりしません。

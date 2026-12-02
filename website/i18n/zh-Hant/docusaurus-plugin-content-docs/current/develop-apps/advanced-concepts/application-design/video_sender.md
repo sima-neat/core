@@ -129,24 +129,18 @@ graph.add(pyneat.groups.video_sender(opt))
 
 ### 將編碼後的 RTSP 訊號分發至推論和預覽
 
-當一個編碼後的 RTSP 來源同時提供解碼/推論和 `VideoSender` 時，請將該來源直接連接到傳送器。對於像 Insight 這樣的即時預覽，請將編碼後的傳送器邊緣設定為 `RealtimeLatestByStream`：
+當單一編碼後的 RTSP 來源同時供解碼、推論和 `VideoSender` 使用時，請將來源直接連接到傳送器。
 
 ```cpp
-simaai::neat::GraphLinkOptions video_link;
-video_link.policy = simaai::neat::GraphLinkPolicy::RealtimeLatestByStream;
-
 graph.connect(encoded_source, decoder);
 graph.connect(decoder, detector, detector_link);
-graph.connect(encoded_source, video_sender, video_link);
+graph.connect(encoded_source, video_sender);
 ```
 
 ```python
-video_link = pyneat.GraphLinkOptions()
-video_link.policy = pyneat.GraphLinkPolicy.RealtimeLatestByStream
-
 graph.connect(encoded_source, decoder)
 graph.connect(decoder, detector, detector_link)
-graph.connect(encoded_source, video_sender, video_link)
+graph.connect(encoded_source, video_sender)
 ```
 
-傳送端分支會在 `SimaDecode` 之前停止，因此它不會重新編碼影片或將已解碼的影格複製到 CPU。透過 `RealtimeLatestByStream`，合併後的傳送端分支最多會保留一個待處理的已編碼存取單元，如果 UDP 輸出速度變慢，則會取代過時的資料。預設的邊緣策略仍然是無損的，並且可以對共享的已編碼來源進行反壓，包括其解碼器分支。僅在保留每個存取單元比保持即時推論的新鮮度更重要時，才使用預設設定。
+傳送端分支位於 `SimaDecode` 之前，因此不會重新編碼影片，也不會將解碼後的影格複製到 CPU。
