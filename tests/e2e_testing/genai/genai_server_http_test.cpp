@@ -346,7 +346,7 @@ bool is_one_of(const Json& value, std::initializer_list<const char*> allowed) {
 // - chat_message_response sends content null with tool calls, and the text otherwise;
 // - VisionLanguageModel sets finish_reason to tool_calls or stop, and length takes
 //   precedence when the token limit is reached;
-// - llima's try_parse_tool_calls keeps only declared tool names and object arguments,
+// - llima's TryParseToolCalls keeps only declared tool names and object arguments,
 //   and the server passes its id, type and arguments string through unchanged.
 // A malformed call the parser can't read comes back as text and passes here; that path
 // needs a fixed-output parser test in llima.

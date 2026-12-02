@@ -1,5 +1,5 @@
 #pragma once
-#include <sima_lmm/file_provider.hpp>
+#include <sima_lmm/FileProvider.hpp>
 #include "Service.h"
 #include "Protocol.h"
 #include <fstream>
@@ -36,17 +36,17 @@ public:
   std::filesystem::path model_root() const {
     return root_ / "model";
   }
-  std::filesystem::path reserve(std::string_view name) override {
+  std::filesystem::path Reserve(std::string_view name) override {
     return model_root() / relative_name(std::string(name));
   }
-  std::filesystem::path get_path(std::string_view name) override {
-    auto path = reserve(name);
-    fetch(path);
+  std::filesystem::path GetPath(std::string_view name) override {
+    auto path = Reserve(name);
+    Fetch(path);
     return path;
   }
-  bool exists(std::string_view name) override {
+  bool Exists(std::string_view name) override {
     const auto rel = relative_name(std::string(name));
-    auto path = reserve(rel);
+    auto path = Reserve(rel);
     if (present_.contains(path))
       return true;
     prepare(path);
@@ -55,28 +55,28 @@ public:
     present_.insert(path);
     return true;
   }
-  std::unique_ptr<std::istream> open_stream(std::string_view name) override {
-    auto p = get_path(name);
+  std::unique_ptr<std::istream> OpenStream(std::string_view name) override {
+    auto p = GetPath(name);
     auto stream = std::make_unique<std::ifstream>(p, std::ios::binary);
     if (!*stream)
       throw std::runtime_error("Cannot open fetched model asset");
-    release(name); // the open descriptor retains the contents until consumed
+    Release(name); // the open descriptor retains the contents until consumed
     return stream;
   }
-  void release(std::string_view name) override {
-    evict(reserve(name));
+  void Release(std::string_view name) override {
+    Evict(Reserve(name));
   }
-  void fetch(const std::filesystem::path& path) override {
+  void Fetch(const std::filesystem::path& path) override {
     auto rel = relative_name(path.lexically_relative(model_root()).generic_string());
-    if (!exists(rel))
+    if (!Exists(rel))
       throw std::runtime_error("Model asset does not exist on host: " + rel);
   }
-  void evict(const std::filesystem::path& path) override {
-    auto p = reserve(relative_name(path.lexically_relative(model_root()).generic_string()));
+  void Evict(const std::filesystem::path& path) override {
+    auto p = Reserve(relative_name(path.lexically_relative(model_root()).generic_string()));
     std::filesystem::remove(p);
     present_.erase(p);
   }
-  bool pulls_files() const override {
+  bool PullsFiles() const override {
     return true;
   }
   std::filesystem::path media(uint64_t request, const std::string& root, const std::string& remote,
