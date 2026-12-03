@@ -236,7 +236,7 @@ std::string layout_from_format(const std::string& fmt, int channels) {
 std::string canonical_preproc_output_dtype_or_throw(const std::string& raw_token) {
   const std::string token = upper_copy(raw_token);
   if (token.empty()) {
-    return "INT16";
+    return "EVXX_BFLOAT16";
   }
   if (token == "INT8" || token == "EVXX_INT8" || token == "U8" || token == "UINT8") {
     return "INT8";

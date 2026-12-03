@@ -1353,6 +1353,29 @@ def test_invalid_preproc_contract_has_error_code(field, value, reason):
   assert error.value.error_code == "misconfig.option_out_of_range"
 
 
+def test_default_preproc_options_run_a_frame():
+  """Default PreprocOptions describe a configuration that runs (#1398)."""
+  options = pyneat.PreprocOptions()
+  assert options.tessellate is False
+  assert options.output_dtype == "BF16"
+  frame = pyneat.Tensor.from_numpy(np.zeros((480, 640, 3), dtype=np.uint8), copy=True,
+                                   image_format=pyneat.PixelFormat.RGB, memory=pyneat.TensorMemory.EV74)
+  graph = pyneat.Graph()
+  graph.add(pyneat.nodes.input("in"))
+  graph.add(pyneat.nodes.preproc(options))
+  graph.add(pyneat.nodes.output("out"))
+  run = graph.build([frame])
+  try:
+    run.push([frame])
+    sample = run.pull(timeout_ms=5000)
+  finally:
+    run.close()
+  assert sample is not None
+  out = sample.tensors[0] if sample.tensors else sample.tensor
+  assert out.dtype == pyneat.TensorDType.BFloat16
+  assert list(out.shape) == [480, 640, 3]
+
+
 def test_model_managed_preproc_requires_input_contract():
   options = pyneat.PreprocOptions()
   options.model_managed_contract = True

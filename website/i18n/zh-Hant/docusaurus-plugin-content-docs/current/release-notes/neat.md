@@ -9,6 +9,10 @@ SiMa.ai Neat Library 的版本資訊。
 
 ## 0.7.0 {#v070}
 
+### 前處理 {#v070-preproc}
+
+- 預設的 `PreprocOptions` 現在可以依建構時的狀態直接執行：`tessellate` 預設為 `false`（MLA 階段會自行將密集輸出切成圖塊），`output_dtype` 預設為 `"BF16"`。先前的預設值要求沒有 `slice_shape` 的圖塊化，以及 CVU 核心拒絕的 `INT16` 輸出，因此獨立的 `Preproc` 在第一個影格之前會失敗兩次。若需要圖塊化輸出，請將 `tessellate = true` 與 `slice_shape` 一併設定；若需要量化輸出，請設定 `output_dtype = "INT8"`。
+
 ### 棄用項目 {#v070-deprecations}
 
 - C++ 和 PyNeat 的 `RunAdvancedOptions::prepare_output_cpu_visible` 已棄用，並將於 1.0 移除。請勿設定此欄位。Core 會在對應輸出張量時處理 CPU 存取所需的同步。
