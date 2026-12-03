@@ -29,8 +29,9 @@
 // allowed: without it the push throws, unit_run_backend_differential_test), Run::alloc on the
 // pool, a pulled device tensor pushed
 // back (copied, and copied again once its geometry is one the input has validated), an Owned pull,
-// also of an EV74 tensor that was wrapped; the copy of a cv::Mat region of a larger Mat (strided
-// rows), pushed, arriving with exactly the region's bytes (both backends).
+// also of an EV74 tensor that was wrapped; a cv::Mat region of a larger Mat (strided rows) arriving
+// with exactly the region's bytes: its copy pushed, Run::run of it, an EV74 Input's graph Run and a
+// Run seeded with it (both backends), and where GStreamer refuses it (Dataflow only).
 
 // This file calls the deprecated forms on purpose.
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
@@ -1444,37 +1445,99 @@ void mat_and_bundle_pushes() {
   run.close();
 }
 
-// A cv::Mat that is a region of a larger Mat (its rows strided, the Mat not continuous): its copy
-// (Tensor::from_cv_mat in CPU memory), pushed into a Run seeded with a Mat of its geometry, arrives
-// with exactly the region's bytes.
-void mat_roi_pushes() {
-  cv::Mat parent(40, 56, CV_8UC3);
-  for (int y = 0; y < parent.rows; ++y) {
-    for (int x = 0; x < parent.cols; ++x) {
-      parent.at<cv::Vec3b>(y, x) =
+// A region of a larger Mat (its rows strided, the Mat not continuous), of 8-bit BGR or 32-bit
+// float pixels, its clone and the clone's bytes.
+struct MatRegion {
+  cv::Mat parent, roi, dense;
+  std::vector<std::uint8_t> bytes;
+};
+MatRegion mat_region(bool f32) {
+  cv::Mat u8(40, 56, CV_8UC3);
+  for (int y = 0; y < u8.rows; ++y) {
+    for (int x = 0; x < u8.cols; ++x) {
+      u8.at<cv::Vec3b>(y, x) =
           cv::Vec3b(static_cast<std::uint8_t>(y * 7 + x), static_cast<std::uint8_t>(x * 3 + 1),
                     static_cast<std::uint8_t>(y + x * 5));
     }
   }
-  const cv::Mat roi = parent(cv::Rect(5, 3, 32, 24));
-  require(!roi.isContinuous(), "the region's rows are strided");
-  const cv::Mat dense = roi.clone();
-  const std::vector<std::uint8_t> expected(dense.data,
-                                           dense.data + dense.total() * dense.elemSize());
-  InputOptions in;
-  in.payload_type = PayloadType::Image;
-  in.format = FormatTag::BGR;
-  Graph g = input_output(in);
-  Run run = g.build(std::vector<cv::Mat>{dense}, dataflow());
-  for (int i = 0; i < 2; ++i) {
-    require(run.push(TensorList{
-                Tensor::from_cv_mat(roi, ImageSpec::PixelFormat::BGR, TensorMemory::CPU)}),
-            "a region's copy is pushed");
-    const Tensor out = pulled_tensor(run, 2000, "a region's copy");
-    require(out.shape == std::vector<std::int64_t>{24, 32, 3}, "the region's shape");
-    require(bytes_of(out) == expected, "the region's bytes");
+  MatRegion r;
+  if (f32) {
+    u8.convertTo(r.parent, CV_32FC3, 1.0 / 255.0);
+  } else {
+    r.parent = u8;
   }
-  run.close();
+  r.roi = r.parent(cv::Rect(5, 3, 32, 24));
+  require(!r.roi.isContinuous(), "the region's rows are strided");
+  r.dense = r.roi.clone();
+  r.bytes.assign(r.dense.data, r.dense.data + r.dense.total() * r.dense.elemSize());
+  return r;
+}
+InputOptions mat_input(bool f32, InputMemoryPolicy memory) {
+  InputOptions in;
+  in.payload_type = f32 ? PayloadType::Tensor : PayloadType::Image;
+  in.format = f32 ? FormatTag::FP32 : FormatTag::BGR;
+  in.memory_policy = memory;
+  return in;
+}
+void the_region(const TensorList& out, const MatRegion& r, const std::string& what) {
+  require(out.size() == 1U, what + ": one tensor");
+  require(out.front().shape == std::vector<std::int64_t>{24, 32, 3}, what + ": the region's shape");
+  require(bytes_of(out.front()) == r.bytes, what + ": the region's bytes");
+}
+
+// A cv::Mat region arrives with exactly the region's bytes, as GStreamer's ingress copies it: its
+// copy (Tensor::from_cv_mat in CPU memory) pushed; the region itself through Run::run of a linear
+// Run; and, into an Input in EV74 memory, through Run::run of a named graph Run and of a linear Run
+// seeded with the region. Both backends.
+void mat_roi_pushes() {
+  const MatRegion r = mat_region(false);
+  {
+    Graph g = input_output(mat_input(false, InputMemoryPolicy::Auto));
+    Run run = g.build(std::vector<cv::Mat>{r.dense}, dataflow());
+    for (int i = 0; i < 2; ++i) {
+      require(run.push(TensorList{
+                  Tensor::from_cv_mat(r.roi, ImageSpec::PixelFormat::BGR, TensorMemory::CPU)}),
+              "a region's copy is pushed");
+      the_region(TensorList{pulled_tensor(run, 2000, "a region's copy")}, r, "a region's copy");
+      the_region(run.run(std::vector<cv::Mat>{r.roi}, 2000), r, "Run::run of a region");
+    }
+    run.close();
+  }
+  {
+    Graph g = named_input_output(mat_input(false, InputMemoryPolicy::Ev74));
+    Run run = g.build(dataflow());
+    the_region(run.run(std::vector<cv::Mat>{r.roi}, 2000), r, "Run::run of a region, graph, EV74");
+    run.close();
+  }
+  {
+    Graph g = input_output(mat_input(false, InputMemoryPolicy::Ev74));
+    Run run = g.build(std::vector<cv::Mat>{r.roi}, dataflow());
+    the_region(run.run(std::vector<cv::Mat>{r.roi}, 2000), r, "a Run seeded with a region, EV74");
+    run.close();
+  }
+}
+
+// The same region where GStreamer refuses it and Dataflow takes it (not a both-backends row):
+// through Run::run of a named graph Run with an Input in the default or in system memory, and as
+// the seed of a linear Run with such an Input. GStreamer converts the Mat by the Input's memory
+// policy there, a view of the region whose storage it finds too small ("Run::push: storage too
+// small for video input", "SampleSpec: storage too small for video input"); Dataflow copies a Mat
+// that is not continuous wherever it takes one.
+void mat_roi_where_gstreamer_refuses() {
+  const MatRegion r = mat_region(false);
+  for (const InputMemoryPolicy memory :
+       {InputMemoryPolicy::Auto, InputMemoryPolicy::SystemMemory}) {
+    {
+      Graph g = named_input_output(mat_input(false, memory));
+      Run run = g.build(dataflow());
+      the_region(run.run(std::vector<cv::Mat>{r.roi}, 2000), r, "Run::run of a region, graph");
+      run.close();
+    }
+    Graph g = input_output(mat_input(false, memory));
+    Run run = g.build(std::vector<cv::Mat>{r.roi}, dataflow());
+    the_region(run.run(std::vector<cv::Mat>{r.roi}, 2000), r, "a Run seeded with a region");
+    run.close();
+  }
 }
 
 } // namespace
@@ -1489,6 +1552,7 @@ RUN_BACKEND_TEST("unit_dataflow_backend_test", ([] {
                    if (!sima_test::on_dataflow()) {
                      return;
                    }
+                   mat_roi_where_gstreamer_refuses();
                    options_without_a_counterpart();
                    undeclared_input_bound_by_first_push();
                    declared_input_with_dynamic_axis();

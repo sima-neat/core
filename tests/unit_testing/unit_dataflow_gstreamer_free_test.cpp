@@ -7,7 +7,8 @@
 //   prewarm         prewarm_runtime(), prewarm_runtime_async()
 //   cpu tensors     Tensor::from_vector in CPU memory, clone, cpu(), read and write maps
 //   host graph      Input -> Output with CPU tensors: a seeded build, a push of a TensorList and of
-//                   a Sample, try_push, the pull of a Sample and of a TensorList, Graph::run
+//                   a Sample, try_push, the pull of a Sample and of a TensorList, Graph::run; a
+//                   cv::Mat region of a larger Mat as a Run's seed and through Run::run
 //   refusals        an InputOptions::caps_override (refused unparsed) and an RTSP source, each in
 //                   the one not-carried form
 //   kernels         the contracts of a standalone SimaBoxDecode and SimaArgMax compiled from an
@@ -28,7 +29,10 @@
 //                   preprocess, inference and postprocess; inputs in EV74 memory, as the harness
 //                   pushes them (a 1280x720 frame of the view's format, or tensors of the model's
 //                   input specs). A form of a view whose route shape Dataflow does not carry is
-//                   refused in the one not-carried form; the refusal is a scenario like the others
+//                   refused in the one not-carried form; the refusal is a scenario like the others.
+//                   For an image view, a 1280x720 cv::Mat region of a larger Mat through
+//                   Runner::run, Runner::push, Model::run and as Model::build's seed: the outputs
+//                   of the region's clone
 // Registered with --backend=dataflow, and once with no argument: a program that selects nothing
 // runs on Dataflow, the default. The model scenarios run where packages are given (a
 // board); without device memory (a host build) the device scenarios are skipped and say so.
@@ -51,6 +55,8 @@
 #include "support/gstreamer_footprint.h"
 #include "test_main.h"
 #include "test_utils.h"
+
+#include <opencv2/core.hpp>
 
 #include <chrono>
 #include <cstdint>
@@ -158,6 +164,28 @@ void host_graph() {
   const TensorList out = g.run(TensorList{seed});
   require(!out.empty() && bytes_of(out.front()) == bytes_of(seed), "Graph::run");
   untouched("host graph");
+  // A cv::Mat region of a larger Mat (not continuous), the seed of a Run and pushed by Run::run:
+  // copied, its bytes exact, nothing of GStreamer made.
+  cv::Mat parent(40, 56, CV_8UC3);
+  for (int y = 0; y < parent.rows; ++y) {
+    for (int x = 0; x < parent.cols; ++x) {
+      parent.at<cv::Vec3b>(y, x) =
+          cv::Vec3b(static_cast<std::uint8_t>(x + y), static_cast<std::uint8_t>(x * 5),
+                    static_cast<std::uint8_t>(y * 3 + 2));
+    }
+  }
+  const cv::Mat roi = parent(cv::Rect(7, 5, 32, 24));
+  const cv::Mat dense = roi.clone();
+  const std::vector<std::uint8_t> expected(dense.data, dense.data + dense.total() * 3U);
+  InputOptions bgr = image_input(InputMemoryPolicy::Auto);
+  bgr.format = FormatTag::BGR;
+  Run run = input_output(bgr).build(std::vector<cv::Mat>{roi});
+  for (int i = 0; i < 2; ++i) {
+    const TensorList ran = run.run(std::vector<cv::Mat>{roi}, 5000);
+    require(ran.size() == 1U && bytes_of(ran.front()) == expected, "Run::run of a cv::Mat region");
+  }
+  run.close();
+  untouched("a cv::Mat region");
 }
 
 // A build Dataflow refuses in the one not-carried form; GStreamer is not asked first.
@@ -479,6 +507,47 @@ void model_form(const std::string& what, const std::function<void()>& form) {
   untouched(what);
 }
 
+// A 1280x720 BGR cv::Mat region of a larger Mat (not continuous) into a Model of an image view:
+// Model::Runner::run, Runner::push + pull and Model::run after a continuous frame, and Model::build
+// seeded with the region, each give the outputs the region's clone gives the same call. Where the
+// clone's form is refused in the one not-carried form, so is the region's (model_form).
+std::vector<std::vector<std::uint8_t>> payloads(const TensorList& out) {
+  std::vector<std::vector<std::uint8_t>> bytes;
+  for (const Tensor& t : out) {
+    bytes.push_back(t.copy_payload_bytes());
+  }
+  return bytes;
+}
+void model_region(Model& model, const std::string& name) {
+  cv::Mat parent(720 + 40, 1280 + 64, CV_8UC3, cv::Scalar(9, 9, 9));
+  const cv::Mat image(720, 1280, CV_8UC3);
+  for (int y = 0; y < image.rows; ++y) {
+    for (int x = 0; x < image.cols; ++x) {
+      parent.at<cv::Vec3b>(y + 24, x + 40) = cv::Vec3b(
+          static_cast<std::uint8_t>((x * 3 + y) & 0xFF),
+          static_cast<std::uint8_t>((x + y * 5) & 0xFF), static_cast<std::uint8_t>(x ^ y));
+    }
+  }
+  const cv::Mat roi = parent(cv::Rect(40, 24, 1280, 720));
+  const cv::Mat dense = roi.clone();
+  const auto same = [&](const TensorList& a, const TensorList& b, const std::string& what) {
+    require(!a.empty() && payloads(a) == payloads(b), name + ": " + what + ": the clone's outputs");
+  };
+  model_form(name + ": a cv::Mat region, Model::Runner", [&] {
+    Model::Runner runner = model.build(std::vector<cv::Mat>{dense});
+    const TensorList want = runner.run(std::vector<cv::Mat>{dense}, 20000);
+    same(runner.run(std::vector<cv::Mat>{roi}, 20000), want, "Runner::run of a region");
+    require(runner.push(std::vector<cv::Mat>{roi}), "Runner::push of a region");
+    same(tensors_from_sample(runner.pull(20000), true), want, "Runner::push of a region");
+    runner.close();
+    const TensorList again = model.run(std::vector<cv::Mat>{dense}, 20000);
+    same(model.run(std::vector<cv::Mat>{roi}, 20000), again, "Model::run of a region");
+    Model::Runner seeded = model.build(std::vector<cv::Mat>{roi});
+    same(seeded.run(std::vector<cv::Mat>{roi}, 20000), want, "a Runner seeded with a region");
+    seeded.close();
+  });
+}
+
 void model_case(const ModelCase& mc) {
   const q::OptionSet set = q::read_option_set(mc.opts);
   const std::string name = mc.package.substr(mc.package.find_last_of('/') + 1);
@@ -530,6 +599,9 @@ void model_case(const ModelCase& mc) {
     }
     (void)model.benchmark(bo);
   });
+  if (set.image) {
+    model_region(model, name);
+  }
   model_form(name + ": Model::execution_plan", [&] {
     require(!model.execution_plan().to_json().empty(), "Model::execution_plan");
   });

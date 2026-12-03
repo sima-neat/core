@@ -425,10 +425,15 @@ std::shared_ptr<RunCore> DataflowGraphAccess::build(const Graph& graph, const Ru
                       " images (a record) where a cv::Mat seed is one image";
       return build_impl(graph, opt, mode, s, where);
     }
-    // The seed only binds the spec: a CPU view, whatever the Input's memory policy.
+    // The seed only binds the spec: a CPU view, whatever the Input's memory policy. A seed that is
+    // not continuous (a region of a larger Mat) is copied first, as the push copies it
+    // (DataflowRun.cpp): its rows then are the view's whole storage.
     InputOptions input = dataflow_seed_input_options(graph);
     input.memory_policy = InputMemoryPolicy::SystemMemory;
-    const Tensor view = tensor_from_cv_mat(seed.front(), input, "Graph::build(inputs)");
+    cv::Mat dense;
+    const cv::Mat& image =
+        seed.front().isContinuous() ? seed.front() : (dense = seed.front().clone());
+    const Tensor view = tensor_from_cv_mat(image, input, "Graph::build(inputs)");
     s.tensors = std::span<const Tensor>(&view, 1);
     return build_impl(graph, opt, mode, s, where,
                       {[&seed](DataflowRunState& run, const char* at) {
