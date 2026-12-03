@@ -2523,6 +2523,20 @@ Sample run_sync_prefill_for_test(Run& runner, const Tensor& input, int timeout_m
   };
   auto cache = std::make_unique<Cache>();
   cache->runner = std::move(runner);
+  // Graph::run prefills Sync runners, whose run() keeps late outputs for the next run().
+  struct SyncModeScope {
+    std::shared_ptr<runtime::RunCore> core;
+    RunMode mode = RunMode::Async;
+    ~SyncModeScope() {
+      if (core) {
+        core->mode = mode;
+      }
+    }
+  } sync_mode{std::const_pointer_cast<runtime::RunCore>(run_internal::core(cache->runner))};
+  if (sync_mode.core) {
+    sync_mode.mode = sync_mode.core->mode;
+    sync_mode.core->mode = RunMode::Sync;
+  }
   Sample output = run_sync_prefill_typed(cache, input, timeout_ms, count, !warmed);
   if (cache) {
     runner = std::move(cache->runner);

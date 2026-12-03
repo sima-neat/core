@@ -609,6 +609,7 @@ set(UNIT_TESTS
   unit_rtp_jpeg_end_marker_test
   unit_multipart_header_capture_test
   pull_timeout_regression_test
+  unit_run_timeout_recovery_test
   property_config_json_test
   property_pipeline_string_test
   unit_pipeline_internal_build_test
