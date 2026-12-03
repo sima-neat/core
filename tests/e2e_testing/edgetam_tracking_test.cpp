@@ -1,9 +1,5 @@
-// EdgeTAM from the Model Browser: four components and CPU steps between them track one clicked
-// object through a sequence of frames. The test follows the models repository's performance.py
-// (component options, prompt encoding, mask choice, memory bank) on frames made from two installed
-// images. It checks every component's output contract, the clicked object's mask against a
-// hand-labelled box, tracking through shifted frames, that two interleaved streams sharing the
-// downstream runners keep their own results, and a refused decoder input.
+// Runs the four EdgeTAM Model Browser components to check prompted masks, tracking, and isolation
+// between two streams.
 #include "asset_utils.h"
 #include "cli_utils.h"
 #include "gst/GstHelpers.h"
@@ -56,9 +52,11 @@ constexpr float kNoObjectLogit = -1024.0f;
 constexpr int kTimeoutMs = 120000;
 // Results of the same input must agree to this tolerance.
 constexpr double kTolerance = 1e-3;
-// Each tracked frame is the image shifted right by this many pixels. Sixteen frames fill the
-// six-slot memory and the fifteen-slot pointer bank and evict from both.
-constexpr std::array<int, 16> kShifts = {0, 8, 16, 24, 32, 24, 16, 8, 0, 8, 16, 24, 32, 24, 16, 8};
+// Each tracked frame is the image shifted right by this many pixels. Seventeen frames fill the
+// six-slot memory and the fifteen-slot pointer bank, evict from both, and the last frame reads the
+// pointer bank after its first eviction.
+constexpr std::array<int, 17> kShifts = {0, 8,  16, 24, 32, 24, 16, 8, 0,
+                                         8, 16, 24, 32, 24, 16, 8,  0};
 
 struct OutputContract {
   const char* name;
@@ -125,8 +123,8 @@ std::string leaf_name(const std::string& name) {
   return slash == std::string::npos ? name : name.substr(slash + 1);
 }
 
-// Every component result goes through here: the declared names, shapes and a Float32 from
-// output_specs(), in any order. Outputs are then read by name, never by position.
+// Every component result goes through here. Names and shapes are checked against the fixed
+// contract, the count and Float32 against output_specs(). Outputs are then read by name.
 std::map<std::string, Tensor> by_name(const TensorList& outs,
                                       const std::vector<simaai::neat::TensorSpec>& specs,
                                       const std::vector<OutputContract>& contract,
