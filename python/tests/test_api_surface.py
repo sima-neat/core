@@ -1361,6 +1361,24 @@ def test_model_managed_preproc_requires_input_contract():
   assert error.value.error_code == "misconfig.option_out_of_range"
 
 
+def test_model_runner_pull_returns_none_without_output():
+  options = pyneat.ModelOptions()
+  options.preprocess.kind = pyneat.InputKind.Tensor
+  options.preprocess.enable = pyneat.AutoFlag.Off
+  model = pyneat.Model(str(_strict_yolo_model_path()), options)
+  frame = pyneat.Tensor.from_numpy(np.zeros(list(model.input_specs()[0].shape), np.float32),
+                                   copy=True, memory=pyneat.TensorMemory.EV74)
+  runner = model.build([frame])
+  try:
+    assert runner.pull(timeout_ms=500) is None
+    assert runner.push([frame])
+    assert runner.pull(timeout_ms=30000) is not None
+    runner.close_input()
+    assert runner.pull(timeout_ms=1000) is None
+  finally:
+    runner.close()
+
+
 def test_infer_only_skips_unused_physical_decoder_contract():
   options = pyneat.ModelOptions()
   options.decode_type = pyneat.BoxDecodeType.YoloV8
