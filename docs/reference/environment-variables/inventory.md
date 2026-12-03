@@ -177,6 +177,7 @@ This is the full environment-variable inventory detected from source, tests, tut
 - `SIMA_DECODER_COMPARE_MAX_ABS`
 - `SIMA_DECODER_COMPARE_PSNR_MIN`
 - `SIMA_DECODER_MIN_FRAMES`
+- `SIMA_DEPTH_ANYTHING_V2_TAR`
 - `SIMA_DETR_RESNET50_TAR`
 - `SIMA_DISPATCHER_AUTO_RECOVER` — legacy test-only setting; ignored by the current runtime.
 - `SIMA_DUMP_PIPELINE_ON_FAIL`
@@ -212,6 +213,8 @@ This is the full environment-variable inventory detected from source, tests, tut
 - `SIMA_STEP_LOG`
 - `SIMA_STRESS_ITERS`
 - `SIMA_STRESS_MODEL_TAR`
+- `SIMA_SUPERTONIC_VECTOR_TAR`
+- `SIMA_SUPERTONIC_VOCODER_TAR`
 - `SIMA_SYNC_ITERS`
 - `SIMA_SYNC_LOG_EVERY`
 - `SIMA_SYNC_NUM_BUFFERS`
@@ -227,7 +230,7 @@ This is the full environment-variable inventory detected from source, tests, tut
 - `SIMA_WATCHDOG_MODEL_PACK`
 - `SIMA_WATCHDOG_TEST_HANDLE`
 - `SIMA_WATCHDOG_TEST_MODEL`
-- `SIMA_YOLO11_POSE_BF16_TAR`
+- `SIMA_YOLO26N_POSE_TAR`
 - `SIMA_YOLO_TAR`
 
 ## Shell / CI Defaults and Pass-through

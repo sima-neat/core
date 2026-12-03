@@ -5,7 +5,7 @@
   "run_mode": "sync",
   "iterations": 400,
   "metrics_thresholds": {
-    "throughput_min": 5.0,
+    "throughput_min": 2497.0,
     "p50_max": 200.0,
     "p95_max": 450.0,
     "startup_max": 12000.0,

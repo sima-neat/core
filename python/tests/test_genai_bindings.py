@@ -1,7 +1,9 @@
 import base64
+import errno
 import os
 import socket
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -310,6 +312,7 @@ def test_genai_value_types_and_text_sample_helpers():
   assert req.language == "auto"
   req.prompt = "hello"
   req.system_prompt = "be concise"
+  req.cache_id = "session-a"
   req.max_new_tokens = 8
   req.audio_file = "audio.wav"
   req.language = "en"
@@ -340,6 +343,9 @@ def test_genai_value_types_and_text_sample_helpers():
 
   assert req.prompt == "hello"
   assert req.system_prompt == "be concise"
+  assert req.cache_id == "session-a"
+  req.cache_id = None
+  assert req.cache_id is None
   assert not hasattr(req, "temperature")
   assert not hasattr(req, "top_p")
   assert req.messages[0].content == "hello"
@@ -392,10 +398,14 @@ def test_genai_value_types_and_text_sample_helpers():
   result.no_speech_prob = 0.1
   result.avg_logprob = -0.2
   result.metrics.generated_tokens = 1
+  result.metrics.cached_prompt_tokens = 4
+  result.metrics.cache_created = True
   assert result.language == "en"
   assert result.no_speech_prob == pytest.approx(0.1)
   assert result.avg_logprob == pytest.approx(-0.2)
   assert result.metrics.generated_tokens == 1
+  assert result.metrics.cached_prompt_tokens == 4
+  assert result.metrics.cache_created is True
 
   token = pyneat.TokenSample()
   token.text = "d"
@@ -411,6 +421,9 @@ def test_genai_value_types_and_text_sample_helpers():
 
 def test_genai_top_level_and_namespace_aliases_exist():
   assert pyneat.genai.ASRTask is pyneat.ASRTask
+  assert pyneat.genai.CacheCapacityError is pyneat.CacheCapacityError
+  assert issubclass(pyneat.genai.CacheCapacityError, RuntimeError)
+  assert pyneat.genai.GenAIModelOptions is pyneat.GenAIModelOptions
   assert pyneat.genai.VisionLanguageModel is pyneat.VisionLanguageModel
   assert pyneat.genai.ASRModel is pyneat.ASRModel
   assert pyneat.genai.GenAIModel is pyneat.GenAIModel
@@ -421,11 +434,20 @@ def test_genai_top_level_and_namespace_aliases_exist():
   for model_type in (pyneat.VisionLanguageModel, pyneat.GenAIModel):
     assert hasattr(model_type, "set_lora")
     assert hasattr(model_type, "unset_lora")
+    assert hasattr(model_type, "cache_count")
+    assert hasattr(model_type, "remove_cache")
+    assert hasattr(model_type, "clear_caches")
+    assert hasattr(model_type, "cache_bytes_per_slot")
   assert hasattr(pyneat.genai.graphs, "vision_language")
   assert hasattr(pyneat.genai.graphs, "speech_transcriber")
   assert not hasattr(pyneat.genai, "nodes")
   with pytest.raises(AttributeError, match="removed"):
     getattr(pyneat, "_graph")
+
+  model_options = pyneat.GenAIModelOptions()
+  assert model_options.max_cache_slots == 1
+  model_options.max_cache_slots = 3
+  assert model_options.max_cache_slots == 3
 
   options = pyneat.genai.VisionLanguageOptions()
   options.system_prompt = "Answer exactly."
@@ -468,20 +490,45 @@ def test_genai_server_constructor_is_llima_backed():
       pytest.fail("pyneat GenAIServer is backed by unavailable LLiMa stubs")
     raise
   else:
+    model_options = pyneat.genai.GenAIModelOptions()
+    model_options.max_cache_slots = 2
+    with pytest.raises(ValueError, match="non-empty served name"):
+      server.add_model(Path("/unused-model-path"), "", model_options)
+    server.stop()
+
+
+def test_genai_server_start_reports_port_in_use():
+  # A busy port must surface as a catchable RuntimeError from start(), not end the process.
+  with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as holder:
+    holder.bind(("127.0.0.1", 0))
+    holder.listen(1)
+    port = holder.getsockname()[1]
+
+    options = pyneat.GenAIServerOptions()
+    options.host = "127.0.0.1"
+    options.port = port
+    server = pyneat.GenAIServer(options)
+    with pytest.raises(RuntimeError, match="failed to listen"):
+      server.start()
     server.stop()
 
 
 def test_genai_direct_text_generation_and_streaming():
   try:
-    model = pyneat.VisionLanguageModel(_text_model_dir())
+    model_options = pyneat.GenAIModelOptions()
+    model_options.max_cache_slots = 2
+    model = pyneat.VisionLanguageModel(_text_model_dir(), model_options)
     assert not model.accepts_image()
 
     request = _make_request()
+    request.cache_id = "session-a"
     result = model.run(request)
     print(f"GENAI_PY_LLM text={result.text}")
     assert _trim_text(result.text) == _EXPECTED_TEXT
     _assert_finish_reason(result.finish_reason)
     assert result.metrics.generated_tokens > 0
+    assert result.metrics.cache_created is True
+    assert result.metrics.cached_prompt_tokens == 0
 
     streamed_text = []
     final_sample = None
@@ -497,6 +544,12 @@ def test_genai_direct_text_generation_and_streaming():
     assert _trim_text("".join(streamed_text)) == _EXPECTED_TEXT
     _assert_finish_reason(final_sample.finish_reason)
     assert final_sample.metrics.generated_tokens > 0
+    assert final_sample.metrics.cache_created is False
+    assert final_sample.metrics.cached_prompt_tokens > 0
+    assert model.cache_count() == 1
+    assert model.cache_bytes_per_slot() > 0
+    assert model.remove_cache("session-a") is True
+    assert model.cache_count() == 0
 
     generic = pyneat.GenAIModel(_text_model_dir())
     assert generic.task() == pyneat.GenAITask.VisionLanguage
@@ -881,6 +934,54 @@ def test_genai_direct_asr_generation_and_streaming():
   except Exception as exc:
     _skip_if_dispatcher_unavailable(exc)
     raise
+
+
+@pytest.mark.parametrize("cancel_queued", [True, False], ids=["queued", "active"])
+def test_genai_asr_request_cancellation(tmp_path, cancel_queued):
+  model = pyneat.ASRModel(_asr_model_dir())
+  audio = _audio_fixture_path().read_bytes()
+  pipe = tmp_path / "active.wav"
+  os.mkfifo(pipe)
+  request = pyneat.GenerationRequest()
+  request.audio_file = str(pipe)
+  active = model.stream(request)
+
+  # Opening the writer confirms that the active stream holds the model and is waiting for audio.
+  deadline = time.monotonic() + 5.0
+  while True:
+    try:
+      fd = os.open(pipe, os.O_WRONLY | os.O_NONBLOCK)
+      break
+    except OSError as exc:
+      if exc.errno != errno.ENXIO or time.monotonic() >= deadline:
+        raise
+      time.sleep(0.01)
+
+  with ThreadPoolExecutor(max_workers=1) as executor:
+    with os.fdopen(fd, "wb") as writer:
+      os.set_blocking(writer.fileno(), True)
+      try:
+        if cancel_queued:
+          request.audio_file = str(_audio_fixture_path())
+          queued = model.stream(request)
+          queued.cancel()
+          final = executor.submit(queued.next).result(timeout=5)
+          assert final.is_final and final.finish_reason == "interrupted"
+          assert queued.next() is None
+        else:
+          active.cancel()
+      finally:
+        writer.write(audio)
+
+  samples = list(active)
+  assert samples[-1].is_final
+  text = _normalize_transcript("".join(sample.text for sample in samples))
+  if cancel_queued:
+    assert samples[-1].finish_reason == "stop"
+    assert text == _EXPECTED_ASR_TEXT
+  else:
+    assert samples[-1].finish_reason == "interrupted"
+    assert not text
 
 
 def test_genai_speech_transcriber_graph_node_generation_and_errors():
