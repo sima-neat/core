@@ -255,10 +255,11 @@ record_update_failure() {
 record_empty_update_response() {
   local label="$1"
   local url="$2"
+  local what="${3:-an empty response}"
   if [[ -n "${UPDATE_FAILURES}" ]]; then
     UPDATE_FAILURES+=$'\n'
   fi
-  UPDATE_FAILURES+="${label}: ${url} returned an empty response"
+  UPDATE_FAILURES+="${label}: ${url} returned ${what}"
 }
 
 record_update_config_failure() {
@@ -911,8 +912,9 @@ resolve_core_latest() {
     [[ "${TAG_INPUT}" == "latest" ]] || return 1
   elif [[ -n "${metadata}" ]]; then
     CORE_LATEST_VERSION="$(printf '%s' "${metadata}" | json_field version)"
-  elif [[ "${TAG_INPUT}" != "latest" ]]; then
-    record_empty_update_response "Neat core metadata" "${CORE_METADATA_URL}"
+  fi
+  if [[ "${TAG_INPUT}" != "latest" && -z "${CORE_LATEST_VERSION}" ]]; then
+    record_empty_update_response "Neat core metadata" "${CORE_METADATA_URL}" "no version"
     return 1
   fi
 }
@@ -948,8 +950,9 @@ resolve_insight_latest() {
         INSIGHT_LATEST_VERSION="0.0.0+${channel}.${INSIGHT_LATEST_VERSION}"
       fi
     fi
-  elif [[ "${TAG_INPUT}" != "latest" ]]; then
-    record_empty_update_response "neat-insight metadata" "${INSIGHT_METADATA_URL}"
+  fi
+  if [[ "${TAG_INPUT}" != "latest" && -z "${INSIGHT_LATEST_VERSION}" ]]; then
+    record_empty_update_response "neat-insight metadata" "${INSIGHT_METADATA_URL}" "no version"
     return 1
   fi
 }
