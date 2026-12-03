@@ -131,19 +131,13 @@ GitHub リポジトリの設定を行います。
 ## パフォーマンス回帰契約
 
 - パフォーマンスゲートのエントリポイントは `scripts/ci/run_perf_regression_gate.sh` です。
-- ベースラインは、`tests/perf/baselines/v2/modalix_default/` の下でプロファイルごとにスコープされます。
-  - `profile.json` は、固定された Modalix 環境契約を定義します。
-  - シナリオ ID ごとに 1 つのシナリオファイル（`<scenario_id>.json`）。
-- 必須のシナリオ：
-  - `runtime_session_sync_rgb`
-  - `runtime_session_async_rgb`
-  - `runtime_graph_fanout`
-  - `runtime_graph_join_bundle`
-  - `runtime_codec_mjpeg_decode`
-  - `runtime_codec_h264_decode`
-  - `runtime_codec_h265_decode`
-  - `runtime_model_archive_load`
-- すべてのパフォーマンス実行は、`build-perf-gate/perf_results/` に、シナリオごとの結果ファイルを公開します。
+- ベースラインはプロファイルごとにスコープされます。各プロファイルディレクトリには、固定された Modalix 環境契約を定義する `profile.json` と、シナリオ ID ごとに 1 つのシナリオファイル（`<scenario_id>.json`）があります。
+  - デフォルトスイート：`tests/perf/baselines/v2/modalix_default/`。
+  - エンコーダースイート：`tests/perf/baselines/v2/modalix_encoder/`。
+- 必須のシナリオ ID は `tests/perf/tools/perf_schema.py` で定義されています。プロファイルディレクトリに、そのスイートのいずれかの ID のベースラインがない場合、ゲートは失敗します。
+  - デフォルトスイート：`STANDARD_SCENARIO_IDS` と `LONG_SCENARIO_IDS`。ロングシナリオは `--include-long` を指定した場合にのみ実行されます。CI は週次のロングテスト実行でこのフラグを渡します。
+  - エンコーダースイート：`ENCODER_SCENARIO_IDS`。
+- すべてのパフォーマンス実行は、`build-perf-gate/perf_results/` に、シナリオごとの結果ファイルを公開します。エンコーダーの結果は `build-perf-gate/perf_results/encoder/` に公開されます。
 - 各結果には、以下を含める必要があります。
   - `scenario_id`
   - `modalix_profile_id`
