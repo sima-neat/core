@@ -38,6 +38,7 @@
 #include <atomic>
 #include <cctype>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <optional>
@@ -483,6 +484,7 @@ std::string lay_out_mla_inputs(const si::StageStaticSpec& pre, const si::StageSt
   const std::size_t buffers = pre.physical_outputs.size();
   const std::size_t inputs = mla.physical_inputs.size();
   const std::string of_pre = " of stage '" + stage_key_of(pre) + "'";
+  const int batch = std::max(mla.processmla.batch_size, mla.processmla.batch_sz_model);
   // Which output of `pre` each MLA input buffer is, and where in it: the stage's binding of the
   // tensor in the buffer, and the buffer's own offset in its source.
   std::vector<std::size_t> source(inputs, buffers);
@@ -497,6 +499,57 @@ std::string lay_out_mla_inputs(const si::StageStaticSpec& pre, const si::StageSt
         tensor.byte_offset != 0 || tensor.size_bytes != mla.physical_inputs[k].size_bytes) {
       return which + " is not the whole of its input buffer (a repacked or offset view)";
     }
+    const std::string& named = mla.physical_inputs[k].segment_name;
+    // A batched model reads each output of `pre` as `batch` input buffers, one per batch entry,
+    // named "<output>.batch.<entry>": entry b is the b-th of `batch` equal parts of the output,
+    // back to back. The binding does not name that output (it counts the buffers); the carrier of
+    // the model's execution plan does, as GStreamer's storage placement joins them.
+    if (const std::size_t mark = named.rfind(".batch."); batch > 1 && mark != std::string::npos) {
+      const si::PhysicalBufferStaticSpec& buffer = mla.physical_inputs[k];
+      const std::string whose = named.substr(0, mark);
+      const auto output = std::find_if(
+          pre.logical_outputs.begin(), pre.logical_outputs.end(),
+          [&whose](const si::LogicalTensorStaticSpec& out) { return out.logical_name == whose; });
+      std::size_t entry = 0;
+      const char* digits = named.c_str() + mark + 7;
+      const bool numbered =
+          *digits != '\0' && std::all_of(digits, named.c_str() + named.size(),
+                                         [](char c) { return c >= '0' && c <= '9'; });
+      if (numbered) {
+        entry = static_cast<std::size_t>(std::strtoull(digits, nullptr, 10));
+      }
+      const int p = output == pre.logical_outputs.end() ? -1 : output->physical_index;
+      if (!numbered || p < 0 || static_cast<std::size_t>(p) >= buffers ||
+          !buffer.model_carrier_id ||
+          pre.physical_outputs[static_cast<std::size_t>(p)].model_carrier_id !=
+              buffer.model_carrier_id ||
+          entry >= static_cast<std::size_t>(batch)) {
+        return "its input buffer " + std::to_string(k) + " ('" + named +
+               "') is a batch entry of no one output" + of_pre + " (of the model's batch of " +
+               std::to_string(batch) + ")";
+      }
+      const std::uint64_t whole = pre.physical_outputs[static_cast<std::size_t>(p)].size_bytes;
+      if (buffer.size_bytes * static_cast<std::uint64_t>(batch) != whole ||
+          buffer.source_byte_offset !=
+              static_cast<std::int64_t>(entry * static_cast<std::size_t>(buffer.size_bytes))) {
+        return "its input buffer " + std::to_string(k) + " ('" + named + "') of " +
+               std::to_string(buffer.size_bytes) + " bytes at " +
+               std::to_string(buffer.source_byte_offset) + " is not batch entry " +
+               std::to_string(entry) + " of output " + std::to_string(p) + " ('" + whose + "', " +
+               std::to_string(whole) + " bytes)" + of_pre +
+               ": the entries are not equal parts of it, back to back";
+      }
+      if (source[k] != buffers) {
+        return which + " is bound to no one output buffer" + of_pre;
+      }
+      source[k] = static_cast<std::size_t>(p);
+      continue;
+    }
+    if (batch > 1) {
+      return "its input buffer " + std::to_string(k) + " ('" + named +
+             "') is not a batch entry of an output" + of_pre + ", which each input buffer of " +
+             "a batched model (batch " + std::to_string(batch) + ") is";
+    }
     const auto binding =
         std::find_if(mla.input_bindings.begin(), mla.input_bindings.end(),
                      [&tensor](const si::InputBindingStaticSpec& candidate) {
@@ -509,8 +562,7 @@ std::string lay_out_mla_inputs(const si::StageStaticSpec& pre, const si::StageSt
     }
     source[k] = static_cast<std::size_t>(binding->src_physical_output_index);
     // The buffer's name is the output's: a buffer named otherwise is another view of the stage's
-    // outputs (the halves of a batched model's tensors).
-    const std::string& named = mla.physical_inputs[k].segment_name;
+    // outputs.
     const auto produced = std::find_if(pre.logical_outputs.begin(), pre.logical_outputs.end(),
                                        [&](const si::LogicalTensorStaticSpec& out) {
                                          return out.physical_index == static_cast<int>(source[k]);
@@ -583,9 +635,13 @@ std::string plan_mla_stage(const si::StageStaticSpec& stage, const si::StageStat
   if (mla.model_path.empty()) {
     return "it names no model file";
   }
-  if (mla.batch_size > 1 || mla.batch_sz_model > 1) {
+  // A batched model runs one job per frame: its batch entries are its input buffers (each a
+  // batch entry of the pre stage's outputs, lay_out_mla_inputs) and its output buffers (one per
+  // entry, which the stage behind reads back to back, mla_source).
+  if ((mla.batch_size > 1 || mla.batch_sz_model > 1) && stage.physical_inputs.size() < 2U) {
     return "it is a batched MLA model (batch " +
-           std::to_string(std::max(mla.batch_size, mla.batch_sz_model)) + ")";
+           std::to_string(std::max(mla.batch_size, mla.batch_sz_model)) +
+           ") whose batch entries are not its input buffers";
   }
   if (stage.physical_inputs.empty() || stage.logical_inputs.empty()) {
     return "it reads no input buffer";
@@ -894,7 +950,18 @@ std::optional<MlaSource> mla_source(const DataflowModelStage& mla,
     }
     const std::int64_t at = carrier->source_byte_offset - buffer.origin;
     if (static_cast<std::uint64_t>(at) < buffer.bytes) {
-      return MlaSource{static_cast<int>(b), buffer.offset, buffer.bytes, at};
+      // The buffers of the carrier that follow this one back to back, both in the carrier and in
+      // the port (a batched model's output: one buffer per batch entry, which the stage behind
+      // reads as one tensor): one span of the port.
+      std::uint64_t bytes = buffer.bytes;
+      for (std::size_t n = b + 1U;
+           n < buffers.size() && buffers[n].carrier == buffer.carrier &&
+           buffers[n].origin == buffer.origin + static_cast<std::int64_t>(bytes) &&
+           buffers[n].offset == buffer.offset + bytes;
+           ++n) {
+        bytes += buffers[n].bytes;
+      }
+      return MlaSource{static_cast<int>(b), buffer.offset, bytes, at};
     }
   }
   return std::nullopt;
@@ -957,7 +1024,7 @@ std::string view_of_mla_output(const si::StageStaticSpec& stage,
   // In its buffer, then in the port.
   const std::uint64_t offset =
       at < 0 ? buffer + 1U : static_cast<std::uint64_t>(at) + member.inputs.front().byte_offset;
-  if (within->offset == 0U && offset == 0U && bytes == mla.output_bytes) {
+  if (within->offset == 0U && offset == 0U && bytes == mla.output_bytes && within->bytes >= bytes) {
     return {};
   }
   if (bytes == 0U || offset > buffer || bytes > buffer - offset) {
@@ -1688,12 +1755,6 @@ std::string plan_pre_invocations(const si::StageStaticSpec& stage, const si::Sta
   if (!next || next->payload_kind != si::StagePayloadKind::ProcessMla) {
     return runs + " and the MLA stage is not behind it (the pre stage of a model of several "
                   "inputs runs in front of Model::inference())";
-  }
-  if (const int batch = std::max(next->processmla.batch_size, next->processmla.batch_sz_model);
-      batch > 1) {
-    return runs + " in front of a batched MLA model (batch " + std::to_string(batch) +
-           "), which reads each of this stage's outputs as " + std::to_string(batch) +
-           " input buffers";
   }
   if (recipe.requests.size() != n) {
     return "it has no recorded kernel request for every invocation (not a canonical transform)";

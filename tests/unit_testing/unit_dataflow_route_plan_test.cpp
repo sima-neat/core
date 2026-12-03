@@ -21,6 +21,10 @@
 // SIMA_TEST_INPUTS_MODEL_PACKAGE; LightGlue is the one the rows were written with: four inputs,
 // a pre stage of four invocations, an MLA stage of four input buffers); without it the row
 // `inputs` is not run (said in the output).
+// A sixth, optional package is a batched model of several inputs (--batch-package, or
+// SIMA_TEST_BATCH_MODEL_PACKAGE; supertonic_3's vector_estimator is the one the rows were written
+// with: eight inputs, batch 2, an MLA stage of sixteen input and two output buffers); without it
+// the row `batch` is not run (said in the output).
 // It downloads nothing.
 //
 // Rows: `accepted` (the unchanged manifests plan), `route` (the route's shape: stage kinds, the
@@ -34,8 +38,10 @@
 // behind it reading each buffer; each decline of a buffer or a tensor that is not in its place),
 // `inputs` (a model of several inputs: its pre stage of one invocation per input in front of an
 // MLA stage of as many input buffers, on the EV74 and on the A65; each decline of such a pre
-// stage and of the MLA stage's input buffers). Each decline's text is checked for the words that
-// say what is not carried.
+// stage and of the MLA stage's input buffers), `batch` (a batched model: each output of its pre
+// stage read as one input buffer per batch entry, one output buffer per entry read back to back
+// by the post stage; each decline of entries that are not equal parts back to back). Each decline's
+// text is checked for the words that say what is not carried.
 
 #include "model/Model.h"
 #include "model/internal/ModelInternal.h"
@@ -55,6 +61,7 @@
 
 #include <simaai/scheduler/client/kernel.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -797,6 +804,49 @@ struct Inputs {
   Ask ev74, a65, pre, inf, pre_inf;
 };
 
+// A batched model (Ask of its whole route, the pre stage on the EV74).
+void batch(const Ask& full) {
+  const si::StageStaticSpec& pre = full.manifest.stages.at(0);
+  const si::StageStaticSpec& mla = full.manifest.stages.at(1);
+  const int entries = std::max(mla.processmla.batch_size, mla.processmla.batch_sz_model);
+  check(entries > 1 && mla.physical_inputs.size() == pre.physical_outputs.size() * entries &&
+            mla.physical_outputs.size() == static_cast<std::size_t>(entries),
+        "a batched model: an MLA input buffer per batch entry of each pre output, an output "
+        "buffer per entry");
+  std::cout << "[batch] batch " << entries << ", " << pre.physical_outputs.size()
+            << " pre outputs, " << mla.physical_inputs.size() << " MLA input buffers, "
+            << mla.physical_outputs.size() << " MLA output buffers\n";
+  accepts(full, "a batched model of several inputs, pre, inference and post");
+  const auto change_mla = [&full](const std::function<void(si::StageStaticSpec&)>& edit) {
+    Ask a = full;
+    edit(a.manifest.stages[1]);
+    return a;
+  };
+  declines(
+      change_mla([](si::StageStaticSpec& s) { s.physical_inputs[1].source_byte_offset += 64; }),
+      "the entries are not equal parts of it, back to back",
+      "a batch entry that is not where its part of the output begins");
+  declines(change_mla([](si::StageStaticSpec& s) {
+             s.physical_inputs[1].size_bytes -= 64;
+             s.logical_inputs[1].size_bytes -= 64;
+           }),
+           "the entries are not equal parts of it, back to back",
+           "a batch entry of another size than its part of the output");
+  declines(
+      change_mla([](si::StageStaticSpec& s) { s.physical_inputs[1].model_carrier_id.reset(); }),
+      "is a batch entry of no one output", "a batch entry without the output's carrier");
+  declines(change_mla([](si::StageStaticSpec& s) { s.physical_inputs[1].segment_name += "x"; }),
+           "is a batch entry of no one output", "a batch entry not numbered");
+  declines(
+      change_mla([](si::StageStaticSpec& s) { s.physical_outputs[1].source_byte_offset += 64; }),
+      "does not lie in", "output buffers of one carrier that are not back to back");
+  declines(change_mla([](si::StageStaticSpec& s) {
+             s.physical_outputs[1].model_carrier_id =
+                 *s.physical_outputs[1].model_carrier_id + 1000U;
+           }),
+           "does not lie in", "output buffers of two carriers read as one tensor");
+}
+
 void inputs(const Inputs& v) {
   const si::StageStaticSpec& pre = v.ev74.manifest.stages.at(0);
   const si::StageStaticSpec& mla = v.ev74.manifest.stages.at(1);
@@ -905,7 +955,7 @@ void inputs(const Inputs& v) {
            }),
            "share bytes of one output buffer", "two MLA inputs reading one output's bytes");
   declines(change_mla([](si::StageStaticSpec& s) { s.processmla.batch_size = 2; }),
-           "in front of a batched MLA model (batch 2)", "a batched model of several inputs");
+           "is not a batch entry of an output", "a batched model of several inputs");
   {
     // An MLA input buffer longer than the kernel's bytes in front (the MLA's padding): a longer
     // range at the same place.
@@ -1191,6 +1241,12 @@ int main(int argc, char** argv) {
       inputs_archive.empty() && staged) {
     inputs_archive = staged;
   }
+  std::string batch_archive;
+  sima_test::get_arg(argc, argv, "--batch-package", batch_archive);
+  if (const char* staged = std::getenv("SIMA_TEST_BATCH_MODEL_PACKAGE");
+      batch_archive.empty() && staged) {
+    batch_archive = staged;
+  }
   std::string only_row;
   sima_test::get_arg(argc, argv, "--row", only_row);
   return sima_test::run_test("unit_dataflow_route_plan_test", [&] {
@@ -1329,6 +1385,19 @@ int main(int argc, char** argv) {
       row("inputs", [&] { inputs(v); });
     } else {
       std::cout << "[inputs] the row needs --inputs-package or SIMA_TEST_INPUTS_MODEL_PACKAGE: "
+                   "not run\n";
+    }
+    if (!batch_archive.empty() && file_exists(batch_archive)) {
+      Model::Options tensor;
+      tensor.preprocess.kind = InputKind::Tensor;
+      const Model model(batch_archive, tensor);
+      Ask full;
+      full.declared = model.input_appsrc_options_list(true).at(0);
+      full.manifest = manifest_of(model, full.declared, true, true, true, defaults);
+      require(full.manifest.stages.size() == 3U, "the batched model: pre, MLA, post stages");
+      row("batch", [&] { batch(full); });
+    } else {
+      std::cout << "[batch] the row needs --batch-package or SIMA_TEST_BATCH_MODEL_PACKAGE: "
                    "not run\n";
     }
     std::cout << "[summary] " << g_declines << " declines executed, " << g_failures.size()

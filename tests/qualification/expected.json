@@ -4172,33 +4172,15 @@
   {
    "package": "supertonic_3 w8a16_w16a16",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "supertonic_3__w8a16_w16a16__vector_estimator",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 8 kernel invocations per frame in front of a batched MLA model (batch 2), which reads each of this stage's outputs as 2 input buffers",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "BATCH",
-      "HANDOFF-OTHER",
-      "MLA-IN-BUFFERS",
-      "MLA-IN-VIEW",
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 7,
-     "owners": [
-      "inputs",
-      "phase 7 (mixed)",
-      "stages"
      ]
     },
     {
@@ -4210,39 +4192,20 @@
       "cast@A65"
      ]
     }
-   ],
-   "flips_at_phase": 7
+   ]
   },
   {
    "package": "supertonic_3 w8a16_w16a16",
    "view": "default",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "supertonic_3__w8a16_w16a16__vector_estimator",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 0 'cast' (kernel cast on the EV74)",
-     "fact": "it runs 8 kernel invocations per frame in front of a batched MLA model (batch 2), which reads each of this stage's outputs as 2 input buffers",
+     "planner": "accepted",
      "kinds": [
       "cast@EV74",
       "mla",
       "cast@A65"
-     ],
-     "obstacles": [
-      "BATCH",
-      "HANDOFF-OTHER",
-      "MLA-IN-BUFFERS",
-      "MLA-IN-VIEW",
-      "MLA-OUT-BUFFERS",
-      "MULTI-TENSOR-POST",
-      "MULTI-TENSOR-PRE"
-     ],
-     "phase": 7,
-     "owners": [
-      "inputs",
-      "phase 7 (mixed)",
-      "stages"
      ]
     },
     {
@@ -4254,8 +4217,7 @@
       "cast@A65"
      ]
     }
-   ],
-   "flips_at_phase": 7
+   ]
   },
   {
    "package": "vgg_11 w16a16",
