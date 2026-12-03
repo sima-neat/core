@@ -597,29 +597,18 @@
   {
    "package": "detr_resnet_101 w16a16",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "detr_resnet_101__w16a16__model",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 2 'boxdecode' (kernel SimaBoxDecode on the A65)",
-     "fact": "it decodes profile 'detr_v1', task 'detection': the BoxDecode stage runs the decode families yolo_dfl_v1/detection, yolo_dfl_obb_v1/detection, yolo26_obb_v1/detection, yolo26_v1/detection, yolox_v1/detection, yolo26_v1/pose, yolo26_v1/segmentation only",
+     "planner": "accepted",
      "kinds": [
       "preproc@EV74",
       "mla",
       "boxdecode@A65"
-     ],
-     "obstacles": [
-      "BOXDECODE detr_v1/detection"
-     ],
-     "phase": 7,
-     "owners": [
-      "boxdecode"
      ]
     }
-   ],
-   "flips_at_phase": 7
+   ]
   },
   {
    "package": "detr_resnet_101 w16a16",
@@ -640,29 +629,18 @@
   {
    "package": "detr_resnet_101 w8a8_mixed",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "detr_resnet_101__w8a8_mixed__model",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 2 'boxdecode' (kernel SimaBoxDecode on the A65)",
-     "fact": "it decodes profile 'detr_v1', task 'detection': the BoxDecode stage runs the decode families yolo_dfl_v1/detection, yolo_dfl_obb_v1/detection, yolo26_obb_v1/detection, yolo26_v1/detection, yolox_v1/detection, yolo26_v1/pose, yolo26_v1/segmentation only",
+     "planner": "accepted",
      "kinds": [
       "preproc@EV74",
       "mla",
       "boxdecode@A65"
-     ],
-     "obstacles": [
-      "BOXDECODE detr_v1/detection"
-     ],
-     "phase": 7,
-     "owners": [
-      "boxdecode"
      ]
     }
-   ],
-   "flips_at_phase": 7
+   ]
   },
   {
    "package": "detr_resnet_101 w8a8_mixed",
@@ -683,29 +661,18 @@
   {
    "package": "detr_resnet_50 w16a16",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "detr_resnet_50__w16a16__model",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 2 'boxdecode' (kernel SimaBoxDecode on the A65)",
-     "fact": "it decodes profile 'detr_v1', task 'detection': the BoxDecode stage runs the decode families yolo_dfl_v1/detection, yolo_dfl_obb_v1/detection, yolo26_obb_v1/detection, yolo26_v1/detection, yolox_v1/detection, yolo26_v1/pose, yolo26_v1/segmentation only",
+     "planner": "accepted",
      "kinds": [
       "preproc@EV74",
       "mla",
       "boxdecode@A65"
-     ],
-     "obstacles": [
-      "BOXDECODE detr_v1/detection"
-     ],
-     "phase": 7,
-     "owners": [
-      "boxdecode"
      ]
     }
-   ],
-   "flips_at_phase": 7
+   ]
   },
   {
    "package": "detr_resnet_50 w16a16",
@@ -726,29 +693,18 @@
   {
    "package": "detr_resnet_50 w8a8_mixed",
    "view": "app",
-   "outcome": "not_carried",
+   "outcome": "equal",
    "components": [
     {
      "id": "detr_resnet_50__w8a8_mixed__model",
-     "planner": "refused",
-     "code": "misconfig.pipeline_shape",
-     "subject": "stage 2 'boxdecode' (kernel SimaBoxDecode on the A65)",
-     "fact": "it decodes profile 'detr_v1', task 'detection': the BoxDecode stage runs the decode families yolo_dfl_v1/detection, yolo_dfl_obb_v1/detection, yolo26_obb_v1/detection, yolo26_v1/detection, yolox_v1/detection, yolo26_v1/pose, yolo26_v1/segmentation only",
+     "planner": "accepted",
      "kinds": [
       "preproc@EV74",
       "mla",
       "boxdecode@A65"
-     ],
-     "obstacles": [
-      "BOXDECODE detr_v1/detection"
-     ],
-     "phase": 7,
-     "owners": [
-      "boxdecode"
      ]
     }
-   ],
-   "flips_at_phase": 7
+   ]
   },
   {
    "package": "detr_resnet_50 w8a8_mixed",
