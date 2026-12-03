@@ -2298,6 +2298,9 @@ PyNeat and PyNeatPCIe status lists each detected installation with its version a
 
 Each Python entry in JSON adds an `installations` array. Each record contains `version`, `environment`, and `path` (the package directory). `environment` is `null` outside a virtual environment. The summary `version` is `null` when installed versions differ; multiple installations alone do not set `error`. Symlinked paths to the same installation are listed once.
 
+### Explicit raw USB capture
+
+`UsbCameraFormat::YUYV` takes a separate raw capture path from the V4L2 source; no decoder runs. The graph carries YUY2 frames as packed UInt8 HWC2 tensors and preserves their layout and color metadata, so Model Preproc and the H.264 viewer receive the camera's negotiated color. Configuration and limits are in [Use a USB Camera](/develop-apps/advanced-concepts/usb-camera-input).
 
 ## Crop geometry ownership {#crop-geometry-ownership}
 

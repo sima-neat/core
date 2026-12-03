@@ -1701,6 +1701,9 @@ PyNeat 和 PyNeatPCIe 狀態會列出每個偵測到的安裝版本及其虛擬�
 
 JSON 中的每個 Python 項目會新增 `installations` 陣列。每筆記錄包含 `version`、`environment` 和 `path`（套件目錄）。在虛擬環境以外，`environment` 為 `null`。若安裝版本不同，摘要的 `version` 為 `null`；僅有多個安裝不會設定 `error`。指向同一安裝的符號連結路徑只會列出一次。
 
+### 明確選擇原始 USB 擷取
+
+`UsbCameraFormat::YUYV` 使用 V4L2 來源的獨立原始擷取路徑，不會執行解碼器。圖會將 YUY2 影格以封裝的 UInt8 HWC2 張量傳遞，並保留其版面配置與色彩中繼資料，因此 Model Preproc 和 H.264 檢視器會收到攝影機協商的色彩。設定與限制請參閱[使用 USB 攝影機](/develop-apps/advanced-concepts/usb-camera-input)。
 
 ## 裁切幾何的權責 {#crop-geometry-ownership}
 

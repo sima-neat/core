@@ -1637,6 +1637,9 @@ PyNeat 및 PyNeatPCIe 상태는 감지된 각 설치의 버전과 가상 환경 
 
 JSON의 각 Python 항목에 `installations` 배열이 추가됩니다. 각 레코드에는 `version`, `environment`, `path`(패키지 디렉터리)가 포함됩니다. 가상 환경 외부에서는 `environment`가 `null`입니다. 설치된 버전이 다르면 요약 `version`은 `null`이며, 여러 설치가 있다는 이유만으로 `error`를 설정하지 않습니다. 같은 설치를 가리키는 심볼릭 링크 경로는 한 번만 표시합니다.
 
+### 원시 USB 캡처 명시적 선택
+
+`UsbCameraFormat::YUYV`는 V4L2 소스의 별도 원시 캡처 경로를 사용하며 디코더는 실행되지 않습니다. 그래프는 YUY2 프레임을 패킹된 UInt8 HWC2 텐서로 전달하고 레이아웃과 색 메타데이터를 유지하므로 Model Preproc와 H.264 뷰어는 카메라가 협상한 색 정보를 받습니다. 구성과 제한은 [USB 카메라 사용하기](/develop-apps/advanced-concepts/usb-camera-input)를 참조하세요.
 
 ## 자르기 기하 정보의 소유권 {#crop-geometry-ownership}
 
