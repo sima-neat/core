@@ -1253,6 +1253,36 @@ def test_update_tag_without_metadata_is_refused_before_the_plan(tmp_path: Path, 
     assert "insight-admin update" not in call_text
 
 
+@pytest.mark.parametrize("component", ["--core-only", "--insight-only"])
+def test_update_tag_with_empty_metadata_is_refused_before_the_plan(tmp_path: Path, component: str) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    write_exe(
+        bin_dir / "curl",
+        """\
+        #!/usr/bin/env bash
+        case "${@: -1}" in
+          */main/0000000/metadata*) printf '' ;;
+          *) echo "unexpected curl url: ${@: -1}" >&2; exit 22 ;;
+        esac
+        """,
+    )
+    calls = tmp_path / "calls.log"
+    write_exe(bin_dir / "sima-cli", f'#!/usr/bin/env bash\necho "sima-cli $*" >> "{calls}"\n')
+    make_insight_admin(bin_dir, calls=calls)
+    env = base_env(tmp_path, bin_dir)
+
+    proc = run_neat(tmp_path, ["update", "--yes", component, "--tag", "0000000", "--color=never"], env)
+
+    assert proc.returncode != 0
+    assert "Update Plan" not in proc.stdout
+    assert "/main/0000000/metadata" in proc.stderr
+    assert "returned an empty response" in proc.stderr
+    call_text = calls.read_text(encoding="utf-8") if calls.exists() else ""
+    assert "sima-cli install" not in call_text
+    assert "insight-admin update" not in call_text
+
+
 def test_update_tag_requires_one_component(tmp_path: Path) -> None:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()

@@ -911,6 +911,9 @@ resolve_core_latest() {
     [[ "${TAG_INPUT}" == "latest" ]] || return 1
   elif [[ -n "${metadata}" ]]; then
     CORE_LATEST_VERSION="$(printf '%s' "${metadata}" | json_field version)"
+  elif [[ "${TAG_INPUT}" != "latest" ]]; then
+    record_empty_update_response "Neat core metadata" "${CORE_METADATA_URL}"
+    return 1
   fi
 }
 
@@ -945,6 +948,9 @@ resolve_insight_latest() {
         INSIGHT_LATEST_VERSION="0.0.0+${channel}.${INSIGHT_LATEST_VERSION}"
       fi
     fi
+  elif [[ "${TAG_INPUT}" != "latest" ]]; then
+    record_empty_update_response "neat-insight metadata" "${INSIGHT_METADATA_URL}"
+    return 1
   fi
 }
 
