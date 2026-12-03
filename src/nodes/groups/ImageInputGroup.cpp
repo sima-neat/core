@@ -15,6 +15,7 @@
 #include "pipeline/NeatError.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -48,7 +49,20 @@ void require_png_file(const std::string& path) {
   char head[sizeof(kPngSignature)] = {};
   ssize_t got = -1;
   if (::fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
-    got = ::pread(fd, head, sizeof(head), 0);
+    // A read may return fewer bytes than asked (FUSE, network file systems), so keep reading
+    // until the whole signature is in, the file ends, or a read fails.
+    got = 0;
+    while (got < static_cast<ssize_t>(sizeof(head))) {
+      const ssize_t n = ::pread(fd, head + got, sizeof(head) - got, got);
+      if (n > 0) {
+        got += n;
+      } else if (n == 0) {
+        break;
+      } else if (errno != EINTR) {
+        got = -1;
+        break;
+      }
+    }
   }
   ::close(fd);
   if (got < 0 || (got == sizeof(head) && std::equal(head, head + sizeof(head), kPngSignature))) {
