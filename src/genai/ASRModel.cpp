@@ -44,7 +44,6 @@ struct ASRModel::Impl {
 
     internal::ensure_llima_runtime_connected();
     whisper_model = std::make_unique<simaai::llima::WhisperModel>(info.root, files);
-    whisper_model->set_performance_summary_enabled(false);
   }
 
   GenerationResult run(const GenerationRequest& request) {
@@ -52,7 +51,7 @@ struct ASRModel::Impl {
     load();
 
     std::lock_guard run_lock(operations);
-    auto transcription = transcribe(request, {.text = [](const std::string&, bool, bool) {}});
+    auto transcription = transcribe(request);
 
     GenerationResult result;
     result.text = std::move(transcription.text);
@@ -66,7 +65,7 @@ struct ASRModel::Impl {
 
   // Called after load(), with operations held by the request.
   simaai::llima::WhisperModel::TranscriptionResult
-  transcribe(const GenerationRequest& request, simaai::llima::StreamCallbacks callbacks,
+  transcribe(const GenerationRequest& request, simaai::llima::StreamCallbacks callbacks = {},
              std::stop_token stop = {}) {
     const simaai::llima::TranscriptionOptions options{
         .language = request.language.empty() ? "auto" : request.language,
@@ -119,28 +118,30 @@ GenerationResult ASRModel::run(const GenerationRequest& request) {
 GenerationStream ASRModel::stream(const GenerationRequest& request) {
   internal::validate_asr_generation_request(request);
   impl_->load();
-  std::stop_source stop;
   return GenerationStream(
-      [model = impl_, request, token = stop.get_token()](GenerationStream::Producer& producer) {
-        if (!model->operations.lock(token)) {
-          producer.finish("interrupted", 0);
-          return;
+      [model = impl_, request](GenerationStream::Producer& producer, std::stop_token stop) {
+        TokenSample sample;
+        if (!model->operations.lock(stop)) {
+          sample.finish_reason = "interrupted";
+          return sample;
         }
         std::lock_guard run_lock(model->operations, std::adopt_lock);
         simaai::llima::StreamCallbacks callbacks;
         callbacks.info = [&producer](const std::string& metric, double value) {
           producer.record_metric(metric, value);
         };
-        callbacks.text = [&producer](const std::string& text, bool stream_end, bool) {
-          producer.record_text(text, stream_end);
+        callbacks.text = [&producer](const std::string& text, bool, bool) {
+          producer.record_text(text);
         };
-        auto transcription = model->transcribe(request, std::move(callbacks), token);
-        producer.finish(
-            transcription.finish == simaai::llima::FinishReason::Cancelled ? "interrupted" : "stop",
-            std::optional<std::uint32_t>(0), transcription.language, transcription.no_speech_prob,
-            transcription.avg_logprob);
-      },
-      [stop] { stop.request_stop(); });
+        auto transcription = model->transcribe(request, std::move(callbacks), stop);
+        sample.metrics = producer.current_metrics();
+        sample.finish_reason =
+            transcription.finish == simaai::llima::FinishReason::Cancelled ? "interrupted" : "stop";
+        sample.language = std::move(transcription.language);
+        sample.no_speech_prob = transcription.no_speech_prob;
+        sample.avg_logprob = transcription.avg_logprob;
+        return sample;
+      });
 }
 
 } // namespace simaai::neat::genai
