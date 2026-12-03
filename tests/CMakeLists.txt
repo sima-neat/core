@@ -1273,7 +1273,7 @@ endif()
 
 # CLIP ViT-B/16: six images must each rank their own prompt first on both image routes. CI prepares
 # the Model Browser clip_vit_b_16 w16a16 MPKs and the package's token embedding table.
-add_pipeline_test(
+add_pipeline_test_long(
   clip_zero_shot_test
   e2e_testing/clip_zero_shot_test.cpp
 )
@@ -3033,6 +3033,7 @@ install(
 )
 install(
   FILES "${CMAKE_SOURCE_DIR}/pcie_host/tutorials/assets/labrador.jpg"
+        "${CMAKE_SOURCE_DIR}/pcie_host/tutorials/assets/street-scene.png"
   DESTINATION share/sima-neat/test-assets/pcie_host/tutorials/assets
   COMPONENT extras
 )
@@ -3053,18 +3054,9 @@ install(
 )
 install(
   FILES "${CMAKE_SOURCE_DIR}/tests/assets/preproc_dynamic/ilena_488.jpg"
-  DESTINATION share/sima-neat/test-assets/tests/assets/preproc_dynamic
-  COMPONENT extras
-)
-install(
-  FILES "${CMAKE_SOURCE_DIR}/tests/assets/preproc_dynamic/fronalpstock_1330.jpg"
+        "${CMAKE_SOURCE_DIR}/tests/assets/preproc_dynamic/fronalpstock_1330.jpg"
         "${CMAKE_SOURCE_DIR}/tests/assets/preproc_dynamic/lichtenstein_512.png"
   DESTINATION share/sima-neat/test-assets/tests/assets/preproc_dynamic
-  COMPONENT extras
-)
-install(
-  FILES "${CMAKE_SOURCE_DIR}/pcie_host/tutorials/assets/street-scene.png"
-  DESTINATION share/sima-neat/test-assets/pcie_host/tutorials/assets
   COMPONENT extras
 )
 install(
