@@ -672,20 +672,36 @@ bool claim_failure_report(GstElement* pipeline) {
 
 // A decoder WARNING that predicts a silent stall (#1562): an explicit num-buffers below the
 // output count the stream needs. The plugin warns once and keeps the client's count, after
-// which the decoder can wait for a free picture forever. Core reports the warning to the user
-// as soon as it is seen and, if the appsink then receives nothing for the stall window, raises
-// it as the run's error so the pull fails instead of timing out with an empty last_error().
+// which the decoder never delivers its first picture. Core reports the warning to the user as
+// soon as it is seen and, if the pipeline's appsink has delivered nothing at all by the end of
+// the stall window, raises it as the run's error so the pull fails instead of timing out with
+// an empty last_error(). A pipeline that has delivered any frame is not this failure: the bus is
+// only read between empty pulls, so a flowing stream may surface the warning long after its
+// first frame.
 struct DecoderPoolShortfall {
   std::string element_name;
   std::string message;
   std::string debug;
   std::chrono::steady_clock::time_point since;
-  std::atomic<bool> delivered{false};
 };
 
 GQuark decoder_pool_shortfall_quark() {
   static const GQuark quark = g_quark_from_static_string("simaai-neat-decoder-pool-shortfall");
   return quark;
+}
+
+GQuark appsink_delivered_quark() {
+  static const GQuark quark = g_quark_from_static_string("simaai-neat-appsink-delivered");
+  return quark;
+}
+
+void mark_appsink_delivered(GstElement* pipeline) {
+  if (!g_object_get_qdata(G_OBJECT(pipeline), appsink_delivered_quark()))
+    g_object_set_qdata(G_OBJECT(pipeline), appsink_delivered_quark(), GINT_TO_POINTER(1));
+}
+
+bool appsink_delivered(GstElement* pipeline) {
+  return g_object_get_qdata(G_OBJECT(pipeline), appsink_delivered_quark()) != nullptr;
 }
 
 DecoderPoolShortfall* decoder_pool_shortfall_of(GstElement* pipeline) {
@@ -722,14 +738,12 @@ GstMessage* make_decoder_pool_shortfall_error_message(GstElement* pipeline,
   return msg;
 }
 
-// The stall error for a recorded shortfall once the window has passed with no delivery, or
-// null. Reported once per pipeline, like the parked queue flow.
+// The stall error for a recorded shortfall once the window has passed and the pipeline has
+// never delivered a frame, or null. Reported once per pipeline, like the parked queue flow.
 GstMessage* pop_error_for_decoder_pool_shortfall(GstElement* pipeline) {
   DecoderPoolShortfall* shortfall = decoder_pool_shortfall_of(pipeline);
-  if (!shortfall || shortfall->delivered.load(std::memory_order_acquire) ||
-      failure_reported(pipeline)) {
+  if (!shortfall || appsink_delivered(pipeline) || failure_reported(pipeline))
     return nullptr;
-  }
   const auto stalled = std::chrono::duration_cast<std::chrono::milliseconds>(
       std::chrono::steady_clock::now() - shortfall->since);
   if (stalled < decoder_pool_stall_window() || !claim_failure_report(pipeline))
@@ -962,8 +976,7 @@ std::optional<GstSample*> try_pull_sample_sliced(GstElement* pipeline, GstElemen
     GstSample* s =
         gst_app_sink_try_pull_sample(GST_APP_SINK(appsink), (guint64)this_ms * GST_MSECOND);
     if (s) {
-      if (DecoderPoolShortfall* shortfall = decoder_pool_shortfall_of(pipeline))
-        shortfall->delivered.store(true, std::memory_order_release);
+      mark_appsink_delivered(pipeline);
       log_appsink_pull_state(appsink, s, where);
       log_appsink_last_sample(appsink, where);
       return s;

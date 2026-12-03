@@ -151,8 +151,9 @@ void require_decoder_pool_shortfall_stalls_to_error() {
   }
 
   {
-    // A frame delivered after the warning means the pool was enough: the pull keeps timing out
-    // as before, and nothing is raised.
+    // A pipeline that has delivered a frame is not the first-frame stall, whether the frame came
+    // before or after the warning was read: the pull keeps timing out as before, nothing is
+    // raised.
     ShortfallFixture fixture("shortfall_delivered");
     fixture.post_warning();
     require(gst_app_src_push_buffer(GST_APP_SRC(fixture.appsrc),
