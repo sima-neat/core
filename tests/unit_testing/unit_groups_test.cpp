@@ -22,8 +22,11 @@
 
 #include "test_utils.h"
 
+#include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
@@ -31,6 +34,8 @@
 #include <type_traits>
 #include <utility>
 #include <vector>
+
+#include <sys/stat.h>
 
 namespace {
 
@@ -136,6 +141,21 @@ int main(int argc, char** argv) {
       (void)simaai::neat::nodes::groups::ImageInputGroup(png_opt);
       std::filesystem::remove(jpeg_path);
       std::filesystem::remove(png_path);
+
+      // A FIFO with no writer is not probed, so construction must not block on it.
+      const auto fifo_path = (dir / "unit_groups_force_png.fifo").string();
+      std::filesystem::remove(fifo_path);
+      require(::mkfifo(fifo_path.c_str(), 0600) == 0, "mkfifo for the ForcePng FIFO case failed");
+      png_opt.path = fifo_path;
+      auto built = std::async(std::launch::async, [png_opt] {
+        (void)simaai::neat::nodes::groups::ImageInputGroup(png_opt);
+      });
+      if (built.wait_for(std::chrono::seconds(5)) != std::future_status::ready) {
+        std::cerr << "ForcePng on a FIFO blocked ImageInputGroup construction\n";
+        std::_Exit(1);
+      }
+      built.get();
+      std::filesystem::remove(fifo_path);
     }
 
     // ----------------------------

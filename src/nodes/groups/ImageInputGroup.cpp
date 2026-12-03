@@ -15,12 +15,15 @@
 #include "pipeline/NeatError.h"
 
 #include <algorithm>
-#include <fstream>
 #include <memory>
 #include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
+
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 namespace simaai::neat::nodes::groups {
 namespace {
@@ -30,16 +33,25 @@ bool caps_enabled(const ImageInputGroupOptions::OutputCaps& c) {
 }
 
 // pngdec gives no frame and posts no error for bytes that are not a PNG, so refuse such a file
-// here, the way jpegdec refuses a PNG. A file that cannot be read is left to the file source.
+// here, the way jpegdec refuses a PNG. Only a regular file is probed, so a FIFO or device cannot
+// block construction; any other path, or one that cannot be read, is left to the file source.
 void require_png_file(const std::string& path) {
   static constexpr char kPngSignature[8] = {'\x89', 'P', 'N', 'G', '\r', '\n', '\x1A', '\n'};
-  std::ifstream in(path, std::ios::binary);
-  if (!in) {
+  struct stat st {};
+  if (::stat(path.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) {
+    return;
+  }
+  const int fd = ::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+  if (fd < 0) {
     return;
   }
   char head[sizeof(kPngSignature)] = {};
-  in.read(head, sizeof(head));
-  if (in.gcount() == sizeof(head) && std::equal(head, head + sizeof(head), kPngSignature)) {
+  ssize_t got = -1;
+  if (::fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
+    got = ::pread(fd, head, sizeof(head), 0);
+  }
+  ::close(fd);
+  if (got < 0 || (got == sizeof(head) && std::equal(head, head + sizeof(head), kPngSignature))) {
     return;
   }
   const std::string note = "ImageInputGroup: decoder ForcePng needs a PNG file, but '" + path +
