@@ -185,8 +185,6 @@ python3 share/sima-neat/tutorials/021_serve_genai_models/request_audio_transcrip
 
 ## In Practice
 
-當網路邊界對應用程式有幫助時，請使用伺服器。對於同一進程中的低負載應用程式碼，請使用直接的 `GenAIModel`、`VisionLanguageModel` 和 `ASRModel` 呼叫。
-
 對於一般應用程式，請執行一個 `GenAIServer` 進程，並使用多個已部署的模型名稱。如果 DevKit 具有足夠的記憶體，則多個伺服器進程可以綁定不同的端口，但它們會載入自己的模型實例，並且仍然共享相同的 MLA 硬體閘道器，因此不應將其視為一種增加硬體吞吐量的方法。
 
 `/v1/models` 端點是最快速的初步測試：如果它傳回已部署的名稱，則表示伺服器可訪問，並且模型登錄已填充。
