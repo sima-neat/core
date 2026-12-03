@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Keep the native Windows package owned by Windows Installer."""
 
+import json
 import os
 from pathlib import Path
 import re
@@ -348,24 +349,30 @@ class WindowsPackagingContract(unittest.TestCase):
     self.assertLess(status.index("setlocal"),
                     status.index('set "NoDefaultCurrentDirectoryInExePath=1"'))
 
-  def test_doctor_reports_driver_signing_state_without_failing(self):
+  def test_doctor_checks_the_network_adapter_of_each_card(self):
     doctor = read_source("scripts/windows/sima-pcie-host-doctor.cmd")
-    (line,) = [line for line in doctor.splitlines() if "Confirm-SecureBootUEFI" in line
+    (line,) = [line for line in doctor.splitlines() if "Get-PnpDevice" in line
                and line.startswith(
                    '"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"')]
-    # Runs only when no MLA device works, before the service check, and sets no exit code.
-    self.assertIn("ConfigManagerErrorCode=0' -ErrorAction SilentlyContinue) { exit 0 }", line)
+    # Present devices only: Windows keeps entries for removed cards and adapters.
+    self.assertIn("Get-PnpDevice -PresentOnly", line)
+    # Cards by PCI vendor and adapters by hardware ID, never by instance number.
+    self.assertIn("$_.InstanceId -like 'PCI\\VEN_1F06&*'", line)
+    self.assertIn("-KeyName DEVPKEY_Device_Children", line)
+    self.assertIn("$_.HardwareID -contains 'SIMA_BUS\\VirtualNetAdapter'", line)
+    self.assertNotIn("Virtual Ethernet Adapter #", line)
+    # A failure ends the doctor before the service check, with its own exit code.
+    after = doctor[doctor.index(line) + len(line):]
+    self.assertTrue(after.startswith('\nif not "%errorlevel%"=="0" exit /b 13\n'))
     self.assertLess(doctor.index(line), doctor.index("Get-Service -Name SiMaMlaDaemon"))
-    self.assertEqual(doctor[doctor.index(line):].count('if not "%errorlevel%"=="0" ('), 2)
     # Non-elevated: the registry boot options replace bcdedit, and a refused
     # Confirm-SecureBootUEFI asks for an elevated check instead of failing.
+    self.assertIn("if ($blocked -or -not $cards) {", line)
     self.assertIn("SystemStartOptions -match 'TESTSIGNING'", line)
     self.assertNotIn("bcdedit.exe", line.lower())
     self.assertIn("catch { $secureBoot = 'unknown, run Confirm-SecureBootUEFI from an "
                   "elevated PowerShell to check' }", line)
-    self.assertIn("Secure Boot off and test-signing on", line)
     # Only the virtual Ethernet driver is test-signed; the MLA driver is not.
-    self.assertIn("sima-cli install drivers/windows", line)
     self.assertIn("test-signed SiMaNetAdapter driver", line)
     self.assertNotIn("test-signed Platform driver", doctor)
     # One cmd.exe-quoted argument: no inner double quotes or %-expansion.
@@ -653,6 +660,51 @@ class WindowsPackagingContract(unittest.TestCase):
 
 
 
+# Stands in for the PnpDevice module: Get-PnpDevice and Get-PnpDeviceProperty return
+# the fields the doctor reads, with the types Windows PowerShell 5.1 reports.
+FAKE_PNP_MODULE = r"""
+$devices = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'devices.json') | ConvertFrom-Json
+function Get-PnpDevice {
+  [CmdletBinding()] param([switch]$PresentOnly)
+  $devices | Where-Object { $_.Present -or -not $PresentOnly }
+}
+function Get-PnpDeviceProperty {
+  [CmdletBinding()] param([string[]]$InstanceId, [string[]]$KeyName)
+  foreach ($device in @($devices | Where-Object { $InstanceId -contains $_.InstanceId })) {
+    [pscustomobject]@{InstanceId = $device.InstanceId; KeyName = 'DEVPKEY_Device_Children'
+                      Type = 'StringList'; Data = $device.Children}
+  }
+}
+Export-ModuleMember -Function Get-PnpDevice, Get-PnpDeviceProperty
+"""
+
+
+def pnp_card(slot, adapter_problem=0, adapter=True, present=True):
+  """One card as Get-PnpDevice lists it: the PCI function and its virtual Ethernet child."""
+  key = f"{slot:08X}"
+  card = {
+      "Class": "SiMa.ai MLA Accelerators", "FriendlyName": "SiMa.ai MLA Device",
+      "InstanceId": f"PCI\\VEN_1F06&DEV_2123&SUBSYS_21231F06&REV_02\\4&{key}&0&0008",
+      "HardwareID": ["PCI\\VEN_1F06&DEV_2123&SUBSYS_21231F06&REV_02",
+                     "PCI\\VEN_1F06&DEV_2123&SUBSYS_21231F06"],
+      "Status": "OK" if present else "Unknown", "Present": present,
+      "ConfigManagerErrorCode": 0 if present else 45, "Children": [],
+  }
+  if not adapter:
+    return [card]
+  # Windows numbers the friendly names of later adapters; Children spells the ID in
+  # mixed case, InstanceId in upper case.
+  name = "SiMa.ai Virtual Ethernet Adapter" + (f" #{slot + 1}" if slot else "")
+  child = f"SIMA_BUS\\VirtualNetAdapter\\5&{key.lower()}&0"
+  card["Children"] = [child]
+  status = "Unknown" if not present else "Error" if adapter_problem else "OK"
+  return [card, {
+      "Class": "Net", "FriendlyName": name, "InstanceId": child.upper(),
+      "HardwareID": ["SIMA_BUS\\VirtualNetAdapter"], "Status": status, "Present": present,
+      "ConfigManagerErrorCode": adapter_problem if present else 45,
+  }]
+
+
 @unittest.skipUnless(os.name == "nt", "runs the shipped scripts under cmd.exe; executed on Windows")
 class WindowsScriptExecution(unittest.TestCase):
   """Run the installed scripts from a directory other than their own."""
@@ -720,6 +772,71 @@ class WindowsScriptExecution(unittest.TestCase):
     # GStreamer plug-in (12) fails on a host without the full stack.
     self.assertIn(result.returncode, (10, 11, 12), result.stdout + result.stderr)
     self.assertNotIn("sima-pcie-host-env.cmd", result.stderr)
+
+  def run_doctor_with_devices(self, devices):
+    """Run the doctor against synthetic Get-PnpDevice output and a stand-in OpenSSH."""
+    root = Path(self.cwd).parent
+    module = root / "modules" / "PnpDevice"
+    module.mkdir(parents=True)
+    (module / "PnpDevice.psm1").write_text(FAKE_PNP_MODULE, encoding="utf-8")
+    (module / "devices.json").write_text(json.dumps(devices), encoding="utf-8")
+    tools = root / "tools"
+    tools.mkdir()
+    (tools / "ssh.exe").write_bytes(b"")
+    environment = {
+        **self.env, "PATH": str(tools) + os.pathsep + self.env["PATH"],
+        "PSModulePath": str(module.parent) + os.pathsep + os.environ.get("PSModulePath", ""),
+        "PSExecutionPolicyPreference": "Bypass"}
+    return run_cmd(f'"{self.bin / "sima-pcie-host-doctor.cmd"}"', self.cwd, environment)
+
+  def test_doctor_passes_working_card_adapters(self):
+    # Two cards, plus a removed card whose entries Windows keeps.
+    devices = pnp_card(0) + pnp_card(1) + pnp_card(2, present=False)
+    result = self.run_doctor_with_devices(devices)
+    # Past the adapters: the Platform service (11) or the fake GStreamer plug-in (12).
+    self.assertIn(result.returncode, (11, 12), result.stdout + result.stderr)
+    self.assertNotIn("Virtual Ethernet Adapter", result.stderr)
+    self.assertNotIn("Secure Boot:", result.stderr)
+
+  def test_doctor_names_an_adapter_blocked_by_driver_signing(self):
+    devices = pnp_card(0) + pnp_card(1, adapter_problem=52)
+    result = self.run_doctor_with_devices(devices)
+    self.assertEqual(result.returncode, 13, result.stdout + result.stderr)
+    self.assertIn(
+        "Neat PCIe host: SiMa.ai Virtual Ethernet Adapter #2 "
+        "(SIMA_BUS\\VIRTUALNETADAPTER\\5&00000001&0) is blocked: Windows did not load its "
+        "SiMaNetAdapter driver because the driver is not Microsoft-signed (problem code 52).",
+        result.stderr)
+    self.assertIn("Turn Secure Boot off and turn test-signing on (bcdedit /set testsigning on",
+                  result.stderr)
+    self.assertIn("install a Platform package with a signed SiMaNetAdapter driver", result.stderr)
+    self.assertRegex(result.stderr, r"Neat PCIe host: Secure Boot: .*; test-signing: .*\.")
+    self.assertEqual(result.stderr.count("Neat PCIe host: SiMa.ai Virtual Ethernet Adapter"), 1)
+
+  def test_doctor_reports_another_adapter_problem_code(self):
+    result = self.run_doctor_with_devices(pnp_card(0, adapter_problem=10))
+    self.assertEqual(result.returncode, 13, result.stdout + result.stderr)
+    self.assertIn(
+        "Neat PCIe host: SiMa.ai Virtual Ethernet Adapter (SIMA_BUS\\VIRTUALNETADAPTER\\"
+        "5&00000000&0) is not working (problem code 10). See the device in Device Manager, "
+        "or reinstall the Platform package with sima-cli install drivers/windows",
+        result.stderr)
+    self.assertNotIn("Secure Boot:", result.stderr)
+
+  def test_doctor_reports_a_card_without_an_adapter(self):
+    result = self.run_doctor_with_devices(pnp_card(0, adapter=False) + pnp_card(1))
+    self.assertEqual(result.returncode, 13, result.stdout + result.stderr)
+    self.assertIn(
+        "Neat PCIe host: the card PCI\\VEN_1F06&DEV_2123&SUBSYS_21231F06&REV_02\\"
+        "4&00000000&0&0008 has no SiMa.ai Virtual Ethernet Adapter. Reinstall the Platform "
+        "package", result.stderr)
+    self.assertEqual(result.stderr.count("Neat PCIe host:"), 1)
+
+  def test_doctor_without_a_card_reports_driver_signing_state_without_failing(self):
+    result = self.run_doctor_with_devices(pnp_card(0, present=False))
+    self.assertIn(result.returncode, (11, 12), result.stdout + result.stderr)
+    self.assertIn("Neat PCIe host: no working SiMa.ai MLA Device.", result.stderr)
+    self.assertRegex(result.stderr, r"Neat PCIe host: Secure Boot: .*; test-signing: .*\.")
 
   def test_setup_wrapper_runs_the_powershell_script_beside_it(self):
     key = self.profile / "keys" / "card"

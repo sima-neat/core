@@ -36,12 +36,16 @@ def metadata(msi: Path, wheel: Path, version: str, branch: str, commit: str,
   platform_driver = (
       "Install the SiMa Platform 3.0 Windows host package with "
       "`sima-cli install drivers/windows` from PowerShell started as administrator; its "
-      f"drivers report version {platform_version}. If a device is missing although that "
-      "package is installed, Windows did not load the package's test-signed virtual Ethernet "
-      "driver (SiMaNetAdapter) or has not detected the card. That driver loads only with Secure "
-      "Boot off and test-signing on: in PowerShell started as administrator, Confirm-SecureBootUEFI "
-      "must print False and bcdedit must list testsigning Yes. If both are set, check that the "
-      "card is seated and powered, then shut the host down and power it on."
+      f"drivers report version {platform_version}. Problem code 52 means Windows blocked the "
+      "package's test-signed virtual Ethernet driver (SiMaNetAdapter) because it is not "
+      "Microsoft-signed; it loads only with Secure Boot off and test-signing on. Turn Secure "
+      "Boot off, run `bcdedit /set testsigning on` in PowerShell started as administrator and "
+      "restart, or install a Platform package with a signed SiMaNetAdapter driver. For another "
+      "problem code, see the device in Device Manager and reinstall the Platform package. If a "
+      "device is missing although that package is installed, Windows did not load SiMaNetAdapter "
+      "or has not detected the card: in PowerShell started as administrator, "
+      "Confirm-SecureBootUEFI must print False and bcdedit must list testsigning Yes. If both are "
+      "set, check that the card is seated and powered, then shut the host down and power it on."
   )
   installation = {
       "type": "windows-msi",
