@@ -61,6 +61,11 @@ struct DataflowPushOutcome {
   Stage stage = Stage::Unbound;
   df::Result<df::PublishResult> answer;
   DataflowPushTiming timing; ///< Stage::Publish only
+  /// A frame published on several Feeds (Bound::joined; `answer` is the first Feed's): some
+  /// Feed answered DroppedOldest for it (its link evicted its oldest message, or its flow limit
+  /// replaced the frame that waited), which drops that message's frame whole (the first operator
+  /// drops what the other Feeds still hold of it). Counted as the one Feed's DroppedOldest is.
+  bool evicted = false;
 };
 
 // A model route's publish instants, for the latency of its outputs (RunStats, MeasureReport): the
@@ -69,7 +74,12 @@ struct DataflowPushOutcome {
 // stamps on the item's output: each operator publishes one output per item, in order, and every
 // link behind the Feed's waits for room instead of dropping. An item the Feed's link refuses
 // (DropIncoming, or a try_push refused before its slot) takes no ordinal; one it evicts
-// (DropOldest, KeepLatest's try_push) gives its ordinal back to the items behind it.
+// (DropOldest, KeepLatest's try_push) gives its ordinal back to the items behind it. An input
+// with a Feed per tensor behind links that drop keeps the instants by its own frame counter
+// instead (`keep`; DataflowInputPort::publish_key): there a frame is dropped where the push does
+// not see it (the first operator drops what is left of a frame one Feed dropped), so no ordinal
+// of the push's can follow the outputs. A frame whose output is pulled more than kSize pushed
+// frames later has lost its instant, and its latency is not recorded.
 // The pushing thread writes an item's instant before the publish (`claim`), so that the pull of
 // its output always finds one, and the instant the publish returned after it (`settle`), which is
 // the one the pull reads unless the route outran the pushing thread. With several threads pushing
@@ -100,7 +110,13 @@ public:
       entered_.fetch_sub(1, std::memory_order_relaxed);
     }
   }
-  // The publish instant of the item whose output the route's last operator stamped `seq`.
+  // An input that numbers its frames itself (Bound::pairs): `ns` kept for the frame `key`, in the
+  // place of claim and settle, whose ordinals count what the one Feed's link took and evicted.
+  void keep(std::uint64_t key, std::int64_t ns) noexcept {
+    put(key, ns);
+  }
+  // The publish instant of the item whose output the route's last operator stamped `seq`, or of
+  // the frame `seq` that `keep` was given.
   std::optional<std::int64_t> at(std::uint64_t seq) const noexcept {
     const Entry& entry = at_slot(seq);
     if (seq == 0U || entry.ordinal.load(std::memory_order_relaxed) != seq) {
@@ -186,6 +202,17 @@ public:
   bool fan_out() const noexcept {
     return config_.outputs.size() > 1U;
   }
+  /// The input's dropped frames are read from the Session's report and not counted from its
+  /// pushes' answers: an input under KeepLatest. Its Feeds drop frames that no push's answer
+  /// names: at the flow limit's admission the frame whose slot an alloc takes and the one a
+  /// waiting frame evicts when a pull publishes it, and with a Feed per tensor what the first
+  /// operator's pairing drops (paired_frames_dropped). Not where an Output drops, nor for an
+  /// input of one Feed that feeds several Outputs: those drops are the Outputs', counted by
+  /// the push.
+  bool counts_frames_dropped() const noexcept {
+    return !lossy_block_ && (frames_paired_.load(std::memory_order_relaxed) ||
+                             (run_.config.link_policy == OverflowPolicy::KeepLatest && !fan_out()));
+  }
   /// A device input: InputOptions::memory_policy resolved to Ev74 or Dms0, so its port's
   /// slots are DMA-BUFs. Its pushes and pulls run in DataflowDeviceMemory.cpp.
   bool device() const noexcept {
@@ -200,6 +227,14 @@ public:
   /// steady_clock instant).
   const DataflowPublishTimes* publish_times() const noexcept {
     return publish_times_.get();
+  }
+  // What DataflowPublishTimes::at takes for a pulled message of this input: the seq the route's
+  // last operator stamped, or the input's own frame counter where its frames carry it (the
+  // message's frame_id, Bound::pairs).
+  std::uint64_t publish_key(const df::Stamp& stamp) const noexcept {
+    return frames_paired_.load(std::memory_order_relaxed)
+               ? static_cast<std::uint64_t>(stamp.frame_id)
+               : stamp.seq;
   }
 
   // Binds now when `seed` (one tensor: a leaf; several: a record), the declaration or, in front of
@@ -308,6 +343,15 @@ public:
   // one Feed's DropIncoming link counts a dropped frame: it is the policy's drop, once a frame
   // (the first Feed without room ends the push), and the Run's statistics count it as that.
   bool drops_frames_at_slot() const noexcept;
+  // An input with a Feed per tensor behind links that drop (Bound::pairs): the frames dropped,
+  // for the Run's input statistics in the place of `report`'s dropped messages (which are one
+  // per Feed, and miss what the first operator drops of a frame one Feed dropped). The frames
+  // the push published (Bound::frames_entered), less those the first operator made an output of
+  // and those still whole in front of it (the fewest messages any Feed's link holds), and the
+  // drops of the links behind the first operator. Exact when the Run is at rest; while it runs,
+  // high by the frames in the operator's jobs and at the Feeds' admissions. nullopt for every
+  // other input.
+  std::optional<std::uint64_t> paired_frames_dropped(const df::SessionReport& report) const;
   // The Session's report as text (SessionReport::to_text, its operators named as the Plan names
   // them); empty when the input never bound.
   std::string report_text() const;
@@ -341,6 +385,17 @@ public:
       std::shared_ptr<dataflow_device::MappedWraps> mapped_wraps;
     };
     std::vector<JoinedFeed> joined;
+    /// The Feeds' links drop on their own (DropOldest: KeepLatest, an Output that drops), and
+    /// with them each Feed's flow limit keeps frames out of its port by its own count: the first
+    /// operator pairs a frame's messages by their frame_id (soc::KernelOp), which the push sets
+    /// to `frame_ordinal`, this input's own count of frames, the same on every Feed of a frame
+    /// and greater than the frame before's whatever the application proposes; the proposed id
+    /// travels in the stamp's user word (DataflowInputBinding::frame_id_in_user). Fixed at bind.
+    bool pairs = false;
+    std::uint64_t frame_ordinal = 0; ///< under frame_mu
+    /// The frames whose messages the push published on every Feed (`pairs`): what
+    /// paired_frames_dropped counts the dropped frames from.
+    std::atomic<std::uint64_t> frames_entered{0};
     std::mutex frame_mu;
     std::vector<df::WriteLoan> frame_loans; ///< a frame's slots, one per Feed; under frame_mu
     // A push may wrap (`wraps`): a tensor port, copy_input off. What a wrap must be:
@@ -413,15 +468,20 @@ private:
   // The publish itself (`send` calls Session::push or push_waiting), timed: a push whose slot was
   // asked for at `alloc_start` and obtained at `alloc_end` (both 0 for a Run::alloc slot), its
   // bytes then written. A model route's publish instant is kept around it (publish_times_).
+  // `evicted`: the frame's publishes on its other Feeds dropped already (DataflowPushOutcome).
+  // `key`: not 0, the frame's own number, by which its instant is kept (Bound::pairs).
   template <class Send>
-  [[gnu::always_inline]] DataflowPushOutcome publish_timed(Send&& send, std::int64_t alloc_start,
-                                                           std::int64_t alloc_end);
+  [[gnu::always_inline]] DataflowPushOutcome
+  publish_timed(Send&& send, std::int64_t alloc_start, std::int64_t alloc_end, bool evicted = false,
+                std::uint64_t key = 0);
 
   const DataflowPortContext run_;
   const std::size_t index_;
   const DataflowInputConfig& config_;
   const std::uint32_t stream_; ///< its default stream's id (StreamNames)
   bool lossy_block_ = false;
+  /// The bound input numbers its frames itself (Bound::pairs); set at bind, read by pulls.
+  std::atomic<bool> frames_paired_{false};
   const bool device_; ///< InputOptions::memory_policy resolved to Ev74 or Dms0
   /// A model route: the publish instants of the items it takes, and the depth of the Feed's link
   /// in front of its first operator.
@@ -486,20 +546,33 @@ private:
 
 template <class Send>
 inline DataflowPushOutcome DataflowInputPort::publish_timed(Send&& send, std::int64_t alloc_start,
-                                                            std::int64_t alloc_end) {
+                                                            std::int64_t alloc_end, bool evicted,
+                                                            std::uint64_t key) {
   const std::int64_t start = dataflow_now_ns();
   if (publish_times_) {
-    publish_times_->claim(start);
+    if (key != 0U) {
+      publish_times_->keep(key, start);
+    } else {
+      publish_times_->claim(start);
+    }
   }
   DataflowPushOutcome outcome{DataflowPushOutcome::Stage::Publish, send(), {}};
   const std::int64_t end = dataflow_now_ns();
-  if (publish_times_) {
+  outcome.evicted = evicted;
+  if (publish_times_ && key != 0U) {
+    if (const auto* result = std::get_if<df::PublishResult>(&outcome.answer);
+        result && result->published()) {
+      publish_times_->keep(key, end);
+    }
+  } else if (publish_times_) {
     bool entered = false;
-    bool evicted = false;
     if (const auto* result = std::get_if<df::PublishResult>(&outcome.answer);
         result && result->published() && result->size() == 1U) {
-      evicted = result->outcome(0) == df::Link::Offer::DroppedOldest;
-      entered = evicted || result->outcome(0) == df::Link::Offer::Accepted;
+      const bool taken = result->outcome(0) == df::Link::Offer::Accepted;
+      evicted = (evicted && taken) || result->outcome(0) == df::Link::Offer::DroppedOldest;
+      entered = evicted || taken;
+    } else {
+      evicted = false;
     }
     publish_times_->settle(end, entered, evicted, feed_depth_);
   }

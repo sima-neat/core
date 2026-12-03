@@ -93,6 +93,13 @@ public:
   // counters, the latency fields, the pull and output instants under latency_mu): RunStats,
   // MeasureReport and the run-lifetime throughput read RunCore alike on both backends.
   virtual InputStreamStats input_stats() const = 0;
+  // RunStats::inputs_dropped (MeasureReport::counters): the frames the inputs' policy dropped.
+  // The pushes' answers as Core counts them (settle), and for an input under KeepLatest the
+  // frames its Session's report counts where they are dropped
+  // (DataflowInputPort::counts_frames_dropped): the frame a waiting frame evicts when a pull
+  // publishes it, or that the first operator's pairing drops, is no push's answer. Equal to
+  // input_stats().dropped_frames once the Run is at rest.
+  virtual std::uint64_t inputs_dropped() const = 0;
 };
 
 #pragma GCC visibility push(hidden)

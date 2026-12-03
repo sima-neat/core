@@ -59,6 +59,11 @@ struct DataflowInputBinding {
   /// A model route: what a pulled message's tensor is, where the Fetch's port is the model
   /// stage's output and not this spec. The Run's configuration owns it. Null: the pushed tensor.
   const DataflowPulledTensor* pulled = nullptr;
+  /// An input whose frames go to the first operator as a message on a Feed per tensor behind
+  /// links that drop (DataflowInputPort, Bound::pairs): the messages' frame_id is the input's own
+  /// frame counter, and the frame_id the push proposed travels in the stamp's user word
+  /// (dataflow_codec::frame_id_word), where a pull reads it back (core_stamp).
+  bool frame_id_in_user = false;
   bool is_record() const noexcept {
     return !fields.empty();
   }

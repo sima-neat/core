@@ -41,7 +41,9 @@
 #include "pipeline/runtime/RunAllocation.h"
 #include "pipeline/runtime/RunCore.h"
 
+#include <algorithm>
 #include <array>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 #include <variant>
@@ -71,11 +73,19 @@ struct BindSite {
 // Feed's is Block (the Worker waits for room: nothing a stage produced is dropped). Throws
 // NeatError on a compile error.
 // A model of several inputs has a Feed per input instead (`joined`, dataflow_joined_inputs), each
-// with a link of the Output's depth into its own input port of the first operator, when a frame's
-// publishes can be all or nothing: the links block (a link that drops on its own would pair one
-// frame's tensor with another's, so KeepLatest and a dropping Output keep the one Feed of the
-// frame's tensors copied into one buffer), and the Run may wrap what is pushed
-// (RunOptions::advanced.copy_input off: a copy per Feed would cost what the one copy costs).
+// with a link of the Output's depth into its own input port of the first operator: the push
+// publishes every frame once on every Feed, one frame at a time. Where the Run's policy evicts
+// (KeepLatest, an Output that drops) each Feed's link is DropOldest (`pairs`), and a frame then
+// reaches some of the first operator's ports and not others: each link evicts by itself, and
+// each Feed's flow limit keeps a frame it has no credit for out of its port and replaces it with
+// the next, by its own count (so the ports' seqs part). The operator pairs a frame's messages by
+// their frame_id and drops what is left of a frame that did not reach every port
+// (soc::KernelOp); the push gives every frame the input's own number there
+// (DataflowInputPort::Bound::pairs), so that the pairing never depends on what the application
+// proposes. Such a route keeps the one Feed where its frames change size (the stamp's user word
+// is the frame's geometry there, and here it carries the proposed frame_id). Where the Run asks
+// for a copy of what is pushed (RunOptions::advanced.copy_input) the input keeps the one Feed of
+// the frame's tensors copied into one buffer: a copy per Feed would cost what the one copy costs.
 // Under DropIncoming the Feeds' links block too: what that policy drops is a try_push's frame
 // that finds no room, and the push asks every Feed for room before it publishes anything
 // (device_push_joined), so the frame is refused whole there, where the one Feed's push is
@@ -87,6 +97,7 @@ struct DataflowNet {
   std::vector<std::uint32_t> fetches; ///< the Fetches' operator indices, the input's output order
   std::vector<DataflowJoinedInput> joined; ///< a Feed per input: each one's port and item
   std::vector<std::uint32_t> feeds;        ///< and its operator index, in the same order
+  bool pairs = false;                      ///< the Feeds' links drop (DataflowInputPort::Bound)
 };
 
 DataflowNet compile_dataflow_net(const DataflowRunConfig& config, std::size_t input,
@@ -95,9 +106,11 @@ DataflowNet compile_dataflow_net(const DataflowRunConfig& config, std::size_t in
   const DataflowInputConfig& in = config.inputs[input];
   df::Net net;
   std::vector<DataflowJoinedInput> joined;
+  const bool evicts =
+      in.outputs.size() == 1U && (config.outputs[in.outputs.front()].terminal_drop ||
+                                  config.link_policy == OverflowPolicy::KeepLatest);
   if (in.model && in.outputs.size() == 1U && !config.run.advanced.copy_input &&
-      !config.outputs[in.outputs.front()].terminal_drop &&
-      config.link_policy != OverflowPolicy::KeepLatest) {
+      !(evicts && in.model->frames)) {
     joined = dataflow_joined_inputs(*in.model, loaded, binding.spec.memory);
   }
   const df::Feed::Options feed_options{
@@ -178,8 +191,13 @@ DataflowNet compile_dataflow_net(const DataflowRunConfig& config, std::size_t in
   if (const df::Error* error = df::failure(plan)) {
     pipeline_internal::throw_dataflow_error(*error, site.where, failure.mismatch, site.site);
   }
-  return DataflowNet{std::get<df::Plan>(std::move(plan)), feed.index, std::move(fetches),
-                     std::move(joined), std::move(feeds)};
+  const bool pairs = evicts && !joined.empty();
+  return DataflowNet{std::get<df::Plan>(std::move(plan)),
+                     feed.index,
+                     std::move(fetches),
+                     std::move(joined),
+                     std::move(feeds),
+                     pairs};
 }
 
 } // namespace
@@ -323,6 +341,9 @@ DataflowInputPort::Bound* DataflowInputPort::bind_locked(DataflowInputBinding bi
                          {}});
   }
   b->frame_loans.resize(b->joined.size());
+  b->pairs = net.pairs;
+  b->binding.frame_id_in_user = net.pairs;
+  frames_paired_.store(net.pairs, std::memory_order_relaxed);
   b->device = b->binding.spec.memory != df::MemoryKind::Host;
   // In front of a kernel on the EV74 a wrap is a tensor of the port's own kind (linux,cma)
   // by its descriptor alone; a tensor of the other device heap is copied into a slot.
@@ -398,6 +419,45 @@ void DataflowInputPort::wake() {
 df::Status DataflowInputPort::stop(df::Deadline deadline) {
   Bound* b = bound();
   return b ? b->session.stop(deadline) : df::Status{};
+}
+
+std::optional<std::uint64_t>
+DataflowInputPort::paired_frames_dropped(const df::SessionReport& report) const {
+  const Bound* const b = bound();
+  if (!b || !b->pairs || report.feeds.empty() || report.links.empty()) {
+    return std::nullopt;
+  }
+  // The Feeds' links are those that leave a Feed; they all enter the first operator.
+  const auto from_feed = [&report](const df::LinkReport& link) {
+    for (const df::FeedReport& feed : report.feeds) {
+      if (feed.op == link.from_op) {
+        return true;
+      }
+    }
+    return false;
+  };
+  std::uint64_t in_front = std::numeric_limits<std::uint64_t>::max();
+  std::uint64_t behind = 0;
+  std::optional<std::uint32_t> first;
+  for (const df::LinkReport& link : report.links) {
+    if (from_feed(link)) {
+      in_front = std::min(in_front, link.pending);
+      first = link.to_op;
+    } else {
+      for (const std::uint64_t dropped : link.stats.dropped_by) {
+        behind += dropped;
+      }
+    }
+  }
+  std::uint64_t made = 0;
+  for (const df::OperatorReport& op : report.operators) {
+    if (first && op.op == *first) {
+      made = op.published;
+    }
+  }
+  const std::uint64_t entered = b->frames_entered.load(std::memory_order_relaxed);
+  const std::uint64_t kept = made + (first ? in_front : 0U);
+  return (entered > kept ? entered - kept : 0U) + behind;
 }
 
 std::optional<df::SessionReport> DataflowInputPort::report() const {

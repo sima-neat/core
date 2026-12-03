@@ -709,7 +709,7 @@ Sample pulled_sample(const DataflowInputBinding& binding,
                      const pipeline_internal::StreamNames& streams, bool owned, df::Message message,
                      TensorList tensors) {
   Stamp stamp;
-  codec::core_stamp(message.stamp(), streams, stamp);
+  codec::core_stamp(message.stamp(), streams, stamp, binding.frame_id_in_user);
   if (const DataflowPulledTensor* const pulled = binding.pulled) {
     Sample out;
     out.kind = SampleKind::TensorSet;
@@ -761,7 +761,7 @@ void pulled_tensors(const DataflowInputBinding& binding,
                     const pipeline_internal::StreamNames& streams, bool owned, df::Message message,
                     TensorList& out) {
   auto envelope = std::make_shared<TensorEnvelope>();
-  codec::core_stamp(message.stamp(), streams, envelope->stamp);
+  codec::core_stamp(message.stamp(), streams, envelope->stamp, binding.frame_id_in_user);
   std::int64_t offset = 0;
   std::shared_ptr<TensorBuffer> storage = leaf_storage(owned, message, offset);
   out.clear();

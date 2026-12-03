@@ -184,7 +184,12 @@ PushVerdict push_verdict(const DataflowPushOutcome& outcome, const PushPolicy& p
     v.outputs_dropped = evicted + refused_incoming;
     return v;
   }
-  switch (result.outcome(0)) {
+  // A frame on several Feeds that the first one's link took and another's evicted for: the
+  // eviction is the frame's answer (DataflowPushOutcome::evicted).
+  const df::Link::Offer offer = outcome.evicted && result.outcome(0) == df::Link::Offer::Accepted
+                                    ? df::Link::Offer::DroppedOldest
+                                    : result.outcome(0);
+  switch (offer) {
   case df::Link::Offer::Accepted:
     v.accepted = true;
     v.outputs_ready = 1;
@@ -203,6 +208,16 @@ PushVerdict push_verdict(const DataflowPushOutcome& outcome, const PushPolicy& p
     return v;
   }
   return v;
+}
+
+// The frames an input dropped, by its Session's report: the report's dropped messages, or for a
+// Feed per tensor behind links that drop the frames, not each Feed's messages
+// (DataflowInputPort::paired_frames_dropped). One expression for the input statistics'
+// dropped_frames and for the Run's inputs_dropped, which therefore agree whenever both are read
+// with the Run at rest.
+std::uint64_t frames_dropped(const DataflowInputPort& port, const df::SessionReport& report) {
+  const std::optional<std::uint64_t> frames = port.paired_frames_dropped(report);
+  return frames ? *frames : report.dropped_frames;
 }
 
 // Where a public Output is read: its Input's port and its link there.
@@ -558,7 +573,7 @@ public:
           out.push_failures += feed.push_failures;
           (slot_drops ? out.dropped_frames : out.push_failures) += feed.backpressure;
         }
-        out.dropped_frames += report->dropped_frames;
+        out.dropped_frames += frames_dropped(*port, *report);
       }
     }
     const auto avg_us = [](const std::atomic<std::uint64_t>& total_ns, std::uint64_t count) {
@@ -571,6 +586,22 @@ public:
     out.avg_push_us = avg_us(publish_ns_, out.push_count);
     out.avg_pull_wait_us = avg_us(pull_wait_ns_, out.pull_count);
     return out;
+  }
+
+  // Core's own count (settle) and, for each input whose dropped frames are read from its
+  // Session's report (counts_frames_dropped), that reading: the same number, by the same
+  // expression, that input_stats puts in dropped_frames.
+  std::uint64_t inputs_dropped() const override {
+    std::uint64_t dropped = core_.inputs_dropped.load(std::memory_order_relaxed);
+    for (const auto& port : ports_) {
+      if (!port->counts_frames_dropped()) {
+        continue;
+      }
+      if (const std::optional<df::SessionReport> report = port->report()) {
+        dropped += frames_dropped(*port, *report);
+      }
+    }
+    return dropped;
   }
 
 private:
@@ -698,7 +729,9 @@ private:
       copy_ns_.fetch_add(static_cast<std::uint64_t>(t.copy_ns), std::memory_order_relaxed);
       publish_ns_.fetch_add(static_cast<std::uint64_t>(t.publish_ns), std::memory_order_relaxed);
     }
-    if (v.inputs_dropped != 0U) {
+    // An input whose dropped frames are read from its Session's report is read where the
+    // counter is read (inputs_dropped): an eviction a push was answered with is one of them.
+    if (v.inputs_dropped != 0U && !port.counts_frames_dropped()) {
       core_.inputs_dropped.fetch_add(v.inputs_dropped, std::memory_order_relaxed);
     }
     if (v.outputs_dropped != 0U) {
@@ -876,12 +909,13 @@ private:
   }
 
   // The instant the item behind a pulled message was published into its input: a model route's
-  // kept instant (DataflowPublishTimes, by the seq the route's last operator stamped), or the
+  // kept instant (DataflowPublishTimes, by the seq the route's last operator stamped, or by the
+  // input's own frame number: DataflowInputPort::publish_key), or the
   // message's own publish_time (the Feed's steady_clock instant, for an Input that feeds its
   // Output directly). -1 when it is not known.
   static std::int64_t published_at(const DataflowInputPort& port, const df::Stamp& stamp) {
     if (const DataflowPublishTimes* times = port.publish_times()) {
-      return times->at(stamp.seq).value_or(-1);
+      return times->at(port.publish_key(stamp)).value_or(-1);
     }
     return stamp.publish_time.clock == df::ClockId::Monotonic && stamp.publish_time.ns > 0
                ? stamp.publish_time.ns

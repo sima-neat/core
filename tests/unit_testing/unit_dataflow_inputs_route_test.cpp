@@ -44,6 +44,19 @@
 //                dropped_frames (none a push_failure; a frame of several tensors once), the
 //                pushes that returned true its push_count and the outputs its pull_count, as
 //                they are for a model of one input (unit_dataflow_model_route_test, policies)
+//   keep_latest_frames  RunOptions{queue_depth 1, KeepLatest}: the same frames pushed with
+//                push, with try_push, and 20,000 with try_push as fast as the calls return, at
+//                queue_depth 1 and at 4: every push and every try_push returns true (KeepLatest
+//                refuses no frame while the Run is open: it drops an older one);
+//                every output is the frame's that it names, in order (a frame the queue dropped
+//                is dropped whole); on Dataflow the accepted frames without an output are the
+//                input statistics' dropped_frames and the Run's inputs_dropped once the Run is at
+//                rest (a frame the first stage's pairing drops counts as one an eviction drops);
+//                push_count and pull_count are the pushes that returned true and the outputs
+//   frame_ids    the id an output names for what the push proposed, under Block, KeepLatest and
+//                DropIncoming: a proposed frame_id comes back as it was pushed (repeated and
+//                falling ones too), and a frame pushed without one takes the next of the
+//                process's input frame ids
 
 #include "model/Model.h"
 #include "model/internal/ModelInternal.h"
@@ -66,6 +79,7 @@
 #include <exception>
 #include <functional>
 #include <iostream>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <string>
@@ -400,26 +414,35 @@ std::int64_t frame_of_output(const Sample& sample) {
   return -1;
 }
 
-// A Run whose policy drops, fed several times faster than the model runs. Frame i is set
-// i % kSets with its number in its tensors' stamps, and neighbouring frames differ in every
-// input: an output made of two frames' tensors is no set's. An output names its frame
-// (Sample::frame_id) and is checked against that frame's set, in order; one that named none
-// would be checked against the sets. Every output must name its frame, on either backend.
-// `strict`: the counters' relations are required (Dataflow); otherwise they are printed.
-void dropping(const Fixture& fx, OverflowPolicy policy, const char* name, bool strict) {
+// A Run whose policy drops (RunOptions::queue_depth `depth`), fed several times faster than the
+// model runs: `frames` frames, a pause of `pause_ms` after each (0: as fast as the calls
+// return), pushed with try_push (`tries`) or with push. Frame i is set i % kSets with its number in
+// its tensors' stamps, and neighbouring frames differ in every input: an output made of two frames'
+// tensors is no set's. An output names its frame (Sample::frame_id) and is checked against that
+// frame's set, in order; one that named none would be checked against the sets. Every output must
+// name its frame, on either backend. `strict`: the counters' relations are required (Dataflow);
+// otherwise they are printed. The relations, read when the Run is at rest (every output pulled):
+//   DropIncoming  as many outputs as pushes that returned true; the refused pushes are the
+//                 dropped frames
+//   KeepLatest    every push returned true (on either backend: the policy drops an older
+//                 frame, never the one pushed); the accepted frames without an output are
+//                 the dropped frames
+// and under both the dropped frames are the input statistics' dropped_frames and the Run's
+// inputs_dropped alike (MeasureReport::input, MeasureReport::counters), with no push failure.
+void dropping(const Fixture& fx, OverflowPolicy policy, const char* name, bool strict, bool tries,
+              int frames, int pause_ms, int depth = 1) {
   Model model = model_of(fx);
   RunOptions options;
-  options.queue_depth = 1;
+  options.queue_depth = depth;
   options.overflow_policy = policy;
   Model::Runner runner = model.build(fx.frames[0], Model::RouteOptions{}, options);
   Run& run = internal::ModelAccess::run(runner);
   MeasureScope scope = run.start_measurement(MeasureOptions{});
-  constexpr int kFrames = 1200;
-  const bool tries = policy == OverflowPolicy::DropIncoming; // its push waits for room
+  const bool incoming = policy == OverflowPolicy::DropIncoming;
   std::atomic<bool> done{false};
   std::atomic<int> accepted{0};
   std::thread pusher([&] {
-    for (int i = 0; i < kFrames; ++i) {
+    for (int i = 0; i < frames; ++i) {
       TensorList frame;
       for (const Tensor& tensor : fx.frames[static_cast<std::size_t>(i % kSets)]) {
         Stamp stamp;
@@ -427,7 +450,9 @@ void dropping(const Fixture& fx, OverflowPolicy policy, const char* name, bool s
         frame.push_back(tensor.with_stamp(stamp));
       }
       accepted.fetch_add((tries ? runner.try_push(frame) : runner.push(frame)) ? 1 : 0);
-      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      if (pause_ms != 0) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(pause_ms));
+      }
     }
     done.store(true);
   });
@@ -443,7 +468,7 @@ void dropping(const Fixture& fx, OverflowPolicy policy, const char* name, bool s
     }
     ++pulls;
     const auto got = digest(out);
-    if (const std::int64_t id = frame_of_output(out); id >= 0 && id < kFrames) {
+    if (const std::int64_t id = frame_of_output(out); id >= 0 && id < frames) {
       ++named;
       disordered += id <= last ? 1 : 0;
       last = id;
@@ -456,10 +481,12 @@ void dropping(const Fixture& fx, OverflowPolicy policy, const char* name, bool s
   pusher.join();
   const MeasureReport report = scope.stop();
   const int trues = accepted.load();
-  std::cout << "[" << name << "] " << kFrames << " pushes, " << trues << " returned true, " << pulls
-            << " outputs checked (" << named << " name their frame and are checked against it, "
-            << (pulls - named) << " against the sets; " << wrong << " wrong, " << disordered
-            << " out of order), " << (trues - pulls)
+  std::cout << "[" << name << "] queue_depth " << depth << ", " << frames
+            << (tries ? " try_push" : " push") << " calls, a pause of " << pause_ms
+            << " ms after each: " << trues << " returned true, " << pulls << " outputs checked ("
+            << named << " name their frame and are checked against it, " << (pulls - named)
+            << " against the sets; " << wrong << " wrong, " << disordered << " out of order), "
+            << (frames - trues) << " frames refused, " << (trues - pulls)
             << " accepted frames without an output; counters: inputs_pushed "
             << report.counters.inputs_pushed << " inputs_dropped " << report.counters.inputs_dropped
             << " outputs_dropped " << report.counters.outputs_dropped << " outputs_pulled "
@@ -470,13 +497,15 @@ void dropping(const Fixture& fx, OverflowPolicy policy, const char* name, bool s
           std::to_string(wrong) + " of " + std::to_string(pulls) +
               " outputs are not their own frame's, " + std::to_string(disordered) +
               " are out of order");
-  if (tries) {
+  require(named == pulls, std::to_string(pulls - named) + " outputs do not name their frame");
+  if (incoming) {
     require(pulls == trues, std::to_string(pulls) + " outputs for " + std::to_string(trues) +
                                 " accepted pushes under DropIncoming");
   } else {
+    require(trues == frames, std::to_string(frames - trues) + " of " + std::to_string(frames) +
+                                 " pushes returned false under KeepLatest, which refuses none");
     require(pulls <= trues, "more outputs than accepted pushes");
   }
-  require(named == pulls, std::to_string(pulls - named) + " outputs do not name their frame");
   if (strict) {
     require(report.input.push_count == static_cast<std::uint64_t>(trues) &&
                 report.input.pull_count == static_cast<std::uint64_t>(pulls),
@@ -484,19 +513,58 @@ void dropping(const Fixture& fx, OverflowPolicy policy, const char* name, bool s
                 " pushes and " + std::to_string(report.input.pull_count) + " pulls where " +
                 std::to_string(trues) + " pushes returned true and " + std::to_string(pulls) +
                 " outputs were pulled");
-    const auto dropped = static_cast<int>(report.counters.inputs_dropped);
-    require(dropped == (tries ? kFrames - trues : trues - pulls),
-            "inputs_dropped is " + std::to_string(dropped) + " where " +
-                std::to_string(tries ? kFrames - trues : trues - pulls) + " frames were dropped");
-    if (tries) {
-      require(report.input.dropped_frames == static_cast<std::uint64_t>(kFrames - trues) &&
-                  report.input.push_failures == 0U,
-              "the input statistics count " + std::to_string(report.input.dropped_frames) +
-                  " dropped frames and " + std::to_string(report.input.push_failures) +
-                  " push failures where " + std::to_string(kFrames - trues) +
-                  " pushes were refused under DropIncoming");
-    }
+    // The frames the policy dropped, each once: the Run's counter and its input statistics say
+    // the same number, and none is a push failure.
+    const int want = incoming ? frames - trues : trues - pulls;
+    require(report.input.dropped_frames == static_cast<std::uint64_t>(want) &&
+                report.counters.inputs_dropped == report.input.dropped_frames &&
+                report.input.push_failures == 0U,
+            "the Run counts " + std::to_string(report.counters.inputs_dropped) +
+                " dropped inputs, its input statistics " +
+                std::to_string(report.input.dropped_frames) + " dropped frames and " +
+                std::to_string(report.input.push_failures) + " push failures where " +
+                std::to_string(want) + " frames were dropped");
   }
+  runner.close();
+}
+
+// The id an output names for what its push proposed: `ids` in turn, one lockstep frame each (-1:
+// the push proposes none), the proposal on the frame's first tensor. A proposed id comes back as
+// it was pushed, whatever the ids before it were; a frame pushed without one takes the next of
+// the process's input frame ids, which the proposed ones do not advance. On either backend.
+void frame_ids(const Fixture& fx, OverflowPolicy policy, const char* name) {
+  Model model = model_of(fx);
+  RunOptions options;
+  options.queue_depth = 1;
+  options.overflow_policy = policy;
+  Model::Runner runner = model.build(fx.frames[0], Model::RouteOptions{}, options);
+  const std::int64_t ids[] = {-1, -1, 7, 7, 3, 100, -1, 2, -1};
+  std::int64_t own = -1; // the last id the process gave
+  std::string seen;
+  for (std::size_t i = 0; i < std::size(ids); ++i) {
+    TensorList frame = fx.frames[i % kSets];
+    if (ids[i] >= 0) {
+      Stamp stamp;
+      stamp.frame_id = ids[i];
+      frame.front() = frame.front().with_stamp(stamp);
+    }
+    require(runner.push(frame), "frame_ids: a push returned false");
+    const Sample out = pulled(runner);
+    seen += (i == 0 ? "" : " ") + std::to_string(out.frame_id);
+    if (ids[i] >= 0) {
+      require(out.frame_id == ids[i], std::string(name) + ": frame " + std::to_string(i) +
+                                          " proposed " + std::to_string(ids[i]) + " and names " +
+                                          std::to_string(out.frame_id));
+    } else {
+      require(out.frame_id >= 0 && (own < 0 || out.frame_id == own + 1),
+              std::string(name) + ": frame " + std::to_string(i) + " proposed none and names " +
+                  std::to_string(out.frame_id) + " after " + std::to_string(own));
+      own = out.frame_id;
+    }
+    require(digest(out) == fx.outputs[i % kSets], "frame_ids: an output is not its frame's");
+  }
+  std::cout << "[frame_ids] " << name << ": proposed -1 -1 7 7 3 100 -1 2 -1, named " << seen
+            << "\n";
   runner.close();
 }
 
@@ -647,8 +715,21 @@ int main(int argc, char** argv) {
       row("try_push", [&] { try_push(fx); });
       row("two_runners", [&] { two_runners(fx); });
     }
-    row("drop_incoming",
-        [&] { dropping(fx, OverflowPolicy::DropIncoming, "drop_incoming", every_row); });
+    row("drop_incoming", [&] {
+      dropping(fx, OverflowPolicy::DropIncoming, "drop_incoming", every_row, true, 1200, 2);
+    });
+    row("keep_latest_frames", [&] {
+      const OverflowPolicy latest = OverflowPolicy::KeepLatest;
+      dropping(fx, latest, "keep_latest_frames push", every_row, false, 1200, 2);
+      dropping(fx, latest, "keep_latest_frames try_push", every_row, true, 1200, 2);
+      dropping(fx, latest, "keep_latest_frames try_push, no pause", every_row, true, 20000, 0);
+      dropping(fx, latest, "keep_latest_frames try_push, no pause", every_row, true, 20000, 0, 4);
+    });
+    row("frame_ids", [&] {
+      frame_ids(fx, OverflowPolicy::Block, "Block");
+      frame_ids(fx, OverflowPolicy::KeepLatest, "KeepLatest");
+      frame_ids(fx, OverflowPolicy::DropIncoming, "DropIncoming");
+    });
     if (only.empty()) {
       ref.finish();
     }

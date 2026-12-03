@@ -76,22 +76,28 @@
 //     the kernel's view at the same place, and its last bytes are the slot's zeros, as for one
 //     input (above). How a frame's tensors reach the pre stage is settled when the input's Net is
 //     compiled (DataflowInputPort.cpp), by the Run's options:
-//       a Feed per input   where the links in front of the first operator block and the Run may
-//                          wrap what is pushed (the default). Each invocation has an input port
-//                          and a Feed of its own (dataflow_joined_inputs); a pushed device tensor
-//                          of the memory the stage reads is its Feed's message by its own
-//                          descriptor, nothing copied, as GStreamer forwards it; any other tensor
-//                          is copied into a slot of its Feed. A frame is one message on each
-//                          Feed: the push takes every slot before it publishes anything (a
-//                          try_push without room publishes nothing: under DropIncoming that
-//                          is the frame's drop), one frame at a time, and the operator pairs
-//                          the messages by their order.
-//       one Feed           under KeepLatest, an Output that drops, or
-//                          RunOptions::advanced.copy_input: the input's port is one buffer of
-//                          bytes with each input at a multiple of 64
+//       a Feed per input   unless the Run asks for a copy of what is pushed (the default). Each
+//                          invocation has an input port and a Feed of its own
+//                          (dataflow_joined_inputs); a pushed device tensor of the memory the
+//                          stage reads is its Feed's message by its own descriptor, nothing
+//                          copied, as GStreamer forwards it; any other tensor is copied into a
+//                          slot of its Feed. A frame is one message on each Feed: the push
+//                          takes every slot before it publishes anything (a try_push without
+//                          room publishes nothing: under DropIncoming that is the frame's
+//                          drop) and publishes every frame once on every Feed, one frame at a
+//                          time. Under KeepLatest and behind an Output that drops the Feeds
+//                          drop on their own (DropOldest links, and each Feed's flow limit):
+//                          the push numbers the frames, the operator pairs a frame's messages
+//                          by that number (their frame_id) and drops what is left of a frame
+//                          that did not reach every port, and the frame_id the push proposed
+//                          comes back at the pull from the stamp's user word.
+//       one Feed           under RunOptions::advanced.copy_input (and under the policies that
+//                          drop where the route's frames change size, whose stamps' user word
+//                          is the frame's geometry): the input's port is one buffer
+//                          of bytes with each input at a multiple of 64
 //                          (DataflowModelRoute::inputs), the push copies each tensor to its
 //                          place there, and each invocation reads a view of it. One message is
-//                          one frame, so a link that drops, drops whole frames.
+//                          one frame.
 //     Not carried: an MLA stage of several input buffers that the application pushes itself (no
 //     pre stage in front), a pre stage of several invocations alone on the route, an invocation
 //     that reads another's output, and a batched model.

@@ -90,7 +90,7 @@ DataflowPushOutcome DataflowInputPort::device_push_packed(const DataflowPushItem
 }
 
 DataflowPushOutcome DataflowInputPort::device_push_joined(Bound& b, const DataflowPushItem& pushed,
-                                                          const df::Stamp& stamp) {
+                                                          const df::Stamp& proposed) {
   const std::span<const Tensor> item = pushed.tensors;
   const bool block = pushed.block;
   const df::Acquire mode = block ? df::Acquire::Block : df::Acquire::Fail;
@@ -142,6 +142,17 @@ DataflowPushOutcome DataflowInputPort::device_push_joined(Bound& b, const Datafl
     }
   }
   const std::int64_t alloc_end = dataflow_now_ns();
+  // Behind links that drop the frame's messages carry the input's own number as their frame_id,
+  // which is what the first operator pairs them by, and the id the push proposed in the user
+  // word, where the pull reads it (Bound::pairs). Taken here, under the frame's lock and with
+  // every slot in hand: the numbers follow the order of the publishes.
+  df::Stamp stamp = proposed;
+  std::uint64_t ordinal = 0;
+  if (b.pairs) {
+    ordinal = ++b.frame_ordinal;
+    stamp.user = dataflow_codec::frame_id_word(proposed.frame_id);
+    stamp.frame_id = static_cast<std::int64_t>(ordinal);
+  }
   // A try_push's frame, once one of its messages is published, is finished: every Feed had room
   // when its slot was taken and only this thread fills them, so a later Feed refuses for want of
   // room only where the room itself was taken back in between (the flow limit lowering its
@@ -151,8 +162,11 @@ DataflowPushOutcome DataflowInputPort::device_push_joined(Bound& b, const Datafl
   const auto send = [&](std::size_t k) {
     const Bound::JoinedFeed& feed = b.joined[k];
     if (block) {
-      return b.session.push_waiting(feed.feed, std::move(loans[k]), stamp, feed.extent,
-                                    df::kNoDeadline);
+      // As the one Feed's push: the waiting push, or the policy push where an Output drops.
+      return lossy_block_ ? b.session.push(feed.feed, std::move(loans[k]), stamp, feed.extent,
+                                           df::kNoDeadline)
+                          : b.session.push_waiting(feed.feed, std::move(loans[k]), stamp,
+                                                   feed.extent, df::kNoDeadline);
     }
     df::Result<df::PublishResult> answer =
         b.session.push(feed.feed, std::move(loans[k]), stamp, feed.extent, df::Deadline{});
@@ -163,7 +177,11 @@ DataflowPushOutcome DataflowInputPort::device_push_joined(Bound& b, const Datafl
     }
     return answer;
   };
-  // The first Feed's message last: the frame can run from then on.
+  // The first Feed's message last: the frame can run from then on. A Feed that answers
+  // DroppedOldest for one of the frame's messages (its link evicted, or its flow limit replaced
+  // the frame that waited) has dropped an earlier frame: once for this push, whichever Feeds
+  // answered so.
+  bool evicted = false;
   for (std::size_t k = 1; k < feeds; ++k) {
     df::Result<df::PublishResult> answer = send(k);
     const df::PublishResult* const published = std::get_if<df::PublishResult>(&answer);
@@ -172,11 +190,18 @@ DataflowPushOutcome DataflowInputPort::device_push_joined(Bound& b, const Datafl
       // the Feed closed under the frame: what that leaves on the other Feeds has no partner and
       // is dropped with them.
       give_back();
-      return {DataflowPushOutcome::Stage::Publish, std::move(answer), {}};
+      return {DataflowPushOutcome::Stage::Publish, std::move(answer), {}, false};
     }
+    evicted = evicted || published->outcome(0) == df::Link::Offer::DroppedOldest;
     begun = true;
   }
-  return publish_timed([&] { return send(0); }, alloc_start, alloc_end);
+  DataflowPushOutcome outcome =
+      publish_timed([&] { return send(0); }, alloc_start, alloc_end, evicted, ordinal);
+  if (const df::PublishResult* const first = std::get_if<df::PublishResult>(&outcome.answer);
+      b.pairs && first && first->published()) {
+    b.frames_entered.fetch_add(1, std::memory_order_relaxed);
+  }
+  return outcome;
 }
 
 } // namespace simaai::neat::runtime

@@ -11,7 +11,9 @@ namespace simaai::neat {
 RunStats runtime::RunCore::stats() const {
   RunStats out;
   out.inputs_enqueued = inputs_enqueued.load();
-  out.inputs_dropped = inputs_dropped.load();
+  // Dataflow: an input of several Feeds counts its dropped frames where they are dropped, not by
+  // the pushes' answers (DataflowRunState::inputs_dropped). GStreamer: the counter as it is.
+  out.inputs_dropped = dataflow_ ? dataflow_->inputs_dropped() : inputs_dropped.load();
   out.inputs_pushed = inputs_pushed.load();
   out.outputs_ready = outputs_ready.load();
   out.outputs_pulled = outputs_pulled.load();

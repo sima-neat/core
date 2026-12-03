@@ -81,13 +81,24 @@ static inline df::Stamp runtime_stamp(const Stamp& proposal,
   return out;
 }
 
-// Core's Stamp of a pulled message.
+// A frame_id carried in the stamp's user word (DataflowInputBinding::frame_id_in_user): bit 63
+// and the id, which is not negative on a model route (runtime_stamp). Bit 63 keeps Core's other
+// reading of the word, "pushed sequence number plus one" (DataflowInputPort::orig_input_seq),
+// below zero, which is "none", as a frame's geometry word does (DataflowModelRoute.cpp).
+inline constexpr std::uint64_t kFrameIdWord = std::uint64_t{1} << 63;
+static inline std::uint64_t frame_id_word(std::int64_t frame_id) noexcept {
+  return kFrameIdWord | static_cast<std::uint64_t>(frame_id);
+}
+
+// Core's Stamp of a pulled message. `id_in_user`: the binding's frame_id_in_user.
 static inline void core_stamp(const df::Stamp& in, const pipeline_internal::StreamNames& streams,
-                              Stamp& out) {
+                              Stamp& out, bool id_in_user = false) {
   out.stream = in.stream.value;
   out.stream_name = streams.name(in.stream.value);
   out.seq = in.seq;
-  out.frame_id = in.frame_id >= 0 ? in.frame_id : -1;
+  out.frame_id = id_in_user         ? static_cast<std::int64_t>(in.user & ~kFrameIdWord)
+                 : in.frame_id >= 0 ? in.frame_id
+                                    : -1;
   out.source_time = TimePoint{in.source_time.ns, static_cast<ClockId>(in.source_time.clock)};
   out.publish_time = TimePoint{in.publish_time.ns, static_cast<ClockId>(in.publish_time.clock)};
   out.flags = static_cast<StampFlags>(static_cast<std::uint16_t>(in.flags));
@@ -526,7 +537,7 @@ static inline Sample make_sample(const DataflowInputBinding& binding, bool has_w
                                  const pipeline_internal::StreamNames& streams, bool owned,
                                  df::Message message, TensorList tensors) {
   Stamp stamp;
-  core_stamp(message.stamp(), streams, stamp);
+  core_stamp(message.stamp(), streams, stamp, binding.frame_id_in_user);
   Sample out;
   out.kind = SampleKind::TensorSet;
   out.owned = owned;
@@ -581,11 +592,11 @@ static inline void fill_tensors(const DataflowInputBinding& binding, bool has_wr
   std::shared_ptr<const TensorEnvelope> envelope;
   if (pushed) {
     auto own = std::make_shared<TensorEnvelope>();
-    core_stamp(message.stamp(), streams, own->stamp);
+    core_stamp(message.stamp(), streams, own->stamp, binding.frame_id_in_user);
     envelope = std::move(own);
   } else {
     pulled = std::make_shared<PulledMessage>(std::move(message));
-    core_stamp(pulled->message.stamp(), streams, pulled->envelope.stamp);
+    core_stamp(pulled->message.stamp(), streams, pulled->envelope.stamp, binding.frame_id_in_user);
     envelope = std::shared_ptr<const TensorEnvelope>(pulled, &pulled->envelope);
     if (binding.is_record()) {
       std::shared_ptr<void> holder(pulled, &pulled->message);
