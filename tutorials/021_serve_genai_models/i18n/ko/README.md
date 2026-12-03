@@ -170,8 +170,6 @@ python3 share/sima-neat/tutorials/021_serve_genai_models/request_audio_transcrip
 
 ## In Practice
 
-네트워크 경계가 유용할 때 서버를 사용합니다. 동일한 프로세스 내에서 오버헤드가 적은 애플리케이션 코드를 위해 직접 `GenAIModel`, `VisionLanguageModel` 및 `ASRModel`를 호출합니다.
-
 일반적인 애플리케이션의 경우 여러 모델 이름을 사용하여 하나의 `GenAIServer` 프로세스를 실행합니다. DevKit에 충분한 메모리가 있는 경우 여러 서버 프로세스가 다른 포트에 바인딩될 수 있지만, 각 프로세스는 자체 모델 인스턴스를 로드하고 여전히 동일한 MLA 하드웨어 게이트키퍼를 공유하므로 하드웨어 처리량을 늘리는 방법으로 간주해서는 안 됩니다.
 
 `/v1/models` 엔드포인트는 가장 빠른 간단한 테스트입니다. 이 엔드포인트에서 제공되는 모델 이름을 반환하면 서버에 연결할 수 있고 모델 레지스트리가 채워진 것입니다.
