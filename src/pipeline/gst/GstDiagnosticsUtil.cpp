@@ -704,10 +704,9 @@ std::chrono::milliseconds decoder_pool_stall_window() {
 GstMessage* make_decoder_pool_shortfall_error_message(GstElement* pipeline,
                                                       const DecoderPoolShortfall& shortfall,
                                                       std::chrono::milliseconds stalled) {
-  GstElement* source =
-      shortfall.element_name.empty()
-          ? nullptr
-          : gst_bin_get_by_name(GST_BIN(pipeline), shortfall.element_name.c_str());
+  GstElement* source = shortfall.element_name.empty()
+                           ? nullptr
+                           : gst_bin_get_by_name(GST_BIN(pipeline), shortfall.element_name.c_str());
   const std::string text = shortfall.message + " No decoded frame was delivered in the " +
                            std::to_string(stalled.count()) + " ms after this warning.";
   GError* error =
@@ -715,8 +714,8 @@ GstMessage* make_decoder_pool_shortfall_error_message(GstElement* pipeline,
   GstStructure* details = gst_structure_new(
       "details", "neat-diagnostic-id", G_TYPE_STRING, kDecoderOutputPoolBelowRecommendationId,
       "stalled-ms", G_TYPE_INT, static_cast<gint>(stalled.count()), nullptr);
-  GstMessage* msg = gst_message_new_error_with_details(
-      GST_OBJECT(source ? source : pipeline), error, shortfall.debug.c_str(), details);
+  GstMessage* msg = gst_message_new_error_with_details(GST_OBJECT(source ? source : pipeline),
+                                                       error, shortfall.debug.c_str(), details);
   g_error_free(error);
   if (source)
     gst_object_unref(source);

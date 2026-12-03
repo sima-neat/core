@@ -88,8 +88,8 @@ void require_decoder_pool_shortfall_stalls_to_error() {
   auto diag = std::make_shared<DiagCtx>();
 
   auto post_warning = [&] {
-    GError* warn = g_error_new_literal(GST_RESOURCE_ERROR, GST_RESOURCE_ERROR_SETTINGS,
-                                       kPoolShortfallWarning);
+    GError* warn =
+        g_error_new_literal(GST_RESOURCE_ERROR, GST_RESOURCE_ERROR_SETTINGS, kPoolShortfallWarning);
     require(gst_element_post_message(
                 appsink, gst_message_new_warning(GST_OBJECT(appsink), warn,
                                                  "policy=explicit count=8 recommended=22")),
@@ -158,9 +158,9 @@ RUN_TEST(
 
       {
         // #1562: the decoder's num-buffers shortfall, as the plugin words it.
-        const NormalizedDiagnostic diagnostic = classify_gst_error(
-            raw_error("neatdecoder", "gst-resource-error-quark", GST_RESOURCE_ERROR_SETTINGS,
-                      kPoolShortfallWarning));
+        const NormalizedDiagnostic diagnostic =
+            classify_gst_error(raw_error("neatdecoder", "gst-resource-error-quark",
+                                         GST_RESOURCE_ERROR_SETTINGS, kPoolShortfallWarning));
         require_code(diagnostic, error_codes::kOptionOutOfRange);
         require(diagnostic.diagnostic_id == kDecoderOutputPoolBelowRecommendationId,
                 "decoder pool shortfall must use its own diagnostic id");

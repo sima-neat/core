@@ -1108,8 +1108,7 @@ std::string number_after(const std::string& text, std::string_view marker) {
 NormalizedDiagnostic decoder_output_pool_below_recommendation(RawGstError raw) {
   const std::string text = combined_raw(raw);
   NormalizedDiagnostic out =
-      base(std::move(raw), error_codes::kOptionOutOfRange,
-           kDecoderOutputPoolBelowRecommendationId,
+      base(std::move(raw), error_codes::kOptionOutOfRange, kDecoderOutputPoolBelowRecommendationId,
            "num_buffers is below the decoded-output buffers this stream needs, so the decoder "
            "stops before its first frame.");
   const std::string count = number_after(text, "num-buffers=");
