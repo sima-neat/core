@@ -117,8 +117,13 @@ anywhere; `--judge-only` judges what is kept (it needs no device and no package)
 qualify.py scripts --registry <models checkout> --packages <dir of <component id>.tar.gz> \
   --datasets <dir of <source id>/> --resources <dir of <model>__<variant>/> --out <dir> \
   --python <interpreter with the scripts' modules> --pythonpath <dir holding pyneat> \
-  --run-prefix "taskset -c 4-7" --alternate [--names "yolov8s w8a8"] [--script performance|accuracy]
+  --run-prefix "taskset -c 4,6,8,10" --alternate [--names "yolov8s w8a8"] [--script performance|accuracy]
 ```
+
+The run prefix pins one logical CPU per core. On Modalix the two SMT threads of a core are CPUs 2k and 2k+1
+(`/sys/devices/system/cpu/cpu<n>/topology/thread_siblings_list`). The kernel's DRM output poll, a work item of
+about 128 ms every 10.24 s, runs on one of the process's CPUs; with both threads of a core in the pin (`4-7`) a
+thread of the process can run on its SMT sibling meanwhile and slows about two-fold, on both backends.
 
 `performance.py` asks the benchmark for MLA layer statistics. On platform 3.0.1 each MLA model then leaves
 kernel-log lines `mla 5000000.mla: non-FTL IRQ tlc=0x200 msc=0x8 with no in-flight job`, on GStreamer and on

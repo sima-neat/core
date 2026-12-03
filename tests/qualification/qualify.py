@@ -1628,7 +1628,7 @@ def main():
     s.add_argument('--out', required=True)
     s.add_argument('--python', default=sys.executable, help='the interpreter that has pyneat and the scripts\' modules')
     s.add_argument('--pythonpath', help='more module directories, after the registry\'s tools')
-    s.add_argument('--run-prefix', default='', help='a command put in front of each run (taskset -c 4-7)')
+    s.add_argument('--run-prefix', default='', help='a command put in front of each run (taskset -c 4,6,8,10: one logical CPU per core)')
     s.add_argument('--limit', type=int, help='accuracy.py --limit (default: scripts.json)')
     s.add_argument('--process-timeout', type=int, default=1800)
     s.add_argument('--accept-kernel-line', help='a regular expression: new kernel-log lines matching it are '
