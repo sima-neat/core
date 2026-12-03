@@ -14,7 +14,8 @@
 //                   ingress Sample (six YOLOv8 heads in CPU memory; one FP32 tensor), the carriers
 //                   of each head described without GStreamer; a Graph Input -> SimaBoxDecode ->
 //                   Output with that seed, refused in the one not-carried form at its build and at
-//                   Graph::validate
+//                   Graph::validate; a Graph Input -> SimaArgMax -> Output with FP32 scores,
+//                   refused the same way, the refusal naming the node and the set_backend call
 //   device tensors  where the build has device memory: Tensor::from_vector in EV74 and in MLA
 //                   memory, cvu(), mla(true), to(), their storage the runtime's
 //                   (StorageKind::DeviceHandle) with the bytes; cpu(), clone(), write and read maps
@@ -278,6 +279,43 @@ void kernels() {
   }
   require(threw, "Input -> SimaBoxDecode -> Output: refused");
   untouched("a standalone decode Graph");
+  // A standalone ArgMax, as an application adds it behind an Input of FP32 scores: refused in the
+  // one not-carried form, naming the node and how to run the program on GStreamer.
+  const TensorList scores{
+      Tensor::from_vector(std::vector<float>{-5, 10, -5, 20, -7, -7}, {2, 3}, TensorMemory::CPU)};
+  InputOptions tensor_input;
+  tensor_input.payload_type = PayloadType::Tensor;
+  Graph argmax;
+  argmax.add(nodes::Input(tensor_input));
+  argmax.add(nodes::SimaArgMax());
+  argmax.add(nodes::Output());
+  const auto refused_argmax = [](const NeatError& e, const std::string& where) {
+    std::cout << "[refusal] " << where << ": " << e.what() << "\n";
+    require_contains(e.what(), "is not carried by the Dataflow backend", where);
+    require_contains(e.what(), "set_backend(simaai::neat::RunBackend::GStreamer)",
+                     where + ": the refusal says how to run on GStreamer");
+  };
+  // Graph::validate prerolls a GStreamer pipeline: refused on Dataflow for any graph, naming the
+  // validation; the build names the node.
+  threw = false;
+  try {
+    (void)argmax.validate(ValidateOptions{});
+  } catch (const NeatError& e) {
+    threw = true;
+    refused_argmax(e, "Graph::validate of a standalone ArgMax");
+  }
+  require(threw, "Graph::validate of a standalone ArgMax: refused");
+  threw = false;
+  try {
+    (void)argmax.build(scores, RunOptions{});
+  } catch (const NeatError& e) {
+    threw = true;
+    refused_argmax(e, "a standalone ArgMax");
+    require_contains(e.what(), "node SimaArgMax",
+                     "a standalone ArgMax: the refusal names the node");
+  }
+  require(threw, "Input -> SimaArgMax -> Output: refused");
+  untouched("a standalone ArgMax Graph");
 }
 
 // Whether this build of the Dataflow backend has device memory: a device tensor is made, or the

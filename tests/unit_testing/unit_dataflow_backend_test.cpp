@@ -29,7 +29,8 @@
 // allowed: without it the push throws, unit_run_backend_differential_test), Run::alloc on the
 // pool, a pulled device tensor pushed
 // back (copied, and copied again once its geometry is one the input has validated), an Owned pull,
-// also of an EV74 tensor that was wrapped.
+// also of an EV74 tensor that was wrapped; the copy of a cv::Mat region of a larger Mat (strided
+// rows), pushed, arriving with exactly the region's bytes (both backends).
 
 // This file calls the deprecated forms on purpose.
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
@@ -1443,6 +1444,39 @@ void mat_and_bundle_pushes() {
   run.close();
 }
 
+// A cv::Mat that is a region of a larger Mat (its rows strided, the Mat not continuous): its copy
+// (Tensor::from_cv_mat in CPU memory), pushed into a Run seeded with a Mat of its geometry, arrives
+// with exactly the region's bytes.
+void mat_roi_pushes() {
+  cv::Mat parent(40, 56, CV_8UC3);
+  for (int y = 0; y < parent.rows; ++y) {
+    for (int x = 0; x < parent.cols; ++x) {
+      parent.at<cv::Vec3b>(y, x) =
+          cv::Vec3b(static_cast<std::uint8_t>(y * 7 + x), static_cast<std::uint8_t>(x * 3 + 1),
+                    static_cast<std::uint8_t>(y + x * 5));
+    }
+  }
+  const cv::Mat roi = parent(cv::Rect(5, 3, 32, 24));
+  require(!roi.isContinuous(), "the region's rows are strided");
+  const cv::Mat dense = roi.clone();
+  const std::vector<std::uint8_t> expected(dense.data,
+                                           dense.data + dense.total() * dense.elemSize());
+  InputOptions in;
+  in.payload_type = PayloadType::Image;
+  in.format = FormatTag::BGR;
+  Graph g = input_output(in);
+  Run run = g.build(std::vector<cv::Mat>{dense}, dataflow());
+  for (int i = 0; i < 2; ++i) {
+    require(run.push(TensorList{
+                Tensor::from_cv_mat(roi, ImageSpec::PixelFormat::BGR, TensorMemory::CPU)}),
+            "a region's copy is pushed");
+    const Tensor out = pulled_tensor(run, 2000, "a region's copy");
+    require(out.shape == std::vector<std::int64_t>{24, 32, 3}, "the region's shape");
+    require(bytes_of(out) == expected, "the region's bytes");
+  }
+  run.close();
+}
+
 } // namespace
 
 RUN_BACKEND_TEST("unit_dataflow_backend_test", ([] {
@@ -1451,6 +1485,7 @@ RUN_BACKEND_TEST("unit_dataflow_backend_test", ([] {
                    linear_realtime_keeps_an_explicit_block();
                    connected_realtime_resolves_the_preset();
                    readiness_follows_close_and_drain();
+                   mat_roi_pushes();
                    if (!sima_test::on_dataflow()) {
                      return;
                    }
