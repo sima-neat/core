@@ -138,4 +138,4 @@ def test_sima_decode_num_buffers_below_stream_need_fails_with_option_error(tmp_p
   assert frames == 0
   assert "[misconfig.option_out_of_range]" in error, error
   assert "num_buffers" in error and "1280x720" in error, error
-  assert "No decoded frame was delivered" in error, error
+  assert "No decoded frame for" in error, error

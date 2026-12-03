@@ -143,7 +143,7 @@ void require_decoder_pool_shortfall_stalls_to_error() {
       require_contains(what, "num_buffers", "the error must name the Neat option");
       require_contains(what, "22", "the error must carry the count the stream needs");
       require_contains(what, "1280x720", "the error must carry the stream geometry");
-      require_contains(what, "No decoded frame was delivered", "the error must say it stalled");
+      require_contains(what, "No decoded frame for", "the error must say it stalled");
     }
     require(threw, "a decoder shortfall with no delivery must fail the pull");
   }
