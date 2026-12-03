@@ -9,6 +9,10 @@ Release notes for the SiMa.ai Neat Library.
 
 ## 0.7.0 {#v070}
 
+### Video input {#v070-video-input}
+
+- `VideoInputGroup` / `groups.video_input` now refuse a `demux_video_pad_index` the file cannot satisfy when the group is constructed, with `misconfig.option_out_of_range` and a message that names the option: a negative index, or an index past the video tracks of an MP4/MOV file (the message says how many video tracks the file has). Previously the pipeline failed at `build()` with `runtime.element_failed` naming an internal queue. A missing file is still reported at `build()` as `io.file_not_found`.
+
 ### Deprecations {#v070-deprecations}
 
 - `RunAdvancedOptions::prepare_output_cpu_visible` is deprecated in C++ and PyNeat and will be removed in 1.0. Leave it unset. Core handles CPU visibility when mapping output tensors.

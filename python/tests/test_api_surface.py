@@ -2227,6 +2227,52 @@ def test_sima_encode_and_sender_options(codec):
       pyneat.nodes.sima_encode(encode)
 
 
+def _iso_bmff_file(handler_types):
+  """ftyp + mdat + moov with one trak per handler type: what video_input reads to count tracks."""
+  def box(kind, payload):
+    return (8 + len(payload)).to_bytes(4, 'big') + kind + payload
+
+  def track(handler_type):
+    hdlr = box(b'hdlr', bytes(8) + handler_type + bytes(13))
+    return box(b'trak', box(b'tkhd', bytes(84)) +
+               box(b'mdia', box(b'mdhd', bytes(24)) + hdlr + box(b'minf', b'')))
+
+  moov = box(b'mvhd', bytes(100)) + b''.join(track(kind) for kind in handler_types)
+  return box(b'ftyp', b'isom' + bytes(4) + b'isom') + box(b'mdat', bytes(32)) + box(b'moov', moov)
+
+
+def test_video_input_rejects_demux_video_pad_index_the_file_lacks(tmp_path):
+  # #1561: a pad the file does not have is a configuration error named at construction, not an
+  # unclassified runtime.element_failed at build().
+  clip = tmp_path / 'one_video.mp4'
+  clip.write_bytes(_iso_bmff_file([b'vide']))
+  options = pyneat.VideoInputGroupOptions()
+  options.path = str(clip)
+  for index in (-1, 1, 1048576):
+    options.demux_video_pad_index = index
+    with pytest.raises(pyneat.NeatError) as excinfo:
+      pyneat.groups.video_input(options)
+    assert excinfo.value.error_code == pyneat.ERROR_OPTION_OUT_OF_RANGE
+    assert f'demux_video_pad_index={index}' in str(excinfo.value)
+    if index > 0:
+      assert '1 video track (index 0)' in str(excinfo.value)
+  options.demux_video_pad_index = 0
+  assert '.video_0' in pyneat.groups.video_input(options).describe_backend()
+
+  two_videos = tmp_path / 'two_videos.mp4'
+  two_videos.write_bytes(_iso_bmff_file([b'vide', b'soun', b'vide']))
+  options.path = str(two_videos)
+  options.demux_video_pad_index = 1
+  assert '.video_1' in pyneat.groups.video_input(options).describe_backend()
+  options.demux_video_pad_index = 2
+  with pytest.raises(pyneat.NeatError, match='2 video tracks'):
+    pyneat.groups.video_input(options)
+
+  # A file that is not yet there stays with the pipeline's io.file_not_found at build().
+  options.path = str(tmp_path / 'missing.mp4')
+  pyneat.groups.video_input(options)
+
+
 def test_sima_decode_rejects_unknown_decoder_tuning():
   # The factory refuses an unknown tuning; the attribute write itself does not.
   opt = pyneat.SimaDecodeOptions()

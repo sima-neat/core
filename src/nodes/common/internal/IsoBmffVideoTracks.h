@@ -1,0 +1,27 @@
+/**
+ * @file
+ * @brief Video track count of an ISO BMFF (MP4, M4V) or QuickTime (MOV) file.
+ *
+ * `qtdemux` exposes one `video_<n>` pad per `trak` box whose `hdlr` handler type is `vide`,
+ * numbered from 0 in file order. `VideoInputGroup` reads that count before the pipeline is
+ * built so a `demux_video_pad_index` the file cannot satisfy is refused as a configuration
+ * error instead of surfacing as an unclassified stage failure at `build()`.
+ */
+#pragma once
+
+#include <cstdint>
+#include <istream>
+#include <optional>
+#include <string>
+
+namespace simaai::neat::nodes::internal {
+
+/// Number of `vide` tracks under the file's `moov` box, or `std::nullopt` when the file cannot
+/// be read or has no `moov` box (not a container `qtdemux` reads, or truncated before its index).
+std::optional<int> count_iso_bmff_video_tracks(const std::string& path);
+
+/// Same, over an open binary stream of `size` bytes. The function seeks; the position on return
+/// is unspecified.
+std::optional<int> count_iso_bmff_video_tracks(std::istream& in, std::uint64_t size);
+
+} // namespace simaai::neat::nodes::internal
