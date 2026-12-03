@@ -410,6 +410,16 @@ def test_public_graph_connect_no_runtime_port_overload():
   assert not hasattr(pyneat.Graph, "connect_port")
 
 
+def test_missing_model_archive_reports_model_not_found(tmp_path):
+  missing = tmp_path / "does_not_exist_mpk.tar.gz"
+  with pytest.raises(pyneat.NeatError) as error:
+    pyneat.Model(missing)
+  assert error.value.error_code == pyneat.ERROR_MODEL_NOT_FOUND
+  message = str(error.value)
+  assert str(missing) in message and "Correct the model path" in message
+  assert "invalid_archive" not in message
+
+
 def test_model_accepts_os_pathlike():
   # Both constructors take any os.PathLike, so callers need no str() conversion.
   # Equal mpk_json_path proves the path reaches ModelPack identically either way.
