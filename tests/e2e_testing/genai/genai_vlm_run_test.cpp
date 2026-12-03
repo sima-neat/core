@@ -167,7 +167,8 @@ int main(int argc, char** argv) {
       mixed.messages = {
           {.role = "user", .content = "Remember this first image.", .use_cached_images = true},
           {.role = "assistant", .content = "I will."},
-          {.role = "user", .content = "Describe the second image.",
+          {.role = "user",
+           .content = "Describe the second image.",
            .images = {rgb_tensor_from_bgr(red, simaai::neat::TensorMemory::CPU)}}};
       const auto from_cache = model.run(mixed);
       mixed.messages.front().use_cached_images = false;

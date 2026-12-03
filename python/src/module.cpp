@@ -2207,7 +2207,7 @@ NB_MODULE(_pyneat_core, m) {
       .value("Translate", simaai::neat::genai::ASRTask::Translate);
 
   nb::exception<simaai::neat::genai::CacheCapacityError>(m, "CacheCapacityError",
-                                                           PyExc_RuntimeError);
+                                                         PyExc_RuntimeError);
 
   nb::class_<simaai::neat::genai::GenAIModelOptions>(m, "GenAIModelOptions")
       .def(nb::init<>())
@@ -2371,12 +2371,11 @@ NB_MODULE(_pyneat_core, m) {
       .def("unset_lora", &simaai::neat::genai::VisionLanguageModel::unset_lora,
            nb::call_guard<nb::gil_scoped_release>())
       .def("cache_count", &simaai::neat::genai::VisionLanguageModel::cache_count)
-      .def("remove_cache", &simaai::neat::genai::VisionLanguageModel::remove_cache,
-           "cache_id"_a, nb::call_guard<nb::gil_scoped_release>())
+      .def("remove_cache", &simaai::neat::genai::VisionLanguageModel::remove_cache, "cache_id"_a,
+           nb::call_guard<nb::gil_scoped_release>())
       .def("clear_caches", &simaai::neat::genai::VisionLanguageModel::clear_caches,
            nb::call_guard<nb::gil_scoped_release>())
-      .def("cache_bytes_per_slot",
-           &simaai::neat::genai::VisionLanguageModel::cache_bytes_per_slot)
+      .def("cache_bytes_per_slot", &simaai::neat::genai::VisionLanguageModel::cache_bytes_per_slot)
       .def("cached_image_count", &simaai::neat::genai::VisionLanguageModel::cached_image_count)
       .def(
           "encode",
