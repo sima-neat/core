@@ -87,6 +87,17 @@ def test_tensor_copy_placement_isolates_strided_source(memory):
   assert not tensor.read_only
 
 
+@pytest.mark.parametrize("memory", [pn.TensorMemory.CPU, pn.TensorMemory.EV74])
+def test_tensor_from_numpy_accepts_zero_stride_on_added_axis(memory):
+  source = np.arange(96, dtype=np.float32).reshape(4, 4, 6)
+  view = source[:, :, ::2][None]
+  assert view.strides[0] == 0
+  expected = view.copy()
+  tensor = pn.Tensor.from_numpy(view, copy=True, memory=memory)
+  assert list(tensor.shape) == [1, 4, 4, 3]
+  np.testing.assert_array_equal(tensor.to_numpy(copy=True), expected)
+
+
 @pytest.mark.parametrize("memory", [pn.TensorMemory.CPU, pn.TensorMemory.EV74,
                                    pn.TensorMemory.MLA])
 def test_numpy_export_outlives_tensor_and_source(memory):
