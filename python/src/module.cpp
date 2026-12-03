@@ -5073,11 +5073,12 @@ NB_MODULE(_pyneat_core, m) {
   // Format string<->tag converters are caps/jargon utilities → advanced tier (S8).
   advanced_mod.def("format_tag_name", &simaai::neat::format_tag_name, "tag"_a);
   advanced_mod.def("format_tag_to_string", &simaai::neat::format_tag_to_string, "tag"_a);
+  // The C++ parser maps unknown names to Auto ("not set"); Python callers get an error instead.
   advanced_mod.def(
       "format_tag_from_string",
-      [](const std::string& value) {
+      [format_type = nb::handle(m.attr("Format"))](const std::string& value) {
         using simaai::neat::FormatTag;
-        const auto tag = simaai::neat::format_tag_from_string(value);
+        const FormatTag tag = simaai::neat::format_tag_from_string(value);
         // BoxDecode payload tags are caps metadata, outside the Python Format enum.
         switch (tag) {
         case FormatTag::BBOX_POSE:
@@ -5085,8 +5086,20 @@ NB_MODULE(_pyneat_core, m) {
         case FormatTag::BBOX_SEGMENTATION_POSE:
           return FormatTag::Auto;
         default:
+          break;
+        }
+        if (tag != FormatTag::Auto || value.empty() ||
+            simaai::neat::upper_copy_ascii(value) == "AUTO") {
           return tag;
         }
+        std::string names;
+        for (nb::handle member : format_type) {
+          if (nb::cast<FormatTag>(member) != FormatTag::Auto) {
+            names += (names.empty() ? "" : ", ") + nb::cast<std::string>(member.attr("name"));
+          }
+        }
+        throw nb::value_error(
+            ("unknown format name '" + value + "'; accepted names: " + names).c_str());
       },
       "value"_a);
   advanced_mod.def("is_raw_video_format", &simaai::neat::is_raw_video_format, "tag"_a);
