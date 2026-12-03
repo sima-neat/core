@@ -305,6 +305,18 @@ def test_named_graph_endpoint_api_surface():
   assert run.output_names() == []
 
 
+def test_prepare_output_cpu_visible_warns_on_true():
+  with warnings.catch_warnings():
+    warnings.simplefilter("error", DeprecationWarning)
+    options = pyneat.RunOptions()
+    assert options.advanced.prepare_output_cpu_visible is False
+    options.advanced.prepare_output_cpu_visible = False
+
+  with pytest.warns(DeprecationWarning, match=r"prepare_output_cpu_visible is deprecated in 0\.7"):
+    options.advanced.prepare_output_cpu_visible = True
+  assert options.advanced.prepare_output_cpu_visible is True
+
+
 def test_run_export_api_surface():
   export_opt = pyneat.RunExportOptions()
   export_opt.label = "surface"

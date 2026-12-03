@@ -293,8 +293,8 @@ void require_default_sync_retention_contract(const simaai::neat::Model& model) {
   namespace contract = pipeline_internal::sima;
   namespace query = pipeline_internal::rendered_stage_query;
 
-  // The same public fragments as sync_yolov8_test_detessdequant, with a concrete
-  // image ingress but no execution-depth override or injected stage selectors.
+  // The public YOLO sync fragments (Input, Preprocess, Infer, DetessDequant), with a
+  // concrete image ingress but no execution-depth override or injected stage selectors.
   auto input = model.input_appsrc_options(false);
   input.width = 1920;
   input.height = 1080;
