@@ -3,6 +3,7 @@
 #endif
 
 #include "gst/GstBusWatch.h"
+#include "gst/GstInit.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/NeatError.h"
 #include "pipeline/gst/InputStreamInternal.h"
@@ -171,7 +172,7 @@ RUN_TEST(
       using namespace simaai::neat;
       using namespace simaai::neat::pipeline_internal;
 
-      gst_init(nullptr, nullptr);
+      gst_init_once();
 
       require_drain_keeps_bus_error();
       require_decoder_pool_shortfall_stalls_to_error();
