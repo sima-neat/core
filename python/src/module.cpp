@@ -820,9 +820,8 @@ Tensor tensor_from_dlpack_capsule_obj(PyObject* capsule_obj, bool copy,
     throw std::runtime_error("unknown dtype size");
 
   if (managed->dl_tensor.strides) {
-    const std::vector<int64_t> dense_strides = contiguous_strides_bytes(out.shape, elem);
     out.strides_bytes.assign(ndim, 0);
-    for (std::size_t i = 0; i < ndim; ++i) {
+    for (std::size_t i = ndim; i-- > 0;) {
       const int64_t stride_elems = managed->dl_tensor.strides[i];
       if (stride_elems < 0)
         throw std::runtime_error("negative DLPack strides are not supported");
@@ -830,9 +829,16 @@ Tensor tensor_from_dlpack_capsule_obj(PyObject* capsule_obj, bool copy,
       if (!checked_mul(static_cast<std::size_t>(stride_elems), elem, &bytes)) {
         throw std::runtime_error("stride conversion overflow");
       }
-      // A size-1 axis never moves the address, and NumPy exports stride 0 for x[None]; use the
-      // dense stride there because Tensor validation rejects zero strides.
-      out.strides_bytes[i] = out.shape[i] == 1 ? dense_strides[i] : static_cast<int64_t>(bytes);
+      // A size-1 axis never moves the address, and NumPy exports stride 0 for x[None]. Tensor
+      // validation rejects zero strides, so pack it just outside the next axis.
+      if (bytes == 0 && out.shape[i] == 1) {
+        bytes = elem;
+        if (i + 1 < ndim && !checked_mul(static_cast<std::size_t>(out.strides_bytes[i + 1]),
+                                         static_cast<std::size_t>(out.shape[i + 1]), &bytes)) {
+          throw std::runtime_error("stride conversion overflow");
+        }
+      }
+      out.strides_bytes[i] = static_cast<int64_t>(bytes);
     }
   } else {
     out.strides_bytes = contiguous_strides_bytes(out.shape, elem);
