@@ -3,6 +3,7 @@
 #include "model/internal/ModelRouteRetarget.h"
 #include "model_archive_fixture_utils.h"
 #include "nodes/groups/ModelGroups.h"
+#include "nodes/io/Input.h"
 #include "nodes/sima/SimaBoxDecode.h"
 #include "nodes/sima/Preproc.h"
 #include "pipeline/internal/contract/CompiledNodeContract.h"
@@ -243,6 +244,24 @@ RUN_TEST(
                   color->range == ImageYuvRange::Limited &&
                   color->input_siting == raw_color.input_siting,
               "model retarget lost negotiated YUYV interpretation");
+      // A seeded YUYV Input in front of the Preproc takes the format-checked path and keeps the
+      // authored color too.
+      InputOptions yuyv_input;
+      yuyv_input.payload_type = PayloadType::Image;
+      yuyv_input.format = "YUY2";
+      yuyv_input.width = 640;
+      yuyv_input.height = 480;
+      const auto seeded_nodes = session_build_materialize_model_bound_nodes(
+          {nodes::Input(yuyv_input), authored, std::make_shared<ManualPostProbeNode>(raw_binding)},
+          true, &yuyv_input);
+      const auto seeded_pre =
+          std::find_if(seeded_nodes.begin(), seeded_nodes.end(),
+                       [](const auto& node) { return dynamic_cast<const Preproc*>(node.get()); });
+      require(seeded_pre != seeded_nodes.end() && seeded_pre->get() != authored.get() &&
+                  static_cast<const Preproc*>(seeded_pre->get())->options().input_color &&
+                  static_cast<const Preproc*>(seeded_pre->get())->options().input_color->range ==
+                      ImageYuvRange::Limited,
+              "seeded YUYV Input must pass the format check and keep the authored color");
       CompiledNodeContract raw_compiled;
       require(pre->compile_node_contract({}, &raw_compiled, &err), err);
       require(raw_compiled.processcvu && raw_compiled.processcvu->payload.input_color &&

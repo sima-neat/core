@@ -3271,7 +3271,8 @@ session_build_materialize_model_bound_nodes(const std::vector<std::shared_ptr<No
         } else {
           const auto input_format = seeded_input->format.str();
           const auto expected_format = internal::preprocess_color_format_name(configured_format);
-          if (input_format != expected_format) {
+          // Compare format tags: the input spells packed 4:2:2 YUYV, the plan YUY2.
+          if (seeded_input->format != FormatSpec(expected_format)) {
             const std::string message = "Input tensor is " + input_format +
                                         ". Preprocessing expects " + expected_format + ".";
             throw_session_error_simple(error_codes::kMediaCaps, message);
