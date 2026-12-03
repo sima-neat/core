@@ -259,6 +259,9 @@ def test_workflow_guards_and_reruns():
     upload = steps['Upload selected coverage and outcomes']['with']
     assert upload['overwrite'] is True and 'github.run_attempt' not in upload['name']
     assert '${{ matrix.plan_id }}' in upload['name']
+    # A failed-job re-run keeps plan_id, so only run_attempt keeps both perf uploads.
+    perf = steps['Upload Modalix Performance Results']['with']
+    assert '${{ github.run_attempt }}' in perf['name'] and 'overwrite' not in perf
     download = next(s for s in jobs['test-devkit']['steps'] if 'pattern' in s.get('with', {}))['with']
     assert download['pattern'] == 'core-selected-coverage-${{ needs.plan-devkit-tests.outputs.plan_id }}-*'
 
