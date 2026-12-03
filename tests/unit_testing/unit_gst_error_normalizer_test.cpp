@@ -123,7 +123,9 @@ struct ShortfallFixture {
 // appsink has received nothing for the stall window, instead of timing out with no error.
 void require_decoder_pool_shortfall_stalls_to_error() {
   using namespace simaai::neat;
-  setenv("SIMA_DECODER_POOL_STALL_MS", "200", 1);
+  // Long enough that a pushed frame reaches the appsink on a loaded DevKit before the window
+  // elapses; the stalled case then waits this long for its error.
+  setenv("SIMA_DECODER_POOL_STALL_MS", "1500", 1);
   auto diag = std::make_shared<DiagCtx>();
 
   {
@@ -132,7 +134,7 @@ void require_decoder_pool_shortfall_stalls_to_error() {
     fixture.post_warning();
     bool threw = false;
     try {
-      (void)pipeline_internal::try_pull_sample_sliced(fixture.pipeline, fixture.appsink, 1500, diag,
+      (void)pipeline_internal::try_pull_sample_sliced(fixture.pipeline, fixture.appsink, 6000, diag,
                                                       "shortfall_stall");
     } catch (const NeatError& e) {
       threw = true;
@@ -157,10 +159,10 @@ void require_decoder_pool_shortfall_stalls_to_error() {
                                     gst_buffer_new_allocate(nullptr, 16, nullptr)) == GST_FLOW_OK,
             "pushing the delivered frame failed");
     auto delivered = pipeline_internal::try_pull_sample_sliced(fixture.pipeline, fixture.appsink,
-                                                               2000, diag, "shortfall_delivered");
+                                                               1000, diag, "shortfall_delivered");
     require(delivered.has_value() && *delivered, "the pushed frame must reach the appsink");
     gst_sample_unref(*delivered);
-    auto none = pipeline_internal::try_pull_sample_sliced(fixture.pipeline, fixture.appsink, 600,
+    auto none = pipeline_internal::try_pull_sample_sliced(fixture.pipeline, fixture.appsink, 2000,
                                                           diag, "shortfall_after_delivery");
     require(!none.has_value(), "with a frame delivered, a later pull must time out quietly");
   }
