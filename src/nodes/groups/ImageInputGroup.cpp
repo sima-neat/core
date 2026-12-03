@@ -33,9 +33,8 @@ bool caps_enabled(const ImageInputGroupOptions::OutputCaps& c) {
   return c.enable || c.width > 0 || c.height > 0 || c.fps > 0;
 }
 
-// pngdec gives no frame and posts no error for bytes that are not a PNG, so refuse such a file
-// here, the way jpegdec refuses a PNG. Only a regular file is probed, so a FIFO or device cannot
-// block construction; any other path, or one that cannot be read, is left to the file source.
+// pngdec silently drops non-PNG bytes, so refuse such a file here. Only regular files are probed,
+// so a FIFO or device cannot block construction; other paths are left to the file source.
 void require_png_file(const std::string& path) {
   static constexpr char kPngSignature[8] = {'\x89', 'P', 'N', 'G', '\r', '\n', '\x1A', '\n'};
   struct stat st {};
