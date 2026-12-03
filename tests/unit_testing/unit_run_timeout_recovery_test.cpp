@@ -41,19 +41,19 @@ Run build_delayed() {
 }
 
 template <typename Runner, typename Inputs>
-void expect_inputs_timeout(Runner& runner, const Inputs& inputs,
-                           const std::string& expected = "status=Timeout") {
+void expect_run_failure(Runner& runner, const Inputs& inputs,
+                        const std::string& expected = "status=Timeout") {
   try {
     (void)runner.run(inputs, kShortTimeoutMs);
   } catch (const std::exception& error) {
-    require_contains(error.what(), expected, "run() failed without the expected timeout");
+    require_contains(error.what(), expected, "run() failed with an unexpected error");
     return;
   }
-  throw std::runtime_error("run() did not time out");
+  throw std::runtime_error("run() did not fail");
 }
 
 template <typename Runner> void expect_run_timeout(Runner& runner, uint8_t value) {
-  expect_inputs_timeout(runner, TensorList{input(value)});
+  expect_run_failure(runner, TensorList{input(value)});
 }
 
 void expect_payload(const TensorList& outputs, uint8_t value, const std::string& what) {
@@ -86,7 +86,7 @@ RUN_TEST("unit_run_timeout_recovery_test", [] {
     Run run = build_delayed();
     expect_run_timeout(run, 0x40);
     // Times out while the first late output is still pending, so it submits nothing.
-    expect_inputs_timeout(run, TensorList{input(0x50)}, "discarding the late output");
+    expect_run_failure(run, TensorList{input(0x50)}, "discarding the late output");
     std::this_thread::sleep_for(600ms);
     // Discards the first late output, then submits and times out on its own input.
     expect_run_timeout(run, 0x60);
@@ -106,8 +106,19 @@ RUN_TEST("unit_run_timeout_recovery_test", [] {
   {
     std::cerr << "case: run() after a timed-out multi-sample run()\n";
     Run run = build_delayed();
-    expect_inputs_timeout(run, make_bundle_sample({sample_from_tensors(TensorList{input(0x40)}),
-                                                   sample_from_tensors(TensorList{input(0x50)})}));
+    expect_run_failure(run, make_bundle_sample({sample_from_tensors(TensorList{input(0x40)}),
+                                                sample_from_tensors(TensorList{input(0x50)})}));
+    expect_run_output(run, 0x80);
+    expect_no_output(run);
+  }
+  {
+    std::cerr << "case: run() after a multi-sample run() refused a later sample\n";
+    Run run = build_delayed();
+    const Tensor too_wide = make_color_tensor(128, 48, ImageSpec::PixelFormat::RGB, 0x50);
+    expect_run_failure(run,
+                       make_bundle_sample({sample_from_tensors(TensorList{input(0x40)}),
+                                           sample_from_tensors(TensorList{too_wide})}),
+                       "misconfig.");
     expect_run_output(run, 0x80);
     expect_no_output(run);
   }

@@ -312,6 +312,22 @@ PullStatus pull_run_output(runtime::RunCore* core, int timeout_ms, std::size_t o
   return status;
 }
 
+// Submits a run() call's inputs. If submission fails after some inputs were queued, their outputs
+// are owed like those of a timed-out call.
+template <typename Enqueue> void enqueue_run_inputs(runtime::RunCore* core, Enqueue&& enqueue) {
+  const std::uint64_t before = core ? core->inputs_enqueued.load(std::memory_order_relaxed) : 0U;
+  try {
+    enqueue();
+  } catch (...) {
+    if (core && core->mode == RunMode::Async) {
+      core->run_outputs_owed.fetch_add(core->inputs_enqueued.load(std::memory_order_relaxed) -
+                                           before,
+                                       std::memory_order_relaxed);
+    }
+    throw;
+  }
+}
+
 // Discards the late outputs of earlier timed-out run() calls before this call submits, so it
 // returns its own output. Returns the part of timeout_ms left for this call's own pull.
 int discard_owed_run_outputs(runtime::RunCore* core, int timeout_ms) {
@@ -1198,19 +1214,19 @@ void Run::enqueue_run_samples(const Sample& inputs) {
 
 TensorList Run::run(const std::vector<cv::Mat>& inputs, int timeout_ms) {
   const int pull_timeout_ms = discard_owed_run_outputs(core_.get(), timeout_ms);
-  enqueue_run_images(inputs);
+  enqueue_run_inputs(core_.get(), [&] { enqueue_run_images(inputs); });
   return pull_tensors_strict(pull_timeout_ms);
 }
 
 TensorList Run::run(const TensorList& inputs, int timeout_ms) {
   const int pull_timeout_ms = discard_owed_run_outputs(core_.get(), timeout_ms);
-  enqueue_run_tensors(inputs);
+  enqueue_run_inputs(core_.get(), [&] { enqueue_run_tensors(inputs); });
   return pull_tensors_strict(pull_timeout_ms);
 }
 
 Sample Run::run(const Sample& inputs, int timeout_ms) {
   const int pull_timeout_ms = discard_owed_run_outputs(core_.get(), timeout_ms);
-  enqueue_run_samples(inputs);
+  enqueue_run_inputs(core_.get(), [&] { enqueue_run_samples(inputs); });
   if (core_ && core_->pipeline.input_route_processor) {
     return pull_samples_strict(pull_timeout_ms);
   }
