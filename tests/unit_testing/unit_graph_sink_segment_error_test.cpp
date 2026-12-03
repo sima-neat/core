@@ -1,7 +1,8 @@
 // A graph branch that ends in its own sink (as VideoSender ends in udpsink) has no Output to
 // pull. When an element in that branch fails, the graph must stop with that element's error
 // instead of running on with the branch silently dead. The branch's bus watch also races graph
-// stop, which releases the branch pipeline before the watch thread is joined.
+// stop, which releases the branch pipeline before the watch thread is joined. It also covers
+// source -> sink runs (no Input/Output).
 #include "gst/GstInit.h"
 #include "internal/InputStream.h"
 #include "nodes/common/Caps.h"
@@ -141,19 +142,6 @@ void require_source_sink_run_reports_element_error(const char* label, Graph& g) 
           std::string(label) + ": last_error() must still hold the element error after stop()");
 }
 
-void source_sink_linear_graph_reports_element_error() {
-  Graph g("source_sink_linear_error");
-  g.add(nodes::Custom(kFailingLiveSource, InputRole::Source));
-  g.add(nodes::Custom(kSinkOnly));
-  require_source_sink_run_reports_element_error("linear source->sink", g);
-}
-
-void source_sink_connected_graph_reports_element_error() {
-  Graph g("source_sink_connected_error");
-  g.connect(nodes::Custom(kFailingLiveSource, InputRole::Source), nodes::Custom(kSinkOnly));
-  require_source_sink_run_reports_element_error("connected source->sink", g);
-}
-
 // A source that does not fail, so the source -> sink watch must stay quiet.
 const std::string kHealthyLiveSource = "videotestsrc is-live=true pattern=black ! "
                                        "video/x-raw,format=RGB,width=64,height=48,framerate=30/1";
@@ -167,6 +155,14 @@ Graph make_source_sink_graph(const char* name, const std::string& source, bool c
     g.add(nodes::Custom(kSinkOnly));
   }
   return g;
+}
+
+void source_sink_graph_reports_element_error(bool connected) {
+  const char* label = connected ? "connected source->sink" : "linear source->sink";
+  Graph g =
+      make_source_sink_graph(connected ? "source_sink_connected_error" : "source_sink_linear_error",
+                             kFailingLiveSource, connected);
+  require_source_sink_run_reports_element_error(label, g);
 }
 
 // A healthy source -> sink run keeps running, and stopping it must not record a teardown error.
@@ -197,18 +193,33 @@ void source_sink_finite_source_reports_no_error() {
   run.stop();
 }
 
+// A failed build (export path cannot be written) of a source -> sink graph must not leave a
+// started pipeline whose later element ERROR crashes the process.
+void source_sink_failed_build_survives_late_element_error(bool connected) {
+  Graph g = make_source_sink_graph("source_sink_export_fail", kFailingLiveSource, connected);
+  RunOptions opt;
+  opt.run_export.path = "/dev/null/run.json";
+  bool threw = false;
+  try {
+    Run run = g.build(opt);
+  } catch (const std::runtime_error& e) {
+    threw = true;
+    std::cout << "[INFO] export failure " << (connected ? "connected" : "linear")
+              << ": build threw '" << e.what() << "'\n";
+  }
+  require(threw, "build() must throw when the run export path cannot be written");
+  std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+}
+
 // Stop right after build() while the source -> sink graph's watch is starting.
 void race_graph_stop_with_source_sink_watch() {
-  int completed = 0;
   for (int iter = 0; iter < 50; ++iter) {
     for (const bool connected : {false, true}) {
       Graph g = make_source_sink_graph("source_sink_race", kHealthyLiveSource, connected);
       Run run = g.build();
       run.stop();
-      ++completed;
     }
   }
-  std::cout << "[INFO] source->sink stop race: " << completed << " iterations completed\n";
 }
 
 } // namespace
@@ -246,12 +257,14 @@ int main() {
     require(error.find("identity") != std::string::npos,
             "the graph error should name the failing sink-only branch element");
     run.stop();
-    source_sink_linear_graph_reports_element_error();
-    source_sink_connected_graph_reports_element_error();
+    source_sink_graph_reports_element_error(false);
+    source_sink_graph_reports_element_error(true);
     source_sink_healthy_run_reports_no_error(false);
     source_sink_healthy_run_reports_no_error(true);
     source_sink_finite_source_reports_no_error();
     race_graph_stop_with_source_sink_watch();
+    source_sink_failed_build_survives_late_element_error(false);
+    source_sink_failed_build_survives_late_element_error(true);
   } catch (const std::exception& e) {
     return fail_test(e.what());
   }

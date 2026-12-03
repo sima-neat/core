@@ -237,6 +237,9 @@ Run::Run(std::shared_ptr<runtime::RunCore> core) : core_(std::move(core)) {
 
   std::string err;
   if (!save_run_json(*this, export_options.path, opt, &err)) {
+    // The throw leaves no Run to close the started pipeline, and its watch threads
+    // would keep it alive.
+    core_->close();
     throw std::runtime_error(err.empty() ? "Run graph export failed" : err);
   }
 }

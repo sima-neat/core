@@ -1437,9 +1437,8 @@ void watch_pipeline_bus(const RunCore* source, const char* where,
   gst_object_unref(pipeline);
 }
 
-// A segment that ends in its own sink (VideoSender's udpsink, or a source-built segment) has no
-// pull thread to surface bus errors, so an element error would go unreported. The watch reuses
-// the unused pull_thread slot, so graph stop joins it.
+// A source-built segment ending in its own sink has no pull thread to surface bus errors; the
+// watch reuses the unused pull_thread slot so graph stop joins it.
 void start_sink_segment_bus_watch(const std::shared_ptr<RunCore>& core, std::size_t i) {
   auto& pipe = *core->graph_execution().pipelines[i];
   pipe.transport.pull_thread = std::thread([core, i]() {
