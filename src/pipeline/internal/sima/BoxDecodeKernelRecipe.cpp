@@ -606,6 +606,15 @@ BoxDecodeKernelRecipeResult prepare_boxdecode_kernel(const CompiledBoxDecodeCont
     wire = p.superpoint.output_format == SuperPointOutputFormat::FeaturePointsV1
                ? BoxDecodeWireFormat::FeaturePointsV1
                : BoxDecodeWireFormat::LegacyFeaturePointsV0;
+    // The decode as one kernel request, for a backend that runs it so (the Dataflow planner,
+    // DataflowModelRoute.cpp, is the program's only reader): the request above, for every frame.
+    program.emplace();
+    program->request = {"superpoint", {tensors.begin(), tensors.end()}, outputs, parameters};
+    program->profile = selected_profile;
+    program->task = "features";
+    program->frame_independent = true;
+    program->model_width = geometry.model_width;
+    program->model_height = geometry.model_height;
   } else if (box_decode_type_is_sam(p.decode_type)) {
     // Segment Anything: heads are bound by role in the static contract, never
     // by YOLO head arity; inputs without a role (EdgeTAM object pointers) are

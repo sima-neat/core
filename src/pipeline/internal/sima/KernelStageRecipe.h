@@ -77,6 +77,9 @@ struct KernelStageRecipe {
     // original size comes with each frame's preprocess facts (the "image_size" variant), the
     // frame must state its resize mode, the profile takes each frame's affine as well.
     bool size_from_frame = false, resize_required = false, complete_geometry = false;
+    // The request is the one for every frame: the decode reads no image geometry (SuperPoint's,
+    // whose request states the model's size alone; GStreamer attaches no geometry resolver to it).
+    bool frame_independent = false;
     std::string resize; ///< the checked decode geometry's resize mode, as preprocess facts name it
     // What the resolver holds besides: the model canvas the frames are resized onto; the cold
     // seed's image size and model-to-original transform (scale x, scale y, offset x, offset y),

@@ -4,6 +4,7 @@
 #include "pipeline/runtime/DataflowModelRoute.h"
 
 #include "pipeline/DetectionTypes.h"
+#include "pipeline/FeatureTypes.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/internal/CapsText.h"
 #include "pipeline/internal/DataflowErrorMap.h"
@@ -850,11 +851,12 @@ std::string plan_mla_stage(const si::StageStaticSpec& stage, const si::StageStat
 
 // The contract of a checked kernel request (`inspected`, the Kernels package's inspection of its
 // executable) when it is one this backend runs as one operator: `inputs` and `outputs` ports, no
-// workspace, no host tasks, every input of a fixed extent. Null with `why`, the fact about the
+// workspace, no host tasks (unless `host_tasks`: a kernel that requires them gets the Runner's
+// service from soc::KernelOp), every input of a fixed extent. Null with `why`, the fact about the
 // kernel, otherwise.
 const client::KernelInspection*
 plain_contract(const client::Result<client::KernelInspection>& inspected, std::size_t inputs,
-               std::size_t outputs, std::string& why) {
+               std::size_t outputs, std::string& why, bool host_tasks = false) {
   if (const auto* error = std::get_if<client::Error>(&inspected)) {
     why = "the Kernels package gave no contract: " + error->message;
     return nullptr;
@@ -866,7 +868,7 @@ plain_contract(const client::Result<client::KernelInspection>& inspected, std::s
   } else if (contract.workspace().storage_bytes != 0U) {
     why = "the kernel needs a workspace of " + std::to_string(contract.workspace().storage_bytes) +
           " bytes";
-  } else if (contract.requires_host_tasks()) {
+  } else if (contract.requires_host_tasks() && !host_tasks) {
     why = "the kernel needs host tasks";
   } else {
     for (std::size_t i = 0; i < inputs; ++i) {
@@ -1439,9 +1441,11 @@ struct CarriedDecode {
   std::string_view profile, task;
 };
 constexpr CarriedDecode kCarriedDecodes[] = {
-    {"yolo_dfl_v1", "detection"},  {"yolo_dfl_obb_v1", "detection"}, {"yolo26_obb_v1", "detection"},
-    {"yolo26_v1", "detection"},    {"yolox_v1", "detection"},        {"yolo26_v1", "pose"},
-    {"yolo26_v1", "segmentation"}, {"detr_v1", "detection"},
+    {"yolo_dfl_v1", "detection"},      {"yolo_dfl_obb_v1", "detection"},
+    {"yolo26_obb_v1", "detection"},    {"yolo26_v1", "detection"},
+    {"yolox_v1", "detection"},         {"yolo26_v1", "pose"},
+    {"yolo26_v1", "segmentation"},     {"detr_v1", "detection"},
+    {"magicleap_demo_v1", "features"},
 };
 
 bool carried_decode(std::string_view profile, std::string_view task) {
@@ -1534,9 +1538,13 @@ std::string plan_boxdecode_stage(const si::StageStaticSpec& stage, bool first, b
     return "it decodes profile '" + program.profile + "', task '" + program.task +
            "': the BoxDecode stage runs the decode families " + carried_decodes_text() + " only";
   }
+  // SuperPoint's decode publishes feature points (Semantic::feature on a strict pull, as
+  // GStreamer's).
+  const bool features = recipe.output_format == kFeatureFormatPointsV1;
   if (!program.write || (recipe.output_format != kDetectionFormatBbox &&
-                         recipe.output_format != kDetectionFormatBboxObbV1)) {
-    return "it publishes another wire than BBOX or BBOX_OBB_V1 ('" + recipe.output_format + "')";
+                         recipe.output_format != kDetectionFormatBboxObbV1 && !features)) {
+    return "it publishes another wire than BBOX, BBOX_OBB_V1 or FEATURE_POINTS_V1 ('" +
+           recipe.output_format + "')";
   }
   // The decode is the recipe's first member (BoxDecodeProgram::member) when no detess member is
   // in front of it, and the stage's host task (the serializer) the second.
@@ -1582,7 +1590,11 @@ std::string plan_boxdecode_stage(const si::StageStaticSpec& stage, bool first, b
   // families, which always take both (their rows show the "image_geometry" variant). The other
   // families take it only for a crop, an off-centre letterbox or an explicit transform, which
   // no row has shown.
-  auto fixed = program.complete_geometry && !program.uniform_transform
+  // A decode that reads no image geometry: its request, for every frame.
+  auto fixed = program.frame_independent
+                   ? client::Result<si::BoxDecodeFrameGeometry>(
+                         si::BoxDecodeFrameGeometry{.cold = true, .request = program.request})
+               : program.complete_geometry && !program.uniform_transform
                    ? client::Result<si::BoxDecodeFrameGeometry>(client::Error{
                          client::ErrorCode::InvalidRequest, "boxdecode.geometry",
                          "a complete-geometry profile takes each frame's preprocess affine"})
@@ -1604,7 +1616,8 @@ std::string plan_boxdecode_stage(const si::StageStaticSpec& stage, bool first, b
   const auto inspected = client::inspect_kernel(member.executable);
   std::string unsupported;
   const client::KernelInspection* const plain =
-      plain_contract(inspected, request.inputs.size(), request.outputs.size(), unsupported);
+      plain_contract(inspected, request.inputs.size(), request.outputs.size(), unsupported,
+                     program.frame_independent);
   if (!plain) {
     return unsupported;
   }
@@ -1671,7 +1684,7 @@ std::string plan_boxdecode_stage(const si::StageStaticSpec& stage, bool first, b
   }
   decode.output_bytes = aligned(end);
   kernel.parameters = std::move(request.parameters);
-  if (route.frames) {
+  if (route.frames && !program.frame_independent) {
     // Frames of a changing size: the frame's geometry is its stamp's user word (the MLA's
     // buffer does not tell it); each geometry's kernel is a variant of this one (DataflowFrames).
     kernel.variants = DataflowModelStage::Kernel::Variants::DecodeByWord;
@@ -1694,7 +1707,10 @@ std::string plan_boxdecode_stage(const si::StageStaticSpec& stage, bool first, b
   // The stage's wire identity (finalize_stage_publications: the caps format), on the Sample and,
   // as GStreamer's pull leaves it, in both the legacy TessSpec and Semantic::detection.
   route.output.format = recipe.output_format;
-  route.output.detection = DetectionSpec{recipe.output_format};
+  route.output.wire = true;
+  if (!features) {
+    route.output.detection = DetectionSpec{recipe.output_format};
+  }
   route.output.frame_semantics = true;
   route.output.sample_label = stage.processcvu.primary_output_name.empty()
                                   ? route.output.stage_key
@@ -1719,7 +1735,7 @@ std::string plan_boxdecode_stage(const si::StageStaticSpec& stage, bool first, b
       std::to_string(decode.output_bytes) + " bytes; " + parameters_text(kernel.parameters) +
       ") -> wire " + recipe.output_format + " (Core's serializer on the Worker): output " +
       out.dtype + " " + dims_text(out.shape) + " " + std::to_string(out.size_bytes) + " bytes";
-  if (route.frames) {
+  if (route.frames && !program.frame_independent) {
     // Frames of a changing size: the kernel planned here is the operator's own, at the port's
     // bound; each frame size is checked by the same function (DataflowFrames).
     route.frames->decode = stage.native_kernel;
@@ -2389,7 +2405,7 @@ namespace {
 // the generic tensor-set's, the wire with its format (build_kernel_stage_publication).
 std::string dataflow_output_caps(const DataflowPulledTensor& out) {
   pipeline_internal::CapsText caps("application/vnd.simaai.tensor");
-  if (out.more.empty() && !out.format.empty() && !out.detection && !out.shape.empty()) {
+  if (out.more.empty() && !out.format.empty() && !out.wire && !out.shape.empty()) {
     caps.string("format", out.format)
         .string("dtype", out.format)
         .integer("rank", static_cast<std::int32_t>(out.shape.size()));
@@ -2401,7 +2417,7 @@ std::string dataflow_output_caps(const DataflowPulledTensor& out) {
     caps.string("shape", csv);
   } else {
     caps.string("representation", "tensor-set").string("storage", "tensorbuffer");
-    if (out.detection && !out.format.empty()) {
+    if (out.wire && !out.format.empty()) {
       caps.string("format", out.format);
     }
   }

@@ -224,6 +224,9 @@ struct DataflowPulledTensor {
   /// A detection stage's wire (BoxDecode): Semantic::detection of the pulled tensor, beside the
   /// legacy TessSpec that carries the same `format`. Unset: no such stage.
   std::optional<DetectionSpec> detection;
+  /// The tensor is a BoxDecode stage's wire (a detection's, or SuperPoint's feature points, which
+  /// has no `detection`): its caps are the generic tensor-set's with the wire's format.
+  bool wire = false;
   /// `tess`, `preprocess` or `detection` is set: the pull calls apply_dataflow_frame_semantics.
   bool frame_semantics = false;
   /// The route's frames have a size that changes between pushes: `preprocess` above is the
