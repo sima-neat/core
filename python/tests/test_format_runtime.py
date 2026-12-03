@@ -78,6 +78,11 @@ def test_format_converters_in_advanced_tier():
   assert not hasattr(pyneat, "format_tag_name")
 
 
+@pytest.mark.parametrize("tag", ("BBOX_POSE", "BBOX_SEGMENTATION", "BBOX_SEGMENTATION_POSE"))
+def test_format_converter_hides_boxdecode_caps_tags(tag):
+  assert pyneat.advanced.format_tag_from_string(tag) == pyneat.Format.Auto
+
+
 def test_build_info():
   info = pyneat.build_info()
   assert set(info.keys()) >= {"version", "platform_version", "abi_version"}

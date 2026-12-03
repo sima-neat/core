@@ -59,6 +59,12 @@ YOLOV8N_VARIANT_TESTS = {
     'preproc_yolov8_matrix_test',
     'yolov8_variant_route_matrix_test',
 }
+# CTest name -> (Model Browser id, variant) for model_browser_contract_suite_test. Each test reads
+# <id>_<variant>_mpk.tar.gz from SIMA_MODEL_BROWSER_DIR.
+MODEL_BROWSER_SUITE = {
+    'model_browser_contract_inception_v3': ('inception_v3', 'w8a8'),
+    'model_browser_contract_yolox_s': ('yolox_s', 'w8a8'),
+}
 
 
 def partition(names, weights):
@@ -72,11 +78,58 @@ def partition(names, weights):
     return [sorted(b) for b in bins]
 
 
-def prepare_fixture(model_id, variant, output):
-    return subprocess.check_output(
-        [sys.executable, str(ROOT / 'scripts/ci/prepare_model_browser_fixture.py'),
-         '--id', model_id, '--variant', variant, '--output', str(output)], text=True,
-        timeout=900).strip()
+# (variable, Model Browser id, variant, CTest names that read it). A package with components maps
+# each component to its own variable; one download prepares all of them.
+FIXTURES = (
+    ('SIMA_TEST_MLA_ONLY_MODEL', 'yolo26n', 'w8a8', {'model_execution_plan_test'}),
+    ('SIMA_RESNET50_TAR', 'resnet_50', 'w8a8', RESNET50_TESTS),
+    ('SIMA_RESNET18_TAR', 'resnet_18', 'w8a8', {'resnet18_async_consumer_visibility_test'}),
+    ('SIMA_YOLO_TAR', 'yolov8s', 'w8a8', YOLOV8S_TESTS),
+    ('SIMA_DETR_RESNET50_TAR', 'detr_resnet_50', 'w8a8_mixed', {'detr_resnet50_multi_output_test'}),
+    ('SIMA_DEPTH_ANYTHING_V2_TAR', 'depth_anything_v2_small', 'w8a16',
+     {'depth_anything_v2_small_test'}),
+    ({'backbone': 'SIMA_RF_DETR_BACKBONE_TAR', 'decoder': 'SIMA_RF_DETR_DECODER_TAR'},
+     'rf_detr_small', 'w8a16_w16a16', {'rf_detr_small_pipeline_test'}),
+    ({'vector_estimator': 'SIMA_SUPERTONIC_VECTOR_TAR', 'vocoder': 'SIMA_SUPERTONIC_VOCODER_TAR'},
+     'supertonic_3', 'w8a16_w16a16', {'supertonic3_batch2_test'}),
+    ('SIMA_YOLO26N_POSE_TAR', 'yolo26n_pose', 'w16a16', {'async_yolo26n_pose_w16a16_tput_test'}),
+)
+
+
+def prepare_fixture(model_id, variant, output, components=()):
+    argv = [sys.executable, str(ROOT / 'scripts/ci/prepare_model_browser_fixture.py'),
+            '--id', model_id, '--variant', variant, '--output', str(output)]
+    for component in components:
+        argv += ['--component', component]
+    out = subprocess.check_output(argv, text=True, timeout=900).strip()
+    return out.splitlines() if components else out
+
+
+def prepare_selected_fixtures(selected, env, output):
+    """Prepare each fixture a selected test reads, unless its variables are already set."""
+    for target, model_id, variant, consumers in FIXTURES:
+        if not consumers & set(selected):
+            continue
+        if isinstance(target, dict):
+            if all(env.get(var) for var in target.values()):
+                continue
+            paths = prepare_fixture(model_id, variant, output, components=tuple(target))
+            for var, path in zip(target.values(), paths):
+                if not env.get(var):
+                    env[var] = path
+        elif not env.get(target):
+            env[target] = prepare_fixture(model_id, variant, output)
+
+
+def prepare_model_browser_suite(selected, env, tmp):
+    """Prepare only the suite packages this partition runs; a preset directory wins."""
+    wanted = [MODEL_BROWSER_SUITE[n] for n in sorted(MODEL_BROWSER_SUITE) if n in selected]
+    if not wanted or env.get('SIMA_MODEL_BROWSER_DIR'):
+        return
+    suite_dir = Path(tmp, 'model-browser-suite')
+    for model_id, variant in wanted:
+        prepare_fixture(model_id, variant, suite_dir)
+    env['SIMA_MODEL_BROWSER_DIR'] = str(suite_dir)
 
 
 def main():
@@ -99,12 +152,7 @@ def main():
     # partial selection and executes CTest with its original timeout/jobs/labels.
     env = os.environ.copy()
     with tempfile.TemporaryDirectory(prefix='model-browser-', dir=env.get('RUNNER_TEMP')) as tmp:
-        fixtures = [('SIMA_TEST_MLA_ONLY_MODEL', 'yolo26n', {'model_execution_plan_test'}),
-                    ('SIMA_RESNET50_TAR', 'resnet_50', RESNET50_TESTS),
-                    ('SIMA_YOLO_TAR', 'yolov8s', YOLOV8S_TESTS)]
-        for var, model_id, consumers in fixtures:
-            if consumers & set(selected) and not env.get(var):
-                env[var] = prepare_fixture(model_id, 'w8a8', tmp)
+        prepare_selected_fixtures(selected, env, tmp)
         # The tests that load every MPK need a directory of their own for YOLOv8n. They take
         # SIMA_YOLOV8_SINGLE_MODEL first when it is set; the phase3 tests read only the directory,
         # so it is prepared either way.
@@ -113,6 +161,7 @@ def main():
             for variant in ('w8a8', 'w8a16', 'w16a16'):
                 prepare_fixture('yolov8n', variant, variants_dir)
             env['SIMA_YOLOV8_VARIANTS_DIR'] = str(variants_dir)
+        prepare_model_browser_suite(set(selected), env, tmp)
         result = subprocess.run([sys.executable, str(ROOT / 'tools/ci/check_test_coverage.py'),
                     '--profile', env.get('COVERAGE_PROFILE', 'strict'),
                     '--output-dir', str(coverage), '--', *command, '-R', regex], env=env)

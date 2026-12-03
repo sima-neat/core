@@ -89,7 +89,6 @@
     "core_scheduler_yolov8_render_integration_test": 3.19,
     "yolov8_dynamic_boxdecode_geometry_sync_test": 3.38,
     "yolov8_dynamic_boxdecode_geometry_async_test": 3.33,
-    "sync_yolov8_test_detessdequant": 4.27,
     "model_seeded_input_capacity_test": 3.11,
     "model_seeded_input_capacity_tensor_test": 3.1,
     "model_seeded_input_capacity_sample_test": 3.06,
@@ -110,6 +109,10 @@
     "rtsp_pull_frame_test": 2.56,
     "codec_runtime_bad_url_diagnostics": 1.59,
     "codec_decode_accuracy_test": 2.5,
-    "h265_decode_determinism_test": 6.93
+    "h265_decode_determinism_test": 6.93,
+    "depth_anything_v2_small_test": 23.0,
+    "detr_resnet50_multi_output_test": 20.0,
+    "rf_detr_small_pipeline_test": 30.0,
+    "supertonic3_batch2_test": 15.0
   }
 }

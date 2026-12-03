@@ -446,6 +446,10 @@ void warn_use_telemetry_monitor(const char* api) {
   }
 }
 
+constexpr char kPrepareOutputCpuVisibleDeprecation[] =
+    "RunAdvancedOptions.prepare_output_cpu_visible is deprecated in 0.7 and will be removed "
+    "in 1.0. Leave it unset. Mapping output tensors handles CPU visibility.";
+
 void warn_deprecated_h264_decode_python() {
   const char* msg = "pyneat.nodes.h264_decode is deprecated; use pyneat.nodes.sima_decode with "
                     "SimaDecodeOptions.type = SimaDecodeType.H264";
@@ -2537,7 +2541,17 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("copy_input", &RunAdvancedOptions::copy_input)
       .def_rw("max_input_bytes", &RunAdvancedOptions::max_input_bytes)
       .def_rw("sync_num_buffers_override", &RunAdvancedOptions::sync_num_buffers_override)
-      .def_rw("prepare_output_cpu_visible", &RunAdvancedOptions::prepare_output_cpu_visible);
+      .def_prop_rw(
+          "prepare_output_cpu_visible",
+          [](const RunAdvancedOptions& opt) { return opt.prepare_output_cpu_visible; },
+          [](RunAdvancedOptions& opt, bool value) {
+            if (value && PyErr_WarnEx(PyExc_DeprecationWarning, kPrepareOutputCpuVisibleDeprecation,
+                                      1) < 0) {
+              throw nb::python_error();
+            }
+            opt.prepare_output_cpu_visible = value;
+          },
+          kPrepareOutputCpuVisibleDeprecation);
 
   nb::class_<PowerRailConfig>(m, "PowerRailConfig")
       .def(nb::init<>())
@@ -5059,7 +5073,22 @@ NB_MODULE(_pyneat_core, m) {
   // Format string<->tag converters are caps/jargon utilities → advanced tier (S8).
   advanced_mod.def("format_tag_name", &simaai::neat::format_tag_name, "tag"_a);
   advanced_mod.def("format_tag_to_string", &simaai::neat::format_tag_to_string, "tag"_a);
-  advanced_mod.def("format_tag_from_string", &simaai::neat::format_tag_from_string, "value"_a);
+  advanced_mod.def(
+      "format_tag_from_string",
+      [](const std::string& value) {
+        using simaai::neat::FormatTag;
+        const auto tag = simaai::neat::format_tag_from_string(value);
+        // BoxDecode payload tags are caps metadata, outside the Python Format enum.
+        switch (tag) {
+        case FormatTag::BBOX_POSE:
+        case FormatTag::BBOX_SEGMENTATION:
+        case FormatTag::BBOX_SEGMENTATION_POSE:
+          return FormatTag::Auto;
+        default:
+          return tag;
+        }
+      },
+      "value"_a);
   advanced_mod.def("is_raw_video_format", &simaai::neat::is_raw_video_format, "tag"_a);
   advanced_mod.def("is_tensor_payload_format", &simaai::neat::is_tensor_payload_format, "tag"_a);
 
@@ -5711,6 +5740,7 @@ NB_MODULE(_pyneat_core, m) {
   m.attr("ERROR_PIPELINE_SHAPE") = simaai::neat::error_codes::kPipelineShape;
   m.attr("ERROR_CAPS") = simaai::neat::error_codes::kCaps;
   m.attr("ERROR_INPUT_SHAPE") = simaai::neat::error_codes::kInputShape;
+  m.attr("ERROR_SAMPLE_ATTRIBUTES") = simaai::neat::error_codes::kSampleAttributes;
   m.attr("ERROR_RUNTIME_ABI_MISMATCH") = simaai::neat::error_codes::kRuntimeAbiMismatch;
   m.attr("ERROR_GRAPH_ELEMENT_NAME") = simaai::neat::error_codes::kGraphElementName;
   m.attr("ERROR_MEDIA_CAPS") = simaai::neat::error_codes::kMediaCaps;

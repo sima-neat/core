@@ -23,21 +23,16 @@ slug: /develop-apps/contribute/release-checklist
 4. Перевірки посилань у документації проходять у суворому режимі (`DOCS_STRICT_LINKS=1`).
 5. Після кроків генерування робоче дерево чисте.
 6. Немає невирішених аварійних збоїв чи помилок коректності — ні перед push, ні на ref випуску.
-7. Перевірки аварійних збоїв, коректності, стрес-тестування та санітайзерів мають зелений статус на ref випуску.
-8. Перевірка безпеки архівів моделей має зелений статус (`model-archive-security-gate`).
-9. Базовий (smoke) тест встановлення має зелений статус (`install-smoke`).
-10. Перевірка регресії продуктивності має зелений статус (`perf-regression-gate`).
-11. Група тривалих тестів стабільності має зелений статус для тегів випуску (`soak-weekly`).
-12. Група фазинг-тестування має зелений статус для кандидатів на випуск (`fuzz-nightly`).
-13. Перевірка відсутності пропущених тестів має зелений статус (`zero-skip-gate`) для суворих тестових груп.
-14. Обов’язкові файли керування проєктом наявні й коректні:
+7. Vulcan CI (`.github/workflows/vulcan-ci.yml`) пройшов саме на тому коміті, на який ставиться тег.
+8. Перевірка відсутності пропущених тестів (`scripts/ci/run_zero_skip_gate.sh`) проходить у тестових групах Vulcan CI.
+9. Обов’язкові файли керування проєктом наявні й коректні:
    - `.github/CODEOWNERS`
    - `.github/PULL_REQUEST_TEMPLATE.md`
    - `CONTRIBUTING.md`
-   - `docs/develop-apps/contribute/release-checklist.md`
-15. Метадані випуску повні:
-   - `project(SimaNeat VERSION x.y.z)` оновлено в `CMakeLists.txt`
-   - `package-version` та `platform-version` оновлено в `deps/manifest.json`, коли це потрібно
+   - `docs/develop-apps/contribute/release-maintenance/release-checklist.md`
+10. Метадані випуску повні:
+   - `package-version` у `deps/manifest.json` на коміті з тегом дорівнює версії випуску, наприклад `0.7.0` для `v0.7.0`
+   - `platform-version` оновлено в `deps/manifest.json`, коли це потрібно
    - `modelzoo-version` явно вибирає перевірений випуск Model Zoo, якщо він відрізняється від
      `platform-version`; якщо параметр не вказано, версія Model Zoo за замовчуванням визначається за `platform-version`
    - `abi-version` у `deps/manifest.json` збільшується лише тоді, коли структура публічного типу C++ або
@@ -49,42 +44,17 @@ slug: /develop-apps/contribute/release-checklist
 
 У процесі випуску не допускається список «відомих аварійних збоїв». Будь-яка регресія з аварійним збоєм блокує випуск, доки її не буде виправлено.
 
-## Обов’язкові перевірки статусу
+## Тестові групи за розкладом
 
-Такі перевірки є обов’язковими для PR випуску та тегів випуску:
+Ці групи не блокують випуск. Перевірки аварійних збоїв і коректності, стрес-тестування, санітайзери та
+фазинг-тестування запускаються щоночі. Тривалі тести стабільності й довгі тести запускаються щотижня.
 
-- `repo-hygiene`
-- `configure-build-sanity`
-- `docs-link-check`
-- `crash-correctness-gate`
-- `model-archive-security-gate`
-- `install-smoke`
-- `perf-regression-gate`
-- `zero-skip-gate`
-- `soak-weekly` (обов’язкова для тегів випуску)
-- `fuzz-nightly` (обов’язкова для кандидатів на випуск)
-- `stress-gate`
-- `asan-ubsan-gate`
-- `release-policy-check`
-
-Ці перевірки реалізовано в:
-
-- `.github/workflows/release-gate.yml`
 - `.github/workflows/test-crash-correctness-nightly.yml`
-- `.github/workflows/model-archive-security.yml`
-- `.github/workflows/install-smoke.yml`
-- `.github/workflows/perf-regression.yml`
-- `.github/workflows/zero-skip.yml`
-- `.github/workflows/test-soak-weekly.yml`
-- `.github/workflows/long-tests-weekly.yml`
-- `.github/workflows/vulcan-fuzz-nightly.yml`
 - `.github/workflows/test-stress-nightly.yml`
 - `.github/workflows/sanitizers.yml`
-
-Розподіл тригерів, щоб перевірки не запускалися двічі:
-
-- PR, не пов’язані з випуском, у `main` запускають `model-archive-security`, `install-smoke`, `perf-regression` та `zero-skip` з їхніх окремих робочих процесів.
-- PR випуску (head refs `release/*`) і refs випуску (`release/**`, `v*`) запускають ті самі групи з `.github/workflows/release-gate.yml`.
+- `.github/workflows/vulcan-fuzz-nightly.yml`
+- `.github/workflows/test-soak-weekly.yml`
+- `.github/workflows/long-tests-weekly.yml`
 
 ## Захист гілок і тегів у GitHub
 
@@ -101,13 +71,57 @@ slug: /develop-apps/contribute/release-checklist
 
 ## Процес випуску
 
-1. Відгалузьте `release/x.y.z` від зеленої `main`.
-2. Заморозьте злиття PR, не пов’язаних із випуском.
-3. Запустіть робочий процес допуску до випуску в гілці випуску.
-4. Створіть тег(и) `vX.Y.Z-rcN` для перевірки кандидатів.
-5. Позначте кандидата остаточним тегом `vX.Y.Z`.
-6. Злийте гілку випуску назад у `main` у режимі fast-forward.
-7. Опублікуйте примітки до випуску та задачі на доопрацювання після випуску.
+Випускайте одразу з остаточним тегом, наприклад `v0.7.0`. Не створюйте теги кандидатів на випуск.
+Основні та патч-випуски використовують той самий робочий процес, **Actions → Release**. Він створює
+`release-X.Y` від `main` для нової лінійки або повторно використовує наявну `release-X.Y`, ставить тег
+на останній коміт цієї гілки і створює чернетку випуску на GitHub. Його перше завдання перевіряє, що
+`package-version` на цьому коміті дорівнює `tag`. Він вимагає, щоб усі issue з Target Release
+`core-X.Y.Z` мали статус Done, і потім задає їм Release Status `released`.
+
+### Основний випуск
+
+У цьому прикладі випускається `v0.7.0` у новій лінійці.
+
+1. У `develop` задайте `package-version` у `deps/manifest.json` як `0.7.0`. Оновіть `platform-version`, `modelzoo-version` і `abi-version`, коли цього вимагають умови, що блокують випуск, і оновіть дані випуску, як описано в розділі «Поточні версії в документації».
+2. Злийте `develop` у `main` через PR.
+3. Виконайте `git fetch origin`. Коміт для тегу — `git rev-parse origin/main`. Нічого не зливайте в `main`, доки тег не буде створено.
+4. Виконайте на цьому коміті перевірки з розділу «Перед створенням тегу».
+5. Відкрийте **Actions → Release → Run workflow**. Задайте `release_line` як `0.7` і `tag` як `0.7.0`, залиште `main` як `source_branch`, `prerelease` вимкненим, а `latest` увімкненим. Робочий процес створює `release-0.7` від `main`, ставить тег `v0.7.0` і створює чернетку випуску.
+6. Перейдіть до розділів «Після створення тегу» і «Публікація».
+
+### Патч-випуск
+
+У цьому прикладі випускається `v0.6.3` у наявній гілці `release-0.6`.
+
+1. Підготуйте `release-0.6`:
+   - Якщо всі зміни, які потраплять у `release-0.6` під час злиття `develop` через `main`, призначені для `0.6.3`, використайте цей шлях злиття: задайте `package-version` як `0.6.3` у `develop`, як у кроці 1 основного випуску, злийте `develop` у `main`, а потім злийте `main` у `release-0.6` через PR.
+   - Інакше створіть гілку від `release-0.6`, перенесіть лише потрібні виправлення командою `git cherry-pick -x`, задайте `package-version` як `0.6.3` і відкрийте PR назад у `release-0.6`.
+2. Виконайте `git fetch origin`. Коміт для тегу — `git rev-parse origin/release-0.6`. Нічого не зливайте в `release-0.6`, доки тег не буде створено.
+3. Виконайте на цьому коміті перевірки з розділу «Перед створенням тегу».
+4. Відкрийте **Actions → Release → Run workflow**. Задайте `release_line` як `0.6` і `tag` як `0.6.3`, залиште `main` як `source_branch`, а `prerelease` вимкненим. Вимкніть `latest`, якщо новішу лінійку вже опубліковано. Робочий процес повторно використовує `release-0.6`, бо `branch_exists_behavior` за замовчуванням має значення `reuse`, ставить на її останній коміт тег `v0.6.3` і створює чернетку випуску.
+5. Перейдіть до розділів «Після створення тегу» і «Публікація».
+
+### Спільні кроки
+
+`<commit>` — це коміт для тегу з кроку 3 основного випуску або з кроку 2 патч-випуску.
+У командах використано `0.7.0`; для патч-випуску підставте його версію, наприклад `0.6.3`.
+
+#### Перед створенням тегу
+
+1. Перевірте версію. `git show <commit>:deps/manifest.json` має показати `"package-version": "0.7.0"`. Якщо це не так, робочий процес Release зупиняється в першому завданні, перш ніж створити гілку чи тег.
+2. Перевірте, що стандартний Vulcan CI пройшов саме на цьому коміті. `gh run list --repo sima-neat/core --workflow vulcan-ci.yml --commit <commit>` показує його запуски, і наявний успішний запуск у `main` або в гілці випуску можна використати повторно. Якщо такого немає, запустіть його командою `gh workflow run vulcan-ci.yml --repo sima-neat/core --ref main`, а для патч-випуску з `--ref release-0.6`. Переконайтеся, що `headSha` нового запуску — це цей коміт, і дочекайтеся результату командою `gh run watch <run-id> --repo sima-neat/core --exit-status`.
+3. Перевірте умову допуску за issue. У проєкті Neat Releases (`https://github.com/orgs/sima-neat/projects/6`) щонайменше одне issue має мати Target Release `core-0.7.0`, і всі issue з цим Target Release мають мати статус Done. Запуск Release з увімкненим `dry_run` виконує цю перевірку та перевірку версії, не виконуючи push і не змінюючи issue.
+
+#### Після створення тегу
+
+1. Перевірте, що **Target SHA** у підсумку запуску Release — це цей коміт. Якщо ні, не публікуйте чернетку випуску.
+2. Запустіть стандартний Vulcan CI для тегу командою `gh workflow run vulcan-ci.yml --repo sima-neat/core --ref v0.7.0`. Тег, який ставить робочий процес, сам не запускає жодного робочого процесу. Цей запуск публікує версійні пакети, які встановлює `sima-cli neat install core@v0.7.0`, а також офлайн-набори.
+3. Дочекайтеся командою `gh run watch <run-id> --repo sima-neat/core --exit-status`, поки весь запуск завершиться успішно, зокрема завдання `Publish develop and release offline bundles`. `latest.tag` оновлюється ще до початку цього завдання, тому він не свідчить про те, що запуск завершено.
+
+#### Публікація
+
+1. Відкрийте чернетку випуску на GitHub, перевірте примітки до випуску й натисніть **Publish release**.
+2. Створіть задачі на доопрацювання після випуску.
 
 ## Експлуатаційні примітки
 
