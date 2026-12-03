@@ -2021,6 +2021,19 @@ def test_input_options_use_simaai_pool_is_deprecated_compatibility_property():
   assert any("use_simaai_pool is deprecated" in str(w.message) for w in caught)
 
 
+def test_preproc_next_cpu_assignments_warn():
+  with warnings.catch_warnings():
+    warnings.simplefilter("error", DeprecationWarning)
+    options = pyneat.PreprocOptions()
+    assert options.next_cpu == "CVU"
+
+  for target in ("APU", "CVU", "apu", "cvu", "CPU", "DSP"):
+    with pytest.warns(DeprecationWarning, match=r"PreprocOptions\.next_cpu.*Leave it unset") as seen:
+      options.next_cpu = target
+    assert seen[0].filename == __file__
+    assert options.next_cpu == target
+
+
 @pytest.mark.parametrize("field,value", [
     ("fps_n", -1), ("fps_d", -1), ("fps_d", 0),
     ("pool_min_buffers", -1), ("pool_max_buffers", -1),

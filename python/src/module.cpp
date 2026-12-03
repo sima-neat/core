@@ -5581,9 +5581,18 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("node_name", &simaai::neat::PreprocOptions::node_name)
       .def_rw("element_name", &simaai::neat::PreprocOptions::element_name)
       .def_rw("cpu", &simaai::neat::PreprocOptions::cpu)
-      .def_rw("next_cpu", &simaai::neat::PreprocOptions::next_cpu,
-              "Downstream processor. Use CPU or DSP. Legacy APU and CVU are planned for "
-              "removal in 1.0.")
+      .def_prop_rw(
+          "next_cpu", [](const simaai::neat::PreprocOptions& opt) { return opt.next_cpu; },
+          [](simaai::neat::PreprocOptions& opt, std::string value) {
+            if (PyErr_WarnEx(PyExc_DeprecationWarning,
+                             "PreprocOptions.next_cpu is deprecated in 0.7. Leave it unset to "
+                             "let Core plan output memory. It will be removed in a future release.",
+                             1) < 0) {
+              throw nb::python_error();
+            }
+            opt.next_cpu = std::move(value);
+          },
+          "Legacy downstream processor hint. Setting this field is deprecated in 0.7.")
       .def_rw("debug", &simaai::neat::PreprocOptions::debug)
       .def_rw("upstream_name", &simaai::neat::PreprocOptions::upstream_name)
       .def_rw("graph_input_name", &simaai::neat::PreprocOptions::graph_input_name)

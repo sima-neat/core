@@ -1,3 +1,4 @@
+#include "builder/NextCpuPolicy.h"
 #include "nodes/sima/H264DecodeSima.h"
 #include "nodes/sima/SimaDecode.h"
 #include "nodes/sima/internal/JpegOutputFormat.h"
@@ -346,6 +347,17 @@ void check_h264_decode_wrapper_compatibility() {
   require(out.width == 1280 && out.height == 720,
           "H264Decode should preserve input shape in output spec");
   require(out.memory == "SimaAI", "H264Decode raw output should advertise SimaAI memory");
+
+  for (const std::string wire_name : {"APU", "CVU"}) {
+    const auto target =
+        simaai::neat::next_cpu_domain_name(simaai::neat::next_cpu_domain_from_string(wire_name));
+    for (const bool raw_output : {true, false}) {
+      const auto node = simaai::neat::nodes::H264Decode(2, "NV12", "", raw_output, target);
+      require_contains(node->backend_fragment(6), "next-element=" + wire_name,
+                       std::string("H264Decode ") + (raw_output ? "raw" : "converted") +
+                           " output should translate " + target);
+    }
+  }
 }
 
 } // namespace
