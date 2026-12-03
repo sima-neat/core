@@ -10,7 +10,7 @@
 namespace simaai::neat::nodes::internal {
 namespace {
 
-constexpr std::uint64_t kBoxHeaderSize = 8;      // size(4) type(4)
+constexpr std::uint64_t kBoxHeaderSize = 8;       // size(4) type(4)
 constexpr std::uint64_t kLargeBoxHeaderSize = 16; // size(4)=1 type(4) largesize(8)
 
 std::uint32_t read_be32(const unsigned char* p) {
