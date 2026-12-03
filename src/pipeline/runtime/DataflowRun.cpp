@@ -334,10 +334,10 @@ public:
     InputOptions view_options = port.config().input;
     view_options.memory_policy = InputMemoryPolicy::SystemMemory;
     const Tensor tensor = tensor_from_cv_mat(image, view_options, where);
-    // A device input wraps no CPU view; there `may_wrap` false marks an image, which GStreamer's
-    // ingress copies into device memory without its CPU-tensor guard (a CV_32F matrix is a CPU
-    // tensor to it, and to dataflow_device::push).
-    const bool may_wrap = port.device() ? !tensor.semantic.image.has_value() : image.u != nullptr;
+    // A device input wraps no CPU view; there `may_wrap` false marks a cv::Mat, which GStreamer's
+    // ingress copies into device memory without its CPU-tensor guard, an image or a CV_32F matrix
+    // alike (it converts the Mat by the Input's memory policy).
+    const bool may_wrap = !port.device() && image.u != nullptr;
     const Stamp none;
     return push_item(port, DataflowPushItem{.tensors = std::span<const Tensor>(&tensor, 1),
                                             .proposal = none,

@@ -31,7 +31,9 @@
 // back (copied, and copied again once its geometry is one the input has validated), an Owned pull,
 // also of an EV74 tensor that was wrapped; a cv::Mat region of a larger Mat (strided rows) arriving
 // with exactly the region's bytes: its copy pushed, Run::run of it, an EV74 Input's graph Run and a
-// Run seeded with it (both backends), and where GStreamer refuses it (Dataflow only).
+// Run seeded with it (both backends), and where GStreamer refuses it (Dataflow only); a CV_32F
+// cv::Mat into an EV74 tensor Input, its bytes exact, and the device-visible guard's refusal of a
+// CPU Tensor there (both backends).
 
 // This file calls the deprecated forms on purpose.
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
@@ -1540,6 +1542,47 @@ void mat_roi_where_gstreamer_refuses() {
   }
 }
 
+// A CV_32F cv::Mat (a tensor matrix), continuous or a region, into a tensor Input in EV74 memory:
+// GStreamer's ingress converts it into device memory by the Input's policy, so Run::run of a
+// linear and of a named graph Run, Graph::run and a Run seeded with it give its exact bytes, with
+// no compatibility copy asked. A CPU-backed Tensor pushed into the same Input is refused by the
+// device-visible route's guard, with its text. Both backends.
+void mat_into_device_input() {
+  const MatRegion r = mat_region(true);
+  const InputOptions in = mat_input(true, InputMemoryPolicy::Ev74);
+  for (const cv::Mat* m : {&r.dense, &r.roi}) {
+    const std::string kind = m == &r.dense ? "a CV_32F Mat" : "a CV_32F region";
+    {
+      Graph g = input_output(in);
+      Run run = g.build(std::vector<cv::Mat>{*m}, dataflow());
+      the_region(run.run(std::vector<cv::Mat>{*m}, 2000), r, kind + ": a seeded linear Run");
+      run.close();
+    }
+    {
+      Graph g = named_input_output(in);
+      Run run = g.build(dataflow());
+      the_region(run.run(std::vector<cv::Mat>{*m}, 2000), r, kind + ": a graph Run");
+      run.close();
+    }
+    Graph g = input_output(in);
+    the_region(g.run(std::vector<cv::Mat>{*m}), r, kind + ": Graph::run");
+  }
+  Graph g = named_input_output(in);
+  Run run = g.build(dataflow());
+  bool refused = false;
+  try {
+    (void)run.run(TensorList{Tensor::from_vector(std::vector<float>(24U * 32U * 3U, 0.5F),
+                                                 {24, 32, 3}, TensorMemory::CPU)},
+                  2000);
+  } catch (const std::exception& e) {
+    refused = true;
+    require_contains(e.what(), "CPU-backed Tensor pushed into a device-visible EV74/DMS route",
+                     "a CPU Tensor into an EV74 Input: the guard's text");
+  }
+  require(refused, "a CPU Tensor into an EV74 Input is refused");
+  run.close();
+}
+
 } // namespace
 
 RUN_BACKEND_TEST("unit_dataflow_backend_test", ([] {
@@ -1549,6 +1592,7 @@ RUN_BACKEND_TEST("unit_dataflow_backend_test", ([] {
                    connected_realtime_resolves_the_preset();
                    readiness_follows_close_and_drain();
                    mat_roi_pushes();
+                   mat_into_device_input();
                    if (!sima_test::on_dataflow()) {
                      return;
                    }

@@ -91,8 +91,8 @@ void prewarm_device_memory() noexcept;
 // which would be copied into the slot, throws std::runtime_error with GStreamer's message unless
 // SIMA_ALLOW_INPUTSTREAM_CPU_TO_EV74_COPY is set. A device-backed tensor is never refused, wrapped
 // or copied; nor is a Tensor from this Run's alloc() that the push publishes (`commit_allocation`,
-// alone in the item); nor an image cv::Mat, which GStreamer's ingress copies without asking:
-// `may_wrap` false says the item is one (Run::push(cv::Mat) on a device input).
+// alone in the item); nor a cv::Mat (an image or a CV_32F matrix), which GStreamer's ingress copies
+// without asking: `may_wrap` false says the item is one (Run::push(cv::Mat) on a device input).
 DataflowPushOutcome push(DataflowInputPort& port, const DataflowPushItem& item);
 
 // A push of one tensor into a model route whose frames change size (`route.frames`), which

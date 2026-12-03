@@ -149,7 +149,7 @@ struct DataflowPushItem {
   /// published as its slot. Every other verb copies it like any CPU tensor, as GStreamer does.
   bool commit_allocation = false;
   /// False: copied even when it could be wrapped (a cv::Mat over memory it does not own; on a
-  /// device input an image cv::Mat, which GStreamer's ingress copies unasked).
+  /// device input a cv::Mat, which GStreamer's ingress copies unasked).
   bool may_wrap = true;
   /// The item's own orig_input_seq (a Sample push), -1 for none: read in a Run of several
   /// inputs only, where the message carries it, or else the Run's push count, in its stamp's
