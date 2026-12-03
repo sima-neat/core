@@ -11,7 +11,11 @@
 #include "nodes/sima/H264EncodeSima.h"
 #include "nodes/sima/H264Parse.h"
 #include "nodes/sima/SimaDecode.h"
+#include "pipeline/ErrorCodes.h"
+#include "pipeline/NeatError.h"
 
+#include <algorithm>
+#include <fstream>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -23,6 +27,27 @@ namespace {
 
 bool caps_enabled(const ImageInputGroupOptions::OutputCaps& c) {
   return c.enable || c.width > 0 || c.height > 0 || c.fps > 0;
+}
+
+// pngdec gives no frame and posts no error for bytes that are not a PNG, so refuse such a file
+// here, the way jpegdec refuses a PNG. A file that cannot be read is left to the file source.
+void require_png_file(const std::string& path) {
+  static constexpr char kPngSignature[8] = {'\x89', 'P', 'N', 'G', '\r', '\n', '\x1A', '\n'};
+  std::ifstream in(path, std::ios::binary);
+  if (!in) {
+    return;
+  }
+  char head[sizeof(kPngSignature)] = {};
+  in.read(head, sizeof(head));
+  if (in.gcount() == sizeof(head) && std::equal(head, head + sizeof(head), kPngSignature)) {
+    return;
+  }
+  const std::string note = "ImageInputGroup: decoder ForcePng needs a PNG file, but '" + path +
+                           "' is not a PNG; use Decoder::Auto or the decoder that matches the file";
+  GraphReport rep;
+  rep.error_code = error_codes::kDecodeFailed;
+  rep.repro_note = note;
+  throw NeatError("[" + std::string(error_codes::kDecodeFailed) + "] " + note, std::move(rep));
 }
 
 } // namespace
@@ -40,6 +65,7 @@ simaai::neat::Graph ImageInputGroup(const ImageInputGroupOptions& opt) {
     nodes.push_back(nodes::JpegDecode());
     break;
   case ImageInputGroupOptions::Decoder::ForcePng:
+    require_png_file(opt.path);
     nodes.push_back(nodes::Custom("pngdec"));
     break;
   case ImageInputGroupOptions::Decoder::Custom:

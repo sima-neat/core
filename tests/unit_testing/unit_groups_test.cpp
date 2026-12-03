@@ -16,11 +16,14 @@
 #include "nodes/sima/H264DecodeSima.h"
 #include "nodes/sima/H264Parse.h"
 #include "nodes/sima/SimaDecode.h"
+#include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
+#include "pipeline/NeatError.h"
 
 #include "test_utils.h"
 
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
@@ -105,6 +108,35 @@ int main(int argc, char** argv) {
                                                       io.output_caps.memory));
 
     compare_graph_fragments(group_img, graph_from_nodes(std::move(manual_img)));
+
+    // ----------------------------
+    // Image group: ForcePng refuses a file that is not a PNG (pngdec would give no frame)
+    // ----------------------------
+    {
+      const auto dir = std::filesystem::temp_directory_path();
+      const auto jpeg_path = (dir / "unit_groups_force_png.jpg").string();
+      const auto png_path = (dir / "unit_groups_force_png.png").string();
+      std::ofstream(jpeg_path, std::ios::binary) << std::string("\xFF\xD8\xFF\xE0\x00\x10JFIF", 10);
+      std::ofstream(png_path, std::ios::binary) << std::string("\x89PNG\r\n\x1A\n\x00\x00", 10);
+
+      simaai::neat::nodes::groups::ImageInputGroupOptions png_opt;
+      png_opt.decoder = simaai::neat::nodes::groups::ImageInputGroupOptions::Decoder::ForcePng;
+      png_opt.path = jpeg_path;
+      std::string code;
+      try {
+        (void)simaai::neat::nodes::groups::ImageInputGroup(png_opt);
+      } catch (const simaai::neat::NeatError& e) {
+        code = e.report().error_code;
+        require_contains(e.what(), "ForcePng", "ForcePng refusal should name the decoder option");
+      }
+      require(code == simaai::neat::error_codes::kDecodeFailed,
+              "ForcePng on a JPEG file should be refused with codec.decode_failed");
+
+      png_opt.path = png_path;
+      (void)simaai::neat::nodes::groups::ImageInputGroup(png_opt);
+      std::filesystem::remove(jpeg_path);
+      std::filesystem::remove(png_path);
+    }
 
     // ----------------------------
     // Video group
