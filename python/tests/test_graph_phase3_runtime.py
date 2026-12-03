@@ -135,6 +135,14 @@ def test_graph_named_input_rejects_frame_over_seed_capacity():
         with pytest.raises(pyneat.NeatError) as excinfo:
             run.push([frame(1, 640, 480)])
         assert excinfo.value.error_code == "misconfig.input_capacity"
+        with pytest.raises(pyneat.NeatError) as excinfo:
+            run.push(
+                [
+                    pyneat.make_tensor_sample("in", frame(9, 320, 240)),
+                    pyneat.make_tensor_sample("in", frame(1, 640, 480)),
+                ]
+            )
+        assert excinfo.value.error_code == "misconfig.input_capacity"
         assert run.push([frame(2, 320, 240)])
         out = run.pull_tensors(5000)
         assert len(out) == 1

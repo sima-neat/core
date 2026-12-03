@@ -165,6 +165,14 @@ void named_input_seed_capacity() {
     require_neat_error([&] { run.push(TensorList{oversized}); }, error_codes::kInputCapacity);
     require_neat_error([&] { run.try_push(TensorList{oversized}); }, error_codes::kInputCapacity);
   }
+  // A batch with one oversized frame is refused as a whole: nothing before it is queued.
+  const Tensor batched = make_color_tensor(64, 48, ImageSpec::PixelFormat::RGB, 0x11);
+  require_neat_error(
+      [&] {
+        run.push(make_bundle_sample(
+            {sample_from_tensors(TensorList{batched}), sample_from_tensors(TensorList{wide})}));
+      },
+      error_codes::kInputCapacity);
   const Tensor valid = make_color_tensor(64, 48, ImageSpec::PixelFormat::RGB, 0x5C);
   require(run.push(TensorList{valid}), "Run refused a valid frame after a capacity rejection");
   const TensorList output = run.pull_tensors(2000);
