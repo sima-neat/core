@@ -152,8 +152,31 @@ void aggregate_queue_contract() {
   run.stop();
 }
 
+void named_input_seed_capacity() {
+  InputOptions options;
+  options.memory_policy = InputMemoryPolicy::SystemMemory;
+  Graph graph;
+  graph.add(nodes::Input("in", options));
+  graph.add(nodes::Output());
+  Run run = graph.build(TensorList{make_color_tensor(64, 48, ImageSpec::PixelFormat::RGB)});
+  const Tensor wide = make_color_tensor(97, 48, ImageSpec::PixelFormat::RGB);
+  const Tensor tall = make_color_tensor(64, 49, ImageSpec::PixelFormat::RGB);
+  for (const Tensor& oversized : {wide, tall}) {
+    require_neat_error([&] { run.push(TensorList{oversized}); }, error_codes::kInputCapacity);
+    require_neat_error([&] { run.try_push(TensorList{oversized}); }, error_codes::kInputCapacity);
+  }
+  const Tensor valid = make_color_tensor(64, 48, ImageSpec::PixelFormat::RGB, 0x5C);
+  require(run.push(TensorList{valid}), "Run refused a valid frame after a capacity rejection");
+  const TensorList output = run.pull_tensors(2000);
+  require(output.size() == 1 &&
+              output.front().copy_dense_bytes_tight() == valid.copy_dense_bytes_tight(),
+          "valid frame did not round-trip after a capacity rejection");
+  run.stop();
+}
+
 } // namespace
 RUN_TEST("unit_input_metadata_admission_test", ([] {
            queue_contract();
            aggregate_queue_contract();
+           named_input_seed_capacity();
          }));
