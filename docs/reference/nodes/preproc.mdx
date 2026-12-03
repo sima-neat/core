@@ -191,10 +191,10 @@ These are the user-facing options to prefer in application code.
 | --- | --- |
 | `opt.preprocess.resize.enable` | `Auto`, `On`, or `Off`. `Auto` lets the planner infer whether resize is needed. |
 | `opt.preprocess.resize.width` / `height` | Target model-input size. `0` means infer from the model contract when possible. |
-| `opt.preprocess.resize.mode` | `ResizeMode::Stretch`, `ResizeMode::Letterbox`, or `ResizeMode::Crop`. |
-| `opt.preprocess.resize.pad_value` | Fill value for letterbox padding. `114` is the common YOLO default. |
+| `opt.preprocess.resize.mode` | `ResizeMode::Stretch`, `ResizeMode::Letterbox`, or `ResizeMode::Crop`. Default: `ResizeMode::Letterbox`. |
+| `opt.preprocess.resize.pad_value` | Fill value for letterbox padding. Defaults to `114`, the common YOLO gray, whatever padding the model was calibrated with; a standalone `PreprocOptions.pad_value` defaults to `0`. Set `pad_value = 0` for a model calibrated with black letterbox padding. |
 | `opt.preprocess.resize.placement` | Letterbox placement: `LetterboxPlacement::Center` (default) or `LetterboxPlacement::TopLeft`. Valid only with `ResizeMode::Letterbox`. |
-| `opt.preprocess.resize.scaling_type` | Interpolation token. Supported tokens include `BILINEAR`, `NEAREST_NEIGHBOUR`, `BICUBIC`, `INTERAREA`, and `NO_SCALING`. `NEAREST_NEIGHBOR` and `INTER_AREA` are accepted aliases. |
+| `opt.preprocess.resize.scaling_type` | Interpolation token. Supported tokens include `BILINEAR`, `NEAREST_NEIGHBOUR`, `BICUBIC`, `INTERAREA`, and `NO_SCALING`. `NEAREST_NEIGHBOR` and `INTER_AREA` are accepted aliases. Default: `BILINEAR`. |
 
 `ResizeMode::Letterbox` preserves aspect ratio by scaling the image or ROI to fit the target and padding the remaining area. `ResizeMode::Stretch` scales width and height independently. `ResizeMode::Crop` center-crops after isotropic scaling.
 
