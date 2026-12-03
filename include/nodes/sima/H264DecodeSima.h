@@ -44,7 +44,7 @@ public:
    * @param dec_width           Decoded frame width override; `-1` = let upstream decide.
    * @param dec_height          Decoded frame height override; `-1` = let upstream decide.
    * @param dec_fps             Decoded framerate override; `-1` = let upstream decide.
-   * @param num_buffers         Output buffer pool size; `-1` = element default.
+   * @param num_buffers         Output buffer pool size: 2..100 or <= 0 for the element default.
    */
   SIMA_DEPRECATED("Use SimaDecode with SimaDecodeType::H264")
   H264Decode(int sima_allocator_type = 2, std::string out_format = "NV12",

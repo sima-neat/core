@@ -1,6 +1,9 @@
 #include "nodes/sima/H264DecodeSima.h"
 
 #include "gst/GstHelpers.h"
+#include "nodes/sima/internal/DecoderPoolCount.h"
+#include "nodes/sima/internal/OptionOutOfRange.h"
+#include "pipeline/FormatSpec.h"
 #include <memory>
 #include <sstream>
 #include <string>
@@ -15,7 +18,16 @@ H264Decode::H264Decode(int sima_allocator_type, std::string out_format, std::str
     : sima_allocator_type_(sima_allocator_type), out_format_(std::move(out_format)),
       decoder_name_(std::move(decoder_name)), raw_output_(raw_output),
       next_element_(std::move(next_element)), dec_width_(dec_width), dec_height_(dec_height),
-      dec_fps_(dec_fps), num_buffers_(num_buffers) {}
+      dec_fps_(dec_fps), num_buffers_(num_buffers) {
+  internal::require_decoder_pool_count("H264Decode: num_buffers", num_buffers_);
+  const std::string format = upper_copy_ascii(out_format_);
+  if (raw_output_ && !format.empty() && format != "NV12" && format != "I420" &&
+      format != "YUV420P") {
+    internal::throw_option_out_of_range("H264Decode: raw_output supports only NV12 or I420, got " +
+                                        out_format_ +
+                                        "; use raw_output=false to convert on the CPU");
+  }
+}
 
 std::string H264Decode::backend_fragment(int node_index) const {
   const std::string dec =

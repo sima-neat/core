@@ -24,8 +24,8 @@ std::string name(int node_index, const char* suffix) {
   return "n" + std::to_string(node_index) + "_camera_" + suffix;
 }
 
-// The camera's JPEG frames, captured into CMA DMA-BUFs that the hardware decoder reads in
-// place, for VideoSender passthrough and SimaDecode on the same Graph.
+// The camera's JPEG frames in CMA DMA-BUFs, for VideoSender passthrough and SimaDecode on the
+// same Graph; neatdecoder copies each into its input (scheduler DecoderSession.cpp:327).
 class UvcMjpegCameraNode final : public Node, public OutputSpecProvider {
 public:
   UvcMjpegCameraNode(UsbCameraInputOptions opt, internal::uvc::ResolvedCamera camera)
@@ -56,8 +56,8 @@ public:
   std::string backend_fragment(int node_index) const override {
     internal::uvc::require_still_connected(camera_);
     std::ostringstream ss;
-    // dmabuf-import captures into neatcapturepool's CMA buffers, which the decoder imports
-    // in place. UVC delivers a frame damaged in transfer (lost USB packets) with
+    // dmabuf-import captures into neatcapturepool's CMA buffers, which neatdecoder copies
+    // from. UVC delivers a frame damaged in transfer (lost USB packets) with
     // V4L2_BUF_FLAG_ERROR, which v4l2src maps to CORRUPTED; identity drops it so passthrough
     // never forwards it.
     const std::uint32_t pool = (opt_.insert_queue ? opt_.queue_depth : 0U) + kHeldDownstream;

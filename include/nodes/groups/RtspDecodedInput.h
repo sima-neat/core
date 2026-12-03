@@ -84,15 +84,15 @@ struct RtspDecodedInputOptions {
   int dec_width = -1;          ///< Decoded frame width override; `-1` = upstream-defined.
   int dec_height = -1;         ///< Decoded frame height override; `-1` = upstream-defined.
   int dec_fps = -1; ///< Decoded frame rate override; for MJPEG also a missing-caps FPS fallback.
-  int num_buffers = -1; ///< Decoder output buffer pool size override; `-1` = element default.
+  int num_buffers = -1; ///< Decoder output pool: 2..100 or <= 0 for the element default.
   int source_fps = -1;  ///< Declared source stream FPS; feeds source caps and decoder FPS when set.
   bool use_videorate = false; ///< Insert `videorate` after decode to enforce an output FPS.
   int video_rate_fps = -1; ///< FPS requested from `videorate`; `-1` = use the resolved source FPS.
 
-  int decoder_input_buffers = -1;  ///< Decoder input buffer count override; `-1` = element default.
-  std::string decoder_tuning;      ///< Optional native decoder tuning; accepted values and
-                                   ///< errors as for `SimaDecodeOptions::decoder_tuning`.
-  bool decoder_memory_opt = false; ///< If true, enable the decoder memory-optimized path.
+  int decoder_input_buffers = -1;  ///< Decoder input pool: 2..100 or <= 0 for the element default.
+  std::string decoder_tuning;      ///< Deprecated, no effect; validated and warns as for
+                                   ///< `SimaDecodeOptions::decoder_tuning`.
+  bool decoder_memory_opt = false; ///< Deprecated, no effect: warns once when true.
 };
 
 /**

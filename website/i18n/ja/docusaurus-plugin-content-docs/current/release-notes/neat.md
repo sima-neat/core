@@ -9,9 +9,17 @@ SiMa.ai Neat Library のリリースノート。
 
 ## 0.7.0 {#v070}
 
+### 互換性に影響する変更 {#v070-breaking}
+
+- `SimaDecode`、`H264Decode`、およびデコード入力グループは、ノードの作成時に次の設定を拒否するようになりました。エラーは `misconfig.option_out_of_range` を持つ `NeatError`（Python では `pyneat.NeatError`）です。`catch` と `except` の節を更新してください。
+  - `raw_output` を指定した場合の、`SimaDecode` では NV12、I420、NV16（JPEG/MJPEG のみ）以外、`H264Decode` では NV12、I420 以外の `out_format`。以前は `SimaDecode` がグラフのビルド時に `std::invalid_argument` をスローし、`H264Decode` はデコーダーが NV12 を出力するにもかかわらずそれを受け付けていました。I420 を指定した `H264Decode` はこのチェックを通過しますが、グラフの開始時に失敗します。NV12 を使用してください。
+  - 2 から 100 の範囲外の正の値のデコーダーの `num_buffers` と `input_buffers`（0 以下はデコーダーのデフォルト）。以前はデコーダーがこれらを無視していました。
+- デコーダーまたはエンコーダーの後段の要素がキャップを拒否した場合（not-negotiated）、実行は `misconfig.media_caps` で失敗するようになりました。
+
 ### 非推奨 {#v070-deprecations}
 
 - C++ と PyNeat の `RunAdvancedOptions::prepare_output_cpu_visible` は非推奨になり、1.0 で削除されます。このフィールドは設定しないでください。出力テンソルのマッピング時に、Core が CPU からのアクセスに必要な同期を行います。
+- `decoder_tuning` と `memory_opt`（`RtspDecodedInputOptions` では `decoder_memory_opt`）は非推奨で、デコーダーにチューニングプリセットがないため効果はありません。設定するとそれぞれプロセスごとに警告を一度出力します。`decoder_tuning` は引き続き検証されます。これらを削除してください。
 
 ## 0.6.2 {#v062}
 

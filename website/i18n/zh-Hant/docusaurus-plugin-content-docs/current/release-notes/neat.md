@@ -9,9 +9,17 @@ SiMa.ai Neat Library 的版本資訊。
 
 ## 0.7.0 {#v070}
 
+### 重大變更 {#v070-breaking}
+
+- `SimaDecode`、`H264Decode` 與解碼輸入群組現在會在建立節點時拒絕下列設定，錯誤為帶有 `misconfig.option_out_of_range` 的 `NeatError`（Python 中為 `pyneat.NeatError`）；請更新 `catch` 與 `except` 子句：
+  - 使用 `raw_output` 時，`SimaDecode` 上 NV12、I420、NV16（僅 JPEG/MJPEG）以外，以及 `H264Decode` 上 NV12、I420 以外的 `out_format`。先前 `SimaDecode` 會在建置圖時擲出 `std::invalid_argument`，而 `H264Decode` 會接受它，儘管解碼器輸出的是 NV12。指定 I420 的 `H264Decode` 會通過此檢查，但在圖啟動時失敗；請使用 NV12。
+  - 超出 2 至 100 的正數解碼器 `num_buffers` 與 `input_buffers`（0 以下使用解碼器預設值）。先前解碼器會忽略這些值。
+- 解碼器或編碼器之後的元素拒絕 caps（not-negotiated）時，執行現在會以 `misconfig.media_caps` 失敗。
+
 ### 棄用項目 {#v070-deprecations}
 
 - C++ 和 PyNeat 的 `RunAdvancedOptions::prepare_output_cpu_visible` 已棄用，並將於 1.0 移除。請勿設定此欄位。Core 會在對應輸出張量時處理 CPU 存取所需的同步。
+- `decoder_tuning` 與 `memory_opt`（在 `RtspDecodedInputOptions` 上為 `decoder_memory_opt`）已棄用且沒有作用，因為解碼器沒有調校預設。設定時每個處理序各警告一次。`decoder_tuning` 仍會驗證。請移除這些選項。
 
 ## 0.6.2 {#v062}
 
