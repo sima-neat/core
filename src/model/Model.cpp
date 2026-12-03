@@ -7749,7 +7749,12 @@ Model::Runner Model::build(const simaai::neat::Sample& inputs, const Model::Rout
   const RunOptions effective_run_opt =
       run_options_for_model_public_boundary(impl_->preprocess_plan, run_opt);
   Run run = p.build(inputs, effective_run_opt);
-  return Runner(std::move(run), ingress_names);
+  if (!tensor_mode) {
+    return Runner(std::move(run), ingress_names);
+  }
+  const auto src_opts = model_input_appsrc_options_list(pack, impl_->preprocess_plan, true,
+                                                        impl_->options, build_opt);
+  return Runner(std::move(run), src_opts.front(), ingress_names);
 }
 
 #if defined(SIMA_WITH_OPENCV)

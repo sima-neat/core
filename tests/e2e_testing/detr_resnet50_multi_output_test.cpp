@@ -387,9 +387,10 @@ int main(int argc, char** argv) {
     // A refused shape currently stops the Runner (core#1566); only the valid run after a
     // wrong shape tolerates that error.
     auto check_rejected = [&](const std::string& name, const simaai::neat::TensorList& bad,
-                              bool stops_runner_1566 = false,
-                              const char* expected_reason = nullptr) {
-      auto fresh = model.build(simaai::neat::TensorList{people.tensor});
+                              bool stops_runner_1566 = false, const char* expected_reason = nullptr,
+                              bool sample_seed = false) {
+      auto fresh = sample_seed ? model.build(simaai::neat::sample_from_tensors({people.tensor}))
+                               : model.build(simaai::neat::TensorList{people.tensor});
       std::string what;
       const bool rejected = throws([&] { (void)fresh.run(bad, kTimeoutMs); }, &what);
       check(rejected &&
@@ -424,6 +425,8 @@ int main(int argc, char** argv) {
                    false, "tensor format does not match dtype");
     check_rejected("extra input", {people.tensor, labrador.tensor}, false,
                    "expected exactly 1 ingress tensor inputs");
+    check_rejected("extra input to a Sample-seeded Runner", {people.tensor, labrador.tensor}, false,
+                   "expected exactly 1 ingress tensor inputs", true);
 
     if (failures > 0) {
       std::cerr << "[FAIL] detr_resnet50_multi_output_test: " << failures << " check(s) failed\n";
