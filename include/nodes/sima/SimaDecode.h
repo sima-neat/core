@@ -41,7 +41,12 @@ struct SimaDecodeOptions {
   int dec_width = -1;       ///< Decoded frame width override; `-1` = upstream-defined.
   int dec_height = -1;      ///< Decoded frame height override; `-1` = upstream-defined.
   int dec_fps = -1;         ///< Decoded frame rate override; `-1` = upstream-defined.
-  int num_buffers = -1;     ///< Output buffer pool size override; `-1` = element default.
+  int num_buffers = -1;     ///< Output buffer pool size override; `-1` = element default, sized
+                            ///< from the stream. An explicit count must cover the stream's
+                            ///< decoded picture buffer (its H.264 level) plus the pictures the
+                            ///< decoder keeps in flight; below that the decoder warns, and the
+                            ///< run fails with `misconfig.option_out_of_range` once no frame
+                            ///< arrives.
   int input_buffers = -1;   ///< Decoder input buffer count override; `-1` = element default.
   std::string decoder_tuning; ///< Optional native decoder tuning. Canonical presets: "auto",
                               ///< "default", "low-memory" and "throughput-low-latency"; the

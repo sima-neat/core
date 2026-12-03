@@ -735,7 +735,7 @@ RTSP 解碼群組在 C++ 與 Python 中提供相同的解碼器控制選項：
 | `RtspDecodedInputOptions` 欄位 | 預設值 | 用途 |
 | --- | --- | --- |
 | `decoder_input_buffers` | `-1` | 壓縮輸入緩衝區數量；不設定時採用執行階段預設值。 |
-| `num_buffers` | `-1` | 解碼輸出集區數量；不設定時自動決定大小。 |
+| `num_buffers` | `-1` | 解碼輸出集區數量；不設定時自動決定大小。 明確的值必須涵蓋串流的解碼圖片緩衝區（由 H.264 層級決定）加上解碼器處理中的圖片數，否則解碼器停滯後執行會以 `misconfig.option_out_of_range` 失敗。 |
 | `decoder_tuning` | `""` | 選用的解碼器預設組態，例如 `throughput-low-latency`。 |
 | `decoder_memory_opt` | `false` | 舊版記憶體預設組態；明確設定的 `decoder_tuning` 優先。 |
 

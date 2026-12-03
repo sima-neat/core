@@ -75,3 +75,67 @@ def test_mjpeg_422_i420_retained_output():
     run.close()
   assert retained is not None
   assert visible_pixels(retained) == retained_pixels
+
+
+def _installed_fixture(name):
+  from pathlib import Path
+  import json
+  here = Path(__file__).resolve()
+  manifests = [
+      here.parents[2] / "build/test-fixtures/runtime_manifest.json",
+      here.parents[4] / "lib/sima-neat/test-fixtures/runtime_manifest.json",
+  ]
+  manifest = next((path for path in manifests if path.is_file()), None)
+  assert manifest is not None, "missing installed decoder fixture manifest"
+  assets = json.loads(manifest.read_text())
+  return manifest.parent.parent / assets[name]
+
+
+def _with_h264_level(stream, level_idc):
+  """The stream with its first SPS's level_idc rewritten (what ffmpeg's h264_metadata=level= does)."""
+  data = bytearray(stream)
+  for start in (b"\x00\x00\x00\x01\x67", b"\x00\x00\x01\x67"):
+    at = data.find(start)
+    if at >= 0:
+      data[at + len(start) + 2] = level_idc  # profile_idc, constraint flags, level_idc
+      return bytes(data)
+  raise AssertionError("no SPS in the H.264 fixture")
+
+
+def test_sima_decode_num_buffers_below_stream_need_fails_with_option_error(tmp_path):
+  # #1562: at 1280x720, level 5.2 allows 16 reference frames, so a decoder with 8 output
+  # buffers never delivers a frame. That used to be a silent pull timeout with an empty
+  # last_error(); it must be a misconfig.option_out_of_range error naming num_buffers.
+  fixture = _installed_fixture("codec_perf_h264_fixture_rel")
+  clip = tmp_path / "h264_720p_level52.h264"
+  clip.write_bytes(_with_h264_level(fixture.read_bytes(), 52))
+
+  def decode(num_buffers):
+    options = pyneat.SimaDecodeOptions()
+    options.type = pyneat.SimaDecodeType.H264
+    options.num_buffers = num_buffers
+    graph = pyneat.Graph("dpb")
+    graph.add(pyneat.nodes.file_input(str(clip)))
+    graph.add(pyneat.nodes.h264_parse())
+    graph.add(pyneat.nodes.sima_decode(options))
+    graph.add(pyneat.nodes.output("out"))
+    run = graph.build()
+    frames = 0
+    try:
+      while frames < 30 and run.pull(timeout_ms=6000) is not None:
+        frames += 1
+      return frames, run.last_error()
+    finally:
+      run.close()
+
+  frames, error = decode(-1)
+  assert frames == 30 and not error, (frames, error)
+
+  try:
+    frames, error = decode(8)
+  except pyneat.NeatError as raised:
+    frames, error = 0, str(raised)
+  assert frames == 0
+  assert "[misconfig.option_out_of_range]" in error, error
+  assert "num_buffers" in error and "1280x720" in error, error
+  assert "No decoded frame was delivered" in error, error

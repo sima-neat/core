@@ -14,9 +14,11 @@
 #include "test_main.h"
 #include "test_utils.h"
 
+#include <gst/app/gstappsrc.h>
 #include <gst/gst.h>
 
 #include <chrono>
+#include <cstdlib>
 #include <string>
 #include <thread>
 #include <utility>
@@ -65,6 +67,85 @@ void require_drain_keeps_bus_error() {
 
 } // namespace
 
+constexpr const char* kPoolShortfallWarning =
+    "num-buffers=8 is below the decoder's recommended 22 for this 1280x720 stream; a smaller "
+    "zero-copy pool can stop output without an error. Unset num-buffers to use the recommendation.";
+
+// #1562: neatdecoder keeps an explicit num-buffers below the stream's need and only WARNs, after
+// which it never delivers a frame. Core must raise that warning as the run's error once the
+// appsink has received nothing for the stall window, instead of timing out with no error.
+void require_decoder_pool_shortfall_stalls_to_error() {
+  using namespace simaai::neat;
+  setenv("SIMA_DECODER_POOL_STALL_MS", "200", 1);
+  GError* parse_err = nullptr;
+  GstElement* pipeline = gst_parse_launch(
+      "appsrc name=src is-live=true format=time ! appsink name=n9_decoder sync=false", &parse_err);
+  require(pipeline && !parse_err, "parse_launch failed for the shortfall fixture");
+  GstElement* appsink = gst_bin_get_by_name(GST_BIN(pipeline), "n9_decoder");
+  GstElement* appsrc = gst_bin_get_by_name(GST_BIN(pipeline), "src");
+  require(appsink && appsrc, "fixture elements missing");
+  gst_element_set_state(pipeline, GST_STATE_PLAYING);
+  auto diag = std::make_shared<DiagCtx>();
+
+  auto post_warning = [&] {
+    GError* warn = g_error_new_literal(GST_RESOURCE_ERROR, GST_RESOURCE_ERROR_SETTINGS,
+                                       kPoolShortfallWarning);
+    require(gst_element_post_message(
+                appsink, gst_message_new_warning(GST_OBJECT(appsink), warn,
+                                                 "policy=explicit count=8 recommended=22")),
+            "posting the decoder warning failed");
+    g_error_free(warn);
+  };
+
+  // Nothing delivered after the warning: the pull fails with the option error, not a timeout.
+  post_warning();
+  bool threw = false;
+  try {
+    (void)pipeline_internal::try_pull_sample_sliced(pipeline, appsink, 1500, diag,
+                                                    "shortfall_stall");
+  } catch (const NeatError& e) {
+    threw = true;
+    require(e.report().error_code == error_codes::kOptionOutOfRange,
+            "stalled decoder shortfall must report misconfig.option_out_of_range, got " +
+                e.report().error_code);
+    const std::string what = e.what();
+    require_contains(what, "num_buffers", "the error must name the Neat option");
+    require_contains(what, "22", "the error must carry the count the stream needs");
+    require_contains(what, "1280x720", "the error must carry the stream geometry");
+    require_contains(what, "No decoded frame was delivered", "the error must say it stalled");
+  }
+  require(threw, "a decoder shortfall with no delivery must fail the pull");
+  gst_element_set_state(pipeline, GST_STATE_NULL);
+  gst_object_unref(appsrc);
+  gst_object_unref(appsink);
+  gst_object_unref(pipeline);
+
+  // A frame delivered after the warning means the pool was enough: the pull keeps timing out
+  // as before, and nothing is raised.
+  pipeline = gst_parse_launch(
+      "appsrc name=src is-live=true format=time ! appsink name=n9_decoder sync=false", &parse_err);
+  require(pipeline && !parse_err, "parse_launch failed for the delivered fixture");
+  appsink = gst_bin_get_by_name(GST_BIN(pipeline), "n9_decoder");
+  appsrc = gst_bin_get_by_name(GST_BIN(pipeline), "src");
+  gst_element_set_state(pipeline, GST_STATE_PLAYING);
+  post_warning();
+  require(gst_app_src_push_buffer(GST_APP_SRC(appsrc),
+                                  gst_buffer_new_allocate(nullptr, 16, nullptr)) == GST_FLOW_OK,
+          "pushing the delivered frame failed");
+  auto delivered = pipeline_internal::try_pull_sample_sliced(pipeline, appsink, 2000, diag,
+                                                             "shortfall_delivered");
+  require(delivered.has_value() && *delivered, "the pushed frame must reach the appsink");
+  gst_sample_unref(*delivered);
+  auto none = pipeline_internal::try_pull_sample_sliced(pipeline, appsink, 600, diag,
+                                                        "shortfall_after_delivery");
+  require(!none.has_value(), "with a frame delivered, a later pull must time out quietly");
+  gst_element_set_state(pipeline, GST_STATE_NULL);
+  gst_object_unref(appsrc);
+  gst_object_unref(appsink);
+  gst_object_unref(pipeline);
+  unsetenv("SIMA_DECODER_POOL_STALL_MS");
+}
+
 RUN_TEST(
     "unit_gst_error_normalizer_test", ([] {
       using namespace simaai::neat;
@@ -73,6 +154,22 @@ RUN_TEST(
       gst_init(nullptr, nullptr);
 
       require_drain_keeps_bus_error();
+      require_decoder_pool_shortfall_stalls_to_error();
+
+      {
+        // #1562: the decoder's num-buffers shortfall, as the plugin words it.
+        const NormalizedDiagnostic diagnostic = classify_gst_error(
+            raw_error("neatdecoder", "gst-resource-error-quark", GST_RESOURCE_ERROR_SETTINGS,
+                      kPoolShortfallWarning));
+        require_code(diagnostic, error_codes::kOptionOutOfRange);
+        require(diagnostic.diagnostic_id == kDecoderOutputPoolBelowRecommendationId,
+                "decoder pool shortfall must use its own diagnostic id");
+        const auto text = render_diagnostic_body(diagnostic, false);
+        require_contains(text, "num_buffers", "shortfall diagnostic must name the Neat option");
+        require_contains(text, "22", "shortfall diagnostic must carry the needed count");
+        require_contains(text, "1280x720", "shortfall diagnostic must carry the stream size");
+        require_contains(text, "low-memory", "shortfall diagnostic must mention the tuning");
+      }
 
       // The plugin wire record and cold graph preparation use the same canonical
       // fields. Human prose must not affect classification or erase the cause.
