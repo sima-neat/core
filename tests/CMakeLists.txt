@@ -3652,4 +3652,24 @@ if (SIMANEAT_DATAFLOW_SOURCE_DIR)
     set_property(TEST ${_h0_test}_gstreamer APPEND PROPERTY LABELS "gstreamer")
   endforeach()
 endif()
+# Eight tests build or assert GStreamer's own objects, not a backend's behaviour: they interpose gst_*
+# calls, make GstBuffer/GstSample storage themselves, read a launch fragment or the element registry,
+# or require StorageKind::GstSample / a GstBuffer holder. Their one executable selects the GStreamer
+# backend (support/select_gstreamer_backend.cpp); the test sources are unchanged. What a customer sees
+# of the same paths is checked on Dataflow by unit_dataflow_backend_test (Owned pulls),
+# unit_dataflow_gstreamer_free_test (device tensors, kernel contracts), unit_ingress_carrier_view_test
+# and tensor_transfer_memory_lifecycle_{cma,dms,mixed}_test.
+if (SIMANEAT_DATAFLOW_SOURCE_DIR)
+  foreach(_gstreamer_only_test
+      unit_tensor_transfer_exception_test unit_gst_video_meta_test unit_sima_plugins_test
+      unit_boxdecode_public_input_binding_test unit_bevfusion_kernel_nodes_test
+      unit_graph_internal_zero_copy_fallback_test unit_tensor_from_cv_mat_exactness_test
+      neat_tensor_device_placement_test)
+    if (TARGET ${_gstreamer_only_test} AND TEST ${_gstreamer_only_test})
+      target_sources(${_gstreamer_only_test} PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/support/select_gstreamer_backend.cpp)
+      set_property(TEST ${_gstreamer_only_test} APPEND PROPERTY LABELS "gstreamer")
+    endif()
+  endforeach()
+endif()
 add_subdirectory(qualification)
