@@ -75,7 +75,7 @@ For hosts that cannot download packages directly, see
 - **Agent-ready context:** use bundled Codex and Claude skills with current
   Neat source references and examples.
 
-## Host requirements
+## Host requirements {#host-requirements}
 
 Confirm your host machine meets these minimums before you install the SDK.
 Administrator (`sudo`) privileges are required to install the SDK on every
