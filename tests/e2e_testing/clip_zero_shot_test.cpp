@@ -108,8 +108,7 @@ std::string leaf_name(const std::string& name) {
   return slash == std::string::npos ? name : name.substr(slash + 1);
 }
 
-// Every result goes through here: one output named `name`, of `shape` and Float32, against
-// output_specs(), read through its dense logical bytes.
+// Checks the returned name and shape, and the dtype against output_specs().
 std::vector<double> read_output(const TensorList& outs,
                                 const std::vector<simaai::neat::TensorSpec>& specs,
                                 const std::string& name, const std::vector<int64_t>& shape) {
@@ -139,8 +138,11 @@ std::vector<double> unit(std::vector<double> v) {
   for (const double x : v)
     norm += x * x;
   norm = std::sqrt(norm);
+  if (!std::isfinite(norm) || norm == 0.0)
+    throw std::runtime_error("embedding norm is " + std::to_string(norm) +
+                             ", expected finite and non-zero");
   for (double& x : v)
-    x = norm > 0.0 ? x / norm : NAN;
+    x /= norm;
   return v;
 }
 
