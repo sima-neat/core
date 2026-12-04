@@ -9,6 +9,10 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 
 ## 0.7.0 {#v070}
 
+### 전처리 {#v070-preproc}
+
+- 기본 `PreprocOptions`가 이제 생성된 그대로 실행됩니다. `tessellate`의 기본값은 `false`(MLA 단계가 밀집 출력을 직접 타일로 분할), `output_dtype`의 기본값은 `"BF16"`입니다. 이전에는 기본값이 `slice_shape` 없는 테셀레이션과 CVU 커널이 거부하는 `INT16` 출력을 요구했기 때문에 독립형 `Preproc`가 첫 프레임 전에 두 번 실패했습니다. 테셀레이션된 출력이 필요하면 `tessellate = true`를 `slice_shape`와 함께, 양자화된 출력이 필요하면 `output_dtype = "INT8"`을 설정하세요.
+
 ### 사용 중단 예정 {#v070-deprecations}
 
 - C++과 PyNeat의 `RunAdvancedOptions::prepare_output_cpu_visible`은 사용이 권장되지 않으며 1.0에서 제거됩니다. 이 필드는 설정하지 마세요. 출력 텐서를 매핑할 때 Core가 CPU 접근에 필요한 동기화를 처리합니다.

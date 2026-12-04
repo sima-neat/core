@@ -99,6 +99,8 @@ RGB/Gray では `rescale_factor` がリサイズ前の画素に乗算され、�
 
 BF16 の既定動作は切り捨てです。明示的な `PreprocFloatingConversion.NearestEven` のみが最近接偶数丸めを選択します。単独の `PreprocOptions.output_dtype="FP16"` は常に最近接偶数丸めの binary16 を選択します。同じ固定オプションを単独の `PreprocOptions` でも使用できます。`NormalizationOptions` は `rescale_factor` と `floating_conversion` に対応し、`ResizeInterpolation.BilinearAntialiased` は `nodes.resize` のサンプラーを選択します。
 
+既定で構築したスタンドアロンの `PreprocOptions` はそのまま実行できます。`tessellate` は `false` なので、ノードは密な（dense）画像を出力し、MLA ステージがそれをタイル化します。`output_dtype` は量子化パラメーターを必要としない `"BF16"` です。テッセレーションされた出力が必要な場合は `tessellate = true` を `slice_shape` と併せて設定し、量子化された出力が必要な場合は `output_dtype = "INT8"`（`q_scale` と `q_zp`、または `quantization_step` と併せて）を設定します。
+
 INT8 出力では、元の正の `quantization_step` を指定してください。Core はその FP32 逆数と MPK の乗数の一致を確認し、モデルのゼロ点を保持します。これは整合性の確認であり、元のステップの復元ではありません。欠落や矛盾はエラーになります。単独のグラフでは `q_zp` を指定し、転送メタデータの乗数はステップから導出できます。実行時は元のステップで除算し、商を最近接偶数へ丸め、ゼロ点を加算して飽和処理します。
 
 YUV-to-RGB では `color_conversion_placement` の既定値 `PreprocColorConversionPlacement.AfterResize` により、成分のリサイズ後に UInt8 RGB のデコード境界を通り、再スケーリングと正規化を行います。`BeforeResize` はその境界を RGB の再スケーリングとサンプリングの前へ移します。他の色変換経路では拒否されます。Pillow/torchvision と同じ演算だと仮定せず、順序と中間 dtype を確認してください。

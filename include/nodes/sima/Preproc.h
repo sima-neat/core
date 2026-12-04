@@ -60,9 +60,10 @@ struct PreprocOptions {
 
   int batch_size = 1; ///< Batch size processed per invocation.
 
-  bool normalize = true;             ///< Apply mean/stddev normalization.
-  bool aspect_ratio = true;          ///< Preserve aspect ratio during resize (letterbox).
-  bool tessellate = true;            ///< Tessellate output into MLA tile geometry.
+  bool normalize = true;    ///< Apply mean/stddev normalization.
+  bool aspect_ratio = true; ///< Preserve aspect ratio during resize (letterbox).
+  bool tessellate = false;  ///< Tessellate output into MLA tile geometry; needs `slice_shape`.
+                            ///< Off, the MLA stage tiles the dense output itself.
   bool dynamic_input_dims = true;    ///< Allow dynamic input dimensions at runtime.
   bool single_output_handoff = true; ///< Hand off a single output buffer per cycle (vs. ping-pong).
 
@@ -76,9 +77,10 @@ struct PreprocOptions {
   std::vector<float> channel_mean = {0.0f, 0.0f, 0.0f};   ///< Per-channel mean used by normalize.
   std::vector<float> channel_stddev = {1.0f, 1.0f, 1.0f}; ///< Per-channel stddev used by normalize.
 
-  std::string input_img_type;            ///< Input pixel format (e.g. `"NV12"`, `"RGB"`).
-  std::string output_img_type = "RGB";   ///< Output color space.
-  std::string output_dtype = "INT16";    ///< Output element dtype (e.g. `"INT16"`, `"BF16"`).
+  std::string input_img_type;          ///< Input pixel format (e.g. `"NV12"`, `"RGB"`).
+  std::string output_img_type = "RGB"; ///< Output color space.
+  std::string output_dtype = "BF16";   ///< Output element dtype: `"BF16"` (default), `"FP16"`,
+                                       ///< `"INT8"` (quantized; see `q_scale`/`q_zp`) or `"INT16"`.
   std::string scaling_type = "BILINEAR"; ///< Resize interpolation (`"BILINEAR"`, `"NEAREST"`).
   std::string padding_type = "CENTER";   ///< Letterbox padding mode (`"CENTER"`, `"TOPLEFT"`).
   int pad_value = 0;                     ///< Raw image-space letterbox pad fill value.
