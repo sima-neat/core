@@ -516,6 +516,7 @@ set(UNIT_TESTS
   unit_gst_init_guard_test
   unit_gst_launch_bindings_test
   unit_gst_parse_launch_audit_test
+  unit_gst_stdio_filter_exit_output_regression_test
   unit_gst_video_meta_test
   unit_latest_mux_credit_test
   unit_launch_validation_integration_test
