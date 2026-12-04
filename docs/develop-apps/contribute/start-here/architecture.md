@@ -1362,6 +1362,28 @@ surface is a projection of it (`to_sample`, `to_tensor`): `input_seq = seq - 1`,
 `orig_input_seq` has no field in the stamp and is not carried on the Dataflow runtime, and
 GStreamer records no `publish_time`.
 
+Under a dropping policy (`OverflowPolicy::KeepLatest`, `OverflowPolicy::DropIncoming`) a
+measurement's input statistics (`MeasureReport::input`) do not count the same things on the two
+backends. On the Dataflow backend they count frames at the Run's surface, for a model of one
+input and of several alike: `push_count` is the `push` and `try_push` calls that returned
+`true`; `dropped_frames` is the frames the policy dropped, each counted once however many
+tensors it has (under DropIncoming the `try_push` calls that returned `false`, under KeepLatest
+the accepted frames that a later frame replaced before they ran); `pull_count` is the outputs
+pulled. Once the Run is at rest, `push_count` equals `pull_count` under DropIncoming and
+`push_count - dropped_frames` equals `pull_count` under KeepLatest. On GStreamer the three are
+the counters of the Run's own input stream, which sits behind the input queue where the policy
+acts: `push_count` is the buffers Core's input thread gave the pipeline (a Run whose input goes
+through Core's graph router has none and reads 0), `dropped_frames` is the buffers that stream
+held back for a change of caps, never the policy's drops, and `pull_count` is the samples the
+stream took from its appsink. The policy's drops are `MeasureReport::counters.inputs_dropped` on
+both backends. Measured on a Modalix board with `queue_depth = 1`, as `push_count`,
+`dropped_frames`, `pull_count`: YOLOv8s (one input), 300 frames pushed and pulled in turn, then
+`try_push` as fast as the calls return for 6 s under KeepLatest, read while the Run was still
+running: Dataflow 721,329, 716,072, 5,253 (`inputs_dropped` 716,072; four frames were in the
+route); GStreamer 0, 0, 5,201 (`inputs_dropped` 193,422 of 198,648 accepted frames). LightGlue
+(two inputs), 1,200 `try_push` calls 2 ms apart under DropIncoming, read at rest: Dataflow 241,
+959, 241 (`inputs_dropped` 959); GStreamer 257, 0, 257 (`inputs_dropped` 943).
+
 The `Run` forms the TensorList verbs replace are `[[deprecated]]` and keep working for one
 release: the four `cv::Mat` `push`/`try_push` overloads, the `int` pulls that return
 `std::optional<Sample>`, `pull_tensors` and `pull_samples`. Each attribute names its

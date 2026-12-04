@@ -41,7 +41,9 @@
 //                is the frame's that it names (Sample::frame_id), in order; as many outputs as
 //                pushes that returned true; the Run's counters and input statistics are printed,
 //                and on Dataflow the refused pushes are its inputs_dropped and its statistics'
-//                dropped_frames (none a push_failure), as they are for a model of one input
+//                dropped_frames (none a push_failure; a frame of several tensors once), the
+//                pushes that returned true its push_count and the outputs its pull_count, as
+//                they are for a model of one input (unit_dataflow_model_route_test, policies)
 
 #include "model/Model.h"
 #include "model/internal/ModelInternal.h"
@@ -463,7 +465,7 @@ void dropping(const Fixture& fx, OverflowPolicy policy, const char* name, bool s
             << " outputs_dropped " << report.counters.outputs_dropped << " outputs_pulled "
             << report.counters.outputs_pulled << "; input: push_count " << report.input.push_count
             << " push_failures " << report.input.push_failures << " dropped_frames "
-            << report.input.dropped_frames << "\n";
+            << report.input.dropped_frames << " pull_count " << report.input.pull_count << "\n";
   require(pulls > 0 && wrong == 0 && disordered == 0,
           std::to_string(wrong) + " of " + std::to_string(pulls) +
               " outputs are not their own frame's, " + std::to_string(disordered) +
@@ -476,6 +478,12 @@ void dropping(const Fixture& fx, OverflowPolicy policy, const char* name, bool s
   }
   require(named == pulls, std::to_string(pulls - named) + " outputs do not name their frame");
   if (strict) {
+    require(report.input.push_count == static_cast<std::uint64_t>(trues) &&
+                report.input.pull_count == static_cast<std::uint64_t>(pulls),
+            "the input statistics count " + std::to_string(report.input.push_count) +
+                " pushes and " + std::to_string(report.input.pull_count) + " pulls where " +
+                std::to_string(trues) + " pushes returned true and " + std::to_string(pulls) +
+                " outputs were pulled");
     const auto dropped = static_cast<int>(report.counters.inputs_dropped);
     require(dropped == (tries ? kFrames - trues : trues - pulls),
             "inputs_dropped is " + std::to_string(dropped) + " where " +

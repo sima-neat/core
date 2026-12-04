@@ -914,7 +914,11 @@ void alloc(const Route& route) {
 
 // try_push under the two lossy policies: the Feed's link, in front of the first stage, evicts
 // (KeepLatest) or refuses (DropIncoming), as GStreamer's input queue does; what it lets through
-// runs through every stage.
+// runs through every stage. The measurement's input statistics (MeasureReport::input) count
+// frames at the Run's surface on this backend: push_count the calls that returned true,
+// dropped_frames the frames the policy dropped (DropIncoming: the calls that returned false;
+// KeepLatest: the accepted frames that never ran), pull_count the outputs pulled. GStreamer's are
+// its input stream's own counters and are not these (architecture.md, "Run").
 void policies(const Route& route) {
   const std::vector<TensorList> inputs = images(route);
   std::vector<std::vector<std::uint8_t>> expected;
@@ -934,6 +938,7 @@ void policies(const Route& route) {
     RunOptions o = on(2);
     o.overflow_policy = policy;
     Run run = g.build(inputs[0], o);
+    MeasureScope scope = run.start_measurement(MeasureOptions{});
     int accepted = 0;
     for (int i = 0; i < kPushes; ++i) {
       accepted += run.try_push(inputs[static_cast<std::size_t>(i % kPatterns)]) ? 1 : 0;
@@ -948,6 +953,7 @@ void policies(const Route& route) {
       require(out->size() == 1U, "policies: one tensor per frame");
       pulled.push_back(bytes_of(out->front()));
     }
+    const MeasureReport report = scope.stop();
     require(!pulled.empty(), "policies: at least one frame came through");
     for (const auto& bytes : pulled) {
       require(std::find(expected.begin(), expected.end(), bytes) != expected.end(),
@@ -964,7 +970,21 @@ void policies(const Route& route) {
     }
     require(run.last_error().empty(), "policies: no error latched: " + run.last_error());
     std::cout << "[policies] " << (latest ? "KeepLatest" : "DropIncoming") << ": " << kPushes
-              << " try_push, " << accepted << " accepted, " << pulled.size() << " pulled\n";
+              << " try_push, " << accepted << " accepted, " << pulled.size()
+              << " pulled; input: push_count " << report.input.push_count << " push_failures "
+              << report.input.push_failures << " dropped_frames " << report.input.dropped_frames
+              << " pull_count " << report.input.pull_count << "; counters: inputs_dropped "
+              << report.counters.inputs_dropped << "\n";
+    // A frame the policy dropped counts once, where it was dropped, and nothing else is lost.
+    const std::uint64_t dropped = static_cast<std::uint64_t>(
+        latest ? accepted - static_cast<int>(pulled.size()) : kPushes - accepted);
+    require(report.input.push_count == static_cast<std::uint64_t>(accepted) &&
+                report.input.dropped_frames == dropped && report.input.push_failures == 0U &&
+                report.input.pull_count == pulled.size() &&
+                report.counters.inputs_dropped == dropped,
+            "policies: the input statistics are not " + std::to_string(accepted) + " pushes, " +
+                std::to_string(dropped) + " dropped frames, " + std::to_string(pulled.size()) +
+                " pulls");
     run.stop();
   }
 }
