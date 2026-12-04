@@ -112,59 +112,31 @@ INSIGHT_OPENAPI_SPEC=../insight/neat_insight/openapi.json ./build.sh --doc
 
 Python 휠 패키지는 주 CMake 빌드에서 생성된 `_pyneat_core` 확장 모듈을 포함합니다. 휠을 생성하는 과정에서 두 번째 CMake 트리를 구성하거나 컴파일하지 않으므로, 라이브러리, DEB 패키지, 추가 아카이브, 휠은 모두 하나의 컴파일 결과물을 공유합니다.
 
-## 프로필 및 CMake 옵션 구성
+## CMake 옵션
 
-프레임워크의 최상위 `CMakeLists.txt` 파일은 빌드되는 내용과 빌드 방식을 제어하는 몇 가지 옵션을 제공합니다. 아래에 나열된 옵션들이 핵심적인 역할을 합니다.
+`build.sh`는 아래 옵션을 CMake에 전달합니다. CMake를 직접 구성할 때만 직접 설정하세요. 옵션 이름과 기본값의 기준은 최상위 `CMakeLists.txt`입니다.
 
-### 프로필을 생성합니다.
+| 옵션 | CMake 기본값 | `build.sh`에서 켜는 플래그 | 효과 |
+|--------|---------|---------|--------|
+| `SIMANEAT_BUILD_TESTS` | `ON` | `--all`, `--install`, `--fuzz` | 테스트 대상을 빌드합니다. |
+| `SIMANEAT_BUILD_TUTORIALS` | `ON` | `--all`, `--install`, `--fuzz` | 튜토리얼 애플리케이션을 빌드합니다. |
+| `SIMANEAT_BUILD_PYTHON` | `OFF` | `--python`, `--all`, `--install`, `--fuzz` | `pyneat` nanobind 모듈을 빌드합니다. |
+| `SIMANEAT_BUILD_DOCS` | `OFF` | `--doc`, `--all`, `--install` | 문서 대상을 구성합니다. |
+| `SIMANEAT_STRICT_WARNINGS` | `OFF` | `SIMANEAT_STRICT_WARNINGS=ON` | 엄격한 컴파일러 경고를 켜고 경고를 오류로 처리합니다. `build.sh`는 이 환경 변수를 읽습니다. |
+| `SIMA_ENABLE_ASAN`, `SIMA_ENABLE_UBSAN` | `OFF` | `--asan-ubsan` | AddressSanitizer 및 UndefinedBehaviorSanitizer 계측을 활성화합니다. |
+| `SIMA_ENABLE_TSAN` | `OFF` | `--tsan` | ThreadSanitizer 계측을 활성화합니다. |
+| `FUZZING` | `OFF` | `--fuzz` | 퍼징 하네스와 코퍼스 실행기를 빌드합니다. |
+| `SIMA_WITH_OPENCV` | `ON` | 설정하지 않음 | OpenCV 편의 API를 활성화합니다. |
 
-이 프레임워크는 세 가지 명명된 프로필을 지원합니다.
+`build.sh`는 표의 옵션 중 `SIMA_WITH_OPENCV`를 제외한 모든 옵션을 전달합니다. 해당 플래그가 없으면 `OFF`를 전달하므로 `./build.sh`는 테스트, 튜토리얼, Python 바인딩을 빌드하지 않습니다. 반면 `cmake`로 그대로 구성하면 테스트와 튜토리얼은 빌드하지만 Python 바인딩은 빌드하지 않습니다. 새니타이저 플래그는 튜토리얼도 끕니다.
 
-| 프로필 | 사용 사례 | 무엇이 컴파일되었나요? |
-|---------|----------|-----------------|
-| **제작** | 고객에게 직접 제공되는 빌드 | 모든 공개 노드, 모델 아카이브 로딩, Modalix 백엔드, 최적화 |
-| **개발자** | 프레임워크 엔지니어 | 프로덕션 환경 설정 + 디버그 노드 + 확장된 진단 기능 + 테스트 |
-| **샌드박스** | 다중 테넌트 배포 | 프로덕션 환경 설정 + 강화된 모델 아카이브 보안 기본 설정 |
+CMake 툴체인 파일은 없습니다. Palette SDK에서 Modalix용으로 크로스 컴파일할 때는 `build.sh`가 CMake에 SDK sysroot를 지정하므로 이러한 빌드에는 `build.sh`를 사용하세요.
 
-구성 시 `-DSIMA_NEAT_PROFILE=Production|Developer|Sandbox`를 선택하거나, `CMakeLists.txt`에서 기본값을 사용합니다.
-
-### 일반적인 CMake 옵션
-
-| 옵션 | 기본값 | 효과 |
-|--------|---------|--------|
-| `SIMA_NEAT_BUILD_TESTS` | `ON` (개발자) | gtest 테스트 스위트를 빌드합니다. 프로덕션 빌드 시 CI 속도를 높이기 위해 비활성화합니다. |
-| `SIMA_NEAT_BUILD_TUTORIALS` | `OFF` | 튜토리얼 실행 파일을 빌드합니다. |
-| `SIMA_NEAT_BUILD_PYTHON` | `ON` | `pyneat` 나노바인드 모듈을 빌드합니다. |
-| `SIMA_NEAT_BUILD_INTERNALS` | `OFF` (공개) | 내부 연결 계층을 구축합니다(`core/src/pipeline/internal/sima/`). |
-| `SIMA_NEAT_ENABLE_TVM_FALLBACK` | `ON` | MLA에서 처리할 수 없는 연산에 대해 TVM을 기반으로 하는 대체 커널을 컴파일합니다. |
-| `SIMA_NEAT_ENABLE_RTSP` | `ON` | RTSP 소스/싱크 노드를 구축합니다. |
-| `SIMA_NEAT_DEBUG_PLUGINS` | `OFF` | GStreamer 플러그인의 디버그 정보를 표준 출력으로 전달합니다. |
-| `SIMA_NEAT_USE_SYSTEM_GSTREAMER` | `ON` (호스트) / `OFF` (교차) | 패키지에 포함하는 대신 시스템의 GStreamer와 연결하세요. |
-| `SIMA_NEAT_WARN_AS_ERROR` | `OFF` | 컴파일 경고를 오류로 승격합니다. CI 환경에서 사용하는 것이 좋습니다. |
-
-### 도구 모음의 조정 가능한 매개변수
-
-Modalix를 대상으로 하는 크로스 컴파일의 경우:
-
-```bash
-cmake -B build \
-  -DCMAKE_TOOLCHAIN_FILE=cmake/modalix.cmake \
-  -DSIMA_NEAT_PROFILE=Production
-```
-
-호스트 측 개발을 위한 사항:
-
-```bash
-cmake -B build -DSIMA_NEAT_PROFILE=Developer
-```
-
-트리가 노출하는 내용을 나열하면 다음과 같습니다.
+구성된 빌드 트리의 캐시 변수를 나열하려면 다음을 실행합니다.
 
 ```bash
 cmake -L -B build       # list all cache variables
 cmake -LA -B build      # include advanced
 ```
-
-최상위 수준의 `CMakeLists.txt` 파일은 옵션 이름에 대한 정확한 정보를 담고 있습니다.
 
 Core는 선택한 Scheduler 패키지 영수증에서 펌웨어와 정확한 sysroot를 상속하며 펌웨어를 별도로 선언하지 않습니다. 영수증의 플랫폼과 SDK 채널은 Core와 일치해야 합니다. CI는 이 정책을 빌드 산출물에 보관하고 대체 버전 없이 정확히 일치하는 DevKit을 선택합니다. LLiMa 설치 전에 게시된 펌웨어, 플랫폼, SDK 채널을 Scheduler와 비교하고 선택한 DEB가 같은 게시 산출물에 속하는지 검증합니다. LLiMa는 정확한 sysroot 영수증을 게시하지 않으므로 이 검사는 선언된 펌웨어 호환성을 확인하며 sysroot 목록의 동일성을 증명하지 않습니다. 로컬 `--llima PATH` 빌드에는 core/dev/cli DEB, `llima-package-manifest.json`, `metadata.json`이 포함된 LLiMa 배포 루트를 제공하세요. 증거가 없거나 일치하지 않으면 빌드가 중단됩니다. Core를 다시 빌드하기 전에 Kernels → Runner → Scheduler와 일치하는 LLiMa를 다시 빌드하고 게시하세요.
