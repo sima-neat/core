@@ -97,10 +97,13 @@ void check_raw_image_layouts() {
     };
     nodes::groups::VideoInputGroupOptions video;
     nv16_caps(video.output_caps);
+    video.use_videoscale = true;
     nodes::groups::HttpMjpegDecodedInputOptions http;
     nv16_caps(http.output_caps);
+    http.use_videoscale = true;
     nodes::groups::RtspDecodedInputOptions rtsp;
     nv16_caps(rtsp.output_caps);
+    rtsp.use_videoscale = true;
     for (const auto& spec : {nodes::groups::VideoInputGroupOutputSpec(video),
                              nodes::groups::HttpMjpegDecodedInputOutputSpec(http),
                              nodes::groups::RtspDecodedInputOutputSpec(rtsp)}) {
@@ -134,6 +137,7 @@ void check_group_byte_estimates() {
           Override{FormatTag::I420, 8, 6, 72}, Override{FormatTag::NV16, -1, 5, 80},
           Override{FormatTag::Auto, -1, 5, 0}, Override{FormatTag::YUYV, 8, 6, 0}}) {
       auto changed = options;
+      changed.use_videoscale = true;
       changed.output_caps.enable = true;
       changed.output_caps.format = c.format;
       changed.output_caps.width = c.width;
@@ -143,6 +147,8 @@ void check_group_byte_estimates() {
     }
     for (const bool explicit_spatial_caps : {false, true}) {
       auto unchanged = options;
+      unchanged.use_videorate = true;
+      unchanged.video_rate_fps = 24;
       unchanged.output_caps.enable = true;
       unchanged.output_caps.format = explicit_spatial_caps ? FormatTag::NV12 : FormatTag::Auto;
       unchanged.output_caps.width = explicit_spatial_caps ? 8 : -1;
@@ -339,11 +345,9 @@ int main() {
     auto video_spec = simaai::neat::nodes::groups::VideoInputGroupOutputSpec(video);
     require(video_spec.memory == "SimaAI" && video_spec.format == "NV12",
             "native file input must preserve the decoder output contract");
-    video.output_caps.width = 640;
-    video.output_caps.height = 360;
-    video.output_caps.fps = 30;
+    video.output_caps.enable = true;
     video_spec = simaai::neat::nodes::groups::VideoInputGroupOutputSpec(video);
-    require(video_spec.memory == "SimaAI" && video_spec.width == 640 && video_spec.height == 360,
+    require(video_spec.memory == "SimaAI" && video_spec.format == "NV12",
             "file input tail caps must preserve native memory unless explicitly constrained");
     video.output_caps.memory = simaai::neat::CapsMemory::SystemMemory;
     video_spec = simaai::neat::nodes::groups::VideoInputGroupOutputSpec(video);
@@ -383,6 +387,7 @@ int main() {
             "RTSP decoded videorate-only spec should preserve decoder layout and byte size");
 
     auto rtsp_tail_caps = rtsp_decoded;
+    rtsp_tail_caps.use_videoscale = true;
     rtsp_tail_caps.output_caps.enable = true;
     rtsp_tail_caps.output_caps.width = 640;
     rtsp_tail_caps.output_caps.height = 360;
@@ -422,6 +427,7 @@ int main() {
             "HTTP MJPEG videorate-only spec should preserve decoder layout and byte size");
 
     auto http_tail_caps = http_mjpeg;
+    http_tail_caps.use_videoscale = true;
     http_tail_caps.output_caps.enable = true;
     http_tail_caps.output_caps.width = 640;
     http_tail_caps.output_caps.height = 360;
