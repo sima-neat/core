@@ -85,13 +85,24 @@ Python では同じオプション型と、`pyneat.nodes.sima_voxelize`、
   キャンバスを読むモデルの入力量子化が 0.0 に割り当てる INT8 コードでなければ
   なりません。INT8 キャンバスのバイトは密な NHWC 順です。
 - **SimaBEVPoolPlan** は、錐台（`xs`、`ys`、`ds`）とグリッド（`bx`、`dx`、`nx`）を
-  チェックポイントのビュー変換から取得します。既定の `SimaBEVPoolPlanFormat::V1` は
-  点を BEV セルごとにまとめます。EV74 の `SimaBEVPool` には、`context_channels` とともに
-  `SimaBEVPoolPlanFormat::V2` を使用します。既定では `P` は最悪ケースのプランサイズで、
-  プランが使用する長さを超えるバイトは書き込まれません。
+  チェックポイントのビュー変換から取得します。既定の `SimaBEVPoolPlanFormat::V2` は A65 で
+  より速くプールでき、EV74 で唯一の高速な経路です。`context_channels` には、消費側
+  `SimaBEVPool` のコンテキストのチャネル数 `C` を設定します。V2 はこの値でキャッシュの
+  サイズを決めるため、指定しないとビルドは `misconfig.kernel_request` で失敗します。`V1` は、
+  毎フレームプランを再構築する A65 パイプライン（V1 の構築は約 2 倍速い）か、ジオメトリが
+  V2 の制限を超えるとアドミッションが報告した場合にのみ選択します。既定では `P` は
+  最悪ケースのプランサイズで、プランが使用する長さを超えるバイトは書き込まれません。
 - **SimaBEVPool** は各セルのプラン点について `depth x context` を合計し、その和を
-  `quantization` で量子化します。`cells` にはプランの `nx` を、`plan_format` には
-  プランの `format` を、INT8 入力の場合は `quantization.multiplier` に
+  `quantization` で量子化します。`cells` にはプランの `nx` を設定します。`plan_format` は
+  `Auto` のままにします。ノードは接続された `SimaBEVPoolPlan`、またはビルドの入力テンソルに
+  あるプランの形式を使うため、`SimaBEVPoolPlan` で `V1` を選ぶだけで十分です。どちらもなければ
+  `V2` でビルドされます。これと食い違う明示的な `plan_format` があると、`Graph::build` は両方の
+  形式を示して `misconfig.kernel_request` で失敗します。ビルド後に渡すプラン（フレーム間で
+  差し替えるものを含む）は、ノードのビルド時の形式で、ビルドに使ったプラン以上の大きさで
+  なければなりません。小さいプランはバインディングで `runtime.kernel_binding` として拒否されます。
+  別の形式のプランは出力を書き込む前に拒否され、A65 では `inputs[2]` と両方の形式を示す
+  `misconfig.kernel_request`、EV74 では実行失敗になります。
+  INT8 入力の場合は `quantization.multiplier` に
   `depth_scale * context_scale / output_scale` を設定します。既定の
   `SimaBEVPoolStorage::ChannelsLast` では、入力はカメラモデルが出力するとおり
   `[N,fH,fW,D]` と `[N,fH,fW,C]` で渡されます。出力はチャネルラストのストライドを持つ

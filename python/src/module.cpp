@@ -4100,7 +4100,8 @@ NB_MODULE(_pyneat_core, m) {
       .value("TowardNegative", simaai::neat::SimaQuantRounding::TowardNegative);
   nb::enum_<simaai::neat::SimaBEVPoolPlanFormat>(m, "SimaBEVPoolPlanFormat")
       .value("V1", simaai::neat::SimaBEVPoolPlanFormat::V1)
-      .value("V2", simaai::neat::SimaBEVPoolPlanFormat::V2);
+      .value("V2", simaai::neat::SimaBEVPoolPlanFormat::V2)
+      .value("Auto", simaai::neat::SimaBEVPoolPlanFormat::Auto);
   nb::class_<simaai::neat::SimaKernelQuantization>(m, "SimaKernelQuantization")
       .def(nb::init<>())
       .def_rw("multiplier", &simaai::neat::SimaKernelQuantization::multiplier)

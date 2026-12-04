@@ -26,6 +26,7 @@
 #include "pipeline/internal/InputPolicy.h"
 #include "pipeline/internal/PublicInputContract.h"
 #include "pipeline/internal/SampleUtil.h"
+#include "pipeline/internal/sima/BevPoolPlanFormat.h"
 
 #include <algorithm>
 #include <cctype>
@@ -3267,6 +3268,13 @@ ExecutionGraphPlan compile_public_graph(const simaai::neat::Graph& public_graph,
   }
   (void)view.groups;
   validate_unique_source_buffer_names(view.vertices, view.edges);
+  {
+    std::vector<std::pair<std::size_t, std::size_t>> edges;
+    for (const auto& edge : view.edges)
+      edges.emplace_back(edge.from, edge.to);
+    pipeline_internal::sima::resolve_connected_bev_pool_plan_formats(view.vertices,
+                                                                     view.linear_nodes, edges);
+  }
 
   ExecutionGraphPlan empty_plan;
   empty_plan.linear_compat = true;

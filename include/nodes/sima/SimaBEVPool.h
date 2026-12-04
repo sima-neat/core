@@ -60,8 +60,12 @@ struct SimaBEVPoolOptions {
   std::array<int, 3> cells{}; ///< BEV cell counts `nX`, `nY`, `nZ`; must match the plan.
   int depth_zero_point = 0;   ///< INT8 zero point of `depth`; 0 for BF16.
   int context_zero_point = 0; ///< INT8 zero point of `context`; 0 for BF16.
-  /// Layout of the bound plan: the producing SimaBEVPoolPlan's `format`.
-  SimaBEVPoolPlanFormat plan_format = SimaBEVPoolPlanFormat::V1;
+  /// Layout of the bound plan. `Auto` takes the format of the connected SimaBEVPoolPlan Nodes,
+  /// or of a plan in the build's input tensors, and `V2` when neither is known. `Graph::build`
+  /// refuses connected producers of different formats, and an explicit format that disagrees
+  /// with either source. A plan supplied after the build must have the format the Node was built
+  /// for.
+  SimaBEVPoolPlanFormat plan_format = SimaBEVPoolPlanFormat::Auto;
   /// Applied to each cell's binary32 sum for an INT8 `bev`. For INT8 inputs set
   /// `multiplier = depth_scale * context_scale / output_scale`; for BF16 inputs,
   /// `1 / output_scale`. A BF16 `bev` needs the identity.

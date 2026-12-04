@@ -85,13 +85,24 @@ checked when the graph is built.
   code that the consuming model's input quantization assigns to 0.0. An INT8
   canvas's bytes are in dense NHWC order.
 - **SimaBEVPoolPlan** takes its frustum (`xs`, `ys`, `ds`) and grid (`bx`, `dx`, `nx`)
-  from the checkpoint's view transform. `SimaBEVPoolPlanFormat::V1`, the default,
-  groups the points by BEV cell; use `SimaBEVPoolPlanFormat::V2` with
-  `context_channels` for an EV74 `SimaBEVPool`. By default `P` is the worst-case plan
-  size; bytes past the plan's used length are not written.
+  from the checkpoint's view transform. `SimaBEVPoolPlanFormat::V2`, the default, pools
+  faster on A65 and is the only fast EV74 route. Set `context_channels` to the channel
+  count `C` of the consuming `SimaBEVPool`'s context: V2 sizes its caches by it, and the
+  build fails with `misconfig.kernel_request` without it. Choose `V1` only for an A65
+  pipeline that rebuilds its plan every frame (V1 builds about twice as fast), or when
+  admission reports that the geometry exceeds V2's limits. By default `P` is the
+  worst-case plan size; bytes past the plan's used length are not written.
 - **SimaBEVPool** sums `depth x context` over each cell's plan points and quantizes the
-  sum with `quantization`. Set `cells` to the plan's `nx`, `plan_format` to the
-  plan's `format`, and, for INT8 inputs, `quantization.multiplier` to
+  sum with `quantization`. Set `cells` to the plan's `nx`. Leave `plan_format` at `Auto`:
+  the Node takes the format of the connected `SimaBEVPoolPlan`, or of a plan in the
+  build's input tensors, so choosing `V1` on `SimaBEVPoolPlan` is enough; otherwise it is
+  built for `V2`. An explicit `plan_format` that disagrees fails `Graph::build` with
+  `misconfig.kernel_request`, naming both formats. A plan supplied after the build,
+  including one replaced between frames, must have the format the Node was built for and
+  be no smaller than its build plan. A smaller plan is refused at binding, as
+  `runtime.kernel_binding`. A plan of the other format is refused before any output is
+  written: on A65 as `misconfig.kernel_request` naming `inputs[2]` and both formats, on
+  EV74 as an execution failure. For INT8 inputs, set `quantization.multiplier` to
   `depth_scale * context_scale / output_scale`. With the default
   `SimaBEVPoolStorage::ChannelsLast`, inputs arrive as `[N,fH,fW,D]` and `[N,fH,fW,C]`,
   as camera models produce them. The output is published as logical

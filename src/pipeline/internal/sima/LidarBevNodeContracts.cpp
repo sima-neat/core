@@ -6,6 +6,8 @@
 #include "pipeline/internal/contract/CompiledNodeContractQuery.h"
 #include "pipeline/internal/contract/CompiledKernelTensor.h"
 #include "pipeline/internal/contract/ContractFacts.h"
+#include "pipeline/ErrorCodes.h"
+#include "pipeline/internal/sima/BevPoolPlanFormat.h"
 #include "pipeline/internal/sima/KernelTensorLayout.h"
 #include "pipeline/internal/sima/KernelStageRecipe.h"
 #include "pipeline/internal/sima/StaticSpecBuilders.h"
@@ -205,6 +207,16 @@ bool compile_bev_contract(const std::string& node_kind, const std::string& eleme
     error->clear();
   return true;
 }
+
+// Refusals the Node's options cause carry misconfig.kernel_request to Graph::build.
+bool refuse(const std::exception& exception, bool kernel_request, CompiledNodeContract* out,
+            std::string* error) {
+  if (kernel_request && out)
+    out->failure_error_code = error_codes::kKernelRequest;
+  if (error)
+    *error = exception.what();
+  return false;
+}
 } // namespace
 
 bool SimaVoxelize::compile_node_contract(const ContractCompileInput& input,
@@ -254,10 +266,10 @@ bool SimaBEVPoolPlan::compile_node_contract(const ContractCompileInput& input,
     return compile_bev_contract(kind(), element_names(input.node_index).front(),
                                 contract_definition(), upstream, ingress.has_value(), plan, out,
                                 error);
+  } catch (const kr::KernelRequestError& exception) {
+    return refuse(exception, true, out, error);
   } catch (const std::exception& exception) {
-    if (error)
-      *error = exception.what();
-    return false;
+    return refuse(exception, false, out, error);
   }
 }
 
@@ -288,14 +300,17 @@ bool SimaBEVPool::compile_node_contract(const ContractCompileInput& input,
     const auto& upstream = resolve_inputs(input, kind(), ingress);
     const auto facts =
         bev_tensor_facts(upstream, ingress ? nullptr : input.immediate_upstream, kind());
-    const auto plan = kr::bev_pool_request(opt_, facts);
+    auto options = opt_;
+    options.plan_format =
+        si::prepared_bev_pool_plan_format(opt_, ingress ? &*input.ingress.ingress_sample : nullptr);
+    const auto plan = kr::bev_pool_request(options, facts);
     return compile_bev_contract(kind(), element_names(input.node_index).front(),
                                 contract_definition(), upstream, ingress.has_value(), plan, out,
                                 error);
+  } catch (const kr::KernelRequestError& exception) {
+    return refuse(exception, true, out, error);
   } catch (const std::exception& exception) {
-    if (error)
-      *error = exception.what();
-    return false;
+    return refuse(exception, false, out, error);
   }
 }
 

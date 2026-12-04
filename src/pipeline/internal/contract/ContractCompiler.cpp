@@ -271,6 +271,8 @@ compile_node_contracts(const std::vector<std::shared_ptr<Node>>& nodes,
       continue;
     }
 
+    // The fallback compiler below may reuse `stage`; keep the provider's code.
+    const std::string provider_code = stage.failure_error_code;
     bool handled_directly = false;
     std::string direct_err;
     const bool direct_ok = compile_known_node_contract(node, stage.definition, stage_input, &stage,
@@ -297,6 +299,8 @@ compile_node_contracts(const std::vector<std::shared_ptr<Node>>& nodes,
       stage.renderable = false;
       compiled.fully_renderable = false;
       if (diagnostics) {
+        if (diagnostics->errors.empty() && err == provider_err)
+          diagnostics->error_code = provider_code;
         diagnostics->errors.push_back("contract compiler: node kind '" + node->kind() +
                                       "' failed: " + err);
       }
