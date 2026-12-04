@@ -24,6 +24,7 @@
 #include "pipeline/TensorCore.h"
 #include "pipeline/internal/DataflowRuntime.h"
 #include "pipeline/internal/SampleProjection.h"
+#include "pipeline/runtime/DataflowRoutePlan.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -151,6 +152,13 @@ Sample pulled_sample(const DataflowInputBinding& binding,
 void pulled_tensors(const DataflowInputBinding& binding,
                     const pipeline_internal::StreamNames& streams, bool owned, df::Message message,
                     TensorList& out);
+
+// A camera decoder's NV12 frame (`frame`, DataflowRoutePlan.h's layout), pulled as GStreamer's
+// Run hands a decoded frame (media experiment E0): one UInt8 tensor [height, width], its Y plane and
+// its interleaved UV plane at the decoder's pitch and offsets, over the slot's device memory
+// (pulled_storage), or over a CPU copy of the slot with `owned` (OutputMemory::Owned).
+void pulled_camera_frame(const DataflowDecodedFrame& frame, bool owned, const df::Message& message,
+                         Tensor& out);
 
 // One tensor of a model route's pulled message, the stage's published tensor `pulled` over
 // `storage` (the stage's output buffer, from `byte_offset`), as InputStreamPull.cpp's

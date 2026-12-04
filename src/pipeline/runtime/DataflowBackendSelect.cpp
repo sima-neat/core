@@ -39,6 +39,7 @@
 #if defined(SIMANEAT_WITH_DATAFLOW)
 #include "pipeline/internal/DataflowErrorMap.h"
 #include "pipeline/runtime/DataflowInputBinding.h"
+#include "pipeline/runtime/DataflowMediaSource.h"
 #include "pipeline/runtime/DataflowModelRoute.h"
 #endif
 
@@ -161,6 +162,11 @@ DataflowSeed seed_from_sample(const Sample& sample) {
 std::string describe_choice(const DataflowRunConfig& config,
                             const std::vector<std::optional<DataflowInputBinding>>& bindings) {
   std::string out;
+  if (config.camera) {
+    out = "camera " + config.camera->source_text + " -> decoder " + config.camera->stream_name +
+          (config.camera->model_route.empty() ? std::string() : " -> model route") +
+          " -> output link depth " + std::to_string(config.outputs.front().link_depth);
+  }
   for (std::size_t i = 0; i < config.inputs.size(); ++i) {
     const DataflowInputConfig& input = config.inputs[i];
     out += (i == 0 ? "" : "; ") + std::string("input ") + dataflow_names_text(input.names) +
@@ -268,6 +274,10 @@ std::shared_ptr<RunCore> build_impl(const Graph& graph, const RunOptions& opt, R
       break;
     }
   }
+  if (config.camera) {
+    // A camera's decoder writes into device memory, as a device input's pool is.
+    pipeline_internal::ux::install_device_log_filters();
+  }
 
   progress.planned();
   auto core = std::make_shared<RunCore>();
@@ -292,6 +302,10 @@ std::shared_ptr<RunCore> build_impl(const Graph& graph, const RunOptions& opt, R
     }
     core->graph_export_plan_ =
         std::make_unique<ExecutionGraphPlan>(compile_public_graph(graph, opt, plan_seed));
+    if (config.camera) {
+      // Its source names the camera without credentials (DECISIONS.md 38).
+      redact_dataflow_camera_plan(*core->graph_export_plan_);
+    }
   } catch (const std::exception&) {
     core->graph_export_plan_.reset();
   }

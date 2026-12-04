@@ -665,6 +665,8 @@ void plan_camera(const DataflowGraphView& view, const Qualification& q, Dataflow
                   "), and the camera's decoder gives NV12 frames"};
       return;
     }
+    camera->model_route = std::move(route);
+    camera->graph_options = view.options;
   }
   if (std::string fact = dataflow_camera_decoder_fact(); !fact.empty()) {
     *why = {nullptr, "node " + camera->decoder_text, std::move(fact)};

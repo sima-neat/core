@@ -681,6 +681,34 @@ std::shared_ptr<TensorBuffer> leaf_storage(bool owned, const df::Message& messag
 
 } // namespace
 
+void pulled_camera_frame(const DataflowDecodedFrame& frame, bool owned, const df::Message& message,
+                         Tensor& out) {
+  std::int64_t offset = 0;
+  out.storage = leaf_storage(owned, message, offset);
+  out.byte_offset = offset;
+  out.dtype = TensorDType::UInt8;
+  out.layout = TensorLayout::HW;
+  out.device = {DeviceType::CPU, 0};
+  out.read_only = true;
+  const auto h = static_cast<std::int64_t>(frame.height);
+  const auto w = static_cast<std::int64_t>(frame.width);
+  const auto pitch = static_cast<std::int64_t>(frame.pitch);
+  out.shape = {h, w};
+  out.strides_bytes = {pitch, 1};
+  out.semantic.image = ImageSpec{ImageSpec::PixelFormat::NV12, ""};
+  out.planes.clear();
+  out.planes.reserve(2U);
+  const auto plane = [&](PlaneRole role, std::int64_t rows, std::uint64_t at) {
+    Plane& p = out.planes.emplace_back();
+    p.role = role;
+    p.shape = {rows, w};
+    p.strides_bytes = {pitch, 1};
+    p.byte_offset = static_cast<std::int64_t>(at);
+  };
+  plane(PlaneRole::Y, h, frame.y_offset);
+  plane(PlaneRole::UV, h / 2, frame.uv_offset);
+}
+
 void fill_stage_leaf(Tensor& tensor, const DataflowPulledTensor& pulled,
                      std::shared_ptr<TensorBuffer> storage, std::int64_t byte_offset) {
   if (storage->map_fn.target_type() == typeid(SlotMapper)) {

@@ -2,9 +2,9 @@
 // customer's camera nodes the backend recognises, what each option becomes, and every refusal, in
 // the one not-carried form with its exact code, subject and fact. Public API only.
 //
-// Every build here is refused, so nothing may connect to the camera: each URL names a port this
-// process listens on, and after every row the listener has had no connection. A URL with a user
-// and a password shows that no refusal names them.
+// Every build here fails. A refused one connects to nothing: each URL names a port this process
+// listens on, and the listener counts connections. A URL with a user and a password shows that no
+// text names them.
 //
 // Rows:
 //   shape      chains the backend does not carry: RTP packets or an encoded stream to an Output,
@@ -14,9 +14,10 @@
 //              adds (videoconvert, videoscale, videorate, a caps filter, a fragment)
 //   options    each option refused, with its text
 //   accepted   options that name GStreamer's mechanics, and latency_ms = 0 and -5 (rtspsrc
-//              takes both), accepted: the build goes on to the decoder
-//   decoder    this build of libsima_neat runs no video decoder on Dataflow: the camera's decoder
-//              is refused, last, after everything else was checked
+//              takes both), accepted: the build goes on to the decoder, or (a build with the
+//              decoder) to the camera, which hangs up
+//   decoder    a build of libsima_neat with no video decoder on Dataflow refuses the camera's
+//              decoder, last, after everything else was checked
 //   model      (--model-package, SIMA_TEST_PREPROC_MODEL_PACKAGE or SIMA_YOLO_TAR: a YOLOv8
 //              package) the Model's stages behind the decoder are planned before anything
 //              connects: an NV12 model goes on to the decoder, a BGR one is refused
@@ -44,7 +45,9 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <cerrno>
+#include <thread>
 #include <cstdlib>
 #include <functional>
 #include <iostream>
@@ -59,12 +62,12 @@ using nodes::groups::RtspDecodedInputOptions;
 constexpr const char* kUser = "camuser";
 constexpr const char* kPassword = "s3cret";
 
-// A port on 127.0.0.1 nobody answers: the test listens and never accepts. A connection made to it
-// stays in the backlog, where accept finds it.
+// A camera on 127.0.0.1 that hangs up: a thread of the test accepts each connection and closes it
+// at once, and counts them. A build refused before it connects leaves the count as it was.
 class Listener {
 public:
   Listener() {
-    fd_ = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    fd_ = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     sockaddr_in a{};
     a.sin_family = AF_INET;
     a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
@@ -74,8 +77,20 @@ public:
     socklen_t len = sizeof(a);
     ::getsockname(fd_, reinterpret_cast<sockaddr*>(&a), &len);
     port_ = ntohs(a.sin_port);
+    thread_ = std::thread([this] {
+      for (;;) {
+        const int fd = ::accept4(fd_, nullptr, nullptr, SOCK_CLOEXEC);
+        if (fd < 0) {
+          return; // the listening socket was shut down
+        }
+        ::close(fd);
+        connections_.fetch_add(1);
+      }
+    });
   }
   ~Listener() {
+    ::shutdown(fd_, SHUT_RDWR);
+    thread_.join();
     ::close(fd_);
   }
   std::string url() const {
@@ -85,18 +100,15 @@ public:
   std::string redacted() const {
     return "rtsp://<redacted>@127.0.0.1:" + std::to_string(port_) + "/cam";
   }
-  void require_untouched(const std::string& what) const {
-    const int fd = ::accept4(fd_, nullptr, nullptr, SOCK_CLOEXEC);
-    if (fd >= 0) {
-      ::close(fd);
-    }
-    require(fd < 0 && (errno == EAGAIN || errno == EWOULDBLOCK),
-            what + ": the build connected to the camera");
+  std::size_t connections() const {
+    return connections_.load();
   }
 
 private:
   int fd_ = -1;
   std::uint16_t port_ = 0;
+  std::atomic<std::size_t> connections_{0};
+  std::thread thread_;
 };
 
 const Listener& camera() {
@@ -113,6 +125,7 @@ void refused(const std::string& row, Graph g, const std::string& code, const std
              const std::string& fact) {
   std::string what;
   std::string report;
+  const std::size_t before = camera().connections();
   try {
     (void)g.build(RunOptions{});
   } catch (const NeatError& e) {
@@ -130,7 +143,7 @@ void refused(const std::string& row, Graph g, const std::string& code, const std
     require(text.find(kPassword) == std::string::npos && text.find(kUser) == std::string::npos,
             row + ": a credential in: " + text);
   }
-  camera().require_untouched(row);
+  require(camera().connections() == before, row + ": the build connected to the camera");
   std::cout << "[OK] " << row << "\n";
 }
 
@@ -153,9 +166,41 @@ std::string decoder_fact() {
          "was configured without the codec package SimaCodecs 0.6.2)";
 }
 
-// The camera chain behind which the backend stops: its decoder.
-void refused_at_decoder(const std::string& row, Graph g, const std::string& decoder = "SimaDecode") {
-  refused(row, std::move(g), error_codes::kPipelineShape, "node " + decoder, decoder_fact());
+// A chain the backend carries: its build goes on to the camera. In a build of libsima_neat with no
+// decoder that is the decoder's refusal, last, without a connection; in one with the decoder the
+// camera is connected (once), and this camera hangs up: GStreamer's connection error. Every row
+// of a run gives the same one of the two.
+void carried(const std::string& row, Graph g, const std::string& decoder = "SimaDecode") {
+  static int decoder_built = -1;
+  std::string what;
+  std::string code;
+  const std::size_t before = camera().connections();
+  try {
+    (void)g.build(RunOptions{});
+  } catch (const NeatError& e) {
+    what = e.what();
+    code = e.report().error_code;
+  }
+  const bool connected = camera().connections() == before + 1U;
+  if (decoder_built < 0) {
+    decoder_built = connected ? 1 : 0;
+    std::cout << "[INFO] this build " << (connected ? "runs" : "has no") << " camera decoder\n";
+  }
+  if (decoder_built == 0) {
+    require(!connected && code == error_codes::kPipelineShape &&
+                what.find("Graph::build: node " + decoder +
+                          " is not carried by the Dataflow backend: " + decoder_fact() + kHint) !=
+                    std::string::npos,
+            row + ": refused at the decoder, unconnected: " + what);
+  } else {
+    require(connected && code == error_codes::kRtspConnectionFailed &&
+                what.find("Neat could not connect to the RTSP source.") != std::string::npos &&
+                what.find(camera().redacted()) != std::string::npos,
+            row + ": the camera connected once, then GStreamer's connection error: " + what);
+  }
+  require(what.find(kPassword) == std::string::npos && what.find(kUser) == std::string::npos,
+          row + ": a credential in: " + what);
+  std::cout << "[OK] " << row << "\n";
 }
 
 void shape() {
@@ -353,13 +398,13 @@ void option_rows() {
 }
 
 void accepted() {
-  refused_at_decoder("accepted: RtspDecodedInput's defaults", decoded(options()));
+  carried("accepted: RtspDecodedInput's defaults", decoded(options()));
   RtspDecodedInputOptions zero = options();
   zero.latency_ms = 0;
-  refused_at_decoder("accepted: latency_ms = 0", decoded(zero));
+  carried("accepted: latency_ms = 0", decoded(zero));
   RtspDecodedInputOptions negative = options();
   negative.latency_ms = -5;
-  refused_at_decoder("accepted: latency_ms = -5 (GStreamer takes it too)", decoded(negative));
+  carried("accepted: latency_ms = -5 (GStreamer takes it too)", decoded(negative));
   RtspDecodedInputOptions mechanics = options();
   mechanics.insert_queue = false;
   mechanics.sync_mode = true;
@@ -373,14 +418,14 @@ void accepted() {
   mechanics.decoder_input_buffers = 8;
   mechanics.decoder_tuning = " Throughput ";
   mechanics.decoder_memory_opt = true;
-  refused_at_decoder("accepted: GStreamer's mechanics", decoded(mechanics));
+  carried("accepted: GStreamer's mechanics", decoded(mechanics));
   RtspDecodedInputOptions stated = options();
   stated.auto_caps_from_stream = false;
   stated.h264_width = 1280;
   stated.h264_height = 720;
   stated.h264_fps = 30;
   stated.source_fps = 30;
-  refused_at_decoder("accepted: a stated frame size (checked against the stream's)",
+  carried("accepted: a stated frame size (checked against the stream's)",
                      decoded(stated));
   {
     Graph g;
@@ -390,7 +435,7 @@ void accepted() {
     g.add(nodes::Queue(QueueOptions{4, OverflowPolicy::Block}));
     g.add(nodes::SimaDecode());
     g.add(nodes::Output());
-    refused_at_decoder("accepted: a chain added by hand", std::move(g));
+    carried("accepted: a chain added by hand", std::move(g));
   }
   {
 #pragma GCC diagnostic push
@@ -401,7 +446,7 @@ void accepted() {
     g.add(nodes::H264Decode(2, "NV12", {}, /*raw_output=*/true));
     g.add(nodes::Output());
 #pragma GCC diagnostic pop
-    refused_at_decoder("accepted: H264Decode with raw_output = true", std::move(g),
+    carried("accepted: H264Decode with raw_output = true", std::move(g),
                        "H264Decode");
   }
 }
@@ -431,8 +476,9 @@ Graph camera_into(const Model& model) {
 
 void model_rows(const std::string& archive) {
   const Model nv12(archive, model_options(PreprocessColorFormat::NV12));
-  refused_at_decoder("model: an NV12 YOLOv8 behind the camera", camera_into(nv12));
+  carried("model: an NV12 YOLOv8 behind the camera", camera_into(nv12));
   const Model bgr(archive, model_options(PreprocessColorFormat::BGR));
+  const std::size_t before = camera().connections();
   std::string what;
   try {
     (void)camera_into(bgr).build(RunOptions{});
@@ -445,7 +491,7 @@ void model_rows(const std::string& archive) {
                    "model: a BGR YOLOv8 behind the camera");
   require_contains(what, "), and the camera's decoder gives NV12 frames" + kHint,
                    "model: a BGR YOLOv8 behind the camera");
-  camera().require_untouched("model: a BGR YOLOv8 behind the camera");
+  require(camera().connections() == before, "model: a BGR YOLOv8: connected to the camera");
   std::cout << "[OK] model: a BGR YOLOv8 behind the camera\n";
 }
 

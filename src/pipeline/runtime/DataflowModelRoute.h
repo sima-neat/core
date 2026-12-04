@@ -474,13 +474,15 @@ std::vector<DataflowJoinedInput> dataflow_joined_inputs(const DataflowModelRoute
 // stage. Returns their indices in stage order (each has one output; each one input, but the
 // first with `joined`, which has the input ports of dataflow_joined_inputs and reads `input`
 // for their memory only) and the spec of the last one's output port in `output`. The caller
-// connects them.
+// connects them. `media`: every operator's ports carry the media row its input message brought
+// (a camera's frames: storage/media.h), handed on as it is.
 std::vector<std::uint32_t> add_dataflow_model_ops(pipeline_internal::df::Net& net,
                                                   const DataflowModelRoute& route,
                                                   const std::shared_ptr<void>& loaded,
                                                   const pipeline_internal::df::PortSpec& input,
                                                   pipeline_internal::df::PortSpec& output,
-                                                  bool joined = false);
+                                                  bool joined = false,
+                                                  bool media = false);
 
 // The pulled tensor's Semantic behind an image preproc stage or a BoxDecode stage
 // (`pulled.frame_semantics`): the tiled output's storage description in Semantic::tess, the

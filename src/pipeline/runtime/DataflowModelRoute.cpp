@@ -3577,6 +3577,10 @@ public:
       error.origin = df::Origin::Core;
       return error;
     }
+    // A camera's media row, as the kernel in front handed it on (the port carries one then).
+    if (df::MediaRow* const row = step.loan(0).media(); row != nullptr && message.media()) {
+      *row = *message.media();
+    }
     const df::InFlight job = step.submit({&message, 1}, df::derive(message.stamp()));
     job.complete();
     return job;
@@ -3812,7 +3816,7 @@ std::vector<DataflowJoinedInput> dataflow_joined_inputs(const DataflowModelRoute
 std::vector<std::uint32_t> add_dataflow_model_ops(df::Net& net, const DataflowModelRoute& route,
                                                   const std::shared_ptr<void>& loaded_route,
                                                   const df::PortSpec& input, df::PortSpec& output,
-                                                  bool joined) {
+                                                  bool joined, bool media) {
   const auto loaded = std::static_pointer_cast<LoadedRoute>(loaded_route);
   std::vector<std::uint32_t> operators;
   // What the previous operator's output port carries, which the next one's input port must be.
@@ -3860,13 +3864,15 @@ std::vector<std::uint32_t> add_dataflow_model_ops(df::Net& net, const DataflowMo
         carried.memory = next.ev74 ? df::MemoryKind::Ev74 : df::MemoryKind::Dms0;
       }
 #endif
+      carried.media = media;
       options.outputs = {carried};
       operators.push_back(net.add<df::soc::MlaOp>("mla", model, std::move(options)).index);
       continue;
     }
 #if defined(SIMANEAT_WITH_DATAFLOW_SOC_KERNELS)
     if (const auto* wire = std::get_if<DataflowModelStage::Wire>(&stage.kind)) {
-      const df::PortSpec produced = byte_port(stage.output_bytes, df::MemoryKind::Dms0);
+      df::PortSpec produced = byte_port(stage.output_bytes, df::MemoryKind::Dms0);
+      produced.media = media;
       operators.push_back(net.add<BoxDecodeWireOp>(stage.key, carried, produced, *wire).index);
       carried = produced;
       continue;
@@ -3884,10 +3890,12 @@ std::vector<std::uint32_t> add_dataflow_model_ops(df::Net& net, const DataflowMo
     // Worker. A kernel whose one output is the front of the MLA's longer input buffer writes into
     // a port of that buffer's bytes, in the memory it would write its own tensor in.
     df::soc::KernelOp::Options options;
+    options.media = media;
     df::PortSpec produced = kernel->outputs().front();
     if (!request.packed_outputs.empty()) {
       produced = byte_port(stage.output_bytes, produced.memory);
     }
+    produced.media = media;
     // The pre stage of a model of several inputs with a Feed per input (dataflow_joined_inputs):
     // its input side is not packed, each kernel reads its own port's buffer.
     const bool joins = joined && i == 0U && !request.more.empty();
@@ -3960,7 +3968,7 @@ dataflow_joined_inputs(const DataflowModelRoute&, const std::shared_ptr<void>&, 
 
 std::vector<std::uint32_t> add_dataflow_model_ops(df::Net&, const DataflowModelRoute&,
                                                   const std::shared_ptr<void>&, const df::PortSpec&,
-                                                  df::PortSpec&, bool) {
+                                                  df::PortSpec&, bool, bool) {
   pipeline_internal::error_util::throw_session_error(
       error_codes::kPipelineShape,
       "Graph::build: this build of libsima_neat has no MLA operator (dataflow::soc)");

@@ -349,8 +349,12 @@ void redact_dataflow_camera_plan(ExecutionGraphPlan& plan) {
 }
 
 std::string dataflow_camera_decoder_fact() {
+#if defined(SIMANEAT_WITH_DATAFLOW_SOC_DECODE)
+  return {};
+#else
   return "this build of libsima_neat runs no hardware video decoder on the Dataflow backend (it "
          "was configured without the codec package SimaCodecs 0.6.2)";
+#endif
 }
 
 } // namespace simaai::neat::runtime
@@ -417,8 +421,10 @@ void throw_dataflow_camera_error(const DataflowCameraConfig& camera,
 }
 
 media::RtspSession open_dataflow_camera(const DataflowCameraConfig& camera,
-                                        std::chrono::steady_clock::time_point deadline) {
+                                        std::chrono::steady_clock::time_point deadline,
+                                        std::uint32_t stream) {
   media::RtspSource::Options options;
+  options.stream = simaai::dataflow::StreamId{stream};
   options.payload_type = camera.payload_type;
   options.latency_ms = camera.latency_ms;
   options.drop_on_latency = camera.drop_on_latency;

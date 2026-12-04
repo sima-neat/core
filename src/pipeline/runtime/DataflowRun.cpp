@@ -53,7 +53,9 @@
 #include "pipeline/internal/InputStreamUtil.h"
 #include "pipeline/internal/SampleProjection.h"
 #include "pipeline/internal/SampleUtil.h"
+#include "pipeline/runtime/DataflowCameraRun.h"
 #include "pipeline/runtime/DataflowInputPort.h"
+#include "pipeline/runtime/DataflowMediaSource.h"
 #include "pipeline/runtime/DataflowTensorCodec.h"
 #include "pipeline/runtime/RunCore.h"
 
@@ -76,6 +78,11 @@
 
 #if defined(SIMA_WITH_OPENCV)
 #include <opencv2/core/mat.hpp>
+#endif
+
+// A camera graph's Run (DataflowCameraRun.h): where the build has the camera's decoder.
+#if defined(SIMANEAT_WITH_DATAFLOW_MEDIA) && defined(SIMANEAT_WITH_DATAFLOW_SOC_DECODE)
+#define SIMANEAT_DATAFLOW_CAMERA 1
 #endif
 
 namespace simaai::neat::runtime {
@@ -235,7 +242,9 @@ constexpr std::size_t kNoEndpoint = static_cast<std::size_t>(-1);
 class DataflowRun final : public DataflowRunState {
 public:
   DataflowRun(RunCore& core, DataflowRunConfig config)
-      : core_(core), config_(std::move(config)), streams_(config_.inputs.front().default_stream) {
+      : core_(core), config_(std::move(config)),
+        streams_(config_.inputs.empty() ? std::string("default")
+                                        : config_.inputs.front().default_stream) {
     stream_options_.max_input_bytes = config_.run.advanced.max_input_bytes;
   }
 
@@ -244,6 +253,15 @@ public:
   // One port per public Input, and where each Output is read (outside the constructor, whose
   // body then cannot throw).
   void add_ports() {
+#if defined(SIMANEAT_DATAFLOW_CAMERA)
+    if (config_.camera) {
+      // A camera graph: no Input, one Output fed by the camera's Session, started at the build.
+      camera_ = start_dataflow_camera(config_, streams_.intern(config_.camera->stream_name));
+      default_output_ = 0U;
+      drained_ = std::make_unique<std::atomic<bool>[]>(1U);
+      return;
+    }
+#endif
     const DataflowPortContext context{
         core_,    config_,  stream_options_,
         streams_, stopped_, config_.inputs.size() > 1U ? &run_seq_ : nullptr};
@@ -379,6 +397,11 @@ public:
 
   PullStatus pull(std::optional<std::string_view> output, int timeout_ms, Sample& out,
                   PullError* err) override {
+#if defined(SIMANEAT_DATAFLOW_CAMERA)
+    if (camera_) [[unlikely]] {
+      return pull_camera(output, timeout_ms, err, &out, nullptr);
+    }
+#endif
     df::Message message;
     DataflowInputPort::Bound* bound = nullptr;
     Taken taken;
@@ -407,6 +430,11 @@ public:
 
   PullStatus pull(std::optional<std::string_view> output, int timeout_ms, TensorList& out,
                   PullError* err) override {
+#if defined(SIMANEAT_DATAFLOW_CAMERA)
+    if (camera_) [[unlikely]] {
+      return pull_camera(output, timeout_ms, err, nullptr, &out);
+    }
+#endif
     df::Message message;
     DataflowInputPort::Bound* bound = nullptr;
     Taken taken;
@@ -517,6 +545,26 @@ public:
       }
       pending = std::move(timed_out);
     }
+#if defined(SIMANEAT_DATAFLOW_CAMERA)
+    if (camera_) {
+      // The camera's Session: RtspSource sends TEARDOWN (at most 200 ms) and closes; DecodeOp
+      // stops the codec and gives its slots back. The same budget, waited twice.
+      for (int round = 0; round < 2; ++round) {
+        const df::Status status =
+            camera_->session->stop(std::chrono::steady_clock::now() + budget);
+        if (!status) {
+          break;
+        }
+        if (status->code != df::ErrorCode::Timeout || round == 1) {
+          std::fprintf(stderr,
+                       "[WARN] Run::stop: %s; the Dataflow session keeps its resources until the "
+                       "calls inside it leave\n",
+                       status->message);
+          break;
+        }
+      }
+    }
+#endif
   }
 
   bool running() const override {
@@ -580,6 +628,16 @@ public:
         out.dropped_frames += frames_dropped(*port, *report);
       }
     }
+#if defined(SIMANEAT_DATAFLOW_CAMERA)
+    if (camera_) {
+      // A camera's drops: the frames the decoder's port dropped (a dropping frames link), and the
+      // access units the camera's source dropped to a keyframe, which a frame states in its
+      // media row (MediaRow::lost) and the pulls add up (the units dropped after the last pulled
+      // frame are not counted).
+      out.dropped_frames += camera_->session->report().dropped_frames +
+                            lost_units_.load(std::memory_order_relaxed);
+    }
+#endif
     const auto avg_us = [](const std::atomic<std::uint64_t>& total_ns, std::uint64_t count) {
       return count == 0U ? 0.0
                          : static_cast<double>(total_ns.load(std::memory_order_relaxed)) /
@@ -1011,6 +1069,116 @@ private:
       std::fputs(out.c_str(), stderr);
     }
   }
+
+#if defined(SIMANEAT_DATAFLOW_CAMERA)
+  // A camera graph's pull (both verbs): the camera's Fetch, its errors (DataflowCameraRun.h), and
+  // its message as GStreamer's Run hands a decoded frame or the model's output (media experiment
+  // E0): the decoder's NV12 frame, or the route's tensors; the media row's presentation time as
+  // pts_ns; the decoder's name as the stream. A message's latency is from its first packet's
+  // arrival (Stamp::source_time) to the pull.
+  PullStatus pull_camera(std::optional<std::string_view> output, int timeout_ms, PullError* err,
+                         Sample* sample, TensorList* list) {
+    clear_pull_error(err);
+    const auto where = [&output] {
+      return output ? "Run::pull(\"" + std::string(*output) + "\")" : std::string("Run::pull");
+    };
+    const std::size_t o = output_for_pull(output, err);
+    if (o == kNoEndpoint) {
+      return PullStatus::Error;
+    }
+    polls_.fetch_add(1, std::memory_order_relaxed);
+    if (stopped_.load(std::memory_order_acquire)) {
+      return closed(o, where(), err);
+    }
+    Taken taken;
+    taken.wait_start_ns = dataflow_now_ns();
+    df::Result<df::Message> pulled = camera_->session->pull(
+        df::FetchRef{df::OperatorRef<df::Fetch>{camera_->fetch}}, deadline_after(timeout_ms));
+    if (const df::Error* error = df::failure(pulled)) {
+      const pipeline_internal::DataflowErrorMapping mapping =
+          pipeline_internal::map_dataflow_error(*error);
+      if (mapping.status == PullStatus::Timeout) {
+        return timed_out(timeout_ms, where(), err);
+      }
+      if (mapping.status == PullStatus::Closed) {
+        // The camera ended its stream and every frame was pulled: the Run stops itself, as
+        // GStreamer's Run does at its end of stream.
+        const PullStatus status = closed(o, where(), err);
+        if (!stopped_.load(std::memory_order_acquire)) {
+          core_.stop();
+        }
+        return status;
+      }
+      PullError latched;
+      dataflow_camera_pull_error(*camera_, *error, where(), latched);
+      if (err) {
+        *err = latched;
+      }
+      std::lock_guard<std::mutex> lock(error_mu_);
+      last_error_ = std::move(latched);
+      return PullStatus::Error;
+    }
+    df::Message message = std::get<df::Message>(std::move(pulled));
+    const df::MediaRow* const row = message.media();
+    const std::int64_t pts = row ? row->pts : -1;
+    if (row && row->lost > 0U) {
+      lost_units_.fetch_add(row->lost, std::memory_order_relaxed);
+    }
+    const df::Stamp& at = message.stamp();
+    taken.published_ns =
+        at.source_time.clock == df::ClockId::Monotonic && at.source_time.ns > 0 ? at.source_time.ns
+                                                                               : -1;
+    const bool owned = owned_output();
+    if (sample) {
+      TensorList tensors = std::move(sample->tensors);
+      tensors.clear();
+      if (camera_->model) {
+        *sample = dataflow_device::pulled_sample(camera_->binding, streams_, owned,
+                                                 std::move(message), std::move(tensors));
+      } else {
+        Sample& out = *sample;
+        out = Sample{};
+        out.kind = SampleKind::TensorSet;
+        out.owned = owned;
+        out.media_type = "video/x-raw";
+        out.payload_type = PayloadType::Image;
+        out.payload_tag = "NV12";
+        out.format = "NV12";
+        out.caps_string = dataflow_camera_caps(*camera_);
+        out.tensors = std::move(tensors);
+        dataflow_device::pulled_camera_frame(camera_->frame, owned, message,
+                                             out.tensors.emplace_back());
+        Stamp stamp;
+        codec::core_stamp(message.stamp(), streams_, stamp);
+        pipeline_internal::apply_pulled_stamp(stamp, out);
+        out.stream_label = stamp.stream_name;
+        out.segment_name = stamp.stream_name;
+        out.input_seq = -1;
+        out.orig_input_seq = -1;
+        out.output_index = 0;
+        out.logical_output_index = 0;
+        out.route_slot = 0;
+      }
+      sample->pts_ns = pts;
+      sample->dts_ns = -1;
+      sample->duration_ns = dataflow_camera_frame_duration(*camera_);
+    } else if (camera_->model) {
+      dataflow_device::pulled_tensors(camera_->binding, streams_, owned, std::move(message), *list);
+    } else {
+      auto envelope = std::make_shared<TensorEnvelope>();
+      codec::core_stamp(message.stamp(), streams_, envelope->stamp);
+      list->clear();
+      Tensor& frame = list->emplace_back();
+      dataflow_device::pulled_camera_frame(camera_->frame, owned, message, frame);
+      frame.envelope = std::move(envelope);
+    }
+    count_pulled(taken);
+    return PullStatus::Ok;
+  }
+
+  std::unique_ptr<DataflowCameraRun> camera_;
+  std::atomic<std::uint64_t> lost_units_{0};
+#endif
 
   RunCore& core_;
   DataflowRunConfig config_;

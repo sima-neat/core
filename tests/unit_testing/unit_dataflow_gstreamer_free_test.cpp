@@ -11,7 +11,9 @@
 //                   cv::Mat region of a larger Mat as a Run's seed and through Run::run
 //   refusals        an InputOptions::caps_override (refused unparsed), an RTSP source and a
 //                   camera's whole chain (RtspDecodedInput: decoded, and converted with
-//                   videoconvert), each in the one not-carried form
+//                   videoconvert), each in the one not-carried form; with a decoder in the build
+//                   the decoded chain connects, to no camera, and fails with GStreamer's
+//                   connection error
 //   kernels         the contracts of a standalone SimaBoxDecode and SimaArgMax compiled from an
 //                   ingress Sample (six YOLOv8 heads in CPU memory; one FP32 tensor), the carriers
 //                   of each head described without GStreamer; a Graph Input -> SimaBoxDecode ->
@@ -24,6 +26,9 @@
 //   device graph    Input in EV74 and in DMS0 memory -> Output: a device tensor pushed (its
 //                   DMA-BUF backs the slot), a CPU tensor pushed (copied, with the compatibility
 //                   copy allowed); the pulled tensors are DeviceHandle storage with the bytes
+//   camera          --camera=<rtsp url> (a camera that serves): RtspDecodedInput -> Output, ten
+//                   frames pulled in each form, and with --camera-model=<YOLOv8 package> the camera
+//                   into the model's preprocess, inference and postprocess
 //   models          each --model=<package> [--opts=<file|->] (the qualification harness's option
 //                   files): the Model, Model::build(seed) + Runner push and pull, Model::run,
 //                   Model::benchmark, Model::execution_plan, and a Graph of the Model's
@@ -221,7 +226,7 @@ void refusals() {
   // A camera's whole chain (RtspDecodedInput's nodes), its options read and its refusals decided
   // with nothing of GStreamer: the caps fields and the decoder's options are plain values.
   nodes::groups::RtspDecodedInputOptions camera;
-  camera.url = "rtsp://127.0.0.1:18554/cam";
+  camera.url = "rtsp://127.0.0.1:1/cam";
   camera.source_fps = 30;
   for (const bool convert : {false, true}) {
     camera.use_videoconvert = convert;
@@ -232,8 +237,13 @@ void refusals() {
     try {
       (void)decoded.build(RunOptions{});
     } catch (const NeatError& e) {
+      // Refused (no decoder in this build, or videoconvert), or, with the decoder, the camera
+      // connected and found nothing there: GStreamer's connection error, made without GStreamer.
       threw = true;
-      require_contains(e.what(), "is not carried by the Dataflow backend", "a camera's chain");
+      const std::string what = e.what();
+      require(what.find("is not carried by the Dataflow backend") != std::string::npos ||
+                  (!convert && what.find("[io.rtsp_connection_failed]") != std::string::npos),
+              "a camera's chain: " + what);
     }
     require(threw, "a camera's chain: refused");
   }
@@ -630,7 +640,67 @@ void model_case(const ModelCase& mc) {
 
 } // namespace
 
+// A camera's Run (--camera=<rtsp url>: a camera that is serving): RtspDecodedInput -> Output, its
+// frames pulled in both forms and the Run closed; with --camera-model=<YOLOv8 package>, the camera
+// into the model's stages too.
+void camera_run(const std::string& url, const std::string& model_path) {
+  nodes::groups::RtspDecodedInputOptions camera;
+  camera.url = url;
+  camera.source_fps = 30;
+  {
+    Graph g;
+    g.add(nodes::groups::RtspDecodedInput(camera));
+    g.add(nodes::Output());
+    Run run = g.build(RunOptions{});
+    for (int i = 0; i < 10; ++i) {
+      Sample s;
+      require(run.pull(5000, s) == PullStatus::Ok && !s.tensors.empty(), "a camera's frame (Sample)");
+      require(run.pull(std::chrono::milliseconds(5000)).status() == PullStatus::Ok,
+              "a camera's frame (TensorList)");
+    }
+    run.close();
+    untouched("a camera's Run");
+  }
+  if (model_path.empty()) {
+    std::cout << "[skipped] a camera into a model: no --camera-model=<package> given\n";
+    return;
+  }
+  Model::Options o;
+  o.preprocess.kind = InputKind::Image;
+  o.preprocess.enable = AutoFlag::On;
+  o.preprocess.normalize.enable = AutoFlag::On;
+  o.preprocess.color_convert.input_format = PreprocessColorFormat::NV12;
+  o.decode_type = BoxDecodeType::YoloV8;
+  o.score_threshold = 0.49F;
+  o.nms_iou_threshold = 0.5F;
+  o.top_k = 100;
+  const Model model(model_path, o);
+  Graph g;
+  g.add(nodes::groups::RtspDecodedInput(camera));
+  g.add(model.preprocess());
+  g.add(model.inference());
+  g.add(model.postprocess());
+  g.add(nodes::Output());
+  Run run = g.build(RunOptions{});
+  for (int i = 0; i < 10; ++i) {
+    require(run.pull(std::chrono::milliseconds(5000)).status() == PullStatus::Ok,
+            "a camera's frame through the model");
+  }
+  run.close();
+  untouched("a camera's Run into a model");
+}
+
 int main(int argc, char** argv) {
+  std::string camera_url;
+  std::string camera_model;
+  for (int i = 1; i < argc; ++i) {
+    const std::string arg = argv[i];
+    if (arg.rfind("--camera=", 0) == 0) {
+      camera_url = arg.substr(9);
+    } else if (arg.rfind("--camera-model=", 0) == 0) {
+      camera_model = arg.substr(15);
+    }
+  }
   try {
     sima_test::select_backend(argc, argv);
   } catch (const std::exception& e) {
@@ -660,6 +730,11 @@ int main(int argc, char** argv) {
     }
     if (models.empty()) {
       std::cout << "[skipped] models: no --model=<package> given\n";
+    }
+    if (camera_url.empty()) {
+      std::cout << "[skipped] camera: no --camera=<rtsp url> given\n";
+    } else {
+      camera_run(camera_url, camera_model);
     }
     untouched("the end");
   });

@@ -9,20 +9,28 @@
 // Graph::describe_backend() (what GStreamer's build of the Graph would run) holds no credentials
 // either and is made without starting GStreamer (support/gstreamer_footprint.h).
 //
+// With SIMA_TEST_RTSP_CREDENTIALS_URL (a camera serving with user:password, on the board), a camera's
+// Run on Dataflow too: its JSON export (run_to_json) and texts without the credentials.
+//
 // Registered with --backend=dataflow and --backend=gstreamer: the refusal and the
 // describe_backend() rows on Dataflow; on GStreamer, describe() redacted and describe_backend() its
 // own launch string as it is (the URL in it unchanged).
 
 #include "nodes/common/Output.h"
+#include "nodes/groups/RtspDecodedInput.h"
 #include "nodes/io/RTSPInput.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
 #include "pipeline/NeatError.h"
+#include "pipeline/RunExport.h"
 #include "support/backend_selection.h"
 #include "support/gstreamer_footprint.h"
 #include "test_main.h"
 #include "test_utils.h"
 
+#include <chrono>
+#include <cstdlib>
+#include <iostream>
 #include <string>
 
 namespace {
@@ -92,6 +100,33 @@ void describe_backend_on_gstreamer_as_it_is() {
   require_contains(rtsp_graph().describe_backend(), kUrl, "the location as given");
 }
 
+// A camera that asks for credentials (--camera=<rtsp://user:password@...>: a camera serving with
+// them), on Dataflow: its Run built with the URL's credentials, frames pulled, and neither the
+// Run's JSON (run_to_json: the topology its export draws, the exports' source) nor the Run's
+// errors and describe texts hold the user or the password.
+void camera_run_without_credentials(const std::string& url) {
+  const std::size_t at = url.find('@');
+  const std::size_t from = url.find("://");
+  require(at != std::string::npos && from != std::string::npos, "--camera has user:password@");
+  const std::string userinfo = url.substr(from + 3, at - from - 3);
+  const std::string user = userinfo.substr(0, userinfo.find(':'));
+  const std::string password = userinfo.substr(userinfo.find(':') + 1);
+  nodes::groups::RtspDecodedInputOptions camera;
+  camera.url = url;
+  camera.source_fps = 30;
+  Graph g;
+  g.add(nodes::groups::RtspDecodedInput(camera));
+  g.add(nodes::Output());
+  Run run = g.build(RunOptions{});
+  require(run.pull(std::chrono::milliseconds(5000)).status() == PullStatus::Ok,
+          "a frame from the camera");
+  for (const std::string& text : {run_to_json(run), g.describe(), g.describe_backend()}) {
+    require(text.find(password) == std::string::npos, "the password appears in: " + text);
+    require(text.find(user + ":") == std::string::npos, "the user appears in: " + text);
+  }
+  run.close();
+}
+
 } // namespace
 
 RUN_BACKEND_TEST("unit_dataflow_credentials_test", ([] {
@@ -102,4 +137,10 @@ RUN_BACKEND_TEST("unit_dataflow_credentials_test", ([] {
                    }
                    describe_backend_on_dataflow_without_credentials();
                    refusal_names_the_source_without_credentials();
+                   if (const char* url = std::getenv("SIMA_TEST_RTSP_CREDENTIALS_URL")) {
+                     camera_run_without_credentials(url);
+                   } else {
+                     std::cout << "[skipped] a camera's Run: SIMA_TEST_RTSP_CREDENTIALS_URL is "
+                                  "not set\n";
+                   }
                  }));

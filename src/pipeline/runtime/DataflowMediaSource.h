@@ -20,6 +20,7 @@
 // source names it without its credentials. Nothing here touches GStreamer, the network or a device.
 
 #include "builder/Node.h"
+#include "pipeline/GraphOptions.h"
 #include "pipeline/internal/DataflowNotCarried.h"
 
 #include <cstdint>
@@ -27,6 +28,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <vector>
 
 namespace simaai::neat {
 class RTSPInput;
@@ -86,6 +88,11 @@ struct DataflowCameraConfig {
   /// decoder_name, or "n<vertex>_decoder", with the Graph's element-name prefix and suffix.
   std::string stream_name;
   std::string decoder_text; ///< the decoder as a text names it
+  /// The Model's stages behind the decoder as GStreamer's segment holds them (an Input of NV12
+  /// frames, the stages, the Output) and the Graph's options: the route planned again for the
+  /// decoder's frames once the camera is connected. Empty: the camera feeds its Output.
+  std::vector<std::shared_ptr<Node>> model_route;
+  GraphOptions graph_options;
 };
 
 // The camera chain `chain` (its nodes from the source to the decoder, in order, each one a
@@ -132,7 +139,7 @@ namespace simaai::neat::runtime {
 inline constexpr std::chrono::seconds kDataflowCameraOpenBudget{20};
 
 // The camera's RTSP session (media::RtspSession::open), opened before `deadline` with the chain's
-// options: connected, playing, its SPS read. The URL is read from the source node into the
+// options (its units stamped with `stream`): connected, playing, its SPS read. The URL is read from the source node into the
 // session's options, which are wiped when this returns, whatever it returns. Throws the build's
 // NeatError when the camera cannot be opened, in the form GStreamer's build gives the same failure
 // (its code, title, Stage, Source without credentials and actions; the Diagnostic ID names this
@@ -144,7 +151,7 @@ inline constexpr std::chrono::seconds kDataflowCameraOpenBudget{20};
 //                                   codec.invalid_h264_stream, dataflow.invalid_h264_stream
 simaai::dataflow::media::RtspSession
 open_dataflow_camera(const DataflowCameraConfig& camera,
-                     std::chrono::steady_clock::time_point deadline);
+                     std::chrono::steady_clock::time_point deadline, std::uint32_t stream = 0);
 
 // The build's error for a media Error of the camera (the table above; a lost connection, a
 // silent camera and anything else the runtime says: io.rtsp_connection_failed). Throws.

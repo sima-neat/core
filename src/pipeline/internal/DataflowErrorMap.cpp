@@ -57,9 +57,23 @@ Load load_of(const df::Error& e) noexcept {
 //                    Dataflow: misconfig.pipeline_shape.
 //   Unretired        a push whose device slot's write epoch could not end (the Run latches it:
 //                    DataflowRun.cpp, settle), or a lost device.
-//   Internal         origins Runner, Kernels, Codecs: infra.accelerator_execution_failed.
+//   Internal         origins Runner, Kernels: infra.accelerator_execution_failed.
+//   Origin Codecs (the camera's decoder): Internal, and InvalidArgument while the Run runs:
+//                    codec.decode_failed; ResourceExhausted (no decoder channel or codec memory):
+//                    resource.device_memory_exhausted; Unsupported (a size change) as above.
 DataflowErrorMapping row(const df::Error& e) noexcept {
   const Load load = load_of(e);
+  // The camera's decoder (soc::DecodeOp): a failure of the decoder is codec.decode_failed, as
+  // GStreamer's decoder element reports one; no codec memory or channel, the device's memory.
+  if (e.origin == df::Origin::Codecs) {
+    if (e.code == df::ErrorCode::Internal ||
+        (e.code == df::ErrorCode::InvalidArgument && e.phase == df::Phase::Process)) {
+      return {PullStatus::Error, error_codes::kDecodeFailed, true, true, ""};
+    }
+    if (e.code == df::ErrorCode::ResourceExhausted) {
+      return {PullStatus::Error, error_codes::kDeviceMemoryExhausted, true, true, ""};
+    }
+  }
   switch (e.code) {
   case df::ErrorCode::InvalidArgument:
     if (e.phase == df::Phase::Process) {
