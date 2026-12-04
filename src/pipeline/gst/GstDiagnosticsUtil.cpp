@@ -947,6 +947,28 @@ void throw_if_bus_error(GstElement* pipeline, const std::shared_ptr<DiagCtx>& di
   throw NeatError(message, std::move(rep));
 }
 
+void note_appsink_delivered(GstElement* pipeline) {
+  if (pipeline)
+    mark_appsink_delivered(pipeline);
+}
+
+void throw_if_decoder_pool_stalled(GstElement* pipeline, const std::shared_ptr<DiagCtx>& diag,
+                                   const char* where) {
+  if (!pipeline)
+    return;
+  GstMessage* stall = pop_error_for_decoder_pool_shortfall(pipeline);
+  if (!stall)
+    return;
+  GstBus* bus = gst_element_get_bus(pipeline);
+  if (!bus) {
+    gst_message_unref(stall);
+    return;
+  }
+  gst_bus_post(bus, stall);
+  gst_object_unref(bus);
+  throw_if_bus_error(pipeline, diag, where);
+}
+
 std::optional<GstSample*> try_pull_sample_sliced(GstElement* pipeline, GstElement* appsink,
                                                  int timeout_ms,
                                                  const std::shared_ptr<DiagCtx>& diag,
@@ -1002,7 +1024,7 @@ std::optional<GstSample*> try_pull_sample_sliced(GstElement* pipeline, GstElemen
     GstSample* s =
         gst_app_sink_try_pull_sample(GST_APP_SINK(appsink), (guint64)this_ms * GST_MSECOND);
     if (s) {
-      mark_appsink_delivered(pipeline);
+      note_appsink_delivered(pipeline);
       log_appsink_pull_state(appsink, s, where);
       log_appsink_last_sample(appsink, where);
       return s;
@@ -1012,16 +1034,7 @@ std::optional<GstSample*> try_pull_sample_sliced(GstElement* pipeline, GstElemen
     drain_bus(pipeline, diag, where, eos_seen);
     // Only a pull knows that nothing reached the appsink; a sink-only segment keeps the
     // decoder's warning as a warning.
-    if (GstMessage* stall = pop_error_for_decoder_pool_shortfall(pipeline)) {
-      GstBus* bus = gst_element_get_bus(pipeline);
-      if (bus) {
-        gst_bus_post(bus, stall);
-        gst_object_unref(bus);
-      } else {
-        gst_message_unref(stall);
-      }
-      throw_if_bus_error(pipeline, diag, where);
-    }
+    throw_if_decoder_pool_stalled(pipeline, diag, where);
 
     if (timeout_ms == 0) {
       maybe_log_caps("timeout=0");

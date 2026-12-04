@@ -64,6 +64,12 @@ void drain_bus(GstElement* pipeline, const std::shared_ptr<DiagCtx>& diag,
 void throw_if_bus_error(GstElement* pipeline, const std::shared_ptr<DiagCtx>& diag,
                         const char* where);
 
+// Decoder pool shortfall (#1562): every path that takes samples off the pipeline's appsink
+// records the delivery, and every empty poll checks whether a recorded shortfall became a stall.
+void note_appsink_delivered(GstElement* pipeline);
+void throw_if_decoder_pool_stalled(GstElement* pipeline, const std::shared_ptr<DiagCtx>& diag,
+                                   const char* where);
+
 // -----------------------------
 // Appsink polling helper
 // Returns a GstSample* that the caller must gst_sample_unref().
