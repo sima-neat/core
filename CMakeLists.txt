@@ -584,6 +584,13 @@ if (SIMANEAT_DATAFLOW_SOURCE_DIR)
   # (dataflow::runner_memory), the SoC operators (dataflow::soc, which need device memory: an MLA
   # port is a DMA-BUF) and, among them, soc::KernelOp.
   target_compile_definitions(sima_neat_objects PRIVATE SIMANEAT_WITH_DATAFLOW=1)
+  # The runtime's RTSP client and its camera operator (dataflow::media: media::RtspSession,
+  # media::RtspSource), in the runtime's library on every target: plain C++ over POSIX sockets. A
+  # runtime without it gives no target, and a camera graph on Dataflow is refused
+  # (DataflowMediaSource.cpp).
+  if (TARGET dataflow_media)
+    target_compile_definitions(sima_neat_objects PRIVATE SIMANEAT_WITH_DATAFLOW_MEDIA=1)
+  endif()
   if (TARGET dataflow_runner_memory)
     target_compile_definitions(sima_neat_objects PRIVATE SIMANEAT_WITH_DATAFLOW_DEVICE_MEMORY=1)
     if (TARGET dataflow_soc)
@@ -591,6 +598,15 @@ if (SIMANEAT_DATAFLOW_SOURCE_DIR)
       get_target_property(_simaneat_kernel_op dataflow_shared DATAFLOW_KERNEL_OP)
       if (_simaneat_kernel_op)
         target_compile_definitions(sima_neat_objects PRIVATE SIMANEAT_WITH_DATAFLOW_SOC_KERNELS=1)
+      endif()
+      # soc::DecodeOp, the camera's decoder: in the runtime's library where the runtime was built
+      # with the codec package (SimaCodecs, -DSimaCodecs_DIR=<codecs package>/usr/lib/
+      # aarch64-linux-gnu/cmake/SimaCodecs in a development tree). The runtime links or loads the
+      # codec library itself; Core names none of it. Absent: a camera graph's decoder is refused
+      # (DataflowMediaSource.cpp).
+      get_target_property(_simaneat_decode_op dataflow_shared DATAFLOW_DECODE_OP)
+      if (_simaneat_decode_op)
+        target_compile_definitions(sima_neat_objects PRIVATE SIMANEAT_WITH_DATAFLOW_SOC_DECODE=1)
       endif()
     endif()
   endif()
