@@ -9,6 +9,10 @@ SiMa.ai Neat Library 的版本資訊。
 
 ## 0.7.0 {#v070}
 
+### 影片輸入 {#v070-video-input}
+
+- `VideoInputGroup` / `groups.video_input` 現在會在建立群組時，以 `misconfig.option_out_of_range` 拒絕檔案無法滿足的 `demux_video_pad_index`，並在訊息中指出該選項：包括負的索引，或超出 MP4/MOV 檔案影片軌數的索引（訊息會說明檔案有幾個影片軌）。先前管線會在 `build()` 時以指向內部 queue 的 `runtime.element_failed` 失敗。檔案不存在的情況仍會在 `build()` 時回報為 `io.file_not_found`。
+
 ### 棄用項目 {#v070-deprecations}
 
 - C++ 和 PyNeat 的 `RunAdvancedOptions::prepare_output_cpu_visible` 已棄用，並將於 1.0 移除。請勿設定此欄位。Core 會在對應輸出張量時處理 CPU 存取所需的同步。
