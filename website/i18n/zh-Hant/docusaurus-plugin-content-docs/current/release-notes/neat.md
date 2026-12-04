@@ -11,7 +11,7 @@ SiMa.ai Neat Library 的版本資訊。
 
 ### 影片解碼 {#v070-decode}
 
-- 低於 H.264 串流層級所需的 `num_buffers` 不再無聲停滯。解碼器會保留你設定的數量並警告一次；Core 現在會印出該警告，若 3 秒內沒有解碼幀抵達，執行會以 `misconfig.option_out_of_range` 失敗，並指出 `num_buffers`、設定值、串流大小與串流所需的數量，因此 `pull` 會回報錯誤，而不是在 `last_error()` 為空的情況下逾時。將 `num_buffers` 保留為 `-1` 可依串流決定集區大小；`decoder_tuning=low-memory` 會降低需求但不會消除。
+- 低於 H.264 串流層級所需的 `num_buffers` 不再無聲停滯。解碼器會保留你設定的數量並警告一次；Core 現在會印出該警告，若解碼器已收下輸入幀卻在 3 秒內未輸出任何一幀，執行會以 `misconfig.option_out_of_range` 失敗，並指出 `num_buffers`、設定值、串流大小與串流所需的數量，因此 `pull` 會回報錯誤，而不是在 `last_error()` 為空的情況下逾時。將 `num_buffers` 保留為 `-1` 可依串流決定集區大小；`decoder_tuning=low-memory` 會降低需求但不會消除。
 
 ### 棄用項目 {#v070-deprecations}
 

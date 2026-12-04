@@ -184,8 +184,8 @@ the decoder policy. An explicit `num_buffers` must cover the stream's decoded
 picture buffer, which the H.264 level sets (at 1280x720, level 3.1 needs 5
 reference frames and level 5.2 needs 16), plus the pictures the decoder keeps in
 flight. Below that the decoder keeps the count you set and warns once; Core
-prints that warning, and if no decoded frame arrives within 3 seconds the run
-fails with `misconfig.option_out_of_range` naming `num_buffers`, the value set,
+prints that warning, and if the decoder has taken frames in but delivered none
+for 3 seconds the run fails with `misconfig.option_out_of_range` naming `num_buffers`, the value set,
 the stream size and the count the stream needs. `decoder_tuning=low-memory`
 lowers that count but does not remove it; leave `num_buffers` at `-1` unless
 you must cap memory.

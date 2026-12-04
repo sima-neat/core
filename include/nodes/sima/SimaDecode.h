@@ -45,8 +45,8 @@ struct SimaDecodeOptions {
                             ///< from the stream. An explicit count must cover the stream's
                             ///< decoded picture buffer (its H.264 level) plus the pictures the
                             ///< decoder keeps in flight; below that the decoder warns, and the
-                            ///< run fails with `misconfig.option_out_of_range` once no frame
-                            ///< arrives.
+                            ///< run fails with `misconfig.option_out_of_range` once it has
+                            ///< taken frames in and delivered none for 3 s.
   int input_buffers = -1;   ///< Decoder input buffer count override; `-1` = element default.
   std::string decoder_tuning; ///< Optional native decoder tuning. Canonical presets: "auto",
                               ///< "default", "low-memory" and "throughput-low-latency"; the

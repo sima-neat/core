@@ -11,7 +11,7 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 
 ### 비디오 디코딩 {#v070-decode}
 
-- H.264 스트림의 레벨에 필요한 것보다 작은 `num_buffers`가 더 이상 조용히 멈추지 않습니다. 디코더는 설정한 값을 유지하고 한 번 경고하며, Core는 이제 그 경고를 출력하고 3초 안에 디코딩된 프레임이 도착하지 않으면 `num_buffers`, 설정한 값, 스트림 크기, 스트림에 필요한 개수를 담은 `misconfig.option_out_of_range`로 실행을 실패시킵니다. 따라서 `pull`은 빈 `last_error()`와 함께 시간 초과되는 대신 오류를 보고합니다. 스트림에 맞게 풀 크기를 정하려면 `num_buffers`를 `-1`로 두세요. `decoder_tuning=low-memory`는 필요한 개수를 줄이지만 없애지는 않습니다.
+- H.264 스트림의 레벨에 필요한 것보다 작은 `num_buffers`가 더 이상 조용히 멈추지 않습니다. 디코더는 설정한 값을 유지하고 한 번 경고하며, Core는 이제 그 경고를 출력하고, 디코더가 프레임을 받아들였는데도 3초 동안 아무 프레임도 내보내지 않으면 `num_buffers`, 설정한 값, 스트림 크기, 스트림에 필요한 개수를 담은 `misconfig.option_out_of_range`로 실행을 실패시킵니다. 따라서 `pull`은 빈 `last_error()`와 함께 시간 초과되는 대신 오류를 보고합니다. 스트림에 맞게 풀 크기를 정하려면 `num_buffers`를 `-1`로 두세요. `decoder_tuning=low-memory`는 필요한 개수를 줄이지만 없애지는 않습니다.
 
 ### 사용 중단 예정 {#v070-deprecations}
 
