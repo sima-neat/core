@@ -312,6 +312,43 @@ void runner_try_push_preserves_policy_and_ownership(simaai::neat::OverflowPolicy
   runner.close();
 }
 
+// A tensor-mode Runner from Model::build knows its ingress count, so a TensorList with an extra
+// tensor must be refused like Model::build refuses it, and the Runner must stay usable.
+void runner_rejects_extra_tensor_inputs() {
+  using namespace simaai::neat;
+  InputOptions input;
+  input.payload_type = PayloadType::Tensor;
+  input.format = FormatTag::FP32;
+  input.memory_policy = InputMemoryPolicy::SystemMemory;
+  Graph graph;
+  graph.add(nodes::Input(input));
+  graph.add(nodes::Output(OutputOptions::EveryFrame(8)));
+  const Tensor tensor = Tensor::from_vector(std::vector<float>{1.0f, 2.0f}, {2}, TensorMemory::CPU);
+  Model::Runner runner(graph.build(TensorList{tensor}), input, {"ifm0"});
+
+  const auto require_count_error = [](const std::string& api, auto&& call) {
+    bool rejected = false;
+    try {
+      call();
+    } catch (const NeatError& error) {
+      require(error.report().error_code == error_codes::kInputShape &&
+                  std::string(error.what()).find("expected exactly 1 ingress tensor inputs") !=
+                      std::string::npos,
+              api + " must report the ingress count: " + error.what());
+      rejected = true;
+    }
+    require(rejected, api + " must reject two tensors for one ingress");
+  };
+  const TensorList extra{tensor, tensor};
+  require_count_error("Runner::run", [&] { (void)runner.run(extra, 2000); });
+  require_count_error("Runner::push", [&] { (void)runner.push(extra); });
+  require_count_error("Runner::try_push", [&] { (void)runner.try_push(extra); });
+
+  require(runner.run(TensorList{tensor}, 2000).size() == 1,
+          "Runner must accept a valid input after an extra-input rejection");
+  runner.close();
+}
+
 enum class Topology { Linear, DirectFanout, QueuedFanout };
 
 void named_input_backpressure(simaai::neat::OverflowPolicy policy, Topology topology) {
@@ -416,4 +453,5 @@ RUN_TEST("unit_run_overflow_policy_parity_test", ([] {
                runner_try_push_preserves_policy_and_ownership(policy, tensor_list);
              }
            }
+           runner_rejects_extra_tensor_inputs();
          }));
