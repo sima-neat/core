@@ -293,7 +293,18 @@ bool push_graph_samples_to_endpoint(runtime::RunCore& core, const runtime::Endpo
     for (const auto& msg : msgs)
       pipeline_internal::validate_ordered_public_input(*segment->public_input_contract, msg);
   }
-  // Check every sample before queuing any, so a refused batch leaves nothing queued.
+  if (!core.graph_begin_public_push()) {
+    core.push_refused_after_close = true;
+    return false;
+  }
+  struct PublicPushGuard {
+    runtime::RunCore& core;
+    ~PublicPushGuard() {
+      core.graph_end_public_push();
+    }
+  } public_push_guard{core};
+
+  // Reject invalid items before queuing any part of the batch.
   for (const auto& msg : msgs) {
     if (segment) {
       // Routed items have already been checked against their original source
@@ -314,16 +325,6 @@ bool push_graph_samples_to_endpoint(runtime::RunCore& core, const runtime::Endpo
     }
     enforce_public_sample_push_transferable(msg, "Run::push");
   }
-  if (!core.graph_begin_public_push()) {
-    core.push_refused_after_close = true;
-    return false;
-  }
-  struct PublicPushGuard {
-    runtime::RunCore& core;
-    ~PublicPushGuard() {
-      core.graph_end_public_push();
-    }
-  } public_push_guard{core};
 
   for (const auto& msg : msgs) {
     Sample stamped = stamp_public_graph_ingress_sample(core, msg, endpoint_name);

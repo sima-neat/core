@@ -182,9 +182,29 @@ void named_input_seed_capacity() {
   run.stop();
 }
 
+void named_input_closed_capacity() {
+  InputOptions options;
+  options.payload_type = PayloadType::Image;
+  options.format = FormatTag::RGB;
+  options.memory_policy = InputMemoryPolicy::SystemMemory;
+  options.max_width = 64;
+  Graph graph;
+  graph.add(nodes::Input("in", options));
+  graph.add(nodes::Output());
+  Run run = graph.build(TensorList{make_color_tensor(64, 48, ImageSpec::PixelFormat::RGB)});
+  const TensorList oversized{make_color_tensor(65, 48, ImageSpec::PixelFormat::RGB)};
+  require_neat_error([&] { run.push("in", oversized); }, error_codes::kInputCapacity);
+  run.close_input();
+  require(!run.push("in", oversized), "push should return false after close_input");
+  require(!run.try_push("in", oversized), "try_push should return false after close_input");
+  require_contains(run.last_error(), "input is closed", "late push should explain refusal");
+  run.stop();
+}
+
 } // namespace
 RUN_TEST("unit_input_metadata_admission_test", ([] {
            queue_contract();
            aggregate_queue_contract();
            named_input_seed_capacity();
+           named_input_closed_capacity();
          }));
