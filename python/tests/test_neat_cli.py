@@ -1222,6 +1222,85 @@ def test_update_channel_and_tag_override_core_only(tmp_path: Path) -> None:
     )
 
 
+@pytest.mark.parametrize("component", ["--core-only", "--insight-only"])
+def test_update_tag_without_metadata_is_refused_before_the_plan(tmp_path: Path, component: str) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    make_curl(bin_dir)
+    calls = tmp_path / "calls.log"
+    write_exe(bin_dir / "sima-cli", f'#!/usr/bin/env bash\necho "sima-cli $*" >> "{calls}"\n')
+    make_insight_admin(bin_dir, calls=calls)
+    env = base_env(tmp_path, bin_dir)
+    write_exe(
+        bin_dir / "dpkg-query",
+        """\
+        #!/usr/bin/env bash
+        case "${@: -1}" in
+          sima-neat) printf 'installed 0.0.0+main-1111111' ;;
+          *) exit 1 ;;
+        esac
+        """,
+    )
+
+    proc = run_neat(tmp_path, ["update", "--yes", component, "--tag", "0000000", "--color=never"], env)
+
+    assert proc.returncode != 0
+    assert "Update Plan" not in proc.stdout
+    assert "/main/0000000/metadata" in proc.stderr
+    assert "unexpected curl url" in proc.stderr
+    call_text = calls.read_text(encoding="utf-8") if calls.exists() else ""
+    assert "sima-cli install" not in call_text
+    assert "insight-admin update" not in call_text
+
+
+@pytest.mark.parametrize("body", ["", "  \\t", "\\n\\n", "{}"])
+@pytest.mark.parametrize("component", ["--core-only", "--insight-only"])
+def test_update_tag_with_empty_metadata_is_refused_before_the_plan(
+    tmp_path: Path, component: str, body: str
+) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    write_exe(
+        bin_dir / "curl",
+        f"""\
+        #!/usr/bin/env bash
+        case "${{@: -1}}" in
+          */main/0000000/metadata*) printf '%b' '{body}' ;;
+          *) echo "unexpected curl url: ${{@: -1}}" >&2; exit 22 ;;
+        esac
+        """,
+    )
+    calls = tmp_path / "calls.log"
+    write_exe(bin_dir / "sima-cli", f'#!/usr/bin/env bash\necho "sima-cli $*" >> "{calls}"\n')
+    make_insight_admin(bin_dir, calls=calls)
+    env = base_env(tmp_path, bin_dir)
+
+    proc = run_neat(tmp_path, ["update", "--yes", component, "--tag", "0000000", "--color=never"], env)
+
+    assert proc.returncode != 0
+    assert "Update Plan" not in proc.stdout
+    assert "/main/0000000/metadata" in proc.stderr
+    assert "returned no version" in proc.stderr
+    call_text = calls.read_text(encoding="utf-8") if calls.exists() else ""
+    assert "sima-cli install" not in call_text
+    assert "insight-admin update" not in call_text
+
+
+def test_update_tag_requires_one_component(tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    curl_log = tmp_path / "curl.log"
+    make_curl(bin_dir, log_path=curl_log)
+    env = base_env(tmp_path, bin_dir)
+
+    proc = run_neat(tmp_path, ["update", "--yes", "--tag", "abcdef0", "--color=never"], env)
+
+    assert proc.returncode != 0
+    assert "--tag requires --core-only or --insight-only" in proc.stderr
+    assert "Update Plan" not in proc.stdout
+    assert not curl_log.exists()
+
+
 def test_vulcan_buildinfo_selects_core_update_environment(tmp_path: Path) -> None:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
