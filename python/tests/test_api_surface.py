@@ -2271,6 +2271,13 @@ def test_video_input_rejects_demux_video_pad_index_the_file_lacks(tmp_path):
   with pytest.raises(pyneat.NeatError, match='2 video tracks'):
     pyneat.groups.video_input(options)
 
+  # A track with another handler (auxv) may still be exposed as video, so the count is unknown.
+  auxiliary = tmp_path / 'auxiliary_video.mp4'
+  auxiliary.write_bytes(_iso_bmff_file([b'vide', b'auxv']))
+  options.path = str(auxiliary)
+  options.demux_video_pad_index = 1
+  assert '.video_1' in pyneat.groups.video_input(options).describe_backend()
+
   # A QuickTime compressed movie header hides the tracks from the scan; qtdemux expands it, so
   # the count stays unknown and the index is left to the demuxer.
   compressed = tmp_path / 'compressed_header.mov'

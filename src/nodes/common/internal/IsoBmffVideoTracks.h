@@ -17,8 +17,9 @@
 namespace simaai::neat::nodes::internal {
 
 /// Number of `vide` tracks under the file's `moov` box, or `std::nullopt` when the count cannot
-/// be established: the file cannot be read, it has no `moov` box, or that box holds a QuickTime
-/// compressed movie header (`cmov`) whose tracks only `qtdemux` can expand.
+/// be established: the file cannot be read, it has no `moov` box, that box holds a QuickTime
+/// compressed movie header (`cmov`) whose tracks only `qtdemux` can expand, or a track has a
+/// handler other than `vide` and `soun`, which `qtdemux` may still expose as video.
 ///
 /// The count is an upper bound of the `video_<n>` pads `qtdemux` exposes: the demuxer may skip
 /// a track (a short preview track, for one) but never adds one. An index at or past the count

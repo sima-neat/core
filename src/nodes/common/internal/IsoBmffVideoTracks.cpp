@@ -86,17 +86,18 @@ void for_each_box(std::istream& in, std::uint64_t begin, std::uint64_t end, Visi
 
 // `hdlr` is a FullBox: version(1) flags(3), then pre_defined (ISO) or component_type (QuickTime)
 // (4) and the handler type (4). Both layouts keep the handler type at the same offset.
-bool is_video_handler(std::istream& in, const Box& hdlr) {
+std::string handler_type(std::istream& in, const Box& hdlr) {
   unsigned char fields[12];
   if (hdlr.end - hdlr.payload_begin < sizeof fields ||
       !read_at(in, hdlr.payload_begin, fields, sizeof fields)) {
-    return false;
+    return {};
   }
-  return std::string(reinterpret_cast<const char*>(fields + 8), 4) == "vide";
+  return std::string(reinterpret_cast<const char*>(fields + 8), 4);
 }
 
-bool trak_is_video(std::istream& in, const Box& trak) {
-  bool video = false;
+// The trak's `mdia/hdlr` handler type, or empty when it has none.
+std::string trak_handler(std::istream& in, const Box& trak) {
+  std::string handler;
   for_each_box(in, trak.payload_begin, trak.end, [&](const Box& child) {
     if (child.type != "mdia") {
       return true;
@@ -105,12 +106,12 @@ bool trak_is_video(std::istream& in, const Box& trak) {
       if (grandchild.type != "hdlr") {
         return true;
       }
-      video = is_video_handler(in, grandchild);
+      handler = handler_type(in, grandchild);
       return false;
     });
     return false;
   });
-  return video;
+  return handler;
 }
 
 } // namespace
@@ -122,21 +123,30 @@ std::optional<int> count_iso_bmff_video_tracks(std::istream& in, std::uint64_t s
       return true; // ftyp, mdat, free, ...: only the header is read, then skipped.
     }
     int video_tracks = 0;
-    bool compressed_header = false;
+    bool unknown = false;
     for_each_box(in, box.payload_begin, box.end, [&](const Box& child) {
       if (child.type == "cmov") {
         // QuickTime stores the whole movie header zlib-compressed here, so the traks are not
         // readable in place. qtdemux decompresses it and plays the file, so leave the count
         // unknown rather than reporting zero tracks.
-        compressed_header = true;
+        unknown = true;
         return false;
       }
-      if (child.type == "trak" && trak_is_video(in, child)) {
-        ++video_tracks;
+      if (child.type == "trak") {
+        // qtdemux exposes `vide` tracks as video pads, and may also expose a track with another
+        // handler (`auxv`, for one) when its sample description yields video caps. Only `vide`
+        // and `soun` are certain, so any other handler leaves the count unknown.
+        const std::string handler = trak_handler(in, child);
+        if (handler == "vide") {
+          ++video_tracks;
+        } else if (handler != "soun") {
+          unknown = true;
+          return false;
+        }
       }
       return true;
     });
-    if (!compressed_header) {
+    if (!unknown) {
       count = video_tracks;
     }
     return false;

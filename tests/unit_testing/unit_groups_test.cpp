@@ -306,6 +306,13 @@ int main(int argc, char** argv) {
       require_contains(VideoInputGroup(video_options(two_videos, 1)).describe_backend(), ".video_1",
                        "pad 1 of a two-track file must be accepted");
 
+      // A track with another handler may still be exposed as video by qtdemux, so the count
+      // is unknown and pad 1 is the demuxer's to accept.
+      const fs::path auxiliary =
+          write_file(dir / "auxiliary_video.mp4", iso_file({"vide", "auxv"}));
+      require_contains(VideoInputGroup(video_options(auxiliary, 1)).describe_backend(), ".video_1",
+                       "a non-vide visual track must not make the count refuse a pad");
+
       // A QuickTime compressed movie header hides the traks from this scan, and qtdemux still
       // expands and plays it, so the count stays unknown and the index is left to the demuxer.
       const fs::path compressed = write_file(
