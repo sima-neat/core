@@ -500,6 +500,7 @@ set(UNIT_TESTS
   unit_graph_stamp_frame_id_test
   unit_graph_backpressure_timeout_test
   unit_graph_run_option_validation_test
+  unit_graph_rtsp_port_range_test
   unit_fused_realtime_fast_path_options_test
   unit_owned_output_storage_test
   unit_public_output_appsink_contract_test
@@ -516,6 +517,7 @@ set(UNIT_TESTS
   unit_gst_init_guard_test
   unit_gst_launch_bindings_test
   unit_gst_parse_launch_audit_test
+  unit_gst_stdio_filter_long_line_test
   unit_gst_video_meta_test
   unit_latest_mux_credit_test
   unit_launch_validation_integration_test
