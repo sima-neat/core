@@ -9,6 +9,14 @@ sidebar_position: 3
 
 ## 0.7.0 {#v070}
 
+### Несумісні зміни {#v070-breaking}
+
+- C++ ABI Neat Library тепер має версію 8 (`libsima_neat.so.8`). До `OutputOptions` і `Model::RouteOptions` додано поля. Перезберіть застосунки C++, плагіни та прив’язки Python з відповідними заголовками й пакетами середовища виконання.
+
+### Розміщення виходів {#v070-output-placement}
+
+- Щоб виділити вихідний тензор у пам’яті, доступній DSP (CMA на Modalix), задайте `OutputOptions::placement` значення `OutputPlacement::DSP`. Параметр `Model::RouteOptions::output` також керує буферизацією, відкиданням кадрів і синхронізацією з годинником.
+
 ### Застарілі API {#v070-deprecations}
 
 - Поле `RunAdvancedOptions::prepare_output_cpu_visible` у C++ і PyNeat застаріло. Його вилучать у версії 1.0. Залишайте це поле без налаштування. Core забезпечує видимість даних для CPU під час відображення вихідних тензорів у пам’ять.
@@ -99,7 +107,7 @@ sidebar_position: 3
 
 | Випуск | ABI C++ | Сумісна версія Palette SDK | Примітки |
 | --- | --- | --- | --- |
-| 0.7.0 | — | — | У розробці. |
+| 0.7.0 | 8 | — | У розробці. |
 | 0.6.2 | 7 | 3.0.0.2 | [Neat Library 0.6.2](https://github.com/sima-neat/core/releases/tag/v0.6.2) |
 | 0.6.1 | 6 | 3.0.0.1 | [Neat Library 0.6.1](https://github.com/sima-neat/core/releases/tag/v0.6.1) |
 | 0.6.0 | 6 | 3.0.0.0 | [Neat Library 0.6.0](https://github.com/sima-neat/core/releases/tag/v0.6.0) |
