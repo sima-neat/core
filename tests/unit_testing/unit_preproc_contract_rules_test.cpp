@@ -1038,6 +1038,10 @@ RUN_TEST(
         const OutputSpec out = node.output_spec(make_rgb_input_spec(1280, 720));
         require(out.width == 1280 && out.height == 720,
                 "default standalone Preproc keeps the upstream geometry");
+        require(out.media_type == "application/vnd.simaai.tensor" && out.dtype == "BFloat16",
+                "default standalone Preproc must publish the BF16 tensor it emits");
+        require(out.byte_size == std::size_t{1280} * 720 * 3 * 2,
+                "default standalone Preproc byte size must count two bytes per element");
         require(node.options().output_dtype == "EVXX_BFLOAT16",
                 "default standalone Preproc output dtype must resolve to the BF16 kernel token");
         require(!node.options().has_slice_shape(),

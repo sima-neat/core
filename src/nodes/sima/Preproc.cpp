@@ -863,7 +863,9 @@ std::vector<std::string> Preproc::element_names(int node_index) const {
 }
 
 OutputSpec Preproc::output_spec(const OutputSpec& input) const {
-  if ((!config_holder_ || !config_holder_->has_config) && !opt_.model_managed_contract) {
+  const bool standalone =
+      (!config_holder_ || !config_holder_->has_config) && !opt_.model_managed_contract;
+  if (standalone) {
     InputContract contract;
     contract.media_type = input.media_type;
     contract.format = input.format;
@@ -879,7 +881,13 @@ OutputSpec Preproc::output_spec(const OutputSpec& input) const {
   }
   OutputSpec out;
   const auto* image_policy = internal::ImageTransformAccess::policy(*this);
-  const bool tensor_output = image_policy && !image_policy->raw_output();
+  // A standalone Preproc writing BF16 (the default) emits a tensor, not 8-bit raw video: publish
+  // that dtype so builder-time caps and the derived input contract forwarded downstream size the
+  // buffer at two bytes per element. 8-bit output keeps its raw-video description.
+  const std::string dtype_token = upper_copy(opt_.output_dtype);
+  const bool bf16_output = standalone && (dtype_token == "EVXX_BFLOAT16" ||
+                                          dtype_token == "BFLOAT16" || dtype_token == "BF16");
+  const bool tensor_output = (image_policy && !image_policy->raw_output()) || bf16_output;
   out.media_type = tensor_output ? "application/vnd.simaai.tensor" : "video/x-raw";
   out.format = tensor_output ? "BF16" : upper_copy(opt_.output_img_type);
   out.width = (opt_.output_width() > 0) ? opt_.output_width() : opt_.input_width();
