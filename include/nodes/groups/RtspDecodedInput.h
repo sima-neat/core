@@ -85,6 +85,8 @@ struct RtspDecodedInputOptions {
   int dec_height = -1;         ///< Decoded frame height override; `-1` = upstream-defined.
   int dec_fps = -1; ///< Decoded frame rate override; for MJPEG also a missing-caps FPS fallback.
   int num_buffers = -1; ///< Decoder output buffer pool size override; `-1` = element default.
+                        ///< Same contract as `SimaDecodeOptions::num_buffers`: cover the
+                        ///< stream's decoded picture buffer, or the run fails.
   int source_fps = -1;  ///< Declared source stream FPS; feeds source caps and decoder FPS when set.
   bool use_videorate = false; ///< Insert `videorate` after decode to enforce an output FPS.
   int video_rate_fps = -1; ///< FPS requested from `videorate`; `-1` = use the resolved source FPS.

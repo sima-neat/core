@@ -734,7 +734,7 @@ RTSP デコード入力グループは、C++ と Python で同じデコーダー
 | `RtspDecodedInputOptions` フィールド | デフォルト | 用途 |
 | --- | --- | --- |
 | `decoder_input_buffers` | `-1` | 圧縮入力バッファー数。未設定ならランタイムのデフォルトを使用します。 |
-| `num_buffers` | `-1` | デコード出力プール数。未設定なら自動設定します。 |
+| `num_buffers` | `-1` | デコード出力プール数。未設定なら自動設定します。 明示的な値は、ストリームのデコード済みピクチャバッファー（H.264 レベルで決まる）にデコーダーの処理中ピクチャ数を加えた値を満たす必要があり、満たさない場合はデコーダーが停止した時点で実行が `misconfig.option_out_of_range` で失敗します。 |
 | `decoder_tuning` | `""` | `throughput-low-latency` などの任意のデコーダープリセット。 |
 | `decoder_memory_opt` | `false` | 従来のメモリプリセット。明示的な `decoder_tuning` が優先されます。 |
 

@@ -3,6 +3,7 @@
 #endif
 
 #include "gst/GstBusWatch.h"
+#include "gst/GstInit.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/NeatError.h"
 #include "pipeline/gst/InputStreamInternal.h"
@@ -14,9 +15,11 @@
 #include "test_main.h"
 #include "test_utils.h"
 
+#include <gst/app/gstappsrc.h>
 #include <gst/gst.h>
 
 #include <chrono>
+#include <cstdlib>
 #include <string>
 #include <thread>
 #include <utility>
@@ -65,14 +68,110 @@ void require_drain_keeps_bus_error() {
 
 } // namespace
 
+constexpr const char* kPoolShortfallWarning =
+    "num-buffers=8 is below the decoder's recommended 22 for this 1280x720 stream; a smaller "
+    "zero-copy pool can stop output without an error. Unset num-buffers to use the recommendation.";
+
+// appsrc -> appsink, built like the other DevKit-run fixtures (no parse_launch). The appsink
+// stands in for the decoder as the warning's source.
+struct ShortfallFixture {
+  GstElement* pipeline = nullptr;
+  GstElement* appsrc = nullptr;
+  GstElement* appsink = nullptr;
+
+  explicit ShortfallFixture(const char* where) {
+    pipeline = gst_pipeline_new(where);
+    appsrc = gst_element_factory_make("appsrc", "src");
+    appsink = gst_element_factory_make("appsink", "n9_decoder");
+    require(pipeline && appsrc && appsink,
+            std::string(where) + ": failed to create appsrc/appsink fixture");
+    g_object_set(appsrc, "is-live", TRUE, "format", GST_FORMAT_TIME, nullptr);
+    g_object_set(appsink, "sync", FALSE, nullptr);
+    gst_bin_add_many(GST_BIN(pipeline), appsrc, appsink, nullptr);
+    require(gst_element_link(appsrc, appsink), std::string(where) + ": failed to link fixture");
+    gst_object_ref(appsrc);
+    gst_object_ref(appsink);
+    require(gst_element_set_state(pipeline, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
+            std::string(where) + ": fixture did not start");
+  }
+
+  // The warning neatdecoder posts for an explicit count below the recommendation.
+  void post_warning() const {
+    GError* warn =
+        g_error_new_literal(GST_RESOURCE_ERROR, GST_RESOURCE_ERROR_SETTINGS, kPoolShortfallWarning);
+    require(gst_element_post_message(
+                appsink, gst_message_new_warning(GST_OBJECT(appsink), warn,
+                                                 "policy=explicit count=8 recommended=22")),
+            "posting the decoder warning failed");
+    g_error_free(warn);
+  }
+
+  ~ShortfallFixture() {
+    if (pipeline)
+      gst_element_set_state(pipeline, GST_STATE_NULL);
+    if (appsrc)
+      gst_object_unref(appsrc);
+    if (appsink)
+      gst_object_unref(appsink);
+    if (pipeline)
+      gst_object_unref(pipeline);
+  }
+};
+
+// #1562: neatdecoder keeps an explicit num-buffers below the stream's need and only WARNs. Core
+// raises that as the run's error only with evidence the decoder is blocked on its output pool:
+// compressed frames accepted and nothing delivered for the stall window. This fixture's stand-in
+// decoder reports no accepted input, like a live source still waiting for an IDR after the SPS,
+// so the warning must stay a warning and the pull must keep timing out quietly. The escalation
+// itself runs against the real decoder in the DevKit pytest.
+void require_decoder_pool_shortfall_waits_for_input_evidence() {
+  using namespace simaai::neat;
+  setenv("SIMA_DECODER_POOL_STALL_MS", "300", 1);
+  auto diag = std::make_shared<DiagCtx>();
+  ShortfallFixture fixture("shortfall_no_input");
+  fixture.post_warning();
+  auto none = pipeline_internal::try_pull_sample_sliced(fixture.pipeline, fixture.appsink, 1500,
+                                                        diag, "shortfall_no_input");
+  require(!none.has_value(), "a shortfall warning with no accepted input must stay a warning");
+
+  // A delivered frame keeps it quiet as well, whether it came before or after the warning.
+  require(gst_app_src_push_buffer(GST_APP_SRC(fixture.appsrc),
+                                  gst_buffer_new_allocate(nullptr, 16, nullptr)) == GST_FLOW_OK,
+          "pushing the delivered frame failed");
+  auto delivered = pipeline_internal::try_pull_sample_sliced(fixture.pipeline, fixture.appsink,
+                                                             1000, diag, "shortfall_delivered");
+  require(delivered.has_value() && *delivered, "the pushed frame must reach the appsink");
+  gst_sample_unref(*delivered);
+  auto later = pipeline_internal::try_pull_sample_sliced(fixture.pipeline, fixture.appsink, 800,
+                                                         diag, "shortfall_after_delivery");
+  require(!later.has_value(), "with a frame delivered, a later pull must time out quietly");
+  unsetenv("SIMA_DECODER_POOL_STALL_MS");
+}
+
 RUN_TEST(
     "unit_gst_error_normalizer_test", ([] {
       using namespace simaai::neat;
       using namespace simaai::neat::pipeline_internal;
 
-      gst_init(nullptr, nullptr);
+      gst_init_once();
 
       require_drain_keeps_bus_error();
+      require_decoder_pool_shortfall_waits_for_input_evidence();
+
+      {
+        // #1562: the decoder's num-buffers shortfall, as the plugin words it.
+        const NormalizedDiagnostic diagnostic =
+            classify_gst_error(raw_error("neatdecoder", "gst-resource-error-quark",
+                                         GST_RESOURCE_ERROR_SETTINGS, kPoolShortfallWarning));
+        require_code(diagnostic, error_codes::kOptionOutOfRange);
+        require(diagnostic.diagnostic_id == kDecoderOutputPoolBelowRecommendationId,
+                "decoder pool shortfall must use its own diagnostic id");
+        const auto text = render_diagnostic_body(diagnostic, false);
+        require_contains(text, "num_buffers", "shortfall diagnostic must name the Neat option");
+        require_contains(text, "22", "shortfall diagnostic must carry the needed count");
+        require_contains(text, "1280x720", "shortfall diagnostic must carry the stream size");
+        require_contains(text, "low-memory", "shortfall diagnostic must mention the tuning");
+      }
 
       // The plugin wire record and cold graph preparation use the same canonical
       // fields. Human prose must not affect classification or erase the cause.

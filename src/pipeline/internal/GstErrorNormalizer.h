@@ -40,7 +40,15 @@ struct NormalizedDiagnostic {
   RawGstError raw;
 };
 
+/// Diagnostic id of a decoder whose explicit `num-buffers` is below the output count the
+/// stream needs. The plugin posts it as a WARNING; Core raises it as the run's error once the
+/// decoder has delivered nothing since (see GstDiagnosticsUtil).
+inline constexpr const char* kDecoderOutputPoolBelowRecommendationId =
+    "neatdecoder.output_pool_below_recommendation";
+
 RawGstError parse_gst_error_message(GstMessage* message);
+/// Same fields for a GST_MESSAGE_WARNING.
+RawGstError parse_gst_warning_message(GstMessage* message);
 /// Remove credentials without truncating report-facing pipeline or diagnostic text.
 std::string redact_gst_credentials(std::string text);
 std::string sanitize_gst_diagnostic_text(std::string text);
