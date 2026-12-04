@@ -153,6 +153,19 @@ simaai::dataflow::media::RtspSession
 open_dataflow_camera(const DataflowCameraConfig& camera,
                      std::chrono::steady_clock::time_point deadline, std::uint32_t stream = 0);
 
+// What a camera Run's pull returns for a runtime Error, and with PullStatus::Error its PullError
+// (`out`), naming `where`. An error media::failure_of names is the camera's own and never the pull's
+// deadline: a lost or silent camera, or one that cannot be reached, io.rtsp_connection_failed
+// (DECISIONS.md 37: GStreamer gives a plain Closed); a stream that is not H.264 or has no keyframe,
+// codec.invalid_h264_stream; the stream's end, Closed. Any other error is the table's row
+// (DataflowErrorMap.h): the pull's own deadline Timeout, a closed Fetch Closed; a frame size that
+// changed mid-stream (the decoder's Unsupported) the one not-carried form naming the GStreamer
+// backend and the `width` x `height` the Run was built for; the decoder's failures
+// codec.decode_failed; the rest the row's code.
+PullStatus dataflow_camera_pull_failure(const simaai::dataflow::Error& error, std::uint32_t width,
+                                        std::uint32_t height, const std::string& where,
+                                        PullError& out);
+
 // The build's error for a media Error of the camera (the table above; a lost connection, a
 // silent camera and anything else the runtime says: io.rtsp_connection_failed). Throws.
 [[noreturn]] void throw_dataflow_camera_error(const DataflowCameraConfig& camera,

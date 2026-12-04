@@ -769,6 +769,7 @@ if (TARGET dataflow_media AND
   add_pipeline_test(unit_dataflow_camera_open_test
     ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_dataflow_camera_open_test.cpp
     ${PROJECT_SOURCE_DIR}/src/pipeline/runtime/DataflowMediaSource.cpp
+    ${PROJECT_SOURCE_DIR}/src/pipeline/internal/DataflowErrorMap.cpp
   )
   target_compile_definitions(unit_dataflow_camera_open_test PRIVATE
     SIMANEAT_WITH_DATAFLOW=1 SIMANEAT_WITH_DATAFLOW_MEDIA=1)

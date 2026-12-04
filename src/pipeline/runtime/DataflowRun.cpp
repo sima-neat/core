@@ -1095,12 +1095,12 @@ private:
     df::Result<df::Message> pulled = camera_->session->pull(
         df::FetchRef{df::OperatorRef<df::Fetch>{camera_->fetch}}, deadline_after(timeout_ms));
     if (const df::Error* error = df::failure(pulled)) {
-      const pipeline_internal::DataflowErrorMapping mapping =
-          pipeline_internal::map_dataflow_error(*error);
-      if (mapping.status == PullStatus::Timeout) {
+      PullError failed;
+      switch (dataflow_camera_pull_failure(*error, camera_->frame.width, camera_->frame.height,
+                                           where(), failed)) {
+      case PullStatus::Timeout:
         return timed_out(timeout_ms, where(), err);
-      }
-      if (mapping.status == PullStatus::Closed) {
+      case PullStatus::Closed: {
         // The camera ended its stream and every frame was pulled: the Run stops itself, as
         // GStreamer's Run does at its end of stream.
         const PullStatus status = closed(o, where(), err);
@@ -1109,13 +1109,14 @@ private:
         }
         return status;
       }
-      PullError latched;
-      dataflow_camera_pull_error(*camera_, *error, where(), latched);
+      default:
+        break;
+      }
       if (err) {
-        *err = latched;
+        *err = failed;
       }
       std::lock_guard<std::mutex> lock(error_mu_);
-      last_error_ = std::move(latched);
+      last_error_ = std::move(failed);
       return PullStatus::Error;
     }
     df::Message message = std::get<df::Message>(std::move(pulled));

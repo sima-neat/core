@@ -12,6 +12,12 @@
 //   missing      the camera asks for credentials the URL does not give: io.open
 //   no H.264     the SDP has no H.264 video: codec.invalid_h264_stream
 //   opened       a camera that plays: the session's description; the options' stated size against it
+//   pull errors  what a camera Run's pull returns for each runtime Error it can meet
+//                (dataflow_camera_pull_failure): a silent camera (the runtime's code for it is
+//                Timeout, as a pull's deadline is) and a lost one are io.rtsp_connection_failed, a
+//                stream without a keyframe codec.invalid_h264_stream, the pull's own deadline Timeout,
+//                a closed Fetch Closed, a mid-stream size change the not-carried form, a decoder
+//                failure codec.decode_failed
 //   export       the plan run_to_json and the run exports draw a camera Run's topology from names the
 //                source without its credentials (redact_dataflow_camera_plan)
 #include "nodes/io/RTSPInput.h"
@@ -24,6 +30,7 @@
 #include "test_main.h"
 #include "test_utils.h"
 
+#include "dataflow/media/fault.h"
 #include "support/rtsp_script_server.h"
 
 #include <arpa/inet.h>
@@ -226,6 +233,60 @@ RUN_TEST("unit_dataflow_camera_open_test", ([] {
                      "opened: the camera's own size, stated");
              std::cout << "[OK] opened: " << d.width << "x" << d.height << ", coded "
                        << d.coded_width << "x" << d.coded_height << "\n";
+           }
+           {
+             namespace rt = simaai::dataflow;
+             namespace m = simaai::dataflow::media;
+             struct Row {
+               const char* what;
+               rt::Error error;
+               PullStatus status;
+               std::string code;
+               std::string text;
+             };
+             rt::Error size = rt::make_error(rt::ErrorCode::Unsupported, rt::Phase::Process,
+                                             "DecodeOp: the camera's frame size changed");
+             size.origin = rt::Origin::Codecs;
+             rt::Error decoder = rt::make_error(rt::ErrorCode::Internal, rt::Phase::Process,
+                                                "DecodeOp: the decoder failed");
+             decoder.origin = rt::Origin::Codecs;
+             const Row rows[] = {
+                 {"a silent camera", m::make_fault_error(m::Fault::Silence, rt::Phase::Process),
+                  PullStatus::Error, error_codes::kRtspConnectionFailed,
+                  "Run::pull: Neat lost the connection to the RTSP source (RTSP: the source sent "
+                  "nothing for 20 s)"},
+                 {"a lost camera", m::make_fault_error(m::Fault::SessionLost, rt::Phase::Process),
+                  PullStatus::Error, error_codes::kRtspConnectionFailed,
+                  "Run::pull: Neat lost the connection to the RTSP source (RTSP: the connection to "
+                  "the source was lost)"},
+                 {"no keyframe", m::make_fault_error(m::Fault::NoKeyframe, rt::Phase::Process),
+                  PullStatus::Error, error_codes::kInvalidH264Stream,
+                  "Run::pull: RTSP: no H.264 keyframe arrived from the source in time"},
+                 {"the pull's deadline",
+                  rt::make_error(rt::ErrorCode::Timeout, rt::Phase::Process, "Fetch: deadline passed"),
+                  PullStatus::Timeout, "", ""},
+                 {"a closed Fetch",
+                  rt::make_error(rt::ErrorCode::Closed, rt::Phase::Process, "Fetch: closed"),
+                  PullStatus::Closed, "", ""},
+                 {"a size change", size, PullStatus::Error, error_codes::kPipelineShape,
+                  "Run::pull: the camera's stream is not carried by the Dataflow backend: its frame "
+                  "size changed mid-stream from the 1280x720 frames this Run was built for."},
+                 {"a decoder failure", decoder, PullStatus::Error, error_codes::kDecodeFailed,
+                  "Run::pull: DecodeOp: the decoder failed"},
+             };
+             for (const Row& row : rows) {
+               PullError out;
+               const PullStatus status =
+                   runtime::dataflow_camera_pull_failure(row.error, 1280, 720, "Run::pull", out);
+               require(status == row.status, std::string("pull errors: ") + row.what + ": status " +
+                                                 std::to_string(static_cast<int>(status)));
+               if (status == PullStatus::Error) {
+                 require(out.code == row.code && out.message.find(row.text) != std::string::npos,
+                         std::string("pull errors: ") + row.what + ": " + out.code + " " +
+                             out.message);
+               }
+             }
+             std::cout << "[OK] pull errors\n";
            }
            {
              const std::string url = "rtsp://" + userinfo() + "@127.0.0.1:8554/cam";

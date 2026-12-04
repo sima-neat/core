@@ -206,44 +206,6 @@ std::int64_t dataflow_camera_frame_duration(const DataflowCameraRun& run) noexce
              : static_cast<std::int64_t>(1'000'000'000'000ULL / run.framerate_milli);
 }
 
-void dataflow_camera_pull_error(const DataflowCameraRun& run, const df::Error& error,
-                                const std::string& where, PullError& out) {
-  namespace error_util = pipeline_internal::error_util;
-  const std::string message = error.message && *error.message ? error.message : "runtime error";
-  const auto set = [&](const char* code, const std::string& text, const std::string& hint) {
-    GraphReport report = error_util::make_report(code, text, {}, hint);
-    out.code = code;
-    out.message = error_util::decorate_error(code, report.repro_note);
-    out.report = std::move(report);
-  };
-  switch (media::failure_of(error)) {
-  case media::Failure::Lost:
-  case media::Failure::Connection:
-  case media::Failure::Credentials:
-    set(error_codes::kRtspConnectionFailed,
-        where + ": Neat lost the connection to the RTSP source (" + message + ")", {});
-    return;
-  case media::Failure::InvalidStream:
-    set(error_codes::kInvalidH264Stream, where + ": " + message, {});
-    return;
-  case media::Failure::Ended:
-  case media::Failure::None:
-    break;
-  }
-  if (error.origin == df::Origin::Codecs && error.code == df::ErrorCode::Unsupported) {
-    const pipeline_internal::DataflowNotCarried what{
-        error_codes::kPipelineShape, "the camera's stream",
-        "its frame size changed mid-stream from the " + std::to_string(run.frame.width) + "x" +
-            std::to_string(run.frame.height) + " frames this Run was built for"};
-    set(error_codes::kPipelineShape,
-        where + ": " + pipeline_internal::dataflow_not_carried_sentence(what) + ".",
-        pipeline_internal::dataflow_backend_action(pipeline_internal::DataflowRemedy::Backend));
-    return;
-  }
-  const pipeline_internal::DataflowErrorMapping mapping = pipeline_internal::map_dataflow_error(error);
-  set(mapping.code, pipeline_internal::dataflow_error_text(error, where), mapping.hint);
-}
-
 } // namespace simaai::neat::runtime
 
 #endif

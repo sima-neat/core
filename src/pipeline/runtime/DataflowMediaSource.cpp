@@ -12,6 +12,7 @@
 #include "nodes/sima/SimaDecode.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/NeatError.h"
+#include "pipeline/internal/DataflowErrorMap.h"
 #include "pipeline/internal/ErrorUtil.h"
 #include "pipeline/internal/CredentialRedaction.h"
 #include "pipeline/internal/PipelineBuild.h"
@@ -418,6 +419,48 @@ void throw_dataflow_camera_error(const DataflowCameraConfig& camera,
                 "path.",
                 "Check network reachability from the DevKit.",
                 "Verify credentials if the stream requires authentication."});
+}
+
+PullStatus dataflow_camera_pull_failure(const simaai::dataflow::Error& error, std::uint32_t width,
+                                        std::uint32_t height, const std::string& where,
+                                        PullError& out) {
+  namespace error_util = pipeline_internal::error_util;
+  const std::string message = error.message && *error.message ? error.message : "runtime error";
+  const auto set = [&](const char* code, const std::string& text, const std::string& hint) {
+    GraphReport report = error_util::make_report(code, text, {}, hint);
+    out.code = code;
+    out.message = error_util::decorate_error(code, report.repro_note);
+    out.report = std::move(report);
+    return PullStatus::Error;
+  };
+  switch (media::failure_of(error)) {
+  case media::Failure::Lost:
+  case media::Failure::Connection:
+  case media::Failure::Credentials:
+    return set(error_codes::kRtspConnectionFailed,
+               where + ": Neat lost the connection to the RTSP source (" + message + ")", {});
+  case media::Failure::InvalidStream:
+    return set(error_codes::kInvalidH264Stream, where + ": " + message, {});
+  case media::Failure::Ended:
+    return PullStatus::Closed;
+  case media::Failure::None:
+    break;
+  }
+  const pipeline_internal::DataflowErrorMapping mapping = pipeline_internal::map_dataflow_error(error);
+  if (mapping.status != PullStatus::Error) {
+    return mapping.status;
+  }
+  if (error.origin == simaai::dataflow::Origin::Codecs &&
+      error.code == simaai::dataflow::ErrorCode::Unsupported) {
+    const DataflowNotCarried what{
+        error_codes::kPipelineShape, "the camera's stream",
+        "its frame size changed mid-stream from the " + std::to_string(width) + "x" +
+            std::to_string(height) + " frames this Run was built for"};
+    return set(error_codes::kPipelineShape,
+               where + ": " + pipeline_internal::dataflow_not_carried_sentence(what) + ".",
+               pipeline_internal::dataflow_backend_action(pipeline_internal::DataflowRemedy::Backend));
+  }
+  return set(mapping.code, pipeline_internal::dataflow_error_text(error, where), mapping.hint);
 }
 
 media::RtspSession open_dataflow_camera(const DataflowCameraConfig& camera,

@@ -70,15 +70,6 @@ std::string dataflow_camera_caps(const DataflowCameraRun& run);
 // A frame's duration from the frame rate, ns; -1 when no rate is known.
 std::int64_t dataflow_camera_frame_duration(const DataflowCameraRun& run) noexcept;
 
-// What a pull says of a runtime Error of a camera's Run: its error_codes family and its text, which
-// names `where`. A lost or silent camera is io.rtsp_connection_failed (DECISIONS.md 37: GStreamer
-// gives a plain Closed); a stream that is not H.264 or has no keyframe, codec.invalid_h264_stream; a
-// frame size that changed mid-stream, the one not-carried form naming the GStreamer backend (the
-// size the build planned for in its fact); a decoder failure, codec.decode_failed (the table's
-// Codecs rows); anything else, the table's row (DataflowErrorMap.h).
-void dataflow_camera_pull_error(const DataflowCameraRun& run, const pipeline_internal::df::Error& error,
-                                const std::string& where, PullError& out);
-
 #pragma GCC visibility pop
 
 } // namespace simaai::neat::runtime
