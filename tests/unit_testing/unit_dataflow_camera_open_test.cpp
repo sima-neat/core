@@ -16,7 +16,8 @@
 //                (dataflow_camera_pull_failure): a silent camera (the runtime's code for it is
 //                Timeout, as a pull's deadline is) and a lost one are io.rtsp_connection_failed, a
 //                stream without a keyframe codec.invalid_h264_stream, the pull's own deadline Timeout,
-//                a closed Fetch Closed, a mid-stream size change the not-carried form, a decoder
+//                the stream's end Closed with io.source_ended, a mid-stream size change the
+//                not-carried form, a decoder
 //                failure codec.decode_failed
 //   export       the plan run_to_json and the run exports draw a camera Run's topology from names the
 //                source without its credentials (redact_dataflow_camera_plan)
@@ -265,9 +266,10 @@ RUN_TEST("unit_dataflow_camera_open_test", ([] {
                  {"the pull's deadline",
                   rt::make_error(rt::ErrorCode::Timeout, rt::Phase::Process, "Fetch: deadline passed"),
                   PullStatus::Timeout, "", ""},
-                 {"a closed Fetch",
+                 {"the stream's end (a closed Fetch)",
                   rt::make_error(rt::ErrorCode::Closed, rt::Phase::Process, "Fetch: closed"),
-                  PullStatus::Closed, "", ""},
+                  PullStatus::Closed, error_codes::kSourceEnded,
+                  "Run::pull: input source reached end of stream"},
                  {"a size change", size, PullStatus::Error, error_codes::kPipelineShape,
                   "Run::pull: the camera's stream is not carried by the Dataflow backend: its frame "
                   "size changed mid-stream from the 1280x720 frames this Run was built for."},
@@ -280,7 +282,7 @@ RUN_TEST("unit_dataflow_camera_open_test", ([] {
                    runtime::dataflow_camera_pull_failure(row.error, 1280, 720, "Run::pull", out);
                require(status == row.status, std::string("pull errors: ") + row.what + ": status " +
                                                  std::to_string(static_cast<int>(status)));
-               if (status == PullStatus::Error) {
+               if (status == PullStatus::Error || status == PullStatus::Closed) {
                  require(out.code == row.code && out.message.find(row.text) != std::string::npos,
                          std::string("pull errors: ") + row.what + ": " + out.code + " " +
                              out.message);

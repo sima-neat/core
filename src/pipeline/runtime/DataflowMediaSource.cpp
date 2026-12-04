@@ -442,11 +442,17 @@ PullStatus dataflow_camera_pull_failure(const simaai::dataflow::Error& error, st
   case media::Failure::InvalidStream:
     return set(error_codes::kInvalidH264Stream, where + ": " + message, {});
   case media::Failure::Ended:
-    return PullStatus::Closed;
   case media::Failure::None:
     break;
   }
   const pipeline_internal::DataflowErrorMapping mapping = pipeline_internal::map_dataflow_error(error);
+  if (mapping.status == PullStatus::Closed || media::failure_of(error) == media::Failure::Ended) {
+    // The camera's stream ended (its BYE): GStreamer's code for it.
+    out.code = error_codes::kSourceEnded;
+    out.message = error_util::decorate_error(out.code, where + ": input source reached end of stream");
+    out.report.reset();
+    return PullStatus::Closed;
+  }
   if (mapping.status != PullStatus::Error) {
     return mapping.status;
   }

@@ -157,8 +157,9 @@ open_dataflow_camera(const DataflowCameraConfig& camera,
 // (`out`), naming `where`. An error media::failure_of names is the camera's own and never the pull's
 // deadline: a lost or silent camera, or one that cannot be reached, io.rtsp_connection_failed
 // (DECISIONS.md 37: GStreamer gives a plain Closed); a stream that is not H.264 or has no keyframe,
-// codec.invalid_h264_stream; the stream's end, Closed. Any other error is the table's row
-// (DataflowErrorMap.h): the pull's own deadline Timeout, a closed Fetch Closed; a frame size that
+// codec.invalid_h264_stream; the stream's end, Closed with GStreamer's io.source_ended (a closed
+// Fetch, or the media error of the end), in `out` too. Any other error is the table's row
+// (DataflowErrorMap.h): the pull's own deadline Timeout; a frame size that
 // changed mid-stream (the decoder's Unsupported) the one not-carried form naming the GStreamer
 // backend and the `width` x `height` the Run was built for; the decoder's failures
 // codec.decode_failed; the rest the row's code.

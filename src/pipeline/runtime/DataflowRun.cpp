@@ -1088,7 +1088,15 @@ private:
     }
     polls_.fetch_add(1, std::memory_order_relaxed);
     if (stopped_.load(std::memory_order_acquire)) {
-      return closed(o, where(), err);
+      const PullStatus status = closed(o, where(), err);
+      if (status == PullStatus::Closed && err && camera_ended_.load(std::memory_order_acquire)) {
+        // A pull after the stream's end: the end's code, as GStreamer's Run gives it again.
+        err->code = error_codes::kSourceEnded;
+        err->message =
+            error_util::decorate_error(err->code, where() + ": input source reached end of stream");
+        err->report.reset();
+      }
+      return status;
     }
     Taken taken;
     taken.wait_start_ns = dataflow_now_ns();
@@ -1102,8 +1110,12 @@ private:
         return timed_out(timeout_ms, where(), err);
       case PullStatus::Closed: {
         // The camera ended its stream and every frame was pulled: the Run stops itself, as
-        // GStreamer's Run does at its end of stream.
+        // GStreamer's Run does at its end of stream, and the end says io.source_ended as there.
+        camera_ended_.store(true, std::memory_order_release);
         const PullStatus status = closed(o, where(), err);
+        if (status == PullStatus::Closed && err) {
+          *err = failed;
+        }
         if (!stopped_.load(std::memory_order_acquire)) {
           core_.stop();
         }
@@ -1179,6 +1191,7 @@ private:
 
   std::unique_ptr<DataflowCameraRun> camera_;
   std::atomic<std::uint64_t> lost_units_{0};
+  std::atomic<bool> camera_ended_{false}; ///< a pull found the camera's stream ended
 #endif
 
   RunCore& core_;
