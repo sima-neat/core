@@ -4933,8 +4933,17 @@ NB_MODULE(_pyneat_core, m) {
             return runner.push(tensors);
           },
           "input"_a, "copy"_a = false, "layout"_a = nb::none(), "image_format"_a = nb::none())
-      .def("pull", &simaai::neat::Model::Runner::pull, "timeout_ms"_a = -1,
-           nb::call_guard<nb::gil_scoped_release>())
+      .def(
+          "pull",
+          [](simaai::neat::Model::Runner& runner, int timeout_ms) -> std::optional<Sample> {
+            // Match Run.pull: a timeout or a closed pipeline is None, not an empty Sample.
+            Sample out = runner.pull(timeout_ms);
+            if (out.empty()) {
+              return std::nullopt;
+            }
+            return out;
+          },
+          "timeout_ms"_a = -1, nb::call_guard<nb::gil_scoped_release>())
       .def(
           "run",
           [](simaai::neat::Model::Runner& runner, nb::object input, int timeout_ms, bool copy,
