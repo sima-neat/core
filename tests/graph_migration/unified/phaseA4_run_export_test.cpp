@@ -10,11 +10,16 @@
 
 #include <nlohmann/json.hpp>
 
-#include <cstdlib>
+#include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <future>
+#include <memory>
+#include <stdexcept>
 #include <string>
+#include <utility>
 
 namespace {
 
@@ -363,4 +368,34 @@ RUN_TEST("graph_migration_phaseA4_run_export_test", [] {
                                "auto_classes"),
           "auto export should include public endpoint edge auto_image -> auto_classes");
   auto_run.close();
+
+  auto_in.close();
+  std::filesystem::remove(auto_path);
+  struct LifetimeGuard {
+    std::promise<void> released;
+    ~LifetimeGuard() {
+      released.set_value();
+    }
+  };
+  auto guard = std::make_shared<LifetimeGuard>();
+  auto guard_released = guard->released.get_future();
+  {
+    Graph invalid_export("invalid_auto_export");
+    invalid_export.add(nodes::Input());
+    invalid_export.add(nodes::Output());
+    invalid_export.set_guard(std::move(guard));
+    build_opt.run_export.indent = 1025;
+    bool refused = false;
+    try {
+      (void)invalid_export.build(TensorList{graph_phase3_test::make_rgb_tensor(16, 16)}, build_opt);
+    } catch (const std::runtime_error& error) {
+      require_contains(error.what(), "[misconfig.option_out_of_range] RunExportOptions.indent 1025",
+                       "auto export indent 1025 error");
+      refused = true;
+    }
+    require(refused, "Graph::build must refuse auto export indent 1025");
+  }
+  require(!std::filesystem::exists(auto_path), "invalid auto export created an output file");
+  require(guard_released.wait_for(std::chrono::seconds(3)) == std::future_status::ready,
+          "failed auto export did not release its runtime guard");
 });
