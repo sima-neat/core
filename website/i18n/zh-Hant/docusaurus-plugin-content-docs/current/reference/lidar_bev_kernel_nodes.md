@@ -104,7 +104,8 @@ HWC 輸入必須密集，CHW 輸入則必須具有通道在後的步幅。在 `C
 未標記的 `ChannelsLast` 輸入沿用相容規則：密集 NHWC，或具有通道在後步幅的非密集
 邏輯 NCHW。如果大小為 1 的維度讓邏輯 NCHW 檢視也呈密集排列，請明確設定
 `Tensor.layout = TensorLayout::CHW`。這種情況無法只靠步幅辨識邏輯軸。無論輸入的
-儲存順序為何，Pool 輸出都是核心檢查過的張量，即密集的 HWC `[1,nX,nY,nZ*C]`。節點描述其寫入的位元組，不會為了改變排列而轉置或複製這些位元組。
+儲存順序為何，Pool 輸出都是核心檢查過的張量，即密集的 NHWC `[1,nX,nY,nZ*C]`，在 C++ 中標記為 `TensorLayout::HWC`。節點描述其寫入的位元組，不會為了改變排列而轉置或複製這些位元組。
+先前由 `output_storage = Contiguous` 提供的 NCHW 輸出已不再提供；若使用端需要 NCHW，請自行轉置 bev。
 
 ### 量化中繼資料
 

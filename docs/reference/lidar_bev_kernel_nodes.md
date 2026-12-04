@@ -114,9 +114,11 @@ For untagged `ChannelsLast` inputs, the compatibility convention is dense NHWC
 or non-dense logical NCHW with channels-last strides. If singleton dimensions
 make a logical NCHW view also dense, set `Tensor.layout = TensorLayout::CHW`
 explicitly. Strides alone cannot identify the logical axes in that case. The
-Pool output is the kernel's checked tensor, dense HWC `[1,nX,nY,nZ*C]`, whatever
-the input storage. The node describes the bytes it wrote and does not transpose
-or copy them to change layouts.
+Pool output is the kernel's checked tensor, dense NHWC `[1,nX,nY,nZ*C]`, whatever
+the input storage; it is tagged `TensorLayout::HWC` in C++. The node describes the
+bytes it wrote and does not transpose or copy them to change layouts. NCHW output,
+formerly `output_storage = Contiguous`, is no longer available: transpose the bev
+yourself if a consumer needs NCHW.
 
 ### Quantization metadata
 
