@@ -7,6 +7,12 @@ sidebar_position: 3
 
 Release notes for the SiMa.ai Neat Library.
 
+## 0.7.0 {#v070}
+
+### Deprecations {#v070-deprecations}
+
+- `RunAdvancedOptions::prepare_output_cpu_visible` is deprecated in C++ and PyNeat and will be removed in 1.0. Leave it unset. Core handles CPU visibility when mapping output tensors.
+
 ## 0.6.2 {#v062}
 
 ### Breaking changes {#v062-breaking}
@@ -183,6 +189,7 @@ Release notes for the SiMa.ai Neat Library.
 
 | Release | C++ ABI | Compatible Palette SDK | Notes |
 | --- | --- | --- | --- |
+| 0.7.0 | — | — | In development. |
 | 0.6.2 | 7 | 3.0.0.2 | [Neat Library 0.6.2](https://github.com/sima-neat/core/releases/tag/v0.6.2) |
 | 0.6.1 | 6 | 3.0.0.1 | [Neat Library 0.6.1](https://github.com/sima-neat/core/releases/tag/v0.6.1) |
 | 0.6.0 | 6 | 3.0.0.0 | [Neat Library 0.6.0](https://github.com/sima-neat/core/releases/tag/v0.6.0) |
