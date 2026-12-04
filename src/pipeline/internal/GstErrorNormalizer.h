@@ -41,6 +41,9 @@ struct NormalizedDiagnostic {
 };
 
 RawGstError parse_gst_error_message(GstMessage* message);
+/// "<element instance>: <text>" for a WARNING from an element whose factory is neat* or sima*
+/// and whose text passes the Reason filter; empty for any other message.
+std::string accelerator_warning_line(GstMessage* message);
 /// Remove credentials without truncating report-facing pipeline or diagnostic text.
 std::string redact_gst_credentials(std::string text);
 std::string sanitize_gst_diagnostic_text(std::string text);

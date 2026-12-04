@@ -594,6 +594,24 @@ bool safe_production_reason(const std::string& reason) {
          lower.find(".cpp") == std::string::npos && lower.find(".c:") == std::string::npos;
 }
 
+// An element's GError text is written for users: unlike a structured reason it may say "name=N"
+// or a size such as "1280x720", so only a word-initial "0x<hex>" counts as a raw pointer.
+bool safe_element_message(const std::string& message) {
+  if (message.empty() || message.size() > 240 || message.find_first_of("\r\n") != std::string::npos)
+    return false;
+  const std::string lower = lower_copy(message);
+  for (size_t at = lower.find("0x"); at != std::string::npos; at = lower.find("0x", at + 1)) {
+    const bool word_start = at == 0 || !std::isalnum(static_cast<unsigned char>(lower[at - 1]));
+    if (word_start && at + 2 < lower.size() &&
+        std::isxdigit(static_cast<unsigned char>(lower[at + 2])))
+      return false;
+  }
+  for (const char* source : {".cpp", ".c:", ".cc:", ".h:", ".hpp:"})
+    if (lower.find(source) != std::string::npos)
+      return false;
+  return lower.find("gst_") == std::string::npos;
+}
+
 std::optional<std::string> find_structured_detail(const RawGstError& raw,
                                                   std::initializer_list<std::string_view> keys) {
   for (std::string_view key : keys) {
@@ -954,6 +972,8 @@ NormalizedDiagnostic configuration_invalid(RawGstError raw) {
       find_structured_detail(out.raw, {"neat-reason", "neat_reason", "reason"}).value_or("");
   if (safe_production_reason(reason))
     add_fact(out, "Reason", reason);
+  else if (accelerator_plugin_name(out.raw) && safe_element_message(out.raw.message))
+    add_fact(out, "Reason", redact_gst_credentials(out.raw.message));
   out.actions = {
       "Correct the configuration for the reported stage.",
       "Validate the configuration syntax and values before starting the pipeline.",
@@ -1237,6 +1257,26 @@ NormalizedDiagnostic input_contract_mismatch(RawGstError raw) {
 }
 
 } // namespace
+
+std::string accelerator_warning_line(GstMessage* message) {
+  if (!message || GST_MESSAGE_TYPE(message) != GST_MESSAGE_WARNING ||
+      !GST_IS_ELEMENT(GST_MESSAGE_SRC(message)))
+    return {};
+  auto* element = GST_ELEMENT(GST_MESSAGE_SRC(message));
+  GstElementFactory* factory = gst_element_get_factory(element);
+  const char* factory_name =
+      factory ? gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(factory)) : nullptr;
+  RawGstError raw;
+  raw.factory_name = factory_name ? factory_name : "";
+  GError* error = nullptr;
+  gst_message_parse_warning(message, &error, nullptr);
+  const std::string text = error && error->message ? error->message : "";
+  g_clear_error(&error);
+  const char* element_name = GST_OBJECT_NAME(element);
+  if (!element_name || !accelerator_plugin_name(raw) || !safe_element_message(text))
+    return {};
+  return redact_gst_credentials(std::string(element_name) + ": " + text);
+}
 
 RawGstError parse_gst_error_message(GstMessage* message) {
   RawGstError out;
