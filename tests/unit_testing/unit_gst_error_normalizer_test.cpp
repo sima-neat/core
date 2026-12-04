@@ -125,6 +125,7 @@ struct ShortfallFixture {
 // so the warning must stay a warning and the pull must keep timing out quietly. The escalation
 // itself runs against the real decoder in the DevKit pytest.
 void require_decoder_pool_shortfall_waits_for_input_evidence() {
+  using namespace simaai::neat;
   setenv("SIMA_DECODER_POOL_STALL_MS", "300", 1);
   auto diag = std::make_shared<DiagCtx>();
   ShortfallFixture fixture("shortfall_no_input");
