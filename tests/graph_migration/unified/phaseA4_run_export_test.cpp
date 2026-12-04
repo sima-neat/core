@@ -1,6 +1,8 @@
 #include "graph_migration/common/phase3_graph_test_utils.h"
 #include "nodes/io/Input.h"
 #include "nodes/common/Output.h"
+#include "pipeline/ErrorCodes.h"
+#include "pipeline/ExecutionPlan.h"
 #include "pipeline/Graph.h"
 #include "pipeline/RunExport.h"
 #include "test_main.h"
@@ -8,11 +10,16 @@
 
 #include <nlohmann/json.hpp>
 
-#include <cstdlib>
+#include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <future>
+#include <memory>
+#include <stdexcept>
 #include <string>
+#include <utility>
 
 namespace {
 
@@ -302,6 +309,26 @@ RUN_TEST("graph_migration_phaseA4_run_export_test", [] {
             "measured export should nest plugin metrics with explicit runtime_node_id");
   }
 
+  RunExportOptions wide = opt;
+  wide.indent = 1024;
+  err.clear();
+  const std::string wide_body = run_to_json(run, wide, &err);
+  require(err.empty() && !wide_body.empty(), "run_to_json with indent 1024 failed: " + err);
+  (void)nlohmann::json::parse(wide_body);
+  wide.indent = 1025;
+  err.clear();
+  require(run_to_json(run, wide, &err).empty(), "run_to_json must refuse indent 1025");
+  require_contains(err, "[misconfig.option_out_of_range] RunExportOptions.indent 1025",
+                   "run_to_json indent 1025 error");
+  err.clear();
+  require(run_to_json(run, measured, wide, &err).empty(),
+          "measured run_to_json must refuse indent 1025");
+  require_contains(err, "misconfig.option_out_of_range", "measured run_to_json indent 1025 error");
+  require_neat_error([&] { (void)measured.to_json(1025); }, error_codes::kOptionOutOfRange,
+                     "MeasureReport::to_json indent 1025");
+  require_neat_error([] { (void)ExecutionPlan{}.to_json(1025); }, error_codes::kOptionOutOfRange,
+                     "ExecutionPlan::to_json indent 1025");
+
   const std::filesystem::path path = tmp_path("run_export.neat.graph_run.json");
   std::filesystem::remove(path);
   require(save_run_json(run, path.string(), opt, &err), "save_run_json failed: " + err);
@@ -341,4 +368,34 @@ RUN_TEST("graph_migration_phaseA4_run_export_test", [] {
                                "auto_classes"),
           "auto export should include public endpoint edge auto_image -> auto_classes");
   auto_run.close();
+
+  auto_in.close();
+  std::filesystem::remove(auto_path);
+  struct LifetimeGuard {
+    std::promise<void> released;
+    ~LifetimeGuard() {
+      released.set_value();
+    }
+  };
+  auto guard = std::make_shared<LifetimeGuard>();
+  auto guard_released = guard->released.get_future();
+  {
+    Graph invalid_export("invalid_auto_export");
+    invalid_export.add(nodes::Input());
+    invalid_export.add(nodes::Output());
+    invalid_export.set_guard(std::move(guard));
+    build_opt.run_export.indent = 1025;
+    bool refused = false;
+    try {
+      (void)invalid_export.build(TensorList{graph_phase3_test::make_rgb_tensor(16, 16)}, build_opt);
+    } catch (const std::runtime_error& error) {
+      require_contains(error.what(), "[misconfig.option_out_of_range] RunExportOptions.indent 1025",
+                       "auto export indent 1025 error");
+      refused = true;
+    }
+    require(refused, "Graph::build must refuse auto export indent 1025");
+  }
+  require(!std::filesystem::exists(auto_path), "invalid auto export created an output file");
+  require(guard_released.wait_for(std::chrono::seconds(3)) == std::future_status::ready,
+          "failed auto export did not release its runtime guard");
 });
