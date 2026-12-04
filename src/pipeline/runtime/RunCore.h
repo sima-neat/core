@@ -310,6 +310,8 @@ struct RunCore : std::enable_shared_from_this<RunCore> {
   std::atomic<std::uint64_t> outputs_ready{0};
   std::atomic<std::uint64_t> outputs_pulled{0};
   std::atomic<std::uint64_t> outputs_dropped{0};
+  // Late outputs of Async run() calls that timed out; the next run() discards them first.
+  std::atomic<std::uint64_t> run_outputs_owed{0};
   std::atomic<std::int64_t> next_public_graph_input_seq{0};
 
   std::string error;

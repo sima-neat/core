@@ -288,6 +288,81 @@ bool input_options_expect_tensor_media_local(const std::optional<InputOptions>& 
       code, with_hint(std::string(tag) + ": pull failed without details (status=Error)", hint)));
 }
 
+// A pulled default output settles one output owed by a timed-out run(), if any.
+void settle_owed_run_output(runtime::RunCore& core) {
+  std::uint64_t owed = core.run_outputs_owed.load(std::memory_order_relaxed);
+  while (owed > 0 &&
+         !core.run_outputs_owed.compare_exchange_weak(owed, owed - 1, std::memory_order_relaxed)) {
+  }
+}
+
+// Pulls one run() output. A timed-out Async submission still completes later, so its
+// `outputs_due` outputs are left for the next run() to discard.
+PullStatus pull_run_output(runtime::RunCore* core, int timeout_ms, std::size_t outputs_due,
+                           Sample& out, PullError* err) {
+  if (!core) {
+    pipeline_internal::error_util::set_pull_error(err, error_codes::kRuntimePull,
+                                                  "Run::pull: stream is closed");
+    return PullStatus::Closed;
+  }
+  const PullStatus status = core->pull(timeout_ms, out, err);
+  if (status == PullStatus::Timeout && core->mode == RunMode::Async) {
+    core->run_outputs_owed.fetch_add(outputs_due, std::memory_order_relaxed);
+  }
+  return status;
+}
+
+// A route can fold several input fields into one submission. Count the items actually queued.
+template <typename Enqueue>
+std::uint64_t enqueue_run_inputs(runtime::RunCore* core, Enqueue&& enqueue) {
+  const std::uint64_t before = core ? core->inputs_enqueued.load(std::memory_order_relaxed) : 0U;
+  try {
+    enqueue();
+  } catch (...) {
+    if (core && core->mode == RunMode::Async) {
+      core->run_outputs_owed.fetch_add(core->inputs_enqueued.load(std::memory_order_relaxed) -
+                                           before,
+                                       std::memory_order_relaxed);
+    }
+    throw;
+  }
+  return core ? core->inputs_enqueued.load(std::memory_order_relaxed) - before : 0U;
+}
+
+// Discards the late outputs of earlier timed-out run() calls before this call submits, so it
+// returns its own output. Returns the part of timeout_ms left for this call's own pull.
+int discard_owed_run_outputs(runtime::RunCore* core, int timeout_ms) {
+  if (!core || core->run_outputs_owed.load(std::memory_order_relaxed) == 0) {
+    return timeout_ms;
+  }
+  const auto start = std::chrono::steady_clock::now();
+  const auto remaining_ms = [&]() {
+    if (timeout_ms < 0) {
+      return 0;
+    }
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::steady_clock::now() - start)
+                             .count();
+    return static_cast<int>(std::max<std::int64_t>(0, timeout_ms - elapsed));
+  };
+  while (core->run_outputs_owed.load(std::memory_order_relaxed) > 0) {
+    Sample late;
+    PullError err;
+    const PullStatus status = core->pull(remaining_ms(), late, &err, false);
+    if (status == PullStatus::Timeout && timeout_ms < 0) {
+      throw std::runtime_error(decorate_with_error_code(
+          error_codes::kRuntimePull,
+          "Run::run: a late output is still pending; use a finite timeout to wait for recovery, "
+          "or close and rebuild the Run if the output never arrives"));
+    }
+    if (status != PullStatus::Ok) {
+      throw_pull_failure_with_context("Run::run (discarding the late output of a timed-out run)",
+                                      status, std::move(err), core->last_error());
+    }
+  }
+  return timeout_ms < 0 ? timeout_ms : remaining_ms();
+}
+
 struct SegmentInfo {
   std::string plugin;
   std::string name;
@@ -547,6 +622,7 @@ PullStatus runtime::RunCore::pull(int timeout_ms, Sample& out, PullError* err,
                                          value, default_output_name(*st));
       out = std::move(value);
       st->outputs_pulled.fetch_add(1, std::memory_order_relaxed);
+      settle_owed_run_output(*st);
       std::lock_guard<std::mutex> timing_lock(st->latency_mu);
       if (!st->pull_timing_init) {
         st->first_pull_at = now;
@@ -764,6 +840,7 @@ PullStatus runtime::RunCore::pull(int timeout_ms, Sample& out, PullError* err,
     st->pipeline.out_queue.pop_front();
     st->pipeline.loan_stall = {};
     st->outputs_pulled.fetch_add(1, std::memory_order_relaxed);
+    settle_owed_run_output(*st);
     {
       const auto now = std::chrono::steady_clock::now();
       std::lock_guard<std::mutex> timing_lock(st->latency_mu);
@@ -840,6 +917,10 @@ PullStatus runtime::RunCore::pull_named_output(std::string_view output_name, int
                                        output_name);
     out = std::move(value);
     outputs_pulled.fetch_add(1, std::memory_order_relaxed);
+    const auto& default_output = graph_execution_->plan.default_output;
+    if (default_output.has_value() && default_output->node == endpoint->node) {
+      settle_owed_run_output(*this);
+    }
     std::lock_guard<std::mutex> timing_lock(latency_mu);
     if (!pull_timing_init) {
       first_pull_at = now;
@@ -1014,7 +1095,7 @@ Sample Run::pull_samples(std::string_view output_name, int timeout_ms) {
 TensorList Run::pull_tensors_strict(int timeout_ms) {
   Sample out;
   PullError err;
-  const PullStatus status = pull(timeout_ms, out, &err);
+  const PullStatus status = pull_run_output(core_.get(), timeout_ms, 1U, out, &err);
   if (status == PullStatus::Ok) {
     // Normalise detection-stage output tags before unwrapping to TensorList so the
     // type-honest DetectionSpec slot is the source of truth even when the producing
@@ -1029,7 +1110,7 @@ TensorList Run::pull_tensors_strict(int timeout_ms) {
 Sample Run::pull_samples_strict(int timeout_ms) {
   Sample sample;
   PullError err;
-  const PullStatus status = pull(timeout_ms, sample, &err);
+  const PullStatus status = pull_run_output(core_.get(), timeout_ms, 1U, sample, &err);
   if (status == PullStatus::Ok) {
     tag_detection_format_in_sample(sample);
     tag_feature_format_in_sample(sample);
@@ -1139,27 +1220,35 @@ void Run::enqueue_run_samples(const Sample& inputs) {
 }
 
 TensorList Run::run(const std::vector<cv::Mat>& inputs, int timeout_ms) {
-  enqueue_run_images(inputs);
-  return pull_tensors_strict(timeout_ms);
+  const int pull_timeout_ms = discard_owed_run_outputs(core_.get(), timeout_ms);
+  enqueue_run_inputs(core_.get(), [&] { enqueue_run_images(inputs); });
+  return pull_tensors_strict(pull_timeout_ms);
 }
 
 TensorList Run::run(const TensorList& inputs, int timeout_ms) {
-  enqueue_run_tensors(inputs);
-  return pull_tensors_strict(timeout_ms);
+  const int pull_timeout_ms = discard_owed_run_outputs(core_.get(), timeout_ms);
+  enqueue_run_inputs(core_.get(), [&] { enqueue_run_tensors(inputs); });
+  return pull_tensors_strict(pull_timeout_ms);
 }
 
 Sample Run::run(const Sample& inputs, int timeout_ms) {
-  enqueue_run_samples(inputs);
-  if (core_ && core_->pipeline.input_route_processor) {
-    return pull_samples_strict(timeout_ms);
-  }
-  if (inputs.size() <= 1U) {
-    return pull_samples_strict(timeout_ms);
+  const int pull_timeout_ms = discard_owed_run_outputs(core_.get(), timeout_ms);
+  const auto queued = enqueue_run_inputs(core_.get(), [&] { enqueue_run_samples(inputs); });
+  if (queued <= 1U) {
+    return pull_samples_strict(pull_timeout_ms);
   }
   Sample out;
-  out.reserve(inputs.size());
-  for (std::size_t i = 0; i < inputs.size(); ++i) {
-    Sample batch = pull_samples_strict(timeout_ms);
+  out.reserve(queued);
+  for (std::uint64_t i = 0; i < queued; ++i) {
+    Sample batch;
+    PullError err;
+    const PullStatus status =
+        pull_run_output(core_.get(), pull_timeout_ms, queued - i, batch, &err);
+    if (status != PullStatus::Ok) {
+      throw_pull_failure_with_context("Run::run", status, std::move(err), last_error());
+    }
+    tag_detection_format_in_sample(batch);
+    tag_feature_format_in_sample(batch);
     if (batch.kind == SampleKind::Bundle) {
       for (auto& field : batch.fields) {
         out.push_back(std::move(field));

@@ -659,7 +659,7 @@ runner.close()
 </CodeTab>
 </CodeTabs>
 
-Use `runner.run(...)` when each call should push one input and wait for its output. Use `push(...)` / `pull(...)` when your app wants to keep work in flight. Use `close_input()` when no more inputs are coming and you want remaining work to drain. Use `close()` when the runner is done.
+Use `runner.run(...)` when each call should push one input and wait for its output. If a `run(...)` call times out, the next `run(...)` first discards the late output of the timed-out call, so it still returns the output of its own input. A call with a finite timeout can wait for a pending late output. With `timeout_ms=-1`, `run(...)` reports a pending late output immediately. If the output never arrives, close the runner and build a new one. Before you call `run(...)`, pull every output of the inputs you submitted with `push(...)`. Use `push(...)` / `pull(...)` when your app wants to keep work in flight. Use `close_input()` when no more inputs are coming and you want remaining work to drain. Use `close()` when the runner is done.
 
 `push` waits for input-queue space. To submit without that wait, use C++ `runner.try_push` with a `Sample` or `TensorList`, or Python `runner.try_push_samples` / `runner.try_push_tensors`. Set `RunOptions.queue_depth` and `overflow_policy` before building the runner. When a bounded queue is full, `KeepLatest` replaces the oldest pending sample and returns `true`; `Block` and `DropIncoming` return `false`. Closed input also returns `false`. Keep a frame's paired tensors together in one TensorSet sample. Replacement does not cancel active inference, and the forwarding methods add no payload copy.
 
