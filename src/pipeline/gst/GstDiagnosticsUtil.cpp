@@ -673,11 +673,12 @@ bool claim_failure_report(GstElement* pipeline) {
 // A decoder WARNING that predicts a silent stall (#1562): an explicit num-buffers below the
 // output count the stream needs. The plugin warns once and keeps the client's count, after
 // which the decoder never delivers its first picture. Core reports the warning to the user as
-// soon as it is seen and, if the pipeline's appsink has delivered nothing at all by the end of
-// the stall window, raises it as the run's error so the pull fails instead of timing out with
-// an empty last_error(). A pipeline that has delivered any frame is not this failure: the bus is
-// only read between empty pulls, so a flowing stream may surface the warning long after its
-// first frame.
+// soon as it is seen and raises it as the run's error, so the pull fails instead of timing out
+// with an empty last_error(), once the stall window has passed with the decoder blocked on its
+// output pool: compressed frames accepted, nothing delivered. A pipeline that has delivered any
+// frame is not this failure (the bus is only read between empty pulls, so a flowing stream may
+// surface the warning long after its first frame), and neither is a decoder that has accepted
+// no input yet, such as a live source still waiting for an IDR.
 struct DecoderPoolShortfall {
   std::string element_name;
   std::string message;
@@ -738,16 +739,41 @@ GstMessage* make_decoder_pool_shortfall_error_message(GstElement* pipeline,
   return msg;
 }
 
-// The stall error for a recorded shortfall once the window has passed and the pipeline has
-// never delivered a frame, or null. Reported once per pipeline, like the parked queue flow.
+// neatdecoder counts the compressed frames it took in, copied into its input pool or decoded in
+// place. A decoder that has accepted frames and delivered none is blocked on its output pool; one
+// that has accepted nothing is still waiting for input and must not be failed.
+bool decoder_accepted_input(GstElement* pipeline, const std::string& element_name) {
+  if (element_name.empty())
+    return false;
+  GstElement* decoder = gst_bin_get_by_name(GST_BIN(pipeline), element_name.c_str());
+  if (!decoder)
+    return false;
+  guint64 accepted = 0;
+  for (const char* counter : {"copy-count", "passthrough-count"}) {
+    GParamSpec* spec = g_object_class_find_property(G_OBJECT_GET_CLASS(decoder), counter);
+    if (spec && spec->value_type == G_TYPE_UINT64) {
+      guint64 value = 0;
+      g_object_get(decoder, counter, &value, nullptr);
+      accepted += value;
+    }
+  }
+  gst_object_unref(decoder);
+  return accepted > 0;
+}
+
+// The stall error for a recorded shortfall once the window has passed with frames accepted and
+// none delivered, or null. Reported once per pipeline, like the parked queue flow.
 GstMessage* pop_error_for_decoder_pool_shortfall(GstElement* pipeline) {
   DecoderPoolShortfall* shortfall = decoder_pool_shortfall_of(pipeline);
   if (!shortfall || appsink_delivered(pipeline) || failure_reported(pipeline))
     return nullptr;
   const auto stalled = std::chrono::duration_cast<std::chrono::milliseconds>(
       std::chrono::steady_clock::now() - shortfall->since);
-  if (stalled < decoder_pool_stall_window() || !claim_failure_report(pipeline))
+  if (stalled < decoder_pool_stall_window() ||
+      !decoder_accepted_input(pipeline, shortfall->element_name) ||
+      !claim_failure_report(pipeline)) {
     return nullptr;
+  }
   return make_decoder_pool_shortfall_error_message(pipeline, *shortfall, stalled);
 }
 

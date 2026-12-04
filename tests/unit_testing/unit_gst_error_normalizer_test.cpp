@@ -118,55 +118,32 @@ struct ShortfallFixture {
   }
 };
 
-// #1562: neatdecoder keeps an explicit num-buffers below the stream's need and only WARNs, after
-// which it never delivers a frame. Core must raise that warning as the run's error once the
-// appsink has received nothing for the stall window, instead of timing out with no error.
-void require_decoder_pool_shortfall_stalls_to_error() {
-  using namespace simaai::neat;
-  // Long enough that a pushed frame reaches the appsink on a loaded DevKit before the window
-  // elapses; the stalled case then waits this long for its error.
-  setenv("SIMA_DECODER_POOL_STALL_MS", "1500", 1);
+// #1562: neatdecoder keeps an explicit num-buffers below the stream's need and only WARNs. Core
+// raises that as the run's error only with evidence the decoder is blocked on its output pool:
+// compressed frames accepted and nothing delivered for the stall window. This fixture's stand-in
+// decoder reports no accepted input, like a live source still waiting for an IDR after the SPS,
+// so the warning must stay a warning and the pull must keep timing out quietly. The escalation
+// itself runs against the real decoder in the DevKit pytest.
+void require_decoder_pool_shortfall_waits_for_input_evidence() {
+  setenv("SIMA_DECODER_POOL_STALL_MS", "300", 1);
   auto diag = std::make_shared<DiagCtx>();
+  ShortfallFixture fixture("shortfall_no_input");
+  fixture.post_warning();
+  auto none = pipeline_internal::try_pull_sample_sliced(fixture.pipeline, fixture.appsink, 1500,
+                                                        diag, "shortfall_no_input");
+  require(!none.has_value(), "a shortfall warning with no accepted input must stay a warning");
 
-  {
-    // Nothing delivered after the warning: the pull fails with the option error, not a timeout.
-    ShortfallFixture fixture("shortfall_stall");
-    fixture.post_warning();
-    bool threw = false;
-    try {
-      (void)pipeline_internal::try_pull_sample_sliced(fixture.pipeline, fixture.appsink, 6000, diag,
-                                                      "shortfall_stall");
-    } catch (const NeatError& e) {
-      threw = true;
-      require(e.report().error_code == error_codes::kOptionOutOfRange,
-              "stalled decoder shortfall must report misconfig.option_out_of_range, got " +
-                  e.report().error_code);
-      const std::string what = e.what();
-      require_contains(what, "num_buffers", "the error must name the Neat option");
-      require_contains(what, "22", "the error must carry the count the stream needs");
-      require_contains(what, "1280x720", "the error must carry the stream geometry");
-      require_contains(what, "No decoded frame for", "the error must say it stalled");
-    }
-    require(threw, "a decoder shortfall with no delivery must fail the pull");
-  }
-
-  {
-    // A pipeline that has delivered a frame is not the first-frame stall, whether the frame came
-    // before or after the warning was read: the pull keeps timing out as before, nothing is
-    // raised.
-    ShortfallFixture fixture("shortfall_delivered");
-    fixture.post_warning();
-    require(gst_app_src_push_buffer(GST_APP_SRC(fixture.appsrc),
-                                    gst_buffer_new_allocate(nullptr, 16, nullptr)) == GST_FLOW_OK,
-            "pushing the delivered frame failed");
-    auto delivered = pipeline_internal::try_pull_sample_sliced(fixture.pipeline, fixture.appsink,
-                                                               1000, diag, "shortfall_delivered");
-    require(delivered.has_value() && *delivered, "the pushed frame must reach the appsink");
-    gst_sample_unref(*delivered);
-    auto none = pipeline_internal::try_pull_sample_sliced(fixture.pipeline, fixture.appsink, 2000,
-                                                          diag, "shortfall_after_delivery");
-    require(!none.has_value(), "with a frame delivered, a later pull must time out quietly");
-  }
+  // A delivered frame keeps it quiet as well, whether it came before or after the warning.
+  require(gst_app_src_push_buffer(GST_APP_SRC(fixture.appsrc),
+                                  gst_buffer_new_allocate(nullptr, 16, nullptr)) == GST_FLOW_OK,
+          "pushing the delivered frame failed");
+  auto delivered = pipeline_internal::try_pull_sample_sliced(fixture.pipeline, fixture.appsink,
+                                                             1000, diag, "shortfall_delivered");
+  require(delivered.has_value() && *delivered, "the pushed frame must reach the appsink");
+  gst_sample_unref(*delivered);
+  auto later = pipeline_internal::try_pull_sample_sliced(fixture.pipeline, fixture.appsink, 800,
+                                                         diag, "shortfall_after_delivery");
+  require(!later.has_value(), "with a frame delivered, a later pull must time out quietly");
   unsetenv("SIMA_DECODER_POOL_STALL_MS");
 }
 
@@ -178,7 +155,7 @@ RUN_TEST(
       gst_init_once();
 
       require_drain_keeps_bus_error();
-      require_decoder_pool_shortfall_stalls_to_error();
+      require_decoder_pool_shortfall_waits_for_input_evidence();
 
       {
         // #1562: the decoder's num-buffers shortfall, as the plugin words it.
