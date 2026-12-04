@@ -10,6 +10,7 @@ or the standard fixture lookup.
 """
 import math
 import os
+import struct
 from pathlib import Path
 
 import numpy as np
@@ -143,3 +144,19 @@ def test_decode_bbox_recognizes_untagged_wire_tensor(yolov8_run):
   assert len(bbox.shape) == 1 and bbox.dtype == pyneat.TensorDType.UInt8
   decoded = pyneat.decode_bbox(outputs)
   assert len(decoded) == len(outputs)
+
+
+def test_decode_bbox_top_k_with_strict_caps_valid_buffer():
+  # top_k is a row cap: strict mode must still accept a valid buffer with more rows.
+  records = b"".join(
+      struct.pack("<iiiifi", 10 + i, 20 + i, 30, 40, 0.9 - 0.1 * i, i) for i in range(4)
+  )
+  wire = np.frombuffer(struct.pack("<I", 3) + records, dtype=np.uint8).copy()
+  tensor = pyneat.Tensor.from_numpy(wire, copy=True, memory=pyneat.TensorMemory.CPU)
+
+  full = pyneat.decode_bbox([tensor], strict=True)[0].to_numpy()
+  assert full.shape == (3, BOX_COLUMNS)
+  for top_k in (1, 2):
+    capped = pyneat.decode_bbox([tensor], top_k=top_k, strict=True)[0].to_numpy()
+    assert capped.shape == (top_k, BOX_COLUMNS)
+    assert np.array_equal(capped, full[:top_k])
