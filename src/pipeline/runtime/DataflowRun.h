@@ -104,7 +104,8 @@ public:
 
 #pragma GCC visibility push(hidden)
 
-struct DataflowModelRoute; // DataflowModelRoute.h
+struct DataflowModelRoute;   // DataflowModelRoute.h
+struct DataflowCameraConfig; // DataflowMediaSource.h
 
 // One public Output of the graph: one Fetch, fed by one link from its Input's Feed, with the
 // Output's own depth and drop policy.
@@ -143,6 +144,8 @@ struct DataflowRunConfig {
   OverflowPolicy link_policy = OverflowPolicy::Block; ///< KeepLatest is the link's DropOldest
   std::vector<DataflowInputConfig> inputs;            ///< vertex order
   std::vector<DataflowOutputConfig> outputs;          ///< vertex order
+  /// A camera graph: its chain's options (no public Input; the one Output is fed by the camera).
+  std::shared_ptr<const DataflowCameraConfig> camera;
   std::vector<std::string> input_names;  ///< every input's names (Run::input_names), sorted
   std::vector<std::string> output_names; ///< every output's names (Run::output_names), sorted
   std::string label;                     ///< the graph, for messages

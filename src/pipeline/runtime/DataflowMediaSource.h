@@ -1,0 +1,105 @@
+#pragma once
+#ifndef SIMA_NEAT_INTERNAL
+#error "Internal header. Not part of the public API."
+#endif
+
+// An IP camera on the Dataflow backend (media/PLAN-rtsp-decode.md, steps C1 and C2): the chain of
+// nodes nodes::groups::RtspDecodedInput adds (or the same nodes added by hand), read as the native
+// path runs it:
+//
+//   RTSPInput -> Queue* -> H264Depacketize -> (Queue | H264CapsFixup)* -> SimaDecode | H264Decode
+//     -> [the stages of a Model] -> Output
+//
+//   media::RtspSource (the RTSP session, the H.264 access units) -> soc::DecodeOp (NV12 frames in
+//   EV74 memory) -> [the model route] -> the Output's Fetch
+//
+// Here: which nodes belong to such a chain, what each node's options become (each one carried,
+// accepted with no effect because it names GStreamer's mechanics, or refused in the one form of
+// DataflowNotCarried.h), and whether this build and this board have a decoder. The camera's URL is
+// never kept: it is read from the source node when the session is opened, and a text that names the
+// source names it without its credentials. Nothing here touches GStreamer, the network or a device.
+
+#include "builder/Node.h"
+#include "pipeline/internal/DataflowNotCarried.h"
+
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+
+namespace simaai::neat {
+class RTSPInput;
+} // namespace simaai::neat
+
+namespace simaai::neat::runtime {
+
+#pragma GCC visibility push(hidden)
+
+// What a node is in a camera's chain.
+enum class DataflowCameraNode : unsigned char {
+  None,        ///< not a node of the chain
+  Source,      ///< RTSPInput
+  Queue,       ///< Queue: a thread boundary on GStreamer, nothing here
+  Depacketize, ///< H264Depacketize
+  CapsFixup,   ///< H264CapsFixup
+  Decoder,     ///< SimaDecode, or the deprecated H264Decode
+};
+DataflowCameraNode dataflow_camera_node(const Node& node);
+
+// In a graph with a camera: the fact of a node that is a media or video node the camera's chain
+// does not carry (another codec's depacketiser, a parser of pushed bytes, a video conversion, a
+// caps filter, a GStreamer fragment); empty for any other node.
+std::string dataflow_camera_node_fact(const Node& node);
+
+// The camera chain's options as the native path takes them.
+struct DataflowCameraConfig {
+  /// The source node: its URL is read from it when the session is opened, and kept nowhere else.
+  std::shared_ptr<const RTSPInput> source;
+  std::string source_text; ///< the source as a text names it, its credentials removed
+  std::string source_url;  ///< its URL, its credentials removed (an error's Source)
+  /// The name GStreamer gives the source's element (an error's Stage): "n<vertex>_rtspsrc", with
+  /// the Graph's element-name prefix and suffix.
+  std::string source_element;
+  std::uint32_t latency_ms = 200;
+  bool drop_on_latency = true;
+  std::uint8_t payload_type = 96; ///< 0: any dynamic payload type
+  /// SimaDecodeOptions::decoder_tuning: Stream when it is empty (the decoder's low-latency tuning
+  /// when the stream's SPS rules out reordering, DECISIONS.md 36), else the preset it names.
+  enum class Tuning : unsigned char { Stream, Default, LowMemory, ThroughputLowLatency, Auto };
+  Tuning tuning = Tuning::Stream;
+  std::uint32_t output_buffers = 0; ///< num_buffers; 0: the least the decoder needs
+  std::uint32_t input_buffers = 0;  ///< the decoder's input buffers; 0: its default
+  bool memory_opt = false;
+  /// A frame size the options state (H264Depacketize's enforced caps, the decoder's dec_width
+  /// and dec_height), which must be the stream's: 0 when none; `stated_by` names the option.
+  int stated_width = 0;
+  int stated_height = 0;
+  std::string stated_by;
+  /// The frame rate the options state (the decoder's dec_fps, else H264Depacketize's h264_fps),
+  /// for the caps text of a pulled frame; 0 when none.
+  int stated_fps = 0;
+  /// The name GStreamer gives the decoder's element, which its frames carry as their stream
+  /// (Sample::stream_id, stream_label, segment_name, Stamp::stream_name): SimaDecodeOptions::
+  /// decoder_name, or "n<vertex>_decoder", with the Graph's element-name prefix and suffix.
+  std::string stream_name;
+  std::string decoder_text; ///< the decoder as a text names it
+};
+
+// The camera chain `chain` (its nodes from the source to the decoder, in order, each one a
+// DataflowCameraNode other than None) as the native path takes it, or nullopt and `why` when an
+// option is not carried. `vertices` are the nodes' vertices in the Graph and `prefix` and
+// `suffix` the Graph's element-name transform: what GStreamer names the elements.
+std::optional<DataflowCameraConfig>
+plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
+                     std::span<const std::size_t> vertices, const std::string& prefix,
+                     const std::string& suffix, pipeline_internal::DataflowNotCarried* why);
+
+// Whether this process can run the camera's decoder: "" when it can, else the fact about the decoder
+// node (this build of libsima_neat has no hardware video decoder, or the board has no codec
+// package). Cold.
+std::string dataflow_camera_decoder_fact();
+
+#pragma GCC visibility pop
+
+} // namespace simaai::neat::runtime

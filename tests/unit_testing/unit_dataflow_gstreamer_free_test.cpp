@@ -9,8 +9,9 @@
 //   host graph      Input -> Output with CPU tensors: a seeded build, a push of a TensorList and of
 //                   a Sample, try_push, the pull of a Sample and of a TensorList, Graph::run; a
 //                   cv::Mat region of a larger Mat as a Run's seed and through Run::run
-//   refusals        an InputOptions::caps_override (refused unparsed) and an RTSP source, each in
-//                   the one not-carried form
+//   refusals        an InputOptions::caps_override (refused unparsed), an RTSP source and a
+//                   camera's whole chain (RtspDecodedInput: decoded, and converted with
+//                   videoconvert), each in the one not-carried form
 //   kernels         the contracts of a standalone SimaBoxDecode and SimaArgMax compiled from an
 //                   ingress Sample (six YOLOv8 heads in CPU memory; one FP32 tensor), the carriers
 //                   of each head described without GStreamer; a Graph Input -> SimaBoxDecode ->
@@ -41,6 +42,7 @@
 #include "neat/runtime.h"
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
+#include "nodes/groups/RtspDecodedInput.h"
 #include "nodes/io/RTSPInput.h"
 #include "nodes/sima/SimaArgMax.h"
 #include "nodes/sima/SimaBoxDecode.h"
@@ -216,6 +218,25 @@ void refusals() {
     require_contains(e.what(), "is not carried by the Dataflow backend", "an RTSP source");
   }
   require(threw, "an RTSP source: refused");
+  // A camera's whole chain (RtspDecodedInput's nodes), its options read and its refusals decided
+  // with nothing of GStreamer: the caps fields and the decoder's options are plain values.
+  nodes::groups::RtspDecodedInputOptions camera;
+  camera.url = "rtsp://127.0.0.1:18554/cam";
+  camera.source_fps = 30;
+  for (const bool convert : {false, true}) {
+    camera.use_videoconvert = convert;
+    Graph decoded;
+    decoded.add(nodes::groups::RtspDecodedInput(camera));
+    decoded.add(nodes::Output());
+    threw = false;
+    try {
+      (void)decoded.build(RunOptions{});
+    } catch (const NeatError& e) {
+      threw = true;
+      require_contains(e.what(), "is not carried by the Dataflow backend", "a camera's chain");
+    }
+    require(threw, "a camera's chain: refused");
+  }
   untouched("refusals");
 }
 

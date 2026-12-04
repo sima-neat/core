@@ -1,5 +1,7 @@
 #include "nodes/common/Queue.h"
 
+#include "nodes/common/internal/QueueOptionsAccess.h"
+
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -44,6 +46,10 @@ public:
     return fragment;
   }
 
+  const simaai::neat::QueueOptions& options() const {
+    return options_;
+  }
+
 private:
   simaai::neat::QueueOptions options_;
 };
@@ -59,3 +65,12 @@ std::shared_ptr<simaai::neat::Node> Queue(simaai::neat::QueueOptions options) {
 }
 
 } // namespace simaai::neat::nodes
+
+namespace simaai::neat::nodes_internal {
+
+QueueOptions queue_options(const Queue& queue) {
+  const auto* configured = dynamic_cast<const nodes::ConfiguredQueue*>(&queue);
+  return configured ? configured->options() : QueueOptions{};
+}
+
+} // namespace simaai::neat::nodes_internal

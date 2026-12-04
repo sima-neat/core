@@ -1,0 +1,316 @@
+// An IP camera on the Dataflow backend: the camera chain's nodes, their options, and the decoder
+// (DataflowMediaSource.h).
+
+#include "pipeline/runtime/DataflowMediaSource.h"
+
+#include "nodes/common/Queue.h"
+#include "nodes/common/internal/QueueOptionsAccess.h"
+#include "nodes/io/RTSPInput.h"
+#include "nodes/rtp/H264CapsFixup.h"
+#include "nodes/rtp/H264Depacketize.h"
+#include "nodes/sima/H264DecodeSima.h"
+#include "nodes/sima/SimaDecode.h"
+#include "pipeline/ErrorCodes.h"
+#include "pipeline/internal/CredentialRedaction.h"
+#include "pipeline/internal/PipelineBuild.h"
+
+#include <algorithm>
+#include <cctype>
+#include <string>
+#include <string_view>
+
+namespace simaai::neat::runtime {
+
+namespace {
+
+using pipeline_internal::DataflowNotCarried;
+
+// A node as a refusal names it (DataflowGraphCompiler.cpp's node_text): its kind and its label, a
+// source's label without its credentials.
+std::string text_of(const Node& node) {
+  const std::string label = pipeline_internal::redact_gst_credentials(node.user_label());
+  return label.empty() ? node.kind() : node.kind() + " '" + label + "'";
+}
+
+// What the native path hands on: the decoder's NV12 frames, as they are.
+constexpr const char* kAsTheyAre = "the backend hands on the decoder's NV12 frames as they are";
+
+std::string lower_trimmed(std::string_view text) {
+  while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front()))) {
+    text.remove_prefix(1);
+  }
+  while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back()))) {
+    text.remove_suffix(1);
+  }
+  std::string out(text);
+  std::transform(out.begin(), out.end(), out.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  return out;
+}
+
+const char* decode_type_text(SimaDecodeType type) {
+  switch (type) {
+  case SimaDecodeType::H264:
+    return "H264";
+  case SimaDecodeType::JPEG:
+    return "JPEG";
+  case SimaDecodeType::MJPEG:
+    return "MJPEG";
+  case SimaDecodeType::H265:
+    return "H265";
+  }
+  return "?";
+}
+
+// SimaDecodeOptions::decoder_tuning, as the decoder matches it (SimaDecode.cpp: ASCII case and
+// surrounding space ignored; its constructor refused every other value).
+DataflowCameraConfig::Tuning tuning_of(const std::string& value) {
+  using Tuning = DataflowCameraConfig::Tuning;
+  const std::string name = lower_trimmed(value);
+  if (name.empty()) {
+    return Tuning::Stream;
+  }
+  if (name == "auto") {
+    return Tuning::Auto;
+  }
+  if (name == "default") {
+    return Tuning::Default;
+  }
+  if (name == "low-memory" || name == "low_memory" || name == "memory") {
+    return Tuning::LowMemory;
+  }
+  return Tuning::ThroughputLowLatency; // its four spellings
+}
+
+} // namespace
+
+DataflowCameraNode dataflow_camera_node(const Node& node) {
+  const std::string kind = node.kind();
+  if (kind == "RTSPInput") {
+    return DataflowCameraNode::Source;
+  }
+  if (kind == "Queue") {
+    return DataflowCameraNode::Queue;
+  }
+  if (kind == "H264Depacketize") {
+    return DataflowCameraNode::Depacketize;
+  }
+  if (kind == "H264CapsFixup") {
+    return DataflowCameraNode::CapsFixup;
+  }
+  if (kind == "SimaDecode" || kind == "H264Decode") {
+    return DataflowCameraNode::Decoder;
+  }
+  return DataflowCameraNode::None;
+}
+
+std::string dataflow_camera_node_fact(const Node& node) {
+  const std::string kind = node.kind();
+  if (kind == "H265Depacketize") {
+    return "it depacketizes an H.265 stream (RtspCodec::H265), and the camera chain of this "
+           "backend reads H.264 (RtspCodec::H264)";
+  }
+  if (kind == "RTPJpegDepacketize" || kind == "JpegParse" || kind == "EncodedCapsFixup") {
+    return "it is a node of an MJPEG camera's chain (RtspCodec::MJPEG), and the camera chain of "
+           "this backend reads H.264 (RtspCodec::H264)";
+  }
+  if (kind == "H264Parse") {
+    return "it splits a byte stream into access units, and a camera's chain hands the decoder "
+           "whole access units (H264Depacketize)";
+  }
+  if (kind == "VideoConvert") {
+    return std::string("it converts the decoded frames with GStreamer's videoconvert "
+                       "(RtspDecodedInputOptions::use_videoconvert adds it), and ") +
+           kAsTheyAre;
+  }
+  if (kind == "VideoScale") {
+    return std::string("it scales the decoded frames with GStreamer's videoscale "
+                       "(RtspDecodedInputOptions::use_videoscale adds it), and ") +
+           kAsTheyAre;
+  }
+  if (kind == "VideoRate") {
+    return std::string("it changes the frame rate with GStreamer's videorate "
+                       "(RtspDecodedInputOptions::use_videorate adds it), and ") +
+           kAsTheyAre;
+  }
+  if (kind == "CapsRaw") {
+    return std::string("it is a GStreamer caps filter on the decoded frames "
+                       "(RtspDecodedInputOptions::output_caps adds it, and use_videorate), and ") +
+           kAsTheyAre;
+  }
+  if (kind == "CustomNode") {
+    return "it is a GStreamer fragment (RtspDecodedInputOptions::extra_fragment adds it)";
+  }
+  return {};
+}
+
+std::optional<DataflowCameraConfig>
+plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
+                     std::span<const std::size_t> vertices, const std::string& prefix,
+                     const std::string& suffix, DataflowNotCarried* why) {
+  const auto decline = [why](std::string subject, std::string fact) {
+    why->code = error_codes::kOptionOutOfRange;
+    why->subject = std::move(subject);
+    why->fact = std::move(fact);
+    return std::nullopt;
+  };
+  DataflowCameraConfig out;
+  const auto state_size = [&out](int width, int height, std::string by) {
+    if (width > 0 && height > 0 && out.stated_by.empty()) {
+      out.stated_width = width;
+      out.stated_height = height;
+      out.stated_by = std::move(by);
+    }
+  };
+  int depacketize_fps = 0;
+  int decoder_fps = 0;
+  // An element's name as its node's backend_fragment names it and the Graph's build renders it
+  // (GraphNaming.cpp).
+  const auto element_name = [&](const std::string& name) {
+    return apply_name_transform(NameTransform{prefix, suffix}, name);
+  };
+  for (std::size_t k = 0; k < chain.size(); ++k) {
+    const std::shared_ptr<Node>& node = chain[k];
+    const std::size_t vertex = k < vertices.size() ? vertices[k] : k;
+    switch (dataflow_camera_node(*node)) {
+    case DataflowCameraNode::Source: {
+      const auto source = std::static_pointer_cast<const RTSPInput>(node);
+      out.source = source;
+      out.source_text = text_of(*source);
+      out.source_url = pipeline_internal::redact_gst_credentials(source->url());
+      out.source_element = element_name("n" + std::to_string(vertex) + "_rtspsrc");
+      const std::string& url = source->url();
+      const std::size_t scheme_end = url.find("://");
+      if (scheme_end == std::string::npos) {
+        return decline("node " + out.source_text,
+                       "its URL has no scheme, and the backend reads a camera at an rtsp:// URL");
+      }
+      const std::string scheme = lower_trimmed(std::string_view(url).substr(0, scheme_end));
+      if (scheme != "rtsp") {
+        return decline("node " + out.source_text,
+                       "its URL's scheme is '" + scheme +
+                           "://', and the backend reads a camera at an rtsp:// URL (RTSP with "
+                           "RTP on its TCP connection)");
+      }
+      if (!source->tcp()) {
+        return decline("option RTSPInput::tcp = false",
+                       "it asks for RTP over UDP, and the backend reads RTP interleaved on the "
+                       "RTSP connection (TCP)");
+      }
+      if (!source->buffer_mode().empty()) {
+        return decline("option RTSPInput::buffer_mode = '" + source->buffer_mode() + "'",
+                       "it selects a mode of GStreamer's RTP jitter buffer (rtspsrc's "
+                       "buffer-mode)");
+      }
+      // As rtspsrc takes it (a guint property: GStreamer's build takes a negative value as the
+      // unsigned number it is, without a word).
+      out.latency_ms = static_cast<std::uint32_t>(source->latency_ms());
+      out.drop_on_latency = source->drop_on_latency();
+      break;
+    }
+    case DataflowCameraNode::Queue: {
+      const QueueOptions options =
+          nodes_internal::queue_options(static_cast<const Queue&>(*node));
+      if (options.overflow_policy != OverflowPolicy::Block) {
+        return decline(
+            "node " + text_of(*node),
+            std::string("it drops data (QueueOptions::overflow_policy ") +
+                (options.overflow_policy == OverflowPolicy::KeepLatest ? "KeepLatest"
+                                                                       : "DropIncoming") +
+                ") in front of the decoder, and a camera's access units are not dropped one at a "
+                "time (a lost unit spoils the frames that follow it)");
+      }
+      break;
+    }
+    case DataflowCameraNode::Depacketize: {
+      const auto& depay = static_cast<const H264Depacketize&>(*node);
+      if (depay.payload_type() > 127) {
+        return decline("option H264Depacketize::payload_type = " +
+                           std::to_string(depay.payload_type()),
+                       "it is above 127, the largest RTP payload type");
+      }
+      out.payload_type =
+          depay.payload_type() > 0 ? static_cast<std::uint8_t>(depay.payload_type()) : 0U;
+      if (depay.enforce_h264_caps()) {
+        state_size(depay.h264_width(), depay.h264_height(),
+                   "H264Depacketize::h264_width, h264_height");
+        depacketize_fps = std::max(depay.h264_fps(), 0);
+      }
+      break;
+    }
+    case DataflowCameraNode::CapsFixup:
+      break; // fallbacks for caps the stream does not state: the stream's SPS states them
+    case DataflowCameraNode::Decoder: {
+      out.decoder_text = text_of(*node);
+      std::string element;
+      if (const auto* decode = dynamic_cast<const SimaDecode*>(node.get())) {
+        const SimaDecodeOptions& o = decode->options();
+        if (o.type != SimaDecodeType::H264) {
+          return decline(std::string("option SimaDecodeOptions::type = ") +
+                             decode_type_text(o.type),
+                         "it decodes another codec than the camera chain's H.264 "
+                         "(H264Depacketize)");
+        }
+        const std::string format = o.out_format.empty() ? "NV12" : o.out_format.str();
+        if (format != "NV12") {
+          return decline("option SimaDecodeOptions::out_format = " + format,
+                         "it asks the decoder for " + format + " frames, and " + kAsTheyAre);
+        }
+        if (!o.raw_output) {
+          return decline("option SimaDecodeOptions::raw_output = false",
+                         std::string("it converts the decoded frames with GStreamer's "
+                                     "videoconvert, and ") +
+                             kAsTheyAre +
+                             " (set SimaDecodeOptions::raw_output, or RtspDecodedInputOptions::"
+                             "decoder_raw_output, to true: the default)");
+        }
+        out.tuning = tuning_of(o.decoder_tuning);
+        out.output_buffers = o.num_buffers > 0 ? static_cast<std::uint32_t>(o.num_buffers) : 0U;
+        out.input_buffers =
+            o.input_buffers > 0 ? static_cast<std::uint32_t>(o.input_buffers) : 0U;
+        out.memory_opt = o.memory_opt;
+        state_size(o.dec_width, o.dec_height, "SimaDecodeOptions::dec_width, dec_height");
+        decoder_fps = std::max(o.dec_fps, 0);
+        element = o.decoder_name;
+      } else {
+        const auto& legacy = static_cast<const H264Decode&>(*node);
+        const std::string format = legacy.out_format().empty() ? "NV12" : legacy.out_format();
+        if (format != "NV12") {
+          return decline("option out_format = " + format + " of node H264Decode",
+                         "it asks the decoder for " + format + " frames, and " + kAsTheyAre);
+        }
+        if (!legacy.raw_output()) {
+          return decline("option raw_output = false of node H264Decode",
+                         std::string("it converts the decoded frames with GStreamer's "
+                                     "videoconvert, and ") +
+                             kAsTheyAre +
+                             " (raw_output = false is H264Decode's default: construct it with "
+                             "raw_output = true, or use SimaDecode)");
+        }
+        out.output_buffers =
+            legacy.num_buffers() > 0 ? static_cast<std::uint32_t>(legacy.num_buffers()) : 0U;
+        state_size(legacy.dec_width(), legacy.dec_height(), "H264Decode dec_width, dec_height");
+        decoder_fps = std::max(legacy.dec_fps(), 0);
+        element = legacy.decoder_name();
+      }
+      // The decoder's element (SimaDecode::backend_fragment).
+      if (element.empty()) {
+        element = "n" + std::to_string(vertex) + "_decoder";
+      }
+      out.stream_name = element_name(element);
+      break;
+    }
+    case DataflowCameraNode::None:
+      break;
+    }
+  }
+  out.stated_fps = decoder_fps > 0 ? decoder_fps : depacketize_fps;
+  return out;
+}
+
+std::string dataflow_camera_decoder_fact() {
+  return "this build of libsima_neat runs no hardware video decoder on the Dataflow backend (it "
+         "was configured without the codec package SimaCodecs 0.6.2)";
+}
+
+} // namespace simaai::neat::runtime

@@ -749,6 +749,18 @@ if (SIMANEAT_DATAFLOW_SOURCE_DIR AND
   set_property(TEST unit_dataflow_credentials_test_gstreamer APPEND PROPERTY LABELS "strict;unit")
 endif()
 
+# A camera graph on the Dataflow backend: the chains of camera nodes it recognises, each option's
+# fate and every refusal's text (DataflowMediaSource.h), with no connection to the camera. Its model
+# rows run where a YOLOv8 package is given (--model-package, SIMA_TEST_PREPROC_MODEL_PACKAGE).
+if (SIMANEAT_DATAFLOW_SOURCE_DIR AND
+    NOT unit_dataflow_camera_plan_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+  add_pipeline_test(unit_dataflow_camera_plan_test
+    SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_dataflow_camera_plan_test.cpp
+    ARGS --backend=dataflow
+  )
+  set_property(TEST unit_dataflow_camera_plan_test APPEND PROPERTY LABELS "unit;dataflow")
+endif()
+
 # A process on the Dataflow backend never starts GStreamer and makes no GStreamer object
 # (support/gstreamer_footprint.h). Its model scenarios run where --model=<package> is given.
 if (SIMANEAT_DATAFLOW_SOURCE_DIR AND

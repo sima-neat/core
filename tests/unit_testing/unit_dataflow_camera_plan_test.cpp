@@ -1,0 +1,480 @@
+// A camera graph on the Dataflow backend (media/PLAN-rtsp-decode.md, step C1): which chains of the
+// customer's camera nodes the backend recognises, what each option becomes, and every refusal, in
+// the one not-carried form with its exact code, subject and fact. Public API only.
+//
+// Every build here is refused, so nothing may connect to the camera: each URL names a port this
+// process listens on, and after every row the listener has had no connection. A URL with a user
+// and a password shows that no refusal names them.
+//
+// Rows:
+//   shape      chains the backend does not carry: RTP packets or an encoded stream to an Output,
+//              two cameras, a camera and a public Input, a decoder fed RTP packets, a node behind
+//              the decoder that is not a Model's stage
+//   nodes      the media nodes of other codecs and the GStreamer-only nodes RtspDecodedInputOptions
+//              adds (videoconvert, videoscale, videorate, a caps filter, a fragment)
+//   options    each option refused, with its text
+//   accepted   options that name GStreamer's mechanics, and latency_ms = 0 and -5 (rtspsrc
+//              takes both), accepted: the build goes on to the decoder
+//   decoder    this build of libsima_neat runs no video decoder on Dataflow: the camera's decoder
+//              is refused, last, after everything else was checked
+//   model      (--model-package, SIMA_TEST_PREPROC_MODEL_PACKAGE or SIMA_YOLO_TAR: a YOLOv8
+//              package) the Model's stages behind the decoder are planned before anything
+//              connects: an NV12 model goes on to the decoder, a BGR one is refused
+#include "model/Model.h"
+#include "nodes/common/Output.h"
+#include "nodes/common/Queue.h"
+#include "nodes/groups/RtspDecodedInput.h"
+#include "nodes/groups/RtspEncodedInput.h"
+#include "nodes/io/Input.h"
+#include "nodes/io/RTSPInput.h"
+#include "nodes/rtp/H264Depacketize.h"
+#include "nodes/sima/H264DecodeSima.h"
+#include "nodes/sima/SimaDecode.h"
+#include "pipeline/ErrorCodes.h"
+#include "pipeline/Graph.h"
+#include "pipeline/NeatError.h"
+#include "cli_utils.h"
+#include "support/backend_selection.h"
+#include "test_main.h"
+#include "test_utils.h"
+
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <cerrno>
+#include <cstdlib>
+#include <functional>
+#include <iostream>
+#include <string>
+
+namespace {
+
+using namespace simaai::neat;
+using nodes::groups::RtspCodec;
+using nodes::groups::RtspDecodedInputOptions;
+
+constexpr const char* kUser = "camuser";
+constexpr const char* kPassword = "s3cret";
+
+// A port on 127.0.0.1 nobody answers: the test listens and never accepts. A connection made to it
+// stays in the backlog, where accept finds it.
+class Listener {
+public:
+  Listener() {
+    fd_ = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    require(fd_ >= 0 && ::bind(fd_, reinterpret_cast<sockaddr*>(&a), sizeof(a)) == 0 &&
+                ::listen(fd_, 8) == 0,
+            "listen on 127.0.0.1");
+    socklen_t len = sizeof(a);
+    ::getsockname(fd_, reinterpret_cast<sockaddr*>(&a), &len);
+    port_ = ntohs(a.sin_port);
+  }
+  ~Listener() {
+    ::close(fd_);
+  }
+  std::string url() const {
+    return std::string("rtsp://") + kUser + ":" + kPassword + "@127.0.0.1:" +
+           std::to_string(port_) + "/cam";
+  }
+  std::string redacted() const {
+    return "rtsp://<redacted>@127.0.0.1:" + std::to_string(port_) + "/cam";
+  }
+  void require_untouched(const std::string& what) const {
+    const int fd = ::accept4(fd_, nullptr, nullptr, SOCK_CLOEXEC);
+    if (fd >= 0) {
+      ::close(fd);
+    }
+    require(fd < 0 && (errno == EAGAIN || errno == EWOULDBLOCK),
+            what + ": the build connected to the camera");
+  }
+
+private:
+  int fd_ = -1;
+  std::uint16_t port_ = 0;
+};
+
+const Listener& camera() {
+  static const Listener listener;
+  return listener;
+}
+
+const std::string kHint = ".\nHint: To run this program on the GStreamer backend, call "
+                          "simaai::neat::set_backend(simaai::neat::RunBackend::GStreamer)";
+
+// The build of `g` is refused with `code` and exactly "<subject> is not carried by the Dataflow
+// backend: <fact>." and the hint; no credential is named, and the camera was not connected.
+void refused(const std::string& row, Graph g, const std::string& code, const std::string& subject,
+             const std::string& fact) {
+  std::string what;
+  std::string report;
+  try {
+    (void)g.build(RunOptions{});
+  } catch (const NeatError& e) {
+    what = e.what();
+    report = e.report().to_json();
+    require(e.report().error_code == code,
+            row + ": code " + e.report().error_code + " where " + code + " is expected: " + what);
+  }
+  require(!what.empty(), row + ": the build was not refused");
+  require_contains(what,
+                   "Graph::build: " + subject + " is not carried by the Dataflow backend: " +
+                       fact + kHint,
+                   row + ": the refusal");
+  for (const std::string& text : {what, report}) {
+    require(text.find(kPassword) == std::string::npos && text.find(kUser) == std::string::npos,
+            row + ": a credential in: " + text);
+  }
+  camera().require_untouched(row);
+  std::cout << "[OK] " << row << "\n";
+}
+
+RtspDecodedInputOptions options() {
+  RtspDecodedInputOptions o;
+  o.url = camera().url();
+  o.source_fps = 30;
+  return o;
+}
+
+Graph decoded(const RtspDecodedInputOptions& o) {
+  Graph g;
+  g.add(nodes::groups::RtspDecodedInput(o));
+  g.add(nodes::Output());
+  return g;
+}
+
+std::string decoder_fact() {
+  return "this build of libsima_neat runs no hardware video decoder on the Dataflow backend (it "
+         "was configured without the codec package SimaCodecs 0.6.2)";
+}
+
+// The camera chain behind which the backend stops: its decoder.
+void refused_at_decoder(const std::string& row, Graph g, const std::string& decoder = "SimaDecode") {
+  refused(row, std::move(g), error_codes::kPipelineShape, "node " + decoder, decoder_fact());
+}
+
+void shape() {
+  const std::string source = "node RTSPInput '" + camera().redacted() + "'";
+  {
+    Graph g;
+    g.add(nodes::RTSPInput(camera().url()));
+    g.add(nodes::Output());
+    refused("shape: RTP packets to an Output", std::move(g), error_codes::kPipelineShape, source,
+            "it hands the camera's RTP packets to an Output, and a camera's chain on this backend "
+            "is RTSPInput, H264Depacketize and a decoder (SimaDecode)");
+  }
+  {
+    nodes::groups::RtspEncodedInputOptions o;
+    o.url = camera().url();
+    o.source_fps = 30;
+    Graph g;
+    g.add(nodes::groups::RtspEncodedInput(o));
+    g.add(nodes::Output());
+    refused("shape: an encoded stream to an Output", std::move(g), error_codes::kPipelineShape,
+            "node H264CapsFixup",
+            "it hands the camera's encoded stream to an Output, and a camera's chain on this "
+            "backend ends with a decoder (SimaDecode)");
+  }
+  {
+    Graph g;
+    g.add(nodes::groups::RtspDecodedInput(options()));
+    g.add(nodes::groups::RtspDecodedInput(options()));
+    g.add(nodes::Output());
+    refused("shape: two cameras", std::move(g), error_codes::kPipelineShape, "this graph",
+            "it has 2 camera sources (RTSPInput), and a graph on this backend reads one camera");
+  }
+  {
+    Graph g;
+    g.add(nodes::RTSPInput(camera().url()));
+    g.add(nodes::Input());
+    g.add(nodes::Output());
+    refused("shape: a camera and a public Input", std::move(g), error_codes::kPipelineShape,
+            "this graph", "it has a camera source (RTSPInput) and a public Input");
+  }
+  {
+    Graph g;
+    g.add(nodes::RTSPInput(camera().url()));
+    g.add(nodes::SimaDecode());
+    g.add(nodes::Output());
+    refused("shape: a decoder fed RTP packets", std::move(g), error_codes::kPipelineShape,
+            "node SimaDecode", "it is fed the camera's RTP packets, with no H264Depacketize in "
+                               "front of it");
+  }
+  {
+    Graph g;
+    g.add(nodes::RTSPInput(camera().url()));
+    g.add(nodes::H264Depacketize());
+    g.add(nodes::SimaDecode());
+    g.add(nodes::Queue());
+    g.add(nodes::Output());
+    refused("shape: a Queue behind the decoder", std::move(g), error_codes::kPipelineShape,
+            "node Queue",
+            "it stands where a camera's chain on this backend has none (RTSPInput, Queue, "
+            "H264Depacketize, Queue or H264CapsFixup, the decoder, a Model's stages, one Output)");
+  }
+}
+
+void node_rows() {
+  const std::string as_they_are = "and the backend hands on the decoder's NV12 frames as they are";
+  RtspDecodedInputOptions convert = options();
+  convert.use_videoconvert = true;
+  refused("nodes: use_videoconvert", decoded(convert), error_codes::kPipelineShape,
+          "node VideoConvert",
+          "it converts the decoded frames with GStreamer's videoconvert "
+          "(RtspDecodedInputOptions::use_videoconvert adds it), " +
+              as_they_are);
+  RtspDecodedInputOptions scale = options();
+  scale.use_videoscale = true;
+  refused("nodes: use_videoscale", decoded(scale), error_codes::kPipelineShape, "node VideoScale",
+          "it scales the decoded frames with GStreamer's videoscale "
+          "(RtspDecodedInputOptions::use_videoscale adds it), " +
+              as_they_are);
+  RtspDecodedInputOptions rate = options();
+  rate.use_videorate = true;
+  refused("nodes: use_videorate", decoded(rate), error_codes::kPipelineShape, "node VideoRate",
+          "it changes the frame rate with GStreamer's videorate "
+          "(RtspDecodedInputOptions::use_videorate adds it), " +
+              as_they_are);
+  RtspDecodedInputOptions caps = options();
+  caps.output_caps.enable = true;
+  refused("nodes: output_caps", decoded(caps), error_codes::kPipelineShape, "node CapsRaw",
+          "it is a GStreamer caps filter on the decoded frames "
+          "(RtspDecodedInputOptions::output_caps adds it, and use_videorate), " +
+              as_they_are);
+  RtspDecodedInputOptions fragment = options();
+  fragment.extra_fragment = "identity";
+  refused("nodes: extra_fragment", decoded(fragment), error_codes::kPipelineShape,
+          "node CustomNode 'identity'",
+          "it is a GStreamer fragment (RtspDecodedInputOptions::extra_fragment adds it)");
+  RtspDecodedInputOptions h265 = options();
+  h265.codec = RtspCodec::H265;
+  refused("nodes: H.265", decoded(h265), error_codes::kPipelineShape, "node H265Depacketize",
+          "it depacketizes an H.265 stream (RtspCodec::H265), and the camera chain of this "
+          "backend reads H.264 (RtspCodec::H264)");
+  RtspDecodedInputOptions mjpeg = options();
+  mjpeg.codec = RtspCodec::MJPEG;
+  refused("nodes: MJPEG", decoded(mjpeg), error_codes::kPipelineShape, "node RTPJpegDepacketize",
+          "it is a node of an MJPEG camera's chain (RtspCodec::MJPEG), and the camera chain of "
+          "this backend reads H.264 (RtspCodec::H264)");
+}
+
+void option_rows() {
+  const std::string as_they_are = "and the backend hands on the decoder's NV12 frames as they are";
+  const std::string source = "node RTSPInput '" + camera().redacted() + "'";
+  RtspDecodedInputOptions udp = options();
+  udp.tcp = false;
+  refused("options: tcp = false", decoded(udp), error_codes::kOptionOutOfRange,
+          "option RTSPInput::tcp = false",
+          "it asks for RTP over UDP, and the backend reads RTP interleaved on the RTSP "
+          "connection (TCP)");
+  RtspDecodedInputOptions mode = options();
+  mode.buffer_mode = "slave";
+  refused("options: buffer_mode", decoded(mode), error_codes::kOptionOutOfRange,
+          "option RTSPInput::buffer_mode = 'slave'",
+          "it selects a mode of GStreamer's RTP jitter buffer (rtspsrc's buffer-mode)");
+  RtspDecodedInputOptions tls = options();
+  tls.url = "rtsps://" + std::string(kUser) + ":" + kPassword + "@127.0.0.1:1/cam";
+  refused("options: an rtsps URL", decoded(tls), error_codes::kOptionOutOfRange,
+          "node RTSPInput 'rtsps://<redacted>@127.0.0.1:1/cam'",
+          "its URL's scheme is 'rtsps://', and the backend reads a camera at an rtsp:// URL (RTSP "
+          "with RTP on its TCP connection)");
+  RtspDecodedInputOptions bare = options();
+  bare.url = "127.0.0.1/cam";
+  refused("options: a URL without a scheme", decoded(bare), error_codes::kOptionOutOfRange,
+          "node RTSPInput '127.0.0.1/cam'",
+          "its URL has no scheme, and the backend reads a camera at an rtsp:// URL");
+  {
+    Graph g;
+    g.add(nodes::RTSPInput(camera().url()));
+    g.add(nodes::H264Depacketize(200));
+    g.add(nodes::SimaDecode());
+    g.add(nodes::Output());
+    refused("options: payload_type = 200", std::move(g), error_codes::kOptionOutOfRange,
+            "option H264Depacketize::payload_type = 200",
+            "it is above 127, the largest RTP payload type");
+  }
+  {
+    Graph g;
+    g.add(nodes::RTSPInput(camera().url()));
+    g.add(nodes::Queue(QueueOptions{std::nullopt, OverflowPolicy::KeepLatest}));
+    g.add(nodes::H264Depacketize());
+    g.add(nodes::SimaDecode());
+    g.add(nodes::Output());
+    refused("options: a dropping Queue", std::move(g), error_codes::kOptionOutOfRange,
+            "node Queue",
+            "it drops data (QueueOptions::overflow_policy KeepLatest) in front of the decoder, "
+            "and a camera's access units are not dropped one at a time (a lost unit spoils the "
+            "frames that follow it)");
+  }
+  RtspDecodedInputOptions converted = options();
+  converted.decoder_raw_output = false;
+  refused("options: decoder_raw_output = false", decoded(converted),
+          error_codes::kOptionOutOfRange, "option SimaDecodeOptions::raw_output = false",
+          "it converts the decoded frames with GStreamer's videoconvert, " + as_they_are +
+              " (set SimaDecodeOptions::raw_output, or RtspDecodedInputOptions::"
+              "decoder_raw_output, to true: the default)");
+  RtspDecodedInputOptions i420 = options();
+  i420.out_format = FormatTag::I420;
+  refused("options: out_format = I420", decoded(i420), error_codes::kOptionOutOfRange,
+          "option SimaDecodeOptions::out_format = I420",
+          "it asks the decoder for I420 frames, " + as_they_are);
+  {
+    SimaDecodeOptions h265;
+    h265.type = SimaDecodeType::H265;
+    Graph g;
+    g.add(nodes::RTSPInput(camera().url()));
+    g.add(nodes::H264Depacketize());
+    g.add(nodes::SimaDecode(h265));
+    g.add(nodes::Output());
+    refused("options: SimaDecode type H265", std::move(g), error_codes::kOptionOutOfRange,
+            "option SimaDecodeOptions::type = H265",
+            "it decodes another codec than the camera chain's H.264 (H264Depacketize)");
+  }
+  {
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+    Graph g;
+    g.add(nodes::RTSPInput(camera().url()));
+    g.add(nodes::H264Depacketize());
+    g.add(nodes::H264Decode());
+    g.add(nodes::Output());
+#pragma GCC diagnostic pop
+    refused("options: H264Decode's default raw_output", std::move(g),
+            error_codes::kOptionOutOfRange, "option raw_output = false of node H264Decode",
+            "it converts the decoded frames with GStreamer's videoconvert, " + as_they_are +
+                " (raw_output = false is H264Decode's default: construct it with raw_output = "
+                "true, or use SimaDecode)");
+  }
+}
+
+void accepted() {
+  refused_at_decoder("accepted: RtspDecodedInput's defaults", decoded(options()));
+  RtspDecodedInputOptions zero = options();
+  zero.latency_ms = 0;
+  refused_at_decoder("accepted: latency_ms = 0", decoded(zero));
+  RtspDecodedInputOptions negative = options();
+  negative.latency_ms = -5;
+  refused_at_decoder("accepted: latency_ms = -5 (GStreamer takes it too)", decoded(negative));
+  RtspDecodedInputOptions mechanics = options();
+  mechanics.insert_queue = false;
+  mechanics.sync_mode = true;
+  mechanics.drop_on_latency = false;
+  mechanics.payload_type = 0;
+  mechanics.h264_parse_config_interval = 1;
+  mechanics.sima_allocator_type = 3;
+  mechanics.decoder_name = "camera_decoder";
+  mechanics.decoder_next_element = "CVU";
+  mechanics.num_buffers = 12;
+  mechanics.decoder_input_buffers = 8;
+  mechanics.decoder_tuning = " Throughput ";
+  mechanics.decoder_memory_opt = true;
+  refused_at_decoder("accepted: GStreamer's mechanics", decoded(mechanics));
+  RtspDecodedInputOptions stated = options();
+  stated.auto_caps_from_stream = false;
+  stated.h264_width = 1280;
+  stated.h264_height = 720;
+  stated.h264_fps = 30;
+  stated.source_fps = 30;
+  refused_at_decoder("accepted: a stated frame size (checked against the stream's)",
+                     decoded(stated));
+  {
+    Graph g;
+    g.add(nodes::RTSPInput(camera().url(), 0, true, false));
+    g.add(nodes::Queue());
+    g.add(nodes::H264Depacketize(96));
+    g.add(nodes::Queue(QueueOptions{4, OverflowPolicy::Block}));
+    g.add(nodes::SimaDecode());
+    g.add(nodes::Output());
+    refused_at_decoder("accepted: a chain added by hand", std::move(g));
+  }
+  {
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+    Graph g;
+    g.add(nodes::RTSPInput(camera().url()));
+    g.add(nodes::H264Depacketize());
+    g.add(nodes::H264Decode(2, "NV12", {}, /*raw_output=*/true));
+    g.add(nodes::Output());
+#pragma GCC diagnostic pop
+    refused_at_decoder("accepted: H264Decode with raw_output = true", std::move(g),
+                       "H264Decode");
+  }
+}
+
+Model::Options model_options(PreprocessColorFormat format) {
+  Model::Options o;
+  o.preprocess.kind = InputKind::Image;
+  o.preprocess.enable = AutoFlag::On;
+  o.preprocess.normalize.enable = AutoFlag::On;
+  o.preprocess.color_convert.input_format = format;
+  o.decode_type = BoxDecodeType::YoloV8;
+  o.score_threshold = 0.49F;
+  o.nms_iou_threshold = 0.5F;
+  o.top_k = 100;
+  return o;
+}
+
+Graph camera_into(const Model& model) {
+  Graph g;
+  g.add(nodes::groups::RtspDecodedInput(options()));
+  g.add(model.preprocess());
+  g.add(model.inference());
+  g.add(model.postprocess());
+  g.add(nodes::Output());
+  return g;
+}
+
+void model_rows(const std::string& archive) {
+  const Model nv12(archive, model_options(PreprocessColorFormat::NV12));
+  refused_at_decoder("model: an NV12 YOLOv8 behind the camera", camera_into(nv12));
+  const Model bgr(archive, model_options(PreprocessColorFormat::BGR));
+  std::string what;
+  try {
+    (void)camera_into(bgr).build(RunOptions{});
+  } catch (const NeatError& e) {
+    what = e.what();
+  }
+  require_contains(what,
+                   "Graph::build: the model behind node SimaDecode is not carried by the Dataflow "
+                   "backend: its route's first stage does not read NV12 frames (",
+                   "model: a BGR YOLOv8 behind the camera");
+  require_contains(what, "), and the camera's decoder gives NV12 frames" + kHint,
+                   "model: a BGR YOLOv8 behind the camera");
+  camera().require_untouched("model: a BGR YOLOv8 behind the camera");
+  std::cout << "[OK] model: a BGR YOLOv8 behind the camera\n";
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+  std::string archive;
+  sima_test::get_arg(argc, argv, "--model-package", archive);
+  for (const char* name : {"SIMA_TEST_PREPROC_MODEL_PACKAGE", "SIMA_YOLO_TAR"}) {
+    if (const char* staged = std::getenv(name); archive.empty() && staged) {
+      archive = staged;
+    }
+  }
+  try {
+    sima_test::select_backend(argc, argv);
+  } catch (const std::exception& e) {
+    std::cerr << "[FAIL] " << e.what() << "\n";
+    return 1;
+  }
+  return sima_test::run_test("unit_dataflow_camera_plan_test", [&] {
+    shape();
+    node_rows();
+    option_rows();
+    accepted();
+    if (archive.empty()) {
+      std::cout << "[SKIP] model: no YOLOv8 package (--model-package, "
+                   "SIMA_TEST_PREPROC_MODEL_PACKAGE or SIMA_YOLO_TAR)\n";
+    } else {
+      model_rows(archive);
+    }
+  });
+}
