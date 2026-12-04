@@ -30,7 +30,8 @@
 // Rows: `accepted` (the unchanged manifests plan), `route` (the route's shape: stage kinds, the
 // stage count, buffers handed on), `mla` (the MLA stage), `frames` (what the build says of the
 // frames: seed, declaration), `image` (the image preproc stage), `boxdecode`, `kernel` (a
-// canonical transform), `padding` (a kernel stage's tensor in an MLA buffer that is longer than
+// canonical transform), `decoded` (a camera decoder's NV12 frames: the preproc on the decoder's
+// pitch and plane offsets), `padding` (a kernel stage's tensor in an MLA buffer that is longer than
 // it: the routes that plan, and each decline of a tensor that is not such a view), `invocations`
 // (the YOLOv8 package with BoxDecode off: a post stage of six dequantizations behind the MLA, on
 // the A65 and on the EV74; each decline of a stage of several invocations), `buffers` (a model of
@@ -54,6 +55,7 @@
 #include "pipeline/internal/DataflowNotCarried.h"
 #include "pipeline/internal/sima/KernelStageRecipe.h"
 #include "pipeline/internal/sima/SimaPluginStaticManifest.h"
+#include "pipeline/runtime/DataflowModelRoute.h"
 #include "pipeline/runtime/DataflowRoutePlan.h"
 #include "cli_utils.h"
 #include "test_main.h"
@@ -99,6 +101,7 @@ struct Ask {
   InputOptions declared;
   std::vector<Tensor> seed;
   std::string ev74_obstacle;
+  const runtime::DataflowDecodedFrame* decoded = nullptr; ///< a camera decoder's frames
 };
 
 // What the planner answered: nothing when the route plans; otherwise who is not carried and the
@@ -106,7 +109,8 @@ struct Ask {
 pipeline_internal::DataflowNotCarried ask_planner(const Ask& ask) {
   pipeline_internal::DataflowNotCarried why;
   const auto route =
-      plan_dataflow_route_stages(ask.manifest, ask.declared, ask.seed, ask.ev74_obstacle, &why);
+      plan_dataflow_route_stages(ask.manifest, ask.declared, ask.seed, ask.ev74_obstacle, &why,
+                                 ask.decoded);
   if (route) {
     return {};
   }
@@ -251,10 +255,70 @@ si::SimaPluginStaticManifest manifest_of(const Model& model, const InputOptions&
 }
 
 struct Yolo {
-  Ask full, pre, inf, nv12_pre;
+  Ask full, pre, inf, nv12_pre, nv12_full;
 };
 
 // ---- rows ----------------------------------------------------------------------------------
+
+// A camera decoder's NV12 frames (DataflowRoutePlan.h, DataflowDecodedFrame): the image preproc
+// planned for the decoder's own layout, the planes read where the decoder writes them (its pitch a
+// multiple of 256, its chroma plane behind the coded height rounded up to 64 rows: E1, DECODE.md),
+// and each decline of a route that does not take such frames.
+void decoded(const Yolo& y) {
+  struct Layout {
+    const char* what;
+    runtime::DataflowDecodedFrame frame;
+  };
+  const Layout layouts[] = {
+      {"1280x720 (pitch 1280, chroma at 1280 x 768)", {1280, 720, 1280, 0, 983040, 1474560}},
+      {"1920x1080 (pitch 2048, chroma at 2048 x 1088)", {1920, 1080, 2048, 0, 2228224, 3342336}},
+  };
+  for (const Layout& layout : layouts) {
+    for (const Ask* base : {&y.nv12_pre, &y.nv12_full}) {
+      const std::string what = std::string("a camera's ") + layout.what +
+                               (base == &y.nv12_pre ? ", preprocess alone" : ", the whole model");
+      pipeline_internal::DataflowNotCarried why;
+      const auto route = plan_dataflow_route_stages(base->manifest, base->declared, {},
+                                                    base->ev74_obstacle, &why, &layout.frame);
+      check(static_cast<bool>(route),
+            what + ": declined: " + pipeline_internal::dataflow_not_carried_sentence(why));
+      if (!route) {
+        continue;
+      }
+      const auto* kernel =
+          std::get_if<runtime::DataflowModelStage::Kernel>(&route->stages.front().kind);
+      check(route->planar_input && route->kernel_input && route->ev74_input && !route->frames &&
+                route->input_bytes == layout.frame.bytes &&
+                route->frame_shape ==
+                    std::vector<std::int64_t>{static_cast<std::int64_t>(layout.frame.bytes)} &&
+                route->input_shape == route->frame_shape,
+            what + ": one port of the decoder's bytes, one frame size");
+      check(kernel && kernel->packed_inputs.size() == 2U &&
+                kernel->packed_inputs[0].offset == layout.frame.y_offset &&
+                kernel->packed_inputs[1].offset == layout.frame.uv_offset &&
+                route->stages.front().input_bytes == layout.frame.bytes,
+            what + ": the planes at the decoder's offsets");
+      std::cout << "[accepted] " << what << "\n";
+    }
+  }
+  const runtime::DataflowDecodedFrame hd = layouts[0].frame;
+  Ask bgr_frames = y.pre;
+  bgr_frames.decoded = &hd;
+  declines(bgr_frames, "it reads BGR frames, and the camera's decoder gives NV12 frames",
+           "a camera's frames into a model of BGR frames");
+  Ask tensors = y.inf;
+  tensors.decoded = &hd;
+  declines(tensors,
+           "its first stage is not the image preproc of NV12 frames, and the route takes the "
+           "camera decoder's NV12 frames",
+           "a camera's frames into the MLA stage alone");
+  runtime::DataflowDecodedFrame short_frame = hd;
+  short_frame.bytes = hd.uv_offset + 100U;
+  Ask outside = y.nv12_pre;
+  outside.decoded = &short_frame;
+  declines(outside, "the camera decoder's NV12 planes do not lie in its frame's bytes",
+           "a decoder's chroma plane beyond its frame");
+}
 
 void accepted(const Yolo& y, const Ask* resnet) {
   accepts(y.full, "YOLOv8: preprocess, inference, postprocess");
@@ -1287,6 +1351,7 @@ int main(int argc, char** argv) {
     y.pre.manifest = manifest_of(bgr_model, frame_input, true, false, false, defaults);
     y.inf.manifest = manifest_of(bgr_model, frame_input, false, true, false, defaults);
     y.nv12_pre.manifest = manifest_of(nv12_model, frame_input, true, false, false, defaults);
+    y.nv12_full.manifest = manifest_of(nv12_model, frame_input, true, true, true, defaults);
     require(y.full.manifest.stages.size() == 3U && y.pre.manifest.stages.size() == 1U &&
                 y.inf.manifest.stages.size() == 1U && y.nv12_pre.manifest.stages.size() == 1U,
             "the YOLOv8 manifests have the stages the rows change");
@@ -1330,6 +1395,7 @@ int main(int argc, char** argv) {
     row("image", [&] { image(y); });
     row("boxdecode", [&] { boxdecode(y); });
     row("kernel", [&] { kernel(y, r); });
+    row("decoded", [&] { decoded(y); });
     if (!padded_archive.empty() && file_exists(padded_archive)) {
       Model::Options tensor;
       tensor.preprocess.kind = InputKind::Tensor;

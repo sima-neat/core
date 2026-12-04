@@ -1187,7 +1187,8 @@ std::string planned_frame(const InputOptions& declared, std::span<const Tensor> 
 // (pad_to_mla_input), whatever the frame's size (its output is the model's input).
 std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool last,
                              const si::StageStaticSpec* next, const InputOptions& declared,
-                             std::span<const Tensor> seed, DataflowModelRoute& route) {
+                             std::span<const Tensor> seed, const DataflowDecodedFrame* decoded,
+                             DataflowModelRoute& route) {
   using Adapter = si::kernel_lowering::PreprocFrameAdapter;
   const si::KernelStageRecipe& recipe = *stage.native_kernel;
   const si::ProcessCvuStagePayload& payload = stage.processcvu;
@@ -1205,6 +1206,9 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
            " frames: only packed RGB and BGR frames and NV12 frames run (I420 and NV16 are other "
            "plane layouts, GRAY another packing)";
   }
+  if (decoded && !nv12) {
+    return "it reads " + format + " frames, and the camera's decoder gives NV12 frames";
+  }
   if (payload.batch_size != 1) {
     return "it has a batch of " + std::to_string(payload.batch_size) +
            " (an ROI list or a batched model)";
@@ -1216,7 +1220,13 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
     return "it has several outputs, variants, constants or private buffers";
   }
   PlannedFrame frame;
-  if (const std::string why = planned_frame(declared, seed, nv12, frame); !why.empty()) {
+  if (decoded) {
+    // A camera's frames: one size, the stream's, known once the camera is connected.
+    frame.fixed = true;
+    frame.width = decoded->width;
+    frame.height = decoded->height;
+    frame.from = "the camera's frames";
+  } else if (const std::string why = planned_frame(declared, seed, nv12, frame); !why.empty()) {
     return why;
   }
   auto checked = Adapter::check_policy(payload);
@@ -1226,12 +1236,14 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
   const std::shared_ptr<const Adapter::CheckedPolicy> policy =
       std::get<std::shared_ptr<const Adapter::CheckedPolicy>>(std::move(checked));
   // The frame's request at one size, rows not padded: a slot of the input's pool holds exactly
-  // the frame, and a wrapped frame is one whose rows are tight.
+  // the frame, and a wrapped frame is one whose rows are tight. A camera decoder's rows are its
+  // pitch.
   const auto request_at = [&](std::int64_t width, std::int64_t height) {
     return Adapter::checked_fixed_frame(
         policy, static_cast<std::size_t>(width), static_cast<std::size_t>(height),
-        static_cast<std::size_t>(
-            nv12 ? width : width * (frame.channels > 0 ? frame.channels : kFrameChannels)));
+        decoded ? static_cast<std::size_t>(decoded->pitch)
+                : static_cast<std::size_t>(
+                      nv12 ? width : width * (frame.channels > 0 ? frame.channels : kFrameChannels)));
   };
   const auto [envelope_width, envelope_height] = Adapter::checked_envelope(*policy);
   if (!frame.fixed) {
@@ -1322,7 +1334,22 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
       !why.empty()) {
     return why;
   }
-  if (nv12) {
+  if (decoded) {
+    // A camera decoder's frame: one port of bytes, the decoder's buffer, each plane read where the
+    // decoder wrote it.
+    const std::uint64_t at[2] = {decoded->y_offset, decoded->uv_offset};
+    for (std::size_t plane = 0; plane < 2U; ++plane) {
+      kernel.packed_inputs.push_back({request.inputs[plane], static_cast<std::size_t>(at[plane]),
+                                      in_needs[plane].storage_bytes});
+    }
+    planned.input_bytes = decoded->bytes;
+    if (decoded->y_offset + kernel.packed_inputs[0].bytes > decoded->uv_offset ||
+        decoded->uv_offset + kernel.packed_inputs[1].bytes > decoded->bytes) {
+      return "the camera decoder's NV12 planes do not lie in its frame's bytes";
+    }
+    route.frame_shape = {static_cast<std::int64_t>(planned.input_bytes)};
+    route.planar_input = true;
+  } else if (nv12) {
     // One port of bytes, the frame at the bound as it is: the luma plane at 0, the chroma
     // plane behind its rows. A smaller frame's planes are written to the same two offsets.
     const std::size_t luma = static_cast<std::size_t>(frame.width * frame.height);
@@ -1753,6 +1780,7 @@ struct PlanInput {
   const InputOptions& declared;
   std::span<const Tensor> seed;
   const std::string& ev74_obstacle;
+  const DataflowDecodedFrame* decoded = nullptr; ///< a camera decoder's frames (DataflowRoutePlan.h)
 };
 
 #if defined(SIMANEAT_WITH_DATAFLOW_SOC_KERNELS)
@@ -2179,7 +2207,7 @@ std::string plan_kernel_stage(const si::StageStaticSpec& stage, bool first, bool
            std::string(kKernelsFirmwareName) + "' only";
   }
   if (recipe.frame_adapter_factory || recipe.image_publication || stage.image_publication) {
-    return plan_frame_stage(stage, first, last, next, in.declared, in.seed, route);
+    return plan_frame_stage(stage, first, last, next, in.declared, in.seed, in.decoded, route);
   }
   if (recipe.boxdecode_program) {
     return plan_boxdecode_stage(stage, first, last, in.seed, route);
@@ -2442,7 +2470,8 @@ std::shared_ptr<const DataflowModelRoute>
 plan_dataflow_route_stages(const si::SimaPluginStaticManifest& manifest,
                            const InputOptions& declared, std::span<const Tensor> seed,
                            const std::string& ev74_obstacle,
-                           pipeline_internal::DataflowNotCarried* why) {
+                           pipeline_internal::DataflowNotCarried* why,
+                           const DataflowDecodedFrame* decoded) {
   const auto decline = [why](std::string subject, std::string fact) {
     why->subject = std::move(subject);
     why->fact = std::move(fact);
@@ -2461,7 +2490,7 @@ plan_dataflow_route_stages(const si::SimaPluginStaticManifest& manifest,
   const std::string route_subject = "the model route" + of_model + " (" +
                                     std::to_string(manifest.stages.size()) + " stages: " + kinds +
                                     ")";
-  const PlanInput in{declared, seed, ev74_obstacle};
+  const PlanInput in{declared, seed, ev74_obstacle, decoded};
   auto planned = std::make_shared<DataflowModelRoute>();
   std::size_t mla_stages = 0;
   for (std::size_t i = 0; i < manifest.stages.size(); ++i) {
@@ -2501,6 +2530,10 @@ plan_dataflow_route_stages(const si::SimaPluginStaticManifest& manifest,
                                       " MLA stages: a route has exactly one MLA stage, or is "
                                       "one kernel stage alone");
   }
+  if (decoded && !planned->planar_input) {
+    return decline(route_subject, "its first stage is not the image preproc of NV12 frames, and "
+                                  "the route takes the camera decoder's NV12 frames");
+  }
   // Each stage reads the buffer the stage in front writes. Beside the MLA stage a kernel stage's
   // port was brought to the MLA's buffer where that is the kernel's tensor and the MLA's padding
   // (pad_to_mla_input, view_of_mla_output), so what differs here is neither.
@@ -2528,7 +2561,8 @@ std::shared_ptr<const DataflowModelRoute>
 plan_dataflow_model_route(const std::vector<std::shared_ptr<Node>>& route,
                           const GraphOptions& options, const InputOptions& declared,
                           std::span<const Tensor> seed,
-                          pipeline_internal::DataflowNotCarried* why) {
+                          pipeline_internal::DataflowNotCarried* why,
+                          const DataflowDecodedFrame* decoded) {
   std::optional<si::SimaPluginStaticManifest> manifest =
       dataflow_model_manifest(route, options, why);
   if (!manifest) {
@@ -2559,7 +2593,7 @@ plan_dataflow_model_route(const std::vector<std::shared_ptr<Node>>& route,
     (void)df::soc::ev74_runs_kernels_firmware(&ev74_obstacle);
   }
 #endif
-  return plan_dataflow_route_stages(*manifest, declared, seed, ev74_obstacle, why);
+  return plan_dataflow_route_stages(*manifest, declared, seed, ev74_obstacle, why, decoded);
 }
 
 InputOptions dataflow_model_input_contract(const DataflowModelRoute& route,

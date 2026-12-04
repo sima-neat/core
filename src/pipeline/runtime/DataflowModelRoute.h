@@ -426,7 +426,8 @@ bool dataflow_has_model_route() noexcept;
 std::shared_ptr<const DataflowModelRoute>
 plan_dataflow_model_route(const std::vector<std::shared_ptr<Node>>& route,
                           const GraphOptions& options, const InputOptions& declared,
-                          std::span<const Tensor> seed, pipeline_internal::DataflowNotCarried* why);
+                          std::span<const Tensor> seed, pipeline_internal::DataflowNotCarried* why,
+                          const DataflowDecodedFrame* decoded = nullptr);
 
 // What one Run's operators are made with: the loaded model (soc::MlaModel) of an MLA stage and
 // the checked kernel (soc::Kernel) of a kernel stage, one per such stage. Throws NeatError when the

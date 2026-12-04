@@ -17,6 +17,7 @@
 #include "pipeline/internal/DataflowNotCarried.h"
 #include "pipeline/internal/sima/SimaPluginStaticManifest.h"
 
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <span>
@@ -26,6 +27,21 @@
 namespace simaai::neat::runtime {
 
 struct __attribute__((visibility("hidden"))) DataflowModelRoute; // DataflowModelRoute.h
+
+// The NV12 frame a camera's decoder writes (soc::DecodeOp::FrameSpec), when a model's route takes
+// such frames instead of pushed ones: the visible frame `width` x `height`, its luma plane at
+// `y_offset` and its interleaved chroma plane at `uv_offset` of one buffer of `bytes`, both planes
+// `pitch` bytes a row. The decoder's pitch and chroma offset are its own (the pitch a multiple of
+// 256, the chroma plane behind the coded height rounded up to 64 rows), so the frame's planes are
+// not where a pushed NV12 frame's are.
+struct DataflowDecodedFrame {
+  std::uint32_t width = 0;
+  std::uint32_t height = 0;
+  std::uint32_t pitch = 0;
+  std::uint64_t y_offset = 0;
+  std::uint64_t uv_offset = 0;
+  std::uint64_t bytes = 0;
+};
 
 // The stage manifest of `route` (the nodes of GStreamer's segment: the Input, the model's stage
 // nodes, the Output) as GStreamer's build compiles, renders and lowers it under `options`: each
@@ -45,11 +61,14 @@ dataflow_model_manifest(const std::vector<std::shared_ptr<Node>>& route,
 // not carry; a stage placed on an EV74 that does not run the Kernels firmware is the board's fact
 // (infra.dispatcher_unavailable, DataflowRemedy::BackendOrFirmware). A pure function: no device, no
 // file, no system state is read, and nothing is loaded (the kernel requests are the manifest's,
-// checked by the Kernels package).
+// checked by the Kernels package). `decoded`: the route takes a camera decoder's frames of that
+// layout (its first stage must be the image preproc of NV12 frames, planned for that one frame);
+// `declared` and `seed` then say nothing of the frames.
 __attribute__((visibility("default"))) std::shared_ptr<const DataflowModelRoute>
 plan_dataflow_route_stages(const pipeline_internal::sima::SimaPluginStaticManifest& manifest,
                            const InputOptions& declared, std::span<const Tensor> seed,
                            const std::string& ev74_obstacle,
-                           pipeline_internal::DataflowNotCarried* why);
+                           pipeline_internal::DataflowNotCarried* why,
+                           const DataflowDecodedFrame* decoded = nullptr);
 
 } // namespace simaai::neat::runtime
