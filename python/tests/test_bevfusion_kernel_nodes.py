@@ -104,6 +104,7 @@ def test_bev_pool_options_and_node():
   opt.plan_format = pyneat.SimaBEVPoolPlanFormat.V2
   opt.input_storage = pyneat.SimaBEVPoolStorage.Contiguous
   assert list(opt.cells) == [256, 256, 1]
+  assert opt.input_storage == pyneat.SimaBEVPoolStorage.Contiguous
   assert not hasattr(opt, "output_storage")
   assert pyneat.nodes.sima_bev_pool(opt).kind() == "SimaBEVPool"
   opt.output_dtype = pyneat.TensorDType.Float32
