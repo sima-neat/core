@@ -506,10 +506,19 @@ struct MeasureCounters {
  * @brief Input-boundary telemetry captured during a measurement window.
  */
 struct MeasureInputStats {
+  /// Dataflow backend: `push` and `try_push` calls that returned `true`. GStreamer backend:
+  /// buffers the Run's own input stream gave the pipeline (0 for a Run whose input goes
+  /// through the graph router).
   std::uint64_t push_count = 0;
   std::uint64_t push_failures = 0;
+  /// Dataflow backend: outputs pulled. GStreamer backend: samples the input stream took from
+  /// its sink.
   std::uint64_t pull_count = 0;
   std::uint64_t poll_count = 0;
+  /// Dataflow backend: frames an overflow policy dropped (`OverflowPolicy::KeepLatest`,
+  /// `OverflowPolicy::DropIncoming`), each counted once. GStreamer backend: buffers held back
+  /// for a change of caps, never the policy's drops. On both backends the policy's drops are
+  /// `MeasureCounters::inputs_dropped`.
   std::uint64_t dropped_frames = 0;
   std::uint64_t renegotiations = 0;
   std::uint64_t alloc_grows = 0;
