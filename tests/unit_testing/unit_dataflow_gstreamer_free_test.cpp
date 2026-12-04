@@ -13,7 +13,9 @@
 //                   camera's whole chain (RtspDecodedInput: decoded, and converted with
 //                   videoconvert), each in the one not-carried form; with a decoder in the build
 //                   the decoded chain connects, to no camera, and fails with GStreamer's
-//                   connection error
+//                   connection error; Graph::run (the tensor callback form) of a source graph that
+//                   is not a camera's, refused in its own not-carried form, and of the camera's
+//                   chain, taken to the build (to no camera: the build's own error)
 //   kernels         the contracts of a standalone SimaBoxDecode and SimaArgMax compiled from an
 //                   ingress Sample (six YOLOv8 heads in CPU memory; one FP32 tensor), the carriers
 //                   of each head described without GStreamer; a Graph Input -> SimaBoxDecode ->
@@ -27,8 +29,9 @@
 //                   DMA-BUF backs the slot), a CPU tensor pushed (copied, with the compatibility
 //                   copy allowed); the pulled tensors are DeviceHandle storage with the bytes
 //   camera          --camera=<rtsp url> (a camera that serves): RtspDecodedInput -> Output, ten
-//                   frames pulled in each form, and with --camera-model=<YOLOv8 package> the camera
-//                   into the model's preprocess, inference and postprocess
+//                   frames pulled in each form, ten taken by Graph::run's tensor callback (the
+//                   callback then returns false), and with --camera-model=<YOLOv8 package> the
+//                   camera into the model's preprocess, inference and postprocess
 //   models          each --model=<package> [--opts=<file|->] (the qualification harness's option
 //                   files): the Model, Model::build(seed) + Runner push and pull, Model::run,
 //                   Model::benchmark, Model::execution_plan, and a Graph of the Model's
@@ -45,6 +48,7 @@
 
 #include "model/Model.h"
 #include "neat/runtime.h"
+#include "nodes/common/FileInput.h"
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
 #include "nodes/groups/RtspDecodedInput.h"
@@ -247,6 +251,42 @@ void refusals() {
     }
     require(threw, "a camera's chain: refused");
   }
+  // Graph::run of a source graph that is not a camera's: refused before anything is built.
+  Graph file;
+  file.add(nodes::FileInput("/nonexistent/c.mp4"));
+  file.add(nodes::Output());
+  file.set_tensor_callback([](const Tensor&) { return false; });
+  threw = false;
+  try {
+    file.run();
+  } catch (const NeatError& e) {
+    threw = true;
+    require_contains(e.what(),
+                     "Graph::run: this source graph is not carried by the Dataflow backend: it has "
+                     "no public Input: its frames come from its source node, and its tensor "
+                     "callback takes each output",
+                     "Graph::run of a file source");
+  }
+  require(threw, "Graph::run of a file source: refused");
+  // Graph::run of a camera's chain: taken to the build, which connects to no camera here (or, in
+  // a build without the decoder, refuses the decoder), never the source-graph refusal.
+  camera.use_videoconvert = false;
+  Graph camera_graph;
+  camera_graph.add(nodes::groups::RtspDecodedInput(camera));
+  camera_graph.add(nodes::Output());
+  camera_graph.set_tensor_callback([](const Tensor&) { return false; });
+  threw = false;
+  try {
+    camera_graph.run();
+  } catch (const NeatError& e) {
+    threw = true;
+    const std::string what = e.what();
+    require(what.find("its tensor callback takes each output") == std::string::npos &&
+                (what.find("[io.rtsp_connection_failed]") != std::string::npos ||
+                 what.find("is not carried by the Dataflow backend") != std::string::npos),
+            "Graph::run of a camera's chain: " + what);
+  }
+  require(threw, "Graph::run of a camera's chain: the build's error");
   untouched("refusals");
 }
 
@@ -660,6 +700,20 @@ void camera_run(const std::string& url, const std::string& model_path) {
     }
     run.close();
     untouched("a camera's Run");
+  }
+  {
+    // Graph::run: the tensor callback takes ten frames, then returns false; run() returns.
+    Graph g;
+    g.add(nodes::groups::RtspDecodedInput(camera));
+    g.add(nodes::Output());
+    int calls = 0;
+    g.set_tensor_callback([&calls](const Tensor& t) {
+      require(t.map(MapMode::Read).data != nullptr, "a camera's frame (Graph::run)");
+      return ++calls < 10;
+    });
+    g.run();
+    require(calls == 10, "Graph::run: ten callbacks, got " + std::to_string(calls));
+    untouched("a camera's Graph::run");
   }
   if (model_path.empty()) {
     std::cout << "[skipped] a camera into a model: no --camera-model=<package> given\n";

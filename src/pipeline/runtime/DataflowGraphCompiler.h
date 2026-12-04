@@ -49,6 +49,10 @@ struct __attribute__((visibility("hidden"))) DataflowGraphAccess {
   static const VerboseOptions& verbose(const Graph& graph);
   static bool connected(const Graph& graph);
 
+  // Whether the Graph is a camera graph (a node of it is an RTSPInput): what Graph::run takes to
+  // the build on Dataflow.
+  static bool camera(const Graph& graph);
+
   // The mark of a Model's own build of the Graph on this thread (ModelRouteScope); null for any
   // other build.
   static std::shared_ptr<const pipeline_internal::ModelRouteOrigin>

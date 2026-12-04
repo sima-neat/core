@@ -3673,12 +3673,19 @@ SourceStreamBuildContext session_build_fused_realtime_source_stream_internal(
 }
 
 void Graph::run() {
-  pipeline_internal::require_gstreamer_backend(
-      "Graph::run", {error_codes::kPipelineShape, "this source graph",
-                     "it has no public Input: its frames come from its source node, and its "
-                     "tensor callback takes each output"});
+  // On Dataflow a camera graph runs on the camera's Run, as Graph::build builds it (what that build
+  // does not carry it refuses, naming this call); any other source graph only on GStreamer.
+  const bool on_dataflow = pipeline_internal::use_backend() == RunBackend::Dataflow;
+  if (!on_dataflow || !runtime::DataflowGraphAccess::camera(*this)) {
+    pipeline_internal::require_gstreamer_backend(
+        "Graph::run", {error_codes::kPipelineShape, "this source graph",
+                       "it has no public Input: its frames come from its source node, and its "
+                       "tensor callback takes each output"});
+  }
   pipeline_internal::ux::ScopedVerboseContext verbose_ctx(opt_.verbose);
-  gst_init_once();
+  if (!on_dataflow) {
+    gst_init_once();
+  }
 
   const auto nodes = linear_nodes_snapshot("Graph::run");
   enforce_caps_behavior(nodes, "Graph::run");
@@ -3686,8 +3693,10 @@ void Graph::run() {
 
   enforce_sink_last(nodes);
 
-  require_element("appsink", "Graph::run");
-  require_element("identity", "Graph::run");
+  if (!on_dataflow) {
+    require_element("appsink", "Graph::run");
+    require_element("identity", "Graph::run");
+  }
 
   if (!tensor_cb_) {
     session_build_throw_session_error_simple(error_codes::kPipelineShape,
@@ -3695,7 +3704,15 @@ void Graph::run() {
   }
 
   RunOptions run_opt;
-  auto runner = build(run_opt);
+  auto runner = [&] {
+    if (on_dataflow) {
+      if (auto core = runtime::DataflowGraphAccess::build(*this, run_opt, RunMode::Async,
+                                                          "Graph::run")) {
+        return Run(std::move(core));
+      }
+    }
+    return build(run_opt);
+  }();
   const int timeout_ms = std::max(-1, opt_.callback_timeout_ms);
 
   while (true) {

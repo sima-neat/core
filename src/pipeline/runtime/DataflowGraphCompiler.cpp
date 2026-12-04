@@ -149,6 +149,17 @@ bool DataflowGraphAccess::connected(const Graph& graph) {
   return graph.composition_ && !graph.composition_->is_linear();
 }
 
+bool DataflowGraphAccess::camera(const Graph& graph) {
+  if (!graph.composition_) {
+    return false;
+  }
+  const auto composition = graph.composition_view_for_internal_compile();
+  return std::any_of(composition.vertices.begin(), composition.vertices.end(),
+                     [](const auto& node) {
+                       return node && dataflow_camera_node(*node) == DataflowCameraNode::Source;
+                     });
+}
+
 std::shared_ptr<const pipeline_internal::ModelRouteOrigin>
 DataflowGraphAccess::model_origin(const Graph& graph) {
   return pipeline_internal::ModelRouteScope::of(graph);
