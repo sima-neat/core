@@ -705,6 +705,11 @@ foreach(test ${UNIT_TESTS})
   endif()
 endforeach()
 
+# Recovery from a dropped output must return even when run() has no caller deadline.
+if (TARGET unit_run_timeout_recovery_test)
+  set_tests_properties(unit_run_timeout_recovery_test PROPERTIES TIMEOUT 30)
+endif()
+
 # The delivery-mode flag is cached; exercise the same contract in separate processes.
 if (TARGET unit_inputstream_idle_resume_test)
   set_tests_properties(unit_inputstream_idle_resume_test PROPERTIES

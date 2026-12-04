@@ -312,9 +312,9 @@ PullStatus pull_run_output(runtime::RunCore* core, int timeout_ms, std::size_t o
   return status;
 }
 
-// Submits a run() call's inputs. If submission fails after some inputs were queued, their outputs
-// are owed like those of a timed-out call.
-template <typename Enqueue> void enqueue_run_inputs(runtime::RunCore* core, Enqueue&& enqueue) {
+// A route can fold several input fields into one submission. Count the items actually queued.
+template <typename Enqueue>
+std::uint64_t enqueue_run_inputs(runtime::RunCore* core, Enqueue&& enqueue) {
   const std::uint64_t before = core ? core->inputs_enqueued.load(std::memory_order_relaxed) : 0U;
   try {
     enqueue();
@@ -326,6 +326,7 @@ template <typename Enqueue> void enqueue_run_inputs(runtime::RunCore* core, Enqu
     }
     throw;
   }
+  return core ? core->inputs_enqueued.load(std::memory_order_relaxed) - before : 0U;
 }
 
 // Discards the late outputs of earlier timed-out run() calls before this call submits, so it
@@ -337,7 +338,7 @@ int discard_owed_run_outputs(runtime::RunCore* core, int timeout_ms) {
   const auto start = std::chrono::steady_clock::now();
   const auto remaining_ms = [&]() {
     if (timeout_ms < 0) {
-      return timeout_ms;
+      return 0;
     }
     const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
                              std::chrono::steady_clock::now() - start)
@@ -348,12 +349,18 @@ int discard_owed_run_outputs(runtime::RunCore* core, int timeout_ms) {
     Sample late;
     PullError err;
     const PullStatus status = core->pull(remaining_ms(), late, &err, false);
+    if (status == PullStatus::Timeout && timeout_ms < 0) {
+      throw std::runtime_error(decorate_with_error_code(
+          error_codes::kRuntimePull,
+          "Run::run: a late output is still pending; use a finite timeout to wait for recovery, "
+          "or close and rebuild the Run if the output never arrives"));
+    }
     if (status != PullStatus::Ok) {
       throw_pull_failure_with_context("Run::run (discarding the late output of a timed-out run)",
                                       status, std::move(err), core->last_error());
     }
   }
-  return remaining_ms();
+  return timeout_ms < 0 ? timeout_ms : remaining_ms();
 }
 
 struct SegmentInfo {
@@ -1226,20 +1233,17 @@ TensorList Run::run(const TensorList& inputs, int timeout_ms) {
 
 Sample Run::run(const Sample& inputs, int timeout_ms) {
   const int pull_timeout_ms = discard_owed_run_outputs(core_.get(), timeout_ms);
-  enqueue_run_inputs(core_.get(), [&] { enqueue_run_samples(inputs); });
-  if (core_ && core_->pipeline.input_route_processor) {
-    return pull_samples_strict(pull_timeout_ms);
-  }
-  if (inputs.size() <= 1U) {
+  const auto queued = enqueue_run_inputs(core_.get(), [&] { enqueue_run_samples(inputs); });
+  if (queued <= 1U) {
     return pull_samples_strict(pull_timeout_ms);
   }
   Sample out;
-  out.reserve(inputs.size());
-  for (std::size_t i = 0; i < inputs.size(); ++i) {
+  out.reserve(queued);
+  for (std::uint64_t i = 0; i < queued; ++i) {
     Sample batch;
     PullError err;
     const PullStatus status =
-        pull_run_output(core_.get(), pull_timeout_ms, inputs.size() - i, batch, &err);
+        pull_run_output(core_.get(), pull_timeout_ms, queued - i, batch, &err);
     if (status != PullStatus::Ok) {
       throw_pull_failure_with_context("Run::run", status, std::move(err), last_error());
     }

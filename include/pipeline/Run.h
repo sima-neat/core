@@ -170,8 +170,8 @@ struct RunOptions {
    * @brief Output-wait timeout for input-mode `Graph::run()` and supported seeded build preflight.
    *
    * In milliseconds; `-1` selects framework defaults (and legacy env-var fallback).
-   * `Run::run()` and `Model::run()` use their per-call `timeout_ms` instead; `-1` means
-   * unlimited, as in `Run::pull(-1)`.
+   * `Run::run()` and `Model::run()` use their per-call `timeout_ms` instead.
+   * With `-1`, the call's own output wait is unlimited.
    */
   int input_timeout_ms = -1;
   /**
@@ -605,6 +605,7 @@ private:
  * internal worker threads (typically 5–15 per Run, including streaming threads, dispatcher
  * pool threads, and a bus watcher). Application code drives the Run by `push()`-ing inputs
  * and `pull()`-ing outputs (or `run()` for one-shot synchronous use).
+ * After a `run()` timeout, pass a finite timeout to wait for pending late outputs.
  *
  * @code
  *   auto run = graph.build(TensorList{input});
