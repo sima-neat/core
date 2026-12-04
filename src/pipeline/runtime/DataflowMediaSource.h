@@ -34,6 +34,8 @@ class RTSPInput;
 
 namespace simaai::neat::runtime {
 
+struct ExecutionGraphPlan; // ExecutionGraphPlan.h
+
 #pragma GCC visibility push(hidden)
 
 // What a node is in a camera's chain.
@@ -95,6 +97,17 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
                      std::span<const std::size_t> vertices, const std::string& prefix,
                      const std::string& suffix, pipeline_internal::DataflowNotCarried* why);
 
+// The frame size the options state against the camera's visible `width` x `height`: empty when they
+// agree or none is stated; otherwise the not-carried answer naming the option.
+pipeline_internal::DataflowNotCarried
+dataflow_camera_size_check(const DataflowCameraConfig& camera, std::uint32_t width,
+                           std::uint32_t height);
+
+// What run_to_json and the run exports draw of a camera Run's topology (the plan GStreamer's build
+// compiles for the Graph) names the source without its credentials: each RTSPInput of `plan` is
+// replaced by a copy whose URL has them removed, and every label of the plan is redacted.
+void redact_dataflow_camera_plan(ExecutionGraphPlan& plan);
+
 // Whether this process can run the camera's decoder: "" when it can, else the fact about the decoder
 // node (this build of libsima_neat has no hardware video decoder, or the board has no codec
 // package). Cold.
@@ -103,3 +116,43 @@ std::string dataflow_camera_decoder_fact();
 #pragma GCC visibility pop
 
 } // namespace simaai::neat::runtime
+
+#if defined(SIMANEAT_WITH_DATAFLOW_MEDIA)
+
+#include "pipeline/internal/DataflowRuntime.h"
+
+#include <chrono>
+
+namespace simaai::neat::runtime {
+
+#pragma GCC visibility push(hidden)
+
+// How long the build waits for the camera: connected, playing and its SPS known (rtspsrc's TCP
+// timeout, which bounds what GStreamer's build waits for a camera that does not answer).
+inline constexpr std::chrono::seconds kDataflowCameraOpenBudget{20};
+
+// The camera's RTSP session (media::RtspSession::open), opened before `deadline` with the chain's
+// options: connected, playing, its SPS read. The URL is read from the source node into the
+// session's options, which are wiped when this returns, whatever it returns. Throws the build's
+// NeatError when the camera cannot be opened, in the form GStreamer's build gives the same failure
+// (its code, title, Stage, Source without credentials and actions; the Diagnostic ID names this
+// backend):
+//   could not connect (no answer, refused, not found, redirects, transport)
+//                                   io.rtsp_connection_failed, dataflow.rtsp_connection_failed
+//   credentials missing or rejected io.open, dataflow.authentication_failed
+//   no H.264 stream, a malformed reply, no keyframe in time
+//                                   codec.invalid_h264_stream, dataflow.invalid_h264_stream
+simaai::dataflow::media::RtspSession
+open_dataflow_camera(const DataflowCameraConfig& camera,
+                     std::chrono::steady_clock::time_point deadline);
+
+// The build's error for a media Error of the camera (the table above; a lost connection, a
+// silent camera and anything else the runtime says: io.rtsp_connection_failed). Throws.
+[[noreturn]] void throw_dataflow_camera_error(const DataflowCameraConfig& camera,
+                                              const simaai::dataflow::Error& error);
+
+#pragma GCC visibility pop
+
+} // namespace simaai::neat::runtime
+
+#endif // SIMANEAT_WITH_DATAFLOW_MEDIA

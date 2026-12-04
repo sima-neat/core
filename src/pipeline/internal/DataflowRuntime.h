@@ -43,6 +43,10 @@
 // H0b: the Runner-backed source of device pools (dataflow::runner_memory). It names no Runner type.
 #include "dataflow/runner/block_source.h"
 #endif
+#if defined(SIMANEAT_WITH_DATAFLOW_MEDIA)
+// The RTSP client and the camera operator (dataflow::media): a camera graph (DataflowMediaSource.h).
+#include "dataflow/media/rtsp_source.h"
+#endif
 
 namespace simaai::neat::pipeline_internal {
 namespace df = ::simaai::dataflow;

@@ -761,6 +761,23 @@ if (SIMANEAT_DATAFLOW_SOURCE_DIR AND
   set_property(TEST unit_dataflow_camera_plan_test APPEND PROPERTY LABELS "unit;dataflow")
 endif()
 
+# The camera's session opened at a Dataflow build (DataflowMediaSource.cpp, compiled in, with the
+# runtime's dataflow::media) against the runtime's scripted RTSP server on 127.0.0.1: each way a
+# camera cannot be opened as the build's error, and a camera that opens. No device.
+if (TARGET dataflow_media AND
+    NOT unit_dataflow_camera_open_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+  add_pipeline_test(unit_dataflow_camera_open_test
+    ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_dataflow_camera_open_test.cpp
+    ${PROJECT_SOURCE_DIR}/src/pipeline/runtime/DataflowMediaSource.cpp
+  )
+  target_compile_definitions(unit_dataflow_camera_open_test PRIVATE
+    SIMANEAT_WITH_DATAFLOW=1 SIMANEAT_WITH_DATAFLOW_MEDIA=1)
+  target_include_directories(unit_dataflow_camera_open_test PRIVATE
+    ${SIMANEAT_DATAFLOW_SOURCE_DIR}/tests ${SIMANEAT_DATAFLOW_SOURCE_DIR}/src)
+  target_link_libraries(unit_dataflow_camera_open_test PRIVATE dataflow::media)
+  set_property(TEST unit_dataflow_camera_open_test APPEND PROPERTY LABELS "unit;dataflow")
+endif()
+
 # A process on the Dataflow backend never starts GStreamer and makes no GStreamer object
 # (support/gstreamer_footprint.h). Its model scenarios run where --model=<package> is given.
 if (SIMANEAT_DATAFLOW_SOURCE_DIR AND

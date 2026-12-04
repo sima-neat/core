@@ -11,11 +11,16 @@
 #include "nodes/sima/H264DecodeSima.h"
 #include "nodes/sima/SimaDecode.h"
 #include "pipeline/ErrorCodes.h"
+#include "pipeline/NeatError.h"
+#include "pipeline/internal/ErrorUtil.h"
 #include "pipeline/internal/CredentialRedaction.h"
 #include "pipeline/internal/PipelineBuild.h"
+#include "pipeline/runtime/ExecutionGraphPlan.h"
 
 #include <algorithm>
 #include <cctype>
+#include <cstring>
+#include <initializer_list>
 #include <string>
 #include <string_view>
 
@@ -308,9 +313,132 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
   return out;
 }
 
+DataflowNotCarried dataflow_camera_size_check(const DataflowCameraConfig& camera,
+                                              std::uint32_t width, std::uint32_t height) {
+  if (camera.stated_by.empty() || (static_cast<std::uint32_t>(camera.stated_width) == width &&
+                                   static_cast<std::uint32_t>(camera.stated_height) == height)) {
+    return {};
+  }
+  return {error_codes::kOptionOutOfRange,
+          "option " + camera.stated_by + " = " + std::to_string(camera.stated_width) + "x" +
+              std::to_string(camera.stated_height),
+          "it differs from the camera's " + std::to_string(width) + "x" + std::to_string(height) +
+              " frames, and the backend hands on the camera's frames at their own size"};
+}
+
+void redact_dataflow_camera_plan(ExecutionGraphPlan& plan) {
+  const auto redacted = [](std::shared_ptr<Node>& node) {
+    if (const auto* source = dynamic_cast<const RTSPInput*>(node.get())) {
+      node = std::make_shared<RTSPInput>(pipeline_internal::redact_gst_credentials(source->url()),
+                                         source->latency_ms(), source->tcp(),
+                                         source->drop_on_latency(), source->buffer_mode());
+    }
+  };
+  for (PipelineSegmentPlan& segment : plan.pipeline_segments) {
+    for (std::shared_ptr<Node>& node : segment.nodes) {
+      redacted(node);
+    }
+  }
+  for (PublicGraphNodePlan& node : plan.public_nodes) {
+    redacted(node.public_node);
+    node.label = pipeline_internal::redact_gst_credentials(std::move(node.label));
+  }
+  for (std::string& label : plan.node_labels) {
+    label = pipeline_internal::redact_gst_credentials(std::move(label));
+  }
+}
+
 std::string dataflow_camera_decoder_fact() {
   return "this build of libsima_neat runs no hardware video decoder on the Dataflow backend (it "
          "was configured without the codec package SimaCodecs 0.6.2)";
 }
 
 } // namespace simaai::neat::runtime
+
+#if defined(SIMANEAT_WITH_DATAFLOW_MEDIA)
+
+namespace simaai::neat::runtime {
+
+namespace {
+
+namespace media = ::simaai::dataflow::media;
+
+// The NeatError GStreamer's build gives a camera's failure (GstErrorNormalizer.cpp: its code, its
+// title, the element as the Stage, the location as the Source, its actions; rendered as
+// render_diagnostic_body renders them), with this backend's Diagnostic ID.
+[[noreturn]] void throw_camera(const DataflowCameraConfig& camera, const char* code,
+                               const char* id, const char* title,
+                               std::initializer_list<const char*> actions) {
+  std::string body = title;
+  body += "\n\nStage: " + camera.source_element;
+  if (!camera.source_url.empty()) {
+    body += "\nSource: " + camera.source_url;
+  }
+  body += "\n\nHow to fix:";
+  for (const char* action : actions) {
+    body += std::string("\n- ") + action;
+  }
+  body += std::string("\n\nDiagnostic ID: ") + id;
+  body = pipeline_internal::redact_gst_credentials(std::move(body));
+  GraphReport report;
+  report.error_code = code;
+  report.repro_note = body;
+  throw NeatError(pipeline_internal::error_util::decorate_error(code, body), std::move(report));
+}
+
+} // namespace
+
+void throw_dataflow_camera_error(const DataflowCameraConfig& camera,
+                                 const simaai::dataflow::Error& error) {
+  switch (media::failure_of(error)) {
+  case media::Failure::Credentials:
+    throw_camera(
+        camera, error_codes::kIoOpen, "dataflow.authentication_failed",
+        "The remote source rejected the supplied credentials.",
+        {"Verify the username, password, token, or other credentials configured for the source.",
+         "Confirm that the account is allowed to access the requested stream or resource."});
+  case media::Failure::InvalidStream:
+    throw_camera(camera, error_codes::kInvalidH264Stream, "dataflow.invalid_h264_stream",
+                 "No valid H.264 frames were found in the input.",
+                 {"Confirm that the source contains H.264 video and is not empty or truncated.",
+                  "Use decoder settings that match the source codec."});
+  case media::Failure::Connection:
+  case media::Failure::Lost:
+  case media::Failure::Ended:
+  case media::Failure::None:
+    break;
+  }
+  throw_camera(camera, error_codes::kRtspConnectionFailed, "dataflow.rtsp_connection_failed",
+               "Neat could not connect to the RTSP source.",
+               {"Confirm that the RTSP server is running and verify the host, port, and mount "
+                "path.",
+                "Check network reachability from the DevKit.",
+                "Verify credentials if the stream requires authentication."});
+}
+
+media::RtspSession open_dataflow_camera(const DataflowCameraConfig& camera,
+                                        std::chrono::steady_clock::time_point deadline) {
+  media::RtspSource::Options options;
+  options.payload_type = camera.payload_type;
+  options.latency_ms = camera.latency_ms;
+  options.drop_on_latency = camera.drop_on_latency;
+  // The URL lives in these options while the session opens, and nowhere else of this backend.
+  struct Wipe {
+    std::string& url;
+    ~Wipe() {
+      explicit_bzero(url.data(), url.size());
+      url.clear();
+      url.shrink_to_fit();
+    }
+  } wipe{options.url};
+  options.url = camera.source->url();
+  simaai::dataflow::Result<media::RtspSession> opened = media::RtspSession::open(options, deadline);
+  if (const simaai::dataflow::Error* error = simaai::dataflow::failure(opened)) {
+    throw_dataflow_camera_error(camera, *error);
+  }
+  return std::get<media::RtspSession>(std::move(opened));
+}
+
+} // namespace simaai::neat::runtime
+
+#endif // SIMANEAT_WITH_DATAFLOW_MEDIA
