@@ -2227,10 +2227,13 @@ def test_sima_encode_and_sender_options(codec):
       pyneat.nodes.sima_encode(encode)
 
 
+def _iso_box(kind, payload):
+  return (8 + len(payload)).to_bytes(4, 'big') + kind + payload
+
+
 def _iso_bmff_file(handler_types):
   """ftyp + mdat + moov with one trak per handler type: what video_input reads to count tracks."""
-  def box(kind, payload):
-    return (8 + len(payload)).to_bytes(4, 'big') + kind + payload
+  box = _iso_box
 
   def track(handler_type):
     hdlr = box(b'hdlr', bytes(8) + handler_type + bytes(13))
@@ -2267,6 +2270,17 @@ def test_video_input_rejects_demux_video_pad_index_the_file_lacks(tmp_path):
   options.demux_video_pad_index = 2
   with pytest.raises(pyneat.NeatError, match='2 video tracks'):
     pyneat.groups.video_input(options)
+
+  # A QuickTime compressed movie header hides the tracks from the scan; qtdemux expands it, so
+  # the count stays unknown and the index is left to the demuxer.
+  compressed = tmp_path / 'compressed_header.mov'
+  compressed.write_bytes(
+      _iso_box(b'ftyp', b'qt  ' + bytes(4) + b'qt  ') +
+      _iso_box(b'moov', _iso_box(b'mvhd', bytes(100)) +
+               _iso_box(b'cmov', _iso_box(b'dcom', b'zlib') + _iso_box(b'cmvd', bytes(16)))))
+  options.path = str(compressed)
+  options.demux_video_pad_index = 3
+  pyneat.groups.video_input(options)
 
   # A file that is not yet there stays with the pipeline's io.file_not_found at build().
   options.path = str(tmp_path / 'missing.mp4')

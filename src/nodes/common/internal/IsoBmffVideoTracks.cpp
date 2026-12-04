@@ -122,13 +122,23 @@ std::optional<int> count_iso_bmff_video_tracks(std::istream& in, std::uint64_t s
       return true; // ftyp, mdat, free, ...: only the header is read, then skipped.
     }
     int video_tracks = 0;
+    bool compressed_header = false;
     for_each_box(in, box.payload_begin, box.end, [&](const Box& child) {
+      if (child.type == "cmov") {
+        // QuickTime stores the whole movie header zlib-compressed here, so the traks are not
+        // readable in place. qtdemux decompresses it and plays the file, so leave the count
+        // unknown rather than reporting zero tracks.
+        compressed_header = true;
+        return false;
+      }
       if (child.type == "trak" && trak_is_video(in, child)) {
         ++video_tracks;
       }
       return true;
     });
-    count = video_tracks;
+    if (!compressed_header) {
+      count = video_tracks;
+    }
     return false;
   });
   return count;

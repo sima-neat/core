@@ -306,6 +306,17 @@ int main(int argc, char** argv) {
       require_contains(VideoInputGroup(video_options(two_videos, 1)).describe_backend(), ".video_1",
                        "pad 1 of a two-track file must be accepted");
 
+      // A QuickTime compressed movie header hides the traks from this scan, and qtdemux still
+      // expands and plays it, so the count stays unknown and the index is left to the demuxer.
+      const fs::path compressed = write_file(
+          dir / "compressed_header.mov",
+          iso_box("ftyp", "qt  " + std::string(4, '\0') + "qt  ") +
+              iso_box("moov", iso_box("mvhd", std::string(100, '\0')) +
+                                  iso_box("cmov", iso_box("dcom", "zlib") +
+                                                      iso_box("cmvd", std::string(16, '\x78')))));
+      require_contains(VideoInputGroup(video_options(compressed, 3)).describe_backend(), ".video_3",
+                       "a compressed MOV header must not be judged by the container check");
+
       // Not a container this check reads, or no file yet: left to the pipeline as before
       // (the demuxer, or io.file_not_found at build()).
       require_contains(VideoInputGroup(video_options(not_a_container, 3)).describe_backend(),

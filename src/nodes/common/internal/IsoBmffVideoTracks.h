@@ -16,8 +16,9 @@
 
 namespace simaai::neat::nodes::internal {
 
-/// Number of `vide` tracks under the file's `moov` box, or `std::nullopt` when the file cannot
-/// be read or has no `moov` box (not a container `qtdemux` reads, or truncated before its index).
+/// Number of `vide` tracks under the file's `moov` box, or `std::nullopt` when the count cannot
+/// be established: the file cannot be read, it has no `moov` box, or that box holds a QuickTime
+/// compressed movie header (`cmov`) whose tracks only `qtdemux` can expand.
 std::optional<int> count_iso_bmff_video_tracks(const std::string& path);
 
 /// Same, over an open binary stream of `size` bytes. The function seeks; the position on return
