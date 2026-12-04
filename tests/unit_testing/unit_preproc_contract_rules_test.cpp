@@ -1042,6 +1042,10 @@ RUN_TEST(
                 "default standalone Preproc must publish the BF16 tensor it emits");
         require(out.byte_size == std::size_t{1280} * 720 * 3 * 2,
                 "default standalone Preproc byte size must count two bytes per element");
+        const OutputSpec again = node.output_spec(make_rgb_input_spec(1280, 720));
+        require(again.media_type == out.media_type && again.dtype == out.dtype &&
+                    again.byte_size == out.byte_size,
+                "repeated output_spec() on a standalone Preproc must describe the same output");
         require(node.options().output_dtype == "EVXX_BFLOAT16",
                 "default standalone Preproc output dtype must resolve to the BF16 kernel token");
         require(!node.options().has_slice_shape(),
