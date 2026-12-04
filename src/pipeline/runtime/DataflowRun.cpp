@@ -1109,6 +1109,11 @@ private:
       case PullStatus::Timeout:
         return timed_out(timeout_ms, where(), err);
       case PullStatus::Closed: {
+        // The Run was stopped while this pull waited (stop() from another thread closes the
+        // Fetch): the camera did not end, and the pull says what a pull of a stopped Run says.
+        if (stopped_.load(std::memory_order_acquire)) {
+          return closed(o, where(), err);
+        }
         // The camera ended its stream and every frame was pulled: the Run stops itself, as
         // GStreamer's Run does at its end of stream, and the end says io.source_ended as there.
         camera_ended_.store(true, std::memory_order_release);
