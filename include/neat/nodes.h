@@ -10,7 +10,7 @@
  * (Cast, CastTess, Dequant, Detess, DetessCast, DetessDequant, H264DecodeSima,
  * FeatureHistogram, GriderFast, H264EncodeSima, H264Packetize, H264Parse, SimaDecode,
  * PCIeSink/Src, Preproc, QuantTess, ResizeArgMax, TrackDescriptor, TrackKLT, SimaArgMax,
- * SimaBoxDecode, SimaRender).
+ * SimaBoxDecode, SimaRemap, SimaRender).
  *
  * Include this instead of cherry-picking individual node headers.
  */
@@ -70,5 +70,6 @@
 #include "nodes/sima/SimaDecode.h"
 #include "nodes/sima/SimaEncode.h"
 #include "nodes/sima/SimaPillarScatter.h"
+#include "nodes/sima/SimaRemap.h"
 #include "nodes/sima/SimaRender.h"
 #include "nodes/sima/SimaVoxelize.h"

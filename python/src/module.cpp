@@ -66,6 +66,7 @@
 #include "nodes/sima/SimaRender.h"
 #include "nodes/sima/SimaArgMax.h"
 #include "nodes/sima/ResizeArgMax.h"
+#include "nodes/sima/SimaRemap.h"
 #include "nodes/sima/SimaBEVPool.h"
 #include "nodes/sima/SimaBEVPoolPlan.h"
 #include "nodes/sima/SimaPillarScatter.h"
@@ -4115,6 +4116,20 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("max_points_per_pillar", &simaai::neat::SimaVoxelizeOptions::max_points_per_pillar)
       .def_rw("output_dtype", &simaai::neat::SimaVoxelizeOptions::output_dtype)
       .def_rw("target", &simaai::neat::SimaVoxelizeOptions::target);
+  nb::enum_<simaai::neat::SimaRemapInterpolation>(m, "SimaRemapInterpolation")
+      .value("Bilinear", simaai::neat::SimaRemapInterpolation::Bilinear)
+      .value("Nearest", simaai::neat::SimaRemapInterpolation::Nearest);
+  nb::enum_<simaai::neat::SimaRemapBorder>(m, "SimaRemapBorder")
+      .value("Constant", simaai::neat::SimaRemapBorder::Constant)
+      .value("Replicate", simaai::neat::SimaRemapBorder::Replicate);
+  nb::class_<simaai::neat::SimaRemapOptions>(m, "SimaRemapOptions")
+      .def(nb::init<>())
+      .def_rw("output_width", &simaai::neat::SimaRemapOptions::output_width)
+      .def_rw("output_height", &simaai::neat::SimaRemapOptions::output_height)
+      .def_rw("interpolation", &simaai::neat::SimaRemapOptions::interpolation)
+      .def_rw("border", &simaai::neat::SimaRemapOptions::border)
+      .def_rw("fill", &simaai::neat::SimaRemapOptions::fill)
+      .def_rw("target", &simaai::neat::SimaRemapOptions::target);
   nb::class_<simaai::neat::SimaPillarScatterOptions>(m, "SimaPillarScatterOptions")
       .def(nb::init<>())
       .def_rw("rows", &simaai::neat::SimaPillarScatterOptions::rows)
@@ -4409,6 +4424,8 @@ NB_MODULE(_pyneat_core, m) {
   nodes_mod.def("sima_pillar_scatter", &simaai::neat::nodes::SimaPillarScatter, "options"_a);
   nodes_mod.def("sima_bev_pool_plan", &simaai::neat::nodes::SimaBEVPoolPlan, "options"_a);
   nodes_mod.def("sima_bev_pool", &simaai::neat::nodes::SimaBEVPool, "options"_a);
+  nodes_mod.def("sima_remap", &simaai::neat::nodes::SimaRemap,
+                "options"_a = simaai::neat::SimaRemapOptions{});
   nodes_mod.def("cast", &simaai::neat::nodes::Cast, "options"_a = simaai::neat::CastOptions{});
   nodes_mod.def("cast_tess", &simaai::neat::nodes::CastTess,
                 "options"_a = simaai::neat::CastTessOptions{});

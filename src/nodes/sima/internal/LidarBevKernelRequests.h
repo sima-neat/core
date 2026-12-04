@@ -4,15 +4,16 @@
 #endif
 
 // Pure construction of the named kernels-library requests behind the SimaVoxelize,
-// SimaPillarScatter, SimaBEVPoolPlan and SimaBEVPool Nodes. No Scheduler call, GStreamer or
-// runtime state is involved, so the exact request Core forwards is testable in
-// isolation. Numerical admission remains the kernels provider's: these builders
-// only derive tensor specifications from the upstream contract and the options.
+// SimaPillarScatter, SimaBEVPoolPlan, SimaBEVPool, ResizeArgMax and SimaRemap Nodes. No
+// Scheduler call, GStreamer or runtime state is involved, so the exact request Core forwards
+// is testable in isolation. Numerical admission remains the kernels provider's: these
+// builders only derive tensor specifications from the upstream contract and the options.
 
 #include "nodes/sima/ResizeArgMax.h"
 #include "nodes/sima/SimaBEVPool.h"
 #include "nodes/sima/SimaBEVPoolPlan.h"
 #include "nodes/sima/SimaPillarScatter.h"
+#include "nodes/sima/SimaRemap.h"
 #include "nodes/sima/SimaVoxelize.h"
 
 #include <simaai/scheduler/client/parameters.h>
@@ -76,6 +77,13 @@ KernelRequestPlan bev_pool_plan_request(const SimaBEVPoolPlanOptions&, std::span
 KernelRequestPlan bev_pool_request(const SimaBEVPoolOptions&, std::span<const TensorFact>);
 /// One `[h,w,C]` or `[N,h,w,C]` score tensor -> one dense class map `[H,W]` or `[N,H,W]`.
 KernelRequestPlan resize_argmax_request(const ResizeArgMaxOptions&, std::span<const TensorFact>);
+/// NV12 `y, uv, grid` -> `y, uv`, or Gray `image, grid` -> `image`; the arity selects the format.
+KernelRequestPlan remap_request(const SimaRemapOptions&, std::span<const TensorFact>);
+/// SimaRemap port names of one format, in port order.
+struct RemapPorts {
+  std::span<const char* const> inputs, outputs;
+};
+RemapPorts remap_ports(bool nv12);
 
 /// Worst-case plan bytes for `cameras` cameras, from the kernels' published plan layouts.
 std::uint64_t bev_pool_plan_capacity_bytes(const SimaBEVPoolPlanOptions&, std::int64_t cameras);
@@ -86,6 +94,7 @@ void validate(const SimaPillarScatterOptions&);
 void validate(const SimaBEVPoolPlanOptions&);
 void validate(const SimaBEVPoolOptions&);
 void validate(const ResizeArgMaxOptions&);
+void validate(const SimaRemapOptions&);
 
 rt::Target kernel_target(SimaKernelTarget);
 const char* rounding_name(SimaQuantRounding);
