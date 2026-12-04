@@ -2,7 +2,8 @@
 
 One image embedding of labrador.jpg on the tensor route, with the input of clip_zero_shot_test.
 The input goes in through Tensor.from_numpy and Tensor.from_dlpack, and the output comes back
-through Tensor.to_numpy and np.from_dlpack. The C++ test covers ranking.
+through Tensor.to_numpy and np.from_dlpack. people.jpg must give a clearly different embedding.
+The C++ test covers ranking.
 
 Marked long: the package is 285 MB, and CI prepares it only for the weekly run.
 Needs SIMA_CLIP_IMAGE_ENCODER_TAR.
@@ -25,12 +26,15 @@ EMBED_DIM = 512
 CLIP_MEAN = np.array([0.48145466, 0.4578275, 0.40821073], np.float32)
 CLIP_STD = np.array([0.26862954, 0.26130258, 0.27577711], np.float32)
 LABRADOR = Path("pcie_host/tutorials/assets/labrador.jpg")
+PEOPLE = Path("tests/images/people.jpg")
+# A model that ignores its input gives cosine 1 for any two images. Measured: 0.506 for these two.
+MAX_COSINE_OF_DIFFERENT_IMAGES = 0.8
 
 
-def _input() -> np.ndarray:
+def _input(rel_path: Path) -> np.ndarray:
   """calibration.preprocess_image: bicubic resize of the shorter side to 224, centered crop."""
-  bgr = cv2.imread(str(_fixture_image_path(LABRADOR)), cv2.IMREAD_COLOR)
-  assert bgr is not None, f"cannot read {LABRADOR}"
+  bgr = cv2.imread(str(_fixture_image_path(rel_path)), cv2.IMREAD_COLOR)
+  assert bgr is not None, f"cannot read {rel_path}"
   rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
   height, width = rgb.shape[:2]
   scale = IMAGE_SIZE / min(width, height)
@@ -65,7 +69,7 @@ def test_clip_image_embedding_through_numpy_and_dlpack():
   model = pyneat.Model(
       str(model_fixtures.strict_model_tar_path("SIMA_CLIP_IMAGE_ENCODER_TAR")), options)
 
-  data = _input()
+  data = _input(LABRADOR)
   from_numpy = pyneat.Tensor.from_numpy(data, copy=True, memory=pyneat.TensorMemory.EV74)
   from_dlpack = pyneat.Tensor.from_dlpack(data, copy=True, memory=pyneat.TensorMemory.EV74)
   for tensor in (from_numpy, from_dlpack):
@@ -79,6 +83,8 @@ def test_clip_image_embedding_through_numpy_and_dlpack():
     via_dlpack = np.array(np.from_dlpack(out_numpy), copy=True)
     out_dlpack = _embedding(runner, model, from_dlpack)
     from_dlpack_input = np.array(np.from_dlpack(out_dlpack), copy=True)
+    people = pyneat.Tensor.from_numpy(_input(PEOPLE), copy=True, memory=pyneat.TensorMemory.EV74)
+    other = _embedding(runner, model, people).to_numpy(copy=True)
   finally:
     runner.close()
 
@@ -90,3 +96,7 @@ def test_clip_image_embedding_through_numpy_and_dlpack():
   # The same bytes through both output interfaces, and the same result from both input interfaces.
   np.testing.assert_array_equal(via_dlpack, via_numpy)
   np.testing.assert_array_equal(from_dlpack_input, via_numpy)
+  first = via_numpy.ravel().astype(np.float64)
+  second = other.ravel().astype(np.float64)
+  cosine = first @ second / (np.linalg.norm(first) * np.linalg.norm(second))
+  assert cosine < MAX_COSINE_OF_DIFFERENT_IMAGES, f"labrador and people embeddings: cosine {cosine}"
