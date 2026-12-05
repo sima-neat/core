@@ -445,6 +445,7 @@ public:
     /// Simple placement for model-managed `processcvu` stages.
     /// Example: `processcvu.pre_run_target = "EV74";`
     /// and `processcvu.post_run_target = "A65";`.
+    /// Accepted values are `"AUTO"`, `"EV74"` and `"A65"`, in any case; other values are refused.
     ProcessCvuOptions processcvu;
 
     /// MLA stage execution options.
