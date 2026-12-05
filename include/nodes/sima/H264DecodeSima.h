@@ -37,14 +37,17 @@ public:
    * @brief Construct with explicit decoder configuration.
    *
    * @param sima_allocator_type DMA allocator selector (board-specific; default `2`).
-   * @param out_format          Raw output pixel format (e.g. `"NV12"`, `"I420"`).
+   * @param out_format          Output pixel format, any case, named as in FormatSpec.h
+   *                            (`"YUV420"`, `"YUV420P"` name I420); raw_output: NV12 or I420.
    * @param decoder_name        Override decoder element name; empty = auto-pick.
    * @param raw_output          If true, emit raw frames without GStreamer metadata adapters.
    * @param next_element        Optional name of the downstream element used for wiring.
    * @param dec_width           Decoded frame width override; `-1` = let upstream decide.
    * @param dec_height          Decoded frame height override; `-1` = let upstream decide.
    * @param dec_fps             Decoded framerate override; `-1` = let upstream decide.
-   * @param num_buffers         Output buffer pool size; `-1` = element default.
+   * @param num_buffers         Output buffer pool size: 2..100 or <= 0 for the element default.
+   * @throws NeatError `misconfig.option_out_of_range` when num_buffers is above 0 and outside
+   *         2..100, or raw_output is set with another out_format.
    */
   SIMA_DEPRECATED("Use SimaDecode with SimaDecodeType::H264")
   H264Decode(int sima_allocator_type = 2, std::string out_format = "NV12",
@@ -119,6 +122,7 @@ private:
 
 namespace simaai::neat::nodes {
 /// Convenience factory for a hardware `H264Decode` Node — see the class docs for parameters.
+/// @throws NeatError as the H264Decode constructor.
 ///
 /// @deprecated Use `SimaDecode` with `SimaDecodeType::H264`.
 SIMA_DEPRECATED("Use SimaDecode with SimaDecodeType::H264")

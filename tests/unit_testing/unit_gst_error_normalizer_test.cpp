@@ -16,10 +16,15 @@
 
 #include <gst/gst.h>
 
+#include <atomic>
 #include <chrono>
+#include <cstdio>
+#include <set>
 #include <string>
 #include <thread>
 #include <utility>
+
+#include <unistd.h>
 
 namespace {
 
@@ -63,6 +68,234 @@ void require_drain_keeps_bus_error() {
   require(threw, "drain_bus discarded a bus ERROR before throw_if_bus_error");
 }
 
+struct NeatWarnFake {
+  GstElement parent;
+};
+struct NeatWarnFakeClass {
+  GstElementClass parent_class;
+};
+G_DEFINE_TYPE(NeatWarnFake, neat_warn_fake, GST_TYPE_ELEMENT)
+void neat_warn_fake_class_init(NeatWarnFakeClass* klass) {
+  gst_element_class_set_static_metadata(GST_ELEMENT_CLASS(klass), "neatwarnfake", "Testing",
+                                        "Posts bus warnings", "test");
+}
+void neat_warn_fake_init(NeatWarnFake*) {}
+
+// A non-accelerator element without a stock plugin: CTest sets GST_PLUGIN_SYSTEM_PATH_1_0 empty
+// (CMakeLists.txt:768).
+struct PlainWarnFake {
+  GstElement parent;
+};
+struct PlainWarnFakeClass {
+  GstElementClass parent_class;
+};
+G_DEFINE_TYPE(PlainWarnFake, plain_warn_fake, GST_TYPE_ELEMENT)
+void plain_warn_fake_class_init(PlainWarnFakeClass* klass) {
+  gst_element_class_set_static_metadata(GST_ELEMENT_CLASS(klass), "plainwarnfake", "Testing",
+                                        "Posts bus warnings", "test");
+}
+void plain_warn_fake_init(PlainWarnFake*) {}
+
+void post_warning(GstElement* element, const char* text) {
+  GError* err = g_error_new_literal(GST_RESOURCE_ERROR, GST_RESOURCE_ERROR_SETTINGS, text);
+  gst_element_post_message(element, gst_message_new_warning(GST_OBJECT(element), err,
+                                                            "policy=explicit count=6"));
+  g_error_free(err);
+}
+
+// A neat*/sima* element WARNING reaches stderr once per element and text, from the error poll
+// (which discards what it does not pop) and from drain_bus; other warnings do not.
+void require_accelerator_warning_on_stderr() {
+  using namespace simaai::neat;
+  require(gst_element_register(nullptr, "neatwarnfake", GST_RANK_NONE, neat_warn_fake_get_type()),
+          "registering the fake accelerator element failed");
+  require(gst_element_register(nullptr, "plainwarnfake", GST_RANK_NONE, plain_warn_fake_get_type()),
+          "registering the fake non-accelerator element failed");
+  auto* pipeline = gst_pipeline_new("warn");
+  auto* dec = gst_element_factory_make("neatwarnfake", "dec0");
+  auto* plain = gst_element_factory_make("plainwarnfake", "q0");
+  require(dec && plain, "creating the warning elements failed");
+  gst_bin_add_many(GST_BIN(pipeline), dec, plain, nullptr);
+  // The WARNING of scheduler gstneatdecoder.cpp:1741-1746 (num-buffers below the minimum).
+  const std::string text = "num-buffers=6 is below the decoder minimum 9 for this 1280x720 stream; "
+                           "decoding continues with 6 output buffers but may stall with no error. "
+                           "Use at least 9, or unset num-buffers to use the recommended 15.";
+  auto diag = std::make_shared<DiagCtx>();
+  std::fflush(stderr);
+  const int saved = dup(2);
+  std::FILE* captured = std::tmpfile();
+  require(saved >= 0 && captured && dup2(fileno(captured), 2) >= 0, "stderr capture failed");
+  post_warning(dec, text.c_str());
+  post_warning(dec, text.c_str());
+  post_warning(plain, text.c_str());
+  post_warning(dec, "output at 0xdeadbeef is invalid");
+  post_warning(dec, "reconnecting rtsp://user:warn-secret@cam.test/s1");
+  pipeline_internal::throw_if_bus_error(pipeline, diag, "warning_case");
+  post_warning(dec, text.c_str());
+  pipeline_internal::drain_bus(pipeline, diag);
+  std::fflush(stderr);
+  dup2(saved, 2);
+  close(saved);
+  std::rewind(captured);
+  std::string out;
+  for (int c = std::fgetc(captured); c != EOF; c = std::fgetc(captured))
+    out.push_back(static_cast<char>(c));
+  std::fclose(captured);
+  gst_object_unref(pipeline);
+  const std::string line = "[WARN] dec0: " + text + "\n";
+  const auto first = out.find(line);
+  require(first != std::string::npos, "the accelerator warning is missing from stderr: " + out);
+  require(out.find(line, first + 1) == std::string::npos, "the warning was printed twice: " + out);
+  require(out.find("[WARN] dec0: reconnecting rtsp://") != std::string::npos &&
+              out.find("warn-secret") == std::string::npos,
+          "the warning with a URL is printed with its credentials redacted: " + out);
+  require(out.find("q0") == std::string::npos && out.find("0xdeadbeef") == std::string::npos &&
+              out.find("policy=explicit") == std::string::npos,
+          "a non-accelerator, pointer or debug text reached stderr: " + out);
+}
+
+// stderr written while fn runs.
+template <typename Fn> std::string capture_stderr(Fn fn) {
+  std::fflush(stderr);
+  const int saved = dup(2);
+  std::FILE* captured = std::tmpfile();
+  require(saved >= 0 && captured && dup2(fileno(captured), 2) >= 0, "stderr capture failed");
+  fn();
+  std::fflush(stderr);
+  dup2(saved, 2);
+  close(saved);
+  std::rewind(captured);
+  std::string out;
+  for (int c = std::fgetc(captured); c != EOF; c = std::fgetc(captured))
+    out.push_back(static_cast<char>(c));
+  std::fclose(captured);
+  return out;
+}
+
+void post_error(GstElement* element, const char* text) {
+  GError* err = g_error_new_literal(GST_RESOURCE_ERROR, GST_RESOURCE_ERROR_SETTINGS, text);
+  gst_element_post_message(element, gst_message_new_error(GST_OBJECT(element), err, "debug"));
+  g_error_free(err);
+}
+
+// The poll pops WARNINGs around an ERROR: the ERROR stays the one thrown, every WARNING reaches
+// GraphReport::bus (DiagCtx::bus); the filter keeps <= 240 one-line texts with no source path.
+void require_warnings_kept_with_error() {
+  using namespace simaai::neat;
+  auto* pipeline = gst_pipeline_new("warn_error");
+  auto* dec = gst_element_factory_make("neatwarnfake", "dec1");
+  require(dec && gst_bin_add(GST_BIN(pipeline), dec), "creating the fake element failed");
+  auto diag = std::make_shared<DiagCtx>();
+  const std::string fits(240, 'w'), over(241, 'v');
+  std::string thrown;
+  const std::string out = capture_stderr([&] {
+    post_warning(dec, "before the error");
+    post_warning(dec, fits.c_str());
+    post_warning(dec, over.c_str());
+    post_warning(dec, "two\nlines");
+    post_warning(dec, "failed at decoder.cc:12");
+    post_warning(dec, "see DecoderSession.h:157");
+    post_warning(dec, "see util.hpp:9");
+    post_error(dec, "the primary failure");
+    post_warning(dec, "after the error");
+    try {
+      pipeline_internal::throw_if_bus_error(pipeline, diag, "warn_error_case");
+    } catch (const NeatError& e) {
+      thrown = e.what();
+    }
+    pipeline_internal::throw_if_bus_error(pipeline, nullptr, "null_diag_case"); // empty bus
+    post_warning(dec, "with no report");
+    pipeline_internal::throw_if_bus_error(pipeline, nullptr, "null_diag_case");
+  });
+  gst_object_unref(pipeline);
+  require(thrown.find("the primary failure") != std::string::npos,
+          "the ERROR behind WARNINGs must stay the one thrown: " + thrown);
+  size_t warnings = 0;
+  for (const auto& m : diag->bus)
+    warnings += m.type == "warning" || m.type == "WARNING" ? 1U : 0U;
+  require(warnings == 8, "every popped WARNING must reach the report bus, got " +
+                             std::to_string(warnings) + " of 8");
+  for (const char* line : {"[WARN] dec1: before the error\n", "[WARN] dec1: after the error\n",
+                           "[WARN] dec1: with no report\n"})
+    require(out.find(line) != std::string::npos, std::string("missing ") + line + out);
+  require(out.find("[WARN] dec1: " + fits + "\n") != std::string::npos,
+          "a 240-byte warning is printed: " + out);
+  for (const char* hidden : {"vvvv", "two", "decoder.cc", "DecoderSession.h", "util.hpp"})
+    require(out.find(hidden) == std::string::npos, std::string("filtered text printed: ") + out);
+}
+
+// With no report a text prints once, and the process-wide limit already holds "with no report"
+// from require_warnings_kept_with_error, so 63 of these 65 texts print.
+void require_no_report_warning_limit() {
+  using namespace simaai::neat;
+  auto* pipeline = gst_pipeline_new("warn_no_report");
+  auto* dec = gst_element_factory_make("neatwarnfake", "dec2");
+  require(dec && gst_bin_add(GST_BIN(pipeline), dec), "creating the fake element failed");
+  const std::string out = capture_stderr([&] {
+    for (size_t i = 0; i <= DiagCtx::kMaxReportedWarnings; ++i) {
+      const std::string text = "no report " + std::to_string(i);
+      post_warning(dec, text.c_str());
+      post_warning(dec, text.c_str());
+      pipeline_internal::throw_if_bus_error(pipeline, nullptr, "no_report_case");
+    }
+  });
+  gst_object_unref(pipeline);
+  size_t printed = 0;
+  for (auto at = out.find("[WARN] dec2: "); at != std::string::npos;
+       at = out.find("[WARN] dec2: ", at + 1))
+    ++printed;
+  require(printed == DiagCtx::kMaxReportedWarnings - 1,
+          "with no report, 63 distinct texts print once each, got " + std::to_string(printed) +
+              ": " + out);
+  require(out.find("[WARN] dec2: no report 0\n") != std::string::npos &&
+              out.find("[WARN] dec2: no report 63\n") == std::string::npos,
+          "the first text prints and the one past the limit does not: " + out);
+}
+
+// 10,000 WARNINGs from two threads, two ERRORs, a concurrent reader: the report keeps the first
+// kBusHead and last kBusTail WARNINGs, both ERRORs, and one DROPPED entry with the exact count.
+void require_bus_bounded() {
+  using simaai::neat::pipeline_internal::DiagCtx;
+  DiagCtx diag;
+  constexpr int kWarnings = 10000;
+  std::atomic<bool> done{false};
+  std::thread reader([&] {
+    while (!done.load())
+      require(diag.snapshot_basic().bus.size() <= DiagCtx::kBusHead + 1 + DiagCtx::kBusTail + 2,
+              "a snapshot exceeds the bound");
+  });
+  auto writer = [&](int first) {
+    for (int i = first; i < first + kWarnings / 2; ++i) {
+      diag.push_bus("warning", "w", std::to_string(i));
+      if (i == first + kWarnings / 4)
+        diag.push_bus("error", "e", "error " + std::to_string(first));
+    }
+  };
+  std::thread a(writer, 0), b(writer, kWarnings / 2);
+  a.join();
+  b.join();
+  done.store(true);
+  reader.join();
+  const auto bus = diag.snapshot_basic().bus;
+  std::size_t warnings = 0, errors = 0, dropped = 0;
+  std::set<std::string> seen;
+  for (const auto& m : bus) {
+    warnings += m.type == "warning" ? 1U : 0U;
+    errors += m.type == "error" ? 1U : 0U;
+    dropped += m.type == "DROPPED" ? 1U : 0U;
+    require(m.type != "warning" || seen.insert(m.detail).second, "a WARNING is kept twice");
+  }
+  const std::size_t kept = DiagCtx::kBusHead + DiagCtx::kBusTail;
+  require(warnings == kept && errors == 2 && dropped == 1 && bus.size() == kept + 3,
+          "bounded bus: " + std::to_string(warnings) + " WARNINGs, " + std::to_string(errors) +
+              " ERRORs, " + std::to_string(bus.size()) + " entries");
+  require(bus[DiagCtx::kBusHead].type == "DROPPED" &&
+              bus[DiagCtx::kBusHead].detail ==
+                  std::to_string(kWarnings - kept) + " bus messages dropped",
+          "the DROPPED entry follows the head with the exact count: " +
+              bus[DiagCtx::kBusHead].detail);
+}
+
 } // namespace
 
 RUN_TEST(
@@ -73,6 +306,10 @@ RUN_TEST(
       gst_init(nullptr, nullptr);
 
       require_drain_keeps_bus_error();
+      require_accelerator_warning_on_stderr();
+      require_warnings_kept_with_error();
+      require_no_report_warning_limit();
+      require_bus_bounded();
 
       // The plugin wire record and cold graph preparation use the same canonical
       // fields. Human prose must not affect classification or erase the cause.
@@ -137,6 +374,47 @@ RUN_TEST(
                 "default kernel reasons must redact credentials without exposing debug details");
         require_contains(render_diagnostic_body(diagnostic, true), "private-debug-only-marker",
                          "verbose reports must retain the separate technical diagnostic");
+      }
+
+      {
+        // An accelerator's configuration error keeps its own message; other elements' do not.
+        const std::string refusal = "Invalid MLA memory coherency contract";
+        auto raw = raw_error("neatprocessmla", "gst-resource-error-quark",
+                             GST_RESOURCE_ERROR_SETTINGS, refusal);
+        raw.debug = "Runner memory API revision 1 is required";
+        const auto diagnostic = classify_gst_error(std::move(raw));
+        require_code(diagnostic, error_codes::kIoParse);
+        const auto text = render_diagnostic_body(diagnostic, false);
+        require_contains(text, "Reason: " + refusal,
+                         "an accelerator configuration error must keep its own message");
+        require(text.find("Runner memory API") == std::string::npos,
+                "the default report must not expose the element's debug context");
+        const auto other = classify_gst_error(raw_error(
+            "queue", "gst-resource-error-quark", GST_RESOURCE_ERROR_SETTINGS, refusal));
+        require(render_diagnostic_body(other, false).find("Reason:") == std::string::npos,
+                "a non-accelerator element message stays out of the default report");
+        const auto pointer = classify_gst_error(raw_error("neatdecoder", "gst-resource-error-quark",
+                                                          GST_RESOURCE_ERROR_SETTINGS,
+                                                          "output at 0xdeadbeef is invalid"));
+        require(render_diagnostic_body(pointer, false).find("0xdeadbeef") == std::string::npos,
+                "an element message with a raw pointer stays out of the default report");
+        const auto secret_diagnostic =
+            classify_gst_error(raw_error("neatdecoder", "gst-resource-error-quark",
+                                         GST_RESOURCE_ERROR_SETTINGS,
+                                         "cannot open rtsp://user:reason-secret@cam.test/s1"));
+        const auto secret = render_diagnostic_body(secret_diagnostic, false);
+        require(secret.find("Reason: cannot open rtsp://") != std::string::npos &&
+                    secret.find("reason-secret") == std::string::npos,
+                "an element message keeps its Reason with the URL credentials redacted");
+        // The fact itself, not only the rendered body (which redacts all of its output).
+        bool reason_fact = false;
+        for (const auto& fact : secret_diagnostic.facts)
+          if (fact.label == "Reason") {
+            reason_fact = true;
+            require(fact.value.find("reason-secret") == std::string::npos,
+                    "the Reason fact must hold no credentials: " + fact.value);
+          }
+        require(reason_fact, "the element message must become the Reason fact");
       }
 
       {

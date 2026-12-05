@@ -230,7 +230,7 @@ inline FormatTag format_tag_from_string(const std::string& value) {
     return FormatTag::NV16;
   if (up == "NV12")
     return FormatTag::NV12;
-  if (up == "I420" || up == "YUV420")
+  if (up == "I420" || up == "YUV420" || up == "YUV420P")
     return FormatTag::I420;
   if (up == "YUYV")
     return FormatTag::YUYV;

@@ -1,6 +1,9 @@
 #include "nodes/sima/H264DecodeSima.h"
 
 #include "gst/GstHelpers.h"
+#include "nodes/sima/internal/DecoderPoolCount.h"
+#include "nodes/sima/internal/OptionOutOfRange.h"
+#include "pipeline/FormatSpec.h"
 #include <memory>
 #include <sstream>
 #include <string>
@@ -8,14 +11,31 @@
 #include <vector>
 
 namespace simaai::neat {
+namespace {
+
+// Raw video formats by any case, named as in FormatSpec.h (YUV420 and YUV420P name I420).
+// Other formats are kept as given.
+std::string canonical_out_format(const std::string& format) {
+  const FormatTag tag = format_tag_from_string(format);
+  return is_raw_video_format(tag) ? format_tag_to_string(tag) : format;
+}
+
+} // namespace
 
 H264Decode::H264Decode(int sima_allocator_type, std::string out_format, std::string decoder_name,
                        bool raw_output, std::string next_element, int dec_width, int dec_height,
                        int dec_fps, int num_buffers)
-    : sima_allocator_type_(sima_allocator_type), out_format_(std::move(out_format)),
+    : sima_allocator_type_(sima_allocator_type), out_format_(canonical_out_format(out_format)),
       decoder_name_(std::move(decoder_name)), raw_output_(raw_output),
       next_element_(std::move(next_element)), dec_width_(dec_width), dec_height_(dec_height),
-      dec_fps_(dec_fps), num_buffers_(num_buffers) {}
+      dec_fps_(dec_fps), num_buffers_(num_buffers) {
+  internal::require_decoder_pool_count("H264Decode: num_buffers", num_buffers_);
+  if (raw_output_ && !out_format_.empty() && out_format_ != "NV12" && out_format_ != "I420") {
+    internal::throw_option_out_of_range(
+        "H264Decode: raw_output supports only NV12 or I420 (or YUV420, YUV420P), got " +
+        out_format + "; use raw_output=false to convert on the CPU");
+  }
+}
 
 std::string H264Decode::backend_fragment(int node_index) const {
   const std::string dec =
@@ -31,14 +51,11 @@ std::string H264Decode::backend_fragment(int node_index) const {
     if (!decoder_name_.empty()) {
       ss << " op-buff-name=" << decoder_name_;
     }
-    if (!out_format_.empty()) {
-      std::string dec_fmt = out_format_;
-      if (dec_fmt == "I420")
-        dec_fmt = "YUV420P";
-      if (dec_fmt == "NV12" || dec_fmt == "YUV420P") {
-        ss << " dec-fmt=" << dec_fmt;
-      }
-    }
+    // I420: the decoder converts in its output buffer (SimaDecode.cpp:109).
+    if (out_format_ == "I420")
+      ss << " dec-fmt=YUV420P zero-copy-output=false";
+    else if (out_format_ == "NV12")
+      ss << " dec-fmt=NV12";
     if (!next_element_.empty()) {
       ss << " next-element=" << next_element_;
     }

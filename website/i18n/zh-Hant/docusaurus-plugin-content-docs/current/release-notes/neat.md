@@ -9,9 +9,23 @@ SiMa.ai Neat Library 的版本資訊。
 
 ## 0.7.0 {#v070}
 
+### 重大變更 {#v070-breaking}
+
+- `SimaDecode`、`H264Decode` 與解碼輸入群組現在會在建立節點時拒絕下列設定，錯誤為帶有 `misconfig.option_out_of_range` 的 `NeatError`（Python 中為 `pyneat.NeatError`）；請更新 `catch` 與 `except` 子句：
+  - 使用 `raw_output` 時，`SimaDecode` 上 NV12、I420、NV16（僅 JPEG/MJPEG）以外，以及 `H264Decode` 上 NV12、I420 以外的 `out_format`。先前 `SimaDecode` 會在建置圖時擲出 `std::invalid_argument`（Python 中為 `ValueError`），而 `H264Decode` 會接受它，儘管解碼器輸出的是 NV12。`H264Decode` 接受不分大小寫的 NV12 與 I420，`YUV420` 與 `YUV420P` 為 I420 的別名，且現在可解碼為 I420。現在 `YUV420P` 在所有 `FormatSpec` 中都代表 I420；先前它代表未指定格式，`SimaDecode` 會解碼為 NV12。未使用 `raw_output` 的 `H264Decode` 現在以與 `FormatSpec` 相同的寫法指定格式，因此小寫的格式名稱也可使用。
+  - 超出 2 至 100 的正數解碼器 `num_buffers` 與 `input_buffers`（0 以下使用解碼器預設值）。先前解碼器會忽略這些值。
+- 解碼器或編碼器之後的元素拒絕 caps（not-negotiated）時，執行現在會以 `misconfig.media_caps` 失敗。
+
 ### 棄用項目 {#v070-deprecations}
 
 - C++ 和 PyNeat 的 `RunAdvancedOptions::prepare_output_cpu_visible` 已棄用，並將於 1.0 移除。請勿設定此欄位。Core 會在對應輸出張量時處理 CPU 存取所需的同步。
+- `decoder_tuning` 與 `memory_opt`（在 `RtspDecodedInputOptions` 上為 `decoder_memory_opt`）已棄用且沒有作用，因為編解碼器介面沒有調校設定。設定時每個處理序各警告一次。`decoder_tuning` 仍會驗證。請移除這些選項。
+
+### 診斷 {#v070-diagnostics}
+
+- Neat GStreamer 元素（`neat*`、`sima*`）的 WARNING 會以 `[WARN] <element>: <text>` 輸出到 stderr，每個元素與文字組合各一次，每條管線最多前 64 組，並保留在 `GraphReport::bus` 中；此 bus 會保留所有 ERROR，以及其他訊息的前 64 則與最後 192 則，並以一則 `DROPPED` 項目列出省略的數量。執行失敗時，應用程式可從 `NeatError::report()` 或 `PullError::report` 讀取此 bus。含有原始指標、原始碼路徑或 `gst_`、超過 240 位元組或多於一行的文字不會輸出；URL 中的憑證會被遮蔽。
+- 此類元素的組態錯誤若未帶結構化原因，或其原因遭類似的過濾條件拒絕，則在上述過濾條件允許時，會將元素的訊息顯示為 `io.parse` 診斷的 `Reason:` 行。
+- 明確設定且低於該串流解碼器建議數量的解碼器 `num_buffers`（包括低於最小值者）會發出一次警告並解碼，但解碼可能停止且不會回報錯誤。請將 `num_buffers` 保持未設定（`-1`），或至少使用建議數量。
 
 ## 0.6.2 {#v062}
 

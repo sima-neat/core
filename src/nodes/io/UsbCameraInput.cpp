@@ -11,21 +11,17 @@
 namespace simaai::neat {
 namespace {
 
-// Frames held below the camera at once besides the queue: the decoder's in-flight inputs
-// (2 by default, 4 with a raised SimaDecode input_buffers) plus one each for the passthrough
-// branch and the graph handoff. When the fan-out is fused into one tee pipeline
-// (ExecutionGraphCompiler), the sender branch holds up to 2 slots instead: the leaky sink
-// queue's frame and the one the UDP sink is still sending. neatcapturepool accepts at most
-// kMaxCaptureBuffers.
+// Frames held below the camera besides the queue, in the sender and decode branches (fused:
+// ExecutionGraphCompiler.cpp:2455-2466) and graph handoff; neatdecoder holds one only to copy it.
 constexpr std::uint32_t kHeldDownstream = 6;
-constexpr std::uint32_t kMaxCaptureBuffers = 64;
+constexpr std::uint32_t kMaxCaptureBuffers = 64; // neatcapturepool "buffers" maximum
 
 std::string name(int node_index, const char* suffix) {
   return "n" + std::to_string(node_index) + "_camera_" + suffix;
 }
 
-// The camera's JPEG frames, captured into CMA DMA-BUFs that the hardware decoder reads in
-// place, for VideoSender passthrough and SimaDecode on the same Graph.
+// The camera's JPEG frames in CMA DMA-BUFs, for VideoSender passthrough and SimaDecode on the
+// same Graph; neatdecoder copies each into its input (scheduler DecoderSession::pushBuffer).
 class UvcMjpegCameraNode final : public Node, public OutputSpecProvider {
 public:
   UvcMjpegCameraNode(UsbCameraInputOptions opt, internal::uvc::ResolvedCamera camera)
@@ -56,10 +52,8 @@ public:
   std::string backend_fragment(int node_index) const override {
     internal::uvc::require_still_connected(camera_);
     std::ostringstream ss;
-    // dmabuf-import captures into neatcapturepool's CMA buffers, which the decoder imports
-    // in place. UVC delivers a frame damaged in transfer (lost USB packets) with
-    // V4L2_BUF_FLAG_ERROR, which v4l2src maps to CORRUPTED; identity drops it so passthrough
-    // never forwards it.
+    // dmabuf-import captures into neatcapturepool's CMA buffers. identity drops a frame UVC flags
+    // V4L2_BUF_FLAG_ERROR (lost USB packets; v4l2src CORRUPTED), so passthrough never sends it.
     const std::uint32_t pool = (opt_.insert_queue ? opt_.queue_depth : 0U) + kHeldDownstream;
     ss << "v4l2src name=" << name(node_index, "src") << " device=" << camera_.device
        << " io-mode=dmabuf-import ! capsfilter name=" << name(node_index, "caps")

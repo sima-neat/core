@@ -9,9 +9,23 @@ SiMa.ai Neat Library のリリースノート。
 
 ## 0.7.0 {#v070}
 
+### 互換性に影響する変更 {#v070-breaking}
+
+- `SimaDecode`、`H264Decode`、およびデコード入力グループは、ノードの作成時に次の設定を拒否するようになりました。エラーは `misconfig.option_out_of_range` を持つ `NeatError`（Python では `pyneat.NeatError`）です。`catch` と `except` の節を更新してください。
+  - `raw_output` を指定した場合の、`SimaDecode` では NV12、I420、NV16（JPEG/MJPEG のみ）以外、`H264Decode` では NV12、I420 以外の `out_format`。以前は `SimaDecode` がグラフのビルド時に `std::invalid_argument`（Python では `ValueError`）をスローし、`H264Decode` はデコーダーが NV12 を出力するにもかかわらずそれを受け付けていました。`H264Decode` は NV12 と I420 を大文字・小文字を問わず受け付け、`YUV420` と `YUV420P` は I420 の別名です。I420 へのデコードも動作するようになりました。`YUV420P` はすべての `FormatSpec` で I420 を表すようになりました。以前はフォーマット未指定として扱われ、`SimaDecode` は NV12 にデコードしていました。`raw_output` を指定しない `H264Decode` は `FormatSpec` と同じ表記でフォーマットを指定するようになったため、小文字のフォーマット名も使用できます。
+  - 2 から 100 の範囲外の正の値のデコーダーの `num_buffers` と `input_buffers`（0 以下はデコーダーのデフォルト）。以前はデコーダーがこれらを無視していました。
+- デコーダーまたはエンコーダーの後段の要素がキャップを拒否した場合（not-negotiated）、実行は `misconfig.media_caps` で失敗するようになりました。
+
 ### 非推奨 {#v070-deprecations}
 
 - C++ と PyNeat の `RunAdvancedOptions::prepare_output_cpu_visible` は非推奨になり、1.0 で削除されます。このフィールドは設定しないでください。出力テンソルのマッピング時に、Core が CPU からのアクセスに必要な同期を行います。
+- `decoder_tuning` と `memory_opt`（`RtspDecodedInputOptions` では `decoder_memory_opt`）は非推奨で、コーデックインターフェースにチューニング設定がないため効果はありません。設定するとそれぞれプロセスごとに警告を一度出力します。`decoder_tuning` は引き続き検証されます。これらを削除してください。
+
+### 診断 {#v070-diagnostics}
+
+- Neat の GStreamer 要素（`neat*`、`sima*`）の WARNING は、要素とテキストの組み合わせにつき一度、パイプラインごとに最初の 64 組まで `[WARN] <element>: <text>` として stderr に出力され、`GraphReport::bus` に保持されます。この bus はすべての ERROR と、それ以外のメッセージの最初の 64 件と最後の 192 件を保持し、省略した件数を 1 件の `DROPPED` エントリーで示します。アプリは実行が失敗したときに、`NeatError::report()` または `PullError::report` からこの bus を読み取ります。生のポインター、ソースパス、`gst_` を含むテキスト、240 バイトを超えるテキスト、複数行のテキストは出力されません。URL の認証情報は伏せられます。
+- そのような要素の構成エラーに構造化された理由がない場合、または同様のフィルターがその理由を拒否した場合は、上記のフィルターが許可すれば、要素のメッセージが `io.parse` 診断の `Reason:` 行として示されます。
+- ストリームに対するデコーダーの推奨数より少ない明示的なデコーダーの `num_buffers`（最小数より少ない場合を含む）では、警告を一度出してデコードしますが、デコードはエラーなしで停止することがあります。`num_buffers` を未設定（`-1`）のままにするか、推奨数以上を使用してください。
 
 ## 0.6.2 {#v062}
 

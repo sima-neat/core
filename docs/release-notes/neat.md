@@ -9,9 +9,23 @@ Release notes for the SiMa.ai Neat Library.
 
 ## 0.7.0 {#v070}
 
+### Breaking changes {#v070-breaking}
+
+- `SimaDecode`, `H264Decode` and the decoded input groups now refuse these settings when the node is created, with a `NeatError` (`pyneat.NeatError` in Python) carrying `misconfig.option_out_of_range`; update `catch` and `except` clauses:
+  - With `raw_output`, an `out_format` other than NV12, I420 or (JPEG/MJPEG only) NV16 on `SimaDecode`, or other than NV12 or I420 on `H264Decode`. Before, `SimaDecode` threw `std::invalid_argument` (`ValueError` in Python) when the graph was built, and `H264Decode` accepted it although the decoder output NV12. `H264Decode` takes NV12 and I420 in any letter case, with `YUV420` and `YUV420P` as names of I420, and now decodes to I420. `YUV420P` now names I420 in every `FormatSpec`; before, it meant no format, and `SimaDecode` decoded NV12. Without `raw_output`, `H264Decode` now spells the format as `FormatSpec` does, so a lower-case format works.
+  - Positive decoder `num_buffers` and `input_buffers` outside 2 to 100; 0 or less keeps the decoder default. Before, the decoder ignored them.
+- When the element after a decoder or encoder refuses its caps (not-negotiated), the run now fails with `misconfig.media_caps`.
+
 ### Deprecations {#v070-deprecations}
 
 - `RunAdvancedOptions::prepare_output_cpu_visible` is deprecated in C++ and PyNeat and will be removed in 1.0. Leave it unset. Core handles CPU visibility when mapping output tensors.
+- `decoder_tuning` and `memory_opt` (`decoder_memory_opt` on `RtspDecodedInputOptions`) are deprecated and have no effect, because the codec interface has no tuning setting. Each prints one warning per process when set. `decoder_tuning` is still validated. Remove them.
+
+### Diagnostics {#v070-diagnostics}
+
+- A WARNING from a Neat GStreamer element (`neat*`, `sima*`) is printed to stderr as `[WARN] <element>: <text>`, once per element and text, for the first 64 such pairs per pipeline, and kept in `GraphReport::bus`, which keeps every ERROR and the first 64 and last 192 other messages, with one `DROPPED` entry giving the number left out. An app reads this bus when a run fails, from `NeatError::report()` or `PullError::report`. Texts with a raw pointer, a source path or `gst_`, longer than 240 bytes or of more than one line are not printed; URL credentials are redacted.
+- If a configuration error of such an element has no structured reason, or one that a similar filter refuses, the `Reason:` line of the `io.parse` diagnostic shows the element's message when the filter above allows it.
+- An explicit decoder `num_buffers` below the decoder's recommended count for the stream, including one below its minimum, decodes with one warning and may stall with no error. Leave `num_buffers` unset (`-1`) or use at least the recommended count.
 
 ## 0.6.2 {#v062}
 

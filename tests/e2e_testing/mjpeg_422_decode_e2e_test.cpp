@@ -1,9 +1,10 @@
-// 4:2:2 MJPEG on hardware: the same solid-colour frame encoded as 4:2:2 and as 4:2:0 MJPEG
-// must decode zero-copy in the stream's own sampling (NV16 and NV12) with matching pixels.
+// 4:2:2 MJPEG on hardware: one solid-colour frame as 4:2:2 and 4:2:0 MJPEG decodes zero-copy in
+// its own sampling (NV16, NV12) with matching pixels; 4:2:2 with NV12 requested fails.
 #include <neat.h>
 #include <gst/gst.h>
 #include <gst/video/video.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <iostream>
@@ -20,6 +21,13 @@ void require(bool ok, const std::string& message) {
   if (!ok) {
     throw std::runtime_error(message);
   }
+}
+
+std::string bus_summary(const std::vector<BusMessage>& bus) {
+  std::string out = "\nbus messages: " + std::to_string(bus.size());
+  for (const auto& m : bus)
+    out += "\n  " + m.type + " " + m.src + ": " + m.detail.substr(0, 300);
+  return out;
 }
 
 struct Means {
@@ -43,6 +51,7 @@ Means decode(const std::string& raw_format, FormatTag source_format) {
   decode.dec_height = kHeight;
   decode.dec_fps = 30;
   decode.out_format = source_format;
+  decode.decoder_name = "mjpeg_decoder";
   graph.add(nodes::SimaDecode(decode));
   graph.add(nodes::Output(OutputOptions::EveryFrame(kFrames)));
 
@@ -92,8 +101,35 @@ Means decode(const std::string& raw_format, FormatTag source_format) {
 
 } // namespace
 
+void require_422_stream_fails() {
+  try {
+    (void)decode("Y42B", FormatTag::NV12);
+  } catch (const NeatError& error) {
+    // Only neatdecoder's 4:2:2 refusal (scheduler gstneatdecoder.cpp:5883-5890) passes.
+    const std::string what = error.what();
+    require(error.report().error_code == "misconfig.media_format",
+            "4:2:2 stream failure has the wrong error code: " + what);
+    require(what.find("Stage: mjpeg_decoder") != std::string::npos,
+            "4:2:2 stream failure did not name the decoder stage: " + what);
+    const auto& bus = error.report().bus;
+    require(std::any_of(bus.begin(), bus.end(),
+                        [](const BusMessage& m) {
+                          return m.type == "error" && m.src.rfind("mjpeg_decoder", 0) == 0 &&
+                                 m.detail.find("JPEG chroma does not match the requested "
+                                               "decoder output") != std::string::npos;
+                        }),
+            "4:2:2 stream failure has no decoder bus ERROR refusing the sampling: " + what +
+                bus_summary(bus));
+    std::cout << "[OK] 4:2:2 stream refused: "
+              << std::string(error.what()).substr(0, std::string(error.what()).find('\n')) << "\n";
+    return;
+  }
+  throw std::runtime_error("4:2:2 MJPEG stream decoded although NV12 output was requested");
+}
+
 int main() {
   try {
+    require_422_stream_fails();
     const Means yuv422 = decode("Y42B", FormatTag::NV16);
     const Means yuv420 = decode("I420", FormatTag::NV12);
     std::cout << "4:2:2 Y/U/V=" << yuv422.y << "/" << yuv422.u << "/" << yuv422.v

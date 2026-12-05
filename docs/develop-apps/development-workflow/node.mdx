@@ -179,20 +179,27 @@ reported through the normal pipeline error path.
 Use `dec_width`, `dec_height`, and `dec_fps` only when you need to override the
 upstream dimensions or frame rate; `-1` leaves them upstream-defined. These
 options do not reserve decoder capacity. Core passes an explicit `num_buffers`
-value to the decoder, which applies its hardware pool requirements; `-1` keeps
-the decoder policy.
+value to the decoder, which uses it as given and only lowers a count above the
+codec maximum; `-1` keeps the decoder policy.
+`num_buffers` and `input_buffers` must be 2 to 100, or 0 or less (such as `-1`) for
+the decoder default; other values make the node refuse at creation with
+`misconfig.option_out_of_range`. The decoder uses at most 64 inputs and at most
+50 outputs (32 for AV1): it lowers a larger `input_buffers` without a warning and
+a larger `num_buffers` with one.
 
-Leave `decoder_tuning` empty to keep the plugin default. Explicit values, including
-`default` and `auto`, are forwarded to the plugin alongside `memory_opt` and buffer
-count overrides so the decoder can apply its tuning precedence.
-The canonical presets are `auto`, `default`, `low-memory`, and
-`throughput-low-latency`; the decoder's aliases, such as `low_memory` and
-`throughput`, are also accepted. Matching ignores case and surrounding whitespace.
-Any other non-empty value makes `SimaDecode` and `RtspDecodedInput` refuse at
-creation with `misconfig.option_out_of_range`.
-`throughput-low-latency` disables decoded-picture reordering and uses command
-depth one through 720p, or two for larger frames. Use it only for
-streams encoded without B-frames; leave tuning unset for general streams.
+An explicit `num_buffers` below the decoder's recommended count for the stream, including
+one below its minimum, decodes with one decoder warning and may stall with no error.
+Core prints warnings of Neat elements (`neat*`, `sima*`) to stderr as
+`[WARN] <element>: <text>` and keeps them in `GraphReport::bus`. Leave `num_buffers`
+unset (`-1`) or use at least the recommended count.
+
+`decoder_tuning` and `memory_opt` are deprecated and have no effect: the codec
+interface has no tuning setting. Each prints one warning per process when set,
+and is not sent to the decoder. `decoder_tuning` is still validated: the
+presets `auto`, `default`, `low-memory`, and `throughput-low-latency` and their
+aliases, such as `low_memory` and `throughput`, are accepted, ignoring case and
+surrounding whitespace. Any other non-empty value makes `SimaDecode` and
+`RtspDecodedInput` refuse at creation with `misconfig.option_out_of_range`.
 
 `nodes::JpegDecode()` and `pyneat.nodes.jpeg_decode()` are separate CPU/GStreamer
 JPEG decode nodes. Use them for simple CPU image pipelines. Do not use them for
