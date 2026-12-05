@@ -500,6 +500,7 @@ set(UNIT_TESTS
   unit_graph_stamp_frame_id_test
   unit_graph_backpressure_timeout_test
   unit_graph_run_option_validation_test
+  unit_run_queue_depth_preset_test
   unit_graph_rtsp_port_range_test
   unit_fused_realtime_fast_path_options_test
   unit_owned_output_storage_test

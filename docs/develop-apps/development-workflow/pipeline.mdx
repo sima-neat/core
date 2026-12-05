@@ -491,7 +491,7 @@ run = graph.build([tensor])
 
 Backpressure means the graph cannot accept or emit data as fast as the app wants.
 
-- `queue_depth` sets the capacity of each runtime queue that uses this default. Several queues and processing stages can hold frames at the same time.
+- `queue_depth` sets the capacity of each runtime queue that uses this default. Several queues and processing stages can hold frames at the same time. The default, `-1`, uses the preset's depth: 2 for `Realtime`, 4 for `Balanced` and 8 for `Reliable`. A depth you set is kept for every preset.
 - `push()` waits for space. `try_push()` applies `overflow_policy` when the input queue is full.
 - `inputs_enqueued` counts accepted submissions. `inputs_dropped` counts samples discarded by the policy. A retryable `Block` refusal increments neither counter.
 

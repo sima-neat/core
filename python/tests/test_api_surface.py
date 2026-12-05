@@ -342,6 +342,7 @@ def test_run_export_api_surface():
   auto_opt.indent = 2
 
   run_opt = pyneat.RunOptions()
+  assert run_opt.queue_depth == -1
   run_opt.run_export = auto_opt
   with pytest.warns(DeprecationWarning, match="enable_board_power.* use pyneat.TelemetryMonitor"):
     run_opt.enable_board_power()
@@ -2041,7 +2042,7 @@ def test_run_and_output_queue_limits():
   graph.add(pyneat.nodes.output("out", out))
   frame = pyneat.Tensor.from_numpy(np.zeros((4, 4), dtype=np.uint8), copy=True)
   options = pyneat.RunOptions()
-  options.queue_depth = -1
+  options.queue_depth = -2
   with pytest.raises(pyneat.NeatError, match="queue_depth"):
     graph.build([frame], options)
   options.queue_depth = 0
