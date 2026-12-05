@@ -45,7 +45,7 @@ std::string env_run_target_override() {
   return {};
 }
 
-std::string normalize_processcvu_run_target_token_no_env(std::string value) {
+std::optional<std::string> known_run_target_token(std::string value) {
   value = upper_copy(std::move(value));
   if (value.empty()) {
     return "AUTO";
@@ -62,7 +62,18 @@ std::string normalize_processcvu_run_target_token_no_env(std::string value) {
   if (value == "A65" || value == "EV74" || value == "AUTO") {
     return value;
   }
-  return "AUTO";
+  return std::nullopt;
+}
+
+std::string normalize_processcvu_run_target_token_no_env(std::string value) {
+  return known_run_target_token(std::move(value)).value_or("AUTO");
+}
+
+void require_known_run_target(const std::string& value, const char* field) {
+  if (!known_run_target_token(value)) {
+    throw std::invalid_argument(std::string(field) + " '" + value +
+                                "' is not a processcvu run target. Use AUTO, EV74 or A65.");
+  }
 }
 
 bool explicit_run_target_token(const std::string& value) {
@@ -272,6 +283,10 @@ ProcessCvuBackendDecision resolve_processcvu_backend_decision(
     const ProcessCvuStagePayload& payload, const ContractCompileInput& compile_input,
     std::string_view stage_identity,
     const std::optional<static_contract::PhysicalCommandRole> physical_command_role) {
+  require_known_run_target(compile_input.processcvu.pre_run_target, "processcvu.pre_run_target");
+  require_known_run_target(compile_input.processcvu.post_run_target, "processcvu.post_run_target");
+  require_known_run_target(compile_input.processcvu_requested_run_target,
+                           "processcvu_requested_run_target");
   ProcessCvuBackendDecision decision;
   const auto stage_role = processcvu_stage_role(payload, stage_identity, physical_command_role);
   std::string requested_source = "legacy_or_env";

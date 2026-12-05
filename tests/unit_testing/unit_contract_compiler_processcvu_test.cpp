@@ -559,6 +559,36 @@ RUN_TEST(
         require(rejected,
                 "an explicit A65 request for EV74-only preproc must fail instead of falling back");
 
+        const auto refused_target = [&](ContractCompileInput input, const std::string& field) {
+          try {
+            (void)pipeline_internal::sima::resolve_processcvu_backend_decision(preproc, input,
+                                                                               "preproc");
+          } catch (const std::invalid_argument& ex) {
+            const std::string what = ex.what();
+            return what.find(field + " 'EV47'") != std::string::npos &&
+                   what.find("Use AUTO, EV74 or A65") != std::string::npos;
+          }
+          return false;
+        };
+        ContractCompileInput misspelled_pre;
+        misspelled_pre.processcvu.pre_run_target = "EV47";
+        require(refused_target(misspelled_pre, "processcvu.pre_run_target"),
+                "a misspelled pre_run_target must be refused, not run as AUTO");
+        ContractCompileInput misspelled_post;
+        misspelled_post.processcvu.post_run_target = "EV47";
+        require(refused_target(misspelled_post, "processcvu.post_run_target"),
+                "a misspelled post_run_target must be refused even on a pre stage");
+        ContractCompileInput misspelled_coarse;
+        misspelled_coarse.processcvu_requested_run_target = "EV47";
+        require(refused_target(misspelled_coarse, "processcvu_requested_run_target"),
+                "a misspelled processcvu_requested_run_target must be refused");
+        for (const char* alias : {"ev74", "Auto", "CVU", "sima_ev_run_ev74"}) {
+          ContractCompileInput aliased;
+          aliased.processcvu.pre_run_target = alias;
+          (void)pipeline_internal::sima::resolve_processcvu_backend_decision(preproc, aliased,
+                                                                             "preproc");
+        }
+
         ContractCompileInput supported;
         supported.processcvu.pre_run_target = "EV74";
         const auto decision = pipeline_internal::sima::resolve_processcvu_backend_decision(

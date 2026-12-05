@@ -242,7 +242,7 @@ enum class RunMode {
  * Use this when a model needs the pre-MLA CVU work and post-MLA CVU work on
  * different devices. Accepted tokens are `"AUTO"`, `"EV74"`, and `"A65"`
  * (case-insensitive, with compatibility aliases handled by the internal
- * resolver).
+ * resolver). Any other token is refused.
  *
  * Example:
  *
