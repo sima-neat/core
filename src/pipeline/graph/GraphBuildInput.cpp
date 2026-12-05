@@ -1031,7 +1031,8 @@ void maybe_apply_public_terminal_output_override(const BuildResult& build_result
 
 InputStreamOptions make_stream_options(const RunOptions& opt, RunMode mode) {
   InputStreamOptions stream_opt;
-  const int queue_depth = (opt.queue_depth > 0) ? opt.queue_depth : 0;
+  const int queue_depth =
+      (opt.queue_depth < 0) ? preset_default_queue_depth(opt.preset) : opt.queue_depth;
   // Single source of truth for public-output memory kind (mode-aware Auto +
   // reversible env override). See resolve_output_memory().
   const OutputMemoryResolution output_mem = resolve_output_memory(opt, mode);
@@ -1393,9 +1394,10 @@ RunOptions resolve_build_opt(RunMode mode, const RunOptions& opt) {
                    "CPU visibility.\n");
     });
   }
-  if (opt.queue_depth < 0) {
-    session_build_throw_session_error_simple(error_codes::kOptionOutOfRange,
-                                             "RunOptions.queue_depth must be >= 0");
+  if (opt.queue_depth < -1) {
+    session_build_throw_session_error_simple(
+        error_codes::kOptionOutOfRange,
+        "RunOptions.queue_depth must be -1 (preset default) or >= 0");
   }
   RunOptions out = opt;
   const RunOptions defaults{};
@@ -1404,7 +1406,7 @@ RunOptions resolve_build_opt(RunMode mode, const RunOptions& opt) {
     if (out.preset == defaults.preset) {
       out.preset = sync_defaults.preset;
     }
-    if (out.queue_depth == defaults.queue_depth) {
+    if (out.queue_depth < 0) {
       out.queue_depth = sync_defaults.queue_depth;
     }
     if (out.output_memory == defaults.output_memory) {
@@ -1420,7 +1422,7 @@ RunOptions resolve_build_opt(RunMode mode, const RunOptions& opt) {
       out.advanced.sync_num_buffers_override = sync_defaults.advanced.sync_num_buffers_override;
     }
   }
-  if (out.queue_depth == defaults.queue_depth) {
+  if (out.queue_depth < 0) {
     out.queue_depth = preset_default_queue_depth(out.preset);
   }
   out.overflow_policy = runtime::resolve_overflow_policy(out);

@@ -154,8 +154,11 @@ struct RunOptions {
    * Framework-created output queues also use this default. A public `Output` node owns its
    * terminal queue contract through `OutputOptions::max_buffers`, which takes precedence over this
    * value.
+   *
+   * `-1` uses the preset's depth: 2 for `Realtime`, 4 for `Balanced` and 8 for `Reliable`.
+   * Synchronous runs use 1. Any value you set, including 4, is kept for every preset.
    */
-  int queue_depth = 4;
+  int queue_depth = -1;
   /**
    * @brief Admission policy for `try_push()` on a full input queue.
    *

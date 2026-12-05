@@ -479,7 +479,7 @@ run = graph.build([tensor])
 
 反壓表示圖無法像應用程式希望的那樣快速地接受或發出資料。
 
-- `queue_depth` 設定每個採用此預設值的執行階段佇列容量。多個佇列及處理階段可以同時保有影格。
+- `queue_depth` 設定每個採用此預設值的執行階段佇列容量。多個佇列及處理階段可以同時保有影格。預設值 `-1` 使用預設組合的深度：`Realtime` 為 2、`Balanced` 為 4、`Reliable` 為 8。您設定的深度在任何預設組合下都會保留。
 - `push()` 會等待空位。輸入佇列已滿時，`try_push()` 會套用 `overflow_policy`。
 - `inputs_enqueued` 計算已接受的樣本數，`inputs_dropped` 計算依策略捨棄的樣本數。因 `Block` 拒絕而可重試的輸入不會計入這兩個計數器。
 
