@@ -1404,10 +1404,41 @@ void start_pipeline_push_thread(const std::shared_ptr<RunCore>& core, std::size_
   });
 }
 
-// A segment that ends in its own sink (VideoSender's udpsink) has no pull thread, and the pull
-// is where segment bus errors surface. Without this watch an element error there pauses the
-// segment's streaming thread, its appsrc fills, and the graph stalls without reporting it. The
-// watch reuses the unused pull_thread slot, so graph stop joins it like a pull thread.
+// Polls source's pipeline bus until an element error, or until the poll after last_check() turns
+// true (it is read before each poll). Returns at once if stopping() is already true.
+void watch_pipeline_bus(const RunCore* source, const char* where,
+                        const std::function<bool()>& stopping,
+                        const std::function<bool()>& last_check,
+                        const std::function<void(const NeatError&)>& on_error) {
+  // stop() releases the pipeline under the stream's teardown lock, so only a reference taken
+  // under that lock is safe to poll.
+  GstElement* pipeline = source ? source->pipeline.stream.acquire_pipeline_ref() : nullptr;
+  if (!pipeline) {
+    return;
+  }
+  if (stopping()) {
+    gst_object_unref(pipeline);
+    return;
+  }
+  const auto diag = source->pipeline.stream.diag_ctx();
+  while (true) {
+    const bool last = last_check();
+    try {
+      pipeline_internal::throw_if_bus_error(pipeline, diag, where);
+    } catch (const NeatError& e) {
+      on_error(e);
+      break;
+    }
+    if (last) {
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  gst_object_unref(pipeline);
+}
+
+// A source-built segment ending in its own sink has no pull thread to surface bus errors; the
+// watch reuses the unused pull_thread slot so graph stop joins it.
 void start_sink_segment_bus_watch(const std::shared_ptr<RunCore>& core, std::size_t i) {
   auto& pipe = *core->graph_execution().pipelines[i];
   pipe.transport.pull_thread = std::thread([core, i]() {
@@ -1428,32 +1459,26 @@ void start_sink_segment_bus_watch(const std::shared_ptr<RunCore>& core, std::siz
       });
       run_core = pipe.run_core;
     }
-    // Child stop() runs before graph_signal_stop() and releases the pipeline under its
-    // teardown lock, so only a reference taken under that lock is safe to poll.
-    GstElement* pipeline = run_core ? run_core->pipeline.stream.acquire_pipeline_ref() : nullptr;
-    if (!pipeline) {
-      return;
-    }
-    if (core->graph_stop_requested()) {
-      gst_object_unref(pipeline);
-      return;
-    }
-    const auto diag = run_core->pipeline.stream.diag_ctx();
-    while (true) {
-      const bool last_check =
-          core->graph_stop_requested() || pipe.transport.push_done.load(std::memory_order_acquire);
-      try {
-        pipeline_internal::throw_if_bus_error(pipeline, diag, "GraphRun: sink segment");
-      } catch (const NeatError& e) {
-        core->graph_request_stop(e);
-        break;
-      }
-      if (last_check) {
-        break;
-      }
-      std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    }
-    gst_object_unref(pipeline);
+    watch_pipeline_bus(
+        run_core.get(), "GraphRun: sink segment", [&] { return core->graph_stop_requested(); },
+        [&] {
+          return core->graph_stop_requested() ||
+                 pipe.transport.push_done.load(std::memory_order_acquire);
+        },
+        [&](const NeatError& e) { core->graph_request_stop(e); });
+  });
+}
+
+// A pipeline with neither appsrc nor appsink has no worker reading its bus after build(). The
+// watch uses the unused input_thread slot; stop() sets stop_requested, then joins it.
+void start_sink_pipeline_bus_watch(const std::shared_ptr<RunCore>& core) {
+  core->pipeline.input_thread = std::thread([core] {
+    const auto stopping = [&core] { return core->stop_requested.load(); };
+    watch_pipeline_bus(core.get(), "Run: sink pipeline", stopping, stopping,
+                       [&core](const NeatError& e) {
+                         core->set_terminal_error(e);
+                         core->stop_requested.store(true);
+                       });
   });
 }
 
@@ -1464,7 +1489,8 @@ void start_pipeline_threads(const std::shared_ptr<RunCore>& core) {
     build_source_pipeline_if_needed(core, rt);
     if (rt.transport.has_output) {
       start_pipeline_pull_thread(core, i);
-    } else if (rt.transport.has_input && !rt.seg.boundary.direct_graph_source) {
+    } else if ((rt.transport.has_input && !rt.seg.boundary.direct_graph_source) ||
+               rt.seg.boundary.source_like) {
       start_sink_segment_bus_watch(core, i);
     }
     if (rt.transport.has_input) {
@@ -1627,6 +1653,10 @@ std::shared_ptr<RunCore> RunCore::start(ExecutionGraphPlan plan, RunCoreStartOpt
     auto export_plan = std::make_unique<ExecutionGraphPlan>(plan);
     auto core = RunCore::start_pipeline_segment(plan.pipeline_segments.front(), std::move(opt));
     core->graph_export_plan_ = std::move(export_plan);
+    // Graph children are watched by their graph, so only a top-level Run starts this watch.
+    if (!core->pipeline.supports_push && !core->pipeline.supports_pull) {
+      start_sink_pipeline_bus_watch(core);
+    }
     return core;
   }
 
