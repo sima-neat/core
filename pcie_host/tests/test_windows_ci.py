@@ -1024,7 +1024,7 @@ class WindowsCiContracts(unittest.TestCase):
         ),
         2,
     )
-    self.assertEqual(workflow.count("shell: powershell"), 12)
+    self.assertEqual(workflow.count("shell: powershell"), 16)
     hardware_job = workflow.split("  hardware:\n", 1)[1].split("  publish:\n", 1)[0]
     # Self-hosted Windows keeps the default Restricted script policy, as customer PCs do;
     # run every step like pcie-setup.cmd does instead of provisioning the host.
@@ -4720,7 +4720,8 @@ class HostedWindowsBuildContracts(unittest.TestCase):
     self.assertEqual(len(names), len(set(names)))
     self.assertEqual(
         {entry["use"] for entry in manifest["files"]},
-        {"gstreamer", "opencv", "nlohmann-json", "wix", "wheelhouse", "sima-cli"})
+        {"gstreamer", "opencv", "nlohmann-json", "wix", "wheelhouse", "sima-cli",
+         "python-installer"})
     for entry in manifest["files"]:
       with self.subTest(input=entry["name"]):
         self.assertRegex(entry["url"], r"^https://[^\s?#]+$")
@@ -4863,7 +4864,7 @@ class HostedWindowsBuildContracts(unittest.TestCase):
         (SCRIPT_DIR / "windows_build_inputs.json").read_text(encoding="utf-8"))[
             "sima_cli_publication"]
     self.assertEqual(re.fullmatch(pattern, publication).groups(),
-                     ("codex/1074-windows-msi-install", "91d5420c7db9"))
+                     ("feat/windows-offline-install", "fa289d46d9c7"))
     self.assertNotIn("--sima-cli-branch", workflow_job(self.windows, "dependencies"))
     self.assertIn('parser.add_argument("--sima-cli-spec", default="latest")',
                   (SCRIPT_DIR / "acquire_windows_dependencies.py").read_text(encoding="utf-8"))
