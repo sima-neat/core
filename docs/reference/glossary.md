@@ -40,13 +40,13 @@ Terms and acronyms that appear across the framework's docs and code.
 | **OCM** | On-chip memory used by the MLA. |
 | **DMS** | Direct Memory Server — the SoC's memory controller / allocator service. |
 | **RPMsg** | Remote-processor messaging — the IPC channel between A65 and M4. |
-| **IOMMU** | I/O memory-management unit — maps physical to virtual for hardware. |
+| **IOMMU** | I/O memory-management unit — translates the addresses devices use (IOVA) into physical memory addresses. |
 
 ## Data formats
 
 | Term | Definition |
 |---|---|
-| **BF16** | Brain Float 16 — IEEE 754 binary16 with full FP32 exponent range. The MLA's preferred float dtype. |
+| **BF16** | Brain Float 16 — a 16-bit floating-point format with 1 sign bit, 8 exponent bits and 7 fraction bits, giving the same exponent range as FP32. The MLA's usual floating-point input dtype. |
 | **NV12** | YUV 4:2:0 with Y plane + interleaved UV plane. The framework's default decoded-video format. |
 | **I420** | YUV 4:2:0 with separate Y, U, V planes. |
 | **HWC / CHW** | Tensor layouts (Height-Width-Channels vs. Channels-Height-Width). |
