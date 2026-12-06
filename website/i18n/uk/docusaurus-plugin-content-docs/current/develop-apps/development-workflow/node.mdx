@@ -308,7 +308,7 @@ SimaDecode(MJPEG)` замість депакетизації RTSP.
 
 | Потрібно | Група | Основні поля, які слід задати насамперед | Поширені поля для подальшого налаштування |
 | --- | --- | --- | --- |
-| Статичне зображення для тестування | `nodes::groups::ImageInputGroup(...)` / `pyneat.groups.image_input(...)` | `path` | `fps`, `imagefreeze_num_buffers`, `output_caps` |
+| Статичне зображення для тестування | `nodes::groups::ImageInputGroup(...)` / `pyneat.groups.image_input(...)` | `path` | `use_videorate` з `fps`, `imagefreeze_num_buffers`, `output_caps` |
 | Відеофайл | `nodes::groups::VideoInputGroup(...)` / `pyneat.groups.video_input(...)` | `path` | `out_format`, `output_caps`, `sync_mode` |
 | Камера MIPI/libcamera реального часу | `nodes::CameraInput(...)` / `pyneat.nodes.camera_input(...)` | `width`, `height`, `framerate_num`, `format`; необов’язково `camera_name` | `allow_cpu_fallback`, поля черги, `buffer_name` |
 | Закодований потік RTSP H.264, H.265 або MJPEG реального часу | `nodes::groups::RtspEncodedInput(...)` / `pyneat.groups.rtsp_encoded_input(...)` | `url`, `codec`, якщо не H.264 | `source_fps`, `latency_ms`, `tcp`, `drop_on_latency`, `buffer_mode`, тип корисних даних RTP |
