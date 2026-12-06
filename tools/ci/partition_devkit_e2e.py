@@ -79,7 +79,8 @@ def partition(names, weights):
 
 
 # (variable, Model Browser id, variant, CTest names that read it). A package with components maps
-# each component to its own variable; one download prepares all of them.
+# each component to its own variable; one download prepares all of them. A component with '/' is
+# another file in the package ZIP.
 FIXTURES = (
     ('SIMA_TEST_MLA_ONLY_MODEL', 'yolo26n', 'w8a8', {'model_execution_plan_test'}),
     ('SIMA_RESNET50_TAR', 'resnet_50', 'w8a8', RESNET50_TESTS),
@@ -92,6 +93,10 @@ FIXTURES = (
      'rf_detr_small', 'w8a16_w16a16', {'rf_detr_small_pipeline_test'}),
     ({'vector_estimator': 'SIMA_SUPERTONIC_VECTOR_TAR', 'vocoder': 'SIMA_SUPERTONIC_VOCODER_TAR'},
      'supertonic_3', 'w8a16_w16a16', {'supertonic3_batch2_test'}),
+    ({'image_encoder': 'SIMA_CLIP_IMAGE_ENCODER_TAR',
+      'text_encoder': 'SIMA_CLIP_TEXT_ENCODER_TAR',
+      'text_encoder/token_embeddings.npy': 'SIMA_CLIP_TOKEN_EMBEDDINGS'},
+     'clip_vit_b_16', 'w16a16', {'clip_zero_shot_test'}),
     ('SIMA_YOLO26N_POSE_TAR', 'yolo26n_pose', 'w16a16', {'async_yolo26n_pose_w16a16_tput_test'}),
 )
 

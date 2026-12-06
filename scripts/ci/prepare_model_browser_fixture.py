@@ -3,6 +3,8 @@
 
 Prints the extracted MPK path on stdout. With --component, a multi-component package is
 downloaded once and each named component MPK is extracted, one path per line in argument order.
+A --component containing '/' names another file in the ZIP, such as
+text_encoder/token_embeddings.npy, and is extracted under the same relative path.
 The registry run_id and ZIP sha256 go to stderr so a failing test can be traced to the exact
 package it used.
 
@@ -24,7 +26,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 
 class FixtureError(RuntimeError):
@@ -32,6 +34,11 @@ class FixtureError(RuntimeError):
 
 
 def mpk_member(model_id: str, variant: str, component: str | None = None) -> str:
+    if component and "/" in component:
+        path = PurePosixPath(component)
+        if path.is_absolute() or ".." in path.parts or str(path) != component:
+            raise FixtureError(f"--component {component!r} must be a relative path inside the ZIP")
+        return component
     if component:
         return f"{model_id}_{variant}_{component}_mpk.tar.gz"
     return f"{model_id}_{variant}_mpk.tar.gz"
@@ -74,6 +81,9 @@ def extract_mpk(zip_path: Path, member: str, destination: Path) -> Path:
                 f"{zip_path.name} has no {member}; MPKs in it: {', '.join(mpks) or 'none'}"
             )
         target = destination / member
+        if not target.resolve().is_relative_to(destination.resolve()):
+            raise FixtureError(f"{member} would be extracted outside {destination}")
+        target.parent.mkdir(parents=True, exist_ok=True)
         with archive.open(member) as source, target.open("wb") as sink:
             shutil.copyfileobj(source, sink)
     if target.stat().st_size == 0:
@@ -112,7 +122,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--sima-cli", default="sima-cli")
     parser.add_argument(
         "--component", action="append", dest="components", metavar="NAME",
-        help="extract <id>_<variant>_<NAME>_mpk.tar.gz; repeat for each component",
+        help="extract <id>_<variant>_<NAME>_mpk.tar.gz, or the ZIP member NAME when it contains '/'; "
+        "repeat for each component",
     )
     args = parser.parse_args(argv)
     try:
