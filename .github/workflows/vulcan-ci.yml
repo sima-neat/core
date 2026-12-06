@@ -1557,8 +1557,7 @@ jobs:
         if: ${{ always() && contains(fromJSON(matrix.tasks), 'performance') }}
         uses: actions/upload-artifact@v6
         with:
-          name: modalix-performance-results-${{ matrix.plan_id }}-${{ matrix.shard }}-${{ github.run_id }}
-          overwrite: true
+          name: modalix-performance-results-${{ matrix.plan_id }}-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: _work/perf-results/
           if-no-files-found: error
           retention-days: 30
