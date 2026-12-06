@@ -145,7 +145,7 @@ graph.add_output_tensor(output)
 
 인코딩된 미디어 또는 그래프 경계 협상 시 디버깅할 때 `payload_tag`, `payload_type`, `media_type` 및 `caps_string`을 함께 사용합니다.
 
-## 전처리 메타데이터 및 ROI 경로
+## 전처리 메타데이터 및 ROI 경로 {#preprocess-metadata-and-roi-breadcrumbs}
 
 감지 디코딩, 렌더링 및 ROI 워크플로는 모델 공간 좌표를 소스 프레임 좌표로 다시 매핑하기 위해 전처리 메타데이터가 필요합니다.
 
