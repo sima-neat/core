@@ -11,18 +11,68 @@
 #include "nodes/sima/H264EncodeSima.h"
 #include "nodes/sima/H264Parse.h"
 #include "nodes/sima/SimaDecode.h"
+#include "pipeline/ErrorCodes.h"
+#include "pipeline/NeatError.h"
 
+#include <algorithm>
+#include <cerrno>
 #include <memory>
 #include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
 namespace simaai::neat::nodes::groups {
 namespace {
 
 bool caps_enabled(const ImageInputGroupOptions::OutputCaps& c) {
   return c.enable || c.width > 0 || c.height > 0 || c.fps > 0;
+}
+
+// pngdec silently drops non-PNG bytes, so refuse such a file here. Only regular files are probed,
+// so a FIFO or device cannot block construction; other paths are left to the file source.
+void require_png_file(const std::string& path) {
+  static constexpr char kPngSignature[8] = {'\x89', 'P', 'N', 'G', '\r', '\n', '\x1A', '\n'};
+  struct stat st {};
+  if (::stat(path.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) {
+    return;
+  }
+  const int fd = ::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+  if (fd < 0) {
+    return;
+  }
+  char head[sizeof(kPngSignature)] = {};
+  ssize_t got = -1;
+  if (::fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
+    // A read may return fewer bytes than asked (FUSE, network file systems), so keep reading
+    // until the whole signature is in, the file ends, or a read fails.
+    got = 0;
+    while (got < static_cast<ssize_t>(sizeof(head))) {
+      const ssize_t n = ::pread(fd, head + got, sizeof(head) - got, got);
+      if (n > 0) {
+        got += n;
+      } else if (n == 0) {
+        break;
+      } else if (errno != EINTR) {
+        got = -1;
+        break;
+      }
+    }
+  }
+  ::close(fd);
+  if (got < 0 || (got == sizeof(head) && std::equal(head, head + sizeof(head), kPngSignature))) {
+    return;
+  }
+  const std::string note = "ImageInputGroup: decoder ForcePng needs a PNG file, but '" + path +
+                           "' is not a PNG; use Decoder::Auto or the decoder that matches the file";
+  GraphReport rep;
+  rep.error_code = error_codes::kDecodeFailed;
+  rep.repro_note = note;
+  throw NeatError("[" + std::string(error_codes::kDecodeFailed) + "] " + note, std::move(rep));
 }
 
 } // namespace
@@ -40,6 +90,7 @@ simaai::neat::Graph ImageInputGroup(const ImageInputGroupOptions& opt) {
     nodes.push_back(nodes::JpegDecode());
     break;
   case ImageInputGroupOptions::Decoder::ForcePng:
+    require_png_file(opt.path);
     nodes.push_back(nodes::Custom("pngdec"));
     break;
   case ImageInputGroupOptions::Decoder::Custom:
