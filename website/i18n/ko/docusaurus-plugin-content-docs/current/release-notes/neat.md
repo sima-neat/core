@@ -9,6 +9,10 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 
 ## 0.7.0 {#v070}
 
+### 비디오 입력 {#v070-video-input}
+
+- `VideoInputGroup` / `groups.video_input`은 이제 파일이 충족할 수 없는 `demux_video_pad_index`를 그룹 생성 시점에 `misconfig.option_out_of_range`로 거부하며, 오류 메시지에 옵션 이름을 표시합니다. 음수 인덱스이거나 MP4/MOV 파일의 비디오 트랙 수를 넘는 인덱스인 경우이며, 메시지에는 파일에 비디오 트랙이 몇 개 있는지 표시됩니다. 이전에는 파이프라인이 `build()`에서 내부 queue를 가리키는 `runtime.element_failed`로 실패했습니다. 파일이 없는 경우는 지금처럼 `build()`에서 `io.file_not_found`로 보고됩니다.
+
 ### 사용 중단 예정 {#v070-deprecations}
 
 - C++과 PyNeat의 `RunAdvancedOptions::prepare_output_cpu_visible`은 사용이 권장되지 않으며 1.0에서 제거됩니다. 이 필드는 설정하지 마세요. 출력 텐서를 매핑할 때 Core가 CPU 접근에 필요한 동기화를 처리합니다.
