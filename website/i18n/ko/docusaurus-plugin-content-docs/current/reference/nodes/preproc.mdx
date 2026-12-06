@@ -99,6 +99,8 @@ RGB/Gray에서는 `rescale_factor`를 크기 조정 전 픽셀에 곱한 다음,
 
 BF16의 기본값은 여전히 절삭입니다. 명시적인 `PreprocFloatingConversion.NearestEven`만 최근접 짝수 반올림을 선택합니다. 독립형 `PreprocOptions.output_dtype="FP16"`은 항상 최근접 짝수 반올림을 쓰는 binary16을 선택합니다. 독립형 `PreprocOptions`에서도 동일한 고정 옵션을 사용할 수 있습니다. `NormalizationOptions`에는 `rescale_factor`와 `floating_conversion`이 추가되며, `ResizeInterpolation.BilinearAntialiased`는 `nodes.resize`의 샘플러를 선택합니다.
 
+기본 생성된 독립형 `PreprocOptions`는 그대로 실행됩니다. `tessellate`가 `false`이므로 노드는 밀집(dense) 이미지를 내보내고 MLA 단계가 이를 타일로 분할하며, `output_dtype`은 양자화 매개변수가 필요 없는 `"BF16"`입니다. 테셀레이션된 출력이 필요하면 `tessellate = true`를 `slice_shape`와 함께 설정하고, 양자화된 출력이 필요하면 `output_dtype = "INT8"`(`q_scale`과 `q_zp`, 또는 `quantization_step`과 함께)을 설정하세요.
+
 INT8 출력에는 원본 양수 `quantization_step`을 지정하세요. Core는 그 FP32 역수가 MPK 승수와 일치하는지 확인하고 모델의 영점을 유지합니다. 이는 일관성 검사이지 원본 스텝 복원이 아닙니다. 누락되거나 충돌하는 스텝은 오류입니다. 독립형 그래프에서는 `q_zp`를 지정하며 전송 메타데이터의 승수는 제공된 스텝에서 계산할 수 있습니다. 실행은 원본 스텝으로 나누고 몫을 최근접 짝수로 반올림한 뒤 영점을 더하고 포화 처리합니다.
 
 YUV-to-RGB에서 `color_conversion_placement`의 기본값은 `PreprocColorConversionPlacement.AfterResize`입니다. 성분 크기 조정 후 UInt8 RGB 디코드 경계를 거쳐 재스케일링과 정규화를 수행합니다. `BeforeResize`는 이 경계를 RGB 재스케일링과 샘플링 앞으로 옮깁니다. 다른 색상 경로에서는 이 재정의가 거부됩니다. Pillow/torchvision과 같다고 가정하지 말고 순서와 중간 dtype을 검증하세요.
