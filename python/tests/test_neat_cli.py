@@ -1253,7 +1253,23 @@ def test_update_tag_without_metadata_is_refused_before_the_plan(tmp_path: Path, 
     assert "insight-admin update" not in call_text
 
 
-@pytest.mark.parametrize("body", ["", "  \\t", "\\n\\n", "{}"])
+@pytest.mark.parametrize(
+    "body",
+    [
+        "",
+        "  \\t",
+        "\\n\\n",
+        "{}",
+        '{"version":null}',
+        '{"version":""}',
+        '{"version":"  "}',
+        '{"version":1}',
+        '{"version":["1.0.0"]}',
+        '{"version":{"v":"1.0.0"}}',
+        '{"version":null,"short_sha":null}',
+        '{"version":null,"short_sha":" "}',
+    ],
+)
 @pytest.mark.parametrize("component", ["--core-only", "--insight-only"])
 def test_update_tag_with_empty_metadata_is_refused_before_the_plan(
     tmp_path: Path, component: str, body: str
@@ -1281,9 +1297,35 @@ def test_update_tag_with_empty_metadata_is_refused_before_the_plan(
     assert "Update Plan" not in proc.stdout
     assert "/main/0000000/metadata" in proc.stderr
     assert "returned no version" in proc.stderr
+    assert "artifact for tag 0000000" in proc.stderr
     call_text = calls.read_text(encoding="utf-8") if calls.exists() else ""
     assert "sima-cli install" not in call_text
     assert "insight-admin update" not in call_text
+
+
+def test_update_insight_tag_accepts_legacy_short_sha_metadata(tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    write_exe(
+        bin_dir / "curl",
+        """\
+        #!/usr/bin/env bash
+        case "${@: -1}" in
+          https://insight.test/main/0000000/metadata.json) printf '{"version":null,"short_sha":"0000000"}' ;;
+          *) echo "unexpected curl url: ${@: -1}" >&2; exit 22 ;;
+        esac
+        """,
+    )
+    calls = tmp_path / "calls.log"
+    make_insight_admin(bin_dir, calls=calls)
+    env = base_env(tmp_path, bin_dir)
+
+    proc = run_neat(tmp_path, ["update", "--yes", "--insight-only", "--tag", "0000000", "--color=never"], env)
+
+    assert proc.returncode == 0, proc.stderr
+    assert "Update Plan" in proc.stdout
+    assert "0.0.0+main.0000000" in proc.stdout
+    assert "insight-admin update" in calls.read_text(encoding="utf-8")
 
 
 def test_update_tag_requires_one_component(tmp_path: Path) -> None:

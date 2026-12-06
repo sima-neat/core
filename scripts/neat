@@ -311,7 +311,8 @@ download_text_or_record() {
 
 json_field() {
   local field="$1"
-  python3 -c 'import json,sys; data=json.load(sys.stdin); print(data.get(sys.argv[1], ""))' "${field}" 2>/dev/null || true
+  # Print only a nonblank string; null, numbers and objects are not versions.
+  python3 -c 'import json,sys; v=json.load(sys.stdin).get(sys.argv[1]); print(v if isinstance(v, str) and v.strip() else "")' "${field}" 2>/dev/null || true
 }
 
 json_file_field() {
@@ -1726,11 +1727,17 @@ run_update() {
   STATUS_OFFLINE=0
   discover_all "${UPDATE_INSIGHT}"
   reset_update_failures
+  local core_target="latest Neat core artifact"
+  local insight_target="latest neat-insight artifact"
+  if [[ "${TAG_INPUT}" != "latest" ]]; then
+    core_target="Neat core artifact for tag ${TAG_INPUT}"
+    insight_target="neat-insight artifact for tag ${TAG_INPUT}"
+  fi
   if [[ "${UPDATE_CORE}" -eq 1 ]] && ! resolve_core_latest; then
-    die "unable to resolve latest Neat core artifact$(update_failure_suffix)"
+    die "unable to resolve ${core_target}$(update_failure_suffix)"
   fi
   if [[ "${UPDATE_INSIGHT}" -eq 1 ]] && ! resolve_insight_latest; then
-    die "unable to resolve latest neat-insight artifact$(update_failure_suffix)"
+    die "unable to resolve ${insight_target}$(update_failure_suffix)"
   fi
   local core_needed=0
   local insight_needed=0
