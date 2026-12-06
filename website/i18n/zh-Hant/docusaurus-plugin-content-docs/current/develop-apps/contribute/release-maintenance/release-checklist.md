@@ -130,19 +130,13 @@ slug: /develop-apps/contribute/release-checklist
 ## 效能回歸合約
 
 - 效能閘道的入口點是 `scripts/ci/run_perf_regression_gate.sh`。
-- 基線是根據 `tests/perf/baselines/v2/modalix_default/` 進行設定的：
-  - `profile.json` 定義了固定的 Modalix 環境合約。
-  - 每個情境 ID 都有一個情境檔案（`<scenario_id>.json`）。
-- 必需的情境：
-  - `runtime_session_sync_rgb`
-  - `runtime_session_async_rgb`
-  - `runtime_graph_fanout`
-  - `runtime_graph_join_bundle`
-  - `runtime_codec_mjpeg_decode`
-  - `runtime_codec_h264_decode`
-  - `runtime_codec_h265_decode`
-  - `runtime_model_archive_load`
-- 每次效能執行都會在 `build-perf-gate/perf_results/` 中發布每個情境的結果檔案。
+- 基線依設定檔劃分範圍。每個設定檔目錄都包含定義固定 Modalix 環境合約的 `profile.json`，以及每個情境 ID 一個情境檔案（`<scenario_id>.json`）：
+  - 預設套件：`tests/perf/baselines/v2/modalix_default/`。
+  - 編碼器套件：`tests/perf/baselines/v2/modalix_encoder/`。
+- 必需的情境 ID 定義於 `tests/perf/tools/perf_schema.py`。若設定檔目錄缺少其套件中任何 ID 的基線，閘道就會失敗：
+  - 預設套件：`STANDARD_SCENARIO_IDS` 與 `LONG_SCENARIO_IDS`。只有指定 `--include-long` 時才會執行長時間情境；CI 會在每週的長時間測試執行中傳入此旗標。
+  - 編碼器套件：`ENCODER_SCENARIO_IDS`。
+- 每次效能執行都會在 `build-perf-gate/perf_results/` 中發布每個情境的結果檔案，編碼器結果則發布在 `build-perf-gate/perf_results/encoder/` 中。
 - 每個結果都必須包含：
   - `scenario_id`
   - `modalix_profile_id`
