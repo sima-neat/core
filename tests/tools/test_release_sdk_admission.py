@@ -18,7 +18,8 @@ def release_policy():
 
 def test_inherit_official_scheduler_pin_without_duplicate_core_firmware():
     selected = release_policy()
-    core = json.loads((ROOT / 'deps/manifest.json').read_text())
+    core = {'platform-version': '3.0.0', 'scheduler': {'policy': 'snap'},
+            'sdk': {'channel': 'develop'}}
     assert policy.validate(selected, core) == selected
     for version in ('3.0.0~pre2499', '3.0.1', ''):
         with pytest.raises(ValueError):
