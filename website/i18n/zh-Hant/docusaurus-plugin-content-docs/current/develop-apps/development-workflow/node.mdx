@@ -314,7 +314,7 @@ SimaDecode(MJPEG)`，而不是 RTSP 解封包。
 | 即時 MIPI/libcamera 攝影機 | `nodes::CameraInput(...)` / `pyneat.nodes.camera_input(...)` | `width`、`height`、`framerate_num`、`format`；可選的 `camera_name`。 | `allow_cpu_fallback`，佇列欄位，`buffer_name`。 |
 | 即時傳輸經過 RTSP 編碼的 H.264、H.265 或 MJPEG 視訊串流。 | `nodes::groups::RtspEncodedInput(...)` / `pyneat.groups.rtsp_encoded_input(...)` | `url`，當不是 H.264 時，則使用 `codec`。 | `source_fps`、`latency_ms`、`tcp`、`drop_on_latency`、`buffer_mode`、RTP 負載類型 |
 | 即時解碼並播放 RTSP 格式的 H.264、H.265 或 MJPEG 串流。 | `nodes::groups::RtspDecodedInput(...)` / `pyneat.groups.rtsp_decoded_input(...)` | `url`，當不是 H.264 時，則使用 `codec`。 | `source_fps`、`latency_ms`、`tcp`、`drop_on_latency`、`buffer_mode`、已解碼的寬度/高度、`out_format`、`output_caps` |
-| HTTP 多部分 MJPEG 串流 | `nodes::groups::HttpMjpegDecodedInput(...)` / `pyneat.groups.http_mjpeg_decoded_input(...)` | `url` | `out_format`，`decoder_next_element`，已解碼的寬度/高度/每秒影格數，`output_caps`。 |
+| HTTP 多部分 MJPEG 串流 | `nodes::groups::HttpMjpegDecodedInput(...)` / `pyneat.groups.http_mjpeg_decoded_input(...)` | `url`、`source_fps` | `out_format`，`decoder_next_element`，已解碼的寬度/高度/每秒影格數，`output_caps`。 |
 | 原始或已編碼 H.264/H.265/MJPEG 視訊輸出 | `nodes::groups::VideoSender(...)` / `pyneat.groups.video_sender(...)` | `VideoSenderOptions::FromRaw(encode_options)` 或 `Passthrough(codec)` | `host`, `channel`, `video_port_base`, 編碼器／RTP 選項 |
 | 透過 UDP 輸出的 RTP/H.264 | `nodes::groups::UdpH264OutputGroup(...)` / `pyneat.groups.udp_h264_output_group(...)` | 當預設值不正確時，請指定目標主機/連接埠。 | `h264_caps`, `payload_type`, `config_interval` |
 

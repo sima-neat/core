@@ -1,10 +1,9 @@
 #include "InputStreamInternal.h"
+#include "DeferredPoolBufferReleaser.h"
 #include "gst/GstSampleAttributes.h"
 #include "gst/SimaTensorSetMetaAbi.h"
 #include "pipeline/internal/InputPolicy.h"
 #include "pipeline/internal/SampleUtil.h"
-
-#include <unordered_set>
 
 namespace simaai::neat {
 
@@ -55,108 +54,6 @@ struct MessageMetaOverrides {
   /// helper every other boundary uses, and written unconditionally so a reused destination
   /// buffer cannot retain a previous frame's values.
   SampleAttributes attributes;
-};
-
-class DeferredPoolBufferReleaser {
-public:
-  DeferredPoolBufferReleaser() : worker_([this] { run(); }) {}
-
-  ~DeferredPoolBufferReleaser() {
-    {
-      std::lock_guard<std::mutex> lock(mu_);
-      stopping_ = true;
-    }
-    cv_.notify_one();
-    worker_.join();
-
-    // pending_ is a non-owning worklist. tracked_ owns the one retained
-    // reference for every root that has not been returned to its pool yet.
-    for (GstBuffer* buffer : tracked_) {
-      gst_buffer_unref(buffer);
-    }
-  }
-
-  void enqueue(std::vector<GstBuffer*> buffers) {
-    if (buffers.empty()) {
-      return;
-    }
-    std::size_t redundant_count = buffers.size();
-    bool wake_worker = false;
-    {
-      std::lock_guard<std::mutex> lock(mu_);
-      if (!stopping_) {
-        auto redundant_end = buffers.begin();
-        for (GstBuffer* buffer : buffers) {
-          if (tracked_.insert(buffer).second) {
-            // tracked_ owns this reference. pending_ only schedules checks.
-            pending_.push_back(buffer);
-          } else {
-            // Every enqueue transfers an owned reference. One retained root is
-            // sufficient to keep the pooled buffer alive, so consume extras.
-            *redundant_end++ = buffer;
-          }
-        }
-        redundant_count = static_cast<std::size_t>(redundant_end - buffers.begin());
-        wake_worker = true;
-      }
-    }
-
-    // GstBuffer finalizers can run qdata callbacks that enqueue more roots.
-    // Never unref while holding mu_, or that re-entry can deadlock.
-    for (std::size_t i = 0; i < redundant_count; ++i) {
-      gst_buffer_unref(buffers[i]);
-    }
-    if (wake_worker) {
-      cv_.notify_one();
-    }
-  }
-
-private:
-  void run() {
-    std::unique_lock<std::mutex> lock(mu_);
-    while (!stopping_) {
-      cv_.wait(lock, [this] { return stopping_ || !pending_.empty(); });
-      while (!stopping_ && !pending_.empty()) {
-        std::vector<GstBuffer*> buffers;
-        buffers.swap(pending_);
-        lock.unlock();
-
-        const auto releasable_end =
-            std::partition(buffers.begin(), buffers.end(), [](GstBuffer* buffer) {
-              // Some supported GStreamer releases finalize parent metadata
-              // before releasing shared memory. Return pooled parents only
-              // after every downstream memory reference is gone.
-              return gst_buffer_is_writable(buffer) && gst_buffer_is_all_memory_writable(buffer);
-            });
-
-        lock.lock();
-        pending_.insert(pending_.end(), releasable_end, buffers.end());
-
-        // Stop tracking before the final unref can synchronously return a
-        // buffer to its pool and make the pointer available for reuse.
-        for (auto it = buffers.begin(); it != releasable_end; ++it) {
-          tracked_.erase(*it);
-        }
-
-        lock.unlock();
-        for (auto it = buffers.begin(); it != releasable_end; ++it) {
-          gst_buffer_unref(*it);
-        }
-        lock.lock();
-
-        if (!pending_.empty()) {
-          cv_.wait_for(lock, std::chrono::milliseconds(1));
-        }
-      }
-    }
-  }
-
-  std::mutex mu_;
-  std::condition_variable cv_;
-  std::vector<GstBuffer*> pending_;
-  std::unordered_set<GstBuffer*> tracked_;
-  bool stopping_ = false;
-  std::thread worker_;
 };
 
 DeferredPoolBufferReleaser& deferred_pool_buffer_releaser() {

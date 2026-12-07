@@ -313,7 +313,7 @@ SimaDecode(MJPEG)` замість депакетизації RTSP.
 | Камера MIPI/libcamera реального часу | `nodes::CameraInput(...)` / `pyneat.nodes.camera_input(...)` | `width`, `height`, `framerate_num`, `format`; необов’язково `camera_name` | `allow_cpu_fallback`, поля черги, `buffer_name` |
 | Закодований потік RTSP H.264, H.265 або MJPEG реального часу | `nodes::groups::RtspEncodedInput(...)` / `pyneat.groups.rtsp_encoded_input(...)` | `url`, `codec`, якщо не H.264 | `source_fps`, `latency_ms`, `tcp`, `drop_on_latency`, `buffer_mode`, тип корисних даних RTP |
 | Декодований потік RTSP H.264, H.265 або MJPEG реального часу | `nodes::groups::RtspDecodedInput(...)` / `pyneat.groups.rtsp_decoded_input(...)` | `url`, `codec`, якщо не H.264 | `source_fps`, `latency_ms`, `tcp`, `drop_on_latency`, `buffer_mode`, декодовані ширина/висота, `out_format`, `output_caps` |
-| Потік HTTP multipart MJPEG | `nodes::groups::HttpMjpegDecodedInput(...)` / `pyneat.groups.http_mjpeg_decoded_input(...)` | `url` | `out_format`, `decoder_next_element`, декодовані ширина/висота/FPS, `output_caps` |
+| Потік HTTP multipart MJPEG | `nodes::groups::HttpMjpegDecodedInput(...)` / `pyneat.groups.http_mjpeg_decoded_input(...)` | `url`, `source_fps` | `out_format`, `decoder_next_element`, декодовані ширина/висота/FPS, `output_caps` |
 | Вихід сирого або закодованого відео H.264/H.265/MJPEG | `nodes::groups::VideoSender(...)` / `pyneat.groups.video_sender(...)` | `VideoSenderOptions::FromRaw(encode_options)` або `Passthrough(codec)` | `host`, `channel`, `video_port_base`, параметри енкодера/RTP |
 | Вихід RTP/H.264 через UDP | `nodes::groups::UdpH264OutputGroup(...)` / `pyneat.groups.udp_h264_output_group(...)` | цільовий хост/порт, коли значення за замовчуванням не підходять | `h264_caps`, `payload_type`, `config_interval` |
 
@@ -708,9 +708,9 @@ run = graph.build()
 
 - [Створення першого графа](/tutorials/build-inference-pipeline)
 - [Підключення моделі до конвеєра](/tutorials/plug-model-into-pipeline)
-- [Створення власного графа даних](/tutorials/build-a-custom-data-graph)
+- [Побудова власного графа даних](/tutorials/build-a-custom-data-graph)
 
-`UdpOutputGroupG` застаріла й зберігається для сумісності вихідного коду.
+`UdpOutputGroupG` застаріла й зберігається для сумісності початкового коду.
 Збирайте явний граф із підтримуваних вузлів, використовуючи `VideoSender` для відео та
 `MetadataSender` для метаданих за потреби. Застаріла група вимагає плагінів рендерингу та демультиплексування зразків, які є не в кожному пакеті середовища виконання.
 

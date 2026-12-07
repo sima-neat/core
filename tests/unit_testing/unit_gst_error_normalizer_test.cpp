@@ -41,6 +41,28 @@ void require_code(const NormalizedDiagnostic& diagnostic, const std::string& exp
                                                  expected + " actual=" + diagnostic.error_code);
 }
 
+// drain_bus must keep ERROR messages: a drained error still has to surface through
+// throw_if_bus_error.
+void require_drain_keeps_bus_error() {
+  using namespace simaai::neat;
+  auto* pipeline = gst_pipeline_new("drain_error");
+  auto diag = std::make_shared<DiagCtx>();
+  GError* err = g_error_new_literal(GST_STREAM_ERROR, GST_STREAM_ERROR_FAILED, "drained failure");
+  require(
+      gst_element_post_message(pipeline, gst_message_new_error(GST_OBJECT(pipeline), err, "debug")),
+      "posting bus error failed");
+  g_error_free(err);
+  pipeline_internal::drain_bus(pipeline, diag);
+  bool threw = false;
+  try {
+    pipeline_internal::throw_if_bus_error(pipeline, diag, "drain_error_case");
+  } catch (const NeatError&) {
+    threw = true;
+  }
+  gst_object_unref(pipeline);
+  require(threw, "drain_bus discarded a bus ERROR before throw_if_bus_error");
+}
+
 } // namespace
 
 RUN_TEST(
@@ -49,6 +71,8 @@ RUN_TEST(
       using namespace simaai::neat::pipeline_internal;
 
       gst_init(nullptr, nullptr);
+
+      require_drain_keeps_bus_error();
 
       // The plugin wire record and cold graph preparation use the same canonical
       // fields. Human prose must not affect classification or erase the cause.

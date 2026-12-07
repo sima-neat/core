@@ -13,7 +13,7 @@ sidebar_position: 6
 ## 執行階段後端
 
 BoxDecode 與 SuperPoint 透過 `neatkernelrunner` 使用已檢查的 Kernels 執行物件。
-既有的偵測與特徵輸出格式保持不變。YOLO26 旋轉框解碼使用獨立的版本化格式。直接張量輸入請使用共用 CMA 張量
+姿態估計與分割的輸出保留原有的資料配置，並使用各自的格式標籤。YOLO26 旋轉框解碼使用獨立的版本化格式。直接張量輸入請使用共用 CMA 張量
 （`TensorMemory::EV74`），即使解碼在 A65 執行也一樣：此記憶體選擇提供的是
 DMA-BUF 傳輸，而非執行目標。
 
@@ -374,7 +374,7 @@ offset  size  content
 
 對應的 Python `struct` 格式，用於單一記錄，為 `"<iiiifi"`。
 
-如果存在上游預處理的元資料，則座標將以原始影像的像素為單位。它們不會正規化到 `[0, 1]`，也不會以模型內部「黑邊」輸入空間的形式表示。
+如果存在上游預處理的元資料，則座標將以原始影像的像素為單位。對於由 ROI 預處理的影格，原始影像是完整的來源影格，而不是 ROI (請參閱 [裁切座標映射](#crop-coordinate-mapping))。它們不會正規化到 `[0, 1]`，也不會以模型內部「黑邊」輸入空間的形式表示。
 
 ### 分割 + 姿態的組合酬載
 
@@ -414,16 +414,15 @@ options.yolox_seg_pose.pose_classes = [0, 5]
 
 ### 版本化遮罩酬載 {#versioned-masks-payload}
 
-不是 160×160 的遮罩（例如 Segment Anything 的輸出）會使用版本化標頭，而不是開頭的數量。其版面配置為 `pipeline/DetectionTypes.h` 中的 [`SegmentationMasksHeaderV1`](/reference/cppapi/structs/simaai-neat-segmentationmasksheaderv1)：先是標頭，接著是 `RawBox` 記錄，然後每筆記錄一個 `uint8` 遮罩，值為 0 或 255。請使用 `decode_segmentation` 讀取，它會傳回邊界框與遮罩，並拒絕格式錯誤的標頭或範圍。張量仍帶有 `BBOX` 標籤，且 `decode_segmentation` 與 `decode_bbox` 依魔術值辨識此酬載，因此既有的分割酬載不受影響。`SimaRender` 不接受此酬載。
+不是 160×160 的遮罩（例如 Segment Anything 的輸出）會使用版本化標頭，而不是開頭的數量。其版面配置為 `pipeline/DetectionTypes.h` 中的 [`SegmentationMasksHeaderV1`](/reference/cppapi/structs/simaai-neat-segmentationmasksheaderv1)：先是標頭，接著是 `RawBox` 記錄，然後每筆記錄一個 `uint8` 遮罩，值為 0 或 255。請使用 `decode_segmentation` 讀取，它會傳回邊界框與遮罩，並拒絕格式錯誤的標頭或範圍。新產生的張量帶有 `BBOX_SEGMENTATION` 標籤。`decode_segmentation` 和 `decode_bbox` 也能透過遮罩標頭辨識帶有 `BBOX` 標籤的舊版張量。`SimaRender` 不接受此酬載。
 
 ## 當 `model.run` 傳回原始的標題時
 
-某些模型路徑會從 `model.run(...)` 傳回原始的特徵圖頭，而不是傳回已解碼的 `BBOX` 張量。這並不是表示執行失敗。這表示模型已執行，但該路徑在您讀取輸出時並沒有包含「框解碼」步驟。
+某些模型路徑會從 `model.run(...)` 傳回原始的特徵圖頭，而不是傳回已解碼的偵測張量。這並不是表示執行失敗。這表示模型已執行，但該路徑在您讀取輸出時並沒有包含「框解碼」步驟。
 
 請使用以下規則：
 
-- `detections=...` 或一個 `BBOX` 張量：解析壓縮後的 BBOX 負載，或使用。
-  解碼輔助工具。
+- 讀取已解碼的張量時，請依任務選用解碼函式。關鍵點使用 `decode_pose()`，遮罩使用 `decode_segmentation()`。
 - `raw_output_heads=...`: 新增「BoxDecode」階段，或檢查模型路徑。
   使用模型特定的後處理方式來處理原始的張量。
 
@@ -599,7 +598,7 @@ Core 保留這些逐埠資訊供 Kernels 准入使用，而不會將第一個輸
 不會隨模型尺寸暗中調整大小。
 
 偏心填補或裁切座標請使用前處理中繼資料。仿射轉換將**模型映射到原始**座標；
-此組合設定不支援剪切、旋轉與 ROI 清單。裁切在準備階段需要權威性的仿射中繼資料。
+此組合設定不支援剪切、旋轉，以及含多個槽位的 ROI 清單。裁切在準備階段需要權威性的仿射中繼資料。
 這是針對外部已前處理張量的解碼器契約，不是替 `Model` 前處理新增裁切產生功能。
 少於 17 個關鍵點的模型仍發布固定的 17 槽位公開線路格式，未使用槽位設為零。
 
@@ -607,3 +606,16 @@ Core 保留這些逐埠資訊供 Kernels 准入使用，而不會將第一個輸
 ## 裁切座標映射 {#crop-coordinate-mapping}
 
 模型管理的 Crop 會將實際影像反向轉換提供給支援的偵測設定檔，包括傳統 DETR、DetrFocal 及一般 YOLO 偵測。選取與 NMS 保持在模型座標中，再將接受的框映射並裁切至原始影像範圍。缺少或衝突的轉換中繼資料會明確失敗。這不會啟用遮罩、姿態、RCNN 提案或 SSD multiclass 的新裁切組合。既有旋轉框設定檔仍要求兩軸縮放比例相同；整數縮放尺寸可能導致比例不同。
+
+裁切感興趣區域 (ROI) 並將其以黑邊或拉伸方式放入模型畫布的 Preproc，會為每個影格發佈將模型座標對應回完整來源影格的仿射轉換。偵測設定檔會以其預處理所發佈的仿射轉換解碼每個影格，因此無論是單一 ROI、置中或非置中的黑邊、拉伸或整個影格，方框都會以來源影格的像素為單位輸出。來源影格是未經裁切的影像，而不是 ROI。整個影格的偵測結果以來源影格的像素回報。只發佈影像尺寸而未發佈仿射轉換的輸入，維持整個影格的對應方式。
+
+每次 BoxDecode 呼叫請傳入一個 ROI。對於 ROI 清單緩衝區，請使用容量 1。
+
+| 設定檔 | 單一 ROI、裁切或拉伸 |
+| --- | --- |
+| YOLO26、YOLOv5、YOLOv6、YOLOv7、YOLOv8 至 YOLOv11、YOLOX、已解碼 YOLO、EfficientDet、CenterNet、DETR、DetrFocal、SSD (不含 91 類多類別 SSD 配方) | 以來源影格像素為單位的方框 |
+| YOLOX 分割與姿勢、旋轉方框 | 以來源影格像素為單位的方框 (旋轉方框需要兩軸縮放比例相同) |
+| 姿勢、分割 (YOLOv5、v7、v8、v9、v10、YOLO26)、RCNN 提案、91 類多類別 SSD | 失敗，並指出設定檔名稱 |
+| Segment Anything | 失敗：需要將整張影像僅調整大小一次 |
+
+由於設定檔的核心不接受轉換，因此它會失敗，而不是以整個影格座標解碼。它仍可解碼整個影格。對此類設定檔要求的 Crop 調整大小，會在建置圖時失敗。

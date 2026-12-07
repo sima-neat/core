@@ -89,6 +89,10 @@ struct KernelStageRecipe {
     int seed_width = 0, seed_height = 0;
     std::optional<std::array<float, 4>> seed_transform;
     bool uniform_transform = false, frame_transform_required = false;
+    // A frame without an affine is mapped over the whole image (the seed's identity is for the
+    // kernel's preparation only); a frame of part of the source image (an ROI, a crop, a window)
+    // is refused because the profile takes no transform. BoxDecodeGeometryOptions' fields.
+    bool frame_affine_optional = false, full_frame_only = false;
     // Core's wire serializer (BoxDecodePublication.cpp), the function the stage's host task
     // calls: `inputs` are the numerical member's outputs in its order, `output` the wire of
     // `wire_bytes`. Where the stage's own members write part of the wire in place (YOLO26
