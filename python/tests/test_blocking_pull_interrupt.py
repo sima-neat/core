@@ -33,6 +33,7 @@ _CASES = (
     "linear:graph_run",
     "linear:graph_run_reentered",
     "linear:graph_run_other_in_handler",
+    "linear:graph_run_changed_in_handler",
     "linear:close_in_handler",
     "connected:close_in_handler",
 )
@@ -102,14 +103,14 @@ def _exercise(case: str) -> None:
   watchdog = threading.Timer(_WATCHDOG_S, os._exit, (_WATCHDOG_EXIT_CODE,))
   watchdog.daemon = True
   watchdog.start()
-  expected = KeyboardInterrupt
+  expected, message = KeyboardInterrupt, ""
   closes_run = call == "close_in_handler"
   if closes_run:
     signal.signal(signal.SIGINT, lambda signum, frame: run.close())
     limit = 5.0  # Includes closing the Run.
   elif call == "graph_run_reentered":
     signal.signal(signal.SIGINT, lambda signum, frame: graph.run([tensor], options))
-    expected = RuntimeError
+    expected, message = RuntimeError, "signal handler cannot call run()"
   elif call == "graph_run_other_in_handler":
     other = pyneat.Graph("other")
     other.add(pyneat.nodes.input(input_options))
@@ -121,6 +122,12 @@ def _exercise(case: str) -> None:
 
     signal.signal(signal.SIGINT, run_other)
     limit = 5.0  # Includes building the other graph's Run.
+  elif call == "graph_run_changed_in_handler":
+    # The handler returns, so the call waits on until its own timeout.
+    signal.signal(signal.SIGINT, lambda signum, frame: graph.custom("identity"))
+    options.input_timeout_ms = 1000
+    expected, message = RuntimeError, "timeout waiting for output"
+    limit = 5.0
 
   sent_at: list[float] = []
 
@@ -134,7 +141,7 @@ def _exercise(case: str) -> None:
     result = block()
   except expected as error:
     assert not closes_run, "a handler that does not raise must not interrupt the call"
-    assert expected is not RuntimeError or "signal handler cannot call run()" in str(error)
+    assert message in str(error), error
   else:
     assert closes_run and result is None, f"{call} returned {result!r}"
   elapsed = time.monotonic() - sent_at[0]
