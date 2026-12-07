@@ -926,6 +926,12 @@ if (NOT unit_image_group_runtime_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
     LABELS "strict;e2e;codec;encoder"
     RESOURCE_LOCK "accelerator-device"
     TIMEOUT 60)
+  simaneat_add_test(NAME image_group_force_png_runtime_test
+    COMMAND unit_image_group_runtime_test ${CMAKE_SOURCE_DIR}/test.jpg --force-png)
+  simaneat_append_ctest_env(image_group_force_png_runtime_test)
+  set_tests_properties(image_group_force_png_runtime_test PROPERTIES
+    LABELS "strict;unit;codec;regression"
+    TIMEOUT 60)
 endif()
 
 add_pipeline_test(

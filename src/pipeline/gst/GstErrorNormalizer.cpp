@@ -1552,7 +1552,10 @@ NormalizedDiagnostic classify_gst_error(RawGstError raw) {
   if (raw.domain_name == "gst-stream-error-quark" && raw.code == GST_STREAM_ERROR_FORMAT) {
     return media_format(std::move(raw));
   }
-  if (raw.domain_name == "gst-stream-error-quark" && raw.code == GST_STREAM_ERROR_DECODE) {
+  // pngparse reports a file that is not a PNG (ImageInputGroup ForcePng) as WRONG_TYPE.
+  if (raw.domain_name == "gst-stream-error-quark" &&
+      (raw.code == GST_STREAM_ERROR_DECODE ||
+       (raw.factory_name == "pngparse" && raw.code == GST_STREAM_ERROR_WRONG_TYPE))) {
     NormalizedDiagnostic out =
         base(std::move(raw), error_codes::kDecodeFailed, "gstreamer.decode_failed",
              "The decoder could not decode the input stream.");

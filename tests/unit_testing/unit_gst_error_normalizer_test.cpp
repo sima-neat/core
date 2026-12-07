@@ -449,6 +449,18 @@ RUN_TEST(
       }
 
       {
+        // pngparse ends a file with no PNG signature with WRONG_TYPE (ImageInputGroup ForcePng).
+        const NormalizedDiagnostic not_png = classify_gst_error(
+            raw_error("pngparse", "gst-stream-error-quark", GST_STREAM_ERROR_WRONG_TYPE,
+                      "No valid frames found before end of stream"));
+        require_code(not_png, error_codes::kDecodeFailed);
+        const NormalizedDiagnostic other_wrong_type = classify_gst_error(raw_error(
+            "typefind", "gst-stream-error-quark", GST_STREAM_ERROR_WRONG_TYPE, "wrong type"));
+        require(other_wrong_type.error_code != error_codes::kDecodeFailed,
+                "WRONG_TYPE from other elements should keep its existing classification");
+      }
+
+      {
         const NormalizedDiagnostic busy =
             classify_gst_error(raw_error("neatprocesscvu", "gst-resource-error-quark",
                                          GST_RESOURCE_ERROR_BUSY, "Accelerator resource is busy"));
