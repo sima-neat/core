@@ -26,12 +26,10 @@
 #include <simaai/scheduler/client/kernel.h>
 
 #if defined(SIMANEAT_WITH_DATAFLOW_SOC)
-#pragma GCC visibility push(hidden)
 #include "dataflow/soc/mla_op.h"
 #if defined(SIMANEAT_WITH_DATAFLOW_SOC_KERNELS)
 #include "dataflow/soc/kernel_op.h"
 #endif
-#pragma GCC visibility pop
 #endif
 
 #include <algorithm>

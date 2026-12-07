@@ -530,11 +530,11 @@ target_compile_definitions(sima_neat_objects PRIVATE
 # Neat Dataflow runtime (opt-in, feature/neat-dataflow)
 # ------------------------------------------------------------------------------
 # Empty: no runtime in the build. Set: the runtime's source tree builds here with
-# Core's compiler and flags, and its objects are embedded in sima_neat and
-# sima_neat_static with hidden visibility: libsima_neat.so exports none of its
-# symbols. The runtime's own library and headers are not installed (its directory
-# is EXCLUDE_FROM_ALL, so Core's install skips its install rules) and nothing of
-# it enters an export set.
+# Core's compiler and flags, and libsima_neat links its library, libsimaai_dataflow
+# (dataflow::dataflow), like any dependency. The runtime finds and links what it
+# uses itself (the Runner's memory, MLA and Executor, the Kernels); Core names none
+# of them. The library is installed beside the Runner's libraries in neat/runtime,
+# where libsima_neat's RUNPATH finds it. Nothing of the runtime enters an export set.
 set(SIMANEAT_DATAFLOW_SOURCE_DIR "" CACHE PATH
   "Neat Dataflow runtime source tree; empty builds Core without the Dataflow runtime")
 
@@ -555,36 +555,7 @@ if (SIMANEAT_DATAFLOW_SOURCE_DIR)
   # gcc-14 when no C compiler is selected yet: on a cross build that is the host
   # compiler. Select C here the standard way (CC or CMAKE_C_COMPILER), as for C++.
   enable_language(C)
-  # Device memory (H0b): the runtime builds its Runner-backed BlockSource, dataflow::runner_memory,
-  # where SimaRunner::memory exists. Core's find of Scheduler is client-only and imports no lower
-  # package, so the Runner's memory package is looked for here: optional, and only for this
-  # runtime target, whose one source is the only file that includes a Runner header (no Core source
-  # does). A development tree names it with -DSimaRunner_DIR=<runner package>/usr/lib/
-  # aarch64-linux-gnu/cmake/SimaRunner. Not found: no target, and InputOptions::memory_policy Ev74
-  # and Dms0 stay off the Dataflow backend (DataflowInputBinding.cpp).
-  if (NOT TARGET SimaRunner::memory)
-    find_package(SimaRunner CONFIG QUIET COMPONENTS memory)
-  endif()
-  # The MLA operator (H1): the runtime builds dataflow::soc where SimaRunner::mla exists, on the
-  # Cortex-A65 only. Looked for here, as the memory package is and for the same reason, in a call
-  # of its own so that a Runner without the MLA component still gives device memory. Not found: no
-  # target, and a model route stays on GStreamer (DataflowGraphCompiler.cpp).
-  if (NOT TARGET SimaRunner::mla)
-    find_package(SimaRunner CONFIG QUIET COMPONENTS mla)
-  endif()
-  # The kernel operator (H1): the runtime builds soc::KernelOp into dataflow::soc where the
-  # Runner's Executor (SimaRunner::runtime, SimaRunner::request_preparation) and the Kernels
-  # package (SimaKernels::request, which the Runner's package finds: -DSimaKernels_DIR=<kernels
-  # package>/usr/lib/cmake/SimaKernels in a development tree) are found too. Looked for here so
-  # that Core knows whether the operator is in the build. Not found: dataflow::soc is the MLA
-  # operator alone, and a model route with kernel stages stays on GStreamer.
-  if (TARGET SimaRunner::mla AND NOT TARGET SimaRunner::request_preparation)
-    find_package(SimaRunner CONFIG QUIET COMPONENTS request_preparation)
-  endif()
   simaneat_add_dataflow_runtime("${SIMANEAT_DATAFLOW_SOURCE_DIR}")
-  set_target_properties(dataflow_core PROPERTIES
-    CXX_VISIBILITY_PRESET hidden
-    VISIBILITY_INLINES_HIDDEN ON)
   # Core's TSan lane (simaneat_configure_sanitizers) compiles the runtime with
   # -fsanitize=thread, and GCC then warns (-Wtsan) that TSan does not model
   # atomic_thread_fence. The runtime's fences order only atomic accesses, and its
@@ -593,49 +564,34 @@ if (SIMANEAT_DATAFLOW_SOURCE_DIR)
   if (SIMA_ENABLE_TSAN AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     target_compile_options(dataflow_core PRIVATE -Wno-tsan)
   endif()
-  # Usage requirements only; the archive itself is never linked. The objects go
-  # into both libraries directly: an OBJECT library does not forward them, and
-  # linking the archive would add it to the SimaNeatStaticTargets export.
-  target_link_libraries(sima_neat_objects PRIVATE dataflow::core)
-  target_sources(sima_neat PRIVATE $<TARGET_OBJECTS:dataflow_core>)
-  target_sources(sima_neat_static PRIVATE $<TARGET_OBJECTS:dataflow_core>)
+  # The runtime's target is in no export set, and CMake records a shared library's private
+  # shared dependencies in the export: so Core takes the target's usage requirements and links
+  # its file. libsima_neat.so records the NEEDED entry; whoever links libsima_neat.a from such a
+  # build links libsimaai_dataflow beside it.
+  target_include_directories(sima_neat_objects PRIVATE
+    $<TARGET_PROPERTY:dataflow_shared,INTERFACE_INCLUDE_DIRECTORIES>)
+  target_compile_definitions(sima_neat_objects PRIVATE
+    $<TARGET_PROPERTY:dataflow_shared,INTERFACE_COMPILE_DEFINITIONS>)
+  target_compile_options(sima_neat_objects PRIVATE
+    $<TARGET_PROPERTY:dataflow_shared,INTERFACE_COMPILE_OPTIONS>)
+  # The whole target (its file and its SONAME and namelink links), before anything links it.
+  add_dependencies(sima_neat_objects dataflow_shared)
+  add_dependencies(sima_neat dataflow_shared)
+  target_link_libraries(sima_neat PRIVATE $<TARGET_FILE:dataflow_shared>)
+  target_link_libraries(sima_neat_static PRIVATE $<BUILD_INTERFACE:$<TARGET_FILE:dataflow_shared>>)
+  install(TARGETS dataflow_shared LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}/neat/runtime)
+  # What the runtime's library holds in this build, for Core's own code paths: device memory
+  # (dataflow::runner_memory), the SoC operators (dataflow::soc, which need device memory: an MLA
+  # port is a DMA-BUF) and, among them, soc::KernelOp.
   target_compile_definitions(sima_neat_objects PRIVATE SIMANEAT_WITH_DATAFLOW=1)
-  # The runtime's device-memory object is embedded as dataflow_core's are. The Runner library it
-  # calls, libneatdmabufmemory, is already in libsima_neat.so's closure (Scheduler's libneatdmabuf
-  # needs it); it is named on the shared library's link line so that the embedded object's
-  # references bind to it directly. The static library carries the object too: whoever links
-  # libsima_neat.a from such a build links SimaRunner::memory beside it.
   if (TARGET dataflow_runner_memory)
-    set_target_properties(dataflow_runner_memory PROPERTIES
-      CXX_VISIBILITY_PRESET hidden
-      VISIBILITY_INLINES_HIDDEN ON)
-    target_sources(sima_neat PRIVATE $<TARGET_OBJECTS:dataflow_runner_memory>)
-    target_sources(sima_neat_static PRIVATE $<TARGET_OBJECTS:dataflow_runner_memory>)
-    target_link_libraries(sima_neat PRIVATE SimaRunner::memory)
     target_compile_definitions(sima_neat_objects PRIVATE SIMANEAT_WITH_DATAFLOW_DEVICE_MEMORY=1)
-  endif()
-  # The runtime's SoC operators (H1: soc::MlaOp), embedded the same way. They need device memory
-  # (an MLA port is a DMA-BUF), so they are taken only with dataflow_runner_memory. The Runner's
-  # MLA library, libsimaai_runner_mla, becomes a direct dependency of libsima_neat.so; it is
-  # installed beside libneatdmabufmemory (neat/runtime), where the library's RUNPATH finds it.
-  if (TARGET dataflow_soc AND TARGET dataflow_runner_memory)
-    set_target_properties(dataflow_soc PROPERTIES
-      CXX_VISIBILITY_PRESET hidden
-      VISIBILITY_INLINES_HIDDEN ON)
-    target_sources(sima_neat PRIVATE $<TARGET_OBJECTS:dataflow_soc>)
-    target_sources(sima_neat_static PRIVATE $<TARGET_OBJECTS:dataflow_soc>)
-    target_link_libraries(sima_neat PRIVATE SimaRunner::mla)
-    target_compile_definitions(sima_neat_objects PRIVATE SIMANEAT_WITH_DATAFLOW_SOC=1)
-    # soc::KernelOp is in dataflow::soc under the runtime's own condition. Its headers are the
-    # Runner's and the Kernels' static packages; nothing of either is linked here: every symbol
-    # the operator's objects need is exported by libsimaai_runtime_gstreamer.so of the same
-    # Scheduler cohort (SimaScheduler::frontend, already libsima_neat.so's dependency), which
-    # carries the Runner's Executor and the Kernels the GStreamer stages run. So a kernel stage
-    # on Dataflow runs the same kernel code as on GStreamer, and libsima_neat.so gains no
-    # dependency and no second copy of either library.
-    if (TARGET SimaRunner::request_preparation AND TARGET SimaRunner::runtime AND
-        TARGET SimaKernels::request)
-      target_compile_definitions(sima_neat_objects PRIVATE SIMANEAT_WITH_DATAFLOW_SOC_KERNELS=1)
+    if (TARGET dataflow_soc)
+      target_compile_definitions(sima_neat_objects PRIVATE SIMANEAT_WITH_DATAFLOW_SOC=1)
+      get_target_property(_simaneat_kernel_op dataflow_shared DATAFLOW_KERNEL_OP)
+      if (_simaneat_kernel_op)
+        target_compile_definitions(sima_neat_objects PRIVATE SIMANEAT_WITH_DATAFLOW_SOC_KERNELS=1)
+      endif()
     endif()
   endif()
 endif()
