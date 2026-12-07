@@ -158,6 +158,42 @@ std::optional<rt::Error> interpret(const Published& frame, Geometry& geometry, b
   }
   return std::nullopt;
 }
+// A frame's compact preprocess facts (or none), by the rules of interpret().
+rt::Result<Geometry> geometry_from_compact(const ::simaai::gst::TensorBufferPreprocessFacts* facts,
+                                           bool complete, bool uniform, bool affine_optional,
+                                           bool want_partial) {
+  if (!facts)
+    return Geometry{};
+  if (facts->original_width < 1 || facts->original_width > 1048576 ||
+      facts->original_height < 1 || facts->original_height > 1048576)
+    return invalid("original image dimensions must be 1..1048576");
+  Geometry geometry{static_cast<int>(facts->original_width),
+                    static_cast<int>(facts->original_height),
+                    static_cast<int>(facts->resized_width),
+                    static_cast<int>(facts->resized_height),
+                    facts->resize_mode,
+                    {},
+                    facts->resized_width,
+                    facts->resized_height,
+                    facts->placed,
+                    facts->roi_list};
+  Published published;
+  published.matrix = facts->affine;
+  if (facts->primary[2] > 0 && facts->primary[3] > 0)
+    published.source_rect = facts->primary;
+  if (facts->roi_list) {
+    published.capacity = facts->capacity;
+    published.valid_rois = std::int64_t(facts->counts[1]);
+  }
+  published.plain = !facts->has_roi && !facts->roi_list && facts->resize_mode != "crop" &&
+                    (!published.source_rect ||
+                     *published.source_rect ==
+                         std::array<std::int64_t, 4>{0, 0, geometry.width, geometry.height});
+  if (auto failure =
+          interpret(published, geometry, complete, uniform, affine_optional, want_partial))
+    return *failure;
+  return geometry;
+}
 rt::Result<Geometry> read_geometry(GstBuffer* buffer, bool complete, bool uniform,
                                    bool affine_optional = false, bool want_partial = false) {
   if (!buffer)
@@ -166,40 +202,9 @@ rt::Result<Geometry> read_geometry(GstBuffer* buffer, bool complete, bool unifor
   const auto* frame = ::simaai::gst::tensor_buffer_frame_metadata(buffer, &error);
   if (!error.empty())
     return invalid("compact frame metadata is malformed");
-  if (frame) {
-    const auto* facts = ::simaai::gst::tensor_buffer_preprocess_facts(frame->preprocess);
-    if (!facts)
-      return Geometry{};
-    if (facts->original_width < 1 || facts->original_width > 1048576 ||
-        facts->original_height < 1 || facts->original_height > 1048576)
-      return invalid("original image dimensions must be 1..1048576");
-    Geometry geometry{static_cast<int>(facts->original_width),
-                      static_cast<int>(facts->original_height),
-                      static_cast<int>(facts->resized_width),
-                      static_cast<int>(facts->resized_height),
-                      facts->resize_mode,
-                      {},
-                      facts->resized_width,
-                      facts->resized_height,
-                      facts->placed,
-                      facts->roi_list};
-    Published published;
-    published.matrix = facts->affine;
-    if (facts->primary[2] > 0 && facts->primary[3] > 0)
-      published.source_rect = facts->primary;
-    if (facts->roi_list) {
-      published.capacity = facts->capacity;
-      published.valid_rois = std::int64_t(facts->counts[1]);
-    }
-    published.plain = !facts->has_roi && !facts->roi_list && facts->resize_mode != "crop" &&
-                      (!published.source_rect ||
-                       *published.source_rect ==
-                           std::array<std::int64_t, 4>{0, 0, geometry.width, geometry.height});
-    if (auto failure =
-            interpret(published, geometry, complete, uniform, affine_optional, want_partial))
-      return *failure;
-    return geometry;
-  }
+  if (frame)
+    return geometry_from_compact(::simaai::gst::tensor_buffer_preprocess_facts(frame->preprocess),
+                                 complete, uniform, affine_optional, want_partial);
   auto* custom = gst_buffer_get_custom_meta(buffer, "GstSimaMeta");
   const auto* meta = custom ? gst_custom_meta_get_structure(custom) : nullptr;
   if (!meta)
@@ -321,6 +326,116 @@ struct Cache {
   std::array<Entry, 4> variants;
   std::size_t next = 0;
 };
+// The resolver's selection over a frame's buffers (`parse(i)`: the i-th buffer's geometry, of
+// `count`): the stage's cold kernel, or the variant's values.
+struct Selection {
+  bool cold = false;
+  int width = 0, height = 0;
+  std::optional<Transform> transform;
+};
+template <class Parse>
+rt::Result<Selection> select_frame_geometry(const BoxDecodeGeometryOptions& options,
+                                            bool original_size_from_metadata,
+                                            bool require_resize_metadata, std::size_t count,
+                                            Parse&& parse) {
+  Geometry selected;
+  bool found = false, found_transform_authority = false, partial = false,
+       override_conflict = false;
+  for (std::size_t i = 0; i < count; ++i) {
+    auto parsed = parse(i);
+    if (const auto* error = std::get_if<rt::Error>(&parsed))
+      return *error;
+    const auto geometry = std::get<Geometry>(parsed);
+    partial |= geometry.partial;
+    if (!geometry.resize.empty()) {
+      if (!selected.resize.empty() && selected.resize != geometry.resize)
+        return invalid("input head carriers disagree on resize mode");
+      selected.resize = geometry.resize;
+    }
+    if (options.complete_geometry) {
+      if ((!options.frame_affine_optional || geometry.transform) &&
+          (geometry.model_width || geometry.model_height) &&
+          (geometry.model_width != options.model_width ||
+           geometry.model_height != options.model_height))
+        return invalid("preprocess destination dimensions differ from the checked model");
+      if (geometry.transform || geometry.width || geometry.height) {
+        if (found_transform_authority && selected.transform != geometry.transform)
+          return invalid("input head carriers disagree on preprocessing transform");
+        selected.transform = geometry.transform;
+        found_transform_authority = true;
+      }
+      if (geometry.transform && !original_size_from_metadata &&
+          (geometry.width != options.original_width ||
+           geometry.height != options.original_height)) {
+        // An explicit original size names another coordinate space than the
+        // frame's source: it keeps its established precedence over the affine.
+        if (!options.frame_affine_optional)
+          return invalid(
+              "preprocess affine source dimensions conflict with explicit image size");
+        override_conflict = true;
+      }
+    }
+    // Explicit image dimensions retain their established precedence.
+    if (!original_size_from_metadata || (geometry.width == 0 && geometry.height == 0))
+      continue;
+    if (geometry.width < 1 || geometry.width > 1048576 || geometry.height < 1 ||
+        geometry.height > 1048576)
+      return invalid("original image dimensions are missing or invalid");
+    if (found && (selected.width != geometry.width || selected.height != geometry.height))
+      return invalid("input head carriers disagree on image geometry");
+    selected.width = geometry.width;
+    selected.height = geometry.height;
+    found = true;
+  }
+  if (options.full_frame_only && partial)
+    return invalid(
+        ("SimaBoxDecode: " + options.profile +
+         " maps boxes over the whole frame, but this frame was preprocessed from an ROI, "
+         "a crop or a window of the source; its kernel accepts no model-to-original "
+         "transform. Preprocess the whole frame, or use a detection profile that takes "
+         "the preprocess transform")
+            .c_str());
+  const std::string_view expected_resize =
+      options.resize == ResizeMode::Stretch ? "stretch"
+      : options.resize == ResizeMode::Crop  ? "crop"
+                                            : "letterbox";
+  if (require_resize_metadata && selected.resize.empty())
+    return invalid("required resize-mode metadata is missing");
+  if (!selected.resize.empty() && selected.resize != expected_resize)
+    return invalid("preprocess resize mode differs from the checked decode geometry");
+  if (!original_size_from_metadata) {
+    selected.width = options.original_width;
+    selected.height = options.original_height;
+  } else if (!found) {
+    return invalid("original image dimensions require preprocess metadata");
+  }
+  if (!options.complete_geometry && !original_size_from_metadata)
+    return Selection{true, 0, 0, std::nullopt};
+  if (options.complete_geometry) {
+    if (options.require_frame_transform &&
+        (!found_transform_authority || !selected.transform))
+      return invalid(
+          "source-driven complete geometry requires per-frame preprocess affine");
+    if (!found_transform_authority)
+      selected.transform =
+          options.frame_affine_optional ? std::nullopt : options.model_to_original;
+    if (override_conflict)
+      selected.transform = std::nullopt;
+    if (options.uniform_transform_required &&
+        (!selected.transform || (*selected.transform)[0] <= 0 ||
+         (*selected.transform)[0] != (*selected.transform)[1] ||
+         !std::all_of(selected.transform->begin(), selected.transform->end(),
+                      [](float value) { return std::isfinite(value); })))
+      return invalid("oriented boxes require a positive uniform explicit transform");
+    if (options.resize == ResizeMode::Crop && !selected.transform)
+      return invalid("crop decoding requires the actual model-to-original affine");
+  }
+  if (selected.width == options.original_width &&
+      selected.height == options.original_height &&
+      selected.transform == options.model_to_original)
+    return Selection{true, 0, 0, std::nullopt};
+  return Selection{false, selected.width, selected.height, selected.transform};
+}
 } // namespace
 void attach_boxdecode_geometry_resolver(KernelStageRecipe& recipe, std::size_t member_index,
                                         BoxDecodeGeometryOptions options,
@@ -373,103 +488,17 @@ void attach_boxdecode_geometry_resolver(KernelStageRecipe& recipe, std::size_t m
            const auto& base = preparer.base();
            if (!base || buffers.empty())
              return invalid("prepared operation and input buffers are required");
-           Geometry selected;
-           bool found = false, found_transform_authority = false, partial = false,
-                override_conflict = false;
-           for (auto* buffer : buffers) {
-             auto parsed = read_geometry(buffer, options.complete_geometry,
-                                         options.uniform_transform_required,
-                                         options.frame_affine_optional, options.full_frame_only);
-             if (const auto* error = std::get_if<rt::Error>(&parsed))
-               return *error;
-             const auto geometry = std::get<Geometry>(parsed);
-             partial |= geometry.partial;
-             if (!geometry.resize.empty()) {
-               if (!selected.resize.empty() && selected.resize != geometry.resize)
-                 return invalid("input head carriers disagree on resize mode");
-               selected.resize = geometry.resize;
-             }
-             if (options.complete_geometry) {
-               if ((!options.frame_affine_optional || geometry.transform) &&
-                   (geometry.model_width || geometry.model_height) &&
-                   (geometry.model_width != options.model_width ||
-                    geometry.model_height != options.model_height))
-                 return invalid("preprocess destination dimensions differ from the checked model");
-               if (geometry.transform || geometry.width || geometry.height) {
-                 if (found_transform_authority && selected.transform != geometry.transform)
-                   return invalid("input head carriers disagree on preprocessing transform");
-                 selected.transform = geometry.transform;
-                 found_transform_authority = true;
-               }
-               if (geometry.transform && !original_size_from_metadata &&
-                   (geometry.width != options.original_width ||
-                    geometry.height != options.original_height)) {
-                 // An explicit original size names another coordinate space than the
-                 // frame's source: it keeps its established precedence over the affine.
-                 if (!options.frame_affine_optional)
-                   return invalid(
-                       "preprocess affine source dimensions conflict with explicit image size");
-                 override_conflict = true;
-               }
-             }
-             // Explicit image dimensions retain their established precedence.
-             if (!original_size_from_metadata || (geometry.width == 0 && geometry.height == 0))
-               continue;
-             if (geometry.width < 1 || geometry.width > 1048576 || geometry.height < 1 ||
-                 geometry.height > 1048576)
-               return invalid("original image dimensions are missing or invalid");
-             if (found && (selected.width != geometry.width || selected.height != geometry.height))
-               return invalid("input head carriers disagree on image geometry");
-             selected.width = geometry.width;
-             selected.height = geometry.height;
-             found = true;
-           }
-           if (options.full_frame_only && partial)
-             return invalid(
-                 ("SimaBoxDecode: " + options.profile +
-                  " maps boxes over the whole frame, but this frame was preprocessed from an ROI, "
-                  "a crop or a window of the source; its kernel accepts no model-to-original "
-                  "transform. Preprocess the whole frame, or use a detection profile that takes "
-                  "the preprocess transform")
-                     .c_str());
-           const std::string_view expected_resize =
-               options.resize == ResizeMode::Stretch ? "stretch"
-               : options.resize == ResizeMode::Crop  ? "crop"
-                                                     : "letterbox";
-           if (require_resize_metadata && selected.resize.empty())
-             return invalid("required resize-mode metadata is missing");
-           if (!selected.resize.empty() && selected.resize != expected_resize)
-             return invalid("preprocess resize mode differs from the checked decode geometry");
-           if (!original_size_from_metadata) {
-             selected.width = options.original_width;
-             selected.height = options.original_height;
-           } else if (!found) {
-             return invalid("original image dimensions require preprocess metadata");
-           }
-           if (!options.complete_geometry && !original_size_from_metadata)
-             return base;
-           if (options.complete_geometry) {
-             if (options.require_frame_transform &&
-                 (!found_transform_authority || !selected.transform))
-               return invalid(
-                   "source-driven complete geometry requires per-frame preprocess affine");
-             if (!found_transform_authority)
-               selected.transform =
-                   options.frame_affine_optional ? std::nullopt : options.model_to_original;
-             if (override_conflict)
-               selected.transform = std::nullopt;
-             if (options.uniform_transform_required &&
-                 (!selected.transform || (*selected.transform)[0] <= 0 ||
-                  (*selected.transform)[0] != (*selected.transform)[1] ||
-                  !std::all_of(selected.transform->begin(), selected.transform->end(),
-                               [](float value) { return std::isfinite(value); })))
-               return invalid("oriented boxes require a positive uniform explicit transform");
-             if (options.resize == ResizeMode::Crop && !selected.transform)
-               return invalid("crop decoding requires the actual model-to-original affine");
-           }
-           if (selected.width == options.original_width &&
-               selected.height == options.original_height &&
-               selected.transform == options.model_to_original)
+           auto selection = select_frame_geometry(
+               options, original_size_from_metadata, require_resize_metadata, buffers.size(),
+               [&](std::size_t i) {
+                 return read_geometry(buffers[i], options.complete_geometry,
+                                      options.uniform_transform_required,
+                                      options.frame_affine_optional, options.full_frame_only);
+               });
+           if (const auto* error = std::get_if<rt::Error>(&selection))
+             return *error;
+           const auto& selected = std::get<Selection>(selection);
+           if (selected.cold)
              return base;
            std::lock_guard lock(cache->mutex);
            if (cache->base != base) {
