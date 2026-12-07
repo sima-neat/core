@@ -424,7 +424,7 @@ bool project_terminal_mla_publications(const ModelExecutionPlan& plan,
     logical.model_carrier_id = value->storage_binding->carrier_id;
     logical.segment_name = root_value->name;
     if (batched) {
-      logical.mla_batch_view_span = transport->physical_span;
+      logical.publication_relation = PublicationViewRelation::BatchSlices;
     }
     if (transport->carrier_layout.has_value()) {
       logical.layout = *transport->carrier_layout;

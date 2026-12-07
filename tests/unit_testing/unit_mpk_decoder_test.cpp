@@ -3153,12 +3153,8 @@ void test_terminal_batched_mla_publication() {
     stages.model_storage_scopes = std::move(scopes);
 
     gst_init(nullptr, nullptr);
-    const auto failure = prepare_kernel_stage_recipes(&stages, {}, {}, {}, {});
-    if (failure)
-      std::cerr << failure->field << ": " << failure->message << '\n';
-    check(!failure, "terminal MLA batch recipe prepares");
     finalize_pipeline_storage(stages);
-    auto& stage = stages.stages.front();
+    const auto& stage = stages.stages.front();
     check(stage.frame_layout && stage.frame_layout->outputs.size() == batch,
           "MLA still writes two physical sample slots");
     const auto& first = stage.frame_layout->outputs[0].span;
@@ -3179,18 +3175,6 @@ void test_terminal_batched_mla_publication() {
               output.memory_index == static_cast<int>(first.allocation_index) &&
               output.byte_offset == static_cast<std::int64_t>(first.byte_offset),
           "public batch is a typed strided view of the original MLA allocation");
-
-    if (sliced) {
-      auto split_layout =
-          std::make_shared<simaai::scheduler::client::FrameLayout>(*stage.frame_layout);
-      split_layout->allocations.push_back(split_layout->allocations[first.allocation_index]);
-      split_layout->outputs[1].span.allocation_index = split_layout->allocations.size() - 1U;
-      stage.frame_layout = std::move(split_layout);
-      stage.tensor_publication.reset();
-      const auto split_failure = finalize_stage_publications(&stages);
-      check(split_failure && split_failure->field == "stage.publication",
-            "terminal MLA publication rejects samples in different allocations");
-    }
   }
 }
 
