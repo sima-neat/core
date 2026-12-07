@@ -472,6 +472,61 @@ void processmla_add_shape_fields_to_caps_local(GstCaps* caps, const CapsTensorSp
   gst_structure_set(s, "shape", G_TYPE_STRING, csv.str().c_str(), nullptr);
 }
 
+bool fits_mla_batch_publication(const StageStaticSpec& stage,
+                                const LogicalTensorStaticSpec& logical,
+                                const simaai::scheduler::client::FrameSpan& anchor) {
+  const auto& layout = *stage.frame_layout;
+  const auto allocation_size = layout.allocations[anchor.allocation_index].size_bytes;
+  if (!logical.model_carrier_id || anchor.byte_offset > allocation_size ||
+      std::uint64_t(logical.byte_offset) > allocation_size - anchor.byte_offset) {
+    return false;
+  }
+  const auto begin = anchor.byte_offset + std::uint64_t(logical.byte_offset);
+  const auto bytes = *logical.mla_batch_view_span;
+  if (bytes > allocation_size - begin ||
+      begin > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
+    return false;
+  }
+
+  // Only writes to this model carrier may back the view. They must all keep
+  // their checked carrier-relative offsets in the same final allocation.
+  const auto anchor_index = static_cast<std::size_t>(logical.backend_output_index);
+  if (anchor_index >= stage.physical_outputs.size())
+    return false;
+  const auto& physical_anchor = stage.physical_outputs[anchor_index];
+  if (physical_anchor.model_carrier_id != logical.model_carrier_id ||
+      physical_anchor.source_byte_offset < 0 ||
+      std::uint64_t(physical_anchor.source_byte_offset) > anchor.byte_offset) {
+    return false;
+  }
+  const auto carrier_offset =
+      anchor.byte_offset - std::uint64_t(physical_anchor.source_byte_offset);
+  std::vector<std::pair<std::uint64_t, std::uint64_t>> writes;
+  for (const auto& binding : layout.outputs) {
+    if (binding.tensor >= stage.physical_outputs.size())
+      return false;
+    const auto& physical = stage.physical_outputs[binding.tensor];
+    if (physical.model_carrier_id != logical.model_carrier_id)
+      continue;
+    const auto& span = binding.span;
+    if (span.allocation_index != anchor.allocation_index || span.byte_offset < carrier_offset ||
+        span.byte_offset > allocation_size ||
+        span.size_bytes > allocation_size - span.byte_offset ||
+        span.byte_offset - carrier_offset != std::uint64_t(physical.source_byte_offset)) {
+      return false;
+    }
+    writes.emplace_back(span.byte_offset, span.byte_offset + span.size_bytes);
+  }
+  std::sort(writes.begin(), writes.end());
+  auto covered = begin;
+  for (const auto& [start, end] : writes) {
+    if (start > covered)
+      break;
+    covered = std::max(covered, end);
+  }
+  return begin + bytes <= covered;
+}
+
 bool build_publish_contract_from_manifest_stage_local(const StageStaticSpec& stage,
                                                       simaai::gst::TensorBufferPublishContract* out,
                                                       std::string* error_message) {
@@ -538,8 +593,11 @@ bool build_publish_contract_from_manifest_stage_local(const StageStaticSpec& sta
                                 : logical.byte_offset;
       if (binding == stage.frame_layout->outputs.end() ||
           binding->span.allocation_index >= out->physical_outputs.size() ||
-          logical.byte_offset < 0 || std::uint64_t(relative) > binding->span.size_bytes ||
-          logical.size_bytes > binding->span.size_bytes - std::uint64_t(relative)) {
+          logical.byte_offset < 0 ||
+          (logical.mla_batch_view_span
+               ? !fits_mla_batch_publication(stage, logical, binding->span)
+               : std::uint64_t(relative) > binding->span.size_bytes ||
+                     logical.size_bytes > binding->span.size_bytes - std::uint64_t(relative))) {
         if (error_message)
           *error_message = "publication view exceeds its final physical binding";
         return false;

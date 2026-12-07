@@ -649,8 +649,7 @@ void test_public_tensor_types_preserve_legacy_casts() {
                "public metadata must name the actual terminal publication");
 }
 
-void test_public_tensor_types_for_mla_conversions() {
-  const auto manifest = R"json({
+constexpr auto typed_mla_manifest = R"json({
     "input_nodes":[{"name":"images","size":32,"shape":[1,2,4,1],"scalar":"float32"}],
     "output_nodes":[{"name":"logits","size":40,"shape":[1,10],"scalar":"float32"}],
     "plugins":[
@@ -668,6 +667,9 @@ void test_public_tensor_types_for_mla_conversions() {
        "output_nodes":[{"name":"logits","size":40}]}
     ]
   })json";
+
+void test_public_tensor_types_for_mla_conversions() {
+  const auto manifest = typed_mla_manifest;
   const auto topology = monolithic_topology(32U, 48U);
   const auto decoded = MpkDecoder{}.decode_json(manifest, topology);
   check(static_cast<bool>(decoded), "MPK with on-MLA conversions and a terminal slice decodes");
@@ -3087,6 +3089,111 @@ void test_flat_unpack_compatibility() {
   check(static_cast<bool>(decoded), "batch-one Unpack retains flat byte-carrier support");
 }
 
+void test_terminal_batched_mla_publication() {
+  constexpr int batch = 2;
+  for (const bool sliced : {true, false}) {
+    auto manifest = nlohmann::json::parse(typed_mla_manifest);
+    auto& plugins = manifest["plugins"];
+    for (auto& plugin : plugins) {
+      plugin["config_params"]["actual_batch_size"] = batch;
+      plugin["config_params"]["desired_batch_size"] = batch;
+      plugin["input_nodes"][0]["size"] = batch * plugin["input_nodes"][0]["size"].get<int>();
+      plugin["output_nodes"][0]["size"] = batch * plugin["output_nodes"][0]["size"].get<int>();
+    }
+    const int channels = sliced ? 10 : 12;
+    manifest["input_nodes"][0].update({{"size", batch * 32}, {"shape", {batch, 2, 4, 1}}});
+    manifest["output_nodes"][0].update({{"name", sliced ? "logits" : "MLA_0"},
+                                        {"size", batch * channels * 4},
+                                        {"shape", {batch, channels}}});
+    if (sliced) {
+      auto& params = plugins[1]["config_params"]["params"];
+      params.update({{"end", {batch, 10}},
+                     {"input_shape", {batch, 12}},
+                     {"output_shape", {batch, 10}},
+                     {"input_shapes", {{batch, 12}}},
+                     {"output_shapes", {{batch, 10}}}});
+    } else {
+      plugins.erase(1);
+    }
+
+    auto topology = monolithic_topology(32U, 48U);
+    for (std::uint32_t sample = 0; sample < batch; ++sample) {
+      topology.ifm_slots.push_back({0U, sample, "data.ifm.b" + std::to_string(sample), 32U});
+      topology.ofm_slots.push_back({0U, sample, "data.ofm.b" + std::to_string(sample), 48U});
+    }
+    const auto decoded = MpkDecoder{}.decode_json(manifest.dump(), topology);
+    if (!decoded)
+      std::cerr << decoded.error->detail << '\n';
+    check(static_cast<bool>(decoded), "batched terminal MLA fixture decodes");
+    const auto& plan = *decoded.plan;
+    std::string error;
+    const auto physical = PhysicalExecutionLowerer::lower(plan, &error);
+    check(physical.has_value(), "batched terminal MLA fixture lowers");
+    const auto mla_command =
+        std::find_if(physical->commands.begin(), physical->commands.end(),
+                     [](const auto& candidate) { return candidate.engine == PhysicalEngine::Mla; });
+    check(mla_command != physical->commands.end(), "terminal batch fixture has an MLA command");
+
+    auto mla = project_single_mla(plan);
+    mla.stage_id = mla.node_name = "MLA_0";
+    mla.model_path = "synthetic_mla.elf";
+    mla.batch_size = mla.batch_sz_model = batch;
+    SimaPluginStaticManifest stages;
+    stages.stages.push_back(
+        simaai::neat::project_mla_stage_contract(stagesemantics::build_mla_compiled_contract(mla)));
+    stages.stages.front().compile_stage_index = 0U;
+    auto source = std::make_shared<simaai::neat::internal::ModelFragmentPlanSource>(
+        simaai::neat::internal::ModelFragmentPlanSource{plan, *physical, {}, {}});
+    auto scopes = std::make_shared<simaai::neat::internal::ModelStorageScopes>();
+    scopes->scopes.push_back({source,
+                              {{0U, {mla_command->id}}},
+                              mla_command->inputs,
+                              {plan.model_outputs().front().value_id},
+                              {}});
+    stages.model_storage_scopes = std::move(scopes);
+
+    gst_init(nullptr, nullptr);
+    const auto failure = prepare_kernel_stage_recipes(&stages, {}, {}, {}, {});
+    if (failure)
+      std::cerr << failure->field << ": " << failure->message << '\n';
+    check(!failure, "terminal MLA batch recipe prepares");
+    finalize_pipeline_storage(stages);
+    auto& stage = stages.stages.front();
+    check(stage.frame_layout && stage.frame_layout->outputs.size() == batch,
+          "MLA still writes two physical sample slots");
+    const auto& first = stage.frame_layout->outputs[0].span;
+    const auto& second = stage.frame_layout->outputs[1].span;
+    check(first.allocation_index == second.allocation_index &&
+              second.byte_offset == first.byte_offset + 48U,
+          "MLA sample slots share one backing allocation at the ELF pitch");
+    const auto publication_failure = finalize_stage_publications(&stages);
+    if (publication_failure)
+      std::cerr << publication_failure->field << ": " << publication_failure->message << '\n';
+    check(!publication_failure, "terminal MLA batch publication finalizes");
+    const auto& published = stage.tensor_publication->contract->logical_outputs;
+    check(published.size() == 1U, "terminal MLA publishes one tensor for the full batch");
+    const auto& output = published.front();
+    check(output.shape == TensorShape({batch, channels}) &&
+              output.stride_bytes == TensorShape({48, 4}) &&
+              output.size_bytes == static_cast<std::uint64_t>(batch * channels * 4) &&
+              output.memory_index == static_cast<int>(first.allocation_index) &&
+              output.byte_offset == static_cast<std::int64_t>(first.byte_offset),
+          "public batch is a typed strided view of the original MLA allocation");
+
+    if (sliced) {
+      auto split_layout =
+          std::make_shared<simaai::scheduler::client::FrameLayout>(*stage.frame_layout);
+      split_layout->allocations.push_back(split_layout->allocations[first.allocation_index]);
+      split_layout->outputs[1].span.allocation_index = split_layout->allocations.size() - 1U;
+      stage.frame_layout = std::move(split_layout);
+      stage.tensor_publication.reset();
+      const auto split_failure = finalize_stage_publications(&stages);
+      check(split_failure && split_failure->field == "stage.publication",
+            "terminal MLA publication rejects samples in different allocations");
+    }
+  }
+}
+
 void test_batch_slice_transport() {
   for (const int batch : {2, 4}) {
     auto manifest = nlohmann::json::parse(valid_manifest());
@@ -3431,6 +3538,7 @@ int main(const int argc, char** argv) {
   test_reordered_command_contracts();
   test_flat_unpack_compatibility();
   test_batch_slice_transport();
+  test_terminal_batched_mla_publication();
   test_input_storage_from_executable();
   test_pack_unpack_batch_order();
   test_exact_registry();

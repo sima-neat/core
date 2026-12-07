@@ -185,6 +185,8 @@ struct LogicalTensorStaticSpec {
   std::string segment_name;                        ///< Backing segment name.
   std::optional<QuantStaticSpec> quant;            ///< Quant params, if quantized.
   PublicationViewRelation publication_relation = PublicationViewRelation::Identity;
+  // Terminal MLA batch view span, including stride gaps. Anchored at sample zero.
+  std::optional<std::uint64_t> mla_batch_view_span;
 };
 
 /// Static spec for one logical input tensor on a stage (the consumer-side counterpart).

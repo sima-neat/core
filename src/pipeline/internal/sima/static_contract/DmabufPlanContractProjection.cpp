@@ -298,16 +298,15 @@ resolve_publication_transport_view(const ModelExecutionPlan& plan, const ValueSp
                                   std::move(carrier_layout), physical_span};
 }
 
-bool has_terminal_read_publications(const ModelExecutionPlan& plan, const OpSpec& mla,
-                                    const std::span<const BackendPortSpec> outputs) {
+bool has_terminal_mla_publications(const ModelExecutionPlan& plan, const OpSpec& mla,
+                                   const std::span<const BackendPortSpec> outputs,
+                                   const bool require_read_view) {
   if (plan.model_outputs().empty()) {
     return false;
   }
   std::unordered_set<ValueId> roots;
   for (const auto& port : outputs) {
-    if (!roots.emplace(root_value_id(plan, port.value_id)).second) {
-      return false;
-    }
+    roots.emplace(root_value_id(plan, port.value_id));
   }
   std::unordered_set<ValueId> public_roots;
   bool has_read_view = false;
@@ -319,7 +318,7 @@ bool has_terminal_read_publications(const ModelExecutionPlan& plan, const OpSpec
     has_read_view = has_read_view || value->read_expression.has_value();
     public_roots.emplace(root_value_id(plan, output.value_id));
   }
-  if (!has_read_view || roots != public_roots) {
+  if ((require_read_view && !has_read_view) || roots != public_roots) {
     return false;
   }
   // Storage policy does not decide logical output arity. A selected MLA-only
@@ -341,17 +340,20 @@ bool has_terminal_read_publications(const ModelExecutionPlan& plan, const OpSpec
 
 bool project_terminal_mla_publications(const ModelExecutionPlan& plan,
                                        const std::span<const BackendPortSpec> outputs,
-                                       MlaStaticContract* contract, std::string* error) {
+                                       const bool batched, MlaStaticContract* contract,
+                                       std::string* error) {
   if (!contract || outputs.empty() || plan.model_outputs().empty()) {
     return fail(error, "terminal MLA publication has no exact output contract");
   }
 
-  std::unordered_map<ValueId, std::size_t> port_for_root;
-  port_for_root.reserve(outputs.size());
-  for (std::size_t port_index = 0; port_index < outputs.size(); ++port_index) {
-    const auto& port = outputs[port_index];
+  std::unordered_map<ValueId, std::size_t> first_port_for_root;
+  for (const auto& port : outputs) {
+    if (port.batch_index != 0U) {
+      continue;
+    }
     const auto root = root_value_id(plan, port.value_id);
-    if (port.port_index != port_index || !port_for_root.emplace(root, port_index).second) {
+    if (port.value_byte_offset != 0U ||
+        !first_port_for_root.emplace(root, port.port_index).second) {
       return fail(error, "terminal MLA publication has an ambiguous physical output root");
     }
   }
@@ -368,8 +370,8 @@ bool project_terminal_mla_publications(const ModelExecutionPlan& plan,
       return fail(error, "terminal MLA publication has sparse or untyped public metadata");
     }
     const auto root = root_value_id(plan, publication.value_id);
-    const auto found = port_for_root.find(root);
-    if (found == port_for_root.end()) {
+    const auto found = first_port_for_root.find(root);
+    if (found == first_port_for_root.end()) {
       return fail(error, "terminal MLA public value does not map to an exact physical port");
     }
     const auto port_index = found->second;
@@ -393,12 +395,13 @@ bool project_terminal_mla_publications(const ModelExecutionPlan& plan,
     }
 
     const auto transport = resolve_publication_transport_view(plan, *value, error);
+    if (!transport) {
+      return false;
+    }
+    const auto port_extent = outputs[port_index].physical_extent_bytes;
     if (byte_offset > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()) ||
-        !transport.has_value() || byte_offset > outputs[port_index].physical_extent_bytes ||
-        transport->physical_span > outputs[port_index].physical_extent_bytes - byte_offset) {
-      if (!transport.has_value()) {
-        return false;
-      }
+        (!batched &&
+         (byte_offset > port_extent || transport->physical_span > port_extent - byte_offset))) {
       return fail(error, "terminal MLA public view exceeds its physical output port");
     }
 
@@ -420,6 +423,9 @@ bool project_terminal_mla_publications(const ModelExecutionPlan& plan,
     logical.backend_name = value->name;
     logical.model_carrier_id = value->storage_binding->carrier_id;
     logical.segment_name = root_value->name;
+    if (batched) {
+      logical.mla_batch_view_span = transport->physical_span;
+    }
     if (transport->carrier_layout.has_value()) {
       logical.layout = *transport->carrier_layout;
     }
@@ -1566,10 +1572,7 @@ bool apply_dmabuf_plan_contract_projection(const ModelExecutionPlan& plan,
     contract->input_bindings.push_back(std::move(binding));
   }
 
-  // ProcessMLA always allocates/submits the real backend OFMs. For a packed
-  // 1/1 stage, Unpack and Slice have already lowered to immutable address/read
-  // expressions, so publish those logical views over the one physical OFM.
-  // No runtime unpack/slice job or materialization is introduced.
+  // Keep the actual MLA write slots independent of the logical output views.
   contract->physical_outputs.clear();
   contract->logical_outputs.clear();
   contract->physical_outputs.reserve(outputs.size());
@@ -1598,14 +1601,13 @@ bool apply_dmabuf_plan_contract_projection(const ModelExecutionPlan& plan,
     contract->physical_outputs.push_back(std::move(physical));
   }
 
-  if (output_carrier_policy == MlaOutputCarrierPolicy::DetachedOutputGroup ||
-      (batch_count == 1U &&
-       has_terminal_read_publications(plan, plan.ops()[stage->key.op_id], outputs))) {
-    // A terminal publication chain has no materializing consumer for the old
-    // consumer-oriented read-view query to discover.  The model-output table
-    // is the ordered public authority; map each composed root-relative view
-    // back to one exact backend port instead of silently publishing raw OFMs.
-    if (!project_terminal_mla_publications(plan, outputs, contract, error)) {
+  const bool terminal_publication =
+      output_carrier_policy == MlaOutputCarrierPolicy::DetachedOutputGroup ||
+      has_terminal_mla_publications(plan, plan.ops()[stage->key.op_id], outputs, batch_count == 1U);
+  if (terminal_publication) {
+    // Publish the ordered model outputs. A batch view starts at the sample-zero
+    // slot and is checked against all its sample slots after memory placement.
+    if (!project_terminal_mla_publications(plan, outputs, batch_count > 1U, contract, error)) {
       return false;
     }
   } else if (batch_count > 1U) {
@@ -1753,7 +1755,7 @@ bool apply_dmabuf_plan_contract_projection(const ModelExecutionPlan& plan,
       break;
     }
     auto name = plan.value(outputs[index].value_id)->name;
-    if (batch_count > 1U) {
+    if (batch_count > 1U && !terminal_publication) {
       name += ".batch." + std::to_string(outputs[index].batch_index);
     }
     if (logical.backend_name != name) {
