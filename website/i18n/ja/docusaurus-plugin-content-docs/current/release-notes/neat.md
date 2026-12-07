@@ -23,6 +23,10 @@ SiMa.ai Neat Library のリリースノート。
 
 - `UsbCameraInput` で非圧縮の YUYV モードをキャプチャできるようになりました。`UsbCameraInputOptions::format` を `UsbCameraFormat::YUYV` に設定すると、`usb_camera_info()` が正確なモードを確認し、カメラの色行列、レンジ、カラリメトリを返します。フレームでモデルを実行するにはそれらを `PreprocOptions::input_color` に、H.264 用に NV12 へ変換するには `ColorConvertOptions::input_colorimetry` に渡します。`SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` を指定すると、エンコーダーの前段での CPU 変換を拒否します。既定値は引き続き MJPEG です。[USBカメラを使う](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv) を参照してください。
 
+### ロボットポリシー {#v070-vla}
+
+- 新しい `genai::VisionLanguageActionModel`（`pyneat.VisionLanguageActionModel`）は、LLiMa でコンパイルした Vision-Language-Action ロボットポリシーを実行します。カメラ画像、ロボットの状態、指示を入力し、アクションのチャンクを出力します。画像は NumPy 配列や EV74 テンソルを含め、その場で読み取られます。`genai::graphs::VisionLanguageAction` はポリシーを `Graph` に組み込みます。`GenAIModel` は新しい `GenAITask::VisionLanguageAction` タスクを報告しますが実行はせず、`GenAIServer` は VLA モデルを受け付けません。モデルディレクトリには `vlm_config.json`、`whisper_config.json`、`vla_config.json` のいずれか 1 つだけが含まれている必要があります。ランタイムファイルが `sima_files/` 以下にある ASR のビルドツリーも、LLM や VLM のビルドツリーと同様に、ルートからロードできるようになりました。[ロボットポリシーを実行する](/develop-apps/development-workflow/genai-model/direct-api#run-a-robot-policy) を参照してください。
+
 ### 非推奨 {#v070-deprecations}
 
 - C++ と PyNeat の `RunAdvancedOptions::prepare_output_cpu_visible` は非推奨になり、1.0 で削除されます。このフィールドは設定しないでください。出力テンソルのマッピング時に、Core が CPU からのアクセスに必要な同期を行います。

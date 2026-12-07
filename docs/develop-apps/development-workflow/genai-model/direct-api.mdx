@@ -1,6 +1,6 @@
 ---
 title: Direct GenAI APIs
-description: Run LLM, VLM, and ASR models directly from C++ and Python applications
+description: Run LLM, VLM, ASR, and VLA models directly from C++ and Python applications
 sidebar_position: 3
 slug: /develop-apps/development-workflow/genai-model/direct-api
 ---
@@ -10,7 +10,8 @@ slug: /develop-apps/development-workflow/genai-model/direct-api
 Use Neat's direct GenAI APIs when an LLM, VLM, or ASR model runs in the same
 process as your application. Load a deployed LLiMa model directory, create a
 `GenerationRequest`, then wait for a complete result or stream tokens as they
-are generated.
+are generated. Vision-language-action (VLA) robot policies use their own
+request and result types; see [Run a robot policy](#run-a-robot-policy).
 
 If a browser, service, or remote client needs to call the model over HTTP, use
 the [GenAI Server](/develop-apps/development-workflow/genai-model/genai-server)
@@ -36,6 +37,11 @@ wants the narrower API:
 | `genai::GenAIModel` | Auto-detected LLM, VLM, or ASR model directories. |
 | `genai::VisionLanguageModel` | Text-only LLMs and image-capable VLMs. |
 | `genai::ASRModel` | Speech-to-text models. |
+| `genai::VisionLanguageActionModel` | VLA robot policies: camera images, robot state, and an instruction in; actions out. |
+
+`GenAIModel` reports `GenAITask::VisionLanguageAction` for a VLA directory but
+does not run it. Its generation, LoRA, and cache calls raise an error that
+names `VisionLanguageActionModel`, and the GenAI Server refuses VLA models.
 
 ## Run a text request
 
@@ -336,6 +342,72 @@ result = model.run(request)
 </CodeTab>
 </CodeTabs>
 
+## Run a robot policy {#run-a-robot-policy}
+
+A VLA directory compiled by LLiMa contains `devkit/vla_config.json`.
+`VisionLanguageActionModel` loads it and runs one action chunk per call. The
+step count and the action horizon are fixed when the model is compiled.
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+simaai::neat::genai::VisionLanguageActionModel policy(
+    "/media/nvme/llima/models/my-vla-policy");
+
+simaai::neat::genai::ActionRequest request;
+request.images = {simaai::neat::Tensor::from_cv_mat_view(
+    front_rgb, simaai::neat::ImageSpec::PixelFormat::RGB)};
+request.state = {simaai::neat::Tensor::from_vector(
+    joint_positions, {static_cast<int64_t>(joint_positions.size())},
+    simaai::neat::TensorMemory::CPU)};
+request.instruction = "Pick up the cube.";
+
+auto result = policy.run(request);
+const simaai::neat::Tensor& actions = result.actions.front();  // [horizon, action_dim]
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+policy = neat.genai.VisionLanguageActionModel(
+    "/media/nvme/llima/models/my-vla-policy"
+)
+
+request = neat.genai.ActionRequest()
+request.images = [front_rgb]  # uint8 HWC RGB NumPy array
+request.state = [joint_positions.astype(np.float32)]
+request.instruction = "Pick up the cube."
+
+actions = policy.run(request).actions[0].to_numpy()  # [horizon, action_dim]
+```
+
+</CodeTab>
+</CodeTabs>
+
+The model reads images in place. Pass `uint8` HWC RGB tensors in the
+compiled camera order. `Tensor::from_cv_mat_view(..., RGB)`, NumPy arrays, and
+tensors in EV74 memory are not copied. A `cv::Mat` in an `ImageList` is treated
+as BGR and converted to RGB, which copies it. An empty `Tensor` marks an
+optional camera as absent. Keep the request's tensors unchanged until `run()`
+returns. In Python, `state`, `tokens`, and `noise` are copied when you set them,
+and `images` keep a reference to your arrays.
+
+`state` holds `Float32` tensors whose values, concatenated, follow the compiled
+state order. `noise` is optional: a `Float32` tensor `[horizon, action lanes]`
+replaces the noise the model samples, for example to reproduce a reference run.
+
+When a framework such as LeRobot already tokenizes and normalizes with its saved
+processors, set `model_coordinates = true`. State, `tokens` (`Int32` token IDs,
+valid IDs only), and actions are then in normalized model coordinates. Without
+`tokens`, the model tokenizes `instruction`.
+
+`run()` raises `std::invalid_argument` (`ValueError` in Python) when the request
+does not match the compiled model, and `std::runtime_error` when the model
+produces non-finite actions. `clear_caches()` drops state the model keeps
+between requests.
+
 ## Compose GenAI into a Graph
 
 Direct `run()` / `stream()` calls are the shortest path for most GenAI
@@ -344,6 +416,7 @@ Graph fragments:
 
 - `genai::graphs::VisionLanguage(...)`
 - `genai::graphs::SpeechTranscriber(...)`
+- `genai::graphs::VisionLanguageAction(...)`
 
 These fragments expose GenAI stages through named graph endpoints so you can
 compose them with the same `Graph` and `Run` model used by the rest of Neat.
@@ -419,6 +492,16 @@ fragment = neat.genai.graphs.vision_language(model, options, "vlm")
 
 </CodeTab>
 </CodeTabs>
+
+`graphs::VisionLanguageAction(model)` (`neat.genai.graphs.vision_language_action`
+in Python) accepts `images`, `state`, and `instruction`, and outputs `actions`
+and `error`. Connect your cameras to `images`, as one tensor or a TensorSet in
+the compiled camera order. Each `state` sample runs the policy with the latest
+`images` and `instruction` samples and emits one `actions` tensor with the
+state sample's frame ID. The fragment keeps the latest images as they arrived
+and does not check their age, so feed images at least as often as state. The
+fragment has no noise input, so the model samples its noise and the actions
+differ from run to run; for reproducible actions, call `run()` with `noise`.
 
 ## Request rules
 

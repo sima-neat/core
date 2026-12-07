@@ -23,6 +23,10 @@ SiMa.ai Neat Library 的版本資訊。
 
 - `UsbCameraInput` 可擷取未壓縮的 YUYV 模式。將 `UsbCameraInputOptions::format` 設為 `UsbCameraFormat::YUYV`；`usb_camera_info()` 會檢查確切的模式，並傳回攝影機的色彩矩陣、範圍和色度資訊。將它們傳給 `PreprocOptions::input_color` 以對影格執行模型，並傳給 `ColorConvertOptions::input_colorimetry` 以轉換為 H.264 所需的 NV12。`SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` 會拒絕編碼器前的任何 CPU 轉換。預設格式仍為 MJPEG。請參閱[使用 USB 攝影機](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)。
 
+### 機器人策略 {#v070-vla}
+
+- 新的 `genai::VisionLanguageActionModel`（`pyneat.VisionLanguageActionModel`）可執行由 LLiMa 編譯的視覺-語言-動作機器人策略：輸入攝影機影像、機器人狀態與指令，輸出一個動作區塊。影像會就地讀取，包括 NumPy 陣列與 EV74 張量。`genai::graphs::VisionLanguageAction` 可將策略組合到 `Graph` 中。`GenAIModel` 會回報新的 `GenAITask::VisionLanguageAction` 任務但不會執行它，`GenAIServer` 也會拒絕 VLA 模型。模型目錄必須恰好包含 `vlm_config.json`、`whisper_config.json` 或 `vla_config.json` 其中之一。執行階段檔案位於 `sima_files/` 下的 ASR 建置樹，現在也能像 LLM 與 VLM 建置樹一樣從根目錄載入。請參閱[執行機器人策略](/develop-apps/development-workflow/genai-model/direct-api#run-a-robot-policy)。
+
 ### 棄用項目 {#v070-deprecations}
 
 - C++ 和 PyNeat 的 `RunAdvancedOptions::prepare_output_cpu_visible` 已棄用，並將於 1.0 移除。請勿設定此欄位。Core 會在對應輸出張量時處理 CPU 存取所需的同步。

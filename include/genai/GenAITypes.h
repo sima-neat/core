@@ -36,6 +36,7 @@ class ASRModel;
 class GenAIModel;
 class GenAIServer;
 class VisionLanguageModel;
+class VisionLanguageActionModel;
 
 /// Options fixed when a model and its bounded sequence cache pool are loaded.
 struct GenAIModelOptions {
@@ -120,6 +121,33 @@ struct GenerationRequest {
   std::string reasoning_effort = "low";
   /// Selects an independent prompt context; omitted uses the unnamed legacy context.
   std::optional<std::string> cache_id;
+};
+
+/**
+ * @brief Inputs for one `VisionLanguageActionModel::run` call.
+ *
+ * The model reads the tensors in place: keep them unchanged until `run` returns.
+ */
+struct ActionRequest {
+  /// Camera images in the compiled camera order, each uint8 HWC RGB. A default-constructed
+  /// Tensor marks an optional camera as absent.
+  ImageList images;
+  /// Robot state as Float32 tensors whose values, concatenated, follow the compiled state order.
+  TensorList state;
+  /// Task instruction. Ignored when `tokens` is set.
+  std::string instruction;
+  /// Instruction token IDs (Int32, valid IDs only, no padding), used with `model_coordinates`.
+  TensorList tokens;
+  /// Optional Float32 initial noise [horizon, action lanes]; empty lets the model sample it.
+  TensorList noise;
+  /// State, tokens and actions are already normalized, as LeRobot's saved processors produce.
+  bool model_coordinates = false;
+};
+
+/// Output of one `VisionLanguageActionModel::run` call.
+struct ActionResult {
+  /// One Float32 tensor [horizon, action_dim].
+  TensorList actions;
 };
 
 class GenerationStream {

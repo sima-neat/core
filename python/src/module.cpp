@@ -21,6 +21,7 @@
 #include "genai/GenAITypes.h"
 #include "genai/GraphFragments.h"
 #include "genai/GenAIServer.h"
+#include "genai/VisionLanguageActionModel.h"
 #include "genai/VisionLanguageModel.h"
 #include "graphs/Fragments.h"
 #include "model/Model.h"
@@ -1352,6 +1353,48 @@ std::vector<Tensor> genai_image_tensors_from_python(const nb::object& input) {
   return images;
 }
 
+// Action images are read in place, like the arrays they come from.
+std::vector<Tensor> action_image_tensors_from_python(const nb::object& input) {
+  auto images =
+      tensor_batch_from_python_input(input, false, TensorLayout::HWC, ImageSpec::PixelFormat::RGB,
+                                     std::nullopt, TensorMemory::CPU);
+  for (Tensor& image : images) {
+    if (!image.semantic.image.has_value()) {
+      image.semantic.image = ImageSpec{ImageSpec::PixelFormat::RGB, ""};
+    }
+  }
+  return images;
+}
+
+// Token IDs arrive as int64 from tokenizers; Neat tensors carry them as Int32.
+std::vector<Tensor> action_token_tensors_from_python(const nb::object& input) {
+  if (!PyList_Check(input.ptr()) && !PyTuple_Check(input.ptr())) {
+    throw std::runtime_error("expected list/tuple of Tensor or integer arrays");
+  }
+  nb::module_ np = nb::module_::import_("numpy");
+  std::vector<Tensor> tensors;
+  for (nb::handle item : nb::borrow<nb::sequence>(input)) {
+    if (nb::isinstance<Tensor>(item)) {
+      tensors.push_back(nb::cast<Tensor>(item));
+      continue;
+    }
+    nb::object ids = np.attr("asarray")(item);
+    const std::string kind = nb::cast<std::string>(ids.attr("dtype").attr("kind"));
+    if (kind != "i" && kind != "u") {
+      throw std::invalid_argument("ActionRequest.tokens must hold integer token IDs");
+    }
+    if (nb::cast<std::size_t>(ids.attr("size")) != 0 &&
+        (nb::cast<long long>(ids.attr("min")()) < 0 ||
+         nb::cast<long long>(ids.attr("max")()) > std::numeric_limits<std::int32_t>::max())) {
+      throw std::invalid_argument("ActionRequest.tokens holds a token ID outside [0, 2^31)");
+    }
+    tensors.push_back(
+        tensor_from_python_input(np.attr("ascontiguousarray")(ids, "dtype"_a = "int32"), true,
+                                 std::nullopt, std::nullopt, std::nullopt, TensorMemory::CPU));
+  }
+  return tensors;
+}
+
 bool python_list_or_tuple(const nb::object& input) {
   return PyList_Check(input.ptr()) || PyTuple_Check(input.ptr());
 }
@@ -2322,7 +2365,8 @@ NB_MODULE(_pyneat_core, m) {
 
   nb::enum_<simaai::neat::genai::GenAITask>(m, "GenAITask")
       .value("VisionLanguage", simaai::neat::genai::GenAITask::VisionLanguage)
-      .value("ASR", simaai::neat::genai::GenAITask::ASR);
+      .value("ASR", simaai::neat::genai::GenAITask::ASR)
+      .value("VisionLanguageAction", simaai::neat::genai::GenAITask::VisionLanguageAction);
 
   nb::enum_<simaai::neat::genai::ASRTask>(m, "ASRTask")
       .value("Transcribe", simaai::neat::genai::ASRTask::Transcribe)
@@ -2430,6 +2474,41 @@ NB_MODULE(_pyneat_core, m) {
           [](simaai::neat::genai::GenerationRequest& request, nb::handle value) {
             request.tool_choice = python_to_genai_json(value);
           });
+
+  nb::class_<simaai::neat::genai::ActionRequest>(m, "ActionRequest")
+      .def(nb::init<>())
+      .def_prop_rw(
+          "images",
+          [](const simaai::neat::genai::ActionRequest& request) {
+            return request.images.tensors();
+          },
+          [](simaai::neat::genai::ActionRequest& request, const nb::object& images) {
+            request.images = action_image_tensors_from_python(images);
+          })
+      .def_prop_rw(
+          "state", [](const simaai::neat::genai::ActionRequest& request) { return request.state; },
+          [](simaai::neat::genai::ActionRequest& request, const nb::object& state) {
+            request.state = tensor_batch_from_python_input(state, true, std::nullopt, std::nullopt,
+                                                           std::nullopt, TensorMemory::CPU);
+          })
+      .def_rw("instruction", &simaai::neat::genai::ActionRequest::instruction)
+      .def_prop_rw(
+          "tokens",
+          [](const simaai::neat::genai::ActionRequest& request) { return request.tokens; },
+          [](simaai::neat::genai::ActionRequest& request, const nb::object& tokens) {
+            request.tokens = action_token_tensors_from_python(tokens);
+          })
+      .def_prop_rw(
+          "noise", [](const simaai::neat::genai::ActionRequest& request) { return request.noise; },
+          [](simaai::neat::genai::ActionRequest& request, const nb::object& noise) {
+            request.noise = tensor_batch_from_python_input(noise, true, std::nullopt, std::nullopt,
+                                                           std::nullopt, TensorMemory::CPU);
+          })
+      .def_rw("model_coordinates", &simaai::neat::genai::ActionRequest::model_coordinates);
+
+  nb::class_<simaai::neat::genai::ActionResult>(m, "ActionResult")
+      .def(nb::init<>())
+      .def_rw("actions", &simaai::neat::genai::ActionResult::actions);
 
   nb::class_<simaai::neat::genai::GenerationResult>(m, "GenerationResult")
       .def(nb::init<>())
@@ -2554,6 +2633,14 @@ NB_MODULE(_pyneat_core, m) {
       .def("stream", &simaai::neat::genai::GenAIModel::stream, "request"_a,
            nb::call_guard<nb::gil_scoped_release>());
 
+  nb::class_<simaai::neat::genai::VisionLanguageActionModel>(m, "VisionLanguageActionModel")
+      .def(nb::init<std::filesystem::path>(), "model_dir"_a)
+      .def("model_id", &simaai::neat::genai::VisionLanguageActionModel::model_id)
+      .def("run", &simaai::neat::genai::VisionLanguageActionModel::run, "request"_a,
+           nb::call_guard<nb::gil_scoped_release>())
+      .def("clear_caches", &simaai::neat::genai::VisionLanguageActionModel::clear_caches,
+           nb::call_guard<nb::gil_scoped_release>());
+
   nb::class_<simaai::neat::genai::GenAIServerOptions>(m, "GenAIServerOptions")
       .def(nb::init<>())
       .def_rw("host", &simaai::neat::genai::GenAIServerOptions::host)
@@ -2607,6 +2694,9 @@ NB_MODULE(_pyneat_core, m) {
   genai_mod.attr("GenerationResult") = m.attr("GenerationResult");
   genai_mod.attr("TokenSample") = m.attr("TokenSample");
   genai_mod.attr("GenerationStream") = m.attr("GenerationStream");
+  genai_mod.attr("ActionRequest") = m.attr("ActionRequest");
+  genai_mod.attr("ActionResult") = m.attr("ActionResult");
+  genai_mod.attr("VisionLanguageActionModel") = m.attr("VisionLanguageActionModel");
   genai_mod.attr("VisionLanguageModel") = m.attr("VisionLanguageModel");
   genai_mod.attr("ASRModel") = m.attr("ASRModel");
   genai_mod.attr("GenAIModel") = m.attr("GenAIModel");
@@ -2645,6 +2735,13 @@ NB_MODULE(_pyneat_core, m) {
       },
       "model"_a, "options"_a = simaai::neat::genai::SpeechTranscriberOptions{},
       "label"_a = "speech_transcriber");
+  genai_graphs_mod.def(
+      "vision_language_action",
+      [](std::shared_ptr<simaai::neat::genai::VisionLanguageActionModel> model,
+         const std::string& label) {
+        return simaai::neat::genai::graphs::VisionLanguageAction(std::move(model), label);
+      },
+      "model"_a, "label"_a = "vision_language_action");
 
   nb::class_<simaai::neat::RtspServerOptions>(m, "RtspServerOptions")
       .def(nb::init<>())

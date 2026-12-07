@@ -1,13 +1,13 @@
 ---
 title: "GenAI API를 직접 사용"
-description: "C++ 및 Python 애플리케이션에서 LLM, VLM, ASR 모델을 직접 실행합니다."
+description: "C++ 및 Python 애플리케이션에서 LLM, VLM, ASR, VLA 모델을 직접 실행합니다."
 sidebar_position: 3
 slug: /develop-apps/development-workflow/genai-model/direct-api
 ---
 
 # 직접 GenAI API
 
-LLM, VLM 또는 ASR 모델이 애플리케이션과 동일한 프로세스에서 실행될 때 Neat의 직접 GenAI API를 사용합니다. 배포된 LLiMa 모델 디렉터리를 로드하고, `GenerationRequest`를 생성한 다음, 완전한 결과가 나올 때까지 기다리거나 결과가 생성되는 대로 토큰을 스트리밍합니다.
+LLM, VLM 또는 ASR 모델이 애플리케이션과 동일한 프로세스에서 실행될 때 Neat의 직접 GenAI API를 사용합니다. 배포된 LLiMa 모델 디렉터리를 로드하고, `GenerationRequest`를 생성한 다음, 완전한 결과가 나올 때까지 기다리거나 결과가 생성되는 대로 토큰을 스트리밍합니다. VLA(Vision-Language-Action) 로봇 정책은 전용 요청 및 결과 타입을 사용합니다. [로봇 정책 실행](#run-a-robot-policy)을 참조하십시오.
 
 브라우저, 서비스 또는 원격 클라이언트가 HTTP를 통해 모델을 호출해야 하는 경우 대신 [GenAI 서버](/develop-apps/development-workflow/genai-model/genai-server)를 사용합니다. 두 애플리케이션 경계 중에서 선택하는 방법에 대한 도움은 [GenAI 모델 개요](/develop-apps/development-workflow/genai-model)를 참조하십시오.
 
@@ -28,6 +28,9 @@ LLM, VLM 또는 ASR 모델이 애플리케이션과 동일한 프로세스에서
 | `genai::GenAIModel` | 자동으로 감지된 LLM, VLM 또는 ASR 모델 디렉터리 |
 | `genai::VisionLanguageModel` | 텍스트 전용 LLM 및 이미지 처리 기능이 있는 VLM |
 | `genai::ASRModel` | 음성-텍스트 모델 |
+| `genai::VisionLanguageActionModel` | VLA 로봇 정책: 카메라 이미지, 로봇 상태, 지시문을 입력받아 액션을 출력합니다. |
+
+`GenAIModel`은 VLA 디렉터리에 대해 `GenAITask::VisionLanguageAction`을 보고하지만 실행하지는 않습니다. 생성, LoRA, 캐시 호출은 `VisionLanguageActionModel`을 안내하는 오류를 발생시키며, GenAI Server는 VLA 모델을 거부합니다.
 
 ## 텍스트 요청 실행
 
@@ -295,12 +298,63 @@ result = model.run(request)
 </CodeTab>
 </CodeTabs>
 
+## 로봇 정책 실행 {#run-a-robot-policy}
+
+LLiMa로 컴파일한 VLA 디렉터리에는 `devkit/vla_config.json`이 포함됩니다. `VisionLanguageActionModel`은 이를 로드하고 호출마다 하나의 액션 청크를 실행합니다. 스텝 수와 액션 호라이즌은 모델을 컴파일할 때 고정됩니다.
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+simaai::neat::genai::VisionLanguageActionModel policy(
+    "/media/nvme/llima/models/my-vla-policy");
+
+simaai::neat::genai::ActionRequest request;
+request.images = {simaai::neat::Tensor::from_cv_mat_view(
+    front_rgb, simaai::neat::ImageSpec::PixelFormat::RGB)};
+request.state = {simaai::neat::Tensor::from_vector(
+    joint_positions, {static_cast<int64_t>(joint_positions.size())},
+    simaai::neat::TensorMemory::CPU)};
+request.instruction = "Pick up the cube.";
+
+auto result = policy.run(request);
+const simaai::neat::Tensor& actions = result.actions.front();  // [horizon, action_dim]
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+policy = neat.genai.VisionLanguageActionModel(
+    "/media/nvme/llima/models/my-vla-policy"
+)
+
+request = neat.genai.ActionRequest()
+request.images = [front_rgb]  # uint8 HWC RGB NumPy array
+request.state = [joint_positions.astype(np.float32)]
+request.instruction = "Pick up the cube."
+
+actions = policy.run(request).actions[0].to_numpy()  # [horizon, action_dim]
+```
+
+</CodeTab>
+</CodeTabs>
+
+모델은 이미지를 제자리에서 읽습니다. 컴파일된 카메라 순서대로 `uint8` HWC RGB 텐서를 전달하십시오. `Tensor::from_cv_mat_view(..., RGB)`, NumPy 배열, EV74 메모리의 텐서는 복사되지 않습니다. `ImageList`의 `cv::Mat`은 BGR로 취급되어 RGB로 변환되므로 복사가 발생합니다. 빈 `Tensor`는 선택적 카메라가 없음을 나타냅니다. `run()`이 반환될 때까지 요청의 텐서를 변경하지 마십시오. Python에서 `state`, `tokens`, `noise`는 설정할 때 복사되며, `images`는 사용자의 배열에 대한 참조를 유지합니다.
+
+`state`에는 값을 이어 붙였을 때 컴파일된 상태 순서를 따르는 `Float32` 텐서를 전달합니다. `noise`는 선택 사항입니다. `Float32` 텐서 `[horizon, action lanes]`를 전달하면 모델이 샘플링하는 노이즈를 대체하며, 예를 들어 참조 실행을 재현할 때 사용합니다.
+
+LeRobot 같은 프레임워크가 저장된 프로세서로 이미 토큰화와 정규화를 수행하는 경우 `model_coordinates = true`를 설정하십시오. 이때 상태, `tokens`(`Int32` 토큰 ID, 유효한 ID만), 액션은 정규화된 모델 좌표를 사용합니다. `tokens`가 없으면 모델이 `instruction`을 토큰화합니다.
+
+요청이 컴파일된 모델과 맞지 않으면 `run()`은 `std::invalid_argument`(Python에서는 `ValueError`)를 발생시키고, 모델이 유한하지 않은 액션을 생성하면 `std::runtime_error`를 발생시킵니다. `clear_caches()`는 모델이 요청 사이에 유지하는 상태를 삭제합니다.
+
 ## GenAI를 그래프로 구성하기
 
 대부분의 GenAI 애플리케이션에서 직접 `run()` / `stream()`을 호출하는 것이 가장 빠른 방법입니다. GenAI가 더 큰 Neat 그래프의 한 단계일 경우, 공개 그래프 조각을 사용하세요.
 
 - `genai::graphs::VisionLanguage(...)`
 - `genai::graphs::SpeechTranscriber(...)`
+- `genai::graphs::VisionLanguageAction(...)`
 
 이러한 조각은 명명된 그래프 엔드포인트를 통해 GenAI 단계를 노출하므로 나머지 Neat에서 사용하는 동일한 `Graph` 및 `Run` 모델과 함께 구성할 수 있습니다.
 
@@ -372,6 +426,8 @@ fragment = neat.genai.graphs.vision_language(model, options, "vlm")
 
 </CodeTab>
 </CodeTabs>
+
+`graphs::VisionLanguageAction(model)`(Python에서는 `neat.genai.graphs.vision_language_action`)은 `images`, `state`, `instruction`을 입력받고 `actions`와 `error`를 출력합니다. 카메라를 `images`에 연결하여 하나의 텐서 또는 컴파일된 카메라 순서의 TensorSet으로 전달하십시오. 각 `state` 샘플은 최신 `images` 및 `instruction` 샘플로 정책을 실행하고, 해당 상태 샘플의 프레임 ID를 가진 `actions` 텐서 하나를 출력합니다. 프래그먼트는 최신 이미지를 도착한 그대로 보관하며 경과 시간을 확인하지 않으므로, 이미지는 상태와 같거나 더 자주 입력하십시오. 프래그먼트에는 노이즈 입력이 없으므로 모델이 노이즈를 샘플링하며, 액션은 실행할 때마다 달라집니다. 재현 가능한 액션이 필요하면 `noise`를 지정하여 `run()`을 호출하십시오.
 
 ## 요청 규칙
 

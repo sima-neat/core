@@ -1,13 +1,13 @@
 ---
 title: "直接使用 GenAI API"
-description: "直接從 C++ 和 Python 應用程式執行 LLM、VLM 和 ASR 模型。"
+description: "直接從 C++ 和 Python 應用程式執行 LLM、VLM、ASR 和 VLA 模型。"
 sidebar_position: 3
 slug: /develop-apps/development-workflow/genai-model/direct-api
 ---
 
 # 直接使用 GenAI API
 
-當 LLM、VLM 或 ASR 模型與您的應用程式在同一個程序中執行時，請使用 Neat 的直接 GenAI API。載入已部署的 LLiMa 模型目錄，建立一個 `GenerationRequest`，然後等待完整的結果，或在產生時串流傳輸 token。
+當 LLM、VLM 或 ASR 模型與您的應用程式在同一個程序中執行時，請使用 Neat 的直接 GenAI API。載入已部署的 LLiMa 模型目錄，建立一個 `GenerationRequest`，然後等待完整的結果，或在產生時串流傳輸 token。視覺-語言-動作（VLA）機器人策略使用專屬的請求與結果型別；請參閱[執行機器人策略](#run-a-robot-policy)。
 
 如果瀏覽器、服務或遠端客戶端需要透過 HTTP 呼叫模型，請改用 [GenAI 伺服器](/develop-apps/development-workflow/genai-model/genai-server)。請參閱 [生成式 AI 模型概覽](/develop-apps/development-workflow/genai-model)，以取得選擇這兩種應用程式邊界時的協助。
 
@@ -28,6 +28,9 @@ slug: /develop-apps/development-workflow/genai-model/direct-api
 | `genai::GenAIModel` | 自動偵測的 LLM、VLM 或 ASR 模型目錄。 |
 | `genai::VisionLanguageModel` | 僅限文字的 LLM 和具有圖像功能的 VLM。 |
 | `genai::ASRModel` | 語音轉文字模型。 |
+| `genai::VisionLanguageActionModel` | VLA 機器人策略：輸入攝影機影像、機器人狀態與指令，輸出動作。 |
+
+對於 VLA 目錄，`GenAIModel` 會回報 `GenAITask::VisionLanguageAction`，但不會執行它。其生成、LoRA 與快取呼叫會引發指向 `VisionLanguageActionModel` 的錯誤，GenAI Server 也會拒絕 VLA 模型。
 
 ## 執行文字請求
 
@@ -295,12 +298,63 @@ result = model.run(request)
 </CodeTab>
 </CodeTabs>
 
+## 執行機器人策略 {#run-a-robot-policy}
+
+由 LLiMa 編譯的 VLA 目錄包含 `devkit/vla_config.json`。`VisionLanguageActionModel` 會載入它，並在每次呼叫時執行一個動作區塊。步數與動作時域在模型編譯時即已固定。
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+simaai::neat::genai::VisionLanguageActionModel policy(
+    "/media/nvme/llima/models/my-vla-policy");
+
+simaai::neat::genai::ActionRequest request;
+request.images = {simaai::neat::Tensor::from_cv_mat_view(
+    front_rgb, simaai::neat::ImageSpec::PixelFormat::RGB)};
+request.state = {simaai::neat::Tensor::from_vector(
+    joint_positions, {static_cast<int64_t>(joint_positions.size())},
+    simaai::neat::TensorMemory::CPU)};
+request.instruction = "Pick up the cube.";
+
+auto result = policy.run(request);
+const simaai::neat::Tensor& actions = result.actions.front();  // [horizon, action_dim]
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+policy = neat.genai.VisionLanguageActionModel(
+    "/media/nvme/llima/models/my-vla-policy"
+)
+
+request = neat.genai.ActionRequest()
+request.images = [front_rgb]  # uint8 HWC RGB NumPy array
+request.state = [joint_positions.astype(np.float32)]
+request.instruction = "Pick up the cube."
+
+actions = policy.run(request).actions[0].to_numpy()  # [horizon, action_dim]
+```
+
+</CodeTab>
+</CodeTabs>
+
+模型會就地讀取影像。請依編譯時的攝影機順序傳入 `uint8` HWC RGB 張量。`Tensor::from_cv_mat_view(..., RGB)`、NumPy 陣列以及位於 EV74 記憶體的張量都不會被複製。`ImageList` 中的 `cv::Mat` 會被視為 BGR 並轉換為 RGB，因此會產生複製。空的 `Tensor` 表示選用的攝影機不存在。在 `run()` 返回之前，請勿變更請求中的張量。在 Python 中，`state`、`tokens` 與 `noise` 會在設定時複製，`images` 則保留對您陣列的參照。
+
+`state` 包含 `Float32` 張量，其值串接後須依照編譯時的狀態順序。`noise` 為選用：傳入 `Float32` 張量 `[horizon, action lanes]` 即可取代模型取樣的雜訊，例如用來重現參考執行結果。
+
+當 LeRobot 等框架已使用其儲存的處理器完成 token 化與正規化時，請設定 `model_coordinates = true`。此時狀態、`tokens`（`Int32` token ID，僅限有效 ID）與動作皆為正規化後的模型座標。若未提供 `tokens`，模型會將 `instruction` token 化。
+
+當請求與已編譯的模型不符時，`run()` 會引發 `std::invalid_argument`（Python 中為 `ValueError`）；當模型產生非有限值的動作時，則會引發 `std::runtime_error`。`clear_caches()` 會捨棄模型在請求之間保留的狀態。
+
 ## 將 GenAI 整合到圖中
 
 對大多數 GenAI 應用程式而言，直接呼叫 `run()` / `stream()` 是最短路徑。當 GenAI 是較大 Neat 圖中的一個階段時，請使用公開的 Graph 片段：
 
 - `genai::graphs::VisionLanguage(...)`
 - `genai::graphs::SpeechTranscriber(...)`
+- `genai::graphs::VisionLanguageAction(...)`
 
 這些片段透過具名圖端點公開 GenAI 階段，因此您可以將它們與 Neat 剩餘部分使用的相同 `Graph` 和 `Run` 模型組合。
 
@@ -373,6 +427,8 @@ fragment = neat.genai.graphs.vision_language(model, options, "vlm")
 
 </CodeTab>
 </CodeTabs>
+
+`graphs::VisionLanguageAction(model)`（Python 中為 `neat.genai.graphs.vision_language_action`）接受 `images`、`state` 與 `instruction`，並輸出 `actions` 與 `error`。請將攝影機連接到 `images`，以單一張量或依編譯時攝影機順序排列的 TensorSet 傳入。每個 `state` 樣本都會以最新的 `images` 與 `instruction` 樣本執行策略，並輸出一個帶有該狀態樣本畫格 ID 的 `actions` 張量。此片段會保留最新到達的影像，且不檢查其時效，因此影像的輸入頻率應至少與狀態相同。此片段沒有雜訊輸入，因此模型會自行取樣雜訊，每次執行的動作都不同；若需要可重現的動作，請以 `noise` 呼叫 `run()`。
 
 ## 請求規則
 

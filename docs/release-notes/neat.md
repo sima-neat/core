@@ -23,6 +23,10 @@ Release notes for the SiMa.ai Neat Library.
 
 - `UsbCameraInput` captures uncompressed YUYV modes. Set `UsbCameraInputOptions::format` to `UsbCameraFormat::YUYV`; `usb_camera_info()` checks the exact mode and returns the camera's color matrix, range and colorimetry. Pass them to `PreprocOptions::input_color` to run a model on the frames, and to `ColorConvertOptions::input_colorimetry` to convert them to NV12 for H.264. `SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` refuses any CPU conversion in front of the encoder. MJPEG stays the default. See [Use a USB Camera](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv).
 
+### Robot policies {#v070-vla}
+
+- New `genai::VisionLanguageActionModel` (`pyneat.VisionLanguageActionModel`) runs vision-language-action robot policies compiled by LLiMa: camera images, robot state and an instruction in, a chunk of actions out. Images are read in place, including NumPy arrays and EV74 tensors. `genai::graphs::VisionLanguageAction` composes a policy into a `Graph`. `GenAIModel` reports the new `GenAITask::VisionLanguageAction` task but does not run it, and `GenAIServer` refuses VLA models. A model directory must contain exactly one of `vlm_config.json`, `whisper_config.json` or `vla_config.json`. An ASR build tree whose runtime files sit under `sima_files/` now loads from its root, as LLM and VLM build trees already do. See [Run a robot policy](/develop-apps/development-workflow/genai-model/direct-api#run-a-robot-policy).
+
 ### Deprecations {#v070-deprecations}
 
 - `RunAdvancedOptions::prepare_output_cpu_visible` is deprecated in C++ and PyNeat and will be removed in 1.0. Leave it unset. Core handles CPU visibility when mapping output tensors.
