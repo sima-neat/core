@@ -21,9 +21,12 @@ slug: /develop-apps/development-workflow/genai-model/genai-server
 
 int main() {
   simaai::neat::genai::GenAIServer server;
+  simaai::neat::genai::GenAIModelOptions llm_options;
+  llm_options.max_cache_slots = 4;
   server.add_model(
       "/media/nvme/llima/models/Qwen3-4B-Instruct-2507-GPTQ-a16w4",
-      "llm");
+      "llm",
+      llm_options);
   server.add_model(
       "/media/nvme/llima/models/Qwen3-VL-4B-Instruct-GPTQ-a16w4",
       "vlm");
@@ -38,9 +41,12 @@ int main() {
 import pyneat as neat
 
 server = neat.genai.GenAIServer()
+llm_options = neat.genai.GenAIModelOptions()
+llm_options.max_cache_slots = 4
 server.add_model(
     "/media/nvme/llima/models/Qwen3-4B-Instruct-2507-GPTQ-a16w4",
     "llm",
+    llm_options,
 )
 server.add_model(
     "/media/nvme/llima/models/Qwen3-VL-4B-Instruct-GPTQ-a16w4",
@@ -98,6 +104,8 @@ curl http://<modalix-ip>:9998/v1/models
 | `POST` | `/stop` | 取消一個模型或所有模型的活動串流。 |
 | `POST` | `/set_lora` | 啟用或替換動態 LoRA 調整器。 |
 | `POST` | `/unset_lora` | 將動態調整的模型恢復到其基準權重。 |
+| `POST` | `/remove_cache` | 啟用快取管理時，釋放一個快取 ID。 |
+| `POST` | `/clear_caches` | 啟用快取管理時，釋放該模型的所有快取 ID。 |
 
 相容性別名 `/audio/transcriptions` 和 `/audio/translations` 也可以接受。 建議在新客戶端中使用 `/v1/audio/...` 路由。
 
@@ -127,7 +135,22 @@ curl http://<modalix-ip>:9998/v1/chat/completions \
 
 對於 VLM 請求，OpenAI 對話 `image_url` 內容部分必須包含一個 base64 資料 URI，例如 `data:image/jpeg;base64,...`。影像解碼需要一個具有 OpenCV 支援的 Neat 版本。
 
-若提示在已編譯的上下文中未留下回覆空間，會傳回 `context_length_exceeded`（HTTP 400；若串流已開始，則傳回 SSE 錯誤）。達到上下文或輸出詞元上限時，會傳回 `finish_reason: "length"`；正常完成則傳回 `"stop"`。對話記錄會保留。
+若提示未留下回覆空間，會傳回 `context_length_exceeded`（HTTP 400，若串流已開始則傳回 SSE 錯誤）。生成達到上下文或輸出詞元上限時，會傳回 `finish_reason: "length"`。正常完成會傳回 `"stop"`。每個聊天請求都要傳送完整的訊息記錄。
+
+## 重複使用提示詞上下文
+
+在 OpenAI 或 Ollama 相容的生成請求中，將 `"cache_id": "navigation"` 放在與 `model` 相同的層級。同一個上下文請重複使用該 ID。省略 `cache_id` 或將其設為 `null` 時，會使用未命名的上下文，也計入模型的 `max_cache_slots` 上限。預設上限為一個槽位。伺服器會保留 ID 指派，直到釋放為止。
+
+非串流的生成回應包含 `cache_created`。OpenAI 回應傳回 `usage.cached_prompt_tokens`，Ollama 回應則在頂層傳回 `cached_prompt_tokens`。兩種格式都會在串流最後一個區塊的頂層傳回 `cache_created` 和 `cached_prompt_tokens`。
+
+設定 `GenAIServerOptions.enable_cache_management` 以啟用以下路由。
+
+| 路由 | 必填 JSON 欄位 | 動作 |
+| --- | --- | --- |
+| `POST /remove_cache` | `model`、`cache_id` | 釋放一個 ID。 |
+| `POST /clear_caches` | `model` | 釋放該模型的所有 ID。 |
+
+應用程式也可呼叫 `server.remove_cache(served_name, cache_id)`、`server.clear_caches(served_name)` 和 `server.cache_count(served_name)`。同一個 `GenAIModel` 的別名共用槽位，啟動暖機會保留現有指派。
 
 ## 與 Ollama 相容的請求
 
@@ -223,6 +246,8 @@ curl http://<modalix-ip>:9998/stop \
 
 省略 `model` 以取消所有正在進行的串流。這個 HTTP 路由會取消正在進行的串流生成；它不會取消同步請求，也不會停止伺服器程序。從擁有應用程式中呼叫 `server.stop()`，以停止使用 `server.start()` 啟動的伺服器。
 
+取消 OpenAI 相容的聊天或文字補全串流時，會先傳送 `request_cancelled` 錯誤事件，再傳送 `[DONE]`。
+
 ## LoRA 轉接器切換
 
 對於使用 LLiMa 的 `LORA_BRANCH` 模式編譯的模型，請從模型的 `npy_files/<adapter-name>` 目錄中啟用一個轉接器：
@@ -245,9 +270,13 @@ curl http://<modalix-ip>:9998/unset_lora \
 
 ## 錯誤
 
-明確的端點驗證失敗會傳回 HTTP 400，包括缺少 `model`、無效的工具設定、不相容的模型功能，或缺少多部分音訊 `file`。未知的已部署模型會傳回 HTTP 404。在建立回應串流之前，在解析請求或執行模型時發生的例外狀況會傳回 HTTP 500。
+- 輸入無效（例如缺少 `model` 或音訊 `file`）時傳回 HTTP 400。生成請求中的 `cache_id` 必須是非空字串或 `null`。
+- 要求未知的服務模型時傳回 HTTP 404。
+- 模型忙碌時要求管理快取會傳回 HTTP 409。
+- 所有槽位已指派時，要求新快取 ID 的非串流請求會傳回 HTTP 429，錯誤型別為 `cache_capacity_error`。
+- 串流開始前，其他剖析或執行錯誤會傳回 HTTP 500。
 
-在開始串流之前，失敗會使用 JSON 封裝 `{"error":{"message":"...","type":"invalid_request_error"}}`。在開始串流回應後，失敗會以端點的 SSE 或 NDJSON 串流形式發出，而不是變更 HTTP 狀態。
+串流開始前會以 JSON 封裝傳回錯誤，例如 `{"error":{"message":"...","type":"invalid_request_error"}}`。串流開始後，錯誤會透過端點的 SSE 或 NDJSON 串流傳送。快取容量已滿時，OpenAI 相容串流會傳送型別為 `cache_capacity_error` 的 SSE 錯誤，並以 `[DONE]` 結束。Ollama 相容串流則將 `code` 設為 `cache_capacity_error` 後結束。
 
 ## 後續步驟
 
