@@ -304,7 +304,7 @@ SimaDecode(MJPEG)`를 사용합니다.
 | 라이브 MIPI/libcamera 카메라 | `nodes::CameraInput(...)` / `pyneat.nodes.camera_input(...)` | `width`, `height`, `framerate_num`, `format`; 선택 사항 `camera_name` | `allow_cpu_fallback`, 큐 필드, `buffer_name` |
 | 라이브 RTSP 인코딩된 H.264, H.265 또는 MJPEG 스트림 | `nodes::groups::RtspEncodedInput(...)` / `pyneat.groups.rtsp_encoded_input(...)` | `url`, H.264가 아닌 경우 `codec` | `source_fps`, `latency_ms`, `tcp`, `drop_on_latency`, `buffer_mode`, RTP 페이로드 유형 |
 | 라이브 RTSP 디코딩된 H.264, H.265 또는 MJPEG 스트림 | `nodes::groups::RtspDecodedInput(...)` / `pyneat.groups.rtsp_decoded_input(...)` | `url`, H.264가 아닌 경우 `codec` | `source_fps`, `latency_ms`, `tcp`, `drop_on_latency`, `buffer_mode`, 디코딩된 너비/높이, `out_format`, `output_caps` |
-| HTTP 멀티파트 MJPEG 스트림 | `nodes::groups::HttpMjpegDecodedInput(...)` / `pyneat.groups.http_mjpeg_decoded_input(...)` | `url` | `out_format`, `decoder_next_element`, 디코딩된 너비/높이/FPS, `output_caps` |
+| HTTP 멀티파트 MJPEG 스트림 | `nodes::groups::HttpMjpegDecodedInput(...)` / `pyneat.groups.http_mjpeg_decoded_input(...)` | `url`, `source_fps` | `out_format`, `decoder_next_element`, 디코딩된 너비/높이/FPS, `output_caps` |
 | 원시 또는 인코딩된 H.264/H.265/MJPEG 비디오 출력 | `nodes::groups::VideoSender(...)` / `pyneat.groups.video_sender(...)` | `VideoSenderOptions::FromRaw(encode_options)` 또는 `Passthrough(codec)` | `host`, `channel`, `video_port_base`, 인코더/RTP 옵션 |
 | RTP/H.264 over UDP 출력 | `nodes::groups::UdpH264OutputGroup(...)` / `pyneat.groups.udp_h264_output_group(...)` | 기본값이 올바르지 않은 경우 대상 호스트/포트 | `h264_caps`, `payload_type`, `config_interval` |
 

@@ -102,6 +102,7 @@
 
 #if defined(SIMA_WITH_OPENCV)
 #include <opencv2/core.hpp>
+#include <opencv2/imgproc.hpp>
 #endif
 
 #include <cstddef>
@@ -446,6 +447,10 @@ void warn_use_telemetry_monitor(const char* api) {
   }
 }
 
+constexpr char kPrepareOutputCpuVisibleDeprecation[] =
+    "RunAdvancedOptions.prepare_output_cpu_visible is deprecated in 0.7 and will be removed "
+    "in 1.0. Leave it unset. Mapping output tensors handles CPU visibility.";
+
 void warn_deprecated_h264_decode_python() {
   const char* msg = "pyneat.nodes.h264_decode is deprecated; use pyneat.nodes.sima_decode with "
                     "SimaDecodeOptions.type = SimaDecodeType.H264";
@@ -676,6 +681,10 @@ void delete_dlpack_managed(DLManagedTensor* managed) {
 PyObject* tensor_to_dlpack_capsule(const Tensor& input) {
   if (input.has_tiled_storage())
     throw std::runtime_error("__dlpack__: tiled storage requires explicit detessellation");
+  // Judge the view against its own storage before any transfer: a mapper may expose more bytes
+  // than the segment assigned to the tensor.
+  if (const char* error = simaai::neat::pipeline_internal::dense_storage_bounds_error(input))
+    throw std::runtime_error(std::string("__dlpack__: ") + error);
   const Tensor source_pin = input;
   Tensor tensor = source_pin;
   if (tensor.device.type != DeviceType::CPU) {
@@ -701,6 +710,16 @@ PyObject* tensor_to_dlpack_capsule(const Tensor& input) {
     }
   }
 
+  if (!tensor.strides_bytes.empty() && tensor.strides_bytes.size() != tensor.shape.size())
+    throw std::runtime_error("__dlpack__: tensor strides rank differs from shape rank");
+  bool has_elements = true;
+  for (int64_t dim : tensor.shape) {
+    if (dim < 0)
+      throw std::runtime_error("__dlpack__: tensor shape has a negative dimension");
+    if (dim == 0)
+      has_elements = false;
+  }
+
   auto owner = std::make_unique<DlpackExportOwner>();
   owner->tensor = std::move(tensor);
   {
@@ -709,6 +728,11 @@ PyObject* tensor_to_dlpack_capsule(const Tensor& input) {
   }
   if (!owner->mapping.data)
     throw std::runtime_error("tensor mapping failed");
+  if (has_elements) {
+    const std::size_t span = span_bytes(owner->tensor.shape, owner->tensor.strides_bytes, elem);
+    if (span > owner->mapping.size_bytes)
+      throw std::runtime_error("__dlpack__: tensor view exceeds its storage mapping");
+  }
 
   owner->shape = owner->tensor.shape;
   owner->strides_elems.clear();
@@ -798,13 +822,22 @@ Tensor tensor_from_dlpack_capsule_obj(PyObject* capsule_obj, bool copy,
 
   if (managed->dl_tensor.strides) {
     out.strides_bytes.assign(ndim, 0);
-    for (std::size_t i = 0; i < ndim; ++i) {
+    for (std::size_t i = ndim; i-- > 0;) {
       const int64_t stride_elems = managed->dl_tensor.strides[i];
       if (stride_elems < 0)
         throw std::runtime_error("negative DLPack strides are not supported");
       std::size_t bytes = 0;
       if (!checked_mul(static_cast<std::size_t>(stride_elems), elem, &bytes)) {
         throw std::runtime_error("stride conversion overflow");
+      }
+      // A size-1 axis never moves the address, and NumPy exports stride 0 for x[None]. Tensor
+      // validation rejects zero strides, so pack it just outside the next axis.
+      if (bytes == 0 && out.shape[i] == 1) {
+        bytes = elem;
+        if (i + 1 < ndim && !checked_mul(static_cast<std::size_t>(out.strides_bytes[i + 1]),
+                                         static_cast<std::size_t>(out.shape[i + 1]), &bytes)) {
+          throw std::runtime_error("stride conversion overflow");
+        }
       }
       out.strides_bytes[i] = static_cast<int64_t>(bytes);
     }
@@ -1114,7 +1147,7 @@ std::vector<int64_t> contiguous_uint8_image_strides(const std::vector<int64_t>& 
 }
 
 PythonPreprocImageBatch
-python_preproc_images_to_cv_mats(const nb::object& images,
+python_preproc_images_to_cv_mats(const nb::object& images, const simaai::neat::Model& model,
                                  const std::optional<ImageSpec::PixelFormat>& image_format,
                                  bool copy) {
   PythonPreprocImageBatch batch;
@@ -1127,6 +1160,7 @@ python_preproc_images_to_cv_mats(const nb::object& images,
   batch.mappings.reserve(batch.tensors.size());
   batch.mats.reserve(batch.tensors.size());
 
+  const auto expected = model.resolved_preprocess_plan().effective.color_convert.input_format;
   for (Tensor& tensor : batch.tensors) {
     tensor = tensor.to_cpu_if_needed();
     if (!tensor.is_dense()) {
@@ -1194,8 +1228,17 @@ python_preproc_images_to_cv_mats(const nb::object& images,
 
     auto* data = static_cast<std::uint8_t*>(mapping.data);
     batch.mappings.push_back(std::move(mapping));
-    batch.mats.emplace_back(height, width, CV_8UC(channels), data,
-                            static_cast<std::size_t>(final_row_stride));
+    cv::Mat view(height, width, CV_8UC(channels), data, static_cast<std::size_t>(final_row_stride));
+    const auto format =
+        tensor.semantic.image ? tensor.semantic.image->format : ImageSpec::PixelFormat::UNKNOWN;
+    using Color = simaai::neat::PreprocessColorFormat;
+    if (channels == 3 && ((format == ImageSpec::PixelFormat::RGB &&
+                           (expected == Color::Auto || expected == Color::BGR)) ||
+                          (format == ImageSpec::PixelFormat::BGR && expected == Color::RGB))) {
+      cv::cvtColor(view, batch.mats.emplace_back(), cv::COLOR_BGR2RGB);
+    } else {
+      batch.mats.push_back(std::move(view));
+    }
   }
 
   return batch;
@@ -1207,7 +1250,8 @@ TensorList python_stage_preproc(const nb::object& images, const simaai::neat::Mo
                                 const std::optional<ImageSpec::PixelFormat>& image_format,
                                 bool copy) {
 #if defined(SIMA_WITH_OPENCV)
-  PythonPreprocImageBatch batch = python_preproc_images_to_cv_mats(images, image_format, copy);
+  PythonPreprocImageBatch batch =
+      python_preproc_images_to_cv_mats(images, model, image_format, copy);
   TensorList out;
   {
     nb::gil_scoped_release release;
@@ -2172,6 +2216,13 @@ NB_MODULE(_pyneat_core, m) {
       .value("Transcribe", simaai::neat::genai::ASRTask::Transcribe)
       .value("Translate", simaai::neat::genai::ASRTask::Translate);
 
+  nb::exception<simaai::neat::genai::CacheCapacityError>(m, "CacheCapacityError",
+                                                         PyExc_RuntimeError);
+
+  nb::class_<simaai::neat::genai::GenAIModelOptions>(m, "GenAIModelOptions")
+      .def(nb::init<>())
+      .def_rw("max_cache_slots", &simaai::neat::genai::GenAIModelOptions::max_cache_slots);
+
   nb::class_<simaai::neat::genai::ImageList>(m, "ImageList")
       .def(nb::init<>())
       .def(nb::init<std::vector<Tensor>>(), "images"_a)
@@ -2214,6 +2265,8 @@ NB_MODULE(_pyneat_core, m) {
   nb::class_<simaai::neat::genai::GenerationMetrics>(m, "GenerationMetrics")
       .def(nb::init<>())
       .def_rw("generated_tokens", &simaai::neat::genai::GenerationMetrics::generated_tokens)
+      .def_rw("cached_prompt_tokens", &simaai::neat::genai::GenerationMetrics::cached_prompt_tokens)
+      .def_rw("cache_created", &simaai::neat::genai::GenerationMetrics::cache_created)
       .def_rw("time_to_first_token_s",
               &simaai::neat::genai::GenerationMetrics::time_to_first_token_s)
       .def_rw("tokens_per_second", &simaai::neat::genai::GenerationMetrics::tokens_per_second);
@@ -2222,6 +2275,8 @@ NB_MODULE(_pyneat_core, m) {
       .def(nb::init<>())
       .def_rw("prompt", &simaai::neat::genai::GenerationRequest::prompt)
       .def_rw("system_prompt", &simaai::neat::genai::GenerationRequest::system_prompt)
+      .def_rw("cache_id", &simaai::neat::genai::GenerationRequest::cache_id,
+              nb::for_setter(nb::arg("cache_id").none()))
       .def_rw("messages", &simaai::neat::genai::GenerationRequest::messages)
       .def_prop_rw(
           "images",
@@ -2317,12 +2372,20 @@ NB_MODULE(_pyneat_core, m) {
 
   nb::class_<simaai::neat::genai::VisionLanguageModel>(m, "VisionLanguageModel")
       .def(nb::init<std::filesystem::path>(), "model_dir"_a)
+      .def(nb::init<std::filesystem::path, simaai::neat::genai::GenAIModelOptions>(), "model_dir"_a,
+           "options"_a)
       .def("accepts_image", &simaai::neat::genai::VisionLanguageModel::accepts_image)
       .def("model_id", &simaai::neat::genai::VisionLanguageModel::model_id)
       .def("set_lora", &simaai::neat::genai::VisionLanguageModel::set_lora, "adapter_name"_a,
            nb::call_guard<nb::gil_scoped_release>())
       .def("unset_lora", &simaai::neat::genai::VisionLanguageModel::unset_lora,
            nb::call_guard<nb::gil_scoped_release>())
+      .def("cache_count", &simaai::neat::genai::VisionLanguageModel::cache_count)
+      .def("remove_cache", &simaai::neat::genai::VisionLanguageModel::remove_cache, "cache_id"_a,
+           nb::call_guard<nb::gil_scoped_release>())
+      .def("clear_caches", &simaai::neat::genai::VisionLanguageModel::clear_caches,
+           nb::call_guard<nb::gil_scoped_release>())
+      .def("cache_bytes_per_slot", &simaai::neat::genai::VisionLanguageModel::cache_bytes_per_slot)
       .def("cached_image_count", &simaai::neat::genai::VisionLanguageModel::cached_image_count)
       .def(
           "encode",
@@ -2348,6 +2411,8 @@ NB_MODULE(_pyneat_core, m) {
 
   nb::class_<simaai::neat::genai::GenAIModel>(m, "GenAIModel")
       .def(nb::init<std::filesystem::path>(), "model_dir"_a)
+      .def(nb::init<std::filesystem::path, simaai::neat::genai::GenAIModelOptions>(), "model_dir"_a,
+           "options"_a)
       .def("task", &simaai::neat::genai::GenAIModel::task)
       .def("accepts_text", &simaai::neat::genai::GenAIModel::accepts_text)
       .def("accepts_image", &simaai::neat::genai::GenAIModel::accepts_image)
@@ -2357,6 +2422,12 @@ NB_MODULE(_pyneat_core, m) {
            nb::call_guard<nb::gil_scoped_release>())
       .def("unset_lora", &simaai::neat::genai::GenAIModel::unset_lora,
            nb::call_guard<nb::gil_scoped_release>())
+      .def("cache_count", &simaai::neat::genai::GenAIModel::cache_count)
+      .def("remove_cache", &simaai::neat::genai::GenAIModel::remove_cache, "cache_id"_a,
+           nb::call_guard<nb::gil_scoped_release>())
+      .def("clear_caches", &simaai::neat::genai::GenAIModel::clear_caches,
+           nb::call_guard<nb::gil_scoped_release>())
+      .def("cache_bytes_per_slot", &simaai::neat::genai::GenAIModel::cache_bytes_per_slot)
       .def("run", &simaai::neat::genai::GenAIModel::run, "request"_a,
            nb::call_guard<nb::gil_scoped_release>())
       .def("stream", &simaai::neat::genai::GenAIModel::stream, "request"_a,
@@ -2365,7 +2436,9 @@ NB_MODULE(_pyneat_core, m) {
   nb::class_<simaai::neat::genai::GenAIServerOptions>(m, "GenAIServerOptions")
       .def(nb::init<>())
       .def_rw("host", &simaai::neat::genai::GenAIServerOptions::host)
-      .def_rw("port", &simaai::neat::genai::GenAIServerOptions::port);
+      .def_rw("port", &simaai::neat::genai::GenAIServerOptions::port)
+      .def_rw("enable_cache_management",
+              &simaai::neat::genai::GenAIServerOptions::enable_cache_management);
 
   nb::class_<simaai::neat::genai::GenAIServer>(m, "GenAIServer")
       .def(nb::init<simaai::neat::genai::GenAIServerOptions>(),
@@ -2381,8 +2454,20 @@ NB_MODULE(_pyneat_core, m) {
           [](simaai::neat::genai::GenAIServer& server, const std::filesystem::path& model_dir,
              const std::string& served_name) { return server.add_model(model_dir, served_name); },
           "model_dir"_a, "served_name"_a)
+      .def(
+          "add_model",
+          [](simaai::neat::genai::GenAIServer& server, const std::filesystem::path& model_dir,
+             const std::string& served_name, simaai::neat::genai::GenAIModelOptions model_options) {
+            return server.add_model(model_dir, served_name, model_options);
+          },
+          "model_dir"_a, "served_name"_a, "model_options"_a)
       .def("remove_model", &simaai::neat::genai::GenAIServer::remove_model, "served_name"_a)
       .def("model_names", &simaai::neat::genai::GenAIServer::model_names)
+      .def("cache_count", &simaai::neat::genai::GenAIServer::cache_count, "served_name"_a)
+      .def("remove_cache", &simaai::neat::genai::GenAIServer::remove_cache, "served_name"_a,
+           "cache_id"_a, nb::call_guard<nb::gil_scoped_release>())
+      .def("clear_caches", &simaai::neat::genai::GenAIServer::clear_caches, "served_name"_a,
+           nb::call_guard<nb::gil_scoped_release>())
       .def("start", &simaai::neat::genai::GenAIServer::start,
            nb::call_guard<nb::gil_scoped_release>())
       .def("stop", &simaai::neat::genai::GenAIServer::stop,
@@ -2391,6 +2476,8 @@ NB_MODULE(_pyneat_core, m) {
   nb::module_ genai_mod = m.def_submodule("genai", "Generative AI aliases and helpers");
   genai_mod.attr("GenAITask") = m.attr("GenAITask");
   genai_mod.attr("ASRTask") = m.attr("ASRTask");
+  genai_mod.attr("CacheCapacityError") = m.attr("CacheCapacityError");
+  genai_mod.attr("GenAIModelOptions") = m.attr("GenAIModelOptions");
   genai_mod.attr("ImageList") = m.attr("ImageList");
   genai_mod.attr("ChatMessage") = m.attr("ChatMessage");
   genai_mod.attr("GenerationMetrics") = m.attr("GenerationMetrics");
@@ -2507,7 +2594,17 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("copy_input", &RunAdvancedOptions::copy_input)
       .def_rw("max_input_bytes", &RunAdvancedOptions::max_input_bytes)
       .def_rw("sync_num_buffers_override", &RunAdvancedOptions::sync_num_buffers_override)
-      .def_rw("prepare_output_cpu_visible", &RunAdvancedOptions::prepare_output_cpu_visible);
+      .def_prop_rw(
+          "prepare_output_cpu_visible",
+          [](const RunAdvancedOptions& opt) { return opt.prepare_output_cpu_visible; },
+          [](RunAdvancedOptions& opt, bool value) {
+            if (value && PyErr_WarnEx(PyExc_DeprecationWarning, kPrepareOutputCpuVisibleDeprecation,
+                                      1) < 0) {
+              throw nb::python_error();
+            }
+            opt.prepare_output_cpu_visible = value;
+          },
+          kPrepareOutputCpuVisibleDeprecation);
 
   nb::class_<PowerRailConfig>(m, "PowerRailConfig")
       .def(nb::init<>())
@@ -2670,9 +2767,12 @@ NB_MODULE(_pyneat_core, m) {
 
   nb::class_<MeasureOptions>(m, "MeasureOptions")
       .def(nb::init<>())
-      .def_rw("duration_ms", &MeasureOptions::duration_ms)
-      .def_rw("warmup_ms", &MeasureOptions::warmup_ms)
-      .def_rw("timeout_ms", &MeasureOptions::timeout_ms)
+      .def_rw("duration_ms", &MeasureOptions::duration_ms,
+              "Deprecated. Report metadata only. End measurement with `scope.stop`.")
+      .def_rw("warmup_ms", &MeasureOptions::warmup_ms,
+              "Deprecated. Report metadata only. Finish warmup before starting measurement.")
+      .def_rw("timeout_ms", &MeasureOptions::timeout_ms,
+              "Deprecated. Report metadata only. Set the timeout on each `pull` call.")
       .def_rw("include_plugin_latency", &MeasureOptions::include_plugin_latency,
               "Deprecated: plugin latency will be removed.")
       .def_rw("plugin_latency_source", &MeasureOptions::plugin_latency_source)
@@ -4881,8 +4981,17 @@ NB_MODULE(_pyneat_core, m) {
             return runner.push(tensors);
           },
           "input"_a, "copy"_a = false, "layout"_a = nb::none(), "image_format"_a = nb::none())
-      .def("pull", &simaai::neat::Model::Runner::pull, "timeout_ms"_a = -1,
-           nb::call_guard<nb::gil_scoped_release>())
+      .def(
+          "pull",
+          [](simaai::neat::Model::Runner& runner, int timeout_ms) -> std::optional<Sample> {
+            // Match Run.pull: a timeout or a closed pipeline is None, not an empty Sample.
+            Sample out = runner.pull(timeout_ms);
+            if (out.empty()) {
+              return std::nullopt;
+            }
+            return out;
+          },
+          "timeout_ms"_a = -1, nb::call_guard<nb::gil_scoped_release>())
       .def(
           "run",
           [](simaai::neat::Model::Runner& runner, nb::object input, int timeout_ms, bool copy,
@@ -5064,7 +5173,35 @@ NB_MODULE(_pyneat_core, m) {
   // Format string<->tag converters are caps/jargon utilities → advanced tier (S8).
   advanced_mod.def("format_tag_name", &simaai::neat::format_tag_name, "tag"_a);
   advanced_mod.def("format_tag_to_string", &simaai::neat::format_tag_to_string, "tag"_a);
-  advanced_mod.def("format_tag_from_string", &simaai::neat::format_tag_from_string, "value"_a);
+  // The C++ parser maps unknown names to Auto ("not set"); Python callers get an error instead.
+  advanced_mod.def(
+      "format_tag_from_string",
+      [format_type = nb::handle(m.attr("Format"))](const std::string& value) {
+        using simaai::neat::FormatTag;
+        const FormatTag tag = simaai::neat::format_tag_from_string(value);
+        // BoxDecode payload tags are caps metadata, outside the Python Format enum.
+        switch (tag) {
+        case FormatTag::BBOX_POSE:
+        case FormatTag::BBOX_SEGMENTATION:
+        case FormatTag::BBOX_SEGMENTATION_POSE:
+          return FormatTag::Auto;
+        default:
+          break;
+        }
+        if (tag != FormatTag::Auto || value.empty() ||
+            simaai::neat::upper_copy_ascii(value) == "AUTO") {
+          return tag;
+        }
+        std::string names;
+        for (nb::handle member : format_type) {
+          if (nb::cast<FormatTag>(member) != FormatTag::Auto) {
+            names += (names.empty() ? "" : ", ") + nb::cast<std::string>(member.attr("name"));
+          }
+        }
+        throw nb::value_error(
+            ("unknown format name '" + value + "'; accepted names: " + names).c_str());
+      },
+      "value"_a);
   advanced_mod.def("is_raw_video_format", &simaai::neat::is_raw_video_format, "tag"_a);
   advanced_mod.def("is_tensor_payload_format", &simaai::neat::is_tensor_payload_format, "tag"_a);
 
@@ -5716,6 +5853,7 @@ NB_MODULE(_pyneat_core, m) {
   m.attr("ERROR_PIPELINE_SHAPE") = simaai::neat::error_codes::kPipelineShape;
   m.attr("ERROR_CAPS") = simaai::neat::error_codes::kCaps;
   m.attr("ERROR_INPUT_SHAPE") = simaai::neat::error_codes::kInputShape;
+  m.attr("ERROR_SAMPLE_ATTRIBUTES") = simaai::neat::error_codes::kSampleAttributes;
   m.attr("ERROR_RUNTIME_ABI_MISMATCH") = simaai::neat::error_codes::kRuntimeAbiMismatch;
   m.attr("ERROR_GRAPH_ELEMENT_NAME") = simaai::neat::error_codes::kGraphElementName;
   m.attr("ERROR_MEDIA_CAPS") = simaai::neat::error_codes::kMediaCaps;

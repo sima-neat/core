@@ -1337,8 +1337,14 @@ void start_pipeline_push_thread(const std::shared_ptr<RunCore>& core, std::size_
           queued.edge_index < core->graph_execution().plan.edges.size() &&
           core->graph_execution().plan.edges[queued.edge_index].link_options.policy ==
               GraphLinkPolicy::RealtimeLatestByStream;
-      const bool pushed =
-          pipe.run_core && pipe.run_core->push_pipeline_sample(sample, !realtime_edge);
+      bool pushed = false;
+      try {
+        pushed = pipe.run_core && pipe.run_core->push_pipeline_sample(sample, !realtime_edge);
+      } catch (const NeatError& error) {
+        release_input_realtime_credits("pipeline-input-push-failed");
+        core->graph_request_stop(error);
+        return;
+      }
       pipe.transport.telemetry.push_thread_push_samples_calls.fetch_add(1,
                                                                         std::memory_order_relaxed);
       atomic_add_max(pipe.transport.telemetry.push_thread_push_samples_ns,
@@ -1388,7 +1394,7 @@ void start_pipeline_push_thread(const std::shared_ptr<RunCore>& core, std::size_
                        static_cast<int>(::getpid()));
           std::raise(SIGSTOP);
         }
-        core->graph_request_stop_from_pipeline(pipe.run_core, "GraphRun: pipeline push failed");
+        core->graph_request_stop_from_pipeline(pipe.run_core, pipe.transport.has_output);
         return;
       }
       if (!pipe.transport.has_output) {

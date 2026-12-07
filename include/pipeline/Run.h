@@ -109,13 +109,8 @@ struct RunAdvancedOptions {
   std::size_t max_input_bytes = 0; ///< Reject pushes larger than this many bytes (0 = no cap).
   int sync_num_buffers_override =
       -1; ///< Override the appsrc `num-buffers` for sync-mode runs (-1 = auto).
-  /**
-   * @brief Reserved compatibility hint for output CPU visibility.
-   *
-   * Runtime now acquires CPU visibility as part of each retained Tensor/GstMemory
-   * mapping. No separate eager synchronization is performed, regardless of this
-   * field. Keeping the field preserves the Run options layout for existing callers.
-   */
+  /// @deprecated Since 0.7. Leave this unset. Mapping output tensors handles CPU visibility.
+  /// This field will be removed in 1.0.
   bool prepare_output_cpu_visible = false;
 };
 
@@ -281,16 +276,19 @@ enum class MetricsTraceSource {
 };
 
 /**
- * @brief Options for framework-owned runtime measurement.
+ * @brief Options for observing an application-controlled push/pull interval.
  *
  * Default construction is the production-safe/customer path: public E2E latency and throughput
  * only.  It does not start plugin tracing, message tracing, graph queue probes, or measurement-
  * local power monitoring.
  */
 struct MeasureOptions {
-  int duration_ms = 10000; ///< Timed measurement window.
-  int warmup_ms = 1000;    ///< Warmup window excluded from latency/metrics results.
-  int timeout_ms = 5000;   ///< Per-output pull timeout.
+  /// @deprecated Report metadata only. End measurement with `MeasureScope::stop`.
+  int duration_ms = 10000;
+  /// @deprecated Report metadata only. Finish warmup before starting measurement.
+  int warmup_ms = 1000;
+  /// @deprecated Report metadata only. Set the timeout on each `pull` call.
+  int timeout_ms = 5000;
   /// Deprecated: capture per-plugin execution latency through LTTng. It will be removed.
   bool include_plugin_latency = false;
   /// Deprecated with `include_plugin_latency`: backend used for plugin execution latency.

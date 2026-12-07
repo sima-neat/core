@@ -6,6 +6,10 @@
 #include "nodes/groups/ModelGroups.h"
 #include "nodes/sima/SimaBoxDecode.h"
 #include "pipeline/BoxDecodeType.h"
+#include "pipeline/ErrorCodes.h"
+#include "nodes/io/Input.h"
+#include "nodes/common/Output.h"
+#include "pipeline/Graph.h"
 #include "pipeline/internal/contract/ContractCompiler.h"
 #include "pipeline/internal/contract/CompiledNodeContractQuery.h"
 #include "pipeline/internal/sima/ContractRender.h"
@@ -365,16 +369,8 @@ RUN_TEST(
 
       Model::Options mismatched_opt = base_opt;
       mismatched_opt.decode_type = BoxDecodeType::YoloV8;
-      Model mismatched_model(tar_path, mismatched_opt);
-      bool boxdecode_mismatch_rejected = false;
-      try {
-        (void)simaai::neat::nodes::SimaBoxDecode(mismatched_model, BoxDecodeType::YoloV8, 0.25,
-                                                 0.45, 100);
-      } catch (const std::exception&) {
-        boxdecode_mismatch_rejected = true;
-      }
-      require(boxdecode_mismatch_rejected,
-              "explicit BoxDecode must reject a detection decoder for a segmentation MPK contract");
+      require_neat_error([&] { (void)Model(tar_path, mismatched_opt); },
+                         error_codes::kPipelineShape, "BoxDecode");
 
       Model::Options model_opt = base_opt;
       model_opt.decode_type = BoxDecodeType::YoloV8Seg;
@@ -425,6 +421,21 @@ RUN_TEST(
 
       nodes.push_back(
           simaai::neat::nodes::SimaBoxDecode(model, BoxDecodeType::YoloV8Seg, 0.25, 0.45, 100));
+
+      Graph manual;
+      manual.add(simaai::neat::nodes::Input("in"));
+      for (const auto& node : nodes)
+        manual.add(node);
+      manual.add(
+          simaai::neat::nodes::SimaBoxDecode(model, BoxDecodeType::YoloV8Seg, 0.25, 0.45, 100));
+      manual.add(simaai::neat::nodes::Output("out"));
+      try {
+        manual.save(fixture.root_dir + "/ambiguous-route.json");
+        throw std::runtime_error("save accepted conflicting manual post nodes");
+      } catch (const std::runtime_error& error) {
+        require(std::string(error.what()).find("multiple manual post nodes") != std::string::npos,
+                "typed graph save must use the canonical manual route planner");
+      }
 
       pipeline_internal::sima::ManifestBuildDiagnostics diagnostics;
       const auto compiled = compile_node_contracts(nodes, ContractCompileInput{}, &diagnostics);

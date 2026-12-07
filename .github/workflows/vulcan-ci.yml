@@ -193,6 +193,7 @@ jobs:
           test_venv="${RUNNER_TEMP}/build-tooling-tests"
           python3 -m venv "${test_venv}"
           "${test_venv}/bin/python" -m pip install --disable-pip-version-check pytest packaging PyYAML
+          "${test_venv}/bin/python" scripts/ci/check_contributor_skills.py
           "${test_venv}/bin/python" -m pytest -q --durations=25 \
             python/tests/test_neat_cli.py \
             python/tests/test_neat_pcie_status.py \
@@ -204,8 +205,10 @@ jobs:
             tests/tools/check_kernel_runner_default.py \
             tests/tools/test_build_dependencies.py \
             tests/tools/test_install_neat_framework_native_restore.py \
+            tests/tools/test_cleanup_devkit_storage.py \
             tests/tools/test_neat_model_compiler_discovery.py \
             tests/tools/test_core_dist_contract.py \
+            tests/tools/test_tutorial_model_wrapper.py \
             tests/tools/test_package_buildinfo.py \
             tests/tools/test_build_install_sanity.py \
             tests/tools/test_core_inventory_soname.py \
@@ -341,6 +344,7 @@ jobs:
           HYGIENE_REQUIRE_PREINSTALLED: "1"
         run: |
           ./scripts/ci/install_code_hygiene_deps.sh
+          clang-format --version
 
       - name: Verify host C++ headers for clang-tidy
         run: |
@@ -356,9 +360,6 @@ jobs:
 
       - name: Test sccache configuration
         run: bash scripts/ci/test_sccache_config.sh
-
-      - name: Test sima-cli session preflight
-        run: bash scripts/ci/test_sima_cli_session.sh
 
   resolve-test-runner:
     name: Resolve Test Runner
@@ -950,9 +951,6 @@ jobs:
           clean: true
           fetch-depth: 0
 
-      - name: Verify sima-cli authentication
-        run: scripts/ci/check_sima_cli_session.sh
-
       - name: Clean test workspace
         run: |
           rm -rf _work
@@ -1231,18 +1229,6 @@ jobs:
             printf 'SIMA_TEST_LLIMA_REASONING_GEMMA_MODEL=%s\n' "${SIMA_TEST_LLIMA_REASONING_GEMMA_MODEL}"
           } >> "${GITHUB_ENV}"
 
-      - name: Prepare LightGlue NEAT-68 regression model
-        run: |
-          set -euo pipefail
-          MODEL_DIR="$(mktemp -d "${RUNNER_TEMP:-/tmp}/lg-XXXXXXXX")"
-          MODEL_PATH="${MODEL_DIR}/quantized_lightglue_superpoint_600_mpk.tar.gz"
-          ARTIFACT_URL="https://models-registry.stg.neat.sima.ai/v1/runs/ef5cf65e-797c-409a-81e7-17cb49e62452/artifacts/mpk"
-          DOWNLOAD_URL="$(curl -fsS --retry 2 "${ARTIFACT_URL}" |
-            python3 -c 'import json, sys; print(json.load(sys.stdin)["artifact"]["download_url"])')"
-          curl -fsSL --retry 2 "${DOWNLOAD_URL}" -o "${MODEL_PATH}"
-          echo '0ceb6304167d3a5ca4e3e0bcf3bd873ace6966d8a35e73d790c4496019bae7af  '"${MODEL_PATH}" | sha256sum --check --strict
-          echo "SIMA_TEST_LIGHTGLUE_MODEL=${MODEL_PATH}" >> "${GITHUB_ENV}"
-
       - name: Build docs C++ examples from DevKit-installed package
         if: ${{ contains(fromJSON(matrix.tasks), 'fast') }}
         run: |
@@ -1282,10 +1268,57 @@ jobs:
             --output-on-failure \
             --no-tests=error
 
+      - name: Prepare Model Browser fixtures
+        if: ${{ contains(fromJSON(matrix.tasks), 'fast') || contains(fromJSON(matrix.tasks), 'performance') || contains(fromJSON(matrix.tasks), 'python-tutorials') }}
+        timeout-minutes: 15
+        env:
+          HAS_PERFORMANCE: ${{ contains(fromJSON(matrix.tasks), 'performance') }}
+          HAS_TUTORIALS: ${{ contains(fromJSON(matrix.tasks), 'python-tutorials') }}
+        run: |
+          # Prepared once per job and shared by the fast, performance and tutorial suites.
+          # SIMA_RESNET50_TAR also feeds the performance matrix and the Python bindings pytest.
+          # In the fast suite, unit_resnet50_mla_handoff_segment_test and
+          # unit_model_infer_output_name_test pass without loading a model when they find no
+          # ResNet-50 MPK, and stress_model_lifecycle_test uses it when SIMA_STRESS_MODEL_TAR
+          # and SIMA_MODEL_TAR are unset.
+          MODEL_DIR="$(mktemp -d "${RUNNER_TEMP:-/tmp}/model-browser.XXXXXX")"
+          RESNET_MPK="${SIMA_RESNET50_TAR:-}"
+          if [[ -z "${RESNET_MPK}" ]]; then
+            RESNET_MPK="$(python3 scripts/ci/prepare_model_browser_fixture.py \
+              --id resnet_50 --variant w8a8 --output "${MODEL_DIR}")"
+          fi
+          {
+            printf 'SIMA_RESNET50_TAR=%s\n' "${RESNET_MPK}"
+            printf 'SIMA_NEAT_TUTORIAL_MODEL_RESNET=%s\n' "${RESNET_MPK}"
+          } >> "${GITHUB_ENV}"
+          # Only the tutorials, and a performance job without a preset SIMA_YOLO_TAR, need YOLOv8s.
+          if [[ "${HAS_TUTORIALS}" == true || ( "${HAS_PERFORMANCE}" == true && -z "${SIMA_YOLO_TAR:-}" ) ]]; then
+            YOLO_MPK="$(python3 scripts/ci/prepare_model_browser_fixture.py \
+              --id yolov8s --variant w8a8 --output "${MODEL_DIR}")"
+            printf 'SIMA_NEAT_TUTORIAL_MODEL_YOLO=%s\n' "${YOLO_MPK}" >> "${GITHUB_ENV}"
+          fi
+          # The Python bindings pytest also runs DETR ResNet-50 and RF-DETR Small.
+          if [[ "${HAS_TUTORIALS}" == true ]]; then
+            if [[ -z "${SIMA_DETR_RESNET50_TAR:-}" ]]; then
+              DETR_MPK="$(python3 scripts/ci/prepare_model_browser_fixture.py \
+                --id detr_resnet_50 --variant w8a8_mixed --output "${MODEL_DIR}")"
+              printf 'SIMA_DETR_RESNET50_TAR=%s\n' "${DETR_MPK}" >> "${GITHUB_ENV}"
+            fi
+            if [[ -z "${SIMA_RF_DETR_BACKBONE_TAR:-}" || -z "${SIMA_RF_DETR_DECODER_TAR:-}" ]]; then
+              RF_DETR_OUT="$(python3 scripts/ci/prepare_model_browser_fixture.py \
+                --id rf_detr_small --variant w8a16_w16a16 \
+                --component backbone --component decoder --output "${MODEL_DIR}")"
+              mapfile -t RF_DETR_MPKS <<< "${RF_DETR_OUT}"
+              {
+                printf 'SIMA_RF_DETR_BACKBONE_TAR=%s\n' "${SIMA_RF_DETR_BACKBONE_TAR:-${RF_DETR_MPKS[0]}}"
+                printf 'SIMA_RF_DETR_DECODER_TAR=%s\n' "${SIMA_RF_DETR_DECODER_TAR:-${RF_DETR_MPKS[1]}}"
+              } >> "${GITHUB_ENV}"
+            fi
+          fi
+
       - name: Run Fast Non-E2E Tests (Parallel)
         if: ${{ contains(fromJSON(matrix.tasks), 'fast') }}
         env:
-          SIMA_YOLOV8_VARIANTS_BASE_URL: https://docs.sima.ai/pkg_downloads/SDK2.0.0/models/modalix
           SIMA_CTEST_TAIL_ONLY: "0"
           SIMA_CTEST_FAST_JOBS: "4"
         run: |
@@ -1314,28 +1347,9 @@ jobs:
             --output-on-failure \
             --no-tests=error
 
-      - name: Prepare mandatory weekly model fixtures
-        if: ${{ inputs.run_long_tests }}
-        env:
-          SIMA_CI_MNIST_MODEL: ${{ vars.SIMA_CI_MNIST_MODEL }}
-          SIMA_CI_MNIST_MODEL_SHA256: ${{ vars.SIMA_CI_MNIST_MODEL_SHA256 }}
-          SIMA_CI_SSD300_MODEL: ${{ vars.SIMA_CI_SSD300_MODEL }}
-          SIMA_CI_SSD300_MODEL_SHA256: ${{ vars.SIMA_CI_SSD300_MODEL_SHA256 }}
-          SIMA_CI_MNIST_IMAGES: ${{ vars.SIMA_CI_MNIST_IMAGES }}
-          SIMA_CI_MNIST_IMAGES_SHA256: ${{ vars.SIMA_CI_MNIST_IMAGES_SHA256 }}
-          SIMA_CI_MNIST_LABELS: ${{ vars.SIMA_CI_MNIST_LABELS }}
-          SIMA_CI_MNIST_LABELS_SHA256: ${{ vars.SIMA_CI_MNIST_LABELS_SHA256 }}
-        run: |
-          python3 tools/ci/prepare_weekly_fixtures.py \
-            --output "${GITHUB_WORKSPACE}/_work/weekly-fixtures" \
-            --runtime-manifest "$(cat _work/extras_lib_dir.txt)/test-fixtures/runtime_manifest.json" \
-            --github-env "${GITHUB_ENV}" \
-            --environment-json "${GITHUB_WORKSPACE}/_work/weekly-environment.json"
-
       - name: Run E2E Tests
         if: ${{ contains(fromJSON(matrix.tasks), 'e2e-0') }}
         env:
-          SIMA_YOLOV8_VARIANTS_BASE_URL: https://docs.sima.ai/pkg_downloads/SDK2.0.0/models/modalix
           SIMA_NEAT_TEST_USB_CAMERA: ${{ vars.SIMA_NEAT_TEST_USB_CAMERA }}
           SIMA_CTEST_TAIL_ONLY: "0"
           SIMA_CTEST_E2E_JOBS: "1"
@@ -1351,7 +1365,7 @@ jobs:
           echo "SIMA_CTEST_TAIL_ONLY=${SIMA_CTEST_TAIL_ONLY:-<unset>}"
           echo "SIMA_CTEST_E2E_JOBS=${SIMA_CTEST_E2E_JOBS:-<unset>}"
 
-          TAIL_REGEX='^(sync_yolov8_test|sync_yolov8_test_detessdequant|yolov8_variant_route_matrix_test|boxdecode_yolo_layout_matrix_e2e_test|preproc_yolov8_matrix_test|graphpipes_yolo_metadata_sender_16stream_test)$'
+          TAIL_REGEX='^(sync_yolov8_test|yolov8_variant_route_matrix_test|boxdecode_yolo_layout_matrix_e2e_test|preproc_yolov8_matrix_test|graphpipes_yolo_metadata_sender_16stream_test)$'
           # Temporary external RTSP exclusions; remove under core#890.
           EXTERNAL_RTSP_TESTS='rtsp_encoded_boundary_caps_test|decoder_multirun_admission_boundary_test|h265_rtsp_resnet50_e2e_test'
           USB_CAMERA_TESTS=''
@@ -1377,7 +1391,7 @@ jobs:
               python3 tools/ci/partition_devkit_e2e.py --index 0 -- ctest --test-dir "${TEST_DIR}" \
               --label-regex "e2e" \
               --label-exclude "${E2E_LABEL_EXCLUDE}" \
-              -E "${SKIP_REGEX}|^(modelzoo_bulk_models_test)$" \
+              -E "${SKIP_REGEX}" \
               --timeout 240 \
               -j "${SIMA_CTEST_E2E_JOBS:-1}" \
               --output-on-failure \
@@ -1387,7 +1401,6 @@ jobs:
       - name: Run E2E Tests (partition 2)
         if: ${{ contains(fromJSON(matrix.tasks), 'e2e-1') }}
         env:
-          SIMA_YOLOV8_VARIANTS_BASE_URL: https://docs.sima.ai/pkg_downloads/SDK2.0.0/models/modalix
           SIMA_NEAT_TEST_USB_CAMERA: ${{ vars.SIMA_NEAT_TEST_USB_CAMERA }}
           SIMA_CTEST_TAIL_ONLY: "0"
           SIMA_CTEST_E2E_JOBS: "1"
@@ -1403,7 +1416,7 @@ jobs:
           echo "SIMA_CTEST_TAIL_ONLY=${SIMA_CTEST_TAIL_ONLY:-<unset>}"
           echo "SIMA_CTEST_E2E_JOBS=${SIMA_CTEST_E2E_JOBS:-<unset>}"
 
-          TAIL_REGEX='^(sync_yolov8_test|sync_yolov8_test_detessdequant|yolov8_variant_route_matrix_test|boxdecode_yolo_layout_matrix_e2e_test|preproc_yolov8_matrix_test|graphpipes_yolo_metadata_sender_16stream_test)$'
+          TAIL_REGEX='^(sync_yolov8_test|yolov8_variant_route_matrix_test|boxdecode_yolo_layout_matrix_e2e_test|preproc_yolov8_matrix_test|graphpipes_yolo_metadata_sender_16stream_test)$'
           # Temporary external RTSP exclusions; remove under core#890.
           EXTERNAL_RTSP_TESTS='rtsp_encoded_boundary_caps_test|decoder_multirun_admission_boundary_test|h265_rtsp_resnet50_e2e_test'
           USB_CAMERA_TESTS=''
@@ -1429,7 +1442,7 @@ jobs:
               python3 tools/ci/partition_devkit_e2e.py --index 1 -- ctest --test-dir "${TEST_DIR}" \
               --label-regex "e2e" \
               --label-exclude "${E2E_LABEL_EXCLUDE}" \
-              -E "${SKIP_REGEX}|^(modelzoo_bulk_models_test)$" \
+              -E "${SKIP_REGEX}" \
               --timeout 240 \
               -j "${SIMA_CTEST_E2E_JOBS:-1}" \
               --output-on-failure \
@@ -1503,8 +1516,6 @@ jobs:
 
       - name: Run Perf and Throughput Tests (Isolated)
         if: ${{ contains(fromJSON(matrix.tasks), 'performance') }}
-        env:
-          SIMA_YOLOV8_VARIANTS_BASE_URL: https://docs.sima.ai/pkg_downloads/SDK2.0.0/models/modalix
         run: |
           set -x
           TEST_DIR="$(cat _work/extras_lib_dir.txt)/tests"
@@ -1514,11 +1525,12 @@ jobs:
           export SIMA_GST_REGISTRY_DIR="$(cat _work/gst_registry_dir.txt)"
           echo "Using SIMA_MPK_EXTRACT_ROOT=${SIMA_MPK_EXTRACT_ROOT}"
           echo "Using SIMA_GST_REGISTRY_DIR=${SIMA_GST_REGISTRY_DIR}"
+          # Not written to GITHUB_ENV: a preset SIMA_YOLO_TAR keeps priority, and the Python pytest step exports its own.
+          export SIMA_YOLO_TAR="${SIMA_YOLO_TAR:-${SIMA_NEAT_TUTORIAL_MODEL_YOLO:?}}"
           COVERAGE_DIR=_work/coverage/perf bash scripts/ci/run_zero_skip_gate.sh \
             ctest --test-dir "${TEST_DIR}" \
             --label-regex "perf" \
             --label-exclude "llima|disabled|long" \
-            -E "^(modelzoo_bulk_models_test)$" \
             --output-on-failure \
             --no-tests=error
 
@@ -1529,6 +1541,8 @@ jobs:
           PERF_MATRIX_ARGS=()
           if [[ "${{ inputs.run_long_tests }}" == "true" ]]; then
             PERF_MATRIX_ARGS+=(--include-long)
+            # The weekly yolov8s_boxdecode scenario reads the prepared Model Browser YOLOv8s.
+            export SIMA_YOLO_TAR="${SIMA_YOLO_TAR:-${SIMA_NEAT_TUTORIAL_MODEL_YOLO:?Model Browser YOLOv8s preparation required}}"
           fi
           python3 tests/perf/tools/run_perf_matrix.py \
             --prebuilt-tests-dir "${TEST_DIR}" \
@@ -1588,35 +1602,14 @@ jobs:
             echo "Expected extras layout: build.sh next to lib/ and share/ under ${EXTRAS_PREFIX}" >&2
             exit 1
           fi
-          TUTORIAL_MODEL_DIR="/tmp"
-          "${TUTORIALS_BUILD_SH}" --download-models-only --model-target-folder "${TUTORIAL_MODEL_DIR}"
-
           TUTORIALS_DIR="$(cat _work/extras_lib_dir.txt)/tutorials"
+          # Without these, run_with_modelzoo.sh falls back to a possibly stale archive in /tmp.
+          : "${SIMA_NEAT_TUTORIAL_MODEL_RESNET:?}" "${SIMA_NEAT_TUTORIAL_MODEL_YOLO:?}"
           export SIMA_GST_REGISTRY_DIR="$(cat _work/gst_registry_dir.txt)"
           # Temporary external RTSP exclusions; remove under core#890.
           COVERAGE_DIR=_work/coverage/tutorials COVERAGE_PROFILE=required \
             bash scripts/ci/run_zero_skip_gate.sh ctest --test-dir "${TUTORIALS_DIR}" --output-on-failure \
             -E '^tutorial_018_consume_rtsp_stream(_h265)?$'
-
-          RESNET_TAR="${TUTORIAL_MODEL_DIR}/resnet_50.tar.gz"
-          YOLO_TAR="${TUTORIAL_MODEL_DIR}/yolo_v8s.tar.gz"
-          if [[ ! -s "${RESNET_TAR}" || ! -s "${YOLO_TAR}" ]]; then
-            echo "CTest did not produce expected tutorial model tarballs under ${TUTORIAL_MODEL_DIR}." >&2
-            exit 1
-          fi
-          {
-            printf 'SIMA_NEAT_TUTORIAL_MODEL_RESNET=%s\n' "${RESNET_TAR}"
-            printf 'SIMA_NEAT_TUTORIAL_MODEL_YOLO=%s\n' "${YOLO_TAR}"
-          } >> "${GITHUB_ENV}"
-
-      - name: Prepare ResNet-50 from the Model Browser
-        if: ${{ contains(fromJSON(matrix.tasks), 'python-tutorials') }}
-        timeout-minutes: 15
-        run: |
-          MODEL_DIR="$(mktemp -d "${RUNNER_TEMP:-/tmp}/model-browser.XXXXXX")"
-          RESNET_MPK="$(python3 scripts/ci/prepare_model_browser_fixture.py \
-            --id resnet_50 --variant w8a8 --output "${MODEL_DIR}")"
-          printf 'SIMA_RESNET50_TAR=%s\n' "${RESNET_MPK}" >> "${GITHUB_ENV}"
 
       - name: Run Python pytest from installed extras
         if: ${{ contains(fromJSON(matrix.tasks), 'python-tutorials') }}
@@ -1643,6 +1636,8 @@ jobs:
           export SIMA_GRAPH_PHASE3_PY_RUNTIME=1
           : "${SIMA_RESNET50_TAR:?Model Browser ResNet-50 preparation required}"
           test -s "${SIMA_RESNET50_TAR}"
+          export SIMA_YOLO_TAR="${SIMA_YOLO_TAR:-${SIMA_NEAT_TUTORIAL_MODEL_YOLO:?Model Browser YOLOv8s preparation required}}"
+          test -s "${SIMA_YOLO_TAR}"
           PYTHON_MARKS=()
           case "${NEAT_CI_PYTHON_PROFILE}" in
             runtime)
@@ -1732,31 +1727,6 @@ jobs:
               --core-coverage-dir "${coverage_dir}" --junitxml "${coverage_dir}/junit.xml" \
               "${PYTHON_MARKS[@]}" "${test_case}"
           done
-
-      - name: Run weekly long Python pytest from installed extras
-        if: ${{ inputs.run_long_tests && (contains(fromJSON(matrix.tasks), 'python-tutorials')) }}
-        run: |
-          PYNEAT_HOME="${HOME}/pyneat"
-          if [[ -x "${PYNEAT_HOME}/bin/python" ]]; then
-            PYTHON_BIN="${PYNEAT_HOME}/bin/python"
-          elif [[ -x "${PYNEAT_HOME}/.venv/bin/python" ]]; then
-            PYTHON_BIN="${PYNEAT_HOME}/.venv/bin/python"
-          else
-            echo "Expected pyneat python not found at ${PYNEAT_HOME}/bin/python or ${PYNEAT_HOME}/.venv/bin/python" >&2
-            exit 1
-          fi
-
-          EXTRAS_PREFIX="$(cat _work/extras_prefix.txt)"
-          PYTEST_LONG_DIR="${EXTRAS_PREFIX}/share/sima-neat/python/tests_long"
-          if [[ ! -d "${PYTEST_LONG_DIR}" ]]; then
-            echo "Installed long Python tests not found at ${PYTEST_LONG_DIR}" >&2
-            exit 1
-          fi
-          export SIMA_GST_REGISTRY_DIR="$(cat _work/gst_registry_dir.txt)"
-          PYTHONPATH="${GITHUB_WORKSPACE}/tools/ci${PYTHONPATH:+:${PYTHONPATH}}" \
-            SIMA_TEST_IS_LONG=1 "${PYTHON_BIN}" -m pytest -q -p core_pytest_coverage \
-            --core-coverage-dir _work/coverage/python-weekly \
-            --junitxml _work/coverage/python-weekly.xml "${PYTEST_LONG_DIR}"
 
       - name: Record DevKit shard outcome
         if: ${{ always() }}

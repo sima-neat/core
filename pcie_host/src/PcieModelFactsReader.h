@@ -20,6 +20,8 @@ struct PcieTensorFact {
   std::int64_t byte_offset = 0;
   std::size_t payload_offset = 0;
   std::vector<std::int64_t> transport_strides_bytes;
+  // MLA bindings may retain trailing carrier padding beyond the logical view.
+  std::size_t carrier_span_bytes = 0;
   std::size_t dense_offset = 0;
   std::optional<QuantParams> quant;
 };

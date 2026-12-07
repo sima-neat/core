@@ -8,8 +8,12 @@
 #include "internal/GraphBuildInternal.h"
 
 #include "nodes/common/EncodedCapsFixup.h"
+#include "nodes/common/MultipartJpegDemux.h"
+#include "nodes/io/HttpSource.h"
 #include "nodes/io/RTSPInput.h"
 #include "nodes/rtp/H264CapsFixup.h"
+#include "nodes/rtp/H264Depacketize.h"
+#include "nodes/rtp/H265Depacketize.h"
 #include "nodes/rtp/RTPJpegDepacketize.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/NeatError.h"
@@ -47,6 +51,7 @@
 #include <utility>
 #include <vector>
 
+#include <gst/rtp/gstrtppayloads.h>
 #include <gst/sdp/sdp.h>
 
 namespace simaai::neat {
@@ -982,6 +987,21 @@ static GstElement* parse_pipeline_or_throw(const BuildResult& build, const char*
       actual_by_name;
   actual_by_name.reserve(object_inventory.size());
   for (const auto& object : object_inventory) {
+    if (object.factory_name == "udpsink" &&
+        std::any_of(name_origins.begin(), name_origins.end(), [&](const auto& origin) {
+          return origin.node_kind == "UdpOutput" && origin.name == object.short_name;
+        })) {
+      pipeline_internal::GstSinkPtr sink(
+          gst_bin_get_by_name(GST_BIN(pipeline), object.short_name.c_str()));
+      g_autofree gchar* clients = nullptr;
+      g_autofree gchar* host = nullptr;
+      g_object_get(sink.get(), "clients", &clients, "host", &host, nullptr);
+      if (!clients || !*clients) {
+        session_build_throw_session_error_simple(
+            error_codes::kIoOpen, std::string("Cannot resolve UdpOutput.host '") + host + "'.",
+            "Check name resolution on the target and retry.", pipeline_string);
+      }
+    }
     if (!object.short_name.empty()) {
       actual_by_name[object.short_name].push_back(&object);
     }
@@ -1261,6 +1281,8 @@ struct EncodedCapsFixupCtx {
   std::string rtp_encoding_name;
   bool use_rtsp_sdp_fps = false;
   std::atomic<int> sdp_fps{0};
+  GstClockTime frame_interval = 0;
+  GstClockTime last_pts = GST_CLOCK_TIME_NONE;
   bool logged = false;
   bool missing_logged = false;
 };
@@ -2113,8 +2135,7 @@ static std::string find_rtsp_input_name_for_fixup(const std::vector<std::shared_
     if (!rtsp)
       continue;
     const int rendered_index = rendered_node_index(i, node_indices);
-    const auto names =
-        apply_name_transform(name_transform, nodes[i]->element_names(rendered_index));
+    const auto names = rendered_element_names(*nodes[i], rendered_index, name_transform);
     if (!names.empty())
       return names[0];
   }
@@ -2131,8 +2152,7 @@ find_h264_capsfilter_name_for_fixup(const std::vector<std::shared_ptr<Node>>& no
     if (nodes[i]->kind() != "H264Depacketize")
       continue;
     const int rendered_index = rendered_node_index(i, node_indices);
-    const auto names =
-        apply_name_transform(name_transform, nodes[i]->element_names(rendered_index));
+    const auto names = rendered_element_names(*nodes[i], rendered_index, name_transform);
     if (!names.empty())
       return names.back();
   }
@@ -2361,23 +2381,109 @@ static void rtsp_pad_removed(GstElement* src, GstPad* pad, gpointer /*user_data*
   rtsp_log_stats(src, ctx, "pad-removed");
 }
 
-static void attach_rtsp_debug(GstElement* pipeline, const std::vector<std::shared_ptr<Node>>& nodes,
-                              const NameTransform& name_transform,
-                              const std::vector<int>* node_indices = nullptr) {
-  if (!pipeline || !rtsp_stats_debug_enabled())
+struct RtspVideoFilter {
+  const char* codec;
+  int payload;
+};
+
+static std::optional<RtspVideoFilter> rtsp_video_filter(const Node* node) {
+  if (auto* h264 = dynamic_cast<const H264Depacketize*>(node))
+    return RtspVideoFilter{"H264", h264->payload_type()};
+  if (auto* h265 = dynamic_cast<const H265Depacketize*>(node))
+    return RtspVideoFilter{"H265", h265->payload_type()};
+  if (auto* jpeg = dynamic_cast<const RTPJpegDepacketize*>(node))
+    return RtspVideoFilter{"JPEG", jpeg->payload_type()};
+  return std::nullopt;
+}
+
+static void check_rtsp_video_sdp(GstElement* src, GstSDPMessage* sdp, gpointer data) {
+  const auto& requested = *static_cast<const RtspVideoFilter*>(data);
+  std::string offered;
+  for (guint i = 0; i < gst_sdp_message_medias_len(sdp); ++i) {
+    const auto* media = gst_sdp_message_get_media(sdp, i);
+    const char* media_type = gst_sdp_media_get_media(media);
+    if (!media_type || g_ascii_strcasecmp(media_type, "video") != 0)
+      continue;
+    if (gst_sdp_media_formats_len(media) == 0)
+      return;
+    for (guint j = 0; j < gst_sdp_media_formats_len(media); ++j) {
+      const char* format = gst_sdp_media_get_format(media, j);
+      guint64 payload;
+      if (!format || !g_ascii_string_to_unsigned(format, 10, 0, 127, &payload, nullptr))
+        return;
+      g_autoptr(GstCaps) caps = gst_sdp_media_get_caps_from_media(media, static_cast<int>(payload));
+      if (!caps || !gst_caps_get_size(caps))
+        return;
+      const GstStructure* offer = gst_caps_get_structure(caps, 0);
+      // RTPJpegDepacketize(26) selects static JPEG by payload and clock rate alone.
+      int clock_rate;
+      if (payload == GST_RTP_PAYLOAD_JPEG && requested.payload == GST_RTP_PAYLOAD_JPEG &&
+          g_str_equal(requested.codec, "JPEG") &&
+          gst_structure_get_int(offer, "clock-rate", &clock_rate) && clock_rate == 90000)
+        return;
+      const char* codec = gst_structure_get_string(offer, "encoding-name");
+      if (!codec && payload < 96) {
+        const auto* info = gst_rtp_payload_info_for_pt(static_cast<guint8>(payload));
+        if (info && g_strcmp0(info->media, "video") == 0)
+          codec = info->encoding_name;
+      }
+      if (!codec || !*codec)
+        return;
+      if (g_ascii_strcasecmp(codec, requested.codec) == 0 &&
+          (requested.payload <= 0 || static_cast<int>(payload) == requested.payload))
+        return;
+      if (!offered.empty())
+        offered += ", ";
+      offered += std::string(codec) + " payload_type=" + format;
+    }
+  }
+  if (offered.empty())
+    offered = "no video streams";
+  const auto want = std::string(requested.codec) + " payload_type=" +
+                    (requested.payload > 0 ? std::to_string(requested.payload) : "any");
+  GST_ELEMENT_ERROR_WITH_DETAILS(
+      src, CORE, NEGOTIATION, ("No matching RTSP video stream"), (nullptr),
+      ("neat-diagnostic-id", G_TYPE_STRING, "rtsp.video_caps_mismatch", "requested", G_TYPE_STRING,
+       want.c_str(), "offered", G_TYPE_STRING, offered.c_str(), nullptr));
+}
+
+static void attach_rtsp_diagnostics(GstElement* pipeline,
+                                    const std::vector<std::shared_ptr<Node>>& nodes,
+                                    const NameTransform& name_transform,
+                                    const std::vector<int>* node_indices = nullptr) {
+  if (!pipeline)
     return;
   for (size_t i = 0; i < nodes.size(); ++i) {
     const auto* rtsp = dynamic_cast<const RTSPInput*>(nodes[i].get());
     if (!rtsp)
       continue;
     const int rendered_index = rendered_node_index(i, node_indices);
-    const auto names =
-        apply_name_transform(name_transform, nodes[i]->element_names(rendered_index));
+    const auto names = rendered_element_names(*nodes[i], rendered_index, name_transform);
     if (names.empty())
+      continue;
+    std::size_t downstream = i + 1;
+    while (downstream < nodes.size() && nodes[downstream] && nodes[downstream]->kind() == "Queue")
+      ++downstream;
+    auto filter =
+        downstream < nodes.size() ? rtsp_video_filter(nodes[downstream].get()) : std::nullopt;
+    if (filter && filter->payload > 127)
+      session_build_throw_session_error_simple(
+          error_codes::kOptionOutOfRange,
+          "RTSP payload_type " + std::to_string(filter->payload) + " exceeds 127.", {}, {});
+    if (!filter && !rtsp_stats_debug_enabled())
       continue;
     GstElement* rtspsrc = gst_bin_get_by_name(GST_BIN(pipeline), names[0].c_str());
     if (!rtspsrc)
       continue;
+    if (filter) {
+      g_signal_connect_data(
+          rtspsrc, "on-sdp", G_CALLBACK(check_rtsp_video_sdp), new RtspVideoFilter(*filter),
+          [](gpointer p, GClosure*) { delete static_cast<RtspVideoFilter*>(p); }, GConnectFlags(0));
+    }
+    if (!rtsp_stats_debug_enabled()) {
+      gst_object_unref(rtspsrc);
+      continue;
+    }
     RtspDebugCtx* ctx = ensure_rtsp_debug_ctx(rtspsrc, names[0]);
     (void)ctx;
     g_signal_connect(rtspsrc, "pad-added", G_CALLBACK(rtsp_pad_added), nullptr);
@@ -2404,8 +2510,7 @@ static void attach_h264_caps_fixups(GstElement* pipeline,
       continue;
 
     const int rendered_index = rendered_node_index(i, node_indices);
-    const auto names =
-        apply_name_transform(name_transform, nodes[i]->element_names(rendered_index));
+    const auto names = rendered_element_names(*nodes[i], rendered_index, name_transform);
     if (names.empty())
       continue;
 
@@ -2531,12 +2636,53 @@ static void encoded_caps_fixup_log_once(EncodedCapsFixupCtx* ctx) {
   ctx->logged = true;
 }
 
+static GstPadProbeReturn repair_http_mjpeg_pts(GstPadProbeInfo* info, EncodedCapsFixupCtx& ctx) {
+  GstBuffer* buffer = GST_PAD_PROBE_INFO_BUFFER(info);
+  const GstClockTime pts = GST_BUFFER_PTS(buffer);
+  const bool have_pts = GST_CLOCK_TIME_IS_VALID(pts);
+  const bool have_last_pts = GST_CLOCK_TIME_IS_VALID(ctx.last_pts);
+  if (have_pts && (!have_last_pts || pts > ctx.last_pts)) {
+    ctx.last_pts = pts;
+    return GST_PAD_PROBE_OK;
+  }
+
+  // Use the frame interval for unstamped JPEGs. A smaller step for a known PTS
+  // that falls behind lets the next HTTP read restore the source timing.
+  const GstClockTime step =
+      have_pts ? std::min<GstClockTime>(ctx.frame_interval, GST_MSECOND) : ctx.frame_interval;
+  const GstClockTime repaired_pts = have_last_pts ? ctx.last_pts + step : 0;
+  buffer = gst_buffer_make_writable(buffer);
+  GST_PAD_PROBE_INFO_DATA(info) = buffer;
+  if (!buffer)
+    return GST_PAD_PROBE_DROP;
+  GST_BUFFER_PTS(buffer) = repaired_pts;
+  ctx.last_pts = repaired_pts;
+  return GST_PAD_PROBE_OK;
+}
+
+static bool http_mjpeg_timestamping_enabled(const std::vector<std::shared_ptr<Node>>& nodes,
+                                            size_t fixup_index) {
+  bool saw_multipart_demux = false;
+  for (size_t i = fixup_index; i-- > 0;) {
+    if (const auto* source = dynamic_cast<const HttpSource*>(nodes[i].get()))
+      return saw_multipart_demux && source->options().do_timestamp;
+    if (nodes[i]->input_role() != InputRole::None)
+      break;
+    if (dynamic_cast<const MultipartJpegDemux*>(nodes[i].get()))
+      saw_multipart_demux = true;
+  }
+  return false;
+}
+
 static GstPadProbeReturn encoded_caps_fixup_cb(GstPad* pad, GstPadProbeInfo* info,
                                                gpointer user_data) {
   (void)pad;
   auto* ctx = reinterpret_cast<EncodedCapsFixupCtx*>(user_data);
   if (!ctx)
     return GST_PAD_PROBE_OK;
+
+  if ((GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER) != 0)
+    return repair_http_mjpeg_pts(info, *ctx);
 
   if ((GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_QUERY_DOWNSTREAM) != 0) {
     GstQuery* query = GST_PAD_PROBE_INFO_QUERY(info);
@@ -2577,6 +2723,8 @@ static GstPadProbeReturn encoded_caps_fixup_cb(GstPad* pad, GstPadProbeInfo* inf
     return GST_PAD_PROBE_OK;
 
   GstEvent* ev = GST_PAD_PROBE_INFO_EVENT(info);
+  if (ev && GST_EVENT_TYPE(ev) == GST_EVENT_SEGMENT)
+    ctx->last_pts = GST_CLOCK_TIME_NONE;
   if (!ev || GST_EVENT_TYPE(ev) != GST_EVENT_CAPS)
     return GST_PAD_PROBE_OK;
 
@@ -2617,8 +2765,7 @@ static void attach_encoded_caps_fixups(GstElement* pipeline,
       continue;
 
     const int rendered_index = rendered_node_index(i, node_indices);
-    const auto names =
-        apply_name_transform(name_transform, nodes[i]->element_names(rendered_index));
+    const auto names = rendered_element_names(*nodes[i], rendered_index, name_transform);
     if (names.empty())
       continue;
 
@@ -2637,6 +2784,13 @@ static void attach_encoded_caps_fixups(GstElement* pipeline,
     ctx->media_type = fix->options().media_type;
     ctx->fallback_fps = fix->options().fallback_fps;
     ctx->use_rtsp_sdp_fps = fix->options().use_rtsp_sdp_fps;
+    unsigned probe_types =
+        GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM | GST_PAD_PROBE_TYPE_QUERY_DOWNSTREAM;
+    if (ctx->media_type == "image/jpeg" && ctx->fallback_fps > 0 && !ctx->use_rtsp_sdp_fps &&
+        http_mjpeg_timestamping_enabled(nodes, i)) {
+      ctx->frame_interval = std::max<GstClockTime>(GST_SECOND / ctx->fallback_fps, 1);
+      probe_types |= GST_PAD_PROBE_TYPE_BUFFER;
+    }
     if (ctx->use_rtsp_sdp_fps) {
       ctx->rtsp_element_name =
           find_rtsp_input_name_for_fixup(nodes, i, name_transform, node_indices);
@@ -2653,10 +2807,7 @@ static void attach_encoded_caps_fixups(GstElement* pipeline,
       }
     }
     gst_pad_add_probe(
-        src,
-        static_cast<GstPadProbeType>(GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM |
-                                     GST_PAD_PROBE_TYPE_QUERY_DOWNSTREAM),
-        encoded_caps_fixup_cb, ctx,
+        src, static_cast<GstPadProbeType>(probe_types), encoded_caps_fixup_cb, ctx,
         +[](gpointer p) { delete reinterpret_cast<EncodedCapsFixupCtx*>(p); });
 
     gst_object_unref(src);
@@ -2694,11 +2845,11 @@ void session_build_validate_explicit_launch_names_or_throw(
   }
 }
 
-void session_build_attach_rtsp_debug(GstElement* pipeline,
-                                     const std::vector<std::shared_ptr<Node>>& nodes,
-                                     const NameTransform& name_transform,
-                                     const std::vector<int>* node_indices) {
-  attach_rtsp_debug(pipeline, nodes, name_transform, node_indices);
+void session_build_attach_rtsp_diagnostics(GstElement* pipeline,
+                                           const std::vector<std::shared_ptr<Node>>& nodes,
+                                           const NameTransform& name_transform,
+                                           const std::vector<int>* node_indices) {
+  attach_rtsp_diagnostics(pipeline, nodes, name_transform, node_indices);
 }
 
 void session_build_attach_h264_caps_fixups(GstElement* pipeline,

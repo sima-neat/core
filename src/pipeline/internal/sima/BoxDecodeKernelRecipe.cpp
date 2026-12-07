@@ -1,8 +1,6 @@
 #include "pipeline/internal/sima/BoxDecodeKernelRecipe.h"
-#include "pipeline/DetectionTypes.h"
 #include "pipeline/internal/sima/BoxDecodePublication.h"
 #include "pipeline/internal/sima/BoxDecodeTypeUtils.h"
-#include "pipeline/FeatureTypes.h"
 #include "pipeline/internal/sima/KernelStageRecipe.h"
 #include "pipeline/internal/sima/StaticSpecBuilders.h"
 #include "pipeline/internal/sima/stagesemantics/SsdDecodeContract.h"
@@ -455,6 +453,11 @@ bool boxdecode_supports_detection_transform(BoxDecodeType type) {
   }
 }
 
+bool boxdecode_payload_supports_detection_transform(const BoxDecodeStagePayload& payload) {
+  return boxdecode_supports_detection_transform(payload.decode_type) &&
+         !uses_source_multiclass_ssd_policy(payload);
+}
+
 ResizeMode sam_required_resize(BoxDecodeType type) {
   return type == BoxDecodeType::MobileSam ? ResizeMode::Letterbox : ResizeMode::Stretch;
 }
@@ -505,7 +508,7 @@ BoxDecodeKernelRecipeResult prepare_boxdecode_kernel(const CompiledBoxDecodeCont
   if (geometry.resize == ResizeMode::Crop && p.decode_type != BoxDecodeType::SuperPoint &&
       !((p.decode_type == BoxDecodeType::YoloXSegPose ||
          box_decode_type_is_oriented(p.decode_type) ||
-         boxdecode_supports_detection_transform(p.decode_type)) &&
+         boxdecode_payload_supports_detection_transform(p)) &&
         geometry.model_to_original))
     invalid("crop geometry is not supported by the numerical recipe");
   if (p.topk == 0)
@@ -1052,7 +1055,7 @@ BoxDecodeKernelRecipeResult prepare_boxdecode_kernel(const CompiledBoxDecodeCont
       parameters.push_back({"pose_classes", std::move(pose_classes)});
     }
     if (geometry.model_to_original) {
-      if (!seg_pose && !oriented && !boxdecode_supports_detection_transform(p.decode_type))
+      if (!seg_pose && !oriented && !boxdecode_payload_supports_detection_transform(p))
         invalid("explicit affine is unsupported by this BoxDecode profile/task");
       const auto& t = *geometry.model_to_original;
       parameters.push_back({"model_to_original", k::ParameterArray{t[0], t[1], t[2], t[3]}});
@@ -1205,11 +1208,7 @@ BoxDecodeKernelRecipeResult prepare_boxdecode_kernel(const CompiledBoxDecodeCont
   build.recipe->metrics = std::move(metrics);
   build.recipe->boxdecode_settings = KernelStageRecipe::BoxDecodeSettings{
       p.decode_type, p.num_classes, p.detection_threshold, p.nms_iou_threshold, p.topk};
-  build.recipe->output_format =
-      wire == BoxDecodeWireFormat::FeaturePointsV1         ? kFeatureFormatPointsV1
-      : wire == BoxDecodeWireFormat::LegacyFeaturePointsV0 ? kFeatureFormatLegacyA65V0
-      : wire == BoxDecodeWireFormat::OrientedBoxesV1       ? kDetectionFormatBboxObbV1
-                                                           : kDetectionFormatBbox;
+  build.recipe->output_format = contracts::boxdecode_output_format(wire);
   build.compiled.recipe = std::move(build.recipe);
   return {std::move(build.compiled), decode_member};
 }
