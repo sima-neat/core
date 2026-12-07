@@ -3229,6 +3229,23 @@ bool merge_simaai_preprocess_axis_perm(GstBuffer* buffer, const std::vector<int>
 #endif
 }
 
+simaai::gst::TensorBufferPreprocessFacts
+compact_facts_from_preprocess(const PreprocessRuntimeMeta& meta) {
+  simaai::gst::TensorBufferPreprocessFacts facts;
+  facts.original_width = meta.original_width;
+  facts.original_height = meta.original_height;
+  const std::int64_t width = meta.scaled_width > 0 ? meta.scaled_width : meta.resized_width;
+  const std::int64_t height = meta.scaled_height > 0 ? meta.scaled_height : meta.resized_height;
+  facts.placed = {meta.pad_left, meta.pad_top, width, height};
+  const bool crop = meta.resize_mode == "crop";
+  facts.resized_width = crop ? meta.resized_width : width + meta.pad_left + meta.pad_right;
+  facts.resized_height = crop ? meta.resized_height : height + meta.pad_top + meta.pad_bottom;
+  facts.resize_mode = meta.resize_mode;
+  facts.affine = {meta.affine_m00, meta.affine_m01, meta.affine_m02,
+                  meta.affine_m10, meta.affine_m11, meta.affine_m12};
+  return facts;
+}
+
 PreprocessRuntimeMeta
 preprocess_from_compact_facts(const simaai::gst::TensorBufferPreprocessFacts& facts) {
   auto integer = [](std::int64_t value) {

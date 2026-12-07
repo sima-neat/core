@@ -186,6 +186,10 @@
 #include <variant>
 #include <vector>
 
+namespace simaai::gst {
+struct TensorBufferPreprocessFacts;
+}
+
 namespace simaai::neat::runtime {
 
 #pragma GCC visibility push(hidden)
@@ -395,6 +399,10 @@ struct DataflowModelRoute {
   /// (check_dataflow_packed_item); GStreamer's stage selects a kernel per frame. Unset on every
   /// other route.
   std::optional<PreprocessRuntimeMeta> seed_facts;
+  /// The compact preprocess facts the route's image preproc publishes with every frame (what
+  /// `output.preprocess` is converted from): what a BoxDecode stage behind it reads, as GStreamer's
+  /// resolver reads them from each frame's buffer. Unset: no image preproc stage.
+  std::shared_ptr<const ::simaai::gst::TensorBufferPreprocessFacts> preproc_facts;
   DataflowPulledTensor output;
   std::string text; ///< one line, for the [NEAT] trace and messages
 };

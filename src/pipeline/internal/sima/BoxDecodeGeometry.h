@@ -10,6 +10,9 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+namespace simaai::gst {
+struct TensorBufferPreprocessFacts;
+}
 namespace simaai::neat::pipeline_internal::sima {
 // The image a prepared Segment Anything plan was admitted for, as its preprocess
 // facts published it: the original size, the resize mode, the model canvas and
@@ -41,19 +44,11 @@ void attach_boxdecode_geometry_resolver(KernelStageRecipe&, std::size_t member,
 // cover the whole image, fails loudly.
 void attach_boxdecode_fixed_image_guard(KernelStageRecipe&, std::size_t member,
                                         BoxDecodeFixedImage);
-// One frame's image geometry as its preprocess facts state it: what the image preproc publishes
-// with a frame, and what the resolver above reads from a buffer's compact facts.
-struct BoxDecodeFrameFacts {
-  int original_width = 0, original_height = 0; ///< 0, 0: the frames carry no facts
-  int resized_width = 0, resized_height = 0;   ///< the model canvas the frame is resized onto
-  std::string_view resize_mode;                ///< "" when the facts do not say
-  bool roi_list = false;
-  std::array<double, 6> affine{}; ///< model-to-original, row-major 2x3
-};
-// What the numerical member runs for frames that all carry the same preprocess facts: what the
-// resolver above selects for one buffer with those facts, by its rules, in its order and with its
-// texts. For a backend that fixes the frame geometry when its input binds and makes one kernel for
-// it, or one per frame size.
+// What the numerical member runs for frames that all carry the same compact preprocess facts:
+// what the resolver above selects for one buffer with those facts, by the resolver's own code
+// (the same reading of the facts and the same selection, in its order and with its texts). For a
+// backend that fixes the frame geometry when its input binds and makes one kernel for it, or one
+// per frame size.
 struct BoxDecodeFrameGeometry {
   /// The resolver selects the stage's cold kernel as it is: the stage takes no geometry from its
   /// frames, or the frames' geometry is the cold seed's.
@@ -61,7 +56,8 @@ struct BoxDecodeFrameGeometry {
   /// The variant the stage binds for a frame's geometry, "image_size" or "image_geometry" (a
   /// complete-geometry profile: each frame's affine as well); "" when it binds none. Its values:
   /// the original image's size, and for "image_geometry" the model-to-original transform (scale
-  /// x, scale y, offset x, offset y) when the frame or the seed has one.
+  /// x, scale y, offset x, offset y) when the frame or the seed has one; none when the resolver
+  /// keeps no transform (a frame without an affine is mapped over the whole image).
   std::string_view variant;
   std::array<int, 2> image_size{};
   std::optional<std::array<float, 4>> model_to_original;
@@ -70,5 +66,6 @@ struct BoxDecodeFrameGeometry {
   KernelStageRecipe::Request request;
 };
 ::simaai::scheduler::client::Result<BoxDecodeFrameGeometry>
-boxdecode_geometry_for_frames(const KernelStageRecipe&, const BoxDecodeFrameFacts&);
+boxdecode_geometry_for_frames(const KernelStageRecipe&,
+                              const ::simaai::gst::TensorBufferPreprocessFacts* facts);
 } // namespace simaai::neat::pipeline_internal::sima

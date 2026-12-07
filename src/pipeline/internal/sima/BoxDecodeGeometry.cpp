@@ -438,19 +438,7 @@ void attach_boxdecode_geometry_resolver(KernelStageRecipe& recipe, std::size_t m
     auto& program = *recipe.boxdecode_program;
     program.size_from_frame = original_size_from_metadata;
     program.resize_required = require_resize_metadata;
-    program.complete_geometry = options.complete_geometry;
-    program.resize = options.resize == ResizeMode::Stretch ? "stretch"
-                     : options.resize == ResizeMode::Crop  ? "crop"
-                                                           : "letterbox";
-    program.model_width = options.model_width;
-    program.model_height = options.model_height;
-    program.seed_width = options.original_width;
-    program.seed_height = options.original_height;
-    program.seed_transform = options.model_to_original;
-    program.uniform_transform = options.uniform_transform_required;
-    program.frame_transform_required = options.require_frame_transform;
-    program.frame_affine_optional = options.frame_affine_optional;
-    program.full_frame_only = options.full_frame_only;
+    program.geometry = options;
   }
   if (!original_size_from_metadata && !require_resize_metadata && !options.complete_geometry &&
       !options.full_frame_only)
@@ -596,75 +584,38 @@ void attach_boxdecode_fixed_image_guard(KernelStageRecipe& recipe, std::size_t m
          };
        }});
 }
-rt::Result<BoxDecodeFrameGeometry> boxdecode_geometry_for_frames(const KernelStageRecipe& recipe,
-                                                                 const BoxDecodeFrameFacts& facts) {
+rt::Result<BoxDecodeFrameGeometry>
+boxdecode_geometry_for_frames(const KernelStageRecipe& recipe,
+                              const ::simaai::gst::TensorBufferPreprocessFacts* facts) {
   if (!recipe.boxdecode_program)
     return invalid("the stage has no numerical BoxDecode request");
   const auto& program = *recipe.boxdecode_program;
-  const bool complete = program.complete_geometry;
-  // read_geometry, for a buffer that carries these compact facts (or none).
-  const bool described = facts.original_width != 0 || facts.original_height != 0;
-  std::optional<Transform> transform;
-  if (described) {
-    if (facts.original_width < 1 || facts.original_width > 1048576 || facts.original_height < 1 ||
-        facts.original_height > 1048576)
-      return invalid("original image dimensions must be 1..1048576");
-    if (complete) {
-      if (facts.roi_list)
-        return invalid("one BoxDecode frame requires one unambiguous preprocessing transform");
-      auto checked = checked_transform(facts.affine, program.uniform_transform);
-      if (const auto* error = std::get_if<rt::Error>(&checked))
-        return *error;
-      transform = std::get<Transform>(checked);
-    }
-  }
-  // The resolver's pass over its one buffer.
-  const std::string_view resize = described ? facts.resize_mode : std::string_view();
-  if (complete && described) {
-    if ((facts.resized_width || facts.resized_height) &&
-        (facts.resized_width != program.model_width ||
-         facts.resized_height != program.model_height))
-      return invalid("preprocess destination dimensions differ from the checked model");
-    if (!program.size_from_frame && (facts.original_width != program.seed_width ||
-                                     facts.original_height != program.seed_height))
-      return invalid("preprocess affine source dimensions conflict with explicit image size");
-  }
-  // Explicit image dimensions retain their established precedence.
-  const bool found = program.size_from_frame && described;
-  // Its checks behind the pass: the resize mode first, then who says the size.
-  if (program.resize_required && resize.empty())
-    return invalid("required resize-mode metadata is missing");
-  if (!resize.empty() && resize != program.resize)
-    return invalid("preprocess resize mode differs from the checked decode geometry");
+  const BoxDecodeGeometryOptions& options = program.geometry;
+  // The resolver's pass over one buffer that carries these compact facts (or none).
+  auto selection = select_frame_geometry(
+      options, program.size_from_frame, program.resize_required, 1U, [&](std::size_t) {
+        return geometry_from_compact(facts, options.complete_geometry,
+                                     options.uniform_transform_required,
+                                     options.frame_affine_optional, options.full_frame_only);
+      });
+  if (const auto* error = std::get_if<rt::Error>(&selection))
+    return *error;
+  const auto& selected = std::get<Selection>(selection);
   BoxDecodeFrameGeometry out;
-  out.image_size = {program.seed_width, program.seed_height};
-  if (program.size_from_frame) {
-    if (!found)
-      return invalid("original image dimensions require preprocess metadata");
-    out.image_size = {facts.original_width, facts.original_height};
-  }
   out.request = program.request;
-  if (!complete && !program.size_from_frame) {
-    out.cold = true;
+  out.cold = selected.cold;
+  // A stage that binds no variant: its request, for every frame.
+  if (!options.complete_geometry && !program.size_from_frame)
     return out;
-  }
-  if (complete) {
-    if (program.frame_transform_required && !transform)
-      return invalid("source-driven complete geometry requires per-frame preprocess affine");
-    if (!described)
-      transform = program.seed_transform;
-    if (program.uniform_transform &&
-        (!transform || (*transform)[0] <= 0 || (*transform)[0] != (*transform)[1] ||
-         !std::all_of(transform->begin(), transform->end(),
-                      [](float value) { return std::isfinite(value); })))
-      return invalid("oriented boxes require a positive uniform explicit transform");
-    if (program.resize == "crop" && !transform)
-      return invalid("crop decoding requires the actual model-to-original affine");
-    out.model_to_original = transform;
-  }
-  out.variant = complete ? "image_geometry" : "image_size";
-  out.cold = out.image_size[0] == program.seed_width && out.image_size[1] == program.seed_height &&
-             out.model_to_original == program.seed_transform;
+  // The variant the stage binds, whatever the frame's values (a backend may vary a kernel other
+  // than the cold one), and the values: the cold seed's for a frame the resolver gives the cold
+  // kernel, else the frame's.
+  out.variant = options.complete_geometry ? "image_geometry" : "image_size";
+  out.image_size = {options.original_width, options.original_height};
+  out.model_to_original = options.complete_geometry ? options.model_to_original : std::nullopt;
+  if (selected.cold)
+    return out;
+  out.image_size = {selected.width, selected.height};
   // The values the variant carries for such a frame, in the request.
   const auto parameter = [&out](std::string_view name) {
     return std::find_if(out.request.parameters.begin(), out.request.parameters.end(),
@@ -674,13 +625,23 @@ rt::Result<BoxDecodeFrameGeometry> boxdecode_geometry_for_frames(const KernelSta
   if (size == out.request.parameters.end())
     return invalid("the numerical request states no original image size");
   size->value = rt::ParameterArray{out.image_size[0], out.image_size[1]};
-  if (out.model_to_original) {
-    const auto& t = *out.model_to_original;
-    rt::ParameterValue value{rt::ParameterArray{t[0], t[1], t[2], t[3]}};
-    if (const auto stated = parameter("model_to_original"); stated != out.request.parameters.end())
-      stated->value = std::move(value);
-    else
-      out.request.parameters.push_back({"model_to_original", std::move(value)});
+  if (options.complete_geometry) {
+    // The resolver prepares the variant without a transform when it keeps none (a frame without
+    // an affine: full-frame mapping; an explicit size over the affine's source): the request
+    // then states none either, not the seed's.
+    out.model_to_original = selected.transform;
+    const auto stated = parameter("model_to_original");
+    if (!selected.transform) {
+      if (stated != out.request.parameters.end())
+        out.request.parameters.erase(stated);
+    } else {
+      const auto& t = *selected.transform;
+      rt::ParameterValue value{rt::ParameterArray{t[0], t[1], t[2], t[3]}};
+      if (stated != out.request.parameters.end())
+        stated->value = std::move(value);
+      else
+        out.request.parameters.push_back({"model_to_original", std::move(value)});
+    }
   }
   return out;
 }

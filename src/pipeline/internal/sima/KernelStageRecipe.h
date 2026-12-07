@@ -12,6 +12,7 @@
 #include <simaai/scheduler/client/host_task.h>
 #include <simaai/scheduler/client/stage.h>
 #include <simaai/scheduler/client/metrics.h>
+#include "pipeline/internal/sima/BoxDecodeKernelRecipe.h"
 #include "pipeline/internal/sima/SimaPluginStaticManifest.h"
 
 namespace simaai::neat::pipeline_internal::sima {
@@ -75,24 +76,14 @@ struct KernelStageRecipe {
     std::string profile, task; ///< the request's decode profile and task
     // Who says the image geometry, as attach_boxdecode_geometry_resolver installed it: the
     // original size comes with each frame's preprocess facts (the "image_size" variant), the
-    // frame must state its resize mode, the profile takes each frame's affine as well.
-    bool size_from_frame = false, resize_required = false, complete_geometry = false;
+    // frame must state its resize mode.
+    bool size_from_frame = false, resize_required = false;
     // The request is the one for every frame: the decode reads no image geometry (SuperPoint's,
     // whose request states the model's size alone; GStreamer attaches no geometry resolver to it).
     bool frame_independent = false;
-    std::string resize; ///< the checked decode geometry's resize mode, as preprocess facts name it
-    // What the resolver holds besides: the model canvas the frames are resized onto; the cold
-    // seed's image size and model-to-original transform (scale x, scale y, offset x, offset y),
-    // which are the request's; whether a frame's two scales must be equal (oriented boxes) and
-    // whether each frame must bring its transform.
-    int model_width = 0, model_height = 0;
-    int seed_width = 0, seed_height = 0;
-    std::optional<std::array<float, 4>> seed_transform;
-    bool uniform_transform = false, frame_transform_required = false;
-    // A frame without an affine is mapped over the whole image (the seed's identity is for the
-    // kernel's preparation only); a frame of part of the source image (an ROI, a crop, a window)
-    // is refused because the profile takes no transform. BoxDecodeGeometryOptions' fields.
-    bool frame_affine_optional = false, full_frame_only = false;
+    // The resolver's checked decode geometry, as it was installed (the cold seed's image size and
+    // transform are the request's); boxdecode_geometry_for_frames selects by it.
+    BoxDecodeGeometryOptions geometry;
     // Core's wire serializer (BoxDecodePublication.cpp), the function the stage's host task
     // calls: `inputs` are the numerical member's outputs in its order, `output` the wire of
     // `wire_bytes`. Where the stage's own members write part of the wire in place (YOLO26

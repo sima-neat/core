@@ -616,8 +616,7 @@ BoxDecodeKernelRecipeResult prepare_boxdecode_kernel(const CompiledBoxDecodeCont
     program->profile = selected_profile;
     program->task = "features";
     program->frame_independent = true;
-    program->model_width = geometry.model_width;
-    program->model_height = geometry.model_height;
+    program->geometry = geometry;
   } else if (box_decode_type_is_sam(p.decode_type)) {
     // Segment Anything: heads are bound by role in the static contract, never
     // by YOLO head arity; inputs without a role (EdgeTAM object pointers) are
@@ -1076,9 +1075,7 @@ BoxDecodeKernelRecipeResult prepare_boxdecode_kernel(const CompiledBoxDecodeCont
     program->request = {"boxdecode", tensors, outputs, parameters};
     program->profile = selected_profile;
     program->task = selected_task;
-    program->resize = geometry.resize == ResizeMode::Stretch ? "stretch"
-                      : geometry.resize == ResizeMode::Crop  ? "crop"
-                                                             : "letterbox";
+    program->geometry = geometry;
   }
   gs::TensorStageMember decode;
   decode.executable = std::move(numerical);

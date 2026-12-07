@@ -316,6 +316,12 @@ std::optional<PreprocessRuntimeMeta> read_simaai_preprocess_meta(GstBuffer* buff
 // for facts outside Core's integer range.
 PreprocessRuntimeMeta
 preprocess_from_compact_facts(const simaai::gst::TensorBufferPreprocessFacts& facts);
+// The other way, for a frame without an ROI list: the compact facts a BoxDecode stage's geometry
+// reads for `meta`, the values write_simaai_preprocess_meta puts on a buffer for it as the
+// resolver reads them (the placed image at the pads, the model canvas or a crop's resized size,
+// the resize mode, the affine).
+simaai::gst::TensorBufferPreprocessFacts
+compact_facts_from_preprocess(const PreprocessRuntimeMeta& meta);
 bool has_simaai_preprocess_meta(GstBuffer* buffer);
 bool copy_simaai_preprocess_meta(GstBuffer* dst, GstBuffer* src, std::string* err = nullptr);
 std::optional<std::string>

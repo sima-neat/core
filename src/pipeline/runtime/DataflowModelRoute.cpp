@@ -1343,6 +1343,7 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
     // What GStreamer's pull leaves on every tensor behind this stage, for this frame size (a
     // route whose frames change size publishes each frame's own in its place).
     route.output.preprocess = preprocess_from_compact_facts(*facts);
+    route.preproc_facts = std::make_shared<const simaai::gst::TensorBufferPreprocessFacts>(*facts);
     route.output.frame_semantics = true;
   } catch (const std::exception& error) {
     return error.what();
@@ -1500,23 +1501,6 @@ KernelObjectBytes kernel_object_bytes(const client::TensorSpec& tensor) {
   return held;
 }
 
-// A frame's preprocess facts as the BoxDecode stage's geometry reads them (null: the route has no
-// image preproc, its frames carry none). The result views `meta`.
-si::BoxDecodeFrameFacts boxdecode_facts(const PreprocessRuntimeMeta* meta) {
-  si::BoxDecodeFrameFacts facts;
-  if (meta) {
-    facts.original_width = meta->original_width;
-    facts.original_height = meta->original_height;
-    facts.resized_width = meta->resized_width;
-    facts.resized_height = meta->resized_height;
-    facts.resize_mode = meta->resize_mode;
-    facts.roi_list = meta->roi_list_enabled;
-    facts.affine = {meta->affine_m00, meta->affine_m01, meta->affine_m02,
-                    meta->affine_m10, meta->affine_m11, meta->affine_m12};
-  }
-  return facts;
-}
-
 // The BoxDecode stage behind the MLA stage, at the route's end, as two route stages: the Kernels
 // package's "boxdecode" with its heads as views of the MLA's one output buffer and its outputs as
 // views of one small buffer, and Core's wire serializer behind it; "" or the fact about it that
@@ -1581,24 +1565,22 @@ std::string plan_boxdecode_stage(const si::StageStaticSpec& stage, bool first, b
   // No image preproc in front, and the decode takes its geometry from each frame's facts: a model
   // of several inputs states them with its tensors, and the build's seed fixes them for the Run
   // (DataflowModelRoute::seed_facts; a frame that states others is refused at its push).
+  const simaai::gst::TensorBufferPreprocessFacts* compact = route.preproc_facts.get();
+  std::optional<simaai::gst::TensorBufferPreprocessFacts> seeded_compact;
   if (!facts && program.size_from_frame && !route.inputs.empty() && !seed.empty() &&
       seed.front().semantic.preprocess && !seed.front().semantic.preprocess->has_roi_list()) {
     route.seed_facts = *seed.front().semantic.preprocess;
     facts = &*route.seed_facts;
+    seeded_compact = compact_facts_from_preprocess(*route.seed_facts);
+    compact = &*seeded_compact;
   }
-  // A decode that takes each frame's affine as well as its size runs for the oriented-box
-  // families, which always take both (their rows show the "image_geometry" variant). The other
-  // families take it only for a crop, an off-centre letterbox or an explicit transform, which
-  // no row has shown.
-  // A decode that reads no image geometry: its request, for every frame.
+  // The request for such frames, as GStreamer's resolver selects it (its own reading of the facts
+  // and its selection; BoxDecodeGeometry.h). A decode that reads no image geometry: its request,
+  // for every frame.
   auto fixed = program.frame_independent
                    ? client::Result<si::BoxDecodeFrameGeometry>(
                          si::BoxDecodeFrameGeometry{.cold = true, .request = program.request})
-               : program.complete_geometry && !program.uniform_transform
-                   ? client::Result<si::BoxDecodeFrameGeometry>(client::Error{
-                         client::ErrorCode::InvalidRequest, "boxdecode.geometry",
-                         "a complete-geometry profile takes each frame's preprocess affine"})
-                   : si::boxdecode_geometry_for_frames(recipe, boxdecode_facts(facts));
+                   : si::boxdecode_geometry_for_frames(recipe, compact);
   if (const auto* error = std::get_if<client::Error>(&fixed)) {
     const bool seeded = route.seed_facts.has_value();
     route.seed_facts.reset();
@@ -2833,14 +2815,18 @@ bool copy_dataflow_planar_frame(const DataflowModelRoute&, const Tensor&, std::s
 
 namespace {
 
-// Whether two frames' preprocess facts are the same to a decode: what boxdecode_facts reads.
+// Whether two frames' preprocess facts are the same to a decode: what compact_facts_from_preprocess
+// keeps.
 bool same_decode_facts(const PreprocessRuntimeMeta& a, const PreprocessRuntimeMeta& b) {
   return a.original_width == b.original_width && a.original_height == b.original_height &&
          a.resized_width == b.resized_width && a.resized_height == b.resized_height &&
-         a.resize_mode == b.resize_mode && a.roi_list_enabled == b.roi_list_enabled &&
-         a.affine_m00 == b.affine_m00 && a.affine_m01 == b.affine_m01 &&
-         a.affine_m02 == b.affine_m02 && a.affine_m10 == b.affine_m10 &&
-         a.affine_m11 == b.affine_m11 && a.affine_m12 == b.affine_m12;
+         a.scaled_width == b.scaled_width && a.scaled_height == b.scaled_height &&
+         a.pad_left == b.pad_left && a.pad_right == b.pad_right && a.pad_top == b.pad_top &&
+         a.pad_bottom == b.pad_bottom && a.resize_mode == b.resize_mode &&
+         a.roi_list_enabled == b.roi_list_enabled && a.affine_m00 == b.affine_m00 &&
+         a.affine_m01 == b.affine_m01 && a.affine_m02 == b.affine_m02 &&
+         a.affine_m10 == b.affine_m10 && a.affine_m11 == b.affine_m11 &&
+         a.affine_m12 == b.affine_m12;
 }
 
 } // namespace
@@ -3207,7 +3193,7 @@ FrameGeometryOrWhy make_frame_geometry(const DataflowFrames& frames, std::uint64
     // rule and the resolver's). The letterbox has two wherever the image's shorter side does
     // not land on a whole number of canvas pixels.
     if (const PreprocessRuntimeMeta& own = geometry->preprocess;
-        frames.decode && frames.decode->boxdecode_program->uniform_transform &&
+        frames.decode && frames.decode->boxdecode_program->geometry.uniform_transform_required &&
         own.affine_m00 != own.affine_m11) {
       char scales[96];
       std::snprintf(scales, sizeof scales, "%.9g across, %.9g down", own.affine_m00,
@@ -3235,8 +3221,7 @@ FrameGeometryOrWhy make_frame_geometry(const DataflowFrames& frames, std::uint64
       // The resolver's checks for such a frame (its resize mode, its size, its affine); then the
       // Run's kernel, or the variant the stage binds for a frame's geometry with the frame's
       // values: "image_size", or "image_geometry" with the model-to-original transform as well.
-      auto decode =
-          si::boxdecode_geometry_for_frames(*frames.decode, boxdecode_facts(&geometry->preprocess));
+      auto decode = si::boxdecode_geometry_for_frames(*frames.decode, facts);
       if (const auto* error = std::get_if<client::Error>(&decode)) {
         return "the decode does not take such frames: " + error->message;
       }

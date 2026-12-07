@@ -536,17 +536,18 @@ void boxdecode(const Yolo& y) {
              "the BoxDecode stage runs the decode families yolo_dfl_v1/detection",
              std::string("a decode family without a device row: ") + profile);
   }
-  // A decode that takes each frame's affine: the oriented-box families, on frames whose
-  // letterbox has one scale for both axes.
-  declines(decode([](si::StageStaticSpec&, si::KernelStageRecipe& r) {
-             r.boxdecode_program->complete_geometry = true;
-           }),
-           "a complete-geometry profile takes each frame's preprocess affine",
-           "a detection decode that takes each frame's affine");
+  // A decode that takes each frame's affine: a detection profile behind a frame-geometry source
+  // (develop #1509), and the oriented-box families on frames whose letterbox has one scale for
+  // both axes.
+  accepts(decode([](si::StageStaticSpec&, si::KernelStageRecipe& r) {
+            r.boxdecode_program->geometry.complete_geometry = true;
+          }),
+          "a detection decode that takes each frame's affine");
   const auto oriented = [&decode](int width, int height) {
     Ask a = decode([](si::StageStaticSpec&, si::KernelStageRecipe& r) {
       r.boxdecode_program->profile = "yolo_dfl_obb_v1";
-      r.boxdecode_program->complete_geometry = r.boxdecode_program->uniform_transform = true;
+      r.boxdecode_program->geometry.complete_geometry = true;
+      r.boxdecode_program->geometry.uniform_transform_required = true;
     });
     a.declared.width = width;
     a.declared.height = height;
@@ -597,7 +598,7 @@ void boxdecode(const Yolo& y) {
            }),
            "reads its heads from 2 buffers", "heads in two buffers");
   declines(decode([](si::StageStaticSpec&, si::KernelStageRecipe& r) {
-             r.boxdecode_program->resize = "stretch";
+             r.boxdecode_program->geometry.resize = simaai::neat::ResizeMode::Stretch;
            }),
            "are not ones the decode takes", "frames the decode does not take");
   {
