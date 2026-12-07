@@ -135,10 +135,10 @@ slug: /develop-apps/contribute/release-checklist
 
 - Точка входу для перевірки продуктивності: `scripts/ci/run_perf_regression_gate.sh`.
 - Базові значення прив’язано до профілю. Кожна тека профілю містить `profile.json`, що визначає фіксований контракт для середовища Modalix, і один файл сценарію на кожен ідентифікатор сценарію (`<scenario_id>.json`):
-  - `tests/perf/baselines/v2/modalix_default/` для типового набору.
+  - `tests/perf/baselines/v2/modalix_default/` для набору за замовчуванням.
   - `tests/perf/baselines/v2/modalix_encoder/` для набору кодувальника.
 - Обов’язкові ідентифікатори сценаріїв визначено в `tests/perf/tools/perf_schema.py`. Перевірка завершується помилкою, якщо в теці профілю бракує базового значення для будь-якого ідентифікатора її набору:
-  - Типовий набір: `STANDARD_SCENARIO_IDS` і `LONG_SCENARIO_IDS`. Довгі сценарії запускаються лише з `--include-long`; CI передає цей прапорець у щотижневих запусках довгих тестів.
+  - Набір за замовчуванням: `STANDARD_SCENARIO_IDS` і `LONG_SCENARIO_IDS`. Довгі сценарії запускаються лише з `--include-long`; CI передає цей прапорець у щотижневих запусках довгих тестів.
   - Набір кодувальника: `ENCODER_SCENARIO_IDS`.
 - Кожен запуск перевірки продуктивності публікує файли результатів для кожного сценарію в `build-perf-gate/perf_results/`, а результати кодувальника — в `build-perf-gate/perf_results/encoder/`.
 - Кожен результат має містити:
