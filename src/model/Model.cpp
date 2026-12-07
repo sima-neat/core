@@ -3508,8 +3508,7 @@ public:
                                  : nullptr;
       if (!uses_direct_tensor_set_route() && !tensor)
         throw_model_error(error_codes::kInputShape,
-                          std::string(where) +
-                              ": branch ingress requires one tensor per logical input",
+                          at + ": branch ingress requires one tensor per logical input",
                           "Pass inputs in declared order.");
       if (tensor)
         validate_branch_geometry(
