@@ -44,7 +44,11 @@ Load load_of(const df::Error& e) noexcept {
 //                    resource.device_memory_exhausted.
 //   Timeout          Process: a pull's deadline: PullStatus::Timeout, not latched. Stop and Drain:
 //                    logged by the caller only. Origin Runner: a device job that did not finish in
-//                    the Runner's time: infra.accelerator_execution_failed, latched.
+//                    the Runner's time: infra.accelerator_execution_failed, latched. Another one
+//                    that names an operator (the Worker's job_timeout, which no pull deadline
+//                    does): the operator failed and every later pull and push returns it, so
+//                    runtime.output_timeout, latched, as GStreamer reports a kernel that did not
+//                    complete in time.
 //   Unsupported      The MLA's load: the MLA's context cannot be opened in this process:
 //                    infra.dispatcher_unavailable. The Kernels package has no implementation of a
 //                    kernel for its target: misconfig.kernel_unsupported. Another origin Runner:
@@ -81,6 +85,13 @@ DataflowErrorMapping row(const df::Error& e) noexcept {
     // operator failed and its Session with it: the Run's terminal error, not a pull's deadline.
     if (e.origin == df::Origin::Runner) {
       return {PullStatus::Error, error_codes::kAcceleratorExecutionFailed, true, true, ""};
+    }
+    // An operator's: a job past OperatorSpec::job_timeout (Worker: a submitted job timed out). The
+    // device holds the job: GStreamer meets the same hang, and says what it says (GstErrorNormalizer).
+    if (e.op != df::kNoOperator) {
+      return {PullStatus::Error, error_codes::kOutputTimeout, true, false,
+              "A timeout is not retirement: retain buffers until completion or verified device "
+              "recovery."};
     }
     return {e.phase == df::Phase::Process ? PullStatus::Timeout : PullStatus::Error,
             error_codes::kRuntimePull, false, true, ""};

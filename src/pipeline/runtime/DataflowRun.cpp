@@ -125,7 +125,8 @@ struct PushVerdict {
 //            terminal drop are DropOldest links, which never refuse: a fan-out with one of them
 //            never sees FR14. Every other refusal is the push's:
 //   Publish, refused: Closed (FR3 close_input, SR1 stopped, a closed pool or port), Backpressure
-//            (FR2: a full Block link at a passed deadline) and Timeout are false.
+//            (FR2: a full Block link at a passed deadline) and Timeout are false, but a Timeout
+//            that names an operator (the Worker's job_timeout: map_dataflow_error) is an error.
 //            ResourceExhausted is FR7, no free slot for try_push (the application holds every
 //            pulled slot): a drop for the dropping policies, as a full queue is
 //            (admit_input_queue_locked). Anything else is an error.
@@ -151,7 +152,10 @@ PushVerdict push_verdict(const DataflowPushOutcome& outcome, const PushPolicy& p
     switch (error->code) {
     case df::ErrorCode::Closed:
     case df::ErrorCode::Backpressure:
+      return v;
     case df::ErrorCode::Timeout:
+      // An operator's (a job past its job_timeout) is the Run's error, as the table says for a pull.
+      v.error = pipeline_internal::map_dataflow_error(*error).status == PullStatus::Error;
       return v;
     case df::ErrorCode::ResourceExhausted:
       v.inputs_dropped =

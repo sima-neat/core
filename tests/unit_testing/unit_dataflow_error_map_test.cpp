@@ -89,6 +89,9 @@ void table() {
        PullStatus::Timeout, false, true},
       {"MlaOp: the Runner's own deadline", error(C::Timeout, O::Runner, P::Retire, kOperator),
        error_codes::kAcceleratorExecutionFailed, PullStatus::Error, true, true},
+      // The Worker's backstop: every pull and push after it returns this error, never a deadline.
+      {"Worker: a job past its job_timeout", error(C::Timeout, O::Dataflow, P::Process, kOperator),
+       error_codes::kOutputTimeout, PullStatus::Error, true, false},
       {"pull: closed and drained", error(C::Closed, O::Dataflow, P::Process),
        error_codes::kRuntimePull, PullStatus::Closed, false, true},
       {"push: a device slot's write epoch did not end", error(C::Unretired, O::Runner, P::Process),
@@ -170,6 +173,24 @@ void thrown() {
   } catch (const NeatError& e) {
     require(std::string(e.what()).find("Hint:") == std::string::npos,
             std::string("a device failure on a running Session names no action: ") + e.what());
+  }
+  // A job past its job_timeout: GStreamer's code and action for a kernel that did not complete,
+  // and no GStreamer backend action (GStreamer meets the same hang).
+  const df::Error hung = error(df::ErrorCode::Timeout, df::Origin::Dataflow, df::Phase::Process,
+                               kOperator, "Worker: a submitted job timed out");
+  try {
+    pipeline_internal::throw_dataflow_error(hung, "Run::push", {}, DataflowErrorSite::Running);
+    require(false, "throw_dataflow_error returned");
+  } catch (const NeatError& e) {
+    const std::string what = e.what();
+    require(e.report().error_code == error_codes::kOutputTimeout,
+            "a job past its job_timeout: runtime.output_timeout");
+    require_contains(what, "Run::push: Worker: a submitted job timed out (Dataflow backend)",
+                     "the call and the runtime's text");
+    require_contains(what, "Hint: A timeout is not retirement: retain buffers until completion",
+                     "GStreamer's action");
+    require(what.find("GStreamer") == std::string::npos,
+            "a hang GStreamer meets too names no backend action: " + what);
   }
 }
 
