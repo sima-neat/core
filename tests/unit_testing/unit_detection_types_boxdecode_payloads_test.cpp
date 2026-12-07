@@ -602,6 +602,17 @@ RUN_TEST(
                   },
                   "exceeds"),
               "strict mode must reject a count header beyond capacity");
+      // The row cap applies after the capacity check, so it cannot hide an overrun.
+      require(throws_with(
+                  [&]() {
+                    (void)decode_segmentation_pose(TensorList{overrun_tensor}, 0, 0, 1,
+                                                   /*strict=*/true);
+                  },
+                  "exceeds"),
+              "strict top_k must still reject a count header beyond capacity");
+      require(throws_with([&]() { (void)decode_bbox(TensorList{overrun_tensor}, 0, 0, 1, true); },
+                          "exceeds"),
+              "strict decode_bbox top_k must still reject a count header beyond capacity");
 
       // top_k caps the rows returned without changing the region strides.
       const Tensor capped_tensor = make_wire_tensor(make_segmentation_pose_payload(4, 8),
@@ -671,12 +682,11 @@ RUN_TEST(
         const auto as_boxes = decode_bbox(TensorList{v1}).front();
         require(as_boxes.shape == std::vector<int64_t>({2, kDecodedBoxColumns}),
                 "decode_bbox must read V1 records, not the magic as a count");
+        const auto strict_capped = decode_segmentation(TensorList{v1}, 0, 0, 1, true).front();
         require(decode_segmentation(TensorList{v1}, 0, 0, 1).front().masks.shape ==
                         std::vector<int64_t>({1, 720, 1280}) &&
-                    decode_segmentation(TensorList{v1}, 0, 0, 1, true).front().masks.shape ==
-                        std::vector<int64_t>({1, 720, 1280}),
+                    strict_capped.masks.shape == std::vector<int64_t>({1, 720, 1280}),
                 "V1 top_k must cap both non-strict and strict decoding");
-        const auto strict_capped = decode_segmentation(TensorList{v1}, 0, 0, 1, true).front();
         require(tensor_float_values(strict_capped.boxes) ==
                     std::vector<float>({0, 0, 0, 0, .875f, 3}),
                 "strict V1 top_k should keep the leading record, including an empty mask");

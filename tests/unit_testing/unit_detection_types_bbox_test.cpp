@@ -115,10 +115,8 @@ void check_strict_top_k_caps_rows() {
   const Tensor zero_tensor = make_bbox_tensor(make_bbox_payload(3, zero_area), "BBOX");
   require(values(decode_bbox(TensorList{zero_tensor}, 0, 0, 2, false).front()).size() == 1 * 6,
           "non-strict top_k should cap wire slots before dropping zero-area boxes");
-  const Tensor zero_two_tensor = make_bbox_tensor(
-      make_bbox_payload(2, std::vector<RawBox>(zero_area.begin(), zero_area.begin() + 2)), "BBOX");
-  require(values(decode_bbox(TensorList{zero_two_tensor}, 0, 0, 2, true).front()).size() == 2 * 6,
-          "strict decode_bbox should keep zero-area boxes");
+  require(values(decode_bbox(TensorList{zero_tensor}, 0, 0, 2, true).front()).size() == 2 * 6,
+          "strict top_k should keep zero-area boxes within the cap");
 }
 
 } // namespace
