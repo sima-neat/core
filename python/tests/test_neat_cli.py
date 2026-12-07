@@ -706,14 +706,14 @@ def test_json_status_update_check_failure_exports_errors(tmp_path: Path) -> None
     assert proc.returncode == 0, proc.stderr
     payload = json.loads(proc.stdout)
     assert payload["updateCheck"]["status"] == "failed"
-    assert any(
-        err.startswith("Neat core latest tag: https://core.test/")
-        and "/latest.tag failed" in err
-        for err in payload["updateCheck"]["errors"]
-    )
-    assert any(
-        "curl: (28) Operation timed out" in err for err in payload["updateCheck"]["errors"]
-    )
+    errors = payload["updateCheck"]["errors"]
+    # One entry per failed download, and no false empty-response entry.
+    assert len(errors) == 2, errors
+    assert errors[0].startswith("Neat core latest tag: https://core.test/")
+    assert errors[1].startswith("neat-insight latest tag: https://insight.test/")
+    for err in errors:
+        assert "/latest.tag failed" in err
+        assert "curl: (28) Operation timed out" in err
 
 
 def test_status_infers_non_main_channel_from_core_version(tmp_path: Path) -> None:
