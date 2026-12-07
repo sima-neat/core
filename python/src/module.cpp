@@ -94,6 +94,7 @@
 #include "pipeline/Tensor.h"
 #include "pipeline/TensorCore.h"
 #include "pipeline/internal/TensorUtil.h"
+#include "pipeline/runtime/RunInternal.h"
 #include "pipeline/FormatSpec.h"
 #include "pipeline/EncodedSampleUtil.h"
 #include "neat/version.h"
@@ -104,6 +105,7 @@
 #include <opencv2/imgproc.hpp>
 #endif
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -1418,10 +1420,58 @@ bool detection_decode_type_error_message(const std::string& msg) {
          msg.find("format mismatch") != std::string::npos;
 }
 
+// An exception raised by a Python signal handler, such as KeyboardInterrupt. Not a
+// std::exception: see WaitInterruptScope.
+struct PythonSignalError {
+  nb::python_error error;
+};
+
+void run_pending_python_signal_handlers() {
+  nb::gil_scoped_acquire acquire;
+  if (PyErr_CheckSignals() != 0)
+    throw PythonSignalError{nb::python_error()};
+}
+
+unsigned long python_main_thread_id = 0;
+
+// Releases the GIL for a blocking call. Python runs signal handlers only on the main thread, so
+// there a wait also runs them, and an exception they raise ends it.
+struct InterruptibleWait {
+  simaai::neat::run_internal::WaitInterruptScope interrupt{
+      PyThread_get_thread_ident() == python_main_thread_id ? run_pending_python_signal_handlers
+                                                           : nullptr};
+  nb::gil_scoped_release release;
+};
+
+// An InterruptibleWait for a run() call. A signal handler must not call run() on the object it
+// interrupted: Graph and Model would reuse a busy runner or lock, and a Run would mix up outputs.
+struct InterruptibleRun : InterruptibleWait {
+  explicit InterruptibleRun(const void* object) {
+    if (std::find(active.begin(), active.end(), object) != active.end())
+      throw std::runtime_error("run(): a signal handler cannot call run() on the object whose "
+                               "run() it interrupted");
+    active.push_back(object);
+  }
+  ~InterruptibleRun() {
+    active.pop_back();
+  }
+  static inline thread_local std::vector<const void*> active;
+};
+
 } // namespace
 
 NB_MODULE(_pyneat_core, m) {
   m.doc() = "Python bindings for SiMa NEAT";
+
+  python_main_thread_id = nb::cast<unsigned long>(
+      nb::module_::import_("threading").attr("main_thread")().attr("ident"));
+  nb::register_exception_translator([](const std::exception_ptr& p, void*) {
+    try {
+      std::rethrow_exception(p);
+    } catch (PythonSignalError& e) {
+      e.error.restore();
+    }
+  });
 
   nb::exception<NeatError> py_neat_error(m, "NeatError");
   nb::register_exception_translator(
@@ -2910,12 +2960,12 @@ NB_MODULE(_pyneat_core, m) {
       .def("input_names", &Run::input_names)
       .def("output_names", &Run::output_names)
       .def("push_tensors", static_cast<bool (Run::*)(const simaai::neat::TensorList&)>(&Run::push),
-           "inputs"_a, nb::call_guard<nb::gil_scoped_release>())
+           "inputs"_a, nb::call_guard<InterruptibleWait>())
       .def(
           "push_samples",
           [](Run& run, const simaai::neat::Sample& inputs) {
             auto snapshot = inputs;
-            nb::gil_scoped_release release;
+            InterruptibleWait wait;
             return run.push(snapshot);
           },
           "inputs"_a)
@@ -2931,11 +2981,11 @@ NB_MODULE(_pyneat_core, m) {
             reject_single_tensor_or_sample(input, "Run.push(name)");
             if (python_sequence_all_samples(input)) {
               auto samples = sample_batch_from_python_input(input);
-              nb::gil_scoped_release release;
+              InterruptibleWait wait;
               return run.push(name, samples);
             }
             auto tensors = tensor_batch_from_python_input(input, copy, layout, image_format);
-            nb::gil_scoped_release release;
+            InterruptibleWait wait;
             return run.push(name, tensors);
           },
           "name"_a, "input"_a, "copy"_a = false, "layout"_a = nb::none(),
@@ -2947,11 +2997,11 @@ NB_MODULE(_pyneat_core, m) {
             reject_single_tensor_or_sample(input, "Run.push");
             if (python_sequence_all_samples(input)) {
               auto samples = sample_batch_from_python_input(input);
-              nb::gil_scoped_release release;
+              InterruptibleWait wait;
               return run.push(samples);
             }
             auto tensors = tensor_batch_from_python_input(input, copy, layout, image_format);
-            nb::gil_scoped_release release;
+            InterruptibleWait wait;
             return run.push(tensors);
           },
           "input"_a, "copy"_a = false, "layout"_a = nb::none(), "image_format"_a = nb::none())
@@ -2984,25 +3034,25 @@ NB_MODULE(_pyneat_core, m) {
       .def(
           "pull",
           [](Run& run, std::string name, int timeout_ms) { return run.pull(name, timeout_ms); },
-          "name"_a, "timeout_ms"_a = -1, nb::call_guard<nb::gil_scoped_release>())
+          "name"_a, "timeout_ms"_a = -1, nb::call_guard<InterruptibleWait>())
       .def("pull", static_cast<std::optional<Sample> (Run::*)(int)>(&Run::pull),
-           "timeout_ms"_a = -1, nb::call_guard<nb::gil_scoped_release>())
+           "timeout_ms"_a = -1, nb::call_guard<InterruptibleWait>())
       .def(
           "pull_tensors",
           [](Run& run, std::string name, int timeout_ms) {
             return run.pull_tensors(name, timeout_ms);
           },
-          "name"_a, "timeout_ms"_a = -1, nb::call_guard<nb::gil_scoped_release>())
+          "name"_a, "timeout_ms"_a = -1, nb::call_guard<InterruptibleWait>())
       .def("pull_tensors", static_cast<TensorList (Run::*)(int)>(&Run::pull_tensors),
-           "timeout_ms"_a = -1, nb::call_guard<nb::gil_scoped_release>())
+           "timeout_ms"_a = -1, nb::call_guard<InterruptibleWait>())
       .def(
           "pull_samples",
           [](Run& run, std::string name, int timeout_ms) {
             return run.pull_samples(name, timeout_ms);
           },
-          "name"_a, "timeout_ms"_a = -1, nb::call_guard<nb::gil_scoped_release>())
+          "name"_a, "timeout_ms"_a = -1, nb::call_guard<InterruptibleWait>())
       .def("pull_samples", static_cast<Sample (Run::*)(int)>(&Run::pull_samples),
-           "timeout_ms"_a = -1, nb::call_guard<nb::gil_scoped_release>())
+           "timeout_ms"_a = -1, nb::call_guard<InterruptibleWait>())
       .def(
           "run",
           [](Run& run, nb::object input, int timeout_ms, bool copy,
@@ -3013,7 +3063,7 @@ NB_MODULE(_pyneat_core, m) {
               auto samples = sample_batch_from_python_input(input);
               simaai::neat::Sample out;
               {
-                nb::gil_scoped_release release;
+                InterruptibleRun wait(&run);
                 out = run.run(samples, timeout_ms);
               }
               return nb::cast(std::move(out));
@@ -3021,7 +3071,7 @@ NB_MODULE(_pyneat_core, m) {
             auto tensors = tensor_batch_from_python_input(input, copy, layout, image_format);
             simaai::neat::TensorList out;
             {
-              nb::gil_scoped_release release;
+              InterruptibleRun wait(&run);
               out = run.run(tensors, timeout_ms);
             }
             return nb::cast(std::move(out));
@@ -3326,9 +3376,8 @@ NB_MODULE(_pyneat_core, m) {
            static_cast<Graph& (Graph::*)(std::string, simaai::neat::InputRole)>(&Graph::custom),
            "fragment"_a, "role"_a, nb::rv_policy::reference_internal)
       .def("run_source", static_cast<void (Graph::*)()>(&Graph::run),
-           nb::call_guard<nb::gil_scoped_release>())
-      .def("run", static_cast<void (Graph::*)()>(&Graph::run),
-           nb::call_guard<nb::gil_scoped_release>())
+           nb::call_guard<InterruptibleWait>())
+      .def("run", static_cast<void (Graph::*)()>(&Graph::run), nb::call_guard<InterruptibleWait>())
       .def(
           "run",
           [](Graph& self, nb::object input, const RunOptions& options, bool copy,
@@ -3339,7 +3388,7 @@ NB_MODULE(_pyneat_core, m) {
               auto samples = sample_batch_from_python_input(input);
               simaai::neat::Sample out;
               {
-                nb::gil_scoped_release release;
+                InterruptibleRun wait(&self);
                 out = self.run(samples, options);
               }
               return nb::cast(std::move(out));
@@ -3347,7 +3396,7 @@ NB_MODULE(_pyneat_core, m) {
             auto tensors = tensor_batch_from_python_input(input, copy, layout, image_format);
             simaai::neat::TensorList out;
             {
-              nb::gil_scoped_release release;
+              InterruptibleRun wait(&self);
               out = self.run(tensors, options);
             }
             return nb::cast(std::move(out));
@@ -4917,12 +4966,12 @@ NB_MODULE(_pyneat_core, m) {
       .def("push_tensors",
            static_cast<bool (simaai::neat::Model::Runner::*)(const simaai::neat::TensorList&)>(
                &simaai::neat::Model::Runner::push),
-           "inputs"_a, nb::call_guard<nb::gil_scoped_release>())
+           "inputs"_a, nb::call_guard<InterruptibleWait>())
       .def(
           "push_samples",
           [](simaai::neat::Model::Runner& runner, const simaai::neat::Sample& inputs) {
             auto snapshot = inputs;
-            nb::gil_scoped_release release;
+            InterruptibleWait wait;
             return runner.push(snapshot);
           },
           "inputs"_a)
@@ -4934,11 +4983,11 @@ NB_MODULE(_pyneat_core, m) {
             reject_single_tensor_or_sample(input, "ModelRunner.push");
             if (python_sequence_all_samples(input)) {
               auto samples = sample_batch_from_python_input(input);
-              nb::gil_scoped_release release;
+              InterruptibleWait wait;
               return runner.push(samples);
             }
             auto tensors = tensor_batch_from_python_input(input, copy, layout, image_format);
-            nb::gil_scoped_release release;
+            InterruptibleWait wait;
             return runner.push(tensors);
           },
           "input"_a, "copy"_a = false, "layout"_a = nb::none(), "image_format"_a = nb::none())
@@ -4952,7 +5001,7 @@ NB_MODULE(_pyneat_core, m) {
             }
             return out;
           },
-          "timeout_ms"_a = -1, nb::call_guard<nb::gil_scoped_release>())
+          "timeout_ms"_a = -1, nb::call_guard<InterruptibleWait>())
       .def(
           "run",
           [](simaai::neat::Model::Runner& runner, nb::object input, int timeout_ms, bool copy,
@@ -4963,7 +5012,7 @@ NB_MODULE(_pyneat_core, m) {
               auto samples = sample_batch_from_python_input(input);
               simaai::neat::Sample out;
               {
-                nb::gil_scoped_release release;
+                InterruptibleRun wait(&runner);
                 out = runner.run(samples, timeout_ms);
               }
               return nb::cast(std::move(out));
@@ -4971,7 +5020,7 @@ NB_MODULE(_pyneat_core, m) {
             auto tensors = tensor_batch_from_python_input(input, copy, layout, image_format);
             simaai::neat::TensorList out;
             {
-              nb::gil_scoped_release release;
+              InterruptibleRun wait(&runner);
               out = runner.run(tensors, timeout_ms);
             }
             return nb::cast(std::move(out));
@@ -5493,7 +5542,7 @@ NB_MODULE(_pyneat_core, m) {
               auto samples = sample_batch_from_python_input(input);
               simaai::neat::Sample out;
               {
-                nb::gil_scoped_release release;
+                InterruptibleRun wait(&model);
                 out = model.run(samples, timeout_ms);
               }
               return nb::cast(std::move(out));
@@ -5501,7 +5550,7 @@ NB_MODULE(_pyneat_core, m) {
             auto tensors = tensor_batch_from_python_input(input, copy, std::nullopt, std::nullopt);
             simaai::neat::TensorList out;
             {
-              nb::gil_scoped_release release;
+              InterruptibleRun wait(&model);
               out = model.run(tensors, timeout_ms);
             }
             return nb::cast(std::move(out));

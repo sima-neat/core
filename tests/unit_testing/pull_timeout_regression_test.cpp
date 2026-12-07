@@ -2,6 +2,7 @@
 #include "nodes/io/Input.h"
 #include "pipeline/Graph.h"
 #include "pipeline/graph/internal/GraphTestHooks.h"
+#include "pipeline/runtime/RunInternal.h"
 #include "test_main.h"
 #include "test_utils.h"
 
@@ -11,6 +12,25 @@
 #include <thread>
 
 namespace {
+
+struct WaitInterrupted {};
+
+[[noreturn]] void interrupt_wait() {
+  throw WaitInterrupted{};
+}
+
+template <typename Call> void require_interrupted(const char* name, Call&& call) {
+  const simaai::neat::run_internal::WaitInterruptScope interrupt(interrupt_wait);
+  const auto start = std::chrono::steady_clock::now();
+  try {
+    call();
+  } catch (const WaitInterrupted&) {
+    require(std::chrono::steady_clock::now() - start < std::chrono::seconds(1),
+            std::string(name) + " was interrupted late");
+    return;
+  }
+  throw std::runtime_error(std::string(name) + " was not interrupted");
+}
 
 int elapsed_ms(std::chrono::steady_clock::time_point start,
                std::chrono::steady_clock::time_point end) {
@@ -68,6 +88,8 @@ RUN_TEST("pull_timeout_regression_test", [] {
     require_timeout_window("pull_tensors()", elapsed_ms(t0, t1), timeout_ms);
   }
 
+  require_interrupted("pull()", [&] { (void)run.pull(); });
+
   for (int i = 0; i < 5; ++i) {
     Tensor input =
         make_color_tensor(64, 48, ImageSpec::PixelFormat::RGB, static_cast<uint8_t>(0x40 + i));
@@ -106,6 +128,11 @@ RUN_TEST("pull_timeout_regression_test", [] {
   // Give an uncancelled first output time to arrive before the next input.
   std::this_thread::sleep_for(std::chrono::milliseconds(650));
   expect_run_timeout(0x80);
+  // An interrupt must end Graph::run() rather than reach its rebuild-and-retry path.
+  RunOptions interrupted_opt = delayed_opt;
+  interrupted_opt.input_timeout_ms = 60000;
+  require_interrupted("Graph::run()",
+                      [&] { (void)delayed.run(TensorList{seed}, interrupted_opt); });
 
   // Multi-buffer prefill can return A after earlier waits timed out. Its cache must be gone
   // before B is submitted, whereas a prefill with no timeout must retain its runner.
