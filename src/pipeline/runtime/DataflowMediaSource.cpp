@@ -349,6 +349,30 @@ void redact_dataflow_camera_plan(ExecutionGraphPlan& plan) {
   }
 }
 
+OverflowPolicy dataflow_camera_frames_policy(const DataflowCameraConfig& camera) {
+  if (!camera.frames_queue) {
+    return OverflowPolicy::KeepLatest;
+  }
+  switch (camera.frames_queue->overflow_policy) {
+  case OverflowPolicy::KeepLatest:
+  case OverflowPolicy::DropIncoming:
+    return camera.frames_queue->overflow_policy;
+  case OverflowPolicy::Block:
+  case OverflowPolicy::Auto:
+    break;
+  }
+  return OverflowPolicy::Block;
+}
+
+std::uint32_t dataflow_camera_frames_depth(const DataflowCameraConfig& camera,
+                                           std::uint32_t output_depth) {
+  if (camera.frames_queue && camera.frames_queue->max_buffers &&
+      *camera.frames_queue->max_buffers > 0) {
+    return static_cast<std::uint32_t>(*camera.frames_queue->max_buffers);
+  }
+  return output_depth;
+}
+
 std::string dataflow_camera_decoder_fact() {
 #if defined(SIMANEAT_WITH_DATAFLOW_SOC_DECODE)
   return {};

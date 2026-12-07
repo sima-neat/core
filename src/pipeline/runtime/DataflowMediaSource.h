@@ -8,7 +8,11 @@
 // path runs it:
 //
 //   RTSPInput -> Queue* -> H264Depacketize -> (Queue | H264CapsFixup)* -> SimaDecode | H264Decode
-//     -> [the stages of a Model] -> Output
+//     -> [Queue] -> [the stages of a Model] -> Output
+//
+// The one Queue behind the decoder, when there is one, decides what happens to the decoded frames the
+// stages after it cannot take yet (DECISIONS.md 70): its QueueOptions::overflow_policy, as GStreamer's
+// queue there does (leaky downstream, none, leaky upstream). Without it the newest frame is kept.
 //
 //   media::RtspSource (the RTSP session, the H.264 access units) -> soc::DecodeOp (NV12 frames in
 //   EV74 memory) -> [the model route] -> the Output's Fetch
@@ -20,6 +24,7 @@
 // source names it without its credentials. Nothing here touches GStreamer, the network or a device.
 
 #include "builder/Node.h"
+#include "nodes/common/Queue.h"
 #include "pipeline/GraphOptions.h"
 #include "pipeline/internal/DataflowNotCarried.h"
 
@@ -93,7 +98,17 @@ struct DataflowCameraConfig {
   /// decoder's frames once the camera is connected. Empty: the camera feeds its Output.
   std::vector<std::shared_ptr<Node>> model_route;
   GraphOptions graph_options;
+  /// The options of the Queue right behind the decoder; none when the chain has no Queue there.
+  std::optional<QueueOptions> frames_queue;
 };
+
+// What a camera Run does with the decoded frames its stages cannot take yet (DECISIONS.md 70): the
+// policy of the Queue behind the decoder (KeepLatest; Block, which Auto is for a Queue; DropIncoming),
+// and KeepLatest without one. The frames' link is that Queue's max_buffers deep when it sets one,
+// else `output_depth`.
+OverflowPolicy dataflow_camera_frames_policy(const DataflowCameraConfig& camera);
+std::uint32_t dataflow_camera_frames_depth(const DataflowCameraConfig& camera,
+                                           std::uint32_t output_depth);
 
 // The camera chain `chain` (its nodes from the source to the decoder, in order, each one a
 // DataflowCameraNode other than None) as the native path takes it, or nullopt and `why` when an

@@ -23,6 +23,18 @@ namespace simaai::neat {
  *
  * Leaving `max_buffers` unset preserves GStreamer's default queue limits.
  * When set, the buffer count is the only active capacity limit.
+ *
+ * Behind a camera's decoder (`RTSPInput` ... `SimaDecode`, or `RtspDecodedInput`) a Queue decides
+ * what happens to the decoded frames the stages after it cannot take yet:
+ *  - `OverflowPolicy::KeepLatest`: the oldest waiting frame is dropped and the newest kept (the
+ *    lowest frame age; frames are skipped while the model is slower than the camera). Use
+ *    `max_buffers = 1`.
+ *  - `OverflowPolicy::Block` (and `Auto`): every decoded frame is kept, in order; the decoder
+ *    waits, and when the camera's own queue overflows, whole groups of pictures are dropped before
+ *    the decoder (`RTSPInput::drop_on_latency`), so frames age by up to that queue's length.
+ *  - `OverflowPolicy::DropIncoming`: the frames already waiting are kept and new ones dropped.
+ * Without such a Queue the Dataflow backend keeps the newest frame (as `KeepLatest`) and the
+ * GStreamer backend blocks (as `Block`).
  */
 struct QueueOptions {
   std::optional<int> max_buffers;

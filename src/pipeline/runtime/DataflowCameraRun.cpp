@@ -59,12 +59,14 @@ void require(df::Status status, const char* where) {
 } // namespace
 
 df::Overflow dataflow_camera_frames_overflow(const DataflowRunConfig& config) {
-  const DataflowOutputConfig& output = config.outputs.front();
-  if (output.terminal_drop || config.link_policy == OverflowPolicy::KeepLatest) {
+  switch (dataflow_camera_frames_policy(*config.camera)) {
+  case OverflowPolicy::KeepLatest:
     return df::Overflow::DropOldest;
-  }
-  if (config.link_policy == OverflowPolicy::DropIncoming) {
+  case OverflowPolicy::DropIncoming:
     return df::Overflow::DropIncoming;
+  case OverflowPolicy::Block:
+  case OverflowPolicy::Auto:
+    break;
   }
   return df::Overflow::Block;
 }
@@ -143,7 +145,7 @@ std::unique_ptr<DataflowCameraRun> start_dataflow_camera(const DataflowRunConfig
                       df::LinkPolicy{.depth = 4, .overflow = df::Overflow::Block, .stale_after = {}}),
           where);
   const DataflowOutputConfig& output = config.outputs.front();
-  const df::LinkPolicy frames_link{.depth = output.link_depth,
+  const df::LinkPolicy frames_link{.depth = dataflow_camera_frames_depth(camera, output.link_depth),
                                    .overflow = dataflow_camera_frames_overflow(config),
                                    .stale_after = {}};
   if (run->model) {

@@ -27,6 +27,7 @@
 
 #if defined(SIMANEAT_WITH_DATAFLOW)
 #include "pipeline/internal/DataflowRuntime.h"
+#include "nodes/common/internal/QueueOptionsAccess.h"
 #include "pipeline/runtime/DataflowMediaSource.h"
 #include "pipeline/runtime/DataflowModelRoute.h"
 #endif
@@ -202,6 +203,10 @@ struct Qualification {
   // A camera graph (DataflowMediaSource.h): the chain's vertices from the source to the decoder,
   // in order; empty otherwise. Such a graph has no public Input.
   std::vector<std::size_t> camera;
+  // In a camera graph: the Queue right behind the decoder, which decides what happens to the decoded
+  // frames (DataflowMediaSource.h); kNoVertex when there is none.
+  static constexpr std::size_t kNoVertex = static_cast<std::size_t>(-1);
+  std::size_t frames_queue = kNoVertex;
 };
 
 // The public endpoints of the graph and who feeds whom, after compile_public_graph's boundary
@@ -385,7 +390,7 @@ Qualification qualify(const DataflowGraphView& view) {
   if (camera) {
     // A camera graph: one source, no public Input, one Output, and one chain between them:
     //   RTSPInput -> Queue* -> H264Depacketize -> (Queue | H264CapsFixup)* -> the decoder
-    //     -> [a Model's stages] -> Output
+    //     -> [Queue] -> [a Model's stages] -> Output
     if (sources.size() > 1U) {
       decline(kThisGraph, "it has " + std::to_string(sources.size()) +
                               " camera sources (RTSPInput), and a graph on this backend reads one "
@@ -447,8 +452,23 @@ Qualification qualify(const DataflowGraphView& view) {
       const DataflowCameraNode role =
           kind[next] == Kind::Camera ? dataflow_camera_node(*view.vertices[next])
                                      : DataflowCameraNode::None;
+      if (role == DataflowCameraNode::Queue && at == At::Decoded) {
+        if (q.frames_queue != Qualification::kNoVertex || !q.stages.empty()) {
+          decline("node " + text(next),
+                  q.frames_queue != Qualification::kNoVertex
+                      ? std::string("it is a second Queue behind the camera's decoder, and the one "
+                                    "Queue right behind the decoder decides what happens to the "
+                                    "decoded frames")
+                      : "it stands between a Model's stages, and the Queue that decides what "
+                        "happens to a camera's decoded frames stands right behind the decoder");
+          return q;
+        }
+        q.frames_queue = next;
+        vertex = next;
+        continue;
+      }
       const bool fits =
-          (role == DataflowCameraNode::Queue && at != At::Decoded) ||
+          role == DataflowCameraNode::Queue ||
           (role == DataflowCameraNode::Depacketize && at == At::Source) ||
           (role == DataflowCameraNode::CapsFixup && at == At::Depacketized) ||
           (role == DataflowCameraNode::Decoder && at == At::Depacketized);
@@ -458,8 +478,8 @@ Qualification qualify(const DataflowGraphView& view) {
                     ? std::string("it is fed the camera's RTP packets, with no H264Depacketize "
                                   "in front of it")
                     : "it stands where a camera's chain on this backend has none (RTSPInput, "
-                      "Queue, H264Depacketize, Queue or H264CapsFixup, the decoder, a Model's "
-                      "stages, one Output)");
+                      "Queue, H264Depacketize, Queue or H264CapsFixup, the decoder, a Queue, a "
+                      "Model's stages, one Output)");
         return q;
       }
       if (at != At::Decoded) {
@@ -654,6 +674,10 @@ void plan_camera(const DataflowGraphView& view, const Qualification& q, Dataflow
       plan_dataflow_camera(chain, q.camera, view.element_prefix, view.element_suffix, why);
   if (!camera) {
     return;
+  }
+  if (q.frames_queue != Qualification::kNoVertex) {
+    camera->frames_queue = nodes_internal::queue_options(
+        static_cast<const Queue&>(*view.vertices[q.frames_queue]));
   }
   if (!q.stages.empty()) {
     InputOptions frames;

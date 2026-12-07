@@ -163,7 +163,15 @@ std::string describe_choice(const DataflowRunConfig& config,
                             const std::vector<std::optional<DataflowInputBinding>>& bindings) {
   std::string out;
   if (config.camera) {
+    const OverflowPolicy frames = dataflow_camera_frames_policy(*config.camera);
     out = "camera " + config.camera->source_text + " -> decoder " + config.camera->stream_name +
+          " -> frames " +
+          (frames == OverflowPolicy::KeepLatest     ? "keep latest"
+           : frames == OverflowPolicy::DropIncoming ? "drop incoming"
+                                                    : "block") +
+          (config.camera->frames_queue ? " (Queue)" : " (default)") + " depth " +
+          std::to_string(dataflow_camera_frames_depth(*config.camera,
+                                                      config.outputs.front().link_depth)) +
           (config.camera->model_route.empty() ? std::string() : " -> model route") +
           " -> output link depth " + std::to_string(config.outputs.front().link_depth);
   }

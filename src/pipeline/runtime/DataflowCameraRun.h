@@ -49,10 +49,11 @@ struct DataflowCameraRun {
   std::shared_ptr<void> loaded;                    ///< its loaded model and kernels
 };
 
-// The frames link behind the decoder (plan D5, still the owner's to decide): its overflow. The one
-// place that decides it. As built: the Run's own policy, as the link from a pushed Input into a
-// model route or an Output has it (Block under the default preset; DropOldest, the newest frame
-// kept by the flow limit, under KeepLatest or an Output that drops).
+// The frames link behind the decoder (DECISIONS.md 70): its overflow, the one place that decides
+// it. The Queue behind the decoder chooses (dataflow_camera_frames_policy): KeepLatest is DropOldest,
+// the newest frame kept by the flow limit (also without a Queue); Block every frame, the decoder
+// waiting; DropIncoming the waiting frames kept. Neither the Run's policy nor the Output's drop
+// decides it: they keep their own links.
 pipeline_internal::df::Overflow dataflow_camera_frames_overflow(const DataflowRunConfig& config);
 
 // The camera's Run: connected, the Net compiled, instantiated and started. `stream` is the stream

@@ -8,19 +8,21 @@
 //
 // Rows:
 //   shape      chains the backend does not carry: RTP packets or an encoded stream to an Output,
-//              two cameras, a camera and a public Input, a decoder fed RTP packets, a node behind
-//              the decoder that is not a Model's stage
+//              two cameras, a camera and a public Input, a decoder fed RTP packets, two Queues
+//              behind the decoder
 //   nodes      the media nodes of other codecs and the GStreamer-only nodes RtspDecodedInputOptions
 //              adds (videoconvert, videoscale, videorate, a caps filter, a fragment)
 //   options    each option refused, with its text
 //   accepted   options that name GStreamer's mechanics, and latency_ms = 0 and -5 (rtspsrc
 //              takes both), accepted: the build goes on to the decoder, or (a build with the
-//              decoder) to the camera, which hangs up
+//              decoder) to the camera, which hangs up; a Queue behind the decoder of each
+//              overflow policy (DECISIONS.md 70: what happens to the decoded frames)
 //   decoder    a build of libsima_neat with no video decoder on Dataflow refuses the camera's
 //              decoder, last, after everything else was checked
 //   model      (--model-package, SIMA_TEST_PREPROC_MODEL_PACKAGE or SIMA_YOLO_TAR: a YOLOv8
 //              package) the Model's stages behind the decoder are planned before anything
-//              connects: an NV12 model goes on to the decoder, a BGR one is refused
+//              connects: an NV12 model goes on to the decoder, a BGR one is refused; a Queue
+//              between the Model's stages is refused
 #include "model/Model.h"
 #include "nodes/common/Output.h"
 #include "nodes/common/Queue.h"
@@ -52,6 +54,7 @@
 #include <functional>
 #include <iostream>
 #include <string>
+#include <utility>
 
 namespace {
 
@@ -256,11 +259,12 @@ void shape() {
     g.add(nodes::H264Depacketize());
     g.add(nodes::SimaDecode());
     g.add(nodes::Queue());
+    g.add(nodes::Queue(QueueOptions{1, OverflowPolicy::KeepLatest}));
     g.add(nodes::Output());
-    refused("shape: a Queue behind the decoder", std::move(g), error_codes::kPipelineShape,
+    refused("shape: two Queues behind the decoder", std::move(g), error_codes::kPipelineShape,
             "node Queue",
-            "it stands where a camera's chain on this backend has none (RTSPInput, Queue, "
-            "H264Depacketize, Queue or H264CapsFixup, the decoder, a Model's stages, one Output)");
+            "it is a second Queue behind the camera's decoder, and the one Queue right behind the "
+            "decoder decides what happens to the decoded frames");
   }
 }
 
@@ -449,6 +453,22 @@ void accepted() {
     carried("accepted: H264Decode with raw_output = true", std::move(g),
                        "H264Decode");
   }
+  // The Queue behind the decoder, one row per overflow policy: Latest (KeepLatest), every frame
+  // (Block, and Auto, which is Block for a Queue), keep waiting (DropIncoming).
+  const std::pair<const char*, QueueOptions> frames_queues[] = {
+      {"accepted: a Queue behind the decoder, KeepLatest", QueueOptions{1, OverflowPolicy::KeepLatest}},
+      {"accepted: a Queue behind the decoder, Block", QueueOptions{}},
+      {"accepted: a Queue behind the decoder, Auto", QueueOptions{std::nullopt, OverflowPolicy::Auto}},
+      {"accepted: a Queue behind the decoder, DropIncoming",
+       QueueOptions{3, OverflowPolicy::DropIncoming}},
+  };
+  for (const auto& [row, queue] : frames_queues) {
+    Graph g;
+    g.add(nodes::groups::RtspDecodedInput(options()));
+    g.add(nodes::Queue(queue));
+    g.add(nodes::Output());
+    carried(row, std::move(g));
+  }
 }
 
 Model::Options model_options(PreprocessColorFormat format) {
@@ -477,6 +497,29 @@ Graph camera_into(const Model& model) {
 void model_rows(const std::string& archive) {
   const Model nv12(archive, model_options(PreprocessColorFormat::NV12));
   carried("model: an NV12 YOLOv8 behind the camera", camera_into(nv12));
+  {
+    Graph g;
+    g.add(nodes::groups::RtspDecodedInput(options()));
+    g.add(nodes::Queue(QueueOptions{1, OverflowPolicy::KeepLatest}));
+    g.add(nv12.preprocess());
+    g.add(nv12.inference());
+    g.add(nv12.postprocess());
+    g.add(nodes::Output());
+    carried("model: a Queue behind the decoder, in front of the model", std::move(g));
+  }
+  {
+    Graph g;
+    g.add(nodes::groups::RtspDecodedInput(options()));
+    g.add(nv12.preprocess());
+    g.add(nodes::Queue(QueueOptions{1, OverflowPolicy::KeepLatest}));
+    g.add(nv12.inference());
+    g.add(nv12.postprocess());
+    g.add(nodes::Output());
+    refused("model: a Queue between the model's stages", std::move(g),
+            error_codes::kPipelineShape, "node Queue",
+            "it stands between a Model's stages, and the Queue that decides what happens to a "
+            "camera's decoded frames stands right behind the decoder");
+  }
   const Model bgr(archive, model_options(PreprocessColorFormat::BGR));
   const std::size_t before = camera().connections();
   std::string what;

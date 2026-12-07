@@ -21,6 +21,9 @@
 //                failure codec.decode_failed
 //   export       the plan run_to_json and the run exports draw a camera Run's topology from names the
 //                source without its credentials (redact_dataflow_camera_plan)
+//   frames       what happens to the decoded frames (DECISIONS.md 70): the policy and depth of the
+//                frames' link for no Queue behind the decoder and a Queue of each policy
+//                (dataflow_camera_frames_policy, dataflow_camera_frames_depth)
 #include "nodes/io/RTSPInput.h"
 #include "nodes/rtp/H264Depacketize.h"
 #include "nodes/sima/SimaDecode.h"
@@ -312,5 +315,30 @@ RUN_TEST("unit_dataflow_camera_open_test", ([] {
              require(source->latency_ms() == 0 && source->tcp() && !source->drop_on_latency(),
                      "export: the source's other options kept");
              std::cout << "[OK] export\n";
+           }
+           {
+             struct Row {
+               const char* what;
+               std::optional<QueueOptions> queue;
+               OverflowPolicy policy;
+               std::uint32_t depth; // with an Output link 4 deep
+             };
+             const Row rows[] = {
+                 {"no Queue: the newest kept", std::nullopt, OverflowPolicy::KeepLatest, 4U},
+                 {"Queue KeepLatest, 1", QueueOptions{1, OverflowPolicy::KeepLatest},
+                  OverflowPolicy::KeepLatest, 1U},
+                 {"Queue Block", QueueOptions{}, OverflowPolicy::Block, 4U},
+                 {"Queue Auto, 2", QueueOptions{2, OverflowPolicy::Auto}, OverflowPolicy::Block, 2U},
+                 {"Queue DropIncoming, 3", QueueOptions{3, OverflowPolicy::DropIncoming},
+                  OverflowPolicy::DropIncoming, 3U},
+             };
+             for (const Row& row : rows) {
+               runtime::DataflowCameraConfig config;
+               config.frames_queue = row.queue;
+               require(runtime::dataflow_camera_frames_policy(config) == row.policy &&
+                           runtime::dataflow_camera_frames_depth(config, 4U) == row.depth,
+                       std::string("frames: ") + row.what);
+             }
+             std::cout << "[OK] frames\n";
            }
          }));
