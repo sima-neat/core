@@ -1814,18 +1814,14 @@ InputGeometry describe_tensor_geometry_or_throw(const simaai::neat::Tensor& inpu
           opt.format.tag == FormatTag::INT8 || opt.format.tag == FormatTag::EVXX_INT8;
       const bool fmt_is_tess_bf16 =
           opt.format.tag == FormatTag::BF16 || opt.format.tag == FormatTag::EVXX_BFLOAT16;
-      if (fmt_is_dtype && fmt != dtype_fmt) {
-        throw std::invalid_argument(std::string(tag) + ": tensor format does not match dtype");
-      }
-      if (fmt_is_mla && input.dtype != TensorDType::Int8 && input.dtype != TensorDType::UInt8 &&
-          input.dtype != TensorDType::BFloat16) {
-        throw std::invalid_argument(std::string(tag) + ": tensor format does not match dtype");
-      }
-      if (fmt_is_tess_i8 && input.dtype != TensorDType::Int8 && input.dtype != TensorDType::UInt8) {
-        throw std::invalid_argument(std::string(tag) + ": tensor format does not match dtype");
-      }
-      if (fmt_is_tess_bf16 && input.dtype != TensorDType::BFloat16) {
-        throw std::invalid_argument(std::string(tag) + ": tensor format does not match dtype");
+      if ((fmt_is_dtype && fmt != dtype_fmt) ||
+          (fmt_is_mla && input.dtype != TensorDType::Int8 && input.dtype != TensorDType::UInt8 &&
+           input.dtype != TensorDType::BFloat16) ||
+          (fmt_is_tess_i8 && input.dtype != TensorDType::Int8 &&
+           input.dtype != TensorDType::UInt8) ||
+          (fmt_is_tess_bf16 && input.dtype != TensorDType::BFloat16)) {
+        throw std::invalid_argument(std::string(tag) + ": tensor format " + std::string(fmt) +
+                                    " does not match dtype " + std::string(dtype_fmt));
       }
     }
     if (input.semantic.byte_stream.has_value()) {

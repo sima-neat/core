@@ -425,7 +425,7 @@ int main(int argc, char** argv) {
     check_rejected("wrong input dtype",
                    {simaai::neat::Tensor::from_vector(bytes, {1, kInputSize, kInputSize, 3},
                                                       simaai::neat::TensorMemory::EV74)},
-                   false, nullptr, "tensor format does not match dtype");
+                   false, nullptr, "does not match dtype UINT8");
     check_rejected("extra input", {people.tensor, labrador.tensor}, false, "core#1570");
 
     if (failures > 0) {
