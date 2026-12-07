@@ -86,10 +86,17 @@ FIXTURES = (
     ('SIMA_RESNET18_TAR', 'resnet_18', 'w8a8', {'resnet18_async_consumer_visibility_test'}),
     ('SIMA_YOLO_TAR', 'yolov8s', 'w8a8', YOLOV8S_TESTS),
     ('SIMA_DETR_RESNET50_TAR', 'detr_resnet_50', 'w8a8_mixed', {'detr_resnet50_multi_output_test'}),
+    ('SIMA_DEPTH_ANYTHING_V2_TAR', 'depth_anything_v2_small', 'w8a16',
+     {'depth_anything_v2_small_test'}),
     ({'backbone': 'SIMA_RF_DETR_BACKBONE_TAR', 'decoder': 'SIMA_RF_DETR_DECODER_TAR'},
      'rf_detr_small', 'w8a16_w16a16', {'rf_detr_small_pipeline_test'}),
     ({'vector_estimator': 'SIMA_SUPERTONIC_VECTOR_TAR', 'vocoder': 'SIMA_SUPERTONIC_VOCODER_TAR'},
      'supertonic_3', 'w8a16_w16a16', {'supertonic3_batch2_test'}),
+    ({'image_encoder': 'SIMA_EDGETAM_IMAGE_ENCODER_TAR',
+      'memory_attention': 'SIMA_EDGETAM_MEMORY_ATTENTION_TAR',
+      'mask_decoder': 'SIMA_EDGETAM_MASK_DECODER_TAR',
+      'memory_encoder': 'SIMA_EDGETAM_MEMORY_ENCODER_TAR'},
+     'edgetam', 'w16a16_w8a16_w16a16_w8a8', {'edgetam_tracking_test'}),
     ('SIMA_YOLO26N_POSE_TAR', 'yolo26n_pose', 'w16a16', {'async_yolo26n_pose_w16a16_tput_test'}),
 )
 

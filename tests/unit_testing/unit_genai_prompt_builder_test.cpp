@@ -31,6 +31,12 @@ RUN_TEST(
           [] { internal::validate_text_generation_request(GenerationRequest{}); },
           "requires prompt");
 
+      GenerationRequest empty_cache_id;
+      empty_cache_id.prompt = std::string{"hello"};
+      empty_cache_id.cache_id = std::string{};
+      require_throws_contains([&] { internal::validate_text_generation_request(empty_cache_id); },
+                              "cache_id");
+
       GenerationRequest multiple;
       multiple.prompt = std::string{"hello"};
       multiple.messages.push_back(ChatMessage{.role = "user", .content = "hello"});
@@ -46,6 +52,12 @@ RUN_TEST(
       require(prompt_messages[0].content == "You are concise.", "system content mismatch");
       require(prompt_messages[1].role == "user", "user role mismatch");
       require(prompt_messages[1].content == "Explain NEAT.", "user content mismatch");
+
+      GenerationRequest with_cached;
+      with_cached.prompt = std::string{"Describe it."};
+      with_cached.use_cached_images = true;
+      require(internal::build_text_messages(with_cached).back().use_cached_images,
+              "top-level cached images must travel with the user message");
 
       GenerationRequest messages;
       messages.messages.push_back(ChatMessage{.role = "system", .content = "Be brief."});

@@ -201,6 +201,8 @@ struct RtspServerOptions {
    * When set, the RTSP server will only allocate RTP/RTCP ports within
    * `[rtp_port_base, rtp_port_base + rtp_port_count - 1]`. Useful when firewall rules require
    * a fixed port range. Leave at the defaults (`-1`, `0`) for unrestricted port allocation.
+   * A set range must fit in `[1, 65535]` and hold one RTP/RTCP pair (an even port and the
+   * port after it); `run_rtsp()` refuses any other range with `misconfig.option_out_of_range`.
    */
   int rtp_port_base = -1; ///< First UDP port for RTP/RTCP allocation; `-1` = no restriction.
   int rtp_port_count = 0; ///< Size of the RTP/RTCP port range; `0` = no restriction.
