@@ -164,8 +164,8 @@ rt::Result<Geometry> geometry_from_compact(const ::simaai::gst::TensorBufferPrep
                                            bool want_partial) {
   if (!facts)
     return Geometry{};
-  if (facts->original_width < 1 || facts->original_width > 1048576 ||
-      facts->original_height < 1 || facts->original_height > 1048576)
+  if (facts->original_width < 1 || facts->original_width > 1048576 || facts->original_height < 1 ||
+      facts->original_height > 1048576)
     return invalid("original image dimensions must be 1..1048576");
   Geometry geometry{static_cast<int>(facts->original_width),
                     static_cast<int>(facts->original_height),
@@ -334,13 +334,11 @@ struct Selection {
   std::optional<Transform> transform;
 };
 template <class Parse>
-rt::Result<Selection> select_frame_geometry(const BoxDecodeGeometryOptions& options,
-                                            bool original_size_from_metadata,
-                                            bool require_resize_metadata, std::size_t count,
-                                            Parse&& parse) {
+rt::Result<Selection>
+select_frame_geometry(const BoxDecodeGeometryOptions& options, bool original_size_from_metadata,
+                      bool require_resize_metadata, std::size_t count, Parse&& parse) {
   Geometry selected;
-  bool found = false, found_transform_authority = false, partial = false,
-       override_conflict = false;
+  bool found = false, found_transform_authority = false, partial = false, override_conflict = false;
   for (std::size_t i = 0; i < count; ++i) {
     auto parsed = parse(i);
     if (const auto* error = std::get_if<rt::Error>(&parsed))
@@ -370,8 +368,7 @@ rt::Result<Selection> select_frame_geometry(const BoxDecodeGeometryOptions& opti
         // An explicit original size names another coordinate space than the
         // frame's source: it keeps its established precedence over the affine.
         if (!options.frame_affine_optional)
-          return invalid(
-              "preprocess affine source dimensions conflict with explicit image size");
+          return invalid("preprocess affine source dimensions conflict with explicit image size");
         override_conflict = true;
       }
     }
@@ -395,10 +392,9 @@ rt::Result<Selection> select_frame_geometry(const BoxDecodeGeometryOptions& opti
          "transform. Preprocess the whole frame, or use a detection profile that takes "
          "the preprocess transform")
             .c_str());
-  const std::string_view expected_resize =
-      options.resize == ResizeMode::Stretch ? "stretch"
-      : options.resize == ResizeMode::Crop  ? "crop"
-                                            : "letterbox";
+  const std::string_view expected_resize = options.resize == ResizeMode::Stretch ? "stretch"
+                                           : options.resize == ResizeMode::Crop  ? "crop"
+                                                                                 : "letterbox";
   if (require_resize_metadata && selected.resize.empty())
     return invalid("required resize-mode metadata is missing");
   if (!selected.resize.empty() && selected.resize != expected_resize)
@@ -412,13 +408,10 @@ rt::Result<Selection> select_frame_geometry(const BoxDecodeGeometryOptions& opti
   if (!options.complete_geometry && !original_size_from_metadata)
     return Selection{true, 0, 0, std::nullopt};
   if (options.complete_geometry) {
-    if (options.require_frame_transform &&
-        (!found_transform_authority || !selected.transform))
-      return invalid(
-          "source-driven complete geometry requires per-frame preprocess affine");
+    if (options.require_frame_transform && (!found_transform_authority || !selected.transform))
+      return invalid("source-driven complete geometry requires per-frame preprocess affine");
     if (!found_transform_authority)
-      selected.transform =
-          options.frame_affine_optional ? std::nullopt : options.model_to_original;
+      selected.transform = options.frame_affine_optional ? std::nullopt : options.model_to_original;
     if (override_conflict)
       selected.transform = std::nullopt;
     if (options.uniform_transform_required &&
@@ -430,8 +423,7 @@ rt::Result<Selection> select_frame_geometry(const BoxDecodeGeometryOptions& opti
     if (options.resize == ResizeMode::Crop && !selected.transform)
       return invalid("crop decoding requires the actual model-to-original affine");
   }
-  if (selected.width == options.original_width &&
-      selected.height == options.original_height &&
+  if (selected.width == options.original_width && selected.height == options.original_height &&
       selected.transform == options.model_to_original)
     return Selection{true, 0, 0, std::nullopt};
   return Selection{false, selected.width, selected.height, selected.transform};
