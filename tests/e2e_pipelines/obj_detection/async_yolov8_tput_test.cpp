@@ -53,7 +53,7 @@ struct AsyncTestConfig {
   int queue_depth = 5;
   int excluded_preproc_dispatches = 5;
   int topk = 100;
-  double min_fps = 350.0;
+  double min_fps = 722.0;
   float boxdecode_score_threshold = 0.49f;
   float min_score = 0.49f;
   float min_iou = 0.30f;
