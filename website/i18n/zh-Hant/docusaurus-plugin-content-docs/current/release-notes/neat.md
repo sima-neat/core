@@ -9,6 +9,10 @@ SiMa.ai Neat Library 的版本資訊。
 
 ## 0.7.0 {#v070}
 
+### 視訊傳送器 {#v070-video-sender}
+
+- `VideoSenderEncoderOptions::profile` 的預設值已從 `"baseline"` 改為編碼器本身的預設值 `"main"`。未指定設定檔而以 `FromRaw` 建立的 H.264 傳送器也會使用 `"main"`。Baseline 使用 CAVLC 熵編碼且沒有 B 影格，在 720p60 的快速動態畫面中會出現明顯的區塊失真。若要保留先前的串流，請設定 `profile = "baseline"`。
+
 ### 棄用項目 {#v070-deprecations}
 
 - C++ 和 PyNeat 的 `RunAdvancedOptions::prepare_output_cpu_visible` 已棄用，並將於 1.0 移除。請勿設定此欄位。Core 會在對應輸出張量時處理 CPU 存取所需的同步。

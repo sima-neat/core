@@ -9,6 +9,10 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 
 ## 0.7.0 {#v070}
 
+### 비디오 송신기 {#v070-video-sender}
+
+- `VideoSenderEncoderOptions::profile`의 기본값이 `"baseline"`에서 인코더 자체의 기본값인 `"main"`으로 바뀌었습니다. 프로파일 없이 `FromRaw`로 만든 H.264 송신기도 `"main"`을 사용합니다. Baseline은 CAVLC 엔트로피 코딩을 사용하고 B 프레임이 없어 720p60의 빠른 움직임에서 블록 현상이 눈에 띄었습니다. 이전 스트림을 유지하려면 `profile = "baseline"`을 설정하세요.
+
 ### 사용 중단 예정 {#v070-deprecations}
 
 - C++과 PyNeat의 `RunAdvancedOptions::prepare_output_cpu_visible`은 사용이 권장되지 않으며 1.0에서 제거됩니다. 이 필드는 설정하지 마세요. 출력 텐서를 매핑할 때 Core가 CPU 접근에 필요한 동기화를 처리합니다.

@@ -9,6 +9,10 @@ Release notes for the SiMa.ai Neat Library.
 
 ## 0.7.0 {#v070}
 
+### Video sender {#v070-video-sender}
+
+- `VideoSenderEncoderOptions::profile` now defaults to `"main"`, the encoder's own default, instead of `"baseline"`. An H.264 sender built from `FromRaw` without a profile also uses `"main"`. Baseline used CAVLC entropy coding and no B-frames, which showed visible blocking on fast motion at 720p60. Set `profile = "baseline"` to keep the previous stream.
+
 ### Deprecations {#v070-deprecations}
 
 - `RunAdvancedOptions::prepare_output_cpu_visible` is deprecated in C++ and PyNeat and will be removed in 1.0. Leave it unset. Core handles CPU visibility when mapping output tensors.

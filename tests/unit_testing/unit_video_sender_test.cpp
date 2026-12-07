@@ -89,6 +89,16 @@ RUN_TEST(
       }
 
       {
+        // #1002: an unset profile follows neatencoder's own default, not baseline.
+        simaai::neat::SimaEncodeOptions encode;
+        for (const auto& opt : {VideoSenderOptions::H264RtpUdpFromRaw(1280, 720, 30),
+                                VideoSenderOptions::FromRaw(encode)}) {
+          require_contains(VideoSender(opt).describe_backend(), "enc-profile=main",
+                           "VideoSender default H.264 profile must be main");
+        }
+      }
+
+      {
         auto legacy = VideoSenderOptions::H264RtpUdpFromRaw(640, 360, 30);
         legacy.encoder.profile = "MAIN";
         legacy.encoder.level = "3.1";
