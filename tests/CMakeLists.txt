@@ -1271,6 +1271,17 @@ if (NOT depth_anything_v2_small_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   set_property(TEST depth_anything_v2_small_test APPEND PROPERTY LABELS "e2e;depth_estimation")
 endif()
 
+# CLIP ViT-B/16: six images must each rank their own prompt first on both image routes. CI prepares
+# the Model Browser clip_vit_b_16 w16a16 MPKs and the package's token embedding table.
+add_pipeline_test_long(
+  clip_zero_shot_test
+  e2e_testing/clip_zero_shot_test.cpp
+)
+
+if (NOT clip_zero_shot_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+  set_property(TEST clip_zero_shot_test APPEND PROPERTY LABELS "e2e;classification")
+endif()
+
 # Two-output DETR on a host-preprocessed tensor: output contract, CPU decode, async against sync,
 # retained outputs and input rejection. CI prepares the Model Browser detr_resnet_50 w8a8_mixed MPK.
 add_pipeline_test(
@@ -2908,6 +2919,7 @@ foreach(test
     preproc_build_input_repro_test
     resnet18_async_consumer_visibility_test
     depth_anything_v2_small_test
+    clip_zero_shot_test
     detr_resnet50_multi_output_test
     rf_detr_small_pipeline_test
     supertonic3_batch2_test
@@ -3021,6 +3033,7 @@ install(
 )
 install(
   FILES "${CMAKE_SOURCE_DIR}/pcie_host/tutorials/assets/labrador.jpg"
+        "${CMAKE_SOURCE_DIR}/pcie_host/tutorials/assets/street-scene.png"
   DESTINATION share/sima-neat/test-assets/pcie_host/tutorials/assets
   COMPONENT extras
 )
@@ -3041,6 +3054,8 @@ install(
 )
 install(
   FILES "${CMAKE_SOURCE_DIR}/tests/assets/preproc_dynamic/ilena_488.jpg"
+        "${CMAKE_SOURCE_DIR}/tests/assets/preproc_dynamic/fronalpstock_1330.jpg"
+        "${CMAKE_SOURCE_DIR}/tests/assets/preproc_dynamic/lichtenstein_512.png"
   DESTINATION share/sima-neat/test-assets/tests/assets/preproc_dynamic
   COMPONENT extras
 )
