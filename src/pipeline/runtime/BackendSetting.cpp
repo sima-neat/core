@@ -114,6 +114,14 @@ RunBackend use_backend() noexcept {
   return backend_of(g_backend.fetch_or(kFixed, std::memory_order_acq_rel));
 }
 
+std::optional<RunBackend> fixed_backend() noexcept {
+  const std::uint8_t state = g_backend.load(std::memory_order_acquire);
+  if ((state & kFixed) == 0U) {
+    return std::nullopt;
+  }
+  return backend_of(state);
+}
+
 void require_gstreamer_backend(const char* where, const DataflowNotCarried& what) {
   if (use_backend() == RunBackend::Dataflow) {
     throw_dataflow_not_carried(where, what);

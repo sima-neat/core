@@ -12,11 +12,17 @@
 #include "pipeline/Run.h"
 #include "pipeline/internal/DataflowNotCarried.h"
 
+#include <optional>
+
 namespace simaai::neat::pipeline_internal {
 
 // The backend of the Model being constructed or the Graph being built. The first call fixes the
 // process's backend: from then on set_backend() with the other value throws. Any thread.
 RunBackend use_backend() noexcept;
+
+// The process's backend once a Model or a Graph build has fixed it; nullopt before. Reads only:
+// it never fixes the backend (a later set_backend() still decides an unfixed process). Any thread.
+std::optional<RunBackend> fixed_backend() noexcept;
 
 // For a call that only the GStreamer backend carries (`where`: the customer's call): takes the
 // process's backend as use_backend() does and, when it is Dataflow, throws the not-carried error
