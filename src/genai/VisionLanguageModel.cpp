@@ -140,7 +140,6 @@ struct VisionLanguageModel::Impl {
       throw std::runtime_error("GenerationRequest::max_new_tokens exceeds LLiMa token limit");
     if (request.max_new_tokens)
       options.max_new_tokens = static_cast<uint16_t>(request.max_new_tokens);
-    options.performance_summary = false;
     options.reject_oversized_prompt = true;
     options.cache_id = request.cache_id;
 
@@ -186,7 +185,6 @@ struct VisionLanguageModel::Impl {
       if (metric == "tps")
         result.metrics.tokens_per_second = value;
     };
-    options.callbacks.text = [](const std::string&, bool, bool) {};
     const auto output = generate(request, std::move(options));
     result.metrics.generated_tokens = output.performance.generated_tokens;
     result.metrics.cached_prompt_tokens = output.performance.cached_prompt_tokens;
@@ -356,68 +354,65 @@ GenerationResult VisionLanguageModel::run(const GenerationRequest& request) {
 GenerationStream VisionLanguageModel::stream(const GenerationRequest& request) {
   internal::validate_text_generation_request(request);
   impl_->validate_thinking_request(request);
-  std::stop_source stop;
-  return GenerationStream(
-      [model = impl_, request, token = stop.get_token()](GenerationStream::Producer& producer) {
-        llima::GenerationOptions options;
-        options.stop = token;
-        options.callbacks.info = [&producer](const std::string& metric, double value) {
-          if (metric == "ttft" || metric == "tps")
-            producer.record_metric(metric, value);
-        };
-        const bool parse_tools = internal::tool_calls_enabled(request);
-        simaai::llima::ToolCallStreamParser tool_parser(model->tool_call_format,
-                                                        tool_names_from_definitions(request.tools));
-        simaai::llima::ReasoningStreamParser reasoning_parser(
-            model->reasoning_format, request.enable_thinking,
-            model->prompt_opens_reasoning(request));
-        bool emitted_tool_calls = false;
-        auto handle_tool_parser_events =
-            [&producer,
-             &emitted_tool_calls](std::vector<simaai::llima::ToolCallStreamParser::Event> events) {
-              for (auto& event : events) {
-                TokenSample sample;
-                sample.metrics = producer.current_metrics();
-                if (std::holds_alternative<simaai::llima::ToolCallStreamParser::Content>(event)) {
-                  sample.text =
-                      std::move(std::get<simaai::llima::ToolCallStreamParser::Content>(event).text);
-                } else {
-                  sample.tool_calls = std::move(
-                      std::get<simaai::llima::ToolCallStreamParser::ToolCalls>(event).calls);
-                  emitted_tool_calls = true;
-                }
-                producer.push(std::move(sample));
-              }
-            };
-        options.callbacks.text = [&producer, parse_tools, &reasoning_parser, &tool_parser,
-                                  &handle_tool_parser_events](const std::string& text,
-                                                              bool stream_end, bool) {
-          for (auto& event : reasoning_parser.add(text, stream_end)) {
-            if (event.reasoning) {
-              TokenSample sample;
-              sample.reasoning = std::move(event.text);
-              sample.metrics = producer.current_metrics();
-              producer.push(std::move(sample));
-            } else if (parse_tools) {
-              handle_tool_parser_events(tool_parser.add(event.text, false));
+  return GenerationStream([model = impl_, request](GenerationStream::Producer& producer,
+                                                   std::stop_token stop) {
+    llima::GenerationOptions options;
+    options.stop = stop;
+    options.callbacks.info = [&producer](const std::string& metric, double value) {
+      if (metric == "ttft" || metric == "tps")
+        producer.record_metric(metric, value);
+    };
+    const bool parse_tools = internal::tool_calls_enabled(request);
+    simaai::llima::ToolCallStreamParser tool_parser(model->tool_call_format,
+                                                    tool_names_from_definitions(request.tools));
+    simaai::llima::ReasoningStreamParser reasoning_parser(
+        model->reasoning_format, request.enable_thinking, model->prompt_opens_reasoning(request));
+    bool emitted_tool_calls = false;
+    auto handle_tool_parser_events =
+        [&producer,
+         &emitted_tool_calls](std::vector<simaai::llima::ToolCallStreamParser::Event> events) {
+          for (auto& event : events) {
+            TokenSample sample;
+            sample.metrics = producer.current_metrics();
+            if (std::holds_alternative<simaai::llima::ToolCallStreamParser::Content>(event)) {
+              sample.text =
+                  std::move(std::get<simaai::llima::ToolCallStreamParser::Content>(event).text);
             } else {
-              producer.record_text(event.text, false);
+              sample.tool_calls =
+                  std::move(std::get<simaai::llima::ToolCallStreamParser::ToolCalls>(event).calls);
+              emitted_tool_calls = true;
             }
-          }
-          if (stream_end) {
-            if (parse_tools) {
-              handle_tool_parser_events(tool_parser.add("", true));
-            }
-            producer.record_text("", true);
+            producer.push(std::move(sample));
           }
         };
-        const auto output = model->generate(request, std::move(options));
-        producer.record_metric("cached_prompt_tokens", output.performance.cached_prompt_tokens);
-        producer.record_metric("cache_created", output.performance.cache_created ? 1.0 : 0.0);
-        producer.finish(finish_reason(output.finish, emitted_tool_calls),
-                        output.performance.generated_tokens);
-      },
-      [stop] { stop.request_stop(); });
+    options.callbacks.text = [&producer, parse_tools, &reasoning_parser, &tool_parser,
+                              &handle_tool_parser_events](const std::string& text, bool stream_end,
+                                                          bool) {
+      for (auto& event : reasoning_parser.add(text, stream_end)) {
+        if (event.reasoning) {
+          TokenSample sample;
+          sample.reasoning = std::move(event.text);
+          sample.metrics = producer.current_metrics();
+          producer.push(std::move(sample));
+        } else if (parse_tools) {
+          handle_tool_parser_events(tool_parser.add(event.text, false));
+        } else {
+          producer.record_text(event.text);
+        }
+      }
+      if (stream_end && parse_tools) {
+        handle_tool_parser_events(tool_parser.add("", true));
+      }
+    };
+    const auto output = model->generate(request, std::move(options));
+    TokenSample sample;
+    sample.metrics = producer.current_metrics();
+    sample.metrics.generated_tokens = output.performance.generated_tokens;
+    sample.metrics.cached_prompt_tokens = output.performance.cached_prompt_tokens;
+    sample.metrics.cache_created = output.performance.cache_created;
+    sample.finish_reason = finish_reason(output.finish, emitted_tool_calls);
+    return sample;
+  });
 }
 
 } // namespace simaai::neat::genai

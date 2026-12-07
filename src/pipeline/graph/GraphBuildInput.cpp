@@ -51,6 +51,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <functional>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <sstream>
@@ -1383,6 +1384,15 @@ replace_first_input_node_for_build(const std::vector<std::shared_ptr<Node>>& nod
 }
 
 RunOptions resolve_build_opt(RunMode mode, const RunOptions& opt) {
+  if (opt.advanced.prepare_output_cpu_visible) {
+    static std::once_flag warned;
+    std::call_once(warned, []() {
+      std::fprintf(stderr,
+                   "[WARN] RunAdvancedOptions::prepare_output_cpu_visible is deprecated in 0.7 "
+                   "and will be removed in 1.0. Leave it unset. Mapping output tensors handles "
+                   "CPU visibility.\n");
+    });
+  }
   if (opt.queue_depth < 0) {
     session_build_throw_session_error_simple(error_codes::kOptionOutOfRange,
                                              "RunOptions.queue_depth must be >= 0");
@@ -1863,7 +1873,8 @@ InputStream run_input_stream_internal_typed(const std::vector<std::shared_ptr<No
       pipeline_internal::complete_input_options_from_seed_spec(src_node->options(), seed_spec);
   std::vector<std::shared_ptr<Node>> build_nodes =
       replace_first_input_node_for_build(nodes, seeded_input_opt);
-  build_nodes = session_build_materialize_model_bound_nodes(build_nodes, sync_mode);
+  build_nodes =
+      session_build_materialize_model_bound_nodes(build_nodes, sync_mode, &seeded_input_opt);
   apply_input_contract_to_nodes(build_nodes, input_contract_from_input(sample));
   validate_inference_only_ingress_or_throw(build_nodes, seed_spec);
 

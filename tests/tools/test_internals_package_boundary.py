@@ -159,7 +159,6 @@ class InternalsPackageBoundaryTest(unittest.TestCase):
             (artifact / 'llima-package-manifest.json').write_text(json.dumps(policy))
             (artifact / 'metadata.json').write_text(json.dumps({'resources-checksum': {
                 path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in artifact.iterdir()}}))
-            (deps / 'resolved_manifest.json').write_text(json.dumps({'runner': {'debian_version': '0.4.0'}}))
 
             script = f"""
 set -euo pipefail
@@ -187,8 +186,6 @@ dpkg-deb() {{
 NEAT_LLIMA_ARTIFACT_DIR={shlex.quote(str(artifact))}
 NEAT_LLIMA_DEB_DIR={shlex.quote(str(cache))}
 NEAT_DEPS_DIR={shlex.quote(str(deps))}
-NEAT_BACKEND_DIR={shlex.quote(str(deps))}
-DOCS_ONLY=OFF
 SYSROOT={shlex.quote(str(sysroot))}
 NEAT_SYSROOT_LLIMA_RECORD=var/lib/sima-neat/llima.sha256
 ELXR_SDK=ON

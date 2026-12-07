@@ -38,7 +38,7 @@ CI 一律會傳入此選項。
 ./build.sh --scheduler ../scheduler-debs --llima ../llima/dist/debs
 ```
 
-當您的建置與另一個相依項目的已發布版本使用相同的 Runner 建置時，每個選項都可單獨使用；`build.sh` 仍會下載另一個相依項目。指定的 Scheduler 套件組會取代此原始碼目錄 `deps/` 資料夾中
+每個選項都可單獨使用；`build.sh` 仍會下載另一個相依項目。指定的 Scheduler 套件組會取代此原始碼目錄 `deps/` 資料夾中
 已發布的套件組，指定的 LLiMa 套件則會取代 SDK sysroot 中的 LLiMa。
 
 Scheduler 資料夾須包含 Scheduler 建置時使用的完整套件組：
@@ -52,13 +52,6 @@ Scheduler 資料夾須包含 Scheduler 建置時使用的完整套件組：
 Core 不會選擇 Kernels、Runner 或 Codecs。若要測試其中某一項的變更，請依 Scheduler 的
 建置指南，針對該變更建置 Scheduler，將產生的套件放在同一個資料夾，並以 `--scheduler`
 傳入該資料夾。Scheduler 的協調器會檢查這些套件是否屬於同一組，若不是便會停止建置。
-
-LLiMa 與 Scheduler 套件組必須使用相同的 Runner 建置：`sima-lmm-core` 與
-`simaai-scheduler` 都要求同一個確切的 `simaai-runner` 版本。`build.sh` 會將 LLiMa 的
-`resolved-dependencies.lock.json` 中記錄的 Runner 版本，與所選 Scheduler 套件組中的
-`simaai-runner` 套件比對；兩者不同時，會在安裝 LLiMa 之前停止。不含此檔案的 LLiMa
-套件不會進行比對。因此，以自有 Runner 建置所建置的 Scheduler 套件組，也需要以同一個 Runner
-建置所建置的 LLiMa，並以 `--llima` 傳入，或改用 `--no-llima`。
 
 若設定了任何 `NEAT_KERNELS_*`、`NEAT_RUNNER_*`、`NEAT_SCHEDULER_*` 或 `NEAT_CODECS_*`
 來源或套件變數，`build.sh` 會報錯並停止。若要在不含 LLiMa 的情況下建置，請使用
@@ -176,8 +169,7 @@ Core 分支。只有在解析失敗，且 Scheduler 的已發布分支索引確�
 仍會視為錯誤。記錄會保留實際選定的分支與不可變提交。
 `tools/ci/acquire_scheduler.py` 會在執行 Scheduler 啟動程式前
 驗證發布者雜湊。已安裝的 Scheduler 協調器會分割並驗證隨附的 Runner、Kernels 和
-Codecs 封存檔。Core 不會獨立解析這些儲存庫。若所選的 LLiMa 發布版本與所選
-Scheduler 套件組使用不同的 Runner 建置，建置會停止；`build.sh` 不會改試其他 LLiMa 建置。
+Codecs 封存檔。Core 不會獨立解析這些儲存庫。
 
 選定的 Scheduler 套件會安裝確切的 SDK 原則。在 SDK 中，`build.sh` 會執行
 `scripts/ci/prepare_scheduler_sdk.sh`，透過 Scheduler 的 `verify-sdk` 命令驗證目前

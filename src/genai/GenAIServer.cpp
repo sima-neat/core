@@ -29,6 +29,7 @@
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <stop_token>
 #include <string>
 #include <thread>
 #include <utility>
@@ -97,9 +98,9 @@ std::string ollama_stream_error(const std::exception& error) {
 
 void set_error(httplib::Response& res, const std::exception& error) {
   set_json(res, generation_error(error),
-           dynamic_cast<const CacheCapacityError*>(&error) ? 429
-           : dynamic_cast<const std::length_error*>(&error)  ? 400
-                                                             : 500);
+           dynamic_cast<const CacheCapacityError*>(&error)  ? 429
+           : dynamic_cast<const std::length_error*>(&error) ? 400
+                                                            : 500);
 }
 
 std::optional<std::string> apply_cache_id(const nlohmann::json& body, GenerationRequest& request) {
@@ -789,24 +790,22 @@ struct GenAIServer::Impl {
   };
 
   struct ActiveStreamHandle {
-    void attach(GenerationStream& stream_in) {
+    void attach(std::stop_source source) {
       std::lock_guard<std::mutex> lock(mutex);
-      stream = &stream_in;
+      stop = std::move(source);
       if (cancelled) {
-        stream->cancel();
+        stop.request_stop();
       }
     }
 
     void cancel() {
       std::lock_guard<std::mutex> lock(mutex);
       cancelled = true;
-      if (stream) {
-        stream->cancel();
-      }
+      stop.request_stop();
     }
 
     std::mutex mutex;
-    GenerationStream* stream = nullptr;
+    std::stop_source stop{std::nostopstate};
     bool cancelled = false;
   };
 
@@ -827,8 +826,8 @@ struct GenAIServer::Impl {
       }
     }
 
-    void attach(GenerationStream& stream) {
-      handle->attach(stream);
+    void attach(std::stop_source stop) {
+      handle->attach(std::move(stop));
     }
 
   private:
@@ -1567,7 +1566,7 @@ struct GenAIServer::Impl {
             const auto completion_id = make_completion_id("chatcmpl-");
             ActiveStreamRegistration active_stream{*this, model_name};
             auto stream = model->stream(request);
-            active_stream.attach(stream);
+            active_stream.attach(stream.get_stop_source());
             bool ttft_sent = false;
             for (auto sample = stream.next(); sample.has_value(); sample = stream.next()) {
               const auto metrics = metrics_with_ttft_once(sample->metrics, ttft_sent);
@@ -1623,7 +1622,7 @@ struct GenAIServer::Impl {
             const auto completion_id = make_completion_id("cmpl-");
             ActiveStreamRegistration active_stream{*this, model_name};
             auto stream = model->stream(request);
-            active_stream.attach(stream);
+            active_stream.attach(stream.get_stop_source());
             for (auto sample = stream.next(); sample.has_value(); sample = stream.next()) {
               if (sample->is_final) {
                 if (sample->finish_reason == "interrupted") {
@@ -1664,7 +1663,7 @@ struct GenAIServer::Impl {
           try {
             ActiveStreamRegistration active_stream{*this, model_name};
             auto stream = model->stream(request);
-            active_stream.attach(stream);
+            active_stream.attach(stream.get_stop_source());
             Json pending_tool_calls = nullptr;
             for (auto sample = stream.next(); sample.has_value(); sample = stream.next()) {
               if (sample->is_final) {
@@ -1726,7 +1725,7 @@ struct GenAIServer::Impl {
           try {
             ActiveStreamRegistration active_stream{*this, model_name};
             auto stream = model->stream(request);
-            active_stream.attach(stream);
+            active_stream.attach(stream.get_stop_source());
             for (auto sample = stream.next(); sample.has_value(); sample = stream.next()) {
               if (sample->is_final) {
                 write_sink(sink, ollama_generate_line(model_name, "", true,
@@ -1840,7 +1839,7 @@ struct GenAIServer::Impl {
             request.asr_task = task;
             ActiveStreamRegistration active_stream{*this, model_name};
             auto stream = model->stream(request);
-            active_stream.attach(stream);
+            active_stream.attach(stream.get_stop_source());
             bool ttft_sent = false;
             for (auto sample = stream.next(); sample.has_value(); sample = stream.next()) {
               const auto metrics = metrics_with_ttft_once(sample->metrics, ttft_sent);

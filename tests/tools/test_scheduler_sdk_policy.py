@@ -2,7 +2,6 @@
 import hashlib
 import json
 from pathlib import Path
-import re
 import subprocess
 import sys
 
@@ -13,8 +12,6 @@ sys.path.insert(0, str(ROOT / 'tools/ci'))
 import scheduler_sdk_policy as policy
 
 CORE = {'platform-version': '3.0.0', 'sdk': {'channel': 'develop'}}
-RUNNER = '1.0.0+fixture.aaaaaaaaaaaa'
-OTHER_RUNNER = '1.0.0+fixture.bbbbbbbbbbbb'
 
 
 @pytest.fixture
@@ -50,12 +47,10 @@ def test_reject_missing_or_conflicting_scheduler_policy(update):
         policy.validate(dict(receipt(), **update), CORE)
 
 
-def fixture(directory, update=None, runner=None):
+def fixture(directory, update=None):
     manifest = dict(CORE, elxr_version='3.0.0_master_B2372')
     manifest.update(update or {})
     (directory / 'llima-package-manifest.json').write_text(json.dumps(manifest))
-    if runner is not None:
-        (directory / policy.LOCK).write_text(json.dumps({'packages': {'simaai-runner': {'version': runner}}}))
     for role in ('core', 'dev', 'cli'):
         (directory / f'sima-lmm-0.6.0-Linux-{role}.deb').write_bytes(role.encode())
     metadata = {'resources-checksum': {p.name: policy.digest(p) for p in directory.iterdir()}}
@@ -122,51 +117,6 @@ def test_reject_llima_incompatible_firmware_or_sdk(tmp_path, update):
         policy.check_llima(receipt(), tmp_path)
 
 
-def test_llima_without_runner_lock_is_not_compared(tmp_path):
-    fixture(tmp_path)
-    policy.check_llima(receipt(), tmp_path, RUNNER)
-
-
-@pytest.mark.parametrize('cached_only', [False, True])
-def test_llima_built_on_selected_runner_is_admitted(tmp_path, cached_only):
-    fixture(tmp_path, runner=RUNNER)
-    policy.check_llima(receipt(), tmp_path, RUNNER)
-    if cached_only:
-        (tmp_path / 'metadata.json').unlink()
-    policy.check_llima(receipt(), tmp_path, RUNNER)
-    policy.check_llima(receipt(), tmp_path)
-
-
-def test_llima_built_on_other_runner_is_rejected(tmp_path):
-    fixture(tmp_path, runner=OTHER_RUNNER)
-    with pytest.raises(ValueError, match=re.escape(f'LLiMa was built on simaai-runner {OTHER_RUNNER}, '
-                                                   f'but the selected Scheduler set provides simaai-runner {RUNNER}')
-                       + '.*using --no-llima$'):
-        policy.check_llima(receipt(), tmp_path, RUNNER)
-    assert not (tmp_path / 'llima-policy-metadata.json').exists()
-
-
-def test_declared_runner_lock_is_read_only_for_a_comparison(tmp_path):
-    fixture(tmp_path, runner=RUNNER)
-    (tmp_path / policy.LOCK).write_text('{}')
-    metadata = json.loads((tmp_path / 'metadata.json').read_text())
-    metadata['resources-checksum'][policy.LOCK] = policy.digest(tmp_path / policy.LOCK)
-    (tmp_path / 'metadata.json').write_text(json.dumps(metadata))
-    policy.check_llima(receipt(), tmp_path)
-
-
-@pytest.mark.parametrize('state', ['missing', 'tampered'])
-def test_declared_runner_lock_must_match_publication(tmp_path, state):
-    fixture(tmp_path, runner=OTHER_RUNNER)
-    lock = tmp_path / policy.LOCK
-    if state == 'missing':
-        lock.unlink()
-    else:
-        lock.write_text(json.dumps({'packages': {'simaai-runner': {'version': RUNNER}}}))
-    with pytest.raises(ValueError, match='LLiMa Runner lock differs from its publication'):
-        policy.check_llima(receipt(), tmp_path, RUNNER)
-
-
 @pytest.mark.parametrize('name', ['llima-package-manifest.json', 'sima-lmm-0.6.0-Linux-core.deb',
                                   'sima-lmm-0.6.0-Linux-dev.deb', 'sima-lmm-0.6.0-Linux-cli.deb'])
 @pytest.mark.parametrize('cached_only', [False, True])
@@ -194,15 +144,11 @@ def test_llima_checked_before_installation_and_policy_retained_after_packaging()
 
 
 @pytest.mark.parametrize('role', ['core', 'dev', 'cli'])
-@pytest.mark.parametrize('root_state', ['valid', 'missing', 'tampered', 'duplicate', 'runner-mismatch', 'docs-only'])
+@pytest.mark.parametrize('root_state', ['valid', 'missing', 'tampered', 'duplicate'])
 def test_llima_installs_and_caches_only_validated_root_packages(tmp_path, core_manifest, role, root_state):
     publication = tmp_path / 'local publication'
     publication.mkdir()
-    fixture(publication, runner=RUNNER if root_state == 'valid' else OTHER_RUNNER)
-    backend = tmp_path / 'backend'
-    if root_state != 'docs-only':
-        backend.mkdir()
-        (backend / 'resolved_manifest.json').write_text(json.dumps({'runner': {'debian_version': RUNNER}}))
+    fixture(publication)
     package = publication / f'sima-lmm-0.6.0-Linux-{role}.deb'
     nested = publication / 'build' / package.name
     nested.parent.mkdir()
@@ -252,18 +198,14 @@ python3() {
                                  'CORE_MANIFEST': str(core_manifest), 'PYTHONDONTWRITEBYTECODE': '1',
                                  'NEAT_LLIMA_ARTIFACT_DIR': str(publication),
                                  'NEAT_DEPS_DIR': str(tmp_path), 'NEAT_LLIMA_DEB_DIR': str(cache),
-                                 'NEAT_BACKEND_DIR': str(backend),
-                                 'DOCS_ONLY': 'ON' if root_state == 'docs-only' else 'OFF',
                                  'REPO_ROOT': str(ROOT), 'ELXR_SDK': 'ON', 'SYSROOT': str(sysroot),
                                  'NEAT_SYSROOT_LLIMA_RECORD': 'var/lib/sima-neat/llima.sha256',
                                  'SCHEDULER_POLICY': json.dumps(receipt())})
     result = run()
-    if root_state not in ('valid', 'docs-only'):
+    if root_state != 'valid':
         assert result.returncode != 0, result.stdout
         if root_state == 'missing':
             assert 'debs were not found' in result.stderr
-        elif root_state == 'runner-mismatch':
-            assert f'LLiMa was built on simaai-runner {OTHER_RUNNER}' in result.stderr
         else:
             assert 'differs from the firmware publication' in result.stderr
         assert not cache.exists()
@@ -282,44 +224,30 @@ python3() {
     assert (tmp_path / 'extracted').read_text().splitlines() == expected
     for root_package in publication.glob('*.deb'):
         assert (cache / root_package.name).read_bytes() == root_package.read_bytes()
-    assert (cache / policy.LOCK).read_bytes() == (publication / policy.LOCK).read_bytes()
-    policy.check_llima(receipt(), cache, RUNNER if root_state == 'valid' else None)
+    policy.check_llima(receipt(), cache)
 
 
-@pytest.mark.parametrize('runner', [None, RUNNER, OTHER_RUNNER])
-def test_remote_policy_uses_selected_immutable_llima_commit(tmp_path, core_manifest, monkeypatch, runner):
-    fixture(tmp_path, runner=runner)
-    published = {name: (tmp_path / name).read_bytes()
-                 for name in ('llima-package-manifest.json', 'metadata.json', policy.LOCK)
-                 if (tmp_path / name).exists()}
-    for name in published:
-        (tmp_path / name).unlink()
-    (tmp_path / 'cohort.json').write_text(json.dumps({'runner': {'debian_version': RUNNER}}))
+def test_remote_policy_uses_selected_immutable_llima_commit(tmp_path, core_manifest, monkeypatch):
+    fixture(tmp_path)
+    manifest = (tmp_path / 'llima-package-manifest.json').read_bytes()
+    metadata = (tmp_path / 'metadata.json').read_bytes()
+    (tmp_path / 'llima-package-manifest.json').unlink()
+    (tmp_path / 'metadata.json').unlink()
     calls = []
 
     def acquire(cli, component, branch, commit, environment, output, **kwargs):
         calls.append((component, branch, commit, kwargs['resource_pattern']))
         output.mkdir()
-        (output / 'metadata.json').write_bytes(published['metadata.json'])
-        name = 'llima-package-manifest.json' if 'manifest' in kwargs['resource_pattern'] else policy.LOCK
-        (output / name).write_bytes(published[name])
+        (output / 'llima-package-manifest.json').write_bytes(manifest)
+        (output / 'metadata.json').write_bytes(metadata)
 
     monkeypatch.setattr(policy, 'acquire', acquire)
     monkeypatch.setattr(sys, 'argv', ['policy', '--policy-json', json.dumps(receipt()),
         '--core-manifest', str(core_manifest), '--llima-dir', str(tmp_path), '--llima-selector', 'develop:' + 'a' * 40,
-        '--environment', 'production', '--output', str(tmp_path / 'scheduler-policy.json'),
-        '--cohort-receipt', str(tmp_path / 'cohort.json')])
-    if runner == OTHER_RUNNER:
-        with pytest.raises(ValueError, match='LLiMa was built on simaai-runner'):
-            policy.main()
-    else:
-        policy.main()
-        assert json.loads((tmp_path / 'scheduler-policy.json').read_text()) == receipt()
-    expected = [('llima', 'develop', 'a' * 40, r'llima-package-manifest\.json')]
-    if runner is not None:
-        expected.append(('llima', 'develop', 'a' * 40, r'resolved\-dependencies\.lock\.json'))
-        assert (tmp_path / policy.LOCK).read_bytes() == published[policy.LOCK]
-    assert calls == expected
+        '--environment', 'production', '--output', str(tmp_path / 'scheduler-policy.json')])
+    policy.main()
+    assert calls == [('llima', 'develop', 'a' * 40, r'llima-package-manifest\.json')]
+    assert json.loads((tmp_path / 'scheduler-policy.json').read_text()) == receipt()
 
 
 def test_release_scheduler_accepts_matching_llima_without_duplicate_sysroot_pin(tmp_path):

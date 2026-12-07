@@ -40,8 +40,7 @@ sysroot의 LLiMa를 공유합니다. sysroot에 이미 같은 패키지가 있�
 ./build.sh --scheduler ../scheduler-debs --llima ../llima/dist/debs
 ```
 
-빌드가 다른 의존성의 공개 버전과 같은 Runner 빌드를 사용하면 각 옵션을 단독으로 사용할 수
-있으며, 다른 의존성은 `build.sh`가 계속 다운로드합니다.
+각 옵션은 단독으로 사용할 수 있으며, 다른 의존성은 `build.sh`가 계속 다운로드합니다.
 지정한 Scheduler 집합은 이 체크아웃의 `deps/` 폴더에 있는 공개된 집합을 대체하고,
 지정한 LLiMa 패키지는 SDK sysroot의 LLiMa를 대체합니다.
 
@@ -57,14 +56,6 @@ Core는 Kernels, Runner 또는 Codecs를 선택하지 않습니다. 이 중 하�
 테스트하려면 Scheduler의 빌드 가이드에 따라 해당 구성 요소로 Scheduler를 빌드하고,
 생성된 패키지를 한 폴더에 모아 `--scheduler`로 전달합니다. Scheduler의 코디네이터는
 패키지가 서로 일치하는지 확인하며, 일치하지 않으면 빌드를 중단합니다.
-
-LLiMa와 Scheduler 집합은 같은 Runner 빌드를 사용해야 합니다. `sima-lmm-core`와
-`simaai-scheduler`는 각각 정확히 하나의 `simaai-runner` 버전을 요구하기 때문입니다.
-`build.sh`는 LLiMa의 `resolved-dependencies.lock.json`에 기록된 Runner 버전을 선택한
-Scheduler 집합의 `simaai-runner` 패키지와 비교하고, 서로 다르면 LLiMa를 설치하기 전에
-중단합니다. 이 파일이 없는 LLiMa 패키지는 비교하지 않습니다. 따라서 자체 Runner 빌드로
-빌드한 Scheduler 집합에는 같은 Runner 빌드로 빌드한 LLiMa를 `--llima`로 전달하거나
-`--no-llima`를 사용해야 합니다.
 
 `NEAT_KERNELS_*`, `NEAT_RUNNER_*`, `NEAT_SCHEDULER_*` 또는 `NEAT_CODECS_*` 소스 또는
 패키지 변수가 설정되어 있으면 `build.sh`는 오류와 함께 중단됩니다. LLiMa 없이 빌드하려면
@@ -201,8 +192,6 @@ EV 장치 빌드는 별도의 라이선스가 필요한 워크플로입니다. �
 `tools/ci/acquire_scheduler.py`는 Scheduler 부트스트랩을 실행하기 전에 게시자
 해시를 검증합니다. 설치된 Scheduler 코디네이터가 번들된 Runner, Kernels 및 Codecs
 아카이브를 분리하고 검증합니다. Core는 해당 저장소들을 독립적으로 해석하지 않습니다.
-선택한 LLiMa 공개본이 선택한 Scheduler 집합과 다른 Runner 빌드로 빌드되었다면 빌드가
-중단되며, `build.sh`는 다른 LLiMa 빌드를 시도하지 않습니다.
 
 선택한 Scheduler 패키지는 정확한 SDK 정책을 설치합니다. SDK에서 `build.sh`는
 `scripts/ci/prepare_scheduler_sdk.sh`를 실행합니다. 이 스크립트는 Scheduler의

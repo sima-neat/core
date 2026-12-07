@@ -144,6 +144,7 @@ const simaai::neat::genai::GenerationRequest controls{
 model.run(navigation);
 model.run(controls);
 const auto result = model.run(navigation);
+std::cout << result.metrics.cached_prompt_tokens << '\n';
 ```
 
 </CodeTab>
@@ -164,6 +165,8 @@ for cache_id, prompt in (
     request.prompt = prompt
     request.max_new_tokens = 32
     result = model.run(request)
+
+print(result.metrics.cached_prompt_tokens)
 ```
 
 </CodeTab>

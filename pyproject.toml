@@ -67,6 +67,7 @@ SIMANEAT_BUILD_TESTS = "OFF"
 markers = [
   "torch_interop: optional pinned Torch integration profile",
   "mipi_camera: requires a real MIPI camera and reviewed model fixtures",
+  "long: runs only in the weekly DevKit run",
 ]
 testpaths = [
   "python/tests",

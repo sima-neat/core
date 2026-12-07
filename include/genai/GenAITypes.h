@@ -19,6 +19,7 @@
 #include <memory>
 #include <optional>
 #include <stdexcept>
+#include <stop_token>
 #include <string>
 #include <vector>
 
@@ -164,12 +165,8 @@ private:
   class Producer {
   public:
     void record_metric(const std::string& metric, double value);
-    void record_text(const std::string& text, bool stream_end);
+    void record_text(const std::string& text);
     void push(TokenSample sample);
-    void finish(std::string finish_reason, std::optional<std::uint32_t> generated_tokens,
-                std::string language = {}, std::optional<float> no_speech_prob = std::nullopt,
-                std::optional<float> avg_logprob = std::nullopt);
-    bool cancelled() const;
     GenerationMetrics current_metrics() const;
 
   private:
@@ -179,15 +176,15 @@ private:
 
     friend struct Impl;
   };
-  using ProducerFn = std::function<void(Producer&)>;
-  using CancelFn = std::function<void()>;
+  using ProducerFn = std::function<TokenSample(Producer&, std::stop_token)>;
 
-  explicit GenerationStream(std::unique_ptr<Impl> impl);
-  GenerationStream(ProducerFn producer, CancelFn cancel);
+  explicit GenerationStream(ProducerFn producer);
+  std::stop_source get_stop_source() const;
 
   std::unique_ptr<Impl> impl_;
 
   friend class ASRModel;
+  friend class GenAIServer;
   friend class VisionLanguageModel;
 };
 

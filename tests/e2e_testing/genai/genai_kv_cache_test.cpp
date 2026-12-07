@@ -89,9 +89,12 @@ void check_http(const std::shared_ptr<GenAIModel>& model) {
   std::jthread reader([&] {
     httplib::Client stream_client("127.0.0.1", port);
     stream_client.set_read_timeout(120, 0);
-    const Json body = {{"model", "llm"}, {"stream", true}, {"max_tokens", 256},
-                       {"messages", {{{"role", "user"},
-                                      {"content", "Count from 1 to 1000, writing every number."}}}}};
+    const Json body = {
+        {"model", "llm"},
+        {"stream", true},
+        {"max_tokens", 256},
+        {"messages",
+         {{{"role", "user"}, {"content", "Count from 1 to 1000, writing every number."}}}}};
     streaming.emplace(stream_client.Post("/v1/chat/completions", body.dump(), "application/json"));
   });
   bool stopped = false;
@@ -109,6 +112,14 @@ void check_http(const std::shared_ptr<GenAIModel>& model) {
               cancelled_body.find("data: [DONE]", cancellation) != std::string::npos,
           "OpenAI SSE cancellation did not send an error followed by completion");
   require(server.cache_count("llm") == 0, "Cancelled stream retained an assigned cache");
+
+  request["model"] = "llm";
+  request["cache_id"] = "a";
+  auto after_stop = client.Post("/v1/completions", request.dump(), "application/json");
+  require(after_stop && after_stop->status == 200 &&
+              after_stop->body.find("\"cache_created\":true") != std::string::npos &&
+              after_stop->body.find("data: [DONE]") != std::string::npos,
+          "The next stream did not complete and retain its cache after cancellation");
 
   server.stop();
   GenerationRequest existing;
@@ -176,6 +187,7 @@ int main() {
     std::string text;
     bool final = false;
     while (const auto sample = stream.next()) {
+      require(!final, "Stream returned a sample after completion");
       require(model->cache_count() == 2, "Cache count was unavailable during streaming");
       text += sample->text;
       if (sample->is_final) {
