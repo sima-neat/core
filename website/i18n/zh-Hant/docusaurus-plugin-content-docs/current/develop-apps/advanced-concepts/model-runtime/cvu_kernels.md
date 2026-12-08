@@ -1,19 +1,19 @@
 ---
-title: "CVU 核心和圖的目錄"
-description: "這個框架的 CVU 端核心程式碼的功能是什麼，以及如何從這些核心程式碼中組成預處理/後處理圖。"
+title: "DSP 核心和圖的目錄"
+description: "MLA 推論前後的 DSP 前處理與張量轉換。"
 sidebar_position: 3
 slug: /develop-apps/advanced-concepts/cvu_kernels
 ---
 
-# CVU 核心和圖的目錄
+# DSP 核心和圖的目錄
 
-這個框架提供一組小型 CVU（EV74）核心程式庫，這些核心程式庫會結合起來，形成規劃器為每個模型選擇的預處理和後處理圖。本頁面描述這些核心程式庫以及構成它們的圖族。
+Neat 使用 DSP（EV74）核心進行影像前處理，以及 MLA 推論前後的張量轉換。規劃器依模型合約決定要建立的階段。
 
 ## 核心家族
 
 ### 預處理核心程式碼
 
-在輸入端和 MLA 之間使用 EV74 進行運算。標準系列：
+融合式 `Preproc` 節點在 MLA 推論前於 DSP 執行。影像前處理可包含下列操作。
 
 - **調整大小** — 使用雙線性或最近鄰插值法，並可選擇加入黑邊或居中裁剪。
 - **色彩轉換** — RGB ↔ BGR、NV12 → RGB、I420 → RGB、GRAY8 ↔ 封裝。
@@ -39,15 +39,11 @@ slug: /develop-apps/advanced-concepts/cvu_kernels
 
 ### 通用預處理器
 
-當應用程式提供任意使用者定義的轉換時，規劃器會將預處理圖升級為通用變體，將這些轉換合併到單一的 CVU 核心中。在 MLA 邊界處的合約不會改變。
-
-### BoxDecode
-
-一種後處理核心，用於合併用於檢測模型的非最大值抑制 (NMS) / 解碼。它會在輸出樣本中產生 `DetectionMeta`。請參閱 [`BoxDecodeType.h`](/reference/cppapi/files/include-pipeline-boxdecodetype-h)。
+使用模型的 `preprocess` 選項設定融合式 DSP 階段支援的轉換。可用選項請參閱 [Preproc 節點](/reference/nodes/preproc)。
 
 ## 圖表是如何構成的
 
-這四個 `PreprocessGraphFamily` 值對應於四個核心鏈：
+這四個 [`PreprocessGraphFamily`](/reference/cppapi/files/include-model-preprocessplan-h) 值對應於四個核心鏈：
 
 | 圖表家族 | 連結（輸入 → MLA） |
 |--------------|---------------------|
@@ -60,20 +56,6 @@ slug: /develop-apps/advanced-concepts/cvu_kernels
 
 請參閱 [dtype 規範](/develop-apps/advanced-concepts/dtype_contract)，以了解這四個類別存在的原因。
 
-## 核心命名慣例
+### BoxDecode
 
-在框架內部，核心元件會透過穩定的字串名稱來進行引用，這些名稱會顯示在「`RoutePlanner`」決策中，以及「`MeasureReport`」外掛程式/核心元件的時間序列資料中：
-
-- `cvu/preproc/<variant>` — 預處理核心程式。
-- `cvu/quant/<dtype>` — 量化變體。
-- `cvu/tess/<geometry>` — tess 變體。
-- `cvu/postproc/box_decode_<type>` — BoxDecode 的變體。
-
-確切的目錄位於 `core/src/pipeline/internal/sima/`（框架的貫穿層）。
-
-## 更多閱讀資料
-
-- 「CVU 核心與圖表目錄」——設計深度探討的第 86 節和第 87 節。
-- 「鑲嵌、量化、轉換」——設計深度探討的第 17 節。
-- [`PreprocessGraphFamily`](/reference/cppapi/files/include-model-preprocessplan-h)——四個角的列舉型別。
-- [`BoxDecodeType.h`](/reference/cppapi/files/include-pipeline-boxdecodetype-h) — 對已解碼的方塊進行後處理。
+BoxDecode 在 MLA 推論後於 CPU 執行，並傳回已解碼的張量。輸出版面配置請參閱 [BoxDecode 解碼類型](/reference/boxdecode_decode_types)。

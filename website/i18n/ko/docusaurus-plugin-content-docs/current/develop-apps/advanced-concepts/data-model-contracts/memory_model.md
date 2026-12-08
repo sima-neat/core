@@ -19,6 +19,21 @@ Core가 저장 공간을 계획하고 Scheduler가 Runner를 통해 풀을 준�
 
 ## 배치
 
+`TensorMemory`(`Memory`)는 텐서를 생성할 때 저장소를 요청합니다. 예를 들어 `Memory::Auto`를 사용할 수 있습니다. 기존 텐서의 위치는 `tensor.device.type`에서 `DeviceType` 값으로 확인할 수 있습니다.
+
+다음 이름은 0.7에서 지원 중단 예정으로 지정되었으며 향후 릴리스에서 제거됩니다.
+
+| 지원 중단 예정 이름 | 사용할 이름 |
+| --- | --- |
+| `TensorMemory::EV74` | `TensorMemory::DSP` |
+| `TensorMemory::A65` | `TensorMemory::CPU` |
+| `DeviceType::SIMA_CVU` | `DeviceType::DSP` |
+| `DeviceType::SIMA_MLA` | `DeviceType::MLA` |
+| `DeviceType::SIMA_APU` | `DeviceType::CPU` |
+| `tensor.cvu()` | `tensor.dsp()` |
+| `SimaKernelTarget::A65` | `SimaKernelTarget::CPU` |
+| `SimaKernelTarget::EV74` | `SimaKernelTarget::DSP` |
+
 Core는 경로와 실행 대상을 결정하고 검증된 레시피, 캐리어 및 소유권을 해석한 뒤 접근과 수명 근거에 따라 패킹합니다. 단계 레이아웃과 게시 정보는 한 번만 확정합니다.
 
 - EV74가 접근하면 CMA가 필요합니다.

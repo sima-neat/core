@@ -152,8 +152,59 @@ void aggregate_queue_contract() {
   run.stop();
 }
 
+void named_input_seed_capacity() {
+  InputOptions options;
+  options.memory_policy = InputMemoryPolicy::SystemMemory;
+  Graph graph;
+  graph.add(nodes::Input("in", options));
+  graph.add(nodes::Output());
+  Run run = graph.build(TensorList{make_color_tensor(64, 48, ImageSpec::PixelFormat::RGB)});
+  const Tensor wide = make_color_tensor(97, 48, ImageSpec::PixelFormat::RGB);
+  const Tensor tall = make_color_tensor(64, 49, ImageSpec::PixelFormat::RGB);
+  for (const Tensor& oversized : {wide, tall}) {
+    require_neat_error([&] { run.push(TensorList{oversized}); }, error_codes::kInputCapacity);
+    require_neat_error([&] { run.try_push(TensorList{oversized}); }, error_codes::kInputCapacity);
+  }
+  // A batch with one oversized frame is refused as a whole: nothing before it is queued.
+  const Tensor batched = make_color_tensor(64, 48, ImageSpec::PixelFormat::RGB, 0x11);
+  require_neat_error(
+      [&] {
+        run.push(make_bundle_sample(
+            {sample_from_tensors(TensorList{batched}), sample_from_tensors(TensorList{wide})}));
+      },
+      error_codes::kInputCapacity);
+  const Tensor valid = make_color_tensor(64, 48, ImageSpec::PixelFormat::RGB, 0x5C);
+  require(run.push(TensorList{valid}), "Run refused a valid frame after a capacity rejection");
+  const TensorList output = run.pull_tensors(2000);
+  require(output.size() == 1 &&
+              output.front().copy_dense_bytes_tight() == valid.copy_dense_bytes_tight(),
+          "valid frame did not round-trip after a capacity rejection");
+  run.stop();
+}
+
+void named_input_closed_capacity() {
+  InputOptions options;
+  options.payload_type = PayloadType::Image;
+  options.format = FormatTag::RGB;
+  options.memory_policy = InputMemoryPolicy::SystemMemory;
+  options.max_width = 64;
+  Graph graph;
+  graph.add(nodes::Input("in", options));
+  graph.add(nodes::Output());
+  Run run = graph.build(TensorList{make_color_tensor(64, 48, ImageSpec::PixelFormat::RGB)});
+  const TensorList oversized{make_color_tensor(65, 48, ImageSpec::PixelFormat::RGB)};
+  require_neat_error([&] { run.push("in", oversized); }, error_codes::kInputCapacity);
+  run.close_input();
+  require(!run.push("in", oversized), "push should return false after close_input");
+  require(!run.try_push("in", oversized), "try_push should return false after close_input");
+  require_contains(run.last_error(), "input is closed", "late push should explain refusal");
+  run.stop();
+}
+
 } // namespace
 RUN_TEST("unit_input_metadata_admission_test", ([] {
            queue_contract();
            aggregate_queue_contract();
+           named_input_seed_capacity();
+           named_input_closed_capacity();
          }));
