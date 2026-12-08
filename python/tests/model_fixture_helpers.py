@@ -16,6 +16,7 @@ MODEL_FIXTURES = {
     "SIMA_DETR_RESNET50_TAR": ("detr_resnet_50", "w8a8_mixed"),
     "SIMA_RF_DETR_BACKBONE_TAR": ("rf_detr_small", "w8a16_w16a16", "backbone"),
     "SIMA_RF_DETR_DECODER_TAR": ("rf_detr_small", "w8a16_w16a16", "decoder"),
+    "SIMA_CLIP_IMAGE_ENCODER_TAR": ("clip_vit_b_16", "w16a16", "image_encoder"),
 }
 
 

@@ -38,11 +38,11 @@ RootCpuType root_cpu_type(const nlohmann::json& j) {
 
 NextCpuValue next_cpu_value(NextCpuDomain domain) {
   switch (domain) {
-  case NextCpuDomain::CVU:
+  case NextCpuDomain::DSP:
     return {1, "CVU"};
   case NextCpuDomain::MLA:
     return {2, "MLA"};
-  case NextCpuDomain::APU:
+  case NextCpuDomain::CPU:
   default:
     return {0, "APU"};
   }
@@ -50,12 +50,12 @@ NextCpuValue next_cpu_value(NextCpuDomain domain) {
 
 const char* next_cpu_domain_name(NextCpuDomain domain) {
   switch (domain) {
-  case NextCpuDomain::CVU:
-    return "CVU";
+  case NextCpuDomain::DSP:
+    return "DSP";
   case NextCpuDomain::MLA:
     return "MLA";
-  case NextCpuDomain::APU:
-    return "APU";
+  case NextCpuDomain::CPU:
+    return "CPU";
   case NextCpuDomain::Unknown:
   default:
     return "Unknown";
@@ -64,12 +64,12 @@ const char* next_cpu_domain_name(NextCpuDomain domain) {
 
 NextCpuDomain next_cpu_domain_from_string(const std::string& value) {
   const std::string up = upper_copy(value);
-  if (up == "CVU" || up == "1")
-    return NextCpuDomain::CVU;
+  if (up == "DSP" || up == "CVU" || up == "1")
+    return NextCpuDomain::DSP;
   if (up == "MLA" || up == "2")
     return NextCpuDomain::MLA;
-  if (up == "APU" || up == "A65" || up == "0")
-    return NextCpuDomain::APU;
+  if (up == "CPU" || up == "APU" || up == "A65" || up == "0")
+    return NextCpuDomain::CPU;
   return NextCpuDomain::Unknown;
 }
 
@@ -78,7 +78,7 @@ NextCpuDomain next_cpu_domain_from_plugin_id(const std::string& plugin_id) {
   if (up.find("PROCESSMLA") != std::string::npos)
     return NextCpuDomain::MLA;
   if (up.find("PROCESSCVU") != std::string::npos)
-    return NextCpuDomain::CVU;
+    return NextCpuDomain::DSP;
   return NextCpuDomain::Unknown;
 }
 

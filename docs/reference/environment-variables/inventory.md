@@ -171,6 +171,9 @@ This is the full environment-variable inventory detected from source, tests, tut
 - `GITHUB_STEP_SUMMARY`
 - `HOME`
 - `JUNIT_PATH`
+- `SIMA_CLIP_IMAGE_ENCODER_TAR`
+- `SIMA_CLIP_TEXT_ENCODER_TAR`
+- `SIMA_CLIP_TOKEN_EMBEDDINGS`
 - `SIMA_COCO_URL`
 - `SIMA_DECODER_COMPARE_DUMP`
 - `SIMA_DECODER_COMPARE_MAE_MAX`
@@ -181,6 +184,10 @@ This is the full environment-variable inventory detected from source, tests, tut
 - `SIMA_DETR_RESNET50_TAR`
 - `SIMA_DISPATCHER_AUTO_RECOVER` — legacy test-only setting; ignored by the current runtime.
 - `SIMA_DUMP_PIPELINE_ON_FAIL`
+- `SIMA_EDGETAM_IMAGE_ENCODER_TAR`
+- `SIMA_EDGETAM_MASK_DECODER_TAR`
+- `SIMA_EDGETAM_MEMORY_ATTENTION_TAR`
+- `SIMA_EDGETAM_MEMORY_ENCODER_TAR`
 - `SIMA_FILE_READ_TEST_ALARM_S`
 - `SIMA_FILE_READ_TEST_WATCHDOG_S`
 - `SIMA_GRAPH_EDGE_LOG`

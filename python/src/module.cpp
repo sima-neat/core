@@ -93,6 +93,7 @@
 #include "pipeline/FeatureTypes.h"
 #include "pipeline/Tensor.h"
 #include "pipeline/TensorCore.h"
+#include "pipeline/internal/TensorMath.h"
 #include "pipeline/internal/TensorUtil.h"
 #include "pipeline/runtime/RunInternal.h"
 #include "pipeline/FormatSpec.h"
@@ -117,6 +118,7 @@
 #include <stdexcept>
 #include <sstream>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -458,6 +460,33 @@ void warn_deprecated_h264_decode_python() {
   if (PyErr_WarnEx(PyExc_DeprecationWarning, msg, 1) < 0) {
     throw nb::python_error();
   }
+}
+
+void warn_deprecated_executor_target(const std::string& value) {
+  const auto target = simaai::neat::pipeline_internal::upper_copy(value);
+  const char* replacement = nullptr;
+  if (target == "EV74" || target == "CVU") {
+    replacement = "DSP";
+  } else if (target == "A65") {
+    replacement = "CPU";
+  }
+  if (replacement && PyErr_WarnFormat(PyExc_DeprecationWarning, 1,
+                                      "Executor target '%s' is deprecated in 0.7. Use '%s'. "
+                                      "This spelling will be removed in 1.0.",
+                                      value.c_str(), replacement) < 0) {
+    throw nb::python_error();
+  }
+}
+
+template <typename C, typename T> auto executor_target_setter(T C::*member) {
+  return [member](C& options, T value) {
+    if constexpr (std::is_same_v<T, std::string>) {
+      warn_deprecated_executor_target(value);
+    } else if (value) {
+      warn_deprecated_executor_target(*value);
+    }
+    options.*member = std::move(value);
+  };
 }
 
 std::size_t int64_to_size_or_throw(int64_t value, const char* what) {
@@ -884,9 +913,9 @@ Tensor tensor_from_dlpack_capsule_obj(PyObject* capsule_obj, bool copy,
   out = maybe_convert_chw_image_to_hwc(std::move(out), &chw_to_hwc_converted);
 
   if (memory == TensorMemory::Auto) {
-    memory = TensorMemory::EV74;
+    memory = TensorMemory::DSP;
   }
-  const bool cpu_destination = memory == TensorMemory::CPU || memory == TensorMemory::A65;
+  const bool cpu_destination = simaai::neat::pipeline_internal::tensor_memory_is_cpu(memory);
   if (copy && cpu_destination) {
     if (chw_to_hwc_converted) {
       out.read_only = false;
@@ -902,12 +931,12 @@ Tensor tensor_from_dlpack_capsule_obj(PyObject* capsule_obj, bool copy,
   if (cpu_destination) {
     return out;
   }
-  if (memory == TensorMemory::EV74 || memory == TensorMemory::MLA) {
+  if (memory == TensorMemory::DSP || memory == TensorMemory::MLA) {
     Tensor placed;
     {
       // Keep the DLPack owner alive until Python ownership operations are safe again.
       nb::gil_scoped_release release;
-      placed = memory == TensorMemory::EV74 ? out.cvu() : out.mla(true);
+      placed = memory == TensorMemory::DSP ? out.dsp() : out.mla(true);
     }
     return placed;
   }
@@ -1075,7 +1104,7 @@ Tensor tensor_from_python_input(const nb::object& input, bool copy,
                                 const std::optional<TensorLayout>& layout,
                                 const std::optional<ImageSpec::PixelFormat>& image_format,
                                 const std::optional<ByteFormat>& byte_format = std::nullopt,
-                                TensorMemory memory = TensorMemory::EV74) {
+                                TensorMemory memory = TensorMemory::DSP) {
   if (nb::isinstance<Tensor>(input)) {
     Tensor tensor = nb::cast<Tensor>(input);
     if (image_format.has_value() && !tensor.semantic.image.has_value()) {
@@ -1100,7 +1129,7 @@ tensor_batch_from_python_input(const nb::object& input, bool copy,
                                const std::optional<TensorLayout>& layout,
                                const std::optional<ImageSpec::PixelFormat>& image_format,
                                const std::optional<ByteFormat>& byte_format = std::nullopt,
-                               TensorMemory memory = TensorMemory::EV74) {
+                               TensorMemory memory = TensorMemory::DSP) {
   std::vector<Tensor> tensors;
   if (PyList_Check(input.ptr())) {
     nb::list items = nb::borrow<nb::list>(input);
@@ -1525,8 +1554,8 @@ NB_MODULE(_pyneat_core, m) {
   nb::enum_<TensorMemory>(m, "TensorMemory")
       .value("Auto", TensorMemory::Auto)
       .value("CPU", TensorMemory::CPU)
-      .value("A65", TensorMemory::A65)
-      .value("EV74", TensorMemory::EV74)
+      .value("A65", simaai::neat::pipeline_internal::kLegacyA65TensorMemory)
+      .value("DSP", TensorMemory::DSP)
       .value("MLA", TensorMemory::MLA);
 
   nb::enum_<simaai::neat::TensorAxisSemantic>(m, "TensorAxisSemantic")
@@ -1539,9 +1568,9 @@ NB_MODULE(_pyneat_core, m) {
 
   nb::enum_<DeviceType>(m, "DeviceType")
       .value("CPU", DeviceType::CPU)
-      .value("SIMA_APU", DeviceType::SIMA_APU)
-      .value("SIMA_CVU", DeviceType::SIMA_CVU)
-      .value("SIMA_MLA", DeviceType::SIMA_MLA)
+      .value("SIMA_APU", simaai::neat::pipeline_internal::kLegacyApuDeviceType)
+      .value("DSP", DeviceType::DSP)
+      .value("MLA", DeviceType::MLA)
       .value("UNKNOWN", DeviceType::UNKNOWN);
 
   nb::enum_<simaai::neat::StorageKind>(m, "StorageKind")
@@ -1856,7 +1885,20 @@ NB_MODULE(_pyneat_core, m) {
       .def("contiguous", &simaai::neat::Tensor::contiguous)
       .def("clone", &simaai::neat::Tensor::clone)
       .def("cpu", &simaai::neat::Tensor::cpu)
-      .def("cvu", &simaai::neat::Tensor::cvu)
+      .def("dsp", &simaai::neat::Tensor::dsp,
+           "Return a tensor in DSP-accessible memory, copying if needed.")
+      .def(
+          "cvu",
+          [](const simaai::neat::Tensor& tensor) {
+            if (PyErr_WarnEx(PyExc_DeprecationWarning,
+                             "Tensor.cvu() is deprecated. Use Tensor.dsp(). "
+                             "This method will be removed in a future release.",
+                             1) < 0) {
+              throw nb::python_error();
+            }
+            return tensor.dsp();
+          },
+          "Deprecated. Use dsp().")
       .def("mla", &simaai::neat::Tensor::mla, "force"_a = false)
       .def("to_cpu_if_needed", &simaai::neat::Tensor::to_cpu_if_needed)
       .def("validate", &tensor_validate)
@@ -1885,7 +1927,7 @@ NB_MODULE(_pyneat_core, m) {
                                               byte_format);
           },
           "capsule"_a, "copy"_a = false, "layout"_a = nb::none(), "image_format"_a = nb::none(),
-          "memory"_a = TensorMemory::EV74, "byte_format"_a = nb::none())
+          "memory"_a = TensorMemory::DSP, "byte_format"_a = nb::none())
       .def(
           "__dlpack__",
           [](const simaai::neat::Tensor& t, nb::object stream) {
@@ -2594,10 +2636,17 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("ring_depth", &simaai::neat::PreparedRunnerOptions::ring_depth)
       .def_rw("profile", &simaai::neat::PreparedRunnerOptions::profile)
       .def_rw("dequant_flags", &simaai::neat::PreparedRunnerOptions::dequant_flags);
-  nb::class_<simaai::neat::AdvancedExecutionOptions>(m, "AdvancedExecutionOptions")
+  using simaai::neat::AdvancedExecutionOptions;
+  nb::class_<AdvancedExecutionOptions>(m, "AdvancedExecutionOptions")
       .def(nb::init<>())
-      .def_rw("preprocess_target", &simaai::neat::AdvancedExecutionOptions::preprocess_target)
-      .def_rw("postprocess_target", &simaai::neat::AdvancedExecutionOptions::postprocess_target)
+      .def_prop_rw(
+          "preprocess_target",
+          [](const AdvancedExecutionOptions& opt) { return opt.preprocess_target; },
+          executor_target_setter(&AdvancedExecutionOptions::preprocess_target))
+      .def_prop_rw(
+          "postprocess_target",
+          [](const AdvancedExecutionOptions& opt) { return opt.postprocess_target; },
+          executor_target_setter(&AdvancedExecutionOptions::postprocess_target))
       .def_rw("preprocess_async", &simaai::neat::AdvancedExecutionOptions::preprocess_async)
       .def_rw("inference_async", &simaai::neat::AdvancedExecutionOptions::inference_async)
       .def_rw("inference_output_buffers",
@@ -4149,8 +4198,8 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("align_corners", &simaai::neat::ResizeArgMaxOptions::align_corners);
   // Kernels-library LiDAR/BEV Nodes: one named kernels request each, on an explicit target.
   nb::enum_<simaai::neat::SimaKernelTarget>(m, "SimaKernelTarget")
-      .value("A65", simaai::neat::SimaKernelTarget::A65)
-      .value("EV74", simaai::neat::SimaKernelTarget::EV74);
+      .value("CPU", simaai::neat::SimaKernelTarget::CPU)
+      .value("DSP", simaai::neat::SimaKernelTarget::DSP);
   nb::enum_<simaai::neat::SimaQuantRounding>(m, "SimaQuantRounding")
       .value("NearestEven", simaai::neat::SimaQuantRounding::NearestEven)
       .value("TowardZero", simaai::neat::SimaQuantRounding::TowardZero)
@@ -4207,7 +4256,6 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("plan_format", &simaai::neat::SimaBEVPoolOptions::plan_format)
       .def_rw("quantization", &simaai::neat::SimaBEVPoolOptions::quantization)
       .def_rw("input_storage", &simaai::neat::SimaBEVPoolOptions::input_storage)
-      .def_rw("output_storage", &simaai::neat::SimaBEVPoolOptions::output_storage)
       .def_rw("output_dtype", &simaai::neat::SimaBEVPoolOptions::output_dtype)
       .def_rw("target", &simaai::neat::SimaBEVPoolOptions::target);
   nb::enum_<simaai::neat::SimaEncodeType>(m, "SimaEncodeType")
@@ -4873,11 +4921,16 @@ NB_MODULE(_pyneat_core, m) {
       .def_static("debug_plugins", &simaai::neat::VerboseOptions::debug_plugins)
       .def_static("debug_all", &simaai::neat::VerboseOptions::debug_all);
 
-  nb::class_<simaai::neat::ProcessCvuOptions>(m, "ProcessCvuOptions")
+  using simaai::neat::ProcessCvuOptions;
+  nb::class_<ProcessCvuOptions>(m, "ProcessCvuOptions")
       .def(nb::init<>())
-      .def_rw("pre_run_target", &simaai::neat::ProcessCvuOptions::pre_run_target)
-      .def_rw("post_run_target", &simaai::neat::ProcessCvuOptions::post_run_target)
-      .def_rw("async_", &simaai::neat::ProcessCvuOptions::async);
+      .def_prop_rw(
+          "pre_run_target", [](const ProcessCvuOptions& opt) { return opt.pre_run_target; },
+          executor_target_setter(&ProcessCvuOptions::pre_run_target))
+      .def_prop_rw(
+          "post_run_target", [](const ProcessCvuOptions& opt) { return opt.post_run_target; },
+          executor_target_setter(&ProcessCvuOptions::post_run_target))
+      .def_rw("async_", &ProcessCvuOptions::async);
 
   nb::class_<simaai::neat::ProcessMlaOptions>(m, "ProcessMlaOptions")
       .def(nb::init<>())
@@ -5679,7 +5732,18 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("node_name", &simaai::neat::PreprocOptions::node_name)
       .def_rw("element_name", &simaai::neat::PreprocOptions::element_name)
       .def_rw("cpu", &simaai::neat::PreprocOptions::cpu)
-      .def_rw("next_cpu", &simaai::neat::PreprocOptions::next_cpu)
+      .def_prop_rw(
+          "next_cpu", [](const simaai::neat::PreprocOptions& opt) { return opt.next_cpu; },
+          [](simaai::neat::PreprocOptions& opt, std::string value) {
+            if (PyErr_WarnEx(PyExc_DeprecationWarning,
+                             "PreprocOptions.next_cpu is deprecated in 0.7. Leave it unset to "
+                             "let Core plan output memory. It will be removed in a future release.",
+                             1) < 0) {
+              throw nb::python_error();
+            }
+            opt.next_cpu = std::move(value);
+          },
+          "Legacy downstream processor hint. Setting this field is deprecated in 0.7.")
       .def_rw("debug", &simaai::neat::PreprocOptions::debug)
       .def_rw("upstream_name", &simaai::neat::PreprocOptions::upstream_name)
       .def_rw("graph_input_name", &simaai::neat::PreprocOptions::graph_input_name)
