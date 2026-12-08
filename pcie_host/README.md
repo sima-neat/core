@@ -56,11 +56,7 @@ GenAI `ConnectionOptions` has no `card_env`; the host environment variable
 `SIMA_NEAT_PCIE_GENAI_CARD_ENV` takes its place, with the same `NAME=VALUE`
 format, and `SIMA_NEAT_PCIE_GENAI_HELPER_PATH` in it selects the card worker
 (default `/usr/bin/neat-pcie-genai-worker`, an absolute POSIX path).
-Linux uses the native Platform service for GenAI transport. Windows uses the
-matching Platform service exported by `SiMaPCIe.dll`; the Neat package resolves
-that DLL at runtime and does not redistribute it. Windows GenAI is a supported
-customer configuration only after the matching Platform package and the full
-C++ and Python GenAI release matrix have passed qualification.
+GenAI is not supported on Windows hosts yet.
 
 ### Multi-model runtime
 
@@ -402,69 +398,23 @@ implementation sources are build-only inputs to Scheduler CI and are not include
 in the delivered artifacts. The PCIe driver and Platform userspace library remain
 separately provisioned.
 
-Linux and Windows PCIe host builds include the same public vision and GenAI API
-surfaces. Release qualification runs the complete GenAI matrix on Windows;
-validation-only runs may be used for the shorter vision path.
-Neither build acquires the device Scheduler profile, Runner, Kernels or Codecs.
+PCIe host builds always include the GenAI APIs. They do not acquire the device
+Scheduler profile, Runner, Kernels or Codecs.
 
 ### Windows package
 
-The native Windows build produces a Core-owned WiX v3 MSI. Scheduler produces a
-separate MSI for its channel and `neatpciehost` plugin. Release metadata pins the
-two packages as one ordered native cohort, while Windows Installer retains file
-ownership for each producer. Like the Linux package's exact Scheduler
-dependency, the Core MSI refuses a first installation (exit code 1603) unless
-the Scheduler MSI with the exact UpgradeCode and ProductVersion it was built
-against is already installed; repair, modify and uninstall are not blocked.
-Python remains a separate wheel owned by the
-application's Python environment. The initial wheel supports CPython 3.14 x64;
-other Python minors are not part of the first qualified Windows configuration.
-Customers install the complete cohort with one command,
-`sima-cli neat install core/pciehost/windows/amd64@v<Neat version>`, once a
-release that ships Windows binaries is published. The customer page,
-[Install PCIe Host](../docs/getting-started/neat-library/pcie-host.mdx), covers
-prerequisites, installation, card SSH enrollment, verification and
-troubleshooting; keep customer instructions there rather than here.
+The Windows release installs three packages together: the Scheduler MSI, the Core
+MSI and the CPython 3.14 x64 wheel. The Core MSI installs only over the exact
+Scheduler MSI it was built against; otherwise it stops with exit code 1603.
 
-The MSIs do not redistribute Platform or GStreamer binaries. The Core MSI ships
-only the OpenCV runtime of the prebuilt tutorials and the nlohmann/json headers,
-each with its license. A supported host therefore also needs the qualified
-Platform runtime, GStreamer MSVC development installation, and the CMake packages
-required by the exported static C++ target (including zlib). CI currently supplies those roots explicitly;
-that runner setup is not a customer installation contract. Do not publish a
-release until a clean-host install or process-scoped activation path proves that
-ordinary C++ and Python processes find the same qualified dependency cohort
-without relying on a developer shell or a machine-wide PATH mutation.
+To build the Core MSI, run `cpack` in a configured native Windows build directory.
+Configure it with the Scheduler MSI's `ProductVersion` as
+`SIMAPCIE_SCHEDULER_PACKAGE_VERSION` and its braced `UpgradeCode` as
+`SIMAPCIE_SCHEDULER_WIX_UPGRADE_CODE`.
 
-The Windows release uses the Neat release tag and layout of the Ubuntu host
-packages: `core/v<version>/<commit12>/pciehost/windows/amd64/`, found through
-`core/v<version>/latest.tag`.
-
-Build the MSI from a configured native Windows build directory with `cpack`.
-`cpack` fails unless that build was configured with the selected Scheduler
-MSI's `ProductVersion` as `SIMAPCIE_SCHEDULER_PACKAGE_VERSION` and its braced
-`UpgradeCode` as `SIMAPCIE_SCHEDULER_WIX_UPGRADE_CODE`.
-Use `scripts/create_windows_metadata.py` to create the matching sima-cli
-metadata for the MSI and optional wheel. The default per-machine destination is
-`C:\Program Files\SimaPCIeHost`; a packaging test can set
-`SIMAPCIE_WIX_INSTALL_DIRECTORY` to an isolated directory at configure time.
-
-Core does not copy or repackage Scheduler-owned files. Scheduler publishes its
-owner-produced MSI as an immutable native profile, and Core places that exact MSI
-beside the Core MSI in the customer manifest. Customers still install one cohort
-and do not manage the repository boundary. Core's combined hardware gate owns
-qualification of that customer cohort.
-The Platform driver, host DLLs and daemon remain a separate Platform prerequisite.
-
-### Windows package CI
-
-Vulcan CI builds, tests and retains the Windows package on a GitHub-hosted
-runner on every standard run, and publishes branch builds beside the Ubuntu
-packages. The self-hosted card lane runs on every `develop`, release tag and
-manual run, and on feature branch pushes that change the Windows host's inputs.
-The Windows producer, hardware
-qualification, publishing and recovery procedure are documented for maintainers
-in [`scripts/ci/pciehost/WINDOWS_RELEASE.md`](../scripts/ci/pciehost/WINDOWS_RELEASE.md).
+Customers follow [Install PCIe Host](../docs/getting-started/neat-library/pcie-host.mdx).
+CI, qualification and publishing are in
+[`WINDOWS_RELEASE.md`](../scripts/ci/pciehost/WINDOWS_RELEASE.md).
 
 `build.sh` follows the Scheduler policy in Core's `deps/manifest.json`, in the
 `production` publication environment by default. Branch `snap` first tries

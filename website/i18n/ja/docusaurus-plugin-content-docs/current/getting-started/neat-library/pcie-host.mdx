@@ -25,23 +25,21 @@ Neat PCIe ホストパッケージは、以下の検証済みのホストプラ�
 | --- | --- | --- |
 | Ubuntu 22.04 | x86_64 | 対応済み |
 | Ubuntu 24.04 | x86_64 | 対応済み |
-| Windows 11 HomeまたはPro、ビルド26300 | x86_64 | ネイティブプレビュー |
+| Windows 11 HomeまたはPro、ビルド26300 | x86_64 | プレビュー |
 
-Arm64ホストでのビルドは、まだ検証されていません。WindowsパッケージにはPCIe GenAI APIが含まれていますが、対応するPlatformプロバイダーとWindows向けC++およびPython GenAIの完全なリリースマトリックスが認定されるまでは、サポート対象の顧客構成ではありません。
+Arm64ホストでのビルドは、まだ検証されていません。
 
-Windowsプレビューには、次の制限があります。
+Windowsを選ぶ前に、プレビューの次の制限を確認してください。
 
-- Windows 10、Windows Server、SモードのWindows、およびArm64版Windowsはサポートされていません。
-- Platform 3.0 Windowsパッケージの仮想イーサネットドライバー`SiMaNetAdapter`はテスト署名されています。Windowsは、セキュアブートが無効で、Windowsのテスト署名モードが有効な場合にのみこのドライバーを読み込みます。セキュアブートを有効のままにする必要があるホストでは、本番署名された`SiMaNetAdapter`ドライバーが提供されるまでプレビューを使用できません。
-- Windowsの再起動後に、カードが見つからなかったり、モデルがタイムアウトしたりすることがあります。再起動ではなく、ホストをシャットダウンしてから電源を入れてください。スリープ、休止状態、高速スタートアップは検証されていません。
-- 検証済みの構成は、ホスト1台につきカード1枚です。
-- プレビューパッケージはコード署名されていません。Smart App Control、Windows Defender Application Control、および強制適用されたAppLockerポリシーによってブロックされます。
-- GenAIモデルフォルダーのパスは、Windowsのシステムコードページで表現できる文字だけで構成する必要があります。
-- Windowsの実行中にカードがPCIeバスから外れると、Windowsがブルースクリーンで停止することがあります。たとえば、デバイスマネージャーや`pnputil`でカードまたはそのPCIeポートを再起動した場合です。Windowsの実行中にカードやそのポートを再起動しないでください。カードが応答しなくなった場合は、ホストをシャットダウンしてから電源を入れてください。
-- Platformパッケージは、`Opening simaai_mla_c0`などのキューメッセージをすべてのPCIeアプリケーションの標準出力に出力します。アプリケーションの標準出力をデータとして解析せず、結果はファイルに書き込んでください。
-- [オフラインでのインストール](#offline-installation)はUbuntuホストでのみ利用できます。Windowsホストでパッケージをインストールするには、インターネット接続が必要です。
+- **セキュアブートを無効にする必要があります。** プレビューのネットワークドライバーには、まだ本番用の署名がありません。
+- **再起動せずに、シャットダウンしてください。** Windowsを再起動すると、カードが認識されなくなることがあります。スリープ、休止状態、高速スタートアップは検証されていません。
+- **デバイスマネージャーでカードを操作しないでください。** Windowsの実行中にカードを無効化または再起動すると、PCがクラッシュすることがあります。
+- **セキュリティポリシーによってパッケージがブロックされることがあります。** パッケージはまだコード署名されていないため、Smart App ControlやAppLockerに拒否されることがあります。
+- **次の機能にはまだ対応していません:** GenAIモデル、複数のカード、[オフラインでのインストール](#offline-installation)。
 
 ## オンラインインストールの前提条件
+
+Windowsの場合は、[Windows 11にインストールする](#install-on-windows)に進んでください。
 
 パッケージをインストールする前に：
 
@@ -51,8 +49,8 @@ Windowsプレビューには、次の制限があります。
   [PCIe Driver Installation guide](https://developer.sima.ai/hardware/getting-started/pcie-mode/driver-installation).
 - Modalix PCIeカードを接続し、設定して、その管理インターフェースが利用できるようにします。
   ホストからアクセス可能な状態。カード0のデフォルトアドレスは`10.0.0.2`です。
-- カードにも同じリリースのNeat Libraryをインストールする準備をしてください。ホストと
-  カードのパッケージは、互換性のあるリリースのものである必要があります。ホストパッケージをインストールしたら、[カードにNeatをインストールする](#install-neat-on-the-card)の手順に従ってください。
+- ホストパッケージをインストールした後、同じリリースの
+  [Neatをカードにインストールする](#install-neat-on-the-card)準備をしてください。
 
 PCIeホストを認証し、SiMa.aiのアーティファクトをダウンロードできるようにします。
 
@@ -94,22 +92,24 @@ gst-inspect-1.0 neatpciehost
 
 次に、[カードにNeatをインストールします](#install-neat-on-the-card)。
 
-## Windows 11 ネイティブプレビューをインストールする
+## Windows 11にインストールする（プレビュー） {#install-on-windows}
 
-Windowsプレビューは、`pcie::Model`ビジョンAPIのネイティブVisual Studioビルドであり、`pcie::genai::GenAIModel`も含まれます。上記のとおり、GenAIのリリースには引き続き認定が必要です。APIをインストールするだけでは、Platformトランスポートやカードモデルは認定されません。次の前提条件を、この順序でインストールしてください。
+### 1. セキュアブートを無効にする
 
-1. [python.org](https://www.python.org/downloads/windows/)の64ビットCPython 3.14。すべてのユーザー向けと現在のユーザー向けのどちらのインストールでも使用できます。Pythonは`sima-cli`より先にインストールしてください。フリースレッドビルドではwheelを読み込めません。
-2. [sima-cliインストールガイド](/tools/sima-cli/)に従ってインストールした`sima-cli`。その後、`sima-cli login`でサインインします。古い`sima-cli`は`Missing 'script' in 'installation'`で停止します。sima-cliのインストーラーを再度実行して更新してから、再試行してください。新しいウィンドウで`sima-cli --version`を実行しても古いバージョンが表示される場合は、PATH上で別のコピーが先に見つかっています。インストーラーは、そのコピーと対処方法を示す警告を表示します。
-3. SiMa Platform 3.0 Windowsパッケージ。PCIeドライバーと`SiMaMlaDaemon`サービスを提供します。仮想イーサネットドライバー`SiMaNetAdapter`は、本番署名ではなくテスト署名されています。Windowsは、セキュアブートが無効で、Windowsのテスト署名モードが有効な場合にのみこのドライバーを読み込みます。Platformインストーラーはテスト署名を有効にしますが、セキュアブートが有効な間はWindowsがこれを許可しないため、Platformパッケージをインストールする前にセキュアブートを無効にしてください。両方の設定を確認するには、PowerShellを管理者として起動し、次を実行します。
+PCのファームウェア（UEFI）設定でセキュアブートを無効にします。手順は、Microsoftの[セキュアブートを無効にする](https://learn.microsoft.com/windows-hardware/manufacture/desktop/disabling-secure-boot)を参照してください。
 
-   ```powershell
-   Confirm-SecureBootUEFI
-   bcdedit
-   ```
+:::caution BitLocker
+ドライブが暗号化されている場合は、先にBitLockerを一時停止し、回復キーを保存してください。
+そうしないと、次回の起動時にWindowsから回復キーの入力を求められることがあります。
+:::
 
-   `Confirm-SecureBootUEFI`は`False`を出力し、`bcdedit`の出力には`testsigning Yes`が含まれている必要があります。テスト署名が有効な場合、Windowsのデスクトップに**テスト モード**と表示されます。セキュアブートはPCのファームウェア（UEFI）設定で無効にします。手順はPCメーカーによって異なります。詳しくは[セキュアブートを無効にする](https://learn.microsoft.com/windows-hardware/manufacture/desktop/disabling-secure-boot)を参照してください。セキュアブートを変更すると、BitLockerの回復が開始されることがあります。システムドライブでBitLockerまたはデバイスの暗号化を使用している場合は、セキュアブートを変更する前に、組織のデバイス暗号化ポリシーを確認し、BitLockerを一時停止して、回復キーを用意してください。
+### 2. 必要なソフトウェアをインストールする
 
-   次に、PowerShellを管理者として起動し、パッケージをインストールします。`sima-cli`はパッケージを現在のディレクトリにダウンロードします。管理者ウィンドウは`C:\Windows\System32`で開くため、先に作業ディレクトリに移動してください。
+1. 64ビット版の[Python 3.14](https://www.python.org/downloads/windows/)をインストールします。
+2. [sima-cli](/tools/sima-cli/)をインストールし、`sima-cli login`でサインインします。
+3. [GStreamer 1.28.6](https://gstreamer.freedesktop.org/data/pkg/windows/1.28.6/msvc/gstreamer-1.0-msvc-x86_64-1.28.6.exe)をインストールします。
+   ほかのバージョンは動作しません。C++アプリケーションをビルドする場合は、開発ファイルも含めてください。
+4. PowerShellを管理者として起動し、SiMa.aiドライバーパッケージをインストールします。
 
    ```powershell
    New-Item -ItemType Directory -Force "$HOME\sima-platform" | Out-Null
@@ -117,10 +117,11 @@ Windowsプレビューは、`pcie::Model`ビジョンAPIのネイティブVisual
    sima-cli install drivers/windows
    ```
 
-   インストーラーがWindowsの再起動を求めたら、`N`と答えます。その後、ホストをシャットダウンしてから電源を入れます。Neatインストーラーが確認するのはドライバーのバージョンであり、**Installed apps**に表示されるパッケージ名ではありません。ドライバーのバージョンを確認するには、PowerShellで`Get-CimInstance Win32_PnPSignedDriver | Where-Object DeviceName -like 'SiMa.ai*' | Select-Object DeviceName, DriverVersion`を実行します。カードが取り付けられていれば、`SiMa.ai MLA Device`と`SiMa.ai Virtual Ethernet Adapter`が表示されます。
-4. GStreamer 1.28.6 MSVC x64。[gstreamer-1.0-msvc-x86_64-1.28.6.exe](https://gstreamer.freedesktop.org/data/pkg/windows/1.28.6/msvc/gstreamer-1.0-msvc-x86_64-1.28.6.exe)から入手します。パッケージにはこのバージョンが厳密に必要です。C++アプリケーションに必要な開発ファイルを含むセットアップの種類を選択してください。インストール後は、GStreamerインストーラーが設定する`GSTREAMER_1_0_ROOT_MSVC_X86_64`変数が反映されるように、新しいターミナルを開いてください。
+5. インストーラーから再起動を求められたら、`N`と答えます。PCをシャットダウンしてから、電源を入れます。
 
-PowerShellを管理者としてではなく通常のユーザーとして開き、ダウンロードしたパッケージとログを保存する作業ディレクトリを作成します。管理者として起動したPowerShellウィンドウは`C:\Windows\System32`で開くため、そこからはインストールしないでください。その後、Windowsパッケージをインストールします。
+### 3. PCIeホストパッケージをインストールする
+
+PowerShellを、管理者としてではなく通常のユーザーとして開きます。
 
 ```powershell
 New-Item -ItemType Directory -Force "$HOME\neat-pcie" | Out-Null
@@ -131,44 +132,32 @@ Set-Location "$HOME\neat-pcie"
 sima-cli neat install core/pciehost/windows/amd64@v%%release.core%%
 </ShellCommand>
 
-Windowsパッケージは、それを含む最初のNeatリリースから公開されます。
+Windowsの管理者確認のプロンプトで承認します。求められた場合は、カードの`sima`アカウントのパスワードを入力します。Windowsプレビューより前のNeatリリースには、このパッケージはありません。
 
-このコマンドは、対応するScheduler MSI、Core MSI、および`win_amd64` wheelを1つのコホートとしてインストールします。2つのMSIパッケージのために、Windowsが管理者の承認を1回求めます。ダウンロードしたパッケージとWindows Installerのログは、現在のディレクトリに残ります。
+インストーラーは、`%USERPROFILE%\pyneatpcie`にPython環境を作成します。C++のみを使用する場合は、`--native-only`を追加してください。
 
-CLIはMSIを実行する前に、Windows OpenSSH、Platformサービス、GStreamer、および互換性のあるPythonを確認します。`%USERPROFILE%\pyneatpcie`環境を作成または再利用し、公開済みのチェックサムを検証して、SchedulerとCoreに対してWindows Installerを実行します。さらに、インストール済みのホスト診断ツールを実行し、パッケージに対応するコーディングエージェントのスキルをインストールして、wheelをそのPython環境にインストールします。修復またはアップグレードする場合は、同じコマンドを再度実行してください。別の環境を使用する場合は`--python-executable <path>`を、ネイティブC++のみをインストールする場合は`--native-only`を使用します。ネイティブコンポーネントの削除はWindows Installerが、Pythonパッケージの削除はpipが管理します。
+修復またはアップグレードするには、PCIeアプリケーションを閉じてから、インストールコマンドを再度実行します。
 
-Ubuntuと同様に、インストールの最後に、インストール済みのセットアップユーティリティでカードへのパスワードなしSSHを設定します。このユーティリティは`%USERPROFILE%\.ssh\sima_neat_pcie_ed25519`を作成または再利用し、公開鍵がまだ登録されていない場合は、OpenSSHがカードの`sima`アカウントのパスワードを1回だけ求めます。ユーティリティはパスワードを保存しません。カードを追加または交換した後などに、もう一度実行するには次のコマンドを使用します。
-
-```powershell
-& "$env:ProgramFiles\SimaPCIeHost\bin\pcie-setup.cmd"
-```
-
-このユーティリティは、PlatformのPCIeネットワークアダプターに割り当てられたローカルの`10.0.N.1`アドレスから、カードのアドレスを検出します。自動検出できない場合は、`-Hosts 10.0.0.2`を指定してください。初回の実行でカードのSSHホストキーを記録します。その後カードが異なるキーを提示した場合、ユーティリティはパスワードを尋ねる前に停止します。カードを再フラッシュまたは交換した場合は、`ssh-keygen -R 10.0.0.2`で保存済みのキーを削除してから、ユーティリティを再度実行してください。`.cmd`ラッパーは、自身のPowerShellプロセスに限ってこのインストール済みスクリプトの実行を許可し、ユーザーやマシンの実行ポリシーは変更しません。
-
-Pythonパッケージは、拡張モジュールをインポートする前に、既定のインストールルートと1つのGStreamerのルートでDLLを検索します。`GSTREAMER_ROOT_X86_64`、`GSTREAMER_1_0_ROOT_MSVC_X86_64`、既定のx64 GStreamerの場所のうち、GStreamerを含む最初の場所を使用します。別のGStreamerのインストールを選択するには、`GSTREAMER_ROOT_X86_64`を設定してください。別のインストールルートを使用する場合は、`SIMA_PCIE_HOST_LIBRARY_PATH`にPCIeホストとGStreamerのDLLを含むディレクトリを設定してください。必要なDLLが承認済みの場所とは別の場所からすでに読み込まれている場合、インポートは失敗します。混在したランタイムを使い続けず、インストール済みのバージョンを揃えてから新しいプロセスを開始してください。
-
-インストール済みのwheelとプラグインを確認します。診断ツールは`neatpciehost`プラグインを読み込み、使用するGStreamerとPlatformのディレクトリを表示します。`neat.cmd`は、ホストとカードのソフトウェアを表示します。
+### 4. インストールを確認する
 
 ```powershell
-$venv = "$env:USERPROFILE\pyneatpcie"
-$root = "$env:ProgramFiles\SimaPCIeHost"
-& "$root\bin\sima-pcie-host-doctor.cmd"
-& "$venv\Scripts\python.exe" -m pip check
-& "$venv\Scripts\python.exe" -c "import pyneatpcie as p; print(p.__version__, p.Model)"
-& "$root\bin\neat.cmd"
+& "$env:ProgramFiles\SimaPCIeHost\bin\sima-pcie-host-doctor.cmd"
+& "$env:USERPROFILE\pyneatpcie\Scripts\python.exe" -c "import pyneatpcie; print('pyneatpcie ready')"
 ```
 
 次に、[カードにNeatをインストールします](#install-neat-on-the-card)。
 
 ### Windowsでアプリケーションを実行する {#run-applications-on-windows}
 
-[PCIe Co-Processing](/develop-apps/hello-neat/pcie/)の例とPCIeチュートリアルには、Linuxのコマンドが記載されています。Windowsでは、管理対象環境のインタープリターでPythonプログラムを実行します。アクティベーションは不要です。また、既定のPowerShell実行ポリシーでは`Activate.ps1`がブロックされます。
+**Python:** インストーラーが作成したPython環境を使用します。
 
 ```powershell
 & "$env:USERPROFILE\pyneatpcie\Scripts\python.exe" pcie_host.py
 ```
 
-C++アプリケーションには、**Desktop development with C++**ワークロードを含むVisual Studio 2022バージョン17.14以降（Visual Studio 2026を含む）が必要です。OpenCVを使用する例には、[opencv.org](https://opencv.org/releases/)のOpenCV 5.0.0 Windowsパッケージも必要です。パッケージが提供するのはReleaseビルド構成のみです。Debugビルドはコンパイラエラーで停止します。`--config RelWithDebInfo`ではデバッグ情報付きでビルドします。お使いのVisual Studioバージョンの**x64 Native Tools Command Prompt**でビルドして実行します。
+出力に`Opening simaai_mla_c0`などの行が表示されても、問題ありません。
+
+**C++:** Visual Studio 2022（17.14以降）またはVisual Studio 2026を、**Desktop development with C++** ワークロードを含めてインストールします。OpenCVを使用する例には、[OpenCV 5.0.0](https://opencv.org/releases/)も必要です。`C:\opencv\build`をOpenCVの場所に置き換え、**x64 Native Tools Command Prompt**で次のコマンドを実行します。
 
 ```bat
 call "%ProgramFiles%\SimaPCIeHost\bin\sima-pcie-host-env.cmd"
@@ -179,26 +168,29 @@ set "PATH=%OpenCV_DIR%\x64\vc16\bin;%PATH%"
 build\Release\pcie_host.exe
 ```
 
-`C:\opencv\build`は、展開したOpenCVパッケージの`build`ディレクトリに置き換えてください。`sima-pcie-host-env.cmd`が変更するのは、現在のコマンドプロンプトだけです。別のシェルから独自のプログラムを起動するには、`sima-pcie-host-run.cmd`を介して実行してください。同じ設定がそのプログラムだけに適用されます。
+Debugビルドには対応していません。デバッグするには、`--config RelWithDebInfo`を使用してください。
 
-```powershell
-& "$env:ProgramFiles\SimaPCIeHost\bin\sima-pcie-host-run.cmd" build\Release\pcie_host.exe
-```
-
-ホストパッケージはチュートリアルをインストールディレクトリ内にインストールするため、Windowsではチュートリアルを別途ダウンロードする必要はありません。チュートリアルプログラムは、モデルアーカイブと`share\sima-pcie-host\tutorials`を現在のディレクトリから読み込みます。ソースを書き込み可能なディレクトリにコピーし、[Tutorial Setup](/tutorials/before-you-run)に記載されたモデルアーカイブを追加して、そのディレクトリからプログラムを実行します。
+**チュートリアル:** ホストパッケージに含まれています。自分のフォルダーにコピーしてください。
 
 ```powershell
 $root = "$env:ProgramFiles\SimaPCIeHost"
 New-Item -ItemType Directory -Force pcie-tutorials\share\sima-pcie-host | Out-Null
 Copy-Item -Recurse "$root\share\sima-pcie-host\tutorials" pcie-tutorials\share\sima-pcie-host\
 Set-Location pcie-tutorials
+```
+
+このフォルダーに[モデルをダウンロードします](/tutorials/before-you-run)。その後、チュートリアルをPythonまたはC++で実行します。
+
+```powershell
 & "$env:USERPROFILE\pyneatpcie\Scripts\python.exe" share\sima-pcie-host\tutorials\024_run_your_first_model_over_pcie\run_tensor_mode.py
 & "$root\bin\sima-pcie-host-run.cmd" "$root\lib\sima-pcie-host\tutorials\tutorial_024_run_tensor_mode.exe"
 ```
 
-ビルド済みのC++チュートリアルは、その横にインストールされたOpenCVランタイムを読み込むため、OpenCVパッケージは不要です。
+C++チュートリアルを再ビルドするには、上記のC++のコマンドで`cmake -S share\sima-pcie-host\tutorials -B build`を使用します。
 
 ### Windowsでアンインストールする
+
+PCIeアプリケーションを閉じてから、次のコマンドを実行します。バージョンには、`packages list`に表示されるものを使用してください。
 
 ```powershell
 sima-cli packages list
@@ -207,21 +199,13 @@ sima-cli packages remove gh:sima-neat/core/pciehost/windows/amd64 --version <ver
 sima-cli playbooks remove neat-pcie-application-builder --yes
 ```
 
-`sima-cli packages list`に表示されるバージョンを使用してください。このコマンドは、1回の管理者承認でCore、次にSchedulerを削除します。Python環境は削除されません。ほかのアプリケーションで使用していない場合は、`%USERPROFILE%\pyneatpcie`を削除してください。SSHキー`%USERPROFILE%\.ssh\sima_neat_pcie_ed25519`、`%USERPROFILE%\.ssh\known_hosts`内のカードのエントリー、作業ディレクトリ内のダウンロードしたパッケージとログも残ります。
-
-`sima-cli`は、`%USERPROFILE%\.sima-cli\registry.json`にある受領記録（receipt）を使ってパッケージを見つけます。そのため、`sima-cli`またはこのフォルダーを削除する前にパッケージを削除してください。受領記録がなくなった場合は、インストール済みのリリースのインストールコマンドを再度実行して受領記録を復元してから上記の手順でパッケージを削除するか、**Settings > Apps > Installed apps**で`sima-pcie-host`、次に`simaai-scheduler-pcie-host`をアンインストールしてください。`%USERPROFILE%\.sima-cli`フォルダー全体を削除した場合、インストールコマンドはまず、スキルがsima-cliのレジストリ外にすでに存在するというメッセージで停止します。メッセージに示されたスキルフォルダーを削除してから、インストールコマンドを再度実行してください。
-
-受領記録はインストールを実行したWindowsアカウントに属しますが、パッケージはマシン全体にインストールされます。そのため、別のアカウントでは同じインストールコマンドを実行して、そのアカウント用の受領記録、Python環境、スキル、カードのSSHキーを取得します。この場合、パッケージは再インストールされず修復されます。
-
-Windows Installerは、パッケージを古いバージョンで置き換えません。古いリリースをインストールするには、先にインストール済みのリリースをアンインストールしてください。
-
-パッケージを削除した後に`sima-cli`自体を削除するには、[sima-cliインストールガイド](/tools/sima-cli/)の説明に従って、インストーラーを`uninstall`引数付きで実行してください。
+リストにパッケージが表示されない場合は、**Settings > Apps > Installed apps**で`sima-pcie-host`、次に`simaai-scheduler-pcie-host`を削除します。
 
 ## カードにNeatをインストールする {#install-neat-on-the-card}
 
-カードには、ホストパッケージと同じリリースのNeat Libraryが必要です。カードへのSSHが設定されるように先にホストパッケージをインストールし、その後ホストから各カードにNeatをインストールします。アップグレードする場合は、アプリケーションを再び実行する前に、ホストパッケージをアップグレードしてから、すべてのカードをアップグレードしてください。
+ホストとカードには、同じNeatリリースが必要です。アップグレードするときは、先にホストを、次にすべてのカードをアップグレードしてください。
 
-ホスト上の空の作業ディレクトリで、次のコマンドを実行します。これらのコマンドは、Neat Libraryのオフラインパッケージをダウンロードして`10.0.0.2`のカードにコピーし、カード上でそのインストーラーを実行します。インストーラーから求められたら、カードの`sima`アカウントのパスワードを入力してください。別のカードの場合は、`10.0.0.2`をそのカードのアドレス`10.0.N.2`に置き換えてください。
+ホスト上の空のフォルダーで、次のコマンドを実行します。求められたら、カードの`sima`アカウントのパスワードを入力してください。別のカードの場合は、`10.0.0.2`をそのカードのアドレスに置き換えてください。
 
 Ubuntuの場合:
 
@@ -240,22 +224,22 @@ scp -i "$env:USERPROFILE\.ssh\sima_neat_pcie_ed25519" $bundle sima@10.0.0.2:/var
 ssh -t -i "$env:USERPROFILE\.ssh\sima_neat_pcie_ed25519" sima@10.0.0.2 "cd /var/tmp && rm -rf neat-core-offline && tar -xzf neat-core-offline-installer.tar.gz && cd neat-core-offline && ./install.sh && ./install.sh --verify && cd /var/tmp && rm -rf neat-core-offline neat-core-offline-installer.tar.gz"
 ```
 
-インストーラーは、何かを変更する前に、カードで互換性のあるPlatform 3.0リリースが動作していることを確認します。`--verify`は、インストール済みのパッケージとPyNeatのインポートを確認します。ホストとカードのNeatのバージョンを比較するには、Ubuntuでは`neat`を、WindowsではPowerShellで`& "$env:ProgramFiles\SimaPCIeHost\bin\neat.cmd"`を実行してください。
+ホストとカードのバージョンを比較するには、Ubuntuでは`neat`を、Windowsでは`& "$env:ProgramFiles\SimaPCIeHost\bin\neat.cmd"`を実行します。
 
 ## トラブルシューティング {#troubleshooting}
 
-ほとんどのエラーでは、メッセージの最後に次に行う手順が表示されます。次の表は、UbuntuとWindowsでよくあるケースをまとめたものです。セットアップユーティリティは、Ubuntuでは`pcie-setup.sh`、Windowsでは`& "$env:ProgramFiles\SimaPCIeHost\bin\pcie-setup.cmd"`です。
+一部の対処方法ではセットアップユーティリティを使用します。Ubuntuでは`pcie-setup.sh`、Windowsでは`& "$env:ProgramFiles\SimaPCIeHost\bin\pcie-setup.cmd"`です。
 
-| 症状 | 原因 | 対処方法 |
-| --- | --- | --- |
-| SSHプロビジョニングでカードが見つからない | カードにアクセスできないか、カードの管理リンクが設定されていない | Ubuntuでは`ping -c 1 10.0.0.2`、Windowsでは`Test-Connection -ComputerName 10.0.0.2 -Count 1`でリンクを確認してから、Ubuntuでは`--hosts 10.0.0.2`、Windowsでは`-Hosts 10.0.0.2`を指定してセットアップユーティリティを実行します。 |
-| `REMOTE HOST IDENTIFICATION HAS CHANGED`または`Host key verification failed` | カードが再フラッシュまたは交換され、SSHホストキーが新しくなった | カードを再フラッシュまたは交換した場合は、`ssh-keygen -R 10.0.0.2`で保存済みのキーを削除してから、セットアップユーティリティを再度実行します。 |
-| `Permission denied (publickey)` | カードにこのホストのNeat SSHキーが登録されていない | セットアップユーティリティを実行し、OpenSSHから求められたら、カードの`sima`のパスワードを入力します。 |
-| モデルの起動時に`missing_builder`が発生する | カードにNeatがインストールされていない | ホストパッケージと同じリリースを使用して、[カードにNeatをインストールします](#install-neat-on-the-card)。 |
-| モデルの起動時に`queue_busy`が発生する | ホストアプリケーションがモデルを閉じずに終了した場合などに、カードのワーカーがキューを保持したままになっている | そのキューをほかのアプリケーションが使用していなければ、下記の手順で残っているワーカーを停止してから、モデルを再度起動します。 |
-| アップグレード後に、モデルの起動に失敗するかタイムアウトする | ホストパッケージとカードで異なるリリースが動作している | ホストとカードに同じリリースをインストールします。 |
+| 問題 | 対処方法 |
+| --- | --- |
+| インストーラーがカードを見つけられない | `ping 10.0.0.2`で、ホストからカードに接続できることを確認します。次に、Ubuntuでは`--hosts 10.0.0.2`、Windowsでは`-Hosts 10.0.0.2`を指定してセットアップユーティリティを実行します。 |
+| `REMOTE HOST IDENTIFICATION HAS CHANGED`または`Host key verification failed` | カードを再フラッシュまたは交換した場合は、`ssh-keygen -R 10.0.0.2`を実行してから、セットアップユーティリティを実行します。 |
+| `Permission denied (publickey)` | セットアップユーティリティを実行し、カードの`sima`のパスワードを入力します。 |
+| `missing_builder` | [カードにNeatをインストールします](#install-neat-on-the-card)。 |
+| `queue_busy` | ほかのアプリケーションがキューを使用しています。該当するアプリケーションがない場合は、下記の手順で残っているワーカーを停止します。 |
+| アップグレード後に、モデルの起動に失敗するかタイムアウトする | ホストとカードに同じNeatリリースをインストールします。 |
 
-キュー`0`に残っているカードのワーカーを停止するには、ホストで次のコマンドを実行します。`--queue 0`の`0`をエラーに表示されたキューに、`10.0.0.2`をカードのアドレスに置き換えてください。
+残っているワーカーを停止するには、`--queue 0`の`0`をエラーに表示されたキューに置き換えてください。
 
 Ubuntuの場合:
 
@@ -269,27 +253,17 @@ Windowsの場合:
 ssh -i "$env:USERPROFILE\.ssh\sima_neat_pcie_ed25519" sima@10.0.0.2 "pkill -f '[p]cie-pipeline-builder.*--queue 0( |$)'"
 ```
 
-Windowsでは、次のケースも確認してください。
+Windowsでは、次の点も確認してください。
 
-| 症状 | 原因 | 対処方法 |
-| --- | --- | --- |
-| `SiMa.ai MLA Device`または`SiMa.ai Virtual Ethernet Adapter`がデバイスマネージャーに表示されない、または警告付きで表示される。あるいは、Platformデバイスが見つからない、または動作していないとインストーラーまたは`sima-pcie-host-doctor.cmd`が報告する | Platformパッケージがインストールされていない。セキュアブートが有効か、テスト署名が無効なため、Windowsがテスト署名済みの`SiMaNetAdapter`ドライバーを読み込まない（問題コード52）。またはWindowsがカードを検出していない | `sima-cli install drivers/windows`でPlatformパッケージをインストールします。管理者として起動したPowerShellで、`Confirm-SecureBootUEFI`が`False`を出力し、`bcdedit`に`testsigning Yes`が表示されることを確認します。セキュアブートが有効な場合は、ファームウェア設定で無効にしてから`bcdedit /set testsigning on`を実行し、再起動します。セキュアブートを一度有効にしてから再び無効にすると、テスト署名も無効になります。その場合は`bcdedit /set testsigning on`を再度実行して再起動します。両方の設定が正しい場合は、カードが正しく装着され、電源が供給されていることを確認します。その後、ホストをシャットダウンして電源を入れます。その他の問題コードの場合は、デバイスマネージャーでデバイスを確認し、Platformパッケージを再インストールします。 |
-| インストール後にWindowsが再起動を求める、または再起動後にカードが見つからない | Windowsの再起動後に、カードが必ず復帰するとは限らない | 再起動ではなく、ホストをシャットダウンしてから電源を入れます。 |
-| ほかのモデルを開いているときにモデルの起動に失敗し、Platformがエラー1450を報告する | 開いている各キューがバッファー用に物理的に連続したホストメモリを確保し、その量はキューの深さとテンソルのサイズに応じて増える | 同時に開くモデルを減らし、ほかのアプリケーションを終了します。メモリの少ないホストでは、同時に開けるキューが少なくなります。 |
-| `SiMaMlaDaemon`が停止しない、またはPlatformパッケージのアップグレードが待機したままになる | アプリケーションがGenAIモデルを開いたままにしている | アプリケーションを閉じてから、サービスを停止またはアップグレードします。 |
-| インストールが終了コード1625で停止する | Smart App Control、Windows Defender Application Control、またはAppLockerのポリシーが、署名されていないパッケージをブロックしている | そのポリシーでパッケージが許可されているホストにインストールします。 |
-| 古いリリースのインストールが終了コード1603で停止する | Windows Installerは新しいバージョンを置き換えない | インストール済みのリリースをアンインストールしてから、古いリリースをインストールします。 |
-| 管理者承認のプロンプトが表示されない、またはポリシーによってブロックされる | エンドポイントセキュリティが昇格要求をブロックしている | PowerShellを管理者として起動し、作業ディレクトリに移動して、そこでインストールコマンドを実行します。 |
-| 組織が設定した実行ポリシーによって`pcie-setup.cmd`がブロックされる | グループポリシーが、ラッパーのプロセス限定のポリシーより優先される | 下記のとおり、OpenSSHを使用して手動でキーを登録します。 |
-| 2枚目のカードが見つからない | カード`N`は`10.0.N.2`を使用する | `-Range 0-1`を指定してセットアップユーティリティを実行し、アプリケーションでは`card_id`でカードを選択します。 |
-
-`pcie-setup.cmd`を使用せずにキーを登録するには、キーを作成し、2回のパスフレーズ入力ではどちらも**Enter**を押してから、公開鍵をカードに追加し、パスワードなしでログインできることを確認します。
-
-```powershell
-ssh-keygen -t ed25519 -f "$env:USERPROFILE\.ssh\sima_neat_pcie_ed25519"
-Get-Content "$env:USERPROFILE\.ssh\sima_neat_pcie_ed25519.pub" | ssh sima@10.0.0.2 "umask 077; mkdir -p ~/.ssh; tr -d '\r' >> ~/.ssh/authorized_keys"
-ssh -i "$env:USERPROFILE\.ssh\sima_neat_pcie_ed25519" -o IdentitiesOnly=yes sima@10.0.0.2 true
-```
+| 問題 | 対処方法 |
+| --- | --- |
+| SiMa.aiデバイスが見つからない、または警告が表示される | セキュアブートが無効になっていることを確認します。管理者として起動したPowerShellで、`bcdedit /set testsigning on`を実行します。その後、PCをシャットダウンしてから電源を入れます。解決しない場合は、ドライバーパッケージを再インストールします。 |
+| 再起動後にカードが見つからない | PCをシャットダウンしてから、電源を入れます。 |
+| モデルの起動時にエラー1450が発生する | PCのメモリが不足しています。開くモデルを減らすか、ほかのアプリケーションを閉じてください。 |
+| `Missing 'script' in 'installation'` | `sima-cli`のインストーラーを再度実行して、更新します。 |
+| インストールがコード1625で停止する | セキュリティポリシーがパッケージをブロックしています。管理者に問い合わせてください。 |
+| 古いリリースのインストールがコード1603で停止する | 先に現在のリリースをアンインストールします。 |
+| 管理者確認のプロンプトが表示されない | PowerShellを管理者として起動し、そこでインストールコマンドを実行します。 |
 
 ## オフラインでのインストール {#offline-installation}
 
