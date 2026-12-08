@@ -183,6 +183,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <type_traits>
 #include <variant>
 #include <vector>
 
@@ -287,6 +288,12 @@ struct DataflowModelStage {
   // in the model's execution plan and where it begins in that carrier, by which a stage behind
   // names the buffer it reads. Empty: the model writes one output buffer, which is the port.
   struct Mla {
+    // User-provided only for clang: clang decides a nested class with default member initializers
+    // is not default-constructible while DataflowModelStage is still incomplete, and
+    // std::variant<Mla, ...> below asks exactly then (GCC does not). Members and initial values are
+    // unchanged. It can go when Mla moves out of DataflowModelStage or clang stops caching that
+    // answer.
+    Mla() noexcept {}
     struct Buffer {
       std::size_t offset = 0, bytes = 0;
       std::optional<std::uint32_t> carrier;
@@ -348,6 +355,9 @@ struct DataflowModelStage {
   std::uint64_t output_bytes = 0;
   std::variant<Mla, Kernel, Wire> kind;
 };
+// DataflowModelStage::Mla's constructor exists for clang (see there); it must stay as cheap as the
+// implicit one was.
+static_assert(std::is_nothrow_default_constructible_v<DataflowModelStage::Mla>);
 
 // The route's stages in execution order, and its two ends.
 struct DataflowModelRoute {

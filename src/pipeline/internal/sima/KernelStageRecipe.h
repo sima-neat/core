@@ -9,6 +9,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <type_traits>
 #include <simaai/scheduler/client/host_task.h>
 #include <simaai/scheduler/client/stage.h>
 #include <simaai/scheduler/client/metrics.h>
@@ -70,6 +71,10 @@ struct KernelStageRecipe {
   // Core's wire serializer as an operator behind it). Cold and inspection only, as `requests`
   // (which stays empty for this stage: its last member is Core's host task, not a kernel).
   struct BoxDecodeProgram {
+    // User-provided only for clang, as DataflowModelStage::Mla's: std::optional<BoxDecodeProgram>
+    // below is otherwise not default-emplaceable under clang. It can go when BoxDecodeProgram moves
+    // out of KernelStageRecipe or clang stops caching that answer.
+    BoxDecodeProgram() noexcept {}
     std::size_t member = 0; ///< the numerical member in `members`
     /// Its check_kernel request, at the cold seed's geometry (prepare_boxdecode_kernel).
     Request request;
@@ -97,6 +102,9 @@ struct KernelStageRecipe {
   };
   std::optional<BoxDecodeProgram> boxdecode_program;
 };
+// KernelStageRecipe::BoxDecodeProgram's constructor exists for clang (see there); it must stay as
+// cheap as the implicit one was.
+static_assert(std::is_nothrow_default_constructible_v<KernelStageRecipe::BoxDecodeProgram>);
 // Transfer immutable factories into a fresh request. Scheduler instantiates them
 // only after validating the entire stopped cohort and resource budgets.
 [[nodiscard]] ::simaai::scheduler::client::Status
