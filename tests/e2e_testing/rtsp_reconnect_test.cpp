@@ -60,7 +60,7 @@ public:
   }
 
   void start(const char* pattern = "smpte", const char* recording = nullptr,
-             int advertised_fps = 0) {
+             int advertised_fps = 0, int live_frames = -1) {
     server = gst_rtsp_server_new();
     gst_rtsp_server_set_service(server, std::to_string(port).c_str());
     GstRTSPMediaFactory* factory = gst_rtsp_media_factory_new();
@@ -73,6 +73,7 @@ public:
                "\" ! avidemux ! rtpjpegpay name=pay0 pt=26 )";
     } else {
       launch = std::string("( videotestsrc is-live=true pattern=") + pattern +
+               " num-buffers=" + std::to_string(live_frames) +
                " ! video/x-raw,format=I420,width=160,height=120,framerate=20/1 "
                "! valve name=gate ! jpegenc ! rtpjpegpay name=pay0 pt=26 )";
     }
@@ -195,6 +196,29 @@ void transition(Run& run, SourceStatus expected) {
   throw std::runtime_error("missing source transition");
 }
 
+void check_open_ended_playback(int interval) {
+  constexpr int frames_per_session = 12;
+  Publisher publisher;
+  publisher.start("smpte", nullptr, 0, frames_per_session);
+  Graph graph;
+  graph.add(source(publisher, interval, 1).set_name("src7"));
+  graph.add(nodes::Output("video", OutputOptions::EveryFrame()));
+  Run run = graph.build();
+  frame(run, "video");
+  if (interval == 0) {
+    closed(run, "video", "src7");
+    transition(run, SourceStatus::Disconnected);
+    require(publisher.connections() == 1, "disabled retry opened another session");
+  } else {
+    // Receiving more than one session can send proves replacement media reached the app.
+    for (int i = 0; i < frames_per_session; ++i)
+      frame(run, "video");
+    transition(run, SourceStatus::Reconnecting);
+    transition(run, SourceStatus::Recovered);
+    require(publisher.connections() >= 2, "sender BYE did not open a new session");
+  }
+}
+
 void check_finite_playback(int advertised_fps, bool cut_short = false) {
   const int frame_count = cut_short ? 45 : 9;
   gchar* path = nullptr;
@@ -264,6 +288,9 @@ int main() {
     setenv("SIMA_GST_STAGE_TIMINGS", "1", 1);
     setenv("SIMA_GST_FLOW_DEBUG", "1", 1);
     simaai::neat::gst_init_once();
+    std::cout << "phase=open-ended-playback\n" << std::flush;
+    check_open_ended_playback(0);
+    check_open_ended_playback(10);
     std::cout << "phase=finite-playback\n" << std::flush;
     check_finite_playback(0);
     check_finite_playback(30);

@@ -1345,4 +1345,6 @@ Name each source graph with `set_name()`. In Python, `run.pull_status("frame7", 
 
 On either RTSP input options object, set `reconnect_interval_sec = 5` to retry after five seconds without media. The default is zero, so a confirmed disconnect closes only that source. `reconnect_attempts` limits retries per outage (default `-1`, unlimited). With a positive interval and zero attempts, inactivity closes the source immediately at the deadline.
 
+If a stream ends without a reported transport failure, Core closes it normally when the negotiated playback range has an end time (`npt-stop`). For streams without a negotiated end time, including recordings, Core follows the disconnect policy above.
+
 While reconnecting, the output stays open. Poll `run.poll_source_event()` for `Reconnecting`, `Recovered` or terminal `Disconnected` transitions. Each event carries the graph source name. An empty queue returns `None`.

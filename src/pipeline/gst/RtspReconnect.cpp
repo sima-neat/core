@@ -232,9 +232,17 @@ private:
     }
     GstEvent* event = GST_PAD_PROBE_INFO_EVENT(info);
     switch (GST_EVENT_TYPE(event)) {
-    case GST_EVENT_EOS:
-      // The bus handler records transport failures before rtspsrc sends EOS.
+    case GST_EVENT_EOS: {
+      // rtspsrc also sends EOS on RTCP BYE. Use the selected stream's advertised playback range.
+      g_autoptr(GstCaps) caps = gst_pad_get_current_caps(slot.rtp_sink);
+      guint64 stop = GST_CLOCK_TIME_NONE;
+      if (!caps || !gst_structure_get_uint64(gst_caps_get_structure(caps, 0), "npt-stop", &stop) ||
+          !GST_CLOCK_TIME_IS_VALID(stop)) {
+        slot.owner->failure(slot, "RTSP stream ended without an advertised end time");
+        return GST_PAD_PROBE_DROP;
+      }
       return slot.owner->finish_source(slot) ? GST_PAD_PROBE_OK : GST_PAD_PROBE_DROP;
+    }
     case GST_EVENT_FLUSH_START:
     case GST_EVENT_FLUSH_STOP:
       return slot.resetting.load() ? GST_PAD_PROBE_DROP : GST_PAD_PROBE_OK;
