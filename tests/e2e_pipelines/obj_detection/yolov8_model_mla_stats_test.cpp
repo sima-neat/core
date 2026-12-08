@@ -25,7 +25,7 @@ TensorList make_input(const Model& model, int phase) {
   std::vector<float> values(static_cast<std::size_t>(height) * width * depth);
   for (std::size_t i = 0; i < values.size(); ++i)
     values[i] = static_cast<float>((i * (phase ? 17 : 1) + phase * 13) % 251);
-  return {Tensor::from_vector(values, {height, width, depth}, TensorMemory::EV74)};
+  return {Tensor::from_vector(values, {height, width, depth}, TensorMemory::DSP)};
 }
 
 using OutputSnapshot =

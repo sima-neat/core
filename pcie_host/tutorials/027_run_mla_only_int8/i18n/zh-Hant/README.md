@@ -52,7 +52,7 @@ sima-cli models download --id yolo26n --variant w8a8
 unzip -p models/yolo26n/w8a8/yolo26n_w8a8_default.zip yolo26n_w8a8_mpk.tar.gz > yolo26n_w8a8_mpk.tar.gz
 ```
 
-其他封存檔若以 Model SDK 的 `tessellate_parameters` 設定 `enable_mla=True`、每個輸入使用 `HWC` DRAM 版面配置、每個輸出使用 `HWC16` 編譯，也符合條件。改在 CVU 上進行鑲嵌的封存檔在啟用 `mla_only` 時會被拒絕：
+其他封存檔若以 Model SDK 的 `tessellate_parameters` 設定 `enable_mla=True`、每個輸入使用 `HWC` DRAM 版面配置、每個輸出使用 `HWC16` 編譯，也符合條件。改在 DSP 上進行鑲嵌的封存檔在啟用 `mla_only` 時會被拒絕：
 
 ```text
 mla_only does not support stage 'tessellate_quantize_0_MLA_0/...' (tess)

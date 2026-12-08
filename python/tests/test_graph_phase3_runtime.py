@@ -298,7 +298,7 @@ def test_graph_ambiguous_default_diagnostic_python():
 def test_standalone_dequant_from_graph_input(shape, axes, with_quant_metadata):
     _require_phase3_runtime()
     values = np.arange(np.prod(shape), dtype=np.int8).reshape(shape)
-    tensor = pyneat.Tensor.from_numpy(values, copy=True, memory=pyneat.TensorMemory.EV74)
+    tensor = pyneat.Tensor.from_numpy(values, copy=True, memory=pyneat.TensorMemory.DSP)
     if with_quant_metadata:
         quant = pyneat.QuantSpec()
         # The node explicitly requests (x - 3) / 20, even when ingress metadata differs.
@@ -326,7 +326,7 @@ def test_standalone_dequant_from_graph_input(shape, axes, with_quant_metadata):
 def test_standalone_dequant_rejects_int16():
     _require_phase3_runtime()
     tensor = pyneat.Tensor.from_numpy(np.ones((1, 8, 8, 4), dtype=np.int16), copy=True,
-                                      memory=pyneat.TensorMemory.EV74)
+                                      memory=pyneat.TensorMemory.DSP)
     options = pyneat.DequantOptions()
     options.q_scale, options.q_zp = 20.0, 3
     graph = pyneat.Graph()
