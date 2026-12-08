@@ -431,11 +431,11 @@ GraphReport Graph::validate(const ValidateOptions& opt, const cv::Mat& input) co
     return rep;
   }
 
-  const SampleSpec spec = infer_input_spec(src_node->options(), input, "Graph::validate(input)");
   InputOptions src_opt = src_node->options();
   auto allocation = pipeline_internal::legacy_input_memory_target(src_opt);
   if (allocation == pipeline_internal::InputMemoryTarget::Unspecified)
     allocation = composition_->vertices.front().input_allocation;
+  const SampleSpec spec = infer_input_spec(src_opt, input, "Graph::validate(input)", allocation);
   src_opt.max_bytes = resolve_appsrc_max_bytes(src_opt, spec);
 
   GstCaps* caps = caps_from_spec(spec);

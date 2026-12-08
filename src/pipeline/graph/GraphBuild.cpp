@@ -2103,7 +2103,8 @@ std::uint64_t checked_tensor_shape_elements(const std::vector<int64_t>& shape) {
   return total;
 }
 
-SampleSpec infer_input_spec(const InputOptions& opt, const cv::Mat& input, const char* where) {
+SampleSpec infer_input_spec(const InputOptions& opt, const cv::Mat& input, const char* where,
+                            pipeline_internal::InputMemoryTarget allocation) {
   const char* tag = where ? where : "Graph::infer_input_spec";
   try {
     if (input.empty()) {
@@ -2118,7 +2119,7 @@ SampleSpec infer_input_spec(const InputOptions& opt, const cv::Mat& input, const
     relaxed.width = -1;
     relaxed.height = -1;
     relaxed.depth = -1;
-    simaai::neat::Tensor neat = tensor_from_cv_mat(contiguous, relaxed, tag);
+    simaai::neat::Tensor neat = tensor_from_cv_mat(contiguous, relaxed, tag, allocation);
     return derive_tensor_spec_or_throw(neat, relaxed, tag);
   } catch (const NeatError&) {
     throw;

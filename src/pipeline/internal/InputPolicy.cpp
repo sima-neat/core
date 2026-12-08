@@ -1,5 +1,6 @@
 #include "pipeline/internal/InputPolicy.h"
 
+#include "nodes/common/Queue.h"
 #include "pipeline/internal/EnvUtil.h"
 #include "pipeline/internal/TensorMath.h"
 #include "pipeline/internal/InputStreamUtil.h"
@@ -21,7 +22,7 @@ resolve_memory_policy_from_first_downstream_node(const std::vector<std::shared_p
       continue;
     }
     const std::string kind = node->kind();
-    if (kind == "Cast") {
+    if (kind == "Cast" || dynamic_cast<const Queue*>(node.get()) != nullptr) {
       continue;
     }
     if (kind == "Preproc" || kind == "Quant" || kind == "Tess" || kind == "QuantTess" ||

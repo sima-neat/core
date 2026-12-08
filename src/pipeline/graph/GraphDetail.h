@@ -444,7 +444,9 @@ void set_state_or_throw(GstElement* pipeline, GstState target, const char* where
  * Infer a SampleSpec for a cv::Mat input.
  *
  */
-SampleSpec infer_input_spec(const InputOptions& opt, const cv::Mat& input, const char* where);
+SampleSpec infer_input_spec(const InputOptions& opt, const cv::Mat& input, const char* where,
+                            pipeline_internal::InputMemoryTarget allocation =
+                                pipeline_internal::InputMemoryTarget::Unspecified);
 
 /**
  * Infer a SampleSpec for a simaai::neat::Tensor input.

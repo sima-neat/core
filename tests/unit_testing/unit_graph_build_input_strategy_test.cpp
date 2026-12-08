@@ -2,6 +2,8 @@
 #define SIMA_NEAT_INTERNAL 1
 #endif
 #include "nodes/common/Output.h"
+#include "nodes/common/Queue.h"
+#include "nodes/common/Caps.h"
 #include "nodes/io/Input.h"
 #include "pipeline/Graph.h"
 #include "pipeline/graph/internal/GraphTestHooks.h"
@@ -210,6 +212,26 @@ RUN_TEST(
         require_tensor_sample_outputs(run_sample.run(Sample{sample_seed}, 1000),
                                       "async build sample");
         run_sample.stop();
+      }
+
+      {
+        const InputOptions input;
+        for (const auto& [consumer, target] : {
+                 std::pair{"Preproc", InputMemoryTarget::Cma},
+                 std::pair{"ModelFragment", InputMemoryTarget::Dms0},
+             }) {
+          const auto downstream = std::make_shared<FakeDownstreamKindNode>(consumer);
+          const auto queued = session_test::resolve_input_memory_for_test(
+              input,
+              {nodes::Input(input), nodes::Queue(), nodes::Queue(QueueOptions{}), downstream});
+          require(queued.allocation == target && queued.require_device_visible_input,
+                  std::string("Queue must preserve the input requirement for ") + consumer);
+          const auto opaque = session_test::resolve_input_memory_for_test(
+              input, {nodes::Input(input), nodes::Custom("queue"), downstream});
+          require(opaque.allocation == InputMemoryTarget::SystemMemory &&
+                      !opaque.require_device_visible_input,
+                  "An opaque fragment must stop input memory inference");
+        }
       }
 
       // Allocation preferences must not become admission requirements. Keep explicit
