@@ -280,25 +280,28 @@ StdioFilterExitState* start_stdio_filter(int target_fd,
     std::string buffer;
     buffer.reserve(1024);
     char chunk[512];
-    auto flush = [&](bool force_newline) {
+    // A line longer than the buffer is matched by its first 8192 bytes only. The rest of that line
+    // follows the same decision, passed on or dropped as it arrives, until its newline.
+    enum class MidLine { None, Forward, Drop };
+    MidLine mid_line = MidLine::None;
+    auto flush = [&]() {
       if (buffer.empty())
         return;
-      std::string_view raw(buffer);
-      std::string_view trimmed = raw;
-      while (!trimmed.empty() && (trimmed.back() == '\n' || trimmed.back() == '\r')) {
-        trimmed.remove_suffix(1);
+      const bool line_ends = buffer.back() == '\n';
+      bool drop = (mid_line == MidLine::Drop);
+      if (mid_line == MidLine::None) {
+        std::string_view trimmed(buffer);
+        while (!trimmed.empty() && (trimmed.back() == '\n' || trimmed.back() == '\r')) {
+          trimmed.remove_suffix(1);
+        }
+        std::string line(trimmed);
+        drop = !line.empty() &&
+               (should_suppress_device_line(line) || should_suppress_verbosity_line(line));
       }
-      std::string line(trimmed);
-      if (!line.empty() &&
-          (should_suppress_device_line(line) || should_suppress_verbosity_line(line))) {
-        buffer.clear();
-        return;
+      if (!drop) {
+        (void)write(orig_fd, buffer.data(), buffer.size());
       }
-      const ssize_t wrote = write(orig_fd, raw.data(), raw.size());
-      const bool wrote_output = (wrote > 0);
-      if (force_newline && wrote_output && raw.back() != '\n') {
-        (void)write(orig_fd, "\n", 1);
-      }
+      mid_line = line_ends ? MidLine::None : (drop ? MidLine::Drop : MidLine::Forward);
       buffer.clear();
     };
 
@@ -308,14 +311,12 @@ StdioFilterExitState* start_stdio_filter(int target_fd,
         break;
       for (ssize_t i = 0; i < n; ++i) {
         buffer.push_back(chunk[i]);
-        if (chunk[i] == '\n') {
-          flush(false);
-        } else if (buffer.size() >= 8192) {
-          flush(true);
+        if (chunk[i] == '\n' || buffer.size() >= 8192) {
+          flush();
         }
       }
     }
-    flush(false);
+    flush();
     close(read_fd);
     mark_stdio_forwarder_finished(*state);
   }));
