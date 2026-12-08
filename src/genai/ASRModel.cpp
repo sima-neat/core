@@ -1,17 +1,16 @@
 #include "genai/ASRModel.h"
 #include "genai/GenAIInternal.h"
+#include "genai/internal/ModelOperations.h"
 #include "pipeline/TensorAudio.h"
 
-// The Platform 3.0 LLiMa header uses std::variant without including it.
-#include <variant>
-
-#include <sima_lmm/whisper_model.hpp>
+#include <sima_lmm/WhisperModel.hpp>
 
 #include <cstdint>
 #include <memory>
 #include <mutex>
 #include <span>
 #include <stdexcept>
+#include <stop_token>
 #include <utility>
 
 namespace simaai::neat::genai {
@@ -45,39 +44,46 @@ struct ASRModel::Impl {
 
     internal::ensure_llima_runtime_connected();
     whisper_model = std::make_unique<simaai::llima::WhisperModel>(info.root, files);
-    whisper_model->set_performance_summary_enabled(false);
   }
 
   GenerationResult run(const GenerationRequest& request) {
     internal::validate_asr_generation_request(request);
     load();
 
-    std::lock_guard<std::mutex> run_lock(run_mutex);
-    const std::string language = request.language.empty() ? "auto" : request.language;
-    const char* task = asr_task_name(request.asr_task);
-    simaai::llima::WhisperModel::TranscriptionResult transcription;
-    if (request.audio_file.has_value()) {
-      transcription = whisper_model->run_model(*request.audio_file, language, task);
-    } else {
-      const PcmAudio audio = tensor_to_pcm_audio(*request.audio);
-      transcription = whisper_model->run_model_from_pcm(
-          std::span<const float>{audio.samples.data(), audio.samples.size()}, audio.sample_rate,
-          language, task);
-    }
+    std::lock_guard run_lock(operations);
+    auto transcription = transcribe(request);
 
     GenerationResult result;
     result.text = std::move(transcription.text);
     result.language = std::move(transcription.language);
     result.no_speech_prob = transcription.no_speech_prob;
     result.avg_logprob = transcription.avg_logprob;
-    result.finish_reason = "stop";
+    result.finish_reason =
+        transcription.finish == simaai::llima::FinishReason::Cancelled ? "interrupted" : "stop";
     return result;
+  }
+
+  // Called after load(), with operations held by the request.
+  simaai::llima::WhisperModel::TranscriptionResult
+  transcribe(const GenerationRequest& request, simaai::llima::StreamCallbacks callbacks = {},
+             std::stop_token stop = {}) {
+    const simaai::llima::TranscriptionOptions options{
+        .language = request.language.empty() ? "auto" : request.language,
+        .task = asr_task_name(request.asr_task),
+        .callbacks = std::move(callbacks),
+        .stop = std::move(stop)};
+    if (request.audio_file.has_value())
+      return whisper_model->transcribe(*request.audio_file, options);
+    const PcmAudio audio = tensor_to_pcm_audio(*request.audio);
+    return whisper_model->transcribe_from_pcm(
+        std::span<const float>{audio.samples.data(), audio.samples.size()}, audio.sample_rate,
+        options);
   }
 
   internal::ModelDirectoryInfo info;
   std::shared_ptr<simaai::llima::FileProvider> files;
   std::mutex load_mutex;
-  std::mutex run_mutex;
+  internal::ModelOperations operations;
   std::unique_ptr<simaai::llima::WhisperModel> whisper_model;
 };
 
@@ -113,46 +119,28 @@ GenerationStream ASRModel::stream(const GenerationRequest& request) {
   internal::validate_asr_generation_request(request);
   impl_->load();
   return GenerationStream(
-      [model = impl_, request](GenerationStream::Producer& producer) {
-        std::lock_guard<std::mutex> run_lock(model->run_mutex);
-        struct CallbackGuard {
-          std::shared_ptr<Impl> model;
-          ~CallbackGuard() {
-            if (model && model->whisper_model) {
-              model->whisper_model->set_info_callback([](const std::string&, double) {});
-              model->whisper_model->set_text_callback([](const std::string&, bool, bool) {});
-            }
-          }
-        } callback_guard{model};
-
-        model->whisper_model->set_info_callback(
-            [&producer](const std::string& metric, double value) {
-              producer.record_metric(metric, value);
-            });
-        model->whisper_model->set_text_callback(
-            [&producer](const std::string& text, bool stream_end, bool) {
-              producer.record_text(text, stream_end);
-            });
-
-        const std::string language = request.language.empty() ? "auto" : request.language;
-        const char* task = asr_task_name(request.asr_task);
-        simaai::llima::WhisperModel::TranscriptionResult transcription;
-        if (request.audio_file.has_value()) {
-          transcription = model->whisper_model->run_model(*request.audio_file, language, task);
-        } else {
-          const PcmAudio audio = tensor_to_pcm_audio(*request.audio);
-          transcription = model->whisper_model->run_model_from_pcm(
-              std::span<const float>{audio.samples.data(), audio.samples.size()}, audio.sample_rate,
-              language, task);
+      [model = impl_, request](GenerationStream::Producer& producer, std::stop_token stop) {
+        TokenSample sample;
+        if (!model->operations.lock(stop)) {
+          sample.finish_reason = "interrupted";
+          return sample;
         }
-        producer.finish(producer.cancelled() ? "interrupted" : "stop",
-                        std::optional<std::uint32_t>(0), transcription.language,
-                        transcription.no_speech_prob, transcription.avg_logprob);
-      },
-      [model = impl_] {
-        if (model && model->whisper_model) {
-          model->whisper_model->stop_model();
-        }
+        std::lock_guard run_lock(model->operations, std::adopt_lock);
+        simaai::llima::StreamCallbacks callbacks;
+        callbacks.info = [&producer](const std::string& metric, double value) {
+          producer.record_metric(metric, value);
+        };
+        callbacks.text = [&producer](const std::string& text, bool, bool) {
+          producer.record_text(text);
+        };
+        auto transcription = model->transcribe(request, std::move(callbacks), stop);
+        sample.metrics = producer.current_metrics();
+        sample.finish_reason =
+            transcription.finish == simaai::llima::FinishReason::Cancelled ? "interrupted" : "stop";
+        sample.language = std::move(transcription.language);
+        sample.no_speech_prob = transcription.no_speech_prob;
+        sample.avg_logprob = transcription.avg_logprob;
+        return sample;
       });
 }
 
