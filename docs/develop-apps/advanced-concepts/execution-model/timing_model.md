@@ -114,7 +114,7 @@ Leave `max_buffers` unset to use the default queue limits. Setting it to a posit
 
 Your application can pause submissions and resume the same `Run`; output silence alone does not fail it. A finite `pull()` timeout ends that wait without stopping the Run. `RunOptions::input_timeout_ms` controls output waits for input-mode `Graph::run()` and supported seeded build preflight. `Run::run()` and `Model::run()` use their per-call timeout instead; `-1` means unlimited, as in `pull(-1)`. Applications that need stall detection should set deadlines for pending work.
 
-In Python, Ctrl+C raises `KeyboardInterrupt` from a waiting `pull()` or `run()` and leaves the `Run` open. After an interrupted `Run.run()`, as after a timeout, the submitted input can still produce an output. A signal handler cannot call `run()` on the object whose `run()` it interrupted; that call raises `RuntimeError`.
+In Python, Ctrl+C raises `KeyboardInterrupt` from a waiting `pull()` or `run()` and leaves the `Run` open.
 
 Use the convenience overload when timeout and EOS can share the same “no sample” path:
 
