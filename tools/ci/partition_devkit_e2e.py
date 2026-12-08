@@ -63,6 +63,7 @@ YOLOV8N_VARIANT_TESTS = {
 # <id>_<variant>_mpk.tar.gz from SIMA_MODEL_BROWSER_DIR.
 MODEL_BROWSER_SUITE = {
     'model_browser_contract_inception_v3': ('inception_v3', 'w8a8'),
+    'model_browser_contract_segformer_b0_ade_512': ('segformer_b0_ade_512', 'w8a8'),
     'model_browser_contract_yolox_s': ('yolox_s', 'w8a8'),
 }
 

@@ -235,6 +235,50 @@ void check_strongest_cell_is_person(const TensorList& outputs, const std::string
   check(strongest > 0 && all_person, name, detail.str());
 }
 
+// One region of a class map, as fractions of the source image (a stretch resize keeps them), and
+// the share of its pixels that must carry `class_index`.
+struct ClassRegion {
+  const char* name;
+  double x0, x1, y0, y1;
+  int class_index;
+  double min_fraction;
+};
+
+// A class map is one UInt8 output of shape [1, H, W] with one class index per pixel.
+void check_class_regions(const TensorList& outputs, const std::string& image,
+                         const std::vector<ClassRegion>& regions) {
+  const Tensor* map = outputs.size() == 1 ? &outputs.front() : nullptr;
+  if (!map || map->dtype != simaai::neat::TensorDType::UInt8 || map->shape.size() != 3) {
+    check(false, "class map on " + image, "no single [1,H,W] UInt8 output");
+    return;
+  }
+  const auto h = static_cast<std::size_t>(map->shape[1]);
+  const auto w = static_cast<std::size_t>(map->shape[2]);
+  const std::vector<std::uint8_t> raw = bytes_of(*map);
+  if (raw.size() != h * w) {
+    check(false, "class map on " + image,
+          std::to_string(raw.size()) + " bytes for " + shape_text(map->shape));
+    return;
+  }
+  for (const ClassRegion& r : regions) {
+    const auto x0 = static_cast<std::size_t>(r.x0 * static_cast<double>(w));
+    const auto x1 = static_cast<std::size_t>(r.x1 * static_cast<double>(w));
+    const auto y0 = static_cast<std::size_t>(r.y0 * static_cast<double>(h));
+    const auto y1 = static_cast<std::size_t>(r.y1 * static_cast<double>(h));
+    std::size_t hits = 0;
+    for (std::size_t y = y0; y < y1; ++y)
+      for (std::size_t x = x0; x < x1; ++x)
+        hits += raw[y * w + x] == r.class_index ? 1 : 0;
+    const std::size_t total = (x1 - x0) * (y1 - y0);
+    const double fraction = total ? static_cast<double>(hits) / static_cast<double>(total) : 0.0;
+    std::ostringstream detail;
+    detail << "class " << r.class_index << " on " << fraction << " of the region, minimum "
+           << r.min_fraction;
+    check(total > 0 && fraction >= r.min_fraction, std::string(r.name) + " on " + image,
+          detail.str());
+  }
+}
+
 // The test images come from cv::imread, so the source is always BGR; `model_format` is the
 // channel order the model was trained on.
 void image_input(Model::Options& opt, simaai::neat::PreprocessColorFormat model_format) {
@@ -274,6 +318,33 @@ const std::map<std::string, Contract>& contracts() {
         },
         {"pcie_host/tutorials/assets/labrador.jpg", "tests/images/people.jpg"},
         [](const TensorList& out, const std::string& image) { check_top1(out, image, 208); }}},
+      // README: bilinear stretch to 512x512, RGB with ImageNet mean and std, 150 ADE20K scores on
+      // a 128x128 grid. semantic_segmentation turns them into Core's class map at 512x512.
+      {"segformer_b0_ade_512",
+       {{{{1, 512, 512}, {simaai::neat::TensorDType::UInt8}}},
+        [](Model::Options& opt) {
+          image_input(opt, simaai::neat::PreprocessColorFormat::RGB);
+          opt.preprocess.resize.enable = AutoFlag::On;
+          opt.preprocess.resize.width = 512;
+          opt.preprocess.resize.height = 512;
+          opt.preprocess.resize.mode = simaai::neat::ResizeMode::Stretch;
+          opt.preprocess.resize.interpolation = simaai::neat::ResizeInterpolation::Bilinear;
+          opt.preprocess.normalize.enable = AutoFlag::On;
+          opt.preprocess.normalize.mean = {0.485f, 0.456f, 0.406f};
+          opt.preprocess.normalize.stddev = {0.229f, 0.224f, 0.225f};
+          opt.preprocess.normalize.has_explicit_stats = true;
+          opt.semantic_segmentation.enable = true;
+        },
+        {"tests/images/people.jpg", "pcie_host/tutorials/assets/labrador.jpg"},
+        [](const TensorList& out, const std::string& image) {
+          // ADE20K classes 2 sky, 4 tree, 12 person. Trailing values: fraction measured on a
+          // Modalix DevKit.
+          check_class_regions(
+              out, image,
+              {{"the top fifth is sky", 0.0, 1.0, 0.0, 0.2, 2, 0.95},                     // 1.00
+               {"the jumping skier is a person", 0.45, 0.52, 0.26, 0.55, 12, 0.6},        // 0.80
+               {"the trees at the left edge are trees", 0.0, 0.08, 0.45, 0.78, 4, 0.7}}); // 0.89
+        }}},
       // README: 640x640 BGR 0..255 without normalization. The package ends at the raw heads:
       // bbox (4), objectness logit (1) and class logits (80) per cell of the 80x80, 40x40 and
       // 20x20 grids, NHWC float.
