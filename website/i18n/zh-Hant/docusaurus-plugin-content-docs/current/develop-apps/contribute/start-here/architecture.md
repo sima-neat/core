@@ -379,6 +379,8 @@ MPK 資訊清單使用 `MpkDecoder`。`MpkDecoder::load` 是唯一的資訊清�
 歧義、缺少槽位或證據衝突都是模型載入錯誤；附屬 JSON、子字串比對、
 環境狀態與執行階段緩衝區都不是證據。
 
+當 AFE 提供頂層輸入與輸出張量型別時，Core 會使用這些資訊描述公開值。末端 Slice 會將純量型別傳回其輸入，並保留填補後的 MLA 形狀與 ELF 緩衝區範圍。未提供公開張量型別的套件使用各階段的宣告。
+
 當對應關係沒有歧義時，Core 可以核對不同的輸入與輸出緩衝區順序，包括批次輸入與輸出。
 應用程式保留模型的公開張量名稱、順序與樣本順序。
 
@@ -466,7 +468,7 @@ Core 不得載入已淘汰的 objectdecode 外掛程式作為備援。
 
 A65 是執行目標，不是 GStreamer 記憶體域。外掛程式仍匯入 DMA-BUF 載體。
 直接張量輸入使用共用 CMA 分配，例如
-`Tensor::from_vector(values, shape, TensorMemory::EV74)`；所選執行物件仍在 A65 執行。
+`Tensor::from_vector(values, shape, TensorMemory::DSP)`；所選執行物件仍在 A65 執行。
 
 ---
 

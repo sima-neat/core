@@ -208,7 +208,7 @@ simaai::neat::TensorList ev74_seed(const simaai::neat::Model& model) {
   const int depth = opt.depth > 0 ? opt.depth : opt.max_depth;
   const std::vector<float> zeros(static_cast<std::size_t>(height) * width * depth, 0.0F);
   return {simaai::neat::Tensor::from_vector(zeros, {height, width, depth},
-                                            simaai::neat::TensorMemory::EV74)};
+                                            simaai::neat::TensorMemory::DSP)};
 }
 
 } // namespace

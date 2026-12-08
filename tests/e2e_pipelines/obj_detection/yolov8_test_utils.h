@@ -138,7 +138,7 @@ inline simaai::neat::TensorList make_input(const simaai::neat::Model& model, int
   for (std::size_t i = 0; i < values.size(); ++i)
     values[i] = static_cast<float>((i * (phase ? 17 : 1) + phase * 13) % 251);
   return {simaai::neat::Tensor::from_vector(values, {height, width, depth},
-                                            simaai::neat::TensorMemory::EV74)};
+                                            simaai::neat::TensorMemory::DSP)};
 }
 
 using OutputSnapshot = std::vector<
