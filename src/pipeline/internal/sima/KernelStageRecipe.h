@@ -73,7 +73,8 @@ struct KernelStageRecipe {
   struct BoxDecodeProgram {
     // User-provided only for clang, as DataflowModelStage::Mla's: std::optional<BoxDecodeProgram>
     // below is otherwise not default-emplaceable under clang. It can go when BoxDecodeProgram moves
-    // out of KernelStageRecipe or clang stops caching that answer.
+    // out of KernelStageRecipe or clang stops caching that answer. Every member keeps a default
+    // member initializer: value-initialisation no longer zero-fills this type.
     BoxDecodeProgram() noexcept {}
     std::size_t member = 0; ///< the numerical member in `members`
     /// Its check_kernel request, at the cold seed's geometry (prepare_boxdecode_kernel).

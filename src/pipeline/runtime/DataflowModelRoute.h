@@ -292,7 +292,8 @@ struct DataflowModelStage {
     // is not default-constructible while DataflowModelStage is still incomplete, and
     // std::variant<Mla, ...> below asks exactly then (GCC does not). Members and initial values are
     // unchanged. It can go when Mla moves out of DataflowModelStage or clang stops caching that
-    // answer.
+    // answer. Every member keeps a default member initializer: value-initialisation no longer
+    // zero-fills this type.
     Mla() noexcept {}
     struct Buffer {
       std::size_t offset = 0, bytes = 0;
