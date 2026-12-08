@@ -67,6 +67,17 @@ def core_extras(source):
     return name, digest
 
 
+def tag_version(ref):
+    if not isinstance(ref, str):
+        return None
+    cohort = re.fullmatch(r'v([0-9]+\.[0-9]+\.[0-9]+)_B([1-9][0-9]*)', ref)
+    if cohort:
+        return f'{cohort[1]}+b{cohort[2]}'
+    if re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+(?:[.-][0-9A-Za-z][0-9A-Za-z.-]*)?', ref):
+        return ref[1:]
+    return None
+
+
 def release_source_revision(directory, metadata):
     """Read release provenance from the already hash-verified Core DEB."""
     packages = [name for name in metadata['resources']
@@ -93,7 +104,7 @@ def release_source_revision(directory, metadata):
     build = receipt.get('build', {})
     version = str(metadata.get('version', ''))
     if (receipt.get('version') != version or build.get('repository') != 'sima-neat/core'
-            or build.get('git_ref_type') != 'tag' or build.get('git_ref') != 'v' + version):
+            or build.get('git_ref_type') != 'tag' or tag_version(build.get('git_ref')) != version):
         raise ValueError('Core release source receipt differs from publication')
     if build.get('source_status') == 'clean' and build.get('git_dirty') is False:
         revision = build.get('git_sha', '')

@@ -49,8 +49,7 @@ def metadata_identity(data, sha, ref, distro=None, arch=None):
         matches = data.get('commit') == sha and data.get('branch') == ref
     else:
         version = str(data.get('version', ''))
-        release = (re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+(?:[.-][0-9A-Za-z][0-9A-Za-z.-]*)?', ref)
-                   and version == ref[1:])
+        release = assemble.tag_version(ref) == version
         matches = ((version.endswith('.' + sha[:12]) or release)
                    and data.get('commit', sha) == sha and data.get('branch', ref) == ref)
     if not matches:
@@ -177,17 +176,22 @@ def card_baseline(args, config, publication):
     legacy = config.get('legacy_card', {})
     if platform == legacy.get('platform_version'):
         digest, key = legacy['digest'], legacy['inputs_sha256']
-        if not re.fullmatch(r'sha256:[0-9a-f]{64}', digest) or not re.fullmatch(r'[0-9a-f]{64}', key):
+        recipe = legacy.get('recipe_sha256', config['recipe_sha256'])
+        if (not re.fullmatch(r'sha256:[0-9a-f]{64}', digest) or not re.fullmatch(r'[0-9a-f]{64}', key)
+                or not re.fullmatch(r'[0-9a-f]{64}', recipe)):
             raise ValueError('invalid legacy card baseline pin')
-        return config['repository']+'@'+digest, key, config['recipe_sha256'], {}
+        return config['repository']+'@'+digest, key, recipe, {}
 
     selected = json.loads((publication/'resolved-deps-manifest.json').read_text())
     policy = selected['scheduler']['buildinfo']['build_platform']
     version, sdk = policy['sysroot_version'], policy['elxr_version']
-    if (not re.fullmatch(r'3\.0\.[0-9]+', platform)
-            or not re.fullmatch(re.escape(platform) + r'(?:[-+][0-9A-Za-z.+-]+)?', version)
-            or not re.fullmatch(re.escape(platform) + r'_master_B[1-9][0-9]*', sdk)):
-        raise ValueError('official offline card baseline requires an exact Scheduler SDK release identity')
+    sdk_identity = re.fullmatch(re.escape(platform) + r'_(master|develop)_B([1-9][0-9]*)', sdk)
+    daily = bool(sdk_identity and sdk_identity[1] == 'develop')
+    version_pattern = (re.escape(platform) + r'~git[0-9]{12}\.[0-9a-f]{7,40}-' + sdk_identity[2]
+                       if daily else re.escape(platform) + r'(?:[-+][0-9A-Za-z.+-]+)?')
+    if (not re.fullmatch(r'3\.[0-9]+\.[0-9]+', platform) or not sdk_identity
+            or not re.fullmatch(version_pattern, version)):
+        raise ValueError('offline card baseline requires an exact Scheduler release or daily SDK identity')
     object_key = f'core/offline-card-baseline-v1-{version}-{sdk}.json'
     path = args.work/'qualified-card-baseline.json'
     if not download(args.bucket, object_key, path, optional=True):
@@ -201,7 +205,8 @@ def card_baseline(args, config, publication):
     image, key, recipe = (receipt.get(name, '') for name in ('image', 'inputs_sha256', 'recipe_sha256'))
     if (not re.fullmatch(re.escape(config['repository']) + r'@sha256:[0-9a-f]{64}', image)
             or not re.fullmatch(r'[0-9a-f]{64}', key) or not re.fullmatch(r'[0-9a-f]{64}', recipe)
-            or not re.fullmatch(re.escape(platform) + r'_master_B[1-9][0-9]*', receipt.get('devkit_firmware', ''))):
+            or (receipt.get('devkit_firmware') != sdk if daily else
+                not re.fullmatch(re.escape(platform) + r'_master_B[1-9][0-9]*', receipt.get('devkit_firmware', '')))):
         raise ValueError('invalid qualified card baseline provenance')
     return image, key, recipe, {
         'receipt_key': object_key, 'receipt_sha256': assemble.sha(path),
