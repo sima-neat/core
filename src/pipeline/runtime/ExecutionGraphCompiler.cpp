@@ -249,14 +249,18 @@ struct LoweredExplicitEdge {
   std::string stream_id;
 };
 
+struct CombineKernelResolution {
+  std::optional<CombineKernelInputs> inputs;
+  std::string refusal; // set when inputs is nullopt
+};
+
 struct PublicGraphLowering {
   graph::Graph graph;
   std::unordered_map<graph::NodeId, std::pair<std::size_t, std::size_t>> graph_range_by_node;
   std::vector<graph::NodeId> runtime_node_for_vertex;
   std::vector<LoweredExplicitEdge> lowered_edges;
-  // Where a kernel finds each declared Combine input in a JoinBundle's output, per JoinBundle
-  // node; nullopt when the declared order could not be determined.
-  std::unordered_map<graph::NodeId, std::optional<CombineKernelInputs>> combine_inputs_by_join;
+  // Per JoinBundle node: where a kernel finds each declared Combine input, or why it can't.
+  std::unordered_map<graph::NodeId, CombineKernelResolution> combine_inputs_by_join;
 };
 
 bool realtime_latest_link(const GraphLinkOptions& opt) {
@@ -1064,10 +1068,22 @@ build_runtime_graph_from_connected_public_view(const View& view,
                         return view.edges[edge_index].combine_boundary == boundary;
                       });
       const auto declared = view.combine_declared_inputs.find(boundary);
-      std::optional<CombineKernelInputs> kernel_inputs;
-      if (one_boundary && declared != view.combine_declared_inputs.end() &&
-          std::is_permutation(declared->second.begin(), declared->second.end(), input_names.begin(),
-                              input_names.end())) {
+      CombineKernelResolution resolution;
+      if (!one_boundary) {
+        const bool plain_producer = std::any_of(
+            ordered_incoming_edges.begin(), ordered_incoming_edges.end(),
+            [&](std::size_t edge_index) {
+              return view.edges[edge_index].combine_boundary == NormalizedPublicView::kInvalid;
+            });
+        resolution.refusal = plain_producer ? "it joins a graphs::Combine with another producer"
+                                            : "it is fed by more than one graphs::Combine";
+      } else if (declared == view.combine_declared_inputs.end()) {
+        resolution.refusal = "its inputs were not joined by graphs::Combine, so their order is "
+                             "unknown";
+      } else if (!std::is_permutation(declared->second.begin(), declared->second.end(),
+                                      input_names.begin(), input_names.end())) {
+        resolution.refusal = "a graphs::Combine of a graphs::Combine is not supported";
+      } else {
         CombineKernelInputs resolved;
         resolved.names = declared->second;
         resolved.field_for_input.reserve(resolved.names.size());
@@ -1075,9 +1091,9 @@ build_runtime_graph_from_connected_public_view(const View& view,
           resolved.field_for_input.push_back(static_cast<std::size_t>(
               std::find(input_names.begin(), input_names.end(), name) - input_names.begin()));
         }
-        kernel_inputs = std::move(resolved);
+        resolution.inputs = std::move(resolved);
       }
-      out.combine_inputs_by_join.emplace(join_node, std::move(kernel_inputs));
+      out.combine_inputs_by_join.emplace(join_node, std::move(resolution));
     }
 
     const graph::NodeId to = runtime_node_for_vertex[target_vertex];
@@ -2907,33 +2923,34 @@ void map_explicit_public_vertex_endpoints(
   }
 }
 
-// A kernel segment fed by one Combine reads it through that Combine's field positions. Refused at
-// build: a Combine whose declared order is unknown (for example a Combine of a Combine) and a
-// kernel fed by two Combines. Other segments keep the Bundle.
+// A kernel segment fed by a Combine reads it through that Combine's field positions. Each kernel
+// target has one JoinBundle, which feeds it by one edge; other segments keep the Bundle.
 void attach_combine_kernel_inputs(
-    const std::unordered_map<graph::NodeId, std::optional<CombineKernelInputs>>& inputs_by_join,
+    const std::unordered_map<graph::NodeId, CombineKernelResolution>& inputs_by_join,
     ExecutionGraphPlan* plan) {
   for (auto& segment : plan->pipeline_segments) {
     if (!segment_reads_one_kernel_tensor_set(segment)) {
       continue;
     }
-    graph::NodeId joined_from = graph::kInvalidNode;
     for (const std::size_t edge_index : segment.input_edges) {
       if (edge_index >= plan->edges.size()) {
         continue;
       }
-      const graph::NodeId from = plan->edges[edge_index].from;
-      const auto inputs = inputs_by_join.find(from);
-      if (inputs == inputs_by_join.end() || from == joined_from) {
+      const EdgePlan& edge = plan->edges[edge_index];
+      const auto resolution = inputs_by_join.find(edge.from);
+      if (resolution == inputs_by_join.end()) {
         continue;
       }
-      if (joined_from != graph::kInvalidNode || !inputs->second) {
+      if (!resolution->second.inputs) {
+        const std::string kernel =
+            edge.to < plan->node_labels.size() ? plan->node_labels[edge.to] : "<unknown>";
         throw std::runtime_error(
-            "compile_public_graph: graphs::Combine output can't feed a kernel Node: its declared "
-            "input order is unknown; feed the kernel from one Combine");
+            "compile_public_graph: graphs::Combine output can't feed a kernel Node: kernel '" +
+            kernel + "': " + resolution->second.refusal + "; join all of its inputs in one " +
+            "graphs::Combine");
       }
-      segment.combine_kernel_inputs = inputs->second;
-      joined_from = from;
+      segment.combine_kernel_inputs = resolution->second.inputs;
+      break;
     }
   }
 }

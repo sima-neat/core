@@ -194,9 +194,8 @@ struct MaterializedNodeAttribution {
   Role role = Role::SegmentNode;
 };
 
-// How a kernel segment reads a joined (graphs::Combine) Bundle: kernel input i, in the Combine's
-// declared order, is the Bundle field at field_for_input[i]. The Bundle keeps JoinBundle's order,
-// which other consumers see.
+// Kernel input i, in graphs::Combine's declared order, is Bundle field field_for_input[i]. The
+// Bundle itself keeps JoinBundle's order for other consumers.
 struct CombineKernelInputs {
   std::vector<std::size_t> field_for_input;
   std::vector<std::string> names; // declared input names, for diagnostics

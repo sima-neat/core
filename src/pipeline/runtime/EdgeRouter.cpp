@@ -339,9 +339,8 @@ void apply_link_stream_id(const ExecutionGraphRuntime& runtime, std::size_t edge
   }
 }
 
-// A kernel reads its inputs by position: a Combine's fields through the positions resolved at
-// graph build, any other Bundle in field order. tensors_from_sample keeps each Tensor field's
-// route metadata and the frame's own tensor handles.
+// A kernel reads a Combine's fields through the positions resolved at graph build, any other
+// Bundle in field order; tensors_from_sample keeps each field's tensor handles and route metadata.
 bool flatten_bundle_into_tensor_set(simaai::neat::Sample& sample,
                                     const std::optional<CombineKernelInputs>& combine,
                                     std::string* err) {
@@ -355,6 +354,7 @@ bool flatten_bundle_into_tensor_set(simaai::neat::Sample& sample,
       return false;
     };
     const auto& field_for_input = combine->field_for_input;
+    // JoinBundle always emits every field; this guards the positions below.
     if (sample.fields.size() != field_for_input.size()) {
       return refuse("expected " + std::to_string(field_for_input.size()) + " fields, got " +
                     std::to_string(sample.fields.size()));
@@ -363,7 +363,7 @@ bool flatten_bundle_into_tensor_set(simaai::neat::Sample& sample,
       const simaai::neat::Sample& field = sample.fields[field_for_input[input]];
       if (field.kind == SampleKind::Bundle) {
         return refuse("input '" + combine->names[input] +
-                      "' is itself a Combine; join all inputs in one Combine");
+                      "' is a Bundle; join all inputs in one Combine");
       }
       TensorList field_tensors =
           simaai::neat::tensors_from_sample(field, /*require_nonempty=*/false);

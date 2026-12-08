@@ -172,7 +172,7 @@ void a_kernel_segment_takes_the_fields_tensors_in_field_order() {
   require(routed.tensors[0].route.logical_index == 3,
           "a Tensor field keeps its route metadata in the tensor set");
 
-  // A Combine of a Combine: the nested Bundle's tensors stay in place.
+  // A Bundle holding a Bundle, with no Combine positions: the nested tensors stay in place.
   const Sample nested = routed_into_segment(
       kernel_nodes(),
       bundle_of({bundle_of({tensor_field(depth, "depth"), tensor_field(context, "context")}),
@@ -237,7 +237,7 @@ void a_combine_feeds_a_kernel_in_its_declared_order() {
   refused(bundle_of({tensor_field(depth, "depth")}), kernel_inputs({0, 1}, {"depth", "context"}),
           "expected 2 fields, got 1", "a partial Bundle");
   refused(bundle_of({tensor_field(plan, "plan"), bundle_of({tensor_field(depth, "depth")})}),
-          kernel_inputs({1, 0}, {"camera", "plan"}), "input 'camera' is itself a Combine",
+          kernel_inputs({1, 0}, {"camera", "plan"}), "input 'camera' is a Bundle",
           "a Bundle-valued field");
 }
 
@@ -335,11 +335,17 @@ Graph kernel_consumer_of(const std::string& input) {
   return consumer;
 }
 
-// A kernel whose Combine input order is unknown is refused when the graph is built, before any
-// frame: two Combines into one kernel, and a Combine of a Combine.
+// A kernel the Combine positions can't describe is refused when the graph is built, naming the
+// kernel and the case: two Combines, a Combine plus another producer, a Combine of a Combine.
 void graph_build_refuses_an_unknown_kernel_input_order() {
-  const std::string reason =
-      "graphs::Combine output can't feed a kernel Node: its declared input order is unknown";
+  const auto refused = [](Graph& app, const std::string& reason, const std::string& what) {
+    const std::string error = compile_error(app);
+    require(error.find("graphs::Combine output can't feed a kernel Node: kernel '") !=
+                    std::string::npos &&
+                error.find(reason) != std::string::npos &&
+                error.find("join all of its inputs in one graphs::Combine") != std::string::npos,
+            "graph build refuses " + what + ", got: " + error);
+  };
   Graph a("a");
   a.add(nodes::Input("a"));
   Graph b("b");
@@ -359,9 +365,18 @@ void graph_build_refuses_an_unknown_kernel_input_order() {
     app.connect(d, second);
     app.connect(first, consumer);
     app.connect(second, consumer);
-    const std::string error = compile_error(app);
-    require(error.find(reason) != std::string::npos,
-            "graph build refuses a kernel fed by two Combines, got: " + error);
+    refused(app, "it is fed by more than one graphs::Combine", "a kernel fed by two Combines");
+  }
+  {
+    Graph first = graphs::Combine({"a", "b"}, "first", CombinePolicy::ByFrame);
+    Graph consumer = kernel_consumer_of("first");
+    Graph app;
+    app.connect(a, first);
+    app.connect(b, first);
+    app.connect(first, consumer);
+    app.connect(c, consumer);
+    refused(app, "it joins a graphs::Combine with another producer",
+            "a kernel fed by a Combine and another producer");
   }
   {
     Graph inner = graphs::Combine({"a", "b"}, "inner", CombinePolicy::ByFrame);
@@ -373,9 +388,8 @@ void graph_build_refuses_an_unknown_kernel_input_order() {
     app.connect(inner, outer);
     app.connect(c, outer);
     app.connect(outer, consumer);
-    const std::string error = compile_error(app);
-    require(error.find(reason) != std::string::npos,
-            "graph build refuses a kernel fed by a Combine of a Combine, got: " + error);
+    refused(app, "a graphs::Combine of a graphs::Combine is not supported",
+            "a kernel fed by a Combine of a Combine");
   }
 }
 
