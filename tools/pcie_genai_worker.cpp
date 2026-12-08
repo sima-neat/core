@@ -10,7 +10,6 @@
 #include <chrono>
 #include <condition_variable>
 #include <csignal>
-#include <deque>
 #include <iostream>
 #include <mutex>
 #include <thread>
@@ -93,7 +92,7 @@ int main(int argc, char** argv) {
     control.subscribe(wire::tag(session, false));
     std::mutex mutex;
     std::condition_variable changed;
-    std::deque<wire::Json> events;
+    wire::EventOutbox events;
     std::optional<wire::Json> command;
     std::optional<wire::Json> capabilities;
     std::string startup_error;
@@ -140,9 +139,8 @@ int main(int argc, char** argv) {
           }
           auto emit = [&](wire::Json event) {
             std::unique_lock lock(mutex);
-            if (!changed.wait_for(lock, wire::event_ack_timeout, [&] {
-                  return stop || cancel || events.size() < wire::event_window;
-                }))
+            if (!changed.wait_for(lock, wire::event_ack_timeout,
+                                  [&] { return stop || cancel || !events.full(); }))
               throw std::runtime_error("Host did not acknowledge GenAI events");
             if (stop || cancel)
               return;
@@ -150,7 +148,7 @@ int main(int argc, char** argv) {
             if (event.dump().size() > wire::max_message_bytes)
               throw std::length_error("Generated event too large");
             ++next_event_sequence;
-            events.push_back(std::move(event));
+            events.push(std::move(event));
           };
           std::optional<wire::Json> terminal;
           try {
@@ -197,7 +195,7 @@ int main(int argc, char** argv) {
               (*terminal)["message"] = "Generation ended without a terminal result";
             }
             (*terminal)["sequence"] = ++next_event_sequence;
-            events.push_back(std::move(*terminal));
+            events.push(std::move(*terminal));
           }
         }
       } catch (const std::exception& e) {
@@ -216,10 +214,13 @@ int main(int argc, char** argv) {
       changed.notify_all();
       executor.join();
     };
-    auto lease = Clock::now(), resend = Clock::now();
+    auto lease = Clock::now();
+    bool generating = false;
     try {
       while (!interrupted && Clock::now() - lease < wire::worker_lease_timeout) {
-        auto payload = control.receive(wire::receive_poll_timeout_ms);
+        // Poll briefly while generating so each event leaves as it is produced, not in bursts.
+        auto payload = control.receive(generating ? wire::event_poll_timeout_ms
+                                                  : wire::receive_poll_timeout_ms);
         if (payload) {
           auto j = wire::parse(*payload, session);
           const auto kind = j.at("kind").get<std::string>();
@@ -240,7 +241,7 @@ int main(int argc, char** argv) {
                 j.value("previous_sequence", uint64_t{0}) == next_event_sequence)
               events.clear();
             if (id == active_request_id) {
-              resend = Clock::time_point{};
+              // A retry of the running request: the outbox resends whatever is unacknowledged.
             } else if (id <= active_request_id || !completed || !events.empty()) {
               auto busy = wire::envelope(session, id, "rejected");
               busy["message"] = "Model busy or stale request";
@@ -257,8 +258,7 @@ int main(int argc, char** argv) {
             const uint64_t seq = j.at("sequence");
             if (seq > next_event_sequence)
               throw std::runtime_error("Invalid event acknowledgement");
-            while (!events.empty() && events.front().at("sequence").get<uint64_t>() <= seq)
-              events.pop_front();
+            events.acknowledge(seq, Clock::now());
             changed.notify_all();
           } else if (kind == "cancel" && id == active_request_id) {
             cancel = true;
@@ -269,12 +269,11 @@ int main(int argc, char** argv) {
             break;
           }
         }
-        if (Clock::now() - resend >= wire::event_resend_interval) {
-          std::lock_guard lock(mutex);
-          for (const auto& event : events)
-            control.send(wire::tag(session, true), event.dump());
-          resend = Clock::now();
-        }
+        std::lock_guard lock(mutex);
+        events.flush(Clock::now(), [&](const wire::Json& event) {
+          control.send(wire::tag(session, true), event.dump());
+        });
+        generating = !completed || !events.empty();
       }
     } catch (...) {
       shutdown();

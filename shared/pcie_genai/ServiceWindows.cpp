@@ -8,6 +8,7 @@
 #include <iterator>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <vector>
 
 #include <windows.h>
@@ -18,6 +19,17 @@ void check(int rc, const char* operation) {
   if (rc)
     throw std::runtime_error(std::string("PCIe service ") + operation +
                              " failed: " + std::to_string(rc));
+}
+
+// The host daemon does not recover a management queue it has lost; name the remedy.
+void check_link(int rc, const char* operation, bool host) {
+  if (rc && host)
+    throw std::runtime_error(std::string("PCIe service ") + operation + " failed: " +
+                             std::to_string(rc) + " (" + std::generic_category().message(-rc) +
+                             "). The SiMa Platform service may have lost the card's management "
+                             "queue; restart it with Restart-Service SiMaMlaDaemon from an "
+                             "elevated PowerShell");
+  check(rc, operation);
 }
 
 // The Platform runtime is the directory of the SiMaMlaDaemon service executable, as for
@@ -87,6 +99,7 @@ std::string code_page_path(const std::string& path) {
 struct Service::Impl {
   HMODULE library = nullptr;
   simaai_svc* handle = nullptr;
+  bool host = false;
   decltype(&simaai_svc_close) close = nullptr;
   decltype(&simaai_svc_subscribe) subscribe = nullptr;
   decltype(&simaai_svc_notify) notify = nullptr;
@@ -130,6 +143,7 @@ Service::Service(int card, bool endpoint) : impl_(std::make_unique<Impl>()) {
   } else {
     if (card < 0)
       throw std::invalid_argument("card_id must be nonnegative");
+    impl_->host = true;
     const auto open = impl_->symbol<int (*)(uint32_t, simaai_svc**)>("simaai_svc_open_card");
     // Platform reports a stopped SiMaMlaDaemon service only as an error code, -2 among them.
     if (const int rc = open(static_cast<uint32_t>(card), &impl_->handle))
@@ -165,7 +179,7 @@ void Service::send(const std::string& tag, const std::string& payload) {
   note.tag = tag.c_str();
   note.payload = payload.data();
   note.payload_len = payload.size();
-  check(impl_->notify(impl_->handle, &note, nullptr), "notify");
+  check_link(impl_->notify(impl_->handle, &note, nullptr), "notify", impl_->host);
 }
 
 std::optional<std::string> Service::receive(int timeout_ms) {
@@ -174,7 +188,7 @@ std::optional<std::string> Service::receive(int timeout_ms) {
       impl_->recv(impl_->handle, &note, impl_->buffer.data(), impl_->buffer.size(), timeout_ms);
   if (rc == -EAGAIN || rc == -ETIMEDOUT)
     return std::nullopt;
-  check(rc, "receive");
+  check_link(rc, "receive", impl_->host);
   return std::string(static_cast<const char*>(note.payload), note.payload_len);
 }
 

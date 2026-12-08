@@ -7,6 +7,7 @@
 
 #include <filesystem>
 #include <cstdlib>
+#include <deque>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
@@ -104,6 +105,45 @@ int main(int argc, char** argv) {
       rejects([&] { wire::relative_name(path); });
     require(wire::relative_name("model/devkit/config.json") == "model/devkit/config.json",
             "Asset path");
+    for (const auto latency : {std::chrono::milliseconds(2), std::chrono::milliseconds(250)}) {
+      // SoC notifications are free-running frames queued in the card's output buffers. The
+      // host drains one frame per millisecond and acknowledges each in-order event after
+      // `latency`; 250 ms is longer than the first resend wait.
+      using Clock = wire::EventOutbox::Clock;
+      constexpr uint64_t events = 129;
+      wire::EventOutbox outbox;
+      std::deque<uint64_t> queue;
+      std::deque<std::pair<Clock::time_point, uint64_t>> acks;
+      uint64_t produced = 0, delivered = 0, frames = 0;
+      std::size_t deepest = 0;
+      auto now = Clock::time_point{};
+      for (int ms = 0; (delivered < events || !outbox.empty()) && ms < 60000; ++ms) {
+        now += std::chrono::milliseconds(1);
+        // The terminal event is queued even when the outbox is full, as the worker does.
+        if (produced < events && (!outbox.full() || produced + 1 == events))
+          outbox.push({{"sequence", ++produced}});
+        outbox.flush(now, [&](const wire::Json& event) {
+          queue.push_back(event.at("sequence"));
+          ++frames;
+          deepest = std::max(deepest, queue.size());
+        });
+        if (!queue.empty()) {
+          if (queue.front() == delivered + 1)
+            acks.emplace_back(now + latency, ++delivered);
+          queue.pop_front();
+        }
+        while (!acks.empty() && acks.front().first <= now) {
+          outbox.acknowledge(acks.front().second, now);
+          acks.pop_front();
+        }
+      }
+      require(delivered == events, "Every event reaches the host in order");
+      require(deepest <= wire::events_in_flight + 1,
+              "Queued frames stay within the outstanding events and the terminal");
+      require(frames <= events + 2 * wire::events_in_flight,
+              "Slow acknowledgements back off instead of resending on a fixed timer");
+      require(outbox.empty(), "Acknowledged events are released");
+    }
 
     g::TokenSample sample;
     sample.text = "answer";

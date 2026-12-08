@@ -1,6 +1,8 @@
 #pragma once
 #include "genai/GenAIValueTypes.h"
+#include <algorithm>
 #include <chrono>
+#include <deque>
 #include <filesystem>
 #include <optional>
 #include <stdexcept>
@@ -10,6 +12,9 @@ using Json = simaai::neat::genai::Json;
 // Revision 3 carries reasoning_effort; older workers must not silently ignore it.
 inline constexpr int version = 3;
 inline constexpr std::size_t event_window = 32;
+// Unacknowledged events the worker keeps outstanding. Each one is a SoC notification, a
+// free-running frame in the management queue's output buffers with no flow control of its own.
+inline constexpr std::size_t events_in_flight = 8;
 inline constexpr std::size_t max_message_bytes = 256 * 1024;
 inline constexpr auto heartbeat_interval = std::chrono::seconds(1);
 inline constexpr auto request_retry_interval = std::chrono::milliseconds(500);
@@ -17,6 +22,8 @@ inline constexpr auto worker_response_timeout = std::chrono::seconds(15);
 inline constexpr auto worker_lease_timeout = std::chrono::seconds(30);
 inline constexpr auto event_ack_timeout = std::chrono::seconds(30);
 inline constexpr auto event_resend_interval = std::chrono::milliseconds(200);
+inline constexpr auto event_resend_max_interval = std::chrono::seconds(3);
+inline constexpr auto event_poll_timeout_ms = 5;
 inline constexpr int receive_poll_timeout_ms = 100;
 // Preserve the direct request default when omitted. This is wire decoding only;
 // the direct model validator remains the authority for supported effort values.
@@ -113,6 +120,61 @@ std::optional<uint64_t> request_asset(const std::string& session, uint64_t id,
   }
   throw std::runtime_error("Model asset transfer timed out: " + name);
 }
+// Card side of the event stream. Each event is sent once when it is produced and kept until
+// the host acknowledges it. Unacknowledged events are sent again only when acknowledgements
+// stop advancing for the resend wait, which doubles each time until all are acknowledged.
+// Resending the whole window on a fixed timer flooded the management queue whenever the host
+// took longer than that timer to acknowledge, and exhausted the card's output buffers.
+class EventOutbox {
+public:
+  using Clock = std::chrono::steady_clock;
+  bool full() const {
+    return events_.size() >= events_in_flight;
+  }
+  bool empty() const {
+    return events_.empty();
+  }
+  void push(Json event) {
+    events_.push_back(std::move(event));
+  }
+  void clear() {
+    events_.clear();
+    sent_ = 0;
+    wait_ = event_resend_interval;
+  }
+  // Acknowledgements are cumulative.
+  void acknowledge(uint64_t sequence, Clock::time_point now) {
+    std::size_t acknowledged = 0;
+    while (acknowledged < sent_ && events_.front().at("sequence").get<uint64_t>() <= sequence) {
+      events_.pop_front();
+      ++acknowledged;
+    }
+    if (!acknowledged)
+      return;
+    sent_ -= acknowledged;
+    if (events_.empty())
+      wait_ = event_resend_interval;
+    due_ = now + wait_;
+  }
+  template <class Send> void flush(Clock::time_point now, Send send) {
+    if (sent_ && now >= due_) {
+      for (std::size_t i = 0; i < sent_; ++i)
+        send(events_[i]);
+      wait_ = std::min<Clock::duration>(wait_ * 2, event_resend_max_interval);
+      due_ = now + wait_;
+    }
+    if (!sent_ && !events_.empty())
+      due_ = now + wait_;
+    for (; sent_ < events_.size(); ++sent_)
+      send(events_[sent_]);
+  }
+
+private:
+  std::deque<Json> events_;
+  std::size_t sent_ = 0;
+  Clock::duration wait_ = event_resend_interval;
+  Clock::time_point due_{};
+};
 inline Json encode(const simaai::neat::genai::TokenSample& s) {
   Json j = {{"text", s.text},
             {"reasoning", s.reasoning},
