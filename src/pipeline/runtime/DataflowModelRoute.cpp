@@ -1844,6 +1844,10 @@ std::string plan_pre_invocations(const si::StageStaticSpec& stage, const si::Sta
     }
     reader[planned.pushed] = m;
     writer[planned.buffer] = m;
+    // Core's own fact about the application's tensor first, before the Kernels package's.
+    if (!std::holds_alternative<client::Contiguous>(request.inputs.front().layout)) {
+      return which + " reads a strided or tiled tensor from the application";
+    }
     std::string unsupported;
     const std::shared_ptr<df::soc::Kernel> contract = plain_kernel(
         make_request_kernel(request.operation, recipe.target != client::Hardware::A65,
@@ -1856,9 +1860,6 @@ std::string plan_pre_invocations(const si::StageStaticSpec& stage, const si::Sta
     const std::optional<TensorDType> in_dtype = dtype_of(request.inputs.front().dtype);
     if (!in_dtype || !dtype_of(request.outputs.front().dtype)) {
       return which + ": a tensor's dtype has no Core dtype";
-    }
-    if (!std::holds_alternative<client::Contiguous>(request.inputs.front().layout)) {
-      return which + " reads a strided or tiled tensor from the application";
     }
     const PortNeeds needs = needs_of(contract->inputs().front());
     const PortNeeds wants = needs_of(contract->outputs().front());
@@ -2218,6 +2219,10 @@ std::string plan_kernel_stage(const si::StageStaticSpec& stage, bool first, bool
     return "it has " + std::to_string(stage.logical_inputs.size()) + " input tensors and " +
            std::to_string(stage.logical_outputs.size()) + " published tensors";
   }
+  // Core's own fact about the application's tensor first, before the Kernels package's.
+  if (first && !std::holds_alternative<client::Contiguous>(request.inputs.front().layout)) {
+    return "it reads a strided or tiled tensor from the application";
+  }
   std::string unsupported;
   const std::shared_ptr<df::soc::Kernel> contract =
       plain_kernel(make_request_kernel(request.operation, ev74, request.inputs, request.outputs,
@@ -2258,9 +2263,6 @@ std::string plan_kernel_stage(const si::StageStaticSpec& stage, bool first, bool
     return why;
   }
   if (first) {
-    if (!std::holds_alternative<client::Contiguous>(kernel.input.layout)) {
-      return "it reads a strided or tiled tensor from the application";
-    }
     route.input_bytes = planned.input_bytes;
     route.input_dtype = *in_dtype;
     route.input_shape = kernel.input.shape;

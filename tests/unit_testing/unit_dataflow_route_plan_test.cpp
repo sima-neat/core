@@ -596,7 +596,7 @@ void boxdecode(const Yolo& y) {
              }
              head.layout = pitched;
            }),
-           "which is neither the tensor's own extent",
+           "the Kernels package refused the request",
            "a strided head whose kernel reads neither of its two byte counts");
   declines(decode([](si::StageStaticSpec&, si::KernelStageRecipe& r) {
              r.boxdecode_program->write = nullptr;
@@ -634,13 +634,13 @@ void boxdecode(const Yolo& y) {
     }
   }
   {
-    // Another kernel's executable under the decode's request: the contract's ports differ.
+    // Another kernel's executable under the decode's request: the route plans the kernel from
+    // the request (soc::Kernel::make), so a contract other than the request's does not arise.
     Ask a = y.full;
     const client::KernelExecutable preproc =
         y.full.manifest.stages[0].native_kernel->members[0].executable;
     recipe_of(a.manifest, 2).members[0].executable = preproc;
-    declines(a, "the kernel's contract has other ports than its request",
-             "a decode whose contract is not its request's");
+    accepts(a, "a decode under another kernel's executable (planned from its request)");
   }
   declines(decode([](si::StageStaticSpec&, si::KernelStageRecipe& r) {
              r.members[0].inputs[0].source = client::TensorStagePortSource::Constant;
@@ -728,12 +728,12 @@ void kernel(const Yolo& y, const Ask* resnet) {
            }),
            "published tensors", "a kernel stage of two published tensors");
   {
+    // As for the decode: the kernel is planned from its request, not the recorded executable.
     Ask a = *resnet;
     const client::KernelExecutable decode =
         y.full.manifest.stages[2].native_kernel->members[0].executable;
     recipe_of(a.manifest, 0).members[0].executable = decode;
-    declines(a, "the kernel's contract has other ports than its request",
-             "a kernel whose contract is not its request's");
+    accepts(a, "a kernel under another kernel's executable (planned from its request)");
   }
   declines(pre([](si::StageStaticSpec&, si::KernelStageRecipe& r) {
              r.requests[0].inputs[0].dtype = client::DType::Float16;
