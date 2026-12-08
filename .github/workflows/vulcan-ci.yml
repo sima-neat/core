@@ -960,7 +960,7 @@ jobs:
 
       - name: Pre-install devkit storage cleanup
         env:
-          DEVKIT_PASSWORD: ${{ secrets.DEVKIT_PASSWORD }}
+          DEVKIT_PASSWORD: ${{ secrets.DEVKIT_PASSWORD || secrets.DEVKIT_DEFAULT_PASSWORD_SIMA }}
         run: |
           ./scripts/cleanup_devkit_storage.sh
 
@@ -997,7 +997,7 @@ jobs:
       - name: Install test runtime from Vulcan artifact
         if: ${{ !inputs.validation_only }}
         env:
-          DEVKIT_PASSWORD: ${{ secrets.DEVKIT_PASSWORD }}
+          DEVKIT_PASSWORD: ${{ secrets.DEVKIT_PASSWORD || secrets.DEVKIT_DEFAULT_PASSWORD_SIMA }}
           # Benchmark telemetry is part of CI; fail when Sentinel cannot be installed.
           NEAT_INSTALLER_SENTINEL_REQUIRED: "ON"
         run: |
@@ -1025,7 +1025,7 @@ jobs:
       - name: Install this run's verified Core validation candidate
         if: ${{ inputs.validation_only }}
         env:
-          DEVKIT_PASSWORD: ${{ secrets.DEVKIT_PASSWORD }}
+          DEVKIT_PASSWORD: ${{ secrets.DEVKIT_PASSWORD || secrets.DEVKIT_DEFAULT_PASSWORD_SIMA }}
           NEAT_INSTALLER_SENTINEL_REQUIRED: "ON"
         run: bash ./install_neat_framework.sh --local
 
@@ -1864,7 +1864,7 @@ jobs:
       SIMAPCIE_STRESS_ITERATIONS: "1000"
       SIMAPCIE_CARD_GST_DEBUG: ${{ vars.SIMAPCIE_PCIEHOST_CARD_GST_DEBUG }}
       SIMAPCIE_CARD_INSTALL_CMD: ${{ vars.SIMAPCIE_CARD_INSTALL_CMD }}
-      DEVKIT_PASSWORD: ${{ secrets.DEVKIT_PASSWORD }}
+      DEVKIT_PASSWORD: ${{ secrets.DEVKIT_PASSWORD || secrets.DEVKIT_DEFAULT_PASSWORD_SIMA }}
       SUDO_PASSWORD: ${{ secrets.PCIEHOST_SUDO_PASSWORD }}
 
     steps:
@@ -1928,7 +1928,7 @@ jobs:
       - name: Provision PCIe card SSH key
         shell: bash
         env:
-          SIMAPCIE_SSH_PASSWORD: ${{ secrets.DEVKIT_PASSWORD }}
+          SIMAPCIE_SSH_PASSWORD: ${{ secrets.DEVKIT_PASSWORD || secrets.DEVKIT_DEFAULT_PASSWORD_SIMA }}
         run: |
           set -euo pipefail
           ./pcie_host/scripts/pcie-setup.sh \

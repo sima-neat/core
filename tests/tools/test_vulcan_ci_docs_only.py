@@ -29,6 +29,17 @@ def job_block(name: str) -> str:
 
 
 class VulcanCiDocsOnlyTests(unittest.TestCase):
+    def test_device_privilege_uses_configured_password_secret(self) -> None:
+        password = "${{ secrets.DEVKIT_PASSWORD || secrets.DEVKIT_DEFAULT_PASSWORD_SIMA }}"
+        devkit = yaml.safe_load(job_block("test-devkit-shard"))
+        for name in ("Pre-install devkit storage cleanup", "Install test runtime from Vulcan artifact",
+                     "Install this run's verified Core validation candidate"):
+            step = next(step for step in devkit["steps"] if step.get("name") == name)
+            self.assertEqual(step["env"]["DEVKIT_PASSWORD"], password)
+        hardware = yaml.safe_load(job_block("test-pciehost-hardware"))
+        ssh = next(step for step in hardware["steps"] if step.get("name") == "Provision PCIe card SSH key")
+        self.assertEqual(ssh["env"]["SIMAPCIE_SSH_PASSWORD"], password)
+
     def test_devkit_uses_platform_resolved_runner_group(self) -> None:
         resolver = yaml.safe_load(job_block("resolve-test-runner"))
         self.assertEqual(
@@ -196,7 +207,8 @@ class VulcanCiDocsOnlyTests(unittest.TestCase):
                          "&& needs.publish-pciehost-package.result == 'success')) }}")
         self.assertEqual(hardware["runs-on"], ["self-hosted", "Linux", "X64", "pcie", "3.1.0-pcie-test"])
         self.assertEqual(hardware["env"]["SIMAPCIE_CARD_HOST"], "10.0.0.2")
-        self.assertEqual(hardware["env"]["DEVKIT_PASSWORD"], "${{ secrets.DEVKIT_PASSWORD }}")
+        self.assertEqual(hardware["env"]["DEVKIT_PASSWORD"],
+                         "${{ secrets.DEVKIT_PASSWORD || secrets.DEVKIT_DEFAULT_PASSWORD_SIMA }}")
         self.assertEqual(hardware["env"]["SUDO_PASSWORD"], "${{ secrets.PCIEHOST_SUDO_PASSWORD }}")
 
     def test_pcie_hardware_job_retains_complete_qualification_steps(self) -> None:
