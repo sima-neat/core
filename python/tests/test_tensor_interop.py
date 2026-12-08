@@ -1,3 +1,4 @@
+import ctypes
 import gc
 import pytest
 import numpy as np
@@ -102,6 +103,70 @@ def test_tensor_copy_placement_isolates_strided_source(memory):
   gc.collect()
   np.testing.assert_array_equal(tensor.to_numpy(copy=False), expected)
   assert not tensor.read_only
+
+
+@pytest.mark.parametrize("memory", [pn.TensorMemory.CPU, pn.TensorMemory.EV74])
+def test_tensor_from_numpy_accepts_zero_stride_on_added_axis(memory):
+  source = np.arange(96, dtype=np.float32).reshape(4, 4, 6)
+  view = source[:, :, ::2][None]
+  assert view.strides[0] == 0
+  expected = view.copy()
+  tensor = pn.Tensor.from_numpy(view, copy=True, memory=memory)
+  assert list(tensor.shape) == [1, 4, 4, 3]
+  np.testing.assert_array_equal(tensor.to_numpy(copy=True), expected)
+
+
+class _DLDevice(ctypes.Structure):
+  _fields_ = [("device_type", ctypes.c_int32), ("device_id", ctypes.c_int32)]
+
+
+class _DLDataType(ctypes.Structure):
+  _fields_ = [("code", ctypes.c_uint8), ("bits", ctypes.c_uint8), ("lanes", ctypes.c_uint16)]
+
+
+class _DLTensor(ctypes.Structure):
+  _fields_ = [("data", ctypes.c_void_p), ("device", _DLDevice), ("ndim", ctypes.c_int32),
+              ("dtype", _DLDataType), ("shape", ctypes.POINTER(ctypes.c_int64)),
+              ("strides", ctypes.POINTER(ctypes.c_int64)), ("byte_offset", ctypes.c_uint64)]
+
+
+class _DLManagedTensor(ctypes.Structure):
+  _fields_ = [("dl_tensor", _DLTensor), ("manager_ctx", ctypes.c_void_p),
+              ("deleter", ctypes.c_void_p)]
+
+
+class _StridedUint8Producer:
+  """Exports a uint8 view of `buffer` with the given shape and element strides over DLPack."""
+
+  def __init__(self, buffer, shape, strides):
+    self._buffer = buffer
+    self._shape = (ctypes.c_int64 * len(shape))(*shape)
+    self._strides = (ctypes.c_int64 * len(strides))(*strides)
+    self._managed = _DLManagedTensor()
+    tensor = self._managed.dl_tensor
+    tensor.data = buffer.ctypes.data
+    tensor.device = _DLDevice(1, 0)  # kDLCPU
+    tensor.ndim = len(shape)
+    tensor.dtype = _DLDataType(1, 8, 1)  # kDLUInt, 8 bits
+    tensor.shape = self._shape
+    tensor.strides = self._strides
+
+  def __dlpack__(self, **_):
+    new_capsule = ctypes.pythonapi.PyCapsule_New
+    new_capsule.restype = ctypes.py_object
+    new_capsule.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_void_p]
+    return new_capsule(ctypes.addressof(self._managed), b"dltensor", None)
+
+  def __dlpack_device__(self):
+    return (1, 0)
+
+
+def test_tensor_from_dlpack_accepts_huge_overlapping_view():
+  size = 3_000_000
+  buffer = np.zeros(3 * size, dtype=np.uint8)
+  producer = _StridedUint8Producer(buffer, (size, size, size), (1, 1, 1))
+  tensor = pn.Tensor.from_dlpack(producer, copy=False, memory=pn.TensorMemory.CPU)
+  assert list(tensor.shape) == [size, size, size]
 
 
 @pytest.mark.parametrize("memory", [pn.TensorMemory.CPU, pn.TensorMemory.EV74,
