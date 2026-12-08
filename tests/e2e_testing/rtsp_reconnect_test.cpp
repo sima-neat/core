@@ -5,6 +5,7 @@
 #include "runtime_test_utils.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/runtime/RunCore.h"
+#include "pipeline/runtime/ExecutionGraphPlan.h"
 
 #include <gst/rtsp-server/rtsp-server.h>
 
@@ -59,18 +60,16 @@ public:
     g_main_context_unref(context);
   }
 
-  void start(const char* pattern = "smpte", const char* recording = nullptr, int advertised_fps = 0,
-             int live_frames = -1) {
+  void start(const char* pattern = "smpte", const std::string& recording_pipeline = {},
+             int advertised_fps = 0, int live_frames = -1) {
     server = gst_rtsp_server_new();
     gst_rtsp_server_set_service(server, std::to_string(port).c_str());
     GstRTSPMediaFactory* factory = gst_rtsp_media_factory_new();
     std::string launch;
-    if (recording) {
+    if (!recording_pipeline.empty()) {
       gst_rtsp_media_factory_set_media_gtype(factory, recording_media_get_type());
       g_object_set_data(G_OBJECT(factory), "advertised-fps", GINT_TO_POINTER(advertised_fps));
-      g_autofree gchar* path = g_strescape(recording, nullptr);
-      launch = std::string("( filesrc location=\"") + path +
-               "\" ! avidemux ! rtpjpegpay name=pay0 pt=26 )";
+      launch = recording_pipeline;
     } else {
       launch = std::string("( videotestsrc is-live=true pattern=") + pattern +
                " num-buffers=" + std::to_string(live_frames) +
@@ -199,7 +198,7 @@ void transition(Run& run, SourceStatus expected) {
 void check_open_ended_playback(int interval) {
   constexpr int frames_per_session = 12;
   Publisher publisher;
-  publisher.start("smpte", nullptr, 0, frames_per_session);
+  publisher.start("smpte", {}, 0, frames_per_session);
   Graph graph;
   graph.add(source(publisher, interval, 1).set_name("src7"));
   graph.add(nodes::Output("video", OutputOptions::EveryFrame()));
@@ -219,8 +218,70 @@ void check_open_ended_playback(int interval) {
   }
 }
 
-void check_finite_playback(int advertised_fps, bool cut_short = false) {
-  const int frame_count = cut_short ? 45 : 9;
+void check_queued_recording(const Publisher& publisher, int frame_count) {
+  Graph graph;
+  Graph consumer("consumer");
+  consumer.add(nodes::Input("raw"));
+  consumer.add(nodes::Custom("identity"));
+  consumer.add(nodes::Output("decoded", OutputOptions::Latest()));
+
+  // Two decoders feeding one realtime consumer exercise the fused encoded output taps.
+  for (int i = 0; i < 2; ++i) {
+    const std::string id = std::to_string(i);
+    nodes::groups::RtspEncodedInputOptions opt;
+    opt.url = publisher.url();
+    opt.drop_on_latency = false;
+    opt.insert_queue = false;
+    opt.source_fps = 15;
+    opt.fallback_h264_width = 640;
+    opt.fallback_h264_height = 384;
+    auto source = nodes::groups::RtspEncodedInput(opt);
+    source.set_name("camera" + id);
+    source.add(nodes::Queue(QueueOptions{.max_buffers = frame_count}));
+
+    Graph decoder("decoder" + id);
+    decoder.add(nodes::H264ParseAu());
+    decoder.add(nodes::SimaDecode({.dec_width = 640, .dec_height = 384, .dec_fps = 15}));
+    decoder.add(nodes::Output("raw"));
+    graph.connect(source, decoder);
+    graph.connect(decoder, consumer,
+                  {.policy = GraphLinkPolicy::RealtimeLatestByStream, .stream_id = "camera" + id});
+    graph.connect(
+        source, nodes::Output("encoded" + id, OutputOptions::EveryFrame(i == 0 ? 1 : frame_count)));
+  }
+  const auto plan = runtime::compile_public_graph(graph, {});
+  int taps = 0;
+  for (const auto& segment : plan.pipeline_segments)
+    if (segment.fused_realtime_ingress)
+      for (const auto& branch : segment.fused_realtime_ingress->branches)
+        taps += branch.encoded_output.has_value();
+  require(taps == 2, "recording must use two fused encoded output taps");
+
+  Run run = graph.build();
+  frame(run, "encoded0");
+  // Pause past the end of the two-second recording with only one output slot.
+  std::this_thread::sleep_for(3200ms);
+  for (int i = 0; i < 2; ++i) {
+    const std::string name = "encoded" + std::to_string(i);
+    Sample sample;
+    PullError error;
+    for (int n = i == 0 ? 1 : 0; n < frame_count; ++n) {
+      const auto status = run.pull(name, 5000, sample, &error);
+      require(status == PullStatus::Ok, name + " delivered " + std::to_string(n) + " of " +
+                                            std::to_string(frame_count) +
+                                            " frames: " + error.message);
+    }
+    require(run.pull(name, 5000, sample, &error) == PullStatus::Closed &&
+                error.code == error_codes::kSourceEnded,
+            name + " did not close with io.source_ended: " + error.message);
+  }
+}
+
+enum class Playback { Complete, CutShort, PausedReader };
+
+void check_finite_playback(int advertised_fps, Playback playback = Playback::Complete) {
+  const bool queued = playback == Playback::PausedReader;
+  const int frame_count = queued ? 30 : (playback == Playback::CutShort ? 45 : 9);
   gchar* path = nullptr;
   const int fd = g_file_open_tmp("neat-rtsp-recording-XXXXXX", &path, nullptr);
   require(fd >= 0, "could not create temporary RTSP recording");
@@ -231,29 +292,39 @@ void check_finite_playback(int advertised_fps, bool cut_short = false) {
   };
   const std::unique_ptr<gchar, decltype(remove_recording)> recording(path, remove_recording);
   g_autofree gchar* quoted_path = g_strescape(recording.get(), nullptr);
+  const std::string encoder =
+      queued ? "width=640,height=384,framerate=15/1 ! openh264enc ! h264parse ! mp4mux"
+             : "width=160,height=120,framerate=15/1 ! jpegenc ! avimux";
   const std::string launch = "videotestsrc num-buffers=" + std::to_string(frame_count) +
-                             " ! video/x-raw,format=I420,width=160,height=120,framerate=15/1 "
-                             "! jpegenc ! avimux ! filesink location=\"" +
+                             " ! video/x-raw,format=I420," + encoder + " ! filesink location=\"" +
                              quoted_path + "\"";
   g_autoptr(GError) parse_error = nullptr;
   g_autoptr(GstElement) writer = gst_parse_launch(launch.c_str(), &parse_error);
-  require(writer && !parse_error, "could not create MJPEG recording pipeline");
+  require(writer && !parse_error, "could not create RTSP recording pipeline");
   g_autoptr(GstBus) bus = gst_element_get_bus(writer);
   gst_element_set_state(writer, GST_STATE_PLAYING);
   g_autoptr(GstMessage) done = gst_bus_timed_pop_filtered(
       bus, 5 * GST_SECOND, static_cast<GstMessageType>(GST_MESSAGE_EOS | GST_MESSAGE_ERROR));
   gst_element_set_state(writer, GST_STATE_NULL);
-  require(done && GST_MESSAGE_TYPE(done) == GST_MESSAGE_EOS, "could not write MJPEG recording");
+  require(done && GST_MESSAGE_TYPE(done) == GST_MESSAGE_EOS, "could not write RTSP recording");
 
   Publisher publisher;
-  publisher.start("smpte", recording.get(), advertised_fps);
+  const char* pay = queued ? "qtdemux ! h264parse ! rtph264pay config-interval=-1 name=pay0 pt=96"
+                           : "avidemux ! rtpjpegpay name=pay0 pt=26";
+  publisher.start("smpte",
+                  std::string("( filesrc location=\"") + quoted_path + "\" ! " + pay + " )",
+                  advertised_fps);
+  if (queued) {
+    check_queued_recording(publisher, frame_count);
+    return;
+  }
   const auto standalone_input = [&](int interval) {
     Graph graph;
     graph.add(nodes::RTSPInput(publisher.url(), 200, true, true, "", interval, 1));
     graph.add(nodes::RTPJpegDepacketize(26));
     return graph;
   };
-  if (cut_short) {
+  if (playback == Playback::CutShort) {
     Graph graph = standalone_input(0);
     graph.add(nodes::Output("recording", OutputOptions::EveryFrame()));
     Run run = graph.build();
@@ -294,7 +365,8 @@ int main() {
     std::cout << "phase=finite-playback\n" << std::flush;
     check_finite_playback(0);
     check_finite_playback(30);
-    check_finite_playback(0, true);
+    check_finite_playback(0, Playback::CutShort);
+    check_finite_playback(0, Playback::PausedReader);
     Publisher healthy, failing;
     healthy.start();
     failing.start();
