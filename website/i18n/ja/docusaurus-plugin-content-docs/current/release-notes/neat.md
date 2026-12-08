@@ -9,6 +9,10 @@ SiMa.ai Neat Library のリリースノート。
 
 ## 0.7.0 {#v070}
 
+### 互換性に影響する変更 {#v070-breaking}
+
+- `SimaBEVPool` は常に密な NHWC `[1,nX,nY,nZ*C]` テンソルを出力し、BEV モデルはこれをそのまま入力として受け取ります。`SimaBEVPoolOptions::output_storage` と `pyneat.SimaBEVPoolOptions.output_storage` は、それらが選択していた NCHW 出力とともに削除されました。NCHW が必要な場合は、bev を自分で転置してください。bev のチャネルは軸 3 で縮約してください（例: `SimaArgMaxOptions::axis = 3`）。`SimaBEVPoolOptions` のレイアウトは ABI 8（`libsima_neat.so.8`）で変更されます。対応するヘッダーで C++ アプリケーション、プラグイン、Python バインディングを再ビルドしてください。
+
 ### 動画デコード {#v070-decode}
 
 - H.264 ストリームのレベルが必要とする枚数より小さい `num_buffers` が、黙って停止することはなくなりました。デコーダーは設定した値を保ったまま一度だけ警告し、Core はその警告を出力して、デコーダーがフレームを受け取ったのに 3 秒間なにも出力しなければ `num_buffers`、設定値、ストリームのサイズ、ストリームが必要とする枚数を示す `misconfig.option_out_of_range` で実行を失敗させます。そのため `pull` は、空の `last_error()` のままタイムアウトするのではなく、エラーを報告します。ストリームからプールサイズを決めるには `num_buffers` を `-1` のままにしてください。`decoder_tuning=low-memory` は必要枚数を減らしますが、なくすわけではありません。

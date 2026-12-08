@@ -9,6 +9,10 @@ SiMa.ai Neat Library 的版本資訊。
 
 ## 0.7.0 {#v070}
 
+### 重大變更 {#v070-breaking}
+
+- `SimaBEVPool` 一律輸出密集的 NHWC `[1,nX,nY,nZ*C]` 張量，BEV 模型可直接將其作為輸入。`SimaBEVPoolOptions::output_storage` 與 `pyneat.SimaBEVPoolOptions.output_storage` 已連同其所選的 NCHW 輸出一併移除；若需要 NCHW，請自行轉置 bev。請在軸 3 上縮減 bev 的通道，例如 `SimaArgMaxOptions::axis = 3`。`SimaBEVPoolOptions` 的佈局在 ABI 8（`libsima_neat.so.8`）中變更：請使用相符的標頭重新建置 C++ 應用程式、外掛程式與 Python 繫結。
+
 ### 影片解碼 {#v070-decode}
 
 - 低於 H.264 串流層級所需的 `num_buffers` 不再無聲停滯。解碼器會保留你設定的數量並警告一次；Core 現在會印出該警告，若解碼器已收下輸入幀卻在 3 秒內未輸出任何一幀，執行會以 `misconfig.option_out_of_range` 失敗，並指出 `num_buffers`、設定值、串流大小與串流所需的數量，因此 `pull` 會回報錯誤，而不是在 `last_error()` 為空的情況下逾時。將 `num_buffers` 保留為 `-1` 可依串流決定集區大小；`decoder_tuning=low-memory` 會降低需求但不會消除。
