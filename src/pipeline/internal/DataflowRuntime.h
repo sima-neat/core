@@ -9,12 +9,11 @@
 // The one place Core includes the Neat Dataflow runtime (the NeatDataflow package). Every Core
 // file reaches the runtime through this header and no other.
 //
-// libsima_neat.so embeds the runtime's objects with hidden visibility. A Core TU is compiled with
-// default visibility, so without the pragma below the runtime's inline functions and the templates
-// a Core TU instantiates over runtime types would be emitted as WEAK DEFAULT symbols and exported
-// from libsima_neat.so (interposable across DSOs, and a second definition beside the hidden one).
-// Under the pragma they are WEAK HIDDEN. The standard headers the runtime's headers use are
-// included first, outside the pragma, so no libc or libstdc++ declaration is first seen hidden.
+// The runtime is its own shared library, libsimaai_dataflow.so.0 (the NeatDataflow package), which
+// libsima_neat.so.8 links. Core's units compile the runtime's inline functions and instantiate its
+// templates over runtime types themselves; with default visibility those land in libsima_neat.so.8
+// as WEAK symbols (47 simaai::dataflow names today; libsimaai_dataflow may define the same ones
+// from the same headers). The standard headers the runtime's headers use are included first.
 
 #include <array>
 #include <cassert>
@@ -40,11 +39,12 @@
 // The runtime's declarations keep their default visibility: libsimaai_dataflow defines them.
 #include "dataflow/dataflow.h"
 #if defined(SIMANEAT_WITH_DATAFLOW_DEVICE_MEMORY)
-// H0b: the Runner-backed source of device pools (dataflow::runner_memory). It names no Runner type.
+// The Runner-backed source of device pools (the package's runner_memory component). It names no
+// Runner type.
 #include "dataflow/runner/block_source.h"
 #endif
 #if defined(SIMANEAT_WITH_DATAFLOW_MEDIA)
-// The RTSP client and the camera operator (dataflow::media): a camera graph
+// The RTSP client and the camera operator (the package's media component): a camera graph
 // (DataflowMediaSource.h).
 #include "dataflow/media/rtsp_source.h"
 #endif

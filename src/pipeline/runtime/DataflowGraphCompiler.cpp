@@ -665,8 +665,8 @@ void plan_camera(const DataflowGraphView& view, const Qualification& q, Dataflow
   }
 #if !defined(SIMANEAT_WITH_DATAFLOW_MEDIA)
   *why = {nullptr, "node " + node_text(*chain.front()),
-          "this build of libsima_neat has no RTSP client on the Dataflow backend (its runtime was "
-          "built without dataflow::media)"};
+          "this build of libsima_neat has no RTSP client on the Dataflow backend (its NeatDataflow "
+          "package has no media component)"};
   return;
 #endif
   std::optional<DataflowCameraConfig> camera =

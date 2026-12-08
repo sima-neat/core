@@ -926,7 +926,7 @@ Core 소유 Preproc 프레임 어댑터는 동적 이미지/ROI 형상과 메타
 * `pull(...)`은 앱싱크에서 출력을 큐에서 제거합니다: `Result<TensorList>`, 또는 `pull(timeout_ms, sample)`의 경우 `Sample`입니다.
 * `try_push(...)`는 입력 큐가 가득 차면 즉시 `RunOptions::overflow_policy`를 적용합니다
 
-`simaai::neat::set_backend(RunBackend)`(`neat/runtime.h`, Python에서는 `pyneat.set_backend`)는 동일한 `Run` 인터페이스 뒤에서 실행할 런타임을 프로세스당 한 번 선택합니다. 처음 생성된 `Model` 또는 처음 빌드된 `Graph`가 선택을 확정하며, 이후 다른 값으로 호출하면 예외가 발생합니다. Run의 옵션이나 환경 변수로는 백엔드를 선택할 수 없습니다. 기본값은 Neat Dataflow 백엔드입니다. `set_backend`를 호출하지 않는 프로그램은 이 백엔드에서 실행됩니다(`SIMANEAT_DATAFLOW_SOURCE_DIR` 없이 빌드된 라이브러리에는 GStreamer만 있으며, 이 경우 GStreamer가 기본값입니다). 폴백은 없습니다. Dataflow 백엔드가 지원하지 않는 그래프, 옵션 또는 모델 경로는 지원하지 않는 항목과 GStreamer를 선택하는 호출을 명시하는 오류로 빌드에 실패하며, Dataflow에서 빌드에 실패한 Run(설정할 수 없는 모델이나 장치 풀)도 마찬가지입니다. 첫 번째 `Model` 또는 `Graph` 전에 `set_backend(RunBackend::GStreamer)`를 호출하면 프로그램이 GStreamer에서 실행됩니다. Neat Dataflow
+`simaai::neat::set_backend(RunBackend)`(`neat/runtime.h`, Python에서는 `pyneat.set_backend`)는 동일한 `Run` 인터페이스 뒤에서 실행할 런타임을 프로세스당 한 번 선택합니다. 처음 생성된 `Model` 또는 처음 빌드된 `Graph`가 선택을 확정하며, 이후 다른 값으로 호출하면 예외가 발생합니다. Run의 옵션이나 환경 변수로는 백엔드를 선택할 수 없습니다. 기본값은 Neat Dataflow 백엔드입니다. `set_backend`를 호출하지 않는 프로그램은 이 백엔드에서 실행됩니다(`NeatDataflow` 패키지 없이 빌드된 라이브러리에는 GStreamer만 있으며, 이 경우 GStreamer가 기본값입니다). 폴백은 없습니다. Dataflow 백엔드가 지원하지 않는 그래프, 옵션 또는 모델 경로는 지원하지 않는 항목과 GStreamer를 선택하는 호출을 명시하는 오류로 빌드에 실패하며, Dataflow에서 빌드에 실패한 Run(설정할 수 없는 모델이나 장치 풀)도 마찬가지입니다. 첫 번째 `Model` 또는 `Graph` 전에 `set_backend(RunBackend::GStreamer)`를 호출하면 프로그램이 GStreamer에서 실행됩니다. Neat Dataflow
 백엔드(공개 `Input`이 공개 `Output`에 공급하고 각
 `Output`은 `Input` 하나에서 공급받는 그래프)에서 각 입력은 Feed 하나이며, 공급하는 출력마다 링크 하나와
 Fetch 하나를 가집니다. 팬아웃(`Graph::input` 핸들 하나를 여러 `Graph::output`에 전달하거나

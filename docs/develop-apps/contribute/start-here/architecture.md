@@ -1307,7 +1307,7 @@ selects the runtime behind the same `Run` surface, once for the process: the fir
 constructed or `Graph` built fixes it, and a later call with the other value throws. No option of
 a Run and no environment variable selects one. The default is the Neat Dataflow backend: a
 program that never calls `set_backend` runs on it (in a library built without
-`SIMANEAT_DATAFLOW_SOURCE_DIR` there is only GStreamer, which is then the default). There is no
+the `NeatDataflow` package there is only GStreamer, which is then the default). There is no
 fallback: a graph, an option or a
 model route the Dataflow backend does not carry fails its build with an error that names what is
 not carried and the call that selects GStreamer, and so does a Run whose build on Dataflow fails
