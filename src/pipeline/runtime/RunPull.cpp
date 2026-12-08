@@ -510,6 +510,12 @@ void run_internal::check_wait_interrupt() {
   }
 }
 
+void run_internal::check_wait_interrupt(std::unique_lock<std::mutex>& lock) {
+  lock.unlock();
+  check_wait_interrupt();
+  lock.lock();
+}
+
 PullStatus Run::pull(int timeout_ms, Sample& out, PullError* err) {
   // Held because an interrupt check may close this Run while the pull waits.
   const auto core = core_;
@@ -662,9 +668,7 @@ PullStatus runtime::RunCore::pull(int timeout_ms, Sample& out, PullError* err,
     st->pipeline.out_cv.wait_for(lock, slice);
     if (std::chrono::steady_clock::now() < interrupt_check_at)
       return;
-    lock.unlock();
-    run_internal::check_wait_interrupt();
-    lock.lock();
+    run_internal::check_wait_interrupt(lock);
     interrupt_check_at = std::chrono::steady_clock::now() + kPullWaitPollQuantum;
   };
   if (timeout_ms < 0) {

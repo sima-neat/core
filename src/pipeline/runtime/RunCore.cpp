@@ -1491,12 +1491,10 @@ std::optional<RuntimeSinkQueueMsg> graph_pull_msg_impl(RunCore& core,
         std::fprintf(stderr, "[GRAPH] pull_wait_for_build seg=%zu\n",
                      static_cast<std::size_t>(pipe.seg.id));
       }
-      const int build_timeout_ms =
-          has_timeout ? std::max(timeout_ms,
-                                 pipeline_internal::env_int("SIMA_GRAPH_BUILD_TIMEOUT_MS", 5000))
-                      : pipeline_internal::env_int("SIMA_GRAPH_BUILD_TIMEOUT_MS", -1);
-      const auto deadline = std::chrono::steady_clock::now() +
-                            std::chrono::milliseconds(std::max(0, build_timeout_ms));
+      const auto deadline =
+          std::chrono::steady_clock::now() +
+          std::chrono::milliseconds(std::max(
+              timeout_ms, pipeline_internal::env_int("SIMA_GRAPH_BUILD_TIMEOUT_MS", 5000)));
       std::unique_lock<std::mutex> lock(pipe.transport.mu);
       while (!pipe.transport.cv.wait_for(lock, run_internal::kWaitInterruptSlice, [&] {
         return pipe.transport.built.load(std::memory_order_acquire) ||
@@ -1505,9 +1503,7 @@ std::optional<RuntimeSinkQueueMsg> graph_pull_msg_impl(RunCore& core,
       })) {
         if (has_timeout && std::chrono::steady_clock::now() >= deadline)
           break;
-        lock.unlock();
-        run_internal::check_wait_interrupt();
-        lock.lock();
+        run_internal::check_wait_interrupt(lock);
       }
       if (!pipe.transport.built.load(std::memory_order_acquire)) {
         if (simaai::neat::graph::graph_debug_enabled()) {

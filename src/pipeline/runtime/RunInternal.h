@@ -11,10 +11,8 @@ namespace run_internal {
 void validate_original_images(const Run& run, const std::vector<cv::Mat>& inputs,
                               const char* where);
 
-// Lets a language binding end a blocking pull or push that waits on this thread. `check` runs
-// between wait slices and throws to end the wait; it must not throw a std::exception, which
-// Graph::run() retries. At that point the wait has released its mutex and has not queued or
-// dequeued its item. The caller can still hold a lock (Model::run()) or have queued earlier input.
+// Lets a binding end a blocking pull or push on this thread: `check` runs between wait slices and
+// throws to end the wait. It must not throw a std::exception, which Graph::run() retries.
 class WaitInterruptScope {
 public:
   explicit WaitInterruptScope(void (*check)());
@@ -28,6 +26,7 @@ private:
 
 inline constexpr std::chrono::milliseconds kWaitInterruptSlice{50};
 void check_wait_interrupt();
+void check_wait_interrupt(std::unique_lock<std::mutex>& lock);
 
 RunStats stats(const Run& run);
 InputStreamStats input_stats(const Run& run);

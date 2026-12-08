@@ -128,7 +128,7 @@ RUN_TEST("pull_timeout_regression_test", [] {
   // Give an uncancelled first output time to arrive before the next input.
   std::this_thread::sleep_for(std::chrono::milliseconds(650));
   expect_run_timeout(0x80);
-  // An interrupt must end Graph::run() rather than reach its rebuild-and-retry path.
+  // Graph::run() waits with a finite timeout; an interrupt must end that wait too.
   RunOptions interrupted_opt = delayed_opt;
   interrupted_opt.input_timeout_ms = 60000;
   require_interrupted("Graph::run()",

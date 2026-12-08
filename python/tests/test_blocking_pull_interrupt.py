@@ -158,10 +158,8 @@ def _exercise(case: str) -> None:
     run.close()
   if call == "graph_run_reentered":
     options.input_timeout_ms = 200
-    try:
+    with pytest.raises(RuntimeError, match="timeout waiting for output"):
       graph.run([tensor], options)
-    except Exception as error:
-      assert "signal handler" not in str(error)
   watchdog.cancel()
   print(_CHILD_COMPLETE)
 

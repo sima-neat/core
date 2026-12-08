@@ -1473,7 +1473,7 @@ struct InterruptibleWait {
 };
 
 // An InterruptibleWait for a run() call. A signal handler must not call run() on the object it
-// interrupted: Graph and Model would reuse a busy runner or lock, and a Run would mix up outputs.
+// interrupted: Model.run() would deadlock on its lock, and Run.run() could swap outputs.
 struct InterruptibleRun : InterruptibleWait {
   explicit InterruptibleRun(const void* object) {
     if (std::find(active.begin(), active.end(), object) != active.end())

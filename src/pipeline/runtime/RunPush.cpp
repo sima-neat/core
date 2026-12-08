@@ -428,11 +428,8 @@ bool admit_input_queue_locked(runtime::RunCore& core, runtime::PipelineSegmentRu
       return (core.stop_requested.load() || segment.stream.reached_eos()) || segment.input_closed ||
              !run_internal::queue_full(segment.in_queue, max);
     };
-    while (!segment.in_cv.wait_for(lock, run_internal::kWaitInterruptSlice, admissible)) {
-      lock.unlock();
-      run_internal::check_wait_interrupt();
-      lock.lock();
-    }
+    while (!segment.in_cv.wait_for(lock, run_internal::kWaitInterruptSlice, admissible))
+      run_internal::check_wait_interrupt(lock);
   } else if (core.opt.overflow_policy == OverflowPolicy::Block) {
     if (run_internal::queue_full(segment.in_queue, max)) {
       return reject("queue_full_block");
