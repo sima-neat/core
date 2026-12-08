@@ -59,8 +59,8 @@ public:
     g_main_context_unref(context);
   }
 
-  void start(const char* pattern = "smpte", const char* recording = nullptr,
-             int advertised_fps = 0, int live_frames = -1) {
+  void start(const char* pattern = "smpte", const char* recording = nullptr, int advertised_fps = 0,
+             int live_frames = -1) {
     server = gst_rtsp_server_new();
     gst_rtsp_server_set_service(server, std::to_string(port).c_str());
     GstRTSPMediaFactory* factory = gst_rtsp_media_factory_new();

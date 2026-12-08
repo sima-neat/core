@@ -272,12 +272,6 @@ private:
       ++generation_;
     }
     cv_.notify_one();
-    if (source.settings.on_closed) {
-      PullError ended;
-      ended.code = error_codes::kSourceEnded;
-      ended.message = "RTSP source reached end of stream";
-      source.settings.on_closed(ended);
-    }
     return true;
   }
 

@@ -1959,8 +1959,9 @@ std::optional<std::size_t> parse_fused_branch_index_from_name(const std::string&
 struct FusedEncodedOutputProbeContext {
   runtime::FusedRealtimeIngressBranch::EncodedOutput output;
   runtime::FusedEncodedOutputDispatch dispatch;
-  std::shared_ptr<std::atomic_bool> interrupt;
-  bool copy_output = false;
+  bool copy_output;
+  std::shared_ptr<std::atomic_bool> interrupt{};
+  std::function<void(const PullError&)> on_closed{};
 };
 
 Sample make_fused_encoded_output_sample(GstBuffer* buffer, GstCaps* caps,
@@ -2076,10 +2077,17 @@ Sample make_fused_encoded_output_sample(GstBuffer* buffer, GstCaps* caps,
 
 GstPadProbeReturn fused_encoded_output_probe(GstPad* pad, GstPadProbeInfo* info,
                                              gpointer user_data) {
-  if ((GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER) == 0) {
+  auto* context = static_cast<FusedEncodedOutputProbeContext*>(user_data);
+  if (GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM) {
+    if (GST_EVENT_TYPE(GST_PAD_PROBE_INFO_EVENT(info)) == GST_EVENT_EOS && context->on_closed) {
+      // A queue between the source and this tap can still hold frames when the source ends.
+      PullError ended;
+      ended.code = error_codes::kSourceEnded;
+      ended.message = "RTSP source reached end of stream";
+      context->on_closed(ended);
+    }
     return GST_PAD_PROBE_OK;
   }
-  auto* context = static_cast<FusedEncodedOutputProbeContext*>(user_data);
   GstBuffer* buffer = GST_PAD_PROBE_INFO_BUFFER(info);
   GstCaps* caps = pad ? gst_pad_get_current_caps(pad) : nullptr;
   std::string error;
@@ -2127,7 +2135,7 @@ std::size_t attach_fused_encoded_output_probes(
     GstElement* pipeline, const runtime::FusedRealtimeIngress& ingress,
     const runtime::FusedEncodedOutputDispatch& dispatch, bool copy_output,
     const NameTransform& name_transform,
-    std::span<const std::shared_ptr<std::atomic_bool>> interrupts = {}) {
+    std::span<const pipeline_internal::RtspReconnectSource> rtsp_sources = {}) {
   if (!pipeline) {
     return 0U;
   }
@@ -2164,11 +2172,17 @@ std::size_t attach_fused_encoded_output_probes(
       throw std::runtime_error("fused encoded Output tap '" + tap_name + "' has no src pad");
     }
 
-    auto* context = new FusedEncodedOutputProbeContext{
-        *branch.encoded_output, dispatch, interrupts.empty() ? nullptr : interrupts[branch_index],
-        copy_output};
+    auto* context =
+        new FusedEncodedOutputProbeContext{*branch.encoded_output, dispatch, copy_output};
+    const auto source = std::ranges::find(rtsp_sources, branch_index,
+                                          &pipeline_internal::RtspReconnectSource::branch_index);
+    if (source != rtsp_sources.end()) {
+      context->interrupt = source->interrupt_encoded_push;
+      context->on_closed = source->on_closed;
+    }
+    const auto probe_types = GST_PAD_PROBE_TYPE_BUFFER | GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM;
     const gulong probe = gst_pad_add_probe(
-        src, GST_PAD_PROBE_TYPE_BUFFER, fused_encoded_output_probe, context,
+        src, static_cast<GstPadProbeType>(probe_types), fused_encoded_output_probe, context,
         +[](gpointer data) { delete static_cast<FusedEncodedOutputProbeContext*>(data); });
     gst_object_unref(src);
     if (probe == 0) {
@@ -3500,7 +3514,6 @@ SourceStreamBuildContext session_build_fused_realtime_source_stream_internal(
                                                         build_branch_nodes, branch_actual_indices,
                                                         name_transform, "mysink", sess_opt,
                                                         /*enable_terminal_loans=*/has_sink);
-  std::vector<std::shared_ptr<std::atomic_bool>> interrupts(build_branch_nodes.size());
   for (auto& source : br.rtsp_reconnect_sources) {
     const auto i = source.branch_index;
     set_rtsp_monitor(source, monitor,
@@ -3510,8 +3523,7 @@ SourceStreamBuildContext session_build_fused_realtime_source_stream_internal(
     if (!output)
       continue;
     if (!output->options.drop && output->options.max_buffers > 0) {
-      interrupts[i] = std::make_shared<std::atomic_bool>(false);
-      source.interrupt_encoded_push = interrupts[i];
+      source.interrupt_encoded_push = std::make_shared<std::atomic_bool>(false);
     }
     if (encoded_output_close)
       source.on_closed = [encoded_output_close, i](const PullError& error) {
@@ -3563,7 +3575,8 @@ SourceStreamBuildContext session_build_fused_realtime_source_stream_internal(
   attach_fused_realtime_stage_counters(pipeline.get(), ingress);
   attach_fused_decoder_timing_probes(pipeline.get(), ingress);
   attach_fused_encoded_output_probes(pipeline.get(), ingress, encoded_output_dispatch,
-                                     stream_opt.copy_output, name_transform, interrupts);
+                                     stream_opt.copy_output, name_transform,
+                                     br.rtsp_reconnect_sources);
 
   for (std::size_t branch_index = 0; branch_index < build_branch_nodes.size(); ++branch_index) {
     std::vector<std::shared_ptr<Node>> logical = build_branch_nodes[branch_index];
