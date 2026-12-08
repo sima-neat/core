@@ -9,6 +9,10 @@ SiMa.ai Neat Library のリリースノート。
 
 ## 0.7.0 {#v070}
 
+### 互換性に影響する変更 {#v070-breaking}
+
+- `SimaBEVPool` は常に密な NHWC `[1,nX,nY,nZ*C]` テンソルを出力し、BEV モデルはこれをそのまま入力として受け取ります。`SimaBEVPoolOptions::output_storage` と `pyneat.SimaBEVPoolOptions.output_storage` は、それらが選択していた NCHW 出力とともに削除されました。NCHW が必要な場合は、bev を自分で転置してください。bev のチャネルは軸 3 で縮約してください（例: `SimaArgMaxOptions::axis = 3`）。`SimaBEVPoolOptions` のレイアウトは ABI 8（`libsima_neat.so.8`）で変更されます。対応するヘッダーで C++ アプリケーション、プラグイン、Python バインディングを再ビルドしてください。
+
 ### ビデオ送信 {#v070-video-sender}
 
 - `VideoSenderEncoderOptions::profile` の既定値が `"baseline"` から、エンコーダー自身の既定値である `"main"` に変わりました。プロファイルを指定せずに `FromRaw` で作成した H.264 送信も `"main"` を使います。Baseline は CAVLC エントロピー符号化を使い B フレームがないため、720p60 の速い動きでブロックノイズが目立っていました。以前のストリームを維持するには `profile = "baseline"` を設定します。
