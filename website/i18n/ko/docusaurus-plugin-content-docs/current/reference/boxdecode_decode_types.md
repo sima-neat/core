@@ -14,7 +14,7 @@ sidebar_position: 6
 
 BoxDecode와 SuperPoint는 검증된 Kernels 실행 파일과 함께 `neatkernelrunner`를
 사용합니다. 포즈 및 분할 출력은 기존 페이로드 레이아웃을 유지하며 각 작업에 맞는 형식 태그를 사용합니다. YOLO26 회전 박스 디코딩은 별도의 버전 지정 형식을 사용합니다. 텐서를 직접 입력할
-때는 디코딩이 A65에서 실행되더라도 공유 CMA 텐서(`TensorMemory::EV74`)를 사용합니다.
+때는 디코딩이 A65에서 실행되더라도 공유 CMA 텐서(`TensorMemory::DSP`)를 사용합니다.
 이 메모리 선택은 실행 타깃이 아니라 DMA-BUF 전송을 제공합니다.
 
 RCNN 단계 1은 Kernels가 소유한 수준별 top-K 계약을 사용합니다. 전역 NMS 후
@@ -176,7 +176,7 @@ BoxDecode 텐서는 [버전이 지정된 마스크 페이로드](#versioned-mask
 
 - **디코더 출력.** 프롬프트 디코더는 지정한 모델의 마스크 수(1, 3 또는 4)만큼의 마스크 로짓, 마스크마다 하나의 예측 IoU, 그리고 EdgeTAM의 경우 객체 점수를 내보냅니다. INT8, BF16, FP32 출력을 허용합니다. 개념 이미지 모델은 검출 `[Q, 6]`과 쿼리별 마스크 로짓을 내보냅니다.
 - **옵션.** 프롬프트 디코더: `top_k`는 0 또는 1로, `nms_iou_threshold`는 0으로 두세요. `score_threshold`는 1보다 작아야 하며 그 밖에는 무시됩니다. `num_classes`는 마스크 수 또는 0입니다. 개념 이미지 모델: `top_k`를 1..Q로 설정하세요.
-- **이미지 기하 정보.** 캔버스, 원본 이미지 크기, 리사이즈는 디코더 입력의 `tensor.semantic.preprocess`에서 가져오며 표와 일치해야 합니다. 일치하지 않으면 빌드가 바꿔야 할 설정을 알려 주며 실패합니다. 인코더 출력을 `.cvu()`로 디코더에 전달하고, 프롬프트 디코더는 `build(inputs)` 또는 `execution_plan(inputs)`로 입력에서 빌드하세요. 개념 이미지 모델의 텐서 경로에서는 그 픽셀 텐서에 이 정보를 붙이세요.
+- **이미지 기하 정보.** 캔버스, 원본 이미지 크기, 리사이즈는 디코더 입력의 `tensor.semantic.preprocess`에서 가져오며 표와 일치해야 합니다. 일치하지 않으면 빌드가 바꿔야 할 설정을 알려 주며 실패합니다. 인코더 출력을 `.dsp()`로 디코더에 전달하고, 프롬프트 디코더는 `build(inputs)` 또는 `execution_plan(inputs)`로 입력에서 빌드하세요. 개념 이미지 모델의 텐서 경로에서는 그 픽셀 텐서에 이 정보를 붙이세요.
 - **한 번 리사이즈된 이미지 전체.** 리사이즈 전 크롭이나 ROI는 거부되며, 디코더가 재현하지 못하는 스케일 크기도 마찬가지입니다. MobileSAM은 단독 `Preproc` 노드가 아니라 이미지를 전처리하는 Model에서 `resize.placement=TopLeft`로 레터박스를 적용하세요. 이 방식은 Segment Anything과 같이 반올림합니다. 직접 붙이는 정보에는 아핀 변환을 포함하세요. `affine_m00` = 원본 너비 / 스케일된 너비, `affine_m11` = 원본 높이 / 스케일된 높이입니다.
 - **러너당 이미지 크기 하나.** 마스크가 원본 이미지 크기를 가지므로, 빌드된 러너는 하나의 크기만 처리합니다. `Model::run`은 새 크기에 대해 다른 러너를 빌드합니다. 스트리밍 그래프는 크기가 다른 프레임을 거부합니다.
 
@@ -198,8 +198,8 @@ options.multimask_output = False  # a box prompt; keep True for one click
 decoder = pyneat.Model("/path/to/mobile_sam_prompt_decoder_mpk.tar.gz", options)
 
 embeddings = encoder.run([image])[0]
-# .cvu() keeps the encoder's preprocess metadata on the embeddings.
-outputs = decoder.run([embeddings.cvu(), point_encoding, point_types])
+# .dsp() keeps the encoder's preprocess metadata on the embeddings.
+outputs = decoder.run([embeddings.dsp(), point_encoding, point_types])
 result = pyneat.decode_segmentation(outputs)[0]
 box = result.boxes.to_numpy()[0]  # x1, y1, x2, y2, IoU, mask index
 mask = result.masks.to_numpy()[0]  # uint8 [H, W], 0 or 255

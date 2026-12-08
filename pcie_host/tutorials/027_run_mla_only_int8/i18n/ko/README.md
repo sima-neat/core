@@ -60,7 +60,7 @@ Expand-Archive models\yolo26n\w8a8\yolo26n_w8a8_default.zip -DestinationPath mod
 Copy-Item models\yolo26n\w8a8\yolo26n_w8a8_mpk.tar.gz .
 ```
 
-다른 아카이브는 Model SDK의 `tessellate_parameters`에서 `enable_mla=True`를 지정하고, 모든 입력에 `HWC` DRAM 레이아웃을, 모든 출력에 `HWC16`을 지정하여 컴파일된 경우 조건을 충족합니다. 대신 CVU에서 테셀레이션을 수행하는 아카이브는 `mla_only`가 활성화되면 거부됩니다.
+다른 아카이브는 Model SDK의 `tessellate_parameters`에서 `enable_mla=True`를 지정하고, 모든 입력에 `HWC` DRAM 레이아웃을, 모든 출력에 `HWC16`을 지정하여 컴파일된 경우 조건을 충족합니다. 대신 DSP에서 테셀레이션을 수행하는 아카이브는 `mla_only`가 활성화되면 거부됩니다.
 
 ```text
 mla_only does not support stage 'tessellate_quantize_0_MLA_0/...' (tess)

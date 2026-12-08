@@ -36,7 +36,8 @@ std::string env_run_target_override() {
   if (v == "A65" || v == "APU" || v == "CPU" || v == "SIMA_EV_RUN_A65") {
     return "A65";
   }
-  if (v == "EV" || v == "EVXX" || v == "CVU" || v == "EV74" || v == "SIMA_EV_RUN_EV74") {
+  if (v == "DSP" || v == "EV" || v == "EVXX" || v == "CVU" || v == "EV74" ||
+      v == "SIMA_EV_RUN_EV74") {
     return "EV74";
   }
   if (v == "AUTO" || v == "SIMA_EV_RUN_AUTO") {
@@ -53,7 +54,8 @@ std::string normalize_processcvu_run_target_token_no_env(std::string value) {
   if (value == "APU" || value == "CPU" || value == "SIMA_EV_RUN_A65") {
     return "A65";
   }
-  if (value == "EV" || value == "EVXX" || value == "CVU" || value == "SIMA_EV_RUN_EV74") {
+  if (value == "DSP" || value == "EV" || value == "EVXX" || value == "CVU" ||
+      value == "SIMA_EV_RUN_EV74") {
     return "EV74";
   }
   if (value == "SIMA_EV_RUN_AUTO") {
@@ -156,13 +158,13 @@ struct ExplicitProcessCvuTarget {
                                                     std::string_view stage_identity) {
   std::string supported;
   if (caps.supports_ev74) {
-    supported = "EV74";
+    supported = "DSP";
   }
   if (caps.supports_a65) {
     if (!supported.empty()) {
       supported += ", ";
     }
-    supported += "A65";
+    supported += "CPU";
   }
   if (supported.empty()) {
     supported = "none";
@@ -172,7 +174,8 @@ struct ExplicitProcessCvuTarget {
   if (!stage_identity.empty()) {
     message += " '" + std::string(stage_identity) + "'";
   }
-  message += " cannot run on explicitly requested target " + requested_target +
+  const std::string public_target = requested_target == "A65" ? "CPU" : "DSP";
+  message += " cannot run on explicitly requested target " + public_target +
              " (source=" + requested_source + "). Supported target(s): " + supported +
              ". Use AUTO or a supported target.";
   throw std::invalid_argument(message);

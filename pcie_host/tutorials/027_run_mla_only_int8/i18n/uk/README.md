@@ -60,7 +60,7 @@ Expand-Archive models\yolo26n\w8a8\yolo26n_w8a8_default.zip -DestinationPath mod
 Copy-Item models\yolo26n\w8a8\yolo26n_w8a8_mpk.tar.gz .
 ```
 
-Інші архіви теж підходять, якщо їх скомпільовано в Model SDK з параметром `tessellate_parameters` `enable_mla=True`, розкладкою DRAM `HWC` на кожному вході та `HWC16` на кожному виході. Архіви, які натомість виконують теселяцію на CVU, відхиляються, коли ввімкнено `mla_only`:
+Інші архіви теж підходять, якщо їх скомпільовано в Model SDK з параметром `tessellate_parameters` `enable_mla=True`, розкладкою DRAM `HWC` на кожному вході та `HWC16` на кожному виході. Архіви, які натомість виконують теселяцію на DSP, відхиляються, коли ввімкнено `mla_only`:
 
 ```text
 mla_only does not support stage 'tessellate_quantize_0_MLA_0/...' (tess)

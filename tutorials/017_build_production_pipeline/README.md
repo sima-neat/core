@@ -35,7 +35,7 @@ Here we make the input contract explicit on the model. Setting `preprocess.input
 
 `ModelRouteOptions` (C++ `Model::RouteOptions`) selects which boundaries the route includes — `include_input` and `include_output` both true here — and carries the same `_prod` suffix so the route's elements match the model's naming. We then call `model.build(sample, route_options, run_options)`: the one-call path that takes a `Model` straight to a runnable `Runner`, forwarding both the route and run options into the underlying pipeline. The representative sample lets the build lock in negotiated shapes.
 
-**C++:** The sample is a `TensorList` built with `Tensor::from_cv_mat(rgb, ..., TensorMemory::EV74)`, which places the input in device-appropriate memory.
+**C++:** The sample is a `TensorList` built with `Tensor::from_cv_mat(rgb, ..., TensorMemory::DSP)`, which places the input in device-appropriate memory.
 
 **Python:** The sample is a list containing one `Tensor` from `Tensor.from_numpy(...)`.
 
