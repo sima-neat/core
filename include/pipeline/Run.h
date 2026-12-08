@@ -156,7 +156,7 @@ struct RunOptions {
    * value.
    *
    * `-1` uses the preset's depth: 2 for `Realtime`, 4 for `Balanced` and 8 for `Reliable`.
-   * Synchronous runs use 1. Any value you set, including 4, is kept for every preset.
+   * Synchronous runs use 1.
    */
   int queue_depth = -1;
   /**
