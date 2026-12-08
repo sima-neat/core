@@ -9,6 +9,10 @@ sidebar_position: 3
 
 ## 0.7.0 {#v070}
 
+### Несумісні зміни {#v070-breaking}
+
+- `SimaBEVPool` завжди публікує щільний тензор NHWC `[1,nX,nY,nZ*C]`, який модель BEV приймає безпосередньо як вхід. `SimaBEVPoolOptions::output_storage` і `pyneat.SimaBEVPoolOptions.output_storage` вилучено разом із виходом NCHW, який вони вибирали; якщо потрібен NCHW, транспонуйте bev самостійно. Зводьте канали bev за віссю 3, наприклад `SimaArgMaxOptions::axis = 3`. Розміщення `SimaBEVPoolOptions` у пам’яті змінюється в ABI 8 (`libsima_neat.so.8`): перезберіть застосунки C++, плагіни та прив’язки Python з відповідними заголовками.
+
 ### Попередня обробка {#v070-preproc}
 
 - Типові `PreprocOptions` тепер працюють такими, якими їх створено: `tessellate` за замовчуванням дорівнює `false` (етап MLA сам розбиває щільний вивід на плитки), а `output_dtype` — `"BF16"`. Раніше типові значення вимагали теселяції без `slice_shape` та виводу `INT16`, який ядро CVU відхиляє, тому автономний `Preproc` двічі зазнавав збою ще до першого кадру. Для теселяційного виводу задайте `tessellate = true` разом зі `slice_shape`, а для квантованого — `output_dtype = "INT8"`.

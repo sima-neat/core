@@ -9,6 +9,10 @@ SiMa.ai Neat Library のリリースノート。
 
 ## 0.7.0 {#v070}
 
+### 互換性に影響する変更 {#v070-breaking}
+
+- `SimaBEVPool` は常に密な NHWC `[1,nX,nY,nZ*C]` テンソルを出力し、BEV モデルはこれをそのまま入力として受け取ります。`SimaBEVPoolOptions::output_storage` と `pyneat.SimaBEVPoolOptions.output_storage` は、それらが選択していた NCHW 出力とともに削除されました。NCHW が必要な場合は、bev を自分で転置してください。bev のチャネルは軸 3 で縮約してください（例: `SimaArgMaxOptions::axis = 3`）。`SimaBEVPoolOptions` のレイアウトは ABI 8（`libsima_neat.so.8`）で変更されます。対応するヘッダーで C++ アプリケーション、プラグイン、Python バインディングを再ビルドしてください。
+
 ### 前処理 {#v070-preproc}
 
 - 既定の `PreprocOptions` が構築したままで実行できるようになりました。`tessellate` の既定値は `false`（MLA ステージが密な出力を自らタイル化）、`output_dtype` の既定値は `"BF16"` です。以前の既定値は `slice_shape` のないテッセレーションと、CVU カーネルが拒否する `INT16` 出力を要求していたため、スタンドアロンの `Preproc` は最初のフレームの前に 2 回失敗していました。テッセレーションされた出力には `tessellate = true` を `slice_shape` と併せて、量子化された出力には `output_dtype = "INT8"` を設定します。

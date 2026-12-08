@@ -9,6 +9,10 @@ Release notes for the SiMa.ai Neat Library.
 
 ## 0.7.0 {#v070}
 
+### Breaking changes {#v070-breaking}
+
+- `SimaBEVPool` always publishes a dense NHWC `[1,nX,nY,nZ*C]` tensor, which a BEV model takes as its input. `SimaBEVPoolOptions::output_storage` and `pyneat.SimaBEVPoolOptions.output_storage` are removed, with the NCHW output they selected; transpose the bev yourself if you need NCHW. Reduce the bev's channels over axis 3, for example with `SimaArgMaxOptions::axis = 3`. `SimaBEVPoolOptions` changes layout under ABI 8 (`libsima_neat.so.8`): rebuild C++ applications, plugins and Python bindings against matching headers.
+
 ### Preprocessing {#v070-preproc}
 
 - Default `PreprocOptions` now run as constructed: `tessellate` defaults to `false` (the MLA stage tiles the dense output itself) and `output_dtype` to `"BF16"`. Previously the defaults asked for tessellation without a `slice_shape` and for `INT16` output, which the CVU kernel refuses, so a standalone `Preproc` failed twice before its first frame. Set `tessellate = true` with a `slice_shape` for tessellated output, or `output_dtype = "INT8"` for quantized output.

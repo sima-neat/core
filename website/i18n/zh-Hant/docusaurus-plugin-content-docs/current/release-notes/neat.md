@@ -9,6 +9,10 @@ SiMa.ai Neat Library 的版本資訊。
 
 ## 0.7.0 {#v070}
 
+### 重大變更 {#v070-breaking}
+
+- `SimaBEVPool` 一律輸出密集的 NHWC `[1,nX,nY,nZ*C]` 張量，BEV 模型可直接將其作為輸入。`SimaBEVPoolOptions::output_storage` 與 `pyneat.SimaBEVPoolOptions.output_storage` 已連同其所選的 NCHW 輸出一併移除；若需要 NCHW，請自行轉置 bev。請在軸 3 上縮減 bev 的通道，例如 `SimaArgMaxOptions::axis = 3`。`SimaBEVPoolOptions` 的佈局在 ABI 8（`libsima_neat.so.8`）中變更：請使用相符的標頭重新建置 C++ 應用程式、外掛程式與 Python 繫結。
+
 ### 前處理 {#v070-preproc}
 
 - 預設的 `PreprocOptions` 現在可以依建構時的狀態直接執行：`tessellate` 預設為 `false`（MLA 階段會自行將密集輸出切成圖塊），`output_dtype` 預設為 `"BF16"`。先前的預設值要求沒有 `slice_shape` 的圖塊化，以及 CVU 核心拒絕的 `INT16` 輸出，因此獨立的 `Preproc` 在第一個影格之前會失敗兩次。若需要圖塊化輸出，請將 `tessellate = true` 與 `slice_shape` 一併設定；若需要量化輸出，請設定 `output_dtype = "INT8"`。
