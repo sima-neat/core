@@ -194,6 +194,14 @@ struct MaterializedNodeAttribution {
   Role role = Role::SegmentNode;
 };
 
+// How a kernel segment reads a joined (graphs::Combine) Bundle: kernel input i, in the Combine's
+// declared order, is the Bundle field at field_for_input[i]. The Bundle keeps JoinBundle's order,
+// which other consumers see.
+struct CombineKernelInputs {
+  std::vector<std::size_t> field_for_input;
+  std::vector<std::string> names; // declared input names, for diagnostics
+};
+
 struct PipelineSegmentPlan {
   std::size_t id = 0;
   std::vector<graph::NodeId> node_ids;
@@ -201,9 +209,8 @@ struct PipelineSegmentPlan {
 
   std::vector<std::size_t> input_edges;
   std::vector<std::size_t> output_edges;
-  // Set when a ByFrame/ByPts graphs::Combine feeds the segment: its declared input names, or
-  // empty when no single declared order is known.
-  std::optional<std::vector<std::string>> combine_input_order;
+  // Set when a ByFrame/ByPts graphs::Combine feeds a kernel segment, resolved at graph build.
+  std::optional<CombineKernelInputs> combine_kernel_inputs;
 
   BoundaryPolicy boundary;
   // Allocation decision, separate from the declarative Input memory contract.
@@ -307,7 +314,7 @@ inline bool segment_copies_encoded_input(const PipelineSegmentPlan& segment) {
 }
 
 // A kernel segment reads one dense tensor set, so a joined (graphs::Combine) Bundle reaches it as
-// the fields' tensors in the Combine's declared order (combine_input_order).
+// the fields' tensors in the Combine's declared order (combine_kernel_inputs).
 inline bool segment_reads_one_kernel_tensor_set(const PipelineSegmentPlan& segment) {
   for (const auto& node : segment.nodes) {
     if (!node || node->kind() == "Input") {

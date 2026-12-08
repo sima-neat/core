@@ -1,5 +1,6 @@
 // A joined (graphs::Combine) Bundle reaches a kernel segment as one tensor set, in the order the
-// Combine declared its inputs. Other segments keep the Bundle.
+// Combine declared its inputs. Graph build resolves where each declared input sits in the Bundle;
+// other segments keep the Bundle in JoinBundle's order.
 #ifndef SIMA_NEAT_INTERNAL
 #define SIMA_NEAT_INTERNAL 1
 #endif
@@ -110,14 +111,14 @@ struct Routed {
   std::string stop; // the router's stop reason when it refused the sample
 };
 
-// Pushes one sample into a segment of `nodes`, as fed by a Combine with `combine_order` when set.
-// The flag is derived from the nodes as graph start derives it.
+// Pushes one sample into a segment of `nodes`, as fed by a Combine whose fields graph build
+// resolved to `combine` when set. The flag is derived from the nodes as graph start derives it.
 Routed route(std::vector<std::shared_ptr<Node>> nodes, Sample sample,
-             std::optional<std::vector<std::string>> combine_order = std::nullopt) {
+             std::optional<runtime::CombineKernelInputs> combine = std::nullopt) {
   runtime::ExecutionGraphRuntime graph;
   auto pipe = std::make_unique<runtime::PipelineSegmentRuntime>();
   pipe->seg = segment_of(std::move(nodes));
-  pipe->seg.combine_input_order = std::move(combine_order);
+  pipe->seg.combine_kernel_inputs = std::move(combine);
   pipe->transport.flattens_bundle_input = runtime::segment_reads_one_kernel_tensor_set(pipe->seg);
   graph.pipelines.push_back(std::move(pipe));
   runtime::EdgeRouter router(graph);
@@ -183,88 +184,198 @@ void a_kernel_segment_takes_the_fields_tensors_in_field_order() {
           "a nested Bundle is flattened in place");
 }
 
-// The Bundle's field order is the compiler's fan-in order; the kernel reads the declared order.
+runtime::CombineKernelInputs kernel_inputs(std::vector<std::size_t> field_for_input,
+                                           std::vector<std::string> names) {
+  return runtime::CombineKernelInputs{std::move(field_for_input), std::move(names)};
+}
+
+// The Bundle keeps JoinBundle's field order; the kernel reads the declared order through the
+// positions resolved at graph build, without looking fields up by name.
 void a_combine_feeds_a_kernel_in_its_declared_order() {
   const Tensor depth = tensor_of(4), context = tensor_of(8), plan = tensor_of(16);
+  const Tensor extra = tensor_of(2);
+  // Emitted as (context, plan, depth); declared as (depth, context, plan).
   const Routed declared =
       route(kernel_nodes(),
-            bundle_of({tensor_field(context, "context"), tensor_field(plan, "plan"),
+            bundle_of({tensor_set_field({context, extra}, "context"), tensor_field(plan, "plan"),
                        tensor_field(depth, "depth")}),
-            std::vector<std::string>{"depth", "context", "plan"});
+            kernel_inputs({2, 0, 1}, {"depth", "context", "plan"}));
   require(declared.built && declared.built_from.kind == SampleKind::TensorSet &&
-              declared.built_from.tensors.size() == 3 &&
+              declared.built_from.fields.empty() && declared.built_from.tensors.size() == 4 &&
               declared.built_from.tensors[0].storage == depth.storage &&
               declared.built_from.tensors[1].storage == context.storage &&
-              declared.built_from.tensors[2].storage == plan.storage,
-          "a kernel receives a Combine's tensors in its declared order, not the field order");
+              declared.built_from.tensors[2].storage == extra.storage &&
+              declared.built_from.tensors[3].storage == plan.storage,
+          "a kernel receives a Combine's tensors in its declared order, not the field order, "
+          "with a TensorSet field in place");
+
+  // The positions, not the labels, decide: a relabelled field is still read from its position.
+  Sample relabelled = tensor_field(depth, "renamed");
+  const Routed by_position =
+      route(kernel_nodes(), bundle_of({tensor_field(context, "context"), relabelled}),
+            kernel_inputs({1, 0}, {"depth", "context"}));
+  require(by_position.built && by_position.built_from.tensors.size() == 2 &&
+              by_position.built_from.tensors[0].storage == depth.storage &&
+              by_position.built_from.tensors[1].storage == context.storage,
+          "the kernel reads each declared input from its resolved field position");
 
   const Routed not_kernel =
       route(non_kernel_nodes(),
             bundle_of({tensor_field(context, "context"), tensor_field(depth, "depth")}),
-            std::vector<std::string>{"depth", "context"});
+            kernel_inputs({1, 0}, {"depth", "context"}));
   require(not_kernel.built && not_kernel.built_from.kind == SampleKind::Bundle &&
+              not_kernel.built_from.fields.size() == 2 &&
               not_kernel.built_from.fields[0].stream_label == "context",
           "a non-kernel consumer of a Combine keeps the Bundle in its field order");
 
-  const auto refused = [&](Sample bundle, std::vector<std::string> order, const char* reason,
+  const auto refused = [&](Sample bundle, runtime::CombineKernelInputs inputs, const char* reason,
                            const char* what) {
-    const Routed r = route(kernel_nodes(), std::move(bundle), std::move(order));
+    const Routed r = route(kernel_nodes(), std::move(bundle), std::move(inputs));
     require(!r.built && r.stop.find(reason) != std::string::npos,
             std::string(what) + " must be refused before the build, got: " + r.stop);
   };
-  refused(bundle_of({tensor_field(depth, "depth")}), {}, "declared input order is unknown",
-          "a Combine feed of unknown order");
-  refused(bundle_of({tensor_field(depth, "depth"), tensor_field(plan, "plan")}),
-          {"depth", "context"}, "no field for input 'context'", "a missing declared input");
-  refused(bundle_of({tensor_field(depth, "depth")}), {"depth", "context"}, "expected 2 fields",
-          "a partial Bundle");
-  refused(bundle_of({bundle_of({tensor_field(depth, "depth")}), tensor_field(plan, "plan")}),
-          {"camera", "plan"}, "no field for input 'camera'", "an unlabelled nested Combine");
-  Sample nested = bundle_of({tensor_field(depth, "depth")});
-  nested.stream_label = "camera";
-  refused(bundle_of({nested, tensor_field(plan, "plan")}), {"camera", "plan"},
-          "input 'camera' is itself a Combine", "a Combine of a Combine");
+  refused(bundle_of({tensor_field(depth, "depth")}), kernel_inputs({0, 1}, {"depth", "context"}),
+          "expected 2 fields, got 1", "a partial Bundle");
+  refused(bundle_of({tensor_field(plan, "plan"), bundle_of({tensor_field(depth, "depth")})}),
+          kernel_inputs({1, 0}, {"camera", "plan"}), "input 'camera' is itself a Combine",
+          "a Bundle-valued field");
 }
 
-// The compiler records the declared order even when it visits a producer first because that
-// producer already feeds another consumer (here a preview), which reorders the fan-in.
-void the_plan_keeps_the_declared_combine_order() {
+std::vector<std::string> port_names(const std::vector<graph::PortDesc>& ports) {
+  std::vector<std::string> names;
+  for (const auto& port : ports) {
+    names.push_back(port.name);
+  }
+  return names;
+}
+
+// Graph build resolves where each declared input sits in JoinBundle's output, even when the
+// compiler visits a producer first because it already feeds another consumer (here a preview),
+// which reorders the fan-in. Only the kernel consumer gets the positions.
+void graph_build_resolves_the_kernel_input_positions() {
+  int reordered = 0;
   for (const bool preview_first : {true, false}) {
-    Graph left("left");
-    left.add(nodes::Input("left"));
-    Graph right("right");
-    right.add(nodes::Input("right"));
-    Graph join = graphs::Combine({"left", "right"}, "combined", CombinePolicy::ByFrame);
-    Graph preview;
-    preview.add(nodes::Input("left"));
-    preview.custom("identity");
-    preview.add(nodes::Output("preview"));
-    Graph consumer;
-    consumer.add(nodes::Input("combined"));
-    consumer.custom("identity");
-    consumer.add(nodes::Output("out"));
-    Graph app;
-    if (preview_first) {
-      app.connect(left, preview);
-    }
-    app.connect(right, join);
-    app.connect(left, join);
-    if (!preview_first) {
-      app.connect(left, preview);
-    }
-    app.connect(join, consumer);
-    const auto plan = runtime::compile_public_graph(app, RunOptions{}, std::nullopt);
-    int fed = 0;
-    for (const auto& segment : plan.pipeline_segments) {
-      if (!segment.combine_input_order) {
-        continue;
+    for (const bool kernel_consumer : {true, false}) {
+      Graph left("left");
+      left.add(nodes::Input("left"));
+      Graph right("right");
+      right.add(nodes::Input("right"));
+      Graph join = graphs::Combine({"left", "right"}, "combined", CombinePolicy::ByFrame);
+      Graph preview;
+      preview.add(nodes::Input("left"));
+      preview.custom("identity");
+      preview.add(nodes::Output("preview"));
+      Graph consumer;
+      consumer.add(nodes::Input("combined"));
+      if (kernel_consumer) {
+        consumer.add(std::make_shared<PluginNode>("kernel"));
+      } else {
+        consumer.custom("identity");
       }
-      ++fed;
-      require(*segment.combine_input_order == std::vector<std::string>{"left", "right"},
-              std::string("the segment fed by the Combine records its declared order (preview ") +
-                  (preview_first ? "first)" : "last)"));
+      consumer.add(nodes::Output("out"));
+      Graph app;
+      if (preview_first) {
+        app.connect(left, preview);
+      }
+      app.connect(right, join);
+      app.connect(left, join);
+      if (!preview_first) {
+        app.connect(left, preview);
+      }
+      app.connect(join, consumer);
+      const auto plan = runtime::compile_public_graph(app, RunOptions{}, std::nullopt);
+      const std::string label = std::string(kernel_consumer ? "kernel" : "non-kernel") +
+                                " consumer, preview " + (preview_first ? "first" : "last");
+      int resolved = 0;
+      for (const auto& segment : plan.pipeline_segments) {
+        if (!segment.combine_kernel_inputs) {
+          continue;
+        }
+        ++resolved;
+        const auto& inputs = *segment.combine_kernel_inputs;
+        require(inputs.names == std::vector<std::string>{"left", "right"},
+                label + ": the declared order is recorded");
+        std::vector<std::string> emitted;
+        for (const std::size_t edge_index : segment.input_edges) {
+          for (const auto& stage : plan.stage_nodes) {
+            if (stage.node && stage.node_id == plan.edges[edge_index].from) {
+              emitted = port_names(stage.node->input_ports());
+            }
+          }
+        }
+        require(emitted.size() == 2 && inputs.field_for_input.size() == 2,
+                label + ": the kernel's JoinBundle is found");
+        for (std::size_t i = 0; i < inputs.names.size(); ++i) {
+          require(emitted[inputs.field_for_input[i]] == inputs.names[i],
+                  label + ": each declared input points at its JoinBundle field");
+        }
+        reordered += inputs.field_for_input != std::vector<std::size_t>{0, 1} ? 1 : 0;
+      }
+      require(resolved == (kernel_consumer ? 1 : 0),
+              label + ": only a kernel consumer of the Combine gets field positions");
     }
-    require(fed == 1, "exactly the Combine's consumer records a declared order");
+  }
+  require(reordered > 0, "at least one wiring emits the fields out of declared order");
+}
+
+std::string compile_error(const Graph& app) {
+  try {
+    (void)runtime::compile_public_graph(app, RunOptions{}, std::nullopt);
+  } catch (const std::exception& e) {
+    return e.what();
+  }
+  return "no error";
+}
+
+Graph kernel_consumer_of(const std::string& input) {
+  Graph consumer;
+  consumer.add(nodes::Input(input));
+  consumer.add(std::make_shared<PluginNode>("kernel"));
+  consumer.add(nodes::Output("out"));
+  return consumer;
+}
+
+// A kernel whose Combine input order is unknown is refused when the graph is built, before any
+// frame: two Combines into one kernel, and a Combine of a Combine.
+void graph_build_refuses_an_unknown_kernel_input_order() {
+  const std::string reason =
+      "graphs::Combine output can't feed a kernel Node: its declared input order is unknown";
+  Graph a("a");
+  a.add(nodes::Input("a"));
+  Graph b("b");
+  b.add(nodes::Input("b"));
+  Graph c("c");
+  c.add(nodes::Input("c"));
+  Graph d("d");
+  d.add(nodes::Input("d"));
+  {
+    Graph first = graphs::Combine({"a", "b"}, "first", CombinePolicy::ByFrame);
+    Graph second = graphs::Combine({"c", "d"}, "second", CombinePolicy::ByFrame);
+    Graph consumer = kernel_consumer_of("first");
+    Graph app;
+    app.connect(a, first);
+    app.connect(b, first);
+    app.connect(c, second);
+    app.connect(d, second);
+    app.connect(first, consumer);
+    app.connect(second, consumer);
+    const std::string error = compile_error(app);
+    require(error.find(reason) != std::string::npos,
+            "graph build refuses a kernel fed by two Combines, got: " + error);
+  }
+  {
+    Graph inner = graphs::Combine({"a", "b"}, "inner", CombinePolicy::ByFrame);
+    Graph outer = graphs::Combine({"inner", "c"}, "outer", CombinePolicy::ByFrame);
+    Graph consumer = kernel_consumer_of("outer");
+    Graph app;
+    app.connect(a, inner);
+    app.connect(b, inner);
+    app.connect(inner, outer);
+    app.connect(c, outer);
+    app.connect(outer, consumer);
+    const std::string error = compile_error(app);
+    require(error.find(reason) != std::string::npos,
+            "graph build refuses a kernel fed by a Combine of a Combine, got: " + error);
   }
 }
 
@@ -297,7 +408,8 @@ int main() {
     a_kernel_segment_takes_the_fields_tensors_in_field_order();
     a_combine_feeds_a_kernel_in_its_declared_order();
     gst_init_once();
-    the_plan_keeps_the_declared_combine_order();
+    graph_build_resolves_the_kernel_input_positions();
+    graph_build_refuses_an_unknown_kernel_input_order();
     other_inputs_are_unchanged();
   } catch (const std::exception& e) {
     return fail_test(e.what());

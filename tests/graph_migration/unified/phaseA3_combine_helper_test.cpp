@@ -143,7 +143,7 @@ RUN_TEST("graph_migration_phaseA3_combine_helper_test", [] {
 
   {
     // Connected producers: the Bundle's fields follow the connect order, not the Combine's input
-    // list. A kernel consumer reads the input list's order instead (EdgeRouter).
+    // list. A kernel consumer reads the input list's order, resolved at graph build.
     simaai::neat::Graph left("left");
     left.add(simaai::neat::nodes::Input("left"));
     simaai::neat::Graph right("right");

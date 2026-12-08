@@ -489,7 +489,7 @@ Plain language:
 - `ByFrame` means “give me left and right samples with the same frame number.”
 - `ByPts` means “give me samples with the same media timestamp.”
 
-With `ByFrame` or `ByPts`, the combined output is a Bundle with one field per input. Its field order comes from how the graph is wired and can differ from the input list. When the output feeds a kernel Node, such as `SimaVoxelize` or `SimaBEVPool`, the kernel receives the fields' tensors as one tensor set in the order of the `Combine` input list, because kernels read their inputs by position. Give the kernel's graph an explicit tensor-set `Input`, because the `Combine` output describes only its first field. Feed a kernel from a single `Combine`: a `Combine` of `Combine` outputs is refused. Other consumers receive the Bundle.
+With `ByFrame` or `ByPts`, the combined output is a Bundle with one field per input. Its field order comes from how the graph is wired and can differ from the input list. When the output feeds a kernel Node, such as `SimaVoxelize` or `SimaBEVPool`, the kernel receives the fields' tensors as one tensor set in the order of the `Combine` input list, because kernels read their inputs by position. Give the kernel's graph an explicit tensor-set `Input`, because the `Combine` output describes only its first field. Feed a kernel from a single `Combine`: building the graph fails for a kernel fed by two `Combine` outputs or by a `Combine` of `Combine` outputs. Other consumers receive the Bundle.
 
 Example:
 

@@ -339,43 +339,40 @@ void apply_link_stream_id(const ExecutionGraphRuntime& runtime, std::size_t edge
   }
 }
 
-// A kernel reads its inputs by position: a Combine's fields in its declared order, any other
-// Bundle in field order (tensors_from_sample keeps each Tensor field's route metadata).
+// A kernel reads its inputs by position: a Combine's fields through the positions resolved at
+// graph build, any other Bundle in field order. tensors_from_sample keeps each Tensor field's
+// route metadata and the frame's own tensor handles.
 bool flatten_bundle_into_tensor_set(simaai::neat::Sample& sample,
-                                    const std::optional<std::vector<std::string>>& combine_order,
+                                    const std::optional<CombineKernelInputs>& combine,
                                     std::string* err) {
   if (sample.kind != SampleKind::Bundle) {
     return true;
   }
-  if (combine_order) {
+  TensorList tensors;
+  if (combine) {
     const auto refuse = [&](const std::string& reason) {
       *err = "EdgeRouter: graphs::Combine output can't feed a kernel Node: " + reason;
       return false;
     };
-    if (combine_order->empty()) {
-      return refuse("its declared input order is unknown; feed the kernel from one Combine");
-    }
-    if (sample.fields.size() != combine_order->size()) {
-      return refuse("expected " + std::to_string(combine_order->size()) + " fields, got " +
+    const auto& field_for_input = combine->field_for_input;
+    if (sample.fields.size() != field_for_input.size()) {
+      return refuse("expected " + std::to_string(field_for_input.size()) + " fields, got " +
                     std::to_string(sample.fields.size()));
     }
-    std::vector<simaai::neat::Sample> ordered;
-    ordered.reserve(sample.fields.size());
-    for (const auto& name : *combine_order) {
-      const auto field =
-          std::find_if(sample.fields.begin(), sample.fields.end(),
-                       [&](const simaai::neat::Sample& f) { return f.stream_label == name; });
-      if (field == sample.fields.end()) {
-        return refuse("no field for input '" + name + "'");
+    for (std::size_t input = 0; input < field_for_input.size(); ++input) {
+      const simaai::neat::Sample& field = sample.fields[field_for_input[input]];
+      if (field.kind == SampleKind::Bundle) {
+        return refuse("input '" + combine->names[input] +
+                      "' is itself a Combine; join all inputs in one Combine");
       }
-      if (field->kind == SampleKind::Bundle) {
-        return refuse("input '" + name + "' is itself a Combine; join all inputs in one Combine");
-      }
-      ordered.push_back(std::move(*field));
+      TensorList field_tensors =
+          simaai::neat::tensors_from_sample(field, /*require_nonempty=*/false);
+      tensors.insert(tensors.end(), std::make_move_iterator(field_tensors.begin()),
+                     std::make_move_iterator(field_tensors.end()));
     }
-    sample.fields = std::move(ordered);
+  } else {
+    tensors = simaai::neat::tensors_from_sample(sample, /*require_nonempty=*/false);
   }
-  TensorList tensors = simaai::neat::tensors_from_sample(sample, /*require_nonempty=*/false);
   if (tensors.empty()) {
     return true;
   }
@@ -1164,7 +1161,7 @@ bool EdgeRouter::dispatch_to_target(const DownstreamTarget& target, Sample&& sam
     // Before the lazy build: the segment compiles from, and runs on, the same tensor set.
     if (std::string flatten_err;
         pipe.transport.flattens_bundle_input &&
-        !flatten_bundle_into_tensor_set(sample, pipe.seg.combine_input_order, &flatten_err)) {
+        !flatten_bundle_into_tensor_set(sample, pipe.seg.combine_kernel_inputs, &flatten_err)) {
       pipeline_internal::release_realtime_frame_credits(realtime_credits,
                                                         "pipeline-input-combine-order");
       request_stop(callbacks, flatten_err);

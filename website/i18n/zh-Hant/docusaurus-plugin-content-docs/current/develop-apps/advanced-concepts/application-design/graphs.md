@@ -473,7 +473,7 @@ right --/
 - `ByFrame` 表示「給我具有相同畫面編號的左右樣本」。
 - `ByPts` 表示「給我具有相同媒體時間戳的樣本」。
 
-使用 `ByFrame` 或 `ByPts` 時，合併後的輸出是一個 Bundle，每個輸入對應一個欄位。欄位順序取決於圖的連接方式，可能與輸入清單不同。當輸出連接到核心 Node（例如 `SimaVoxelize` 或 `SimaBEVPool`）時，由於核心依位置讀取輸入，核心會依 `Combine` 輸入清單的順序，把各欄位的張量當成一個張量集合接收。由於 `Combine` 的輸出只描述第一個欄位，請在核心的圖中放置明確的張量集合 `Input`。請以單一 `Combine` 提供核心的輸入：由其他 `Combine` 輸出再 `Combine` 而成的輸入會被拒絕。其他接收端則收到 Bundle。
+使用 `ByFrame` 或 `ByPts` 時，合併後的輸出是一個 Bundle，每個輸入對應一個欄位。欄位順序取決於圖的連接方式，可能與輸入清單不同。當輸出連接到核心 Node（例如 `SimaVoxelize` 或 `SimaBEVPool`）時，由於核心依位置讀取輸入，核心會依 `Combine` 輸入清單的順序，把各欄位的張量當成一個張量集合接收。由於 `Combine` 的輸出只描述第一個欄位，請在核心的圖中放置明確的張量集合 `Input`。請以單一 `Combine` 提供核心的輸入：若核心的輸入來自兩個 `Combine` 的輸出，或由其他 `Combine` 輸出再 `Combine` 而成，建構圖時就會失敗。其他接收端則收到 Bundle。
 
 範例：
 
