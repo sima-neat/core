@@ -100,7 +100,6 @@ def test_bev_pool_plan_options_and_node():
 def test_bev_pool_options_and_node():
   opt = pyneat.SimaBEVPoolOptions()
   assert opt.input_storage == pyneat.SimaBEVPoolStorage.ChannelsLast
-  assert opt.output_storage == pyneat.SimaBEVPoolStorage.ChannelsLast
   assert opt.output_dtype == pyneat.TensorDType.Int8
   # Auto: the plan's own format, else V2.
   assert opt.plan_format == pyneat.SimaBEVPoolPlanFormat.Auto
@@ -111,8 +110,10 @@ def test_bev_pool_options_and_node():
   assert opt.plan_format == pyneat.SimaBEVPoolPlanFormat.V1
   opt.plan_format = pyneat.SimaBEVPoolPlanFormat.Auto
   assert opt.plan_format == pyneat.SimaBEVPoolPlanFormat.Auto
-  opt.output_storage = pyneat.SimaBEVPoolStorage.Contiguous
+  opt.input_storage = pyneat.SimaBEVPoolStorage.Contiguous
   assert list(opt.cells) == [256, 256, 1]
+  assert opt.input_storage == pyneat.SimaBEVPoolStorage.Contiguous
+  assert not hasattr(opt, "output_storage")
   assert pyneat.nodes.sima_bev_pool(opt).kind() == "SimaBEVPool"
   opt.output_dtype = pyneat.TensorDType.Float32
   with pytest.raises(ValueError, match="output_dtype"):

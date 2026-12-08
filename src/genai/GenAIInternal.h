@@ -5,6 +5,7 @@
 
 #include <filesystem>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -14,10 +15,15 @@ class FileProvider;
 
 namespace simaai::neat::genai::internal {
 
+struct KVCacheBusyError : std::logic_error {
+  using std::logic_error::logic_error;
+};
+
 struct ModelLoadContext {
   ModelDirectoryInfo info;
   std::shared_ptr<simaai::llima::FileProvider> files;
   std::shared_ptr<simaai::llima::FileProvider> draft_files;
+  GenAIModelOptions options;
 };
 
 ModelLoadContext local_model_context(const std::filesystem::path& root);
