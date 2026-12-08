@@ -290,8 +290,10 @@ roi_tensors = pyneat.stages.preproc(
 | 변환 컨트롤은 | `normalize`, `aspect_ratio`, `tessellate`, `dynamic_input_dims`, `channel_mean`, `channel_stddev`를 포함합니다. |
 | 형식은 | `input_img_type`, `output_img_type`, `output_dtype`, `scaling_type`, `padding_type`, `pad_value` 입니다. |
 | 양자화 | `q_zp`, `q_scale` |
-| 런타임 연결: | 그래프 이름: `graph_name`, 노드 이름: `node_name`, 요소 이름: `element_name`, CPU: `cpu`, 다음 CPU: `next_cpu`, 상위 이름: `upstream_name`, 그래프 입력 이름: `graph_input_name` |
+| 런타임 연결: | 그래프 이름: `graph_name`, 노드 이름: `node_name`, 요소 이름: `element_name`, CPU: `cpu`, 상위 이름: `upstream_name`, 그래프 입력 이름: `graph_input_name` |
 | 고급 버퍼 제어 | `single_output_handoff`, `num_buffers`, `num_buffers_model`, `num_buffers_locked`, `model_managed_contract` |
+
+PyNeat에서 `PreprocOptions.next_cpu` 설정은 0.7에서 사용 중단 예정입니다. Core가 출력 메모리를 결정할 수 있도록 이 필드를 설정하지 마세요.
 
 ## 메타데이터 및 BoxDecode
 

@@ -84,11 +84,13 @@ struct PreprocOptions {
   std::string padding_type = "CENTER";   ///< Letterbox padding mode (`"CENTER"`, `"TOPLEFT"`).
   int pad_value = 0;                     ///< Raw image-space letterbox pad fill value.
 
-  std::string graph_name = "preproc";      ///< CVU graph name in the kernel config.
-  std::string node_name = "preproc";       ///< CVU node name in the kernel config.
-  std::string element_name;                ///< Optional GStreamer element name.
-  std::string cpu = "CVU";                 ///< CPU/accelerator this stage runs on.
-  std::string next_cpu = "CVU";            ///< CPU/accelerator the downstream stage runs on.
+  std::string graph_name = "preproc"; ///< CVU graph name in the kernel config.
+  std::string node_name = "preproc";  ///< CVU node name in the kernel config.
+  std::string element_name;           ///< Optional GStreamer element name.
+  std::string cpu = "CVU";            ///< CPU/accelerator this stage runs on.
+  /// Downstream processor (`"CPU"` or `"DSP"`). Legacy `"APU"` and `"CVU"` are planned for
+  /// removal from this option in 1.0.
+  std::string next_cpu = "CVU";
   std::string debug = "EVXX_DBG_DISABLED"; ///< Debug-output flag passed to the CVU kernel.
 
   std::string upstream_name = "decoder";        ///< Name of the upstream element for tag wiring.

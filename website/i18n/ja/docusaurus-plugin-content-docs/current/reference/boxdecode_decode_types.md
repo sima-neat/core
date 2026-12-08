@@ -12,7 +12,7 @@ sidebar_position: 6
 
 ## ランタイムバックエンド
 
-BoxDecode と SuperPoint は、検証済みの Kernels 実行ファイルと `neatkernelrunner` を使います。姿勢推定とセグメンテーションの出力は従来のペイロードレイアウトを保持し、それぞれのタスクに対応する形式タグを持ちます。YOLO26 の回転ボックスには、別のバージョン付き形式を使います。テンソルを直接入力する場合は、デコードを A65 で実行する場合も共有 CMA テンソル（`TensorMemory::EV74`）を使ってください。このメモリの選択は DMA-BUF 転送を提供するものであり、実行ターゲットを指定するものではありません。
+BoxDecode と SuperPoint は、検証済みの Kernels 実行ファイルと `neatkernelrunner` を使います。姿勢推定とセグメンテーションの出力は従来のペイロードレイアウトを保持し、それぞれのタスクに対応する形式タグを持ちます。YOLO26 の回転ボックスには、別のバージョン付き形式を使います。テンソルを直接入力する場合は、デコードを A65 で実行する場合も共有 CMA テンソル（`TensorMemory::DSP`）を使ってください。このメモリの選択は DMA-BUF 転送を提供するものであり、実行ターゲットを指定するものではありません。
 
 RCNN ステージ 1 はカーネルが管理するレベル別 top-K 契約を使います。グローバル NMS の後、モデル面積レベルごとに最大 `top_k` 件を残します。出力は通常の BBOX 形式ではなく、提案用ワイヤ形式です。4 つのグループがあり、それぞれに INT32 の件数と、6 個の FP16 からなる `top_k` 件のレコード（`score, 0, x1, y1, x2, y2`）が含まれます。座標変換では最終シリアライズまで小数の幾何情報を保持します。ステージ 2 の提案入力として使い、`decode_bbox_tensor()` には渡さないでください。従来のプラグインはロードされません。
 
@@ -164,7 +164,7 @@ BoxDecode テンソルは[バージョン付きマスクペイロード](#versio
 
 - **デコーダーの出力。** プロンプトデコーダーは、指定したモデルのマスク数（1、3 または 4）のマスクロジット、マスクごとに 1 つの予測 IoU、EdgeTAM ではさらにオブジェクトスコアをエクスポートします。INT8、BF16、FP32 の出力を受け付けます。コンセプト画像モデルは、検出 `[Q, 6]` とクエリごとのマスクロジットをエクスポートします。
 - **オプション。** プロンプトデコーダー: `top_k` は 0 または 1、`nms_iou_threshold` は 0 のままにしてください。`score_threshold` は 1 未満である必要があり、それ以外の点では無視されます。`num_classes` はマスク数または 0 です。コンセプト画像モデル: `top_k` を 1..Q に設定します。
-- **画像のジオメトリ。** キャンバス、元画像サイズ、リサイズは、デコーダー入力の `tensor.semantic.preprocess` から取得し、表と一致している必要があります。一致しない場合、構築は変更すべき設定を示して失敗します。エンコーダーの出力は `.cvu()` でデコーダーに渡し、プロンプトデコーダーは `build(inputs)` または `execution_plan(inputs)` で入力から構築してください。コンセプト画像モデルのテンソルルートでは、その画素テンソルにこれらの情報を付けてください。
+- **画像のジオメトリ。** キャンバス、元画像サイズ、リサイズは、デコーダー入力の `tensor.semantic.preprocess` から取得し、表と一致している必要があります。一致しない場合、構築は変更すべき設定を示して失敗します。エンコーダーの出力は `.dsp()` でデコーダーに渡し、プロンプトデコーダーは `build(inputs)` または `execution_plan(inputs)` で入力から構築してください。コンセプト画像モデルのテンソルルートでは、その画素テンソルにこれらの情報を付けてください。
 - **一度だけリサイズされた画像全体。** リサイズ前のクロップや ROI は拒否されます。デコーダーが再現しないスケール後のサイズも同様です。MobileSAM では、単独の `Preproc` ノードではなく、画像を前処理する Model で `resize.placement=TopLeft` を指定してレターボックス処理してください。こちらは Segment Anything と同じように丸めます。自分で付ける情報には、アフィン変換を含めてください。`affine_m00` = 元の幅 / スケール後の幅、`affine_m11` = 元の高さ / スケール後の高さです。
 - **ランナーごとに 1 つの画像サイズ。** マスクは元画像サイズを持つため、構築されたランナーは 1 つのサイズにのみ対応します。`Model::run` は新しいサイズに対して別のランナーを構築します。ストリーミンググラフは、異なるサイズのフレームを拒否します。
 
@@ -186,8 +186,8 @@ options.multimask_output = False  # a box prompt; keep True for one click
 decoder = pyneat.Model("/path/to/mobile_sam_prompt_decoder_mpk.tar.gz", options)
 
 embeddings = encoder.run([image])[0]
-# .cvu() keeps the encoder's preprocess metadata on the embeddings.
-outputs = decoder.run([embeddings.cvu(), point_encoding, point_types])
+# .dsp() keeps the encoder's preprocess metadata on the embeddings.
+outputs = decoder.run([embeddings.dsp(), point_encoding, point_types])
 result = pyneat.decode_segmentation(outputs)[0]
 box = result.boxes.to_numpy()[0]  # x1, y1, x2, y2, IoU, mask index
 mask = result.masks.to_numpy()[0]  # uint8 [H, W], 0 or 255

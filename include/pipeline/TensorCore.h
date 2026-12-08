@@ -17,7 +17,7 @@
  *   - `Plane` — per-plane info for composite formats (NV12 = Y + UV, I420 = Y + U + V).
  *   - `Semantic` — discriminated union of "what this tensor means" (image, audio, tess, etc.).
  *   - `TensorRouteMeta` — routing metadata used by multi-output models.
- *   - `Device` / `DeviceType` — where the tensor lives (CPU/CVU/MLA/APU).
+ *   - `Device` / `DeviceType` — where the tensor lives (CPU, DSP, or MLA).
  *
  * @see "Tensors: hiding the memory mess" (§0.10 of the design deep dive)
  * @see TensorTypes.h for dtype/layout/axis-semantic enums
@@ -47,19 +47,23 @@ namespace simaai::neat {
 /**
  * @brief Where a tensor's data lives — which processor can read it directly.
  *
- * The Modalix's heterogeneous compute is reflected here. CPU is the host A65; SIMA_CVU is the
- * EV74 vector processor's accessible memory; SIMA_MLA is the ML accelerator's scratchpad;
- * SIMA_APU is the audio processing unit. Tensors with the same buffer can sometimes be
- * accessed from multiple devices (zero-copy via unified IOMMU); other times an explicit
- * transfer is required.
+ * CPU is the host Cortex-A65. DSP identifies memory accessible to the EV74 DSP.
+ * MLA identifies memory accessible to the machine learning accelerator. Some buffers
+ * can be accessed by multiple devices without a transfer.
  * @ingroup tensors
  */
 enum class DeviceType {
-  CPU = 0,  ///< Host A65 (general-purpose CPU).
-  SIMA_APU, ///< Audio Processing Unit.
-  SIMA_CVU, ///< Compute/Vector Unit (EV74).
-  SIMA_MLA, ///< Machine Learning Accelerator.
-  UNKNOWN,  ///< Placement not specified.
+  CPU = 0,     ///< Host CPU (Arm Cortex-A65).
+  DSP = 2,     ///< Memory accessible to the DSP (EV74).
+  MLA = 3,     ///< Memory accessible to the machine learning accelerator.
+  UNKNOWN = 4, ///< Placement not specified.
+  /// Legacy application-processor device value.
+  SIMA_APU [[deprecated("Use DeviceType::CPU. This name will be removed in a future release.")]] =
+      1,
+  SIMA_CVU [[deprecated("Use DeviceType::DSP. This name will be removed in a future release.")]] =
+      DSP,
+  SIMA_MLA [[deprecated("Use DeviceType::MLA. This name will be removed in a future release.")]] =
+      MLA,
 };
 
 /// Device descriptor: type + numeric ID (for multi-device boards).
@@ -91,17 +95,18 @@ enum class StorageKind {
 /**
  * @brief Placement for Tensor creators that materialize owned storage.
  *
- * The default for new owning creators is EV74: DDR allocated from the SiMa
- * allocator in the EV74-addressable window (not EV74 VCCM).  Use CPU for
+ * Owning creators default to DSP placement in DSP-accessible DDR/CMA. Use CPU for
  * ordinary malloc-backed host tensors, or MLA for DMS0-backed tensors when the
  * runtime allocator is available.
  */
 enum class TensorMemory {
-  EV74 = 0,
-  CPU,
-  MLA,
-  A65,
-  Auto,
+  DSP = 0,
+  CPU = 1,
+  MLA = 2,
+  Auto = 4,
+  EV74 [[deprecated("Use TensorMemory::DSP. This name will be removed in a future release.")]] =
+      DSP,
+  A65 [[deprecated("Use TensorMemory::CPU. This name will be removed in a future release.")]] = 3,
 };
 
 /// Short public alias for memory placement in Tensor/Sample constructors.
@@ -798,9 +803,12 @@ struct Tensor {
   Tensor to(Device target) const;
   /// Return this tensor on the host CPU, copying if necessary.
   Tensor cpu() const;
-  /// Return this tensor on the CVU (EV74), copying if necessary.
+  /// Return this tensor in DSP-accessible memory, copying if necessary.
+  Tensor dsp() const;
+  /// @deprecated Use dsp().
+  [[deprecated("Use Tensor::dsp(). This method will be removed in a future release.")]]
   Tensor cvu() const;
-  /// Return this tensor on the MLA; pass `force=true` to always copy.
+  /// Return an MLA-accessible tensor. Pass `force=true` to require MLA storage.
   Tensor mla(bool force = false) const;
   /// Return a CPU copy if not already on CPU; otherwise return `*this`.
   Tensor to_cpu_if_needed() const;
@@ -861,11 +869,10 @@ struct Tensor {
 
 #if defined(SIMA_WITH_OPENCV)
   /// Construct a Tensor wrapping a `cv::Mat` as CPU-backed storage.
-  /// @deprecated Use the TensorMemory overload. The default from_cv_mat(mat, fmt)
-  ///             now creates an EV74-placed tensor; pass TensorMemory::CPU/A65
-  ///             explicitly when CPU placement is intended.
-  [[deprecated("Use Tensor::from_cv_mat(mat, fmt, TensorMemory::EV74/CPU/MLA); "
-               "Tensor::from_cv_mat(mat, fmt) defaults to EV74 placement.")]] static Tensor
+  /// @deprecated Use the TensorMemory overload. The two-argument overload uses DSP placement.
+  ///             Pass TensorMemory::CPU explicitly for CPU placement.
+  [[deprecated("Use Tensor::from_cv_mat(mat, fmt, TensorMemory::DSP/CPU/MLA); "
+               "Tensor::from_cv_mat(mat, fmt) defaults to DSP placement.")]] static Tensor
   from_cv_mat(const cv::Mat& mat, ImageSpec::PixelFormat fmt, bool read_only);
   /// Construct a Tensor wrapping a `cv::Mat` as a zero-copy CPU view.
   static Tensor from_cv_mat_view(const cv::Mat& mat,
@@ -874,7 +881,7 @@ struct Tensor {
   /// Construct a Tensor from a `cv::Mat` in the requested memory placement.
   static Tensor from_cv_mat(const cv::Mat& mat,
                             ImageSpec::PixelFormat fmt = ImageSpec::PixelFormat::BGR,
-                            TensorMemory memory = TensorMemory::EV74);
+                            TensorMemory memory = TensorMemory::DSP);
   /// Construct a Tensor from a `cv::Mat` in the requested memory placement.
   static Tensor from_cv_mat(const cv::Mat& mat, TensorMemory memory);
   /// Map this tensor as a `cv::Mat` view in `desired` format; nullopt if conversion needed.
@@ -923,17 +930,17 @@ private:
 
 public:
   static Tensor from_vector(const std::vector<float>& data, std::vector<int64_t> shape,
-                            TensorMemory memory = TensorMemory::EV74);
+                            TensorMemory memory = TensorMemory::DSP);
   static Tensor from_vector(const std::vector<uint8_t>& data, std::vector<int64_t> shape,
-                            TensorMemory memory = TensorMemory::EV74);
+                            TensorMemory memory = TensorMemory::DSP);
   static Tensor from_vector(const std::vector<int8_t>& data, std::vector<int64_t> shape,
-                            TensorMemory memory = TensorMemory::EV74);
+                            TensorMemory memory = TensorMemory::DSP);
   static Tensor from_vector(const std::vector<uint16_t>& data, std::vector<int64_t> shape,
-                            TensorMemory memory = TensorMemory::EV74);
+                            TensorMemory memory = TensorMemory::DSP);
   static Tensor from_vector(const std::vector<int16_t>& data, std::vector<int64_t> shape,
-                            TensorMemory memory = TensorMemory::EV74);
+                            TensorMemory memory = TensorMemory::DSP);
   static Tensor from_vector(const std::vector<int32_t>& data, std::vector<int64_t> shape,
-                            TensorMemory memory = TensorMemory::EV74);
+                            TensorMemory memory = TensorMemory::DSP);
 };
 
 } // namespace simaai::neat
