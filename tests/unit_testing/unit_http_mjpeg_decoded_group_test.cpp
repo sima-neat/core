@@ -351,11 +351,16 @@ int main() {
     require(disabled_caps_spec.fps_num == 30 && disabled_caps_spec.memory == "SimaAI",
             "disabled output_caps should leave decoder output fps and memory unchanged");
 
-    simaai::neat::nodes::groups::HttpMjpegDecodedInputOptions no_fps_opt = opt;
-    no_fps_opt.dec_fps = -1;
-    const Graph no_fps_group = simaai::neat::nodes::groups::HttpMjpegDecodedInput(no_fps_opt);
-    require_not_contains(no_fps_group.describe(), "EncodedCapsFixup",
-                         "HTTP MJPEG group without dec_fps should not insert caps fixup");
+    // HTTP multipart MJPEG has no frame rate of its own. Url-only options must be refused by
+    // name instead of failing later at the decoder with misconfig.media_caps.
+    simaai::neat::nodes::groups::HttpMjpegDecodedInputOptions no_fps_opt;
+    no_fps_opt.url = "http://example.local/mjpeg";
+    require_throws_with(
+        [&]() { (void)simaai::neat::nodes::groups::HttpMjpegDecodedInput(no_fps_opt); },
+        "source_fps is required", "HTTP MJPEG group with only url");
+    // The header-capture path builds and decodes without a declared rate.
+    no_fps_opt.header_capture.headers = {"Image-Index"};
+    (void)simaai::neat::nodes::groups::HttpMjpegDecodedInput(no_fps_opt);
 
     opt.insert_queue = false;
     const Graph no_queue_group = simaai::neat::nodes::groups::HttpMjpegDecodedInput(opt);
@@ -401,7 +406,9 @@ int main() {
       base.multipart_boundary = "frame";
 
       // Capture disabled must reproduce the pre-existing topology exactly.
-      const Graph disabled = simaai::neat::nodes::groups::HttpMjpegDecodedInput(base);
+      simaai::neat::nodes::groups::HttpMjpegDecodedInputOptions disabled_opt = base;
+      disabled_opt.source_fps = 25;
+      const Graph disabled = simaai::neat::nodes::groups::HttpMjpegDecodedInput(disabled_opt);
       const std::string disabled_text = disabled.describe();
       require_contains(disabled_text, "MultipartJpegDemux",
                        "capture-disabled group should keep MultipartJpegDemux");
