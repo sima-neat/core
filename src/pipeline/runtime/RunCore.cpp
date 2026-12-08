@@ -1615,7 +1615,8 @@ GraphSinkQueue::Delivery RunCore::graph_sink_delivery(graph::NodeId sink) const 
 
 void RunCore::graph_finish_sink_pull(Sample& sample, GraphSinkQueue::Delivery delivery) {
   pipeline_internal::release_realtime_frame_credits_for_sample(sample, "graph-sink-pull");
-  if (delivery == GraphSinkQueue::Delivery::Owned && run_internal::sample_needs_owned_copy(sample)) {
+  if (delivery == GraphSinkQueue::Delivery::Owned &&
+      run_internal::sample_needs_owned_copy(sample)) {
     pipeline_internal::materialize_owned_output(sample);
   }
 }

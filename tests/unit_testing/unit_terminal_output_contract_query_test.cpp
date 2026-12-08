@@ -179,11 +179,11 @@ void linear_output_selects_by_name_or_slot() {
   CastOptions producer;
   producer.element_name = "terminal_multi";
   for (const std::string label : {"head1", "1", ""}) {
-    const std::vector<std::shared_ptr<Node>> nodes{
-        nodes::Cast(producer), nodes::Output(label)};
+    const std::vector<std::shared_ptr<Node>> nodes{nodes::Cast(producer), nodes::Output(label)};
     const auto endpoint = session_build_public_output_endpoint_selector(nodes);
     std::string err;
-    const auto output = build_public_terminal_output_override_with_fallback(manifest, endpoint, &err);
+    const auto output =
+        build_public_terminal_output_override_with_fallback(manifest, endpoint, &err);
     assert(output.has_value() && err.empty());
     if (label.empty()) {
       assert(output->outputs.size() == 2U);

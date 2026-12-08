@@ -67,7 +67,8 @@ public:
 
   explicit GraphSinkQueue(std::size_t capacity = 0, const OutputOptions* output_options = nullptr,
                           Delivery delivery = Delivery::PreserveDmaBuf)
-      : BlockingQueue(capacity), delivery_(delivery), has_output_options_(output_options != nullptr),
+      : BlockingQueue(capacity), delivery_(delivery),
+        has_output_options_(output_options != nullptr),
         output_options_(output_options ? *output_options : OutputOptions{}) {}
 
   Delivery delivery() const noexcept {

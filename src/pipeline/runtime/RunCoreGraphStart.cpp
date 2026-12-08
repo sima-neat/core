@@ -258,7 +258,8 @@ EdgeRouterCallbacks make_edge_router_callbacks(const std::shared_ptr<RunCore>& c
                                      std::size_t qsize, std::size_t diag_id) {
     if (delivery != GraphSinkQueue::Delivery::Retain) {
       simaai::neat::graph::maybe_force_copy_for_backpressure(
-          sample, qsize, "sink_queue", diag_id, delivery == GraphSinkQueue::Delivery::PreserveDmaBuf);
+          sample, qsize, "sink_queue", diag_id,
+          delivery == GraphSinkQueue::Delivery::PreserveDmaBuf);
     }
   };
   callbacks.request_stop = [core](const std::string& err) { core->graph_request_stop(err); };
@@ -675,9 +676,10 @@ void build_adjacency_and_sinks(const std::shared_ptr<RunCore>& core) {
   using Delivery = GraphSinkQueue::Delivery;
   const auto& run_options = core->graph_options.pipeline;
   auto loan_options = session_build_make_stream_options(run_options, core->mode);
-  const auto default_delivery = loan_options.preserve_framework_output
-                                    ? Delivery::PreserveDmaBuf
-                                    : (loan_options.copy_output ? Delivery::Owned : Delivery::Retain);
+  const auto default_delivery =
+      loan_options.preserve_framework_output
+          ? Delivery::PreserveDmaBuf
+          : (loan_options.copy_output ? Delivery::Owned : Delivery::Retain);
   for (NodeId id = 0; id < has_out.size(); ++id) {
     if (!has_out[id]) {
       const auto encoded = fused_encoded_output_options.find(id);
@@ -703,9 +705,9 @@ void build_adjacency_and_sinks(const std::shared_ptr<RunCore>& core) {
           delivery = Delivery::Retain;
           // Owned siblings keep their delivery policy even when this sink enables the gate.
           if (loan_options.holder_loan_credits == 0) {
-            loan_options = session_build_make_stream_options(
-                run_options, core->mode, OutputPlacement::DSP,
-                output ? output->user_label() : std::string{});
+            loan_options =
+                session_build_make_stream_options(run_options, core->mode, OutputPlacement::DSP,
+                                                  output ? output->user_label() : std::string{});
           }
         }
       }

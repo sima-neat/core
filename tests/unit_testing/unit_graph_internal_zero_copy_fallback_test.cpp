@@ -1260,9 +1260,9 @@ void require_owned_sibling_bypasses_dsp_loan_gate() {
   start.graph_options = runtime::graph_runtime_options_from_run_options(start.run_options);
   auto core = runtime::RunCore::start(std::move(plan), std::move(start));
   const auto enqueue = [&](graph::NodeId sink, int frame_id) {
-    require(core->graph_execution().sinks.at(sink)->try_push(
-                {make_legacy_device_gst_sample(frame_id)}),
-            "fixture could not queue a distinct device holder");
+    require(
+        core->graph_execution().sinks.at(sink)->try_push({make_legacy_device_gst_sample(frame_id)}),
+        "fixture could not queue a distinct device holder");
   };
 
   require(core->holder_loan_gate && core->holder_loan_gate->credit_limit() == 3,
