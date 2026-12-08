@@ -1344,6 +1344,10 @@ void start_pipeline_push_thread(const std::shared_ptr<RunCore>& core, std::size_
         release_input_realtime_credits("pipeline-input-push-failed");
         core->graph_request_stop(error);
         return;
+      } catch (const std::exception& error) {
+        release_input_realtime_credits("pipeline-input-push-failed");
+        core->graph_request_stop(error.what());
+        return;
       }
       pipe.transport.telemetry.push_thread_push_samples_calls.fetch_add(1,
                                                                         std::memory_order_relaxed);
