@@ -171,6 +171,10 @@ BenchmarkReport build_benchmark_report_from_measurements(const MeasureReport& la
 TensorSpec resolve_benchmark_input_spec(TensorSpec spec, const ResolvedPreprocessPlan& plan,
                                         const BenchmarkOptions& options);
 
+// Synthetic benchmark inputs for already resolved input specs, in spec order, placed on the
+// device. Shared by Model::benchmark and contract tests.
+TensorList make_synthetic_benchmark_tensors(const std::vector<TensorSpec>& resolved_specs);
+
 // A provided source image supplies its own geometry; reject an original size that disagrees.
 void require_provided_source_geometry(const Tensor& tensor, const ResolvedPreprocessPlan& plan,
                                       const BenchmarkOptions& options);

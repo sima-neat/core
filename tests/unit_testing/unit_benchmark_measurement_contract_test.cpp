@@ -13,9 +13,14 @@
 #include "pipeline/Graph.h"
 #include "pipeline/NeatError.h"
 #include "pipeline/Run.h"
+#include "pipeline/internal/TensorBufferEnvelope.h"
+#include "support/cold_contract_gst_init.h"
 #include "test_main.h"
 #include "perf/process_cpu_metrics.h"
 #include "test_utils.h"
+
+#include <gst/allocators/gstdmabuf.h>
+#include <gst/gst.h>
 
 #include <algorithm>
 #include <chrono>
@@ -252,6 +257,48 @@ void synthetic_benchmark_rejects_planar_images() {
   internal::validate_synthetic_benchmark_image_format(spec);
 }
 
+// Spec errors for a model beyond the memory-slot limit surface before any device allocation, in
+// spec order, and an unrepresentable total is rejected instead of wrapping.
+void many_synthetic_inputs_validate_specs_before_allocating() {
+  using namespace simaai::neat;
+  const std::size_t count = gst_buffer_get_max_memory() + 1;
+  const auto valid_specs = [&](std::int64_t elements) {
+    std::vector<TensorSpec> specs(count);
+    for (TensorSpec& spec : specs) {
+      spec.shape = {elements};
+      spec.dtypes = {TensorDType::UInt8};
+    }
+    return specs;
+  };
+  const auto error_of = [](const std::vector<TensorSpec>& specs) {
+    try {
+      internal::make_synthetic_benchmark_tensors(specs);
+    } catch (const std::runtime_error& error) {
+      return std::string(error.what());
+    }
+    return std::string();
+  };
+
+  std::vector<TensorSpec> specs = valid_specs(8);
+  specs[count / 2].shape.clear();
+  require(error_of(specs).find("input_specs() entry has empty shape") != std::string::npos,
+          "an empty shape in the middle of the inputs must be rejected");
+
+  specs = valid_specs(8);
+  specs[1].shape = {0};
+  specs[count - 1].dtypes.clear();
+  require(error_of(specs).find("must provide concrete dimensions") != std::string::npos,
+          "the earlier invalid spec must be the one reported");
+
+  specs = valid_specs(std::int64_t{1} << 60);
+  require(error_of(specs).find("synthetic input byte size is too large") != std::string::npos,
+          "an unrepresentable total byte size must be rejected");
+
+  specs[2].shape.clear();
+  require(error_of(specs).find("input_specs() entry has empty shape") != std::string::npos,
+          "an invalid spec must be reported before the total size is checked");
+}
+
 simaai::neat::BenchmarkOptions make_benchmark_source_options(int width, int height) {
   simaai::neat::BenchmarkOptions options;
   options.original_width = width;
@@ -296,6 +343,97 @@ std::string input_shape_error(const std::function<void()>& check) {
 
 bool contains(const std::string& text, const std::string& needle) {
   return text.find(needle) != std::string::npos;
+}
+
+// A model with more inputs than GStreamer's memory-slot limit must still push as one device
+// memory, so the synthetic inputs are views of a single allocation.
+void synthetic_inputs_beyond_the_memory_slot_limit_share_one_device_allocation() {
+  using namespace simaai::neat;
+  sima_test::initialize_cold_contract_gstreamer();
+
+  constexpr std::int64_t kSlotAlignment = 4096;
+  const std::size_t slot_limit = gst_buffer_get_max_memory();
+  // Mixed dtypes and small sizes, none of which fills a slot.
+  const auto make_specs = [](std::size_t count) {
+    const TensorDType dtypes[] = {TensorDType::BFloat16, TensorDType::UInt8, TensorDType::Float32};
+    std::vector<TensorSpec> specs(count);
+    for (std::size_t i = 0; i < count; ++i) {
+      specs[i].shape = {static_cast<std::int64_t>(3 + (i * 5) % 11)};
+      specs[i].dtypes = {dtypes[i % 3]};
+    }
+    return specs;
+  };
+
+  const std::vector<TensorSpec> specs = make_specs(slot_limit + 1);
+  const TensorList tensors = internal::make_synthetic_benchmark_tensors(specs);
+  require(tensors.size() == specs.size(), "synthetic inputs must keep one tensor per spec");
+
+  Sample input = sample_from_tensors(tensors);
+  input.payload_type = PayloadType::Tensor;
+  input.media_type = "application/vnd.simaai.tensor";
+  std::string detail;
+  const std::shared_ptr<void> envelope =
+      pipeline_internal::sample_to_gst_envelope_holder(input, &detail, /*allow_zero_copy=*/true);
+  require(envelope != nullptr, "synthetic inputs must fit one tensor-set envelope: " + detail);
+  auto* sample = static_cast<GstSample*>(envelope.get());
+  GstBuffer* buffer = GST_IS_SAMPLE(sample) ? gst_sample_get_buffer(sample) : nullptr;
+  require(buffer != nullptr && gst_buffer_n_memory(buffer) == 1U,
+          "synthetic inputs must travel as exactly one memory");
+  GstMemory* memory = gst_buffer_peek_memory(buffer, 0U);
+  require(gst_is_dmabuf_memory(memory), "synthetic inputs must travel as DMA-BUF memory");
+  const auto& holder = tensors.front().storage->holder;
+  auto* shared_sample = static_cast<GstSample*>(holder.get());
+  require(memory == gst_buffer_peek_memory(gst_sample_get_buffer(shared_sample), 0U),
+          "the envelope must reference the inputs' own memory, not a copy");
+
+  for (const Tensor& tensor : tensors) {
+    require(tensor.storage && tensor.storage->holder == holder,
+            "all synthetic inputs must share one storage holder");
+  }
+
+  std::int64_t previous_end = 0;
+  for (std::size_t i = 0; i < tensors.size(); ++i) {
+    const Tensor& tensor = tensors[i];
+    const std::string label = "synthetic input " + std::to_string(i) + ": ";
+    require(tensor.dtype == specs[i].dtypes.front() && tensor.shape == specs[i].shape,
+            label + "dtype and shape must follow the spec");
+    require(tensor.device.type == DeviceType::SIMA_CVU && !tensor.read_only,
+            label + "must be a writable CVU tensor");
+    require(tensor.byte_offset % kSlotAlignment == 0 &&
+                tensor.route.physical_byte_offset == tensor.byte_offset,
+            label + "must start at an aligned slot, with a matching physical offset");
+    require(tensor.byte_offset >= previous_end, label + "must not overlap the previous slot");
+    previous_end = tensor.byte_offset + static_cast<std::int64_t>(tensor.dense_bytes_tight());
+  }
+
+  // Each view holds its own pattern and every byte between views is zero.
+  const Mapping mapping = tensors.front().storage->map(MapMode::Read);
+  require(mapping.data != nullptr && mapping.size_bytes >= static_cast<std::size_t>(previous_end),
+          "the shared allocation must cover every slot");
+  const auto* bytes = static_cast<const std::uint8_t*>(mapping.data);
+  std::size_t cursor = 0;
+  for (std::size_t i = 0; i < tensors.size(); ++i) {
+    const auto offset = static_cast<std::size_t>(tensors[i].byte_offset);
+    const std::size_t size = tensors[i].dense_bytes_tight();
+    const auto is_zero = [](std::uint8_t value) { return value == 0U; };
+    require(std::all_of(bytes + cursor, bytes + offset, is_zero),
+            "synthetic input " + std::to_string(i) + ": bytes between slots must be zero");
+    bool pattern_matches = true;
+    for (std::size_t j = 0; j < size; ++j) {
+      pattern_matches =
+          pattern_matches && bytes[offset + j] == static_cast<std::uint8_t>((j + i * 17U) & 0xffU);
+    }
+    require(pattern_matches, "synthetic input " + std::to_string(i) + ": unexpected contents");
+    cursor = offset + size;
+  }
+
+  // Up to the limit every input keeps its own allocation.
+  const TensorList at_limit = internal::make_synthetic_benchmark_tensors(make_specs(slot_limit));
+  for (std::size_t i = 0; i < at_limit.size(); ++i) {
+    require(at_limit[i].byte_offset == 0 &&
+                (i == 0 || at_limit[i].storage->holder != at_limit[i - 1].storage->holder),
+            "inputs within the slot limit must keep separate allocations at offset 0");
+  }
 }
 
 void provided_image_inputs_need_one_tensor_with_image_format() {
@@ -1121,6 +1259,10 @@ RUN_TEST("unit_benchmark_measurement_contract_test", ([] {
            run_case("benchmark_options_api_is_additive", benchmark_options_api_is_additive);
            run_case("synthetic_benchmark_rejects_planar_images",
                     synthetic_benchmark_rejects_planar_images);
+           run_case("many_synthetic_inputs_validate_specs_before_allocating",
+                    many_synthetic_inputs_validate_specs_before_allocating);
+           run_case("synthetic_inputs_beyond_the_memory_slot_limit_share_one_device_allocation",
+                    synthetic_inputs_beyond_the_memory_slot_limit_share_one_device_allocation);
            run_case("provided_image_inputs_need_one_tensor_with_image_format",
                     provided_image_inputs_need_one_tensor_with_image_format);
            run_case("provided_tensor_inputs_match_ingress_contracts",
