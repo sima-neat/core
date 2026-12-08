@@ -50,10 +50,10 @@ struct DataflowCameraRun {
 };
 
 // The frames link behind the decoder (DECISIONS.md 70): its overflow, the one place that decides
-// it. The Queue behind the decoder chooses (dataflow_camera_frames_policy): KeepLatest is DropOldest,
-// the newest frame kept by the flow limit (also without a Queue); Block every frame, the decoder
-// waiting; DropIncoming the waiting frames kept. Neither the Run's policy nor the Output's drop
-// decides it: they keep their own links.
+// it. The Queue behind the decoder chooses (dataflow_camera_frames_policy): KeepLatest is
+// DropOldest, the newest frame kept by the flow limit (also without a Queue); Block every frame,
+// the decoder waiting; DropIncoming the waiting frames kept. Neither the Run's policy nor the
+// Output's drop decides it: they keep their own links.
 pipeline_internal::df::Overflow dataflow_camera_frames_overflow(const DataflowRunConfig& config);
 
 // The camera's Run: connected, the Net compiled, instantiated and started. `stream` is the stream

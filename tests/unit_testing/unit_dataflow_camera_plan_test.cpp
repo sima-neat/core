@@ -97,8 +97,8 @@ public:
     ::close(fd_);
   }
   std::string url() const {
-    return std::string("rtsp://") + kUser + ":" + kPassword + "@127.0.0.1:" +
-           std::to_string(port_) + "/cam";
+    return std::string("rtsp://") + kUser + ":" + kPassword +
+           "@127.0.0.1:" + std::to_string(port_) + "/cam";
   }
   std::string redacted() const {
     return "rtsp://<redacted>@127.0.0.1:" + std::to_string(port_) + "/cam";
@@ -138,10 +138,9 @@ void refused(const std::string& row, Graph g, const std::string& code, const std
             row + ": code " + e.report().error_code + " where " + code + " is expected: " + what);
   }
   require(!what.empty(), row + ": the build was not refused");
-  require_contains(what,
-                   "Graph::build: " + subject + " is not carried by the Dataflow backend: " +
-                       fact + kHint,
-                   row + ": the refusal");
+  require_contains(
+      what, "Graph::build: " + subject + " is not carried by the Dataflow backend: " + fact + kHint,
+      row + ": the refusal");
   for (const std::string& text : {what, report}) {
     require(text.find(kPassword) == std::string::npos && text.find(kUser) == std::string::npos,
             row + ": a credential in: " + text);
@@ -250,8 +249,9 @@ void shape() {
     g.add(nodes::SimaDecode());
     g.add(nodes::Output());
     refused("shape: a decoder fed RTP packets", std::move(g), error_codes::kPipelineShape,
-            "node SimaDecode", "it is fed the camera's RTP packets, with no H264Depacketize in "
-                               "front of it");
+            "node SimaDecode",
+            "it is fed the camera's RTP packets, with no H264Depacketize in "
+            "front of it");
   }
   {
     Graph g;
@@ -354,16 +354,15 @@ void option_rows() {
     g.add(nodes::H264Depacketize());
     g.add(nodes::SimaDecode());
     g.add(nodes::Output());
-    refused("options: a dropping Queue", std::move(g), error_codes::kOptionOutOfRange,
-            "node Queue",
+    refused("options: a dropping Queue", std::move(g), error_codes::kOptionOutOfRange, "node Queue",
             "it drops data (QueueOptions::overflow_policy KeepLatest) in front of the decoder, "
             "and a camera's access units are not dropped one at a time (a lost unit spoils the "
             "frames that follow it)");
   }
   RtspDecodedInputOptions converted = options();
   converted.decoder_raw_output = false;
-  refused("options: decoder_raw_output = false", decoded(converted),
-          error_codes::kOptionOutOfRange, "option SimaDecodeOptions::raw_output = false",
+  refused("options: decoder_raw_output = false", decoded(converted), error_codes::kOptionOutOfRange,
+          "option SimaDecodeOptions::raw_output = false",
           "it converts the decoded frames with GStreamer's videoconvert, " + as_they_are +
               " (set SimaDecodeOptions::raw_output, or RtspDecodedInputOptions::"
               "decoder_raw_output, to true: the default)");
@@ -429,8 +428,7 @@ void accepted() {
   stated.h264_height = 720;
   stated.h264_fps = 30;
   stated.source_fps = 30;
-  carried("accepted: a stated frame size (checked against the stream's)",
-                     decoded(stated));
+  carried("accepted: a stated frame size (checked against the stream's)", decoded(stated));
   {
     Graph g;
     g.add(nodes::RTSPInput(camera().url(), 0, true, false));
@@ -450,15 +448,16 @@ void accepted() {
     g.add(nodes::H264Decode(2, "NV12", {}, /*raw_output=*/true));
     g.add(nodes::Output());
 #pragma GCC diagnostic pop
-    carried("accepted: H264Decode with raw_output = true", std::move(g),
-                       "H264Decode");
+    carried("accepted: H264Decode with raw_output = true", std::move(g), "H264Decode");
   }
   // The Queue behind the decoder, one row per overflow policy: Latest (KeepLatest), every frame
   // (Block, and Auto, which is Block for a Queue), keep waiting (DropIncoming).
   const std::pair<const char*, QueueOptions> frames_queues[] = {
-      {"accepted: a Queue behind the decoder, KeepLatest", QueueOptions{1, OverflowPolicy::KeepLatest}},
+      {"accepted: a Queue behind the decoder, KeepLatest",
+       QueueOptions{1, OverflowPolicy::KeepLatest}},
       {"accepted: a Queue behind the decoder, Block", QueueOptions{}},
-      {"accepted: a Queue behind the decoder, Auto", QueueOptions{std::nullopt, OverflowPolicy::Auto}},
+      {"accepted: a Queue behind the decoder, Auto",
+       QueueOptions{std::nullopt, OverflowPolicy::Auto}},
       {"accepted: a Queue behind the decoder, DropIncoming",
        QueueOptions{3, OverflowPolicy::DropIncoming}},
   };
@@ -515,8 +514,8 @@ void model_rows(const std::string& archive) {
     g.add(nv12.inference());
     g.add(nv12.postprocess());
     g.add(nodes::Output());
-    refused("model: a Queue between the model's stages", std::move(g),
-            error_codes::kPipelineShape, "node Queue",
+    refused("model: a Queue between the model's stages", std::move(g), error_codes::kPipelineShape,
+            "node Queue",
             "it stands between a Model's stages, and the Queue that decides what happens to a "
             "camera's decoded frames stands right behind the decoder");
   }

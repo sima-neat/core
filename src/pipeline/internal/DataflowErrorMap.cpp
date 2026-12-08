@@ -101,7 +101,8 @@ DataflowErrorMapping row(const df::Error& e) noexcept {
       return {PullStatus::Error, error_codes::kAcceleratorExecutionFailed, true, true, ""};
     }
     // An operator's: a job past OperatorSpec::job_timeout (Worker: a submitted job timed out). The
-    // device holds the job: GStreamer meets the same hang, and says what it says (GstErrorNormalizer).
+    // device holds the job: GStreamer meets the same hang, and says what it says
+    // (GstErrorNormalizer).
     if (e.op != df::kNoOperator) {
       return {PullStatus::Error, error_codes::kOutputTimeout, true, false,
               "A timeout is not retirement: retain buffers until completion or verified device "

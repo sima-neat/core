@@ -108,9 +108,8 @@ struct Ask {
 // fact about it.
 pipeline_internal::DataflowNotCarried ask_planner(const Ask& ask) {
   pipeline_internal::DataflowNotCarried why;
-  const auto route =
-      plan_dataflow_route_stages(ask.manifest, ask.declared, ask.seed, ask.ev74_obstacle, &why,
-                                 ask.decoded);
+  const auto route = plan_dataflow_route_stages(ask.manifest, ask.declared, ask.seed,
+                                                ask.ev74_obstacle, &why, ask.decoded);
   if (route) {
     return {};
   }

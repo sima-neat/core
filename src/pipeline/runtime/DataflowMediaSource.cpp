@@ -215,8 +215,7 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
       break;
     }
     case DataflowCameraNode::Queue: {
-      const QueueOptions options =
-          nodes_internal::queue_options(static_cast<const Queue&>(*node));
+      const QueueOptions options = nodes_internal::queue_options(static_cast<const Queue&>(*node));
       if (options.overflow_policy != OverflowPolicy::Block) {
         return decline(
             "node " + text_of(*node),
@@ -272,8 +271,7 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
         }
         out.tuning = tuning_of(o.decoder_tuning);
         out.output_buffers = o.num_buffers > 0 ? static_cast<std::uint32_t>(o.num_buffers) : 0U;
-        out.input_buffers =
-            o.input_buffers > 0 ? static_cast<std::uint32_t>(o.input_buffers) : 0U;
+        out.input_buffers = o.input_buffers > 0 ? static_cast<std::uint32_t>(o.input_buffers) : 0U;
         out.memory_opt = o.memory_opt;
         state_size(o.dec_width, o.dec_height, "SimaDecodeOptions::dec_width, dec_height");
         decoder_fps = std::max(o.dec_fps, 0);
@@ -395,9 +393,8 @@ namespace media = ::simaai::dataflow::media;
 // The NeatError GStreamer's build gives a camera's failure (GstErrorNormalizer.cpp: its code, its
 // title, the element as the Stage, the location as the Source, its actions; rendered as
 // render_diagnostic_body renders them), with this backend's Diagnostic ID.
-[[noreturn]] void throw_camera(const DataflowCameraConfig& camera, const char* code,
-                               const char* id, const char* title,
-                               std::initializer_list<const char*> actions) {
+[[noreturn]] void throw_camera(const DataflowCameraConfig& camera, const char* code, const char* id,
+                               const char* title, std::initializer_list<const char*> actions) {
   std::string body = title;
   body += "\n\nStage: " + camera.source_element;
   if (!camera.source_url.empty()) {
@@ -469,11 +466,13 @@ PullStatus dataflow_camera_pull_failure(const simaai::dataflow::Error& error, st
   case media::Failure::None:
     break;
   }
-  const pipeline_internal::DataflowErrorMapping mapping = pipeline_internal::map_dataflow_error(error);
+  const pipeline_internal::DataflowErrorMapping mapping =
+      pipeline_internal::map_dataflow_error(error);
   if (mapping.status == PullStatus::Closed || media::failure_of(error) == media::Failure::Ended) {
     // The camera's stream ended (its BYE): GStreamer's code for it.
     out.code = error_codes::kSourceEnded;
-    out.message = error_util::decorate_error(out.code, where + ": input source reached end of stream");
+    out.message =
+        error_util::decorate_error(out.code, where + ": input source reached end of stream");
     out.report.reset();
     return PullStatus::Closed;
   }
@@ -482,13 +481,14 @@ PullStatus dataflow_camera_pull_failure(const simaai::dataflow::Error& error, st
   }
   if (error.origin == simaai::dataflow::Origin::Codecs &&
       error.code == simaai::dataflow::ErrorCode::Unsupported) {
-    const DataflowNotCarried what{
-        error_codes::kPipelineShape, "the camera's stream",
-        "its frame size changed mid-stream from the " + std::to_string(width) + "x" +
-            std::to_string(height) + " frames this Run was built for"};
-    return set(error_codes::kPipelineShape,
-               where + ": " + pipeline_internal::dataflow_not_carried_sentence(what) + ".",
-               pipeline_internal::dataflow_backend_action(pipeline_internal::DataflowRemedy::Backend));
+    const DataflowNotCarried what{error_codes::kPipelineShape, "the camera's stream",
+                                  "its frame size changed mid-stream from the " +
+                                      std::to_string(width) + "x" + std::to_string(height) +
+                                      " frames this Run was built for"};
+    return set(
+        error_codes::kPipelineShape,
+        where + ": " + pipeline_internal::dataflow_not_carried_sentence(what) + ".",
+        pipeline_internal::dataflow_backend_action(pipeline_internal::DataflowRemedy::Backend));
   }
   return set(mapping.code, pipeline_internal::dataflow_error_text(error, where), mapping.hint);
 }

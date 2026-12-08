@@ -339,7 +339,7 @@ struct DataflowModelStage {
         const void* program, std::span<const ::simaai::scheduler::client::ConstBytes> inputs,
         ::simaai::scheduler::client::MutableBytes output) = nullptr;
   };
-  std::string key;                ///< the stage's name (messages, the operator's name)
+  std::string key; ///< the stage's name (messages, the operator's name)
   /// Its one input buffer and its one output buffer: the bytes of its ports. Beside an MLA stage
   /// whose buffer is longer than the kernel's tensor, a kernel stage's is the MLA's buffer and
   /// the tensor a view of it (Kernel::packed_inputs, packed_outputs). An MLA stage of several
@@ -481,8 +481,7 @@ std::vector<std::uint32_t> add_dataflow_model_ops(pipeline_internal::df::Net& ne
                                                   const std::shared_ptr<void>& loaded,
                                                   const pipeline_internal::df::PortSpec& input,
                                                   pipeline_internal::df::PortSpec& output,
-                                                  bool joined = false,
-                                                  bool media = false);
+                                                  bool joined = false, bool media = false);
 
 // The pulled tensor's Semantic behind an image preproc stage or a BoxDecode stage
 // (`pulled.frame_semantics`): the tiled output's storage description in Semantic::tess, the

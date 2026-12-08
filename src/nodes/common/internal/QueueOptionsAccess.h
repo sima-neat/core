@@ -3,8 +3,8 @@
 #error "Internal header. Not part of the public API."
 #endif
 
-// The options a Queue node was made with (nodes::Queue(QueueOptions)), which the public node does not
-// state: the Dataflow backend reads them where a Queue stands in a camera's chain
+// The options a Queue node was made with (nodes::Queue(QueueOptions)), which the public node does
+// not state: the Dataflow backend reads them where a Queue stands in a camera's chain
 // (DataflowMediaSource.cpp). Defined in Queue.cpp.
 
 #include "nodes/common/Queue.h"

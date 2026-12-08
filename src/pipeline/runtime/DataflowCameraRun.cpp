@@ -103,9 +103,9 @@ std::unique_ptr<DataflowCameraRun> start_dataflow_camera(const DataflowRunConfig
   df::Result<DecodeOp::FrameSpec> spec = DecodeOp::frame_spec(options);
   if (const df::Error* error = df::failure(spec)) {
     pipeline_internal::throw_dataflow_not_carried(
-        where, {error_codes::kOptionOutOfRange, stream_text,
-                std::string("the decoder refuses it (") + (error->message ? error->message : "") +
-                    ")"});
+        where,
+        {error_codes::kOptionOutOfRange, stream_text,
+         std::string("the decoder refuses it (") + (error->message ? error->message : "") + ")"});
   }
   const DecodeOp::FrameSpec& frames = std::get<DecodeOp::FrameSpec>(spec);
   auto run = std::make_unique<DataflowCameraRun>();
@@ -116,8 +116,9 @@ std::unique_ptr<DataflowCameraRun> start_dataflow_camera(const DataflowRunConfig
                 frames.uv_offset,
                 static_cast<std::uint64_t>(
                     std::get<df::TensorSpec>(frames.frames.payload).shape.dims[0].max)};
-  run->framerate_milli = camera.stated_fps > 0 ? static_cast<std::uint32_t>(camera.stated_fps) * 1000U
-                                               : d.framerate_milli;
+  run->framerate_milli = camera.stated_fps > 0
+                             ? static_cast<std::uint32_t>(camera.stated_fps) * 1000U
+                             : d.framerate_milli;
   run->binding.spec = frames.frames;
   run->binding.semantic.image = ImageSpec{ImageSpec::PixelFormat::NV12, ""};
   if (!camera.model_route.empty()) {
@@ -141,9 +142,10 @@ std::unique_ptr<DataflowCameraRun> start_dataflow_camera(const DataflowRunConfig
   const auto decoder = net.add<DecodeOp>("decoder", options);
   run->source = source.index;
   run->decoder = decoder.index;
-  require(net.connect(source.out(), decoder.in(),
-                      df::LinkPolicy{.depth = 4, .overflow = df::Overflow::Block, .stale_after = {}}),
-          where);
+  require(
+      net.connect(source.out(), decoder.in(),
+                  df::LinkPolicy{.depth = 4, .overflow = df::Overflow::Block, .stale_after = {}}),
+      where);
   const DataflowOutputConfig& output = config.outputs.front();
   const df::LinkPolicy frames_link{.depth = dataflow_camera_frames_depth(camera, output.link_depth),
                                    .overflow = dataflow_camera_frames_overflow(config),
@@ -161,9 +163,9 @@ std::unique_ptr<DataflowCameraRun> start_dataflow_camera(const DataflowRunConfig
                                        .stale_after = {}}),
             where);
     for (std::size_t i = ops.size() - 1U; i > 0U; --i) {
-      require(net.connect(op(i - 1U).out(), op(i).in(),
-                          df::LinkPolicy{.depth = 1, .overflow = df::Overflow::Block,
-                                         .stale_after = {}}),
+      require(net.connect(
+                  op(i - 1U).out(), op(i).in(),
+                  df::LinkPolicy{.depth = 1, .overflow = df::Overflow::Block, .stale_after = {}}),
               where);
     }
     require(net.connect(decoder.out(), op(0).in(), frames_link), where);

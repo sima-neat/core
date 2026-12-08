@@ -3706,8 +3706,8 @@ void Graph::run() {
   RunOptions run_opt;
   auto runner = [&] {
     if (on_dataflow) {
-      if (auto core = runtime::DataflowGraphAccess::build(*this, run_opt, RunMode::Async,
-                                                          "Graph::run")) {
+      if (auto core =
+              runtime::DataflowGraphAccess::build(*this, run_opt, RunMode::Async, "Graph::run")) {
         return Run(std::move(core));
       }
     }

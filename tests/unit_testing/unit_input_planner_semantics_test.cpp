@@ -383,9 +383,10 @@ RUN_TEST(
         Model::Options off;
         off.preprocess.kind = InputKind::Image;
         off.preprocess.resize.pad_value = 114;
-        require_throws_contains([&] { (void)plan_preprocess(off, caps); },
-                                "preprocess.resize.pad_value=114 is set but the resize does not run",
-                                "planner: a pad value set while the resize resolves Off");
+        require_throws_contains(
+            [&] { (void)plan_preprocess(off, caps); },
+            "preprocess.resize.pad_value=114 is set but the resize does not run",
+            "planner: a pad value set while the resize resolves Off");
         Model::Options unset;
         unset.preprocess.kind = InputKind::Image;
         const auto unset_out = plan_preprocess(unset, caps);

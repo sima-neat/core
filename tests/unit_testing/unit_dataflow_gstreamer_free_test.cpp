@@ -673,9 +673,8 @@ void model_case(const ModelCase& mc) {
   if (set.image) {
     model_region(model, name);
   }
-  model_form(name + ": Model::execution_plan", [&] {
-    require(!model.execution_plan().to_json().empty(), "Model::execution_plan");
-  });
+  model_form(name + ": Model::execution_plan",
+             [&] { require(!model.execution_plan().to_json().empty(), "Model::execution_plan"); });
 }
 
 } // namespace
@@ -694,7 +693,8 @@ void camera_run(const std::string& url, const std::string& model_path) {
     Run run = g.build(RunOptions{});
     for (int i = 0; i < 10; ++i) {
       Sample s;
-      require(run.pull(5000, s) == PullStatus::Ok && !s.tensors.empty(), "a camera's frame (Sample)");
+      require(run.pull(5000, s) == PullStatus::Ok && !s.tensors.empty(),
+              "a camera's frame (Sample)");
       require(run.pull(std::chrono::milliseconds(5000)).status() == PullStatus::Ok,
               "a camera's frame (TensorList)");
     }

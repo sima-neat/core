@@ -847,10 +847,11 @@ std::string plan_mla_stage(const si::StageStaticSpec& stage, const si::StageStat
 
 #if defined(SIMANEAT_WITH_DATAFLOW_SOC_KERNELS)
 
-// What a kernel's port asks of a buffer it is a view of: its bytes (what the kernel reads or writes,
-// the port's slot) and the alignment its tensor states (an MLA layout's, from the kernel; a dense or
-// strided tensor's element alignment). soc::KernelOp checks every view against the kernel's own
-// alignment again when the Run is built (instantiate: "a packing the kernel's tensors do not fit").
+// What a kernel's port asks of a buffer it is a view of: its bytes (what the kernel reads or
+// writes, the port's slot) and the alignment its tensor states (an MLA layout's, from the kernel; a
+// dense or strided tensor's element alignment). soc::KernelOp checks every view against the
+// kernel's own alignment again when the Run is built (instantiate: "a packing the kernel's tensors
+// do not fit").
 struct PortNeeds {
   std::size_t storage_bytes = 0, alignment_bytes = 0;
 };
@@ -867,11 +868,9 @@ std::vector<PortNeeds> needs_of(std::span<const df::PortSpec> ports) {
 
 // The kernel of a kernel request as the Dataflow backend runs it: soc::Kernel::make, the
 // runtime's own Kernels (cold; no device is touched). Defined with the kernels' making, below.
-df::Result<std::shared_ptr<df::soc::Kernel>>
-make_request_kernel(std::string_view operation, bool ev74,
-                    std::span<const client::TensorSpec> inputs,
-                    std::span<const client::TensorSpec> outputs,
-                    std::span<const client::Parameter> parameters);
+df::Result<std::shared_ptr<df::soc::Kernel>> make_request_kernel(
+    std::string_view operation, bool ev74, std::span<const client::TensorSpec> inputs,
+    std::span<const client::TensorSpec> outputs, std::span<const client::Parameter> parameters);
 
 // The kernel of a request (`made`) when it is one this backend runs as one operator: `inputs` and
 // `outputs` ports, no host tasks (unless `host_tasks`: a kernel that requires them gets the
@@ -885,7 +884,8 @@ std::shared_ptr<df::soc::Kernel> plain_kernel(df::Result<std::shared_ptr<df::soc
     why = error->message;
     return nullptr;
   }
-  std::shared_ptr<df::soc::Kernel> kernel = std::get<std::shared_ptr<df::soc::Kernel>>(std::move(made));
+  std::shared_ptr<df::soc::Kernel> kernel =
+      std::get<std::shared_ptr<df::soc::Kernel>>(std::move(made));
   if (kernel->inputs().size() != inputs || kernel->outputs().size() != outputs) {
     why = "the kernel's contract has other ports than its request";
   } else if (kernel->host_tasks() && !host_tasks) {
@@ -905,8 +905,8 @@ std::shared_ptr<df::soc::Kernel> plain_kernel(df::Result<std::shared_ptr<df::soc
 // the tensor's own (no MLA stage behind, or buffers that agree, or that differ otherwise: the
 // route's check says so) and when it became the MLA's; otherwise the fact about the stage that
 // this backend does not carry.
-std::string pad_to_mla_input(const si::StageStaticSpec* next,
-                             const PortNeeds& needs, DataflowModelStage& planned) {
+std::string pad_to_mla_input(const si::StageStaticSpec* next, const PortNeeds& needs,
+                             DataflowModelStage& planned) {
   if (!next || next->payload_kind != si::StagePayloadKind::ProcessMla ||
       next->physical_inputs.size() != 1U ||
       !mla_pads(planned.output_bytes, next->physical_inputs.front().size_bytes)) {
@@ -1021,8 +1021,7 @@ std::string mla_buffer_text(const DataflowModelStage& mla, const MlaSource& sour
 // its tensor's bytes and no others, so what the MLA leaves in its padding reaches nobody. "" or
 // the fact about the stage that this backend does not carry.
 std::string view_of_mla_output(const si::StageStaticSpec& stage,
-                               const client::TensorStageMember& member,
-                               const PortNeeds& needs,
+                               const client::TensorStageMember& member, const PortNeeds& needs,
                                const DataflowModelStage& mla, DataflowModelStage& planned) {
   const std::uint64_t bytes = planned.input_bytes;
   const si::PhysicalBufferStaticSpec* const carrier =
@@ -1241,9 +1240,10 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
   const auto request_at = [&](std::int64_t width, std::int64_t height) {
     return Adapter::checked_fixed_frame(
         policy, static_cast<std::size_t>(width), static_cast<std::size_t>(height),
-        decoded ? static_cast<std::size_t>(decoded->pitch)
-                : static_cast<std::size_t>(
-                      nv12 ? width : width * (frame.channels > 0 ? frame.channels : kFrameChannels)));
+        decoded
+            ? static_cast<std::size_t>(decoded->pitch)
+            : static_cast<std::size_t>(
+                  nv12 ? width : width * (frame.channels > 0 ? frame.channels : kFrameChannels)));
   };
   const auto [envelope_width, envelope_height] = Adapter::checked_envelope(*policy);
   if (!frame.fixed) {
@@ -1303,10 +1303,9 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
            " input has " + std::to_string(request.inputs.front().shape[3]);
   }
   std::string unsupported;
-  const std::shared_ptr<df::soc::Kernel> plain =
-      plain_kernel(make_request_kernel("preproc", true, request.inputs, request.outputs,
-                                       request.parameters),
-                   planes, 1U, unsupported);
+  const std::shared_ptr<df::soc::Kernel> plain = plain_kernel(
+      make_request_kernel("preproc", true, request.inputs, request.outputs, request.parameters),
+      planes, 1U, unsupported);
   if (!plain) {
     return unsupported;
   }
@@ -1329,9 +1328,7 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
   kernel.output = request.outputs.front();
   kernel.parameters = std::move(request.parameters);
   const std::uint64_t tensor_bytes = planned.output_bytes;
-  if (const std::string why =
-          pad_to_mla_input(next, out_needs.front(), planned);
-      !why.empty()) {
+  if (const std::string why = pad_to_mla_input(next, out_needs.front(), planned); !why.empty()) {
     return why;
   }
   if (decoded) {
@@ -1353,10 +1350,8 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
     // One port of bytes, the frame at the bound as it is: the luma plane at 0, the chroma
     // plane behind its rows. A smaller frame's planes are written to the same two offsets.
     const std::size_t luma = static_cast<std::size_t>(frame.width * frame.height);
-    kernel.packed_inputs.push_back(
-        {request.inputs[0], 0U, in_needs[0].storage_bytes});
-    kernel.packed_inputs.push_back(
-        {request.inputs[1], luma, in_needs[1].storage_bytes});
+    kernel.packed_inputs.push_back({request.inputs[0], 0U, in_needs[0].storage_bytes});
+    kernel.packed_inputs.push_back({request.inputs[1], luma, in_needs[1].storage_bytes});
     planned.input_bytes = luma + luma / 2U;
     if (kernel.packed_inputs[0].bytes > luma || kernel.packed_inputs[1].bytes > luma / 2U) {
       return "the NV12 frame's planes do not lie in the frame's bytes";
@@ -1462,9 +1457,9 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
                          ", a kernel per frame size; at the bound") +
       "; " + parameters_text(kernel.parameters) + "): " + std::to_string(planned.input_bytes) +
       " -> " + std::to_string(tensor_bytes) + " bytes" +
-      (kernel.packed_outputs.empty() ? std::string()
-                                     : " at the front of the MLA's input buffer of " +
-                                           std::to_string(planned.output_bytes)) +
+      (kernel.packed_outputs.empty()
+           ? std::string()
+           : " at the front of the MLA's input buffer of " + std::to_string(planned.output_bytes)) +
       (last ? ", output " + out.dtype + " " + dims_text(out.shape) + " " +
                   std::to_string(out.size_bytes) + " bytes at " + std::to_string(out.byte_offset)
             : std::string());
@@ -1780,7 +1775,8 @@ struct PlanInput {
   const InputOptions& declared;
   std::span<const Tensor> seed;
   const std::string& ev74_obstacle;
-  const DataflowDecodedFrame* decoded = nullptr; ///< a camera decoder's frames (DataflowRoutePlan.h)
+  const DataflowDecodedFrame* decoded =
+      nullptr; ///< a camera decoder's frames (DataflowRoutePlan.h)
 };
 
 #if defined(SIMANEAT_WITH_DATAFLOW_SOC_KERNELS)
@@ -1877,10 +1873,10 @@ std::string plan_pre_invocations(const si::StageStaticSpec& stage, const si::Sta
       return which + " reads a strided or tiled tensor from the application";
     }
     std::string unsupported;
-    const std::shared_ptr<df::soc::Kernel> contract = plain_kernel(
-        make_request_kernel(request.operation, recipe.target != client::Hardware::A65,
-                            request.inputs, request.outputs, request.parameters),
-        1U, 1U, unsupported);
+    const std::shared_ptr<df::soc::Kernel> contract =
+        plain_kernel(make_request_kernel(request.operation, recipe.target != client::Hardware::A65,
+                                         request.inputs, request.outputs, request.parameters),
+                     1U, 1U, unsupported);
     if (!contract) {
       return which + ": " + unsupported;
     }
@@ -2039,10 +2035,10 @@ std::string plan_invocations(const si::StageStaticSpec& stage, bool first, bool 
     }
     writer[t_out] = m;
     std::string unsupported;
-    contracts[m] = plain_kernel(
-        make_request_kernel(request.operation, recipe.target != client::Hardware::A65,
-                            request.inputs, request.outputs, request.parameters),
-        1U, 1U, unsupported);
+    contracts[m] =
+        plain_kernel(make_request_kernel(request.operation, recipe.target != client::Hardware::A65,
+                                         request.inputs, request.outputs, request.parameters),
+                     1U, 1U, unsupported);
     if (!contracts[m]) {
       return which + ": " + unsupported;
     }
@@ -2278,9 +2274,8 @@ std::string plan_kernel_stage(const si::StageStaticSpec& stage, bool first, bool
   const std::uint64_t in_tensor_bytes = planned.input_bytes;
   const std::uint64_t out_tensor_bytes = planned.output_bytes;
   if (!first && std::holds_alternative<DataflowModelStage::Mla>(route.stages.back().kind)) {
-    if (const std::string why =
-            view_of_mla_output(stage, member, needs_of(contract->inputs().front()),
-                               route.stages.back(), planned);
+    if (const std::string why = view_of_mla_output(
+            stage, member, needs_of(contract->inputs().front()), route.stages.back(), planned);
         !why.empty()) {
       return why;
     }
@@ -2328,14 +2323,14 @@ std::string plan_kernel_stage(const si::StageStaticSpec& stage, bool first, bool
       kernel.operation + " on the " + target_text(recipe.target) +
       (kernel.parameters.empty() ? std::string() : "; " + parameters_text(kernel.parameters)) +
       "): " + std::to_string(in_tensor_bytes) +
-      (kernel.packed_inputs.empty() ? std::string()
-                                    : " at " + std::to_string(kernel.packed_inputs.front().offset) +
-                                          " of the MLA's output buffer of " +
-                                          std::to_string(planned.input_bytes)) +
+      (kernel.packed_inputs.empty()
+           ? std::string()
+           : " at " + std::to_string(kernel.packed_inputs.front().offset) +
+                 " of the MLA's output buffer of " + std::to_string(planned.input_bytes)) +
       " -> " + std::to_string(out_tensor_bytes) + " bytes" +
-      (kernel.packed_outputs.empty() ? std::string()
-                                     : " at the front of the MLA's input buffer of " +
-                                           std::to_string(planned.output_bytes)) +
+      (kernel.packed_outputs.empty()
+           ? std::string()
+           : " at the front of the MLA's input buffer of " + std::to_string(planned.output_bytes)) +
       (last ? ", output " + out.dtype + " " + dims_text(out.shape) + " " +
                   std::to_string(out.size_bytes) + " bytes at " + std::to_string(out.byte_offset)
             : std::string());
@@ -2466,12 +2461,10 @@ std::string dataflow_output_caps(const DataflowPulledTensor& out) {
 
 } // namespace
 
-std::shared_ptr<const DataflowModelRoute>
-plan_dataflow_route_stages(const si::SimaPluginStaticManifest& manifest,
-                           const InputOptions& declared, std::span<const Tensor> seed,
-                           const std::string& ev74_obstacle,
-                           pipeline_internal::DataflowNotCarried* why,
-                           const DataflowDecodedFrame* decoded) {
+std::shared_ptr<const DataflowModelRoute> plan_dataflow_route_stages(
+    const si::SimaPluginStaticManifest& manifest, const InputOptions& declared,
+    std::span<const Tensor> seed, const std::string& ev74_obstacle,
+    pipeline_internal::DataflowNotCarried* why, const DataflowDecodedFrame* decoded) {
   const auto decline = [why](std::string subject, std::string fact) {
     why->subject = std::move(subject);
     why->fact = std::move(fact);
@@ -2508,8 +2501,8 @@ plan_dataflow_route_stages(const si::SimaPluginStaticManifest& manifest,
           std::holds_alternative<DataflowModelStage::Kernel>(planned->stages.back().kind)) {
         fact = "it is the second of two kernel stages in a row (the route's stages: " + kinds + ")";
       } else {
-        fact = plan_kernel_stage(stage, first, last, last ? nullptr : &manifest.stages[i + 1U],
-                                 in, *planned, board);
+        fact = plan_kernel_stage(stage, first, last, last ? nullptr : &manifest.stages[i + 1U], in,
+                                 *planned, board);
       }
     } else {
       fact = "it is neither an MLA stage nor a kernel stage";
@@ -2560,8 +2553,7 @@ plan_dataflow_route_stages(const si::SimaPluginStaticManifest& manifest,
 std::shared_ptr<const DataflowModelRoute>
 plan_dataflow_model_route(const std::vector<std::shared_ptr<Node>>& route,
                           const GraphOptions& options, const InputOptions& declared,
-                          std::span<const Tensor> seed,
-                          pipeline_internal::DataflowNotCarried* why,
+                          std::span<const Tensor> seed, pipeline_internal::DataflowNotCarried* why,
                           const DataflowDecodedFrame* decoded) {
   std::optional<si::SimaPluginStaticManifest> manifest =
       dataflow_model_manifest(route, options, why);
@@ -3116,11 +3108,9 @@ bool same_bytes(std::span<const df::PortSpec> made, std::uint64_t bytes,
   return same;
 }
 
-df::Result<std::shared_ptr<df::soc::Kernel>>
-make_request_kernel(std::string_view operation, bool ev74,
-                    std::span<const client::TensorSpec> inputs,
-                    std::span<const client::TensorSpec> outputs,
-                    std::span<const client::Parameter> parameters) {
+df::Result<std::shared_ptr<df::soc::Kernel>> make_request_kernel(
+    std::string_view operation, bool ev74, std::span<const client::TensorSpec> inputs,
+    std::span<const client::TensorSpec> outputs, std::span<const client::Parameter> parameters) {
   constexpr df::Error kNotDescribed{.code = df::ErrorCode::Unsupported,
                                     .origin = df::Origin::Core,
                                     .phase = df::Phase::Describe,
@@ -3177,9 +3167,10 @@ std::shared_ptr<df::soc::Kernel> make_invocation(const DataflowModelStage& stage
   df::Result<std::shared_ptr<df::soc::Kernel>> made =
       i < request.made.size() && request.made[i]
           ? df::Result<std::shared_ptr<df::soc::Kernel>>(request.made[i])
-          : df::soc::Kernel::make(
-                operation, request.ev74 ? df::soc::Kernel::Target::Ev74 : df::soc::Kernel::Target::A65,
-                {&*input, 1}, {&*output, 1}, parameters);
+          : df::soc::Kernel::make(operation,
+                                  request.ev74 ? df::soc::Kernel::Target::Ev74
+                                               : df::soc::Kernel::Target::A65,
+                                  {&*input, 1}, {&*output, 1}, parameters);
   if (const df::Error* error = df::failure(made)) {
     pipeline_internal::throw_dataflow_error(*error, where, name,
                                             pipeline_internal::DataflowErrorSite::Build);
@@ -3220,10 +3211,10 @@ std::shared_ptr<df::soc::Kernel> make_kernel(const DataflowModelStage& stage, co
   df::Result<std::shared_ptr<df::soc::Kernel>> made =
       !request.made.empty() && request.made.front()
           ? df::Result<std::shared_ptr<df::soc::Kernel>>(request.made.front())
-          : df::soc::Kernel::make(
-                request.operation,
-                request.ev74 ? df::soc::Kernel::Target::Ev74 : df::soc::Kernel::Target::A65,
-                inputs, outputs, parameters);
+          : df::soc::Kernel::make(request.operation,
+                                  request.ev74 ? df::soc::Kernel::Target::Ev74
+                                               : df::soc::Kernel::Target::A65,
+                                  inputs, outputs, parameters);
   if (const df::Error* error = df::failure(made)) {
     pipeline_internal::throw_dataflow_error(*error, where, name, site);
   }

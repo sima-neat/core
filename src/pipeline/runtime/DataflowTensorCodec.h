@@ -71,8 +71,8 @@ static inline df::Stamp runtime_stamp(const Stamp& proposal,
   out.stream = df::StreamId{proposal.stream_name.empty() ? default_stream
                                                          : streams.intern(proposal.stream_name)};
   out.frame_id = proposal.frame_id >= 0 ? proposal.frame_id
-                 : model_route         ? simaai::neat::next_input_frame_id()
-                                       : df::kNoFrameId;
+                 : model_route          ? simaai::neat::next_input_frame_id()
+                                        : df::kNoFrameId;
   if (proposal.source_time.valid()) {
     out.source_time = df::TimePoint{proposal.source_time.ns,
                                     static_cast<df::ClockId>(proposal.source_time.clock)};

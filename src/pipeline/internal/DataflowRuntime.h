@@ -44,7 +44,8 @@
 #include "dataflow/runner/block_source.h"
 #endif
 #if defined(SIMANEAT_WITH_DATAFLOW_MEDIA)
-// The RTSP client and the camera operator (dataflow::media): a camera graph (DataflowMediaSource.h).
+// The RTSP client and the camera operator (dataflow::media): a camera graph
+// (DataflowMediaSource.h).
 #include "dataflow/media/rtsp_source.h"
 #endif
 

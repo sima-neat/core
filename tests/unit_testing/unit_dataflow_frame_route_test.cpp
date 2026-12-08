@@ -359,7 +359,7 @@ struct Frame {
   std::vector<std::vector<std::string>> tensors; // fields() of each tensor, in the list's order
   std::vector<std::vector<std::uint8_t>> bytes;  // each tensor's dense bytes
   std::vector<std::string> parsed; // a wire: what the task's public parser makes of it
-  std::vector<std::string> sample;               // empty: pulled as a TensorList
+  std::vector<std::string> sample; // empty: pulled as a TensorList
   std::string stage_key;
   int original_width = 0, original_height = 0; // of the first tensor's Semantic::preprocess
 };
@@ -900,12 +900,12 @@ void nv12_frames(sima_test::Reference& ref, const std::string& archive,
   }
 }
 
-// NV12 frames of 642x482: the chroma plane begins at byte 309444 of the frame, not a multiple of 64.
-// The owner's rule for a frame the Dataflow backend may not carry: it works, its frames matching
-// GStreamer's, or the Run's build fails with an error that names the GStreamer backend as the
-// remedy. Which of the two the board gives depends on the kernel's plane alignment, checked when
-// the Run is built (soc::KernelOp: a packing the kernel's tensors do not fit). The row prints the
-// branch it took.
+// NV12 frames of 642x482: the chroma plane begins at byte 309444 of the frame, not a multiple
+// of 64. The owner's rule for a frame the Dataflow backend may not carry: it works, its frames
+// matching GStreamer's, or the Run's build fails with an error that names the GStreamer backend as
+// the remedy. Which of the two the board gives depends on the kernel's plane alignment, checked
+// when the Run is built (soc::KernelOp: a packing the kernel's tensors do not fit). The row prints
+// the branch it took.
 void nv12_unaligned(sima_test::Reference& ref, const std::string& archive,
                     const std::vector<cv::Mat>& images) {
   const Model model(archive, image_options(PreprocessColorFormat::NV12));

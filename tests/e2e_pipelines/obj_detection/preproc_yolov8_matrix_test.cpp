@@ -595,7 +595,7 @@ std::vector<uint8_t> build_host_preproc_bf16_tensor(const cv::Mat& frame_bgr,
   cv::Mat resized;
   if (p.resize.mode == simaai::neat::ResizeMode::Letterbox) {
     resized = resize_letterbox_center(color, p.resize.width, p.resize.height,
-                                       p.resize.pad_value.value_or(114));
+                                      p.resize.pad_value.value_or(114));
   } else {
     cv::resize(color, resized, cv::Size(p.resize.width, p.resize.height), 0.0, 0.0,
                cv::INTER_LINEAR);

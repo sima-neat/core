@@ -203,8 +203,8 @@ struct Qualification {
   // A camera graph (DataflowMediaSource.h): the chain's vertices from the source to the decoder,
   // in order; empty otherwise. Such a graph has no public Input.
   std::vector<std::size_t> camera;
-  // In a camera graph: the Queue right behind the decoder, which decides what happens to the decoded
-  // frames (DataflowMediaSource.h); kNoVertex when there is none.
+  // In a camera graph: the Queue right behind the decoder, which decides what happens to the
+  // decoded frames (DataflowMediaSource.h); kNoVertex when there is none.
   static constexpr std::size_t kNoVertex = static_cast<std::size_t>(-1);
   std::size_t frames_queue = kNoVertex;
 };
@@ -449,9 +449,9 @@ Qualification qualify(const DataflowGraphView& view) {
         vertex = next;
         continue;
       }
-      const DataflowCameraNode role =
-          kind[next] == Kind::Camera ? dataflow_camera_node(*view.vertices[next])
-                                     : DataflowCameraNode::None;
+      const DataflowCameraNode role = kind[next] == Kind::Camera
+                                          ? dataflow_camera_node(*view.vertices[next])
+                                          : DataflowCameraNode::None;
       if (role == DataflowCameraNode::Queue && at == At::Decoded) {
         if (q.frames_queue != Qualification::kNoVertex || !q.stages.empty()) {
           decline("node " + text(next),
@@ -467,11 +467,10 @@ Qualification qualify(const DataflowGraphView& view) {
         vertex = next;
         continue;
       }
-      const bool fits =
-          role == DataflowCameraNode::Queue ||
-          (role == DataflowCameraNode::Depacketize && at == At::Source) ||
-          (role == DataflowCameraNode::CapsFixup && at == At::Depacketized) ||
-          (role == DataflowCameraNode::Decoder && at == At::Depacketized);
+      const bool fits = role == DataflowCameraNode::Queue ||
+                        (role == DataflowCameraNode::Depacketize && at == At::Source) ||
+                        (role == DataflowCameraNode::CapsFixup && at == At::Depacketized) ||
+                        (role == DataflowCameraNode::Decoder && at == At::Depacketized);
       if (!fits) {
         decline("node " + text(next),
                 role == DataflowCameraNode::Decoder && at == At::Source
@@ -655,9 +654,9 @@ const char* policy_text(OverflowPolicy policy) {
 
 // A camera graph's chain and the Model's stages behind it (DataflowMediaSource.h), into
 // `config.camera`; `why` set when Dataflow does not carry them. Everything that can be refused is
-// refused here, before the camera is connected: the chain's nodes and options, the Model's route for
-// the decoder's NV12 frames (planned for frames of the size each one gives, the camera's size being
-// known only once it is connected), and the decoder itself.
+// refused here, before the camera is connected: the chain's nodes and options, the Model's route
+// for the decoder's NV12 frames (planned for frames of the size each one gives, the camera's size
+// being known only once it is connected), and the decoder itself.
 void plan_camera(const DataflowGraphView& view, const Qualification& q, DataflowRunConfig& config,
                  DataflowNotCarried* why) {
   std::vector<std::shared_ptr<Node>> chain;
@@ -676,8 +675,8 @@ void plan_camera(const DataflowGraphView& view, const Qualification& q, Dataflow
     return;
   }
   if (q.frames_queue != Qualification::kNoVertex) {
-    camera->frames_queue = nodes_internal::queue_options(
-        static_cast<const Queue&>(*view.vertices[q.frames_queue]));
+    camera->frames_queue =
+        nodes_internal::queue_options(static_cast<const Queue&>(*view.vertices[q.frames_queue]));
   }
   if (!q.stages.empty()) {
     InputOptions frames;

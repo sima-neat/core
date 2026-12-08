@@ -161,7 +161,8 @@ PushVerdict push_verdict(const DataflowPushOutcome& outcome, const PushPolicy& p
     case df::ErrorCode::Backpressure:
       return v;
     case df::ErrorCode::Timeout:
-      // An operator's (a job past its job_timeout) is the Run's error, as the table says for a pull.
+      // An operator's (a job past its job_timeout) is the Run's error, as the table says for a
+      // pull.
       v.error = pipeline_internal::map_dataflow_error(*error).status == PullStatus::Error;
       return v;
     case df::ErrorCode::ResourceExhausted:
@@ -550,8 +551,7 @@ public:
       // The camera's Session: RtspSource sends TEARDOWN (at most 200 ms) and closes; DecodeOp
       // stops the codec and gives its slots back. The same budget, waited twice.
       for (int round = 0; round < 2; ++round) {
-        const df::Status status =
-            camera_->session->stop(std::chrono::steady_clock::now() + budget);
+        const df::Status status = camera_->session->stop(std::chrono::steady_clock::now() + budget);
         if (!status) {
           break;
         }
@@ -634,8 +634,8 @@ public:
       // access units the camera's source dropped to a keyframe, which a frame states in its
       // media row (MediaRow::lost) and the pulls add up (the units dropped after the last pulled
       // frame are not counted).
-      out.dropped_frames += camera_->session->report().dropped_frames +
-                            lost_units_.load(std::memory_order_relaxed);
+      out.dropped_frames +=
+          camera_->session->report().dropped_frames + lost_units_.load(std::memory_order_relaxed);
     }
 #endif
     const auto avg_us = [](const std::atomic<std::uint64_t>& total_ns, std::uint64_t count) {
@@ -1100,8 +1100,11 @@ private:
     }
     Taken taken;
     taken.wait_start_ns = dataflow_now_ns();
-    df::Result<df::Message> pulled = camera_->session->pull(
-        df::FetchRef{df::OperatorRef<df::Fetch>{camera_->fetch}}, deadline_after(timeout_ms));
+    df::Result<df::Message> pulled =
+        camera_->session->pull(df::FetchRef{df::OperatorRef<df::Fetch> {
+                                 camera_->fetch
+                               }},
+                               deadline_after(timeout_ms));
     if (const df::Error* error = df::failure(pulled)) {
       PullError failed;
       switch (dataflow_camera_pull_failure(*error, camera_->frame.width, camera_->frame.height,
@@ -1143,9 +1146,9 @@ private:
       lost_units_.fetch_add(row->lost, std::memory_order_relaxed);
     }
     const df::Stamp& at = message.stamp();
-    taken.published_ns =
-        at.source_time.clock == df::ClockId::Monotonic && at.source_time.ns > 0 ? at.source_time.ns
-                                                                               : -1;
+    taken.published_ns = at.source_time.clock == df::ClockId::Monotonic && at.source_time.ns > 0
+                             ? at.source_time.ns
+                             : -1;
     const bool owned = owned_output();
     if (sample) {
       TensorList tensors = std::move(sample->tensors);

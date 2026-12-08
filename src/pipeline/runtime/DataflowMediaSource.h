@@ -10,9 +10,10 @@
 //   RTSPInput -> Queue* -> H264Depacketize -> (Queue | H264CapsFixup)* -> SimaDecode | H264Decode
 //     -> [Queue] -> [the stages of a Model] -> Output
 //
-// The one Queue behind the decoder, when there is one, decides what happens to the decoded frames the
-// stages after it cannot take yet (DECISIONS.md 70): its QueueOptions::overflow_policy, as GStreamer's
-// queue there does (leaky downstream, none, leaky upstream). Without it the newest frame is kept.
+// The one Queue behind the decoder, when there is one, decides what happens to the decoded frames
+// the stages after it cannot take yet (DECISIONS.md 70): its QueueOptions::overflow_policy, as
+// GStreamer's queue there does (leaky downstream, none, leaky upstream). Without it the newest
+// frame is kept.
 //
 //   media::RtspSource (the RTSP session, the H.264 access units) -> soc::DecodeOp (NV12 frames in
 //   EV74 memory) -> [the model route] -> the Output's Fetch
@@ -103,9 +104,9 @@ struct DataflowCameraConfig {
 };
 
 // What a camera Run does with the decoded frames its stages cannot take yet (DECISIONS.md 70): the
-// policy of the Queue behind the decoder (KeepLatest; Block, which Auto is for a Queue; DropIncoming),
-// and KeepLatest without one. The frames' link is that Queue's max_buffers deep when it sets one,
-// else `output_depth`.
+// policy of the Queue behind the decoder (KeepLatest; Block, which Auto is for a Queue;
+// DropIncoming), and KeepLatest without one. The frames' link is that Queue's max_buffers deep when
+// it sets one, else `output_depth`.
 OverflowPolicy dataflow_camera_frames_policy(const DataflowCameraConfig& camera);
 std::uint32_t dataflow_camera_frames_depth(const DataflowCameraConfig& camera,
                                            std::uint32_t output_depth);
@@ -121,17 +122,17 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
 
 // The frame size the options state against the camera's visible `width` x `height`: empty when they
 // agree or none is stated; otherwise the not-carried answer naming the option.
-pipeline_internal::DataflowNotCarried
-dataflow_camera_size_check(const DataflowCameraConfig& camera, std::uint32_t width,
-                           std::uint32_t height);
+pipeline_internal::DataflowNotCarried dataflow_camera_size_check(const DataflowCameraConfig& camera,
+                                                                 std::uint32_t width,
+                                                                 std::uint32_t height);
 
 // What run_to_json and the run exports draw of a camera Run's topology (the plan GStreamer's build
 // compiles for the Graph) names the source without its credentials: each RTSPInput of `plan` is
 // replaced by a copy whose URL has them removed, and every label of the plan is redacted.
 void redact_dataflow_camera_plan(ExecutionGraphPlan& plan);
 
-// Whether this process can run the camera's decoder: "" when it can, else the fact about the decoder
-// node (this build of libsima_neat has no hardware video decoder, or the board has no codec
+// Whether this process can run the camera's decoder: "" when it can, else the fact about the
+// decoder node (this build of libsima_neat has no hardware video decoder, or the board has no codec
 // package). Cold.
 std::string dataflow_camera_decoder_fact();
 
@@ -154,11 +155,11 @@ namespace simaai::neat::runtime {
 inline constexpr std::chrono::seconds kDataflowCameraOpenBudget{20};
 
 // The camera's RTSP session (media::RtspSession::open), opened before `deadline` with the chain's
-// options (its units stamped with `stream`): connected, playing, its SPS read. The URL is read from the source node into the
-// session's options, which are wiped when this returns, whatever it returns. Throws the build's
-// NeatError when the camera cannot be opened, in the form GStreamer's build gives the same failure
-// (its code, title, Stage, Source without credentials and actions; the Diagnostic ID names this
-// backend):
+// options (its units stamped with `stream`): connected, playing, its SPS read. The URL is read from
+// the source node into the session's options, which are wiped when this returns, whatever it
+// returns. Throws the build's NeatError when the camera cannot be opened, in the form GStreamer's
+// build gives the same failure (its code, title, Stage, Source without credentials and actions; the
+// Diagnostic ID names this backend):
 //   could not connect (no answer, refused, not found, redirects, transport)
 //                                   io.rtsp_connection_failed, dataflow.rtsp_connection_failed
 //   credentials missing or rejected io.open, dataflow.authentication_failed
@@ -169,15 +170,15 @@ open_dataflow_camera(const DataflowCameraConfig& camera,
                      std::chrono::steady_clock::time_point deadline, std::uint32_t stream = 0);
 
 // What a camera Run's pull returns for a runtime Error, and with PullStatus::Error its PullError
-// (`out`), naming `where`. An error media::failure_of names is the camera's own and never the pull's
-// deadline: a lost or silent camera, or one that cannot be reached, io.rtsp_connection_failed
-// (DECISIONS.md 37: GStreamer gives a plain Closed); a stream that is not H.264 or has no keyframe,
-// codec.invalid_h264_stream; the stream's end, Closed with GStreamer's io.source_ended (a closed
-// Fetch, or the media error of the end), in `out` too. Any other error is the table's row
-// (DataflowErrorMap.h): the pull's own deadline Timeout; a frame size that
-// changed mid-stream (the decoder's Unsupported) the one not-carried form naming the GStreamer
-// backend and the `width` x `height` the Run was built for; the decoder's failures
-// codec.decode_failed; the rest the row's code.
+// (`out`), naming `where`. An error media::failure_of names is the camera's own and never the
+// pull's deadline: a lost or silent camera, or one that cannot be reached,
+// io.rtsp_connection_failed (DECISIONS.md 37: GStreamer gives a plain Closed); a stream that is not
+// H.264 or has no keyframe, codec.invalid_h264_stream; the stream's end, Closed with GStreamer's
+// io.source_ended (a closed Fetch, or the media error of the end), in `out` too. Any other error is
+// the table's row (DataflowErrorMap.h): the pull's own deadline Timeout; a frame size that changed
+// mid-stream (the decoder's Unsupported) the one not-carried form naming the GStreamer backend and
+// the `width` x `height` the Run was built for; the decoder's failures codec.decode_failed; the
+// rest the row's code.
 PullStatus dataflow_camera_pull_failure(const simaai::dataflow::Error& error, std::uint32_t width,
                                         std::uint32_t height, const std::string& where,
                                         PullError& out);

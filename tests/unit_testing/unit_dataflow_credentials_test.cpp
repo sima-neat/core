@@ -9,8 +9,8 @@
 // Graph::describe_backend() (what GStreamer's build of the Graph would run) holds no credentials
 // either and is made without starting GStreamer (support/gstreamer_footprint.h).
 //
-// With SIMA_TEST_RTSP_CREDENTIALS_URL (a camera serving with user:password, on the board), a camera's
-// Run on Dataflow too: its JSON export (run_to_json) and texts without the credentials.
+// With SIMA_TEST_RTSP_CREDENTIALS_URL (a camera serving with user:password, on the board), a
+// camera's Run on Dataflow too: its JSON export (run_to_json) and texts without the credentials.
 //
 // Registered with --backend=dataflow and --backend=gstreamer: the refusal and the
 // describe_backend() rows on Dataflow; on GStreamer, describe() redacted and describe_backend() its
