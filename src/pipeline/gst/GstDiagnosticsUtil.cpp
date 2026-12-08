@@ -862,8 +862,10 @@ void note_bus_warning(GstElement* pipeline, GstMessage* msg) {
   shortfall->since = std::chrono::steady_clock::now();
   g_object_set_qdata_full(G_OBJECT(pipeline), decoder_pool_shortfall_quark(), shortfall,
                           [](gpointer data) { delete static_cast<DecoderPoolShortfall*>(data); });
+  // The plugin's own hedged text: a stream can still flow with fewer buffers than recommended, so
+  // the definite diagnostic title is kept for the stall error.
   std::cerr << "[WARN] " << (raw.source_name.empty() ? "decoder" : raw.source_name) << ": "
-            << diagnostic.title << " " << raw.message << "\n";
+            << raw.message << "\n";
 }
 
 GstMessage* pop_error_for_parked_queue_flow(GstElement* pipeline, GstBus* bus,
