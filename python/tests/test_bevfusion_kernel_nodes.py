@@ -17,7 +17,7 @@ def test_factories_present():
 
 
 def test_shared_kernel_types():
-  assert pyneat.SimaKernelTarget.A65 != pyneat.SimaKernelTarget.EV74
+  assert pyneat.SimaKernelTarget.CPU != pyneat.SimaKernelTarget.DSP
   q = pyneat.SimaKernelQuantization()
   assert q.multiplier == 1.0
   assert q.zero_point == 0
@@ -31,7 +31,7 @@ def test_shared_kernel_types():
 
 def test_voxelize_options_and_node():
   opt = pyneat.SimaVoxelizeOptions()
-  assert opt.target == pyneat.SimaKernelTarget.A65
+  assert opt.target == pyneat.SimaKernelTarget.CPU
   assert opt.max_pillars == 0
   assert opt.output_dtype == pyneat.TensorDType.Int8
   opt.voxel_size = [0.25, 0.25, 8.0]
@@ -42,7 +42,7 @@ def test_voxelize_options_and_node():
   opt.quantization = q
   opt.max_pillars = 40000
   opt.max_points_per_pillar = 64
-  opt.target = pyneat.SimaKernelTarget.EV74
+  opt.target = pyneat.SimaKernelTarget.DSP
   assert list(opt.voxel_size) == [0.25, 0.25, 8.0]
   assert list(opt.point_cloud_range)[3] == 50.0
   assert opt.quantization.zero_point == 8
