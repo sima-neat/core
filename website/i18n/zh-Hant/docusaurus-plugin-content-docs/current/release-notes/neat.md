@@ -7,6 +7,12 @@ sidebar_position: 3
 
 SiMa.ai Neat Library 的版本資訊。
 
+## 0.7.0 {#v070}
+
+### 棄用項目 {#v070-deprecations}
+
+- C++ 和 PyNeat 的 `RunAdvancedOptions::prepare_output_cpu_visible` 已棄用，並將於 1.0 移除。請勿設定此欄位。Core 會在對應輸出張量時處理 CPU 存取所需的同步。
+
 ## 0.6.2 {#v062}
 
 ### 重大變更 {#v062-breaking}
@@ -93,6 +99,7 @@ SiMa.ai Neat Library 的版本資訊。
 
 | 版本 | C++ ABI | 相容的 Palette SDK | 備註 |
 |---|---|---|---|
+| 0.7.0 | — | — | 開發中。 |
 | 0.6.2 | 7 | 3.0.0.2 | [Neat Library 0.6.2](https://github.com/sima-neat/core/releases/tag/v0.6.2) |
 | 0.6.1 | 6 | 3.0.0.1 | [Neat Library 0.6.1](https://github.com/sima-neat/core/releases/tag/v0.6.1) |
 | 0.6.0 | 6 | 3.0.0.0 | [Neat Library 0.6.0](https://github.com/sima-neat/core/releases/tag/v0.6.0) |

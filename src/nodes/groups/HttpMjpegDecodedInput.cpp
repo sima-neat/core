@@ -95,6 +95,13 @@ simaai::neat::Graph HttpMjpegDecodedInput(const HttpMjpegDecodedInputOptions& op
   if (capture_enabled) {
     reject_unsupported_capture_topology(opt);
   }
+  // HTTP multipart MJPEG carries no frame rate, and the decoder refuses JPEG caps without one.
+  // The header-capture element negotiates caps the decoder accepts without a declared rate.
+  if (source_fps <= 0 && !capture_enabled) {
+    throw std::invalid_argument(
+        "HttpMjpegDecodedInput: source_fps is required; an HTTP multipart MJPEG stream carries no "
+        "frame rate, so set source_fps (or dec_fps) to the stream's rate");
+  }
 
   const bool force_sync = simaai::neat::pipeline_internal::sync_build_mode();
   if (force_sync && opt.insert_queue && !opt.sync_mode) {
