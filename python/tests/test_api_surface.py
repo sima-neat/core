@@ -305,6 +305,18 @@ def test_named_graph_endpoint_api_surface():
   assert run.output_names() == []
 
 
+def test_prepare_output_cpu_visible_warns_on_true():
+  with warnings.catch_warnings():
+    warnings.simplefilter("error", DeprecationWarning)
+    options = pyneat.RunOptions()
+    assert options.advanced.prepare_output_cpu_visible is False
+    options.advanced.prepare_output_cpu_visible = False
+
+  with pytest.warns(DeprecationWarning, match=r"prepare_output_cpu_visible is deprecated in 0\.7"):
+    options.advanced.prepare_output_cpu_visible = True
+  assert options.advanced.prepare_output_cpu_visible is True
+
+
 def test_run_export_api_surface():
   export_opt = pyneat.RunExportOptions()
   export_opt.label = "surface"
@@ -396,6 +408,16 @@ def test_public_graph_connect_no_runtime_port_overload():
   with pytest.raises(TypeError):
     app.connect(source, sink, "out", "in")
   assert not hasattr(pyneat.Graph, "connect_port")
+
+
+def test_missing_model_archive_reports_model_not_found(tmp_path):
+  missing = tmp_path / "does_not_exist_mpk.tar.gz"
+  with pytest.raises(pyneat.NeatError) as error:
+    pyneat.Model(missing)
+  assert error.value.error_code == pyneat.ERROR_MODEL_NOT_FOUND
+  message = str(error.value)
+  assert str(missing) in message and "Correct the model path" in message
+  assert "invalid_archive" not in message
 
 
 def test_model_accepts_os_pathlike():
@@ -1351,6 +1373,24 @@ def test_model_managed_preproc_requires_input_contract():
   with pytest.raises(pyneat.NeatError, match="input contract") as error:
     pyneat.nodes.preproc(options)
   assert error.value.error_code == "misconfig.option_out_of_range"
+
+
+def test_model_runner_pull_returns_none_without_output():
+  options = pyneat.ModelOptions()
+  options.preprocess.kind = pyneat.InputKind.Tensor
+  options.preprocess.enable = pyneat.AutoFlag.Off
+  model = pyneat.Model(str(_strict_yolo_model_path()), options)
+  frame = pyneat.Tensor.from_numpy(np.zeros(list(model.input_specs()[0].shape), np.float32),
+                                   copy=True, memory=pyneat.TensorMemory.EV74)
+  runner = model.build([frame])
+  try:
+    assert runner.pull(timeout_ms=500) is None
+    assert runner.push([frame])
+    assert runner.pull(timeout_ms=30000) is not None
+    runner.close_input()
+    assert runner.pull(timeout_ms=1000) is None
+  finally:
+    runner.close()
 
 
 def test_infer_only_skips_unused_physical_decoder_contract():

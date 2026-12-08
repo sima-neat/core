@@ -544,6 +544,11 @@ port spans for every MLA operation. Ambiguity, missing slots, or conflicting
 evidence is a model-load error; sidecar JSON, substring matching, environment
 state, and runtime buffers are not evidence.
 
+When AFE provides top-level input and output tensor types, Core uses them as
+evidence for the public values. A terminal slice carries the scalar type back
+to its source while preserving the padded MLA shape and ELF buffer extent.
+Packages without public tensor types use the stage declarations.
+
 Core can reconcile different input and output buffer orderings when the mapping
 is unambiguous, including batched inputs and outputs. Applications keep the
 model's public tensor names, order, and sample order.

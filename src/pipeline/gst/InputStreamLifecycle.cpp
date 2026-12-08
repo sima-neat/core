@@ -366,6 +366,12 @@ void InputStream::start(std::function<void(Sample)> on_output,
             sink_eos = gst_app_sink_is_eos(GST_APP_SINK(st->appsink));
           }
           if (eos_seen || sink_eos) {
+            // A queue posts its flow ERROR before forwarding a queued EOS, so one may still be
+            // pending after the bus check above; surface it rather than end as a clean EOS.
+            if (!st->teardown_started.load() && st->pipeline) {
+              GstCallGuard guard(*st);
+              pipeline_internal::throw_if_bus_error(st->pipeline, st->diag, "InputStream::start");
+            }
             if (on_downstream_eos && st->appsrc && !st->eos_sent.load() &&
                 !st->stop_requested.load() && !st->teardown_started.load()) {
               on_downstream_eos();
