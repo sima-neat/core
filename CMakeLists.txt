@@ -527,94 +527,43 @@ target_compile_definitions(sima_neat_objects PRIVATE
 )
 
 # ------------------------------------------------------------------------------
-# Neat Dataflow runtime (opt-in, feature/neat-dataflow)
+# Neat Dataflow runtime: the NeatDataflow package
 # ------------------------------------------------------------------------------
-# Empty: no runtime in the build. Set: the runtime's source tree builds here with
-# Core's compiler and flags, and libsima_neat links its library, libsimaai_dataflow
-# (dataflow::dataflow), like any dependency. The runtime finds and links what it
-# uses itself (the Runner's memory, MLA and Executor, the Kernels); Core names none
-# of them. The library is installed beside the Runner's libraries in neat/runtime,
-# where libsima_neat's RUNPATH finds it. Nothing of the runtime enters an export set.
-set(SIMANEAT_DATAFLOW_SOURCE_DIR "" CACHE PATH
-  "Neat Dataflow runtime source tree; empty builds Core without the Dataflow runtime")
-
-# A function scope keeps these settings to the runtime's directory: its own tests,
-# benchmarks and test hooks stay off, and Core's sanitizer and strict-warning
-# options, inherited from this directory, decide its instrumentation and -Werror.
-function(simaneat_add_dataflow_runtime source_dir)
-  set(BUILD_TESTING OFF)
-  set(DATAFLOW_BENCH OFF)
-  set(DATAFLOW_TEST_HOOKS OFF)
-  set(DATAFLOW_WERROR OFF)
-  set(DATAFLOW_SANITIZE "")
-  add_subdirectory("${source_dir}" "${CMAKE_BINARY_DIR}/dataflow" EXCLUDE_FROM_ALL)
-endfunction()
-
-if (SIMANEAT_DATAFLOW_SOURCE_DIR)
-  # The runtime's project enables C, and its toolchain module searches PATH for
-  # gcc-14 when no C compiler is selected yet: on a cross build that is the host
-  # compiler. Select C here the standard way (CC or CMAKE_C_COMPILER), as for C++.
-  enable_language(C)
-  simaneat_add_dataflow_runtime("${SIMANEAT_DATAFLOW_SOURCE_DIR}")
-  # Core's TSan lane (simaneat_configure_sanitizers) compiles the runtime with
-  # -fsanitize=thread, and GCC then warns (-Wtsan) that TSan does not model
-  # atomic_thread_fence. The runtime's fences order only atomic accesses, and its
-  # own TSan builds silence the same warning (DATAFLOW_SANITIZE=thread, which Core
-  # does not set). Scoped to the runtime's target; no Core TU is affected.
-  if (SIMA_ENABLE_TSAN AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-    target_compile_options(dataflow_core PRIVATE -Wno-tsan)
-  endif()
-  # The runtime's target is in no export set, and CMake records a shared library's private
-  # shared dependencies in the export: so Core takes the target's usage requirements and links
-  # its file. libsima_neat.so records the NEEDED entry; whoever links libsima_neat.a from such a
-  # build links libsimaai_dataflow beside it.
-  target_include_directories(sima_neat_objects PRIVATE
-    $<TARGET_PROPERTY:dataflow_shared,INTERFACE_INCLUDE_DIRECTORIES>)
-  target_compile_definitions(sima_neat_objects PRIVATE
-    $<TARGET_PROPERTY:dataflow_shared,INTERFACE_COMPILE_DEFINITIONS>)
+# The runtime is a package its own CI publishes (libsimaai_dataflow.so.0 in neat/runtime, its headers,
+# its CMake config); build.sh selects it like the Scheduler set (tools/ci/acquire_dataflow.py, or
+# --dataflow <folder with its DEBs>) and passes NeatDataflow_DIR. A product build requires it with all
+# five parts and checks that it was built with the Scheduler set's Kernels and Runner. Analysis builds
+# (tidy, docs) read its headers when present and link nothing.
+if (SIMANEAT_REQUIRE_NEAT_RUNTIME_ARTIFACTS)
+  find_package(NeatDataflow 0.1 CONFIG REQUIRED
+    COMPONENTS media runner_memory soc kernel_op decode_op)
+  neat_dataflow_check_cohort("${SimaScheduler_BUILD_RECEIPT}")
+else()
+  find_package(NeatDataflow 0.1 CONFIG QUIET)
+endif()
+if (NeatDataflow_FOUND)
+  # Its headers as system headers (Core's strict warnings are not the runtime's) and its options.
+  target_include_directories(sima_neat_objects SYSTEM PRIVATE
+    $<TARGET_PROPERTY:NeatDataflow::dataflow,INTERFACE_INCLUDE_DIRECTORIES>)
   target_compile_options(sima_neat_objects PRIVATE
-    $<TARGET_PROPERTY:dataflow_shared,INTERFACE_COMPILE_OPTIONS>)
-  # The whole target (its file and its SONAME and namelink links), before anything links it.
-  add_dependencies(sima_neat_objects dataflow_shared)
-  add_dependencies(sima_neat dataflow_shared)
-  target_link_libraries(sima_neat PRIVATE $<TARGET_FILE:dataflow_shared>)
-  target_link_libraries(sima_neat_static PRIVATE $<BUILD_INTERFACE:$<TARGET_FILE:dataflow_shared>>)
-  install(TARGETS dataflow_shared LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}/neat/runtime)
-  # The camera decoder's codec glue (libsima_neat_codec.so.1), which libsimaai_dataflow loads on first use
-  # from beside itself: the runtime's directory is added EXCLUDE_FROM_ALL, so its own install rules do
-  # not run here. Its RUNPATH ($ORIGIN:$ORIGIN/../codecs) is the runtime target's INSTALL_RPATH.
-  if (TARGET dataflow_codec)
-    install(TARGETS dataflow_codec LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}/neat/runtime NAMELINK_SKIP)
-  endif()
-  # What the runtime's library holds in this build, for Core's own code paths: device memory
-  # (dataflow::runner_memory), the SoC operators (dataflow::soc, which need device memory: an MLA
-  # port is a DMA-BUF) and, among them, soc::KernelOp.
-  target_compile_definitions(sima_neat_objects PRIVATE SIMANEAT_WITH_DATAFLOW=1)
-  # The runtime's RTSP client and its camera operator (dataflow::media: media::RtspSession,
-  # media::RtspSource), in the runtime's library on every target: plain C++ over POSIX sockets. A
-  # runtime without it gives no target, and a camera graph on Dataflow is refused
-  # (DataflowMediaSource.cpp).
-  if (TARGET dataflow_media)
-    target_compile_definitions(sima_neat_objects PRIVATE SIMANEAT_WITH_DATAFLOW_MEDIA=1)
-  endif()
-  if (TARGET dataflow_runner_memory)
-    target_compile_definitions(sima_neat_objects PRIVATE SIMANEAT_WITH_DATAFLOW_DEVICE_MEMORY=1)
-    if (TARGET dataflow_soc)
-      target_compile_definitions(sima_neat_objects PRIVATE SIMANEAT_WITH_DATAFLOW_SOC=1)
-      get_target_property(_simaneat_kernel_op dataflow_shared DATAFLOW_KERNEL_OP)
-      if (_simaneat_kernel_op)
-        target_compile_definitions(sima_neat_objects PRIVATE SIMANEAT_WITH_DATAFLOW_SOC_KERNELS=1)
-      endif()
-      # soc::DecodeOp, the camera's decoder: in the runtime's library where the runtime was built
-      # with the codec package (SimaCodecs, -DSimaCodecs_DIR=<codecs package>/usr/lib/
-      # aarch64-linux-gnu/cmake/SimaCodecs in a development tree). The runtime links or loads the
-      # codec library itself; Core names none of it. Absent: a camera graph's decoder is refused
-      # (DataflowMediaSource.cpp).
-      get_target_property(_simaneat_decode_op dataflow_shared DATAFLOW_DECODE_OP)
-      if (_simaneat_decode_op)
-        target_compile_definitions(sima_neat_objects PRIVATE SIMANEAT_WITH_DATAFLOW_SOC_DECODE=1)
-      endif()
-    endif()
+    $<TARGET_PROPERTY:NeatDataflow::dataflow,INTERFACE_COMPILE_OPTIONS>)
+  # Every part is there in a product build (REQUIRED components); analysis sees every path.
+  target_compile_definitions(sima_neat_objects PRIVATE
+    SIMANEAT_WITH_DATAFLOW=1
+    SIMANEAT_WITH_DATAFLOW_MEDIA=1
+    SIMANEAT_WITH_DATAFLOW_DEVICE_MEMORY=1
+    SIMANEAT_WITH_DATAFLOW_SOC=1
+    SIMANEAT_WITH_DATAFLOW_SOC_KERNELS=1
+    SIMANEAT_WITH_DATAFLOW_SOC_DECODE=1)
+  if (SIMANEAT_REQUIRE_NEAT_RUNTIME_ARTIFACTS)
+    set(SIMANEAT_DATAFLOW_LINKED ON)  # the Dataflow tests (tests/CMakeLists.txt) build and run
+    # By file, not by target: CMake records a shared library's private shared dependencies in the
+    # export, and Core's export set must not name the runtime's target. libsima_neat.so records the
+    # NEEDED entry and finds the library beside the Runner's in neat/runtime; whoever links
+    # libsima_neat.a links libsimaai_dataflow beside it.
+    target_link_libraries(sima_neat PRIVATE $<TARGET_FILE:NeatDataflow::dataflow>)
+    target_link_libraries(sima_neat_static PRIVATE
+      $<BUILD_INTERFACE:$<TARGET_FILE:NeatDataflow::dataflow>>)
   endif()
 endif()
 
@@ -1148,12 +1097,12 @@ set(SIMANEAT_CORE_DEBIAN_DEPENDS
 if (SimaLMM_FOUND)
   list(APPEND SIMANEAT_CORE_DEBIAN_DEPENDS "sima-lmm-core (= ${SimaLMM_DEBIAN_VERSION})")
 endif()
-string(JOIN ", " CPACK_DEBIAN_CORE_PACKAGE_DEPENDS ${SIMANEAT_CORE_DEBIAN_DEPENDS})
-# The camera's decoder on the Dataflow backend loads the codec package on first use (the runtime's
-# libsima_neat_codec.so.1, beside libsimaai_dataflow): recommended, not required.
-if (TARGET dataflow_codec)
-  set(CPACK_DEBIAN_CORE_PACKAGE_RECOMMENDS "neat-codecs")
+# The Neat Dataflow runtime, exactly the package this build linked (it brings the codec glue and
+# recommends the codec package itself).
+if (SIMANEAT_REQUIRE_NEAT_RUNTIME_ARTIFACTS AND NeatDataflow_DEBIAN_VERSION)
+  list(APPEND SIMANEAT_CORE_DEBIAN_DEPENDS "neat-dataflow (= ${NeatDataflow_DEBIAN_VERSION})")
 endif()
+string(JOIN ", " CPACK_DEBIAN_CORE_PACKAGE_DEPENDS ${SIMANEAT_CORE_DEBIAN_DEPENDS})
 set(SIMANEAT_DEV_DEBIAN_DEPENDS
   "${_simaneat_runtime_dependency}"
   "sima-neat (= ${CPACK_PACKAGE_VERSION})"

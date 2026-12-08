@@ -330,10 +330,17 @@ jobs:
             --environment "$NEAT_VULCAN_ENV" \
             --output "$RUNNER_TEMP/core-hygiene-dependencies")
           eval "$dependency_exports"
+          # The Neat Dataflow runtime's headers and CMake config (deps/manifest.json "dataflow").
+          dataflow_exports=$(python3 tools/ci/acquire_dataflow.py \
+            --branch "${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}" \
+            --environment "$NEAT_VULCAN_ENV" \
+            --output "$RUNNER_TEMP/core-hygiene-dataflow")
+          eval "$dataflow_exports"
           python3 - "$GITHUB_ENV" <<'PY'
           import os, sys
           with open(sys.argv[1], 'a') as output:
-              for key in ('NEAT_SCHEDULER_PACKAGE_DIR', 'NEAT_SCHEDULER_CLIENT_TEST_PACKAGE_DIR'):
+              for key in ('NEAT_SCHEDULER_PACKAGE_DIR', 'NEAT_SCHEDULER_CLIENT_TEST_PACKAGE_DIR',
+                          'NEAT_DATAFLOW_PACKAGE_DIR'):
                   value = os.environ[key]
                   if '\n' in value or '\r' in value:
                       raise SystemExit('Invalid analysis package path')

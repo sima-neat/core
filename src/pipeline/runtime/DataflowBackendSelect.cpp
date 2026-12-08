@@ -365,7 +365,7 @@ template <class Build> std::shared_ptr<RunCore> dispatch(const char* where, Buil
 #else
   (void)build;
   decline(where, {error_codes::kPipelineShape, "this build of libsima_neat",
-                  "it was configured without the Dataflow runtime (SIMANEAT_DATAFLOW_SOURCE_DIR)"});
+                  "it was configured without the Dataflow runtime (the NeatDataflow package)"});
 #endif
 }
 

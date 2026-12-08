@@ -723,7 +723,7 @@ endforeach()
 # The Dataflow backend behind Core's Run, on the public API only, in a process on the Dataflow
 # backend (--backend=dataflow): the test links libsima_neat.so alone and names no runtime type.
 # Registered a second time on GStreamer for its rows that hold on both backends.
-if (SIMANEAT_DATAFLOW_SOURCE_DIR AND
+if (SIMANEAT_DATAFLOW_LINKED AND
     NOT unit_dataflow_backend_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   add_pipeline_test(unit_dataflow_backend_test
     SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_dataflow_backend_test.cpp
@@ -737,7 +737,7 @@ if (SIMANEAT_DATAFLOW_SOURCE_DIR AND
 endif()
 
 # No RTSP credentials in what the Dataflow backend says about a graph it refuses (no server needed).
-if (SIMANEAT_DATAFLOW_SOURCE_DIR AND
+if (SIMANEAT_DATAFLOW_LINKED AND
     NOT unit_dataflow_credentials_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   add_pipeline_test(unit_dataflow_credentials_test
     SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_dataflow_credentials_test.cpp
@@ -753,7 +753,7 @@ endif()
 # A camera graph on the Dataflow backend: the chains of camera nodes it recognises, each option's
 # fate and every refusal's text (DataflowMediaSource.h), with no connection to the camera. Its model
 # rows run where a YOLOv8 package is given (--model-package, SIMA_TEST_PREPROC_MODEL_PACKAGE).
-if (SIMANEAT_DATAFLOW_SOURCE_DIR AND
+if (SIMANEAT_DATAFLOW_LINKED AND
     NOT unit_dataflow_camera_plan_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   add_pipeline_test(unit_dataflow_camera_plan_test
     SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_dataflow_camera_plan_test.cpp
@@ -763,9 +763,13 @@ if (SIMANEAT_DATAFLOW_SOURCE_DIR AND
 endif()
 
 # The camera's session opened at a Dataflow build (DataflowMediaSource.cpp, compiled in, with the
-# runtime's dataflow::media) against the runtime's scripted RTSP server on 127.0.0.1: each way a
+# runtime's media classes from libsimaai_dataflow) against the runtime's scripted RTSP server on 127.0.0.1: each way a
 # camera cannot be opened as the build's error, and a camera that opens. No device.
-if (TARGET dataflow_media AND
+# The scripted server is the runtime's test support (the neat-dataflow-test-dev package).
+if (SIMANEAT_DATAFLOW_LINKED AND NOT TARGET NeatDataflow::test_support)
+  find_package(NeatDataflowTestSupport CONFIG QUIET)
+endif()
+if (SIMANEAT_DATAFLOW_LINKED AND TARGET NeatDataflow::test_support AND
     NOT unit_dataflow_camera_open_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   add_pipeline_test(unit_dataflow_camera_open_test
     ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_dataflow_camera_open_test.cpp
@@ -774,15 +778,16 @@ if (TARGET dataflow_media AND
   )
   target_compile_definitions(unit_dataflow_camera_open_test PRIVATE
     SIMANEAT_WITH_DATAFLOW=1 SIMANEAT_WITH_DATAFLOW_MEDIA=1)
-  target_include_directories(unit_dataflow_camera_open_test PRIVATE
-    ${SIMANEAT_DATAFLOW_SOURCE_DIR}/tests ${SIMANEAT_DATAFLOW_SOURCE_DIR}/src)
-  target_link_libraries(unit_dataflow_camera_open_test PRIVATE dataflow::media)
+  target_link_libraries(unit_dataflow_camera_open_test PRIVATE
+    NeatDataflow::test_support $<TARGET_FILE:NeatDataflow::dataflow>)
+  target_include_directories(unit_dataflow_camera_open_test SYSTEM PRIVATE
+    $<TARGET_PROPERTY:NeatDataflow::dataflow,INTERFACE_INCLUDE_DIRECTORIES>)
   set_property(TEST unit_dataflow_camera_open_test APPEND PROPERTY LABELS "unit;dataflow")
 endif()
 
 # A process on the Dataflow backend never starts GStreamer and makes no GStreamer object
 # (support/gstreamer_footprint.h). Its model scenarios run where --model=<package> is given.
-if (SIMANEAT_DATAFLOW_SOURCE_DIR AND
+if (SIMANEAT_DATAFLOW_LINKED AND
     NOT unit_dataflow_gstreamer_free_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   add_pipeline_test(unit_dataflow_gstreamer_free_test
     SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_dataflow_gstreamer_free_test.cpp
@@ -827,7 +832,7 @@ endfunction()
 # Graph built fixes it, so each case runs as a process of its own (--case=<name>). With the
 # runtime in the build the default is Dataflow (case default: a program that selects nothing).
 if (NOT unit_backend_setting_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
-  if (SIMANEAT_DATAFLOW_SOURCE_DIR)
+  if (SIMANEAT_DATAFLOW_LINKED)
     add_pipeline_test(unit_backend_setting_test
       SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_backend_setting_test.cpp
       ARGS --case=default)
@@ -849,7 +854,7 @@ endif()
 
 # H0c: graphs of several public Inputs and Outputs on the Dataflow backend (named endpoints, fan-out
 # by handle reuse, each Output's own link), on the public API only (--backend=dataflow).
-if (SIMANEAT_DATAFLOW_SOURCE_DIR AND
+if (SIMANEAT_DATAFLOW_LINKED AND
     NOT unit_dataflow_endpoints_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   add_pipeline_test(unit_dataflow_endpoints_test
     SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_dataflow_endpoints_test.cpp
@@ -863,7 +868,7 @@ endif()
 # libsima_neat.so hides it): Core's code and whether its action is the GStreamer backend, for each
 # runtime Error. No
 # device is opened.
-if (SIMANEAT_DATAFLOW_SOURCE_DIR AND
+if (SIMANEAT_DATAFLOW_LINKED AND
     NOT unit_dataflow_error_map_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   add_pipeline_test(unit_dataflow_error_map_test
     ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_dataflow_error_map_test.cpp
@@ -871,7 +876,7 @@ if (SIMANEAT_DATAFLOW_SOURCE_DIR AND
   )
   target_compile_definitions(unit_dataflow_error_map_test PRIVATE SIMANEAT_WITH_DATAFLOW=1)
   target_include_directories(unit_dataflow_error_map_test PRIVATE
-    $<TARGET_PROPERTY:dataflow_core,INTERFACE_INCLUDE_DIRECTORIES>)
+    $<TARGET_PROPERTY:NeatDataflow::dataflow,INTERFACE_INCLUDE_DIRECTORIES>)
   set_property(TEST unit_dataflow_error_map_test APPEND PROPERTY LABELS "unit;dataflow")
 endif()
 
@@ -885,7 +890,7 @@ foreach(_c2_test unit_run_verb_resolution_test unit_run_tensor_surface_test)
       SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/${_c2_test}.cpp
       ARGS --backend=gstreamer)
     set_property(TEST ${_c2_test} APPEND PROPERTY LABELS "unit")
-    if (SIMANEAT_DATAFLOW_SOURCE_DIR)
+    if (SIMANEAT_DATAFLOW_LINKED)
       simaneat_add_test(NAME ${_c2_test}_dataflow COMMAND ${_c2_test} --backend=dataflow)
       simaneat_append_ctest_env(${_c2_test}_dataflow)
       set_property(TEST ${_c2_test}_dataflow APPEND PROPERTY LABELS "strict;unit;dataflow")
@@ -902,7 +907,7 @@ if (NOT unit_run_statistics_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
     ARGS --backend=gstreamer)
   set_tests_properties(unit_run_statistics_test PROPERTIES TIMEOUT 600)
   set_property(TEST unit_run_statistics_test APPEND PROPERTY LABELS "unit")
-  if (SIMANEAT_DATAFLOW_SOURCE_DIR)
+  if (SIMANEAT_DATAFLOW_LINKED)
     simaneat_add_test(NAME unit_run_statistics_test_dataflow
       COMMAND unit_run_statistics_test --backend=dataflow)
     simaneat_append_ctest_env(unit_run_statistics_test_dataflow)
@@ -920,7 +925,7 @@ if (NOT unit_run_held_outputs_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
     ARGS --backend=gstreamer)
   set_tests_properties(unit_run_held_outputs_test PROPERTIES TIMEOUT 600)
   set_property(TEST unit_run_held_outputs_test APPEND PROPERTY LABELS "unit")
-  if (SIMANEAT_DATAFLOW_SOURCE_DIR)
+  if (SIMANEAT_DATAFLOW_LINKED)
     simaneat_add_test(NAME unit_run_held_outputs_test_dataflow
       COMMAND unit_run_held_outputs_test --backend=dataflow)
     simaneat_append_ctest_env(unit_run_held_outputs_test_dataflow)
@@ -944,7 +949,7 @@ if (NOT unit_run_torture_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
     ARGS --backend=gstreamer)
   set_tests_properties(unit_run_torture_test PROPERTIES TIMEOUT 300)
   set_property(TEST unit_run_torture_test APPEND PROPERTY LABELS "unit")
-  if (SIMANEAT_DATAFLOW_SOURCE_DIR)
+  if (SIMANEAT_DATAFLOW_LINKED)
     simaneat_add_test(NAME unit_run_torture_test_dataflow
       COMMAND unit_run_torture_test --backend=dataflow)
     simaneat_append_ctest_env(unit_run_torture_test_dataflow)
@@ -962,7 +967,7 @@ if (NOT unit_run_push_release_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
     ARGS --backend=gstreamer)
   set_tests_properties(unit_run_push_release_test PROPERTIES TIMEOUT 300)
   set_property(TEST unit_run_push_release_test APPEND PROPERTY LABELS "unit")
-  if (SIMANEAT_DATAFLOW_SOURCE_DIR)
+  if (SIMANEAT_DATAFLOW_LINKED)
     simaneat_add_test(NAME unit_run_push_release_test_dataflow
       COMMAND unit_run_push_release_test --backend=dataflow)
     simaneat_append_ctest_env(unit_run_push_release_test_dataflow)
@@ -980,7 +985,7 @@ if (NOT unit_run_push_wrap_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
     ARGS --backend=gstreamer)
   set_tests_properties(unit_run_push_wrap_test PROPERTIES TIMEOUT 300)
   set_property(TEST unit_run_push_wrap_test APPEND PROPERTY LABELS "unit")
-  if (SIMANEAT_DATAFLOW_SOURCE_DIR)
+  if (SIMANEAT_DATAFLOW_LINKED)
     simaneat_add_test(NAME unit_run_push_wrap_test_dataflow
       COMMAND unit_run_push_wrap_test --backend=dataflow)
     simaneat_append_ctest_env(unit_run_push_wrap_test_dataflow)
@@ -992,7 +997,7 @@ endif()
 
 # H0 C4, with the runtime in the build: the differential test, the same graph and input sequence on
 # each backend, GStreamer's record compared by the Dataflow run (simaneat_add_backend_pair).
-if (SIMANEAT_DATAFLOW_SOURCE_DIR AND
+if (SIMANEAT_DATAFLOW_LINKED AND
     NOT unit_run_backend_differential_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   simaneat_backend_pair_args(unit_run_backend_differential_test _pair_args)
   add_pipeline_test(unit_run_backend_differential_test
@@ -1007,7 +1012,7 @@ endif()
 # record (simaneat_add_backend_pair), on the public API only. It needs the MLA and a compiled model
 # (--mla-model or SIMA_TEST_MLA_ONLY_MODEL; it downloads nothing), so it is a long test that skips
 # without one.
-if (SIMANEAT_DATAFLOW_SOURCE_DIR AND
+if (SIMANEAT_DATAFLOW_LINKED AND
     NOT unit_dataflow_mla_route_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   simaneat_backend_pair_args(unit_dataflow_mla_route_test _pair_args)
   add_pipeline_test_long(unit_dataflow_mla_route_test
@@ -1024,7 +1029,7 @@ endif()
 # It needs the MLA and a compiled model package (--model-package or SIMA_TEST_MODEL_PACKAGE; it
 # downloads nothing), so it is a long test that skips without one. No row runs a kernel on the
 # EV74.
-if (SIMANEAT_DATAFLOW_SOURCE_DIR AND
+if (SIMANEAT_DATAFLOW_LINKED AND
     NOT unit_dataflow_model_route_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   simaneat_backend_pair_args(unit_dataflow_model_route_test _pair_args)
   add_pipeline_test_long(unit_dataflow_model_route_test
@@ -1040,7 +1045,7 @@ endif()
 # (simaneat_add_backend_pair), public API only. It needs the MLA and a compiled model package
 # (--model-package or SIMA_TEST_MODEL_PACKAGE; it downloads nothing), so it is a long test that
 # skips without one.
-if (SIMANEAT_DATAFLOW_SOURCE_DIR AND
+if (SIMANEAT_DATAFLOW_LINKED AND
     NOT unit_run_stage_key_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   simaneat_backend_pair_args(unit_run_stage_key_test _pair_args)
   add_pipeline_test_long(unit_run_stage_key_test
@@ -1055,7 +1060,7 @@ endif()
 # on both backends (simaneat_add_backend_pair), public API only. It needs the EV74 on the Kernels
 # firmware and a model package with an image input (--model-package, SIMA_TEST_PREPROC_MODEL_PACKAGE
 # or SIMA_YOLO_TAR; it downloads nothing), so it is a long test that skips without one.
-if (SIMANEAT_DATAFLOW_SOURCE_DIR AND
+if (SIMANEAT_DATAFLOW_LINKED AND
     NOT unit_dataflow_preproc_route_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   simaneat_backend_pair_args(unit_dataflow_preproc_route_test _pair_args)
   add_pipeline_test_long(unit_dataflow_preproc_route_test
@@ -1073,7 +1078,7 @@ endif()
 # model package whose MLA stage publishes several tensors (--model-package,
 # SIMA_TEST_PACKED_MODEL_PACKAGE or SIMA_YOLO_TAR; it downloads nothing), so it is a long test
 # that skips without one.
-if (SIMANEAT_DATAFLOW_SOURCE_DIR AND
+if (SIMANEAT_DATAFLOW_LINKED AND
     NOT unit_dataflow_packed_route_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   simaneat_backend_pair_args(unit_dataflow_packed_route_test _pair_args)
   add_pipeline_test_long(unit_dataflow_packed_route_test
@@ -1089,7 +1094,7 @@ endif()
 # firmware and a model package of a model of several inputs (--model-package or
 # SIMA_TEST_INPUTS_MODEL_PACKAGE; it downloads nothing), so it is a long test that skips without
 # one.
-if (SIMANEAT_DATAFLOW_SOURCE_DIR AND
+if (SIMANEAT_DATAFLOW_LINKED AND
     NOT unit_dataflow_inputs_route_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   simaneat_backend_pair_args(unit_dataflow_inputs_route_test _pair_args)
   add_pipeline_test_long(unit_dataflow_inputs_route_test
@@ -1105,7 +1110,7 @@ endif()
 # public API only. It needs the MLA, the EV74 on the Kernels firmware and a YOLOv8 detection model
 # package (--model-package, SIMA_TEST_BOXDECODE_MODEL_PACKAGE or SIMA_YOLO_TAR; it downloads
 # nothing), so it is a long test that skips without one.
-if (SIMANEAT_DATAFLOW_SOURCE_DIR AND
+if (SIMANEAT_DATAFLOW_LINKED AND
     NOT unit_dataflow_boxdecode_route_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   simaneat_backend_pair_args(unit_dataflow_boxdecode_route_test _pair_args)
   add_pipeline_test_long(unit_dataflow_boxdecode_route_test
@@ -1121,7 +1126,7 @@ endif()
 # for the same pushes (simaneat_add_backend_pair). Needs the EV74 on the Kernels firmware and a
 # compiled YOLOv8 detection package (--model-package, SIMA_TEST_BOXDECODE_MODEL_PACKAGE or
 # SIMA_YOLO_TAR; it downloads nothing), so it is a long test that skips without one.
-if (SIMANEAT_DATAFLOW_SOURCE_DIR AND
+if (SIMANEAT_DATAFLOW_LINKED AND
     NOT unit_dataflow_frame_route_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   simaneat_backend_pair_args(unit_dataflow_frame_route_test _pair_args)
   add_pipeline_test_long(unit_dataflow_frame_route_test
@@ -1138,7 +1143,7 @@ endif()
 # EV74 on the Kernels firmware and a compiled YOLOv8 detection package (--model-package,
 # SIMA_TEST_BOXDECODE_MODEL_PACKAGE or SIMA_YOLO_TAR; it downloads nothing), so it is a long test
 # that skips without one.
-if (SIMANEAT_DATAFLOW_SOURCE_DIR AND
+if (SIMANEAT_DATAFLOW_LINKED AND
     NOT unit_dataflow_model_entry_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   simaneat_backend_pair_args(unit_dataflow_model_entry_test _pair_args)
   add_pipeline_test_long(unit_dataflow_model_entry_test
@@ -1155,14 +1160,14 @@ endif()
 # SIMA_TEST_BOXDECODE_MODEL_PACKAGE or SIMA_YOLO_TAR) and, for its kernel-stage rows, a package of
 # canonical transforms (--resnet-package or SIMA_TEST_MODEL_PACKAGE); it downloads nothing, so it
 # is a long test that skips without the first.
-if (SIMANEAT_DATAFLOW_SOURCE_DIR AND
+if (SIMANEAT_DATAFLOW_LINKED AND
     NOT unit_dataflow_route_plan_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   add_pipeline_test_long(unit_dataflow_route_plan_test
     ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_dataflow_route_plan_test.cpp)
   # The row `decoded` reads the planned route's ports (DataflowModelRoute.h, the runtime's types).
   target_compile_definitions(unit_dataflow_route_plan_test PRIVATE SIMANEAT_WITH_DATAFLOW=1)
   target_include_directories(unit_dataflow_route_plan_test PRIVATE
-    $<TARGET_PROPERTY:dataflow_core,INTERFACE_INCLUDE_DIRECTORIES>)
+    $<TARGET_PROPERTY:NeatDataflow::dataflow,INTERFACE_INCLUDE_DIRECTORIES>)
   set_tests_properties(unit_dataflow_route_plan_test PROPERTIES TIMEOUT 300)
   set_property(TEST unit_dataflow_route_plan_test APPEND PROPERTY LABELS "unit;dataflow")
 endif()
@@ -3734,7 +3739,7 @@ target_link_libraries(unit_sima_plugins_test PRIVATE SimaScheduler::frontend)
 # async_stream_test pushes queue_depth (50) frames before its first pull, with Output max_buffers =
 # 8: on Dataflow the one link holds max(queue_depth, max_buffers) = 50 messages, the deeper of
 # GStreamer's input queue and appsink (DataflowGraphCompiler.cpp, derive_config).
-if (SIMANEAT_DATAFLOW_SOURCE_DIR)
+if (SIMANEAT_DATAFLOW_LINKED)
   foreach(_h0_test
       graph_migration_phase1_graph_api_surface_test
       graph_migration_phaseA0_endpoint_semantics_test
@@ -3790,7 +3795,7 @@ endif()
 # of the same paths is checked on Dataflow by unit_dataflow_backend_test (Owned pulls),
 # unit_dataflow_gstreamer_free_test (device tensors, kernel contracts), unit_ingress_carrier_view_test
 # and tensor_transfer_memory_lifecycle_{cma,dms,mixed}_test.
-if (SIMANEAT_DATAFLOW_SOURCE_DIR)
+if (SIMANEAT_DATAFLOW_LINKED)
   foreach(_gstreamer_only_test
       unit_tensor_transfer_exception_test unit_gst_video_meta_test unit_sima_plugins_test
       unit_boxdecode_public_input_binding_test unit_bevfusion_kernel_nodes_test

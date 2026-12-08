@@ -1,6 +1,6 @@
 // The Dataflow backend's Run state: Core's push, try_push, pull,
 // close_input and stop over one DataflowInputPort per public Input (its Session: one Feed, and one
-// link and one Fetch per Output the input feeds). Built only with SIMANEAT_DATAFLOW_SOURCE_DIR.
+// link and one Fetch per Output the input feeds). Built only with the NeatDataflow package.
 // This file routes endpoint names to ports, orders the Run-wide close and stop, latches the
 // terminal error, sums the statistics and maps what a port answered a push to Core's return value
 // and counters (push_verdict). The slot, the binding and the tensor's bytes are the port's

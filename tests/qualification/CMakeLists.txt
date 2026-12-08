@@ -10,7 +10,7 @@
 # SIMANEAT_QUALIFICATION_CORPUS (a directory of <component id>.tar.gz, full or census-only packages:
 # make_census_corpus.py) also qualification_census, the T0 census against expected.json.
 
-if (NOT SIMANEAT_DATAFLOW_SOURCE_DIR)
+if (NOT SIMANEAT_DATAFLOW_LINKED)
   return()
 endif()
 

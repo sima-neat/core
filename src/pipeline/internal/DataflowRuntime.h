@@ -3,10 +3,10 @@
 #error "Internal header. Not part of the public API."
 #endif
 #if !defined(SIMANEAT_WITH_DATAFLOW)
-#error "DataflowRuntime.h needs a build configured with SIMANEAT_DATAFLOW_SOURCE_DIR."
+#error "DataflowRuntime.h needs a build configured with the NeatDataflow package."
 #endif
 
-// The one place Core includes the Neat Dataflow runtime (SIMANEAT_DATAFLOW_SOURCE_DIR). Every Core
+// The one place Core includes the Neat Dataflow runtime (the NeatDataflow package). Every Core
 // file reaches the runtime through this header and no other.
 //
 // libsima_neat.so embeds the runtime's objects with hidden visibility. A Core TU is compiled with

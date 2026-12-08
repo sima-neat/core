@@ -55,6 +55,8 @@ NEAT_BACKEND_DIR="${REPO_ROOT}/deps/backend"
 NEAT_BACKEND_DEB_DIR="${NEAT_BACKEND_DIR}/debs"
 NEAT_SCHEDULER_DEPS_DIR="${REPO_ROOT}/deps/scheduler"
 NEAT_SCHEDULER_ARTIFACT_DIR="${NEAT_SCHEDULER_ARTIFACT_DIR:-}"
+NEAT_DATAFLOW_DEPS_DIR="${REPO_ROOT}/deps/dataflow"
+NEAT_DATAFLOW_ARTIFACT_DIR=""
 # Hashes of the LLiMa packages last unpacked into the SDK sysroot.
 NEAT_SYSROOT_LLIMA_RECORD="var/lib/sima-neat/llima.sha256"
 UPDATE_SYSROOT=OFF
@@ -271,6 +273,10 @@ Options:
   --scheduler PATH
                  Use the Scheduler DEB folder at PATH instead of downloading it from Vulcan
   --llima PATH   Use the LLiMa DEB folder at PATH instead of downloading it from Vulcan
+  --dataflow PATH
+                 Use the Neat Dataflow runtime DEB folder at PATH (neat-dataflow and
+                 neat-dataflow-dev, e.g. from the runtime's cpack) instead of the package
+                 deps/manifest.json names
   --update-sysroot
                  Update the SDK sysroot to the Scheduler set's pinned version first
                  (runs sudo sysroot update). Without it, build.sh only warns on a mismatch.
@@ -385,6 +391,7 @@ select_and_normalize_local_artifact_paths() {
     [[ "${INSTALL_DEPS_ONLY}" == "ON" ]] && selection_args+=(--headers-only)
     selected="$(python3 tools/build_dependencies.py select --core "${REPO_ROOT}" "${selection_args[@]}")"
     eval "${selected}"
+    select_dataflow_package
   fi
 
   for variable_name in NEAT_LLIMA_ARTIFACT_DIR; do
@@ -399,6 +406,34 @@ select_and_normalize_local_artifact_paths() {
     printf -v "${variable_name}" '%s' "$(cd "${artifact_dir}" && pwd -P)"
     export "${variable_name}"
   done
+}
+
+select_dataflow_package() {
+  # The Neat Dataflow runtime package (tools/ci/acquire_dataflow.py): the published one
+  # deps/manifest.json names, or --dataflow PATH. Its receipt joins the backend receipt, so the
+  # dist's resolved-deps-manifest.json names the exact runtime DEB the dist carries.
+  local -a args=(--core "${REPO_ROOT}" --output "${NEAT_DATAFLOW_DEPS_DIR}/selected")
+  if [[ -n "${NEAT_DATAFLOW_ARTIFACT_DIR}" ]]; then
+    echo "Using local Neat Dataflow packages: ${NEAT_DATAFLOW_ARTIFACT_DIR}"
+    args+=(--local "${NEAT_DATAFLOW_ARTIFACT_DIR}")
+  else
+    require_sima_cli_neat_install
+    echo "Acquiring the Neat Dataflow runtime package from Vulcan."
+    args+=(--environment "${NEAT_VULCAN_ENV}" --cli "${SIMA_CLI_BIN}" --branch "$(current_core_branch)")
+  fi
+  rm -rf -- "${NEAT_DATAFLOW_DEPS_DIR}"
+  mkdir -p "${NEAT_DATAFLOW_DEPS_DIR}"
+  local selected
+  selected="$(python3 tools/ci/acquire_dataflow.py "${args[@]}")"
+  eval "${selected}"
+  python3 - "${NEAT_BACKEND_DIR}/resolved_manifest.json" "${NEAT_DATAFLOW_RECEIPT}" <<'PYDATAFLOW'
+import json, sys
+from pathlib import Path
+backend, dataflow = Path(sys.argv[1]), Path(sys.argv[2])
+data = json.loads(backend.read_text())
+data["dataflow"] = json.loads(dataflow.read_text())
+backend.write_text(json.dumps(data, indent=2) + "\n")
+PYDATAFLOW
 }
 
 modify_sysroot() {
@@ -494,6 +529,10 @@ parse_args() {
         ;;
       --llima)
         NEAT_LLIMA_ARTIFACT_DIR="$(absolute_input_dir --llima "${2:-}")"
+        shift 2
+        ;;
+      --dataflow)
+        NEAT_DATAFLOW_ARTIFACT_DIR="$(absolute_input_dir --dataflow "${2:-}")"
         shift 2
         ;;
       --update-sysroot)
@@ -1940,10 +1979,19 @@ PYSDKCACHE
         export LDFLAGS="-Wl,-rpath-link,${package_dir}/usr/lib/aarch64-linux-gnu ${LDFLAGS:-}"
       fi
     done
+    # The Neat Dataflow runtime package and the Runner libraries it links (neat/runtime).
+    for package_dir in "${NEAT_RUNNER_PACKAGE_DIR:-}" "${NEAT_DATAFLOW_PACKAGE_DIR:-}"; do
+      if [[ -n "${package_dir}" && -d "${package_dir}/usr/lib/aarch64-linux-gnu/neat/runtime" ]]; then
+        export LDFLAGS="-Wl,-rpath-link,${package_dir}/usr/lib/aarch64-linux-gnu/neat/runtime ${LDFLAGS:-}"
+      fi
+    done
   fi
 
   if [[ "${DOCS_ONLY}" != "ON" ]]; then
     cmake_args=(-C "${NEAT_BACKEND_DIR}/dependencies.cmake" "${cmake_args[@]}")
+  fi
+  if [[ -n "${NEAT_DATAFLOW_PACKAGE_DIR:-}" ]]; then
+    cmake_args+=("-DNeatDataflow_DIR=${NEAT_DATAFLOW_PACKAGE_DIR}/usr/lib/aarch64-linux-gnu/cmake/NeatDataflow")
   fi
   cmake "${cmake_args[@]}"
 }
@@ -2491,6 +2539,11 @@ stage_package_artifacts_to_dist() {
     cp -f "${file}" "dist/$(basename "${file}")"
     staged_any=ON
   done
+  # The Neat Dataflow runtime DEB this build linked (its -dev package is build-time only).
+  if [[ -n "${NEAT_DATAFLOW_DEB:-}" ]]; then
+    cp -f "${NEAT_DATAFLOW_DEB}" "dist/$(basename "${NEAT_DATAFLOW_DEB}")"
+    staged_any=ON
+  fi
   if [[ "${SKIP_NEAT_LLIMA}" != "ON" ]]; then
     for file in "${NEAT_LLIMA_DEB_DIR}"/*.deb; do
       [[ -e "${file}" ]] || continue

@@ -7,7 +7,7 @@
 // Graph::build() put on the Neat Dataflow runtime (set_backend), and every public Run entry
 // branches to it before it reads any GStreamer state. The interface uses Core types only; the
 // implementation (DataflowRun.cpp and its DataflowInputPort) holds the runtime objects, and it
-// exists only in builds configured with SIMANEAT_DATAFLOW_SOURCE_DIR.
+// exists only in builds configured with the NeatDataflow package.
 
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"

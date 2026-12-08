@@ -66,7 +66,8 @@ configure_tidy_build() {
   # discovers or links an ARM LLiMa runtime from an ambient SDK installation.
   local cmake_prefix_path="${CMAKE_PREFIX_PATH:-}"
   local package config
-  for package in "${NEAT_SCHEDULER_PACKAGE_DIR:-}" "${NEAT_SCHEDULER_CLIENT_TEST_PACKAGE_DIR:-}"; do
+  for package in "${NEAT_SCHEDULER_PACKAGE_DIR:-}" "${NEAT_SCHEDULER_CLIENT_TEST_PACKAGE_DIR:-}" \
+      "${NEAT_DATAFLOW_PACKAGE_DIR:-}"; do
     [[ -n "$package" ]] || continue
     [[ -d "$package" ]] || { echo "Missing analysis package: $package" >&2; return 1; }
     while IFS= read -r config; do

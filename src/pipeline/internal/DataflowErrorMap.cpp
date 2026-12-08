@@ -1,6 +1,6 @@
 // The Dataflow backend's error table: a runtime Error (dataflow/diag/error.h) to Core's PullStatus
 // and error_codes::* families, and to whether its action is to run the program on the GStreamer
-// backend. Built only with SIMANEAT_DATAFLOW_SOURCE_DIR.
+// backend. Built only with the NeatDataflow package.
 #if defined(SIMANEAT_WITH_DATAFLOW)
 
 #include "pipeline/internal/DataflowErrorMap.h"

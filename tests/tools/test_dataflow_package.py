@@ -174,3 +174,26 @@ def test_published_package_must_match_its_publication(tmp_path, info, commit):
             mock.patch.dict('os.environ', clean_env(), clear=True), \
             pytest.raises(ValueError, match='differs from its publication'):
         dataflow.main()
+
+
+def test_build_uses_the_selected_package_only():
+    build = (ROOT / 'build.sh').read_text()
+    assert 'select_dataflow_package\n' in build
+    assert '--dataflow)' in build and 'args+=(--local "${NEAT_DATAFLOW_ARTIFACT_DIR}")' in build
+    assert ('"-DNeatDataflow_DIR=${NEAT_DATAFLOW_PACKAGE_DIR}/usr/lib/aarch64-linux-gnu/cmake/NeatDataflow"'
+            in build)
+    assert 'cp -f "${NEAT_DATAFLOW_DEB}" "dist/$(basename "${NEAT_DATAFLOW_DEB}")"' in build
+    cmake = (ROOT / 'CMakeLists.txt').read_text()
+    assert 'SIMANEAT_DATAFLOW_SOURCE_DIR' not in cmake and 'add_subdirectory("${source_dir}"' not in cmake
+    assert ('find_package(NeatDataflow 0.1 CONFIG REQUIRED\n'
+            '    COMPONENTS media runner_memory soc kernel_op decode_op)') in cmake
+    assert 'neat_dataflow_check_cohort("${SimaScheduler_BUILD_RECEIPT}")' in cmake
+    assert '"neat-dataflow (= ${NeatDataflow_DEBIAN_VERSION})"' in cmake
+    for tree in ('tests/CMakeLists.txt', 'tests/qualification/CMakeLists.txt'):
+        assert 'SIMANEAT_DATAFLOW_SOURCE_DIR' not in (ROOT / tree).read_text()
+
+
+def test_analysis_reads_the_package_headers():
+    assert '"${NEAT_DATAFLOW_PACKAGE_DIR:-}"; do' in (ROOT / 'scripts/run_cpp_tidy.sh').read_text()
+    workflow = (ROOT / '.github/workflows/vulcan-ci.yml').read_text()
+    assert 'python3 tools/ci/acquire_dataflow.py' in workflow and "'NEAT_DATAFLOW_PACKAGE_DIR'):" in workflow

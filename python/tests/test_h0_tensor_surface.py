@@ -3,7 +3,7 @@
 A process runs on one backend (``pyneat.set_backend``): the runtime tests run on this process's
 backend, and ``test_the_surface_on_the_other_backend`` runs this file again in a child process on
 the other one (skipped when the build carries no Dataflow runtime, a build without
-``SIMANEAT_DATAFLOW_SOURCE_DIR``). Covers: ``RunBackend``, ``set_backend``/``backend``;
+the ``NeatDataflow`` package). Covers: ``RunBackend``, ``set_backend``/``backend``;
 ``Stamp``/``TimePoint`` as frozen
 values; records (``Tensor.record``, ``is_record``, ``fields``, ``field_names``, ``leaves``,
 ``t[name]``, ``t[index]``, ``with_stamp``); the ``to_tensor``/``to_sample`` projection;
@@ -307,7 +307,7 @@ def test_the_surface_on_the_other_backend():
   # This file again, in a child process that selects the other backend before anything is built.
   other = "GStreamer" if _process_backend() == "dataflow" else "Dataflow"
   if other == "Dataflow" and not _dataflow_available():
-    pytest.skip("this build of libsima_neat has no Dataflow backend (SIMANEAT_DATAFLOW_SOURCE_DIR)")
+    pytest.skip("this build of libsima_neat has no Dataflow backend (no NeatDataflow package)")
   script = (
       "import sys, pytest, pyneat as pn\n"
       f"pn.set_backend(pn.RunBackend.{other})\n"
