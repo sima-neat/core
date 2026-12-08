@@ -1427,7 +1427,7 @@ ensure_neat_llima_headers() {
 
   if [[ -f "${marker_file}" ]] &&
      [[ "$(tr -d '[:space:]' < "${marker_file}")" == "${llima_ref}" ]] &&
-     [[ -f "${NEAT_DEP_HEADERS_DIR}/usr/include/sima_lmm/chat.hpp" ]]; then
+     [[ -f "${NEAT_DEP_HEADERS_DIR}/usr/include/sima_lmm/Chat.hpp" ]]; then
     echo "Using cached LLiMa headers (${llima_ref})."
     rm -rf "${tmp_dir}"
     return 0
@@ -1453,7 +1453,7 @@ ensure_neat_llima_headers() {
   cp -f "${dev_deb}" "${NEAT_LLIMA_DEB_DIR}/$(basename "${dev_deb}")"
   copy_deb_usr_include_to_header_cache "${dev_deb}" "${deb_extract_dir}"
 
-  if [[ ! -f "${NEAT_DEP_HEADERS_DIR}/usr/include/sima_lmm/chat.hpp" ]]; then
+  if [[ ! -f "${NEAT_DEP_HEADERS_DIR}/usr/include/sima_lmm/Chat.hpp" ]]; then
     echo "ERROR: LLiMa headers are incomplete under ${NEAT_DEP_HEADERS_DIR}" >&2
     rm -rf "${tmp_dir}"
     exit 1
