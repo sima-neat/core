@@ -72,14 +72,23 @@ def download(url, output, *, sha256=None, size=None):
         raise ValueError('Publication resource size/hash differs')
 
 
-def acquire(cli, component, branch, spec, environment, output, *, package_path="", resource_pattern=None):
-    """Resolve once, download by immutable ID, independently verify publisher bytes."""
+def acquire(cli, component, branch, spec, environment, output, *, package_path="", resource_pattern=None,
+            publisher=None):
+    """Resolve once, download by immutable ID, independently verify publisher bytes.
+
+    publisher: the GitHub repository the publication must name; by default sima-neat/<component>.
+    A namespace published by another repository (the Dataflow runtime from sima-neat/scheduler)
+    names it explicitly; it is still checked, never inferred from the publication.
+    """
     environment = {'prd': 'production', 'prod': 'production', 'stg': 'staging'}.get(environment, environment)
     if (not re.fullmatch(r'[a-z][a-z0-9-]*', component)
             or environment not in ENVIRONMENT_HOSTS
             or not valid_branch(branch)
             or not (spec == 'latest' or re.fullmatch(r'[0-9a-f]{12,40}', spec))):
         raise ValueError('Invalid publication selector')
+    publisher = publisher or 'sima-neat/' + component
+    if not re.fullmatch(r'sima-neat/[a-z][a-z0-9-]*', publisher):
+        raise ValueError('Invalid publisher repository')
     if package_path and not re.fullmatch(r'[a-z0-9][a-z0-9-]*(/[a-z0-9][a-z0-9-]*)*', package_path):
         raise ValueError('Unsafe publication package path')
     repository = component + ('/' + package_path if package_path else '')
@@ -113,7 +122,7 @@ def acquire(cli, component, branch, spec, environment, output, *, package_path="
     download(urljoin(url, 'manifest.json'), output / 'publication.json')
     publication = json.loads((output / 'publication.json').read_text())
     commit = publication.get('commit', '')
-    if (publication.get('repository') != 'sima-neat/' + component
+    if (publication.get('repository') != publisher
             or publication.get('repository_key') != component
             or publication.get('artifact_folder', '') != package_path
             or publication.get('branch') != branch

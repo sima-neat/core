@@ -157,6 +157,7 @@ def fixture(root, metadata_name='sima-neat'):
         'runner.deb': 'simaai-runner',
         'scheduler.deb': 'simaai-scheduler',
         'runtime-compat.deb': 'simaai-runtime',
+        'dataflow.deb': 'neat-dataflow',
     }
     for name in [*debs, 'pyneat-1-py3-none-any.whl', 'install_neat_framework.sh', 'install_sentinel.sh', 'scheduler_platform_admission.py']:
         (root / name).write_bytes(name.encode())
@@ -167,7 +168,8 @@ def fixture(root, metadata_name='sima-neat'):
     (root / 'manifest.json').write_text(json.dumps(manifest))
     (root / 'resolved-deps-manifest.json').write_text(json.dumps({
         'kernels': {'debian_version': '1'}, 'runner': {'debian_version': '1'},
-        'scheduler': {'debian_version': '1'}, 'runtime_compat': {'debian_version': '1'}}))
+        'scheduler': {'debian_version': '1'}, 'runtime_compat': {'debian_version': '1'},
+        'dataflow': {'debian_version': '1', 'deb_sha256': verifier.digest(root / 'dataflow.deb')}}))
     (root / 'neat-install-manifest.txt').write_text('\n'.join([*debs, 'pyneat-1-py3-none-any.whl']) + '\n')
     extras = 'sima-neat-1-Linux-extras.tar.gz'
     with tarfile.open(root / extras, 'w:gz') as archive:
@@ -221,6 +223,19 @@ def test_golden_set_is_read_only(tmp_path, monkeypatch, metadata_name):
     with patch.object(verifier, 'control', controls):
         assert run(tmp_path)['status'] == 'PASS'
     assert before == {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in tmp_path.iterdir()}
+
+
+@pytest.mark.parametrize('mutate,message', [
+    (lambda value: value.pop('dataflow'), 'Missing dataflow receipt'),
+    (lambda value: value['dataflow'].update(deb_sha256='0' * 64), 'Dataflow archive differs'),
+    (lambda value: value['dataflow'].update(debian_version='2'), 'Missing/mismatched neat-dataflow'),
+])
+def test_dataflow_runtime_package_is_the_selected_one(tmp_path, mutate, message):
+    # The Neat Dataflow runtime DEB in the dist is exactly the one build.sh selected (CONTRACT.md 5.6).
+    controls = fixture(tmp_path)
+    change(tmp_path, 'resolved-deps-manifest.json', mutate)
+    with patch.object(verifier, 'control', controls), pytest.raises(verifier.ContractError, match=message):
+        run(tmp_path)
 
 
 @pytest.mark.parametrize('name', ['foreign', 'gh:foreign/core', 'gh:sima-neat/scheduler'])
@@ -893,6 +908,7 @@ def test_installed_workflow_verifies_complete_producer_not_cli_resource_workspac
     receipt['external_dependencies'] = {'SimaCodecs': {'debian_packages': [
         {**verifier.control(producer / (name + '.deb')), 'sha256': verifier.digest(producer / (name + '.deb'))}
         for name in ('neat-codecs', 'neat-codecs-dev')]}}
+    receipt['dataflow']['deb_sha256'] = verifier.digest(producer / 'dataflow.deb')
     receipt_path.write_text(json.dumps(receipt))
     allowlist = producer / 'neat-install-manifest.txt'
     allowlist.write_text(allowlist.read_text() + '\n'.join(extra_files) + '\n')

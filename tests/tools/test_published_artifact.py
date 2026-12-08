@@ -546,3 +546,22 @@ def test_core_workflow_only_qualification_transport_uses_publication():
     assert 'scripts/ci/verify_core_dist.sh --dist .' in candidate
     assert '--expected-manifest deps/manifest.json --expected-commit "$GITHUB_SHA"' in candidate
     assert '--write-package-inventory _work/expected-package-inventory.json' in candidate
+
+
+def test_publisher_defaults_to_the_namespace_repository(publication):
+    # A namespace another repository publishes (dataflow from sima-neat/scheduler) is refused unless named.
+    publication[2]['repository'] = 'sima-neat/scheduler'
+    publication[2]['repository_key'] = 'dataflow'
+    publication[3]['repository'] = 'dataflow'
+    root = publication[0]
+    with pytest.raises(ValueError, match='Publisher identity'):
+        transport.acquire('fixture-cli', 'dataflow', 'topic', 'latest', 'production', root / 'out')
+    receipt = transport.acquire('fixture-cli', 'dataflow', 'topic', 'latest', 'production', root / 'out2',
+                                publisher='sima-neat/scheduler')
+    assert receipt['component'] == 'dataflow' and receipt['commit'] == 'a' * 40
+
+
+@pytest.mark.parametrize('publisher', ['sima-neat/core', 'other/scheduler', 'sima-neat/../x', 'sima-neat/'])
+def test_named_publisher_is_checked_not_trusted(publication, publisher):
+    with pytest.raises(ValueError, match='Publisher identity|Invalid publisher'):
+        acquire(publication, publisher=publisher)

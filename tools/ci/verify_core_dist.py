@@ -184,6 +184,14 @@ def verify(root, *, validate_metadata, expected_manifest=None, expected_receipt=
         expected_roles[role] = entry['Version']
         require(role in controls and digest(debs[controls[role][0]]) == entry['sha256'],
                 f'Codecs archive differs from consumed receipt: {role}')
+    # The Neat Dataflow runtime (CONTRACT.md): one runtime DEB, exactly the one build.sh selected.
+    dataflow = receipt.get('dataflow')
+    require(isinstance(dataflow, dict) and dataflow.get('debian_version') and dataflow.get('deb_sha256'),
+            'Missing dataflow receipt')
+    require('neat-dataflow' not in expected_roles, 'Duplicate receipt role: neat-dataflow')
+    expected_roles['neat-dataflow'] = dataflow['debian_version']
+    require('neat-dataflow' in controls and digest(debs[controls['neat-dataflow'][0]]) == dataflow['deb_sha256'],
+            'Dataflow archive differs from consumed receipt: neat-dataflow')
     test_support = receipt.get('client_test_support')
     if test_support is not None:
         entry = test_support.get('debian_package', {})
@@ -303,7 +311,7 @@ def verify(root, *, validate_metadata, expected_manifest=None, expected_receipt=
 # independently selected and validated producer receipts above.
 PACKAGE_PROFILES = {
     'core': {'sima-neat', 'sima-neat-dev', 'simaai-kernels-dev',
-             'simaai-runner', 'simaai-scheduler', 'simaai-runtime'},
+             'simaai-runner', 'simaai-scheduler', 'simaai-runtime', 'neat-dataflow'},
 }
 PACKAGE_PROFILES['core-codecs'] = PACKAGE_PROFILES['core'] | {'neat-codecs', 'neat-codecs-dev'}
 PACKAGE_PROFILES['core-codecs-llima'] = PACKAGE_PROFILES['core-codecs'] | {'sima-lmm-core', 'sima-lmm-cli'}

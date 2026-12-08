@@ -5,6 +5,7 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -57,7 +58,22 @@ class VulcanCiDocsOnlyTests(unittest.TestCase):
         self.assertEqual(resolver["with"]["manifest_artifact"], "neat-core-dist")
         self.assertEqual(resolver["with"]["manifest_path"], "scheduler-sdk-policy.json")
         self.assertNotIn("elxr_version", dependencies)
-        self.assertEqual(dependencies["scheduler"], {"policy": "snap"})
+        # feature/neat-dataflow selects an explicit develop Scheduler set, not develop's snap: the index
+        # lists this branch (it lists every GitHub branch) with no Scheduler publication, so snap would
+        # fail here instead of falling back (scheduler_dependency.branch_is_unpublished). The pin is the
+        # branch's truth; this hunk leaves with the pin. The DevKit firmware is that one set's.
+        scheduler = dependencies["scheduler"]
+        self.assertEqual(set(scheduler), {"branch", "spec"})
+        self.assertEqual(scheduler["branch"], "develop")
+        self.assertRegex(scheduler["spec"], r"^[0-9a-f]{12}$")
+        sys.path.insert(0, str(ROOT / "tools/ci"))
+        import scheduler_dependency
+        output = Path(tempfile.gettempdir()) / "unused-scheduler-selection"
+        with mock.patch.object(scheduler_dependency, "acquire", return_value={}) as acquire:
+            scheduler_dependency.acquire_scheduler(
+                "sima-cli", ROOT, "feature/neat-dataflow", None, "production", output)
+        acquire.assert_called_once_with(
+            "sima-cli", "scheduler", "develop", scheduler["spec"], "production", output, package_path="")
         self.assertIn("--output dist/scheduler-sdk-policy.json", (ROOT / "build.sh").read_text())
 
     def test_devkit_guard_requires_actual_selected_firmware_without_fallback(self) -> None:
