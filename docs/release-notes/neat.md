@@ -11,6 +11,7 @@ Release notes for the SiMa.ai Neat Library.
 
 ### Deprecations {#v070-deprecations}
 
+- `RunAdvancedOptions::prepare_output_cpu_visible` is deprecated in C++ and PyNeat and will be removed in 1.0. Leave it unset. Core handles CPU visibility when mapping output tensors.
 - `InputOptions::memory_policy` and `InputMemoryPolicy` are deprecated in C++ and PyNeat and will be removed in a future release. Leave input allocation to Core in new graphs. Existing overrides and saved graphs remain supported during migration.
 
 ## 0.6.2 {#v062}

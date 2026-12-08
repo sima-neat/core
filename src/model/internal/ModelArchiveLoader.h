@@ -25,6 +25,7 @@ enum class ModelArchiveErrorClass {
   SizeLimitExceeded,
   UnsupportedExtension,
   OutputStorageUnavailable,
+  NotFound,
 };
 
 const char* model_archive_error_class_name(ModelArchiveErrorClass code);

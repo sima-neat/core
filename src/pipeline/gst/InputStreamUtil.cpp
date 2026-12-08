@@ -765,6 +765,8 @@ SampleSpec tensor_envelope_spec_from_sample_or_throw(const Sample& sample, const
     first_tensor_opt.format = sample.format;
   } else if (tensors.front().semantic.byte_stream.has_value()) {
     first_tensor_opt.format = FormatTag::ByteStream;
+  } else if (tensors.size() == 1U && tensors.front().semantic.detection) {
+    first_tensor_opt.format = tensors.front().semantic.detection->format;
   }
 
   SampleSpec spec = describe_tensor_spec_or_throw(tensors.front(), first_tensor_opt, tag.c_str());
