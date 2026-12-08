@@ -249,6 +249,9 @@ struct LoweredExplicitEdge {
   std::string stream_id;
 };
 
+constexpr const char* kCombineWithAnotherProducer =
+    "it joins a graphs::Combine with another producer";
+
 struct CombineKernelResolution {
   std::optional<CombineKernelInputs> inputs;
   std::string refusal; // set when inputs is nullopt
@@ -1075,7 +1078,7 @@ build_runtime_graph_from_connected_public_view(const View& view,
             [&](std::size_t edge_index) {
               return view.edges[edge_index].combine_boundary == NormalizedPublicView::kInvalid;
             });
-        resolution.refusal = plain_producer ? "it joins a graphs::Combine with another producer"
+        resolution.refusal = plain_producer ? kCombineWithAnotherProducer
                                             : "it is fed by more than one graphs::Combine";
       } else if (declared == view.combine_declared_inputs.end()) {
         resolution.refusal = "its inputs were not joined by graphs::Combine, so their order is "
@@ -2924,7 +2927,7 @@ void map_explicit_public_vertex_endpoints(
 }
 
 // A kernel segment fed by a Combine reads it through that Combine's field positions. Each kernel
-// target has one JoinBundle, which feeds it by one edge; other segments keep the Bundle.
+// target has one JoinBundle; a second input edge (a realtime producer) is refused.
 void attach_combine_kernel_inputs(
     const std::unordered_map<graph::NodeId, CombineKernelResolution>& inputs_by_join,
     ExecutionGraphPlan* plan) {
@@ -2941,13 +2944,18 @@ void attach_combine_kernel_inputs(
       if (resolution == inputs_by_join.end()) {
         continue;
       }
-      if (!resolution->second.inputs) {
+      const auto refuse = [&](const std::string& reason) {
         const std::string kernel =
             edge.to < plan->node_labels.size() ? plan->node_labels[edge.to] : "<unknown>";
         throw std::runtime_error(
             "compile_public_graph: graphs::Combine output can't feed a kernel Node: kernel '" +
-            kernel + "': " + resolution->second.refusal + "; join all of its inputs in one " +
-            "graphs::Combine");
+            kernel + "': " + reason + "; join all of its inputs in one graphs::Combine");
+      };
+      if (!resolution->second.inputs) {
+        refuse(resolution->second.refusal);
+      }
+      if (segment.input_edges.size() > 1U) {
+        refuse(kCombineWithAnotherProducer);
       }
       segment.combine_kernel_inputs = resolution->second.inputs;
       break;

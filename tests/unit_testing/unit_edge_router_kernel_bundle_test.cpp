@@ -336,7 +336,7 @@ Graph kernel_consumer_of(const std::string& input) {
 }
 
 // A kernel the Combine positions can't describe is refused when the graph is built, naming the
-// kernel and the case: two Combines, a Combine plus another producer, a Combine of a Combine.
+// kernel and the case. Several producers reach one kernel Input only through a realtime link.
 void graph_build_refuses_an_unknown_kernel_input_order() {
   const auto refused = [](Graph& app, const std::string& reason, const std::string& what) {
     const std::string error = compile_error(app);
@@ -346,15 +346,15 @@ void graph_build_refuses_an_unknown_kernel_input_order() {
                 error.find("join all of its inputs in one graphs::Combine") != std::string::npos,
             "graph build refuses " + what + ", got: " + error);
   };
-  Graph a("a");
-  a.add(nodes::Input("a"));
-  Graph b("b");
-  b.add(nodes::Input("b"));
-  Graph c("c");
-  c.add(nodes::Input("c"));
-  Graph d("d");
-  d.add(nodes::Input("d"));
+  const auto source = [](const std::string& name) {
+    Graph g(name);
+    g.add(nodes::Input(name));
+    return g;
+  };
+  GraphLinkOptions latest;
+  latest.policy = GraphLinkPolicy::RealtimeLatestByStream;
   {
+    Graph a = source("a"), b = source("b"), c = source("c"), d = source("d");
     Graph first = graphs::Combine({"a", "b"}, "first", CombinePolicy::ByFrame);
     Graph second = graphs::Combine({"c", "d"}, "second", CombinePolicy::ByFrame);
     Graph consumer = kernel_consumer_of("first");
@@ -363,22 +363,31 @@ void graph_build_refuses_an_unknown_kernel_input_order() {
     app.connect(b, first);
     app.connect(c, second);
     app.connect(d, second);
-    app.connect(first, consumer);
-    app.connect(second, consumer);
+    app.connect(first, consumer, latest);
+    app.connect(second, consumer, latest);
     refused(app, "it is fed by more than one graphs::Combine", "a kernel fed by two Combines");
   }
-  {
+  for (const bool kernel_has_input : {true, false}) {
+    Graph a = source("a"), b = source("b"), c = source("c");
     Graph first = graphs::Combine({"a", "b"}, "first", CombinePolicy::ByFrame);
     Graph consumer = kernel_consumer_of("first");
+    if (!kernel_has_input) {
+      // Without an Input the producer joins the Combine's JoinBundle instead of a second edge.
+      consumer = Graph("kernel");
+      consumer.add(std::make_shared<PluginNode>("kernel"));
+      consumer.add(nodes::Output("out"));
+    }
     Graph app;
     app.connect(a, first);
     app.connect(b, first);
-    app.connect(first, consumer);
-    app.connect(c, consumer);
+    app.connect(first, consumer, latest);
+    app.connect(c, consumer, latest);
     refused(app, "it joins a graphs::Combine with another producer",
-            "a kernel fed by a Combine and another producer");
+            std::string("a kernel fed by a Combine and another producer, kernel Input ") +
+                (kernel_has_input ? "declared" : "omitted"));
   }
   {
+    Graph a = source("a"), b = source("b"), c = source("c");
     Graph inner = graphs::Combine({"a", "b"}, "inner", CombinePolicy::ByFrame);
     Graph outer = graphs::Combine({"inner", "c"}, "outer", CombinePolicy::ByFrame);
     Graph consumer = kernel_consumer_of("outer");
@@ -390,6 +399,28 @@ void graph_build_refuses_an_unknown_kernel_input_order() {
     app.connect(outer, consumer);
     refused(app, "a graphs::Combine of a graphs::Combine is not supported",
             "a kernel fed by a Combine of a Combine");
+  }
+  {
+    // An Output with a combine policy but no graphs::Combine Inputs declares no input order.
+    const auto produced = [](const std::string& name) {
+      Graph g(name);
+      g.add(nodes::Input(name));
+      g.custom("identity");
+      g.add(nodes::Output(name));
+      return g;
+    };
+    Graph a = produced("a"), b = produced("b");
+    OutputOptions by_frame;
+    by_frame.combine_policy = CombinePolicy::ByFrame;
+    Graph join("joined");
+    join.add(nodes::Output("joined", by_frame));
+    Graph consumer = kernel_consumer_of("joined");
+    Graph app;
+    app.connect(a, join);
+    app.connect(b, join);
+    app.connect(join, consumer);
+    refused(app, "its inputs were not joined by graphs::Combine, so their order is unknown",
+            "a kernel fed by an Output join with no Combine inputs");
   }
 }
 
