@@ -37,7 +37,7 @@ def make_deb(folder, package, version, files):
     return deb
 
 
-def make_pair(folder, *, info=None, dev_version=VERSION, runtime=True, dev=True):
+def make_pair(folder, *, info=None, dev_version=VERSION, runtime=True, dev=True, test=False):
     folder.mkdir(parents=True, exist_ok=True)
     info = buildinfo() if info is None else info
     data = json.dumps(info).encode()
@@ -50,6 +50,9 @@ def make_pair(folder, *, info=None, dev_version=VERSION, runtime=True, dev=True)
         debs.append(make_deb(folder, 'neat-dataflow-dev', dev_version, {
             'usr/include/dataflow/dataflow.h': b'#pragma once\n',
             'usr/lib/aarch64-linux-gnu/cmake/NeatDataflow/NeatDataflowConfig.cmake': b'# fixture\n'}))
+    if test:
+        debs.append(make_deb(folder, 'neat-dataflow-test-dev', dev_version, {
+            'usr/include/dataflow_test/support/rtsp_script_server.h': b'#pragma once\n'}))
     for path in folder.iterdir():
         if path.is_dir():
             subprocess.run(['rm', '-rf', str(path)], check=True)
@@ -121,6 +124,7 @@ def test_local_dirty_tree_warns(tmp_path):
 
 @pytest.mark.parametrize('kwargs,message', [
     ({'dev': False}, 'must hold one'),
+    ({'test': True, 'dev_version': '0.1.0+git.' + 'c' * 12}, 'versions differ'),
     ({'dev_version': '0.1.0+git.' + 'c' * 12}, 'versions differ'),
     ({'info': buildinfo(debian_version='9')}, 'build receipt names'),
     ({'info': buildinfo(component='scheduler')}, 'Not a Dataflow'),
@@ -197,3 +201,10 @@ def test_analysis_reads_the_package_headers():
     assert '"${NEAT_DATAFLOW_PACKAGE_DIR:-}"; do' in (ROOT / 'scripts/run_cpp_tidy.sh').read_text()
     workflow = (ROOT / '.github/workflows/vulcan-ci.yml').read_text()
     assert 'python3 tools/ci/acquire_dataflow.py' in workflow and "'NEAT_DATAFLOW_PACKAGE_DIR'):" in workflow
+
+
+def test_test_support_package_goes_with_the_dev_package(tmp_path):
+    make_pair(tmp_path / 'debs', test=True)
+    result = run(['--local', str(tmp_path / 'debs'), '--output', str(tmp_path / 'out')], env=clean_env())
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / 'out/prefix/usr/include/dataflow_test/support/rtsp_script_server.h').is_file()

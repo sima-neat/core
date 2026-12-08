@@ -410,8 +410,7 @@ select_and_normalize_local_artifact_paths() {
 
 select_dataflow_package() {
   # The Neat Dataflow runtime package (tools/ci/acquire_dataflow.py): the published one
-  # deps/manifest.json names, or --dataflow PATH. Its receipt joins the backend receipt, so the
-  # dist's resolved-deps-manifest.json names the exact runtime DEB the dist carries.
+  # deps/manifest.json names, or --dataflow PATH.
   local -a args=(--core "${REPO_ROOT}" --output "${NEAT_DATAFLOW_DEPS_DIR}/selected")
   if [[ -n "${NEAT_DATAFLOW_ARTIFACT_DIR}" ]]; then
     echo "Using local Neat Dataflow packages: ${NEAT_DATAFLOW_ARTIFACT_DIR}"
@@ -426,6 +425,12 @@ select_dataflow_package() {
   local selected
   selected="$(python3 tools/ci/acquire_dataflow.py "${args[@]}")"
   eval "${selected}"
+}
+
+record_dataflow_receipt() {
+  # The selected runtime package's receipt joins the backend receipt (written by the Scheduler set's
+  # prepare), so the dist's resolved-deps-manifest.json names the exact runtime DEB the dist carries.
+  [[ -n "${NEAT_DATAFLOW_RECEIPT:-}" ]] || return 0
   python3 - "${NEAT_BACKEND_DIR}/resolved_manifest.json" "${NEAT_DATAFLOW_RECEIPT}" <<'PYDATAFLOW'
 import json, sys
 from pathlib import Path
@@ -3070,6 +3075,7 @@ main() {
     [[ "${BUILD_TESTS}" == "ON" ]] && dependency_args+=(--client-test-support)
     python3 tools/build_dependencies.py prepare --core "${REPO_ROOT}" \
       --output "${NEAT_BACKEND_DIR}" --jobs "${BUILD_JOBS}" "${dependency_args[@]}"
+    record_dataflow_receipt
   fi
   if [[ "${OS_NAME}" != "Darwin" && "${INSTALL_NEAT_LLIMA}" == "ON" ]]; then
     ensure_neat_llima

@@ -19,7 +19,7 @@ import sys
 
 from published_artifact import acquire, digest
 
-RUNTIME, DEV = 'neat-dataflow', 'neat-dataflow-dev'
+RUNTIME, DEV, TEST = 'neat-dataflow', 'neat-dataflow-dev', 'neat-dataflow-test-dev'
 BUILDINFO = 'usr/share/NeatDataflow/buildinfo.json'
 
 
@@ -51,25 +51,26 @@ def control(deb):
 
 
 def pair(directory):
-    """The runtime and dev DEB of one version in a folder, and nothing ambiguous."""
+    """The runtime and dev DEB of one version in a folder (and the optional test-support DEB), nothing ambiguous."""
     found = {}
     for deb in sorted(Path(directory).glob('*.deb')):
         name = control(deb).get('Package')
-        if name in (RUNTIME, DEV):
+        if name in (RUNTIME, DEV, TEST):
             if name in found:
                 raise ValueError(f'More than one {name} package in {directory}')
             found[name] = deb
-    if set(found) != {RUNTIME, DEV}:
+    if not {RUNTIME, DEV} <= set(found):
         raise ValueError(f'{directory} must hold one {RUNTIME} and one {DEV} package')
     versions = {control(deb)['Version'] for deb in found.values()}
     if len(versions) != 1:
         raise ValueError(f'{RUNTIME} and {DEV} versions differ: {sorted(versions)}')
-    return found[RUNTIME], found[DEV], versions.pop()
+    # The runtime's test support (header-only) goes with the dev package when the folder holds it.
+    return found[RUNTIME], [found[DEV], *([found[TEST]] if TEST in found else [])], versions.pop()
 
 
 def extract(runtime, dev, prefix):
     prefix.mkdir(parents=True, exist_ok=False)
-    for deb in (runtime, dev):
+    for deb in (runtime, *dev):
         subprocess.run(['dpkg-deb', '-x', str(deb), str(prefix)], check=True)
     info = json.loads((prefix / BUILDINFO).read_text())
     if info.get('component') != 'dataflow' or info.get('schema_version') != 1:

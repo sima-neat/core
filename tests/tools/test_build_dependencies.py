@@ -459,10 +459,10 @@ select_and_normalize_local_artifact_paths
         # The Neat Dataflow runtime package follows the Scheduler set; its receipt joins the backend's.
         published = ['tools/ci/acquire_dataflow.py',
                      f'dataflow --core {self.core} --output {self.core}/deps/dataflow/selected '
-                     '--environment production --cli sima-cli --branch feature/test', '-']
+                     '--environment production --cli sima-cli --branch feature/test']
         local = ['tools/ci/acquire_dataflow.py',
                  f'dataflow --core {self.core} --output {self.core}/deps/dataflow/selected '
-                 f'--local {self.root}/scheduler-debs', '-']
+                 f'--local {self.root}/scheduler-debs']
         for arguments, overrides, code, expected in (
             (['--doc'], {}, 0, []),
             ([], {}, 0, [acquire, select, *published]),
