@@ -1845,7 +1845,7 @@ jobs:
       - build-pciehost-packages
       - publish-vulcan-artifacts
       - publish-pciehost-package
-    runs-on: [self-hosted, Linux, X64, pcie, 3.0.0-pcie-test]
+    runs-on: [self-hosted, Linux, X64, pcie, 3.1.0-pcie-test]
     env:
       VULCAN_ENV: ${{ needs.resolve-vulcan-config.outputs.vulcan_env }}
       SIMA_CLI_CHECK_FOR_UPDATE: "0"

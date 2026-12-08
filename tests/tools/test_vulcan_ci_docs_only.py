@@ -194,7 +194,7 @@ class VulcanCiDocsOnlyTests(unittest.TestCase):
                          "&& needs.publish-pciehost-package.result == 'skipped') "
                          "|| (!inputs.validation_only && needs.publish-vulcan-artifacts.result == 'success' "
                          "&& needs.publish-pciehost-package.result == 'success')) }}")
-        self.assertEqual(hardware["runs-on"], ["self-hosted", "Linux", "X64", "pcie", "3.0.0-pcie-test"])
+        self.assertEqual(hardware["runs-on"], ["self-hosted", "Linux", "X64", "pcie", "3.1.0-pcie-test"])
         self.assertEqual(hardware["env"]["SIMAPCIE_CARD_HOST"], "10.0.0.2")
         self.assertEqual(hardware["env"]["DEVKIT_PASSWORD"], "${{ secrets.DEVKIT_PASSWORD }}")
         self.assertEqual(hardware["env"]["SUDO_PASSWORD"], "${{ secrets.PCIEHOST_SUDO_PASSWORD }}")
