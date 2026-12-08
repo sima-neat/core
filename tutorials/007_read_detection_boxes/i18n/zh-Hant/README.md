@@ -21,13 +21,13 @@
 
 ### 設定解碼器 {#step-configure-decode}
 
-這些選項同時設定輸入合約和後處理行為。`decode_type`（這裡為 `YoloV8`）選擇模型系列的解碼路徑。置信度閾值會在 NMS 之前剔除較弱的候選者；NMS IoU 閾值控制重疊框的合併程度；`top_k` 限制最終數量，以實現確定性的下游成本；`boxdecode_original_width`/`boxdecode_original_height` 將解碼後的座標映射回源圖像像素。關於這些參數的調整指南，請參閱下面的「實務參考」。
+這些選項同時設定輸入合約和後處理行為。`decode_type`（這裡為 `YoloV8`）選擇模型系列的解碼路徑。置信度閾值會在 NMS 之前剔除較弱的候選者；NMS IoU 閾值控制重疊框的合併程度；`top_k` 限制最終數量，以實現確定性的下游成本。解碼器會使用預處理隨每一幀記錄的幀尺寸與縮放資訊，將框映射回源圖像像素。關於這些參數的調整指南，請參閱下面的「實務參考」。
 
 此 YOLO 模型預期 `[0,1]` 範圍的 RGB 值，因此範例設定 `normalize.enable = On`。
 
 **C++：** `decode_type` 採用 `BoxDecodeType::YoloV8` 列舉。閾值/NMS/`top_k` 值稍後通過 `stages::BoxDecodeOptions` 傳遞，而不是通過 `Model::Options`。
 
-**Python：** `decode_type` 採用 `pyneat.BoxDecodeType.YoloV8` 列舉，並且 `score_threshold`、`nms_iou_threshold`、`top_k` 和 `boxdecode_original_width`/`boxdecode_original_height` 直接設定在 `ModelOptions` 上。（`score_threshold` 和 C++ 中的 `detection_threshold` 名稱相同，控制相同的內容——請參閱「實務參考」中的命名說明。）
+**Python：** `decode_type` 採用 `pyneat.BoxDecodeType.YoloV8` 列舉，並且 `score_threshold`、`nms_iou_threshold` 和 `top_k` 直接設定在 `ModelOptions` 上。（`score_threshold` 和 C++ 中的 `detection_threshold` 名稱相同，控制相同的內容——請參閱「實務參考」中的命名說明。）
 
 ### 建置模型 {#step-load-model}
 
@@ -109,13 +109,12 @@ struct Box {
 
 ### 座標空間
 
-從中解碼出的座標為 `BBOX` 位於「原始影像像素」中，與您傳遞的座標系統相同。 `original_width` / `original_height` （或模型封存檔是與之一起封裝的）。它們並未經過標準化處理。 `[0, 1]`，而且它們並未以模型內部矩形輸入空間的形式呈現。語法分析器會限制。 `(x1, y1, x2, y2)` 到 `[0, original_width]` / `[0, original_height]`
-因此，呼叫程式碼可以直接在原始框架上繪製這些內容。
+從 `BBOX` 解碼出的座標位於**源幀像素**中。預處理會記錄每一幀的尺寸與縮放資訊，解碼器則用它們來還原縮放。這些座標**並未**正規化到 `[0, 1]`，也**並未**以模型內部的 letterbox 輸入空間表示。語法分析器會將 `(x1, y1, x2, y2)` 限制在源幀範圍內，
+因此，呼叫程式碼可以直接在源幀上繪製這些內容。
 
 ### 實際範例
 
-使用教學的執行階段設定（`original_width = 640`,
-`original_height = 640`, `top_k = 100`) 以及預設的 YOLOv8 模型套件`buffers.input[0].size = 20160` 在「boxdecode config」中，單一解碼後的影格會產生：
+使用教學的執行階段設定（`top_k = 100`）以及預設的 YOLOv8 模型套件`buffers.input[0].size = 20160` 在「boxdecode config」中，單一解碼後的影格會產生：
 
 - `out.kind == SampleKind.Tensor`
 - `out.payload_tag == "BBOX"`
@@ -159,7 +158,7 @@ SimaBoxDecode(const Model& model,
 |---|---|---|
 | `decode_type` | `""`（空） | 保留模型封存檔 / 模型路徑推論 |
 | `decode_type` | 非空字串 | 覆寫此執行次數的模型封存檔值 |
-| `original_width` / `original_height` | `0` | 保留模型封存檔封裝的維度 |
+| `original_width` / `original_height` | `0` | 從預處理中繼資料取得來源尺寸 |
 | `original_width` / `original_height` | 正整數 | 覆寫有效設定中的 `original_width` / `original_height` |
 | `detection_threshold` | `0.0` | 保留模型封存檔封裝的閾值 |
 | `detection_threshold` | `> 0.0` | 覆寫（同時觸發下面的 YOLOv8 臨界警告） |
@@ -170,12 +169,12 @@ SimaBoxDecode(const Model& model,
 
 該規則嚴格適用於每個欄位：
 
-- **Python 路徑** — 教程覆寫了每個欄位，因為 `ModelOptions` 設定了正值。
-- **C++ 路徑** — `read_detection_boxes.cpp` 傳遞了 `0.55f, 0.5f, 100`（因此 `detection_threshold`、`nms_iou_threshold` 和 `top_k` 均被覆寫）以及 `bgr.cols, bgr.rows`（因此 `original_width` / `original_height` 也被覆寫）。
+- **Python 路徑** — 教程覆寫了 `decode_type`、`detection_threshold`、`nms_iou_threshold` 和 `top_k`，並將 `original_width` / `original_height` 保持為 `0`。
+- **C++ 路徑** — `read_detection_boxes.cpp` 傳遞了 `0.55f, 0.5f, 100`（因此 `detection_threshold`、`nms_iou_threshold` 和 `top_k` 均被覆寫），並將 `original_width` / `original_height` 保持為 `0`。
 
 實際影響：
 
-- 如果您的模型封存檔是針對與您的原始幀不同的解析度進行封裝的，請明確傳遞 `original_width` 和 `original_height`，以便坐標定位在原始像素中。
+- 將 `original_width` 和 `original_height` 保持為 `0`。解碼器便會從預處理中繼資料讀取每一幀的尺寸，因此無論幀尺寸為何，坐標都會定位在原始像素中。若設定為正值，則無論幀尺寸為何，每個框都會改為映射到該固定的座標空間。
 - 將 `detection_threshold` 和 `nms_iou_threshold` 保持在 `0.0` 是獲得模型封存檔驗證的預設值的最安全方法；只有在您有意重新調整時才覆寫。
 - 明智地使用較低的 `detection_threshold`。 閾值越低，通過閾值處理的候選框越多，NMS 的成本隨著存活框的數量呈平方增長——因此，非常低的閾值會顯著增加後處理計算量和延遲。 僅將其降低到您需要檢測到弱檢測的程度；將其與 `top_k` 搭配使用，以限制最壞情況。
 
