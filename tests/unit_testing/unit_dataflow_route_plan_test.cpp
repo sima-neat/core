@@ -769,10 +769,20 @@ void kernel(const Yolo& y, const Ask* resnet) {
         change(a.manifest.stages[0], recipe);
         return a;
       };
+  // Two invocations in the pre stage go to the pre stage of a model of several inputs (one
+  // invocation per input in front of the MLA; the several-inputs rows below plan it). Here:
+  // without a request for the second invocation, and with one for a model of one input.
   declines(pre([](si::StageStaticSpec&, si::KernelStageRecipe& r) {
              r.members.push_back(r.members.front());
            }),
-           "kernel invocations per frame", "two kernel invocations");
+           "has no recorded kernel request for every invocation",
+           "two kernel invocations, one request");
+  declines(pre([](si::StageStaticSpec&, si::KernelStageRecipe& r) {
+             r.members.push_back(r.members.front());
+             r.requests.push_back(r.requests.front());
+           }),
+           "each invocation reads one input buffer and writes one output buffer",
+           "two kernel invocations over a model of one input");
   declines(pre([](si::StageStaticSpec&, si::KernelStageRecipe& r) { r.requests.clear(); }),
            "has no recorded kernel request", "no recorded request");
   declines(pre([](si::StageStaticSpec&, si::KernelStageRecipe& r) {

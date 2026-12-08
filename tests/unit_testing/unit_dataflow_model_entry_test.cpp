@@ -350,9 +350,15 @@ void mistakes_row(sima_test::Reference& ref, Model& model) {
 // the backend carried it.)
 void not_carried_row(Model& model, const std::vector<cv::Mat>& images) {
   Tensor frame = bgr(images[0]);
-  // A letterbox upstream builds (upstream row); its ROI list is what the backend refuses.
+  // A letterbox upstream builds (upstream row); its ROI list is what the backend refuses. One
+  // slot, the whole frame: BoxDecode's complete geometry takes an ROI list of one slot only
+  // (#1509, Core's contract compiler, on both backends), so the frame reaches the planner.
   PreprocessRuntimeMeta rois = upstream("letterbox");
   rois.roi_list_enabled = true;
+  rois.rois = {{0, 0, 0, kWidth, kHeight}};
+  rois.roi_capacity = 1;
+  rois.roi_input_count = 1;
+  rois.roi_valid_count = 1;
   frame.semantic.preprocess = rois;
   for (const char* call : {"Model::build", "Model::run"}) {
     try {
