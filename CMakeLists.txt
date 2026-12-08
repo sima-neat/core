@@ -580,6 +580,12 @@ if (SIMANEAT_DATAFLOW_SOURCE_DIR)
   target_link_libraries(sima_neat PRIVATE $<TARGET_FILE:dataflow_shared>)
   target_link_libraries(sima_neat_static PRIVATE $<BUILD_INTERFACE:$<TARGET_FILE:dataflow_shared>>)
   install(TARGETS dataflow_shared LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}/neat/runtime)
+  # The camera decoder's codec glue (libsima_neat_codec.so.1), which libsimaai_dataflow loads on first use
+  # from beside itself: the runtime's directory is added EXCLUDE_FROM_ALL, so its own install rules do
+  # not run here. Its RUNPATH ($ORIGIN:$ORIGIN/../codecs) is the runtime target's INSTALL_RPATH.
+  if (TARGET dataflow_codec)
+    install(TARGETS dataflow_codec LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}/neat/runtime NAMELINK_SKIP)
+  endif()
   # What the runtime's library holds in this build, for Core's own code paths: device memory
   # (dataflow::runner_memory), the SoC operators (dataflow::soc, which need device memory: an MLA
   # port is a DMA-BUF) and, among them, soc::KernelOp.
@@ -1143,6 +1149,11 @@ if (SimaLMM_FOUND)
   list(APPEND SIMANEAT_CORE_DEBIAN_DEPENDS "sima-lmm-core (= ${SimaLMM_DEBIAN_VERSION})")
 endif()
 string(JOIN ", " CPACK_DEBIAN_CORE_PACKAGE_DEPENDS ${SIMANEAT_CORE_DEBIAN_DEPENDS})
+# The camera's decoder on the Dataflow backend loads the codec package on first use (the runtime's
+# libsima_neat_codec.so.1, beside libsimaai_dataflow): recommended, not required.
+if (TARGET dataflow_codec)
+  set(CPACK_DEBIAN_CORE_PACKAGE_RECOMMENDS "neat-codecs")
+endif()
 set(SIMANEAT_DEV_DEBIAN_DEPENDS
   "${_simaneat_runtime_dependency}"
   "sima-neat (= ${CPACK_PACKAGE_VERSION})"
