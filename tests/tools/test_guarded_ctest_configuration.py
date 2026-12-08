@@ -138,7 +138,8 @@ endfunction()
             r'install\(\n  FILES \$\{CMAKE_BINARY_DIR\}/tests/CTestTestfile.cmake\n.*?\n\)',
             tests, re.DOTALL).group(0)
         executables = {'unit_boxdecode_publication_test', 'unit_boxdecode_kernel_recipe_test',
-                       'unit_boxdecode_geometry_test', 'unit_boxdecode_public_input_binding_test',
+                       'unit_boxdecode_geometry_test', 'unit_boxdecode_frame_geometry_test',
+                       'unit_boxdecode_public_input_binding_test',
                        'unit_kernel_runner_integration_test'}
         names = executables | {'unit_kernel_runner_capacity_policy_test',
                                'unit_ssd_artifact_completion_guard_test'}
