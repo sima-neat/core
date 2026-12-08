@@ -675,10 +675,11 @@ bool claim_failure_report(GstElement* pipeline) {
 // which the decoder never delivers its first picture. Core reports the warning to the user as
 // soon as it is seen and raises it as the run's error, so the pull fails instead of timing out
 // with an empty last_error(), once the stall window has passed with the decoder blocked on its
-// output pool: compressed frames accepted, nothing delivered. A pipeline that has delivered any
-// frame is not this failure (the bus is only read between empty pulls, so a flowing stream may
-// surface the warning long after its first frame), and neither is a decoder that has accepted
-// no input yet, such as a live source still waiting for an IDR.
+// output pool: compressed frames accepted, nothing output. A decoder that has output any frame is
+// not this failure (the bus is only read between empty pulls, so a flowing stream may surface the
+// warning long after its first frame), and neither is a decoder that has accepted no input yet,
+// such as a live source still waiting for an IDR. Both records live on the decoder element, so one
+// decoder's progress never hides another's stall.
 struct DecoderPoolShortfall {
   std::string element_name;
   std::string message;
@@ -691,23 +692,14 @@ GQuark decoder_pool_shortfall_quark() {
   return quark;
 }
 
-GQuark appsink_delivered_quark() {
-  static const GQuark quark = g_quark_from_static_string("simaai-neat-appsink-delivered");
+GQuark decoder_output_quark() {
+  static const GQuark quark = g_quark_from_static_string("simaai-neat-decoder-output");
   return quark;
 }
 
-void mark_appsink_delivered(GstElement* pipeline) {
-  if (!g_object_get_qdata(G_OBJECT(pipeline), appsink_delivered_quark()))
-    g_object_set_qdata(G_OBJECT(pipeline), appsink_delivered_quark(), GINT_TO_POINTER(1));
-}
-
-bool appsink_delivered(GstElement* pipeline) {
-  return g_object_get_qdata(G_OBJECT(pipeline), appsink_delivered_quark()) != nullptr;
-}
-
-DecoderPoolShortfall* decoder_pool_shortfall_of(GstElement* pipeline) {
+DecoderPoolShortfall* decoder_pool_shortfall_of(GstElement* decoder) {
   return static_cast<DecoderPoolShortfall*>(
-      g_object_get_qdata(G_OBJECT(pipeline), decoder_pool_shortfall_quark()));
+      g_object_get_qdata(G_OBJECT(decoder), decoder_pool_shortfall_quark()));
 }
 
 std::chrono::milliseconds decoder_pool_stall_window() {
@@ -742,12 +734,7 @@ GstMessage* make_decoder_pool_shortfall_error_message(GstElement* pipeline,
 // neatdecoder counts the compressed frames it took in, copied into its input pool or decoded in
 // place. A decoder that has accepted frames and delivered none is blocked on its output pool; one
 // that has accepted nothing is still waiting for input and must not be failed.
-bool decoder_accepted_input(GstElement* pipeline, const std::string& element_name) {
-  if (element_name.empty())
-    return false;
-  GstElement* decoder = gst_bin_get_by_name(GST_BIN(pipeline), element_name.c_str());
-  if (!decoder)
-    return false;
+bool decoder_accepted_input(GstElement* decoder) {
   guint64 accepted = 0;
   for (const char* counter : {"copy-count", "passthrough-count"}) {
     GParamSpec* spec = g_object_class_find_property(G_OBJECT_GET_CLASS(decoder), counter);
@@ -757,24 +744,34 @@ bool decoder_accepted_input(GstElement* pipeline, const std::string& element_nam
       accepted += value;
     }
   }
-  gst_object_unref(decoder);
   return accepted > 0;
 }
 
-// The stall error for a recorded shortfall once the window has passed with frames accepted and
-// none delivered, or null. Reported once per pipeline, like the parked queue flow.
+// The stall error for the first decoder whose recorded shortfall has passed the window with frames
+// accepted and none output, or null. Reported once per pipeline, like the parked queue flow.
 GstMessage* pop_error_for_decoder_pool_shortfall(GstElement* pipeline) {
-  DecoderPoolShortfall* shortfall = decoder_pool_shortfall_of(pipeline);
-  if (!shortfall || appsink_delivered(pipeline) || failure_reported(pipeline))
+  if (failure_reported(pipeline))
     return nullptr;
-  const auto stalled = std::chrono::duration_cast<std::chrono::milliseconds>(
-      std::chrono::steady_clock::now() - shortfall->since);
-  if (stalled < decoder_pool_stall_window() ||
-      !decoder_accepted_input(pipeline, shortfall->element_name) ||
-      !claim_failure_report(pipeline)) {
-    return nullptr;
+  GstMessage* stall = nullptr;
+  GstIterator* it = gst_bin_iterate_recurse(GST_BIN(pipeline));
+  GValue item = G_VALUE_INIT;
+  while (!stall && it && gst_iterator_next(it, &item) == GST_ITERATOR_OK) {
+    GstElement* decoder = GST_ELEMENT(g_value_get_object(&item));
+    const DecoderPoolShortfall* shortfall = decoder_pool_shortfall_of(decoder);
+    const auto stalled = shortfall ? std::chrono::duration_cast<std::chrono::milliseconds>(
+                                         std::chrono::steady_clock::now() - shortfall->since)
+                                   : std::chrono::milliseconds(0);
+    if (shortfall && !g_object_get_qdata(G_OBJECT(decoder), decoder_output_quark()) &&
+        stalled >= decoder_pool_stall_window() && decoder_accepted_input(decoder) &&
+        claim_failure_report(pipeline)) {
+      stall = make_decoder_pool_shortfall_error_message(pipeline, *shortfall, stalled);
+    }
+    g_value_reset(&item);
   }
-  return make_decoder_pool_shortfall_error_message(pipeline, *shortfall, stalled);
+  g_value_unset(&item);
+  if (it)
+    gst_iterator_free(it);
+  return stall;
 }
 
 // Pops the next ERROR, recording and reporting the WARNINGs ahead of it. A filtered pop
@@ -853,14 +850,15 @@ void note_bus_warning(GstElement* pipeline, GstMessage* msg) {
   const NormalizedDiagnostic diagnostic = classify_gst_error(raw);
   if (diagnostic.diagnostic_id != kDecoderOutputPoolBelowRecommendationId)
     return;
-  if (decoder_pool_shortfall_of(pipeline))
-    return; // Already reported for this pipeline.
+  GstObject* source = GST_MESSAGE_SRC(msg);
+  if (!source || !GST_IS_ELEMENT(source) || decoder_pool_shortfall_of(GST_ELEMENT(source)))
+    return; // Already reported for this decoder.
   auto* shortfall = new DecoderPoolShortfall{};
   shortfall->element_name = raw.source_name;
   shortfall->message = raw.message;
   shortfall->debug = raw.debug;
   shortfall->since = std::chrono::steady_clock::now();
-  g_object_set_qdata_full(G_OBJECT(pipeline), decoder_pool_shortfall_quark(), shortfall,
+  g_object_set_qdata_full(G_OBJECT(source), decoder_pool_shortfall_quark(), shortfall,
                           [](gpointer data) { delete static_cast<DecoderPoolShortfall*>(data); });
   // The plugin's own hedged text: a stream can still flow with fewer buffers than recommended, so
   // the definite diagnostic title is kept for the stall error.
@@ -949,13 +947,9 @@ void throw_if_bus_error(GstElement* pipeline, const std::shared_ptr<DiagCtx>& di
   throw NeatError(message, std::move(rep));
 }
 
-void note_appsink_delivered(GstElement* pipeline) {
-  if (pipeline)
-    mark_appsink_delivered(pipeline);
-}
-
-void note_decoder_output(GstElement* pipeline) {
-  note_appsink_delivered(pipeline);
+void note_decoder_output(GstElement* decoder) {
+  if (decoder && !g_object_get_qdata(G_OBJECT(decoder), decoder_output_quark()))
+    g_object_set_qdata(G_OBJECT(decoder), decoder_output_quark(), GINT_TO_POINTER(1));
 }
 
 void throw_if_decoder_pool_stalled(GstElement* pipeline, const std::shared_ptr<DiagCtx>& diag,
@@ -1030,7 +1024,6 @@ std::optional<GstSample*> try_pull_sample_sliced(GstElement* pipeline, GstElemen
     GstSample* s =
         gst_app_sink_try_pull_sample(GST_APP_SINK(appsink), (guint64)this_ms * GST_MSECOND);
     if (s) {
-      note_appsink_delivered(pipeline);
       log_appsink_pull_state(appsink, s, where);
       log_appsink_last_sample(appsink, where);
       return s;

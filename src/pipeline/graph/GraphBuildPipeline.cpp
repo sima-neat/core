@@ -347,7 +347,8 @@ void debug_dump_neatdecoder_elements(GstElement* pipeline, GstState target, cons
   }
 }
 
-// One-shot probe on each neatdecoder's output: its first frame clears a decoder pool stall (#1562).
+// One-shot probe on each neatdecoder's output: its first frame clears that decoder's pool stall
+// (#1562).
 void watch_decoder_output(GstElement* pipeline) {
   GstIterator* it = gst_bin_iterate_recurse(GST_BIN(pipeline));
   if (!it)
@@ -360,11 +361,11 @@ void watch_decoder_output(GstElement* pipeline) {
                           : nullptr) {
       gst_pad_add_probe(
           src, GST_PAD_PROBE_TYPE_BUFFER,
-          +[](GstPad*, GstPadProbeInfo*, gpointer pipeline) {
-            pipeline_internal::note_decoder_output(GST_ELEMENT(pipeline));
+          +[](GstPad*, GstPadProbeInfo*, gpointer decoder) {
+            pipeline_internal::note_decoder_output(GST_ELEMENT(decoder));
             return GST_PAD_PROBE_REMOVE;
           },
-          pipeline, nullptr);
+          element, nullptr);
       gst_object_unref(src);
     }
     g_value_reset(&item);

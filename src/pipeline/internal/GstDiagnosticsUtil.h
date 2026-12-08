@@ -64,12 +64,9 @@ void drain_bus(GstElement* pipeline, const std::shared_ptr<DiagCtx>& diag,
 void throw_if_bus_error(GstElement* pipeline, const std::shared_ptr<DiagCtx>& diag,
                         const char* where);
 
-// Decoder pool shortfall (#1562): every path that takes samples off the pipeline's appsink
-// records the delivery, and every empty poll checks whether a recorded shortfall became a stall.
-void note_appsink_delivered(GstElement* pipeline);
-// A frame leaving a neatdecoder also proves it is not stalled, even when a slow stage downstream
-// keeps the appsink empty.
-void note_decoder_output(GstElement* pipeline);
+// Decoder pool shortfall (#1562): a probe records each neatdecoder's first output frame, and every
+// empty poll checks whether a decoder's recorded shortfall became a stall.
+void note_decoder_output(GstElement* decoder);
 void throw_if_decoder_pool_stalled(GstElement* pipeline, const std::shared_ptr<DiagCtx>& diag,
                                    const char* where);
 
