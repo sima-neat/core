@@ -353,12 +353,18 @@ void watch_decoder_output(GstElement* pipeline) {
   GstIterator* it = gst_bin_iterate_recurse(GST_BIN(pipeline));
   if (!it)
     return;
+  static const GQuark watched = g_quark_from_static_string("simaai-neat-decoder-output-watched");
   GValue item = G_VALUE_INIT;
   while (gst_iterator_next(it, &item) == GST_ITERATOR_OK) {
     GstElement* element = GST_ELEMENT(g_value_get_object(&item));
-    if (GstPad* src = gst_element_is_neatdecoder(element)
-                          ? gst_element_get_static_pad(element, "src")
-                          : nullptr) {
+    GstPad* src =
+        gst_element_is_neatdecoder(element) ? gst_element_get_static_pad(element, "src") : nullptr;
+    if (src && g_object_get_qdata(G_OBJECT(src), watched)) {
+      gst_object_unref(src);
+      src = nullptr;
+    }
+    if (src) {
+      g_object_set_qdata(G_OBJECT(src), watched, GINT_TO_POINTER(1));
       gst_pad_add_probe(
           src, GST_PAD_PROBE_TYPE_BUFFER,
           +[](GstPad*, GstPadProbeInfo*, gpointer decoder) {
@@ -384,7 +390,8 @@ void set_state_or_throw(GstElement* pipeline, GstState target, const char* where
                                              std::string(where) + ": pipeline is null");
   }
   debug_dump_neatdecoder_elements(pipeline, target, where);
-  if (target == GST_STATE_PLAYING && GST_IS_BIN(pipeline))
+  // PAUSED already lets a file source preroll a decoded frame, so watch from the first such state.
+  if (target >= GST_STATE_PAUSED && GST_IS_BIN(pipeline))
     watch_decoder_output(pipeline);
 
   while (true) {
