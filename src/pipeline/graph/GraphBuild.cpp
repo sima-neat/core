@@ -40,6 +40,7 @@
 #include "pipeline/internal/SyncBuild.h"
 #include "pipeline/internal/TensorUtil.h"
 #include "pipeline/internal/SimaaiGstCompat.h"
+#include "model/internal/ModelFormat.h"
 #include "model/internal/ModelInternal.h"
 #include "model/internal/ModelRouteRetarget.h"
 #include "nodes/sima/Cast.h"
@@ -3157,7 +3158,7 @@ BuildResult build_pipeline_full(const std::vector<std::shared_ptr<Node>>& nodes,
 
 std::vector<std::shared_ptr<Node>>
 session_build_materialize_model_bound_nodes(const std::vector<std::shared_ptr<Node>>& nodes,
-                                            bool sync_mode) {
+                                            bool sync_mode, const InputOptions* seeded_input) {
   struct RequestedPostState {
     internal::ModelLineageBinding binding;
     BoxDecodeType decode_type = BoxDecodeType::Unspecified;
@@ -3252,15 +3253,34 @@ session_build_materialize_model_bound_nodes(const std::vector<std::shared_ptr<No
       ++j;
     }
 
+    const Model& effective_model = *it->second.effective_model;
     std::vector<std::shared_ptr<Node>> replacement;
     switch (binding->stage_role) {
     case internal::ModelLineageStageRole::Preprocess:
-      replacement = internal::ModelAccess::rebuild_preprocess_route_nodes(
-          *it->second.effective_model, sync_mode);
+      // The seed describes the image consumed by Preproc only when it directly follows Input.
+      if (i == 1 && seeded_input && dynamic_cast<const Preproc*>(nodes[i].get()) &&
+          seeded_input->payload_type == PayloadType::Image && seeded_input->caps_override.empty() &&
+          !seeded_input->format.empty()) {
+        const auto configured_format =
+            effective_model.resolved_preprocess_plan().effective.color_convert.input_format;
+        if (configured_format == PreprocessColorFormat::Auto) {
+          replacement = internal::ModelAccess::build_preprocess_nodes_for_input(
+              effective_model, *seeded_input, sync_mode);
+          break;
+        }
+        const auto input_format = seeded_input->format.str();
+        const auto expected_format = internal::preprocess_color_format_name(configured_format);
+        if (input_format != expected_format) {
+          const std::string message = "Input tensor is " + input_format +
+                                      ". Preprocessing expects " + expected_format + ".";
+          throw_session_error_simple(error_codes::kMediaCaps, message);
+        }
+      }
+      replacement =
+          internal::ModelAccess::rebuild_preprocess_route_nodes(effective_model, sync_mode);
       break;
     case internal::ModelLineageStageRole::Infer:
-      replacement =
-          internal::ModelAccess::build_infer_nodes(*it->second.effective_model, sync_mode);
+      replacement = internal::ModelAccess::build_infer_nodes(effective_model, sync_mode);
       break;
     case internal::ModelLineageStageRole::ManualPost:
       break;

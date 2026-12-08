@@ -83,6 +83,17 @@ def test_format_converter_hides_boxdecode_caps_tags(tag):
   assert pyneat.advanced.format_tag_from_string(tag) == pyneat.Format.Auto
 
 
+@pytest.mark.parametrize("text", ["bogus_value", "NV21"])
+def test_format_tag_from_string_rejects_unknown_name(text):
+  with pytest.raises(ValueError, match=f"unknown format name '{text}'.*NV12"):
+    pyneat.advanced.format_tag_from_string(text)
+
+
+@pytest.mark.parametrize("text", ["", "AUTO", "auto"])
+def test_format_tag_from_string_keeps_auto_spellings(text):
+  assert pyneat.advanced.format_tag_from_string(text) == pyneat.Format.Auto
+
+
 def test_build_info():
   info = pyneat.build_info()
   assert set(info.keys()) >= {"version", "platform_version", "abi_version"}
