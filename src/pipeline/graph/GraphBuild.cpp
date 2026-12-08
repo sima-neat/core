@@ -8,6 +8,7 @@
 #include "pipeline/Graph.h"
 #include "GraphDetail.h"
 #include "internal/GraphBuildInternal.h"
+#include "internal/GraphBuildDecoderQueue.h"
 
 #include "gst/GstInit.h"
 #include "gst/GstParseLaunch.h"
@@ -3067,10 +3068,36 @@ void session_build_initialize_kernel_runner_budget(BuildResult* build,
       std::max(build->kernel_runner_capacity + 1U, build->kernel_runner_output_pool_minimum);
 }
 
+// A dropping Queue behind a decoder (internal/GraphBuildDecoderQueue.h): node `i`'s fragment with
+// the decoder's pool, the Queue's explicit depth and the Output's appsink values the plan states.
+static std::string apply_decoder_queue_plan(std::span<const DecoderQueueLowering> plan,
+                                            std::size_t i, std::string fragment) {
+  for (const DecoderQueueLowering& l : plan) {
+    if (i == l.decoder && l.num_buffers > 0) {
+      fragment = set_property_for_factory_segments(std::move(fragment), "neatdecoder",
+                                                   "num-buffers", std::to_string(l.num_buffers));
+    } else if (i == l.queue && l.write_depth) {
+      fragment = set_property_for_factory_segments(std::move(fragment), "queue", "max-size-buffers",
+                                                   std::to_string(l.queue_depth));
+      fragment =
+          set_property_for_factory_segments(std::move(fragment), "queue", "max-size-bytes", "0");
+      fragment =
+          set_property_for_factory_segments(std::move(fragment), "queue", "max-size-time", "0");
+    } else if (l.output.has_value() && i == *l.output) {
+      fragment = set_property_for_factory_segments(std::move(fragment), "appsink", "max-buffers",
+                                                   std::to_string(l.output_max_buffers));
+      fragment = set_property_for_factory_segments(std::move(fragment), "appsink", "drop",
+                                                   l.output_drop ? "true" : "false");
+    }
+  }
+  return fragment;
+}
+
 BuildResult build_pipeline_full(const std::vector<std::shared_ptr<Node>>& nodes,
                                 bool insert_boundaries, const std::string& appsink_name,
                                 bool insert_queue2, const NameTransform& name_transform,
-                                const GraphOptions* sess_opt) {
+                                const GraphOptions* sess_opt,
+                                std::span<const DecoderQueueLowering> decoder_queues) {
   const pipeline_internal::ScopedBuildTiming timing(
       "build_pipeline_full", "nodes=" + std::to_string(nodes.size()) +
                                  " insert_boundaries=" + std::to_string(insert_boundaries ? 1 : 0) +
@@ -3108,6 +3135,10 @@ BuildResult build_pipeline_full(const std::vector<std::shared_ptr<Node>>& nodes,
       if (insert_queue2 && nodes[i] && nodes[i]->kind() == "Output") {
         want_queue2 = false;
       }
+      // A dropping Queue behind a decoder is itself the thread boundary on both of its sides.
+      if (insert_queue2 && decoder_queue_skips_async_before(decoder_queues, i)) {
+        want_queue2 = false;
+      }
       if (want_queue2) {
         const std::string queue_name =
             apply_name_transform(name_transform, "queue_neat_async_" + std::to_string(i - 1U));
@@ -3131,6 +3162,10 @@ BuildResult build_pipeline_full(const std::vector<std::shared_ptr<Node>>& nodes,
     NodeFragment frag = make_node_fragment(nodes[i], static_cast<int>(i), name_transform);
     nr.backend_fragment =
         session_build_apply_fast_path_options_to_fragment(frag.fragment, sess_opt);
+    if (!decoder_queues.empty()) {
+      nr.backend_fragment =
+          apply_decoder_queue_plan(decoder_queues, i, std::move(nr.backend_fragment));
+    }
     nr.elements = frag.element_names;
     br.diag->node_reports.push_back(nr);
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../GraphDetail.h"
+#include "GraphBuildDecoderQueue.h"
 
 #include "internal/InputStream.h"
 #include "builder/InputContractConfigurable.h"
@@ -129,6 +130,12 @@ void session_build_reserve_kernel_runner_outputs(BuildResult& build,
                                                  const InputStreamOptions& stream_opt);
 void session_build_maybe_enable_rtsp_appsink_drop(InputStreamOptions& stream_opt,
                                                   const std::vector<std::shared_ptr<Node>>& nodes);
+// The decoder -> dropping-Queue plan (GraphBuildDecoderQueue.h) for a camera graph (an RTSP
+// source); empty for every other graph.
+std::vector<DecoderQueueLowering>
+session_build_camera_decoder_queue_plan(const std::vector<std::shared_ptr<Node>>& nodes,
+                                        const InputStreamOptions& stream_opt, int run_queue_depth,
+                                        const GraphOptions* sess_opt);
 void session_build_maybe_enable_rtsp_appsink_drop(
     InputStreamOptions& stream_opt, const std::vector<std::shared_ptr<Node>>& consumer_nodes,
     const std::vector<std::vector<std::shared_ptr<Node>>>& branch_nodes);

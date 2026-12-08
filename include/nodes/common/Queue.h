@@ -35,6 +35,33 @@ namespace simaai::neat {
  *  - `OverflowPolicy::DropIncoming`: the frames already waiting are kept and new ones dropped.
  * Without such a Queue the Dataflow backend keeps the newest frame (as `KeepLatest`) and the
  * GStreamer backend blocks (as `Block`).
+ *
+ * On the GStreamer backend, a `KeepLatest` or `DropIncoming` Queue directly behind the H.264 or
+ * H.265 decoder of an RTSP camera also:
+ *  - takes Dataflow's depth when `max_buffers` is unset (the larger of `RunOptions::queue_depth`
+ *    and the graph's `OutputOptions::max_buffers`), instead of GStreamer's default limits;
+ *  - sizes the decoder's picture pool when more than 6 pictures can be held behind it (a deeper
+ *    Queue, an Output with more buffers, a model stage) and the decoder's `num_buffers` is unset;
+ *    up to 6 (`max_buffers = 1` into a default Output) the codec's own recommended pool suffices.
+ *    Core sets at most 32 pictures on its own; a graph that needs more gets 32 and a build
+ *    warning naming the value. A smaller explicit `num_buffers` is kept, with a build warning.
+ *    The count covers a terminal Output, a model stage or a second Queue behind it, and only the
+ *    first picture of any other node there (then it is a lower bound, noted in the build
+ *    diagnostics). A stream that really uses its whole reference-picture buffer can still be
+ *    paced at the default pool; the fix is an explicit `num_buffers` (the build diagnostics name
+ *    the value);
+ *  - stands without a framework queue on either side;
+ *  - when it feeds an `Output` whose options are the defaults (or ends the graph), makes the
+ *    terminal appsink hold one frame (replaced under `KeepLatest`, waiting under `DropIncoming`).
+ *    To drop at the Queue but receive every frame that passes it, give the Output non-default
+ *    options, e.g. `OutputOptions::EveryFrame()`.
+ * The decoder's default tuning holds pictures for reordering: with a reorder-free camera stream (no
+ * B-frames), `RtspDecodedInputOptions::decoder_tuning = "throughput-low-latency"` brings the age
+ * of the newest frame from about 220 ms to about 50 ms on GStreamer (board measurement, 720p
+ * 30 frames/s; the Dataflow backend chooses that tuning itself from the stream).
+ * Not covered on GStreamer: sources other than RTSP (a file is paced by the application and keeps
+ * every frame), JPEG/MJPEG decoders, and cameras fused into one multi-stream ingress (the realtime
+ * latest-by-stream mux); there the Queue is the plain `queue` element it was before.
  */
 struct QueueOptions {
   std::optional<int> max_buffers;

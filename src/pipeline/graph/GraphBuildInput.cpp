@@ -7,6 +7,7 @@
 #include "GraphDetail.h"
 #include "pipeline/internal/sima/SchedulerStageIntegration.h"
 #include "internal/GraphBuildInternal.h"
+#include "internal/GraphBuildDecoderQueue.h"
 #include "pipeline/internal/RtpJpegEndMarker.h"
 #include "pipeline/internal/UxLogging.h"
 
@@ -1004,20 +1005,63 @@ bool has_rtsp_input_nodes(const std::vector<std::shared_ptr<Node>>& nodes) {
   return false;
 }
 
+// "Left at the defaults": OutputOptions has no defaulted operator== and its public header is not
+// changed for this. A field added to OutputOptions must be added here; the size check makes such
+// a change fail to compile instead of reading the new field's non-default value as "defaults".
+static_assert(sizeof(OutputOptions) == 12,
+              "OutputOptions changed: compare its new fields in output_options_are_defaults");
+bool output_options_are_defaults(const OutputOptions& options) {
+  const OutputOptions defaults;
+  return options.max_buffers == defaults.max_buffers && options.drop == defaults.drop &&
+         options.sync == defaults.sync && options.combine_policy == defaults.combine_policy;
+}
+
+// The camera's dropping Queue right behind its decoder (DECISIONS.md 70) that ends the graph's
+// pipeline, as the last node or in front of the Output; nullptr when there is none.
+std::optional<DecoderQueuePair>
+terminal_decoder_queue(const std::vector<std::shared_ptr<Node>>& nodes, bool before_output) {
+  for (const DecoderQueuePair& pair : find_decoder_dropping_queues(nodes)) {
+    if (pair.queue + (before_output ? 2U : 1U) == nodes.size()) {
+      return pair;
+    }
+  }
+  return std::nullopt;
+}
+
 void maybe_enable_rtsp_appsink_drop(InputStreamOptions& stream_opt,
                                     const std::vector<std::shared_ptr<Node>>& nodes) {
+  if (!has_rtsp_input_nodes(nodes))
+    return;
+  // SIMA_RTSP_ALLOW_BACKPRESSURE=1 switches off every case below, the camera Queue's included.
+  if (env_bool("SIMA_RTSP_ALLOW_BACKPRESSURE", false))
+    return;
   // An explicit public Output owns the terminal queue contract.  RTSP's
   // anti-backpressure default is only for framework-created/internal
   // boundaries, where no user OutputOptions would otherwise define it.
-  if (graph_build_internal::explicit_public_terminal_output(stream_opt, nodes))
+  if (const Output* output =
+          graph_build_internal::explicit_public_terminal_output(stream_opt, nodes)) {
+    // One exception (DECISIONS.md 70): the camera's dropping Queue right behind its decoder
+    // feeds this Output, and the Output's options are the defaults (OutputOptions cannot tell
+    // "left at the defaults" from "set to them"). Then the Queue decides: the appsink holds one
+    // frame, replacing it under KeepLatest and waiting under DropIncoming (the Queue keeps the
+    // waiting frames and drops the newcomers). Any other OutputOptions are the user's.
+    if (!output_options_are_defaults(output->options()))
+      return;
+    if (const auto pair = terminal_decoder_queue(nodes, true)) {
+      stream_opt.appsink_max_buffers = 1;
+      stream_opt.appsink_drop = pair->policy == OverflowPolicy::KeepLatest;
+    }
     return;
-  if (!has_rtsp_input_nodes(nodes))
-    return;
-  if (env_bool("SIMA_RTSP_ALLOW_BACKPRESSURE", false))
-    return;
+  }
   stream_opt.appsink_drop = true;
   if (stream_opt.appsink_max_buffers <= 0) {
     stream_opt.appsink_max_buffers = 1;
+  }
+  // The camera's dropping Queue as the last node: the framework's appsink holds one frame,
+  // replaced under KeepLatest and waiting under DropIncoming, so the Queue decides.
+  if (const auto pair = terminal_decoder_queue(nodes, false)) {
+    stream_opt.appsink_max_buffers = 1;
+    stream_opt.appsink_drop = pair->policy == OverflowPolicy::KeepLatest;
   }
 }
 
@@ -3122,6 +3166,17 @@ void session_build_reserve_kernel_runner_outputs(BuildResult& build,
 void session_build_maybe_enable_rtsp_appsink_drop(InputStreamOptions& stream_opt,
                                                   const std::vector<std::shared_ptr<Node>>& nodes) {
   maybe_enable_rtsp_appsink_drop(stream_opt, nodes);
+}
+
+std::vector<DecoderQueueLowering>
+session_build_camera_decoder_queue_plan(const std::vector<std::shared_ptr<Node>>& nodes,
+                                        const InputStreamOptions& stream_opt, int run_queue_depth,
+                                        const GraphOptions* sess_opt) {
+  // Decision 70 is about cameras: a file or another paced source keeps today's pipeline (the
+  // application paces the decoder and receives every frame).
+  if (!has_rtsp_input_nodes(nodes))
+    return {};
+  return plan_decoder_queue_lowering(nodes, stream_opt, run_queue_depth, sess_opt);
 }
 
 void session_build_maybe_enable_rtsp_appsink_drop(

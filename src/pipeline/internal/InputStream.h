@@ -209,4 +209,8 @@ private:
   friend class Run;
 };
 
+// SIMA_INPUTSTREAM_USE_APPSINK_CALLBACKS: InputStream queues appsink samples itself (cb_queue, up
+// to appsink_max_buffers more held samples). Defined in pipeline/gst/InputStream.cpp.
+bool inputstream_use_appsink_callbacks_enabled();
+
 } // namespace simaai::neat

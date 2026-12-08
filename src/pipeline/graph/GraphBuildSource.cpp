@@ -6,6 +6,7 @@
 
 #include "GraphDetail.h"
 #include "internal/GraphBuildInternal.h"
+#include "internal/GraphBuildDecoderQueue.h"
 #include "neat/runtime.h"
 #include "pipeline/internal/CredentialRedaction.h"
 #include "pipeline/internal/RtpJpegEndMarker.h"
@@ -840,8 +841,24 @@ PreparedSourcePipeline prepare_source_pipeline_from_nodes(
   const bool insert_boundaries =
       should_insert_boundaries_for_mode("SIMA_GST_RUN_INSERT_BOUNDARIES", false);
   const NameTransform name_transform = make_name_transform(sess_opt);
+  // A camera's dropping Queue behind its decoder (DECISIONS.md 70): its depth, the decoder's pool
+  // and the framework queues around it. Empty for every other graph: the launch string is
+  // unchanged.
+  const std::vector<DecoderQueueLowering> decoder_queues = session_build_camera_decoder_queue_plan(
+      build_nodes, stream_opt, merged_opt.queue_depth, &sess_opt);
   BuildResult br = build_pipeline_full(build_nodes, insert_boundaries, "mysink", insert_queue2,
-                                       name_transform, &sess_opt);
+                                       name_transform, &sess_opt, decoder_queues);
+  for (const DecoderQueueLowering& lowering : decoder_queues) {
+    const std::string& element = br.diag->node_reports.at(lowering.decoder).elements.front();
+    if (!lowering.note.empty()) {
+      br.diag->push_bus("info", element, lowering.note);
+    }
+    if (!lowering.warning.empty()) {
+      // Core's build-time warnings go to stderr as "[WARN] ..." (GraphBuildInput.cpp, Model.cpp).
+      br.diag->push_bus("warning", element, lowering.warning);
+      std::fprintf(stderr, "[WARN] %s: %s\n", element.c_str(), lowering.warning.c_str());
+    }
+  }
   if (graph_build_internal::explicit_public_terminal_output(stream_opt, build_nodes)) {
     br.terminal_host_endpoint = session_build_public_output_endpoint_selector(build_nodes);
   }

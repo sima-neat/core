@@ -515,6 +515,7 @@ set(UNIT_TESTS
   unit_fused_realtime_fast_path_options_test
   unit_owned_output_storage_test
   unit_public_output_appsink_contract_test
+  unit_decoder_queue_lowering_test
   unit_graph_stop_sequencing_test
   unit_graph_strict_sync_store_test
   unit_graph_strict_sync_test

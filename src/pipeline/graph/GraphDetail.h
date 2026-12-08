@@ -35,6 +35,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -478,6 +479,7 @@ void enforce_caps_behavior(const std::vector<std::shared_ptr<Node>>& nodes,
 void enforce_sink_last_if_present(const std::vector<std::shared_ptr<Node>>& nodes,
                                   const std::string& where);
 
+struct DecoderQueueLowering; // internal/GraphBuildDecoderQueue.h
 class StillImageInput;
 void enforce_still_image_source_mode(const Node* node, const std::string& where);
 const StillImageInput* find_rtsp_still_image(const std::vector<std::shared_ptr<Node>>& nodes,
@@ -520,6 +522,7 @@ void configure_appsink_for_input(GstElement* appsink);
 BuildResult build_pipeline_full(const std::vector<std::shared_ptr<Node>>& nodes,
                                 bool insert_boundaries, const std::string& appsink_name,
                                 bool insert_queue2, const NameTransform& name_transform,
-                                const GraphOptions* sess_opt = nullptr);
+                                const GraphOptions* sess_opt = nullptr,
+                                std::span<const DecoderQueueLowering> decoder_queues = {});
 
 } // namespace simaai::neat
