@@ -760,7 +760,7 @@ masks = seg.masks.to_numpy()
 
 ## Upgrading
 
-The earlier BoxDecode options introduced ABI 6. The current source-arithmetic options require ABI 7 (`libsima_neat.so.7`). Rebuild C++ applications, plugins and Python bindings with matching headers and libraries. Do not load ABI 5 or 6 binaries through compatibility symlinks.
+The earlier BoxDecode options introduced ABI 6. The source-arithmetic options introduced ABI 7. The current ABI is 8 (`libsima_neat.so.8`). Rebuild C++ applications, plugins and Python bindings with matching headers and libraries. Do not load ABI 5, 6 or 7 binaries through compatibility symlinks.
 
 
 ### Combined YOLOX input admission
