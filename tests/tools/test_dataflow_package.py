@@ -190,7 +190,8 @@ def test_build_uses_the_selected_package_only():
     cmake = (ROOT / 'CMakeLists.txt').read_text()
     assert 'SIMANEAT_DATAFLOW_SOURCE_DIR' not in cmake and 'add_subdirectory("${source_dir}"' not in cmake
     assert ('find_package(NeatDataflow 0.1 CONFIG REQUIRED\n'
-            '    COMPONENTS media runner_memory soc kernel_op decode_op)') in cmake
+            '    COMPONENTS media runner_memory soc kernel_op decode_op\n'
+            '    OPTIONAL_COMPONENTS test_support)') in cmake
     assert 'neat_dataflow_check_cohort("${SimaScheduler_BUILD_RECEIPT}")' in cmake
     assert '"neat-dataflow (= ${NeatDataflow_DEBIAN_VERSION})"' in cmake
     for tree in ('tests/CMakeLists.txt', 'tests/qualification/CMakeLists.txt'):
