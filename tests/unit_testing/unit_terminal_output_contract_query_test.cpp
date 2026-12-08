@@ -1,5 +1,6 @@
-#include "pipeline/internal/TerminalOutputContractQuery.h"
+#include "neat/nodes.h"
 #include "pipeline/graph/internal/GraphBuildInternal.h"
+#include "pipeline/internal/TerminalOutputContractQuery.h"
 #include "pipeline/internal/sima/KernelStageRecipe.h"
 #include "pipeline/internal/sima/StageRecipePreparation.h"
 
@@ -149,7 +150,7 @@ void materialized_processcvu_terminal_is_not_demoted_by_detess_name() {
   assert((override->outputs[0].shape == std::vector<std::int64_t>{8}));
 }
 
-void endpoint_selector_filters_by_route_slot() {
+void linear_output_selects_by_name_or_slot() {
   sima::SimaPluginStaticManifest manifest;
   sima::StageStaticSpec stage;
   stage.logical_stage_id = "terminal_multi";
@@ -175,17 +176,30 @@ void endpoint_selector_filters_by_route_slot() {
   stage.output_order.push_back(route1);
   manifest.stages.push_back(stage);
 
-  PublicOutputEndpointSelector endpoint;
-  endpoint.route_slot = 1;
-  std::string err;
-  auto override = build_output_override_from_manifest(manifest, endpoint, &err);
-  assert(override.has_value() && err.empty());
-  assert(override->outputs.size() == 1U);
-  assert(override->outputs[0].dtype == TensorDType::Int32);
-  assert((override->outputs[0].shape == std::vector<std::int64_t>{2}));
-  assert(override->outputs[0].memory_index == 1);
-  assert(override->outputs[0].route_slot == 1);
-  assert(override->outputs[0].name == "head1");
+  CastOptions producer;
+  producer.element_name = "terminal_multi";
+  for (const std::string label : {"head1", "1", ""}) {
+    const std::vector<std::shared_ptr<Node>> nodes{
+        nodes::Cast(producer), nodes::Output(label)};
+    const auto endpoint = session_build_public_output_endpoint_selector(nodes);
+    std::string err;
+    const auto output = build_public_terminal_output_override_with_fallback(manifest, endpoint, &err);
+    assert(output.has_value() && err.empty());
+    if (label.empty()) {
+      assert(output->outputs.size() == 2U);
+      assert(output->outputs.front().name == "head0");
+      assert(output->outputs.back().name == "head1");
+    } else {
+      assert(output->outputs.size() == 1U);
+      assert(output->outputs.front().name == "head1");
+      assert(output->outputs.front().memory_index == 1);
+      assert(output->outputs.front().route_slot == 1);
+    }
+  }
+
+  const auto queued = session_build_public_output_endpoint_selector(
+      {nodes::Cast(producer), nodes::Queue(), nodes::Output("1")});
+  assert(!build_public_terminal_output_override_with_fallback(manifest, queued, nullptr));
 }
 
 void endpoint_selector_filters_by_public_output_name() {
@@ -522,7 +536,7 @@ int main() {
   finalized_publication_selects_allocation_and_composed_view();
   terminal_selector_skips_boundary_view_transit();
   materialized_processcvu_terminal_is_not_demoted_by_detess_name();
-  endpoint_selector_filters_by_route_slot();
+  linear_output_selects_by_name_or_slot();
   endpoint_selector_filters_by_public_output_name();
   terminal_stage_key_selects_non_last_branch();
   matched_boxdecode_without_outputs_does_not_walk_to_mla();

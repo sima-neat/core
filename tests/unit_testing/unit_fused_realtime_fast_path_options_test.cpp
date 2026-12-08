@@ -1244,7 +1244,7 @@ RUN_TEST(
       // the encoded Output edge require the ordinary segmented runtime. The
       // optimizer must decline those shapes rather than approximating them in
       // a source-pad probe.
-      const auto require_unsupported_encoded_output_falls_back =
+      const auto check_unsupported_encoded_output =
           [&](simaai::neat::OutputOptions output_options,
               simaai::neat::GraphLinkOptions encoded_link, const char* reason) {
             simaai::neat::Graph app(std::string("encoded_output_fallback_") + reason,
@@ -1275,6 +1275,19 @@ RUN_TEST(
               app.connect(source, output, encoded_link);
             }
 
+            if (output_options.placement == simaai::neat::OutputPlacement::DSP) {
+              std::string message;
+              try {
+                (void)simaai::neat::runtime::compile_public_graph(app, composed_run_options);
+              } catch (const std::runtime_error& error) {
+                message = error.what();
+              }
+              require(message.find("unsupported_h264_") != std::string::npos &&
+                          message.find("DSP placement") != std::string::npos,
+                      "fused H.264 tap must reject DSP placement, got: " + message);
+              return;
+            }
+
             const auto plan =
                 simaai::neat::runtime::compile_public_graph(app, composed_run_options);
             require(std::none_of(plan.pipeline_segments.begin(), plan.pipeline_segments.end(),
@@ -1283,16 +1296,18 @@ RUN_TEST(
                                  }),
                     std::string("encoded Output fusion must fall back for ") + reason);
           };
-      require_unsupported_encoded_output_falls_back(simaai::neat::OutputOptions::Clocked(4), {},
-                                                    "clocked output");
+      check_unsupported_encoded_output(simaai::neat::OutputOptions::Clocked(4), {},
+                                       "clocked output");
       simaai::neat::OutputOptions combined_output = simaai::neat::OutputOptions::EveryFrame(4);
       combined_output.combine_policy = simaai::neat::CombinePolicy::RoundRobin;
-      require_unsupported_encoded_output_falls_back(combined_output, {}, "combined output");
+      check_unsupported_encoded_output(combined_output, {}, "combined output");
+      auto dsp_output = simaai::neat::OutputOptions::EveryFrame(4);
+      dsp_output.placement = simaai::neat::OutputPlacement::DSP;
+      check_unsupported_encoded_output(dsp_output, {}, "DSP placement");
       simaai::neat::GraphLinkOptions realtime_encoded_output;
       realtime_encoded_output.policy = simaai::neat::GraphLinkPolicy::RealtimeLatestByStream;
-      require_unsupported_encoded_output_falls_back(simaai::neat::OutputOptions::EveryFrame(4),
-                                                    realtime_encoded_output,
-                                                    "realtime encoded-output link");
+      check_unsupported_encoded_output(simaai::neat::OutputOptions::EveryFrame(4),
+                                       realtime_encoded_output, "realtime encoded-output link");
 
       // Encoded fusion concatenates the source and decoder fragments. Until
       // that fused boundary can reproduce arbitrary link semantics, any

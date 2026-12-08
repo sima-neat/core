@@ -149,35 +149,6 @@ std::uint64_t edge_port_key(NodeId id, PortId port) {
   return (static_cast<std::uint64_t>(id) << 32) | static_cast<std::uint64_t>(port);
 }
 
-void configure_graph_public_output_loan_gate(RunCore& core, const ExecutionGraphPlan& plan) {
-  InputStreamOptions stream_opt =
-      simaai::neat::session_build_make_stream_options(core.graph_options.pipeline, core.mode);
-  const auto compatible_output = std::find_if(
-      plan.pipeline_segments.begin(), plan.pipeline_segments.end(), [](const auto& segment) {
-        return graph_build_internal::terminal_output_placement(segment.nodes) ==
-               OutputPlacement::DSP;
-      });
-  if (compatible_output != plan.pipeline_segments.end()) {
-    const auto retained = session_build_make_stream_options(
-        core.graph_options.pipeline, core.mode, OutputPlacement::DSP,
-        compatible_output->nodes.back()->user_label());
-    // Reserve loans for compatible outputs without changing other outputs' ownership.
-    stream_opt.holder_loan_credits = retained.holder_loan_credits;
-    stream_opt.holder_loan_credits_auto = retained.holder_loan_credits_auto;
-    stream_opt.holder_loan_sample_window = retained.holder_loan_sample_window;
-    stream_opt.holder_loan_per_sample_arity = retained.holder_loan_per_sample_arity;
-  }
-  stream_opt.public_output_contract = true;
-  simaai::neat::session_build_finalize_public_zero_copy_holder_loan_credits(stream_opt);
-
-  core.pipeline.stream_opt = stream_opt;
-  core.pipeline.copy_output_latched.store(stream_opt.copy_output, std::memory_order_relaxed);
-  core.holder_loan_gate =
-      stream_opt.holder_loan_credits > 0
-          ? std::make_shared<pipeline_internal::HolderLoanGate>(stream_opt.holder_loan_credits)
-          : nullptr;
-}
-
 bool is_simple_linear_plan(const ExecutionGraphPlan& plan) {
   return plan.linear_compat && plan.pipeline_segments.size() == 1U && plan.stage_nodes.empty() &&
          plan.edges.empty() && plan.named_inputs.empty() && plan.named_outputs.empty();
@@ -283,18 +254,11 @@ EdgeRouterCallbacks make_edge_router_callbacks(const std::shared_ptr<RunCore>& c
   callbacks.sanitize_pipeline_input = [core](std::size_t index, Sample& sample) {
     core->graph_sanitize_pipeline_input(index, sample);
   };
-  callbacks.prepare_sink_sample = [core](NodeId sink, Sample& sample, std::size_t qsize,
-                                         std::size_t diag_id) {
-    const auto found = core->graph_execution().sinks.find(sink);
-    const auto* output = found == core->graph_execution().sinks.end() || !found->second
-                             ? nullptr
-                             : found->second->output_options();
-    if (core->opt.output_memory != OutputMemory::ZeroCopy &&
-        (!output || output->placement == OutputPlacement::Auto)) {
+  callbacks.prepare_sink_sample = [](GraphSinkQueue::Delivery delivery, Sample& sample,
+                                     std::size_t qsize, std::size_t diag_id) {
+    if (delivery != GraphSinkQueue::Delivery::Retain) {
       simaai::neat::graph::maybe_force_copy_for_backpressure(
-          sample, qsize, "sink_queue", diag_id,
-          core->opt.output_memory == OutputMemory::Auto &&
-              pipeline_internal::env_str("SIMA_OUTPUT_MEMORY_DEFAULT", "") != "owned");
+          sample, qsize, "sink_queue", diag_id, delivery == GraphSinkQueue::Delivery::PreserveDmaBuf);
     }
   };
   callbacks.request_stop = [core](const std::string& err) { core->graph_request_stop(err); };
@@ -628,7 +592,7 @@ void build_adjacency_and_sinks(const std::shared_ptr<RunCore>& core) {
     }
   }
 
-  const auto terminal_output_options_for = [&](NodeId id) -> const OutputOptions* {
+  const auto terminal_output_for = [&](NodeId id) -> const Output* {
     for (const auto& segment : execution.plan.pipeline_segments) {
       if (segment.node_ids.empty() || segment.node_ids.back() != id || segment.nodes.empty()) {
         continue;
@@ -637,7 +601,7 @@ void build_adjacency_and_sinks(const std::shared_ptr<RunCore>& core) {
       // The sink belongs to the segment's terminal Output, not positional provenance.
       const auto* output = dynamic_cast<const simaai::neat::Output*>(segment.nodes.back().get());
       if (output) {
-        return &output->options();
+        return output;
       }
     }
     return nullptr;
@@ -708,6 +672,12 @@ void build_adjacency_and_sinks(const std::shared_ptr<RunCore>& core) {
     outs.push_back(*downstream);
   }
 
+  using Delivery = GraphSinkQueue::Delivery;
+  const auto& run_options = core->graph_options.pipeline;
+  auto loan_options = session_build_make_stream_options(run_options, core->mode);
+  const auto default_delivery = loan_options.preserve_framework_output
+                                    ? Delivery::PreserveDmaBuf
+                                    : (loan_options.copy_output ? Delivery::Owned : Delivery::Retain);
   for (NodeId id = 0; id < has_out.size(); ++id) {
     if (!has_out[id]) {
       const auto encoded = fused_encoded_output_options.find(id);
@@ -720,16 +690,34 @@ void build_adjacency_and_sinks(const std::shared_ptr<RunCore>& core) {
         continue;
       }
       std::size_t capacity = core->graph_options.edge_queue;
+      const auto* output = terminal_output_for(id);
       const OutputOptions* output_options = encoded != fused_encoded_output_options.end()
                                                 ? &encoded->second
-                                                : terminal_output_options_for(id);
+                                                : (output ? &output->options() : nullptr);
+      auto delivery = default_delivery;
       if (output_options) {
         capacity = output_options->max_buffers <= 0
                        ? 0U
                        : static_cast<std::size_t>(output_options->max_buffers);
+        if (output_options->placement == OutputPlacement::DSP) {
+          delivery = Delivery::Retain;
+          // Owned siblings keep their delivery policy even when this sink enables the gate.
+          if (loan_options.holder_loan_credits == 0) {
+            loan_options = session_build_make_stream_options(
+                run_options, core->mode, OutputPlacement::DSP,
+                output ? output->user_label() : std::string{});
+          }
+        }
       }
-      execution.sinks[id] = std::make_shared<GraphSinkQueue>(capacity, output_options);
+      execution.sinks[id] = std::make_shared<GraphSinkQueue>(capacity, output_options, delivery);
     }
+  }
+  loan_options.public_output_contract = true;
+  session_build_finalize_public_zero_copy_holder_loan_credits(loan_options);
+  core->pipeline.stream_opt = loan_options;
+  if (loan_options.holder_loan_credits > 0) {
+    core->holder_loan_gate =
+        std::make_shared<pipeline_internal::HolderLoanGate>(loan_options.holder_loan_credits);
   }
 }
 
@@ -1621,7 +1609,6 @@ std::shared_ptr<RunCore> start_graph_plan(ExecutionGraphPlan plan, RunCoreStartO
   core->opt = opt.run_options;
   core->mode = opt.mode;
   core->graph_options = std::move(opt.graph_options);
-  configure_graph_public_output_loan_gate(*core, plan);
   core->graph_verbose_guard = std::move(opt.graph_verbose_guard);
   core->graph_execution().plan = std::move(plan);
 

@@ -2405,6 +2405,14 @@ void fuse_realtime_fan_in_segments(const graph::Graph& graph, ExecutionGraphPlan
       branch.link_options = edge.link_options;
       branch.nodes = std::move(candidate.nodes);
       branch.encoded_output = std::move(candidate.encoded_output);
+      if (branch.encoded_output &&
+          branch.encoded_output->options.placement == OutputPlacement::DSP) {
+        const auto output_segment = segment_by_node.at(branch.encoded_output->sink_node);
+        const auto& output = plan->pipeline_segments[output_segment].nodes.back();
+        throw std::runtime_error("Output '" + output->user_label() +
+                                 "': DSP placement is unsupported for a fused H.264 tap. "
+                                 "Use OutputPlacement::Auto for the encoded output.");
+      }
       branch.encoded_sink_nodes = std::move(candidate.encoded_sink_nodes);
       branch.encoded_sink_link_options = candidate.encoded_sink_link_options;
       branch.encoded_split_node_index = candidate.encoded_split_node_index;

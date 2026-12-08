@@ -1605,25 +1605,17 @@ std::optional<Sample> RunCore::graph_pull(simaai::neat::graph::NodeId node_id, i
     return std::nullopt;
   }
   Sample out = std::move(queued->sample);
-  graph_finish_sink_pull(out, node_id);
+  graph_finish_sink_pull(out, graph_sink_delivery(node_id));
   return out;
 }
 
-void RunCore::graph_finish_sink_pull(Sample& sample, graph::NodeId sink) {
+GraphSinkQueue::Delivery RunCore::graph_sink_delivery(graph::NodeId sink) const {
+  return graph_execution_->sinks.at(sink)->delivery();
+}
+
+void RunCore::graph_finish_sink_pull(Sample& sample, GraphSinkQueue::Delivery delivery) {
   pipeline_internal::release_realtime_frame_credits_for_sample(sample, "graph-sink-pull");
-  if (graph_execution_) {
-    const auto found = graph_execution_->sinks.find(sink);
-    const auto* output = found == graph_execution_->sinks.end() || !found->second
-                             ? nullptr
-                             : found->second->output_options();
-    if (output && output->placement == OutputPlacement::DSP)
-      return;
-  }
-  // Graph-internal segments forward their outputs zero-copy, so Owned copies them here to
-  // release the producer pool buffer and its loan before the app holds the sample.
-  const bool owned_output =
-      pipeline.stream_opt.copy_output && !pipeline.stream_opt.preserve_framework_output;
-  if (owned_output && run_internal::sample_needs_owned_copy(sample)) {
+  if (delivery == GraphSinkQueue::Delivery::Owned && run_internal::sample_needs_owned_copy(sample)) {
     pipeline_internal::materialize_owned_output(sample);
   }
 }

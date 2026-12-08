@@ -565,7 +565,8 @@ int find_output_appsink_index_local(const std::vector<std::shared_ptr<Node>>& no
 }
 
 pipeline_internal::terminal_output_contract::PublicOutputEndpointSelector
-public_output_endpoint_selector_local(const std::vector<std::shared_ptr<Node>>& nodes) {
+public_output_endpoint_selector_local(const std::vector<std::shared_ptr<Node>>& nodes,
+                                      bool for_delivery) {
   pipeline_internal::terminal_output_contract::PublicOutputEndpointSelector selector;
   const int output_index = find_output_appsink_index_local(nodes);
   if (output_index < 0 || static_cast<std::size_t>(output_index) >= nodes.size() ||
@@ -573,10 +574,16 @@ public_output_endpoint_selector_local(const std::vector<std::shared_ptr<Node>>& 
     return selector;
   }
 
+  const auto& terminal = nodes[static_cast<std::size_t>(output_index)];
+  const auto* output = dynamic_cast<const Output*>(terminal.get());
+  const bool select_output_label =
+      for_delivery && (!output || output->options().placement == OutputPlacement::Auto);
   for (int i = output_index - 1; i >= 0; --i) {
     const auto& upstream = nodes[static_cast<std::size_t>(i)];
-    // Queues preserve the upstream allocation and tensor publication.
-    if (!upstream || upstream->kind() == "Output" || dynamic_cast<const Queue*>(upstream.get())) {
+    // Allocation follows the producer through queues. Legacy Auto delivery uses the immediate
+    // terminal, preserving the queued sample's original publication when it has no manifest.
+    if (!upstream || upstream->kind() == "Output" ||
+        (!select_output_label && dynamic_cast<const Queue*>(upstream.get()))) {
       continue;
     }
     selector.terminal_node_kind = upstream->kind();
@@ -593,7 +600,9 @@ public_output_endpoint_selector_local(const std::vector<std::shared_ptr<Node>>& 
     break;
   }
 
-  // Output labels name endpoints. Tensor selection comes from producer ports.
+  if (select_output_label)
+    pipeline_internal::terminal_output_contract::set_output_selector(selector,
+                                                                     terminal->user_label());
   return selector;
 }
 
@@ -1012,7 +1021,7 @@ void maybe_apply_public_terminal_output_override(const BuildResult& build_result
   if (!stream_opt.public_output_contract || !build_result.prepared_manifest.has_value()) {
     return;
   }
-  auto endpoint = public_output_endpoint_selector_local(nodes);
+  auto endpoint = session_build_public_output_endpoint_selector(nodes);
   if (!endpoint.terminal_stage_key.empty())
     endpoint.terminal_stage_key =
         apply_name_transform(build_result.name_transform, endpoint.terminal_stage_key);
@@ -3043,7 +3052,8 @@ void session_build_maybe_enable_rtsp_appsink_drop(
 
 pipeline_internal::terminal_output_contract::PublicOutputEndpointSelector
 session_build_public_output_endpoint_selector(const std::vector<std::shared_ptr<Node>>& nodes) {
-  return public_output_endpoint_selector_local(nodes);
+  // Auto outputs historically selected tensors by label at the public boundary.
+  return public_output_endpoint_selector_local(nodes, /*for_delivery=*/true);
 }
 
 void session_build_configure_output_storage(BuildResult& build,
@@ -3052,7 +3062,8 @@ void session_build_configure_output_storage(BuildResult& build,
                                             std::span<const std::string> compatible_output_names) {
   if (graph_build_internal::explicit_public_terminal_output(stream_opt, nodes) ||
       stream_opt.output_placement == OutputPlacement::DSP)
-    build.public_output_endpoint = public_output_endpoint_selector_local(nodes);
+    build.public_output_endpoint =
+        public_output_endpoint_selector_local(nodes, /*for_delivery=*/false);
   build.output_placement = stream_opt.output_placement;
   build.public_output_name = nodes.empty() ? std::string{} : nodes.back()->user_label();
   build.compatible_output_names.assign(compatible_output_names.begin(),

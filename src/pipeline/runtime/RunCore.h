@@ -256,8 +256,9 @@ struct RunCore : std::enable_shared_from_this<RunCore> {
                                          RuntimeSinkQueueMsg&& msg);
   bool graph_release_sink_restore_reservation(simaai::neat::graph::NodeId node_id);
   std::optional<Sample> graph_pull(simaai::neat::graph::NodeId node_id, int timeout_ms);
+  GraphSinkQueue::Delivery graph_sink_delivery(graph::NodeId sink) const;
   // Releases realtime credits and applies Owned copying to a sample leaving a graph sink.
-  void graph_finish_sink_pull(Sample& sample, graph::NodeId sink = graph::kInvalidNode);
+  void graph_finish_sink_pull(Sample& sample, GraphSinkQueue::Delivery delivery);
 
   RunOptions opt;
   RunMode mode = RunMode::Async;
