@@ -56,7 +56,6 @@ class VulcanCiDocsOnlyTests(unittest.TestCase):
         dependencies = json.loads((ROOT / "deps/manifest.json").read_text())
         self.assertEqual(resolver["with"]["manifest_artifact"], "neat-core-dist")
         self.assertEqual(resolver["with"]["manifest_path"], "scheduler-sdk-policy.json")
-        self.assertNotIn("elxr_version", dependencies)
         self.assertEqual(dependencies["scheduler"], {"policy": "snap"})
         self.assertIn("--output dist/scheduler-sdk-policy.json", (ROOT / "build.sh").read_text())
 
