@@ -605,7 +605,6 @@ private:
  * internal worker threads (typically 5–15 per Run, including streaming threads, dispatcher
  * pool threads, and a bus watcher). Application code drives the Run by `push()`-ing inputs
  * and `pull()`-ing outputs (or `run()` for one-shot synchronous use).
- * After a `run()` timeout, pass a finite timeout to wait for pending late outputs.
  *
  * @code
  *   auto run = graph.build(TensorList{input});
