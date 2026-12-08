@@ -1304,7 +1304,15 @@ def test_http_mjpeg_decoded_input_group_is_exposed():
   assert caps_spec.width == 320
   assert caps_spec.height == 240
   assert caps_spec.fps_num == 15
-  assert caps_spec.memory == "SimaAI"
+
+  # Memory is asserted without a scaler, where the output size equals the declared decode size.
+  opt.use_videoscale = False
+  opt.output_caps.width = 640
+  opt.output_caps.height = 480
+  same_size_spec = pyneat.groups.http_mjpeg_decoded_output_spec(opt)
+  assert same_size_spec.width == 640
+  assert same_size_spec.height == 480
+  assert same_size_spec.memory == "SimaAI"
 
   opt.output_caps.memory = pyneat.CapsMemory.SystemMemory
   system_caps_spec = pyneat.groups.http_mjpeg_decoded_output_spec(opt)

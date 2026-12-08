@@ -398,11 +398,20 @@ int main() {
             "RTSP decoded output_caps should apply explicit shape");
     require(rtsp_tail_spec.byte_size == 640U * 360U * 3U / 2U,
             "RTSP decoded output_caps should recompute the resized byte estimate");
-    require(rtsp_tail_spec.memory == "SimaAI",
+    // Memory is asserted without a scaler, where the output size equals the declared decode size.
+    auto rtsp_same_size_caps = rtsp_decoded;
+    rtsp_same_size_caps.output_caps.enable = true;
+    rtsp_same_size_caps.output_caps.width = 1280;
+    rtsp_same_size_caps.output_caps.height = 720;
+    rtsp_same_size_caps.output_caps.fps = 30;
+    simaai::neat::OutputSpec rtsp_same_size_spec =
+        simaai::neat::nodes::groups::RtspDecodedInputOutputSpec(rtsp_same_size_caps);
+    require(rtsp_same_size_spec.memory == "SimaAI",
             "RTSP decoded output_caps should preserve decoder memory by default");
-    rtsp_tail_caps.output_caps.memory = simaai::neat::CapsMemory::SystemMemory;
-    rtsp_tail_spec = simaai::neat::nodes::groups::RtspDecodedInputOutputSpec(rtsp_tail_caps);
-    require(rtsp_tail_spec.memory == "SystemMemory",
+    rtsp_same_size_caps.output_caps.memory = simaai::neat::CapsMemory::SystemMemory;
+    rtsp_same_size_spec =
+        simaai::neat::nodes::groups::RtspDecodedInputOutputSpec(rtsp_same_size_caps);
+    require(rtsp_same_size_spec.memory == "SystemMemory",
             "RTSP decoded output_caps should force system memory when requested");
 
     simaai::neat::nodes::groups::HttpMjpegDecodedInputOptions http_mjpeg;
@@ -438,11 +447,20 @@ int main() {
             "HTTP MJPEG output_caps should apply explicit shape");
     require(http_tail_spec.byte_size == 640U * 360U * 3U / 2U,
             "HTTP MJPEG output_caps should recompute the resized byte estimate");
-    require(http_tail_spec.memory == "SimaAI",
+    // Memory is asserted without a scaler, where the output size equals the declared decode size.
+    auto http_same_size_caps = http_mjpeg;
+    http_same_size_caps.output_caps.enable = true;
+    http_same_size_caps.output_caps.width = 1280;
+    http_same_size_caps.output_caps.height = 720;
+    http_same_size_caps.output_caps.fps = 10;
+    simaai::neat::OutputSpec http_same_size_spec =
+        simaai::neat::nodes::groups::HttpMjpegDecodedInputOutputSpec(http_same_size_caps);
+    require(http_same_size_spec.memory == "SimaAI",
             "HTTP MJPEG output_caps should preserve decoder memory by default");
-    http_tail_caps.output_caps.memory = simaai::neat::CapsMemory::SystemMemory;
-    http_tail_spec = simaai::neat::nodes::groups::HttpMjpegDecodedInputOutputSpec(http_tail_caps);
-    require(http_tail_spec.memory == "SystemMemory",
+    http_same_size_caps.output_caps.memory = simaai::neat::CapsMemory::SystemMemory;
+    http_same_size_spec =
+        simaai::neat::nodes::groups::HttpMjpegDecodedInputOutputSpec(http_same_size_caps);
+    require(http_same_size_spec.memory == "SystemMemory",
             "HTTP MJPEG output_caps should force system memory when requested");
 
     std::cout << "[OK] unit_outputspec_test passed\n";

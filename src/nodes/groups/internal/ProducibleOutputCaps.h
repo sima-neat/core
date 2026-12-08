@@ -2,9 +2,8 @@
  * @file
  * @brief Output-caps producibility rule shared by the decoded-input builders and their OutputSpec.
  *
- * A builder and the OutputSpec that declares what it emits must refuse the same configurations
- * with the same error: the declared spec is a promise about the built pipeline. Keeping one
- * definition here upholds that invariant by construction instead of by review.
+ * The projections apply only this caps rule, not the builders' other checks; one definition
+ * keeps builder and projection refusals identical for caps.
  */
 #pragma once
 #ifndef SIMA_NEAT_INTERNAL
@@ -94,9 +93,8 @@ inline void require_producible_tail_caps(const TailCapsRequest& request,
 
 } // namespace internal
 
-/// VideoInputGroup builder and VideoInputGroupOutputSpec. The decoder emits the file's own size
-/// and frame rate and the group has no rate converter, so a requested size without a scaler or
-/// any requested rate can never negotiate.
+/// VideoInputGroup builder and VideoInputGroupOutputSpec. The group cannot verify or produce a
+/// requested rate, or a size without a scaler: it has no rate converter and the file's own size.
 inline void require_producible_output_caps(const VideoInputGroupOptions& opt) {
   const auto& c = opt.output_caps;
   internal::TailCapsRequest request;
@@ -106,12 +104,10 @@ inline void require_producible_output_caps(const VideoInputGroupOptions& opt) {
   request.scaler = opt.use_videoscale;
   request.rate_converter = false;
   internal::require_producible_tail_caps(
-      request,
-      {"VideoInputGroup: the decoder emits the video file's own size and frame rate and cannot "
-       "produce ",
-       "set use_videoscale=true to resize the decoded frames",
-       "remove output_caps.fps (leave it -1); this group has no rate converter "
-       "and delivers the file's own frame rate"});
+      request, {"VideoInputGroup: the decoder is not declared to produce ",
+                "set use_videoscale=true to resize the decoded frames",
+                "remove output_caps.fps (leave it -1): this group has no rate converter "
+                "and delivers the file's own frame rate"});
 }
 
 /// RtspDecodedInput builder and RtspDecodedInputOutputSpec. The decoder emits the size and frame

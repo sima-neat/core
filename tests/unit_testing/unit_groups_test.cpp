@@ -251,6 +251,18 @@ int main(int argc, char** argv) {
     require_neat_error([&] { (void)simaai::neat::nodes::groups::RtspDecodedInput(rtsp_rate); },
                        "misconfig.caps", "use_videorate");
 
+    // A size and a rate together are reported in one refusal with both remedies.
+    auto both_vo = vo;
+    both_vo.output_caps.enable = true;
+    both_vo.output_caps.width = 320;
+    both_vo.output_caps.height = 240;
+    both_vo.output_caps.fps = 30;
+    const auto build_both = [&] { (void)simaai::neat::nodes::groups::VideoInputGroup(both_vo); };
+    require_neat_error(build_both, "misconfig.caps",
+                       "output_caps.width=320, output_caps.height=240");
+    require_neat_error(build_both, "misconfig.caps", "use_videoscale");
+    require_neat_error(build_both, "misconfig.caps", "remove output_caps.fps");
+
     // Requests the group can honour keep building.
     resize_vo.use_videoscale = true;
     require_contains(simaai::neat::nodes::groups::VideoInputGroup(resize_vo).describe(),
@@ -259,6 +271,20 @@ int main(int argc, char** argv) {
     rtsp_resize.h264_width = 320;
     rtsp_resize.h264_height = 240;
     (void)simaai::neat::nodes::groups::RtspDecodedInput(rtsp_resize);
+
+    // A declared decode size restated as the output size needs no scaler.
+    auto rtsp_mjpeg_size = ro;
+    rtsp_mjpeg_size.codec = simaai::neat::nodes::groups::RtspCodec::MJPEG;
+    rtsp_mjpeg_size.dec_width = 640;
+    rtsp_mjpeg_size.dec_height = 480;
+    rtsp_mjpeg_size.output_caps.enable = true;
+    rtsp_mjpeg_size.output_caps.width = 640;
+    rtsp_mjpeg_size.output_caps.height = 480;
+    (void)simaai::neat::nodes::groups::RtspDecodedInput(rtsp_mjpeg_size);
+    const simaai::neat::OutputSpec rtsp_mjpeg_spec =
+        simaai::neat::nodes::groups::RtspDecodedInputOutputSpec(rtsp_mjpeg_size);
+    require(rtsp_mjpeg_spec.width == 640 && rtsp_mjpeg_spec.height == 480,
+            "RTSP MJPEG projection should report the restated decode size");
 
     std::cout << "[OK] unit_groups_test passed\n";
     return 0;
