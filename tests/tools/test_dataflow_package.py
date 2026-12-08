@@ -193,6 +193,11 @@ def test_build_uses_the_selected_package_only():
             '    COMPONENTS media runner_memory soc kernel_op decode_op\n'
             '    OPTIONAL_COMPONENTS test_support)') in cmake
     assert 'neat_dataflow_check_cohort("${SimaScheduler_BUILD_RECEIPT}")' in cmake
+    # Headers without the library only for analysis (tidy, docs); the package's own definitions are taken.
+    assert 'if (SIMANEAT_CPP_TIDY OR SIMANEAT_DOCS_ONLY_CONFIGURE)' in cmake
+    assert '$<TARGET_PROPERTY:NeatDataflow::dataflow,INTERFACE_COMPILE_DEFINITIONS>' in cmake
+    tests = (ROOT / 'tests/CMakeLists.txt').read_text()
+    assert tests.count('$<TARGET_PROPERTY:NeatDataflow::dataflow,INTERFACE_COMPILE_DEFINITIONS>') == 3
     assert '"neat-dataflow (= ${NeatDataflow_DEBIAN_VERSION})"' in cmake
     for tree in ('tests/CMakeLists.txt', 'tests/qualification/CMakeLists.txt'):
         assert 'SIMANEAT_DATAFLOW_SOURCE_DIR' not in (ROOT / tree).read_text()

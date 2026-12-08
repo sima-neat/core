@@ -784,6 +784,8 @@ if (SIMANEAT_DATAFLOW_LINKED AND TARGET NeatDataflow::test_support AND
     NeatDataflow::test_support $<TARGET_FILE:NeatDataflow::dataflow>)
   target_include_directories(unit_dataflow_camera_open_test SYSTEM PRIVATE
     $<TARGET_PROPERTY:NeatDataflow::dataflow,INTERFACE_INCLUDE_DIRECTORIES>)
+  target_compile_definitions(unit_dataflow_camera_open_test PRIVATE
+    $<TARGET_PROPERTY:NeatDataflow::dataflow,INTERFACE_COMPILE_DEFINITIONS>)
   set_property(TEST unit_dataflow_camera_open_test APPEND PROPERTY LABELS "unit;dataflow")
 endif()
 
@@ -879,6 +881,8 @@ if (SIMANEAT_DATAFLOW_LINKED AND
   target_compile_definitions(unit_dataflow_error_map_test PRIVATE SIMANEAT_WITH_DATAFLOW=1)
   target_include_directories(unit_dataflow_error_map_test PRIVATE
     $<TARGET_PROPERTY:NeatDataflow::dataflow,INTERFACE_INCLUDE_DIRECTORIES>)
+  target_compile_definitions(unit_dataflow_error_map_test PRIVATE
+    $<TARGET_PROPERTY:NeatDataflow::dataflow,INTERFACE_COMPILE_DEFINITIONS>)
   set_property(TEST unit_dataflow_error_map_test APPEND PROPERTY LABELS "unit;dataflow")
 endif()
 
@@ -1170,6 +1174,8 @@ if (SIMANEAT_DATAFLOW_LINKED AND
   target_compile_definitions(unit_dataflow_route_plan_test PRIVATE SIMANEAT_WITH_DATAFLOW=1)
   target_include_directories(unit_dataflow_route_plan_test PRIVATE
     $<TARGET_PROPERTY:NeatDataflow::dataflow,INTERFACE_INCLUDE_DIRECTORIES>)
+  target_compile_definitions(unit_dataflow_route_plan_test PRIVATE
+    $<TARGET_PROPERTY:NeatDataflow::dataflow,INTERFACE_COMPILE_DEFINITIONS>)
   set_tests_properties(unit_dataflow_route_plan_test PROPERTIES TIMEOUT 300)
   set_property(TEST unit_dataflow_route_plan_test APPEND PROPERTY LABELS "unit;dataflow")
 endif()

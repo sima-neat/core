@@ -274,9 +274,10 @@ Options:
                  Use the Scheduler DEB folder at PATH instead of downloading it from Vulcan
   --llima PATH   Use the LLiMa DEB folder at PATH instead of downloading it from Vulcan
   --dataflow PATH
-                 Use the Neat Dataflow runtime DEB folder at PATH (neat-dataflow and
-                 neat-dataflow-dev, e.g. from the runtime's cpack) instead of the package
-                 deps/manifest.json names
+                 Use the Neat Dataflow runtime DEB folder at PATH (neat-dataflow,
+                 neat-dataflow-dev and optionally neat-dataflow-test-dev, as the runtime's
+                 cpack writes them) instead of the package deps/manifest.json names. This is
+                 the one way to build Core against a local runtime.
   --update-sysroot
                  Update the SDK sysroot to the Scheduler set's pinned version first
                  (runs sudo sysroot update). Without it, build.sh only warns on a mismatch.

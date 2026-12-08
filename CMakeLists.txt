@@ -533,22 +533,31 @@ target_compile_definitions(sima_neat_objects PRIVATE
 # its CMake config); build.sh selects it like the Scheduler set (tools/ci/acquire_dataflow.py, or
 # --dataflow <folder with its DEBs>) and passes NeatDataflow_DIR. A product build requires it with all
 # five parts and checks that it was built with the Scheduler set's Kernels and Runner. Analysis builds
-# (tidy, docs) read its headers when present and link nothing.
+# (clang-tidy, the docs configure) read its headers when present and link nothing. Any other build
+# without the product requirement gets no Dataflow definitions: DataflowRuntime.h then stops it.
+set(_simaneat_dataflow_analysis OFF)
+if (SIMANEAT_CPP_TIDY OR SIMANEAT_DOCS_ONLY_CONFIGURE)
+  set(_simaneat_dataflow_analysis ON)
+endif()
 if (SIMANEAT_REQUIRE_NEAT_RUNTIME_ARTIFACTS)
   # test_support: the runtime's test-support package (neat-dataflow-test-dev), for Core's tests only.
   find_package(NeatDataflow 0.1 CONFIG REQUIRED
     COMPONENTS media runner_memory soc kernel_op decode_op
     OPTIONAL_COMPONENTS test_support)
   neat_dataflow_check_cohort("${SimaScheduler_BUILD_RECEIPT}")
-else()
+elseif (_simaneat_dataflow_analysis)
   find_package(NeatDataflow 0.1 CONFIG QUIET)
 endif()
-if (NeatDataflow_FOUND)
-  # Its headers as system headers (Core's strict warnings are not the runtime's) and its options.
+if (NeatDataflow_FOUND AND (SIMANEAT_REQUIRE_NEAT_RUNTIME_ARTIFACTS OR _simaneat_dataflow_analysis))
+  # The package target's usage requirements: its headers as system headers (Core's strict warnings
+  # are not the runtime's), and the options and definitions it states (the conditions under which its
+  # headers describe its library).
   target_include_directories(sima_neat_objects SYSTEM PRIVATE
     $<TARGET_PROPERTY:NeatDataflow::dataflow,INTERFACE_INCLUDE_DIRECTORIES>)
   target_compile_options(sima_neat_objects PRIVATE
     $<TARGET_PROPERTY:NeatDataflow::dataflow,INTERFACE_COMPILE_OPTIONS>)
+  target_compile_definitions(sima_neat_objects PRIVATE
+    $<TARGET_PROPERTY:NeatDataflow::dataflow,INTERFACE_COMPILE_DEFINITIONS>)
   # Every part is there in a product build (REQUIRED components); analysis sees every path.
   target_compile_definitions(sima_neat_objects PRIVATE
     SIMANEAT_WITH_DATAFLOW=1
