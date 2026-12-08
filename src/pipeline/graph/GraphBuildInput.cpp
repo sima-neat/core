@@ -169,10 +169,7 @@ bool gst_enforce_names_enabled() {
   return session_build_input_debug_flags().gst_enforce_names;
 }
 
-TensorList tensor_list_from_mats(const std::vector<cv::Mat>& inputs, const InputOptions& opt,
-                                 const char* where,
-                                 pipeline_internal::InputMemoryTarget target =
-                                     pipeline_internal::InputMemoryTarget::Unspecified) {
+void require_nonempty_images(const std::vector<cv::Mat>& inputs, const char* where) {
   if (inputs.empty()) {
     throw std::runtime_error(std::string(where) + ": empty image list");
   }
@@ -182,6 +179,10 @@ TensorList tensor_list_from_mats(const std::vector<cv::Mat>& inputs, const Input
                                std::to_string(i));
     }
   }
+}
+
+TensorList tensor_list_from_mats(const std::vector<cv::Mat>& inputs, const InputOptions& opt,
+                                 const char* where, pipeline_internal::InputMemoryTarget target) {
   TensorList out;
   out.reserve(inputs.size());
   const InputOptions normalized = pipeline_internal::normalize_shape_bounds(opt);
@@ -2364,7 +2365,9 @@ template <typename InputT, typename NodesVersionT, typename CachePtrT, typename 
 Sample run_sync_cached_input(const std::vector<std::shared_ptr<Node>>& nodes,
                              NodesVersionT& nodes_version, std::string& last_pipeline,
                              CachePtrT& run_cache, const InputT& input, const RunOptions& opt,
-                             RunInputKind kind, BuildFn&& build_sync_runner) {
+                             RunInputKind kind, BuildFn&& build_sync_runner,
+                             pipeline_internal::InputMemoryTarget planned_allocation =
+                                 pipeline_internal::InputMemoryTarget::Unspecified) {
   gst_init_once();
 
   enforce_caps_behavior(nodes, "Graph::run(input)");
@@ -2374,8 +2377,16 @@ Sample run_sync_cached_input(const std::vector<std::shared_ptr<Node>>& nodes,
   const Input* src_node = nullptr;
   require_input_appsrc(nodes, "Graph::run(input)", &src_node);
 
-  const SampleSpec spec = infer_input_spec(
-      pipeline_internal::normalize_shape_bounds(src_node->options()), input, "Graph::run(input)");
+  const auto input_options = pipeline_internal::normalize_shape_bounds(src_node->options());
+  const SampleSpec spec = [&] {
+    if constexpr (std::is_same_v<std::decay_t<InputT>, cv::Mat>) {
+      const auto memory =
+          pipeline_internal::resolve_input_memory(input_options, nodes, planned_allocation);
+      return infer_input_spec(input_options, input, "Graph::run(input)", memory.allocation);
+    } else {
+      return infer_input_spec(input_options, input, "Graph::run(input)");
+    }
+  }();
   const uint64_t version = nodes_version.load(std::memory_order_relaxed);
   const RunOptions run_opt = session_build_resolve_build_opt(RunMode::Sync, opt);
   const int timeout_ms = resolved_input_timeout_ms(run_opt);
@@ -2709,15 +2720,7 @@ Run Graph::build_seeded_internal(const std::vector<cv::Mat>& inputs, RunMode mod
   pipeline_internal::ux::ProgressReporter progress(opt_.verbose, 4);
   progress.step("Initializing runtime...");
   gst_init_once();
-  if (inputs.empty()) {
-    throw std::runtime_error("Graph::build(inputs): empty image list");
-  }
-  for (std::size_t i = 0; i < inputs.size(); ++i) {
-    if (inputs[i].empty()) {
-      throw std::runtime_error("Graph::build(inputs): empty image input at index " +
-                               std::to_string(i));
-    }
-  }
+  require_nonempty_images(inputs, "Graph::build(inputs)");
   if (composition_ && !composition_->is_linear()) {
     progress.step("Building graph...");
     runtime::ExecutionGraphPlan plan = runtime::compile_public_graph(*this, opt, std::nullopt);
@@ -2889,18 +2892,24 @@ Run Graph::build_seeded_internal(const Sample& inputs, RunMode mode, const RunOp
 }
 
 TensorList Graph::run(const std::vector<cv::Mat>& inputs, const RunOptions& opt) {
-  (void)tensor_list_from_mats(inputs, InputOptions{}, "Graph::run(inputs)");
+  require_nonempty_images(inputs, "Graph::run(inputs)");
+  for (const auto& input : inputs)
+    validate_public_input(input, InputOptions{}, InputStreamOptions{}, "Graph::run(inputs)");
   if (composition_ && !composition_->is_linear()) {
     Run runner = build(opt);
     return runner.run(inputs, resolved_input_timeout_ms(opt));
   }
   if (inputs.size() == 1U) {
     const auto nodes = linear_nodes_snapshot("Graph::run(inputs)");
+    const auto planned_allocation = nodes.empty()
+                                        ? pipeline_internal::InputMemoryTarget::Unspecified
+                                        : composition_->vertices.front().input_allocation;
     Sample out = run_sync_cached_input(
         nodes, nodes_version_, last_pipeline_, run_cache_, inputs.front(), opt, RunInputKind::Mat,
         [this, &input = inputs.front()](const RunOptions& run_opt) {
           return build_seeded_internal(std::vector<cv::Mat>{input}, RunMode::Sync, run_opt);
-        });
+        },
+        planned_allocation);
     return tensors_from_sample(std::move(out), false);
   }
   Run runner = build_seeded_internal(inputs, RunMode::Sync, opt);

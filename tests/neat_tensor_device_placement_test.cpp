@@ -40,11 +40,11 @@
 #include <vector>
 
 namespace {
-struct ValidationAllocations {
+struct ImageAllocations {
   unsigned cma = 0;
   unsigned dms = 0;
 };
-thread_local std::optional<ValidationAllocations> validation_allocations;
+thread_local std::optional<ImageAllocations> image_allocations;
 thread_local bool fail_pool_creation = false;
 std::mutex allocation_mutex;
 std::condition_variable allocation_changed;
@@ -56,13 +56,13 @@ extern "C" int ioctl(int fd, unsigned long request, ...) noexcept {
   va_start(args, request);
   void* argument = va_arg(args, void*);
   va_end(args);
-  if (validation_allocations && request == DMA_HEAP_IOCTL_ALLOC) {
+  if (image_allocations && request == DMA_HEAP_IOCTL_ALLOC) {
     char fd_path[32];
     char heap[128]{};
     std::snprintf(fd_path, sizeof(fd_path), "/proc/self/fd/%d", fd);
     if (readlink(fd_path, heap, sizeof(heap) - 1) > 0) {
-      validation_allocations->cma += std::strstr(heap, "/linux,cma") != nullptr;
-      validation_allocations->dms += std::strstr(heap, "/simaai,dms") != nullptr;
+      image_allocations->cma += std::strstr(heap, "/linux,cma") != nullptr;
+      image_allocations->dms += std::strstr(heap, "/simaai,dms") != nullptr;
     }
   }
   if (fail_pool_creation && request == DMA_HEAP_IOCTL_ALLOC) {
@@ -79,7 +79,7 @@ extern "C" int ioctl(int fd, unsigned long request, ...) noexcept {
   return real_ioctl(fd, request, argument);
 }
 
-static void check_planned_image_validation_allocations() {
+static void check_planned_image_allocations() {
   using namespace simaai::neat;
   InputOptions input;
   input.payload_type = PayloadType::Image;
@@ -93,14 +93,33 @@ static void check_planned_image_validation_allocations() {
   graph.add(nodes::Output(OutputOptions::Latest()));
   const cv::Mat image(24, 32, CV_8UC3, cv::Scalar(0, 0, 0));
 
-  validation_allocations.emplace();
+  image_allocations.emplace();
   const auto report = graph.validate(ValidateOptions{}, image);
-  const auto allocations = *validation_allocations;
-  validation_allocations.reset();
+  const auto allocations = *image_allocations;
+  image_allocations.reset();
   require(report.error_code.empty(), "Planned DMS0 image validation failed: " + report.repro_note);
   require(allocations.cma == 0 && allocations.dms == 2,
           "Image spec inference and validation pool must both use DMS0, got CMA=" +
               std::to_string(allocations.cma) + " DMS0=" + std::to_string(allocations.dms));
+
+  std::vector<Tensor> held_transfers;
+  const auto run_image = [&] {
+    // Keep reusable slots busy so the heap ioctl observes each run's temporary transfer.
+    for (const auto memory : {TensorMemory::EV74, TensorMemory::MLA})
+      held_transfers.push_back(Tensor::from_cv_mat(image, ImageSpec::PixelFormat::RGB, memory));
+    image_allocations.emplace();
+    const auto result = graph.run(std::vector<cv::Mat>{image});
+    const auto counts = *image_allocations;
+    image_allocations.reset();
+    require(result.size() == 1, "Planned DMS0 sync run must produce one tensor");
+    return counts;
+  };
+  const auto first = run_image();
+  const auto cached = run_image();
+  require(first.cma == 0 && first.dms > 0 && cached.cma == 0 && cached.dms > 0,
+          "Sync image runs must use DMS0 for spec inference, got first CMA=" +
+              std::to_string(first.cma) + " DMS0=" + std::to_string(first.dms) +
+              ", cached CMA=" + std::to_string(cached.cma) + " DMS0=" + std::to_string(cached.dms));
 }
 
 static void add_sima_meta(GstBuffer* buffer) {
@@ -473,7 +492,7 @@ static void check_selected_carrier_transfer(simaai::neat::Device target) {
 int main() {
   try {
     simaai::neat::gst_init_once();
-    check_planned_image_validation_allocations();
+    check_planned_image_allocations();
     check_concurrent_pool_creation(simaai::neat::TensorMemory::EV74);
     check_concurrent_pool_creation(simaai::neat::TensorMemory::MLA);
     check_transfer_reuse(simaai::neat::TensorMemory::EV74);
