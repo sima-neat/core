@@ -3,6 +3,11 @@
     "branch": "develop",
     "spec": "d5ff4c7a0e19"
   },
+  "dataflow": {
+    "repository": "sima-neat/scheduler",
+    "branch": "feature/neat-dataflow",
+    "spec": "51ff5c317148"
+  },
   "llima": {
     "policy": "snap"
   },

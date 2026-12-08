@@ -209,3 +209,10 @@ def test_test_support_package_goes_with_the_dev_package(tmp_path):
     result = run(['--local', str(tmp_path / 'debs'), '--output', str(tmp_path / 'out')], env=clean_env())
     assert result.returncode == 0, result.stderr
     assert (tmp_path / 'out/prefix/usr/include/dataflow_test/support/rtsp_script_server.h').is_file()
+
+
+def test_core_pins_a_published_runtime_package():
+    # The branch's runtime: an explicit publication of the runtime repository (CONTRACT.md section 4).
+    entry = json.loads((ROOT / 'deps/manifest.json').read_text())['dataflow']
+    assert dataflow.selection(ROOT, '') == (entry['repository'], entry['branch'], entry['spec'])
+    assert entry['repository'] == 'sima-neat/scheduler' and len(entry['spec']) == 12
