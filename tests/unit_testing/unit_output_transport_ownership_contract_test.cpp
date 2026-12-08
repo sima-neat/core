@@ -289,6 +289,18 @@ void cpu_tensor_set_fallback_preserves_dma_policy() {
                                      "physical-binding-count", &bindings) &&
               bindings == count,
           "views of one DMA allocation must publish one physical binding per view");
+  pipeline_internal::TensorBufferView shared_descriptor;
+  require(pipeline_internal::tensor_buffer_descriptor_from_sample(
+              static_cast<GstSample*>(shared_holder.get()), &shared_descriptor, &detail) &&
+              shared_descriptor.tensors.size() == count,
+          "views of one DMA allocation lost their descriptors: " + detail);
+  bool offsets_kept = true;
+  for (guint i = 0U; i < count; ++i) {
+    const auto& tensor = shared_descriptor.tensors[i];
+    offsets_kept = offsets_kept && tensor.memory_index == 0 &&
+                   tensor.byte_offset == i * kSlotBytes && tensor.size_bytes == 1U;
+  }
+  require(offsets_kept, "views of one DMA allocation must keep their own offsets");
 }
 
 void dma_video_envelope_preserves_native_span_and_planes() {

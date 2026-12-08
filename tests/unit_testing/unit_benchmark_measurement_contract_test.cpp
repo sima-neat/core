@@ -406,16 +406,31 @@ void synthetic_inputs_beyond_the_memory_slot_limit_share_one_device_allocation()
     previous_end = tensor.byte_offset + static_cast<std::int64_t>(tensor.dense_bytes_tight());
   }
 
-  // Each view holds its own pattern and every byte between views is zero.
+  // The envelope publishes each view at its own offset in the one memory.
+  pipeline_internal::TensorBufferView descriptor;
+  require(pipeline_internal::tensor_buffer_descriptor_from_sample(sample, &descriptor, &detail) &&
+              descriptor.tensors.size() == tensors.size(),
+          "the envelope must describe every synthetic input: " + detail);
+  for (std::size_t i = 0; i < tensors.size(); ++i) {
+    require(descriptor.tensors[i].memory_index == 0 &&
+                descriptor.tensors[i].byte_offset ==
+                    static_cast<std::uint64_t>(tensors[i].byte_offset) &&
+                descriptor.tensors[i].size_bytes == tensors[i].dense_bytes_tight(),
+            "synthetic input " + std::to_string(i) + ": the envelope must keep its slot");
+  }
+
+  // Each view holds its own pattern, every other byte is zero, and the last slot is whole too.
+  const auto slots_end = static_cast<std::size_t>((previous_end + kSlotAlignment - 1) /
+                                                  kSlotAlignment * kSlotAlignment);
   const Mapping mapping = tensors.front().storage->map(MapMode::Read);
-  require(mapping.data != nullptr && mapping.size_bytes >= static_cast<std::size_t>(previous_end),
+  require(mapping.data != nullptr && mapping.size_bytes >= slots_end,
           "the shared allocation must cover every slot");
   const auto* bytes = static_cast<const std::uint8_t*>(mapping.data);
+  const auto is_zero = [](std::uint8_t value) { return value == 0U; };
   std::size_t cursor = 0;
   for (std::size_t i = 0; i < tensors.size(); ++i) {
     const auto offset = static_cast<std::size_t>(tensors[i].byte_offset);
     const std::size_t size = tensors[i].dense_bytes_tight();
-    const auto is_zero = [](std::uint8_t value) { return value == 0U; };
     require(std::all_of(bytes + cursor, bytes + offset, is_zero),
             "synthetic input " + std::to_string(i) + ": bytes between slots must be zero");
     bool pattern_matches = true;
@@ -426,6 +441,8 @@ void synthetic_inputs_beyond_the_memory_slot_limit_share_one_device_allocation()
     require(pattern_matches, "synthetic input " + std::to_string(i) + ": unexpected contents");
     cursor = offset + size;
   }
+  require(std::all_of(bytes + cursor, bytes + slots_end, is_zero),
+          "bytes after the last synthetic input must be zero up to the end of its slot");
 
   // Up to the limit every input keeps its own allocation.
   const TensorList at_limit = internal::make_synthetic_benchmark_tensors(make_specs(slot_limit));
