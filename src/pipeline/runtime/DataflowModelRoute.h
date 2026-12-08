@@ -190,6 +190,10 @@ namespace simaai::gst {
 struct TensorBufferPreprocessFacts;
 }
 
+namespace simaai::dataflow::soc {
+class Kernel; // dataflow/soc/kernel_op.h (libsimaai_dataflow)
+}
+
 namespace simaai::neat::runtime {
 
 #pragma GCC visibility push(hidden)
@@ -320,6 +324,10 @@ struct DataflowModelStage {
     std::vector<View> packed_inputs, packed_outputs;
     Variants variants = Variants::None;
     std::vector<Invocation> more;
+    // The kernels the plan made of these requests (soc::Kernel::make: the runtime's own Kernels,
+    // whose ports the plan read), one per invocation in the stage's order; the Run's operator
+    // runs them. Empty: made when the route is loaded.
+    std::vector<std::shared_ptr<::simaai::dataflow::soc::Kernel>> made;
   };
   // Core's BoxDecode wire serializer behind the BoxDecode kernel (KernelStageRecipe::
   // BoxDecodeProgram): `inputs` are the kernel's outputs in the stage's input buffer (offset and

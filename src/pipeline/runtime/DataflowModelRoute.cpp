@@ -847,35 +847,51 @@ std::string plan_mla_stage(const si::StageStaticSpec& stage, const si::StageStat
 
 #if defined(SIMANEAT_WITH_DATAFLOW_SOC_KERNELS)
 
-// The contract of a checked kernel request (`inspected`, the Kernels package's inspection of its
-// executable) when it is one this backend runs as one operator: `inputs` and `outputs` ports, no
-// workspace, no host tasks (unless `host_tasks`: a kernel that requires them gets the Runner's
-// service from soc::KernelOp), every input of a fixed extent. Null with `why`, the fact about the
-// kernel, otherwise.
-const client::KernelInspection*
-plain_contract(const client::Result<client::KernelInspection>& inspected, std::size_t inputs,
-               std::size_t outputs, std::string& why, bool host_tasks = false) {
-  if (const auto* error = std::get_if<client::Error>(&inspected)) {
-    why = "the Kernels package gave no contract: " + error->message;
+// What a kernel's port asks of a buffer it is a view of: its bytes (what the kernel reads or writes,
+// the port's slot) and the alignment its tensor states (an MLA layout's, from the kernel; a dense or
+// strided tensor's element alignment). soc::KernelOp checks every view against the kernel's own
+// alignment again when the Run is built (instantiate: "a packing the kernel's tensors do not fit").
+struct PortNeeds {
+  std::size_t storage_bytes = 0, alignment_bytes = 0;
+};
+PortNeeds needs_of(const df::PortSpec& port) {
+  return {df::slot_bytes(port), df::alignment_bytes(std::get<df::TensorSpec>(port.payload))};
+}
+std::vector<PortNeeds> needs_of(std::span<const df::PortSpec> ports) {
+  std::vector<PortNeeds> out;
+  for (const df::PortSpec& port : ports) {
+    out.push_back(needs_of(port));
+  }
+  return out;
+}
+
+// The kernel of a kernel request as the Dataflow backend runs it: soc::Kernel::make, the
+// runtime's own Kernels (cold; no device is touched). Defined with the kernels' making, below.
+df::Result<std::shared_ptr<df::soc::Kernel>>
+make_request_kernel(std::string_view operation, bool ev74,
+                    std::span<const client::TensorSpec> inputs,
+                    std::span<const client::TensorSpec> outputs,
+                    std::span<const client::Parameter> parameters);
+
+// The kernel of a request (`made`) when it is one this backend runs as one operator: `inputs` and
+// `outputs` ports, no host tasks (unless `host_tasks`: a kernel that requires them gets the
+// Runner's service from soc::KernelOp). What KernelOp does not run at all, make refuses with the
+// fact (a varying input extent, a tensor it cannot hand the kernel); a workspace KernelOp gives
+// the kernel. Null with `why`, the fact about the kernel, otherwise.
+std::shared_ptr<df::soc::Kernel> plain_kernel(df::Result<std::shared_ptr<df::soc::Kernel>> made,
+                                              std::size_t inputs, std::size_t outputs,
+                                              std::string& why, bool host_tasks = false) {
+  if (const df::Error* error = df::failure(made)) {
+    why = error->message;
     return nullptr;
   }
-  const client::KernelInspection& contract = std::get<client::KernelInspection>(inspected);
-  if (contract.input_requirements().size() != inputs ||
-      contract.output_requirements().size() != outputs) {
+  std::shared_ptr<df::soc::Kernel> kernel = std::get<std::shared_ptr<df::soc::Kernel>>(std::move(made));
+  if (kernel->inputs().size() != inputs || kernel->outputs().size() != outputs) {
     why = "the kernel's contract has other ports than its request";
-  } else if (contract.workspace().storage_bytes != 0U) {
-    why = "the kernel needs a workspace of " + std::to_string(contract.workspace().storage_bytes) +
-          " bytes";
-  } else if (contract.requires_host_tasks() && !host_tasks) {
+  } else if (kernel->host_tasks() && !host_tasks) {
     why = "the kernel needs host tasks";
   } else {
-    for (std::size_t i = 0; i < inputs; ++i) {
-      if (contract.input_extent(i).mode != client::InputExtentMode::Fixed) {
-        why = "the kernel reads its input " + std::to_string(i) + " at a varying extent";
-        return nullptr;
-      }
-    }
-    return &contract;
+    return kernel;
   }
   return nullptr;
 }
@@ -890,7 +906,7 @@ plain_contract(const client::Result<client::KernelInspection>& inspected, std::s
 // route's check says so) and when it became the MLA's; otherwise the fact about the stage that
 // this backend does not carry.
 std::string pad_to_mla_input(const si::StageStaticSpec* next,
-                             const client::TensorRequirements& needs, DataflowModelStage& planned) {
+                             const PortNeeds& needs, DataflowModelStage& planned) {
   if (!next || next->payload_kind != si::StagePayloadKind::ProcessMla ||
       next->physical_inputs.size() != 1U ||
       !mla_pads(planned.output_bytes, next->physical_inputs.front().size_bytes)) {
@@ -1006,7 +1022,7 @@ std::string mla_buffer_text(const DataflowModelStage& mla, const MlaSource& sour
 // the fact about the stage that this backend does not carry.
 std::string view_of_mla_output(const si::StageStaticSpec& stage,
                                const client::TensorStageMember& member,
-                               const client::TensorRequirements& needs,
+                               const PortNeeds& needs,
                                const DataflowModelStage& mla, DataflowModelStage& planned) {
   const std::uint64_t bytes = planned.input_bytes;
   const si::PhysicalBufferStaticSpec* const carrier =
@@ -1274,13 +1290,16 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
            std::to_string(frame.channels) + " channels where the model's " + format +
            " input has " + std::to_string(request.inputs.front().shape[3]);
   }
-  const auto inspected = client::inspect_kernel(request.executable);
   std::string unsupported;
-  const client::KernelInspection* const plain = plain_contract(inspected, planes, 1U, unsupported);
+  const std::shared_ptr<df::soc::Kernel> plain =
+      plain_kernel(make_request_kernel("preproc", true, request.inputs, request.outputs,
+                                       request.parameters),
+                   planes, 1U, unsupported);
   if (!plain) {
     return unsupported;
   }
-  const client::KernelInspection& contract = *plain;
+  const std::vector<PortNeeds> in_needs = needs_of(plain->inputs());
+  const std::vector<PortNeeds> out_needs = needs_of(plain->outputs());
   const std::optional<TensorDType> in_dtype = dtype_of(request.inputs.front().dtype);
   const std::optional<TensorDType> out_dtype = dtype_of(request.outputs.front().dtype);
   const simaai::gst::TensorBufferPreprocessFacts* const facts =
@@ -1290,15 +1309,16 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
   }
   DataflowModelStage planned;
   planned.key = stage_key_of(stage);
-  planned.output_bytes = contract.output_requirements().front().storage_bytes;
+  planned.output_bytes = out_needs.front().storage_bytes;
   DataflowModelStage::Kernel& kernel = planned.kind.emplace<DataflowModelStage::Kernel>();
   kernel.ev74 = true;
   kernel.operation = "preproc";
+  kernel.made = {plain};
   kernel.output = request.outputs.front();
   kernel.parameters = std::move(request.parameters);
   const std::uint64_t tensor_bytes = planned.output_bytes;
   if (const std::string why =
-          pad_to_mla_input(next, contract.output_requirements().front(), planned);
+          pad_to_mla_input(next, out_needs.front(), planned);
       !why.empty()) {
     return why;
   }
@@ -1307,26 +1327,21 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
     // plane behind its rows. A smaller frame's planes are written to the same two offsets.
     const std::size_t luma = static_cast<std::size_t>(frame.width * frame.height);
     kernel.packed_inputs.push_back(
-        {request.inputs[0], 0U, contract.input_requirements()[0].storage_bytes});
+        {request.inputs[0], 0U, in_needs[0].storage_bytes});
     kernel.packed_inputs.push_back(
-        {request.inputs[1], luma, contract.input_requirements()[1].storage_bytes});
+        {request.inputs[1], luma, in_needs[1].storage_bytes});
     planned.input_bytes = luma + luma / 2U;
     if (kernel.packed_inputs[0].bytes > luma || kernel.packed_inputs[1].bytes > luma / 2U) {
       return "the NV12 frame's planes do not lie in the frame's bytes";
     }
-    const std::size_t alignment = contract.input_requirements()[1].alignment_bytes;
-    if (alignment == 0U || kSlotAlignment % alignment != 0U || luma % alignment != 0U) {
-      return "the chroma plane of a " + std::to_string(frame.width) + "x" +
-             std::to_string(frame.height) + " NV12 frame begins at byte " + std::to_string(luma) +
-             " of the frame, which is not a multiple of the " + std::to_string(alignment) +
-             " bytes the kernel asks of a plane: such a frame's planes are not two views of one "
-             "buffer";
-    }
+    // Where the chroma plane begins in the frame's buffer (luma bytes) is checked against the
+    // kernel's plane alignment by soc::KernelOp when the Run is built (a packing the kernel's
+    // tensors do not fit), with this backend's error and its GStreamer remedy.
     route.frame_shape = {static_cast<std::int64_t>(planned.input_bytes)};
     route.planar_input = true;
   } else {
     kernel.input = request.inputs.front();
-    planned.input_bytes = contract.input_requirements().front().storage_bytes;
+    planned.input_bytes = in_needs.front().storage_bytes;
     route.frame_shape = kernel.input.shape;
   }
   route.input_bytes = planned.input_bytes;
@@ -1593,19 +1608,21 @@ std::string plan_boxdecode_stage(const si::StageStaticSpec& stage, bool first, b
            error->message;
   }
   si::KernelStageRecipe::Request& request = std::get<si::BoxDecodeFrameGeometry>(fixed).request;
-  const auto inspected = client::inspect_kernel(member.executable);
   std::string unsupported;
-  const client::KernelInspection* const plain =
-      plain_contract(inspected, request.inputs.size(), request.outputs.size(), unsupported,
-                     program.frame_independent);
+  const std::shared_ptr<df::soc::Kernel> plain = plain_kernel(
+      make_request_kernel(request.operation, false, request.inputs, request.outputs,
+                          request.parameters),
+      request.inputs.size(), request.outputs.size(), unsupported, program.frame_independent);
   if (!plain) {
     return unsupported;
   }
-  const client::KernelInspection& contract = *plain;
+  const std::vector<PortNeeds> in_needs = needs_of(plain->inputs());
+  const std::vector<PortNeeds> out_needs = needs_of(plain->outputs());
   DataflowModelStage decode;
   decode.key = stage_key_of(stage);
   DataflowModelStage::Kernel& kernel = decode.kind.emplace<DataflowModelStage::Kernel>();
   kernel.operation = request.operation;
+  kernel.made = {plain};
   // The heads: each the kernel's tensor at the byte offset the manifest gives its logical input
   // in the one buffer the stage binds (the MLA's output buffer).
   const si::PhysicalBufferStaticSpec& carrier = stage.physical_inputs.front();
@@ -1618,7 +1635,7 @@ std::string plan_boxdecode_stage(const si::StageStaticSpec& stage, bool first, b
     }
     const si::LogicalInputStaticSpec& logical = stage.logical_inputs[port.tensor];
     const std::string head = "head " + std::to_string(i) + " (" + logical.logical_name + ")";
-    const std::uint64_t bytes = contract.input_requirements()[i].storage_bytes;
+    const std::uint64_t bytes = in_needs[i].storage_bytes;
     const std::uint64_t offset =
         logical.byte_offset < 0
             ? carrier.size_bytes + 1U
@@ -1652,7 +1669,7 @@ std::string plan_boxdecode_stage(const si::StageStaticSpec& stage, bool first, b
   // The kernel's outputs: one buffer, each at a slot's alignment.
   std::size_t end = 0;
   for (std::size_t i = 0; i < request.outputs.size(); ++i) {
-    const client::TensorRequirements& needs = contract.output_requirements()[i];
+    const PortNeeds& needs = out_needs[i];
     if (needs.storage_bytes == 0U || needs.alignment_bytes == 0U ||
         kSlotAlignment % needs.alignment_bytes != 0U) {
       return "the kernel's output " + std::to_string(i) + " asks for an alignment of " +
@@ -1776,6 +1793,7 @@ std::string plan_pre_invocations(const si::StageStaticSpec& stage, const si::Sta
     TensorDType dtype = TensorDType::UInt8;
   };
   std::vector<Member> members(n);
+  std::vector<std::shared_ptr<df::soc::Kernel>> made(n); // each invocation's kernel
   std::vector<std::size_t> reader(n, n), writer(n, n);
   for (std::size_t m = 0; m < n; ++m) {
     const client::TensorStageMember& member = recipe.members[m];
@@ -1823,11 +1841,14 @@ std::string plan_pre_invocations(const si::StageStaticSpec& stage, const si::Sta
     reader[planned.pushed] = m;
     writer[planned.buffer] = m;
     std::string unsupported;
-    const auto inspected = client::inspect_kernel(member.executable);
-    const client::KernelInspection* const contract = plain_contract(inspected, 1U, 1U, unsupported);
+    const std::shared_ptr<df::soc::Kernel> contract = plain_kernel(
+        make_request_kernel(request.operation, recipe.target != client::Hardware::A65,
+                            request.inputs, request.outputs, request.parameters),
+        1U, 1U, unsupported);
     if (!contract) {
       return which + ": " + unsupported;
     }
+    made[m] = contract;
     const std::optional<TensorDType> in_dtype = dtype_of(request.inputs.front().dtype);
     if (!in_dtype || !dtype_of(request.outputs.front().dtype)) {
       return which + ": a tensor's dtype has no Core dtype";
@@ -1835,8 +1856,8 @@ std::string plan_pre_invocations(const si::StageStaticSpec& stage, const si::Sta
     if (!std::holds_alternative<client::Contiguous>(request.inputs.front().layout)) {
       return which + " reads a strided or tiled tensor from the application";
     }
-    const client::TensorRequirements& needs = contract->input_requirements().front();
-    const client::TensorRequirements& wants = contract->output_requirements().front();
+    const PortNeeds needs = needs_of(contract->inputs().front());
+    const PortNeeds wants = needs_of(contract->outputs().front());
     if (needs.alignment_bytes == 0U || kSlotAlignment % needs.alignment_bytes != 0U ||
         wants.alignment_bytes == 0U || kSlotAlignment % wants.alignment_bytes != 0U) {
       return which + "'s tensors ask for an alignment of " +
@@ -1878,6 +1899,7 @@ std::string plan_pre_invocations(const si::StageStaticSpec& stage, const si::Sta
   kernel.input = recipe.requests.front().inputs.front();
   kernel.output = recipe.requests.front().outputs.front();
   kernel.parameters = recipe.requests.front().parameters;
+  kernel.made = made;
   for (std::size_t m = 0; m < n; ++m) {
     const si::KernelStageRecipe::Request& request = recipe.requests[m];
     kernel.packed_inputs.push_back(
@@ -1960,9 +1982,7 @@ std::string plan_invocations(const si::StageStaticSpec& stage, bool first, bool 
   std::vector<std::size_t> placed(outputs, 0U);
   std::size_t output_bytes = 0;
   std::vector<std::size_t> writer(outputs, n); // which invocation writes each published tensor
-  std::vector<const client::KernelInspection*> contracts(n, nullptr);
-  std::vector<client::Result<client::KernelInspection>> inspected;
-  inspected.reserve(n);
+  std::vector<std::shared_ptr<df::soc::Kernel>> contracts(n); // each invocation's kernel
   for (std::size_t m = 0; m < n; ++m) {
     const client::TensorStageMember& member = recipe.members[m];
     const si::KernelStageRecipe::Request& request = recipe.requests[m];
@@ -1986,8 +2006,10 @@ std::string plan_invocations(const si::StageStaticSpec& stage, bool first, bool 
     }
     writer[t_out] = m;
     std::string unsupported;
-    inspected.push_back(client::inspect_kernel(member.executable));
-    contracts[m] = plain_contract(inspected.back(), 1U, 1U, unsupported);
+    contracts[m] = plain_kernel(
+        make_request_kernel(request.operation, recipe.target != client::Hardware::A65,
+                            request.inputs, request.outputs, request.parameters),
+        1U, 1U, unsupported);
     if (!contracts[m]) {
       return which + ": " + unsupported;
     }
@@ -1998,7 +2020,7 @@ std::string plan_invocations(const si::StageStaticSpec& stage, bool first, bool 
   for (std::size_t t = 0; t < outputs; ++t) {
     const si::LogicalTensorStaticSpec& out = stage.logical_outputs[t];
     const std::size_t m = writer[t];
-    const std::uint64_t kernel_bytes = contracts[m]->output_requirements().front().storage_bytes;
+    const std::uint64_t kernel_bytes = df::slot_bytes(contracts[m]->outputs().front());
     const std::optional<TensorDType> published = dtype_of(out.dtype);
     if (!published || *published != *dtype_of(recipe.requests[m].outputs.front().dtype)) {
       return "the published tensor " + std::to_string(t) + " (" + out.logical_name +
@@ -2023,10 +2045,11 @@ std::string plan_invocations(const si::StageStaticSpec& stage, bool first, bool 
   kernel.input = recipe.requests.front().inputs.front();
   kernel.output = recipe.requests.front().outputs.front();
   kernel.parameters = recipe.requests.front().parameters;
+  kernel.made = contracts;
   for (std::size_t m = 0; m < n; ++m) {
     const client::TensorStageMember& member = recipe.members[m];
     const si::KernelStageRecipe::Request& request = recipe.requests[m];
-    const client::TensorRequirements& needs = contracts[m]->input_requirements().front();
+    const PortNeeds needs = needs_of(contracts[m]->inputs().front());
     const std::string which = "invocation " + std::to_string(m) + " of " + std::to_string(n);
     // Where its input lies in the MLA's buffer: its carrier's place there, the tensor's in the
     // carrier, the kernel's port in the tensor.
@@ -2067,7 +2090,7 @@ std::string plan_invocations(const si::StageStaticSpec& stage, bool first, bool 
              std::to_string(needs.alignment_bytes) + " bytes, which a view at offset " +
              std::to_string(offset) + " of the MLA's output buffer does not have";
     }
-    const client::TensorRequirements& wants = contracts[m]->output_requirements().front();
+    const PortNeeds wants = needs_of(contracts[m]->outputs().front());
     const std::size_t out_at = placed[member.outputs.front().tensor];
     if (wants.alignment_bytes == 0U || kSlotAlignment % wants.alignment_bytes != 0U) {
       return which + "'s output tensor asks for an alignment of " +
@@ -2191,9 +2214,11 @@ std::string plan_kernel_stage(const si::StageStaticSpec& stage, bool first, bool
     return "it has " + std::to_string(stage.logical_inputs.size()) + " input tensors and " +
            std::to_string(stage.logical_outputs.size()) + " published tensors";
   }
-  const auto inspected = client::inspect_kernel(member.executable);
   std::string unsupported;
-  const client::KernelInspection* const contract = plain_contract(inspected, 1U, 1U, unsupported);
+  const std::shared_ptr<df::soc::Kernel> contract =
+      plain_kernel(make_request_kernel(request.operation, ev74, request.inputs, request.outputs,
+                                       request.parameters),
+                   1U, 1U, unsupported);
   if (!contract) {
     return unsupported;
   }
@@ -2204,11 +2229,12 @@ std::string plan_kernel_stage(const si::StageStaticSpec& stage, bool first, bool
   }
   DataflowModelStage planned;
   planned.key = key;
-  planned.input_bytes = contract->input_requirements().front().storage_bytes;
-  planned.output_bytes = contract->output_requirements().front().storage_bytes;
+  planned.input_bytes = df::slot_bytes(contract->inputs().front());
+  planned.output_bytes = df::slot_bytes(contract->outputs().front());
   DataflowModelStage::Kernel& kernel = planned.kind.emplace<DataflowModelStage::Kernel>();
   kernel.ev74 = ev74;
   kernel.operation = request.operation;
+  kernel.made = {contract};
   kernel.input = request.inputs.front();
   kernel.output = request.outputs.front();
   kernel.parameters = request.parameters;
@@ -2216,14 +2242,14 @@ std::string plan_kernel_stage(const si::StageStaticSpec& stage, bool first, bool
   const std::uint64_t out_tensor_bytes = planned.output_bytes;
   if (!first && std::holds_alternative<DataflowModelStage::Mla>(route.stages.back().kind)) {
     if (const std::string why =
-            view_of_mla_output(stage, member, contract->input_requirements().front(),
+            view_of_mla_output(stage, member, needs_of(contract->inputs().front()),
                                route.stages.back(), planned);
         !why.empty()) {
       return why;
     }
   }
   if (const std::string why =
-          pad_to_mla_input(next, contract->output_requirements().front(), planned);
+          pad_to_mla_input(next, needs_of(contract->outputs().front()), planned);
       !why.empty()) {
     return why;
   }
@@ -3050,6 +3076,40 @@ bool same_bytes(std::span<const df::PortSpec> made, std::uint64_t bytes,
   return same;
 }
 
+df::Result<std::shared_ptr<df::soc::Kernel>>
+make_request_kernel(std::string_view operation, bool ev74,
+                    std::span<const client::TensorSpec> inputs,
+                    std::span<const client::TensorSpec> outputs,
+                    std::span<const client::Parameter> parameters) {
+  constexpr df::Error kNotDescribed{.code = df::ErrorCode::Unsupported,
+                                    .origin = df::Origin::Core,
+                                    .phase = df::Phase::Describe,
+                                    .message = "a tensor of the kernel's request is not one the "
+                                               "Dataflow runtime describes"};
+  std::vector<df::TensorSpec> ins, outs;
+  for (const client::TensorSpec& tensor : inputs) {
+    const std::optional<df::TensorSpec> spec = runtime_tensor(tensor);
+    if (!spec) {
+      return kNotDescribed;
+    }
+    ins.push_back(*spec);
+  }
+  for (const client::TensorSpec& tensor : outputs) {
+    const std::optional<df::TensorSpec> spec = runtime_tensor(tensor);
+    if (!spec) {
+      return kNotDescribed;
+    }
+    outs.push_back(*spec);
+  }
+  std::vector<df::soc::KernelParameter> given;
+  for (const client::Parameter& parameter : parameters) {
+    given.push_back(runtime_parameter(parameter));
+  }
+  return df::soc::Kernel::make(operation,
+                               ev74 ? df::soc::Kernel::Target::Ev74 : df::soc::Kernel::Target::A65,
+                               ins, outs, given);
+}
+
 // The soc::Kernel of invocation `i` of a kernel stage of several (Kernel::more): its request, its
 // tensors packed_inputs[i] and packed_outputs[i]. Throws NeatError as make_kernel does.
 std::shared_ptr<df::soc::Kernel> make_invocation(const DataflowModelStage& stage, std::size_t i,
@@ -3073,9 +3133,13 @@ std::shared_ptr<df::soc::Kernel> make_invocation(const DataflowModelStage& stage
   for (const client::Parameter& parameter : given) {
     parameters.push_back(runtime_parameter(parameter));
   }
-  df::Result<std::shared_ptr<df::soc::Kernel>> made = df::soc::Kernel::make(
-      operation, request.ev74 ? df::soc::Kernel::Target::Ev74 : df::soc::Kernel::Target::A65,
-      {&*input, 1}, {&*output, 1}, parameters);
+  // The plan made it (DataflowModelStage::Kernel::made); otherwise it is made here.
+  df::Result<std::shared_ptr<df::soc::Kernel>> made =
+      i < request.made.size() && request.made[i]
+          ? df::Result<std::shared_ptr<df::soc::Kernel>>(request.made[i])
+          : df::soc::Kernel::make(
+                operation, request.ev74 ? df::soc::Kernel::Target::Ev74 : df::soc::Kernel::Target::A65,
+                {&*input, 1}, {&*output, 1}, parameters);
   if (const df::Error* error = df::failure(made)) {
     pipeline_internal::throw_dataflow_error(*error, where, name,
                                             pipeline_internal::DataflowErrorSite::Build);
@@ -3112,10 +3176,14 @@ std::shared_ptr<df::soc::Kernel> make_kernel(const DataflowModelStage& stage, co
   for (const client::Parameter& parameter : request.parameters) {
     parameters.push_back(runtime_parameter(parameter));
   }
-  df::Result<std::shared_ptr<df::soc::Kernel>> made = df::soc::Kernel::make(
-      request.operation,
-      request.ev74 ? df::soc::Kernel::Target::Ev74 : df::soc::Kernel::Target::A65, inputs, outputs,
-      parameters);
+  // The plan made it (DataflowModelStage::Kernel::made); otherwise it is made here.
+  df::Result<std::shared_ptr<df::soc::Kernel>> made =
+      !request.made.empty() && request.made.front()
+          ? df::Result<std::shared_ptr<df::soc::Kernel>>(request.made.front())
+          : df::soc::Kernel::make(
+                request.operation,
+                request.ev74 ? df::soc::Kernel::Target::Ev74 : df::soc::Kernel::Target::A65,
+                inputs, outputs, parameters);
   if (const df::Error* error = df::failure(made)) {
     pipeline_internal::throw_dataflow_error(*error, where, name, site);
   }
@@ -3172,15 +3240,17 @@ FrameGeometryOrWhy make_frame_geometry(const DataflowFrames& frames, std::uint64
     return error->field + ": " + error->message;
   }
   Adapter::FixedFrame& request = std::get<Adapter::FixedFrame>(fixed);
-  auto inspected = client::inspect_kernel(request.executable);
-  if (const auto* error = std::get_if<client::Error>(&inspected)) {
-    return "the Kernels package gave no contract: " + error->message;
+  df::Result<std::shared_ptr<df::soc::Kernel>> made =
+      make_request_kernel("preproc", true, request.inputs, request.outputs, request.parameters);
+  if (const df::Error* error = df::failure(made)) {
+    return std::string(error->message);
   }
-  const client::KernelInspection& contract = std::get<client::KernelInspection>(inspected);
+  const std::shared_ptr<df::soc::Kernel> preproc =
+      std::get<std::shared_ptr<df::soc::Kernel>>(std::move(made));
   const simaai::gst::TensorBufferPreprocessFacts* const facts =
       simaai::gst::tensor_buffer_preprocess_facts(request.facts);
   const std::size_t planes = frames.nv12 ? 2U : 1U;
-  if (!facts || request.inputs.size() != planes || contract.input_requirements().size() != planes) {
+  if (!facts || request.inputs.size() != planes || preproc->inputs().size() != planes) {
     return std::string("the frame's kernel request has other tensors than the frame's planes");
   }
   auto geometry = std::make_shared<DataflowFrames::Geometry>();
@@ -3208,12 +3278,13 @@ FrameGeometryOrWhy make_frame_geometry(const DataflowFrames& frames, std::uint64
       // The planes at the port's two offsets, each as long as this frame's.
       for (std::size_t i = 0; i < planes; ++i) {
         kernel.packed_inputs[i].tensor = request.inputs[i];
-        kernel.packed_inputs[i].bytes = contract.input_requirements()[i].storage_bytes;
+        kernel.packed_inputs[i].bytes = df::slot_bytes(preproc->inputs()[i]);
       }
     } else {
       kernel.input = request.inputs.front();
-      stage.input_bytes = contract.input_requirements().front().storage_bytes;
+      stage.input_bytes = df::slot_bytes(preproc->inputs().front());
     }
+    kernel.made = {preproc}; // this geometry's kernel, not the bound's
     geometry->preproc = make_kernel(stage, where, pipeline_internal::DataflowErrorSite::Running);
     if (frames.decode) {
       // The resolver's checks for such a frame (its resize mode, its size, its affine); then the

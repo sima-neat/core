@@ -48,6 +48,10 @@
 //   nv12             a model that reads NV12 frames: the frame's two planes as two views of the
 //                    input's one buffer; a frame of the declared bound's size (wrapped) and a
 //                    smaller one (copied to the port's offsets).
+//   nv12_642x482     NV12 frames whose chroma plane begins at a byte that is not a multiple of 64
+//                    (642x482): on Dataflow either the frames equal GStreamer's or the build fails
+//                    naming the GStreamer backend as the remedy; the row prints which (board only:
+//                    the plane alignment is checked when the Run is built, by soc::KernelOp).
 //   scales           Dataflow, an oriented-box package (--opts): a frame size whose letterbox has
 //                    two different scales is refused at its push in the not-carried form and the
 //                    Run goes on; declared as the Input's frame size it is refused at the build.
@@ -896,6 +900,42 @@ void nv12_frames(sima_test::Reference& ref, const std::string& archive,
   }
 }
 
+// NV12 frames of 642x482: the chroma plane begins at byte 309444 of the frame, not a multiple of 64.
+// The owner's rule for a frame the Dataflow backend may not carry: it works, its frames matching
+// GStreamer's, or the Run's build fails with an error that names the GStreamer backend as the
+// remedy. Which of the two the board gives depends on the kernel's plane alignment, checked when
+// the Run is built (soc::KernelOp: a packing the kernel's tensors do not fit). The row prints the
+// branch it took.
+void nv12_unaligned(sima_test::Reference& ref, const std::string& archive,
+                    const std::vector<cv::Mat>& images) {
+  const Model model(archive, image_options(PreprocessColorFormat::NV12));
+  std::vector<TensorList> frames;
+  for (std::size_t i = 0; i < 4U; ++i) {
+    frames.push_back({nv12(cropped(images[i % images.size()], 642, 482))});
+  }
+  InputOptions in;
+  in.payload_type = PayloadType::Image;
+  in.format = FormatTag::NV12;
+  in.width = 642;
+  in.height = 482;
+  const std::string row = "nv12 642x482";
+  if (!sima_test::on_dataflow()) {
+    compare(ref, run_frames(route_graph(model, 3, &in), frames, on(), row), frames, true, row);
+    return;
+  }
+  std::vector<Frame> got;
+  try {
+    got = run_frames(route_graph(model, 3, &in), frames, on(), row);
+  } catch (const NeatError& error) {
+    require_contains(error.what(), "To run this program on the GStreamer backend",
+                     std::string("nv12_642x482: ") + error.what());
+    std::cout << "[nv12_642x482] branch: refused at the build: " << error.what() << "\n";
+    return;
+  }
+  compare(ref, got, frames, true, row);
+  std::cout << "[nv12_642x482] branch: carried, every frame equal to GStreamer's\n";
+}
+
 // An oriented-box decode maps boxes back with one scale for both axes. A 642x362 frame's
 // letterbox has two on every canvas of the catalogue (its 362 rows land on 360.87 or 577.4).
 void scales(const Model& model, const std::vector<cv::Mat>& images,
@@ -1022,6 +1062,7 @@ int main(int argc, char** argv) {
       row("refused", [&] { refused(model, images, expected); });
     }
     row("nv12", [&] { nv12_frames(ref, archive, images); });
+    row("nv12_642x482", [&] { nv12_unaligned(ref, archive, images); });
     if (dataflow && g_decode.task == sima_test::DecodeTask::Oriented) {
       row("scales", [&] { scales(model, images, expected); });
     }
