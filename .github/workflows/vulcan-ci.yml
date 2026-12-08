@@ -1297,6 +1297,30 @@ jobs:
               --id yolov8s --variant w8a8 --output "${MODEL_DIR}")"
             printf 'SIMA_NEAT_TUTORIAL_MODEL_YOLO=%s\n' "${YOLO_MPK}" >> "${GITHUB_ENV}"
           fi
+          # The Python bindings pytest also runs DETR ResNet-50 and RF-DETR Small.
+          if [[ "${HAS_TUTORIALS}" == true ]]; then
+            if [[ -z "${SIMA_DETR_RESNET50_TAR:-}" ]]; then
+              DETR_MPK="$(python3 scripts/ci/prepare_model_browser_fixture.py \
+                --id detr_resnet_50 --variant w8a8_mixed --output "${MODEL_DIR}")"
+              printf 'SIMA_DETR_RESNET50_TAR=%s\n' "${DETR_MPK}" >> "${GITHUB_ENV}"
+            fi
+            if [[ -z "${SIMA_RF_DETR_BACKBONE_TAR:-}" || -z "${SIMA_RF_DETR_DECODER_TAR:-}" ]]; then
+              RF_DETR_OUT="$(python3 scripts/ci/prepare_model_browser_fixture.py \
+                --id rf_detr_small --variant w8a16_w16a16 \
+                --component backbone --component decoder --output "${MODEL_DIR}")"
+              mapfile -t RF_DETR_MPKS <<< "${RF_DETR_OUT}"
+              {
+                printf 'SIMA_RF_DETR_BACKBONE_TAR=%s\n' "${SIMA_RF_DETR_BACKBONE_TAR:-${RF_DETR_MPKS[0]}}"
+                printf 'SIMA_RF_DETR_DECODER_TAR=%s\n' "${SIMA_RF_DETR_DECODER_TAR:-${RF_DETR_MPKS[1]}}"
+              } >> "${GITHUB_ENV}"
+            fi
+            # The CLIP NumPy and DLPack test is marked long and runs only in the weekly run.
+            if [[ "${{ inputs.run_long_tests }}" == "true" && -z "${SIMA_CLIP_IMAGE_ENCODER_TAR:-}" ]]; then
+              CLIP_MPK="$(python3 scripts/ci/prepare_model_browser_fixture.py \
+                --id clip_vit_b_16 --variant w16a16 --component image_encoder --output "${MODEL_DIR}")"
+              printf 'SIMA_CLIP_IMAGE_ENCODER_TAR=%s\n' "${CLIP_MPK}" >> "${GITHUB_ENV}"
+            fi
+          fi
 
       - name: Run Fast Non-E2E Tests (Parallel)
         if: ${{ contains(fromJSON(matrix.tasks), 'fast') }}
@@ -1347,17 +1371,15 @@ jobs:
           echo "SIMA_CTEST_TAIL_ONLY=${SIMA_CTEST_TAIL_ONLY:-<unset>}"
           echo "SIMA_CTEST_E2E_JOBS=${SIMA_CTEST_E2E_JOBS:-<unset>}"
 
-          TAIL_REGEX='^(sync_yolov8_test|sync_yolov8_test_detessdequant|yolov8_variant_route_matrix_test|boxdecode_yolo_layout_matrix_e2e_test|preproc_yolov8_matrix_test|graphpipes_yolo_metadata_sender_16stream_test)$'
+          TAIL_REGEX='^(sync_yolov8_test|yolov8_variant_route_matrix_test|boxdecode_yolo_layout_matrix_e2e_test|preproc_yolov8_matrix_test|graphpipes_yolo_metadata_sender_16stream_test)$'
           # Temporary external RTSP exclusions; remove under core#890.
           EXTERNAL_RTSP_TESTS='rtsp_encoded_boundary_caps_test|decoder_multirun_admission_boundary_test|h265_rtsp_resnet50_e2e_test'
-          # Needs a model with a DetessDequant stage; remove under core#1454.
-          TESS_FIXTURE_TESTS='|sync_yolov8_test_detessdequant'
           USB_CAMERA_TESTS=''
           if [[ -z "${SIMA_NEAT_TEST_USB_CAMERA}" ]]; then
             USB_CAMERA_TESTS='|usb_camera_input_e2e_test'
             echo 'EXCLUDED profile: USB camera hardware; set vars.SIMA_NEAT_TEST_USB_CAMERA to a camera ID.'
           fi
-          SKIP_REGEX="^(unit_dispatcher_watchdog_test|${EXTERNAL_RTSP_TESTS}${TESS_FIXTURE_TESTS}${USB_CAMERA_TESTS})$"
+          SKIP_REGEX="^(unit_dispatcher_watchdog_test|${EXTERNAL_RTSP_TESTS}${USB_CAMERA_TESTS})$"
           E2E_LABEL_EXCLUDE='perf|llima|codec_stream|codec_aggregate'
           if [[ "${{ inputs.run_long_tests }}" != "true" ]]; then
             E2E_LABEL_EXCLUDE+='|long'
@@ -1400,17 +1422,15 @@ jobs:
           echo "SIMA_CTEST_TAIL_ONLY=${SIMA_CTEST_TAIL_ONLY:-<unset>}"
           echo "SIMA_CTEST_E2E_JOBS=${SIMA_CTEST_E2E_JOBS:-<unset>}"
 
-          TAIL_REGEX='^(sync_yolov8_test|sync_yolov8_test_detessdequant|yolov8_variant_route_matrix_test|boxdecode_yolo_layout_matrix_e2e_test|preproc_yolov8_matrix_test|graphpipes_yolo_metadata_sender_16stream_test)$'
+          TAIL_REGEX='^(sync_yolov8_test|yolov8_variant_route_matrix_test|boxdecode_yolo_layout_matrix_e2e_test|preproc_yolov8_matrix_test|graphpipes_yolo_metadata_sender_16stream_test)$'
           # Temporary external RTSP exclusions; remove under core#890.
           EXTERNAL_RTSP_TESTS='rtsp_encoded_boundary_caps_test|decoder_multirun_admission_boundary_test|h265_rtsp_resnet50_e2e_test'
-          # Needs a model with a DetessDequant stage; remove under core#1454.
-          TESS_FIXTURE_TESTS='|sync_yolov8_test_detessdequant'
           USB_CAMERA_TESTS=''
           if [[ -z "${SIMA_NEAT_TEST_USB_CAMERA}" ]]; then
             USB_CAMERA_TESTS='|usb_camera_input_e2e_test'
             echo 'EXCLUDED profile: USB camera hardware; set vars.SIMA_NEAT_TEST_USB_CAMERA to a camera ID.'
           fi
-          SKIP_REGEX="^(unit_dispatcher_watchdog_test|${EXTERNAL_RTSP_TESTS}${TESS_FIXTURE_TESTS}${USB_CAMERA_TESTS})$"
+          SKIP_REGEX="^(unit_dispatcher_watchdog_test|${EXTERNAL_RTSP_TESTS}${USB_CAMERA_TESTS})$"
           E2E_LABEL_EXCLUDE='perf|llima|codec_stream|codec_aggregate'
           if [[ "${{ inputs.run_long_tests }}" != "true" ]]; then
             E2E_LABEL_EXCLUDE+='|long'
@@ -1624,10 +1644,10 @@ jobs:
           test -s "${SIMA_RESNET50_TAR}"
           export SIMA_YOLO_TAR="${SIMA_YOLO_TAR:-${SIMA_NEAT_TUTORIAL_MODEL_YOLO:?Model Browser YOLOv8s preparation required}}"
           test -s "${SIMA_YOLO_TAR}"
-          PYTHON_MARKS=()
+          MARK_EXPR=''
           case "${NEAT_CI_PYTHON_PROFILE}" in
             runtime)
-              PYTHON_MARKS=(-m 'not torch_interop')
+              MARK_EXPR='not torch_interop'
               echo 'EXCLUDED profile: optional Torch interop (not a pass).'
               ;;
             torch)
@@ -1638,6 +1658,15 @@ jobs:
               ;;
             *) echo "Unknown Python capability profile: ${NEAT_CI_PYTHON_PROFILE}" >&2; exit 1;;
           esac
+          # pytest keeps only the last -m. Both exclusions share one expression.
+          if [[ "${{ inputs.run_long_tests }}" != "true" ]]; then
+            MARK_EXPR="${MARK_EXPR:+${MARK_EXPR} and }not long"
+            echo 'EXCLUDED profile: long tests run only in the weekly run (not a pass).'
+          fi
+          PYTHON_MARKS=()
+          if [[ -n "${MARK_EXPR}" ]]; then
+            PYTHON_MARKS=(-m "${MARK_EXPR}")
+          fi
           CAMERA_MARKS=()
           if [[ "${SIMA_NEAT_TEST_MIPI_CAMERA}" != 1 ]]; then
             CAMERA_MARKS=(-m 'not mipi_camera')
