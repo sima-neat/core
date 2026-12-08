@@ -513,6 +513,19 @@ class WindowsPackagingContract(unittest.TestCase):
         self.assertIn('"-i", ', probe)
         self.assertIn('"-o", "IdentitiesOnly=yes"', probe)
 
+  def test_setup_never_waits_at_a_password_prompt_no_one_can_answer(self):
+    source = SETUP_SCRIPT.read_text(encoding="utf-8")
+    # A stalled login is retried, then reported; it does not mean the key is missing.
+    retry = source.index("for ($attempt = 1; $attempt -le 3; $attempt++) {")
+    timed_out = source.index("  if ($bootstrapResult.TimedOut) {")
+    unattended = source.index(
+        "if ($NonInteractive -or (-not [Environment]::UserInteractive -and -not $env:SSH_TTY)) {")
+    prompt = source.index('Write-Host "Enter the card password')
+    self.assertLess(retry, timed_out)
+    self.assertLess(timed_out, unattended)
+    self.assertLess(unattended, prompt)
+    self.assertIn("$failed += 1\n    continue", source[timed_out:unattended])
+
   def test_setup_uses_one_openssh_when_path_holds_several(self):
     source = SETUP_SCRIPT.read_text(encoding="utf-8")
     # Get-Command returns every match; a PC with both the in-box and the

@@ -268,11 +268,17 @@ foreach ($cardHost in $targets) {
   $scanHostsPath = [System.IO.Path]::GetTempFileName()
   try {
     $env:SIMA_NEAT_PCIE_SCAN_HOSTS = $scanHostsPath
-    $bootstrapResult = Invoke-BoundedCommand -Executable $ssh -Arguments @(
-      "-i", $Key, "-o", "IdentitiesOnly=yes", "-p", "$Port", "-o", "BatchMode=yes",
-      "-o", "ConnectTimeout=5", "-o", "StrictHostKeyChecking=accept-new",
-      "-o", $scanHostsOption, $target, "true"
-    )
+    # A login that times out says nothing about the key, so try again.
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+      $bootstrapResult = Invoke-BoundedCommand -Executable $ssh -Arguments @(
+        "-i", $Key, "-o", "IdentitiesOnly=yes", "-p", "$Port", "-o", "BatchMode=yes",
+        "-o", "ConnectTimeout=5", "-o", "StrictHostKeyChecking=accept-new",
+        "-o", $scanHostsOption, $target, "true"
+      )
+      if (-not $bootstrapResult.TimedOut) {
+        break
+      }
+    }
     $currentEntries = @(Get-Content -LiteralPath $scanHostsPath |
       Where-Object { $_ -match '^[^#\s]+\s+\S+\s+\S+' })
   }
@@ -320,8 +326,16 @@ foreach ($cardHost in $targets) {
     $success += 1
     continue
   }
+  if ($bootstrapResult.TimedOut) {
+    Write-Warning "SSH to $cardHost did not finish, so setup cannot tell whether the key is enrolled."
+    Write-Host "Run pcie-setup again with -Hosts $cardHost. If it fails again, check the card's SSH service."
+    $failed += 1
+    continue
+  }
 
-  if ($NonInteractive) {
+  # A service or scheduled task has a console but no one to type in it. An SSH login that
+  # allocated a terminal has no desktop either, but does have a person.
+  if ($NonInteractive -or (-not [Environment]::UserInteractive -and -not $env:SSH_TTY)) {
     Write-Warning "Skipped: the key is not enrolled and non-interactive mode cannot prompt."
     Write-ManualEnrollmentHelp -Target $target -PublicKeyPath $publicKeyPath
     $skipped += 1
