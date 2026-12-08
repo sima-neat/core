@@ -1537,10 +1537,14 @@ std::string plan_boxdecode_stage(const si::StageStaticSpec& stage, bool first, b
   }
   // SuperPoint's decode publishes feature points (Semantic::feature on a strict pull, as
   // GStreamer's).
+  // The box family (BBOX, BBOX_POSE, BBOX_SEGMENTATION, BBOX_SEGMENTATION_POSE: the tag the
+  // recipe's wire format names, contracts::boxdecode_output_format) is published as the recipe
+  // states it.
   const bool features = recipe.output_format == kFeatureFormatPointsV1;
-  if (!program.write || (recipe.output_format != kDetectionFormatBbox &&
+  if (!program.write || (!detection_format_is_bbox_family(recipe.output_format) &&
                          recipe.output_format != kDetectionFormatBboxObbV1 && !features)) {
-    return "it publishes another wire than BBOX, BBOX_OBB_V1 or FEATURE_POINTS_V1 ('" +
+    return "it publishes another wire than BBOX, BBOX_POSE, BBOX_SEGMENTATION, "
+           "BBOX_SEGMENTATION_POSE, BBOX_OBB_V1 or FEATURE_POINTS_V1 ('" +
            recipe.output_format + "')";
   }
   // The decode is the recipe's first member (BoxDecodeProgram::member) when no detess member is

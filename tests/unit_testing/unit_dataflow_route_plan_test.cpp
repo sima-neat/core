@@ -528,6 +528,26 @@ void boxdecode(const Yolo& y) {
             r.boxdecode_program->task = "segmentation";
           }),
           "the decode family yolo26_v1/segmentation");
+  // The wire tags develop #1442 publishes for the box family (contracts::boxdecode_output_format):
+  // the stage publishes them as the recipe names them; a tag outside the family is declined.
+  accepts(decode([](si::StageStaticSpec&, si::KernelStageRecipe& r) {
+            r.boxdecode_program->profile = "yolo26_v1";
+            r.boxdecode_program->task = "pose";
+            r.output_format = "BBOX_POSE";
+          }),
+          "the decode family yolo26_v1/pose with its wire tag BBOX_POSE");
+  accepts(decode([](si::StageStaticSpec&, si::KernelStageRecipe& r) {
+            r.boxdecode_program->profile = "yolo26_v1";
+            r.boxdecode_program->task = "segmentation";
+            r.output_format = "BBOX_SEGMENTATION";
+          }),
+          "the decode family yolo26_v1/segmentation with its wire tag BBOX_SEGMENTATION");
+  declines(decode([](si::StageStaticSpec&, si::KernelStageRecipe& r) {
+             r.output_format = "BBOX_UNKNOWN";
+           }),
+           "it publishes another wire than BBOX, BBOX_POSE, BBOX_SEGMENTATION, "
+           "BBOX_SEGMENTATION_POSE, BBOX_OBB_V1 or FEATURE_POINTS_V1 ('BBOX_UNKNOWN')",
+           "a wire tag outside the box family");
   for (const char* profile :
        {"ssd_v1", "yolov5_v1", "yolov6_v1", "yolov7_v1", "yolox_seg_pose_v1"}) {
     declines(decode([profile](si::StageStaticSpec&, si::KernelStageRecipe& r) {
