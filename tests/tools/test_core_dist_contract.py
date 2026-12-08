@@ -193,7 +193,12 @@ def fixture(root, metadata_name='sima-neat'):
                     'selectable-resources': [{'resource': p, 'checksum': verifier.digest(root / p)} for p in selectables],
                     'installation': {'script': ':' if name in ('metadata-pyneat.json', 'metadata-extras.json') else './install_neat_framework.sh'}}
         (root / name).write_text(json.dumps(metadata))
-    return lambda path: {'Package': debs[Path(path).name], 'Version': '1', 'Architecture': 'arm64'}
+    def controls(path, fields=('Package', 'Version', 'Architecture')):
+        # neat-dataflow depends on the exact Runner it was built against: the dist's (Version 1).
+        if tuple(fields) == ('Depends',):
+            return {'Depends': 'libc6, simaai-runner (= 1)'} if debs[Path(path).name] == 'neat-dataflow' else {}
+        return {'Package': debs[Path(path).name], 'Version': '1', 'Architecture': 'arm64'}
+    return controls
 
 
 def change(root, file, mutate):
@@ -229,6 +234,7 @@ def test_golden_set_is_read_only(tmp_path, monkeypatch, metadata_name):
     (lambda value: value.pop('dataflow'), 'Missing dataflow receipt'),
     (lambda value: value['dataflow'].update(deb_sha256='0' * 64), 'Dataflow archive differs'),
     (lambda value: value['dataflow'].update(debian_version='2'), 'Missing/mismatched neat-dataflow'),
+    (lambda value: value['runner'].update(debian_version='2'), 'neat-dataflow depends on'),
 ])
 def test_dataflow_runtime_package_is_the_selected_one(tmp_path, mutate, message):
     # The Neat Dataflow runtime DEB in the dist is exactly the one build.sh selected (CONTRACT.md 5.6).
@@ -584,8 +590,8 @@ def provider_fixture(tmp_path, architecture='arm64'):
     receipt_path.write_text(json.dumps(receipt))
     refresh_provider_metadata(root)
 
-    def controls(path):
-        return actual_control(path) if Path(path).name.startswith('fixture-') else base_controls(path)
+    def controls(path, *fields):
+        return actual_control(path, *fields) if Path(path).name.startswith('fixture-') else base_controls(path, *fields)
     controls.fixture_description = {'schema_version': 1, 'platform_packages': {},
                                     'redistributed_provider_controls': [backend, draw, draw_dev],
                                     'firmware': {'required': False, 'debian_package': None}}
@@ -622,10 +628,10 @@ def firmware_distribution_fixture(tmp_path):
     entry = package('simaai-kernels-firmware')
     actual_control = verifier.control
 
-    def controls(path):
+    def controls(path, *fields):
         if Path(path).name == 'simaai-kernels-firmware.deb':
-            return actual_control(path)
-        return base_controls(path)
+            return actual_control(path, *fields)
+        return base_controls(path, *fields)
 
     controls.fixture_description = copy.deepcopy(base_controls.fixture_description)
     controls.fixture_description['firmware'] = {'required': True, 'debian_package': entry}
@@ -692,7 +698,8 @@ def inventory_fixture(tmp_path, profile='core'):
         (source / 'DEBIAN').mkdir(parents=True)
         (source / 'DEBIAN/control').write_text(
             f'Package: {name}\nVersion: 1\nArchitecture: arm64\n'
-            'Maintainer: Fixture <fixture@example.invalid>\nDescription: inventory fixture\n')
+            + ('Depends: simaai-runner (= 1)\n' if name == 'neat-dataflow' else '')
+            + 'Maintainer: Fixture <fixture@example.invalid>\nDescription: inventory fixture\n')
         payload = source / 'usr/share' / name
         payload.mkdir(parents=True)
         (payload / 'identity').write_text(name + ':1')
@@ -1099,10 +1106,10 @@ def test_client_test_support_is_exact_optional_development_input(tmp_path):
         metadata['resources-checksum'] = {p: verifier.digest(tmp_path / p) for p in metadata['resources']}
         path.write_text(json.dumps(metadata))
     actual_control = {key: entry[key] for key in ('Package', 'Version', 'Architecture')}
-    def control(path):
+    def control(path, *fields):
         if Path(path).name == name:
             return actual_control
-        return controls(path)
+        return controls(path, *fields)
     with patch.object(verifier, 'control', control):
         assert 'simaai-scheduler-client-test-dev' in run(tmp_path)['dependency_roles']
         for field, invalid in [('Version', 'wrong'), ('Architecture', 'amd64'), ('deb_sha256', '0' * 64)]:

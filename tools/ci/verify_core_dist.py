@@ -55,10 +55,11 @@ def single(root, pattern):
     return resource(root, paths[0].name)
 
 
-def control(path):
-    fields = subprocess.check_output(
-        ['dpkg-deb', '-f', str(path), 'Package', 'Version', 'Architecture'], text=True)
-    return dict(line.split(': ', 1) for line in fields.splitlines())
+def control(path, fields=('Package', 'Version', 'Architecture')):
+    output = subprocess.check_output(['dpkg-deb', '-f', str(path), *fields], text=True)
+    if len(fields) == 1:  # dpkg-deb prints a single field's value without its name
+        return {fields[0]: output.strip()} if output.strip() else {}
+    return dict(line.split(': ', 1) for line in output.splitlines())
 
 
 def scheduler_platform_description(root):
@@ -192,6 +193,13 @@ def verify(root, *, validate_metadata, expected_manifest=None, expected_receipt=
     expected_roles['neat-dataflow'] = dataflow['debian_version']
     require('neat-dataflow' in controls and digest(debs[controls['neat-dataflow'][0]]) == dataflow['deb_sha256'],
             'Dataflow archive differs from consumed receipt: neat-dataflow')
+    # Its exact Runner dependency is the dist's Runner, or APT refuses the set on the board.
+    runner_terms = [term.strip()
+                    for term in control(debs[controls['neat-dataflow'][0]], ('Depends',)).get('Depends', '').split(',')
+                    if term.strip().split(' ', 1)[0] == 'simaai-runner']
+    require(runner_terms == [f"simaai-runner (= {expected_roles['simaai-runner']})"],
+            f"neat-dataflow depends on {runner_terms or 'no simaai-runner'}; the dist's simaai-runner is "
+            f"{expected_roles['simaai-runner']}")
     test_support = receipt.get('client_test_support')
     if test_support is not None:
         entry = test_support.get('debian_package', {})

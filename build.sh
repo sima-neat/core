@@ -436,7 +436,18 @@ import json, sys
 from pathlib import Path
 backend, dataflow = Path(sys.argv[1]), Path(sys.argv[2])
 data = json.loads(backend.read_text())
-data["dataflow"] = json.loads(dataflow.read_text())
+receipt = json.loads(dataflow.read_text())
+# neat-dataflow Depends on the exact Runner DEB it was built against: the Scheduler set must carry
+# that one, or APT refuses the dist on the board after every build-time check passed.
+built = receipt.get("buildinfo", {}).get("cohort", {}).get("runner", {}).get("debian_version")
+selected = data.get("runner", {}).get("debian_version")
+if built != selected:
+    raise SystemExit(
+        f"ERROR: the Neat Dataflow package {receipt.get('debian_version')} was built against "
+        f"simaai-runner {built}, the selected Scheduler set carries simaai-runner {selected}; "
+        "publish the runtime against this Scheduler set or move Core's Scheduler pin to the one "
+        "the package names (buildinfo.json cohort.scheduler).")
+data["dataflow"] = receipt
 backend.write_text(json.dumps(data, indent=2) + "\n")
 PYDATAFLOW
 }

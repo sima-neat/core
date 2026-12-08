@@ -216,3 +216,29 @@ def test_core_pins_a_published_runtime_package():
     entry = json.loads((ROOT / 'deps/manifest.json').read_text())['dataflow']
     assert dataflow.selection(ROOT, '') == (entry['repository'], entry['branch'], entry['spec'])
     assert entry['repository'] == 'sima-neat/scheduler' and len(entry['spec']) == 12
+
+
+def record_receipt(tmp_path, built_runner, selected_runner):
+    import re
+    body = re.search(r'^record_dataflow_receipt\(\) \{\n.*?^\}\n', (ROOT / 'build.sh').read_text(), re.M | re.S).group(0)
+    backend = tmp_path / 'resolved_manifest.json'
+    backend.write_text(json.dumps({'runner': {'debian_version': selected_runner}}))
+    receipt = tmp_path / 'receipt.json'
+    receipt.write_text(json.dumps({'debian_version': VERSION,
+                                   'buildinfo': {'cohort': {'runner': {'debian_version': built_runner}}}}))
+    script = body + f'NEAT_BACKEND_DIR={tmp_path} NEAT_DATAFLOW_RECEIPT={receipt} record_dataflow_receipt\n'
+    return subprocess.run(['bash', '-c', script], text=True, capture_output=True), backend
+
+
+def test_receipt_joins_the_backend_receipt_when_the_runner_is_the_one_the_package_names(tmp_path):
+    result, backend = record_receipt(tmp_path, '0.6.2+local.a', '0.6.2+local.a')
+    assert result.returncode == 0, result.stderr
+    assert json.loads(backend.read_text())['dataflow']['debian_version'] == VERSION
+
+
+def test_receipt_refuses_another_runner_than_the_package_names(tmp_path):
+    # neat-dataflow Depends: simaai-runner (= its build's); another Runner in the set fails in APT on the board.
+    result, backend = record_receipt(tmp_path, '0.6.2+local.a', '0.6.2+local.b')
+    assert result.returncode != 0
+    assert 'built against simaai-runner 0.6.2+local.a' in result.stderr and 'carries simaai-runner 0.6.2+local.b' in result.stderr
+    assert 'dataflow' not in json.loads(backend.read_text())
