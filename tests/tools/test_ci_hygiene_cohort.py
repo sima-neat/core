@@ -137,13 +137,26 @@ def test_hygiene_acquires_without_core_build_and_stops_on_failure(tmp_path, prof
         print('export NEAT_SCHEDULER_CLIENT_TEST_PACKAGE_DIR=' + shlex.quote(str(Path(args.output) / 'client-test')))
         print('export NEAT_RUNNER_PACKAGE_DIR=/not-a-public-analysis-input')
         '''))
+    # The Neat Dataflow runtime's headers come the same way (tools/ci/acquire_dataflow.py).
+    (tmp_path / 'tools/ci/acquire_dataflow.py').write_text(textwrap.dedent('''\
+        import argparse, json, shlex
+        from pathlib import Path
+        parser = argparse.ArgumentParser()
+        parser.add_argument('--branch', required=True)
+        parser.add_argument('--environment', required=True)
+        parser.add_argument('--output', required=True)
+        args = parser.parse_args()
+        Path('dataflow-acquisition.json').write_text(json.dumps(vars(args)))
+        print('export NEAT_DATAFLOW_PACKAGE_DIR=' + shlex.quote(str(Path(args.output) / 'prefix')))
+        '''))
     analysis = tmp_path / 'scripts/ci/run_code_hygiene.sh'
     analysis.parent.mkdir(parents=True)
     analysis.write_text(f'#!{sys.executable}\n' + textwrap.dedent('''\
         import json, os
         from pathlib import Path
         Path('analysis.json').write_text(json.dumps({key: os.environ[key] for key in
-            ('NEAT_SCHEDULER_PACKAGE_DIR', 'NEAT_SCHEDULER_CLIENT_TEST_PACKAGE_DIR')}))
+            ('NEAT_SCHEDULER_PACKAGE_DIR', 'NEAT_SCHEDULER_CLIENT_TEST_PACKAGE_DIR',
+             'NEAT_DATAFLOW_PACKAGE_DIR')}))
         '''))
     analysis.chmod(0o755)
     github_env = tmp_path / 'github-env'
@@ -167,7 +180,11 @@ def test_hygiene_acquires_without_core_build_and_stops_on_failure(tmp_path, prof
         return
     assert result.returncode == 0, result.stderr
     expected = {'NEAT_SCHEDULER_PACKAGE_DIR': str(output / 'scheduler with spaces'),
-                'NEAT_SCHEDULER_CLIENT_TEST_PACKAGE_DIR': str(output / 'client-test')}
+                'NEAT_SCHEDULER_CLIENT_TEST_PACKAGE_DIR': str(output / 'client-test'),
+                'NEAT_DATAFLOW_PACKAGE_DIR': str(tmp_path / 'core-hygiene-dataflow/prefix')}
+    assert json.loads((tmp_path / 'dataflow-acquisition.json').read_text()) == {
+        'branch': head_ref or 'develop', 'environment': 'production',
+        'output': str(tmp_path / 'core-hygiene-dataflow')}
     assert json.loads((tmp_path / 'analysis.json').read_text()) == expected
     assert github_env.read_text() == 'EXISTING=value\n' + ''.join(f'{key}={value}\n' for key, value in expected.items())
 

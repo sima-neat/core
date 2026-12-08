@@ -426,7 +426,7 @@ class BuildDependenciesTest(unittest.TestCase):
 
     def test_build_dependency_selection_and_failures(self):
         script = 'set -euo pipefail\n' + '\n'.join(shell_function(name) for name in (
-            'absolute_input_dir', 'parse_args', 'select_scheduler_set',
+            'absolute_input_dir', 'parse_args', 'select_scheduler_set', 'select_dataflow_package',
             'select_and_normalize_local_artifact_paths')) + '''
 require_sima_cli_neat_install() { :; }
 current_core_branch() { echo feature/test; }
@@ -435,6 +435,7 @@ python3() {
   echo "$1" >> "$CALLS"
   case "$1" in
     tools/ci/acquire_scheduler.py) return "${TEST_ACQUIRE_EXIT:-0}" ;;
+    tools/ci/acquire_dataflow.py) echo "dataflow ${*:2}" >> "$CALLS"; echo 'export NEAT_DATAFLOW_RECEIPT=/dev/null' ;;
     *) return 0 ;;
   esac
 }
@@ -451,13 +452,23 @@ select_and_normalize_local_artifact_paths
         env.update(REPO_ROOT=str(self.core), CALLER_DIR=str(self.root), DOCS_ONLY='OFF',
                    INSTALL_DEPS_ONLY='OFF', NEAT_LLIMA_ARTIFACT_DIR='', NEAT_SCHEDULER_ARTIFACT_DIR='',
                    NEAT_SCHEDULER_DEPS_DIR=str(staging), SIMA_CLI_BIN='sima-cli',
+                   NEAT_DATAFLOW_DEPS_DIR=str(self.core / 'deps/dataflow'), NEAT_DATAFLOW_ARTIFACT_DIR='',
+                   NEAT_BACKEND_DIR=str(self.core / 'deps/backend'),
                    NEAT_VULCAN_ENV='production', CALLS=str(calls))
         acquire, select = 'tools/ci/acquire_scheduler.py', 'tools/build_dependencies.py'
+        # The Neat Dataflow runtime package follows the Scheduler set; its receipt joins the backend's.
+        published = ['tools/ci/acquire_dataflow.py',
+                     f'dataflow --core {self.core} --output {self.core}/deps/dataflow/selected '
+                     '--environment production --cli sima-cli --branch feature/test', '-']
+        local = ['tools/ci/acquire_dataflow.py',
+                 f'dataflow --core {self.core} --output {self.core}/deps/dataflow/selected '
+                 f'--local {self.root}/scheduler-debs', '-']
         for arguments, overrides, code, expected in (
             (['--doc'], {}, 0, []),
-            ([], {}, 0, [acquire, select]),
+            ([], {}, 0, [acquire, select, *published]),
             (['--scheduler', 'scheduler-debs'], {}, 0,
-             ['dpkg-deb -f', 'dpkg-deb -f', 'dpkg-deb -x', select, select]),
+             ['dpkg-deb -f', 'dpkg-deb -f', 'dpkg-deb -x', select, select, *published]),
+            (['--dataflow', 'scheduler-debs'], {}, 0, [acquire, select, *local]),
             (['--scheduler', 'missing'], {}, 1, []),
             ([], {'TEST_ACQUIRE_EXIT': '29'}, 29, [acquire]),
             ([], {'NEAT_RUNNER_SOURCE': '/local'}, 1, []),

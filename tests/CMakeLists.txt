@@ -768,6 +768,10 @@ endif()
 # The scripted server is the runtime's test support (the neat-dataflow-test-dev package).
 if (SIMANEAT_DATAFLOW_LINKED AND NOT TARGET NeatDataflow::test_support)
   find_package(NeatDataflowTestSupport CONFIG QUIET)
+  if (NOT TARGET NeatDataflow::test_support)
+    message(STATUS "unit_dataflow_camera_open_test: not built: no NeatDataflowTestSupport package "
+      "(neat-dataflow-test-dev, the runtime's scripted RTSP server)")
+  endif()
 endif()
 if (SIMANEAT_DATAFLOW_LINKED AND TARGET NeatDataflow::test_support AND
     NOT unit_dataflow_camera_open_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
