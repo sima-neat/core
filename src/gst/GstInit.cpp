@@ -36,7 +36,9 @@
 #include <dirent.h>
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <stdio_ext.h>
 #include <sys/file.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -234,7 +236,7 @@ struct StdioFilterExitState {
 };
 
 StdioFilterExitState* g_stdio_filter_exit_states[2] = {nullptr, nullptr};
-// Upper bound on the exit-time wait for the forwarders, so a stuck pipe cannot hang exit.
+// Upper bound on the whole exit-time drain, so a stalled reader or stuck pipe cannot hang exit.
 constexpr std::chrono::milliseconds kStdioFilterExitDrainTimeout{1000};
 // Only the process that installed the filters may drain them; forked children skip it.
 pid_t g_stdio_filter_owner_pid = -1;
@@ -324,21 +326,52 @@ StdioFilterExitState* start_stdio_filter(int target_fd,
   return state;
 }
 
+bool is_stdio_filter_pipe(int fd, const StdioFilterExitState& state) {
+  struct stat st {};
+  return fstat(fd, &st) == 0 && st.st_dev == state.pipe_dev && st.st_ino == state.pipe_ino;
+}
+
+// A flush into a full pipe waits for the forwarder, which never reads again once the reader of
+// the original fd stops. Waits until the pipe is empty and can take `bytes` without blocking.
+bool wait_for_stdio_pipe_room(int fd, std::size_t bytes,
+                              std::chrono::steady_clock::time_point deadline) {
+  const int capacity = fcntl(fd, F_GETPIPE_SZ);
+  if (capacity < 0 || bytes > static_cast<std::size_t>(capacity))
+    return false;
+  for (;;) {
+    int queued = 0;
+    if (ioctl(fd, FIONREAD, &queued) != 0)
+      return false;
+    if (queued == 0)
+      return true;
+    if (std::chrono::steady_clock::now() >= deadline)
+      return false;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+}
+
 // stdio buffers reach the filter pipe only at the end of exit(); registered at install time so
 // this runs before this library's statics are destroyed.
 void drain_stdio_filters_at_exit() {
   if (getpid() != g_stdio_filter_owner_pid)
     return;
+  // Silent on timeout: exit must neither hang nor print.
+  const auto deadline = std::chrono::steady_clock::now() + kStdioFilterExitDrainTimeout;
 
   // trylock: another thread may hold the stdio lock at exit; skipping the flush beats deadlock.
+  // A skipped flush is left to exit()'s final flush, which writes to the restored descriptors.
   FILE* streams[2] = {stdout, stderr};
   for (int i = 0; i < 2; ++i) {
-    if (!g_stdio_filter_exit_states[i])
+    const StdioFilterExitState* state = g_stdio_filter_exit_states[i];
+    if (!state || ftrylockfile(streams[i]) != 0)
       continue;
-    if (ftrylockfile(streams[i]) == 0) {
+    const int fd = fileno(streams[i]);
+    const std::size_t pending = __fpending(streams[i]);
+    if (pending > 0 && is_stdio_filter_pipe(fd, *state) &&
+        wait_for_stdio_pipe_room(fd, pending, deadline)) {
       fflush(streams[i]);
-      funlockfile(streams[i]);
     }
+    funlockfile(streams[i]);
   }
 
   // Restore the original fd only if the target still refers to our pipe; if the application
@@ -348,16 +381,10 @@ void drain_stdio_filters_at_exit() {
       continue;
     StdioFilterExitState& s = *state;
     std::lock_guard<std::mutex> lock(s.mu);
-    if (s.finished)
-      continue;
-    struct stat st {};
-    if (fstat(s.target_fd, &st) == 0 && st.st_dev == s.pipe_dev && st.st_ino == s.pipe_ino) {
+    if (!s.finished && is_stdio_filter_pipe(s.target_fd, s))
       (void)dup2(s.orig_fd, s.target_fd);
-    }
   }
 
-  // Silent on timeout: exit must neither hang nor print.
-  const auto deadline = std::chrono::steady_clock::now() + kStdioFilterExitDrainTimeout;
   for (StdioFilterExitState* state : g_stdio_filter_exit_states) {
     if (!state)
       continue;

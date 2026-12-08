@@ -3,12 +3,14 @@
 #include "gst/GstInit.h"
 #include "test_main.h"
 
+#include <cerrno>
 #include <chrono>
 #include <csignal>
 #include <fcntl.h>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <functional>
 #include <stdexcept>
 #include <sstream>
 #include <string>
@@ -24,12 +26,16 @@ namespace {
 constexpr int kLines = 1000;
 constexpr std::size_t kStreamBufSize = 64 * 1024;
 constexpr int kChildTimeoutSeconds = 60;
+// Well above the filter's 1 s exit bound, so only an unbounded wait fails.
+constexpr int kExitBoundSeconds = 20;
 constexpr const char* kTail = "unterminated-tail";
+constexpr const char* kLateLine = "late-direct-write";
 
 // Distinct child exit codes so a setup problem cannot be mistaken for the bug.
 constexpr int kExitSetupFailed = 10;
 constexpr int kExitInitFailed = 11;
 constexpr int kExitFilterNotInstalled = 12;
+constexpr int kExitFromCleanup = 20;
 
 std::string line_text(const char* prefix, int i) {
   char buf[32];
@@ -37,30 +43,101 @@ std::string line_text(const char* prefix, int i) {
   return buf;
 }
 
-// Runs in the forked child, which is the only process that initialises GStreamer.
-[[noreturn]] void run_child(int out_fd, int err_fd) {
-  if (dup2(out_fd, STDOUT_FILENO) < 0 || dup2(err_fd, STDERR_FILENO) < 0)
+std::string read_file(const std::string& path) {
+  std::ifstream in(path, std::ios::binary);
+  std::ostringstream ss;
+  ss << in.rdbuf();
+  return ss.str();
+}
+
+struct TempFile {
+  std::string path;
+  int fd = -1;
+
+  TempFile(const std::string& dir, const char* stem) : path(dir + "/" + stem + "_XXXXXX") {
+    fd = mkstemp(path.data());
+    require(fd >= 0, "could not create a temp file in " + dir);
+  }
+  ~TempFile() {
+    if (fd >= 0)
+      close(fd);
+    unlink(path.c_str());
+  }
+  TempFile(const TempFile&) = delete;
+  TempFile& operator=(const TempFile&) = delete;
+};
+
+struct ChildResult {
+  int code = 0;
+  std::string out;
+  std::string err;
+};
+
+// Forks `body` with stdout and stderr on new temp files (stdout on `stdout_fd` when given), kills
+// it after `timeout_seconds` and returns its exit code and output. `body` must end the process.
+ChildResult run_in_child(const std::string& scenario, const std::string& dir,
+                         const std::function<void()>& body, int timeout_seconds,
+                         int stdout_fd = -1) {
+  TempFile out(dir, "stdio_filter_out");
+  TempFile err(dir, "stdio_filter_err");
+  std::cout.flush();
+  std::fflush(nullptr);
+  const pid_t pid = fork();
+  require(pid >= 0, "fork failed");
+  if (pid == 0) {
+    if (dup2(stdout_fd >= 0 ? stdout_fd : out.fd, STDOUT_FILENO) < 0 ||
+        dup2(err.fd, STDERR_FILENO) < 0)
+      _exit(kExitSetupFailed);
+    setenv("SIMA_GST_SUPPRESS_DEVICE_LOGS", "1", 1);
+    // Pin quiet verbosity so debug lines are dropped whatever the caller's environment is.
+    unsetenv("SIMA_NEAT_VERBOSE_LEVEL");
+    unsetenv("SIMA_NEAT_VERBOSE_TOPICS");
+    body();
     _exit(kExitSetupFailed);
-  close(out_fd);
-  close(err_fd);
+  }
 
-  setenv("SIMA_GST_SUPPRESS_DEVICE_LOGS", "1", 1);
-  // Pin quiet verbosity so the debug line below is dropped whatever the caller's environment is.
-  unsetenv("SIMA_NEAT_VERBOSE_LEVEL");
-  unsetenv("SIMA_NEAT_VERBOSE_TOPICS");
+  int status = 0;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeout_seconds);
+  pid_t waited = 0;
+  while ((waited = waitpid(pid, &status, WNOHANG)) == 0 &&
+         std::chrono::steady_clock::now() < deadline)
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  if (waited == 0) {
+    kill(pid, SIGKILL);
+    waitpid(pid, &status, 0);
+  }
 
+  ChildResult result;
+  result.out = read_file(out.path);
+  result.err = read_file(err.path);
+  require(waited != 0,
+          scenario + ": child did not exit within " + std::to_string(timeout_seconds) + " s");
+  require(WIFEXITED(status), scenario + ": child did not exit normally (signal " +
+                                 std::to_string(WIFSIGNALED(status) ? WTERMSIG(status) : -1) + ")");
+  result.code = WEXITSTATUS(status);
+  require(result.code != kExitSetupFailed && result.code != kExitInitFailed &&
+              result.code != kExitFilterNotInstalled,
+          scenario + ": child setup failed (exit code " + std::to_string(result.code) +
+              "; 10=setup, 11=gst_init_once threw, 12=stdio filter not installed)");
+  return result;
+}
+
+// Runs in the child: installs the filter, or exits with a setup code if it is not in place.
+void install_filter() {
   try {
     simaai::neat::gst_init_once();
   } catch (...) {
     _exit(kExitInitFailed);
   }
-
   struct stat st {};
   for (int fd : {STDOUT_FILENO, STDERR_FILENO}) {
     if (fstat(fd, &st) != 0 || !S_ISFIFO(st.st_mode))
       _exit(kExitFilterNotInstalled);
   }
+}
 
+[[noreturn]] void write_lines_and_exit() {
+  install_filter();
   // Large full buffers: everything reaches the filter only in the stdio flush done by exit().
   static char out_buf[kStreamBufSize];
   static char err_buf[kStreamBufSize];
@@ -76,13 +153,6 @@ std::string line_text(const char* prefix, int i) {
   std::fputs(kTail, stdout);
   std::fputs(kTail, stderr);
   std::exit(0);
-}
-
-std::string read_file(const std::string& path) {
-  std::ifstream in(path, std::ios::binary);
-  std::ostringstream ss;
-  ss << in.rdbuf();
-  return ss.str();
 }
 
 std::vector<std::string> split_lines(const std::string& text) {
@@ -137,10 +207,25 @@ void check_stream(const std::string& name, const char* prefix, const std::string
     problems.push_back(name + ": debug line was not filtered");
 }
 
-constexpr int kHeldPipeExitBoundSeconds = 20;
-constexpr const char* kLateLine = "late-direct-write";
+void throw_if_problems(const char* what, const std::vector<std::string>& problems) {
+  if (problems.empty())
+    return;
+  std::string msg = what;
+  for (const auto& p : problems)
+    msg += "\n  " + p;
+  throw std::runtime_error(msg);
+}
 
-enum class Extra { RedirectAfterInit, PipeHeldByOtherProcess };
+void check_output_kept_at_exit(const std::string& dir) {
+  const ChildResult r =
+      run_in_child("output kept", dir, write_lines_and_exit, kChildTimeoutSeconds);
+  std::vector<std::string> problems;
+  if (r.code != 0)
+    problems.push_back("child exit status " + std::to_string(r.code) + ", expected 0");
+  check_stream("stdout", "out", r.out, problems);
+  check_stream("stderr", "err", r.err, problems);
+  throw_if_problems("output lost at normal exit:", problems);
+}
 
 // Registered before gst_init_once(), so it runs after the stdio filter's own exit handler.
 void write_late_line() {
@@ -148,163 +233,117 @@ void write_late_line() {
   (void)!write(STDOUT_FILENO, line.data(), line.size());
 }
 
-// Child for the follow-up scenarios; stdout and stderr start out as the files given.
-[[noreturn]] void run_extra_child(Extra kind, int out_fd, int err_fd, const std::string& redir) {
-  if (dup2(out_fd, STDOUT_FILENO) < 0 || dup2(err_fd, STDERR_FILENO) < 0)
-    _exit(kExitSetupFailed);
-  close(out_fd);
-  close(err_fd);
-  setenv("SIMA_GST_SUPPRESS_DEVICE_LOGS", "1", 1);
-  unsetenv("SIMA_NEAT_VERBOSE_LEVEL");
-  unsetenv("SIMA_NEAT_VERBOSE_TOPICS");
-  if (kind == Extra::RedirectAfterInit)
-    std::atexit(write_late_line);
-
-  try {
-    simaai::neat::gst_init_once();
-  } catch (...) {
-    _exit(kExitInitFailed);
-  }
-  struct stat st {};
-  if (fstat(STDOUT_FILENO, &st) != 0 || !S_ISFIFO(st.st_mode))
-    _exit(kExitFilterNotInstalled);
-
-  if (kind == Extra::RedirectAfterInit) {
-    // Never closed: keeps a writer on the filter pipe so only the drain's pipe check decides.
-    if (dup(STDOUT_FILENO) < 0)
-      _exit(kExitSetupFailed);
-    const int fd = open(redir.c_str(), O_WRONLY | O_TRUNC);
-    if (fd < 0 || dup2(fd, STDOUT_FILENO) < 0)
-      _exit(kExitSetupFailed);
-    close(fd);
-    for (int i = 1; i <= 50; ++i)
-      std::fprintf(stdout, "%s\n", line_text("redir", i).c_str());
-    std::exit(0);
-  }
-
-  // A second process keeps a write end of the filter pipe open past the exit of this one.
-  const pid_t parent = getpid();
-  const pid_t holder = fork();
-  if (holder < 0)
-    _exit(kExitSetupFailed);
-  if (holder == 0) {
-    prctl(PR_SET_PDEATHSIG, SIGKILL);
-    if (getppid() != parent)
-      _exit(0);
-    // Must outlive the exit bound, so an unbounded drain wait fails the test.
-    for (;;)
-      pause();
-  }
-  std::fputs("held-pipe-line\n", stdout);
-  std::exit(0);
-}
-
-// Forks the scenario, waits for it (bounded) and returns its exit code; stdout goes to `out`.
-int run_extra(Extra kind, const std::string& dir, const std::string& redir, std::string& out,
-              double& elapsed) {
-  std::string out_path = dir + "/stdio_filter_x_out_XXXXXX";
-  std::string err_path = dir + "/stdio_filter_x_err_XXXXXX";
-  const int out_fd = mkstemp(out_path.data());
-  const int err_fd = mkstemp(err_path.data());
-  if (out_fd < 0 || err_fd < 0) {
-    if (out_fd >= 0) {
-      close(out_fd);
-      unlink(out_path.c_str());
-    }
-    if (err_fd >= 0) {
-      close(err_fd);
-      unlink(err_path.c_str());
-    }
-    require(false, "could not create temp files in " + dir);
-  }
-  std::cout.flush();
-  std::fflush(nullptr);
-  const auto start = std::chrono::steady_clock::now();
-  const pid_t pid = fork();
-  if (pid < 0) {
-    close(out_fd);
-    close(err_fd);
-    unlink(out_path.c_str());
-    unlink(err_path.c_str());
-    require(false, "fork failed");
-  }
-  if (pid == 0)
-    run_extra_child(kind, out_fd, err_fd, redir);
-  close(out_fd);
-  close(err_fd);
-
-  int status = 0;
-  const auto deadline = start + std::chrono::seconds(kChildTimeoutSeconds);
-  pid_t waited = 0;
-  while ((waited = waitpid(pid, &status, WNOHANG)) == 0 &&
-         std::chrono::steady_clock::now() < deadline)
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
-  elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-  const bool timed_out = (waited == 0);
-  if (timed_out) {
-    kill(pid, SIGKILL);
-    waitpid(pid, &status, 0);
-  }
-  out = read_file(out_path);
-  unlink(out_path.c_str());
-  unlink(err_path.c_str());
-  require(!timed_out, "child did not exit within " + std::to_string(kChildTimeoutSeconds) + " s");
-  require(WIFEXITED(status), "child did not exit normally");
-  const int code = WEXITSTATUS(status);
-  require(code != kExitSetupFailed && code != kExitInitFailed && code != kExitFilterNotInstalled,
-          "child setup failed (exit code " + std::to_string(code) + ")");
-  return code;
-}
-
 // The application's own redirection of fd 1 after init must survive the exit-time handling.
 void check_redirect_after_init(const std::string& dir) {
-  std::string redir_path = dir + "/stdio_filter_redir_XXXXXX";
-  const int redir_fd = mkstemp(redir_path.data());
-  require(redir_fd >= 0, "could not create temp file in " + dir);
-  close(redir_fd);
-
-  std::string orig_out;
-  double elapsed = 0;
-  int code = 0;
-  try {
-    code = run_extra(Extra::RedirectAfterInit, dir, redir_path, orig_out, elapsed);
-  } catch (...) {
-    unlink(redir_path.c_str());
-    throw;
-  }
-  const std::string redirected = read_file(redir_path);
-  unlink(redir_path.c_str());
+  TempFile redir(dir, "stdio_filter_redir");
+  const ChildResult r = run_in_child(
+      "redirect after init", dir,
+      [&] {
+        std::atexit(write_late_line);
+        install_filter();
+        // Never closed: keeps a writer on the filter pipe so only the drain's pipe check decides.
+        if (dup(STDOUT_FILENO) < 0 || dup2(redir.fd, STDOUT_FILENO) < 0)
+          _exit(kExitSetupFailed);
+        for (int i = 1; i <= 50; ++i)
+          std::fprintf(stdout, "%s\n", line_text("redir", i).c_str());
+        std::exit(0);
+      },
+      kChildTimeoutSeconds);
 
   std::vector<std::string> problems;
-  if (code != 0)
-    problems.push_back("child exit status " + std::to_string(code) + ", expected 0");
-  std::string expected;
+  if (r.code != 0)
+    problems.push_back("child exit status " + std::to_string(r.code) + ", expected 0");
+  std::string lines;
   for (int i = 1; i <= 50; ++i)
-    expected += line_text("redir", i) + "\n";
-  expected += std::string(kLateLine) + "\n";
-  if (redirected != expected)
+    lines += line_text("redir", i) + "\n";
+  const std::string late = std::string(kLateLine) + "\n";
+  // The late line bypasses stdio, so it may land before or after the buffered lines.
+  const std::string redirected = read_file(redir.path);
+  if (redirected != lines + late && redirected != late + lines)
     problems.push_back("redirect target does not hold exactly the lines written after the "
                        "redirect (" +
                        std::to_string(redirected.size()) + " bytes)");
-  if (!orig_out.empty())
-    problems.push_back("original stdout received " + std::to_string(orig_out.size()) +
+  if (!r.out.empty())
+    problems.push_back("original stdout received " + std::to_string(r.out.size()) +
                        " bytes that belong to the redirected descriptor");
-  if (!problems.empty()) {
-    std::string msg = "application redirect of stdout was disturbed at exit:";
-    for (const auto& p : problems)
-      msg += "\n  " + p;
-    throw std::runtime_error(msg);
-  }
+  throw_if_problems("application redirect of stdout was disturbed at exit:", problems);
 }
 
 // Another process holding the filter pipe open must not make exit wait without bound.
 void check_pipe_held_by_other_process(const std::string& dir) {
-  std::string out;
-  double elapsed = 0;
-  const int code = run_extra(Extra::PipeHeldByOtherProcess, dir, "", out, elapsed);
-  require(code == 0, "child exit status " + std::to_string(code) + ", expected 0");
-  require(elapsed < kHeldPipeExitBoundSeconds,
-          "exit took " + std::to_string(elapsed) + " s while another process held the pipe");
+  const ChildResult r = run_in_child(
+      "pipe held by another process", dir,
+      [] {
+        install_filter();
+        const pid_t parent = getpid();
+        const pid_t holder = fork();
+        if (holder < 0)
+          _exit(kExitSetupFailed);
+        if (holder == 0) {
+          prctl(PR_SET_PDEATHSIG, SIGKILL);
+          if (getppid() != parent)
+            _exit(0);
+          for (;;)
+            pause();
+        }
+        std::fputs("held-pipe-line\n", stdout);
+        std::exit(0);
+      },
+      kExitBoundSeconds);
+  require(r.code == 0, "pipe held by another process: child exit status " + std::to_string(r.code) +
+                           ", expected 0");
+}
+
+// Proves the filter's exit handler returned: registered before init, so it runs after it.
+void exit_from_cleanup() {
+  _exit(kExitFromCleanup);
+}
+
+// A reader of stdout that stays open without reading must not keep exit in the filter's handler.
+void check_stalled_reader(const std::string& dir) {
+  int fds[2];
+  require(pipe(fds) == 0, "pipe failed");
+  ChildResult r;
+  try {
+    r = run_in_child(
+        "stalled reader", dir,
+        [] {
+          std::atexit(exit_from_cleanup);
+          install_filter();
+          // The forwarder blocks on the unread pipe; keep writing until the filter pipe is full.
+          const int flags = fcntl(STDOUT_FILENO, F_GETFL);
+          if (flags < 0 || fcntl(STDOUT_FILENO, F_SETFL, flags | O_NONBLOCK) != 0)
+            _exit(kExitSetupFailed);
+          for (int i = 0, idle_ms = 0; idle_ms < 200; ++i) {
+            const std::string line = line_text("fill", i) + "\n";
+            if (write(STDOUT_FILENO, line.data(), line.size()) > 0) {
+              idle_ms = 0;
+              continue;
+            }
+            if (errno != EAGAIN)
+              _exit(kExitSetupFailed);
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            idle_ms += 10;
+          }
+          static char out_buf[kStreamBufSize];
+          if (fcntl(STDOUT_FILENO, F_SETFL, flags) != 0 ||
+              setvbuf(stdout, out_buf, _IOFBF, sizeof(out_buf)) != 0)
+            _exit(kExitSetupFailed);
+          for (int i = 1; i <= 100; ++i)
+            std::fprintf(stdout, "%s\n", line_text("stalled", i).c_str());
+          std::exit(0);
+        },
+        kExitBoundSeconds, fds[1]);
+  } catch (...) {
+    close(fds[0]);
+    close(fds[1]);
+    throw;
+  }
+  close(fds[0]);
+  close(fds[1]);
+  require(r.code == kExitFromCleanup,
+          "stalled reader: child exit status " + std::to_string(r.code) +
+              ", expected the cleanup handler's " + std::to_string(kExitFromCleanup));
 }
 
 } // namespace
@@ -312,75 +351,8 @@ void check_pipe_held_by_other_process(const std::string& dir) {
 RUN_TEST("unit_gst_stdio_filter_exit_output_regression_test", [] {
   const char* tmp = std::getenv("TMPDIR");
   const std::string dir = (tmp && *tmp) ? tmp : "/tmp";
-  std::string out_path = dir + "/stdio_filter_out_XXXXXX";
-  std::string err_path = dir + "/stdio_filter_err_XXXXXX";
-  const int out_fd = mkstemp(out_path.data());
-  const int err_fd = mkstemp(err_path.data());
-  if (out_fd < 0 || err_fd < 0) {
-    if (out_fd >= 0) {
-      close(out_fd);
-      unlink(out_path.c_str());
-    }
-    if (err_fd >= 0) {
-      close(err_fd);
-      unlink(err_path.c_str());
-    }
-    require(false, "could not create temp files in " + dir);
-  }
-
-  std::cout.flush();
-  std::fflush(nullptr);
-  const pid_t pid = fork();
-  if (pid < 0) {
-    close(out_fd);
-    close(err_fd);
-    unlink(out_path.c_str());
-    unlink(err_path.c_str());
-    require(false, "fork failed");
-  }
-  if (pid == 0)
-    run_child(out_fd, err_fd);
-  close(out_fd);
-  close(err_fd);
-
-  int status = 0;
-  const auto deadline =
-      std::chrono::steady_clock::now() + std::chrono::seconds(kChildTimeoutSeconds);
-  pid_t waited = 0;
-  while ((waited = waitpid(pid, &status, WNOHANG)) == 0 &&
-         std::chrono::steady_clock::now() < deadline)
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
-  const bool timed_out = (waited == 0);
-  if (timed_out) {
-    kill(pid, SIGKILL);
-    waitpid(pid, &status, 0);
-  }
-
-  const std::string out = read_file(out_path);
-  const std::string err = read_file(err_path);
-  unlink(out_path.c_str());
-  unlink(err_path.c_str());
-
-  require(!timed_out, "child did not exit within " + std::to_string(kChildTimeoutSeconds) + " s");
-  require(WIFEXITED(status), "child did not exit normally (signal " +
-                                 std::to_string(WIFSIGNALED(status) ? WTERMSIG(status) : -1) + ")");
-  const int code = WEXITSTATUS(status);
-  require(code != kExitSetupFailed && code != kExitInitFailed && code != kExitFilterNotInstalled,
-          "child setup failed (exit code " + std::to_string(code) +
-              "; 10=setup, 11=gst_init_once threw, 12=stdio filter not installed)");
-
-  std::vector<std::string> problems;
-  if (code != 0)
-    problems.push_back("child exit status " + std::to_string(code) + ", expected 0");
-  check_stream("stdout", "out", out, problems);
-  check_stream("stderr", "err", err, problems);
-  if (!problems.empty()) {
-    std::string msg = "output lost at normal exit:";
-    for (const auto& p : problems)
-      msg += "\n  " + p;
-    throw std::runtime_error(msg);
-  }
-
+  check_output_kept_at_exit(dir);
   check_redirect_after_init(dir);
   check_pipe_held_by_other_process(dir);
+  check_stalled_reader(dir);
 })
