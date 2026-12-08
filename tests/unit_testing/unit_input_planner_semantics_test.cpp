@@ -377,6 +377,37 @@ RUN_TEST(
                 "planner: COCO_YOLO stddev must default to 1");
       }
 
+      // A pad value is refused where nothing applies it: set while the resize resolves Off (no
+      // target size, no COCO_YOLO preset), the model package's letterbox would pad with 0.
+      {
+        Model::Options off;
+        off.preprocess.kind = InputKind::Image;
+        off.preprocess.resize.pad_value = 114;
+        require_throws_contains([&] { (void)plan_preprocess(off, caps); },
+                                "preprocess.resize.pad_value=114 is set but the resize does not run",
+                                "planner: a pad value set while the resize resolves Off");
+        Model::Options unset;
+        unset.preprocess.kind = InputKind::Image;
+        const auto unset_out = plan_preprocess(unset, caps);
+        require(unset_out.resolved_plan.effective.resize.enable == AutoFlag::Off &&
+                    !unset_out.resolved_plan.effective.resize.pad_value,
+                "planner: an unset pad value with the resize Off stays unset");
+        Model::Options on = off;
+        on.preprocess.resize.enable = AutoFlag::On;
+        on.preprocess.resize.width = 640;
+        on.preprocess.resize.height = 640;
+        on.preprocess.resize.pad_value = 116;
+        require(plan_preprocess(on, caps).resolved_plan.effective.resize.pad_value == 116,
+                "planner: a pad value set with the resize On is applied");
+        on.preprocess.resize.pad_value.reset();
+        require(plan_preprocess(on, caps).resolved_plan.effective.resize.pad_value == 114,
+                "planner: an unset pad value with the resize On resolves to 114");
+        Model::Options preset = off;
+        preset.preprocess.preset = NormalizePreset::COCO_YOLO;
+        require(plan_preprocess(preset, caps).resolved_plan.effective.resize.pad_value == 114,
+                "planner: a pad value set with the COCO_YOLO preset is accepted");
+      }
+
       // The EfficientSAM3 encoder recipe in the BoxDecode reference: statistics alone leave
       // normalization Auto, which resolves off without a preset; enable=On applies them.
       {

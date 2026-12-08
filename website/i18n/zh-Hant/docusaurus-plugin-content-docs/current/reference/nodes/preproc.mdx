@@ -192,7 +192,7 @@ pyneat.stages.preproc(
 | `opt.preprocess.resize.enable` | `Auto`, `On`，或 `Off`. `Auto` 讓規劃器推斷是否需要重新調整大小。 |
 | `opt.preprocess.resize.width` / `height` | 目標模型輸入大小。`0` 表示在可行時，從模型合約中推斷。|
 | `opt.preprocess.resize.mode` | `ResizeMode::Stretch`, `ResizeMode::Letterbox`，或 `ResizeMode::Crop`. |
-| `opt.preprocess.resize.pad_value` | 用於信箱式填充的填充值。`114` 是常用的 YOLO 預設值。|
+| `opt.preprocess.resize.pad_value` | Core 執行縮放時用於信箱式填充的填充值。未設定（預設）時為 `114`，即常用的 YOLO 值。僅在縮放會執行時設定（帶目標尺寸的 `resize.enable = On`，或 `preset = COCO_YOLO`）：若在縮放解析為 `Off` 時設定，模型會被拒絕，因為模型套件自身的信箱式填充以 `0` 填充。|
 | `opt.preprocess.resize.placement` | 信箱式放置位置：`LetterboxPlacement::Center`（預設）或 `LetterboxPlacement::TopLeft`。僅適用於 `ResizeMode::Letterbox`。 |
 | `opt.preprocess.resize.scaling_type` | 插值參數。支援的參數包括 `BILINEAR`、`NEAREST_NEIGHBOUR`、`BICUBIC`、`INTERAREA` 和 `NO_SCALING`。`NEAREST_NEIGHBOR` 和 `INTER_AREA` 也是可接受的別名。|
 

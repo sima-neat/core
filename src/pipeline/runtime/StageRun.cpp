@@ -1417,7 +1417,7 @@ PreprocessMetaTemplate make_stage_preprocess_meta_template(const Model& model,
       meta.resize_mode = "crop";
       break;
     }
-    meta.pad_value = effective.resize.pad_value;
+    meta.pad_value = effective.resize.pad_value.value_or(114);
   } else {
     meta.resize_mode = "none";
   }

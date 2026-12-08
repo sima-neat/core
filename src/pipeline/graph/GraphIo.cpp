@@ -926,8 +926,10 @@ void write_float3_json(std::ostream& oss, const std::array<float, 3>& values) {
 void write_resize_json(std::ostream& oss, const ResizeSpec& spec) {
   oss << "{\"enable\":" << enum_int(spec.enable) << "," << "\"width\":" << spec.width << ","
       << "\"height\":" << spec.height << "," << "\"mode\":" << enum_int(spec.mode) << ","
-      << "\"pad_value\":" << spec.pad_value << "," << "\"scaling_type\":\""
-      << json_escape(spec.scaling_type) << "\"";
+      << "\"scaling_type\":\"" << json_escape(spec.scaling_type) << "\"";
+  // Unset stays unset: the key is written only for a value the user gave.
+  if (spec.pad_value)
+    oss << ",\"pad_value\":" << *spec.pad_value;
   if (spec.placement != LetterboxPlacement::Center)
     oss << ",\"placement\":" << enum_int(spec.placement);
   if (spec.interpolation)
@@ -946,7 +948,10 @@ ResizeSpec parse_resize_json(const JsonValue::JsonObject& obj) {
   if (spec.mode != ResizeMode::Stretch && spec.mode != ResizeMode::Letterbox &&
       spec.mode != ResizeMode::Crop)
     throw std::invalid_argument("preprocess.resize.mode is invalid");
-  spec.pad_value = int_field(obj, "pad_value", spec.pad_value);
+  // Files written before pad_value became optional carry the old default 114 for "unset";
+  // 114 is also what an unset value resolves to when the resize runs, so it reads as unset.
+  if (object_field(obj, "pad_value") && int_field(obj, "pad_value", 114) != 114)
+    spec.pad_value = int_field(obj, "pad_value");
   spec.scaling_type = string_field(obj, "scaling_type", spec.scaling_type);
   spec.placement = static_cast<LetterboxPlacement>(
       strict_enum_field(obj, "placement", enum_int(spec.placement)));

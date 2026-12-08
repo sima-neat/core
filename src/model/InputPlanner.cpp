@@ -11,6 +11,7 @@
 #include <cmath>
 #include <sstream>
 #include <stdexcept>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -691,7 +692,11 @@ PreprocessPlannerResult plan_preprocess(const Model::Options& options,
   explicit_knobs.tessellate_geometry = tessellate_geometry_explicit(options.preprocess.tessellate);
 
   const bool has_transforms = !options.preprocess.transforms.empty();
+  // The pad value the user gave (a preset's own 114 is not one): refused below when the resize
+  // does not run, since nothing would apply it.
+  std::optional<int> requested_pad = options.preprocess.resize.pad_value;
   if (has_transforms) {
+    requested_pad.reset(); // transforms replace the simple options, a Resize transform included
     if (has_non_default_simple_preprocess(options.preprocess)) {
       out.resolved_plan.warnings.push_back(
           "preprocess.transforms and simple preprocess flags were both set; using transforms.");
@@ -711,6 +716,7 @@ PreprocessPlannerResult plan_preprocess(const Model::Options& options,
       apply_transform(&compiled, t);
       switch (t.type) {
       case TransformType::Resize:
+        requested_pad = t.resize.pad_value;
         explicit_knobs.resize = explicit_knobs.resize || t.resize.enable != AutoFlag::Auto ||
                                 t.resize.width > 0 || t.resize.height > 0 ||
                                 t.resize.interpolation.has_value();
@@ -846,6 +852,15 @@ PreprocessPlannerResult plan_preprocess(const Model::Options& options,
   const AutoFlag requested_tess_flag = effective.tessellate.enable;
 
   effective.resize.enable = resize_enabled ? AutoFlag::On : AutoFlag::Off;
+  if (!resize_enabled && requested_pad)
+    throw std::invalid_argument(
+        "preprocess.resize.pad_value=" + std::to_string(*requested_pad) +
+        " is set but the resize does not run (preprocess.resize resolved Off: no target size and "
+        "no COCO_YOLO preset); the model package's letterbox pads with 0. Enable the resize "
+        "with a target size (preprocess.resize.enable=On, width, height) or use preset "
+        "COCO_YOLO, or leave pad_value unset.");
+  if (resize_enabled && !effective.resize.pad_value)
+    effective.resize.pad_value = 114;
   effective.color_convert.enable = color_enabled ? AutoFlag::On : AutoFlag::Off;
   effective.layout_convert.enable = layout_enabled ? AutoFlag::On : AutoFlag::Off;
   effective.normalize.enable = normalize_enabled ? AutoFlag::On : AutoFlag::Off;

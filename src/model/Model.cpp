@@ -4931,7 +4931,7 @@ make_preprocess_meta_template(const internal::PreprocessPlannerResult& plan) {
       meta.resize_mode = "crop";
       break;
     }
-    meta.pad_value = rp.effective.resize.pad_value;
+    meta.pad_value = rp.effective.resize.pad_value.value_or(114);
   } else {
     meta.resize_mode = "none";
   }
@@ -5457,7 +5457,7 @@ void populate_model_managed_preproc_options(PreprocOptions* opt,
   opt->single_output_handoff = true;
   if (effective.resize.enable == AutoFlag::On) {
     opt->scaling_type = internal::resolve_resize_scaling_type(effective.resize);
-    opt->pad_value = effective.resize.pad_value;
+    opt->pad_value = effective.resize.pad_value.value_or(114);
     switch (effective.resize.mode) {
     case ResizeMode::Letterbox:
       opt->aspect_ratio = true;
@@ -6797,7 +6797,7 @@ nlohmann::ordered_json resize_spec_json(const ResizeSpec& spec) {
                              {"width", spec.width},
                              {"height", spec.height},
                              {"mode", model_options_enum_int(spec.mode)},
-                             {"pad_value", spec.pad_value},
+                             {"pad_value", spec.pad_value.value_or(114)},
                              {"scaling_type", internal::resolve_resize_scaling_type(spec)}};
   // Default placement keeps the established identity of centered letterboxes.
   if (spec.placement != LetterboxPlacement::Center)

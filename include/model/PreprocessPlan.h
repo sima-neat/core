@@ -104,7 +104,10 @@ struct ResizeSpec {
   int width = 0;                           ///< Target width (px). `0` = inferred from contract.
   int height = 0;                          ///< Target height (px). `0` = inferred from contract.
   ResizeMode mode = ResizeMode::Letterbox; ///< How to handle aspect-ratio mismatch.
-  int pad_value = 114; ///< Pad fill value when `mode == Letterbox` (default 114, YOLO convention).
+  /// Pad fill value when `mode == Letterbox` and Core's resize runs. Unset: 114 (YOLO
+  /// convention). Set while the resize resolves Off, Model construction refuses it: the
+  /// model package's own letterbox then pads with 0 and cannot take the value.
+  std::optional<int> pad_value;
   /// Legacy compatibility spelling. Prefer interpolation for new code.
   std::string scaling_type = "BILINEAR";
   /// Typed sampler; omitted retains scaling_type and its legacy Bilinear default.
