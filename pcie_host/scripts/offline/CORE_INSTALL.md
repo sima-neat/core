@@ -1,7 +1,8 @@
 # Offline standalone Neat Core installation
 
-Use this bundle inside the Neat eLxr SDK for Platform 3.0 or on an ARM64 Modalix
-DevKit already provisioned with Platform 3.0 and eLxr 26.04. The installer checks
+Use this bundle inside the Neat eLxr SDK or on an ARM64 Modalix
+DevKit already provisioned with the Platform version recorded in the bundle
+and eLxr 26.04. The installer checks
 the canonical `/etc/sdk-release` or `/etc/buildinfo` against the bundled package
 manifest. It rejects other environments and incompatible Platform versions
 before installation. Publication `metadata.json` is not needed on the target.

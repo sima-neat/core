@@ -84,8 +84,12 @@ def environment(target, role):
     import sysconfig
     if sysconfig.get_config_var('SOABI') != expected:
         raise ValueError('Python ABI differs from bundled wheels')
-    if role == 'card' and not re.search(r'\b3\.0\.', Path('/etc/buildinfo').read_text()):
-        raise ValueError('Card requires Platform 3.0; complete system conversion first')
+    if role == 'card':
+        expected_platform = json.loads((target/'payload/manifest.json').read_text())['platform-version'].split('+', 1)[0]
+        observed = re.findall(r'^DISTRO_VERSION\s*=\s*(\S+)\s*$',
+                              Path('/etc/buildinfo').read_text(), re.M)
+        if not re.fullmatch(r'3\.[0-9]+\.[0-9]+', expected_platform) or observed != [expected_platform]:
+            raise ValueError(f'Card requires Platform {expected_platform}; complete system conversion first')
     audit = output(['dpkg', '--audit'])
     if audit:
         raise ValueError('Repair package database before installation: ' + audit)

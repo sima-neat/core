@@ -588,3 +588,33 @@ def test_pip_install_error_reports_environment_and_resolver_diagnostics(tmp_path
     assert str(path) in str(error.value)
     assert 'No matching distribution found for application-dep' in str(error.value)
     assert 'packages may have changed' in str(error.value)
+
+
+@pytest.mark.parametrize(('expected', 'observed', 'accepted'), [
+    ('3.0.0', '3.0.0', True), ('3.1.0', '3.1.0', True),
+    ('3.1.0', '3.0.1', False), ('3.0.0', '3.1.0', False),
+    ('3.1.0', '', False), ('4.0.0', '4.0.0', False),
+])
+def test_card_platform_matches_bundle_manifest(tmp_path, monkeypatch, expected, observed, accepted):
+    target = tmp_path/'card'
+    (target/'payload').mkdir(parents=True)
+    (target/'target.json').write_text(json.dumps({
+        'os_id': 'elxr', 'os_version': '26.04', 'architecture': 'arm64'}))
+    (target/'dependencies.json').write_text(json.dumps({'python_abi': 'test-abi'}))
+    (target/'payload/manifest.json').write_text(json.dumps({'platform-version': expected}))
+    read = Path.read_text
+    def read_environment(path, *args, **kwargs):
+        if str(path) == '/etc/os-release':
+            return 'ID=elxr\nVERSION_ID=26.04\n'
+        if str(path) == '/etc/buildinfo':
+            return f'DISTRO_VERSION = {observed}\nSIMA_BUILD_VERSION = 3.1.0_develop_B3120\n'
+        return read(path, *args, **kwargs)
+    monkeypatch.setattr(Path, 'read_text', read_environment)
+    monkeypatch.setattr(deploy, 'output', lambda args: 'arm64' if args == ['dpkg', '--print-architecture'] else '')
+    import sysconfig
+    monkeypatch.setattr(sysconfig, 'get_config_var', lambda _: 'test-abi')
+    if accepted:
+        deploy.environment(target, 'card')
+    else:
+        with pytest.raises(ValueError, match='Card requires Platform'):
+            deploy.environment(target, 'card')

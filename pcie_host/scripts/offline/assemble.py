@@ -264,7 +264,7 @@ def write_metadata(root, archive):
     metadata.update({
         'name': f'gh:sima-neat/core/{package_path}',
         'version': source.get('version', manifest['core_revision']), 'release': source.get('release', ''),
-        'description': f"Offline Neat installer for Ubuntu {row['os_version']} {arch} hosts and Platform 3.0 cards",
+        'description': f"Offline Neat installer for Ubuntu {row['os_version']} {arch} hosts and compatible Platform 3.x cards",
         'platforms': [{'type': 'host', 'os': ['linux'], 'arch': [arch]}],
         'resources': [ARCHIVE_NAME], 'resources-checksum': {ARCHIVE_NAME: sha(archive)},
         'selectable-resources': [],
@@ -293,7 +293,7 @@ def write_core_metadata(root, archive):
         'name': 'gh:sima-neat/core/offline',
         'version': source.get('version', manifest['core_revision']),
         'release': source.get('release', ''),
-        'description': 'Offline Neat Core installer for the Platform 3.0 Neat SDK and standalone Modalix DevKits',
+        'description': 'Offline Neat Core installer for the compatible Neat SDK and standalone Modalix DevKits',
         # Downloadable on any connected computer; install.py checks the target.
         'platforms': [],
         'resources': [archive.name], 'resources-checksum': {archive.name: sha(archive)},
