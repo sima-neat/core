@@ -195,6 +195,25 @@ def test_supertonic_fixture_prepares_both_components(monkeypatch):
     }
 
 
+def test_clip_fixture_prepares_both_encoders_and_the_token_table(monkeypatch):
+    calls = []
+
+    def fake_prepare(model_id, variant, output, components=()):
+        calls.append((model_id, variant, tuple(components)))
+        return [f'/fixtures/{c}' for c in components]
+
+    monkeypatch.setattr(partitioner, 'prepare_fixture', fake_prepare)
+    env = {}
+    partitioner.prepare_selected_fixtures(['clip_zero_shot_test'], env, '/tmp')
+    assert calls == [('clip_vit_b_16', 'w16a16',
+                      ('image_encoder', 'text_encoder', 'text_encoder/token_embeddings.npy'))]
+    assert env == {
+        'SIMA_CLIP_IMAGE_ENCODER_TAR': '/fixtures/image_encoder',
+        'SIMA_CLIP_TEXT_ENCODER_TAR': '/fixtures/text_encoder',
+        'SIMA_CLIP_TOKEN_EMBEDDINGS': '/fixtures/text_encoder/token_embeddings.npy',
+    }
+
+
 def test_model_browser_suite_prepares_only_selected_packages(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(partitioner, 'prepare_fixture',

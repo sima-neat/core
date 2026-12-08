@@ -614,6 +614,21 @@ void merge_shape(ValueSpec& value, const TensorShape& value_shape, const std::st
   value.logical_shape = value_shape;
 }
 
+void merge_public_tensor_type(ValueSpec& value, const Json& node, const std::string& path) {
+  if (!node.contains("shape") || !node.contains("scalar")) {
+    return;
+  }
+  const auto dtype = required_string(node, "scalar", path);
+  const auto dimensions = shape(node.at("shape"), path + ".shape");
+  const auto bytes = dense_bytes(dimensions, dtype);
+  if (!bytes || *bytes != value.required_bytes) {
+    reject(MpkDecodeErrorCode::ValueSizeMismatch, path,
+           "public tensor shape and scalar disagree with the graph tensor's byte size");
+  }
+  merge_shape(value, dimensions, path + ".shape");
+  merge_dtype(value, dtype, path + ".scalar");
+}
+
 void merge_layout(ValueSpec& value, const std::string& layout, const std::string& path) {
   if (value.logical_layout.has_value() && *value.logical_layout != layout) {
     reject(MpkDecodeErrorCode::ConfigurationMismatch, path,
@@ -1576,6 +1591,7 @@ MpkDecodeResult decode_impl(const std::string_view text,
       value.name = required_string(input, "name", path);
       value.required_bytes =
           positive_u64(*required_member_ptr(input, "size", path), path + ".size");
+      merge_public_tensor_type(value, input, path);
       if (!value_by_name.emplace(value.name, value.id).second) {
         reject(MpkDecodeErrorCode::DuplicateProducer, path + ".name",
                "model input name has a duplicate producer");
@@ -1983,6 +1999,117 @@ MpkDecodeResult decode_impl(const std::string_view text,
     if (pass_count > 1U || (pass_count == 1U && pass_op_index + 1U != data.ops.size())) {
       reject(MpkDecodeErrorCode::InvalidPublicationStage, "$.plugins",
              "PassThrough, when present, must be the unique terminal publication operation");
+    }
+
+    if (pass_count == 1U) {
+      const auto publication_inputs = data.ops[pass_op_index].inputs;
+      for (std::size_t index = 0; index < publication_inputs.size(); ++index) {
+        const auto value_id = publication_inputs[index];
+        data.model_outputs.push_back({index, data.values[value_id].name, value_id});
+        result.proof.push_back(
+            {"model.output[" + std::to_string(index) + "]",
+             "terminal PassThrough is removed as zero work; ordered input value '" +
+                 data.values[value_id].name + "' is published directly"});
+      }
+    } else {
+      std::unordered_set<ValueId> consumed;
+      for (const auto& op : data.ops) {
+        consumed.insert(op.inputs.begin(), op.inputs.end());
+      }
+      std::vector<ValueId> terminal_values;
+      for (const auto& op : data.ops) {
+        for (const auto output : op.outputs) {
+          if (!consumed.contains(output)) {
+            terminal_values.push_back(output);
+          }
+        }
+      }
+      if (terminal_values.empty()) {
+        reject(MpkDecodeErrorCode::MissingPublicationStage, "$.plugins",
+               "stock graph has no terminal produced value to publish");
+      }
+
+      if (terminal_values.size() == 1U) {
+        const auto value_id = terminal_values.front();
+        data.model_outputs.push_back({0U, data.values[value_id].name, value_id});
+        result.proof.push_back(
+            {"model.output[0]", "the unique unconsumed terminal produced value '" +
+                                    data.values[value_id].name + "' is published directly"});
+      } else {
+        const auto contract = lookup_afe_publication_contract(manifest_sha256);
+        if (!contract) {
+          reject(MpkDecodeErrorCode::MissingPublicationStage, "$.plugins",
+                 "multiple terminal values require an exact digest-bound ordered output contract; "
+                 "manifest sha256=" +
+                     manifest_sha256);
+        }
+        std::unordered_set<ValueId> terminal_set(terminal_values.begin(), terminal_values.end());
+        std::unordered_set<ValueId> selected;
+        for (std::size_t index = 0; index < contract->ordered_value_names.size(); ++index) {
+          const std::string wanted(contract->ordered_value_names[index]);
+          const auto found = value_by_name.find(wanted);
+          if (found == value_by_name.end() || !terminal_set.contains(found->second) ||
+              !selected.emplace(found->second).second) {
+            reject(MpkDecodeErrorCode::InvalidPublicationStage, "$.plugins",
+                   "digest-bound output contract contains a missing, nonterminal, or duplicate "
+                   "value '" +
+                       wanted + "'");
+          }
+          data.model_outputs.push_back({index, wanted, found->second});
+          result.proof.push_back({"model.output[" + std::to_string(index) + "]",
+                                  "exact MPK sha256 " + manifest_sha256 +
+                                      " publishes terminal value '" + wanted + "'"});
+        }
+        if (selected.size() != terminal_set.size()) {
+          reject(MpkDecodeErrorCode::InvalidPublicationStage, "$.plugins",
+                 "digest-bound output contract does not enumerate every terminal value exactly "
+                 "once");
+        }
+      }
+    }
+
+    if (const auto declared = root.find("output_nodes"); declared != root.end()) {
+      if (!declared->is_array() || declared->size() != data.model_outputs.size()) {
+        reject(MpkDecodeErrorCode::InvalidPublicationStage, "$.output_nodes",
+               "public output count disagrees with graph publication");
+      }
+      for (std::size_t index = 0; index < declared->size(); ++index) {
+        const auto& node = declared->at(index);
+        if (!node.contains("shape") || !node.contains("scalar")) {
+          continue;
+        }
+        const auto path = "$.output_nodes[" + std::to_string(index) + "]";
+        auto& value = data.values[data.model_outputs[index].value_id];
+        const auto& published_name = pass_count == 1U
+                                         ? data.values[data.ops[pass_op_index].outputs[index]].name
+                                         : value.name;
+        if (required_string(node, "name", path) != published_name) {
+          reject(MpkDecodeErrorCode::InvalidPublicationStage, path + ".name",
+                 "public output name disagrees with graph publication");
+        }
+        if (positive_u64(*required_member_ptr(node, "size", path), path + ".size") !=
+            value.required_bytes) {
+          reject(MpkDecodeErrorCode::ValueSizeMismatch, path + ".size",
+                 "public output size disagrees with graph publication");
+        }
+        merge_public_tensor_type(value, node, path);
+      }
+      // A public slice can supply the scalar for a padded MLA output. Propagate
+      // that type before validating ELF extents without copying the cropped shape.
+      propagate_identity_evidence(data);
+    }
+
+    if (pass_count == 1U) {
+      const auto publication_output_count = data.ops[pass_op_index].outputs.size();
+      // PassThrough is publication metadata, not a physical operation and not
+      // a second set of output carriers.  It is terminal, so its values form a
+      // suffix and can be removed without renumbering any retained identity.
+      data.ops.pop_back();
+      if (publication_output_count > data.values.size()) {
+        reject(MpkDecodeErrorCode::InvalidPublicationStage, "$.plugins",
+               "terminal PassThrough output suffix is malformed");
+      }
+      data.values.resize(data.values.size() - publication_output_count);
     }
 
     if (executable_evidence.size() != mla_op_indices.size()) {
@@ -2445,84 +2572,6 @@ MpkDecodeResult decode_impl(const std::string_view text,
         host_evidence_used.end()) {
       reject(MpkDecodeErrorCode::UnsupportedHostModule, "$.plugins",
              "an A65 module evidence item is not selected by any exact host stage identity");
-    }
-
-    if (pass_count == 1U) {
-      const auto publication_inputs = data.ops[pass_op_index].inputs;
-      const auto publication_output_count = data.ops[pass_op_index].outputs.size();
-      for (std::size_t index = 0; index < publication_inputs.size(); ++index) {
-        const auto value_id = publication_inputs[index];
-        data.model_outputs.push_back({index, data.values[value_id].name, value_id});
-        result.proof.push_back(
-            {"model.output[" + std::to_string(index) + "]",
-             "terminal PassThrough is removed as zero work; ordered input value '" +
-                 data.values[value_id].name + "' is published directly"});
-      }
-
-      // PassThrough is publication metadata, not a physical operation and not
-      // a second set of output carriers.  It is terminal, so its values form a
-      // suffix and can be removed without renumbering any retained identity.
-      data.ops.pop_back();
-      if (publication_output_count > data.values.size()) {
-        reject(MpkDecodeErrorCode::InvalidPublicationStage, "$.plugins",
-               "terminal PassThrough output suffix is malformed");
-      }
-      data.values.resize(data.values.size() - publication_output_count);
-    } else {
-      std::unordered_set<ValueId> consumed;
-      for (const auto& op : data.ops) {
-        consumed.insert(op.inputs.begin(), op.inputs.end());
-      }
-      std::vector<ValueId> terminal_values;
-      for (const auto& op : data.ops) {
-        for (const auto output : op.outputs) {
-          if (!consumed.contains(output)) {
-            terminal_values.push_back(output);
-          }
-        }
-      }
-      if (terminal_values.empty()) {
-        reject(MpkDecodeErrorCode::MissingPublicationStage, "$.plugins",
-               "stock graph has no terminal produced value to publish");
-      }
-
-      if (terminal_values.size() == 1U) {
-        const auto value_id = terminal_values.front();
-        data.model_outputs.push_back({0U, data.values[value_id].name, value_id});
-        result.proof.push_back(
-            {"model.output[0]", "the unique unconsumed terminal produced value '" +
-                                    data.values[value_id].name + "' is published directly"});
-      } else {
-        const auto contract = lookup_afe_publication_contract(manifest_sha256);
-        if (!contract) {
-          reject(MpkDecodeErrorCode::MissingPublicationStage, "$.plugins",
-                 "multiple terminal values require an exact digest-bound ordered output contract; "
-                 "manifest sha256=" +
-                     manifest_sha256);
-        }
-        std::unordered_set<ValueId> terminal_set(terminal_values.begin(), terminal_values.end());
-        std::unordered_set<ValueId> selected;
-        for (std::size_t index = 0; index < contract->ordered_value_names.size(); ++index) {
-          const std::string wanted(contract->ordered_value_names[index]);
-          const auto found = value_by_name.find(wanted);
-          if (found == value_by_name.end() || !terminal_set.contains(found->second) ||
-              !selected.emplace(found->second).second) {
-            reject(MpkDecodeErrorCode::InvalidPublicationStage, "$.plugins",
-                   "digest-bound output contract contains a missing, nonterminal, or duplicate "
-                   "value '" +
-                       wanted + "'");
-          }
-          data.model_outputs.push_back({index, wanted, found->second});
-          result.proof.push_back({"model.output[" + std::to_string(index) + "]",
-                                  "exact MPK sha256 " + manifest_sha256 +
-                                      " publishes terminal value '" + wanted + "'"});
-        }
-        if (selected.size() != terminal_set.size()) {
-          reject(MpkDecodeErrorCode::InvalidPublicationStage, "$.plugins",
-                 "digest-bound output contract does not enumerate every terminal value exactly "
-                 "once");
-        }
-      }
     }
 
     std::unordered_set<ValueId> consumed_values;

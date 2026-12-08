@@ -9,6 +9,10 @@ SiMa.ai Neat Library のリリースノート。
 
 ## 0.7.0 {#v070}
 
+### 互換性に影響する変更 {#v070-breaking}
+
+- `SimaBEVPool` は常に密な NHWC `[1,nX,nY,nZ*C]` テンソルを出力し、BEV モデルはこれをそのまま入力として受け取ります。`SimaBEVPoolOptions::output_storage` と `pyneat.SimaBEVPoolOptions.output_storage` は、それらが選択していた NCHW 出力とともに削除されました。NCHW が必要な場合は、bev を自分で転置してください。bev のチャネルは軸 3 で縮約してください（例: `SimaArgMaxOptions::axis = 3`）。`SimaBEVPoolOptions` のレイアウトは ABI 8（`libsima_neat.so.8`）で変更されます。対応するヘッダーで C++ アプリケーション、プラグイン、Python バインディングを再ビルドしてください。
+
 ### 動画入力 {#v070-video-input}
 
 - `VideoInputGroup` / `groups.video_input` は、ファイルが満たせない `demux_video_pad_index` をグループの構築時に `misconfig.option_out_of_range` で拒否し、メッセージにオプション名を示すようになりました。対象は負のインデックス、または MP4/MOV ファイルの動画トラック数を超えるインデックスで、メッセージにはファイルの動画トラック数が示されます。以前はパイプラインが `build()` で内部の queue を指す `runtime.element_failed` で失敗していました。ファイルが存在しない場合は、これまでどおり `build()` で `io.file_not_found` として報告されます。

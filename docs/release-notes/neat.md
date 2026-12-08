@@ -9,6 +9,10 @@ Release notes for the SiMa.ai Neat Library.
 
 ## 0.7.0 {#v070}
 
+### Breaking changes {#v070-breaking}
+
+- `SimaBEVPool` always publishes a dense NHWC `[1,nX,nY,nZ*C]` tensor, which a BEV model takes as its input. `SimaBEVPoolOptions::output_storage` and `pyneat.SimaBEVPoolOptions.output_storage` are removed, with the NCHW output they selected; transpose the bev yourself if you need NCHW. Reduce the bev's channels over axis 3, for example with `SimaArgMaxOptions::axis = 3`. `SimaBEVPoolOptions` changes layout under ABI 8 (`libsima_neat.so.8`): rebuild C++ applications, plugins and Python bindings against matching headers.
+
 ### Video input {#v070-video-input}
 
 - `VideoInputGroup` / `groups.video_input` now refuse a `demux_video_pad_index` the file cannot satisfy when the group is constructed, with `misconfig.option_out_of_range` and a message that names the option: a negative index, or an index past the video tracks of an MP4/MOV file (the message says how many video tracks the file has). Previously the pipeline failed at `build()` with `runtime.element_failed` naming an internal queue. A missing file is still reported at `build()` as `io.file_not_found`.

@@ -9,6 +9,10 @@ sidebar_position: 3
 
 ## 0.7.0 {#v070}
 
+### Несумісні зміни {#v070-breaking}
+
+- `SimaBEVPool` завжди публікує щільний тензор NHWC `[1,nX,nY,nZ*C]`, який модель BEV приймає безпосередньо як вхід. `SimaBEVPoolOptions::output_storage` і `pyneat.SimaBEVPoolOptions.output_storage` вилучено разом із виходом NCHW, який вони вибирали; якщо потрібен NCHW, транспонуйте bev самостійно. Зводьте канали bev за віссю 3, наприклад `SimaArgMaxOptions::axis = 3`. Розміщення `SimaBEVPoolOptions` у пам’яті змінюється в ABI 8 (`libsima_neat.so.8`): перезберіть застосунки C++, плагіни та прив’язки Python з відповідними заголовками.
+
 ### Відеовхід {#v070-video-input}
 
 - `VideoInputGroup` / `groups.video_input` тепер відхиляють `demux_video_pad_index`, який файл не може задовольнити, під час створення групи з кодом `misconfig.option_out_of_range` і повідомленням, що називає опцію: від’ємний індекс або індекс поза межами відеодоріжок файлу MP4/MOV (повідомлення вказує, скільки відеодоріжок має файл). Раніше конвеєр завершувався помилкою в `build()` з кодом `runtime.element_failed`, що вказував на внутрішню чергу. Відсутній файл, як і раніше, повідомляється в `build()` як `io.file_not_found`.
