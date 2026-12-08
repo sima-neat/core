@@ -13,10 +13,21 @@ sysroot_version=$(python3 tools/ci/scheduler_sdk_policy.py --policy-json "$polic
 # SDK images may set SDK_PKG_LIST with whitespace and empty entries.
 pkg_list=$(tr -d '[:space:]' <<< "${SDK_PKG_LIST:-}" | sed 's/,,*/,/g; s/^,//; s/,$//')
 update_command="sudo env SDK_PKG_LIST=$pkg_list sysroot update $sysroot_version"
+read_active_sysroot() {
+  sysroot_status=$(sysroot status)
+  active_version=""
+  case $(sed -n 's/^Sysroot overlay state: *//p' <<< "$sysroot_status") in
+    inactive) active_version=$(sed -n 's/^SDK image platform: *//p' <<< "$sysroot_status") ;;
+    active) active_version=$(sed -n 's/^Sysroot overlay revision: *//p' <<< "$sysroot_status") ;;
+  esac
+}
+read_active_sysroot
 if [[ "$sysroot_version" != *~* ]]; then
   # Official releases must already be present in the SDK cache, even when the
   # caller requested --update-sysroot. Never route these through daily overlays.
   python3 tools/ci/scheduler_sdk_policy.py --policy-json "$policy" --check-release-sdk >&2
+elif [[ "$active_version" == "$sysroot_version" ]]; then
+  echo "SKIP sysroot update: active sysroot already matches Scheduler receipt $sysroot_version; SDK verification follows." >&2
 elif [[ "${NEAT_UPDATE_SYSROOT:-OFF}" == ON ]]; then
   setup_env=("SDK_PKG_LIST=$pkg_list" "SYSROOT=/opt/toolchain/aarch64/modalix")
   if [[ $(id -u) == 0 ]]; then
@@ -24,15 +35,9 @@ elif [[ "${NEAT_UPDATE_SYSROOT:-OFF}" == ON ]]; then
   else
     sudo env "${setup_env[@]}" sysroot update "$sysroot_version" >&2
   fi
+  read_active_sysroot
 fi
-sysroot_status=$(sysroot status)
 echo "$sysroot_status" >&2
-# Without an active overlay, the sysroot is the one the SDK image shipped.
-if [[ $(sed -n 's/^Sysroot overlay state: *//p' <<< "$sysroot_status") == inactive ]]; then
-  active_version=$(sed -n 's/^SDK image platform: *//p' <<< "$sysroot_status")
-else
-  active_version=$(sed -n 's/^Sysroot overlay revision: *//p' <<< "$sysroot_status")
-fi
 if [[ "$active_version" != "$sysroot_version" ]]; then
   if [[ "${NEAT_UPDATE_SYSROOT:-OFF}" == ON ]]; then
     echo "ERROR: sysroot is at ${active_version:-unknown} after updating to $sysroot_version" >&2

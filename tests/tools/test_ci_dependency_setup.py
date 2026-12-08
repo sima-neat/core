@@ -95,28 +95,42 @@ else:
 
 # overlay None is a fresh SDK image: no overlay, so the sysroot is the image's platform.
 @pytest.mark.parametrize('legacy', [False, True])
+@pytest.mark.parametrize('daily', [False, True])
 @pytest.mark.parametrize(('update', 'image', 'overlay', 'code'), [
     ('OFF', '3.0.0~pre2371', '3.0.0~pre2372', 0), ('ON', '3.0.0~pre2371', '3.0.0~pre2372', 0),
     ('OFF', '3.0.0~pre2372', '3.0.0~pre2371', 0),
     ('OFF', '3.0.0~pre2372', None, 0), ('ON', '3.0.0~pre2372', None, 0),
+    ('ON', '3.0.0~pre2371', None, 0),
     ('OFF', '3.0.0~pre2371', None, 0), ('ON', '3.0.0~pre2371', None, 1),
 ])
-def test_sdk_shell_checks_active_sysroot_without_platform_downloads(tmp_path, update, image, overlay, code, legacy):
+def test_sdk_shell_checks_active_sysroot_without_platform_downloads(tmp_path, update, image, overlay, code, legacy, daily):
     """Run the real shell; any APT download is a regression."""
     import json
     import os
     import shlex
+    version = '3.1.0~git202612020244.3e3b68e-3120' if daily else '3.0.0~pre2372'
+    platform_version = '3.1.0' if daily else '3.0.0'
+    firmware = '3.1.0_develop_B3120' if daily else '3.0.0_master_B2372'
+    if daily:
+        image = image.replace('3.0.0~pre2372', version).replace('3.0.0~pre2371', '3.1.0~git202612010244.abcdef0-3119')
+        if overlay:
+            overlay = overlay.replace('3.0.0~pre2372', version).replace('3.0.0~pre2371', '3.1.0~git202612010244.abcdef0-3119')
     calls = tmp_path / 'calls'
     tools = tmp_path / 'tools'; tools.mkdir()
     (tools / 'build_dependencies.py').write_text('''import json, os, pathlib, shlex, sys
 command = sys.argv[1]
+with pathlib.Path(os.environ['TEST_CALLS']).open('a') as log: log.write(command + '\\n')
 if command == 'sdk-policy': print(json.dumps({'elxr_version':'3.0.0_master_B2372', 'sysroot-version':'3.0.0~pre2372', 'platform-version':'3.0.0', 'sdk':{'channel':'develop'}}))
 elif command == 'verify-sdk' and os.environ.get('TEST_LEGACY_COORDINATOR') == '1': print(json.dumps({'status':'verified'}))
 elif command == 'verify-sdk': print(json.dumps({'build_platform': {'elxr_version':'3.0.0_master_B2372', 'sysroot_version':'3.0.0~pre2372','target':'aarch64-linux-gnu'}, 'sysroot':'/opt/toolchain/aarch64/modalix', 'compiler': {'target':'aarch64-linux-gnu'}}))
 else: raise AssertionError('unexpected coordinator command: ' + command)
-''')
+'''.replace('3.0.0~pre2372', version).replace('3.0.0_master_B2372', firmware).replace('3.0.0', platform_version))
     stubs = tmp_path / 'bin'; stubs.mkdir()
+    updated = tmp_path / 'updated'
     (stubs / 'sysroot').write_text(f'#!/bin/sh\necho "sysroot $* SDK_PKG_LIST=$SDK_PKG_LIST" >> {calls}\n'
+                                   f'if [ "$1" = update ] && [ "$TEST_UPDATE_APPLIES" = 1 ]; then touch {updated}; fi\n'
+                                   f'if [ "$1" = status ] && [ -f {updated} ]; then printf "%s\\n" '
+                                   f'"Sysroot overlay state: active" "Sysroot overlay revision: {version}"; exit 0; fi\n'
                                    f'[ "$1" = status ] && printf "%s\\n" "SDK image platform:       {image}" '
                                    f'"Sysroot overlay state:    {"active" if overlay else "inactive"}" '
                                    f'"Sysroot overlay revision: {overlay or "none"}"\nexit 0\n')
@@ -132,18 +146,21 @@ else: raise AssertionError('unexpected coordinator command: ' + command)
                             f'"{policy_cli}" --core-manifest deps/manifest.json')
     script = script.replace('[[ $(id -u) == 0 ]]', '[[ 0 == 0 ]]')
     (tmp_path / 'deps').mkdir()
-    (tmp_path / 'deps/manifest.json').write_text(json.dumps({'platform-version': '3.0.0', 'sdk': {'channel': 'develop'}}))
+    (tmp_path / 'deps/manifest.json').write_text(json.dumps({'platform-version': platform_version, 'sdk': {'channel': 'develop'}}))
     cache = tmp_path / 'cache'
     result = subprocess.run(['/bin/bash', '-c', script, 'sdk-test', str(cache)], cwd=tmp_path, text=True,
                             capture_output=True, env={**os.environ, 'PATH': f'{stubs}:{os.environ["PATH"]}',
                                                       'SDK_PKG_LIST': '\tfixture-dev,\t,extra-dev',
                                                       'NEAT_UPDATE_SYSROOT': update,
                                                       'TEST_LEGACY_COORDINATOR': str(int(legacy)),
+                                                      'TEST_CALLS': str(calls),
+                                                      'TEST_UPDATE_APPLIES': str(int(code == 0)),
                                                       'NEAT_SCHEDULER_PACKAGE_DIR': str(tmp_path / 'scheduler'),
                                                       'NEAT_RUNNER_PACKAGE_DIR': str(tmp_path / 'runner')})
     log = calls.read_text().splitlines()
     updates = [line for line in log if line.startswith('sysroot update')]
-    assert updates == ([f'sysroot update 3.0.0~pre2372 SDK_PKG_LIST=fixture-dev,extra-dev'] if update == 'ON' else [])
+    mismatch = (overlay or image) != version
+    assert updates == ([f'sysroot update {version} SDK_PKG_LIST=fixture-dev,extra-dev'] if update == 'ON' and mismatch else [])
     assert result.returncode == (1 if legacy else code), result.stderr
     assert not any(line.startswith('apt-get ') for line in log)
     assert not (cache / 'apt').exists()
@@ -152,14 +169,15 @@ else: raise AssertionError('unexpected coordinator command: ' + command)
         assert 'after updating' in result.stderr
         return
     if legacy:
+        assert 'verify-sdk' in log
         assert 'rebuild Runner, then Scheduler' in result.stderr
         assert not result.stdout.strip()
         return
-    mismatch = (overlay or image) != '3.0.0~pre2372'
-    assert ('sudo env SDK_PKG_LIST=fixture-dev,extra-dev sysroot update 3.0.0~pre2372' in result.stderr) == mismatch
+    assert 'verify-sdk' in log
+    assert (f'sudo env SDK_PKG_LIST=fixture-dev,extra-dev sysroot update {version}' in result.stderr) == (mismatch and update != 'ON')
     assert result.stdout.strip() == 'export NEAT_SDK_VERIFICATION_JSON=' + shlex.quote(str(cache / 'sdk-verification.json'))
     verified = json.loads((cache / 'sdk-verification.json').read_text())
-    assert verified['build_platform']['sysroot_version'] == '3.0.0~pre2372'
+    assert verified['build_platform']['sysroot_version'] == version
 
 
 
