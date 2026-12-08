@@ -535,8 +535,10 @@ target_compile_definitions(sima_neat_objects PRIVATE
 # five parts and checks that it was built with the Scheduler set's Kernels and Runner. Analysis builds
 # (tidy, docs) read its headers when present and link nothing.
 if (SIMANEAT_REQUIRE_NEAT_RUNTIME_ARTIFACTS)
+  # test_support: the runtime's test-support package (neat-dataflow-test-dev), for Core's tests only.
   find_package(NeatDataflow 0.1 CONFIG REQUIRED
-    COMPONENTS media runner_memory soc kernel_op decode_op)
+    COMPONENTS media runner_memory soc kernel_op decode_op
+    OPTIONAL_COMPONENTS test_support)
   neat_dataflow_check_cohort("${SimaScheduler_BUILD_RECEIPT}")
 else()
   find_package(NeatDataflow 0.1 CONFIG QUIET)

@@ -765,13 +765,11 @@ endif()
 # The camera's session opened at a Dataflow build (DataflowMediaSource.cpp, compiled in, with the
 # runtime's media classes from libsimaai_dataflow) against the runtime's scripted RTSP server on 127.0.0.1: each way a
 # camera cannot be opened as the build's error, and a camera that opens. No device.
-# The scripted server is the runtime's test support (the neat-dataflow-test-dev package).
+# The scripted server is the runtime's test support: NeatDataflow's optional component test_support
+# (the neat-dataflow-test-dev package).
 if (SIMANEAT_DATAFLOW_LINKED AND NOT TARGET NeatDataflow::test_support)
-  find_package(NeatDataflowTestSupport CONFIG QUIET)
-  if (NOT TARGET NeatDataflow::test_support)
-    message(STATUS "unit_dataflow_camera_open_test: not built: no NeatDataflowTestSupport package "
-      "(neat-dataflow-test-dev, the runtime's scripted RTSP server)")
-  endif()
+  message(STATUS "unit_dataflow_camera_open_test: not built: the NeatDataflow package has no test_support "
+    "component (neat-dataflow-test-dev, the runtime's scripted RTSP server)")
 endif()
 if (SIMANEAT_DATAFLOW_LINKED AND TARGET NeatDataflow::test_support AND
     NOT unit_dataflow_camera_open_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
