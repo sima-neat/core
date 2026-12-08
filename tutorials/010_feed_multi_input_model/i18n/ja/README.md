@@ -77,7 +77,7 @@ bundle_fields=2
 [OK] 010_feed_multi_input_model
 ```
 
-（C++ のビルドはフィールドを `port_name`、なければ `stream_label`、それもなければ位置で表示するため、`SIMA_NEAT_BACKEND=dataflow` ではラベルが `field_0` と `field_1` になります。Python のビルドは `bundle_fields=2`、`field=0 shape=[48, 64, 3]`、`field=1 shape=[48, 64, 3]` を出力します。）この章のC++ソースコードをカスタムの `CMakeLists.txt` を使って独自のプロジェクトに組み込むには（追加のフォルダーは不要です）、ランディングページの[チュートリアルの実行方法](/tutorials#compile-a-copy-yourself)を参照してください。
+（C++ のビルドはフィールドを `port_name`、なければ `stream_label`、それもなければ位置で表示します。上の行は GStreamer バックエンド（`simaai::neat::set_backend(simaai::neat::RunBackend::GStreamer)`）の出力です。既定である Dataflow バックエンドでは、ラベルが `field_0` と `field_1` になります。Python のビルドは `bundle_fields=2`、`field=0 shape=[48, 64, 3]`、`field=1 shape=[48, 64, 3]` を出力します。）この章のC++ソースコードをカスタムの `CMakeLists.txt` を使って独自のプロジェクトに組み込むには（追加のフォルダーは不要です）、ランディングページの[チュートリアルの実行方法](/tutorials#compile-a-copy-yourself)を参照してください。
 
 ## In Practice
 

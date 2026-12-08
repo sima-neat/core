@@ -567,16 +567,16 @@ auto classes = run.pull(std::chrono::milliseconds(-1));
 using namespace std::chrono_literals;
 
 simaai::neat::Graph graph;
-auto image = graph.input("image");      // 첫 번째 push가 형태를 정합니다
+auto image = graph.input("image");      // the first push sets its shape
 graph.output("out", image);
 auto run = graph.build();
 
 run.push("image", {image_tensor});
-auto result = run.pull("out", 100ms);   // Ok, Timeout, Closed 또는 Error
+auto result = run.pull("out", 100ms);   // Ok, Timeout, Closed, or Error
 if (result) {
   const auto& stamp = result->front().stamp();  // stream_name, seq, frame_id, source_time
 } else if (result.status() == simaai::neat::PullStatus::Closed) {
-  // 입력이 닫혔고 모든 출력을 pull했습니다
+  // the input was closed and every output was pulled
 }
 ```
 
@@ -594,16 +594,16 @@ Python에서는 같은 동사가 Python 리스트를 받고 반환합니다.
 import pyneat as pn
 
 graph = pn.Graph()
-image = graph.input("image")              # 첫 번째 push가 형태를 정합니다
+image = graph.input("image")              # the first push sets its shape
 graph.output("out", image)
 run = graph.build()
 
-run.push("image", [image_tensor])         # 항목 하나. 첫 번째 텐서의 스탬프가 제안됩니다
-result = run.pull_result("out", 100)      # PullResult: Ok, Timeout, Closed 또는 Error
+run.push("image", [image_tensor])         # one item; its first tensor's stamp is proposed
+result = run.pull_result("out", 100)      # a PullResult: Ok, Timeout, Closed, or Error
 if result:
-    stamp = result.value()[0].stamp       # 고정된 Stamp: stream_name, seq, frame_id, ...
+    stamp = result.value()[0].stamp       # a frozen Stamp: stream_name, seq, frame_id, ...
 elif result.status == pn.PullStatus.Closed:
-    pass                                  # 입력이 닫혔고 모든 출력을 pull했습니다
+    pass                                  # the input was closed and every output was pulled
 else:
     print(result.error.code, result.error.message)
 ```
@@ -612,7 +612,7 @@ else:
 - `run.push(...)`, `run.try_push(...)`, `run([tensor])`는 C++와 마찬가지로 리스트를 받으며, 단일 Tensor는 거부됩니다.
 - `run.on_output("out", callback)`은 `Run`이 소유한 스레드에서 GIL을 잡은 상태로 각 항목의 리스트를 넘겨 `callback(tensors)`를 호출합니다. `run.stop()`, `run.close()`, 그리고 `Run`에 대한 마지막 참조를 버리는 동작은 진행 중인 콜백을 기다리는 동안 GIL을 해제합니다. 콜백이 예외를 일으키면 전달이 끝나고, 예외는 `sys.unraisablehook`으로 보고되며 `run.last_error()`가 이를 알려 줍니다. 프로세스는 계속 실행됩니다.
 - `run.alloc("points")`는 상한 형태의 쓰기 가능한 Tensor를 반환합니다. `tensor.copy_from(array)`로 채운 다음 `run.push("points", [tensor])`로 push하십시오. 이것이 커밋입니다.
-- `pn.Tensor.record([a, b])`, `tensor.with_stamp(pn.Stamp(frame_id=7))`, `tensor["0"]`, `tensor[0]`, `tensor.fields()`, `tensor.leaves()`는 C++ 레코드 접근자와 같으며, `pn.to_tensor(sample)`과 `pn.to_sample(tensor)`는 투영입니다. `RunOptions.backend`는 `pn.RunBackend.Auto`, `GStreamer`, `Dataflow`를 받습니다.
+- `pn.Tensor.record([a, b])`, `tensor.with_stamp(pn.Stamp(frame_id=7))`, `tensor["0"]`, `tensor[0]`, `tensor.fields()`, `tensor.leaves()`는 C++ 레코드 접근자와 같으며, `pn.to_tensor(sample)`과 `pn.to_sample(tensor)`는 투영입니다. `pn.set_backend(pn.RunBackend.GStreamer)`(또는 `Dataflow`)는 프로그램이 첫 번째 Model을 생성하거나 첫 번째 Graph를 빌드하기 전에 호출하면 프로세스의 백엔드를 선택하며, `pn.backend()`는 이를 읽습니다.
 
 ## 실시간으로 조각들을 연결합니다.
 

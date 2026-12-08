@@ -541,16 +541,16 @@ auto classes = run.pull(std::chrono::milliseconds(-1));
 using namespace std::chrono_literals;
 
 simaai::neat::Graph graph;
-auto image = graph.input("image");      // 最初の push で形状が決まります
+auto image = graph.input("image");      // the first push sets its shape
 graph.output("out", image);
 auto run = graph.build();
 
 run.push("image", {image_tensor});
-auto result = run.pull("out", 100ms);   // Ok、Timeout、Closed、または Error
+auto result = run.pull("out", 100ms);   // Ok, Timeout, Closed, or Error
 if (result) {
-  const auto& stamp = result->front().stamp();  // stream_name、seq、frame_id、source_time
+  const auto& stamp = result->front().stamp();  // stream_name, seq, frame_id, source_time
 } else if (result.status() == simaai::neat::PullStatus::Closed) {
-  // 入力が閉じられ、すべての出力が pull されました
+  // the input was closed and every output was pulled
 }
 ```
 
@@ -568,16 +568,16 @@ Python では、同じ動詞が Python のリストを受け取り、返しま�
 import pyneat as pn
 
 graph = pn.Graph()
-image = graph.input("image")              # 最初の push が形状を決めます
+image = graph.input("image")              # the first push sets its shape
 graph.output("out", image)
 run = graph.build()
 
-run.push("image", [image_tensor])         # 1 つの項目。最初のテンソルのスタンプが提案されます
-result = run.pull_result("out", 100)      # PullResult：Ok、Timeout、Closed、または Error
+run.push("image", [image_tensor])         # one item; its first tensor's stamp is proposed
+result = run.pull_result("out", 100)      # a PullResult: Ok, Timeout, Closed, or Error
 if result:
-    stamp = result.value()[0].stamp       # 凍結された Stamp：stream_name、seq、frame_id など
+    stamp = result.value()[0].stamp       # a frozen Stamp: stream_name, seq, frame_id, ...
 elif result.status == pn.PullStatus.Closed:
-    pass                                  # 入力が閉じられ、すべての出力を pull しました
+    pass                                  # the input was closed and every output was pulled
 else:
     print(result.error.code, result.error.message)
 ```
@@ -586,7 +586,7 @@ else:
 - `run.push(...)`、`run.try_push(...)`、`run([tensor])` は C++ と同様にリストを受け取り、単一の Tensor は拒否されます。
 - `run.on_output("out", callback)` は `Run` が所有するスレッド上で、GIL を保持したまま各項目のリストを渡して `callback(tensors)` を呼び出します。`run.stop()`、`run.close()`、および `Run` への最後の参照の破棄は、実行中のコールバックを待つ間 GIL を解放します。コールバックが例外を送出すると配信は終了し、例外は `sys.unraisablehook` で報告され、`run.last_error()` がそれを示します。プロセスは動作し続けます。
 - `run.alloc("points")` は上限の形状の書き込み可能な Tensor を返します。`tensor.copy_from(array)` で埋めてから、`run.push("points", [tensor])` で push してください。これがコミットです。
-- `pn.Tensor.record([a, b])`、`tensor.with_stamp(pn.Stamp(frame_id=7))`、`tensor["0"]`、`tensor[0]`、`tensor.fields()`、`tensor.leaves()` は C++ のレコードアクセサーに対応し、`pn.to_tensor(sample)` と `pn.to_sample(tensor)` は射影です。`RunOptions.backend` には `pn.RunBackend.Auto`、`GStreamer`、`Dataflow` を指定します。
+- `pn.Tensor.record([a, b])`、`tensor.with_stamp(pn.Stamp(frame_id=7))`、`tensor["0"]`、`tensor[0]`、`tensor.fields()`、`tensor.leaves()` は C++ のレコードアクセサーに対応し、`pn.to_tensor(sample)` と `pn.to_sample(tensor)` は射影です。`pn.set_backend(pn.RunBackend.GStreamer)`（または `Dataflow`）は、プログラムが最初の Model を構築するか最初の Graph をビルドする前に呼び出すと、プロセスのバックエンドを選択します。`pn.backend()` はそれを読み取ります。
 
 ## ライブフラグメントを接続する
 

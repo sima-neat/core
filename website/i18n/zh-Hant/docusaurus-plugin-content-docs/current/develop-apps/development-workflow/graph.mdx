@@ -560,16 +560,16 @@ auto classes = run.pull(std::chrono::milliseconds(-1));
 using namespace std::chrono_literals;
 
 simaai::neat::Graph graph;
-auto image = graph.input("image");      // 第一次 push 決定其形狀
+auto image = graph.input("image");      // the first push sets its shape
 graph.output("out", image);
 auto run = graph.build();
 
 run.push("image", {image_tensor});
-auto result = run.pull("out", 100ms);   // Ok、Timeout、Closed 或 Error
+auto result = run.pull("out", 100ms);   // Ok, Timeout, Closed, or Error
 if (result) {
-  const auto& stamp = result->front().stamp();  // stream_name、seq、frame_id、source_time
+  const auto& stamp = result->front().stamp();  // stream_name, seq, frame_id, source_time
 } else if (result.status() == simaai::neat::PullStatus::Closed) {
-  // 輸入已關閉，且所有輸出都已 pull
+  // the input was closed and every output was pulled
 }
 ```
 
@@ -587,16 +587,16 @@ if (result) {
 import pyneat as pn
 
 graph = pn.Graph()
-image = graph.input("image")              # 第一次 push 決定其形狀
+image = graph.input("image")              # the first push sets its shape
 graph.output("out", image)
 run = graph.build()
 
-run.push("image", [image_tensor])         # 一個項目；提議第一個張量的戳記
-result = run.pull_result("out", 100)      # PullResult：Ok、Timeout、Closed 或 Error
+run.push("image", [image_tensor])         # one item; its first tensor's stamp is proposed
+result = run.pull_result("out", 100)      # a PullResult: Ok, Timeout, Closed, or Error
 if result:
-    stamp = result.value()[0].stamp       # 凍結的 Stamp：stream_name、seq、frame_id 等
+    stamp = result.value()[0].stamp       # a frozen Stamp: stream_name, seq, frame_id, ...
 elif result.status == pn.PullStatus.Closed:
-    pass                                  # 輸入已關閉，且所有輸出都已 pull
+    pass                                  # the input was closed and every output was pulled
 else:
     print(result.error.code, result.error.message)
 ```
@@ -605,7 +605,7 @@ else:
 - `run.push(...)`、`run.try_push(...)` 與 `run([tensor])` 與 C++ 一樣接受清單；單一 Tensor 會被拒絕。
 - `run.on_output("out", callback)` 會在 `Run` 擁有的執行緒上，於持有 GIL 的情況下以每個項目的清單呼叫 `callback(tensors)`。`run.stop()`、`run.close()`，以及捨棄對 `Run` 的最後一個參照，都會在等待進行中的回呼時釋放 GIL。若回呼擲出例外，傳遞即結束，例外會透過 `sys.unraisablehook` 回報，且 `run.last_error()` 會指出它；處理程序會繼續執行。
 - `run.alloc("points")` 會傳回上限形狀的可寫入 Tensor；先以 `tensor.copy_from(array)` 填入，再以 `run.push("points", [tensor])` push，這就是它的提交。
-- `pn.Tensor.record([a, b])`、`tensor.with_stamp(pn.Stamp(frame_id=7))`、`tensor["0"]`、`tensor[0]`、`tensor.fields()` 與 `tensor.leaves()` 對應 C++ 的記錄存取子；`pn.to_tensor(sample)` 與 `pn.to_sample(tensor)` 是投影。`RunOptions.backend` 可設為 `pn.RunBackend.Auto`、`GStreamer` 或 `Dataflow`。
+- `pn.Tensor.record([a, b])`、`tensor.with_stamp(pn.Stamp(frame_id=7))`、`tensor["0"]`、`tensor[0]`、`tensor.fields()` 與 `tensor.leaves()` 對應 C++ 的記錄存取子；`pn.to_tensor(sample)` 與 `pn.to_sample(tensor)` 是投影。`pn.set_backend(pn.RunBackend.GStreamer)`（或 `Dataflow`）須在程式建構第一個 Model 或建置第一個 Graph 之前呼叫，用於選擇處理程序的後端；`pn.backend()` 可讀取它。
 
 ## 連接即時片段
 

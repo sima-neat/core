@@ -79,7 +79,7 @@ bundle_fields=2
 [OK] 010_feed_multi_input_model
 ```
 
-（C++ 建置會以欄位的 `port_name` 標示欄位，若無則用 `stream_label`，再無則用位置，因此在 `SIMA_NEAT_BACKEND=dataflow` 下標籤會是 `field_0` 與 `field_1`。Python 建置會輸出 `bundle_fields=2`、`field=0 shape=[48, 64, 3]` 與 `field=1 shape=[48, 64, 3]`。）若要將本章的 C++ 原始碼整合到您自己的專案中，並使用自訂的 `CMakeLists.txt`（不需要額外的資料夾），請參閱登陸頁面上的 [如何執行教學](/tutorials#compile-a-copy-yourself)。
+（C++ 建置會以欄位的 `port_name` 標示欄位，若無則用 `stream_label`，再無則用位置。上方各行是 GStreamer 後端（`simaai::neat::set_backend(simaai::neat::RunBackend::GStreamer)`）的輸出；在預設的 Dataflow 後端上，標籤會是 `field_0` 與 `field_1`。Python 建置會輸出 `bundle_fields=2`、`field=0 shape=[48, 64, 3]` 與 `field=1 shape=[48, 64, 3]`。）若要將本章的 C++ 原始碼整合到您自己的專案中，並使用自訂的 `CMakeLists.txt`（不需要額外的資料夾），請參閱登陸頁面上的 [如何執行教學](/tutorials#compile-a-copy-yourself)。
 
 ## In Practice
 

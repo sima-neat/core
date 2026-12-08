@@ -545,23 +545,23 @@ auto classes = run.pull(std::chrono::milliseconds(-1));
 using namespace std::chrono_literals;
 
 simaai::neat::Graph graph;
-auto image = graph.input("image");      // форму визначає перший push
+auto image = graph.input("image");      // the first push sets its shape
 graph.output("out", image);
 auto run = graph.build();
 
 run.push("image", {image_tensor});
-auto result = run.pull("out", 100ms);   // Ok, Timeout, Closed або Error
+auto result = run.pull("out", 100ms);   // Ok, Timeout, Closed, or Error
 if (result) {
   const auto& stamp = result->front().stamp();  // stream_name, seq, frame_id, source_time
 } else if (result.status() == simaai::neat::PullStatus::Closed) {
-  // вхід закрито, і всі виходи отримано через pull
+  // the input was closed and every output was pulled
 }
 ```
 
 - `graph.input("points", {-1, 4}, simaai::neat::TensorDType::Float32, {256, 4})` оголошує тензорний вхід: `-1` позначає динамічну вісь, а останній аргумент задає її межу. Push поза оголошенням завершується помилкою `misconfig.input_shape`. `run.alloc("points")` повертає доступний для запису Tensor граничної форми; push цього тензора одного в списку, `run.push("points", {tensor})`, є його фіксацією і виконується лише один раз.
 - Список є одним елементом. Штамп його першого тензора пропонує `stream_name`, `frame_id`, `source_time` і `flags` елемента (`tensor.with_stamp(stamp)`); `seq` і `publish_time` записує середовище виконання.
 - Список із кількох тензорів, `run.push({a, b})`, є позиційним записом. Отриманий через pull список містить його тензори по порядку, і кожен несе штамп елемента.
-- Не змінюйте байти надісланого тензора, поки будь-який `Tensor` спільно використовує його сховище. `push` і `try_push` можуть утримувати сховище тензора замість копіювання: середовище Dataflow утримує його, доки елемент не буде отримано, і повертає саме це сховище з `pull`, а GStreamer копіює його пізніше у своєму потоці введення. Щоб повторно використати буфер одразу після повернення `push`, встановіть `RunOptions::advanced.copy_input = true`, що копіює під час `push`.
+- Не змінюйте байти надісланого тензора, поки будь-який `Tensor` спільно використовує його сховище. `push` і `try_push` можуть утримувати сховище тензора замість копіювання: середовище Dataflow утримує його, доки елемент не буде отримано, і повертає саме це сховище з `pull`, а GStreamer копіює його пізніше у своєму потоці введення. Щоб повторно використати буфер одразу після повернення `push`, встановіть `RunOptions::advanced.copy_input = true`, що копіює під час push.
 - `run.on_output("out", callback)` передає кожен вихідний елемент як `TensorList` у функцію зворотного виклику в потоці, яким володіє `Run`, замість `pull`. `run({tensor})` виконує push і чекає на вихід.
 - Перевантаження pull з цілочисельним тайм-аутом, що повертають `std::optional<Sample>`, — `pull(100)` і `pull("out", 100)` — застаріли, як і `pull_tensors`, `pull_samples` та push-форми з `cv::Mat`; кожне з них попереджає один раз за процес. `pull(100, sample)` і `pull("out", 100, sample)` заповнюють `Sample` і залишаються: це шлях до його метаданих.
 - `pipeline/Graph.h` більше не потребує заголовків GStreamer. Він і далі включає `<gst/gst.h>`, якщо перед ним не визначено `SIMA_NEAT_GRAPH_NO_GSTREAMER`; наступний випуск прибере це включення, тож там, де ви використовуєте GStreamer, включайте `<gst/gst.h>` самостійно.
@@ -572,16 +572,16 @@ if (result) {
 import pyneat as pn
 
 graph = pn.Graph()
-image = graph.input("image")              # перший push задає його форму
+image = graph.input("image")              # the first push sets its shape
 graph.output("out", image)
 run = graph.build()
 
-run.push("image", [image_tensor])         # один елемент; пропонується штамп першого тензора
-result = run.pull_result("out", 100)      # PullResult: Ok, Timeout, Closed або Error
+run.push("image", [image_tensor])         # one item; its first tensor's stamp is proposed
+result = run.pull_result("out", 100)      # a PullResult: Ok, Timeout, Closed, or Error
 if result:
-    stamp = result.value()[0].stamp       # незмінний Stamp: stream_name, seq, frame_id, ...
+    stamp = result.value()[0].stamp       # a frozen Stamp: stream_name, seq, frame_id, ...
 elif result.status == pn.PullStatus.Closed:
-    pass                                  # вхід закрито, і всі виходи отримано через pull
+    pass                                  # the input was closed and every output was pulled
 else:
     print(result.error.code, result.error.message)
 ```
@@ -590,7 +590,7 @@ else:
 - `run.push(...)`, `run.try_push(...)` і `run([tensor])` приймають список, як у C++; окремий Tensor відхиляється.
 - `run.on_output("out", callback)` викликає `callback(tensors)` зі списком кожного елемента в потоці, яким володіє `Run`, утримуючи GIL. `run.stop()`, `run.close()` і відпускання останнього посилання на `Run` звільняють GIL, поки чекають на колбек, що виконується. Якщо колбек кидає виняток, доставка завершується, виняток повідомляється через `sys.unraisablehook`, а `run.last_error()` його називає; процес продовжує працювати.
 - `run.alloc("points")` повертає Tensor межової форми, доступний для запису; заповніть його через `tensor.copy_from(array)`, а потім передайте через `run.push("points", [tensor])`: це його фіксація.
-- `pn.Tensor.record([a, b])`, `tensor.with_stamp(pn.Stamp(frame_id=7))`, `tensor["0"]`, `tensor[0]`, `tensor.fields()` і `tensor.leaves()` відповідають засобам доступу до записів у C++; `pn.to_tensor(sample)` і `pn.to_sample(tensor)` є проєкцією. `RunOptions.backend` приймає `pn.RunBackend.Auto`, `GStreamer` або `Dataflow`.
+- `pn.Tensor.record([a, b])`, `tensor.with_stamp(pn.Stamp(frame_id=7))`, `tensor["0"]`, `tensor[0]`, `tensor.fields()` і `tensor.leaves()` відповідають засобам доступу до записів у C++; `pn.to_tensor(sample)` і `pn.to_sample(tensor)` є проєкцією. `pn.set_backend(pn.RunBackend.GStreamer)` (або `Dataflow`), викликаний до того, як програма створить свій перший Model або збере свій перший Graph, обирає бекенд процесу; `pn.backend()` його зчитує.
 
 ## З’єднання фрагментів реального часу
 
