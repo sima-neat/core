@@ -19,6 +19,7 @@
 #include "pipeline/NeatError.h"
 #include "gst/internal/GstLaunchBindings.h"
 #include "pipeline/internal/BuildTiming.h"
+#include "pipeline/internal/GstDiagnosticsUtil.h"
 #include "pipeline/internal/GstErrorNormalizer.h"
 #include "pipeline/internal/SegmentBuildPlan.h"
 #include "pipeline/internal/UxLogging.h"
@@ -346,6 +347,32 @@ void debug_dump_neatdecoder_elements(GstElement* pipeline, GstState target, cons
   }
 }
 
+// One-shot probe on each neatdecoder's output: its first frame clears a decoder pool stall (#1562).
+void watch_decoder_output(GstElement* pipeline) {
+  GstIterator* it = gst_bin_iterate_recurse(GST_BIN(pipeline));
+  if (!it)
+    return;
+  GValue item = G_VALUE_INIT;
+  while (gst_iterator_next(it, &item) == GST_ITERATOR_OK) {
+    GstElement* element = GST_ELEMENT(g_value_get_object(&item));
+    if (GstPad* src = gst_element_is_neatdecoder(element)
+                          ? gst_element_get_static_pad(element, "src")
+                          : nullptr) {
+      gst_pad_add_probe(
+          src, GST_PAD_PROBE_TYPE_BUFFER,
+          +[](GstPad*, GstPadProbeInfo*, gpointer pipeline) {
+            pipeline_internal::note_decoder_output(GST_ELEMENT(pipeline));
+            return GST_PAD_PROBE_REMOVE;
+          },
+          pipeline, nullptr);
+      gst_object_unref(src);
+    }
+    g_value_reset(&item);
+  }
+  g_value_unset(&item);
+  gst_iterator_free(it);
+}
+
 } // namespace
 
 void set_state_or_throw(GstElement* pipeline, GstState target, const char* where,
@@ -356,6 +383,8 @@ void set_state_or_throw(GstElement* pipeline, GstState target, const char* where
                                              std::string(where) + ": pipeline is null");
   }
   debug_dump_neatdecoder_elements(pipeline, target, where);
+  if (target == GST_STATE_PLAYING && GST_IS_BIN(pipeline))
+    watch_decoder_output(pipeline);
 
   while (true) {
     const int timeout_ms = resolve_state_change_timeout_ms(where);

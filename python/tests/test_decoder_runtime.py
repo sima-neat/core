@@ -110,19 +110,21 @@ def test_sima_decode_num_buffers_below_stream_need_fails_with_option_error(tmp_p
   clip = tmp_path / "h264_720p_level52.h264"
   clip.write_bytes(_with_h264_level(fixture.read_bytes(), 52))
 
-  def decode(num_buffers):
+  def decode(num_buffers, stream=clip, frames_wanted=30, downstream=None):
     options = pyneat.SimaDecodeOptions()
     options.type = pyneat.SimaDecodeType.H264
     options.num_buffers = num_buffers
     graph = pyneat.Graph("dpb")
-    graph.add(pyneat.nodes.file_input(str(clip)))
+    graph.add(pyneat.nodes.file_input(str(stream)))
     graph.add(pyneat.nodes.h264_parse())
     graph.add(pyneat.nodes.sima_decode(options))
+    if downstream:
+      graph.add(pyneat.nodes.custom(downstream))
     graph.add(pyneat.nodes.output("out"))
     run = graph.build()
     frames = 0
     try:
-      while frames < 30 and run.pull(timeout_ms=6000) is not None:
+      while frames < frames_wanted and run.pull(timeout_ms=6000) is not None:
         frames += 1
       return frames, run.last_error()
     finally:
@@ -139,3 +141,10 @@ def test_sima_decode_num_buffers_below_stream_need_fails_with_option_error(tmp_p
   assert "[misconfig.option_out_of_range]" in error, error
   assert "num_buffers" in error and "1280x720" in error, error
   assert "No decoded frame for" in error, error
+
+  # The level 3.1 stream decodes with 8 buffers although the decoder warns. A stage after the
+  # decoder that holds the first frame longer than the 3 s stall window must not turn that warning
+  # into an error: the decoder did produce the frame.
+  frames, error = decode(8, stream=fixture, frames_wanted=1,
+                         downstream="identity sleep-time=4000000")
+  assert frames == 1 and not error, (frames, error)

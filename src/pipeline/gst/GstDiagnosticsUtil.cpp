@@ -954,6 +954,10 @@ void note_appsink_delivered(GstElement* pipeline) {
     mark_appsink_delivered(pipeline);
 }
 
+void note_decoder_output(GstElement* pipeline) {
+  note_appsink_delivered(pipeline);
+}
+
 void throw_if_decoder_pool_stalled(GstElement* pipeline, const std::shared_ptr<DiagCtx>& diag,
                                    const char* where) {
   if (!pipeline)
