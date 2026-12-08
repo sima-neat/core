@@ -11,17 +11,15 @@
 #error "Internal header. Not part of the public API."
 #endif
 
+#include "contracts/ConfigurationError.h"
 #include "nodes/groups/HttpMjpegDecodedInput.h"
 #include "nodes/groups/RtspDecodedInput.h"
 #include "nodes/groups/VideoInputGroup.h"
 #include "nodes/sima/SimaDecode.h"
-#include "pipeline/ErrorCodes.h"
-#include "pipeline/NeatError.h"
 
 #include <cstddef>
 #include <string>
 #include <string_view>
-#include <utility>
 #include <vector>
 
 namespace simaai::neat::nodes::groups {
@@ -91,10 +89,7 @@ inline void require_producible_tail_caps(const TailCapsRequest& request,
   };
   const std::string note =
       std::string(wording.lead) + join(fields, ", ") + "; " + join(remedies, "; ");
-  GraphReport rep;
-  rep.error_code = error_codes::kCaps;
-  rep.repro_note = note;
-  throw NeatError("[" + std::string(error_codes::kCaps) + "] " + note, std::move(rep));
+  contracts::throw_invalid_caps(note);
 }
 
 } // namespace internal
