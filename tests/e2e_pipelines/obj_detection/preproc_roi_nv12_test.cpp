@@ -164,6 +164,11 @@ int main(int argc, char** argv) {
       opt.preprocess.kind = simaai::neat::InputKind::Image;
       opt.preprocess.enable = simaai::neat::AutoFlag::On;
       opt.preprocess.normalize.enable = simaai::neat::AutoFlag::On;
+      // The model's own 640x640 letterbox, run by Core's resize so that the pad value reaches it
+      // (left on Auto, the resize resolves Off and the package's letterbox pads with 0).
+      opt.preprocess.resize.enable = simaai::neat::AutoFlag::On;
+      opt.preprocess.resize.width = 640;
+      opt.preprocess.resize.height = 640;
       opt.preprocess.resize.pad_value = kPad;
       opt.preprocess.color_convert.input_format = format;
       return simaai::neat::Model(tar_gz, opt);
