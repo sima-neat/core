@@ -521,10 +521,10 @@ std::vector<Segment> resolve_segments(const std::vector<Segment>* required_segme
 }
 
 std::uint64_t target_flags_from_device(const Device& target) {
-  if (target.type == DeviceType::SIMA_CVU) {
+  if (target.type == DeviceType::DSP) {
     return static_cast<std::uint64_t>(GST_SIMAAI_MEMORY_TARGET_EV74);
   }
-  if (target.type == DeviceType::SIMA_MLA) {
+  if (target.type == DeviceType::MLA) {
     switch (target.id) {
     case 0:
       return static_cast<std::uint64_t>(GST_SIMAAI_MEMORY_TARGET_DMS0);
@@ -686,7 +686,7 @@ Tensor transfer_to_driver_dmabuf(const Tensor& src, const Device& target,
   using OwnedSample = std::unique_ptr<GstSample, decltype(&gst_sample_unref)>;
 
   const std::size_t allocation_bytes = segment_total_bytes(segments);
-  const HeapKind heap = target.type == DeviceType::SIMA_MLA ? HeapKind::MlaDms : HeapKind::Cma;
+  const HeapKind heap = target.type == DeviceType::MLA ? HeapKind::MlaDms : HeapKind::Cma;
   Error error;
   OwnedBuffer dst(acquire_transfer_buffer(heap, allocation_bytes, &error), gst_buffer_unref);
   if (!dst) {

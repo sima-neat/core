@@ -468,7 +468,7 @@ proposal 그룹을 유지합니다. Core는 폐기된 objectdecode 플러그인�
 
 A65는 실행 타깃이지 GStreamer 메모리 도메인이 아닙니다. 플러그인은 계속 DMA-BUF
 캐리어를 가져옵니다. 직접 텐서 입력은 예를 들어
-`Tensor::from_vector(values, shape, TensorMemory::EV74)` 같은 공유 CMA 할당을
+`Tensor::from_vector(values, shape, TensorMemory::DSP)` 같은 공유 CMA 할당을
 사용하며, 선택된 실행 객체는 계속 A65에서 실행됩니다.
 
 ---
