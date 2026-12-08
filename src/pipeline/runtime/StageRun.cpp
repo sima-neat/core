@@ -1641,8 +1641,14 @@ simaai::neat::Tensor make_cpu_packed_preproc_source_batch_tensor(
   tensor.device = {simaai::neat::DeviceType::CPU, 0};
   tensor.byte_offset = 0;
   tensor.read_only = true;
-  tensor.semantic.image =
-      simaai::neat::ImageSpec{image_pixel_format_from_preproc_format(fmt), std::string{}};
+  // An NV12 batch stays plain UInt8 bytes here: a tensor tagged NV12 is copied as one NV12 image
+  // through its Y/UV planes (Tensor::copy_nv12_contiguous_to), and these N frames of luma and UV
+  // rows have none. The device tensor gets the NV12 tag together with its planes after the
+  // transfer (make_device_packed_preproc_source_batch_tensor).
+  if (!geom.nv12) {
+    tensor.semantic.image =
+        simaai::neat::ImageSpec{image_pixel_format_from_preproc_format(fmt), std::string{}};
+  }
   tensor.semantic.preprocess = runtime_meta;
   return tensor;
 }
@@ -1660,9 +1666,9 @@ make_device_packed_preproc_source_batch_tensor(const std::vector<cv::Mat>& input
   std::vector<Segment> segments{{"ifm0", device_bytes}};
   simaai::neat::Tensor device = pipeline_internal::transfer_to_device(
       cpu, simaai::neat::Device{simaai::neat::DeviceType::SIMA_CVU, 0}, &segments);
-  if (cpu.semantic.image && cpu.semantic.image->format == ImageSpec::PixelFormat::NV12) {
-    // Describe the first frame as an NV12 image (Y, then interleaved UV). The
-    // storage keeps every frame at the same pitch; the ROI metadata's source
+  if (upper_copy(src_opt.format.str()) == "NV12") {
+    // Describe the first frame as an NV12 image (Y, then interleaved UV), its tag and its planes
+    // together. The storage keeps every frame at the same pitch; the ROI metadata's source
     // batch size tells Preproc how many frames it holds.
     const int64_t height = cpu.shape[1] / 3 * 2, width = cpu.shape[2];
     simaai::neat::Plane y;
@@ -1680,6 +1686,7 @@ make_device_packed_preproc_source_batch_tensor(const std::vector<cv::Mat>& input
     device.axis_semantics = {simaai::neat::TensorAxisSemantic::H,
                              simaai::neat::TensorAxisSemantic::W};
     device.planes = {y, uv};
+    device.semantic.image = ImageSpec{ImageSpec::PixelFormat::NV12, std::string{}};
   }
   device.semantic.preprocess = runtime_meta;
   if (GstBuffer* buf = tensor_holder_buffer(device)) {

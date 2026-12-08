@@ -21,6 +21,9 @@ Tensor make_cpu_packed_preproc_source_batch_for_stage(const std::vector<cv::Mat>
 void validate_preproc_roi_list_request_for_stage(const std::vector<cv::Mat>& inputs,
                                                  const std::vector<PreprocessRoi>& rois);
 } // namespace simaai::neat::stages::internal
+namespace simaai::neat::pipeline_internal {
+Tensor transfer_to_cpu(const Tensor& src); // pipeline/internal/TensorTransfer.h
+} // namespace simaai::neat::pipeline_internal
 
 namespace {
 
@@ -172,9 +175,28 @@ RUN_TEST("unit_preprocess_roi_batch_pack_test", ([] {
            require(nv12.shape == std::vector<int64_t>({2, 6, 4, 1}) &&
                        nv12.strides_bytes == std::vector<int64_t>({24, 4, 1, 1}),
                    "NV12 source batch must keep each frame's luma and UV rows at one pitch");
-           require(nv12.semantic.image.has_value() &&
-                       nv12.semantic.image->format == simaai::neat::ImageSpec::PixelFormat::NV12,
-                   "NV12 source batch must keep its image format");
+           // Plain bytes on the CPU: the NV12 tag comes with the device tensor's planes.
+           require(!nv12.semantic.image.has_value(),
+                   "NV12 source batch must be plain UInt8 bytes until its planes are described");
+           {
+             // The transfer copies both frames whole (transfer_to_device and transfer_to_cpu share
+             // the copy): a batch tagged NV12 without planes threw "map_nv12_read: missing Y/UV
+             // planes" there, and an NV12 copy would have taken one frame.
+             const simaai::neat::Tensor copied =
+                 simaai::neat::pipeline_internal::transfer_to_cpu(nv12);
+             simaai::neat::Mapping copied_mapping = copied.storage->map(simaai::neat::MapMode::Read);
+             require(copied_mapping.data != nullptr && copied_mapping.size_bytes >= 48U,
+                     "NV12 source batch transfer must carry both frames (48 bytes)");
+             const auto* copied_bytes = static_cast<const std::uint8_t*>(copied_mapping.data);
+             const std::vector<cv::Mat> refs{nv0, nv1};
+             for (std::size_t n = 0; n < refs.size(); ++n)
+               for (int y = 0; y < 6; ++y)
+                 for (int x = 0; x < 4; ++x)
+                   require(copied_bytes[n * 24U + static_cast<std::size_t>(y) * 4U +
+                                        static_cast<std::size_t>(x)] ==
+                               refs[n].ptr<std::uint8_t>(y)[x],
+                           "NV12 source batch transfer byte mismatch");
+           }
            {
              simaai::neat::Mapping nv12_mapping = nv12.storage->map(simaai::neat::MapMode::Read);
              require(nv12_mapping.data != nullptr && nv12_mapping.size_bytes >= 48U,
