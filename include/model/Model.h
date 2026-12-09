@@ -840,7 +840,7 @@ public:
   BenchmarkReport benchmark(bool include_plugin_latency);
 
 private:
-  Model(const std::string& model_path, const Options& opt, bool warn_deprecated_resize_sampler);
+  Model(const std::string& model_path, const Options& opt, bool native_preprocess_options);
   Runner build_with_model_options(const simaai::neat::TensorList& inputs,
                                   const Model::RouteOptions& opt,
                                   const simaai::neat::RunOptions& run_opt,

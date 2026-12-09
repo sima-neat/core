@@ -14,7 +14,7 @@ SiMa.ai Neat Library のリリースノート。
 - C++ と PyNeat の `RunAdvancedOptions::prepare_output_cpu_visible` は非推奨になり、1.0 で削除されます。このフィールドは設定しないでください。出力テンソルのマッピング時に、Core が CPU からのアクセスに必要な同期を行います。
 - C++ と PyNeat では、モデル前処理の量子化とタイル形状を上書きするオプションは非推奨になり、1.0 で削除されます。モデルパッケージの値を使用してください。
 - C++ と PyNeat のモデル前処理オプション `layout_convert` と `transforms` は非推奨になり、1.0 で削除されます。モデルが要求するレイアウトで入力を渡してください。リサイズ、色変換、正規化はそれぞれ直接設定してください。
-- モデルのリサイズ、色変換、正規化の `enable` フラグは非推奨になり、1.0 で削除されます。各処理を直接設定してください。
+- モデルの `color_convert.enable` と `normalize.enable` は 0.7 で非推奨となり、1.0 で削除されます。色形式と正規化の統計値を直接設定するか、プリセットを使用してください。ネイティブ Core と PCIe で[既定のレターボックスリサイズ](/reference/nodes/preproc)を指定するには、`resize.enable = On` を設定します。
 - モデルオプションの `preprocess.resize.width` と `preprocess.resize.height` は 0.7 で非推奨になり、1.0 で削除されます。 Core はコンパイル済みモデルからリサイズ先の解像度を自動的に取得します。
 - ネイティブのモデルオプション `preprocess.resize.scaling_type` は 0.7 で非推奨になり、1.0 で削除されます。リサンプリングには型付きの `preprocess.resize.interpolation` を使用してください。従来の `NO_SCALING` は 0.7 でも動作します。PCIe ホストのモデルでは `resize.scaling_type` を使用します。
 

@@ -1,10 +1,35 @@
 import os
+import sys
+import warnings
 
 import numpy as np
 import pytest
 
 import pyneatpcie as pcie
 
+
+def test_preprocess_deprecation_at_assignment():
+  with warnings.catch_warnings(record=True) as seen:
+    warnings.simplefilter("always")
+    p = pcie.ModelOptions().preprocess
+    p.resize.enable = pcie.AutoFlag.On
+    assert p.resize.enable == pcie.AutoFlag.On
+    p.resize.scaling_type = "NEAREST"
+    assert not seen
+    for owner, field, value, option in [
+      (p.resize, "width", 224, "resize.width"),
+      (p.resize, "height", 224, "resize.height"),
+      (p.color_convert, "enable", pcie.AutoFlag.On, "color_convert.enable"),
+      (p.normalize, "enable", pcie.AutoFlag.Off, "normalize.enable"),
+    ]:
+      seen.clear()
+      line = sys._getframe().f_lineno + 1
+      setattr(owner, field, value)
+      assert len(seen) == 1
+      warning = seen[0]
+      assert warning.category is DeprecationWarning
+      assert option in str(warning.message)
+      assert (warning.filename, warning.lineno) == (__file__, line)
 
 def test_genai_surface_without_hardware():
   from pyneatpcie import genai

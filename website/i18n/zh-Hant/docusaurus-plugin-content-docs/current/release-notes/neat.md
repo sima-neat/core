@@ -14,7 +14,7 @@ SiMa.ai Neat Library 的版本資訊。
 - C++ 和 PyNeat 的 `RunAdvancedOptions::prepare_output_cpu_visible` 已棄用，並將於 1.0 移除。請勿設定此欄位。Core 會在對應輸出張量時處理 CPU 存取所需的同步。
 - C++ 和 PyNeat 中用於覆寫模型前處理量化參數和圖塊形狀的選項已棄用，並將於 1.0 移除。請使用模型套件中的值。
 - C++ 和 PyNeat 的模型前處理選項 `layout_convert` 和 `transforms` 已棄用，並將於 1.0 移除。請以模型所需的配置提供輸入，並直接設定縮放、色彩轉換與正規化。
-- 模型的縮放、色彩轉換及正規化 `enable` 旗標已棄用，並將於 1.0 移除。請直接設定各項作業。
+- 模型的 `color_convert.enable` 和 `normalize.enable` 自 0.7 起已棄用，將於 1.0 移除。請直接設定色彩格式與正規化統計值，或使用預設組合。在原生 Core 和 PCIe 上，可用 `resize.enable = On` 要求[預設的等比例縮放與補邊](/reference/nodes/preproc)。
 - 模型選項 `preprocess.resize.width` 和 `preprocess.resize.height` 自 0.7 起棄用，並將於 1.0 移除。 Core 會從已編譯的模型自動判斷調整大小後的目標解析度。
 - 原生模型選項 `preprocess.resize.scaling_type` 自 0.7 起棄用，並將於 1.0 移除。重新取樣請使用具型別的 `preprocess.resize.interpolation`。舊版的 `NO_SCALING` 在 0.7 仍可使用。PCIe 主機模型使用 `resize.scaling_type`。
 

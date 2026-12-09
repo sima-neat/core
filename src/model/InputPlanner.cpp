@@ -35,8 +35,8 @@ bool layout_convert_explicit(const LayoutConvertSpec& spec) {
 
 bool resize_configured(const ResizeSpec& spec) {
   return spec.width > 0 || spec.height > 0 || spec.mode != ResizeMode::Letterbox ||
-         spec.pad_value != 114 || spec.scaling_type != "BILINEAR" || spec.interpolation ||
-         spec.shorter_side || spec.placement != LetterboxPlacement::Center;
+         spec.pad_value != 114 || upper_copy(spec.scaling_type) != "BILINEAR" ||
+         spec.interpolation || spec.shorter_side || spec.placement != LetterboxPlacement::Center;
 }
 
 bool color_formats_configured(const ColorConvertSpec& spec) {
@@ -802,9 +802,15 @@ PreprocessPlannerResult plan_preprocess(const Model::Options& options,
     else if (normalize_enabled)
       image_option = "preprocess.normalize";
   }
-  if (effective.kind == InputKind::Tensor && image_option)
-    throw std::invalid_argument(std::string(image_option) +
-                                " requires image input. Set preprocess.kind to Image or Auto.");
+  if (effective.kind == InputKind::Tensor && image_option) {
+    std::string message =
+        std::string(image_option) +
+        " requires image input. For pixels, use Image or Auto. For tensor input, keep Tensor "
+        "and remove the image option.";
+    if (layout_enabled)
+      message += " Reorder the tensor upstream only if its layout differs from the model input.";
+    throw std::invalid_argument(message);
+  }
   out.image_preprocess_requested =
       effective.kind == InputKind::Image || fixed_arithmetic || image_option != nullptr;
 

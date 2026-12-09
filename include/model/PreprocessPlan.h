@@ -100,7 +100,7 @@ enum class LetterboxPlacement {
 /// Resize / letterbox / crop parameters.
 /// @ingroup model
 struct ResizeSpec {
-  /// @deprecated Since 0.7. Set the resize policy directly. Removal is planned for 1.0.
+  /// Set On to resize to the model input dimensions, including with default letterbox settings.
   AutoFlag enable = AutoFlag::Auto;
   /// @deprecated Since 0.7. Leave at zero to use the compiled model's input width.
   int width = 0;

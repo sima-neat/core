@@ -1,6 +1,7 @@
 
 import importlib
 import socket
+import sys
 import warnings
 
 import numpy as np
@@ -157,6 +158,34 @@ def _assert_not_type_error(call):
   except Exception as exc:
     assert not isinstance(exc, TypeError), str(exc)
 
+
+def test_preprocess_deprecation_at_assignment():
+  with warnings.catch_warnings(record=True) as seen:
+    warnings.simplefilter("always")
+    p = pyneat.ModelOptions().preprocess
+    p.resize.enable = pyneat.AutoFlag.On
+    assert p.resize.enable == pyneat.AutoFlag.On
+    p.resize.interpolation = pyneat.ResizeInterpolation.Bilinear
+    assert not seen
+    for owner, field, value, option in [
+      (p.resize, "width", 224, "resize.width"),
+      (p.resize, "height", 224, "resize.height"),
+      (p.color_convert, "enable", pyneat.AutoFlag.On, "color_convert.enable"),
+      (p.normalize, "enable", pyneat.AutoFlag.Off, "normalize.enable"),
+      (p.resize, "scaling_type", "bilinear", "resize.scaling_type"),
+      (p.layout_convert, "perm", [0, 1, 2], "layout_convert"),
+      (p.quantize, "scale", 0.5, "quantize"),
+      (p.tessellate, "slice_shape", [1, 2, 3], "tessellate"),
+      (p, "transforms", [], "transforms"),
+    ]:
+      seen.clear()
+      line = sys._getframe().f_lineno + 1
+      setattr(owner, field, value)
+      assert len(seen) == 1
+      warning = seen[0]
+      assert warning.category is DeprecationWarning
+      assert option in str(warning.message)
+      assert (warning.filename, warning.lineno) == (__file__, line)
 
 def test_superpoint_named_options_surface():
   options = pyneat.BoxDecodeOptions(pyneat.BoxDecodeType.SuperPoint)

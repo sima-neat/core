@@ -390,6 +390,8 @@ void apply_preprocess_model_options(const nlohmann::json& preprocess, Model::Opt
         throw PciePipelineError("model_options", "preprocess.resize.enable must be a boolean");
       }
       resize.enable = enable->get<bool>() ? AutoFlag::On : AutoFlag::Off;
+    } else {
+      resize.enable = AutoFlag::On;
     }
     if (it->contains("mode"))
       resize.mode = parse_resize_mode(json_string_field(*it, "mode", "preprocess.resize"));
@@ -398,10 +400,6 @@ void apply_preprocess_model_options(const nlohmann::json& preprocess, Model::Opt
     }
     if (it->contains("scaling_type"))
       resize.scaling_type = json_string_field(*it, "scaling_type", "preprocess.resize");
-    // Older JSON can request a resize using only the default settings.
-    if (enable == it->end() && resize.mode == ResizeMode::Letterbox && resize.pad_value == 114 &&
-        resize.scaling_type == "BILINEAR")
-      resize.enable = AutoFlag::On;
   }
 
   if (const auto it = preprocess.find("color_convert"); it != preprocess.end()) {
@@ -415,6 +413,11 @@ void apply_preprocess_model_options(const nlohmann::json& preprocess, Model::Opt
                                 "preprocess.color_convert.enable must be a boolean");
       }
       color.enable = enable->get<bool>() ? AutoFlag::On : AutoFlag::Off;
+      std::cerr
+          << "[WARN] preprocess.color_convert.enable is deprecated in 0.7 and will be removed "
+             "in 1.0. Set the input and output color formats directly.\n";
+    } else {
+      color.enable = AutoFlag::On;
     }
     if (it->contains("input_format")) {
       color.input_format = parse_input_color_format(
@@ -424,9 +427,6 @@ void apply_preprocess_model_options(const nlohmann::json& preprocess, Model::Opt
       color.output_format = parse_output_color_format(
           json_string_field(*it, "output_format", "preprocess.color_convert"));
     }
-    if (enable == it->end() && color.input_format == PreprocessColorFormat::Auto &&
-        color.output_format == PreprocessColorFormat::Auto)
-      color.enable = AutoFlag::On;
   }
 
   if (const auto it = preprocess.find("normalize"); it != preprocess.end()) {

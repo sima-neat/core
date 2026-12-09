@@ -14,7 +14,7 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 - C++과 PyNeat의 `RunAdvancedOptions::prepare_output_cpu_visible`은 사용이 권장되지 않으며 1.0에서 제거됩니다. 이 필드는 설정하지 마세요. 출력 텐서를 매핑할 때 Core가 CPU 접근에 필요한 동기화를 처리합니다.
 - C++과 PyNeat에서 모델 전처리의 양자화 및 타일 형상 재정의 옵션은 사용이 권장되지 않으며 1.0에서 제거됩니다. 모델 패키지의 값을 사용하세요.
 - C++과 PyNeat에서 모델 전처리 옵션 `layout_convert`과 `transforms`는 사용이 권장되지 않으며 1.0에서 제거됩니다. 모델에 필요한 레이아웃으로 입력을 제공하세요. 크기 조정, 색상 변환, 정규화는 각각 직접 설정하세요.
-- 모델의 크기 조정, 색상 변환, 정규화에 사용하는 `enable` 플래그가 지원 중단 예정이며 1.0에서 제거됩니다. 각 작업을 직접 설정하세요.
+- 모델의 `color_convert.enable` 및 `normalize.enable`은 0.7에서 지원 중단 예정이며 1.0에서 제거됩니다. 색상 형식과 정규화 통계를 직접 지정하거나 프리셋을 사용하세요. 네이티브 Core와 PCIe에서 [기본 레터박스 크기 조정](/reference/nodes/preproc)을 요청하려면 `resize.enable = On`을 설정하세요.
 - 모델 옵션 `preprocess.resize.width` 및 `preprocess.resize.height`는 0.7에서 지원 중단 예정으로 표시되었으며 1.0에서 제거됩니다. Core는 컴파일된 모델에서 크기 조정의 대상 해상도를 자동으로 감지합니다.
 - 네이티브 모델 옵션 `preprocess.resize.scaling_type`은 0.7에서 지원 중단 예정으로 표시되었으며 1.0에서 제거됩니다. 리샘플링에는 형식이 지정된 `preprocess.resize.interpolation`을 사용합니다. 기존 `NO_SCALING`은 0.7에서도 동작합니다. PCIe 호스트 모델에서는 `resize.scaling_type`을 사용합니다.
 

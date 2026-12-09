@@ -21,9 +21,7 @@ C++：
 using namespace simaai::neat;
 
 Model::Options opt;
-opt.preprocess.resize.mode = ResizeMode::Letterbox;
-opt.preprocess.resize.pad_value = 114;
-opt.preprocess.resize.interpolation = ResizeInterpolation::Bilinear;
+opt.preprocess.resize.enable = AutoFlag::On;
 opt.preprocess.color_convert.input_format = PreprocessColorFormat::BGR;
 opt.preprocess.color_convert.output_format = PreprocessColorFormat::RGB;
 opt.preprocess.normalize.has_explicit_stats = true;
@@ -43,9 +41,7 @@ import cv2
 import pyneat
 
 opt = pyneat.ModelOptions()
-opt.preprocess.resize.mode = pyneat.ResizeMode.Letterbox
-opt.preprocess.resize.pad_value = 114
-opt.preprocess.resize.interpolation = pyneat.ResizeInterpolation.Bilinear
+opt.preprocess.resize.enable = pyneat.AutoFlag.On
 opt.preprocess.color_convert.input_format = pyneat.PreprocessColorFormat.BGR
 opt.preprocess.color_convert.output_format = pyneat.PreprocessColorFormat.RGB
 opt.preprocess.normalize.has_explicit_stats = True
@@ -95,7 +91,7 @@ INT8 出力では、元の正の `quantization_step` を指定してください
 
 YUV-to-RGB では `color_conversion_placement` の既定値 `PreprocColorConversionPlacement.AfterResize` により、成分のリサイズ後に UInt8 RGB のデコード境界を通り、再スケーリングと正規化を行います。`BeforeResize` はその境界を RGB の再スケーリングとサンプリングの前へ移します。他の色変換経路では拒否されます。Pillow/torchvision と同じ演算だと仮定せず、順序と中間 dtype を確認してください。
 
-画像入力を使用し、画像処理を直接設定します。サポートされていない組み合わせはエラーになります。 出力の形状、dtype、量子化、物理レイアウトは引き続き MPK が決定し、入力容量はモデルの寸法とは独立です。新しいオプションを省略すると従来の演算を保持します。追加フィールドにより C++ オブジェクトのレイアウトが変わるため、このバージョンは ABI 7 (`libsima_neat.so.7`) を使用します。対応するヘッダーとライブラリでアプリケーション、プラグイン、Python バインディングを再ビルドし、互換性用シンボリックリンクで ABI 5 または 6 のバイナリを読み込まないでください。
+画像入力を使用し、画像処理を直接設定します。サポートされていない組み合わせはエラーになります。 出力の形状、dtype、量子化、物理レイアウトは引き続き MPK が決定し、入力容量はモデルの寸法とは独立です。新しいオプションを省略すると従来の演算を保持します。
 
 
 
@@ -182,6 +178,7 @@ Core はコンパイル済みモデルからリサイズ先の解像度を自動
 
 | オプション | 意味 |
 | --- | --- |
+| `opt.preprocess.resize.enable` | `Auto` は設定からリサイズの要否を判断します。`On` は既定値でもリサイズを要求し、`Off` はこの要求を無効にします。 |
 | `opt.preprocess.resize.mode` | `ResizeMode::Stretch`, `ResizeMode::Letterbox`または `ResizeMode::Crop`. |
 | `opt.preprocess.resize.pad_value` | レターボックスパディングに使用する塗りつぶし値。`114` は一般的な YOLO のデフォルト値です。|
 | `opt.preprocess.resize.placement` | レターボックスの配置：`LetterboxPlacement::Center`（デフォルト）または `LetterboxPlacement::TopLeft`。`ResizeMode::Letterbox` の場合にのみ有効です。 |

@@ -248,6 +248,22 @@ RUN_TEST(
         PreprocessCapabilities auto_caps = caps;
         auto_caps.tensor_auto_family = PreprocessGraphFamily::QuantTess;
 
+        for (const auto kind : {InputKind::Auto, InputKind::Tensor}) {
+          opt.preprocess.kind = kind;
+          const auto baseline = plan_preprocess(opt, auto_caps).resolved_plan.graph_family;
+          for (const auto* spelling : {"BILINEAR", "bilinear", "BiLiNeAr"}) {
+            opt.preprocess.resize.scaling_type = spelling;
+            const auto plan = plan_preprocess(opt, auto_caps);
+            require(plan.resolved_plan.effective.resize.enable == AutoFlag::Off &&
+                        plan.resolved_plan.graph_family == baseline,
+                    "legacy Bilinear spelling must preserve the default route");
+          }
+          opt.preprocess.resize = {};
+        }
+        opt.preprocess.layout_convert.perm = {0, 1, 2};
+        require_throws_contains([&] { (void)plan_preprocess(opt, auto_caps); }, "keep Tensor",
+                                "tensor layout error must give a tensor remedy");
+        opt.preprocess.layout_convert.perm.clear();
         const PreprocessPlannerResult out = plan_preprocess(opt, auto_caps);
         require(out.resolved_plan.enabled,
                 "planner: tensor auto-family should keep preprocess enabled");
@@ -283,6 +299,21 @@ RUN_TEST(
         check_conflict("preprocess.normalize",
                        [](auto& p) { p.normalize.has_explicit_stats = true; });
         check_conflict("preprocess.preset", [](auto& p) { p.preset = NormalizePreset::COCO_YOLO; });
+      }
+
+      {
+        Model::Options opt;
+        opt.preprocess.kind = InputKind::Image;
+        opt.preprocess.resize.enable = AutoFlag::On;
+        for (const auto preset : {NormalizePreset::None, NormalizePreset::ImageNet}) {
+          opt.preprocess.preset = preset;
+          const auto plan = plan_preprocess(opt, caps);
+          const auto& resize = plan.resolved_plan.effective.resize;
+          require(resize.enable == AutoFlag::On &&
+                      plan.normalize == (preset == NormalizePreset::ImageNet) &&
+                      resize.mode == ResizeMode::Letterbox && resize.pad_value == 114,
+                  "explicit default letterbox must work independently of normalization");
+        }
       }
 
       // Direct image settings infer image input and request preprocessing.

@@ -21,9 +21,7 @@ C++:
 using namespace simaai::neat;
 
 Model::Options opt;
-opt.preprocess.resize.mode = ResizeMode::Letterbox;
-opt.preprocess.resize.pad_value = 114;
-opt.preprocess.resize.interpolation = ResizeInterpolation::Bilinear;
+opt.preprocess.resize.enable = AutoFlag::On;
 opt.preprocess.color_convert.input_format = PreprocessColorFormat::BGR;
 opt.preprocess.color_convert.output_format = PreprocessColorFormat::RGB;
 opt.preprocess.normalize.has_explicit_stats = true;
@@ -43,9 +41,7 @@ import cv2
 import pyneat
 
 opt = pyneat.ModelOptions()
-opt.preprocess.resize.mode = pyneat.ResizeMode.Letterbox
-opt.preprocess.resize.pad_value = 114
-opt.preprocess.resize.interpolation = pyneat.ResizeInterpolation.Bilinear
+opt.preprocess.resize.enable = pyneat.AutoFlag.On
 opt.preprocess.color_convert.input_format = pyneat.PreprocessColorFormat.BGR
 opt.preprocess.color_convert.output_format = pyneat.PreprocessColorFormat.RGB
 opt.preprocess.normalize.has_explicit_stats = True
@@ -95,7 +91,7 @@ For INT8 output, supply the original positive `quantization_step`; Core checks i
 
 For YUV-to-RGB input, `color_conversion_placement` defaults to `PreprocColorConversionPlacement.AfterResize`: component resizing precedes the UInt8 RGB decode boundary, then rescale/normalization run. `BeforeResize` moves that decode boundary before RGB rescale/sampling. Other color routes reject this override. Do not assume either route is equivalent to a Pillow/torchvision preprocessing pipeline; verify its order and intermediate dtype.
 
-Use image input and configure image operations directly. Unsupported combinations produce an error. The MPK still owns output shape, dtype, quantization and physical layout; source capacity is independent of model dimensions. Omitting the new options preserves legacy arithmetic. These additive fields change C++ object layouts: this version uses ABI 7 (`libsima_neat.so.7`). Rebuild applications, plugins and Python bindings with matching headers/libraries; do not use compatibility symlinks to load ABI 5 or 6 binaries.
+Use image input and configure image operations directly. Unsupported combinations produce an error. The MPK still owns output shape, dtype, quantization and physical layout; source capacity is independent of model dimensions. Omitting the new options preserves legacy arithmetic.
 
 
 
@@ -182,6 +178,7 @@ Core automatically detects the resize target resolution from the compiled model.
 
 | Option | Meaning |
 | --- | --- |
+| `opt.preprocess.resize.enable` | `Auto` infers resize from the recipe. `On` requests resizing even with default settings. `Off` disables this resize request. |
 | `opt.preprocess.resize.mode` | `ResizeMode::Stretch`, `ResizeMode::Letterbox`, or `ResizeMode::Crop`. |
 | `opt.preprocess.resize.pad_value` | Fill value for letterbox padding. `114` is the common YOLO default. |
 | `opt.preprocess.resize.placement` | Letterbox placement: `LetterboxPlacement::Center` (default) or `LetterboxPlacement::TopLeft`. Valid only with `ResizeMode::Letterbox`. |

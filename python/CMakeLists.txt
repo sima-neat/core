@@ -38,6 +38,7 @@ nanobind_add_module(_pyneat_core ${PYNEAT_BINDING_SOURCES})
 target_link_libraries(_pyneat_core PRIVATE sima_neat_internal)
 target_include_directories(_pyneat_core PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/src
+  ${CMAKE_CURRENT_SOURCE_DIR}/../shared/python
 )
 
 # PyNeat is commonly installed into a venv while NEAT internals are installed as

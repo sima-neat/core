@@ -94,7 +94,7 @@ enum class BoxDecodeTypeOption {
 struct ModelOptions {
   struct Preprocess {
     struct Resize {
-      /// @deprecated Since 0.7. Configure the image resize policy or use a preset.
+      /// Set On to resize to the model input dimensions, including with default letterbox settings.
       AutoFlag enable = AutoFlag::Auto;
       /// @deprecated Since 0.7. Leave at zero to use the compiled model's input size.
       int width = 0;

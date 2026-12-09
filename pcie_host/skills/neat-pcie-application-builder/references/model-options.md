@@ -74,7 +74,7 @@ The available controls cover:
 The public enums expose values used across several fields, but not every combination is supported:
 
 - `preprocess.enable` must be `Auto` or `On`; `Off` is rejected.
-- Core detects the resize target resolution from the compiled model.
+- Set `resize.enable = pcie::AutoFlag::On` for default letterbox resizing to the compiled model's input size. This works independently of normalization.
 - Color-conversion `input_format` can use the declared image formats, but `output_format` is limited
   to `Auto`, `RGB`, or `BGR`.
 - Any preprocessing request requires `InputKind::Image`. Tensor mode accepts only its default,

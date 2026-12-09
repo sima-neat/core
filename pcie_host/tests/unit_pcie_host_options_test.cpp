@@ -62,6 +62,51 @@ int main() {
               "top-level preprocess enable state missing");
     }
 
+    const auto check_stage_flag = [](const char* stage, auto set_flag) {
+      for (const auto flag : {pcie::AutoFlag::On, pcie::AutoFlag::Off}) {
+        pcie::ModelOptions opt;
+        opt.preprocess.kind = pcie::InputKind::Image;
+        set_flag(opt.preprocess, flag);
+        const auto json = pcie_internal::write_model_options_json(opt).json.value();
+        require(contains(json, std::string("\"") + stage + "\"") &&
+                    contains(json,
+                             flag == pcie::AutoFlag::On ? "\"enable\": true" : "\"enable\": false"),
+                std::string(stage) + " flag missing");
+        if (std::string(stage) == "resize")
+          require(!contains(json, "\"normalize\""), "resize alone must not enable normalization");
+      }
+    };
+    check_stage_flag("resize", [](auto& p, auto flag) { p.resize.enable = flag; });
+    check_stage_flag("color_convert", [](auto& p, auto flag) { p.color_convert.enable = flag; });
+    check_stage_flag("normalize", [](auto& p, auto flag) { p.normalize.enable = flag; });
+
+    const auto check_invalid = [](const char* diagnostic, auto configure) {
+      pcie::ModelOptions opt;
+      opt.preprocess.kind = pcie::InputKind::Image;
+      configure(opt.preprocess);
+      try {
+        (void)pcie_internal::write_model_options_json(opt);
+      } catch (const std::invalid_argument& error) {
+        require(contains(error.what(), diagnostic), error.what());
+        return;
+      }
+      throw std::runtime_error(std::string("expected rejection for ") + diagnostic);
+    };
+    check_invalid("resize.width", [](auto& p) { p.resize.width = 224; });
+    check_invalid("resize.height", [](auto& p) { p.resize.height = 224; });
+    check_invalid("color_convert.enable=off", [](auto& p) {
+      p.color_convert.enable = pcie::AutoFlag::Off;
+      p.color_convert.input_format = pcie::ColorFormat::BGR;
+    });
+    check_invalid("normalize.enable=off", [](auto& p) {
+      p.normalize.enable = pcie::AutoFlag::Off;
+      p.normalize.preset = pcie::NormalizePreset::ImageNet;
+    });
+    check_invalid("normalize.enable=off", [](auto& p) {
+      p.normalize.enable = pcie::AutoFlag::Off;
+      p.normalize.has_explicit_stats = true;
+    });
+
     {
       pcie::ModelOptions opt;
       opt.preprocess.kind = pcie::InputKind::Image;

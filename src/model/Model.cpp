@@ -4513,7 +4513,7 @@ internal::PreprocessPlannerResult build_preprocess_plan(const std::string& tar_g
 }
 
 void warn_deprecated_model_preprocess_overrides(const PreprocessOptions& options,
-                                                bool warn_deprecated_resize_sampler) {
+                                                bool native_preprocess_options) {
   const auto& layout = options.layout_convert;
   const auto& quant = options.quantize;
   const auto& tess = options.tessellate;
@@ -4523,8 +4523,10 @@ void warn_deprecated_model_preprocess_overrides(const PreprocessOptions& options
   bool tessellate = tess.enable != AutoFlag::Auto || !tess.slice_shape.empty();
   bool resize_width = options.resize.width != 0;
   bool resize_height = options.resize.height != 0;
-  bool legacy_sampler = options.resize.scaling_type != "BILINEAR";
-  bool resize_enable = options.resize.enable != AutoFlag::Auto;
+  const auto uses_legacy_sampler = [](const ResizeSpec& resize) {
+    return !resize.interpolation && upper_copy(resize.scaling_type) != "BILINEAR";
+  };
+  bool legacy_sampler = uses_legacy_sampler(options.resize);
   bool color_enable = options.color_convert.enable != AutoFlag::Auto;
   bool normalize_enable = options.normalize.enable != AutoFlag::Auto;
   for (const auto& transform : options.transforms) {
@@ -4532,8 +4534,7 @@ void warn_deprecated_model_preprocess_overrides(const PreprocessOptions& options
     case TransformType::Resize:
       resize_width |= transform.resize.width != 0;
       resize_height |= transform.resize.height != 0;
-      legacy_sampler |= transform.resize.scaling_type != "BILINEAR";
-      resize_enable |= transform.resize.enable != AutoFlag::Auto;
+      legacy_sampler |= uses_legacy_sampler(transform.resize);
       break;
     case TransformType::ColorConvert:
       color_enable |= transform.color_convert.enable != AutoFlag::Auto;
@@ -4557,19 +4558,17 @@ void warn_deprecated_model_preprocess_overrides(const PreprocessOptions& options
                  "[WARN] Model preprocess.%s is deprecated in 0.7 and will be removed in 1.0. %s\n",
                  option, migration);
   };
-  static std::once_flag resize_warning, color_warning, normalize_warning;
+  static std::once_flag color_warning, normalize_warning;
   static std::once_flag resize_width_warning, resize_height_warning, sampler_warning;
   constexpr auto* use_model_size = "Leave it at zero to use the compiled model's input size.";
   if (resize_width)
     std::call_once(resize_width_warning, warn, "resize.width", use_model_size);
   if (resize_height)
     std::call_once(resize_height_warning, warn, "resize.height", use_model_size);
-  if (warn_deprecated_resize_sampler && legacy_sampler)
+  if (native_preprocess_options && legacy_sampler)
     std::call_once(sampler_warning, warn, "resize.scaling_type",
-                   "Use resize.interpolation for resampling.");
-  if (resize_enable)
-    std::call_once(resize_warning, warn, "resize.enable", "Configure the resize policy directly.");
-  if (color_enable)
+                   "Use resize.interpolation for resampling. NO_SCALING remains available in 0.7.");
+  if (native_preprocess_options && color_enable)
     std::call_once(color_warning, warn, "color_convert.enable",
                    "Set the input and output color formats directly.");
   if (normalize_enable)
@@ -4588,10 +4587,10 @@ void warn_deprecated_model_preprocess_overrides(const PreprocessOptions& options
 
 internal::PreprocessPlannerResult
 build_preprocess_plan_with_verbosity(const std::string& tar_gz, const Model::Options& options,
-                                     bool warn_deprecated_resize_sampler) {
+                                     bool native_preprocess_options) {
   pipeline_internal::ux::ScopedVerboseContext verbose_ctx(options.verbose);
   auto verbose_guard = pipeline_internal::ux::acquire_runtime_verbosity(options.verbose);
-  warn_deprecated_model_preprocess_overrides(options.preprocess, warn_deprecated_resize_sampler);
+  warn_deprecated_model_preprocess_overrides(options.preprocess, native_preprocess_options);
   return build_preprocess_plan(tar_gz, options);
 }
 
@@ -4600,7 +4599,7 @@ build_preprocess_plan_with_verbosity(const std::string& tar_gz, const Model::Opt
 struct Model::Impl {
   std::string source_path;
   Options options;
-  bool warn_deprecated_resize_sampler;
+  bool native_preprocess_options;
   internal::PreprocessPlannerResult preprocess_plan;
   internal::ModelPack pack;
   mutable std::optional<internal::ModelPack> sync_pack;
@@ -4644,11 +4643,10 @@ struct Model::Impl {
     }
   }
 
-  Impl(const std::string& tar_gz, Options opt, bool warn_resize_sampler)
-      : source_path(tar_gz), options(std::move(opt)),
-        warn_deprecated_resize_sampler(warn_resize_sampler),
+  Impl(const std::string& tar_gz, Options opt, bool native_options)
+      : source_path(tar_gz), options(std::move(opt)), native_preprocess_options(native_options),
         preprocess_plan(
-            build_preprocess_plan_with_verbosity(tar_gz, options, warn_deprecated_resize_sampler)),
+            build_preprocess_plan_with_verbosity(tar_gz, options, native_preprocess_options)),
         pack(tar_gz, preprocess_plan.modelpack_media_type, preprocess_plan.modelpack_format,
              preprocess_plan.modelpack_input_depth, preprocess_plan.modelpack_max_width,
              preprocess_plan.modelpack_max_height, preprocess_plan.modelpack_max_depth,
@@ -4815,7 +4813,7 @@ struct Model::Impl {
           internal::RequiredPreprocessOp::Resize, internal::RequirementSource::MlaContract,
           "PREPROC_REQ_WARN_DYNAMIC_INPUT_UNKNOWN",
           "resize was explicitly disabled while MLA contract expects fixed spatial dimensions.",
-          "Remove the legacy resize override or supply inputs at the model's required size.");
+          "Enable resizing or supply inputs at the model's required size.");
     }
 
     emit_model_planner_messages(options.verbose, rp.warnings, preprocess_plan.route_diagnostics);
@@ -4901,10 +4899,10 @@ void validate_boxdecode_selection(const internal::ModelPack& pack, BoxDecodeType
 Model::Model(const std::string& model_path) : Model(model_path, Options{}) {}
 
 Model::Model(const std::string& model_path, const Options& opt)
-    : Model(model_path, opt, /*warn_deprecated_resize_sampler=*/true) {}
+    : Model(model_path, opt, /*native_preprocess_options=*/true) {}
 
-Model::Model(const std::string& model_path, const Options& opt, bool warn_deprecated_resize_sampler)
-    : impl_(std::make_unique<Impl>(model_path, opt, warn_deprecated_resize_sampler)) {
+Model::Model(const std::string& model_path, const Options& opt, bool native_preprocess_options)
+    : impl_(std::make_unique<Impl>(model_path, opt, native_preprocess_options)) {
   const auto& route = impl_->preprocess_plan.session_route_plan;
   if (route.boxdecode_selected && includes_postprocess(impl_->pack, route))
     validate_boxdecode_selection(impl_->pack, opt.decode_type);
@@ -8275,12 +8273,12 @@ Model::Options ModelAccess::options(const Model& model) {
 }
 
 Model ModelAccess::load_for_pcie(const std::string& model_path, const Model::Options& opt) {
-  // PCIe uses the string sampler in its model-options schema.
-  return Model(model_path, opt, /*warn_deprecated_resize_sampler=*/false);
+  // PCIe supports the string sampler and infers color conversion from a schema-1 object.
+  return Model(model_path, opt, /*native_preprocess_options=*/false);
 }
 
 Model ModelAccess::clone_with_options(const Model& model, const Model::Options& opt) {
-  return Model(model.impl_->source_path, opt, model.impl_->warn_deprecated_resize_sampler);
+  return Model(model.impl_->source_path, opt, model.impl_->native_preprocess_options);
 }
 
 bool ModelAccess::uses_direct_mla_public_output_boundary(const Model& model) {

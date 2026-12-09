@@ -120,6 +120,36 @@ def _image_input_model(
   return pyneat.Model(str(model_tar), opt)
 
 
+def test_model_default_letterbox_preserves_padding_and_geometry():
+  options = pyneat.ModelOptions()
+  options.preprocess.kind = pyneat.InputKind.Image
+  options.preprocess.resize.enable = pyneat.AutoFlag.On
+  options.preprocess.preset = pyneat.NormalizePreset.ImageNet
+  model = pyneat.Model(str(_env_path("SIMA_YOLO_TAR")), options)
+
+  image = np.full((320, 640, 3), 200, dtype=np.uint8)
+  canvas = np.pad(image, ((160, 160), (0, 0), (0, 0)), constant_values=114)
+  def preprocess(rgb):
+    tensor = _rgb_tensor(rgb)
+    graph = pyneat.Graph()
+    graph.add(pyneat.nodes.input(model.input_appsrc_options(False)))
+    graph.add_graph(model.preprocess())
+    graph.add(pyneat.nodes.output())
+    run = graph.build([tensor])
+    try:
+      assert run.push([tensor])
+      result, = run.pull_tensors(10000)
+      return bytes(result.copy_payload_bytes()), result.semantic.preprocess
+    finally:
+      run.close()
+
+  actual, geometry = preprocess(image)
+  expected, _ = preprocess(canvas)
+  assert actual == expected
+  assert (geometry.original_width, geometry.original_height) == (640, 320)
+  assert (geometry.pad_top, geometry.pad_bottom, geometry.pad_left, geometry.pad_right) == (160, 160, 0, 0)
+
+
 def test_standalone_preproc_matches_graph_and_preserves_batch_outputs():
   model = _image_input_model(_env_path("SIMA_YOLO_TAR"))
   rgb = cv2.resize(_decode_rgb_image(_fixture_image_path(Path("tests/images/people.jpg"))),

@@ -922,6 +922,7 @@ namespace simaai::neat::nodes {
 namespace {
 PreprocOptions image_options(const std::string& name) {
   PreprocOptions result;
+  result.scaling_type = "NO_SCALING";
   result.normalize = false;
   result.tessellate = false;
   result.aspect_ratio = false;
