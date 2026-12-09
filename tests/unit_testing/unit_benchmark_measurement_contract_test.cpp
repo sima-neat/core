@@ -397,8 +397,8 @@ void synthetic_inputs_beyond_the_memory_slot_limit_share_one_device_allocation()
     const std::string label = "synthetic input " + std::to_string(i) + ": ";
     require(tensor.dtype == specs[i].dtypes.front() && tensor.shape == specs[i].shape,
             label + "dtype and shape must follow the spec");
-    require(tensor.device.type == DeviceType::SIMA_CVU && !tensor.read_only,
-            label + "must be a writable CVU tensor");
+    require(tensor.device.type == DeviceType::DSP && !tensor.read_only,
+            label + "must be a writable DSP tensor");
     require(tensor.byte_offset % kSlotAlignment == 0 &&
                 tensor.route.physical_byte_offset == tensor.byte_offset,
             label + "must start at an aligned slot, with a matching physical offset");

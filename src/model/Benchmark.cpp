@@ -139,7 +139,7 @@ Tensor make_synthetic_benchmark_tensor(const TensorSpec& spec, std::size_t input
   tensor.storage = std::move(storage);
   tensor.device = {DeviceType::CPU, 0};
   tensor.read_only = true;
-  return tensor.cvu();
+  return tensor.dsp();
 }
 
 // Each input owns whole pages of the shared allocation, as it would in an allocation of its own,
@@ -194,7 +194,7 @@ TensorList make_shared_synthetic_benchmark_tensors(const std::vector<TensorSpec>
   staging.strides_bytes = {1};
   staging.device = {DeviceType::CPU, 0};
   staging.read_only = true;
-  const Tensor placed = staging.cvu();
+  const Tensor placed = staging.dsp();
 
   TensorList views;
   views.reserve(specs.size());
@@ -466,7 +466,7 @@ TensorList prepare_provided_benchmark_inputs(const Model& model, const Benchmark
   inputs.reserve(options.inputs.size());
   for (const Tensor& tensor : options.inputs) {
     internal::require_provided_source_geometry(tensor, plan, options);
-    inputs.push_back(tensor.cvu());
+    inputs.push_back(tensor.dsp());
   }
   attach_benchmark_preprocess_meta_for_boxdecode(model, plan, inputs, options);
   return inputs;

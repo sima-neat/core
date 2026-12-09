@@ -241,6 +241,7 @@ Runner 保留記憶體擁有權與同步權威。Core 不新增編碼器執行�
 - **解碼/導入：** 檔案或 RTSP -> 拆分/多工/解析 -> 解碼 -> 轉換/caps -> appsink -> C++ 消費者
 - **驗證：** 建置 + 解析 + 預滾動（暫停）以儘早捕獲協商問題
 - **提供 RTSP：** 使用 `appsrc` 將合成幀推送到 RTSP 伺服器管線
+- Core 會個別監控每個 RTSP 來源。重試結束時，只會關閉離線攝影機的輸出。復原期間，Core 會重新啟動該攝影機的 RTSP 傳輸、解封包與解析階段，解碼器、共用階段與其他來源會繼續執行。
 - **影像/影片張量適配器：** 影像/影片/RTSP -> 解碼 -> 轉換/縮放 -> `add_output_tensor(...)` -> `Run::pull_tensors()`
 - **教學：** 從 [教學指南](/tutorials) 開始，以獲得可執行的、有序的學習路徑
 
@@ -379,6 +380,8 @@ MPK 資訊清單使用 `MpkDecoder`。`MpkDecoder::load` 是唯一的資訊清�
 歧義、缺少槽位或證據衝突都是模型載入錯誤；附屬 JSON、子字串比對、
 環境狀態與執行階段緩衝區都不是證據。
 
+當 AFE 提供頂層輸入與輸出張量型別時，Core 會使用這些資訊描述公開值。末端 Slice 會將純量型別傳回其輸入，並保留填補後的 MLA 形狀與 ELF 緩衝區範圍。未提供公開張量型別的套件使用各階段的宣告。
+
 當對應關係沒有歧義時，Core 可以核對不同的輸入與輸出緩衝區順序，包括批次輸入與輸出。
 應用程式保留模型的公開張量名稱、順序與樣本順序。
 
@@ -466,7 +469,7 @@ Core 不得載入已淘汰的 objectdecode 外掛程式作為備援。
 
 A65 是執行目標，不是 GStreamer 記憶體域。外掛程式仍匯入 DMA-BUF 載體。
 直接張量輸入使用共用 CMA 分配，例如
-`Tensor::from_vector(values, shape, TensorMemory::EV74)`；所選執行物件仍在 A65 執行。
+`Tensor::from_vector(values, shape, TensorMemory::DSP)`；所選執行物件仍在 A65 執行。
 
 ---
 
@@ -1701,6 +1704,9 @@ PyNeat 和 PyNeatPCIe 狀態會列出每個偵測到的安裝版本及其虛擬�
 
 JSON 中的每個 Python 項目會新增 `installations` 陣列。每筆記錄包含 `version`、`environment` 和 `path`（套件目錄）。在虛擬環境以外，`environment` 為 `null`。若安裝版本不同，摘要的 `version` 為 `null`；僅有多個安裝不會設定 `error`。指向同一安裝的符號連結路徑只會列出一次。
 
+### 明確選擇原始 USB 擷取
+
+`UsbCameraFormat::YUYV` 使用 V4L2 來源的獨立原始擷取路徑，不會執行解碼器。圖會將 YUY2 影格以封裝的 UInt8 HWC2 張量傳遞，並保留其版面配置與色彩中繼資料，因此 Model Preproc 和 H.264 檢視器會收到攝影機協商的色彩。設定與限制請參閱[使用 USB 攝影機](/develop-apps/advanced-concepts/usb-camera-input)。
 
 ## 裁切幾何的權責 {#crop-geometry-ownership}
 

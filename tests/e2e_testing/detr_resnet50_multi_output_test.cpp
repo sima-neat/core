@@ -246,7 +246,7 @@ Image load_image(const std::string& label, const fs::path& path) {
   }
   return {label, bgr.cols, bgr.rows,
           simaai::neat::Tensor::from_vector(data, {1, kInputSize, kInputSize, 3},
-                                            simaai::neat::TensorMemory::EV74)};
+                                            simaai::neat::TensorMemory::DSP)};
 }
 
 bool throws(const std::function<void()>& fn, std::string* what) {
@@ -419,12 +419,12 @@ int main(int argc, char** argv) {
     std::vector<float> small(320 * 320 * 3, 0.0f);
     check_rejected("wrong input shape",
                    {simaai::neat::Tensor::from_vector(small, {1, 320, 320, 3},
-                                                      simaai::neat::TensorMemory::EV74)},
+                                                      simaai::neat::TensorMemory::DSP)},
                    true);
     std::vector<uint8_t> bytes(static_cast<std::size_t>(kInputSize) * kInputSize * 3, 0);
     check_rejected("wrong input dtype",
                    {simaai::neat::Tensor::from_vector(bytes, {1, kInputSize, kInputSize, 3},
-                                                      simaai::neat::TensorMemory::EV74)},
+                                                      simaai::neat::TensorMemory::DSP)},
                    false, nullptr, "tensor format does not match dtype");
     check_rejected("extra input", {people.tensor, labrador.tensor}, false, "core#1570");
 
