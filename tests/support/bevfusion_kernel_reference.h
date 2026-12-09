@@ -836,6 +836,21 @@ inline CenterHeadDecodeCase centerhead_decode_case(int generation = 0) {
   return c;
 }
 
+// The same two head tasks with every head on a port of its own and no velocity: reg, height, dim,
+// rot, then the heatmap, of 4, 2, 6, 4 and 3 channels. The first head task runs rotate NMS.
+inline SimaCenterHeadDecodeOptions centerhead_decode_split_options() {
+  auto o = centerhead_decode_case().options;
+  o.tasks[0] = {1, SimaCenterHeadNms::Rotate, 0.0f, 0.375f};
+  o.nms_size_scale = {2.0f, 1.0f, 1.0f};
+  o.velocity = false;
+  o.reg_input = 0;
+  o.height_input = 1;
+  o.dim_input = 2;
+  o.rot_input = 3;
+  o.heatmap_input = 4;
+  return o;
+}
+
 // ----------------------------------------------------------------------------
 // Scenario fixtures shared by the hardware suites and host cross-checks
 // ----------------------------------------------------------------------------

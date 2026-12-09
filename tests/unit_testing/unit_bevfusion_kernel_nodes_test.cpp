@@ -340,6 +340,13 @@ void scheduler_admission() {
   require_contains(range_error->field, "range_min", "the rejection must name range_min");
   placed.range_min = {0.0f, 0.0f};
   admit(kr::centerhead_decode_request(placed, hf), "centerhead_decode at the origin");
+  // Every head on a port of its own, no velocity, and rotate NMS on the first head task.
+  const std::array split{
+      fact({1, 8, 8, 4}, rt::DType::Float32), fact({1, 8, 8, 2}, rt::DType::Float32),
+      fact({1, 8, 8, 6}, rt::DType::Float32), fact({1, 8, 8, 4}, rt::DType::Float32),
+      fact({1, 8, 8, 3}, rt::DType::Float32)};
+  admit(kr::centerhead_decode_request(ref::centerhead_decode_split_options(), split),
+        "centerhead_decode five ports, rotate NMS");
   head.target = SimaKernelTarget::DSP;
   const auto ch = kr::centerhead_decode_request(head, hf);
   require(std::holds_alternative<rt::Error>(

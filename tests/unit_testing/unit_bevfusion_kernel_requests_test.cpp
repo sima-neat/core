@@ -71,6 +71,17 @@ std::vector<double> floats(const kr::KernelRequestPlan& plan, const std::string&
   return out;
 }
 
+// One field of one record of a records parameter, by name.
+template <class T>
+T record_field(const kr::KernelRequestPlan& plan, const std::string& name, std::size_t record,
+               const std::string& field) {
+  const auto& records = std::get<rt::ParameterRecords>(parameter(plan, name).value.value);
+  for (const auto& f : records.at(record))
+    if (f.name == field)
+      return std::get<T>(f.value.value);
+  throw std::runtime_error(plan.operation + " " + name + " record lacks field " + field);
+}
+
 // --------------------------------------------------------------------------
 // The exact named requests
 // --------------------------------------------------------------------------
@@ -323,7 +334,7 @@ void bev_pool_request() {
 }
 
 void centerhead_decode_request() {
-  auto opt = ref::centerhead_decode_case().options;
+  const auto opt = ref::centerhead_decode_case().options;
   const std::array facts{fact({1, 8, 8, 3}, rt::DType::Float32),
                          fact({1, 8, 8, 16}, rt::DType::Float32),
                          fact({1, 8, 8, 4}, rt::DType::Float32)};
@@ -343,12 +354,11 @@ void centerhead_decode_request() {
   require(plan.published.size() == 4 && plan.published[0].name == "boxes" &&
               plan.published[3].name == "count",
           "centerhead_decode publishes boxes, scores, labels and count");
-  const auto& tasks = std::get<rt::ParameterRecords>(parameter(plan, "tasks").value.value);
-  require(tasks.size() == 2 && tasks[1][0].name == "classes" && tasks[1][1].name == "nms" &&
-              tasks[1][2].name == "nms_radius" && tasks[1][3].name == "nms_iou_threshold" &&
-              std::get<std::int64_t>(tasks[1][0].value.value) == 2 &&
-              std::get<std::string>(tasks[1][1].value.value) == "circle" &&
-              std::get<double>(tasks[1][2].value.value) == double(0.85f),
+  require(std::get<rt::ParameterRecords>(parameter(plan, "tasks").value.value).size() == 2 &&
+              record_field<std::int64_t>(plan, "tasks", 1, "classes") == 2 &&
+              record_field<std::string>(plan, "tasks", 1, "nms") == "circle" &&
+              record_field<double>(plan, "tasks", 1, "nms_radius") == double(0.85f) &&
+              record_field<double>(plan, "tasks", 1, "nms_iou_threshold") == 0.0,
           "centerhead_decode task records");
   require(scalar<std::int64_t>(plan, "out_size_factor") == 4 &&
               scalar<std::int64_t>(plan, "top_k") == 6 &&
@@ -363,35 +373,27 @@ void centerhead_decode_request() {
   require(std::none_of(plan.parameters.begin(), plan.parameters.end(),
                        [](const auto& p) { return p.name == "nms_size_scale"; }),
           "centerhead_decode sends no empty nms_size_scale");
-  opt.heatmap_input = 5;
-  opt.reg_input = 4;
-  opt.height_input = 3;
-  opt.dim_input = 2;
-  opt.rot_input = 1;
-  opt.vel_input = 0;
-  plan = kr::centerhead_decode_request(opt, facts);
-  require(scalar<std::int64_t>(plan, "heatmap_input") == 5 &&
-              scalar<std::int64_t>(plan, "reg_input") == 4 &&
-              scalar<std::int64_t>(plan, "height_input") == 3 &&
+  // Every head on a port of its own, no velocity, and rotate NMS on the first head task. The
+  // node tests admit this configuration to the kernel.
+  const std::array split{
+      fact({1, 8, 8, 4}, rt::DType::Float32), fact({1, 8, 8, 2}, rt::DType::Float32),
+      fact({1, 8, 8, 6}, rt::DType::Float32), fact({1, 8, 8, 4}, rt::DType::Float32),
+      fact({1, 8, 8, 3}, rt::DType::Float32)};
+  plan = kr::centerhead_decode_request(ref::centerhead_decode_split_options(), split);
+  require(plan.inputs.size() == 5 && scalar<std::int64_t>(plan, "reg_input") == 0 &&
+              scalar<std::int64_t>(plan, "height_input") == 1 &&
               scalar<std::int64_t>(plan, "dim_input") == 2 &&
-              scalar<std::int64_t>(plan, "rot_input") == 1 &&
-              scalar<std::int64_t>(plan, "vel_input") == 0,
+              scalar<std::int64_t>(plan, "rot_input") == 3 &&
+              scalar<std::int64_t>(plan, "heatmap_input") == 4,
           "centerhead_decode places each head");
-
-  opt = ref::centerhead_decode_case().options;
-  opt.velocity = false;
-  opt.tasks[0].nms = SimaCenterHeadNms::Rotate;
-  opt.tasks[0].nms_iou_threshold = 0.375f;
-  opt.nms_size_scale = {2.0f, 1.0f, 1.0f};
-  plan = kr::centerhead_decode_request(opt, facts);
-  const auto& rotate = std::get<rt::ParameterRecords>(parameter(plan, "tasks").value.value);
   require(plan.outputs[0].shape == std::vector<std::int64_t>{4, 7} &&
               !scalar<bool>(plan, "velocity") &&
               std::none_of(plan.parameters.begin(), plan.parameters.end(),
                            [](const auto& p) { return p.name == "vel_input"; }),
           "centerhead_decode without velocity");
-  require(std::get<std::string>(rotate[0][1].value.value) == "rotate" &&
-              std::get<double>(rotate[0][3].value.value) == 0.375 &&
+  require(record_field<std::string>(plan, "tasks", 0, "nms") == "rotate" &&
+              record_field<double>(plan, "tasks", 0, "nms_radius") == 0.0 &&
+              record_field<double>(plan, "tasks", 0, "nms_iou_threshold") == 0.375 &&
               floats(plan, "nms_size_scale") == std::vector<double>{2.0, 1.0, 1.0},
           "centerhead_decode rotate NMS");
 
