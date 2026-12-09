@@ -74,6 +74,11 @@ RUN_TEST("unit_run_queue_depth_preset_test", [] {
     require(session_build_make_stream_options(run_options(p.preset, -1), RunMode::Async)
                     .appsink_max_buffers == p.depth,
             std::string(p.name) + ": unset depth must size the output queue from the preset");
+    RunOptions sync_loan = run_options(p.preset, -1);
+    sync_loan.output_memory = OutputMemory::ZeroCopy;
+    require(session_build_make_stream_options(sync_loan, RunMode::Sync).holder_loan_sample_window ==
+                6,
+            std::string(p.name) + ": unset depth must keep a synchronous loan window of 6");
     const auto sync_depth = [&](int requested) {
       return session_build_resolve_build_opt(RunMode::Sync, run_options(p.preset, requested))
           .queue_depth;

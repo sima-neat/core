@@ -1040,8 +1040,11 @@ InputStreamOptions make_stream_options(const RunOptions& opt, RunMode mode,
                                        OutputPlacement placement, const std::string& output_name) {
   InputStreamOptions stream_opt;
   stream_opt.output_placement = placement;
+  // An unset depth arrives only from the graph-level public-output loan gate. Synchronous runs
+  // size that window from the default preset because their segment queues hold one sample.
+  const RunPreset depth_preset = (mode == RunMode::Sync) ? RunOptions{}.preset : opt.preset;
   const int queue_depth =
-      (opt.queue_depth < 0) ? preset_default_queue_depth(opt.preset) : opt.queue_depth;
+      (opt.queue_depth < 0) ? preset_default_queue_depth(depth_preset) : opt.queue_depth;
   // Single source of truth for public-output memory kind (mode-aware Auto +
   // reversible env override). See resolve_output_memory().
   const OutputMemoryResolution output_mem =
