@@ -474,6 +474,7 @@ set(UNIT_TESTS
   unit_gst_sample_concurrent_map_test
   unit_encoded_egress_copy_test
   unit_edge_router_fanout_test
+  unit_edge_router_kernel_bundle_test
   unit_genai_prompt_builder_test
   unit_genai_model_operations_test
   unit_genai_image_types_test
@@ -1126,6 +1127,18 @@ foreach(bevfusion_suite sima_voxelize:ev74 sima_voxelize:a65 sima_pillar_scatter
     set_tests_properties(${bevfusion_test} PROPERTIES TIMEOUT 180)
   endif()
 endforeach()
+
+# A kernel Node fed by graphs::Combine: the joined Bundle reaches the kernel
+# segment as one tensor set. A65 SimaVoxelize is the smallest such graph.
+add_pipeline_test(combine_kernel_input_a65_test
+  SOURCES e2e_testing/combine_kernel_input_test.cpp LOCK_ACCELERATOR)
+if (NOT combine_kernel_input_a65_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+  target_compile_definitions(combine_kernel_input_a65_test PRIVATE SIMA_BEVFUSION_TARGET_A65=1)
+  target_compile_options(combine_kernel_input_a65_test PRIVATE -ffp-contract=off)
+  set_property(TEST combine_kernel_input_a65_test APPEND PROPERTY LABELS
+    "e2e;bevfusion;a65;customer_api;kernel-runner;modalix-only")
+  set_tests_properties(combine_kernel_input_a65_test PROPERTIES TIMEOUT 180)
+endif()
 
 # Public ResizeArgMax correctness. The operation runs on the EV74 only; the
 # byte-exact reference needs no FMA contraction.
