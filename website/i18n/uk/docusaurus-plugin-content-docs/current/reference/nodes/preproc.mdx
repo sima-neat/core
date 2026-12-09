@@ -192,7 +192,7 @@ pyneat.stages.preproc(
 | `opt.preprocess.resize.enable` | `Auto`, `On` або `Off`. `Auto` дозволяє планувальнику визначати, чи потрібне змінення розміру. |
 | `opt.preprocess.resize.width` / `height` | – цільовий розмір вхідних даних для моделі. `0` означає, що, якщо можливо, розмір визначається на основі специфікацій моделі. |
 | `opt.preprocess.resize.mode` | `ResizeMode::Stretch`, `ResizeMode::Letterbox`, або `ResizeMode::Crop`. За замовчуванням: `ResizeMode::Letterbox`. |
-| `opt.preprocess.resize.pad_value` | Значення для заповнення при додаванні полів навколо зображення. За замовчуванням — `114`, звичний для YOLO сірий, незалежно від того, з якими полями калібрували модель; окремий `PreprocOptions.pad_value` за замовчуванням має `0`. Для моделі, каліброваної з чорними полями, задайте `pad_value = 0`. |
+| `opt.preprocess.resize.pad_value` | Значення для заповнення полів навколо зображення. За замовчуванням — `114` для моделі та `0` для окремого `PreprocOptions`. Для моделі, каліброваної з чорними полями, не задавайте `preprocess.preset` і задайте `pad_value = 0`. Пресет `COCO_YOLO` завжди встановлює `114`. |
 | `opt.preprocess.resize.placement` | Розміщення зображення з полями: `LetterboxPlacement::Center` (за замовчуванням) або `LetterboxPlacement::TopLeft`. Дійсне лише з `ResizeMode::Letterbox`. |
 | `opt.preprocess.resize.scaling_type` | Токен інтерполяції. Підтримувані токени включають `BILINEAR`, `NEAREST_NEIGHBOUR`, `BICUBIC`, `INTERAREA` та `NO_SCALING`. `NEAREST_NEIGHBOR` і `INTER_AREA` є допустимими альтернативними назвами. За замовчуванням: `BILINEAR`. |
 
