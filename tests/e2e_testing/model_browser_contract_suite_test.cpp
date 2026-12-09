@@ -1,6 +1,7 @@
 // Contract checks for single-component Model Browser packages. Each CTest runs one entry of the
 // table below on a real DevKit: the declared outputs, finite values, sync and async agreement,
-// output lifetime across runs and one application-level known answer per model.
+// output lifetime across runs, a known answer on the reference input, and on the second input
+// where the row defines one.
 // CI prepares the packages into SIMA_MODEL_BROWSER_DIR (tools/ci/partition_devkit_e2e.py).
 #include "asset_utils.h"
 #include "cli_utils.h"
@@ -130,8 +131,8 @@ struct Contract {
   std::vector<std::string> images;
   // Application-level answer on images[0], checked on the first sync run.
   std::function<void(const TensorList&, const std::string&)> known_answer;
-  // Answer on images[1], checked on the second run; empty when that image has no single answer.
-  std::function<void(const TensorList&, const std::string&)> second_answer = nullptr;
+  // Answer on images[1], checked on the second run; empty when the row checks no answer there.
+  std::function<void(const TensorList&, const std::string&)> second_answer;
 };
 
 bool matches(const Tensor& t, const OutputSpec& spec) {
@@ -199,10 +200,8 @@ const Tensor* output_with_hwc(const TensorList& outputs, std::int64_t h, std::in
   return found;
 }
 
-// YOLOX raw heads are NHWC logits. On one head every cell with the strongest objectness must
-// score `expected` strictly above every other class; several cells may tie on objectness because
-// the logits are quantized. The 80x80 head is not used: its class tensor is 80x80x80, so the shape
-// cannot show the layout.
+// On one YOLOX head (NHWC logits) every cell tied for the strongest objectness must score
+// `expected` above every other class; 80x80 is skipped: its 80x80x80 class tensor hides the layout.
 void check_strongest_cell_class(const TensorList& outputs, const std::string& image,
                                 std::int64_t grid, std::size_t expected) {
   const auto side = static_cast<std::size_t>(grid);
@@ -451,7 +450,8 @@ const std::map<std::string, Contract>& contracts() {
           opt.preprocess.normalize.enable = AutoFlag::Off;
         },
         {"tests/images/people.jpg", "pcie_host/tutorials/assets/labrador.jpg"},
-        // COCO classes 0 person and 16 dog.
+        // COCO classes 0 person and 16 dog. The dog fills labrador.jpg and peaks on the 20x20
+        // head.
         [](const TensorList& out, const std::string& image) {
           check_strongest_cell_class(out, image, 40, 0);
         },
