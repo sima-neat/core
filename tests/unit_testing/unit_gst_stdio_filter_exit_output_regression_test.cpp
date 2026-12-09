@@ -25,6 +25,8 @@ namespace {
 
 constexpr int kLines = 1000;
 constexpr std::size_t kStreamBufSize = 64 * 1024;
+// One page: less than the ~9 KiB each stream buffers in write_lines_and_exit().
+constexpr int kSmallPipeSize = 4096;
 constexpr int kChildTimeoutSeconds = 60;
 // Well above the filter's 1 s exit bound, so only an unbounded wait fails.
 constexpr int kExitBoundSeconds = 20;
@@ -136,8 +138,22 @@ void install_filter() {
   }
 }
 
-[[noreturn]] void write_lines_and_exit() {
+// Runs in the child: leaves both filter pipes less room than the output the scenario buffers.
+void shrink_filter_pipes() {
+  for (int fd : {STDOUT_FILENO, STDERR_FILENO}) {
+    // EBUSY until the forwarder has read what init wrote.
+    for (int tries = 0; fcntl(fd, F_SETPIPE_SZ, kSmallPipeSize) < 0; ++tries) {
+      if (errno != EBUSY || tries == 500)
+        _exit(kExitSetupFailed);
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+  }
+}
+
+[[noreturn]] void write_lines_and_exit(bool small_pipes) {
   install_filter();
+  if (small_pipes)
+    shrink_filter_pipes();
   // Large full buffers: everything reaches the filter only in the stdio flush done by exit().
   static char out_buf[kStreamBufSize];
   static char err_buf[kStreamBufSize];
@@ -216,15 +232,16 @@ void throw_if_problems(const char* what, const std::vector<std::string>& problem
   throw std::runtime_error(msg);
 }
 
-void check_output_kept_at_exit(const std::string& dir) {
+void check_output_kept_at_exit(const std::string& dir, const std::string& scenario,
+                               bool small_pipes) {
   const ChildResult r =
-      run_in_child("output kept", dir, write_lines_and_exit, kChildTimeoutSeconds);
+      run_in_child(scenario, dir, [=] { write_lines_and_exit(small_pipes); }, kChildTimeoutSeconds);
   std::vector<std::string> problems;
   if (r.code != 0)
     problems.push_back("child exit status " + std::to_string(r.code) + ", expected 0");
   check_stream("stdout", "out", r.out, problems);
   check_stream("stderr", "err", r.err, problems);
-  throw_if_problems("output lost at normal exit:", problems);
+  throw_if_problems((scenario + ": output lost or unfiltered at normal exit:").c_str(), problems);
 }
 
 // Registered before gst_init_once(), so it runs after the stdio filter's own exit handler.
@@ -299,41 +316,56 @@ void exit_from_cleanup() {
   _exit(kExitFromCleanup);
 }
 
+[[noreturn]] void fill_filter_pipe_and_exit() {
+  std::atexit(exit_from_cleanup);
+  install_filter();
+  // The forwarder blocks on the unread pipe; keep writing until the filter pipe is full.
+  const int flags = fcntl(STDOUT_FILENO, F_GETFL);
+  if (flags < 0 || fcntl(STDOUT_FILENO, F_SETFL, flags | O_NONBLOCK) != 0)
+    _exit(kExitSetupFailed);
+  for (int i = 0, idle_ms = 0; idle_ms < 200; ++i) {
+    const std::string line = line_text("fill", i) + "\n";
+    if (write(STDOUT_FILENO, line.data(), line.size()) > 0) {
+      idle_ms = 0;
+      continue;
+    }
+    if (errno != EAGAIN)
+      _exit(kExitSetupFailed);
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    idle_ms += 10;
+  }
+  static char out_buf[kStreamBufSize];
+  if (fcntl(STDOUT_FILENO, F_SETFL, flags) != 0 ||
+      setvbuf(stdout, out_buf, _IOFBF, sizeof(out_buf)) != 0)
+    _exit(kExitSetupFailed);
+  for (int i = 1; i <= 100; ++i)
+    std::fprintf(stdout, "%s\n", line_text("stalled", i).c_str());
+  std::exit(0);
+}
+
+// Buffers about 50 KiB behind one-page filter and reader pipes, so the reader stalls mid-drain.
+[[noreturn]] void stall_mid_drain_and_exit() {
+  std::atexit(exit_from_cleanup);
+  install_filter();
+  shrink_filter_pipes();
+  static char out_buf[kStreamBufSize];
+  if (setvbuf(stdout, out_buf, _IOFBF, sizeof(out_buf)) != 0)
+    _exit(kExitSetupFailed);
+  for (int i = 1; i <= 4000; ++i)
+    std::fprintf(stdout, "%s\n", line_text("stalled", i).c_str());
+  std::exit(0);
+}
+
 // A reader of stdout that stays open without reading must not keep exit in the filter's handler.
-void check_stalled_reader(const std::string& dir) {
+void check_stalled_reader(const std::string& dir, const std::string& scenario,
+                          const std::function<void()>& body, int reader_pipe_size) {
   int fds[2];
   require(pipe(fds) == 0, "pipe failed");
   ChildResult r;
   try {
-    r = run_in_child(
-        "stalled reader", dir,
-        [] {
-          std::atexit(exit_from_cleanup);
-          install_filter();
-          // The forwarder blocks on the unread pipe; keep writing until the filter pipe is full.
-          const int flags = fcntl(STDOUT_FILENO, F_GETFL);
-          if (flags < 0 || fcntl(STDOUT_FILENO, F_SETFL, flags | O_NONBLOCK) != 0)
-            _exit(kExitSetupFailed);
-          for (int i = 0, idle_ms = 0; idle_ms < 200; ++i) {
-            const std::string line = line_text("fill", i) + "\n";
-            if (write(STDOUT_FILENO, line.data(), line.size()) > 0) {
-              idle_ms = 0;
-              continue;
-            }
-            if (errno != EAGAIN)
-              _exit(kExitSetupFailed);
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-            idle_ms += 10;
-          }
-          static char out_buf[kStreamBufSize];
-          if (fcntl(STDOUT_FILENO, F_SETFL, flags) != 0 ||
-              setvbuf(stdout, out_buf, _IOFBF, sizeof(out_buf)) != 0)
-            _exit(kExitSetupFailed);
-          for (int i = 1; i <= 100; ++i)
-            std::fprintf(stdout, "%s\n", line_text("stalled", i).c_str());
-          std::exit(0);
-        },
-        kExitBoundSeconds, fds[1]);
+    require(reader_pipe_size == 0 || fcntl(fds[1], F_SETPIPE_SZ, reader_pipe_size) >= 0,
+            scenario + ": could not resize the reader pipe");
+    r = run_in_child(scenario, dir, body, kExitBoundSeconds, fds[1]);
   } catch (...) {
     close(fds[0]);
     close(fds[1]);
@@ -341,9 +373,9 @@ void check_stalled_reader(const std::string& dir) {
   }
   close(fds[0]);
   close(fds[1]);
-  require(r.code == kExitFromCleanup,
-          "stalled reader: child exit status " + std::to_string(r.code) +
-              ", expected the cleanup handler's " + std::to_string(kExitFromCleanup));
+  require(r.code == kExitFromCleanup, scenario + ": child exit status " + std::to_string(r.code) +
+                                          ", expected the cleanup handler's " +
+                                          std::to_string(kExitFromCleanup));
 }
 
 } // namespace
@@ -351,8 +383,10 @@ void check_stalled_reader(const std::string& dir) {
 RUN_TEST("unit_gst_stdio_filter_exit_output_regression_test", [] {
   const char* tmp = std::getenv("TMPDIR");
   const std::string dir = (tmp && *tmp) ? tmp : "/tmp";
-  check_output_kept_at_exit(dir);
+  check_output_kept_at_exit(dir, "output kept", false);
+  check_output_kept_at_exit(dir, "buffer larger than the pipe", true);
   check_redirect_after_init(dir);
   check_pipe_held_by_other_process(dir);
-  check_stalled_reader(dir);
+  check_stalled_reader(dir, "stalled reader", fill_filter_pipe_and_exit, 0);
+  check_stalled_reader(dir, "reader stalls mid-drain", stall_mid_drain_and_exit, kSmallPipeSize);
 })

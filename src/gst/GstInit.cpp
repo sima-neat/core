@@ -26,6 +26,7 @@
 #include <mutex>
 #include <cstring>
 #include <cstdlib>
+#include <cwchar>
 #include <string>
 #include <string_view>
 #include <stdexcept>
@@ -332,22 +333,40 @@ bool is_stdio_filter_pipe(int fd, const StdioFilterExitState& state) {
 }
 
 // A flush into a full pipe waits for the forwarder, which never reads again once the reader of
-// the original fd stops. Waits until the pipe is empty and can take `bytes` without blocking.
-bool wait_for_stdio_pipe_room(int fd, std::size_t bytes,
-                              std::chrono::steady_clock::time_point deadline) {
+// the original fd stops. Returns the pipe's capacity once it is empty, or 0 at the deadline.
+std::size_t wait_for_empty_stdio_pipe(int fd, std::chrono::steady_clock::time_point deadline) {
   const int capacity = fcntl(fd, F_GETPIPE_SZ);
-  if (capacity < 0 || bytes > static_cast<std::size_t>(capacity))
-    return false;
+  if (capacity <= 0)
+    return 0;
   for (;;) {
     int queued = 0;
     if (ioctl(fd, FIONREAD, &queued) != 0)
-      return false;
+      return 0;
     if (queued == 0)
-      return true;
+      return static_cast<std::size_t>(capacity);
     if (std::chrono::steady_clock::now() >= deadline)
-      return false;
+      return 0;
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
+}
+
+// Writes a buffer larger than the pipe a pipe-full at a time, each into an empty pipe; bytes left
+// at the deadline go back into the buffer for exit()'s final flush.
+void drain_stdio_buffer_in_pipe_chunks(FILE* stream, int fd, std::size_t pending,
+                                       std::chrono::steady_clock::time_point deadline) {
+  const std::string bytes(stream->_IO_write_base, pending);
+  __fpurge(stream);
+  std::size_t done = 0;
+  while (done < bytes.size()) {
+    const std::size_t room = wait_for_empty_stdio_pipe(fd, deadline);
+    const ssize_t n =
+        room == 0 ? -1 : write(fd, bytes.data() + done, std::min(room, bytes.size() - done));
+    if (n <= 0)
+      break;
+    done += static_cast<std::size_t>(n);
+  }
+  if (done < bytes.size())
+    (void)fwrite(bytes.data() + done, 1, bytes.size() - done, stream);
 }
 
 // stdio buffers reach the filter pipe only at the end of exit(); registered at install time so
@@ -367,9 +386,13 @@ void drain_stdio_filters_at_exit() {
       continue;
     const int fd = fileno(streams[i]);
     const std::size_t pending = __fpending(streams[i]);
-    if (pending > 0 && is_stdio_filter_pipe(fd, *state) &&
-        wait_for_stdio_pipe_room(fd, pending, deadline)) {
-      fflush(streams[i]);
+    if (pending > 0 && is_stdio_filter_pipe(fd, *state)) {
+      const std::size_t room = wait_for_empty_stdio_pipe(fd, deadline);
+      // Chunks byte streams only: __fpending() counts wide characters on a wide-oriented stream.
+      if (pending <= room)
+        fflush(streams[i]);
+      else if (room > 0 && fwide(streams[i], 0) <= 0)
+        drain_stdio_buffer_in_pipe_chunks(streams[i], fd, pending, deadline);
     }
     funlockfile(streams[i]);
   }
