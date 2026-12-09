@@ -14,10 +14,10 @@ MLA가 아닌 단계를 실행합니다. 각 노드는 선택한 대상에서 Si
 
 | 노드 | 연산 | 대상 |
 | --- | --- | --- |
-| `SimaVoxelize` | LiDAR 점에서 장식 및 양자화된 필러 텐서로 | A65, EV74 |
-| `SimaPillarScatter` | 필러 특징에서 조밀한 BEV 캔버스로 | A65, EV74 |
-| `SimaBEVPoolPlan` | 카메라 보정값에서 BEV 풀링 계획으로 | A65 |
-| `SimaBEVPool` | 카메라 깊이 및 컨텍스트 특징에서 BEV 격자로 | A65, EV74 |
+| `SimaVoxelize` | LiDAR 점에서 장식 및 양자화된 필러 텐서로 | CPU, DSP |
+| `SimaPillarScatter` | 필러 특징에서 조밀한 BEV 캔버스로 | CPU, DSP |
+| `SimaBEVPoolPlan` | 카메라 보정값에서 BEV 풀링 계획으로 | CPU |
+| `SimaBEVPool` | 카메라 깊이 및 컨텍스트 특징에서 BEV 격자로 | CPU, DSP |
 
 다음은 애플리케이션 안에 넣는 그래프 구성 코드 조각입니다. `read_sweep()`는
 애플리케이션에서 구현해야 하며, x, y, z, 시간 오프셋 순서로 배치한 `4*N`개의
@@ -37,7 +37,7 @@ voxelize.quantization.multiplier = 2.720007f; // 1 / the consuming MLA input's s
 voxelize.quantization.zero_point = 8;
 voxelize.max_pillars = 40000;
 voxelize.max_points_per_pillar = 64;
-voxelize.target = SimaKernelTarget::EV74;
+voxelize.target = SimaKernelTarget::DSP;
 
 // One sample holds every input tensor of the node, in order.
 InputOptions input;
@@ -48,9 +48,9 @@ input.caps_override = "application/vnd.simaai.tensor, representation=(string)ten
 
 std::vector<float> xyzt = read_sweep();  // x, y, z, time offset per point
 const auto n = static_cast<std::int64_t>(xyzt.size() / 4);
-auto points = Tensor::from_vector(xyzt, {n, 4}, TensorMemory::EV74);
+auto points = Tensor::from_vector(xyzt, {n, 4}, TensorMemory::DSP);
 auto point_count = Tensor::from_vector(std::vector<std::int32_t>{static_cast<std::int32_t>(n)},
-                                       {1}, TensorMemory::EV74);
+                                       {1}, TensorMemory::DSP);
 
 Graph graph;
 graph.add(nodes::Input(input));
@@ -73,7 +73,7 @@ Python에서도 같은 옵션 형식과 `pyneat.nodes.sima_voxelize`,
 | `SimaVoxelize` | FP32 `points` `[N,4]`(x, y, z, 시간 오프셋), INT32 `point_count` `[1]` | INT8 또는 BF16 `decorated` `[1,M,T,10]`, (row, column) 형식의 INT32 `coordinates` `[M,2]`, INT32 `count` `[1]` |
 | `SimaPillarScatter` | INT8 또는 BF16 `features` `[M,C]`, INT32 `coordinates` `[M,2]`, INT32 `count` `[1]` | `features`와 같은 형식의 `canvas` `[1,H,W,C]` |
 | `SimaBEVPoolPlan` | FP32 `camera2lidar`, `camera_intrinsics`, `img_aug_matrix` `[N,4,4]`, FP32 `lidar_aug_matrix` `[4,4]` | UINT8 `plan` `[P]` |
-| `SimaBEVPool` | INT8 또는 BF16 `depth`, 같은 형식의 `context`, UINT8 `plan` `[P]` | INT8 또는 BF16 `bev` `[1,nZ*C,nX,nY]` |
+| `SimaBEVPool` | INT8 또는 BF16 `depth`, 같은 형식의 `context`, UINT8 `plan` `[P]` | INT8 또는 BF16 `bev`, 조밀한 NHWC `[1,nX,nY,nZ*C]` |
 
 - **SimaVoxelize**는 처음 `point_count`개의 점만 읽습니다. `max_pillars`(`M`)와
   `max_points_per_pillar`(`T`)는 고정 용량이며, 이를 넘는 점과 필러는 버려집니다.
@@ -92,11 +92,11 @@ Python에서도 같은 옵션 형식과 `pyneat.nodes.sima_voxelize`,
   `quantization`으로 양자화합니다. `cells`는 계획의 `nx`로, `plan_format`은 계획의
   `format`으로, INT8 입력이면 `quantization.multiplier`를
   `depth_scale * context_scale / output_scale`로 설정합니다. 기본값인
-  `SimaBEVPoolStorage::ChannelsLast`에서는 입력이 카메라 모델이 출력하는 그대로
-  `[N,fH,fW,D]`와 `[N,fH,fW,C]`로 들어옵니다. 출력은 채널 마지막(channels-last)
-  스트라이드를 가진 논리 형태 `[1,nZ*C,nX,nY]`로
-  게시되므로, 바이트는 NHWC `[1,nX,nY,nZ*C]`입니다. `SimaBEVPoolStorage::Contiguous`는
-  `[N,D,fH,fW]`와 `[N,C,fH,fW]` 입력과 조밀한 출력을 사용합니다.
+  `input_storage = SimaBEVPoolStorage::ChannelsLast`에서는 입력이 카메라 모델이 출력하는 그대로
+  `[N,fH,fW,D]`와 `[N,fH,fW,C]`로 들어오며, `SimaBEVPoolStorage::Contiguous`는
+  `[N,D,fH,fW]`와 `[N,C,fH,fW]` 입력을 받습니다. 출력은 항상 조밀한 NHWC
+  `[1,nX,nY,nZ*C]` 텐서이며, BEV 모델이 이를 입력으로 바로 받습니다. 채널은 축 3에서
+  축소합니다(예: `SimaArgMax`).
 
 ### 논리 축과 물리 저장 순서
 
@@ -113,9 +113,11 @@ HWC 태그는 거부합니다.
 태그가 없는 `ChannelsLast` 입력은 호환성을 위해 조밀한 NHWC 또는 채널이 마지막인
 스트라이드를 가진 비조밀 논리 NCHW로 해석합니다. 크기가 1인 차원 때문에 논리 NCHW
 뷰도 조밀해지는 경우 `Tensor.layout = TensorLayout::CHW`를 명시하세요. 이 경우
-스트라이드만으로 논리 축을 식별할 수 없습니다. Pool 출력은 CHW 논리 축과
-`output_storage`에 맞는 스트라이드를 유지합니다. 노드는 레이아웃 변경을 위해
-페이로드 바이트를 전치하거나 복사하지 않습니다.
+스트라이드만으로 논리 축을 식별할 수 없습니다. Pool 출력은 입력 저장 순서와 관계없이
+커널이 검사한 텐서, 즉 조밀한 NHWC `[1,nX,nY,nZ*C]`이며, C++에서는 `TensorLayout::HWC`로 태그됩니다.
+노드는 자신이 쓴 바이트를 그대로 기술하며, 레이아웃 변경을 위해 이를 전치하거나
+복사하지 않습니다. 이전에 `output_storage = Contiguous`가 제공하던 NCHW 출력은 더 이상
+제공되지 않습니다. 소비자에게 NCHW가 필요하면 bev를 직접 전치하세요.
 
 ### 양자화 메타데이터
 

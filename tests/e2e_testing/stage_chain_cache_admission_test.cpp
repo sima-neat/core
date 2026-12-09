@@ -101,8 +101,8 @@ void check_executor_image_format(const std::string& archive, Model::Options opti
   const cv::Mat bgr(64, 64, CV_8UC3, cv::Scalar(17, 83, 211));
   cv::Mat rgb;
   cv::cvtColor(bgr, rgb, cv::COLOR_BGR2RGB);
-  const auto rgb_input = Tensor::from_cv_mat(rgb, ImageSpec::PixelFormat::RGB, TensorMemory::EV74);
-  const auto bgr_input = Tensor::from_cv_mat(bgr, ImageSpec::PixelFormat::BGR, TensorMemory::EV74);
+  const auto rgb_input = Tensor::from_cv_mat(rgb, ImageSpec::PixelFormat::RGB, TensorMemory::DSP);
+  const auto bgr_input = Tensor::from_cv_mat(bgr, ImageSpec::PixelFormat::BGR, TensorMemory::DSP);
 
   Model reference(archive, options);
   Graph graph;

@@ -80,7 +80,7 @@ int main(int argc, char** argv) {
 
     auto runner = model.build(
         simaai::neat::TensorList{simaai::neat::Tensor::from_cv_mat(
-            rgb, simaai::neat::ImageSpec::PixelFormat::RGB, simaai::neat::TensorMemory::EV74)},
+            rgb, simaai::neat::ImageSpec::PixelFormat::RGB, simaai::neat::TensorMemory::DSP)},
         sess_opt, run_opt);
     // END STEP
 
@@ -88,7 +88,7 @@ int main(int argc, char** argv) {
     int ok = 0;
     for (int i = 0; i < iters; ++i) {
       if (!runner.push(simaai::neat::TensorList{simaai::neat::Tensor::from_cv_mat(
-              rgb, simaai::neat::ImageSpec::PixelFormat::RGB, simaai::neat::TensorMemory::EV74)}))
+              rgb, simaai::neat::ImageSpec::PixelFormat::RGB, simaai::neat::TensorMemory::DSP)}))
         continue;
       auto out = runner.pull(/*timeout_ms=*/2000);
       if (!out.empty())

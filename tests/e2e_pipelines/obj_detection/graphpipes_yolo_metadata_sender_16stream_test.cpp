@@ -104,7 +104,7 @@ int run_case(const fs::path& root) {
 
   simaai::neat::Run run = pipeline.build(
       simaai::neat::Sample{simaai::neat::Sample::from_image(
-          img_bgr, simaai::neat::ImageSpec::PixelFormat::BGR, simaai::neat::TensorMemory::EV74)},
+          img_bgr, simaai::neat::ImageSpec::PixelFormat::BGR, simaai::neat::TensorMemory::DSP)},
       run_opt);
   guard.run = &run;
 
@@ -114,7 +114,7 @@ int run_case(const fs::path& root) {
   for (int i = 0; i < kStreams; ++i) {
     require(
         run.push(simaai::neat::Sample{simaai::neat::Sample::from_image(
-            img_bgr, simaai::neat::ImageSpec::PixelFormat::BGR, simaai::neat::TensorMemory::EV74)}),
+            img_bgr, simaai::neat::ImageSpec::PixelFormat::BGR, simaai::neat::TensorMemory::DSP)}),
         "graphpipes push failed");
     simaai::neat::Sample outs = run.pull_samples(15000);
     require(!outs.empty(), "graphpipes expected at least one sample");

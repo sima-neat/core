@@ -223,11 +223,9 @@ const char* device_type_name(simaai::neat::DeviceType type) {
   switch (type) {
   case simaai::neat::DeviceType::CPU:
     return "CPU";
-  case simaai::neat::DeviceType::SIMA_APU:
-    return "APU";
-  case simaai::neat::DeviceType::SIMA_CVU:
-    return "CVU";
-  case simaai::neat::DeviceType::SIMA_MLA:
+  case simaai::neat::DeviceType::DSP:
+    return "DSP";
+  case simaai::neat::DeviceType::MLA:
     return "MLA";
   case simaai::neat::DeviceType::UNKNOWN:
   default:
@@ -449,7 +447,7 @@ static simaai::neat::Tensor measure_direct_infer(const simaai::neat::Model& mode
   // not cv::Mat conversion, image decode, numerical scans or graph compilation.
   Sample input;
   input.kind = SampleKind::TensorSet;
-  input.tensors = {Tensor::from_cv_mat(rgb, ImageSpec::PixelFormat::RGB, TensorMemory::EV74)};
+  input.tensors = {Tensor::from_cv_mat(rgb, ImageSpec::PixelFormat::RGB, TensorMemory::DSP)};
   const auto build_begin = Clock::now();
   auto run = graph.build(input, settings);
   const auto built = Clock::now();

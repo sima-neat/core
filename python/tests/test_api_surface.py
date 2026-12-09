@@ -1129,6 +1129,8 @@ def test_rtsp_encoded_and_decoded_groups_are_exposed():
   assert encoded.payload_type == -1
   assert encoded.auto_caps_from_stream is True
   assert encoded.source_fps == -1
+  assert encoded.reconnect_interval_sec == 0
+  assert encoded.reconnect_attempts == -1
 
   encoded.url = "rtsp://example.local/avc"
   encoded.codec = pyneat.RtspCodec.AVC
@@ -1167,6 +1169,8 @@ def test_rtsp_encoded_and_decoded_groups_are_exposed():
   assert h265_spec.format == "H265"
 
   decoded = pyneat.RtspDecodedInputOptions()
+  assert decoded.reconnect_interval_sec == 0
+  assert decoded.reconnect_attempts == -1
   assert decoded.codec == pyneat.RtspCodec.H264
   assert decoded.drop_on_latency is True
   assert decoded.buffer_mode == ""
@@ -1385,7 +1389,7 @@ def test_invalid_preproc_contract_has_error_code(field, value, reason):
   options.scaled_width = options.scaled_height = 640
   setattr(options, field, value)
   frame = pyneat.Tensor.from_numpy(np.zeros((480, 640, 3), dtype=np.uint8), copy=True,
-                                   image_format=pyneat.PixelFormat.RGB, memory=pyneat.TensorMemory.EV74)
+                                   image_format=pyneat.PixelFormat.RGB, memory=pyneat.TensorMemory.DSP)
   with pytest.raises(pyneat.NeatError, match=reason) as error:
     graph = pyneat.Graph()
     graph.add(pyneat.nodes.input("in"))
@@ -1429,7 +1433,7 @@ def test_infer_only_skips_unused_physical_decoder_contract():
   options.preprocess.normalize.enable = pyneat.AutoFlag.On
   model = pyneat.Model(str(_strict_yolo_model_path()), options)
   frame = pyneat.Tensor.from_numpy(np.zeros((640, 640, 3), dtype=np.uint8), copy=True,
-                                   image_format=pyneat.PixelFormat.RGB, memory=pyneat.TensorMemory.EV74)
+                                   image_format=pyneat.PixelFormat.RGB, memory=pyneat.TensorMemory.DSP)
   graph = pyneat.Graph()
   graph.add(pyneat.nodes.input(model.input_appsrc_options(False)))
   graph.add_graph(model.preprocess())
@@ -1470,7 +1474,7 @@ def test_inference_terminal_omits_incompatible_decoder():
   options.preprocess.normalize.enable = pyneat.AutoFlag.On
   model = pyneat.Model(str(_strict_yolo_model_path()), options)
   frame = pyneat.Tensor.from_numpy(np.zeros((640, 640, 3), dtype=np.uint8), copy=True,
-                                   image_format=pyneat.PixelFormat.RGB, memory=pyneat.TensorMemory.EV74)
+                                   image_format=pyneat.PixelFormat.RGB, memory=pyneat.TensorMemory.DSP)
   assert model.run([frame], timeout_ms=10000) is not None
   with pytest.raises(pyneat.NeatError, match="DETR") as error:
     model.postprocess()
@@ -1794,6 +1798,28 @@ def test_memory_and_image_type_aliases_present():
   assert pyneat.ImageType is pyneat.PixelFormat
 
 
+@pytest.mark.parametrize("enum,old,new", [
+    (pyneat.TensorMemory, "EV74", "DSP"),
+    (pyneat.DeviceType, "SIMA_CVU", "DSP"),
+    (pyneat.DeviceType, "SIMA_MLA", "MLA"),
+    (pyneat.SimaKernelTarget, "A65", "CPU"),
+    (pyneat.SimaKernelTarget, "EV74", "DSP"),
+])
+def test_legacy_processor_names_warn_and_resolve_to_the_same_enum_member(enum, old, new):
+  with pytest.warns(DeprecationWarning, match=f"Use {enum.__name__}\\.{new}"):
+    legacy = getattr(enum, old)
+  assert legacy is enum[old] is enum[new]
+
+
+def test_distinct_legacy_device_and_memory_values_are_retained():
+  with pytest.warns(DeprecationWarning, match=r"Use DeviceType\.CPU"):
+    apu = pyneat.DeviceType.SIMA_APU
+  with pytest.warns(DeprecationWarning, match=r"Use TensorMemory\.CPU"):
+    a65 = pyneat.TensorMemory.A65
+  assert apu is pyneat.DeviceType(1)
+  assert a65 is pyneat.TensorMemory(3)
+
+
 def test_runtime_overload_methods_present():
   assert hasattr(pyneat.Run, "push")
   assert hasattr(pyneat.Run, "try_push")
@@ -2035,6 +2061,29 @@ def test_graph_video_push_uses_input_format_without_image_semantic():
     run.close()
 
 
+@pytest.mark.parametrize("options_type,field", [
+    (pyneat.ProcessCvuOptions, "pre_run_target"),
+    (pyneat.ProcessCvuOptions, "post_run_target"),
+    (pyneat.AdvancedExecutionOptions, "preprocess_target"),
+    (pyneat.AdvancedExecutionOptions, "postprocess_target"),
+])
+def test_legacy_executor_target_assignments_warn(options_type, field):
+  options = options_type()
+  if options_type is pyneat.AdvancedExecutionOptions:
+    assert getattr(options, field) is None
+
+  for legacy, canonical in (("EV74", "DSP"), ("cvu", "DSP"), ("A65", "CPU")):
+    with pytest.warns(DeprecationWarning, match=rf"Use '{canonical}'.*removed in 1\.0"):
+      setattr(options, field, legacy)
+    assert getattr(options, field) == legacy
+
+  with warnings.catch_warnings():
+    warnings.simplefilter("error", DeprecationWarning)
+    for canonical in ("CPU", "DSP", "AUTO"):
+      setattr(options, field, canonical)
+      assert getattr(options, field) == canonical
+
+
 def test_input_options_use_simaai_pool_is_deprecated_compatibility_property():
   opt = pyneat.InputOptions()
   with warnings.catch_warnings(record=True) as caught:
@@ -2042,6 +2091,19 @@ def test_input_options_use_simaai_pool_is_deprecated_compatibility_property():
     opt.use_simaai_pool = False
   assert opt.use_simaai_pool is False
   assert any("use_simaai_pool is deprecated" in str(w.message) for w in caught)
+
+
+def test_preproc_next_cpu_assignments_warn():
+  with warnings.catch_warnings():
+    warnings.simplefilter("error", DeprecationWarning)
+    options = pyneat.PreprocOptions()
+    assert options.next_cpu == "CVU"
+
+  for target in ("APU", "CVU", "apu", "cvu", "CPU", "DSP"):
+    with pytest.warns(DeprecationWarning, match=r"PreprocOptions\.next_cpu.*Leave it unset") as seen:
+      options.next_cpu = target
+    assert seen[0].filename == __file__
+    assert options.next_cpu == target
 
 
 @pytest.mark.parametrize("field,value", [
@@ -2290,3 +2352,21 @@ def test_sima_decode_rejects_unknown_decoder_tuning():
   with pytest.raises(pyneat.NeatError) as excinfo:
     pyneat.nodes.sima_decode(opt)
   assert excinfo.value.error_code == pyneat.ERROR_OPTION_OUT_OF_RANGE
+
+
+def test_rtsp_reconnect_configuration():
+  for options, factory in (
+      (pyneat.RtspEncodedInputOptions(), pyneat.groups.rtsp_encoded_input),
+      (pyneat.RtspDecodedInputOptions(), pyneat.groups.rtsp_decoded_input),
+  ):
+    options.url = "rtsp://example/camera"
+    options.reconnect_interval_sec = 10
+    options.reconnect_attempts = 3
+    assert isinstance(factory(options), pyneat.Graph)
+    options.reconnect_interval_sec = -1
+    with pytest.raises(ValueError, match="reconnect_interval_sec"):
+      factory(options)
+  assert pyneat.nodes.rtsp_input("rtsp://example/camera", reconnect_interval_sec=10,
+                                reconnect_attempts=2) is not None
+  with pytest.raises(ValueError, match="reconnect_attempts"):
+    pyneat.nodes.rtsp_input("rtsp://example/camera", reconnect_attempts=-2)

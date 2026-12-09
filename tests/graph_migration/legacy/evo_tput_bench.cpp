@@ -74,7 +74,7 @@ std::size_t element_count(const std::vector<int64_t>& shape) {
 neat::Tensor make_tensor(const neat::TensorSpec& spec, float fill) {
   std::vector<int64_t> shape = spec.shape.empty() ? std::vector<int64_t>{1} : spec.shape;
   std::vector<float> data(element_count(shape), fill);
-  return neat::Tensor::from_vector(data, shape, neat::TensorMemory::EV74);
+  return neat::Tensor::from_vector(data, shape, neat::TensorMemory::DSP);
 }
 std::size_t checked_static_element_count(const std::vector<int64_t>& shape) {
   std::size_t count = 1U;
@@ -126,7 +126,7 @@ neat::Tensor load_fp32_tensor(const std::string& path, const neat::TensorSpec& s
   if (!input || input.gcount() != static_cast<std::streamsize>(expected_bytes)) {
     throw std::runtime_error("failed to read exact --input-fp32 bytes from '" + path + "'");
   }
-  return neat::Tensor::from_vector(data, shape, neat::TensorMemory::EV74);
+  return neat::Tensor::from_vector(data, shape, neat::TensorMemory::DSP);
 }
 const char* dtype_token(neat::TensorDType dtype) {
   switch (dtype) {

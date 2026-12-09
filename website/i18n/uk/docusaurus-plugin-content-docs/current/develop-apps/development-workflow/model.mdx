@@ -573,7 +573,7 @@ postprocess = model.fragment(pyneat.ModelStage.Postprocess)
 
 | Потрібно | Поле | Примітки |
 | --- | --- | --- |
-| Обрати, де виконується попередня обробка, якою керує модель | `advanced_execution.preprocess_target` | Використовуйте позначення цілей, як-от `"AUTO"`, `"A65"` або `"EV74"`, лише коли перевіряєте розміщення. |
+| Обрати, де виконується попередня обробка, якою керує модель | `advanced_execution.preprocess_target` | Використовуйте позначення цілей, як-от `"AUTO"`, `"CPU"` або `"DSP"`, лише коли перевіряєте розміщення. |
 | Обрати, де виконується постобробка, якою керує модель | `advanced_execution.postprocess_target` | Використовуйте для етапів постобробки, які можуть виконуватися на кількох цілях. |
 | Дозволити асинхронну попередню обробку | `advanced_execution.preprocess_async` | Виміряйте затримку та пропускну здатність до та після ввімкнення цієї функції. |
 | Дозволити асинхронний інференс на MLA | `advanced_execution.inference_async` | Корисно для потокових навантажень, які тримають роботу в обробці. |
@@ -790,7 +790,7 @@ cv::cvtColor(cv::imread("bus.jpg"), image, cv::COLOR_BGR2RGB);  // the format in
 simaai::neat::BenchmarkOptions options;
 options.inputs = simaai::neat::TensorList{
     simaai::neat::Tensor::from_cv_mat(image, simaai::neat::ImageSpec::PixelFormat::RGB,
-                                      simaai::neat::TensorMemory::EV74)};
+                                      simaai::neat::TensorMemory::DSP)};
 
 simaai::neat::BenchmarkReport report = model.benchmark(options);
 std::cout << "input=" << report.input << " fps=" << report.fps << "\n";  // input=provided

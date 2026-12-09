@@ -4,6 +4,7 @@
 #endif
 
 #include "builder/Node.h"
+#include "builder/NodeContractProvider.h"
 #include "builder/OutputSpec.h"
 #include "graph/GraphTypes.h"
 #include "internal/InputStream.h"
@@ -17,6 +18,7 @@
 #include "pipeline/internal/OrderedPublicInputContract.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -57,6 +59,7 @@ struct ModelRouteOptionsProvenance {
   PreparedRunnerOptions prepared_runner;
   int async_queue_depth = 0;
   bool expose_all_outputs = false;
+  OutputOptions output;
 };
 
 struct Provenance {
@@ -178,7 +181,9 @@ enum class FusedEncodedOutputDispatchResult {
  * dropping Output remains non-blocking.
  */
 using FusedEncodedOutputDispatch = std::function<FusedEncodedOutputDispatchResult(
-    const FusedRealtimeIngressBranch::EncodedOutput&, Sample&&, std::string*)>;
+    const FusedRealtimeIngressBranch::EncodedOutput&, Sample&&, const std::atomic_bool*,
+    std::string*)>;
+using FusedEncodedOutputCloseDispatch = std::function<void(std::size_t branch, const PullError&)>;
 
 struct MaterializedNodeAttribution {
   enum class Role {
@@ -193,6 +198,13 @@ struct MaterializedNodeAttribution {
   Role role = Role::SegmentNode;
 };
 
+// Kernel input i, in graphs::Combine's declared order, is Bundle field field_for_input[i]. The
+// Bundle itself keeps JoinBundle's order for other consumers.
+struct CombineKernelInputs {
+  std::vector<std::size_t> field_for_input;
+  std::vector<std::string> names; // declared input names, for diagnostics
+};
+
 struct PipelineSegmentPlan {
   std::size_t id = 0;
   std::vector<graph::NodeId> node_ids;
@@ -200,6 +212,8 @@ struct PipelineSegmentPlan {
 
   std::vector<std::size_t> input_edges;
   std::vector<std::size_t> output_edges;
+  // Set when a ByFrame/ByPts graphs::Combine feeds a kernel segment, resolved at graph build.
+  std::optional<CombineKernelInputs> combine_kernel_inputs;
 
   BoundaryPolicy boundary;
   // Allocation decision, separate from the declarative Input memory contract.
@@ -300,6 +314,19 @@ inline bool segment_copies_encoded_input(const PipelineSegmentPlan& segment) {
     return dynamic_cast<const UdpOutput*>(node.get()) != nullptr ||
            dynamic_cast<const simaai::neat::internal::JpegRtpUdpSink*>(node.get()) != nullptr;
   });
+}
+
+// A kernel segment reads one dense tensor set, so a joined (graphs::Combine) Bundle reaches it as
+// the fields' tensors in the Combine's declared order (combine_kernel_inputs).
+inline bool segment_reads_one_kernel_tensor_set(const PipelineSegmentPlan& segment) {
+  for (const auto& node : segment.nodes) {
+    if (!node || node->kind() == "Input") {
+      continue;
+    }
+    const auto* provider = dynamic_cast<const NodeContractProvider*>(node.get());
+    return provider && provider->contract_definition().plugin_kind == "kernel";
+  }
+  return false;
 }
 
 inline graph::NodeId attributed_runtime_node_for_segment_node(const PipelineSegmentPlan& segment,
@@ -440,6 +467,9 @@ struct RuntimeCompileOptions {
 
 ExecutionGraphPlan compile_public_graph(const simaai::neat::Graph& graph, const RunOptions& opt,
                                         std::optional<Sample> seed);
+
+// Built-in routing stages preserve tensor storage and shape.
+bool stage_forwards_payload(const ExecutionGraphPlan& plan, graph::NodeId node);
 
 // Reject statically known connected-source shapes that exceed a downstream ingress capacity.
 void validate_static_connected_input_capacities(const ExecutionGraphPlan& plan);

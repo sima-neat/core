@@ -1455,7 +1455,7 @@ simaai::neat::Tensor move_e2e_input_tensor_to_ev74_if_enabled(simaai::neat::Tens
   if (!use_ev74_backed_e2e_input_tensor()) {
     return input;
   }
-  if (input.device.type == simaai::neat::DeviceType::SIMA_CVU && input.storage &&
+  if (input.device.type == simaai::neat::DeviceType::DSP && input.storage &&
       !input.storage->sima_segments.empty()) {
     return input;
   }
@@ -1465,7 +1465,7 @@ simaai::neat::Tensor move_e2e_input_tensor_to_ev74_if_enabled(simaai::neat::Tens
   }
   std::vector<simaai::neat::Segment> segments{{"ifm0", bytes}};
   return simaai::neat::pipeline_internal::transfer_to_device(
-      input, {simaai::neat::DeviceType::SIMA_CVU, 0}, &segments);
+      input, {simaai::neat::DeviceType::DSP, 0}, &segments);
 }
 
 simaai::neat::Tensor build_canonical_preprocessed_input(const cv::Mat& img_bgr,
@@ -3456,7 +3456,7 @@ PreMlaParityResult run_pre_mla_parity_check_local(const ProbeResult& probe, Rout
                                                      simaai::neat::RunMode::Sync);
     simaai::neat::Sample sync_outputs = sync_run.run(
         simaai::neat::Sample{simaai::neat::make_image_sample(
-            img_bgr, simaai::neat::ImageSpec::PixelFormat::BGR, simaai::neat::TensorMemory::EV74)},
+            img_bgr, simaai::neat::ImageSpec::PixelFormat::BGR, simaai::neat::TensorMemory::DSP)},
         default_model_run_timeout_ms());
     require(sync_outputs.size() == 1U, "pre_mla_parity: expected one sync pre-MLA sample");
     const simaai::neat::Sample sync_pre_mla = sync_outputs.front();

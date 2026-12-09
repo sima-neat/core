@@ -18,7 +18,7 @@ using namespace simaai::neat;
 
 Tensor image(int width, int height) {
   return Tensor::from_cv_mat(cv::Mat(height, width, CV_8UC3, cv::Scalar::all(17)),
-                             ImageSpec::PixelFormat::BGR, TensorMemory::EV74);
+                             ImageSpec::PixelFormat::BGR, TensorMemory::DSP);
 }
 
 template <typename Inputs>

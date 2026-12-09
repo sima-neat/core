@@ -456,7 +456,7 @@ void qualify(const fs::path& model_path, const fs::path& image_path, bool& nativ
         neat::nodes::SimaBoxDecode(model, neat::BoxDecodeType::YoloV8, threshold, 0.5f, top_k));
     graph.add(neat::nodes::Output());
     seed =
-        neat::Sample::from_image(bgr, neat::ImageSpec::PixelFormat::BGR, neat::TensorMemory::EV74);
+        neat::Sample::from_image(bgr, neat::ImageSpec::PixelFormat::BGR, neat::TensorMemory::DSP);
     neat::RunOptions run_options;
     run_options.output_memory = neat::OutputMemory::ZeroCopy;
     run_options.startup_preflight = false;

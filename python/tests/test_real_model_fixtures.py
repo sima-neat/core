@@ -788,9 +788,9 @@ def test_tensor_input_model_unseeded_build_accepts_hwc(monkeypatch, as_sample):
   image_model = _image_input_model(_env_path("SIMA_YOLO_TAR"))
   values = _cpu_quantize_input(image_model, image)
   inputs = [
-      pyneat.Tensor.from_numpy(values, copy=True, memory=pyneat.TensorMemory.EV74,
+      pyneat.Tensor.from_numpy(values, copy=True, memory=pyneat.TensorMemory.DSP,
                               layout=pyneat.TensorLayout.HWC),
-      pyneat.Tensor.from_numpy(values[None], copy=True, memory=pyneat.TensorMemory.EV74),
+      pyneat.Tensor.from_numpy(values[None], copy=True, memory=pyneat.TensorMemory.DSP),
   ]
   assert list(inputs[1].shape) == list(model.input_specs()[0].shape)
 

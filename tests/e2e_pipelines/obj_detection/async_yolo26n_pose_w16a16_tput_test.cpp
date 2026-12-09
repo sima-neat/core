@@ -69,7 +69,7 @@ int main(int argc, char** argv) {
     std::vector<TensorList> inputs;
     for (int i = 0; i < kInFlight; ++i)
       inputs.push_back(
-          TensorList{Tensor::from_cv_mat(image, ImageSpec::PixelFormat::BGR, TensorMemory::EV74)});
+          TensorList{Tensor::from_cv_mat(image, ImageSpec::PixelFormat::BGR, TensorMemory::DSP)});
     RunOptions run_options;
     run_options.queue_depth = kInFlight;
     auto run = graph.build(inputs.front(), run_options);
