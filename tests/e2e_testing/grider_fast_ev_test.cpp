@@ -54,7 +54,7 @@ int main(int argc, char**) {
         std::copy(fixture.pixels.begin(), fixture.pixels.end(), bytes.back().begin() + offset);
         owners.push_back(neat::Tensor::from_vector(bytes.back(),
                                                    {static_cast<std::int64_t>(bytes.back().size())},
-                                                   neat::TensorMemory::EV74));
+                                                   neat::TensorMemory::DSP));
         auto view = owners.back();
         view.shape = {1, fixture.height, fixture.width};
         view.strides_bytes.clear();
