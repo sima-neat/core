@@ -159,13 +159,16 @@ PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
       return PullStatus::Timeout;
     }
 
+    const auto delivery = core.graph_sink_delivery(node_id);
     std::string loan_error;
-    if (attach_public_holder_loan_or_error(core, queued->sample, &loan_error)) {
+    // The queued sample keeps the producer buffer alive during an owned copy.
+    if (delivery == runtime::GraphSinkQueue::Delivery::Owned ||
+        attach_public_holder_loan_or_error(core, queued->sample, &loan_error)) {
       clear_graph_output_loan_stall(core, node_id);
       out = std::move(queued->sample);
       (void)core.graph_release_sink_restore_reservation(node_id);
       try {
-        core.graph_finish_sink_pull(out);
+        core.graph_finish_sink_pull(out, delivery);
       } catch (const std::exception& e) {
         out = Sample{};
         pipeline_internal::error_util::set_pull_error(err, error_codes::kRuntimePull,
