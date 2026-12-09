@@ -136,7 +136,7 @@ slug: /develop-apps/contribute/release-checklist
 - 必需的情境 ID 定義於 `tests/perf/tools/perf_schema.py`。若設定檔目錄缺少其套件中任何 ID 的基線，閘道就會失敗：
   - 預設套件：`STANDARD_SCENARIO_IDS` 與 `LONG_SCENARIO_IDS`。只有指定 `--include-long` 時才會執行長時間情境；CI 會在每週的長時間測試執行中傳入此旗標。
   - 編碼器套件：`ENCODER_SCENARIO_IDS`。
-- 每次效能執行都會在 `build-perf-gate/perf_results/` 中發布每個情境的結果檔案，編碼器結果則發布在 `build-perf-gate/perf_results/encoder/` 中。
+- 每次效能執行都會寫入每個情境的結果檔案，編碼器結果則寫入 `encoder/` 子目錄。效能閘道指令碼預設寫入 `build-perf-gate/perf_results/`（可用 `RESULTS_DIR` 覆寫）。CI 會寫入 `_work/perf-results/`，並將該目錄上傳為工作流程成品。
 - 每個結果都必須包含：
   - `scenario_id`
   - `modalix_profile_id`

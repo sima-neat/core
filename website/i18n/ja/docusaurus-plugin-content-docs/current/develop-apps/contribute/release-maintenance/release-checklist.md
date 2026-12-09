@@ -137,7 +137,7 @@ GitHub リポジトリの設定を行います。
 - 必須のシナリオ ID は `tests/perf/tools/perf_schema.py` で定義されています。プロファイルディレクトリに、そのスイートのいずれかの ID のベースラインがない場合、ゲートは失敗します。
   - デフォルトスイート：`STANDARD_SCENARIO_IDS` と `LONG_SCENARIO_IDS`。ロングシナリオは `--include-long` を指定した場合にのみ実行されます。CI は週次のロングテスト実行でこのフラグを渡します。
   - エンコーダースイート：`ENCODER_SCENARIO_IDS`。
-- すべてのパフォーマンス実行は、`build-perf-gate/perf_results/` に、シナリオごとの結果ファイルを公開します。エンコーダーの結果は `build-perf-gate/perf_results/encoder/` に公開されます。
+- すべてのパフォーマンス実行はシナリオごとの結果ファイルを書き出し、エンコーダーの結果は `encoder/` サブディレクトリに書き出します。ゲートスクリプトはデフォルトで `build-perf-gate/perf_results/` に書き出します（`RESULTS_DIR` で変更できます）。CI は `_work/perf-results/` に書き出し、そのディレクトリをワークフローのアーティファクトとしてアップロードします。
 - 各結果には、以下を含める必要があります。
   - `scenario_id`
   - `modalix_profile_id`

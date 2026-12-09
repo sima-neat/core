@@ -151,8 +151,11 @@ The commands use `0.7.0`; for a patch release use its version, for example `0.6.
     the long scenarios only with `--include-long`, which CI passes for weekly
     long-test runs.
   - Encoder suite: `ENCODER_SCENARIO_IDS`.
-- Every perf run publishes per-scenario result files in `build-perf-gate/perf_results/`,
-  and encoder results in `build-perf-gate/perf_results/encoder/`.
+- Every perf run writes per-scenario result files, with encoder results in an
+  `encoder/` subdirectory. The gate script writes them to
+  `build-perf-gate/perf_results/` by default (`RESULTS_DIR` overrides it). CI
+  writes them to `_work/perf-results/` and uploads that directory as a workflow
+  artifact.
 - Each result must include:
   - `scenario_id`
   - `modalix_profile_id`

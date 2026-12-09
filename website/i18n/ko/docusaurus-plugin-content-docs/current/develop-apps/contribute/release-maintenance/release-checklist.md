@@ -137,7 +137,7 @@ Done이어야 하며, 그 후 해당 이슈의 Release Status를 `released`로 �
 - 필수 시나리오 ID는 `tests/perf/tools/perf_schema.py`에 정의되어 있습니다. 프로필 디렉터리에 해당 스위트의 ID 중 하나라도 기준이 없으면 게이트가 실패합니다.
   - 기본 스위트: `STANDARD_SCENARIO_IDS` 및 `LONG_SCENARIO_IDS`. 긴 시나리오는 `--include-long`을 지정한 경우에만 실행되며, CI는 주간 장기 테스트 실행에서 이 플래그를 전달합니다.
   - 인코더 스위트: `ENCODER_SCENARIO_IDS`.
-- 모든 성능 실행은 `build-perf-gate/perf_results/`에 시나리오별 결과 파일을 게시하고, 인코더 결과는 `build-perf-gate/perf_results/encoder/`에 게시합니다.
+- 모든 성능 실행은 시나리오별 결과 파일을 기록하며, 인코더 결과는 `encoder/` 하위 디렉터리에 기록합니다. 게이트 스크립트는 기본적으로 `build-perf-gate/perf_results/`에 기록합니다(`RESULTS_DIR`로 변경할 수 있습니다). CI는 `_work/perf-results/`에 기록하고 해당 디렉터리를 워크플로 아티팩트로 업로드합니다.
 - 각 결과에는 다음이 포함되어야 합니다.
   - `scenario_id`
   - `modalix_profile_id`
