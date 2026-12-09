@@ -36,7 +36,8 @@ struct ImageInputGroupOptions {
   /// Positive finite counts are honored exactly; use a dedicated decoder stress test for bursts.
   int imagefreeze_num_buffers = -1;
   /// Output frame rate when `use_videorate` or `sima_decoder` is set and `output_caps.fps` is not.
-  /// Without any of the three, the stream keeps the rate `imagefreeze` chooses (25/1).
+  /// Otherwise, `imagefreeze` negotiates the frame rate with downstream elements. The
+  /// unconstrained default is 25 fps.
   int fps = 30;
   /// Not used by this group; it does not pace output. To consume frames at the stream rate, use
   /// `OutputOptions::Clocked()` on the output.
