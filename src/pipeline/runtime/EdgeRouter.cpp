@@ -969,7 +969,8 @@ bool EdgeRouter::push_to_sink(simaai::neat::graph::NodeId sink_node, Sample&& sa
 
   const std::size_t qsize = sink_it->second->size();
   if (callbacks.prepare_sink_sample) {
-    callbacks.prepare_sink_sample(sink_node, sample, qsize, sink_backpressure_context);
+    callbacks.prepare_sink_sample(sink_it->second->delivery(), sample, qsize,
+                                  sink_backpressure_context);
   }
 
   const bool trace = graph_message_trace_enabled(runtime_) && edge_index != invalid_edge_index();
