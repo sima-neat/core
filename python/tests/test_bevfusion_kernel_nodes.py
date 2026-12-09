@@ -115,7 +115,7 @@ def test_bev_pool_options_and_node():
 
 def test_centerhead_decode_options_and_node():
   opt = pyneat.SimaCenterHeadDecodeOptions()
-  assert opt.target == pyneat.SimaKernelTarget.A65
+  assert opt.target == pyneat.SimaKernelTarget.CPU
   assert opt.velocity is True
   assert (opt.heatmap_input, opt.reg_input, opt.height_input, opt.dim_input, opt.rot_input,
           opt.vel_input) == (0, 1, 1, 1, 2, 1)

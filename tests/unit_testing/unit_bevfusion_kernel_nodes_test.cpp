@@ -329,7 +329,7 @@ void scheduler_admission() {
                       fact({1, 128, 128, 48}, rt::DType::BFloat16),
                       fact({1, 128, 128, 12}, rt::DType::BFloat16, padded)};
   admit(kr::centerhead_decode_request(head, hb), "centerhead_decode BF16 padded A65");
-  head.target = SimaKernelTarget::EV74;
+  head.target = SimaKernelTarget::DSP;
   const auto ch = kr::centerhead_decode_request(head, hf);
   require(std::holds_alternative<rt::Error>(
               rt::check_kernel({ch.operation, ch.target, ch.inputs, ch.outputs, ch.parameters})),

@@ -133,7 +133,7 @@ void rejections() {
                       {bt::tensor(integers, map(3), "heatmap"), frame[1], frame[2]},
                       "must be FP32 or BF16, got INT32", "INT32 heatmap");
   auto ev74 = c.options;
-  ev74.target = neat::SimaKernelTarget::EV74;
+  ev74.target = neat::SimaKernelTarget::DSP;
   bt::expect_rejected(neat::nodes::SimaCenterHeadDecode(ev74), frame,
                       "centerhead_decode admission failed", "EV74 selection");
   auto empty = c.options;

@@ -92,7 +92,7 @@ struct SimaCenterHeadDecodeOptions {
   /// its class's factor (mmdetection3d `nms_rescale_factor`). Classes of circle head tasks take 1.
   std::vector<float> nms_size_scale;
   /// Execution target; no fallback. The operation has an A65 implementation only.
-  SimaKernelTarget target = SimaKernelTarget::A65;
+  SimaKernelTarget target = SimaKernelTarget::CPU;
 };
 
 /**
