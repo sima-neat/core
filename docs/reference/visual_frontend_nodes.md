@@ -60,14 +60,14 @@ TensorList track_pair(const std::vector<std::uint8_t>& previous,
                      const std::vector<std::int32_t>& xy) {
   constexpr int width = 640, height = 480, count = 64;
   auto image = [&](const auto& pixels, const char* name) {
-    auto tensor = Tensor::from_vector(pixels, {1, height, width}, TensorMemory::EV74);
+    auto tensor = Tensor::from_vector(pixels, {1, height, width}, TensorMemory::DSP);
     tensor.layout = TensorLayout::HW;
     tensor.axis_semantics = {TensorAxisSemantic::N, TensorAxisSemantic::H,
                             TensorAxisSemantic::W};
     tensor.route.name = name;
     return tensor;
   };
-  auto points = Tensor::from_vector(xy, {1, count, 2}, TensorMemory::EV74);
+  auto points = Tensor::from_vector(xy, {1, count, 2}, TensorMemory::DSP);
   points.route.name = "input_points";
   TensorList inputs{image(previous, "prev_image"), image(current, "cur_image"), points};
 
@@ -131,7 +131,7 @@ Core seeds remain Int32; results are Float32. `num_points` is fixed when buildin
 
 ## Python options
 
-Python exposes the same options. Create input tensors with `Tensor.from_numpy(..., memory="ev74")`, preserve the ordered input contract and build the public node as in C++.
+Python exposes the same options. Create input tensors with `Tensor.from_numpy(..., memory="dsp")`, preserve the ordered input contract and build the public node as in C++.
 
 ```python
 import pyneat

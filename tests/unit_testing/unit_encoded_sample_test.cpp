@@ -251,8 +251,8 @@ int main() {
       require(gst_sample != nullptr, "failed to create pooled encoded GstSample");
       Sample holder_sample = sample_from_gst_encoded(gst_sample, h264_caps);
       gst_sample_unref(gst_sample);
-      holder_sample.tensors.front().device.type = DeviceType::SIMA_CVU;
-      holder_sample.tensors.front().storage->device.type = DeviceType::SIMA_CVU;
+      holder_sample.tensors.front().device.type = DeviceType::DSP;
+      holder_sample.tensors.front().storage->device.type = DeviceType::DSP;
       // Differ from the pooled buffer metadata so the push path must create a writable clone.
       holder_sample.input_seq = 1;
       holder_sample.orig_input_seq = 1;
@@ -385,8 +385,8 @@ int main() {
       require(legacy_gst_sample != nullptr, "failed to create legacy metadata GstSample");
       Sample legacy_holder_sample = sample_from_gst_encoded(legacy_gst_sample, h264_caps);
       gst_sample_unref(legacy_gst_sample);
-      legacy_holder_sample.tensors.front().device.type = DeviceType::SIMA_CVU;
-      legacy_holder_sample.tensors.front().storage->device.type = DeviceType::SIMA_CVU;
+      legacy_holder_sample.tensors.front().device.type = DeviceType::DSP;
+      legacy_holder_sample.tensors.front().storage->device.type = DeviceType::DSP;
       legacy_holder_sample.input_seq = 3;
       legacy_holder_sample.orig_input_seq = 3;
       require(sample_timing_overrides_from_sample(legacy_holder_sample).empty(),
@@ -438,8 +438,8 @@ int main() {
               "no-loan transfer should preserve the original pooled memory");
 
       Sample replay_sample = sample_from_gst_encoded(legacy_pulled, h264_caps);
-      replay_sample.tensors.front().device.type = DeviceType::SIMA_CVU;
-      replay_sample.tensors.front().storage->device.type = DeviceType::SIMA_CVU;
+      replay_sample.tensors.front().device.type = DeviceType::DSP;
+      replay_sample.tensors.front().storage->device.type = DeviceType::DSP;
       replay_sample.input_seq = 4;
       replay_sample.orig_input_seq = 4;
       gst_sample_unref(legacy_pulled);
@@ -499,8 +499,8 @@ int main() {
       require(fanout_gst_sample != nullptr, "failed to create fan-out pooled GstSample");
       Sample fanout_holder_sample = sample_from_gst_encoded(fanout_gst_sample, h264_caps);
       gst_sample_unref(fanout_gst_sample);
-      fanout_holder_sample.tensors.front().device.type = DeviceType::SIMA_CVU;
-      fanout_holder_sample.tensors.front().storage->device.type = DeviceType::SIMA_CVU;
+      fanout_holder_sample.tensors.front().device.type = DeviceType::DSP;
+      fanout_holder_sample.tensors.front().storage->device.type = DeviceType::DSP;
       fanout_holder_sample.input_seq = 5;
       fanout_holder_sample.orig_input_seq = 5;
 

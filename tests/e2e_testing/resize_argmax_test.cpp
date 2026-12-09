@@ -88,7 +88,7 @@ Scores make_scores(neat::TensorDType dtype, std::vector<std::int64_t> shape, std
 // A public tensor over the pitched storage: a strided view when padded.
 neat::Tensor tensor(const Scores& s) {
   auto result = neat::Tensor::from_vector(s.stored, {static_cast<std::int64_t>(s.stored.size())},
-                                          neat::TensorMemory::EV74);
+                                          neat::TensorMemory::DSP);
   // Reinterpret the byte carrier: drop the 1-D view's strides so a dense tensor is dense in
   // its own shape, as SharedCarrier::view does.
   result.strides_bytes.clear();
