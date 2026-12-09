@@ -1,6 +1,6 @@
 {
   "ja": {
-    "docs/develop-apps/advanced-concepts/application-design/graphs.md": "478b1a3b5dc8114a93cd4fce28faedd82567d21eeb485d2c09fd9b06f72295b9",
+    "docs/develop-apps/advanced-concepts/application-design/graphs.md": "d61bdbc89e046432d168a44ed003d5ab098310ec7cbfea99c0e33b12808db251",
     "docs/develop-apps/advanced-concepts/application-design/metadata_sender.md": "975382342beb265709f11b6b7e54a608c8a0830cc545073e8a8fc69b84a4bd1a",
     "docs/develop-apps/advanced-concepts/application-design/mipi-camera-input.md": "54be4238acc10c1c558473785faede5538d825752c70a60913655ca1483e0362",
     "docs/develop-apps/advanced-concepts/application-design/usb-camera-input.md": "6c0db3c75fa91564ccc20de4b7e5c5ddeab6dddabbbd612cd2b2863bab0aafb1",
@@ -102,7 +102,7 @@
     "docs/tools/model-browser.md": "c1379f8f3b89386e6ab51691de17a2bfdf13e2b93a36926db600f9a7807cf810"
   },
   "ko": {
-    "docs/develop-apps/advanced-concepts/application-design/graphs.md": "478b1a3b5dc8114a93cd4fce28faedd82567d21eeb485d2c09fd9b06f72295b9",
+    "docs/develop-apps/advanced-concepts/application-design/graphs.md": "d61bdbc89e046432d168a44ed003d5ab098310ec7cbfea99c0e33b12808db251",
     "docs/develop-apps/advanced-concepts/application-design/metadata_sender.md": "975382342beb265709f11b6b7e54a608c8a0830cc545073e8a8fc69b84a4bd1a",
     "docs/develop-apps/advanced-concepts/application-design/mipi-camera-input.md": "54be4238acc10c1c558473785faede5538d825752c70a60913655ca1483e0362",
     "docs/develop-apps/advanced-concepts/application-design/usb-camera-input.md": "6c0db3c75fa91564ccc20de4b7e5c5ddeab6dddabbbd612cd2b2863bab0aafb1",
@@ -204,7 +204,7 @@
     "docs/tools/model-browser.md": "c1379f8f3b89386e6ab51691de17a2bfdf13e2b93a36926db600f9a7807cf810"
   },
   "uk": {
-    "docs/develop-apps/advanced-concepts/application-design/graphs.md": "478b1a3b5dc8114a93cd4fce28faedd82567d21eeb485d2c09fd9b06f72295b9",
+    "docs/develop-apps/advanced-concepts/application-design/graphs.md": "d61bdbc89e046432d168a44ed003d5ab098310ec7cbfea99c0e33b12808db251",
     "docs/develop-apps/advanced-concepts/application-design/metadata_sender.md": "975382342beb265709f11b6b7e54a608c8a0830cc545073e8a8fc69b84a4bd1a",
     "docs/develop-apps/advanced-concepts/application-design/mipi-camera-input.md": "54be4238acc10c1c558473785faede5538d825752c70a60913655ca1483e0362",
     "docs/develop-apps/advanced-concepts/application-design/usb-camera-input.md": "6c0db3c75fa91564ccc20de4b7e5c5ddeab6dddabbbd612cd2b2863bab0aafb1",
@@ -306,7 +306,7 @@
     "docs/tools/model-browser.md": "c1379f8f3b89386e6ab51691de17a2bfdf13e2b93a36926db600f9a7807cf810"
   },
   "zh-Hant": {
-    "docs/develop-apps/advanced-concepts/application-design/graphs.md": "478b1a3b5dc8114a93cd4fce28faedd82567d21eeb485d2c09fd9b06f72295b9",
+    "docs/develop-apps/advanced-concepts/application-design/graphs.md": "d61bdbc89e046432d168a44ed003d5ab098310ec7cbfea99c0e33b12808db251",
     "docs/develop-apps/advanced-concepts/application-design/metadata_sender.md": "975382342beb265709f11b6b7e54a608c8a0830cc545073e8a8fc69b84a4bd1a",
     "docs/develop-apps/advanced-concepts/application-design/mipi-camera-input.md": "54be4238acc10c1c558473785faede5538d825752c70a60913655ca1483e0362",
     "docs/develop-apps/advanced-concepts/application-design/usb-camera-input.md": "6c0db3c75fa91564ccc20de4b7e5c5ddeab6dddabbbd612cd2b2863bab0aafb1",
