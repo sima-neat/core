@@ -32,6 +32,7 @@ namespace simaai::neat::runtime {
 #pragma GCC visibility push(hidden)
 
 struct DataflowModelRoute;
+struct DataflowCameraConfig; // DataflowMediaSource.h
 
 // A camera's running Session and what a pull reads of it.
 struct DataflowCameraRun {
@@ -54,16 +55,46 @@ struct DataflowCameraRun {
 // DropOldest, the newest frame kept by the flow limit (also without a Queue); Block every frame,
 // the decoder waiting; DropIncoming the waiting frames kept. Neither the Run's policy nor the
 // Output's drop decides it: they keep their own links.
-pipeline_internal::df::Overflow dataflow_camera_frames_overflow(const DataflowRunConfig& config);
+pipeline_internal::df::Overflow dataflow_camera_frames_overflow(const DataflowCameraConfig& camera);
 
-// The camera's Run: connected, the Net compiled, instantiated and started. `stream` is the stream
-// id the camera's messages carry (the decoder's name, as GStreamer names its frames' stream).
+// Component `component`'s Run (DataflowRunConfig::cameras; one Session): its camera connected
+// (open_dataflow_camera), then plan_camera_component. `stream` is the stream id the camera's
+// messages carry (the decoder's name, as GStreamer names its frames' stream).
 // Throws the build's NeatError: the camera's open (DataflowMediaSource.h), what the stream is that
 // the backend does not carry (a frame size the options state that is not the camera's, a stream
 // the decoder refuses, a model route not carried for the decoder's frames), and the runtime's
 // errors of the compile, the instantiation and the start (DataflowErrorMap.h).
-std::unique_ptr<DataflowCameraRun> start_dataflow_camera(const DataflowRunConfig& config,
-                                                         std::uint32_t stream);
+std::unique_ptr<DataflowCameraRun>
+start_dataflow_camera(const DataflowRunConfig& config, std::size_t component, std::uint32_t stream);
+
+// A camera's stream as its component is planned from it: the coded size and crop, the visible size,
+// the level and whether the SPS rules out reordering, and the frame rate. It comes from a camera's
+// open (dataflow_stream_description of its session's Description) or, for pushed units, from the
+// first push that holds an SPS: one planning path for both (plan_camera_component).
+struct DataflowStreamDescription {
+  std::uint32_t coded_width = 0;
+  std::uint32_t coded_height = 0;
+  std::uint32_t crop_left = 0;
+  std::uint32_t crop_top = 0;
+  std::uint32_t width = 0;  ///< visible
+  std::uint32_t height = 0; ///< visible
+  std::uint8_t level_idc = 0;
+  bool reorder_free = false;
+  std::uint32_t framerate_milli = 0; ///< frames per 1000 s; 0 when the stream states none
+};
+DataflowStreamDescription
+dataflow_stream_description(const pipeline_internal::df::media::RtspSession::Description& d);
+
+// Component `component` of the camera graph (DataflowRunConfig::cameras) planned from its stream's
+// description and started: the size checked against what the options state, the decoder, the
+// Model's route planned again for the decoder's frames, the Net compiled, instantiated and started.
+// `session` is the camera's opened RTSP session, which the Net's source takes; a component whose
+// units are pushed has none. Throws the build's NeatError as start_dataflow_camera does.
+std::unique_ptr<DataflowCameraRun>
+plan_camera_component(const DataflowRunConfig& config, std::size_t component,
+                      const DataflowStreamDescription& description,
+                      std::optional<pipeline_internal::df::media::RtspSession> session,
+                      std::uint32_t stream);
 
 // The caps text of a pulled frame, as GStreamer's Sample::caps_string states a decoded NV12 frame
 // ("video/x-raw, format=(string)NV12, width=(int)W, height=(int)H, framerate=(fraction)N/D").

@@ -58,8 +58,8 @@ void require(df::Status status, const char* where) {
 
 } // namespace
 
-df::Overflow dataflow_camera_frames_overflow(const DataflowRunConfig& config) {
-  switch (dataflow_camera_frames_policy(*config.camera)) {
+df::Overflow dataflow_camera_frames_overflow(const DataflowCameraConfig& camera) {
+  switch (dataflow_camera_frames_policy(camera)) {
   case OverflowPolicy::KeepLatest:
     return df::Overflow::DropOldest;
   case OverflowPolicy::DropIncoming:
@@ -71,13 +71,42 @@ df::Overflow dataflow_camera_frames_overflow(const DataflowRunConfig& config) {
   return df::Overflow::Block;
 }
 
+DataflowStreamDescription dataflow_stream_description(const media::RtspSession::Description& d) {
+  return {.coded_width = d.coded_width,
+          .coded_height = d.coded_height,
+          .crop_left = d.crop_left,
+          .crop_top = d.crop_top,
+          .width = d.width,
+          .height = d.height,
+          .level_idc = d.level_idc,
+          .reorder_free = d.reorder_free,
+          .framerate_milli = d.framerate_milli};
+}
+
 std::unique_ptr<DataflowCameraRun> start_dataflow_camera(const DataflowRunConfig& config,
+                                                         std::size_t component,
                                                          std::uint32_t stream) {
-  const DataflowCameraConfig& camera = *config.camera;
-  const char* const where = config.where.c_str();
+  const DataflowCameraConfig& camera = config.cameras[component]->chains.front();
   media::RtspSession session = open_dataflow_camera(
       camera, std::chrono::steady_clock::now() + kDataflowCameraOpenBudget, stream);
-  const media::RtspSession::Description& d = session.description();
+  const DataflowStreamDescription d = dataflow_stream_description(session.description());
+  return plan_camera_component(config, component, d, std::move(session), stream);
+}
+
+std::unique_ptr<DataflowCameraRun> plan_camera_component(const DataflowRunConfig& config,
+                                                         std::size_t component,
+                                                         const DataflowStreamDescription& d,
+                                                         std::optional<media::RtspSession> session,
+                                                         std::uint32_t /*stream*/) {
+  const DataflowCameraComponentConfig& planned = *config.cameras[component];
+  const DataflowCameraConfig& camera = planned.chains.front();
+  const char* const where = config.where.c_str();
+  if (!session) {
+    // Pushed units (cam-units' chain without a source) plan here too, once that chain is carried.
+    pipeline_internal::throw_dataflow_not_carried(
+        where, {error_codes::kOptionOutOfRange, "node " + camera.decoder_text,
+                "it is fed pushed units, which this backend does not carry yet"});
+  }
   if (const pipeline_internal::DataflowNotCarried size =
           dataflow_camera_size_check(camera, d.width, d.height)) {
     pipeline_internal::throw_dataflow_not_carried(where, size);
@@ -138,7 +167,7 @@ std::unique_ptr<DataflowCameraRun> start_dataflow_camera(const DataflowRunConfig
   }
   // The Net: camera -> decoder -> [the route] -> output.
   df::Net net;
-  const auto source = net.add<media::RtspSource>("camera", std::move(session));
+  const auto source = net.add<media::RtspSource>("camera", std::move(*session));
   const auto decoder = net.add<DecodeOp>("decoder", options);
   run->source = source.index;
   run->decoder = decoder.index;
@@ -146,9 +175,9 @@ std::unique_ptr<DataflowCameraRun> start_dataflow_camera(const DataflowRunConfig
       net.connect(source.out(), decoder.in(),
                   df::LinkPolicy{.depth = 4, .overflow = df::Overflow::Block, .stale_after = {}}),
       where);
-  const DataflowOutputConfig& output = config.outputs.front();
+  const DataflowOutputConfig& output = config.outputs[planned.outputs.front()];
   const df::LinkPolicy frames_link{.depth = dataflow_camera_frames_depth(camera, output.link_depth),
-                                   .overflow = dataflow_camera_frames_overflow(config),
+                                   .overflow = dataflow_camera_frames_overflow(camera),
                                    .stale_after = {}};
   if (run->model) {
     df::PortSpec produced;

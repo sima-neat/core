@@ -103,6 +103,13 @@ struct DataflowCameraConfig {
   std::optional<QueueOptions> frames_queue;
 };
 
+// One component of a camera graph (DataflowCameraGraph.h): what one Session runs. Its cameras'
+// chains, in the component's order, and the Outputs it feeds (indexes into the Run's outputs).
+struct DataflowCameraComponentConfig {
+  std::vector<DataflowCameraConfig> chains;
+  std::vector<std::size_t> outputs;
+};
+
 // What a camera Run does with the decoded frames its stages cannot take yet (DECISIONS.md 70): the
 // policy of the Queue behind the decoder (KeepLatest; Block, which Auto is for a Queue;
 // DropIncoming), and KeepLatest without one. The frames' link is that Queue's max_buffers deep when

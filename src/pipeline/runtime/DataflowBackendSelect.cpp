@@ -162,18 +162,19 @@ DataflowSeed seed_from_sample(const Sample& sample) {
 std::string describe_choice(const DataflowRunConfig& config,
                             const std::vector<std::optional<DataflowInputBinding>>& bindings) {
   std::string out;
-  if (config.camera) {
-    const OverflowPolicy frames = dataflow_camera_frames_policy(*config.camera);
-    out = "camera " + config.camera->source_text + " -> decoder " + config.camera->stream_name +
-          " -> frames " +
-          (frames == OverflowPolicy::KeepLatest     ? "keep latest"
-           : frames == OverflowPolicy::DropIncoming ? "drop incoming"
-                                                    : "block") +
-          (config.camera->frames_queue ? " (Queue)" : " (default)") + " depth " +
-          std::to_string(
-              dataflow_camera_frames_depth(*config.camera, config.outputs.front().link_depth)) +
-          (config.camera->model_route.empty() ? std::string() : " -> model route") +
-          " -> output link depth " + std::to_string(config.outputs.front().link_depth);
+  for (const auto& component : config.cameras) {
+    const DataflowCameraConfig& camera = component->chains.front();
+    const DataflowOutputConfig& output = config.outputs[component->outputs.front()];
+    const OverflowPolicy frames = dataflow_camera_frames_policy(camera);
+    out += (out.empty() ? "" : "; ") + std::string("camera ") + camera.source_text +
+           " -> decoder " + camera.stream_name + " -> frames " +
+           (frames == OverflowPolicy::KeepLatest     ? "keep latest"
+            : frames == OverflowPolicy::DropIncoming ? "drop incoming"
+                                                     : "block") +
+           (camera.frames_queue ? " (Queue)" : " (default)") + " depth " +
+           std::to_string(dataflow_camera_frames_depth(camera, output.link_depth)) +
+           (camera.model_route.empty() ? std::string() : " -> model route") +
+           " -> output link depth " + std::to_string(output.link_depth);
   }
   for (std::size_t i = 0; i < config.inputs.size(); ++i) {
     const DataflowInputConfig& input = config.inputs[i];
@@ -282,7 +283,7 @@ std::shared_ptr<RunCore> build_impl(const Graph& graph, const RunOptions& opt, R
       break;
     }
   }
-  if (config.camera) {
+  if (!config.cameras.empty()) {
     // A camera's decoder writes into device memory, as a device input's pool is.
     pipeline_internal::ux::install_device_log_filters();
   }
@@ -299,7 +300,7 @@ std::shared_ptr<RunCore> build_impl(const Graph& graph, const RunOptions& opt, R
     core->pipeline.input_route_processor = route;
   }
   core->dataflow_ = make_dataflow_run_state(*core, config, seed.tensors);
-  if (config.camera) {
+  if (!config.cameras.empty()) {
     // A camera's transitions reach Run::poll_source_event as GStreamer's start queues them.
     core->source_events = std::make_shared<pipeline_internal::SourceEvents>();
   }
@@ -314,7 +315,7 @@ std::shared_ptr<RunCore> build_impl(const Graph& graph, const RunOptions& opt, R
     }
     core->graph_export_plan_ =
         std::make_unique<ExecutionGraphPlan>(compile_public_graph(graph, opt, plan_seed));
-    if (config.camera) {
+    if (!config.cameras.empty()) {
       // Its source names the camera without credentials (DECISIONS.md 38).
       redact_dataflow_camera_plan(*core->graph_export_plan_);
     }
