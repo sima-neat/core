@@ -13,10 +13,10 @@ sidebar_position: 8
 
 | 節點 | 運算 | 目標 |
 | --- | --- | --- |
-| `SimaVoxelize` | 將 LiDAR 點轉為經過裝飾與量化的柱體張量 | A65、EV74 |
-| `SimaPillarScatter` | 將柱體特徵轉為密集的 BEV 畫布 | A65、EV74 |
+| `SimaVoxelize` | 將 LiDAR 點轉為經過裝飾與量化的柱體張量 | CPU、DSP |
+| `SimaPillarScatter` | 將柱體特徵轉為密集的 BEV 畫布 | CPU、DSP |
 | `SimaBEVPoolPlan` | 將相機校正資料轉為 BEV 池化計畫 | CPU |
-| `SimaBEVPool` | 將相機深度與上下文特徵轉為 BEV 網格 | A65、EV74 |
+| `SimaBEVPool` | 將相機深度與上下文特徵轉為 BEV 網格 | CPU、DSP |
 
 以下是放在應用程式內的圖建構片段。請在應用程式中實作 `read_sweep()`，
 傳回非空的 float 向量，依 x、y、z、時間偏移量的順序交錯排列，共 `4*N` 個值。

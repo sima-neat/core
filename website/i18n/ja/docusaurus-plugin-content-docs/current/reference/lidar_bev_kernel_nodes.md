@@ -15,10 +15,10 @@ MLA 以外のステージを実行します。各ノードは、選択したタ�
 
 | ノード | 演算 | ターゲット |
 | --- | --- | --- |
-| `SimaVoxelize` | LiDAR 点群から、装飾済みで量子化されたピラーテンソルへ | A65、EV74 |
-| `SimaPillarScatter` | ピラー特徴量から密な BEV キャンバスへ | A65、EV74 |
+| `SimaVoxelize` | LiDAR 点群から、装飾済みで量子化されたピラーテンソルへ | CPU、DSP |
+| `SimaPillarScatter` | ピラー特徴量から密な BEV キャンバスへ | CPU、DSP |
 | `SimaBEVPoolPlan` | カメラキャリブレーションから BEV プーリングプランへ | CPU |
-| `SimaBEVPool` | カメラの深度特徴量とコンテキスト特徴量から BEV グリッドへ | A65、EV74 |
+| `SimaBEVPool` | カメラの深度特徴量とコンテキスト特徴量から BEV グリッドへ | CPU、DSP |
 
 以下は、アプリケーション内に記述するグラフ構築のコード断片です。
 `read_sweep()` はアプリケーション側で実装し、x、y、z、時刻オフセットを交互に
