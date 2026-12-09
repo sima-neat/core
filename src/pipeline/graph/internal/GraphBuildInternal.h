@@ -138,6 +138,7 @@ void session_build_prepare_stage_contracts(BuildResult& build, const char* where
 GstElement* session_build_parse_pipeline_or_throw(const BuildResult& build, const char* where);
 void session_build_validate_explicit_launch_names_or_throw(
     std::string_view pipeline, const char* where, std::span<const LaunchNameOrigin> origins = {});
+bool next_diagnostic_element(GstIterator* it, GValue* item);
 void session_build_dump_pipeline_element_properties(GstElement* pipeline);
 void session_build_attach_debug_detess_input_probes(GstElement* pipeline);
 void session_build_attach_debug_appsink_probes(GstElement* pipeline);
@@ -193,7 +194,8 @@ SourceStreamBuildContext session_build_source_stream_internal(
     const std::vector<std::shared_ptr<Node>>& nodes, const std::shared_ptr<void>& guard,
     std::string& last_pipeline, const GraphOptions& sess_opt, const RunOptions& opt, RunMode mode,
     bool require_sink, bool public_output_contract, std::size_t internal_edge_queue,
-    const char* where, std::span<const std::string> compatible_output_names = {});
+    const char* where, const pipeline_internal::SourceMonitor& monitor = {},
+    std::span<const std::string> compatible_output_names = {});
 
 SourceStreamBuildContext session_build_fused_realtime_source_stream_internal(
     const runtime::FusedRealtimeIngress& ingress,
@@ -201,6 +203,8 @@ SourceStreamBuildContext session_build_fused_realtime_source_stream_internal(
     std::string& last_pipeline, const GraphOptions& sess_opt, const RunOptions& opt, RunMode mode,
     bool require_sink, bool public_output_contract, std::size_t internal_edge_queue,
     const char* where, const runtime::FusedEncodedOutputDispatch& encoded_output_dispatch = {},
+    const runtime::FusedEncodedOutputCloseDispatch& encoded_output_close = {},
+    const pipeline_internal::SourceMonitor& monitor = {},
     std::span<const std::string> compatible_output_names = {});
 
 void session_build_compile_contracts(BuildResult* build_result,
