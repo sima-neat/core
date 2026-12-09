@@ -618,3 +618,39 @@ def test_card_platform_matches_bundle_manifest(tmp_path, monkeypatch, expected, 
     else:
         with pytest.raises(ValueError, match='Card requires Platform'):
             deploy.environment(target, 'card')
+
+
+@pytest.mark.parametrize(('required', 'expected_dependency'), [('1', '1.0'), ('2', '2.0')])
+def test_exact_wheel_reinstall_keeps_compatible_dependencies(tmp_path, monkeypatch, required, expected_dependency):
+    import subprocess
+    from zipfile import ZipFile
+    def wheel(directory, name, version, requirement='', value=''):
+        directory.mkdir(exist_ok=True)
+        path = directory/f'{name}-{version}-py3-none-any.whl'
+        dist = f'{name}-{version}.dist-info'
+        with ZipFile(path, 'w') as archive:
+            archive.writestr(dist+'/METADATA', f'Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n'+
+                             (f'Requires-Dist: {requirement}\n' if requirement else ''))
+            archive.writestr(dist+'/WHEEL', 'Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n')
+            archive.writestr(dist+'/RECORD', '')
+            archive.writestr(name+'.py', 'VALUE='+repr(value)+'\n')
+        return path
+    path = tmp_path/'venv'
+    deploy.prepare_python_environment(path)
+    python = str(path/'bin/python')
+    initial = [wheel(tmp_path/'initial', 'shared_dependency', '1.0'),
+               wheel(tmp_path/'initial', 'existing_application', '1.0', 'shared_dependency<'+('2' if required == '1' else '3')),
+               wheel(tmp_path/'initial', 'producer_payload', '1.0', 'shared_dependency>=1', 'old')]
+    subprocess.run([python, '-m', 'pip', 'install', '--no-index', '--no-deps', *map(str, initial)],
+                   check=True, capture_output=True)
+    wheel(tmp_path/'wheels', 'shared_dependency', '2.0')
+    payload = wheel(tmp_path/'wheels', 'producer_payload', '1.0', 'shared_dependency>='+required, 'exact-bundle')
+    monkeypatch.setenv('PIP_NO_INDEX', '1')
+    monkeypatch.setenv('PIP_FIND_LINKS', str(tmp_path/'wheels'))
+    deploy.install_python_wheels(path, [payload])
+    subprocess.run([python, '-m', 'pip', 'check'], check=True, capture_output=True)
+    result = subprocess.check_output([python, '-c',
+        'import importlib.metadata as m,producer_payload; '
+        'print(m.version("shared_dependency"));print(producer_payload.VALUE)'], text=True).splitlines()
+    assert result == [expected_dependency, 'exact-bundle']
+    assert (path/'lib').exists()
