@@ -27,24 +27,19 @@ from test_real_model_fixtures import (
 BOX_COLUMNS = 6  # x1, y1, x2, y2, score, class_id
 
 
-def _yolov8_image_model(model_tar):
+def _yolov8_image_model(model_tar, score_threshold=0.25, top_k=100):
   """Image-input YOLOv8 model with the full ModelOptions the doc example uses."""
   opt = pyneat.ModelOptions()
   opt.preprocess.kind   = pyneat.InputKind.Image
   opt.preprocess.preset = pyneat.NormalizePreset.COCO_YOLO
   opt.decode_type       = pyneat.BoxDecodeType.YoloV8
-  opt.score_threshold   = 0.25
+  opt.score_threshold   = score_threshold
   opt.nms_iou_threshold = 0.45
-  opt.top_k             = 100
+  opt.top_k             = top_k
   return pyneat.Model(str(model_tar), opt)
 
 
-@pytest.fixture(scope="module")
-def yolov8_run():
-  """Run YOLOv8 once and yield (outputs: TensorList, image_w, image_h)."""
-  model_tar = model_fixtures.strict_model_tar_path("SIMA_YOLO_TAR")
-  model = _yolov8_image_model(model_tar)
-
+def _test_image():
   override = os.environ.get("SIMA_TEST_IMAGE")
   if override:
     image_path = Path(override)
@@ -52,11 +47,34 @@ def yolov8_run():
       pytest.skip(f"SIMA_TEST_IMAGE={override} is not a file")
   else:
     image_path = _fixture_image_path(Path("tests/images/people.jpg"))
-  image = _decode_rgb_image(image_path)
+  return _decode_rgb_image(image_path)
+
+
+@pytest.fixture(scope="module")
+def yolov8_run():
+  """Run YOLOv8 once and yield (outputs: TensorList, image_w, image_h)."""
+  model_tar = model_fixtures.strict_model_tar_path("SIMA_YOLO_TAR")
+  model = _yolov8_image_model(model_tar)
+  image = _test_image()
   image_h, image_w = image.shape[:2]
 
   outputs = model.run([_rgb_tensor(image)], timeout_ms=20000)
   return outputs, image_w, image_h
+
+
+def _rows_by_score(model_tar, image, score_threshold, top_k):
+  """Decoded rows of one run with these on-device options, highest score first."""
+  model = _yolov8_image_model(model_tar, score_threshold=score_threshold, top_k=top_k)
+  rows = pyneat.decode_bbox(model.run([_rgb_tensor(image)], timeout_ms=20000))[0].to_numpy()
+  return rows[np.argsort(-rows[:, 4], kind="stable")]
+
+
+@pytest.fixture(scope="module")
+def low_threshold_run():
+  """(model_tar, image, rows) for score_threshold 0.05 and top_k 300."""
+  model_tar = model_fixtures.strict_model_tar_path("SIMA_YOLO_TAR")
+  image = _test_image()
+  return model_tar, image, _rows_by_score(model_tar, image, 0.05, 300)
 
 
 def test_decode_bbox_preserves_tensor_count(yolov8_run):
@@ -143,3 +161,23 @@ def test_decode_bbox_recognizes_untagged_wire_tensor(yolov8_run):
   assert len(bbox.shape) == 1 and bbox.dtype == pyneat.TensorDType.UInt8
   decoded = pyneat.decode_bbox(outputs)
   assert len(decoded) == len(outputs)
+
+
+def test_model_score_threshold_keeps_exactly_the_rows_above_it(low_threshold_run):
+  model_tar, image, low = low_threshold_run
+  expected = low[low[:, 4] >= 0.5]
+  if len(expected) == 0 or len(expected) == len(low):
+    pytest.skip("need rows on both sides of score 0.5")
+
+  high = _rows_by_score(model_tar, image, 0.5, 300)
+  assert high.shape == expected.shape, f"score 0.5 kept {len(high)} rows, expected {len(expected)}"
+  np.testing.assert_allclose(high, expected, rtol=0, atol=1e-6)
+
+
+def test_model_top_k_keeps_the_highest_scoring_rows(low_threshold_run):
+  model_tar, image, low = low_threshold_run
+  if len(low) <= 3 or low[2, 4] == low[3, 4]:
+    pytest.skip("need more than 3 rows and no score tie at the cut")
+
+  capped = _rows_by_score(model_tar, image, 0.05, 3)
+  np.testing.assert_allclose(capped, low[:3], rtol=0, atol=1e-6)
