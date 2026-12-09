@@ -279,6 +279,63 @@ void check_class_regions(const TensorList& outputs, const std::string& image,
   }
 }
 
+// Mean cosine similarity over pairs of rows of a [rows, dim] embedding, one row from `a` and one
+// from `b`; a row is never paired with itself.
+double mean_cosine(const std::vector<double>& rows, std::size_t dim,
+                   const std::vector<std::size_t>& a, const std::vector<std::size_t>& b) {
+  const auto norm = [&](std::size_t r) {
+    double sum = 0.0;
+    for (std::size_t k = 0; k < dim; ++k)
+      sum += rows[r * dim + k] * rows[r * dim + k];
+    return std::sqrt(sum);
+  };
+  double total = 0.0;
+  std::size_t pairs = 0;
+  for (std::size_t i : a) {
+    for (std::size_t j : b) {
+      if (i == j)
+        continue;
+      double dot = 0.0;
+      for (std::size_t k = 0; k < dim; ++k)
+        dot += rows[i * dim + k] * rows[j * dim + k];
+      total += dot / (norm(i) * norm(j));
+      ++pairs;
+    }
+  }
+  return pairs ? total / static_cast<double>(pairs) : 0.0;
+}
+
+// DINOv3 patch embeddings [1,196,384], row i = grid cell (i / 14, i % 14). On labrador.jpg the
+// dog patches and the grass patches must each be closer to their own group than to the other.
+void check_dog_patches_group(const TensorList& outputs, const std::string& image) {
+  constexpr std::size_t grid = 14;
+  constexpr std::size_t dim = 384;
+  const std::string name = "dog and grass patches group apart on " + image;
+  const Tensor* patches = nullptr;
+  for (const Tensor& t : outputs)
+    if (t.shape == std::vector<std::int64_t>{1, grid * grid, dim})
+      patches = &t;
+  const std::vector<double> rows = patches ? float_values(*patches) : std::vector<double>{};
+  if (rows.size() != grid * grid * dim) {
+    check(false, name, "no float [1,196,384] output");
+    return;
+  }
+  // Two patch blocks on the dog's back and body, and grass at the bottom and at the right edge.
+  // A mirrored or transposed grid, a flipped image and people.jpg all fail the dog margin.
+  const std::vector<std::size_t> dog = {2 * grid + 8, 2 * grid + 9, 3 * grid + 8, 3 * grid + 9,
+                                        6 * grid + 6, 6 * grid + 7, 7 * grid + 6, 7 * grid + 7};
+  const std::vector<std::size_t> grass = {13 * grid + 8, 13 * grid + 9, 13 * grid + 10,
+                                          8 * grid + 13, 9 * grid + 13};
+  const double dog_dog = mean_cosine(rows, dim, dog, dog);
+  const double grass_grass = mean_cosine(rows, dim, grass, grass);
+  const double dog_grass = mean_cosine(rows, dim, dog, grass);
+  std::ostringstream detail;
+  detail << "mean cosine dog-dog " << dog_dog << ", grass-grass " << grass_grass << ", dog-grass "
+         << dog_grass;
+  // Measured 0.48 and 0.51; the dog margin is at most 0.29 for each of the failing cases above.
+  check(dog_dog - dog_grass >= 0.38 && grass_grass - dog_grass >= 0.38, name, detail.str());
+}
+
 // The test images come from cv::imread, so the source is always BGR; `model_format` is the
 // channel order the model was trained on.
 void image_input(Model::Options& opt, simaai::neat::PreprocessColorFormat model_format) {
@@ -345,6 +402,25 @@ const std::map<std::string, Contract>& contracts() {
                {"the jumping skier is a person", 0.45, 0.52, 0.26, 0.55, 12, 0.6},        // 0.80
                {"the trees at the left edge are trees", 0.0, 0.08, 0.45, 0.78, 4, 0.7}}); // 0.89
         }}},
+      // README: antialiased bilinear stretch to 224x224, RGB with ImageNet mean and std; outputs
+      // `class_embedding` (384 values) and `patch_embeddings` (196 rows of 384).
+      {"dinov3_vit_s_16",
+       {{{{1, 384}, float_dtypes()}, {{1, 196, 384}, float_dtypes()}},
+        [](Model::Options& opt) {
+          image_input(opt, simaai::neat::PreprocessColorFormat::RGB);
+          opt.preprocess.resize.enable = AutoFlag::On;
+          opt.preprocess.resize.width = 224;
+          opt.preprocess.resize.height = 224;
+          opt.preprocess.resize.mode = simaai::neat::ResizeMode::Stretch;
+          opt.preprocess.resize.interpolation =
+              simaai::neat::ResizeInterpolation::BilinearAntialiased;
+          opt.preprocess.normalize.enable = AutoFlag::On;
+          opt.preprocess.normalize.mean = {0.485f, 0.456f, 0.406f};
+          opt.preprocess.normalize.stddev = {0.229f, 0.224f, 0.225f};
+          opt.preprocess.normalize.has_explicit_stats = true;
+        },
+        {"pcie_host/tutorials/assets/labrador.jpg", "tests/images/people.jpg"},
+        check_dog_patches_group}},
       // README: 640x640 BGR 0..255 without normalization. The package ends at the raw heads:
       // bbox (4), objectness logit (1) and class logits (80) per cell of the 80x80, 40x40 and
       // 20x20 grids, NHWC float.
