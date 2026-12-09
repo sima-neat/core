@@ -143,7 +143,7 @@ simaai::neat::Tensor make_u8_batch_tensor(int width, int height, int batch_size,
   // Native visual EV kernels consume the same contiguous bytes as packed batches, but Neat
   // exposes batch as a first-class leading dimension for user-facing tensor shapes.
   auto tensor = simaai::neat::Tensor::from_vector(data, {batch_size, height, width},
-                                                  simaai::neat::TensorMemory::EV74);
+                                                  simaai::neat::TensorMemory::DSP);
   tensor.layout = simaai::neat::TensorLayout::HW;
   tensor.axis_semantics = {simaai::neat::TensorAxisSemantic::N, simaai::neat::TensorAxisSemantic::H,
                            simaai::neat::TensorAxisSemantic::W};
@@ -160,7 +160,7 @@ simaai::neat::Tensor make_u8_batch_tensor_from_data(int width, int height, int b
                              static_cast<std::size_t>(batch_size),
           name + ": u8 batch tensor data size mismatch");
   auto tensor = simaai::neat::Tensor::from_vector(data, {batch_size, height, width},
-                                                  simaai::neat::TensorMemory::EV74);
+                                                  simaai::neat::TensorMemory::DSP);
   tensor.layout = simaai::neat::TensorLayout::HW;
   tensor.axis_semantics = {simaai::neat::TensorAxisSemantic::N, simaai::neat::TensorAxisSemantic::H,
                            simaai::neat::TensorAxisSemantic::W};
@@ -254,7 +254,7 @@ simaai::neat::Tensor make_i32_points_batch_tensor(int width, int height, int bat
     }
   }
   auto tensor = simaai::neat::Tensor::from_vector(data, {batch_size, num_points, 2},
-                                                  simaai::neat::TensorMemory::EV74);
+                                                  simaai::neat::TensorMemory::DSP);
   tensor.layout = simaai::neat::TensorLayout::HW;
   tensor.axis_semantics = {simaai::neat::TensorAxisSemantic::N, simaai::neat::TensorAxisSemantic::H,
                            simaai::neat::TensorAxisSemantic::W};

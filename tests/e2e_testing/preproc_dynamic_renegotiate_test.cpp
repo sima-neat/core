@@ -170,7 +170,7 @@ cv::Mat load_rgb_image(const fs::path& path, const std::string& name) {
 
 simaai::neat::Tensor make_rgb_tensor(const cv::Mat& rgb) {
   return simaai::neat::Tensor::from_cv_mat(rgb, simaai::neat::ImageSpec::PixelFormat::RGB,
-                                           simaai::neat::TensorMemory::EV74);
+                                           simaai::neat::TensorMemory::DSP);
 }
 
 } // namespace
@@ -413,10 +413,10 @@ int main() {
       RunOptions fmt_run_opt = run_opt;
       simaai::neat::Tensor tensor_rgb = simaai::neat::Tensor::from_cv_mat(
           images[0].rgb, simaai::neat::ImageSpec::PixelFormat::RGB,
-          simaai::neat::TensorMemory::EV74);
+          simaai::neat::TensorMemory::DSP);
       simaai::neat::Tensor tensor_bgr = simaai::neat::Tensor::from_cv_mat(
           images[0].rgb, simaai::neat::ImageSpec::PixelFormat::BGR,
-          simaai::neat::TensorMemory::EV74);
+          simaai::neat::TensorMemory::DSP);
 
       Run run2 = p2.build(TensorList{tensor_rgb}, fmt_run_opt);
       (void)run2.run(TensorList{tensor_rgb}, 5000);

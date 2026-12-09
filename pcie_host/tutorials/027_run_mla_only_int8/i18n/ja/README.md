@@ -52,7 +52,7 @@ sima-cli models download --id yolo26n --variant w8a8
 unzip -p models/yolo26n/w8a8/yolo26n_w8a8_default.zip yolo26n_w8a8_mpk.tar.gz > yolo26n_w8a8_mpk.tar.gz
 ```
 
-その他のアーカイブは、Model SDKの`tessellate_parameters`で`enable_mla=True`を指定し、すべての入力に`HWC`のDRAMレイアウト、すべての出力に`HWC16`を指定してコンパイルされていれば条件を満たします。代わりにCVUでテッセレーションを行うアーカイブは、`mla_only`を有効にすると拒否されます。
+その他のアーカイブは、Model SDKの`tessellate_parameters`で`enable_mla=True`を指定し、すべての入力に`HWC`のDRAMレイアウト、すべての出力に`HWC16`を指定してコンパイルされていれば条件を満たします。代わりにDSPでテッセレーションを行うアーカイブは、`mla_only`を有効にすると拒否されます。
 
 ```text
 mla_only does not support stage 'tessellate_quantize_0_MLA_0/...' (tess)

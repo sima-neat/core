@@ -70,7 +70,7 @@ struct ImageInputGroupOptions {
     int sima_allocator_type = 2;          ///< SiMa allocator type for decoder output buffers.
     std::string decoder_name = "decoder"; ///< Element instance name for the decoder.
     bool raw_output = false;              ///< Request raw (non-encoded) output from the decoder.
-    /// Optional: select output buffer target ("CVU" or "APU") for `neatdecoder`.
+    /// Optional output consumer ("DSP" or "CPU") for `neatdecoder`.
     std::string next_element;
     bool use_sw_encoder = false; ///< Insert software H264 encoder before the SiMa decoder.
     int sw_bitrate_kbps = 4000;  ///< Bitrate for the optional software H264 encoder.

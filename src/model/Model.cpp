@@ -7588,9 +7588,9 @@ Model::Runner Model::build(const Model::RouteOptions& opt,
         tensor_mode && i < ingress_contracts.size() ? &ingress_contracts[i] : nullptr;
     Tensor dummy = make_dummy_tensor(src_opt, contract);
     if (input_allocation == InputMemoryTarget::Cma) {
-      dummy = dummy.to({DeviceType::SIMA_CVU, 0});
+      dummy = dummy.to({DeviceType::DSP, 0});
     } else if (input_allocation == InputMemoryTarget::Dms0) {
-      dummy = dummy.to({DeviceType::SIMA_MLA, 0});
+      dummy = dummy.to({DeviceType::MLA, 0});
     }
     dummy_inputs.push_back(std::move(dummy));
   }
@@ -8048,7 +8048,7 @@ Tensor materialize_dense_ingress_tail(Tensor tensor, const std::size_t required_
       }
       std::memset(bytes + logical_bytes, 0, required_storage_bytes - logical_bytes);
     }
-    if (tensor.device.type == DeviceType::SIMA_MLA || tensor.device.type == DeviceType::SIMA_CVU) {
+    if (tensor.device.type == DeviceType::MLA || tensor.device.type == DeviceType::DSP) {
       carrier = pipeline_internal::transfer_to_device(carrier, tensor.device, nullptr);
     }
   }

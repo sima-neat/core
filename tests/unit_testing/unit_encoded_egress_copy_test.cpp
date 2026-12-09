@@ -198,8 +198,8 @@ Sample loaned_jpeg(const pipeline_internal::HolderLoanGatePtr& gate, GstMemory**
   sample.caps_string = kJpegCaps;
   sample.tensors = TensorList{from_gst_sample(gst_sample)};
   gst_sample_unref(gst_sample);
-  sample.tensors.front().device.type = DeviceType::SIMA_CVU;
-  sample.tensors.front().storage->device.type = DeviceType::SIMA_CVU;
+  sample.tensors.front().device.type = DeviceType::DSP;
+  sample.tensors.front().storage->device.type = DeviceType::DSP;
   std::string err;
   require(pipeline_internal::attach_zero_copy_loan_to_sample(sample, gate, &err),
           "fixture holder did not take a loan: " + err);

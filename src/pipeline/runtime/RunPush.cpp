@@ -303,6 +303,7 @@ bool push_graph_samples_to_endpoint(runtime::RunCore& core, const runtime::Endpo
     }
   } public_push_guard{core};
 
+  // Reject invalid items before queuing any part of the batch.
   for (const auto& msg : msgs) {
     if (segment) {
       // Routed items have already been checked against their original source
@@ -312,8 +313,19 @@ bool push_graph_samples_to_endpoint(runtime::RunCore& core, const runtime::Endpo
       validate_public_input(
           msg, routed ? inferred : runtime::pipeline_segment_declared_ingress(*segment),
           routed ? InputStreamOptions{} : segment->stream_options, "Run::push");
+      // The segment worker re-checks against the seed-completed ingress. Refuse
+      // here what it would refuse there, so the caller gets the error and the Run
+      // keeps running.
+      if (!routed) {
+        const auto ingress = runtime::pipeline_segment_ingress_input(*segment);
+        validate_public_input(msg, ingress ? ingress->options : inferred, segment->stream_options,
+                              "Run::push");
+      }
     }
     enforce_public_sample_push_transferable(msg, "Run::push");
+  }
+
+  for (const auto& msg : msgs) {
     Sample stamped = stamp_public_graph_ingress_sample(core, msg, endpoint_name);
     if (pipeline_internal::sample_timing_debug_enabled()) {
       std::fprintf(stderr,

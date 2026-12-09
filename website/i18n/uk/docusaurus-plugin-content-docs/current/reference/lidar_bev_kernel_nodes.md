@@ -14,10 +14,10 @@ BEVFusion, що не працюють на MLA. Кожен вузол викон
 
 | Вузол | Операція | Цілі |
 | --- | --- | --- |
-| `SimaVoxelize` | Точки LiDAR у декорований квантований тензор стовпців | A65, EV74 |
-| `SimaPillarScatter` | Ознаки стовпців у щільне полотно BEV | A65, EV74 |
-| `SimaBEVPoolPlan` | Калібрування камер у план пулінгу BEV | A65 |
-| `SimaBEVPool` | Ознаки глибини й контексту камер у сітку BEV | A65, EV74 |
+| `SimaVoxelize` | Точки LiDAR у декорований квантований тензор стовпців | CPU, DSP |
+| `SimaPillarScatter` | Ознаки стовпців у щільне полотно BEV | CPU, DSP |
+| `SimaBEVPoolPlan` | Калібрування камер у план пулінгу BEV | CPU |
+| `SimaBEVPool` | Ознаки глибини й контексту камер у сітку BEV | CPU, DSP |
 
 Це фрагмент побудови графа для використання всередині застосунку. Реалізуйте
 `read_sweep()` у застосунку: функція має повертати непорожній вектор із `4*N` значень
@@ -37,7 +37,7 @@ voxelize.quantization.multiplier = 2.720007f; // 1 / the consuming MLA input's s
 voxelize.quantization.zero_point = 8;
 voxelize.max_pillars = 40000;
 voxelize.max_points_per_pillar = 64;
-voxelize.target = SimaKernelTarget::EV74;
+voxelize.target = SimaKernelTarget::DSP;
 
 // One sample holds every input tensor of the node, in order.
 InputOptions input;
@@ -47,9 +47,9 @@ input.caps_override = "application/vnd.simaai.tensor, representation=(string)ten
 
 std::vector<float> xyzt = read_sweep();  // x, y, z, time offset per point
 const auto n = static_cast<std::int64_t>(xyzt.size() / 4);
-auto points = Tensor::from_vector(xyzt, {n, 4}, TensorMemory::EV74);
+auto points = Tensor::from_vector(xyzt, {n, 4}, TensorMemory::DSP);
 auto point_count = Tensor::from_vector(std::vector<std::int32_t>{static_cast<std::int32_t>(n)},
-                                       {1}, TensorMemory::EV74);
+                                       {1}, TensorMemory::DSP);
 
 Graph graph;
 graph.add(nodes::Input(input));

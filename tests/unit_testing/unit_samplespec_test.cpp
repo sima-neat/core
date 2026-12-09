@@ -263,7 +263,7 @@ simaai::neat::Tensor make_padded_decoder_nv12_tensor(int w, int visible_h, int p
   t.dtype = simaai::neat::TensorDType::UInt8;
   t.layout = simaai::neat::TensorLayout::HW;
   t.shape = {visible_h, w};
-  t.device = {simaai::neat::DeviceType::SIMA_CVU, 0};
+  t.device = {simaai::neat::DeviceType::DSP, 0};
   t.read_only = true;
   t.semantic.image = simaai::neat::ImageSpec{simaai::neat::ImageSpec::PixelFormat::NV12, ""};
 

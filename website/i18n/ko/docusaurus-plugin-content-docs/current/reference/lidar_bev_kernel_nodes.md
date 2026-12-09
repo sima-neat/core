@@ -14,10 +14,10 @@ MLA가 아닌 단계를 실행합니다. 각 노드는 선택한 대상에서 Si
 
 | 노드 | 연산 | 대상 |
 | --- | --- | --- |
-| `SimaVoxelize` | LiDAR 점에서 장식 및 양자화된 필러 텐서로 | A65, EV74 |
-| `SimaPillarScatter` | 필러 특징에서 조밀한 BEV 캔버스로 | A65, EV74 |
-| `SimaBEVPoolPlan` | 카메라 보정값에서 BEV 풀링 계획으로 | A65 |
-| `SimaBEVPool` | 카메라 깊이 및 컨텍스트 특징에서 BEV 격자로 | A65, EV74 |
+| `SimaVoxelize` | LiDAR 점에서 장식 및 양자화된 필러 텐서로 | CPU, DSP |
+| `SimaPillarScatter` | 필러 특징에서 조밀한 BEV 캔버스로 | CPU, DSP |
+| `SimaBEVPoolPlan` | 카메라 보정값에서 BEV 풀링 계획으로 | CPU |
+| `SimaBEVPool` | 카메라 깊이 및 컨텍스트 특징에서 BEV 격자로 | CPU, DSP |
 
 다음은 애플리케이션 안에 넣는 그래프 구성 코드 조각입니다. `read_sweep()`는
 애플리케이션에서 구현해야 하며, x, y, z, 시간 오프셋 순서로 배치한 `4*N`개의
@@ -37,7 +37,7 @@ voxelize.quantization.multiplier = 2.720007f; // 1 / the consuming MLA input's s
 voxelize.quantization.zero_point = 8;
 voxelize.max_pillars = 40000;
 voxelize.max_points_per_pillar = 64;
-voxelize.target = SimaKernelTarget::EV74;
+voxelize.target = SimaKernelTarget::DSP;
 
 // One sample holds every input tensor of the node, in order.
 InputOptions input;
@@ -47,9 +47,9 @@ input.caps_override = "application/vnd.simaai.tensor, representation=(string)ten
 
 std::vector<float> xyzt = read_sweep();  // x, y, z, time offset per point
 const auto n = static_cast<std::int64_t>(xyzt.size() / 4);
-auto points = Tensor::from_vector(xyzt, {n, 4}, TensorMemory::EV74);
+auto points = Tensor::from_vector(xyzt, {n, 4}, TensorMemory::DSP);
 auto point_count = Tensor::from_vector(std::vector<std::int32_t>{static_cast<std::int32_t>(n)},
-                                       {1}, TensorMemory::EV74);
+                                       {1}, TensorMemory::DSP);
 
 Graph graph;
 graph.add(nodes::Input(input));

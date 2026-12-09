@@ -754,7 +754,7 @@ void prebuild_complete_pipeline_segments(const std::shared_ptr<RunCore>& core, b
     // to the first push. Otherwise we synthesize a CPU/SystemMemory sample
     // from the fragment-hint-derived input_spec and commit a buffer pool
     // against it — which then mismatches the user's real first push when
-    // that push is, e.g., a device-backed Tensor (TensorMemory::EV74).
+    // that push is, e.g., a device-backed Tensor (TensorMemory::DSP).
     // Seeded builds keep their prior behavior: prebuild runs eagerly, and
     // prebuild_seeded_default_input_segment is a no-op against it.
     if (!has_seed && default_input.has_value() && default_input->segment == i) {
@@ -1347,6 +1347,10 @@ void start_pipeline_push_thread(const std::shared_ptr<RunCore>& core, std::size_
       } catch (const NeatError& error) {
         release_input_realtime_credits("pipeline-input-push-failed");
         core->graph_request_stop(error);
+        return;
+      } catch (const std::exception& error) {
+        release_input_realtime_credits("pipeline-input-push-failed");
+        core->graph_request_stop(error.what());
         return;
       }
       pipe.transport.telemetry.push_thread_push_samples_calls.fetch_add(1,

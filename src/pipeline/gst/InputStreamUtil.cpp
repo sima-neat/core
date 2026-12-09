@@ -2007,7 +2007,7 @@ simaai::neat::Tensor tensor_from_cv_mat(const cv::Mat& mat, const InputOptions& 
     if (fmt == "GRAY8")
       pf = simaai::neat::ImageSpec::PixelFormat::GRAY8;
     if (target == InputMemoryTarget::Cma) {
-      return simaai::neat::from_cv_mat(mat, pf, simaai::neat::TensorMemory::EV74);
+      return simaai::neat::from_cv_mat(mat, pf, simaai::neat::TensorMemory::DSP);
     }
     if (target == InputMemoryTarget::Dms0) {
       return simaai::neat::from_cv_mat(mat, pf, simaai::neat::TensorMemory::MLA);
@@ -2041,8 +2041,8 @@ simaai::neat::Tensor tensor_from_cv_mat(const cv::Mat& mat, const InputOptions& 
                            static_cast<int64_t>(holder->elemSize1())};
     }
     if (pipeline_internal::is_device_input_memory(target)) {
-      const Device device = target == InputMemoryTarget::Cma ? Device{DeviceType::SIMA_CVU, 0}
-                                                             : Device{DeviceType::SIMA_MLA, 0};
+      const Device device = target == InputMemoryTarget::Cma ? Device{DeviceType::DSP, 0}
+                                                             : Device{DeviceType::MLA, 0};
       const std::size_t device_bytes = out.dense_bytes_tight();
       if (device_bytes == 0U) {
         throw std::runtime_error(tag + ": unable to determine dense byte size for device tensor");

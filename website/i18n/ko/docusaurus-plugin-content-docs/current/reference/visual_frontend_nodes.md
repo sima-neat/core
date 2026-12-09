@@ -60,14 +60,14 @@ TensorList track_pair(const std::vector<std::uint8_t>& previous,
                      const std::vector<std::int32_t>& xy) {
   constexpr int width = 640, height = 480, count = 64;
   auto image = [&](const auto& pixels, const char* name) {
-    auto tensor = Tensor::from_vector(pixels, {1, height, width}, TensorMemory::EV74);
+    auto tensor = Tensor::from_vector(pixels, {1, height, width}, TensorMemory::DSP);
     tensor.layout = TensorLayout::HW;
     tensor.axis_semantics = {TensorAxisSemantic::N, TensorAxisSemantic::H,
                             TensorAxisSemantic::W};
     tensor.route.name = name;
     return tensor;
   };
-  auto points = Tensor::from_vector(xy, {1, count, 2}, TensorMemory::EV74);
+  auto points = Tensor::from_vector(xy, {1, count, 2}, TensorMemory::DSP);
   points.route.name = "input_points";
   TensorList inputs{image(previous, "prev_image"), image(current, "cur_image"), points};
 
@@ -130,7 +130,7 @@ Core 초기 점은 여전히 Int32이며 결과는 Float32입니다. `num_points
 
 ## Python 옵션
 
-Python도 같은 옵션을 제공합니다. `Tensor.from_numpy(..., memory="ev74")`로 입력 텐서를 만들고 입력 순서 계약을 지키며 C++처럼 공개 노드를 구성하세요.
+Python도 같은 옵션을 제공합니다. `Tensor.from_numpy(..., memory="dsp")`로 입력 텐서를 만들고 입력 순서 계약을 지키며 C++처럼 공개 노드를 구성하세요.
 
 ```python
 import pyneat

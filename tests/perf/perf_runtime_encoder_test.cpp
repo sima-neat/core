@@ -115,7 +115,7 @@ neat::Tensor patterned_input(const Config& c) {
       }
   }
   if (c.memory == "dma") {
-    tensor = tensor.cvu();
+    tensor = tensor.dsp();
     require(neat::pipeline_internal::tensor_has_dmabuf_memory(tensor),
             "DMA fixture is not DMA-BUF backed");
   }

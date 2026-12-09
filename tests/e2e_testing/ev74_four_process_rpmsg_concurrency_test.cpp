@@ -139,7 +139,7 @@ int run_child(int socket) {
       image = image.clone();
     }
     const simaai::neat::Tensor input = simaai::neat::Tensor::from_cv_mat(
-        image, simaai::neat::ImageSpec::PixelFormat::RGB, simaai::neat::TensorMemory::EV74);
+        image, simaai::neat::ImageSpec::PixelFormat::RGB, simaai::neat::TensorMemory::DSP);
 
     simaai::neat::InputOptions input_options;
     input_options.format = simaai::neat::FormatTag::RGB;

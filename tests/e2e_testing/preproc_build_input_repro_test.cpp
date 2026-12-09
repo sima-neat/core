@@ -44,7 +44,7 @@ void run_preproc_build_repro(simaai::neat::RunMode mode, bool tessellate) {
     img = img.clone();
   }
   const Tensor tensor_rgb =
-      Tensor::from_cv_mat(img, ImageSpec::PixelFormat::RGB, TensorMemory::EV74);
+      Tensor::from_cv_mat(img, ImageSpec::PixelFormat::RGB, TensorMemory::DSP);
 
   Graph graph;
 

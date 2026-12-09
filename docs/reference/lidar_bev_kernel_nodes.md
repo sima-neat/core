@@ -14,10 +14,10 @@ build fails with the kernels' reason.
 
 | Node | Operation | Targets |
 | --- | --- | --- |
-| `SimaVoxelize` | LiDAR points to the decorated, quantized pillar tensor | A65, EV74 |
-| `SimaPillarScatter` | Pillar features to the dense BEV canvas | A65, EV74 |
-| `SimaBEVPoolPlan` | Camera calibration to the BEV pooling plan | A65 |
-| `SimaBEVPool` | Camera depth and context features to the BEV grid | A65, EV74 |
+| `SimaVoxelize` | LiDAR points to the decorated, quantized pillar tensor | CPU, DSP |
+| `SimaPillarScatter` | Pillar features to the dense BEV canvas | CPU, DSP |
+| `SimaBEVPoolPlan` | Camera calibration to the BEV pooling plan | CPU |
+| `SimaBEVPool` | Camera depth and context features to the BEV grid | CPU, DSP |
 
 This graph-construction fragment belongs inside your application. Implement
 `read_sweep()` to return interleaved x, y, z and time-offset values: a nonempty
@@ -37,7 +37,7 @@ voxelize.quantization.multiplier = 2.720007f; // 1 / the consuming MLA input's s
 voxelize.quantization.zero_point = 8;
 voxelize.max_pillars = 40000;
 voxelize.max_points_per_pillar = 64;
-voxelize.target = SimaKernelTarget::EV74;
+voxelize.target = SimaKernelTarget::DSP;
 
 // One sample holds every input tensor of the node, in order.
 InputOptions input;
@@ -47,9 +47,9 @@ input.caps_override = "application/vnd.simaai.tensor, representation=(string)ten
 
 std::vector<float> xyzt = read_sweep();  // x, y, z, time offset per point
 const auto n = static_cast<std::int64_t>(xyzt.size() / 4);
-auto points = Tensor::from_vector(xyzt, {n, 4}, TensorMemory::EV74);
+auto points = Tensor::from_vector(xyzt, {n, 4}, TensorMemory::DSP);
 auto point_count = Tensor::from_vector(std::vector<std::int32_t>{static_cast<std::int32_t>(n)},
-                                       {1}, TensorMemory::EV74);
+                                       {1}, TensorMemory::DSP);
 
 Graph graph;
 graph.add(nodes::Input(input));
