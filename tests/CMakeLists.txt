@@ -644,6 +644,8 @@ set(UNIT_TESTS
   unit_sima_boxdecode_node_fragment_test
   unit_sima_decode_test
   unit_usb_camera_input_test
+  unit_yuyv_copy_test
+  unit_yuyv_transport_test
   unit_decoder_admission_test
   unit_kernel200_envelope_guard_test
   unit_processcvu_binding_table_uses_runtime_outputs_test
@@ -1345,7 +1347,7 @@ if (NOT model_browser_contract_suite_test IN_LIST PIPELINESESSION_TEST_BLACKLIST
       ${CMAKE_CURRENT_SOURCE_DIR}/e2e_pipelines/obj_detection
   )
   list(APPEND PIPELINESESSION_TEST_TARGETS model_browser_contract_suite_test)
-  foreach(_mb inception_v3:w8a8 yolox_s:w8a8)
+  foreach(_mb dinov3_vit_s_16:w16a16 inception_v3:w8a8 segformer_b0_ade_512:w8a8 yolox_s:w8a8)
     string(REPLACE ":" ";" _mb_parts "${_mb}")
     list(GET _mb_parts 0 _mb_id)
     list(GET _mb_parts 1 _mb_variant)
@@ -2648,6 +2650,12 @@ if (NOT rtsp_pull_frame_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   set_property(TEST rtsp_pull_frame_test APPEND PROPERTY RESOURCE_LOCK "rtsp")
 endif()
 
+add_pipeline_test(rtsp_reconnect_test e2e_testing/rtsp_reconnect_test.cpp)
+if (TARGET rtsp_reconnect_test)
+  set_tests_properties(rtsp_reconnect_test PROPERTIES TIMEOUT 90 RESOURCE_LOCK rtsp)
+  set_property(TEST rtsp_reconnect_test APPEND PROPERTY LABELS "e2e;rtsp;regression;lifecycle")
+endif()
+
 add_pipeline_test(
   rtsp_encoded_boundary_caps_test
   e2e_testing/rtsp_encoded_boundary_caps_test.cpp
@@ -2964,7 +2972,9 @@ foreach(test
     graph_migration_legacy_preproc_yolov8_matrix_test
     graph_migration_unified_preproc_yolov8_matrix_test
     preproc_yolov8_matrix_test
+    model_browser_contract_dinov3_vit_s_16
     model_browser_contract_inception_v3
+    model_browser_contract_segformer_b0_ade_512
     model_browser_contract_yolox_s
     unit_yolov8_contract_subset_test)
   set_pipeline_test_cost(${test} 90)

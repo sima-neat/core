@@ -1124,6 +1124,8 @@ ImageSpec::PixelFormat pixel_format_from_string(const std::string& fmt) {
     return ImageSpec::PixelFormat::GRAY8;
   if (up == "NV12")
     return ImageSpec::PixelFormat::NV12;
+  if (up == "YUY2" || up == "YUYV")
+    return ImageSpec::PixelFormat::YUYV;
   if (up == "NV16")
     return ImageSpec::PixelFormat::NV16;
   if (up == "I420")
@@ -1954,7 +1956,9 @@ Tensor make_dummy_tensor(const simaai::neat::InputOptions& opt,
     return t;
   }
 
-  const int depth = (pix == ImageSpec::PixelFormat::GRAY8) ? 1 : 3;
+  const int depth = pix == ImageSpec::PixelFormat::GRAY8  ? 1
+                    : pix == ImageSpec::PixelFormat::YUYV ? 2
+                                                          : 3;
   t.shape = (depth == 1) ? std::vector<int64_t>{h, w} : std::vector<int64_t>{h, w, depth};
   t.axis_semantics =
       (depth == 1) ? std::vector<TensorAxisSemantic>{TensorAxisSemantic::H, TensorAxisSemantic::W}
@@ -7586,9 +7590,9 @@ Model::Runner Model::build(const Model::RouteOptions& opt,
         tensor_mode && i < ingress_contracts.size() ? &ingress_contracts[i] : nullptr;
     Tensor dummy = make_dummy_tensor(src_opt, contract);
     if (src_opt.memory_policy == InputMemoryPolicy::Ev74) {
-      dummy = dummy.to({DeviceType::SIMA_CVU, 0});
+      dummy = dummy.to({DeviceType::DSP, 0});
     } else if (src_opt.memory_policy == InputMemoryPolicy::Dms0) {
-      dummy = dummy.to({DeviceType::SIMA_MLA, 0});
+      dummy = dummy.to({DeviceType::MLA, 0});
     }
     dummy_inputs.push_back(std::move(dummy));
   }
@@ -8040,7 +8044,7 @@ Tensor materialize_dense_ingress_tail(Tensor tensor, const std::size_t required_
       }
       std::memset(bytes + logical_bytes, 0, required_storage_bytes - logical_bytes);
     }
-    if (tensor.device.type == DeviceType::SIMA_MLA || tensor.device.type == DeviceType::SIMA_CVU) {
+    if (tensor.device.type == DeviceType::MLA || tensor.device.type == DeviceType::DSP) {
       carrier = pipeline_internal::transfer_to_device(carrier, tensor.device, nullptr);
     }
   }
