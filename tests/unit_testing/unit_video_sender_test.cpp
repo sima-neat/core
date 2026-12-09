@@ -218,7 +218,7 @@ RUN_TEST(
             require(described.find("JpegRtpUdpSink") == std::string::npos,
                     "MJPEG sender must not render a missing factory");
             require_contains(backend, "rtpjpegpay", "MJPEG fallback payloader missing");
-            require_contains(backend, "_jpegpay pt=26 mtu=1200 ",
+            require_in_order(backend, {"rtpjpegpay name=", "_jpegpay", " pt=26 mtu=1200 "},
                              "MJPEG fallback packets must fit a 1280 MTU");
             require_contains(backend, "udpsink host=10.0.0.7 port=9004 sync=true async=false",
                              "MJPEG fallback UDP sink mismatch");
