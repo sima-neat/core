@@ -37,8 +37,12 @@ Load load_of(const df::Error& e) noexcept {
 //   InvalidArgument  Process: a pushed extent outside the input's bounds (Core checks it first, so
 //                    this row is the backstop): misconfig.input_shape. The MLA's load: no such
 //                    file, or not a compiled model: io.open. The Kernels package refused a kernel's
-//                    request: misconfig.kernel_request. Otherwise the Net or Plan Core composed
-//                    (compile, instantiate, start): misconfig.pipeline_shape.
+//                    request: misconfig.kernel_request; so did a kernel that refused an input's
+//                    contents while it ran (origin Runner at Submit or Retire: the Runner 0.7.0
+//                    form of a Kernels RefusedInput), which GStreamer's kernel runner reports as
+//                    the same family, so its action is not the GStreamer backend. Otherwise the
+//                    Net or Plan Core composed (compile, instantiate, start):
+//                    misconfig.pipeline_shape.
 //   ResourceExhausted  origin Runner: the device heap (CMA) has no memory for a device pool's slot,
 //                    at Graph::build or at the input's first push:
 //                    resource.device_memory_exhausted.
@@ -76,6 +80,12 @@ DataflowErrorMapping row(const df::Error& e) noexcept {
   }
   switch (e.code) {
   case df::ErrorCode::InvalidArgument:
+    if (e.origin == df::Origin::Runner &&
+        (e.phase == df::Phase::Submit || e.phase == df::Phase::Retire)) {
+      return {PullStatus::Error, error_codes::kKernelRequest, true, false,
+              "Correct the reported tensor specification or parameter of what the kernel "
+              "reads."};
+    }
     if (e.phase == df::Phase::Process) {
       return {PullStatus::Error, error_codes::kInputShape, true, true, ""};
     }

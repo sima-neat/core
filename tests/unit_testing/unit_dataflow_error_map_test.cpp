@@ -62,6 +62,16 @@ void table() {
       // soc::Kernel::make, before any Net.
       {"Kernels: the request is refused", error(C::InvalidArgument, O::Runner, P::Describe),
        error_codes::kKernelRequest, PullStatus::Error, true, true},
+      // A kernel refused an input's contents while it ran (Runner 0.7.0: Kernels' RefusedInput is
+      // the Runner's InvalidRequest; an A65 kernel raises it in submit, an EV74 one at retirement).
+      // GStreamer's kernel runner reports the same refusal (runtime category invalid_request) as
+      // misconfig.kernel_request: no backend action.
+      {"Kernels: an input's contents refused at submit",
+       error(C::InvalidArgument, O::Runner, P::Submit, kOperator), error_codes::kKernelRequest,
+       PullStatus::Error, true, false},
+      {"Kernels: an input's contents refused at retirement",
+       error(C::InvalidArgument, O::Runner, P::Retire, kOperator), error_codes::kKernelRequest,
+       PullStatus::Error, true, false},
       {"Kernels: no implementation for the target", error(C::Unsupported, O::Runner, P::Describe),
        error_codes::kKernelUnsupported, PullStatus::Error, true, true},
       // Plan::instantiate: an operator or a port of the Plan names itself.
