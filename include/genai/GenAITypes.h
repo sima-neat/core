@@ -100,7 +100,8 @@ struct ChatMessage {
   Json tool_calls = Json::array();
   std::optional<std::string> tool_call_id;
   std::optional<std::string> name;
-  /// Ordered alternative to the content and images fields for multimodal turns.
+  /// Ordered alternative to content and images, e.g. {std::filesystem::path{"speech.wav"},
+  /// std::string{"Transcribe."}}. In Python, use pathlib.Path for a file and str for text.
   std::vector<ChatContentPart> parts;
 };
 

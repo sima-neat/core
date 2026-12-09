@@ -1,5 +1,6 @@
 #include "genai/GenAIInternal.h"
 
+#include <algorithm>
 #include <stdexcept>
 #include <utility>
 
@@ -127,10 +128,13 @@ void validate_text_generation_request(const GenerationRequest& request) {
   for (const auto& message : request.messages) {
     if (!message.parts.empty() && (!message.content.empty() || !message.images.empty()))
       throw std::invalid_argument("Use ChatMessage.parts or content and images for a turn");
-    if (!message.images.empty() && message.use_cached_images) {
-      throw std::runtime_error("ChatMessage cannot combine direct images with cached images");
-    }
     if (message.use_cached_images) {
+      const auto is_image = [](const ChatContentPart& part) {
+        const auto* tensor = std::get_if<Tensor>(&part);
+        return tensor && !tensor->semantic.audio;
+      };
+      if (!message.images.empty() || std::ranges::any_of(message.parts, is_image))
+        throw std::runtime_error("ChatMessage cannot combine direct images with cached images");
       ++cached_image_uses;
     }
   }

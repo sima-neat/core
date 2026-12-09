@@ -717,17 +717,6 @@ std::vector<ChatMessage> parse_chat_messages(const nlohmann::json& body) {
       append_ollama_media(message, item.at("images"));
     }
 
-    if (!message.parts.empty() &&
-        std::all_of(message.parts.begin(), message.parts.end(),
-                    [](const auto& part) { return std::holds_alternative<std::string>(part); })) {
-      for (const auto& part : message.parts) {
-        const auto& text = std::get<std::string>(part);
-        if (!message.content.empty() && !text.empty())
-          message.content += ' ';
-        message.content += text;
-      }
-      message.parts.clear();
-    }
     if (item.contains("tool_calls") && item.at("tool_calls").is_array()) {
       message.tool_calls = item.at("tool_calls");
     } else if (item.contains("function_call") && item.at("function_call").is_object()) {

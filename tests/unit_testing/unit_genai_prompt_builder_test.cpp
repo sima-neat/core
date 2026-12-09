@@ -107,6 +107,15 @@ RUN_TEST(
       require_throws_contains(
           [&] { internal::validate_text_generation_request(direct_and_cached); }, "direct images");
 
+      GenerationRequest cached_turn;
+      cached_turn.messages.push_back(ChatMessage{.role = "user",
+                                                 .use_cached_images = true,
+                                                 .parts = {std::filesystem::path("speech.wav")}});
+      internal::validate_text_generation_request(cached_turn);
+      cached_turn.messages[0].parts.emplace_back(simaai::neat::Tensor{});
+      require_throws_contains([&] { internal::validate_text_generation_request(cached_turn); },
+                              "direct images");
+
       GenerationRequest two_cached_insertions;
       two_cached_insertions.messages.push_back(
           ChatMessage{.role = "user", .content = "first", .use_cached_images = true});

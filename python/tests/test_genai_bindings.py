@@ -551,6 +551,17 @@ def test_genai_direct_text_generation_and_streaming():
     assert model.remove_cache("session-a") is True
     assert model.cache_count() == 0
 
+    system = pyneat.ChatMessage()
+    system.role = "system"
+    system.parts = ["You are concise."]
+    plain = pyneat.ChatMessage()
+    plain.role = "user"
+    plain.parts = ["What is the capital", "of Germany?"]
+    history = pyneat.GenerationRequest()
+    history.messages = [system, plain]
+    history.max_new_tokens = 24
+    assert _trim_text(model.run(history).text) == _EXPECTED_TEXT
+
     generic = pyneat.GenAIModel(_text_model_dir())
     assert generic.task() == pyneat.GenAITask.VisionLanguage
     assert generic.accepts_text()

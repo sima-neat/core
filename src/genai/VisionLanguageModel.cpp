@@ -11,11 +11,12 @@
 
 #include <glib.h>
 
+#include <algorithm>
 #include <atomic>
 #include <bit>
-#include <sstream>
 #include <limits>
 #include <mutex>
+#include <sstream>
 #include <stop_token>
 #include <utility>
 
@@ -99,8 +100,18 @@ EncodedAudio encode_pcm(const Tensor& tensor) {
 
 Json message_content(const ChatMessage& message, std::size_t image_count,
                      std::vector<llima::ImageInput>& images) {
-  if (!image_count && message.parts.empty())
-    return message.content;
+  if (!image_count && std::ranges::all_of(message.parts, [](const ChatContentPart& part) {
+        return std::holds_alternative<std::string>(part);
+      })) {
+    std::string text = message.content;
+    for (const auto& part : message.parts) {
+      const auto& fragment = std::get<std::string>(part);
+      if (!text.empty() && !fragment.empty())
+        text += ' ';
+      text += fragment;
+    }
+    return text;
+  }
   auto content = Json::array();
   const Json image_placeholder = {{"type", "image"}, {"image", ""}};
   for (std::size_t i = 0; i < image_count; ++i)
