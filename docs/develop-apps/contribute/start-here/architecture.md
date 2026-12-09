@@ -327,6 +327,7 @@ rebuilt binary consumers; existing source entry points remain available.
 - **Decode / ingest:** file or RTSP -> depay/demux/parse -> decode -> convert/caps -> appsink -> C++ consumer
 - **Validate:** build + parse + preroll (PAUSED) to catch negotiation issues early
 - **Serve RTSP:** push synthetic frames into an RTSP server pipeline using `appsrc`
+- Core monitors each RTSP source independently. A lost camera closes its own outputs after retries end. During recovery, Core restarts the RTSP transport and depay/parser stages for that camera and keeps the decoder, shared graph stages and other sources running.
 - **Image/video tensor adapter:** image/video/RTSP -> decode -> convert/scale -> `add_output_tensor(...)` -> `Run::pull_tensors()`
 - **Tutorials:** start at [Tutorials](/tutorials) for a runnable, ordered learning path
 
@@ -670,7 +671,7 @@ load the retired objectdecode plugin as a fallback.
 
 A65 is an execution target, not a GStreamer memory domain. The plugin still imports
 DMA-BUF carriers. Direct tensor ingress uses shared-CMA allocations, for example
-`Tensor::from_vector(values, shape, TensorMemory::EV74)`; the selected executable
+`Tensor::from_vector(values, shape, TensorMemory::DSP)`; the selected executable
 continues to run on A65.
 
 ---
@@ -2303,6 +2304,9 @@ PyNeat and PyNeatPCIe status lists each detected installation with its version a
 
 Each Python entry in JSON adds an `installations` array. Each record contains `version`, `environment`, and `path` (the package directory). `environment` is `null` outside a virtual environment. The summary `version` is `null` when installed versions differ; multiple installations alone do not set `error`. Symlinked paths to the same installation are listed once.
 
+### Explicit raw USB capture
+
+`UsbCameraFormat::YUYV` takes a separate raw capture path from the V4L2 source; no decoder runs. The graph carries YUY2 frames as packed UInt8 HWC2 tensors and preserves their layout and color metadata, so Model Preproc and the H.264 viewer receive the camera's negotiated color. Configuration and limits are in [Use a USB Camera](/develop-apps/advanced-concepts/usb-camera-input).
 
 ## Crop geometry ownership {#crop-geometry-ownership}
 

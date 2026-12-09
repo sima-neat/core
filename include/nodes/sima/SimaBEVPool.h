@@ -73,7 +73,7 @@ struct SimaBEVPoolOptions {
   SimaBEVPoolStorage input_storage = SimaBEVPoolStorage::ChannelsLast; ///< depth/context order.
   TensorDType output_dtype = TensorDType::Int8;                        ///< bev element type.
   /// Execution target; no fallback.
-  SimaKernelTarget target = SimaKernelTarget::A65;
+  SimaKernelTarget target = SimaKernelTarget::CPU;
 };
 
 /**

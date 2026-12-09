@@ -58,7 +58,7 @@ struct SimaBEVPoolPlanOptions {
   bool cache_plan = false;              ///< Copy the last plan when the calibration repeats.
   std::int64_t plan_capacity_bytes = 0; ///< `P`; 0 selects the worst-case plan size.
   /// Execution target. The kernels library implements SimaBEVPoolPlan on A65 only.
-  SimaKernelTarget target = SimaKernelTarget::A65;
+  SimaKernelTarget target = SimaKernelTarget::CPU;
 };
 
 /**

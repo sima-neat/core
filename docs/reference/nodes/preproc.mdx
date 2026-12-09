@@ -212,7 +212,7 @@ The output tensor's `semantic.preprocess` metadata records the actual pads and t
 
 | Option | Meaning |
 | --- | --- |
-| `opt.preprocess.color_convert.input_format` | Source format hint: `RGB`, `BGR`, `GRAY8`, `NV12`, `NV16`, `I420`, or `Auto`. |
+| `opt.preprocess.color_convert.input_format` | Source format hint: `RGB`, `BGR`, `GRAY8`, `NV12`, `NV16`, `I420`, `YUYV`, or `Auto`. `YUYV` frames need the camera's color in `PreprocOptions::input_color`; see [Use a USB Camera](/develop-apps/advanced-concepts/usb-camera-input#run-a-model-on-yuyv-frames). |
 | `opt.preprocess.color_convert.output_format` | Model input color space, commonly `RGB`, `BGR`, or `GRAY8`. |
 | `opt.preprocess.normalize.enable` | Enable or disable mean/stddev normalization. `Auto` enables normalization when a normalization preset is selected or `normalize.has_explicit_stats` is true. With normalization `Off`, a model-managed INT8 image stage still applies the pack's quantizer. |
 | `opt.preprocess.normalize.mean` | Per-channel mean. Match the model's training preprocessing. |
@@ -289,8 +289,10 @@ Use these only for manual node construction. Model-managed construction populate
 | Transform controls | `normalize`, `aspect_ratio`, `tessellate`, `dynamic_input_dims`, `channel_mean`, `channel_stddev` |
 | Formats | `input_img_type`, `output_img_type`, `output_dtype`, `scaling_type`, `padding_type`, `pad_value` |
 | Quantization | `q_zp`, `q_scale` |
-| Runtime wiring | `graph_name`, `node_name`, `element_name`, `cpu`, `next_cpu`, `upstream_name`, `graph_input_name` |
+| Runtime wiring | `graph_name`, `node_name`, `element_name`, `cpu`, `upstream_name`, `graph_input_name` |
 | Advanced buffer controls | `single_output_handoff`, `num_buffers`, `num_buffers_model`, `num_buffers_locked`, `model_managed_contract` |
+
+Setting `PreprocOptions.next_cpu` in PyNeat is deprecated in 0.7. Leave it unset so Core can plan output memory.
 
 ## Metadata and BoxDecode
 

@@ -170,9 +170,9 @@ Quantization stored_quant(const SimaKernelQuantization& q, double unit = 1.0) {
 
 rt::Target kernel_target(SimaKernelTarget target) {
   switch (target) {
-  case SimaKernelTarget::A65:
+  case SimaKernelTarget::CPU:
     return rt::Target::A65;
-  case SimaKernelTarget::EV74:
+  case SimaKernelTarget::DSP:
     return rt::Target::EV74;
   }
   throw std::invalid_argument("unknown SimaKernelTarget");

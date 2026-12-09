@@ -176,7 +176,7 @@ struct VoxelizeCase {
 // 4x4 grid of 1 m cells, one 4 m vertical cell. Exercises first-appearance
 // pillar order, an out-of-range point, the point-per-pillar cap, the pillar
 // cap, and a trailing point beyond point_count.
-inline VoxelizeCase voxelize_case(SimaKernelTarget target = SimaKernelTarget::A65) {
+inline VoxelizeCase voxelize_case(SimaKernelTarget target = SimaKernelTarget::CPU) {
   VoxelizeCase c;
   c.options.voxel_size = {1.0f, 1.0f, 4.0f};
   c.options.point_cloud_range = {0.0f, 0.0f, -2.0f, 4.0f, 4.0f, 2.0f};
@@ -209,7 +209,7 @@ inline VoxelizeCase voxelize_case(SimaKernelTarget target = SimaKernelTarget::A6
 // The same sweep with a BF16 decorated tensor and the identity quantization.
 // Some decorations need more than BF16's eight significant bits, so rounding
 // is exercised.
-inline VoxelizeCase voxelize_case_bf16(SimaKernelTarget target = SimaKernelTarget::A65) {
+inline VoxelizeCase voxelize_case_bf16(SimaKernelTarget target = SimaKernelTarget::CPU) {
   auto c = voxelize_case(target);
   c.options.output_dtype = TensorDType::BFloat16;
   c.options.quantization = {};
@@ -272,7 +272,7 @@ inline std::vector<std::uint8_t> pillar_scatter_bf16_bytes(
                                channels);
 }
 
-inline PillarScatterCase pillar_scatter_case(SimaKernelTarget target = SimaKernelTarget::A65) {
+inline PillarScatterCase pillar_scatter_case(SimaKernelTarget target = SimaKernelTarget::CPU) {
   PillarScatterCase c;
   c.options.rows = 4;
   c.options.columns = 6;
@@ -291,7 +291,7 @@ inline PillarScatterCase pillar_scatter_case(SimaKernelTarget target = SimaKerne
 
 // BF16 features, zero_point 0. The bits include NaN payloads, infinities,
 // signed zero and a subnormal, which must all pass through unchanged.
-inline PillarScatterCase pillar_scatter_case_bf16(SimaKernelTarget target = SimaKernelTarget::A65) {
+inline PillarScatterCase pillar_scatter_case_bf16(SimaKernelTarget target = SimaKernelTarget::CPU) {
   auto c = pillar_scatter_case(target);
   c.options.zero_point = 0;
   c.features.clear();
@@ -673,7 +673,7 @@ std::vector<T> to_channels_last(const std::vector<T>& logical, std::int64_t a, s
 
 // The SimaBEVPoolPlan fixture's frustum with 16 context channels (EV74 needs a
 // multiple of 16), pooled from that fixture's reference plan.
-inline BEVPoolCase bev_pool_case(SimaKernelTarget target = SimaKernelTarget::A65) {
+inline BEVPoolCase bev_pool_case(SimaKernelTarget target = SimaKernelTarget::CPU) {
   const auto plan_case = bev_pool_plan_case();
   BEVPoolCase c;
   c.cameras = 2;
@@ -704,7 +704,7 @@ inline BEVPoolCase bev_pool_case(SimaKernelTarget target = SimaKernelTarget::A65
 // Products are generally inexact, so the plan-order binary32 sum is observable;
 // one context element is NaN and one is -0.0. A BF16 bev uses the identity
 // quantization; an INT8 bev quantizes the sums.
-inline BEVPoolCase bev_pool_case_bf16(SimaKernelTarget target = SimaKernelTarget::A65,
+inline BEVPoolCase bev_pool_case_bf16(SimaKernelTarget target = SimaKernelTarget::CPU,
                                       TensorDType output = TensorDType::BFloat16) {
   auto c = bev_pool_case(target);
   c.bf16 = true;
@@ -732,7 +732,7 @@ inline BEVPoolCase bev_pool_case_bf16(SimaKernelTarget target = SimaKernelTarget
 // binary32 addition in plan order holds 1 + 2^-8, a BF16 rounding tie, and
 // rounds to 0x3F80; any wider accumulator would round up to 0x3F81.
 inline BEVPoolCase
-bev_pool_case_bf16_accumulation(SimaKernelTarget target = SimaKernelTarget::A65) {
+bev_pool_case_bf16_accumulation(SimaKernelTarget target = SimaKernelTarget::CPU) {
   auto c = bev_pool_case_bf16(target, TensorDType::BFloat16);
   const auto cells = std::size_t(c.options.cells[0]) * c.options.cells[1] * c.options.cells[2];
   constexpr std::size_t cell = 5;
@@ -863,7 +863,7 @@ inline Calibration calibration_zoomed(const Calibration& base) {
 }
 
 // nZ = 2 over the same frustum: bev channel z*C + c.
-inline BEVPoolCase bev_pool_case_two_heights(SimaKernelTarget target = SimaKernelTarget::A65) {
+inline BEVPoolCase bev_pool_case_two_heights(SimaKernelTarget target = SimaKernelTarget::CPU) {
   auto c = bev_pool_case(target);
   auto p = bev_pool_plan_case();
   p.options.nx = {4, 4, 2};
