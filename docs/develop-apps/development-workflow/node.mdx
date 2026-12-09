@@ -203,7 +203,9 @@ H.264 remains the default. Select H.265 or HEVC explicitly.
 
 ### Decode MJPEG cameras
 
-USB cameras send MJPEG with 4:2:0 or 4:2:2 color sampling; most use 4:2:2. With
+USB cameras send MJPEG with 4:2:0 or 4:2:2 color sampling; most use 4:2:2. (A USB
+camera captured as YUYV needs no decoder; see
+[Use a USB Camera](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv).) With
 zero-copy output, the decoder writes only the stream's own sampling, so the graph must
 know it before it is built. For a USB camera, `usb_camera_info(...)` reports it as
 `decoded_format`; use that as the decoder's `out_format`. For another MJPEG source, set
@@ -364,7 +366,7 @@ Use source-owned groups when the graph should read media by itself. Build those 
 | Live MIPI/libcamera camera | `nodes::CameraInput(...)` / `pyneat.nodes.camera_input(...)` | `width`, `height`, `framerate_num`, `format`; optional `camera_name` | `allow_cpu_fallback`, queue fields, `buffer_name` |
 | Live RTSP encoded H.264, H.265, or MJPEG stream | `nodes::groups::RtspEncodedInput(...)` / `pyneat.groups.rtsp_encoded_input(...)` | `url`, `codec` when not H.264 | `source_fps`, `latency_ms`, `tcp`, `drop_on_latency`, `buffer_mode`, RTP payload type |
 | Live RTSP decoded H.264, H.265, or MJPEG stream | `nodes::groups::RtspDecodedInput(...)` / `pyneat.groups.rtsp_decoded_input(...)` | `url`, `codec` when not H.264 | `source_fps`, `latency_ms`, `tcp`, `drop_on_latency`, `buffer_mode`, decoded width/height, `out_format`, `output_caps` |
-| HTTP multipart MJPEG stream | `nodes::groups::HttpMjpegDecodedInput(...)` / `pyneat.groups.http_mjpeg_decoded_input(...)` | `url` | `out_format`, `decoder_next_element`, decoded width/height/FPS, `output_caps` |
+| HTTP multipart MJPEG stream | `nodes::groups::HttpMjpegDecodedInput(...)` / `pyneat.groups.http_mjpeg_decoded_input(...)` | `url`, `source_fps` | `out_format`, `decoder_next_element`, decoded width/height/FPS, `output_caps` |
 | Raw or encoded H.264/H.265/MJPEG video output | `nodes::groups::VideoSender(...)` / `pyneat.groups.video_sender(...)` | `VideoSenderOptions::FromRaw(encode_options)` or `Passthrough(codec)` | `host`, `channel`, `video_port_base`, encoder/RTP options |
 | RTP/H.264 over UDP output | `nodes::groups::UdpH264OutputGroup(...)` / `pyneat.groups.udp_h264_output_group(...)` | destination host/port when the defaults are not right | `h264_caps`, `payload_type`, `config_interval` |
 

@@ -1042,7 +1042,7 @@ const Tensor& resolve_preproc_selected_tensor(const Sample& sample, const Prepro
 
 Tensor own_preproc_output(const Tensor& tensor) {
   // Release the cached producer's buffer while keeping the result usable by Infer and MLA.
-  auto owned = pipeline_internal::transfer_to_device(tensor, {DeviceType::SIMA_CVU, 0}, nullptr);
+  auto owned = pipeline_internal::transfer_to_device(tensor, {DeviceType::DSP, 0}, nullptr);
   auto* buffer = gst_sample_get_buffer(static_cast<GstSample*>(owned.storage->holder.get()));
   std::string error;
   if (!pipeline_internal::attach_tensor_set_meta_from_tensors(buffer, {owned}, &error)) {
@@ -1638,7 +1638,7 @@ make_device_packed_preproc_source_batch_tensor(const std::vector<cv::Mat>& input
   }
   std::vector<Segment> segments{{"ifm0", device_bytes}};
   simaai::neat::Tensor device = pipeline_internal::transfer_to_device(
-      cpu, simaai::neat::Device{simaai::neat::DeviceType::SIMA_CVU, 0}, &segments);
+      cpu, simaai::neat::Device{simaai::neat::DeviceType::DSP, 0}, &segments);
   device.semantic.preprocess = runtime_meta;
   if (GstBuffer* buf = tensor_holder_buffer(device)) {
     (void)write_simaai_preprocess_meta(buf, runtime_meta);
@@ -1842,17 +1842,14 @@ bool sample_is_bbox_tensor(const Sample& sample) {
   if (fmt.empty()) {
     fmt = read_detection_format(tensor);
   }
-  return upper_copy(fmt) == "BBOX";
+  return detection_format_is_bbox_family(fmt);
 }
 
 std::optional<BoxDecodeResult> try_decode_bbox_sample_recursive(const Sample& sample, int img_w,
                                                                 int img_h, int expected_topk) {
   if (sample_is_bbox_tensor(sample)) {
-    BoxDecodeResult out;
-    out.raw =
-        require_single_tensor(sample, "try_decode_bbox_sample_recursive").copy_payload_bytes();
-    out.boxes = parse_bbox_bytes(out.raw, img_w, img_h, expected_topk, true);
-    return out;
+    return decode_bbox_tensor(require_single_tensor(sample, "try_decode_bbox_sample_recursive"),
+                              img_w, img_h, expected_topk, true);
   }
   if (sample.kind == SampleKind::TensorSet) {
     if (sample.tensors.size() <= 1U) {

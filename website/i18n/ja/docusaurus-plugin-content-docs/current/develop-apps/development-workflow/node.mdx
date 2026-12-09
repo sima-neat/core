@@ -164,7 +164,7 @@ RTSP の場合は、ソースの形状が標準の場合、コーデックを認
 
 ### MJPEG カメラのデコード
 
-USB カメラは 4:2:0 または 4:2:2 のカラーサンプリングで MJPEG を送信し、多くは 4:2:2 を使用します。ゼロコピー出力では、デコーダーはストリーム本来のサンプリングでしか書き込めないため、グラフをビルドする前にそれを把握しておく必要があります。USB カメラの場合は、`usb_camera_info(...)` がそれを `decoded_format` として返すので、その値をデコーダーの `out_format` に設定します。その他の MJPEG ソースでは、4:2:0 なら `NV12`、4:2:2 なら `NV16` を `out_format` に設定します。モデルは NV16 を直接読み取れます。モデルの前処理の入力形式を同じ値に設定すると、4:2:2 のフレームが変換段階なしでモデルに届きます。
+USB カメラは 4:2:0 または 4:2:2 のカラーサンプリングで MJPEG を送信し、多くは 4:2:2 を使用します。（YUYV としてキャプチャーする USB カメラにはデコーダーは不要です。[USBカメラを使う](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)を参照してください。）ゼロコピー出力では、デコーダーはストリーム本来のサンプリングでしか書き込めないため、グラフをビルドする前にそれを把握しておく必要があります。USB カメラの場合は、`usb_camera_info(...)` がそれを `decoded_format` として返すので、その値をデコーダーの `out_format` に設定します。その他の MJPEG ソースでは、4:2:0 なら `NV12`、4:2:2 なら `NV16` を `out_format` に設定します。モデルは NV16 を直接読み取れます。モデルの前処理の入力形式を同じ値に設定すると、4:2:2 のフレームが変換段階なしでモデルに届きます。
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
@@ -303,7 +303,7 @@ SimaDecode(MJPEG)`を使用します。
 | ライブMIPI/libcameraカメラ | `nodes::CameraInput(...)` / `pyneat.nodes.camera_input(...)` | `width`、`height`、`framerate_num`、`format`; オプションで`camera_name` | `allow_cpu_fallback`、キューフィールド、`buffer_name` |
 | ライブRTSPエンコードされたH.264、H.265、またはMJPEGストリーム | `nodes::groups::RtspEncodedInput(...)` / `pyneat.groups.rtsp_encoded_input(...)` | `url`、H.264でない場合は`codec` | `source_fps`、`latency_ms`、`tcp`、`drop_on_latency`、`buffer_mode`、RTPペイロードタイプ |
 | ライブRTSPデコードされたH.264、H.265、またはMJPEGストリーム | `nodes::groups::RtspDecodedInput(...)` / `pyneat.groups.rtsp_decoded_input(...)` | `url`、H.264でない場合は`codec` | `source_fps`、`latency_ms`、`tcp`、`drop_on_latency`、`buffer_mode`、デコードされた幅/高さ、`out_format`、`output_caps` |
-| HTTP multipart MJPEGストリーム | `nodes::groups::HttpMjpegDecodedInput(...)` / `pyneat.groups.http_mjpeg_decoded_input(...)` | `url` | `out_format`、`decoder_next_element`、デコードされた幅/高さ/FPS、`output_caps` |
+| HTTP multipart MJPEGストリーム | `nodes::groups::HttpMjpegDecodedInput(...)` / `pyneat.groups.http_mjpeg_decoded_input(...)` | `url`、`source_fps` | `out_format`、`decoder_next_element`、デコードされた幅/高さ/FPS、`output_caps` |
 | 生入力またはエンコード済みの H.264/H.265/MJPEG ビデオ出力 | `nodes::groups::VideoSender(...)` / `pyneat.groups.video_sender(...)` | `VideoSenderOptions::FromRaw(encode_options)` または `Passthrough(codec)` | `host`、`channel`、`video_port_base`、エンコーダー／RTP オプション |
 | RTP/H.264 over UDP出力 | `nodes::groups::UdpH264OutputGroup(...)` / `pyneat.groups.udp_h264_output_group(...)` | デフォルトが適切でない場合の宛先ホスト/ポート | `h264_caps`、`payload_type`、`config_interval` |
 

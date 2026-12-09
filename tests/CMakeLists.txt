@@ -475,6 +475,7 @@ set(UNIT_TESTS
   unit_encoded_egress_copy_test
   unit_edge_router_fanout_test
   unit_genai_prompt_builder_test
+  unit_genai_model_operations_test
   unit_genai_image_types_test
   unit_genai_audio_types_test
   unit_genai_header_compile_surface_test
@@ -485,6 +486,7 @@ set(UNIT_TESTS
   unit_video_sender_passthrough_drain_test
   unit_graph_sink_segment_error_test
   unit_env_util_profile_test
+  unit_deferred_pool_buffer_releaser_test
   unit_framestream_test
   unit_move_semantics_proof_test
   unit_graph_compiler_determinism_test
@@ -498,6 +500,7 @@ set(UNIT_TESTS
   unit_graph_stamp_frame_id_test
   unit_graph_backpressure_timeout_test
   unit_graph_run_option_validation_test
+  unit_graph_rtsp_port_range_test
   unit_fused_realtime_fast_path_options_test
   unit_owned_output_storage_test
   unit_public_output_appsink_contract_test
@@ -514,6 +517,7 @@ set(UNIT_TESTS
   unit_gst_init_guard_test
   unit_gst_launch_bindings_test
   unit_gst_parse_launch_audit_test
+  unit_gst_stdio_filter_long_line_test
   unit_gst_video_meta_test
   unit_latest_mux_credit_test
   unit_launch_validation_integration_test
@@ -639,6 +643,8 @@ set(UNIT_TESTS
   unit_sima_boxdecode_node_fragment_test
   unit_sima_decode_test
   unit_usb_camera_input_test
+  unit_yuyv_copy_test
+  unit_yuyv_transport_test
   unit_decoder_admission_test
   unit_kernel200_envelope_guard_test
   unit_processcvu_binding_table_uses_runtime_outputs_test
@@ -1267,6 +1273,17 @@ if (NOT depth_anything_v2_small_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   set_property(TEST depth_anything_v2_small_test APPEND PROPERTY LABELS "e2e;depth_estimation")
 endif()
 
+# CLIP ViT-B/16: six images must each rank their own prompt first on both image routes. CI prepares
+# the Model Browser clip_vit_b_16 w16a16 MPKs and the package's token embedding table.
+add_pipeline_test_long(
+  clip_zero_shot_test
+  e2e_testing/clip_zero_shot_test.cpp
+)
+
+if (NOT clip_zero_shot_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+  set_property(TEST clip_zero_shot_test APPEND PROPERTY LABELS "e2e;classification")
+endif()
+
 # Two-output DETR on a host-preprocessed tensor: output contract, CPU decode, async against sync,
 # retained outputs and input rejection. CI prepares the Model Browser detr_resnet_50 w8a8_mixed MPK.
 add_pipeline_test(
@@ -1301,6 +1318,17 @@ if (NOT supertonic3_batch2_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   set_property(TEST supertonic3_batch2_test APPEND PROPERTY LABELS "e2e;tts")
 endif()
 
+# EdgeTAM: four components and the CPU steps between them track a clicked object through shifted
+# frames. CI prepares the Model Browser edgetam w16a16_w8a16_w16a16_w8a8 component MPKs.
+add_pipeline_test_long(
+  edgetam_tracking_test
+  e2e_testing/edgetam_tracking_test.cpp
+)
+
+if (NOT edgetam_tracking_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+  set_property(TEST edgetam_tracking_test APPEND PROPERTY LABELS "e2e;segmentation")
+endif()
+
 # One executable, one CTest per Model Browser package. CI prepares each package only on the
 # DevKit shard that runs its test (tools/ci/partition_devkit_e2e.py).
 if (NOT model_browser_contract_suite_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
@@ -1318,7 +1346,7 @@ if (NOT model_browser_contract_suite_test IN_LIST PIPELINESESSION_TEST_BLACKLIST
       ${CMAKE_CURRENT_SOURCE_DIR}/e2e_pipelines/obj_detection
   )
   list(APPEND PIPELINESESSION_TEST_TARGETS model_browser_contract_suite_test)
-  foreach(_mb inception_v3:w8a8 yolox_s:w8a8)
+  foreach(_mb dinov3_vit_s_16:w16a16 inception_v3:w8a8 segformer_b0_ade_512:w8a8 yolox_s:w8a8)
     string(REPLACE ":" ";" _mb_parts "${_mb}")
     list(GET _mb_parts 0 _mb_id)
     list(GET _mb_parts 1 _mb_variant)
@@ -1355,6 +1383,12 @@ if (NOT metadata_sender_udp_integration_test IN_LIST PIPELINESESSION_TEST_BLACKL
 endif()
 
 if (SimaLMM_FOUND)
+  add_pipeline_test_long(genai_kv_cache_test e2e_testing/genai/genai_kv_cache_test.cpp)
+  target_link_libraries(genai_kv_cache_test PRIVATE ${SIMANEAT_HTTPLIB_LIBRARY})
+  if (NOT genai_kv_cache_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+    set_property(TEST genai_kv_cache_test APPEND PROPERTY LABELS "e2e;genai;llima;server;long")
+    set_property(TEST genai_kv_cache_test APPEND PROPERTY RESOURCE_LOCK "accelerator-device")
+  endif()
   add_pipeline_test_long(
     genai_llm_run_test
     e2e_testing/genai/genai_llm_run_test.cpp
@@ -2615,6 +2649,12 @@ if (NOT rtsp_pull_frame_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   set_property(TEST rtsp_pull_frame_test APPEND PROPERTY RESOURCE_LOCK "rtsp")
 endif()
 
+add_pipeline_test(rtsp_reconnect_test e2e_testing/rtsp_reconnect_test.cpp)
+if (TARGET rtsp_reconnect_test)
+  set_tests_properties(rtsp_reconnect_test PROPERTIES TIMEOUT 90 RESOURCE_LOCK rtsp)
+  set_property(TEST rtsp_reconnect_test APPEND PROPERTY LABELS "e2e;rtsp;regression;lifecycle")
+endif()
+
 add_pipeline_test(
   rtsp_encoded_boundary_caps_test
   e2e_testing/rtsp_encoded_boundary_caps_test.cpp
@@ -2887,9 +2927,11 @@ foreach(test
     preproc_build_input_repro_test
     resnet18_async_consumer_visibility_test
     depth_anything_v2_small_test
+    clip_zero_shot_test
     detr_resnet50_multi_output_test
     rf_detr_small_pipeline_test
     supertonic3_batch2_test
+    edgetam_tracking_test
     preproc_dynamic_renegotiate_test
     graph_migration_legacy_hybrid_graph_stage_model_test
     graph_migration_legacy_yolov8_variant_route_matrix_test
@@ -2929,7 +2971,9 @@ foreach(test
     graph_migration_legacy_preproc_yolov8_matrix_test
     graph_migration_unified_preproc_yolov8_matrix_test
     preproc_yolov8_matrix_test
+    model_browser_contract_dinov3_vit_s_16
     model_browser_contract_inception_v3
+    model_browser_contract_segformer_b0_ade_512
     model_browser_contract_yolox_s
     unit_yolov8_contract_subset_test)
   set_pipeline_test_cost(${test} 90)
@@ -2999,6 +3043,7 @@ install(
 )
 install(
   FILES "${CMAKE_SOURCE_DIR}/pcie_host/tutorials/assets/labrador.jpg"
+        "${CMAKE_SOURCE_DIR}/pcie_host/tutorials/assets/street-scene.png"
   DESTINATION share/sima-neat/test-assets/pcie_host/tutorials/assets
   COMPONENT extras
 )
@@ -3019,6 +3064,8 @@ install(
 )
 install(
   FILES "${CMAKE_SOURCE_DIR}/tests/assets/preproc_dynamic/ilena_488.jpg"
+        "${CMAKE_SOURCE_DIR}/tests/assets/preproc_dynamic/fronalpstock_1330.jpg"
+        "${CMAKE_SOURCE_DIR}/tests/assets/preproc_dynamic/lichtenstein_512.png"
   DESTINATION share/sima-neat/test-assets/tests/assets/preproc_dynamic
   COMPONENT extras
 )

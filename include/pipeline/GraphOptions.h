@@ -201,6 +201,8 @@ struct RtspServerOptions {
    * When set, the RTSP server will only allocate RTP/RTCP ports within
    * `[rtp_port_base, rtp_port_base + rtp_port_count - 1]`. Useful when firewall rules require
    * a fixed port range. Leave at the defaults (`-1`, `0`) for unrestricted port allocation.
+   * A set range must fit in `[1, 65535]` and hold one RTP/RTCP pair (an even port and the
+   * port after it); `run_rtsp()` refuses any other range with `misconfig.option_out_of_range`.
    */
   int rtp_port_base = -1; ///< First UDP port for RTP/RTCP allocation; `-1` = no restriction.
   int rtp_port_count = 0; ///< Size of the RTP/RTCP port range; `0` = no restriction.
@@ -237,17 +239,16 @@ enum class RunMode {
 /**
  * @brief Simple process-CVU backend placement for model pre/post stages.
  *
- * Use this when a model needs the pre-MLA CVU work and post-MLA CVU work on
- * different devices. Accepted tokens are `"AUTO"`, `"EV74"`, and `"A65"`
- * (case-insensitive, with compatibility aliases handled by the internal
- * resolver).
+ * Use this to select executors for pre- and post-MLA stages. The public tokens
+ * are `"AUTO"`, `"DSP"`, and `"CPU"` (case-insensitive). The legacy
+ * `"EV74"`, `"CVU"`, and `"A65"` spellings are deprecated in 0.7 and planned for removal in 1.0.
  *
  * Example:
  *
  * ```cpp
  * Model::Options opt;
- * opt.processcvu.pre_run_target = "EV74";
- * opt.processcvu.post_run_target = "A65";
+ * opt.processcvu.pre_run_target = "DSP";
+ * opt.processcvu.post_run_target = "CPU";
  * ```
  */
 struct ProcessCvuOptions {
@@ -306,17 +307,17 @@ struct PreparedRunnerOptions {
  * behind one optional-valued object. Every field is `std::optional`: an unset field changes
  * nothing (so the default is a complete no-op), and a set field is applied **unconditionally**
  * by `GraphOptions::resolve_advanced_execution()` — an explicit `false` overrides a truthy
- * legacy default (unlike the legacy truthy-OR merge). Targets use the resolver's native tokens
- * (`"AUTO"`/`"A65"`/`"EV74"` and documented aliases). This is the only execution surface bound
- * into Python (`pyneat`); the raw legacy fields below stay for C++/ABI/back-compat.
+ * legacy default (unlike the legacy truthy-OR merge). Use `"AUTO"`, `"CPU"`, or `"DSP"` for
+ * targets, with the compatibility aliases documented above. This is the only execution surface
+ * bound into Python (`pyneat`); the raw legacy fields below stay for C++/ABI/back-compat.
  * @ingroup pipeline
  */
 struct AdvancedExecutionOptions {
   /// Backend for model-managed process-CVU pre stages. Unsupported explicit placement is an
-  /// error; for example, native Preproc is EV74-only.
+  /// error; for example, native Preproc requires DSP.
   std::optional<std::string> preprocess_target; ///< -> processcvu.pre_run_target.
   /// Backend for model-managed process-CVU post adapters. This does not relocate BoxDecode,
-  /// which executes on A65.
+  /// which executes on the CPU.
   std::optional<std::string> postprocess_target;        ///< -> processcvu.post_run_target.
   std::optional<bool> preprocess_async;                 ///< -> processcvu.async.
   std::optional<bool> inference_async;                  ///< -> processmla.async.
@@ -366,8 +367,8 @@ struct GraphOptions {
   /**
    * @brief Requested backend for model-managed `processcvu` generic-EV stages.
    *
-   * `"AUTO"` (default) lets core resolve per-stage, preferring A65 when a generic-EV graph
-   * has A65 support and otherwise the EV74 path. Set explicitly to `"EV74"` or `"A65"` to
+   * `"AUTO"` (default) lets Core resolve per stage, preferring CPU when a generic-EV graph
+   * has CPU support and otherwise using DSP. Set explicitly to `"DSP"` or `"CPU"` to
    * force a backend.
    */
   std::string processcvu_requested_run_target = "AUTO";
@@ -489,6 +490,15 @@ struct PullError {
   std::string message; ///< Human-readable error string (often prefixed with `[code]`).
   std::string code;    ///< Canonical machine-triage code (see `pipeline/ErrorCodes.h`).
   std::optional<GraphReport> report; ///< Optional structured report for runtime/plugin failures.
+  std::string source;                ///< Graph source name for a source-local closure.
+};
+
+/// RTSP source transitions observed by a running graph.
+enum class SourceStatus { Reconnecting, Recovered, Disconnected };
+
+struct SourceEvent {
+  std::string source;
+  SourceStatus status;
 };
 
 /**

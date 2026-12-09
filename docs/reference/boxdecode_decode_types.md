@@ -13,8 +13,8 @@ For normal model-pack usage, prefer the `Model`-aware constructor. The model arc
 ## Runtime backend
 
 BoxDecode and SuperPoint use `neatkernelrunner` with checked Kernels executables.
-Existing detection and feature output formats are unchanged. YOLO26 oriented-box decoding uses a separate versioned format. For direct tensor
-ingress, use shared-CMA tensors (`TensorMemory::EV74`), even when decode executes
+Pose and segmentation outputs retain their payload layouts and carry task-specific format tags. YOLO26 oriented-box decoding uses a separate versioned format. For direct tensor
+ingress, use shared-CMA tensors (`TensorMemory::DSP`), even when decode executes
 on A65: this memory choice supplies DMA-BUF transport, not the execution target.
 
 RCNN stage 1 uses the kernel-owned per-level top-K contract: global NMS,
@@ -221,7 +221,7 @@ result.
   Concept image models: set `top_k` to 1..Q.
 - **Image geometry.** The canvas, the original image size and the resize come from the decoder
   inputs' `tensor.semantic.preprocess` and must match the table; otherwise building fails and names
-  the setting to change. Pass the encoder's outputs to the decoder with `.cvu()`, and build a prompt
+  the setting to change. Pass the encoder's outputs to the decoder with `.dsp()`, and build a prompt
   decoder from its inputs with `build(inputs)` or `execution_plan(inputs)`. On the concept image
   model's tensor route, attach the facts to its pixel tensor.
 - **Whole image, resized once.** A crop or ROI before the resize is rejected, and so is a scaled
@@ -251,8 +251,8 @@ options.multimask_output = False  # a box prompt; keep True for one click
 decoder = pyneat.Model("/path/to/mobile_sam_prompt_decoder_mpk.tar.gz", options)
 
 embeddings = encoder.run([image])[0]
-# .cvu() keeps the encoder's preprocess metadata on the embeddings.
-outputs = decoder.run([embeddings.cvu(), point_encoding, point_types])
+# .dsp() keeps the encoder's preprocess metadata on the embeddings.
+outputs = decoder.run([embeddings.dsp(), point_encoding, point_types])
 result = pyneat.decode_segmentation(outputs)[0]
 box = result.boxes.to_numpy()[0]  # x1, y1, x2, y2, IoU, mask index
 mask = result.masks.to_numpy()[0]  # uint8 [H, W], 0 or 255
@@ -535,20 +535,20 @@ the leading count. Its layout is
 [`SegmentationMasksHeaderV1`](/reference/cppapi/structs/simaai-neat-segmentationmasksheaderv1)
 in `pipeline/DetectionTypes.h`: the header, then `RawBox` records, then one `uint8` mask per
 record, 0 or 255. Read it with `decode_segmentation`, which returns the boxes and masks and rejects
-a malformed header or extent. The tensor keeps the `BBOX` tag, and `decode_segmentation` and
-`decode_bbox` recognize the payload by its magic, so existing segmentation payloads are unchanged.
+a malformed header or extent. New tensors carry the `BBOX_SEGMENTATION` tag. Both
+`decode_segmentation` and `decode_bbox` also recognize older `BBOX` tensors by the mask header.
 `SimaRender` does not accept it.
 
 ## When `model.run` returns raw heads
 
 Some model routes return raw feature-map heads from `model.run(...)` instead of
-a decoded `BBOX` tensor. That is not a failed run. It means the model executed,
+a decoded detection tensor. That is not a failed run. It means the model executed,
 but the route did not include BoxDecode at the point where you read output.
 
 Use this rule:
 
-- `detections=...` or a `BBOX` tensor: parse the packed BBOX payload or use the
-  decode helpers.
+- For decoded tensors, use the helper for the task, such as `decode_pose()` for keypoints or
+  `decode_segmentation()` for masks.
 - `raw_output_heads=...`: add a BoxDecode stage, inspect the model route, or
   consume the raw tensors with model-specific postprocessing.
 
@@ -760,7 +760,7 @@ masks = seg.masks.to_numpy()
 
 ## Upgrading
 
-The earlier BoxDecode options introduced ABI 6. The current source-arithmetic options require ABI 7 (`libsima_neat.so.7`). Rebuild C++ applications, plugins and Python bindings with matching headers and libraries. Do not load ABI 5 or 6 binaries through compatibility symlinks.
+The earlier BoxDecode options introduced ABI 6. The source-arithmetic options introduced ABI 7. The current ABI is 8 (`libsima_neat.so.8`). Rebuild C++ applications, plugins and Python bindings with matching headers and libraries. Do not load ABI 5, 6 or 7 binaries through compatibility symlinks.
 
 
 ### Combined YOLOX input admission

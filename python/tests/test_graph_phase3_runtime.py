@@ -116,6 +116,41 @@ def test_graph_open_input_caps_error_surfaces_on_pull():
         run.close()
 
 
+def test_graph_named_input_rejects_frame_over_seed_capacity():
+    _require_phase3_runtime()
+
+    def frame(value, width, height):
+        return pyneat.Tensor.from_numpy(
+            np.full((height, width, 3), value, dtype=np.uint8),
+            copy=True,
+            memory=pyneat.TensorMemory.CPU,
+            image_format=pyneat.PixelFormat.RGB,
+        )
+
+    graph = pyneat.Graph("seed_capacity")
+    graph.add(pyneat.nodes.input("in"))
+    graph.add(pyneat.nodes.output())
+    run = graph.build([frame(0, 320, 240)])
+    try:
+        with pytest.raises(pyneat.NeatError) as excinfo:
+            run.push([frame(1, 640, 480)])
+        assert excinfo.value.error_code == "misconfig.input_capacity"
+        with pytest.raises(pyneat.NeatError) as excinfo:
+            run.push(
+                [
+                    pyneat.make_tensor_sample("in", frame(9, 320, 240)),
+                    pyneat.make_tensor_sample("in", frame(1, 640, 480)),
+                ]
+            )
+        assert excinfo.value.error_code == "misconfig.input_capacity"
+        assert run.push([frame(2, 320, 240)])
+        out = run.pull_tensors(5000)
+        assert len(out) == 1
+        assert np.array_equal(out[0].to_numpy(), np.full((240, 320, 3), 2, dtype=np.uint8))
+    finally:
+        run.close()
+
+
 def test_run_export_runtime_smoke(tmp_path):
     _require_phase3_runtime()
 
@@ -263,7 +298,7 @@ def test_graph_ambiguous_default_diagnostic_python():
 def test_standalone_dequant_from_graph_input(shape, axes, with_quant_metadata):
     _require_phase3_runtime()
     values = np.arange(np.prod(shape), dtype=np.int8).reshape(shape)
-    tensor = pyneat.Tensor.from_numpy(values, copy=True, memory=pyneat.TensorMemory.EV74)
+    tensor = pyneat.Tensor.from_numpy(values, copy=True, memory=pyneat.TensorMemory.DSP)
     if with_quant_metadata:
         quant = pyneat.QuantSpec()
         # The node explicitly requests (x - 3) / 20, even when ingress metadata differs.
@@ -291,7 +326,7 @@ def test_standalone_dequant_from_graph_input(shape, axes, with_quant_metadata):
 def test_standalone_dequant_rejects_int16():
     _require_phase3_runtime()
     tensor = pyneat.Tensor.from_numpy(np.ones((1, 8, 8, 4), dtype=np.int16), copy=True,
-                                      memory=pyneat.TensorMemory.EV74)
+                                      memory=pyneat.TensorMemory.DSP)
     options = pyneat.DequantOptions()
     options.q_scale, options.q_zp = 20.0, 3
     graph = pyneat.Graph()

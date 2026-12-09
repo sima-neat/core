@@ -1,3 +1,4 @@
+import ctypes
 import gc
 import pytest
 import numpy as np
@@ -38,7 +39,7 @@ def test_tensor_from_numpy_copy_isolation():
   arr = np.arange(6, dtype=np.int32).reshape(2, 3)
   tensor = pn.Tensor.from_numpy(arr, copy=True)
 
-  assert tensor.device.type == pn.DeviceType.SIMA_CVU
+  assert tensor.device.type == pn.DeviceType.DSP
 
   arr[0, 0] = -999
   out = tensor.to_numpy(copy=False)
@@ -73,8 +74,8 @@ def test_rank_zero_dlpack_copy_and_lifetime(dtype, copy):
   assert exported.item() == 37
 
 
-@pytest.mark.parametrize("memory", [pn.TensorMemory.CPU, pn.TensorMemory.A65,
-                                   pn.TensorMemory.EV74, pn.TensorMemory.MLA])
+@pytest.mark.parametrize("memory", [pn.TensorMemory.CPU, pn.TensorMemory["A65"],
+                                   pn.TensorMemory.DSP, pn.TensorMemory.MLA])
 def test_tensor_copy_placement_isolates_strided_source(memory):
   source = np.arange(120, dtype=np.float32).reshape(10, 12)
   view = source[1:9:2, 2:12:2]
@@ -87,7 +88,97 @@ def test_tensor_copy_placement_isolates_strided_source(memory):
   assert not tensor.read_only
 
 
-@pytest.mark.parametrize("memory", [pn.TensorMemory.CPU, pn.TensorMemory.EV74,
+def test_dsp_transfer_and_deprecated_cvu_reuse_storage():
+  source = np.arange(8, dtype=np.uint8).reshape(2, 4)
+  cpu = pn.Tensor.from_numpy(source, copy=True, memory="cpu")
+  dsp = cpu.dsp()
+  assert dsp.device.type == pn.DeviceType.DSP
+  np.testing.assert_array_equal(dsp.to_numpy(copy=True), source)
+  with pytest.warns(DeprecationWarning, match=r"Use Tensor\.dsp\(\)"):
+    legacy = dsp.cvu()
+  assert legacy.storage is dsp.storage
+  assert dsp.dsp().storage is dsp.storage
+
+
+@pytest.mark.parametrize("old,new,device", [
+    ("a65", "cpu", pn.DeviceType.CPU),
+    ("ev74", "dsp", pn.DeviceType.DSP),
+    ("cvu", "dsp", pn.DeviceType.DSP),
+])
+def test_deprecated_tensor_memory_strings(old, new, device):
+  data = np.arange(4, dtype=np.int32)
+  with pytest.warns(DeprecationWarning, match=f"Use '{new}'"):
+    legacy = pn.Tensor.from_numpy(data, copy=True, memory=old)
+  canonical = pn.Tensor.from_numpy(data, copy=True, memory=new)
+  assert canonical.device.type == legacy.device.type == device
+  np.testing.assert_array_equal(legacy.to_numpy(copy=True), canonical.to_numpy(copy=True))
+
+
+@pytest.mark.parametrize("memory", [pn.TensorMemory.CPU, pn.TensorMemory.DSP])
+def test_tensor_from_numpy_accepts_zero_stride_on_added_axis(memory):
+  source = np.arange(96, dtype=np.float32).reshape(4, 4, 6)
+  view = source[:, :, ::2][None]
+  assert view.strides[0] == 0
+  expected = view.copy()
+  tensor = pn.Tensor.from_numpy(view, copy=True, memory=memory)
+  assert list(tensor.shape) == [1, 4, 4, 3]
+  np.testing.assert_array_equal(tensor.to_numpy(copy=True), expected)
+
+
+class _DLDevice(ctypes.Structure):
+  _fields_ = [("device_type", ctypes.c_int32), ("device_id", ctypes.c_int32)]
+
+
+class _DLDataType(ctypes.Structure):
+  _fields_ = [("code", ctypes.c_uint8), ("bits", ctypes.c_uint8), ("lanes", ctypes.c_uint16)]
+
+
+class _DLTensor(ctypes.Structure):
+  _fields_ = [("data", ctypes.c_void_p), ("device", _DLDevice), ("ndim", ctypes.c_int32),
+              ("dtype", _DLDataType), ("shape", ctypes.POINTER(ctypes.c_int64)),
+              ("strides", ctypes.POINTER(ctypes.c_int64)), ("byte_offset", ctypes.c_uint64)]
+
+
+class _DLManagedTensor(ctypes.Structure):
+  _fields_ = [("dl_tensor", _DLTensor), ("manager_ctx", ctypes.c_void_p),
+              ("deleter", ctypes.c_void_p)]
+
+
+class _StridedUint8Producer:
+  """Exports a uint8 view of `buffer` with the given shape and element strides over DLPack."""
+
+  def __init__(self, buffer, shape, strides):
+    self._buffer = buffer
+    self._shape = (ctypes.c_int64 * len(shape))(*shape)
+    self._strides = (ctypes.c_int64 * len(strides))(*strides)
+    self._managed = _DLManagedTensor()
+    tensor = self._managed.dl_tensor
+    tensor.data = buffer.ctypes.data
+    tensor.device = _DLDevice(1, 0)  # kDLCPU
+    tensor.ndim = len(shape)
+    tensor.dtype = _DLDataType(1, 8, 1)  # kDLUInt, 8 bits
+    tensor.shape = self._shape
+    tensor.strides = self._strides
+
+  def __dlpack__(self, **_):
+    new_capsule = ctypes.pythonapi.PyCapsule_New
+    new_capsule.restype = ctypes.py_object
+    new_capsule.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_void_p]
+    return new_capsule(ctypes.addressof(self._managed), b"dltensor", None)
+
+  def __dlpack_device__(self):
+    return (1, 0)
+
+
+def test_tensor_from_dlpack_accepts_huge_overlapping_view():
+  size = 3_000_000
+  buffer = np.zeros(3 * size, dtype=np.uint8)
+  producer = _StridedUint8Producer(buffer, (size, size, size), (1, 1, 1))
+  tensor = pn.Tensor.from_dlpack(producer, copy=False, memory=pn.TensorMemory.CPU)
+  assert list(tensor.shape) == [size, size, size]
+
+
+@pytest.mark.parametrize("memory", [pn.TensorMemory.CPU, pn.TensorMemory.DSP,
                                    pn.TensorMemory.MLA])
 def test_numpy_export_outlives_tensor_and_source(memory):
   source = np.arange(64, dtype=np.float32).reshape(8, 8)
@@ -106,7 +197,7 @@ def test_concurrent_device_import_and_export_keep_owners():
     for offset in range(16):
       source = np.arange(2048, dtype=np.float32) + seed + offset
       expected = source.copy()
-      tensor = pn.Tensor.from_numpy(source, copy=True, memory=pn.TensorMemory.EV74)
+      tensor = pn.Tensor.from_numpy(source, copy=True, memory=pn.TensorMemory.DSP)
       source.fill(-1)
       exported = tensor.to_numpy(copy=False)
       del tensor, source

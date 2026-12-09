@@ -1,10 +1,9 @@
 #include "InputStreamInternal.h"
+#include "DeferredPoolBufferReleaser.h"
 #include "gst/GstSampleAttributes.h"
 #include "gst/SimaTensorSetMetaAbi.h"
 #include "pipeline/internal/InputPolicy.h"
 #include "pipeline/internal/SampleUtil.h"
-
-#include <unordered_set>
 
 namespace simaai::neat {
 
@@ -55,108 +54,6 @@ struct MessageMetaOverrides {
   /// helper every other boundary uses, and written unconditionally so a reused destination
   /// buffer cannot retain a previous frame's values.
   SampleAttributes attributes;
-};
-
-class DeferredPoolBufferReleaser {
-public:
-  DeferredPoolBufferReleaser() : worker_([this] { run(); }) {}
-
-  ~DeferredPoolBufferReleaser() {
-    {
-      std::lock_guard<std::mutex> lock(mu_);
-      stopping_ = true;
-    }
-    cv_.notify_one();
-    worker_.join();
-
-    // pending_ is a non-owning worklist. tracked_ owns the one retained
-    // reference for every root that has not been returned to its pool yet.
-    for (GstBuffer* buffer : tracked_) {
-      gst_buffer_unref(buffer);
-    }
-  }
-
-  void enqueue(std::vector<GstBuffer*> buffers) {
-    if (buffers.empty()) {
-      return;
-    }
-    std::size_t redundant_count = buffers.size();
-    bool wake_worker = false;
-    {
-      std::lock_guard<std::mutex> lock(mu_);
-      if (!stopping_) {
-        auto redundant_end = buffers.begin();
-        for (GstBuffer* buffer : buffers) {
-          if (tracked_.insert(buffer).second) {
-            // tracked_ owns this reference. pending_ only schedules checks.
-            pending_.push_back(buffer);
-          } else {
-            // Every enqueue transfers an owned reference. One retained root is
-            // sufficient to keep the pooled buffer alive, so consume extras.
-            *redundant_end++ = buffer;
-          }
-        }
-        redundant_count = static_cast<std::size_t>(redundant_end - buffers.begin());
-        wake_worker = true;
-      }
-    }
-
-    // GstBuffer finalizers can run qdata callbacks that enqueue more roots.
-    // Never unref while holding mu_, or that re-entry can deadlock.
-    for (std::size_t i = 0; i < redundant_count; ++i) {
-      gst_buffer_unref(buffers[i]);
-    }
-    if (wake_worker) {
-      cv_.notify_one();
-    }
-  }
-
-private:
-  void run() {
-    std::unique_lock<std::mutex> lock(mu_);
-    while (!stopping_) {
-      cv_.wait(lock, [this] { return stopping_ || !pending_.empty(); });
-      while (!stopping_ && !pending_.empty()) {
-        std::vector<GstBuffer*> buffers;
-        buffers.swap(pending_);
-        lock.unlock();
-
-        const auto releasable_end =
-            std::partition(buffers.begin(), buffers.end(), [](GstBuffer* buffer) {
-              // Some supported GStreamer releases finalize parent metadata
-              // before releasing shared memory. Return pooled parents only
-              // after every downstream memory reference is gone.
-              return gst_buffer_is_writable(buffer) && gst_buffer_is_all_memory_writable(buffer);
-            });
-
-        lock.lock();
-        pending_.insert(pending_.end(), releasable_end, buffers.end());
-
-        // Stop tracking before the final unref can synchronously return a
-        // buffer to its pool and make the pointer available for reuse.
-        for (auto it = buffers.begin(); it != releasable_end; ++it) {
-          tracked_.erase(*it);
-        }
-
-        lock.unlock();
-        for (auto it = buffers.begin(); it != releasable_end; ++it) {
-          gst_buffer_unref(*it);
-        }
-        lock.lock();
-
-        if (!pending_.empty()) {
-          cv_.wait_for(lock, std::chrono::milliseconds(1));
-        }
-      }
-    }
-  }
-
-  std::mutex mu_;
-  std::condition_variable cv_;
-  std::vector<GstBuffer*> pending_;
-  std::unordered_set<GstBuffer*> tracked_;
-  bool stopping_ = false;
-  std::thread worker_;
 };
 
 DeferredPoolBufferReleaser& deferred_pool_buffer_releaser() {
@@ -353,7 +250,7 @@ bool sample_has_cpu_backed_tensor_for_device_push(const simaai::neat::Sample& sa
 // tensor-envelope failure path so both surface identical guidance.
 const char* device_visible_push_guard_message() {
   return "CPU-backed Tensor pushed into a device-visible EV74/DMS route. Create the Tensor "
-         "with TensorMemory::EV74 (or TensorMemory::MLA for DMS routes) so the copy is owned by "
+         "with TensorMemory::DSP (or TensorMemory::MLA for DMS routes) so the copy is owned by "
          "Tensor creation, or set SIMA_ALLOW_INPUTSTREAM_CPU_TO_EV74_COPY=1 to allow the slow "
          "compatibility copy in runner.push().";
 }
@@ -626,14 +523,19 @@ make_prepare_for_mat_spec(const SampleSpec& spec, const cv::Mat& contiguous, siz
   return {};
 }
 
-std::function<size_t(uint8_t*, size_t)>
-make_tensor_copy_fill(const simaai::neat::Tensor& input, size_t input_bytes, const char* where) {
-  return [&input, input_bytes, where](uint8_t* dst, size_t dst_bytes) -> size_t {
+std::function<size_t(uint8_t*, size_t)> make_tensor_copy_fill(const simaai::neat::Tensor& input,
+                                                              size_t input_bytes, bool raw_video,
+                                                              const char* where) {
+  return [&input, input_bytes, raw_video, where](uint8_t* dst, size_t dst_bytes) -> size_t {
     const size_t copy_bytes = std::min(input_bytes, dst_bytes);
     if (!input.storage || copy_bytes == 0)
       return 0;
     std::string copy_err;
-    if (!pipeline_internal::copy_tensor_payload_to(input, dst, copy_bytes, &copy_err)) {
+    const bool copied =
+        raw_video ? pipeline_internal::copy_video_payload_to(input, input.map(MapMode::Read), dst,
+                                                             copy_bytes, &copy_err)
+                  : pipeline_internal::copy_tensor_payload_to(input, dst, copy_bytes, &copy_err);
+    if (!copied) {
       const char* tag = where ? where : "InputStream::try_push";
       throw std::runtime_error(std::string(tag) + ": " +
                                (copy_err.empty() ? std::string("tensor copy failed") : copy_err));
@@ -2312,7 +2214,8 @@ bool InputStream::try_push_message(const Sample& msg) {
   // Device-visibility guard already enforced set-completely at the top of
   // try_push_message (covers this copy path too).
 
-  const auto fill = make_tensor_copy_fill(input, input_bytes, "InputStream::try_push_message");
+  const auto fill = make_tensor_copy_fill(
+      input, input_bytes, spec.kind == SampleMediaKind::RawVideo, "InputStream::try_push_message");
   const std::function<void(GstBuffer**)> copy_prepare = make_copy_prepare_with_attributes(
       prepare, meta.attributes, "InputStream::try_push_message(copy)");
 

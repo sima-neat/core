@@ -113,7 +113,8 @@ std::uint64_t session_build_estimate_frame_bytes_limit(const InputOptions& opt,
                                                        const SampleSpec& spec);
 std::vector<std::shared_ptr<Node>>
 session_build_materialize_model_bound_nodes(const std::vector<std::shared_ptr<Node>>& nodes,
-                                            bool sync_mode);
+                                            bool sync_mode,
+                                            const InputOptions* seeded_input = nullptr);
 
 bool session_build_has_output_appsink(const std::vector<std::shared_ptr<Node>>& nodes);
 
@@ -121,6 +122,7 @@ void session_build_prepare_stage_contracts(BuildResult& build, const char* where
 GstElement* session_build_parse_pipeline_or_throw(const BuildResult& build, const char* where);
 void session_build_validate_explicit_launch_names_or_throw(
     std::string_view pipeline, const char* where, std::span<const LaunchNameOrigin> origins = {});
+bool next_diagnostic_element(GstIterator* it, GValue* item);
 void session_build_dump_pipeline_element_properties(GstElement* pipeline);
 void session_build_attach_debug_detess_input_probes(GstElement* pipeline);
 void session_build_attach_debug_appsink_probes(GstElement* pipeline);
@@ -172,19 +174,20 @@ struct SourceStreamBuildContext {
   InputStreamOptions stream_opt{};
 };
 
-SourceStreamBuildContext
-session_build_source_stream_internal(const std::vector<std::shared_ptr<Node>>& nodes,
-                                     const std::shared_ptr<void>& guard, std::string& last_pipeline,
-                                     const GraphOptions& sess_opt, const RunOptions& opt,
-                                     RunMode mode, bool require_sink, bool public_output_contract,
-                                     std::size_t internal_edge_queue, const char* where);
+SourceStreamBuildContext session_build_source_stream_internal(
+    const std::vector<std::shared_ptr<Node>>& nodes, const std::shared_ptr<void>& guard,
+    std::string& last_pipeline, const GraphOptions& sess_opt, const RunOptions& opt, RunMode mode,
+    bool require_sink, bool public_output_contract, std::size_t internal_edge_queue,
+    const char* where, const pipeline_internal::SourceMonitor& monitor = {});
 
 SourceStreamBuildContext session_build_fused_realtime_source_stream_internal(
     const runtime::FusedRealtimeIngress& ingress,
     const std::vector<std::shared_ptr<Node>>& consumer_nodes, const std::shared_ptr<void>& guard,
     std::string& last_pipeline, const GraphOptions& sess_opt, const RunOptions& opt, RunMode mode,
     bool require_sink, bool public_output_contract, std::size_t internal_edge_queue,
-    const char* where, const runtime::FusedEncodedOutputDispatch& encoded_output_dispatch = {});
+    const char* where, const runtime::FusedEncodedOutputDispatch& encoded_output_dispatch = {},
+    const runtime::FusedEncodedOutputCloseDispatch& encoded_output_close = {},
+    const pipeline_internal::SourceMonitor& monitor = {});
 
 void session_build_compile_contracts(BuildResult* build_result,
                                      const std::vector<std::shared_ptr<Node>>& source_nodes,

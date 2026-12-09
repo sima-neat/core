@@ -14,10 +14,10 @@ BEVFusion, що не працюють на MLA. Кожен вузол викон
 
 | Вузол | Операція | Цілі |
 | --- | --- | --- |
-| `SimaVoxelize` | Точки LiDAR у декорований квантований тензор стовпців | A65, EV74 |
-| `SimaPillarScatter` | Ознаки стовпців у щільне полотно BEV | A65, EV74 |
-| `SimaBEVPoolPlan` | Калібрування камер у план пулінгу BEV | A65 |
-| `SimaBEVPool` | Ознаки глибини й контексту камер у сітку BEV | A65, EV74 |
+| `SimaVoxelize` | Точки LiDAR у декорований квантований тензор стовпців | CPU, DSP |
+| `SimaPillarScatter` | Ознаки стовпців у щільне полотно BEV | CPU, DSP |
+| `SimaBEVPoolPlan` | Калібрування камер у план пулінгу BEV | CPU |
+| `SimaBEVPool` | Ознаки глибини й контексту камер у сітку BEV | CPU, DSP |
 
 Це фрагмент побудови графа для використання всередині застосунку. Реалізуйте
 `read_sweep()` у застосунку: функція має повертати непорожній вектор із `4*N` значень
@@ -37,7 +37,7 @@ voxelize.quantization.multiplier = 2.720007f; // 1 / the consuming MLA input's s
 voxelize.quantization.zero_point = 8;
 voxelize.max_pillars = 40000;
 voxelize.max_points_per_pillar = 64;
-voxelize.target = SimaKernelTarget::EV74;
+voxelize.target = SimaKernelTarget::DSP;
 
 // One sample holds every input tensor of the node, in order.
 InputOptions input;
@@ -48,9 +48,9 @@ input.caps_override = "application/vnd.simaai.tensor, representation=(string)ten
 
 std::vector<float> xyzt = read_sweep();  // x, y, z, time offset per point
 const auto n = static_cast<std::int64_t>(xyzt.size() / 4);
-auto points = Tensor::from_vector(xyzt, {n, 4}, TensorMemory::EV74);
+auto points = Tensor::from_vector(xyzt, {n, 4}, TensorMemory::DSP);
 auto point_count = Tensor::from_vector(std::vector<std::int32_t>{static_cast<std::int32_t>(n)},
-                                       {1}, TensorMemory::EV74);
+                                       {1}, TensorMemory::DSP);
 
 Graph graph;
 graph.add(nodes::Input(input));
@@ -73,7 +73,7 @@ Python надає ті самі типи параметрів і фабрики 
 | `SimaVoxelize` | FP32 `points` `[N,4]` (x, y, z, часовий зсув); INT32 `point_count` `[1]` | INT8 або BF16 `decorated` `[1,M,T,10]`; INT32 `coordinates` `[M,2]` як (row, column); INT32 `count` `[1]` |
 | `SimaPillarScatter` | INT8 або BF16 `features` `[M,C]`; INT32 `coordinates` `[M,2]`; INT32 `count` `[1]` | `canvas` `[1,H,W,C]` того самого типу, що й `features` |
 | `SimaBEVPoolPlan` | FP32 `camera2lidar`, `camera_intrinsics` і `img_aug_matrix` `[N,4,4]`; FP32 `lidar_aug_matrix` `[4,4]` | UINT8 `plan` `[P]` |
-| `SimaBEVPool` | INT8 або BF16 `depth`; `context` того самого типу; UINT8 `plan` `[P]` | INT8 або BF16 `bev` `[1,nZ*C,nX,nY]` |
+| `SimaBEVPool` | INT8 або BF16 `depth`; `context` того самого типу; UINT8 `plan` `[P]` | INT8 або BF16 `bev`, щільний NHWC `[1,nX,nY,nZ*C]` |
 
 - **SimaVoxelize** читає лише перші `point_count` точок. `max_pillars` (`M`) і
   `max_points_per_pillar` (`T`) — фіксовані місткості; точки й стовпці понад них
@@ -91,11 +91,11 @@ Python надає ті самі типи параметрів і фабрики 
 - **SimaBEVPool** підсумовує `depth x context` за точками плану кожної комірки й квантує суму за
   допомогою `quantization`. Задайте `cells` рівним `nx` плану, `plan_format` — `format`
   плану, а для входів INT8 `quantization.multiplier` — `depth_scale * context_scale / output_scale`. З
-  типовим `SimaBEVPoolStorage::ChannelsLast` входи надходять як `[N,fH,fW,D]` і `[N,fH,fW,C]`,
-  як їх створюють моделі камер. Вихід публікується як логічний `[1,nZ*C,nX,nY]` із кроками
-  «канали останніми», тож його байти мають розміщення NHWC `[1,nX,nY,nZ*C]`.
-  `SimaBEVPoolStorage::Contiguous` використовує входи `[N,D,fH,fW]` і `[N,C,fH,fW]` та щільний
-  вихід.
+  типовим `input_storage = SimaBEVPoolStorage::ChannelsLast` входи надходять як `[N,fH,fW,D]` і
+  `[N,fH,fW,C]`, як їх створюють моделі камер; `SimaBEVPoolStorage::Contiguous` приймає входи
+  `[N,D,fH,fW]` і `[N,C,fH,fW]`. Вихід завжди щільний тензор NHWC `[1,nX,nY,nZ*C]`, який модель
+  BEV безпосередньо приймає як вхід; редукцію його каналів виконуйте за віссю 3, наприклад
+  за допомогою `SimaArgMax`.
 
 ### Логічні осі та фізичне розміщення
 
@@ -112,8 +112,11 @@ Python надає ті самі типи параметрів і фабрики 
 NHWC або нещільний логічний NCHW із кроками «канали останніми». Якщо виміри
 розміру 1 роблять логічне подання NCHW також щільним, явно задайте
 `Tensor.layout = TensorLayout::CHW`. У цьому випадку самі кроки не визначають
-логічні осі. Виходи Pool мають логічні осі CHW і кроки відповідно до
-`output_storage`; вузол не транспонує й не копіює дані для зміни розміщення.
+логічні осі. Вихід Pool — перевірений ядром тензор, щільний NHWC `[1,nX,nY,nZ*C]`,
+незалежно від розміщення входів; у C++ він має позначку `TensorLayout::HWC`. Вузол описує
+записані ним байти й не транспонує та не копіює їх для зміни розміщення. Вихід NCHW,
+який раніше давав `output_storage = Contiguous`, більше недоступний: якщо споживачеві
+потрібен NCHW, транспонуйте bev самостійно.
 
 ### Метадані квантування
 

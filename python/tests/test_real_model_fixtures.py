@@ -726,6 +726,42 @@ def test_yolo_boxdecode_real_fixture_path_is_runtime_usable(tmp_path):
   assert list(box_tensor.shape) == [4 + boxdecode_top_k * 24]
 
 
+def test_yolo_model_run_respects_input_format():
+  model_tar = _env_path("SIMA_YOLO_TAR")
+  image_path = _resolve_fixture_image(Path("tests/images/people.jpg"))
+  assert image_path is not None, "Missing tests/images/people.jpg"
+  rgb = _decode_rgb_image(image_path)
+  bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+  opt = pyneat.ModelOptions()
+  opt.preprocess.kind = pyneat.InputKind.Image
+  opt.preprocess.preset = pyneat.NormalizePreset.COCO_YOLO
+  opt.decode_type = pyneat.BoxDecodeType.YoloV8
+  opt.score_threshold = 0.49
+  opt.top_k = 100
+
+  def detect(image, pixel_format):
+    model = pyneat.Model(str(model_tar), opt)
+    tensor = pyneat.Tensor.from_numpy(image, copy=True, image_format=pixel_format)
+    output, = model.run([tensor], timeout_ms=30000)
+    boxes = pyneat.detections.decode_bbox_tensor(
+        output, img_w=0, img_h=0, expected_topk=opt.top_k, strict=True
+    ).boxes
+    return sorted((box.class_id, box.score, box.x1, box.y1, box.x2, box.y2) for box in boxes)
+
+  expected = detect(rgb, pyneat.PixelFormat.RGB)
+  assert expected
+  assert detect(bgr, pyneat.PixelFormat.BGR) == expected
+
+  color = pyneat.Transform()
+  color.type = pyneat.TransformType.ColorConvert
+  color.color_convert.input_format = pyneat.PreprocessColorFormat.RGB
+  opt.preprocess.transforms = [color]
+  with pytest.raises(pyneat.NeatError) as error:
+    detect(bgr, pyneat.PixelFormat.BGR)
+  assert error.value.error_code == "misconfig.media_caps"
+  assert "Input tensor is BGR. Preprocessing expects RGB." in str(error.value)
+
+
 def test_tensor_input_model_uses_quantize_frontend_contract():
   model_a = _tensor_input_model(_env_path("SIMA_YOLO_TAR"))
   model_b = _tensor_input_model(_env_path("SIMA_YOLO_TAR"))
@@ -754,9 +790,9 @@ def test_tensor_input_model_unseeded_build_accepts_hwc(monkeypatch, as_sample):
   image_model = _image_input_model(_env_path("SIMA_YOLO_TAR"))
   values = _cpu_quantize_input(image_model, image)
   inputs = [
-      pyneat.Tensor.from_numpy(values, copy=True, memory=pyneat.TensorMemory.EV74,
+      pyneat.Tensor.from_numpy(values, copy=True, memory=pyneat.TensorMemory.DSP,
                               layout=pyneat.TensorLayout.HWC),
-      pyneat.Tensor.from_numpy(values[None], copy=True, memory=pyneat.TensorMemory.EV74),
+      pyneat.Tensor.from_numpy(values[None], copy=True, memory=pyneat.TensorMemory.DSP),
   ]
   assert list(inputs[1].shape) == list(model.input_specs()[0].shape)
 
