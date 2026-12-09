@@ -12,6 +12,7 @@
 #include "test_main.h"
 #include "test_utils.h"
 
+#include <exception>
 #include <string>
 
 namespace {
@@ -19,7 +20,9 @@ namespace {
 using simaai::neat::Graph;
 using simaai::neat::ImageSpec;
 using simaai::neat::Run;
+using simaai::neat::RunMode;
 using simaai::neat::RunOptions;
+using simaai::neat::Sample;
 using simaai::neat::Tensor;
 using simaai::neat::TensorList;
 namespace nodes = simaai::neat::nodes;
@@ -104,10 +107,36 @@ void multi_segment_build_reports_empty() {
           "multi-segment build: last_pipeline() should be empty, got: " + app.last_pipeline());
 }
 
+// Endpoint names do not change the sync paths: Graph::run returns the output and a sync Run
+// still refuses push.
+void named_sync_run_returns_output() {
+  Graph g;
+  g.add(nodes::Input("in"));
+  g.add(nodes::Output("out"));
+
+  Sample sample = simaai::neat::sample_from_tensors(TensorList{seed_tensor()});
+  sample.payload_tag = "RGB";
+  require(g.run(TensorList{seed_tensor()}).size() == 1U, "named sync run: tensor first");
+  require(g.run(TensorList{seed_tensor()}).size() == 1U, "named sync run: tensor second");
+  require(g.run(sample).size() == 1U, "named sync run: sample");
+
+  Run run = g.build_seeded_internal(TensorList{seed_tensor()}, RunMode::Sync, RunOptions{});
+  std::string refusal;
+  try {
+    (void)run.push("in", TensorList{seed_tensor()});
+  } catch (const std::exception& e) {
+    refusal = e.what();
+  }
+  require_contains(refusal, "not allowed in sync mode", "named sync push");
+  require(run.run(TensorList{seed_tensor()}, 1000).size() == 1U, "named sync build: tensor");
+  run.stop();
+}
+
 } // namespace
 
 RUN_TEST("unit_graph_last_pipeline_regression_test", ([] {
            source_build_publishes_launch_string();
            seedless_named_build_clears_stale_value();
            multi_segment_build_reports_empty();
+           named_sync_run_returns_output();
          }));
