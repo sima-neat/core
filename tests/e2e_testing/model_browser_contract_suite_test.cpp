@@ -396,9 +396,8 @@ void check_person_masks(const TensorList& outputs, const std::string& image, int
     const double cover = box_cells ? share(covered, box_cells) : 0.0;
     const double out = share(outside, on);
     const double corners = share(corner_on, corner_cells);
-    // Measured: covered 0.31 to 0.65, outside 0, corners 0.2 at most. A filled box covers 1; an
-    // inverted mask fills 0.8 or more of the corners; a mask moved one cell left, up or down, a
-    // transposed mask or the next detection's mask has at least 0.035 outside its box.
+    // Measured: covered 0.31 to 0.65, outside 0, corners 0.2 at most. The limits reject a filled,
+    // inverted, shifted or transposed mask.
     all_inside = all_inside && cover >= 0.2 && cover <= 0.9 && out <= 0.02 && corners <= 0.5;
     detail << "score " << box[4] << " covered " << cover << " outside " << out << " corners "
            << corners << "; ";
