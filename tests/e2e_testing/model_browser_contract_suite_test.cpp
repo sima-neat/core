@@ -7,6 +7,7 @@
 #include "gst/GstHelpers.h"
 #include "gst/GstInit.h"
 #include "model/Model.h"
+#include "pipeline/DetectionTypes.h"
 #include "test_utils.h"
 
 #if defined(SIMA_WITH_OPENCV)
@@ -336,6 +337,75 @@ void check_dog_patches_group(const TensorList& outputs, const std::string& image
   check(dog_dog - dog_grass >= 0.38 && grass_grass - dog_grass >= 0.38, name, detail.str());
 }
 
+// YOLO26n-seg boxes are in source pixels; each 160x160 mask covers the 640x640 letterboxed
+// canvas, cropped to its box. Every person's mask covers part of its box, but not its corners.
+void check_person_masks(const TensorList& outputs, const std::string& image, int width,
+                        int height) {
+  constexpr std::size_t cells = 160;
+  const std::string name = "person masks cover their boxes on " + image;
+  if (outputs.size() != 1) {
+    check(false, name, "no single BBOX_SEGMENTATION output");
+    return;
+  }
+  const auto seg = simaai::neat::decode_segmentation_tensor(outputs.front(), width, height);
+  const std::vector<double> boxes = float_values(seg.boxes);
+  const std::vector<std::uint8_t> masks = bytes_of(seg.masks);
+  const std::size_t count = boxes.size() / 6;
+  if (masks.size() != count * cells * cells) {
+    check(false, name, std::to_string(count) + " boxes and " + shape_text(seg.masks.shape));
+    return;
+  }
+  const double scale = std::min(640.0 / width, 640.0 / height);
+  // Core's letterbox: rounded scaled size, integer padding on the left and top.
+  const double pad_x = static_cast<double>((640 - std::lround(width * scale)) / 2);
+  const double pad_y = static_cast<double>((640 - std::lround(height * scale)) / 2);
+  std::size_t people = 0;
+  bool all_inside = true;
+  std::ostringstream detail;
+  for (std::size_t i = 0; i < count; ++i) {
+    const double* box = &boxes[i * 6];
+    if (box[5] != 0)
+      continue;
+    ++people;
+    // The box on the canvas. Boxes come in whole source pixels, so each edge is known to half a
+    // pixel; a mask cell is in the box when its center is within that.
+    const double slack = 0.5 * scale;
+    const double x0 = box[0] * scale + pad_x - slack, x1 = box[2] * scale + pad_x + slack;
+    const double y0 = box[1] * scale + pad_y - slack, y1 = box[3] * scale + pad_y + slack;
+    std::size_t box_cells = 0, covered = 0, on = 0, outside = 0, corner_cells = 0, corner_on = 0;
+    for (std::size_t y = 0; y < cells; ++y) {
+      for (std::size_t x = 0; x < cells; ++x) {
+        const double cx = (static_cast<double>(x) + 0.5) * 4.0;
+        const double cy = (static_cast<double>(y) + 0.5) * 4.0;
+        const bool in_box = cx >= x0 && cx < x1 && cy >= y0 && cy < y1;
+        const bool in_mask = masks[(i * cells + y) * cells + x] >= 128;
+        // The four corners of the box, each a quarter of its width and height, are background.
+        const bool in_corner = in_box && std::min(cx - x0, x1 - cx) < (x1 - x0) / 4 &&
+                               std::min(cy - y0, y1 - cy) < (y1 - y0) / 4;
+        box_cells += in_box ? 1 : 0;
+        covered += in_box && in_mask ? 1 : 0;
+        on += in_mask ? 1 : 0;
+        outside += in_mask && !in_box ? 1 : 0;
+        corner_cells += in_corner ? 1 : 0;
+        corner_on += in_corner && in_mask ? 1 : 0;
+      }
+    }
+    const auto share = [](std::size_t part, std::size_t whole) {
+      return whole ? static_cast<double>(part) / static_cast<double>(whole) : 1.0;
+    };
+    const double cover = box_cells ? share(covered, box_cells) : 0.0;
+    const double out = share(outside, on);
+    const double corners = share(corner_on, corner_cells);
+    // Measured: covered 0.31 to 0.65, outside 0, corners 0.2 at most. A filled box covers 1; an
+    // inverted mask fills 0.8 or more of the corners; a mask moved one cell left, up or down, a
+    // transposed mask or the next detection's mask has at least 0.035 outside its box.
+    all_inside = all_inside && cover >= 0.2 && cover <= 0.9 && out <= 0.02 && corners <= 0.5;
+    detail << "score " << box[4] << " covered " << cover << " outside " << out << " corners "
+           << corners << "; ";
+  }
+  check(people >= 3 && all_inside, name, std::to_string(people) + " people: " + detail.str());
+}
+
 // The test images come from cv::imread, so the source is always BGR; `model_format` is the
 // channel order the model was trained on.
 void image_input(Model::Options& opt, simaai::neat::PreprocessColorFormat model_format) {
@@ -421,6 +491,31 @@ const std::map<std::string, Contract>& contracts() {
         },
         {"pcie_host/tutorials/assets/labrador.jpg", "tests/images/people.jpg"},
         check_dog_patches_group}},
+      // README: bilinear letterbox to 640x640, centered on gray 114, RGB divided by 255. YoloV26Seg
+      // decodes the heads into a 4-byte count, then top_k (10) boxes of 24 bytes and 160x160 masks.
+      {"yolo26n_seg",
+       {{{{4 + 10 * 24 + 10 * 160 * 160}, {simaai::neat::TensorDType::UInt8}}},
+        [](Model::Options& opt) {
+          image_input(opt, simaai::neat::PreprocessColorFormat::RGB);
+          opt.preprocess.resize.enable = AutoFlag::On;
+          opt.preprocess.resize.width = 640;
+          opt.preprocess.resize.height = 640;
+          opt.preprocess.resize.mode = simaai::neat::ResizeMode::Letterbox;
+          opt.preprocess.resize.placement = simaai::neat::LetterboxPlacement::Center;
+          opt.preprocess.resize.pad_value = 114;
+          opt.preprocess.resize.interpolation = simaai::neat::ResizeInterpolation::Bilinear;
+          opt.preprocess.normalize.enable = AutoFlag::On;
+          opt.preprocess.normalize.mean = {0.0f, 0.0f, 0.0f};
+          opt.preprocess.normalize.stddev = {1.0f, 1.0f, 1.0f};
+          opt.preprocess.normalize.has_explicit_stats = true;
+          opt.decode_type = simaai::neat::BoxDecodeType::YoloV26Seg;
+          opt.score_threshold = 0.25f;
+          opt.top_k = 10;
+        },
+        {"tests/images/people.jpg", "pcie_host/tutorials/assets/labrador.jpg"},
+        [](const TensorList& out, const std::string& image) {
+          check_person_masks(out, image, 640, 427); // people.jpg is 640x427
+        }}},
       // README: 640x640 BGR 0..255 without normalization. The package ends at the raw heads:
       // bbox (4), objectness logit (1) and class logits (80) per cell of the 80x80, 40x40 and
       // 20x20 grids, NHWC float.
