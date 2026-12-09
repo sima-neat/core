@@ -39,13 +39,15 @@ PCIe-карта Modalix надає черги співобробки з 0 по 5
 Установіть пакет хоста PCIe і завантажте набір навчальних матеріалів, як описано в розділі [Налаштування навчального посібника](/tutorials/before-you-run). З кореневої теки розпакованих додаткових матеріалів PCIe завантажте обидві моделі:
 
 ```bash
-sima-cli models download --id resnet_50 --variant w8a8
+sima-cli models download --id resnet_50 --variant w8a8 --force
 unzip -p models/resnet_50/w8a8/resnet_50_w8a8_default.zip resnet_50_w8a8_mpk.tar.gz > resnet_50_mpk.tar.gz
-sima-cli models download --id yolov8s --variant w8a8
+sima-cli models download --id yolov8s --variant w8a8 --force
 unzip -p models/yolov8s/w8a8/yolov8s_w8a8_default.zip yolov8s_w8a8_mpk.tar.gz > yolo_v8s_mpk.tar.gz
 ```
 
 Програмі потрібні саме шляхи `resnet_50_mpk.tar.gz` і `yolo_v8s_mpk.tar.gz` у цій теці. Кожна команда `unzip` видобуває один із цих файлів із відповідного завантаженого ZIP-файлу.
+
+У Windows налаштуйте навчальні матеріали та запускайте програми, як описано в розділі [Запуск застосунків у Windows](/getting-started/neat-library/pcie-host/#run-applications-on-windows).
 
 Запустіть версію для Python:
 

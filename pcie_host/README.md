@@ -52,6 +52,11 @@ Set `connection.card_id` to select the card; its default address is
 `10.0.<card_id>.2`. Set `connection.card_host` to override that address.
 For speculative decoding, pass the parent directory of a prepared target/draft
 pair. Both models load in one card session using their compiled configuration.
+GenAI `ConnectionOptions` has no `card_env`; the host environment variable
+`SIMA_NEAT_PCIE_GENAI_CARD_ENV` takes its place, with the same `NAME=VALUE`
+format, and `SIMA_NEAT_PCIE_GENAI_HELPER_PATH` in it selects the card worker
+(default `/usr/bin/neat-pcie-genai-worker`, an absolute POSIX path).
+GenAI is not supported on Windows hosts yet.
 
 ### Multi-model runtime
 
@@ -144,13 +149,18 @@ Useful variants:
 pcie-setup.sh --hosts "10.0.0.2 10.0.1.2"
 pcie-setup.sh --range 0-3
 pcie-setup.sh --key ~/.ssh/sima_neat_pcie_ed25519
-pcie-setup.sh --password '<bootstrap-password>'
 ```
 
-Password/`sshpass` is only a bootstrap path for installing the key. Runtime
+When password bootstrap is required, let `pcie-setup.sh` prompt interactively;
+do not put the password in a command argument. Runtime
 PCIe model APIs use passwordless SSH. If `~/.ssh/sima_neat_pcie_ed25519` exists,
 the PCIe host automatically passes it to `ssh`/`scp`; otherwise it falls back to
 the user's normal SSH configuration.
+
+Model `ssh`/`scp` calls use `BatchMode=yes` and `StrictHostKeyChecking=yes`:
+they fail instead of prompting, and the card host key must already be in
+`known_hosts`. Earlier releases accepted an unknown key on first use; run
+`pcie-setup.sh` (`pcie-setup.cmd` on Windows) once to record it.
 
 ### ConnectionOptions
 
@@ -168,6 +178,13 @@ struct ConnectionOptions {
   std::string card_gst_debug_file;
 };
 ```
+
+`card_env` also keeps host lifecycle bookkeeping aligned with a non-default
+card installation. `SIMA_NEAT_PCIE_HELPER_PATH` selects the card worker, whose
+file name must remain `pcie-pipeline-builder`, `SIMA_NEAT_PCIE_RUN_DIR` selects
+its PID/status/start-lock directory, and `SIMA_NEAT_PCIE_LOG_DIR` selects its
+default log directory. Each override must be an absolute POSIX path. The selected directories must already exist and be
+writable by the SSH user. Normal packages use the defaults shown above.
 
 `card_id` is the hardware/plugin card number passed to `neatpciehost` as
 `card-number`. It is also used as the default SSH management endpoint when
@@ -307,8 +324,10 @@ public:
 };
 ```
 
-The constructor parses the local model archive, validates representable options,
-and caches model information. It does not touch the card. Metadata uses the
+The constructor parses the local model archive, validates representable options
+and `connection.card_env`, and caches model information. It does not touch the
+card. A malformed `card_env` now throws from the constructor; earlier releases
+reported it from `build()`. Metadata uses the
 logical full-model tensor contract, commonly `FP32` when quant/cast and
 dequant/postcast stages are present. `build(...)` performs model upload, card
 runtime startup, readiness wait, and local host channel setup.
@@ -329,6 +348,11 @@ settling before host traffic starts. This is not exposed as a public option.
 `close()` sends `SIGTERM` to the card-side builder and waits briefly for a clean
 exit. It does not send `SIGKILL`; if the remote process ignores `SIGTERM`, the
 PID file remains and the queue stays visibly busy for diagnosis.
+
+When the card pipeline reaches end of stream, the card-side builder records
+state `exited` with message `pipeline stopped after end of stream` and exits
+with status 0. Earlier releases recorded state `failed` with error `gst_state`
+and exited with status 1.
 
 ### Minimal Tensor Example
 
@@ -376,6 +400,21 @@ separately provisioned.
 
 PCIe host builds always include the GenAI APIs. They do not acquire the device
 Scheduler profile, Runner, Kernels or Codecs.
+
+### Windows package
+
+The Windows release installs three packages together: the Scheduler MSI, the Core
+MSI and the CPython 3.14 x64 wheel. The Core MSI installs only over the exact
+Scheduler MSI it was built against; otherwise it stops with exit code 1603.
+
+To build the Core MSI, run `cpack` in a configured native Windows build directory.
+Configure it with the Scheduler MSI's `ProductVersion` as
+`SIMAPCIE_SCHEDULER_PACKAGE_VERSION` and its braced `UpgradeCode` as
+`SIMAPCIE_SCHEDULER_WIX_UPGRADE_CODE`.
+
+Customers follow [Install PCIe Host](../docs/getting-started/neat-library/pcie-host.mdx).
+CI, qualification and publishing are in
+[`WINDOWS_RELEASE.md`](../scripts/ci/pciehost/WINDOWS_RELEASE.md).
 
 `build.sh` follows the Scheduler policy in Core's `deps/manifest.json`, in the
 `production` publication environment by default. Branch `snap` first tries

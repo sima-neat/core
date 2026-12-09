@@ -82,9 +82,16 @@ neat --json
 neat --offline
 ```
 
+Windows では、PowerShell で `neat.cmd` を実行します。`--json` の出力に含まれるのは、後述の `pcie` オブジェクトだけです。
+
+```powershell
+& "$env:ProgramFiles\SimaPCIeHost\bin\neat.cmd"
+& "$env:ProgramFiles\SimaPCIeHost\bin\neat.cmd" --json
+```
+
 カードの照会には `pcie-setup.sh` と同じ、設定済みのホストインターフェース `10.0.N.1` とカードアドレス `10.0.N.2` を使用します。ネットワーク接続と信頼済み SSH キーを事前に設定してください。このコマンドはインターフェース設定、ホストキー登録、パスワード入力、カード上の sudo、パッケージ変更を行いません。インターフェースの欠落、標準外のアドレス、SSH エラー、ソフトウェア情報の取得失敗はカードごとに表示し、接続可能なカードのバージョンは引き続き表示します。
 
-`NEAT_PCIE_SSH_USER` はカードの SSH ユーザー（既定値 `sima`）を選択します。`NEAT_PCIE_SSH_KEY` は秘密キー（既定値 `~/.ssh/sima_neat_pcie_ed25519`）を選択します。既存の SSH 設定とエージェント認証も利用できます。`--offline` はインターネット経由の更新確認を省略しますが、ローカル SSH によるカードの読み取りは行います。PCIe ホストの状態表示ではアーティファクト更新を確認しません。ホストの更新には `sima-cli neat install core/pciehost/<distro>/<arch>@<ref>` を使用してください。`neat update` は PCIe カードを更新しません。
+`NEAT_PCIE_SSH_USER` はカードの SSH ユーザー（既定値 `sima`）を選択します。`NEAT_PCIE_SSH_KEY` は秘密キー（既定値 `~/.ssh/sima_neat_pcie_ed25519`）を選択します。Ubuntu では、既存の SSH 設定とエージェント認証も利用できます。`--offline` はインターネット経由の更新確認を省略しますが、ローカル SSH によるカードの読み取りは行います。PCIe ホストの状態表示ではアーティファクト更新を確認しません。ホストの更新には `sima-cli neat install core/pciehost/<distro>/<arch>@<ref>` を使用してください。`neat update` は PCIe カードを更新しません。
 
 JSON は `sima.neat.status.v1` を維持し、`components.pcieHost`、`components.pcieScheduler`、`components.pyneatpcie`、`pcie` を追加します。`pcie` にはホストのソフトウェア、PCI アドレス・インターフェース・アドレス・状態・ソフトウェア・エラーを持つ `cards` 配列、トポロジーエラーが含まれます。リモートのソフトウェア情報が取得できない場合は、バージョンを推測せず `null` を返します。
 

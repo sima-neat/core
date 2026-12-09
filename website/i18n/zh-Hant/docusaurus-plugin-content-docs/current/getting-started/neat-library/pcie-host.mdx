@@ -4,7 +4,7 @@ description: "安裝 PCIe 主機的執行階段，以便在連接的 Modalix PCI
 sidebar_position: 3
 ---
 
-請使用此頁面，在已連接至 Modalix PCIe 卡的 Linux 主機上安裝 Neat PCIe 主機套件。
+請使用此頁面，在已連接至 Modalix PCIe 卡且受支援的 Linux 或 Windows 主機上安裝 Neat PCIe 主機套件。
 
 Neat PCIe 主機套件提供協同處理 API，用於將來自主機的輸入傳送到已連接的 Modalix PCIe 卡，並接收推論結果。
 
@@ -13,8 +13,8 @@ Neat PCIe 主機套件提供協同處理 API，用於將來自主機的輸入傳
 :::
 
 :::tip 何時需要離線安裝
-若目標無法從 SiMa.ai 服務下載套件，請使用[離線安裝](#offline-installation)。
-在可連上網際網路的電腦上下載套件。
+若 Ubuntu 目標無法從 SiMa.ai 服務下載套件，請使用[離線安裝](#offline-installation)。
+在可連上網際網路的電腦上下載套件。Windows 主機目前尚無法使用離線安裝。
 :::
 
 ## 支援的主機作業系統
@@ -25,10 +25,21 @@ Neat PCIe 主機封裝支援以下經過驗證的主機平台：
 | --- | --- | --- |
 | Ubuntu 22.04 | x86_64 | 支援 |
 | Ubuntu 24.04 | x86_64 | 支援 |
+| Windows 11 家用版或專業版，組建 26300 | x86_64 | 預覽版 |
 
-Arm64 主機上的建置尚未經過驗證。Windows 11 不受支援。
+Arm64 主機上的建置尚未經過驗證。
+
+選擇 Windows 之前，請先確認預覽版的下列限制：
+
+- **必須關閉安全開機（Secure Boot）。** 預覽版的網路驅動程式尚無正式簽章。
+- **請關機，不要重新啟動。** Windows 重新啟動後，可能會找不到卡片。睡眠、休眠與快速啟動尚未經過測試。
+- **請勿在裝置管理員中操作卡片。** 在 Windows 執行期間停用或重新啟動卡片，可能會導致電腦當機。
+- **安全性原則可能會封鎖套件。** 套件尚未經程式碼簽署，因此智慧型應用程式控制（Smart App Control）與 AppLocker 可能會拒絕這些套件。
+- **部分功能尚未支援：** GenAI 模型、一張以上的卡片，以及[離線安裝](#offline-installation)。
 
 ## 線上安裝先決條件
+
+若使用 Windows，請前往[在 Windows 11 上安裝](#install-on-windows)。
 
 在安裝套件之前：
 
@@ -38,8 +49,7 @@ Arm64 主機上的建置尚未經過驗證。Windows 11 不受支援。
   [PCIe Driver Installation guide](https://developer.sima.ai/hardware/getting-started/pcie-mode/driver-installation).
 - 連接並設定 Modalix PCIe 卡，使其管理介面為
   可以從主機存取。預設的卡片 0 位址為 `10.0.0.2`。
-- 在卡片上安裝相容的 Neat Library 版本。主機和
-  卡片套件必須來自相容的版本。
+- 請準備在安裝主機套件後，[在卡片上安裝](#install-neat-on-the-card)同一版本的 Neat。
 
 驗證 PCIe 主機，以便它可以下載 SiMa.ai 成品：
 
@@ -79,21 +89,180 @@ python3 -c "import pyneatpcie; print('pyneatpcie ready')"
 gst-inspect-1.0 neatpciehost
 </ShellCommand>
 
-## 疑難排解
+接著[在卡片上安裝 Neat](#install-neat-on-the-card)。
 
-如果 SSH 佈線無法自動偵測到卡片，請先確認主機是否能夠連線到其管理位址：
+## 在 Windows 11 上安裝（預覽版） {#install-on-windows}
+
+### 1. 關閉安全開機
+
+在電腦的韌體（UEFI）設定中關閉安全開機。操作方式請參閱 Microsoft 的[停用安全開機](https://learn.microsoft.com/windows-hardware/manufacture/desktop/disabling-secure-boot)。
+
+:::caution BitLocker
+若磁碟機已加密，請先暫停 BitLocker 並儲存修復金鑰。
+否則，Windows 下次啟動時可能會要求輸入該金鑰。
+:::
+
+### 2. 安裝必要的軟體
+
+1. 安裝 64 位元的 [Python 3.14](https://www.python.org/downloads/windows/)。
+2. 安裝 [sima-cli](/tools/sima-cli/)，然後使用 `sima-cli login` 登入。
+3. 安裝 [GStreamer 1.28.6](https://gstreamer.freedesktop.org/data/pkg/windows/1.28.6/msvc/gstreamer-1.0-msvc-x86_64-1.28.6.exe)。
+   其他版本無法使用。若要建置 C++ 應用程式，請一併安裝開發檔案。
+4. 以系統管理員身分啟動 PowerShell，並安裝 SiMa.ai 驅動程式套件：
+
+   ```powershell
+   New-Item -ItemType Directory -Force "$HOME\sima-platform" | Out-Null
+   Set-Location "$HOME\sima-platform"
+   sima-cli install drivers/windows
+   ```
+
+5. 當安裝程式詢問是否重新啟動時，請回答 `N`。將電腦關機，然後再開機。
+
+### 3. 安裝 PCIe 主機套件
+
+請以平常使用的使用者身分（而非系統管理員）開啟 PowerShell：
+
+```powershell
+New-Item -ItemType Directory -Force "$HOME\neat-pcie" | Out-Null
+Set-Location "$HOME\neat-pcie"
+```
 
 <ShellCommand prompt="pcie-host">
-ping -c 1 10.0.0.2
+sima-cli neat install core/pciehost/windows/amd64@v%%release.core%%
 </ShellCommand>
 
-然後以明確指定的位址執行已安裝的設定工具：
+請核准 Windows 的系統管理員提示。若系統要求，請輸入卡片 `sima` 帳戶的密碼。Windows 預覽版推出之前的 Neat 版本沒有此套件。
+
+安裝程式會在 `%USERPROFILE%\pyneatpcie` 中建立 Python 環境。若只使用 C++，請加上 `--native-only`。
+
+若要修復或升級，請關閉您的 PCIe 應用程式，然後再次執行安裝指令。
+
+### 4. 檢查安裝
+
+```powershell
+& "$env:ProgramFiles\SimaPCIeHost\bin\sima-pcie-host-doctor.cmd"
+& "$env:USERPROFILE\pyneatpcie\Scripts\python.exe" -c "import pyneatpcie; print('pyneatpcie ready')"
+```
+
+接著[在卡片上安裝 Neat](#install-neat-on-the-card)。
+
+### 在 Windows 上執行應用程式 {#run-applications-on-windows}
+
+**Python：** 使用安裝程式建立的 Python 環境：
+
+```powershell
+& "$env:USERPROFILE\pyneatpcie\Scripts\python.exe" pcie_host.py
+```
+
+輸出中出現 `Opening simaai_mla_c0` 之類的訊息屬於正常現象。
+
+**C++：** 安裝包含 **Desktop development with C++** 工作負載的 Visual Studio 2022（17.14 或更新版本）或 Visual Studio 2026。使用 OpenCV 的範例也需要 [OpenCV 5.0.0](https://opencv.org/releases/)。請將 `C:\opencv\build` 替換為您的 OpenCV 位置，並在 **x64 Native Tools Command Prompt** 中執行下列指令：
+
+```bat
+call "%ProgramFiles%\SimaPCIeHost\bin\sima-pcie-host-env.cmd"
+set "OpenCV_DIR=C:\opencv\build"
+cmake -S . -B build
+cmake --build build --config Release
+set "PATH=%OpenCV_DIR%\x64\vc16\bin;%PATH%"
+build\Release\pcie_host.exe
+```
+
+不支援 Debug 建置。若要偵錯，請使用 `--config RelWithDebInfo`。
+
+**教學課程：** 主機套件已包含教學課程。請將其複製到您自己的資料夾：
+
+```powershell
+$root = "$env:ProgramFiles\SimaPCIeHost"
+New-Item -ItemType Directory -Force pcie-tutorials\share\sima-pcie-host | Out-Null
+Copy-Item -Recurse "$root\share\sima-pcie-host\tutorials" pcie-tutorials\share\sima-pcie-host\
+Set-Location pcie-tutorials
+```
+
+請將[模型下載](/tutorials/before-you-run)到此資料夾，然後以 Python 或 C++ 執行教學課程：
+
+```powershell
+& "$env:USERPROFILE\pyneatpcie\Scripts\python.exe" share\sima-pcie-host\tutorials\024_run_your_first_model_over_pcie\run_tensor_mode.py
+& "$root\bin\sima-pcie-host-run.cmd" "$root\lib\sima-pcie-host\tutorials\tutorial_024_run_tensor_mode.exe"
+```
+
+若要重新建置 C++ 教學課程，請使用上述 C++ 指令，並搭配 `cmake -S share\sima-pcie-host\tutorials -B build`。
+
+### 在 Windows 上解除安裝
+
+請關閉您的 PCIe 應用程式，然後執行下列指令。請使用 `packages list` 顯示的版本。
+
+```powershell
+sima-cli packages list
+sima-cli packages remove gh:sima-neat/core/pciehost/windows/amd64 --version <version> --yes
+& "$env:USERPROFILE\pyneatpcie\Scripts\python.exe" -m pip uninstall -y pyneatpcie
+sima-cli playbooks remove neat-pcie-application-builder --yes
+```
+
+若清單中沒有此套件，請在 **Settings > Apps > Installed apps** 中先移除 `sima-pcie-host`，再移除 `simaai-scheduler-pcie-host`。
+
+## 在卡片上安裝 Neat {#install-neat-on-the-card}
+
+主機與卡片需要相同的 Neat 版本。升級時，請先升級主機，再升級每張卡片。
+
+請在主機上的空白資料夾中執行下列指令。當系統要求時，請輸入卡片 `sima` 帳戶的密碼。若是其他卡片，請將 `10.0.0.2` 替換為該卡片的位址。
+
+在 Ubuntu 上：
 
 <ShellCommand prompt="pcie-host">
-pcie-setup.sh --hosts "10.0.0.2"
+sima-cli neat install core/offline@v%%release.core%% -t minimal --download-only
+scp -i ~/.ssh/sima_neat_pcie_ed25519 neat-core-offline-installer*.tar.gz sima@10.0.0.2:/var/tmp/neat-core-offline-installer.tar.gz
+ssh -t -i ~/.ssh/sima_neat_pcie_ed25519 sima@10.0.0.2 "cd /var/tmp && rm -rf neat-core-offline && tar -xzf neat-core-offline-installer.tar.gz && cd neat-core-offline && ./install.sh && ./install.sh --verify && cd /var/tmp && rm -rf neat-core-offline neat-core-offline-installer.tar.gz"
 </ShellCommand>
 
-如果套件安裝或執行階段啟動失敗，請確認 PCIe 主機套件以及安裝在卡上的 Neat Library，是否來自相容的版本。
+在 Windows 上，請於 PowerShell 中執行：
+
+```powershell
+sima-cli neat install core/offline@v%%release.core%% -t minimal --download-only
+$bundle = (Get-Item neat-core-offline-installer*.tar.gz).FullName
+scp -i "$env:USERPROFILE\.ssh\sima_neat_pcie_ed25519" $bundle sima@10.0.0.2:/var/tmp/neat-core-offline-installer.tar.gz
+ssh -t -i "$env:USERPROFILE\.ssh\sima_neat_pcie_ed25519" sima@10.0.0.2 "cd /var/tmp && rm -rf neat-core-offline && tar -xzf neat-core-offline-installer.tar.gz && cd neat-core-offline && ./install.sh && ./install.sh --verify && cd /var/tmp && rm -rf neat-core-offline neat-core-offline-installer.tar.gz"
+```
+
+若要比較主機與卡片上的版本，請在 Ubuntu 上執行 `neat`，或在 Windows 上執行 `& "$env:ProgramFiles\SimaPCIeHost\bin\neat.cmd"`。
+
+## 疑難排解 {#troubleshooting}
+
+部分處理方式會使用設定工具。在 Ubuntu 上為 `pcie-setup.sh`，在 Windows 上則為 `& "$env:ProgramFiles\SimaPCIeHost\bin\pcie-setup.cmd"`。
+
+| 問題 | 處理方式 |
+| --- | --- |
+| 安裝程式找不到卡片 | 使用 `ping 10.0.0.2` 檢查主機是否能連線到卡片。然後執行設定工具，並在 Ubuntu 上加上 `--hosts 10.0.0.2`，或在 Windows 上加上 `-Hosts 10.0.0.2`。 |
+| `REMOTE HOST IDENTIFICATION HAS CHANGED` 或 `Host key verification failed` | 若已重新刷寫或更換卡片，請執行 `ssh-keygen -R 10.0.0.2`，再執行設定工具。 |
+| `Permission denied (publickey)` | 執行設定工具，並輸入卡片的 `sima` 密碼。 |
+| `missing_builder` | [在卡片上安裝 Neat](#install-neat-on-the-card)。 |
+| `queue_busy` | 其他應用程式正在使用該佇列。若沒有這樣的應用程式，請依下方說明停止殘留的工作程序。 |
+| 升級後模型無法啟動或逾時 | 在主機與卡片上安裝相同的 Neat 版本。 |
+
+若要停止殘留的工作程序，請將 `--queue 0` 中的 `0` 替換為錯誤訊息中的佇列。
+
+在 Ubuntu 上：
+
+<ShellCommand prompt="pcie-host">
+ssh -i ~/.ssh/sima_neat_pcie_ed25519 sima@10.0.0.2 "pkill -f '[p]cie-pipeline-builder.*--queue 0( |$)'"
+</ShellCommand>
+
+在 Windows 上：
+
+```powershell
+ssh -i "$env:USERPROFILE\.ssh\sima_neat_pcie_ed25519" sima@10.0.0.2 "pkill -f '[p]cie-pipeline-builder.*--queue 0( |$)'"
+```
+
+在 Windows 上，也請檢查：
+
+| 問題 | 處理方式 |
+| --- | --- |
+| 找不到 SiMa.ai 裝置，或裝置顯示警告 | 確認已關閉安全開機。在以系統管理員身分啟動的 PowerShell 中執行 `bcdedit /set testsigning on`，然後將電腦關機再開機。若問題仍未解決，請重新安裝驅動程式套件。 |
+| 重新啟動後找不到卡片 | 將電腦關機，然後再開機。 |
+| 模型啟動時出現錯誤 1450 | 電腦的記憶體不足。請減少開啟的模型數量，或關閉其他應用程式。 |
+| `Missing 'script' in 'installation'` | 再次執行 `sima-cli` 的安裝程式加以更新。 |
+| 安裝停止並顯示代碼 1625 | 安全性原則封鎖了套件。請洽詢您的系統管理員。 |
+| 安裝較舊版本時停止並顯示代碼 1603 | 請先解除安裝目前的版本。 |
+| 未出現系統管理員提示 | 以系統管理員身分啟動 PowerShell，並在該處執行安裝指令。 |
 
 ## 離線安裝 {#offline-installation}
 

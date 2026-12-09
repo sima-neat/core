@@ -39,11 +39,13 @@ API хоста PCIe приймає або тензор, готовий для м
 Установіть пакет хоста PCIe і завантажте набір навчальних матеріалів, як описано в розділі [Налаштування навчального посібника](/tutorials/before-you-run). Виконайте наведені нижче команди з кореневої теки розпакованих додаткових матеріалів PCIe:
 
 ```bash
-sima-cli models download --id yolov8s --variant w8a8
+sima-cli models download --id yolov8s --variant w8a8 --force
 unzip -p models/yolov8s/w8a8/yolov8s_w8a8_default.zip yolov8s_w8a8_mpk.tar.gz > yolo_v8s_mpk.tar.gz
 ```
 
 Програмам потрібен файл `yolo_v8s_mpk.tar.gz` у цій теці. Друга команда видобуває його із завантаженого ZIP-файлу.
+
+У Windows налаштуйте навчальні матеріали та запускайте програми, як описано в розділі [Запуск застосунків у Windows](/getting-started/neat-library/pcie-host/#run-applications-on-windows).
 
 **Python:**
 

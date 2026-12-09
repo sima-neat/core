@@ -186,4 +186,12 @@ ProcessCVU 階段預設透過 Runtime 的 `neatkernelrunner` 執行。
 
 ## PCIe 主機與卡片狀態
 
-`NEAT_PCIE_SSH_USER` 指定卡片的 SSH 使用者（預設為 `sima`）。`NEAT_PCIE_SSH_KEY` 指定私密金鑰（預設為 `~/.ssh/sima_neat_pcie_ed25519`），也可繼續使用既有 SSH 設定與代理程式驗證。`--offline` 會略過網際網路更新檢查，但仍透過本機 SSH 讀取已連接的卡片。PCIe 主機狀態不檢查成品更新；請使用 `sima-cli neat install core/pciehost/<distro>/<arch>@<ref>` 更新主機套件。`neat update` 不會更新 PCIe 卡片。
+`NEAT_PCIE_SSH_USER` 指定卡片的 SSH 使用者（預設為 `sima`）。`NEAT_PCIE_SSH_KEY` 指定私密金鑰（預設為 `~/.ssh/sima_neat_pcie_ed25519`）。在 Ubuntu 上，也可繼續使用既有 SSH 設定與代理程式驗證。`--offline` 會略過網際網路更新檢查，但仍透過本機 SSH 讀取已連接的卡片。PCIe 主機狀態不檢查成品更新；請使用 `sima-cli neat install core/pciehost/<distro>/<arch>@<ref>` 更新主機套件。`neat update` 不會更新 PCIe 卡片。
+
+## Windows PCIe 主機執行階段
+
+僅當軟體不在預設位置時，才需設定下列變數：
+
+- `GSTREAMER_ROOT_X86_64`：要使用的 GStreamer 資料夾。
+- `SIMA_WINDOWS_PLATFORM_RUNTIME_DIR`：包含 `SiMaPCIe.dll` 的資料夾。
+- `SIMA_PCIE_HOST_LIBRARY_PATH`：包含 PCIe 主機或 GStreamer DLL 的其他資料夾，以 `;` 分隔。

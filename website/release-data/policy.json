@@ -14,6 +14,426 @@
   ],
   "literalExceptions": [
     {
+      "path": "docs/getting-started/neat-library/pcie-host.mdx",
+      "line": "  reachable from the host. The default address for card 0 is `10.0.0.2`.",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
+      "path": "docs/getting-started/neat-library/pcie-host.mdx",
+      "line": "   [GStreamer 1.28.6](https://gstreamer.freedesktop.org/data/pkg/windows/1.28.6/msvc/gstreamer-1.0-msvc-x86_64-1.28.6.exe).",
+      "count": 1,
+      "reason": "Windows third-party prerequisite version pinned in scripts/ci/pciehost/windows_build_inputs.json, not a Neat release"
+    },
+    {
+      "path": "docs/getting-started/neat-library/pcie-host.mdx",
+      "line": "need [OpenCV 5.0.0](https://opencv.org/releases/). Replace `C:\\opencv\\build`",
+      "count": 1,
+      "reason": "Windows third-party prerequisite version pinned in scripts/ci/pciehost/windows_build_inputs.json, not a Neat release"
+    },
+    {
+      "path": "docs/getting-started/neat-library/pcie-host.mdx",
+      "line": "password of the card's `sima` account. For another card, replace `10.0.0.2` with",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
+      "path": "docs/getting-started/neat-library/pcie-host.mdx",
+      "line": "| The installer finds no card | Check that the host reaches the card with `ping 10.0.0.2`. Then run the setup utility with `--hosts 10.0.0.2` on Ubuntu or `-Hosts 10.0.0.2` on Windows. |",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
+      "path": "docs/getting-started/neat-library/pcie-host.mdx",
+      "line": "| `REMOTE HOST IDENTIFICATION HAS CHANGED` or `Host key verification failed` | If you reflashed or replaced the card, run `ssh-keygen -R 10.0.0.2`, then the setup utility. |",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
+      "path": "docs/getting-started/neat-library/pcie-host.mdx",
+      "line": "scp -i ~/.ssh/sima_neat_pcie_ed25519 neat-core-offline-installer*.tar.gz sima@10.0.0.2:/var/tmp/neat-core-offline-installer.tar.gz",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
+      "path": "docs/getting-started/neat-library/pcie-host.mdx",
+      "line": "ssh -t -i ~/.ssh/sima_neat_pcie_ed25519 sima@10.0.0.2 \"cd /var/tmp && rm -rf neat-core-offline && tar -xzf neat-core-offline-installer.tar.gz && cd neat-core-offline && ./install.sh && ./install.sh --verify && cd /var/tmp && rm -rf neat-core-offline neat-core-offline-installer.tar.gz\"",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
+      "path": "docs/getting-started/neat-library/pcie-host.mdx",
+      "line": "scp -i \"$env:USERPROFILE\\.ssh\\sima_neat_pcie_ed25519\" $bundle sima@10.0.0.2:/var/tmp/neat-core-offline-installer.tar.gz",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
+      "path": "docs/getting-started/neat-library/pcie-host.mdx",
+      "line": "ssh -t -i \"$env:USERPROFILE\\.ssh\\sima_neat_pcie_ed25519\" sima@10.0.0.2 \"cd /var/tmp && rm -rf neat-core-offline && tar -xzf neat-core-offline-installer.tar.gz && cd neat-core-offline && ./install.sh && ./install.sh --verify && cd /var/tmp && rm -rf neat-core-offline neat-core-offline-installer.tar.gz\"",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
+      "path": "docs/getting-started/neat-library/pcie-host.mdx",
+      "line": "ssh -i ~/.ssh/sima_neat_pcie_ed25519 sima@10.0.0.2 \"pkill -f '[p]cie-pipeline-builder.*--queue 0( |$)'\"",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
+      "path": "docs/getting-started/neat-library/pcie-host.mdx",
+      "line": "ssh -i \"$env:USERPROFILE\\.ssh\\sima_neat_pcie_ed25519\" sima@10.0.0.2 \"pkill -f '[p]cie-pipeline-builder.*--queue 0( |$)'\"",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
+      "path": "docs/getting-started/neat-library/pcie-host.mdx",
+      "line": "Neat PCIe offline packages are available in version 0.6.0 or later.",
+      "count": 1,
+      "reason": "Minimum supported offline package version"
+    },
+    {
+      "path": "docs/getting-started/neat-library/pcie-host.mdx",
+      "line": "Select version 0.6.0 or later for the target host.",
+      "count": 1,
+      "reason": "Minimum supported offline package version"
+    },
+    {
+      "path": "website/i18n/ja/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "  ホストからアクセス可能な状態。カード0のデフォルトアドレスは`10.0.0.2`です。",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
+      "path": "website/i18n/ja/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "3. [GStreamer 1.28.6](https://gstreamer.freedesktop.org/data/pkg/windows/1.28.6/msvc/gstreamer-1.0-msvc-x86_64-1.28.6.exe)をインストールします。",
+      "count": 1,
+      "reason": "Windows third-party prerequisite version pinned in scripts/ci/pciehost/windows_build_inputs.json, not a Neat release"
+    },
+    {
+      "path": "website/i18n/ja/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "**C++:** Visual Studio 2022（17.14以降）またはVisual Studio 2026を、**Desktop development with C++** ワークロードを含めてインストールします。OpenCVを使用する例には、[OpenCV 5.0.0](https://opencv.org/releases/)も必要です。`C:\\opencv\\build`をOpenCVの場所に置き換え、**x64 Native Tools Command Prompt**で次のコマンドを実行します。",
+      "count": 1,
+      "reason": "Windows third-party prerequisite version pinned in scripts/ci/pciehost/windows_build_inputs.json, not a Neat release"
+    },
+    {
+      "path": "website/i18n/ja/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "ホスト上の空のフォルダーで、次のコマンドを実行します。求められたら、カードの`sima`アカウントのパスワードを入力してください。別のカードの場合は、`10.0.0.2`をそのカードのアドレスに置き換えてください。",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
+      "path": "website/i18n/ja/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "| インストーラーがカードを見つけられない | `ping 10.0.0.2`で、ホストからカードに接続できることを確認します。次に、Ubuntuでは`--hosts 10.0.0.2`、Windowsでは`-Hosts 10.0.0.2`を指定してセットアップユーティリティを実行します。 |",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
+      "path": "website/i18n/ja/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "| `REMOTE HOST IDENTIFICATION HAS CHANGED`または`Host key verification failed` | カードを再フラッシュまたは交換した場合は、`ssh-keygen -R 10.0.0.2`を実行してから、セットアップユーティリティを実行します。 |",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
+      "path": "website/i18n/ja/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "scp -i ~/.ssh/sima_neat_pcie_ed25519 neat-core-offline-installer*.tar.gz sima@10.0.0.2:/var/tmp/neat-core-offline-installer.tar.gz",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
+      "path": "website/i18n/ja/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "ssh -t -i ~/.ssh/sima_neat_pcie_ed25519 sima@10.0.0.2 \"cd /var/tmp && rm -rf neat-core-offline && tar -xzf neat-core-offline-installer.tar.gz && cd neat-core-offline && ./install.sh && ./install.sh --verify && cd /var/tmp && rm -rf neat-core-offline neat-core-offline-installer.tar.gz\"",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
+      "path": "website/i18n/ja/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "scp -i \"$env:USERPROFILE\\.ssh\\sima_neat_pcie_ed25519\" $bundle sima@10.0.0.2:/var/tmp/neat-core-offline-installer.tar.gz",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
+      "path": "website/i18n/ja/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "ssh -t -i \"$env:USERPROFILE\\.ssh\\sima_neat_pcie_ed25519\" sima@10.0.0.2 \"cd /var/tmp && rm -rf neat-core-offline && tar -xzf neat-core-offline-installer.tar.gz && cd neat-core-offline && ./install.sh && ./install.sh --verify && cd /var/tmp && rm -rf neat-core-offline neat-core-offline-installer.tar.gz\"",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
+      "path": "website/i18n/ja/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "ssh -i ~/.ssh/sima_neat_pcie_ed25519 sima@10.0.0.2 \"pkill -f '[p]cie-pipeline-builder.*--queue 0( |$)'\"",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
+      "path": "website/i18n/ja/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "ssh -i \"$env:USERPROFILE\\.ssh\\sima_neat_pcie_ed25519\" sima@10.0.0.2 \"pkill -f '[p]cie-pipeline-builder.*--queue 0( |$)'\"",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
+      "path": "website/i18n/ja/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "Neat PCIe オフラインパッケージは、バージョン 0.6.0 以降で利用できます。",
+      "count": 1,
+      "reason": "Minimum supported offline package version"
+    },
+    {
+      "path": "website/i18n/ja/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "対象ホスト用のバージョン 0.6.0 以降を選択してください。",
+      "count": 1,
+      "reason": "Minimum supported offline package version"
+    },
+    {
+      "path": "website/i18n/ko/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "  호스트에서 접근할 수 있습니다. 카드 0의 기본 주소는 `10.0.0.2`입니다.",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
+      "path": "website/i18n/ko/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "3. [GStreamer 1.28.6](https://gstreamer.freedesktop.org/data/pkg/windows/1.28.6/msvc/gstreamer-1.0-msvc-x86_64-1.28.6.exe)을 설치하세요.",
+      "count": 1,
+      "reason": "Windows third-party prerequisite version pinned in scripts/ci/pciehost/windows_build_inputs.json, not a Neat release"
+    },
+    {
+      "path": "website/i18n/ko/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "**C++:** **Desktop development with C++** 워크로드가 포함된 Visual Studio 2022(17.14 이상) 또는 Visual Studio 2026을 설치하세요. OpenCV를 사용하는 예제에는 [OpenCV 5.0.0](https://opencv.org/releases/)도 필요합니다. `C:\\opencv\\build`를 OpenCV 위치로 바꾸고 **x64 Native Tools Command Prompt**에서 다음 명령을 실행하세요.",
+      "count": 1,
+      "reason": "Windows third-party prerequisite version pinned in scripts/ci/pciehost/windows_build_inputs.json, not a Neat release"
+    },
+    {
+      "path": "website/i18n/ko/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "호스트의 빈 폴더에서 다음 명령을 실행하세요. 요청이 표시되면 카드의 `sima` 계정 암호를 입력하세요. 다른 카드의 경우 `10.0.0.2`를 해당 카드의 주소로 바꾸세요.",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
+      "path": "website/i18n/ko/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "| 설치 프로그램이 카드를 찾지 못함 | `ping 10.0.0.2`로 호스트에서 카드에 연결할 수 있는지 확인하세요. 그런 다음 Ubuntu에서는 `--hosts 10.0.0.2`, Windows에서는 `-Hosts 10.0.0.2`를 지정하여 설정 유틸리티를 실행하세요. |",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
+      "path": "website/i18n/ko/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "| `REMOTE HOST IDENTIFICATION HAS CHANGED` 또는 `Host key verification failed` | 카드를 다시 플래시하거나 교체했다면 `ssh-keygen -R 10.0.0.2`를 실행한 다음 설정 유틸리티를 실행하세요. |",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
+      "path": "website/i18n/ko/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "scp -i ~/.ssh/sima_neat_pcie_ed25519 neat-core-offline-installer*.tar.gz sima@10.0.0.2:/var/tmp/neat-core-offline-installer.tar.gz",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
+      "path": "website/i18n/ko/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "ssh -t -i ~/.ssh/sima_neat_pcie_ed25519 sima@10.0.0.2 \"cd /var/tmp && rm -rf neat-core-offline && tar -xzf neat-core-offline-installer.tar.gz && cd neat-core-offline && ./install.sh && ./install.sh --verify && cd /var/tmp && rm -rf neat-core-offline neat-core-offline-installer.tar.gz\"",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
+      "path": "website/i18n/ko/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "scp -i \"$env:USERPROFILE\\.ssh\\sima_neat_pcie_ed25519\" $bundle sima@10.0.0.2:/var/tmp/neat-core-offline-installer.tar.gz",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
+      "path": "website/i18n/ko/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "ssh -t -i \"$env:USERPROFILE\\.ssh\\sima_neat_pcie_ed25519\" sima@10.0.0.2 \"cd /var/tmp && rm -rf neat-core-offline && tar -xzf neat-core-offline-installer.tar.gz && cd neat-core-offline && ./install.sh && ./install.sh --verify && cd /var/tmp && rm -rf neat-core-offline neat-core-offline-installer.tar.gz\"",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
+      "path": "website/i18n/ko/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "ssh -i ~/.ssh/sima_neat_pcie_ed25519 sima@10.0.0.2 \"pkill -f '[p]cie-pipeline-builder.*--queue 0( |$)'\"",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
+      "path": "website/i18n/ko/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "ssh -i \"$env:USERPROFILE\\.ssh\\sima_neat_pcie_ed25519\" sima@10.0.0.2 \"pkill -f '[p]cie-pipeline-builder.*--queue 0( |$)'\"",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
+      "path": "website/i18n/ko/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "Neat PCIe 오프라인 패키지는 0.6.0 이상 버전에서 사용할 수 있습니다.",
+      "count": 1,
+      "reason": "Minimum supported offline package version"
+    },
+    {
+      "path": "website/i18n/ko/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "대상 호스트에 맞는 0.6.0 이상 버전을 선택하세요.",
+      "count": 1,
+      "reason": "Minimum supported offline package version"
+    },
+    {
+      "path": "website/i18n/uk/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "  доступний із хоста. Адреса для карти 0 за замовчуванням — `10.0.0.2`.",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
+      "path": "website/i18n/uk/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "   [GStreamer 1.28.6](https://gstreamer.freedesktop.org/data/pkg/windows/1.28.6/msvc/gstreamer-1.0-msvc-x86_64-1.28.6.exe).",
+      "count": 1,
+      "reason": "Windows third-party prerequisite version pinned in scripts/ci/pciehost/windows_build_inputs.json, not a Neat release"
+    },
+    {
+      "path": "website/i18n/uk/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "**C++:** установіть Visual Studio 2022 (17.14 або новішу) чи Visual Studio 2026 із робочим навантаженням **Desktop development with C++**. Прикладам, що використовують OpenCV, також потрібен [OpenCV 5.0.0](https://opencv.org/releases/). Замініть `C:\\opencv\\build` на розташування вашого OpenCV і виконайте ці команди в **x64 Native Tools Command Prompt**:",
+      "count": 1,
+      "reason": "Windows third-party prerequisite version pinned in scripts/ci/pciehost/windows_build_inputs.json, not a Neat release"
+    },
+    {
+      "path": "website/i18n/uk/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "Виконайте ці команди в порожній теці на хості. Коли з’явиться запит, введіть пароль облікового запису `sima` на карті. Для іншої карти замініть `10.0.0.2` на її адресу.",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
+      "path": "website/i18n/uk/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "| Програма встановлення не знаходить карту | Перевірте за допомогою `ping 10.0.0.2`, що карта доступна з хоста. Потім запустіть програму налаштування з `--hosts 10.0.0.2` в Ubuntu або з `-Hosts 10.0.0.2` у Windows. |",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
+      "path": "website/i18n/uk/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "| `REMOTE HOST IDENTIFICATION HAS CHANGED` або `Host key verification failed` | Якщо ви перепрошили або замінили карту, виконайте `ssh-keygen -R 10.0.0.2`, а потім запустіть програму налаштування. |",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
+      "path": "website/i18n/uk/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "scp -i ~/.ssh/sima_neat_pcie_ed25519 neat-core-offline-installer*.tar.gz sima@10.0.0.2:/var/tmp/neat-core-offline-installer.tar.gz",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
+      "path": "website/i18n/uk/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "ssh -t -i ~/.ssh/sima_neat_pcie_ed25519 sima@10.0.0.2 \"cd /var/tmp && rm -rf neat-core-offline && tar -xzf neat-core-offline-installer.tar.gz && cd neat-core-offline && ./install.sh && ./install.sh --verify && cd /var/tmp && rm -rf neat-core-offline neat-core-offline-installer.tar.gz\"",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
+      "path": "website/i18n/uk/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "scp -i \"$env:USERPROFILE\\.ssh\\sima_neat_pcie_ed25519\" $bundle sima@10.0.0.2:/var/tmp/neat-core-offline-installer.tar.gz",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
+      "path": "website/i18n/uk/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "ssh -t -i \"$env:USERPROFILE\\.ssh\\sima_neat_pcie_ed25519\" sima@10.0.0.2 \"cd /var/tmp && rm -rf neat-core-offline && tar -xzf neat-core-offline-installer.tar.gz && cd neat-core-offline && ./install.sh && ./install.sh --verify && cd /var/tmp && rm -rf neat-core-offline neat-core-offline-installer.tar.gz\"",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
+      "path": "website/i18n/uk/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "ssh -i ~/.ssh/sima_neat_pcie_ed25519 sima@10.0.0.2 \"pkill -f '[p]cie-pipeline-builder.*--queue 0( |$)'\"",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
+      "path": "website/i18n/uk/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "ssh -i \"$env:USERPROFILE\\.ssh\\sima_neat_pcie_ed25519\" sima@10.0.0.2 \"pkill -f '[p]cie-pipeline-builder.*--queue 0( |$)'\"",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
+      "path": "website/i18n/uk/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "Офлайн-пакети Neat PCIe доступні у версії 0.6.0 і новіших.",
+      "count": 1,
+      "reason": "Minimum supported offline package version"
+    },
+    {
+      "path": "website/i18n/uk/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "Виберіть для цільового хоста версію 0.6.0 або новішу.",
+      "count": 1,
+      "reason": "Minimum supported offline package version"
+    },
+    {
+      "path": "website/i18n/zh-Hant/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "  可以從主機存取。預設的卡片 0 位址為 `10.0.0.2`。",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
+      "path": "website/i18n/zh-Hant/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "3. 安裝 [GStreamer 1.28.6](https://gstreamer.freedesktop.org/data/pkg/windows/1.28.6/msvc/gstreamer-1.0-msvc-x86_64-1.28.6.exe)。",
+      "count": 1,
+      "reason": "Windows third-party prerequisite version pinned in scripts/ci/pciehost/windows_build_inputs.json, not a Neat release"
+    },
+    {
+      "path": "website/i18n/zh-Hant/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "**C++：** 安裝包含 **Desktop development with C++** 工作負載的 Visual Studio 2022（17.14 或更新版本）或 Visual Studio 2026。使用 OpenCV 的範例也需要 [OpenCV 5.0.0](https://opencv.org/releases/)。請將 `C:\\opencv\\build` 替換為您的 OpenCV 位置，並在 **x64 Native Tools Command Prompt** 中執行下列指令：",
+      "count": 1,
+      "reason": "Windows third-party prerequisite version pinned in scripts/ci/pciehost/windows_build_inputs.json, not a Neat release"
+    },
+    {
+      "path": "website/i18n/zh-Hant/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "請在主機上的空白資料夾中執行下列指令。當系統要求時，請輸入卡片 `sima` 帳戶的密碼。若是其他卡片，請將 `10.0.0.2` 替換為該卡片的位址。",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
+      "path": "website/i18n/zh-Hant/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "| 安裝程式找不到卡片 | 使用 `ping 10.0.0.2` 檢查主機是否能連線到卡片。然後執行設定工具，並在 Ubuntu 上加上 `--hosts 10.0.0.2`，或在 Windows 上加上 `-Hosts 10.0.0.2`。 |",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
+      "path": "website/i18n/zh-Hant/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "| `REMOTE HOST IDENTIFICATION HAS CHANGED` 或 `Host key verification failed` | 若已重新刷寫或更換卡片，請執行 `ssh-keygen -R 10.0.0.2`，再執行設定工具。 |",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
+      "path": "website/i18n/zh-Hant/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "scp -i ~/.ssh/sima_neat_pcie_ed25519 neat-core-offline-installer*.tar.gz sima@10.0.0.2:/var/tmp/neat-core-offline-installer.tar.gz",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
+      "path": "website/i18n/zh-Hant/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "ssh -t -i ~/.ssh/sima_neat_pcie_ed25519 sima@10.0.0.2 \"cd /var/tmp && rm -rf neat-core-offline && tar -xzf neat-core-offline-installer.tar.gz && cd neat-core-offline && ./install.sh && ./install.sh --verify && cd /var/tmp && rm -rf neat-core-offline neat-core-offline-installer.tar.gz\"",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
+      "path": "website/i18n/zh-Hant/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "scp -i \"$env:USERPROFILE\\.ssh\\sima_neat_pcie_ed25519\" $bundle sima@10.0.0.2:/var/tmp/neat-core-offline-installer.tar.gz",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
+      "path": "website/i18n/zh-Hant/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "ssh -t -i \"$env:USERPROFILE\\.ssh\\sima_neat_pcie_ed25519\" sima@10.0.0.2 \"cd /var/tmp && rm -rf neat-core-offline && tar -xzf neat-core-offline-installer.tar.gz && cd neat-core-offline && ./install.sh && ./install.sh --verify && cd /var/tmp && rm -rf neat-core-offline neat-core-offline-installer.tar.gz\"",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
+      "path": "website/i18n/zh-Hant/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "ssh -i ~/.ssh/sima_neat_pcie_ed25519 sima@10.0.0.2 \"pkill -f '[p]cie-pipeline-builder.*--queue 0( |$)'\"",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
+      "path": "website/i18n/zh-Hant/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "ssh -i \"$env:USERPROFILE\\.ssh\\sima_neat_pcie_ed25519\" sima@10.0.0.2 \"pkill -f '[p]cie-pipeline-builder.*--queue 0( |$)'\"",
+      "count": 1,
+      "reason": "Network address example, not a release version"
+    },
+    {
+      "path": "website/i18n/zh-Hant/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "Neat PCIe 離線套件自 0.6.0 版本起提供。",
+      "count": 1,
+      "reason": "Minimum supported offline package version"
+    },
+    {
+      "path": "website/i18n/zh-Hant/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
+      "line": "選擇適用於目標主機的 0.6.0 或更新版本。",
+      "count": 1,
+      "reason": "Minimum supported offline package version"
+    },
+    {
       "path": "docs/getting-started/neat-library/neat-cli.md",
       "line": "  Insight Web UI     https://10.0.0.22:9900",
       "count": 1,
@@ -40,96 +460,6 @@
     {
       "path": "website/i18n/uk/docusaurus-plugin-content-docs/current/getting-started/neat-library/neat-cli.md",
       "line": "  Insight Web UI     https://10.0.0.22:9900",
-      "count": 1,
-      "reason": "Network address example, not a release version"
-    },
-    {
-      "path": "docs/getting-started/neat-library/pcie-host.mdx",
-      "line": "  reachable from the host. The default address for card 0 is `10.0.0.2`.",
-      "count": 1,
-      "reason": "Network address example, not a release version"
-    },
-    {
-      "path": "docs/getting-started/neat-library/pcie-host.mdx",
-      "line": "ping -c 1 10.0.0.2",
-      "count": 1,
-      "reason": "Network address example, not a release version"
-    },
-    {
-      "path": "docs/getting-started/neat-library/pcie-host.mdx",
-      "line": "pcie-setup.sh --hosts \"10.0.0.2\"",
-      "count": 1,
-      "reason": "Network address example, not a release version"
-    },
-    {
-      "path": "website/i18n/ko/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
-      "line": "  호스트에서 접근할 수 있습니다. 카드 0의 기본 주소는 `10.0.0.2`입니다.",
-      "count": 1,
-      "reason": "Network address example, not a release version"
-    },
-    {
-      "path": "website/i18n/ko/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
-      "line": "ping -c 1 10.0.0.2",
-      "count": 1,
-      "reason": "Network address example, not a release version"
-    },
-    {
-      "path": "website/i18n/ko/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
-      "line": "pcie-setup.sh --hosts \"10.0.0.2\"",
-      "count": 1,
-      "reason": "Network address example, not a release version"
-    },
-    {
-      "path": "website/i18n/ja/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
-      "line": "  ホストからアクセス可能な状態。カード0のデフォルトアドレスは`10.0.0.2`です。",
-      "count": 1,
-      "reason": "Network address example, not a release version"
-    },
-    {
-      "path": "website/i18n/ja/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
-      "line": "ping -c 1 10.0.0.2",
-      "count": 1,
-      "reason": "Network address example, not a release version"
-    },
-    {
-      "path": "website/i18n/ja/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
-      "line": "pcie-setup.sh --hosts \"10.0.0.2\"",
-      "count": 1,
-      "reason": "Network address example, not a release version"
-    },
-    {
-      "path": "website/i18n/zh-Hant/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
-      "line": "  可以從主機存取。預設的卡片 0 位址為 `10.0.0.2`。",
-      "count": 1,
-      "reason": "Network address example, not a release version"
-    },
-    {
-      "path": "website/i18n/zh-Hant/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
-      "line": "ping -c 1 10.0.0.2",
-      "count": 1,
-      "reason": "Network address example, not a release version"
-    },
-    {
-      "path": "website/i18n/zh-Hant/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
-      "line": "pcie-setup.sh --hosts \"10.0.0.2\"",
-      "count": 1,
-      "reason": "Network address example, not a release version"
-    },
-    {
-      "path": "website/i18n/uk/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
-      "line": "  доступний із хоста. Адреса для карти 0 за замовчуванням — `10.0.0.2`.",
-      "count": 1,
-      "reason": "Network address example, not a release version"
-    },
-    {
-      "path": "website/i18n/uk/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
-      "line": "ping -c 1 10.0.0.2",
-      "count": 1,
-      "reason": "Network address example, not a release version"
-    },
-    {
-      "path": "website/i18n/uk/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
-      "line": "pcie-setup.sh --hosts \"10.0.0.2\"",
       "count": 1,
       "reason": "Network address example, not a release version"
     },
@@ -344,32 +674,8 @@
       "reason": "Network address example, not a release version"
     },
     {
-      "path": "docs/getting-started/neat-library/pcie-host.mdx",
-      "line": "Neat PCIe offline packages are available in version 0.6.0 or later.",
-      "count": 1,
-      "reason": "Minimum supported offline package version"
-    },
-    {
-      "path": "docs/getting-started/neat-library/pcie-host.mdx",
-      "line": "Select version 0.6.0 or later for the target host.",
-      "count": 1,
-      "reason": "Minimum supported offline package version"
-    },
-    {
       "path": "docs/getting-started/neat-library/install-or-update.mdx",
       "line": "Neat Library offline packages are available in version 0.6.0 or later.",
-      "count": 1,
-      "reason": "Minimum supported offline package version"
-    },
-    {
-      "path": "website/i18n/zh-Hant/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
-      "line": "Neat PCIe 離線套件自 0.6.0 版本起提供。",
-      "count": 1,
-      "reason": "Minimum supported offline package version"
-    },
-    {
-      "path": "website/i18n/zh-Hant/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
-      "line": "選擇適用於目標主機的 0.6.0 或更新版本。",
       "count": 1,
       "reason": "Minimum supported offline package version"
     },
@@ -380,50 +686,14 @@
       "reason": "Minimum supported offline package version"
     },
     {
-      "path": "website/i18n/ja/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
-      "line": "Neat PCIe オフラインパッケージは、バージョン 0.6.0 以降で利用できます。",
-      "count": 1,
-      "reason": "Minimum supported offline package version"
-    },
-    {
-      "path": "website/i18n/ja/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
-      "line": "対象ホスト用のバージョン 0.6.0 以降を選択してください。",
-      "count": 1,
-      "reason": "Minimum supported offline package version"
-    },
-    {
       "path": "website/i18n/ja/docusaurus-plugin-content-docs/current/getting-started/neat-library/install-or-update.mdx",
       "line": "Neat Library オフラインパッケージは、バージョン 0.6.0 以降で利用できます。",
       "count": 1,
       "reason": "Minimum supported offline package version"
     },
     {
-      "path": "website/i18n/uk/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
-      "line": "Офлайн-пакети Neat PCIe доступні у версії 0.6.0 і новіших.",
-      "count": 1,
-      "reason": "Minimum supported offline package version"
-    },
-    {
-      "path": "website/i18n/uk/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
-      "line": "Виберіть для цільового хоста версію 0.6.0 або новішу.",
-      "count": 1,
-      "reason": "Minimum supported offline package version"
-    },
-    {
       "path": "website/i18n/uk/docusaurus-plugin-content-docs/current/getting-started/neat-library/install-or-update.mdx",
       "line": "Офлайн-пакети Neat Library доступні у версії 0.6.0 і новіших.",
-      "count": 1,
-      "reason": "Minimum supported offline package version"
-    },
-    {
-      "path": "website/i18n/ko/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
-      "line": "Neat PCIe 오프라인 패키지는 0.6.0 이상 버전에서 사용할 수 있습니다.",
-      "count": 1,
-      "reason": "Minimum supported offline package version"
-    },
-    {
-      "path": "website/i18n/ko/docusaurus-plugin-content-docs/current/getting-started/neat-library/pcie-host.mdx",
-      "line": "대상 호스트에 맞는 0.6.0 이상 버전을 선택하세요.",
       "count": 1,
       "reason": "Minimum supported offline package version"
     },

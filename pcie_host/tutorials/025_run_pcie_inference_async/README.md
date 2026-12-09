@@ -58,12 +58,15 @@ Install the PCIe host package and download the tutorial bundle as described in
 extras root, download YOLOv8s if it is not already present:
 
 ```bash
-sima-cli models download --id yolov8s --variant w8a8
+sima-cli models download --id yolov8s --variant w8a8 --force
 unzip -p models/yolov8s/w8a8/yolov8s_w8a8_default.zip yolov8s_w8a8_mpk.tar.gz > yolo_v8s_mpk.tar.gz
 ```
 
 The program requires the exact path `yolo_v8s_mpk.tar.gz` in this directory.
 The second command extracts it from the downloaded ZIP.
+
+On Windows, set up the tutorials and run the programs as described in
+[Run applications on Windows](/getting-started/neat-library/pcie-host/#run-applications-on-windows).
 
 Run Python:
 

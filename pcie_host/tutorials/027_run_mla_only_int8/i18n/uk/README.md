@@ -43,13 +43,21 @@ q = clamp(round(x / scale) + zero_point, -128, 127)
 
 ## Run
 
-Установіть пакет хоста PCIe і завантажте набір навчальних матеріалів, як описано в розділі [Налаштування навчального посібника](/tutorials/before-you-run).
+Установіть пакет хоста PCIe і завантажте набір навчальних матеріалів, як описано в розділі [Налаштування навчального посібника](/tutorials/before-you-run). У Windows налаштуйте навчальні матеріали та запускайте програми, як описано в розділі [Запуск застосунків у Windows](/getting-started/neat-library/pcie-host/#run-applications-on-windows).
 
 У навчальному посібнику використовується пакет YOLO26n `w8a8` з Model Browser, скомпільований для прямого входу й виходу MLA. Завантажте його в кореневу теку розпакованих додаткових матеріалів PCIe і видобудьте архів MPK:
 
 ```bash
-sima-cli models download --id yolo26n --variant w8a8
+sima-cli models download --id yolo26n --variant w8a8 --force
 unzip -p models/yolo26n/w8a8/yolo26n_w8a8_default.zip yolo26n_w8a8_mpk.tar.gz > yolo26n_w8a8_mpk.tar.gz
+```
+
+У Windows завантажте модель у PowerShell і видобудьте архів за допомогою `Expand-Archive`:
+
+```powershell
+sima-cli models download --id yolo26n --variant w8a8 --force
+Expand-Archive models\yolo26n\w8a8\yolo26n_w8a8_default.zip -DestinationPath models\yolo26n\w8a8 -Force
+Copy-Item models\yolo26n\w8a8\yolo26n_w8a8_mpk.tar.gz .
 ```
 
 Інші архіви теж підходять, якщо їх скомпільовано в Model SDK з параметром `tessellate_parameters` `enable_mla=True`, розкладкою DRAM `HWC` на кожному вході та `HWC16` на кожному виході. Архіви, які натомість виконують теселяцію на DSP, відхиляються, коли ввімкнено `mla_only`:

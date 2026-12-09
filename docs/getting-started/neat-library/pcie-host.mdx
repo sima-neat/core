@@ -4,8 +4,8 @@ description: Install the PCIe host runtime to run models on a connected Modalix 
 sidebar_position: 3
 ---
 
-Use this page to install the Neat PCIe host package on a Linux machine connected
-to a Modalix PCIe Card.
+Use this page to install the Neat PCIe host package on a supported Linux or
+Windows machine connected to a Modalix PCIe Card.
 
 The Neat PCIe host package provides co-processing APIs for sending input from a
 host machine to a connected Modalix PCIe Card and receiving inference results.
@@ -17,8 +17,9 @@ Modalix PCIe Card.
 :::
 
 :::tip When to use offline installation
-If the target cannot download packages from SiMa.ai services, use [offline installation](#offline-installation).
-Download the package on a computer with internet access.
+If an Ubuntu target cannot download packages from SiMa.ai services, use [offline installation](#offline-installation).
+Download the package on a computer with internet access. Offline installation is
+not yet available for Windows hosts.
 :::
 
 ## Supported host operating systems
@@ -29,10 +30,26 @@ The Neat PCIe host package supports the following validated host platforms:
 | --- | --- | --- |
 | Ubuntu 22.04 | x86_64 | Supported |
 | Ubuntu 24.04 | x86_64 | Supported |
+| Windows 11 Home or Pro, build 26300 | x86_64 | Preview |
 
-Arm64 host builds have not yet been validated. Windows 11 is not supported.
+Arm64 host builds have not yet been validated.
+
+Before you choose Windows, check these preview limits:
+
+- **Secure Boot must be off.** The preview's network driver does not have a
+  production signature yet.
+- **Shut down instead of restarting.** The card may not come back after a
+  Windows restart. Sleep, hibernation, and Fast Startup have not been tested.
+- **Leave the card alone in Device Manager.** Disabling or restarting it while
+  Windows is running can crash the PC.
+- **Security policies can block the packages.** Smart App Control and AppLocker
+  can reject them because they are not code-signed yet.
+- **Some features are not supported yet:** GenAI models, more than one card, and
+  [offline installation](#offline-installation).
 
 ## Online installation prerequisites
+
+For Windows, go to [Install on Windows 11](#install-on-windows).
 
 Before installing the package:
 
@@ -42,8 +59,8 @@ Before installing the package:
   [PCIe Driver Installation guide](https://developer.sima.ai/hardware/getting-started/pcie-mode/driver-installation).
 - Connect and configure the Modalix PCIe Card so its management interface is
   reachable from the host. The default address for card 0 is `10.0.0.2`.
-- Install a compatible Neat Library version on the card. The host and
-  card packages must come from compatible releases.
+- Plan to [install Neat on the card](#install-neat-on-the-card) from the same
+  release after the host package.
 
 Authenticate the PCIe host so it can download SiMa.ai artifacts:
 
@@ -90,24 +107,202 @@ python3 -c "import pyneatpcie; print('pyneatpcie ready')"
 gst-inspect-1.0 neatpciehost
 </ShellCommand>
 
-## Troubleshooting
+Then [install Neat on the card](#install-neat-on-the-card).
 
-If SSH provisioning cannot discover the card automatically, first verify that
-the host can reach its management address:
+## Install on Windows 11 (preview) {#install-on-windows}
+
+### 1. Turn off Secure Boot
+
+Turn off Secure Boot in the PC's firmware (UEFI) settings. Microsoft explains how in
+[Disabling Secure Boot](https://learn.microsoft.com/windows-hardware/manufacture/desktop/disabling-secure-boot).
+
+:::caution BitLocker
+If the drive is encrypted, suspend BitLocker and save the recovery key first.
+Otherwise Windows can ask for that key at the next start.
+:::
+
+### 2. Install the required software
+
+1. Install 64-bit [Python 3.14](https://www.python.org/downloads/windows/).
+2. Install [sima-cli](/tools/sima-cli/), then sign in with `sima-cli login`.
+3. Install
+   [GStreamer 1.28.6](https://gstreamer.freedesktop.org/data/pkg/windows/1.28.6/msvc/gstreamer-1.0-msvc-x86_64-1.28.6.exe).
+   Other versions do not work. To build C++ applications, include the
+   development files.
+4. Start PowerShell as administrator and install the SiMa.ai driver package:
+
+   ```powershell
+   New-Item -ItemType Directory -Force "$HOME\sima-platform" | Out-Null
+   Set-Location "$HOME\sima-platform"
+   sima-cli install drivers/windows
+   ```
+
+5. When the installer asks to restart, answer `N`. Shut the PC down, then power
+   it on.
+
+### 3. Install the PCIe host package
+
+Open PowerShell as your usual user, not as administrator:
+
+```powershell
+New-Item -ItemType Directory -Force "$HOME\neat-pcie" | Out-Null
+Set-Location "$HOME\neat-pcie"
+```
 
 <ShellCommand prompt="pcie-host">
-ping -c 1 10.0.0.2
+sima-cli neat install core/pciehost/windows/amd64@v%%release.core%%
 </ShellCommand>
 
-Then run the installed setup utility with the address explicitly:
+Approve the Windows administrator prompt. If asked, enter the password of the
+card's `sima` account. Neat releases from before the Windows preview do not have
+this package.
+
+The installer creates a Python environment in `%USERPROFILE%\pyneatpcie`. For
+C++ only, add `--native-only`.
+
+To repair or upgrade, close your PCIe applications and run the install command
+again.
+
+### 4. Check the installation
+
+```powershell
+& "$env:ProgramFiles\SimaPCIeHost\bin\sima-pcie-host-doctor.cmd"
+& "$env:USERPROFILE\pyneatpcie\Scripts\python.exe" -c "import pyneatpcie; print('pyneatpcie ready')"
+```
+
+Then [install Neat on the card](#install-neat-on-the-card).
+
+### Run applications on Windows {#run-applications-on-windows}
+
+**Python:** use the Python environment that the installer created:
+
+```powershell
+& "$env:USERPROFILE\pyneatpcie\Scripts\python.exe" pcie_host.py
+```
+
+Lines such as `Opening simaai_mla_c0` in the output are normal.
+
+**C++:** install Visual Studio 2022 (17.14 or later) or Visual Studio 2026 with
+the **Desktop development with C++** workload. Examples that use OpenCV also
+need [OpenCV 5.0.0](https://opencv.org/releases/). Replace `C:\opencv\build`
+with your OpenCV location, and run these commands in an **x64 Native Tools
+Command Prompt**:
+
+```bat
+call "%ProgramFiles%\SimaPCIeHost\bin\sima-pcie-host-env.cmd"
+set "OpenCV_DIR=C:\opencv\build"
+cmake -S . -B build
+cmake --build build --config Release
+set "PATH=%OpenCV_DIR%\x64\vc16\bin;%PATH%"
+build\Release\pcie_host.exe
+```
+
+Debug builds are not supported. To debug, use `--config RelWithDebInfo`.
+
+**Tutorials:** the host package includes them. Copy them to a folder of your own:
+
+```powershell
+$root = "$env:ProgramFiles\SimaPCIeHost"
+New-Item -ItemType Directory -Force pcie-tutorials\share\sima-pcie-host | Out-Null
+Copy-Item -Recurse "$root\share\sima-pcie-host\tutorials" pcie-tutorials\share\sima-pcie-host\
+Set-Location pcie-tutorials
+```
+
+[Download the models](/tutorials/before-you-run) into this folder. Then run a
+tutorial in Python or C++:
+
+```powershell
+& "$env:USERPROFILE\pyneatpcie\Scripts\python.exe" share\sima-pcie-host\tutorials\024_run_your_first_model_over_pcie\run_tensor_mode.py
+& "$root\bin\sima-pcie-host-run.cmd" "$root\lib\sima-pcie-host\tutorials\tutorial_024_run_tensor_mode.exe"
+```
+
+To rebuild the C++ tutorials, use the C++ commands above with
+`cmake -S share\sima-pcie-host\tutorials -B build`.
+
+### Uninstall on Windows
+
+Close your PCIe applications, then run these commands. Use the version that
+`packages list` shows.
+
+```powershell
+sima-cli packages list
+sima-cli packages remove gh:sima-neat/core/pciehost/windows/amd64 --version <version> --yes
+& "$env:USERPROFILE\pyneatpcie\Scripts\python.exe" -m pip uninstall -y pyneatpcie
+sima-cli playbooks remove neat-pcie-application-builder --yes
+```
+
+If the list does not show the package, remove `sima-pcie-host` and then
+`simaai-scheduler-pcie-host` in **Settings > Apps > Installed apps**.
+
+## Install Neat on the card {#install-neat-on-the-card}
+
+The host and the card need the same Neat release. When you upgrade, upgrade the
+host first, then every card.
+
+Run these commands in an empty folder on the host. When asked, enter the
+password of the card's `sima` account. For another card, replace `10.0.0.2` with
+its address.
+
+On Ubuntu:
 
 <ShellCommand prompt="pcie-host">
-pcie-setup.sh --hosts "10.0.0.2"
+sima-cli neat install core/offline@v%%release.core%% -t minimal --download-only
+scp -i ~/.ssh/sima_neat_pcie_ed25519 neat-core-offline-installer*.tar.gz sima@10.0.0.2:/var/tmp/neat-core-offline-installer.tar.gz
+ssh -t -i ~/.ssh/sima_neat_pcie_ed25519 sima@10.0.0.2 "cd /var/tmp && rm -rf neat-core-offline && tar -xzf neat-core-offline-installer.tar.gz && cd neat-core-offline && ./install.sh && ./install.sh --verify && cd /var/tmp && rm -rf neat-core-offline neat-core-offline-installer.tar.gz"
 </ShellCommand>
 
-If package installation or runtime startup fails, confirm that the PCIe host
-package and the Neat Library installed on the card are from compatible
-releases.
+On Windows, in PowerShell:
+
+```powershell
+sima-cli neat install core/offline@v%%release.core%% -t minimal --download-only
+$bundle = (Get-Item neat-core-offline-installer*.tar.gz).FullName
+scp -i "$env:USERPROFILE\.ssh\sima_neat_pcie_ed25519" $bundle sima@10.0.0.2:/var/tmp/neat-core-offline-installer.tar.gz
+ssh -t -i "$env:USERPROFILE\.ssh\sima_neat_pcie_ed25519" sima@10.0.0.2 "cd /var/tmp && rm -rf neat-core-offline && tar -xzf neat-core-offline-installer.tar.gz && cd neat-core-offline && ./install.sh && ./install.sh --verify && cd /var/tmp && rm -rf neat-core-offline neat-core-offline-installer.tar.gz"
+```
+
+To compare the versions on the host and the card, run `neat` on Ubuntu, or
+`& "$env:ProgramFiles\SimaPCIeHost\bin\neat.cmd"` on Windows.
+
+## Troubleshooting {#troubleshooting}
+
+Some fixes use the setup utility. It is `pcie-setup.sh` on Ubuntu and
+`& "$env:ProgramFiles\SimaPCIeHost\bin\pcie-setup.cmd"` on Windows.
+
+| Problem | What to do |
+| --- | --- |
+| The installer finds no card | Check that the host reaches the card with `ping 10.0.0.2`. Then run the setup utility with `--hosts 10.0.0.2` on Ubuntu or `-Hosts 10.0.0.2` on Windows. |
+| `REMOTE HOST IDENTIFICATION HAS CHANGED` or `Host key verification failed` | If you reflashed or replaced the card, run `ssh-keygen -R 10.0.0.2`, then the setup utility. |
+| `Permission denied (publickey)` | Run the setup utility and enter the card's `sima` password. |
+| `missing_builder` | [Install Neat on the card](#install-neat-on-the-card). |
+| `queue_busy` | Another application is using the queue. If there is none, stop the leftover worker as shown below. |
+| A model fails to start or times out after an upgrade | Install the same Neat release on the host and the card. |
+
+To stop a leftover worker, replace `0` in `--queue 0` with the queue from the
+error.
+
+On Ubuntu:
+
+<ShellCommand prompt="pcie-host">
+ssh -i ~/.ssh/sima_neat_pcie_ed25519 sima@10.0.0.2 "pkill -f '[p]cie-pipeline-builder.*--queue 0( |$)'"
+</ShellCommand>
+
+On Windows:
+
+```powershell
+ssh -i "$env:USERPROFILE\.ssh\sima_neat_pcie_ed25519" sima@10.0.0.2 "pkill -f '[p]cie-pipeline-builder.*--queue 0( |$)'"
+```
+
+On Windows, also check:
+
+| Problem | What to do |
+| --- | --- |
+| A SiMa.ai device is missing or shows a warning | Check that Secure Boot is off. In PowerShell as administrator, run `bcdedit /set testsigning on`. Then shut the PC down and power it on. If that does not help, reinstall the driver package. |
+| The card is missing after a restart | Shut the PC down and power it on. |
+| Error 1450 when a model starts | The PC is low on memory. Open fewer models or close other applications. |
+| `Missing 'script' in 'installation'` | Update `sima-cli` by running its installer again. |
+| The installation stops with code 1625 | A security policy blocks the packages. Ask your administrator. |
+| Installing an older release stops with code 1603 | Uninstall the current release first. |
+| No administrator prompt appears | Start PowerShell as administrator and run the install command there. |
 
 ## Offline installation {#offline-installation}
 
