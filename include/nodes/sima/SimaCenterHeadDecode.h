@@ -14,6 +14,7 @@
 #include "nodes/sima/SimaKernelTypes.h"
 
 #include <array>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -67,8 +68,10 @@ struct SimaCenterHeadDecodeOptions {
   int out_size_factor = 0;
   /// Metres per voxel in x and y; positive.
   std::array<float, 2> voxel_size{};
-  /// Point-cloud range minimum x and y, in metres. Required: it places every box.
-  std::array<float, 2> range_min{};
+  /// Point-cloud range minimum x and y, in metres. Required: it places every box. It has no
+  /// default, so a graph that omits it fails to build; {0, 0} is a valid origin.
+  std::array<float, 2> range_min{std::numeric_limits<float>::quiet_NaN(),
+                                 std::numeric_limits<float>::quiet_NaN()};
   /// Kept scores are above it.
   float score_threshold = 0.0f;
   /// Candidates per class and per head task (mmdetection3d `max_num`).

@@ -329,6 +329,17 @@ void scheduler_admission() {
                       fact({1, 128, 128, 48}, rt::DType::BFloat16),
                       fact({1, 128, 128, 12}, rt::DType::BFloat16, padded)};
   admit(kr::centerhead_decode_request(head, hb), "centerhead_decode BF16 padded A65");
+  // range_min has no default: an omitted one is rejected, and the origin {0, 0} is valid.
+  auto placed = head;
+  placed.range_min = SimaCenterHeadDecodeOptions{}.range_min;
+  const auto omitted = kr::centerhead_decode_request(placed, hf);
+  const auto unplaced = rt::check_kernel(
+      {omitted.operation, omitted.target, omitted.inputs, omitted.outputs, omitted.parameters});
+  const auto* range_error = std::get_if<rt::Error>(&unplaced);
+  require(range_error != nullptr, "centerhead_decode must reject an omitted range_min");
+  require_contains(range_error->field, "range_min", "the rejection must name range_min");
+  placed.range_min = {0.0f, 0.0f};
+  admit(kr::centerhead_decode_request(placed, hf), "centerhead_decode at the origin");
   head.target = SimaKernelTarget::DSP;
   const auto ch = kr::centerhead_decode_request(head, hf);
   require(std::holds_alternative<rt::Error>(
