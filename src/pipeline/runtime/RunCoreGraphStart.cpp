@@ -468,6 +468,7 @@ void materialize_pipeline_runtimes(const std::shared_ptr<RunCore>& core) {
         seg.boundary.needs_input ||
         (seg.boundary.direct_graph_source && core->graph_options.queue_public_input);
     runtime->transport.has_output = seg.boundary.needs_output;
+    runtime->transport.flattens_bundle_input = segment_reads_one_kernel_tensor_set(runtime->seg);
     if (seg.boundary.direct_graph_source) {
       // A public Input-only fragment is a graph ingress endpoint, not executable
       // GStreamer work.  Keep the runtime node/endpoint mapping so Run::push()

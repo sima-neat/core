@@ -145,6 +145,8 @@ struct PipelineSegmentRuntime {
     bool building = false;
     bool has_input = false;
     bool has_output = false;
+    // Kernel segment: a joined Bundle input is pushed as one tensor set (EdgeRouter).
+    bool flattens_bundle_input = false;
     std::vector<std::string> expected_buffer_names;
 
     std::shared_ptr<simaai::neat::graph::runtime::BlockingQueue<RuntimePipelineQueueMsg>>
