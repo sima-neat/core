@@ -190,8 +190,6 @@ tokens, where a higher (less negative) value indicates a more confident decode.
 
 ## In Practice
 
-Use the server when a network boundary is useful. Use direct `GenAIModel`, `VisionLanguageModel`, and `ASRModel` calls for lower-overhead application code inside the same process.
-
 Run one `GenAIServer` process with multiple served model names for normal applications. Multiple server processes can bind different ports if the DevKit has enough memory, but they load their own model instances and still share the same MLA hardware gatekeeper, so they should not be treated as a way to multiply hardware throughput.
 
 The `/v1/models` endpoint is the quickest smoke check: if it returns the served names, the server is reachable and the model registry is populated.

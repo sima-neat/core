@@ -42,8 +42,6 @@ def main(argv: list[str]) -> int:
   opt.score_threshold = 0.55
   opt.nms_iou_threshold = 0.45
   opt.top_k = 100
-  opt.boxdecode_original_width = 640
-  opt.boxdecode_original_height = 640
   opt.name_suffix = "_chapter"
   # END STEP
 

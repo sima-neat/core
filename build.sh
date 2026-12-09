@@ -1295,6 +1295,10 @@ ensure_neat_llima() {
     compatibility_args+=(--llima-selector "${NEAT_LLIMA_RESOLVED_REF}"
       --environment "${NEAT_VULCAN_ENV}" --cli "${SIMA_CLI_BIN}")
   fi
+  # Documentation-only runs prepare no Scheduler set to compare against.
+  if [[ "${DOCS_ONLY}" != "ON" ]]; then
+    compatibility_args+=(--cohort-receipt "${NEAT_BACKEND_DIR}/resolved_manifest.json")
+  fi
   python3 tools/ci/scheduler_sdk_policy.py "${compatibility_args[@]}"
 
   if [[ "${using_deb_cache}" != "1" ]]; then
@@ -1304,6 +1308,10 @@ ensure_neat_llima() {
     cp -f "${dev_deb}" "${deb_cache_dir}/$(basename "${dev_deb}")"
     cp -f "${cli_deb}" "${deb_cache_dir}/$(basename "${cli_deb}")"
     cp -f "${artifact_dir}/llima-package-manifest.json" "${artifact_dir}/llima-policy-metadata.json" "${deb_cache_dir}/"
+    rm -f "${deb_cache_dir}/resolved-dependencies.lock.json"
+    if [[ -f "${artifact_dir}/resolved-dependencies.lock.json" ]]; then
+      cp -f "${artifact_dir}/resolved-dependencies.lock.json" "${deb_cache_dir}/"
+    fi
   fi
 
   local -a llima_debs=("${core_deb}" "${dev_deb}")
@@ -1427,7 +1435,7 @@ ensure_neat_llima_headers() {
 
   if [[ -f "${marker_file}" ]] &&
      [[ "$(tr -d '[:space:]' < "${marker_file}")" == "${llima_ref}" ]] &&
-     [[ -f "${NEAT_DEP_HEADERS_DIR}/usr/include/sima_lmm/chat.hpp" ]]; then
+     [[ -f "${NEAT_DEP_HEADERS_DIR}/usr/include/sima_lmm/Chat.hpp" ]]; then
     echo "Using cached LLiMa headers (${llima_ref})."
     rm -rf "${tmp_dir}"
     return 0
@@ -1453,7 +1461,7 @@ ensure_neat_llima_headers() {
   cp -f "${dev_deb}" "${NEAT_LLIMA_DEB_DIR}/$(basename "${dev_deb}")"
   copy_deb_usr_include_to_header_cache "${dev_deb}" "${deb_extract_dir}"
 
-  if [[ ! -f "${NEAT_DEP_HEADERS_DIR}/usr/include/sima_lmm/chat.hpp" ]]; then
+  if [[ ! -f "${NEAT_DEP_HEADERS_DIR}/usr/include/sima_lmm/Chat.hpp" ]]; then
     echo "ERROR: LLiMa headers are incomplete under ${NEAT_DEP_HEADERS_DIR}" >&2
     rm -rf "${tmp_dir}"
     exit 1
