@@ -1,6 +1,6 @@
 #include "nodes/sima/H264Packetize.h"
 
-#include "nodes/rtp/internal/RtpPacketSize.h"
+#include "nodes/rtp/internal/UdpPayloadSize.h"
 
 #include <memory>
 #include <sstream>

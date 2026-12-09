@@ -4,7 +4,7 @@
 #include "nodes/groups/internal/VideoSenderRawIngress.h"
 #include "nodes/io/UdpOutput.h"
 #include "nodes/io/internal/JpegRtpUdpSink.h"
-#include "nodes/rtp/internal/RtpPacketSize.h"
+#include "nodes/rtp/internal/UdpPayloadSize.h"
 #include "nodes/sima/internal/SimaEncode.h"
 #include "nodes/common/JpegParse.h"
 #include "nodes/sima/H264EncodeSima.h"

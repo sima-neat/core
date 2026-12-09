@@ -1,6 +1,6 @@
 #include "nodes/io/MetadataSender.h"
 
-#include "nodes/rtp/internal/RtpPacketSize.h"
+#include "nodes/rtp/internal/UdpPayloadSize.h"
 
 #include <nlohmann/json.hpp>
 
