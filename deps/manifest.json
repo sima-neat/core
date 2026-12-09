@@ -1,15 +1,16 @@
 {
   "scheduler": {
     "branch": "develop",
-    "spec": "d5ff4c7a0e19"
+    "spec": "1f0f0473e58a"
   },
   "dataflow": {
     "repository": "sima-neat/scheduler",
     "branch": "feature/neat-dataflow",
-    "spec": "a8573b51dd32"
+    "spec": "87fcca69a874"
   },
   "llima": {
-    "policy": "snap"
+    "branch": "develop",
+    "spec": "30a803049947"
   },
   "sdk": {
     "channel": "develop"

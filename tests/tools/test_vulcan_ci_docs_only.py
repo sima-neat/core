@@ -74,6 +74,20 @@ class VulcanCiDocsOnlyTests(unittest.TestCase):
                 "sima-cli", ROOT, "feature/neat-dataflow", None, "production", output)
         acquire.assert_called_once_with(
             "sima-cli", "scheduler", "develop", scheduler["spec"], "production", output, package_path="")
+        # LLiMa is pinned the same way (develop's own test asserts only the Scheduler's snap): the
+        # LLiMa build made for the pinned set's Runner, so build.sh never falls back to develop:latest,
+        # whose Runner moves on its own (#1650 stops the build when the two Runners differ).
+        llima = dependencies["llima"]
+        self.assertEqual(set(llima), {"branch", "spec"})
+        self.assertEqual(llima["branch"], "develop")
+        self.assertRegex(llima["spec"], r"^[0-9a-f]{12}$")
+        build_sh = (ROOT / "build.sh").read_text()
+        function = re.search(r"^manifest_dependency_spec\(\) \{\n.*?^\}\n", build_sh, re.M | re.S)
+        self.assertIsNotNone(function)
+        selected = subprocess.run(
+            ["bash", "-c", function.group(0) + 'manifest_dependency_spec llima "$1"', "_",
+             str(ROOT / "deps/manifest.json")], capture_output=True, text=True, check=True).stdout
+        self.assertEqual(selected.strip(), "develop:" + llima["spec"])
         self.assertIn("--output dist/scheduler-sdk-policy.json", (ROOT / "build.sh").read_text())
 
     def test_devkit_guard_requires_actual_selected_firmware_without_fallback(self) -> None:
