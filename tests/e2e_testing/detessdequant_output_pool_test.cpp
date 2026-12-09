@@ -84,7 +84,7 @@ Sample make_input(int frame) {
   sample.kind = SampleKind::TensorSet;
   sample.frame_id = frame;
   sample.tensors = {Tensor::from_vector(std::vector<float>(kElements, static_cast<float>(frame)),
-                                        {16, 16, 16}, TensorMemory::EV74)};
+                                        {16, 16, 16}, TensorMemory::DSP)};
   return sample;
 }
 

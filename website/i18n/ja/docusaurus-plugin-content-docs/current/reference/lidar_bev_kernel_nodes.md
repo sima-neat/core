@@ -18,9 +18,9 @@ MLA 以外のステージを実行します。`SimaCenterHeadDecode` は、Cente
 | --- | --- | --- |
 | `SimaVoxelize` | LiDAR 点群から、装飾済みで量子化されたピラーテンソルへ | A65、EV74 |
 | `SimaPillarScatter` | ピラー特徴量から密な BEV キャンバスへ | A65、EV74 |
-| `SimaBEVPoolPlan` | カメラキャリブレーションから BEV プーリングプランへ | A65 |
+| `SimaBEVPoolPlan` | カメラキャリブレーションから BEV プーリングプランへ | CPU |
 | `SimaBEVPool` | カメラの深度特徴量とコンテキスト特徴量から BEV グリッドへ | A65、EV74 |
-| `SimaCenterHeadDecode` | CenterHead 出力から 3D ボックスへ | A65 |
+| `SimaCenterHeadDecode` | CenterHead 出力から 3D ボックスへ | CPU |
 
 以下は、アプリケーション内に記述するグラフ構築のコード断片です。
 `read_sweep()` はアプリケーション側で実装し、x、y、z、時刻オフセットを交互に
@@ -40,7 +40,7 @@ voxelize.quantization.multiplier = 2.720007f; // 1 / the consuming MLA input's s
 voxelize.quantization.zero_point = 8;
 voxelize.max_pillars = 40000;
 voxelize.max_points_per_pillar = 64;
-voxelize.target = SimaKernelTarget::EV74;
+voxelize.target = SimaKernelTarget::DSP;
 
 // One sample holds every input tensor of the node, in order.
 InputOptions input;
@@ -51,9 +51,9 @@ input.caps_override = "application/vnd.simaai.tensor, representation=(string)ten
 
 std::vector<float> xyzt = read_sweep();  // x, y, z, time offset per point
 const auto n = static_cast<std::int64_t>(xyzt.size() / 4);
-auto points = Tensor::from_vector(xyzt, {n, 4}, TensorMemory::EV74);
+auto points = Tensor::from_vector(xyzt, {n, 4}, TensorMemory::DSP);
 auto point_count = Tensor::from_vector(std::vector<std::int32_t>{static_cast<std::int32_t>(n)},
-                                       {1}, TensorMemory::EV74);
+                                       {1}, TensorMemory::DSP);
 
 Graph graph;
 graph.add(nodes::Input(input));
@@ -76,7 +76,7 @@ Python では同じオプション型と、`pyneat.nodes.sima_voxelize`、
 | `SimaVoxelize` | FP32 `points` `[N,4]`（x、y、z、時刻オフセット）、INT32 `point_count` `[1]` | INT8 または BF16 の `decorated` `[1,M,T,10]`、(row, column) 形式の INT32 `coordinates` `[M,2]`、INT32 `count` `[1]` |
 | `SimaPillarScatter` | INT8 または BF16 の `features` `[M,C]`、INT32 `coordinates` `[M,2]`、INT32 `count` `[1]` | `features` と同じ型の `canvas` `[1,H,W,C]` |
 | `SimaBEVPoolPlan` | FP32 `camera2lidar`、`camera_intrinsics`、`img_aug_matrix` `[N,4,4]`、FP32 `lidar_aug_matrix` `[4,4]` | UINT8 `plan` `[P]` |
-| `SimaBEVPool` | INT8 または BF16 の `depth`、同じ型の `context`、UINT8 `plan` `[P]` | INT8 または BF16 の `bev` `[1,nZ*C,nX,nY]` |
+| `SimaBEVPool` | INT8 または BF16 の `depth`、同じ型の `context`、UINT8 `plan` `[P]` | INT8 または BF16 の `bev`、密な NHWC `[1,nX,nY,nZ*C]` |
 | `SimaCenterHeadDecode` | 2～6 個のポート上の FP32 または BF16 ヘッドマップ | FP32 `boxes` `[K,9]` または `[K,7]`、FP32 `scores` `[K]`、INT32 `labels` `[K]`、INT32 `count` `[1]` |
 
 - **SimaVoxelize** は先頭の `point_count` 個の点だけを読み取ります。`max_pillars`（`M`）と
@@ -96,11 +96,11 @@ Python では同じオプション型と、`pyneat.nodes.sima_voxelize`、
   `quantization` で量子化します。`cells` にはプランの `nx` を、`plan_format` には
   プランの `format` を、INT8 入力の場合は `quantization.multiplier` に
   `depth_scale * context_scale / output_scale` を設定します。既定の
-  `SimaBEVPoolStorage::ChannelsLast` では、入力はカメラモデルが出力するとおり
-  `[N,fH,fW,D]` と `[N,fH,fW,C]` で渡されます。出力はチャネルラストのストライドを持つ
-  論理形状 `[1,nZ*C,nX,nY]` として公開されるため、そのバイトは NHWC
-  `[1,nX,nY,nZ*C]` です。`SimaBEVPoolStorage::Contiguous` は `[N,D,fH,fW]` と
-  `[N,C,fH,fW]` の入力と、密な出力を使用します。
+  `input_storage = SimaBEVPoolStorage::ChannelsLast` では、入力はカメラモデルが出力するとおり
+  `[N,fH,fW,D]` と `[N,fH,fW,C]` で渡されます。`SimaBEVPoolStorage::Contiguous` は
+  `[N,D,fH,fW]` と `[N,C,fH,fW]` の入力を受け取ります。出力は常に密な NHWC
+  `[1,nX,nY,nZ*C]` テンソルで、BEV モデルはこれをそのまま入力として受け取ります。
+  チャネルの縮約は軸 3 で行います（例: `SimaArgMax`）。
 - **SimaCenterHeadDecode** は、`heatmap_input` から `vel_input` までの値でヘッドを配置します。デフォルトでは
   3 つのポートが、ヒートマップ、reg・height・dim・vel、rot をそれぞれ保持します。`K` は
   `tasks.size() * post_max_per_task` です。`boxes` は底面中心の x、y、z、dx、dy、dz、yaw を保持し、
@@ -121,9 +121,11 @@ CHW 入力が必要で、HWC タグは拒否されます。
 タグのない `ChannelsLast` 入力では、互換性のため、密な入力を NHWC、非密な入力を
 チャネルラストのストライドを持つ論理 NCHW として扱います。大きさ 1 の軸によって
 論理 NCHW ビューも密になる場合は、`Tensor.layout = TensorLayout::CHW` を明示して
-ください。この場合、ストライドだけでは論理軸を判別できません。Pool の出力は
-CHW の論理軸と `output_storage` に対応するストライドを持ちます。レイアウトを
-変えるためにノードがペイロードを転置またはコピーすることはありません。
+ください。この場合、ストライドだけでは論理軸を判別できません。Pool の出力は、
+入力のストレージにかかわらず、カーネルが検査したテンソルである密な NHWC
+`[1,nX,nY,nZ*C]` で、C++ では `TensorLayout::HWC` とタグ付けされます。ノードは自身が書き込んだバイトをそのまま記述し、レイアウトを変えるために
+それらを転置またはコピーすることはありません。以前の `output_storage = Contiguous` による NCHW 出力は
+なくなりました。NCHW が必要なコンシューマーには、bev を自分で転置してください。
 
 ### 量子化メタデータ
 

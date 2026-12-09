@@ -29,11 +29,11 @@ The first block describes what a frame looks like and how to prepare it for the 
 
 ### Declare postprocessing {#step-set-postproc}
 
-The second block shapes the detector's output. `decode_type` selects the YOLOv8 box-decode path, and `score_threshold`, `nms_iou_threshold`, and `top_k` filter the raw detections — dropping low-confidence boxes, merging overlapping ones, and capping how many survive. `boxdecode_original_width`/`boxdecode_original_height` give the decoder the source-frame geometry it needs to map normalized coordinates back to pixels, and `name_suffix` stabilizes the generated stage names so the pipeline graph stays readable when composed with others.
+The second block shapes the detector's output. `decode_type` selects the YOLOv8 box-decode path, and `score_threshold`, `nms_iou_threshold`, and `top_k` filter the raw detections — dropping low-confidence boxes, merging overlapping ones, and capping how many survive. The decoder maps boxes back to source-frame pixels using the frame size and resize that preprocess records with each frame, so no size option is needed. `name_suffix` stabilizes the generated stage names so the pipeline graph stays readable when composed with others.
 
-**C++:** `decode_type = BoxDecodeType::YoloV8`; the geometry fields are `boxdecode_original_width`/`boxdecode_original_height`.
+**C++:** `decode_type = BoxDecodeType::YoloV8`.
 
-**Python:** `decode_type = pyneat.BoxDecodeType.YoloV8`; the geometry fields are `boxdecode_original_width`/`boxdecode_original_height`.
+**Python:** `decode_type = pyneat.BoxDecodeType.YoloV8`.
 
 ### Load and inspect the resolved contract {#step-load-and-inspect}
 

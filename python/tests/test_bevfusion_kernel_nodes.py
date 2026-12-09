@@ -18,7 +18,7 @@ def test_factories_present():
 
 
 def test_shared_kernel_types():
-  assert pyneat.SimaKernelTarget.A65 != pyneat.SimaKernelTarget.EV74
+  assert pyneat.SimaKernelTarget.CPU != pyneat.SimaKernelTarget.DSP
   q = pyneat.SimaKernelQuantization()
   assert q.multiplier == 1.0
   assert q.zero_point == 0
@@ -32,7 +32,7 @@ def test_shared_kernel_types():
 
 def test_voxelize_options_and_node():
   opt = pyneat.SimaVoxelizeOptions()
-  assert opt.target == pyneat.SimaKernelTarget.A65
+  assert opt.target == pyneat.SimaKernelTarget.CPU
   assert opt.max_pillars == 0
   assert opt.output_dtype == pyneat.TensorDType.Int8
   opt.voxel_size = [0.25, 0.25, 8.0]
@@ -43,7 +43,7 @@ def test_voxelize_options_and_node():
   opt.quantization = q
   opt.max_pillars = 40000
   opt.max_points_per_pillar = 64
-  opt.target = pyneat.SimaKernelTarget.EV74
+  opt.target = pyneat.SimaKernelTarget.DSP
   assert list(opt.voxel_size) == [0.25, 0.25, 8.0]
   assert list(opt.point_cloud_range)[3] == 50.0
   assert opt.quantization.zero_point == 8
@@ -97,15 +97,16 @@ def test_bev_pool_plan_options_and_node():
 def test_bev_pool_options_and_node():
   opt = pyneat.SimaBEVPoolOptions()
   assert opt.input_storage == pyneat.SimaBEVPoolStorage.ChannelsLast
-  assert opt.output_storage == pyneat.SimaBEVPoolStorage.ChannelsLast
   assert opt.output_dtype == pyneat.TensorDType.Int8
   assert opt.plan_format == pyneat.SimaBEVPoolPlanFormat.V1
   opt.cells = [256, 256, 1]
   opt.depth_zero_point = -128
   opt.context_zero_point = -5
   opt.plan_format = pyneat.SimaBEVPoolPlanFormat.V2
-  opt.output_storage = pyneat.SimaBEVPoolStorage.Contiguous
+  opt.input_storage = pyneat.SimaBEVPoolStorage.Contiguous
   assert list(opt.cells) == [256, 256, 1]
+  assert opt.input_storage == pyneat.SimaBEVPoolStorage.Contiguous
+  assert not hasattr(opt, "output_storage")
   assert pyneat.nodes.sima_bev_pool(opt).kind() == "SimaBEVPool"
   opt.output_dtype = pyneat.TensorDType.Float32
   with pytest.raises(ValueError, match="output_dtype"):

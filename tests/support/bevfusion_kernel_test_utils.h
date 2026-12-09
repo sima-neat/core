@@ -38,15 +38,15 @@ inline void require(bool condition, const std::string& message) {
 // executable without arguments, and every scenario is required.
 inline neat::SimaKernelTarget suite_target() {
 #if defined(SIMA_BEVFUSION_TARGET_EV74)
-  return neat::SimaKernelTarget::EV74;
+  return neat::SimaKernelTarget::DSP;
 #elif defined(SIMA_BEVFUSION_TARGET_A65)
-  return neat::SimaKernelTarget::A65;
+  return neat::SimaKernelTarget::CPU;
 #else
 #error "define SIMA_BEVFUSION_TARGET_EV74 or SIMA_BEVFUSION_TARGET_A65"
 #endif
 }
 inline bool on_ev74() {
-  return suite_target() == neat::SimaKernelTarget::EV74;
+  return suite_target() == neat::SimaKernelTarget::DSP;
 }
 inline std::string target_name() {
   return on_ev74() ? "EV74" : "A65";
@@ -112,7 +112,7 @@ inline void name(neat::Tensor& tensor, std::string_view value) {
 template <class T>
 neat::Tensor tensor(const std::vector<T>& values, std::vector<std::int64_t> shape,
                     std::string_view route) {
-  auto result = neat::Tensor::from_vector(values, std::move(shape), neat::TensorMemory::EV74);
+  auto result = neat::Tensor::from_vector(values, std::move(shape), neat::TensorMemory::DSP);
   name(result, route);
   return result;
 }
@@ -143,7 +143,7 @@ public:
   }
   void seal() {
     parent_ = neat::Tensor::from_vector(bytes_, {static_cast<std::int64_t>(bytes_.size())},
-                                        neat::TensorMemory::EV74);
+                                        neat::TensorMemory::DSP);
   }
   neat::Tensor view(std::size_t offset, neat::TensorDType dtype, std::vector<std::int64_t> shape,
                     std::string_view route) const {

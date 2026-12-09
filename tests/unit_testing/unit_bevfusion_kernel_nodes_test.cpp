@@ -219,8 +219,8 @@ void admit(const kr::KernelRequestPlan& plan, const std::string& label) {
 }
 
 void scheduler_admission() {
-  for (const auto target : {SimaKernelTarget::A65, SimaKernelTarget::EV74}) {
-    const std::string t = target == SimaKernelTarget::A65 ? " A65" : " EV74";
+  for (const auto target : {SimaKernelTarget::CPU, SimaKernelTarget::DSP}) {
+    const std::string t = target == SimaKernelTarget::CPU ? " A65" : " EV74";
     // PointPillars production geometry.
     SimaVoxelizeOptions vox;
     vox.voxel_size = {0.25f, 0.25f, 8.0f};
@@ -287,14 +287,14 @@ void scheduler_admission() {
   const std::array cf{fact({6, 4, 4}, rt::DType::Float32), fact({6, 4, 4}, rt::DType::Float32),
                       fact({6, 4, 4}, rt::DType::Float32), fact({4, 4}, rt::DType::Float32)};
   admit(kr::bev_pool_plan_request(plan, cf), "bev_pool_plan A65 format 2");
-  plan.target = SimaKernelTarget::EV74;
+  plan.target = SimaKernelTarget::DSP;
   const auto ev = kr::bev_pool_plan_request(plan, cf);
   auto checked = rt::check_kernel({ev.operation, ev.target, ev.inputs, ev.outputs, ev.parameters});
   require(std::holds_alternative<rt::Error>(checked),
           "bev_pool_plan has no EV74 implementation and must not fall back");
   // Qualify Core's size calculation against the provider, including both
   // formats and scalar widths, without duplicating the provider's constants.
-  plan.target = SimaKernelTarget::A65;
+  plan.target = SimaKernelTarget::CPU;
   for (const auto format : {SimaBEVPoolPlanFormat::V1, SimaBEVPoolPlanFormat::V2}) {
     for (const auto dtype : {TensorDType::Int8, TensorDType::BFloat16}) {
       plan.format = format;
@@ -482,7 +482,7 @@ void ingress_contracts() {
               compiled.kernel->recipe->target == rt::Target::A65,
           "SimaBEVPoolPlan stage output");
 
-  for (const auto target : {SimaKernelTarget::A65, SimaKernelTarget::EV74}) {
+  for (const auto target : {SimaKernelTarget::CPU, SimaKernelTarget::DSP}) {
     auto b = ref::bev_pool_case(target);
     compiled = compile(SimaBEVPool(b.options),
                        {Tensor::from_vector(to_channels_last(b.depth, 2, 2, 2, 3), {2, 2, 3, 2},
@@ -492,10 +492,25 @@ void ingress_contracts() {
                         Tensor::from_vector(b.plan, {static_cast<std::int64_t>(b.plan.size())},
                                             TensorMemory::CPU)});
     const auto& bev = compiled.kernel->runtime_contract.logical_outputs.front();
-    require(bev.shape == std::vector<std::int64_t>{1, 16, 4, 4} &&
-                bev.stride_bytes == std::vector<std::int64_t>{256, 1, 64, 16} &&
+    require(bev.shape == std::vector<std::int64_t>{1, 4, 4, 16} && bev.stride_bytes.empty() &&
+                bev.layout == "NHWC" &&
                 compiled.kernel->recipe->target == kr::kernel_target(target),
-            "SimaBEVPool stage publishes channels-last bev on the selected target");
+            "SimaBEVPool stage publishes a dense NHWC bev on the selected target");
+    // A downstream reduction sees the same NHWC metadata: ArgMax over axis 3,
+    // the channels, takes [1,nX,nY,nZ*C].
+    ContractCompileInput downstream;
+    downstream.immediate_upstream = &compiled;
+    SimaArgMaxOptions options;
+    options.axis = 3;
+    CompiledNodeContract argmax;
+    std::string diagnostic;
+    require(SimaArgMax(options).compile_node_contract(downstream, &argmax, &diagnostic),
+            "ArgMax must reduce the NHWC bev's channels: " + diagnostic);
+    const auto inspected = rt::inspect_kernel(argmax.kernel->recipe->members.front().executable);
+    require(std::holds_alternative<rt::KernelInspection>(inspected) &&
+                std::get<rt::KernelInspection>(inspected).inputs().front().shape ==
+                    std::vector<std::int64_t>{1, 4, 4, 16},
+            "ArgMax consumes the published NHWC bev shape");
   }
 
   // BF16 stage contracts.
@@ -595,7 +610,7 @@ void ingress_contracts() {
             "ArgMax replaced the published shape with raw execution dimensions");
   }
   for (const auto output : {TensorDType::BFloat16, TensorDType::Int8}) {
-    auto b = ref::bev_pool_case_bf16(SimaKernelTarget::EV74, output);
+    auto b = ref::bev_pool_case_bf16(SimaKernelTarget::DSP, output);
     compiled = compile(SimaBEVPool(b.options),
                        {bf16_tensor(to_channels_last(b.depth_bf16, 2, 2, 2, 3), {2, 2, 3, 2}),
                         bf16_tensor(to_channels_last(b.context_bf16, 2, 16, 2, 3), {2, 2, 3, 16}),
@@ -604,9 +619,9 @@ void ingress_contracts() {
     const auto& bev = compiled.kernel->runtime_contract.logical_outputs.front();
     const bool wide = output == TensorDType::BFloat16;
     require(bev.dtype == (wide ? "BF16" : "INT8") &&
-                bev.stride_bytes == (wide ? std::vector<std::int64_t>{512, 2, 128, 32}
-                                          : std::vector<std::int64_t>{256, 1, 64, 16}),
-            "SimaBEVPool BF16 stage publishes its bev dtype and strides");
+                bev.shape == std::vector<std::int64_t>{1, 4, 4, 16} && bev.stride_bytes.empty() &&
+                bev.layout == "NHWC",
+            "SimaBEVPool BF16 stage publishes a dense NHWC bev of its dtype");
   }
 
   const auto h = ref::centerhead_decode_case();
@@ -737,8 +752,10 @@ void semantic_contracts() {
     require(strides && strides->strides_bytes[0] == 96 && strides->strides_bytes[1] == 1 &&
                 strides->strides_bytes[2] == 48 && strides->strides_bytes[3] == 16,
             "Pool must retain the context's physical channels-last strides");
-    require(compiled.kernel->runtime_contract.logical_outputs.front().layout == "CHW",
-            "Pool publishes logical CHW authority");
+    const auto& bev = compiled.kernel->runtime_contract.logical_outputs.front();
+    require(bev.layout == "NHWC" && view.outputs()[0].shape == bev.shape &&
+                std::holds_alternative<rt::Contiguous>(view.outputs()[0].layout),
+            "Pool requests and publishes one Contiguous NHWC bev");
   };
   // Public coarse layout and explicit per-axis semantics are both existing
   // sources of logical authority; neither changes the physical strides.

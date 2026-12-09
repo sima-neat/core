@@ -106,7 +106,7 @@ int main(int argc, char** argv) {
       simaai::neat::genai::GenerationRequest ev74_tensor_request;
       ev74_tensor_request.prompt = std::string{kPrompt};
       ev74_tensor_request.images = {
-          rgb_tensor_from_bgr(image_bgr, simaai::neat::TensorMemory::EV74)};
+          rgb_tensor_from_bgr(image_bgr, simaai::neat::TensorMemory::DSP)};
       ev74_tensor_request.max_new_tokens = 48;
       require_generation_result(model.run(ev74_tensor_request), "GENAI_VLM_EV74_TENSOR");
 
