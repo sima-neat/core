@@ -214,6 +214,9 @@ void runner_tensor_shape() {
   options.payload_type = PayloadType::Tensor;
   options.format = FormatTag::FP32;
   options.memory_policy = InputMemoryPolicy::SystemMemory;
+  options.max_width = 64;
+  options.max_height = 48;
+  options.max_depth = 3;
   Graph graph;
   graph.add(nodes::Input(options));
   graph.add(nodes::Output());
@@ -236,6 +239,13 @@ void runner_tensor_shape() {
   require_neat_error([&] { runner.run(batch, 2000); }, error_codes::kInputShape);
   require_neat_error([&] { runner.push(batch); }, error_codes::kInputShape);
   require_neat_error([&] { runner.try_push(batch); }, error_codes::kInputShape);
+  // A batch sample over the declared capacity keeps the code a single push gives.
+  const TensorList wide{make_float_tensor({1, 48, 96, 3}, 0.25f)};
+  Sample wide_batch;
+  wide_batch.push_back(sample_from_tensors(TensorList{make_float_tensor({1, 48, 64, 3}, 0.125f)}));
+  wide_batch.push_back(sample_from_tensors(wide));
+  require_neat_error([&] { runner.push(wide); }, error_codes::kInputCapacity);
+  require_neat_error([&] { runner.push(wide_batch); }, error_codes::kInputCapacity);
   require(core->inputs_enqueued.load() == enqueued && !core->stop_requested.load(),
           "a refused tensor shape was queued or stopped the Runner");
   const Tensor valid = make_float_tensor({1, 48, 64, 3}, 0.75f);

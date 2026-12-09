@@ -2368,7 +2368,7 @@ void validate_built_tensor_input(const Sample& input, const SampleSpec& built,
     return;
   // The queue may hand the worker a Tensor::clone(), which drops axis_semantics and so can drop
   // an explicit batch-1 axis. Refuse only what the worker refuses in both forms.
-  Sample cloned = input;
+  Sample without_axes = input;
   const auto drop_axis_semantics = [](auto&& self, Sample& sample) -> void {
     if (sample.tensor)
       sample.tensor->axis_semantics.clear();
@@ -2377,8 +2377,8 @@ void validate_built_tensor_input(const Sample& input, const SampleSpec& built,
     for (auto& field : sample.fields)
       self(self, field);
   };
-  drop_axis_semantics(drop_axis_semantics, cloned);
-  if (!differing_spec(cloned))
+  drop_axis_semantics(drop_axis_semantics, without_axes);
+  if (!differing_spec(without_axes))
     return;
   const auto describe = [](const SampleSpec& spec) {
     std::ostringstream oss;

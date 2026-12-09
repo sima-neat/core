@@ -612,9 +612,12 @@ void run_internal::validate_built_tensor_batch(const runtime::RunCore* core, con
   // The single-pipeline loops queue each sample as it passes; refuse the batch before any of it.
   if (!core || !core->pipeline.built_tensor_input || msgs.size() < 2U)
     return;
-  for (const auto& msg : msgs)
+  for (const auto& msg : msgs) {
+    validate_public_input(msg, declared_linear_input(*core), core->pipeline.stream_opt,
+                          "Run::push");
     validate_built_tensor_input(msg, *core->pipeline.built_tensor_input,
                                 core->pipeline.stream_opt.model_input_shape, "Run::push");
+  }
 }
 
 void Run::require_async_mode(const char* where) const {
@@ -1092,7 +1095,6 @@ bool runtime::RunCore::push_samples(const Sample& msgs, bool block) {
     return push_message_to_core(
         *this, pipeline.input_route_processor->process_samples(msgs, "Run::push"), block);
   }
-  run_internal::validate_built_tensor_batch(this, msgs);
   for (const auto& msg : msgs) {
     if (!push_sample_to_core(*this, msg, block)) {
       return false;
