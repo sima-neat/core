@@ -249,10 +249,11 @@ bool sample_has_cpu_backed_tensor_for_device_push(const simaai::neat::Sample& sa
 // tensor reaches a device-visible route. Reused by the raw-path guard and the
 // tensor-envelope failure path so both surface identical guidance.
 const char* device_visible_push_guard_message() {
-  return "CPU-backed Tensor pushed into a device-visible EV74/DMS route. Create the Tensor "
-         "with TensorMemory::DSP (or TensorMemory::MLA for DMS routes) so the copy is owned by "
-         "Tensor creation, or set SIMA_ALLOW_INPUTSTREAM_CPU_TO_EV74_COPY=1 to allow the slow "
-         "compatibility copy in runner.push().";
+  return "CPU-backed Tensor pushed into a device-visible DSP/DMS route. Copy the input with "
+         "tensor.dsp(). If the input comes from another graph, set that graph's "
+         "OutputOptions.placement to DSP before building it. The graph will allocate its output "
+         "in DSP-accessible memory, allowing the tensor to be passed directly without an extra "
+         "copy.";
 }
 
 // Shared fail-fast guard. Throws the actionable message when the route demands
@@ -523,14 +524,19 @@ make_prepare_for_mat_spec(const SampleSpec& spec, const cv::Mat& contiguous, siz
   return {};
 }
 
-std::function<size_t(uint8_t*, size_t)>
-make_tensor_copy_fill(const simaai::neat::Tensor& input, size_t input_bytes, const char* where) {
-  return [&input, input_bytes, where](uint8_t* dst, size_t dst_bytes) -> size_t {
+std::function<size_t(uint8_t*, size_t)> make_tensor_copy_fill(const simaai::neat::Tensor& input,
+                                                              size_t input_bytes, bool raw_video,
+                                                              const char* where) {
+  return [&input, input_bytes, raw_video, where](uint8_t* dst, size_t dst_bytes) -> size_t {
     const size_t copy_bytes = std::min(input_bytes, dst_bytes);
     if (!input.storage || copy_bytes == 0)
       return 0;
     std::string copy_err;
-    if (!pipeline_internal::copy_tensor_payload_to(input, dst, copy_bytes, &copy_err)) {
+    const bool copied =
+        raw_video ? pipeline_internal::copy_video_payload_to(input, input.map(MapMode::Read), dst,
+                                                             copy_bytes, &copy_err)
+                  : pipeline_internal::copy_tensor_payload_to(input, dst, copy_bytes, &copy_err);
+    if (!copied) {
       const char* tag = where ? where : "InputStream::try_push";
       throw std::runtime_error(std::string(tag) + ": " +
                                (copy_err.empty() ? std::string("tensor copy failed") : copy_err));
@@ -2209,7 +2215,8 @@ bool InputStream::try_push_message(const Sample& msg) {
   // Device-visibility guard already enforced set-completely at the top of
   // try_push_message (covers this copy path too).
 
-  const auto fill = make_tensor_copy_fill(input, input_bytes, "InputStream::try_push_message");
+  const auto fill = make_tensor_copy_fill(
+      input, input_bytes, spec.kind == SampleMediaKind::RawVideo, "InputStream::try_push_message");
   const std::function<void(GstBuffer**)> copy_prepare = make_copy_prepare_with_attributes(
       prepare, meta.attributes, "InputStream::try_push_message(copy)");
 
