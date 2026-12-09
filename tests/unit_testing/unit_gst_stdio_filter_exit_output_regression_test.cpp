@@ -5,10 +5,12 @@
 
 #include <cerrno>
 #include <chrono>
+#include <clocale>
 #include <csignal>
 #include <fcntl.h>
 #include <cstdio>
 #include <cstdlib>
+#include <cwchar>
 #include <fstream>
 #include <functional>
 #include <stdexcept>
@@ -356,6 +358,19 @@ void exit_from_cleanup() {
   std::exit(0);
 }
 
+// 4000 wide characters fit a one-page pipe as a count, but their 16000 UTF-8 bytes do not fit
+// the filter pipe and the forwarder's 8 KiB line buffer together.
+[[noreturn]] void stall_wide_stream_and_exit() {
+  std::atexit(exit_from_cleanup);
+  install_filter();
+  shrink_filter_pipes();
+  if (std::setlocale(LC_CTYPE, "C.UTF-8") == nullptr || std::fwide(stdout, 1) <= 0)
+    _exit(kExitSetupFailed);
+  for (int i = 0; i < 4000; ++i)
+    std::fputwc(L'\U0001F600', stdout);
+  std::exit(0);
+}
+
 // A reader of stdout that stays open without reading must not keep exit in the filter's handler.
 void check_stalled_reader(const std::string& dir, const std::string& scenario,
                           const std::function<void()>& body, int reader_pipe_size) {
@@ -389,4 +404,6 @@ RUN_TEST("unit_gst_stdio_filter_exit_output_regression_test", [] {
   check_pipe_held_by_other_process(dir);
   check_stalled_reader(dir, "stalled reader", fill_filter_pipe_and_exit, 0);
   check_stalled_reader(dir, "reader stalls mid-drain", stall_mid_drain_and_exit, kSmallPipeSize);
+  check_stalled_reader(dir, "wide stream, stalled reader", stall_wide_stream_and_exit,
+                       kSmallPipeSize);
 })

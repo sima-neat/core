@@ -386,12 +386,12 @@ void drain_stdio_filters_at_exit() {
       continue;
     const int fd = fileno(streams[i]);
     const std::size_t pending = __fpending(streams[i]);
-    if (pending > 0 && is_stdio_filter_pipe(fd, *state)) {
+    // Byte streams only: on a wide-oriented stream __fpending() counts characters, not bytes.
+    if (pending > 0 && fwide(streams[i], 0) <= 0 && is_stdio_filter_pipe(fd, *state)) {
       const std::size_t room = wait_for_empty_stdio_pipe(fd, deadline);
-      // Chunks byte streams only: __fpending() counts wide characters on a wide-oriented stream.
       if (pending <= room)
         fflush(streams[i]);
-      else if (room > 0 && fwide(streams[i], 0) <= 0)
+      else if (room > 0)
         drain_stdio_buffer_in_pipe_chunks(streams[i], fd, pending, deadline);
     }
     funlockfile(streams[i]);
