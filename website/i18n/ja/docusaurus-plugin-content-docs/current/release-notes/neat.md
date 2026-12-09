@@ -25,7 +25,7 @@ SiMa.ai Neat Library のリリースノート。
 
 ### ビデオ送信 {#v070-video-sender}
 
-- `VideoSenderEncoderOptions::profile` の既定値が `"baseline"` から、エンコーダー自身の既定値である `"main"` に変わりました。プロファイルを指定せずに `FromRaw` で作成した H.264 送信も `"main"` を使います。Baseline は CAVLC エントロピー符号化を使い B フレームがないため、720p60 の速い動きでブロックノイズが目立っていました。以前のストリームを維持するには `profile = "baseline"` を設定します。
+- `VideoSenderEncoderOptions::profile` の既定値が `"baseline"` から、エンコーダー自身の既定値である `"main"` に変わりました。プロファイルを指定せずに `FromRaw` で作成した H.264 送信も `"main"` を使います。Baseline は CAVLC エントロピー符号化を使うため、720p60 の速い動きでブロックノイズが目立っていました。以前のストリームを維持するには `profile = "baseline"` を設定します。
 
 ### 非推奨 {#v070-deprecations}
 

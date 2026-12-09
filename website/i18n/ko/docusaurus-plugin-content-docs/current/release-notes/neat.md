@@ -25,7 +25,7 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 
 ### 비디오 송신기 {#v070-video-sender}
 
-- `VideoSenderEncoderOptions::profile`의 기본값이 `"baseline"`에서 인코더 자체의 기본값인 `"main"`으로 바뀌었습니다. 프로파일 없이 `FromRaw`로 만든 H.264 송신기도 `"main"`을 사용합니다. Baseline은 CAVLC 엔트로피 코딩을 사용하고 B 프레임이 없어 720p60의 빠른 움직임에서 블록 현상이 눈에 띄었습니다. 이전 스트림을 유지하려면 `profile = "baseline"`을 설정하세요.
+- `VideoSenderEncoderOptions::profile`의 기본값이 `"baseline"`에서 인코더 자체의 기본값인 `"main"`으로 바뀌었습니다. 프로파일 없이 `FromRaw`로 만든 H.264 송신기도 `"main"`을 사용합니다. Baseline은 CAVLC 엔트로피 코딩을 사용해 720p60의 빠른 움직임에서 블록 현상이 눈에 띄었습니다. 이전 스트림을 유지하려면 `profile = "baseline"`을 설정하세요.
 
 ### 사용 중단 예정 {#v070-deprecations}
 

@@ -25,7 +25,7 @@ SiMa.ai Neat Library 的版本資訊。
 
 ### 視訊傳送器 {#v070-video-sender}
 
-- `VideoSenderEncoderOptions::profile` 的預設值已從 `"baseline"` 改為編碼器本身的預設值 `"main"`。未指定設定檔而以 `FromRaw` 建立的 H.264 傳送器也會使用 `"main"`。Baseline 使用 CAVLC 熵編碼且沒有 B 影格，在 720p60 的快速動態畫面中會出現明顯的區塊失真。若要保留先前的串流，請設定 `profile = "baseline"`。
+- `VideoSenderEncoderOptions::profile` 的預設值已從 `"baseline"` 改為編碼器本身的預設值 `"main"`。未指定設定檔而以 `FromRaw` 建立的 H.264 傳送器也會使用 `"main"`。Baseline 使用 CAVLC 熵編碼，在 720p60 的快速動態畫面中會出現明顯的區塊失真。若要保留先前的串流，請設定 `profile = "baseline"`。
 
 ### 棄用項目 {#v070-deprecations}
 

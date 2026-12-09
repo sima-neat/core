@@ -25,7 +25,7 @@ Release notes for the SiMa.ai Neat Library.
 
 ### Video sender {#v070-video-sender}
 
-- `VideoSenderEncoderOptions::profile` now defaults to `"main"`, the encoder's own default, instead of `"baseline"`. An H.264 sender built from `FromRaw` without a profile also uses `"main"`. Baseline used CAVLC entropy coding and no B-frames, which showed visible blocking on fast motion at 720p60. Set `profile = "baseline"` to keep the previous stream.
+- `VideoSenderEncoderOptions::profile` now defaults to `"main"`, the encoder's own default, instead of `"baseline"`. An H.264 sender built from `FromRaw` without a profile also uses `"main"`. Baseline used CAVLC entropy coding, which showed visible blocking on fast motion at 720p60. Set `profile = "baseline"` to keep the previous stream.
 
 ### Deprecations {#v070-deprecations}
 

@@ -116,7 +116,7 @@ The legacy `H264RtpUdpFromRaw(width, height, fps)` factory retains its fixed inp
 
 For MJPEG, select `SimaEncodeType::MJPEG` in C++ or `pyneat.SimaEncodeType.MJPEG` in Python and set `quality` from 1 to 100. Leave bitrate, rate control, profile, level, GOP and IDR settings unset. `FromRaw` copies the supplied options, so configure them before calling the factory.
 
-The existing `opt.encoder` bitrate/profile/level overrides remain effective for raw H.264/H.265 senders. `sync=true` schedules sends against timestamps; the default `false` sends without that clock wait. `async=true` allows UDP sink startup to wait for its first buffer; the default is `false`. Python exposes this option as `async_`.
+The existing `opt.encoder` bitrate/profile/level overrides remain effective for raw H.264/H.265 senders. A raw H.264 sender with no profile set encodes at `main`, while `SimaEncode` used on its own defaults to `baseline`. `sync=true` schedules sends against timestamps; the default `false` sends without that clock wait. `async=true` allows UDP sink startup to wait for its first buffer; the default is `false`. Python exposes this option as `async_`.
 
 ## Encoded frames
 
