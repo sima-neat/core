@@ -512,8 +512,8 @@ BoxDecodeKernelRecipeResult prepare_boxdecode_kernel(const CompiledBoxDecodeCont
         geometry.model_to_original))
     invalid("crop geometry is not supported by the numerical recipe");
   if (p.topk == 0)
-    invalid("top_k is unresolved: set ModelOptions.top_k (or the standalone SimaBoxDecode "
-            "top_k) to a positive output capacity, for example 100");
+    invalid("top_k is unresolved: set top_k on Model::Options (C++) or ModelOptions (Python), "
+            "or on the standalone SimaBoxDecode, to a positive output capacity, for example 100");
   if (p.topk < 0 || p.topk > 65536)
     invalid("top_k output capacity must be 1..65536");
   const int max_classes = p.decode_type == BoxDecodeType::DetrFocal ? 1024 : 336;
