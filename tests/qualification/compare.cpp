@@ -129,13 +129,14 @@ std::string device_name(const Device& d) {
   case DeviceType::CPU:
     n = "CPU";
     break;
-  case DeviceType::SIMA_APU:
+  case static_cast<DeviceType>(1): // the legacy application-processor value (SIMA_APU, #1645)
     n = "SIMA_APU";
     break;
-  case DeviceType::SIMA_CVU:
+  // The records keep the legacy names, so two censuses across #1645 compare.
+  case DeviceType::DSP:
     n = "SIMA_CVU";
     break;
-  case DeviceType::SIMA_MLA:
+  case DeviceType::MLA:
     n = "SIMA_MLA";
     break;
   default:
@@ -538,7 +539,7 @@ Tensor frame_tensor(const Frame& f, const std::string& format) {
     chroma.strides_bytes = {ew, 1};
     chroma.byte_offset = static_cast<std::int64_t>(ew) * eh;
     t.planes = {luma, chroma};
-    return t.cvu();
+    return t.dsp();
   }
   if (format == "GRAY8") {
     std::vector<std::uint8_t> g(static_cast<std::size_t>(w) * h);
@@ -549,7 +550,7 @@ Tensor frame_tensor(const Frame& f, const std::string& format) {
     Tensor t = Tensor::from_vector(g, {h, w, 1}, TensorMemory::CPU);
     t.layout = TensorLayout::HWC;
     t.semantic.image = ImageSpec{ImageSpec::PixelFormat::GRAY8, ""};
-    return t.cvu();
+    return t.dsp();
   }
   std::vector<std::uint8_t> bytes = f.bgr;
   if (format != "BGR") {
@@ -562,7 +563,7 @@ Tensor frame_tensor(const Frame& f, const std::string& format) {
   t.axis_semantics = {TensorAxisSemantic::H, TensorAxisSemantic::W, TensorAxisSemantic::C};
   t.semantic.image =
       ImageSpec{format == "BGR" ? ImageSpec::PixelFormat::BGR : ImageSpec::PixelFormat::RGB, ""};
-  return t.cvu();
+  return t.dsp();
 }
 
 // A tensor input: deterministic bytes in the spec's first dtype, in EV74 memory.
@@ -620,7 +621,7 @@ Tensor synthetic_tensor(const TensorSpec& spec, std::size_t index, int salt) {
       t.layout = TensorLayout::HWC;
     }
   }
-  return t.cvu();
+  return t.dsp();
 }
 
 TensorList stamped(const TensorList& in, long frame) {
