@@ -1,11 +1,6 @@
 /**
- * Canonical Model -> Preprocess -> Infer -> BoxDecode pose integration smoke.
- * The MPK supplies the model contracts; the test sets only the COCO_YOLO input normalization.
- * Unlike the retired fixture, this test never loads archive plugin JSON or assembles ProcessCVU
- * pipelines. Numerical decoder oracles live in Kernels; this test checks public payload
- * alignment, repeated async delivery, nonempty image-driven pose output whose visible keypoints
- * lie in their own boxes, and that YOLO26n pose w16a16 sustains its throughput with frames in
- * flight.
+ * Checks YOLO26n pose keypoints against their detection boxes and requires at least 200 FPS with
+ * four frames in flight.
  */
 #include "gst/GstInit.h"
 #include "model/Model.h"
@@ -37,13 +32,11 @@ constexpr double kMinFps = 200.0;
 constexpr float kKeypointBoxMargin = 0.25f;
 
 // Wrong letterbox mapping, swapped x/y or misaligned boxes leave shapes and visibility valid.
-void check_keypoints_in_boxes(const simaai::neat::PoseDecodeTensors& pose) {
+void check_keypoints_in_boxes(const simaai::neat::PoseDecodeTensors& pose,
+                              const std::vector<float>& points) {
   const auto box_bytes = pose.boxes.copy_payload_bytes();
-  const auto point_bytes = pose.keypoints.copy_payload_bytes();
   std::vector<float> boxes(box_bytes.size() / sizeof(float));
-  std::vector<float> points(point_bytes.size() / sizeof(float));
   std::memcpy(boxes.data(), box_bytes.data(), box_bytes.size());
-  std::memcpy(points.data(), point_bytes.data(), point_bytes.size());
   constexpr auto kPoints = static_cast<std::size_t>(simaai::neat::kDecodedPoseKeypoints);
   constexpr auto kColumns = static_cast<std::size_t>(simaai::neat::kDecodedPoseColumns);
   const std::size_t count = boxes.size() / 6;
@@ -116,7 +109,7 @@ int main(int argc, char** argv) {
     RunOptions run_options;
     run_options.queue_depth = kInFlight;
     auto run = graph.build(inputs.front(), run_options);
-    const auto validate = [&](const TensorList& output) {
+    const auto validate = [&](const TensorList& output, bool check_boxes) {
       const auto decoded = decode_pose(output, image.cols, image.rows, 100, true);
       require(decoded.size() == 1, "pose route must publish one wire tensor");
       const auto& pose = decoded.front();
@@ -136,6 +129,8 @@ int main(int argc, char** argv) {
         visible |= values[i + 2] > 0.5f;
       }
       require(visible, "people image must produce visible keypoints, not untouched zero output");
+      if (check_boxes)
+        check_keypoints_in_boxes(pose, values);
     };
     require(run.push(inputs.front()), "pose metadata input was rejected");
     const auto sample = run.pull(30000);
@@ -145,17 +140,16 @@ int main(int argc, char** argv) {
     const auto tensors = tensors_from_sample(*sample);
     require(tensors.size() == 1 && read_detection_format(tensors.front()) == sample->format,
             "tensor and frame must advertise the same pose wire");
-    validate(tensors);
-    check_keypoints_in_boxes(decode_pose(tensors, image.cols, image.rows, 100, true).front());
+    validate(tensors, true);
     for (int i = 0; i < 8; ++i)
-      validate(run.run(inputs[i % kInFlight], 30000));
+      validate(run.run(inputs[i % kInFlight], 30000), false);
     // Keep kInFlight frames queued: one push after each pull, so the pipeline never drains.
     const auto start = std::chrono::steady_clock::now();
     int pushed = 0;
     for (; pushed < kInFlight; ++pushed)
       require(run.push(inputs[pushed % kInFlight]), "async pose input was rejected");
     for (int pulled = 0; pulled < kTimedOutputs; ++pulled) {
-      validate(run.pull_tensors(30000));
+      validate(run.pull_tensors(30000), false);
       if (pushed < kTimedOutputs) {
         require(run.push(inputs[pushed % kInFlight]), "async pose input was rejected");
         ++pushed;
