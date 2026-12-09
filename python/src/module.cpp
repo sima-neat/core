@@ -3977,6 +3977,8 @@ NB_MODULE(_pyneat_core, m) {
               &simaai::neat::nodes::groups::RtspDecodedInputOptions::decoder_tuning)
       .def_rw("decoder_memory_opt",
               &simaai::neat::nodes::groups::RtspDecodedInputOptions::decoder_memory_opt)
+      .def_rw("decoder_dpb_mode",
+              &simaai::neat::nodes::groups::RtspDecodedInputOptions::decoder_dpb_mode)
       .def_rw("use_videoconvert",
               &simaai::neat::nodes::groups::RtspDecodedInputOptions::use_videoconvert)
       .def_rw("use_videoscale",
@@ -4400,7 +4402,8 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("num_buffers", &simaai::neat::SimaDecodeOptions::num_buffers)
       .def_rw("input_buffers", &simaai::neat::SimaDecodeOptions::input_buffers)
       .def_rw("decoder_tuning", &simaai::neat::SimaDecodeOptions::decoder_tuning)
-      .def_rw("memory_opt", &simaai::neat::SimaDecodeOptions::memory_opt);
+      .def_rw("memory_opt", &simaai::neat::SimaDecodeOptions::memory_opt)
+      .def_rw("dpb_mode", &simaai::neat::SimaDecodeOptions::dpb_mode);
   nb::class_<simaai::neat::HttpSourceOptions>(m, "HttpSourceOptions")
       .def(nb::init<>())
       .def_rw("location", &simaai::neat::HttpSourceOptions::location)

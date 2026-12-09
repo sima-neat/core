@@ -336,6 +336,37 @@ void check_unknown_decoder_tuning_is_refused() {
   throw std::runtime_error("unknown decoder_tuning must be refused at construction");
 }
 
+void check_dpb_mode_option() {
+  simaai::neat::SimaDecodeOptions options;
+  require_not_contains(simaai::neat::SimaDecode(options).backend_fragment(0), "dpb-mode",
+                       "unset dpb_mode must not be sent");
+  const std::vector<std::pair<std::string, std::string>> cases = {
+      {"normal", "dpb-mode=normal"},
+      {"no-reordering", "dpb-mode=no-reordering"},
+      {"No-Reordering", "dpb-mode=no-reordering"},
+      {"NORMAL", "dpb-mode=normal"},
+      {" no-reordering\n", "dpb-mode=no-reordering"}};
+  for (const auto& [value, expected] : cases) {
+    options.dpb_mode = value;
+    require_contains(simaai::neat::SimaDecode(options).backend_fragment(0), expected,
+                     "dpb_mode '" + value + "' must emit the canonical property");
+  }
+  for (const char* bad : {"force", "no_reordering", " ", "low-latency"}) {
+    options.dpb_mode = bad;
+    try {
+      simaai::neat::SimaDecode decode(options);
+    } catch (const simaai::neat::NeatError& e) {
+      require(e.report().error_code == "misconfig.option_out_of_range",
+              "unknown dpb_mode must report misconfig.option_out_of_range");
+      const std::string what = e.what();
+      require_contains(what, "dpb_mode", "dpb_mode refusal must name the field");
+      require_contains(what, std::string("'") + bad + "'", "dpb_mode refusal must name the value");
+      continue;
+    }
+    throw std::runtime_error(std::string("unknown dpb_mode must be refused: '") + bad + "'");
+  }
+}
+
 void check_invalid_options() {
   simaai::neat::SimaDecodeOptions invalid_codec;
   invalid_codec.type = static_cast<simaai::neat::SimaDecodeType>(999);
@@ -489,6 +520,7 @@ int main() {
     check_h264_decode_raw_formats();
     check_sima_decode_yuv420p_token();
     check_unknown_decoder_tuning_is_refused();
+    check_dpb_mode_option();
     check_invalid_options();
     check_mjpeg_native_nv16();
     check_h264_decode_wrapper_compatibility();

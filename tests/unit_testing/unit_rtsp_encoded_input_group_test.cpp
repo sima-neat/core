@@ -399,6 +399,16 @@ void check_decoded_h264_group() {
     require_contains(*backend, "num-buffers=6", "H264 decoded backend should forward num_buffers");
     require_not_contains(*backend, "rtpjpegdepay",
                          "H264 decoded backend should not contain RTP JPEG");
+    require_not_contains(*backend, "dpb-mode", "unset decoder_dpb_mode must not be sent");
+  }
+
+  auto dpb_opt = opt;
+  dpb_opt.decoder_dpb_mode = "no-reordering";
+  if (const auto backend =
+          describe_backend_if_available(simaai::neat::nodes::groups::RtspDecodedInput(dpb_opt),
+                                        "H264 decoder_dpb_mode backend")) {
+    require_contains(*backend, "dpb-mode=no-reordering",
+                     "H264 decoded backend should forward decoder_dpb_mode");
   }
 
   const auto spec = simaai::neat::nodes::groups::RtspDecodedInputOutputSpec(opt);

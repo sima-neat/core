@@ -46,6 +46,9 @@ struct SimaDecodeOptions {
   /// Deprecated, no effect: validated (unknown: misconfig.option_out_of_range), warns once.
   std::string decoder_tuning;
   bool memory_opt = false; ///< Deprecated, no effect: warns once when true.
+  /// DPB mode request: "" = decoder default, "normal" or "no-reordering" (H.264 only; honoured when
+  /// the stream declares no reordering, otherwise normal mode with a warning).
+  std::string dpb_mode;
 };
 
 /**
@@ -59,7 +62,8 @@ struct SimaDecodeOptions {
 class SimaDecode final : public Node, public OutputSpecProvider {
 public:
   /// @throws NeatError `misconfig.option_out_of_range`: num_buffers or input_buffers above 0 and
-  /// outside 2..100, an unknown decoder_tuning, or raw_output with an out_format it does not take.
+  /// outside 2..100, an unknown decoder_tuning or dpb_mode, or raw_output with an out_format it
+  /// does not take.
   explicit SimaDecode(SimaDecodeOptions opt = {});
 
   std::string kind() const override {

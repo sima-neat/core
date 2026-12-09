@@ -105,6 +105,29 @@ void require_decoder_tuning_supported(const SimaDecodeOptions& opt) {
       "empty for the decoder default");
 }
 
+// Matching ignores ASCII case and surrounding whitespace; returns the canonical text, or "" if
+// unset.
+std::string canonical_dpb_mode(const SimaDecodeOptions& opt) {
+  std::string_view trimmed = opt.dpb_mode;
+  while (!trimmed.empty() && g_ascii_isspace(trimmed.front())) {
+    trimmed.remove_prefix(1);
+  }
+  while (!trimmed.empty() && g_ascii_isspace(trimmed.back())) {
+    trimmed.remove_suffix(1);
+  }
+  std::string lowered(trimmed);
+  std::transform(lowered.begin(), lowered.end(), lowered.begin(), g_ascii_tolower);
+  if (lowered.empty() && opt.dpb_mode.empty()) {
+    return lowered;
+  }
+  if (lowered == "normal" || lowered == "no-reordering") {
+    return lowered;
+  }
+  internal::throw_option_out_of_range("SimaDecode: dpb_mode '" + opt.dpb_mode +
+                                      "' is not supported; use normal or no-reordering, or leave "
+                                      "it empty for the decoder default");
+}
+
 void append_decoder_properties(std::ostringstream& ss, const SimaDecodeOptions& opt) {
   // I420 requires conversion into the final output planes.
   ss << " zero-copy-output=" << (public_output_format(opt.out_format) == "I420" ? "false" : "true");
@@ -134,6 +157,10 @@ void append_decoder_properties(std::ostringstream& ss, const SimaDecodeOptions& 
   }
   if (opt.input_buffers > 0) {
     ss << " dec-ip-cnt=" << opt.input_buffers;
+  }
+  const std::string dpb_mode = canonical_dpb_mode(opt);
+  if (!dpb_mode.empty()) {
+    ss << " dpb-mode=" << dpb_mode;
   }
 }
 
@@ -173,6 +200,7 @@ FormatTag internal::jpeg_output_format(std::span<const std::uint8_t> jpeg) {
 
 SimaDecode::SimaDecode(SimaDecodeOptions opt) : opt_(std::move(opt)) {
   require_decoder_tuning_supported(opt_);
+  (void)canonical_dpb_mode(opt_);
   require_raw_output_format_supported(opt_);
   internal::require_decoder_pool_count("SimaDecode: num_buffers", opt_.num_buffers);
   internal::require_decoder_pool_count("SimaDecode: input_buffers", opt_.input_buffers);
