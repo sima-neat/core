@@ -299,6 +299,10 @@ std::shared_ptr<RunCore> build_impl(const Graph& graph, const RunOptions& opt, R
     core->pipeline.input_route_processor = route;
   }
   core->dataflow_ = make_dataflow_run_state(*core, config, seed.tensors);
+  if (config.camera) {
+    // A camera's transitions reach Run::poll_source_event as GStreamer's start queues them.
+    core->source_events = std::make_shared<pipeline_internal::SourceEvents>();
+  }
   // What run_to_json and the run exports draw of the Run's topology: the plan GStreamer's build
   // compiles for the same Graph and seed, kept as it keeps it for a Run of one pipeline segment.
   // A plan that does not compile leaves the topology empty, as for a Run without one.

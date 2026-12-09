@@ -1071,6 +1071,35 @@ private:
   }
 
 #if defined(SIMANEAT_DATAFLOW_CAMERA)
+  // A lost camera (io.rtsp_connection_failed) as GStreamer's Run reports it with reconnect off
+  // (RtspReconnect.cpp): one SourceStatus::Disconnected in the Run's source events
+  // (Run::poll_source_event), under the label GStreamer's start gives the camera's source (the
+  // plan's first node label for a Run of one pipeline segment, else the first node of the
+  // source's segment), queued before the pull that returns the loss. Once per Run.
+  void report_camera_lost() {
+    if (!core_.source_events || camera_lost_reported_.exchange(true, std::memory_order_acq_rel)) {
+      return;
+    }
+    std::string label;
+    if (const ExecutionGraphPlan* plan = core_.graph_export_plan_.get();
+        plan && !plan->node_labels.empty()) {
+      label = plan->node_labels.front();
+      const bool one_segment = plan->linear_compat && plan->pipeline_segments.size() == 1U &&
+                               plan->stage_nodes.empty() && plan->edges.empty() &&
+                               plan->named_inputs.empty() && plan->named_outputs.empty();
+      if (!one_segment) {
+        for (const PipelineSegmentPlan& segment : plan->pipeline_segments) {
+          if (segment.boundary.source_like && !segment.node_ids.empty() &&
+              segment.node_ids.front() < plan->node_labels.size()) {
+            label = plan->node_labels[segment.node_ids.front()];
+            break;
+          }
+        }
+      }
+    }
+    core_.source_events->push({std::move(label), SourceStatus::Disconnected});
+  }
+
   // A camera graph's pull (both verbs): the camera's Fetch, its errors (DataflowCameraRun.h), and
   // its message as GStreamer's Run hands a decoded frame or the model's output (media experiment
   // E0): the decoder's NV12 frame, or the route's tensors; the media row's presentation time as
@@ -1131,6 +1160,9 @@ private:
       }
       default:
         break;
+      }
+      if (failed.code == error_codes::kRtspConnectionFailed) {
+        report_camera_lost();
       }
       if (err) {
         *err = failed;
@@ -1200,6 +1232,7 @@ private:
   std::unique_ptr<DataflowCameraRun> camera_;
   std::atomic<std::uint64_t> lost_units_{0};
   std::atomic<bool> camera_ended_{false}; ///< a pull found the camera's stream ended
+  std::atomic<bool> camera_lost_reported_{false}; ///< the camera's Disconnected is in the queue
 #endif
 
   RunCore& core_;
