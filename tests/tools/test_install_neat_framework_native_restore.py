@@ -84,7 +84,7 @@ install_for_environment
         self.assertEqual(result.returncode, 23, result.stderr)
         self.assertEqual(
             result.stdout.splitlines(),
-            ["SENTINEL", "PYNEAT", "DEBS", "SKILLS"],
+            ["SENTINEL", "DEBS", "SKILLS"],
         )
 
 
@@ -1178,7 +1178,7 @@ verify_simulated_package_removals "${simulation}" "${replacement}"
         )
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("Verified platform package replacements", result.stdout)
+        self.assertIn("Verified package replacements and retirements", result.stdout)
         self.assertIn("platform-runtime=2.1.3~pre4678", result.stdout)
 
     def test_board_transaction_rejects_non_exact_replacement(self) -> None:
@@ -1986,6 +1986,303 @@ repair_global_sima_neat_lib_links
         self.assertNotIn("UNEXPECTED_MUTATION", result.stdout)
 
 
+class BoardDowngradeTest(unittest.TestCase):
+    SETUP = r'''
+source "$1"
+tmp="$(mktemp -d)"
+trap 'printf "PYNEAT_VERSION="; cat "$tmp/pyneat"; cat "$tmp/events"; rm -rf "$tmp"' EXIT
+cd "$tmp"
+printf '0.7.0\n' > pyneat
+: > events
+ENV_MODE=modalix-board
+DEBS=(./core.deb ./runner.deb)
+touch "${DEBS[@]}"
+CORE_INSTALLED=0.7.0+develop.111111111111
+RUNNER_INSTALLED=0.7.0+local.222222222222
+DATAFLOW_INSTALLED=0.1.0+git.333333333333
+CORE_TARGET=0.6.2
+RUNNER_TARGET=0.6.2
+CORE_DEPENDS='simaai-runner (= 0.6.2)'
+DATAFLOW_DEPENDS='libc6, simaai-runner (= 0.7.0+local.222222222222)'
+DATAFLOW_STATUS='install ok installed'
+REMOVALS='neat-dataflow'
+SIMULATION_RC=0
+APPLY_RC=0
+CHECK_RC=0
+PYTHON_RC=0
+ADMISSION_RC=0
+VENV_SUPPORT_RC=0
+python3() {
+  if [[ "$1" == -c && "$2" == 'import ensurepip' ]]; then
+    return "$VENV_SUPPORT_RC"
+  fi
+  command python3 "$@"
+}
+verify_board_platform_admission() { return "${INSTALLED_RC:-0}"; }
+NEAT_INSTALLER_ALLOW_PACKAGE_REMOVAL=OFF
+NEAT_INSTALLER_ALLOW_DPKG_FALLBACK=OFF
+prepare_board_platform_admission() { :; }
+verify_board_platform_plan() { return "${PLATFORM_RC:-0}"; }
+verify_scheduler_transaction() { echo SCHEDULER >> events; return "$ADMISSION_RC"; }
+board_runtime_is_legacy() { return 0; }
+board_has_scheduler_cohort() { return 1; }
+refresh_apt_metadata_for_board_install() { :; }
+apt_package_database_is_healthy() { return "${HEALTH_RC:-0}"; }
+collect_board_heal_specs() { :; }
+install_board_sentinel() { echo SENTINEL >> events; }
+stop_board_runtime_before_install() { echo STOP >> events; }
+install_python_environment() {
+  echo PYTHON >> events
+  printf '0.6.2\n' > pyneat
+  return "$PYTHON_RC"
+}
+complete_board_install_after_packages() { echo COMPLETE >> events; }
+install_agent_skills_for_current_user() { echo SKILLS >> events; }
+dpkg-deb() {
+  case "$2:$3" in
+    ./core.deb:Package) echo sima-neat ;;
+    ./runner.deb:Package) echo simaai-runner ;;
+    ./dataflow.deb:Package) echo neat-dataflow ;;
+    ./core.deb:Version) echo "$CORE_TARGET" ;;
+    ./runner.deb:Version) echo "$RUNNER_TARGET" ;;
+    *:Architecture) echo arm64 ;;
+    ./core.deb:Depends) echo "$CORE_DEPENDS" ;;
+    *:Depends|*:Pre-Depends|*:Provides|*:Replaces|*:Conflicts|*:Breaks) : ;;
+    *) return 1 ;;
+  esac
+}
+dpkg-query() {
+  local version status='install ok installed'
+  case "${@: -1}" in
+    sima-neat) version="$CORE_INSTALLED" ;;
+    simaai-runner) version="$RUNNER_INSTALLED" ;;
+    neat-dataflow)
+      version="$DATAFLOW_INSTALLED"; status="$DATAFLOW_STATUS"
+      if [[ "$*" == *'${Depends}'* ]]; then echo "$DATAFLOW_DEPENDS"; return; fi ;;
+    *) return 1 ;;
+  esac
+  case "$*" in
+    *'${Status}'*) printf '%s\t%s\n' "$version" "$status" ;;
+    *) printf '%s' "$version" ;;
+  esac
+}
+run_sudo() {
+  printf '%s\n' "$*" >> commands
+  if [[ " $* " == *' --simulate '* ]]; then
+    echo SIMULATE >> events
+    for package in $REMOVALS; do printf 'Remv %s [%s]\n' "$package" "$DATAFLOW_INSTALLED"; done
+    return "$SIMULATION_RC"
+  fi
+  if [[ "$1 $2" == 'apt-get install' ]]; then
+    echo APPLY >> events
+    [[ "${KEEP_MISSING_VENV:-0}" == 1 ]] || VENV_SUPPORT_RC=0
+    return "$APPLY_RC"
+  fi
+  if [[ "$1 $2" == 'apt-get check' ]]; then
+    echo CHECK >> events
+    return "$CHECK_RC"
+  fi
+  echo UNEXPECTED_MUTATION >> events
+  return 99
+}
+'''
+
+    def test_real_apt_downgrade_retires_dataflow_but_protects_reverse_dependencies(self) -> None:
+        for reverse_dependency in (False, True):
+            with self.subTest(reverse_dependency=reverse_dependency):
+                result = run_bash(self.SETUP + r'''
+unset -f dpkg-deb
+DATAFLOW_DEPENDS="simaai-runner (= $RUNNER_INSTALLED)"
+mkdir -p lists/partial cache/archives/partial sources
+: > status
+for package in sima-neat simaai-runner neat-dataflow; do
+  case "$package" in
+    sima-neat) version="$CORE_INSTALLED"; depends="simaai-runner (= $RUNNER_INSTALLED)" ;;
+    simaai-runner) version="$RUNNER_INSTALLED"; depends='' ;;
+    neat-dataflow) version="$DATAFLOW_INSTALLED"; depends="$DATAFLOW_DEPENDS" ;;
+  esac
+  printf 'Package: %s\nVersion: %s\nArchitecture: arm64\nStatus: install ok installed\n' "$package" "$version" >> status
+  [[ -z "$depends" ]] || printf 'Depends: %s\n' "$depends" >> status
+  printf '\n' >> status
+ done
+''' + (r'''
+printf 'Package: customer-application\nVersion: 1\nArchitecture: arm64\nStatus: install ok installed\nDepends: neat-dataflow\n\n' >> status
+''' if reverse_dependency else '') + r'''
+for pair in 'core sima-neat' 'runner simaai-runner'; do
+  read -r filename package <<< "$pair"
+  mkdir -p "$filename/DEBIAN"
+  printf 'Package: %s\nVersion: 0.6.2\nArchitecture: arm64\nMaintainer: Test <test@example.invalid>\nDescription: inert downgrade fixture\n' "$package" > "$filename/DEBIAN/control"
+  [[ "$package" != sima-neat ]] || printf 'Depends: simaai-runner (= 0.6.2)\n' >> "$filename/DEBIAN/control"
+  dpkg-deb --build --root-owner-group "$filename" "$filename.deb" >/dev/null
+done
+run_sudo() {
+  if [[ " $* " == *' --simulate '* ]]; then
+    echo SIMULATE >> events
+    shift
+    command apt-get -o "Dir::State::status=$tmp/status" \
+      -o "Dir::State::lists=$tmp/lists" -o "Dir::Cache=$tmp/cache" \
+      -o Dir::Etc::sourcelist=/dev/null -o "Dir::Etc::sourceparts=$tmp/sources" \
+      -o APT::Architecture=arm64 -o APT::Get::Download=false "$@" > actual-plan || return $?
+    cat actual-plan
+  else
+    # Never execute APT mutations: this test exercises its real read-only solver.
+    printf 'WOULD_APPLY %s\n' "$*" >> events
+  fi
+}
+install_for_environment
+cat actual-plan
+''')
+                self.assertEqual(result.returncode == 0, not reverse_dependency,
+                                 result.stdout + result.stderr)
+                if reverse_dependency:
+                    self.assertIn('customer-application', result.stderr)
+                    self.assertIn('PYNEAT_VERSION=0.7.0', result.stdout)
+                    self.assertNotIn('\nPYTHON\n', result.stdout)
+                else:
+                    self.assertIn('Remv neat-dataflow', result.stdout)
+                    self.assertIn('Inst simaai-runner', result.stdout)
+                    self.assertIn('PYNEAT_VERSION=0.6.2', result.stdout)
+
+    def test_pip_failure_propagates_from_conditional_install(self) -> None:
+        result = run_bash(r'''
+source "$1"
+tmp="$(mktemp -d)"
+trap 'cat "$tmp/events"; rm -rf "$tmp"' EXIT
+mkdir -p "$tmp/venv/bin"
+: > "$tmp/events"
+cat > "$tmp/venv/bin/python" <<'SCRIPT'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$TEST_EVENTS"
+exit 23
+SCRIPT
+chmod +x "$tmp/venv/bin/python"
+export TEST_EVENTS="$tmp/events"
+resolve_venv_dir() { echo "$tmp/venv"; }
+ensure_python_venv_support() { :; }
+prepare_python_venv() { :; }
+remove_stale_global_sima_lmm_pip_install() { :; }
+ensure_home_pyneat_symlink() { echo UNEXPECTED_SYMLINK; }
+if install_python_environment; then echo UNEXPECTED_SUCCESS; else exit "$?"; fi
+''')
+        self.assertEqual(result.returncode, 23, result.stdout + result.stderr)
+        self.assertIn('-m pip install --upgrade pip', result.stdout)
+        self.assertNotIn('UNEXPECTED_', result.stdout)
+        self.assertNotIn('VIRTUAL ENV INSTALLED', result.stdout)
+
+    def test_missing_venv_prerequisite_is_in_the_admitted_apt_transaction(self) -> None:
+        result = run_bash(self.SETUP + 'VENV_SUPPORT_RC=1\ninstall_for_environment\ncat commands\n')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        commands = [line for line in result.stdout.splitlines() if line.startswith('apt-get install')]
+        self.assertEqual(len(commands), 2)
+        self.assertTrue(all('python3-venv' in line.split() for line in commands))
+        self.assertIn('PYNEAT_VERSION=0.6.2', result.stdout)
+
+    def test_missing_venv_after_native_installation_blocks_python_without_another_apt(self) -> None:
+        result = run_bash(self.SETUP + 'VENV_SUPPORT_RC=1\nKEEP_MISSING_VENV=1\ninstall_for_environment\n')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('did not provide usable python3-venv', result.stderr)
+        self.assertIn('PYNEAT_VERSION=0.7.0', result.stdout)
+        self.assertEqual(result.stdout.splitlines().count('APPLY'), 1)
+        self.assertNotIn('\nPYTHON\n', result.stdout)
+        self.assertNotIn('\nCOMPLETE\n', result.stdout)
+
+    def test_failed_home_symlink_update_propagates_from_conditional_call(self) -> None:
+        result = run_bash(r'''
+source "$1"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+mkdir -p "$tmp/home"
+env HOME="$tmp/home" bash -c '
+source "$1"
+ln() { return 23; }
+if ensure_home_pyneat_symlink /media/nvme/pyneat; then
+  echo UNEXPECTED_SUCCESS
+else
+  exit "$?"
+fi
+' bash "$1"
+''')
+        self.assertEqual(result.returncode, 23, result.stdout + result.stderr)
+        self.assertNotIn('Created symlink', result.stdout)
+        self.assertNotIn('UNEXPECTED_SUCCESS', result.stdout)
+
+    def test_known_dataflow_downgrade_is_admitted(self) -> None:
+        result = run_bash(self.SETUP + r'''
+printf 'Remv neat-dataflow [%s]\n' "$DATAFLOW_INSTALLED" > simulation
+verify_simulated_package_removals simulation "${DEBS[@]}"
+''')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("neat-dataflow", result.stdout)
+
+    def test_dataflow_retirement_is_bounded_to_supported_downgrade(self) -> None:
+        cases = [
+            'CORE_INSTALLED=0.6.2', 'CORE_INSTALLED=1.0.0',
+            'RUNNER_INSTALLED=0.8.0', 'CORE_TARGET=0.6.3',
+            'RUNNER_TARGET=0.7.0', 'DATAFLOW_INSTALLED=0.2.0',
+            'DATAFLOW_INSTALLED=0.1.0',
+            "DATAFLOW_STATUS='install ok unpacked'",
+            "DATAFLOW_DEPENDS='simaai-runner (= 0.7.0+local.foreign)'",
+            "CORE_DEPENDS='neat-dataflow'",
+            "CORE_DEPENDS='alternative | neat-dataflow:any (>= 0.1)'",
+            'DEBS=(./runner.deb)',
+            'touch ./dataflow.deb; DEBS+=(./dataflow.deb)',
+            'ENV_MODE=ros2-sdk',
+        ]
+        for case in cases:
+            with self.subTest(case=case):
+                result = run_bash(self.SETUP + case + r'''
+printf 'Remv neat-dataflow [%s]\n' "$DATAFLOW_INSTALLED" > simulation
+verify_simulated_package_removals simulation "${DEBS[@]}"
+''')
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("Refusing to install", result.stderr)
+
+    def test_unrelated_reverse_dependency_removal_is_rejected(self) -> None:
+        result = run_bash(self.SETUP + r'''
+REMOVALS='neat-dataflow customer-application'
+install_for_environment
+''')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('customer-application', result.stderr)
+        self.assertIn('PYNEAT_VERSION=0.7.0', result.stdout)
+        self.assertNotIn('\nPYTHON\n', result.stdout)
+        self.assertNotIn('\nSTOP\n', result.stdout)
+
+    def test_python_changes_only_after_admitted_native_installation(self) -> None:
+        result = run_bash(self.SETUP + 'install_for_environment\n')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        events = [line for line in result.stdout.splitlines() if line in {
+            'SIMULATE', 'SCHEDULER', 'SENTINEL', 'STOP', 'APPLY', 'CHECK',
+            'PYTHON', 'COMPLETE', 'SKILLS'}]
+        self.assertEqual(events, ['SENTINEL', 'SIMULATE', 'SCHEDULER', 'STOP',
+                                  'APPLY', 'CHECK', 'PYTHON', 'COMPLETE', 'SKILLS'])
+
+    def test_failed_preflight_preserves_python_and_running_services(self) -> None:
+        for failure in ('SIMULATION_RC=100', 'ADMISSION_RC=7', 'PLATFORM_RC=8',
+                        'HEALTH_RC=1', "REMOVALS='customer-application'"):
+            with self.subTest(failure=failure):
+                result = run_bash(self.SETUP + failure + '\ninstall_for_environment\n')
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('PYNEAT_VERSION=0.7.0', result.stdout)
+                for event in ('STOP', 'APPLY', 'PYTHON', 'COMPLETE', 'SKILLS'):
+                    self.assertNotIn('\n' + event + '\n', result.stdout)
+
+    def test_failed_native_installation_or_health_check_preserves_python(self) -> None:
+        for failure in ('APPLY_RC=100', 'CHECK_RC=9', 'INSTALLED_RC=11'):
+            with self.subTest(failure=failure):
+                result = run_bash(self.SETUP + failure + '\ninstall_for_environment\n')
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('PYNEAT_VERSION=0.7.0', result.stdout)
+                for event in ('PYTHON', 'COMPLETE', 'SKILLS'):
+                    self.assertNotIn('\n' + event + '\n', result.stdout)
+
+    def test_failed_python_installation_does_not_activate_runtime(self) -> None:
+        result = run_bash(self.SETUP + 'PYTHON_RC=17\ninstall_for_environment\n')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn('\nCOMPLETE\n', result.stdout)
+        self.assertNotIn('\nSKILLS\n', result.stdout)
+
+
 class BoardExactReinstallTest(unittest.TestCase):
     SETUP = r'''
 source "$1"
@@ -1993,6 +2290,8 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "${tmp}"' EXIT
 refresh_apt_metadata_for_board_install() { :; }
 stop_board_runtime_before_install() { :; }
+install_board_sentinel() { :; }
+install_python_environment() { :; }
 apt_package_database_is_healthy() { return 0; }
 collect_board_heal_specs() { :; }
 complete_board_install_after_packages() { :; }
@@ -2301,6 +2600,8 @@ verify_scheduler_transaction() { shift; echo "ADMISSION $*"; }
 board_runtime_is_legacy() { return 0; }
 refresh_apt_metadata_for_board_install() { :; }
 stop_board_runtime_before_install() { :; }
+install_board_sentinel() { :; }
+install_python_environment() { :; }
 board_has_scheduler_cohort() { return 0; }
 apt_package_database_is_healthy() { return 0; }
 collect_exact_deb_install_specs() { local -n specs="$1"; specs=(./candidate.deb candidate:arm64=1); }
@@ -2323,6 +2624,7 @@ dpkg-query() {
   printf '%s\n' "${state}"
 }
 python3() {
+  [[ "$1" != -c || "$2" != 'import ensurepip' ]] || return 0
   [[ "$1" == -B && "$2" == "${SCHEDULER_PLATFORM_ADMISSION_PATH}" && "$3" == retirements ]]
 }
 run_sudo() {
@@ -2366,7 +2668,7 @@ exit "${result}"
                 phases = [line for line in result.stdout.splitlines()
                           if line == "PLATFORM" or line.startswith(("ADMISSION ", "APPLY "))]
                 self.assertEqual(phases, ["PLATFORM", "ADMISSION --repair-incomplete --resume-incomplete",
-                                          "APPLY 1", "PLATFORM", "ADMISSION --repair-incomplete", "APPLY 2"])
+                                          "APPLY 1", "PLATFORM", "ADMISSION --repair-incomplete", "APPLY 2", "PLATFORM"])
                 commands = [s for s in result.stdout.splitlines() if s.startswith("apt-get install")]
                 self.assertEqual(len(commands), 4)
                 for index, command in enumerate(commands):
@@ -2517,6 +2819,8 @@ verify_board_platform_admission() { :; }
 board_runtime_is_legacy() { return 0; }
 refresh_apt_metadata_for_board_install() { :; }
 stop_board_runtime_before_install() { :; }
+install_board_sentinel() { :; }
+install_python_environment() { :; }
 board_has_scheduler_cohort() { return 0; }
 collect_exact_deb_install_specs() { local -n specs="$1"; specs=(./candidate.deb); }
 collect_board_heal_specs() { :; }

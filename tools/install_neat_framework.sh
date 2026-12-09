@@ -325,6 +325,65 @@ find_verified_firmware_retirement() {
   return 1
 }
 
+# Only retire the experimental dataflow runtime when returning to the stable
+# pre-dataflow release; never interpret this as an API-compatible replacement.
+find_verified_dataflow_retirement() {
+  local removed_package="$1" installed_version="$2"
+  shift 2
+  [[ "${ENV_MODE:-}" == modalix-board &&
+     ( "${removed_package}" == neat-dataflow || "${removed_package}" == neat-dataflow:arm64 ) &&
+     "${installed_version}" =~ ^0\.1\.0\+git\.[0-9a-f]{12}$ ]] || return 1
+
+  local package identity version status core_version="" runner_version=""
+  for package in sima-neat simaai-runner neat-dataflow; do
+    identity="$(dpkg-query -W -f='${Version}\t${Status}\n' "${package}")" || return 1
+    [[ "${identity}" != *$'\n'* ]] || return 1
+    IFS=$'\t' read -r version status <<< "${identity}"
+    [[ "${status}" == 'install ok installed' || "${status}" == 'hold ok installed' ]] || return 1
+    case "${package}" in
+      sima-neat) core_version="${version}" ;;
+      simaai-runner) runner_version="${version}" ;;
+      neat-dataflow) [[ "${version}" == "${installed_version}" ]] || return 1 ;;
+    esac
+  done
+  for version in "${core_version}" "${runner_version}"; do
+    dpkg --compare-versions "${version}" ge 0.7.0 || return 1
+    dpkg --compare-versions "${version}" lt '0.7.1~' || return 1
+  done
+  local depends
+  depends="$(dpkg-query -W -f='${Depends}' neat-dataflow)" || return 1
+  relation_field_provides_exact_version "${depends}" simaai-runner "${runner_version}" || return 1
+
+  local deb role field core="" runner=""
+  for deb in "$@"; do
+    [[ -f "${deb}" ]] || continue
+    role="$(dpkg-deb -f "${deb}" Package)" || return 1
+    [[ "${role}" != neat-dataflow ]] || return 1
+    for field in Depends Pre-Depends; do
+      depends="$(dpkg-deb -f "${deb}" "${field}" | tr '|' ',')" || return 1
+      if relation_field_has_package "${depends}" neat-dataflow; then
+        return 1
+      fi
+    done
+    case "${role}" in
+      sima-neat|simaai-runner)
+        version="$(dpkg-deb -f "${deb}" Version)" || return 1
+        [[ "${version}" == 0.6.2 ]] || return 1
+        [[ "$(dpkg-deb -f "${deb}" Architecture)" == arm64 ]] || return 1
+        if [[ "${role}" == sima-neat ]]; then
+          [[ -z "${core}" ]] || return 1
+          core="${deb}"
+        else
+          [[ -z "${runner}" ]] || return 1
+          runner="${deb}"
+        fi
+        ;;
+    esac
+  done
+  [[ -n "${core}" && -n "${runner}" ]] || return 1
+  printf 'retired for %s + %s\n' "$(basename "${core}")" "$(basename "${runner}")"
+}
+
 verify_simulated_package_removals() {
   local simulation_log="$1"
   shift
@@ -365,6 +424,10 @@ verify_simulated_package_removals() {
       replacement_deb="$(find_verified_firmware_retirement \
         "${package_name}" "${installed_version}" "${install_specs[@]}" || true)"
     fi
+    if [[ -z "${replacement_deb}" && -n "${installed_version}" ]]; then
+      replacement_deb="$(find_verified_dataflow_retirement \
+        "${package}" "${installed_version}" "${install_specs[@]}" || true)"
+    fi
     if [[ -n "${replacement_deb}" ]]; then
       verified_replacements+=(
         "${package_name}=${installed_version} -> ${replacement_deb}"
@@ -372,12 +435,12 @@ verify_simulated_package_removals() {
       continue
     fi
     cat "${simulation_log}" >&2
-    echo "Refusing to install because APT would remove ${package} without a bundled package that Provides its exact installed version and explicitly Replaces and Conflicts with it." >&2
+    echo "Refusing to install because APT would remove ${package} without a bundled package that Provides its exact installed version and explicitly Replaces and Conflicts with it, or an admitted retirement." >&2
     return 1
   done
 
   if [[ "${#verified_replacements[@]}" -gt 0 ]]; then
-    log "Verified platform package replacements:"
+    log "Verified package replacements and retirements:"
     printf '  %s\n' "${verified_replacements[@]}"
   fi
 }
@@ -460,13 +523,13 @@ ensure_home_pyneat_symlink() {
   # use ~/pyneat/bin/activate on NVMe-backed devices.
   if [[ -L "${home_pyneat}" ]]; then
     local target
-    target="$(readlink "${home_pyneat}")"
+    target="$(readlink "${home_pyneat}")" || return $?
     if [[ "${target}" == "${venv_dir}" ]]; then
       return 0
     fi
-    rm -f "${home_pyneat}"
+    rm -f "${home_pyneat}" || return $?
   elif [[ -d "${home_pyneat}" ]]; then
-    rm -rf "${home_pyneat}"
+    rm -rf "${home_pyneat}" || return $?
     log "Removed existing directory ${home_pyneat} before creating symlink"
   elif [[ -e "${home_pyneat}" ]]; then
     echo "Cannot create ${home_pyneat} symlink; path already exists and is not a directory or symlink." >&2
@@ -475,7 +538,7 @@ ensure_home_pyneat_symlink() {
 
   # Keep activation instructions consistent across devices:
   #   source ~/pyneat/bin/activate
-  ln -sfn "${venv_dir}" "${home_pyneat}"
+  ln -sfn "${venv_dir}" "${home_pyneat}" || return $?
   log "Created symlink ${home_pyneat} -> ${venv_dir}"
 }
 
@@ -2209,7 +2272,6 @@ install_debs_on_board() {
     direct_platform_before="$(capture_direct_platform_identity)" || return 1
   fi
   refresh_apt_metadata_for_board_install
-  stop_board_runtime_before_install
 
   # Only the authenticated split coordinator may admit continuation of its own
   # incomplete product cohort. Scheduler distinguishes normal deferred triggers
@@ -2237,6 +2299,10 @@ install_debs_on_board() {
 
   local -a board_install_specs=()
   collect_exact_deb_install_specs board_install_specs || return 1
+  # Provision a missing venv prerequisite in the admitted native transaction.
+  if ! python3 -c 'import ensurepip' >/dev/null 2>&1; then
+    board_install_specs+=(python3-venv)
+  fi
 
   local -a board_heal_specs=()
   mapfile -t board_heal_specs < <(collect_board_heal_specs)
@@ -2300,6 +2366,8 @@ install_debs_on_board() {
 
   verify_scheduler_transaction "${simulation_log}" "${transaction_admission_args[@]}" || return 1
 
+  stop_board_runtime_before_install || return $?
+
   if run_sudo "${apt_install_args[@]}" "${board_install_specs[@]}"; then
     if [[ "${repair_incomplete}" == 1 ]]; then
       # Configuration is only preparation, not successful installation. Never
@@ -2326,8 +2394,7 @@ install_debs_on_board() {
       fi
       dpkg_package_database_is_configured || return 1
     fi
-    run_sudo apt-get check || return 1
-    complete_board_install_after_packages "${direct_platform_before}"
+    finish_board_install "${direct_platform_before}"
     return $?
   fi
 
@@ -2355,7 +2422,7 @@ install_debs_on_board() {
     verify_scheduler_transaction "${simulation_log}" || return 1
   fi
   if run_sudo "${apt_install_args[@]}" "${board_install_specs[@]}"; then
-    complete_board_install_after_packages "${direct_platform_before}"
+    finish_board_install "${direct_platform_before}"
     return $?
   fi
 
@@ -2372,9 +2439,21 @@ install_debs_on_board() {
   fi
 
   # Opting into maintenance fallback does not waive file ownership checks.
-  run_sudo dpkg -i "${DEBS[@]}"
-  run_sudo apt-get check
-  complete_board_install_after_packages "${direct_platform_before}"
+  run_sudo dpkg -i "${DEBS[@]}" || return $?
+  finish_board_install "${direct_platform_before}"
+}
+
+finish_board_install() {
+  run_sudo apt-get check || return $?
+  verify_board_platform_admission --installed || return $?
+  if ! python3 -c 'import ensurepip' >/dev/null 2>&1; then
+    echo "Native installation did not provide usable python3-venv; PyNeat was not changed." >&2
+    return 1
+  fi
+  # Native failure must never replace PyNeat; Python failure must not activate
+  # the runtime or report a successful installation.
+  install_python_environment || return $?
+  complete_board_install_after_packages "$@"
 }
 
 remove_stale_global_sima_lmm_pip_install() {
@@ -2408,10 +2487,10 @@ prepare_python_venv() {
   for interpreter in "${venv_dir}/bin/python" "${venv_dir}/bin/python3" "${venv_dir}"/bin/python3.[0-9]*; do
     if [[ -L "${interpreter}" && ! -e "${interpreter}" ]]; then
       log "Removing dangling virtualenv interpreter link: ${interpreter}"
-      rm -- "${interpreter}"
+      rm -- "${interpreter}" || return $?
     fi
   done
-  python3 -m venv --system-site-packages "${venv_dir}"
+  python3 -m venv --system-site-packages "${venv_dir}" || return $?
   if ! "${venv_dir}/bin/python" -c 'import sys; assert sys.prefix != sys.base_prefix'; then
     echo "Virtualenv interpreter is unusable after preparation: ${venv_dir}/bin/python" >&2
     return 1
@@ -2419,16 +2498,14 @@ prepare_python_venv() {
 }
 
 install_python_environment() {
-  ensure_python_venv_support
+  ensure_python_venv_support || return $?
   VENV_DIR="$(resolve_venv_dir)"
   ACTIVATE_PATH="$(activation_path_for_display "${VENV_DIR}")"
-  remove_stale_global_sima_lmm_pip_install
+  remove_stale_global_sima_lmm_pip_install || return $?
   log_green "Preparing Python virtual environment at ${VENV_DIR}"
-  mkdir -p "$(dirname "${VENV_DIR}")"
-  prepare_python_venv "${VENV_DIR}"
-  ensure_home_pyneat_symlink "${VENV_DIR}"
-  print_green_banner "${VENV_DIR}" "${ACTIVATE_PATH}"
-  "${VENV_DIR}/bin/python" -m pip install --upgrade pip
+  mkdir -p "$(dirname "${VENV_DIR}")" || return $?
+  prepare_python_venv "${VENV_DIR}" || return $?
+  "${VENV_DIR}/bin/python" -m pip install --upgrade pip || return $?
 
   WHEEL_FILES=()
   collect_wheel_files "." WHEEL_FILES
@@ -2437,7 +2514,9 @@ install_python_environment() {
     echo "No wheel file found in current directory." >&2
     exit 1
   fi
-  "${VENV_DIR}/bin/python" -m pip install --no-deps --force-reinstall "${WHEEL_FILE}"
+  "${VENV_DIR}/bin/python" -m pip install --no-deps --force-reinstall "${WHEEL_FILE}" || return $?
+  ensure_home_pyneat_symlink "${VENV_DIR}" || return $?
+  print_green_banner "${VENV_DIR}" "${ACTIVATE_PATH}"
 }
 
 validate_single_sima_neat_package_pair() {
@@ -2689,12 +2768,7 @@ install_for_environment() {
       install_agent_skills_for_current_user "/usr/share/sima-neat/skills/sima-neat"
       ;;
     modalix-board)
-      # Sentinel comes first so a required Sentinel that fails to install
-      # leaves the installed Neat packages untouched. Then preserve the
-      # established board ordering: provision PyNeat before the board-specific
-      # package recovery and runtime restart transaction.
       install_board_sentinel
-      install_python_environment
       install_debs_on_board
       install_agent_skills_for_current_user "/usr/share/sima-neat/skills/sima-neat"
       ;;
