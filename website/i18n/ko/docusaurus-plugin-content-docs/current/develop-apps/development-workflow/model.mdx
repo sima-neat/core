@@ -567,7 +567,7 @@ postprocess = model.fragment(pyneat.ModelStage.Postprocess)
 
 | 필요 | 필드 | 참고 사항 |
 |---|---|---|
-| 모델에서 관리하는 전처리 실행 위치 선택 | `advanced_execution.preprocess_target` | `"AUTO"`, `"A65"` 또는 `"EV74"`와 같은 대상 토큰은 위치를 증명할 때만 사용하십시오. |
+| 모델에서 관리하는 전처리 실행 위치 선택 | `advanced_execution.preprocess_target` | `"AUTO"`, `"CPU"` 또는 `"DSP"`와 같은 대상 토큰은 위치를 증명할 때만 사용하십시오. |
 | 모델에서 관리하는 후처리 실행 위치 선택 | `advanced_execution.postprocess_target` | 하나 이상의 대상에서 실행할 수 있는 후처리 단계에 사용합니다. |
 | 전처리를 비동기적으로 실행하도록 허용 | `advanced_execution.preprocess_async` | 활성화하기 전후에 지연 시간과 처리량을 측정합니다. |
 | MLA 추론을 비동기적으로 실행하도록 허용 | `advanced_execution.inference_async` | 작업을 계속 진행하는 스트리밍 워크로드에 유용합니다. |
@@ -782,7 +782,7 @@ cv::cvtColor(cv::imread("bus.jpg"), image, cv::COLOR_BGR2RGB);  // the format in
 simaai::neat::BenchmarkOptions options;
 options.inputs = simaai::neat::TensorList{
     simaai::neat::Tensor::from_cv_mat(image, simaai::neat::ImageSpec::PixelFormat::RGB,
-                                      simaai::neat::TensorMemory::EV74)};
+                                      simaai::neat::TensorMemory::DSP)};
 
 simaai::neat::BenchmarkReport report = model.benchmark(options);
 std::cout << "input=" << report.input << " fps=" << report.fps << "\n";  // input=provided

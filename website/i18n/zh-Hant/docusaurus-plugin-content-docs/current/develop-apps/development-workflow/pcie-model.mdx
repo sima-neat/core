@@ -349,7 +349,7 @@ model.close()
 </CodeTab>
 </CodeTabs>
 
-此路徑是全有或全無。每個提交的張量都必須依序符合對應 `info().inputs` 項目的 dtype、形狀與位元組大小；其他 dtype 的有效負載會被拒絕，而不會在卡上被轉換。`mla_only` 無法與影像前處理或方框解碼併用。建構函式會拒絕 MLA 階段未針對直接 MLA 輸入輸出編譯的封存檔，例如在 CVU 上進行鑲嵌的 Model Zoo `yolo_v8s` 建置（`mla_only does not support stage '...' (tess)`）。
+此路徑是全有或全無。每個提交的張量都必須依序符合對應 `info().inputs` 項目的 dtype、形狀與位元組大小；其他 dtype 的有效負載會被拒絕，而不會在卡上被轉換。`mla_only` 無法與影像前處理或方框解碼併用。建構函式會拒絕 MLA 階段未針對直接 MLA 輸入輸出編譯的封存檔，例如在 DSP 上進行鑲嵌的 Model Zoo `yolo_v8s` 建置（`mla_only does not support stage '...' (tess)`）。
 
 教學[以 INT8 張量僅執行 MLA](/tutorials/run-mla-only-int8)展示 INT8 的情況：它會在主機上量化影像，並將反量化後的輸出頭與預設路徑進行比對。
 

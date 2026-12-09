@@ -103,7 +103,7 @@ RunSummary run_yolov8_sync(const std::string& tar_gz, const cv::Mat& img,
   step_log("sync: before build");
   auto run = p.build_seeded_internal(
       simaai::neat::Sample{simaai::neat::Sample::from_image(
-          img, simaai::neat::ImageSpec::PixelFormat::BGR, simaai::neat::TensorMemory::EV74)},
+          img, simaai::neat::ImageSpec::PixelFormat::BGR, simaai::neat::TensorMemory::DSP)},
       simaai::neat::RunMode::Sync);
   step_log("sync: after build");
 
@@ -116,7 +116,7 @@ RunSummary run_yolov8_sync(const std::string& tar_gz, const cv::Mat& img,
       step_log("sync: before run");
       simaai::neat::Sample outs = run.run(
           simaai::neat::Sample{simaai::neat::Sample::from_image(
-              img, simaai::neat::ImageSpec::PixelFormat::BGR, simaai::neat::TensorMemory::EV74)},
+              img, simaai::neat::ImageSpec::PixelFormat::BGR, simaai::neat::TensorMemory::DSP)},
           30000);
       require(!outs.empty(), "sync run expected at least one sample");
       out = outs.front();

@@ -199,7 +199,7 @@ opt.preprocess.resize.placement = pyneat.LetterboxPlacement.TopLeft
 
 | オプション | 意味 |
 | --- | --- |
-| `opt.preprocess.color_convert.input_format` | 入力フォーマットのヒント：`RGB`、`BGR`、`GRAY8`、`NV12`、`NV16`、`I420`、または`Auto`。|
+| `opt.preprocess.color_convert.input_format` | 入力フォーマットのヒント：`RGB`、`BGR`、`GRAY8`、`NV12`、`NV16`、`I420`、`YUYV`、または`Auto`。`YUYV` フレームには、カメラの色を `PreprocOptions::input_color` に設定する必要があります。[USBカメラを使う](/develop-apps/advanced-concepts/usb-camera-input#run-a-model-on-yuyv-frames)を参照してください。|
 | `opt.preprocess.color_convert.output_format` | モデルへの入力カラーフォーマット。通常は、`RGB`、`BGR`、または`GRAY8`です。|
 | `opt.preprocess.normalize.has_explicit_stats` | 平均値と標準偏差を指定するときは `true` にします。プリセットで指定することもできます。正規化を省略しても、Core は MPK の量子化を適用します。 |
 | `opt.preprocess.normalize.mean` | チャンネルごとの平均値。モデルの学習時に使用した前処理と一致させる。 |
@@ -273,8 +273,10 @@ roi_tensors = pyneat.stages.preproc(
 | 変換コントロール | は、`normalize`、`aspect_ratio`、`tessellate`、`dynamic_input_dims`、`channel_mean`、`channel_stddev` を制御します。|
 | 形式は、|、`input_img_type`、`output_img_type`、`output_dtype`、`scaling_type`、`padding_type`、`pad_value` です |
 | 量子化 | `q_zp`、`q_scale` |
-| ランタイムの接続設定：| グラフ名：`graph_name`、ノード名：`node_name`、要素名：`element_name`、CPU：`cpu`、次のCPU：`next_cpu`、アップストリーム名：`upstream_name`、グラフ入力名：`graph_input_name` |
+| ランタイムの接続設定：| グラフ名：`graph_name`、ノード名：`node_name`、要素名：`element_name`、CPU：`cpu`、アップストリーム名：`upstream_name`、グラフ入力名：`graph_input_name` |
 | 高度なバッファー制御 | `single_output_handoff`、`num_buffers`、`num_buffers_model`、`num_buffers_locked`、`model_managed_contract` |
+
+PyNeat での `PreprocOptions.next_cpu` の設定は 0.7 で非推奨になりました。このフィールドは設定せず、出力メモリの決定を Core に任せてください。
 
 ## メタデータとBoxDecode
 

@@ -162,7 +162,7 @@ void validate_raw_boxes(const std::vector<uint8_t>& bytes, const cv::Mat& image,
 
 simaai::neat::Sample make_bgr_ev74_sample(const cv::Mat& frame) {
   return simaai::neat::Sample::from_image(frame, simaai::neat::ImageSpec::PixelFormat::BGR,
-                                          simaai::neat::TensorMemory::EV74);
+                                          simaai::neat::TensorMemory::DSP);
 }
 
 simaai::neat::Graph make_dynamic_boxdecode_graph(const simaai::neat::Model& model,

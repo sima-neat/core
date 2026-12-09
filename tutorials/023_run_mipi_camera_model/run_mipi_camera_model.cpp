@@ -93,12 +93,12 @@ neat::Model::Options model_options_for_camera(const neat::CameraInputOptions& ca
   options.preprocess.resize.mode = neat::ResizeMode::Letterbox;
   options.preprocess.resize.pad_value = 114;
   options.preprocess.preset = neat::NormalizePreset::COCO_YOLO;
-  options.advanced_execution.preprocess_target = "EV74";
+  options.advanced_execution.preprocess_target = "DSP";
   options.decode_type = decode_type;
   if (decode_type == neat::BoxDecodeType::Unspecified) {
     options.inference_terminal.mla_only = true;
   } else {
-    options.advanced_execution.postprocess_target = "EV74";
+    options.advanced_execution.postprocess_target = "DSP";
     options.score_threshold = 0.25f;
     options.nms_iou_threshold = 0.45f;
     options.top_k = 100;
@@ -161,9 +161,9 @@ int main(int argc, char** argv) {
     route.upstream_name = camera.buffer_name;
     route.buffer_name = camera.buffer_name;
     route.name_suffix = "_camera0";
-    route.advanced_execution.preprocess_target = "EV74";
+    route.advanced_execution.preprocess_target = "DSP";
     if (decode_type != neat::BoxDecodeType::Unspecified) {
-      route.advanced_execution.postprocess_target = "EV74";
+      route.advanced_execution.postprocess_target = "DSP";
     }
     // END STEP
 

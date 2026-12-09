@@ -19,6 +19,21 @@ Core 規劃儲存空間；Scheduler 透過 Runner 準備緩衝池。Runner 管�
 
 ## 放置
 
+`TensorMemory`（`Memory`）在建立張量時指定儲存位置，例如 `Memory::Auto`。現有張量的 `tensor.device.type` 會以 `DeviceType` 值回報實際位置。
+
+以下名稱自 0.7 起已淘汰，將在未來版本移除。
+
+| 淘汰的名稱 | 改用 |
+| --- | --- |
+| `TensorMemory::EV74` | `TensorMemory::DSP` |
+| `TensorMemory::A65` | `TensorMemory::CPU` |
+| `DeviceType::SIMA_CVU` | `DeviceType::DSP` |
+| `DeviceType::SIMA_MLA` | `DeviceType::MLA` |
+| `DeviceType::SIMA_APU` | `DeviceType::CPU` |
+| `tensor.cvu()` | `tensor.dsp()` |
+| `SimaKernelTarget::A65` | `SimaKernelTarget::CPU` |
+| `SimaKernelTarget::EV74` | `SimaKernelTarget::DSP` |
+
 Core 選擇路由並解析執行端，編譯已檢查配方、解析載體與擁有權，再依存取與生命週期證據配置。階段佈局與發布資訊只確定一次。
 
 - 任何 EV74 存取都需要 CMA。

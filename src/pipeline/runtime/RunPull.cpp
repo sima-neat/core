@@ -159,13 +159,16 @@ PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
       return PullStatus::Timeout;
     }
 
+    const auto delivery = core.graph_sink_delivery(node_id);
     std::string loan_error;
-    if (attach_public_holder_loan_or_error(core, queued->sample, &loan_error)) {
+    // The queued sample keeps the producer buffer alive during an owned copy.
+    if (delivery == runtime::GraphSinkQueue::Delivery::Owned ||
+        attach_public_holder_loan_or_error(core, queued->sample, &loan_error)) {
       clear_graph_output_loan_stall(core, node_id);
       out = std::move(queued->sample);
       (void)core.graph_release_sink_restore_reservation(node_id);
       try {
-        core.graph_finish_sink_pull(out);
+        core.graph_finish_sink_pull(out, delivery);
       } catch (const std::exception& e) {
         out = Sample{};
         pipeline_internal::error_util::set_pull_error(err, error_codes::kRuntimePull,
@@ -491,6 +494,10 @@ std::string default_output_name(const runtime::RunCore& core) {
 
 } // namespace
 
+std::optional<SourceEvent> Run::poll_source_event() {
+  return core_ && core_->source_events ? core_->source_events->pop() : std::nullopt;
+}
+
 PullStatus Run::pull(int timeout_ms, Sample& out, PullError* err) {
   if (!core_) {
     pipeline_internal::error_util::set_pull_error(err, error_codes::kRuntimePull,
@@ -519,7 +526,7 @@ bool runtime::RunCore::attach_public_output_loan(Sample& sample, std::string* er
 }
 
 PullStatus runtime::RunCore::pull(int timeout_ms, Sample& out, PullError* err,
-                                  bool acquire_output_loan) {
+                                  bool acquire_output_loan, bool defer_source_stop) {
   const auto pull_started_at = std::chrono::steady_clock::now();
   pipeline_internal::error_util::set_pull_error(err, "", "");
   const auto set_terminal_error = [&](const std::string& code, const std::string& message) {
@@ -782,6 +789,14 @@ PullStatus runtime::RunCore::pull(int timeout_ms, Sample& out, PullError* err,
   }
 
   const bool is_done = done();
+  const bool source_eos =
+      is_done && !st->pipeline.supports_push && st->pipeline.stream.reached_eos();
+  auto& close_detail = st->pipeline.source_close_detail;
+  if (source_eos && !close_detail)
+    close_detail = st->pipeline.stream.source_close_detail();
+  const bool source_disconnected = close_detail.has_value();
+  if (source_disconnected && err)
+    *err = *close_detail;
   lock.unlock();
 
   const std::string late_err = last_error();
@@ -790,7 +805,11 @@ PullStatus runtime::RunCore::pull(int timeout_ms, Sample& out, PullError* err,
   }
 
   if (is_done) {
-    if (!st->pipeline.supports_push && st->pipeline.stream.reached_eos()) {
+    if (source_disconnected) {
+      // A graph transport publishes this closure before stopping its child.
+      if (defer_source_stop)
+        return PullStatus::Closed;
+    } else if (source_eos) {
       set_terminal_error(error_codes::kSourceEnded,
                          "Run::pull: input source reached end of stream");
     } else {

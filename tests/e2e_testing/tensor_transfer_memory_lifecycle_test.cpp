@@ -89,7 +89,7 @@ Tensor transfer(std::size_t bytes, bool dms, unsigned char pattern) {
     check(write.data && write.size_bytes >= bytes, "cannot map CPU fixture");
     std::memset(write.data, pattern, bytes);
   }
-  return dms ? cpu.mla(true) : cpu.cvu();
+  return dms ? cpu.mla(true) : cpu.dsp();
 }
 
 void verify(const Tensor& tensor, unsigned char pattern) {

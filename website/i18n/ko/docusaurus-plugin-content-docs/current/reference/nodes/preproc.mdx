@@ -200,7 +200,7 @@ opt.preprocess.resize.placement = pyneat.LetterboxPlacement.TopLeft
 
 | 옵션 | 의미 |
 | --- | --- |
-| `opt.preprocess.color_convert.input_format` | 소스 형식 힌트: `RGB`, `BGR`, `GRAY8`, `NV12`, `NV16`, `I420` 또는 `Auto`. |
+| `opt.preprocess.color_convert.input_format` | 소스 형식 힌트: `RGB`, `BGR`, `GRAY8`, `NV12`, `NV16`, `I420`, `YUYV` 또는 `Auto`. `YUYV` 프레임에는 카메라의 색 정보를 `PreprocOptions::input_color`에 설정해야 합니다. [USB 카메라 사용하기](/develop-apps/advanced-concepts/usb-camera-input#run-a-model-on-yuyv-frames)를 참조하세요. |
 | `opt.preprocess.color_convert.output_format` | 모델 입력 색 공간으로, 일반적으로 `RGB`, `BGR` 또는 `GRAY8`을 사용합니다. |
 | `opt.preprocess.normalize.has_explicit_stats` | 평균과 표준 편차를 지정할 때 `true`로 설정합니다. 프리셋으로 지정할 수도 있습니다. 정규화를 생략해도 Core는 MPK 양자화를 적용합니다. |
 | `opt.preprocess.normalize.mean` | 채널별 평균. 모델 학습 시 사용된 전처리 방식과 일치시켜야 합니다. |
@@ -274,8 +274,10 @@ roi_tensors = pyneat.stages.preproc(
 | 변환 컨트롤은 | `normalize`, `aspect_ratio`, `tessellate`, `dynamic_input_dims`, `channel_mean`, `channel_stddev`를 포함합니다. |
 | 형식은 | `input_img_type`, `output_img_type`, `output_dtype`, `scaling_type`, `padding_type`, `pad_value` 입니다. |
 | 양자화 | `q_zp`, `q_scale` |
-| 런타임 연결: | 그래프 이름: `graph_name`, 노드 이름: `node_name`, 요소 이름: `element_name`, CPU: `cpu`, 다음 CPU: `next_cpu`, 상위 이름: `upstream_name`, 그래프 입력 이름: `graph_input_name` |
+| 런타임 연결: | 그래프 이름: `graph_name`, 노드 이름: `node_name`, 요소 이름: `element_name`, CPU: `cpu`, 상위 이름: `upstream_name`, 그래프 입력 이름: `graph_input_name` |
 | 고급 버퍼 제어 | `single_output_handoff`, `num_buffers`, `num_buffers_model`, `num_buffers_locked`, `model_managed_contract` |
+
+PyNeat에서 `PreprocOptions.next_cpu` 설정은 0.7에서 사용 중단 예정입니다. Core가 출력 메모리를 결정할 수 있도록 이 필드를 설정하지 마세요.
 
 ## 메타데이터 및 BoxDecode
 

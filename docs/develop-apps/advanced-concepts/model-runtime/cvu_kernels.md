@@ -1,19 +1,19 @@
 ---
-title: CVU kernels and graphs catalog
-description: What the framework's CVU-side kernels do, and how preprocess / postprocess graphs are composed from them.
+title: DSP kernels and graphs catalog
+description: DSP preprocessing and tensor transforms before and after MLA inference.
 sidebar_position: 3
 slug: /develop-apps/advanced-concepts/cvu_kernels
 ---
 
-# CVU kernels and graphs catalog
+# DSP kernels and graphs catalog
 
-The framework ships a small catalog of CVU (EV74) kernels that combine into the preprocess and postprocess graphs the planner picks for each model. This page describes the kernels and the graph families that compose them.
+Neat uses DSP (EV74) kernels for image preprocessing and tensor transforms around MLA inference. The model contract determines which stages the planner builds.
 
 ## Kernel families
 
 ### Preprocess kernels
 
-Run on the EV74 between input and the MLA. The standard family:
+The fused `Preproc` node runs on the DSP before MLA inference. Image preprocessing can include these operations.
 
 - **Resize** — bilinear / nearest scaling, with optional letterbox or center-crop.
 - **Color convert** — RGB ↔ BGR, NV12 → RGB, I420 → RGB, GRAY8 ↔ packed.
@@ -39,15 +39,11 @@ Combinations the planner picks when a model's contract demands the boundary kern
 
 ### Generic Preproc
 
-Generic Preproc fuses configured resize, color conversion, and normalization with the tensor operations needed to match the MLA input contract.
-
-### BoxDecode
-
-A postprocess kernel that fuses NMS / decode for detection models. Produces `DetectionMeta` on the output sample. See [`BoxDecodeType.h`](/reference/cppapi/files/include-pipeline-boxdecodetype-h).
+Use the model's `preprocess` options to configure the supported transforms in the fused DSP stage. See the [Preproc node](/reference/nodes/preproc) for the available options.
 
 ## How graphs compose
 
-The four `PreprocessGraphFamily` values map to four kernel chains:
+The four [`PreprocessGraphFamily`](/reference/cppapi/files/include-model-preprocessplan-h) values map to four kernel chains:
 
 | Graph family | Chain (input → MLA) |
 |--------------|---------------------|
@@ -60,21 +56,6 @@ The dual on the output side — `Postproc` / `Detess` / `DetessDequant` / pass-t
 
 See [the dtype contract](/develop-apps/advanced-concepts/dtype_contract) for why these four families exist.
 
-## Kernel naming convention
+### BoxDecode
 
-Inside the framework, kernels are referenced by stable string names that show up in `RoutePlanner`
-decisions and `MeasureReport` plugin/kernel timing rows:
-
-- `cvu/preproc/<variant>` — preprocess kernels.
-- `cvu/quant/<dtype>` — quant variants.
-- `cvu/tess/<geometry>` — tess variants.
-- `cvu/postproc/box_decode_<type>` — BoxDecode variants.
-
-The exact catalog is in `core/src/pipeline/internal/sima/` (the framework's reach-through layer).
-
-## Further reading
-
-- "CVU kernels and graphs catalog" — §86, §87 of the design deep dive.
-- "Tessellation, quant, cast" — §17 of the design deep dive.
-- [`PreprocessGraphFamily`](/reference/cppapi/files/include-model-preprocessplan-h) — the four-corner enum.
-- [`BoxDecodeType.h`](/reference/cppapi/files/include-pipeline-boxdecodetype-h) — postprocess box decode.
+BoxDecode runs on the CPU after MLA inference and returns a decoded tensor. See [BoxDecode decode types](/reference/boxdecode_decode_types) for the output layouts.

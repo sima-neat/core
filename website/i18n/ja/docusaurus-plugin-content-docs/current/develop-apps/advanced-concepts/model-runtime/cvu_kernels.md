@@ -1,19 +1,19 @@
 ---
-title: "CVUカーネルとグラフのカタログ"
-description: "フレームワークのCVU側のカーネルが何を行い、それらからグラフの前処理／後処理がどのように構成されるのか。"
+title: "DSP カーネルとグラフのカタログ"
+description: "MLA 推論の前後で行う DSP 前処理とテンソル変換。"
 sidebar_position: 3
 slug: /develop-apps/advanced-concepts/cvu_kernels
 ---
 
-# CVUカーネルとグラフのカタログ
+# DSP カーネルとグラフのカタログ
 
-このフレームワークには、CVU（EV74）カーネルの小さなカタログが含まれており、これらは、プランナーが各モデルに対して選択する前処理および後処理グラフに組み込まれます。このページでは、カーネルと、それらを構成するグラフファミリーについて説明します。
+Neat は、画像の前処理や MLA 推論の前後で行うテンソル変換に DSP（EV74）カーネルを使用します。プランナーはモデルのコントラクトに従ってステージを構築します。
 
 ## カーネルファミリー
 
 ### 前処理カーネル
 
-入力とMLAの間で実行されます。標準ファミリー：
+融合ノード `Preproc` は MLA 推論の前に DSP で実行されます。画像の前処理には、次の操作が含まれます。
 
 - **Resize** — バイリニア/ニアレストスケーリング。オプションでレターボックスまたはセンタークロップを使用。
 - **色変換** — RGB ↔ BGR、NV12 → RGB、I420 → RGB、GRAY8 ↔ パック。
@@ -39,15 +39,11 @@ MLA境界を越えてFP32 / BF16 / INT8をブリッジします。
 
 ### ジェネリック前処理
 
-汎用前処理は、設定されたリサイズ、色変換、正規化と、MLA の入力コントラクトに合わせるために必要なテンソル演算を融合します。
-
-### BoxDecode
-
-検出モデルのNMS / デコードを融合する後処理カーネル。出力サンプルに`DetectionMeta`を生成します。[`BoxDecodeType.h`](/reference/cppapi/files/include-pipeline-boxdecodetype-h)を参照してください。
+モデルの `preprocess` オプションで、融合 DSP ステージがサポートする変換を設定します。使用できるオプションは [Preproc ノード](/reference/nodes/preproc)を参照してください。
 
 ## グラフの構成方法
 
-4つの`PreprocessGraphFamily`の値は、4つのカーネルチェーンに対応します。
+4つの[`PreprocessGraphFamily`](/reference/cppapi/files/include-model-preprocessplan-h)の値は、4つのカーネルチェーンに対応します。
 
 | グラフファミリー | チェーン（入力→MLA） |
 |--------------|---------------------|
@@ -60,22 +56,6 @@ MLA境界を越えてFP32 / BF16 / INT8をブリッジします。
 
 これらの4つのファミリーが存在する理由については、[dtype の契約](/develop-apps/advanced-concepts/dtype_contract)を参照してください。
 
-## カーネルの命名規則
+### BoxDecode
 
-フレームワーク内では、カーネルは安定した文字列名で参照され、これらの名前は`RoutePlanner`の決定と`MeasureReport`プラグイン/カーネルのタイミング行に表示されます。
-
-- `cvu/preproc/<variant>` — 前処理カーネル。
-- `cvu/quant/<dtype>` — 量子化バリアント。
-- `cvu/tess/<geometry>` — テッセレーションバリアント。
-- `cvu/postproc/box_decode_<type>` — BoxDecodeバリアント。
-
-正確なカタログは、`core/src/pipeline/internal/sima/`（フレームワークのreach-throughレイヤー）にあります。
-
-## 詳細
-
-このドキュメントでは、CVUカーネルとグラフのカタログについて説明しました。
-
-- 「CVUカーネルとグラフのカタログ」— デザインの詳細な解説の第86節、第87節。
-- 「テッセレーション、量子化、キャスト」— デザインの詳細な解説の第17節。
-- [`PreprocessGraphFamily`](/reference/cppapi/files/include-model-preprocessplan-h) — 4つのコーナーを持つ列挙型。
-- [`BoxDecodeType.h`](/reference/cppapi/files/include-pipeline-boxdecodetype-h) — 後処理によるボックスのデコード。
+BoxDecode は MLA 推論の後に CPU で実行され、デコード済みのテンソルを返します。出力レイアウトは [BoxDecode のデコードタイプ](/reference/boxdecode_decode_types)を参照してください。

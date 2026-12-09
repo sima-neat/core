@@ -147,7 +147,7 @@ int main(int argc, char** argv) {
     graph.add(nodes::Output());
 
     auto make_sample = [&]() {
-      return Sample{Sample::from_image(image, ImageSpec::PixelFormat::BGR, TensorMemory::EV74)};
+      return Sample{Sample::from_image(image, ImageSpec::PixelFormat::BGR, TensorMemory::DSP)};
     };
 
     const auto startup_t0 = sima_perf::Clock::now();
