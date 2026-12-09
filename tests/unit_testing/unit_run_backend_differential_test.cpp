@@ -1165,6 +1165,39 @@ std::string seed_capacity(sima_test::Reference& ref) {
       }
     }
   }
+  // The same wider frame into an Input that DECLARES its shape (InputOptions::shape): not a
+  // capacity but a shape refusal on both backends (InputStreamUtil.cpp, validate_declared_shape:
+  // "axis 1 ... is not the declared size", misconfig.input_shape).
+  {
+    InputOptions shaped;
+    shaped.memory_policy = InputMemoryPolicy::SystemMemory;
+    shaped.shape = {48, 64, 3};
+    shaped.dtype = TensorDType::UInt8;
+    Graph declared;
+    declared.add(nodes::Input("in", shaped));
+    declared.add(nodes::Output());
+    std::string code = "(build refused)", message;
+    try {
+      Run shaped_run = declared.build();
+      code = "(accepted)";
+      try {
+        (void)shaped_run.push(TensorList{oversized[0].frame});
+      } catch (const NeatError& e) {
+        code = e.report().error_code;
+        message = e.what();
+      }
+      shaped_run.stop();
+    } catch (const NeatError& e) {
+      message = e.what();
+    }
+    const std::string key = "seed-capacity/declared-shape/wide/push";
+    std::cout << "  " << key << ": " << code << "\n";
+    ref.equal(key + "/code", code);
+    ref.note(key + "/message", message);
+    if (code != error_codes::kInputShape) {
+      return key + ": " + code + " where " + error_codes::kInputShape + " is expected";
+    }
+  }
   const Tensor valid = make_color_tensor(64, 48, ImageSpec::PixelFormat::RGB, 0x5C);
   if (!run.push(TensorList{valid})) {
     return "seed-capacity: the Run refused a valid frame after the capacity refusals";

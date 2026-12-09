@@ -364,6 +364,11 @@ public:
           const std::vector<std::uint32_t>& fetch_ops);
     ~Bound();
     DataflowInputBinding binding;
+    // The Run's stream options with the capacity the binding gives a leaf whose Input declares no
+    // shape (its seed's or first push's size, or InputOptions::max_*): what a push is checked
+    // against before anything is queued, as GStreamer's push checks a frame against its
+    // seed-completed ingress after #1677 (RunPush.cpp, validate_public_input). Fixed at bind.
+    InputStreamOptions capacity;
     df::Session session;
     df::FeedRef feed;
     std::vector<df::FetchRef> fetches;
@@ -765,6 +770,11 @@ inline DataflowPushOutcome DataflowInputPort::push(const DataflowPushItem& pushe
   } else {
     const Tensor& tensor = item.front();
     if (!known) {
+      if (declared.shape.empty()) {
+        // A frame wider, taller or deeper than the bound capacity: GStreamer's
+        // misconfig.input_capacity and text (InputStreamUtil.cpp, validate_public_geometry).
+        validate_public_input(tensor, declared, b->capacity, where);
+      }
       if (const std::string why = dataflow_binding_mismatch(b->binding, tensor); !why.empty()) {
         dataflow_codec::throw_input_shape(std::string(where) + ": " + why);
       }

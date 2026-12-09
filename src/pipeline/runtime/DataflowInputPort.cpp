@@ -306,6 +306,43 @@ DataflowInputPort::Bound* DataflowInputPort::bind_first(std::span<const Tensor> 
   return bind_locked(std::move(*binding), where, /*at_build=*/false);
 }
 
+namespace {
+// The stream options a push of a bound leaf is checked against: the Run's, with each capacity
+// the Run does not state (shape_limits max_width, max_height, max_depth) taken from the binding's
+// bound (the seed's or the first push's size for an Input that declares none, InputOptions::max_*
+// otherwise), read with GStreamer's axis rule (tensor_compat_dims_from_shape). A record keeps the
+// Run's.
+InputStreamOptions dataflow_bound_capacity(const InputStreamOptions& run,
+                                           const DataflowInputBinding& binding) {
+  InputStreamOptions out = run;
+  const auto* spec = std::get_if<df::TensorSpec>(&binding.spec.payload);
+  if (binding.is_record() || !spec) {
+    return out;
+  }
+  TensorCompatDims dims;
+  if (binding.planes != DataflowInputBinding::Planes::None) {
+    dims.height = static_cast<int>(spec->shape.dims[0].max);
+    dims.width = static_cast<int>(spec->shape.dims[1].max);
+  } else {
+    std::vector<std::int64_t> bound(spec->shape.rank);
+    for (std::size_t i = 0; i < spec->shape.rank; ++i) {
+      bound[i] = spec->shape.dims[i].max;
+    }
+    dims = tensor_compat_dims_from_shape(bound, binding.layout);
+  }
+  auto& limits = out.shape_limits;
+  const auto fill = [](int& limit, int bound) {
+    if (limit <= 0 && bound > 0) {
+      limit = bound;
+    }
+  };
+  fill(limits.max_width, dims.width);
+  fill(limits.max_height, dims.height);
+  fill(limits.max_depth, dims.depth);
+  return out;
+}
+} // namespace
+
 DataflowInputPort::Bound* DataflowInputPort::bind_locked(DataflowInputBinding binding,
                                                          const char* where, bool at_build) {
   const BindSite site{where, at_build ? pipeline_internal::DataflowErrorSite::Build
@@ -325,6 +362,7 @@ DataflowInputPort::Bound* DataflowInputPort::bind_locked(DataflowInputBinding bi
   auto b = std::make_unique<Bound>(std::move(binding), std::get<df::Session>(std::move(session)),
                                    net.feed, net.fetches);
   b->plan = std::move(plan);
+  b->capacity = dataflow_bound_capacity(run_.stream_options, b->binding);
   if (!b->binding.is_record()) {
     b->slot_bytes = df::slot_bytes(b->binding.spec);
     b->wrap_mask = df::slot_alignment(b->binding.spec) - 1U;
