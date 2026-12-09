@@ -192,7 +192,7 @@ pyneat.stages.preproc(
 | `opt.preprocess.resize.enable` を |、`Auto`、`On`、または `Off` に設定します。`Auto` を選択すると、プランナーがリサイズが必要かどうかを推測します。|
 | `opt.preprocess.resize.width` / `height` | は、ターゲットモデルへの入力サイズです。`0` は、可能な場合はモデルの定義から推測することを意味します。|
 | `opt.preprocess.resize.mode` | `ResizeMode::Stretch`, `ResizeMode::Letterbox`または `ResizeMode::Crop`. デフォルト：`ResizeMode::Letterbox`。|
-| `opt.preprocess.resize.pad_value` | レターボックスの塗りつぶし値。モデルではデフォルトが `114`、単独の `PreprocOptions` では `0` です。黒のパディングでキャリブレーションされたモデルでは、`preprocess.preset` を設定せずに `pad_value = 0` を設定してください。`COCO_YOLO` プリセットは常に `114` を使用します。|
+| `opt.preprocess.resize.pad_value` | レターボックスの塗りつぶし値。モデルではデフォルトが `114`、単独の `PreprocOptions` では `0` です。黒のパディングでキャリブレーションされたモデルでは、プリセットを設定せずに `pad_value = 0` を設定してください。`COCO_YOLO` プリセットは常に `114` を使用します。|
 | `opt.preprocess.resize.placement` | レターボックスの配置：`LetterboxPlacement::Center`（デフォルト）または `LetterboxPlacement::TopLeft`。`ResizeMode::Letterbox` の場合にのみ有効です。 |
 | `opt.preprocess.resize.scaling_type` |：補間方式のトークン。サポートされているトークンには、`BILINEAR`、`NEAREST_NEIGHBOUR`、`BICUBIC`、`INTERAREA`、および`NO_SCALING`が含まれます。`NEAREST_NEIGHBOR`と`INTER_AREA`は、許容される別名です。デフォルト：`BILINEAR`。|
 
