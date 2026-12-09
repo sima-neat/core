@@ -1333,6 +1333,9 @@ PyNeat と PyNeatPCIe の状態には、検出した各インストールのバ�
 
 JSON の各 Python エントリーに `installations` 配列が追加されます。各レコードには `version`、`environment`、`path`（パッケージディレクトリ）が含まれます。仮想環境の外では `environment` は `null` です。インストール済みバージョンが異なる場合、要約の `version` は `null` になります。複数のインストールがあるだけでは `error` は設定されません。同じインストールを指すシンボリックリンクのパスは一度だけ表示されます。
 
+### 非圧縮USBキャプチャーの明示的な選択
+
+`UsbCameraFormat::YUYV` は V4L2 ソースから別の非圧縮キャプチャー経路を使用し、デコーダーは動作しません。グラフは YUY2 フレームをパックされた UInt8 HWC2 テンソルとして運び、そのレイアウトと色メタデータを保持するため、Model Preproc と H.264 ビューアーはカメラがネゴシエートした色を受け取ります。設定と制限は [USBカメラを使う](/develop-apps/advanced-concepts/usb-camera-input) を参照してください。
 
 ## クロップ形状の所有権 {#crop-geometry-ownership}
 
