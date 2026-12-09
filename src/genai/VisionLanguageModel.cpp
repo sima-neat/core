@@ -1,13 +1,19 @@
 #include "genai/VisionLanguageModel.h"
 #include "genai/GenAIInternal.h"
 #include "genai/internal/ModelOperations.h"
+#include "genai/internal/PcmWav.h"
+#include "pipeline/TensorAudio.h"
 
 #include <sima_lmm/Chat.hpp>
 #include <sima_lmm/ReasoningParser.hpp>
 #include <sima_lmm/ToolCallParser.hpp>
 #include <sima_lmm/VisionLanguageModel.hpp>
 
+#include <glib.h>
+
 #include <atomic>
+#include <bit>
+#include <sstream>
 #include <limits>
 #include <mutex>
 #include <stop_token>
@@ -61,7 +67,7 @@ Json make_llima_message(const ChatMessage& message, const Json& content) {
   Json out;
   out["role"] = message.role;
   if (message.role == "assistant" && !message.tool_calls.empty()) {
-    out["content"] = message.content.empty() ? Json(nullptr) : Json(message.content);
+    out["content"] = content == "" ? Json(nullptr) : content;
     out["tool_calls"] = message.tool_calls;
   } else {
     out["content"] = content;
@@ -75,14 +81,52 @@ Json make_llima_message(const ChatMessage& message, const Json& content) {
   return out;
 }
 
-// The chat template needs image placeholders. Pixels and encoded images travel separately.
-Json message_content(const ChatMessage& message, std::size_t image_count) {
-  if (!image_count)
+// LLiMa accepts encoded audio in memory. Preserve the tensor's float32 samples in a WAV.
+EncodedAudio encode_pcm(const Tensor& tensor) {
+  const auto pcm = tensor_to_pcm_audio(tensor);
+  if (pcm.samples.size() > (UINT32_MAX - 36) / sizeof(float))
+    throw std::length_error("Audio tensor exceeds the WAV container size");
+  const auto bytes = static_cast<uint32_t>(pcm.samples.size() * sizeof(float));
+  std::ostringstream wav;
+  internal::write_float_wav_header(wav, pcm.sample_rate, bytes);
+  static_assert(std::endian::native == std::endian::little);
+  wav.write(reinterpret_cast<const char*>(pcm.samples.data()), bytes);
+  const auto buffer = wav.view();
+  std::unique_ptr<gchar, decltype(&g_free)> encoded(
+      g_base64_encode(reinterpret_cast<const guchar*>(buffer.data()), buffer.size()), g_free);
+  return {encoded.get(), "wav"};
+}
+
+Json message_content(const ChatMessage& message, std::size_t image_count,
+                     std::vector<llima::ImageInput>& images) {
+  if (!image_count && message.parts.empty())
     return message.content;
   auto content = Json::array();
+  const Json image_placeholder = {{"type", "image"}, {"image", ""}};
   for (std::size_t i = 0; i < image_count; ++i)
-    content.push_back({{"type", "image"}, {"image", ""}});
-  content.push_back({{"type", "text"}, {"text", message.content}});
+    content.push_back(image_placeholder);
+  auto append_audio = [&](const EncodedAudio& audio) {
+    content.push_back(
+        {{"type", "audio"}, {"audio", {{"data", audio.data}, {"format", audio.format}}}});
+  };
+  for (const auto& part : message.parts) {
+    if (const auto* text = std::get_if<std::string>(&part)) {
+      content.push_back({{"type", "text"}, {"text", *text}});
+    } else if (const auto* tensor = std::get_if<Tensor>(&part)) {
+      if (tensor->semantic.audio) {
+        append_audio(encode_pcm(*tensor));
+      } else {
+        images.emplace_back(require_genai_rgb_image_tensor(*tensor));
+        content.push_back(image_placeholder);
+      }
+    } else if (const auto* path = std::get_if<std::filesystem::path>(&part)) {
+      content.push_back({{"type", "audio"}, {"audio", path->string()}});
+    } else {
+      append_audio(std::get<EncodedAudio>(part));
+    }
+  }
+  if (message.parts.empty())
+    content.push_back({{"type", "text"}, {"text", message.content}});
   return content;
 }
 
@@ -143,6 +187,7 @@ struct VisionLanguageModel::Impl {
     options.reject_oversized_prompt = true;
     options.cache_id = request.cache_id;
 
+    internal::validate_chat_media(request, info.accepts_image, runtime->supports_audio());
     auto chat = runtime->create_chat();
     chat.set_enable_thinking(request.enable_thinking);
     chat.set_reasoning_effort(request.reasoning_effort);
@@ -152,9 +197,6 @@ struct VisionLanguageModel::Impl {
     auto messages = Json::array();
     std::vector<llima::ImageInput> images;
     for (const auto& message : internal::build_text_messages(request)) {
-      if ((!message.images.empty() || message.use_cached_images) && !info.accepts_image)
-        throw std::runtime_error(
-            "GenerationRequest uses images, but this model does not accept images");
       if (message.use_cached_images) {
         if (cached_images.empty())
           throw std::runtime_error("GenerationRequest requested cached images but none are cached");
@@ -163,7 +205,7 @@ struct VisionLanguageModel::Impl {
       for (const auto& tensor : message.images.tensors())
         images.emplace_back(require_genai_rgb_image_tensor(tensor));
       const auto count = message.use_cached_images ? cached_images.size() : message.images.size();
-      messages.push_back(make_llima_message(message, message_content(message, count)));
+      messages.push_back(make_llima_message(message, message_content(message, count, images)));
     }
     chat.set_messages(std::move(messages));
     options.images = images;
@@ -257,6 +299,10 @@ VisionLanguageModel::~VisionLanguageModel() = default;
 VisionLanguageModel::VisionLanguageModel(VisionLanguageModel&&) noexcept = default;
 
 VisionLanguageModel& VisionLanguageModel::operator=(VisionLanguageModel&&) noexcept = default;
+
+bool VisionLanguageModel::accepts_audio() const {
+  return impl_->runtime->supports_audio();
+}
 
 bool VisionLanguageModel::accepts_image() const {
   return impl_->info.accepts_image;

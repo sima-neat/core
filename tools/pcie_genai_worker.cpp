@@ -121,10 +121,11 @@ int main(int argc, char** argv) {
             local::internal::provider_model_context(target_root, target_files, draft_files));
         {
           std::lock_guard lock(mutex);
-          capabilities = {{"task", model.accepts_audio() ? "asr" : "vision_language"},
-                          {"text", model.accepts_text()},
-                          {"image", model.accepts_image()},
-                          {"audio", model.accepts_audio()}};
+          capabilities = {
+              {"task", model.task() == local::GenAITask::ASR ? "asr" : "vision_language"},
+              {"text", model.accepts_text()},
+              {"image", model.accepts_image()},
+              {"audio", model.accepts_audio()}};
         }
         while (!stop) {
           wire::Json job;

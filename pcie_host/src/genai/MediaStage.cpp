@@ -1,5 +1,6 @@
 #include "genai/MediaStage.h"
 #include "Protocol.h"
+#include "genai/internal/PcmWav.h"
 #include <cstring>
 #include <fstream>
 #include <sys/stat.h>
@@ -7,10 +8,6 @@
 namespace simaai::neat::pcie::genai::internal {
 namespace {
 constexpr std::size_t max_bytes = 256 * 1024 * 1024;
-void le(std::ostream& out, uint32_t value, unsigned bytes) {
-  for (unsigned i = 0; i < bytes; ++i)
-    out.put(static_cast<char>(value >> (8 * i)));
-}
 } // namespace
 MediaStage::MediaStage(const ConnectionOptions& options, const std::string& session,
                        uint64_t request)
@@ -79,18 +76,7 @@ Json MediaStage::tensor(const Tensor& t, bool audio, uint32_t rate) {
     const uint32_t bytes = static_cast<uint32_t>(t.shape[0] * 4);
     if (rate > 384000)
       throw std::invalid_argument("Audio sample rate too large");
-    out.write("RIFF", 4);
-    le(out, 36 + bytes, 4);
-    out.write("WAVEfmt ", 8);
-    le(out, 16, 4);
-    le(out, 3, 2);
-    le(out, 1, 2);
-    le(out, rate, 4);
-    le(out, rate * 4, 4);
-    le(out, 4, 2);
-    le(out, 32, 2);
-    out.write("data", 4);
-    le(out, bytes, 4);
+    simaai::neat::genai::internal::write_float_wav_header(out, rate, bytes);
     if (strides[0] == item) {
       out.write(data, bytes);
     } else {

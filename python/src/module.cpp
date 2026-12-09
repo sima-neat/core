@@ -10,6 +10,7 @@
 #include <nanobind/stl/shared_ptr.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/unordered_map.h>
+#include <nanobind/stl/variant.h>
 #include <nanobind/stl/vector.h>
 #include <nanobind/make_iterator.h>
 
@@ -2304,8 +2305,14 @@ NB_MODULE(_pyneat_core, m) {
             images = genai_image_tensors_from_python(tensors);
           });
 
+  nb::class_<simaai::neat::genai::EncodedAudio>(m, "EncodedAudio")
+      .def(nb::init<>())
+      .def_rw("data", &simaai::neat::genai::EncodedAudio::data)
+      .def_rw("format", &simaai::neat::genai::EncodedAudio::format);
+
   nb::class_<simaai::neat::genai::ChatMessage>(m, "ChatMessage")
       .def(nb::init<>())
+      .def_rw("parts", &simaai::neat::genai::ChatMessage::parts)
       .def_rw("role", &simaai::neat::genai::ChatMessage::role)
       .def_rw("content", &simaai::neat::genai::ChatMessage::content)
       .def_prop_rw(
@@ -2351,8 +2358,10 @@ NB_MODULE(_pyneat_core, m) {
             request.images = genai_image_tensors_from_python(images);
           })
       .def_rw("use_cached_images", &simaai::neat::genai::GenerationRequest::use_cached_images)
-      .def_rw("audio", &simaai::neat::genai::GenerationRequest::audio)
-      .def_rw("audio_file", &simaai::neat::genai::GenerationRequest::audio_file)
+      .def_rw("audio", &simaai::neat::genai::GenerationRequest::audio,
+              nb::for_setter(nb::arg("audio").none()))
+      .def_rw("audio_file", &simaai::neat::genai::GenerationRequest::audio_file,
+              nb::for_setter(nb::arg("audio_file").none()))
       .def_rw("language", &simaai::neat::genai::GenerationRequest::language)
       .def_rw("asr_task", &simaai::neat::genai::GenerationRequest::asr_task)
       .def_rw("max_new_tokens", &simaai::neat::genai::GenerationRequest::max_new_tokens)
@@ -2438,6 +2447,7 @@ NB_MODULE(_pyneat_core, m) {
       .def(nb::init<std::filesystem::path>(), "model_dir"_a)
       .def(nb::init<std::filesystem::path, simaai::neat::genai::GenAIModelOptions>(), "model_dir"_a,
            "options"_a)
+      .def("accepts_audio", &simaai::neat::genai::VisionLanguageModel::accepts_audio)
       .def("accepts_image", &simaai::neat::genai::VisionLanguageModel::accepts_image)
       .def("model_id", &simaai::neat::genai::VisionLanguageModel::model_id)
       .def("set_lora", &simaai::neat::genai::VisionLanguageModel::set_lora, "adapter_name"_a,
@@ -2543,6 +2553,7 @@ NB_MODULE(_pyneat_core, m) {
   genai_mod.attr("CacheCapacityError") = m.attr("CacheCapacityError");
   genai_mod.attr("GenAIModelOptions") = m.attr("GenAIModelOptions");
   genai_mod.attr("ImageList") = m.attr("ImageList");
+  genai_mod.attr("EncodedAudio") = m.attr("EncodedAudio");
   genai_mod.attr("ChatMessage") = m.attr("ChatMessage");
   genai_mod.attr("GenerationMetrics") = m.attr("GenerationMetrics");
   genai_mod.attr("GenerationRequest") = m.attr("GenerationRequest");

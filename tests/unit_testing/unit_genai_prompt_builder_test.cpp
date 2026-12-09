@@ -77,6 +77,21 @@ RUN_TEST(
       require(empty_prompt_messages[0].role == "user", "empty prompt role mismatch");
       require(empty_prompt_messages[0].content.empty(), "empty prompt content should be preserved");
 
+      GenerationRequest with_audio;
+      with_audio.prompt = "Transcribe.";
+      with_audio.audio_file = "speech.wav";
+      const auto parts = internal::build_text_messages(with_audio).back().parts;
+      require(parts.size() == 2 && std::get<std::filesystem::path>(parts[0]) == "speech.wav" &&
+                  std::get<std::string>(parts[1]) == "Transcribe.",
+              "prompt audio must precede the user instruction");
+      with_audio.audio = simaai::neat::Tensor{};
+      require_throws_contains([&] { internal::build_text_messages(with_audio); }, "either audio");
+      GenerationRequest ambiguous;
+      ambiguous.messages.push_back(
+          ChatMessage{.role = "user", .content = "One", .parts = {std::string{"Two"}}});
+      require_throws_contains([&] { internal::build_text_messages(ambiguous); },
+                              "ChatMessage.parts");
+
       GenerationRequest message_with_top_level_images;
       message_with_top_level_images.messages.push_back(
           ChatMessage{.role = "user", .content = "hello"});

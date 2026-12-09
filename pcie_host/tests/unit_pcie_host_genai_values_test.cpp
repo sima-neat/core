@@ -209,6 +209,8 @@ int main(int argc, char** argv) {
       connection.media_directory = directory.path;
       connection.startup_timeout_ms = 2000;
       g::GenAIModel model(model_path.string(), connection);
+      require(model.accepts_audio() && model.task() == g::GenAITask::VisionLanguage,
+              "Audio-capable chat models keep their vision-language task");
       g::GenerationRequest request;
       request.prompt = "hello";
       const auto started = std::chrono::steady_clock::now();

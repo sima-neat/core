@@ -21,6 +21,7 @@
 #include <stdexcept>
 #include <stop_token>
 #include <string>
+#include <variant>
 #include <vector>
 
 #if defined(SIMA_WITH_OPENCV)
@@ -82,6 +83,15 @@ private:
   std::vector<Tensor> images_;
 };
 
+/// Base64-encoded WAV or MP3, as supplied by a chat client.
+struct EncodedAudio {
+  std::string data;
+  std::string format;
+};
+
+/// A text fragment, RGB image or PCM tensor, local audio file, or encoded audio.
+using ChatContentPart = std::variant<std::string, Tensor, std::filesystem::path, EncodedAudio>;
+
 struct ChatMessage {
   std::string role;
   std::string content;
@@ -90,6 +100,8 @@ struct ChatMessage {
   Json tool_calls = Json::array();
   std::optional<std::string> tool_call_id;
   std::optional<std::string> name;
+  /// Ordered alternative to the content and images fields for multimodal turns.
+  std::vector<ChatContentPart> parts;
 };
 
 struct GenerationRequest {
