@@ -750,7 +750,7 @@ void prebuild_complete_pipeline_segments(const std::shared_ptr<RunCore>& core, b
     // to the first push. Otherwise we synthesize a CPU/SystemMemory sample
     // from the fragment-hint-derived input_spec and commit a buffer pool
     // against it — which then mismatches the user's real first push when
-    // that push is, e.g., a device-backed Tensor (TensorMemory::EV74).
+    // that push is, e.g., a device-backed Tensor (TensorMemory::DSP).
     // Seeded builds keep their prior behavior: prebuild runs eagerly, and
     // prebuild_seeded_default_input_segment is a no-op against it.
     if (!has_seed && default_input.has_value() && default_input->segment == i) {
@@ -966,9 +966,21 @@ void build_source_pipeline_if_needed(const std::shared_ptr<RunCore>& core,
     start_opt.last_pipeline = &rt.last_pipeline;
     start_opt.push_sample_policy = PushSamplePolicy::PreserveSample;
     const std::weak_ptr<RunCore> weak_core = core;
+    const auto& labels = core->graph_execution().node_labels;
+    start_opt.source_monitor.events = core->source_events;
+    if (!rt.seg.node_ids.empty())
+      start_opt.source_monitor.label = labels.at(rt.seg.node_ids.front());
+    if (rt.seg.fused_realtime_ingress)
+      for (const auto& branch : rt.seg.fused_realtime_ingress->branches)
+        start_opt.source_monitor.branch_labels.push_back(labels.at(branch.source_node));
+    start_opt.fused_encoded_output_close = [weak_core, &rt](std::size_t branch,
+                                                            const PullError& reason) {
+      if (auto owner = weak_core.lock())
+        owner->graph_encoded_output_completed(rt, branch, &reason);
+    };
     start_opt.fused_encoded_output_dispatch =
         [weak_core](const FusedRealtimeIngressBranch::EncodedOutput& output, Sample&& sample,
-                    std::string* error) {
+                    const std::atomic_bool* interrupt, std::string* error) {
           const auto locked = weak_core.lock();
           if (!locked || locked->graph_stop_requested()) {
             if (error) {
@@ -989,8 +1001,10 @@ void build_source_pipeline_if_needed(const std::shared_ptr<RunCore>& core,
           // Preserve OutputOptions exactly: Latest replaces its oldest queued
           // AU without blocking, while EveryFrame applies backpressure until
           // Run::pull() makes room. Closing the queue wakes blocked producers.
-          const auto enqueue =
-              enqueue_fused_encoded_output(*sink->second, output.options, std::move(sample));
+          const auto enqueue = enqueue_fused_encoded_output(*sink->second, output.options,
+                                                            std::move(sample), interrupt);
+          if (enqueue == FusedEncodedOutputEnqueueResult::Interrupted)
+            return FusedEncodedOutputDispatchResult::Stopping;
           if (enqueue == FusedEncodedOutputEnqueueResult::Enqueued ||
               enqueue == FusedEncodedOutputEnqueueResult::ReplacedOldest ||
               enqueue == FusedEncodedOutputEnqueueResult::DroppedIncoming) {
@@ -1124,7 +1138,8 @@ void start_pipeline_pull_thread(const std::shared_ptr<RunCore>& core, std::size_
         const PullStatus pull_status =
             pipe.run_core
                 ? pipe.run_core->pull(core->graph_options.pull_timeout_ms, sample, &pull_error,
-                                      pipe.seg.boundary.graph_internal_output)
+                                      pipe.seg.boundary.graph_internal_output,
+                                      /*defer_source_stop=*/true)
                 : PullStatus::Closed;
         pipe.transport.telemetry.pull_thread_pull_calls.fetch_add(1, std::memory_order_relaxed);
         atomic_add_max(pipe.transport.telemetry.pull_thread_pull_ns,
@@ -1138,11 +1153,14 @@ void start_pipeline_pull_thread(const std::shared_ptr<RunCore>& core, std::size_
             return;
           }
           if (pull_status == PullStatus::Closed) {
+            const bool reconnect_exhausted = pull_error.code == error_codes::kRtspConnectionFailed;
             if (pipe.seg.boundary.source_like) {
               core->graph_pipeline_completed(i, std::move(pull_error));
             } else {
               core->graph_pipeline_completed(i);
             }
+            if (pipe.run_core && reconnect_exhausted)
+              pipe.run_core->stop();
             return;
           }
           if (simaai::neat::graph::graph_debug_enabled()) {
@@ -1344,6 +1362,10 @@ void start_pipeline_push_thread(const std::shared_ptr<RunCore>& core, std::size_
         release_input_realtime_credits("pipeline-input-push-failed");
         core->graph_request_stop(error);
         return;
+      } catch (const std::exception& error) {
+        release_input_realtime_credits("pipeline-input-push-failed");
+        core->graph_request_stop(error.what());
+        return;
       }
       pipe.transport.telemetry.push_thread_push_samples_calls.fetch_add(1,
                                                                         std::memory_order_relaxed);
@@ -1514,6 +1536,7 @@ std::shared_ptr<RunCore> start_graph_plan(ExecutionGraphPlan plan, RunCoreStartO
   }
 
   auto core = RunCore::create_graph_compat();
+  core->source_events = std::make_shared<pipeline_internal::SourceEvents>();
   core->opt = opt.run_options;
   core->mode = opt.mode;
   core->graph_options = std::move(opt.graph_options);
@@ -1624,6 +1647,8 @@ std::shared_ptr<RunCore> RunCore::start(ExecutionGraphPlan plan, RunCoreStartOpt
   gst_init_once();
 
   if (is_simple_linear_plan(plan)) {
+    if (!plan.node_labels.empty())
+      opt.source_monitor.label = plan.node_labels.front();
     auto export_plan = std::make_unique<ExecutionGraphPlan>(plan);
     auto core = RunCore::start_pipeline_segment(plan.pipeline_segments.front(), std::move(opt));
     core->graph_export_plan_ = std::move(export_plan);
