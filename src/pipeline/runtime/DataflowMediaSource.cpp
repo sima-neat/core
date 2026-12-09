@@ -208,6 +208,13 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
                        "it selects a mode of GStreamer's RTP jitter buffer (rtspsrc's "
                        "buffer-mode)");
       }
+      if (source->reconnect_interval_sec() > 0) {
+        return decline("option RTSPInput::reconnect_interval_sec = " +
+                           std::to_string(source->reconnect_interval_sec()),
+                       "it asks for the camera's automatic recovery (a restart of its RTSP "
+                       "transport after that many seconds without media), which the GStreamer "
+                       "backend carries; this backend reports a lost camera and ends its outputs");
+      }
       // As rtspsrc takes it (a guint property: GStreamer's build takes a negative value as the
       // unsigned number it is, without a word).
       out.latency_ms = static_cast<std::uint32_t>(source->latency_ms());
@@ -330,7 +337,9 @@ void redact_dataflow_camera_plan(ExecutionGraphPlan& plan) {
     if (const auto* source = dynamic_cast<const RTSPInput*>(node.get())) {
       node = std::make_shared<RTSPInput>(pipeline_internal::redact_gst_credentials(source->url()),
                                          source->latency_ms(), source->tcp(),
-                                         source->drop_on_latency(), source->buffer_mode());
+                                         source->drop_on_latency(), source->buffer_mode(),
+                                         source->reconnect_interval_sec(),
+                                         source->reconnect_attempts());
     }
   };
   for (PipelineSegmentPlan& segment : plan.pipeline_segments) {

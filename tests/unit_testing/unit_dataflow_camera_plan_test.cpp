@@ -326,6 +326,13 @@ void option_rows() {
   refused("options: buffer_mode", decoded(mode), error_codes::kOptionOutOfRange,
           "option RTSPInput::buffer_mode = 'slave'",
           "it selects a mode of GStreamer's RTP jitter buffer (rtspsrc's buffer-mode)");
+  RtspDecodedInputOptions reconnect = options();
+  reconnect.reconnect_interval_sec = 5;
+  refused("options: reconnect_interval_sec", decoded(reconnect), error_codes::kOptionOutOfRange,
+          "option RTSPInput::reconnect_interval_sec = 5",
+          "it asks for the camera's automatic recovery (a restart of its RTSP transport after that "
+          "many seconds without media), which the GStreamer backend carries; this backend reports "
+          "a lost camera and ends its outputs");
   RtspDecodedInputOptions tls = options();
   tls.url = "rtsps://" + std::string(kUser) + ":" + kPassword + "@127.0.0.1:1/cam";
   refused("options: an rtsps URL", decoded(tls), error_codes::kOptionOutOfRange,
