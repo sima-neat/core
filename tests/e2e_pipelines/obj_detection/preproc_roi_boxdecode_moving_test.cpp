@@ -74,6 +74,50 @@ void require_shifted(const std::vector<objdet::Box>& from, const std::vector<obj
   }
 }
 
+// Exercise the model-owned decoder with geometry from a separate preprocessing graph.
+void check_external_crop_migration(const std::string& archive, const cv::Mat& image,
+                                   simaai::neat::Model::Options options) {
+  using namespace simaai::neat;
+  constexpr int side = 640, border = 64;
+  cv::Mat square, wide;
+  cv::resize(image, square, cv::Size(side, side));
+  cv::copyMakeBorder(square, wide, 0, 0, border, border, cv::BORDER_CONSTANT);
+  options.preprocess.resize.mode = ResizeMode::Crop;
+  options.preprocess.resize.shorter_side = side;
+  const Model producer(archive, options);
+  const auto prepare = [&](const cv::Mat& frame) {
+    auto tensors = stages::Preproc(std::vector<cv::Mat>{frame}, producer);
+    const auto& meta = tensors.at(0).semantic.preprocess;
+    require(meta && meta->resize_mode == "crop" && meta->affine_m02 == (frame.cols - side) / 2 &&
+                meta->affine_m12 == 0,
+            "the producer must publish its actual center-crop offset");
+    return sample_from_tensors(tensors);
+  };
+  const auto reference = prepare(square);
+  const auto cropped = prepare(wide);
+  options.preprocess = {};
+  options.preprocess.kind = InputKind::Tensor;
+  std::vector<objdet::Box> reference_boxes;
+  for (const bool legacy : {true, false}) {
+    options.preprocess.enable = legacy ? AutoFlag::Off : AutoFlag::Auto;
+    options.preprocess.resize.enable = legacy ? AutoFlag::Auto : AutoFlag::Off;
+    const Model consumer(archive, options);
+    Graph graph;
+    graph.add(nodes::Input());
+    graph.add(consumer.inference());
+    graph.add(consumer.postprocess());
+    graph.add(nodes::Output());
+    auto run = graph.build_seeded_internal(Sample{reference}, RunMode::Sync);
+    if (legacy) {
+      reference_boxes = decode(run, reference, square.size(), "uncropped reference");
+      require(!reference_boxes.empty(), "reference must produce a detection");
+    }
+    const auto boxes = decode(run, cropped, wide.size(), "externally cropped input");
+    require(boxes.size() == reference_boxes.size(), "crop changed the detection count");
+    require_shifted(reference_boxes, boxes, border, 0, "external crop migration");
+  }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -135,6 +179,7 @@ int main(int argc, char** argv) {
     require_shifted(at_first, again, 0.0f, 0.0f, "first ROI again");
     run.close_input();
     run.close();
+    check_external_crop_migration(tar_gz, patch, opt);
     std::cout << "[OK] preproc_roi_boxdecode_moving_test boxes=" << at_first.size() << "\n";
     return 0;
   } catch (const SkipTest& e) {

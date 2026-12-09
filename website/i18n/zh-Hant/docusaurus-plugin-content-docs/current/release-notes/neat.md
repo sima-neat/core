@@ -12,7 +12,7 @@ SiMa.ai Neat Library 的版本資訊。
 ### 棄用項目 {#v070-deprecations}
 
 - C++ 和 PyNeat 的 `RunAdvancedOptions::prepare_output_cpu_visible` 已棄用，並將於 1.0 移除。請勿設定此欄位。Core 會在對應輸出張量時處理 CPU 存取所需的同步。
-- C++ 和 PyNeat 的模型前處理選項 `preprocess.enable` 已棄用，並將於 1.0 移除。請保留 `Auto`，並設定輸入類型與個別前處理作業。
+- 模型層級的 `preprocess.enable` 自 0.7 起棄用，將於 1.0 移除。 [遷移指南](../develop-apps/development-workflow/model.mdx#migrate-preprocess-enable)
 
 ## 0.6.2 {#v062}
 

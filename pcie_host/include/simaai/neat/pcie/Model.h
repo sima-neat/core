@@ -130,10 +130,10 @@ struct ModelOptions {
       std::array<float, 3> stddev{1.0f, 1.0f, 1.0f};
     };
 
-    /// Input transport kind. Image enables card-side preprocessing; Tensor bypasses it.
+    /// Input transport kind. Tensor input still uses the adapters required by the model.
     InputKind kind = InputKind::Tensor;
-    /// @deprecated Since 0.7. Set `kind` and configure individual preprocessing operations
-    /// directly. The legacy PCIe schema accepts `Auto` and `On`.
+    /// @deprecated Since 0.7. Omit the switch. The typed host accepts explicit `On` only for
+    /// images.
     AutoFlag enable = AutoFlag::Auto;
     /// Maximum dynamic input width. Zero uses the model/runtime inferred capacity.
     int input_max_width = 0;

@@ -12,7 +12,7 @@ Release notes for the SiMa.ai Neat Library.
 ### Deprecations {#v070-deprecations}
 
 - `RunAdvancedOptions::prepare_output_cpu_visible` is deprecated in C++ and PyNeat and will be removed in 1.0. Leave it unset. Core handles CPU visibility when mapping output tensors.
-- The model-level `preprocess.enable` option is deprecated in C++ and PyNeat and will be removed in 1.0. Leave it at `Auto` and configure the input kind and individual preprocessing operations.
+- The model-level `preprocess.enable` switch is deprecated in 0.7 and will be removed in 1.0. [Migration guide](../develop-apps/development-workflow/model.mdx#migrate-preprocess-enable)
 
 ## 0.6.2 {#v062}
 

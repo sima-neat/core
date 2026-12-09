@@ -12,7 +12,7 @@ SiMa.ai Neat Library のリリースノート。
 ### 非推奨 {#v070-deprecations}
 
 - C++ と PyNeat の `RunAdvancedOptions::prepare_output_cpu_visible` は非推奨になり、1.0 で削除されます。このフィールドは設定しないでください。出力テンソルのマッピング時に、Core が CPU からのアクセスに必要な同期を行います。
-- C++ と PyNeat のモデル前処理オプション `preprocess.enable` は非推奨になり、1.0 で削除されます。`Auto` のまま、入力の種類と個々の前処理操作を設定してください。
+- モデルの `preprocess.enable` は 0.7 で非推奨となり、1.0 で削除されます。 [移行ガイド](../develop-apps/development-workflow/model.mdx#migrate-preprocess-enable)
 
 ## 0.6.2 {#v062}
 

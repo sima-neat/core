@@ -79,6 +79,8 @@ The public enums expose values used across several fields, but not every combina
   to `Auto`, `RGB`, or `BGR`.
 - When color conversion is `Off`, both formats must remain `Auto`.
 - When normalization is `Off`, do not set a preset or explicit mean and standard deviation.
+- The deprecated master `preprocess.enable` accepts `On` only for image input. Omit it in new host code.
+  The card still reads older schema-1 payloads with `"enable": false`.
 - Any preprocessing request requires `InputKind::Image`. Tensor mode accepts only its default,
   empty preprocessing configuration.
 

@@ -195,9 +195,7 @@ CapsDecision maybe_update_caps_for_spec(InputStream::State& st, const SampleSpec
         << ": input payload kind/caps mismatch. This stream was built for tensor input; "
         << "expected " << sample_spec_payload_summary(*st.current_tensor_spec) << ", received "
         << sample_spec_payload_summary(caps_spec)
-        << ". For a cv::Mat or RGB/BGR/GRAY image Tensor, set "
-           "Model::Options::preprocess.kind=InputKind::Image and configure the needed image "
-           "preprocessing operations. For tensor input, feed a Tensor matching the expected caps.";
+        << ". Feed a tensor matching the declared input contract.";
     throw std::runtime_error(oss.str());
   }
 

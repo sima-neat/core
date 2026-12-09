@@ -196,6 +196,15 @@ model = pyneat.Model(model_path)
 </CodeTab>
 </CodeTabs>
 
+### `preprocess.enable` からの移行 {#migrate-preprocess-enable}
+
+| 従来の使い方 | 移行方法 |
+| --- | --- |
+| 画像処理を明示して `On` | スイッチを省略し、画像処理の設定は残します。 |
+| `Off` で `COCO_YOLO` などのプリセットを抑制 | 不要なプリセットや画像処理も削除します。0.7 では空でない `transforms` が `Off` より優先されます。 |
+| 処理済みテンソル | `model.input_specs()` に合わせます。Core は QuantTess などの必須アダプターを維持します。生成側が MLA の物理入力を供給する場合に限り、`model.inference()` を直接使用します。 |
+| YOLOv8 などクロップ対応の検出器に渡す、上流でクロップした入力 | 生成側のクロップメタデータとアフィン変換を保持します。モデルがリサイズしない場合は `preprocess.resize.enable = Off` とし、検出結果を元画像の座標に戻します。 |
+
 ### フィールドガイドの準備
 
 `ModelOptions.preprocess` どのような種類の入力を提供するか、また Neat 推論前に適応する場合があります。

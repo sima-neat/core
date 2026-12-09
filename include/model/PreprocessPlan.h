@@ -245,7 +245,7 @@ struct Transform {
  */
 struct PreprocessOptions {
   InputKind kind = InputKind::Auto; ///< Whether inputs are images or pre-shaped tensors.
-  /// @deprecated Since 0.7. Set `kind` and configure individual preprocessing operations directly.
+  /// @deprecated Since 0.7. Configure the required preprocessing operations directly.
   /// Removal is planned for 1.0. Legacy `Off` retains MPK-required adapters.
   AutoFlag enable = AutoFlag::Auto;
 

@@ -196,6 +196,15 @@ model = pyneat.Model(model_path)
 </CodeTab>
 </CodeTabs>
 
+### Migrating `preprocess.enable` {#migrate-preprocess-enable}
+
+| Previous use | Migration |
+| --- | --- |
+| `On` with an explicit image recipe | Omit the switch and keep the recipe. |
+| `Off` suppressing a preset such as `COCO_YOLO` | Remove the unwanted preset or image operations too. In 0.7 a nonempty `transforms` list still takes precedence over `Off`. |
+| Prepared tensor | Match `model.input_specs()`. Core keeps required adapters such as QuantTess. Use `model.inference()` directly only when the producer supplies the physical MLA input. |
+| Externally cropped input for a crop-capable detector such as YOLOv8 | Preserve the producer’s crop metadata and affine transform. If the model performs no resize, use `preprocess.resize.enable = Off` to keep detections in the original image coordinates. |
+
 ### Preprocess field guide
 
 `ModelOptions.preprocess` states what kind of input you will provide and what Neat may adapt before inference.

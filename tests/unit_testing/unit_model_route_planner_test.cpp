@@ -810,25 +810,22 @@ RUN_TEST(
 
       {
         const auto fixture = make_bf16_mla_tess_fixture("model_route_bf16_mla_tess");
-        Model::Options options;
-        options.preprocess.kind = InputKind::Tensor;
-        Model model(fixture.tar_path, options);
-
-        const auto pre = ModelAccess::build_public_preprocess_nodes(model);
-        const auto post = ModelAccess::build_public_postprocess_nodes(model);
-        require(!pre.empty(), "strict MPK route should produce preprocess stage");
-        require(!post.empty(), "strict MPK route should produce postprocess stage");
-
-        const std::string pre_kind = pre.front() ? pre.front()->kind() : "";
-        const std::string post_kind = post.front() ? post.front()->kind() : "";
-        require(pre_kind == "QuantTess",
-                "the tensor route must preserve MPK-required Quant/Tess adapters");
-        require(post_kind == "DetessDequant",
-                "strict MPK route should select DetessDequant postprocess stage");
-
-        const TensorSpec in_spec = model.input_specs().front();
-        require(!in_spec.dtypes.empty() && in_spec.dtypes[0] == TensorDType::Float32,
-                "the tensor route must preserve the public FP32 input contract");
+        Model::Options tensor, legacy;
+        tensor.preprocess.kind = InputKind::Tensor;
+        legacy.preprocess.enable = AutoFlag::Off;
+        for (const auto& options : {Model::Options{}, tensor, legacy}) {
+          Model model(fixture.tar_path, options);
+          const auto pre = ModelAccess::build_public_preprocess_nodes(model);
+          require(pre.size() == 1 && pre.front()->kind() == "QuantTess",
+                  "the public FP32 input requires exactly one QuantTess adapter");
+          const auto inputs = model.input_specs();
+          require(inputs.size() == 1 &&
+                      inputs.front().dtypes == std::vector<TensorDType>{TensorDType::Float32},
+                  "the public input must remain FP32");
+          const auto post = ModelAccess::build_public_postprocess_nodes(model);
+          require(!post.empty() && post.front()->kind() == "DetessDequant",
+                  "strict MPK route should select DetessDequant postprocess stage");
+        }
       }
 
       {
@@ -1014,17 +1011,22 @@ RUN_TEST(
 
         Model::Options opt;
         opt.preprocess.kind = InputKind::Tensor;
-        Model model(fixture.tar_path, opt);
-        const auto input_specs = model.input_specs();
-        require(input_specs.size() == 1U, "single MLA public BF16 route should expose one input");
-        require(!input_specs.front().dtypes.empty() &&
-                    input_specs.front().dtypes.front() == TensorDType::BFloat16,
-                "single MLA public BF16 route should expose BF16 input dtype");
-        const auto output_specs = model.output_specs();
-        require(output_specs.size() == 1U, "single MLA public BF16 route should expose one output");
-        require(!output_specs.front().dtypes.empty() &&
-                    output_specs.front().dtypes.front() == TensorDType::BFloat16,
-                "single MLA public BF16 route should expose BF16 output dtype without post cast");
+        for (const auto& options : {Model::Options{}, opt}) {
+          Model model(fixture.tar_path, options);
+          require(ModelAccess::build_public_preprocess_nodes(model).empty(),
+                  "native BF16 input requires no external preprocessing stage");
+          const auto input_specs = model.input_specs();
+          require(input_specs.size() == 1U, "single MLA public BF16 route should expose one input");
+          require(!input_specs.front().dtypes.empty() &&
+                      input_specs.front().dtypes.front() == TensorDType::BFloat16,
+                  "single MLA public BF16 route should expose BF16 input dtype");
+          const auto output_specs = model.output_specs();
+          require(output_specs.size() == 1U,
+                  "single MLA public BF16 route should expose one output");
+          require(!output_specs.front().dtypes.empty() &&
+                      output_specs.front().dtypes.front() == TensorDType::BFloat16,
+                  "single MLA public BF16 route should expose BF16 output dtype without post cast");
+        }
       }
 
       {

@@ -329,6 +329,27 @@ RUN_TEST(
                 "planner: transform resize height should override simple flags");
       }
 
+      // The legacy master switch rejects fixed image settings, but a transform list takes priority.
+      {
+        Model::Options opt;
+        opt.preprocess.enable = AutoFlag::Off;
+        opt.preprocess.resize.interpolation = ResizeInterpolation::Nearest;
+        require_throws_contains([&] { (void)plan_preprocess(opt, caps); },
+                                "fixed image preprocessing",
+                                "legacy Off must reject an explicit sampler");
+
+        opt.preprocess.resize = {};
+        Transform transform;
+        transform.type = TransformType::Normalize;
+        transform.normalize.enable = AutoFlag::On;
+        opt.preprocess.transforms = {transform};
+        const auto plan = plan_preprocess(opt, caps);
+        require(plan.resolved_plan.enabled &&
+                    plan.resolved_plan.effective.normalize.enable == AutoFlag::On &&
+                    has_warning(plan, "enable=Off with non-empty transforms"),
+                "legacy Off must warn and apply an explicit transform list");
+      }
+
       // COCO_YOLO preset expansion defaults.
       {
         Model::Options opt;

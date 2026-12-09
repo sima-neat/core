@@ -52,6 +52,23 @@ int main() {
       require(contains(*json.json, "\"preprocess\": {}"), "empty preprocess object missing");
     }
 
+    // The typed host only accepts explicit master On on an image route.
+    for (const auto kind : {pcie::InputKind::Image, pcie::InputKind::Tensor}) {
+      for (const auto flag : {pcie::AutoFlag::On, pcie::AutoFlag::Off}) {
+        pcie::ModelOptions opt;
+        opt.preprocess.kind = kind;
+        opt.preprocess.enable = flag;
+        const bool supported = kind == pcie::InputKind::Image && flag == pcie::AutoFlag::On;
+        try {
+          const auto json = pcie_internal::write_model_options_json(opt);
+          require(supported && json.json && contains(*json.json, "\"enable\": true"),
+                  "unexpected legacy host preprocessing payload");
+        } catch (const std::invalid_argument&) {
+          require(!supported, "Image + On must remain representable");
+        }
+      }
+    }
+
     {
       pcie::ModelOptions opt;
       opt.preprocess.kind = pcie::InputKind::Image;
