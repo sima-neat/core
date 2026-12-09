@@ -22,6 +22,7 @@
 #include <filesystem>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <sstream>
 #include <stdexcept>
@@ -129,6 +130,8 @@ struct Contract {
   std::vector<std::string> images;
   // Application-level answer on images[0], checked on the first sync run.
   std::function<void(const TensorList&, const std::string&)> known_answer;
+  // Answer on images[1], checked on the second run; empty when that image has no single answer.
+  std::function<void(const TensorList&, const std::string&)> second_answer = nullptr;
 };
 
 bool matches(const Tensor& t, const OutputSpec& spec) {
@@ -196,19 +199,22 @@ const Tensor* output_with_hwc(const TensorList& outputs, std::int64_t h, std::in
   return found;
 }
 
-// YOLOX raw heads are NHWC logits. On the 40x40 head every cell with the strongest objectness
-// must score class 0 (person) strictly above every other class; several cells may tie on
-// objectness because the logits are quantized. The 80x80 head is not used: its class tensor is
-// 80x80x80, so the shape cannot show the layout.
-void check_strongest_cell_is_person(const TensorList& outputs, const std::string& image) {
-  constexpr std::int64_t grid = 40;
-  constexpr std::size_t cells = grid * grid;
+// YOLOX raw heads are NHWC logits. On one head every cell with the strongest objectness must
+// score `expected` strictly above every other class; several cells may tie on objectness because
+// the logits are quantized. The 80x80 head is not used: its class tensor is 80x80x80, so the shape
+// cannot show the layout.
+void check_strongest_cell_class(const TensorList& outputs, const std::string& image,
+                                std::int64_t grid, std::size_t expected) {
+  const auto side = static_cast<std::size_t>(grid);
+  const std::size_t cells = side * side;
   constexpr std::size_t classes = 80;
-  const std::string name = "strongest 40x40 objectness cell on " + image + " is class 0";
+  const std::string head = std::to_string(grid) + "x" + std::to_string(grid);
+  const std::string name = "strongest " + head + " objectness cell on " + image + " is class " +
+                           std::to_string(expected);
   const Tensor* objectness = output_with_hwc(outputs, grid, grid, 1);
   const Tensor* class_logits = output_with_hwc(outputs, grid, grid, classes);
   if (!objectness || !class_logits) {
-    check(false, name, "no single [..,40,40,1] objectness and [..,40,40,80] class output");
+    check(false, name, "no single objectness and class output on the " + head + " head");
     return;
   }
   const std::vector<double> obj = float_values(*objectness);
@@ -220,19 +226,23 @@ void check_strongest_cell_is_person(const TensorList& outputs, const std::string
   const double best = *std::max_element(obj.begin(), obj.end());
   std::ostringstream detail;
   std::size_t strongest = 0;
-  bool all_person = true;
+  bool all_expected = true;
   for (std::size_t cell = 0; cell < cells; ++cell) {
     if (obj[cell] != best)
       continue;
     const auto row = cls.begin() + static_cast<std::ptrdiff_t>(cell * classes);
-    // Strictly greater: with an empty class signal max_element would return class 0 on a tie.
-    const double other = *std::max_element(row + 1, row + classes);
+    const double score = row[static_cast<std::ptrdiff_t>(expected)];
+    // Strictly greater: with an empty class signal every class would tie.
+    double other = -std::numeric_limits<double>::infinity();
+    for (std::size_t c = 0; c < classes; ++c)
+      if (c != expected)
+        other = std::max(other, row[static_cast<std::ptrdiff_t>(c)]);
     ++strongest;
-    all_person = all_person && row[0] > other;
-    detail << "cell (" << cell / grid << "," << cell % grid << ") objectness " << best << " person "
-           << row[0] << " best other " << other << "; ";
+    all_expected = all_expected && score > other;
+    detail << "cell (" << cell / side << "," << cell % side << ") objectness " << best << " class "
+           << expected << " " << score << " best other " << other << "; ";
   }
-  check(strongest > 0 && all_person, name, detail.str());
+  check(strongest > 0 && all_expected, name, detail.str());
 }
 
 // One region of a class map, as fractions of the source image (a stretch resize keeps them), and
@@ -374,7 +384,8 @@ const std::map<std::string, Contract>& contracts() {
           opt.preprocess.normalize.has_explicit_stats = true;
         },
         {"pcie_host/tutorials/assets/labrador.jpg", "tests/images/people.jpg"},
-        [](const TensorList& out, const std::string& image) { check_top1(out, image, 208); }}},
+        [](const TensorList& out, const std::string& image) { check_top1(out, image, 208); },
+        [](const TensorList& out, const std::string& image) { check_top1(out, image, 795); }}},
       // README: bilinear stretch to 512x512, RGB with ImageNet mean and std, 150 ADE20K scores on
       // a 128x128 grid. semantic_segmentation turns them into Core's class map at 512x512.
       {"segformer_b0_ade_512",
@@ -440,7 +451,13 @@ const std::map<std::string, Contract>& contracts() {
           opt.preprocess.normalize.enable = AutoFlag::Off;
         },
         {"tests/images/people.jpg", "pcie_host/tutorials/assets/labrador.jpg"},
-        check_strongest_cell_is_person}},
+        // COCO classes 0 person and 16 dog.
+        [](const TensorList& out, const std::string& image) {
+          check_strongest_cell_class(out, image, 40, 0);
+        },
+        [](const TensorList& out, const std::string& image) {
+          check_strongest_cell_class(out, image, 20, 16);
+        }}},
   };
   return table;
 }
@@ -525,6 +542,8 @@ int main(int argc, char** argv) {
     const TensorList second = model.run(std::vector<cv::Mat>{images[1]}, timeout_ms);
     check_outputs(second, contract, "second");
     check(all_bytes(second) != first_bytes, "a different input gives a different output");
+    if (contract.second_answer)
+      contract.second_answer(second, contract.images[1]);
     check(all_bytes(first) == first_bytes, "the first output is unchanged after a second run");
 
     if (failures > 0) {
