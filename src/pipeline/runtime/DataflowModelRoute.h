@@ -376,7 +376,7 @@ struct DataflowModelRoute {
   /// reads its input through the CPU's address, so a pushed device tensor is wrapped with one.
   bool kernel_input = false;
   /// The first stage is a kernel on the EV74: it reads by descriptor and reaches linux,cma only.
-  /// The input's pool is Ev74 memory whatever was declared; a pushed TensorMemory::EV74 tensor is
+  /// The input's pool is Ev74 memory whatever was declared; a pushed TensorMemory::DSP tensor is
   /// wrapped by its descriptor alone, and a TensorMemory::MLA tensor (the DMS heap) is copied into
   /// a slot, never handed on under the port's kind.
   bool ev74_input = false;

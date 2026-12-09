@@ -23,7 +23,7 @@
 //                   Graph::validate; a Graph Input -> SimaArgMax -> Output with FP32 scores,
 //                   refused the same way, the refusal naming the node and the set_backend call
 //   device tensors  where the build has device memory: Tensor::from_vector in EV74 and in MLA
-//                   memory, cvu(), mla(true), to(), their storage the runtime's
+//                   memory, dsp(), mla(true), to(), their storage the runtime's
 //                   (StorageKind::DeviceHandle) with the bytes; cpu(), clone(), write and read maps
 //   device graph    Input in EV74 and in DMS0 memory -> Output: a device tensor pushed (its
 //                   DMA-BUF backs the slot), a CPU tensor pushed (copied, with the compatibility
@@ -421,7 +421,7 @@ void kernels() {
 // build says it has none.
 bool device_memory() {
   try {
-    (void)Tensor::from_vector(pattern(64, 1), {64}, TensorMemory::EV74);
+    (void)Tensor::from_vector(pattern(64, 1), {64}, TensorMemory::DSP);
     return true;
   } catch (const NeatError& e) {
     if (std::string(e.what()).find("configured without the Runner's memory package") !=
@@ -446,18 +446,18 @@ void device_tensor(const Tensor& t, DeviceType device, const std::vector<std::ui
 void device_tensors() {
   const std::vector<std::uint8_t> v = pattern(4096, 0x51);
   const Tensor cpu = Tensor::from_vector(v, {4096}, TensorMemory::CPU);
-  device_tensor(Tensor::from_vector(v, {4096}, TensorMemory::EV74), DeviceType::SIMA_CVU, v,
+  device_tensor(Tensor::from_vector(v, {4096}, TensorMemory::DSP), DeviceType::DSP, v,
                 "from_vector EV74");
-  device_tensor(Tensor::from_vector(v, {4096}, TensorMemory::MLA), DeviceType::SIMA_MLA, v,
+  device_tensor(Tensor::from_vector(v, {4096}, TensorMemory::MLA), DeviceType::MLA, v,
                 "from_vector MLA");
-  const Tensor ev74 = cpu.cvu();
-  device_tensor(ev74, DeviceType::SIMA_CVU, v, "cvu()");
-  device_tensor(cpu.mla(true), DeviceType::SIMA_MLA, v, "mla(true)");
-  device_tensor(cpu.to(Device{DeviceType::SIMA_MLA, 0}), DeviceType::SIMA_MLA, v, "to(MLA)");
+  const Tensor ev74 = cpu.dsp();
+  device_tensor(ev74, DeviceType::DSP, v, "dsp()");
+  device_tensor(cpu.mla(true), DeviceType::MLA, v, "mla(true)");
+  device_tensor(cpu.to(Device{DeviceType::MLA, 0}), DeviceType::MLA, v, "to(MLA)");
   require(bytes_of(ev74.clone()) == v, "clone()");
   require(ev74.cpu().device.type == DeviceType::CPU && bytes_of(ev74.cpu()) == v, "cpu()");
   {
-    Tensor w = cpu.cvu();
+    Tensor w = cpu.dsp();
     {
       Mapping map = w.map(MapMode::Write);
       require(map.data != nullptr && map.size_bytes >= v.size(), "a device write map");
@@ -468,7 +468,7 @@ void device_tensors() {
   // A transfer per frame takes memory a released tensor gave back: many in a row hold.
   for (int i = 0; i < 64; ++i) {
     const std::vector<std::uint8_t> f = pattern(256 * 1024, static_cast<std::uint8_t>(i));
-    require(bytes_of(Tensor::from_vector(f, {256 * 1024}, TensorMemory::EV74)) == f,
+    require(bytes_of(Tensor::from_vector(f, {256 * 1024}, TensorMemory::DSP)) == f,
             "a transfer per frame");
   }
   untouched("device tensors");
@@ -477,7 +477,7 @@ void device_tensors() {
 void device_graph(InputMemoryPolicy memory, DeviceType device) {
   ::setenv("SIMA_ALLOW_INPUTSTREAM_CPU_TO_EV74_COPY", "1", 1);
   const TensorMemory placement =
-      device == DeviceType::SIMA_MLA ? TensorMemory::MLA : TensorMemory::EV74;
+      device == DeviceType::MLA ? TensorMemory::MLA : TensorMemory::DSP;
   const Tensor seed = rgb(64, 48, 0x60, placement);
   Run run = input_output(image_input(memory)).build(TensorList{seed});
   for (int i = 0; i < 4; ++i) {
@@ -523,7 +523,7 @@ TensorList model_inputs(const Model& model, const q::OptionSet& set, int salt) {
     if (set.frame_format == "BGR") {
       t.semantic.image->format = ImageSpec::PixelFormat::BGR;
     }
-    in.push_back(t.cvu());
+    in.push_back(t.dsp());
     return in;
   }
   for (const TensorSpec& spec : model.input_specs()) {
@@ -560,7 +560,7 @@ TensorList model_inputs(const Model& model, const q::OptionSet& set, int salt) {
         t.layout = TensorLayout::HWC;
       }
     }
-    in.push_back(t.cvu());
+    in.push_back(t.dsp());
   }
   return in;
 }
@@ -774,8 +774,8 @@ int main(int argc, char** argv) {
     if (device_memory()) {
       untouched("the device memory probe");
       device_tensors();
-      device_graph(InputMemoryPolicy::Ev74, DeviceType::SIMA_CVU);
-      device_graph(InputMemoryPolicy::Dms0, DeviceType::SIMA_MLA);
+      device_graph(InputMemoryPolicy::Ev74, DeviceType::DSP);
+      device_graph(InputMemoryPolicy::Dms0, DeviceType::MLA);
     } else {
       std::cout << "[skipped] device tensors and device graphs: this build has no device memory\n";
     }

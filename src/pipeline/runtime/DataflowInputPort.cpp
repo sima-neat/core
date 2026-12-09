@@ -19,7 +19,7 @@
 // and its pool one DMA-BUF per slot from the runtime's Runner-backed source. A CPU tensor (and a
 // cv::Mat, and anything a wrap is not safe for) is copied into the slot: Session::alloc opened the
 // slot's write epoch, and the push ends it (the cache clean) before the message is visible. A
-// TensorMemory::EV74 or MLA tensor of the port's kind is wrapped instead
+// TensorMemory::DSP or MLA tensor of the port's kind is wrapped instead
 // (dataflow_device::wrap_tensor): its DMA-BUF backs the slot. Run::alloc lends the slot's own
 // mapping, its epoch open until the push or the drop. A host input copies device tensors.
 //

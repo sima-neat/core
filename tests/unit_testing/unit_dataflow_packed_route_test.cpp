@@ -91,7 +91,7 @@ Tensor frame(int width, int height, unsigned index) {
           static_cast<std::uint8_t>(((r + c) * 255 / (width + height) + 17U * index) & 0xffU);
     }
   }
-  return Tensor::from_cv_mat(mat, ImageSpec::PixelFormat::BGR, TensorMemory::EV74);
+  return Tensor::from_cv_mat(mat, ImageSpec::PixelFormat::BGR, TensorMemory::DSP);
 }
 
 bool ev74_runs_kernels_firmware() {

@@ -96,7 +96,7 @@ Tensor frame(int width, int height, unsigned index) {
           static_cast<std::uint8_t>(((r + c) * 255 / (width + height) + 17U * index) & 0xffU);
     }
   }
-  return Tensor::from_cv_mat(mat, g_decode.frame_format, TensorMemory::EV74);
+  return Tensor::from_cv_mat(mat, g_decode.frame_format, TensorMemory::DSP);
 }
 
 bool ev74_runs_kernels_firmware() {
@@ -413,7 +413,7 @@ std::vector<TensorList> frames_of(const std::string& dir, std::size_t* real) {
               static_cast<std::streamsize>(kHeight) * kWidth * 3);
     require(file.gcount() == static_cast<std::streamsize>(kHeight) * kWidth * 3,
             "a frame file holds one 1280x720 BGR image");
-    out.push_back({Tensor::from_cv_mat(mat, g_decode.frame_format, TensorMemory::EV74)});
+    out.push_back({Tensor::from_cv_mat(mat, g_decode.frame_format, TensorMemory::DSP)});
   }
   *real = out.size();
   for (int p = 0; p < kPatterns; ++p) {

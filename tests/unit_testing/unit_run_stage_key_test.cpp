@@ -104,7 +104,7 @@ Names pulled_names(const Route& route, const std::string& prefix, const std::str
                    bool post) {
   Graph g = route.graph(prefix, suffix, post);
   const TensorList input{
-      Tensor::from_vector(image(route.elements), route.shape, TensorMemory::EV74)};
+      Tensor::from_vector(image(route.elements), route.shape, TensorMemory::DSP)};
   RunOptions opt;
   opt.queue_depth = 4;
   opt.overflow_policy = OverflowPolicy::Block;

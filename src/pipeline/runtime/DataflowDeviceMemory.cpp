@@ -74,7 +74,7 @@ struct SlotMapper {
 };
 
 Device device_of(df::MemoryKind kind) {
-  return {kind == df::MemoryKind::Dms0 ? DeviceType::SIMA_MLA : DeviceType::SIMA_CVU, 0};
+  return {kind == df::MemoryKind::Dms0 ? DeviceType::MLA : DeviceType::DSP, 0};
 }
 
 std::uint64_t target_flags_of(df::MemoryKind kind) {
@@ -253,7 +253,7 @@ Mapping BlockMapper::operator()(MapMode /*mode*/) const {
 
 #endif
 
-// A slot of a device pool as a TensorMemory::EV74 (MLA) tensor's storage: one segment, named as a
+// A slot of a device pool as a TensorMemory::DSP (MLA) tensor's storage: one segment, named as a
 // GStreamer buffer of one plain memory names it.
 std::shared_ptr<TensorBuffer> slot_storage(const df::Message& message, const df::Block& block) {
   const std::span<const std::byte> bytes = message.bytes();
@@ -304,7 +304,7 @@ make_device_storage(const Device& target, std::size_t bytes,
                     const std::function<void(std::byte* data, std::size_t size)>& fill) {
 #if defined(SIMANEAT_WITH_DATAFLOW_DEVICE_MEMORY)
   const df::MemoryKind kind =
-      target.type == DeviceType::SIMA_MLA ? df::MemoryKind::Dms0 : df::MemoryKind::Ev74;
+      target.type == DeviceType::MLA ? df::MemoryKind::Dms0 : df::MemoryKind::Ev74;
   const df::BlockSource& source = df::runner::block_source();
   const std::size_t capacity = DeviceAllocationCache::capacity_of(std::max<std::size_t>(bytes, 1U));
   auto allocation = std::make_shared<DeviceAllocation>();
@@ -478,8 +478,8 @@ bool wrap_tensor(const Tensor& t, const df::PortSpec& port_spec, std::size_t slo
   }
   const TensorBuffer& storage = *t.storage;
   const bool kind_fits = storage.device.type == device_of(port).type ||
-                         (any_device_memory && (storage.device.type == DeviceType::SIMA_CVU ||
-                                                storage.device.type == DeviceType::SIMA_MLA));
+                         (any_device_memory && (storage.device.type == DeviceType::DSP ||
+                                                storage.device.type == DeviceType::MLA));
   if (!kind_fits || storage.map_fn.target_type() == typeid(SlotMapper) ||
       pipeline_internal::tensor_has_device_gstsample_producer_lifetime(t)) {
     return false;
@@ -642,7 +642,7 @@ DataflowPushOutcome push(DataflowInputPort& port, const DataflowPushItem& pushed
 void enforce_transferable(std::span<const Tensor> item, const char* where) {
   for (const Tensor& tensor : item) {
     // One lookup of the storage's producer mark. The Sample that the rule reads is built only for
-    // a tensor that has one: a frame of another graph, not Core's own TensorMemory::EV74 tensor.
+    // a tensor that has one: a frame of another graph, not Core's own TensorMemory::DSP tensor.
     if (pipeline_internal::tensor_has_device_gstsample_producer_lifetime(tensor)) {
       DataflowInputPort::enforce_transferable(sample_from_tensors(TensorList{tensor}), where);
     }

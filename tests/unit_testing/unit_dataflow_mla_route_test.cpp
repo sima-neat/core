@@ -335,8 +335,8 @@ void input_contract(const Route& route) {
   const TensorList seed{route.tensor(0)};
   require(push_outcome(route, in, route.tensor(1, TensorMemory::MLA), &seed) == "accepted",
           "a TensorMemory::MLA tensor is taken");
-  require(push_outcome(route, in, route.tensor(1, TensorMemory::EV74), &seed) == "accepted",
-          "a TensorMemory::EV74 tensor is taken");
+  require(push_outcome(route, in, route.tensor(1, TensorMemory::DSP), &seed) == "accepted",
+          "a TensorMemory::DSP tensor is taken");
   require(push_outcome(route, in, route.tensor(1, TensorMemory::MLA), nullptr) == "accepted",
           "an unseeded Run binds by its first push");
   if (route.shape.size() == 4U && route.shape.front() == 1) {

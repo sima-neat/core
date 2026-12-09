@@ -91,7 +91,7 @@ cv::Mat image(int width, int height, unsigned index) {
   return mat;
 }
 
-Tensor frame(int width, int height, unsigned index, TensorMemory memory = TensorMemory::EV74) {
+Tensor frame(int width, int height, unsigned index, TensorMemory memory = TensorMemory::DSP) {
   return Tensor::from_cv_mat(image(width, height, index), ImageSpec::PixelFormat::BGR, memory);
 }
 
@@ -510,7 +510,7 @@ void declined(const Model& model, const std::string& archive) {
     bool built = false;
     try {
       const TensorList gray{Tensor::from_cv_mat(cv::Mat(720, 1280, CV_8UC1, cv::Scalar(7)),
-                                                ImageSpec::PixelFormat::GRAY8, TensorMemory::EV74)};
+                                                ImageSpec::PixelFormat::GRAY8, TensorMemory::DSP)};
       Graph g = graph(model);
       (void)g.build(gray, on());
       built = true;

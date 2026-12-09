@@ -201,7 +201,7 @@ bool wrap_tensor(const Tensor& t, const df::PortSpec& port, std::size_t slot_byt
 //     of the storage, on a bounded port, or one of MappedWraps), which ends when the last holder
 //     drops it. A CPU read of the pulled tensor maps through that storage, as of any EV74 tensor;
 //   - a slot of the device pool: a DeviceHandle storage of the slot's bytes, placed and segmented
-//     as a TensorMemory::EV74 (MLA) tensor of that size is (its one segment `memory0`). It keeps a
+//     as a TensorMemory::DSP (MLA) tensor of that size is (its one segment `memory0`). It keeps a
 //     copy of the Message, and so the slot, until the storage itself is freed: whatever maps the
 //     storage has ended before the pool hands the slot out again. Its CPU read map is the slot's
 //     own mapping, which the pool's writer left current; a write map is refused.

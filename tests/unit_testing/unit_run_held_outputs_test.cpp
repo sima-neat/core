@@ -42,7 +42,7 @@ Tensor frame(unsigned index) {
       row[c] = static_cast<std::uint8_t>((r * 5 + c * 3 + 29 * index) & 0xffU);
     }
   }
-  return Tensor::from_cv_mat(mat, ImageSpec::PixelFormat::BGR, TensorMemory::EV74);
+  return Tensor::from_cv_mat(mat, ImageSpec::PixelFormat::BGR, TensorMemory::DSP);
 }
 
 Model::Options detection_options() {

@@ -120,7 +120,7 @@ cv::Mat pattern(int width, int height, unsigned index) {
 }
 
 // A packed frame of the image, in the format the Model's options read (BGR without --opts).
-Tensor bgr(const cv::Mat& mat, TensorMemory memory = TensorMemory::EV74) {
+Tensor bgr(const cv::Mat& mat, TensorMemory memory = TensorMemory::DSP) {
   return Tensor::from_cv_mat(mat, g_decode.frame_format, memory);
 }
 
@@ -140,7 +140,7 @@ Tensor nv12(const cv::Mat& image) {
     uv[2U * i + 1U] = v[i];
   }
   Tensor t =
-      Tensor::from_vector(bytes, {static_cast<std::int64_t>(bytes.size())}, TensorMemory::EV74);
+      Tensor::from_vector(bytes, {static_cast<std::int64_t>(bytes.size())}, TensorMemory::DSP);
   t.layout = TensorLayout::HW;
   t.shape = {h, w};
   t.strides_bytes = {w, 1};
@@ -840,7 +840,7 @@ void refused(const Model& model, const std::vector<cv::Mat>& images,
   try {
     (void)run.push(
         TensorList{Tensor::from_cv_mat(cv::Mat(kHeight, kWidth, CV_8UC1, cv::Scalar(7)),
-                                       ImageSpec::PixelFormat::GRAY8, TensorMemory::EV74)});
+                                       ImageSpec::PixelFormat::GRAY8, TensorMemory::DSP)});
   } catch (const std::exception& error) {
     gray = true;
     std::cout << "[refused] a GRAY8 frame: " << error.what() << "\n";

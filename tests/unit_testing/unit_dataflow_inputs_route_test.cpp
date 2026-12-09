@@ -97,7 +97,7 @@ constexpr int kTimeoutMs = 20000;
 // scripts make them) unless `memory` says another, values in [-1, 1) that differ per input and
 // per set.
 TensorList frame_of(const std::vector<TensorSpec>& specs, int set,
-                    TensorMemory memory = TensorMemory::EV74) {
+                    TensorMemory memory = TensorMemory::DSP) {
   TensorList frame;
   for (std::size_t i = 0; i < specs.size(); ++i) {
     std::size_t count = 1;

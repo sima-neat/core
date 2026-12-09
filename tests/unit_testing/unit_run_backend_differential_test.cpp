@@ -8,7 +8,7 @@
 // is the pushed one) exactly when copy_input is off and the frame fills a slot (a fixed port's
 // frames, a bounded port's frames at the bound), and copied otherwise; the fixed-port variants are
 // wrapped throughout. H0b (device memory): two variants with InputOptions::memory_policy = Ev74,
-// one pushing TensorMemory::EV74 tensors and one CPU tensors. Compared besides the above: whether
+// one pushing TensorMemory::DSP tensors and one CPU tensors. Compared besides the above: whether
 // the pulled tensor is DMA-BUF memory, and whether it is the pushed DMA-BUF itself (EV74 tensors:
 // yes on both backends, GStreamer forwarding the buffer and Dataflow wrapping it; CPU tensors: no,
 // both copy into the input's pool). Both backends refuse a CPU tensor on such an input unless
@@ -143,7 +143,7 @@ struct Variant {
   // W2: no max_* bounds, so the seed (64x48) fixes the port and a slot holds exactly one frame:
   // with copy_input off every item is wrapped on Dataflow (a linear seeded variant only).
   bool fixed_port = false;
-  // H0b: the input's memory, and whether the pushed tensors are TensorMemory::EV74 ones.
+  // H0b: the input's memory, and whether the pushed tensors are TensorMemory::DSP ones.
   InputMemoryPolicy memory = InputMemoryPolicy::SystemMemory;
   bool ev74_source = false;
   // CPU tensors into a device input without SIMA_ALLOW_INPUTSTREAM_CPU_TO_EV74_COPY: both refuse.
@@ -323,7 +323,7 @@ Outcome run_variant(const Variant& v) {
     std::vector<Tensor> sources; // kept unchanged and alive until pulled (copy_input off)
     for (std::size_t i = 0; i < items.size(); ++i) {
       const Tensor source = rgb(items[i].w, items[i].h, static_cast<std::uint8_t>(0x10 + i));
-      sources.push_back(v.ev74_source ? source.cvu() : source);
+      sources.push_back(v.ev74_source ? source.dsp() : source);
       out.source_dmabufs.push_back(sima_test::dmabuf_inode(sources.back()));
       out.pushed.push_back(sources.back().copy_dense_bytes_tight());
       out.sources.push_back(static_cast<const std::byte*>(sources.back().storage->data) +

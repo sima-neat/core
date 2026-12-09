@@ -1253,7 +1253,7 @@ void repeated_geometry_is_rechecked_on_change() {
 void dma_heap_tensor_is_copied() {
   // Core's default tensor: a DMA-BUF from the heap. Mappable, so the push copies it.
   const Tensor t =
-      Tensor::from_vector(std::vector<float>{1.0F, 2.0F, 3.0F, 4.0F}, {4}, TensorMemory::EV74);
+      Tensor::from_vector(std::vector<float>{1.0F, 2.0F, 3.0F, 4.0F}, {4}, TensorMemory::DSP);
   Graph g = named_input_output();
   Run run = g.build(dataflow());
   require(run.push(TensorList{t}), "DMA-heap push");
@@ -1404,7 +1404,7 @@ void owned_pull_of_wrapped_device_tensor() {
   Graph g = named_input_output(device_input(InputMemoryPolicy::Ev74));
   Run run = g.build(opt);
   for (int i = 0; i < 3; ++i) {
-    const Tensor pushed = rgb(64, 48, static_cast<std::uint8_t>(0x61 + i)).cvu();
+    const Tensor pushed = rgb(64, 48, static_cast<std::uint8_t>(0x61 + i)).dsp();
     require(sima_test::dmabuf_inode(pushed) != 0U, "the pushed tensor is DMA-BUF memory");
     require(run.push(TensorList{pushed}), "an EV74 tensor into an Ev74 input");
     const Tensor out = pulled_tensor(run, 2000, "Owned, device tensor");
@@ -1619,8 +1619,8 @@ RUN_BACKEND_TEST("unit_dataflow_backend_test", ([] {
                    repeated_geometry_is_rechecked_on_change();
                    dma_heap_tensor_is_copied();
                    owned_output_and_lease_lifetime();
-                   cpu_tensor_into_device_input(InputMemoryPolicy::Ev74, DeviceType::SIMA_CVU);
-                   cpu_tensor_into_device_input(InputMemoryPolicy::Dms0, DeviceType::SIMA_MLA);
+                   cpu_tensor_into_device_input(InputMemoryPolicy::Ev74, DeviceType::DSP);
+                   cpu_tensor_into_device_input(InputMemoryPolicy::Dms0, DeviceType::MLA);
                    alloc_on_device_input();
                    pulled_device_tensor_is_copied_back();
                    owned_pull_of_wrapped_device_tensor();

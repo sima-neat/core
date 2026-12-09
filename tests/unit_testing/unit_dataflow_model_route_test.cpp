@@ -37,7 +37,7 @@
 //                    (MLA -> kernel): both backends, the same bytes. The second is not run for
 //                    a model whose MLA input buffer is longer than its INT8 tensor (a buffer
 //                    rounded up to 16 bytes): neither backend takes that tensor there.
-//   input_contract   which tensors the route takes: TensorMemory::EV74 and MLA tensors, with and
+//   input_contract   which tensors the route takes: TensorMemory::DSP and MLA tensors, with and
 //                    without the batch axis, seeded and not; a CPU tensor is refused with
 //                    GStreamer's guard message; a tensor of another dtype or size is refused.
 //   reuse            what applications do with their input tensors: one tensor rewritten in place
@@ -211,7 +211,7 @@ struct Route {
     return g;
   }
 
-  Tensor tensor(unsigned index, TensorMemory memory = TensorMemory::EV74) const {
+  Tensor tensor(unsigned index, TensorMemory memory = TensorMemory::DSP) const {
     return Tensor::from_vector(image(elements, index), shape, memory);
   }
 };
@@ -605,16 +605,16 @@ std::string push_outcome(const Route& route, const InputOptions& in, const Tenso
 void input_contract(const Route& route) {
   const InputOptions in = route.input();
   const TensorList seed{route.tensor(0)};
-  require(push_outcome(route, in, route.tensor(1, TensorMemory::EV74), &seed) == "accepted",
-          "a TensorMemory::EV74 tensor is taken");
+  require(push_outcome(route, in, route.tensor(1, TensorMemory::DSP), &seed) == "accepted",
+          "a TensorMemory::DSP tensor is taken");
   require(push_outcome(route, in, route.tensor(1, TensorMemory::MLA), &seed) == "accepted",
           "a TensorMemory::MLA tensor is taken");
-  require(push_outcome(route, in, route.tensor(1, TensorMemory::EV74), nullptr) == "accepted",
+  require(push_outcome(route, in, route.tensor(1, TensorMemory::DSP), nullptr) == "accepted",
           "an unseeded Run binds by its first push");
   if (route.shape.size() == 4U && route.shape.front() == 1) {
     // Without the batch axis: seeded with it and without it, and both in one Run.
     const std::vector<std::int64_t> unbatched(route.shape.begin() + 1, route.shape.end());
-    const Tensor t = Tensor::from_vector(image(route.elements, 1), unbatched, TensorMemory::EV74);
+    const Tensor t = Tensor::from_vector(image(route.elements, 1), unbatched, TensorMemory::DSP);
     const TensorList unbatched_seed{t};
     require(push_outcome(route, in, t, &unbatched_seed) == "accepted",
             "the input without its batch axis is taken");
@@ -639,7 +639,7 @@ void input_contract(const Route& route) {
   // Another dtype.
   const std::vector<std::int8_t> codes(route.elements, 7);
   const std::string int8 =
-      push_outcome(route, in, Tensor::from_vector(codes, route.shape, TensorMemory::EV74), &seed);
+      push_outcome(route, in, Tensor::from_vector(codes, route.shape, TensorMemory::DSP), &seed);
   require(int8 != "accepted", "an INT8 tensor is refused: " + int8);
   std::cout << "[input_contract] INT8 under the FP32 declaration: " << int8 << "\n";
   // Another size.
@@ -650,7 +650,7 @@ void input_contract(const Route& route) {
     for (const auto dim : half) {
       n *= static_cast<std::size_t>(dim);
     }
-    const Tensor small = Tensor::from_vector(image(n, 1), half, TensorMemory::EV74);
+    const Tensor small = Tensor::from_vector(image(n, 1), half, TensorMemory::DSP);
     const std::string outcome = push_outcome(route, in, small, &seed);
     require(outcome != "accepted", "a tensor of another size is refused: " + outcome);
     std::cout << "[input_contract] another size: " << outcome << "\n";

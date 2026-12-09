@@ -191,11 +191,11 @@ Model::Options detection_options() {
 
 void model(const std::string& archive) {
   Model m(archive, detection_options());
-  const TensorList seed{frame(1280, 720, 0, TensorMemory::EV74)};
+  const TensorList seed{frame(1280, 720, 0, TensorMemory::DSP)};
   Model::Runner runner = m.build(seed);
   Run& run = internal::ModelAccess::run(runner);
   const auto push = [&](int i) {
-    return runner.push(TensorList{frame(1280, 720, i % 4, TensorMemory::EV74)});
+    return runner.push(TensorList{frame(1280, 720, i % 4, TensorMemory::DSP)});
   };
   const auto pull = [&] { return !runner.pull(kTimeoutMs).empty(); };
   lockstep_measures(run, 100, push, pull, /*linear=*/true, "model");
@@ -220,7 +220,7 @@ void keep_latest(const std::string& archive) {
   ro.queue_depth = 2;
   ro.overflow_policy = OverflowPolicy::KeepLatest;
   Model::Runner runner =
-      m.build(TensorList{frame(1280, 720, 0, TensorMemory::EV74)}, Model::RouteOptions{}, ro);
+      m.build(TensorList{frame(1280, 720, 0, TensorMemory::DSP)}, Model::RouteOptions{}, ro);
   Run& run = internal::ModelAccess::run(runner);
   MeasureScope scope = run.start_measurement(MeasureOptions{});
   constexpr int kFrames = 120;
@@ -231,7 +231,7 @@ void keep_latest(const std::string& archive) {
       proposal.frame_id = i;
       pushed[static_cast<std::size_t>(i)] = Clock::now();
       (void)run.try_push(
-          TensorList{frame(1280, 720, i % 4, TensorMemory::EV74).with_stamp(proposal)});
+          TensorList{frame(1280, 720, i % 4, TensorMemory::DSP).with_stamp(proposal)});
       std::this_thread::sleep_for(std::chrono::microseconds(700));
     }
   });

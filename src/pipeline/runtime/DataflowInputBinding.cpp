@@ -640,7 +640,7 @@ void DataflowValidatedLeaf::remember(const Tensor& tensor, bool wrappable) {
 // back. Everything read here is part of DataflowLeafGeometry, so a repeated geometry reuses the
 // answer; wrap_block (DataflowTensorCodec.h) checks the rest per push.
 // A device port (memory Ev74 or Dms0) takes device memory only: the tensor's storage is device
-// storage (dataflow_device::device_storage_kind: a TensorMemory::EV74 or MLA tensor;
+// storage (dataflow_device::device_storage_kind: a TensorMemory::DSP or MLA tensor;
 // dataflow_device::wrap_tensor checks that it is one DMA-BUF of the port's kind), laid out by the
 // same rule. A CPU tensor is copied into the slot.
 // A model route whose frames change size (the binding's pulled tensor has the frames' table)

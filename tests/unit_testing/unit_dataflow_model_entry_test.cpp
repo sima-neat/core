@@ -95,7 +95,7 @@ std::vector<cv::Mat> images_of(const std::string& dir) {
 }
 
 Tensor bgr(const cv::Mat& mat, ImageSpec::PixelFormat format = ImageSpec::PixelFormat::BGR) {
-  return Tensor::from_cv_mat(mat, format, TensorMemory::EV74);
+  return Tensor::from_cv_mat(mat, format, TensorMemory::DSP);
 }
 
 // Each pixel the mean of the four it covers.
