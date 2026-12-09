@@ -43,9 +43,13 @@ struct SimaDecodeOptions {
   int dec_fps = -1;         ///< Decoded frame rate override; `-1` = upstream-defined.
   int num_buffers = -1;     ///< Output pool 2..100, decoder caps at 50; <= 0 = element default.
   int input_buffers = -1;   ///< Decoder input buffer count: 2..100; <= 0 = element default.
-  /// Deprecated, no effect: validated (unknown: misconfig.option_out_of_range), warns once.
+  /// Deprecated, warns once: throughput-low-latency sets dpb_mode no-reordering (see dpb_mode) if
+  /// that is empty, other values have no effect. Unknown: misconfig.option_out_of_range.
   std::string decoder_tuning;
   bool memory_opt = false; ///< Deprecated, no effect: warns once when true.
+  /// "" = decoder default, "normal", "no-reordering" (the caller's promise of no reordering).
+  /// Reordering: progressive H.264 decode order, HEVC any. JPEG, H.264 interlace SPS: normal, warn.
+  std::string dpb_mode;
 };
 
 /**
@@ -59,7 +63,7 @@ struct SimaDecodeOptions {
 class SimaDecode final : public Node, public OutputSpecProvider {
 public:
   /// @throws NeatError `misconfig.option_out_of_range`: num_buffers or input_buffers above 0 and
-  /// outside 2..100, an unknown decoder_tuning, or raw_output with an out_format it does not take.
+  /// outside 2..100, unknown decoder_tuning/dpb_mode, raw_output with unsupported out_format.
   explicit SimaDecode(SimaDecodeOptions opt = {});
 
   std::string kind() const override {

@@ -553,7 +553,9 @@ constexpr char kPrepareOutputCpuVisibleDeprecation[] =
     "RunAdvancedOptions.prepare_output_cpu_visible is deprecated in 0.7 and will be removed "
     "in 1.0. Leave it unset. Mapping output tensors handles CPU visibility.";
 
-constexpr char kDecoderTuningDeprecation[] = "decoder_tuning is deprecated and has no effect.";
+constexpr char kDecoderTuningDeprecation[] =
+    "decoder_tuning is deprecated and has no effect, except that throughput-low-latency sets "
+    "dpb_mode no-reordering when dpb_mode is empty. Use dpb_mode.";
 constexpr char kDecoderMemoryOptDeprecation[] =
     "memory_opt (decoder_memory_opt) is deprecated and has no effect. Leave it unset.";
 
@@ -4527,6 +4529,8 @@ NB_MODULE(_pyneat_core, m) {
               &simaai::neat::nodes::groups::RtspDecodedInputOptions::decoder_memory_opt,
               kDecoderMemoryOptDeprecation),
           kDecoderMemoryOptDeprecation)
+      .def_rw("decoder_dpb_mode",
+              &simaai::neat::nodes::groups::RtspDecodedInputOptions::decoder_dpb_mode)
       .def_rw("use_videoconvert",
               &simaai::neat::nodes::groups::RtspDecodedInputOptions::use_videoconvert)
       .def_rw("use_videoscale",
@@ -4959,7 +4963,8 @@ NB_MODULE(_pyneat_core, m) {
           "memory_opt", [](const simaai::neat::SimaDecodeOptions& opt) { return opt.memory_opt; },
           decoder_deprecated_setter(&simaai::neat::SimaDecodeOptions::memory_opt,
                                     kDecoderMemoryOptDeprecation),
-          kDecoderMemoryOptDeprecation);
+          kDecoderMemoryOptDeprecation)
+      .def_rw("dpb_mode", &simaai::neat::SimaDecodeOptions::dpb_mode);
   nb::class_<simaai::neat::HttpSourceOptions>(m, "HttpSourceOptions")
       .def(nb::init<>())
       .def_rw("location", &simaai::neat::HttpSourceOptions::location)

@@ -92,12 +92,13 @@ struct RtspDecodedInputOptions {
 
   int decoder_input_buffers = -1;  ///< Decoder input pool: 2..100 or <= 0 for the element default;
                                    ///< other values throw NeatError when the group is created.
-  std::string decoder_tuning;      ///< Deprecated, no effect; validated and warns as for
+  std::string decoder_tuning;      ///< Deprecated; maps and warns as for
                                    ///< `SimaDecodeOptions::decoder_tuning`.
   bool decoder_memory_opt = false; ///< Deprecated, no effect: warns once when true.
   int reconnect_interval_sec =
       0; ///< Seconds without media before retrying; zero disables automatic reconnect.
-  int reconnect_attempts = -1; ///< Retries per outage; -1 is unlimited, 0 only reports the loss.
+  int reconnect_attempts = -1;  ///< Retries per outage; -1 is unlimited, 0 only reports the loss.
+  std::string decoder_dpb_mode; ///< DPB mode request, as for `SimaDecodeOptions::dpb_mode`.
 };
 
 /**

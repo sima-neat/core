@@ -33,7 +33,7 @@ constexpr int kPullTimeoutMs = 5000;
 struct TuningCase {
   const char* name;
   const char* decoder_tuning;
-  bool memory_opt;
+  const char* dpb_mode;
 };
 
 struct FrameSignature {
@@ -42,10 +42,10 @@ struct FrameSignature {
 };
 
 const std::array<TuningCase, 4> kTuningCases{{
-    {"automatic", "auto", false},
-    {"low-memory", "low-memory", false},
-    {"throughput-low-latency", "throughput-low-latency", false},
-    {"memory-opt", "auto", true},
+    {"default", "", ""},
+    {"dpb-normal", "", "normal"},
+    {"dpb-no-reordering", "", "no-reordering"},
+    {"deprecated-throughput-low-latency", "throughput-low-latency", ""},
 }};
 
 std::string h265_parser_fragment() {
@@ -171,7 +171,7 @@ simaai::neat::Graph make_decode_graph(const TuningCase& tuning, const simaai::ne
   decode.dec_height = kHeight;
   decode.dec_fps = kFps;
   decode.decoder_tuning = tuning.decoder_tuning;
-  decode.memory_opt = tuning.memory_opt;
+  decode.dpb_mode = tuning.dpb_mode;
   graph.add(simaai::neat::nodes::SimaDecode(decode));
   graph.add(simaai::neat::nodes::Output(simaai::neat::OutputOptions::EveryFrame(kQueueDepth)));
   require(graph.describe_backend(false).find("h265parse") == std::string::npos,
@@ -336,17 +336,17 @@ int main() {
     simaai::neat::gst_init_once();
     const std::vector<simaai::neat::Sample> access_units = extract_access_units();
 
-    std::vector<FrameSignature> automatic_reference;
+    std::vector<FrameSignature> default_reference;
     for (const TuningCase& tuning : kTuningCases) {
       const std::vector<FrameSignature> first = decode_once(tuning, access_units, 1);
       const std::vector<FrameSignature> second = decode_once(tuning, access_units, 2);
       require_same_signatures(first, second, std::string(tuning.name) + " repeated run");
 
-      if (automatic_reference.empty()) {
-        automatic_reference = first;
+      if (default_reference.empty()) {
+        default_reference = first;
       } else {
-        require_same_signatures(automatic_reference, first,
-                                std::string(tuning.name) + " versus automatic");
+        require_same_signatures(default_reference, first,
+                                std::string(tuning.name) + " versus default");
       }
       std::cout << "[OK] " << tuning.name << " decoded " << first.size()
                 << " deterministic H.265 frames twice\n";
