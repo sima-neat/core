@@ -183,7 +183,7 @@ Core 在每次建置中使用單一規劃流程：
 4. 選擇記憶體堆積，依共用實體 DAG 生命週期證據配置。
 5. 確定各階段的 `FrameLayout` 與發布資訊，只呈現一次，不再修補放置。
 
-任何 EV74 存取都需要 CMA；自有且僅供 MLA／A65 使用的載體使用 DMS。符合條件的新 A65 公開終端可使用 HostCpu。匯入儲存空間、位移、幾何與產生端借用維持固定。分支納入所有使用端，檢視共用根載體。
+任何 EV74 存取或明確的 `OutputOptions::placement = OutputPlacement::DSP` 匯出都需要 CMA；自有且僅供 MLA／A65 使用的載體使用 DMS。符合條件的新 A65 公開終端可使用 HostCpu。匯入儲存空間、位移、幾何與產生端借用維持固定。分支納入所有使用端，檢視共用根載體。
 
 `AllocationPolicy::PreferDmsThenCma` 明確允許符合條件的自有 DMS 配置在容量不足時退回 CMA，不會選擇一般 Linux 記憶體。緩衝池邊界、Queue 邊界、獨立呼叫與保留的輸出限制生命週期重用。
 
@@ -1704,6 +1704,9 @@ PyNeat 和 PyNeatPCIe 狀態會列出每個偵測到的安裝版本及其虛擬�
 
 JSON 中的每個 Python 項目會新增 `installations` 陣列。每筆記錄包含 `version`、`environment` 和 `path`（套件目錄）。在虛擬環境以外，`environment` 為 `null`。若安裝版本不同，摘要的 `version` 為 `null`；僅有多個安裝不會設定 `error`。指向同一安裝的符號連結路徑只會列出一次。
 
+### 明確選擇原始 USB 擷取
+
+`UsbCameraFormat::YUYV` 使用 V4L2 來源的獨立原始擷取路徑，不會執行解碼器。圖會將 YUY2 影格以封裝的 UInt8 HWC2 張量傳遞，並保留其版面配置與色彩中繼資料，因此 Model Preproc 和 H.264 檢視器會收到攝影機協商的色彩。設定與限制請參閱[使用 USB 攝影機](/develop-apps/advanced-concepts/usb-camera-input)。
 
 ## 裁切幾何的權責 {#crop-geometry-ownership}
 

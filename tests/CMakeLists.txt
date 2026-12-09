@@ -474,6 +474,7 @@ set(UNIT_TESTS
   unit_gst_sample_concurrent_map_test
   unit_encoded_egress_copy_test
   unit_edge_router_fanout_test
+  unit_edge_router_kernel_bundle_test
   unit_genai_prompt_builder_test
   unit_genai_model_operations_test
   unit_genai_image_types_test
@@ -644,6 +645,8 @@ set(UNIT_TESTS
   unit_sima_boxdecode_node_fragment_test
   unit_sima_decode_test
   unit_usb_camera_input_test
+  unit_yuyv_copy_test
+  unit_yuyv_transport_test
   unit_decoder_admission_test
   unit_kernel200_envelope_guard_test
   unit_processcvu_binding_table_uses_runtime_outputs_test
@@ -1124,6 +1127,18 @@ foreach(bevfusion_suite sima_voxelize:ev74 sima_voxelize:a65 sima_pillar_scatter
   endif()
 endforeach()
 
+# A kernel Node fed by graphs::Combine: the joined Bundle reaches the kernel
+# segment as one tensor set. A65 SimaVoxelize is the smallest such graph.
+add_pipeline_test(combine_kernel_input_a65_test
+  SOURCES e2e_testing/combine_kernel_input_test.cpp LOCK_ACCELERATOR)
+if (NOT combine_kernel_input_a65_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+  target_compile_definitions(combine_kernel_input_a65_test PRIVATE SIMA_BEVFUSION_TARGET_A65=1)
+  target_compile_options(combine_kernel_input_a65_test PRIVATE -ffp-contract=off)
+  set_property(TEST combine_kernel_input_a65_test APPEND PROPERTY LABELS
+    "e2e;bevfusion;a65;customer_api;kernel-runner;modalix-only")
+  set_tests_properties(combine_kernel_input_a65_test PROPERTIES TIMEOUT 180)
+endif()
+
 # Public ResizeArgMax correctness. The operation runs on the EV74 only; the
 # byte-exact reference needs no FMA contraction.
 add_pipeline_test(resize_argmax_ev_test
@@ -1345,7 +1360,7 @@ if (NOT model_browser_contract_suite_test IN_LIST PIPELINESESSION_TEST_BLACKLIST
       ${CMAKE_CURRENT_SOURCE_DIR}/e2e_pipelines/obj_detection
   )
   list(APPEND PIPELINESESSION_TEST_TARGETS model_browser_contract_suite_test)
-  foreach(_mb inception_v3:w8a8 yolox_s:w8a8)
+  foreach(_mb dinov3_vit_s_16:w16a16 inception_v3:w8a8 segformer_b0_ade_512:w8a8 yolox_s:w8a8)
     string(REPLACE ":" ";" _mb_parts "${_mb}")
     list(GET _mb_parts 0 _mb_id)
     list(GET _mb_parts 1 _mb_variant)
@@ -2970,7 +2985,9 @@ foreach(test
     graph_migration_legacy_preproc_yolov8_matrix_test
     graph_migration_unified_preproc_yolov8_matrix_test
     preproc_yolov8_matrix_test
+    model_browser_contract_dinov3_vit_s_16
     model_browser_contract_inception_v3
+    model_browser_contract_segformer_b0_ade_512
     model_browser_contract_yolox_s
     unit_yolov8_contract_subset_test)
   set_pipeline_test_cost(${test} 90)

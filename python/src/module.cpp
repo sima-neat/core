@@ -158,6 +158,7 @@ using simaai::neat::MeasureScope;
 using simaai::neat::NeatError;
 using simaai::neat::NodeLatencySummary;
 using simaai::neat::OutputMemory;
+using simaai::neat::OutputPlacement;
 using simaai::neat::PowerFieldSummary;
 using simaai::neat::PowerMonitorOptions;
 using simaai::neat::PowerMonitorProfile;
@@ -405,6 +406,8 @@ const char* pixel_format_name(ImageSpec::PixelFormat fmt) {
     return "GRAY8";
   case ImageSpec::PixelFormat::NV12:
     return "NV12";
+  case ImageSpec::PixelFormat::YUYV:
+    return "YUY2";
   case ImageSpec::PixelFormat::NV16:
     return "NV16";
   case ImageSpec::PixelFormat::I420:
@@ -1583,6 +1586,10 @@ NB_MODULE(_pyneat_core, m) {
       .value("ZeroCopy", OutputMemory::ZeroCopy)
       .value("Owned", OutputMemory::Owned);
 
+  nb::enum_<OutputPlacement>(m, "OutputPlacement")
+      .value("Auto", OutputPlacement::Auto)
+      .value("DSP", OutputPlacement::DSP);
+
   nb::enum_<SampleKind>(m, "SampleKind")
       .value("Tensor", SampleKind::Tensor)
       .value("TensorSet", SampleKind::TensorSet)
@@ -1637,6 +1644,7 @@ NB_MODULE(_pyneat_core, m) {
       .value("GRAY8", ImageSpec::PixelFormat::GRAY8)
       .value("NV12", ImageSpec::PixelFormat::NV12)
       .value("I420", ImageSpec::PixelFormat::I420)
+      .value("YUYV", ImageSpec::PixelFormat::YUYV)
       .value("NV16", ImageSpec::PixelFormat::NV16)
       .value("UNKNOWN", ImageSpec::PixelFormat::UNKNOWN);
   m.attr("Memory") = m.attr("TensorMemory");
@@ -3558,6 +3566,7 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("drop", &simaai::neat::OutputOptions::drop)
       .def_rw("sync", &simaai::neat::OutputOptions::sync)
       .def_rw("combine_policy", &simaai::neat::OutputOptions::combine_policy)
+      .def_rw("placement", &simaai::neat::OutputOptions::placement)
       .def_static("latest", &simaai::neat::OutputOptions::Latest)
       .def_static("every_frame", &simaai::neat::OutputOptions::EveryFrame, "max_buffers"_a = 30)
       .def_static("clocked", &simaai::neat::OutputOptions::Clocked, "max_buffers"_a = 1);
@@ -3591,9 +3600,13 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("queue_depth", &simaai::neat::CameraInputOptions::queue_depth)
       .def_rw("allow_cpu_fallback", &simaai::neat::CameraInputOptions::allow_cpu_fallback);
 
+  nb::enum_<simaai::neat::UsbCameraFormat>(m, "UsbCameraFormat")
+      .value("MJPEG", simaai::neat::UsbCameraFormat::MJPEG)
+      .value("YUYV", simaai::neat::UsbCameraFormat::YUYV);
   nb::class_<simaai::neat::UsbCameraInputOptions>(m, "UsbCameraInputOptions")
       .def(nb::init<>())
       .def_rw("camera_name", &simaai::neat::UsbCameraInputOptions::camera_name)
+      .def_rw("format", &simaai::neat::UsbCameraInputOptions::format)
       .def_rw("width", &simaai::neat::UsbCameraInputOptions::width)
       .def_rw("height", &simaai::neat::UsbCameraInputOptions::height)
       .def_rw("framerate_num", &simaai::neat::UsbCameraInputOptions::framerate_num)
@@ -3604,7 +3617,16 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("queue_depth", &simaai::neat::UsbCameraInputOptions::queue_depth);
   nb::class_<simaai::neat::UsbCameraInfo>(m, "UsbCameraInfo")
       .def_ro("device", &simaai::neat::UsbCameraInfo::device)
-      .def_ro("decoded_format", &simaai::neat::UsbCameraInfo::decoded_format);
+      .def_ro("decoded_format", &simaai::neat::UsbCameraInfo::decoded_format)
+      .def_ro("format", &simaai::neat::UsbCameraInfo::format)
+      .def_ro("row_stride", &simaai::neat::UsbCameraInfo::row_stride)
+      .def_ro("storage_bytes", &simaai::neat::UsbCameraInfo::storage_bytes)
+      .def_ro("color", &simaai::neat::UsbCameraInfo::color)
+      .def_ro("colorimetry", &simaai::neat::UsbCameraInfo::colorimetry)
+      .def_ro("width", &simaai::neat::UsbCameraInfo::width)
+      .def_ro("height", &simaai::neat::UsbCameraInfo::height)
+      .def_ro("framerate_num", &simaai::neat::UsbCameraInfo::framerate_num)
+      .def_ro("framerate_den", &simaai::neat::UsbCameraInfo::framerate_den);
   m.def("usb_camera_ids", &simaai::neat::usb_camera_ids);
   // Checking the camera reads a frame; let other Python threads run meanwhile.
   m.def("usb_camera_info", &simaai::neat::usb_camera_info, "options"_a,
@@ -4250,6 +4272,9 @@ NB_MODULE(_pyneat_core, m) {
       .value("MJPEG", simaai::neat::SimaEncodeType::MJPEG);
   m.attr("SimaEncodeType").attr("AVC") = m.attr("SimaEncodeType").attr("H264");
   m.attr("SimaEncodeType").attr("HEVC") = m.attr("SimaEncodeType").attr("H265");
+  nb::enum_<simaai::neat::EncoderInputPolicy>(m, "EncoderInputPolicy")
+      .value("Compatible", simaai::neat::EncoderInputPolicy::Compatible)
+      .value("RequireDirect", simaai::neat::EncoderInputPolicy::RequireDirect);
   nb::class_<simaai::neat::SimaEncodeOptions>(m, "SimaEncodeOptions")
       .def(nb::init<>())
       .def_rw("type", &simaai::neat::SimaEncodeOptions::type)
@@ -4261,7 +4286,8 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("gop_length", &simaai::neat::SimaEncodeOptions::gop_length)
       .def_rw("idr_interval", &simaai::neat::SimaEncodeOptions::idr_interval)
       .def_rw("quality", &simaai::neat::SimaEncodeOptions::quality)
-      .def_rw("num_buffers", &simaai::neat::SimaEncodeOptions::num_buffers);
+      .def_rw("num_buffers", &simaai::neat::SimaEncodeOptions::num_buffers)
+      .def_rw("input_policy", &simaai::neat::SimaEncodeOptions::input_policy);
   nb::enum_<simaai::neat::SimaDecodeType>(m, "SimaDecodeType")
       .value("H264", simaai::neat::SimaDecodeType::H264)
       .value("JPEG", simaai::neat::SimaDecodeType::JPEG)
@@ -4693,6 +4719,7 @@ NB_MODULE(_pyneat_core, m) {
       .value("GRAY8", simaai::neat::PreprocessColorFormat::GRAY8)
       .value("NV12", simaai::neat::PreprocessColorFormat::NV12)
       .value("I420", simaai::neat::PreprocessColorFormat::I420)
+      .value("YUYV", simaai::neat::PreprocessColorFormat::YUYV)
       .value("NV16", simaai::neat::PreprocessColorFormat::NV16);
 
   nb::enum_<simaai::neat::NormalizePreset>(m, "NormalizePreset")
@@ -4976,6 +5003,7 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("include_input", &simaai::neat::Model::RouteOptions::include_input)
       .def_rw("include_output", &simaai::neat::Model::RouteOptions::include_output)
       .def_rw("expose_all_outputs", &simaai::neat::Model::RouteOptions::expose_all_outputs)
+      .def_rw("output", &simaai::neat::Model::RouteOptions::output)
       .def_rw("upstream_name", &simaai::neat::Model::RouteOptions::upstream_name)
       .def_rw("name_suffix", &simaai::neat::Model::RouteOptions::name_suffix)
       .def_rw("buffer_name", &simaai::neat::Model::RouteOptions::buffer_name)
@@ -5663,7 +5691,8 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("output_format", &simaai::neat::ColorConvertOptions::output_format)
       .def_rw("color", &simaai::neat::ColorConvertOptions::color)
       .def_rw("surface", &simaai::neat::ColorConvertOptions::surface)
-      .def_rw("element_name", &simaai::neat::ColorConvertOptions::element_name);
+      .def_rw("element_name", &simaai::neat::ColorConvertOptions::element_name)
+      .def_rw("input_colorimetry", &simaai::neat::ColorConvertOptions::input_colorimetry);
   nb::class_<simaai::neat::NormalizationOptions>(m, "NormalizationOptions")
       .def(nb::init<>())
       .def_rw("mean", &simaai::neat::NormalizationOptions::mean)
@@ -5739,7 +5768,9 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("num_buffers", &simaai::neat::PreprocOptions::num_buffers)
       .def_rw("num_buffers_model", &simaai::neat::PreprocOptions::num_buffers_model)
       .def_rw("num_buffers_locked", &simaai::neat::PreprocOptions::num_buffers_locked)
-      .def_rw("model_managed_contract", &simaai::neat::PreprocOptions::model_managed_contract);
+      .def_rw("model_managed_contract", &simaai::neat::PreprocOptions::model_managed_contract)
+      .def_rw("input_color", &simaai::neat::PreprocOptions::input_color,
+              nb::for_setter(nb::arg("input_color").none()));
 
   nb::class_<simaai::neat::QuantTessOptions>(m, "QuantTessOptions")
       .def(nb::init<>())
