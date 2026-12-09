@@ -3308,7 +3308,8 @@ session_build_materialize_model_bound_nodes(const std::vector<std::shared_ptr<No
     const Model& effective_model = *it->second.effective_model;
     std::vector<std::shared_ptr<Node>> replacement;
     switch (binding->stage_role) {
-    case internal::ModelLineageStageRole::Preprocess:
+    case internal::ModelLineageStageRole::Preprocess: {
+      bool built = false;
       // The seed describes the image consumed by Preproc only when it directly follows Input.
       if (i == 1 && seeded_input && dynamic_cast<const Preproc*>(nodes[i].get()) &&
           seeded_input->payload_type == PayloadType::Image && seeded_input->caps_override.empty() &&
@@ -3318,19 +3319,37 @@ session_build_materialize_model_bound_nodes(const std::vector<std::shared_ptr<No
         if (configured_format == PreprocessColorFormat::Auto) {
           replacement = internal::ModelAccess::build_preprocess_nodes_for_input(
               effective_model, *seeded_input, sync_mode);
-          break;
-        }
-        const auto input_format = seeded_input->format.str();
-        const auto expected_format = internal::preprocess_color_format_name(configured_format);
-        if (input_format != expected_format) {
-          const std::string message = "Input tensor is " + input_format +
-                                      ". Preprocessing expects " + expected_format + ".";
-          throw_session_error_simple(error_codes::kMediaCaps, message);
+          built = true;
+        } else {
+          const auto input_format = seeded_input->format.str();
+          const auto expected_format = internal::preprocess_color_format_name(configured_format);
+          // Compare format tags: the input spells packed 4:2:2 YUYV, the plan YUY2.
+          if (seeded_input->format != FormatSpec(expected_format)) {
+            const std::string message = "Input tensor is " + input_format +
+                                        ". Preprocessing expects " + expected_format + ".";
+            throw_session_error_simple(error_codes::kMediaCaps, message);
+          }
         }
       }
-      replacement =
-          internal::ModelAccess::rebuild_preprocess_route_nodes(effective_model, sync_mode);
-      break;
+      if (!built)
+        replacement =
+            internal::ModelAccess::rebuild_preprocess_route_nodes(effective_model, sync_mode);
+      // The model owns the numerical route, but input interpretation belongs
+      // to the authored node. Rebuilding from Model::Options alone loses it.
+      for (std::size_t k = i; k < j; ++k) {
+        const auto* authored = dynamic_cast<const Preproc*>(nodes[k].get());
+        if (!authored || !authored->options().input_color)
+          continue;
+        auto target = std::find_if(replacement.begin(), replacement.end(), [](const auto& node) {
+          return dynamic_cast<const Preproc*>(node.get()) != nullptr;
+        });
+        if (target == replacement.end())
+          throw std::runtime_error("Model retarget cannot preserve explicit Preproc input color");
+        auto options = static_cast<const Preproc&>(**target).options();
+        options.input_color = authored->options().input_color;
+        *target = nodes::Preproc(std::move(options));
+      }
+    } break;
     case internal::ModelLineageStageRole::Infer:
       replacement = internal::ModelAccess::build_infer_nodes(effective_model, sync_mode);
       break;
