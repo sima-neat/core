@@ -29,11 +29,11 @@
 
 ### 後処理を宣言 {#step-set-postproc}
 
-2 番目のブロックは、検出器の出力を調整します。`decode_type` は YOLOv8 ボックスデコードパスを選択し、`score_threshold`、`nms_iou_threshold`、および `top_k` は生の検出をフィルタリングします。これにより、信頼度の低いボックスが削除され、重複するボックスがマージされ、残るボックスの数が制限されます。`boxdecode_original_width`/`boxdecode_original_height` は、デコーダーに、正規化された座標をピクセルにマッピングするために必要なソースフレームのジオメトリを提供し、`name_suffix` は生成されたステージ名を安定化させ、他のものと組み合わせたときにパイプラインのグラフが読みやすくなるようにします。
+2 番目のブロックは、検出器の出力を調整します。`decode_type` は YOLOv8 ボックスデコードパスを選択し、`score_threshold`、`nms_iou_threshold`、および `top_k` は生の検出をフィルタリングします。これにより、信頼度の低いボックスが削除され、重複するボックスがマージされ、残るボックスの数が制限されます。デコーダーは、前処理が各フレームとともに記録するフレームサイズとリサイズ情報を使ってボックスをソースフレームのピクセルにマッピングし直すため、サイズのオプションは不要です。`name_suffix` は生成されたステージ名を安定化させ、他のものと組み合わせたときにパイプラインのグラフが読みやすくなるようにします。
 
-**C++:** `decode_type = BoxDecodeType::YoloV8`。ジオメトリフィールドは `boxdecode_original_width`/`boxdecode_original_height` です。
+**C++:** `decode_type = BoxDecodeType::YoloV8`。
 
-**Python:** `decode_type = pyneat.BoxDecodeType.YoloV8`。ジオメトリフィールドは `boxdecode_original_width`/`boxdecode_original_height` です。
+**Python:** `decode_type = pyneat.BoxDecodeType.YoloV8`。
 
 ### 解決されたコントラクトをロードして確認する {#step-load-and-inspect}
 

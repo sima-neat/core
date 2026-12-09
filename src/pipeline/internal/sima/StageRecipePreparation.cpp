@@ -538,15 +538,28 @@ bool build_publish_contract_from_manifest_stage_local(const StageStaticSpec& sta
                                 : logical.byte_offset;
       if (binding == stage.frame_layout->outputs.end() ||
           binding->span.allocation_index >= out->physical_outputs.size() ||
-          logical.byte_offset < 0 || std::uint64_t(relative) > binding->span.size_bytes ||
-          logical.size_bytes > binding->span.size_bytes - std::uint64_t(relative)) {
+          logical.byte_offset < 0) {
+        if (error_message)
+          *error_message = "publication view has no valid physical binding";
+        return false;
+      }
+      const auto& allocation = out->physical_outputs[binding->span.allocation_index];
+      const bool mla_batch_view =
+          stage.mla_program && logical.publication_relation == PublicationViewRelation::BatchSlices;
+      // Scheduler checks the batch's strided span against the actual MLA writes.
+      const auto capacity =
+          mla_batch_view
+              ? allocation.size_bytes - std::min(allocation.size_bytes, binding->span.byte_offset)
+              : binding->span.size_bytes;
+      if (std::uint64_t(relative) > capacity ||
+          logical.size_bytes > capacity - std::uint64_t(relative)) {
         if (error_message)
           *error_message = "publication view exceeds its final physical binding";
         return false;
       }
       output.physical_index = static_cast<int>(binding->span.allocation_index);
       output.memory_index = static_cast<int>(binding->span.allocation_index);
-      output.segment_name = out->physical_outputs[binding->span.allocation_index].segment_name;
+      output.segment_name = allocation.segment_name;
       output.byte_offset = static_cast<std::int64_t>(binding->span.byte_offset) + relative;
     }
     output.shape = logical.shape;
