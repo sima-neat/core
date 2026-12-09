@@ -291,8 +291,10 @@ roi_tensors = pyneat.stages.preproc(
 | 轉換控制 |，包括 `normalize`、`aspect_ratio`、`tessellate`、`dynamic_input_dims`、`channel_mean` 和 `channel_stddev`。|
 | 格式 | `input_img_type`、`output_img_type`、`output_dtype`、`scaling_type`、`padding_type`、`pad_value` |
 | 量化 | `q_zp`、`q_scale` |
-| 執行階段設定 | `graph_name`、`node_name`、`element_name`、`cpu`、`next_cpu`、`upstream_name`、`graph_input_name` |
+| 執行階段設定 | `graph_name`、`node_name`、`element_name`、`cpu`、`upstream_name`、`graph_input_name` |
 | 進階緩衝區控制 | `single_output_handoff`、`num_buffers`、`num_buffers_model`、`num_buffers_locked`、`model_managed_contract` |
+
+在 PyNeat 中設定 `PreprocOptions.next_cpu` 已於 0.7 棄用。請保留預設值，讓 Core 規劃輸出記憶體。
 
 ## 元資料與 BoxDecode
 

@@ -22,6 +22,7 @@
 
 #include "internal/InputStreamUtil.h"
 #include "pipeline/internal/Diagnostics.h"
+#include "pipeline/internal/RtspReconnect.h"
 #include "pipeline/internal/PipelineBuild.h"
 #include "pipeline/internal/contract/CompiledNodeContract.h"
 #include "pipeline/internal/EnvUtil.h"
@@ -369,6 +370,7 @@ std::string boundary_summary_local(const std::shared_ptr<DiagCtx>& diag);
  * This remains an implementation detail (not part of the public Graph API).
  */
 struct BuildResult {
+  std::vector<pipeline_internal::RtspReconnectSource> rtsp_reconnect_sources;
   std::string pipeline_string;
   std::shared_ptr<DiagCtx> diag;
   // Cold execution and output-retention budgets for native numerical stages.
@@ -517,6 +519,7 @@ void configure_appsink_for_input(GstElement* appsink);
 BuildResult build_pipeline_full(const std::vector<std::shared_ptr<Node>>& nodes,
                                 bool insert_boundaries, const std::string& appsink_name,
                                 bool insert_queue2, const NameTransform& name_transform,
-                                const GraphOptions* sess_opt = nullptr);
+                                const GraphOptions* sess_opt = nullptr,
+                                const InputStreamOptions* source_output = nullptr);
 
 } // namespace simaai::neat

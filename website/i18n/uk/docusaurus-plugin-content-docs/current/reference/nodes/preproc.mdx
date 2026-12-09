@@ -291,8 +291,10 @@ roi_tensors = pyneat.stages.preproc(
 | Керування трансформаціями | `normalize`, `aspect_ratio`, `tessellate`, `dynamic_input_dims`, `channel_mean`, `channel_stddev`. |
 | Формати | `input_img_type`, `output_img_type`, `output_dtype`, `scaling_type`, `padding_type`, `pad_value` |
 | Квантування | `q_zp`, `q_scale` |
-| З’єднання в середовищі виконання | для графа `graph_name`, вузла `node_name`, елемента `element_name`, ЦП `cpu`, наступного ЦП `next_cpu`, вищого рівня `upstream_name`, вхідних даних графа `graph_input_name`. |
+| З’єднання в середовищі виконання | для графа `graph_name`, вузла `node_name`, елемента `element_name`, ЦП `cpu`, вищого рівня `upstream_name`, вхідних даних графа `graph_input_name`. |
 | Розширені налаштування буферів | `single_output_handoff`, `num_buffers`, `num_buffers_model`, `num_buffers_locked`, `model_managed_contract` |
+
+У PyNeat налаштування `PreprocOptions.next_cpu` застаріло у версії 0.7. Залиште це поле без налаштування, щоб Core вибрав пам’ять для виходу.
 
 ## Метадані та декодування даних у контейнері.
 
