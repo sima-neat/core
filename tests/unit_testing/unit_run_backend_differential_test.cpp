@@ -22,7 +22,10 @@
 //     forwards the tensor's GstBuffer, whose metadata from the tensor's creation carries a frame id
 //     and a timestamp; Dataflow carries what the push proposes (none).
 //
-// Compared (APPLICATION_MODEL.md 1.2: what applications read, plus what they echo):
+// seed-capacity (#1677): a seeded Graph's Input without a declared shape refuses an oversized push
+// on the caller's thread (misconfig.input_capacity, code compared, message printed beside
+// GStreamer's), and only the valid frame after it comes out. Compared (APPLICATION_MODEL.md 1.2:
+// what applications read, plus what they echo):
 //   the pull status; Sample::kind and its payload slots (tensor / tensors / fields, and how many);
 //   per tensor: dtype, shape, image format and every byte (also against what was pushed);
 //   frame_id (C0: -1 for push(TensorList) on GStreamer, so input_seq is the sequence key);
@@ -62,6 +65,7 @@
 #include "nodes/io/Input.h"
 #include "pipeline/Graph.h"
 #include "pipeline/NeatError.h"
+#include "pipeline/ErrorCodes.h"
 #include "pipeline/Result.h"
 #include "dmabuf_identity.h"
 #include "support/backend_selection.h"
@@ -1121,6 +1125,63 @@ void compare_multi(const MultiVariant& v, const MultiOutcome& gst, const MultiOu
 
 } // namespace
 
+// #1677: a Graph whose named Input declares no shape takes its capacity from the build seed; push()
+// refuses a wider or taller frame on the caller's thread, before anything is queued, with
+// misconfig.input_capacity, and the Run keeps taking valid frames. Both backends; written against
+// the Result pull. Compared: the refusal's code (equal), its message (printed beside GStreamer's),
+// and that the valid frame after the refusals is the only output. Returns "" or the first failure.
+std::string seed_capacity(sima_test::Reference& ref) {
+  InputOptions options;
+  options.memory_policy = InputMemoryPolicy::SystemMemory;
+  Graph graph;
+  graph.add(nodes::Input("in", options));
+  graph.add(nodes::Output());
+  Run run = graph.build(TensorList{make_color_tensor(64, 48, ImageSpec::PixelFormat::RGB)});
+  const struct {
+    const char* key;
+    Tensor frame;
+  } oversized[] = {{"wide", make_color_tensor(97, 48, ImageSpec::PixelFormat::RGB)},
+                   {"tall", make_color_tensor(64, 49, ImageSpec::PixelFormat::RGB)}};
+  for (const auto& o : oversized) {
+    for (const bool try_form : {false, true}) {
+      const std::string key =
+          std::string("seed-capacity/") + o.key + (try_form ? "/try_push" : "/push");
+      std::string code = "(accepted)", message;
+      try {
+        if (try_form) {
+          (void)run.try_push(TensorList{o.frame});
+        } else {
+          (void)run.push(TensorList{o.frame});
+        }
+      } catch (const NeatError& e) {
+        code = e.report().error_code;
+        message = e.what();
+      }
+      std::cout << "  " << key << ": " << code << "\n";
+      ref.equal(key + "/code", code);
+      ref.note(key + "/message", message);
+      if (code != error_codes::kInputCapacity) {
+        return key + ": " + code + " where " + error_codes::kInputCapacity + " is expected";
+      }
+    }
+  }
+  const Tensor valid = make_color_tensor(64, 48, ImageSpec::PixelFormat::RGB, 0x5C);
+  if (!run.push(TensorList{valid})) {
+    return "seed-capacity: the Run refused a valid frame after the capacity refusals";
+  }
+  Result<TensorList> out = run.pull(std::chrono::milliseconds(2000));
+  if (!out.ok() || out.value().size() != 1 ||
+      out.value().front().copy_dense_bytes_tight() != valid.copy_dense_bytes_tight()) {
+    return "seed-capacity: the valid frame did not come back as the first output";
+  }
+  Result<TensorList> more = run.pull(std::chrono::milliseconds(200));
+  if (more.status() != PullStatus::Timeout) {
+    return "seed-capacity: an output other than the valid frame (a refused frame was queued)";
+  }
+  run.stop();
+  return {};
+}
+
 int main(int argc, char** argv) {
   try {
     sima_test::select_backend(argc, argv);
@@ -1224,6 +1285,10 @@ int main(int argc, char** argv) {
                 << " differences\n";
       compared += c.compared();
       failures.insert(failures.end(), c.failures().begin(), c.failures().end());
+    }
+    std::cout << "== seed-capacity (#1677)\n";
+    if (const std::string why = seed_capacity(ref); !why.empty()) {
+      failures.push_back(why);
     }
     for (const std::string& f : failures) {
       std::cerr << "[DIFF] " << f << "\n";

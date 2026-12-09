@@ -3750,6 +3750,10 @@ target_link_libraries(unit_sima_plugins_test PRIVATE SimaScheduler::frontend)
 # construction; the public contracts behind them are checked on Dataflow by
 # unit_dataflow_backend_test, unit_dataflow_endpoints_test, unit_run_torture_test and
 # unit_run_backend_differential_test.
+# unit_input_metadata_admission_test (#1677, develop's) pulls with the deprecated
+# Run::pull_tensors(int), which Dataflow refuses by design; its _gstreamer twin keeps develop's rows
+# running here, and the #1677 contract on Dataflow is unit_run_backend_differential_test's
+# seed-capacity row.
 # rtsp_reconnect_test (#1460: RTSP source loss, reconnect, SourceEvents) opens with an MJPEG camera
 # (RtspEncodedInput, codec MJPEG), which Dataflow does not carry (its camera chain is H.264, and a
 # reconnecting RTSPInput is refused at the build); its _gstreamer twin runs every phase on GStreamer.
@@ -3773,7 +3777,8 @@ if (SIMANEAT_DATAFLOW_LINKED)
       unit_error_code_taxonomy_test
       stress_run_async_pressure_test
       async_stream_test
-      rtsp_reconnect_test)
+      rtsp_reconnect_test
+      unit_input_metadata_admission_test)
     if (NOT TEST ${_h0_test} OR NOT TARGET ${_h0_test})
       continue()
     endif()
