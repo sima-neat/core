@@ -65,7 +65,7 @@ void check(const neat::TensorList& output, const neat::SimaVoxelizeOptions& opti
 }
 
 void joined_inputs_match_the_oracle() {
-  const auto c = ref::voxelize_case(neat::SimaKernelTarget::A65);
+  const auto c = ref::voxelize_case(neat::SimaKernelTarget::CPU);
   const std::vector<Frame> frames{{c.points, c.point_count},
                                   {ref::voxelize_shifted(c, 0.5f, -0.5f), c.point_count / 2}};
 
