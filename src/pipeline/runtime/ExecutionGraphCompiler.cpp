@@ -43,6 +43,18 @@
 #include <vector>
 
 namespace simaai::neat::runtime {
+
+bool stage_forwards_payload(const ExecutionGraphPlan& plan, graph::NodeId node_id) {
+  for (const auto& stage : plan.stage_nodes) {
+    if (stage.node_id != node_id || !stage.node) {
+      continue;
+    }
+    const std::string kind = stage.node->kind();
+    return kind == "FanOut" || kind == "StreamScheduler";
+  }
+  return false;
+}
+
 namespace {
 
 std::string graph_node_label(const graph::Graph& graph, graph::NodeId id) {
@@ -1956,7 +1968,8 @@ std::optional<SimaDecodeType> encoded_source_codec(const PipelineSegmentPlan& so
   }
   // A USB camera's JPEG capture. Other MJPEG sources (HTTP, files) stay segmented.
   if (!source.nodes.empty() && source.nodes.back() &&
-      source.nodes.back()->kind() == "UsbCameraInput") {
+      source.nodes.back()->kind() == "UsbCameraInput" &&
+      derive_output_spec(source.nodes).media_type == "image/jpeg") {
     return SimaDecodeType::MJPEG;
   }
   return std::nullopt;
@@ -2407,6 +2420,14 @@ void fuse_realtime_fan_in_segments(const graph::Graph& graph, ExecutionGraphPlan
       branch.link_options = edge.link_options;
       branch.nodes = std::move(candidate.nodes);
       branch.encoded_output = std::move(candidate.encoded_output);
+      if (branch.encoded_output &&
+          branch.encoded_output->options.placement == OutputPlacement::DSP) {
+        const auto output_segment = segment_by_node.at(branch.encoded_output->sink_node);
+        const auto& output = plan->pipeline_segments[output_segment].nodes.back();
+        throw std::runtime_error("Output '" + output->user_label() +
+                                 "': DSP placement is unsupported for a fused H.264 tap. "
+                                 "Use OutputPlacement::Auto for the encoded output.");
+      }
       branch.encoded_sink_nodes = std::move(candidate.encoded_sink_nodes);
       branch.encoded_sink_link_options = candidate.encoded_sink_link_options;
       branch.encoded_split_node_index = candidate.encoded_split_node_index;
@@ -3073,17 +3094,6 @@ const InputOptions* ingress_options_for_segment_edge(const ExecutionGraphPlan& p
   return nullptr;
 }
 
-bool is_shape_passthrough_stage(const ExecutionGraphPlan& plan, graph::NodeId node_id) {
-  for (const auto& stage : plan.stage_nodes) {
-    if (stage.node_id != node_id || !stage.node) {
-      continue;
-    }
-    const std::string kind = stage.node->kind();
-    return kind == "FanOut" || kind == "StreamScheduler";
-  }
-  return false;
-}
-
 void collect_static_ingress_specs(const ExecutionGraphPlan& plan, std::size_t edge_index,
                                   std::unordered_set<std::size_t>* visited,
                                   std::vector<const OutputSpec*>* specs) {
@@ -3092,7 +3102,7 @@ void collect_static_ingress_specs(const ExecutionGraphPlan& plan, std::size_t ed
     return;
   }
   const EdgePlan& edge = plan.edges[edge_index];
-  if (is_shape_passthrough_stage(plan, edge.from)) {
+  if (stage_forwards_payload(plan, edge.from)) {
     for (std::size_t i = 0; i < plan.edges.size(); ++i) {
       if (plan.edges[i].to == edge.from) {
         collect_static_ingress_specs(plan, i, visited, specs);

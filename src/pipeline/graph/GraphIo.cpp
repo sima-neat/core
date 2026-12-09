@@ -42,6 +42,7 @@
 #include "nodes/sima/Cast.h"
 #include "nodes/sima/CastTess.h"
 #include "nodes/sima/Preproc.h"
+#include "nodes/sima/internal/ImageTransformPolicy.h"
 #include "nodes/sima/Quant.h"
 #include "nodes/sima/QuantTess.h"
 #include "nodes/sima/SimaBoxDecode.h"
@@ -541,6 +542,19 @@ bool bool_field(const JsonValue::JsonObject& obj, const char* key, bool fallback
   return value && value->type == JsonValue::Type::Bool ? value->b : fallback;
 }
 
+// Graph JSON has no field for an explicit YUYV color interpretation; refuse to drop it.
+void reject_unsaved_source_color(const std::shared_ptr<Node>& node, const std::string& path) {
+  const auto* pre = dynamic_cast<const Preproc*>(node.get());
+  if (!pre)
+    return;
+  const auto* policy = internal::ImageTransformAccess::policy(*pre);
+  if (pre->options().input_color || (policy && !policy->colorimetry.empty()))
+    throw_io_error(error_codes::kPipelineShape, "Graph::save", path,
+                   "Graph JSON does not store PreprocOptions::input_color or "
+                   "ColorConvertOptions::input_colorimetry.",
+                   "Build this Graph in code from usb_camera_info(...) instead of saving it.");
+}
+
 void write_video_sender_raw_ingress_json(std::ostream& out, const Node* node) {
   if (!node) {
     return;
@@ -550,7 +564,8 @@ void write_video_sender_raw_ingress_json(std::ostream& out, const Node* node) {
     return;
   }
   out << "\"video_sender_raw_ingress\":{\"width\":" << config->width
-      << ",\"height\":" << config->height << ",\"fps\":" << config->fps << "},";
+      << ",\"height\":" << config->height << ",\"fps\":" << config->fps
+      << ",\"require_direct\":" << (config->require_direct ? "true" : "false") << "},";
 }
 
 std::optional<nodes::groups::internal::VideoSenderRawIngressConfig>
@@ -571,6 +586,7 @@ parse_video_sender_raw_ingress_json(const JsonValue::JsonObject& node, const std
       .height = int_field(*value->obj, "height", -1),
       .fps = int_field(*value->obj, "fps", -1),
       .fallback_element_names = {},
+      .require_direct = bool_field(*value->obj, "require_direct", false),
   };
   const bool valid_geometry =
       (config.width == 0 && config.height == 0) || (config.width > 0 && config.height > 0);
@@ -877,7 +893,8 @@ void write_output_options_json(std::ostream& oss, const OutputOptions& opt) {
   oss << "{\"max_buffers\":" << opt.max_buffers << ","
       << "\"drop\":" << (opt.drop ? "true" : "false") << ","
       << "\"sync\":" << (opt.sync ? "true" : "false") << "," << "\"combine_policy\":\""
-      << combine_policy_name(opt.combine_policy) << "\"}";
+      << combine_policy_name(opt.combine_policy)
+      << "\",\"placement\":" << static_cast<int>(opt.placement) << "}";
 }
 
 OutputOptions parse_output_options(const JsonValue::JsonObject& obj) {
@@ -885,6 +902,13 @@ OutputOptions parse_output_options(const JsonValue::JsonObject& obj) {
   opt.max_buffers = int_field(obj, "max_buffers", opt.max_buffers);
   opt.drop = bool_field(obj, "drop", opt.drop);
   opt.sync = bool_field(obj, "sync", opt.sync);
+  if (const auto* placement = object_field(obj, "placement")) {
+    if (placement->type != JsonValue::Type::Number ||
+        (placement->num != static_cast<int>(OutputPlacement::Auto) &&
+         placement->num != static_cast<int>(OutputPlacement::DSP)))
+      throw_io_error(error_codes::kIoParse, "Graph::load", "", "unknown Output placement");
+    opt.placement = static_cast<OutputPlacement>(static_cast<int>(placement->num));
+  }
   opt.combine_policy = parse_combine_policy(
       string_field(obj, "combine_policy", combine_policy_name(opt.combine_policy)));
   return opt;
@@ -1222,7 +1246,10 @@ void write_model_route_options_json(std::ostream& oss,
   oss << ",\"prepared_runner\":";
   write_prepared_runner_options_json(oss, opt.prepared_runner);
   oss << ",\"async_queue_depth\":" << opt.async_queue_depth
-      << ",\"expose_all_outputs\":" << (opt.expose_all_outputs ? "true" : "false") << "}";
+      << ",\"expose_all_outputs\":" << (opt.expose_all_outputs ? "true" : "false")
+      << ",\"output\":";
+  write_output_options_json(oss, opt.output);
+  oss << "}";
 }
 
 Model::RouteOptions parse_model_route_options_json(const JsonValue::JsonObject& obj) {
@@ -1246,6 +1273,9 @@ Model::RouteOptions parse_model_route_options_json(const JsonValue::JsonObject& 
   }
   opt.async_queue_depth = int_field(obj, "async_queue_depth", opt.async_queue_depth);
   opt.expose_all_outputs = bool_field(obj, "expose_all_outputs", opt.expose_all_outputs);
+  if (const auto* output = object_field(obj, "output");
+      output && output->type == JsonValue::Type::Object && output->obj)
+    opt.output = parse_output_options(*output->obj);
   return opt;
 }
 
@@ -1619,6 +1649,10 @@ std::string Graph::describe(const GraphPrinter::Options& opt) const {
 }
 
 void Graph::save(const std::string& path) const {
+  if (composition_) {
+    for (const auto& vertex : composition_->vertices)
+      reject_unsaved_source_color(vertex.pipeline_node, path);
+  }
   if (composition_ &&
       (!composition_->is_linear() || has_any_model_fragment_provenance(composition_->fragments) ||
        std::any_of(composition_->vertices.begin(), composition_->vertices.end(), [](const auto& n) {
@@ -2054,6 +2088,7 @@ Graph Graph::load(const std::string& path) {
           provenance.model_route.prepared_runner = route_options.prepared_runner;
           provenance.model_route.async_queue_depth = route_options.async_queue_depth;
           provenance.model_route.expose_all_outputs = route_options.expose_all_outputs;
+          provenance.model_route.output = route_options.output;
         }
 
         graph.attach_fragment_boundary_hints_(static_cast<std::size_t>(start_i),
