@@ -476,8 +476,7 @@ void device_tensors() {
 
 void device_graph(InputMemoryPolicy memory, DeviceType device) {
   ::setenv("SIMA_ALLOW_INPUTSTREAM_CPU_TO_EV74_COPY", "1", 1);
-  const TensorMemory placement =
-      device == DeviceType::MLA ? TensorMemory::MLA : TensorMemory::DSP;
+  const TensorMemory placement = device == DeviceType::MLA ? TensorMemory::MLA : TensorMemory::DSP;
   const Tensor seed = rgb(64, 48, 0x60, placement);
   Run run = input_output(image_input(memory)).build(TensorList{seed});
   for (int i = 0; i < 4; ++i) {

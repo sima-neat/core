@@ -1231,7 +1231,7 @@ private:
 
   std::unique_ptr<DataflowCameraRun> camera_;
   std::atomic<std::uint64_t> lost_units_{0};
-  std::atomic<bool> camera_ended_{false}; ///< a pull found the camera's stream ended
+  std::atomic<bool> camera_ended_{false};         ///< a pull found the camera's stream ended
   std::atomic<bool> camera_lost_reported_{false}; ///< the camera's Disconnected is in the queue
 #endif
 

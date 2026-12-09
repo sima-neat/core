@@ -335,11 +335,10 @@ DataflowNotCarried dataflow_camera_size_check(const DataflowCameraConfig& camera
 void redact_dataflow_camera_plan(ExecutionGraphPlan& plan) {
   const auto redacted = [](std::shared_ptr<Node>& node) {
     if (const auto* source = dynamic_cast<const RTSPInput*>(node.get())) {
-      node = std::make_shared<RTSPInput>(pipeline_internal::redact_gst_credentials(source->url()),
-                                         source->latency_ms(), source->tcp(),
-                                         source->drop_on_latency(), source->buffer_mode(),
-                                         source->reconnect_interval_sec(),
-                                         source->reconnect_attempts());
+      node = std::make_shared<RTSPInput>(
+          pipeline_internal::redact_gst_credentials(source->url()), source->latency_ms(),
+          source->tcp(), source->drop_on_latency(), source->buffer_mode(),
+          source->reconnect_interval_sec(), source->reconnect_attempts());
     }
   };
   for (PipelineSegmentPlan& segment : plan.pipeline_segments) {
