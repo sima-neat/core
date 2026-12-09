@@ -176,34 +176,48 @@ std::unique_ptr<DataflowCameraRun> plan_camera_component(const DataflowRunConfig
       net.connect(source.out(), decoder.in(),
                   df::LinkPolicy{.depth = 4, .overflow = df::Overflow::Block, .stale_after = {}}),
       where);
-  const DataflowOutputConfig& output = config.outputs[planned.outputs.front()];
-  const df::LinkPolicy frames_link{.depth = dataflow_camera_frames_depth(camera, output.link_depth),
-                                   .overflow = dataflow_camera_frames_overflow(camera),
-                                   .stale_after = {}};
+  // Each Output its own Fetch: the decoder's frames through the frames link the chain's Queue
+  // decides (DECISIONS.md 70), the route's results through a Block link; each as deep as its
+  // Output's link. One Output keeps the name it always had, "output".
+  const bool one = camera.frame_outputs.size() + camera.route_outputs.size() == 1U;
+  const auto fetch_name = [one](std::size_t output) {
+    return one ? std::string("output") : "output" + std::to_string(output);
+  };
+  const auto frames_link = [&](std::size_t output) {
+    return df::LinkPolicy{
+        .depth = dataflow_camera_frames_depth(camera, config.outputs[output].link_depth),
+        .overflow = dataflow_camera_frames_overflow(camera),
+        .stale_after = {}};
+  };
+  for (const std::size_t output : camera.frame_outputs) {
+    const auto fetch =
+        net.add<df::Fetch>(fetch_name(output), frames.frames, df::Fetch::Options{.retained = 1});
+    run->fetches.push_back({output, fetch.index, false});
+    require(net.connect(decoder.out(), fetch.in(), frames_link(output)), where);
+  }
   if (run->model) {
     df::PortSpec produced;
     const std::vector<std::uint32_t> ops = add_dataflow_model_ops(
         net, *run->model, run->loaded, frames.frames, produced, false, /*media=*/true);
     const auto op = [&ops](std::size_t i) { return df::OperatorRef<df::Operator>{ops[i]}; };
-    const auto fetch = net.add<df::Fetch>("output", produced, df::Fetch::Options{.retained = 1});
-    run->fetch = fetch.index;
-    require(net.connect(op(ops.size() - 1U).out(), fetch.in(),
-                        df::LinkPolicy{.depth = output.link_depth,
-                                       .overflow = df::Overflow::Block,
-                                       .stale_after = {}}),
-            where);
+    for (const std::size_t output : camera.route_outputs) {
+      const auto fetch =
+          net.add<df::Fetch>(fetch_name(output), produced, df::Fetch::Options{.retained = 1});
+      run->fetches.push_back({output, fetch.index, true});
+      require(net.connect(op(ops.size() - 1U).out(), fetch.in(),
+                          df::LinkPolicy{.depth = config.outputs[output].link_depth,
+                                         .overflow = df::Overflow::Block,
+                                         .stale_after = {}}),
+              where);
+    }
     for (std::size_t i = ops.size() - 1U; i > 0U; --i) {
       require(net.connect(
                   op(i - 1U).out(), op(i).in(),
                   df::LinkPolicy{.depth = 1, .overflow = df::Overflow::Block, .stale_after = {}}),
               where);
     }
-    require(net.connect(decoder.out(), op(0).in(), frames_link), where);
-  } else {
-    const auto fetch =
-        net.add<df::Fetch>("output", frames.frames, df::Fetch::Options{.retained = 1});
-    run->fetch = fetch.index;
-    require(net.connect(decoder.out(), fetch.in(), frames_link), where);
+    require(net.connect(decoder.out(), op(0).in(), frames_link(camera.route_outputs.front())),
+            where);
   }
   df::PlanReport failure;
   df::CompileOptions compile{

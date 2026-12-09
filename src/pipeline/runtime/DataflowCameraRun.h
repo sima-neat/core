@@ -23,6 +23,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 #if defined(SIMANEAT_WITH_DATAFLOW_MEDIA) && defined(SIMANEAT_WITH_DATAFLOW_SOC_DECODE)
 
@@ -38,7 +39,22 @@ struct DataflowCameraConfig; // DataflowMediaSource.h
 // A camera's running Session and what a pull reads of it.
 struct DataflowCameraRun {
   std::optional<pipeline_internal::df::Session> session;
-  std::uint32_t fetch = 0;   ///< the Fetch's operator index
+  /// Each Output it feeds: the Run's output index, its Fetch's operator index, and whether the
+  /// Fetch takes the Model route's results (else the decoder's frames).
+  struct Fetched {
+    std::size_t output = 0;
+    std::uint32_t fetch = 0;
+    bool routed = false;
+  };
+  std::vector<Fetched> fetches;
+  [[nodiscard]] const Fetched& fetched(std::size_t output) const {
+    for (const Fetched& f : fetches) {
+      if (f.output == output) {
+        return f;
+      }
+    }
+    return fetches.front();
+  }
   std::uint32_t source = 0;  ///< RtspSource's operator index (its report row)
   std::uint32_t decoder = 0; ///< DecodeOp's operator index (its source port's report row)
   /// What a pulled message is: the model route's output (`binding.pulled`), or the decoder's frame.

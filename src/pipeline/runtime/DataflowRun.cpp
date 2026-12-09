@@ -74,6 +74,8 @@
 #include <string_view>
 #include <utility>
 #include <variant>
+#include <system_error>
+#include <thread>
 #include <vector>
 
 #if defined(SIMA_WITH_OPENCV)
@@ -276,7 +278,16 @@ public:
           camera_of_[o] = k;
         }
       }
-      default_output_ = 0U;
+      camera_fetch_.assign(config_.outputs.size(), {});
+      for (const std::unique_ptr<DataflowCameraRun>& camera : cameras_) {
+        for (const DataflowCameraRun::Fetched& f : camera->fetches) {
+          camera_fetch_[f.output] = f;
+        }
+      }
+      camera_ended_ = std::make_unique<std::atomic<bool>[]>(cameras_.size());
+      // The unnamed pull reaches the only Output; with several there is no default, as on
+      // GStreamer's graph path.
+      default_output_ = config_.outputs.size() == 1U ? 0U : kNoEndpoint;
       drained_ = std::make_unique<std::atomic<bool>[]>(config_.outputs.size());
       return;
     }
@@ -565,11 +576,14 @@ public:
       pending = std::move(timed_out);
     }
 #if defined(SIMANEAT_DATAFLOW_CAMERA)
-    for (const std::unique_ptr<DataflowCameraRun>& camera : cameras_) {
-      // Each component's Session: RtspSource sends TEARDOWN (at most 200 ms) and closes; DecodeOp
-      // stops the codec and gives its slots back. The same budget, waited twice.
+    // Each component's Session: RtspSource sends TEARDOWN (at most 200 ms) and closes; DecodeOp
+    // stops the codec and gives its slots back. The same budget, waited twice, from one deadline
+    // for the whole Run: the components stop together (a thread each beside the first), so N
+    // cameras close within the bound of one.
+    const auto first = std::chrono::steady_clock::now() + budget;
+    const auto stop_camera = [first, budget](DataflowCameraRun& camera) {
       for (int round = 0; round < 2; ++round) {
-        const df::Status status = camera->session->stop(std::chrono::steady_clock::now() + budget);
+        const df::Status status = camera.session->stop(round == 0 ? first : first + budget);
         if (!status) {
           break;
         }
@@ -581,6 +595,20 @@ public:
           break;
         }
       }
+    };
+    std::vector<std::thread> stopping;
+    for (std::size_t k = 1; k < cameras_.size(); ++k) {
+      try {
+        stopping.emplace_back([&stop_camera, &camera = *cameras_[k]] { stop_camera(camera); });
+      } catch (const std::system_error&) {
+        stop_camera(*cameras_[k]); // no thread to be had: this one in turn
+      }
+    }
+    if (!cameras_.empty()) {
+      stop_camera(*cameras_.front());
+    }
+    for (std::thread& t : stopping) {
+      t.join();
     }
 #endif
   }
@@ -1109,18 +1137,27 @@ private:
     polls_.fetch_add(1, std::memory_order_relaxed);
     if (stopped_.load(std::memory_order_acquire)) {
       const PullStatus status = closed(o, where(), err);
-      if (status == PullStatus::Closed && err && camera_ended_.load(std::memory_order_acquire)) {
-        // A pull after the stream's end: the end's answer again, as GStreamer's Run gives it.
-        std::lock_guard<std::mutex> lock(error_mu_);
-        *err = camera_end_;
+      if (status == PullStatus::Closed && err &&
+          camera_ended_[camera_of_[o]].load(std::memory_order_acquire)) {
+        // A pull after its camera's end: that end's answer again (its own end record), as
+        // GStreamer's Run gives it. An Output of a camera that had not ended says what a pull of a
+        // stopped Run says.
+        const DataflowCameraRun& camera = *cameras_[camera_of_[o]];
+        PullError answer;
+        if (dataflow_camera_end(*camera_ends_[camera_of_[o]], camera.frame.width,
+                                camera.frame.height, where(), answer) == PullStatus::Closed) {
+          *err = std::move(answer);
+        }
       }
       return status;
     }
-    DataflowCameraRun& camera = *cameras_[camera_of_[o]];
+    const std::size_t k = camera_of_[o];
+    DataflowCameraRun& camera = *cameras_[k];
+    const DataflowCameraRun::Fetched& fetched = camera_fetch_[o];
     Taken taken;
     taken.wait_start_ns = dataflow_now_ns();
     df::Result<df::Message> pulled = camera.session->pull(df::FetchRef{df::OperatorRef<df::Fetch> {
-                                                            camera.fetch
+                                                            fetched.fetch
                                                           }},
                                                           deadline_after(timeout_ms));
     if (const df::Error* error = df::failure(pulled)) {
@@ -1135,13 +1172,13 @@ private:
         if (stopped_.load(std::memory_order_acquire)) {
           return closed(o, where(), err);
         }
-        // The camera's stream ended and every frame was pulled. Why, from what its source said
-        // (dataflow_camera_end): the server's end io.source_ended; a lost camera Closed with
-        // io.rtsp_connection_failed and its source's label; a camera back at another size the
-        // mid-stream size error, as a size change within one session gives it.
+        // The camera's stream ended and every frame of this Output was pulled. Why, from what its
+        // own source said (dataflow_camera_end): the server's end io.source_ended; a lost camera
+        // Closed with io.rtsp_connection_failed and its source's label; a camera back at another
+        // size the mid-stream size error, as a size change within one session gives it.
         PullError answer;
-        if (dataflow_camera_end(*camera_ends_[camera_of_[o]], camera.frame.width,
-                                camera.frame.height, where(), answer) == PullStatus::Error) {
+        if (dataflow_camera_end(*camera_ends_[k], camera.frame.width, camera.frame.height, where(),
+                                answer) == PullStatus::Error) {
           if (err) {
             *err = answer;
           }
@@ -1149,20 +1186,26 @@ private:
           last_error_ = std::move(answer);
           return PullStatus::Error;
         }
-        // The Run stops itself, as GStreamer's Run does at its end of stream.
-        {
-          std::lock_guard<std::mutex> lock(error_mu_);
-          camera_end_ = answer;
+        // Its Outputs say so; the other components go on, and once every one has ended the Run
+        // stops itself, as GStreamer's Run does at its end of stream.
+        bool last = false;
+        if (!camera_ended_[k].exchange(true, std::memory_order_acq_rel)) {
+          last = cameras_ended_.fetch_add(1U, std::memory_order_acq_rel) + 1U == cameras_.size();
         }
-        camera_ended_.store(true, std::memory_order_release);
-        const PullStatus status = closed(o, where(), err);
-        if (status == PullStatus::Closed && err) {
+        if (cameras_.size() == 1U || last) {
+          const PullStatus status = closed(o, where(), err);
+          if (status == PullStatus::Closed && err) {
+            *err = answer;
+          }
+          if (!stopped_.load(std::memory_order_acquire)) {
+            core_.stop();
+          }
+          return status;
+        }
+        if (err) {
           *err = std::move(answer);
         }
-        if (!stopped_.load(std::memory_order_acquire)) {
-          core_.stop();
-        }
-        return status;
+        return PullStatus::Closed;
       }
       default:
         break;
@@ -1188,7 +1231,7 @@ private:
     if (sample) {
       TensorList tensors = std::move(sample->tensors);
       tensors.clear();
-      if (camera.model) {
+      if (fetched.routed) {
         *sample = dataflow_device::pulled_sample(camera.binding, streams_, owned,
                                                  std::move(message), std::move(tensors));
       } else {
@@ -1218,7 +1261,7 @@ private:
       sample->pts_ns = pts;
       sample->dts_ns = -1;
       sample->duration_ns = dataflow_camera_frame_duration(camera);
-    } else if (camera.model) {
+    } else if (fetched.routed) {
       dataflow_device::pulled_tensors(camera.binding, streams_, owned, std::move(message), *list);
     } else {
       auto envelope = std::make_shared<TensorEnvelope>();
@@ -1237,8 +1280,10 @@ private:
   std::atomic<std::uint64_t> lost_units_{0};
   /// Per component: what its camera's source said of its end (dataflow_camera_on_event).
   std::vector<std::shared_ptr<DataflowCameraEnd>> camera_ends_;
-  std::atomic<bool> camera_ended_{false}; ///< a pull found the camera's stream ended
-  PullError camera_end_;                  ///< that end's answer (error_mu_)
+  /// Per Output: its component's Fetch (DataflowCameraRun::fetches), found once at the start.
+  std::vector<DataflowCameraRun::Fetched> camera_fetch_;
+  std::unique_ptr<std::atomic<bool>[]> camera_ended_; ///< per component: a pull found it ended
+  std::atomic<std::size_t> cameras_ended_{0};         ///< how many have
 #endif
 
   RunCore& core_;

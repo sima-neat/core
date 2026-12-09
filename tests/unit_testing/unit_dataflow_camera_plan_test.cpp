@@ -172,7 +172,8 @@ std::string decoder_fact() {
 // decoder that is the decoder's refusal, last, without a connection; in one with the decoder the
 // camera is connected (once), and this camera hangs up: GStreamer's connection error. Every row
 // of a run gives the same one of the two.
-void carried(const std::string& row, Graph g, const std::string& decoder = "SimaDecode") {
+void carried(const std::string& row, Graph g, const std::string& decoder = "SimaDecode",
+             std::size_t cameras = 1U) {
   static int decoder_built = -1;
   std::string what;
   std::string code;
@@ -183,6 +184,9 @@ void carried(const std::string& row, Graph g, const std::string& decoder = "Sima
     what = e.what();
     code = e.report().error_code;
   }
+  // A build connects its cameras before any is refused: this camera hangs up on the first, and the
+  // build stops there, so a graph of several cameras connects once too.
+  (void)cameras;
   const bool connected = camera().connections() == before + 1U;
   if (decoder_built < 0) {
     decoder_built = connected ? 1 : 0;
@@ -208,6 +212,21 @@ void carried(const std::string& row, Graph g, const std::string& decoder = "Sima
 void shape() {
   const std::string source = "node RTSPInput '" + camera().redacted() + "'";
   {
+    // Two cameras, each into its own Output: two components (C-M1), carried.
+    Graph g;
+    g.connect(nodes::groups::RtspDecodedInput(options()), nodes::Output("a"));
+    g.connect(nodes::groups::RtspDecodedInput(options()), nodes::Output("b"));
+    carried("shape: two cameras, each to its own Output", std::move(g), "SimaDecode", 2U);
+  }
+  {
+    // One camera's frames to two Outputs (a fan-out behind the decoder), carried.
+    Graph g;
+    Graph camera_graph = nodes::groups::RtspDecodedInput(options());
+    g.connect(camera_graph, nodes::Output("a"));
+    g.connect(camera_graph, nodes::Output("b"));
+    carried("shape: one camera to two Outputs", std::move(g));
+  }
+  {
     Graph g;
     g.add(nodes::RTSPInput(camera().url()));
     g.add(nodes::Output());
@@ -232,8 +251,11 @@ void shape() {
     g.add(nodes::groups::RtspDecodedInput(options()));
     g.add(nodes::groups::RtspDecodedInput(options()));
     g.add(nodes::Output());
-    refused("shape: two cameras", std::move(g), error_codes::kPipelineShape, "this graph",
-            "it has 2 camera sources (RTSPInput), and a graph on this backend reads one camera");
+    refused("shape: a camera chained into another", std::move(g), error_codes::kPipelineShape,
+            "node RTSPInput '" + camera().redacted() + "'",
+            "it stands where a camera's chain on this backend has none (RTSPInput, Queue, "
+            "H264Depacketize, Queue or H264CapsFixup, the decoder, a Queue, a Model's stages, "
+            "Outputs)");
   }
   {
     Graph g;

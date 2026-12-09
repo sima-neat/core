@@ -386,48 +386,48 @@ Qualification qualify(const DataflowGraphView& view) {
   constexpr std::size_t kNone = static_cast<std::size_t>(-1);
   q.producer.assign(q.outputs.size(), kNone);
   if (camera) {
-    // A camera graph: one source, no public Input, one Output, and one chain between them:
+    // A camera graph: no public Input, and one chain per camera, each a component of its own:
     //   RTSPInput -> Queue* -> H264Depacketize -> (Queue | H264CapsFixup)* -> the decoder
-    //     -> [Queue] -> [a Model's stages] -> Output
-    if (sources.size() > 1U) {
-      decline(kThisGraph, "it has " + std::to_string(sources.size()) +
-                              " camera sources (RTSPInput), and a graph on this backend reads one "
-                              "camera");
-      return q;
-    }
+    //     -> [Queue] -> any of { Output, a Model's stages -> Output+ (at most one Model) }
+    // Every Output is fed by one camera.
     if (!q.inputs.empty()) {
       decline(kThisGraph, "it has a camera source (RTSPInput) and a public Input");
       return q;
     }
-    if (q.outputs.size() != 1U) {
-      decline(kThisGraph, "it has " + std::to_string(q.outputs.size()) +
-                              " Outputs, and a camera's graph on this backend has one Output");
-      return q;
-    }
-    enum class At { Source, Depacketized, Decoded };
-    At at = At::Source;
-    std::size_t vertex = sources.front();
-    CameraChain chain;
-    chain.source = vertex;
-    chain.nodes.push_back(vertex);
-    for (std::size_t steps = 0; steps <= n; ++steps) {
-      std::size_t next = kNone;
-      std::size_t found = 0;
+    const auto successors = [&links](std::size_t vertex) {
+      std::vector<std::size_t> next;
       for (const auto& [from, to] : links) {
         if (from == vertex) {
-          next = to;
-          ++found;
+          next.push_back(to);
         }
       }
-      if (found != 1U) {
-        decline("node " + text(vertex), found == 0U ? std::string("it is connected to no Output")
-                                                    : "it feeds " + std::to_string(found) +
-                                                          " nodes, and a camera's chain is one "
-                                                          "line from its source to one Output");
-        return q;
-      }
-      if (kind[next] == Kind::Out) {
-        if (at != At::Decoded) {
+      return next;
+    };
+    const auto role_of = [&](std::size_t vertex) {
+      return kind[vertex] == Kind::Camera ? dataflow_camera_node(*view.vertices[vertex])
+                                          : DataflowCameraNode::None;
+    };
+    std::vector<std::size_t> fed(n, 0U); // per Output vertex: the chains that feed it
+    for (const std::size_t source : sources) {
+      enum class At { Source, Depacketized, Decoded };
+      At at = At::Source;
+      std::size_t vertex = source;
+      CameraChain chain;
+      chain.source = vertex;
+      chain.nodes.push_back(vertex);
+      // The chain up to its decoder: one line.
+      for (std::size_t steps = 0; at != At::Decoded; ++steps) {
+        const std::vector<std::size_t> next_all = successors(vertex);
+        if (steps > n || next_all.size() != 1U) {
+          decline("node " + text(vertex),
+                  next_all.empty() ? std::string("it is connected to no Output")
+                                   : "it feeds " + std::to_string(next_all.size()) +
+                                         " nodes, and a camera's chain is one line from its "
+                                         "source to its decoder");
+          return q;
+        }
+        const std::size_t next = next_all.front();
+        if (kind[next] == Kind::Out) {
           decline("node " + text(vertex),
                   at == At::Source
                       ? "it hands the camera's RTP packets to an Output, and a camera's chain on "
@@ -436,66 +436,126 @@ Qualification qualify(const DataflowGraphView& view) {
                         "on this backend ends with a decoder (SimaDecode)");
           return q;
         }
-        (chain.stages.empty() ? chain.outputs : chain.stage_outputs).push_back(next);
-        q.camera.chains.push_back(std::move(chain));
-        q.camera.components.push_back(CameraComponent{.chains = {0U}, .merge = kNoCameraMerge});
-        return q;
-      }
-      if (kind[next] == Kind::Fragment) {
-        if (at != At::Decoded ||
-            std::find(chain.stages.begin(), chain.stages.end(), next) != chain.stages.end()) {
+        if (kind[next] == Kind::Fragment) {
           decline("node " + text(next), "it is a stage of a Model that is not behind the camera's "
                                         "decoder in the one chain from the camera to its Output");
           return q;
         }
-        chain.stages.push_back(next);
-        vertex = next;
-        continue;
-      }
-      const DataflowCameraNode role = kind[next] == Kind::Camera
-                                          ? dataflow_camera_node(*view.vertices[next])
-                                          : DataflowCameraNode::None;
-      if (role == DataflowCameraNode::Queue && at == At::Decoded) {
-        if (chain.frames_queue != kNoCameraVertex || !chain.stages.empty()) {
+        const DataflowCameraNode role = role_of(next);
+        const bool fits = role == DataflowCameraNode::Queue ||
+                          (role == DataflowCameraNode::Depacketize && at == At::Source) ||
+                          (role == DataflowCameraNode::CapsFixup && at == At::Depacketized) ||
+                          (role == DataflowCameraNode::Decoder && at == At::Depacketized);
+        if (!fits) {
           decline("node " + text(next),
-                  chain.frames_queue != kNoCameraVertex
-                      ? std::string("it is a second Queue behind the camera's decoder, and the one "
-                                    "Queue right behind the decoder decides what happens to the "
-                                    "decoded frames")
-                      : "it stands between a Model's stages, and the Queue that decides what "
-                        "happens to a camera's decoded frames stands right behind the decoder");
+                  role == DataflowCameraNode::Decoder && at == At::Source
+                      ? std::string("it is fed the camera's RTP packets, with no H264Depacketize "
+                                    "in front of it")
+                      : "it stands where a camera's chain on this backend has none (RTSPInput, "
+                        "Queue, H264Depacketize, Queue or H264CapsFixup, the decoder, a Queue, a "
+                        "Model's stages, Outputs)");
           return q;
         }
-        chain.frames_queue = next;
+        chain.nodes.push_back(next);
+        if (role == DataflowCameraNode::Depacketize) {
+          at = At::Depacketized;
+        } else if (role == DataflowCameraNode::Decoder) {
+          at = At::Decoded;
+          chain.decoder = next;
+        }
         vertex = next;
-        continue;
       }
-      const bool fits = role == DataflowCameraNode::Queue ||
-                        (role == DataflowCameraNode::Depacketize && at == At::Source) ||
-                        (role == DataflowCameraNode::CapsFixup && at == At::Depacketized) ||
-                        (role == DataflowCameraNode::Decoder && at == At::Depacketized);
-      if (!fits) {
-        decline("node " + text(next),
-                role == DataflowCameraNode::Decoder && at == At::Source
-                    ? std::string("it is fed the camera's RTP packets, with no H264Depacketize "
-                                  "in front of it")
-                    : "it stands where a camera's chain on this backend has none (RTSPInput, "
-                      "Queue, H264Depacketize, Queue or H264CapsFixup, the decoder, a Queue, a "
-                      "Model's stages, one Output)");
+      // Behind the decoder: the one Queue that decides what happens to its frames, then the
+      // Outputs of its frames and at most one Model, whose last stage feeds its Outputs.
+      std::vector<std::size_t> tail = successors(vertex);
+      if (tail.size() == 1U && role_of(tail.front()) == DataflowCameraNode::Queue) {
+        chain.frames_queue = tail.front();
+        vertex = tail.front();
+        tail = successors(vertex);
+      }
+      if (tail.empty()) {
+        decline("node " + text(vertex), "it is connected to no Output");
         return q;
       }
-      if (at != At::Decoded) {
-        chain.nodes.push_back(next);
+      for (const std::size_t next : tail) {
+        if (kind[next] == Kind::Out) {
+          chain.outputs.push_back(next);
+          ++fed[next];
+          continue;
+        }
+        if (kind[next] != Kind::Fragment) {
+          decline("node " + text(next),
+                  role_of(next) == DataflowCameraNode::Queue
+                      ? (chain.frames_queue != kNoCameraVertex
+                             ? std::string("it is a second Queue behind the camera's decoder, and "
+                                           "the one Queue right behind the decoder decides what "
+                                           "happens to the decoded frames")
+                             : std::string("it is a Queue beside other nodes behind the camera's "
+                                           "decoder, and the one Queue that decides what happens "
+                                           "to its frames stands alone right behind it"))
+                      : "it stands where a camera's chain on this backend has none (RTSPInput, "
+                        "Queue, H264Depacketize, Queue or H264CapsFixup, the decoder, a Queue, a "
+                        "Model's stages, Outputs)");
+          return q;
+        }
+        if (!chain.stages.empty()) {
+          decline("node " + text(next), "it is a second Model behind one camera's decoder, and "
+                                        "a camera's frames feed one Model on this backend");
+          return q;
+        }
+        // The Model's stages: one line, its last stage feeding Outputs only.
+        std::size_t stage = next;
+        for (std::size_t steps = 0;; ++steps) {
+          if (steps > n ||
+              std::find(chain.stages.begin(), chain.stages.end(), stage) != chain.stages.end()) {
+            decline("node " + text(stage), "it is a stage of a Model outside one chain behind "
+                                           "the camera's decoder");
+            return q;
+          }
+          chain.stages.push_back(stage);
+          const std::vector<std::size_t> after = successors(stage);
+          if (after.size() == 1U && kind[after.front()] == Kind::Fragment) {
+            stage = after.front();
+            continue;
+          }
+          const bool outputs_only =
+              !after.empty() && std::all_of(after.begin(), after.end(),
+                                            [&](std::size_t v) { return kind[v] == Kind::Out; });
+          if (!outputs_only) {
+            decline("node " + text(stage),
+                    after.empty() ? std::string("it is connected to no Output")
+                    : role_of(after.front()) == DataflowCameraNode::Queue
+                        ? std::string("it stands between a Model's stages, and the Queue that "
+                                      "decides what happens to a camera's decoded frames stands "
+                                      "right behind the decoder")
+                        : std::string("it feeds what a Model's last stage on this backend "
+                                      "does not (its Outputs only)"));
+            return q;
+          }
+          for (const std::size_t output : after) {
+            chain.stage_outputs.push_back(output);
+            ++fed[output];
+          }
+          break;
+        }
       }
-      if (role == DataflowCameraNode::Depacketize) {
-        at = At::Depacketized;
-      } else if (role == DataflowCameraNode::Decoder) {
-        at = At::Decoded;
-        chain.decoder = next;
-      }
-      vertex = next;
+      const auto index = static_cast<std::uint32_t>(q.camera.chains.size());
+      q.camera.chains.push_back(std::move(chain));
+      q.camera.components.push_back(CameraComponent{.chains = {index}, .merge = kNoCameraMerge});
     }
-    decline(kThisGraph, "its camera chain does not end at an Output");
+    for (const std::size_t output : q.outputs) {
+      if (fed[output] == 0U) {
+        decline("node " + text(output), "it is connected to no camera");
+        return q;
+      }
+      if (fed[output] > 1U) {
+        decline("node " + text(output),
+                "it is fed by " + std::to_string(fed[output]) +
+                    " cameras, and several cameras feed one consumer on this backend only "
+                    "through GraphLinkPolicy::RealtimeLatestByStream");
+        return q;
+      }
+    }
     return q;
   }
   if (!fragments.empty()) {
@@ -731,13 +791,15 @@ void plan_cameras(const DataflowGraphView& view, const Qualification& q, Dataflo
       if (!camera) {
         return;
       }
-      planned.chains.push_back(std::move(*camera));
       for (const std::size_t vertex : chain.outputs) {
+        camera->frame_outputs.push_back(output_index(vertex));
         planned.outputs.push_back(output_index(vertex));
       }
       for (const std::size_t vertex : chain.stage_outputs) {
+        camera->route_outputs.push_back(output_index(vertex));
         planned.outputs.push_back(output_index(vertex));
       }
+      planned.chains.push_back(std::move(*camera));
     }
     config.cameras.push_back(
         std::make_shared<const DataflowCameraComponentConfig>(std::move(planned)));

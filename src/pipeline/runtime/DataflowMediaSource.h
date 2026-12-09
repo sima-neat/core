@@ -107,6 +107,10 @@ struct DataflowCameraConfig {
   GraphOptions graph_options;
   /// The options of the Queue right behind the decoder; none when the chain has no Queue there.
   std::optional<QueueOptions> frames_queue;
+  /// The Outputs it feeds (indexes into the Run's outputs): those of its decoded frames, and those
+  /// behind its Model's last stage.
+  std::vector<std::size_t> frame_outputs;
+  std::vector<std::size_t> route_outputs;
 };
 
 // One component of a camera graph (DataflowCameraGraph.h): what one Session runs. Its cameras'
