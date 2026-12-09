@@ -19,11 +19,13 @@ _PULLS = {
     "pull_finite_timeout": lambda run: run.pull(timeout_ms=60000),
     "pull_tensors": lambda run: run.pull_tensors(),
     "pull_samples": lambda run: run.pull_samples(),
+    "pull_status": lambda run: run.pull_status(),
 }
 _NAMED_PULLS = {
     "pull_named": lambda run: run.pull("output"),
     "pull_tensors_named": lambda run: run.pull_tensors("output"),
     "pull_samples_named": lambda run: run.pull_samples("output"),
+    "pull_status_named": lambda run: run.pull_status("output"),
 }
 _CASES = (
     *(f"linear:{name}" for name in _PULLS),

@@ -1492,7 +1492,7 @@ template <typename... Args> nb::tuple pull_status(Run& run, Args... args) {
   PullError error;
   PullStatus status;
   {
-    nb::gil_scoped_release release;
+    InterruptibleWait wait;
     status = run.pull(args..., sample, &error);
   }
   return nb::make_tuple(status, std::move(sample), std::move(error));
