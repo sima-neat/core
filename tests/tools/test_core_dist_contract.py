@@ -2503,3 +2503,40 @@ def ambient_pyneat(monkeypatch):
                      '-p', 'ambient_pyneat', '-q', test_file)
     assert re.search(r'\b[1-9][0-9]* passed', result)
     assert 'skipped' not in result
+
+
+def _control_deb(folder, package, version, depends=''):
+    tree = folder / f'{package}-tree'
+    (tree / 'DEBIAN').mkdir(parents=True)
+    fields = [f'Package: {package}', f'Version: {version}', 'Architecture: arm64',
+              'Maintainer: fixture <fixture@example.com>', 'Description: fixture']
+    if depends:
+        fields.append(f'Depends: {depends}')
+    (tree / 'DEBIAN/control').write_text('\n'.join(fields) + '\n')
+    subprocess.run(['dpkg-deb', '--build', '--root-owner-group', str(tree), str(folder / f'{package}.deb')],
+                   check=True, capture_output=True)
+    shutil.rmtree(tree)
+
+
+def test_dist_dependencies_must_be_satisfied_by_the_dist(tmp_path):
+    # Run 48195481263's fleet failure, one build job earlier: a DEB of the dist pins another DEB
+    # of the dist to a version the dist does not carry.
+    _control_deb(tmp_path, 'simaai-runner', '0.6.2+local.7fe171bd0674')
+    _control_deb(tmp_path, 'sima-lmm-core', '1.0',
+                 'simaai-runner (= 0.7.0+local.dbc92212d95c), libc6 (>= 2.36) | musl')
+    with pytest.raises(verifier.ContractError,
+                       match=r'sima-lmm-core 1\.0: Depends: simaai-runner \(= 0\.7\.0\+local\.dbc92212d95c\), '
+                             r'but the dist carries simaai-runner 0\.6\.2\+local\.7fe171bd0674'):
+        verifier.verify_dist_dependencies(tmp_path)
+    (tmp_path / 'simaai-runner.deb').unlink()
+    _control_deb(tmp_path, 'simaai-runner', '0.7.0+local.dbc92212d95c')
+    assert verifier.verify_dist_dependencies(tmp_path) == {
+        'debs': 2, 'terms_checked': 1, 'terms_left_to_the_image': 1}
+
+
+def test_dist_dependencies_refuse_two_debs_of_one_package(tmp_path):
+    _control_deb(tmp_path, 'simaai-runner', '1')
+    (tmp_path / 'simaai-runner.deb').rename(tmp_path / 'a.deb')
+    _control_deb(tmp_path, 'simaai-runner', '2')
+    with pytest.raises(verifier.ContractError, match='a second DEB of simaai-runner'):
+        verifier.verify_dist_dependencies(tmp_path)

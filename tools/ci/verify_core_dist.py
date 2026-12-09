@@ -78,6 +78,59 @@ def scheduler_platform_description(root):
     return result
 
 
+_DEPENDS_ATOM = re.compile(r'^\s*([a-z0-9][a-z0-9+.\-]*)(?::[a-z0-9\-]+)?\s*'
+                           r'(?:\(\s*(<<|<=|=|>=|>>)\s*([^)\s]+)\s*\))?\s*$')
+_DPKG_RELATION = {'<<': 'lt', '<=': 'le', '=': 'eq', '>=': 'ge', '>>': 'gt'}
+
+
+def verify_dist_dependencies(root):
+    """The dist's DEBs install as one APT transaction as far as the dist decides it.
+
+    Every Depends/Pre-Depends term of a DEB that names a package the dist carries (its own or a
+    Provides) must be satisfied by the version the dist carries; a term naming only packages the
+    dist does not carry is the board image's. One DEB per package. This is what APT checked on the
+    DevKits of run 48195481263, after the build: sima-lmm-core Depends simaai-runner (= one build)
+    while the dist carried another.
+    """
+    carried, provided, failures, checked, external = {}, {}, [], 0, 0
+    debs = sorted(root.glob('*.deb'))
+    for deb in debs:
+        fields = control(deb, ('Package', 'Version'))
+        name, version = fields['Package'], fields['Version']
+        require(name not in carried, f'{deb.name}: a second DEB of {name} in the dist')
+        carried[name] = (version, deb)
+    for name, (version, deb) in carried.items():
+        for item in filter(None, (x.strip() for x in control(deb, ('Provides',)).get('Provides', '').split(','))):
+            m = _DEPENDS_ATOM.match(item)
+            if m:
+                provided.setdefault(m.group(1), []).append(m.group(3))
+
+    def satisfied(version, relation, wanted):
+        return relation is None or (version is not None and subprocess.run(
+            ['dpkg', '--compare-versions', version, _DPKG_RELATION[relation], wanted]).returncode == 0)
+
+    for name, (version, deb) in sorted(carried.items()):
+        for field in ('Pre-Depends', 'Depends'):
+            for term in filter(None, (t.strip() for t in control(deb, (field,)).get(field, '').split(','))):
+                atoms = []
+                for alternative in term.split('|'):
+                    m = _DEPENDS_ATOM.match(alternative)
+                    require(m is not None, f'{deb.name}: {field}: unreadable term {alternative.strip()!r}')
+                    atoms.append(m.groups())
+                inside = [a for a in atoms if a[0] in carried or a[0] in provided]
+                if not inside:
+                    external += 1
+                    continue
+                checked += 1
+                if not any(satisfied(carried[n][0], r, v) for n, r, v in inside if n in carried) and \
+                        not any(satisfied(p, r, v) for n, r, v in inside for p in provided.get(n, [])):
+                    have = ', '.join(f'{n} {carried[n][0]}' if n in carried else f'{n} (provided)'
+                                     for n, _, _ in inside)
+                    failures.append(f'{name} {version}: {field}: {term}, but the dist carries {have}')
+    require(not failures, 'The dist does not install as one transaction: ' + '; '.join(failures))
+    return {'debs': len(debs), 'terms_checked': checked, 'terms_left_to_the_image': external}
+
+
 def composed_provider_controls(receipt, root):
     """Use the authenticated owner for providers and required native firmware.
 
@@ -312,7 +365,8 @@ def verify(root, *, validate_metadata, expected_manifest=None, expected_receipt=
             name = f'lib/sima-neat/{tree}/CTestTestfile.cmake'
             require(sum(str(PurePosixPath(m.name)) == name for m in entries) == 1
                     and members[name].isfile(), f'Extras missing installed {tree} CTest tree')
-    return {'status': 'PASS', 'artifacts_verified': len(hashes), 'dependency_roles': sorted(expected_roles)}
+    return {'status': 'PASS', 'artifacts_verified': len(hashes), 'dependency_roles': sorted(expected_roles),
+            'dist_dependencies': verify_dist_dependencies(root)}
 
 # Required roles are policy, not inferred from whichever files happen to be in
 # an artifact directory. Optional backend providers still come from the
