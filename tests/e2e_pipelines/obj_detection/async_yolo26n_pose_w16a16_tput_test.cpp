@@ -32,6 +32,47 @@ namespace {
 constexpr int kTimedOutputs = 500;
 constexpr int kInFlight = 4;
 constexpr double kMinFps = 200.0;
+// A visible keypoint may sit just outside its box, for example a raised hand, so allow this
+// fraction of the box size on each side. On people.jpg the worst visible keypoint lies 0.06 box
+// sizes outside; keypoints swapped x/y, paired with the next box or left in letterbox space lie
+// 2.2 or more outside.
+constexpr float kKeypointBoxMargin = 0.25f;
+
+// Every visible keypoint of a detection must lie in that detection's own box, grown by the
+// margin. This catches keypoints mapped back with the wrong letterbox offset or scale, swapped
+// x and y, or paired with another person's box, none of which change shapes or visibility.
+void check_keypoints_in_boxes(const simaai::neat::PoseDecodeTensors& pose) {
+  const auto box_bytes = pose.boxes.copy_payload_bytes();
+  const auto point_bytes = pose.keypoints.copy_payload_bytes();
+  std::vector<float> boxes(box_bytes.size() / sizeof(float));
+  std::vector<float> points(point_bytes.size() / sizeof(float));
+  std::memcpy(boxes.data(), box_bytes.data(), box_bytes.size());
+  std::memcpy(points.data(), point_bytes.data(), point_bytes.size());
+  const std::size_t count = boxes.size() / 6;
+  std::size_t checked = 0;
+  for (std::size_t n = 0; n < count; ++n) {
+    const float* box = &boxes[n * 6];
+    const float mx = kKeypointBoxMargin * (box[2] - box[0]);
+    const float my = kKeypointBoxMargin * (box[3] - box[1]);
+    for (std::size_t k = 0; k < 17; ++k) {
+      const float* point = &points[(n * 17 + k) * 3];
+      if (point[2] <= 0.5f)
+        continue;
+      ++checked;
+      const bool inside = point[0] >= box[0] - mx && point[0] <= box[2] + mx &&
+                          point[1] >= box[1] - my && point[1] <= box[3] + my;
+      if (!inside)
+        throw std::runtime_error("visible keypoint " + std::to_string(k) + " of detection " +
+                                 std::to_string(n) + " at (" + std::to_string(point[0]) + "," +
+                                 std::to_string(point[1]) + ") lies outside its box (" +
+                                 std::to_string(box[0]) + "," + std::to_string(box[1]) + ")-(" +
+                                 std::to_string(box[2]) + "," + std::to_string(box[3]) + ")");
+    }
+  }
+  require(checked > 0, "people image must produce visible keypoints to check against boxes");
+  std::cout << "YOLO26N_POSE detections=" << count << " visible_keypoints_in_box=" << checked
+            << '\n';
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -53,6 +94,9 @@ int main(int argc, char** argv) {
     Model::Options options;
     options.preprocess.kind = InputKind::Image;
     options.preprocess.enable = AutoFlag::On;
+    // YOLO packages expect pixels scaled to [0, 1]. Without the preset normalization stays off and
+    // the model reports hundreds of score-1.0 people on the snow and trees of people.jpg.
+    options.preprocess.preset = NormalizePreset::COCO_YOLO;
     options.preprocess.color_convert.input_format = PreprocessColorFormat::BGR;
     options.decode_type = BoxDecodeType::YoloV26Pose;
     options.score_threshold = 0.25f;
@@ -104,6 +148,7 @@ int main(int argc, char** argv) {
     require(tensors.size() == 1 && read_detection_format(tensors.front()) == sample->format,
             "tensor and frame must advertise the same pose wire");
     validate(tensors);
+    check_keypoints_in_boxes(decode_pose(tensors, image.cols, image.rows, 100, true).front());
     for (int i = 0; i < 8; ++i)
       validate(run.run(inputs[i % kInFlight], 30000));
     // Keep kInFlight frames queued: one push after each pull, so the pipeline never drains.
