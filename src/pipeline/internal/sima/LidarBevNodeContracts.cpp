@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <utility>
 
@@ -205,117 +206,63 @@ bool compile_bev_contract(const std::string& node_kind, const std::string& eleme
     error->clear();
   return true;
 }
+
+// Every Node here compiles its contract the same way and differs only in the request it
+// builds. An ingress contract built for this compilation lives until it returns.
+template <typename NodeType, typename Options>
+bool compile_bev_node(const NodeType& node, const Options& options,
+                      kr::KernelRequestPlan (*request)(const Options&, std::span<const TensorFact>),
+                      const ContractCompileInput& input, CompiledNodeContract* out,
+                      std::string* error) {
+  try {
+    const auto kind = node.kind();
+    std::optional<CompiledRuntimeContract> ingress;
+    const auto& upstream = resolve_inputs(input, kind, ingress);
+    const auto facts =
+        bev_tensor_facts(upstream, ingress ? nullptr : input.immediate_upstream, kind);
+    const auto plan = request(options, facts);
+    return compile_bev_contract(kind, node.element_names(input.node_index).front(),
+                                node.contract_definition(), upstream, ingress.has_value(), plan,
+                                out, error);
+  } catch (const std::exception& exception) {
+    if (error)
+      *error = exception.what();
+    return false;
+  }
+}
 } // namespace
 
 bool SimaVoxelize::compile_node_contract(const ContractCompileInput& input,
                                          CompiledNodeContract* out, std::string* error) const {
-  try {
-    std::optional<CompiledRuntimeContract> ingress;
-    const auto& upstream = resolve_inputs(input, kind(), ingress);
-    const auto facts =
-        bev_tensor_facts(upstream, ingress ? nullptr : input.immediate_upstream, kind());
-    const auto plan = kr::voxelize_request(opt_, facts);
-    return compile_bev_contract(kind(), element_names(input.node_index).front(),
-                                contract_definition(), upstream, ingress.has_value(), plan, out,
-                                error);
-  } catch (const std::exception& exception) {
-    if (error)
-      *error = exception.what();
-    return false;
-  }
+  return compile_bev_node(*this, opt_, kr::voxelize_request, input, out, error);
 }
 
 bool SimaPillarScatter::compile_node_contract(const ContractCompileInput& input,
                                               CompiledNodeContract* out, std::string* error) const {
-  try {
-    std::optional<CompiledRuntimeContract> ingress;
-    const auto& upstream = resolve_inputs(input, kind(), ingress);
-    const auto facts =
-        bev_tensor_facts(upstream, ingress ? nullptr : input.immediate_upstream, kind());
-    const auto plan = kr::pillar_scatter_request(opt_, facts);
-    return compile_bev_contract(kind(), element_names(input.node_index).front(),
-                                contract_definition(), upstream, ingress.has_value(), plan, out,
-                                error);
-  } catch (const std::exception& exception) {
-    if (error)
-      *error = exception.what();
-    return false;
-  }
+  return compile_bev_node(*this, opt_, kr::pillar_scatter_request, input, out, error);
 }
 
 bool SimaBEVPoolPlan::compile_node_contract(const ContractCompileInput& input,
                                             CompiledNodeContract* out, std::string* error) const {
-  try {
-    std::optional<CompiledRuntimeContract> ingress;
-    const auto& upstream = resolve_inputs(input, kind(), ingress);
-    const auto facts =
-        bev_tensor_facts(upstream, ingress ? nullptr : input.immediate_upstream, kind());
-    const auto plan = kr::bev_pool_plan_request(opt_, facts);
-    return compile_bev_contract(kind(), element_names(input.node_index).front(),
-                                contract_definition(), upstream, ingress.has_value(), plan, out,
-                                error);
-  } catch (const std::exception& exception) {
-    if (error)
-      *error = exception.what();
-    return false;
-  }
+  return compile_bev_node(*this, opt_, kr::bev_pool_plan_request, input, out, error);
 }
 
 bool ResizeArgMax::compile_node_contract(const ContractCompileInput& input,
                                          CompiledNodeContract* out, std::string* error) const {
-  try {
-    std::optional<CompiledRuntimeContract> ingress;
-    const auto& upstream = resolve_inputs(input, kind(), ingress);
-    // Reads the producer's logical view in place: an MLA output whose slice stage
-    // drops padded channels arrives as its strided [N,h,w,C] view, not a copy.
-    const auto facts =
-        bev_tensor_facts(upstream, ingress ? nullptr : input.immediate_upstream, kind());
-    const auto plan = kr::resize_argmax_request(opt_, facts);
-    return compile_bev_contract(kind(), element_names(input.node_index).front(),
-                                contract_definition(), upstream, ingress.has_value(), plan, out,
-                                error);
-  } catch (const std::exception& exception) {
-    if (error)
-      *error = exception.what();
-    return false;
-  }
+  // Reads the producer's logical view in place: an MLA output whose slice stage
+  // drops padded channels arrives as its strided [N,h,w,C] view, not a copy.
+  return compile_bev_node(*this, opt_, kr::resize_argmax_request, input, out, error);
 }
 
 bool SimaBEVPool::compile_node_contract(const ContractCompileInput& input,
                                         CompiledNodeContract* out, std::string* error) const {
-  try {
-    std::optional<CompiledRuntimeContract> ingress;
-    const auto& upstream = resolve_inputs(input, kind(), ingress);
-    const auto facts =
-        bev_tensor_facts(upstream, ingress ? nullptr : input.immediate_upstream, kind());
-    const auto plan = kr::bev_pool_request(opt_, facts);
-    return compile_bev_contract(kind(), element_names(input.node_index).front(),
-                                contract_definition(), upstream, ingress.has_value(), plan, out,
-                                error);
-  } catch (const std::exception& exception) {
-    if (error)
-      *error = exception.what();
-    return false;
-  }
+  return compile_bev_node(*this, opt_, kr::bev_pool_request, input, out, error);
 }
 
 bool SimaCenterHeadDecode::compile_node_contract(const ContractCompileInput& input,
                                                  CompiledNodeContract* out,
                                                  std::string* error) const {
-  try {
-    std::optional<CompiledRuntimeContract> ingress;
-    const auto& upstream = resolve_inputs(input, kind(), ingress);
-    const auto facts =
-        bev_tensor_facts(upstream, ingress ? nullptr : input.immediate_upstream, kind());
-    const auto plan = kr::centerhead_decode_request(opt_, facts);
-    return compile_bev_contract(kind(), element_names(input.node_index).front(),
-                                contract_definition(), upstream, ingress.has_value(), plan, out,
-                                error);
-  } catch (const std::exception& exception) {
-    if (error)
-      *error = exception.what();
-    return false;
-  }
+  return compile_bev_node(*this, opt_, kr::centerhead_decode_request, input, out, error);
 }
 
 } // namespace simaai::neat
