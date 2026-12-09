@@ -22,6 +22,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -86,6 +87,21 @@ std::unique_ptr<DataflowCameraRun>
 start_dataflow_camera(const DataflowRunConfig& config, std::size_t component, std::uint32_t stream,
                       std::function<void(const pipeline_internal::df::media::RtspSource::Event&)>
                           on_event);
+
+// Every component of the camera graph started: their cameras opened at once (at most
+// kDataflowCameraOpensAtOnce at a time, all under one deadline, kDataflowCameraOpenBudget from
+// now, as one camera's), then each component planned and started in order. Every opening thread
+// is joined before this returns, whatever it returns; when one camera cannot be opened, every
+// session already opened is closed (TEARDOWN) and the error of the first such camera, in the
+// graph's order, is thrown as open_dataflow_camera throws it. `streams` are the components'
+// stream ids, `on_events` their camera sources' handlers (dataflow_camera_on_event), one each.
+// One camera opens on the calling thread, as start_dataflow_camera does.
+inline constexpr std::size_t kDataflowCameraOpensAtOnce = 8;
+std::vector<std::unique_ptr<DataflowCameraRun>>
+start_dataflow_cameras(const DataflowRunConfig& config, std::span<const std::uint32_t> streams,
+                       std::vector<std::function<
+                           void(const pipeline_internal::df::media::RtspSource::Event&)>>
+                           on_events);
 
 // A camera's stream as its component is planned from it: the coded size and crop, the visible size,
 // the level and whether the SPS rules out reordering, and the frame rate. It comes from a camera's

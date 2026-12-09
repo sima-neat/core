@@ -12,6 +12,12 @@
 #include "pipeline/runtime/DataflowModelRoute.h"
 
 #include <chrono>
+#include <optional>
+#include <vector>
+#include <system_error>
+#include <thread>
+#include <semaphore>
+#include <exception>
 #include <numeric>
 #include <string>
 #include <utility>
@@ -92,6 +98,55 @@ start_dataflow_camera(const DataflowRunConfig& config, std::size_t component, st
                            stream, std::move(on_event));
   const DataflowStreamDescription d = dataflow_stream_description(session.description());
   return plan_camera_component(config, component, d, std::move(session), stream);
+}
+
+std::vector<std::unique_ptr<DataflowCameraRun>>
+start_dataflow_cameras(const DataflowRunConfig& config, std::span<const std::uint32_t> streams,
+                       std::vector<std::function<void(const media::RtspSource::Event&)>>
+                           on_events) {
+  const std::size_t n = config.cameras.size();
+  std::vector<std::unique_ptr<DataflowCameraRun>> runs;
+  if (n == 1U) {
+    runs.push_back(start_dataflow_camera(config, 0, streams[0], std::move(on_events[0])));
+    return runs;
+  }
+  // Every camera at once, bounded, under one deadline; each thread keeps its session or its error.
+  const auto deadline = std::chrono::steady_clock::now() + kDataflowCameraOpenBudget;
+  std::vector<std::optional<media::RtspSession>> sessions(n);
+  std::vector<std::exception_ptr> errors(n);
+  std::counting_semaphore<kDataflowCameraOpensAtOnce> slots(kDataflowCameraOpensAtOnce);
+  {
+    std::vector<std::jthread> opening; // joined when this block ends, on every path
+    opening.reserve(n);
+    for (std::size_t k = 0; k < n; ++k) {
+      const auto open = [&, k] {
+        slots.acquire();
+        try {
+          sessions[k].emplace(open_dataflow_camera(config.cameras[k]->chains.front(), deadline,
+                                                   streams[k], std::move(on_events[k])));
+        } catch (...) {
+          errors[k] = std::current_exception();
+        }
+        slots.release();
+      };
+      try {
+        opening.emplace_back(open);
+      } catch (const std::system_error&) {
+        open(); // no thread to be had: this camera on this thread
+      }
+    }
+  }
+  for (std::size_t k = 0; k < n; ++k) {
+    if (errors[k]) {
+      sessions.clear(); // every opened session closes (TEARDOWN) before the error leaves
+      std::rethrow_exception(errors[k]);
+    }
+  }
+  for (std::size_t k = 0; k < n; ++k) {
+    const DataflowStreamDescription d = dataflow_stream_description(sessions[k]->description());
+    runs.push_back(plan_camera_component(config, k, d, std::move(sessions[k]), streams[k]));
+  }
+  return runs;
 }
 
 std::unique_ptr<DataflowCameraRun> plan_camera_component(const DataflowRunConfig& config,

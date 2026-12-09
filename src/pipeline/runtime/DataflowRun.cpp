@@ -264,6 +264,8 @@ public:
       // its source, from the plan the exports draw (compiled before the cameras open).
       camera_of_.assign(config_.outputs.size(), 0U);
       const ExecutionGraphPlan* plan = core_.graph_export_plan_.get();
+      std::vector<std::uint32_t> streams;
+      std::vector<std::function<void(const df::media::RtspSource::Event&)>> on_events;
       for (std::size_t k = 0; k < config_.cameras.size(); ++k) {
         const DataflowCameraComponentConfig& component = *config_.cameras[k];
         auto end = std::make_shared<DataflowCameraEnd>();
@@ -271,13 +273,13 @@ public:
           end->label = dataflow_camera_source_label(*plan, component.chains.front().source_vertex);
         }
         camera_ends_.push_back(end);
-        cameras_.push_back(start_dataflow_camera(
-            config_, k, streams_.intern(component.chains.front().stream_name),
-            dataflow_camera_on_event(core_.source_events, std::move(end))));
+        on_events.push_back(dataflow_camera_on_event(core_.source_events, std::move(end)));
+        streams.push_back(streams_.intern(component.chains.front().stream_name));
         for (const std::size_t o : component.outputs) {
           camera_of_[o] = k;
         }
       }
+      cameras_ = start_dataflow_cameras(config_, streams, std::move(on_events));
       camera_fetch_.assign(config_.outputs.size(), {});
       for (const std::unique_ptr<DataflowCameraRun>& camera : cameras_) {
         for (const DataflowCameraRun::Fetched& f : camera->fetches) {
