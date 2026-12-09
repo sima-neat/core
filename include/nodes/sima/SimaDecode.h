@@ -37,7 +37,7 @@ struct SimaDecodeOptions {
   FormatSpec out_format = FormatTag::NV12;    ///< Raw output pixel format.
   std::string decoder_name;                   ///< Decoder element name override; empty = auto-pick.
   bool raw_output = true;   ///< If true, emit decoder-native raw buffers directly.
-  std::string next_element; ///< Optional next-element selector ("CVU" or "APU") for `neatdecoder`.
+  std::string next_element; ///< Optional output consumer ("DSP" or "CPU"). Legacy "CVU"/"APU" work.
   int dec_width = -1;       ///< Decoded frame width override; `-1` = upstream-defined.
   int dec_height = -1;      ///< Decoded frame height override; `-1` = upstream-defined.
   int dec_fps = -1;         ///< Decoded frame rate override; `-1` = upstream-defined.

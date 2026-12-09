@@ -353,7 +353,7 @@ model.close()
 </CodeTab>
 </CodeTabs>
 
-이 경로는 전부 아니면 전무입니다. 제출하는 각 텐서는 해당 `info().inputs` 항목의 dtype, 형상, 바이트 크기와 그 순서대로 일치해야 합니다. 다른 dtype의 페이로드는 카드에서 변환되는 대신 거부됩니다. `mla_only`는 이미지 전처리나 박스 디코드와 결합할 수 없습니다. 생성자는 MLA 단계가 직접 MLA 입출력용으로 컴파일되지 않은 아카이브, 예를 들어 CVU에서 테셀레이션을 수행하는 Model Zoo의 `yolo_v8s` 빌드를 거부합니다(`mla_only does not support stage '...' (tess)`).
+이 경로는 전부 아니면 전무입니다. 제출하는 각 텐서는 해당 `info().inputs` 항목의 dtype, 형상, 바이트 크기와 그 순서대로 일치해야 합니다. 다른 dtype의 페이로드는 카드에서 변환되는 대신 거부됩니다. `mla_only`는 이미지 전처리나 박스 디코드와 결합할 수 없습니다. 생성자는 MLA 단계가 직접 MLA 입출력용으로 컴파일되지 않은 아카이브, 예를 들어 DSP에서 테셀레이션을 수행하는 Model Zoo의 `yolo_v8s` 빌드를 거부합니다(`mla_only does not support stage '...' (tess)`).
 
 튜토리얼 [INT8 텐서로 MLA만 실행하기](/tutorials/run-mla-only-int8)는 INT8의 경우를 보여 줍니다. 호스트에서 이미지를 양자화하고 역양자화된 헤드를 기본 경로와 비교 검증합니다.
 

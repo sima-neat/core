@@ -185,7 +185,7 @@ Tensor make_source(std::size_t bytes, unsigned char pattern) {
 
 Tensor transfer(const Tensor& source, bool dms) {
   // The strict MLA overload must not hide a DMS failure with a CMA fallback.
-  return dms ? source.mla(true) : source.cvu();
+  return dms ? source.mla(true) : source.dsp();
 }
 
 GstBuffer* buffer_of(const Tensor& tensor) {
@@ -218,7 +218,7 @@ void verify(const Tensor& tensor, std::size_t bytes, unsigned char pattern) {
 }
 
 void verify_device(const Tensor& tensor, bool dms) {
-  require(tensor.device.type == (dms ? DeviceType::SIMA_MLA : DeviceType::SIMA_CVU),
+  require(tensor.device.type == (dms ? DeviceType::MLA : DeviceType::DSP),
           "transfer selected a different heap/device route");
 }
 
