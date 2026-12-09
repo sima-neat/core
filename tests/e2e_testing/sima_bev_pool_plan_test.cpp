@@ -166,7 +166,7 @@ void rejections() {
                       "2 needs 1..1024 context channels",
                       "format 2 without context_channels");
   auto ev74 = c.options;
-  ev74.target = neat::SimaKernelTarget::EV74;
+  ev74.target = neat::SimaKernelTarget::DSP;
   bt::expect_rejected(node(ev74), bt::calibration_tensors(c.calibration),
                       "bev_pool_plan admission failed: target: requested implementation is not "
                       "present in this Kernels package",
