@@ -191,6 +191,15 @@ RUN_TEST(
                                "sync run tensor second");
       }
 
+      // Named endpoints take the same sync run path.
+      {
+        Graph graph;
+        graph.add(nodes::Input("in"));
+        graph.add(nodes::Output("out"));
+        require_tensor_outputs(graph.run(std::vector<cv::Mat>{mat_seed}, run_opt),
+                               "sync run mat on named endpoints");
+      }
+
       // Async build parity for Mat/Tensor/Sample.
       {
         Graph graph = make_rgb_graph();

@@ -9,10 +9,10 @@
 #include "graphs/Fragments.h"
 #include "pipeline/Graph.h"
 #include "pipeline/runtime/RunCore.h"
+#include "runtime_test_utils.h"
 #include "test_main.h"
 #include "test_utils.h"
 
-#include <exception>
 #include <string>
 
 namespace {
@@ -107,8 +107,7 @@ void multi_segment_build_reports_empty() {
           "multi-segment build: last_pipeline() should be empty, got: " + app.last_pipeline());
 }
 
-// Endpoint names do not change the sync paths: Graph::run returns the output and a sync Run
-// still refuses push.
+// Graph::run on named endpoints returns the output, and a sync Run refuses push by name.
 void named_sync_run_returns_output() {
   Graph g;
   g.add(nodes::Input("in"));
@@ -121,13 +120,9 @@ void named_sync_run_returns_output() {
   require(g.run(sample).size() == 1U, "named sync run: sample");
 
   Run run = g.build_seeded_internal(TensorList{seed_tensor()}, RunMode::Sync, RunOptions{});
-  std::string refusal;
-  try {
-    (void)run.push("in", TensorList{seed_tensor()});
-  } catch (const std::exception& e) {
-    refusal = e.what();
-  }
-  require_contains(refusal, "not allowed in sync mode", "named sync push");
+  require(sima_test::throws_with([&] { (void)run.push("in", TensorList{seed_tensor()}); },
+                                 "not allowed in sync mode"),
+          "named sync push");
   require(run.run(TensorList{seed_tensor()}, 1000).size() == 1U, "named sync build: tensor");
   run.stop();
 }

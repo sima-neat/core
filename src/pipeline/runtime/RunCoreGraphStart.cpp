@@ -1646,8 +1646,8 @@ GraphRuntimeOptions graph_runtime_options_from_run_options(const RunOptions& opt
 std::shared_ptr<RunCore> RunCore::start(ExecutionGraphPlan plan, RunCoreStartOptions opt) {
   gst_init_once();
 
-  // The graph runtime takes input only through push(), which a sync Run refuses, so a named
-  // single-segment plan in sync mode starts like an unnamed one.
+  // Run::run feeds a graph-backed Run through push(), which a sync Run refuses, so a sync
+  // single-segment plan starts as a pipeline segment even when its endpoints are named.
   const bool named = !plan.named_inputs.empty() || !plan.named_outputs.empty();
   if (is_simple_linear_plan(plan) && (opt.mode == RunMode::Sync || !named)) {
     if (!plan.node_labels.empty())
