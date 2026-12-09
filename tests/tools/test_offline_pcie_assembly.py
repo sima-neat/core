@@ -104,6 +104,8 @@ def test_validation_always_disables_network_for_both_targets(tmp_path):
     assert run.call_count == 2
     for call in run.call_args_list:
         assert '--network=none' in call.args
+        assert 'from deploy import environment' in call.args[-1]
+        assert 'environment(Path("/bundle"),' in call.args[-1]
         assert 'readonly' in call.args[call.args.index('--mount')+1]
 
 

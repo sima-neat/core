@@ -357,17 +357,20 @@ def validate(root):
         row = json.loads((dest / 'target.json').read_text())
         image(row['image'])
         standalone = manifest.get('scope') == 'core'
+        target_admission = ('; python3 -B -c \'import sys; from pathlib import Path; '
+                            'sys.path.insert(0, "/offline-bundle"); from deploy import environment; '
+                            f'environment(Path("/bundle"), "{target}")\'')
         admission = ('; python3 -B -c \'import sys; from pathlib import Path; '
                      'sys.path.insert(0, "/offline-bundle"); from install import environment; '
                      'assert environment(Path("/offline-bundle")) == "devkit"\'' if standalone else '')
         run('docker', 'run', '--rm', '--user', '0:0', '--env', 'DEBIAN_FRONTEND=noninteractive', '--env', 'PYTHONDONTWRITEBYTECODE=1', '--network=none', '--platform', 'linux/' + row['architecture'],
             '--mount', f'type=bind,src={dest.resolve()},dst=/bundle,readonly',
-            *(['--mount', f'type=bind,src={root.resolve()},dst=/offline-bundle,readonly'] if standalone else []),
+            '--mount', f'type=bind,src={root.resolve()},dst=/offline-bundle,readonly',
             '--entrypoint', '/bin/sh', row['image'], '-ec',
             # Bootstrap Python from the local repo; the baseline need not contain it.
             'cmp /var/lib/dpkg/status /bundle/baseline.status; '
             'cp -a /bundle /tmp/offline; cd /tmp/offline; '
-            'sh ./bootstrap.sh; python3 ./target.py validate'+admission)
+            'sh ./bootstrap.sh; python3 ./target.py validate'+target_admission+admission)
 
 
 def main():
