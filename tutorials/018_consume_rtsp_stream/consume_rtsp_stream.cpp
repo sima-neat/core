@@ -102,12 +102,15 @@ int main(int argc, char** argv) {
     // STEP pull-frames
     for (int i = 0; i < frames; ++i) {
       auto frame = run.pull(std::chrono::milliseconds(5000));
-      if (frame.status() == simaai::neat::PullStatus::Timeout ||
-          frame.status() == simaai::neat::PullStatus::Closed) {
+      if (frame.status() == simaai::neat::PullStatus::Timeout) {
         std::cout << "frame=" << i << " rtsp_timeout\n";
         break;
       }
-      const auto& shape = frame.value().front().shape; // value() throws on an Error
+      if (!frame.ok()) // a lost camera, the stream's end or an error: its code and message
+        throw std::runtime_error(frame.error().message);
+      if (frame.value().empty())
+        throw std::runtime_error("Decoded RTSP frame has no tensor");
+      const auto& shape = frame.value().front().shape;
       std::cout << "frame=" << i << " shape=[";
       for (std::size_t d = 0; d < shape.size(); ++d) {
         std::cout << shape[d] << (d + 1 < shape.size() ? ", " : "");

@@ -579,7 +579,7 @@ void attach_boxdecode_fixed_image_guard(KernelStageRecipe& recipe, std::size_t m
            if (!described)
              return invalid("Segment Anything decoding needs the image's semantic.preprocess facts "
                             "on its inputs on every run; pass the encoder outputs, for example "
-                            "through .cvu()");
+                            "through .dsp()");
            return base;
          };
        }});

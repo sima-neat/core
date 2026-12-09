@@ -75,10 +75,12 @@ def main(argv: list[str]) -> int:
     # STEP pull-frames
     for i in range(args.frames):
         result = run.pull_result(timeout_ms=5000)
-        if result.status in (pyneat.PullStatus.Timeout, pyneat.PullStatus.Closed):
+        if result.status == pyneat.PullStatus.Timeout:
             print(f"frame={i} rtsp_timeout")
             break
-        frame_tensor = result.value()[0]  # value() raises on an Error
+        if not result.ok:
+            sys.exit(result.error.message)
+        frame_tensor = result.value()[0]
         print(f"frame={i} shape={list(frame_tensor.shape)}")
     # END STEP
     # END CORE LOGIC

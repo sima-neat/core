@@ -2933,7 +2933,9 @@ static std::size_t resolve_terminal_index_or_throw(const std::vector<ExecutionSt
   if (policy.last_processor.has_value()) {
     const std::string want = to_lower(*policy.last_processor);
     for (std::size_t i = infer_seq.size(); i-- > 0;) {
-      if (to_lower(infer_seq[i].processor) == want)
+      const auto processor = to_lower(infer_seq[i].processor);
+      if (processor == want || (want == "cpu" && (processor == "a65" || processor == "apu")) ||
+          (want == "dsp" && (processor == "cvu" || processor == "ev74")))
         return i;
     }
     std::ostringstream msg;

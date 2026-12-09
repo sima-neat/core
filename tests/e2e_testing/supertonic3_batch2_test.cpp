@@ -148,7 +148,7 @@ simaai::neat::TensorList to_tensors(const Inputs& inputs) {
   simaai::neat::TensorList list;
   for (std::size_t i = 0; i < inputs.size(); ++i)
     list.push_back(simaai::neat::Tensor::from_vector(inputs[i], kVectorInputs[i],
-                                                     simaai::neat::TensorMemory::EV74));
+                                                     simaai::neat::TensorMemory::DSP));
   return list;
 }
 
@@ -386,8 +386,8 @@ int main(int argc, char** argv) {
       for (std::size_t i = 0; i < latent.size(); ++i)
         latent[i] =
             (latent0[i] + (4.0f * cond[i] - 3.0f * uncond[i]) / 8.0f) * frame_mask[i / per_frame];
-      const simaai::neat::Tensor latent_tensor = simaai::neat::Tensor::from_vector(
-          latent, kVocoderInput, simaai::neat::TensorMemory::EV74);
+      const simaai::neat::Tensor latent_tensor =
+          simaai::neat::Tensor::from_vector(latent, kVocoderInput, simaai::neat::TensorMemory::DSP);
       auto vocoder_runner = vocoder.build(simaai::neat::TensorList{latent_tensor});
       simaai::neat::TensorList wave_outs = vocoder_runner.run({latent_tensor}, kTimeoutMs);
       check(wave_outs.size() == 1 && wave_outs[0].shape == kVocoderOutput,
@@ -426,7 +426,7 @@ int main(int argc, char** argv) {
     {
       simaai::neat::TensorList bad = to_tensors(base);
       bad[kLatentInput] = simaai::neat::Tensor::from_vector(
-          slot(base[kLatentInput], 0), kVocoderInput, simaai::neat::TensorMemory::EV74);
+          slot(base[kLatentInput], 0), kVocoderInput, simaai::neat::TensorMemory::DSP);
       check_rejected("a batch-1 noisy latent", bad,
                      "ingress[0] does not match canonical logical_shape");
     }
@@ -434,7 +434,7 @@ int main(int argc, char** argv) {
       simaai::neat::TensorList bad = to_tensors(base);
       std::vector<uint8_t> bytes(base[kLatentInput].size(), 0);
       bad[kLatentInput] = simaai::neat::Tensor::from_vector(bytes, kVectorInputs[kLatentInput],
-                                                            simaai::neat::TensorMemory::EV74);
+                                                            simaai::neat::TensorMemory::DSP);
       check_rejected("a uint8 noisy latent", bad, "tensor format does not match dtype");
     }
     {
