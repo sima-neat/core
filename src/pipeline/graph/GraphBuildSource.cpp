@@ -643,6 +643,25 @@ GstBuffer* source_sima_meta_preserve_existing(GstBuffer* buffer, SourceSimaMetaP
   return writable;
 }
 
+// Same precedence as the output Sample: a present source frame ID flag decides, else frame-id.
+std::optional<int64_t> source_sima_meta_existing_frame_id(GstBuffer* buffer) {
+  GstCustomMeta* meta = gst_buffer_get_custom_meta(buffer, "GstSimaMeta");
+  const GstStructure* s = meta ? gst_custom_meta_get_structure(meta) : nullptr;
+  if (!s) {
+    return std::nullopt;
+  }
+  gint64 frame_id = -1;
+  gboolean sample_frame_valid = FALSE;
+  if (gst_structure_get_boolean(s, "sample-frame-id-valid", &sample_frame_valid) == TRUE) {
+    if (sample_frame_valid == TRUE) {
+      (void)gst_structure_get_int64(s, "sample-frame-id", &frame_id);
+    }
+  } else {
+    (void)gst_structure_get_int64(s, "frame-id", &frame_id);
+  }
+  return frame_id >= 0 ? std::optional<int64_t>(frame_id) : std::nullopt;
+}
+
 GstPadProbeReturn source_sima_meta_probe_cb(GstPad* pad, GstPadProbeInfo* info,
                                             gpointer user_data) {
   auto* ctx = static_cast<SourceSimaMetaProbeCtx*>(user_data);
@@ -653,9 +672,11 @@ GstPadProbeReturn source_sima_meta_probe_cb(GstPad* pad, GstPadProbeInfo* info,
   if (!buffer)
     return GST_PAD_PROBE_OK;
 
-  const int64_t frame_id = next_input_frame_id();
+  // An upstream element or an earlier probe already identified this frame; a new ID here
+  // would replace it at the output.
+  const std::optional<int64_t> existing_frame_id = source_sima_meta_existing_frame_id(buffer);
   SampleTimingOverrides timing;
-  timing.frame_id = frame_id;
+  timing.frame_id = existing_frame_id ? *existing_frame_id : next_input_frame_id();
   if (GST_CLOCK_TIME_IS_VALID(GST_BUFFER_PTS(buffer))) {
     timing.pts_ns = static_cast<uint64_t>(GST_BUFFER_PTS(buffer));
   }
@@ -3287,6 +3308,17 @@ BuildResult compile_fused_realtime_contracts_for_test(
 
 bool source_sima_meta_probe_required_for_test(const Node& node) {
   return source_sima_meta_probe_required_for_node(node);
+}
+
+GstBuffer* run_source_sima_meta_probe_for_test(GstBuffer* buffer, const std::string& buffer_name) {
+  SourceSimaMetaProbeCtx ctx;
+  ctx.element_name = buffer_name;
+  ctx.buffer_name = buffer_name;
+  GstPadProbeInfo info{};
+  info.type = GST_PAD_PROBE_TYPE_BUFFER;
+  info.data = buffer;
+  (void)source_sima_meta_probe_cb(nullptr, &info, &ctx);
+  return GST_PAD_PROBE_INFO_BUFFER(&info);
 }
 
 Sample make_fused_encoded_output_sample_for_test(GstBuffer* buffer, GstCaps* caps,

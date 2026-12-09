@@ -498,6 +498,7 @@ set(UNIT_TESTS
   unit_graph_stage_emitter_test
   unit_graph_transport_lifecycle_test
   unit_graph_stamp_frame_id_test
+  unit_source_meta_probe_frame_id_test
   unit_graph_backpressure_timeout_test
   unit_graph_run_option_validation_test
   unit_graph_rtsp_port_range_test
