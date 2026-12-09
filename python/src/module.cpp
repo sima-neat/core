@@ -4267,14 +4267,8 @@ NB_MODULE(_pyneat_core, m) {
       .value("Rotate", simaai::neat::SimaCenterHeadNms::Rotate);
   nb::class_<simaai::neat::SimaCenterHeadTask>(m, "SimaCenterHeadTask")
       .def(nb::init<>())
-      .def(
-          "__init__",
-          [](simaai::neat::SimaCenterHeadTask* self, int classes,
-             simaai::neat::SimaCenterHeadNms nms, float nms_radius, float nms_iou_threshold) {
-            new (self)
-                simaai::neat::SimaCenterHeadTask{classes, nms, nms_radius, nms_iou_threshold};
-          },
-          "classes"_a, "nms"_a, "nms_radius"_a = 0.0f, "nms_iou_threshold"_a = 0.0f)
+      .def(nb::init<int, simaai::neat::SimaCenterHeadNms, float, float>(), "classes"_a, "nms"_a,
+           "nms_radius"_a = 0.0f, "nms_iou_threshold"_a = 0.0f)
       .def_rw("classes", &simaai::neat::SimaCenterHeadTask::classes)
       .def_rw("nms", &simaai::neat::SimaCenterHeadTask::nms)
       .def_rw("nms_radius", &simaai::neat::SimaCenterHeadTask::nms_radius)
