@@ -643,7 +643,8 @@ GstBuffer* source_sima_meta_preserve_existing(GstBuffer* buffer, SourceSimaMetaP
   return writable;
 }
 
-// Same precedence as the output Sample: a present source frame ID flag decides, else frame-id.
+// Same precedence as restore_sample_timing_from_gst_buffer(): sample-frame-id-valid, when
+// present, decides; otherwise frame-id.
 std::optional<int64_t> source_sima_meta_existing_frame_id(GstBuffer* buffer) {
   GstCustomMeta* meta = gst_buffer_get_custom_meta(buffer, "GstSimaMeta");
   const GstStructure* s = meta ? gst_custom_meta_get_structure(meta) : nullptr;
@@ -672,8 +673,7 @@ GstPadProbeReturn source_sima_meta_probe_cb(GstPad* pad, GstPadProbeInfo* info,
   if (!buffer)
     return GST_PAD_PROBE_OK;
 
-  // An upstream element or an earlier probe already identified this frame; a new ID here
-  // would replace it at the output.
+  // Keep an ID set upstream or by an earlier probe: the output reports the last one written.
   const std::optional<int64_t> existing_frame_id = source_sima_meta_existing_frame_id(buffer);
   SampleTimingOverrides timing;
   timing.frame_id = existing_frame_id ? *existing_frame_id : next_input_frame_id();

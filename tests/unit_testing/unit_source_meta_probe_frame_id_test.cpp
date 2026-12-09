@@ -72,7 +72,8 @@ FrameIds read_ids(GstBuffer* buffer) {
 
 RUN_TEST("unit_source_meta_probe_frame_id_test", ([] {
            gst_init(nullptr, nullptr);
-           simaai::gst::tensor_buffer_register_meta();
+           require(simaai::gst::tensor_buffer_register_meta(),
+                   "TensorBuffer metadata registration failed");
 
            // Frames without a usable ID, bare or with an invalid source frame ID, take one new
            // ID at the first probed stage and keep it at the second.
