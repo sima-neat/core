@@ -268,14 +268,6 @@ decode.tasks = [
     pyneat.SimaCenterHeadTask(classes, circle, nms_radius=radius)
     for classes, radius in [(1, 4.0), (2, 12.0), (2, 10.0), (1, 1.0), (2, 0.85), (2, 0.175)]
 ]
-decode.out_size_factor = 4
-decode.voxel_size = [0.2, 0.2]
-decode.range_min = [-51.2, -51.2]
-decode.score_threshold = 0.1
-decode.top_k = 500
-decode.post_max_per_task = 83
-decode.post_center_range = [-61.2, -61.2, -10.0, 61.2, 61.2, 10.0]
-node = pyneat.nodes.sima_centerhead_decode(decode)
 ```
 
 ## 計畫與狀態
