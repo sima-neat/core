@@ -548,16 +548,15 @@ RUN_TEST(
         preproc.graph_name = "preproc";
 
         ContractCompileInput unsupported;
-        unsupported.processcvu.pre_run_target = "A65";
+        unsupported.processcvu.pre_run_target = "CPU";
         bool rejected = false;
         try {
           (void)pipeline_internal::sima::resolve_processcvu_backend_decision(preproc, unsupported,
                                                                              "preproc");
         } catch (const std::invalid_argument& ex) {
-          rejected = std::string(ex.what()).find("Supported target(s): EV74") != std::string::npos;
+          rejected = std::string(ex.what()).find("Supported target(s): DSP") != std::string::npos;
         }
-        require(rejected,
-                "an explicit A65 request for EV74-only preproc must fail instead of falling back");
+        require(rejected, "an explicit CPU request for DSP-only preproc must fail");
 
         const auto refused_target = [&](ContractCompileInput input, const std::string& field) {
           try {
@@ -566,7 +565,7 @@ RUN_TEST(
           } catch (const std::invalid_argument& ex) {
             const std::string what = ex.what();
             return what.find(field + " 'EV47'") != std::string::npos &&
-                   what.find("Use AUTO, EV74 or A65") != std::string::npos;
+                   what.find("Use AUTO, DSP or CPU") != std::string::npos;
           }
           return false;
         };
@@ -582,7 +581,7 @@ RUN_TEST(
         misspelled_coarse.processcvu_requested_run_target = "EV47";
         require(refused_target(misspelled_coarse, "processcvu_requested_run_target"),
                 "a misspelled processcvu_requested_run_target must be refused");
-        for (const char* alias : {"ev74", "Auto", "CVU", "sima_ev_run_ev74"}) {
+        for (const char* alias : {"dsp", "ev74", "Auto", "CVU", "sima_ev_run_ev74"}) {
           ContractCompileInput aliased;
           aliased.processcvu.pre_run_target = alias;
           (void)pipeline_internal::sima::resolve_processcvu_backend_decision(preproc, aliased,
@@ -590,11 +589,11 @@ RUN_TEST(
         }
 
         ContractCompileInput supported;
-        supported.processcvu.pre_run_target = "EV74";
+        supported.processcvu.pre_run_target = "DSP";
         const auto decision = pipeline_internal::sima::resolve_processcvu_backend_decision(
             preproc, supported, "preproc");
         require(decision.effective_run_target == "EV74",
-                "an explicit EV74 request for preproc should remain supported");
+                "the public DSP selector should choose the EV74 backend");
 
         pipeline_internal::sima::ProcessCvuStagePayload dual_backend;
         dual_backend.graph_family_enum = pipeline_internal::sima::ProcessCvuGraphFamily::Quant;

@@ -32,7 +32,7 @@ Core は Scheduler と LLiMa の 2 つの依存関係に対してビルドされ
 ./build.sh --scheduler ../scheduler-debs --llima ../llima/dist/debs
 ```
 
-各オプションは単独で使用できます。もう一方の依存関係は、`build.sh` が引き続きダウンロードします。指定した Scheduler セットは、このチェックアウトの `deps/` フォルダー内の公開済みセットを置き換えます。指定した LLiMa パッケージは、SDK の sysroot 内の LLiMa を置き換えます。
+ビルドがもう一方の依存関係の公開版と同じ Runner ビルドを使用している場合は、どちらのオプションも単独で使用できます。もう一方の依存関係は、`build.sh` が引き続きダウンロードします。指定した Scheduler セットは、このチェックアウトの `deps/` フォルダー内の公開済みセットを置き換えます。指定した LLiMa パッケージは、SDK の sysroot 内の LLiMa を置き換えます。
 
 Scheduler フォルダーには、Scheduler のビルドに使用した完全なセットを入れます。
 
@@ -43,6 +43,8 @@ Scheduler フォルダーには、Scheduler のビルドに使用した完全な
 - 任意で `simaai-runtime`。テストビルドでは `simaai-scheduler-client-test-dev`
 
 Core は Kernels、Runner、Codecs を選択しません。これらのいずれかの変更をテストするには、Scheduler のビルドガイドに従ってその変更に対して Scheduler をビルドし、生成されたパッケージを 1 つのフォルダーに入れて、`--scheduler` で渡してください。Scheduler のコーディネーターがパッケージの整合性を確認し、整合しない場合はビルドを停止します。
+
+LLiMa と Scheduler セットは同じ Runner ビルドを使用する必要があります。`sima-lmm-core` と `simaai-scheduler` はどちらも特定の 1 つの `simaai-runner` バージョンを必要とするためです。`build.sh` は LLiMa の `resolved-dependencies.lock.json` に記録された Runner バージョンを、選択した Scheduler セットの `simaai-runner` パッケージと比較し、異なる場合は LLiMa をインストールする前に停止します。このファイルを含まない LLiMa パッケージは比較されません。そのため、独自の Runner ビルドでビルドした Scheduler セットには、同じ Runner ビルドでビルドした LLiMa を `--llima` で渡すか、`--no-llima` を指定する必要があります。
 
 `NEAT_KERNELS_*`、`NEAT_RUNNER_*`、`NEAT_SCHEDULER_*`、`NEAT_CODECS_*` のソースまたはパッケージ変数が設定されていると、`build.sh` はエラーで停止します。LLiMa なしでビルドするには `--no-llima` を使用します。
 
@@ -110,7 +112,7 @@ EV デバイスのビルドは、引き続きライセンスを必要とする�
 
 ## 公開済み CI 依存関係 {#published-ci-dependencies}
 
-通常の Vulcan ビルドは `deps/manifest.json` の Scheduler ポリシーを `sima-cli` で解決し、選択した不変の公開物をダウンロードします。LLiMa と同様に、ブランチの `snap` はまず現在の Core ブランチを試します。解決に失敗し、Scheduler の公開ブランチ一覧でそのブランチが存在しないと確認できた場合に限り、フォールバックを通知して `develop:latest` を再試行します。一覧を取得できない場合や一覧が無効な場合を含め、その他の検索失敗はエラーのままです。タグの snap と明示的なブランチ/コミット指定はフォールバックしません。デバイスと PCIe ホストの取得はこのポリシーを共有し、PCIe の `--scheduler-spec <commit>` も厳密に適用されます。解決後のダウンロード、検証、ブートストラップ、ステージングの失敗はエラーのままです。記録には実際に選択したブランチと不変のコミットが保持されます。`tools/ci/acquire_scheduler.py` は公開元ハッシュを検証してから Scheduler のブートストラップを実行します。インストール済み Scheduler コーディネーターが、同梱された Runner、Kernels、Codecs のアーカイブを区分して検証します。Core がこれらのリポジトリを個別に解決することはありません。
+通常の Vulcan ビルドは `deps/manifest.json` の Scheduler ポリシーを `sima-cli` で解決し、選択した不変の公開物をダウンロードします。LLiMa と同様に、ブランチの `snap` はまず現在の Core ブランチを試します。解決に失敗し、Scheduler の公開ブランチ一覧でそのブランチが存在しないと確認できた場合に限り、フォールバックを通知して `develop:latest` を再試行します。一覧を取得できない場合や一覧が無効な場合を含め、その他の検索失敗はエラーのままです。タグの snap と明示的なブランチ/コミット指定はフォールバックしません。デバイスと PCIe ホストの取得はこのポリシーを共有し、PCIe の `--scheduler-spec <commit>` も厳密に適用されます。解決後のダウンロード、検証、ブートストラップ、ステージングの失敗はエラーのままです。記録には実際に選択したブランチと不変のコミットが保持されます。`tools/ci/acquire_scheduler.py` は公開元ハッシュを検証してから Scheduler のブートストラップを実行します。インストール済み Scheduler コーディネーターが、同梱された Runner、Kernels、Codecs のアーカイブを区分して検証します。Core がこれらのリポジトリを個別に解決することはありません。選択した LLiMa の公開物が、選択した Scheduler セットとは異なる Runner ビルドでビルドされている場合、ビルドは停止します。`build.sh` は別の LLiMa ビルドを試しません。
 
 選択した Scheduler パッケージは正確な SDK ポリシーをインストールします。SDK 内では
 `build.sh` が `scripts/ci/prepare_scheduler_sdk.sh` を実行し、Scheduler の `verify-sdk`

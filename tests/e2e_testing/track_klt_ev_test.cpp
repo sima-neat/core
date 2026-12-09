@@ -91,7 +91,7 @@ void allocate(Frame& frame, bool shared = false, int prefix = 64) {
               frame.points.size() * sizeof(std::int32_t));
   frame.parent = neat::Tensor::from_vector(frame.parent_bytes,
                                            {static_cast<std::int64_t>(frame.parent_bytes.size())},
-                                           neat::TensorMemory::EV74);
+                                           neat::TensorMemory::DSP);
   auto image_view = [&](std::size_t offset, const char* name) {
     auto result = *frame.parent;
     result.shape = {1, frame.height, frame.width};

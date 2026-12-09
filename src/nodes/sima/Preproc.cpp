@@ -4,6 +4,7 @@
 #include "nodes/sima/internal/ResizeInterpolation.h"
 
 #include "builder/InputContractConfigurable.h"
+#include "builder/NextCpuPolicy.h"
 #include "model/internal/ModelInternal.h"
 #include "model/internal/ModelRouteRetarget.h"
 #include "model/internal/ModelManagedPreprocEnvelope.h"
@@ -67,6 +68,16 @@ int channels_from_format(const std::string& fmt, int fallback) {
 std::string processcvu_image_type_token(const std::string& fmt) {
   const std::string up = upper_copy(fmt);
   return (up == "GRAY8") ? std::string("GRAY") : up;
+}
+
+std::string preproc_next_cpu_wire_name(std::string target) {
+  target = upper_copy(std::move(target));
+  // The backend next_cpu field uses APU and CVU.
+  if (target == "CPU")
+    return next_cpu_value(NextCpuDomain::CPU).cpu_str;
+  if (target == "DSP")
+    return next_cpu_value(NextCpuDomain::DSP).cpu_str;
+  return target;
 }
 
 bool dtype_is_quantized(const std::string& raw) {
@@ -350,7 +361,7 @@ json build_preproc_json(const PreprocOptions& opt) {
     j["cpu"] = upper_copy(opt.cpu);
   }
   if (!opt.next_cpu.empty()) {
-    j["next_cpu"] = upper_copy(opt.next_cpu);
+    j["next_cpu"] = preproc_next_cpu_wire_name(opt.next_cpu);
   }
 
   j["input_buffers"] = json::array({
@@ -896,7 +907,7 @@ OutputSpec Preproc::output_spec(const OutputSpec& input) const {
     out.fps_num = input.fps_num;
     out.fps_den = input.fps_den;
     out.memory = "SimaAI";
-  } else if (upper_copy(opt_.next_cpu) == "APU") {
+  } else if (preproc_next_cpu_wire_name(opt_.next_cpu) == "APU") {
     out.memory = "SystemMemory";
   } else if (!input.memory.empty()) {
     out.memory = input.memory;

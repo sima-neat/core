@@ -19,6 +19,21 @@ Core планує сховище; Scheduler готує його пули чер�
 
 ## Розміщення
 
+`TensorMemory` (`Memory`) задає розміщення пам’яті під час створення тензора. Наприклад, можна вказати `Memory::Auto`. Для наявного тензора `tensor.device.type` повертає розташування як значення типу `DeviceType`.
+
+У версії 0.7 наведені нижче назви позначено як застарілі. Їх вилучать у майбутньому випуску.
+
+| Застаріла назва | Що використовувати |
+| --- | --- |
+| `TensorMemory::EV74` | `TensorMemory::DSP` |
+| `TensorMemory::A65` | `TensorMemory::CPU` |
+| `DeviceType::SIMA_CVU` | `DeviceType::DSP` |
+| `DeviceType::SIMA_MLA` | `DeviceType::MLA` |
+| `DeviceType::SIMA_APU` | `DeviceType::CPU` |
+| `tensor.cvu()` | `tensor.dsp()` |
+| `SimaKernelTarget::A65` | `SimaKernelTarget::CPU` |
+| `SimaKernelTarget::EV74` | `SimaKernelTarget::DSP` |
+
 Core вибирає маршрути й визначає виконавців, компілює перевірені рецепти, визначає носії та володіння, а потім пакує їх на основі свідчень про доступ і час життя. Розкладки етапів і публікацію він остаточно визначає один раз.
 
 - Будь-який доступ EV74 потребує CMA.
