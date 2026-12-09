@@ -764,7 +764,7 @@ nodes::Output("sink1");   // describes runtime wiring instead of application mea
 nodes::Output("out");     // acceptable for small tests, but unclear in applications
 ```
 
-如果一個片段包含多個未命名的輸出，Neat 會指派確定性的後綴，例如 `classes_0`、`classes_1` 和 `classes_2`。 建議在應用程式程式碼中使用明確的名稱。
+如果一個片段包含多個未命名的輸出，Neat 會指派確定性的後綴，例如 `classes_0`、`classes_1` 和 `classes_2`。 直接逐一連接的未命名 `Output()` 節點會共用預設名稱，並依連接順序加上後綴：`output`、`output_2`、`output_3`。 建議在應用程式程式碼中使用明確的名稱。
 
 ### 實用規則
 

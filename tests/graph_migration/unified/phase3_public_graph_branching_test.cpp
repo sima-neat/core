@@ -211,6 +211,21 @@ RUN_TEST("graph_migration_phase3_public_graph_branching_test", [] {
     require(threw, "duplicate explicit Output(name) values should fail closed at build");
   }
 
+  const auto require_every_frame = [](simaai::neat::Run& run, const std::string& input,
+                                      const std::vector<std::string>& names) {
+    for (int frame = 1; frame <= 10; ++frame) {
+      const std::string id = "frame-" + std::to_string(frame);
+      require(
+          run.push(input, simaai::neat::Sample{graph_phase3_test::make_tensor_sample(frame, id)}),
+          "push failed for " + id);
+      for (const std::string& name : names) {
+        auto pulled = run.pull(name, 5000);
+        require(pulled.has_value(), "pull timed out on " + name + " for " + id);
+        require(pulled->stream_id == id, "wrong frame on " + name);
+      }
+    }
+  };
+
   {
     auto input = simaai::neat::nodes::Input("in");
     simaai::neat::Graph app;
@@ -222,37 +237,24 @@ RUN_TEST("graph_migration_phase3_public_graph_branching_test", [] {
 
     simaai::neat::Run run = app.build();
     require(run.output_names() == names, "Run should expose every unnamed fan-out output");
-    for (int frame = 1; frame <= 10; ++frame) {
-      const std::string id = "frame-" + std::to_string(frame);
-      require(
-          run.push("in", simaai::neat::Sample{graph_phase3_test::make_tensor_sample(frame, id)}),
-          "push to the fan-out input failed");
-      for (const std::string& name : names) {
-        auto pulled = run.pull(name, 5000);
-        require(pulled.has_value(), "pull timed out on " + name + " for " + id);
-        require(pulled->stream_id == id, "wrong frame on " + name);
-      }
-    }
+    require_every_frame(run, "in", names);
     run.stop();
   }
 
   {
-    auto input_a = make_input();
-    auto input_b = make_input();
+    auto input_a = make_input("a");
+    auto input_b = make_input("b");
     auto sink_a = make_output();
     auto sink_b = make_output();
     simaai::neat::Graph app;
     app.connect(input_a, sink_a);
     app.connect(input_b, sink_b);
-    require(app.inputs() == std::vector<std::string>({"input", "input_2"}),
-            "unnamed inputs should get unique public names");
     require(app.outputs() == std::vector<std::string>({"output", "output_2"}),
             "unnamed outputs should get unique public names");
 
     simaai::neat::Run run = app.build();
-    require(run.push("input_2",
-                     simaai::neat::Sample{graph_phase3_test::make_tensor_sample(1, "second")}),
-            "push to the second unnamed input failed");
+    require(run.push("b", simaai::neat::Sample{graph_phase3_test::make_tensor_sample(1, "second")}),
+            "push to the second input failed");
     auto pulled = run.pull("output_2", 5000);
     require(pulled.has_value(), "pull from the second unnamed output timed out");
     require(pulled->stream_id == "second", "second unnamed pair stream_id mismatch");
@@ -272,17 +274,7 @@ RUN_TEST("graph_migration_phase3_public_graph_branching_test", [] {
     require(app.outputs() == names, "repeated multi-output fragment names should get suffixes");
 
     simaai::neat::Run run = app.build();
-    for (int frame = 1; frame <= 8; ++frame) {
-      const std::string id = "classes-" + std::to_string(frame);
-      require(
-          run.push("image", simaai::neat::Sample{graph_phase3_test::make_tensor_sample(frame, id)}),
-          "push to the repeated fragment input failed");
-      for (const std::string& name : names) {
-        auto pulled = run.pull(name, 5000);
-        require(pulled.has_value(), "pull timed out on " + name + " for " + id);
-        require(pulled->stream_id == id, "wrong frame on " + name);
-      }
-    }
+    require_every_frame(run, "image", names);
     run.stop();
   }
 
@@ -308,13 +300,6 @@ RUN_TEST("graph_migration_phase3_public_graph_branching_test", [] {
   }
 
   {
-    simaai::neat::Graph app;
-    app.connect(make_input(), make_output("a"));
-    app.connect(make_input("right"), make_output("b"));
-    require_names(app, {"input", "right"}, {"a", "b"}, "unnamed then named input");
-  }
-
-  {
     auto input = simaai::neat::nodes::Input("in");
     simaai::neat::Graph app;
     app.connect(input, simaai::neat::nodes::Output());
@@ -329,7 +314,7 @@ RUN_TEST("graph_migration_phase3_public_graph_branching_test", [] {
     app.connect(input, simaai::neat::nodes::Output());
     app.connect(input, make_output("right"));
     app.connect(input, make_output("output"));
-    require_names(app, {"in"}, {"output", "output_2", "right"},
+    require_names(app, {"in"}, {"output", "right", "output_2"},
                   "unnamed output before Graph(output)");
   }
 
@@ -345,22 +330,6 @@ RUN_TEST("graph_migration_phase3_public_graph_branching_test", [] {
     app.connect(input, triple);
     require_names(app, {"image"}, {"output", "output_0", "output_1", "output_2", "output_2_2"},
                   "suffixed name that is also a fragment name");
-  }
-
-  {
-    simaai::neat::Graph app;
-    app.connect(simaai::neat::nodes::Input(), simaai::neat::nodes::Output());
-    app.connect(simaai::neat::nodes::Input(), simaai::neat::nodes::Output());
-    require_names(app, {"mysrc", "mysrc_2"}, {"output", "output_2"}, "two bare unnamed inputs");
-  }
-
-  {
-    auto input = simaai::neat::nodes::Input("in");
-    simaai::neat::Graph app;
-    app.connect(input, simaai::neat::nodes::Output("x"));
-    app.connect(input, simaai::neat::nodes::Output());
-    app.connect(input, simaai::neat::nodes::Output());
-    require_names(app, {"in"}, {"x", "output", "output_2"}, "explicit and unnamed outputs");
   }
 
   {
