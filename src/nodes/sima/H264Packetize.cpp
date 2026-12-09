@@ -1,5 +1,7 @@
 #include "nodes/sima/H264Packetize.h"
 
+#include "nodes/rtp/internal/RtpPacketSize.h"
+
 #include <memory>
 #include <sstream>
 #include <string>
@@ -14,7 +16,7 @@ H264Packetize::H264Packetize(PayloadType pt, ConfigInterval config_interval)
 std::string H264Packetize::backend_fragment(int /*node_index*/) const {
   std::ostringstream ss;
   ss << "rtph264pay name=pay0 pt=" << pt_ << " config-interval=" << config_interval_
-     << " timestamp-offset=0";
+     << " mtu=" << simaai::neat::internal::kMaxUdpPayloadBytes << " timestamp-offset=0";
   return ss.str();
 }
 

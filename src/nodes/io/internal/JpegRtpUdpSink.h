@@ -3,6 +3,7 @@
 #include "builder/Node.h"
 #include "builder/OutputSpec.h"
 #include "builder/internal/InputSpecSpecialization.h"
+#include "nodes/rtp/internal/RtpPacketSize.h"
 
 #include <memory>
 #include <string>
@@ -18,7 +19,7 @@ struct JpegRtpUdpSinkOptions {
   std::string host = "127.0.0.1";
   int port = 5000;
   int payload_type = 26;
-  int mtu = 1400;
+  int mtu = kMaxUdpPayloadBytes;
   bool sync = false;
   bool async = false;
 };

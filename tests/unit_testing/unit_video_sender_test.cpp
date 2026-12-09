@@ -158,6 +158,7 @@ RUN_TEST(
         require_contains(backend, "h265parse", "VideoSender H265 parser missing");
         require_contains(backend, "rtph265pay", "VideoSender H265 packetizer missing");
         require_contains(backend, "pt=98", "VideoSender H265 RTP payload type mismatch");
+        require_contains(backend, " mtu=1200 ", "VideoSender H265 packets must fit a 1280 MTU");
         require(backend.find("sleep-time") == std::string::npos,
                 "VideoSender H265 must not throttle packets with a fixed sleep");
         require_contains(backend, "port=9002", "VideoSender H265 UDP port mismatch");
@@ -201,7 +202,7 @@ RUN_TEST(
                     "neatjpegudpsink replaces JpegParse, JpegPacketize and UdpOutput");
             require_in_order(backend,
                              {"jpegparse name=n0_jpegparse_", "neatjpegudpsink name=n0_jpegudp_",
-                              " host=10.0.0.7 port=9004 pt=26 mtu=1400 timestamp-offset=0 "
+                              " host=10.0.0.7 port=9004 pt=26 mtu=1200 timestamp-offset=0 "
                               "sync=true async=false enable-last-sample=false"},
                              "MJPEG sender must pass its destination and timing to the sink");
             require(backend.find("rtpjpegpay") == std::string::npos &&
@@ -217,6 +218,8 @@ RUN_TEST(
             require(described.find("JpegRtpUdpSink") == std::string::npos,
                     "MJPEG sender must not render a missing factory");
             require_contains(backend, "rtpjpegpay", "MJPEG fallback payloader missing");
+            require_contains(backend, "_jpegpay pt=26 mtu=1200 ",
+                             "MJPEG fallback packets must fit a 1280 MTU");
             require_contains(backend, "udpsink host=10.0.0.7 port=9004 sync=true async=false",
                              "MJPEG fallback UDP sink mismatch");
             require(backend.find("neatjpegudpsink") == std::string::npos,
