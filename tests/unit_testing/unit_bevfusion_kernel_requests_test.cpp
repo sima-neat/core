@@ -100,7 +100,7 @@ void voxelize_request() {
   require(plan.published[0].name == "decorated" && plan.published[0].layout == "NHWC" &&
               plan.published[1].name == "coordinates" && plan.published[2].name == "count",
           "voxelize publication names");
-  opt.target = SimaKernelTarget::EV74;
+  opt.target = SimaKernelTarget::DSP;
   opt.quantization.rounding = SimaQuantRounding::TowardNegative;
   const auto ev = kr::voxelize_request(opt, facts);
   require(ev.target == rt::Target::EV74 &&

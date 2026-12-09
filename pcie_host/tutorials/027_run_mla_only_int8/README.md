@@ -80,7 +80,7 @@ unzip -p models/yolo26n/w8a8/yolo26n_w8a8_default.zip yolo26n_w8a8_mpk.tar.gz > 
 
 Other archives qualify when they were compiled with the Model SDK
 `tessellate_parameters` `enable_mla=True`, an `HWC` DRAM layout on every input,
-and `HWC16` on every output. Archives that tessellate on the CVU instead are
+and `HWC16` on every output. Archives that tessellate on the DSP instead are
 rejected when `mla_only` is enabled:
 
 ```text

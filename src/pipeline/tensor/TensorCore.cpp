@@ -17,8 +17,7 @@
  *    it must equal element-size in bytes (see tensor_plane_bytes_tight() usage in InputStream).
  *  - clone() is used for “owning” CPU-safe copies (e.g., Run copy_input/copy_output paths),
  *    so clone() returns CPU-owned storage.
- *  - mla(force=false) prefers CVU (SIMA_CVU) as the default “MLA-capable” working location; use
- *    force=true to require actual SIMA_MLA residency (DMS0 by default).
+ *  - mla(force=false) prefers DSP-accessible memory; use force=true to request DMS0.
  */
 
 #include "pipeline/TensorCore.h"
@@ -86,12 +85,12 @@ constexpr std::string_view device_name(DeviceType type) noexcept {
   switch (type) {
   case DeviceType::CPU:
     return "CPU";
-  case DeviceType::SIMA_APU:
+  case pipeline_internal::kLegacyApuDeviceType:
     return "SIMA_APU";
-  case DeviceType::SIMA_CVU:
-    return "SIMA_CVU";
-  case DeviceType::SIMA_MLA:
-    return "SIMA_MLA";
+  case DeviceType::DSP:
+    return "DSP";
+  case DeviceType::MLA:
+    return "MLA";
   case DeviceType::UNKNOWN:
     return "UNKNOWN";
   }
@@ -612,11 +611,11 @@ Tensor Tensor::to(Device target) const {
   switch (target.type) {
   case DeviceType::CPU:
     return cpu();
-  case DeviceType::SIMA_CVU:
-    return cvu();
-  case DeviceType::SIMA_MLA:
+  case DeviceType::DSP:
+    return dsp();
+  case DeviceType::MLA:
     return simaai::neat::pipeline_internal::transfer_to_device(*this, target, nullptr);
-  case DeviceType::SIMA_APU:
+  case pipeline_internal::kLegacyApuDeviceType:
   case DeviceType::UNKNOWN:
     break;
   }
@@ -634,30 +633,32 @@ Tensor Tensor::cpu() const {
   return simaai::neat::pipeline_internal::transfer_to_cpu(*this);
 }
 
-Tensor Tensor::cvu() const {
-  if (device.type == DeviceType::SIMA_CVU)
+Tensor Tensor::dsp() const {
+  if (device.type == DeviceType::DSP)
     return *this;
-  return simaai::neat::pipeline_internal::transfer_to_device(*this, {DeviceType::SIMA_CVU, 0},
-                                                             nullptr);
+  return simaai::neat::pipeline_internal::transfer_to_device(*this, {DeviceType::DSP, 0}, nullptr);
+}
+
+Tensor Tensor::cvu() const {
+  return dsp();
 }
 
 Tensor Tensor::mla(bool force) const {
-  // Policy: prefer CVU unless the caller explicitly forces MLA residency.
-  if (device.type == DeviceType::SIMA_MLA)
+  // Prefer DSP-accessible memory unless the caller forces DMS0 placement.
+  if (device.type == DeviceType::MLA)
     return *this;
-  if (!force && device.type == DeviceType::SIMA_CVU)
+  if (!force && device.type == DeviceType::DSP)
     return *this;
 
   if (!force) {
     try {
-      return simaai::neat::pipeline_internal::transfer_to_device(*this, {DeviceType::SIMA_CVU, 0},
+      return simaai::neat::pipeline_internal::transfer_to_device(*this, {DeviceType::DSP, 0},
                                                                  nullptr);
     } catch (const std::exception&) {
       // Fall back to MLA (DMS0).
     }
   }
-  return simaai::neat::pipeline_internal::transfer_to_device(*this, {DeviceType::SIMA_MLA, 0},
-                                                             nullptr);
+  return simaai::neat::pipeline_internal::transfer_to_device(*this, {DeviceType::MLA, 0}, nullptr);
 }
 
 Tensor Tensor::to_cpu_if_needed() const {
@@ -1137,10 +1138,10 @@ Tensor make_dense_tensor_from_bytes(const void* data, std::size_t bytes, TensorD
   tmp.read_only = true;
 
   if (memory == TensorMemory::Auto) {
-    memory = TensorMemory::EV74;
+    memory = TensorMemory::DSP;
   }
 
-  if (memory == TensorMemory::CPU || memory == TensorMemory::A65) {
+  if (pipeline_internal::tensor_memory_is_cpu(memory)) {
     auto storage = make_cpu_owned_storage(bytes);
     Mapping dst = storage->map(MapMode::Write);
     if (!dst.data && bytes != 0U) {
@@ -1161,11 +1162,11 @@ Tensor make_dense_tensor_from_bytes(const void* data, std::size_t bytes, TensorD
   tmp.device = {DeviceType::CPU, 0};
 
   std::vector<Segment> segments{{"ifm0", bytes}};
-  if (memory == TensorMemory::EV74) {
-    return pipeline_internal::transfer_to_device(tmp, Device{DeviceType::SIMA_CVU, 0}, &segments);
+  if (memory == TensorMemory::DSP) {
+    return pipeline_internal::transfer_to_device(tmp, Device{DeviceType::DSP, 0}, &segments);
   }
   if (memory == TensorMemory::MLA) {
-    return pipeline_internal::transfer_to_device(tmp, Device{DeviceType::SIMA_MLA, 0}, &segments);
+    return pipeline_internal::transfer_to_device(tmp, Device{DeviceType::MLA, 0}, &segments);
   }
   throw std::invalid_argument("Tensor::from_vector: unsupported TensorMemory placement");
 }
