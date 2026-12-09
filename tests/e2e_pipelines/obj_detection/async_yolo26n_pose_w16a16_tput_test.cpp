@@ -1,10 +1,11 @@
 /**
  * Canonical Model -> Preprocess -> Infer -> BoxDecode pose integration smoke.
- * The MPK is the only source of model contracts. Unlike the retired fixture,
- * this test never loads archive plugin JSON or assembles ProcessCVU pipelines.
- * Numerical decoder oracles live in Kernels; this test checks public payload
- * alignment, repeated async delivery and nonempty image-driven pose output,
- * and that YOLO26n pose w16a16 sustains its throughput with frames in flight.
+ * The MPK supplies the model contracts; the test sets only the COCO_YOLO input normalization.
+ * Unlike the retired fixture, this test never loads archive plugin JSON or assembles ProcessCVU
+ * pipelines. Numerical decoder oracles live in Kernels; this test checks public payload
+ * alignment, repeated async delivery, nonempty image-driven pose output whose visible keypoints
+ * lie in their own boxes, and that YOLO26n pose w16a16 sustains its throughput with frames in
+ * flight.
  */
 #include "gst/GstInit.h"
 #include "model/Model.h"
@@ -32,15 +33,10 @@ namespace {
 constexpr int kTimedOutputs = 500;
 constexpr int kInFlight = 4;
 constexpr double kMinFps = 200.0;
-// A visible keypoint may sit just outside its box, for example a raised hand, so allow this
-// fraction of the box size on each side. On people.jpg the worst visible keypoint lies 0.06 box
-// sizes outside; keypoints swapped x/y, paired with the next box or left in letterbox space lie
-// 2.2 or more outside.
+// Visible keypoints may sit slightly outside their box, such as a raised hand.
 constexpr float kKeypointBoxMargin = 0.25f;
 
-// Every visible keypoint of a detection must lie in that detection's own box, grown by the
-// margin. This catches keypoints mapped back with the wrong letterbox offset or scale, swapped
-// x and y, or paired with another person's box, none of which change shapes or visibility.
+// Wrong letterbox mapping, swapped x/y or misaligned boxes leave shapes and visibility valid.
 void check_keypoints_in_boxes(const simaai::neat::PoseDecodeTensors& pose) {
   const auto box_bytes = pose.boxes.copy_payload_bytes();
   const auto point_bytes = pose.keypoints.copy_payload_bytes();
@@ -48,25 +44,28 @@ void check_keypoints_in_boxes(const simaai::neat::PoseDecodeTensors& pose) {
   std::vector<float> points(point_bytes.size() / sizeof(float));
   std::memcpy(boxes.data(), box_bytes.data(), box_bytes.size());
   std::memcpy(points.data(), point_bytes.data(), point_bytes.size());
+  constexpr auto kPoints = static_cast<std::size_t>(simaai::neat::kDecodedPoseKeypoints);
+  constexpr auto kColumns = static_cast<std::size_t>(simaai::neat::kDecodedPoseColumns);
   const std::size_t count = boxes.size() / 6;
+  require(count < 100, "people image must not saturate top_k pose output");
   std::size_t checked = 0;
   for (std::size_t n = 0; n < count; ++n) {
     const float* box = &boxes[n * 6];
     const float mx = kKeypointBoxMargin * (box[2] - box[0]);
     const float my = kKeypointBoxMargin * (box[3] - box[1]);
-    for (std::size_t k = 0; k < 17; ++k) {
-      const float* point = &points[(n * 17 + k) * 3];
+    for (std::size_t k = 0; k < kPoints; ++k) {
+      const float* point = &points[(n * kPoints + k) * kColumns];
       if (point[2] <= 0.5f)
         continue;
       ++checked;
-      const bool inside = point[0] >= box[0] - mx && point[0] <= box[2] + mx &&
-                          point[1] >= box[1] - my && point[1] <= box[3] + my;
-      if (!inside)
+      const float x0 = box[0] - mx, y0 = box[1] - my, x1 = box[2] + mx, y1 = box[3] + my;
+      if (point[0] < x0 || point[0] > x1 || point[1] < y0 || point[1] > y1) {
+        const auto i = [](float v) { return std::to_string(static_cast<int>(std::lround(v))); };
         throw std::runtime_error("visible keypoint " + std::to_string(k) + " of detection " +
-                                 std::to_string(n) + " at (" + std::to_string(point[0]) + "," +
-                                 std::to_string(point[1]) + ") lies outside its box (" +
-                                 std::to_string(box[0]) + "," + std::to_string(box[1]) + ")-(" +
-                                 std::to_string(box[2]) + "," + std::to_string(box[3]) + ")");
+                                 std::to_string(n) + " at (" + i(point[0]) + "," + i(point[1]) +
+                                 ") lies outside its box grown by the margin (" + i(x0) + "," +
+                                 i(y0) + ")-(" + i(x1) + "," + i(y1) + ")");
+      }
     }
   }
   require(checked > 0, "people image must produce visible keypoints to check against boxes");
@@ -94,8 +93,7 @@ int main(int argc, char** argv) {
     Model::Options options;
     options.preprocess.kind = InputKind::Image;
     options.preprocess.enable = AutoFlag::On;
-    // YOLO packages expect pixels scaled to [0, 1]. Without the preset normalization stays off and
-    // the model reports hundreds of score-1.0 people on the snow and trees of people.jpg.
+    // Image input leaves normalization off unless set; YOLO packages expect [0, 1] pixels.
     options.preprocess.preset = NormalizePreset::COCO_YOLO;
     options.preprocess.color_convert.input_format = PreprocessColorFormat::BGR;
     options.decode_type = BoxDecodeType::YoloV26Pose;
