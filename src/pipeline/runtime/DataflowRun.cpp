@@ -1073,31 +1073,15 @@ private:
 #if defined(SIMANEAT_DATAFLOW_CAMERA)
   // A lost camera (io.rtsp_connection_failed) as GStreamer's Run reports it with reconnect off
   // (RtspReconnect.cpp): one SourceStatus::Disconnected in the Run's source events
-  // (Run::poll_source_event), under the label GStreamer's start gives the camera's source (the
-  // plan's first node label for a Run of one pipeline segment, else the first node of the
-  // source's segment), queued before the pull that returns the loss. Once per Run.
+  // (Run::poll_source_event), under the label GStreamer's start gives the camera's source
+  // (dataflow_camera_source_label), queued before the pull that returns the loss. Once per Run.
   void report_camera_lost() {
     if (!core_.source_events || camera_lost_reported_.exchange(true, std::memory_order_acq_rel)) {
       return;
     }
-    std::string label;
-    if (const ExecutionGraphPlan* plan = core_.graph_export_plan_.get();
-        plan && !plan->node_labels.empty()) {
-      label = plan->node_labels.front();
-      const bool one_segment = plan->linear_compat && plan->pipeline_segments.size() == 1U &&
-                               plan->stage_nodes.empty() && plan->edges.empty() &&
-                               plan->named_inputs.empty() && plan->named_outputs.empty();
-      if (!one_segment) {
-        for (const PipelineSegmentPlan& segment : plan->pipeline_segments) {
-          if (segment.boundary.source_like && !segment.node_ids.empty() &&
-              segment.node_ids.front() < plan->node_labels.size()) {
-            label = plan->node_labels[segment.node_ids.front()];
-            break;
-          }
-        }
-      }
-    }
-    core_.source_events->push({std::move(label), SourceStatus::Disconnected});
+    const ExecutionGraphPlan* plan = core_.graph_export_plan_.get();
+    core_.source_events->push(
+        {plan ? dataflow_camera_source_label(*plan) : std::string(), SourceStatus::Disconnected});
   }
 
   // A camera graph's pull (both verbs): the camera's Fetch, its errors (DataflowCameraRun.h), and

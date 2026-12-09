@@ -93,6 +93,9 @@ def verify_dist_dependencies(root):
     while the dist carried another.
     """
     carried, provided, failures, checked, external = {}, {}, [], 0, 0
+    # dpkg (the dpkg package, which also ships the dpkg-deb this file already needs) orders versions.
+    require(shutil.which('dpkg') is not None,
+            'The dist dependency check needs dpkg (dpkg --compare-versions) on PATH')
     debs = sorted(root.glob('*.deb'))
     for deb in debs:
         fields = control(deb, ('Package', 'Version'))

@@ -131,6 +131,13 @@ pipeline_internal::DataflowNotCarried dataflow_camera_size_check(const DataflowC
 // replaced by a copy whose URL has them removed, and every label of the plan is redacted.
 void redact_dataflow_camera_plan(ExecutionGraphPlan& plan);
 
+// The label GStreamer's start gives a camera's source in its SourceEvents (Run::poll_source_event),
+// from the same plan: RunCoreGraphStart.cpp, RunCore::start for a Run of one pipeline segment
+// (is_simple_linear_plan: source_monitor.label = plan.node_labels.front()), and start_graph_plan's
+// source segment otherwise (source_monitor.label = node_labels.at(segment.node_ids.front()) of the
+// segment without an input). A copy of that rule: the two change together. "" for an empty plan.
+std::string dataflow_camera_source_label(const ExecutionGraphPlan& plan);
+
 // Whether this process can run the camera's decoder: "" when it can, else the fact about the
 // decoder node (this build of libsima_neat has no hardware video decoder, or the board has no codec
 // package). Cold.

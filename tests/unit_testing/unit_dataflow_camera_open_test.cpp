@@ -18,6 +18,7 @@
 //                stream without a keyframe codec.invalid_h264_stream, the pull's own deadline
 //                Timeout, the stream's end Closed with io.source_ended, a mid-stream size change
 //                the not-carried form, a decoder failure codec.decode_failed
+//   source label the label of a lost camera's Disconnected event, both plan shapes
 //   export       the plan run_to_json and the run exports draw a camera Run's topology from names
 //   the
 //                source without its credentials (redact_dataflow_camera_plan)
@@ -312,6 +313,26 @@ RUN_TEST(
         require(source->latency_ms() == 0 && source->tcp() && !source->drop_on_latency(),
                 "export: the source's other options kept");
         std::cout << "[OK] export\n";
+      }
+      {
+        // The source label of a lost camera's Disconnected event (dataflow_camera_source_label),
+        // the label GStreamer's start gives the source: the plan's first node label for a Run of
+        // one pipeline segment, the first node of the source segment otherwise.
+        runtime::ExecutionGraphPlan one;
+        one.linear_compat = true;
+        one.pipeline_segments.emplace_back().node_ids = {0, 1, 2};
+        one.node_labels = {"cam", "decoder", "out"};
+        runtime::ExecutionGraphPlan several;
+        several.pipeline_segments.emplace_back().node_ids = {3};
+        several.pipeline_segments.back().boundary.source_like = false;
+        several.pipeline_segments.emplace_back().node_ids = {1, 2};
+        several.pipeline_segments.back().boundary.source_like = true;
+        several.node_labels = {"graph", "front-door", "decoder", "out"};
+        require(runtime::dataflow_camera_source_label(one) == "cam" &&
+                    runtime::dataflow_camera_source_label(several) == "front-door" &&
+                    runtime::dataflow_camera_source_label(runtime::ExecutionGraphPlan{}).empty(),
+                "source label: one segment, the source segment of several, an empty plan");
+        std::cout << "[OK] source label\n";
       }
       {
         struct Row {

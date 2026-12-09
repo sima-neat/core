@@ -3750,6 +3750,9 @@ target_link_libraries(unit_sima_plugins_test PRIVATE SimaScheduler::frontend)
 # construction; the public contracts behind them are checked on Dataflow by
 # unit_dataflow_backend_test, unit_dataflow_endpoints_test, unit_run_torture_test and
 # unit_run_backend_differential_test.
+# rtsp_reconnect_test (#1460: RTSP source loss, reconnect, SourceEvents) opens with an MJPEG camera
+# (RtspEncodedInput, codec MJPEG), which Dataflow does not carry (its camera chain is H.264, and a
+# reconnecting RTSPInput is refused at the build); its _gstreamer twin runs every phase on GStreamer.
 # async_stream_test pushes queue_depth (50) frames before its first pull, with Output max_buffers =
 # 8: on Dataflow the one link holds max(queue_depth, max_buffers) = 50 messages, the deeper of
 # GStreamer's input queue and appsink (DataflowGraphCompiler.cpp, derive_config).
@@ -3769,7 +3772,8 @@ if (SIMANEAT_DATAFLOW_LINKED)
       pull_timeout_regression_test
       unit_error_code_taxonomy_test
       stress_run_async_pressure_test
-      async_stream_test)
+      async_stream_test
+      rtsp_reconnect_test)
     if (NOT TEST ${_h0_test} OR NOT TARGET ${_h0_test})
       continue()
     endif()

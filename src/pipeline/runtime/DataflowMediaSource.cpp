@@ -332,6 +332,24 @@ DataflowNotCarried dataflow_camera_size_check(const DataflowCameraConfig& camera
               " frames, and the backend hands on the camera's frames at their own size"};
 }
 
+std::string dataflow_camera_source_label(const ExecutionGraphPlan& plan) {
+  if (plan.node_labels.empty()) {
+    return {};
+  }
+  const bool one_segment = plan.linear_compat && plan.pipeline_segments.size() == 1U &&
+                           plan.stage_nodes.empty() && plan.edges.empty() &&
+                           plan.named_inputs.empty() && plan.named_outputs.empty();
+  if (!one_segment) {
+    for (const PipelineSegmentPlan& segment : plan.pipeline_segments) {
+      if (segment.boundary.source_like && !segment.node_ids.empty() &&
+          segment.node_ids.front() < plan.node_labels.size()) {
+        return plan.node_labels[segment.node_ids.front()];
+      }
+    }
+  }
+  return plan.node_labels.front();
+}
+
 void redact_dataflow_camera_plan(ExecutionGraphPlan& plan) {
   const auto redacted = [](std::shared_ptr<Node>& node) {
     if (const auto* source = dynamic_cast<const RTSPInput*>(node.get())) {
