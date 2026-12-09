@@ -2348,6 +2348,54 @@ void validate_public_input(const Sample& input, const InputOptions& opt,
   visit(visit, input);
 }
 
+void validate_built_tensor_input(const Sample& input, const SampleSpec& built,
+                                 std::span<const std::int64_t> model_input_shape,
+                                 const char* where) {
+  const auto differing_spec = [&](const Sample& sample) -> std::optional<SampleSpec> {
+    auto derived = derive_sample_spec_or_error(
+        pipeline_internal::canonicalize_tensor_transport_sample(sample));
+    if (!derived)
+      return std::nullopt;
+    SampleSpec& spec = derived.value();
+    project_model_input_spec(spec, model_input_shape);
+    if (spec.kind != SampleMediaKind::Tensor ||
+        (spec.dtype == built.dtype && spec.shape == built.shape))
+      return std::nullopt;
+    return std::move(spec);
+  };
+  const auto received = differing_spec(input);
+  if (!received)
+    return;
+  // The queue may hand the worker a Tensor::clone(), which drops axis_semantics and so can drop
+  // an explicit batch-1 axis. Refuse only what the worker refuses in both forms.
+  Sample cloned = input;
+  const auto drop_axis_semantics = [](auto&& self, Sample& sample) -> void {
+    if (sample.tensor)
+      sample.tensor->axis_semantics.clear();
+    for (auto& tensor : sample.tensors)
+      tensor.axis_semantics.clear();
+    for (auto& field : sample.fields)
+      self(self, field);
+  };
+  drop_axis_semantics(drop_axis_semantics, cloned);
+  if (!differing_spec(cloned))
+    return;
+  const auto describe = [](const SampleSpec& spec) {
+    std::ostringstream oss;
+    oss << "dtype=" << fmt_from_dtype(spec.dtype) << " shape=[";
+    for (std::size_t i = 0; i < spec.shape.size(); ++i)
+      oss << (i ? "," : "") << spec.shape[i];
+    oss << "]";
+    return oss.str();
+  };
+  pipeline_internal::error_util::throw_session_error(
+      error_codes::kInputShape,
+      std::string(where) +
+          ": tensor input does not match the input this Run was built with (expected " +
+          describe(built) + ", received " + describe(*received) + ")",
+      {}, "Pass a tensor with the build input's dtype and shape, or build a Run for this input.");
+}
+
 namespace {
 SampleSpec sample_tensor_spec(const Sample& sample, const Tensor& tensor, const InputOptions& opt) {
   auto spec = derive_tensor_spec_or_throw(tensor, opt, "SampleSpec");

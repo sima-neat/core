@@ -151,6 +151,32 @@ def test_graph_named_input_rejects_frame_over_seed_capacity():
         run.close()
 
 
+@pytest.mark.parametrize("input_name", [None, "in"])
+def test_graph_rejects_tensor_that_differs_from_build_input(input_name):
+    _require_phase3_runtime()
+
+    def tensor(value, shape=(1, 48, 64, 3), dtype=np.float32):
+        return pyneat.Tensor.from_numpy(
+            np.full(shape, value, dtype=dtype), copy=True, memory=pyneat.TensorMemory.CPU
+        )
+
+    graph = pyneat.Graph("built_tensor_input")
+    graph.add(pyneat.nodes.input(input_name) if input_name else pyneat.nodes.input())
+    graph.add(pyneat.nodes.output())
+    run = graph.build([tensor(0)])
+    try:
+        for bad in (tensor(1, shape=(1, 24, 32, 3)), tensor(1, dtype=np.int32)):
+            with pytest.raises(pyneat.NeatError) as excinfo:
+                run.push([bad])
+            assert excinfo.value.error_code == "misconfig.input_shape"
+        assert run.push([tensor(2)])
+        out = run.pull_tensors(5000)
+        assert len(out) == 1
+        assert np.array_equal(out[0].to_numpy().reshape(1, 48, 64, 3), tensor(2).to_numpy())
+    finally:
+        run.close()
+
+
 def test_run_export_runtime_smoke(tmp_path):
     _require_phase3_runtime()
 

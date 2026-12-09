@@ -3,6 +3,7 @@
 #endif
 #include "pipeline/internal/InputStreamUtil.h"
 #include "pipeline/internal/InputStream.h"
+#include "model/Model.h"
 #include "pipeline/NeatError.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
@@ -201,10 +202,124 @@ void named_input_closed_capacity() {
   run.stop();
 }
 
+Tensor make_float_tensor(std::vector<std::int64_t> shape, float value) {
+  std::size_t count = 1;
+  for (const auto dim : shape)
+    count *= static_cast<std::size_t>(dim);
+  return Tensor::from_vector(std::vector<float>(count, value), std::move(shape), TensorMemory::CPU);
+}
+
+void runner_tensor_shape() {
+  InputOptions options;
+  options.payload_type = PayloadType::Tensor;
+  options.format = FormatTag::FP32;
+  options.memory_policy = InputMemoryPolicy::SystemMemory;
+  Graph graph;
+  graph.add(nodes::Input(options));
+  graph.add(nodes::Output());
+  const Tensor seed = make_float_tensor({1, 48, 64, 3}, 0.5f);
+  const TensorList small{make_float_tensor({1, 24, 32, 3}, 0.25f)};
+  Run run = graph.build(TensorList{seed});
+  auto core = std::const_pointer_cast<runtime::RunCore>(run_internal::core(run));
+  Model::Runner runner(std::move(run));
+  require(runner.run(TensorList{seed}, 2000).size() == 1, "warm run failed");
+  const auto enqueued = core->inputs_enqueued.load();
+  require_neat_error([&] { runner.run(small, 2000); }, error_codes::kInputShape,
+                     "does not match the input this Run was built with");
+  require_neat_error([&] { runner.push(small); }, error_codes::kInputShape);
+  require_neat_error([&] { runner.try_push(small); }, error_codes::kInputShape);
+  require_neat_error([&] { runner.try_push(sample_from_tensors(small)); },
+                     error_codes::kInputShape);
+  Sample batch;
+  batch.push_back(sample_from_tensors(TensorList{make_float_tensor({1, 48, 64, 3}, 0.125f)}));
+  batch.push_back(sample_from_tensors(small));
+  require_neat_error([&] { runner.run(batch, 2000); }, error_codes::kInputShape);
+  require_neat_error([&] { runner.push(batch); }, error_codes::kInputShape);
+  require_neat_error([&] { runner.try_push(batch); }, error_codes::kInputShape);
+  require(core->inputs_enqueued.load() == enqueued && !core->stop_requested.load(),
+          "a refused tensor shape was queued or stopped the Runner");
+  const Tensor valid = make_float_tensor({1, 48, 64, 3}, 0.75f);
+  const TensorList output = runner.run(TensorList{valid}, 2000);
+  require(output.size() == 1 &&
+              output.front().copy_dense_bytes_tight() == valid.copy_dense_bytes_tight(),
+          "valid input did not run after a refused tensor shape");
+  runner.close();
+}
+
+void named_input_tensor_shape() {
+  InputOptions options;
+  options.memory_policy = InputMemoryPolicy::SystemMemory;
+  Graph graph;
+  graph.add(nodes::Input("in", options));
+  graph.add(nodes::Output());
+  Run run = graph.build(TensorList{make_float_tensor({1, 48, 64, 3}, 0.5f)});
+  const Tensor small = make_float_tensor({1, 24, 32, 3}, 0.25f);
+  const Tensor ints = Tensor::from_vector(std::vector<std::int32_t>(48 * 64 * 3, 1), {1, 48, 64, 3},
+                                          TensorMemory::CPU);
+  for (const Tensor& bad : {small, ints}) {
+    require_neat_error([&] { run.push(TensorList{bad}); }, error_codes::kInputShape,
+                       "does not match the input this Run was built with");
+    require_neat_error([&] { run.try_push("in", TensorList{bad}); }, error_codes::kInputShape);
+    require_neat_error([&] { run.run(TensorList{bad}, 2000); }, error_codes::kInputShape);
+  }
+  const Tensor valid = make_float_tensor({1, 48, 64, 3}, 0.75f);
+  require(run.push(TensorList{valid}), "Run refused a valid tensor after a shape rejection");
+  const TensorList output = run.pull_tensors(2000);
+  require(output.size() == 1 &&
+              output.front().copy_dense_bytes_tight() == valid.copy_dense_bytes_tight(),
+          "valid tensor did not round-trip after a shape rejection");
+  const TensorList ran = run.run(TensorList{valid}, 2000);
+  require(ran.size() == 1 && ran.front().copy_dense_bytes_tight() == valid.copy_dense_bytes_tight(),
+          "valid run did not return its tensor after a shape rejection");
+  run.stop();
+}
+
+void queued_copy_without_batch_axis() {
+  InputOptions options;
+  options.memory_policy = InputMemoryPolicy::SystemMemory;
+  const auto build = [&](const RunOptions& run_options) {
+    Tensor seed = make_float_tensor({48, 64, 3}, 0.5f);
+    seed.layout = TensorLayout::HWC;
+    Graph graph;
+    graph.add(nodes::Input(options));
+    graph.add(nodes::Output());
+    return graph.build(TensorList{seed}, run_options);
+  };
+  RunOptions producer_options;
+  producer_options.output_memory = OutputMemory::ZeroCopy;
+  Run producer = build(producer_options);
+  Tensor value = make_float_tensor({48, 64, 3}, 0.75f);
+  value.layout = TensorLayout::HWC;
+  require(producer.push(TensorList{value}), "producer refused its input");
+  TensorList pulled = producer.pull_tensors(2000);
+  require(pulled.size() == 1 && pulled.front().storage &&
+              pulled.front().storage->kind == StorageKind::GstSample,
+          "producer did not return a zero-copy tensor");
+  // copy_input clones this tensor in the queue, and the clone loses the batch axis.
+  Tensor batched = pulled.front();
+  batched.shape = {1, 48, 64, 3};
+  batched.strides_bytes.clear();
+  batched.axis_semantics = {TensorAxisSemantic::N, TensorAxisSemantic::H, TensorAxisSemantic::W,
+                            TensorAxisSemantic::C};
+  RunOptions consumer_options;
+  consumer_options.advanced.copy_input = true;
+  Run consumer = build(consumer_options);
+  require(consumer.push(TensorList{batched}), "Run refused a tensor its queued copy matches");
+  const TensorList output = consumer.pull_tensors(2000);
+  require(output.size() == 1 &&
+              output.front().copy_dense_bytes_tight() == value.copy_dense_bytes_tight(),
+          "tensor with a batch axis did not round-trip through the queued copy");
+  consumer.stop();
+  producer.stop();
+}
+
 } // namespace
 RUN_TEST("unit_input_metadata_admission_test", ([] {
            queue_contract();
            aggregate_queue_contract();
            named_input_seed_capacity();
            named_input_closed_capacity();
+           runner_tensor_shape();
+           named_input_tensor_shape();
+           queued_copy_without_batch_axis();
          }));

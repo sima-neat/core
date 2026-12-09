@@ -1147,6 +1147,7 @@ void Run::enqueue_run_samples(const Sample& inputs) {
     }
     return;
   }
+  run_internal::validate_built_tensor_batch(core_.get(), inputs);
   for (const auto& msg : inputs) {
     if (!push_sample_impl(msg, true)) {
       throw_push_returned_false("Run::run", last_error());

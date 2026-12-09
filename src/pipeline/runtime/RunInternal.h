@@ -10,6 +10,7 @@ namespace run_internal {
 
 void validate_original_images(const Run& run, const std::vector<cv::Mat>& inputs,
                               const char* where);
+void validate_built_tensor_batch(const runtime::RunCore* core, const Sample& msgs);
 
 RunStats stats(const Run& run);
 InputStreamStats input_stats(const Run& run);

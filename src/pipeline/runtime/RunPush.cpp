@@ -321,6 +321,14 @@ bool push_graph_samples_to_endpoint(runtime::RunCore& core, const runtime::Endpo
         const auto ingress = runtime::pipeline_segment_ingress_input(*segment);
         validate_public_input(msg, ingress ? *ingress : inferred, segment->stream_options,
                               "Run::push");
+        const auto& graph = *core.graph_execution_;
+        const auto it = graph.node_to_pipeline.find(endpoint.node);
+        const auto* pipe =
+            it != graph.node_to_pipeline.end() ? graph.pipelines[it->second].get() : nullptr;
+        if (pipe && pipe->transport.built.load(std::memory_order_acquire) &&
+            pipe->built_tensor_input)
+          validate_built_tensor_input(msg, *pipe->built_tensor_input,
+                                      segment->stream_options.model_input_shape, "Run::push");
       }
     }
     enforce_public_sample_push_transferable(msg, "Run::push");
@@ -504,6 +512,9 @@ bool push_message_to_core(runtime::RunCore& core, const Sample& msg, bool block)
     validate_public_input(msg, InputOptions{}, handoff, "Run::push");
   } else {
     validate_public_input(msg, declared_linear_input(core), core.pipeline.stream_opt, "Run::push");
+    if (core.pipeline.built_tensor_input)
+      validate_built_tensor_input(msg, *core.pipeline.built_tensor_input,
+                                  core.pipeline.stream_opt.model_input_shape, "Run::push");
   }
   const bool timing = run_push_timing_enabled();
   const auto t0 =
@@ -595,6 +606,15 @@ void run_internal::validate_original_images(const Run& run, const std::vector<cv
     throw std::runtime_error(std::string(where) + ": stream is closed");
   ::simaai::neat::validate_original_images(*retained, inputs,
                                            graph_default_input_segment(*retained), where);
+}
+
+void run_internal::validate_built_tensor_batch(const runtime::RunCore* core, const Sample& msgs) {
+  // The single-pipeline loops queue each sample as it passes; refuse the batch before any of it.
+  if (!core || !core->pipeline.built_tensor_input || msgs.size() < 2U)
+    return;
+  for (const auto& msg : msgs)
+    validate_built_tensor_input(msg, *core->pipeline.built_tensor_input,
+                                core->pipeline.stream_opt.model_input_shape, "Run::push");
 }
 
 void Run::require_async_mode(const char* where) const {
@@ -1072,6 +1092,7 @@ bool runtime::RunCore::push_samples(const Sample& msgs, bool block) {
     return push_message_to_core(
         *this, pipeline.input_route_processor->process_samples(msgs, "Run::push"), block);
   }
+  run_internal::validate_built_tensor_batch(this, msgs);
   for (const auto& msg : msgs) {
     if (!push_sample_to_core(*this, msg, block)) {
       return false;
@@ -1111,6 +1132,7 @@ bool Run::push(const Sample& msgs) {
     return push_message_impl(
         core_->pipeline.input_route_processor->process_samples(msgs, "Run::push"), true);
   }
+  run_internal::validate_built_tensor_batch(core_.get(), msgs);
   for (const auto& msg : msgs) {
     if (!push_sample_impl(msg, true)) {
       return false;
@@ -1154,6 +1176,7 @@ bool Run::try_push(const Sample& msgs) {
     return push_message_impl(
         core_->pipeline.input_route_processor->process_samples(msgs, "Run::try_push"), false);
   }
+  run_internal::validate_built_tensor_batch(core_.get(), msgs);
   for (const auto& msg : msgs) {
     if (!push_sample_impl(msg, false)) {
       return false;

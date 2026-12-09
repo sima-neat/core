@@ -221,6 +221,9 @@ void validate_public_input(const Tensor&, const InputOptions&, const InputStream
                            const char*);
 void validate_public_input(const Sample&, const InputOptions&, const InputStreamOptions&,
                            const char*);
+// A tensor-built stream stops its Run on a tensor whose dtype or shape differs from `built`.
+void validate_built_tensor_input(const Sample&, const SampleSpec& built,
+                                 std::span<const std::int64_t> model_input_shape, const char*);
 
 Expected<SampleSpec, Status> derive_sample_spec_or_error(const Sample& sample);
 SampleSpec derive_sample_spec_or_throw(const Sample& sample);

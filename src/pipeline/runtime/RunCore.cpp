@@ -957,6 +957,7 @@ bool RunCore::ensure_graph_pipeline_built(std::size_t index, const Sample& sampl
     {
       std::lock_guard<std::mutex> lock(pipe.transport.mu);
       pipe.run_core = std::move(run_core);
+      pipe.built_tensor_input = pipe.run_core->pipeline.built_tensor_input;
       pipe.transport.built.store(true, std::memory_order_release);
       pipe.transport.building = false;
     }
