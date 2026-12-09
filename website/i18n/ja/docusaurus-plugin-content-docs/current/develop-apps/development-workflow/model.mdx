@@ -567,7 +567,7 @@ postprocess = model.fragment(pyneat.ModelStage.Postprocess)
 
 | 必要です | フィールド | 備考 |
 | --- | --- | --- |
-| モデルによって管理される前処理が実行される場所を選択してください。 | `advanced_execution.preprocess_target` | `"AUTO"`、`"A65"`、または`"EV74"`などのターゲットトークンは、配置を証明する場合にのみ使用してください。 |
+| モデルによって管理される前処理が実行される場所を選択してください。 | `advanced_execution.preprocess_target` | `"AUTO"`、`"CPU"`、または`"DSP"`などのターゲットトークンは、配置を証明する場合にのみ使用してください。 |
 | モデルによって管理される後処理が実行される場所を選択してください。 | `advanced_execution.postprocess_target` | 複数のターゲットで実行できる後処理段階にこれを使用してください。 |
 | 非同期で前処理を実行できるようにします。 | `advanced_execution.preprocess_async` | 機能を有効にする前と有効にした後で、遅延とスループットを測定してください。 |
 | MLA推論を非同期的に実行できるようにします。 | `advanced_execution.inference_async` | 継続的に処理を行うストリーミング型のワークロードに役立ちます。 |
@@ -780,7 +780,7 @@ cv::cvtColor(cv::imread("bus.jpg"), image, cv::COLOR_BGR2RGB);  // the format in
 simaai::neat::BenchmarkOptions options;
 options.inputs = simaai::neat::TensorList{
     simaai::neat::Tensor::from_cv_mat(image, simaai::neat::ImageSpec::PixelFormat::RGB,
-                                      simaai::neat::TensorMemory::EV74)};
+                                      simaai::neat::TensorMemory::DSP)};
 
 simaai::neat::BenchmarkReport report = model.benchmark(options);
 std::cout << "input=" << report.input << " fps=" << report.fps << "\n";  // input=provided

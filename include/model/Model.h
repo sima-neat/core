@@ -338,7 +338,7 @@ public:
         last_stage_name; ///< Stop after the named stage (matches MPK contract stage name).
     std::optional<std::string> last_plugin_id; ///< Stop after the first stage using this plugin ID.
     std::optional<std::string>
-        last_processor; ///< Stop after the first stage running on this processor (CVU/MLA/APU).
+        last_processor; ///< Match the last stage's model-plan processor label.
   };
 
   /**
@@ -443,8 +443,8 @@ public:
     InferenceTerminalPolicy inference_terminal;
 
     /// Simple placement for model-managed `processcvu` stages.
-    /// Example: `processcvu.pre_run_target = "EV74";`
-    /// and `processcvu.post_run_target = "A65";`.
+    /// Example: `processcvu.pre_run_target = "DSP";`
+    /// and `processcvu.post_run_target = "CPU";`.
     ProcessCvuOptions processcvu;
 
     /// MLA stage execution options.
@@ -509,7 +509,7 @@ public:
      * @brief Requested backend for model-managed `processcvu` generic-EV stages.
      *
      * `"AUTO"` (default) resolves in core during manifest rendering and prefers A65 when the
-     * stage supports it; otherwise EV74. Set to `"EV74"` or `"A65"` to force a specific backend.
+     * stage supports it; otherwise DSP. Set to `"DSP"` or `"CPU"` to force a specific backend.
      */
     std::string processcvu_requested_run_target = "AUTO";
 
