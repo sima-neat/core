@@ -1233,6 +1233,13 @@ void require_graph_output_loan_stall_warns_once_per_stall() {
           "releasing the held graph output must let the stalled pull recover");
   require(core->pull(300, blocked, &error) == PullStatus::Timeout && captured.count(warning) == 2,
           "a new graph output loan stall after recovery must warn again");
+
+  core->run_outputs_owed = 1;
+  Sample late;
+  require(core->pull(0, late, &error, /*acquire_output_loan=*/false) == PullStatus::Ok &&
+              sink->size() == 0U && core->run_outputs_owed == 0U &&
+              core->holder_loan_gate->inflight() == 1,
+          "discarding a late graph output must not need the loan the app still holds");
 }
 
 } // namespace

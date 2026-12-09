@@ -108,7 +108,8 @@ constexpr auto kPullErrorSettleTimeout = std::chrono::milliseconds(250);
 
 PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
                                               simaai::neat::graph::NodeId node_id, int timeout_ms,
-                                              std::string_view where, Sample& out, PullError* err) {
+                                              std::string_view where, Sample& out, PullError* err,
+                                              bool acquire_output_loan = true) {
   const std::string label(where.empty() ? "Run::pull" : where);
   std::optional<std::chrono::steady_clock::time_point> deadline;
   if (timeout_ms > 0) {
@@ -160,7 +161,8 @@ PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
     }
 
     std::string loan_error;
-    if (attach_public_holder_loan_or_error(core, queued->sample, &loan_error)) {
+    if (!acquire_output_loan ||
+        attach_public_holder_loan_or_error(core, queued->sample, &loan_error)) {
       clear_graph_output_loan_stall(core, node_id);
       out = std::move(queued->sample);
       (void)core.graph_release_sink_restore_reservation(node_id);
@@ -613,7 +615,7 @@ PullStatus runtime::RunCore::pull(int timeout_ms, Sample& out, PullError* err,
     }
     Sample value;
     const PullStatus graph_status = pull_graph_output_with_public_loan(
-        *st, endpoint->node, timeout_ms, "Run::pull", value, err);
+        *st, endpoint->node, timeout_ms, "Run::pull", value, err, acquire_output_loan);
     if (graph_status == PullStatus::Ok) {
       const auto now = std::chrono::steady_clock::now();
       st->record_graph_sample_output(default_output_name(*st), value, now);
