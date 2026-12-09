@@ -63,10 +63,11 @@ def yolov8_run():
 
 
 def _rows_by_score(model_tar, image, score_threshold, top_k):
-  """Decoded rows of one run with these on-device options, highest score first."""
+  """Decoded rows of one run, highest score first; equal scores ordered by box and class."""
   model = _yolov8_image_model(model_tar, score_threshold=score_threshold, top_k=top_k)
   rows = pyneat.decode_bbox(model.run([_rgb_tensor(image)], timeout_ms=20000))[0].to_numpy()
-  return rows[np.argsort(-rows[:, 4], kind="stable")]
+  keys = (rows[:, 5], rows[:, 3], rows[:, 2], rows[:, 1], rows[:, 0], -rows[:, 4])
+  return rows[np.lexsort(keys)]
 
 
 @pytest.fixture(scope="module")
@@ -166,8 +167,7 @@ def test_decode_bbox_recognizes_untagged_wire_tensor(yolov8_run):
 def test_model_score_threshold_keeps_exactly_the_rows_above_it(low_threshold_run):
   model_tar, image, low = low_threshold_run
   expected = low[low[:, 4] >= 0.5]
-  if len(expected) == 0 or len(expected) == len(low):
-    pytest.skip("need rows on both sides of score 0.5")
+  assert 0 < len(expected) < len(low), f"need rows on both sides of score 0.5, got {low[:, 4]}"
 
   high = _rows_by_score(model_tar, image, 0.5, 300)
   assert high.shape == expected.shape, f"score 0.5 kept {len(high)} rows, expected {len(expected)}"
@@ -176,8 +176,7 @@ def test_model_score_threshold_keeps_exactly_the_rows_above_it(low_threshold_run
 
 def test_model_top_k_keeps_the_highest_scoring_rows(low_threshold_run):
   model_tar, image, low = low_threshold_run
-  if len(low) <= 3 or low[2, 4] == low[3, 4]:
-    pytest.skip("need more than 3 rows and no score tie at the cut")
+  assert len(low) > 3 and low[2, 4] != low[3, 4], f"need no score tie at the cut, got {low[:, 4]}"
 
   capped = _rows_by_score(model_tar, image, 0.05, 3)
   np.testing.assert_allclose(capped, low[:3], rtol=0, atol=1e-6)
