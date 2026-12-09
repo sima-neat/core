@@ -86,8 +86,8 @@ simaai::neat::Sample make_legacy_device_gst_sample(int id) {
   auto sample = sample_from_buffer(buffer);
   gst_buffer_unref(buffer);
   sample.frame_id = id;
-  sample.tensors.front().device.type = simaai::neat::DeviceType::SIMA_CVU;
-  sample.tensors.front().storage->device.type = simaai::neat::DeviceType::SIMA_CVU;
+  sample.tensors.front().device.type = simaai::neat::DeviceType::DSP;
+  sample.tensors.front().storage->device.type = simaai::neat::DeviceType::DSP;
   return sample;
 }
 
@@ -742,10 +742,10 @@ simaai::neat::Sample make_device_gst_sample_with_external_ref(GstSample** extern
   auto storage = simaai::neat::pipeline_internal::make_gst_sample_storage(sample);
   gst_sample_unref(sample);
   require(storage != nullptr, "test GstSample storage should be created");
-  storage->device.type = simaai::neat::DeviceType::SIMA_CVU;
+  storage->device.type = simaai::neat::DeviceType::DSP;
 
   simaai::neat::Tensor tensor;
-  tensor.device.type = simaai::neat::DeviceType::SIMA_CVU;
+  tensor.device.type = simaai::neat::DeviceType::DSP;
   tensor.storage = std::move(storage);
 
   simaai::neat::Sample out;
@@ -1132,7 +1132,7 @@ void require_owned_output_reenters_device_input_through_to() {
           "device-visible input must reject an Owned CPU tensor, got: " + error);
 
   auto accepting = build(InputMemoryPolicy::Ev74, OutputMemory::Auto);
-  require(accepting.push(TensorList{owned.to({DeviceType::SIMA_CVU, 0})}),
+  require(accepting.push(TensorList{owned.to({DeviceType::DSP, 0})}),
           "device-visible input must accept an Owned tensor copied with Tensor::to");
   const auto delivered = accepting.pull(5000);
   accepting.close();

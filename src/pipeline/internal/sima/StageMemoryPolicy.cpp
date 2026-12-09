@@ -836,7 +836,7 @@ struct StorageCompilation {
       if (groups[group_root(carrier.group)].pinned)
         throw std::invalid_argument("stage '" + terminal->element_name +
                                     "': DSP placement cannot relocate imported backing; "
-                                    "use tensor.cvu() for an explicit copy.");
+                                    "use tensor.dsp() for an explicit copy.");
       carrier.requirement.policy = client::AllocationPolicy::RequireCma;
     }
   }

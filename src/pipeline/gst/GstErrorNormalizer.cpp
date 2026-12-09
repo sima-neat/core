@@ -723,7 +723,7 @@ NormalizedDiagnostic kernel_runner_failure(RawGstError raw) {
     action = "Check the reported buffer's span, alignment, access rights and retained ownership.";
     if (find_structured_detail(raw, {"runtime-field"}) == "storage.hardware") {
       title = "Buffer memory is not accessible to the selected device.";
-      action = "Copy the input with tensor.cvu(). If the input comes from another graph, set that "
+      action = "Copy the input with tensor.dsp(). If the input comes from another graph, set that "
                "graph's OutputOptions.placement to DSP before building it. The graph will "
                "allocate its output in DSP-accessible memory, allowing the tensor to be passed "
                "directly without an extra copy.";

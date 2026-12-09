@@ -937,7 +937,7 @@ void prepare_stage_contracts(BuildResult& build, const char* where) {
         error_codes::kPipelineShape,
         "Output '" + build.public_output_name +
             "': DSP placement requires a Core-allocated tensor output.",
-        "Use tensor.cvu() to copy externally allocated output.", pipeline_string);
+        "Use tensor.dsp() to copy externally allocated output.", pipeline_string);
   build.prepared_manifest = std::move(transformed_manifest);
 }
 

@@ -543,6 +543,11 @@ port spans for every MLA operation. Ambiguity, missing slots, or conflicting
 evidence is a model-load error; sidecar JSON, substring matching, environment
 state, and runtime buffers are not evidence.
 
+When AFE provides top-level input and output tensor types, Core uses them as
+evidence for the public values. A terminal slice carries the scalar type back
+to its source while preserving the padded MLA shape and ELF buffer extent.
+Packages without public tensor types use the stage declarations.
+
 Core can reconcile different input and output buffer orderings when the mapping
 is unambiguous, including batched inputs and outputs. Applications keep the
 model's public tensor names, order, and sample order.
@@ -665,7 +670,7 @@ load the retired objectdecode plugin as a fallback.
 
 A65 is an execution target, not a GStreamer memory domain. The plugin still imports
 DMA-BUF carriers. Direct tensor ingress uses shared-CMA allocations, for example
-`Tensor::from_vector(values, shape, TensorMemory::EV74)`; the selected executable
+`Tensor::from_vector(values, shape, TensorMemory::DSP)`; the selected executable
 continues to run on A65.
 
 ---

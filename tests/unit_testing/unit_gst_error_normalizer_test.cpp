@@ -148,7 +148,7 @@ RUN_TEST(
         const auto diagnostic = classify_gst_error(std::move(raw));
         require_code(diagnostic, error_codes::kKernelBinding);
         const auto text = render_diagnostic_body(diagnostic, false);
-        require_contains(text, "tensor.cvu()", "missing explicit transfer guidance");
+        require_contains(text, "tensor.dsp()", "missing explicit transfer guidance");
         require_contains(text, "OutputOptions.placement to DSP",
                          "missing producer allocation guidance");
         require_contains(text, "Copy the input", "transfer guidance must disclose the copy");
