@@ -1344,7 +1344,7 @@ if (NOT model_browser_contract_suite_test IN_LIST PIPELINESESSION_TEST_BLACKLIST
       ${CMAKE_CURRENT_SOURCE_DIR}/e2e_pipelines/obj_detection
   )
   list(APPEND PIPELINESESSION_TEST_TARGETS model_browser_contract_suite_test)
-  foreach(_mb inception_v3:w8a8 yolox_s:w8a8)
+  foreach(_mb inception_v3:w8a8 segformer_b0_ade_512:w8a8 yolox_s:w8a8)
     string(REPLACE ":" ";" _mb_parts "${_mb}")
     list(GET _mb_parts 0 _mb_id)
     list(GET _mb_parts 1 _mb_variant)
@@ -2970,6 +2970,7 @@ foreach(test
     graph_migration_unified_preproc_yolov8_matrix_test
     preproc_yolov8_matrix_test
     model_browser_contract_inception_v3
+    model_browser_contract_segformer_b0_ade_512
     model_browser_contract_yolox_s
     unit_yolov8_contract_subset_test)
   set_pipeline_test_cost(${test} 90)
