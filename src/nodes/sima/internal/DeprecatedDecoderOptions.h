@@ -9,8 +9,8 @@ namespace simaai::neat::internal {
 inline void warn_deprecated_decoder_tuning_once() {
   static std::once_flag warned;
   std::call_once(warned, [] {
-    std::fprintf(stderr, "[WARN] decoder_tuning is deprecated and has no effect: the decoder "
-                         "has no tuning presets. Leave it empty.\n");
+    std::fprintf(stderr, "[WARN] decoder_tuning is deprecated: throughput-low-latency maps to "
+                         "dpb_mode=no-reordering, other values have no effect. Set dpb_mode.\n");
   });
 }
 

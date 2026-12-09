@@ -72,6 +72,17 @@ void require_not_contains(const std::string& haystack, const std::string& needle
   }
 }
 
+void require_throws_with(const std::function<void()>& fn, const std::string& needle,
+                         const std::string& label) {
+  try {
+    fn();
+  } catch (const std::exception& e) {
+    require_contains(e.what(), needle, label);
+    return;
+  }
+  throw std::runtime_error(label + ": expected exception");
+}
+
 // Strict lane: a missing decoder or a backend render failure fails the test, never skips it.
 std::optional<std::string> describe_backend_if_available(const Graph& graph,
                                                          const std::string& label) {
@@ -365,6 +376,34 @@ void check_no_queue_mode() {
   }
 }
 
+// The memory_opt warning prints once per process: no earlier check may set decoder_memory_opt.
+void check_decoded_output_spec_validates_decoder_options() {
+  simaai::neat::nodes::groups::RtspDecodedInputOptions opt;
+  opt.url = "rtsp://example.local/h264";
+  opt.h264_width = 640;
+  opt.h264_height = 480;
+  opt.h264_fps = 30;
+
+  auto memory_opt = opt;
+  memory_opt.decoder_memory_opt = true;
+  const std::string warned = capture_stderr_text(
+      [&] { (void)simaai::neat::nodes::groups::RtspDecodedInputOutputSpec(memory_opt); });
+  require_contains(warned, "[WARN] memory_opt", "output spec must warn about decoder_memory_opt");
+
+  auto dpb = opt;
+  dpb.decoder_dpb_mode = "bogus";
+  auto tuning = opt;
+  tuning.decoder_tuning = "bogus";
+  for (const auto& [bad, needle] :
+       {std::pair{dpb, "dpb_mode 'bogus'"}, std::pair{tuning, "decoder_tuning 'bogus'"}}) {
+    require_throws_with([&]() { (void)simaai::neat::nodes::groups::RtspDecodedInput(bad); }, needle,
+                        "decoded group refuses the option");
+    require_throws_with(
+        [&]() { (void)simaai::neat::nodes::groups::RtspDecodedInputOutputSpec(bad); }, needle,
+        "decoded output spec refuses the option like the group");
+  }
+}
+
 void check_decoded_h264_group() {
   simaai::neat::nodes::groups::RtspDecodedInputOptions opt;
   opt.url = "rtsp://example.local/h264";
@@ -389,6 +428,26 @@ void check_decoded_h264_group() {
     require_contains(*backend, "num-buffers=6", "H264 decoded backend should forward num_buffers");
     require_not_contains(*backend, "rtpjpegdepay",
                          "H264 decoded backend should not contain RTP JPEG");
+    require_not_contains(*backend, "dpb-mode", "unset decoder_dpb_mode must not be sent");
+  }
+
+  auto dpb_opt = opt;
+  dpb_opt.decoder_dpb_mode = "no-reordering";
+  if (const auto backend =
+          describe_backend_if_available(simaai::neat::nodes::groups::RtspDecodedInput(dpb_opt),
+                                        "H264 decoder_dpb_mode backend")) {
+    require_contains(*backend, "dpb-mode=no-reordering",
+                     "H264 decoded backend should forward decoder_dpb_mode");
+  }
+
+  auto tuning_opt = opt;
+  tuning_opt.decoder_tuning = "throughput-low-latency";
+  if (const auto backend =
+          describe_backend_if_available(simaai::neat::nodes::groups::RtspDecodedInput(tuning_opt),
+                                        "H264 decoder_tuning backend")) {
+    require_contains(*backend, "dpb-mode=no-reordering",
+                     "H264 decoded backend should map throughput-low-latency to no-reordering");
+    require_not_contains(*backend, "decoder-tuning", "decoder_tuning must not be sent");
   }
 
   const auto spec = simaai::neat::nodes::groups::RtspDecodedInputOutputSpec(opt);
@@ -863,6 +922,7 @@ int main() {
     check_mjpeg_encoded_group();
     check_source_fps_forwarding();
     check_no_queue_mode();
+    check_decoded_output_spec_validates_decoder_options();
     check_decoded_h264_group();
     check_decoded_h265_group();
     check_decoded_mjpeg_group();

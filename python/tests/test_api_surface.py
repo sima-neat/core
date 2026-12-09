@@ -1118,6 +1118,7 @@ def test_explicit_rtsp_decode_node_factories_present_and_accept_expected_args():
   assert native_decode.input_buffers == -1
   assert native_decode.decoder_tuning == ""
   assert native_decode.memory_opt is False
+  assert native_decode.dpb_mode == ""
   _assert_not_type_error(lambda: pyneat.nodes.sima_decode())
   _assert_not_type_error(lambda: pyneat.nodes.sima_decode(native_decode))
   native_decode.type = pyneat.SimaDecodeType.AVC
@@ -1134,6 +1135,8 @@ def test_explicit_rtsp_decode_node_factories_present_and_accept_expected_args():
   assert native_decode.input_buffers == 4
   assert native_decode.decoder_tuning == "throughput-low-latency"
   assert native_decode.memory_opt is True
+  native_decode.dpb_mode = "no-reordering"
+  assert native_decode.dpb_mode == "no-reordering"
   _assert_not_type_error(lambda: pyneat.nodes.sima_decode(native_decode))
   native_decode.type = pyneat.SimaDecodeType.MJPEG
   _assert_not_type_error(lambda: pyneat.nodes.sima_decode(native_decode))
@@ -1266,6 +1269,7 @@ def test_rtsp_encoded_and_decoded_groups_are_exposed():
   assert decoded.decoder_input_buffers == -1
   assert decoded.decoder_tuning == ""
   assert decoded.decoder_memory_opt is False
+  assert decoded.decoder_dpb_mode == ""
   assert decoded.source_fps == -1
   assert decoded.use_videorate is False
   assert decoded.video_rate_fps == -1
@@ -1293,10 +1297,21 @@ def test_rtsp_encoded_and_decoded_groups_are_exposed():
     assert "num-buffers=4" in backend
     assert "decoder-tuning" not in backend
     assert "memory-opt" not in backend
+    expected = tuning == "throughput-low-latency"
+    assert ("dpb-mode=no-reordering" in backend) is expected
+  decoded.decoder_tuning = "throughput-low-latency"
+  decoded.decoder_dpb_mode = "normal"
+  backend = pyneat.groups.rtsp_decoded_input(decoded).describe_backend().lower()
+  assert "dpb-mode=normal" in backend and "no-reordering" not in backend
+  decoded.decoder_dpb_mode = ""
   decoded.decoder_input_buffers = -1
   decoded.num_buffers = -1
   decoded.decoder_memory_opt = False
   decoded.decoder_tuning = ""
+  decoded.decoder_dpb_mode = "no-reordering"
+  assert decoded.decoder_dpb_mode == "no-reordering"
+  assert "dpb-mode=no-reordering" in pyneat.groups.rtsp_decoded_input(decoded).describe_backend()
+  decoded.decoder_dpb_mode = ""
   h265_decoded_spec = pyneat.groups.rtsp_decoded_output_spec(decoded)
   assert h265_decoded_spec.media_type == "video/x-raw"
   assert h265_decoded_spec.format == "NV12"

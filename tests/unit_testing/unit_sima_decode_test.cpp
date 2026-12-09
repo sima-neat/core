@@ -86,6 +86,8 @@ void check_deprecated_options_warn_once() {
     require(count_text_occurrences(warned, std::string("[WARN] ") + field) == 1,
             std::string(field) + " must warn exactly once per process: " + warned);
   }
+  require_contains(warned, "throughput-low-latency maps to dpb_mode=no-reordering, other values",
+                   "decoder_tuning warning must say what is mapped");
   require(warned.find("dec_fps") == std::string::npos, "dec_fps reaches the decoder: no warning");
   require_not_contains(fragment, "memory-opt", "memory_opt has no effect and is not sent");
   require_not_contains(fragment, "decoder-tuning", "decoder_tuning has no effect and is not sent");
@@ -251,7 +253,7 @@ void check_decoder_controls() {
   options.input_buffers = 2;
   options.num_buffers = 4;
   // Canonical presets, decoder aliases, mixed case and surrounding whitespace are all accepted;
-  // neatdecoder ignores the setting (scheduler gstneatdecoder.cpp:3704-3716), so none is sent.
+  // decoder-tuning is not sent; throughput-low-latency only adds dpb-mode (checked below).
   for (const auto* tuning :
        {"default", "auto", "low-memory", "throughput-low-latency", "Auto", "LOW-MEMORY",
         "low_memory", "memory", "throughput_low_latency", "throughput", "low-latency-throughput",
@@ -334,6 +336,78 @@ void check_unknown_decoder_tuning_is_refused() {
     return;
   }
   throw std::runtime_error("unknown decoder_tuning must be refused at construction");
+}
+
+void check_dpb_mode_option() {
+  simaai::neat::SimaDecodeOptions options;
+  require_not_contains(simaai::neat::SimaDecode(options).backend_fragment(0), "dpb-mode",
+                       "unset dpb_mode must not be sent");
+  const std::vector<std::pair<std::string, std::string>> cases = {
+      {"normal", "dpb-mode=normal"},
+      {"no-reordering", "dpb-mode=no-reordering"},
+      {"No-Reordering", "dpb-mode=no-reordering"},
+      {"NORMAL", "dpb-mode=normal"},
+      {" no-reordering\n", "dpb-mode=no-reordering"}};
+  for (const auto& [value, expected] : cases) {
+    options.dpb_mode = value;
+    require_contains(simaai::neat::SimaDecode(options).backend_fragment(0), expected,
+                     "dpb_mode '" + value + "' must emit the canonical property");
+  }
+  for (const char* bad : {"force", "no_reordering", " ", "low-latency"}) {
+    options.dpb_mode = bad;
+    try {
+      simaai::neat::SimaDecode decode(options);
+    } catch (const simaai::neat::NeatError& e) {
+      require(e.report().error_code == "misconfig.option_out_of_range",
+              "unknown dpb_mode must report misconfig.option_out_of_range");
+      const std::string what = e.what();
+      require_contains(what, "dpb_mode", "dpb_mode refusal must name the field");
+      require_contains(what, std::string("'") + bad + "'", "dpb_mode refusal must name the value");
+      continue;
+    }
+    throw std::runtime_error(std::string("unknown dpb_mode must be refused: '") + bad + "'");
+  }
+}
+
+void check_decoder_tuning_maps_to_dpb_mode() {
+  simaai::neat::SimaDecodeOptions options;
+  const auto fragment = [&] { return simaai::neat::SimaDecode(options).backend_fragment(0); };
+  for (const auto* tuning : {"throughput-low-latency", "Throughput_Low_Latency", "throughput",
+                             "low-latency-throughput", " throughput-low-latency\n"}) {
+    options.decoder_tuning = tuning;
+    require_contains(fragment(), "dpb-mode=no-reordering",
+                     std::string("decoder_tuning '") + tuning + "' must select no-reordering");
+    require_not_contains(fragment(), "decoder-tuning", "tuning itself must not be sent");
+  }
+  for (const auto* tuning : {"auto", "default", "low-memory", "low_memory", "memory"}) {
+    options.decoder_tuning = tuning;
+    require_not_contains(fragment(), "dpb-mode",
+                         std::string("decoder_tuning '") + tuning + "' must not select a dpb mode");
+  }
+  options.decoder_tuning = "throughput-low-latency";
+  options.dpb_mode = "normal";
+  require_contains(fragment(), "dpb-mode=normal", "an explicit dpb_mode must win over the preset");
+  require_not_contains(fragment(), "no-reordering",
+                       "an explicit dpb_mode must win over the preset");
+  options.dpb_mode = "No-Reordering";
+  require_contains(fragment(), "dpb-mode=no-reordering", "explicit no-reordering stays");
+  options.dpb_mode = "force";
+  try {
+    simaai::neat::SimaDecode decode(options);
+    throw std::runtime_error("invalid dpb_mode must still be refused with a valid preset");
+  } catch (const simaai::neat::NeatError& e) {
+    require(e.report().error_code == "misconfig.option_out_of_range",
+            "invalid dpb_mode beside a preset must report misconfig.option_out_of_range");
+  }
+  options.dpb_mode.clear();
+  options.decoder_tuning = "throughput-low-latency-x";
+  try {
+    simaai::neat::SimaDecode decode(options);
+    throw std::runtime_error("invalid decoder_tuning must still be refused");
+  } catch (const simaai::neat::NeatError& e) {
+    require(e.report().error_code == "misconfig.option_out_of_range",
+            "invalid decoder_tuning must report misconfig.option_out_of_range");
+  }
 }
 
 void check_invalid_options() {
@@ -489,6 +563,8 @@ int main() {
     check_h264_decode_raw_formats();
     check_sima_decode_yuv420p_token();
     check_unknown_decoder_tuning_is_refused();
+    check_dpb_mode_option();
+    check_decoder_tuning_maps_to_dpb_mode();
     check_invalid_options();
     check_mjpeg_native_nv16();
     check_h264_decode_wrapper_compatibility();
