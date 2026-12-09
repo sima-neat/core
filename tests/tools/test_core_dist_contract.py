@@ -1813,6 +1813,7 @@ def test_board_stages_protected_preflight_then_full_installed_admission(tmp_path
 eval "$original_complete"
 EVENTS="${PWD%/*}/executed.calls"
 install_board_sentinel() { printf '%s\\n' '["sentinel"]' >> "$EVENTS"; }
+require_board_pyneat_wheel() { :; }
 install_python_environment() { printf '%s\\n' '["python"]' >> "$EVENTS"; }
 install_agent_skills_for_current_user() { :; }
 board_runtime_is_legacy() { return 1; }

@@ -74,6 +74,7 @@ tmp="$(mktemp -d)"
 INSTALLER_TMP_DIRS=("${tmp}")
 ENV_MODE=modalix-board
 install_board_sentinel() { printf 'SENTINEL\n'; }
+require_board_pyneat_wheel() { :; }
 install_python_environment() { printf 'PYNEAT\n'; }
 install_debs_on_board() { printf 'DEBS\n'; }
 install_agent_skills_for_current_user() { printf 'SKILLS\n'; return 23; }
@@ -1996,7 +1997,7 @@ printf '0.7.0\n' > pyneat
 : > events
 ENV_MODE=modalix-board
 DEBS=(./core.deb ./runner.deb)
-touch "${DEBS[@]}"
+touch "${DEBS[@]}" pyneat-0.6.2-py3-none-any.whl
 CORE_INSTALLED=0.7.0+develop.111111111111
 RUNNER_INSTALLED=0.7.0+local.222222222222
 DATAFLOW_INSTALLED=0.1.0+git.333333333333
@@ -2168,6 +2169,14 @@ if install_python_environment; then echo UNEXPECTED_SUCCESS; else exit "$?"; fi
         self.assertIn('-m pip install --upgrade pip', result.stdout)
         self.assertNotIn('UNEXPECTED_', result.stdout)
         self.assertNotIn('VIRTUAL ENV INSTALLED', result.stdout)
+
+    def test_bundle_without_wheel_is_rejected_before_any_change(self) -> None:
+        result = run_bash(self.SETUP + 'rm pyneat-*.whl\ninstall_for_environment\n')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('No wheel file found', result.stderr)
+        self.assertIn('PYNEAT_VERSION=0.7.0', result.stdout)
+        for event in ('SENTINEL', 'STOP', 'APPLY', 'PYTHON', 'COMPLETE'):
+            self.assertNotIn(f'\n{event}\n', result.stdout)
 
     def test_missing_venv_prerequisite_is_in_the_admitted_apt_transaction(self) -> None:
         result = run_bash(self.SETUP + 'VENV_SUPPORT_RC=1\ninstall_for_environment\ncat commands\n')

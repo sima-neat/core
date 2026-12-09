@@ -2497,6 +2497,17 @@ prepare_python_venv() {
   fi
 }
 
+# PyNeat is installed after the native transaction, so reject a bundle without
+# its wheel while the board is still untouched.
+require_board_pyneat_wheel() {
+  local -a wheels=()
+  collect_wheel_files "." wheels
+  if [[ "${#wheels[@]}" -lt 1 ]]; then
+    echo "No wheel file found in current directory; nothing was changed." >&2
+    return 1
+  fi
+}
+
 install_python_environment() {
   ensure_python_venv_support || return $?
   VENV_DIR="$(resolve_venv_dir)"
@@ -2768,6 +2779,7 @@ install_for_environment() {
       install_agent_skills_for_current_user "/usr/share/sima-neat/skills/sima-neat"
       ;;
     modalix-board)
+      require_board_pyneat_wheel || return $?
       install_board_sentinel
       install_debs_on_board
       install_agent_skills_for_current_user "/usr/share/sima-neat/skills/sima-neat"
