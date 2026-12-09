@@ -1314,6 +1314,12 @@ jobs:
                 printf 'SIMA_RF_DETR_DECODER_TAR=%s\n' "${SIMA_RF_DETR_DECODER_TAR:-${RF_DETR_MPKS[1]}}"
               } >> "${GITHUB_ENV}"
             fi
+            # The CLIP NumPy and DLPack test is marked long and runs only in the weekly run.
+            if [[ "${{ inputs.run_long_tests }}" == "true" && -z "${SIMA_CLIP_IMAGE_ENCODER_TAR:-}" ]]; then
+              CLIP_MPK="$(python3 scripts/ci/prepare_model_browser_fixture.py \
+                --id clip_vit_b_16 --variant w16a16 --component image_encoder --output "${MODEL_DIR}")"
+              printf 'SIMA_CLIP_IMAGE_ENCODER_TAR=%s\n' "${CLIP_MPK}" >> "${GITHUB_ENV}"
+            fi
           fi
 
       - name: Run Fast Non-E2E Tests (Parallel)
@@ -1638,10 +1644,10 @@ jobs:
           test -s "${SIMA_RESNET50_TAR}"
           export SIMA_YOLO_TAR="${SIMA_YOLO_TAR:-${SIMA_NEAT_TUTORIAL_MODEL_YOLO:?Model Browser YOLOv8s preparation required}}"
           test -s "${SIMA_YOLO_TAR}"
-          PYTHON_MARKS=()
+          MARK_EXPR=''
           case "${NEAT_CI_PYTHON_PROFILE}" in
             runtime)
-              PYTHON_MARKS=(-m 'not torch_interop')
+              MARK_EXPR='not torch_interop'
               echo 'EXCLUDED profile: optional Torch interop (not a pass).'
               ;;
             torch)
@@ -1652,6 +1658,15 @@ jobs:
               ;;
             *) echo "Unknown Python capability profile: ${NEAT_CI_PYTHON_PROFILE}" >&2; exit 1;;
           esac
+          # pytest keeps only the last -m. Both exclusions share one expression.
+          if [[ "${{ inputs.run_long_tests }}" != "true" ]]; then
+            MARK_EXPR="${MARK_EXPR:+${MARK_EXPR} and }not long"
+            echo 'EXCLUDED profile: long tests run only in the weekly run (not a pass).'
+          fi
+          PYTHON_MARKS=()
+          if [[ -n "${MARK_EXPR}" ]]; then
+            PYTHON_MARKS=(-m "${MARK_EXPR}")
+          fi
           CAMERA_MARKS=()
           if [[ "${SIMA_NEAT_TEST_MIPI_CAMERA}" != 1 ]]; then
             CAMERA_MARKS=(-m 'not mipi_camera')

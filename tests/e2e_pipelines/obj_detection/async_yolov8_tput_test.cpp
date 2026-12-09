@@ -254,7 +254,7 @@ cv::Mat maybe_resize_benchmark_input(const cv::Mat& img, const AsyncTestConfig& 
 simaai::neat::TensorList make_ev74_image_input(const cv::Mat& img) {
   simaai::neat::gst_init_once();
   return simaai::neat::TensorList{simaai::neat::Tensor::from_cv_mat(
-      img, simaai::neat::ImageSpec::PixelFormat::BGR, simaai::neat::TensorMemory::EV74)};
+      img, simaai::neat::ImageSpec::PixelFormat::BGR, simaai::neat::TensorMemory::DSP)};
 }
 
 std::vector<objdet::ExpectedBox>
