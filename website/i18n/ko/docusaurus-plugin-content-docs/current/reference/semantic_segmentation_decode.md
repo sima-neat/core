@@ -59,13 +59,11 @@ model = pyneat.Model("segformer_b0_ade_512_mpk.tar.gz", options)
 ## 그래프에서 노드 사용
 
 C++의 `nodes::ResizeArgMax(...)`와 Python의 `pyneat.nodes.resize_argmax(options)`는
-아래 계약에 맞는 모든 텐서에 같은 디코딩을 실행합니다. 다음 조각은 점수 텐서 하나,
-`scores`를 512 x 512 클래스 맵으로 디코딩합니다.
+아래 계약에 맞는 모든 텐서에 같은 디코딩을 실행합니다. 다음 조각은 CMA에 저장된 점수 텐서 `scores`를 512 x 512 클래스 맵으로 디코딩합니다.
 
 ```cpp
 InputOptions input;
 input.payload_type = PayloadType::Tensor;
-input.memory_policy = InputMemoryPolicy::Ev74;
 input.caps_override = "application/vnd.simaai.tensor, representation=(string)tensor-set, "
                       "storage=(string)tensorbuffer";
 

@@ -48,6 +48,7 @@
 #include "nodes/io/CameraInput.h"
 #include "nodes/io/UsbCameraInput.h"
 #include "nodes/io/Input.h"
+#include "nodes/io/internal/InputMemoryTarget.h"
 #include "nodes/io/MetadataSender.h"
 #include "nodes/io/UdpOutput.h"
 #include "nodes/common/Caps.h"
@@ -438,12 +439,16 @@ void warn_deprecated_use_simaai_pool_python_once() {
   static std::once_flag warned;
   std::call_once(warned, []() {
     const char* msg = "pyneat.InputOptions.use_simaai_pool is deprecated. "
-                      "Set InputOptions.memory_policy instead.";
+                      "Leave input allocation to Core in new graphs.";
     if (PyErr_WarnEx(PyExc_UserWarning, msg, 1) < 0) {
       throw nb::python_error();
     }
   });
 }
+
+constexpr const char* kInputMemoryPolicyDeprecation =
+    "pyneat.InputOptions.memory_policy is deprecated in 0.7 and will be removed in a future "
+    "release. Leave it unset to let Core choose input allocation.";
 
 void warn_use_telemetry_monitor(const char* api) {
   const std::string msg = std::string(api) + " is deprecated; use pyneat.TelemetryMonitor";
@@ -1604,11 +1609,14 @@ NB_MODULE(_pyneat_core, m) {
       .value("Encoded", simaai::neat::PayloadType::Encoded);
   m.attr("InputType") = m.attr("PayloadType");
 
-  nb::enum_<simaai::neat::InputMemoryPolicy>(m, "InputMemoryPolicy")
+  using simaai::neat::pipeline_internal::InputMemoryTarget;
+  using simaai::neat::pipeline_internal::legacy_input_memory_policy;
+  nb::enum_<simaai::neat::InputMemoryPolicy>(m, "InputMemoryPolicy",
+                                             "Deprecated in 0.7. Leave input allocation to Core.")
       .value("Auto", simaai::neat::InputMemoryPolicy::Auto)
-      .value("Ev74", simaai::neat::InputMemoryPolicy::Ev74)
-      .value("Dms0", simaai::neat::InputMemoryPolicy::Dms0)
-      .value("SystemMemory", simaai::neat::InputMemoryPolicy::SystemMemory);
+      .value("Ev74", legacy_input_memory_policy(InputMemoryTarget::Cma))
+      .value("Dms0", legacy_input_memory_policy(InputMemoryTarget::Dms0))
+      .value("SystemMemory", legacy_input_memory_policy(InputMemoryTarget::SystemMemory));
 
   nb::enum_<PullStatus>(m, "PullStatus")
       .value("Ok", PullStatus::Ok)
@@ -3551,7 +3559,16 @@ NB_MODULE(_pyneat_core, m) {
           })
       .def_rw("pool_min_buffers", &simaai::neat::InputOptions::pool_min_buffers)
       .def_rw("pool_max_buffers", &simaai::neat::InputOptions::pool_max_buffers)
-      .def_rw("memory_policy", &simaai::neat::InputOptions::memory_policy)
+      .def_prop_rw(
+          "memory_policy", [](const simaai::neat::InputOptions& opt) { return opt.memory_policy; },
+          [](simaai::neat::InputOptions& opt, simaai::neat::InputMemoryPolicy value) {
+            if (value != simaai::neat::InputMemoryPolicy::Auto &&
+                PyErr_WarnEx(PyExc_DeprecationWarning, kInputMemoryPolicyDeprecation, 1) < 0) {
+              throw nb::python_error();
+            }
+            opt.memory_policy = value;
+          },
+          kInputMemoryPolicyDeprecation)
       .def_rw("buffer_name", &simaai::neat::InputOptions::buffer_name)
       .def_rw("preprocess_meta", &simaai::neat::InputOptions::preprocess_meta);
 

@@ -57,13 +57,11 @@ model = pyneat.Model("segformer_b0_ade_512_mpk.tar.gz", options)
 ## 在圖中使用節點
 
 C++ 的 `nodes::ResizeArgMax(...)` 與 Python 的 `pyneat.nodes.resize_argmax(options)`
-會對任何符合下列合約的張量執行相同解碼。此片段會將一個分數張量 `scores` 解碼為 512 x 512
-的類別圖：
+會對任何符合下列合約的張量執行相同解碼。此片段會將儲存在 CMA 的分數張量 `scores` 解碼為 512 x 512 的類別圖：
 
 ```cpp
 InputOptions input;
 input.payload_type = PayloadType::Tensor;
-input.memory_policy = InputMemoryPolicy::Ev74;
 input.caps_override = "application/vnd.simaai.tensor, representation=(string)tensor-set, "
                       "storage=(string)tensorbuffer";
 

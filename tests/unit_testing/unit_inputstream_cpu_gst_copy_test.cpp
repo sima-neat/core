@@ -5,6 +5,7 @@
 #include "pipeline/internal/InputStream.h"
 #include "pipeline/internal/InputStreamUtil.h"
 #include "test_main.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include <gstsimaaitensorbuffer_meta.h>
 #include <gst/allocators/gstdmabuf.h>
@@ -205,8 +206,8 @@ public:
     gst_app_src_set_caps(GST_APP_SRC(source), caps);
     gst_caps_unref(caps);
     InputOptions input;
-    input.memory_policy =
-        device_allocator ? InputMemoryPolicy::Ev74 : InputMemoryPolicy::SystemMemory;
+    input.memory_policy = device_allocator ? sima_test::legacy_input_policy::Cma
+                                           : sima_test::legacy_input_policy::SystemMemory;
     input.do_timestamp = false;
     input.preprocess_meta = std::move(ingress_template);
     InputStreamOptions options;
