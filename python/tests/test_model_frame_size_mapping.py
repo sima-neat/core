@@ -9,7 +9,7 @@ import numpy as np
 
 import model_fixture_helpers as model_fixtures
 import pyneat
-from test_real_model_fixtures import _decode_rgb_image, _fixture_image_path, _rgb_tensor
+from test_real_model_fixtures import _decode_rgb_image, _resolve_fixture_image, _rgb_tensor
 
 # A 2x frame is letterboxed at scale 0.5, so one pixel of the 640x640 model input is two
 # frame pixels. On the board every coordinate of the 2x run was within 2 px of twice the
@@ -38,7 +38,10 @@ def _rows(model, image):
 
 
 def test_model_boxes_follow_the_frame_size_of_each_run():
-  small = _decode_rgb_image(_fixture_image_path(Path("tests/images/people.jpg")))
+  # A missing fixture must fail, not skip, or the check silently stops running.
+  image_path = _resolve_fixture_image(Path("tests/images/people.jpg"))
+  assert image_path is not None, "tests/images/people.jpg is not installed"
+  small = _decode_rgb_image(image_path)
   height, width = small.shape[:2]
   large = cv2.resize(small, (2 * width, 2 * height), interpolation=cv2.INTER_LINEAR)
   model = _yolov8_image_model(2 * width, 2 * height)
