@@ -55,16 +55,20 @@ ModelLoadContext local_model_context(const std::filesystem::path& root) {
   return {std::move(info), std::move(files), std::move(draft_files), {}};
 }
 
-CvMatView map_genai_rgb_image(const Tensor& image) {
+void validate_genai_rgb_image(const Tensor& image) {
   if (image.dtype != TensorDType::UInt8)
     throw std::invalid_argument("GenAI image tensor must have UInt8 dtype");
   if (image.layout != TensorLayout::HWC)
     throw std::invalid_argument("GenAI image tensor must use HWC layout");
-  if (image.shape.size() != 3U || image.shape[2] != 3)
+  if (image.shape.size() != 3U || image.shape[0] <= 0 || image.shape[1] <= 0 || image.shape[2] != 3)
     throw std::invalid_argument("GenAI image tensor must have shape [H, W, 3]");
   if (!image.semantic.image.has_value() ||
       image.semantic.image->format != ImageSpec::PixelFormat::RGB)
     throw std::invalid_argument("GenAI image tensor must declare RGB image semantics");
+}
+
+CvMatView map_genai_rgb_image(const Tensor& image) {
+  validate_genai_rgb_image(image);
   auto view = image.map_cv_mat_view(ImageSpec::PixelFormat::RGB);
   if (!view.has_value())
     throw std::invalid_argument("GenAI image tensor cannot be read in place; pass a dense, "

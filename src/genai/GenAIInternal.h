@@ -46,6 +46,9 @@ bool valid_reasoning_effort(const std::string& effort);
 void validate_asr_generation_request(const GenerationRequest& request);
 void ensure_llima_runtime_connected();
 
+/// Checks from its metadata alone, without mapping it, that a tensor is a uint8 HWC RGB image.
+void validate_genai_rgb_image(const Tensor& image);
+
 /// Maps a uint8 HWC RGB image tensor for reading without copying its pixels. Throws when the
 /// tensor is not such an image or cannot be mapped in place.
 CvMatView map_genai_rgb_image(const Tensor& image);

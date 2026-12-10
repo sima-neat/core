@@ -1,5 +1,6 @@
 #include <simaai/scheduler/client/tensor_buffer.h>
 #include <simaai/scheduler/client/memory_access.h>
+#include <simaai/scheduler/client/dma_memory.h>
 // src/pipeline/internal/SampleUtil.cpp
 #include "pipeline/internal/SampleUtil.h"
 #include "gst/GstSampleAttributes.h"
@@ -2698,11 +2699,14 @@ bool tensor_has_dmabuf_memory(const Tensor& tensor) {
   return buffer_has_dmabuf_memory(buffer);
 }
 
-std::optional<DmaBufRegion> tensor_dmabuf_region(const Tensor& tensor) {
+namespace {
+
+// The dma-buf GstMemory holding a dense tensor's bytes, or null.
+GstMemory* dense_tensor_dmabuf_memory(const Tensor& tensor) {
   if (!tensor.storage || tensor.storage->kind != StorageKind::GstSample ||
       !tensor.storage->holder || !tensor.is_dense() || !tensor.is_contiguous() ||
       tensor.byte_offset < 0 || tensor.route.memory_index < -1)
-    return std::nullopt;
+    return nullptr;
   auto* sample = static_cast<GstSample*>(tensor.storage->holder.get());
   auto* buffer = sample && GST_IS_SAMPLE(sample) ? gst_sample_get_buffer(sample) : nullptr;
   const guint count = buffer ? gst_buffer_n_memory(buffer) : 0U;
@@ -2710,9 +2714,33 @@ std::optional<DmaBufRegion> tensor_dmabuf_region(const Tensor& tensor) {
   if (index < 0 && count == 1U)
     index = 0;
   if (index < 0 || static_cast<guint>(index) >= count)
-    return std::nullopt;
+    return nullptr;
   GstMemory* memory = gst_buffer_peek_memory(buffer, static_cast<guint>(index));
-  if (!gst_is_dmabuf_memory(memory))
+  return gst_is_dmabuf_memory(memory) ? memory : nullptr;
+}
+
+} // namespace
+
+bool tensor_dmabuf_reaches_ev74(const Tensor& tensor) {
+  GstMemory* memory = dense_tensor_dmabuf_memory(tensor);
+  if (!memory)
+    return false;
+  const std::uint64_t flags = tensor.storage->sima_mem_target_flags;
+  if (flags & GST_SIMAAI_MEMORY_TARGET_EV74)
+    return true;
+  if (flags & (GST_SIMAAI_MEMORY_TARGET_DMS0 | GST_SIMAAI_MEMORY_TARGET_DMS1 |
+               GST_SIMAAI_MEMORY_TARGET_DMS2 | GST_SIMAAI_MEMORY_TARGET_DMS3))
+    return false;
+  // The heap is known only for buffers the Scheduler's allocator made; nothing is mapped.
+  namespace dma = ::simaai::scheduler::client::dma;
+  const auto retained = dma::DmaBufMemory::retain(memory);
+  const auto heap = retained ? retained->knownHeapKind() : std::nullopt;
+  return heap == dma::HeapKind::Cma || heap == dma::HeapKind::CmaUncached;
+}
+
+std::optional<DmaBufRegion> tensor_dmabuf_region(const Tensor& tensor) {
+  GstMemory* memory = dense_tensor_dmabuf_memory(tensor);
+  if (!memory)
     return std::nullopt;
   std::size_t bytes = dtype_bytes(tensor.dtype);
   for (const auto dim : tensor.shape)

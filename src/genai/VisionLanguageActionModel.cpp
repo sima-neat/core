@@ -1,5 +1,6 @@
 #include "genai/VisionLanguageActionModel.h"
 #include "genai/GenAIInternal.h"
+#include "genai/internal/CameraPreproc.h"
 #include "genai/internal/ModelOperations.h"
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
@@ -8,6 +9,7 @@
 #include "pipeline/Run.h"
 #include "pipeline/internal/EnvUtil.h"
 #include "pipeline/internal/SampleUtil.h"
+#include "pipeline/internal/UxLogging.h"
 
 #include <sima_lmm/ActionModel.hpp>
 
@@ -187,7 +189,18 @@ struct CameraPreproc {
   int height = 0, width = 0;
   std::uint64_t bytes = 0; // The engine's encoder input for this camera.
   std::optional<Run> run;
+  // The EV74 buffer a frame the EV74 cannot read in place is copied into. Allocated with the
+  // chain and reused by every request: the previous request's chain has read it before the next
+  // copy, because each request pulls its output before it returns.
+  Tensor buffer;
 };
+
+// Load-time choices are planner messages, shown when the planner topic is enabled.
+void planner_message(const std::string& message) {
+  if (pipeline_internal::ux::should_emit_topic_for_current_context(
+          pipeline_internal::ux::VerboseTopic::Planner))
+    std::fprintf(stderr, "[INFO] %s\n", message.c_str());
+}
 
 } // namespace
 
@@ -228,16 +241,13 @@ struct VisionLanguageActionModel::Impl {
         if (auto reason = unsupported_steps(recipe(k, height, width), height, width))
           unsupported = "camera " + input.key + ", " + *reason;
     }
+    const std::string model = "VisionLanguageActionModel " + info.package_root.filename().string();
     if (unsupported) {
-      std::fprintf(stderr,
-                   "[INFO] VisionLanguageActionModel %s: camera frames go to the engine's own "
-                   "transform; this Neat release cannot run %s\n",
-                   info.package_root.filename().c_str(), unsupported->c_str());
+      planner_message(model + ": camera frames go to the engine's own transform; this Neat " +
+                      "release cannot run " + *unsupported);
       return;
     }
-    std::fprintf(
-        stderr, "[INFO] VisionLanguageActionModel %s: cameras run the Preproc kernel on the EV74\n",
-        info.package_root.filename().c_str());
+    planner_message(model + ": cameras run the Preproc kernel on the EV74");
     cameras.resize(engine.camera_inputs.size());
     for (std::size_t k = 0; k < cameras.size(); ++k) {
       cameras[k].bytes = engine.camera_inputs[k].bytes;
@@ -245,7 +255,7 @@ struct VisionLanguageActionModel::Impl {
       // kernel. A fixed-size camera keeps that Run; an any-size camera builds at its first frame.
       prepare_camera(k, sizes[k].first, sizes[k].second);
       if (engine.camera_inputs[k].source_height == 0)
-        cameras[k].run.reset();
+        close_camera(k);
     }
   }
 
@@ -262,7 +272,7 @@ struct VisionLanguageActionModel::Impl {
     auto& camera = cameras[k];
     if (camera.run && camera.height == height && camera.width == width)
       return;
-    camera.run.reset();
+    close_camera(k);
     const auto steps = recipe(k, height, width);
     if (auto reason = unsupported_steps(steps, height, width))
       throw std::invalid_argument("Camera " + key + ": a " + std::to_string(height) + " x " +
@@ -289,14 +299,12 @@ struct VisionLanguageActionModel::Impl {
       run_options.queue_depth = 1;
       run_options.advanced.max_input_bytes = std::size_t(height) * std::size_t(width) * 3U;
       const std::vector<std::uint8_t> zeros(run_options.advanced.max_input_bytes, 0);
-      const auto seed = Tensor::from_vector(zeros, {height, width, 3}, TensorMemory::EV74);
-      camera.run.emplace(graph.build(TensorList{as_rgb_image(seed)}, run_options));
+      // The seed frame's buffer becomes the camera's EV74 buffer.
+      camera.buffer =
+          as_rgb_image(Tensor::from_vector(zeros, {height, width, 3}, TensorMemory::DSP));
+      camera.run.emplace(graph.build(TensorList{camera.buffer}, run_options));
     } catch (const std::exception& e) {
-      throw std::runtime_error(
-          "Camera " + key + ": the EV74 cannot prepare this Neat release's Preproc kernel (" +
-          e.what() +
-          "). Install and activate the EV74 firmware (simaai-kernels-firmware) of this Neat "
-          "release.");
+      throw std::runtime_error(internal::camera_chain_error(key, e));
     }
     camera.height = height;
     camera.width = width;
@@ -326,42 +334,48 @@ struct VisionLanguageActionModel::Impl {
     std::vector<double> copy_ms(cameras.size(), 0), preproc_ms(cameras.size(), 0);
     const auto start = Clock::now();
     std::vector<bool> pushed(cameras.size(), false);
-    for (std::size_t k = 0; k < cameras.size(); ++k) {
-      const auto& image = images.tensors()[k];
-      if (image.shape.empty() && !image.storage)
-        continue;                                             // An absent optional camera.
-      const auto view = internal::map_genai_rgb_image(image); // Validates the frame.
-      const int height = view.mat.rows;
-      const int width = view.mat.cols;
-      prepare_camera(k, height, width);
-      // A frame in a dma-buf reaches the EV74 in place; a CPU frame is copied there once.
-      const auto copy_start = Clock::now();
-      const Tensor frame =
-          pipeline_internal::tensor_has_dmabuf_memory(image)
-              ? image
-              : Tensor::from_cv_mat(view.mat, ImageSpec::PixelFormat::RGB, TensorMemory::EV74);
-      copy_ms[k] = milliseconds_since(copy_start);
-      preproc_ms[k] = -milliseconds_since(start);
-      if (!cameras[k].run->push(TensorList{frame}))
-        fail_camera(k, "the frame could not be pushed to its Preproc chain");
-      pushed[k] = true;
-    }
     std::vector<Sample> outputs(cameras.size());
-    for (std::size_t k = 0; k < cameras.size(); ++k) {
-      if (!pushed[k])
-        continue;
-      PullError error;
-      const auto status = cameras[k].run->pull(kCameraPullTimeoutMs, outputs[k], &error);
-      if (status != PullStatus::Ok)
-        fail_camera(k, "no Preproc output within " + std::to_string(kCameraPullTimeoutMs) + " ms" +
-                           (error.message.empty() ? "" : ": " + error.message));
-      preproc_ms[k] += milliseconds_since(start);
-      const auto& output = preproc_output(outputs[k], inputs[k].key);
-      const auto region = pipeline_internal::tensor_dmabuf_region(output);
-      if (!region || region->bytes != cameras[k].bytes || region->offset % 16 != 0)
-        fail_camera(k, "the Preproc output is not a 16-byte aligned dma-buf region of " +
-                           std::to_string(cameras[k].bytes) + " bytes");
-      prepared[k] = {region->fd, region->offset, region->bytes};
+    std::size_t pulled = 0; // Cameras before this one have returned their output.
+    try {
+      for (std::size_t k = 0; k < cameras.size(); ++k) {
+        const auto& image = images.tensors()[k];
+        if (image.shape.empty() && !image.storage)
+          continue; // An absent optional camera.
+        const auto frame = internal::inspect_camera_frame(image);
+        prepare_camera(k, frame.height, frame.width);
+        const auto copy_start = Clock::now();
+        if (!frame.in_place)
+          internal::copy_camera_frame(image, cameras[k].buffer);
+        copy_ms[k] = milliseconds_since(copy_start);
+        preproc_ms[k] = -milliseconds_since(start);
+        if (!cameras[k].run->push(TensorList{frame.in_place ? image : cameras[k].buffer}))
+          fail_camera(k, "the frame could not be pushed to its Preproc chain");
+        pushed[k] = true;
+      }
+      for (; pulled < cameras.size(); ++pulled) {
+        const auto k = pulled;
+        if (!pushed[k])
+          continue;
+        PullError error;
+        const auto status = cameras[k].run->pull(kCameraPullTimeoutMs, outputs[k], &error);
+        if (status != PullStatus::Ok)
+          fail_camera(k, "no Preproc output within " + std::to_string(kCameraPullTimeoutMs) +
+                             " ms" + (error.message.empty() ? "" : ": " + error.message));
+        preproc_ms[k] += milliseconds_since(start);
+        const auto& output = preproc_output(outputs[k], inputs[k].key);
+        const auto region = pipeline_internal::tensor_dmabuf_region(output);
+        if (!region || region->bytes != cameras[k].bytes || region->offset % 16 != 0)
+          fail_camera(k, "the Preproc output is not a 16-byte aligned dma-buf region of " +
+                             std::to_string(cameras[k].bytes) + " bytes");
+        prepared[k] = {region->fd, region->offset, region->bytes};
+      }
+    } catch (...) {
+      // A camera pushed but not pulled would hand this request's output to the next one, and the
+      // EV74 may still read its buffer.
+      for (std::size_t k = pulled; k < cameras.size(); ++k)
+        if (pushed[k])
+          close_camera(k);
+      throw;
     }
     if (profile) {
       std::string line = "[VLA] cameras:";
@@ -374,10 +388,15 @@ struct VisionLanguageActionModel::Impl {
     return outputs;
   }
 
-  // A camera whose push or pull failed has an uncertain Run: it is closed, and the next request
-  // builds a new one.
-  [[noreturn]] void fail_camera(std::size_t k, const std::string& what) {
+  // Closes a camera's chain with its buffer, which the EV74 may still read when a request did not
+  // complete; the camera's next frame builds both anew.
+  void close_camera(std::size_t k) {
     cameras[k].run.reset();
+    cameras[k].buffer = {};
+  }
+
+  [[noreturn]] void fail_camera(std::size_t k, const std::string& what) {
+    close_camera(k);
     throw std::runtime_error("Camera " + runtime->get_info().camera_inputs[k].key + ": " + what);
   }
 

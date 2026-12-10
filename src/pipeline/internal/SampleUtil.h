@@ -44,6 +44,10 @@ struct DmaBufRegion {
   std::uint64_t bytes = 0;
 };
 std::optional<DmaBufRegion> tensor_dmabuf_region(const Tensor& tensor);
+// True when a dense tensor's dma-buf is memory the EV74 reaches: tagged for the EV74, or
+// allocated from the CMA heap and not tagged for an MLA memory. A dma-buf of unknown origin
+// (a system heap, a foreign exporter) is false.
+bool tensor_dmabuf_reaches_ev74(const Tensor& tensor);
 // Selected payload authority; never reclassifies host storage as DMA.
 bool tensor_has_certified_terminal_host_memory(const Tensor& tensor);
 bool tensor_has_framework_output_memory(const Tensor& tensor);

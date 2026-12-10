@@ -1,10 +1,17 @@
+#include "dmabuf_test_utils.h"
 #include "fake_llima_action_model.h"
 
 #include "genai/VisionLanguageActionModel.h"
+#include "genai/internal/CameraPreproc.h"
 #include "genai/internal/VisionLanguageActionNodeFactory.h"
 #include "graph/nodes/StageNode.h"
+#include "gst/GstInit.h"
+#include "pipeline/ErrorCodes.h"
+#include "pipeline/NeatError.h"
 #include "pipeline/GraphOptions.h"
 #include "pipeline/TensorCore.h"
+#include "pipeline/internal/SimaaiGstCompat.h"
+#include "pipeline/internal/TensorUtil.h"
 #include "test_main.h"
 
 #include <opencv2/core.hpp>
@@ -12,6 +19,7 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -194,6 +202,124 @@ simaai::llima::CameraStep bilinear_step() {
   return step;
 }
 
+// A frame in a dma-buf. Its CPU mappings are counted and read `pixels`.
+struct DmaBufFrame {
+  Tensor tensor;
+  std::shared_ptr<int> maps = std::make_shared<int>(0);
+};
+
+DmaBufFrame dmabuf_frame(std::vector<std::uint8_t>& pixels, int height, int width,
+                         std::uint64_t target_flags) {
+  GstBuffer* buffer = sima_test::make_bookkeeping_dmabuf(pixels.size());
+  std::shared_ptr<GstSample> sample(gst_sample_new(buffer, nullptr, nullptr, nullptr),
+                                    gst_sample_unref);
+  gst_buffer_unref(buffer);
+  DmaBufFrame frame;
+  frame.tensor.dtype = TensorDType::UInt8;
+  frame.tensor.layout = TensorLayout::HWC;
+  frame.tensor.shape = {height, width, 3};
+  frame.tensor.strides_bytes = {width * 3, 3, 1};
+  frame.tensor.device = {DeviceType::CPU, 0};
+  ImageSpec image;
+  image.format = ImageSpec::PixelFormat::RGB;
+  frame.tensor.semantic.image = image;
+  frame.tensor.storage = pipeline_internal::make_gst_sample_storage(sample.get());
+  frame.tensor.storage->sima_mem_target_flags = target_flags;
+  frame.tensor.storage->map_fn = [maps = frame.maps, &pixels](MapMode) {
+    ++*maps;
+    Mapping mapping;
+    mapping.data = pixels.data();
+    mapping.size_bytes = pixels.size();
+    return mapping;
+  };
+  return frame;
+}
+
+// Each kind of camera frame reaches the EV74 with at most one copy, and a frame the EV74 reads in
+// place is never mapped for the CPU.
+void camera_frame_checks() {
+  gst_init_once();
+  using genai::internal::copy_camera_frame;
+  using genai::internal::inspect_camera_frame;
+  constexpr int height = 6, width = 4;
+  std::vector<std::uint8_t> pixels(height * width * 3);
+  for (std::size_t i = 0; i < pixels.size(); ++i)
+    pixels[i] = static_cast<std::uint8_t>(i * 7 + 1);
+  const auto copied = [&](const Tensor& frame, const cv::Mat& expected) {
+    auto buffer = Tensor::from_vector(std::vector<std::uint8_t>(pixels.size(), 0),
+                                      {height, width, 3}, TensorMemory::CPU);
+    copy_camera_frame(frame, buffer);
+    const auto view = buffer.map_read();
+    return std::memcmp(view.data, expected.data, pixels.size()) == 0;
+  };
+
+  // A CPU frame, dense or a strided view, is copied once into the camera's buffer.
+  cv::Mat dense(height, width, CV_8UC3, pixels.data());
+  auto frame = inspect_camera_frame(rgb_view(dense));
+  require(frame.height == height && frame.width == width && !frame.in_place,
+          "a CPU frame is copied to the EV74");
+  require(copied(rgb_view(dense), dense), "a CPU frame's pixels reach the camera's buffer");
+  cv::Mat wide(height, width + 2, CV_8UC3, cv::Scalar(9, 8, 7));
+  dense.copyTo(wide(cv::Rect(1, 0, width, height)));
+  const cv::Mat strided = wide(cv::Rect(1, 0, width, height));
+  require(!inspect_camera_frame(rgb_view(strided)).in_place && copied(rgb_view(strided), dense),
+          "a strided CPU view is packed into the camera's buffer");
+
+  // A dma-buf tagged for the EV74 is read in place, and checking it maps nothing.
+  auto ev74 = dmabuf_frame(pixels, height, width, GST_SIMAAI_MEMORY_TARGET_EV74);
+  frame = inspect_camera_frame(ev74.tensor);
+  require(frame.in_place && frame.height == height && frame.width == width && *ev74.maps == 0,
+          "an EV74 frame is read in place without a CPU mapping");
+
+  // A dma-buf the EV74 cannot reach, in MLA memory or of unknown origin, is copied once.
+  for (const std::uint64_t flags :
+       {std::uint64_t(GST_SIMAAI_MEMORY_TARGET_DMS0), std::uint64_t(0)}) {
+    auto elsewhere = dmabuf_frame(pixels, height, width, flags);
+    require(!inspect_camera_frame(elsewhere.tensor).in_place && *elsewhere.maps == 0,
+            "a dma-buf outside the EV74's memory is not pushed in place");
+    require(copied(elsewhere.tensor, dense) && *elsewhere.maps == 1,
+            "a dma-buf outside the EV74's memory is copied once");
+  }
+
+  // A frame that is not an RGB image is refused before anything is mapped.
+  auto bgr = dmabuf_frame(pixels, height, width, GST_SIMAAI_MEMORY_TARGET_EV74);
+  bgr.tensor.semantic.image->format = ImageSpec::PixelFormat::BGR;
+  require_throws<std::invalid_argument>([&] { inspect_camera_frame(bgr.tensor); },
+                                        "RGB image semantics");
+  require(*bgr.maps == 0, "an invalid frame is not mapped");
+}
+
+// Only a refusal by the EV74 target blames the firmware; any other failure keeps its message.
+void camera_chain_error_checks() {
+  using genai::internal::camera_chain_error;
+  const std::string camera = "observation.images.wrist";
+  GraphReport refused;
+  refused.error_code = error_codes::kKernelUnsupported;
+  for (const auto& message :
+       {camera_chain_error(camera, NeatError("entry missing", refused)),
+        camera_chain_error(camera,
+                           std::runtime_error("[" + std::string(error_codes::kKernelUnsupported) +
+                                              "] entry missing"))})
+    require(message.rfind("Camera " + camera +
+                              ": the EV74 cannot run this Neat release's "
+                              "Preproc kernel (",
+                          0) == 0 &&
+                message.find("entry missing") != std::string::npos &&
+                message.find("simaai-kernels-firmware") != std::string::npos,
+            "a target refusal names the firmware: " + message);
+  GraphReport binding;
+  binding.error_code = error_codes::kKernelBinding;
+  for (const auto& message :
+       {camera_chain_error(camera, NeatError("[runtime.kernel_binding] bad span", binding)),
+        camera_chain_error(camera, std::runtime_error("transfer: allocation failed"))})
+    require(message.rfind("Camera " + camera + ": ", 0) == 0 &&
+                message.find("simaai-kernels-firmware") == std::string::npos,
+            "another failure keeps its own message: " + message);
+  require(camera_chain_error(camera, std::runtime_error("transfer: allocation failed")) ==
+              "Camera " + camera + ": transfer: allocation failed",
+          "another failure's message is kept whole");
+}
+
 // The camera path is chosen at load from the recipe of each camera's reference frame size.
 void camera_path_checks(const fs::path& root) {
   auto& engine = fake_llima::engine();
@@ -228,15 +354,19 @@ void camera_path_checks(const fs::path& root) {
               engine.recipe_calls[0][2] == 224U,
           "an any-size camera's recipe must be read at its encoder input size");
 
-  // A lowerable recipe prepares the EV74 at load; without it, loading fails and names the camera
-  // and the firmware to install. Nothing falls back to the engine's transform.
+  // A lowerable recipe prepares the EV74 at load. This host has no EV74 memory, so loading fails;
+  // the error names the camera, keeps its own cause and does not blame the firmware. Nothing
+  // falls back to the engine's transform.
   engine.recipe = {bilinear_step()};
-  require_throws<std::runtime_error>(
-      [&] { VisionLanguageActionModel model(root); },
-      "Camera observation.images.wrist: the EV74 cannot prepare this Neat release's Preproc "
-      "kernel");
-  require_throws<std::runtime_error>([&] { VisionLanguageActionModel model(root); },
-                                     "simaai-kernels-firmware");
+  try {
+    VisionLanguageActionModel model(root);
+    throw std::runtime_error("loading must fail without the EV74");
+  } catch (const std::runtime_error& e) {
+    const std::string what = e.what();
+    require(what.rfind("Camera observation.images.wrist: ", 0) == 0 &&
+                what.find("simaai-kernels-firmware") == std::string::npos,
+            "a failure that is not the firmware's keeps its own message: " + what);
+  }
 
   engine.camera_inputs.clear();
   engine.recipe.clear();
@@ -264,4 +394,6 @@ RUN_TEST("unit_genai_vla_adapter_test", ([] {
            model_run_checks(*model);
            graph_node_checks(model);
            camera_path_checks(root);
+           camera_frame_checks();
+           camera_chain_error_checks();
          }));
