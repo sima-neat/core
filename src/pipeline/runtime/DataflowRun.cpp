@@ -1181,19 +1181,23 @@ private:
         // The camera's stream ended and every frame of this Output was pulled. Why, from what its
         // own source said (dataflow_camera_end): the server's end io.source_ended; a lost camera
         // Closed with io.rtsp_connection_failed and its source's label; a camera back at another
-        // size the mid-stream size error, as a size change within one session gives it.
+        // size the mid-stream size error, as a size change within one session gives it; a stream
+        // that stopped being carried the invalid-stream error with its source's label.
         PullError answer;
-        if (dataflow_camera_end(*camera_ends_[k], camera.frame.width, camera.frame.height, where(),
-                                answer) == PullStatus::Error) {
-          // A camera back at another size has ended too: among several cameras, this Output's
-          // answer counts toward the Run's own stop (a lone camera's Run gives the error and
-          // stays, as K2 has it).
-          if (cameras_.size() > 1U && !output_ended_[o].exchange(true, std::memory_order_acq_rel) &&
-              outputs_ended_.fetch_add(1U, std::memory_order_acq_rel) + 1U ==
-                  config_.outputs.size() &&
-              !stopped_.load(std::memory_order_acquire)) {
-            core_.stop();
-          }
+        const PullStatus end = dataflow_camera_end(*camera_ends_[k], camera.frame.width,
+                                                   camera.frame.height, where(), answer);
+        // Run::running() as GStreamer's: the Run stops itself only once every Output has answered
+        // a stream's end (io.source_ended), as GStreamer's pipeline reaches its end of stream. An
+        // Output that answered a lost, resized or not carried camera keeps the Run running
+        // (GStreamer drops a failed source's end of stream) until close(); its later pulls repeat
+        // its answer. This Output says its end once it has drained; the camera's other Outputs
+        // drain on their own (a Model route's results may still be coming), the other components
+        // go on.
+        const bool first = !output_ended_[o].exchange(true, std::memory_order_acq_rel);
+        const bool last =
+            first && answer.code == error_codes::kSourceEnded &&
+            outputs_ended_.fetch_add(1U, std::memory_order_acq_rel) + 1U == config_.outputs.size();
+        if (end == PullStatus::Error) {
           if (err) {
             *err = answer;
           }
@@ -1201,13 +1205,6 @@ private:
           last_error_ = std::move(answer);
           return PullStatus::Error;
         }
-        // This Output says so once it has drained; the camera's other Outputs drain on their own
-        // (a Model route's results may still be coming), the other components go on, and once
-        // every Output has answered its end the Run stops itself, as GStreamer's Run does at its
-        // end of stream. One camera with one Output: at once, as before.
-        const bool last =
-            !output_ended_[o].exchange(true, std::memory_order_acq_rel) &&
-            outputs_ended_.fetch_add(1U, std::memory_order_acq_rel) + 1U == config_.outputs.size();
         if (last) {
           const PullStatus status = closed(o, where(), err);
           if (status == PullStatus::Closed && err) {
@@ -1306,7 +1303,7 @@ private:
   /// Per component: what its camera's source said of its end (dataflow_camera_on_event).
   std::vector<std::shared_ptr<DataflowCameraEnd>> camera_ends_;
   std::unique_ptr<std::atomic<bool>[]> output_ended_; ///< per Output: it answered its end
-  std::atomic<std::size_t> outputs_ended_{0};         ///< how many have
+  std::atomic<std::size_t> outputs_ended_{0};         ///< how many answered io.source_ended
 #endif
 
   RunCore& core_;
