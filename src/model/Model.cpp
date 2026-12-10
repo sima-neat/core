@@ -1124,6 +1124,8 @@ ImageSpec::PixelFormat pixel_format_from_string(const std::string& fmt) {
     return ImageSpec::PixelFormat::GRAY8;
   if (up == "NV12")
     return ImageSpec::PixelFormat::NV12;
+  if (up == "YUY2" || up == "YUYV")
+    return ImageSpec::PixelFormat::YUYV;
   if (up == "NV16")
     return ImageSpec::PixelFormat::NV16;
   if (up == "I420")
@@ -1954,7 +1956,9 @@ Tensor make_dummy_tensor(const simaai::neat::InputOptions& opt,
     return t;
   }
 
-  const int depth = (pix == ImageSpec::PixelFormat::GRAY8) ? 1 : 3;
+  const int depth = pix == ImageSpec::PixelFormat::GRAY8  ? 1
+                    : pix == ImageSpec::PixelFormat::YUYV ? 2
+                                                          : 3;
   t.shape = (depth == 1) ? std::vector<int64_t>{h, w} : std::vector<int64_t>{h, w, depth};
   t.axis_semantics =
       (depth == 1) ? std::vector<TensorAxisSemantic>{TensorAxisSemantic::H, TensorAxisSemantic::W}
@@ -2605,8 +2609,8 @@ bool plan_uses_direct_mla_public_output_boundary(const internal::PreprocessPlann
 
 simaai::neat::RunOptions
 run_options_for_model_public_boundary(const internal::PreprocessPlannerResult& plan,
-                                      simaai::neat::RunOptions run_opt) {
-  if (run_opt.output_memory == OutputMemory::Auto &&
+                                      simaai::neat::RunOptions run_opt, OutputPlacement placement) {
+  if (run_opt.output_memory == OutputMemory::Auto && placement == OutputPlacement::Auto &&
       plan_uses_direct_mla_public_output_boundary(plan)) {
     // Direct MLA/QMLA public-IO artifacts expose the MLA session as the public
     // boundary: the input route processor stamps the single public input as a
@@ -6667,7 +6671,7 @@ build_pipeline_nodes(const Model& model, const internal::ModelPack& pack, const 
   }
 
   if (popt.include_output) {
-    nodes.push_back(simaai::neat::nodes::Output());
+    nodes.push_back(simaai::neat::nodes::Output(popt.output));
   }
 
   return nodes;
@@ -7385,17 +7389,38 @@ const simaai::neat::RunOptions& Model::default_run_options() {
   return opt;
 }
 
-namespace {} // namespace
+namespace {
+
+// Tensor-mode Runners come from Model::build, which checked the seed against these ingress names.
+void require_runner_tensor_count(bool tensor_count_checked,
+                                 const std::vector<std::string>& ingress_names, std::size_t actual,
+                                 const char* where) {
+  if (!tensor_count_checked || actual == ingress_names.size()) {
+    return;
+  }
+  std::vector<internal::IngressTensorContract> ingress_contracts;
+  ingress_contracts.reserve(ingress_names.size());
+  for (std::size_t i = 0; i < ingress_names.size(); ++i) {
+    internal::IngressTensorContract ingress;
+    ingress.ingress_index = static_cast<int>(i);
+    ingress.source_tensor_name = ingress_names[i];
+    ingress_contracts.push_back(std::move(ingress));
+  }
+  require_exact_ingress_count(actual, ingress_contracts, where, "tensor inputs");
+}
+
+} // namespace
 
 Model::Runner::Runner(simaai::neat::Run run) : run_(std::move(run)), ingress_names_({"ifm0"}) {}
 
 Model::Runner::Runner(simaai::neat::Run run, const simaai::neat::InputOptions& tensor_input_opt)
-    : run_(std::move(run)), tensor_input_opt_for_cv_(tensor_input_opt), ingress_names_({"ifm0"}) {}
+    : run_(std::move(run)), tensor_input_opt_for_cv_(tensor_input_opt), ingress_names_({"ifm0"}),
+      tensor_count_checked_(true) {}
 
 Model::Runner::Runner(simaai::neat::Run run, const simaai::neat::InputOptions& tensor_input_opt,
                       std::vector<std::string> ingress_names)
     : run_(std::move(run)), tensor_input_opt_for_cv_(tensor_input_opt),
-      ingress_names_(std::move(ingress_names)) {
+      ingress_names_(std::move(ingress_names)), tensor_count_checked_(true) {
   if (ingress_names_.empty()) {
     ingress_names_.push_back("ifm0");
   }
@@ -7460,6 +7485,8 @@ bool Model::Runner::push(const std::vector<cv::Mat>& inputs) {
 #endif
 
 bool Model::Runner::push(const simaai::neat::TensorList& inputs) {
+  require_runner_tensor_count(tensor_count_checked_, ingress_names_, inputs.size(),
+                              "Model::Runner::push");
   return run_.push(inputs);
 }
 
@@ -7468,6 +7495,8 @@ bool Model::Runner::push(const simaai::neat::Sample& inputs) {
 }
 
 bool Model::Runner::try_push(const simaai::neat::TensorList& inputs) {
+  require_runner_tensor_count(tensor_count_checked_, ingress_names_, inputs.size(),
+                              "Model::Runner::try_push");
   return run_.try_push(inputs);
 }
 
@@ -7528,6 +7557,8 @@ simaai::neat::TensorList Model::Runner::run(const std::vector<cv::Mat>& inputs, 
 
 simaai::neat::TensorList Model::Runner::run(const simaai::neat::TensorList& inputs,
                                             int timeout_ms) {
+  require_runner_tensor_count(tensor_count_checked_, ingress_names_, inputs.size(),
+                              "Model::Runner::run");
   return run_.run(inputs, timeout_ms);
 }
 
@@ -7586,9 +7617,9 @@ Model::Runner Model::build(const Model::RouteOptions& opt,
         tensor_mode && i < ingress_contracts.size() ? &ingress_contracts[i] : nullptr;
     Tensor dummy = make_dummy_tensor(src_opt, contract);
     if (src_opt.memory_policy == InputMemoryPolicy::Ev74) {
-      dummy = dummy.to({DeviceType::SIMA_CVU, 0});
+      dummy = dummy.to({DeviceType::DSP, 0});
     } else if (src_opt.memory_policy == InputMemoryPolicy::Dms0) {
-      dummy = dummy.to({DeviceType::SIMA_MLA, 0});
+      dummy = dummy.to({DeviceType::MLA, 0});
     }
     dummy_inputs.push_back(std::move(dummy));
   }
@@ -7607,8 +7638,8 @@ Model::Runner Model::build(const Model::RouteOptions& opt,
   if (use_input_route_processor) {
     internal::ModelAccess::configure_session_input_route(p, *this, build_opt);
   }
-  const RunOptions effective_run_opt =
-      run_options_for_model_public_boundary(impl_->preprocess_plan, run_opt);
+  const RunOptions effective_run_opt = run_options_for_model_public_boundary(
+      impl_->preprocess_plan, run_opt, build_opt.output.placement);
   Run run = p.build(dummy_inputs, effective_run_opt);
   const auto ingress_names = ingress_names_from_contracts(ingress_contracts);
   if (tensor_mode) {
@@ -7665,8 +7696,8 @@ Model::Runner Model::build_with_model_options(const simaai::neat::TensorList& in
   if (use_input_route_processor) {
     internal::ModelAccess::configure_session_input_route(p, *this, build_opt);
   }
-  const RunOptions effective_run_opt =
-      run_options_for_model_public_boundary(impl_->preprocess_plan, run_opt);
+  const RunOptions effective_run_opt = run_options_for_model_public_boundary(
+      impl_->preprocess_plan, run_opt, build_opt.output.placement);
   Run run = p.build(inputs, effective_run_opt);
   const auto ingress_names = ingress_names_from_contracts(ingress_contracts);
   if (!tensor_mode) {
@@ -7720,10 +7751,15 @@ Model::Runner Model::build(const simaai::neat::Sample& inputs, const Model::Rout
   if (use_input_route_processor) {
     internal::ModelAccess::configure_session_input_route(p, *this, build_opt);
   }
-  const RunOptions effective_run_opt =
-      run_options_for_model_public_boundary(impl_->preprocess_plan, run_opt);
+  const RunOptions effective_run_opt = run_options_for_model_public_boundary(
+      impl_->preprocess_plan, run_opt, build_opt.output.placement);
   Run run = p.build(inputs, effective_run_opt);
-  return Runner(std::move(run), ingress_names);
+  Runner runner(std::move(run), ingress_names);
+  if (tensor_mode) {
+    // The Run checks each cv::Mat against its own ingress; only the TensorList count is added.
+    internal::ModelAccess::check_tensor_count(runner);
+  }
+  return runner;
 }
 
 #if defined(SIMA_WITH_OPENCV)
@@ -7780,8 +7816,8 @@ Model::Runner Model::build(const std::vector<cv::Mat>& inputs, const Model::Rout
                                     &info, false, false);
   Graph p(route_options_from_model_route_options(build_opt, &impl_->options));
   add_nodes_to_graph(p, std::move(nodes));
-  const RunOptions effective_run_opt =
-      run_options_for_model_public_boundary(impl_->preprocess_plan, run_opt);
+  const RunOptions effective_run_opt = run_options_for_model_public_boundary(
+      impl_->preprocess_plan, run_opt, build_opt.output.placement);
   Run run = p.build(inputs, effective_run_opt);
   return Runner(std::move(run));
 }
@@ -8040,7 +8076,7 @@ Tensor materialize_dense_ingress_tail(Tensor tensor, const std::size_t required_
       }
       std::memset(bytes + logical_bytes, 0, required_storage_bytes - logical_bytes);
     }
-    if (tensor.device.type == DeviceType::SIMA_MLA || tensor.device.type == DeviceType::SIMA_CVU) {
+    if (tensor.device.type == DeviceType::MLA || tensor.device.type == DeviceType::DSP) {
       carrier = pipeline_internal::transfer_to_device(carrier, tensor.device, nullptr);
     }
   }
@@ -8140,6 +8176,10 @@ Run& ModelAccess::run(Model::Runner& runner) {
 
 const Run& ModelAccess::run(const Model::Runner& runner) {
   return runner.run_;
+}
+
+void ModelAccess::check_tensor_count(Model::Runner& runner) {
+  runner.tensor_count_checked_ = true;
 }
 
 Model::Runner ModelAccess::build_benchmark_runner(Model& model, const TensorList& inputs,
@@ -8810,6 +8850,7 @@ Graph ModelAccess::build_graph_fragment(const Model& model, Model::RouteOptions 
   provenance.model_route.prepared_runner = opt.prepared_runner;
   provenance.model_route.async_queue_depth = opt.async_queue_depth;
   provenance.model_route.expose_all_outputs = opt.expose_all_outputs;
+  provenance.model_route.output = opt.output;
   graph.attach_fragment_boundary_hints_(0, range_end, std::move(fragment_hints),
                                         std::move(provenance));
 

@@ -1,4 +1,5 @@
 #include "nodes/sima/H264DecodeSima.h"
+#include "nodes/sima/internal/DecoderNextElement.h"
 
 #include "gst/GstHelpers.h"
 #include <memory>
@@ -24,6 +25,7 @@ std::string H264Decode::backend_fragment(int node_index) const {
   const std::string cap = "n" + std::to_string(node_index) + "_raw_caps";
   require_tensordecoder("H264Decode::backend_fragment");
   const char* element = "neatdecoder";
+  const auto next_element = internal::decoder_next_element_wire_name(next_element_);
 
   if (raw_output_) {
     std::ostringstream ss;
@@ -39,8 +41,8 @@ std::string H264Decode::backend_fragment(int node_index) const {
         ss << " dec-fmt=" << dec_fmt;
       }
     }
-    if (!next_element_.empty()) {
-      ss << " next-element=" << next_element_;
+    if (!next_element.empty()) {
+      ss << " next-element=" << next_element;
     }
     if (dec_width_ > 0)
       ss << " dec-width=" << dec_width_;
@@ -61,8 +63,8 @@ std::string H264Decode::backend_fragment(int node_index) const {
   if (!decoder_name_.empty()) {
     ss << " op-buff-name=" << decoder_name_;
   }
-  if (!next_element_.empty()) {
-    ss << " next-element=" << next_element_;
+  if (!next_element.empty()) {
+    ss << " next-element=" << next_element;
   }
   if (dec_width_ > 0)
     ss << " dec-width=" << dec_width_;

@@ -9,6 +9,20 @@ sidebar_position: 3
 
 ## 0.7.0 {#v070}
 
+### Несумісні зміни {#v070-breaking}
+
+- C++ ABI Neat Library тепер має версію 8 (`libsima_neat.so.8`). До `UsbCameraInputOptions`, `UsbCameraInfo`, `PreprocOptions`, `ColorConvertOptions` і `SimaEncodeOptions` додано поля, а `usb_camera_info()` повертає більшу структуру `UsbCameraInfo` за значенням, тому це стосується й застосунків C++, які використовують лише камери MJPEG. Перезберіть застосунки C++, плагіни та прив’язки Python з відповідними заголовками й пакетами середовища виконання; змінювати вихідний код не потрібно. Не використовуйте повторно двійкові файли ABI 7 (0.6.2) і не додавайте символьні посилання для сумісності.
+- `SimaBEVPool` завжди публікує щільний тензор NHWC `[1,nX,nY,nZ*C]`, який модель BEV приймає безпосередньо як вхід. `SimaBEVPoolOptions::output_storage` і `pyneat.SimaBEVPoolOptions.output_storage` вилучено разом із виходом NCHW, який вони вибирали; якщо потрібен NCHW, транспонуйте bev самостійно. Зводьте канали bev за віссю 3, наприклад `SimaArgMaxOptions::axis = 3`. Розміщення `SimaBEVPoolOptions` у пам’яті змінюється в ABI 8 (`libsima_neat.so.8`): перезберіть застосунки C++, плагіни та прив’язки Python з відповідними заголовками.
+- C++ ABI Neat Library тепер має версію 8 (`libsima_neat.so.8`). До `OutputOptions` і `Model::RouteOptions` додано поля. Перезберіть застосунки C++, плагіни та прив’язки Python з відповідними заголовками й пакетами середовища виконання.
+
+### Розміщення виходів {#v070-output-placement}
+
+- Щоб виділити вихідний тензор у пам’яті, доступній DSP (CMA на Modalix), задайте `OutputOptions::placement` значення `OutputPlacement::DSP`. Параметр `Model::RouteOptions::output` також керує буферизацією, відкиданням кадрів і синхронізацією з годинником.
+
+### USB-камери {#v070-usb-cameras}
+
+- `UsbCameraInput` захоплює нестиснені режими YUYV. Задайте `UsbCameraInputOptions::format` значення `UsbCameraFormat::YUYV`; `usb_camera_info()` перевіряє точний режим і повертає матрицю кольорів, діапазон і колориметрію камери. Передайте їх у `PreprocOptions::input_color`, щоб запускати модель на кадрах, і в `ColorConvertOptions::input_colorimetry`, щоб перетворювати їх на NV12 для H.264. `SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` забороняє будь-яке перетворення на CPU перед кодувальником. Типовим форматом лишається MJPEG. Див. [Використання USB-камери](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv).
+
 ### Застарілі API {#v070-deprecations}
 
 - Поле `RunAdvancedOptions::prepare_output_cpu_visible` у C++ і PyNeat застаріло. Його вилучать у версії 1.0. Залишайте це поле без налаштування. Core забезпечує видимість даних для CPU під час відображення вихідних тензорів у пам’ять.
@@ -99,7 +113,7 @@ sidebar_position: 3
 
 | Випуск | ABI C++ | Сумісна версія Palette SDK | Примітки |
 | --- | --- | --- | --- |
-| 0.7.0 | — | — | У розробці. |
+| 0.7.0 | 8 | — | У розробці. |
 | 0.6.2 | 7 | 3.0.0.2 | [Neat Library 0.6.2](https://github.com/sima-neat/core/releases/tag/v0.6.2) |
 | 0.6.1 | 6 | 3.0.0.1 | [Neat Library 0.6.1](https://github.com/sima-neat/core/releases/tag/v0.6.1) |
 | 0.6.0 | 6 | 3.0.0.0 | [Neat Library 0.6.0](https://github.com/sima-neat/core/releases/tag/v0.6.0) |

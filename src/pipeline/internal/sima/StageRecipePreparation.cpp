@@ -8,6 +8,7 @@
 #include <simaai/scheduler/client/frame_layout.h>
 
 #include "model/internal/ModelPack.h"
+#include "pipeline/FormatSpec.h"
 #include "pipeline/internal/SimaaiGstCompat.h"
 #include "pipeline/internal/EnvUtil.h"
 #include "pipeline/internal/sima/InternalEdgeContractResolver.h"
@@ -538,15 +539,28 @@ bool build_publish_contract_from_manifest_stage_local(const StageStaticSpec& sta
                                 : logical.byte_offset;
       if (binding == stage.frame_layout->outputs.end() ||
           binding->span.allocation_index >= out->physical_outputs.size() ||
-          logical.byte_offset < 0 || std::uint64_t(relative) > binding->span.size_bytes ||
-          logical.size_bytes > binding->span.size_bytes - std::uint64_t(relative)) {
+          logical.byte_offset < 0) {
+        if (error_message)
+          *error_message = "publication view has no valid physical binding";
+        return false;
+      }
+      const auto& allocation = out->physical_outputs[binding->span.allocation_index];
+      const bool mla_batch_view =
+          stage.mla_program && logical.publication_relation == PublicationViewRelation::BatchSlices;
+      // Scheduler checks the batch's strided span against the actual MLA writes.
+      const auto capacity =
+          mla_batch_view
+              ? allocation.size_bytes - std::min(allocation.size_bytes, binding->span.byte_offset)
+              : binding->span.size_bytes;
+      if (std::uint64_t(relative) > capacity ||
+          logical.size_bytes > capacity - std::uint64_t(relative)) {
         if (error_message)
           *error_message = "publication view exceeds its final physical binding";
         return false;
       }
       output.physical_index = static_cast<int>(binding->span.allocation_index);
       output.memory_index = static_cast<int>(binding->span.allocation_index);
-      output.segment_name = out->physical_outputs[binding->span.allocation_index].segment_name;
+      output.segment_name = allocation.segment_name;
       output.byte_offset = static_cast<std::int64_t>(binding->span.byte_offset) + relative;
     }
     output.shape = logical.shape;
@@ -1969,8 +1983,10 @@ apply_kernel_publication_views(const StageStaticSpec& stage,
   GstCaps* sink = nullptr;
   if (image) {
     sink = gst_caps_new_empty_simple("video/x-raw");
-    if (!payload.input_img_type.empty())
-      gst_caps_set_simple(sink, "format", G_TYPE_STRING, payload.input_img_type.c_str(), nullptr);
+    if (!payload.input_img_type.empty()) {
+      const auto format = normalize_caps_format_for_media("video/x-raw", payload.input_img_type);
+      gst_caps_set_simple(sink, "format", G_TYPE_STRING, format.c_str(), nullptr);
+    }
   } else if (producer_caps) {
     // One logical input can read multiple MLA sample views in a tensor-set.
     sink = gst_caps_copy(producer_caps);
@@ -2008,6 +2024,8 @@ apply_kernel_publication_views(const StageStaticSpec& stage,
       color.matrix = payload.image_transform->color.matrix == ImageColorMatrix::Bt601
                          ? GST_VIDEO_COLOR_MATRIX_BT601
                          : GST_VIDEO_COLOR_MATRIX_BT709;
+      if (!payload.image_transform->colorimetry.empty())
+        gst_video_colorimetry_from_string(&color, payload.image_transform->colorimetry.c_str());
       gchar* name = gst_video_colorimetry_to_string(&color);
       if (name) {
         gst_caps_set_simple(source, "colorimetry", G_TYPE_STRING, name, nullptr);
