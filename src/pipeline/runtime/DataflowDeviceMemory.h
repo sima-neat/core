@@ -145,13 +145,14 @@ void enforce_transferable(std::span<const Tensor> item, const char* where);
 // (OutputMemory::Owned; of a tensor wrapped by its descriptor, read through one map of the pushed
 // storage for the copy). The leaf is labelled as a GStreamer Run labels a pulled DMA-BUF tensor
 // (Tensor::device CPU); the placement is its storage's. `tensors` (empty) lends its buffer to the
-// Sample's list.
+// Sample's list. pulled_tensors' `frame_duration_ns`: the media duration of a row that does not
+// know its own (codec::core_media).
 Sample pulled_sample(const DataflowInputBinding& binding,
                      const pipeline_internal::StreamNames& streams, bool owned, df::Message message,
                      TensorList tensors);
 void pulled_tensors(const DataflowInputBinding& binding,
                     const pipeline_internal::StreamNames& streams, bool owned, df::Message message,
-                    TensorList& out);
+                    TensorList& out, std::int64_t frame_duration_ns = -1);
 
 // A camera decoder's NV12 frame (`frame`, DataflowRoutePlan.h's layout), pulled as GStreamer's
 // Run hands a decoded frame (media experiment E0): one UInt8 tensor [height, width], its Y plane

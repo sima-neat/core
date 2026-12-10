@@ -1278,11 +1278,12 @@ private:
       sample->dts_ns = -1;
       sample->duration_ns = dataflow_camera_frame_duration(camera);
     } else if (fetched.routed) {
-      dataflow_device::pulled_tensors(camera.binding, streams_, owned, std::move(message), *list);
+      dataflow_device::pulled_tensors(camera.binding, streams_, owned, std::move(message), *list,
+                                      dataflow_camera_frame_duration(camera));
     } else {
       auto envelope = std::make_shared<TensorEnvelope>();
       codec::core_stamp(message.stamp(), streams_, envelope->stamp);
-      codec::core_media(row, envelope->media);
+      codec::core_media(row, envelope->media, dataflow_camera_frame_duration(camera));
       list->clear();
       Tensor& frame = list->emplace_back();
       dataflow_device::pulled_camera_frame(camera.frame, owned, message, frame);

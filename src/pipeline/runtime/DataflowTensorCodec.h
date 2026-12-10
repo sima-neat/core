@@ -107,16 +107,18 @@ static inline void core_stamp(const df::Stamp& in, const pipeline_internal::Stre
 }
 
 // Core's media facts of a pulled message (Tensor::metadata): from its media row, when its port
-// carries one (a camera's frames and what a model computes from them); empty otherwise.
-static inline void core_media(const df::MediaRow* row,
-                              std::optional<TensorMetadata::Media>& out) noexcept {
+// carries one (a camera's frames and what a model computes from them); empty otherwise. A row whose
+// own duration is unknown (-1) takes `frame_duration_ns`: a camera's frame duration from its rate
+// (dataflow_camera_frame_duration), the duration its Sample form gives.
+static inline void core_media(const df::MediaRow* row, std::optional<TensorMetadata::Media>& out,
+                              std::int64_t frame_duration_ns = -1) noexcept {
   if (row == nullptr) {
     return;
   }
   TensorMetadata::Media& m = out.emplace();
   m.pts_ns = row->pts;
   m.dts_ns = row->dts;
-  m.duration_ns = row->duration;
+  m.duration_ns = row->duration >= 0 ? row->duration : frame_duration_ns;
   m.wall_ns = row->wall;
   switch (row->codec) {
   case df::MediaRow::Codec::H264:

@@ -787,10 +787,10 @@ Sample pulled_sample(const DataflowInputBinding& binding,
 
 void pulled_tensors(const DataflowInputBinding& binding,
                     const pipeline_internal::StreamNames& streams, bool owned, df::Message message,
-                    TensorList& out) {
+                    TensorList& out, std::int64_t frame_duration_ns) {
   auto envelope = std::make_shared<TensorEnvelope>();
   codec::core_stamp(message.stamp(), streams, envelope->stamp, binding.frame_id_in_user);
-  codec::core_media(message.media(), envelope->media);
+  codec::core_media(message.media(), envelope->media, frame_duration_ns);
   std::int64_t offset = 0;
   std::shared_ptr<TensorBuffer> storage = leaf_storage(owned, message, offset);
   out.clear();

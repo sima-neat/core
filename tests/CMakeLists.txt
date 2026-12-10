@@ -790,6 +790,15 @@ if (SIMANEAT_DATAFLOW_LINKED AND TARGET NeatDataflow::test_support AND
   set_property(TEST unit_dataflow_camera_open_test APPEND PROPERTY LABELS "unit;dataflow")
 endif()
 
+# unit_tensor_metadata_test's Dataflow row (the pull helper's media duration) needs the runtime's
+# headers; the test links nothing more.
+if (SIMANEAT_DATAFLOW_LINKED AND TARGET unit_tensor_metadata_test)
+  target_compile_definitions(unit_tensor_metadata_test PRIVATE SIMANEAT_WITH_DATAFLOW=1
+    $<TARGET_PROPERTY:NeatDataflow::dataflow,INTERFACE_COMPILE_DEFINITIONS>)
+  target_include_directories(unit_tensor_metadata_test SYSTEM PRIVATE
+    $<TARGET_PROPERTY:NeatDataflow::dataflow,INTERFACE_INCLUDE_DIRECTORIES>)
+endif()
+
 # A process on the Dataflow backend never starts GStreamer and makes no GStreamer object
 # (support/gstreamer_footprint.h). Its model scenarios run where --model=<package> is given.
 if (SIMANEAT_DATAFLOW_LINKED AND

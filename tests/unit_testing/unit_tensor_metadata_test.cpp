@@ -4,6 +4,9 @@
 #include "pipeline/Tensor.h"
 #include "pipeline/internal/SampleProjection.h"
 #include "test_main.h"
+#if defined(SIMANEAT_WITH_DATAFLOW)
+#include "pipeline/runtime/DataflowTensorCodec.h"
+#endif
 
 #include <memory>
 #include <optional>
@@ -157,4 +160,33 @@ RUN_TEST("unit_tensor_metadata_test", ([] {
              require(same_stamp(md.stamp, camera_stamp()) && !md.media.has_value(),
                      "GStreamer projection: stamp, empty media");
            }
+
+#if defined(SIMANEAT_WITH_DATAFLOW)
+           { // The Dataflow pull's helper: a row without its own duration takes the camera's frame
+             // duration (the one its Sample form gives); a row's own duration is kept; no row, no
+             // media.
+             namespace df = ::simaai::dataflow;
+             using simaai::neat::runtime::dataflow_codec::core_media;
+             constexpr std::int64_t kFrame = 33'333'333;
+             df::MediaRow row;
+             row.pts = 66'666'666;
+             row.codec = df::MediaRow::Codec::H264;
+             row.flags = df::MediaRow::kKeyframe;
+             std::optional<TensorMetadata::Media> m;
+             core_media(&row, m, kFrame);
+             require(m && m->duration_ns == kFrame && m->pts_ns == 66'666'666 && m->keyframe &&
+                         m->codec == EncodedSpec::Codec::H264,
+                     "row without a duration: the camera's frame duration");
+             m.reset();
+             core_media(&row, m);
+             require(m && m->duration_ns == -1, "row without a duration, no rate: unknown");
+             row.duration = 40'000'000;
+             m.reset();
+             core_media(&row, m, kFrame);
+             require(m && m->duration_ns == 40'000'000, "row with a duration: its own");
+             m.reset();
+             core_media(nullptr, m, kFrame);
+             require(!m.has_value(), "no row: no media");
+           }
+#endif
          }));
