@@ -12,16 +12,16 @@
 #include "pipeline/runtime/DataflowModelRoute.h"
 
 #include <chrono>
-#include <optional>
-#include <vector>
-#include <system_error>
-#include <thread>
-#include <semaphore>
 #include <exception>
 #include <numeric>
+#include <optional>
+#include <semaphore>
 #include <string>
+#include <system_error>
+#include <thread>
 #include <utility>
 #include <variant>
+#include <vector>
 
 #include "dataflow/soc/decode_op.h"
 

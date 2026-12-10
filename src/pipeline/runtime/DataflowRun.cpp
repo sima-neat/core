@@ -65,17 +65,18 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <exception>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <variant>
-#include <system_error>
-#include <thread>
 #include <vector>
 
 #if defined(SIMA_WITH_OPENCV)
@@ -262,28 +263,23 @@ public:
       // read from the component that feeds it.
       // Each camera's events reach Run::poll_source_event under the label GStreamer's start gives
       // its source, from the plan the exports draw (compiled before the cameras open).
-      camera_of_.assign(config_.outputs.size(), 0U);
       const ExecutionGraphPlan* plan = core_.graph_export_plan_.get();
       std::vector<std::uint32_t> streams;
       std::vector<std::function<void(const df::media::RtspSource::Event&)>> on_events;
-      for (std::size_t k = 0; k < config_.cameras.size(); ++k) {
-        const DataflowCameraComponentConfig& component = *config_.cameras[k];
+      for (const auto& component : config_.cameras) {
         auto end = std::make_shared<DataflowCameraEnd>();
         if (plan) {
-          end->label = dataflow_camera_source_label(*plan, component.chains.front().source_vertex);
+          end->label = dataflow_camera_source_label(*plan, component->chains.front().source_vertex);
         }
         camera_ends_.push_back(end);
         on_events.push_back(dataflow_camera_on_event(core_.source_events, std::move(end)));
-        streams.push_back(streams_.intern(component.chains.front().stream_name));
-        for (const std::size_t o : component.outputs) {
-          camera_of_[o] = k;
-        }
+        streams.push_back(streams_.intern(component->chains.front().stream_name));
       }
       cameras_ = start_dataflow_cameras(config_, streams, std::move(on_events));
-      camera_fetch_.assign(config_.outputs.size(), {});
-      for (const std::unique_ptr<DataflowCameraRun>& camera : cameras_) {
-        for (const DataflowCameraRun::Fetched& f : camera->fetches) {
-          camera_fetch_[f.output] = f;
+      camera_of_.assign(config_.outputs.size(), {});
+      for (std::size_t k = 0; k < cameras_.size(); ++k) {
+        for (const DataflowCameraRun::Fetched& f : cameras_[k]->fetches) {
+          camera_of_[f.output] = {k, f.fetch, f.routed};
         }
       }
       camera_ended_ = std::make_unique<std::atomic<bool>[]>(cameras_.size());
@@ -599,11 +595,18 @@ public:
       }
     };
     std::vector<std::thread> stopping;
+    try {
+      stopping.reserve(cameras_.size());
+    } catch (const std::bad_alloc&) {
+      // emplace_back below may then grow the vector; its failure is caught there
+    }
     for (std::size_t k = 1; k < cameras_.size(); ++k) {
       try {
         stopping.emplace_back([&stop_camera, &camera = *cameras_[k]] { stop_camera(camera); });
-      } catch (const std::system_error&) {
-        stop_camera(*cameras_[k]); // no thread to be had: this one in turn
+      } catch (const std::exception&) {
+        // No thread (or no room for one) to be had: this one in turn. Nothing leaves this loop
+        // by an exception, so every started thread is joined below.
+        stop_camera(*cameras_[k]);
       }
     }
     if (!cameras_.empty()) {
@@ -1140,22 +1143,22 @@ private:
     if (stopped_.load(std::memory_order_acquire)) {
       const PullStatus status = closed(o, where(), err);
       if (status == PullStatus::Closed && err &&
-          camera_ended_[camera_of_[o]].load(std::memory_order_acquire)) {
-        // A pull after its camera's end: that end's answer again (its own end record), as
-        // GStreamer's Run gives it. An Output of a camera that had not ended says what a pull of a
-        // stopped Run says.
-        const DataflowCameraRun& camera = *cameras_[camera_of_[o]];
+          camera_ended_[camera_of_[o].camera].load(std::memory_order_acquire)) {
+        // A pull after its camera's end: that end's answer again, from its own component's end
+        // record, as GStreamer's Run gives it. An Output of a camera that had not ended says what
+        // a pull of a stopped Run says.
+        const std::size_t k = camera_of_[o].camera;
         PullError answer;
-        if (dataflow_camera_end(*camera_ends_[camera_of_[o]], camera.frame.width,
-                                camera.frame.height, where(), answer) == PullStatus::Closed) {
+        if (dataflow_camera_end(*camera_ends_[k], cameras_[k]->frame.width,
+                                cameras_[k]->frame.height, where(), answer) == PullStatus::Closed) {
           *err = std::move(answer);
         }
       }
       return status;
     }
-    const std::size_t k = camera_of_[o];
+    const CameraOutput& fetched = camera_of_[o];
+    const std::size_t k = fetched.camera;
     DataflowCameraRun& camera = *cameras_[k];
-    const DataflowCameraRun::Fetched& fetched = camera_fetch_[o];
     Taken taken;
     taken.wait_start_ns = dataflow_now_ns();
     df::Result<df::Message> pulled = camera.session->pull(df::FetchRef{df::OperatorRef<df::Fetch> {
@@ -1278,12 +1281,17 @@ private:
   }
 
   std::vector<std::unique_ptr<DataflowCameraRun>> cameras_; ///< one per component (one Session)
-  std::vector<std::size_t> camera_of_;                      ///< per Output: its component
+  /// Per Output, found once at the start: its component, that component's Fetch for it, and
+  /// whether the Fetch takes the Model route's results (DataflowCameraRun::fetches).
+  struct CameraOutput {
+    std::size_t camera = 0;
+    std::uint32_t fetch = 0;
+    bool routed = false;
+  };
+  std::vector<CameraOutput> camera_of_;
   std::atomic<std::uint64_t> lost_units_{0};
   /// Per component: what its camera's source said of its end (dataflow_camera_on_event).
   std::vector<std::shared_ptr<DataflowCameraEnd>> camera_ends_;
-  /// Per Output: its component's Fetch (DataflowCameraRun::fetches), found once at the start.
-  std::vector<DataflowCameraRun::Fetched> camera_fetch_;
   std::unique_ptr<std::atomic<bool>[]> camera_ended_; ///< per component: a pull found it ended
   std::atomic<std::size_t> cameras_ended_{0};         ///< how many have
 #endif

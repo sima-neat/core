@@ -48,14 +48,6 @@ struct DataflowCameraRun {
     bool routed = false;
   };
   std::vector<Fetched> fetches;
-  [[nodiscard]] const Fetched& fetched(std::size_t output) const {
-    for (const Fetched& f : fetches) {
-      if (f.output == output) {
-        return f;
-      }
-    }
-    return fetches.front();
-  }
   std::uint32_t source = 0;  ///< RtspSource's operator index (its report row)
   std::uint32_t decoder = 0; ///< DecodeOp's operator index (its source port's report row)
   /// What a pulled message is: the model route's output (`binding.pulled`), or the decoder's frame.
