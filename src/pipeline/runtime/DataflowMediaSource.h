@@ -327,12 +327,13 @@ PullStatus dataflow_camera_end(DataflowCameraEnd& end, std::uint32_t width, std:
 
 // Whether a camera Output's first end answer (`end`, from dataflow_camera_end) stops its Run:
 // Run::running() as GStreamer's, by the Run's shape (`graph_run`, DataflowRunConfig::graph_run).
-// A plain linear Run (one pipeline segment, its one default Output) stops at a Closed answer,
-// io.source_ended or a lost camera's io.rtsp_connection_failed alike: GStreamer's source sends its
-// end of stream in both cases, its InputStream ends (InputStream::running) and RunCore::pull stops
-// the Run. A graph Run (named Outputs, several cameras) never stops at an Output's end, as
-// GStreamer's graph path stops only at an error or close() (RunCore::graph_pipeline_completed). An
-// Error answer (a resized or not carried camera) stops neither.
+// A plain linear Run (one pipeline segment, its one default Output) stops at any end answer: a
+// Closed one, io.source_ended or a lost camera's io.rtsp_connection_failed alike (GStreamer's source
+// sends its end of stream in both cases, its InputStream ends (InputStream::running) and
+// RunCore::pull stops the Run), and an Error one, a resized or not carried camera (GStreamer's
+// InputStream stops at an error). A graph Run (named Outputs, several cameras) never stops at an
+// Output's end: a camera whose stream stops being carried ends only itself (decided), and
+// GStreamer's graph path never stops at a source's end (RunCore::graph_pipeline_completed).
 bool dataflow_camera_end_stops_run(bool graph_run, PullStatus end);
 
 // What a camera Run's pull returns for a runtime Error, and with PullStatus::Error its PullError

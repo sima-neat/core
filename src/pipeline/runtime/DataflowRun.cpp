@@ -1225,8 +1225,8 @@ private:
         PullError answer;
         const PullStatus end = output_end(fetched, where(), answer);
         // Run::running() as GStreamer's, by the Run's shape (dataflow_camera_end_stops_run): a
-        // plain linear Run stops itself at its Output's Closed end answer, a graph Run never at an
-        // Output's end (its other Outputs drain on their own, a Model route's results may still be
+        // plain linear Run stops itself at its Output's end answer (Closed or Error), a graph Run
+        // never at an Output's end (its other Outputs drain on their own, a Model route's results may still be
         // coming, the other components go on). Either way this Output's later pulls repeat its
         // answer.
         const bool first = !output_ended_[o].exchange(true, std::memory_order_acq_rel);
@@ -1235,8 +1235,13 @@ private:
           if (err) {
             *err = answer;
           }
-          std::lock_guard<std::mutex> lock(error_mu_);
-          last_error_ = std::move(answer);
+          {
+            std::lock_guard<std::mutex> lock(error_mu_);
+            last_error_ = std::move(answer);
+          }
+          if (last && !stopped_.load(std::memory_order_acquire)) {
+            core_.stop();
+          }
           return PullStatus::Error;
         }
         if (last) {

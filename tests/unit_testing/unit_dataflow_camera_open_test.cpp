@@ -61,9 +61,9 @@
 //                io.rtsp_connection_failed "RTSP source <label>: <its text>"
 //   running rule Run::running() after an Output's first end answer, as GStreamer's by the Run's
 //                shape (dataflow_camera_end_stops_run): a plain linear Run (a lone camera, its
-//                default Output) stops at a Closed answer, io.source_ended or a lost camera's
-//                io.rtsp_connection_failed; a graph Run (one camera with two named Outputs, two
-//                cameras) never stops at an Output's end; an Error answer stops neither. Checked
+//                default Output) stops at any end answer: io.source_ended, a lost camera's
+//                io.rtsp_connection_failed, or an Error (resized, not carried); a graph Run (one
+//                camera with two named Outputs, two cameras) never stops at an Output's end. Checked
 //                with each end above (lost, exhausted reconnect, both BYEs, the camera ends); the
 //                shape (DataflowRunConfig::graph_run) is the board stage's
 //   export       the plan run_to_json and the run exports draw a camera Run's topology from names
@@ -992,8 +992,8 @@ RUN_TEST(
                                            m::fault_text(why)) != std::string::npos,
                   "camera ends: not carried: " + invalid.code + " " + invalid.message);
         }
-        running_rule("camera ends: resized", PullStatus::Error, false);
-        running_rule("camera ends: not carried", PullStatus::Error, false);
+        running_rule("camera ends: resized", PullStatus::Error, true);
+        running_rule("camera ends: not carried", PullStatus::Error, true);
         std::cout << "[OK] camera ends\n";
       }
       {

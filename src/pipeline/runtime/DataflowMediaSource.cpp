@@ -864,7 +864,7 @@ dataflow_camera_on_event(std::shared_ptr<pipeline_internal::SourceEvents> events
 }
 
 bool dataflow_camera_end_stops_run(bool graph_run, PullStatus end) {
-  return !graph_run && end == PullStatus::Closed;
+  return !graph_run && (end == PullStatus::Closed || end == PullStatus::Error);
 }
 
 DataflowCameraConfig::Codec dataflow_camera_codec(std::span<const DataflowCameraCodec> cameras,
