@@ -24,6 +24,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
@@ -32,6 +33,11 @@
 #include <utility>
 #include <string>
 #include <string_view>
+#include <system_error>
+
+#include <poll.h>
+#include <sys/eventfd.h>
+#include <unistd.h>
 
 namespace simaai::neat::runtime {
 
@@ -925,10 +931,11 @@ PullStatus dataflow_camera_end(DataflowCameraEnd& end, std::uint32_t width, std:
   return PullStatus::Closed;
 }
 
-media::RtspSession
-open_dataflow_camera(const DataflowCameraConfig& camera,
-                     std::chrono::steady_clock::time_point deadline, std::uint32_t stream,
-                     std::function<void(const media::RtspSource::Event&)> on_event) {
+simaai::dataflow::Result<media::RtspSession>
+try_open_dataflow_camera(const DataflowCameraConfig& camera,
+                         std::chrono::steady_clock::time_point deadline, std::uint32_t stream,
+                         std::function<void(const media::RtspSource::Event&)> on_event, int wake,
+                         std::chrono::steady_clock::time_point answer_by) {
   media::RtspSource::Options options;
   options.stream = simaai::dataflow::StreamId{stream};
   options.codec = camera.codec == DataflowCameraConfig::Codec::H265   ? MediaRow::Codec::H265
@@ -953,14 +960,30 @@ open_dataflow_camera(const DataflowCameraConfig& camera,
     }
   } wipe{options.url};
   options.url = camera.source->url();
-  simaai::dataflow::Result<media::RtspSession> opened = media::RtspSession::open(options, deadline);
+  return media::RtspSession::open(options, deadline, wake, answer_by);
+}
+
+media::RtspSession
+open_dataflow_camera(const DataflowCameraConfig& camera,
+                     std::chrono::steady_clock::time_point deadline, std::uint32_t stream,
+                     std::function<void(const media::RtspSource::Event&)> on_event) {
+  simaai::dataflow::Result<media::RtspSession> opened = try_open_dataflow_camera(
+      camera, deadline, stream, std::move(on_event), -1, simaai::dataflow::kNoDeadline);
   if (const simaai::dataflow::Error* error = simaai::dataflow::failure(opened)) {
-    // FailBuild and Retry alike: the build fails with today's error. Interim until K4, which
-    // turns Retry (a camera that does not answer) into the pending camera.
-    (void)dataflow_camera_build_next(camera, *error);
     throw_dataflow_camera_error(camera, *error);
   }
   return std::get<media::RtspSession>(std::move(opened));
+}
+
+DataflowCameraAttemptBounds
+dataflow_camera_attempt_bounds(const DataflowCameraConfig& camera,
+                               std::chrono::steady_clock::time_point at) {
+  if (camera.reconnect_interval_ms == 0U) {
+    return {at + kDataflowCameraOpenBudget, simaai::dataflow::kNoDeadline};
+  }
+  const auto interval = std::chrono::milliseconds(camera.reconnect_interval_ms);
+  return {at + std::min<std::chrono::steady_clock::duration>(interval, kDataflowCameraOpenBudget),
+          at + kDataflowCameraAnswerBy};
 }
 
 media::Next dataflow_camera_build_next(const DataflowCameraConfig& camera,
@@ -1326,6 +1349,261 @@ std::int64_t dataflow_encoded_unit_duration(const media::StreamDescription& d,
   // h264parse's duration: gst_util_uint64_scale (GST_SECOND, fps_den, fps_num), rounded down.
   return fps_num == 0U ? otherwise
                        : static_cast<std::int64_t>(1'000'000'000ULL * fps_den / fps_num);
+}
+
+bool dataflow_camera_goes_pending(const DataflowCameraConfig& camera,
+                                  const simaai::dataflow::Error& error) {
+  return camera.reconnect_interval_ms > 0U &&
+         dataflow_camera_build_next(camera, error) == media::Next::Retry;
+}
+
+// ---- the pending camera (DataflowPendingCamera) ------------------------------------------------
+
+namespace {
+
+// The NeatError the build throws, as a pull's error: its code, its message, its report.
+PullError pull_error_of(const NeatError& error) {
+  PullError out;
+  out.code = error.report().error_code.empty() ? error_codes::kRuntimeElementFailed
+                                               : error.report().error_code;
+  out.message = error.what();
+  out.report = error.report();
+  return out;
+}
+
+media::RtspSource::Event camera_event(media::RtspSource::Event::Kind kind,
+                                      const simaai::dataflow::Error* why) {
+  media::RtspSource::Event e;
+  e.kind = kind;
+  if (why) {
+    e.why = *why;
+  }
+  return e;
+}
+
+} // namespace
+
+DataflowPendingCamera::DataflowPendingCamera(const DataflowCameraConfig& camera,
+                                             std::uint32_t stream, OnEvent on_event, Plan plan,
+                                             const simaai::dataflow::Error& first,
+                                             std::chrono::steady_clock::time_point first_at)
+    : camera_(camera), stream_(stream), on_event_(std::move(on_event)), plan_(std::move(plan)),
+      attempts_left_(camera.reconnect_attempts),
+      next_at_(first_at + std::chrono::milliseconds(camera.reconnect_interval_ms)), last_(first) {
+  if (attempts_left_ == 0) {
+    // No attempt allowed: the camera is lost at once, as GStreamer's terminal first failure
+    // (RtspReconnect.cpp: no Reconnecting, Disconnected, the Outputs' Closed).
+    exhaust();
+    return;
+  }
+  wake_ = ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+  if (wake_ < 0) {
+    throw std::system_error(errno, std::generic_category(), "eventfd");
+  }
+  if (on_event_) {
+    on_event_(camera_event(media::RtspSource::Event::Kind::Reconnecting, &last_));
+  }
+  try {
+    thread_ = std::thread([this] { opener(); });
+  } catch (...) {
+    ::close(wake_);
+    wake_ = -1;
+    throw;
+  }
+}
+
+DataflowPendingCamera::~DataflowPendingCamera() {
+  close();
+  if (wake_ >= 0) {
+    ::close(wake_);
+  }
+}
+
+void DataflowPendingCamera::request_close() noexcept {
+  {
+    std::lock_guard<std::mutex> lock(mu_);
+    closing_ = true;
+    if (state_ == State::Pending || state_ == State::Planning) {
+      // A plan in progress finishes on the opener's thread; its pulls are answered as closed now.
+      state_ = State::Closed;
+    }
+  }
+  cv_.notify_all();
+  if (wake_ >= 0) {
+    const std::uint64_t one = 1;
+    // A full counter is still readable: the wake is never lost.
+    (void)!::write(wake_, &one, sizeof one);
+  }
+}
+
+void DataflowPendingCamera::close() noexcept {
+  request_close();
+  if (thread_.joinable()) {
+    thread_.join();
+  }
+}
+
+DataflowPendingCamera::State DataflowPendingCamera::wait(simaai::dataflow::Deadline deadline) {
+  std::unique_lock<std::mutex> lock(mu_);
+  const auto settled = [this] { return state_ != State::Pending && state_ != State::Planning; };
+  if (deadline == simaai::dataflow::kNoDeadline) {
+    cv_.wait(lock, settled);
+  } else {
+    (void)cv_.wait_until(lock, deadline, settled);
+  }
+  return state_;
+}
+
+DataflowCameraRun* DataflowPendingCamera::published() const noexcept {
+  return published_.load(std::memory_order_acquire);
+}
+
+std::shared_ptr<DataflowCameraRun> DataflowPendingCamera::run() const {
+  std::lock_guard<std::mutex> lock(mu_);
+  return run_;
+}
+
+std::optional<PullError> DataflowPendingCamera::failure() const {
+  std::lock_guard<std::mutex> lock(mu_);
+  return failure_;
+}
+
+bool DataflowPendingCamera::sleep_until(std::chrono::steady_clock::time_point at) const noexcept {
+  for (;;) {
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= at) {
+      return true;
+    }
+    const auto left = std::chrono::ceil<std::chrono::milliseconds>(at - now).count();
+    pollfd fd{wake_, POLLIN, 0};
+    const int n = ::poll(&fd, 1, static_cast<int>(std::min<long long>(left, 60'000)));
+    if (n > 0) {
+      return false; // woken: closing
+    }
+    if (n < 0 && errno != EINTR) {
+      return false;
+    }
+  }
+}
+
+void DataflowPendingCamera::exhaust() {
+  // The Disconnected first (it records the end the Outputs answer, dataflow_camera_end), then the
+  // state their pulls read.
+  if (on_event_) {
+    on_event_(camera_event(media::RtspSource::Event::Kind::Disconnected, &last_));
+  }
+  {
+    std::lock_guard<std::mutex> lock(mu_);
+    if (state_ == State::Pending) {
+      state_ = State::Exhausted;
+    }
+  }
+  cv_.notify_all();
+}
+
+void DataflowPendingCamera::fail(PullError failure) {
+  {
+    std::lock_guard<std::mutex> lock(mu_);
+    if (state_ == State::Pending || state_ == State::Planning) {
+      failure_ = std::move(failure);
+      state_ = State::Failed;
+    }
+  }
+  cv_.notify_all();
+}
+
+void DataflowPendingCamera::fail_with(const simaai::dataflow::Error& error) {
+  try {
+    throw_dataflow_camera_error(camera_, error);
+  } catch (const NeatError& e) {
+    fail(pull_error_of(e));
+  }
+}
+
+void DataflowPendingCamera::opener() noexcept {
+  try {
+    for (;;) {
+      if (attempts_left_ == 0) {
+        exhaust();
+        return;
+      }
+      if (!sleep_until(next_at_)) {
+        return; // close()
+      }
+      if (attempts_left_ > 0) {
+        --attempts_left_;
+      }
+      const auto at = std::chrono::steady_clock::now();
+      next_at_ = at + std::chrono::milliseconds(camera_.reconnect_interval_ms);
+      const DataflowCameraAttemptBounds bounds = dataflow_camera_attempt_bounds(camera_, at);
+      simaai::dataflow::Result<media::RtspSession> opened = try_open_dataflow_camera(
+          camera_, bounds.deadline, stream_, on_event_, wake_, bounds.answer_by);
+      if (const simaai::dataflow::Error* error = simaai::dataflow::failure(opened)) {
+        {
+          std::lock_guard<std::mutex> lock(mu_);
+          if (closing_) {
+            return;
+          }
+        }
+        switch (media::next_after(*error, media::When::Attempt, camera_.reconnect_explicit)) {
+        case media::Next::Retry:
+          last_ = *error;
+          continue;
+        case media::Next::EndSource:
+        case media::Next::FailRun:
+        case media::Next::FailBuild:
+          fail_with(*error);
+          return;
+        }
+        return;
+      }
+      {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (closing_) {
+          return; // the session closes (TEARDOWN) as it leaves
+        }
+        state_ = State::Planning;
+      }
+      std::shared_ptr<DataflowCameraRun> planned;
+      try {
+        planned = plan_(std::get<media::RtspSession>(std::move(opened)));
+      } catch (const NeatError& e) {
+        fail(pull_error_of(e));
+        return;
+      } catch (const std::exception& e) {
+        PullError failure;
+        failure.code = error_codes::kRuntimeElementFailed;
+        failure.message = pipeline_internal::error_util::decorate_error(failure.code, e.what());
+        fail(std::move(failure));
+        return;
+      }
+      bool running = false;
+      {
+        std::lock_guard<std::mutex> lock(mu_);
+        run_ = planned; // kept for the owner to stop, also when close() came during the plan
+        if (!closing_ && planned) {
+          published_.store(planned.get(), std::memory_order_release);
+          state_ = State::Running;
+          running = true;
+        }
+      }
+      cv_.notify_all();
+      if (running && on_event_) {
+        on_event_(camera_event(media::RtspSource::Event::Kind::Recovered, nullptr));
+      }
+      return;
+    }
+  } catch (...) {
+    // An allocation failure on the opener's thread: the camera's Outputs answer an error.
+    PullError failure;
+    failure.code = error_codes::kRuntimeElementFailed;
+    failure.message = pipeline_internal::error_util::decorate_error(
+        failure.code, "the pending camera's opener failed");
+    try {
+      fail(std::move(failure));
+    } catch (...) {
+    }
+  }
 }
 
 } // namespace simaai::neat::runtime

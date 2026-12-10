@@ -252,7 +252,18 @@ public:
     stream_options_.max_input_bytes = config_.run.advanced.max_input_bytes;
   }
 
-  ~DataflowRun() override = default;
+  ~DataflowRun() override {
+#if defined(SIMANEAT_DATAFLOW_CAMERA)
+    // A pending camera's opener reads config_ (its camera's options, its plan): joined first,
+    // also when the Run was never stopped.
+    for (const std::unique_ptr<DataflowPendingCamera>& pending : pending_) {
+      if (pending) {
+        pending->request_close();
+      }
+    }
+    pending_.clear();
+#endif
+  }
 
   // One port per public Input, and where each Output is read (outside the constructor, whose
   // body then cannot throw).
@@ -291,11 +302,17 @@ public:
       for (std::size_t i = 0; i < config_.inputs.size(); ++i) {
         ports_.push_back(std::make_unique<DataflowInputPort>(context, i));
       }
-      cameras_ = start_dataflow_cameras(config_, streams, std::move(on_events));
-      camera_of_.assign(config_.outputs.size(), {});
-      for (std::size_t k = 0; k < cameras_.size(); ++k) {
-        for (const DataflowCameraRun::Fetched& f : cameras_[k]->fetches) {
-          camera_of_[f.output] = {k, f.fetch, f.routed, f.camera, f.units};
+      // A camera that did not answer is pending (DataflowPendingCamera): its Outputs are known
+      // from the plan, its Fetches when the camera answers and its component is published. A
+      // component a pushed Input joins is a merge: never pending (start_dataflow_cameras).
+      std::vector<DataflowCameraComponent> components =
+          start_dataflow_cameras(config_, streams, std::move(on_events));
+      camera_of_.assign(config_.outputs.size(), 0U);
+      for (std::size_t k = 0; k < components.size(); ++k) {
+        cameras_.push_back(std::move(components[k].run));
+        pending_.push_back(std::move(components[k].pending));
+        for (const std::size_t o : config_.cameras[k]->outputs) {
+          camera_of_[o] = k;
         }
         if (const auto& merged = config_.cameras[k]->merge) {
           for (std::size_t j = 0; j < merged->pushed_inputs.size(); ++j) {
@@ -603,6 +620,25 @@ public:
     // stops the codec and gives its slots back. The same budget, waited twice, from one deadline
     // for the whole Run: the components stop together (a thread each beside the first), so N
     // cameras close within the bound of one.
+    // A pending camera's opener first: woken through its eventfd (an attempt in progress ends at
+    // once; a plan in progress finishes) and joined, all of them together; then a component it
+    // planned stops with the others.
+    for (const std::unique_ptr<DataflowPendingCamera>& pending : pending_) {
+      if (pending) {
+        pending->request_close();
+      }
+    }
+    std::vector<std::shared_ptr<DataflowCameraRun>> live;
+    for (std::size_t k = 0; k < cameras_.size(); ++k) {
+      if (pending_[k]) {
+        pending_[k]->close();
+        if (std::shared_ptr<DataflowCameraRun> planned = pending_[k]->run()) {
+          live.push_back(std::move(planned));
+        }
+      } else if (cameras_[k]) {
+        live.push_back(cameras_[k]);
+      }
+    }
     const auto first = std::chrono::steady_clock::now() + budget;
     const auto stop_camera = [first, budget](DataflowCameraRun& camera) {
       for (int round = 0; round < 2; ++round) {
@@ -621,21 +657,21 @@ public:
     };
     std::vector<std::thread> stopping;
     try {
-      stopping.reserve(cameras_.size());
+      stopping.reserve(live.size());
     } catch (const std::bad_alloc&) {
       // emplace_back below may then grow the vector; its failure is caught there
     }
-    for (std::size_t k = 1; k < cameras_.size(); ++k) {
+    for (std::size_t k = 1; k < live.size(); ++k) {
       try {
-        stopping.emplace_back([&stop_camera, &camera = *cameras_[k]] { stop_camera(camera); });
+        stopping.emplace_back([&stop_camera, &camera = *live[k]] { stop_camera(camera); });
       } catch (const std::exception&) {
         // No thread (or no room for one) to be had: this one in turn. Nothing leaves this loop
         // by an exception, so every started thread is joined below.
-        stop_camera(*cameras_[k]);
+        stop_camera(*live[k]);
       }
     }
-    if (!cameras_.empty()) {
-      stop_camera(*cameras_.front());
+    if (!live.empty()) {
+      stop_camera(*live.front());
     }
     for (std::thread& t : stopping) {
       t.join();
@@ -1147,11 +1183,12 @@ private:
     // merge's output link's accepted (scheduled); GStreamer's fused merge has no realtime row in
     // run_to_json, so they are here only.
     for (std::size_t k = 0; k < cameras_.size(); ++k) {
-      if (!cameras_[k]->session) {
+      const DataflowCameraRun* camera = camera_run(k); // a pending camera's once published
+      if (!camera || !camera->session) {
         continue;
       }
       std::string text;
-      cameras_[k]->session->report().to_text(text);
+      camera->session->report().to_text(text);
       std::string out = "[NEAT] Run::stop: camera component " + std::to_string(k) + "\n";
       for (std::size_t at = 0; at < text.size();) {
         const std::size_t end = std::min(text.find('\n', at), text.size());
@@ -1169,6 +1206,78 @@ private:
   // E0): the decoder's NV12 frame, or the route's tensors; the media row's presentation time as
   // pts_ns; the decoder's name as the stream. A message's latency is from its first packet's
   // arrival (Stamp::source_time) to the pull.
+  // Output `o`'s end answer (of its component `k`), from what its camera said (dataflow_camera_end): the server's end
+  // io.source_ended; a lost camera, or a pending one never come, Closed with
+  // io.rtsp_connection_failed and its source's label; a camera back at another size the
+  // mid-stream size error, as a size change within one session gives it; a stream that stopped
+  // being carried the invalid-stream error with its source's label; a pending camera that failed
+  // the error the build gives it today (DataflowPendingCamera::failure). An Output behind a merge
+  // that a pushed Input joins ends as GStreamer's: that Input makes the fused segment a pushed
+  // one, not a source's (nodes_are_source_like), whose completion carries no close detail, so its
+  // Output answers Closed runtime.pull "stream closed" whichever input ended last.
+  PullStatus output_end(std::size_t k, std::size_t o, const std::string& where,
+                        PullError& answer) const {
+    if (pending_[k]) {
+      if (std::optional<PullError> failure = pending_[k]->failure()) {
+        answer = std::move(*failure);
+        return PullStatus::Error;
+      }
+    }
+    const DataflowCameraRun* camera = camera_run(k);
+    const std::uint32_t chain = camera ? fetch_of(*camera, o).camera : 0U;
+    if (camera && chain == DataflowCameraRun::kMerged && !camera->pushed_feeds.empty()) {
+      answer = PullError{};
+      error_util::set_pull_error(&answer, error_codes::kRuntimePull, where + ": stream closed");
+      return PullStatus::Closed;
+    }
+    // The camera's codec (dataflow_camera_codec); a pending camera is never merged: its one chain's.
+    const DataflowCameraConfig::Codec codec =
+        camera ? dataflow_camera_codec(camera->cameras, chain, {})
+               : config_.cameras[k]->chains.front().codec;
+    return dataflow_camera_end(end_of(k, o, camera), camera ? camera->frame.width : 0U,
+                               camera ? camera->frame.height : 0U, codec, where,
+                               config_.graph_run, answer);
+  }
+
+  // Output `o`'s answer when its camera ended (output_end), and Run::running() as GStreamer's by
+  // the Run's shape (dataflow_camera_end_stops_run): a plain linear Run stops itself at its
+  // Output's first end answer (Closed or Error), a graph Run never at an Output's end (its other
+  // Outputs drain on their own, a Model route's results may still be coming, the other components
+  // go on). Either way this Output's later pulls repeat its answer; an Error is last_error().
+  PullStatus first_end_answer(std::size_t o, const std::string& where, PullError* err) {
+    PullError answer;
+    const PullStatus end = output_end(camera_of_[o], o, where, answer);
+    const bool first = !output_ended_[o].exchange(true, std::memory_order_acq_rel);
+    const bool last = first && dataflow_camera_end_stops_run(config_.graph_run, end);
+    if (end == PullStatus::Error) {
+      if (err) {
+        *err = answer;
+      }
+      {
+        std::lock_guard<std::mutex> lock(error_mu_);
+        last_error_ = std::move(answer);
+      }
+      if (last && !stopped_.load(std::memory_order_acquire)) {
+        core_.stop();
+      }
+      return PullStatus::Error;
+    }
+    if (last) {
+      const PullStatus status = closed(o, where, err);
+      if (status == PullStatus::Closed && err) {
+        *err = answer;
+      }
+      if (!stopped_.load(std::memory_order_acquire)) {
+        core_.stop();
+      }
+      return status;
+    }
+    if (err) {
+      *err = std::move(answer);
+    }
+    return PullStatus::Closed;
+  }
+
   PullStatus pull_camera(std::optional<std::string_view> output, int timeout_ms, PullError* err,
                          Sample* sample, TensorList* list) {
     clear_pull_error(err);
@@ -1187,7 +1296,7 @@ private:
         // own end record (end_of), as GStreamer's Run gives it. An Output that had not (its camera
         // ended or not) says what a pull of a stopped Run says.
         PullError answer;
-        const PullStatus end = output_end(camera_of_[o], where(), answer);
+        const PullStatus end = output_end(camera_of_[o], o, where(), answer);
         if (err) {
           *err = std::move(answer);
         }
@@ -1195,20 +1304,39 @@ private:
       }
       return status;
     }
-    const CameraOutput& fetched = camera_of_[o];
-    const std::size_t k = fetched.camera;
-    DataflowCameraRun& camera = *cameras_[k];
+    const std::size_t k = camera_of_[o];
+    const df::Deadline deadline = deadline_after(timeout_ms);
     Taken taken;
     taken.wait_start_ns = dataflow_now_ns();
+    if (pending_[k]) [[unlikely]] {
+      // A camera pending since the build (DataflowPendingCamera): the pull waits on its state up
+      // to its deadline, then takes the Fetch with the time left once the component is published.
+      switch (pending_[k]->wait(deadline)) {
+      case DataflowPendingCamera::State::Running:
+        break;
+      case DataflowPendingCamera::State::Pending:
+      case DataflowPendingCamera::State::Planning:
+        return timed_out(timeout_ms, where(), err);
+      case DataflowPendingCamera::State::Exhausted:
+      case DataflowPendingCamera::State::Failed:
+        // The camera never came (Closed, io.rtsp_connection_failed, as GStreamer's), or it came
+        // with a stream the build would have refused (the build's error): its Outputs' end.
+        return first_end_answer(o, where(), err);
+      case DataflowPendingCamera::State::Closed:
+        return closed(o, where(), err);
+      }
+    }
+    DataflowCameraRun& camera = *camera_run(k);
+    const DataflowCameraRun::Fetched& fetched = fetch_of(camera, o);
     df::Result<df::Message> pulled = camera.session->pull(df::FetchRef{df::OperatorRef<df::Fetch> {
                                                             fetched.fetch
                                                           }},
-                                                          deadline_after(timeout_ms));
+                                                          deadline);
     if (const df::Error* error = df::failure(pulled)) {
       PullError failed;
       switch (dataflow_camera_pull_failure(
           *error, camera.frame.width, camera.frame.height,
-          dataflow_camera_codec(camera.cameras, fetched.chain, *error), where(), failed)) {
+          dataflow_camera_codec(camera.cameras, fetched.camera, *error), where(), failed)) {
       case PullStatus::Timeout:
         return timed_out(timeout_ms, where(), err);
       case PullStatus::Closed: {
@@ -1217,47 +1345,8 @@ private:
         if (stopped_.load(std::memory_order_acquire)) {
           return closed(o, where(), err);
         }
-        // The camera's stream ended and every frame of this Output was pulled. Why, from what its
-        // own source said (dataflow_camera_end): the server's end io.source_ended; a lost camera
-        // Closed with io.rtsp_connection_failed and its source's label; a camera back at another
-        // size the mid-stream size error, as a size change within one session gives it; a stream
-        // that stopped being carried the invalid-stream error with its source's label.
-        PullError answer;
-        const PullStatus end = output_end(fetched, where(), answer);
-        // Run::running() as GStreamer's, by the Run's shape (dataflow_camera_end_stops_run): a
-        // plain linear Run stops itself at its Output's end answer (Closed or Error), a graph Run
-        // never at an Output's end (its other Outputs drain on their own, a Model route's results may still be
-        // coming, the other components go on). Either way this Output's later pulls repeat its
-        // answer.
-        const bool first = !output_ended_[o].exchange(true, std::memory_order_acq_rel);
-        const bool last = first && dataflow_camera_end_stops_run(config_.graph_run, end);
-        if (end == PullStatus::Error) {
-          if (err) {
-            *err = answer;
-          }
-          {
-            std::lock_guard<std::mutex> lock(error_mu_);
-            last_error_ = std::move(answer);
-          }
-          if (last && !stopped_.load(std::memory_order_acquire)) {
-            core_.stop();
-          }
-          return PullStatus::Error;
-        }
-        if (last) {
-          const PullStatus status = closed(o, where(), err);
-          if (status == PullStatus::Closed && err) {
-            *err = answer;
-          }
-          if (!stopped_.load(std::memory_order_acquire)) {
-            core_.stop();
-          }
-          return status;
-        }
-        if (err) {
-          *err = std::move(answer);
-        }
-        return PullStatus::Closed;
+        // The camera's stream ended and every frame of this Output was pulled.
+        return first_end_answer(o, where(), err);
       }
       default:
         break;
@@ -1374,18 +1463,27 @@ private:
         codec::pulled_envelope(message.stamp(), message.media(), streams_, camera.unit_duration_ns);
   }
 
-  std::vector<std::unique_ptr<DataflowCameraRun>> cameras_; ///< one per component (one Session)
-  /// Per Output, found once at the start: its component, that component's Fetch for it, and
-  /// whether the Fetch takes the Model route's results or the source's units
-  /// (DataflowCameraRun::fetches).
-  struct CameraOutput {
-    std::size_t camera = 0;
-    std::uint32_t fetch = 0;
-    bool routed = false;
-    std::uint32_t chain = 0; ///< the component's camera it takes, or DataflowCameraRun::kMerged
-    bool units = false;      ///< the Fetch takes the source's access units (encoded chain, tap)
-  };
-  std::vector<CameraOutput> camera_of_;
+  /// One per component (one Session): its Run, null for a camera pending at the build.
+  std::vector<std::shared_ptr<DataflowCameraRun>> cameras_;
+  /// One per component: its pending camera, null for a camera that answered at the build.
+  std::vector<std::unique_ptr<DataflowPendingCamera>> pending_;
+  /// Per Output: its component (DataflowCameraComponentConfig::outputs).
+  std::vector<std::size_t> camera_of_;
+
+  // Component `k`'s Run: started at the build, or its pending camera's once published; else null.
+  DataflowCameraRun* camera_run(std::size_t k) const noexcept {
+    return cameras_[k] ? cameras_[k].get() : pending_[k] ? pending_[k]->published() : nullptr;
+  }
+  // Output `o`'s Fetch in `camera` (DataflowCameraRun::fetches; one or two entries).
+  static const DataflowCameraRun::Fetched& fetch_of(const DataflowCameraRun& camera,
+                                                    std::size_t o) noexcept {
+    for (const DataflowCameraRun::Fetched& f : camera.fetches) {
+      if (f.output == o) {
+        return f;
+      }
+    }
+    return camera.fetches.front(); // not reached: every Output of a component has its Fetch
+  }
   /// Per component, per camera: what its source said of its end (dataflow_camera_on_event).
   std::vector<std::vector<std::shared_ptr<DataflowCameraEnd>>> camera_ends_;
   /// Per component: the end a merged Output answers when the merge has several inputs (cameras,
@@ -1397,30 +1495,18 @@ private:
   /// ends once every input has ended (a camera's end, a pushed Input's close_input), the end of
   /// the stream (Closed, io.source_ended), no one camera's: "a pipeline-level EOS belongs to all
   /// producers".
-  DataflowCameraEnd& end_of(const CameraOutput& output) const {
-    const auto& ends = camera_ends_[output.camera];
-    if (output.chain != DataflowCameraRun::kMerged) {
-      return *ends[output.chain];
+  // Output `o` of component `k`, whose Run is `camera` (null while its one camera is pending: a
+  // pending camera is never merged, start_dataflow_cameras).
+  DataflowCameraEnd& end_of(std::size_t k, std::size_t o, const DataflowCameraRun* camera) const {
+    const auto& ends = camera_ends_[k];
+    if (camera == nullptr) {
+      return *ends.front();
     }
-    return ends.size() == 1U && cameras_[output.camera]->pushed_feeds.empty()
-               ? *ends.front()
-               : *merge_ends_[output.camera];
-  }
-  /// An Output's end answer (dataflow_camera_end of its end record). An Output behind a merge
-  /// that a pushed Input joins ends as GStreamer's: that Input makes the fused segment a pushed
-  /// one, not a source's (nodes_are_source_like), whose completion carries no close detail, so
-  /// its Output answers Closed runtime.pull "stream closed" whichever input ended last.
-  PullStatus output_end(const CameraOutput& output, const std::string& where,
-                        PullError& answer) const {
-    const DataflowCameraRun& camera = *cameras_[output.camera];
-    if (output.chain == DataflowCameraRun::kMerged && !camera.pushed_feeds.empty()) {
-      answer = PullError{};
-      error_util::set_pull_error(&answer, error_codes::kRuntimePull, where + ": stream closed");
-      return PullStatus::Closed;
+    const std::uint32_t chain = fetch_of(*camera, o).camera;
+    if (chain != DataflowCameraRun::kMerged) {
+      return *ends[chain];
     }
-    return dataflow_camera_end(end_of(output), camera.frame.width, camera.frame.height,
-                               dataflow_camera_codec(camera.cameras, output.chain, {}), where,
-                               config_.graph_run, answer);
+    return ends.size() == 1U && camera->pushed_feeds.empty() ? *ends.front() : *merge_ends_[k];
   }
   std::unique_ptr<std::atomic<bool>[]> output_ended_; ///< per Output: it answered its end
 #endif

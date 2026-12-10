@@ -38,6 +38,8 @@ namespace simaai::neat::runtime {
 #pragma GCC visibility push(hidden)
 
 struct DataflowModelRoute;
+struct DataflowCameraConfig; // DataflowMediaSource.h
+class DataflowPendingCamera; // DataflowMediaSource.h
 
 // A camera's running Session and what a pull reads of it.
 struct DataflowCameraRun {
@@ -91,18 +93,29 @@ struct DataflowCameraRun {
 // Output's drop decides it: they keep their own links.
 pipeline_internal::df::Overflow dataflow_camera_frames_overflow(const DataflowCameraConfig& camera);
 
-// Every component of the camera graph started: every camera of every component opened at once (at
-// most kDataflowCameraOpensAtOnce at a time, all under one deadline, kDataflowCameraOpenBudget from
-// now, as one camera's), then each component planned and started in order
+// A component of the camera graph after the build: its started Run, or its pending camera (a lone
+// camera that did not answer at the build, DataflowPendingCamera), whose Run is planned when the
+// camera answers.
+struct DataflowCameraComponent {
+  std::shared_ptr<DataflowCameraRun> run;
+  std::unique_ptr<DataflowPendingCamera> pending;
+};
+
+// Every component of the camera graph started: every camera's first attempt at once (at most
+// kDataflowCameraOpensAtOnce at a time, each bounded by dataflow_camera_attempt_bounds from one
+// start), then each component whose cameras answered planned and started in order
 // (plan_camera_component). Every opening thread is joined before this returns, whatever it
-// returns; when one camera cannot be opened, every session already opened is closed (TEARDOWN)
-// and the error of the first such camera, in the graph's order, is thrown as open_dataflow_camera
-// throws it. `streams` are the cameras' stream ids (a merged camera's is its link's stream id, a
-// lone camera's its decoder's name), `on_events` their sources' handlers
+// returns. A lone camera (its component's only one) whose attempt failed with a fault the build
+// retries (dataflow_camera_goes_pending) becomes pending; any other failed attempt, and every
+// failed attempt of a merged camera, fails the build: every session already opened is closed
+// (TEARDOWN) and the error of the first such camera, in the graph's order, is thrown as
+// open_dataflow_camera throws it. Throws as plan_camera_component throws for a component whose
+// cameras answered. `streams` are the cameras' stream ids (a merged camera's is its link's stream
+// id, a lone camera's its decoder's name), `on_events` their sources' handlers
 // (dataflow_camera_on_event), one per camera in the components' order. One camera opens on the
 // calling thread.
 inline constexpr std::size_t kDataflowCameraOpensAtOnce = 8;
-std::vector<std::unique_ptr<DataflowCameraRun>> start_dataflow_cameras(
+std::vector<DataflowCameraComponent> start_dataflow_cameras(
     const DataflowRunConfig& config, std::span<const std::uint32_t> streams,
     std::vector<std::function<void(const pipeline_internal::df::media::RtspSource::Event&)>>
         on_events);
@@ -127,10 +140,11 @@ DataflowStreamDescription
 dataflow_stream_description(const pipeline_internal::df::media::RtspSession::Description& d);
 
 // Component `component` of the camera graph (DataflowRunConfig::cameras) planned from its cameras'
-// stream descriptions and started: each size checked against what the options state, each
-// decoder of its own camera's codec and chroma (cameras of different codecs merge), for a merge
-// one frame size and format of every camera (the first's), the Model's route planned
-// again for the decoders' frames, the Net compiled, instantiated and started:
+// stream descriptions and started (at the build, or on a pending camera's opener when it
+// answers): each size checked against what the options state, each decoder of its own camera's
+// codec and chroma (cameras of different codecs merge), for a merge one frame size and format of
+// every camera (the first's), the Model's route planned again for the decoders' frames, the Net
+// compiled, instantiated and started:
 //   each camera: RtspSource -> DecodeOp -> [its own Outputs]
 //   one camera:  its DecodeOp -> [the route] -> its Outputs
 //   a merge:     every DecodeOp -> depth 1 DropOldest -> LatestMerge (the component's caps)

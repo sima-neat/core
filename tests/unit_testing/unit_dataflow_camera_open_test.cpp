@@ -63,15 +63,27 @@
 //                shape (dataflow_camera_end_stops_run): a plain linear Run (a lone camera, its
 //                default Output) stops at any end answer: io.source_ended, a lost camera's
 //                io.rtsp_connection_failed, or an Error (resized, not carried); a graph Run (one
-//                camera with two named Outputs, two cameras) never stops at an Output's end. Checked
-//                with each end above (lost, exhausted reconnect, both BYEs, the camera ends); the
-//                shape (DataflowRunConfig::graph_run) is the board stage's
+//                camera with two named Outputs, two cameras) never stops at an Output's end.
+//                Checked with each end above (lost, exhausted reconnect, both BYEs, the camera
+//                ends); the shape (DataflowRunConfig::graph_run) is the board stage's
 //   export       the plan run_to_json and the run exports draw a camera Run's topology from names
 //   the
 //                source without its credentials (redact_dataflow_camera_plan)
 //   frames       what happens to the decoded frames (DECISIONS.md 70): the policy and depth of the
 //                frames' link for no Queue behind the decoder and a Queue of each policy
 //                (dataflow_camera_frames_policy, dataflow_camera_frames_depth)
+//   goes pending a camera that does not answer at the build is pending with reconnect on and a
+//                fault the build retries (dataflow_camera_goes_pending); the attempt's bounds
+//   server late  the pending camera (DataflowPendingCamera) behind a camera address that refuses,
+//                then forwards to the scripted server: pull(0) at once, a pull waits its deadline,
+//                Reconnecting once, two waiters see Running, Recovered at the publish, warning
+//                lines without URL or credential, close() at once
+//   exhausted    interval 1 s, attempts 2: Disconnected, then Closed io.rtsp_connection_failed with
+//                the last fault (both shapes); attempts 0: Disconnected at once
+//   fail run     an attempt's answer with no H.264 stream: Failed with the build's error; a plan
+//                that throws: Failed with its error, no Recovered
+//   close        during an attempt (a silent host) < 0.2 s; during a plan < 3 s, its component
+//                kept; raced against a waiter twenty times, each < 0.5 s
 #include "nodes/io/RTSPInput.h"
 #include "nodes/rtp/H264Depacketize.h"
 #include "nodes/sima/H264Parse.h"
@@ -88,11 +100,13 @@
 #include "support/rtsp_script_server.h"
 
 #include <arpa/inet.h>
+#include <poll.h>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <functional>
@@ -101,6 +115,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 namespace {
@@ -387,6 +402,192 @@ void running_rule(const std::string& row, PullStatus end, bool linear_stops) {
           "running rule: " + row + ": a linear Run " + (linear_stops ? "stops" : "keeps running"));
   require(!runtime::dataflow_camera_end_stops_run(true, end),
           "running rule: " + row + ": a graph Run keeps running");
+}
+
+// A camera's address that is down, then answers: a listener of its own on 127.0.0.1 whose
+// connections are, by its mode, closed at once (Refuse: the camera's port answers nothing), held
+// open and never read (Hold: a silent host), or forwarded to `target`'s port (Forward: the camera
+// is up). One thread; a forwarded connection is pumped both ways until either side closes.
+class LateCamera {
+public:
+  enum class Mode { Refuse, Hold, Forward };
+  explicit LateCamera(Mode mode) : mode_(mode) {
+    listen_ = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    require(listen_ >= 0 && ::bind(listen_, reinterpret_cast<sockaddr*>(&a), sizeof(a)) == 0 &&
+                ::listen(listen_, 8) == 0,
+            "late camera: listens");
+    socklen_t len = sizeof(a);
+    ::getsockname(listen_, reinterpret_cast<sockaddr*>(&a), &len);
+    port_ = ntohs(a.sin_port);
+    require(::pipe2(wake_, O_CLOEXEC) == 0, "late camera: pipe");
+    thread_ = std::thread([this] { run(); });
+  }
+  ~LateCamera() {
+    stop_.store(true);
+    const char b = 1;
+    (void)!::write(wake_[1], &b, 1);
+    thread_.join();
+    for (const int fd : held_) {
+      ::close(fd);
+    }
+    ::close(listen_);
+    ::close(wake_[0]);
+    ::close(wake_[1]);
+  }
+  LateCamera(const LateCamera&) = delete;
+  LateCamera& operator=(const LateCamera&) = delete;
+
+  std::string url(const std::string& path, const std::string& user) const {
+    return "rtsp://" + user + "@127.0.0.1:" + std::to_string(port_) + path;
+  }
+  // From now on, connections go to `port` (the scripted server).
+  void forward_to(std::uint16_t port) {
+    target_.store(port);
+    mode_.store(Mode::Forward);
+  }
+  std::size_t accepted() const noexcept {
+    return accepted_.load();
+  }
+
+private:
+  void run() {
+    std::vector<std::pair<int, int>> pairs; // client, server
+    while (!stop_.load()) {
+      std::vector<pollfd> p{{listen_, POLLIN, 0}, {wake_[0], POLLIN, 0}};
+      for (const auto& [c, t] : pairs) {
+        p.push_back({c, POLLIN, 0});
+        p.push_back({t, POLLIN, 0});
+      }
+      if (::poll(p.data(), p.size(), -1) <= 0 || (p[1].revents & POLLIN) != 0) {
+        continue;
+      }
+      if ((p[0].revents & POLLIN) != 0) {
+        const int fd = ::accept4(listen_, nullptr, nullptr, SOCK_CLOEXEC);
+        if (fd >= 0) {
+          ++accepted_;
+          switch (mode_.load()) {
+          case Mode::Refuse:
+            ::close(fd);
+            break;
+          case Mode::Hold:
+            held_.push_back(fd);
+            break;
+          case Mode::Forward: {
+            const int t = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+            sockaddr_in a{};
+            a.sin_family = AF_INET;
+            a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            a.sin_port = htons(target_.load());
+            if (::connect(t, reinterpret_cast<sockaddr*>(&a), sizeof(a)) == 0) {
+              pairs.emplace_back(fd, t);
+            } else {
+              ::close(t);
+              ::close(fd);
+            }
+            break;
+          }
+          }
+        }
+      }
+      for (std::size_t i = 0; i < pairs.size();) {
+        const auto [c, t] = pairs[i];
+        bool done = false;
+        for (const auto& [from, to, at] :
+             {std::tuple{c, t, 2 + 2 * i}, std::tuple{t, c, 3 + 2 * i}}) {
+          if (done || (p[at].revents & (POLLIN | POLLHUP | POLLERR)) == 0) {
+            continue;
+          }
+          char buf[16384];
+          const ssize_t n = ::read(from, buf, sizeof(buf));
+          done = n <= 0 || ::send(to, buf, static_cast<std::size_t>(n), MSG_NOSIGNAL) != n;
+        }
+        if (done) {
+          ::close(c);
+          ::close(t);
+          pairs.erase(pairs.begin() + static_cast<std::ptrdiff_t>(i));
+          p.erase(p.begin() + static_cast<std::ptrdiff_t>(2 + 2 * i),
+                  p.begin() + static_cast<std::ptrdiff_t>(4 + 2 * i));
+        } else {
+          ++i;
+        }
+      }
+    }
+    for (const auto& [c, t] : pairs) {
+      ::close(c);
+      ::close(t);
+    }
+  }
+
+  std::atomic<Mode> mode_;
+  std::atomic<std::uint16_t> target_{0};
+  std::atomic<bool> stop_{false};
+  std::atomic<std::size_t> accepted_{0};
+  int listen_ = -1;
+  int wake_[2] = {-1, -1};
+  std::uint16_t port_ = 0;
+  std::vector<int> held_;
+  std::thread thread_;
+};
+
+// The camera chain with an explicit reconnect interval (develop's semantics) and `attempts`.
+runtime::DataflowCameraConfig reconnecting_camera(const std::string& url, int interval_sec,
+                                                  int attempts) {
+  const std::vector<std::shared_ptr<Node>> chain{
+      nodes::RTSPInput(url, 200, true, true, "", interval_sec, attempts),
+      nodes::H264Depacketize(96), nodes::SimaDecode()};
+  pipeline_internal::DataflowNotCarried why;
+  std::optional<runtime::DataflowCameraConfig> out =
+      runtime::plan_dataflow_camera(chain, std::vector<std::size_t>{0, 2, 5}, "", "_1", &why);
+  require(out.has_value(), "the chain plans: " + why.subject + ": " + why.fact);
+  return *out;
+}
+
+// A pending camera as the build makes one (DataflowPendingCamera) under the label "front-door",
+// its events queued; its plan keeps the opened session (its description read) and stands for the
+// component (a pointer the camera never reads), or runs `plan` instead when one is given.
+struct Pending {
+  std::shared_ptr<pipeline_internal::SourceEvents> events =
+      std::make_shared<pipeline_internal::SourceEvents>();
+  std::shared_ptr<runtime::DataflowCameraEnd> end = std::make_shared<runtime::DataflowCameraEnd>();
+  std::atomic<std::uint32_t> planned_width{0};
+  std::unique_ptr<runtime::DataflowPendingCamera> camera;
+
+  Pending(const runtime::DataflowCameraConfig& config, const simaai::dataflow::Error& first,
+          std::chrono::steady_clock::time_point first_at,
+          runtime::DataflowPendingCamera::Plan plan = {}) {
+    end->label = "front-door";
+    end->reconnect_interval_ms = config.reconnect_interval_ms;
+    if (!plan) {
+      plan = [this](simaai::dataflow::media::RtspSession session) {
+        planned_width.store(session.description().width);
+        auto holder = std::make_shared<std::optional<simaai::dataflow::media::RtspSession>>(
+            std::move(session));
+        return std::shared_ptr<runtime::DataflowCameraRun>(
+            holder, reinterpret_cast<runtime::DataflowCameraRun*>(holder.get()));
+      };
+    }
+    camera = std::make_unique<runtime::DataflowPendingCamera>(
+        config, 0U, runtime::dataflow_camera_on_event(events, end), std::move(plan), first,
+        first_at);
+  }
+  std::vector<SourceStatus> drained() {
+    std::vector<SourceStatus> out;
+    for (std::optional<SourceEvent> e = events->pop(); e; e = events->pop()) {
+      out.push_back(e->status);
+    }
+    return out;
+  }
+};
+
+simaai::dataflow::Deadline after_ms(int ms) {
+  return std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+}
+
+double seconds_since(std::chrono::steady_clock::time_point t0) {
+  return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 }
 
 } // namespace
@@ -1212,5 +1413,245 @@ RUN_TEST(
                   "caps: h264parse's duration of a 30000/1001 unit");
         }
         std::cout << "[OK] caps\n";
+      }
+      {
+        // A camera that does not answer at the build is pending when reconnect is on and the build
+        // retries its fault (PLAN-K4); with reconnect off, or a definite refusal, the build fails.
+        namespace m = simaai::dataflow::media;
+        const auto fault = [](m::Fault f) {
+          return m::make_fault_error(f, simaai::dataflow::Phase::Prepare);
+        };
+        runtime::DataflowCameraConfig config = camera("rtsp://127.0.0.1:1/cam");
+        require(runtime::dataflow_camera_goes_pending(config, fault(m::Fault::Connect)) &&
+                    runtime::dataflow_camera_goes_pending(config, fault(m::Fault::Timeout)) &&
+                    !runtime::dataflow_camera_goes_pending(config, fault(m::Fault::NotFound)) &&
+                    !runtime::dataflow_camera_goes_pending(config, fault(m::Fault::Unauthorized)) &&
+                    !runtime::dataflow_camera_goes_pending(config, fault(m::Fault::NoMedia)),
+                "goes pending: the default path");
+        config.reconnect_explicit = true;
+        require(runtime::dataflow_camera_goes_pending(config, fault(m::Fault::NotFound)) &&
+                    !runtime::dataflow_camera_goes_pending(config, fault(m::Fault::Unauthorized)),
+                "goes pending: an explicit interval");
+        const runtime::DataflowCameraConfig off = camera("rtsp://127.0.0.1:1/cam", -1, -1, 0);
+        require(off.reconnect_interval_ms == 0U &&
+                    !runtime::dataflow_camera_goes_pending(off, fault(m::Fault::Connect)),
+                "goes pending: never with reconnect off");
+        const auto now = std::chrono::steady_clock::now();
+        const runtime::DataflowCameraAttemptBounds by_default =
+            runtime::dataflow_camera_attempt_bounds(camera("rtsp://127.0.0.1:1/cam"), now);
+        const runtime::DataflowCameraAttemptBounds bounds_off =
+            runtime::dataflow_camera_attempt_bounds(off, now);
+        require(by_default.deadline == now + std::chrono::seconds(5) &&
+                    by_default.answer_by == now + std::chrono::seconds(2) &&
+                    bounds_off.deadline == now + std::chrono::seconds(20) &&
+                    bounds_off.answer_by == simaai::dataflow::kNoDeadline,
+                "goes pending: the attempt's bounds");
+        std::cout << "[OK] goes pending\n";
+      }
+      {
+        // Offline at the build, the server up later: pulls wait (pull(0) at once), the camera is
+        // tried every interval, two waiters wake when its component is published; Reconnecting
+        // once, then Recovered at the publish; close() at once after.
+        namespace m = simaai::dataflow::media;
+        LateCamera late(LateCamera::Mode::Refuse);
+        const runtime::DataflowCameraConfig config =
+            reconnecting_camera(late.url("/cam", userinfo()), 1, -1);
+        StderrCapture capture;
+        const auto t0 = std::chrono::steady_clock::now();
+        Pending pending(
+            config, m::make_fault_error(m::Fault::Connect, simaai::dataflow::Phase::Prepare), t0);
+        using State = runtime::DataflowPendingCamera::State;
+        require(pending.camera->wait(simaai::dataflow::Deadline{}) == State::Pending &&
+                    seconds_since(t0) < 0.1,
+                "server late: pull(0) answers at once");
+        require(pending.camera->wait(after_ms(300)) == State::Pending && seconds_since(t0) >= 0.25,
+                "server late: a pull waits up to its deadline");
+        require(pending.drained() == std::vector<SourceStatus>{SourceStatus::Reconnecting},
+                "server late: Reconnecting once");
+        std::this_thread::sleep_for(std::chrono::milliseconds(1500)); // an attempt or two refused
+        t::ScriptServer server(handshake(kSdp));
+        std::atomic<int> running{0};
+        std::vector<std::thread> waiters;
+        for (int i = 0; i < 2; ++i) {
+          waiters.emplace_back([&] {
+            if (pending.camera->wait(after_ms(8000)) == State::Running) {
+              ++running;
+            }
+          });
+        }
+        const auto up = std::chrono::steady_clock::now();
+        late.forward_to(server.port());
+        for (std::thread& w : waiters) {
+          w.join();
+        }
+        const double came = seconds_since(up);
+        require(running.load() == 2 && came < 3.0 && pending.camera->published() != nullptr &&
+                    pending.planned_width.load() == 1280U && late.accepted() >= 2U,
+                "server late: both waiters see Running after " + std::to_string(came) + " s, " +
+                    std::to_string(late.accepted()) + " connections");
+        require(pending.drained() == std::vector<SourceStatus>{SourceStatus::Recovered},
+                "server late: Recovered at the publish");
+        const auto c0 = std::chrono::steady_clock::now();
+        pending.camera->close();
+        require(seconds_since(c0) < 0.2 && pending.camera->run() != nullptr &&
+                    pending.camera->wait(simaai::dataflow::Deadline{}) == State::Running,
+                "server late: close() at once, the component kept for its owner");
+        const std::string lines = capture.take();
+        require(count_of(lines, "[WARN] camera 'front-door' does not answer (") == 1U &&
+                    count_of(lines, "[WARN] camera 'front-door' is back after ") == 1U &&
+                    lines.find(kUser) == std::string::npos &&
+                    lines.find(kPassword) == std::string::npos &&
+                    lines.find("rtsp://") == std::string::npos,
+                "server late: the warning lines:\n" + lines);
+        std::cout << "[OK] server late: running " << came << " s after the server came\n";
+      }
+      {
+        // The budget out (interval 1 s, attempts 2), and none allowed (attempts 0): Disconnected,
+        // then every pull's Closed io.rtsp_connection_failed with the last fault, as GStreamer's.
+        namespace m = simaai::dataflow::media;
+        using State = runtime::DataflowPendingCamera::State;
+        const std::string url = "rtsp://" + userinfo() + "@127.0.0.1:1/cam";
+        const auto t0 = std::chrono::steady_clock::now();
+        Pending pending(reconnecting_camera(url, 1, 2),
+                        m::make_fault_error(m::Fault::Connect, simaai::dataflow::Phase::Prepare),
+                        t0);
+        require(pending.camera->wait(after_ms(10000)) == State::Exhausted &&
+                    seconds_since(t0) >= 1.5 && seconds_since(t0) < 6.0,
+                "exhausted: after two attempts (" + std::to_string(seconds_since(t0)) + " s)");
+        require(pending.drained() == std::vector<SourceStatus>{SourceStatus::Reconnecting,
+                                                               SourceStatus::Disconnected},
+                "exhausted: Reconnecting, Disconnected");
+        const std::string expected =
+            std::string("RTSP source front-door: ") + m::fault_text(m::Fault::Connect);
+        for (const bool graph_run : {false, true}) {
+          PullError answer;
+          require(runtime::dataflow_camera_end(*pending.end, 0, 0, "Run::pull", graph_run,
+                                               answer) == PullStatus::Closed &&
+                      answer.code == error_codes::kRtspConnectionFailed &&
+                      answer.source == "front-door" &&
+                      answer.message ==
+                          (graph_run ? "[io.rtsp_connection_failed] " + expected : expected),
+                  "exhausted: Closed " + answer.code + " " + answer.message);
+        }
+        Pending none(reconnecting_camera(url, 1, 0),
+                     m::make_fault_error(m::Fault::Connect, simaai::dataflow::Phase::Prepare),
+                     std::chrono::steady_clock::now());
+        require(none.camera->wait(simaai::dataflow::Deadline{}) == State::Exhausted &&
+                    none.drained() == std::vector<SourceStatus>{SourceStatus::Disconnected},
+                "attempts 0: Disconnected at once, no Reconnecting");
+        std::cout << "[OK] exhausted\n";
+      }
+      {
+        // A fault an attempt does not retry (an answer with no H.264 stream: FailRun), and a plan
+        // that throws: Failed, every pull the error the build gives the same failure today.
+        namespace m = simaai::dataflow::media;
+        using State = runtime::DataflowPendingCamera::State;
+        LateCamera late(LateCamera::Mode::Refuse);
+        const runtime::DataflowCameraConfig config =
+            reconnecting_camera(late.url("/cam", userinfo()), 1, -1);
+        std::string expected;
+        std::string expected_code;
+        try {
+          runtime::throw_dataflow_camera_error(
+              config, m::make_fault_error(m::Fault::NoMedia, simaai::dataflow::Phase::Prepare));
+        } catch (const NeatError& e) {
+          expected = e.what();
+          expected_code = e.report().error_code;
+        }
+        Pending pending(config,
+                        m::make_fault_error(m::Fault::Connect, simaai::dataflow::Phase::Prepare),
+                        std::chrono::steady_clock::now());
+        t::ScriptServer audio(handshake(kAudioSdp));
+        late.forward_to(audio.port());
+        require(pending.camera->wait(after_ms(5000)) == State::Failed, "fail run: Failed");
+        const std::optional<PullError> failed = pending.camera->failure();
+        require(failed && !expected.empty() && failed->message == expected &&
+                    failed->code == expected_code &&
+                    failed->message.find(kPassword) == std::string::npos &&
+                    failed->message.find(kUser) == std::string::npos,
+                "fail run: the build's error: " + (failed ? failed->message : std::string()));
+        t::ScriptServer video(handshake(kSdp));
+        LateCamera up(LateCamera::Mode::Forward);
+        up.forward_to(video.port());
+        Pending refused(reconnecting_camera(up.url("/cam", userinfo()), 1, -1),
+                        m::make_fault_error(m::Fault::Connect, simaai::dataflow::Phase::Prepare),
+                        std::chrono::steady_clock::now(),
+                        [](m::RtspSession) -> std::shared_ptr<runtime::DataflowCameraRun> {
+                          GraphReport report;
+                          report.error_code = error_codes::kPipelineShape;
+                          throw NeatError("[pipeline.shape] the plan refuses it", report);
+                        });
+        require(refused.camera->wait(after_ms(5000)) == State::Failed &&
+                    refused.camera->failure() &&
+                    refused.camera->failure()->code == error_codes::kPipelineShape &&
+                    refused.camera->failure()->message == "[pipeline.shape] the plan refuses it" &&
+                    refused.drained() == std::vector<SourceStatus>{SourceStatus::Reconnecting},
+                "planning fails: Failed with the plan's error, no Recovered");
+        std::cout << "[OK] fail run, planning fails\n";
+      }
+      {
+        // close(): during an attempt (a silent host) at once; during a plan once the plan is done
+        // (its component kept for the owner to stop); raced against a waiter, twenty times.
+        namespace m = simaai::dataflow::media;
+        using State = runtime::DataflowPendingCamera::State;
+        const auto lost = m::make_fault_error(m::Fault::Timeout, simaai::dataflow::Phase::Prepare);
+        {
+          LateCamera silent(LateCamera::Mode::Hold);
+          const runtime::DataflowCameraConfig config =
+              reconnecting_camera(silent.url("/cam", userinfo()), 10, -1);
+          Pending pending(config, lost,
+                          std::chrono::steady_clock::now() - std::chrono::seconds(10));
+          std::this_thread::sleep_for(std::chrono::milliseconds(600));
+          require(silent.accepted() == 1U, "close: an attempt in progress");
+          const auto c0 = std::chrono::steady_clock::now();
+          pending.camera->close();
+          require(seconds_since(c0) < 0.2 &&
+                      pending.camera->wait(simaai::dataflow::Deadline{}) == State::Closed &&
+                      pending.camera->run() == nullptr,
+                  "close: during an attempt in " + std::to_string(seconds_since(c0)) + " s");
+        }
+        {
+          t::ScriptServer server(handshake(kSdp));
+          LateCamera up(LateCamera::Mode::Forward);
+          up.forward_to(server.port());
+          std::atomic<bool> planning{false};
+          Pending pending(
+              reconnecting_camera(up.url("/cam", userinfo()), 1, -1), lost,
+              std::chrono::steady_clock::now() - std::chrono::seconds(1),
+              [&planning](m::RtspSession session) {
+                planning.store(true);
+                std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+                auto holder = std::make_shared<std::optional<m::RtspSession>>(std::move(session));
+                return std::shared_ptr<runtime::DataflowCameraRun>(
+                    holder, reinterpret_cast<runtime::DataflowCameraRun*>(holder.get()));
+              });
+          for (int i = 0; i < 500 && !planning.load(); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+          }
+          require(planning.load(), "close: a plan in progress");
+          const auto c0 = std::chrono::steady_clock::now();
+          pending.camera->close();
+          require(seconds_since(c0) < 3.0 &&
+                      pending.camera->wait(simaai::dataflow::Deadline{}) == State::Closed &&
+                      pending.camera->run() != nullptr && pending.camera->published() == nullptr &&
+                      pending.drained() == std::vector<SourceStatus>{SourceStatus::Reconnecting},
+                  "close: during a plan in " + std::to_string(seconds_since(c0)) + " s");
+        }
+        for (int round = 0; round < 20; ++round) {
+          LateCamera silent(round % 2 == 0 ? LateCamera::Mode::Hold : LateCamera::Mode::Refuse);
+          Pending pending(reconnecting_camera(silent.url("/cam", userinfo()), 1, -1), lost,
+                          std::chrono::steady_clock::now() - std::chrono::seconds(1));
+          std::atomic<int> answer{-1};
+          std::thread waiter(
+              [&] { answer.store(static_cast<int>(pending.camera->wait(after_ms(5000)))); });
+          std::this_thread::sleep_for(std::chrono::milliseconds(5 * (round % 10)));
+          const auto c0 = std::chrono::steady_clock::now();
+          pending.camera->close();
+          waiter.join();
+          require(seconds_since(c0) < 0.5 && answer.load() == static_cast<int>(State::Closed),
+                  "close race " + std::to_string(round) + ": " + std::to_string(seconds_since(c0)) +
+                      " s, state " + std::to_string(answer.load()));
+        }
+        std::cout << "[OK] close\n";
       }
     }));

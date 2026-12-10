@@ -240,13 +240,18 @@ std::string dataflow_camera_decoder_fact();
 #include "pipeline/internal/RtspReconnect.h"
 
 #include <chrono>
+#include <atomic>
+#include <condition_variable>
 #include <functional>
 #include <initializer_list>
 #include <mutex>
+#include <thread>
 
 namespace simaai::neat::runtime {
 
 #pragma GCC visibility push(hidden)
+
+struct DataflowCameraRun; // DataflowCameraRun.h
 
 // How long the build waits for the camera: connected, playing and its SPS known (rtspsrc's TCP
 // timeout, which bounds what GStreamer's build waits for a camera that does not answer).
@@ -267,15 +272,126 @@ inline constexpr std::chrono::seconds kDataflowCameraOpenBudget{20};
 // What the build does when its first attempt to open `camera` fails with `error` (a media Error):
 // the runtime's table (media::next_after at When::Build, explicit as `camera.reconnect_explicit`):
 // FailBuild, the camera answered with a definite refusal; Retry, it did not answer, or (explicit)
-// an answer develop's GStreamer retries. In K3 both throw the build's error (open_dataflow_camera);
-// K4 turns Retry into the pending camera.
+// an answer develop's GStreamer retries. open_dataflow_camera throws on both; the camera graph's
+// build (start_dataflow_cameras) turns Retry into the pending camera (DataflowPendingCamera) when
+// reconnect is on.
 simaai::dataflow::media::Next dataflow_camera_build_next(const DataflowCameraConfig& camera,
                                                          const simaai::dataflow::Error& error);
+// Whether `camera`, whose first attempt at the build failed with `error`, becomes a pending camera
+// (DataflowPendingCamera) instead of failing the build: reconnect is on and the build retries the
+// fault (dataflow_camera_build_next: Retry). With reconnect off the build fails, as GStreamer's.
+bool dataflow_camera_goes_pending(const DataflowCameraConfig& camera,
+                                  const simaai::dataflow::Error& error);
 
 simaai::dataflow::media::RtspSession open_dataflow_camera(
     const DataflowCameraConfig& camera, std::chrono::steady_clock::time_point deadline,
     std::uint32_t stream = 0,
     std::function<void(const simaai::dataflow::media::RtspSource::Event&)> on_event = {});
+
+// One attempt to open `camera`'s session, as open_dataflow_camera opens it, without throwing: the
+// session or the media Error. `wake` (-1: none) ends the attempt with Fault::Stopped when it turns
+// readable; `answer_by` bounds the connection and the camera's answer to OPTIONS
+// (RtspSession::open).
+simaai::dataflow::Result<simaai::dataflow::media::RtspSession> try_open_dataflow_camera(
+    const DataflowCameraConfig& camera, std::chrono::steady_clock::time_point deadline,
+    std::uint32_t stream,
+    std::function<void(const simaai::dataflow::media::RtspSource::Event&)> on_event, int wake,
+    std::chrono::steady_clock::time_point answer_by);
+
+// The first attempt's bounds at the build when reconnect is on (PLAN-K4 G3): the camera answers
+// within kDataflowCameraAnswerBy, and the open ends within the reconnect interval (at most
+// kDataflowCameraOpenBudget), so that a camera that does not answer costs the build one interval at
+// most; each later attempt has the same bounds. With reconnect off: kDataflowCameraOpenBudget, as
+// GStreamer's build waits for its camera.
+inline constexpr std::chrono::seconds kDataflowCameraAnswerBy{2};
+struct DataflowCameraAttemptBounds {
+  std::chrono::steady_clock::time_point deadline;
+  std::chrono::steady_clock::time_point answer_by;
+};
+DataflowCameraAttemptBounds
+dataflow_camera_attempt_bounds(const DataflowCameraConfig& camera,
+                               std::chrono::steady_clock::time_point at);
+
+// A camera that did not answer at Graph::build (PLAN-K4; DECISIONS.md 96, 100): its first attempt
+// failed with a fault the runtime retries (dataflow_camera_build_next: Retry) and reconnect is on.
+// The build returns; one opener thread tries the camera every reconnect interval (each attempt
+// bounded by dataflow_camera_attempt_bounds), sleeping on an eventfd between attempts, and when
+// the camera answers plans its component (`plan`, on the opener's thread) and publishes it:
+//
+//   Pending --attempt fails, Retry--> Pending (the attempts left counted down)
+//      |  attempts out (or none allowed) --> Exhausted: Disconnected with the last fault, then the
+//      |                                     Outputs' end answer (dataflow_camera_end: Closed,
+//      |                                     io.rtsp_connection_failed), as GStreamer's
+//      |  another fault (FailRun) --> Failed: the error Graph::build gives it today
+//      |  opened --> Planning --plan throws--> Failed: the NeatError plan threw, as a PullError
+//      |                 | published --> Running (Recovered sent at once; GStreamer sends it at the
+//      |                                 first media buffer)
+//   close(): Pending or Planning --> Closed (an attempt in progress is woken through the eventfd
+//            and ends at once; a plan in progress finishes, its component kept for the owner to
+//            stop: run()); the other states stay
+//
+// Events go through `on_event` (dataflow_camera_on_event): Reconnecting when the camera goes
+// pending (start), once; Disconnected at Exhausted; Recovered at Running. Pulls on the camera's
+// Outputs wait() on its state; no thread polls.
+class DataflowPendingCamera {
+public:
+  enum class State : std::uint8_t { Pending, Planning, Running, Exhausted, Failed, Closed };
+  using Plan = std::function<std::shared_ptr<DataflowCameraRun>(
+      simaai::dataflow::media::RtspSession session)>;
+  using OnEvent = std::function<void(const simaai::dataflow::media::RtspSource::Event&)>;
+
+  // The pending camera `camera` (which outlives it), whose first attempt began at `first_at` and
+  // failed with `first`. Sends Reconnecting, or with no attempt allowed (reconnect_attempts 0)
+  // Disconnected and Exhausted at once, with no thread. Throws std::system_error when no eventfd or
+  // thread can be had.
+  DataflowPendingCamera(const DataflowCameraConfig& camera, std::uint32_t stream, OnEvent on_event,
+                        Plan plan, const simaai::dataflow::Error& first,
+                        std::chrono::steady_clock::time_point first_at);
+  ~DataflowPendingCamera(); // close()
+  DataflowPendingCamera(const DataflowPendingCamera&) = delete;
+  DataflowPendingCamera& operator=(const DataflowPendingCamera&) = delete;
+
+  // Wakes the opener (request_close) and joins it. Idempotent; returns within one attempt's wake
+  // (an open ends at its eventfd at once) or a plan in progress.
+  void close() noexcept;
+  // Only the wake: several pending cameras are woken together, then each close() joins.
+  void request_close() noexcept;
+
+  // The state once it is neither Pending nor Planning, or at `deadline` (kNoDeadline: no bound;
+  // a past one: at once) the state then.
+  State wait(simaai::dataflow::Deadline deadline);
+  // The component once Running (set once, before the state turns Running), else null.
+  DataflowCameraRun* published() const noexcept;
+  // The component the opener planned, Running or planned while close() waited; null when none.
+  // After close() only.
+  std::shared_ptr<DataflowCameraRun> run() const;
+  // Failed: the pull's answer (the error the build gives it today).
+  std::optional<PullError> failure() const;
+
+private:
+  void opener() noexcept;
+  bool sleep_until(std::chrono::steady_clock::time_point at) const noexcept;
+  void exhaust();
+  void fail(PullError failure);
+  void fail_with(const simaai::dataflow::Error& error);
+
+  const DataflowCameraConfig& camera_;
+  const std::uint32_t stream_;
+  const OnEvent on_event_;
+  const Plan plan_;
+  int wake_ = -1;
+  std::int32_t attempts_left_ = -1; ///< negative: unlimited (the opener's thread only)
+  std::chrono::steady_clock::time_point next_at_; ///< the next attempt (the opener's thread only)
+  simaai::dataflow::Error last_{}; ///< the last attempt's error (the opener's thread only)
+  mutable std::mutex mu_;
+  std::condition_variable cv_;
+  State state_ = State::Pending;
+  bool closing_ = false;
+  std::shared_ptr<DataflowCameraRun> run_;
+  std::atomic<DataflowCameraRun*> published_{nullptr};
+  std::optional<PullError> failure_;
+  std::thread thread_;
+};
 
 // What a camera's source said of its camera (RtspSource::Event), for its Output's terminal answer:
 // written on the source's thread by dataflow_camera_on_event before its port finishes, read by the
@@ -310,8 +426,9 @@ dataflow_camera_on_event(std::shared_ptr<pipeline_internal::SourceEvents> events
 //                                       label, message "RTSP source <label>: <reason>" as
 //                                       GStreamer's (RtspReconnect.cpp), with one sentence on the
 //                                       datagrams dropped as too large when there were any; a
-//                                       graph Run's message starts with "[io.rtsp_connection_failed] "
-//                                       as GStreamer's graph path decorates its sources' close
+//                                       graph Run's message starts with
+//                                       "[io.rtsp_connection_failed] " as GStreamer's graph path
+//                                       decorates its sources' close
 //                                       (RunCore::graph_pipeline_completed), a linear Run's not
 //                                       (InputStream's source close detail is handed as it is)
 //   Resized (back at another size)      Error: the mid-stream size change
@@ -328,8 +445,8 @@ PullStatus dataflow_camera_end(DataflowCameraEnd& end, std::uint32_t width, std:
 // Whether a camera Output's first end answer (`end`, from dataflow_camera_end) stops its Run:
 // Run::running() as GStreamer's, by the Run's shape (`graph_run`, DataflowRunConfig::graph_run).
 // A plain linear Run (one pipeline segment, its one default Output) stops at any end answer: a
-// Closed one, io.source_ended or a lost camera's io.rtsp_connection_failed alike (GStreamer's source
-// sends its end of stream in both cases, its InputStream ends (InputStream::running) and
+// Closed one, io.source_ended or a lost camera's io.rtsp_connection_failed alike (GStreamer's
+// source sends its end of stream in both cases, its InputStream ends (InputStream::running) and
 // RunCore::pull stops the Run), and an Error one, a resized or not carried camera (GStreamer's
 // InputStream stops at an error). A graph Run (named Outputs, several cameras) never stops at an
 // Output's end: a camera whose stream stops being carried ends only itself (decided), and
