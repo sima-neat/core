@@ -183,7 +183,7 @@ Core 在每次建置中使用單一規劃流程：
 4. 選擇記憶體堆積，依共用實體 DAG 生命週期證據配置。
 5. 確定各階段的 `FrameLayout` 與發布資訊，只呈現一次，不再修補放置。
 
-任何 EV74 存取都需要 CMA；自有且僅供 MLA／A65 使用的載體使用 DMS。符合條件的新 A65 公開終端可使用 HostCpu。匯入儲存空間、位移、幾何與產生端借用維持固定。分支納入所有使用端，檢視共用根載體。
+任何 EV74 存取或明確的 `OutputOptions::placement = OutputPlacement::DSP` 匯出都需要 CMA；自有且僅供 MLA／A65 使用的載體使用 DMS。符合條件的新 A65 公開終端可使用 HostCpu。匯入儲存空間、位移、幾何與產生端借用維持固定。分支納入所有使用端，檢視共用根載體。
 
 `AllocationPolicy::PreferDmsThenCma` 明確允許符合條件的自有 DMS 配置在容量不足時退回 CMA，不會選擇一般 Linux 記憶體。緩衝池邊界、Queue 邊界、獨立呼叫與保留的輸出限制生命週期重用。
 
@@ -450,7 +450,7 @@ Scheduler 在準備階段依此關係檢查每個輸出綁定，包括 dtype、�
 `FrameSpan` 位移屬於個別配置與緩衝群組，不是整張圖的全域位址。不同群組中的相同位移不會重疊。BoxDecode 和 ArgMax 將輸出頭相對張量位移與儲存位移分開。直接記憶體輸入與執行階段實體繫結輸入維持原有定址方式。
 
 Core 將 Preproc、轉換與視覺階段，包括 ArgMax、BoxDecode、SuperPoint 與 LiDAR/BEV 核心節點（SimaVoxelize、SimaPillarScatter、
-SimaBEVPoolPlan 與 SimaBEVPool）與 ResizeArgMax，降階為
+SimaBEVPoolPlan、SimaBEVPool 與 SimaCenterHeadDecode）與 ResizeArgMax，降階為
 標準要求與明確張量埠對應。Scheduler 的一般化張量階段引擎擁有 GStreamer 綁定與
 發布；Runner 擁有相依、非同步執行與執行期間緩衝區生命週期。
 Core 從上游分配契約或輸入儲存空間匯入載體容量，絕不只根據邏輯形狀推斷。

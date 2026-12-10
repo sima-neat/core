@@ -40,7 +40,8 @@ simaai::neat::Graph ImageInputGroup(const ImageInputGroupOptions& opt) {
     nodes.push_back(nodes::JpegDecode());
     break;
   case ImageInputGroupOptions::Decoder::ForcePng:
-    nodes.push_back(nodes::Custom("pngdec"));
+    // pngdec alone ends a non-PNG file with no frame and no error; pngparse reports it.
+    nodes.push_back(nodes::Custom("pngparse ! pngdec"));
     break;
   case ImageInputGroupOptions::Decoder::Custom:
     nodes.push_back(nodes::Custom(opt.custom_decoder_fragment));

@@ -68,6 +68,7 @@
 #include "nodes/sima/ResizeArgMax.h"
 #include "nodes/sima/SimaBEVPool.h"
 #include "nodes/sima/SimaBEVPoolPlan.h"
+#include "nodes/sima/SimaCenterHeadDecode.h"
 #include "nodes/sima/SimaPillarScatter.h"
 #include "nodes/sima/SimaVoxelize.h"
 #include "nodes/sima/Cast.h"
@@ -158,6 +159,7 @@ using simaai::neat::MeasureScope;
 using simaai::neat::NeatError;
 using simaai::neat::NodeLatencySummary;
 using simaai::neat::OutputMemory;
+using simaai::neat::OutputPlacement;
 using simaai::neat::PowerFieldSummary;
 using simaai::neat::PowerMonitorOptions;
 using simaai::neat::PowerMonitorProfile;
@@ -1584,6 +1586,10 @@ NB_MODULE(_pyneat_core, m) {
       .value("Auto", OutputMemory::Auto)
       .value("ZeroCopy", OutputMemory::ZeroCopy)
       .value("Owned", OutputMemory::Owned);
+
+  nb::enum_<OutputPlacement>(m, "OutputPlacement")
+      .value("Auto", OutputPlacement::Auto)
+      .value("DSP", OutputPlacement::DSP);
 
   nb::enum_<SampleKind>(m, "SampleKind")
       .value("Tensor", SampleKind::Tensor)
@@ -3561,6 +3567,7 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("drop", &simaai::neat::OutputOptions::drop)
       .def_rw("sync", &simaai::neat::OutputOptions::sync)
       .def_rw("combine_policy", &simaai::neat::OutputOptions::combine_policy)
+      .def_rw("placement", &simaai::neat::OutputOptions::placement)
       .def_static("latest", &simaai::neat::OutputOptions::Latest)
       .def_static("every_frame", &simaai::neat::OutputOptions::EveryFrame, "max_buffers"_a = 30)
       .def_static("clocked", &simaai::neat::OutputOptions::Clocked, "max_buffers"_a = 1);
@@ -4260,6 +4267,37 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("input_storage", &simaai::neat::SimaBEVPoolOptions::input_storage)
       .def_rw("output_dtype", &simaai::neat::SimaBEVPoolOptions::output_dtype)
       .def_rw("target", &simaai::neat::SimaBEVPoolOptions::target);
+  nb::enum_<simaai::neat::SimaCenterHeadNms>(m, "SimaCenterHeadNms")
+      .value("Unspecified", simaai::neat::SimaCenterHeadNms::Unspecified)
+      .value("Circle", simaai::neat::SimaCenterHeadNms::Circle)
+      .value("Rotate", simaai::neat::SimaCenterHeadNms::Rotate);
+  nb::class_<simaai::neat::SimaCenterHeadTask>(m, "SimaCenterHeadTask")
+      .def(nb::init<>())
+      .def(nb::init<int, simaai::neat::SimaCenterHeadNms, float, float>(), "classes"_a, "nms"_a,
+           "nms_radius"_a = 0.0f, "nms_iou_threshold"_a = 0.0f)
+      .def_rw("classes", &simaai::neat::SimaCenterHeadTask::classes)
+      .def_rw("nms", &simaai::neat::SimaCenterHeadTask::nms)
+      .def_rw("nms_radius", &simaai::neat::SimaCenterHeadTask::nms_radius)
+      .def_rw("nms_iou_threshold", &simaai::neat::SimaCenterHeadTask::nms_iou_threshold);
+  nb::class_<simaai::neat::SimaCenterHeadDecodeOptions>(m, "SimaCenterHeadDecodeOptions")
+      .def(nb::init<>())
+      .def_rw("tasks", &simaai::neat::SimaCenterHeadDecodeOptions::tasks)
+      .def_rw("out_size_factor", &simaai::neat::SimaCenterHeadDecodeOptions::out_size_factor)
+      .def_rw("voxel_size", &simaai::neat::SimaCenterHeadDecodeOptions::voxel_size)
+      .def_rw("range_min", &simaai::neat::SimaCenterHeadDecodeOptions::range_min)
+      .def_rw("score_threshold", &simaai::neat::SimaCenterHeadDecodeOptions::score_threshold)
+      .def_rw("top_k", &simaai::neat::SimaCenterHeadDecodeOptions::top_k)
+      .def_rw("post_max_per_task", &simaai::neat::SimaCenterHeadDecodeOptions::post_max_per_task)
+      .def_rw("post_center_range", &simaai::neat::SimaCenterHeadDecodeOptions::post_center_range)
+      .def_rw("velocity", &simaai::neat::SimaCenterHeadDecodeOptions::velocity)
+      .def_rw("heatmap_input", &simaai::neat::SimaCenterHeadDecodeOptions::heatmap_input)
+      .def_rw("reg_input", &simaai::neat::SimaCenterHeadDecodeOptions::reg_input)
+      .def_rw("height_input", &simaai::neat::SimaCenterHeadDecodeOptions::height_input)
+      .def_rw("dim_input", &simaai::neat::SimaCenterHeadDecodeOptions::dim_input)
+      .def_rw("rot_input", &simaai::neat::SimaCenterHeadDecodeOptions::rot_input)
+      .def_rw("vel_input", &simaai::neat::SimaCenterHeadDecodeOptions::vel_input)
+      .def_rw("nms_size_scale", &simaai::neat::SimaCenterHeadDecodeOptions::nms_size_scale)
+      .def_rw("target", &simaai::neat::SimaCenterHeadDecodeOptions::target);
   nb::enum_<simaai::neat::SimaEncodeType>(m, "SimaEncodeType")
       .value("H264", simaai::neat::SimaEncodeType::H264)
       .value("H265", simaai::neat::SimaEncodeType::H265)
@@ -4524,6 +4562,7 @@ NB_MODULE(_pyneat_core, m) {
   nodes_mod.def("sima_pillar_scatter", &simaai::neat::nodes::SimaPillarScatter, "options"_a);
   nodes_mod.def("sima_bev_pool_plan", &simaai::neat::nodes::SimaBEVPoolPlan, "options"_a);
   nodes_mod.def("sima_bev_pool", &simaai::neat::nodes::SimaBEVPool, "options"_a);
+  nodes_mod.def("sima_centerhead_decode", &simaai::neat::nodes::SimaCenterHeadDecode, "options"_a);
   nodes_mod.def("cast", &simaai::neat::nodes::Cast, "options"_a = simaai::neat::CastOptions{});
   nodes_mod.def("cast_tess", &simaai::neat::nodes::CastTess,
                 "options"_a = simaai::neat::CastTessOptions{});
@@ -4997,6 +5036,7 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("include_input", &simaai::neat::Model::RouteOptions::include_input)
       .def_rw("include_output", &simaai::neat::Model::RouteOptions::include_output)
       .def_rw("expose_all_outputs", &simaai::neat::Model::RouteOptions::expose_all_outputs)
+      .def_rw("output", &simaai::neat::Model::RouteOptions::output)
       .def_rw("upstream_name", &simaai::neat::Model::RouteOptions::upstream_name)
       .def_rw("name_suffix", &simaai::neat::Model::RouteOptions::name_suffix)
       .def_rw("buffer_name", &simaai::neat::Model::RouteOptions::buffer_name)
