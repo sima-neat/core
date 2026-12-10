@@ -29,10 +29,12 @@
 //                throw today's error (the rows above); K4 turns Retry into the pending camera
 //   source label the label of a camera's events and of its loss, per source: the plan's first
 //                label for one segment; else the segment or fused branch that holds that source
-//   lost camera  a camera that plays, then its connection closes (attempts 0: no reconnect): its Disconnected
+//   lost camera  a camera that plays, then its connection closes (attempts 0: no reconnect): its
+//   Disconnected
 //                is queued when the pull finds the end, and the end is Closed with
 //                io.rtsp_connection_failed and the source's label (dataflow_camera_on_event,
-//                dataflow_camera_end); no event, PullError or label names the URL's user or password
+//                dataflow_camera_end); no event, PullError or label names the URL's user or
+//                password
 //   camera ends  the other terminal answers: the server's end Closed io.source_ended; a camera back
 //                at another size (Disconnected(Resized)) on a camera with its own Output the
 //                mid-stream size error (Error, pipeline.shape, the text quoted below); a loss over
@@ -134,8 +136,7 @@ runtime::DataflowCameraConfig camera(const std::string& url, int width = -1, int
                                      int attempts = -1) {
   const std::vector<std::shared_ptr<Node>> chain{
       nodes::RTSPInput(url, 200, true, true, "", 0, attempts),
-      nodes::H264Depacketize(96, -1, 30, width, height, width > 0),
-      nodes::SimaDecode()};
+      nodes::H264Depacketize(96, -1, 30, width, height, width > 0), nodes::SimaDecode()};
   const std::vector<std::size_t> vertices{0, 2, 5};
   pipeline_internal::DataflowNotCarried why;
   std::optional<runtime::DataflowCameraConfig> out =
@@ -256,14 +257,13 @@ Ended play_to_end(const runtime::DataflowCameraConfig& config,
   const std::uint32_t bound = session.description().max_unit_bytes;
   rt::Net net;
   const auto source = net.add<m::RtspSource>("camera", std::move(session));
-  const auto fetch =
-      net.add<rt::Fetch>("units",
-                         rt::PortSpec{.payload = rt::TensorSpec{.dtype = rt::DType::UInt8,
-                                                                .shape = rt::Shape::of(
-                                                                    {rt::Dim{1, bound}}),
-                                                                .layout = rt::Dense{}},
-                                      .media = true},
-                         rt::Fetch::Options{});
+  const auto fetch = net.add<rt::Fetch>(
+      "units",
+      rt::PortSpec{.payload = rt::TensorSpec{.dtype = rt::DType::UInt8,
+                                             .shape = rt::Shape::of({rt::Dim{1, bound}}),
+                                             .layout = rt::Dense{}},
+                   .media = true},
+      rt::Fetch::Options{});
   require(!net.connect(source.out(), fetch.in(),
                        rt::LinkPolicy{.depth = 4, .overflow = rt::Overflow::Block}),
           "play to end: the Net");
@@ -485,13 +485,13 @@ RUN_TEST(
           std::uint32_t silence_ms;
           bool explicit_interval;
         };
-        for (const Row row : {Row{true, 0, -1, 5000U, 20000U, false},
-                              Row{true, 0, 4, 5000U, 20000U, false},
-                              Row{true, 0, 0, 0U, 0U, false}, Row{false, 5, 3, 5000U, 0U, true},
-                              Row{true, 1, 0, 1000U, 0U, true}, Row{true, 7, -1, 7000U, 0U, true}}) {
+        for (const Row row :
+             {Row{true, 0, -1, 5000U, 20000U, false}, Row{true, 0, 4, 5000U, 20000U, false},
+              Row{true, 0, 0, 0U, 0U, false}, Row{false, 5, 3, 5000U, 0U, true},
+              Row{true, 1, 0, 1000U, 0U, true}, Row{true, 7, -1, 7000U, 0U, true}}) {
           const std::vector<std::shared_ptr<Node>> chain{
-              nodes::RTSPInput("rtsp://127.0.0.1:1/cam", 200, row.tcp, true, "",
-                               row.interval_sec, row.attempts),
+              nodes::RTSPInput("rtsp://127.0.0.1:1/cam", 200, row.tcp, true, "", row.interval_sec,
+                               row.attempts),
               nodes::H264Depacketize(96), nodes::SimaDecode()};
           pipeline_internal::DataflowNotCarried why;
           const std::optional<runtime::DataflowCameraConfig> config =
@@ -519,17 +519,14 @@ RUN_TEST(
           m::Next by_explicit;
         };
         runtime::DataflowCameraConfig config = camera("rtsp://127.0.0.1:1/cam");
-        for (const Row& row : {Row{"refused", m::Fault::Connect, m::Next::Retry, m::Next::Retry},
-                               Row{"no answer", m::Fault::Timeout, m::Next::Retry, m::Next::Retry},
-                               Row{"404", m::Fault::NotFound, m::Next::FailBuild, m::Next::Retry},
-                               Row{"401", m::Fault::Unauthorized, m::Next::FailBuild,
-                                   m::Next::FailBuild},
-                               Row{"no H.264", m::Fault::NoMedia, m::Next::FailBuild,
-                                   m::Next::FailBuild},
-                               Row{"transport", m::Fault::Transport, m::Next::FailBuild,
-                                   m::Next::FailBuild},
-                               Row{"no keyframe", m::Fault::NoKeyframe, m::Next::FailBuild,
-                                   m::Next::FailBuild}}) {
+        for (const Row& row :
+             {Row{"refused", m::Fault::Connect, m::Next::Retry, m::Next::Retry},
+              Row{"no answer", m::Fault::Timeout, m::Next::Retry, m::Next::Retry},
+              Row{"404", m::Fault::NotFound, m::Next::FailBuild, m::Next::Retry},
+              Row{"401", m::Fault::Unauthorized, m::Next::FailBuild, m::Next::FailBuild},
+              Row{"no H.264", m::Fault::NoMedia, m::Next::FailBuild, m::Next::FailBuild},
+              Row{"transport", m::Fault::Transport, m::Next::FailBuild, m::Next::FailBuild},
+              Row{"no keyframe", m::Fault::NoKeyframe, m::Next::FailBuild, m::Next::FailBuild}}) {
           const simaai::dataflow::Error error =
               m::make_fault_error(row.fault, simaai::dataflow::Phase::Prepare);
           config.reconnect_explicit = false;
@@ -560,15 +557,16 @@ RUN_TEST(
         several.pipeline_segments.emplace_back().node_ids = {7};
         several.pipeline_segments.back().boundary.source_like = true;
         several.pipeline_segments.emplace_back().fused_realtime_ingress.emplace();
-        several.pipeline_segments.back().fused_realtime_ingress->branches.emplace_back().source_node =
-            6;
-        several.node_labels = {"graph", "front-door", "decoder", "out", "back-door", "decoder2",
-                               "yard", ""};
+        several.pipeline_segments.back()
+            .fused_realtime_ingress->branches.emplace_back()
+            .source_node = 6;
+        several.node_labels = {"graph",     "front-door", "decoder", "out",
+                               "back-door", "decoder2",   "yard",    ""};
         several.public_nodes.resize(9);
-        several.public_nodes[0].runtime_node = 1;  // vertex 0: the front door's source
-        several.public_nodes[3].runtime_node = 4;  // vertex 3: the back door's
-        several.public_nodes[5].runtime_node = 6;  // vertex 5: a fused branch's source
-        several.public_nodes[8].runtime_node = 7;  // vertex 8: a source without a label
+        several.public_nodes[0].runtime_node = 1; // vertex 0: the front door's source
+        several.public_nodes[3].runtime_node = 4; // vertex 3: the back door's
+        several.public_nodes[5].runtime_node = 6; // vertex 5: a fused branch's source
+        several.public_nodes[8].runtime_node = 7; // vertex 8: a source without a label
         require(runtime::dataflow_camera_source_label(one, 0) == "cam" &&
                     runtime::dataflow_camera_source_label(several, 0) == "front-door" &&
                     runtime::dataflow_camera_source_label(several, 3) == "back-door" &&
@@ -584,8 +582,7 @@ RUN_TEST(
         namespace rt = simaai::dataflow;
         namespace m = simaai::dataflow::media;
         // The camera plays (the SDP gives its SPS), then the server closes the connection.
-        t::ScriptServer server(
-            played(kSdp, [](t::ScriptStream& stream) { stream.close(); }));
+        t::ScriptServer server(played(kSdp, [](t::ScriptStream& stream) { stream.close(); }));
         const std::string url = server.url("/cam", userinfo());
         // The label as a Run gets it: from the plan the exports draw, redacted.
         runtime::ExecutionGraphPlan plan;
@@ -619,7 +616,8 @@ RUN_TEST(
         require(rt::failure(made) == nullptr, "lost camera: the Session");
         rt::Session& running = std::get<rt::Session>(made);
         require(!running.start(), "lost camera: started");
-        rt::Result<rt::Message> pulled = running.pull(rt::FetchRef{fetch}, in(std::chrono::seconds(30)));
+        rt::Result<rt::Message> pulled =
+            running.pull(rt::FetchRef{fetch}, in(std::chrono::seconds(30)));
         while (rt::failure(pulled) == nullptr) {
           pulled = running.pull(rt::FetchRef{fetch}, in(std::chrono::seconds(30)));
         }
@@ -639,12 +637,13 @@ RUN_TEST(
             "RTSP source " + end->label + ": " + m::fault_text(m::Fault::SessionLost);
         require(status == PullStatus::Closed && lost.code == error_codes::kRtspConnectionFailed &&
                     lost.source == end->label && lost.message == expected,
-                "lost camera: Closed " + lost.code + " source '" + lost.source + "': " +
-                    lost.message);
+                "lost camera: Closed " + lost.code + " source '" + lost.source +
+                    "': " + lost.message);
         require(end->label == "rtsp://<redacted>@" + url.substr(url.find('@') + 1),
                 "lost camera: the label is the redacted URL: " + end->label);
         for (const std::string& text : {event->source, lost.message, lost.source, end->label}) {
-          require(text.find(kPassword) == std::string::npos && text.find(kUser) == std::string::npos,
+          require(text.find(kPassword) == std::string::npos &&
+                      text.find(kUser) == std::string::npos,
                   "lost camera: a credential in: " + text);
         }
         (void)running.stop(in(std::chrono::seconds(5)));
@@ -674,20 +673,20 @@ RUN_TEST(
         require(ended.status == PullStatus::Closed &&
                     ended.answer.code == error_codes::kRtspConnectionFailed &&
                     ended.answer.source == "front-door" &&
-                    ended.answer.message == std::string("RTSP source front-door: ") +
-                                                m::fault_text(m::Fault::Connect),
+                    ended.answer.message ==
+                        std::string("RTSP source front-door: ") + m::fault_text(m::Fault::Connect),
                 "default reconnect: Closed " + ended.answer.code + " " + ended.answer.message);
         require(took >= std::chrono::seconds(4) && took < std::chrono::seconds(15),
                 "default reconnect: one interval of 5 s");
-        require(count_of(lines, "[WARN] camera 'front-door' does not answer (") == 1U &&
-                    count_of(lines, "); retrying every 5 s\n") == 1U &&
-                    count_of(lines, "[WARN] camera 'front-door' is disconnected (" +
-                                        std::string(m::fault_text(m::Fault::Connect)) + ")\n") ==
-                        1U &&
-                    count_of(lines, "[WARN] camera") == 2U && lines.find(kUser) == std::string::npos &&
-                    lines.find(kPassword) == std::string::npos &&
-                    lines.find("rtsp://") == std::string::npos,
-                "default reconnect: the warning lines:\n" + lines);
+        require(
+            count_of(lines, "[WARN] camera 'front-door' does not answer (") == 1U &&
+                count_of(lines, "); retrying every 5 s\n") == 1U &&
+                count_of(lines, "[WARN] camera 'front-door' is disconnected (" +
+                                    std::string(m::fault_text(m::Fault::Connect)) + ")\n") == 1U &&
+                count_of(lines, "[WARN] camera") == 2U && lines.find(kUser) == std::string::npos &&
+                lines.find(kPassword) == std::string::npos &&
+                lines.find("rtsp://") == std::string::npos,
+            "default reconnect: the warning lines:\n" + lines);
         std::cout << "[OK] default reconnect: " << ended.answer.message << "\n";
       }
       {
@@ -696,8 +695,9 @@ RUN_TEST(
         // a lost camera (GStreamer: "RTSP stream ended without an advertised end time").
         const auto bye = [](t::ScriptStream& stream) {
           // RTCP BYE on the interleaved RTCP channel: V2, SC 1, PT 203, length 1.
-          const std::string b = {'$', 1, 0, 8, static_cast<char>(0x81), static_cast<char>(203),
-                                 0, 1, 0x51, 0x57, static_cast<char>(0xA1), 0x1E};
+          const std::string b = {
+              '$', 1, 0,    8,    static_cast<char>(0x81), static_cast<char>(203),
+              0,   1, 0x51, 0x57, static_cast<char>(0xA1), 0x1E};
           if (stream.send(b)) {
             stream.hold();
           }
@@ -709,8 +709,7 @@ RUN_TEST(
           const Ended ended = play_to_end(camera(server.url("/cam", userinfo()), -1, -1, 0));
           require(ended.events.empty() && ended.status == PullStatus::Closed &&
                       ended.answer.code == error_codes::kSourceEnded && ended.answer.source.empty(),
-                  "stream ends: advertised end: " + ended.answer.code + " " +
-                      ended.answer.message);
+                  "stream ends: advertised end: " + ended.answer.code + " " + ended.answer.message);
         }
         {
           t::ScriptServer server(played(kSdp, bye));
@@ -721,9 +720,8 @@ RUN_TEST(
                       ended.status == PullStatus::Closed &&
                       ended.answer.code == error_codes::kRtspConnectionFailed &&
                       ended.answer.source == "front-door" &&
-                      ended.answer.message ==
-                          std::string("RTSP source front-door: ") +
-                              m::fault_text(m::Fault::UnadvertisedEnd),
+                      ended.answer.message == std::string("RTSP source front-door: ") +
+                                                  m::fault_text(m::Fault::UnadvertisedEnd),
                   "stream ends: open-ended: " + ended.answer.code + " " + ended.answer.message);
           require(count_of(lines, "[WARN] camera") == 1U &&
                       count_of(lines, "[WARN] camera 'front-door' is disconnected (") == 1U,

@@ -218,8 +218,8 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
       out.reconnect_attempts = source->reconnect_attempts();
       out.reconnect_explicit = interval_sec > 0;
       if (interval_sec > 0) {
-        out.reconnect_interval_ms = static_cast<std::uint32_t>(
-            std::min<long long>(interval_sec, 4'294'967LL) * 1000LL);
+        out.reconnect_interval_ms =
+            static_cast<std::uint32_t>(std::min<long long>(interval_sec, 4'294'967LL) * 1000LL);
         out.silence_ms = 0U; // the interval
       } else if (out.reconnect_attempts != 0) {
         out.reconnect_interval_ms = kDefaultIntervalMs;
@@ -584,8 +584,8 @@ dataflow_camera_on_event(std::shared_ptr<pipeline_internal::SourceEvents> events
                          std::shared_ptr<DataflowCameraEnd> end) {
   return [events = std::move(events), end = std::move(end)](const media::RtspSource::Event& e) {
     SourceStatus status = SourceStatus::Reconnecting;
-    const char* reason = e.why && e.why->message && *e.why->message ? e.why->message
-                                                                     : "the connection was lost";
+    const char* reason =
+        e.why && e.why->message && *e.why->message ? e.why->message : "the connection was lost";
     switch (e.kind) {
     case media::RtspSource::Event::Kind::Reconnecting:
       // The source sends it once per outage, before its first attempt.
@@ -602,8 +602,7 @@ dataflow_camera_on_event(std::shared_ptr<pipeline_internal::SourceEvents> events
       break;
     }
     case media::RtspSource::Event::Kind::Disconnected: {
-      std::fprintf(stderr, "[WARN] camera '%s' is disconnected (%s)\n", end->label.c_str(),
-                   reason);
+      std::fprintf(stderr, "[WARN] camera '%s' is disconnected (%s)\n", end->label.c_str(), reason);
       // Recorded before the event is queued, and both before the source finishes its port: a pull
       // that finds the end reads why, and the application finds the event first.
       std::lock_guard<std::mutex> lock(end->mu);
@@ -640,8 +639,8 @@ PullStatus dataflow_camera_end(DataflowCameraEnd& end, std::uint32_t width, std:
     // fault's static text and the source's label.
     const std::string label = end.label;
     lock.unlock();
-    const PullStatus status = pull_error(
-        error_codes::kInvalidH264Stream, where + ": RTSP source " + label + ": " + reason, {}, out);
+    const PullStatus status = pull_error(error_codes::kInvalidH264Stream,
+                                         where + ": RTSP source " + label + ": " + reason, {}, out);
     out.source = label;
     return status;
   }
@@ -661,10 +660,10 @@ PullStatus dataflow_camera_end(DataflowCameraEnd& end, std::uint32_t width, std:
   return PullStatus::Closed;
 }
 
-media::RtspSession open_dataflow_camera(const DataflowCameraConfig& camera,
-                                        std::chrono::steady_clock::time_point deadline,
-                                        std::uint32_t stream,
-                                        std::function<void(const media::RtspSource::Event&)> on_event) {
+media::RtspSession
+open_dataflow_camera(const DataflowCameraConfig& camera,
+                     std::chrono::steady_clock::time_point deadline, std::uint32_t stream,
+                     std::function<void(const media::RtspSource::Event&)> on_event) {
   media::RtspSource::Options options;
   options.stream = simaai::dataflow::StreamId{stream};
   options.payload_type = camera.payload_type;

@@ -82,8 +82,10 @@ struct DataflowCameraConfig {
   ///   0, -1 (the defaults)     5000                   -1                  20000       no
   ///   0, n > 0                 5000                   n                   20000       no
   ///   0, 0                     0 (off: a lost camera ends its stream)  0  0 (20 s)    no
-  ///   N > 0, a                 N * 1000               a                   0 (= the interval: develop's
-  ///                                                                       "seconds without media") yes
+  ///   N > 0, a                 N * 1000               a                   0 (= the interval:
+  ///   develop's
+  ///                                                                       "seconds without media")
+  ///                                                                       yes
   /// `reconnect_interval_ms` 0: no reconnect; `reconnect_attempts` per outage, negative unlimited;
   /// `silence_ms` the silence that counts as a lost camera (0: the runtime's rule);
   /// `reconnect_explicit` the program set the interval itself (develop's semantics exactly, also at
@@ -212,17 +214,16 @@ inline constexpr std::chrono::seconds kDataflowCameraOpenBudget{20};
 // `on_event` is the source's handler (RtspSource::Options::on_event; dataflow_camera_on_event).
 // What the build does when its first attempt to open `camera` fails with `error` (a media Error):
 // the runtime's table (media::next_after at When::Build, explicit as `camera.reconnect_explicit`):
-// FailBuild, the camera answered with a definite refusal; Retry, it did not answer, or (explicit) an
-// answer develop's GStreamer retries. In K3 both throw the build's error (open_dataflow_camera);
+// FailBuild, the camera answered with a definite refusal; Retry, it did not answer, or (explicit)
+// an answer develop's GStreamer retries. In K3 both throw the build's error (open_dataflow_camera);
 // K4 turns Retry into the pending camera.
 simaai::dataflow::media::Next dataflow_camera_build_next(const DataflowCameraConfig& camera,
                                                          const simaai::dataflow::Error& error);
 
-simaai::dataflow::media::RtspSession
-open_dataflow_camera(const DataflowCameraConfig& camera,
-                     std::chrono::steady_clock::time_point deadline, std::uint32_t stream = 0,
-                     std::function<void(const simaai::dataflow::media::RtspSource::Event&)>
-                         on_event = {});
+simaai::dataflow::media::RtspSession open_dataflow_camera(
+    const DataflowCameraConfig& camera, std::chrono::steady_clock::time_point deadline,
+    std::uint32_t stream = 0,
+    std::function<void(const simaai::dataflow::media::RtspSource::Event&)> on_event = {});
 
 // What a camera's source said of its camera (RtspSource::Event), for its Output's terminal answer:
 // written on the source's thread by dataflow_camera_on_event before its port finishes, read by the
@@ -243,8 +244,8 @@ struct DataflowCameraEnd {
 // (Run::poll_source_event; none: not pushed), a Disconnected recorded in `end` first. It copies
 // the label, takes two short locks and writes one warning line to stderr per event, on the source's
 // thread (GStreamer's path writes none; these are the only lines of an outage, label only):
-//   Reconnecting (once per outage)  [WARN] camera '<label>' does not answer (<reason>); retrying every N s
-//   Recovered                       [WARN] camera '<label>' is back after N s
+//   Reconnecting (once per outage)  [WARN] camera '<label>' does not answer (<reason>); retrying
+//   every N s Recovered                       [WARN] camera '<label>' is back after N s
 //   Disconnected                    [WARN] camera '<label>' is disconnected (<reason>)
 std::function<void(const simaai::dataflow::media::RtspSource::Event&)>
 dataflow_camera_on_event(std::shared_ptr<pipeline_internal::SourceEvents> events,
@@ -257,7 +258,8 @@ dataflow_camera_on_event(std::shared_ptr<pipeline_internal::SourceEvents> events
 //                                       label, message "RTSP source <label>: <reason>" as
 //                                       GStreamer's (RtspReconnect.cpp), with one sentence on the
 //                                       datagrams dropped as too large when there were any
-//   Resized (back at another size)      Error: the mid-stream size change dataflow_camera_pull_failure
+//   Resized (back at another size)      Error: the mid-stream size change
+//   dataflow_camera_pull_failure
 //                                       gives, from the `width` x `height` the Run was built for
 //   a stream that stopped being carried Error: the code dataflow_camera_pull_failure gives an
 //   (media::Failure::InvalidStream:     invalid stream (the camera chain is H.264 only:
