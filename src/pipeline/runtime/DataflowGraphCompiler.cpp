@@ -13,6 +13,7 @@
 
 #include "pipeline/runtime/DataflowGraphCompiler.h"
 
+#include "nodes/io/Input.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
 #include "pipeline/graph/internal/GraphBuildInternal.h"
@@ -842,6 +843,11 @@ DataflowRunConfig derive_config(const Graph& graph, const DataflowGraphView& vie
       why->code = error_codes::kOptionOutOfRange;
       return config;
     }
+    // GStreamer's seed capacity (DataflowInputConfig::seed_is_capacity): a linear Graph's Input
+    // whose media is left to the seed; the seed reaches GStreamer's plan only in a linear build.
+    input.seed_is_capacity =
+        !q.stages.empty() || (view.linear && resolve_input_media_type(input.input).empty() &&
+                              input.input.caps_override.empty());
     if (view.origin && input.input.payload_type == PayloadType::Image) {
       // A Model's own build gives its Input the size of the seed's frame (GStreamer's first caps)
       // and the model's capacity as the bound: each frame brings its own size up to the bound,

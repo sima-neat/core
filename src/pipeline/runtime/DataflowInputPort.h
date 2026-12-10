@@ -367,7 +367,9 @@ public:
     // The Run's stream options with the capacity the binding gives a leaf whose Input declares no
     // shape (its seed's or first push's size, or InputOptions::max_*): what a push is checked
     // against before anything is queued, as GStreamer's push checks a frame against its
-    // seed-completed ingress after #1677 (RunPush.cpp, validate_public_input). Fixed at bind.
+    // seed-completed ingress after #1677 (RunPush.cpp, validate_public_input). The bound size
+    // counts only where DataflowInputConfig::seed_is_capacity says GStreamer's does; elsewhere
+    // the Run's options (InputOptions::max_* alone bound the push). Fixed at bind.
     InputStreamOptions capacity;
     df::Session session;
     df::FeedRef feed;
@@ -454,6 +456,10 @@ private:
   // `where` names the call (Graph::build, `at_build`, or the first push) in the errors of the
   // input's Plan and Session, and of a binding the route's model does not take.
   Bound* bind_locked(DataflowInputBinding binding, const char* where, bool at_build);
+  // A push of another spec than the one an Input without a declared shape is bound to, where
+  // GStreamer has no seed capacity and renegotiates (DataflowInputConfig::seed_is_capacity off):
+  // misconfig.input_shape in the not-carried form, which names the GStreamer backend.
+  [[noreturn]] void refuse_other_spec(const char* where, const std::string& why) const;
   df::Status still_full(Bound& bound);
   // A device input's validated geometry that `item` repeats, of a device tensor or of a CPU
   // tensor (DataflowDeviceMemory.cpp); nullptr otherwise. For a device tensor it asks Core's
@@ -776,6 +782,9 @@ inline DataflowPushOutcome DataflowInputPort::push(const DataflowPushItem& pushe
         validate_public_input(tensor, declared, b->capacity, where);
       }
       if (const std::string why = dataflow_binding_mismatch(b->binding, tensor); !why.empty()) {
+        if (declared.shape.empty() && !config_.seed_is_capacity) {
+          refuse_other_spec(where, why);
+        }
         dataflow_codec::throw_input_shape(std::string(where) + ": " + why);
       }
       if (validated_.empty() && DataflowLeafGeometry::keepable(tensor)) {

@@ -306,6 +306,16 @@ DataflowInputPort::Bound* DataflowInputPort::bind_first(std::span<const Tensor> 
   return bind_locked(std::move(*binding), where, /*at_build=*/false);
 }
 
+void DataflowInputPort::refuse_other_spec(const char* where, const std::string& why) const {
+  // GStreamer takes such a push and renegotiates its caps; this backend keeps the spec the input
+  // was bound to.
+  pipeline_internal::throw_dataflow_not_carried(
+      where, {error_codes::kInputShape,
+              "a push of another size or kind than Input " + dataflow_names_text(config_.names) +
+                  " was bound to by its seed or first push",
+              why});
+}
+
 namespace {
 // The stream options a push of a bound leaf is checked against: the Run's, with each capacity
 // the Run does not state (shape_limits max_width, max_height, max_depth) taken from the binding's
@@ -362,7 +372,10 @@ DataflowInputPort::Bound* DataflowInputPort::bind_locked(DataflowInputBinding bi
   auto b = std::make_unique<Bound>(std::move(binding), std::get<df::Session>(std::move(session)),
                                    net.feed, net.fetches);
   b->plan = std::move(plan);
-  b->capacity = dataflow_bound_capacity(run_.stream_options, b->binding);
+  // GStreamer's capacity is the bound size only where its ingress carries the seed's size
+  // (DataflowInputConfig::seed_is_capacity); elsewhere only what the Input declares bounds a push.
+  b->capacity = config_.seed_is_capacity ? dataflow_bound_capacity(run_.stream_options, b->binding)
+                                         : run_.stream_options;
   if (!b->binding.is_record()) {
     b->slot_bytes = df::slot_bytes(b->binding.spec);
     b->wrap_mask = df::slot_alignment(b->binding.spec) - 1U;

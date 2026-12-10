@@ -135,6 +135,13 @@ struct DataflowInputConfig {
   /// A model route: the model's stages between this Input and its one Output (Feed -> one
   /// operator per stage -> Fetch). Null: the Input feeds its Outputs directly.
   std::shared_ptr<const DataflowModelRoute> model;
+  /// Whether the size the input is bound to (its seed's or first push's) is a capacity, as
+  /// GStreamer's push check makes it (misconfig.input_capacity for a larger frame): a model
+  /// route's input, and the Input of a linear Graph that declares no payload_type and no
+  /// caps_override, whose ingress GStreamer completes from the seed (ExecutionGraphPlan.h,
+  /// pipeline_segment_ingress_input). Elsewhere GStreamer has no such capacity and renegotiates;
+  /// another size is then this backend's not-carried refusal (DataflowInputPort::push).
+  bool seed_is_capacity = false;
 };
 
 // What DataflowGraphCompiler decided for a qualifying graph of public Inputs and Outputs, each

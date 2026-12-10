@@ -1125,7 +1125,8 @@ void compare_multi(const MultiVariant& v, const MultiOutcome& gst, const MultiOu
 
 } // namespace
 
-// #1677: a Graph whose named Input declares no shape takes its capacity from the build seed; push()
+// #1677: a linear Graph whose named Input declares no shape and no payload_type takes its capacity
+// from the build seed (a declared payload_type or a connected Graph takes none); push()
 // refuses a wider or taller frame on the caller's thread, before anything is queued, with
 // misconfig.input_capacity, and the Run keeps taking valid frames. Both backends; written against
 // the Result pull. Compared: the refusal's code (equal), its message (printed beside GStreamer's),
@@ -1213,6 +1214,87 @@ std::string seed_capacity(sima_test::Reference& ref) {
   }
   run.stop();
   return {};
+}
+
+// The seed is GStreamer's capacity only for a linear Graph whose Input leaves its media to the seed
+// (seed_capacity above). An Input that declares its payload_type takes none from the seed: its
+// capacity is what it declares (InputOptions::max_width / max_height), on both backends. Seed
+// 64x48 RGB into a linear Input(payload_type Image, RGB, max 96x64), RunPreset::Realtime (no
+// renegotiation hold): 32x24 and 96x64 come out at their own size and bytes; 97x48 and 64x65 are
+// refused on the caller's thread with misconfig.input_capacity; a 64x48 frame after them is the
+// only further output. Compared: each push's code, each output's shape and bytes against the push.
+std::string seed_capacity_declared(sima_test::Reference& ref) {
+  InputOptions options;
+  options.payload_type = PayloadType::Image;
+  options.format = FormatTag::RGB;
+  options.memory_policy = InputMemoryPolicy::SystemMemory;
+  options.max_width = 96;
+  options.max_height = 64;
+  Graph graph;
+  graph.add(nodes::Input(options));
+  graph.add(nodes::Output());
+  RunOptions run_options;
+  run_options.preset = RunPreset::Realtime;
+  Run run = graph.build(TensorList{make_color_tensor(64, 48, ImageSpec::PixelFormat::RGB, 0x21)},
+                        run_options);
+  const struct {
+    const char* key;
+    int width;
+    int height;
+    bool within;
+  } frames[] = {{"32x24", 32, 24, true},
+                {"96x64", 96, 64, true},
+                {"97x48", 97, 48, false},
+                {"64x65", 64, 65, false},
+                {"64x48", 64, 48, true}};
+  std::string failure;
+  for (const auto& f : frames) {
+    const std::string key = std::string("seed-capacity/declared-max/") + f.key;
+    const Tensor frame = make_color_tensor(f.width, f.height, ImageSpec::PixelFormat::RGB,
+                                           static_cast<std::uint8_t>(f.width + f.height));
+    std::string code = "(accepted)", message;
+    try {
+      if (!run.push(TensorList{frame})) {
+        code = "(push returned false)";
+      }
+    } catch (const NeatError& e) {
+      code = e.report().error_code;
+      message = e.what();
+    }
+    std::string out_text = "(none)";
+    if (code == "(accepted)") {
+      Result<TensorList> out = run.pull(std::chrono::milliseconds(2000));
+      if (out.ok() && out.value().size() == 1) {
+        const Tensor& t = out.value().front();
+        std::ostringstream shape;
+        for (std::size_t i = 0; i < t.shape.size(); ++i) {
+          shape << (i == 0 ? "" : "x") << t.shape[i];
+        }
+        out_text = shape.str() + (t.copy_dense_bytes_tight() == frame.copy_dense_bytes_tight()
+                                      ? " bytes=pushed"
+                                      : " bytes=DIFFERENT");
+      } else {
+        out_text = "(pull " + std::to_string(static_cast<int>(out.status())) + ")";
+      }
+    }
+    std::cout << "  " << key << ": " << code << " out " << out_text << "\n";
+    ref.equal(key + "/code", code);
+    ref.equal(key + "/out", out_text);
+    ref.note(key + "/message", message);
+    const std::string want = f.within ? std::string("(accepted)") : error_codes::kInputCapacity;
+    if (failure.empty() && code != want) {
+      failure = key + ": " + code + " where " + want + " is expected";
+    } else if (failure.empty() && f.within && out_text.find("bytes=pushed") == std::string::npos) {
+      failure = key + ": the output is " + out_text;
+    }
+  }
+  Result<TensorList> more = run.pull(std::chrono::milliseconds(200));
+  if (failure.empty() && more.status() != PullStatus::Timeout) {
+    failure = "seed-capacity/declared-max: an output after the last frame (a refused frame was "
+              "queued)";
+  }
+  run.stop();
+  return failure;
 }
 
 int main(int argc, char** argv) {
@@ -1321,6 +1403,9 @@ int main(int argc, char** argv) {
     }
     std::cout << "== seed-capacity (#1677)\n";
     if (const std::string why = seed_capacity(ref); !why.empty()) {
+      failures.push_back(why);
+    }
+    if (const std::string why = seed_capacity_declared(ref); !why.empty()) {
       failures.push_back(why);
     }
     for (const std::string& f : failures) {
