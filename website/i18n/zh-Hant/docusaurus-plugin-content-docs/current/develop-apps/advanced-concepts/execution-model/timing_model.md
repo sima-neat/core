@@ -114,7 +114,7 @@ graph.add(pyneat.nodes.queue(queue))
 
 應用程式可以暫停提交輸入，之後繼續使用同一個 `Run`；僅因沒有輸出並不會使其失敗。有限的 `pull()` 逾時會結束該次等待，但不會停止 Run。`RunOptions::input_timeout_ms` 控制輸入模式 `Graph::run()` 和支援的帶初始輸入建置預檢的輸出等待時間。`Run::run()` 和 `Model::run()` 則使用各次呼叫的逾時；`-1` 表示無限等待，與 `pull(-1)` 相同。需要偵測停滯的應用程式應為尚未完成的工作設定期限。
 
-在 Python 中按下 Ctrl+C 時，等待中的 `pull()` 或 `run()` 會引發 `KeyboardInterrupt`，而 `Run` 會保持開啟。
+在 Python 中按下 Ctrl+C 時，等待中的 `pull()` 或 `run()` 會引發 `KeyboardInterrupt`，而 `Run` 會保持開啟。如果您中斷了 `Run.run()`，且需要下一個結果對應下一個輸入，請在送出該輸入之前關閉被中斷的 Run 並建立新的 Run。
 
 當逾時和 EOS 可以共享相同的「無樣本」路徑時，請使用方便的超載：
 
