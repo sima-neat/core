@@ -375,7 +375,7 @@ Ended play_to_end(const runtime::DataflowCameraConfig& config,
     require(e->source == "front-door", "play to end: the event's label " + e->source);
     out.events.push_back(e->status);
   }
-  out.status = runtime::dataflow_camera_end(*end, 1280, 720, kH264, "Run::pull", out.answer);
+  out.status = runtime::dataflow_camera_end(*end, 1280, 720, kH264, "Run::pull", false, out.answer);
   (void)running.stop(in(std::chrono::seconds(5)));
   return out;
 }
@@ -814,13 +814,22 @@ RUN_TEST(
                 "lost camera: one Disconnected under the source's label, before the end");
         PullError lost;
         const PullStatus status =
-            runtime::dataflow_camera_end(*end, 1280, 720, kH264, "Run::pull", lost);
+            runtime::dataflow_camera_end(*end, 1280, 720, kH264, "Run::pull", false, lost);
         const std::string expected =
             "RTSP source " + end->label + ": " + m::fault_text(m::Fault::SessionLost);
         require(status == PullStatus::Closed && lost.code == error_codes::kRtspConnectionFailed &&
                     lost.source == end->label && lost.message == expected,
                 "lost camera: Closed " + lost.code + " source '" + lost.source +
                     "': " + lost.message);
+        // A graph Run's message carries the code in front, as GStreamer's graph path decorates its
+        // sources' close (RunCore::graph_pipeline_completed); a linear Run's does not.
+        PullError graph_lost;
+        require(runtime::dataflow_camera_end(*end, 1280, 720, kH264, "Run::pull", true, graph_lost) ==
+                        PullStatus::Closed &&
+                    graph_lost.code == error_codes::kRtspConnectionFailed &&
+                    graph_lost.source == end->label &&
+                    graph_lost.message == "[io.rtsp_connection_failed] " + expected,
+                "lost camera, graph Run: " + graph_lost.message);
         require(end->label == "rtsp://<redacted>@" + url.substr(url.find('@') + 1),
                 "lost camera: the label is the redacted URL: " + end->label);
         for (const std::string& text : {event->source, lost.message, lost.source, end->label}) {
@@ -930,7 +939,7 @@ RUN_TEST(
             e.largest_datagram = largest;
             runtime::dataflow_camera_on_event(events, end)(e);
           }
-          return runtime::dataflow_camera_end(*end, 1280, 720, kH264, "Run::pull", out);
+          return runtime::dataflow_camera_end(*end, 1280, 720, kH264, "Run::pull", false, out);
         };
         PullError bye;
         require(ended(m::Fault::None, 0, 0, bye) == PullStatus::Closed &&

@@ -1415,7 +1415,7 @@ private:
     }
     return dataflow_camera_end(end_of(output), camera.frame.width, camera.frame.height,
                                dataflow_camera_codec(camera.cameras, output.chain, {}), where,
-                               answer);
+                               config_.graph_run, answer);
   }
   std::unique_ptr<std::atomic<bool>[]> output_ended_; ///< per Output: it answered its end
 #endif

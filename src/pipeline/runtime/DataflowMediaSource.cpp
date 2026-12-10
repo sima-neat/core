@@ -883,7 +883,7 @@ DataflowCameraConfig::Codec dataflow_camera_codec(std::span<const DataflowCamera
 
 PullStatus dataflow_camera_end(DataflowCameraEnd& end, std::uint32_t width, std::uint32_t height,
                                DataflowCameraConfig::Codec codec, const std::string& where,
-                               PullError& out) {
+                               bool graph_run, PullError& out) {
   std::unique_lock<std::mutex> lock(end.mu);
   if (!end.disconnected) {
     return source_ended(where, out);
@@ -920,7 +920,8 @@ PullStatus dataflow_camera_end(DataflowCameraEnd& end, std::uint32_t width, std:
   out = PullError{};
   out.source = end.label;
   out.code = error_codes::kRtspConnectionFailed;
-  out.message = std::move(message);
+  out.message = graph_run ? pipeline_internal::error_util::decorate_error(out.code, message)
+                          : std::move(message);
   return PullStatus::Closed;
 }
 

@@ -304,12 +304,16 @@ dataflow_camera_on_event(std::shared_ptr<pipeline_internal::SourceEvents> events
                          std::shared_ptr<DataflowCameraEnd> end);
 
 // The terminal answer of a camera Output's pull once its stream has ended and drained, from what
-// its source said (`end`), naming `where`, in `out`:
+// its source said (`end`), naming `where`, in `out`, by the Run's shape (`graph_run`):
 //   no Disconnected (the server's BYE)  Closed, io.source_ended
 //   a lost camera (any other reason)    Closed, io.rtsp_connection_failed, PullError::source the
 //                                       label, message "RTSP source <label>: <reason>" as
 //                                       GStreamer's (RtspReconnect.cpp), with one sentence on the
-//                                       datagrams dropped as too large when there were any
+//                                       datagrams dropped as too large when there were any; a
+//                                       graph Run's message starts with "[io.rtsp_connection_failed] "
+//                                       as GStreamer's graph path decorates its sources' close
+//                                       (RunCore::graph_pipeline_completed), a linear Run's not
+//                                       (InputStream's source close detail is handed as it is)
 //   Resized (back at another size)      Error: the mid-stream size change
 //   dataflow_camera_pull_failure
 //                                       gives, from the `width` x `height` the Run was built for
@@ -319,7 +323,7 @@ dataflow_camera_on_event(std::shared_ptr<pipeline_internal::SourceEvents> events
 //   format not carried)
 PullStatus dataflow_camera_end(DataflowCameraEnd& end, std::uint32_t width, std::uint32_t height,
                                DataflowCameraConfig::Codec codec, const std::string& where,
-                               PullError& out);
+                               bool graph_run, PullError& out);
 
 // Whether a camera Output's first end answer (`end`, from dataflow_camera_end) stops its Run:
 // Run::running() as GStreamer's, by the Run's shape (`graph_run`, DataflowRunConfig::graph_run).
