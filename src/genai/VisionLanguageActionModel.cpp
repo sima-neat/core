@@ -308,9 +308,21 @@ struct VisionLanguageActionModel::Impl {
     }
     camera.height = height;
     camera.width = width;
-    if (profile)
-      std::fprintf(stderr, "[VLA] camera %s: Preproc chain for %d x %d built in %.1f ms\n",
-                   key.c_str(), height, width, milliseconds_since(start));
+    if (profile) {
+      // One Graph build prepares every step; the steps are listed with the chain's time.
+      std::string chain;
+      for (const auto& step : steps)
+        chain += std::string(chain.empty() ? "" : ", ") +
+                 ::simaai::neat::internal::preproc_step_interpolation(step.sampler) + " -> " +
+                 std::to_string(step.height) + " x " + std::to_string(step.width) +
+                 (step.patches ? " patches" : "") +
+                 (step.output == PreprocStep::Output::UInt8 ? " UInt8" : " BF16");
+      std::fprintf(stderr,
+                   "[VLA] camera %s: Preproc chain for %d x %d (%zu steps: %s) built in "
+                   "%.1f ms\n",
+                   key.c_str(), height, width, steps.size(), chain.c_str(),
+                   milliseconds_since(start));
+    }
   }
 
   static Tensor as_rgb_image(Tensor tensor) {
