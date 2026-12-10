@@ -645,7 +645,7 @@ the already validated head geometry.
 
 ## Choosing the right type
 
-- Choose by the exported head contract: `YoloV6` expects raw l/t/r/b distances and class logits. For YOLOv6 packs with in-graph box decoding, use `Yolo`; for grouped `[bbox_0..2, class_prob_0..2]` outputs, set `decode_type_option=GroupedByRoleProbability` and `num_classes` to the trained class count.
+- Choose by the exported head contract: `YoloV6` expects raw l/t/r/b distances and class logits. For YOLOv6 packs with in-graph box decoding, use `Yolo`; for grouped `[bbox_0..2, class_prob_0..2]` outputs, set `decode_type_option=GroupedByRoleProbability` and `num_classes` to the trained class count. `YoloV26`, `YoloV26Seg`, `YoloV26Pose`, and `YoloV6` need box heads with 4 channels; on 64-channel DFL box heads they fail with `misconfig.pipeline_shape`, so use the DFL decode type of the model that produced them, such as `YoloV8`.
 - If boxes are shifted or scaled incorrectly, check the image resize policy. Use `resize_mode_override` only when your graph does not have an upstream `Preproc` stage writing resize metadata.
 - If you are authoring a custom model pack, ensure the archive describes the detection heads accurately: tensor order, logical shape, physical storage, dtype/quantization, score domain, class count, and any sliced outputs. Application code should not need to compensate for these details.
 

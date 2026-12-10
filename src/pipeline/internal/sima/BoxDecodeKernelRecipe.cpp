@@ -920,6 +920,11 @@ BoxDecodeKernelRecipeResult prepare_boxdecode_kernel(const CompiledBoxDecodeCont
           (count != 2 || logical_depth(boxes) != 4 || logical_depth(scores) != p.num_classes))
         invalid(
             "focal queries require exactly [normalized cxcywh, class logits] without background");
+      if ((selected_profile == "yolo26_v1" || selected_profile == "yolov6_v1") &&
+          logical_depth(boxes) != 4)
+        invalid("YOLO26 and YOLOv6 box heads require 4 l/t/r/b distance channels; this one has " +
+                std::to_string(logical_depth(boxes)) +
+                "; use the decode type of the model that produced these heads");
       channels[boxes] = combined ? 3 * (p.num_classes + 5)
                         : center ? 2
                         : dfl    ? 64

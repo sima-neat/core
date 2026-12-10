@@ -2908,11 +2908,13 @@ void normalization() {
   require(check(chw).decode_member == 0,
           "CHW logical axes over explicit HWC FP32 storage added an unnecessary copy");
   auto packed = source(BoxDecodeType::YoloV26);
-  input(packed, 8, 8, 16, "INT8", 0);
+  input(packed, 8, 8, 4, "INT8", 0);
+  packed.payload.slice_shapes[0].sizes[2] = 16;
   input(packed, 8, 8, 16, "INT8", 0);
   require(check(packed).decode_member == 0, "C-block coordinates must not add a detess pass");
   auto hwc16 = source(BoxDecodeType::YoloV26);
-  input(hwc16, 8, 8, 16, "BF16", 2);
+  input(hwc16, 8, 8, 4, "BF16", 2);
+  hwc16.payload.slice_shapes[0].sizes[2] = 16;
   input(hwc16, 8, 8, 16, "BF16", 2);
   require(check(hwc16).decode_member == 2, "HWC-C16 normalization missing");
 }
@@ -3033,6 +3035,38 @@ void rejects() {
     throw std::runtime_error("crop accepted");
   } catch (const std::invalid_argument&) {
   }
+  // 64-channel DFL box heads are not l/t/r/b distances.
+  for (auto type : {BoxDecodeType::YoloV26, BoxDecodeType::YoloV6, BoxDecodeType::YoloV26Pose,
+                    BoxDecodeType::YoloV26Seg}) {
+    const bool pose = type == BoxDecodeType::YoloV26Pose;
+    const bool seg = type == BoxDecodeType::YoloV26Seg;
+    s = source(type, pose ? 1 : 2);
+    for (int n : {80, 40, 20}) {
+      input(s, n, n, 64);
+      input(s, n, n, pose ? 1 : 2);
+      if (pose || seg)
+        input(s, n, n, pose ? 51 : 32);
+    }
+    if (seg)
+      input(s, 160, 160, 32);
+    try {
+      check(s, {640, 640, 640, 640, ResizeMode::Letterbox});
+      throw std::runtime_error("DFL box heads accepted by a distance decoder");
+    } catch (const std::invalid_argument& error) {
+      require(std::string(error.what()).find("4 l/t/r/b distance channels; this one has 64") !=
+                  std::string::npos,
+              "DFL box head refusal lost its reason");
+    }
+  }
+  // Channel padding of dense storage is not box depth.
+  s = source(BoxDecodeType::YoloV26);
+  input(s, 8, 8, 4, "INT8");
+  input(s, 8, 8, 2, "INT8");
+  auto& padded = s.runtime_contract.logical_inputs.front();
+  padded.shape.back() = 16;
+  padded.stride_bytes = {8 * 16, 16, 1};
+  padded.size_bytes = 8 * 8 * 16;
+  check(s);
 }
 #include "boxdecode_obb_conversion_cases.inc"
 #include "boxdecode_obb_publication_cases.inc"

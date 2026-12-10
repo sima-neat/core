@@ -1428,6 +1428,23 @@ def test_incompatible_decoder_is_rejected_at_model_load():
   assert error.value.error_code == "misconfig.pipeline_shape"
 
 
+@pytest.mark.parametrize("decode_type",
+                         [pyneat.BoxDecodeType.YoloV26, pyneat.BoxDecodeType.YoloV6])
+def test_distance_decoder_is_rejected_on_dfl_box_heads(decode_type):
+  options = pyneat.ModelOptions()
+  options.decode_type = decode_type
+  options.top_k = 100
+  options.preprocess.kind = pyneat.InputKind.Image
+  options.preprocess.enable = pyneat.AutoFlag.On
+  options.preprocess.resize.enable = pyneat.AutoFlag.On
+  options.preprocess.normalize.enable = pyneat.AutoFlag.On
+  frame = pyneat.Tensor.from_numpy(np.zeros((640, 640, 3), dtype=np.uint8), copy=True,
+                                   image_format=pyneat.PixelFormat.RGB, memory=pyneat.TensorMemory.DSP)
+  with pytest.raises(pyneat.NeatError, match="4 l/t/r/b distance channels") as error:
+    pyneat.Model(str(_strict_yolo_model_path()), options).run([frame], timeout_ms=10000)
+  assert error.value.error_code == "misconfig.pipeline_shape"
+
+
 def test_model_bound_node_rejects_incompatible_decoder():
   model = _yolo_model_with_boxdecode()
   with pytest.raises(pyneat.NeatError, match="does not match") as error:
