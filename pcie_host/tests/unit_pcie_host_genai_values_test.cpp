@@ -84,7 +84,7 @@ int main(int argc, char** argv) {
     invalid["v"] = wire::version + 1;
     rejects([&] { wire::parse(invalid.dump(), session); });
     invalid = e;
-    invalid["v"] = 2;
+    invalid["v"] = 3;
     rejects([&] { wire::parse(invalid.dump(), session); });
     invalid = e;
     invalid["request"] = -1;
@@ -488,6 +488,7 @@ int main(int argc, char** argv) {
     request.messages.clear();
     float pcm[] = {1.0f, -0.5f};
     float strided_pcm[] = {1.0f, 99.0f, -0.5f};
+    request.sample_rate = 22050;
     std::string dense_wav;
     for (const bool strided : {false, true}) {
       pcie::Tensor audio;
@@ -505,6 +506,14 @@ int main(int argc, char** argv) {
       require(bytes.size() == 44 + sizeof(pcm) &&
                   bytes.substr(44) == std::string(reinterpret_cast<const char*>(pcm), sizeof(pcm)),
               "WAV payload contains only the requested Float32 samples");
+      g::GenerationRequest history;
+      history.messages = {{.role = "user", .parts = {audio}}};
+      history.sample_rate = request.sample_rate;
+      const auto part = stage.encode(history).at("messages").at(0).at("parts").at(0);
+      std::ifstream chat_pcm(directory.path / part.at("audio").at("name").get<std::string>(),
+                             std::ios::binary);
+      require(std::string(std::istreambuf_iterator<char>(chat_pcm), {}) == bytes,
+              "Chat PCM uses the same sample rate and samples as prompt audio");
       if (!strided)
         dense_wav = bytes;
       else
@@ -519,6 +528,28 @@ int main(int argc, char** argv) {
       require(stage.encode(request).at("audio_file").at("bytes") == 5,
               "ASR audio-file staging remains supported");
     }
+    request.messages = {{.role = "user",
+                         .parts = {std::string{"Look"}, image, audio_file, std::string{"Listen"},
+                                   g::EncodedAudio{"YXVkaW8=", "wav"}}},
+                        {.role = "assistant", .content = "OK"},
+                        {.role = "user", .content = "What did you hear?"}};
+    g::internal::MediaStage stage(options, session, 7);
+    rejects([&] { stage.encode(request); }); // Top-level audio with history.
+    request.audio_file.reset();
+    {
+      const auto messages = stage.encode(request).at("messages");
+      const auto& parts = messages.at(0).at("parts");
+      require(parts.size() == 5 && parts.at(0).at("text") == "Look" &&
+                  parts.at(1).contains("image") && parts.at(2).at("audio").at("bytes") == 5 &&
+                  parts.at(3).at("text") == "Listen" && messages.at(1).at("content") == "OK" &&
+                  messages.at(2).at("parts").empty(),
+              "Mixed parts retain their positions and turns");
+      std::ifstream input(directory.path / parts.at(4).at("audio").at("name").get<std::string>());
+      require(std::string(std::istreambuf_iterator<char>(input), {}) == "audio",
+              "Encoded audio travels as decoded file bytes");
+    }
+    request.messages.front().content = "ambiguous";
+    rejects([&] { stage.encode(request); });
     return 0;
   } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';

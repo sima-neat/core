@@ -916,8 +916,12 @@ def test_gemma_audio_chat_endpoints():
     assert _normalize_transcript(_json_response(response)["response"]) == _EXPECTED_ASR_TEXT
     audio["input_audio"] = {"data": "??", "format": "wav"}
     assert post("/v1/chat/completions", messages=[{"role": "user", "content": content}]).status_code == 400
-    response = post("/api/chat", messages=[{"role": "user", "content": "What is two plus three? Answer with a digit."}])
+    question = "What is two plus three? Answer with a digit."
+    response = post("/api/chat", messages=[{"role": "user", "content": question, "images": None}])
     assert "5" in _json_response(response)["message"]["content"]
+    response = post("/api/generate", prompt=question, images=None)
+    assert "5" in _json_response(response)["response"]
+    assert post("/api/generate", prompt=question, images="invalid").status_code == 400
   finally:
     server.stop()
 

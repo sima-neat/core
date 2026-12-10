@@ -1,6 +1,7 @@
 #include "genai/MediaStage.h"
 #include "Protocol.h"
 #include "genai/internal/PcmWav.h"
+#include "genai/internal/Base64Media.h"
 #include <cstring>
 #include <fstream>
 #include <sys/stat.h>
@@ -104,11 +105,38 @@ Json MediaStage::images(const std::vector<Tensor>& tensors) {
     result.push_back(tensor(t, false, 0));
   return result;
 }
+Json MediaStage::part(const ChatContentPart& value, uint32_t sample_rate) {
+  if (const auto* text = std::get_if<std::string>(&value))
+    return {{"text", *text}};
+  if (const auto* path = std::get_if<std::filesystem::path>(&value))
+    return {{"audio", file(*path)}};
+  if (const auto* t = std::get_if<Tensor>(&value)) {
+    const bool audio = t->shape.size() == 1;
+    return {{audio ? "audio" : "image", tensor(*t, audio, sample_rate)}};
+  }
+  const auto& audio = std::get<EncodedAudio>(value);
+  if (audio.format != "wav" && audio.format != "mp3")
+    throw std::invalid_argument("Encoded audio format must be wav or mp3");
+  namespace media = simaai::neat::genai::internal;
+  const auto base64 = media::normalize_base64_media(audio.data);
+  if (base64.size() / 4 * 3 > max_bytes - bytes_ + 2)
+    throw std::length_error("Request media exceeds 256 MiB");
+  const auto bytes = media::decode_base64(base64);
+  prepare();
+  const auto path = directory_ / (std::to_string(count_++) + "." + audio.format);
+  std::ofstream out(path, std::ios::binary);
+  out.exceptions(std::ios::failbit | std::ios::badbit);
+  out.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+  out.close();
+  return {{"audio", descriptor(path)}};
+}
 Json MediaStage::encode(const GenerationRequest& r) {
   if (r.audio && r.audio_file)
     throw std::invalid_argument("Use either audio or audio_file");
   if (r.prompt && !r.messages.empty())
     throw std::invalid_argument("Use either prompt or messages");
+  if (!r.messages.empty() && (r.audio || r.audio_file))
+    throw std::invalid_argument("Attach audio to ChatMessage.parts when using messages");
   Json j = {{"images", images(r.images)},
             {"messages", Json::array()},
             {"max_new_tokens", r.max_new_tokens},
@@ -127,7 +155,13 @@ Json MediaStage::encode(const GenerationRequest& r) {
   if (r.audio)
     j["audio_file"] = tensor(*r.audio, true, r.sample_rate);
   for (const auto& m : r.messages) {
-    Json message = {{"role", m.role},
+    if (!m.parts.empty() && (!m.content.empty() || !m.images.empty()))
+      throw std::invalid_argument("Use ChatMessage.parts or content and images for a turn");
+    Json parts = Json::array();
+    for (const auto& value : m.parts)
+      parts.push_back(part(value, r.sample_rate));
+    Json message = {{"parts", std::move(parts)},
+                    {"role", m.role},
                     {"content", m.content},
                     {"images", images(m.images)},
                     {"tool_calls", m.tool_calls}};

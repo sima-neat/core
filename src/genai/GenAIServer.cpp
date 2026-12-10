@@ -1,13 +1,13 @@
 #include "genai/GenAIServer.h"
 
 #include "genai/GenAIInternal.h"
+#include "genai/internal/Base64Media.h"
 #include "genai/GenAIModel.h"
 
 extern "C" {
 #include <libavformat/avformat.h>
 }
 
-#include <glib.h>
 #include <httplib.h>
 #include <nlohmann/json.hpp>
 
@@ -566,29 +566,6 @@ std::string ollama_generate_line(const std::string& model_name, const std::strin
   return body.dump() + "\n";
 }
 
-std::string normalize_base64_media(std::string input) {
-  std::erase_if(input, [](unsigned char c) { return std::isspace(c); });
-  const auto pad = input.find('=');
-  const auto remainder = input.size() % 4;
-  if (remainder > 1 && pad == input.npos)
-    input.append(4 - remainder, '=');
-  if (input.empty() || input.size() % 4 != 0 ||
-      input.find_first_not_of(
-          "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=") != input.npos ||
-      (pad != input.npos &&
-       (input.size() - pad > 2 || input.find_first_not_of('=', pad) != input.npos)))
-    throw std::invalid_argument("Invalid base64 media data");
-  return input;
-}
-
-std::vector<std::uint8_t> decode_base64(std::string_view input) {
-  std::vector<std::uint8_t> bytes(input.size() / 4 * 3);
-  gint state = 0;
-  guint save = 0;
-  bytes.resize(g_base64_decode_step(input.data(), input.size(), bytes.data(), &state, &save));
-  return bytes;
-}
-
 Tensor decode_chat_image(const std::vector<std::uint8_t>& bytes) {
 #if defined(SIMA_WITH_OPENCV)
   const cv::Mat bgr = cv::imdecode(bytes, cv::IMREAD_COLOR);
@@ -610,7 +587,7 @@ void append_openai_content_part(ChatMessage& message, const nlohmann::json& part
         !audio->at("data").is_string() || !audio->contains("format") ||
         (audio->at("format") != "wav" && audio->at("format") != "mp3"))
       throw std::invalid_argument("input_audio requires base64 data and format wav or mp3");
-    auto encoded = normalize_base64_media(audio->at("data").get<std::string>());
+    auto encoded = internal::normalize_base64_media(audio->at("data").get<std::string>());
     message.parts.emplace_back(
         EncodedAudio{std::move(encoded), audio->at("format").get<std::string>()});
   } else if (type == "image_url" || type == "image") {
@@ -621,19 +598,21 @@ void append_openai_content_part(ChatMessage& message, const nlohmann::json& part
     if (comma == url.npos || !url.starts_with("data:image/") ||
         !std::string_view(url).substr(0, comma).ends_with(";base64"))
       throw std::invalid_argument("Chat image must be a base64 image data URI");
-    message.parts.emplace_back(
-        decode_chat_image(decode_base64(normalize_base64_media(url.substr(comma + 1)))));
+    message.parts.emplace_back(decode_chat_image(
+        internal::decode_base64(internal::normalize_base64_media(url.substr(comma + 1)))));
   }
 }
 
 void append_ollama_media(ChatMessage& message, const nlohmann::json& attachments) {
+  if (attachments.is_null())
+    return;
   if (!attachments.is_array())
     throw std::invalid_argument("images must be an array of base64 media");
   for (const auto& attachment : attachments) {
     if (!attachment.is_string())
       throw std::invalid_argument("images must contain base64 strings");
-    auto encoded = normalize_base64_media(attachment.get<std::string>());
-    auto bytes = decode_base64(encoded);
+    auto encoded = internal::normalize_base64_media(attachment.get<std::string>());
+    auto bytes = internal::decode_base64(encoded);
     if (bytes.size() > INT_MAX - AVPROBE_PADDING_SIZE)
       throw std::invalid_argument("Media attachment is too large");
     const auto size = static_cast<int>(bytes.size());

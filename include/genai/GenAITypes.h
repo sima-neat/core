@@ -83,12 +83,6 @@ private:
   std::vector<Tensor> images_;
 };
 
-/// Base64-encoded WAV or MP3, as supplied by a chat client.
-struct EncodedAudio {
-  std::string data;
-  std::string format;
-};
-
 /// A text fragment, RGB image or PCM tensor, local audio file, or encoded audio.
 using ChatContentPart = std::variant<std::string, Tensor, std::filesystem::path, EncodedAudio>;
 
