@@ -643,10 +643,18 @@ void Preproc::materialize_config_from_input_contract(const InputContract& contra
     if (policy->mode == internal::ImageTransformMode::Normalization && format != "RGB" &&
         format != "BGR" && format != "GRAY8" && format != "GRAY")
       throw std::invalid_argument("Normalization requires RGB/BGR/GRAY8; use ColorConvert first");
+    if (policy->mode == internal::ImageTransformMode::Step && format != "RGB")
+      throw std::invalid_argument("A Preproc step requires RGB input");
     if (policy->mode == internal::ImageTransformMode::Resize ||
-        policy->mode == internal::ImageTransformMode::Normalization)
+        policy->mode == internal::ImageTransformMode::Normalization ||
+        policy->mode == internal::ImageTransformMode::Step)
       opt_.output_img_type = format;
-    if (!policy->dynamic_input()) {
+    if (policy->step) {
+      // The step's canvas, never the input's size.
+      opt_.set_output_shape({policy->step->height, policy->step->width, 3});
+      opt_.scaled_width = policy->step->width;
+      opt_.scaled_height = policy->step->height;
+    } else if (!policy->dynamic_input()) {
       opt_.set_output_shape({contract.height, contract.width, channels_from_format(format, 0)});
       opt_.scaled_width = contract.width;
       opt_.scaled_height = contract.height;
@@ -1082,3 +1090,70 @@ std::shared_ptr<simaai::neat::Node> Preproc(PreprocOptions opt) {
 }
 
 } // namespace simaai::neat::nodes
+
+namespace simaai::neat::internal {
+
+ImageTransformPolicy step_policy(PreprocStep step) {
+  ImageTransformPolicy policy;
+  policy.mode = ImageTransformMode::Step;
+  policy.step = std::move(step);
+  return policy;
+}
+
+const char* preproc_step_interpolation(PreprocStep::Sampler sampler) {
+  switch (sampler) {
+  case PreprocStep::Sampler::Identity:
+    return "identity";
+  case PreprocStep::Sampler::BilinearFp32:
+    return "bilinear_fp32";
+  case PreprocStep::Sampler::AreaOpenCv:
+    return "area_opencv";
+  case PreprocStep::Sampler::BicubicAntialiasedQ15:
+    return "bicubic_antialiased_q15";
+  case PreprocStep::Sampler::BicubicAntialiasedQ22:
+    return "bicubic_antialiased_q22";
+  }
+  throw std::invalid_argument("Preproc step: invalid sampler");
+}
+
+std::optional<std::string> unsupported_preproc_step(const PreprocStep& step, int input_height,
+                                                    int input_width) {
+  if (step.sampler != PreprocStep::Sampler::Identity &&
+      step.sampler != PreprocStep::Sampler::BilinearFp32)
+    return std::string("the ") + preproc_step_interpolation(step.sampler) +
+           " sampler is not available through Preproc in this Neat release";
+  if (step.output != PreprocStep::Output::BFloat16)
+    return std::string("UInt8 step output is not available through Preproc in this Neat release");
+  if (step.patches)
+    return std::string("patch-ordered output is not available through Preproc in this Neat release");
+  const auto& s = step.source;
+  if (s[0] < 0 || s[1] < 0 || s[2] <= 0 || s[3] <= 0 ||
+      std::int64_t(s[0]) + s[2] > input_width || std::int64_t(s[1]) + s[3] > input_height)
+    return std::string("a source rectangle reaching outside its ") + std::to_string(input_width) +
+           " x " + std::to_string(input_height) +
+           " input is not available through Preproc in this Neat release";
+  return std::nullopt;
+}
+
+std::shared_ptr<Node> preproc_step_node(PreprocStep step, std::string element_name) {
+  if (step.height <= 0 || step.width <= 0)
+    throw std::invalid_argument("Preproc step: the canvas must have pixels");
+  // Only what the step decides is set here: its canvas and output type. Sampling, geometry and
+  // arithmetic reach the kernel from the step itself.
+  PreprocOptions opt;
+  opt.element_name = std::move(element_name);
+  opt.output_shape = {step.height, step.width, 3};
+  opt.scaled_width = step.width;
+  opt.scaled_height = step.height;
+  opt.output_dtype = step.output == PreprocStep::Output::BFloat16 ? "BF16" : "UINT8";
+  opt.normalize = false;
+  opt.aspect_ratio = false;
+  opt.tessellate = false;
+  opt.dynamic_input_dims = false;
+  auto node = std::make_shared<simaai::neat::Preproc>(std::move(opt));
+  ImageTransformAccess::set_policy(
+      *node, std::make_shared<const ImageTransformPolicy>(step_policy(std::move(step))));
+  return node;
+}
+
+} // namespace simaai::neat::internal

@@ -37,6 +37,12 @@ PreprocFrameAdapter::checked_image_publication(const CheckedPolicy& policy) {
 
 using namespace ::simaai::scheduler::client;
 namespace {
+using ::simaai::neat::internal::ImageTransformMode;
+using ::simaai::neat::internal::PreprocStep;
+// A step states its own sampling, geometry and arithmetic; none is derived from legacy options.
+const PreprocStep* preproc_step(const ProcessCvuStagePayload& cfg) {
+  return cfg.image_transform && cfg.image_transform->step ? &*cfg.image_transform->step : nullptr;
+}
 
 Error invalid(const char* field, std::string message) {
   return {ErrorCode::InvalidRequest, field, std::move(message)};
@@ -536,6 +542,18 @@ PreprocFrameAdapter::check_policy(const ProcessCvuStagePayload& prepared) {
   policy->envelope.width = width;
   policy->envelope.height = height;
   policy->envelope.batch = cfg.batch_size;
+  if (cfg.image_transform &&
+      (cfg.image_transform->mode == ImageTransformMode::Step) != cfg.image_transform->step.has_value())
+    return invalid("step", "a Preproc step and the Step mode must be set together");
+  if (const auto* step = preproc_step(cfg)) {
+    if (policy->envelope.format != GST_VIDEO_FORMAT_RGB)
+      return invalid("input_format", "a Preproc step requires RGB input");
+    if (auto reason = ::simaai::neat::internal::unsupported_preproc_step(*step, int(height), int(width)))
+      return invalid("step", *reason);
+    if (cfg.output_shapes.empty() || cfg.output_shapes[0].size() < 2 ||
+        cfg.output_shapes[0][0] != step->height || cfg.output_shapes[0][1] != step->width)
+      return invalid("output.shape", "the output differs from the step's canvas");
+  }
   // Typed image policy defines the output canvas and planes directly. Only the
   // tensor/MPK path selects a legacy output descriptor and its batch capacity.
   if (!cfg.image_transform) {
@@ -849,6 +867,23 @@ Result<std::vector<Parameter>> PreprocFrameAdapter::static_parameters() const {
   if (h <= 0 || w <= 0 || h > INT32_MAX || w > INT32_MAX)
     return invalid("output.shape", "output rectangle cannot be represented");
   std::vector<Parameter> result;
+  if (const auto* step = preproc_step(cfg)) {
+    result.push_back({"interpolation", ::simaai::neat::internal::preproc_step_interpolation(step->sampler)});
+    result.push_back({"input_format", "rgb"});
+    result.push_back({"output_format", "rgb"});
+    if (step->rescale_divisor)
+      result.push_back({"rescale_divisor", *step->rescale_divisor});
+    const auto floats = [](const std::array<float, 3>& values) {
+      return ParameterArray{values[0], values[1], values[2]};
+    };
+    if (step->mean)
+      result.push_back({"normalization_mean", floats(*step->mean)});
+    if (step->divisor)
+      result.push_back({"normalization_divisor", floats(*step->divisor)});
+    if (step->output == PreprocStep::Output::BFloat16)
+      result.push_back({"floating_conversion", "nearest_even"});
+    return result;
+  }
   std::string_view interpolation_value, output_format_value;
   const auto interpolation = upper(cfg.scaling_type);
   if (interpolation == "BILINEAR")
@@ -1022,6 +1057,19 @@ PreprocFrameAdapter::parameters(const Geometry& geometry, const GstStructure* me
   const auto dims = policy_->output.shape;
   const auto h = dims[dims.size() - 3], w = dims[dims.size() - 2];
   GeometryParameters result;
+  if (const auto* step = preproc_step(cfg)) {
+    if (roi_metadata(meta))
+      return invalid("source_roi", "a Preproc step states its own source rectangle");
+    const auto& s = step->source;
+    if (s[0] != 0 || s[1] != 0 || s[2] != std::int64_t(geometry.width) ||
+        s[3] != std::int64_t(geometry.height))
+      result[SourceRoi] = ParameterArray{s[0], s[1], s[2], s[3]};
+    const auto& d = step->destination;
+    result[Destination] = ParameterArray{d[0], d[1], d[2], d[3]};
+    const auto& p = step->padding;
+    result[Padding] = ParameterArray{p[0], p[1], p[2]};
+    return result;
+  }
   const bool identity = policy_->identity_interpolation;
   std::int64_t source_w = geometry.width, source_h = geometry.height;
   gboolean scalar_roi = FALSE, list = FALSE;
