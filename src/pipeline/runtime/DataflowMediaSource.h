@@ -189,7 +189,6 @@ std::string dataflow_camera_decoder_fact();
 
 #include <chrono>
 #include <functional>
-#include <memory>
 #include <mutex>
 
 namespace simaai::neat::runtime {
