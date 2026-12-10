@@ -17,6 +17,7 @@
 
 #include "pipeline/TensorTypes.h"
 #include "pipeline/TensorCore.h"
+#include "nodes/io/internal/InputMemoryTarget.h"
 #include "pipeline/internal/InputStreamTeardownPolicy.h"
 
 #include <gst/gst.h>
@@ -83,6 +84,17 @@ struct PlaneInfo {
   size_t size_bytes = 0;
 };
 
+// Interpretation travels with raw pixels across segmented graph edges. Empty
+// fields mean unspecified; never replace them with guessed color defaults.
+struct RawVideoInterpretation {
+  std::string colorimetry;
+  std::string chroma_site;
+  std::string interlace_mode;
+  int par_n = 0;
+  int par_d = 1;
+  bool operator==(const RawVideoInterpretation&) const = default;
+};
+
 struct CapKey {
   SampleMediaKind kind = SampleMediaKind::Tensor;
   std::string media_type;
@@ -91,6 +103,7 @@ struct CapKey {
   int height = -1;
   int fps_n = 0;
   int fps_d = 1;
+  RawVideoInterpretation video;
   TensorDType dtype = TensorDType::UInt8;
   TensorLayout layout = TensorLayout::Unknown;
   std::vector<int64_t> shape;
@@ -103,7 +116,8 @@ struct CapKey {
     switch (kind) {
     case SampleMediaKind::RawVideo:
       return media_type == other.media_type && format == other.format && width == other.width &&
-             height == other.height && fps_n == other.fps_n && fps_d == other.fps_d;
+             height == other.height && fps_n == other.fps_n && fps_d == other.fps_d &&
+             video == other.video;
     case SampleMediaKind::Tensor:
       return dtype == other.dtype && shape == other.shape &&
              tensor_envelope_transport == other.tensor_envelope_transport;
@@ -153,6 +167,7 @@ struct SampleSpec {
   bool tensor_envelope_transport = false;
   int fps_n = 0;
   int fps_d = 1;
+  RawVideoInterpretation video;
   std::vector<PlaneInfo> planes;
   // Selected tensor view bytes; required_bytes_actual may instead describe a
   // larger TensorBuffer carrier transported without a copy.
@@ -216,19 +231,23 @@ SampleSpec describe_tensor_spec_or_throw(const simaai::neat::Tensor& input, cons
 SampleSpec derive_tensor_spec_or_throw(const simaai::neat::Tensor& input, const InputOptions& opt,
                                        const char* where);
 simaai::neat::Tensor tensor_from_cv_mat(const cv::Mat& mat, const InputOptions& opt,
-                                        const char* where);
+                                        const char* where,
+                                        pipeline_internal::InputMemoryTarget target =
+                                            pipeline_internal::InputMemoryTarget::Unspecified);
 
 struct InputBufferPoolGuard {
   std::unique_ptr<GstBufferPool, void (*)(GstBufferPool*)> pool{nullptr, +[](GstBufferPool*) {}};
 };
 
 struct ResolvedInputMemoryPolicy {
-  bool use_simaai_memory = true;
-  std::uint64_t target_flag = 0;
+  pipeline_internal::InputMemoryTarget allocation;
   const char* target_source = "heuristic";
 };
 
-ResolvedInputMemoryPolicy resolve_input_memory_policy(const InputOptions& opt);
+ResolvedInputMemoryPolicy
+resolve_input_memory_policy(const InputOptions& opt,
+                            pipeline_internal::InputMemoryTarget target =
+                                pipeline_internal::InputMemoryTarget::Unspecified);
 
 // Driver-backed async stages own submitted work until their GStreamer stop
 // callback reaps it. Their appsrc pipelines must therefore reach NULL instead
@@ -265,8 +284,9 @@ struct SampleTimingOverrides {
 SampleTimingOverrides sample_timing_overrides_from_sample(const Sample& sample);
 
 GstCaps* caps_from_spec(const SampleSpec& spec);
-GstBuffer* allocate_input_buffer(size_t bytes, const InputOptions& opt,
-                                 InputBufferPoolGuard& guard);
+GstBuffer* allocate_input_buffer(size_t bytes, const InputOptions& opt, InputBufferPoolGuard& guard,
+                                 pipeline_internal::InputMemoryTarget target =
+                                     pipeline_internal::InputMemoryTarget::Unspecified);
 int64_t next_input_frame_id();
 bool maybe_add_simaai_meta(GstBuffer* buffer, int64_t frame_id, const InputOptions& opt);
 void maybe_update_simaai_meta_name(GstBuffer* buffer, const std::string& name);

@@ -64,9 +64,17 @@ enum class FusedEncodedOutputEnqueueResult {
 class GraphSinkQueue final
     : public simaai::neat::graph::runtime::BlockingQueue<RuntimeSinkQueueMsg> {
 public:
-  explicit GraphSinkQueue(std::size_t capacity = 0, const OutputOptions* output_options = nullptr)
-      : BlockingQueue(capacity), has_output_options_(output_options != nullptr),
+  enum class Delivery { Owned, PreserveDmaBuf, Retain };
+
+  explicit GraphSinkQueue(std::size_t capacity = 0, const OutputOptions* output_options = nullptr,
+                          Delivery delivery = Delivery::PreserveDmaBuf)
+      : BlockingQueue(capacity), delivery_(delivery),
+        has_output_options_(output_options != nullptr),
         output_options_(output_options ? *output_options : OutputOptions{}) {}
+
+  Delivery delivery() const noexcept {
+    return delivery_;
+  }
 
   const OutputOptions* output_options() const noexcept {
     return has_output_options_ ? &output_options_ : nullptr;
@@ -91,6 +99,7 @@ private:
   friend FusedEncodedOutputEnqueueResult
   enqueue_graph_sink_output(GraphSinkQueue&, const OutputOptions&, RuntimeSinkQueueMsg&&, int);
   std::mutex latest_enqueue_mu_;
+  Delivery delivery_;
   bool has_output_options_ = false;
   OutputOptions output_options_{};
   std::atomic<std::size_t> producers_remaining_{0};

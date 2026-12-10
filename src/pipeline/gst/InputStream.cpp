@@ -694,12 +694,14 @@ BuiltBuffer build_buffer_with_fill(
         st.reusable_buffer = nullptr;
         st.reusable_bytes = 0;
       }
-      st.reusable_buffer = allocate_input_buffer(st.alloc_bytes, st.src_opt, st.pool_guard);
+      st.reusable_buffer = allocate_input_buffer(st.alloc_bytes, st.src_opt, st.pool_guard,
+                                                 st.opt.input_memory_target);
       st.reusable_bytes = st.alloc_bytes;
     }
     buf = st.reusable_buffer;
   } else {
-    buf = allocate_input_buffer(st.alloc_bytes, st.src_opt, st.pool_guard);
+    buf = allocate_input_buffer(st.alloc_bytes, st.src_opt, st.pool_guard,
+                                st.opt.input_memory_target);
   }
   std::chrono::steady_clock::time_point t_alloc_end{};
   if (record_timings)
