@@ -113,11 +113,41 @@ def _image_input_model(
   opt = pyneat.ModelOptions()
   opt.preprocess.kind = pyneat.InputKind.Image
   opt.preprocess.enable = pyneat.AutoFlag.On
-  opt.preprocess.resize.enable = pyneat.AutoFlag.On
-  opt.preprocess.normalize.enable = pyneat.AutoFlag.On
+  opt.preprocess.resize.interpolation = pyneat.ResizeInterpolation.Bilinear
+  opt.preprocess.normalize.has_explicit_stats = True
   opt.decode_type = decode_type
   opt.top_k = top_k
   return pyneat.Model(str(model_tar), opt)
+
+
+def test_model_default_letterbox_preserves_padding_and_geometry():
+  options = pyneat.ModelOptions()
+  options.preprocess.kind = pyneat.InputKind.Image
+  options.preprocess.resize.enable = pyneat.AutoFlag.On
+  options.preprocess.preset = pyneat.NormalizePreset.ImageNet
+  model = pyneat.Model(str(_env_path("SIMA_YOLO_TAR")), options)
+
+  image = np.full((320, 640, 3), 200, dtype=np.uint8)
+  canvas = np.pad(image, ((160, 160), (0, 0), (0, 0)), constant_values=114)
+  def preprocess(rgb):
+    tensor = _rgb_tensor(rgb)
+    graph = pyneat.Graph()
+    graph.add(pyneat.nodes.input(model.input_appsrc_options(False)))
+    graph.add_graph(model.preprocess())
+    graph.add(pyneat.nodes.output())
+    run = graph.build([tensor])
+    try:
+      assert run.push([tensor])
+      result, = run.pull_tensors(10000)
+      return bytes(result.copy_payload_bytes()), result.semantic.preprocess
+    finally:
+      run.close()
+
+  actual, geometry = preprocess(image)
+  expected, _ = preprocess(canvas)
+  assert actual == expected
+  assert (geometry.original_width, geometry.original_height) == (640, 320)
+  assert (geometry.pad_top, geometry.pad_bottom, geometry.pad_left, geometry.pad_right) == (160, 160, 0, 0)
 
 
 def test_standalone_preproc_matches_graph_and_preserves_batch_outputs():
@@ -626,7 +656,7 @@ def test_real_fixture_paths_resolve():
 
 def test_model_backed_option_structs_preserve_real_fixture_semantics():
   resnet_preproc_opt = pyneat.ModelOptions()
-  resnet_preproc_opt.preprocess.normalize.enable = pyneat.AutoFlag.On
+  resnet_preproc_opt.preprocess.normalize.has_explicit_stats = True
   resnet_preproc_model = pyneat.Model(str(_env_path("SIMA_RESNET50_TAR")), resnet_preproc_opt)
 
   pre = pyneat.PreprocOptions(resnet_preproc_model)

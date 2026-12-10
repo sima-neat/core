@@ -77,7 +77,7 @@ gst-launch-1.0 -e libcamerasrc ! \
 
 ## 원시 MLA 연기 그래프를 생성합니다.
 
-먼저 원본 MLA 경로를 사용하세요. 이를 통해 카메라 프레임이 모델별 후처리를 추가하기 전에 CVU 전처리 및 MLA 추론 단계에 도달하는지 확인할 수 있습니다.
+먼저 원본 MLA 경로를 사용하세요. 이를 통해 카메라 프레임이 모델별 후처리를 추가하기 전에 CVU 전처리 및 MLA 추론 단계에 도달하는지 확인할 수 있습니다. Core는 컴파일된 모델에서 크기 조정의 대상 해상도를 자동으로 감지합니다.
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
@@ -103,9 +103,6 @@ model_options.preprocess.input_max_height = static_cast<int>(camera.height);
 model_options.preprocess.input_max_depth = 3;
 model_options.preprocess.color_convert.input_format = neat::PreprocessColorFormat::NV12;
 model_options.preprocess.color_convert.output_format = neat::PreprocessColorFormat::RGB;
-model_options.preprocess.resize.enable = neat::AutoFlag::On;
-model_options.preprocess.resize.width = 640;
-model_options.preprocess.resize.height = 640;
 model_options.preprocess.resize.mode = neat::ResizeMode::Letterbox;
 model_options.preprocess.resize.pad_value = 114;
 model_options.preprocess.preset = neat::NormalizePreset::COCO_YOLO;
@@ -152,9 +149,6 @@ model_options.preprocess.input_max_height = int(camera.height)
 model_options.preprocess.input_max_depth = 3
 model_options.preprocess.color_convert.input_format = pyneat.PreprocessColorFormat.NV12
 model_options.preprocess.color_convert.output_format = pyneat.PreprocessColorFormat.RGB
-model_options.preprocess.resize.enable = pyneat.AutoFlag.On
-model_options.preprocess.resize.width = 640
-model_options.preprocess.resize.height = 640
 model_options.preprocess.resize.mode = pyneat.ResizeMode.Letterbox
 model_options.preprocess.resize.pad_value = 114
 model_options.preprocess.preset = pyneat.NormalizePreset.COCO_YOLO

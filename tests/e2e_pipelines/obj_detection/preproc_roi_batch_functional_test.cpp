@@ -165,15 +165,10 @@ simaai::neat::Model::Options make_roi_batch_model_options() {
   // geometry rather than the public 1920x1080 default dynamic-image capacity.
   model_opt.preprocess.input_max_width = 64;
   model_opt.preprocess.input_max_height = 48;
-  model_opt.preprocess.resize.enable = simaai::neat::AutoFlag::On;
-  model_opt.preprocess.resize.width = 64;
-  model_opt.preprocess.resize.height = 48;
   model_opt.preprocess.resize.mode = simaai::neat::ResizeMode::Stretch;
-  model_opt.preprocess.resize.scaling_type = "BILINEAR";
-  model_opt.preprocess.normalize.enable = simaai::neat::AutoFlag::On;
+  model_opt.preprocess.normalize.has_explicit_stats = true;
   model_opt.preprocess.normalize.mean = {0.0f, 0.0f, 0.0f};
   model_opt.preprocess.normalize.stddev = {1.0f, 1.0f, 1.0f};
-  model_opt.preprocess.color_convert.enable = simaai::neat::AutoFlag::On;
   model_opt.preprocess.color_convert.input_format = simaai::neat::PreprocessColorFormat::RGB;
   model_opt.preprocess.color_convert.output_format = simaai::neat::PreprocessColorFormat::RGB;
   model_opt.upstream_name = "decoder";
@@ -194,11 +189,10 @@ simaai::neat::Model::Options make_roi_batch_letterbox_model_options() {
   return model_opt;
 }
 
-simaai::neat::Model::Options make_roi_batch_resize_model_options(const std::string& scaling_type,
-                                                                 simaai::neat::ResizeMode mode) {
+simaai::neat::Model::Options
+make_roi_batch_resize_model_options(simaai::neat::ResizeInterpolation interpolation) {
   simaai::neat::Model::Options model_opt = make_roi_batch_model_options();
-  model_opt.preprocess.resize.mode = mode;
-  model_opt.preprocess.resize.scaling_type = scaling_type;
+  model_opt.preprocess.resize.interpolation = interpolation;
   model_opt.preprocess.resize.pad_value = 114;
   return model_opt;
 }
@@ -641,13 +635,13 @@ int main(int argc, char** argv) {
         }
       });
     };
-    auto run_resize_type_case = [&](const std::string& label, const std::string& scaling_type) {
+    auto run_resize_type_case = [&](const std::string& label,
+                                    simaai::neat::ResizeInterpolation interpolation) {
       run_checked(label, [&] {
-        const auto resize_fixture =
-            make_roi_batch_model_fixture("preproc_roi_batch_resize_" + scaling_type);
-        simaai::neat::Model resize_model(
-            resize_fixture.tar_path,
-            make_roi_batch_resize_model_options(scaling_type, simaai::neat::ResizeMode::Stretch));
+        const auto resize_fixture = make_roi_batch_model_fixture(
+            "preproc_roi_batch_resize_" + std::to_string(static_cast<int>(interpolation)));
+        simaai::neat::Model resize_model(resize_fixture.tar_path,
+                                         make_roi_batch_resize_model_options(interpolation));
         (void)run_roi_batch_and_compare(images, resize_model,
                                         {{0, 0, 0, 32, 24}, {1, 4, 3, 48, 36}, {0, -4, 8, 40, 32}},
                                         label, /*require_distinct=*/true, dense_bf16_traits);
@@ -708,12 +702,11 @@ int main(int argc, char** argv) {
     }
     run_letterbox_case("ROI batch letterbox/aspect-ratio functional [letterbox]",
                        {{0, 0, 0, 48, 24}, {1, 8, 0, 32, 48}});
-    run_resize_type_case("ROI batch resize NEAREST functional [resize_nearest]",
-                         "NEAREST_NEIGHBOUR");
-    run_resize_type_case("ROI batch resize INTERAREA functional [resize_interarea]", "INTERAREA");
-    run_resize_type_case("ROI batch resize BICUBIC functional [resize_bicubic]", "BICUBIC");
-    run_resize_type_case("ROI batch resize NO_SCALING functional [resize_no_scaling]",
-                         "NO_SCALING");
+    using simaai::neat::ResizeInterpolation;
+    run_resize_type_case("ROI batch nearest resize [resize_nearest]", ResizeInterpolation::Nearest);
+    run_resize_type_case("ROI batch box average resize [resize_interarea]",
+                         ResizeInterpolation::BoxAverage);
+    run_resize_type_case("ROI batch bicubic resize [resize_bicubic]", ResizeInterpolation::Bicubic);
 
     auto run_model_case = [&](const std::string& label,
                               const sima_test::ModelArchiveFixture& route_fixture,

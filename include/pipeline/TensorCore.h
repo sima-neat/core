@@ -353,7 +353,7 @@ struct PreprocessRuntimeMeta {
   std::string resize_mode; ///< Resize policy token (e.g., `"letterbox"`, `"stretch"`).
   std::string color_in;    ///< Input color format token (e.g., `"bgr"`, `"nv12"`).
   std::string color_out;   ///< Output color format token after color-convert.
-  /// Axis permutation applied by preprocess layout_convert, if any.
+  /// Recorded axis permutation, if any.
   std::vector<int> axis_perm;
 
   bool normalize = false;  ///< True if a normalize step (mean/scale) was applied.

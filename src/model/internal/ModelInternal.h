@@ -95,6 +95,7 @@ struct ModelAccess {
   // Reject caller inputs that do not match the model ingress contract, before any build.
   static void check_inputs(const Model& model, const TensorList& inputs, const char* where);
   static Model::Options options(const Model& model);
+  static Model load_for_pcie(const std::string& model_path, const Model::Options& opt);
   static Model clone_with_options(const Model& model, const Model::Options& opt);
   static PostRouteStageKind resolved_post_kind(const Model& model);
   static bool uses_direct_mla_public_output_boundary(const Model& model);

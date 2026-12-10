@@ -25,7 +25,7 @@ Think of the tutorial as gate 2. Gate 1 is camera bring-up: overlay, driver, lib
 
 ### Configure the model route {#step-configure-model}
 
-The model sees camera frames as `NV12` images. Configure model-managed preprocessing for color conversion, resize, normalization, quantization, and tessellation. The example pins model-managed CVU preprocessing to `EV74` so a production graph does not quietly become a CPU image pipeline. With `--decode none`, the route terminates at the MLA and returns raw model tensors. With a YOLO `--decode` token, BoxDecode runs as the model-managed EV74 postprocess stage.
+The model sees camera frames as `NV12` images. Configure model-managed preprocessing for color conversion, resize, normalization, quantization, and tessellation. The example pins model-managed CVU preprocessing to `EV74` so a production graph does not quietly become a CPU image pipeline. With `--decode none`, the route terminates at the MLA and returns raw model tensors. With a YOLO `--decode` token, BoxDecode runs as the model-managed EV74 postprocess stage. Core automatically detects the resize target resolution from the compiled model.
 
 ### Compose the source-owned graph {#step-compose-graph}
 

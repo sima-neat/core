@@ -13,8 +13,6 @@
 
 namespace simaai::neat::internal {
 
-// One intent predicate shared by input and route planning. Numerical admission
-// stays in Kernels; this only prevents explicit image work being routed away.
 // Resolve the typed sampler and legacy compatibility string at the cold boundary.
 std::string resolve_resize_scaling_type(const ResizeSpec&);
 
@@ -88,6 +86,7 @@ struct PreprocessPlannerResult {
   bool route_cast_symmetry_ok = true;
   std::vector<std::string> route_diagnostics;
   SessionRoutePlan session_route_plan;
+  bool image_preprocess_requested = false;
 
   std::string modelpack_media_type;
   std::string modelpack_format;

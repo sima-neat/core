@@ -258,9 +258,6 @@ int main(int argc, char** argv) {
     // Tensor route, as accuracy.py builds it: the host has already resized and normalized.
     simaai::neat::Model::Options tensor_opt;
     tensor_opt.preprocess.kind = simaai::neat::InputKind::Tensor;
-    tensor_opt.preprocess.resize.enable = simaai::neat::AutoFlag::Off;
-    tensor_opt.preprocess.color_convert.enable = simaai::neat::AutoFlag::Off;
-    tensor_opt.preprocess.normalize.enable = simaai::neat::AutoFlag::Off;
     simaai::neat::Model model(model_path, tensor_opt);
     const auto specs = model.output_specs();
     for (const auto& s : model.input_specs())
@@ -325,12 +322,9 @@ int main(int argc, char** argv) {
     simaai::neat::Model::Options image_opt;
     image_opt.preprocess.kind = simaai::neat::InputKind::Image;
     image_opt.preprocess.enable = simaai::neat::AutoFlag::On;
-    image_opt.preprocess.color_convert.enable = simaai::neat::AutoFlag::On;
     image_opt.preprocess.color_convert.input_format = simaai::neat::PreprocessColorFormat::BGR;
     image_opt.preprocess.color_convert.output_format = simaai::neat::PreprocessColorFormat::RGB;
-    image_opt.preprocess.resize.enable = simaai::neat::AutoFlag::On;
     image_opt.preprocess.resize.mode = simaai::neat::ResizeMode::Stretch;
-    image_opt.preprocess.normalize.enable = simaai::neat::AutoFlag::On;
     image_opt.preprocess.preset = simaai::neat::NormalizePreset::ImageNet;
     simaai::neat::Model image_model(model_path, image_opt);
     const auto image_specs = image_model.output_specs();

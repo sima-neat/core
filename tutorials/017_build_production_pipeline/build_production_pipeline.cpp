@@ -64,7 +64,6 @@ int main(int argc, char** argv) {
     model_opt.preprocess.input_max_width = rgb.cols;
     model_opt.preprocess.input_max_height = rgb.rows;
     model_opt.preprocess.input_max_depth = rgb.channels();
-    model_opt.preprocess.normalize.enable = simaai::neat::AutoFlag::On;
     model_opt.preprocess.normalize.mean = {0.485f, 0.456f, 0.406f};
     model_opt.preprocess.normalize.stddev = {0.229f, 0.224f, 0.225f};
     model_opt.preprocess.normalize.has_explicit_stats = true;

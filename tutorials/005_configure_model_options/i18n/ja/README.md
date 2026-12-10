@@ -23,9 +23,9 @@
 
 最初のブロックでは、フレームがどのようなもので、ネットワークに備えるためにどのように準備するかを記述します。`format` (`BGR`、ここでは) と `input_max_width`/`height`/`depth` の範囲は、ランタイムが検証し、バッファのサイズを決定する入力契約を設定します。正規化フィールドは、モデルがトレーニングされたときに使用された、チャネルごとの平均値と標準偏差を提供するため、生のピクセルはネットワークが期待する範囲にスケーリングされます。
 
-**C++:** フィールドは `opt.preprocess.*` の下にあります: `kind = InputKind::Image`、`color_convert.input_format = PreprocessColorFormat::BGR`、および `normalize.enable = AutoFlag::On`。`mean`/`stddev` は `std::array<float, 3>` として定義されます。
+**C++:** フィールドは `opt.preprocess.*` の下にあります: `kind = InputKind::Image`、`color_convert.input_format = PreprocessColorFormat::BGR`、および `normalize.has_explicit_stats = true`。`mean`/`stddev` は `std::array<float, 3>` として定義されます。
 
-**Python:** フィールドは `opt.preprocess.*` の下にあります: `kind = pyneat.InputKind.Image`、`color_convert.input_format = pyneat.PreprocessColorFormat.BGR`、および `normalize.enable = pyneat.AutoFlag.On`。`mean`/`stddev` はリストとして定義されます。
+**Python:** フィールドは `opt.preprocess.*` の下にあります: `kind = pyneat.InputKind.Image`、`color_convert.input_format = pyneat.PreprocessColorFormat.BGR`、および `normalize.has_explicit_stats = True`。`mean`/`stddev` はリストとして定義されます。
 
 ### 後処理を宣言 {#step-set-postproc}
 

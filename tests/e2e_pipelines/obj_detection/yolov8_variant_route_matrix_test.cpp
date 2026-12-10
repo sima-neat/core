@@ -2251,12 +2251,6 @@ simaai::neat::Model::Options canonical_model_options(BoxDecodeRunMode boxdecode_
   simaai::neat::Model::Options opt;
   opt.preprocess.kind = simaai::neat::InputKind::Tensor;
   opt.preprocess.enable = simaai::neat::AutoFlag::Auto;
-  opt.preprocess.resize.enable = simaai::neat::AutoFlag::Off;
-  opt.preprocess.color_convert.enable = simaai::neat::AutoFlag::Off;
-  opt.preprocess.layout_convert.enable = simaai::neat::AutoFlag::Off;
-  opt.preprocess.normalize.enable = simaai::neat::AutoFlag::Off;
-  opt.preprocess.quantize.enable = simaai::neat::AutoFlag::Auto;
-  opt.preprocess.tessellate.enable = simaai::neat::AutoFlag::Auto;
   if (boxdecode_mode == BoxDecodeRunMode::Model) {
     // Force the model route itself to terminate in the NEAT boxdecode plugin.
     opt.decode_type = simaai::neat::BoxDecodeType::YoloV8;
@@ -3439,7 +3433,7 @@ PreMlaParityResult run_pre_mla_parity_check_local(const ProbeResult& probe, Rout
     sync_opt.preprocess.kind = simaai::neat::InputKind::Image;
     sync_opt.preprocess.enable = simaai::neat::AutoFlag::On;
     sync_opt.preprocess.color_convert.input_format = simaai::neat::PreprocessColorFormat::BGR;
-    sync_opt.preprocess.normalize.enable = simaai::neat::AutoFlag::On;
+    sync_opt.preprocess.normalize.has_explicit_stats = true;
     sync_opt.upstream_name = "decoder";
     simaai::neat::Model sync_model(probe.tar_path, sync_opt);
 

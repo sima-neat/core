@@ -966,13 +966,13 @@ namespace simaai::neat::nodes {
 namespace {
 PreprocOptions image_options(const std::string& name) {
   PreprocOptions result;
+  result.scaling_type = "NO_SCALING";
   result.normalize = false;
   result.tessellate = false;
   result.aspect_ratio = false;
   result.dynamic_input_dims = false;
   result.output_dtype = "UINT8";
   result.output_img_type.clear();
-  result.scaling_type = "NO_SCALING";
   result.element_name = name;
   return result;
 }

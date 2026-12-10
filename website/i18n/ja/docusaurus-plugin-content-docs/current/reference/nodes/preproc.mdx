@@ -22,14 +22,9 @@ using namespace simaai::neat;
 
 Model::Options opt;
 opt.preprocess.resize.enable = AutoFlag::On;
-opt.preprocess.resize.width = 640;
-opt.preprocess.resize.height = 640;
-opt.preprocess.resize.mode = ResizeMode::Letterbox;
-opt.preprocess.resize.pad_value = 114;
-opt.preprocess.resize.scaling_type = "BILINEAR";
 opt.preprocess.color_convert.input_format = PreprocessColorFormat::BGR;
 opt.preprocess.color_convert.output_format = PreprocessColorFormat::RGB;
-opt.preprocess.normalize.enable = AutoFlag::On;
+opt.preprocess.normalize.has_explicit_stats = true;
 opt.preprocess.normalize.mean = {0.0f, 0.0f, 0.0f};
 opt.preprocess.normalize.stddev = {1.0f, 1.0f, 1.0f};
 
@@ -47,14 +42,9 @@ import pyneat
 
 opt = pyneat.ModelOptions()
 opt.preprocess.resize.enable = pyneat.AutoFlag.On
-opt.preprocess.resize.width = 640
-opt.preprocess.resize.height = 640
-opt.preprocess.resize.mode = pyneat.ResizeMode.Letterbox
-opt.preprocess.resize.pad_value = 114
-opt.preprocess.resize.scaling_type = "BILINEAR"
 opt.preprocess.color_convert.input_format = pyneat.PreprocessColorFormat.BGR
 opt.preprocess.color_convert.output_format = pyneat.PreprocessColorFormat.RGB
-opt.preprocess.normalize.enable = pyneat.AutoFlag.On
+opt.preprocess.normalize.has_explicit_stats = True
 opt.preprocess.normalize.mean = [0.0, 0.0, 0.0]
 opt.preprocess.normalize.stddev = [1.0, 1.0, 1.0]
 
@@ -72,9 +62,9 @@ tensors = pyneat.stages.preproc(
 
 BF16 入力モデルでは、通常のオプションで元の画像演算を設定します。
 
-Model の画像前処理では、`preprocess.quantize.enable` と `preprocess.tessellate.enable` を `Auto` のままにしてください。明示的なテンソル経路ではこれらの固定画像オプションを適用できないため、拒否されます。
+固定の入力演算には画像入力を使用してください。
 
-Model の `preprocess.resize.interpolation` と単独の `ResizeOptions.interpolation` は、同じ `ResizeInterpolation` 列挙型を使います。新しいコードでは型付きオプションを使ってください。既定の `None` は従来の `scaling_type` 文字列と Bilinear の既定動作を維持します。型付きの値は従来の既定値に優先し、既定値以外の矛盾する文字列は拒否されます。
+Model の `preprocess.resize.interpolation` と単独の `ResizeOptions.interpolation` は、同じ `ResizeInterpolation` 列挙型を使います。Model の既定の補間方式は `Bilinear` です。
 
 ```python
 import pyneat
@@ -83,11 +73,9 @@ options = pyneat.ModelOptions()
 p = options.preprocess
 p.kind = pyneat.InputKind.Image
 p.input_max_width, p.input_max_height = 1280, 720
-p.resize.enable = pyneat.AutoFlag.On
 p.resize.mode = pyneat.ResizeMode.Stretch
 p.resize.interpolation = pyneat.ResizeInterpolation.BilinearAntialiased
 p.rescale_factor = 1.0 / 255.0
-p.normalize.enable = pyneat.AutoFlag.On
 p.normalize.mean = [0.485, 0.456, 0.406]
 p.normalize.stddev = [0.229, 0.224, 0.225]
 p.normalize.has_explicit_stats = True
@@ -95,7 +83,7 @@ p.floating_conversion = pyneat.PreprocFloatingConversion.NearestEven
 model = pyneat.Model("/path/to/bf16_model.tar.gz", options)
 ```
 
-RGB/Gray では `rescale_factor` がリサイズ前の画素に乗算され、その後、有効な正規化が `normalize.mean` を減算して `normalize.stddev` で除算します。この経路では暗黙の `/255` は追加されません。元の画素値を使う場合は係数を `1` にします。元の FP32 係数を保持し、従来のアフィン係数へ変換しないでください。固定演算が対応する補間は `NO_SCALING`、`NEAREST`、`BILINEAR_ANTIALIASED` であり、通常の bilinear や bicubic ではありません。
+RGB/Gray では `rescale_factor` がリサイズ前の画素に乗算され、その後、有効な正規化が `normalize.mean` を減算して `normalize.stddev` で除算します。この経路では暗黙の `/255` は追加されません。元の画素値を使う場合は係数を `1` にします。元の FP32 係数を保持し、従来のアフィン係数へ変換しないでください。入力画素に対する固定演算でリサンプリングする場合は `Nearest` または `BilinearAntialiased` を使用します。スタンドアロンの Preproc は等倍サンプリングにも対応します。
 
 BF16 の既定動作は切り捨てです。明示的な `PreprocFloatingConversion.NearestEven` のみが最近接偶数丸めを選択します。単独の `PreprocOptions.output_dtype="FP16"` は常に最近接偶数丸めの binary16 を選択します。同じ固定オプションを単独の `PreprocOptions` でも使用できます。`NormalizationOptions` は `rescale_factor` と `floating_conversion` に対応し、`ResizeInterpolation.BilinearAntialiased` は `nodes.resize` のサンプラーを選択します。
 
@@ -103,7 +91,7 @@ INT8 出力では、元の正の `quantization_step` を指定してください
 
 YUV-to-RGB では `color_conversion_placement` の既定値 `PreprocColorConversionPlacement.AfterResize` により、成分のリサイズ後に UInt8 RGB のデコード境界を通り、再スケーリングと正規化を行います。`BeforeResize` はその境界を RGB の再スケーリングとサンプリングの前へ移します。他の色変換経路では拒否されます。Pillow/torchvision と同じ演算だと仮定せず、順序と中間 dtype を確認してください。
 
-画像入力を使用し、`transforms` で上書きしないでください。無効化フラグとの競合や未対応の組み合わせは明示的に失敗します。出力の形状、dtype、量子化、物理レイアウトは引き続き MPK が決定し、入力容量はモデルの寸法とは独立です。新しいオプションを省略すると従来の演算を保持します。これらの追加フィールドは ABI 7 で C++ オブジェクトのレイアウトを変更しました。このバージョンは ABI 8 (`libsima_neat.so.8`) を使用します。対応するヘッダーとライブラリでアプリケーション、プラグイン、Python バインディングを再ビルドし、互換性用シンボリックリンクで ABI 5、6 または 7 のバイナリを読み込まないでください。
+画像入力を使用し、画像処理を直接設定します。サポートされていない組み合わせはエラーになります。 出力の形状、dtype、量子化、物理レイアウトは引き続き MPK が決定し、入力容量はモデルの寸法とは独立です。新しいオプションを省略すると従来の演算を保持します。
 
 
 
@@ -115,7 +103,6 @@ YUV-to-RGB では `color_conversion_placement` の既定値 `PreprocColorConvers
 options = pyneat.ModelOptions()
 p = options.preprocess
 p.kind = pyneat.InputKind.Image
-p.resize.enable = pyneat.AutoFlag.On
 p.resize.mode = pyneat.ResizeMode.Crop
 p.resize.shorter_side = 256
 p.resize.interpolation = pyneat.ResizeInterpolation.BilinearAntialiased
@@ -127,7 +114,7 @@ model = pyneat.Model("/path/to/model_224_mpk.tar.gz", options)
 クロップはリサイズ全体のウィンドウを計算し、表示範囲外のフィルターサンプルも保持します。入力 ROI の座標を丸める近似ではありません。既存の補間とソース演算の規則が適用され、アンチエイリアス付き双線形補間でも Pillow とのビット単位の一致は保証しません。初期ウィンドウ経路は RGB/BGR/Gray を受け付け、YUV や明示的 ROI は受け付けません。対応する検出プロファイルは実際の逆変換でボックスを元画像へ戻します。
 
 
-クロップウィンドウは Nearest、Bilinear、BilinearAntialiased に対応します。生の NO_SCALING は入力と仮想リサイズ寸法が等しい場合のみ有効です。Bicubic と BoxAverage のウィンドウ要求は拒否します。
+クロップウィンドウは Nearest、Bilinear、BilinearAntialiased に対応します。スタンドアロンの Preproc では、入力と仮想リサイズ寸法が等しい場合に等倍サンプリングを使用できます。
 
 ## その使い道
 
@@ -187,21 +174,21 @@ pyneat.stages.preproc(
 
 ### サイズ変更とアスペクト比 {#resize-and-aspect-ratio}
 
+Core はコンパイル済みモデルからリサイズ先の解像度を自動的に取得します。
+
 | オプション | 意味 |
 | --- | --- |
-| `opt.preprocess.resize.enable` を |、`Auto`、`On`、または `Off` に設定します。`Auto` を選択すると、プランナーがリサイズが必要かどうかを推測します。|
-| `opt.preprocess.resize.width` / `height` | は、ターゲットモデルへの入力サイズです。`0` は、可能な場合はモデルの定義から推測することを意味します。|
+| `opt.preprocess.resize.enable` | `Auto` は設定からリサイズの要否を判断します。`On` は既定値でもリサイズを要求し、`Off` はこの要求を無効にします。 |
 | `opt.preprocess.resize.mode` | `ResizeMode::Stretch`, `ResizeMode::Letterbox`または `ResizeMode::Crop`. |
 | `opt.preprocess.resize.pad_value` | レターボックスパディングに使用する塗りつぶし値。`114` は一般的な YOLO のデフォルト値です。|
 | `opt.preprocess.resize.placement` | レターボックスの配置：`LetterboxPlacement::Center`（デフォルト）または `LetterboxPlacement::TopLeft`。`ResizeMode::Letterbox` の場合にのみ有効です。 |
-| `opt.preprocess.resize.scaling_type` |：補間方式のトークン。サポートされているトークンには、`BILINEAR`、`NEAREST_NEIGHBOUR`、`BICUBIC`、`INTERAREA`、および`NO_SCALING`が含まれます。`NEAREST_NEIGHBOR`と`INTER_AREA`は、許容される別名です。|
+| `opt.preprocess.resize.interpolation` | リサイズの補間方式。`Nearest`、`Bilinear`、`Bicubic`、`BoxAverage`、`BilinearAntialiased` から選びます。 |
 
 `ResizeMode::Letterbox` は、アスペクト比を維持するために、画像または関心領域をターゲットに合わせて拡大縮小し、残りの領域をパディングします。`ResizeMode::Stretch` は、幅と高さを個別に拡大縮小します。`ResizeMode::Crop` は、等方性スケーリング後に中央部分を切り抜きます。
 
 既定では、レターボックスは YOLO モデルが想定するとおり、パディングを両側に均等に配分します。Segment Anything のように画像をキャンバスの原点に置いて学習したモデルには `LetterboxPlacement::TopLeft` が必要です。この場合、パディングはすべて右側と下側に入り、短い辺は Segment Anything と同じく最も近いピクセルに丸められます。1024×1024 の入力では、640×427 のフレームは 1024×683 の画像になり、その下に 341 行のパディングが入ります。中央配置のレターボックスでは、代わりに 684 行に切り上げられます。配置を指定するには、レターボックスのサイズ変更が有効になっている必要があります。他のサイズ変更モードや、サイズ変更が無効な場合は `TopLeft` が拒否されます。
 
 ```python
-opt.preprocess.resize.enable = pyneat.AutoFlag.On
 opt.preprocess.resize.mode = pyneat.ResizeMode.Letterbox
 opt.preprocess.resize.placement = pyneat.LetterboxPlacement.TopLeft
 ```
@@ -214,13 +201,10 @@ opt.preprocess.resize.placement = pyneat.LetterboxPlacement.TopLeft
 | --- | --- |
 | `opt.preprocess.color_convert.input_format` | 入力フォーマットのヒント：`RGB`、`BGR`、`GRAY8`、`NV12`、`NV16`、`I420`、`YUYV`、または`Auto`。`YUYV` フレームには、カメラの色を `PreprocOptions::input_color` に設定する必要があります。[USBカメラを使う](/develop-apps/advanced-concepts/usb-camera-input#run-a-model-on-yuyv-frames)を参照してください。|
 | `opt.preprocess.color_convert.output_format` | モデルへの入力カラーフォーマット。通常は、`RGB`、`BGR`、または`GRAY8`です。|
-| `opt.preprocess.normalize.enable` | 平均値/標準偏差による正規化を有効または無効にします。`Auto` は、正規化プリセットが選択されているか `normalize.has_explicit_stats` が true の場合に正規化を有効にします。正規化が `Off` でも、モデル管理の INT8 画像ステージはパックの量子化器を適用します。 |
+| `opt.preprocess.normalize.has_explicit_stats` | 平均値と標準偏差を指定するときは `true` にします。プリセットで指定することもできます。正規化を省略しても、Core は MPK の量子化を適用します。 |
 | `opt.preprocess.normalize.mean` | チャンネルごとの平均値。モデルの学習時に使用した前処理と一致させる。 |
 | `opt.preprocess.normalize.stddev` | チャンネルごとの除数。モデルのトレーニング中に使用されたのと同じ正規化されたチャンネル統計を使用します。たとえば、ImageNetスタイルの値（`{0.229,0.224,0.225}`付近の値）などです。|
-| モデルが量子化された出力を期待する場合に、プランナー/ユーザーが量子化された出力を制御できるようにします。| `opt.preprocess.quantize.enable` |
-| `opt.preprocess.quantize.zero_point` / `scale` | 明示的な量子化パラメータ。モデルのキャリブレーションを上書きする場合以外は、設定しないでください。|
-| `opt.preprocess.tessellate.enable` | MLAタイルレイアウト出力のためのプランナー/ユーザー制御。有効にすると、`Preproc` は、テッセレーションされたテンソルを返します。|
-| `opt.preprocess.tessellate.slice_shape` | 高度なタイルジオメトリの上書き。モデルの仕様で上書きが必要な場合にのみ設定してください。|
+| `opt.preprocess.rescale_factor` | 入力画素に掛けるオプションの係数です。`1.0 / 255.0` は画素値を `0–255` から `0–1` に変換し、`1.0` は平均値と標準偏差を適用する前の画素値の単位を保ちます。このオプションを設定すると、[固定順序の元の演算](#fixed-source-arithmetic)を使用します。 |
 
 ## ランタイムにおける投資対効果のリスト
 

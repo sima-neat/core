@@ -137,19 +137,11 @@ simaai::neat::Model::Options yolo_image_bgr_to_rgb_bf16_options() {
   opt.preprocess.kind = simaai::neat::InputKind::Image;
   opt.preprocess.enable = simaai::neat::AutoFlag::On;
   opt.preprocess.preset = simaai::neat::NormalizePreset::COCO_YOLO;
-  opt.preprocess.resize.enable = simaai::neat::AutoFlag::On;
-  opt.preprocess.resize.width = 640;
-  opt.preprocess.resize.height = 640;
   opt.preprocess.resize.mode = simaai::neat::ResizeMode::Letterbox;
   opt.preprocess.resize.pad_value = 114;
-  opt.preprocess.resize.scaling_type = "BILINEAR";
-  opt.preprocess.normalize.enable = simaai::neat::AutoFlag::On;
   opt.preprocess.normalize.mean = {0.0f, 0.0f, 0.0f};
-  opt.preprocess.color_convert.enable = simaai::neat::AutoFlag::On;
   opt.preprocess.color_convert.input_format = simaai::neat::PreprocessColorFormat::BGR;
   opt.preprocess.color_convert.output_format = simaai::neat::PreprocessColorFormat::RGB;
-  opt.preprocess.layout_convert.enable = simaai::neat::AutoFlag::On;
-  opt.preprocess.layout_convert.perm = {0, 1, 2};
   opt.upstream_name = "decoder";
   return opt;
 }

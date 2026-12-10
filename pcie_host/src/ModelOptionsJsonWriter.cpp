@@ -133,7 +133,8 @@ void validate_supported_options(const ModelOptions& opt) {
     reject(std::string("preprocess.enable=") + auto_flag_name(opt.preprocess.enable));
   }
   if (opt.preprocess.resize.width != 0 || opt.preprocess.resize.height != 0) {
-    reject("preprocess.resize.width and height must remain zero for model-inferred sizing");
+    reject("preprocess.resize.width and preprocess.resize.height are deprecated and must "
+           "remain zero. Core detects the resize target from the compiled model.");
   }
   if (opt.preprocess.color_convert.enable == AutoFlag::Off &&
       (opt.preprocess.color_convert.input_format != ColorFormat::Auto ||

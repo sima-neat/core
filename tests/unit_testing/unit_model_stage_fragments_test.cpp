@@ -243,7 +243,7 @@ RUN_TEST(
       live_options.preprocess.kind = InputKind::Image;
       live_options.preprocess.enable = AutoFlag::On;
       live_options.preprocess.color_convert.input_format = PreprocessColorFormat::NV12;
-      live_options.preprocess.normalize.enable = AutoFlag::On;
+      live_options.preprocess.normalize.has_explicit_stats = true;
       Model live_model(fixture.tar_path, live_options);
       const auto live_nodes = internal::ModelAccess::build_public_route_nodes(live_model, {});
       GraphOptions live_graph_options;
@@ -325,7 +325,7 @@ RUN_TEST(
       custom_options.preprocess.input_max_width = 640;
       custom_options.preprocess.input_max_height = 640;
       custom_options.preprocess.input_max_depth = 3;
-      custom_options.preprocess.normalize.enable = AutoFlag::On;
+      custom_options.preprocess.normalize.has_explicit_stats = true;
       custom_options.preprocess.normalize.mean = std::array<float, 3>{0.485f, 0.456f, 0.406f};
       custom_options.preprocess.normalize.stddev = std::array<float, 3>{0.229f, 0.224f, 0.225f};
       Model custom_model(fixture.tar_path, custom_options);

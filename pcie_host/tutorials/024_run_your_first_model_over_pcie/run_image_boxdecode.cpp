@@ -127,7 +127,6 @@ int main(int argc, char** argv) {
     options.preprocess.kind = pcie::InputKind::Image;
     options.preprocess.color_convert.input_format = pcie::ColorFormat::BGR;
     options.preprocess.color_convert.output_format = pcie::ColorFormat::RGB;
-    options.preprocess.resize.enable = pcie::AutoFlag::On;
     options.preprocess.resize.mode = pcie::ResizeMode::Letterbox;
     options.preprocess.normalize.preset = pcie::NormalizePreset::COCO_YOLO;
     options.decode_type = pcie::BoxDecodeType::YoloV8;

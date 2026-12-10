@@ -96,8 +96,8 @@ Sample heads_for_image(const cv::Mat& image, const Model& model) {
 void check_executor_image_format(const std::string& archive, Model::Options options) {
   options.preprocess.kind = InputKind::Image;
   options.preprocess.enable = AutoFlag::On;
-  options.preprocess.resize.enable = AutoFlag::On;
-  options.preprocess.normalize.enable = AutoFlag::On;
+  options.preprocess.resize.interpolation = ResizeInterpolation::Bilinear;
+  options.preprocess.normalize.has_explicit_stats = true;
   options.preprocess.color_convert.input_format = PreprocessColorFormat::Auto;
   const cv::Mat bgr(64, 64, CV_8UC3, cv::Scalar(17, 83, 211));
   cv::Mat rgb;
@@ -174,7 +174,7 @@ RUN_TEST(
       require(!image.empty(), "canonical test image is required");
       Model::Options options;
       options.preprocess.color_convert.input_format = PreprocessColorFormat::BGR;
-      options.preprocess.normalize.enable = AutoFlag::On;
+      options.preprocess.normalize.has_explicit_stats = true;
       options.preprocess.input_max_width = image.cols;
       options.preprocess.input_max_height = image.rows;
       options.preprocess.input_max_depth = image.channels();

@@ -50,11 +50,8 @@ int main(int argc, char** argv) {
     opt.preprocess.input_max_width = size;
     opt.preprocess.input_max_height = size;
     opt.preprocess.input_max_depth = 3;
-    opt.preprocess.resize.width = size;
-    opt.preprocess.resize.height = size;
-    opt.preprocess.resize.width = size;
-    opt.preprocess.resize.height = size;
-    opt.preprocess.normalize.enable = simaai::neat::AutoFlag::On;
+    opt.preprocess.resize.interpolation = simaai::neat::ResizeInterpolation::Bilinear;
+    opt.preprocess.normalize.has_explicit_stats = true;
     opt.preprocess.normalize.mean = std::array<float, 3>{0.5f, 0.5f, 0.5f};
     opt.preprocess.normalize.stddev = std::array<float, 3>{0.5f, 0.5f, 0.5f};
     // END STEP

@@ -22,14 +22,9 @@ using namespace simaai::neat;
 
 Model::Options opt;
 opt.preprocess.resize.enable = AutoFlag::On;
-opt.preprocess.resize.width = 640;
-opt.preprocess.resize.height = 640;
-opt.preprocess.resize.mode = ResizeMode::Letterbox;
-opt.preprocess.resize.pad_value = 114;
-opt.preprocess.resize.scaling_type = "BILINEAR";
 opt.preprocess.color_convert.input_format = PreprocessColorFormat::BGR;
 opt.preprocess.color_convert.output_format = PreprocessColorFormat::RGB;
-opt.preprocess.normalize.enable = AutoFlag::On;
+opt.preprocess.normalize.has_explicit_stats = true;
 opt.preprocess.normalize.mean = {0.0f, 0.0f, 0.0f};
 opt.preprocess.normalize.stddev = {1.0f, 1.0f, 1.0f};
 
@@ -47,14 +42,9 @@ import pyneat
 
 opt = pyneat.ModelOptions()
 opt.preprocess.resize.enable = pyneat.AutoFlag.On
-opt.preprocess.resize.width = 640
-opt.preprocess.resize.height = 640
-opt.preprocess.resize.mode = pyneat.ResizeMode.Letterbox
-opt.preprocess.resize.pad_value = 114
-opt.preprocess.resize.scaling_type = "BILINEAR"
 opt.preprocess.color_convert.input_format = pyneat.PreprocessColorFormat.BGR
 opt.preprocess.color_convert.output_format = pyneat.PreprocessColorFormat.RGB
-opt.preprocess.normalize.enable = pyneat.AutoFlag.On
+opt.preprocess.normalize.has_explicit_stats = True
 opt.preprocess.normalize.mean = [0.0, 0.0, 0.0]
 opt.preprocess.normalize.stddev = [1.0, 1.0, 1.0]
 
@@ -72,9 +62,9 @@ tensors = pyneat.stages.preproc(
 
 For a BF16-input model, configure the original image arithmetic with ordinary options:
 
-For Model image preprocessing, leave `preprocess.quantize.enable` and `preprocess.tessellate.enable` as `Auto`. Explicit tensor-route selections cannot carry these fixed image options and are rejected.
+Use image input for fixed source arithmetic.
 
-Model `preprocess.resize.interpolation` and standalone `ResizeOptions.interpolation` use the same `ResizeInterpolation` enum. Prefer this typed option for new code. Its default `None` preserves the legacy `scaling_type` string and Bilinear default. A typed value overrides that legacy default; a conflicting nondefault string is rejected.
+Model `preprocess.resize.interpolation` and standalone `ResizeOptions.interpolation` use the same `ResizeInterpolation` enum. The Model sampler defaults to `Bilinear`.
 
 ```python
 import pyneat
@@ -83,11 +73,9 @@ options = pyneat.ModelOptions()
 p = options.preprocess
 p.kind = pyneat.InputKind.Image
 p.input_max_width, p.input_max_height = 1280, 720
-p.resize.enable = pyneat.AutoFlag.On
 p.resize.mode = pyneat.ResizeMode.Stretch
 p.resize.interpolation = pyneat.ResizeInterpolation.BilinearAntialiased
 p.rescale_factor = 1.0 / 255.0
-p.normalize.enable = pyneat.AutoFlag.On
 p.normalize.mean = [0.485, 0.456, 0.406]
 p.normalize.stddev = [0.229, 0.224, 0.225]
 p.normalize.has_explicit_stats = True
@@ -95,7 +83,7 @@ p.floating_conversion = pyneat.PreprocFloatingConversion.NearestEven
 model = pyneat.Model("/path/to/bf16_model.tar.gz", options)
 ```
 
-For RGB/Gray, `rescale_factor` multiplies source pixels before resizing; enabled normalization then subtracts `normalize.mean` and divides by `normalize.stddev` after resizing. No implicit `/255` is added on this route. Set the factor to `1` for unscaled input. Preserve the original FP32 coefficients rather than converting them to legacy affine parameters. The fixed arithmetic supports `NO_SCALING`, `NEAREST` and `BILINEAR_ANTIALIASED`, not ordinary bilinear or bicubic.
+For RGB/Gray, `rescale_factor` multiplies source pixels before resizing; enabled normalization then subtracts `normalize.mean` and divides by `normalize.stddev` after resizing. No implicit `/255` is added on this route. Set the factor to `1` for unscaled input. Preserve the original FP32 coefficients rather than converting them to legacy affine parameters. Use `Nearest` or `BilinearAntialiased` for resampling with fixed source arithmetic. Standalone Preproc also supports identity sampling.
 
 BF16 still truncates by default; only explicit `PreprocFloatingConversion.NearestEven` selects nearest-even. Standalone `PreprocOptions.output_dtype="FP16"` selects binary16, which always rounds nearest-even. The same fixed options are available on standalone `PreprocOptions`; `NormalizationOptions` also accepts `rescale_factor` and `floating_conversion`, and `ResizeInterpolation.BilinearAntialiased` selects the sampler on `nodes.resize`.
 
@@ -103,7 +91,7 @@ For INT8 output, supply the original positive `quantization_step`; Core checks i
 
 For YUV-to-RGB input, `color_conversion_placement` defaults to `PreprocColorConversionPlacement.AfterResize`: component resizing precedes the UInt8 RGB decode boundary, then rescale/normalization run. `BeforeResize` moves that decode boundary before RGB rescale/sampling. Other color routes reject this override. Do not assume either route is equivalent to a Pillow/torchvision preprocessing pipeline; verify its order and intermediate dtype.
 
-Use image input without a `transforms` override. Conflicting disable flags and unsupported combinations fail rather than silently changing the request. The MPK still owns output shape, dtype, quantization and physical layout; source capacity is independent of model dimensions. Omitting the new options preserves legacy arithmetic. These additive fields changed C++ object layouts in ABI 7; this version uses ABI 8 (`libsima_neat.so.8`). Rebuild applications, plugins and Python bindings with matching headers/libraries; do not use compatibility symlinks to load ABI 5, 6 or 7 binaries.
+Use image input and configure image operations directly. Unsupported combinations produce an error. The MPK still owns output shape, dtype, quantization and physical layout; source capacity is independent of model dimensions. Omitting the new options preserves legacy arithmetic.
 
 
 
@@ -115,7 +103,6 @@ Use `ResizeMode.Crop` to resize until the source covers the model input, then ta
 options = pyneat.ModelOptions()
 p = options.preprocess
 p.kind = pyneat.InputKind.Image
-p.resize.enable = pyneat.AutoFlag.On
 p.resize.mode = pyneat.ResizeMode.Crop
 p.resize.shorter_side = 256
 p.resize.interpolation = pyneat.ResizeInterpolation.BilinearAntialiased
@@ -127,7 +114,7 @@ The longer resized dimension is rounded down for an explicit shorter side; cente
 Crop samples a window of the full resize, retaining filter support outside the visible crop. It does not approximate the operation by rounding a source ROI. Existing interpolation and source-arithmetic rules still apply; antialiased bilinear does not promise bit-exact Pillow output. The window route initially accepts RGB/BGR/Gray, not YUV or explicit ROI selections. Supported detection profiles use the actual inverse transform to map boxes to the original image.
 
 
-Crop windows support Nearest, Bilinear and BilinearAntialiased. Raw NO_SCALING is valid only when source and virtual resize dimensions match. Bicubic and BoxAverage window requests are rejected.
+Crop windows support Nearest, Bilinear, and BilinearAntialiased. Standalone Preproc can use identity sampling when the source and virtual resize dimensions match.
 
 ## Ways to use it
 
@@ -187,21 +174,21 @@ These are the user-facing options to prefer in application code.
 
 ### Resize and aspect ratio {#resize-and-aspect-ratio}
 
+Core automatically detects the resize target resolution from the compiled model.
+
 | Option | Meaning |
 | --- | --- |
-| `opt.preprocess.resize.enable` | `Auto`, `On`, or `Off`. `Auto` lets the planner infer whether resize is needed. |
-| `opt.preprocess.resize.width` / `height` | Target model-input size. `0` means infer from the model contract when possible. |
+| `opt.preprocess.resize.enable` | `Auto` infers resize from the recipe. `On` requests resizing even with default settings. `Off` disables this resize request. |
 | `opt.preprocess.resize.mode` | `ResizeMode::Stretch`, `ResizeMode::Letterbox`, or `ResizeMode::Crop`. |
 | `opt.preprocess.resize.pad_value` | Fill value for letterbox padding. `114` is the common YOLO default. |
 | `opt.preprocess.resize.placement` | Letterbox placement: `LetterboxPlacement::Center` (default) or `LetterboxPlacement::TopLeft`. Valid only with `ResizeMode::Letterbox`. |
-| `opt.preprocess.resize.scaling_type` | Interpolation token. Supported tokens include `BILINEAR`, `NEAREST_NEIGHBOUR`, `BICUBIC`, `INTERAREA`, and `NO_SCALING`. `NEAREST_NEIGHBOR` and `INTER_AREA` are accepted aliases. |
+| `opt.preprocess.resize.interpolation` | Resize sampler. Choose `Nearest`, `Bilinear`, `Bicubic`, `BoxAverage`, or `BilinearAntialiased`. |
 
 `ResizeMode::Letterbox` preserves aspect ratio by scaling the image or ROI to fit the target and padding the remaining area. `ResizeMode::Stretch` scales width and height independently. `ResizeMode::Crop` center-crops after isotropic scaling.
 
 By default a letterbox splits the padding evenly on both sides, as YOLO models expect. Models trained with the image at the canvas origin, such as Segment Anything, need `LetterboxPlacement::TopLeft`: all padding goes to the right and bottom, and the shorter side is rounded to the nearest pixel, as Segment Anything rounds it. On a 1024×1024 input, a 640×427 frame becomes a 1024×683 image with 341 padding rows below it; a centered letterbox rounds up to 684 rows instead. Placement requires an enabled letterbox resize; other resize modes, or a disabled resize, reject `TopLeft`.
 
 ```python
-opt.preprocess.resize.enable = pyneat.AutoFlag.On
 opt.preprocess.resize.mode = pyneat.ResizeMode.Letterbox
 opt.preprocess.resize.placement = pyneat.LetterboxPlacement.TopLeft
 ```
@@ -214,13 +201,10 @@ The output tensor's `semantic.preprocess` metadata records the actual pads and t
 | --- | --- |
 | `opt.preprocess.color_convert.input_format` | Source format hint: `RGB`, `BGR`, `GRAY8`, `NV12`, `NV16`, `I420`, `YUYV`, or `Auto`. `YUYV` frames need the camera's color in `PreprocOptions::input_color`; see [Use a USB Camera](/develop-apps/advanced-concepts/usb-camera-input#run-a-model-on-yuyv-frames). |
 | `opt.preprocess.color_convert.output_format` | Model input color space, commonly `RGB`, `BGR`, or `GRAY8`. |
-| `opt.preprocess.normalize.enable` | Enable or disable mean/stddev normalization. `Auto` enables normalization when a normalization preset is selected or `normalize.has_explicit_stats` is true. With normalization `Off`, a model-managed INT8 image stage still applies the pack's quantizer. |
+| `opt.preprocess.normalize.has_explicit_stats` | Set to `true` when supplying mean and standard deviation. A preset can supply them instead. Core applies MPK quantization even when normalization is omitted. |
 | `opt.preprocess.normalize.mean` | Per-channel mean. Match the model's training preprocessing. |
 | `opt.preprocess.normalize.stddev` | Per-channel divisor. Use the same normalized channel statistics used during model training, for example ImageNet-style values near `{0.229,0.224,0.225}`. |
-| `opt.preprocess.quantize.enable` | Planner/user control for quantized output when the model expects it. |
-| `opt.preprocess.quantize.zero_point` / `scale` | Explicit quantization parameters. Leave unset unless overriding model calibration. |
-| `opt.preprocess.tessellate.enable` | Planner/user control for MLA tile-layout output. When enabled, `Preproc` returns tessellated tensors. |
-| `opt.preprocess.tessellate.slice_shape` | Advanced tile geometry override. Leave empty unless the model contract requires an override. |
+| `opt.preprocess.rescale_factor` | Optional source pixel multiplier. Use `1.0 / 255.0` to scale `0–255` to `0–1`, or `1.0` to keep raw pixel units before applying mean and standard deviation. Setting this option selects [fixed source arithmetic](#fixed-source-arithmetic). |
 
 ## Runtime ROI lists
 

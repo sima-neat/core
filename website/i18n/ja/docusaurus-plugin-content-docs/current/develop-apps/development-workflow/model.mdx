@@ -79,7 +79,7 @@ outputs = model.output_specs()
 
 | 目標 | 利用可能なオプション | 備考 |
 | --- | --- | --- |
-| デコードされた画像を送信 | `preprocess.kind`、`preprocess.preset`、および、リサイズ、カラー、レイアウト、正規化、量子化、またはテッセレーションなどの特定のプリプロセスフィールド。 | アプリがピクセルデータを送信する場合にこれを使用し、Neat がそれらをモデル契約に適合するように調整します。 |
+| デコードされた画像を送信 | `preprocess.kind`, `preprocess.resize`, `preprocess.color_convert`, `preprocess.normalize`, `preprocess.preset` | リサイズ先の寸法、量子化、タイルの形状はコンパイル済みモデルから取得します。 |
 | モデルの公開入力に一致するテンソルを渡す | 前処理オプションを未設定にします。 | リサイズ・正規化済みのFP32入力にも必要なCast/Quant/Tessアダプターを維持します。 |
 | 検出結果を解析する。 | `decode_type`, `decode_type_option`, `score_threshold`, `nms_iou_threshold`, `top_k`, `num_classes` | 検出モデルには、明確なデコード意図が必要です。 |
 | 抽出したモデルファイルを保管し、必要に応じて確認できるようにします。 | `cleanup_extracted_model_data = false` | デバッグ時に役立ちます。通常の使用時には、デフォルト設定のままにしておいてください。 |
@@ -196,11 +196,13 @@ model = pyneat.Model(model_path)
 </CodeTab>
 </CodeTabs>
 
-従来の`preprocess.enable = Off`設定は、MLAのみの実行を選択したり、MPKに必要なCast/Quant/Tessアダプターを削除したりしません。空でない`preprocess.transforms`リストは`Off`より優先されます。
+従来の`preprocess.enable = Off`設定は、MLAのみの実行を選択したり、MPKに必要なCast/Quant/Tessアダプターを削除したりしません。
 
 ### フィールドガイドの準備
 
 `ModelOptions.preprocess` どのような種類の入力を提供するか、また Neat 推論前に適応する場合があります。
+
+画像設定から画像入力を推定するには、`preprocess.kind` を `Auto` のままにします。`Tensor` を明示すると、モデル読み込み時に画像設定が拒否されます。Core は MPK が要求するテンソルアダプターを適用します。
 
 | 必要です | フィールド |
 | --- | --- |
@@ -209,11 +211,9 @@ model = pyneat.Model(model_path)
 | 動的な画像の入力を制限する | `preprocess.input_max_width`, `preprocess.input_max_height`, `preprocess.input_max_depth` |
 | サイズ変更、トリミング、またはレターボックス表示（中央または左上配置） | `preprocess.resize`、`preprocess.resize.placement` |
 | RGB、BGR、NV12、I420、またはグレースケールに変換します。 | `preprocess.color_convert` |
-| HWC、CHW、またはその他の軸の順序を変換します。 | `preprocess.layout_convert` |
 | 平均値/標準偏差による正規化を適用します。 | `preprocess.normalize`または`preprocess.preset` |
-| 推論前に量子化する | `preprocess.quantize` |
-| 推論の前にテッセレーションを実行する | `preprocess.tessellate` |
-| 順序付きの変換リストで上書きする | `preprocess.transforms` |
+
+Core は MPK の量子化パラメーターとタイル形状を使用します。
 
 実際に送信する入力内容を最も簡潔に記述するオプションセットを設定します。仕様は契約書であり、決定されたプリプロセス計画は領収書です。
 

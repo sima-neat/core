@@ -22,14 +22,9 @@ using namespace simaai::neat;
 
 Model::Options opt;
 opt.preprocess.resize.enable = AutoFlag::On;
-opt.preprocess.resize.width = 640;
-opt.preprocess.resize.height = 640;
-opt.preprocess.resize.mode = ResizeMode::Letterbox;
-opt.preprocess.resize.pad_value = 114;
-opt.preprocess.resize.scaling_type = "BILINEAR";
 opt.preprocess.color_convert.input_format = PreprocessColorFormat::BGR;
 opt.preprocess.color_convert.output_format = PreprocessColorFormat::RGB;
-opt.preprocess.normalize.enable = AutoFlag::On;
+opt.preprocess.normalize.has_explicit_stats = true;
 opt.preprocess.normalize.mean = {0.0f, 0.0f, 0.0f};
 opt.preprocess.normalize.stddev = {1.0f, 1.0f, 1.0f};
 
@@ -47,14 +42,9 @@ import pyneat
 
 opt = pyneat.ModelOptions()
 opt.preprocess.resize.enable = pyneat.AutoFlag.On
-opt.preprocess.resize.width = 640
-opt.preprocess.resize.height = 640
-opt.preprocess.resize.mode = pyneat.ResizeMode.Letterbox
-opt.preprocess.resize.pad_value = 114
-opt.preprocess.resize.scaling_type = "BILINEAR"
 opt.preprocess.color_convert.input_format = pyneat.PreprocessColorFormat.BGR
 opt.preprocess.color_convert.output_format = pyneat.PreprocessColorFormat.RGB
-opt.preprocess.normalize.enable = pyneat.AutoFlag.On
+opt.preprocess.normalize.has_explicit_stats = True
 opt.preprocess.normalize.mean = [0.0, 0.0, 0.0]
 opt.preprocess.normalize.stddev = [1.0, 1.0, 1.0]
 
@@ -72,9 +62,9 @@ tensors = pyneat.stages.preproc(
 
 Для моделі з входом BF16 задайте початкову арифметику зображення звичайними параметрами.
 
-Для попередньої обробки зображень у Model залиште `preprocess.quantize.enable` і `preprocess.tessellate.enable` у стані `Auto`. Явно вибрані тензорні шляхи не можуть застосувати ці фіксовані параметри зображення, тому їх відхилено.
+Для фіксованих вхідних обчислень використовуйте зображення.
 
-Model `preprocess.resize.interpolation` і окремий `ResizeOptions.interpolation` використовують той самий перелік `ResizeInterpolation`. У новому коді використовуйте типізований параметр. Типове значення `None` зберігає попередній рядок `scaling_type` та типовий режим Bilinear. Типізоване значення має перевагу над цим попереднім типовим значенням; суперечливий нетиповий рядок відхиляється.
+Model `preprocess.resize.interpolation` і окремий `ResizeOptions.interpolation` використовують той самий перелік `ResizeInterpolation`. Типовий метод інтерполяції Model — `Bilinear`.
 
 ```python
 import pyneat
@@ -83,11 +73,9 @@ options = pyneat.ModelOptions()
 p = options.preprocess
 p.kind = pyneat.InputKind.Image
 p.input_max_width, p.input_max_height = 1280, 720
-p.resize.enable = pyneat.AutoFlag.On
 p.resize.mode = pyneat.ResizeMode.Stretch
 p.resize.interpolation = pyneat.ResizeInterpolation.BilinearAntialiased
 p.rescale_factor = 1.0 / 255.0
-p.normalize.enable = pyneat.AutoFlag.On
 p.normalize.mean = [0.485, 0.456, 0.406]
 p.normalize.stddev = [0.229, 0.224, 0.225]
 p.normalize.has_explicit_stats = True
@@ -95,7 +83,7 @@ p.floating_conversion = pyneat.PreprocFloatingConversion.NearestEven
 model = pyneat.Model("/path/to/bf16_model.tar.gz", options)
 ```
 
-Для RGB/Gray `rescale_factor` множить пікселі до зміни розміру; увімкнена нормалізація потім віднімає `normalize.mean` і ділить на `normalize.stddev`. Цей шлях не додає неявне `/255`. Для немасштабованих пікселів задайте коефіцієнт `1`. Зберігайте початкові коефіцієнти FP32, не перетворюючи їх на старі афінні параметри. Фіксована арифметика підтримує `NO_SCALING`, `NEAREST` і `BILINEAR_ANTIALIASED`, але не звичайну bilinear чи bicubic.
+Для RGB/Gray `rescale_factor` множить пікселі до зміни розміру; увімкнена нормалізація потім віднімає `normalize.mean` і ділить на `normalize.stddev`. Цей шлях не додає неявне `/255`. Для немасштабованих пікселів задайте коефіцієнт `1`. Зберігайте початкові коефіцієнти FP32, не перетворюючи їх на старі афінні параметри. Для інтерполяції з фіксованою арифметикою вхідних пікселів використовуйте `Nearest` або `BilinearAntialiased`. Окремий Preproc також підтримує вибірку 1:1.
 
 BF16 за замовчуванням і далі використовує відсікання. Лише явне `PreprocFloatingConversion.NearestEven` обирає округлення до найближчого парного. Окремий `PreprocOptions.output_dtype="FP16"` обирає binary16, який завжди використовує таке округлення. Окремий `PreprocOptions` має ті самі фіксовані параметри. `NormalizationOptions` також приймає `rescale_factor` і `floating_conversion`, а `ResizeInterpolation.BilinearAntialiased` обирає інтерполяцію для `nodes.resize`.
 
@@ -103,7 +91,7 @@ BF16 за замовчуванням і далі використовує від
 
 Для YUV-to-RGB типовим `color_conversion_placement` є `PreprocColorConversionPlacement.AfterResize`: спочатку змінюється розмір компонентів, потім проходиться межа декодування UInt8 RGB і виконуються масштабування та нормалізація. `BeforeResize` переносить цю межу перед масштабуванням і вибіркою RGB. Інші колірні шляхи відхиляють таке перевизначення. Не припускайте еквівалентність Pillow/torchvision: перевіряйте порядок і проміжний dtype.
 
-Використовуйте вхід зображення без перевизначення `transforms`. Несумісні прапорці вимкнення й непідтримувані поєднання спричиняють помилку, а не приховану зміну запиту. Форму виходу, dtype, квантування та фізичний макет і далі визначає MPK; місткість джерела не залежить від розмірів моделі. Без нових параметрів стара арифметика зберігається. Ці додаткові поля змінили структуру об’єктів C++ в ABI 7; ця версія використовує ABI 8 (`libsima_neat.so.8`). Перезберіть застосунки, плагіни й прив’язки Python з відповідними заголовками та бібліотеками; не завантажуйте бінарні файли ABI 5, 6 або 7 через посилання для сумісності.
+Подавайте зображення на вхід і налаштовуйте операції над ними безпосередньо. Непідтримувані поєднання спричиняють помилку. Форму виходу, dtype, квантування та фізичний макет і далі визначає MPK; місткість джерела не залежить від розмірів моделі. Без нових параметрів стара арифметика зберігається.
 
 
 
@@ -115,7 +103,6 @@ BF16 за замовчуванням і далі використовує від
 options = pyneat.ModelOptions()
 p = options.preprocess
 p.kind = pyneat.InputKind.Image
-p.resize.enable = pyneat.AutoFlag.On
 p.resize.mode = pyneat.ResizeMode.Crop
 p.resize.shorter_side = 256
 p.resize.interpolation = pyneat.ResizeInterpolation.BilinearAntialiased
@@ -127,7 +114,7 @@ model = pyneat.Model("/path/to/model_224_mpk.tar.gz", options)
 Обрізання обчислює вікно повного масштабування зі збереженням вибірок фільтра за межами видимої ділянки. Воно не наближає операцію округленням ROI джерела. Чинні правила інтерполяції та арифметики джерела зберігаються; білінійна інтерполяція зі згладжуванням не гарантує побітової тотожності Pillow. Початковий шлях вікна приймає RGB/BGR/Gray, але не YUV чи явний вибір ROI. Підтримувані профілі виявлення використовують фактичне обернене перетворення для відображення рамок на початкове зображення.
 
 
-Вікна обрізання підтримують Nearest, Bilinear та BilinearAntialiased. Сирий NO_SCALING допустимий лише за однакових розмірів джерела й віртуального масштабування. Запити вікна з Bicubic і BoxAverage відхиляються.
+Вікна обрізання підтримують Nearest, Bilinear та BilinearAntialiased. Окремий Preproc може використовувати вибірку 1:1, коли розміри джерела й віртуального масштабування збігаються.
 
 ## Способи використання.
 
@@ -187,21 +174,21 @@ pyneat.stages.preproc(
 
 ### Зміна розміру та пропорцій {#resize-and-aspect-ratio}
 
+Core автоматично визначає цільову роздільну здатність масштабування зі скомпільованої моделі.
+
 | Параметр | Значення |
 | --- | --- |
-| `opt.preprocess.resize.enable` | `Auto`, `On` або `Off`. `Auto` дозволяє планувальнику визначати, чи потрібне змінення розміру. |
-| `opt.preprocess.resize.width` / `height` | – цільовий розмір вхідних даних для моделі. `0` означає, що, якщо можливо, розмір визначається на основі специфікацій моделі. |
+| `opt.preprocess.resize.enable` | `Auto` визначає потребу в масштабуванні за налаштуваннями. `On` вмикає масштабування навіть із типовими параметрами, а `Off` вимикає цей запит. |
 | `opt.preprocess.resize.mode` | `ResizeMode::Stretch`, `ResizeMode::Letterbox`, або `ResizeMode::Crop`. |
 | `opt.preprocess.resize.pad_value` | Значення для заповнення при додаванні полів навколо зображення. `114` є стандартним значенням за замовчуванням для YOLO. |
 | `opt.preprocess.resize.placement` | Розміщення зображення з полями: `LetterboxPlacement::Center` (за замовчуванням) або `LetterboxPlacement::TopLeft`. Дійсне лише з `ResizeMode::Letterbox`. |
-| `opt.preprocess.resize.scaling_type` | Токен інтерполяції. Підтримувані токени включають `BILINEAR`, `NEAREST_NEIGHBOUR`, `BICUBIC`, `INTERAREA` та `NO_SCALING`. `NEAREST_NEIGHBOR` і `INTER_AREA` є допустимими альтернативними назвами. |
+| `opt.preprocess.resize.interpolation` | Метод інтерполяції. Виберіть `Nearest`, `Bilinear`, `Bicubic`, `BoxAverage` або `BilinearAntialiased`. |
 
 `ResizeMode::Letterbox` зберігає пропорції, масштабуючи зображення або область інтересу, щоб воно відповідало заданим розмірам, і заповнює решту області. `ResizeMode::Stretch` масштабує ширину та висоту незалежно одна від одної. `ResizeMode::Crop` виконує центральне кадрування після ізотропного масштабування.
 
 За замовчуванням поля розподіляються порівну з обох боків, як очікують моделі YOLO. Моделям, навченим із зображенням у початку координат полотна, як-от Segment Anything, потрібне `LetterboxPlacement::TopLeft`: усі поля додаються праворуч і знизу, а коротша сторона округлюється до найближчого пікселя, як у Segment Anything. На вході 1024×1024 кадр 640×427 стає зображенням 1024×683 із 341 рядком полів під ним; центроване масштабування з полями натомість округлює вгору до 684 рядків. Розміщення потребує ввімкненого масштабування з полями; інші режими масштабування або вимкнене масштабування відхиляють `TopLeft`.
 
 ```python
-opt.preprocess.resize.enable = pyneat.AutoFlag.On
 opt.preprocess.resize.mode = pyneat.ResizeMode.Letterbox
 opt.preprocess.resize.placement = pyneat.LetterboxPlacement.TopLeft
 ```
@@ -214,13 +201,10 @@ opt.preprocess.resize.placement = pyneat.LetterboxPlacement.TopLeft
 | --- | --- |
 | `opt.preprocess.color_convert.input_format` | Підказка щодо формату вхідного зображення: `RGB`, `BGR`, `GRAY8`, `NV12`, `NV16`, `I420`, `YUYV` або `Auto`. Кадрам `YUYV` потрібен колір камери в `PreprocOptions::input_color`; див. [Використання USB-камери](/develop-apps/advanced-concepts/usb-camera-input#run-a-model-on-yuyv-frames). |
 | `opt.preprocess.color_convert.output_format` | Колірний простір вхідних даних моделі, зазвичай `RGB`, `BGR` або `GRAY8`. |
-| `opt.preprocess.normalize.enable` | Увімкнути або вимкнути нормалізацію середнього значення/стандартного відхилення. `Auto` вмикає нормалізацію, якщо вибрано пресет нормалізації або `normalize.has_explicit_stats` дорівнює true. Якщо нормалізація `Off`, керований моделлю етап зображення INT8 усе одно застосовує квантувальник пакета. |
+| `opt.preprocess.normalize.has_explicit_stats` | Установіть `true`, якщо задаєте середнє та стандартне відхилення. Їх також може задати пресет. Core застосовує квантування MPK і тоді, коли нормалізацію пропущено. |
 | `opt.preprocess.normalize.mean` | Середнє значення для кожного каналу. Відповідає попередній обробці, що використовувалася під час навчання моделі. |
 | `opt.preprocess.normalize.stddev` | Дільник для кожного каналу. Використовуйте ті самі нормалізовані статистичні дані каналів, які використовувалися під час навчання моделі, наприклад, значення в стилі ImageNet, близькі до `{0.229,0.224,0.225}`. |
-| `opt.preprocess.quantize.enable` | Планувальник/інструмент керування для користувача, що дозволяє отримати квантований вихід, коли модель цього потребує. |
-| `opt.preprocess.quantize.zero_point` / `scale` | Явні параметри квантування. Залиште без змін, якщо не потрібно перевизначити параметри калібрування моделі. |
-| `opt.preprocess.tessellate.enable` | Планувальник/інструмент керування для користувача, що забезпечує вивід даних у вигляді плиток MLA. У разі активації, `Preproc` повертає тензори, що пройшли теселяцію. |
-| `opt.preprocess.tessellate.slice_shape` | Розширені параметри для зміни геометрії тайлів. Залиште поле порожнім, якщо це не передбачено контрактом моделі. |
+| `opt.preprocess.rescale_factor` | Необов’язковий множник для вхідних пікселів. Значення `1.0 / 255.0` перетворює діапазон `0–255` на `0–1`, а `1.0` зберігає початкові одиниці пікселів перед застосуванням середнього та стандартного відхилення. Цей параметр вмикає [фіксовану арифметику джерела](#fixed-source-arithmetic). |
 
 ## Перелік показників рентабельності інвестицій у середовищі виконання.
 

@@ -1,3 +1,4 @@
+#include "DeprecatedField.h"
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/array.h>
 #include <nanobind/stl/bind_map.h>
@@ -124,6 +125,7 @@
 NB_MAKE_OPAQUE(simaai::neat::SampleAttributes);
 
 namespace nb = nanobind;
+namespace deprecation = simaai::neat::python;
 using namespace nb::literals;
 
 namespace {
@@ -4873,65 +4875,88 @@ NB_MODULE(_pyneat_core, m) {
       .value("BoxAverage", simaai::neat::ResizeInterpolation::BoxAverage)
       .value("BilinearAntialiased", simaai::neat::ResizeInterpolation::BilinearAntialiased);
 
-  nb::class_<simaai::neat::ResizeSpec>(m, "ResizeSpec")
-      .def(nb::init<>())
+  using deprecation::deprecated_field;
+
+  auto resize_spec = nb::class_<simaai::neat::ResizeSpec>(m, "ResizeSpec");
+  resize_spec.def(nb::init<>())
       .def_rw("enable", &simaai::neat::ResizeSpec::enable)
-      .def_rw("width", &simaai::neat::ResizeSpec::width)
-      .def_rw("height", &simaai::neat::ResizeSpec::height)
       .def_rw("mode", &simaai::neat::ResizeSpec::mode)
       .def_rw("pad_value", &simaai::neat::ResizeSpec::pad_value)
       .def_rw("placement", &simaai::neat::ResizeSpec::placement)
-      .def_rw("scaling_type", &simaai::neat::ResizeSpec::scaling_type)
       .def_rw("interpolation", &simaai::neat::ResizeSpec::interpolation,
               nb::for_setter(nb::arg("interpolation").none()))
       .def_rw("shorter_side", &simaai::neat::ResizeSpec::shorter_side,
               nb::for_setter(nb::arg("shorter_side").none().noconvert()));
+  deprecated_field(resize_spec, "width", &simaai::neat::ResizeSpec::width,
+                   deprecation::resize_width_deprecation);
+  deprecated_field(resize_spec, "height", &simaai::neat::ResizeSpec::height,
+                   deprecation::resize_height_deprecation);
+  deprecated_field(resize_spec, "scaling_type", &simaai::neat::ResizeSpec::scaling_type,
+                   deprecation::resize_scaling_type_deprecation);
 
-  nb::class_<simaai::neat::ColorConvertSpec>(m, "ColorConvertSpec")
-      .def(nb::init<>())
-      .def_rw("enable", &simaai::neat::ColorConvertSpec::enable)
+  auto color_spec = nb::class_<simaai::neat::ColorConvertSpec>(m, "ColorConvertSpec");
+  color_spec.def(nb::init<>())
       .def_rw("input_format", &simaai::neat::ColorConvertSpec::input_format)
       .def_rw("output_format", &simaai::neat::ColorConvertSpec::output_format);
+  deprecated_field(color_spec, "enable", &simaai::neat::ColorConvertSpec::enable,
+                   deprecation::color_convert_enable_deprecation);
 
-  nb::class_<simaai::neat::LayoutConvertSpec>(m, "LayoutConvertSpec")
-      .def(nb::init<>())
-      .def_rw("enable", &simaai::neat::LayoutConvertSpec::enable)
-      .def_rw("perm", &simaai::neat::LayoutConvertSpec::perm)
-      .def("has_perm", &simaai::neat::LayoutConvertSpec::has_perm);
+  auto layout_spec = nb::class_<simaai::neat::LayoutConvertSpec>(m, "LayoutConvertSpec");
+  layout_spec.def(nb::init<>()).def("has_perm", &simaai::neat::LayoutConvertSpec::has_perm);
+  deprecated_field(layout_spec, "enable", &simaai::neat::LayoutConvertSpec::enable,
+                   deprecation::layout_convert_deprecation);
+  deprecated_field(layout_spec, "perm", &simaai::neat::LayoutConvertSpec::perm,
+                   deprecation::layout_convert_deprecation);
 
-  nb::class_<simaai::neat::NormalizeSpec>(m, "NormalizeSpec")
-      .def(nb::init<>())
-      .def_rw("enable", &simaai::neat::NormalizeSpec::enable)
+  auto normalize_spec = nb::class_<simaai::neat::NormalizeSpec>(m, "NormalizeSpec");
+  normalize_spec.def(nb::init<>())
       .def_rw("mean", &simaai::neat::NormalizeSpec::mean)
       .def_rw("stddev", &simaai::neat::NormalizeSpec::stddev)
       .def_rw("has_explicit_stats", &simaai::neat::NormalizeSpec::has_explicit_stats);
+  deprecated_field(normalize_spec, "enable", &simaai::neat::NormalizeSpec::enable,
+                   deprecation::normalize_enable_deprecation);
 
-  nb::class_<simaai::neat::QuantizeSpec>(m, "QuantizeSpec")
-      .def(nb::init<>())
-      .def_rw("enable", &simaai::neat::QuantizeSpec::enable)
-      .def_rw("zero_point", &simaai::neat::QuantizeSpec::zero_point)
-      .def_rw("scale", &simaai::neat::QuantizeSpec::scale)
-      .def_rw("output_dtype", &simaai::neat::QuantizeSpec::output_dtype);
+  auto quantize_spec = nb::class_<simaai::neat::QuantizeSpec>(m, "QuantizeSpec");
+  quantize_spec.def(nb::init<>());
+  deprecated_field(quantize_spec, "enable", &simaai::neat::QuantizeSpec::enable,
+                   deprecation::quantize_deprecation);
+  deprecated_field(quantize_spec, "zero_point", &simaai::neat::QuantizeSpec::zero_point,
+                   deprecation::quantize_deprecation);
+  deprecated_field(quantize_spec, "scale", &simaai::neat::QuantizeSpec::scale,
+                   deprecation::quantize_deprecation);
+  deprecated_field(quantize_spec, "output_dtype", &simaai::neat::QuantizeSpec::output_dtype,
+                   deprecation::quantize_deprecation);
 
-  nb::class_<simaai::neat::TessellateSpec>(m, "TessellateSpec")
-      .def(nb::init<>())
-      .def_rw("enable", &simaai::neat::TessellateSpec::enable)
-      .def_rw("slice_shape", &simaai::neat::TessellateSpec::slice_shape)
-      .def("set_slice_shape", &simaai::neat::TessellateSpec::set_slice_shape, "shape"_a)
+  auto tessellate_spec = nb::class_<simaai::neat::TessellateSpec>(m, "TessellateSpec");
+  tessellate_spec.def(nb::init<>())
+      .def(
+          "set_slice_shape",
+          [](simaai::neat::TessellateSpec& spec, std::vector<int> shape) {
+            deprecation::warn_deprecated(deprecation::tessellate_deprecation);
+            spec.set_slice_shape(std::move(shape));
+          },
+          "shape"_a)
       .def("has_slice_shape", &simaai::neat::TessellateSpec::has_slice_shape);
+  deprecated_field(tessellate_spec, "enable", &simaai::neat::TessellateSpec::enable,
+                   deprecation::tessellate_deprecation);
+  deprecated_field(tessellate_spec, "slice_shape", &simaai::neat::TessellateSpec::slice_shape,
+                   deprecation::tessellate_deprecation);
 
-  nb::class_<simaai::neat::Transform>(m, "Transform")
-      .def(nb::init<>())
+  auto transform = nb::class_<simaai::neat::Transform>(m, "Transform");
+  transform.def(nb::init<>())
       .def_rw("type", &simaai::neat::Transform::type)
       .def_rw("resize", &simaai::neat::Transform::resize)
       .def_rw("color_convert", &simaai::neat::Transform::color_convert)
-      .def_rw("layout_convert", &simaai::neat::Transform::layout_convert)
-      .def_rw("normalize", &simaai::neat::Transform::normalize)
-      .def_rw("quantize", &simaai::neat::Transform::quantize)
-      .def_rw("tessellate", &simaai::neat::Transform::tessellate);
+      .def_rw("normalize", &simaai::neat::Transform::normalize);
+  deprecated_field(transform, "layout_convert", &simaai::neat::Transform::layout_convert,
+                   deprecation::layout_convert_deprecation);
+  deprecated_field(transform, "quantize", &simaai::neat::Transform::quantize,
+                   deprecation::quantize_deprecation);
+  deprecated_field(transform, "tessellate", &simaai::neat::Transform::tessellate,
+                   deprecation::tessellate_deprecation);
 
-  nb::class_<simaai::neat::PreprocessOptions>(m, "PreprocessOptions")
-      .def(nb::init<>())
+  auto preprocess = nb::class_<simaai::neat::PreprocessOptions>(m, "PreprocessOptions");
+  preprocess.def(nb::init<>())
       .def_rw("kind", &simaai::neat::PreprocessOptions::kind)
       .def_rw("enable", &simaai::neat::PreprocessOptions::enable)
       .def_rw("input_max_width", &simaai::neat::PreprocessOptions::input_max_width)
@@ -4939,7 +4964,6 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("input_max_depth", &simaai::neat::PreprocessOptions::input_max_depth)
       .def_rw("resize", &simaai::neat::PreprocessOptions::resize)
       .def_rw("color_convert", &simaai::neat::PreprocessOptions::color_convert)
-      .def_rw("layout_convert", &simaai::neat::PreprocessOptions::layout_convert)
       .def_rw("rescale_factor", &simaai::neat::PreprocessOptions::rescale_factor,
               nb::for_setter(nb::arg("rescale_factor").none()))
       .def_rw("quantization_step", &simaai::neat::PreprocessOptions::quantization_step,
@@ -4948,10 +4972,15 @@ NB_MODULE(_pyneat_core, m) {
               &simaai::neat::PreprocessOptions::color_conversion_placement)
       .def_rw("floating_conversion", &simaai::neat::PreprocessOptions::floating_conversion)
       .def_rw("normalize", &simaai::neat::PreprocessOptions::normalize)
-      .def_rw("quantize", &simaai::neat::PreprocessOptions::quantize)
-      .def_rw("tessellate", &simaai::neat::PreprocessOptions::tessellate)
-      .def_rw("transforms", &simaai::neat::PreprocessOptions::transforms)
       .def_rw("preset", &simaai::neat::PreprocessOptions::preset);
+  deprecated_field(preprocess, "layout_convert", &simaai::neat::PreprocessOptions::layout_convert,
+                   deprecation::layout_convert_deprecation);
+  deprecated_field(preprocess, "quantize", &simaai::neat::PreprocessOptions::quantize,
+                   deprecation::quantize_deprecation);
+  deprecated_field(preprocess, "tessellate", &simaai::neat::PreprocessOptions::tessellate,
+                   deprecation::tessellate_deprecation);
+  deprecated_field(preprocess, "transforms", &simaai::neat::PreprocessOptions::transforms,
+                   deprecation::transforms_deprecation);
 
   nb::class_<simaai::neat::VerboseOptions>(m, "VerboseOptions")
       .def(nb::init<>())

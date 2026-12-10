@@ -1108,7 +1108,7 @@ RUN_TEST(
           join_model, simaai::neat::internal::PreprocessPlannerResult{});
       const auto join_semantics = simaai::neat::internal::build_model_semantics(join_model);
       const auto join_route = simaai::neat::internal::build_route_plan(
-          simaai::neat::Model::Options{}, join_semantics, &join_capability, &join_model);
+          simaai::neat::Model::Options{}, {}, join_semantics, &join_capability, &join_model);
       require(join_capability.ordered_post_ops.empty() &&
                   std::none_of(join_route.diagnostics.begin(), join_route.diagnostics.end(),
                                [](const auto& diagnostic) {

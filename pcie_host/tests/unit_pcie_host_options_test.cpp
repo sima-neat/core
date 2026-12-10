@@ -62,14 +62,57 @@ int main() {
               "top-level preprocess enable state missing");
     }
 
+    const auto check_stage_flag = [](const char* stage, auto set_flag) {
+      for (const auto flag : {pcie::AutoFlag::On, pcie::AutoFlag::Off}) {
+        pcie::ModelOptions opt;
+        opt.preprocess.kind = pcie::InputKind::Image;
+        set_flag(opt.preprocess, flag);
+        const auto json = pcie_internal::write_model_options_json(opt).json.value();
+        require(contains(json, std::string("\"") + stage + "\"") &&
+                    contains(json,
+                             flag == pcie::AutoFlag::On ? "\"enable\": true" : "\"enable\": false"),
+                std::string(stage) + " flag missing");
+        if (std::string(stage) == "resize")
+          require(!contains(json, "\"normalize\""), "resize alone must not enable normalization");
+      }
+    };
+    check_stage_flag("resize", [](auto& p, auto flag) { p.resize.enable = flag; });
+    check_stage_flag("color_convert", [](auto& p, auto flag) { p.color_convert.enable = flag; });
+    check_stage_flag("normalize", [](auto& p, auto flag) { p.normalize.enable = flag; });
+
+    const auto check_invalid = [](const char* diagnostic, auto configure) {
+      pcie::ModelOptions opt;
+      opt.preprocess.kind = pcie::InputKind::Image;
+      configure(opt.preprocess);
+      try {
+        (void)pcie_internal::write_model_options_json(opt);
+      } catch (const std::invalid_argument& error) {
+        require(contains(error.what(), diagnostic), error.what());
+        return;
+      }
+      throw std::runtime_error(std::string("expected rejection for ") + diagnostic);
+    };
+    check_invalid("resize.width", [](auto& p) { p.resize.width = 224; });
+    check_invalid("resize.height", [](auto& p) { p.resize.height = 224; });
+    check_invalid("color_convert.enable=off", [](auto& p) {
+      p.color_convert.enable = pcie::AutoFlag::Off;
+      p.color_convert.input_format = pcie::ColorFormat::BGR;
+    });
+    check_invalid("normalize.enable=off", [](auto& p) {
+      p.normalize.enable = pcie::AutoFlag::Off;
+      p.normalize.preset = pcie::NormalizePreset::ImageNet;
+    });
+    check_invalid("normalize.enable=off", [](auto& p) {
+      p.normalize.enable = pcie::AutoFlag::Off;
+      p.normalize.has_explicit_stats = true;
+    });
+
     {
       pcie::ModelOptions opt;
       opt.preprocess.kind = pcie::InputKind::Image;
-      opt.preprocess.resize.enable = pcie::AutoFlag::On;
       opt.preprocess.resize.mode = pcie::ResizeMode::Stretch;
       const auto json = pcie_internal::write_model_options_json(opt);
       require(json.json.has_value(), "image resize route must emit JSON");
-      require(contains(*json.json, "\"enable\": true"), "resize enable state missing");
       require(contains(*json.json, "\"mode\": \"stretch\""), "resize mode missing");
       require(!contains(*json.json, "\"width\""), "resize width must be core-inferred");
       require(!contains(*json.json, "\"height\""), "resize height must be core-inferred");
@@ -78,86 +121,20 @@ int main() {
     {
       pcie::ModelOptions opt;
       opt.preprocess.kind = pcie::InputKind::Image;
-      opt.preprocess.resize.enable = pcie::AutoFlag::Off;
-      const auto json = pcie_internal::write_model_options_json(opt);
-      require(json.json.has_value(), "disabled image resize route must emit JSON");
-      require(contains(*json.json, "\"enable\": false"), "resize disabled state missing");
-    }
-
-    for (const auto [width, height] : {std::pair{640, 0}, std::pair{0, 640}}) {
-      pcie::ModelOptions opt;
-      opt.preprocess.kind = pcie::InputKind::Image;
-      opt.preprocess.resize.width = width;
-      opt.preprocess.resize.height = height;
-      bool threw = false;
-      try {
-        (void)pcie_internal::write_model_options_json(opt);
-      } catch (const std::invalid_argument&) {
-        threw = true;
-      }
-      require(threw, "explicit resize dimensions must throw");
-    }
-
-    {
-      pcie::ModelOptions opt;
-      opt.preprocess.kind = pcie::InputKind::Image;
-      opt.preprocess.color_convert.enable = pcie::AutoFlag::Off;
-      const auto json = pcie_internal::write_model_options_json(opt);
-      require(json.json.has_value(), "disabled color conversion route must emit image JSON");
-      require(contains(*json.json, "\"color_convert\""), "disabled color conversion state missing");
-      require(contains(*json.json, "\"enable\": false"), "disabled color conversion flag missing");
-    }
-
-    {
-      pcie::ModelOptions opt;
-      opt.preprocess.kind = pcie::InputKind::Image;
-      opt.preprocess.color_convert.enable = pcie::AutoFlag::Off;
-      opt.preprocess.color_convert.input_format = pcie::ColorFormat::BGR;
-      bool threw = false;
-      try {
-        (void)pcie_internal::write_model_options_json(opt);
-      } catch (const std::invalid_argument&) {
-        threw = true;
-      }
-      require(threw, "disabled color conversion with explicit formats must throw");
-    }
-
-    {
-      pcie::ModelOptions opt;
-      opt.preprocess.kind = pcie::InputKind::Image;
-      opt.preprocess.normalize.enable = pcie::AutoFlag::Off;
-      const auto json = pcie_internal::write_model_options_json(opt);
-      require(json.json.has_value(), "disabled normalization route must emit image JSON");
-      require(contains(*json.json, "\"normalize\""), "disabled normalization state missing");
-      require(contains(*json.json, "\"enable\": false"), "disabled normalization flag missing");
-    }
-
-    {
-      pcie::ModelOptions opt;
-      opt.preprocess.kind = pcie::InputKind::Image;
-      opt.preprocess.normalize.enable = pcie::AutoFlag::Off;
       opt.preprocess.normalize.preset = pcie::NormalizePreset::ImageNet;
-      bool threw = false;
-      try {
-        (void)pcie_internal::write_model_options_json(opt);
-      } catch (const std::invalid_argument&) {
-        threw = true;
-      }
-      require(threw, "disabled normalization with a preset must throw");
+      const auto json = pcie_internal::write_model_options_json(opt);
+      require(json.json.has_value(), "normalization preset must emit JSON");
+      require(contains(*json.json, "\"preset\": \"imagenet\""), "normalization preset missing");
     }
 
     {
       pcie::ModelOptions opt;
       opt.preprocess.kind = pcie::InputKind::Image;
-      opt.preprocess.normalize.enable = pcie::AutoFlag::Off;
       opt.preprocess.normalize.has_explicit_stats = true;
-      bool threw = false;
-      try {
-        (void)pcie_internal::write_model_options_json(opt);
-      } catch (const std::invalid_argument&) {
-        threw = true;
-      }
-      require(threw, "disabled normalization with explicit stats must throw");
+      const auto json = pcie_internal::write_model_options_json(opt);
+      require(json.json.has_value(), "explicit normalization statistics must emit JSON");
+      require(contains(*json.json, "\"mean\""), "normalization mean missing");
+      require(contains(*json.json, "\"stddev\""), "normalization stddev missing");
     }
 
     {

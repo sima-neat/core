@@ -1,3 +1,4 @@
+#include "DeprecatedField.h"
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/array.h>
 #include <nanobind/stl/optional.h>
@@ -20,6 +21,7 @@
 #include <vector>
 
 namespace nb = nanobind;
+namespace deprecation = simaai::neat::python;
 using namespace nb::literals;
 namespace pcie = simaai::neat::pcie;
 
@@ -599,28 +601,37 @@ NB_MODULE(_pyneatpcie_core, m) {
           "card_host"_a = "", "card_id"_a = 0, "user"_a = "sima", "queue"_a = 0,
           "max_inflight"_a = 10);
 
-  nb::class_<pcie::ModelOptions::Preprocess::Resize>(m, "PreprocessResizeOptions")
-      .def(nb::init<>())
+  using deprecation::deprecated_field;
+
+  auto resize_spec =
+      nb::class_<pcie::ModelOptions::Preprocess::Resize>(m, "PreprocessResizeOptions");
+  resize_spec.def(nb::init<>())
       .def_rw("enable", &pcie::ModelOptions::Preprocess::Resize::enable)
-      .def_rw("width", &pcie::ModelOptions::Preprocess::Resize::width)
-      .def_rw("height", &pcie::ModelOptions::Preprocess::Resize::height)
       .def_rw("mode", &pcie::ModelOptions::Preprocess::Resize::mode)
       .def_rw("pad_value", &pcie::ModelOptions::Preprocess::Resize::pad_value)
       .def_rw("scaling_type", &pcie::ModelOptions::Preprocess::Resize::scaling_type);
+  deprecated_field(resize_spec, "width", &pcie::ModelOptions::Preprocess::Resize::width,
+                   deprecation::resize_width_deprecation);
+  deprecated_field(resize_spec, "height", &pcie::ModelOptions::Preprocess::Resize::height,
+                   deprecation::resize_height_deprecation);
 
-  nb::class_<pcie::ModelOptions::Preprocess::ColorConvert>(m, "PreprocessColorConvertOptions")
-      .def(nb::init<>())
-      .def_rw("enable", &pcie::ModelOptions::Preprocess::ColorConvert::enable)
+  auto color_spec =
+      nb::class_<pcie::ModelOptions::Preprocess::ColorConvert>(m, "PreprocessColorConvertOptions");
+  color_spec.def(nb::init<>())
       .def_rw("input_format", &pcie::ModelOptions::Preprocess::ColorConvert::input_format)
       .def_rw("output_format", &pcie::ModelOptions::Preprocess::ColorConvert::output_format);
+  deprecated_field(color_spec, "enable", &pcie::ModelOptions::Preprocess::ColorConvert::enable,
+                   deprecation::color_convert_enable_deprecation);
 
-  nb::class_<pcie::ModelOptions::Preprocess::Normalize>(m, "PreprocessNormalizeOptions")
-      .def(nb::init<>())
-      .def_rw("enable", &pcie::ModelOptions::Preprocess::Normalize::enable)
+  auto normalize_spec =
+      nb::class_<pcie::ModelOptions::Preprocess::Normalize>(m, "PreprocessNormalizeOptions");
+  normalize_spec.def(nb::init<>())
       .def_rw("preset", &pcie::ModelOptions::Preprocess::Normalize::preset)
       .def_rw("has_explicit_stats", &pcie::ModelOptions::Preprocess::Normalize::has_explicit_stats)
       .def_rw("mean", &pcie::ModelOptions::Preprocess::Normalize::mean)
       .def_rw("stddev", &pcie::ModelOptions::Preprocess::Normalize::stddev);
+  deprecated_field(normalize_spec, "enable", &pcie::ModelOptions::Preprocess::Normalize::enable,
+                   deprecation::normalize_enable_deprecation);
 
   nb::class_<pcie::ModelOptions::Preprocess>(m, "PreprocessOptions")
       .def(nb::init<>())

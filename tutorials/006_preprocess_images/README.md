@@ -17,15 +17,15 @@ Configure the preprocessing stage — format, dimensions, and per-channel normal
 
 A compiled model expects its input in one precise shape and value range: a fixed color order, fixed dimensions, and the normalization recipe it was trained with. Preprocessing is the stage that takes a raw decoded image and turns it into exactly that tensor. Get it wrong and the model still runs — it just returns confident nonsense, which is why preprocessing is the first thing to verify when a deployed model "looks broken."
 
-This chapter configures the preprocessing controls you reach for most — color format, input/output dimensions, resize behavior, and per-channel `mean`/`stddev` normalization — and then inspects the model's preprocessing graph before running one deterministic tensor through the full model. By the end you will have declared a full preproc contract, attached it to a model, and confirmed the configured route is present.
+This chapter configures the preprocessing controls you reach for most — color format, source image size, resize behavior, and per-channel `mean`/`stddev` normalization — and then inspects the model's preprocessing graph before running one deterministic tensor through the full model. By the end you will have declared a full preproc contract, attached it to a model, and confirmed the configured route is present.
 
 ### Configure the preprocessing contract {#step-configure-preproc}
 
-These options declare the contract the preprocessing stage enforces. `format` (or `color_convert.input_format`) fixes the color order at ingress; the `input_max_*` fields bound the dynamic input the runtime will accept; the resize/output dimensions set the tensor size produced for inference; and `normalize` plus the per-channel `mean`/`stddev` constants apply the value scaling. The normalization constants must match the model's training-time recipe — mismatched stats are the most common cause of low-confidence output.
+Set `color_convert.input_format` to match the source and use `input_max_*` to bound input capacity. `--size` sets the width and height of the synthetic source image. Core automatically detects the resize target resolution from the compiled model. Match `mean` and `stddev` to the model's training recipe.
 
-**C++:** Fields live under `Model::Options::preprocess` — `color_convert.input_format` takes a `PreprocessColorFormat` enum, `normalize.enable` is an `AutoFlag`, and `normalize.mean` / `normalize.stddev` are `std::array<float, 3>`.
+**C++:** Fields live under `Model::Options::preprocess` — `color_convert.input_format` takes a `PreprocessColorFormat` enum, `normalize.has_explicit_stats` is a `bool`, and `normalize.mean` / `normalize.stddev` are `std::array<float, 3>`.
 
-**Python:** Fields live under `ModelOptions.preprocess` — `color_convert.input_format` takes a `PreprocessColorFormat` enum, `normalize.enable` is an `AutoFlag`, and the constants are lists assigned to `normalize.mean` / `normalize.stddev`.
+**Python:** Fields live under `ModelOptions.preprocess` — `color_convert.input_format` takes a `PreprocessColorFormat` enum, `normalize.has_explicit_stats` is a `bool`, and the constants are lists assigned to `normalize.mean` / `normalize.stddev`.
 
 ### Build the model {#step-load-model}
 

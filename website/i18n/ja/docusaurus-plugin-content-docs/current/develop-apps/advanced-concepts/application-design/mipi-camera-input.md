@@ -77,7 +77,7 @@ gst-launch-1.0 -e libcamerasrc ! \
 
 ## 生のMLA煙のグラフを作成する。
 
-まず、生の MLA ルートから始めます。これにより、モデル固有のポスト処理を追加する前に、カメラのフレームが CVU 前処理と MLA 推論に到達することがわかります。
+まず、生の MLA ルートから始めます。これにより、モデル固有のポスト処理を追加する前に、カメラのフレームが CVU 前処理と MLA 推論に到達することがわかります。 Core はコンパイル済みモデルからリサイズ先の解像度を自動的に取得します。
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
@@ -103,9 +103,6 @@ model_options.preprocess.input_max_height = static_cast<int>(camera.height);
 model_options.preprocess.input_max_depth = 3;
 model_options.preprocess.color_convert.input_format = neat::PreprocessColorFormat::NV12;
 model_options.preprocess.color_convert.output_format = neat::PreprocessColorFormat::RGB;
-model_options.preprocess.resize.enable = neat::AutoFlag::On;
-model_options.preprocess.resize.width = 640;
-model_options.preprocess.resize.height = 640;
 model_options.preprocess.resize.mode = neat::ResizeMode::Letterbox;
 model_options.preprocess.resize.pad_value = 114;
 model_options.preprocess.preset = neat::NormalizePreset::COCO_YOLO;
@@ -152,9 +149,6 @@ model_options.preprocess.input_max_height = int(camera.height)
 model_options.preprocess.input_max_depth = 3
 model_options.preprocess.color_convert.input_format = pyneat.PreprocessColorFormat.NV12
 model_options.preprocess.color_convert.output_format = pyneat.PreprocessColorFormat.RGB
-model_options.preprocess.resize.enable = pyneat.AutoFlag.On
-model_options.preprocess.resize.width = 640
-model_options.preprocess.resize.height = 640
 model_options.preprocess.resize.mode = pyneat.ResizeMode.Letterbox
 model_options.preprocess.resize.pad_value = 114
 model_options.preprocess.preset = pyneat.NormalizePreset.COCO_YOLO
