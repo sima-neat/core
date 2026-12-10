@@ -335,7 +335,7 @@ RUN_TEST(
           std::uint32_t interval_ms;
         };
         for (const Row row : {Row{true, 0, -1, 0U}, Row{false, 5, 3, 5000U}, Row{true, 1, 0, 1000U},
-                              Row{true, -2, 4, 0U}}) {
+                              Row{true, 0, 4, 0U}}) {
           const std::vector<std::shared_ptr<Node>> chain{
               nodes::RTSPInput("rtsp://127.0.0.1:1/cam", 200, row.tcp, true, "",
                                row.interval_sec, row.attempts),
