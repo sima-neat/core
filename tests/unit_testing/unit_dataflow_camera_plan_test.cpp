@@ -86,8 +86,8 @@ public:
         if (fd < 0) {
           return; // the listening socket was shut down
         }
+        connections_.fetch_add(1); // counted before the hang-up the build waits for
         ::close(fd);
-        connections_.fetch_add(1);
       }
     });
   }
@@ -169,9 +169,10 @@ std::string decoder_fact() {
 }
 
 // A chain the backend carries: its build goes on to the camera. In a build of libsima_neat with no
-// decoder that is the decoder's refusal, last, without a connection; in one with the decoder the
-// camera is connected (once), and this camera hangs up: GStreamer's connection error. Every row
-// of a run gives the same one of the two.
+// decoder that is the decoder's refusal, last, without a connection; in one with the decoder every
+// camera of the graph is connected, once each (the cameras are opened at once), and this camera
+// hangs up: GStreamer's connection error. Every row of a run gives the same one of the two; the
+// first row tells which.
 void carried(const std::string& row, Graph g, const std::string& decoder = "SimaDecode",
              std::size_t cameras = 1U) {
   static int decoder_built = -1;
@@ -184,25 +185,26 @@ void carried(const std::string& row, Graph g, const std::string& decoder = "Sima
     what = e.what();
     code = e.report().error_code;
   }
-  // A build connects its cameras before any is refused: this camera hangs up on the first, and the
-  // build stops there, so a graph of several cameras connects once too.
-  (void)cameras;
-  const bool connected = camera().connections() == before + 1U;
+  // Nothing refused without the network connects: no decoder, no connection. With the decoder the
+  // build opens all its cameras at once and waits for every one, so each is connected once.
+  const std::size_t made = camera().connections() - before;
+  const bool connected = made > 0U;
   if (decoder_built < 0) {
     decoder_built = connected ? 1 : 0;
     std::cout << "[INFO] this build " << (connected ? "runs" : "has no") << " camera decoder\n";
   }
   if (decoder_built == 0) {
-    require(!connected && code == error_codes::kPipelineShape &&
+    require(made == 0U && code == error_codes::kPipelineShape &&
                 what.find("Graph::build: node " + decoder +
                           " is not carried by the Dataflow backend: " + decoder_fact() + kHint) !=
                     std::string::npos,
             row + ": refused at the decoder, unconnected: " + what);
   } else {
-    require(connected && code == error_codes::kRtspConnectionFailed &&
+    require(made == cameras && code == error_codes::kRtspConnectionFailed &&
                 what.find("Neat could not connect to the RTSP source.") != std::string::npos &&
                 what.find(camera().redacted()) != std::string::npos,
-            row + ": the camera connected once, then GStreamer's connection error: " + what);
+            row + ": each camera connected once (" + std::to_string(made) + " connections for " +
+                std::to_string(cameras) + "), then GStreamer's connection error: " + what);
   }
   require(what.find(kPassword) == std::string::npos && what.find(kUser) == std::string::npos,
           row + ": a credential in: " + what);
