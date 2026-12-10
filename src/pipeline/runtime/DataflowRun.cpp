@@ -282,7 +282,7 @@ public:
           camera_of_[f.output] = {k, f.fetch, f.routed};
         }
       }
-      camera_ended_ = std::make_unique<std::atomic<bool>[]>(cameras_.size());
+      output_ended_ = std::make_unique<std::atomic<bool>[]>(config_.outputs.size());
       // The unnamed pull reaches the only Output; with several there is no default, as on
       // GStreamer's graph path.
       default_output_ = config_.outputs.size() == 1U ? 0U : kNoEndpoint;
@@ -1143,10 +1143,10 @@ private:
     if (stopped_.load(std::memory_order_acquire)) {
       const PullStatus status = closed(o, where(), err);
       const std::size_t k = camera_of_[o].camera;
-      if (status == PullStatus::Closed && camera_ended_[k].load(std::memory_order_acquire)) {
-        // A pull after its camera's end: that end's answer again, from its own component's end
-        // record, as GStreamer's Run gives it. An Output of a camera that had not ended says what
-        // a pull of a stopped Run says.
+      if (status == PullStatus::Closed && output_ended_[o].load(std::memory_order_acquire)) {
+        // A pull of an Output that had answered its camera's end: that answer again, from its
+        // component's end record, as GStreamer's Run gives it. An Output that had not (its camera
+        // ended or not) says what a pull of a stopped Run says.
         PullError answer;
         const PullStatus end = dataflow_camera_end(*camera_ends_[k], cameras_[k]->frame.width,
                                                    cameras_[k]->frame.height, where(), answer);
@@ -1185,10 +1185,12 @@ private:
         PullError answer;
         if (dataflow_camera_end(*camera_ends_[k], camera.frame.width, camera.frame.height, where(),
                                 answer) == PullStatus::Error) {
-          // A camera back at another size has ended too: among several, it counts toward the
-          // Run's own stop (a lone camera's Run gives the error and stays, as before).
-          if (cameras_.size() > 1U && !camera_ended_[k].exchange(true, std::memory_order_acq_rel) &&
-              cameras_ended_.fetch_add(1U, std::memory_order_acq_rel) + 1U == cameras_.size() &&
+          // A camera back at another size has ended too: among several cameras, this Output's
+          // answer counts toward the Run's own stop (a lone camera's Run gives the error and
+          // stays, as K2 has it).
+          if (cameras_.size() > 1U && !output_ended_[o].exchange(true, std::memory_order_acq_rel) &&
+              outputs_ended_.fetch_add(1U, std::memory_order_acq_rel) + 1U ==
+                  config_.outputs.size() &&
               !stopped_.load(std::memory_order_acquire)) {
             core_.stop();
           }
@@ -1199,13 +1201,14 @@ private:
           last_error_ = std::move(answer);
           return PullStatus::Error;
         }
-        // Its Outputs say so; the other components go on, and once every one has ended the Run
-        // stops itself, as GStreamer's Run does at its end of stream.
-        bool last = false;
-        if (!camera_ended_[k].exchange(true, std::memory_order_acq_rel)) {
-          last = cameras_ended_.fetch_add(1U, std::memory_order_acq_rel) + 1U == cameras_.size();
-        }
-        if (cameras_.size() == 1U || last) {
+        // This Output says so once it has drained; the camera's other Outputs drain on their own
+        // (a Model route's results may still be coming), the other components go on, and once
+        // every Output has answered its end the Run stops itself, as GStreamer's Run does at its
+        // end of stream. One camera with one Output: at once, as before.
+        const bool last =
+            !output_ended_[o].exchange(true, std::memory_order_acq_rel) &&
+            outputs_ended_.fetch_add(1U, std::memory_order_acq_rel) + 1U == config_.outputs.size();
+        if (last) {
           const PullStatus status = closed(o, where(), err);
           if (status == PullStatus::Closed && err) {
             *err = answer;
@@ -1300,8 +1303,8 @@ private:
   std::atomic<std::uint64_t> lost_units_{0};
   /// Per component: what its camera's source said of its end (dataflow_camera_on_event).
   std::vector<std::shared_ptr<DataflowCameraEnd>> camera_ends_;
-  std::unique_ptr<std::atomic<bool>[]> camera_ended_; ///< per component: a pull found it ended
-  std::atomic<std::size_t> cameras_ended_{0};         ///< how many have
+  std::unique_ptr<std::atomic<bool>[]> output_ended_; ///< per Output: it answered its end
+  std::atomic<std::size_t> outputs_ended_{0};         ///< how many have
 #endif
 
   RunCore& core_;
