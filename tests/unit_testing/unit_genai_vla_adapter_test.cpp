@@ -295,11 +295,25 @@ void camera_chain_error_checks() {
   const std::string camera = "observation.images.wrist";
   GraphReport refused;
   refused.error_code = error_codes::kKernelUnsupported;
+  // The load error with an EV74 firmware of another release: the firmware retires the chain's
+  // first graph with an error (the Runtime's failing field is the firmware).
+  const auto execution_failed = [](const std::string& field) {
+    return "[" + std::string(error_codes::kAcceleratorExecutionFailed) +
+           "] The kernel execution failed.\n\nStage: Graph::build(input)\n"
+           "runtime-category: execution_failed\nruntime-phase: unavailable\nruntime-field: " +
+           field + "\n\nHow to fix:\n- Inspect the device cause.";
+  };
+  GraphReport failed;
+  failed.error_code = error_codes::kAcceleratorExecutionFailed;
   for (const auto& message :
        {camera_chain_error(camera, NeatError("entry missing", refused)),
         camera_chain_error(camera,
                            std::runtime_error("[" + std::string(error_codes::kKernelUnsupported) +
-                                              "] entry missing"))})
+                                              "] entry missing")),
+        camera_chain_error(camera,
+                           NeatError(execution_failed("firmware") + " entry missing", failed)),
+        camera_chain_error(camera,
+                           std::runtime_error(execution_failed("firmware") + "\nentry missing"))})
     require(message.rfind("Camera " + camera +
                               ": the EV74 cannot run this Neat release's "
                               "Preproc kernel (",
@@ -311,7 +325,12 @@ void camera_chain_error_checks() {
   binding.error_code = error_codes::kKernelBinding;
   for (const auto& message :
        {camera_chain_error(camera, NeatError("[runtime.kernel_binding] bad span", binding)),
-        camera_chain_error(camera, std::runtime_error("transfer: allocation failed"))})
+        camera_chain_error(camera, std::runtime_error("transfer: allocation failed")),
+        // An execution failure in another field (recovery, coherency) is not the firmware's, and
+        // the firmware field under another code is not an execution failure.
+        camera_chain_error(camera, NeatError(execution_failed("recovery"), failed)),
+        camera_chain_error(camera, NeatError(execution_failed("firmware_version"), failed)),
+        camera_chain_error(camera, NeatError("runtime-field: firmware\n", binding))})
     require(message.rfind("Camera " + camera + ": ", 0) == 0 &&
                 message.find("simaai-kernels-firmware") == std::string::npos,
             "another failure keeps its own message: " + message);

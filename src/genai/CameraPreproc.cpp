@@ -34,15 +34,22 @@ void copy_camera_frame(const Tensor& image, const Tensor& buffer) {
 }
 
 std::string camera_chain_error(const std::string& camera, const std::exception& error) {
-  // The EV74 target refuses a kernel, entry or option that its firmware does not provide.
-  const std::string_view refused = error_codes::kKernelUnsupported;
   const auto* neat = dynamic_cast<const NeatError*>(&error);
   const std::string_view what = error.what();
-  const bool target_refusal =
-      (neat && neat->report().error_code == refused) ||
-      (what.size() > refused.size() + 1 && what.front() == '[' &&
-       what.substr(1, refused.size()) == refused && what[refused.size() + 1] == ']');
-  if (!target_refusal)
+  const auto has_code = [&](std::string_view code) {
+    return (neat && neat->report().error_code == code) ||
+           (what.size() > code.size() + 1 && what.front() == '[' &&
+            what.substr(1, code.size()) == code && what[code.size() + 1] == ']');
+  };
+  // The EV74 target refuses a kernel, entry or option that its firmware does not provide. Firmware
+  // of another release can instead retire the chain's first EV74 graph with an error while the
+  // chain is built; the runtime then names the firmware as the failing field.
+  constexpr std::string_view firmware_field = "\nruntime-field: firmware";
+  const auto field = what.find(firmware_field);
+  const bool firmware_failed =
+      has_code(error_codes::kAcceleratorExecutionFailed) && field != std::string_view::npos &&
+      (field + firmware_field.size() == what.size() || what[field + firmware_field.size()] == '\n');
+  if (!has_code(error_codes::kKernelUnsupported) && !firmware_failed)
     return "Camera " + camera + ": " + std::string(what);
   return "Camera " + camera + ": the EV74 cannot run this Neat release's Preproc kernel (" +
          std::string(what) +

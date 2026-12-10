@@ -26,7 +26,8 @@ CameraFrame inspect_camera_frame(const Tensor& image);
 void copy_camera_frame(const Tensor& image, const Tensor& buffer);
 
 /// The load error for a camera whose Preproc chain could not be built. A refusal by the EV74
-/// target names the firmware to install; any other failure keeps its own message.
+/// target, or an EV74 execution failure the runtime lays on the firmware, names the firmware to
+/// install; any other failure keeps its own message.
 std::string camera_chain_error(const std::string& camera, const std::exception& error);
 
 } // namespace simaai::neat::genai::internal
