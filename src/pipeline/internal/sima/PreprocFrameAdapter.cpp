@@ -552,8 +552,13 @@ PreprocFrameAdapter::check_policy(const ProcessCvuStagePayload& prepared) {
             ::simaai::neat::internal::unsupported_preproc_step(*step, int(height), int(width)))
       return invalid("step", *reason);
     if (cfg.output_shapes.empty() || cfg.output_shapes[0].size() < 2 ||
-        cfg.output_shapes[0][0] != step->height || cfg.output_shapes[0][1] != step->width)
-      return invalid("output.shape", "the output differs from the step's canvas");
+        cfg.output_shapes[0][0] != step->height || cfg.output_shapes[0][1] != step->width) {
+      const auto table = ::simaai::neat::internal::preproc_step_output_shape(*step);
+      if (!step->patches || cfg.output_shapes.empty() ||
+          !std::equal(cfg.output_shapes[0].begin(), cfg.output_shapes[0].end(), table.begin(),
+                      table.end()))
+        return invalid("output.shape", "the output differs from the step's canvas");
+    }
   }
   // Typed image policy defines the output canvas and planes directly. Only the
   // tensor/MPK path selects a legacy output descriptor and its batch capacity.
@@ -648,6 +653,9 @@ PreprocFrameAdapter::check_policy(const ProcessCvuStagePayload& prepared) {
     policy->output = {std::vector<std::int64_t>{1, h, w, std::int64_t(channels(format))},
                       cfg.image_transform->raw_output() ? DType::UInt8 : DType::BFloat16,
                       ::simaai::scheduler::client::Contiguous{}};
+    if (const auto* step = preproc_step(cfg); step && step->patches)
+      // A patch table [patches, values per patch]; the step states its canvas.
+      policy->output.shape = {h, w};
     if (cfg.image_transform->raw_output()) {
       auto publication = std::make_shared<gstreamer::TensorStageImagePublication>();
       publication->format = format;
@@ -861,13 +869,8 @@ Result<std::vector<TensorSpec>> PreprocFrameAdapter::input_specs(const Geometry&
 
 Result<std::vector<Parameter>> PreprocFrameAdapter::static_parameters() const {
   const auto& cfg = *policy_->prepared;
-  const auto dims = policy_->output.shape;
-  if (dims.size() < 3)
-    return invalid("output.shape", "PreprocFrameAdapter output needs HWC axes");
-  const auto h = dims[dims.size() - 3], w = dims[dims.size() - 2];
-  if (h <= 0 || w <= 0 || h > INT32_MAX || w > INT32_MAX)
-    return invalid("output.shape", "output rectangle cannot be represented");
   std::vector<Parameter> result;
+  // A step states its canvas itself, and a patch table has no H, W axes.
   if (const auto* step = preproc_step(cfg)) {
     result.push_back(
         {"interpolation", ::simaai::neat::internal::preproc_step_interpolation(step->sampler)});
@@ -884,8 +887,22 @@ Result<std::vector<Parameter>> PreprocFrameAdapter::static_parameters() const {
       result.push_back({"normalization_divisor", floats(*step->divisor)});
     if (step->output == PreprocStep::Output::BFloat16)
       result.push_back({"floating_conversion", "nearest_even"});
+    if (const auto& p = step->patches) {
+      result.push_back({"patch_size", std::int32_t(p->size)});
+      result.push_back({"patch_merge", std::int32_t(p->merge)});
+      result.push_back({"patch_temporal", std::int32_t(p->temporal)});
+      result.push_back({"patch_order", p->order == PreprocStep::PatchOrder::ChannelMajor
+                                           ? "channel_major"
+                                           : "pixel_major"});
+    }
     return result;
   }
+  const auto dims = policy_->output.shape;
+  if (dims.size() < 3)
+    return invalid("output.shape", "PreprocFrameAdapter output needs HWC axes");
+  const auto h = dims[dims.size() - 3], w = dims[dims.size() - 2];
+  if (h <= 0 || w <= 0 || h > INT32_MAX || w > INT32_MAX)
+    return invalid("output.shape", "output rectangle cannot be represented");
   std::string_view interpolation_value, output_format_value;
   const auto interpolation = upper(cfg.scaling_type);
   if (interpolation == "BILINEAR")
@@ -1056,15 +1073,18 @@ Result<PreprocFrameAdapter::GeometryParameters>
 PreprocFrameAdapter::parameters(const Geometry& geometry, const GstStructure* meta,
                                 const IntegerList* checked_indices) const {
   const auto& cfg = *policy_->prepared;
-  const auto dims = policy_->output.shape;
-  const auto h = dims[dims.size() - 3], w = dims[dims.size() - 2];
   GeometryParameters result;
   if (const auto* step = preproc_step(cfg)) {
     if (roi_metadata(meta))
       return invalid("source_roi", "a Preproc step states its own source rectangle");
     const auto& s = step->source;
-    if (s[0] != 0 || s[1] != 0 || s[2] != std::int64_t(geometry.width) ||
-        s[3] != std::int64_t(geometry.height))
+    const std::int64_t input_w = geometry.width, input_h = geometry.height;
+    if (s[0] < 0 || s[1] < 0 || std::int64_t(s[0]) + s[2] > input_w ||
+        std::int64_t(s[1]) + s[3] > input_h)
+      // Reaching outside the input: the one-record list, whose outside pixels read `padding`.
+      result[SourceRois] = ParameterRecords{
+          {{"source_index", 0}, {"x", s[0]}, {"y", s[1]}, {"width", s[2]}, {"height", s[3]}}};
+    else if (s[0] != 0 || s[1] != 0 || s[2] != input_w || s[3] != input_h)
       result[SourceRoi] = ParameterArray{s[0], s[1], s[2], s[3]};
     const auto& d = step->destination;
     result[Destination] = ParameterArray{d[0], d[1], d[2], d[3]};
@@ -1072,6 +1092,8 @@ PreprocFrameAdapter::parameters(const Geometry& geometry, const GstStructure* me
     result[Padding] = ParameterArray{p[0], p[1], p[2]};
     return result;
   }
+  const auto dims = policy_->output.shape;
+  const auto h = dims[dims.size() - 3], w = dims[dims.size() - 2];
   const bool identity = policy_->identity_interpolation;
   std::int64_t source_w = geometry.width, source_h = geometry.height;
   gboolean scalar_roi = FALSE, list = FALSE;
@@ -1555,7 +1577,10 @@ PreprocFrameAdapter::prepare_publication(const Geometry& geometry,
                                          const GstStructure* source) const {
   const auto& cfg = *policy_->prepared;
   const auto dims = policy_->output.shape;
-  const auto h = dims[dims.size() - 3], w = dims[dims.size() - 2];
+  // A step's canvas is its own; a patch table has no H, W axes.
+  const auto* step = preproc_step(cfg);
+  const std::int64_t h = step ? step->height : dims[dims.size() - 3];
+  const std::int64_t w = step ? step->width : dims[dims.size() - 2];
   const bool list = roi_list_enabled(source);
   // Decode operation-owned facts only while freezing a new publication. A warm
   // frame uses the cached immutable publication and performs no fact lookup.

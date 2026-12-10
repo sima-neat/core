@@ -54,6 +54,12 @@ void internal::ImageTransformAccess::set_policy(
 
 namespace {
 
+// A Preproc step with patches publishes a rank-2 table, which has no channel axis to complete.
+bool publishes_patch_table(const Preproc& node) {
+  const auto* policy = internal::ImageTransformAccess::policy(node);
+  return policy && policy->step && policy->step->patches;
+}
+
 int channels_from_format(const std::string& fmt, int fallback) {
   if (!fmt.empty()) {
     const std::string up = upper_copy(fmt);
@@ -549,7 +555,7 @@ Preproc::Preproc(PreprocOptions opt) : opt_(std::move(opt)) {
   if (opt_.output_img_type.empty()) {
     opt_.output_img_type = opt_.input_img_type;
   }
-  if (opt_.output_channels() <= 0) {
+  if (opt_.output_channels() <= 0 && !publishes_patch_table(*this)) {
     opt_.set_output_shape(
         compact_shape({opt_.output_height(), opt_.output_width(),
                        channels_from_format(opt_.output_img_type, opt_.input_channels())}));
@@ -650,8 +656,8 @@ void Preproc::materialize_config_from_input_contract(const InputContract& contra
         policy->mode == internal::ImageTransformMode::Step)
       opt_.output_img_type = format;
     if (policy->step) {
-      // The step's canvas, never the input's size.
-      opt_.set_output_shape({policy->step->height, policy->step->width, 3});
+      // The step's canvas, never the input's size; a patch table has no image axes.
+      opt_.set_output_shape(internal::preproc_step_output_shape(*policy->step));
       opt_.scaled_width = policy->step->width;
       opt_.scaled_height = policy->step->height;
     } else if (!policy->dynamic_input()) {
@@ -659,8 +665,9 @@ void Preproc::materialize_config_from_input_contract(const InputContract& contra
       opt_.scaled_width = contract.width;
       opt_.scaled_height = contract.height;
     }
-    opt_.set_output_shape(
-        {opt_.output_height(), opt_.output_width(), channels_from_format(opt_.output_img_type, 0)});
+    if (!policy->step || !policy->step->patches)
+      opt_.set_output_shape({opt_.output_height(), opt_.output_width(),
+                             channels_from_format(opt_.output_img_type, 0)});
     const bool yuv_output = opt_.output_img_type == "NV12" || opt_.output_img_type == "I420" ||
                             opt_.output_img_type == "NV16";
     if (yuv_output && opt_.pad_value != 0)
@@ -714,7 +721,7 @@ void Preproc::materialize_config_from_input_contract(const InputContract& contra
   if (opt_.output_img_type.empty()) {
     opt_.output_img_type = opt_.input_img_type;
   }
-  if (opt_.output_channels() <= 0) {
+  if (opt_.output_channels() <= 0 && !publishes_patch_table(*this)) {
     opt_.set_output_shape(
         compact_shape({opt_.output_height(), opt_.output_width(),
                        channels_from_format(opt_.output_img_type, opt_.input_channels())}));
@@ -944,6 +951,13 @@ OutputSpec Preproc::output_spec(const OutputSpec& input) const {
     out.layout = "Planar";
   }
   out.dtype = tensor_output ? "BFloat16" : "UInt8";
+  if (image_policy && image_policy->step && image_policy->step->patches) {
+    // A patch table: one row per patch, no image axes.
+    out.height = opt_.output_shape.at(0);
+    out.width = opt_.output_shape.at(1);
+    out.depth = 1;
+    out.layout = "HW";
+  }
   if (image_policy) {
     out.fps_num = input.fps_num;
     out.fps_den = input.fps_den;
@@ -1116,23 +1130,28 @@ const char* preproc_step_interpolation(PreprocStep::Sampler sampler) {
   throw std::invalid_argument("Preproc step: invalid sampler");
 }
 
-std::optional<std::string> unsupported_preproc_step(const PreprocStep& step, int input_height,
-                                                    int input_width) {
-  if (step.sampler != PreprocStep::Sampler::Identity &&
-      step.sampler != PreprocStep::Sampler::BilinearFp32)
-    return std::string("the ") + preproc_step_interpolation(step.sampler) +
-           " sampler is not available through Preproc in this Neat release";
-  if (step.output != PreprocStep::Output::BFloat16)
-    return std::string("UInt8 step output is not available through Preproc in this Neat release");
-  if (step.patches)
-    return std::string(
-        "patch-ordered output is not available through Preproc in this Neat release");
-  const auto& s = step.source;
-  if (s[0] < 0 || s[1] < 0 || s[2] <= 0 || s[3] <= 0 || std::int64_t(s[0]) + s[2] > input_width ||
-      std::int64_t(s[1]) + s[3] > input_height)
-    return std::string("a source rectangle reaching outside its ") + std::to_string(input_width) +
-           " x " + std::to_string(input_height) +
-           " input is not available through Preproc in this Neat release";
+std::vector<int> preproc_step_output_shape(const PreprocStep& step) {
+  if (!step.patches)
+    return {step.height, step.width, 3};
+  const auto& p = *step.patches;
+  return {(step.height / p.size) * (step.width / p.size), p.size * p.size * 3 * p.temporal};
+}
+
+// Only what Core cannot state as a request or an output is refused here. What the kernel admits
+// (sampler limits, patch bands, ROI lists) the kernel decides when the chain is built.
+std::optional<std::string> unsupported_preproc_step(const PreprocStep& step, int /*input_height*/,
+                                                    int /*input_width*/) {
+  if (!step.patches)
+    return std::nullopt;
+  const auto& p = *step.patches;
+  if (step.output == PreprocStep::Output::UInt8)
+    return std::string("UInt8 patch-ordered output is not available through Preproc in this Neat "
+                       "release");
+  if (p.size < 1 || p.temporal < 1 || step.height % p.size != 0 || step.width % p.size != 0)
+    return "patches of " + std::to_string(p.size) + " x " + std::to_string(p.size) + " (" +
+           std::to_string(p.temporal) + " frames) that do not tile a " +
+           std::to_string(step.width) + " x " + std::to_string(step.height) +
+           " canvas are not available through Preproc in this Neat release";
   return std::nullopt;
 }
 
@@ -1143,7 +1162,7 @@ std::shared_ptr<Node> preproc_step_node(PreprocStep step, std::string element_na
   // arithmetic reach the kernel from the step itself.
   PreprocOptions opt;
   opt.element_name = std::move(element_name);
-  opt.output_shape = {step.height, step.width, 3};
+  opt.output_shape = preproc_step_output_shape(step);
   opt.scaled_width = step.width;
   opt.scaled_height = step.height;
   opt.output_dtype = step.output == PreprocStep::Output::BFloat16 ? "BF16" : "UINT8";

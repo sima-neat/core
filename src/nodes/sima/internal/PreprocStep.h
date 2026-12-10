@@ -5,6 +5,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace simaai::neat {
 class Node;
@@ -39,6 +40,10 @@ struct PreprocStep {
   Output output = Output::BFloat16;
   std::optional<Patches> patches;
 };
+
+// The tensor a step publishes: the canvas as H x W x 3 values in HWC order, or with patches one
+// row per patch, [(height / size) * (width / size), size * size * 3 * temporal].
+std::vector<int> preproc_step_output_shape(const PreprocStep& step);
 
 // The kernel's name of a sampler, the named request's `interpolation` value.
 const char* preproc_step_interpolation(PreprocStep::Sampler sampler);
