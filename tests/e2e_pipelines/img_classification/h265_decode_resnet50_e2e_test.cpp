@@ -5,6 +5,7 @@
 #include "nodes/sima/SimaDecode.h"
 #include "perf/codec_perf_common.h"
 #include "pipeline/Graph.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include "asset_utils.h"
 #include "dmabuf_test_utils.h"
@@ -59,7 +60,7 @@ simaai::neat::Graph make_graph(const simaai::neat::Sample& seed, const std::stri
   input.caps_override = seed.caps_string;
   input.block = true;
   input.pool_max_buffers = kQueueDepth;
-  input.memory_policy = simaai::neat::InputMemoryPolicy::SystemMemory;
+  input.memory_policy = sima_test::legacy_input_policy::SystemMemory;
   graph.add(simaai::neat::nodes::Input(input));
   graph.add(simaai::neat::nodes::Custom(sima_codec_perf::h265_parser_fragment()));
 

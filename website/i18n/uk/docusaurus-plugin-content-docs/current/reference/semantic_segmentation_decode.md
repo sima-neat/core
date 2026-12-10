@@ -64,12 +64,11 @@ model = pyneat.Model("segformer_b0_ade_512_mpk.tar.gz", options)
 
 `nodes::ResizeArgMax(...)` у C++ і `pyneat.nodes.resize_argmax(options)` у Python
 виконують те саме декодування для будь-якого тензора, що відповідає наведеному нижче
-контракту. Цей фрагмент декодує один тензор оцінок, `scores`, у карту класів 512 на 512:
+контракту. Цей фрагмент декодує тензор оцінок `scores`, розміщений у CMA, у карту класів 512 на 512:
 
 ```cpp
 InputOptions input;
 input.payload_type = PayloadType::Tensor;
-input.memory_policy = InputMemoryPolicy::Ev74;
 input.caps_override = "application/vnd.simaai.tensor, representation=(string)tensor-set, "
                       "storage=(string)tensorbuffer";
 

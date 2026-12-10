@@ -14,6 +14,7 @@
 #include "pipeline/Graph.h"
 #include "test_main.h"
 #include "test_utils.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include <opencv2/core.hpp>
 
@@ -51,7 +52,7 @@ simaai::neat::Run make_async_rgb_run_with_policy(const simaai::neat::Tensor& see
   InputOptions src_opt;
   src_opt.payload_type = simaai::neat::PayloadType::Image;
   src_opt.format = simaai::neat::FormatTag::RGB;
-  src_opt.memory_policy = simaai::neat::InputMemoryPolicy::SystemMemory;
+  src_opt.memory_policy = sima_test::legacy_input_policy::SystemMemory;
   src_opt.max_width = 96;
   src_opt.max_height = 96;
   src_opt.max_depth = 3;
@@ -191,7 +192,7 @@ simaai::neat::Run make_tensor_pair_run(const simaai::neat::Sample& seed,
   InputOptions input;
   input.payload_type = PayloadType::Tensor;
   input.format = FormatTag::FP32;
-  input.memory_policy = InputMemoryPolicy::SystemMemory;
+  input.memory_policy = sima_test::legacy_input_policy::SystemMemory;
   Graph graph;
   graph.add(nodes::Input(input));
   graph.add(nodes::Output(OutputOptions::EveryFrame(8)));
@@ -356,7 +357,7 @@ void named_input_backpressure(simaai::neat::OverflowPolicy policy, Topology topo
   InputOptions input;
   input.payload_type = PayloadType::Tensor;
   input.format = FormatTag::FP32;
-  input.memory_policy = InputMemoryPolicy::SystemMemory;
+  input.memory_policy = sima_test::legacy_input_policy::SystemMemory;
   auto source = nodes::Input("in", input);
   auto output = nodes::Output("out", OutputOptions::EveryFrame(1));
   Graph graph;

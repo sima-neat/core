@@ -333,7 +333,8 @@ void verify_casttess_frame_layouts(const simaai::neat::Model& model) {
     auto input_nodes = nodes;
     input_nodes.insert(input_nodes.begin(), nodes::Input());
     const auto memory = pipeline_internal::resolve_input_memory({}, input_nodes);
-    require(memory.allocation == InputMemoryPolicy::Ev74 && memory.require_device_visible_input,
+    require(memory.allocation == pipeline_internal::InputMemoryTarget::Cma &&
+                memory.require_device_visible_input,
             "Auto BF16 input must resolve EV74 allocation and device-visible admission");
 
     contract::ManifestBuildDiagnostics diagnostics;

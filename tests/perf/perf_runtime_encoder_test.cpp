@@ -7,6 +7,7 @@
 #include "nodes/io/internal/JpegRtpUdpSink.h"
 #include "nodes/sima/H264EncodeSima.h"
 #include "nodes/sima/SimaEncode.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include <nlohmann/json.hpp>
 
@@ -219,8 +220,8 @@ neat::Graph graph_for(const Config& c, const neat::Sample& seed, int port) {
   input.block = true;
   input.pool_min_buffers = ep::kBuffers;
   input.pool_max_buffers = ep::kBuffers;
-  input.memory_policy =
-      c.memory == "dma" ? neat::InputMemoryPolicy::Ev74 : neat::InputMemoryPolicy::SystemMemory;
+  input.memory_policy = c.memory == "dma" ? sima_test::legacy_input_policy::Cma
+                                          : sima_test::legacy_input_policy::SystemMemory;
   input.fps_n = ep::kInputFps;
   if (c.passthrough()) {
     input.payload_type = neat::PayloadType::Encoded;
