@@ -46,11 +46,8 @@ void okay(rt::Status result) {
 using Capture = probe::Capture;
 using Owner = probe::Owner;
 using Storage = probe::Storage;
-// Frozen compatibility profiles for the supported installed cohorts, not a
-// general rule deriving firmware versions from descriptor arity. Expectations
-// are selected before capture, independently of the actual packet under test.
-// ABI 9 adds the exact-sampler packet but keeps ABI 8's geometry descriptor and
-// its 336/400/2136-byte layouts, so one profile admits either ABI.
+// Frozen ABI ranges per supported installed cohort, selected by the geometry
+// descriptor. ABI 9 keeps ABI 8's geometry descriptor and packet layouts.
 struct PreprocProfile {
   std::uint32_t first = 0;
   std::uint32_t last = 0;
