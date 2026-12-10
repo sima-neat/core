@@ -183,7 +183,7 @@ Core 在每次建置中使用單一規劃流程：
 4. 選擇記憶體堆積，依共用實體 DAG 生命週期證據配置。
 5. 確定各階段的 `FrameLayout` 與發布資訊，只呈現一次，不再修補放置。
 
-任何 EV74 存取都需要 CMA；自有且僅供 MLA／A65 使用的載體使用 DMS。符合條件的新 A65 公開終端可使用 HostCpu。匯入儲存空間、位移、幾何與產生端借用維持固定。分支納入所有使用端，檢視共用根載體。
+任何 EV74 存取或明確的 `OutputOptions::placement = OutputPlacement::DSP` 匯出都需要 CMA；自有且僅供 MLA／A65 使用的載體使用 DMS。符合條件的新 A65 公開終端可使用 HostCpu。匯入儲存空間、位移、幾何與產生端借用維持固定。分支納入所有使用端，檢視共用根載體。
 
 `AllocationPolicy::PreferDmsThenCma` 明確允許符合條件的自有 DMS 配置在容量不足時退回 CMA，不會選擇一般 Linux 記憶體。緩衝池邊界、Queue 邊界、獨立呼叫與保留的輸出限制生命週期重用。
 
@@ -241,6 +241,7 @@ Runner 保留記憶體擁有權與同步權威。Core 不新增編碼器執行�
 - **解碼/導入：** 檔案或 RTSP -> 拆分/多工/解析 -> 解碼 -> 轉換/caps -> appsink -> C++ 消費者
 - **驗證：** 建置 + 解析 + 預滾動（暫停）以儘早捕獲協商問題
 - **提供 RTSP：** 使用 `appsrc` 將合成幀推送到 RTSP 伺服器管線
+- Core 會個別監控每個 RTSP 來源。重試結束時，只會關閉離線攝影機的輸出。復原期間，Core 會重新啟動該攝影機的 RTSP 傳輸、解封包與解析階段，解碼器、共用階段與其他來源會繼續執行。
 - **影像/影片張量適配器：** 影像/影片/RTSP -> 解碼 -> 轉換/縮放 -> `add_output_tensor(...)` -> `Run::pull_tensors()`
 - **教學：** 從 [教學指南](/tutorials) 開始，以獲得可執行的、有序的學習路徑
 
@@ -449,7 +450,7 @@ Scheduler 在準備階段依此關係檢查每個輸出綁定，包括 dtype、�
 `FrameSpan` 位移屬於個別配置與緩衝群組，不是整張圖的全域位址。不同群組中的相同位移不會重疊。BoxDecode 和 ArgMax 將輸出頭相對張量位移與儲存位移分開。直接記憶體輸入與執行階段實體繫結輸入維持原有定址方式。
 
 Core 將 Preproc、轉換與視覺階段，包括 ArgMax、BoxDecode、SuperPoint 與 LiDAR/BEV 核心節點（SimaVoxelize、SimaPillarScatter、
-SimaBEVPoolPlan 與 SimaBEVPool）與 ResizeArgMax，降階為
+SimaBEVPoolPlan、SimaBEVPool 與 SimaCenterHeadDecode）與 ResizeArgMax，降階為
 標準要求與明確張量埠對應。Scheduler 的一般化張量階段引擎擁有 GStreamer 綁定與
 發布；Runner 擁有相依、非同步執行與執行期間緩衝區生命週期。
 Core 從上游分配契約或輸入儲存空間匯入載體容量，絕不只根據邏輯形狀推斷。
@@ -468,7 +469,7 @@ Core 不得載入已淘汰的 objectdecode 外掛程式作為備援。
 
 A65 是執行目標，不是 GStreamer 記憶體域。外掛程式仍匯入 DMA-BUF 載體。
 直接張量輸入使用共用 CMA 分配，例如
-`Tensor::from_vector(values, shape, TensorMemory::EV74)`；所選執行物件仍在 A65 執行。
+`Tensor::from_vector(values, shape, TensorMemory::DSP)`；所選執行物件仍在 A65 執行。
 
 ---
 
@@ -1703,6 +1704,9 @@ PyNeat 和 PyNeatPCIe 狀態會列出每個偵測到的安裝版本及其虛擬�
 
 JSON 中的每個 Python 項目會新增 `installations` 陣列。每筆記錄包含 `version`、`environment` 和 `path`（套件目錄）。在虛擬環境以外，`environment` 為 `null`。若安裝版本不同，摘要的 `version` 為 `null`；僅有多個安裝不會設定 `error`。指向同一安裝的符號連結路徑只會列出一次。
 
+### 明確選擇原始 USB 擷取
+
+`UsbCameraFormat::YUYV` 使用 V4L2 來源的獨立原始擷取路徑，不會執行解碼器。圖會將 YUY2 影格以封裝的 UInt8 HWC2 張量傳遞，並保留其版面配置與色彩中繼資料，因此 Model Preproc 和 H.264 檢視器會收到攝影機協商的色彩。設定與限制請參閱[使用 USB 攝影機](/develop-apps/advanced-concepts/usb-camera-input)。
 
 ## 裁切幾何的權責 {#crop-geometry-ownership}
 

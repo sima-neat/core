@@ -212,7 +212,7 @@ opt.preprocess.resize.placement = pyneat.LetterboxPlacement.TopLeft
 
 | Параметр | Значення |
 | --- | --- |
-| `opt.preprocess.color_convert.input_format` | Підказка щодо формату вхідного зображення: `RGB`, `BGR`, `GRAY8`, `NV12`, `NV16`, `I420` або `Auto`. |
+| `opt.preprocess.color_convert.input_format` | Підказка щодо формату вхідного зображення: `RGB`, `BGR`, `GRAY8`, `NV12`, `NV16`, `I420`, `YUYV` або `Auto`. Кадрам `YUYV` потрібен колір камери в `PreprocOptions::input_color`; див. [Використання USB-камери](/develop-apps/advanced-concepts/usb-camera-input#run-a-model-on-yuyv-frames). |
 | `opt.preprocess.color_convert.output_format` | Колірний простір вхідних даних моделі, зазвичай `RGB`, `BGR` або `GRAY8`. |
 | `opt.preprocess.normalize.enable` | Увімкнути або вимкнути нормалізацію середнього значення/стандартного відхилення. `Auto` вмикає нормалізацію, якщо вибрано пресет нормалізації або `normalize.has_explicit_stats` дорівнює true. Якщо нормалізація `Off`, керований моделлю етап зображення INT8 усе одно застосовує квантувальник пакета. |
 | `opt.preprocess.normalize.mean` | Середнє значення для кожного каналу. Відповідає попередній обробці, що використовувалася під час навчання моделі. |
@@ -289,8 +289,10 @@ roi_tensors = pyneat.stages.preproc(
 | Керування трансформаціями | `normalize`, `aspect_ratio`, `tessellate`, `dynamic_input_dims`, `channel_mean`, `channel_stddev`. |
 | Формати | `input_img_type`, `output_img_type`, `output_dtype`, `scaling_type`, `padding_type`, `pad_value` |
 | Квантування | `q_zp`, `q_scale` |
-| З’єднання в середовищі виконання | для графа `graph_name`, вузла `node_name`, елемента `element_name`, ЦП `cpu`, наступного ЦП `next_cpu`, вищого рівня `upstream_name`, вхідних даних графа `graph_input_name`. |
+| З’єднання в середовищі виконання | для графа `graph_name`, вузла `node_name`, елемента `element_name`, ЦП `cpu`, вищого рівня `upstream_name`, вхідних даних графа `graph_input_name`. |
 | Розширені налаштування буферів | `single_output_handoff`, `num_buffers`, `num_buffers_model`, `num_buffers_locked`, `model_managed_contract` |
+
+У PyNeat налаштування `PreprocOptions.next_cpu` застаріло у версії 0.7. Залиште це поле без налаштування, щоб Core вибрав пам’ять для виходу.
 
 ## Метадані та декодування даних у контейнері.
 

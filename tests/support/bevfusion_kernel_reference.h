@@ -1,5 +1,5 @@
 // Independent numerical oracles and known-answer fixtures for the SimaVoxelize,
-// SimaPillarScatter, SimaBEVPoolPlan and SimaBEVPool Nodes.
+// SimaPillarScatter, SimaBEVPoolPlan, SimaBEVPool and SimaCenterHeadDecode Nodes.
 //
 // Each oracle follows the kernels library's documented arithmetic (the
 // operation pages and headers of sima-neat/kernels), written without the
@@ -11,6 +11,7 @@
 
 #include "nodes/sima/SimaBEVPool.h"
 #include "nodes/sima/SimaBEVPoolPlan.h"
+#include "nodes/sima/SimaCenterHeadDecode.h"
 #include "nodes/sima/SimaPillarScatter.h"
 #include "nodes/sima/SimaVoxelize.h"
 
@@ -176,7 +177,7 @@ struct VoxelizeCase {
 // 4x4 grid of 1 m cells, one 4 m vertical cell. Exercises first-appearance
 // pillar order, an out-of-range point, the point-per-pillar cap, the pillar
 // cap, and a trailing point beyond point_count.
-inline VoxelizeCase voxelize_case(SimaKernelTarget target = SimaKernelTarget::A65) {
+inline VoxelizeCase voxelize_case(SimaKernelTarget target = SimaKernelTarget::CPU) {
   VoxelizeCase c;
   c.options.voxel_size = {1.0f, 1.0f, 4.0f};
   c.options.point_cloud_range = {0.0f, 0.0f, -2.0f, 4.0f, 4.0f, 2.0f};
@@ -209,7 +210,7 @@ inline VoxelizeCase voxelize_case(SimaKernelTarget target = SimaKernelTarget::A6
 // The same sweep with a BF16 decorated tensor and the identity quantization.
 // Some decorations need more than BF16's eight significant bits, so rounding
 // is exercised.
-inline VoxelizeCase voxelize_case_bf16(SimaKernelTarget target = SimaKernelTarget::A65) {
+inline VoxelizeCase voxelize_case_bf16(SimaKernelTarget target = SimaKernelTarget::CPU) {
   auto c = voxelize_case(target);
   c.options.output_dtype = TensorDType::BFloat16;
   c.options.quantization = {};
@@ -272,7 +273,7 @@ inline std::vector<std::uint8_t> pillar_scatter_bf16_bytes(
                                channels);
 }
 
-inline PillarScatterCase pillar_scatter_case(SimaKernelTarget target = SimaKernelTarget::A65) {
+inline PillarScatterCase pillar_scatter_case(SimaKernelTarget target = SimaKernelTarget::CPU) {
   PillarScatterCase c;
   c.options.rows = 4;
   c.options.columns = 6;
@@ -291,7 +292,7 @@ inline PillarScatterCase pillar_scatter_case(SimaKernelTarget target = SimaKerne
 
 // BF16 features, zero_point 0. The bits include NaN payloads, infinities,
 // signed zero and a subnormal, which must all pass through unchanged.
-inline PillarScatterCase pillar_scatter_case_bf16(SimaKernelTarget target = SimaKernelTarget::A65) {
+inline PillarScatterCase pillar_scatter_case_bf16(SimaKernelTarget target = SimaKernelTarget::CPU) {
   auto c = pillar_scatter_case(target);
   c.options.zero_point = 0;
   c.features.clear();
@@ -671,7 +672,7 @@ std::vector<T> to_channels_last(const std::vector<T>& logical, std::int64_t a, s
 
 // The SimaBEVPoolPlan fixture's frustum with 16 context channels (EV74 needs a
 // multiple of 16), pooled from that fixture's reference plan.
-inline BEVPoolCase bev_pool_case(SimaKernelTarget target = SimaKernelTarget::A65) {
+inline BEVPoolCase bev_pool_case(SimaKernelTarget target = SimaKernelTarget::CPU) {
   const auto plan_case = bev_pool_plan_case();
   BEVPoolCase c;
   c.cameras = 2;
@@ -702,7 +703,7 @@ inline BEVPoolCase bev_pool_case(SimaKernelTarget target = SimaKernelTarget::A65
 // Products are generally inexact, so the plan-order binary32 sum is observable;
 // one context element is NaN and one is -0.0. A BF16 bev uses the identity
 // quantization; an INT8 bev quantizes the sums.
-inline BEVPoolCase bev_pool_case_bf16(SimaKernelTarget target = SimaKernelTarget::A65,
+inline BEVPoolCase bev_pool_case_bf16(SimaKernelTarget target = SimaKernelTarget::CPU,
                                       TensorDType output = TensorDType::BFloat16) {
   auto c = bev_pool_case(target);
   c.bf16 = true;
@@ -730,7 +731,7 @@ inline BEVPoolCase bev_pool_case_bf16(SimaKernelTarget target = SimaKernelTarget
 // binary32 addition in plan order holds 1 + 2^-8, a BF16 rounding tie, and
 // rounds to 0x3F80; any wider accumulator would round up to 0x3F81.
 inline BEVPoolCase
-bev_pool_case_bf16_accumulation(SimaKernelTarget target = SimaKernelTarget::A65) {
+bev_pool_case_bf16_accumulation(SimaKernelTarget target = SimaKernelTarget::CPU) {
   auto c = bev_pool_case_bf16(target, TensorDType::BFloat16);
   const auto cells = std::size_t(c.options.cells[0]) * c.options.cells[1] * c.options.cells[2];
   constexpr std::size_t cell = 5;
@@ -767,6 +768,87 @@ bev_pool_case_bf16_accumulation(SimaKernelTarget target = SimaKernelTarget::A65)
     c.context_bf16[((n * c.channels + 0) * c.rows + h) * c.columns + w] = value;
   }
   return c;
+}
+
+// ----------------------------------------------------------------------------
+// SimaCenterHeadDecode
+// ----------------------------------------------------------------------------
+// The default three ports, NHWC [1,8,8,C]: the heatmap; per head task reg, height, dim and vel;
+// per head task rot sine and cosine. The expected outputs hold K = 4 rows.
+struct CenterHeadDecodeCase {
+  SimaCenterHeadDecodeOptions options;
+  std::vector<float> heatmap, box, rot; // C = 3, 16, 4
+  std::vector<float> boxes, scores;     // [4,9], [4]
+  std::vector<std::int32_t> labels;     // [4]
+  std::int32_t count = 0;
+};
+
+// Two head tasks of one and two classes. Hot cells have logit 0 (score 0.5), all others -8 (below
+// the threshold); every size has log 0 and every rot is (0, 1), so each step is exact. Each task
+// keeps one box, the second from its second class; a third hot cell lies outside
+// post_center_range. `generation` moves the hot cells down by whole rows.
+inline CenterHeadDecodeCase centerhead_decode_case(int generation = 0) {
+  CenterHeadDecodeCase c;
+  auto& o = c.options;
+  o.tasks = {{1, SimaCenterHeadNms::Circle, 4.0f, 0.0f},
+             {2, SimaCenterHeadNms::Circle, 0.85f, 0.0f}};
+  o.out_size_factor = 4;
+  o.voxel_size = {0.25f, 0.5f};
+  o.range_min = {-8.0f, -16.0f};
+  o.score_threshold = 0.25f;
+  o.top_k = 6;
+  o.post_max_per_task = 2;
+  o.post_center_range = {-8.0f, -16.0f, -2.0f, -2.0f, 0.0f, 2.0f};
+  constexpr int columns = 8, cells = 64;
+  c.heatmap.assign(cells * 3, -8.0f);
+  c.box.assign(cells * 16, 0.0f);
+  c.rot.assign(cells * 4, 0.0f);
+  for (int cell = 0; cell < cells; ++cell)
+    c.rot[cell * 4 + 1] = c.rot[cell * 4 + 3] = 1.0f;
+  struct Hot {
+    int row, column, task, label;
+    float reg_x, reg_y, height, vx, vy;
+  };
+  const Hot hot[] = {{1, 2, 0, 0, 0.25f, 0.75f, 1.5f, 1.25f, -2.5f},
+                     {5, 4, 1, 2, 0.5f, 0.25f, -0.5f, -0.75f, 3.0f},
+                     {3, 7, 1, 1, 0.5f, 0.5f, 0.0f, 0.0f, 0.0f}}; // x = -0.5: outside the range
+  c.boxes.assign(4 * 9, 0.0f);
+  c.scores.assign(4, 0.0f);
+  c.labels.assign(4, 0);
+  for (const auto& h : hot) {
+    const int row = (h.row + generation) % 8, cell = row * columns + h.column;
+    c.heatmap[cell * 3 + h.label] = 0.0f;
+    float* head = &c.box[cell * 16 + h.task * 8];
+    head[0] = h.reg_x;
+    head[1] = h.reg_y;
+    head[2] = h.height;
+    head[6] = h.vx;
+    head[7] = h.vy;
+    const float x = (float(h.column) + h.reg_x) * 4.0f * o.voxel_size[0] + o.range_min[0];
+    const float y = (float(row) + h.reg_y) * 4.0f * o.voxel_size[1] + o.range_min[1];
+    if (x > o.post_center_range[3])
+      continue;
+    const std::array<float, 9> box{x, y, h.height - 0.5f, 1.0f, 1.0f, 1.0f, 0.0f, h.vx, h.vy};
+    std::copy(box.begin(), box.end(), c.boxes.begin() + c.count * 9);
+    c.scores[c.count] = 0.5f;
+    c.labels[c.count++] = h.label;
+  }
+  return c;
+}
+
+// The same two head tasks with every head on a port of its own and no velocity: reg, height, dim,
+// rot, then the heatmap, of 4, 2, 6, 4 and 3 channels. The first head task runs rotate NMS.
+inline SimaCenterHeadDecodeOptions centerhead_decode_split_options() {
+  auto o = centerhead_decode_case().options;
+  o.tasks[0] = {1, SimaCenterHeadNms::Rotate, 0.0f, 0.375f};
+  o.nms_size_scale = {2.0f, 1.0f, 1.0f};
+  o.velocity = false;
+  o.reg_input = 0;
+  o.height_input = 1;
+  o.dim_input = 2;
+  o.rot_input = 3;
+  o.heatmap_input = 4;
+  return o;
 }
 
 // ----------------------------------------------------------------------------
@@ -861,7 +943,7 @@ inline Calibration calibration_zoomed(const Calibration& base) {
 }
 
 // nZ = 2 over the same frustum: bev channel z*C + c.
-inline BEVPoolCase bev_pool_case_two_heights(SimaKernelTarget target = SimaKernelTarget::A65) {
+inline BEVPoolCase bev_pool_case_two_heights(SimaKernelTarget target = SimaKernelTarget::CPU) {
   auto c = bev_pool_case(target);
   auto p = bev_pool_plan_case();
   p.options.nx = {4, 4, 2};

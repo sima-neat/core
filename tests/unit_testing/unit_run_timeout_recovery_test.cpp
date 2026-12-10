@@ -6,6 +6,7 @@
 #include "pipeline/runtime/RunInternal.h"
 #include "test_main.h"
 #include "test_utils.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include <chrono>
 #include <stdexcept>
@@ -27,7 +28,7 @@ Run build_test_run(const std::string& stage = "identity sleep-time=500000") {
   InputOptions input_opt;
   input_opt.payload_type = PayloadType::Image;
   input_opt.format = FormatTag::RGB;
-  input_opt.memory_policy = InputMemoryPolicy::SystemMemory;
+  input_opt.memory_policy = sima_test::legacy_input_policy::SystemMemory;
   input_opt.max_width = 96;
   input_opt.max_height = 96;
   input_opt.max_depth = 3;
