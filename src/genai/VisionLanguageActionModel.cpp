@@ -1,11 +1,21 @@
 #include "genai/VisionLanguageActionModel.h"
 #include "genai/GenAIInternal.h"
 #include "genai/internal/ModelOperations.h"
+#include "nodes/common/Output.h"
+#include "nodes/io/Input.h"
+#include "nodes/sima/internal/PreprocStep.h"
+#include "pipeline/Graph.h"
+#include "pipeline/Run.h"
+#include "pipeline/internal/EnvUtil.h"
+#include "pipeline/internal/SampleUtil.h"
 
 #include <sima_lmm/ActionModel.hpp>
 
+#include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -95,6 +105,90 @@ Tensor actions_tensor(simaai::llima::ActionResult result) {
   return tensor;
 }
 
+using ::simaai::neat::internal::PreprocStep;
+using Clock = std::chrono::steady_clock;
+
+double milliseconds_since(Clock::time_point start) {
+  return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+}
+
+// The engine's camera steps use the Preproc kernel's own terms, so the mapping is field by field.
+PreprocStep preproc_step(const simaai::llima::CameraStep& step) {
+  using Engine = simaai::llima::CameraStep;
+  PreprocStep result;
+  switch (step.sampler) {
+  case Engine::Sampler::Identity:
+    result.sampler = PreprocStep::Sampler::Identity;
+    break;
+  case Engine::Sampler::BilinearFp32:
+    result.sampler = PreprocStep::Sampler::BilinearFp32;
+    break;
+  case Engine::Sampler::AreaOpenCv:
+    result.sampler = PreprocStep::Sampler::AreaOpenCv;
+    break;
+  case Engine::Sampler::BicubicAntialiasedQ15:
+    result.sampler = PreprocStep::Sampler::BicubicAntialiasedQ15;
+    break;
+  case Engine::Sampler::BicubicAntialiasedQ22:
+    result.sampler = PreprocStep::Sampler::BicubicAntialiasedQ22;
+    break;
+  }
+  const auto rect = [](const simaai::llima::ImageRect& r) {
+    return std::array<std::int32_t, 4>{r.x, r.y, r.width, r.height};
+  };
+  result.source = rect(step.source);
+  result.destination = rect(step.destination);
+  result.height = static_cast<int>(step.height);
+  result.width = static_cast<int>(step.width);
+  result.padding = step.padding;
+  result.rescale_divisor = step.rescale_divisor;
+  result.mean = step.mean;
+  result.divisor = step.divisor;
+  result.output = step.output == Engine::Output::UInt8 ? PreprocStep::Output::UInt8
+                                                       : PreprocStep::Output::BFloat16;
+  if (step.patches)
+    result.patches = PreprocStep::Patches{
+        static_cast<int>(step.patches->size), static_cast<int>(step.patches->merge),
+        static_cast<int>(step.patches->temporal),
+        step.patches->order == Engine::PatchOrder::ChannelMajor
+            ? PreprocStep::PatchOrder::ChannelMajor
+            : PreprocStep::PatchOrder::PixelMajor};
+  return result;
+}
+
+// The first step of `steps` this Neat release cannot run through Preproc, with the reason.
+std::optional<std::string> unsupported_steps(const std::vector<PreprocStep>& steps, int height,
+                                             int width) {
+  for (std::size_t i = 0; i < steps.size(); ++i) {
+    if (auto reason = ::simaai::neat::internal::unsupported_preproc_step(steps[i], height, width))
+      return "step " + std::to_string(i + 1) + " of " + std::to_string(steps.size()) + ": " +
+             *reason;
+    height = steps[i].height;
+    width = steps[i].width;
+  }
+  return std::nullopt;
+}
+
+// The single tensor a camera's Preproc chain publishes.
+const Tensor& preproc_output(const Sample& sample, const std::string& camera) {
+  if (sample.tensor)
+    return *sample.tensor;
+  if (sample.tensors.size() == 1)
+    return sample.tensors.front();
+  throw std::runtime_error("Camera " + camera + ": Preproc published no single output tensor");
+}
+
+// Pull timeout per camera and request. The EV74 prepares one camera in milliseconds; the bound
+// only turns a stalled device into an error.
+constexpr int kCameraPullTimeoutMs = 5000;
+
+// One camera's Preproc chain on the EV74, for frames of one size.
+struct CameraPreproc {
+  int height = 0, width = 0;
+  std::uint64_t bytes = 0; // The engine's encoder input for this camera.
+  std::optional<Run> run;
+};
+
 } // namespace
 
 struct VisionLanguageActionModel::Impl {
@@ -105,23 +199,187 @@ struct VisionLanguageActionModel::Impl {
     internal::ensure_llima_runtime_connected();
     runtime = std::make_unique<simaai::llima::ActionModel>(
         info.root, simaai::llima::ActionModelOptions{.files = std::move(context.files)});
+    choose_camera_path();
+  }
+
+  // The camera path is fixed at load from the recipes' content: the EV74 when this release lowers
+  // every step of every camera, otherwise frames go to the engine's own transform.
+  void choose_camera_path() {
+    const auto& engine = runtime->get_info();
+    std::vector<std::pair<int, int>> sizes;
+    std::optional<std::string> unsupported;
+    for (std::size_t k = 0; k < engine.camera_inputs.size(); ++k) {
+      const auto& input = engine.camera_inputs[k];
+      int height = static_cast<int>(input.source_height);
+      int width = static_cast<int>(input.source_width);
+      if (height == 0 || width == 0) {
+        // An any-size camera's recipe is defined at its encoder input size.
+        if (input.shape.size() != 3)
+          throw std::runtime_error("Camera " + input.key +
+                                   " accepts any frame size, but its encoder input is not an "
+                                   "H x W x C image");
+        height = static_cast<int>(input.shape[0]);
+        width = static_cast<int>(input.shape[1]);
+      }
+      sizes.emplace_back(height, width);
+      if (!unsupported)
+        if (auto reason = unsupported_steps(recipe(k, height, width), height, width))
+          unsupported = "camera " + input.key + ", " + *reason;
+    }
+    if (unsupported) {
+      std::fprintf(stderr,
+                   "[INFO] VisionLanguageActionModel %s: camera frames go to the engine's own "
+                   "transform; this Neat release cannot run %s\n",
+                   info.package_root.filename().c_str(), unsupported->c_str());
+      return;
+    }
+    std::fprintf(stderr,
+                 "[INFO] VisionLanguageActionModel %s: cameras run the Preproc kernel on the EV74\n",
+                 info.package_root.filename().c_str());
+    cameras.resize(engine.camera_inputs.size());
+    for (std::size_t k = 0; k < cameras.size(); ++k) {
+      cameras[k].bytes = engine.camera_inputs[k].bytes;
+      // Preparing the chain opens the EV74 and proves the firmware runs this release's Preproc
+      // kernel. A fixed-size camera keeps that Run; an any-size camera builds at its first frame.
+      prepare_camera(k, sizes[k].first, sizes[k].second);
+      if (engine.camera_inputs[k].source_height == 0)
+        cameras[k].run.reset();
+    }
+  }
+
+  std::vector<PreprocStep> recipe(std::size_t camera, int height, int width) const {
+    std::vector<PreprocStep> steps;
+    for (const auto& step : runtime->camera_recipe(camera, static_cast<std::uint32_t>(height),
+                                                   static_cast<std::uint32_t>(width)))
+      steps.push_back(preproc_step(step));
+    return steps;
+  }
+
+  void prepare_camera(std::size_t k, int height, int width) {
+    const auto& key = runtime->get_info().camera_inputs[k].key;
+    auto& camera = cameras[k];
+    if (camera.run && camera.height == height && camera.width == width)
+      return;
+    camera.run.reset();
+    const auto steps = recipe(k, height, width);
+    if (auto reason = unsupported_steps(steps, height, width))
+      throw std::invalid_argument("Camera " + key + ": a " + std::to_string(height) + " x " +
+                                  std::to_string(width) + " frame needs Preproc " + *reason);
+    const auto start = Clock::now();
+    try {
+      GraphOptions graph_options;
+      graph_options.processcvu_requested_run_target = "EV74";
+      Graph graph("vla_camera_" + std::to_string(k), graph_options);
+      InputOptions input;
+      input.payload_type = PayloadType::Image;
+      input.format = "RGB";
+      graph.add(nodes::Input("frame", input));
+      for (std::size_t i = 0; i < steps.size(); ++i)
+        graph.add(::simaai::neat::internal::preproc_step_node(
+            steps[i], "vla_camera_" + std::to_string(k) + "_step_" + std::to_string(i)));
+      OutputOptions output;
+      output.sync = false;
+      output.drop = false;
+      output.max_buffers = 1;
+      graph.add(nodes::Output(output));
+      RunOptions run_options;
+      run_options.output_memory = OutputMemory::ZeroCopy;
+      run_options.queue_depth = 1;
+      run_options.advanced.max_input_bytes = std::size_t(height) * std::size_t(width) * 3U;
+      const std::vector<std::uint8_t> zeros(run_options.advanced.max_input_bytes, 0);
+      const auto seed = Tensor::from_vector(zeros, {height, width, 3}, TensorMemory::EV74);
+      camera.run.emplace(graph.build(TensorList{as_rgb_image(seed)}, run_options));
+    } catch (const std::exception& e) {
+      throw std::runtime_error(
+          "Camera " + key + ": the EV74 cannot prepare this Neat release's Preproc kernel (" +
+          e.what() +
+          "). Install and activate the EV74 firmware (simaai-kernels-firmware) of this Neat "
+          "release.");
+    }
+    camera.height = height;
+    camera.width = width;
+    if (profile)
+      std::fprintf(stderr, "[VLA] camera %s: Preproc chain for %d x %d built in %.1f ms\n",
+                   key.c_str(), height, width, milliseconds_since(start));
+  }
+
+  static Tensor as_rgb_image(Tensor tensor) {
+    tensor.layout = TensorLayout::HWC;
+    ImageSpec image;
+    image.format = ImageSpec::PixelFormat::RGB;
+    tensor.semantic.image = image;
+    return tensor;
+  }
+
+  // Runs every present camera's chain and returns the outputs, which hold the encoder inputs the
+  // engine reads until they are released.
+  std::vector<Sample> prepare_cameras(const ImageList& images,
+                                      std::vector<simaai::llima::PreparedCamera>& prepared) {
+    const auto& inputs = runtime->get_info().camera_inputs;
+    if (images.size() != cameras.size())
+      throw std::invalid_argument("ActionRequest::images has " + std::to_string(images.size()) +
+                                  " tensors; the model has " + std::to_string(cameras.size()) +
+                                  " cameras");
+    prepared.assign(cameras.size(), {});
+    std::vector<double> copy_ms(cameras.size(), 0), preproc_ms(cameras.size(), 0);
+    const auto start = Clock::now();
+    std::vector<bool> pushed(cameras.size(), false);
+    for (std::size_t k = 0; k < cameras.size(); ++k) {
+      const auto& image = images.tensors()[k];
+      if (image.shape.empty() && !image.storage)
+        continue; // An absent optional camera.
+      const auto view = internal::map_genai_rgb_image(image); // Validates the frame.
+      const int height = view.mat.rows;
+      const int width = view.mat.cols;
+      prepare_camera(k, height, width);
+      // A frame in a dma-buf reaches the EV74 in place; a CPU frame is copied there once.
+      const auto copy_start = Clock::now();
+      const Tensor frame =
+          pipeline_internal::tensor_has_dmabuf_memory(image)
+              ? image
+              : Tensor::from_cv_mat(view.mat, ImageSpec::PixelFormat::RGB, TensorMemory::EV74);
+      copy_ms[k] = milliseconds_since(copy_start);
+      preproc_ms[k] = -milliseconds_since(start);
+      if (!cameras[k].run->push(TensorList{frame}))
+        fail_camera(k, "the frame could not be pushed to its Preproc chain");
+      pushed[k] = true;
+    }
+    std::vector<Sample> outputs(cameras.size());
+    for (std::size_t k = 0; k < cameras.size(); ++k) {
+      if (!pushed[k])
+        continue;
+      PullError error;
+      const auto status = cameras[k].run->pull(kCameraPullTimeoutMs, outputs[k], &error);
+      if (status != PullStatus::Ok)
+        fail_camera(k, "no Preproc output within " + std::to_string(kCameraPullTimeoutMs) +
+                           " ms" + (error.message.empty() ? "" : ": " + error.message));
+      preproc_ms[k] += milliseconds_since(start);
+      const auto& output = preproc_output(outputs[k], inputs[k].key);
+      const auto region = pipeline_internal::tensor_dmabuf_region(output);
+      if (!region || region->bytes != cameras[k].bytes || region->offset % 16 != 0)
+        fail_camera(k, "the Preproc output is not a 16-byte aligned dma-buf region of " +
+                           std::to_string(cameras[k].bytes) + " bytes");
+      prepared[k] = {region->fd, region->offset, region->bytes};
+    }
+    if (profile) {
+      std::string line = "[VLA] cameras:";
+      for (std::size_t k = 0; k < cameras.size(); ++k)
+        if (pushed[k])
+          line += " " + inputs[k].key + " copy " + std::to_string(copy_ms[k]) + " ms, push-pull " +
+                  std::to_string(preproc_ms[k]) + " ms;";
+      std::fprintf(stderr, "%s total %.3f ms\n", line.c_str(), milliseconds_since(start));
+    }
+    return outputs;
+  }
+
+  // A camera whose push or pull failed has an uncertain Run: it is closed, and the next request
+  // builds a new one.
+  [[noreturn]] void fail_camera(std::size_t k, const std::string& what) {
+    cameras[k].run.reset();
+    throw std::runtime_error("Camera " + runtime->get_info().camera_inputs[k].key + ": " + what);
   }
 
   ActionResult run(const ActionRequest& request) {
-    // Images are read in place; an empty Tensor marks an absent optional camera.
-    std::vector<CvMatView> views;
-    std::vector<cv::Mat> images;
-    views.reserve(request.images.size());
-    images.reserve(request.images.size());
-    for (const auto& image : request.images.tensors()) {
-      if (image.shape.empty() && !image.storage) {
-        images.emplace_back();
-        continue;
-      }
-      views.push_back(internal::map_genai_rgb_image(image));
-      images.push_back(views.back().mat);
-    }
-
     std::vector<MappedValues> state_mappings, noise_mappings;
     std::vector<float> joined_state, joined_noise;
     const std::vector<std::uint32_t> tokens = token_ids(request.tokens);
@@ -129,7 +387,6 @@ struct VisionLanguageActionModel::Impl {
       throw std::invalid_argument("ActionRequest::tokens requires model_coordinates");
 
     simaai::llima::ActionRequest engine_request;
-    engine_request.images = images;
     engine_request.state = float_values(request.state, "state", state_mappings, joined_state);
     engine_request.instruction = request.instruction;
     engine_request.tokens = tokens;
@@ -137,6 +394,27 @@ struct VisionLanguageActionModel::Impl {
     engine_request.noise = float_values(request.noise, "noise", noise_mappings, joined_noise);
 
     std::lock_guard lock(operations);
+    // Images are read in place; an empty Tensor marks an absent optional camera.
+    std::vector<CvMatView> views;
+    std::vector<cv::Mat> images;
+    std::vector<simaai::llima::PreparedCamera> prepared;
+    std::vector<Sample> encoder_inputs; // Held until the engine returns.
+    if (!cameras.empty()) {
+      encoder_inputs = prepare_cameras(request.images, prepared);
+      engine_request.prepared = prepared;
+    } else {
+      views.reserve(request.images.size());
+      images.reserve(request.images.size());
+      for (const auto& image : request.images.tensors()) {
+        if (image.shape.empty() && !image.storage) {
+          images.emplace_back();
+          continue;
+        }
+        views.push_back(internal::map_genai_rgb_image(image));
+        images.push_back(views.back().mat);
+      }
+      engine_request.images = images;
+    }
     try {
       ActionResult result;
       result.actions.push_back(actions_tensor(runtime->run(engine_request)));
@@ -149,6 +427,10 @@ struct VisionLanguageActionModel::Impl {
   internal::ModelDirectoryInfo info;
   std::unique_ptr<simaai::llima::ActionModel> runtime;
   internal::ModelOperations operations;
+  const bool profile = pipeline_internal::env_bool("SIMA_LLIMA_RUN_PROFILE", false);
+  // Per camera when cameras run on the EV74; empty when frames go to the engine. Declared after
+  // the engine, so the chains close first.
+  std::vector<CameraPreproc> cameras;
 };
 
 VisionLanguageActionModel::VisionLanguageActionModel(std::filesystem::path model_dir)

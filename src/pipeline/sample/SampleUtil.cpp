@@ -2698,6 +2698,32 @@ bool tensor_has_dmabuf_memory(const Tensor& tensor) {
   return buffer_has_dmabuf_memory(buffer);
 }
 
+std::optional<DmaBufRegion> tensor_dmabuf_region(const Tensor& tensor) {
+  if (!tensor.storage || tensor.storage->kind != StorageKind::GstSample ||
+      !tensor.storage->holder || !tensor.is_dense() || !tensor.is_contiguous() ||
+      tensor.byte_offset < 0 || tensor.route.memory_index < -1)
+    return std::nullopt;
+  auto* sample = static_cast<GstSample*>(tensor.storage->holder.get());
+  auto* buffer = sample && GST_IS_SAMPLE(sample) ? gst_sample_get_buffer(sample) : nullptr;
+  const guint count = buffer ? gst_buffer_n_memory(buffer) : 0U;
+  int index = tensor.route.memory_index;
+  if (index < 0 && count == 1U)
+    index = 0;
+  if (index < 0 || static_cast<guint>(index) >= count)
+    return std::nullopt;
+  GstMemory* memory = gst_buffer_peek_memory(buffer, static_cast<guint>(index));
+  if (!gst_is_dmabuf_memory(memory))
+    return std::nullopt;
+  std::size_t bytes = dtype_bytes(tensor.dtype);
+  for (const auto dim : tensor.shape)
+    if (dim < 0 || !safe_mul(bytes, static_cast<std::size_t>(dim), &bytes))
+      return std::nullopt;
+  const auto offset = static_cast<std::size_t>(tensor.byte_offset);
+  if (offset > memory->size || bytes > memory->size - offset)
+    return std::nullopt;
+  return DmaBufRegion{gst_dmabuf_memory_get_fd(memory), memory->offset + offset, bytes};
+}
+
 bool tensor_has_certified_terminal_host_memory(const Tensor& tensor) {
   if (!tensor.storage || tensor.storage->kind != StorageKind::GstSample ||
       !tensor.storage->holder || !tensor.is_dense() || tensor.byte_offset < 0 ||
