@@ -206,7 +206,8 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
       }
       out.tcp = source->tcp();
       // As develop's reconnect takes them (RtspReconnect.cpp): an interval above 0 turns it on;
-      // the attempts per outage, -1 (any negative) without a limit, 0 only the report of the loss.
+      // the attempts per outage, -1 without a limit (RTSPInput accepts no other negative), 0 only
+      // the report of the loss.
       out.reconnect_interval_ms =
           source->reconnect_interval_sec() > 0
               ? static_cast<std::uint32_t>(
