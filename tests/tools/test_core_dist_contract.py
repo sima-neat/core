@@ -1558,7 +1558,7 @@ collect_board_heal_specs() { :; }
 install_python_environment() { echo PYNEAT >> commands; }
 dpkg_package_database_is_configured() { return 0; }
 board_runtime_is_legacy() { return 0; }
-complete_board_install_after_packages() { echo COMPLETE; }
+complete_board_install_after_packages() { install_python_environment; echo COMPLETE; }
 remove_installed_local_deb_packages() { echo REMOVE >> commands; }
 run_sudo() {
   printf '%s\\n' "$*" >> commands
@@ -1873,7 +1873,8 @@ install_for_environment
         assert last_apply < events.index(['apt-check']) < python_index
         assert events[python_index - 1][0] == 'check'
         assert '--installed' in events[python_index - 1]
-        assert events[python_index + 1][0] == 'check'
+        assert events[python_index + 1] == ['activate']
+        assert sum(event[0] == 'check' and '--installed' in event for event in events) == 1
         assert python_index < events.index(['activate']) < events.index(['restart'])
     calls = [event for event in events
              if event[0] in ('preflight', 'transaction', 'check', 'retirements')]
@@ -1894,7 +1895,7 @@ install_for_environment
     else:
         assert calls[-1] == ['check', '--directory', str(root), '--installed', *token_args]
         checks = [call for call in calls if call[0] == 'check']
-        assert len(checks) == (2 if failure is None else 1)
+        assert len(checks) == 1
         assert calls[-len(checks):] == checks
         assert sum(call[0] == 'transaction' for call in calls) == (2 if repair else 1)
         if failure == 'ordinary':

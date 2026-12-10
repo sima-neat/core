@@ -1805,7 +1805,7 @@ ensure_sima_neat_symlink() {
     fi
     if sima_neat_path_is_package_owned "${link_path}"; then
       log "Repairing package-owned symlink ${link_path} -> ${link_target}"
-      run_sudo ln -sfn -- "${link_target}" "${link_path}"
+      run_sudo ln -sfn -- "${link_target}" "${link_path}" || return $?
       return 0
     fi
   fi
@@ -1837,8 +1837,8 @@ repair_global_sima_neat_lib_links() {
     fi
   fi
 
-  quarantine_stale_unowned_sima_neat_soname_links "${soname_link}"
-  ensure_sima_neat_symlink "${soname_link}" "${soname_target}" "${versioned_lib}"
+  quarantine_stale_unowned_sima_neat_soname_links "${soname_link}" || return $?
+  ensure_sima_neat_symlink "${soname_link}" "${soname_target}" "${versioned_lib}" || return $?
   ensure_sima_neat_symlink "${devel_link}" "$(basename "${soname_link}")" "${versioned_lib}"
 }
 
@@ -1882,17 +1882,14 @@ verify_global_sima_neat_lib_links() {
 
 complete_board_install_after_packages() {
   local direct_platform_before="${1:-}" direct_platform_after
-  verify_board_platform_admission --installed || return 1
+  verify_board_platform_admission --installed || return $?
   if board_runtime_is_legacy; then
-    migrate_stale_global_dispatcher_libs
-    verify_private_dispatcher_runtime
+    migrate_stale_global_dispatcher_libs || return $?
+    verify_private_dispatcher_runtime || return $?
   fi
-  repair_global_sima_neat_lib_links
-  verify_global_sima_neat_lib_links
-  verify_canonical_palette_installation
-  activate_board_runtime_after_install || return $?
-  restart_board_codec_services
-  verify_board_codec_services
+  repair_global_sima_neat_lib_links || return $?
+  verify_global_sima_neat_lib_links || return $?
+  verify_canonical_palette_installation || return $?
   if [[ -n "${direct_platform_before}" ]]; then
     direct_platform_after="$(capture_direct_platform_identity)" || return 1
     if [[ "${direct_platform_after}" != "${direct_platform_before}" ]]; then
@@ -1900,6 +1897,10 @@ complete_board_install_after_packages() {
       return 1
     fi
   fi
+  install_python_environment || return $?
+  activate_board_runtime_after_install || return $?
+  restart_board_codec_services || return $?
+  verify_board_codec_services
 }
 
 validate_ros2_sdk_native_host() {
@@ -2237,7 +2238,7 @@ install_debs_on_board() {
   local -a board_install_specs=()
   collect_exact_deb_install_specs board_install_specs || return 1
   # Provision a missing venv prerequisite in the admitted native transaction.
-  if ! python3 -c 'import ensurepip' >/dev/null 2>&1; then
+  if [[ "${repair_incomplete}" != 1 ]] && ! python3 -c 'import ensurepip' >/dev/null 2>&1; then
     board_install_specs+=(python3-venv)
   fi
 
@@ -2330,6 +2331,9 @@ install_debs_on_board() {
         return 1
       fi
       dpkg_package_database_is_configured || return 1
+      if ! python3 -c 'import ensurepip' >/dev/null 2>&1; then
+        install_board_venv_prerequisite || return $?
+      fi
     fi
     finish_board_install "${direct_platform_before}"
     return $?
@@ -2380,16 +2384,34 @@ install_debs_on_board() {
   finish_board_install "${direct_platform_before}"
 }
 
+install_board_venv_prerequisite() {
+  # Recovery admits only the incoming cohort; new prerequisites need a normal
+  # transaction after both recovery passes have completed.
+  local -a specs=()
+  collect_exact_deb_install_specs specs || return 1
+  specs+=(python3-venv)
+  local -a args=(apt-get install -y --fix-broken --allow-downgrades --reinstall --no-remove)
+  local simulation_log
+  simulation_log="$(mktemp /tmp/sima-neat-venv-simulate-XXXXXX)"
+  INSTALLER_TMP_DIRS+=("${simulation_log}")
+  if ! run_sudo "${args[@]}" --simulate "${specs[@]}" >"${simulation_log}" 2>&1; then
+    cat "${simulation_log}" >&2
+    echo "APT cannot provision python3-venv after cohort recovery." >&2
+    return 1
+  fi
+  verify_board_platform_plan "${simulation_log}" || return 1
+  verify_simulated_package_removals "${simulation_log}" "${specs[@]}" || return 1
+  verify_scheduler_transaction "${simulation_log}" || return 1
+  run_sudo "${args[@]}" "${specs[@]}" || return $?
+  dpkg_package_database_is_configured
+}
+
 finish_board_install() {
   run_sudo apt-get check || return $?
-  verify_board_platform_admission --installed || return $?
   if ! python3 -c 'import ensurepip' >/dev/null 2>&1; then
     echo "Native installation did not provide usable python3-venv; PyNeat was not changed." >&2
     return 1
   fi
-  # Native failure must never replace PyNeat; Python failure must not activate
-  # the runtime or report a successful installation.
-  install_python_environment || return $?
   complete_board_install_after_packages "$@"
 }
 
@@ -2717,8 +2739,8 @@ install_for_environment() {
       ;;
     modalix-board)
       require_board_pyneat_wheel || return $?
-      install_board_sentinel
-      install_debs_on_board
+      install_board_sentinel || return $?
+      install_debs_on_board || return $?
       install_agent_skills_for_current_user "/usr/share/sima-neat/skills/sima-neat"
       ;;
     *)

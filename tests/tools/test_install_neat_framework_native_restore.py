@@ -949,6 +949,7 @@ board_runtime_is_legacy() { return 1; }
 repair_global_sima_neat_lib_links() { :; }
 verify_global_sima_neat_lib_links() { :; }
 verify_canonical_palette_installation() { :; }
+install_python_environment() { :; }
 restart_board_codec_services() { printf 'UNEXPECTED_RESTART\n'; }
 verify_board_codec_services() { printf 'UNEXPECTED_VERIFY\n'; }
 complete_board_install_after_packages
@@ -967,6 +968,7 @@ board_runtime_is_legacy() { return 1; }
 repair_global_sima_neat_lib_links() { :; }
 verify_global_sima_neat_lib_links() { :; }
 verify_canonical_palette_installation() { :; }
+install_python_environment() { :; }
 restart_board_codec_services() { printf 'UNEXPECTED_RESTART\n'; }
 verify_board_codec_services() { printf 'UNEXPECTED_VERIFY\n'; }
 if complete_board_install_after_packages; then
@@ -1712,7 +1714,8 @@ printf 'OWNED_REPAIR_OK\n'
             r"""
 source "$1"
 tmp="$(mktemp -d)"
-trap 'rm -rf "${tmp}"' EXIT
+trap 'printf "PYNEAT_VERSION="; cat "${tmp}/pyneat"; rm -rf "${tmp}"' EXIT
+printf '0.7.0\n' > "${tmp}/pyneat"
 touch "${tmp}/libsima_neat.so.2.1.2"
 ln -s libsima_neat.so.2.1.2 "${tmp}/libsima_neat.so.3"
 ln -s libsima_neat.so.3 "${tmp}/libsima_neat.so"
@@ -1732,10 +1735,17 @@ dpkg-query() {
 read_sima_neat_elf_soname() { printf '%s\n' 'libsima_neat.so.2'; }
 run_sudo() { "$@"; }
 
-repair_global_sima_neat_lib_links
+verify_board_platform_admission() { :; }
+board_runtime_is_legacy() { return 1; }
+install_python_environment() { printf '0.6.2\n' > "${tmp}/pyneat"; }
+activate_board_runtime_after_install() { echo UNEXPECTED_ACTIVATION; }
+python3() { return 0; }
+finish_board_install
 """
         )
 
+        self.assertIn("PYNEAT_VERSION=0.7.0", result.stdout)
+        self.assertNotIn("UNEXPECTED_ACTIVATION", result.stdout)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(
             "Packaged libsima_neat SONAME does not match its package manifest",
@@ -2016,7 +2026,7 @@ python3() {
   fi
   command python3 "$@"
 }
-verify_board_platform_admission() { return "${INSTALLED_RC:-0}"; }
+verify_board_platform_admission() { echo INSTALLED >> events; return "${INSTALLED_RC:-0}"; }
 NEAT_INSTALLER_ALLOW_PACKAGE_REMOVAL=OFF
 NEAT_INSTALLER_ALLOW_DPKG_FALLBACK=OFF
 prepare_board_platform_admission() { :; }
@@ -2034,7 +2044,15 @@ install_python_environment() {
   printf '0.6.2\n' > pyneat
   return "$PYTHON_RC"
 }
-complete_board_install_after_packages() { echo COMPLETE >> events; }
+migrate_stale_global_dispatcher_libs() { :; }
+verify_private_dispatcher_runtime() { :; }
+original_repair=$(declare -f repair_global_sima_neat_lib_links)
+repair_global_sima_neat_lib_links() { return "${NATIVE_RC:-0}"; }
+verify_global_sima_neat_lib_links() { return "${NATIVE_RC:-0}"; }
+verify_canonical_palette_installation() { return "${PALETTE_RC:-0}"; }
+activate_board_runtime_after_install() { echo COMPLETE >> events; }
+restart_board_codec_services() { :; }
+verify_board_codec_services() { :; }
 install_agent_skills_for_current_user() { echo SKILLS >> events; }
 dpkg-deb() {
   case "$2:$3" in
@@ -2157,28 +2175,51 @@ fi
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         events = [line for line in result.stdout.splitlines() if line in {
             'SIMULATE', 'SCHEDULER', 'SENTINEL', 'STOP', 'APPLY', 'CHECK',
-            'PYTHON', 'COMPLETE', 'SKILLS'}]
+            'INSTALLED', 'PYTHON', 'COMPLETE', 'SKILLS'}]
         self.assertEqual(events, ['SENTINEL', 'SIMULATE', 'SCHEDULER', 'STOP',
-                                  'APPLY', 'CHECK', 'PYTHON', 'COMPLETE', 'SKILLS'])
+                                  'APPLY', 'CHECK', 'INSTALLED', 'PYTHON', 'COMPLETE', 'SKILLS'])
 
     def test_failed_preflight_preserves_python_and_running_services(self) -> None:
         for failure in ('SIMULATION_RC=100', 'ADMISSION_RC=7', 'PLATFORM_RC=8',
                         'HEALTH_RC=1', "REMOVALS='customer-application'"):
             with self.subTest(failure=failure):
-                result = run_bash(self.SETUP + failure + '\ninstall_for_environment\n')
+                result = run_bash(self.SETUP + failure + '\nif install_for_environment; then echo UNEXPECTED_SUCCESS; else exit $?; fi\n')
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn('PYNEAT_VERSION=0.7.0', result.stdout)
                 for event in ('STOP', 'APPLY', 'PYTHON', 'COMPLETE', 'SKILLS'):
                     self.assertNotIn('\n' + event + '\n', result.stdout)
 
     def test_failed_native_installation_or_health_check_preserves_python(self) -> None:
-        for failure in ('APPLY_RC=100', 'CHECK_RC=9', 'INSTALLED_RC=11'):
+        for failure in ('APPLY_RC=100', 'CHECK_RC=9', 'INSTALLED_RC=11', 'NATIVE_RC=12', 'PALETTE_RC=13'):
             with self.subTest(failure=failure):
-                result = run_bash(self.SETUP + failure + '\ninstall_for_environment\n')
+                result = run_bash(self.SETUP + failure + '\nif install_for_environment; then echo UNEXPECTED_SUCCESS; else exit $?; fi\n')
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn('PYNEAT_VERSION=0.7.0', result.stdout)
                 for event in ('PYTHON', 'COMPLETE', 'SKILLS'):
                     self.assertNotIn('\n' + event + '\n', result.stdout)
+
+    def test_failed_native_link_quarantine_preserves_python(self) -> None:
+        result = run_bash(self.SETUP + r'''
+eval "$original_repair"
+find_packaged_sima_neat_versioned_lib() { echo "$tmp/libsima_neat.so.1.2.3"; }
+find_packaged_sima_neat_soname_link() { echo "$tmp/libsima_neat.so.3"; }
+sima_neat_global_lib_dir() { echo "$tmp"; }
+read_sima_neat_elf_soname() { echo libsima_neat.so.3; }
+sima_neat_path_is_package_owned() { return 1; }
+touch "$tmp/libsima_neat.so.1.2.3"
+ln -s libsima_neat.so.1.2.3 "$tmp/libsima_neat.so.3"
+ln -s libsima_neat.so.3 "$tmp/libsima_neat.so"
+ln -s libsima_neat.so.1.2.3 "$tmp/libsima_neat.so.2"
+run_sudo() {
+  [[ "$1" != mv ]] || return 23
+  [[ "$*" == 'apt-get check' ]]
+}
+if finish_board_install; then echo UNEXPECTED_SUCCESS; else exit $?; fi
+''')
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('PYNEAT_VERSION=0.7.0', result.stdout)
+        for event in ('PYTHON', 'COMPLETE', 'UNEXPECTED_SUCCESS'):
+            self.assertNotIn('\n' + event + '\n', result.stdout)
 
     def test_failed_python_installation_does_not_activate_runtime(self) -> None:
         result = run_bash(self.SETUP + 'PYTHON_RC=17\ninstall_for_environment\n')
@@ -2392,6 +2433,7 @@ dpkg-query() {
 }
 repair_global_sima_neat_lib_links() { :; }
 verify_global_sima_neat_lib_links() { :; }
+install_python_environment() { :; }
 activate_board_runtime_after_install() { :; }
 restart_board_codec_services() { :; }
 verify_board_codec_services() { :; }
@@ -2486,7 +2528,7 @@ class PlatformAdmissionBoundaryTest(unittest.TestCase):
 
     @staticmethod
     def trigger_resume_probe(interim: str, final: str = "install ok installed", *,
-                             handler_fails: bool = False) -> subprocess.CompletedProcess[str]:
+                             handler_fails: bool = False, missing_venv: bool = False, venv_failure: str = "") -> subprocess.CompletedProcess[str]:
         # Real shell flow/classifier; external APT and producer decisions are
         # controlled doubles. Scheduler tests own real trigger/plan admission.
         return run_bash(r'''
@@ -2500,7 +2542,23 @@ prepare_board_platform_admission() { echo PLATFORM; }
 verify_board_platform_admission() { echo PLATFORM; }
 verify_board_platform_plan() { :; }
 verify_simulated_package_removals() { :; }
-verify_scheduler_transaction() { shift; echo "ADMISSION $*"; }
+verify_scheduler_transaction() {
+  local simulation="$1"; shift
+  echo "ADMISSION $*"
+  if grep -q 'Inst python3-venv ' "$simulation" && [[ "$VENV_FAILURE" == admission ]]; then return 7; fi
+  if [[ -n "${NEAT_SCHEDULER_SOURCE:-}" ]]; then
+    command python3 - "$NEAT_SCHEDULER_SOURCE/tools/ci/package_transaction.py" "$simulation" "$@" <<'VALIDATE'
+import importlib.util, pathlib, sys
+spec = importlib.util.spec_from_file_location('package_transaction', sys.argv[1])
+transaction = importlib.util.module_from_spec(spec); spec.loader.exec_module(transaction)
+transaction.validate_apt_plan(pathlib.Path(sys.argv[2]).read_text(),
+    {'candidate': {'Package': 'candidate', 'Version': '1', 'Architecture': 'arm64'}},
+    {'candidate': {'version': '1', 'architecture': 'arm64', 'status': 'install ok triggers-pending'}},
+    repair_incomplete='--repair-incomplete' in sys.argv,
+    resume_incomplete='--resume-incomplete' in sys.argv, strict_actions=True)
+VALIDATE
+  fi
+}
 board_runtime_is_legacy() { return 0; }
 refresh_apt_metadata_for_board_install() { :; }
 stop_board_runtime_before_install() { :; }
@@ -2510,7 +2568,7 @@ board_has_scheduler_cohort() { return 0; }
 apt_package_database_is_healthy() { return 0; }
 collect_exact_deb_install_specs() { local -n specs="$1"; specs=(./candidate.deb candidate:arm64=1); }
 collect_board_heal_specs() { :; }
-complete_board_install_after_packages() { echo COMPLETE; }
+complete_board_install_after_packages() { verify_board_platform_admission --installed; echo COMPLETE; }
 remove_installed_local_deb_packages() { echo UNEXPECTED_REMOVAL; }
 NEAT_INSTALLER_ALLOW_PACKAGE_REMOVAL=ON
 NEAT_INSTALLER_ALLOW_DPKG_FALLBACK=ON
@@ -2528,7 +2586,9 @@ dpkg-query() {
   printf '%s\n' "${state}"
 }
 python3() {
-  [[ "$1" != -c || "$2" != 'import ensurepip' ]] || return 0
+  if [[ "$1" == -c && "$2" == 'import ensurepip' ]]; then
+    [[ "$MISSING_VENV" != 1 || "$APPLIES" -ge 3 ]]; return
+  fi
   [[ "$1" == -B && "$2" == "${SCHEDULER_PLATFORM_ADMISSION_PATH}" && "$3" == retirements ]]
 }
 run_sudo() {
@@ -2536,15 +2596,21 @@ run_sudo() {
   if [[ " $* " == *' --simulate '* ]]; then
     # The first resume is a no-op with queued triggers; only the mandatory
     # strict reinstall must plan all selected package Inst/Conf actions.
-    if [[ " $* " == *' --reinstall '* ]]; then
+    if [[ " $* " == *' --reinstall '* || "$MISSING_VENV" == 1 ]]; then
       echo 'Inst candidate (1 local-deb [arm64])'
       echo 'Conf candidate (1 local-deb [arm64])'
+    fi
+    if [[ " $* " == *' python3-venv '* ]]; then
+      [[ "$VENV_FAILURE" != simulation ]] || return 100
+      echo 'Inst python3-venv (3.13 repository [arm64])'
+      echo 'Conf python3-venv (3.13 repository [arm64])'
     fi
     return 0
   fi
   if [[ "$1 $2" == 'apt-get install' ]]; then
     APPLIES=$((APPLIES + 1))
     echo "APPLY ${APPLIES}"
+    [[ "$APPLIES" != 3 || "$VENV_FAILURE" != apply ]] || return 100
     if [[ "${APPLIES}" == 2 && "${HANDLER_FAILS}" == 1 ]]; then
       echo 'dpkg trigger handler failed' >&2
       return 100
@@ -2553,11 +2619,33 @@ run_sudo() {
   fi
   [[ "$*" == 'apt-get check' ]]
 }
-''' + f"INTERIM='{interim}'; FINAL='{final}'; HANDLER_FAILS={int(handler_fails)}\n" + r'''
+''' + f"INTERIM='{interim}'; FINAL='{final}'; HANDLER_FAILS={int(handler_fails)}; MISSING_VENV={int(missing_venv)}; VENV_FAILURE='{venv_failure}'\n" + r'''
 if install_debs_on_board; then result=0; else result=$?; fi
 cat commands
 exit "${result}"
 ''')
+
+    def test_missing_venv_is_admitted_only_after_both_recovery_passes(self) -> None:
+        result = self.trigger_resume_probe("install ok installed", missing_venv=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        commands = [s for s in result.stdout.splitlines() if s.startswith("apt-get install")]
+        self.assertEqual(len(commands), 6)
+        self.assertTrue(all("python3-venv" not in s.split() for s in commands[:4]))
+        self.assertTrue(all("python3-venv" in s.split() for s in commands[4:]))
+        self.assertIn("ADMISSION --repair-incomplete --resume-incomplete\n", result.stdout)
+        self.assertIn("ADMISSION --repair-incomplete\n", result.stdout)
+        self.assertIn("ADMISSION \n", result.stdout)
+        self.assertIn("COMPLETE\n", result.stdout)
+
+    def test_failed_venv_prerequisite_transaction_prevents_completion(self) -> None:
+        for failure in ("simulation", "admission", "apply"):
+            with self.subTest(failure=failure):
+                result = self.trigger_resume_probe("install ok installed", missing_venv=True,
+                                                   venv_failure=failure)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("APPLY 2\n", result.stdout)
+                self.assertEqual("APPLY 3\n" in result.stdout, failure == "apply")
+                self.assertNotIn("COMPLETE\n", result.stdout)
 
     def test_trigger_only_resume_still_requires_strict_reinstall(self) -> None:
         for state in ("install ok triggers-pending", "install ok triggers-awaited"):
