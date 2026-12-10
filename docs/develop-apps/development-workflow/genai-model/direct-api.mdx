@@ -346,7 +346,10 @@ result = model.run(request)
 
 A VLA directory compiled by LLiMa contains `devkit/vla_config.json`.
 `VisionLanguageActionModel` loads it and runs one action chunk per call. The
-step count and the action horizon are fixed when the model is compiled.
+step count and the action horizon are fixed when the model is compiled. To
+compile a policy, and for each policy's time per request and accuracy on the
+DevKit, see [Robot Policies (VLA)](/genai-llima/vla/). For a runnable walkthrough,
+see [Run a Robot Policy](/tutorials/run-a-robot-policy).
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
@@ -499,7 +502,8 @@ and `error`. Connect your cameras to `images`, as one tensor or a TensorSet in
 the compiled camera order. Each `state` sample runs the policy with the latest
 `images` and `instruction` samples and emits one `actions` tensor with the
 state sample's frame ID. The fragment keeps the latest images as they arrived
-and does not check their age, so feed images at least as often as state. The
+and does not check their age, so feed images at least as often as state; if a
+camera can stall, stop sending `state` until its frames arrive again. The
 fragment has no noise input, so the model samples its noise and the actions
 differ from run to run; for reproducible actions, call `run()` with `noise`.
 
