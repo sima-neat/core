@@ -442,6 +442,7 @@ set(UNIT_TESTS
   unit_builder_test
   unit_caps_bridge_test
   unit_codec_fixture_diagnostics_test
+  unit_gst_stdio_filter_app_output_regression_test
   unit_contract_compiler_boxdecode_test
   unit_contract_compiler_mla_test
   unit_contract_compiler_processcvu_test
