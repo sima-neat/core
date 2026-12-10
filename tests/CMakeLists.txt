@@ -442,6 +442,7 @@ set(UNIT_TESTS
   unit_builder_test
   unit_caps_bridge_test
   unit_codec_fixture_diagnostics_test
+  unit_gst_stdio_filter_app_output_regression_test
   unit_contract_compiler_boxdecode_test
   unit_contract_compiler_mla_test
   unit_contract_compiler_processcvu_test
@@ -474,6 +475,7 @@ set(UNIT_TESTS
   unit_gst_sample_concurrent_map_test
   unit_encoded_egress_copy_test
   unit_edge_router_fanout_test
+  unit_edge_router_kernel_bundle_test
   unit_genai_prompt_builder_test
   unit_genai_model_operations_test
   unit_genai_image_types_test
@@ -932,6 +934,12 @@ if (NOT unit_image_group_runtime_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
     LABELS "strict;e2e;codec;encoder"
     RESOURCE_LOCK "accelerator-device"
     TIMEOUT 60)
+  simaneat_add_test(NAME image_group_force_png_runtime_test
+    COMMAND unit_image_group_runtime_test ${CMAKE_SOURCE_DIR}/test.jpg --force-png)
+  simaneat_append_ctest_env(image_group_force_png_runtime_test)
+  set_tests_properties(image_group_force_png_runtime_test PROPERTIES
+    LABELS "strict;unit;codec;regression"
+    TIMEOUT 60)
 endif()
 
 add_pipeline_test(
@@ -1102,9 +1110,11 @@ endforeach()
 
 # Public BEVFusion/PointPillars kernel correctness: one complete scenario matrix
 # per kernel and target. A suite source is built once per target it runs on;
-# SimaBEVPoolPlan exists on A65 only. Byte-exact references need no FMA contraction.
+# SimaBEVPoolPlan and SimaCenterHeadDecode exist on A65 only. Byte-exact references need no FMA
+# contraction.
 foreach(bevfusion_suite sima_voxelize:ev74 sima_voxelize:a65 sima_pillar_scatter:ev74
-    sima_pillar_scatter:a65 sima_bev_pool_plan:a65 sima_bev_pool:ev74 sima_bev_pool:a65)
+    sima_pillar_scatter:a65 sima_bev_pool_plan:a65 sima_bev_pool:ev74 sima_bev_pool:a65
+    sima_centerhead_decode:a65)
   string(REPLACE ":" ";" bevfusion_parts "${bevfusion_suite}")
   list(GET bevfusion_parts 0 bevfusion_kernel)
   list(GET bevfusion_parts 1 bevfusion_target)
@@ -1125,6 +1135,18 @@ foreach(bevfusion_suite sima_voxelize:ev74 sima_voxelize:a65 sima_pillar_scatter
     set_tests_properties(${bevfusion_test} PROPERTIES TIMEOUT 180)
   endif()
 endforeach()
+
+# A kernel Node fed by graphs::Combine: the joined Bundle reaches the kernel
+# segment as one tensor set. A65 SimaVoxelize is the smallest such graph.
+add_pipeline_test(combine_kernel_input_a65_test
+  SOURCES e2e_testing/combine_kernel_input_test.cpp LOCK_ACCELERATOR)
+if (NOT combine_kernel_input_a65_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+  target_compile_definitions(combine_kernel_input_a65_test PRIVATE SIMA_BEVFUSION_TARGET_A65=1)
+  target_compile_options(combine_kernel_input_a65_test PRIVATE -ffp-contract=off)
+  set_property(TEST combine_kernel_input_a65_test APPEND PROPERTY LABELS
+    "e2e;bevfusion;a65;customer_api;kernel-runner;modalix-only")
+  set_tests_properties(combine_kernel_input_a65_test PROPERTIES TIMEOUT 180)
+endif()
 
 # Public ResizeArgMax correctness. The operation runs on the EV74 only; the
 # byte-exact reference needs no FMA contraction.
@@ -1347,7 +1369,7 @@ if (NOT model_browser_contract_suite_test IN_LIST PIPELINESESSION_TEST_BLACKLIST
       ${CMAKE_CURRENT_SOURCE_DIR}/e2e_pipelines/obj_detection
   )
   list(APPEND PIPELINESESSION_TEST_TARGETS model_browser_contract_suite_test)
-  foreach(_mb dinov3_vit_s_16:w16a16 inception_v3:w8a8 segformer_b0_ade_512:w8a8 yolox_s:w8a8)
+  foreach(_mb dinov3_vit_s_16:w16a16 inception_v3:w8a8 segformer_b0_ade_512:w8a8 yolo26n_seg:w8a8 yolox_s:w8a8)
     string(REPLACE ":" ";" _mb_parts "${_mb}")
     list(GET _mb_parts 0 _mb_id)
     list(GET _mb_parts 1 _mb_variant)
@@ -2975,6 +2997,7 @@ foreach(test
     model_browser_contract_dinov3_vit_s_16
     model_browser_contract_inception_v3
     model_browser_contract_segformer_b0_ade_512
+    model_browser_contract_yolo26n_seg
     model_browser_contract_yolox_s
     unit_yolov8_contract_subset_test)
   set_pipeline_test_cost(${test} 90)
