@@ -170,10 +170,10 @@ run.push("image", std::vector<cv::Mat>{image});
 
 ```python
 for spec in model.input_specs():
-    print(spec.shape, spec.dtype, spec.layout)
+    print(spec.shape, spec.dtypes)
 
 for spec in model.output_specs():
-    print(spec.shape, spec.dtype, spec.layout)
+    print(spec.shape, spec.dtypes)
 ```
 
 텐서 계약에는 다음이 포함될 수 있습니다.

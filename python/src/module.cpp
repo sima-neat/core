@@ -954,8 +954,9 @@ Tensor tensor_from_dlpack_capsule(const nb::capsule& capsule, bool copy,
                                         memory);
 }
 
-std::optional<TensorLayout> infer_layout_from_object(const nb::object& obj,
-                                                     const std::optional<TensorLayout>& layout) {
+std::optional<TensorLayout>
+infer_layout_from_object(const nb::object& obj, const std::optional<TensorLayout>& layout,
+                         const std::optional<ImageSpec::PixelFormat>& image_format) {
   if (layout.has_value()) {
     return layout;
   }
@@ -1006,6 +1007,10 @@ std::optional<TensorLayout> infer_layout_from_object(const nb::object& obj,
           const bool first_channel_like = (c_first == 1 || c_first == 3 || c_first == 4);
           const bool last_channel_like = (c_last == 1 || c_last == 3 || c_last == 4);
 
+          // Without an image format, a leading 1 is a batch axis, as in [1, 77, 512].
+          if (c_first == 1 && !last_channel_like && !image_format.has_value()) {
+            return TensorLayout::Unknown;
+          }
           if (prefer_chw && first_channel_like && !last_channel_like) {
             return TensorLayout::CHW;
           }
@@ -1030,6 +1035,10 @@ std::optional<TensorLayout> infer_layout_from_object(const nb::object& obj,
           const bool first_channel_like = (c_first == 1 || c_first == 3 || c_first == 4);
           const bool last_channel_like = (c_last == 1 || c_last == 3 || c_last == 4);
 
+          // Without an image format, a leading 1 is a batch axis, as in [1, 77, 512].
+          if (c_first == 1 && !last_channel_like && !image_format.has_value()) {
+            return TensorLayout::Unknown;
+          }
           if (prefer_chw && first_channel_like && !last_channel_like) {
             return TensorLayout::CHW;
           }
@@ -1095,11 +1104,11 @@ Tensor tensor_from_dlpack_like_object(const nb::object& input, bool copy,
   }
 
   nb::object capsule_obj = source.attr("__dlpack__")();
-  return tensor_from_dlpack_capsule_obj(capsule_obj.ptr(), copy,
-                                        byte_format
-                                            ? std::optional<TensorLayout>(TensorLayout::Unknown)
-                                            : infer_layout_from_object(source, layout),
-                                        image_format, byte_format, memory);
+  return tensor_from_dlpack_capsule_obj(
+      capsule_obj.ptr(), copy,
+      byte_format ? std::optional<TensorLayout>(TensorLayout::Unknown)
+                  : infer_layout_from_object(source, layout, image_format),
+      image_format, byte_format, memory);
 }
 
 Tensor tensor_from_python_input(const nb::object& input, bool copy,

@@ -84,6 +84,51 @@ def test_run_chw_image_autoconverts_to_hwc_with_warning():
     )
 
 
+def test_graph_build_reads_leading_one_of_raw_array_as_batch():
+  options = pn.InputOptions()
+  options.payload_type = pn.PayloadType.Tensor
+  options.width, options.height, options.depth = 77, 1, 512
+  graph = pn.Graph()
+  graph.add(pn.nodes.input(options))
+  graph.add(pn.nodes.output())
+  array = np.zeros((1, 77, 512), dtype=np.float32)
+  run_options = pn.RunOptions()
+  run_options.startup_preflight = False
+  run = graph.build([array], run_options)
+  try:
+    run.push([array])
+    sample = run.pull(2000)
+    assert sample is not None
+    output = sample.tensor if sample.tensor is not None else sample.tensors[0]
+    assert list(output.shape) == [1, 77, 512]
+  finally:
+    run.close()
+
+
+def test_run_push_converts_single_channel_gray8_raw_array():
+  options = pn.InputOptions()
+  options.payload_type = pn.PayloadType.Image
+  options.format = pn.Format.GRAY8
+  options.width, options.height, options.depth = 8, 6, 1
+  graph = pn.Graph()
+  graph.add(pn.nodes.input(options))
+  graph.add(pn.nodes.output())
+  run_options = pn.RunOptions()
+  run_options.startup_preflight = False
+  run = graph.build([np.zeros((6, 8), dtype=np.uint8)], run_options)
+  array = np.arange(48, dtype=np.uint8).reshape(1, 6, 8)
+  try:
+    with warnings.catch_warnings():
+      warnings.simplefilter("ignore")
+      run.push([array], image_format=pn.PixelFormat.GRAY8)
+    sample = run.pull(2000)
+    assert sample is not None
+    output = sample.tensor if sample.tensor is not None else sample.tensors[0]
+    np.testing.assert_array_equal(output.to_numpy(copy=True).reshape(6, 8), array[0])
+  finally:
+    run.close()
+
+
 @pytest.mark.parametrize("named", [False, True])
 def test_run_pull_status_distinguishes_timeout_output_and_closed(named):
   import threading

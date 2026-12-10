@@ -70,6 +70,29 @@ def test_tensor_from_dlpack_generic():
   np.testing.assert_array_equal(out, arr)
 
 
+@pytest.mark.parametrize("factory", [pn.Tensor.from_numpy, pn.Tensor.from_dlpack])
+@pytest.mark.parametrize("shape,layout", [
+    ((1, 77, 512), pn.TensorLayout.Unknown),
+    ((1, 3584, 64), pn.TensorLayout.Unknown),
+    ((1, 16, 256), pn.TensorLayout.Unknown),
+    ((3, 8, 8), pn.TensorLayout.CHW),
+    ((8, 8, 3), pn.TensorLayout.HWC),
+    ((1, 7), pn.TensorLayout.HW),
+])
+def test_tensor_import_infers_layout(factory, shape, layout):
+  tensor = factory(np.zeros(shape, dtype=np.float32), copy=True, memory=pn.TensorMemory.CPU)
+  assert tensor.layout == layout
+  assert tuple(tensor.shape) == shape
+
+
+@pytest.mark.parametrize("factory", [pn.Tensor.from_numpy, pn.Tensor.from_dlpack])
+def test_tensor_import_converts_single_channel_gray8_to_hwc(factory):
+  arr = np.arange(64, dtype=np.uint8).reshape(1, 8, 8)
+  tensor = factory(arr, copy=True, image_format=pn.PixelFormat.GRAY8, memory=pn.TensorMemory.CPU)
+  assert tensor.layout == pn.TensorLayout.HWC
+  np.testing.assert_array_equal(tensor.to_numpy(copy=True), arr.reshape(8, 8, 1))
+
+
 @pytest.mark.parametrize("dtype", [np.int32, np.float32, np.float64])
 @pytest.mark.parametrize("copy", [False, True])
 def test_rank_zero_dlpack_copy_and_lifetime(dtype, copy):
