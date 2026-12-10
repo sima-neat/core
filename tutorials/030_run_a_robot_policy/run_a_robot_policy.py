@@ -9,12 +9,11 @@ import numpy as np
 import pyneat as neat
 
 
-def load_rgb_image(path: str, width: int, height: int) -> np.ndarray:
+def load_rgb_image(path: str) -> np.ndarray:
     image_bgr = cv2.imread(path, cv2.IMREAD_COLOR)
     if image_bgr is None:
         raise RuntimeError(f"failed to read image: {path}")
-    image_rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
-    return np.ascontiguousarray(cv2.resize(image_rgb, (width, height)))
+    return np.ascontiguousarray(cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB))
 
 
 def main() -> int:
@@ -29,20 +28,18 @@ def main() -> int:
     # STEP load-policy
     policy = neat.genai.VisionLanguageActionModel(args.model)
 
-    # The policy contract names the cameras, their image size and the state size.
+    # The policy contract gives the number of cameras and of state values.
     contract = json.loads((Path(args.model) / "devkit/policy_contract.json").read_text())
-    cameras = sorted(contract["cameras"], key=lambda camera: camera["order"])
+    camera_count = len(contract["cameras"])
     state_size = contract["state"]["size"]
-    print(f"cameras={len(cameras)} state_size={state_size}")
+    print(f"cameras={camera_count} state_size={state_size}")
     # END STEP
 
     # STEP build-request
-    if len(args.image) != len(cameras):
-        raise RuntimeError(f"pass one --image per camera: the policy reads {len(cameras)}")
-    frames = [
-        load_rgb_image(path, camera["width"], camera["height"])
-        for path, camera in zip(args.image, cameras)
-    ]
+    if len(args.image) != camera_count:
+        raise RuntimeError(f"pass one --image per camera: the policy reads {camera_count}")
+    # Frames go in as captured: the policy resizes and normalizes them as in training.
+    frames = [load_rgb_image(path) for path in args.image]
 
     # A robot sends its joint positions here; this tutorial holds every joint at zero.
     joints = np.zeros(state_size, dtype=np.float32)

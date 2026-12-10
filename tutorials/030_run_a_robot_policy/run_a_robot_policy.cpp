@@ -44,12 +44,6 @@ Args parse_args(int argc, char** argv) {
   return args;
 }
 
-struct Camera {
-  int order = 0;
-  int height = 0;
-  int width = 0;
-};
-
 int main(int argc, char** argv) {
   try {
     const Args args = parse_args(argc, argv);
@@ -57,37 +51,31 @@ int main(int argc, char** argv) {
     // STEP load-policy
     genai::VisionLanguageActionModel policy(args.model);
 
-    // The policy contract names the cameras, their image size and the state size.
+    // The policy contract gives the number of cameras and of state values.
     cv::FileStorage contract((args.model / "devkit" / "policy_contract.json").string(),
                              cv::FileStorage::READ | cv::FileStorage::FORMAT_JSON);
     if (!contract.isOpened()) {
       throw std::runtime_error("the model directory has no devkit/policy_contract.json");
     }
-    std::vector<Camera> cameras;
-    for (const auto& node : contract["cameras"]) {
-      cameras.push_back({static_cast<int>(node["order"]), static_cast<int>(node["height"]),
-                         static_cast<int>(node["width"])});
-    }
-    std::sort(cameras.begin(), cameras.end(),
-              [](const Camera& a, const Camera& b) { return a.order < b.order; });
+    const std::size_t camera_count = contract["cameras"].size();
     const int state_size = static_cast<int>(contract["state"]["size"]);
-    std::cout << "cameras=" << cameras.size() << " state_size=" << state_size << "\n";
+    std::cout << "cameras=" << camera_count << " state_size=" << state_size << "\n";
     // END STEP
 
     // STEP build-request
-    if (args.images.size() != cameras.size()) {
+    if (args.images.size() != camera_count) {
       throw std::runtime_error("pass one --image per camera: the policy reads " +
-                               std::to_string(cameras.size()));
+                               std::to_string(camera_count));
     }
+    // Frames go in as captured: the policy resizes and normalizes them as in training.
     std::vector<cv::Mat> frames;
-    for (std::size_t i = 0; i < cameras.size(); ++i) {
+    for (std::size_t i = 0; i < camera_count; ++i) {
       cv::Mat bgr = cv::imread(args.images[i].string(), cv::IMREAD_COLOR);
       if (bgr.empty()) {
         throw std::runtime_error("failed to read image: " + args.images[i].string());
       }
       cv::Mat rgb;
       cv::cvtColor(bgr, rgb, cv::COLOR_BGR2RGB);
-      cv::resize(rgb, rgb, cv::Size(cameras[i].width, cameras[i].height));
       frames.push_back(rgb);
     }
 
