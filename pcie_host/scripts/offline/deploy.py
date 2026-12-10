@@ -84,8 +84,12 @@ def environment(target, role):
     import sysconfig
     if sysconfig.get_config_var('SOABI') != expected:
         raise ValueError('Python ABI differs from bundled wheels')
-    if role == 'card' and not re.search(r'\b3\.0\.', Path('/etc/buildinfo').read_text()):
-        raise ValueError('Card requires Platform 3.0; complete system conversion first')
+    if role == 'card':
+        expected_platform = json.loads((target/'payload/manifest.json').read_text())['platform-version'].split('+', 1)[0]
+        observed = re.findall(r'^DISTRO_VERSION\s*=\s*(\S+)\s*$',
+                              Path('/etc/buildinfo').read_text(), re.M)
+        if not re.fullmatch(r'3\.[0-9]+\.[0-9]+', expected_platform) or observed != [expected_platform]:
+            raise ValueError(f'Card requires Platform {expected_platform}; complete system conversion first')
     audit = output(['dpkg', '--audit'])
     if audit:
         raise ValueError('Repair package database before installation: ' + audit)
@@ -209,6 +213,24 @@ def prepare_python_environment(path, recreate=False):
     run([*command, str(path.resolve())])
 
 
+def install_python_wheels(venv, wheels):
+    # Reinstall the exact producer payload without needlessly replacing its
+    # compatible dependencies. Then resolve any missing/new requirements from
+    # the private wheelhouse using pip's normal only-if-needed behavior.
+    for options in (['--force-reinstall', '--no-deps'], []):
+        try:
+            result = run([str(venv)+'/bin/python', '-m', 'pip', 'install', *options,
+                          '--only-binary=:all:', *map(str, wheels)], capture_output=True, text=True)
+        except subprocess.CalledProcessError as exc:
+            details = '\n'.join(value.strip() for value in (exc.stdout, exc.stderr) if value)
+            raise ValueError(f'Offline Python installation failed in {venv}.\n{details}\n'
+                             'The bundle may lack wheels needed by existing application packages. '
+                             'Review the dependency errors before retrying; packages may have changed. '
+                             'No automatic recreation or rollback was performed.') from None
+        if result and result.stdout:
+            print(result.stdout.strip())
+
+
 def execute(root, role, phase, recreate_venv=False):
     verify_bundle(root, 'card' if role == 'card' and not (root/'host').exists() else None)
     target = root/role
@@ -256,17 +278,7 @@ def execute(root, role, phase, recreate_venv=False):
             run(['apt-get', '--no-remove', '--no-install-recommends', '-y', 'install', *prerequisites])
         prepare_python_environment(python_path, recreate_venv)
         wheels = sorted((target/'payload').glob('*.whl'))
-        try:
-            result = run([venv+'/bin/python', '-m', 'pip', 'install', '--force-reinstall',
-                          '--only-binary=:all:', *map(str, wheels)], capture_output=True, text=True)
-        except subprocess.CalledProcessError as exc:
-            details = '\n'.join(value.strip() for value in (exc.stdout, exc.stderr) if value)
-            raise ValueError(f'Offline Python installation failed in {venv}.\n{details}\n'
-                             'The bundle may lack wheels needed by existing application packages. '
-                             'Review the dependency errors before retrying; packages may have changed. '
-                             'No automatic recreation or rollback was performed.') from None
-        if result and result.stdout:
-            print(result.stdout.strip())
+        install_python_wheels(venv, wheels)
         # Prerequisite installation changed dpkg state; admission must inspect
         # a fresh plan rather than treating already-installed prerequisites as new.
         with plan.open('w') as stream:

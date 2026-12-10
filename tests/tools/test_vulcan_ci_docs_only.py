@@ -30,6 +30,17 @@ def job_block(name: str) -> str:
 
 
 class VulcanCiDocsOnlyTests(unittest.TestCase):
+    def test_device_privilege_uses_configured_password_secret(self) -> None:
+        password = "${{ secrets.DEVKIT_PASSWORD || secrets.DEVKIT_DEFAULT_PASSWORD_SIMA }}"
+        devkit = yaml.safe_load(job_block("test-devkit-shard"))
+        for name in ("Pre-install devkit storage cleanup", "Install test runtime from Vulcan artifact",
+                     "Install this run's verified Core validation candidate"):
+            step = next(step for step in devkit["steps"] if step.get("name") == name)
+            self.assertEqual(step["env"]["DEVKIT_PASSWORD"], password)
+        hardware = yaml.safe_load(job_block("test-pciehost-hardware"))
+        ssh = next(step for step in hardware["steps"] if step.get("name") == "Provision PCIe card SSH key")
+        self.assertEqual(ssh["env"]["SIMAPCIE_SSH_PASSWORD"], password)
+
     def test_devkit_uses_platform_resolved_runner_group(self) -> None:
         resolver = yaml.safe_load(job_block("resolve-test-runner"))
         self.assertEqual(
@@ -57,14 +68,17 @@ class VulcanCiDocsOnlyTests(unittest.TestCase):
         dependencies = json.loads((ROOT / "deps/manifest.json").read_text())
         self.assertEqual(resolver["with"]["manifest_artifact"], "neat-core-dist")
         self.assertEqual(resolver["with"]["manifest_path"], "scheduler-sdk-policy.json")
-        self.assertNotIn("elxr_version", dependencies)
-        # feature/neat-dataflow selects an explicit develop Scheduler set, not develop's snap: the index
+        # feature/neat-dataflow follows 3.1.0-prep: its firmware is the prep Scheduler set's (scheduler_sdk_policy
+        # validate() requires the two to be equal) and the prep DevKits run it.
+        self.assertEqual(dependencies["platform-version"], "3.1.0")
+        self.assertEqual(dependencies["elxr_version"], "3.1.0_develop_B3120")
+        # feature/neat-dataflow selects an explicit 3.1.0-prep Scheduler set, not prep's snap: the index
         # lists this branch (it lists every GitHub branch) with no Scheduler publication, so snap would
         # fail here instead of falling back (scheduler_dependency.branch_is_unpublished). The pin is the
         # branch's truth; this hunk leaves with the pin. The DevKit firmware is that one set's.
         scheduler = dependencies["scheduler"]
         self.assertEqual(set(scheduler), {"branch", "spec"})
-        self.assertEqual(scheduler["branch"], "develop")
+        self.assertEqual(scheduler["branch"], "3.1.0-prep")
         self.assertRegex(scheduler["spec"], r"^[0-9a-f]{12}$")
         sys.path.insert(0, str(ROOT / "tools/ci"))
         import scheduler_dependency
@@ -73,13 +87,13 @@ class VulcanCiDocsOnlyTests(unittest.TestCase):
             scheduler_dependency.acquire_scheduler(
                 "sima-cli", ROOT, "feature/neat-dataflow", None, "production", output)
         acquire.assert_called_once_with(
-            "sima-cli", "scheduler", "develop", scheduler["spec"], "production", output, package_path="")
-        # LLiMa is pinned the same way (develop's own test asserts only the Scheduler's snap): the
-        # LLiMa build made for the pinned set's Runner, so build.sh never falls back to develop:latest,
+            "sima-cli", "scheduler", "3.1.0-prep", scheduler["spec"], "production", output, package_path="")
+        # LLiMa is pinned the same way (prep's own test asserts only the Scheduler's snap): the
+        # LLiMa build made for the pinned set's Runner, so build.sh never falls back to 3.1.0-prep:latest,
         # whose Runner moves on its own (#1650 stops the build when the two Runners differ).
         llima = dependencies["llima"]
         self.assertEqual(set(llima), {"branch", "spec"})
-        self.assertEqual(llima["branch"], "develop")
+        self.assertEqual(llima["branch"], "3.1.0-prep")
         self.assertRegex(llima["spec"], r"^[0-9a-f]{12}$")
         build_sh = (ROOT / "build.sh").read_text()
         function = re.search(r"^manifest_dependency_spec\(\) \{\n.*?^\}\n", build_sh, re.M | re.S)
@@ -87,7 +101,7 @@ class VulcanCiDocsOnlyTests(unittest.TestCase):
         selected = subprocess.run(
             ["bash", "-c", function.group(0) + 'manifest_dependency_spec llima "$1"', "_",
              str(ROOT / "deps/manifest.json")], capture_output=True, text=True, check=True).stdout
-        self.assertEqual(selected.strip(), "develop:" + llima["spec"])
+        self.assertEqual(selected.strip(), "3.1.0-prep:" + llima["spec"])
         self.assertIn("--output dist/scheduler-sdk-policy.json", (ROOT / "build.sh").read_text())
 
     def test_devkit_guard_requires_actual_selected_firmware_without_fallback(self) -> None:
@@ -225,9 +239,10 @@ class VulcanCiDocsOnlyTests(unittest.TestCase):
                          "&& needs.publish-pciehost-package.result == 'skipped') "
                          "|| (!inputs.validation_only && needs.publish-vulcan-artifacts.result == 'success' "
                          "&& needs.publish-pciehost-package.result == 'success')) }}")
-        self.assertEqual(hardware["runs-on"], ["self-hosted", "Linux", "X64", "pcie", "3.0.0-pcie-test"])
+        self.assertEqual(hardware["runs-on"], ["self-hosted", "Linux", "X64", "pcie", "3.1.0-pcie-test"])
         self.assertEqual(hardware["env"]["SIMAPCIE_CARD_HOST"], "10.0.0.2")
-        self.assertEqual(hardware["env"]["DEVKIT_PASSWORD"], "${{ secrets.DEVKIT_PASSWORD }}")
+        self.assertEqual(hardware["env"]["DEVKIT_PASSWORD"],
+                         "${{ secrets.DEVKIT_PASSWORD || secrets.DEVKIT_DEFAULT_PASSWORD_SIMA }}")
         self.assertEqual(hardware["env"]["SUDO_PASSWORD"], "${{ secrets.PCIEHOST_SUDO_PASSWORD }}")
 
     def test_pcie_hardware_job_retains_complete_qualification_steps(self) -> None:

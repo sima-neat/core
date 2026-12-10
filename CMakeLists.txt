@@ -205,6 +205,11 @@ else()
   endif()
 endif()
 
+# Build-cohort tags use the same package version as tools/compute_version.sh.
+if (SIMANEAT_VERSION MATCHES "^v?([0-9]+\\.[0-9]+\\.[0-9]+)_B([1-9][0-9]*)$")
+  set(SIMANEAT_VERSION "${CMAKE_MATCH_1}+b${CMAKE_MATCH_2}")
+endif()
+
 # Debian package versions do not allow underscores. Keep branch-derived versions
 # installable by normalizing every non-Debian-version character to '-'.
 string(REGEX REPLACE "[^A-Za-z0-9.+~-]" "-" SIMANEAT_VERSION "${SIMANEAT_VERSION}")

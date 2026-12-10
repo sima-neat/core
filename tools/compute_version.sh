@@ -49,6 +49,11 @@ else
   fi
 fi
 
+# Build-cohort tags retain a package-compatible local version suffix.
+if [[ "${version}" =~ ^v?([0-9]+\.[0-9]+\.[0-9]+)_B([1-9][0-9]*)$ ]]; then
+  version="${BASH_REMATCH[1]}+b${BASH_REMATCH[2]}"
+fi
+
 # Normalize: strip leading 'v' and replace unsupported chars.
 if [[ "${version}" =~ ^v[0-9] ]]; then
   version="${version#v}"

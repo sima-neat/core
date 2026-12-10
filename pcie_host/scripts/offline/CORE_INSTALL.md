@@ -1,7 +1,8 @@
 # Offline standalone Neat Core installation
 
-Use this bundle inside the Neat eLxr SDK for Platform 3.0 or on an ARM64 Modalix
-DevKit already provisioned with Platform 3.0 and eLxr 26.04. The installer checks
+Use this bundle inside the Neat eLxr SDK or on an ARM64 Modalix
+DevKit already provisioned with the Platform version recorded in the bundle
+and eLxr 26.04. The installer checks
 the canonical `/etc/sdk-release` or `/etc/buildinfo` against the bundled package
 manifest. It rejects other environments and incompatible Platform versions
 before installation. Publication `metadata.json` is not needed on the target.
@@ -9,7 +10,7 @@ Platform firmware and OS provisioning remain prerequisites.
 The environment must provide Python 3, `unshare`, and `timeout`. Stop applications
 using Neat before upgrading. Allow root access and sufficient free disk space.
 
-**Existing Python environments are preserved by default.** Offline installation preserves existing Python environments and their extra packages and files. Before installing packages, it runs `pip check`. If the environment is already broken, installation stops and reports the environment path and dependency errors. Repair the reported dependencies, using additional wheels when offline, then retry. A dependency check after installation reports any remaining or newly introduced conflicts; package changes are not automatically rolled back.
+**Existing Python environments are preserved by default.** Offline installation preserves existing Python environments and their extra packages and files. It reinstalls the exact bundled PyNeat wheel while retaining compatible installed dependency versions; missing requirements come only from the bundled wheelhouse. Before installing packages, it runs `pip check`. If the environment is already broken, installation stops and reports the environment path and dependency errors. Repair the reported dependencies, using additional wheels when offline, then retry. A dependency check after installation reports any remaining or newly introduced conflicts; package changes are not automatically rolled back.
 
 To discard an environment and install from scratch, explicitly run `./install.sh --recreate-venv` (standalone Core) or `sudo python3 -B install.py --recreate-venv` (PCIe). This removes packages and files in the selected environment without backup. In the SDK, the option applies to the paired DevKit, not SDK host Python. Save required files first. Preflight and verification-only commands never recreate environments.
 

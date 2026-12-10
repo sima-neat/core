@@ -440,8 +440,10 @@ def test_baseline_resolution_pulls_only_digest_and_checks_provenance(tmp_path, r
            ci.baseline_identity(role, ci.baseline_dependencies(baseline_record(), role)))
     digest = config['legacy_card']['digest'] if role == 'card' else 'sha256:'+'b'*64
     local_id = 'sha256:'+'c'*64
+    recipe = (config['legacy_card'].get('recipe_sha256', config['recipe_sha256'])
+              if role == 'card' else config['recipe_sha256'])
     labels = {'ai.sima.offline.'+name: value for name, value in
-              [('inputs', key), ('recipe', config['recipe_sha256']), ('role', role)]}
+              [('inputs', key), ('recipe', recipe), ('role', role)]}
     if fault == 'labels':
         labels['ai.sima.offline.inputs'] = 'd'*64
     info = {'Architecture': 'amd64' if fault == 'architecture' else 'arm64',
@@ -479,7 +481,7 @@ def test_card_image_pin_is_independent_of_packages_under_test(tmp_path):
     (tmp_path/'manifest.json').write_text('{"platform-version":"3.0.0"}')
     info = {'Architecture': 'arm64', 'Id': config['legacy_card']['digest'], 'Config': {'Labels': {
         'ai.sima.offline.inputs': config['legacy_card']['inputs_sha256'],
-        'ai.sima.offline.recipe': config['recipe_sha256'], 'ai.sima.offline.role': 'card'}}}
+        'ai.sima.offline.recipe': config['legacy_card'].get('recipe_sha256', config['recipe_sha256']), 'ai.sima.offline.role': 'card'}}}
     with patch.object(ci.subprocess, 'run') as manifest, \
          patch.object(ci, 'run', side_effect=['', json.dumps([info])]*2) as docker:
         for sha in ('a'*40, 'b'*40):
@@ -491,7 +493,7 @@ def test_card_image_pin_is_independent_of_packages_under_test(tmp_path):
         manifest.assert_not_called()
 
 
-@pytest.mark.parametrize('field,value', [('digest', 'latest'), ('inputs_sha256', 'invalid')])
+@pytest.mark.parametrize('field,value', [('digest', 'latest'), ('inputs_sha256', 'invalid'), ('recipe_sha256', 'invalid')])
 def test_invalid_legacy_card_pin_is_rejected_before_docker(tmp_path, field, value):
     config = ci.baseline_config()
     config['legacy_card'][field] = value
@@ -713,3 +715,33 @@ def test_resource_upload_reuses_existing_full_digest(tmp_path):
          patch.object(ci, 'verify_uploaded') as verify:
         ci.put_resource('bucket', 'bundle-short.tar.gz', path, '')
     verify.assert_called_once_with('bucket', 'bundle-short.tar.gz', ci.assemble.sha(path))
+
+
+def test_build_cohort_tag_binds_the_normalized_package_version():
+    data = {'version': '1.0.0+b3120', 'resources': ['core.deb'],
+            'resources-checksum': {'core.deb': 'd'*64}}
+    ci.metadata_identity(data, SHA, 'v1.0.0_B3120')
+    for ref in ('v1.0.0_B3125', 'develop'):
+        with pytest.raises(ValueError, match='selected CI commit/ref'):
+            ci.metadata_identity(data, SHA, ref)
+
+
+def test_daily_card_requires_exact_qualified_sdk_and_firmware(tmp_path):
+    import json
+    receipt = official_card_fixture(tmp_path)
+    version, sdk = '3.1.0~git202612020244.3e3b68e-3120', '3.1.0_develop_B3120'
+    (tmp_path/'manifest.json').write_text('{"platform-version":"3.1.0"}')
+    (tmp_path/'resolved-deps-manifest.json').write_text(json.dumps({
+        'scheduler': {'buildinfo': {'build_platform': {'sysroot_version': version, 'elxr_version': sdk}}}}))
+    receipt.update(sysroot_version=version, sdk_firmware=sdk, devkit_firmware=sdk)
+    args = SimpleNamespace(bucket='bucket', work=tmp_path)
+    def fetch(bucket, key, path, optional):
+        assert key == f'core/offline-card-baseline-v1-{version}-{sdk}.json'
+        path.write_text(json.dumps(receipt))
+        return True
+    with patch.object(ci, 'download', side_effect=fetch):
+        result = ci.card_baseline(args, ci.baseline_config(), tmp_path)
+        assert result[3]['devkit_firmware'] == sdk
+        receipt['devkit_firmware'] = '3.1.0_develop_B3125'
+        with pytest.raises(ValueError, match='provenance'):
+            ci.card_baseline(args, ci.baseline_config(), tmp_path)

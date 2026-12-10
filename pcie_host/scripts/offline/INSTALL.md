@@ -1,13 +1,13 @@
 # Install the offline Neat PCIe bundle
 
 This installs Neat on an Ubuntu 22.04 or 24.04 host (`amd64` or `arm64`) and
-every attached compatible Platform 3.0 ARM64 card. Select the bundle matching
+every attached compatible Platform 3.x ARM64 card. Select the bundle matching
 the host operating system and architecture. It does not convert firmware or
 install the host driver.
 
 ## Prepare the system
 
-Complete Platform 3.0 conversion and install its compatible host driver first.
+Provision the Platform version recorded in the bundle and install its compatible host driver first.
 The corrected Scheduler producer supports both the official `sima-cli` host
 installer and Debian provisioning. It checks installed Platform header hashes
 and library architecture/exports without requiring Platform DEB registration.

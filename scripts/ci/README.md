@@ -13,7 +13,9 @@ Core does not duplicate Scheduler's firmware declaration in its manifest.
 `prepare_scheduler_sdk.sh` validates the active target firmware and exact
 Palette/base-files versions. Matching target overlays are accepted even when the
 container's original SDK label is older. Official releases reuse the active
-sysroot; daily/pre-release updates remain explicit through `--update-sysroot`.
+sysroot. Daily/pre-release builds also reuse a matching active sysroot, including
+the image-provided sysroot, and still run SDK verification. `--update-sysroot`
+updates daily/pre-release targets only when their exact revision differs.
 Scheduler compares the observed `build_platform` with its own and Runner's build
 records, without downloading platform DEBs. Core records that identity, refreshes
 validation after compilation, and checks the final configured sysroot and target.

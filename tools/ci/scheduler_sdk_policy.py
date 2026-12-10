@@ -20,6 +20,8 @@ def validate(policy, core):
     match = re.fullmatch(r'(\d+\.\d+\.\d+)_(master|develop)_B([1-9][0-9]*)', firmware) if isinstance(firmware, str) else None
     if not match or match[1] != policy.get('platform-version') or match[1] != core.get('platform-version'):
         raise ValueError('Scheduler firmware does not match the Core platform')
+    if core.get('elxr_version') is not None and core['elxr_version'] != firmware:
+        raise ValueError('Scheduler firmware differs from the Core firmware declaration')
     sdk = policy.get('sdk')
     if not isinstance(sdk, dict) or sdk.get('channel') not in ('develop', 'official') or sdk.get('channel') != core.get('sdk', {}).get('channel'):
         raise ValueError('Scheduler SDK channel differs from Core')

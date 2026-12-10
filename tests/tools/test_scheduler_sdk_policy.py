@@ -36,7 +36,7 @@ def receipt(firmware='3.0.0_master_B2372', version='3.0.0~pre2372'):
 def test_inherit_firmware_and_exact_version_without_core_pin(firmware, version):
     selected = receipt(firmware, version)
     assert policy.validate(selected, CORE) == selected
-    assert 'elxr_version' not in json.loads((ROOT / 'deps/manifest.json').read_text())
+    assert 'elxr_version' not in CORE
 
 
 @pytest.mark.parametrize('update', [
@@ -331,3 +331,13 @@ def test_release_scheduler_accepts_matching_llima_without_duplicate_sysroot_pin(
                        'sdk': {'channel': 'develop', 'sysroot-version': '3.0.1'}})
     with pytest.raises(ValueError, match='LLiMa sdk differs'):
         policy.check_llima(selected, tmp_path)
+
+
+def test_current_core_requires_b3120_scheduler():
+    core = json.loads((ROOT / 'deps/manifest.json').read_text())
+    selected = dict(core, **{'sysroot-version': '3.1.0~git202612020244.3e3b68e-3120'})
+    assert policy.validate(selected, core) == selected
+    wrong = dict(selected, elxr_version='3.1.0_develop_B3121',
+                 **{'sysroot-version': '3.1.0~git202612020244.3e3b68e-3121'})
+    with pytest.raises(ValueError, match='Core firmware declaration'):
+        policy.validate(wrong, core)
