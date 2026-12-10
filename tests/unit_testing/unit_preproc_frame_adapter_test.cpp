@@ -46,11 +46,21 @@ void okay(rt::Status result) {
 using Capture = probe::Capture;
 using Owner = probe::Owner;
 using Storage = probe::Storage;
-// Frozen compatibility profiles for the two supported installed cohorts, not a
+// Frozen compatibility profiles for the supported installed cohorts, not a
 // general rule deriving firmware versions from descriptor arity. Expectations
 // are selected before capture, independently of the actual packet under test.
-std::optional<std::uint32_t> expected_preproc_abi(std::span<const std::string_view> fields,
-                                                  rt::KernelVariantPolicy policy) {
+// ABI 9 adds the exact-sampler packet but keeps ABI 8's geometry descriptor and
+// its 336/400/2136-byte layouts, so one profile admits either ABI.
+struct PreprocProfile {
+  std::uint32_t first = 0;
+  std::uint32_t last = 0;
+  bool operator==(const PreprocProfile&) const = default;
+  bool admits(std::uint32_t abi) const {
+    return first <= abi && abi <= last;
+  }
+};
+std::optional<PreprocProfile> expected_preproc_profile(std::span<const std::string_view> fields,
+                                                       rt::KernelVariantPolicy policy) {
   constexpr std::array<std::string_view, 4> legacy{"source_roi", "source_rois", "destination",
                                                    "padding"};
   constexpr std::array<std::string_view, 5> window{"source_roi", "source_rois", "destination",
@@ -58,13 +68,13 @@ std::optional<std::uint32_t> expected_preproc_abi(std::span<const std::string_vi
   if (policy != rt::KernelVariantPolicy::FullRecheck)
     return std::nullopt;
   if (std::equal(fields.begin(), fields.end(), legacy.begin(), legacy.end()))
-    return 7;
+    return PreprocProfile{7, 7};
   if (std::equal(fields.begin(), fields.end(), window.begin(), window.end()))
-    return 8;
+    return PreprocProfile{8, 9};
   return std::nullopt;
 }
-std::uint32_t preproc_wire_abi() {
-  static const auto abi = [] {
+PreprocProfile preproc_wire_profile() {
+  static const auto profile = [] {
     const rt::TensorSpec input{{1, 8, 8, 3}, rt::DType::UInt8};
     const std::array parameters{rt::Parameter{"input_format", "rgb"},
                                 rt::Parameter{"output_format", "rgb"},
@@ -72,27 +82,28 @@ std::uint32_t preproc_wire_abi() {
     const auto checked =
         take(rt::check_kernel({"preproc", rt::Target::EV74, {&input, 1}, {&input, 1}, parameters}));
     const auto capability = take(rt::bind_kernel_variant(checked, "geometry"));
-    const auto profile = expected_preproc_abi(capability.fields(), capability.contract_policy());
-    require(profile.has_value(), "unsupported Preproc compatibility profile");
-    return *profile;
+    const auto expected =
+        expected_preproc_profile(capability.fields(), capability.contract_policy());
+    require(expected.has_value(), "unsupported Preproc compatibility profile");
+    return *expected;
   }();
-  return abi;
+  return profile;
 }
 // Recording only: captures real prepared packets, not EV pixels or firmware.
 std::shared_ptr<Capture> preproc_capture() {
   auto capture = std::make_shared<Capture>();
-  capture->maximum_abi = preproc_wire_abi();
+  capture->maximum_abi = preproc_wire_profile().last;
   return capture;
 }
 void check_packet_envelope(const probe::Packet& packet, std::size_t expected_bytes) {
-  require(expected_bytes >= 312 && packet.abi == preproc_wire_abi() &&
+  require(expected_bytes >= 312 && preproc_wire_profile().admits(packet.abi) &&
               packet.payload.size() == expected_bytes,
           "Preproc packet disagrees with the supported cohort ABI/length");
   const auto u16 = [&](std::size_t offset) {
     return std::to_integer<unsigned>(packet.payload[offset]) |
            (std::to_integer<unsigned>(packet.payload[offset + 1]) << 8);
   };
-  require(u16(4) == preproc_wire_abi() && u16(6) == expected_bytes,
+  require(u16(4) == packet.abi && u16(6) == expected_bytes,
           "encoded Preproc header disagrees with the supported cohort");
   // ABI 7 uses formerly reserved bytes without growing the 336-byte base.
   // These legacy-operation checks author no windows; crop checks are separate.
@@ -107,19 +118,20 @@ void geometry_descriptor_compatibility() {
   window.push_back("resize_window");
   require(lower::supports_preproc_geometry_fields(legacy) &&
               lower::supports_preproc_geometry_fields(window) &&
-              expected_preproc_abi(legacy, full) == 7 && expected_preproc_abi(window, full) == 8,
+              expected_preproc_profile(legacy, full) == PreprocProfile{7, 7} &&
+              expected_preproc_profile(window, full) == PreprocProfile{8, 9},
           "known Preproc descriptor profile rejected");
   require(!lower::supports_preproc_geometry_fields(legacy, true) &&
               lower::supports_preproc_geometry_fields(window, true),
           "crop accepted a descriptor without the resize-window slot");
   for (const auto policy :
        {rt::KernelVariantPolicy::PreserveContract, rt::KernelVariantPolicy::Unavailable})
-    require(!expected_preproc_abi(legacy, policy) && !expected_preproc_abi(window, policy),
+    require(!expected_preproc_profile(legacy, policy) && !expected_preproc_profile(window, policy),
             "unsupported geometry policy accepted by a compatibility profile");
   const auto rejects = [&](const std::vector<std::string_view>& fields) {
     require(!lower::supports_preproc_geometry_fields(fields) &&
                 !lower::supports_preproc_geometry_fields(fields, true) &&
-                !expected_preproc_abi(fields, full),
+                !expected_preproc_profile(fields, full),
             "unknown geometry descriptor was treated as a compatible extension");
   };
   rejects({});
@@ -268,8 +280,8 @@ void cold_generic_preparation() {
               inspection.outputs()[0].shape[0] == 3,
           "cold check lost the materialized ROI output capacity");
   const auto capability = take(rt::bind_kernel_variant(checked->initial_executable(), "geometry"));
-  require(expected_preproc_abi(capability.fields(), capability.contract_policy()) ==
-              preproc_wire_abi(),
+  require(expected_preproc_profile(capability.fields(), capability.contract_policy()) ==
+              preproc_wire_profile(),
           "preproc geometry capability does not describe the canonical update slots");
   const auto facts = inspection.preparation_facts();
   const auto accepted = std::find_if(facts.begin(), facts.end(),
@@ -571,7 +583,7 @@ void contract() {
   tile.layout.tiled.tile_sizes[1] = 8;
   tile.layout.tiled.tile_sizes[2] = 3;
   raw->output_tensors[0] = raw->output_tensors[0].with_geometry(tile);
-  for (std::uint32_t maximum_abi = 4; maximum_abi < preproc_wire_abi(); ++maximum_abi) {
+  for (std::uint32_t maximum_abi = 4; maximum_abi < raw_capture->packet.abi; ++maximum_abi) {
     auto old_firmware = std::make_shared<Capture>();
     old_firmware->maximum_abi = maximum_abi;
     auto old_options = raw_options;
@@ -1542,7 +1554,8 @@ void crop_geometry_dynamic_cache() {
              .executor(0)
              ->submit(*binding.operation, binding.inputs, binding.outputs)
              .wait());
-    require(capture->packet.abi == 8 && capture->packet.payload.size() >= 312,
+    require(capture->packet.abi >= 8 && preproc_wire_profile().admits(capture->packet.abi) &&
+                capture->packet.payload.size() >= 312,
             "Crop did not select the coordinated viewport wire ABI");
     for (std::size_t i = 0; i < expected.size(); ++i) {
       std::uint32_t actual = 0;
