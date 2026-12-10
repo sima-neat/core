@@ -281,7 +281,7 @@ int main(int argc, char** argv) {
           write_file(dir / "two_videos.mp4", iso_file({"vide", "soun", "vide"}));
       const fs::path audio_only = write_file(dir / "audio_only.mp4", iso_file({"soun"}));
       const fs::path not_a_container =
-          write_file(dir / "frames.h264", std::string("\0\0\0\x01\x67 not an mp4", 20));
+          write_file(dir / "frames.h264", std::string("\0\0\0\x01\x67 not an mp4", 16));
       const fs::path missing = dir / "missing.mp4";
 
       // Negative: refused on the option alone, whatever the path.
