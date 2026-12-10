@@ -13,8 +13,10 @@
 #include <cstring>
 #include <iterator>
 #include <limits>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -335,6 +337,51 @@ void apply_link_stream_id(const ExecutionGraphRuntime& runtime, std::size_t edge
   if (sample.stream_label.empty()) {
     sample.stream_label = stream_id;
   }
+}
+
+// A kernel reads a Combine's fields through the positions resolved at graph build, any other
+// Bundle in field order; tensors_from_sample keeps each field's tensor handles and route metadata.
+bool flatten_bundle_into_tensor_set(simaai::neat::Sample& sample,
+                                    const std::optional<CombineKernelInputs>& combine,
+                                    std::string* err) {
+  if (sample.kind != SampleKind::Bundle) {
+    return true;
+  }
+  TensorList tensors;
+  if (combine) {
+    const auto refuse = [&](const std::string& reason) {
+      *err = "EdgeRouter: graphs::Combine output can't feed a kernel Node: " + reason;
+      return false;
+    };
+    const auto& field_for_input = combine->field_for_input;
+    // JoinBundle always emits every field; this guards the positions below.
+    if (sample.fields.size() != field_for_input.size()) {
+      return refuse("expected " + std::to_string(field_for_input.size()) + " fields, got " +
+                    std::to_string(sample.fields.size()));
+    }
+    for (std::size_t input = 0; input < field_for_input.size(); ++input) {
+      const simaai::neat::Sample& field = sample.fields[field_for_input[input]];
+      if (field.kind == SampleKind::Bundle) {
+        return refuse("input '" + combine->names[input] +
+                      "' is a Bundle; join all inputs in one Combine");
+      }
+      TensorList field_tensors =
+          simaai::neat::tensors_from_sample(field, /*require_nonempty=*/false);
+      tensors.insert(tensors.end(), std::make_move_iterator(field_tensors.begin()),
+                     std::make_move_iterator(field_tensors.end()));
+    }
+  } else {
+    tensors = simaai::neat::tensors_from_sample(sample, /*require_nonempty=*/false);
+  }
+  if (tensors.empty()) {
+    return true;
+  }
+  sample.kind = SampleKind::TensorSet;
+  sample.fields.clear();
+  sample.tensors = std::move(tensors);
+  sample.payload_type = PayloadType::Tensor;
+  sample.media_type = "application/vnd.simaai.tensor";
+  return true;
 }
 
 } // namespace
@@ -1112,6 +1159,15 @@ bool EdgeRouter::dispatch_to_target(const DownstreamTarget& target, Sample&& sam
     }
 
     auto& pipe = *runtime_->pipelines[target.index];
+    // Before the lazy build: the segment compiles from, and runs on, the same tensor set.
+    if (std::string flatten_err;
+        pipe.transport.flattens_bundle_input &&
+        !flatten_bundle_into_tensor_set(sample, pipe.seg.combine_kernel_inputs, &flatten_err)) {
+      pipeline_internal::release_realtime_frame_credits(realtime_credits,
+                                                        "pipeline-input-combine-order");
+      request_stop(callbacks, flatten_err);
+      return false;
+    }
     auto& telemetry = pipe.transport.telemetry;
     std::string build_err;
     const auto ensure_start = std::chrono::steady_clock::now();

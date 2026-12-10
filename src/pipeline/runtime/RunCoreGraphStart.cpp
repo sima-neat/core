@@ -377,6 +377,7 @@ void materialize_pipeline_runtimes(const std::shared_ptr<RunCore>& core) {
     sess_opt.verbose.progress = false;
 
     std::vector<std::shared_ptr<simaai::neat::Node>> nodes = seg.nodes;
+    auto input_allocation = seg.stream_options.input_memory_target;
     const bool forwarded_placement =
         forwards_storage(seg) &&
         graph_build_internal::terminal_output_placement(seg.nodes) == OutputPlacement::DSP;
@@ -417,7 +418,9 @@ void materialize_pipeline_runtimes(const std::shared_ptr<RunCore>& core) {
 
     if (seg.boundary.needs_input && !seg.boundary.source_like &&
         !simaai::neat::graph::has_input_appsrc(seg.nodes)) {
-      nodes.insert(nodes.begin(), simaai::neat::nodes::Input(injected_boundary_input_options(seg)));
+      auto ingress = injected_boundary_ingress(seg);
+      nodes.insert(nodes.begin(), simaai::neat::nodes::Input(std::move(ingress.options)));
+      input_allocation = ingress.allocation;
       injected_input = true;
     }
 
@@ -456,6 +459,7 @@ void materialize_pipeline_runtimes(const std::shared_ptr<RunCore>& core) {
     if (const auto found = compatible_producers.find(seg.id); found != compatible_producers.end())
       runtime->seg.stream_options.compatible_output_names = found->second;
     runtime->seg.nodes = runtime->nodes;
+    runtime->seg.stream_options.input_memory_target = input_allocation;
     runtime->seg.route_options = runtime->route_options;
     runtime->seg.run_options = runtime->run_options;
     runtime->seg.materialized_node_attribution =
@@ -464,6 +468,7 @@ void materialize_pipeline_runtimes(const std::shared_ptr<RunCore>& core) {
         seg.boundary.needs_input ||
         (seg.boundary.direct_graph_source && core->graph_options.queue_public_input);
     runtime->transport.has_output = seg.boundary.needs_output;
+    runtime->transport.flattens_bundle_input = segment_reads_one_kernel_tensor_set(runtime->seg);
     if (seg.boundary.direct_graph_source) {
       // A public Input-only fragment is a graph ingress endpoint, not executable
       // GStreamer work.  Keep the runtime node/endpoint mapping so Run::push()

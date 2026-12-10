@@ -17,6 +17,7 @@
 
 #include "pipeline/TensorTypes.h"
 #include "pipeline/TensorCore.h"
+#include "nodes/io/internal/InputMemoryTarget.h"
 #include "pipeline/internal/InputStreamTeardownPolicy.h"
 
 #include <gst/gst.h>
@@ -230,19 +231,23 @@ SampleSpec describe_tensor_spec_or_throw(const simaai::neat::Tensor& input, cons
 SampleSpec derive_tensor_spec_or_throw(const simaai::neat::Tensor& input, const InputOptions& opt,
                                        const char* where);
 simaai::neat::Tensor tensor_from_cv_mat(const cv::Mat& mat, const InputOptions& opt,
-                                        const char* where);
+                                        const char* where,
+                                        pipeline_internal::InputMemoryTarget target =
+                                            pipeline_internal::InputMemoryTarget::Unspecified);
 
 struct InputBufferPoolGuard {
   std::unique_ptr<GstBufferPool, void (*)(GstBufferPool*)> pool{nullptr, +[](GstBufferPool*) {}};
 };
 
 struct ResolvedInputMemoryPolicy {
-  bool use_simaai_memory = true;
-  std::uint64_t target_flag = 0;
+  pipeline_internal::InputMemoryTarget allocation;
   const char* target_source = "heuristic";
 };
 
-ResolvedInputMemoryPolicy resolve_input_memory_policy(const InputOptions& opt);
+ResolvedInputMemoryPolicy
+resolve_input_memory_policy(const InputOptions& opt,
+                            pipeline_internal::InputMemoryTarget target =
+                                pipeline_internal::InputMemoryTarget::Unspecified);
 
 // Driver-backed async stages own submitted work until their GStreamer stop
 // callback reaps it. Their appsrc pipelines must therefore reach NULL instead
@@ -279,8 +284,9 @@ struct SampleTimingOverrides {
 SampleTimingOverrides sample_timing_overrides_from_sample(const Sample& sample);
 
 GstCaps* caps_from_spec(const SampleSpec& spec);
-GstBuffer* allocate_input_buffer(size_t bytes, const InputOptions& opt,
-                                 InputBufferPoolGuard& guard);
+GstBuffer* allocate_input_buffer(size_t bytes, const InputOptions& opt, InputBufferPoolGuard& guard,
+                                 pipeline_internal::InputMemoryTarget target =
+                                     pipeline_internal::InputMemoryTarget::Unspecified);
 int64_t next_input_frame_id();
 bool maybe_add_simaai_meta(GstBuffer* buffer, int64_t frame_id, const InputOptions& opt);
 void maybe_update_simaai_meta_name(GstBuffer* buffer, const std::string& name);
