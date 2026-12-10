@@ -295,6 +295,12 @@ std::size_t compare_seeds(
 int main(int argc, char** argv) {
   gst_init(&argc, &argv);
   try {
+    // The seed rows write GstSimaMeta onto a plain buffer (compare_seeds). In a pipeline the SiMa
+    // plugins register that custom meta; this process loads none, so it registers it itself.
+    const gchar* tags[] = {nullptr};
+    if (!gst_meta_get_info("GstSimaMeta"))
+      require(gst_meta_register_custom("GstSimaMeta", tags, nullptr, nullptr, nullptr),
+              "GstSimaMeta registration failed");
     using simaai::neat::ResizeMode;
     const double inf = std::numeric_limits<double>::infinity();
     const std::vector<Facts> cases{
