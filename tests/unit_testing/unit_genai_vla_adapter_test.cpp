@@ -16,9 +16,14 @@
 
 #include <opencv2/core.hpp>
 
+#include <fcntl.h>
+#include <unistd.h>
+
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -408,6 +413,58 @@ void camera_path_checks(const fs::path& root) {
   engine.camera_inputs.clear();
   engine.recipe.clear();
 }
+
+// What a load writes to stderr.
+std::string load_stderr(const fs::path& root) {
+  const auto path = root / "load_stderr.txt";
+  std::fflush(stderr);
+  const int saved = ::dup(STDERR_FILENO);
+  const int file = ::open(path.c_str(), O_CREAT | O_TRUNC | O_WRONLY, 0600);
+  require(saved >= 0 && file >= 0, "cannot redirect stderr");
+  ::dup2(file, STDERR_FILENO);
+  ::close(file);
+  try {
+    VisionLanguageActionModel model(root);
+  } catch (const std::exception&) {
+    // A lowerable recipe fails to load on this host after the line is written.
+  }
+  std::fflush(stderr);
+  ::dup2(saved, STDERR_FILENO);
+  ::close(saved);
+  std::ifstream in(path);
+  return std::string(std::istreambuf_iterator<char>(in), {});
+}
+
+// The load line says where the camera frames go when the planner topic is set in the
+// environment, also for the first model a process loads (no Run has started yet).
+void load_line_checks(const fs::path& root) {
+  auto& engine = fake_llima::engine();
+  engine.camera_inputs = {camera_input(480, 640)};
+  auto area = bilinear_step();
+  area.sampler = simaai::llima::CameraStep::Sampler::AreaOpenCv;
+  area.output = simaai::llima::CameraStep::Output::UInt8;
+  auto unstated = area;
+  unstated.patches = simaai::llima::CameraStep::Patches{16, 2, 2};
+
+  ::setenv("SIMA_NEAT_VERBOSE_TOPICS", "planner", 1);
+  engine.recipe = {area, unstated};
+  auto out = load_stderr(root);
+  require(out.find("[INFO] ") != std::string::npos &&
+              out.find("camera frames go to the engine's own transform") != std::string::npos,
+          "the planner topic must show the engine-transform load line: " + out);
+  engine.recipe = {bilinear_step()};
+  out = load_stderr(root);
+  require(out.find("[INFO] ") != std::string::npos &&
+              out.find("cameras run the Preproc kernel on the EV74") != std::string::npos,
+          "the planner topic must show the EV74 load line: " + out);
+  ::unsetenv("SIMA_NEAT_VERBOSE_TOPICS");
+  out = load_stderr(root);
+  require(out.find("Preproc kernel") == std::string::npos,
+          "without the planner topic the load line stays quiet: " + out);
+
+  engine.camera_inputs.clear();
+  engine.recipe.clear();
+}
 } // namespace
 
 RUN_TEST("unit_genai_vla_adapter_test", ([] {
@@ -426,6 +483,7 @@ RUN_TEST("unit_genai_vla_adapter_test", ([] {
              }
            } cleanup{root};
 
+           load_line_checks(root); // First: no Run holds a verbosity lease yet.
            auto model = std::make_shared<VisionLanguageActionModel>(root);
            require(model->model_id() == root.filename().string(), "model_id mismatch");
            model_run_checks(*model);

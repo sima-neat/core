@@ -195,8 +195,11 @@ struct CameraPreproc {
   Tensor buffer;
 };
 
-// Load-time choices are planner messages, shown when the planner topic is enabled.
+// Load-time choices are planner messages, shown when the planner topic is enabled. The topics
+// set in the environment count only while a runtime verbosity lease is held; the constructor
+// runs before any Run holds one, so the message takes its own.
 void planner_message(const std::string& message) {
+  const auto verbosity = pipeline_internal::ux::acquire_runtime_verbosity(VerboseOptions::quiet());
   if (pipeline_internal::ux::should_emit_topic_for_current_context(
           pipeline_internal::ux::VerboseTopic::Planner))
     std::fprintf(stderr, "[INFO] %s\n", message.c_str());
