@@ -229,6 +229,9 @@ open_dataflow_camera(const DataflowCameraConfig& camera,
 // pull that finds the end (dataflow_camera_end).
 struct DataflowCameraEnd {
   std::string label; ///< the source's label (dataflow_camera_source_label): no URL
+  std::uint32_t reconnect_interval_ms = 0; ///< DataflowCameraConfig's: the warning's "every N s"
+  /// When the outage in progress began (its Reconnecting): the source's thread only.
+  std::chrono::steady_clock::time_point outage_since{};
   std::mutex mu;
   bool disconnected = false; ///< a Disconnected came: the source ended for its camera's reason
   simaai::dataflow::media::Fault why = simaai::dataflow::media::Fault::None;
@@ -237,8 +240,12 @@ struct DataflowCameraEnd {
 };
 
 // The source's on_event: each event pushed as {end->label, its SourceStatus} into `events`
-// (Run::poll_source_event; none: not pushed), a Disconnected recorded in `end` first. It only
-// copies the label and takes two short locks, on the source's thread.
+// (Run::poll_source_event; none: not pushed), a Disconnected recorded in `end` first. It copies
+// the label, takes two short locks and writes one warning line to stderr per event, on the source's
+// thread (GStreamer's path writes none; these are the only lines of an outage, label only):
+//   Reconnecting (once per outage)  [WARN] camera '<label>' does not answer (<reason>); retrying every N s
+//   Recovered                       [WARN] camera '<label>' is back after N s
+//   Disconnected                    [WARN] camera '<label>' is disconnected (<reason>)
 std::function<void(const simaai::dataflow::media::RtspSource::Event&)>
 dataflow_camera_on_event(std::shared_ptr<pipeline_internal::SourceEvents> events,
                          std::shared_ptr<DataflowCameraEnd> end);

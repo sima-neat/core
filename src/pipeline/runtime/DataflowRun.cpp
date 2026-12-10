@@ -268,6 +268,7 @@ public:
       std::vector<std::function<void(const df::media::RtspSource::Event&)>> on_events;
       for (const auto& component : config_.cameras) {
         auto end = std::make_shared<DataflowCameraEnd>();
+        end->reconnect_interval_ms = component->chains.front().reconnect_interval_ms;
         if (plan) {
           end->label = dataflow_camera_source_label(*plan, component->chains.front().source_vertex);
         }

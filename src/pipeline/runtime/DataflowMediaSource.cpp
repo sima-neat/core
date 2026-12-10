@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <cstring>
 #include <initializer_list>
 #include <string>
@@ -583,13 +584,26 @@ dataflow_camera_on_event(std::shared_ptr<pipeline_internal::SourceEvents> events
                          std::shared_ptr<DataflowCameraEnd> end) {
   return [events = std::move(events), end = std::move(end)](const media::RtspSource::Event& e) {
     SourceStatus status = SourceStatus::Reconnecting;
+    const char* reason = e.why && e.why->message && *e.why->message ? e.why->message
+                                                                     : "the connection was lost";
     switch (e.kind) {
     case media::RtspSource::Event::Kind::Reconnecting:
+      // The source sends it once per outage, before its first attempt.
+      end->outage_since = std::chrono::steady_clock::now();
+      std::fprintf(stderr, "[WARN] camera '%s' does not answer (%s); retrying every %u s\n",
+                   end->label.c_str(), reason, (end->reconnect_interval_ms + 999U) / 1000U);
       break;
-    case media::RtspSource::Event::Kind::Recovered:
+    case media::RtspSource::Event::Kind::Recovered: {
       status = SourceStatus::Recovered;
+      const auto down = std::chrono::duration_cast<std::chrono::seconds>(
+          std::chrono::steady_clock::now() - end->outage_since);
+      std::fprintf(stderr, "[WARN] camera '%s' is back after %lld s\n", end->label.c_str(),
+                   static_cast<long long>(down.count()));
       break;
+    }
     case media::RtspSource::Event::Kind::Disconnected: {
+      std::fprintf(stderr, "[WARN] camera '%s' is disconnected (%s)\n", end->label.c_str(),
+                   reason);
       // Recorded before the event is queued, and both before the source finishes its port: a pull
       // that finds the end reads why, and the application finds the event first.
       std::lock_guard<std::mutex> lock(end->mu);
