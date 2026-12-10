@@ -11,8 +11,10 @@
 //   rejected     credentials refused twice (401, then 401 to the Authorization): io.open
 //   missing      the camera asks for credentials the URL does not give: io.open
 //   no H.264     the SDP has no H.264 video: codec.invalid_h264_stream
-//   opened       a camera that plays: the session's description; the options' stated size against
-//   it pull errors  what a camera Run's pull returns for each runtime Error it can meet
+//   opened       a camera set up (open ends at SETUP; PLAY comes when a Session starts it): the
+//                session's description; the options' stated size against it; released unplayed,
+//                the session is torn down without a PLAY
+//   pull errors  what a camera Run's pull returns for each runtime Error it can meet
 //                (dataflow_camera_pull_failure): a silent camera (the runtime's code for it is
 //                Timeout, as a pull's deadline is) and a lost one are io.rtsp_connection_failed, a
 //                stream without a keyframe codec.invalid_h264_stream, the pull's own deadline
@@ -55,9 +57,12 @@
 #include <unistd.h>
 
 #include <chrono>
+#include <functional>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -92,9 +97,17 @@ std::vector<t::ScriptStep> handshake(const std::string& sdp) {
        reply("200 OK",
              "Transport: RTP/AVP/TCP;unicast;interleaved=0-1\r\nSession: s1;timeout=60\r\n"),
        "", false, ""},
-      {"PLAY", reply("200 OK", "Session: s1\r\n"), "", false, ""},
   };
-  s.back().stream = [](t::ScriptStream& stream) { stream.hold(); };
+  return s;
+}
+
+// The handshake and the PLAY that a started Session sends (the runtime's start in two steps: open
+// ends at SETUP, the source plays when its Session starts); `stream` runs once PLAY is answered.
+std::vector<t::ScriptStep> played(const std::string& sdp,
+                                  std::function<void(t::ScriptStream&)> stream) {
+  std::vector<t::ScriptStep> s = handshake(sdp);
+  s.push_back({"PLAY", reply("200 OK", "Session: s1\r\n"), "", false, ""});
+  s.back().stream = std::move(stream);
   return s;
 }
 
@@ -223,8 +236,9 @@ RUN_TEST(
       {
         t::ScriptServer server(handshake(kSdp));
         const runtime::DataflowCameraConfig config = camera(server.url("/cam"), 640, 360);
-        const auto session = runtime::open_dataflow_camera(config, in(std::chrono::seconds(10)));
-        const auto& d = session.description();
+        std::optional<simaai::dataflow::media::RtspSession> session(
+            runtime::open_dataflow_camera(config, in(std::chrono::seconds(10))));
+        const auto d = session->description();
         require(d.width > 0 && d.height > 0 && d.coded_width >= d.width &&
                     d.coded_height >= d.height && d.max_unit_bytes > 0,
                 "opened: the camera's description");
@@ -245,6 +259,18 @@ RUN_TEST(
                 camera(server.url("/cam"), static_cast<int>(d.width), static_cast<int>(d.height)),
                 d.width, d.height),
             "opened: the camera's own size, stated");
+        // A session set up and never played (no Session started it): released, it is torn down
+        // without a PLAY (the server's script ends at SETUP; a PLAY would be answered unasked).
+        session.reset();
+        std::vector<std::string> seen = server.requests();
+        for (int i = 0; i < 100 && (seen.empty() || seen.back().rfind("TEARDOWN", 0) != 0); ++i) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(10));
+          seen = server.requests();
+        }
+        require(server.errors().empty() && seen.size() == 4U &&
+                    seen.back().rfind("TEARDOWN", 0) == 0,
+                "opened: released unplayed, the last of " + std::to_string(seen.size()) +
+                    " requests is TEARDOWN, no PLAY");
         std::cout << "[OK] opened: " << d.width << "x" << d.height << ", coded " << d.coded_width
                   << "x" << d.coded_height << "\n";
       }
@@ -395,9 +421,8 @@ RUN_TEST(
         namespace rt = simaai::dataflow;
         namespace m = simaai::dataflow::media;
         // The camera plays (the SDP gives its SPS), then the server closes the connection.
-        std::vector<t::ScriptStep> steps = handshake(kSdp);
-        steps.back().stream = [](t::ScriptStream& stream) { stream.close(); };
-        t::ScriptServer server(steps);
+        t::ScriptServer server(
+            played(kSdp, [](t::ScriptStream& stream) { stream.close(); }));
         const std::string url = server.url("/cam", userinfo());
         // The label as a Run gets it: from the plan the exports draw, redacted.
         runtime::ExecutionGraphPlan plan;
