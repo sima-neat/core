@@ -429,7 +429,7 @@ int main(int argc, char** argv) {
           slot(base[kLatentInput], 0), kVocoderInput, simaai::neat::TensorMemory::DSP);
       check_rejected("a batch-1 noisy latent", bad,
                      "input 'noisy_latent': ingress[0] does not match canonical logical_shape "
-                     "[2,1,192,144], got [");
+                     "[2,1,192,144], got [1,1,192,144]");
     }
     {
       simaai::neat::TensorList bad = to_tensors(base);

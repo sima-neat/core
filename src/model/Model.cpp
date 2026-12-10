@@ -3460,9 +3460,10 @@ public:
     // The user-facing Preproc source contract, not the MLA resize output, owns
     // these limits. Check every member before the caller converts even the first.
     for (std::size_t i = 0; i < inputs.size(); ++i) {
-      validate_public_input(inputs[i], source_options_.at(i), InputStreamOptions{}, where);
-      validate_branch_geometry(describe_mat_geometry_or_throw(inputs[i], source_options_[i], where),
-                               i, where);
+      const std::string at = input_where(where, i);
+      validate_public_input(inputs[i], source_options_.at(i), InputStreamOptions{}, at.c_str());
+      validate_branch_geometry(
+          describe_mat_geometry_or_throw(inputs[i], source_options_[i], at.c_str()), i, at.c_str());
     }
   }
 
@@ -3692,11 +3693,18 @@ private:
                           : tensor_compat_dims_from_shape(geometry.shape, geometry.layout);
     if ((expected.width > 0 && dims.width != expected.width) ||
         (expected.height > 0 && dims.height != expected.height) ||
-        (expected.depth > 0 && dims.depth != expected.depth))
+        (expected.depth > 0 && dims.depth != expected.depth)) {
+      auto whd = [](auto w, auto h, auto d) {
+        return "width=" + std::to_string(w) + " height=" + std::to_string(h) +
+               " depth=" + std::to_string(d);
+      };
       throw_model_error(error_codes::kInputShape,
                         std::string(where) + ": ingress[" + std::to_string(i) +
-                            "] shape does not match the declared logical input",
+                            "] shape does not match the declared logical input: expected " +
+                            whd(expected.width, expected.height, expected.depth) + ", got " +
+                            whd(dims.width, dims.height, dims.depth),
                         "Pass inputs with their declared shapes before branch preprocessing.");
+    }
   }
 
   bool uses_direct_tensor_set_route() const {
