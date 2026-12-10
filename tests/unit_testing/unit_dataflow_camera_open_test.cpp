@@ -25,8 +25,9 @@
 //                turns it off, an interval the program sets is develop's (silence = interval)
 //   build table  what the build does after a failed first attempt (dataflow_camera_build_next,
 //                ADDENDUM-2 9.3): refused (Connect) Retry; 404 FailBuild by default, Retry with an
-//                explicit interval; 401, no H.264 media, transport, no keyframe FailBuild. K3: both
-//                throw today's error (the rows above); K4 turns Retry into the pending camera
+//                explicit interval; 401, no H.264 media, transport, no keyframe, a format not
+//                carried, no parameter sets FailBuild. K3: both throw today's error (the rows
+//                above); K4 turns Retry into the pending camera
 //   source label the label of a camera's events and of its loss, per source: the plan's first
 //                label for one segment; else the segment or fused branch that holds that source
 //   lost camera  a camera that plays, then its connection closes (attempts 0: no reconnect): its
@@ -423,7 +424,7 @@ RUN_TEST(
              "the source was lost)"},
             {"no keyframe", m::make_fault_error(m::Fault::NoKeyframe, rt::Phase::Process),
              PullStatus::Error, error_codes::kInvalidH264Stream,
-             "Run::pull: RTSP: no H.264 keyframe arrived from the source in time"},
+             "Run::pull: RTSP: no keyframe arrived from the source in time"},
             {"the pull's deadline",
              rt::make_error(rt::ErrorCode::Timeout, rt::Phase::Process, "Fetch: deadline passed"),
              PullStatus::Timeout, "", ""},
@@ -526,7 +527,10 @@ RUN_TEST(
               Row{"401", m::Fault::Unauthorized, m::Next::FailBuild, m::Next::FailBuild},
               Row{"no H.264", m::Fault::NoMedia, m::Next::FailBuild, m::Next::FailBuild},
               Row{"transport", m::Fault::Transport, m::Next::FailBuild, m::Next::FailBuild},
-              Row{"no keyframe", m::Fault::NoKeyframe, m::Next::FailBuild, m::Next::FailBuild}}) {
+              Row{"no keyframe", m::Fault::NoKeyframe, m::Next::FailBuild, m::Next::FailBuild},
+              Row{"format", m::Fault::FormatNotCarried, m::Next::FailBuild, m::Next::FailBuild},
+              Row{"no parameter sets", m::Fault::ParameterSetsUnread, m::Next::FailBuild,
+                  m::Next::FailBuild}}) {
           const simaai::dataflow::Error error =
               m::make_fault_error(row.fault, simaai::dataflow::Phase::Prepare);
           config.reconnect_explicit = false;
