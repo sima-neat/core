@@ -343,12 +343,15 @@ void camera_chain_error_checks() {
 void camera_path_checks(const fs::path& root) {
   auto& engine = fake_llima::engine();
 
-  // A recipe with a step this release cannot lower keeps frames going to the engine.
+  // A recipe with a step this release cannot lower (a UInt8 patch table) keeps frames going to
+  // the engine.
   engine.camera_inputs = {camera_input(480, 640)};
   auto area = bilinear_step();
   area.sampler = simaai::llima::CameraStep::Sampler::AreaOpenCv;
   area.output = simaai::llima::CameraStep::Output::UInt8;
-  engine.recipe = {area, bilinear_step()};
+  auto unstated = area;
+  unstated.patches = simaai::llima::CameraStep::Patches{16, 2, 2};
+  engine.recipe = {area, unstated};
   engine.recipe_calls.clear();
   {
     VisionLanguageActionModel model(root);
@@ -385,6 +388,21 @@ void camera_path_checks(const fs::path& root) {
     require(what.rfind("Camera observation.images.wrist: ", 0) == 0 &&
                 what.find("simaai-kernels-firmware") == std::string::npos,
             "a failure that is not the firmware's keeps its own message: " + what);
+  }
+
+  // GR00T's form, two UInt8 area steps and a patch-ordered bicubic step, also goes to the EV74.
+  engine.camera_inputs = {camera_input(480, 640)};
+  auto bicubic = bilinear_step();
+  bicubic.sampler = simaai::llima::CameraStep::Sampler::BicubicAntialiasedQ15;
+  bicubic.patches = simaai::llima::CameraStep::Patches{16, 2, 2};
+  engine.recipe = {area, area, bicubic};
+  try {
+    VisionLanguageActionModel model(root);
+    throw std::runtime_error("loading must fail without the EV74");
+  } catch (const std::runtime_error& e) {
+    const std::string what = e.what();
+    require(what.rfind("Camera observation.images.wrist: ", 0) == 0,
+            "a three-step patch recipe must prepare the EV74 at load: " + what);
   }
 
   engine.camera_inputs.clear();
