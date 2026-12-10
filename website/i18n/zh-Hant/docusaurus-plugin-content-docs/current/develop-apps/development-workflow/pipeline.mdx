@@ -1331,7 +1331,7 @@ except pyneat.NeatError as error:
 
 請用 `set_name()` 為每個來源圖命名。在 Python 中，`run.pull_status("frame7", 200)` 會傳回 `(status, sample, error)`。`Timeout` 表示這次等候期間沒有收到影格。若狀態為 `Closed` 且 `error.code == "io.rtsp_connection_failed"`，`error.source` 會指出斷線的攝影機。
 
-兩種 RTSP 輸入選項都支援 `reconnect_interval_sec = 5`，表示連續五秒未收到媒體資料後嘗試重新連線。預設值為零，確認斷線時只會關閉該來源。`reconnect_attempts` 限制每次斷線的重試次數（預設值 `-1` 表示不限次數）。若間隔大於零且次數為零，等候媒體資料逾時就會關閉來源。
+兩種 RTSP 輸入選項都支援 `reconnect_interval_sec = 5`，表示連續五秒未收到媒體資料後嘗試重新連線。預設值為零，表示採用後端的預設行為。在 GStreamer 後端上不會自動重新連線，確認斷線時只會關閉該來源。在 Dataflow 後端上，會每五秒重新連線遺失的攝影機，連續 20 秒未收到媒體資料的攝影機即視為遺失。`reconnect_attempts` 限制每次斷線的重試次數（預設值 `-1` 表示不限次數）。若間隔大於零且次數為零，等候媒體資料逾時就會關閉來源。在預設間隔下將次數設為零，兩種後端都會關閉重新連線。
 
 若串流結束時未回報傳輸錯誤，且協商後的播放範圍包含結束時間（`npt-stop`），Core 會正常關閉串流。對於未告知結束時間的串流，包含錄影回放，Core 會依上述斷線規則處理。
 

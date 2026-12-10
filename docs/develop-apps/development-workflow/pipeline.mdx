@@ -1346,7 +1346,7 @@ Fix correctness first. Then make it fast. Then prove which one you measured.
 
 Name each source graph with `set_name()`. In Python, `run.pull_status("frame7", 200)` returns `(status, sample, error)`. `Timeout` means no frame arrived during that pull. `Closed` with `error.code == "io.rtsp_connection_failed"` identifies the lost camera in `error.source`.
 
-On either RTSP input options object, set `reconnect_interval_sec = 5` to retry after five seconds without media. The default is zero, so a confirmed disconnect closes only that source. `reconnect_attempts` limits retries per outage (default `-1`, unlimited). With a positive interval and zero attempts, inactivity closes the source immediately at the deadline.
+On either RTSP input options object, set `reconnect_interval_sec = 5` to retry after five seconds without media. The default is zero: the backend's default. On the GStreamer backend that means no automatic reconnect, so a confirmed disconnect closes only that source. On the Dataflow backend a lost camera is retried every five seconds, and a camera without media for 20 seconds counts as lost. `reconnect_attempts` limits retries per outage (default `-1`, unlimited). With a positive interval and zero attempts, inactivity closes the source immediately at the deadline. Zero attempts with the default interval turns reconnect off on both backends.
 
 If a stream ends without a reported transport failure, Core closes it normally when the negotiated playback range has an end time (`npt-stop`). For streams without a negotiated end time, including recordings, Core follows the disconnect policy above.
 
