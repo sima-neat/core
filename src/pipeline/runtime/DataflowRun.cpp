@@ -1142,17 +1142,18 @@ private:
     polls_.fetch_add(1, std::memory_order_relaxed);
     if (stopped_.load(std::memory_order_acquire)) {
       const PullStatus status = closed(o, where(), err);
-      if (status == PullStatus::Closed && err &&
-          camera_ended_[camera_of_[o].camera].load(std::memory_order_acquire)) {
+      const std::size_t k = camera_of_[o].camera;
+      if (status == PullStatus::Closed && camera_ended_[k].load(std::memory_order_acquire)) {
         // A pull after its camera's end: that end's answer again, from its own component's end
         // record, as GStreamer's Run gives it. An Output of a camera that had not ended says what
         // a pull of a stopped Run says.
-        const std::size_t k = camera_of_[o].camera;
         PullError answer;
-        if (dataflow_camera_end(*camera_ends_[k], cameras_[k]->frame.width,
-                                cameras_[k]->frame.height, where(), answer) == PullStatus::Closed) {
+        const PullStatus end = dataflow_camera_end(*camera_ends_[k], cameras_[k]->frame.width,
+                                                   cameras_[k]->frame.height, where(), answer);
+        if (err) {
           *err = std::move(answer);
         }
+        return end;
       }
       return status;
     }
@@ -1184,6 +1185,13 @@ private:
         PullError answer;
         if (dataflow_camera_end(*camera_ends_[k], camera.frame.width, camera.frame.height, where(),
                                 answer) == PullStatus::Error) {
+          // A camera back at another size has ended too: among several, it counts toward the
+          // Run's own stop (a lone camera's Run gives the error and stays, as before).
+          if (cameras_.size() > 1U && !camera_ended_[k].exchange(true, std::memory_order_acq_rel) &&
+              cameras_ended_.fetch_add(1U, std::memory_order_acq_rel) + 1U == cameras_.size() &&
+              !stopped_.load(std::memory_order_acquire)) {
+            core_.stop();
+          }
           if (err) {
             *err = answer;
           }
