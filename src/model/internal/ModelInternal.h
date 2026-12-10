@@ -87,6 +87,8 @@ struct ModelAccess {
   static std::string source_path(const Model& model);
   static Run& run(Model::Runner& runner);
   static const Run& run(const Model::Runner& runner);
+  // Refuse a TensorList whose size differs from the Runner's ingress count.
+  static void check_tensor_count(Model::Runner& runner);
   static Model::Runner build_benchmark_runner(Model& model, const TensorList& inputs,
                                               const RunOptions& run_options,
                                               const Model::Options& model_options);
