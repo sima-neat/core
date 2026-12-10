@@ -46,12 +46,20 @@ const Stamp& Tensor::stamp() const noexcept {
   return envelope ? envelope->stamp : default_stamp();
 }
 
+TensorMetadata Tensor::metadata() const {
+  if (!envelope) {
+    return {};
+  }
+  return TensorMetadata{envelope->stamp, envelope->media};
+}
+
 Tensor Tensor::with_stamp(Stamp value) const {
   auto next = std::make_shared<TensorEnvelope>();
   next->stamp = std::move(value);
   if (envelope) {
     next->fields = envelope->fields;
     next->names = envelope->names;
+    next->media = envelope->media;
   }
   Tensor out = *this;
   out.envelope = std::move(next);

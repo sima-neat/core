@@ -229,6 +229,23 @@ def test_stamp_and_time_point_are_frozen_values():
   assert "stream_name='cam-a'" in repr(p) and "frame_id=7" in repr(p)
 
 
+def test_tensor_metadata_is_a_frozen_value():
+  leaf = _floats([1, 2])
+  md = leaf.metadata
+  assert isinstance(md, pn.TensorMetadata)
+  assert md.stamp == pn.Stamp() and md.media is None
+  with pytest.raises(AttributeError):
+    md.media = None
+  with pytest.raises(AttributeError):
+    md.stamp = pn.Stamp()
+  stamped = leaf.with_stamp(pn.Stamp(frame_id=4, stream_name="s"))
+  assert stamped.metadata.stamp == stamped.stamp and stamped.metadata.media is None
+  assert stamped.clone().metadata.stamp == pn.Stamp()
+  assert all(hasattr(pn.TensorMetadata.Media, f) for f in (
+      "pts_ns", "dts_ns", "duration_ns", "wall_ns", "codec", "keyframe", "after_loss",
+      "concealed", "lost", "coded_width", "coded_height", "crop_left", "crop_top", "decode_ns"))
+
+
 def test_tensor_records_without_a_run():
   a = _floats([1, 2])
   b = _floats([10, 20, 30])

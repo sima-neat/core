@@ -2274,6 +2274,33 @@ NB_MODULE(_pyneat_core, m) {
                ", version=" + std::to_string(s.version) + ")";
       });
 
+  // Tensor.metadata: a frozen value (read-only fields, no constructor), as Stamp.
+  nb::class_<simaai::neat::TensorMetadata> tensor_metadata(
+      m, "TensorMetadata",
+      "What a Tensor carries besides its numbers (Tensor.metadata): its Stamp and, from a media "
+      "stream on the Dataflow backend, the media facts (None otherwise; always None on the "
+      "GStreamer backend). The time to fuse sensors on is stamp.source_time.");
+  using TensorMedia = simaai::neat::TensorMetadata::Media;
+  nb::class_<TensorMedia>(tensor_metadata, "Media",
+                          "The media facts of a Tensor from a media stream: times on the "
+                          "stream's own clock (-1: unknown), codec, keyframe, loss, decoder.")
+      .def_ro("pts_ns", &TensorMedia::pts_ns)
+      .def_ro("dts_ns", &TensorMedia::dts_ns)
+      .def_ro("duration_ns", &TensorMedia::duration_ns)
+      .def_ro("wall_ns", &TensorMedia::wall_ns)
+      .def_ro("codec", &TensorMedia::codec)
+      .def_ro("keyframe", &TensorMedia::keyframe)
+      .def_ro("after_loss", &TensorMedia::after_loss)
+      .def_ro("concealed", &TensorMedia::concealed)
+      .def_ro("lost", &TensorMedia::lost)
+      .def_ro("coded_width", &TensorMedia::coded_width)
+      .def_ro("coded_height", &TensorMedia::coded_height)
+      .def_ro("crop_left", &TensorMedia::crop_left)
+      .def_ro("crop_top", &TensorMedia::crop_top)
+      .def_ro("decode_ns", &TensorMedia::decode_ns);
+  tensor_metadata.def_ro("stamp", &simaai::neat::TensorMetadata::stamp)
+      .def_ro("media", &simaai::neat::TensorMetadata::media);
+
   nb::class_<simaai::neat::Tensor>(m, "Tensor")
       .def(nb::init<>())
       .def_rw("dtype", &simaai::neat::Tensor::dtype)
@@ -2294,6 +2321,11 @@ NB_MODULE(_pyneat_core, m) {
           "The context this Tensor carries (a frozen Stamp): filled on the Tensors of "
           "Run.pull_result and on_output; the default Stamp on a Tensor that never went through a "
           "Run.")
+      .def_prop_ro(
+          "metadata", [](const simaai::neat::Tensor& t) { return t.metadata(); },
+          "What this Tensor carries besides its numbers (a frozen TensorMetadata): its stamp and, "
+          "on the Dataflow backend, the media facts of the stream it came from (media is None "
+          "otherwise). clone() makes new data with the default metadata.")
       .def("with_stamp", &simaai::neat::Tensor::with_stamp, "stamp"_a,
            "A copy of this Tensor carrying `stamp` (a record keeps its fields). A push reads its "
            "stream_name, frame_id, source_time and flags.")

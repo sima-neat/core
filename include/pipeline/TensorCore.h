@@ -718,6 +718,45 @@ struct Stamp {
   std::uint16_t version = kVersion;    ///< `kVersion` of the producer.
 };
 
+/**
+ * @brief What a Tensor carries besides its numbers: its Stamp and, from a media stream, the media
+ * facts (`Tensor::metadata`).
+ *
+ * Copied out on request. A Tensor that never went through a Run gives the default value. On the
+ * GStreamer backend a pulled Tensor gives its stamp (as `Tensor::stamp`) and an empty `media`. The
+ * time to fuse sensors on is `stamp.source_time` (its ClockId names the clock); `media` holds what
+ * only a media stream has, on the stream's own clock.
+ * @see Tensor::metadata
+ * @ingroup tensors
+ */
+struct TensorMetadata {
+  /// Which stream, which publication, which frame, when: the same Stamp as `Tensor::stamp()`.
+  Stamp stamp;
+
+  /// For a Tensor that came from a media stream (on the Dataflow backend): a camera's frame, or a
+  /// model's output computed from one. A field the runtime does not know reads "unknown".
+  struct Media {
+    std::int64_t pts_ns = -1;      ///< Presentation time on the stream's clock; -1: unknown.
+    std::int64_t dts_ns = -1;      ///< Decode time on the stream's clock; -1: unknown.
+    std::int64_t duration_ns = -1; ///< The frame's duration; -1: unknown.
+    std::int64_t wall_ns = 0;      ///< The sender's wall clock (ns since 1970); 0: unknown.
+    EncodedSpec::Codec codec = EncodedSpec::Codec::UNKNOWN; ///< The stream's codec.
+    bool keyframe = false;   ///< Decodable on its own (an encoded unit), or decoded from one.
+    bool after_loss = false; ///< The first one after data was lost or dropped.
+    bool concealed = false;  ///< The decoder concealed an error in this picture.
+    std::int64_t lost =
+        -1;               ///< Units or packets lost or dropped since the previous one; -1: unknown.
+    int coded_width = 0;  ///< The decoder's picture width; 0: unknown.
+    int coded_height = 0; ///< The decoder's picture height; 0: unknown.
+    int crop_left = 0;    ///< Where the visible frame starts in the decoder's picture.
+    int crop_top = 0;     ///< Where the visible frame starts in the decoder's picture.
+    std::int64_t decode_ns =
+        -1; ///< From the unit's push into the decoder to its picture; -1: not measured.
+  };
+  /// Empty: the Tensor is not from a media stream (always, on the GStreamer backend).
+  std::optional<Media> media;
+};
+
 /// Position of a field in a record Tensor (`Tensor::operator[](FieldId)`): `FieldId{0}` is the
 /// first field.
 struct FieldId {
@@ -789,9 +828,15 @@ struct Tensor {
 
   /// The context this Tensor carries; the default Stamp when it has no envelope.
   const Stamp& stamp() const noexcept;
-  /// A copy of this Tensor carrying `value` as its stamp (a record keeps its fields). What a push
+  /// A copy of this Tensor carrying `value` as its stamp (a record keeps its fields, a Tensor from
+  /// a media stream its media facts). What a push
   /// reads from it: `stream_name`, `frame_id`, `source_time` and `flags`.
   Tensor with_stamp(Stamp value) const;
+  /// What this Tensor carries besides its numbers (a copy): its Stamp and, on the Dataflow
+  /// backend, the media facts of the stream it came from. Every copy of the Tensor, its record
+  /// fields, `with_stamp` and the device transfers (`cpu()`, `cvu()`, `to()`...) answer the same;
+  /// `clone()` and `contiguous()` make new data with the default metadata.
+  TensorMetadata metadata() const;
 
   /// True iff this Tensor is a record (it has fields).
   bool is_record() const noexcept;
@@ -1059,7 +1104,8 @@ public:
 };
 
 /**
- * @brief What a Tensor carries besides its payload: its `Stamp` and, for a record, its fields.
+ * @brief What a Tensor carries besides its payload: its `Stamp`, for a record its fields, and the
+ * media facts of a Tensor from a media stream (`Tensor::metadata`).
  *
  * Shared by every copy of the Tensor and immutable once shared. A record's fields are Tensors in
  * schema order, `names` the schema (one unique name per field).
@@ -1070,6 +1116,8 @@ struct TensorEnvelope {
   Stamp stamp;                    ///< The Tensor's context.
   std::vector<Tensor> fields;     ///< A record's fields in schema order; empty for a leaf.
   std::vector<std::string> names; ///< A record's field names, one per field.
+  std::optional<TensorMetadata::Media>
+      media; ///< The media facts (`Tensor::metadata`); empty: none.
 };
 
 } // namespace simaai::neat

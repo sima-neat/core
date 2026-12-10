@@ -1,0 +1,160 @@
+// Tensor::metadata(): the Stamp and the media facts a Tensor carries, and what each way of making a
+// Tensor from another keeps of them. No device and no Run: the envelopes are made here as a pull
+// makes them (the Dataflow pull's helper writes the same members).
+#include "pipeline/Tensor.h"
+#include "pipeline/internal/SampleProjection.h"
+#include "test_main.h"
+
+#include <memory>
+#include <optional>
+#include <string>
+
+using namespace simaai::neat;
+
+namespace {
+
+Tensor cpu_tensor() {
+  Tensor t;
+  t.dtype = TensorDType::UInt8;
+  t.layout = TensorLayout::HWC;
+  t.shape = {2, 4, 1};
+  t.strides_bytes = {4, 1, 1};
+  t.storage = make_cpu_owned_storage(8);
+  return t;
+}
+
+Stamp camera_stamp() {
+  Stamp s;
+  s.stream = 3;
+  s.stream_name = "cam0";
+  s.seq = 12;
+  s.frame_id = 11;
+  s.source_time = TimePoint{123456789, ClockId::Monotonic};
+  return s;
+}
+
+TensorMetadata::Media camera_media() {
+  TensorMetadata::Media m;
+  m.pts_ns = 33333333;
+  m.dts_ns = 33333333;
+  m.duration_ns = 33333333;
+  m.wall_ns = 1796900000000000000;
+  m.codec = EncodedSpec::Codec::H264;
+  m.keyframe = true;
+  m.after_loss = true;
+  m.concealed = false;
+  m.lost = 2;
+  m.coded_width = 1280;
+  m.coded_height = 736;
+  m.crop_left = 0;
+  m.crop_top = 8;
+  m.decode_ns = 4000000;
+  return m;
+}
+
+bool same_media(const TensorMetadata::Media& a, const TensorMetadata::Media& b) {
+  return a.pts_ns == b.pts_ns && a.dts_ns == b.dts_ns && a.duration_ns == b.duration_ns &&
+         a.wall_ns == b.wall_ns && a.codec == b.codec && a.keyframe == b.keyframe &&
+         a.after_loss == b.after_loss && a.concealed == b.concealed && a.lost == b.lost &&
+         a.coded_width == b.coded_width && a.coded_height == b.coded_height &&
+         a.crop_left == b.crop_left && a.crop_top == b.crop_top && a.decode_ns == b.decode_ns;
+}
+
+bool same_stamp(const Stamp& a, const Stamp& b) {
+  return a.stream == b.stream && a.stream_name == b.stream_name && a.seq == b.seq &&
+         a.frame_id == b.frame_id && a.source_time == b.source_time &&
+         a.publish_time == b.publish_time && a.flags == b.flags;
+}
+
+// What a Dataflow pull of a camera frame makes: one envelope with the stamp and the media.
+Tensor pulled_camera_frame() {
+  auto envelope = std::make_shared<TensorEnvelope>();
+  envelope->stamp = camera_stamp();
+  envelope->media = camera_media();
+  Tensor t = cpu_tensor();
+  t.envelope = std::move(envelope);
+  return t;
+}
+
+void require_camera(const Tensor& t, const char* what) {
+  const TensorMetadata md = t.metadata();
+  require(same_stamp(md.stamp, camera_stamp()), std::string(what) + ": stamp");
+  require(same_stamp(md.stamp, t.stamp()), std::string(what) + ": stamp equals stamp()");
+  require(md.media.has_value() && same_media(*md.media, camera_media()),
+          std::string(what) + ": media");
+}
+
+} // namespace
+
+RUN_TEST("unit_tensor_metadata_test", ([] {
+           { // A Tensor that never went through a Run: the default value.
+             const TensorMetadata md = cpu_tensor().metadata();
+             require(same_stamp(md.stamp, Stamp{}) && !md.media.has_value(),
+                     "no envelope: default stamp, no media");
+             const TensorMetadata::Media d{};
+             require(d.pts_ns == -1 && d.dts_ns == -1 && d.duration_ns == -1 && d.wall_ns == 0 &&
+                         d.codec == EncodedSpec::Codec::UNKNOWN && !d.keyframe && d.lost == -1 &&
+                         d.decode_ns == -1,
+                     "Media's defaults read unknown");
+           }
+           const Tensor frame = pulled_camera_frame();
+           require_camera(frame, "pulled");
+
+           const Tensor copy = frame; // NOLINT(performance-unnecessary-copy-initialization)
+           require_camera(copy, "copy");
+
+           { // A new stamp keeps the media facts (with_stamp changes only the stamp).
+             Stamp next = camera_stamp();
+             next.frame_id = 99;
+             const Tensor restamped = frame.with_stamp(next);
+             const TensorMetadata md = restamped.metadata();
+             require(md.stamp.frame_id == 99, "with_stamp: new stamp");
+             require(md.media.has_value() && same_media(*md.media, camera_media()),
+                     "with_stamp: media kept");
+             require_camera(frame, "with_stamp leaves the source");
+           }
+
+           // A device transfer starts from the source Tensor: on a CPU tensor cpu() is the
+           // source itself, and every transfer ends in a copy of it.
+           require_camera(frame.cpu(), "cpu()");
+           require_camera(frame.to_cpu_if_needed(), "to_cpu_if_needed()");
+
+           { // A record's fields share the item's envelope (as the Dataflow pull sets them).
+             const Tensor record = pipeline_internal::make_positional_record(
+                 {cpu_tensor(), cpu_tensor()}, camera_stamp());
+             auto envelope = std::make_shared<TensorEnvelope>(*record.envelope);
+             envelope->media = camera_media();
+             std::vector<Tensor> fields = envelope->fields;
+             for (Tensor& field : fields) {
+               field.envelope = envelope;
+             }
+             require_camera(fields[1], "record field");
+           }
+
+           { // clone() and contiguous() make new data: the default metadata (documented).
+             require(!frame.clone().metadata().media.has_value() &&
+                         same_stamp(frame.clone().metadata().stamp, Stamp{}),
+                     "clone(): default metadata");
+           }
+
+           { // The envelope outlives whatever made it: the media facts are a value in it.
+             Tensor kept;
+             {
+               const Tensor scoped = pulled_camera_frame();
+               kept = scoped;
+             }
+             require_camera(kept, "kept after its source went");
+           }
+
+           { // A GStreamer pull (its projection of the pulled Sample): the stamp, no media.
+             Sample sample;
+             sample.kind = SampleKind::TensorSet;
+             sample.tensors = {frame};
+             const std::optional<TensorList> pulled =
+                 pipeline_internal::tensors_from_pulled_sample(sample, camera_stamp());
+             require(pulled && pulled->size() == 1U, "GStreamer projection: one tensor");
+             const TensorMetadata md = pulled->front().metadata();
+             require(same_stamp(md.stamp, camera_stamp()) && !md.media.has_value(),
+                     "GStreamer projection: stamp, empty media");
+           }
+         }));

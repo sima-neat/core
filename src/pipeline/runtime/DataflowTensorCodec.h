@@ -24,6 +24,7 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <typeinfo>
@@ -103,6 +104,43 @@ static inline void core_stamp(const df::Stamp& in, const pipeline_internal::Stre
   out.publish_time = TimePoint{in.publish_time.ns, static_cast<ClockId>(in.publish_time.clock)};
   out.flags = static_cast<StampFlags>(static_cast<std::uint16_t>(in.flags));
   out.version = Stamp::kVersion;
+}
+
+// Core's media facts of a pulled message (Tensor::metadata): from its media row, when its port
+// carries one (a camera's frames and what a model computes from them); empty otherwise.
+static inline void core_media(const df::MediaRow* row,
+                              std::optional<TensorMetadata::Media>& out) noexcept {
+  if (row == nullptr) {
+    return;
+  }
+  TensorMetadata::Media& m = out.emplace();
+  m.pts_ns = row->pts;
+  m.dts_ns = row->dts;
+  m.duration_ns = row->duration;
+  m.wall_ns = row->wall;
+  switch (row->codec) {
+  case df::MediaRow::Codec::H264:
+    m.codec = EncodedSpec::Codec::H264;
+    break;
+  case df::MediaRow::Codec::H265:
+    m.codec = EncodedSpec::Codec::H265;
+    break;
+  case df::MediaRow::Codec::Jpeg:
+    m.codec = EncodedSpec::Codec::JPEG;
+    break;
+  default:
+    m.codec = EncodedSpec::Codec::UNKNOWN;
+    break;
+  }
+  m.keyframe = (row->flags & df::MediaRow::kKeyframe) != 0U;
+  m.after_loss = (row->flags & df::MediaRow::kAfterLoss) != 0U;
+  m.concealed = (row->flags & df::MediaRow::kConcealed) != 0U;
+  m.lost = row->lost;
+  m.coded_width = row->coded_width;
+  m.coded_height = row->coded_height;
+  m.crop_left = row->crop_left;
+  m.crop_top = row->crop_top;
+  m.decode_ns = row->decode_us >= 0 ? std::int64_t{row->decode_us} * 1000 : -1;
 }
 
 // A CPU tensor's bytes for the copy into a slot, through its storage's own map, with its
@@ -593,10 +631,12 @@ static inline void fill_tensors(const DataflowInputBinding& binding, bool has_wr
   if (pushed) {
     auto own = std::make_shared<TensorEnvelope>();
     core_stamp(message.stamp(), streams, own->stamp, binding.frame_id_in_user);
+    core_media(message.media(), own->media);
     envelope = std::move(own);
   } else {
     pulled = std::make_shared<PulledMessage>(std::move(message));
     core_stamp(pulled->message.stamp(), streams, pulled->envelope.stamp, binding.frame_id_in_user);
+    core_media(pulled->message.media(), pulled->envelope.media);
     envelope = std::shared_ptr<const TensorEnvelope>(pulled, &pulled->envelope);
     if (binding.is_record()) {
       std::shared_ptr<void> holder(pulled, &pulled->message);

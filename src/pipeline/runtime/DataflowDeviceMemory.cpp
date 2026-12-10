@@ -790,6 +790,7 @@ void pulled_tensors(const DataflowInputBinding& binding,
                     TensorList& out) {
   auto envelope = std::make_shared<TensorEnvelope>();
   codec::core_stamp(message.stamp(), streams, envelope->stamp, binding.frame_id_in_user);
+  codec::core_media(message.media(), envelope->media);
   std::int64_t offset = 0;
   std::shared_ptr<TensorBuffer> storage = leaf_storage(owned, message, offset);
   out.clear();

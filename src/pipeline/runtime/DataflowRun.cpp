@@ -1282,6 +1282,7 @@ private:
     } else {
       auto envelope = std::make_shared<TensorEnvelope>();
       codec::core_stamp(message.stamp(), streams_, envelope->stamp);
+      codec::core_media(row, envelope->media);
       list->clear();
       Tensor& frame = list->emplace_back();
       dataflow_device::pulled_camera_frame(camera.frame, owned, message, frame);
