@@ -7399,17 +7399,38 @@ const simaai::neat::RunOptions& Model::default_run_options() {
   return opt;
 }
 
-namespace {} // namespace
+namespace {
+
+// Tensor-mode Runners come from Model::build, which checked the seed against these ingress names.
+void require_runner_tensor_count(bool tensor_count_checked,
+                                 const std::vector<std::string>& ingress_names, std::size_t actual,
+                                 const char* where) {
+  if (!tensor_count_checked || actual == ingress_names.size()) {
+    return;
+  }
+  std::vector<internal::IngressTensorContract> ingress_contracts;
+  ingress_contracts.reserve(ingress_names.size());
+  for (std::size_t i = 0; i < ingress_names.size(); ++i) {
+    internal::IngressTensorContract ingress;
+    ingress.ingress_index = static_cast<int>(i);
+    ingress.source_tensor_name = ingress_names[i];
+    ingress_contracts.push_back(std::move(ingress));
+  }
+  require_exact_ingress_count(actual, ingress_contracts, where, "tensor inputs");
+}
+
+} // namespace
 
 Model::Runner::Runner(simaai::neat::Run run) : run_(std::move(run)), ingress_names_({"ifm0"}) {}
 
 Model::Runner::Runner(simaai::neat::Run run, const simaai::neat::InputOptions& tensor_input_opt)
-    : run_(std::move(run)), tensor_input_opt_for_cv_(tensor_input_opt), ingress_names_({"ifm0"}) {}
+    : run_(std::move(run)), tensor_input_opt_for_cv_(tensor_input_opt), ingress_names_({"ifm0"}),
+      tensor_count_checked_(true) {}
 
 Model::Runner::Runner(simaai::neat::Run run, const simaai::neat::InputOptions& tensor_input_opt,
                       std::vector<std::string> ingress_names)
     : run_(std::move(run)), tensor_input_opt_for_cv_(tensor_input_opt),
-      ingress_names_(std::move(ingress_names)) {
+      ingress_names_(std::move(ingress_names)), tensor_count_checked_(true) {
   if (ingress_names_.empty()) {
     ingress_names_.push_back("ifm0");
   }
@@ -7474,6 +7495,8 @@ bool Model::Runner::push(const std::vector<cv::Mat>& inputs) {
 #endif
 
 bool Model::Runner::push(const simaai::neat::TensorList& inputs) {
+  require_runner_tensor_count(tensor_count_checked_, ingress_names_, inputs.size(),
+                              "Model::Runner::push");
   return run_.push(inputs);
 }
 
@@ -7482,6 +7505,8 @@ bool Model::Runner::push(const simaai::neat::Sample& inputs) {
 }
 
 bool Model::Runner::try_push(const simaai::neat::TensorList& inputs) {
+  require_runner_tensor_count(tensor_count_checked_, ingress_names_, inputs.size(),
+                              "Model::Runner::try_push");
   return run_.try_push(inputs);
 }
 
@@ -7542,6 +7567,8 @@ simaai::neat::TensorList Model::Runner::run(const std::vector<cv::Mat>& inputs, 
 
 simaai::neat::TensorList Model::Runner::run(const simaai::neat::TensorList& inputs,
                                             int timeout_ms) {
+  require_runner_tensor_count(tensor_count_checked_, ingress_names_, inputs.size(),
+                              "Model::Runner::run");
   return run_.run(inputs, timeout_ms);
 }
 
@@ -7737,7 +7764,12 @@ Model::Runner Model::build(const simaai::neat::Sample& inputs, const Model::Rout
   const RunOptions effective_run_opt = run_options_for_model_public_boundary(
       impl_->preprocess_plan, run_opt, build_opt.output.placement);
   Run run = p.build(inputs, effective_run_opt);
-  return Runner(std::move(run), ingress_names);
+  Runner runner(std::move(run), ingress_names);
+  if (tensor_mode) {
+    // The Run checks each cv::Mat against its own ingress; only the TensorList count is added.
+    internal::ModelAccess::check_tensor_count(runner);
+  }
+  return runner;
 }
 
 #if defined(SIMA_WITH_OPENCV)
@@ -8154,6 +8186,10 @@ Run& ModelAccess::run(Model::Runner& runner) {
 
 const Run& ModelAccess::run(const Model::Runner& runner) {
   return runner.run_;
+}
+
+void ModelAccess::check_tensor_count(Model::Runner& runner) {
+  runner.tensor_count_checked_ = true;
 }
 
 Model::Runner ModelAccess::build_benchmark_runner(Model& model, const TensorList& inputs,
