@@ -23,6 +23,10 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 
 - `UsbCameraInput`이 압축되지 않은 YUYV 모드를 캡처합니다. `UsbCameraInputOptions::format`을 `UsbCameraFormat::YUYV`로 설정하면 `usb_camera_info()`가 정확한 모드를 확인하고 카메라의 색 행렬, 범위, 색도 정보를 반환합니다. 프레임으로 모델을 실행하려면 이를 `PreprocOptions::input_color`에, H.264용 NV12로 변환하려면 `ColorConvertOptions::input_colorimetry`에 전달하세요. `SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect`는 인코더 앞의 CPU 변환을 거부합니다. 기본값은 계속 MJPEG입니다. [USB 카메라 사용하기](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)를 참조하세요.
 
+### 비디오 인코딩 {#v070-video-encoding}
+
+- `SimaEncodeOptions::fps_den`으로 프레임 속도의 분모를 설정하므로 `SimaEncode`와 `VideoSender`가 양수인 모든 입력 프레임 속도를 인코딩합니다. `fps` / `fps_den`을 소스의 정확한 속도로 설정하세요(예: 29.97 fps 비디오에는 30000/1001, 29.97 fps USB 카메라 모드에는 2997/100). `fps_den`의 기본값은 1입니다. H.264와 H.265 스트림은 `fps_den`이 1 또는 1001인 프레임 속도를 정확히 신호로 전달하고, 그 밖의 분수는 인코더가 지원하는 가장 가까운 속도로 전달합니다. 프레임 타임스탬프는 소스의 타임스탬프를 사용합니다. [비디오 보내기](/develop-apps/advanced-concepts/video_sender#raw-frames)를 참조하세요.
+
 ### 사용 중단 예정 {#v070-deprecations}
 
 - C++과 PyNeat의 `RunAdvancedOptions::prepare_output_cpu_visible`은 사용이 권장되지 않으며 1.0에서 제거됩니다. 이 필드는 설정하지 마세요. 출력 텐서를 매핑할 때 Core가 CPU 접근에 필요한 동기화를 처리합니다.

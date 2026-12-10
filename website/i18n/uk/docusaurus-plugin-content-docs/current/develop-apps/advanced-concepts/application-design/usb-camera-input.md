@@ -226,7 +226,7 @@ graph.connect(source, pyneat.groups.video_sender(sender), video_link)
 | `YUYV requires explicit input color` | Задайте `PreprocOptions::input_color` значення `info.color`. |
 | `YUYV input does not support antialiased sampling`, `FP32 transforms require supported RGB/Gray tensor output`, `crop currently requires RGB, BGR or Gray input` або `ROI lists require RGB/BGR/Gray inputs/outputs` | Передобробка моделі потребує параметра, який вхід YUYV не підтримує. Див. [Запуск моделі на кадрах YUYV](#run-a-model-on-yuyv-frames). |
 | `Strict encoder ingress requires EncoderNv12 output from ColorConvert` | Розмістіть `ColorConvert` з `ImageSurfaceLayout::EncoderNv12` і виходом NV12 перед строгим `VideoSender`. |
-| `Strict encoder ingress requires an exact integer frame rate` | Захоплюйте режим із цілою частотою кадрів і задайте її як `fps` кодувальника. |
+| `Strict encoder ingress requires an input frame rate equal to the encoder's fps/fps_den` | Задайте `fps` і `fps_den` кодувальника рівними `framerate_num` і `framerate_den` режиму, наприклад `2997` і `100`. |
 | `Graph JSON does not store PreprocOptions::input_color or ColorConvertOptions::input_colorimetry` | Створюйте граф, що захоплює YUYV, у коді; `Graph::save` не може зберегти колір камери. |
 
 ## Захоплення YUYV {#capture-yuyv}
@@ -372,6 +372,6 @@ viewer.add(pyneat.groups.video_sender(sender))
 </CodeTab>
 </CodeTabs>
 
-Строгий відправник ніколи не перетворює й не копіює кадри на CPU і передає в потоці H.264 первинні кольори, передавальну характеристику, матрицю й діапазон камери. Він потребує парних ширини й висоти та цілої частоти кадрів, що дорівнює `fps` кодувальника; інший вхід відхиляється без округлення. Див. [Передавання відео](./video_sender.md#strict-encoder-input).
+Строгий відправник ніколи не перетворює й не копіює кадри на CPU і передає в потоці H.264 первинні кольори, передавальну характеристику, матрицю й діапазон камери. Він потребує парних ширини й висоти та частоти кадрів, що дорівнює `fps` / `fps_den` кодувальника; інший вхід відхиляється без округлення. Задайте їх рівними `framerate_num` і `framerate_den` режиму, наприклад 2997/100 для 29.97 fps. Потік H.264 передає таку частоту як найближчу частоту, яку підтримує кодувальник, а часові мітки кадрів беруться з камери. Див. [Передавання відео](./video_sender.md#strict-encoder-input).
 
 Між захопленням і моделлю чи кодувальником кадри не копіюються; драйвер UVC ядра все ще копіює пакети USB у кожен буфер кадру. `UsbCameraInput` відкидає кадри, які драйвер позначає як пошкоджені. Кількість байтів кожного кадру від драйвера не доходить до графа, тому неповний кадр, який драйвер не позначив, проходить далі з рештою буфера, що залишилася від попереднього кадру.

@@ -141,6 +141,7 @@ VideoSenderOptions VideoSenderOptions::FromRaw(SimaEncodeOptions encode) {
   auto opt = Passthrough(codec);
   opt.input_kind_ = InputKind::Raw;
   opt.fps_ = encode.fps;
+  opt.fps_den_ = encode.fps_den;
   if (codec != RtspCodec::MJPEG) {
     opt.encoder.bitrate_kbps = encode.bitrate_kbps.value_or(4000);
     opt.encoder.profile = encode.profile.value_or(codec == RtspCodec::H265 ? "main" : "baseline");
@@ -211,6 +212,7 @@ simaai::neat::Graph VideoSender(const VideoSenderOptions& opt) {
                   : opt.codec_ == RtspCodec::H265 ? SimaEncodeType::H265
                                                   : SimaEncodeType::H264;
     encode.fps = opt.fps();
+    encode.fps_den = opt.fps_den();
     encode.rate_control = opt.rate_control_;
     encode.gop_length = opt.gop_length_;
     encode.idr_interval = opt.idr_interval_;
@@ -239,7 +241,11 @@ simaai::neat::Graph VideoSender(const VideoSenderOptions& opt) {
       encode.input_policy = policy;
       nodes.push_back(nodes::SimaEncode(std::move(encode)));
     } else {
-      nodes.push_back(internal::VideoSenderRawIngress(opt.width(), opt.height(), opt.fps()));
+      nodes.push_back(internal::VideoSenderRawIngress({.width = opt.width(),
+                                                       .height = opt.height(),
+                                                       .fps = opt.fps(),
+                                                       .fps_den = opt.fps_den(),
+                                                       .fallback_element_names = {}}));
       nodes.push_back(simaai::neat::internal::SimaEncodeAccess::prepared_input(std::move(encode)));
     }
   }

@@ -23,6 +23,10 @@ sidebar_position: 3
 
 - `UsbCameraInput` захоплює нестиснені режими YUYV. Задайте `UsbCameraInputOptions::format` значення `UsbCameraFormat::YUYV`; `usb_camera_info()` перевіряє точний режим і повертає матрицю кольорів, діапазон і колориметрію камери. Передайте їх у `PreprocOptions::input_color`, щоб запускати модель на кадрах, і в `ColorConvertOptions::input_colorimetry`, щоб перетворювати їх на NV12 для H.264. `SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` забороняє будь-яке перетворення на CPU перед кодувальником. Типовим форматом лишається MJPEG. Див. [Використання USB-камери](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv).
 
+### Кодування відео {#v070-video-encoding}
+
+- `SimaEncodeOptions::fps_den` задає знаменник частоти кадрів, тож `SimaEncode` і `VideoSender` кодують будь-яку додатну вхідну частоту кадрів. Задайте `fps` / `fps_den` рівними точній частоті джерела, як-от 30000/1001 для відео 29.97 fps або 2997/100 для режиму USB-камери 29.97 fps; типове значення `fps_den` — 1. Потоки H.264 і H.265 передають частоти з `fps_den` 1 або 1001 точно, а інші дроби — як найближчу частоту, яку підтримує кодувальник. Часові мітки кадрів беруться з джерела. Див. [Передавання відео](/develop-apps/advanced-concepts/video_sender#raw-frames).
+
 ### Застарілі API {#v070-deprecations}
 
 - Поле `RunAdvancedOptions::prepare_output_cpu_visible` у C++ і PyNeat застаріло. Його вилучать у версії 1.0. Залишайте це поле без налаштування. Core забезпечує видимість даних для CPU під час відображення вихідних тензорів у пам’ять.

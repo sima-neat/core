@@ -31,8 +31,7 @@
 
 namespace {
 
-// The first YUYV mode `device` lists with an even width and an integer frame rate, which the
-// strict H.264 viewer requires.
+// The first YUYV mode `device` lists with an even width and a whole frame rate, the viewer's fps.
 std::optional<simaai::neat::UsbCameraInputOptions>
 yuyv_mode(const std::string& device, simaai::neat::UsbCameraInputOptions opt) {
   const int fd = ::open(device.c_str(), O_RDWR | O_CLOEXEC);

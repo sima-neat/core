@@ -66,7 +66,7 @@ Set `SimaEncodeOptions::input_policy` to `EncoderInputPolicy::RequireDirect`
 `VideoSenderOptions::FromRaw`, and `VideoSender` never converts or copies raw
 frames on the CPU. It requires H.264, NV12 input in the encoder's layout from a
 `ColorConvert` with `ImageSurfaceLayout::EncoderNv12`, and an input frame rate
-equal to the encoder's integer `fps`. Other input fails when the graph is built.
+equal to the encoder's `fps` / `fps_den`. Other input fails when the graph is built.
 It signals the input's colorimetry, including primaries, transfer, matrix and
 range, in the H.264 stream. A standalone `SimaEncode` whose `input_policy` is
 `RequireDirect` applies the same rules. The default
@@ -112,6 +112,9 @@ graph.add(pyneat.groups.video_sender(opt))
 
 Raw sending detects resolution from the input frames and preserves it without resizing.
 Start a new run to send raw frames at a different resolution.
+Set `fps` / `fps_den` to the input's exact frame rate; `fps_den` defaults to 1. For a 29.97 fps source, set `fps = 30000` and `fps_den = 1001`.
+Any positive rate works. H.264 and H.265 streams signal rates with `fps_den` 1 or 1001 exactly and other fractions at the nearest rate the encoder supports.
+Frame timestamps come from the input.
 The legacy `H264RtpUdpFromRaw(width, height, fps)` factory retains its fixed input dimensions.
 
 For MJPEG, select `SimaEncodeType::MJPEG` in C++ or `pyneat.SimaEncodeType.MJPEG` in Python and set `quality` from 1 to 100. Leave bitrate, rate control, profile, level, GOP and IDR settings unset. `FromRaw` copies the supplied options, so configure them before calling the factory.

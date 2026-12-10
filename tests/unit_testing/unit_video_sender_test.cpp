@@ -356,6 +356,44 @@ RUN_TEST(
         invalid.profile = "baseline";
         require_invalid_argument([&] { (void)simaai::neat::SimaEncode(invalid); },
                                  "H265 accepted H264-only profile");
+        invalid = base;
+        invalid.fps_den = 0;
+        require_invalid_argument([&] { (void)simaai::neat::SimaEncode(invalid); },
+                                 "invalid encoder fps_den accepted");
+        require_invalid_argument([&] { (void)VideoSenderOptions::FromRaw(invalid); },
+                                 "sender accepted invalid encoder fps_den");
+      }
+      {
+        // fps / fps_den pins the ingress caps and output rate; the encoder gets the ceiling.
+        simaai::neat::SimaEncodeOptions integer;
+        const auto integer_fragment = simaai::neat::SimaEncode(integer).backend_fragment(3);
+        require_contains(integer_fragment, "caps=\"video/x-raw,framerate=30/1\"",
+                         "default encoder raw caps changed");
+        require_contains(integer_fragment, "caps=\"video/x-raw,format=NV12,framerate=30/1\"",
+                         "default encoder NV12 caps changed");
+        require_contains(integer_fragment, "enc-frame-rate=30 ", "default encoder rate changed");
+        require_contains(VideoSender(VideoSenderOptions::FromRaw(integer)).describe_backend(),
+                         "caps=\"video/x-raw,format=NV12,framerate=30/1\"",
+                         "default sender NV12 caps changed");
+
+        simaai::neat::SimaEncodeOptions ntsc;
+        ntsc.fps = 30000;
+        ntsc.fps_den = 1001;
+        const simaai::neat::SimaEncode encoder(ntsc);
+        const auto output = encoder.output_spec({});
+        require(output.fps_num == 30000 && output.fps_den == 1001,
+                "fractional encoder output rate mismatch");
+        const auto sender = VideoSenderOptions::FromRaw(ntsc);
+        require(sender.fps() == 30000 && sender.fps_den() == 1001,
+                "sender must keep the fractional encoder rate");
+        for (const auto& backend :
+             {encoder.backend_fragment(3), VideoSender(sender).describe_backend()}) {
+          require_contains(backend, "caps=\"video/x-raw,framerate=30000/1001\"",
+                           "fractional raw caps mismatch");
+          require_contains(backend, "caps=\"video/x-raw,format=NV12,framerate=30000/1001\"",
+                           "fractional NV12 caps mismatch");
+          require_contains(backend, "enc-frame-rate=30 ", "fractional encoder rate mismatch");
+        }
       }
       for (const auto& size : {std::pair{4032, 3040}, std::pair{3842, 720}, std::pair{640, 2162}}) {
         const auto backend =

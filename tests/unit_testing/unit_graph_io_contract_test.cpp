@@ -82,6 +82,28 @@ RUN_TEST(
             read_text(strict_roundtrip_path), "\"require_direct\":true",
             io_case("strict_ingress_roundtrip", "strict encoder ingress must survive save/load"));
       }
+      {
+        Graph ntsc_graph;
+        ntsc_graph.add(nodes::groups::internal::VideoSenderRawIngress(
+            {.width = 64, .height = 64, .fps = 30000, .fps_den = 1001}));
+        const std::string ntsc_path = tmp_json_path("graph_io_ntsc_ingress.json");
+        ntsc_graph.save(ntsc_path);
+        const Graph ntsc_loaded = Graph::load(ntsc_path);
+        require_contains(ntsc_loaded.describe_backend(false), "framerate=30000/1001",
+                         io_case("fractional_ingress_roundtrip",
+                                 "fractional encoder ingress rate must survive save/load"));
+
+        // Graphs saved before fps_den existed load as fps/1.
+        auto legacy = read_text(ntsc_path);
+        const std::string den_field = ",\"fps_den\":1001";
+        require(legacy.find(den_field) != std::string::npos,
+                io_case("fractional_ingress_saved", "ingress fps_den must be serialized"));
+        legacy.erase(legacy.find(den_field), den_field.size());
+        const std::string legacy_path = tmp_json_path("graph_io_legacy_ingress.json");
+        write_text(legacy_path, legacy);
+        require_contains(Graph::load(legacy_path).describe_backend(false), "framerate=30000/1\"",
+                         io_case("legacy_ingress_fps_den", "missing fps_den must load as 1"));
+      }
 
       Graph input_graph;
       InputOptions input_opt;

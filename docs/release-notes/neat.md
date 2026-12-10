@@ -23,6 +23,10 @@ Release notes for the SiMa.ai Neat Library.
 
 - `UsbCameraInput` captures uncompressed YUYV modes. Set `UsbCameraInputOptions::format` to `UsbCameraFormat::YUYV`; `usb_camera_info()` checks the exact mode and returns the camera's color matrix, range and colorimetry. Pass them to `PreprocOptions::input_color` to run a model on the frames, and to `ColorConvertOptions::input_colorimetry` to convert them to NV12 for H.264. `SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` refuses any CPU conversion in front of the encoder. MJPEG stays the default. See [Use a USB Camera](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv).
 
+### Video encoding {#v070-video-encoding}
+
+- `SimaEncodeOptions::fps_den` sets the frame-rate denominator, so `SimaEncode` and `VideoSender` encode any positive input rate. Set `fps` / `fps_den` to the source's exact rate, such as 30000/1001 for 29.97 fps video or 2997/100 for a 29.97 fps USB camera mode; `fps_den` defaults to 1. H.264 and H.265 streams signal rates with `fps_den` 1 or 1001 exactly and other fractions at the nearest rate the encoder supports. Frame timestamps come from the source. See [Send Video](/develop-apps/advanced-concepts/video_sender#raw-frames).
+
 ### Deprecations {#v070-deprecations}
 
 - `RunAdvancedOptions::prepare_output_cpu_visible` is deprecated in C++ and PyNeat and will be removed in 1.0. Leave it unset. Core handles CPU visibility when mapping output tensors.

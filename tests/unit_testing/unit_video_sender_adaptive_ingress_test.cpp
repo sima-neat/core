@@ -296,6 +296,23 @@ RUN_TEST(
       require(!can_encode_nv12_direct(encoded, true),
               "encoded input must never select the raw direct ingress");
 
+      {
+        // A fractional rate reaches both capsfilters and the output contract.
+        const auto ntsc = simaai::neat::nodes::groups::internal::VideoSenderRawIngress(
+            {.width = kWidth, .height = kHeight, .fps = 30000, .fps_den = 1001});
+        const auto backend = ntsc->backend_fragment(4);
+        require_contains(backend, "caps=\"video/x-raw,width=1280,height=720,framerate=30000/1001\"",
+                         "fractional ingress raw caps mismatch");
+        require_contains(backend,
+                         "caps=\"video/x-raw,format=NV12,width=1280,height=720,"
+                         "framerate=30000/1001\"",
+                         "fractional ingress NV12 caps mismatch");
+        const auto* provider = dynamic_cast<const simaai::neat::OutputSpecProvider*>(ntsc.get());
+        require(provider != nullptr, "raw ingress must provide an output contract");
+        const auto out = provider->output_spec(derived_system);
+        require(out.fps_num == 30000 && out.fps_den == 1001,
+                "fractional ingress output rate mismatch");
+      }
       require_selected_ingress(derived_system, true, kConvertKind);
       require_selected_ingress(derived_simaai, true, kDirectKind);
       require_selected_ingress(derived_system, false, kConvertKind);

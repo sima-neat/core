@@ -1514,9 +1514,13 @@ std::vector<RawFrame> decode_units(const EncodedCodec& codec, const std::vector<
 
 std::vector<Sample> encode_contract(const EncodedCodec& codec, const std::vector<RawFrame>& frames,
                                     bool dma, int padding, bool cancel = false, bool cbr = false,
-                                    bool intra = false) {
+                                    bool intra = false, bool fractional = false) {
   using namespace simaai::neat;
+  const int fps_n = fractional ? 30000 : kFps;
+  const int fps_d = fractional ? 1001 : 1;
   auto options = encoder_options(codec);
+  options.fps = fps_n;
+  options.fps_den = fps_d;
   if (codec.format == FormatTag::ENCODED)
     options.quality = intra ? 50 : 80;
   else {
@@ -1540,8 +1544,8 @@ std::vector<Sample> encode_contract(const EncodedCodec& codec, const std::vector
     input.width = frames.front().width;
     input.height = frames.front().height;
   }
-  input.fps_n = kFps;
-  input.fps_d = 1;
+  input.fps_n = fps_n;
+  input.fps_d = fps_d;
   input.is_live = true;
   input.do_timestamp = false;
   input.block = true;
@@ -1575,9 +1579,9 @@ std::vector<Sample> encode_contract(const EncodedCodec& codec, const std::vector
     try {
       for (std::size_t i = 0; i < frames.size() && !stopping; ++i) {
         auto sample = sample_from_tensors(TensorList{tensors[i]});
-        sample.pts_ns = i * 1000000000LL / kFps;
+        sample.pts_ns = i * 1000000000LL * fps_d / fps_n;
         sample.dts_ns = sample.pts_ns;
-        sample.duration_ns = 1000000000LL / kFps;
+        sample.duration_ns = 1000000000LL * fps_d / fps_n;
         sample.frame_id = i;
         if (!run.push(std::move(sample))) {
           require(stopping, "Core rejected an input before cancellation");
@@ -1602,7 +1606,8 @@ std::vector<Sample> encode_contract(const EncodedCodec& codec, const std::vector
         break;
       require(status == PullStatus::Ok, "Core encode failed: " + error.message);
       require(sample_payload_type(sample) == PayloadType::Encoded, "encoder returned raw output");
-      require(sample.pts_ns == static_cast<std::int64_t>(units.size()) * 1000000000LL / kFps,
+      require(sample.pts_ns ==
+                  static_cast<std::int64_t>(units.size()) * 1000000000LL * fps_d / fps_n,
               "encoder lost, duplicated or reordered input timestamps");
       const auto tensor = tensors_from_sample(sample, true).front();
       require(!sample.owned && tensor.storage && tensor.storage->kind == StorageKind::GstSample,
@@ -1615,6 +1620,12 @@ std::vector<Sample> encode_contract(const EncodedCodec& codec, const std::vector
                   gst_structure_get_int(structure, "height", &height) &&
                   width == frames.front().width && height == frames.front().height,
               "encoded output caps do not match input resolution");
+      if (fractional) {
+        int caps_fps_n = 0, caps_fps_d = 0;
+        require(gst_structure_get_fraction(structure, "framerate", &caps_fps_n, &caps_fps_d) &&
+                    caps_fps_n == fps_n && caps_fps_d == fps_d,
+                "encoded output caps do not carry the input frame rate");
+      }
       auto* native_buffer = gst_sample_get_buffer(native_sample);
       // Mapping multiple memories can replace them with a copy, hiding lifetime bugs.
       std::vector<std::uint8_t> bytes(gst_buffer_get_size(native_buffer));
@@ -2002,6 +2013,13 @@ int main(int argc, char** argv) {
         run_encoder_contract(codec);
         return 0;
       }
+    }
+    if (encoder_scenario == "encoder_fractional") {
+      const auto frames = patterned_frames(32);
+      require_pattern_quality(
+          frames,
+          decode_units(kH264, encode_contract(kH264, frames, false, 0, false, false, false, true)));
+      return 0;
     }
     if (encoder_scenario == "encoder_concurrent") {
       const auto frames = patterned_frames(16);

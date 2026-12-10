@@ -566,6 +566,7 @@ void write_video_sender_raw_ingress_json(std::ostream& out, const Node* node) {
   }
   out << "\"video_sender_raw_ingress\":{\"width\":" << config->width
       << ",\"height\":" << config->height << ",\"fps\":" << config->fps
+      << ",\"fps_den\":" << config->fps_den
       << ",\"require_direct\":" << (config->require_direct ? "true" : "false") << "},";
 }
 
@@ -586,15 +587,16 @@ parse_video_sender_raw_ingress_json(const JsonValue::JsonObject& node, const std
       .width = int_field(*value->obj, "width", -1),
       .height = int_field(*value->obj, "height", -1),
       .fps = int_field(*value->obj, "fps", -1),
+      .fps_den = int_field(*value->obj, "fps_den", 1),
       .fallback_element_names = {},
       .require_direct = bool_field(*value->obj, "require_direct", false),
   };
   const bool valid_geometry =
       (config.width == 0 && config.height == 0) || (config.width > 0 && config.height > 0);
-  if (!valid_geometry || config.fps <= 0) {
+  if (!valid_geometry || config.fps <= 0 || config.fps_den <= 0) {
     throw_io_error(error_codes::kIoParse, "Graph::load", path,
                    "video_sender_raw_ingress requires paired zero or positive dimensions and "
-                   "positive fps (node_index=" +
+                   "positive fps and fps_den (node_index=" +
                        std::to_string(node_index) + ")");
   }
 

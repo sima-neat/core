@@ -4,6 +4,7 @@
 #include "nodes/groups/internal/VideoSenderRawIngress.h"
 #include "nodes/sima/internal/SimaEncode.h"
 
+#include <cstdint>
 #include <cstdlib>
 #include <initializer_list>
 #include <sstream>
@@ -36,6 +37,7 @@ void validate_encode_options(const SimaEncodeOptions& o) {
               o.type == SimaEncodeType::MJPEG,
           "unsupported codec");
   require(o.fps > 0, "fps must be positive");
+  require(o.fps_den > 0, "fps_den must be positive");
   require(o.num_buffers == -1 || (o.num_buffers >= 1 && o.num_buffers <= 20),
           "num_buffers must be -1 or within 1..20");
   if (o.type == SimaEncodeType::MJPEG) {
@@ -83,7 +85,9 @@ std::string encoder_fragment(const SimaEncodeOptions& o, int node_index) {
     if (o.idr_interval)
       ss << " enc-idr-interval=" << *o.idr_interval;
   }
-  ss << " enc-fmt=NV12 enc-frame-rate=" << o.fps << " enc-ip-mode=async ip-rate-ctrl=false";
+  // The encoder takes the whole-number ceiling; the exact fraction reaches it through the caps.
+  const auto frame_rate = (std::int64_t(o.fps) + o.fps_den - 1) / o.fps_den;
+  ss << " enc-fmt=NV12 enc-frame-rate=" << frame_rate << " enc-ip-mode=async ip-rate-ctrl=false";
   if (o.num_buffers != -1)
     ss << " num-output-buffers=" << o.num_buffers;
   if (const char* value = std::getenv("SIMA_NEATENCODER_DUMP_CNT")) {
@@ -114,6 +118,7 @@ SimaEncode::SimaEncode(SimaEncodeOptions options, bool prepare_input)
         nodes::groups::internal::VideoSenderRawIngress({.width = 0,
                                                         .height = 0,
                                                         .fps = options_.fps,
+                                                        .fps_den = options_.fps_den,
                                                         .fallback_element_names = {},
                                                         .require_direct = require_direct});
   }
@@ -165,7 +170,7 @@ OutputSpec SimaEncode::output_spec(const OutputSpec& input) const {
   out.width = input.width;
   out.height = input.height;
   out.fps_num = options_.fps;
-  out.fps_den = 1;
+  out.fps_den = options_.fps_den;
   out.certainty = input.certainty;
   out.note = "Encoded frames";
   return out;

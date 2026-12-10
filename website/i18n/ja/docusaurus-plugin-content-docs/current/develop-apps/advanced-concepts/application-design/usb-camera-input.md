@@ -226,7 +226,7 @@ Webカメラは、JPEGの終了マーカーの後にバイトを付け足すこ�
 | `YUYV requires explicit input color` | `PreprocOptions::input_color` に `info.color` を設定してください。 |
 | `YUYV input does not support antialiased sampling`、`FP32 transforms require supported RGB/Gray tensor output`、`crop currently requires RGB, BGR or Gray input` または `ROI lists require RGB/BGR/Gray inputs/outputs` | モデルの前処理が、YUYV入力でサポートされないオプションを必要としています。[YUYVフレームでモデルを実行する](#run-a-model-on-yuyv-frames)を参照してください。 |
 | `Strict encoder ingress requires EncoderNv12 output from ColorConvert` | 厳格な `VideoSender` の前に、`ImageSurfaceLayout::EncoderNv12` とNV12出力を指定した `ColorConvert` を置いてください。 |
-| `Strict encoder ingress requires an exact integer frame rate` | 整数のフレームレートを持つモードをキャプチャーし、エンコーダーの `fps` をその値に設定してください。 |
+| `Strict encoder ingress requires an input frame rate equal to the encoder's fps/fps_den` | エンコーダーの `fps` と `fps_den` をモードの `framerate_num` と `framerate_den` に設定してください（例：`2997` と `100`）。 |
 | `Graph JSON does not store PreprocOptions::input_color or ColorConvertOptions::input_colorimetry` | YUYVをキャプチャーするグラフはコードで構築してください。`Graph::save` はカメラの色を保存できません。 |
 
 ## YUYVをキャプチャーする {#capture-yuyv}
@@ -372,6 +372,6 @@ viewer.add(pyneat.groups.video_sender(sender))
 </CodeTab>
 </CodeTabs>
 
-厳格な送信側はCPUでフレームを変換もコピーもせず、カメラの原色、伝達特性、行列、レンジをH.264ストリームで伝えます。偶数の幅と高さ、およびエンコーダーの `fps` と等しい整数のフレームレートが必要で、それ以外の入力は丸めずに拒否します。[ビデオを送信](./video_sender.md#strict-encoder-input)を参照してください。
+厳格な送信側はCPUでフレームを変換もコピーもせず、カメラの原色、伝達特性、行列、レンジをH.264ストリームで伝えます。偶数の幅と高さ、およびエンコーダーの `fps` / `fps_den` と等しいフレームレートが必要で、それ以外の入力は丸めずに拒否します。これらはモードの `framerate_num` と `framerate_den` に設定します（29.97 fps なら 2997/100 など）。このようなフレームレートは、H.264ストリームではエンコーダーが対応する最も近いフレームレートで伝えられ、フレームのタイムスタンプはカメラのものを使用します。[ビデオを送信](./video_sender.md#strict-encoder-input)を参照してください。
 
 キャプチャーからモデルやエンコーダーまでの間にフレームはコピーされませんが、カーネルのUVCドライバーはUSBパケットを各フレームバッファーにコピーします。`UsbCameraInput` はドライバーが破損とマークしたフレームを破棄します。各フレームのドライバーのバイト数はグラフに届かないため、ドライバーがマークしない不完全なフレームは、バッファーの残りに以前のフレームのデータが残ったまま通過します。

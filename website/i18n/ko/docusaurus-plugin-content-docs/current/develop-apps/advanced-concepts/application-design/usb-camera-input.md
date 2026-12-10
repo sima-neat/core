@@ -226,7 +226,7 @@ graph.connect(source, pyneat.groups.video_sender(sender), video_link)
 | `YUYV requires explicit input color` | `PreprocOptions::input_color`를 `info.color`로 설정하세요. |
 | `YUYV input does not support antialiased sampling`, `FP32 transforms require supported RGB/Gray tensor output`, `crop currently requires RGB, BGR or Gray input` 또는 `ROI lists require RGB/BGR/Gray inputs/outputs` | 모델 전처리에 YUYV 입력이 지원하지 않는 옵션이 필요합니다. [YUYV 프레임으로 모델 실행하기](#run-a-model-on-yuyv-frames)를 참조하세요. |
 | `Strict encoder ingress requires EncoderNv12 output from ColorConvert` | 엄격한 `VideoSender` 앞에 `ImageSurfaceLayout::EncoderNv12`와 NV12 출력을 사용하는 `ColorConvert`를 두세요. |
-| `Strict encoder ingress requires an exact integer frame rate` | 정수 프레임 속도의 모드를 캡처하고 인코더의 `fps`를 그 값으로 설정하세요. |
+| `Strict encoder ingress requires an input frame rate equal to the encoder's fps/fps_den` | 인코더의 `fps`와 `fps_den`을 모드의 `framerate_num`과 `framerate_den`으로 설정하세요. 예: `2997`과 `100`. |
 | `Graph JSON does not store PreprocOptions::input_color or ColorConvertOptions::input_colorimetry` | YUYV를 캡처하는 그래프는 코드로 구성하세요. `Graph::save`는 카메라의 색 정보를 저장할 수 없습니다. |
 
 ## YUYV 캡처 {#capture-yuyv}
@@ -372,6 +372,6 @@ viewer.add(pyneat.groups.video_sender(sender))
 </CodeTab>
 </CodeTabs>
 
-엄격한 송신기는 CPU에서 프레임을 변환하거나 복사하지 않으며, 카메라의 원색, 전달 특성, 행렬, 범위를 H.264 스트림에 신호로 전달합니다. 짝수 너비와 높이, 그리고 인코더의 `fps`와 같은 정수 프레임 속도가 필요하며, 그 밖의 입력은 반올림하지 않고 거부합니다. [비디오 보내기](./video_sender.md#strict-encoder-input)를 참조하세요.
+엄격한 송신기는 CPU에서 프레임을 변환하거나 복사하지 않으며, 카메라의 원색, 전달 특성, 행렬, 범위를 H.264 스트림에 신호로 전달합니다. 짝수 너비와 높이, 그리고 인코더의 `fps` / `fps_den`과 같은 프레임 속도가 필요하며, 그 밖의 입력은 반올림하지 않고 거부합니다. 이 값은 모드의 `framerate_num`과 `framerate_den`으로 설정합니다(예: 29.97 fps에는 2997/100). H.264 스트림은 이런 속도를 인코더가 지원하는 가장 가까운 속도로 신호로 전달하며, 프레임 타임스탬프는 카메라의 타임스탬프를 사용합니다. [비디오 보내기](./video_sender.md#strict-encoder-input)를 참조하세요.
 
 캡처에서 모델 또는 인코더까지 프레임은 복사되지 않습니다. 다만 커널 UVC 드라이버는 여전히 USB 패킷을 각 프레임 버퍼에 복사합니다. `UsbCameraInput`은 드라이버가 손상으로 표시한 프레임을 버립니다. 각 프레임에 대한 드라이버의 바이트 수는 그래프에 전달되지 않으므로, 드라이버가 표시하지 않은 불완전한 프레임은 버퍼의 나머지 부분에 이전 프레임의 데이터가 남은 채로 통과합니다.

@@ -792,7 +792,9 @@ Resolution is taken from the input frames when encoding starts. The encoder does
 not resize them. Start a new run to encode a different resolution.
 Input dimensions must be positive and even.
 `nodes::SimaEncode()` and `pyneat.nodes.sima_encode()` use the default H.264 settings.
-Do not repeat input dimensions in encoder options. `fps` configures stream cadence and rate control; it does not pace input.
+Do not repeat input dimensions in encoder options. Set `fps` / `fps_den` to the input's exact frame rate, for example `fps = 30000` and `fps_den = 1001` for 29.97 fps input.
+It configures stream cadence and rate control; it does not pace input, and frame timestamps come from the input.
+Any positive rate works. H.264 and H.265 streams signal rates with `fps_den` 1 or 1001 exactly and other fractions at the nearest rate the encoder supports.
 H.264/H.265 support `bitrate_kbps` (default 4000), `rate_control` (`vbr` or `cbr`),
 `profile`, `level` (default `4.0`), `gop_length` and separate `idr_interval`.
 H.264 defaults to `baseline`; H.265 supports `main`. The runtime can increase a

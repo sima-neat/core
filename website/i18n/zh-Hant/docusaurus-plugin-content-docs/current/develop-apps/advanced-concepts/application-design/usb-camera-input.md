@@ -226,7 +226,7 @@ graph.connect(source, pyneat.groups.video_sender(sender), video_link)
 | `YUYV requires explicit input color` | 將 `PreprocOptions::input_color` 設為 `info.color`。 |
 | `YUYV input does not support antialiased sampling`、`FP32 transforms require supported RGB/Gray tensor output`、`crop currently requires RGB, BGR or Gray input` 或 `ROI lists require RGB/BGR/Gray inputs/outputs` | 模型的前處理需要 YUYV 輸入不支援的選項。請參閱[在 YUYV 影格上執行模型](#run-a-model-on-yuyv-frames)。 |
 | `Strict encoder ingress requires EncoderNv12 output from ColorConvert` | 在嚴格的 `VideoSender` 之前，放置使用 `ImageSurfaceLayout::EncoderNv12` 與 NV12 輸出的 `ColorConvert`。 |
-| `Strict encoder ingress requires an exact integer frame rate` | 擷取整數影格率的模式，並將編碼器的 `fps` 設為該值。 |
+| `Strict encoder ingress requires an input frame rate equal to the encoder's fps/fps_den` | 將編碼器的 `fps` 與 `fps_den` 設為該模式的 `framerate_num` 與 `framerate_den`，例如 `2997` 與 `100`。 |
 | `Graph JSON does not store PreprocOptions::input_color or ColorConvertOptions::input_colorimetry` | 請以程式碼建立擷取 YUYV 的圖；`Graph::save` 無法儲存攝影機的色彩資訊。 |
 
 ## 擷取 YUYV {#capture-yuyv}
@@ -372,6 +372,6 @@ viewer.add(pyneat.groups.video_sender(sender))
 </CodeTab>
 </CodeTabs>
 
-嚴格傳送器絕不會在 CPU 上轉換或複製影格，並會在 H.264 串流中傳遞攝影機的原色、傳遞特性、矩陣與範圍。它需要偶數的寬度與高度，以及等於編碼器 `fps` 的整數影格率；其他輸入會遭拒絕，而非四捨五入。請參閱[傳送視訊](./video_sender.md#strict-encoder-input)。
+嚴格傳送器絕不會在 CPU 上轉換或複製影格，並會在 H.264 串流中傳遞攝影機的原色、傳遞特性、矩陣與範圍。它需要偶數的寬度與高度，以及等於編碼器 `fps` / `fps_den` 的影格率；其他輸入會遭拒絕，而非四捨五入。請將它們設為該模式的 `framerate_num` 與 `framerate_den`，例如 29.97 fps 使用 2997/100。H.264 串流會以編碼器支援的最接近影格率傳遞這類影格率，影格時間戳記則沿用攝影機的時間戳記。請參閱[傳送視訊](./video_sender.md#strict-encoder-input)。
 
 從擷取到模型或編碼器之間不會複製任何影格；核心的 UVC 驅動程式仍會將 USB 封包複製到每個影格緩衝區。`UsbCameraInput` 會捨棄驅動程式標示為損毀的影格。驅動程式記錄的每個影格位元組數不會傳到圖中，因此驅動程式未標示的不完整影格會照常通過，其緩衝區其餘部分仍留有先前影格的資料。
