@@ -44,6 +44,20 @@ else
   exit 1
 fi
 
+# Neat Dataflow installs only on the prep card: its firmware must be exactly DATAFLOW_PREP_FIRMWARE (vulcan-ci.yml env).
+expected_firmware="${DATAFLOW_PREP_FIRMWARE:-}"
+if [[ -z "${expected_firmware}" ]]; then
+  echo "ERROR: DATAFLOW_PREP_FIRMWARE is not set; refusing before any install." >&2
+  exit 1
+fi
+actual_firmware="$(ssh_card "cat /etc/build /etc/buildinfo 2>/dev/null | sed -n 's/^[[:space:]]*SIMA_BUILD_VERSION[[:space:]]*=[[:space:]]*\([[:alnum:]_.+-]*\)[[:space:]]*\$/\1/p' | sort -u" | tr '\n' ' ')"
+actual_firmware="${actual_firmware% }"
+if [[ "${actual_firmware}" != "${expected_firmware}" ]]; then
+  echo "ERROR: PCIe card firmware '${actual_firmware}' is not ${expected_firmware}; Neat Dataflow installs only on the prep card; refusing before any install." >&2
+  exit 1
+fi
+echo "PCIe card firmware is ${actual_firmware}"
+
 write_state_var PCIE_CARD_PLATFORM_EXPECTED "${expected}"
 write_state_var PCIE_CARD_PLATFORM_ACTUAL "${actual}"
 if [[ -n "${GITHUB_OUTPUT:-}" ]]; then

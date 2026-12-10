@@ -95,6 +95,12 @@ concurrency:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+  # feature/neat-dataflow installs Neat Dataflow only on the 3.1.0-prep hardware below and removes it after every
+  # job (tools/ci/remove_dataflow.sh). Each hardware job checks these before any install (tests/tools ties them to
+  # deps/manifest.json).
+  DATAFLOW_PREP_DEVKIT_GROUP: modalix-devkit-3.1.0
+  DATAFLOW_PREP_FIRMWARE: 3.1.0_develop_B3120
+  DATAFLOW_PREP_PCIE_RUNNER: sima-B690-linux-x64-uwioue
 
 jobs:
   validate-offline:
@@ -933,6 +939,7 @@ jobs:
       - name: Verify selected DevKit firmware
         env:
           EXPECTED_ELXR_VERSION: ${{ needs.resolve-test-runner.outputs.devkit_firmware }}
+          RESOLVED_GROUP: ${{ needs.resolve-test-runner.outputs.modalix_runner_group }}
           VERSION_FALLBACK: ${{ needs.resolve-test-runner.outputs.version_fallback }}
         shell: bash
         run: |
@@ -949,6 +956,15 @@ jobs:
                       path.read_text(), re.MULTILINE))
           expected = os.environ['EXPECTED_ELXR_VERSION']
           print(f"Runner: {os.environ['RUNNER_NAME']}; requested firmware: {expected}; actual firmware: {sorted(actual_versions)}")
+          group = os.environ.get('RESOLVED_GROUP', '')
+          prep_group = os.environ.get('DATAFLOW_PREP_DEVKIT_GROUP', '')
+          prep_firmware = os.environ.get('DATAFLOW_PREP_FIRMWARE', '')
+          if (not prep_group or not prep_firmware or group != prep_group or expected != prep_firmware
+                  or actual_versions != {prep_firmware}):
+              raise SystemExit(f'Not a prep DevKit (group {group}, requested firmware {expected}, actual firmware '
+                               f'{sorted(actual_versions)}); Neat Dataflow installs only on {prep_group} / '
+                               f'{prep_firmware}; refusing before any install')
+          print(f"Dataflow hardware guard: group {group}, firmware {prep_firmware}, runner {os.environ['RUNNER_NAME']}")
           if (not expected or os.environ['VERSION_FALLBACK'] != 'false'
                   or actual_versions != {expected}):
               raise SystemExit('Cannot verify exact DevKit firmware; refusing to run')
@@ -958,6 +974,11 @@ jobs:
         with:
           clean: true
           fetch-depth: 0
+
+      - name: Remove Neat Dataflow left by an earlier job
+        env:
+          DEVKIT_PASSWORD: ${{ secrets.DEVKIT_PASSWORD || secrets.DEVKIT_DEFAULT_PASSWORD_SIMA }}
+        run: bash tools/ci/remove_dataflow.sh
 
       - name: Clean test workspace
         run: |
@@ -1004,6 +1025,7 @@ jobs:
 
       - name: Install test runtime from Vulcan artifact
         if: ${{ !inputs.validation_only }}
+        id: install_runtime
         env:
           DEVKIT_PASSWORD: ${{ secrets.DEVKIT_PASSWORD || secrets.DEVKIT_DEFAULT_PASSWORD_SIMA }}
           # Benchmark telemetry is part of CI; fail when Sentinel cannot be installed.
@@ -1032,6 +1054,7 @@ jobs:
 
       - name: Install this run's verified Core validation candidate
         if: ${{ inputs.validation_only }}
+        id: install_candidate
         env:
           DEVKIT_PASSWORD: ${{ secrets.DEVKIT_PASSWORD || secrets.DEVKIT_DEFAULT_PASSWORD_SIMA }}
           NEAT_INSTALLER_SENTINEL_REQUIRED: "ON"
@@ -1818,6 +1841,14 @@ jobs:
           echo "Disk usage after cleanup:"
           df -h "${TMP_ROOT}" || true
 
+      - name: Remove Neat Dataflow from the DevKit
+        if: ${{ always() && (steps.install_runtime.outcome != 'skipped' || steps.install_candidate.outcome != 'skipped') }}
+        env:
+          DEVKIT_PASSWORD: ${{ secrets.DEVKIT_PASSWORD || secrets.DEVKIT_DEFAULT_PASSWORD_SIMA }}
+        # No package names as arguments: this run's sima-neat* carry feature-neat-dataflow in their version, and a
+        # name would also remove another branch's sima-neat left in place when this run's install failed early.
+        run: bash tools/ci/remove_dataflow.sh
+
   test-devkit:
     name: Test Core on DevKit
     if: ${{ always() && !cancelled() && !inputs.offline_source_run_id && (inputs.build_mode || 'standard') == 'standard' && needs.detect-changes.outputs.docs_only != 'true' }}
@@ -1876,6 +1907,15 @@ jobs:
       SUDO_PASSWORD: ${{ secrets.PCIEHOST_SUDO_PASSWORD }}
 
     steps:
+      - name: Verify the prep PCIe host
+        shell: bash
+        run: |
+          if [[ "${RUNNER_NAME}" != "${DATAFLOW_PREP_PCIE_RUNNER}" ]]; then
+            echo "Not the prep PCIe host (runner ${RUNNER_NAME}); Neat Dataflow installs only behind ${DATAFLOW_PREP_PCIE_RUNNER}; refusing before any install" >&2
+            exit 1
+          fi
+          echo "Dataflow hardware guard: PCIe host ${RUNNER_NAME}"
+
       - name: Checkout code
         uses: actions/checkout@v5
         with:
@@ -1958,6 +1998,13 @@ jobs:
         run: |
           set -euo pipefail
           ./scripts/ci/pciehost/check_card_compatibility.sh
+
+      - name: Remove Neat Dataflow left on the PCIe card by an earlier job
+        if: ${{ steps.check_pcie_card_compatibility.outputs.compatible == 'true' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./scripts/ci/pciehost/remove_card_dataflow.sh
 
       - name: Install PCIe host package from Vulcan artifact
         if: ${{ steps.check_pcie_card_compatibility.outputs.compatible == 'true' }}
@@ -2070,6 +2117,13 @@ jobs:
         shell: bash
         run: |
           ./scripts/ci/pciehost/cleanup_queue.sh || true
+
+      - name: Remove Neat Dataflow from the PCIe card
+        if: ${{ always() && steps.install_pcie_card_runtime.outcome != 'skipped' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./scripts/ci/pciehost/remove_card_dataflow.sh
 
   promote-latest-tag:
     name: Promote Latest Tag

@@ -18,6 +18,10 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github/workflows/vulcan-ci.yml"
 
 
+def workflow_env() -> dict:
+    return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["env"]
+
+
 def job_block(name: str) -> str:
     workflow = WORKFLOW.read_text(encoding="utf-8")
     match = re.search(
@@ -105,18 +109,28 @@ class VulcanCiDocsOnlyTests(unittest.TestCase):
         self.assertIn("--output dist/scheduler-sdk-policy.json", (ROOT / "build.sh").read_text())
 
     def test_devkit_guard_requires_actual_selected_firmware_without_fallback(self) -> None:
-        expected_firmware = "3.0.0_master_B2501"
+        constants = workflow_env()
+        expected_firmware = constants["DATAFLOW_PREP_FIRMWARE"]
+        prep_group = constants["DATAFLOW_PREP_DEVKIT_GROUP"]
         guard = yaml.safe_load(job_block("test-devkit-shard"))["steps"][0]
+        self.assertEqual(guard["env"]["RESOLVED_GROUP"],
+                         "${{ needs.resolve-test-runner.outputs.modalix_runner_group }}")
         script = guard["run"].split("<<'PYFIRMWARE'\n", 1)[1].rsplit("\nPYFIRMWARE", 1)[0]
-        for firmware, fallback, accepted in (
-            (expected_firmware, "false", True),
-            ("3.0.0_master_B2499", "false", False),
-            (expected_firmware, "true", False),
-            ("", "false", False),
+        for firmware, fallback, group, requested, accepted in (
+            (expected_firmware, "false", prep_group, expected_firmware, True),
+            ("3.0.0_master_B2499", "false", prep_group, expected_firmware, False),
+            (expected_firmware, "true", prep_group, expected_firmware, False),
+            ("", "false", prep_group, expected_firmware, False),
+            # Not prep hardware: the resolver chose another group, or a group whose firmware is not the constant
+            # (the guard is absolute, not relative to the resolver).
+            (expected_firmware, "false", "modalix-devkit-3.0.1", expected_firmware, False),
+            ("3.0.1_master_B2798", "false", prep_group, "3.0.1_master_B2798", False),
+            ("3.0.1_master_B2798", "false", "modalix-devkit-3.0.1", "3.0.1_master_B2798", False),
         ):
-            with self.subTest(firmware=firmware, fallback=fallback), \
+            with self.subTest(firmware=firmware, fallback=fallback, group=group, requested=requested), \
                     mock.patch.dict(os.environ, {
-                        "EXPECTED_ELXR_VERSION": expected_firmware,
+                        "EXPECTED_ELXR_VERSION": requested, "RESOLVED_GROUP": group,
+                        "DATAFLOW_PREP_DEVKIT_GROUP": prep_group, "DATAFLOW_PREP_FIRMWARE": expected_firmware,
                         "VERSION_FALLBACK": fallback, "RUNNER_NAME": "fixture",
                     }), \
                     mock.patch.object(Path, "is_file", return_value=True), \
@@ -251,19 +265,73 @@ class VulcanCiDocsOnlyTests(unittest.TestCase):
         previous = -1
         for script in (
             "preflight.sh", "pcie-setup.sh", "prepare_card_prerequisites.sh",
-            "check_card_compatibility.sh", "install_host_package.sh", "install_host_test_deps.sh",
+            "check_card_compatibility.sh", "remove_card_dataflow.sh", "install_host_package.sh", "install_host_test_deps.sh",
             "install_card_runtime.sh", "extract_extras.sh", "resolve_assets.sh", "verify_card_runtime.sh",
             "prepare_pcie_genai_models.sh", "run_ctest.sh", "run_pytest.sh", "collect_artifacts.sh",
         ):
             with self.subTest(script=script):
                 matches = [index for index, command in enumerate(commands) if script in command]
-                self.assertEqual(len(matches), 1)
+                if script == "remove_card_dataflow.sh":
+                    # The pre-clean here; the removal after every test is the job's last step.
+                    self.assertEqual(len(matches), 2)
+                    self.assertEqual(matches[1], len(commands) - 1)
+                else:
+                    self.assertEqual(len(matches), 1)
                 self.assertGreater(matches[0], previous)
                 previous = matches[0]
         cleanup = [step for step in hardware["steps"] if "cleanup_queue.sh" in step.get("run", "")]
         self.assertTrue(any(step.get("if") == "${{ always() }}" for step in cleanup))
         self.assertTrue(any(step.get("uses", "").startswith("actions/upload-artifact@")
                             and step.get("if") == "${{ always() }}" for step in hardware["steps"]))
+
+    def test_dataflow_prep_constants_match_the_manifest(self) -> None:
+        constants = workflow_env()
+        dependencies = json.loads((ROOT / "deps/manifest.json").read_text())
+        self.assertEqual(constants["DATAFLOW_PREP_FIRMWARE"], dependencies["elxr_version"])
+        self.assertEqual(constants["DATAFLOW_PREP_DEVKIT_GROUP"],
+                         "modalix-devkit-" + dependencies["platform-version"])
+        self.assertEqual(constants["DATAFLOW_PREP_PCIE_RUNNER"], "sima-B690-linux-x64-uwioue")
+
+    def test_devkit_removes_dataflow_before_install_and_last(self) -> None:
+        steps = yaml.safe_load(job_block("test-devkit-shard"))["steps"]
+        removal = [index for index, step in enumerate(steps) if "tools/ci/remove_dataflow.sh" in step.get("run", "")]
+        installs = [index for index, step in enumerate(steps)
+                    if step.get("id") in ("install_runtime", "install_candidate")]
+        self.assertEqual(len(installs), 2)
+        self.assertEqual(len(removal), 2)
+        # Pre-clean: right after the guard (step 0) and the checkout that brings the script, before any install.
+        self.assertEqual(steps[0]["name"], "Verify selected DevKit firmware")
+        self.assertEqual([step.get("uses", "") for step in steps[1:removal[0]]], ["actions/checkout@v5"])
+        self.assertNotIn("if", steps[removal[0]])
+        self.assertLess(removal[0], min(installs))
+        # Removal: the job's last step, after every test, whenever an install step ran.
+        self.assertEqual(removal[1], len(steps) - 1)
+        self.assertEqual(steps[-1]["if"], "${{ always() && (steps.install_runtime.outcome != 'skipped' "
+                                          "|| steps.install_candidate.outcome != 'skipped') }}")
+        for index in removal:
+            self.assertEqual(steps[index]["env"]["DEVKIT_PASSWORD"],
+                             "${{ secrets.DEVKIT_PASSWORD || secrets.DEVKIT_DEFAULT_PASSWORD_SIMA }}")
+
+    def test_pcie_job_guards_the_host_and_card_and_removes_dataflow_last(self) -> None:
+        hardware = yaml.safe_load(job_block("test-pciehost-hardware"))
+        steps = hardware["steps"]
+        self.assertIn('"${RUNNER_NAME}" != "${DATAFLOW_PREP_PCIE_RUNNER}"', steps[0]["run"])
+        self.assertNotIn("uses", steps[0])
+        commands = [step.get("run", "") for step in steps]
+        check = next(index for index, command in enumerate(commands) if "check_card_compatibility.sh" in command)
+        self.assertIn("remove_card_dataflow.sh", commands[check + 1])
+        self.assertEqual(steps[check + 1]["if"],
+                         "${{ steps.check_pcie_card_compatibility.outputs.compatible == 'true' }}")
+        self.assertIn("remove_card_dataflow.sh", commands[-1])
+        self.assertEqual(steps[-1]["if"], "${{ always() && steps.install_pcie_card_runtime.outcome != 'skipped' }}")
+        self.assertTrue(any(step.get("id") == "install_pcie_card_runtime" for step in steps))
+        compatibility = (ROOT / "scripts/ci/pciehost/check_card_compatibility.sh").read_text()
+        self.assertIn('"${DATAFLOW_PREP_FIRMWARE:-}"', compatibility)
+        card = (ROOT / "scripts/ci/pciehost/remove_card_dataflow.sh").read_text()
+        self.assertIn("tools/ci/remove_dataflow.sh", card)
+        self.assertIsNone(re.search(r"^\s*set -[a-z]*x", card, re.M))
+        # The password is the first stdin line of the ssh session, never an argument.
+        self.assertIn("printf '%s\\n' \"${DEVKIT_PASSWORD:-}\" | ssh_card", card)
 
 
 if __name__ == "__main__":
