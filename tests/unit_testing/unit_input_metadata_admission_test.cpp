@@ -17,6 +17,7 @@
 #include <cstdlib>
 #include <limits>
 #include <new>
+#include "support/legacy_input_memory_policy.h"
 
 namespace {
 using namespace simaai::neat;
@@ -35,7 +36,7 @@ void queue_contract() {
   InputOptions options;
   options.payload_type = PayloadType::Image;
   options.format = FormatTag::RGB;
-  options.memory_policy = InputMemoryPolicy::SystemMemory;
+  options.memory_policy = sima_test::legacy_input_policy::SystemMemory;
   options.max_width = 96;
   options.max_height = 96;
   options.max_depth = 3;
@@ -98,7 +99,7 @@ void aggregate_queue_contract() {
   InputOptions options;
   options.payload_type = PayloadType::Tensor;
   options.format = FormatTag::UINT8;
-  options.memory_policy = InputMemoryPolicy::SystemMemory;
+  options.memory_policy = sima_test::legacy_input_policy::SystemMemory;
   options.max_width = 64;
   options.max_height = 48;
   options.max_depth = 1;

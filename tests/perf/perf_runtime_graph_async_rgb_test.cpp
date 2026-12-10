@@ -6,6 +6,7 @@
 #include "perf_metrics_common.h"
 #include "pipeline/Graph.h"
 #include "test_utils.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include <algorithm>
 #include <chrono>
@@ -42,7 +43,7 @@ int main() {
     input_opt.width = 96;
     input_opt.height = 96;
     input_opt.depth = 3;
-    input_opt.memory_policy = simaai::neat::InputMemoryPolicy::SystemMemory;
+    input_opt.memory_policy = sima_test::legacy_input_policy::SystemMemory;
     graph.add(nodes::Input(input_opt));
 
     OutputOptions output_opt;
