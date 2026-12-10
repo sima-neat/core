@@ -95,14 +95,15 @@ Python에서도 같은 옵션 형식과 `pyneat.nodes.sima_voxelize`,
   길이를 넘는 바이트는 쓰지 않습니다.
 - **SimaBEVPool**은 각 셀의 계획 점에 대해 `depth x context`를 합하고, 그 합을
   `quantization`으로 양자화합니다. `cells`는 계획의 `nx`로 설정합니다. `plan_format`은
-  `Auto`로 두세요. 노드는 연결된 `SimaBEVPoolPlan` 또는 빌드 입력 텐서에 있는 계획의 형식을
+  `Auto`로 두세요. 노드는 연결된 `SimaBEVPoolPlan` 또는 `Graph::build`에 전달한 계획의 형식을
   사용하므로 `SimaBEVPoolPlan`에서 `V1`을 고르는 것으로 충분합니다. 둘 다 없으면 `V2`로
   빌드됩니다. 이와 다른 명시적 `plan_format`이 있으면 `Graph::build`가 두 형식을 모두 밝히며
-  `misconfig.kernel_request`로 실패합니다. 빌드 후 전달하는 계획(프레임 사이에 교체하는 계획
-  포함)은 노드를 빌드한 형식이어야 하고, 빌드에 쓴 계획보다 작으면 안 됩니다. 더 작은 계획은
-  바인딩에서 `runtime.kernel_binding`으로 거부됩니다. 다른 형식의 계획은 출력을 쓰기 전에
-  거부되며, A65에서는 `inputs[2]`와 두 형식을 밝히는 `misconfig.kernel_request`, EV74에서는
-  실행 실패가 됩니다. INT8 입력이면
+  `misconfig.kernel_request`로 실패합니다. 빌드 후 전달하는 계획(입력 없이 `Graph::build`한
+  뒤의 첫 push와 프레임 사이에 교체하는 계획 포함)은 노드를 빌드한 형식이어야 하고, 빌드에 쓴
+  계획보다 작으면 안 됩니다. 더 작은 계획은 바인딩에서 `runtime.kernel_binding`으로 거부됩니다. 다른 형식의 계획은 출력을 쓰기 전에
+  거부됩니다. A65에서, 그리고 EV74에서도 입력 없이 `Graph::build`한 뒤의 첫 push라면
+  `inputs[2]`와 두 형식을 밝히는 `misconfig.kernel_request`가 되고, 그 밖의 EV74에서는 실행
+  실패가 됩니다. INT8 입력이면
   `quantization.multiplier`를
   `depth_scale * context_scale / output_scale`로 설정합니다. 기본값인
   `input_storage = SimaBEVPoolStorage::ChannelsLast`에서는 입력이 카메라 모델이 출력하는 그대로

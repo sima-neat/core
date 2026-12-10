@@ -484,8 +484,9 @@ struct RuntimeCompileOptions {
   bool linear_compat = false;
 };
 
+// `seedless_build`: Graph::build(RunOptions), whose Run prepares segments from their first push.
 ExecutionGraphPlan compile_public_graph(const simaai::neat::Graph& graph, const RunOptions& opt,
-                                        std::optional<Sample> seed);
+                                        std::optional<Sample> seed, bool seedless_build);
 
 // Built-in routing stages preserve tensor storage and shape.
 bool stage_forwards_payload(const ExecutionGraphPlan& plan, graph::NodeId node);

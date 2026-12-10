@@ -96,15 +96,16 @@ checked when the graph is built.
   worst-case plan size; bytes past the plan's used length are not written.
 - **SimaBEVPool** sums `depth x context` over each cell's plan points and quantizes the
   sum with `quantization`. Set `cells` to the plan's `nx`. Leave `plan_format` at `Auto`:
-  the Node takes the format of the connected `SimaBEVPoolPlan`, or of a plan in the
-  build's input tensors, so choosing `V1` on `SimaBEVPoolPlan` is enough; otherwise it is
+  the Node takes the format of the connected `SimaBEVPoolPlan`, or of a plan passed to
+  `Graph::build`, so choosing `V1` on `SimaBEVPoolPlan` is enough; otherwise it is
   built for `V2`. An explicit `plan_format` that disagrees fails `Graph::build` with
   `misconfig.kernel_request`, naming both formats. A plan supplied after the build,
-  including one replaced between frames, must have the format the Node was built for and
-  be no smaller than its build plan. A smaller plan is refused at binding, as
-  `runtime.kernel_binding`. A plan of the other format is refused before any output is
-  written: on A65 as `misconfig.kernel_request` naming `inputs[2]` and both formats, on
-  EV74 as an execution failure. For INT8 inputs, set `quantization.multiplier` to
+  including the first push after `Graph::build` without inputs and a plan replaced between
+  frames, must have the format the Node was built for and be no smaller than its build
+  plan. A smaller plan is refused at binding, as `runtime.kernel_binding`. A plan of the
+  other format is refused before any output is written. On A65, and on EV74 in the first
+  push after `Graph::build` without inputs, it is refused as `misconfig.kernel_request`
+  naming `inputs[2]` and both formats; otherwise on EV74 it is an execution failure. For INT8 inputs, set `quantization.multiplier` to
   `depth_scale * context_scale / output_scale`. With the default
   `input_storage = SimaBEVPoolStorage::ChannelsLast`, inputs arrive as `[N,fH,fW,D]`
   and `[N,fH,fW,C]`, as camera models produce them; `SimaBEVPoolStorage::Contiguous`

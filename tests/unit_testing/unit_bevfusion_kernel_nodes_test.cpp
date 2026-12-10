@@ -17,6 +17,7 @@
 #include "nodes/io/Input.h"
 #include "nodes/sima/internal/LidarBevKernelRequests.h"
 #include "pipeline/ErrorCodes.h"
+#include "pipeline/Graph.h"
 #include "pipeline/GraphOptions.h"
 #include "pipeline/NeatError.h"
 #include "pipeline/internal/contract/CompiledNodeContract.h"
@@ -28,6 +29,7 @@
 #include "pipeline/internal/sima/SimaPluginStaticManifest.h"
 #include "pipeline/internal/sima/StaticSpecBuilders.h"
 #include "pipeline/internal/TensorUtil.h"
+#include "pipeline/runtime/ExecutionGraphPlan.h"
 #include <simaai/scheduler/client/kernel.h>
 #include <gst/gst.h>
 
@@ -1002,7 +1004,7 @@ void plan_format_contracts() {
     ref::detail::put_u32(small, 0, 0x4C505642U);
     ref::detail::put_u32(small, 4, 2);
     require(!compiles(v1, small, &error), "a small V2 plan was accepted by plan_format V1");
-    require_contains(error, "plan header records format V2", "a small V2 plan names its format");
+    require_contains(error, "received V2", "a small V2 plan names its format");
     require(error.find("smaller than a worst-case plan") == std::string::npos,
             "a small V2 plan reports the format, not the size: " + error);
   }
@@ -1016,10 +1018,9 @@ void plan_format_contracts() {
     std::string error;
     require(!SimaBEVPool(pool).compile_node_contract(input, &out, &error),
             std::string("plan_format ") + want + " accepted a format " + have + " plan");
-    require_contains(error,
-                     std::string("plan_format is ") + want +
-                         " but the plan header records format " + have,
-                     "the conflict names both formats");
+    for (const auto& needle : {std::string("inputs[2]"), std::string("expected ") + want,
+                               std::string("received ") + have})
+      require_contains(error, needle, "the conflict names the plan input and both formats");
     require(out.failure_error_code == error_codes::kKernelRequest,
             "a format conflict is misconfig.kernel_request, got '" + out.failure_error_code + "'");
   }
@@ -1099,8 +1100,8 @@ void connected_plan_formats() {
   };
   const auto v1 = SimaBEVPoolPlanFormat::V1, v2 = SimaBEVPoolPlanFormat::V2,
              automatic = SimaBEVPoolPlanFormat::Auto;
-  const auto resolve = [](Composed& c) {
-    si::resolve_connected_bev_pool_plan_formats(c.vertices, c.linear, c.edges);
+  const auto resolve = [](Composed& c, bool seedless_build = false) {
+    si::resolve_connected_bev_pool_plan_formats(c.vertices, c.linear, c.edges, seedless_build);
   };
   const auto refused = [&](Composed c, const std::vector<std::string>& needles,
                            const std::string& what) {
@@ -1150,6 +1151,47 @@ void connected_plan_formats() {
     const auto original = c.vertices[5];
     resolve(c);
     require(c.vertices[5] == original, "a plan behind a non-endpoint Node is ignored");
+  }
+  // Graph::build(RunOptions): the first push must not choose the format, so Auto is V2 at once.
+  {
+    auto c = composed(automatic, {});
+    const auto original = c.vertices[5];
+    resolve(c);
+    require(c.vertices[5] == original, "a seeded build leaves the plan header to decide");
+    resolve(c, true);
+    require(pool_format(c) == v2 && c.linear[5] == c.vertices[5],
+            "a seedless build without a producer prepares an Auto pool for V2");
+    require(std::dynamic_pointer_cast<SimaBEVPool>(original)->options().plan_format == automatic,
+            "the caller's Node keeps Auto after a seedless build");
+  }
+  {
+    auto c = composed(automatic, {plan_node(v1)});
+    resolve(c, true);
+    require(pool_format(c) == v1, "a seedless build still takes the connected producer's V1");
+  }
+  {
+    auto c = composed(v1, {});
+    const auto original = c.vertices[5];
+    resolve(c, true);
+    require(c.vertices[5] == original, "a seedless build keeps an explicit V1");
+  }
+  // Graph::build(RunOptions) compiles with seedless_build; its segment runs the V2 copy.
+  {
+    Graph graph;
+    graph.add(nodes::Input("in"));
+    graph.add(nodes::SimaBEVPool(ref::bev_pool_case().options));
+    graph.add(nodes::Output("bev"));
+    const auto segment_format = [&](bool seedless_build) {
+      const auto plan =
+          runtime::compile_public_graph(graph, RunOptions{}, std::nullopt, seedless_build);
+      for (const auto& segment : plan.pipeline_segments)
+        for (const auto& node : segment.nodes)
+          if (const auto pool = std::dynamic_pointer_cast<SimaBEVPool>(node))
+            return pool->options().plan_format;
+      throw std::runtime_error("the compiled plan has no SimaBEVPool segment");
+    };
+    require(segment_format(false) == automatic && segment_format(true) == v2,
+            "only a seedless compile prepares the segment's Auto pool for V2");
   }
   refused(composed(v2, {plan_node(v1)}),
           {"SimaBEVPool (graph vertex 5)", "plan_format is V2",

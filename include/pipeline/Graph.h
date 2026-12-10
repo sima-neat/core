@@ -81,7 +81,8 @@ struct FragmentBoundaryHints;
 struct FragmentPlan;
 struct Provenance;
 ExecutionGraphPlan compile_public_graph(const Graph& graph, const RunOptions& opt,
-                                        std::optional<Sample> seed = std::nullopt);
+                                        std::optional<Sample> seed = std::nullopt,
+                                        bool seedless_build = false);
 } // namespace runtime
 #endif
 
@@ -477,13 +478,15 @@ private:
   CompositionView composition_view_for_internal_compile() const;
   friend runtime::ExecutionGraphPlan runtime::compile_public_graph(const Graph& graph,
                                                                    const RunOptions& opt,
-                                                                   std::optional<Sample> seed);
+                                                                   std::optional<Sample> seed,
+                                                                   bool seedless_build);
 #endif
 
   /// Drop the built pipeline (if any) and any cached runner. Tears down GStreamer
   /// resources via RAII; safe to call when there is no built state. Never throws.
   void invalidate_built_() noexcept;
-  Run build_source_internal_(const RunOptions& opt);
+  /// `seedless_build`: false when the caller pushes inputs it already holds (`Graph::run`).
+  Run build_source_internal_(const RunOptions& opt, bool seedless_build);
 
   /// Shared "build a source-mode pipeline to PAUSED" body for `build(RunOptions)`
   /// and `build_cached_source()`. Validates, materializes, compiles, attaches all

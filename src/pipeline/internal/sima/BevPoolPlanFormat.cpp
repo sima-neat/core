@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <exception>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -44,9 +45,24 @@ std::optional<SimaBEVPoolPlanFormat> ingress_bev_pool_plan_format(const Sample& 
 
 SimaBEVPoolPlanFormat prepared_bev_pool_plan_format(const SimaBEVPoolOptions& options,
                                                     const Sample* ingress) {
-  return kr::resolve_bev_pool_plan_format(
-      options.plan_format, ingress ? ingress_bev_pool_plan_format(*ingress) : std::nullopt,
-      "the plan header records format");
+  const auto header = ingress ? ingress_bev_pool_plan_format(*ingress) : std::nullopt;
+  const auto declared = options.plan_format;
+  // The first push after Graph::build(RunOptions) also arrives here, with Auto already V2.
+  if (declared != SimaBEVPoolPlanFormat::Auto && header && *header != declared) {
+    const auto name = [](SimaBEVPoolPlanFormat format) {
+      return format == SimaBEVPoolPlanFormat::V1 ? std::string("V1") : std::string("V2");
+    };
+    const std::string want = name(declared), have = name(*header);
+    throw kr::KernelRequestError(
+        "SimaBEVPool: the plan in inputs[2] has the wrong format: expected " + want +
+        ", the format the pool was built for, received " + have +
+        "; build the plan with SimaBEVPoolPlanOptions.format = " + want +
+        ", or set SimaBEVPoolOptions.plan_format = " + have +
+        " (Auto builds for V2 unless Graph::build receives a plan or a connected SimaBEVPoolPlan)");
+  }
+  // Any conflict was refused above; Auto takes the header's format, or V2 without one.
+  return declared == SimaBEVPoolPlanFormat::Auto ? header.value_or(SimaBEVPoolPlanFormat::V2)
+                                                 : declared;
 }
 
 namespace {
@@ -78,7 +94,7 @@ connected_plan_formats(const std::vector<std::shared_ptr<Node>>& vertices,
 
 void resolve_connected_bev_pool_plan_formats(
     std::vector<std::shared_ptr<Node>>& vertices, std::vector<std::shared_ptr<Node>>& linear_nodes,
-    std::span<const std::pair<std::size_t, std::size_t>> edges) {
+    std::span<const std::pair<std::size_t, std::size_t>> edges, bool seedless_build) {
   for (std::size_t vertex = 0; vertex < vertices.size(); ++vertex) {
     const auto* pool = dynamic_cast<const SimaBEVPool*>(vertices[vertex].get());
     if (!pool)
@@ -86,7 +102,9 @@ void resolve_connected_bev_pool_plan_formats(
     auto formats = connected_plan_formats(vertices, edges, vertex);
     std::sort(formats.begin(), formats.end());
     formats.erase(std::unique(formats.begin(), formats.end()), formats.end());
-    if (formats.empty())
+    // A seedless build has no plan to read, so Auto means V2 now: the Run prepares the pool
+    // from its first push, and that frame must not choose the format.
+    if (formats.empty() && !seedless_build)
       continue;
     const std::string label =
         pool->user_label().empty() ? "graph vertex " + std::to_string(vertex) : pool->user_label();
@@ -101,7 +119,9 @@ void resolve_connected_bev_pool_plan_formats(
     auto options = pool->options();
     try {
       options.plan_format = kr::resolve_bev_pool_plan_format(
-          options.plan_format, formats.front(), "the connected SimaBEVPoolPlan has format");
+          options.plan_format,
+          formats.empty() ? std::nullopt : std::optional<SimaBEVPoolPlanFormat>(formats.front()),
+          "the connected SimaBEVPoolPlan has format");
     } catch (const kr::KernelRequestError& error) {
       std::string reason = error.what();
       constexpr std::string_view prefix = "SimaBEVPool: ";
@@ -111,8 +131,8 @@ void resolve_connected_bev_pool_plan_formats(
     }
     if (options.plan_format == pool->options().plan_format)
       continue;
-    // Decides the format when the first sample's plan header can't be read (an unmappable
-    // device plan); otherwise it agrees with that header. The caller's Node keeps Auto.
+    // The contract compile checks a readable plan header against this format; an unmappable
+    // device plan is left to the kernel. The caller's Node keeps Auto.
     auto resolved = std::make_shared<SimaBEVPool>(options);
     for (auto& node : linear_nodes) {
       if (node.get() == pool)

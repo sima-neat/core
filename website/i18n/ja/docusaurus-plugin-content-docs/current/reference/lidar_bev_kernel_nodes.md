@@ -96,14 +96,15 @@ Python では同じオプション型と、`pyneat.nodes.sima_voxelize`、
   最悪ケースのプランサイズで、プランが使用する長さを超えるバイトは書き込まれません。
 - **SimaBEVPool** は各セルのプラン点について `depth x context` を合計し、その和を
   `quantization` で量子化します。`cells` にはプランの `nx` を設定します。`plan_format` は
-  `Auto` のままにします。ノードは接続された `SimaBEVPoolPlan`、またはビルドの入力テンソルに
-  あるプランの形式を使うため、`SimaBEVPoolPlan` で `V1` を選ぶだけで十分です。どちらもなければ
+  `Auto` のままにします。ノードは接続された `SimaBEVPoolPlan`、または `Graph::build` に
+  渡したプランの形式を使うため、`SimaBEVPoolPlan` で `V1` を選ぶだけで十分です。どちらもなければ
   `V2` でビルドされます。これと食い違う明示的な `plan_format` があると、`Graph::build` は両方の
-  形式を示して `misconfig.kernel_request` で失敗します。ビルド後に渡すプラン（フレーム間で
-  差し替えるものを含む）は、ノードのビルド時の形式で、ビルドに使ったプラン以上の大きさで
-  なければなりません。小さいプランはバインディングで `runtime.kernel_binding` として拒否されます。
-  別の形式のプランは出力を書き込む前に拒否され、A65 では `inputs[2]` と両方の形式を示す
-  `misconfig.kernel_request`、EV74 では実行失敗になります。
+  形式を示して `misconfig.kernel_request` で失敗します。ビルド後に渡すプラン（入力なしの
+  `Graph::build` 後の最初の push や、フレーム間で差し替えるものを含む）は、ノードのビルド時の
+  形式で、ビルドに使ったプラン以上の大きさでなければなりません。小さいプランはバインディングで `runtime.kernel_binding` として拒否されます。
+  別の形式のプランは出力を書き込む前に拒否されます。A65 と、入力なしの `Graph::build` 後の
+  最初の push の EV74 では `inputs[2]` と両方の形式を示す `misconfig.kernel_request`、それ以外の
+  EV74 では実行失敗になります。
   INT8 入力の場合は `quantization.multiplier` に
   `depth_scale * context_scale / output_scale` を設定します。既定の
   `input_storage = SimaBEVPoolStorage::ChannelsLast` では、入力はカメラモデルが出力するとおり

@@ -2906,7 +2906,8 @@ TensorList Graph::run(const std::vector<cv::Mat>& inputs, const RunOptions& opt)
   for (const auto& input : inputs)
     validate_public_input(input, InputOptions{}, InputStreamOptions{}, "Graph::run(inputs)");
   if (composition_ && !composition_->is_linear()) {
-    Run runner = build(opt);
+    // Not seedless: the first push carries these inputs, so their plan header counts (core#1528).
+    Run runner = build_source_internal_(opt, /*seedless_build=*/false);
     return runner.run(inputs, resolved_input_timeout_ms(opt));
   }
   if (inputs.size() == 1U) {
@@ -2931,7 +2932,8 @@ TensorList Graph::run(const TensorList& inputs, const RunOptions& opt) {
     throw std::runtime_error("Graph::run(inputs): empty tensor list");
   }
   if (composition_ && !composition_->is_linear()) {
-    Run runner = build(opt);
+    // Not seedless: the first push carries these inputs, so their plan header counts (core#1528).
+    Run runner = build_source_internal_(opt, /*seedless_build=*/false);
     return runner.run(inputs, resolved_input_timeout_ms(opt));
   }
   if (inputs.size() == 1U) {
@@ -2952,7 +2954,8 @@ Sample Graph::run(const Sample& inputs, const RunOptions& opt) {
     throw std::runtime_error("Graph::run(inputs): empty sample list");
   }
   if (composition_ && !composition_->is_linear()) {
-    Run runner = build(opt);
+    // Not seedless: the first push carries these inputs, so their plan header counts (core#1528).
+    Run runner = build_source_internal_(opt, /*seedless_build=*/false);
     return runner.run(inputs, resolved_input_timeout_ms(opt));
   }
   if (inputs.size() == 1U) {

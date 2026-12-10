@@ -3797,10 +3797,10 @@ void Graph::run() {
 }
 
 Run Graph::build(const RunOptions& opt) {
-  return build_source_internal_(opt);
+  return build_source_internal_(opt, /*seedless_build=*/true);
 }
 
-Run Graph::build_source_internal_(const RunOptions& opt) {
+Run Graph::build_source_internal_(const RunOptions& opt, bool seedless_build) {
   const pipeline_internal::ScopedBuildTiming timing("Graph::build", "kind=no_input");
   pipeline_internal::ux::ScopedVerboseContext verbose_ctx(opt_.verbose);
   pipeline_internal::ux::ProgressReporter progress(opt_.verbose, 4);
@@ -3812,7 +3812,8 @@ Run Graph::build_source_internal_(const RunOptions& opt) {
     for (const auto& vertex : composition_->vertices)
       enforce_still_image_source_mode(vertex.pipeline_node.get(), "Graph::build");
   }
-  runtime::ExecutionGraphPlan plan = runtime::compile_public_graph(*this, opt, std::nullopt);
+  runtime::ExecutionGraphPlan plan =
+      runtime::compile_public_graph(*this, opt, std::nullopt, seedless_build);
   if (plan.linear_compat) {
     progress.detail(std::string("mode=async nodes=") +
                     std::to_string(linear_nodes_snapshot("Graph::build").size()));
