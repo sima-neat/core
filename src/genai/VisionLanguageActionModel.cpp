@@ -147,12 +147,12 @@ PreprocStep preproc_step(const simaai::llima::CameraStep& step) {
   result.output = step.output == Engine::Output::UInt8 ? PreprocStep::Output::UInt8
                                                        : PreprocStep::Output::BFloat16;
   if (step.patches)
-    result.patches = PreprocStep::Patches{
-        static_cast<int>(step.patches->size), static_cast<int>(step.patches->merge),
-        static_cast<int>(step.patches->temporal),
-        step.patches->order == Engine::PatchOrder::ChannelMajor
-            ? PreprocStep::PatchOrder::ChannelMajor
-            : PreprocStep::PatchOrder::PixelMajor};
+    result.patches = PreprocStep::Patches{static_cast<int>(step.patches->size),
+                                          static_cast<int>(step.patches->merge),
+                                          static_cast<int>(step.patches->temporal),
+                                          step.patches->order == Engine::PatchOrder::ChannelMajor
+                                              ? PreprocStep::PatchOrder::ChannelMajor
+                                              : PreprocStep::PatchOrder::PixelMajor};
   return result;
 }
 
@@ -206,6 +206,8 @@ struct VisionLanguageActionModel::Impl {
   // every step of every camera, otherwise frames go to the engine's own transform.
   void choose_camera_path() {
     const auto& engine = runtime->get_info();
+    if (engine.camera_inputs.empty())
+      return;
     std::vector<std::pair<int, int>> sizes;
     std::optional<std::string> unsupported;
     for (std::size_t k = 0; k < engine.camera_inputs.size(); ++k) {
@@ -233,9 +235,9 @@ struct VisionLanguageActionModel::Impl {
                    info.package_root.filename().c_str(), unsupported->c_str());
       return;
     }
-    std::fprintf(stderr,
-                 "[INFO] VisionLanguageActionModel %s: cameras run the Preproc kernel on the EV74\n",
-                 info.package_root.filename().c_str());
+    std::fprintf(
+        stderr, "[INFO] VisionLanguageActionModel %s: cameras run the Preproc kernel on the EV74\n",
+        info.package_root.filename().c_str());
     cameras.resize(engine.camera_inputs.size());
     for (std::size_t k = 0; k < cameras.size(); ++k) {
       cameras[k].bytes = engine.camera_inputs[k].bytes;
@@ -327,7 +329,7 @@ struct VisionLanguageActionModel::Impl {
     for (std::size_t k = 0; k < cameras.size(); ++k) {
       const auto& image = images.tensors()[k];
       if (image.shape.empty() && !image.storage)
-        continue; // An absent optional camera.
+        continue;                                             // An absent optional camera.
       const auto view = internal::map_genai_rgb_image(image); // Validates the frame.
       const int height = view.mat.rows;
       const int width = view.mat.cols;
@@ -351,8 +353,8 @@ struct VisionLanguageActionModel::Impl {
       PullError error;
       const auto status = cameras[k].run->pull(kCameraPullTimeoutMs, outputs[k], &error);
       if (status != PullStatus::Ok)
-        fail_camera(k, "no Preproc output within " + std::to_string(kCameraPullTimeoutMs) +
-                           " ms" + (error.message.empty() ? "" : ": " + error.message));
+        fail_camera(k, "no Preproc output within " + std::to_string(kCameraPullTimeoutMs) + " ms" +
+                           (error.message.empty() ? "" : ": " + error.message));
       preproc_ms[k] += milliseconds_since(start);
       const auto& output = preproc_output(outputs[k], inputs[k].key);
       const auto region = pipeline_internal::tensor_dmabuf_region(output);

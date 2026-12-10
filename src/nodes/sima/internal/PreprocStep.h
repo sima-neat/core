@@ -15,7 +15,13 @@ namespace internal {
 // height: `source` on the step's input, `destination` on the canvas, whose pixels outside it
 // read `padding`.
 struct PreprocStep {
-  enum class Sampler { Identity, BilinearFp32, AreaOpenCv, BicubicAntialiasedQ15, BicubicAntialiasedQ22 };
+  enum class Sampler {
+    Identity,
+    BilinearFp32,
+    AreaOpenCv,
+    BicubicAntialiasedQ15,
+    BicubicAntialiasedQ22
+  };
   enum class Output { UInt8, BFloat16 }; // BFloat16 rounds to nearest even.
   enum class PatchOrder { ChannelMajor, PixelMajor };
   struct Patches {
@@ -28,7 +34,7 @@ struct PreprocStep {
   std::array<std::int32_t, 4> destination{};
   int height = 0, width = 0; // The canvas: the step's output size.
   std::array<std::uint8_t, 3> padding{};
-  std::optional<float> rescale_divisor;             // One FP32 division before the resize.
+  std::optional<float> rescale_divisor;              // One FP32 division before the resize.
   std::optional<std::array<float, 3>> mean, divisor; // (value - mean) / divisor after it.
   Output output = Output::BFloat16;
   std::optional<Patches> patches;

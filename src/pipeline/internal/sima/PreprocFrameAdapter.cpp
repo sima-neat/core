@@ -542,13 +542,14 @@ PreprocFrameAdapter::check_policy(const ProcessCvuStagePayload& prepared) {
   policy->envelope.width = width;
   policy->envelope.height = height;
   policy->envelope.batch = cfg.batch_size;
-  if (cfg.image_transform &&
-      (cfg.image_transform->mode == ImageTransformMode::Step) != cfg.image_transform->step.has_value())
+  if (cfg.image_transform && (cfg.image_transform->mode == ImageTransformMode::Step) !=
+                                 cfg.image_transform->step.has_value())
     return invalid("step", "a Preproc step and the Step mode must be set together");
   if (const auto* step = preproc_step(cfg)) {
     if (policy->envelope.format != GST_VIDEO_FORMAT_RGB)
       return invalid("input_format", "a Preproc step requires RGB input");
-    if (auto reason = ::simaai::neat::internal::unsupported_preproc_step(*step, int(height), int(width)))
+    if (auto reason =
+            ::simaai::neat::internal::unsupported_preproc_step(*step, int(height), int(width)))
       return invalid("step", *reason);
     if (cfg.output_shapes.empty() || cfg.output_shapes[0].size() < 2 ||
         cfg.output_shapes[0][0] != step->height || cfg.output_shapes[0][1] != step->width)
@@ -868,7 +869,8 @@ Result<std::vector<Parameter>> PreprocFrameAdapter::static_parameters() const {
     return invalid("output.shape", "output rectangle cannot be represented");
   std::vector<Parameter> result;
   if (const auto* step = preproc_step(cfg)) {
-    result.push_back({"interpolation", ::simaai::neat::internal::preproc_step_interpolation(step->sampler)});
+    result.push_back(
+        {"interpolation", ::simaai::neat::internal::preproc_step_interpolation(step->sampler)});
     result.push_back({"input_format", "rgb"});
     result.push_back({"output_format", "rgb"});
     if (step->rescale_divisor)

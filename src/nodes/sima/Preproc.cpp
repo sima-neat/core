@@ -1125,10 +1125,11 @@ std::optional<std::string> unsupported_preproc_step(const PreprocStep& step, int
   if (step.output != PreprocStep::Output::BFloat16)
     return std::string("UInt8 step output is not available through Preproc in this Neat release");
   if (step.patches)
-    return std::string("patch-ordered output is not available through Preproc in this Neat release");
+    return std::string(
+        "patch-ordered output is not available through Preproc in this Neat release");
   const auto& s = step.source;
-  if (s[0] < 0 || s[1] < 0 || s[2] <= 0 || s[3] <= 0 ||
-      std::int64_t(s[0]) + s[2] > input_width || std::int64_t(s[1]) + s[3] > input_height)
+  if (s[0] < 0 || s[1] < 0 || s[2] <= 0 || s[3] <= 0 || std::int64_t(s[0]) + s[2] > input_width ||
+      std::int64_t(s[1]) + s[3] > input_height)
     return std::string("a source rectangle reaching outside its ") + std::to_string(input_width) +
            " x " + std::to_string(input_height) +
            " input is not available through Preproc in this Neat release";
