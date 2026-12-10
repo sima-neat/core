@@ -4,6 +4,7 @@
 #endif
 
 #include "builder/Node.h"
+#include "builder/NodeContractProvider.h"
 #include "builder/OutputSpec.h"
 #include "graph/GraphTypes.h"
 #include "internal/InputStream.h"
@@ -58,6 +59,7 @@ struct ModelRouteOptionsProvenance {
   PreparedRunnerOptions prepared_runner;
   int async_queue_depth = 0;
   bool expose_all_outputs = false;
+  OutputOptions output;
 };
 
 struct Provenance {
@@ -76,6 +78,8 @@ struct Provenance {
 
 struct FragmentBoundaryHints {
   std::vector<InputOptions> ingress_inputs;
+  pipeline_internal::InputMemoryTarget ingress_allocation =
+      pipeline_internal::InputMemoryTarget::Unspecified;
   std::vector<std::string> ingress_endpoint_names;
   std::vector<std::string> egress_endpoint_names;
   pipeline_internal::InputRouteProcessorPtr input_route_processor;
@@ -196,6 +200,13 @@ struct MaterializedNodeAttribution {
   Role role = Role::SegmentNode;
 };
 
+// Kernel input i, in graphs::Combine's declared order, is Bundle field field_for_input[i]. The
+// Bundle itself keeps JoinBundle's order for other consumers.
+struct CombineKernelInputs {
+  std::vector<std::size_t> field_for_input;
+  std::vector<std::string> names; // declared input names, for diagnostics
+};
+
 struct PipelineSegmentPlan {
   std::size_t id = 0;
   std::vector<graph::NodeId> node_ids;
@@ -203,10 +214,12 @@ struct PipelineSegmentPlan {
 
   std::vector<std::size_t> input_edges;
   std::vector<std::size_t> output_edges;
+  // Set when a ByFrame/ByPts graphs::Combine feeds a kernel segment, resolved at graph build.
+  std::optional<CombineKernelInputs> combine_kernel_inputs;
 
   BoundaryPolicy boundary;
-  // Allocation decision, separate from the declarative Input memory contract.
-  InputMemoryPolicy resolved_input_memory_policy = InputMemoryPolicy::Auto;
+  pipeline_internal::InputMemoryTarget input_allocation =
+      pipeline_internal::InputMemoryTarget::Unspecified;
   std::optional<pipeline_internal::OrderedPublicInputContract> public_input_contract;
   OutputSpec input_spec;
   bool input_complete = false;
@@ -240,44 +253,58 @@ inline const InputOptions& pipeline_segment_declared_ingress(const PipelineSegme
   return unspecified;
 }
 
-// Source allocation is independent of media inference. Complete execution copies
-// without changing declarations or projecting a segment policy onto per-port hints.
-inline std::optional<InputOptions>
+struct PipelineIngress {
+  PipelineIngress() = default;
+  PipelineIngress(InputOptions opt, pipeline_internal::InputMemoryTarget target =
+                                        pipeline_internal::InputMemoryTarget::Unspecified)
+      : options(std::move(opt)),
+        allocation(target == pipeline_internal::InputMemoryTarget::Unspecified
+                       ? pipeline_internal::legacy_input_memory_target(options)
+                       : target) {}
+
+  InputOptions options;
+  pipeline_internal::InputMemoryTarget allocation =
+      pipeline_internal::InputMemoryTarget::Unspecified;
+};
+
+inline std::optional<PipelineIngress>
 pipeline_segment_ingress_input(const PipelineSegmentPlan& segment, std::size_t index = 0) {
+  using pipeline_internal::InputMemoryTarget;
+  using pipeline_internal::legacy_input_memory_target;
   const auto* input =
       segment.nodes.empty() ? nullptr : dynamic_cast<const Input*>(segment.nodes.front().get());
   const InputOptions* source = input && segment.input_edges.empty() ? &input->options() : nullptr;
-  const auto complete_allocation = [&](InputOptions options, bool complete_auto) {
-    if (source && source->memory_policy != InputMemoryPolicy::Auto) {
-      options.memory_policy = source->memory_policy;
-    } else if (source && !source->use_simaai_pool) {
-      options.memory_policy = InputMemoryPolicy::SystemMemory;
-    } else if (complete_auto && options.memory_policy == InputMemoryPolicy::Auto) {
-      options.memory_policy = segment.resolved_input_memory_policy;
-    }
-    return options;
+  const auto source_allocation =
+      source ? legacy_input_memory_target(*source) : InputMemoryTarget::Unspecified;
+  const auto complete_ingress = [&](InputOptions options, InputMemoryTarget fallback) {
+    auto allocation = source_allocation;
+    if (allocation == InputMemoryTarget::Unspecified)
+      allocation = legacy_input_memory_target(options);
+    if (allocation == InputMemoryTarget::Unspecified)
+      allocation = fallback;
+    return PipelineIngress{std::move(options), allocation};
   };
   if (input && (!resolve_input_media_type(input->options()).empty() ||
                 !input->options().caps_override.empty())) {
-    return complete_allocation(input->options(), /*complete_auto=*/true);
+    return complete_ingress(input->options(), segment.input_allocation);
   }
   const bool has_ingress_hints =
       segment.boundary_hints.has_value() && !segment.boundary_hints->ingress_inputs.empty();
   if (has_ingress_hints && index < segment.boundary_hints->ingress_inputs.size()) {
-    return complete_allocation(segment.boundary_hints->ingress_inputs[index],
-                               /*complete_auto=*/false);
+    return complete_ingress(segment.boundary_hints->ingress_inputs[index],
+                            segment.boundary_hints->ingress_allocation);
   }
   if (segment.input_complete) {
     InputOptions options = graph::input_opts_from_spec(segment.input_spec, segment.input_complete);
     // Preserve the existing out-of-range metadata fallback without inventing a
     // policy for an input absent from the indexed contract.
     if (has_ingress_hints) {
-      return options;
+      return PipelineIngress{std::move(options)};
     }
-    return complete_allocation(std::move(options), /*complete_auto=*/true);
+    return complete_ingress(std::move(options), segment.input_allocation);
   }
   if (source && !has_ingress_hints) {
-    return complete_allocation(*source, /*complete_auto=*/true);
+    return complete_ingress(*source, segment.input_allocation);
   }
   return std::nullopt;
 }
@@ -285,13 +312,16 @@ pipeline_segment_ingress_input(const PipelineSegmentPlan& segment, std::size_t i
 // An internal boundary transports whatever timeline it was handed, including no timestamp
 // at all; only a public application-owned Input authors one. Stamping here would give each
 // leg of a fan-out its own running time, which is what splits video from metadata.
-inline InputOptions injected_boundary_input_options(const PipelineSegmentPlan& segment) {
-  InputOptions opt =
-      (segment.boundary_hints.has_value() && !segment.boundary_hints->ingress_inputs.empty())
-          ? segment.boundary_hints->ingress_inputs.front()
-          : graph::input_opts_from_spec(segment.input_spec, segment.input_complete);
-  opt.do_timestamp = false;
-  return opt;
+inline PipelineIngress injected_boundary_ingress(const PipelineSegmentPlan& segment) {
+  PipelineIngress ingress;
+  if (segment.boundary_hints && !segment.boundary_hints->ingress_inputs.empty()) {
+    ingress.options = segment.boundary_hints->ingress_inputs.front();
+    ingress.allocation = segment.boundary_hints->ingress_allocation;
+  } else {
+    ingress.options = graph::input_opts_from_spec(segment.input_spec, segment.input_complete);
+  }
+  ingress.options.do_timestamp = false;
+  return ingress;
 }
 
 // A segment that ends in a network sink (VideoSender: RTP payload -> UdpOutput, or MJPEG ->
@@ -303,6 +333,19 @@ inline bool segment_copies_encoded_input(const PipelineSegmentPlan& segment) {
     return dynamic_cast<const UdpOutput*>(node.get()) != nullptr ||
            dynamic_cast<const simaai::neat::internal::JpegRtpUdpSink*>(node.get()) != nullptr;
   });
+}
+
+// A kernel segment reads one dense tensor set, so a joined (graphs::Combine) Bundle reaches it as
+// the fields' tensors in the Combine's declared order (combine_kernel_inputs).
+inline bool segment_reads_one_kernel_tensor_set(const PipelineSegmentPlan& segment) {
+  for (const auto& node : segment.nodes) {
+    if (!node || node->kind() == "Input") {
+      continue;
+    }
+    const auto* provider = dynamic_cast<const NodeContractProvider*>(node.get());
+    return provider && provider->contract_definition().plugin_kind == "kernel";
+  }
+  return false;
 }
 
 inline graph::NodeId attributed_runtime_node_for_segment_node(const PipelineSegmentPlan& segment,
@@ -443,6 +486,9 @@ struct RuntimeCompileOptions {
 
 ExecutionGraphPlan compile_public_graph(const simaai::neat::Graph& graph, const RunOptions& opt,
                                         std::optional<Sample> seed);
+
+// Built-in routing stages preserve tensor storage and shape.
+bool stage_forwards_payload(const ExecutionGraphPlan& plan, graph::NodeId node);
 
 // Reject statically known connected-source shapes that exceed a downstream ingress capacity.
 void validate_static_connected_input_capacities(const ExecutionGraphPlan& plan);
