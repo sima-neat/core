@@ -26,7 +26,6 @@
 #include <mutex>
 #include <cstring>
 #include <cstdlib>
-#include <cwchar>
 #include <string>
 #include <string_view>
 #include <stdexcept>
@@ -37,9 +36,7 @@
 #include <dirent.h>
 #include <dlfcn.h>
 #include <fcntl.h>
-#include <stdio_ext.h>
 #include <sys/file.h>
-#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -227,7 +224,6 @@ bool should_suppress_verbosity_line(const std::string& line) {
 // Never freed, so a forwarder that outlives the bounded exit wait never touches freed exit
 // state.
 struct StdioFilterExitState {
-  int target_fd = -1;
   int orig_fd = -1;
   dev_t pipe_dev = 0;
   ino_t pipe_ino = 0;
@@ -237,9 +233,9 @@ struct StdioFilterExitState {
 };
 
 StdioFilterExitState* g_stdio_filter_exit_states[2] = {nullptr, nullptr};
-// Upper bound on the whole exit-time drain, so a stalled reader or stuck pipe cannot hang exit.
+// Upper bound on the exit-time wait, so a stalled reader or stuck pipe cannot hang exit.
 constexpr std::chrono::milliseconds kStdioFilterExitDrainTimeout{1000};
-// Only the process that installed the filters may drain them; forked children skip it.
+// Only the process that installed the filters restores them at exit; forked children skip it.
 pid_t g_stdio_filter_owner_pid = -1;
 
 void mark_stdio_forwarder_finished(StdioFilterExitState& state) {
@@ -271,7 +267,6 @@ StdioFilterExitState* start_stdio_filter(int target_fd,
   close(fds[1]);
 
   auto* state = new StdioFilterExitState;
-  state->target_fd = target_fd;
   state->orig_fd = orig_fd;
   struct stat st {};
   if (fstat(target_fd, &st) == 0) {
@@ -332,88 +327,33 @@ bool is_stdio_filter_pipe(int fd, const StdioFilterExitState& state) {
   return fstat(fd, &st) == 0 && st.st_dev == state.pipe_dev && st.st_ino == state.pipe_ino;
 }
 
-// A flush into a full pipe waits for the forwarder, which never reads again once the reader of
-// the original fd stops. Returns the pipe's capacity once it is empty, or 0 at the deadline.
-std::size_t wait_for_empty_stdio_pipe(int fd, std::chrono::steady_clock::time_point deadline) {
-  const int capacity = fcntl(fd, F_GETPIPE_SZ);
-  if (capacity <= 0)
-    return 0;
-  for (;;) {
-    int queued = 0;
-    if (ioctl(fd, FIONREAD, &queued) != 0)
-      return 0;
-    if (queued == 0)
-      return static_cast<std::size_t>(capacity);
-    if (std::chrono::steady_clock::now() >= deadline)
-      return 0;
-    std::this_thread::sleep_for(std::chrono::milliseconds(1));
-  }
-}
-
-// Writes a buffer larger than the pipe a pipe-full at a time, each into an empty pipe; bytes left
-// at the deadline go back into the buffer for exit()'s final flush.
-void drain_stdio_buffer_in_pipe_chunks(FILE* stream, int fd, std::size_t pending,
-                                       std::chrono::steady_clock::time_point deadline) {
-  const std::string bytes(stream->_IO_write_base, pending);
-  __fpurge(stream);
-  std::size_t done = 0;
-  while (done < bytes.size()) {
-    const std::size_t room = wait_for_empty_stdio_pipe(fd, deadline);
-    const ssize_t n =
-        room == 0 ? -1 : write(fd, bytes.data() + done, std::min(room, bytes.size() - done));
-    if (n <= 0)
-      break;
-    done += static_cast<std::size_t>(n);
-  }
-  if (done < bytes.size())
-    (void)fwrite(bytes.data() + done, 1, bytes.size() - done, stream);
-}
-
-// stdio buffers reach the filter pipe only at the end of exit(); registered at install time so
-// this runs before this library's statics are destroyed.
+// Registered at install time, so it runs before exit() flushes stdio: that flush then writes to
+// the restored descriptors, and the forwarders only have to pass on what the pipes already hold.
 void drain_stdio_filters_at_exit() {
   if (getpid() != g_stdio_filter_owner_pid)
     return;
   // Silent on timeout: exit must neither hang nor print.
   const auto deadline = std::chrono::steady_clock::now() + kStdioFilterExitDrainTimeout;
 
-  // trylock: another thread may hold the stdio lock at exit; skipping the flush beats deadlock.
-  // A skipped flush is left to exit()'s final flush, which writes to the restored descriptors.
-  FILE* streams[2] = {stdout, stderr};
-  for (int i = 0; i < 2; ++i) {
-    const StdioFilterExitState* state = g_stdio_filter_exit_states[i];
-    if (!state || ftrylockfile(streams[i]) != 0)
+  // Either descriptor may refer to either pipe, e.g. after the application's dup2(1, 2); one
+  // redirected elsewhere is left alone. Closing the last write end gives the forwarder EOF.
+  for (StdioFilterExitState* state : g_stdio_filter_exit_states) {
+    if (!state)
       continue;
-    const int fd = fileno(streams[i]);
-    const std::size_t pending = __fpending(streams[i]);
-    // Byte streams only: on a wide-oriented stream __fpending() counts characters, not bytes.
-    if (pending > 0 && fwide(streams[i], 0) <= 0 && is_stdio_filter_pipe(fd, *state)) {
-      const std::size_t room = wait_for_empty_stdio_pipe(fd, deadline);
-      if (pending <= room)
-        fflush(streams[i]);
-      else if (room > 0)
-        drain_stdio_buffer_in_pipe_chunks(streams[i], fd, pending, deadline);
+    std::lock_guard<std::mutex> lock(state->mu);
+    if (state->finished)
+      continue;
+    for (int fd : {STDOUT_FILENO, STDERR_FILENO}) {
+      if (is_stdio_filter_pipe(fd, *state))
+        (void)dup2(state->orig_fd, fd);
     }
-    funlockfile(streams[i]);
-  }
-
-  // Restore the original fd only if the target still refers to our pipe; if the application
-  // redirected it elsewhere, leave that alone. Closing the pipe write end gives the forwarder EOF.
-  for (StdioFilterExitState* state : g_stdio_filter_exit_states) {
-    if (!state)
-      continue;
-    StdioFilterExitState& s = *state;
-    std::lock_guard<std::mutex> lock(s.mu);
-    if (!s.finished && is_stdio_filter_pipe(s.target_fd, s))
-      (void)dup2(s.orig_fd, s.target_fd);
   }
 
   for (StdioFilterExitState* state : g_stdio_filter_exit_states) {
     if (!state)
       continue;
-    StdioFilterExitState& s = *state;
-    std::unique_lock<std::mutex> lock(s.mu);
-    s.cv.wait_until(lock, deadline, [&] { return s.finished; });
+    std::unique_lock<std::mutex> lock(state->mu);
+    state->cv.wait_until(lock, deadline, [&] { return state->finished; });
   }
 }
 

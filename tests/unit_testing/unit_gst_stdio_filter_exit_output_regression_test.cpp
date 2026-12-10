@@ -5,12 +5,10 @@
 
 #include <cerrno>
 #include <chrono>
-#include <clocale>
 #include <csignal>
 #include <fcntl.h>
 #include <cstdio>
 #include <cstdlib>
-#include <cwchar>
 #include <fstream>
 #include <functional>
 #include <stdexcept>
@@ -27,13 +25,12 @@ namespace {
 
 constexpr int kLines = 1000;
 constexpr std::size_t kStreamBufSize = 64 * 1024;
-// One page: less than the ~9 KiB each stream buffers in write_lines_and_exit().
-constexpr int kSmallPipeSize = 4096;
 constexpr int kChildTimeoutSeconds = 60;
 // Well above the filter's 1 s exit bound, so only an unbounded wait fails.
 constexpr int kExitBoundSeconds = 20;
 constexpr const char* kTail = "unterminated-tail";
 constexpr const char* kLateLine = "late-direct-write";
+constexpr const char* kDiagnostic = "final-diagnostic";
 
 // Distinct child exit codes so a setup problem cannot be mistaken for the bug.
 constexpr int kExitSetupFailed = 10;
@@ -140,34 +137,25 @@ void install_filter() {
   }
 }
 
-// Runs in the child: leaves both filter pipes less room than the output the scenario buffers.
-void shrink_filter_pipes() {
-  for (int fd : {STDOUT_FILENO, STDERR_FILENO}) {
-    // EBUSY until the forwarder has read what init wrote.
-    for (int tries = 0; fcntl(fd, F_SETPIPE_SZ, kSmallPipeSize) < 0; ++tries) {
-      if (errno != EBUSY || tries == 500)
-        _exit(kExitSetupFailed);
-      std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    }
-  }
-}
-
-[[noreturn]] void write_lines_and_exit(bool small_pipes) {
+[[noreturn]] void write_lines_and_exit() {
   install_filter();
-  if (small_pipes)
-    shrink_filter_pipes();
-  // Large full buffers: everything reaches the filter only in the stdio flush done by exit().
   static char out_buf[kStreamBufSize];
   static char err_buf[kStreamBufSize];
   if (setvbuf(stdout, out_buf, _IOFBF, sizeof(out_buf)) != 0 ||
       setvbuf(stderr, err_buf, _IOFBF, sizeof(err_buf)) != 0)
     _exit(kExitSetupFailed);
 
+  // The first half and the debug line go through the filter pipe; the rest stays in the stdio
+  // buffers until exit() flushes them.
   for (int i = 1; i <= kLines; ++i) {
     std::fprintf(stdout, "%s\n", line_text("out", i).c_str());
     std::fprintf(stderr, "%s\n", line_text("err", i).c_str());
+    if (i == kLines / 2) {
+      std::fputs("[DBG] filtered debug line\n", stdout);
+      if (std::fflush(stdout) != 0 || std::fflush(stderr) != 0)
+        _exit(kExitSetupFailed);
+    }
   }
-  std::fputs("[DBG] filtered debug line\n", stdout);
   std::fputs(kTail, stdout);
   std::fputs(kTail, stderr);
   std::exit(0);
@@ -234,10 +222,10 @@ void throw_if_problems(const char* what, const std::vector<std::string>& problem
   throw std::runtime_error(msg);
 }
 
-void check_output_kept_at_exit(const std::string& dir, const std::string& scenario,
-                               bool small_pipes) {
+void check_output_kept_at_exit(const std::string& dir) {
+  const std::string scenario = "output kept";
   const ChildResult r =
-      run_in_child(scenario, dir, [=] { write_lines_and_exit(small_pipes); }, kChildTimeoutSeconds);
+      run_in_child(scenario, dir, [] { write_lines_and_exit(); }, kChildTimeoutSeconds);
   std::vector<std::string> problems;
   if (r.code != 0)
     problems.push_back("child exit status " + std::to_string(r.code) + ", expected 0");
@@ -260,7 +248,7 @@ void check_redirect_after_init(const std::string& dir) {
       [&] {
         std::atexit(write_late_line);
         install_filter();
-        // Never closed: keeps a writer on the filter pipe so only the drain's pipe check decides.
+        // Never closed: keeps a writer on the filter pipe so only the exit-time pipe check decides.
         if (dup(STDOUT_FILENO) < 0 || dup2(redir.fd, STDOUT_FILENO) < 0)
           _exit(kExitSetupFailed);
         for (int i = 1; i <= 50; ++i)
@@ -286,6 +274,37 @@ void check_redirect_after_init(const std::string& dir) {
     problems.push_back("original stdout received " + std::to_string(r.out.size()) +
                        " bytes that belong to the redirected descriptor");
   throw_if_problems("application redirect of stdout was disturbed at exit:", problems);
+}
+
+// After the application's dup2(1, 2), stderr writes travel through the stdout filter pipe; an
+// unterminated last one must still arrive, after the stdout lines flushed before it.
+void check_stderr_duplicated_from_stdout(const std::string& dir) {
+  const ChildResult r = run_in_child(
+      "stderr duplicated from stdout", dir,
+      [] {
+        install_filter();
+        if (dup2(STDOUT_FILENO, STDERR_FILENO) < 0)
+          _exit(kExitSetupFailed);
+        for (int i = 1; i <= 50; ++i)
+          std::fprintf(stdout, "%s\n", line_text("dup", i).c_str());
+        if (std::fflush(stdout) != 0)
+          _exit(kExitSetupFailed);
+        std::fputs(kDiagnostic, stderr);
+        std::exit(0);
+      },
+      kChildTimeoutSeconds);
+
+  std::string expected;
+  for (int i = 1; i <= 50; ++i)
+    expected += line_text("dup", i) + "\n";
+  expected += kDiagnostic;
+  const std::size_t start = r.out.find(line_text("dup", 1));
+  require(r.code == 0, "stderr duplicated from stdout: child exit status " +
+                           std::to_string(r.code) + ", expected 0");
+  require(start != std::string::npos && r.out.substr(start) == expected,
+          "stderr duplicated from stdout: original stdout does not end with the 50 lines and the "
+          "unterminated diagnostic (" +
+              std::to_string(r.out.size()) + " bytes arrived)");
 }
 
 // Another process holding the filter pipe open must not make exit wait without bound.
@@ -345,42 +364,14 @@ void exit_from_cleanup() {
   std::exit(0);
 }
 
-// Buffers about 50 KiB behind one-page filter and reader pipes, so the reader stalls mid-drain.
-[[noreturn]] void stall_mid_drain_and_exit() {
-  std::atexit(exit_from_cleanup);
-  install_filter();
-  shrink_filter_pipes();
-  static char out_buf[kStreamBufSize];
-  if (setvbuf(stdout, out_buf, _IOFBF, sizeof(out_buf)) != 0)
-    _exit(kExitSetupFailed);
-  for (int i = 1; i <= 4000; ++i)
-    std::fprintf(stdout, "%s\n", line_text("stalled", i).c_str());
-  std::exit(0);
-}
-
-// 4000 wide characters fit a one-page pipe as a count, but their 16000 UTF-8 bytes do not fit
-// the filter pipe and the forwarder's 8 KiB line buffer together.
-[[noreturn]] void stall_wide_stream_and_exit() {
-  std::atexit(exit_from_cleanup);
-  install_filter();
-  shrink_filter_pipes();
-  if (std::setlocale(LC_CTYPE, "C.UTF-8") == nullptr || std::fwide(stdout, 1) <= 0)
-    _exit(kExitSetupFailed);
-  for (int i = 0; i < 4000; ++i)
-    std::fputwc(L'\U0001F600', stdout);
-  std::exit(0);
-}
-
 // A reader of stdout that stays open without reading must not keep exit in the filter's handler.
-void check_stalled_reader(const std::string& dir, const std::string& scenario,
-                          const std::function<void()>& body, int reader_pipe_size) {
+void check_stalled_reader(const std::string& dir) {
+  const std::string scenario = "stalled reader";
   int fds[2];
   require(pipe(fds) == 0, "pipe failed");
   ChildResult r;
   try {
-    require(reader_pipe_size == 0 || fcntl(fds[1], F_SETPIPE_SZ, reader_pipe_size) >= 0,
-            scenario + ": could not resize the reader pipe");
-    r = run_in_child(scenario, dir, body, kExitBoundSeconds, fds[1]);
+    r = run_in_child(scenario, dir, fill_filter_pipe_and_exit, kExitBoundSeconds, fds[1]);
   } catch (...) {
     close(fds[0]);
     close(fds[1]);
@@ -398,12 +389,9 @@ void check_stalled_reader(const std::string& dir, const std::string& scenario,
 RUN_TEST("unit_gst_stdio_filter_exit_output_regression_test", [] {
   const char* tmp = std::getenv("TMPDIR");
   const std::string dir = (tmp && *tmp) ? tmp : "/tmp";
-  check_output_kept_at_exit(dir, "output kept", false);
-  check_output_kept_at_exit(dir, "buffer larger than the pipe", true);
+  check_output_kept_at_exit(dir);
+  check_stderr_duplicated_from_stdout(dir);
   check_redirect_after_init(dir);
   check_pipe_held_by_other_process(dir);
-  check_stalled_reader(dir, "stalled reader", fill_filter_pipe_and_exit, 0);
-  check_stalled_reader(dir, "reader stalls mid-drain", stall_mid_drain_and_exit, kSmallPipeSize);
-  check_stalled_reader(dir, "wide stream, stalled reader", stall_wide_stream_and_exit,
-                       kSmallPipeSize);
+  check_stalled_reader(dir);
 })
