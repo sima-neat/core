@@ -5,6 +5,7 @@
 #endif
 
 #include "nodes/common/Output.h"
+#include "nodes/io/internal/InputMemoryTarget.h"
 #include "pipeline/internal/InputStreamStats.h"
 #include "pipeline/internal/InputStreamTeardownPolicy.h"
 #include "pipeline/Tensor.h"
@@ -106,6 +107,8 @@ struct InputStreamOptions {
   // Device-first routes reject CPU-backed inputs before any copy fallback.
   // Explicit software conversion boundaries accept their real source domain.
   bool require_device_visible_input = false;
+  pipeline_internal::InputMemoryTarget input_memory_target =
+      pipeline_internal::InputMemoryTarget::Unspecified;
   bool reuse_input_buffer = false;
   // True for user-visible Output/appsink endpoints.  False for graph-internal
   // transport appsinks, where downstream edge/view contracts must be preserved

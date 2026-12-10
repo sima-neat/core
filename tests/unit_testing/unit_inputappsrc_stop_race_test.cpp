@@ -10,6 +10,7 @@
 #include "pipeline/runtime/RunInternal.h"
 #include "test_main.h"
 #include "test_utils.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include <opencv2/core.hpp>
 
@@ -61,7 +62,7 @@ void reject_then_stop_pending_work() {
   input.width = w;
   input.height = h;
   input.depth = 3;
-  input.memory_policy = InputMemoryPolicy::SystemMemory;
+  input.memory_policy = sima_test::legacy_input_policy::SystemMemory;
   input.caps_override = "video/x-raw,format=RGB,width=" + std::to_string(w) +
                         ",height=" + std::to_string(h) + ",framerate=30/1";
   graph.add(nodes::Input(input));
