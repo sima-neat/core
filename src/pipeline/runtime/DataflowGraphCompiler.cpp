@@ -508,8 +508,9 @@ Qualification qualify(const DataflowGraphView& view) {
         for (std::size_t steps = 0;; ++steps) {
           if (steps > n ||
               std::find(chain.stages.begin(), chain.stages.end(), stage) != chain.stages.end()) {
-            decline("node " + text(stage), "it is a stage of a Model outside one chain behind "
-                                           "the camera's decoder");
+            decline("node " + text(stage),
+                    "it is a stage of a Model that is not behind the camera's decoder in the one "
+                    "chain from the camera to its Output");
             return q;
           }
           chain.stages.push_back(stage);
@@ -521,15 +522,25 @@ Qualification qualify(const DataflowGraphView& view) {
           const bool outputs_only =
               !after.empty() && std::all_of(after.begin(), after.end(),
                                             [&](std::size_t v) { return kind[v] == Kind::Out; });
+          if (after.empty()) {
+            decline("node " + text(stage), "it is connected to no Output");
+            return q;
+          }
           if (!outputs_only) {
-            decline("node " + text(stage),
-                    after.empty() ? std::string("it is connected to no Output")
-                    : role_of(after.front()) == DataflowCameraNode::Queue
+            // The first node behind the stage that is not an Output is named, in C-M0's words.
+            const std::size_t odd = *std::find_if(
+                after.begin(), after.end(), [&](std::size_t v) { return kind[v] != Kind::Out; });
+            decline("node " + text(odd),
+                    kind[odd] == Kind::Fragment
+                        ? std::string("it is a stage of a Model that is not behind the camera's "
+                                      "decoder in the one chain from the camera to its Output")
+                    : role_of(odd) == DataflowCameraNode::Queue
                         ? std::string("it stands between a Model's stages, and the Queue that "
                                       "decides what happens to a camera's decoded frames stands "
                                       "right behind the decoder")
-                        : std::string("it feeds what a Model's last stage on this backend "
-                                      "does not (its Outputs only)"));
+                        : std::string("it stands where a camera's chain on this backend has none "
+                                      "(RTSPInput, Queue, H264Depacketize, Queue or H264CapsFixup, "
+                                      "the decoder, a Queue, a Model's stages, Outputs)"));
             return q;
           }
           for (const std::size_t output : after) {
