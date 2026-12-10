@@ -718,6 +718,7 @@ public:
     simaai::neat::Run run_{};
     std::optional<simaai::neat::InputOptions> tensor_input_opt_for_cv_{};
     std::vector<std::string> ingress_names_;
+    bool tensor_count_checked_ = false;
   };
 
 private:

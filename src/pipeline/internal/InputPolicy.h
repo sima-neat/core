@@ -5,6 +5,7 @@
 
 #include "internal/InputStream.h"
 #include "nodes/io/Input.h"
+#include "nodes/io/internal/InputMemoryTarget.h"
 
 #include <cstddef>
 #include <memory>
@@ -48,13 +49,14 @@ using ResolvedLimits = InputStreamOptions::ResolvedShapeLimits;
 
 // Allocation preference does not imply a requirement on caller-owned storage.
 struct InputMemoryResolution {
-  InputMemoryPolicy allocation = InputMemoryPolicy::SystemMemory;
+  InputMemoryTarget allocation = InputMemoryTarget::SystemMemory;
   bool require_device_visible_input = false;
 };
 
 // Resolve from the executable source route without changing the Input declaration.
-InputMemoryResolution resolve_input_memory(const InputOptions& options,
-                                           const std::vector<std::shared_ptr<Node>>& nodes);
+InputMemoryResolution
+resolve_input_memory(const InputOptions& options, const std::vector<std::shared_ptr<Node>>& nodes,
+                     InputMemoryTarget planned = InputMemoryTarget::Unspecified);
 
 InputOptions normalize_shape_bounds(const InputOptions& opt);
 
