@@ -254,7 +254,7 @@ Core has one build-local planning flow:
 4. Choose heaps and pack with the shared physical-DAG lifetime proof.
 5. Finalize stage-local `FrameLayout` objects and publication; render once without repairing placement.
 
-Any EV74 access requires CMA; owned MLA/A65-only carriers use DMS. Qualified fresh A65 public terminals may use HostCpu. Imported backing, offsets, geometry and producer loans remain pinned. Fan-out includes every consumer, and views share their root carrier.
+Any EV74 access or explicit `OutputOptions::placement = OutputPlacement::DSP` export requires CMA; owned MLA/A65-only carriers use DMS. Qualified fresh A65 public terminals may use HostCpu. Imported backing, offsets, geometry and producer loans remain pinned. Fan-out includes every consumer, and views share their root carrier.
 
 `AllocationPolicy::PreferDmsThenCma` explicitly permits eligible owned DMS allocations to fall back to CMA on capacity failure. It does not select Linux system memory. Pool boundaries, Queue boundaries, independent invocations and retained outputs constrain lifetime reuse.
 
@@ -647,8 +647,8 @@ without enabling verbose GStreamer diagnostics.
 
 Core lowers Preproc, transforms and vision stages, including ArgMax, BoxDecode,
 SuperPoint, the LiDAR/BEV kernel nodes (SimaVoxelize, SimaPillarScatter,
-SimaBEVPoolPlan and SimaBEVPool) and ResizeArgMax, to canonical requests and
-explicit tensor-port mappings.
+SimaBEVPoolPlan, SimaBEVPool and SimaCenterHeadDecode) and ResizeArgMax, to
+canonical requests and explicit tensor-port mappings.
 Scheduler's generic tensor-stage engine owns GStreamer binding and publication;
 Runner owns dependencies, asynchronous execution and execution-time buffer lifetime. Core imports carrier
 capacities from the upstream allocation contract or ingress storage, never from

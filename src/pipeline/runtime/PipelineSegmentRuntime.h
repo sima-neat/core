@@ -145,6 +145,8 @@ struct PipelineSegmentRuntime {
     bool building = false;
     bool has_input = false;
     bool has_output = false;
+    // Kernel segment: a joined Bundle input is pushed as one tensor set (EdgeRouter).
+    bool flattens_bundle_input = false;
     std::vector<std::string> expected_buffer_names;
 
     std::shared_ptr<simaai::neat::graph::runtime::BlockingQueue<RuntimePipelineQueueMsg>>
@@ -206,7 +208,7 @@ struct PipelineSegmentRuntime {
   InputStreamOptions stream_opt;
   // The tensor input the stream was built with, or null. Written once, then only read.
   std::shared_ptr<const SampleSpec> built_tensor_input;
-  std::optional<InputOptions> tensor_input_opt_for_cv;
+  std::optional<PipelineIngress> tensor_input_opt_for_cv;
   pipeline_internal::InputRouteProcessorPtr input_route_processor;
 
   std::mutex in_mu;

@@ -64,12 +64,11 @@ model = pyneat.Model("segformer_b0_ade_512_mpk.tar.gz", options)
 
 C++ の `nodes::ResizeArgMax(...)` と Python の `pyneat.nodes.resize_argmax(options)`
 は、以下の契約を満たす任意のテンソルに同じデコードを実行します。次のフラグメントは、
-1 つのスコアテンソル `scores` を 512 x 512 のクラスマップにデコードします。
+CMA に格納されたスコアテンソル `scores` を 512 x 512 のクラスマップにデコードします。
 
 ```cpp
 InputOptions input;
 input.payload_type = PayloadType::Tensor;
-input.memory_policy = InputMemoryPolicy::Ev74;
 input.caps_override = "application/vnd.simaai.tensor, representation=(string)tensor-set, "
                       "storage=(string)tensorbuffer";
 

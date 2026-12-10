@@ -249,10 +249,11 @@ bool sample_has_cpu_backed_tensor_for_device_push(const simaai::neat::Sample& sa
 // tensor reaches a device-visible route. Reused by the raw-path guard and the
 // tensor-envelope failure path so both surface identical guidance.
 const char* device_visible_push_guard_message() {
-  return "CPU-backed Tensor pushed into a device-visible EV74/DMS route. Create the Tensor "
-         "with TensorMemory::DSP (or TensorMemory::MLA for DMS routes) so the copy is owned by "
-         "Tensor creation, or set SIMA_ALLOW_INPUTSTREAM_CPU_TO_EV74_COPY=1 to allow the slow "
-         "compatibility copy in runner.push().";
+  return "CPU-backed Tensor pushed into a device-visible DSP/DMS route. Copy the input with "
+         "tensor.dsp(). If the input comes from another graph, set that graph's "
+         "OutputOptions.placement to DSP before building it. The graph will allocate its output "
+         "in DSP-accessible memory, allowing the tensor to be passed directly without an extra "
+         "copy.";
 }
 
 // Shared fail-fast guard. Throws the actionable message when the route demands
@@ -734,13 +735,9 @@ void ensure_raw_preprocess_meta_for_spec(GstBuffer** buffer, const SampleSpec& s
     return;
   }
 
-  const auto preproc_meta =
-      make_simaai_preprocess_meta_from_template(src_opt, spec.width, spec.height);
-  if (!preproc_meta.has_value()) {
-    return;
-  }
+  // Ingress templates are prospective: mark them so Crop/image-frontend Preproc do not compose.
   ensure_holder_metadata_writable_or_throw(buffer, &spec, where, "write preprocess metadata");
-  if (!write_simaai_preprocess_meta(*buffer, *preproc_meta)) {
+  if (!apply_simaai_preprocess_meta_template(*buffer, src_opt, spec.width, spec.height)) {
     throw std::runtime_error(std::string(where ? where : "InputStream::apply_holder_spec") +
                              ": failed to apply preprocess metadata");
   }
@@ -811,15 +808,13 @@ void apply_holder_spec_and_meta_or_throw(
                                ": failed to apply tensor preprocess metadata");
     }
   }
-  if (!has_simaai_preprocess_meta(*buffer) && spec.width > 0 && spec.height > 0) {
-    const auto preproc_meta =
-        make_simaai_preprocess_meta_from_template(src_opt, spec.width, spec.height);
-    if (preproc_meta.has_value()) {
-      ensure_holder_metadata_writable_or_throw(buffer, &spec, where, "write preprocess metadata");
-      if (!write_simaai_preprocess_meta(*buffer, *preproc_meta)) {
-        throw std::runtime_error(std::string(where ? where : "InputStream::apply_holder_spec") +
-                                 ": failed to apply preprocess metadata");
-      }
+  if (!has_simaai_preprocess_meta(*buffer) && spec.width > 0 && spec.height > 0 &&
+      src_opt.preprocess_meta.has_value() && src_opt.preprocess_meta->enabled) {
+    // Ingress templates are prospective: mark them so Crop/image-frontend Preproc do not compose.
+    ensure_holder_metadata_writable_or_throw(buffer, &spec, where, "write preprocess metadata");
+    if (!apply_simaai_preprocess_meta_template(*buffer, src_opt, spec.width, spec.height)) {
+      throw std::runtime_error(std::string(where ? where : "InputStream::apply_holder_spec") +
+                               ": failed to apply preprocess metadata");
     }
   }
   if (spec.kind == SampleMediaKind::RawVideo) {
