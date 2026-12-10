@@ -49,6 +49,13 @@
 //   stream ends  a BYE (attempts 0): with an advertised end (a=range:npt=0-60) Closed
 //                io.source_ended and no event; open-ended Disconnected(UnadvertisedEnd) and Closed
 //                io.rtsp_connection_failed "RTSP source <label>: <its text>"
+//   running rule Run::running() after an Output's first end answer, as GStreamer's by the Run's
+//                shape (dataflow_camera_end_stops_run): a plain linear Run (a lone camera, its
+//                default Output) stops at a Closed answer, io.source_ended or a lost camera's
+//                io.rtsp_connection_failed; a graph Run (one camera with two named Outputs, two
+//                cameras) never stops at an Output's end; an Error answer stops neither. Checked
+//                with each end above (lost, exhausted reconnect, both BYEs, the camera ends); the
+//                shape (DataflowRunConfig::graph_run) is the board stage's
 //   export       the plan run_to_json and the run exports draw a camera Run's topology from names
 //   the
 //                source without its credentials (redact_dataflow_camera_plan)
@@ -294,6 +301,15 @@ Ended play_to_end(const runtime::DataflowCameraConfig& config,
   out.status = runtime::dataflow_camera_end(*end, 1280, 720, "Run::pull", out.answer);
   (void)running.stop(in(std::chrono::seconds(5)));
   return out;
+}
+
+// Run::running() after an Output's first end answer `end` (dataflow_camera_end_stops_run): a plain
+// linear Run stops iff `linear_stops`, a graph Run never.
+void running_rule(const std::string& row, PullStatus end, bool linear_stops) {
+  require(runtime::dataflow_camera_end_stops_run(false, end) == linear_stops,
+          "running rule: " + row + ": a linear Run " + (linear_stops ? "stops" : "keeps running"));
+  require(!runtime::dataflow_camera_end_stops_run(true, end),
+          "running rule: " + row + ": a graph Run keeps running");
 }
 
 } // namespace
@@ -651,6 +667,7 @@ RUN_TEST(
                   "lost camera: a credential in: " + text);
         }
         (void)running.stop(in(std::chrono::seconds(5)));
+        running_rule("lost camera", status, true);
         std::cout << "[OK] lost camera: " << lost.message << "\n";
       }
       {
@@ -691,6 +708,7 @@ RUN_TEST(
                 lines.find(kPassword) == std::string::npos &&
                 lines.find("rtsp://") == std::string::npos,
             "default reconnect: the warning lines:\n" + lines);
+        running_rule("default reconnect, exhausted", ended.status, true);
         std::cout << "[OK] default reconnect: " << ended.answer.message << "\n";
       }
       {
@@ -714,6 +732,7 @@ RUN_TEST(
           require(ended.events.empty() && ended.status == PullStatus::Closed &&
                       ended.answer.code == error_codes::kSourceEnded && ended.answer.source.empty(),
                   "stream ends: advertised end: " + ended.answer.code + " " + ended.answer.message);
+          running_rule("stream ends: advertised end", ended.status, true);
         }
         {
           t::ScriptServer server(played(kSdp, bye));
@@ -730,6 +749,7 @@ RUN_TEST(
           require(count_of(lines, "[WARN] camera") == 1U &&
                       count_of(lines, "[WARN] camera 'front-door' is disconnected (") == 1U,
                   "stream ends: one warning line:\n" + lines);
+          running_rule("stream ends: open-ended", ended.status, true);
           std::cout << "[OK] stream ends: " << ended.answer.message << "\n";
         }
       }
@@ -799,6 +819,8 @@ RUN_TEST(
                                            m::fault_text(why)) != std::string::npos,
                   "camera ends: not carried: " + invalid.code + " " + invalid.message);
         }
+        running_rule("camera ends: resized", PullStatus::Error, false);
+        running_rule("camera ends: not carried", PullStatus::Error, false);
         std::cout << "[OK] camera ends\n";
       }
       {

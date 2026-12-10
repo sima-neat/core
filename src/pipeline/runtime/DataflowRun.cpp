@@ -1187,17 +1187,13 @@ private:
         PullError answer;
         const PullStatus end = dataflow_camera_end(*camera_ends_[k], camera.frame.width,
                                                    camera.frame.height, where(), answer);
-        // Run::running() as GStreamer's: the Run stops itself only once every Output has answered
-        // a stream's end (io.source_ended), as GStreamer's pipeline reaches its end of stream. An
-        // Output that answered a lost, resized or not carried camera keeps the Run running
-        // (GStreamer drops a failed source's end of stream) until close(); its later pulls repeat
-        // its answer. This Output says its end once it has drained; the camera's other Outputs
-        // drain on their own (a Model route's results may still be coming), the other components
-        // go on.
+        // Run::running() as GStreamer's, by the Run's shape (dataflow_camera_end_stops_run): a
+        // plain linear Run stops itself at its Output's Closed end answer, a graph Run never at an
+        // Output's end (its other Outputs drain on their own, a Model route's results may still be
+        // coming, the other components go on). Either way this Output's later pulls repeat its
+        // answer.
         const bool first = !output_ended_[o].exchange(true, std::memory_order_acq_rel);
-        const bool last =
-            first && answer.code == error_codes::kSourceEnded &&
-            outputs_ended_.fetch_add(1U, std::memory_order_acq_rel) + 1U == config_.outputs.size();
+        const bool last = first && dataflow_camera_end_stops_run(config_.graph_run, end);
         if (end == PullStatus::Error) {
           if (err) {
             *err = answer;
@@ -1304,7 +1300,6 @@ private:
   /// Per component: what its camera's source said of its end (dataflow_camera_on_event).
   std::vector<std::shared_ptr<DataflowCameraEnd>> camera_ends_;
   std::unique_ptr<std::atomic<bool>[]> output_ended_; ///< per Output: it answered its end
-  std::atomic<std::size_t> outputs_ended_{0};         ///< how many answered io.source_ended
 #endif
 
   RunCore& core_;

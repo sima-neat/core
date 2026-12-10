@@ -620,6 +620,10 @@ dataflow_camera_on_event(std::shared_ptr<pipeline_internal::SourceEvents> events
   };
 }
 
+bool dataflow_camera_end_stops_run(bool graph_run, PullStatus end) {
+  return !graph_run && end == PullStatus::Closed;
+}
+
 PullStatus dataflow_camera_end(DataflowCameraEnd& end, std::uint32_t width, std::uint32_t height,
                                const std::string& where, PullError& out) {
   std::unique_lock<std::mutex> lock(end.mu);
