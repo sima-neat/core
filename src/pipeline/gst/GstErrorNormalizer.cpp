@@ -721,6 +721,13 @@ NormalizedDiagnostic kernel_runner_failure(RawGstError raw) {
     code = error_codes::kKernelBinding;
     title = "A kernel buffer binding does not satisfy the prepared contract.";
     action = "Check the reported buffer's span, alignment, access rights and retained ownership.";
+    if (find_structured_detail(raw, {"runtime-field"}) == "storage.hardware") {
+      title = "Buffer memory is not accessible to the selected device.";
+      action = "Copy the input with tensor.dsp(). If the input comes from another graph, set that "
+               "graph's OutputOptions.placement to DSP before building it. The graph will "
+               "allocate its output in DSP-accessible memory, allowing the tensor to be passed "
+               "directly without an extra copy.";
+    }
   } else if (category == "resource_busy") {
     title = "A resource required by the kernel stage is unavailable.";
     action = "Inspect the reported access or capacity cause; do not reuse buffers while ownership "
@@ -1552,7 +1559,10 @@ NormalizedDiagnostic classify_gst_error(RawGstError raw) {
   if (raw.domain_name == "gst-stream-error-quark" && raw.code == GST_STREAM_ERROR_FORMAT) {
     return media_format(std::move(raw));
   }
-  if (raw.domain_name == "gst-stream-error-quark" && raw.code == GST_STREAM_ERROR_DECODE) {
+  // pngparse reports a file that is not a PNG (ImageInputGroup ForcePng) as WRONG_TYPE.
+  if (raw.domain_name == "gst-stream-error-quark" &&
+      (raw.code == GST_STREAM_ERROR_DECODE ||
+       (raw.factory_name == "pngparse" && raw.code == GST_STREAM_ERROR_WRONG_TYPE))) {
     NormalizedDiagnostic out =
         base(std::move(raw), error_codes::kDecodeFailed, "gstreamer.decode_failed",
              "The decoder could not decode the input stream.");

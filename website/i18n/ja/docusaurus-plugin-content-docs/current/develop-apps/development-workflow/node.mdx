@@ -103,6 +103,7 @@ graph.add(pyneat.groups.video_input(vopt))
 | LiDAR スイープをピラーにボクセル化する | `nodes::SimaVoxelize(SimaVoxelizeOptions{...})` | `pyneat.nodes.sima_voxelize(options)` |
 | ピラー特徴量を BEV キャンバスに散布する | `nodes::SimaPillarScatter(SimaPillarScatterOptions{...})` | `pyneat.nodes.sima_pillar_scatter(options)` |
 | カメラ特徴量を BEV グリッドにプーリングする | `nodes::SimaBEVPoolPlan(...)` と `nodes::SimaBEVPool(...)` | `pyneat.nodes.sima_bev_pool_plan(options)` と `pyneat.nodes.sima_bev_pool(options)` |
+| CenterHead 出力を 3D ボックスにデコードする | `nodes::SimaCenterHeadDecode(SimaCenterHeadDecodeOptions{...})` | `pyneat.nodes.sima_centerhead_decode(options)` |
 
 テスト済みのフラグメントが必要な場合はグループを使用し、明示的なトポロジーが必要な場合は個々のノードを使用します。`Graph`の`graphs::Branch(...)`や`graphs::Combine(...)`などのヘルパーを使用して、重複した出力でトポロジーを隠すのではなく、ファンアウトとファンインを行います。
 
@@ -164,7 +165,7 @@ RTSP の場合は、ソースの形状が標準の場合、コーデックを認
 
 ### MJPEG カメラのデコード
 
-USB カメラは 4:2:0 または 4:2:2 のカラーサンプリングで MJPEG を送信し、多くは 4:2:2 を使用します。ゼロコピー出力では、デコーダーはストリーム本来のサンプリングでしか書き込めないため、グラフをビルドする前にそれを把握しておく必要があります。USB カメラの場合は、`usb_camera_info(...)` がそれを `decoded_format` として返すので、その値をデコーダーの `out_format` に設定します。その他の MJPEG ソースでは、4:2:0 なら `NV12`、4:2:2 なら `NV16` を `out_format` に設定します。モデルは NV16 を直接読み取れます。モデルの前処理の入力形式を同じ値に設定すると、4:2:2 のフレームが変換段階なしでモデルに届きます。
+USB カメラは 4:2:0 または 4:2:2 のカラーサンプリングで MJPEG を送信し、多くは 4:2:2 を使用します。（YUYV としてキャプチャーする USB カメラにはデコーダーは不要です。[USBカメラを使う](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)を参照してください。）ゼロコピー出力では、デコーダーはストリーム本来のサンプリングでしか書き込めないため、グラフをビルドする前にそれを把握しておく必要があります。USB カメラの場合は、`usb_camera_info(...)` がそれを `decoded_format` として返すので、その値をデコーダーの `out_format` に設定します。その他の MJPEG ソースでは、4:2:0 なら `NV12`、4:2:2 なら `NV16` を `out_format` に設定します。モデルは NV16 を直接読み取れます。モデルの前処理の入力形式を同じ値に設定すると、4:2:2 のフレームが変換段階なしでモデルに届きます。
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
