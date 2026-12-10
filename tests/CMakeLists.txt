@@ -442,6 +442,7 @@ set(UNIT_TESTS
   unit_builder_test
   unit_caps_bridge_test
   unit_codec_fixture_diagnostics_test
+  unit_gst_stdio_filter_app_output_regression_test
   unit_contract_compiler_boxdecode_test
   unit_contract_compiler_mla_test
   unit_contract_compiler_processcvu_test
@@ -1367,7 +1368,7 @@ if (NOT model_browser_contract_suite_test IN_LIST PIPELINESESSION_TEST_BLACKLIST
       ${CMAKE_CURRENT_SOURCE_DIR}/e2e_pipelines/obj_detection
   )
   list(APPEND PIPELINESESSION_TEST_TARGETS model_browser_contract_suite_test)
-  foreach(_mb dinov3_vit_s_16:w16a16 inception_v3:w8a8 segformer_b0_ade_512:w8a8 yolox_s:w8a8)
+  foreach(_mb dinov3_vit_s_16:w16a16 inception_v3:w8a8 segformer_b0_ade_512:w8a8 yolo26n_seg:w8a8 yolox_s:w8a8)
     string(REPLACE ":" ";" _mb_parts "${_mb}")
     list(GET _mb_parts 0 _mb_id)
     list(GET _mb_parts 1 _mb_variant)
@@ -1496,6 +1497,28 @@ if (SimaLMM_FOUND)
     set_property(TEST genai_server_reasoning_http_test APPEND PROPERTY
       LABELS "e2e;genai;llima;server;reasoning;long")
     set_property(TEST genai_server_reasoning_http_test APPEND PROPERTY RESOURCE_LOCK "accelerator-device")
+  endif()
+
+  add_pipeline_test_long(
+    genai_mla_coexist_llm_first_test
+    SOURCES e2e_testing/genai/genai_mla_coexist_test.cpp
+    ARGS llm-first
+  )
+
+  if (NOT genai_mla_coexist_llm_first_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+    set_property(TEST genai_mla_coexist_llm_first_test APPEND PROPERTY LABELS "e2e;genai;llima;long")
+    set_property(TEST genai_mla_coexist_llm_first_test APPEND PROPERTY RESOURCE_LOCK "accelerator-device")
+  endif()
+
+  add_pipeline_test_long(
+    genai_mla_coexist_model_first_test
+    SOURCES e2e_testing/genai/genai_mla_coexist_test.cpp
+    ARGS model-first
+  )
+
+  if (NOT genai_mla_coexist_model_first_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+    set_property(TEST genai_mla_coexist_model_first_test APPEND PROPERTY LABELS "e2e;genai;llima;long")
+    set_property(TEST genai_mla_coexist_model_first_test APPEND PROPERTY RESOURCE_LOCK "accelerator-device")
   endif()
 endif()
 
@@ -2995,6 +3018,7 @@ foreach(test
     model_browser_contract_dinov3_vit_s_16
     model_browser_contract_inception_v3
     model_browser_contract_segformer_b0_ade_512
+    model_browser_contract_yolo26n_seg
     model_browser_contract_yolox_s
     unit_yolov8_contract_subset_test)
   set_pipeline_test_cost(${test} 90)

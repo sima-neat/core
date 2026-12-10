@@ -209,3 +209,34 @@ def test_run_pull_status_reports_one_source_eos_while_other_input_runs():
     assert run.pull_status("live", 2000)[0] == pn.PullStatus.Ok
   finally:
     run.close()
+
+
+@pytest.mark.parametrize("input_name,output_name",
+                         [(None, None), ("in", "out"), ("in", None), (None, "out")])
+def test_graph_run_returns_output_for_named_endpoints(input_name, output_name):
+  graph = pn.Graph()
+  graph.add(pn.nodes.input(input_name) if input_name else pn.nodes.input())
+  graph.add(pn.nodes.output(output_name) if output_name else pn.nodes.output())
+  frame = pn.Tensor.from_numpy(np.full((24, 32, 3), 9, dtype=np.uint8), copy=True,
+                               image_format=pn.PixelFormat.RGB, memory=pn.TensorMemory.CPU)
+  for _ in range(2):
+    outputs = graph.run([frame])
+    assert [output.to_numpy().shape for output in outputs] == [(24, 32, 3)]
+
+
+@pytest.mark.parametrize("named", [False, True])
+def test_graph_run_returns_sample_for_named_endpoints(named):
+  options = pn.InputOptions()
+  options.format = pn.Format.RGB
+  options.width, options.height, options.depth = 32, 24, 3
+  graph = pn.Graph()
+  graph.add(pn.nodes.input("in", options) if named else pn.nodes.input(options))
+  graph.add(pn.nodes.output("out") if named else pn.nodes.output())
+  sample = pn.Sample()
+  sample.kind = pn.SampleKind.Tensor
+  sample.tensor = pn.Tensor.from_numpy(np.full((24, 32, 3), 9, dtype=np.uint8), copy=True,
+                                       image_format=pn.PixelFormat.RGB,
+                                       memory=pn.TensorMemory.CPU)
+  result = graph.run([sample])
+  tensors = [result.tensor] if result.tensor is not None else list(result.tensors)
+  assert [tensor.to_numpy().shape for tensor in tensors] == [(24, 32, 3)]

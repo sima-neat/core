@@ -165,6 +165,86 @@ def test_tensor_from_numpy_accepts_zero_stride_on_added_axis(memory):
   np.testing.assert_array_equal(tensor.to_numpy(copy=True), expected)
 
 
+def _read_only_frame():
+  frame = np.arange(8 * 8 * 3, dtype=np.uint8).reshape(8, 8, 3)
+  frame.flags.writeable = False
+  return frame
+
+
+def _read_only_bytes():
+  return np.frombuffer(bytes(range(64)), dtype=np.uint8)
+
+
+_REVERSED_VIEWS = {
+    "channels": lambda image: image[..., ::-1],
+    "columns": lambda image: image[:, ::-1],
+    "rows": lambda image: image[::-1],
+}
+
+
+@pytest.mark.parametrize("memory", [pn.TensorMemory.CPU, pn.TensorMemory.DSP])
+@pytest.mark.parametrize("make_source", [_read_only_frame, _read_only_bytes])
+def test_tensor_from_numpy_copies_read_only_array(make_source, memory):
+  source = make_source()
+  tensor = pn.Tensor.from_numpy(source, copy=True, memory=memory)
+  assert not tensor.read_only
+  np.testing.assert_array_equal(tensor.to_numpy(copy=True), source)
+
+
+@pytest.mark.parametrize("memory", [pn.TensorMemory.CPU, pn.TensorMemory.DSP])
+@pytest.mark.parametrize("dtype", [np.uint8, np.float32])
+@pytest.mark.parametrize("view", sorted(_REVERSED_VIEWS))
+def test_tensor_from_numpy_copies_reversed_view(view, dtype, memory):
+  source = np.arange(4 * 6 * 3, dtype=dtype).reshape(4, 6, 3)
+  reversed_view = _REVERSED_VIEWS[view](source)
+  expected = reversed_view.copy()
+  tensor = pn.Tensor.from_numpy(reversed_view, copy=True, memory=memory,
+                                image_format=pn.PixelFormat.RGB)
+  source.fill(0)
+  assert list(tensor.shape) == [4, 6, 3]
+  assert not tensor.read_only
+  np.testing.assert_array_equal(tensor.to_numpy(copy=True), expected)
+
+
+@pytest.mark.parametrize("memory", [pn.TensorMemory.CPU, pn.TensorMemory.DSP])
+def test_import_without_copy_refuses_read_only_and_reversed_arrays(memory):
+  image = np.zeros((4, 6, 3), dtype=np.uint8)
+  cases = [(_read_only_frame(), "read-only"), (_read_only_bytes(), "read-only"),
+           *((view(image), "negative stride") for view in _REVERSED_VIEWS.values())]
+  for source, cause in cases:
+    for call in (lambda: pn.Tensor.from_numpy(source, copy=False, memory=memory),
+                 lambda: pn.Tensor.from_dlpack(source, copy=False, memory=memory),
+                 lambda: pn.Run().push([source], copy=False)):
+      with pytest.raises(pn.NeatError, match=cause) as error:
+        call()
+      assert "copy=True" in str(error.value)
+      assert error.value.error_code == pn.ERROR_INPUT_SHAPE
+
+
+@pytest.mark.parametrize("shape, axis", [((4, 6, 1), 2), ((1, 6, 3), 0)])
+def test_import_without_copy_accepts_reversed_size_one_axis(shape, axis):
+  view = np.flip(np.zeros(shape, dtype=np.uint8), axis)
+  assert view.strides[axis] < 0
+  tensor = pn.Tensor.from_numpy(view, copy=False, memory=pn.TensorMemory.CPU)
+  view.fill(7)
+  np.testing.assert_array_equal(tensor.to_numpy(copy=True), view)
+
+
+def test_run_push_copies_read_only_and_reversed_arrays():
+  image = np.arange(8 * 8 * 3, dtype=np.uint8).reshape(8, 8, 3)
+  graph = pn.Graph()
+  graph.add(pn.nodes.input("in"))
+  graph.add(pn.nodes.output())
+  run = graph.build([pn.Tensor.from_numpy(image, copy=True, image_format=pn.PixelFormat.RGB)])
+  try:
+    for source in (_read_only_frame(), *(view(image) for view in _REVERSED_VIEWS.values())):
+      assert run.push([source], copy=True, image_format=pn.PixelFormat.RGB)
+      result, = run.pull_tensors(5000)
+      np.testing.assert_array_equal(result.to_numpy(copy=True), source)
+  finally:
+    run.close()
+
+
 class _DLDevice(ctypes.Structure):
   _fields_ = [("device_type", ctypes.c_int32), ("device_id", ctypes.c_int32)]
 
