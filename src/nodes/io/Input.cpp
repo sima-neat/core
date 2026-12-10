@@ -1,6 +1,7 @@
 #include "nodes/io/Input.h"
 
 #include "pipeline/internal/CapsStringUtil.h"
+#include "nodes/io/internal/InputMemoryTarget.h"
 
 #include <sstream>
 #include <string>
@@ -20,13 +21,6 @@ const char* stream_type_string(int stream_type) {
   default:
     return "stream";
   }
-}
-
-InputMemoryPolicy effective_memory_policy(const InputOptions& opt) {
-  if (!opt.use_simaai_pool && opt.memory_policy == InputMemoryPolicy::Auto) {
-    return InputMemoryPolicy::SystemMemory;
-  }
-  return opt.memory_policy;
 }
 
 std::string build_caps_string(const InputOptions& opt) {
@@ -137,6 +131,8 @@ OutputSpec Input::output_spec(const OutputSpec& input) const {
     }
   }
   out.format = !opt_.format.empty() ? opt_.format.str() : input.format;
+  if (out.media_type == "video/x-raw")
+    out.format = normalize_caps_format_for_media(out.media_type, std::move(out.format));
   out.width = opt_.width > 0 ? opt_.width : input.width;
   out.height = opt_.height > 0 ? opt_.height : input.height;
   out.depth = opt_.depth > 0 ? opt_.depth : input.depth;
@@ -156,6 +152,10 @@ OutputSpec Input::output_spec(const OutputSpec& input) const {
       out.layout = "HWC";
       if (out.depth <= 0)
         out.depth = 3;
+    } else if (out.format == "YUY2") {
+      out.layout = "HWC";
+      if (out.depth <= 0)
+        out.depth = 2;
     } else if (out.format == "GRAY8") {
       out.layout = "HW";
       if (out.depth <= 0)
@@ -171,16 +171,10 @@ OutputSpec Input::output_spec(const OutputSpec& input) const {
     }
   }
 
-  switch (effective_memory_policy(opt_)) {
-  case InputMemoryPolicy::Ev74:
-  case InputMemoryPolicy::Dms0:
-  case InputMemoryPolicy::Auto:
-    out.memory = "SimaAI";
-    break;
-  case InputMemoryPolicy::SystemMemory:
-    out.memory = "SystemMemory";
-    break;
-  }
+  out.memory = pipeline_internal::legacy_input_memory_target(opt_) ==
+                       pipeline_internal::InputMemoryTarget::SystemMemory
+                   ? "SystemMemory"
+                   : "SimaAI";
   out.byte_size = expected_byte_size(out);
   return out;
 }

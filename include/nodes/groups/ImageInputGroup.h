@@ -57,7 +57,7 @@ struct ImageInputGroupOptions {
   enum class Decoder {
     Auto = 0,  ///< `decodebin` — auto-detect JPEG/PNG.
     ForceJpeg, ///< Force `jpegdec`.
-    ForcePng,  ///< Force `pngdec`.
+    ForcePng,  ///< Force `pngparse ! pngdec`; a non-PNG file fails with `codec.decode_failed`.
     Custom,    ///< Use `custom_decoder_fragment` verbatim.
   };
 

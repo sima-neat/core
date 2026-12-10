@@ -74,11 +74,11 @@ void validate_image_inputs(const std::vector<cv::Mat>& inputs, const char* where
   }
 }
 
-bool input_options_expect_tensor_media(const std::optional<InputOptions>& opt) {
+bool input_options_expect_tensor_media(const std::optional<runtime::PipelineIngress>& opt) {
   if (!opt.has_value()) {
     return false;
   }
-  const std::string media = pipeline_internal::lower_copy(resolve_input_media_type(*opt));
+  const std::string media = pipeline_internal::lower_copy(resolve_input_media_type(opt->options));
   return media == "application/vnd.simaai.tensor";
 }
 
@@ -89,8 +89,7 @@ bool input_prefers_device_storage(const runtime::RunCore& core) {
     return true;
   }
   const auto& options = core.pipeline.tensor_input_opt_for_cv;
-  return options.has_value() && (options->memory_policy == InputMemoryPolicy::Ev74 ||
-                                 options->memory_policy == InputMemoryPolicy::Dms0);
+  return options && pipeline_internal::is_device_input_memory(options->allocation);
 }
 
 const runtime::PipelineSegmentPlan* graph_default_input_segment(const runtime::RunCore& core) {
@@ -141,8 +140,8 @@ graph_input_route_processor_for_endpoint(const runtime::RunCore& core,
   return segment->boundary_hints->input_route_processor;
 }
 
-std::optional<InputOptions> graph_default_ingress_input(const runtime::RunCore& core,
-                                                        std::size_t index = 0) {
+std::optional<runtime::PipelineIngress> graph_default_ingress_input(const runtime::RunCore& core,
+                                                                    std::size_t index = 0) {
   const runtime::PipelineSegmentPlan* segment = graph_default_input_segment(core);
   if (!segment) {
     return std::nullopt;
@@ -150,9 +149,9 @@ std::optional<InputOptions> graph_default_ingress_input(const runtime::RunCore& 
   return runtime::pipeline_segment_ingress_input(*segment, index);
 }
 
-std::optional<InputOptions> graph_ingress_input_for_endpoint(const runtime::RunCore& core,
-                                                             const runtime::Endpoint& endpoint,
-                                                             std::size_t index = 0) {
+std::optional<runtime::PipelineIngress>
+graph_ingress_input_for_endpoint(const runtime::RunCore& core, const runtime::Endpoint& endpoint,
+                                 std::size_t index = 0) {
   const runtime::PipelineSegmentPlan* segment = graph_input_segment_for_endpoint(core, endpoint);
   if (!segment) {
     return std::nullopt;
@@ -162,7 +161,7 @@ std::optional<InputOptions> graph_ingress_input_for_endpoint(const runtime::RunC
 
 const InputOptions& declared_linear_input(const runtime::RunCore& core) {
   static const InputOptions unspecified;
-  return core.pipeline.tensor_input_opt_for_cv ? *core.pipeline.tensor_input_opt_for_cv
+  return core.pipeline.tensor_input_opt_for_cv ? core.pipeline.tensor_input_opt_for_cv->options
                                                : unspecified;
 }
 
@@ -319,7 +318,7 @@ bool push_graph_samples_to_endpoint(runtime::RunCore& core, const runtime::Endpo
       // keeps running.
       if (!routed) {
         const auto ingress = runtime::pipeline_segment_ingress_input(*segment);
-        validate_public_input(msg, ingress ? *ingress : inferred, segment->stream_options,
+        validate_public_input(msg, ingress ? ingress->options : inferred, segment->stream_options,
                               "Run::push");
       }
     }
@@ -753,22 +752,24 @@ bool Run::push(const std::vector<cv::Mat>& inputs) {
     TensorList tensors;
     tensors.reserve(inputs.size());
     for (std::size_t i = 0; i < inputs.size(); ++i) {
-      const InputOptions input_opt =
-          graph_default_ingress_input(*core_, i).value_or(InputOptions{});
-      tensors.emplace_back(tensor_from_cv_mat(inputs[i], input_opt, "Run::push(inputs)"));
+      const auto input =
+          graph_default_ingress_input(*core_, i).value_or(runtime::PipelineIngress{});
+      tensors.emplace_back(
+          tensor_from_cv_mat(inputs[i], input.options, "Run::push(inputs)", input.allocation));
     }
     if (auto route = graph_default_input_route_processor(*core_)) {
       return core_->push_samples(Sample{route->process_tensors(tensors, "Run::push")}, true);
     }
-    const std::optional<InputOptions> input_opt = graph_default_ingress_input(*core_);
+    const auto input_opt = graph_default_ingress_input(*core_);
     if (!input_options_expect_tensor_media(input_opt) && tensors.size() != 1U) {
       throw std::runtime_error(decorate_with_error_code(
           error_codes::kRuntimePull,
           "Run::push: raw-image graph ingress supports exactly one cv::Mat per inference item"));
     }
-    Sample sample = input_opt.has_value()
-                        ? pipeline_internal::sample_from_tensors_for_input(tensors, *input_opt)
-                        : sample_from_tensors(tensors);
+    Sample sample =
+        input_opt.has_value()
+            ? pipeline_internal::sample_from_tensors_for_input(tensors, input_opt->options)
+            : sample_from_tensors(tensors);
     return core_->push_samples(Sample{std::move(sample)}, true);
   }
   if (!input_options_expect_tensor_media(core_->pipeline.tensor_input_opt_for_cv)) {
@@ -782,11 +783,12 @@ bool Run::push(const std::vector<cv::Mat>& inputs) {
   TensorList tensors;
   tensors.reserve(inputs.size());
   for (const auto& input : inputs) {
-    tensors.emplace_back(
-        tensor_from_cv_mat(input, *core_->pipeline.tensor_input_opt_for_cv, "Run::push(inputs)"));
+    tensors.emplace_back(tensor_from_cv_mat(input, core_->pipeline.tensor_input_opt_for_cv->options,
+                                            "Run::push(inputs)",
+                                            core_->pipeline.tensor_input_opt_for_cv->allocation));
   }
   return push_message_impl(pipeline_internal::sample_from_tensors_for_input(
-                               tensors, *core_->pipeline.tensor_input_opt_for_cv),
+                               tensors, core_->pipeline.tensor_input_opt_for_cv->options),
                            true);
 }
 
@@ -803,25 +805,27 @@ bool Run::push(std::string_view input_name, const std::vector<cv::Mat>& inputs) 
   TensorList tensors;
   tensors.reserve(inputs.size());
   for (std::size_t i = 0; i < inputs.size(); ++i) {
-    const InputOptions input_opt =
-        graph_ingress_input_for_endpoint(*core_, endpoint, i).value_or(InputOptions{});
-    tensors.emplace_back(tensor_from_cv_mat(inputs[i], input_opt, "Run::push(name, inputs)"));
+    const auto input =
+        graph_ingress_input_for_endpoint(*core_, endpoint, i).value_or(runtime::PipelineIngress{});
+    tensors.emplace_back(
+        tensor_from_cv_mat(inputs[i], input.options, "Run::push(name, inputs)", input.allocation));
   }
   if (auto route = graph_input_route_processor_for_endpoint(*core_, endpoint)) {
     return push_graph_samples_to_endpoint(
         *core_, endpoint, input_name, Sample{route->process_tensors(tensors, "Run::push(name)")},
         true);
   }
-  const std::optional<InputOptions> input_opt = graph_ingress_input_for_endpoint(*core_, endpoint);
+  const auto input_opt = graph_ingress_input_for_endpoint(*core_, endpoint);
   if (!input_options_expect_tensor_media(input_opt) && tensors.size() != 1U) {
     throw std::runtime_error(decorate_with_error_code(
         error_codes::kRuntimePull,
         "Run::push(name): raw-image graph ingress supports exactly one cv::Mat per inference "
         "item"));
   }
-  Sample sample = input_opt.has_value()
-                      ? pipeline_internal::sample_from_tensors_for_input(tensors, *input_opt)
-                      : sample_from_tensors(tensors);
+  Sample sample =
+      input_opt.has_value()
+          ? pipeline_internal::sample_from_tensors_for_input(tensors, input_opt->options)
+          : sample_from_tensors(tensors);
   return push_graph_samples_to_endpoint(*core_, endpoint, input_name, Sample{std::move(sample)},
                                         true);
 }
@@ -836,23 +840,25 @@ bool Run::try_push(const std::vector<cv::Mat>& inputs) {
     TensorList tensors;
     tensors.reserve(inputs.size());
     for (std::size_t i = 0; i < inputs.size(); ++i) {
-      const InputOptions input_opt =
-          graph_default_ingress_input(*core_, i).value_or(InputOptions{});
-      tensors.emplace_back(tensor_from_cv_mat(inputs[i], input_opt, "Run::try_push(inputs)"));
+      const auto input =
+          graph_default_ingress_input(*core_, i).value_or(runtime::PipelineIngress{});
+      tensors.emplace_back(
+          tensor_from_cv_mat(inputs[i], input.options, "Run::try_push(inputs)", input.allocation));
     }
     if (auto route = graph_default_input_route_processor(*core_)) {
       return core_->push_samples(Sample{route->process_tensors(tensors, "Run::try_push")}, false);
     }
-    const std::optional<InputOptions> input_opt = graph_default_ingress_input(*core_);
+    const auto input_opt = graph_default_ingress_input(*core_);
     if (!input_options_expect_tensor_media(input_opt) && tensors.size() != 1U) {
       throw std::runtime_error(decorate_with_error_code(
           error_codes::kRuntimePull,
           "Run::try_push: raw-image graph ingress supports exactly one cv::Mat per inference "
           "item"));
     }
-    Sample sample = input_opt.has_value()
-                        ? pipeline_internal::sample_from_tensors_for_input(tensors, *input_opt)
-                        : sample_from_tensors(tensors);
+    Sample sample =
+        input_opt.has_value()
+            ? pipeline_internal::sample_from_tensors_for_input(tensors, input_opt->options)
+            : sample_from_tensors(tensors);
     return core_->push_samples(Sample{std::move(sample)}, false);
   }
   if (!input_options_expect_tensor_media(core_->pipeline.tensor_input_opt_for_cv)) {
@@ -866,11 +872,12 @@ bool Run::try_push(const std::vector<cv::Mat>& inputs) {
   TensorList tensors;
   tensors.reserve(inputs.size());
   for (const auto& input : inputs) {
-    tensors.emplace_back(tensor_from_cv_mat(input, *core_->pipeline.tensor_input_opt_for_cv,
-                                            "Run::try_push(inputs)"));
+    tensors.emplace_back(tensor_from_cv_mat(input, core_->pipeline.tensor_input_opt_for_cv->options,
+                                            "Run::try_push(inputs)",
+                                            core_->pipeline.tensor_input_opt_for_cv->allocation));
   }
   return push_message_impl(pipeline_internal::sample_from_tensors_for_input(
-                               tensors, *core_->pipeline.tensor_input_opt_for_cv),
+                               tensors, core_->pipeline.tensor_input_opt_for_cv->options),
                            false);
 }
 
@@ -887,25 +894,27 @@ bool Run::try_push(std::string_view input_name, const std::vector<cv::Mat>& inpu
   TensorList tensors;
   tensors.reserve(inputs.size());
   for (std::size_t i = 0; i < inputs.size(); ++i) {
-    const InputOptions input_opt =
-        graph_ingress_input_for_endpoint(*core_, endpoint, i).value_or(InputOptions{});
-    tensors.emplace_back(tensor_from_cv_mat(inputs[i], input_opt, "Run::try_push(name, inputs)"));
+    const auto input =
+        graph_ingress_input_for_endpoint(*core_, endpoint, i).value_or(runtime::PipelineIngress{});
+    tensors.emplace_back(tensor_from_cv_mat(inputs[i], input.options, "Run::try_push(name, inputs)",
+                                            input.allocation));
   }
   if (auto route = graph_input_route_processor_for_endpoint(*core_, endpoint)) {
     return push_graph_samples_to_endpoint(
         *core_, endpoint, input_name,
         Sample{route->process_tensors(tensors, "Run::try_push(name)")}, false);
   }
-  const std::optional<InputOptions> input_opt = graph_ingress_input_for_endpoint(*core_, endpoint);
+  const auto input_opt = graph_ingress_input_for_endpoint(*core_, endpoint);
   if (!input_options_expect_tensor_media(input_opt) && tensors.size() != 1U) {
     throw std::runtime_error(decorate_with_error_code(
         error_codes::kRuntimePull,
         "Run::try_push(name): raw-image graph ingress supports exactly one cv::Mat per inference "
         "item"));
   }
-  Sample sample = input_opt.has_value()
-                      ? pipeline_internal::sample_from_tensors_for_input(tensors, *input_opt)
-                      : sample_from_tensors(tensors);
+  Sample sample =
+      input_opt.has_value()
+          ? pipeline_internal::sample_from_tensors_for_input(tensors, input_opt->options)
+          : sample_from_tensors(tensors);
   return push_graph_samples_to_endpoint(*core_, endpoint, input_name, Sample{std::move(sample)},
                                         false);
 }
@@ -920,15 +929,16 @@ bool Run::push(const TensorList& inputs) {
     if (auto route = graph_default_input_route_processor(*core_)) {
       return core_->push_samples(Sample{route->process_tensors(inputs, "Run::push")}, true);
     }
-    const std::optional<InputOptions> input_opt = graph_default_ingress_input(*core_);
+    const auto input_opt = graph_default_ingress_input(*core_);
     if (!input_options_expect_tensor_media(input_opt) && inputs.size() != 1U) {
       throw std::runtime_error(decorate_with_error_code(
           error_codes::kRuntimePull,
           "Run::push: raw-image graph ingress supports exactly one tensor per inference item"));
     }
-    Sample sample = input_opt.has_value()
-                        ? pipeline_internal::sample_from_tensors_for_input(inputs, *input_opt)
-                        : sample_from_tensors(inputs);
+    Sample sample =
+        input_opt.has_value()
+            ? pipeline_internal::sample_from_tensors_for_input(inputs, input_opt->options)
+            : sample_from_tensors(inputs);
     return core_->push_samples(Sample{std::move(sample)}, true);
   }
   if (core_ && core_->pipeline.input_route_processor) {
@@ -937,7 +947,7 @@ bool Run::push(const TensorList& inputs) {
   }
   if (core_ && core_->pipeline.tensor_input_opt_for_cv.has_value()) {
     return push_message_impl(pipeline_internal::sample_from_tensors_for_input(
-                                 inputs, *core_->pipeline.tensor_input_opt_for_cv),
+                                 inputs, core_->pipeline.tensor_input_opt_for_cv->options),
                              true);
   }
   return push_message_impl(sample_from_tensors(inputs), true);
@@ -959,14 +969,14 @@ bool Run::push(std::string_view input_name, const TensorList& inputs) {
                                           Sample{route->process_tensors(inputs, "Run::push(name)")},
                                           true);
   }
-  const std::optional<InputOptions> input_opt = graph_ingress_input_for_endpoint(*core_, endpoint);
+  const auto input_opt = graph_ingress_input_for_endpoint(*core_, endpoint);
   if (!input_options_expect_tensor_media(input_opt) && inputs.size() != 1U) {
     throw std::runtime_error(decorate_with_error_code(
         error_codes::kRuntimePull,
         "Run::push(name): raw-image graph ingress supports exactly one tensor per inference item"));
   }
   Sample sample = input_opt.has_value()
-                      ? pipeline_internal::sample_from_tensors_for_input(inputs, *input_opt)
+                      ? pipeline_internal::sample_from_tensors_for_input(inputs, input_opt->options)
                       : sample_from_tensors(inputs);
   return push_graph_samples_to_endpoint(*core_, endpoint, input_name, Sample{std::move(sample)},
                                         true);
@@ -982,15 +992,16 @@ bool Run::try_push(const TensorList& inputs) {
     if (auto route = graph_default_input_route_processor(*core_)) {
       return core_->push_samples(Sample{route->process_tensors(inputs, "Run::try_push")}, false);
     }
-    const std::optional<InputOptions> input_opt = graph_default_ingress_input(*core_);
+    const auto input_opt = graph_default_ingress_input(*core_);
     if (!input_options_expect_tensor_media(input_opt) && inputs.size() != 1U) {
       throw std::runtime_error(decorate_with_error_code(
           error_codes::kRuntimePull,
           "Run::try_push: raw-image graph ingress supports exactly one tensor per inference item"));
     }
-    Sample sample = input_opt.has_value()
-                        ? pipeline_internal::sample_from_tensors_for_input(inputs, *input_opt)
-                        : sample_from_tensors(inputs);
+    Sample sample =
+        input_opt.has_value()
+            ? pipeline_internal::sample_from_tensors_for_input(inputs, input_opt->options)
+            : sample_from_tensors(inputs);
     return core_->push_samples(Sample{std::move(sample)}, false);
   }
   if (core_ && core_->pipeline.input_route_processor) {
@@ -999,7 +1010,7 @@ bool Run::try_push(const TensorList& inputs) {
   }
   if (core_ && core_->pipeline.tensor_input_opt_for_cv.has_value()) {
     return push_message_impl(pipeline_internal::sample_from_tensors_for_input(
-                                 inputs, *core_->pipeline.tensor_input_opt_for_cv),
+                                 inputs, core_->pipeline.tensor_input_opt_for_cv->options),
                              false);
   }
   return push_message_impl(sample_from_tensors(inputs), false);
@@ -1021,7 +1032,7 @@ bool Run::try_push(std::string_view input_name, const TensorList& inputs) {
         *core_, endpoint, input_name, Sample{route->process_tensors(inputs, "Run::try_push(name)")},
         false);
   }
-  const std::optional<InputOptions> input_opt = graph_ingress_input_for_endpoint(*core_, endpoint);
+  const auto input_opt = graph_ingress_input_for_endpoint(*core_, endpoint);
   if (!input_options_expect_tensor_media(input_opt) && inputs.size() != 1U) {
     throw std::runtime_error(decorate_with_error_code(
         error_codes::kRuntimePull,
@@ -1029,7 +1040,7 @@ bool Run::try_push(std::string_view input_name, const TensorList& inputs) {
         "item"));
   }
   Sample sample = input_opt.has_value()
-                      ? pipeline_internal::sample_from_tensors_for_input(inputs, *input_opt)
+                      ? pipeline_internal::sample_from_tensors_for_input(inputs, input_opt->options)
                       : sample_from_tensors(inputs);
   return push_graph_samples_to_endpoint(*core_, endpoint, input_name, Sample{std::move(sample)},
                                         false);

@@ -62,7 +62,10 @@ YOLOV8N_VARIANT_TESTS = {
 # CTest name -> (Model Browser id, variant) for model_browser_contract_suite_test. Each test reads
 # <id>_<variant>_mpk.tar.gz from SIMA_MODEL_BROWSER_DIR.
 MODEL_BROWSER_SUITE = {
+    'model_browser_contract_dinov3_vit_s_16': ('dinov3_vit_s_16', 'w16a16'),
     'model_browser_contract_inception_v3': ('inception_v3', 'w8a8'),
+    'model_browser_contract_segformer_b0_ade_512': ('segformer_b0_ade_512', 'w8a8'),
+    'model_browser_contract_yolo26n_seg': ('yolo26n_seg', 'w8a8'),
     'model_browser_contract_yolox_s': ('yolox_s', 'w8a8'),
 }
 
