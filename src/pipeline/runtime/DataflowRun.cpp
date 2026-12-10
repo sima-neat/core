@@ -258,11 +258,20 @@ public:
     if (!config_.cameras.empty()) {
       // A camera graph: no Input; each component (one Session) started at the build, each Output
       // read from the component that feeds it.
+      // Each camera's events reach Run::poll_source_event under the label GStreamer's start gives
+      // its source, from the plan the exports draw (compiled before the cameras open).
       camera_of_.assign(config_.outputs.size(), 0U);
+      const ExecutionGraphPlan* plan = core_.graph_export_plan_.get();
       for (std::size_t k = 0; k < config_.cameras.size(); ++k) {
         const DataflowCameraComponentConfig& component = *config_.cameras[k];
+        auto end = std::make_shared<DataflowCameraEnd>();
+        if (plan) {
+          end->label = dataflow_camera_source_label(*plan, component.chains.front().source_vertex);
+        }
+        camera_ends_.push_back(end);
         cameras_.push_back(start_dataflow_camera(
-            config_, k, streams_.intern(component.chains.front().stream_name)));
+            config_, k, streams_.intern(component.chains.front().stream_name),
+            dataflow_camera_on_event(core_.source_events, std::move(end))));
         for (const std::size_t o : component.outputs) {
           camera_of_[o] = k;
         }
@@ -1082,19 +1091,6 @@ private:
   }
 
 #if defined(SIMANEAT_DATAFLOW_CAMERA)
-  // A lost camera (io.rtsp_connection_failed) as GStreamer's Run reports it with reconnect off
-  // (RtspReconnect.cpp): one SourceStatus::Disconnected in the Run's source events
-  // (Run::poll_source_event), under the label GStreamer's start gives the camera's source
-  // (dataflow_camera_source_label), queued before the pull that returns the loss. Once per Run.
-  void report_camera_lost() {
-    if (!core_.source_events || camera_lost_reported_.exchange(true, std::memory_order_acq_rel)) {
-      return;
-    }
-    const ExecutionGraphPlan* plan = core_.graph_export_plan_.get();
-    core_.source_events->push(
-        {plan ? dataflow_camera_source_label(*plan) : std::string(), SourceStatus::Disconnected});
-  }
-
   // A camera graph's pull (both verbs): the camera's Fetch, its errors (DataflowCameraRun.h), and
   // its message as GStreamer's Run hands a decoded frame or the model's output (media experiment
   // E0): the decoder's NV12 frame, or the route's tensors; the media row's presentation time as
@@ -1114,11 +1110,9 @@ private:
     if (stopped_.load(std::memory_order_acquire)) {
       const PullStatus status = closed(o, where(), err);
       if (status == PullStatus::Closed && err && camera_ended_.load(std::memory_order_acquire)) {
-        // A pull after the stream's end: the end's code, as GStreamer's Run gives it again.
-        err->code = error_codes::kSourceEnded;
-        err->message =
-            error_util::decorate_error(err->code, where() + ": input source reached end of stream");
-        err->report.reset();
+        // A pull after the stream's end: the end's answer again, as GStreamer's Run gives it.
+        std::lock_guard<std::mutex> lock(error_mu_);
+        *err = camera_end_;
       }
       return status;
     }
@@ -1141,12 +1135,29 @@ private:
         if (stopped_.load(std::memory_order_acquire)) {
           return closed(o, where(), err);
         }
-        // The camera ended its stream and every frame was pulled: the Run stops itself, as
-        // GStreamer's Run does at its end of stream, and the end says io.source_ended as there.
+        // The camera's stream ended and every frame was pulled. Why, from what its source said
+        // (dataflow_camera_end): the server's end io.source_ended; a lost camera Closed with
+        // io.rtsp_connection_failed and its source's label; a camera back at another size the
+        // mid-stream size error, as a size change within one session gives it.
+        PullError answer;
+        if (dataflow_camera_end(*camera_ends_[camera_of_[o]], camera.frame.width,
+                                camera.frame.height, where(), answer) == PullStatus::Error) {
+          if (err) {
+            *err = answer;
+          }
+          std::lock_guard<std::mutex> lock(error_mu_);
+          last_error_ = std::move(answer);
+          return PullStatus::Error;
+        }
+        // The Run stops itself, as GStreamer's Run does at its end of stream.
+        {
+          std::lock_guard<std::mutex> lock(error_mu_);
+          camera_end_ = answer;
+        }
         camera_ended_.store(true, std::memory_order_release);
         const PullStatus status = closed(o, where(), err);
         if (status == PullStatus::Closed && err) {
-          *err = failed;
+          *err = std::move(answer);
         }
         if (!stopped_.load(std::memory_order_acquire)) {
           core_.stop();
@@ -1155,9 +1166,6 @@ private:
       }
       default:
         break;
-      }
-      if (failed.code == error_codes::kRtspConnectionFailed) {
-        report_camera_lost();
       }
       if (err) {
         *err = failed;
@@ -1227,8 +1235,10 @@ private:
   std::vector<std::unique_ptr<DataflowCameraRun>> cameras_; ///< one per component (one Session)
   std::vector<std::size_t> camera_of_;                      ///< per Output: its component
   std::atomic<std::uint64_t> lost_units_{0};
-  std::atomic<bool> camera_ended_{false};         ///< a pull found the camera's stream ended
-  std::atomic<bool> camera_lost_reported_{false}; ///< the camera's Disconnected is in the queue
+  /// Per component: what its camera's source said of its end (dataflow_camera_on_event).
+  std::vector<std::shared_ptr<DataflowCameraEnd>> camera_ends_;
+  std::atomic<bool> camera_ended_{false}; ///< a pull found the camera's stream ended
+  PullError camera_end_;                  ///< that end's answer (error_mu_)
 #endif
 
   RunCore& core_;

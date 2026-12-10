@@ -19,6 +19,7 @@
 #include "pipeline/runtime/DataflowRun.h"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -59,13 +60,16 @@ pipeline_internal::df::Overflow dataflow_camera_frames_overflow(const DataflowCa
 
 // Component `component`'s Run (DataflowRunConfig::cameras; one Session): its camera connected
 // (open_dataflow_camera), then plan_camera_component. `stream` is the stream id the camera's
-// messages carry (the decoder's name, as GStreamer names its frames' stream).
+// messages carry (the decoder's name, as GStreamer names its frames' stream); `on_event` the
+// camera source's handler (dataflow_camera_on_event).
 // Throws the build's NeatError: the camera's open (DataflowMediaSource.h), what the stream is that
 // the backend does not carry (a frame size the options state that is not the camera's, a stream
 // the decoder refuses, a model route not carried for the decoder's frames), and the runtime's
 // errors of the compile, the instantiation and the start (DataflowErrorMap.h).
 std::unique_ptr<DataflowCameraRun>
-start_dataflow_camera(const DataflowRunConfig& config, std::size_t component, std::uint32_t stream);
+start_dataflow_camera(const DataflowRunConfig& config, std::size_t component, std::uint32_t stream,
+                      std::function<void(const pipeline_internal::df::media::RtspSource::Event&)>
+                          on_event);
 
 // A camera's stream as its component is planned from it: the coded size and crop, the visible size,
 // the level and whether the SPS rules out reordering, and the frame rate. It comes from a camera's

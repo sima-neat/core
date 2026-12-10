@@ -71,6 +71,7 @@ struct DataflowCameraConfig {
   /// The name GStreamer gives the source's element (an error's Stage): "n<vertex>_rtspsrc", with
   /// the Graph's element-name prefix and suffix.
   std::string source_element;
+  std::size_t source_vertex = 0; ///< the source's vertex in the Graph (its plan node's label)
   std::uint32_t latency_ms = 200;
   bool drop_on_latency = true;
   std::uint8_t payload_type = 96; ///< 0: any dynamic payload type
@@ -143,12 +144,16 @@ pipeline_internal::DataflowNotCarried dataflow_camera_size_check(const DataflowC
 // replaced by a copy whose URL has them removed, and every label of the plan is redacted.
 void redact_dataflow_camera_plan(ExecutionGraphPlan& plan);
 
-// The label GStreamer's start gives a camera's source in its SourceEvents (Run::poll_source_event),
-// from the same plan: RunCoreGraphStart.cpp, RunCore::start for a Run of one pipeline segment
-// (is_simple_linear_plan: source_monitor.label = plan.node_labels.front()), and start_graph_plan's
-// source segment otherwise (source_monitor.label = node_labels.at(segment.node_ids.front()) of the
-// segment without an input). A copy of that rule: the two change together. "" for an empty plan.
-std::string dataflow_camera_source_label(const ExecutionGraphPlan& plan);
+// The label GStreamer's start gives the camera source at Graph vertex `source_vertex` in its
+// SourceEvents (Run::poll_source_event) and in a lost camera's PullError::source, from the same
+// plan: RunCoreGraphStart.cpp, RunCore::start for a Run of one pipeline segment
+// (is_simple_linear_plan: source_monitor.label = plan.node_labels.front()); otherwise the source's
+// own: the branch of a fused realtime ingress it starts (branch_labels: node_labels.at(
+// branch.source_node)), else the segment that holds it (source_monitor.label =
+// node_labels.at(segment.node_ids.front())), a label left empty named "node<id>" as
+// populate_node_labels names it. A plan that does not place the vertex: the first source segment's.
+// A copy of that rule: the two change together. "" for an empty plan.
+std::string dataflow_camera_source_label(const ExecutionGraphPlan& plan, std::size_t source_vertex);
 
 // Whether this process can run the camera's decoder: "" when it can, else the fact about the
 // decoder node (this build of libsima_neat has no hardware video decoder, or the board has no codec
@@ -162,8 +167,12 @@ std::string dataflow_camera_decoder_fact();
 #if defined(SIMANEAT_WITH_DATAFLOW_MEDIA)
 
 #include "pipeline/internal/DataflowRuntime.h"
+#include "pipeline/internal/RtspReconnect.h"
 
 #include <chrono>
+#include <functional>
+#include <memory>
+#include <mutex>
 
 namespace simaai::neat::runtime {
 
@@ -184,9 +193,43 @@ inline constexpr std::chrono::seconds kDataflowCameraOpenBudget{20};
 //   credentials missing or rejected io.open, dataflow.authentication_failed
 //   no H.264 stream, a malformed reply, no keyframe in time
 //                                   codec.invalid_h264_stream, dataflow.invalid_h264_stream
+// `on_event` is the source's handler (RtspSource::Options::on_event; dataflow_camera_on_event).
 simaai::dataflow::media::RtspSession
 open_dataflow_camera(const DataflowCameraConfig& camera,
-                     std::chrono::steady_clock::time_point deadline, std::uint32_t stream = 0);
+                     std::chrono::steady_clock::time_point deadline, std::uint32_t stream = 0,
+                     std::function<void(const simaai::dataflow::media::RtspSource::Event&)>
+                         on_event = {});
+
+// What a camera's source said of its camera (RtspSource::Event), for its Output's terminal answer:
+// written on the source's thread by dataflow_camera_on_event before its port finishes, read by the
+// pull that finds the end (dataflow_camera_end).
+struct DataflowCameraEnd {
+  std::string label; ///< the source's label (dataflow_camera_source_label): no URL
+  std::mutex mu;
+  bool disconnected = false; ///< a Disconnected came: the source ended for its camera's reason
+  simaai::dataflow::media::Fault why = simaai::dataflow::media::Fault::None;
+  std::uint64_t oversize_datagrams = 0; ///< UDP: datagrams dropped as too large, in the session
+  std::uint32_t largest_datagram = 0;
+};
+
+// The source's on_event: each event pushed as {end->label, its SourceStatus} into `events`
+// (Run::poll_source_event; none: not pushed), a Disconnected recorded in `end` first. It only
+// copies the label and takes two short locks, on the source's thread.
+std::function<void(const simaai::dataflow::media::RtspSource::Event&)>
+dataflow_camera_on_event(std::shared_ptr<pipeline_internal::SourceEvents> events,
+                         std::shared_ptr<DataflowCameraEnd> end);
+
+// The terminal answer of a camera Output's pull once its stream has ended and drained, from what
+// its source said (`end`), naming `where`, in `out`:
+//   no Disconnected (the server's BYE)  Closed, io.source_ended
+//   a lost camera (any other reason)    Closed, io.rtsp_connection_failed, PullError::source the
+//                                       label, message "RTSP source <label>: <reason>" as
+//                                       GStreamer's (RtspReconnect.cpp), with one sentence on the
+//                                       datagrams dropped as too large when there were any
+//   Resized (back at another size)      Error: the mid-stream size change dataflow_camera_pull_failure
+//                                       gives, from the `width` x `height` the Run was built for
+PullStatus dataflow_camera_end(DataflowCameraEnd& end, std::uint32_t width, std::uint32_t height,
+                               const std::string& where, PullError& out);
 
 // What a camera Run's pull returns for a runtime Error, and with PullStatus::Error its PullError
 // (`out`), naming `where`. An error media::failure_of names is the camera's own and never the

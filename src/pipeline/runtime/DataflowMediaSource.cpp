@@ -185,6 +185,7 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
       out.source_text = text_of(*source);
       out.source_url = pipeline_internal::redact_gst_credentials(source->url());
       out.source_element = element_name("n" + std::to_string(vertex) + "_rtspsrc");
+      out.source_vertex = vertex;
       const std::string& url = source->url();
       const std::size_t scheme_end = url.find("://");
       if (scheme_end == std::string::npos) {
@@ -329,19 +330,48 @@ DataflowNotCarried dataflow_camera_size_check(const DataflowCameraConfig& camera
               " frames, and the backend hands on the camera's frames at their own size"};
 }
 
-std::string dataflow_camera_source_label(const ExecutionGraphPlan& plan) {
+std::string dataflow_camera_source_label(const ExecutionGraphPlan& plan,
+                                         std::size_t source_vertex) {
   if (plan.node_labels.empty()) {
     return {};
   }
   const bool one_segment = plan.linear_compat && plan.pipeline_segments.size() == 1U &&
                            plan.stage_nodes.empty() && plan.edges.empty() &&
                            plan.named_inputs.empty() && plan.named_outputs.empty();
-  if (!one_segment) {
+  if (one_segment) {
+    return plan.node_labels.front();
+  }
+  // populate_node_labels: a node without a label is "node<id>".
+  const auto label = [&plan](graph::NodeId id) {
+    return id < plan.node_labels.size() && !plan.node_labels[id].empty()
+               ? plan.node_labels[id]
+               : "node" + std::to_string(id);
+  };
+  const graph::NodeId id = source_vertex < plan.public_nodes.size()
+                               ? plan.public_nodes[source_vertex].runtime_node
+                               : graph::kInvalidNode;
+  if (id != graph::kInvalidNode) {
     for (const PipelineSegmentPlan& segment : plan.pipeline_segments) {
-      if (segment.boundary.source_like && !segment.node_ids.empty() &&
-          segment.node_ids.front() < plan.node_labels.size()) {
-        return plan.node_labels[segment.node_ids.front()];
+      if (!segment.fused_realtime_ingress) {
+        continue;
       }
+      for (const FusedRealtimeIngressBranch& branch : segment.fused_realtime_ingress->branches) {
+        if (branch.source_node == id) {
+          return label(id);
+        }
+      }
+    }
+    for (const PipelineSegmentPlan& segment : plan.pipeline_segments) {
+      if (!segment.consumed_by_fused_realtime_ingress && !segment.node_ids.empty() &&
+          std::find(segment.node_ids.begin(), segment.node_ids.end(), id) !=
+              segment.node_ids.end()) {
+        return label(segment.node_ids.front());
+      }
+    }
+  }
+  for (const PipelineSegmentPlan& segment : plan.pipeline_segments) {
+    if (segment.boundary.source_like && !segment.node_ids.empty()) {
+      return label(segment.node_ids.front());
     }
   }
   return plan.node_labels.front();
@@ -465,17 +495,49 @@ void throw_dataflow_camera_error(const DataflowCameraConfig& camera,
                 "Verify credentials if the stream requires authentication."});
 }
 
+namespace {
+
+// A pull's error in GStreamer's form: the code, the text, the hint as its report.
+PullStatus pull_error(const char* code, const std::string& text, const std::string& hint,
+                      PullError& out) {
+  namespace error_util = pipeline_internal::error_util;
+  GraphReport report = error_util::make_report(code, text, {}, hint);
+  out.code = code;
+  out.message = error_util::decorate_error(code, report.repro_note);
+  out.report = std::move(report);
+  return PullStatus::Error;
+}
+
+// The camera's frames no longer the `width` x `height` the Run was built for.
+PullStatus size_changed(std::uint32_t width, std::uint32_t height, const std::string& where,
+                        PullError& out) {
+  const DataflowNotCarried what{error_codes::kPipelineShape, "the camera's stream",
+                                "its frame size changed mid-stream from the " +
+                                    std::to_string(width) + "x" + std::to_string(height) +
+                                    " frames this Run was built for"};
+  return pull_error(
+      error_codes::kPipelineShape,
+      where + ": " + pipeline_internal::dataflow_not_carried_sentence(what) + ".",
+      pipeline_internal::dataflow_backend_action(pipeline_internal::DataflowRemedy::Backend), out);
+}
+
+// The stream's end as GStreamer's Run gives it.
+PullStatus source_ended(const std::string& where, PullError& out) {
+  out = PullError{};
+  out.code = error_codes::kSourceEnded;
+  out.message = pipeline_internal::error_util::decorate_error(
+      out.code, where + ": input source reached end of stream");
+  return PullStatus::Closed;
+}
+
+} // namespace
+
 PullStatus dataflow_camera_pull_failure(const simaai::dataflow::Error& error, std::uint32_t width,
                                         std::uint32_t height, const std::string& where,
                                         PullError& out) {
-  namespace error_util = pipeline_internal::error_util;
   const std::string message = error.message && *error.message ? error.message : "runtime error";
   const auto set = [&](const char* code, const std::string& text, const std::string& hint) {
-    GraphReport report = error_util::make_report(code, text, {}, hint);
-    out.code = code;
-    out.message = error_util::decorate_error(code, report.repro_note);
-    out.report = std::move(report);
-    return PullStatus::Error;
+    return pull_error(code, text, hint, out);
   };
   switch (media::failure_of(error)) {
   case media::Failure::Lost:
@@ -493,32 +555,78 @@ PullStatus dataflow_camera_pull_failure(const simaai::dataflow::Error& error, st
       pipeline_internal::map_dataflow_error(error);
   if (mapping.status == PullStatus::Closed || media::failure_of(error) == media::Failure::Ended) {
     // The camera's stream ended (its BYE): GStreamer's code for it.
-    out.code = error_codes::kSourceEnded;
-    out.message =
-        error_util::decorate_error(out.code, where + ": input source reached end of stream");
-    out.report.reset();
-    return PullStatus::Closed;
+    return source_ended(where, out);
   }
   if (mapping.status != PullStatus::Error) {
     return mapping.status;
   }
   if (error.origin == simaai::dataflow::Origin::Codecs &&
       error.code == simaai::dataflow::ErrorCode::Unsupported) {
-    const DataflowNotCarried what{error_codes::kPipelineShape, "the camera's stream",
-                                  "its frame size changed mid-stream from the " +
-                                      std::to_string(width) + "x" + std::to_string(height) +
-                                      " frames this Run was built for"};
-    return set(
-        error_codes::kPipelineShape,
-        where + ": " + pipeline_internal::dataflow_not_carried_sentence(what) + ".",
-        pipeline_internal::dataflow_backend_action(pipeline_internal::DataflowRemedy::Backend));
+    return size_changed(width, height, where, out);
   }
   return set(mapping.code, pipeline_internal::dataflow_error_text(error, where), mapping.hint);
 }
 
+std::function<void(const media::RtspSource::Event&)>
+dataflow_camera_on_event(std::shared_ptr<pipeline_internal::SourceEvents> events,
+                         std::shared_ptr<DataflowCameraEnd> end) {
+  return [events = std::move(events), end = std::move(end)](const media::RtspSource::Event& e) {
+    SourceStatus status = SourceStatus::Reconnecting;
+    switch (e.kind) {
+    case media::RtspSource::Event::Kind::Reconnecting:
+      break;
+    case media::RtspSource::Event::Kind::Recovered:
+      status = SourceStatus::Recovered;
+      break;
+    case media::RtspSource::Event::Kind::Disconnected: {
+      // Recorded before the event is queued, and both before the source finishes its port: a pull
+      // that finds the end reads why, and the application finds the event first.
+      std::lock_guard<std::mutex> lock(end->mu);
+      end->disconnected = true;
+      end->why = e.why ? media::fault_of(*e.why) : media::Fault::None;
+      end->oversize_datagrams = e.oversize_datagrams;
+      end->largest_datagram = e.largest_datagram;
+      status = SourceStatus::Disconnected;
+      break;
+    }
+    }
+    if (events) {
+      events->push({end->label, status});
+    }
+  };
+}
+
+PullStatus dataflow_camera_end(DataflowCameraEnd& end, std::uint32_t width, std::uint32_t height,
+                               const std::string& where, PullError& out) {
+  std::unique_lock<std::mutex> lock(end.mu);
+  if (!end.disconnected) {
+    return source_ended(where, out);
+  }
+  if (end.why == media::Fault::Resized) {
+    lock.unlock();
+    return size_changed(width, height, where, out);
+  }
+  // GStreamer's lost camera (RtspReconnect.cpp): the reason is the fault's static text.
+  const char* reason = media::fault_text(end.why);
+  std::string message = "RTSP source " + end.label + ": " +
+                        (reason && *reason ? reason : "the connection to the source was lost");
+  if (end.oversize_datagrams > 0U) {
+    message += ". " + std::to_string(end.oversize_datagrams) +
+               " RTP datagrams larger than 2048 bytes were dropped (the largest " +
+               std::to_string(end.largest_datagram) +
+               " bytes), which RTP over TCP (RTSPInput::tcp = true) carries";
+  }
+  out = PullError{};
+  out.source = end.label;
+  out.code = error_codes::kRtspConnectionFailed;
+  out.message = std::move(message);
+  return PullStatus::Closed;
+}
+
 media::RtspSession open_dataflow_camera(const DataflowCameraConfig& camera,
                                         std::chrono::steady_clock::time_point deadline,
-                                        std::uint32_t stream) {
+                                        std::uint32_t stream,
+                                        std::function<void(const media::RtspSource::Event&)> on_event) {
   media::RtspSource::Options options;
   options.stream = simaai::dataflow::StreamId{stream};
   options.payload_type = camera.payload_type;
@@ -527,6 +635,7 @@ media::RtspSession open_dataflow_camera(const DataflowCameraConfig& camera,
   options.tcp = camera.tcp;
   options.reconnect_interval_ms = camera.reconnect_interval_ms;
   options.reconnect_attempts = camera.reconnect_attempts;
+  options.on_event = std::move(on_event);
   // The URL lives in these options while the session opens, and nowhere else of this backend.
   struct Wipe {
     std::string& url;

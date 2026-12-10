@@ -19,7 +19,16 @@
 //                Timeout, the stream's end Closed with io.source_ended, a mid-stream size change
 //                the not-carried form, a decoder failure codec.decode_failed
 //   options      tcp and the reconnect options carried into the runtime's source's options
-//   source label the label of a lost camera's Disconnected event, both plan shapes
+//   source label the label of a camera's events and of its loss, per source: the plan's first
+//                label for one segment; else the segment or fused branch that holds that source
+//   lost camera  a camera that plays, then its connection closes (no reconnect): its Disconnected
+//                is queued when the pull finds the end, and the end is Closed with
+//                io.rtsp_connection_failed and the source's label (dataflow_camera_on_event,
+//                dataflow_camera_end); no event, PullError or label names the URL's user or password
+//   camera ends  the other terminal answers: the server's end Closed io.source_ended; a camera back
+//                at another size (Disconnected(Resized)) on a camera with its own Output the
+//                mid-stream size error (Error, pipeline.shape, the text quoted below); a loss over
+//                UDP with datagrams dropped as too large one sentence more
 //   export       the plan run_to_json and the run exports draw a camera Run's topology from names
 //   the
 //                source without its credentials (redact_dataflow_camera_plan)
@@ -31,6 +40,7 @@
 #include "nodes/sima/SimaDecode.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/NeatError.h"
+#include "pipeline/internal/RtspReconnect.h"
 #include "pipeline/runtime/DataflowMediaSource.h"
 #include "pipeline/runtime/ExecutionGraphPlan.h"
 #include "test_main.h"
@@ -335,7 +345,7 @@ RUN_TEST(
               runtime::plan_dataflow_camera(chain, std::vector<std::size_t>{4, 5, 6}, "", "", &why);
           require(config && config->tcp == row.tcp &&
                       config->reconnect_interval_ms == row.interval_ms &&
-                      config->reconnect_attempts == row.attempts,
+                      config->reconnect_attempts == row.attempts && config->source_vertex == 4U,
                   "options: tcp " + std::to_string(row.tcp) + ", interval " +
                       std::to_string(row.interval_sec) + ", attempts " +
                       std::to_string(row.attempts) + ": " + why.subject + " " + why.fact);
@@ -343,9 +353,10 @@ RUN_TEST(
         std::cout << "[OK] options\n";
       }
       {
-        // The source label of a lost camera's Disconnected event (dataflow_camera_source_label),
-        // the label GStreamer's start gives the source: the plan's first node label for a Run of
-        // one pipeline segment, the first node of the source segment otherwise.
+        // The label of a camera's events and of its loss (dataflow_camera_source_label), the label
+        // GStreamer's start gives each source: the plan's first node label for a Run of one
+        // pipeline segment; otherwise the source's own: its fused branch's node, else the first
+        // node of the segment that holds it ("node<id>" when that label is empty).
         runtime::ExecutionGraphPlan one;
         one.linear_compat = true;
         one.pipeline_segments.emplace_back().node_ids = {0, 1, 2};
@@ -355,12 +366,157 @@ RUN_TEST(
         several.pipeline_segments.back().boundary.source_like = false;
         several.pipeline_segments.emplace_back().node_ids = {1, 2};
         several.pipeline_segments.back().boundary.source_like = true;
-        several.node_labels = {"graph", "front-door", "decoder", "out"};
-        require(runtime::dataflow_camera_source_label(one) == "cam" &&
-                    runtime::dataflow_camera_source_label(several) == "front-door" &&
-                    runtime::dataflow_camera_source_label(runtime::ExecutionGraphPlan{}).empty(),
-                "source label: one segment, the source segment of several, an empty plan");
+        several.pipeline_segments.emplace_back().node_ids = {4, 5};
+        several.pipeline_segments.back().boundary.source_like = true;
+        several.pipeline_segments.emplace_back().node_ids = {7};
+        several.pipeline_segments.back().boundary.source_like = true;
+        several.pipeline_segments.emplace_back().fused_realtime_ingress.emplace();
+        several.pipeline_segments.back().fused_realtime_ingress->branches.emplace_back().source_node =
+            6;
+        several.node_labels = {"graph", "front-door", "decoder", "out", "back-door", "decoder2",
+                               "yard", ""};
+        several.public_nodes.resize(9);
+        several.public_nodes[0].runtime_node = 1;  // vertex 0: the front door's source
+        several.public_nodes[3].runtime_node = 4;  // vertex 3: the back door's
+        several.public_nodes[5].runtime_node = 6;  // vertex 5: a fused branch's source
+        several.public_nodes[8].runtime_node = 7;  // vertex 8: a source without a label
+        require(runtime::dataflow_camera_source_label(one, 0) == "cam" &&
+                    runtime::dataflow_camera_source_label(several, 0) == "front-door" &&
+                    runtime::dataflow_camera_source_label(several, 3) == "back-door" &&
+                    runtime::dataflow_camera_source_label(several, 5) == "yard" &&
+                    runtime::dataflow_camera_source_label(several, 8) == "node7" &&
+                    runtime::dataflow_camera_source_label(several, 1) == "front-door" &&
+                    runtime::dataflow_camera_source_label(runtime::ExecutionGraphPlan{}, 0).empty(),
+                "source label: one segment; each source of several (its segment, its fused "
+                "branch, an unlabelled one); a vertex the plan does not place; an empty plan");
         std::cout << "[OK] source label\n";
+      }
+      {
+        namespace rt = simaai::dataflow;
+        namespace m = simaai::dataflow::media;
+        // The camera plays (the SDP gives its SPS), then the server closes the connection.
+        std::vector<t::ScriptStep> steps = handshake(kSdp);
+        steps.back().stream = [](t::ScriptStream& stream) { stream.close(); };
+        t::ScriptServer server(steps);
+        const std::string url = server.url("/cam", userinfo());
+        // The label as a Run gets it: from the plan the exports draw, redacted.
+        runtime::ExecutionGraphPlan plan;
+        plan.linear_compat = true;
+        plan.pipeline_segments.emplace_back().node_ids = {0, 1};
+        plan.node_labels = {url, "SimaDecode"};
+        runtime::redact_dataflow_camera_plan(plan);
+        auto events = std::make_shared<pipeline_internal::SourceEvents>();
+        auto end = std::make_shared<runtime::DataflowCameraEnd>();
+        end->label = runtime::dataflow_camera_source_label(plan, 0);
+        m::RtspSession session =
+            runtime::open_dataflow_camera(camera(url), in(std::chrono::seconds(10)), 0,
+                                          runtime::dataflow_camera_on_event(events, end));
+        const std::uint32_t bound = session.description().max_unit_bytes;
+        rt::Net net;
+        const auto source = net.add<m::RtspSource>("camera", std::move(session));
+        const auto fetch = net.add<rt::Fetch>(
+            "units",
+            rt::PortSpec{.payload = rt::TensorSpec{.dtype = rt::DType::UInt8,
+                                                   .shape = rt::Shape::of({rt::Dim{1, bound}}),
+                                                   .layout = rt::Dense{}},
+                         .media = true},
+            rt::Fetch::Options{});
+        require(!net.connect(source.out(), fetch.in(),
+                             rt::LinkPolicy{.depth = 4, .overflow = rt::Overflow::Block}),
+                "lost camera: the Net");
+        rt::Result<rt::Plan> compiled = std::move(net).compile(rt::CompileOptions{});
+        require(rt::failure(compiled) == nullptr, "lost camera: the Plan");
+        rt::Result<rt::Session> made =
+            std::get<rt::Plan>(std::move(compiled)).instantiate(rt::SessionOptions{});
+        require(rt::failure(made) == nullptr, "lost camera: the Session");
+        rt::Session& running = std::get<rt::Session>(made);
+        require(!running.start(), "lost camera: started");
+        rt::Result<rt::Message> pulled = running.pull(rt::FetchRef{fetch}, in(std::chrono::seconds(30)));
+        while (rt::failure(pulled) == nullptr) {
+          pulled = running.pull(rt::FetchRef{fetch}, in(std::chrono::seconds(30)));
+        }
+        // What the Run's pull reads of the Fetch: the end, as a server's end would be.
+        PullError fetched;
+        require(runtime::dataflow_camera_pull_failure(*rt::failure(pulled), 1280, 720, "Run::pull",
+                                                      fetched) == PullStatus::Closed,
+                "lost camera: the Fetch ends (" + std::string(rt::failure(pulled)->message) + ")");
+        // The event is in the queue when the pull finds the end: it came first.
+        const std::optional<SourceEvent> event = events->pop();
+        require(event && event->source == end->label &&
+                    event->status == SourceStatus::Disconnected && !events->pop(),
+                "lost camera: one Disconnected under the source's label, before the end");
+        PullError lost;
+        const PullStatus status = runtime::dataflow_camera_end(*end, 1280, 720, "Run::pull", lost);
+        const std::string expected =
+            "RTSP source " + end->label + ": " + m::fault_text(m::Fault::SessionLost);
+        require(status == PullStatus::Closed && lost.code == error_codes::kRtspConnectionFailed &&
+                    lost.source == end->label && lost.message == expected,
+                "lost camera: Closed " + lost.code + " source '" + lost.source + "': " +
+                    lost.message);
+        require(end->label == "rtsp://<redacted>@" + url.substr(url.find('@') + 1),
+                "lost camera: the label is the redacted URL: " + end->label);
+        for (const std::string& text : {event->source, lost.message, lost.source, end->label}) {
+          require(text.find(kPassword) == std::string::npos && text.find(kUser) == std::string::npos,
+                  "lost camera: a credential in: " + text);
+        }
+        (void)running.stop(in(std::chrono::seconds(5)));
+        std::cout << "[OK] lost camera: " << lost.message << "\n";
+      }
+      {
+        namespace rt = simaai::dataflow;
+        namespace m = simaai::dataflow::media;
+        const auto ended = [](m::Fault why, std::uint64_t oversize, std::uint32_t largest,
+                              PullError& out) {
+          auto events = std::make_shared<pipeline_internal::SourceEvents>();
+          auto end = std::make_shared<runtime::DataflowCameraEnd>();
+          end->label = "front-door";
+          if (why != m::Fault::None) {
+            m::RtspSource::Event e;
+            e.kind = m::RtspSource::Event::Kind::Disconnected;
+            e.why = m::make_fault_error(why, rt::Phase::Process);
+            e.oversize_datagrams = oversize;
+            e.largest_datagram = largest;
+            runtime::dataflow_camera_on_event(events, end)(e);
+          }
+          return runtime::dataflow_camera_end(*end, 1280, 720, "Run::pull", out);
+        };
+        PullError bye;
+        require(ended(m::Fault::None, 0, 0, bye) == PullStatus::Closed &&
+                    bye.code == error_codes::kSourceEnded &&
+                    bye.message.find("Run::pull: input source reached end of stream") !=
+                        std::string::npos &&
+                    bye.source.empty(),
+                "camera ends: the server's end: " + bye.code + " " + bye.message);
+        // Today's mid-stream size change (the "a size change" row of pull errors): Error,
+        // pipeline.shape, "Run::pull: the camera's stream is not carried by the Dataflow backend:
+        // its frame size changed mid-stream from the 1280x720 frames this Run was built for."
+        PullError size_change;
+        rt::Error decoder_size = rt::make_error(rt::ErrorCode::Unsupported, rt::Phase::Process,
+                                                "DecodeOp: the camera's frame size changed");
+        decoder_size.origin = rt::Origin::Codecs;
+        require(runtime::dataflow_camera_pull_failure(decoder_size, 1280, 720, "Run::pull",
+                                                      size_change) == PullStatus::Error,
+                "camera ends: today's size change");
+        PullError resized;
+        require(ended(m::Fault::Resized, 0, 0, resized) == PullStatus::Error &&
+                    resized.code == error_codes::kPipelineShape &&
+                    resized.code == size_change.code && resized.message == size_change.message &&
+                    resized.message.find(
+                        "Run::pull: the camera's stream is not carried by the Dataflow backend: "
+                        "its frame size changed mid-stream from the 1280x720 frames this Run was "
+                        "built for.") != std::string::npos,
+                "camera ends: back at another size: " + resized.code + " " + resized.message);
+        PullError silent;
+        require(ended(m::Fault::UdpSilent, 3, 4000, silent) == PullStatus::Closed &&
+                    silent.code == error_codes::kRtspConnectionFailed &&
+                    silent.source == "front-door" &&
+                    silent.message == std::string("RTSP source front-door: ") +
+                                          m::fault_text(m::Fault::UdpSilent) +
+                                          ". 3 RTP datagrams larger than 2048 bytes were dropped "
+                                          "(the largest 4000 bytes), which RTP over TCP "
+                                          "(RTSPInput::tcp = true) carries",
+                "camera ends: a loss over UDP with oversize datagrams: " + silent.message);
+        std::cout << "[OK] camera ends\n";
       }
       {
         struct Row {

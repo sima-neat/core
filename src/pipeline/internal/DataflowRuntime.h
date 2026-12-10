@@ -46,6 +46,7 @@
 #if defined(SIMANEAT_WITH_DATAFLOW_MEDIA)
 // The RTSP client and the camera operator (the package's media component): a camera graph
 // (DataflowMediaSource.h).
+#include "dataflow/media/fault.h"
 #include "dataflow/media/rtsp_source.h"
 #endif
 

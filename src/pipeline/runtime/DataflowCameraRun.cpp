@@ -83,12 +83,13 @@ DataflowStreamDescription dataflow_stream_description(const media::RtspSession::
           .framerate_milli = d.framerate_milli};
 }
 
-std::unique_ptr<DataflowCameraRun> start_dataflow_camera(const DataflowRunConfig& config,
-                                                         std::size_t component,
-                                                         std::uint32_t stream) {
+std::unique_ptr<DataflowCameraRun>
+start_dataflow_camera(const DataflowRunConfig& config, std::size_t component, std::uint32_t stream,
+                      std::function<void(const media::RtspSource::Event&)> on_event) {
   const DataflowCameraConfig& camera = config.cameras[component]->chains.front();
-  media::RtspSession session = open_dataflow_camera(
-      camera, std::chrono::steady_clock::now() + kDataflowCameraOpenBudget, stream);
+  media::RtspSession session =
+      open_dataflow_camera(camera, std::chrono::steady_clock::now() + kDataflowCameraOpenBudget,
+                           stream, std::move(on_event));
   const DataflowStreamDescription d = dataflow_stream_description(session.description());
   return plan_camera_component(config, component, d, std::move(session), stream);
 }
