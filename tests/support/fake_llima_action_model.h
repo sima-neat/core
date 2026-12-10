@@ -7,6 +7,7 @@
 
 #include <sima_lmm/ActionModel.hpp>
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -25,6 +26,7 @@ struct SeenRequest {
   std::vector<std::uint32_t> tokens;
   std::vector<float> noise;
   bool model_coordinates = false;
+  std::vector<simaai::llima::PreparedCamera> prepared;
 };
 
 struct Engine {
@@ -36,6 +38,12 @@ struct Engine {
   /// Address of the action buffer the last run() returned.
   const float* returned_actions = nullptr;
   int clear_count = 0;
+  /// Reported by get_info(); empty describes no camera.
+  std::vector<simaai::llima::CameraInput> camera_inputs;
+  /// What camera_recipe() returns for every camera and frame size.
+  std::vector<simaai::llima::CameraStep> recipe;
+  /// Frame sizes camera_recipe() was asked for, as (camera, height, width).
+  std::vector<std::array<std::uint32_t, 3>> recipe_calls;
 };
 
 Engine& engine();

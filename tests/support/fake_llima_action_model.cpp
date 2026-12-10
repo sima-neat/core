@@ -38,6 +38,7 @@ ActionResult ActionModel::run(const ActionRequest& request) {
   seen.tokens.assign(request.tokens.begin(), request.tokens.end());
   seen.noise.assign(request.noise.begin(), request.noise.end());
   seen.model_coordinates = request.model_coordinates;
+  seen.prepared.assign(request.prepared.begin(), request.prepared.end());
   engine.seen = std::move(seen);
   if (engine.non_finite)
     throw NonFiniteActionError(*engine.non_finite);
@@ -56,8 +57,16 @@ void ActionModel::clear_caches() {
 }
 
 const ActionModelInfo& ActionModel::get_info() const {
-  static const ActionModelInfo info;
+  static ActionModelInfo info;
+  info.camera_inputs = fake_llima::engine().camera_inputs;
   return info;
+}
+
+std::vector<CameraStep> ActionModel::camera_recipe(size_t camera, uint32_t height,
+                                                   uint32_t width) const {
+  auto& engine = fake_llima::engine();
+  engine.recipe_calls.push_back({static_cast<std::uint32_t>(camera), height, width});
+  return engine.recipe;
 }
 
 } // namespace simaai::llima

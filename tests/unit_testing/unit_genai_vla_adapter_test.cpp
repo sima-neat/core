@@ -9,6 +9,7 @@
 
 #include <opencv2/core.hpp>
 
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -171,6 +172,75 @@ void graph_node_checks(std::shared_ptr<VisionLanguageActionModel> model) {
   require(seen.instruction == "stack blocks", "the node must pass the latest instruction");
 }
 
+simaai::llima::CameraInput camera_input(std::uint32_t source_height, std::uint32_t source_width) {
+  simaai::llima::CameraInput input;
+  input.key = "observation.images.wrist";
+  input.shape = {224, 224, 3};
+  input.bytes = 224 * 224 * 3 * 2;
+  input.source_height = source_height;
+  input.source_width = source_width;
+  return input;
+}
+
+simaai::llima::CameraStep bilinear_step() {
+  simaai::llima::CameraStep step;
+  step.sampler = simaai::llima::CameraStep::Sampler::BilinearFp32;
+  step.source = {0, 0, 224, 224};
+  step.destination = {0, 0, 224, 224};
+  step.height = step.width = 224;
+  step.rescale_divisor = 255.0F;
+  step.mean = std::array{0.5F, 0.5F, 0.5F};
+  step.divisor = std::array{0.5F, 0.5F, 0.5F};
+  return step;
+}
+
+// The camera path is chosen at load from the recipe of each camera's reference frame size.
+void camera_path_checks(const fs::path& root) {
+  auto& engine = fake_llima::engine();
+
+  // A recipe with a step this release cannot lower keeps frames going to the engine.
+  engine.camera_inputs = {camera_input(480, 640)};
+  auto area = bilinear_step();
+  area.sampler = simaai::llima::CameraStep::Sampler::AreaOpenCv;
+  area.output = simaai::llima::CameraStep::Output::UInt8;
+  engine.recipe = {area, bilinear_step()};
+  engine.recipe_calls.clear();
+  {
+    VisionLanguageActionModel model(root);
+    require(engine.recipe_calls.size() == 1U && engine.recipe_calls[0][1] == 480U &&
+                engine.recipe_calls[0][2] == 640U,
+            "a fixed-size camera's recipe must be read at its source size");
+    cv::Mat frame(480, 640, CV_8UC3, cv::Scalar(1, 2, 3));
+    ActionRequest request;
+    request.images = ImageList({rgb_view(frame)});
+    request.state = {floats({0.0F})};
+    model.run(request);
+    require(engine.seen.prepared.empty() && engine.seen.image_data.size() == 1U &&
+                engine.seen.image_data[0] == frame.data,
+            "a camera this release cannot lower must reach the engine as its frame");
+  }
+
+  // An any-size camera's recipe is read at its encoder input size.
+  engine.camera_inputs = {camera_input(0, 0)};
+  engine.recipe_calls.clear();
+  { VisionLanguageActionModel model(root); }
+  require(engine.recipe_calls.size() == 1U && engine.recipe_calls[0][1] == 224U &&
+              engine.recipe_calls[0][2] == 224U,
+          "an any-size camera's recipe must be read at its encoder input size");
+
+  // A lowerable recipe prepares the EV74 at load; without it, loading fails and names the camera
+  // and the firmware to install. Nothing falls back to the engine's transform.
+  engine.recipe = {bilinear_step()};
+  require_throws<std::runtime_error>(
+      [&] { VisionLanguageActionModel model(root); },
+      "Camera observation.images.wrist: the EV74 cannot prepare this Neat release's Preproc "
+      "kernel");
+  require_throws<std::runtime_error>([&] { VisionLanguageActionModel model(root); },
+                                     "simaai-kernels-firmware");
+
+  engine.camera_inputs.clear();
+  engine.recipe.clear();
+}
 } // namespace
 
 RUN_TEST("unit_genai_vla_adapter_test", ([] {
@@ -193,4 +263,5 @@ RUN_TEST("unit_genai_vla_adapter_test", ([] {
            require(model->model_id() == root.filename().string(), "model_id mismatch");
            model_run_checks(*model);
            graph_node_checks(model);
+           camera_path_checks(root);
          }));
