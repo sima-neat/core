@@ -325,65 +325,6 @@ find_verified_firmware_retirement() {
   return 1
 }
 
-# Only retire the experimental dataflow runtime when returning to the stable
-# pre-dataflow release; never interpret this as an API-compatible replacement.
-find_verified_dataflow_retirement() {
-  local removed_package="$1" installed_version="$2"
-  shift 2
-  [[ "${ENV_MODE:-}" == modalix-board &&
-     ( "${removed_package}" == neat-dataflow || "${removed_package}" == neat-dataflow:arm64 ) &&
-     "${installed_version}" =~ ^0\.1\.0\+git\.[0-9a-f]{12}$ ]] || return 1
-
-  local package identity version status core_version="" runner_version=""
-  for package in sima-neat simaai-runner neat-dataflow; do
-    identity="$(dpkg-query -W -f='${Version}\t${Status}\n' "${package}")" || return 1
-    [[ "${identity}" != *$'\n'* ]] || return 1
-    IFS=$'\t' read -r version status <<< "${identity}"
-    [[ "${status}" == 'install ok installed' || "${status}" == 'hold ok installed' ]] || return 1
-    case "${package}" in
-      sima-neat) core_version="${version}" ;;
-      simaai-runner) runner_version="${version}" ;;
-      neat-dataflow) [[ "${version}" == "${installed_version}" ]] || return 1 ;;
-    esac
-  done
-  for version in "${core_version}" "${runner_version}"; do
-    dpkg --compare-versions "${version}" ge 0.7.0 || return 1
-    dpkg --compare-versions "${version}" lt '0.7.1~' || return 1
-  done
-  local depends
-  depends="$(dpkg-query -W -f='${Depends}' neat-dataflow)" || return 1
-  relation_field_provides_exact_version "${depends}" simaai-runner "${runner_version}" || return 1
-
-  local deb role field core="" runner=""
-  for deb in "$@"; do
-    [[ -f "${deb}" ]] || continue
-    role="$(dpkg-deb -f "${deb}" Package)" || return 1
-    [[ "${role}" != neat-dataflow ]] || return 1
-    for field in Depends Pre-Depends; do
-      depends="$(dpkg-deb -f "${deb}" "${field}" | tr '|' ',')" || return 1
-      if relation_field_has_package "${depends}" neat-dataflow; then
-        return 1
-      fi
-    done
-    case "${role}" in
-      sima-neat|simaai-runner)
-        version="$(dpkg-deb -f "${deb}" Version)" || return 1
-        [[ "${version}" == 0.6.2 ]] || return 1
-        [[ "$(dpkg-deb -f "${deb}" Architecture)" == arm64 ]] || return 1
-        if [[ "${role}" == sima-neat ]]; then
-          [[ -z "${core}" ]] || return 1
-          core="${deb}"
-        else
-          [[ -z "${runner}" ]] || return 1
-          runner="${deb}"
-        fi
-        ;;
-    esac
-  done
-  [[ -n "${core}" && -n "${runner}" ]] || return 1
-  printf 'retired for %s + %s\n' "$(basename "${core}")" "$(basename "${runner}")"
-}
-
 verify_simulated_package_removals() {
   local simulation_log="$1"
   shift
@@ -424,10 +365,6 @@ verify_simulated_package_removals() {
       replacement_deb="$(find_verified_firmware_retirement \
         "${package_name}" "${installed_version}" "${install_specs[@]}" || true)"
     fi
-    if [[ -z "${replacement_deb}" && -n "${installed_version}" ]]; then
-      replacement_deb="$(find_verified_dataflow_retirement \
-        "${package}" "${installed_version}" "${install_specs[@]}" || true)"
-    fi
     if [[ -n "${replacement_deb}" ]]; then
       verified_replacements+=(
         "${package_name}=${installed_version} -> ${replacement_deb}"
@@ -435,12 +372,12 @@ verify_simulated_package_removals() {
       continue
     fi
     cat "${simulation_log}" >&2
-    echo "Refusing to install because APT would remove ${package} without a bundled package that Provides its exact installed version and explicitly Replaces and Conflicts with it, or an admitted retirement." >&2
+    echo "Refusing to install because APT would remove ${package} without a bundled package that Provides its exact installed version and explicitly Replaces and Conflicts with it." >&2
     return 1
   done
 
   if [[ "${#verified_replacements[@]}" -gt 0 ]]; then
-    log "Verified package replacements and retirements:"
+    log "Verified platform package replacements:"
     printf '  %s\n' "${verified_replacements[@]}"
   fi
 }
