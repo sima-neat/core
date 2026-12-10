@@ -139,6 +139,8 @@ struct Graph::CompositionGraph {
     Kind kind = Kind::PipelineNode;
     NodePtr pipeline_node;
     RuntimeNodePtr runtime_node;
+    pipeline_internal::InputMemoryTarget input_allocation =
+        pipeline_internal::InputMemoryTarget::Unspecified;
 
     CompositionVertex() = default;
     CompositionVertex(NodePtr node) : kind(Kind::PipelineNode), pipeline_node(std::move(node)) {}
@@ -447,7 +449,9 @@ void set_state_or_throw(GstElement* pipeline, GstState target, const char* where
  * Infer a SampleSpec for a cv::Mat input.
  *
  */
-SampleSpec infer_input_spec(const InputOptions& opt, const cv::Mat& input, const char* where);
+SampleSpec infer_input_spec(const InputOptions& opt, const cv::Mat& input, const char* where,
+                            pipeline_internal::InputMemoryTarget allocation =
+                                pipeline_internal::InputMemoryTarget::Unspecified);
 
 /**
  * Infer a SampleSpec for a simaai::neat::Tensor input.

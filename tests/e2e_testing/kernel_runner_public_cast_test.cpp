@@ -8,6 +8,7 @@
 #include <simaai/scheduler/client/tensor_buffer.h>
 #include <simaai/scheduler/client/dma_memory.h>
 #include <gst/gst.h>
+#include "support/legacy_input_memory_policy.h"
 
 #include <algorithm>
 #include <array>
@@ -104,7 +105,7 @@ void qualify_queued_output_placement() {
       Graph graph(policy);
       InputOptions ingress;
       ingress.payload_type = PayloadType::Tensor;
-      ingress.memory_policy = InputMemoryPolicy::SystemMemory;
+      ingress.memory_policy = sima_test::legacy_input_policy::SystemMemory;
       graph.add(nodes::Input(ingress));
       CastOptions cast;
       cast.direction = CastDirection::Fp32ToBf16;
@@ -141,7 +142,7 @@ void qualify_named_output_placement(bool compact, bool shared, bool auto_owned =
   Graph graph(policy);
   InputOptions ingress;
   ingress.payload_type = PayloadType::Tensor;
-  ingress.memory_policy = InputMemoryPolicy::SystemMemory;
+  ingress.memory_policy = sima_test::legacy_input_policy::SystemMemory;
   const auto source = nodes::Input("image", ingress);
   CastOptions cast;
   cast.direction = CastDirection::Fp32ToBf16;
@@ -207,7 +208,7 @@ void qualify_bundle_output_placement(bool compact, CombinePolicy combine) {
   Graph graph(policy);
   InputOptions ingress;
   ingress.payload_type = PayloadType::Tensor;
-  ingress.memory_policy = InputMemoryPolicy::SystemMemory;
+  ingress.memory_policy = sima_test::legacy_input_policy::SystemMemory;
   const auto source = nodes::Input("image", ingress);
   CastOptions cast;
   cast.direction = CastDirection::Fp32ToBf16;
@@ -265,7 +266,7 @@ void qualify_two_cast_stages(bool compact, int a65_workers, OutputPlacement plac
   Graph graph(graph_options);
   InputOptions input;
   input.payload_type = PayloadType::Tensor;
-  input.memory_policy = InputMemoryPolicy::Ev74;
+  input.memory_policy = sima_test::legacy_input_policy::Cma;
   graph.add(nodes::Input(input));
   CastOptions narrow;
   narrow.direction = CastDirection::Fp32ToBf16;
@@ -578,7 +579,7 @@ int main(int argc, char** argv) {
     Graph graph(graph_options);
     InputOptions input;
     input.payload_type = PayloadType::Tensor;
-    input.memory_policy = InputMemoryPolicy::Ev74;
+    input.memory_policy = sima_test::legacy_input_policy::Cma;
     graph.add(nodes::Input(input));
     CastOptions cast;
     cast.direction = CastDirection::Fp32ToBf16;
