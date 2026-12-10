@@ -13,8 +13,8 @@
 //   nodes      the media nodes of other codecs and the GStreamer-only nodes RtspDecodedInputOptions
 //              adds (videoconvert, videoscale, videorate, a caps filter, a fragment)
 //   options    each option refused, with its text
-//   accepted   options that name GStreamer's mechanics, and latency_ms = 0 and -5 (rtspsrc
-//              takes both), accepted: the build goes on to the decoder, or (a build with the
+//   accepted   options that name GStreamer's mechanics, latency_ms = 0 and -5 (rtspsrc
+//              takes both), tcp = false and the reconnect options (the runtime's), accepted: the build goes on to the decoder, or (a build with the
 //              decoder) to the camera, which hangs up; a Queue behind the decoder of each
 //              overflow policy (DECISIONS.md 70: what happens to the decoded frames)
 //   decoder    a build of libsima_neat with no video decoder on Dataflow refuses the camera's
@@ -315,24 +315,11 @@ void node_rows() {
 void option_rows() {
   const std::string as_they_are = "and the backend hands on the decoder's NV12 frames as they are";
   const std::string source = "node RTSPInput '" + camera().redacted() + "'";
-  RtspDecodedInputOptions udp = options();
-  udp.tcp = false;
-  refused("options: tcp = false", decoded(udp), error_codes::kOptionOutOfRange,
-          "option RTSPInput::tcp = false",
-          "it asks for RTP over UDP, and the backend reads RTP interleaved on the RTSP "
-          "connection (TCP)");
   RtspDecodedInputOptions mode = options();
   mode.buffer_mode = "slave";
   refused("options: buffer_mode", decoded(mode), error_codes::kOptionOutOfRange,
           "option RTSPInput::buffer_mode = 'slave'",
           "it selects a mode of GStreamer's RTP jitter buffer (rtspsrc's buffer-mode)");
-  RtspDecodedInputOptions reconnect = options();
-  reconnect.reconnect_interval_sec = 5;
-  refused("options: reconnect_interval_sec", decoded(reconnect), error_codes::kOptionOutOfRange,
-          "option RTSPInput::reconnect_interval_sec = 5",
-          "it asks for the camera's automatic recovery (a restart of its RTSP transport after that "
-          "many seconds without media), which the GStreamer backend carries; this backend reports "
-          "a lost camera and ends its outputs");
   RtspDecodedInputOptions tls = options();
   tls.url = "rtsps://" + std::string(kUser) + ":" + kPassword + "@127.0.0.1:1/cam";
   refused("options: an rtsps URL", decoded(tls), error_codes::kOptionOutOfRange,
@@ -415,6 +402,19 @@ void accepted() {
   RtspDecodedInputOptions negative = options();
   negative.latency_ms = -5;
   carried("accepted: latency_ms = -5 (GStreamer takes it too)", decoded(negative));
+  // RTP over UDP and the camera's recovery are the runtime's (RtspSource::Options::tcp,
+  // reconnect_interval_ms, reconnect_attempts): the build goes on to the camera.
+  RtspDecodedInputOptions udp = options();
+  udp.tcp = false;
+  carried("accepted: tcp = false (RTP over UDP)", decoded(udp));
+  RtspDecodedInputOptions reconnect = options();
+  reconnect.reconnect_interval_sec = 5;
+  reconnect.reconnect_attempts = 3;
+  carried("accepted: reconnect_interval_sec = 5, reconnect_attempts = 3", decoded(reconnect));
+  RtspDecodedInputOptions report_only = options();
+  report_only.reconnect_interval_sec = 1;
+  report_only.reconnect_attempts = 0;
+  carried("accepted: reconnect_interval_sec = 1, reconnect_attempts = 0", decoded(report_only));
   RtspDecodedInputOptions mechanics = options();
   mechanics.insert_queue = false;
   mechanics.sync_mode = true;

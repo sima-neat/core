@@ -74,6 +74,11 @@ struct DataflowCameraConfig {
   std::uint32_t latency_ms = 200;
   bool drop_on_latency = true;
   std::uint8_t payload_type = 96; ///< 0: any dynamic payload type
+  bool tcp = true; ///< RTSPInput::tcp; false: RTP over UDP, no fallback to TCP (as rtspsrc's udp)
+  /// RTSPInput::reconnect_interval_sec in ms (0: a lost camera ends its stream, no reconnect) and
+  /// RTSPInput::reconnect_attempts (per outage; negative: unlimited), as the runtime takes them.
+  std::uint32_t reconnect_interval_ms = 0;
+  std::int32_t reconnect_attempts = -1;
   /// SimaDecodeOptions::decoder_tuning: Stream when it is empty (the decoder's low-latency tuning
   /// when the stream's SPS rules out reordering, DECISIONS.md 36), else the preset it names.
   enum class Tuning : unsigned char { Stream, Default, LowMemory, ThroughputLowLatency, Auto };

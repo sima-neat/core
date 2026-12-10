@@ -198,23 +198,20 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
                            "://', and the backend reads a camera at an rtsp:// URL (RTSP with "
                            "RTP on its TCP connection)");
       }
-      if (!source->tcp()) {
-        return decline("option RTSPInput::tcp = false",
-                       "it asks for RTP over UDP, and the backend reads RTP interleaved on the "
-                       "RTSP connection (TCP)");
-      }
       if (!source->buffer_mode().empty()) {
         return decline("option RTSPInput::buffer_mode = '" + source->buffer_mode() + "'",
                        "it selects a mode of GStreamer's RTP jitter buffer (rtspsrc's "
                        "buffer-mode)");
       }
-      if (source->reconnect_interval_sec() > 0) {
-        return decline("option RTSPInput::reconnect_interval_sec = " +
-                           std::to_string(source->reconnect_interval_sec()),
-                       "it asks for the camera's automatic recovery (a restart of its RTSP "
-                       "transport after that many seconds without media), which the GStreamer "
-                       "backend carries; this backend reports a lost camera and ends its outputs");
-      }
+      out.tcp = source->tcp();
+      // As develop's reconnect takes them (RtspReconnect.cpp): an interval above 0 turns it on;
+      // the attempts per outage, -1 (any negative) without a limit, 0 only the report of the loss.
+      out.reconnect_interval_ms =
+          source->reconnect_interval_sec() > 0
+              ? static_cast<std::uint32_t>(
+                    std::min<long long>(source->reconnect_interval_sec(), 4'294'967LL) * 1000LL)
+              : 0U;
+      out.reconnect_attempts = source->reconnect_attempts();
       // As rtspsrc takes it (a guint property: GStreamer's build takes a negative value as the
       // unsigned number it is, without a word).
       out.latency_ms = static_cast<std::uint32_t>(source->latency_ms());
@@ -527,6 +524,9 @@ media::RtspSession open_dataflow_camera(const DataflowCameraConfig& camera,
   options.payload_type = camera.payload_type;
   options.latency_ms = camera.latency_ms;
   options.drop_on_latency = camera.drop_on_latency;
+  options.tcp = camera.tcp;
+  options.reconnect_interval_ms = camera.reconnect_interval_ms;
+  options.reconnect_attempts = camera.reconnect_attempts;
   // The URL lives in these options while the session opens, and nowhere else of this backend.
   struct Wipe {
     std::string& url;

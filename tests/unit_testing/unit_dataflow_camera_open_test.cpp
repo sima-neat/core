@@ -18,6 +18,7 @@
 //                stream without a keyframe codec.invalid_h264_stream, the pull's own deadline
 //                Timeout, the stream's end Closed with io.source_ended, a mid-stream size change
 //                the not-carried form, a decoder failure codec.decode_failed
+//   options      tcp and the reconnect options carried into the runtime's source's options
 //   source label the label of a lost camera's Disconnected event, both plan shapes
 //   export       the plan run_to_json and the run exports draw a camera Run's topology from names
 //   the
@@ -313,6 +314,33 @@ RUN_TEST(
         require(source->latency_ms() == 0 && source->tcp() && !source->drop_on_latency(),
                 "export: the source's other options kept");
         std::cout << "[OK] export\n";
+      }
+      {
+        // RTSPInput's transport and recovery options as the runtime's source takes them
+        // (RtspSource::Options::tcp, reconnect_interval_ms, reconnect_attempts).
+        struct Row {
+          bool tcp;
+          int interval_sec;
+          int attempts;
+          std::uint32_t interval_ms;
+        };
+        for (const Row row : {Row{true, 0, -1, 0U}, Row{false, 5, 3, 5000U}, Row{true, 1, 0, 1000U},
+                              Row{true, -2, 4, 0U}}) {
+          const std::vector<std::shared_ptr<Node>> chain{
+              nodes::RTSPInput("rtsp://127.0.0.1:1/cam", 200, row.tcp, true, "",
+                               row.interval_sec, row.attempts),
+              nodes::H264Depacketize(96), nodes::SimaDecode()};
+          pipeline_internal::DataflowNotCarried why;
+          const std::optional<runtime::DataflowCameraConfig> config =
+              runtime::plan_dataflow_camera(chain, std::vector<std::size_t>{4, 5, 6}, "", "", &why);
+          require(config && config->tcp == row.tcp &&
+                      config->reconnect_interval_ms == row.interval_ms &&
+                      config->reconnect_attempts == row.attempts,
+                  "options: tcp " + std::to_string(row.tcp) + ", interval " +
+                      std::to_string(row.interval_sec) + ", attempts " +
+                      std::to_string(row.attempts) + ": " + why.subject + " " + why.fact);
+        }
+        std::cout << "[OK] options\n";
       }
       {
         // The source label of a lost camera's Disconnected event (dataflow_camera_source_label),
