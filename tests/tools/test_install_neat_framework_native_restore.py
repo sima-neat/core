@@ -1733,7 +1733,10 @@ dpkg-query() {
   esac
 }
 read_sima_neat_elf_soname() { printf '%s\n' 'libsima_neat.so.2'; }
-run_sudo() { "$@"; }
+run_sudo() {
+  [[ "$*" != 'apt-get check' ]] || return 0
+  "$@"
+}
 
 verify_board_platform_admission() { :; }
 board_runtime_is_legacy() { return 1; }
