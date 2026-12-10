@@ -584,6 +584,7 @@ set(UNIT_TESTS
   unit_canonical_visual_lowering_test
   unit_metoak_depth_test
   unit_preproc_frame_adapter_test
+  unit_preproc_step_lowering_test
   unit_route_graph_slice_kernel_test
   unit_modelpack_mla_handoff_segment_test
   unit_modelpack_mount_selection_test
@@ -830,7 +831,7 @@ if (TARGET unit_fused_realtime_fast_path_options_test)
   target_link_libraries(unit_fused_realtime_fast_path_options_test PRIVATE SimaScheduler::ClientTestSupport)
 endif()
 
-foreach(canonical_test unit_metoak_depth_test unit_image_transform_render_test unit_image_transform_frontends_test unit_canonical_transform_lowering_test unit_canonical_visual_lowering_test unit_preproc_frame_adapter_test)
+foreach(canonical_test unit_metoak_depth_test unit_image_transform_render_test unit_image_transform_frontends_test unit_canonical_transform_lowering_test unit_canonical_visual_lowering_test unit_preproc_frame_adapter_test unit_preproc_step_lowering_test)
   target_link_libraries(${canonical_test} PRIVATE
     SimaScheduler::frontend  SimaScheduler::ClientTestSupport)
 endforeach()
