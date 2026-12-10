@@ -6,7 +6,7 @@ All pools require the resolved platform group, exact firmware and Vulcan environ
 | Test scope | Runner requirement | Current canonical CI policy |
 |---|---|---|
 | Eleven C++ registrations selected by `-L llima`: direct/graph LLM, VLM, ASR, HTTP server, reasoning server, KV cache and LLM beside an MLA Model in both load orders | Non-RTSP `modalix-som-16gig` | Required standard lane, serial isolated processes |
-| `python/tests/test_genai_bindings.py` (10 current cases) | Non-RTSP `modalix-som-16gig` | Required standard lane, one fresh pytest process per case |
+| `python/tests/test_genai_bindings.py` | Non-RTSP `modalix-som-16gig` | Required standard lane, one fresh pytest process per case |
 | `codec_stream_rtsp-*_{smoke,contract}` (six cases, two variants) | RTSP source-access pod | Weekly `all` stream profile |
 | `codec_stream_http-mjpeg-*_{smoke,contract}` (two cases, two variants) | Source-access pod (RTSP label) | Weekly `http` or `all`; HTTP sources share the restricted network |
 | `rtsp_encoded_boundary_caps_test`, `decoder_multirun_admission_boundary_test`, `h265_rtsp_resnet50_e2e_test` | External RTSP sources | Existing `core#890` exclusions remain; this change does not enable or count them as passed |
