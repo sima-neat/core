@@ -96,21 +96,6 @@ APT would remove platform packages to complete the installation, the installer
 stops; update the platform instead of substituting packages in Core or LLiMa.
 :::
 
-Stop applications using Neat before changing the DevKit runtime. When downgrading
-Core and Runner from 0.7.0 to 0.6.2, the installer can retire an experimental
-`neat-dataflow` 0.1.0 Git package whose exact runner dependency matches the
-installed runner. The selected packages must not require dataflow, and the full
-APT plan must pass the existing removal and platform checks. A plan that also
-removes a dependent customer application is rejected. Dataflow applications
-cannot run on the resulting 0.6.2 installation.
-
-The DevKit installer validates the native transaction before changing PyNeat or
-stopping runtime services. It updates PyNeat only after native installation and
-package-health checks succeed, then activates the runtime. A package-manager
-or Python installation failure still requires recovery; the installer does not
-provide atomic rollback of the whole device. Keep the device out of service
-until recovery is complete.
-
 Choose a working directory before running the installer. On the DevKit, install
 under `/media/nvme` to avoid filling the root file system. In the SDK container,
 use a container-local path such as `$HOME/neat`.
