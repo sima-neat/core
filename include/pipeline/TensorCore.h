@@ -719,6 +719,30 @@ struct Stamp {
 };
 
 /**
+ * @brief The media facts of a Tensor that came from a media stream (on the Dataflow backend): a
+ * camera's frame, or a model's output computed from one (`TensorMetadata::media`, also named
+ * `TensorMetadata::Media`). A field the runtime does not know reads "unknown".
+ * @ingroup tensors
+ */
+struct TensorMedia {
+  std::int64_t pts_ns = -1;      ///< Presentation time on the stream's clock; -1: unknown.
+  std::int64_t dts_ns = -1;      ///< Decode time on the stream's clock; -1: unknown.
+  std::int64_t duration_ns = -1; ///< The frame's duration; -1: unknown.
+  std::int64_t wall_ns = 0;      ///< The sender's wall clock (ns since 1970); 0: unknown.
+  EncodedSpec::Codec codec = EncodedSpec::Codec::UNKNOWN; ///< The stream's codec.
+  bool keyframe = false;   ///< Decodable on its own (an encoded unit), or decoded from one.
+  bool after_loss = false; ///< The first one after data was lost or dropped.
+  bool concealed = false;  ///< The decoder concealed an error in this picture.
+  std::int64_t lost = -1; ///< Units or packets lost or dropped since the previous one; -1: unknown.
+  int coded_width = 0;    ///< The decoder's picture width; 0: unknown.
+  int coded_height = 0;   ///< The decoder's picture height; 0: unknown.
+  int crop_left = 0;      ///< Where the visible frame starts in the decoder's picture.
+  int crop_top = 0;       ///< Where the visible frame starts in the decoder's picture.
+  std::int64_t decode_ns =
+      -1; ///< From the unit's push into the decoder to its picture; -1: not measured.
+};
+
+/**
  * @brief What a Tensor carries besides its numbers: its Stamp and, from a media stream, the media
  * facts (`Tensor::metadata`).
  *
@@ -733,26 +757,8 @@ struct TensorMetadata {
   /// Which stream, which publication, which frame, when: the same Stamp as `Tensor::stamp()`.
   Stamp stamp;
 
-  /// For a Tensor that came from a media stream (on the Dataflow backend): a camera's frame, or a
-  /// model's output computed from one. A field the runtime does not know reads "unknown".
-  struct Media {
-    std::int64_t pts_ns = -1;      ///< Presentation time on the stream's clock; -1: unknown.
-    std::int64_t dts_ns = -1;      ///< Decode time on the stream's clock; -1: unknown.
-    std::int64_t duration_ns = -1; ///< The frame's duration; -1: unknown.
-    std::int64_t wall_ns = 0;      ///< The sender's wall clock (ns since 1970); 0: unknown.
-    EncodedSpec::Codec codec = EncodedSpec::Codec::UNKNOWN; ///< The stream's codec.
-    bool keyframe = false;   ///< Decodable on its own (an encoded unit), or decoded from one.
-    bool after_loss = false; ///< The first one after data was lost or dropped.
-    bool concealed = false;  ///< The decoder concealed an error in this picture.
-    std::int64_t lost =
-        -1;               ///< Units or packets lost or dropped since the previous one; -1: unknown.
-    int coded_width = 0;  ///< The decoder's picture width; 0: unknown.
-    int coded_height = 0; ///< The decoder's picture height; 0: unknown.
-    int crop_left = 0;    ///< Where the visible frame starts in the decoder's picture.
-    int crop_top = 0;     ///< Where the visible frame starts in the decoder's picture.
-    std::int64_t decode_ns =
-        -1; ///< From the unit's push into the decoder to its picture; -1: not measured.
-  };
+  /// For a Tensor that came from a media stream (on the Dataflow backend): `TensorMedia`.
+  using Media = TensorMedia;
   /// Empty: the Tensor is not from a media stream (always, on the GStreamer backend).
   std::optional<Media> media;
 };

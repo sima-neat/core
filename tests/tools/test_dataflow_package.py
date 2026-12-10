@@ -197,7 +197,12 @@ def test_build_uses_the_selected_package_only():
     assert 'if (SIMANEAT_CPP_TIDY OR SIMANEAT_DOCS_ONLY_CONFIGURE)' in cmake
     assert '$<TARGET_PROPERTY:NeatDataflow::dataflow,INTERFACE_COMPILE_DEFINITIONS>' in cmake
     tests = (ROOT / 'tests/CMakeLists.txt').read_text()
-    assert tests.count('$<TARGET_PROPERTY:NeatDataflow::dataflow,INTERFACE_COMPILE_DEFINITIONS>') == 3
+    # Every test compiled against the runtime's headers takes the package's own definitions with them
+    # (unit_dataflow_camera_open_test, unit_tensor_metadata_test's Dataflow row,
+    # unit_dataflow_error_map_test, unit_dataflow_route_plan_test): none sets them by hand.
+    defs = tests.count('$<TARGET_PROPERTY:NeatDataflow::dataflow,INTERFACE_COMPILE_DEFINITIONS>')
+    assert defs == 4
+    assert tests.count('$<TARGET_PROPERTY:NeatDataflow::dataflow,INTERFACE_INCLUDE_DIRECTORIES>') == defs
     assert '"neat-dataflow (= ${NeatDataflow_DEBIAN_VERSION})"' in cmake
     for tree in ('tests/CMakeLists.txt', 'tests/qualification/CMakeLists.txt'):
         assert 'SIMANEAT_DATAFLOW_SOURCE_DIR' not in (ROOT / tree).read_text()
