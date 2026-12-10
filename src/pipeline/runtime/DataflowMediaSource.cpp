@@ -617,8 +617,21 @@ PullStatus dataflow_camera_end(DataflowCameraEnd& end, std::uint32_t width, std:
     lock.unlock();
     return size_changed(width, height, where, out);
   }
-  // GStreamer's lost camera (RtspReconnect.cpp): the reason is the fault's static text.
   const char* reason = media::fault_text(end.why);
+  if (end.why != media::Fault::None &&
+      media::failure_of(media::make_fault_error(end.why, simaai::dataflow::Phase::Process)) ==
+          media::Failure::InvalidStream) {
+    // A playing stream that stopped being one this carries ended only its source: the code a
+    // pull gives that failure today (dataflow_camera_pull_failure; the chain is H.264 only), the
+    // fault's static text and the source's label.
+    const std::string label = end.label;
+    lock.unlock();
+    const PullStatus status = pull_error(
+        error_codes::kInvalidH264Stream, where + ": RTSP source " + label + ": " + reason, {}, out);
+    out.source = label;
+    return status;
+  }
+  // GStreamer's lost camera (RtspReconnect.cpp): the reason is the fault's static text.
   std::string message = "RTSP source " + end.label + ": " +
                         (reason && *reason ? reason : "the connection to the source was lost");
   if (end.oversize_datagrams > 0U) {

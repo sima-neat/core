@@ -252,6 +252,10 @@ dataflow_camera_on_event(std::shared_ptr<pipeline_internal::SourceEvents> events
 //                                       datagrams dropped as too large when there were any
 //   Resized (back at another size)      Error: the mid-stream size change dataflow_camera_pull_failure
 //                                       gives, from the `width` x `height` the Run was built for
+//   a stream that stopped being carried Error: the code dataflow_camera_pull_failure gives an
+//   (media::Failure::InvalidStream:     invalid stream (the camera chain is H.264 only:
+//   no keyframe, units too large, a     codec.invalid_h264_stream), PullError::source the label,
+//   format not carried)                 message "<where>: RTSP source <label>: <the fault's text>"
 PullStatus dataflow_camera_end(DataflowCameraEnd& end, std::uint32_t width, std::uint32_t height,
                                const std::string& where, PullError& out);
 
