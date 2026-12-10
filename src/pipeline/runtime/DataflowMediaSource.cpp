@@ -205,15 +205,25 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
                        "buffer-mode)");
       }
       out.tcp = source->tcp();
-      // As develop's reconnect takes them (RtspReconnect.cpp): an interval above 0 turns it on;
-      // the attempts per outage, -1 without a limit (RTSPInput accepts no other negative), 0 only
-      // the report of the loss.
-      out.reconnect_interval_ms =
-          source->reconnect_interval_sec() > 0
-              ? static_cast<std::uint32_t>(
-                    std::min<long long>(source->reconnect_interval_sec(), 4'294'967LL) * 1000LL)
-              : 0U;
+      // Reconnect on by default on this backend (DECISIONS.md 100; ADDENDUM-2 section 9): an
+      // interval above 0 is develop's reconnect exactly (RtspReconnect.cpp: that many seconds
+      // without media, then attempts that far apart); interval 0 is the backend's default, every
+      // 5 s with a lost camera after 20 s of silence, unless the attempts are 0: develop's "only
+      // report the loss", reconnect off on both backends. Attempts per outage, -1 without a limit
+      // (RTSPInput accepts no other negative).
+      constexpr std::uint32_t kDefaultIntervalMs = 5000U;
+      constexpr std::uint32_t kDefaultSilenceMs = 20000U;
+      const int interval_sec = source->reconnect_interval_sec();
       out.reconnect_attempts = source->reconnect_attempts();
+      out.reconnect_explicit = interval_sec > 0;
+      if (interval_sec > 0) {
+        out.reconnect_interval_ms = static_cast<std::uint32_t>(
+            std::min<long long>(interval_sec, 4'294'967LL) * 1000LL);
+        out.silence_ms = 0U; // the interval
+      } else if (out.reconnect_attempts != 0) {
+        out.reconnect_interval_ms = kDefaultIntervalMs;
+        out.silence_ms = kDefaultSilenceMs;
+      }
       // As rtspsrc takes it (a guint property: GStreamer's build takes a negative value as the
       // unsigned number it is, without a word).
       out.latency_ms = static_cast<std::uint32_t>(source->latency_ms());
@@ -636,6 +646,7 @@ media::RtspSession open_dataflow_camera(const DataflowCameraConfig& camera,
   options.tcp = camera.tcp;
   options.reconnect_interval_ms = camera.reconnect_interval_ms;
   options.reconnect_attempts = camera.reconnect_attempts;
+  options.silence_ms = camera.silence_ms;
   options.on_event = std::move(on_event);
   // The URL lives in these options while the session opens, and nowhere else of this backend.
   struct Wipe {
@@ -649,9 +660,17 @@ media::RtspSession open_dataflow_camera(const DataflowCameraConfig& camera,
   options.url = camera.source->url();
   simaai::dataflow::Result<media::RtspSession> opened = media::RtspSession::open(options, deadline);
   if (const simaai::dataflow::Error* error = simaai::dataflow::failure(opened)) {
+    // FailBuild and Retry alike: the build fails with today's error. Interim until K4, which
+    // turns Retry (a camera that does not answer) into the pending camera.
+    (void)dataflow_camera_build_next(camera, *error);
     throw_dataflow_camera_error(camera, *error);
   }
   return std::get<media::RtspSession>(std::move(opened));
+}
+
+media::Next dataflow_camera_build_next(const DataflowCameraConfig& camera,
+                                       const simaai::dataflow::Error& error) {
+  return media::next_after(error, media::When::Build, camera.reconnect_explicit);
 }
 
 } // namespace simaai::neat::runtime

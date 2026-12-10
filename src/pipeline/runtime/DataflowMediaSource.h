@@ -76,10 +76,22 @@ struct DataflowCameraConfig {
   bool drop_on_latency = true;
   std::uint8_t payload_type = 96; ///< 0: any dynamic payload type
   bool tcp = true; ///< RTSPInput::tcp; false: RTP over UDP, no fallback to TCP (as rtspsrc's udp)
-  /// RTSPInput::reconnect_interval_sec in ms (0: a lost camera ends its stream, no reconnect) and
-  /// RTSPInput::reconnect_attempts (per outage; negative: unlimited), as the runtime takes them.
+  /// Reconnect as the runtime's source takes it (RtspSource::Options; ADDENDUM-2 section 9: on by
+  /// default on this backend), from RTSPInput::reconnect_interval_sec and reconnect_attempts:
+  ///   interval_sec, attempts   reconnect_interval_ms  reconnect_attempts  silence_ms  explicit
+  ///   0, -1 (the defaults)     5000                   -1                  20000       no
+  ///   0, n > 0                 5000                   n                   20000       no
+  ///   0, 0                     0 (off: a lost camera ends its stream)  0  0 (20 s)    no
+  ///   N > 0, a                 N * 1000               a                   0 (= the interval: develop's
+  ///                                                                       "seconds without media") yes
+  /// `reconnect_interval_ms` 0: no reconnect; `reconnect_attempts` per outage, negative unlimited;
+  /// `silence_ms` the silence that counts as a lost camera (0: the runtime's rule);
+  /// `reconnect_explicit` the program set the interval itself (develop's semantics exactly, also at
+  /// the build: dataflow_camera_build_next).
   std::uint32_t reconnect_interval_ms = 0;
   std::int32_t reconnect_attempts = -1;
+  std::uint32_t silence_ms = 0;
+  bool reconnect_explicit = false;
   /// SimaDecodeOptions::decoder_tuning: Stream when it is empty (the decoder's low-latency tuning
   /// when the stream's SPS rules out reordering, DECISIONS.md 36), else the preset it names.
   enum class Tuning : unsigned char { Stream, Default, LowMemory, ThroughputLowLatency, Auto };
@@ -198,6 +210,14 @@ inline constexpr std::chrono::seconds kDataflowCameraOpenBudget{20};
 //   no H.264 stream, a malformed reply, no keyframe in time
 //                                   codec.invalid_h264_stream, dataflow.invalid_h264_stream
 // `on_event` is the source's handler (RtspSource::Options::on_event; dataflow_camera_on_event).
+// What the build does when its first attempt to open `camera` fails with `error` (a media Error):
+// the runtime's table (media::next_after at When::Build, explicit as `camera.reconnect_explicit`):
+// FailBuild, the camera answered with a definite refusal; Retry, it did not answer, or (explicit) an
+// answer develop's GStreamer retries. In K3 both throw the build's error (open_dataflow_camera);
+// K4 turns Retry into the pending camera.
+simaai::dataflow::media::Next dataflow_camera_build_next(const DataflowCameraConfig& camera,
+                                                         const simaai::dataflow::Error& error);
+
 simaai::dataflow::media::RtspSession
 open_dataflow_camera(const DataflowCameraConfig& camera,
                      std::chrono::steady_clock::time_point deadline, std::uint32_t stream = 0,
