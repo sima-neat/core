@@ -385,22 +385,19 @@ int main(int argc, char** argv) {
 
     // Each malformed input gets its own Runner, so a check cannot pass on an earlier error.
     // A refused shape currently stops the Runner (core#1566); only the valid run after a
-    // wrong shape tolerates that error. An extra input is not refused yet (core#1570).
+    // wrong shape tolerates that error.
     auto check_rejected = [&](const std::string& name, const simaai::neat::TensorList& bad,
-                              bool stops_runner_1566 = false,
-                              const char* known_if_accepted = nullptr,
-                              const char* expected_reason = nullptr) {
-      auto fresh = model.build(simaai::neat::TensorList{people.tensor});
+                              bool stops_runner_1566 = false, const char* expected_reason = nullptr,
+                              bool sample_seed = false) {
+      auto fresh = sample_seed ? model.build(simaai::neat::sample_from_tensors({people.tensor}))
+                               : model.build(simaai::neat::TensorList{people.tensor});
       std::string what;
       const bool rejected = throws([&] { (void)fresh.run(bad, kTimeoutMs); }, &what);
-      if (!rejected && known_if_accepted != nullptr)
-        std::cout << "[KNOWN] " << known_if_accepted << ": " << name << " was accepted\n";
-      else
-        check(rejected &&
-                  (expected_reason == nullptr || what.find(expected_reason) != std::string::npos),
-              name + " is rejected" +
-                  (expected_reason ? std::string(" for '") + expected_reason + "'" : ""),
-              what);
+      check(rejected &&
+                (expected_reason == nullptr || what.find(expected_reason) != std::string::npos),
+            name + " is rejected" +
+                (expected_reason ? std::string(" for '") + expected_reason + "'" : ""),
+            what);
       try {
         const Outputs again = read_outputs(fresh.run({people.tensor}, kTimeoutMs), out_specs);
         check(std::max(max_abs_diff(again.logits, people_ref.logits),
@@ -425,8 +422,11 @@ int main(int argc, char** argv) {
     check_rejected("wrong input dtype",
                    {simaai::neat::Tensor::from_vector(bytes, {1, kInputSize, kInputSize, 3},
                                                       simaai::neat::TensorMemory::DSP)},
-                   false, nullptr, "tensor format does not match dtype");
-    check_rejected("extra input", {people.tensor, labrador.tensor}, false, "core#1570");
+                   false, "tensor format does not match dtype");
+    check_rejected("extra input", {people.tensor, labrador.tensor}, false,
+                   "expected exactly 1 ingress tensor inputs");
+    check_rejected("extra input to a Sample-seeded Runner", {people.tensor, labrador.tensor}, false,
+                   "expected exactly 1 ingress tensor inputs", true);
 
     if (failures > 0) {
       std::cerr << "[FAIL] detr_resnet50_multi_output_test: " << failures << " check(s) failed\n";

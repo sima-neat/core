@@ -22,7 +22,9 @@
 #include "pipeline/internal/InputStreamUtil.h"
 #include "pipeline/internal/SampleUtil.h"
 #include "pipeline/runtime/ExecutionGraphPlan.h"
+#include "pipeline/runtime/ExecutionGraphRuntime.h"
 #include "pipeline/runtime/RunCore.h"
+#include "support/legacy_input_memory_policy.h"
 #include "test_utils.h"
 
 #include <gst/app/gstappsink.h>
@@ -277,6 +279,36 @@ void push_through_segment_edge(bool copy_encoded_input) {
   require(gate->inflight() == 0, std::string(where) + ": loan must release with the buffer");
 }
 
+void check_explicit_system_memory_edge(bool blocking) {
+  auto gate = std::make_shared<pipeline_internal::HolderLoanGate>(1);
+  GstMemory* holder_memory = nullptr;
+  Sample held = loaned_jpeg(gate, &holder_memory);
+  const auto* producer_storage = held.tensors.front().storage.get();
+
+  InputOptions options;
+  options.payload_type = PayloadType::Encoded;
+  options.memory_policy = sima_test::legacy_input_policy::SystemMemory;
+  options.block = blocking;
+  auto run = runtime::RunCore::create_graph_compat();
+  auto pipe = std::make_unique<runtime::PipelineSegmentRuntime>();
+  pipe->nodes.push_back(nodes::Input(options));
+  run->graph_execution().pipelines.push_back(std::move(pipe));
+  run->graph_sanitize_pipeline_input(0, held);
+
+  const auto& tensor = held.tensors.front();
+  if (blocking) {
+    require(tensor.storage.get() == producer_storage && gate->inflight() == 1,
+            "Blocking decode must keep the producer buffer and its loan");
+  } else {
+    require(tensor.storage->kind == StorageKind::CpuOwned && held.owned && gate->inflight() == 0,
+            "Nonblocking SystemMemory preview must release the producer loan while held");
+  }
+  require(tensor.copy_payload_bytes() == std::vector<uint8_t>{0xFF, 0xD8, 0xFF, 0xD9},
+          "The held encoded bytes must stay readable");
+  held = Sample{};
+  require(gate->inflight() == 0, "Releasing the encoded sample must return the producer loan");
+}
+
 } // namespace
 
 int main() {
@@ -298,6 +330,8 @@ int main() {
     }
     push_through_segment_edge(/*copy_encoded_input=*/true);
     push_through_segment_edge(/*copy_encoded_input=*/false);
+    check_explicit_system_memory_edge(/*blocking=*/false);
+    check_explicit_system_memory_edge(/*blocking=*/true);
   } catch (const std::exception& e) {
     return fail_test(e.what());
   }

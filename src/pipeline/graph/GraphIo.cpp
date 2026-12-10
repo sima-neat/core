@@ -38,6 +38,7 @@
 #include "pipeline/TensorAdapters.h"
 #include "nodes/groups/internal/VideoSenderRawIngress.h"
 #include "nodes/io/RTSPInput.h"
+#include "nodes/io/internal/InputMemoryTarget.h"
 #include "nodes/rtp/H264CapsFixup.h"
 #include "nodes/sima/Cast.h"
 #include "nodes/sima/CastTess.h"
@@ -632,13 +633,14 @@ void warn_deprecated_use_simaai_pool_json_once() {
   static std::once_flag warned;
   std::call_once(warned, []() {
     std::fprintf(stderr, "[WARN] Graph JSON field 'use_simaai_pool' is deprecated. "
-                         "Use 'memory_policy' instead.\n");
+                         "Leave input allocation to Core in new graphs.\n");
   });
 }
 
 InputMemoryPolicy effective_input_memory_policy(const InputOptions& opt) {
   if (!opt.use_simaai_pool && opt.memory_policy == InputMemoryPolicy::Auto) {
-    return InputMemoryPolicy::SystemMemory;
+    return pipeline_internal::legacy_input_memory_policy(
+        pipeline_internal::InputMemoryTarget::SystemMemory);
   }
   return opt.memory_policy;
 }
@@ -810,7 +812,12 @@ PreprocessMetaTemplate parse_preprocess_meta(const JsonValue::JsonObject& obj) {
   return meta;
 }
 
-void write_input_options_json(std::ostream& oss, const InputOptions& opt) {
+void write_input_options_json(std::ostream& oss, const InputOptions& opt,
+                              pipeline_internal::InputMemoryTarget allocation) {
+  const auto requested = effective_input_memory_policy(opt);
+  const auto saved_policy = requested == InputMemoryPolicy::Auto
+                                ? pipeline_internal::legacy_input_memory_policy(allocation)
+                                : requested;
   oss << "{\"payload_type\":" << static_cast<int>(opt.payload_type) << "," << "\"format\":\""
       << json_escape(opt.format.str()) << "\"," << "\"width\":" << opt.width << ","
       << "\"height\":" << opt.height << "," << "\"depth\":" << opt.depth << ","
@@ -822,7 +829,7 @@ void write_input_options_json(std::ostream& oss, const InputOptions& opt) {
       << "\"do_timestamp\":" << (opt.do_timestamp ? "true" : "false") << ","
       << "\"block\":" << (opt.block ? "true" : "false") << ","
       << "\"stream_type\":" << opt.stream_type << "," << "\"max_bytes\":" << opt.max_bytes << ","
-      << "\"memory_policy\":" << static_cast<int>(effective_input_memory_policy(opt)) << ","
+      << "\"memory_policy\":" << static_cast<int>(saved_policy) << ","
       << "\"pool_min_buffers\":" << opt.pool_min_buffers << ","
       << "\"pool_max_buffers\":" << opt.pool_max_buffers << "," << "\"buffer_name\":\""
       << json_escape(opt.buffer_name) << '"';
@@ -876,7 +883,8 @@ InputOptions parse_input_options(const JsonValue::JsonObject& obj) {
     if (deprecated_pool->type == JsonValue::Type::Bool) {
       opt.use_simaai_pool = deprecated_pool->b;
       if (!opt.use_simaai_pool && !memory_policy_value) {
-        opt.memory_policy = InputMemoryPolicy::SystemMemory;
+        opt.memory_policy = pipeline_internal::legacy_input_memory_policy(
+            pipeline_internal::InputMemoryTarget::SystemMemory);
       }
     }
   }
@@ -1697,7 +1705,7 @@ void Graph::save(const std::string& path) const {
       if (const auto* input = dynamic_cast<const Input*>(n.get())) {
         oss << "\"endpoint\":\"" << json_escape(input->endpoint_name()) << "\",";
         oss << "\"input_options\":";
-        write_input_options_json(oss, input->options());
+        write_input_options_json(oss, input->options(), composition_->vertices[i].input_allocation);
         oss << ",";
       }
       if (const auto* output = dynamic_cast<const Output*>(n.get())) {

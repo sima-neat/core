@@ -512,6 +512,43 @@ int main(int argc, char** argv) {
       check(ok, "async backbone results match sync results on alternating images", detail);
     }
 
+    // A Sample-seeded decoder Runner checks each cv::Mat against its own ingress, whose geometries
+    // differ, and still refuses an extra tensor (core#1570).
+    {
+      const simaai::neat::Tensor features = people_bb.features.dsp();
+      const simaai::neat::Tensor proposals = proposals_tensor(people_bb.boxes, people_top);
+      auto sample_runner = decoder.build(simaai::neat::sample_from_tensors({features, proposals}));
+      std::vector<cv::Mat> mats;
+      for (const auto& opt : decoder.input_appsrc_options_list(true)) {
+        std::cout << "[SPEC] decoder ingress " << opt.buffer_name << " w=" << opt.width
+                  << " h=" << opt.height << " d=" << opt.depth << "\n";
+        cv::Mat mat(opt.height, opt.width, CV_32FC(opt.depth));
+        const auto values = tensor_values(opt.buffer_name == "proposals" ? proposals : features,
+                                          mat.total() * mat.channels());
+        std::copy(values.begin(), values.end(), mat.ptr<float>());
+        mats.push_back(mat);
+      }
+      try {
+        const DecoderOut got = read_decoder(sample_runner.run(mats, kTimeoutMs), decoder_specs);
+        const double diff = std::max(max_abs_diff(got.dets, people_ref.dets),
+                                     max_abs_diff(got.labels, people_ref.labels));
+        check(diff <= kTolerance, "a Sample-seeded decoder Runner accepts one cv::Mat per ingress",
+              "diff=" + std::to_string(diff));
+      } catch (const std::exception& e) {
+        check(false, "a Sample-seeded decoder Runner accepts one cv::Mat per ingress", e.what());
+      }
+      std::string what;
+      try {
+        (void)sample_runner.run(simaai::neat::TensorList{features, proposals, proposals},
+                                kTimeoutMs);
+      } catch (const std::exception& e) {
+        what = e.what();
+      }
+      check(what.find("expected exactly 2 ingress tensor inputs") != std::string::npos,
+            "a Sample-seeded decoder Runner rejects an extra tensor", what);
+      sample_runner.close();
+    }
+
     decoder_runner.close();
     backbone_runner.close();
 
