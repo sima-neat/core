@@ -300,7 +300,7 @@ result = model.run(request)
 
 ## 로봇 정책 실행 {#run-a-robot-policy}
 
-LLiMa로 컴파일한 VLA 디렉터리에는 `devkit/vla_config.json`이 포함됩니다. `VisionLanguageActionModel`은 이를 로드하고 호출마다 하나의 액션 청크를 실행합니다. 스텝 수와 액션 호라이즌은 모델을 컴파일할 때 고정됩니다.
+LLiMa로 컴파일한 VLA 디렉터리에는 `devkit/vla_config.json`이 포함됩니다. `VisionLanguageActionModel`은 이를 로드하고 호출마다 하나의 액션 청크를 실행합니다. 스텝 수와 액션 호라이즌은 모델을 컴파일할 때 고정됩니다. 정책을 컴파일하는 방법과 DevKit에서의 정책별 요청당 시간 및 정확도는 [Robot Policies (VLA)](/genai-llima/vla/)를 참조하십시오. 실행 가능한 단계별 안내는 [직접 API를 사용하여 로봇 정책 실행](/tutorials/run-a-robot-policy)을 참조하십시오.
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
@@ -427,7 +427,7 @@ fragment = neat.genai.graphs.vision_language(model, options, "vlm")
 </CodeTab>
 </CodeTabs>
 
-`graphs::VisionLanguageAction(model)`(Python에서는 `neat.genai.graphs.vision_language_action`)은 `images`, `state`, `instruction`을 입력받고 `actions`와 `error`를 출력합니다. 카메라를 `images`에 연결하여 하나의 텐서 또는 컴파일된 카메라 순서의 TensorSet으로 전달하십시오. 각 `state` 샘플은 최신 `images` 및 `instruction` 샘플로 정책을 실행하고, 해당 상태 샘플의 프레임 ID를 가진 `actions` 텐서 하나를 출력합니다. 프래그먼트는 최신 이미지를 도착한 그대로 보관하며 경과 시간을 확인하지 않으므로, 이미지는 상태와 같거나 더 자주 입력하십시오. 프래그먼트에는 노이즈 입력이 없으므로 모델이 노이즈를 샘플링하며, 액션은 실행할 때마다 달라집니다. 재현 가능한 액션이 필요하면 `noise`를 지정하여 `run()`을 호출하십시오.
+`graphs::VisionLanguageAction(model)`(Python에서는 `neat.genai.graphs.vision_language_action`)은 `images`, `state`, `instruction`을 입력받고 `actions`와 `error`를 출력합니다. 카메라를 `images`에 연결하여 하나의 텐서 또는 컴파일된 카메라 순서의 TensorSet으로 전달하십시오. 각 `state` 샘플은 최신 `images` 및 `instruction` 샘플로 정책을 실행하고, 해당 상태 샘플의 프레임 ID를 가진 `actions` 텐서 하나를 출력합니다. 프래그먼트는 최신 이미지를 도착한 그대로 보관하며 경과 시간을 확인하지 않으므로, 이미지는 상태와 같거나 더 자주 입력하십시오. 카메라가 멈출 수 있다면 해당 카메라의 프레임이 다시 도착할 때까지 `state` 전송을 중단하십시오. 프래그먼트에는 노이즈 입력이 없으므로 모델이 노이즈를 샘플링하며, 액션은 실행할 때마다 달라집니다. 재현 가능한 액션이 필요하면 `noise`를 지정하여 `run()`을 호출하십시오.
 
 ## 요청 규칙
 

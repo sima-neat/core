@@ -300,7 +300,7 @@ result = model.run(request)
 
 ## 執行機器人策略 {#run-a-robot-policy}
 
-由 LLiMa 編譯的 VLA 目錄包含 `devkit/vla_config.json`。`VisionLanguageActionModel` 會載入它，並在每次呼叫時執行一個動作區塊。步數與動作時域在模型編譯時即已固定。
+由 LLiMa 編譯的 VLA 目錄包含 `devkit/vla_config.json`。`VisionLanguageActionModel` 會載入它，並在每次呼叫時執行一個動作區塊。步數與動作時域在模型編譯時即已固定。關於如何編譯策略，以及各策略在 DevKit 上每個請求的時間與準確度，請參閱 [Robot Policies (VLA)](/genai-llima/vla/)。如需可執行的逐步說明，請參閱 [使用直接 API 執行機器人策略](/tutorials/run-a-robot-policy)。
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
@@ -428,7 +428,7 @@ fragment = neat.genai.graphs.vision_language(model, options, "vlm")
 </CodeTab>
 </CodeTabs>
 
-`graphs::VisionLanguageAction(model)`（Python 中為 `neat.genai.graphs.vision_language_action`）接受 `images`、`state` 與 `instruction`，並輸出 `actions` 與 `error`。請將攝影機連接到 `images`，以單一張量或依編譯時攝影機順序排列的 TensorSet 傳入。每個 `state` 樣本都會以最新的 `images` 與 `instruction` 樣本執行策略，並輸出一個帶有該狀態樣本畫格 ID 的 `actions` 張量。此片段會保留最新到達的影像，且不檢查其時效，因此影像的輸入頻率應至少與狀態相同。此片段沒有雜訊輸入，因此模型會自行取樣雜訊，每次執行的動作都不同；若需要可重現的動作，請以 `noise` 呼叫 `run()`。
+`graphs::VisionLanguageAction(model)`（Python 中為 `neat.genai.graphs.vision_language_action`）接受 `images`、`state` 與 `instruction`，並輸出 `actions` 與 `error`。請將攝影機連接到 `images`，以單一張量或依編譯時攝影機順序排列的 TensorSet 傳入。每個 `state` 樣本都會以最新的 `images` 與 `instruction` 樣本執行策略，並輸出一個帶有該狀態樣本畫格 ID 的 `actions` 張量。此片段會保留最新到達的影像，且不檢查其時效，因此影像的輸入頻率應至少與狀態相同；若攝影機可能停頓，請停止傳送 `state`，直到其畫格再次到達。此片段沒有雜訊輸入，因此模型會自行取樣雜訊，每次執行的動作都不同；若需要可重現的動作，請以 `noise` 呼叫 `run()`。
 
 ## 請求規則
 

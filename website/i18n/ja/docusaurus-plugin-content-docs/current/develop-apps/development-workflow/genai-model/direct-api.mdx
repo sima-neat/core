@@ -300,7 +300,7 @@ result = model.run(request)
 
 ## ロボットポリシーを実行する {#run-a-robot-policy}
 
-LLiMa でコンパイルした VLA ディレクトリには `devkit/vla_config.json` が含まれます。`VisionLanguageActionModel` はこれをロードし、呼び出しごとに 1 つのアクションチャンクを実行します。ステップ数とアクションのホライズンはモデルのコンパイル時に固定されます。
+LLiMa でコンパイルした VLA ディレクトリには `devkit/vla_config.json` が含まれます。`VisionLanguageActionModel` はこれをロードし、呼び出しごとに 1 つのアクションチャンクを実行します。ステップ数とアクションのホライズンはモデルのコンパイル時に固定されます。ポリシーのコンパイル方法と、DevKit での各ポリシーのリクエストあたりの時間と精度については、[Robot Policies (VLA)](/genai-llima/vla/) を参照してください。実行可能な手順については、[Direct API を使用してロボットポリシーを実行する](/tutorials/run-a-robot-policy) を参照してください。
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
@@ -427,7 +427,7 @@ fragment = neat.genai.graphs.vision_language(model, options, "vlm")
 </CodeTab>
 </CodeTabs>
 
-`graphs::VisionLanguageAction(model)`（Python では `neat.genai.graphs.vision_language_action`）は `images`、`state`、`instruction` を受け取り、`actions` と `error` を出力します。カメラを `images` に接続し、1 つのテンソル、またはコンパイル時のカメラ順の TensorSet として渡してください。各 `state` サンプルは、最新の `images` と `instruction` のサンプルでポリシーを実行し、その状態サンプルのフレーム ID を持つ `actions` テンソルを 1 つ出力します。フラグメントは最新の画像を受け取ったまま保持し、その経過時間は確認しないため、画像は状態と同じかそれ以上の頻度で入力してください。フラグメントにはノイズの入力がないため、モデルがノイズをサンプリングし、アクションは実行ごとに異なります。再現可能なアクションが必要な場合は、`noise` を指定して `run()` を呼び出してください。
+`graphs::VisionLanguageAction(model)`（Python では `neat.genai.graphs.vision_language_action`）は `images`、`state`、`instruction` を受け取り、`actions` と `error` を出力します。カメラを `images` に接続し、1 つのテンソル、またはコンパイル時のカメラ順の TensorSet として渡してください。各 `state` サンプルは、最新の `images` と `instruction` のサンプルでポリシーを実行し、その状態サンプルのフレーム ID を持つ `actions` テンソルを 1 つ出力します。フラグメントは最新の画像を受け取ったまま保持し、その経過時間は確認しないため、画像は状態と同じかそれ以上の頻度で入力してください。カメラが停止する可能性がある場合は、そのフレームが再び届くまで `state` の送信を止めてください。フラグメントにはノイズの入力がないため、モデルがノイズをサンプリングし、アクションは実行ごとに異なります。再現可能なアクションが必要な場合は、`noise` を指定して `run()` を呼び出してください。
 
 ## リクエストルール
 

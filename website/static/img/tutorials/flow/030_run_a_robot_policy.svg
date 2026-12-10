@@ -24,26 +24,26 @@
 <text x="76" y="248" class="fmono fln">1</text>
 <text x="104" y="248" class="fmono fcode" xml:space="preserve">policy = neat.genai.VisionLanguageActionMod…</text>
 <text x="76" y="274" class="fmono fln">2</text>
-<text x="104" y="274" class="fmono fcode" xml:space="preserve"># The policy contract names the cameras, th…</text>
+<text x="104" y="274" class="fmono fcode" xml:space="preserve"># The policy contract gives the number of c…</text>
 <text x="76" y="300" class="fmono fln">3</text>
 <text x="104" y="300" class="fmono fcode" xml:space="preserve">contract = json.loads((Path(args.model) / &quot;…</text>
 <text x="76" y="326" class="fmono fln">4</text>
-<text x="104" y="326" class="fmono fcode" xml:space="preserve">cameras = sorted(contract[&quot;cameras&quot;], key=l…</text>
+<text x="104" y="326" class="fmono fcode" xml:space="preserve">camera_count = len(contract[&quot;cameras&quot;])</text>
 <text x="76" y="352" class="fmono fln">5</text>
 <text x="104" y="352" class="fmono fcode" xml:space="preserve">state_size = contract[&quot;state&quot;][&quot;size&quot;]</text>
 </g>
 <g id="code1" class="fanim" opacity="0">
 <text x="76" y="212" class="fsans fcap">STEP 2 · Build request</text>
 <text x="76" y="248" class="fmono fln">1</text>
-<text x="104" y="248" class="fmono fcode" xml:space="preserve">if len(args.image) != len(cameras):</text>
+<text x="104" y="248" class="fmono fcode" xml:space="preserve">if len(args.image) != camera_count:</text>
 <text x="76" y="274" class="fmono fln">2</text>
 <text x="104" y="274" class="fmono fcode" xml:space="preserve">    raise RuntimeError(f&quot;pass one --image p…</text>
 <text x="76" y="300" class="fmono fln">3</text>
-<text x="104" y="300" class="fmono fcode" xml:space="preserve">frames = [</text>
+<text x="104" y="300" class="fmono fcode" xml:space="preserve"># Frames go in as captured: the policy resi…</text>
 <text x="76" y="326" class="fmono fln">4</text>
-<text x="104" y="326" class="fmono fcode" xml:space="preserve">    load_rgb_image(path, camera[&quot;width&quot;], c…</text>
+<text x="104" y="326" class="fmono fcode" xml:space="preserve">frames = [load_rgb_image(path) for path in…</text>
 <text x="76" y="352" class="fmono fln">5</text>
-<text x="104" y="352" class="fmono fcode" xml:space="preserve">    for path, camera in zip(args.image, cam…</text>
+<text x="104" y="352" class="fmono fcode" xml:space="preserve"># A robot sends its joint positions here; t…</text>
 </g>
 <g id="code2" class="fanim" opacity="0">
 <text x="76" y="212" class="fsans fcap">STEP 3 · Read actions</text>
