@@ -83,6 +83,8 @@
 //                sets up to the no-media budget, not the interval
 //   exhausted    interval 1 s, attempts 2: Disconnected, then Closed io.rtsp_connection_failed with
 //                the last fault (both shapes); attempts 0 and reconnect off: Disconnected at once
+//   pending codecs  a pending H.265 / Motion JPEG camera is tried with its own codec: an H.264
+//                answer fails it with its build's misconfig.media_caps; an H.265 answer is Running
 //   fail run     an attempt's answer with no H.264 stream: Failed with the build's error; a plan
 //                that throws: Failed with its error, no Recovered
 //   close        during an attempt (a silent host) < 0.2 s; during a plan < 3 s, its component
@@ -144,6 +146,12 @@ const std::string kSdp = "v=0\r\ns=x\r\nt=0 0\r\na=control:*\r\nm=video 0 RTP/AV
                          "a=rtpmap:96 H264/90000\r\n"
                          "a=fmtp:96 packetization-mode=1;sprop-parameter-sets="
                          "Z2QAH6yyAKALdgIgAAADACAAAAeB4wZJ,aOvMsiw=\r\na=control:stream=0\r\n";
+// An H.265 Main 8-bit 4:2:0 camera's SDP, its VPS, SPS and PPS (the runtime's media_source_test's).
+const std::string kH265Sdp =
+    "v=0\r\ns=x\r\nt=0 0\r\na=control:*\r\nm=video 0 RTP/AVP 96\r\na=rtpmap:96 H265/90000\r\n"
+    "a=fmtp:96 sprop-vps=QAEMAf//AWAAAAMAkAAAAwAAAwB4lZgJ;"
+    "sprop-sps=QgEBAWAAAAMAkAAAAwAAAwA8oAsIBIWWSpJMrwFoCAAAAwAIAAADAPBA;sprop-pps=RAHBcrRiQA==\r\n"
+    "a=control:stream=0\r\n";
 // The same stream with no parameter sets in its SDP: the camera sends them in band.
 const std::string kSdpNoSets = "v=0\r\ns=x\r\nt=0 0\r\na=control:*\r\nm=video 0 RTP/AVP 96\r\n"
                                "a=rtpmap:96 H264/90000\r\na=fmtp:96 packetization-mode=1\r\n"
@@ -1622,6 +1630,57 @@ RUN_TEST(
                 "reconnect off: Disconnected at once, Closed " + answer.code + " " +
                     answer.message);
         std::cout << "[OK] exhausted\n";
+      }
+      {
+        // A pending camera of another codec than H.264 is tried as an H.264 one, with its own
+        // codec (the chain's, as the opener's attempt and its plan take it): an H.265 or Motion
+        // JPEG camera that comes up offering H.264 video only fails as its build fails it
+        // (misconfig.media_caps, its codec named), and an H.265 camera that comes up offering
+        // H.265 video is Running with that stream's description.
+        namespace m = simaai::dataflow::media;
+        using State = runtime::DataflowPendingCamera::State;
+        using Codec = runtime::DataflowCameraConfig::Codec;
+        for (const Codec codec : {Codec::H265, Codec::Jpeg}) {
+          const std::string name = codec == Codec::H265 ? "H.265" : "Motion JPEG";
+          LateCamera late(LateCamera::Mode::Refuse);
+          runtime::DataflowCameraConfig config =
+              reconnecting_camera(late.url("/cam", userinfo()), 1, -1);
+          config.codec = codec;
+          std::string expected;
+          try {
+            runtime::throw_dataflow_camera_error(
+                config, m::make_fault_error(m::Fault::NoMedia, simaai::dataflow::Phase::Prepare));
+          } catch (const NeatError& e) {
+            expected = e.what();
+          }
+          Pending pending(config,
+                          m::make_fault_error(m::Fault::Connect, simaai::dataflow::Phase::Prepare),
+                          std::chrono::steady_clock::now());
+          t::ScriptServer h264(handshake(kSdp));
+          late.forward_to(h264.port());
+          require(pending.camera->wait(after_ms(5000)) == State::Failed,
+                  "pending " + name + ": an H.264 answer fails it");
+          const std::optional<PullError> failed = pending.camera->failure();
+          require(failed && failed->code == error_codes::kMediaCaps && failed->message == expected &&
+                      expected.find("offers no " + name + " video") != std::string::npos,
+                  "pending " + name + ": the build's error for its codec: " +
+                      (failed ? failed->message : std::string()));
+        }
+        LateCamera late(LateCamera::Mode::Refuse);
+        runtime::DataflowCameraConfig config =
+            reconnecting_camera(late.url("/cam", userinfo()), 1, -1);
+        config.codec = Codec::H265;
+        Pending pending(config,
+                        m::make_fault_error(m::Fault::Connect, simaai::dataflow::Phase::Prepare),
+                        std::chrono::steady_clock::now());
+        t::ScriptServer h265(handshake(kH265Sdp));
+        late.forward_to(h265.port());
+        require(pending.camera->wait(after_ms(5000)) == State::Running &&
+                    pending.planned_width.load() > 0U,
+                "pending H.265: an H.265 answer is Running (width " +
+                    std::to_string(pending.planned_width.load()) + ")");
+        pending.camera->close();
+        std::cout << "[OK] pending codecs: H.265 and Motion JPEG tried with their own codec\n";
       }
       {
         // A fault an attempt does not retry (an answer with no H.264 stream: FailRun), and a plan
