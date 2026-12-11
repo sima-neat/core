@@ -10,7 +10,13 @@
 //   not found    DESCRIBE answered 404: io.rtsp_connection_failed
 //   rejected     credentials refused twice (401, then 401 to the Authorization): io.open
 //   missing      the camera asks for credentials the URL does not give: io.open
-//   no H.264     the SDP has no H.264 video: codec.invalid_h264_stream
+//   no H.264     the SDP has no H.264 video: codec.invalid_h264_stream; an H.265 or Motion JPEG
+//                camera of that SDP: codec.invalid_stream (the codec reaches the source)
+//   merge codecs a merge of an H.264 and an H.265 camera: a failed pull has the code of the camera
+//                it names (its own Output's camera, or behind the merge the operator the error
+//                names), the first camera's when it names none (dataflow_camera_codec)
+//   build errors a format not carried (H.265, Motion JPEG) and a JPEG of another chroma:
+//                misconfig.media_format with Expected / Received (DECISIONS.md 114)
 //   opened       a camera set up (open ends at SETUP; PLAY comes when a Session starts it): the
 //                session's description; the options' stated size against it; released unplayed,
 //                the session is torn down without a PLAY
@@ -97,6 +103,8 @@ namespace {
 using namespace simaai::neat;
 namespace t = simaai::dataflow::test;
 
+using Codec = runtime::DataflowCameraConfig::Codec;
+constexpr Codec kH264 = Codec::H264;
 constexpr const char* kUser = "camuser";
 constexpr const char* kPassword = "s3cret";
 
@@ -185,6 +193,67 @@ void fails(const std::string& row, const runtime::DataflowCameraConfig& config,
             row + ": a credential in: " + text);
   }
   std::cout << "[OK] " << row << "\n";
+}
+
+// The build's error `call` throws for a camera of `config` (no session: the error alone), exactly
+// `body`.
+void thrown(const std::string& row, const std::function<void()>& call, const std::string& code,
+            const std::string& body) {
+  std::string what;
+  try {
+    call();
+  } catch (const NeatError& e) {
+    what = e.what();
+    require(e.report().error_code == code, row + ": code " + e.report().error_code);
+  }
+  require(what == body, row + ": the error is\n" + what + "\nwhere\n" + body + "\nis expected");
+  std::cout << "[OK] " << row << "\n";
+}
+
+// DECISIONS.md 114 (a): a format the decoder does not take is GStreamer's misconfig.media_format,
+// its Stage the decoder's element and its Expected / Received facts; the Motion JPEG form names
+// the GStreamer backend. The chroma refusal as GStreamer's build gives it (R1 mjpeg-422-nv12).
+void codec_build_errors() {
+  runtime::DataflowCameraConfig config = camera("rtsp://127.0.0.1:1/cam");
+  const std::string head =
+      "[misconfig.media_format] A pipeline stage received a media format it "
+      "does not support.\n\nStage: n5_decoder_1\nSource: rtsp://127.0.0.1:1/cam";
+  const std::string configure =
+      "\n\nHow to fix:\n- Configure the connected stages to use a supported media format.\n- Add "
+      "an explicit media-format conversion stage when the formats differ.";
+  const std::string id = "\n\nDiagnostic ID: dataflow.media_format_incompatible";
+  const simaai::dataflow::Error format = simaai::dataflow::media::make_fault_error(
+      simaai::dataflow::media::Fault::FormatNotCarried, simaai::dataflow::Phase::Start);
+  const std::string received =
+      "\nReceived format: RTSP: the stream's format is not carried (the codec asked for, or the "
+      "stream's profile, chroma, bit depth or size)";
+  config.codec = Codec::H265;
+  thrown(
+      "build errors: H.265 not Main", [&] { runtime::throw_dataflow_camera_error(config, format); },
+      error_codes::kMediaFormat,
+      head + "\nExpected format: H.265 Main, 8-bit 4:2:0" + received + configure + id);
+  config.codec = Codec::Jpeg;
+  thrown(
+      "build errors: a Motion JPEG type not carried",
+      [&] { runtime::throw_dataflow_camera_error(config, format); }, error_codes::kMediaFormat,
+      head + "\nExpected format: Motion JPEG (RFC 2435) of type 0, 1, 64 or 65 with a size" +
+          received + configure +
+          "\n- To run this program on the GStreamer backend, call "
+          "simaai::neat::set_backend(simaai::neat::RunBackend::GStreamer) (Python: "
+          "pyneat.set_backend(pyneat.RunBackend.GStreamer)) before the program constructs its "
+          "first Model or builds its first Graph." +
+          id);
+  thrown(
+      "build errors: a 4:2:2 camera, out_format NV12",
+      [&] {
+        runtime::throw_dataflow_camera_format(
+            config, "JPEG 4:2:0 for out_format=NV12", "JPEG 4:2:2",
+            {"Configure the connected stages to use a supported media format."});
+      },
+      error_codes::kMediaFormat,
+      head + "\nExpected format: JPEG 4:2:0 for out_format=NV12\nReceived format: JPEG 4:2:2" +
+          "\n\nHow to fix:\n- Configure the connected stages to use a supported media format." +
+          id);
 }
 
 const std::vector<std::string> kConnection = {
@@ -290,7 +359,7 @@ Ended play_to_end(const runtime::DataflowCameraConfig& config,
     pulled = running.pull(rt::FetchRef{fetch}, in(std::chrono::seconds(30)));
   }
   PullError fetched;
-  require(runtime::dataflow_camera_pull_failure(*rt::failure(pulled), 1280, 720, "Run::pull",
+  require(runtime::dataflow_camera_pull_failure(*rt::failure(pulled), 1280, 720, kH264, "Run::pull",
                                                 fetched) == PullStatus::Closed,
           "play to end: the Fetch ends (" + std::string(rt::failure(pulled)->message) + ")");
   Ended out;
@@ -298,7 +367,7 @@ Ended play_to_end(const runtime::DataflowCameraConfig& config,
     require(e->source == "front-door", "play to end: the event's label " + e->source);
     out.events.push_back(e->status);
   }
-  out.status = runtime::dataflow_camera_end(*end, 1280, 720, "Run::pull", out.answer);
+  out.status = runtime::dataflow_camera_end(*end, 1280, 720, kH264, "Run::pull", out.answer);
   (void)running.stop(in(std::chrono::seconds(5)));
   return out;
 }
@@ -372,6 +441,24 @@ RUN_TEST(
                "Use decoder settings that match the source codec."},
               "dataflow.invalid_h264_stream");
       }
+      for (const Codec codec : {Codec::H265, Codec::Jpeg}) {
+        // The codec reaches the source (its SDP is searched for that codec's video), and an
+        // H.265 or Motion JPEG camera without it has the codec-neutral code (DECISIONS.md 114).
+        t::ScriptServer server(handshake(kSdp));
+        runtime::DataflowCameraConfig config = camera(server.url("/cam", userinfo()));
+        config.codec = codec;
+        const bool h265 = codec == Codec::H265;
+        fails(h265 ? "no H.265" : "no Motion JPEG", config, error_codes::kInvalidStream,
+              std::string("No valid ") + (h265 ? "H.265" : "Motion JPEG") +
+                  " stream was found in the input (RTSP: the source's SDP has no video stream of "
+                  "the codec asked for with the expected payload type).",
+              {h265 ? "Confirm that the source sends H.265 video with its parameter sets (VPS, "
+                      "SPS, PPS) and pictures, and is not empty or truncated."
+                    : "Confirm that the source sends Motion JPEG frames (RFC 2435) and is not "
+                      "empty or truncated.",
+               "Use decoder settings that match the source codec."},
+              "dataflow.invalid_stream");
+      }
       {
         t::ScriptServer server(handshake(kSdp));
         const runtime::DataflowCameraConfig config = camera(server.url("/cam"), 640, 360);
@@ -422,6 +509,7 @@ RUN_TEST(
           PullStatus status;
           std::string code;
           std::string text;
+          Codec codec = kH264;
         };
         rt::Error size = rt::make_error(rt::ErrorCode::Unsupported, rt::Phase::Process,
                                         "DecodeOp: the camera's frame size changed");
@@ -429,6 +517,17 @@ RUN_TEST(
         rt::Error decoder = rt::make_error(rt::ErrorCode::Internal, rt::Phase::Process,
                                            "DecodeOp: the decoder failed");
         decoder.origin = rt::Origin::Codecs;
+        // The decoder's JPEG refusals (soc::DecodeOp: its two static texts).
+        rt::Error chroma = rt::make_error(
+            rt::ErrorCode::InvalidArgument, rt::Phase::Process,
+            "DecodeOp: the JPEG's chroma is not Options::chroma (4:2:0 for Yuv420, 4:2:2 for "
+            "Yuv422)");
+        chroma.origin = rt::Origin::Codecs;
+        rt::Error sampling = rt::make_error(
+            rt::ErrorCode::Unsupported, rt::Phase::Process,
+            "DecodeOp: this JPEG is not carried: use baseline 8-bit 4:2:0 (Y 2x2, Cb 1x1, Cr 1x1) "
+            "or 4:2:2 (Y 2x1, Cb 1x1, Cr 1x1)");
+        sampling.origin = rt::Origin::Codecs;
         const Row rows[] = {
             {"a silent camera", m::make_fault_error(m::Fault::Silence, rt::Phase::Process),
              PullStatus::Error, error_codes::kRtspConnectionFailed,
@@ -453,11 +552,32 @@ RUN_TEST(
              "size changed mid-stream from the 1280x720 frames this Run was built for."},
             {"a decoder failure", decoder, PullStatus::Error, error_codes::kDecodeFailed,
              "Run::pull: DecodeOp: the decoder failed"},
+            // DECISIONS.md 114: H.265 and Motion JPEG streams that are not readable have the
+            // codec-neutral code; a format the decoder does not take, GStreamer's media format.
+            {"H.265 without parameter sets",
+             m::make_fault_error(m::Fault::ParameterSetsUnread, rt::Phase::Process),
+             PullStatus::Error, error_codes::kInvalidStream,
+             "Run::pull: RTSP: the camera sent video, but no readable parameter sets", Codec::H265},
+            {"Motion JPEG, no keyframe",
+             m::make_fault_error(m::Fault::NoKeyframe, rt::Phase::Process), PullStatus::Error,
+             error_codes::kInvalidStream,
+             "Run::pull: RTSP: no keyframe arrived from the source in time", Codec::Jpeg},
+            {"H.264, a format not carried",
+             m::make_fault_error(m::Fault::FormatNotCarried, rt::Phase::Process), PullStatus::Error,
+             error_codes::kMediaFormat, "Run::pull: RTSP: the stream's format is not carried"},
+            {"H.265, a format not carried",
+             m::make_fault_error(m::Fault::FormatNotCarried, rt::Phase::Process), PullStatus::Error,
+             error_codes::kMediaFormat, "Run::pull: RTSP: the stream's format is not carried",
+             Codec::H265},
+            {"a JPEG of another chroma", chroma, PullStatus::Error, error_codes::kMediaFormat,
+             "Run::pull: DecodeOp: the JPEG's chroma is not Options::chroma", Codec::Jpeg},
+            {"a JPEG not carried", sampling, PullStatus::Error, error_codes::kMediaFormat,
+             "Run::pull: DecodeOp: this JPEG is not carried", Codec::Jpeg},
         };
         for (const Row& row : rows) {
           PullError out;
-          const PullStatus status =
-              runtime::dataflow_camera_pull_failure(row.error, 1280, 720, "Run::pull", out);
+          const PullStatus status = runtime::dataflow_camera_pull_failure(
+              row.error, 1280, 720, row.codec, "Run::pull", out);
           require(status == row.status, std::string("pull errors: ") + row.what + ": status " +
                                             std::to_string(static_cast<int>(status)));
           if (status == PullStatus::Error || status == PullStatus::Closed) {
@@ -467,6 +587,39 @@ RUN_TEST(
         }
         std::cout << "[OK] pull errors\n";
       }
+      {
+        // A merge of an H.264 and an H.265 camera (one Session): a failed pull names the codec of
+        // the camera it is about, by the Fetch's camera or, behind the merge, by the operator the
+        // error names (dataflow_camera_codec), so each camera keeps its own invalid-stream code.
+        namespace rt = simaai::dataflow;
+        namespace m = simaai::dataflow::media;
+        const runtime::DataflowCameraCodec cameras[] = {{kH264, 0, 1}, {Codec::H265, 2, 3}};
+        constexpr std::uint32_t kMerged = static_cast<std::uint32_t>(-1);
+        rt::Error unread = m::make_fault_error(m::Fault::ParameterSetsUnread, rt::Phase::Process);
+        const auto code_of = [&](std::uint32_t camera, std::uint16_t op) {
+          rt::Error error = unread;
+          error.op = op;
+          PullError out;
+          (void)runtime::dataflow_camera_pull_failure(
+              error, 1280, 720, runtime::dataflow_camera_codec(cameras, camera, error), "Run::pull",
+              out);
+          return out.code;
+        };
+        require(code_of(1, rt::kNoOperator) == error_codes::kInvalidStream,
+                "merge codecs: the H.265 camera's own Output");
+        require(code_of(0, 3) == error_codes::kInvalidH264Stream,
+                "merge codecs: the H.264 camera's own Output (another operator named)");
+        require(code_of(kMerged, 2) == error_codes::kInvalidStream,
+                "merge codecs: behind the merge, the H.265 camera's source");
+        require(code_of(kMerged, 1) == error_codes::kInvalidH264Stream,
+                "merge codecs: behind the merge, the H.264 camera's decoder");
+        require(code_of(kMerged, rt::kNoOperator) == error_codes::kInvalidH264Stream,
+                "merge codecs: behind the merge, no camera named: the first camera's");
+        require(runtime::dataflow_camera_codec({}, kMerged, unread) == kH264,
+                "merge codecs: no camera");
+        std::cout << "[OK] merge codecs\n";
+      }
+      codec_build_errors();
       {
         const std::string url = "rtsp://" + userinfo() + "@127.0.0.1:8554/cam";
         runtime::ExecutionGraphPlan plan;
@@ -643,8 +796,8 @@ RUN_TEST(
         }
         // What the Run's pull reads of the Fetch: the end, as a server's end would be.
         PullError fetched;
-        require(runtime::dataflow_camera_pull_failure(*rt::failure(pulled), 1280, 720, "Run::pull",
-                                                      fetched) == PullStatus::Closed,
+        require(runtime::dataflow_camera_pull_failure(*rt::failure(pulled), 1280, 720, kH264,
+                                                      "Run::pull", fetched) == PullStatus::Closed,
                 "lost camera: the Fetch ends (" + std::string(rt::failure(pulled)->message) + ")");
         // The event is in the queue when the pull finds the end: it came first.
         const std::optional<SourceEvent> event = events->pop();
@@ -652,7 +805,8 @@ RUN_TEST(
                     event->status == SourceStatus::Disconnected && !events->pop(),
                 "lost camera: one Disconnected under the source's label, before the end");
         PullError lost;
-        const PullStatus status = runtime::dataflow_camera_end(*end, 1280, 720, "Run::pull", lost);
+        const PullStatus status =
+            runtime::dataflow_camera_end(*end, 1280, 720, kH264, "Run::pull", lost);
         const std::string expected =
             "RTSP source " + end->label + ": " + m::fault_text(m::Fault::SessionLost);
         require(status == PullStatus::Closed && lost.code == error_codes::kRtspConnectionFailed &&
@@ -769,7 +923,7 @@ RUN_TEST(
             e.largest_datagram = largest;
             runtime::dataflow_camera_on_event(events, end)(e);
           }
-          return runtime::dataflow_camera_end(*end, 1280, 720, "Run::pull", out);
+          return runtime::dataflow_camera_end(*end, 1280, 720, kH264, "Run::pull", out);
         };
         PullError bye;
         require(ended(m::Fault::None, 0, 0, bye) == PullStatus::Closed &&
@@ -785,7 +939,7 @@ RUN_TEST(
         rt::Error decoder_size = rt::make_error(rt::ErrorCode::Unsupported, rt::Phase::Process,
                                                 "DecodeOp: the camera's frame size changed");
         decoder_size.origin = rt::Origin::Codecs;
-        require(runtime::dataflow_camera_pull_failure(decoder_size, 1280, 720, "Run::pull",
+        require(runtime::dataflow_camera_pull_failure(decoder_size, 1280, 720, kH264, "Run::pull",
                                                       size_change) == PullStatus::Error,
                 "camera ends: today's size change");
         PullError resized;

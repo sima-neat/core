@@ -45,6 +45,12 @@ enum class DataflowErrorSite : unsigned char {
 // The table: one lookup for every runtime Error Core can meet.
 DataflowErrorMapping map_dataflow_error(const df::Error& error) noexcept;
 
+// Whether `error` is the camera decoder's refusal of a JPEG (soc::DecodeOp: a JPEG of another
+// chroma than its Options::chroma, or of a sampling it does not carry), which the table gives
+// misconfig.media_format as GStreamer's decoder does (DECISIONS.md 114). Read from its origin, its
+// phase and its static text: the runtime gives the two no code of their own.
+bool dataflow_jpeg_refusal(const df::Error& error) noexcept;
+
 // "<where>: <runtime message> (Dataflow backend)", the Core text of a runtime Error.
 std::string dataflow_error_text(const df::Error& error, std::string_view where);
 

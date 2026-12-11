@@ -51,6 +51,7 @@ bool is_framework_error_code(std::string_view code) {
       error_codes::kModelNotFound,
       error_codes::kSourceEnded,
       error_codes::kInvalidH264Stream,
+      error_codes::kInvalidStream,
       error_codes::kDecodeFailed,
       error_codes::kEncodeFailed,
       error_codes::kMemoryAllocationFailed,

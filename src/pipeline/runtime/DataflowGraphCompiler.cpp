@@ -401,7 +401,8 @@ Qualification qualify(const DataflowGraphView& view) {
   q.producer.assign(q.outputs.size(), kNone);
   if (camera) {
     // A camera graph: no public Input, and one chain per camera, each a component of its own:
-    //   RTSPInput -> Queue* -> H264Depacketize -> (Queue | H264CapsFixup)* -> the decoder
+    //   RTSPInput -> Queue* -> the depacketizer (H.264, H.265, Motion JPEG)
+    //     -> (Queue | H264CapsFixup | JpegParse | EncodedCapsFixup)* -> the decoder
     //     -> [Queue] -> any of { Output, a Model's stages -> Output+ (at most one Model) }
     // Every Output is fed by one camera, or by one merge: several decoded chains joined by
     // GraphLinkPolicy::RealtimeLatestByStream links into one Model's first stage or one Output
@@ -481,8 +482,9 @@ Qualification qualify(const DataflowGraphView& view) {
                                     "decides what happens to a camera's decoded frames stands "
                                     "right behind the decoder")
                       : std::string("it stands where a camera's chain on this backend has none "
-                                    "(RTSPInput, Queue, H264Depacketize, Queue or H264CapsFixup, "
-                                    "the decoder, a Queue, a Model's stages, Outputs)"));
+                                    "(RTSPInput, Queue, the depacketizer, Queue, JpegParse or a "
+                                    "caps fixup, the decoder, a Queue, a Model's stages, "
+                                    "Outputs)"));
           return false;
         }
         for (const std::size_t output : after) {
@@ -544,11 +546,12 @@ Qualification qualify(const DataflowGraphView& view) {
         if (!fits) {
           decline("node " + text(next),
                   role == DataflowCameraNode::Decoder && at == At::Source
-                      ? std::string("it is fed the camera's RTP packets, with no H264Depacketize "
+                      ? std::string("it is fed the camera's RTP packets, with no depacketizer "
+                                    "(H264Depacketize, H265Depacketize or RTPJpegDepacketize) "
                                     "in front of it")
                       : "it stands where a camera's chain on this backend has none (RTSPInput, "
-                        "Queue, H264Depacketize, Queue or H264CapsFixup, the decoder, a Queue, a "
-                        "Model's stages, Outputs)");
+                        "Queue, the depacketizer, Queue, JpegParse or a caps fixup, the decoder, "
+                        "a Queue, a Model's stages, Outputs)");
           return q;
         }
         chain.nodes.push_back(next);
@@ -599,8 +602,8 @@ Qualification qualify(const DataflowGraphView& view) {
                                            "decoder, and the one Queue that decides what happens "
                                            "to its frames stands alone right behind it"))
                       : "it stands where a camera's chain on this backend has none (RTSPInput, "
-                        "Queue, H264Depacketize, Queue or H264CapsFixup, the decoder, a Queue, a "
-                        "Model's stages, Outputs)");
+                        "Queue, the depacketizer, Queue, JpegParse or a caps fixup, the decoder, "
+                        "a Queue, a Model's stages, Outputs)");
           return q;
         }
         if (!chain.stages.empty()) {

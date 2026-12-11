@@ -1175,8 +1175,9 @@ private:
         // own end record (end_of), as GStreamer's Run gives it. An Output that had not (its camera
         // ended or not) says what a pull of a stopped Run says.
         PullError answer;
-        const PullStatus end = dataflow_camera_end(end_of(camera_of_[o]), cameras_[k]->frame.width,
-                                                   cameras_[k]->frame.height, where(), answer);
+        const PullStatus end = dataflow_camera_end(
+            end_of(camera_of_[o]), cameras_[k]->frame.width, cameras_[k]->frame.height,
+            dataflow_camera_codec(cameras_[k]->cameras, camera_of_[o].chain, {}), where(), answer);
         if (err) {
           *err = std::move(answer);
         }
@@ -1195,8 +1196,9 @@ private:
                                                           deadline_after(timeout_ms));
     if (const df::Error* error = df::failure(pulled)) {
       PullError failed;
-      switch (dataflow_camera_pull_failure(*error, camera.frame.width, camera.frame.height, where(),
-                                           failed)) {
+      switch (dataflow_camera_pull_failure(
+          *error, camera.frame.width, camera.frame.height,
+          dataflow_camera_codec(camera.cameras, fetched.chain, *error), where(), failed)) {
       case PullStatus::Timeout:
         return timed_out(timeout_ms, where(), err);
       case PullStatus::Closed: {
@@ -1211,8 +1213,9 @@ private:
         // size the mid-stream size error, as a size change within one session gives it; a stream
         // that stopped being carried the invalid-stream error with its source's label.
         PullError answer;
-        const PullStatus end = dataflow_camera_end(end_of(fetched), camera.frame.width,
-                                                   camera.frame.height, where(), answer);
+        const PullStatus end = dataflow_camera_end(
+            end_of(fetched), camera.frame.width, camera.frame.height,
+            dataflow_camera_codec(camera.cameras, fetched.chain, {}), where(), answer);
         // Run::running() as GStreamer's, by the Run's shape (dataflow_camera_end_stops_run): a
         // plain linear Run stops itself at its Output's Closed end answer, a graph Run never at an
         // Output's end (its other Outputs drain on their own, a Model route's results may still be
@@ -1278,8 +1281,8 @@ private:
         out.owned = owned;
         out.media_type = "video/x-raw";
         out.payload_type = PayloadType::Image;
-        out.payload_tag = "NV12";
-        out.format = "NV12";
+        out.payload_tag = camera.frame.nv16 ? "NV16" : "NV12";
+        out.format = out.payload_tag;
         out.caps_string = dataflow_camera_caps(camera);
         out.tensors = std::move(tensors);
         Tensor& frame = out.tensors.emplace_back();

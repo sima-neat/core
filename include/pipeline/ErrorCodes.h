@@ -95,6 +95,9 @@ inline constexpr const char* kSourceEnded = "io.source_ended";
 // ── Codec classes ─────────────────────────────────────────────────────────────────────────
 /// The input did not contain a valid H.264 access unit before EOS.
 inline constexpr const char* kInvalidH264Stream = "codec.invalid_h264_stream";
+/// An H.265 or Motion JPEG input did not carry a decodable stream (no readable parameter sets or
+/// pictures).
+inline constexpr const char* kInvalidStream = "codec.invalid_stream";
 /// A decoder failed after accepting the encoded stream.
 inline constexpr const char* kDecodeFailed = "codec.decode_failed";
 /// An encoder failed while producing an encoded stream.

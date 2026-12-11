@@ -1748,6 +1748,7 @@ def test_error_code_constants_present():
     "ERROR_MODEL_NOT_FOUND": "io.model_not_found",
     "ERROR_SOURCE_ENDED": "io.source_ended",
     "ERROR_INVALID_H264_STREAM": "codec.invalid_h264_stream",
+    "ERROR_INVALID_STREAM": "codec.invalid_stream",
     "ERROR_DECODE_FAILED": "codec.decode_failed",
     "ERROR_ENCODE_FAILED": "codec.encode_failed",
     "ERROR_MEMORY_ALLOCATION_FAILED": "resource.memory_allocation_failed",

@@ -15,6 +15,7 @@
 // (DataflowDecodedFrame). The Run pulls from the one Fetch; nothing is pushed.
 
 #include "pipeline/runtime/DataflowInputBinding.h"
+#include "pipeline/runtime/DataflowMediaSource.h"
 #include "pipeline/runtime/DataflowRoutePlan.h"
 #include "pipeline/runtime/DataflowRun.h"
 
@@ -35,7 +36,6 @@ namespace simaai::neat::runtime {
 #pragma GCC visibility push(hidden)
 
 struct DataflowModelRoute;
-struct DataflowCameraConfig; // DataflowMediaSource.h
 
 // A camera's running Session and what a pull reads of it.
 struct DataflowCameraRun {
@@ -58,6 +58,9 @@ struct DataflowCameraRun {
   /// What a pulled message is: the model route's output (`binding.pulled`), or the decoder's frame.
   DataflowInputBinding binding;
   DataflowDecodedFrame frame; ///< the decoder's frame layout
+  /// Each camera of the component (its chains, in order): what a failed pull names of it
+  /// (dataflow_camera_codec).
+  std::vector<DataflowCameraCodec> cameras;
   /// The frame rate the caps text of a pulled frame states, frames per 1000 s (the options' rate,
   /// else the stream's); 0 when neither says one.
   std::uint32_t framerate_milli = 0;
@@ -102,13 +105,15 @@ struct DataflowStreamDescription {
   std::uint8_t level_idc = 0;
   bool reorder_free = false;
   std::uint32_t framerate_milli = 0; ///< frames per 1000 s; 0 when the stream states none
+  std::uint8_t chroma_format = 1;    ///< 1 4:2:0, 2 4:2:2 (a Motion JPEG stream of type 0 or 64)
 };
 DataflowStreamDescription
 dataflow_stream_description(const pipeline_internal::df::media::RtspSession::Description& d);
 
 // Component `component` of the camera graph (DataflowRunConfig::cameras) planned from its cameras'
 // stream descriptions and started: each size checked against what the options state, each
-// decoder, for a merge one frame size of every camera (the first's), the Model's route planned
+// decoder of its own camera's codec and chroma (cameras of different codecs merge), for a merge
+// one frame size and format of every camera (the first's), the Model's route planned
 // again for the decoders' frames, the Net compiled, instantiated and started:
 //   each camera: RtspSource -> DecodeOp -> [its own Outputs]
 //   one camera:  its DecodeOp -> [the route] -> its Outputs

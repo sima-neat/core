@@ -10,8 +10,11 @@
 //   shape      chains the backend does not carry: RTP packets or an encoded stream to an Output,
 //              two cameras, a camera and a public Input, a decoder fed RTP packets, two Queues
 //              behind the decoder
-//   nodes      the media nodes of other codecs and the GStreamer-only nodes RtspDecodedInputOptions
-//              adds (videoconvert, videoscale, videorate, a caps filter, a fragment)
+//   nodes      the GStreamer-only nodes RtspDecodedInputOptions adds (videoconvert, videoscale,
+//              videorate, a caps filter, a fragment)
+//   codecs     H.265 and Motion JPEG chains (NV12; Motion JPEG NV16) carried; H.265 NV16, a
+//              SimaDecode of single JPEG images, a decoder or parser of another codec than the
+//              depacketizer's, refused
 //   options    each option refused, with its text
 //   accepted   options that name GStreamer's mechanics, latency_ms = 0 and -5 (rtspsrc
 //              takes both), tcp = false and the reconnect options (the runtime's), accepted: the
@@ -21,17 +24,19 @@
 //   merge      several cameras into one consumer (GraphLinkPolicy::RealtimeLatestByStream, the
 //              composition's own for live fan-in): the customer's default chain
 //              (RtspDecodedInput with default options, no Queue behind its decoder) carried for 2
-//              and 8 cameras, with explicit caps too, and a merged camera with an Output of its
-//              own; refused before anything connects: 65 cameras, different per-stream caps, one
-//              stream id twice, a Queue other than KeepLatest behind a merged decoder, an encoded
-//              chain into a merge
+//              and 8 cameras, with explicit caps too, an H.264 and an H.265 camera (each chain
+//              its own codec), and a merged camera with an Output of its own; refused before
+//              anything connects: 65 cameras, different per-stream caps, one stream id twice, a
+//              Queue other than KeepLatest behind a merged decoder, an encoded chain into a merge
 //   decoder    a build of libsima_neat with no video decoder on Dataflow refuses the camera's
 //              decoder, last, after everything else was checked
 //   model      (--model-package, SIMA_TEST_PREPROC_MODEL_PACKAGE or SIMA_YOLO_TAR: a YOLOv8
 //              package) the Model's stages behind the decoder are planned before anything
-//              connects: an NV12 model goes on to the decoder, a BGR one is refused; a Queue
+//              connects: an NV12 model goes on to the decoder (also behind a merge of 2 and 8
+//              cameras, and of an H.264 and an H.265 camera), a BGR one is refused; a Queue
 //              between the Model's stages is refused
 #include "model/Model.h"
+#include "nodes/common/JpegParse.h"
 #include "nodes/common/Output.h"
 #include "nodes/common/Queue.h"
 #include "nodes/groups/RtspDecodedInput.h"
@@ -39,6 +44,8 @@
 #include "nodes/io/Input.h"
 #include "nodes/io/RTSPInput.h"
 #include "nodes/rtp/H264Depacketize.h"
+#include "nodes/rtp/H265Depacketize.h"
+#include "nodes/rtp/RTPJpegDepacketize.h"
 #include "nodes/sima/H264DecodeSima.h"
 #include "nodes/sima/SimaDecode.h"
 #include "pipeline/ErrorCodes.h"
@@ -270,9 +277,9 @@ void shape() {
     g.add(nodes::Output());
     refused("shape: a camera chained into another", std::move(g), error_codes::kPipelineShape,
             "node RTSPInput '" + camera().redacted() + "'",
-            "it stands where a camera's chain on this backend has none (RTSPInput, Queue, "
-            "H264Depacketize, Queue or H264CapsFixup, the decoder, a Queue, a Model's stages, "
-            "Outputs)");
+            "it stands where a camera's chain on this backend has none (RTSPInput, Queue, the "
+            "depacketizer, Queue, JpegParse or a caps fixup, the decoder, a Queue, a Model's "
+            "stages, Outputs)");
   }
   {
     Graph g;
@@ -289,8 +296,8 @@ void shape() {
     g.add(nodes::Output());
     refused("shape: a decoder fed RTP packets", std::move(g), error_codes::kPipelineShape,
             "node SimaDecode",
-            "it is fed the camera's RTP packets, with no H264Depacketize in "
-            "front of it");
+            "it is fed the camera's RTP packets, with no depacketizer (H264Depacketize, "
+            "H265Depacketize or RTPJpegDepacketize) in front of it");
   }
   {
     Graph g;
@@ -337,8 +344,21 @@ Graph merged(std::size_t cameras, Graph into, const GraphLinkOptions* link = nul
   return g;
 }
 
+// An H.264 and an H.265 camera (default chains otherwise) joined into `into`: each chain has its
+// own codec, as each of GStreamer's branches has.
+Graph mixed_codecs(Graph into) {
+  RtspDecodedInputOptions h265 = options();
+  h265.codec = RtspCodec::H265;
+  Graph g;
+  g.connect(nodes::groups::RtspDecodedInput(options()), into);
+  g.connect(nodes::groups::RtspDecodedInput(h265), into);
+  return g;
+}
+
 void merge_rows() {
   constexpr const char* kSubjectByLabel = "";
+  carried("merge: an H.264 and an H.265 camera into one Output", mixed_codecs(detector()),
+          "SimaDecode", 2U);
   carried("merge: the default chain of 2 cameras into one Output", merged(2, detector()),
           "SimaDecode", 2U);
   carried("merge: the default chain of 8 cameras into one Output", merged(8, detector()),
@@ -464,7 +484,7 @@ void total_rows() {
 }
 
 void node_rows() {
-  const std::string as_they_are = "and the backend hands on the decoder's NV12 frames as they are";
+  const std::string as_they_are = "and the backend hands on the decoder's frames as they are";
   RtspDecodedInputOptions convert = options();
   convert.use_videoconvert = true;
   refused("nodes: use_videoconvert", decoded(convert), error_codes::kPipelineShape,
@@ -495,20 +515,93 @@ void node_rows() {
   refused("nodes: extra_fragment", decoded(fragment), error_codes::kPipelineShape,
           "node CustomNode 'identity'",
           "it is a GStreamer fragment (RtspDecodedInputOptions::extra_fragment adds it)");
+}
+
+// The other codecs' chains (step B): RtspDecodedInput's H.265 and Motion JPEG chains, NV12 and, for
+// Motion JPEG, NV16, go on to the camera; what does not fit one camera chain is refused.
+void codec_rows() {
+  const std::string as_they_are = "and the backend hands on the decoder's frames as they are";
   RtspDecodedInputOptions h265 = options();
   h265.codec = RtspCodec::H265;
-  refused("nodes: H.265", decoded(h265), error_codes::kPipelineShape, "node H265Depacketize",
-          "it depacketizes an H.265 stream (RtspCodec::H265), and the camera chain of this "
-          "backend reads H.264 (RtspCodec::H264)");
+  carried("codecs: H.265, NV12", decoded(h265));
   RtspDecodedInputOptions mjpeg = options();
   mjpeg.codec = RtspCodec::MJPEG;
-  refused("nodes: MJPEG", decoded(mjpeg), error_codes::kPipelineShape, "node RTPJpegDepacketize",
-          "it is a node of an MJPEG camera's chain (RtspCodec::MJPEG), and the camera chain of "
-          "this backend reads H.264 (RtspCodec::H264)");
+  carried("codecs: Motion JPEG, NV12", decoded(mjpeg));
+  RtspDecodedInputOptions mjpeg422 = mjpeg;
+  mjpeg422.out_format = FormatTag::NV16;
+  carried("codecs: Motion JPEG, NV16", decoded(mjpeg422));
+  {
+    // SimaDecode after RtspEncodedInput, by hand: the same chain.
+    nodes::groups::RtspEncodedInputOptions encoded;
+    encoded.url = camera().url();
+    encoded.codec = RtspCodec::MJPEG;
+    encoded.source_fps = 30;
+    SimaDecodeOptions decode;
+    decode.type = SimaDecodeType::MJPEG;
+    decode.out_format = FormatTag::NV16;
+    Graph g;
+    g.add(nodes::groups::RtspEncodedInput(encoded));
+    g.add(nodes::SimaDecode(decode));
+    g.add(nodes::Output());
+    carried("codecs: RtspEncodedInput MJPEG + SimaDecode NV16", std::move(g));
+  }
+  RtspDecodedInputOptions h265_422 = h265;
+  h265_422.out_format = FormatTag::NV16;
+  refused("codecs: H.265, NV16", decoded(h265_422), error_codes::kOptionOutOfRange,
+          "option SimaDecodeOptions::out_format = NV16",
+          "it asks the decoder for NV16 frames, " + as_they_are +
+              " (NV12; NV16 from a 4:2:2 Motion JPEG stream)");
+  {
+    SimaDecodeOptions jpeg;
+    jpeg.type = SimaDecodeType::JPEG;
+    Graph g;
+    g.add(nodes::RTSPInput(camera().url()));
+    g.add(nodes::RTPJpegDepacketize());
+    g.add(nodes::SimaDecode(jpeg));
+    g.add(nodes::Output());
+    refused("codecs: SimaDecode type JPEG", std::move(g), error_codes::kOptionOutOfRange,
+            "option SimaDecodeOptions::type = JPEG",
+            "it decodes single JPEG images, and a camera's Motion JPEG stream is decoded by "
+            "SimaDecodeType::MJPEG");
+  }
+  {
+    SimaDecodeOptions mjpeg_decode;
+    mjpeg_decode.type = SimaDecodeType::MJPEG;
+    Graph g;
+    g.add(nodes::RTSPInput(camera().url()));
+    g.add(nodes::H265Depacketize());
+    g.add(nodes::SimaDecode(mjpeg_decode));
+    g.add(nodes::Output());
+    refused("codecs: an MJPEG decoder behind H265Depacketize", std::move(g),
+            error_codes::kOptionOutOfRange, "option SimaDecodeOptions::type = MJPEG",
+            "it decodes another codec than the camera chain's H.265 (H265Depacketize)");
+  }
+  {
+    Graph g;
+    g.add(nodes::RTSPInput(camera().url()));
+    g.add(nodes::H264Depacketize());
+    g.add(nodes::JpegParse());
+    g.add(nodes::SimaDecode());
+    g.add(nodes::Output());
+    refused("codecs: JpegParse behind H264Depacketize", std::move(g),
+            error_codes::kOptionOutOfRange, "node JpegParse",
+            "it is a node of a Motion JPEG camera's chain, behind the depacketizer of H.264 "
+            "(H264Depacketize)");
+  }
+  {
+    Graph g;
+    g.add(nodes::RTSPInput(camera().url()));
+    g.add(nodes::RTPJpegDepacketize(200));
+    g.add(nodes::SimaDecode());
+    g.add(nodes::Output());
+    refused("codecs: RTPJpegDepacketize payload_type = 200", std::move(g),
+            error_codes::kOptionOutOfRange, "option RTPJpegDepacketize::payload_type = 200",
+            "it is above 127, the largest RTP payload type");
+  }
 }
 
 void option_rows() {
-  const std::string as_they_are = "and the backend hands on the decoder's NV12 frames as they are";
+  const std::string as_they_are = "and the backend hands on the decoder's frames as they are";
   const std::string source = "node RTSPInput '" + camera().redacted() + "'";
   RtspDecodedInputOptions mode = options();
   mode.buffer_mode = "slave";
@@ -725,6 +818,8 @@ void model_rows(const std::string& archive) {
           merged(2, detector(&nv12)), "SimaDecode", 2U);
   carried("model: the default chain of 8 cameras into an NV12 YOLOv8 (a merge)",
           merged(8, detector(&nv12)), "SimaDecode", 8U);
+  carried("model: an H.264 and an H.265 camera into an NV12 YOLOv8 (a merge)",
+          mixed_codecs(detector(&nv12)), "SimaDecode", 2U);
   const Model bgr(archive, model_options(PreprocessColorFormat::BGR));
   const std::size_t before = camera().connections();
   std::string what;
@@ -764,6 +859,7 @@ int main(int argc, char** argv) {
     merge_rows();
     total_rows();
     node_rows();
+    codec_rows();
     option_rows();
     accepted();
     if (archive.empty()) {

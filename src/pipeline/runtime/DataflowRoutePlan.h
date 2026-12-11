@@ -31,9 +31,10 @@ struct __attribute__((visibility("hidden"))) DataflowModelRoute; // DataflowMode
 // The NV12 frame a camera's decoder writes (soc::DecodeOp::FrameSpec), when a model's route takes
 // such frames instead of pushed ones: the visible frame `width` x `height`, its luma plane at
 // `y_offset` and its interleaved chroma plane at `uv_offset` of one buffer of `bytes`, both planes
-// `pitch` bytes a row. The decoder's pitch and chroma offset are its own (the pitch a multiple of
-// 256, the chroma plane behind the coded height rounded up to 64 rows), so the frame's planes are
-// not where a pushed NV12 frame's are.
+// `pitch` bytes a row. `nv16`: a 4:2:2 Motion JPEG camera's NV16 frame, whose chroma plane has
+// `height` rows (an Output's frame only: no model route takes it). The decoder's pitch and chroma
+// offset are its own (the pitch a multiple of 256, the chroma plane behind the coded height rounded
+// up to 64 rows), so the frame's planes are not where a pushed NV12 frame's are.
 struct DataflowDecodedFrame {
   std::uint32_t width = 0;
   std::uint32_t height = 0;
@@ -41,6 +42,7 @@ struct DataflowDecodedFrame {
   std::uint64_t y_offset = 0;
   std::uint64_t uv_offset = 0;
   std::uint64_t bytes = 0;
+  bool nv16 = false;
 };
 
 // The stage manifest of `route` (the nodes of GStreamer's segment: the Input, the model's stage

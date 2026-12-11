@@ -6688,6 +6688,7 @@ NB_MODULE(_pyneat_core, m) {
   m.attr("ERROR_MODEL_NOT_FOUND") = simaai::neat::error_codes::kModelNotFound;
   m.attr("ERROR_SOURCE_ENDED") = simaai::neat::error_codes::kSourceEnded;
   m.attr("ERROR_INVALID_H264_STREAM") = simaai::neat::error_codes::kInvalidH264Stream;
+  m.attr("ERROR_INVALID_STREAM") = simaai::neat::error_codes::kInvalidStream;
   m.attr("ERROR_DECODE_FAILED") = simaai::neat::error_codes::kDecodeFailed;
   m.attr("ERROR_ENCODE_FAILED") = simaai::neat::error_codes::kEncodeFailed;
   m.attr("ERROR_MEMORY_ALLOCATION_FAILED") = simaai::neat::error_codes::kMemoryAllocationFailed;

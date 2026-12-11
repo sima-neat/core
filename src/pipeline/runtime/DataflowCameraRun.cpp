@@ -12,6 +12,8 @@
 #include "pipeline/runtime/DataflowMediaSource.h"
 #include "pipeline/runtime/DataflowModelRoute.h"
 
+#include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <exception>
 #include <numeric>
@@ -63,6 +65,44 @@ void require(df::Status status, const char* where) {
   }
 }
 
+// A Model behind a 4:2:2 Motion JPEG camera's NV16 frames (DECISIONS.md 114): one that reads
+// NV16 is not carried on this backend yet (its preprocessing reads one NV12 frame geometry), and
+// GStreamer runs it; one that reads another format refuses the frames, as GStreamer's run of it
+// yields no result, with the formats both sides state.
+// `model_route` and `options` are the route's (the camera's own, or its merge's).
+void refuse_nv16_model(const DataflowCameraConfig& camera,
+                       const std::vector<std::shared_ptr<Node>>& model_route,
+                       const GraphOptions& options, const char* where) {
+  pipeline_internal::DataflowNotCarried why;
+  const std::optional<pipeline_internal::sima::SimaPluginStaticManifest> manifest =
+      dataflow_model_manifest(model_route, options, &why);
+  if (!manifest) {
+    pipeline_internal::throw_dataflow_not_carried(where, why);
+  }
+  std::string format;
+  for (const pipeline_internal::sima::StageStaticSpec& stage : manifest->stages) {
+    if (stage.processcvu.graph_name == "preproc") {
+      format = stage.processcvu.input_img_type;
+      break;
+    }
+  }
+  std::transform(format.begin(), format.end(), format.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+  if (format == "NV16") {
+    pipeline_internal::throw_dataflow_not_carried(
+        where, {error_codes::kPipelineShape, "the Model behind node " + camera.decoder_text,
+                "it reads the camera's NV16 frames (a 4:2:2 Motion JPEG camera, out_format = "
+                "NV16)"});
+  }
+  throw_dataflow_camera_format(
+      camera, (format.empty() ? std::string("NV12") : format) + " (the Model's input format)",
+      "NV16 (out_format = NV16)",
+      {"Configure the connected stages to use a supported media format.",
+       "Add an explicit media-format conversion stage when the formats differ.",
+       "Set the Model's input format to NV16 (PreprocessColorFormat::NV16) for this camera's "
+       "frames."});
+}
+
 } // namespace
 
 df::Overflow dataflow_camera_frames_overflow(const DataflowCameraConfig& camera) {
@@ -87,7 +127,8 @@ DataflowStreamDescription dataflow_stream_description(const media::RtspSession::
           .height = d.height,
           .level_idc = d.level_idc,
           .reorder_free = d.reorder_free,
-          .framerate_milli = d.framerate_milli};
+          .framerate_milli = d.framerate_milli,
+          .chroma_format = d.chroma_format};
 }
 
 std::vector<std::unique_ptr<DataflowCameraRun>> start_dataflow_cameras(
@@ -160,7 +201,13 @@ namespace {
 // A camera's decoder, as its stream's SPS states it and its chain's options ask.
 DecodeOp::Options decoder_options(const DataflowCameraConfig& camera,
                                   const DataflowStreamDescription& d) {
+  using Codec = DataflowCameraConfig::Codec;
   DecodeOp::Options options;
+  options.codec = camera.codec == Codec::H265   ? DecodeOp::Options::Codec::H265
+                  : camera.codec == Codec::Jpeg ? DecodeOp::Options::Codec::Jpeg
+                                                : DecodeOp::Options::Codec::H264;
+  options.chroma =
+      camera.yuv422 ? DecodeOp::Options::Chroma::Yuv422 : DecodeOp::Options::Chroma::Yuv420;
   options.coded_width = d.coded_width;
   options.coded_height = d.coded_height;
   options.crop_left = d.crop_left;
@@ -201,6 +248,12 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
   const DataflowCameraComponentConfig& planned = *config.cameras[component];
   const std::size_t n = planned.chains.size();
   const char* const where = config.where.c_str();
+  using Codec = DataflowCameraConfig::Codec;
+  const DataflowCameraMergeConfig* const merged = planned.merge ? &*planned.merge : nullptr;
+  const DataflowCameraConfig& first = planned.chains.front();
+  const std::vector<std::shared_ptr<Node>>& model_route =
+      merged ? merged->model_route : first.model_route;
+  const GraphOptions& route_options = merged ? merged->graph_options : first.graph_options;
   // Each camera's decoder, as its stream's SPS states it and its chain's options ask.
   std::vector<DecodeOp::Options> decoders;
   std::vector<DecodeOp::FrameSpec> specs;
@@ -218,11 +271,37 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
             dataflow_camera_size_check(camera, d.width, d.height)) {
       pipeline_internal::throw_dataflow_not_carried(where, size);
     }
+    if (camera.codec == Codec::Jpeg && (d.chroma_format == 2U) != camera.yuv422) {
+      // GStreamer's decoder refuses a Motion JPEG of another chroma than its out_format at the
+      // build, with these facts (DECISIONS.md 94, 114).
+      const bool stream422 = d.chroma_format == 2U;
+      throw_dataflow_camera_format(
+          camera,
+          camera.yuv422 ? "JPEG 4:2:2 for out_format=NV16" : "JPEG 4:2:0 for out_format=NV12",
+          stream422 ? "JPEG 4:2:2" : "JPEG 4:2:0",
+          {"Configure the connected stages to use a supported media format.",
+           "Add an explicit media-format conversion stage when the formats differ.",
+           stream422 ? "Use out_format = NV16 for this 4:2:2 camera (RtspDecodedInputOptions::"
+                       "out_format or SimaDecodeOptions::out_format)."
+                     : "Use out_format = NV12 for this 4:2:0 camera (RtspDecodedInputOptions::"
+                       "out_format or SimaDecodeOptions::out_format)."});
+    }
+    if (camera.yuv422 && !model_route.empty()) {
+      refuse_nv16_model(camera, model_route, route_options, where);
+    }
+    // The decoder, as the stream's SPS (a JPEG stream: its header) states it and the chain's
+    // options ask.
     decoders.push_back(decoder_options(camera, d));
-    const std::string stream_text = "the camera's " + std::to_string(d.width) + "x" +
-                                    std::to_string(d.height) + " H.264 stream (level " +
-                                    std::to_string(d.level_idc / 10) + "." +
-                                    std::to_string(d.level_idc % 10) + ")";
+    // The level in its codec's unit: H.264 10 x the level, H.265 30 x; Motion JPEG has none.
+    const unsigned per_level = camera.codec == Codec::H265 ? 30U : 10U;
+    const std::string stream_text =
+        "the camera's " + std::to_string(d.width) + "x" + std::to_string(d.height) +
+        (camera.codec == Codec::Jpeg
+             ? std::string(d.chroma_format == 2U ? " Motion JPEG 4:2:2 stream"
+                                                 : " Motion JPEG 4:2:0 stream")
+             : std::string(camera.codec == Codec::H265 ? " H.265" : " H.264") + " stream (level " +
+                   std::to_string(d.level_idc / per_level) + "." +
+                   std::to_string(d.level_idc % per_level * 10U / per_level) + ")");
     df::Result<DecodeOp::FrameSpec> spec = DecodeOp::frame_spec(decoders.back());
     if (const df::Error* error = df::failure(spec)) {
       pipeline_internal::throw_dataflow_not_carried(
@@ -232,12 +311,19 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
     }
     specs.push_back(std::get<DecodeOp::FrameSpec>(std::move(spec)));
   }
-  const DataflowCameraConfig& first = planned.chains.front();
   const DecodeOp::FrameSpec& frames = specs.front();
   auto run = std::make_unique<DataflowCameraRun>();
   run->frame = decoded_frame(frames);
   // The cameras of a merge give one frame: the first camera's, which the route is planned for.
   for (std::size_t k = 1; k < n; ++k) {
+    if (planned.chains[k].yuv422 != first.yuv422) {
+      pipeline_internal::throw_dataflow_not_carried(
+          where, {error_codes::kOptionOutOfRange, "the merge of " + std::to_string(n) + " cameras",
+                  "node " + planned.chains[k].decoder_text + " gives " +
+                      (planned.chains[k].yuv422 ? "NV16" : "NV12") + " frames and node " +
+                      first.decoder_text + " " + (first.yuv422 ? "NV16" : "NV12") +
+                      ", and the cameras of one merge give frames of one format on this backend"});
+    }
     if (!same_frame(decoded_frame(specs[k]), run->frame)) {
       pipeline_internal::throw_dataflow_not_carried(
           where, {error_codes::kOptionOutOfRange, "the merge of " + std::to_string(n) + " cameras",
@@ -249,13 +335,12 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
                       ", and the cameras of one merge give frames of one size on this backend"});
     }
   }
+  run->frame.nv16 = first.yuv422;
   run->framerate_milli = first.stated_fps > 0 ? static_cast<std::uint32_t>(first.stated_fps) * 1000U
                                               : descriptions[0].framerate_milli;
   run->binding.spec = frames.frames;
-  run->binding.semantic.image = ImageSpec{ImageSpec::PixelFormat::NV12, ""};
-  const DataflowCameraMergeConfig* const merged = planned.merge ? &*planned.merge : nullptr;
-  const std::vector<std::shared_ptr<Node>>& model_route =
-      merged ? merged->model_route : first.model_route;
+  run->binding.semantic.image =
+      ImageSpec{first.yuv422 ? ImageSpec::PixelFormat::NV16 : ImageSpec::PixelFormat::NV12, ""};
   if (!model_route.empty()) {
     // The Model's route, planned again for the one frame size and layout the camera has.
     InputOptions nv12;
@@ -263,9 +348,7 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
     nv12.format = FormatTag::NV12;
     nv12.memory_policy = InputMemoryPolicy::Ev74;
     pipeline_internal::DataflowNotCarried why;
-    run->model =
-        plan_dataflow_model_route(model_route, merged ? merged->graph_options : first.graph_options,
-                                  nv12, {}, &why, &run->frame);
+    run->model = plan_dataflow_model_route(model_route, route_options, nv12, {}, &why, &run->frame);
     if (!run->model) {
       pipeline_internal::throw_dataflow_not_carried(where, why);
     }
@@ -296,6 +379,7 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
     const DataflowCameraConfig& camera = planned.chains[k];
     const auto source = net.add<media::RtspSource>(name("camera", k), std::move(*sessions[k]));
     const auto decoder = net.add<DecodeOp>(name("decoder", k), decoders[k]);
+    run->cameras.push_back({camera.codec, source.index, decoder.index});
     if (k == 0U) {
       run->source = source.index;
       run->decoder = decoder.index;
@@ -392,9 +476,10 @@ std::string dataflow_camera_caps(const DataflowCameraRun& run) {
   const std::uint64_t g = num == 0U ? den : std::gcd(num, den);
   num /= g;
   den /= g;
-  return "video/x-raw, format=(string)NV12, width=(int)" + std::to_string(run.frame.width) +
-         ", height=(int)" + std::to_string(run.frame.height) + ", framerate=(fraction)" +
-         std::to_string(num) + "/" + std::to_string(den);
+  return std::string("video/x-raw, format=(string)") + (run.frame.nv16 ? "NV16" : "NV12") +
+         ", width=(int)" + std::to_string(run.frame.width) + ", height=(int)" +
+         std::to_string(run.frame.height) + ", framerate=(fraction)" + std::to_string(num) + "/" +
+         std::to_string(den);
 }
 
 std::int64_t dataflow_camera_frame_duration(const DataflowCameraRun& run) noexcept {

@@ -51,8 +51,8 @@ enum class DataflowCameraNode : unsigned char {
   None,        ///< not a node of the chain
   Source,      ///< RTSPInput
   Queue,       ///< Queue: a thread boundary on GStreamer, nothing here
-  Depacketize, ///< H264Depacketize
-  CapsFixup,   ///< H264CapsFixup
+  Depacketize, ///< H264Depacketize, H265Depacketize or RTPJpegDepacketize
+  CapsFixup,   ///< H264CapsFixup; a Motion JPEG chain's JpegParse and EncodedCapsFixup
   Decoder,     ///< SimaDecode, or the deprecated H264Decode
 };
 DataflowCameraNode dataflow_camera_node(const Node& node);
@@ -75,6 +75,11 @@ struct DataflowCameraConfig {
   std::uint32_t latency_ms = 200;
   bool drop_on_latency = true;
   std::uint8_t payload_type = 96; ///< 0: any dynamic payload type
+  /// The camera's codec, as its depacketizer and its decoder name it (RtspCodec), and the chroma
+  /// its decoder writes: SimaDecodeOptions::out_format NV12 4:2:0, NV16 4:2:2 (Motion JPEG only).
+  enum class Codec : unsigned char { H264, H265, Jpeg };
+  Codec codec = Codec::H264;
+  bool yuv422 = false;
   bool tcp = true; ///< RTSPInput::tcp; false: RTP over UDP, no fallback to TCP (as rtspsrc's udp)
   /// Reconnect as the runtime's source takes it (RtspSource::Options; ADDENDUM-2 section 9: on by
   /// default on this backend), from RTSPInput::reconnect_interval_sec and reconnect_attempts:
@@ -203,6 +208,7 @@ std::string dataflow_camera_decoder_fact();
 
 #include <chrono>
 #include <functional>
+#include <initializer_list>
 #include <mutex>
 
 namespace simaai::neat::runtime {
@@ -274,12 +280,13 @@ dataflow_camera_on_event(std::shared_ptr<pipeline_internal::SourceEvents> events
 //   Resized (back at another size)      Error: the mid-stream size change
 //   dataflow_camera_pull_failure
 //                                       gives, from the `width` x `height` the Run was built for
-//   a stream that stopped being carried Error: the code dataflow_camera_pull_failure gives an
-//   (media::Failure::InvalidStream:     invalid stream (the camera chain is H.264 only:
-//   no keyframe, units too large, a     codec.invalid_h264_stream), PullError::source the label,
-//   format not carried)                 message "<where>: RTSP source <label>: <the fault's text>"
+//   a stream that stopped being carried Error: the code dataflow_camera_pull_failure gives it for
+//   (media::Failure::InvalidStream:     the camera's `codec`, PullError::source the label,
+//   no keyframe, units too large, a     message "<where>: RTSP source <label>: <the fault's text>"
+//   format not carried)
 PullStatus dataflow_camera_end(DataflowCameraEnd& end, std::uint32_t width, std::uint32_t height,
-                               const std::string& where, PullError& out);
+                               DataflowCameraConfig::Codec codec, const std::string& where,
+                               PullError& out);
 
 // Whether a camera Output's first end answer (`end`, from dataflow_camera_end) stops its Run:
 // Run::running() as GStreamer's, by the Run's shape (`graph_run`, DataflowRunConfig::graph_run).
@@ -294,21 +301,49 @@ bool dataflow_camera_end_stops_run(bool graph_run, PullStatus end);
 // What a camera Run's pull returns for a runtime Error, and with PullStatus::Error its PullError
 // (`out`), naming `where`. An error media::failure_of names is the camera's own and never the
 // pull's deadline: a lost or silent camera, or one that cannot be reached,
-// io.rtsp_connection_failed (DECISIONS.md 37: GStreamer gives a plain Closed); a stream that is not
-// H.264 or has no keyframe, codec.invalid_h264_stream; the stream's end, Closed with GStreamer's
+// io.rtsp_connection_failed (DECISIONS.md 37: GStreamer gives a plain Closed); a stream of a format
+// the decoder does not take, misconfig.media_format; one without a keyframe or parameter sets,
+// the camera `codec`'s invalid stream (H.264 codec.invalid_h264_stream, H.265 and Motion JPEG
+// codec.invalid_stream: DECISIONS.md 114); the stream's end, Closed with GStreamer's
 // io.source_ended (a closed Fetch, or the media error of the end), in `out` too. Any other error is
 // the table's row (DataflowErrorMap.h): the pull's own deadline Timeout; a frame size that changed
 // mid-stream (the decoder's Unsupported) the one not-carried form naming the GStreamer backend and
-// the `width` x `height` the Run was built for; the decoder's failures codec.decode_failed; the
-// rest the row's code.
+// the `width` x `height` the Run was built for; a JPEG the decoder refuses (its chroma, its
+// sampling) misconfig.media_format; the decoder's failures codec.decode_failed; the rest the row's
+// code.
 PullStatus dataflow_camera_pull_failure(const simaai::dataflow::Error& error, std::uint32_t width,
-                                        std::uint32_t height, const std::string& where,
-                                        PullError& out);
+                                        std::uint32_t height, DataflowCameraConfig::Codec codec,
+                                        const std::string& where, PullError& out);
 
-// The build's error for a media Error of the camera (the table above; a lost connection, a
+// A camera of a component (one Session) as a failed pull names it: its codec and its RtspSource's
+// and DecodeOp's operator indices, which a failure's Error::op names.
+struct DataflowCameraCodec {
+  DataflowCameraConfig::Codec codec = DataflowCameraConfig::Codec::H264;
+  std::uint32_t source = 0;
+  std::uint32_t decoder = 0;
+};
+
+// The codec of the camera a failed pull names (the `codec` of dataflow_camera_pull_failure and
+// dataflow_camera_end): `camera` (the component's camera the Fetch takes) when it is one of
+// `cameras`; for a Fetch behind a merge of cameras of different codecs (any other `camera`), the
+// camera whose source or decoder `error` names, else the first camera's.
+DataflowCameraConfig::Codec dataflow_camera_codec(std::span<const DataflowCameraCodec> cameras,
+                                                  std::uint32_t camera,
+                                                  const simaai::dataflow::Error& error) noexcept;
+
+// The build's error for a media Error of the camera (the table above; a format not carried
+// misconfig.media_format with the format expected and the runtime's text; a lost connection, a
 // silent camera and anything else the runtime says: io.rtsp_connection_failed). Throws.
 [[noreturn]] void throw_dataflow_camera_error(const DataflowCameraConfig& camera,
                                               const simaai::dataflow::Error& error);
+
+// GStreamer's media-format refusal of the camera's decoder (misconfig.media_format, the decoder's
+// element as its Stage, its "Expected format" and "Received format" facts, `actions`), as its
+// build gives it for a JPEG of another chroma than the decoder's out_format. Throws.
+[[noreturn]] void throw_dataflow_camera_format(const DataflowCameraConfig& camera,
+                                               const std::string& expected,
+                                               const std::string& received,
+                                               std::initializer_list<std::string> actions);
 
 #pragma GCC visibility pop
 

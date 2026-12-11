@@ -5,9 +5,12 @@
 
 #include "nodes/common/Queue.h"
 #include "nodes/common/internal/QueueOptionsAccess.h"
+#include "nodes/common/EncodedCapsFixup.h"
 #include "nodes/io/RTSPInput.h"
 #include "nodes/rtp/H264CapsFixup.h"
 #include "nodes/rtp/H264Depacketize.h"
+#include "nodes/rtp/H265Depacketize.h"
+#include "nodes/rtp/RTPJpegDepacketize.h"
 #include "nodes/sima/H264DecodeSima.h"
 #include "nodes/sima/SimaDecode.h"
 #include "pipeline/ErrorCodes.h"
@@ -39,8 +42,8 @@ std::string text_of(const Node& node) {
   return label.empty() ? node.kind() : node.kind() + " '" + label + "'";
 }
 
-// What the native path hands on: the decoder's NV12 frames, as they are.
-constexpr const char* kAsTheyAre = "the backend hands on the decoder's NV12 frames as they are";
+// What the native path hands on: the decoder's frames, as they are.
+constexpr const char* kAsTheyAre = "the backend hands on the decoder's frames as they are";
 
 std::string lower_trimmed(std::string_view text) {
   while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front()))) {
@@ -67,6 +70,21 @@ const char* decode_type_text(SimaDecodeType type) {
     return "H265";
   }
   return "?";
+}
+
+using Codec = DataflowCameraConfig::Codec;
+
+// A camera chain's codec as a refusal names it, with its depacketizer.
+std::string codec_text(Codec codec) {
+  switch (codec) {
+  case Codec::H265:
+    return "H.265 (H265Depacketize)";
+  case Codec::Jpeg:
+    return "Motion JPEG (RTPJpegDepacketize)";
+  case Codec::H264:
+    break;
+  }
+  return "H.264 (H264Depacketize)";
 }
 
 // SimaDecodeOptions::decoder_tuning, as the decoder matches it (SimaDecode.cpp: ASCII case and
@@ -99,10 +117,12 @@ DataflowCameraNode dataflow_camera_node(const Node& node) {
   if (kind == "Queue") {
     return DataflowCameraNode::Queue;
   }
-  if (kind == "H264Depacketize") {
+  if (kind == "H264Depacketize" || kind == "H265Depacketize" || kind == "RTPJpegDepacketize") {
     return DataflowCameraNode::Depacketize;
   }
-  if (kind == "H264CapsFixup") {
+  // A Motion JPEG chain's JpegParse and EncodedCapsFixup: the source's JPEG units are already
+  // rtpjpegdepay's followed by jpegparse's, and their caps are the stream's.
+  if (kind == "H264CapsFixup" || kind == "JpegParse" || kind == "EncodedCapsFixup") {
     return DataflowCameraNode::CapsFixup;
   }
   if (kind == "SimaDecode" || kind == "H264Decode") {
@@ -113,14 +133,6 @@ DataflowCameraNode dataflow_camera_node(const Node& node) {
 
 std::string dataflow_camera_node_fact(const Node& node) {
   const std::string kind = node.kind();
-  if (kind == "H265Depacketize") {
-    return "it depacketizes an H.265 stream (RtspCodec::H265), and the camera chain of this "
-           "backend reads H.264 (RtspCodec::H264)";
-  }
-  if (kind == "RTPJpegDepacketize" || kind == "JpegParse" || kind == "EncodedCapsFixup") {
-    return "it is a node of an MJPEG camera's chain (RtspCodec::MJPEG), and the camera chain of "
-           "this backend reads H.264 (RtspCodec::H264)";
-  }
   if (kind == "H264Parse") {
     return "it splits a byte stream into access units, and a camera's chain hands the decoder "
            "whole access units (H264Depacketize)";
@@ -245,38 +257,79 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
       break;
     }
     case DataflowCameraNode::Depacketize: {
-      const auto& depay = static_cast<const H264Depacketize&>(*node);
-      if (depay.payload_type() > 127) {
-        return decline("option H264Depacketize::payload_type = " +
-                           std::to_string(depay.payload_type()),
+      // The chain's one depacketizer decides its codec (the compiler admits one, in front of
+      // the decoder).
+      const std::string kind = node->kind();
+      int payload_type = 0;
+      if (kind == "H265Depacketize") {
+        out.codec = Codec::H265;
+        payload_type = static_cast<const H265Depacketize&>(*node).payload_type();
+      } else if (kind == "RTPJpegDepacketize") {
+        out.codec = Codec::Jpeg;
+        payload_type = static_cast<const RTPJpegDepacketize&>(*node).payload_type();
+      } else {
+        const auto& depay = static_cast<const H264Depacketize&>(*node);
+        out.codec = Codec::H264;
+        payload_type = depay.payload_type();
+        if (depay.enforce_h264_caps()) {
+          state_size(depay.h264_width(), depay.h264_height(),
+                     "H264Depacketize::h264_width, h264_height");
+          depacketize_fps = std::max(depay.h264_fps(), 0);
+        }
+      }
+      if (payload_type > 127) {
+        return decline("option " + kind + "::payload_type = " + std::to_string(payload_type),
                        "it is above 127, the largest RTP payload type");
       }
-      out.payload_type =
-          depay.payload_type() > 0 ? static_cast<std::uint8_t>(depay.payload_type()) : 0U;
-      if (depay.enforce_h264_caps()) {
-        state_size(depay.h264_width(), depay.h264_height(),
-                   "H264Depacketize::h264_width, h264_height");
-        depacketize_fps = std::max(depay.h264_fps(), 0);
+      out.payload_type = payload_type > 0 ? static_cast<std::uint8_t>(payload_type) : 0U;
+      break;
+    }
+    case DataflowCameraNode::CapsFixup: {
+      // Fallbacks for caps the stream does not state: the stream's SPS (or JPEG header) states
+      // them. Each in its own codec's chain only.
+      const std::string kind = node->kind();
+      const bool jpeg_node = kind != "H264CapsFixup";
+      if (jpeg_node != (out.codec == Codec::Jpeg) || (!jpeg_node && out.codec != Codec::H264)) {
+        return decline("node " + text_of(*node),
+                       "it is a node of " + std::string(jpeg_node ? "a Motion JPEG" : "an H.264") +
+                           " camera's chain, behind the depacketizer of " + codec_text(out.codec));
+      }
+      if (kind == "EncodedCapsFixup") {
+        const std::string media =
+            lower_trimmed(static_cast<const EncodedCapsFixup&>(*node).options().media_type);
+        if (media != "image/jpeg") {
+          return decline("node " + text_of(*node),
+                         "it states the caps '" + media +
+                             "' behind the depacketizer of Motion JPEG (image/jpeg)");
+        }
       }
       break;
     }
-    case DataflowCameraNode::CapsFixup:
-      break; // fallbacks for caps the stream does not state: the stream's SPS states them
     case DataflowCameraNode::Decoder: {
       out.decoder_text = text_of(*node);
       std::string element;
       if (const auto* decode = dynamic_cast<const SimaDecode*>(node.get())) {
         const SimaDecodeOptions& o = decode->options();
-        if (o.type != SimaDecodeType::H264) {
-          return decline(std::string("option SimaDecodeOptions::type = ") +
-                             decode_type_text(o.type),
-                         "it decodes another codec than the camera chain's H.264 "
-                         "(H264Depacketize)");
+        const std::string type =
+            std::string("option SimaDecodeOptions::type = ") + decode_type_text(o.type);
+        if (o.type == SimaDecodeType::JPEG) {
+          return decline(type, "it decodes single JPEG images, and a camera's Motion JPEG "
+                               "stream is decoded by SimaDecodeType::MJPEG");
+        }
+        const Codec decodes = o.type == SimaDecodeType::H265    ? Codec::H265
+                              : o.type == SimaDecodeType::MJPEG ? Codec::Jpeg
+                                                                : Codec::H264;
+        if (decodes != out.codec) {
+          return decline(type, "it decodes another codec than the camera chain's " +
+                                   codec_text(out.codec));
         }
         const std::string format = o.out_format.empty() ? "NV12" : o.out_format.str();
-        if (format != "NV12") {
+        if (format == "NV16" && out.codec == Codec::Jpeg) {
+          out.yuv422 = true; // a 4:2:2 Motion JPEG stream's frames, as they are
+        } else if (format != "NV12") {
           return decline("option SimaDecodeOptions::out_format = " + format,
-                         "it asks the decoder for " + format + " frames, and " + kAsTheyAre);
+                         "it asks the decoder for " + format + " frames, and " + kAsTheyAre +
+                             " (NV12; NV16 from a 4:2:2 Motion JPEG stream)");
         }
         if (!o.raw_output) {
           return decline("option SimaDecodeOptions::raw_output = false",
@@ -295,6 +348,11 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
         element = o.decoder_name;
       } else {
         const auto& legacy = static_cast<const H264Decode&>(*node);
+        if (out.codec != Codec::H264) {
+          return decline("node " + out.decoder_text,
+                         "it decodes H.264, and the camera chain's depacketizer reads " +
+                             codec_text(out.codec));
+        }
         const std::string format = legacy.out_format().empty() ? "NV12" : legacy.out_format();
         if (format != "NV12") {
           return decline("option out_format = " + format + " of node H264Decode",
@@ -454,20 +512,27 @@ namespace simaai::neat::runtime {
 namespace {
 
 namespace media = ::simaai::dataflow::media;
+using ::simaai::dataflow::MediaRow;
 
 // The NeatError GStreamer's build gives a camera's failure (GstErrorNormalizer.cpp: its code, its
 // title, the element as the Stage, the location as the Source, its actions; rendered as
 // render_diagnostic_body renders them), with this backend's Diagnostic ID.
-[[noreturn]] void throw_camera(const DataflowCameraConfig& camera, const char* code, const char* id,
-                               const char* title, std::initializer_list<const char*> actions) {
+[[noreturn]] void
+throw_camera(const DataflowCameraConfig& camera, const char* code, const char* id,
+             const std::string& title, std::initializer_list<std::string> actions,
+             const std::string& stage = {},
+             std::initializer_list<std::pair<const char*, std::string>> facts = {}) {
   std::string body = title;
-  body += "\n\nStage: " + camera.source_element;
+  body += "\n\nStage: " + (stage.empty() ? camera.source_element : stage);
   if (!camera.source_url.empty()) {
     body += "\nSource: " + camera.source_url;
   }
+  for (const auto& [name, value] : facts) {
+    body += std::string("\n") + name + ": " + value;
+  }
   body += "\n\nHow to fix:";
-  for (const char* action : actions) {
-    body += std::string("\n- ") + action;
+  for (const std::string& action : actions) {
+    body += "\n- " + action;
   }
   body += std::string("\n\nDiagnostic ID: ") + id;
   body = pipeline_internal::redact_gst_credentials(std::move(body));
@@ -477,10 +542,62 @@ namespace media = ::simaai::dataflow::media;
   throw NeatError(pipeline_internal::error_util::decorate_error(code, body), std::move(report));
 }
 
+// GStreamer's media-format refusal (GstErrorNormalizer.cpp media_format), its two actions.
+constexpr const char* kFormatTitle =
+    "A pipeline stage received a media format it does not support.";
+constexpr const char* kFormatConfigure =
+    "Configure the connected stages to use a supported media format.";
+constexpr const char* kFormatConvert =
+    "Add an explicit media-format conversion stage when the formats differ.";
+
+// The codec as an error names it.
+const char* codec_name(DataflowCameraConfig::Codec codec) {
+  switch (codec) {
+  case DataflowCameraConfig::Codec::H265:
+    return "H.265";
+  case DataflowCameraConfig::Codec::Jpeg:
+    return "Motion JPEG";
+  case DataflowCameraConfig::Codec::H264:
+    break;
+  }
+  return "H.264";
+}
+
+// The code of a camera stream this backend cannot read (DECISIONS.md 114): H.264's own, else the
+// codec-neutral one.
+const char* invalid_stream_code(DataflowCameraConfig::Codec codec) {
+  return codec == DataflowCameraConfig::Codec::H264 ? error_codes::kInvalidH264Stream
+                                                    : error_codes::kInvalidStream;
+}
+
 } // namespace
+
+void throw_dataflow_camera_format(const DataflowCameraConfig& camera, const std::string& expected,
+                                  const std::string& received,
+                                  std::initializer_list<std::string> actions) {
+  throw_camera(camera, error_codes::kMediaFormat, "dataflow.media_format_incompatible",
+               kFormatTitle, actions, camera.stream_name,
+               {{"Expected format", expected}, {"Received format", received}});
+}
 
 void throw_dataflow_camera_error(const DataflowCameraConfig& camera,
                                  const simaai::dataflow::Error& error) {
+  if (media::fault_of(error) == media::Fault::FormatNotCarried) {
+    // The codec asked for, or a stream the decoder does not take (DECISIONS.md 114 (a)).
+    using C = DataflowCameraConfig::Codec;
+    const std::string expected = camera.codec == C::H265 ? "H.265 Main, 8-bit 4:2:0"
+                                 : camera.codec == C::Jpeg
+                                     ? "Motion JPEG (RFC 2435) of type 0, 1, 64 or 65 with a size"
+                                     : "H.264, 8-bit 4:2:0";
+    const char* text = media::fault_text(media::Fault::FormatNotCarried);
+    if (camera.codec == C::Jpeg) {
+      throw_dataflow_camera_format(
+          camera, expected, text,
+          {kFormatConfigure, kFormatConvert,
+           pipeline_internal::dataflow_backend_action(pipeline_internal::DataflowRemedy::Backend)});
+    }
+    throw_dataflow_camera_format(camera, expected, text, {kFormatConfigure, kFormatConvert});
+  }
   switch (media::failure_of(error)) {
   case media::Failure::Credentials:
     throw_camera(
@@ -489,10 +606,26 @@ void throw_dataflow_camera_error(const DataflowCameraConfig& camera,
         {"Verify the username, password, token, or other credentials configured for the source.",
          "Confirm that the account is allowed to access the requested stream or resource."});
   case media::Failure::InvalidStream:
-    throw_camera(camera, error_codes::kInvalidH264Stream, "dataflow.invalid_h264_stream",
-                 "No valid H.264 frames were found in the input.",
-                 {"Confirm that the source contains H.264 video and is not empty or truncated.",
-                  "Use decoder settings that match the source codec."});
+    if (camera.codec == DataflowCameraConfig::Codec::H264) {
+      throw_camera(camera, error_codes::kInvalidH264Stream, "dataflow.invalid_h264_stream",
+                   "No valid H.264 frames were found in the input.",
+                   {"Confirm that the source contains H.264 video and is not empty or truncated.",
+                    "Use decoder settings that match the source codec."});
+    }
+    {
+      // DECISIONS.md 114 (b): the codec and what was missing (the fault's static text).
+      const char* fault = media::fault_text(media::fault_of(error));
+      const std::string codec = codec_name(camera.codec);
+      throw_camera(camera, error_codes::kInvalidStream, "dataflow.invalid_stream",
+                   "No valid " + codec + " stream was found in the input" +
+                       (fault && *fault ? std::string(" (") + fault + ")." : std::string(".")),
+                   {camera.codec == DataflowCameraConfig::Codec::H265
+                        ? "Confirm that the source sends H.265 video with its parameter sets "
+                          "(VPS, SPS, PPS) and pictures, and is not empty or truncated."
+                        : "Confirm that the source sends Motion JPEG frames (RFC 2435) and is "
+                          "not empty or truncated.",
+                    "Use decoder settings that match the source codec."});
+    }
   case media::Failure::Connection:
   case media::Failure::Lost:
   case media::Failure::Ended:
@@ -544,9 +677,21 @@ PullStatus source_ended(const std::string& where, PullError& out) {
 
 } // namespace
 
+namespace {
+
+// The code of a playing camera's stream that stopped being one this carries: a format the decoder
+// does not take misconfig.media_format, else its codec's invalid-stream code (DECISIONS.md 114).
+const char* stream_failure_code(const simaai::dataflow::Error& error,
+                                DataflowCameraConfig::Codec codec) {
+  return media::fault_of(error) == media::Fault::FormatNotCarried ? error_codes::kMediaFormat
+                                                                  : invalid_stream_code(codec);
+}
+
+} // namespace
+
 PullStatus dataflow_camera_pull_failure(const simaai::dataflow::Error& error, std::uint32_t width,
-                                        std::uint32_t height, const std::string& where,
-                                        PullError& out) {
+                                        std::uint32_t height, DataflowCameraConfig::Codec codec,
+                                        const std::string& where, PullError& out) {
   const std::string message = error.message && *error.message ? error.message : "runtime error";
   const auto set = [&](const char* code, const std::string& text, const std::string& hint) {
     return pull_error(code, text, hint, out);
@@ -558,7 +703,7 @@ PullStatus dataflow_camera_pull_failure(const simaai::dataflow::Error& error, st
     return set(error_codes::kRtspConnectionFailed,
                where + ": Neat lost the connection to the RTSP source (" + message + ")", {});
   case media::Failure::InvalidStream:
-    return set(error_codes::kInvalidH264Stream, where + ": " + message, {});
+    return set(stream_failure_code(error, codec), where + ": " + message, {});
   case media::Failure::Ended:
   case media::Failure::None:
     break;
@@ -573,7 +718,8 @@ PullStatus dataflow_camera_pull_failure(const simaai::dataflow::Error& error, st
     return mapping.status;
   }
   if (error.origin == simaai::dataflow::Origin::Codecs &&
-      error.code == simaai::dataflow::ErrorCode::Unsupported) {
+      error.code == simaai::dataflow::ErrorCode::Unsupported &&
+      !pipeline_internal::dataflow_jpeg_refusal(error)) {
     return size_changed(width, height, where, out);
   }
   return set(mapping.code, pipeline_internal::dataflow_error_text(error, where), mapping.hint);
@@ -624,8 +770,23 @@ bool dataflow_camera_end_stops_run(bool graph_run, PullStatus end) {
   return !graph_run && end == PullStatus::Closed;
 }
 
+DataflowCameraConfig::Codec dataflow_camera_codec(std::span<const DataflowCameraCodec> cameras,
+                                                  std::uint32_t camera,
+                                                  const simaai::dataflow::Error& error) noexcept {
+  if (camera < cameras.size()) {
+    return cameras[camera].codec;
+  }
+  for (const DataflowCameraCodec& c : cameras) {
+    if (error.op == c.source || error.op == c.decoder) {
+      return c.codec;
+    }
+  }
+  return cameras.empty() ? DataflowCameraConfig::Codec::H264 : cameras.front().codec;
+}
+
 PullStatus dataflow_camera_end(DataflowCameraEnd& end, std::uint32_t width, std::uint32_t height,
-                               const std::string& where, PullError& out) {
+                               DataflowCameraConfig::Codec codec, const std::string& where,
+                               PullError& out) {
   std::unique_lock<std::mutex> lock(end.mu);
   if (!end.disconnected) {
     return source_ended(where, out);
@@ -635,15 +796,17 @@ PullStatus dataflow_camera_end(DataflowCameraEnd& end, std::uint32_t width, std:
     return size_changed(width, height, where, out);
   }
   const char* reason = media::fault_text(end.why);
-  if (end.why != media::Fault::None &&
-      media::failure_of(media::make_fault_error(end.why, simaai::dataflow::Phase::Process)) ==
-          media::Failure::InvalidStream) {
+  const simaai::dataflow::Error fault =
+      end.why != media::Fault::None
+          ? media::make_fault_error(end.why, simaai::dataflow::Phase::Process)
+          : simaai::dataflow::Error{};
+  if (end.why != media::Fault::None && media::failure_of(fault) == media::Failure::InvalidStream) {
     // A playing stream that stopped being one this carries ended only its source: the code a
-    // pull gives that failure today (dataflow_camera_pull_failure; the chain is H.264 only), the
-    // fault's static text and the source's label.
+    // pull gives that failure (dataflow_camera_pull_failure, by the camera's codec), the fault's
+    // static text and the source's label.
     const std::string label = end.label;
     lock.unlock();
-    const PullStatus status = pull_error(error_codes::kInvalidH264Stream,
+    const PullStatus status = pull_error(stream_failure_code(fault, codec),
                                          where + ": RTSP source " + label + ": " + reason, {}, out);
     out.source = label;
     return status;
@@ -670,6 +833,9 @@ open_dataflow_camera(const DataflowCameraConfig& camera,
                      std::function<void(const media::RtspSource::Event&)> on_event) {
   media::RtspSource::Options options;
   options.stream = simaai::dataflow::StreamId{stream};
+  options.codec = camera.codec == DataflowCameraConfig::Codec::H265   ? MediaRow::Codec::H265
+                  : camera.codec == DataflowCameraConfig::Codec::Jpeg ? MediaRow::Codec::Jpeg
+                                                                      : MediaRow::Codec::H264;
   options.payload_type = camera.payload_type;
   options.latency_ms = camera.latency_ms;
   options.drop_on_latency = camera.drop_on_latency;

@@ -62,14 +62,19 @@ Load load_of(const df::Error& e) noexcept {
 //   Unretired        a push whose device slot's write epoch could not end (the Run latches it:
 //                    DataflowRun.cpp, settle), or a lost device.
 //   Internal         origins Runner, Kernels: infra.accelerator_execution_failed.
-//   Origin Codecs (the camera's decoder): Internal, and InvalidArgument while the Run runs:
-//                    codec.decode_failed; ResourceExhausted (no decoder channel or codec memory):
-//                    resource.device_memory_exhausted; Unsupported (a size change) as above.
+//   Origin Codecs (the camera's decoder): a JPEG it refuses (its chroma, its sampling:
+//                    dataflow_jpeg_refusal): misconfig.media_format; Internal, and InvalidArgument
+//                    while the Run runs: codec.decode_failed; ResourceExhausted (no decoder channel
+//                    or codec memory): resource.device_memory_exhausted; Unsupported (a size
+//                    change) as above.
 DataflowErrorMapping row(const df::Error& e) noexcept {
   const Load load = load_of(e);
   // The camera's decoder (soc::DecodeOp): a failure of the decoder is codec.decode_failed, as
   // GStreamer's decoder element reports one; no codec memory or channel, the device's memory.
   if (e.origin == df::Origin::Codecs) {
+    if (dataflow_jpeg_refusal(e)) {
+      return {PullStatus::Error, error_codes::kMediaFormat, true, false, ""};
+    }
     if (e.code == df::ErrorCode::Internal ||
         (e.code == df::ErrorCode::InvalidArgument && e.phase == df::Phase::Process)) {
       return {PullStatus::Error, error_codes::kDecodeFailed, true, true, ""};
@@ -150,6 +155,16 @@ DataflowErrorMapping row(const df::Error& e) noexcept {
 }
 
 } // namespace
+
+bool dataflow_jpeg_refusal(const df::Error& error) noexcept {
+  if (error.origin != df::Origin::Codecs || error.phase != df::Phase::Process ||
+      error.message == nullptr) {
+    return false;
+  }
+  const std::string_view text = error.message;
+  return text.starts_with("DecodeOp: this JPEG is not carried") ||
+         text.starts_with("DecodeOp: the JPEG's chroma");
+}
 
 DataflowErrorMapping map_dataflow_error(const df::Error& error) noexcept {
   return row(error);
