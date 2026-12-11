@@ -2508,8 +2508,22 @@ NB_MODULE(_pyneat_core, m) {
           "history",
           [](const simaai::neat::genai::ActionRequest& request) { return request.history; },
           [](simaai::neat::genai::ActionRequest& request, const nb::object& history) {
+            // An array of zero executed steps, such as actions[:0], adds nothing.
+            nb::object executed = history;
+            if (PyList_Check(history.ptr()) || PyTuple_Check(history.ptr())) {
+              nb::list rows;
+              for (nb::handle item : history) {
+                bool empty = false;
+                if (nb::hasattr(item, "shape"))
+                  for (nb::handle dim : item.attr("shape"))
+                    empty = empty || nb::cast<std::int64_t>(dim) == 0;
+                if (!empty)
+                  rows.append(item);
+              }
+              executed = rows;
+            }
             request.history = tensor_batch_from_python_input(
-                history, true, std::nullopt, std::nullopt, std::nullopt, TensorMemory::CPU);
+                executed, true, std::nullopt, std::nullopt, std::nullopt, TensorMemory::CPU);
           })
       .def_rw("model_coordinates", &simaai::neat::genai::ActionRequest::model_coordinates);
 

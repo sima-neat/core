@@ -39,7 +39,7 @@ int main(int argc, char** argv) {
     simaai::llima::VisionLanguageModel candidate(argv[0], {.max_cache_slots = 2});
     simaai::llima::ActionRequest action_request;
     action_request.history = std::span<const float>{};
-    auto& policy = *reinterpret_cast<simaai::llima::ActionModel*>(argv[0]);
+    simaai::llima::ActionModel policy(argv[0]);
     return result.token_ids.empty() && candidate.get_cache_count() == 0 &&
             candidate.get_cache_bytes_per_slot() > 0 && policy.run(action_request).actions.empty();
   }

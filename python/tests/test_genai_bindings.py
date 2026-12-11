@@ -1299,6 +1299,8 @@ def test_genai_action_request_reads_images_in_place_and_copies_small_inputs():
   assert [t.to_numpy().shape for t in request.history] == [(1, 3), (1, 3)]
   request.history = []
   assert not request.history
+  request.history = [executed[:0]]  # no step executed
+  assert not request.history
   assert request.instruction == "pick up the cube"
   with pytest.raises(ValueError, match="outside"):
     request.tokens = [np.array([-1], dtype=np.int64)]

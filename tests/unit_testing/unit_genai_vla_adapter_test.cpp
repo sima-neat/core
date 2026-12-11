@@ -197,6 +197,17 @@ void history_checks(VisionLanguageActionModel& model) {
   require_throws<std::invalid_argument>([&] { (void)model.run(request); },
                                         "ActionRequest::history tensors must have Float32 dtype");
 
+  // A tensor without elements adds nothing to any concatenated field.
+  request.history = {};
+  Tensor no_state = no_rows(1);
+  no_state.shape = {0};
+  request.state = {floats({1.0F}), no_state, floats({2.0F, 3.0F})};
+  request.noise = {no_rows(3)};
+  (void)model.run(request);
+  require(engine.seen.state == std::vector<float>({1.0F, 2.0F, 3.0F}),
+          "an empty state tensor must add nothing");
+  require(engine.seen.noise.empty(), "an empty noise tensor must leave the noise to the model");
+
   engine.memory = false;
   request.history = {rows({1, 2, 3}, 3)};
   try {
