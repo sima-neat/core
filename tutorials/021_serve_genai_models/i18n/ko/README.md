@@ -174,6 +174,18 @@ python3 share/sima-neat/tutorials/021_serve_genai_models/request_audio_transcrip
 
 트랜스크립션은 `POST /v1/audio/transcriptions`를 사용합니다. 두 경로 모두 `stream=true`를 지원합니다. 제공된 클라이언트는 텍스트를 스트리밍하고, 감지된 소스 언어, `no_speech_prob` 및 `avg_logprob`를 최종 이벤트에서 출력합니다. `no_speech_prob` 값이 높을수록 Whisper는 입력에 음성이 없을 가능성이 더 높다고 판단합니다. `avg_logprob`는 생성된 토큰의 평균 로그 확률이며, 값이 높을수록(음수가 작을수록) 디코딩에 대한 신뢰도가 높다는 것을 나타냅니다.
 
+제품 이름이나 전문 용어 같은 철자와 어휘를 유도하려면 `--prompt`를 추가합니다. 클라이언트는 이를 `prompt` 폼 필드로 보내며, OpenAI의 `prompt`와 같은 방식으로 동작합니다. 서버는 openai-whisper의 `initial_prompt` 이름도 받지만, 두 필드를 함께 사용할 수는 없습니다.
+
+```bash
+python3 share/sima-neat/tutorials/021_serve_genai_models/request_audio_transcription.py \
+  --server-ip <modalix-ip> \
+  --model asr \
+  --prompt "Modalix, LLiMa, DevKit" \
+  speech.wav
+```
+
+C++ 또는 Python API에서는 ASR 요청에 `GenerationRequest.prompt`를 설정합니다. 프롬프트에는 `<|en|>` 같은 Whisper 특수 토큰을 포함할 수 없으며, 서버는 이를 HTTP 400으로 거부합니다. 프롬프트가 길거나 반복이 많으면 Whisper가 프롬프트를 반복하거나 음성을 건너뛸 수 있습니다.
+
 ## In Practice
 
 일반적인 애플리케이션의 경우 여러 모델 이름을 사용하여 하나의 `GenAIServer` 프로세스를 실행합니다. DevKit에 충분한 메모리가 있는 경우 여러 서버 프로세스가 다른 포트에 바인딩될 수 있지만, 각 프로세스는 자체 모델 인스턴스를 로드하고 여전히 동일한 MLA 하드웨어 게이트키퍼를 공유하므로 하드웨어 처리량을 늘리는 방법으로 간주해서는 안 됩니다.

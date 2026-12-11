@@ -227,6 +227,8 @@ curl http://<modalix-ip>:9998/v1/audio/transcriptions \
 
 동일한 형식의 필드를 사용하여 `/v1/audio/translations`를 활용하여 음성을 영어로 번역합니다. 두 가지 방식 모두 `stream=true`를 지원합니다. 결과에는 생성된 텍스트, 감지된 언어, 그리고 모델이 제공하는 경우 ASR 신뢰도 정보가 포함됩니다.
 
+제품 이름이나 전문 용어 같은 철자와 어휘를 유도하려면 OpenAI API처럼 `prompt` 필드를 추가합니다. openai-whisper 이름인 `initial_prompt`도 받지만, 두 필드를 함께 보내면 HTTP 400이 반환됩니다. `<|en|>` 같은 Whisper 특수 토큰이나 잘못된 UTF-8이 포함된 프롬프트도 HTTP 400을 반환합니다.
+
 ## 스트리밍 및 취소
 
 OpenAI 호환 챗, 완료, 오디오 스트림은 `text/event-stream`을 사용하고, `data:` 이벤트를 발생시키며, `data: [DONE]`으로 완료됩니다.

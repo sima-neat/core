@@ -152,10 +152,9 @@ void validate_asr_generation_request(const GenerationRequest& request) {
   if (audio_source_count > 1) {
     throw std::runtime_error("GenerationRequest accepts exactly one of audio or audio_file");
   }
-  if (request.prompt.has_value() || request.system_prompt.has_value() ||
-      request.cache_id.has_value() || !request.messages.empty() || !request.tools.empty() ||
-      !request.tool_choice.is_null()) {
-    throw std::runtime_error("GenerationRequest text fields are not valid for ASRModel");
+  if (request.system_prompt.has_value() || request.cache_id.has_value() ||
+      !request.messages.empty() || !request.tools.empty() || !request.tool_choice.is_null()) {
+    throw std::runtime_error("GenerationRequest chat fields are not valid for ASRModel");
   }
   if (!request.images.empty() || request.use_cached_images) {
     throw std::runtime_error("GenerationRequest image fields are not valid for ASRModel");

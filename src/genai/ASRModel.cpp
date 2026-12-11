@@ -46,9 +46,16 @@ struct ASRModel::Impl {
     whisper_model = std::make_unique<simaai::llima::WhisperModel>(info.root, files);
   }
 
+  // Called after load(). Rejects an invalid prompt before the request waits for the model.
+  void validate_prompt(const GenerationRequest& request) const {
+    if (request.prompt.has_value())
+      whisper_model->validate_prompt(*request.prompt);
+  }
+
   GenerationResult run(const GenerationRequest& request) {
     internal::validate_asr_generation_request(request);
     load();
+    validate_prompt(request);
 
     std::lock_guard run_lock(operations);
     auto transcription = transcribe(request);
@@ -71,7 +78,8 @@ struct ASRModel::Impl {
         .language = request.language.empty() ? "auto" : request.language,
         .task = asr_task_name(request.asr_task),
         .callbacks = std::move(callbacks),
-        .stop = std::move(stop)};
+        .stop = std::move(stop),
+        .prompt = request.prompt.value_or("")};
     if (request.audio_file.has_value())
       return whisper_model->transcribe(*request.audio_file, options);
     const PcmAudio audio = tensor_to_pcm_audio(*request.audio);
@@ -118,6 +126,7 @@ GenerationResult ASRModel::run(const GenerationRequest& request) {
 GenerationStream ASRModel::stream(const GenerationRequest& request) {
   internal::validate_asr_generation_request(request);
   impl_->load();
+  impl_->validate_prompt(request);
   return GenerationStream(
       [model = impl_, request](GenerationStream::Producer& producer, std::stop_token stop) {
         TokenSample sample;

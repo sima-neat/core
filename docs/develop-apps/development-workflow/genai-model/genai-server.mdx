@@ -291,6 +291,11 @@ Use `/v1/audio/translations` with the same form fields to translate speech into
 English. Both routes support `stream=true`. Results include the generated text,
 detected language, and ASR confidence probes when the model provides them.
 
+To guide spelling and vocabulary, such as product names or domain terms, add a
+`prompt` field, as in OpenAI's API. `initial_prompt`, the openai-whisper name,
+is also accepted, but sending both returns HTTP 400. Prompts with Whisper
+special tokens such as `<|en|>` or invalid UTF-8 also return HTTP 400.
+
 ## Streaming and cancellation
 
 OpenAI-compatible chat, completion, and audio streams use
