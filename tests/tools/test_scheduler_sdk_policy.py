@@ -10,6 +10,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools/ci'))
 import scheduler_sdk_policy as policy
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import manifest_receipt
 
 CORE = {'platform-version': '3.0.0', 'sdk': {'channel': 'develop'}}
 
@@ -261,11 +263,12 @@ def test_release_scheduler_accepts_matching_llima_without_duplicate_sysroot_pin(
         policy.check_llima(selected, tmp_path)
 
 
-def test_current_core_requires_b3120_scheduler():
-    core = json.loads((ROOT / 'deps/manifest.json').read_text())
-    selected = dict(core, **{'sysroot-version': '3.1.0~git202612020244.3e3b68e-3120'})
+def test_current_core_requires_its_declared_scheduler_build():
+    core = manifest_receipt.committed()
+    selected = dict(core, **{'sysroot-version': manifest_receipt.receipt(core)})
     assert policy.validate(selected, core) == selected
-    wrong = dict(selected, elxr_version='3.1.0_develop_B3121',
-                 **{'sysroot-version': '3.1.0~git202612020244.3e3b68e-3121'})
+    line, branch, build = manifest_receipt.identity(core)
+    neighbour = dict(core, elxr_version=f'{line}_{branch}_B{build + 1}')
+    wrong = dict(neighbour, **{'sysroot-version': manifest_receipt.receipt(neighbour)})
     with pytest.raises(ValueError, match='Core firmware declaration'):
         policy.validate(wrong, core)

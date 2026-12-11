@@ -244,6 +244,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       docs_only: ${{ steps.detect.outputs.docs_only }}
+      platform_version: ${{ steps.platform.outputs.platform_version }}
 
     steps:
       - name: Checkout code
@@ -251,6 +252,19 @@ jobs:
         with:
           clean: true
           fetch-depth: 0
+
+      - name: Read platform version
+        id: platform
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The PCIe host runner is labelled <platform-version>-pcie-test.
+          platform_version="$(jq -er '."platform-version"' deps/manifest.json)"
+          if [[ ! "${platform_version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "deps/manifest.json platform-version is not X.Y.Z: ${platform_version}" >&2
+            exit 1
+          fi
+          echo "platform_version=${platform_version}" | tee -a "${GITHUB_OUTPUT}"
 
       - name: Detect docs-only changeset
         id: detect
@@ -1845,7 +1859,7 @@ jobs:
       - build-pciehost-packages
       - publish-vulcan-artifacts
       - publish-pciehost-package
-    runs-on: [self-hosted, Linux, X64, pcie, 3.1.0-pcie-test]
+    runs-on: [self-hosted, Linux, X64, pcie, "${{ needs.detect-changes.outputs.platform_version }}-pcie-test"]
     env:
       VULCAN_ENV: ${{ needs.resolve-vulcan-config.outputs.vulcan_env }}
       SIMA_CLI_CHECK_FOR_UPDATE: "0"

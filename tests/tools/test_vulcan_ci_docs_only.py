@@ -205,11 +205,45 @@ class VulcanCiDocsOnlyTests(unittest.TestCase):
                          "&& needs.publish-pciehost-package.result == 'skipped') "
                          "|| (!inputs.validation_only && needs.publish-vulcan-artifacts.result == 'success' "
                          "&& needs.publish-pciehost-package.result == 'success')) }}")
-        self.assertEqual(hardware["runs-on"], ["self-hosted", "Linux", "X64", "pcie", "3.1.0-pcie-test"])
+        self.assertEqual(hardware["runs-on"], [
+            "self-hosted", "Linux", "X64", "pcie",
+            "${{ needs.detect-changes.outputs.platform_version }}-pcie-test"])
+        self.assertIn("detect-changes", hardware["needs"])
         self.assertEqual(hardware["env"]["SIMAPCIE_CARD_HOST"], "10.0.0.2")
         self.assertEqual(hardware["env"]["DEVKIT_PASSWORD"],
                          "${{ secrets.DEVKIT_PASSWORD || secrets.DEVKIT_DEFAULT_PASSWORD_SIMA }}")
         self.assertEqual(hardware["env"]["SUDO_PASSWORD"], "${{ secrets.PCIEHOST_SUDO_PASSWORD }}")
+
+    def test_pcie_host_label_comes_from_the_manifest_platform(self) -> None:
+        detect = yaml.safe_load(job_block("detect-changes"))
+        self.assertEqual(detect["outputs"]["platform_version"],
+                         "${{ steps.platform.outputs.platform_version }}")
+        step = next(s for s in detect["steps"] if s.get("id") == "platform")
+        manifest = json.loads((ROOT / "deps/manifest.json").read_text())
+        with tempfile.TemporaryDirectory() as work:
+            for name, platform, ok in (
+                ("committed", manifest["platform-version"], True),
+                ("next", "3.2.0", True),
+                ("four-part", "3.1.0.1", False),
+                ("missing", None, False),
+            ):
+                with self.subTest(case=name):
+                    deps = Path(work) / name / "deps"
+                    deps.mkdir(parents=True)
+                    data = dict(manifest)
+                    if platform is None:
+                        data.pop("platform-version")
+                    else:
+                        data["platform-version"] = platform
+                    (deps / "manifest.json").write_text(json.dumps(data))
+                    output = Path(work) / name / "output"
+                    output.write_text("")
+                    result = subprocess.run(
+                        ["bash", "-c", step["run"]], cwd=deps.parent, text=True,
+                        capture_output=True, env={**os.environ, "GITHUB_OUTPUT": str(output)})
+                    self.assertEqual(result.returncode == 0, ok, result.stderr)
+                    if ok:
+                        self.assertEqual(output.read_text(), f"platform_version={platform}\n")
 
     def test_pcie_hardware_job_retains_complete_qualification_steps(self) -> None:
         hardware = yaml.safe_load(job_block("test-pciehost-hardware"))
