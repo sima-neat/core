@@ -78,6 +78,8 @@
 //                then forwards to the scripted server: pull(0) at once, a pull waits its deadline,
 //                Reconnecting once, two waiters see Running, Recovered at the publish, warning
 //                lines without URL or credential, close() at once
+//   parameter sets late  a pending camera's attempt that connected waits for in-band parameter
+//                sets up to the no-media budget, not the interval
 //   exhausted    interval 1 s, attempts 2: Disconnected, then Closed io.rtsp_connection_failed with
 //                the last fault (both shapes); attempts 0 and reconnect off: Disconnected at once
 //   fail run     an attempt's answer with no H.264 stream: Failed with the build's error; a plan
@@ -108,6 +110,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <functional>
 #include <iostream>
@@ -140,6 +143,42 @@ const std::string kSdp = "v=0\r\ns=x\r\nt=0 0\r\na=control:*\r\nm=video 0 RTP/AV
                          "a=rtpmap:96 H264/90000\r\n"
                          "a=fmtp:96 packetization-mode=1;sprop-parameter-sets="
                          "Z2QAH6yyAKALdgIgAAADACAAAAeB4wZJ,aOvMsiw=\r\na=control:stream=0\r\n";
+// The same stream with no parameter sets in its SDP: the camera sends them in band.
+const std::string kSdpNoSets = "v=0\r\ns=x\r\nt=0 0\r\na=control:*\r\nm=video 0 RTP/AVP 96\r\n"
+                               "a=rtpmap:96 H264/90000\r\na=fmtp:96 packetization-mode=1\r\n"
+                               "a=control:stream=0\r\n";
+
+// One NAL unit in an RTP packet (payload type 96) interleaved on channel 0.
+std::string rtp_nal(const std::string& nal, std::uint16_t seq, std::uint32_t ts, bool marker) {
+  std::string p;
+  p += static_cast<char>(0x80);
+  p += static_cast<char>((marker ? 0x80 : 0x00) | 96);
+  p += static_cast<char>(seq >> 8);
+  p += static_cast<char>(seq & 0xffU);
+  for (int i = 3; i >= 0; --i) {
+    p += static_cast<char>((ts >> (8 * i)) & 0xffU);
+  }
+  p += std::string("\x00\x00\x00\x01", 4); // SSRC
+  p += nal;
+  std::string frame = "$";
+  frame += '\0';
+  frame += static_cast<char>(p.size() >> 8);
+  frame += static_cast<char>(p.size() & 0xffU);
+  return frame + p;
+}
+
+// kSdp's SPS and PPS in band, an IDR slice's first bytes, then a second picture's: the stream's
+// parameter sets as a camera without sprop-parameter-sets sends them.
+std::string in_band_sets() {
+  const std::string sps("\x67\x64\x00\x1f\xac\xb2\x00\xa0\x0b\x76\x02\x20\x00\x00\x03\x00\x20"
+                        "\x00\x00\x07\x81\xe3\x06\x49",
+                        24);
+  const std::string pps("\x68\xeb\xcc\xb2\x2c", 5);
+  return rtp_nal(sps, 1, 0, false) + rtp_nal(pps, 2, 0, false) +
+         rtp_nal(std::string("\x65\x88\x84\x00\x33", 5), 3, 0, true) +
+         rtp_nal(std::string("\x41\x9a\x02\x04", 4), 4, 3000, true);
+}
+
 const std::string kAudioSdp = "v=0\r\ns=x\r\nt=0 0\r\na=control:*\r\nm=audio 0 RTP/AVP 97\r\n"
                               "a=rtpmap:97 opus/48000/2\r\na=control:stream=0\r\n";
 
@@ -1511,6 +1550,32 @@ RUN_TEST(
                     lines.find("rtsp://") == std::string::npos,
                 "server late: the warning lines:\n" + lines);
         std::cout << "[OK] server late: running " << came << " s after the server came\n";
+      }
+      {
+        // A camera that plays before its parameter sets come in band, later than the interval
+        // (1 s): an attempt that connected waits for them up to the no-media budget (20 s), not
+        // the interval, so the one connection brings the camera up.
+        namespace m = simaai::dataflow::media;
+        using State = runtime::DataflowPendingCamera::State;
+        t::ScriptServer server(played(kSdpNoSets, [](t::ScriptStream& stream) {
+          if (stream.sleep(std::chrono::milliseconds(1500)) && stream.send(in_band_sets())) {
+            stream.hold();
+          }
+        }));
+        const auto t0 = std::chrono::steady_clock::now();
+        Pending pending(
+            reconnecting_camera("rtsp://127.0.0.1:" + std::to_string(server.port()) + "/cam", 1,
+                                -1),
+            m::make_fault_error(m::Fault::Connect, simaai::dataflow::Phase::Prepare), t0);
+        const State state = pending.camera->wait(after_ms(10000));
+        require(state == State::Running && pending.planned_width.load() == 1280U &&
+                    server.connections() == 1U && seconds_since(t0) >= 2.4 &&
+                    seconds_since(t0) < 6.0,
+                "parameter sets late: Running after " + std::to_string(seconds_since(t0)) +
+                    " s, " + std::to_string(server.connections()) + " connections, state " +
+                    std::to_string(static_cast<int>(state)));
+        pending.camera->close();
+        std::cout << "[OK] parameter sets late: running " << seconds_since(t0) << " s\n";
       }
       {
         // The budget out (interval 1 s, attempts 2), and none allowed (attempts 0): Disconnected,
