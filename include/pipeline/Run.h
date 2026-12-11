@@ -156,8 +156,9 @@ struct RunOptions {
    * terminal queue contract through `OutputOptions::max_buffers`, which takes precedence over this
    * value.
    *
-   * `-1` uses the preset's depth: 2 for `Realtime`, 4 for `Balanced` and 8 for `Reliable`.
-   * Synchronous runs use 1.
+   * With the default `-1`, synchronous runs use depth 1 and asynchronous runs use 2 for
+   * `Realtime`, 4 for `Balanced` and 8 for `Reliable`. An explicit depth overrides the default
+   * in either mode.
    */
   int queue_depth = -1;
   /**

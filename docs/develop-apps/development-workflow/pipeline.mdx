@@ -498,9 +498,11 @@ run = graph.build([tensor])
 
 Backpressure means the graph cannot accept or emit data as fast as the app wants.
 
-- `queue_depth` sets the capacity of each runtime queue that uses this default. Several queues and processing stages can hold frames at the same time. The default, `-1`, uses the preset's depth: 2 for `Realtime`, 4 for `Balanced` and 8 for `Reliable`.
+- `queue_depth` sets the capacity of each runtime queue that uses this default. Several queues and processing stages can hold frames at the same time. With the default `-1`, synchronous runs use depth 1 and asynchronous runs use 2 for `Realtime`, 4 for `Balanced` and 8 for `Reliable`. An explicit depth such as 4 overrides the default in either mode.
 - `push()` waits for space. `try_push()` applies `overflow_policy` when the input queue is full.
 - `inputs_enqueued` counts accepted submissions. `inputs_dropped` counts samples discarded by the policy. A retryable `Block` refusal increments neither counter.
+
+If your C++ application relies on the default, rebuild it with the updated headers. Code compiled with the old default still passes `queue_depth = 4`.
 
 For threading, use one push thread and one pull thread for a `Run`. Do not push to the same `Run` concurrently from multiple threads unless your app serializes those calls.
 
