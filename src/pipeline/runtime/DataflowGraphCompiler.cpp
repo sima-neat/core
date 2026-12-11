@@ -427,6 +427,9 @@ Qualification qualify(const DataflowGraphView& view) {
     //     -> [Queue] -> any of { Output, a Model's stages -> Output+ (at most one Model) }
     // or one that ends encoded, the camera's access units to its Outputs (no decoder):
     //   RTSPInput -> Queue* -> H264Depacketize -> (Queue | H264CapsFixup | H264Parse)* -> Output+
+    // and a decoded chain may hand its access units to Outputs beside the decoder (a tap, as
+    // graphs::Branch behind RtspEncodedInput does), from any node after H264Depacketize:
+    //   ... H264Depacketize -> (Queue | H264CapsFixup)* -> { Output+, the decoder's line }
     // Every Output is fed by one camera, or by one merge: several decoded chains joined by
     // GraphLinkPolicy::RealtimeLatestByStream links into one Model's first stage or one Output
     // (CameraMerge), whose chains are one component.
@@ -546,7 +549,22 @@ Qualification qualify(const DataflowGraphView& view) {
       chain.nodes.push_back(vertex);
       // The chain up to its decoder: one line.
       for (std::size_t steps = 0; at != At::Decoded && at != At::Encoded; ++steps) {
-        const std::vector<std::size_t> next_all = successors(vertex);
+        std::vector<std::size_t> next_all = successors(vertex);
+        if (at == At::Depacketized && next_all.size() > 1U && chain.unit_outputs.empty()) {
+          // A tap: Outputs on the units, and one other node, the line on to the decoder.
+          std::vector<std::size_t> taps;
+          std::vector<std::size_t> others;
+          for (const std::size_t v : next_all) {
+            (kind[v] == Kind::Out ? taps : others).push_back(v);
+          }
+          if (!taps.empty() && others.size() == 1U) {
+            for (const std::size_t output : taps) {
+              chain.unit_outputs.push_back(output);
+              ++fed[output];
+            }
+            next_all = std::move(others);
+          }
+        }
         const bool to_outputs =
             !next_all.empty() && std::all_of(next_all.begin(), next_all.end(),
                                              [&](std::size_t v) { return kind[v] == Kind::Out; });
@@ -1124,6 +1142,20 @@ void plan_cameras(const DataflowGraphView& view, const Qualification& q, Dataflo
       std::optional<DataflowCameraConfig> camera = plan_camera_chain(view, chain, why);
       if (!camera) {
         return;
+      }
+      if (!chain.unit_outputs.empty()) {
+        if (camera->encoded) {
+          *why = {nullptr, "node " + camera->source_text,
+                  "it hands its access units to Outputs at two places of one chain with no "
+                  "decoder, and an encoded camera's Outputs on this backend are fed from one node"};
+          return;
+        }
+        // A tap beside the decoder: the source runs with the tap's interval (PLAN-U1 section 3).
+        camera->parameter_set_interval = camera->units_parameter_set_interval;
+        for (const std::size_t vertex : chain.unit_outputs) {
+          camera->unit_outputs.push_back(output_index(vertex));
+          planned.outputs.push_back(output_index(vertex));
+        }
       }
       for (const std::size_t vertex : chain.outputs) {
         camera->frame_outputs.push_back(output_index(vertex));

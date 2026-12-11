@@ -26,6 +26,7 @@
 //                stream without a keyframe codec.invalid_h264_stream, the pull's own deadline
 //                Timeout, the stream's end Closed with io.source_ended, a mid-stream size change
 //                the not-carried form, a decoder failure codec.decode_failed
+//   caps            an encoded pull's caps text as GStreamer 1.26's h264parse states it.
 //   parameter sets  RtspSource::Options::parameter_set_interval per chain (PLAN-U1 section 3):
 //                -1 for a decoded chain; h264parse's config-interval for one that ends encoded
 //                (H264Depacketize's -1 -> 0, a parser behind it as given); two timers refused
@@ -1082,5 +1083,101 @@ RUN_TEST(
         refused(std::make_shared<H264Parse>(avc),
                 "option H264ParseOptions::stream_format = AVC of node H264Parse");
         std::cout << "[OK] parameter sets\n";
+      }
+      {
+        // The caps text of an encoded pull (PLAN-U1 section 4): GStreamer's, byte for byte, for
+        // libx264 streams (u1g/caps-*.h264) behind rtspsrc ! rtph264depay ! h264parse as Core's
+        // H264Depacketize builds it; the facts are the runtime's media_rtp_test rows of the same
+        // SPSs. Expectations: gst-launch-1.0 -v of that chain (1.24.2 on the host), the last field
+        // lcevc=(boolean)false as 1.26.2's h264parse adds it (the board's version).
+        namespace m = simaai::dataflow::media;
+        struct Caps {
+          const char* what;
+          std::uint32_t width, height, coded_width, coded_height;
+          std::uint8_t level, chroma;
+          m::ParameterSetFacts f;
+          const char* gst;
+        };
+        const auto facts = [](std::uint8_t profile, std::uint8_t flags, bool frames, std::uint16_t sar_w,
+                              std::uint16_t sar_h, bool colour, std::uint8_t prim, std::uint8_t trc,
+                              std::uint8_t mat, bool full, std::uint32_t tick, std::uint32_t scale) {
+          m::ParameterSetFacts f;
+          f.profile_idc = profile;
+          f.constraint_flags = flags;
+          f.bit_depth_luma = 8;
+          f.bit_depth_chroma = 8;
+          f.frames_only = frames;
+          f.sar_width = sar_w;
+          f.sar_height = sar_h;
+          f.colour_described = colour;
+          f.colour_primaries = prim;
+          f.transfer_characteristics = trc;
+          f.matrix_coefficients = mat;
+          f.full_range = full;
+          f.num_units_in_tick = tick;
+          f.time_scale = scale;
+          return f;
+        };
+        const Caps rows[] = {
+            {"constrained-baseline 1b", 176, 144, 176, 144, 11, 1,
+             facts(66, 0xD0, true, 12, 11, true, 6, 6, 6, false, 1, 30),
+             "video/x-h264, stream-format=(string)byte-stream, alignment=(string)au, "
+             "pixel-aspect-ratio=(fraction)12/11, width=(int)176, height=(int)144, "
+             "framerate=(fraction)15/1, coded-picture-structure=(string)frame, "
+             "chroma-format=(string)4:2:0, bit-depth-luma=(uint)8, bit-depth-chroma=(uint)8, "
+             "colorimetry=(string)bt601, parsed=(boolean)true, profile=(string)constrained-baseline, "
+             "level=(string)1b, lcevc=(boolean)false"},
+            {"main 2.1", 320, 240, 320, 240, 21, 1,
+             facts(77, 0x40, true, 5, 3, true, 1, 1, 1, true, 1001, 60000),
+             "video/x-h264, stream-format=(string)byte-stream, alignment=(string)au, "
+             "pixel-aspect-ratio=(fraction)5/3, width=(int)320, height=(int)240, "
+             "framerate=(fraction)30000/1001, coded-picture-structure=(string)frame, "
+             "chroma-format=(string)4:2:0, bit-depth-luma=(uint)8, bit-depth-chroma=(uint)8, "
+             "colorimetry=(string)1:3:5:1, parsed=(boolean)true, profile=(string)main, "
+             "level=(string)2.1, lcevc=(boolean)false"},
+            {"high 3", 640, 360, 640, 368, 30, 1,
+             facts(100, 0x00, true, 1, 1, false, 2, 2, 2, false, 1, 50),
+             "video/x-h264, stream-format=(string)byte-stream, alignment=(string)au, "
+             "pixel-aspect-ratio=(fraction)1/1, width=(int)640, height=(int)360, "
+             "framerate=(fraction)25/1, coded-picture-structure=(string)frame, "
+             "chroma-format=(string)4:2:0, bit-depth-luma=(uint)8, bit-depth-chroma=(uint)8, "
+             "parsed=(boolean)true, profile=(string)high, level=(string)3, lcevc=(boolean)false"},
+            {"high 3 field-coded", 640, 360, 640, 384, 30, 1,
+             facts(100, 0x00, false, 4, 3, false, 2, 2, 2, false, 1, 50),
+             "video/x-h264, stream-format=(string)byte-stream, alignment=(string)au, "
+             "pixel-aspect-ratio=(fraction)4/3, width=(int)640, height=(int)360, "
+             "framerate=(fraction)25/1, coded-picture-structure=(string)field, "
+             "chroma-format=(string)4:2:0, bit-depth-luma=(uint)8, bit-depth-chroma=(uint)8, "
+             "parsed=(boolean)true, profile=(string)high, level=(string)3, lcevc=(boolean)false"},
+            // Baseline without constraint_set1; no VUI: no aspect ratio, no rate (0/1).
+            {"baseline, no VUI", 176, 144, 176, 144, 11, 1,
+             facts(66, 0x80, true, 0, 0, false, 2, 2, 2, false, 0, 0),
+             "video/x-h264, stream-format=(string)byte-stream, alignment=(string)au, "
+             "width=(int)176, height=(int)144, framerate=(fraction)0/1, "
+             "coded-picture-structure=(string)frame, chroma-format=(string)4:2:0, "
+             "bit-depth-luma=(uint)8, bit-depth-chroma=(uint)8, parsed=(boolean)true, "
+             "profile=(string)baseline, level=(string)1.1, lcevc=(boolean)false"},
+            // A rate above twice the level's limit (A.3.4): no rate.
+            {"rate above the level", 1920, 1080, 1920, 1088, 30, 1,
+             facts(100, 0x00, true, 0, 0, false, 2, 2, 2, false, 1, 120),
+             "video/x-h264, stream-format=(string)byte-stream, alignment=(string)au, "
+             "width=(int)1920, height=(int)1080, framerate=(fraction)0/1, "
+             "coded-picture-structure=(string)frame, chroma-format=(string)4:2:0, "
+             "bit-depth-luma=(uint)8, bit-depth-chroma=(uint)8, parsed=(boolean)true, "
+             "profile=(string)high, level=(string)3, lcevc=(boolean)false"},
+        };
+        for (const Caps& row : rows) {
+          m::StreamDescription d;
+          d.width = row.width;
+          d.height = row.height;
+          d.coded_width = row.coded_width;
+          d.coded_height = row.coded_height;
+          d.level_idc = row.level;
+          d.chroma_format = row.chroma;
+          d.parameter_sets = row.f;
+          const std::string caps = runtime::dataflow_encoded_caps(d, EncodedSpec::Codec::H264);
+          require(caps == row.gst, std::string("caps: ") + row.what + ": " + caps);
+        }
+        std::cout << "[OK] caps\n";
       }
     }));

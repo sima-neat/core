@@ -9,6 +9,7 @@
 //   media::RtspSource "camera" --units (Block)--> soc::DecodeOp "decoder" --frames--> [the model
 //   route's operators] --> Fetch "output"
 //   media::RtspSource "camera" --units (Block)--> Fetch "output"   (a chain that ends encoded)
+//   media::RtspSource "camera" --units (Block)--> Fetch "output<k>" beside the decoder (a tap)
 //
 // The camera is connected at the build (open_dataflow_camera, DataflowMediaSource.h); the
 // decoder's options are the stream's (its SPS: the coded size, the crop, the level, whether it
@@ -51,6 +52,7 @@ struct DataflowCameraRun {
     std::uint32_t fetch = 0;
     bool routed = false;
     std::uint32_t camera = 0;
+    bool units = false; ///< the Fetch takes the source's access units (encoded chain, tap)
   };
   std::vector<Fetched> fetches;
   std::uint32_t source = 0;      ///< the first camera's RtspSource operator index (its report row)
@@ -62,7 +64,10 @@ struct DataflowCameraRun {
   /// The chain ends encoded: each pull is one access unit (no decoder; `decoder` is the source,
   /// `frame` holds only the stream's visible size).
   bool encoded = false;
-  EncodedSpec::Codec codec = EncodedSpec::Codec::H264; ///< an encoded chain's units (its config's)
+  EncodedSpec::Codec codec = EncodedSpec::Codec::H264; ///< the units' codec (its config's)
+  /// The caps text of the units an encoded chain or a tap hands out, made at the start from the
+  /// stream's description (dataflow_encoded_caps).
+  std::string caps;
   /// What a pulled message is: the model route's output (`binding.pulled`), or the decoder's frame.
   DataflowInputBinding binding;
   DataflowDecodedFrame frame; ///< the decoder's frame layout
@@ -142,15 +147,12 @@ std::unique_ptr<DataflowCameraRun> plan_camera_component(
 
 // The caps text of a pulled frame, as GStreamer's Sample::caps_string states a decoded NV12 frame
 // ("video/x-raw, format=(string)NV12, width=(int)W, height=(int)H, framerate=(fraction)N/D"), or
-// for a chain that ends encoded an access unit ("video/x-h264, stream-format=(string)byte-stream,
-// alignment=(string)au, width=..., height=..., framerate=..."; GStreamer's h264parse states more
-// fields: profile, level, pixel-aspect-ratio, chroma-format, bit-depth).
+// for a chain that ends encoded its access units' (DataflowCameraRun::caps).
 std::string dataflow_camera_caps(const DataflowCameraRun& run);
-// An encoded chain's codec as a pull states it (DataflowCameraConfig::codec): the media type, the
-// Sample's payload tag, and the head of its caps text. H.264 only; a second codec adds its cases.
+// An encoded chain's codec as a pull states it (DataflowCameraConfig::codec): the media type and
+// the Sample's payload tag. H.264 only; a second codec adds its cases.
 const char* dataflow_encoded_media_type(EncodedSpec::Codec codec) noexcept;
 const char* dataflow_encoded_tag(EncodedSpec::Codec codec) noexcept;
-const char* dataflow_encoded_caps_head(EncodedSpec::Codec codec) noexcept;
 // A frame's duration from the frame rate, ns; -1 when no rate is known.
 std::int64_t dataflow_camera_frame_duration(const DataflowCameraRun& run) noexcept;
 

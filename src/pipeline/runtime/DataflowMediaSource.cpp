@@ -27,6 +27,7 @@
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
+#include <numeric>
 #include <string>
 #include <string_view>
 
@@ -437,6 +438,7 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
     }
   }
   out.stated_fps = decoder_fps > 0 ? decoder_fps : depacketize_fps;
+  out.units_parameter_set_interval = std::max(depacketize_interval, 0);
   if (out.decoder_text.empty()) {
     // An encoded chain: its units are h264parse's, the last parser's config-interval (PLAN-U1
     // section 3). H264Depacketize's -1 leaves the property unset: h264parse's default, 0.
@@ -956,6 +958,332 @@ open_dataflow_camera(const DataflowCameraConfig& camera,
 media::Next dataflow_camera_build_next(const DataflowCameraConfig& camera,
                                        const simaai::dataflow::Error& error) {
   return media::next_after(error, media::When::Build, camera.reconnect_explicit);
+}
+
+namespace {
+
+// A GStreamer fraction as gst_value_set_fraction stores it: reduced, 0/1 for zero.
+std::string gst_fraction(std::uint64_t num, std::uint64_t den) {
+  const std::uint64_t g = std::gcd(num, den);
+  if (g != 0U) {
+    num /= g;
+    den /= g;
+  }
+  return std::to_string(num) + "/" + std::to_string(den);
+}
+
+// h264parse's get_profile_string: the profile name from profile_idc and the constraint_set flags
+// (constraint_set N is bit 7 - N of the byte); nullptr: no name, no field.
+const char* h264_profile_name(std::uint8_t profile, std::uint8_t flags) noexcept {
+  const auto set = [flags](unsigned n) { return (flags & (0x80U >> n)) != 0U; };
+  switch (profile) {
+  case 66:
+    return set(1) ? "constrained-baseline" : "baseline";
+  case 77:
+    return "main";
+  case 88:
+    return "extended";
+  case 100:
+    return set(4) ? (set(5) ? "constrained-high" : "progressive-high") : "high";
+  case 110:
+    return set(3) ? "high-10-intra" : (set(4) ? "progressive-high-10" : "high-10");
+  case 122:
+    return set(3) ? "high-4:2:2-intra" : "high-4:2:2";
+  case 244:
+    return set(3) ? "high-4:4:4-intra" : "high-4:4:4";
+  case 44:
+    return "cavlc-4:4:4-intra";
+  case 118:
+    return "multiview-high";
+  case 128:
+    return "stereo-high";
+  case 83:
+    return set(5) ? "scalable-constrained-baseline" : "scalable-baseline";
+  case 86:
+    return set(3) ? "scalable-high-intra"
+                  : (set(5) ? "scalable-constrained-high" : "scalable-high");
+  default:
+    return nullptr;
+  }
+}
+
+// h264parse's get_level_string: level_idc 11 with constraint_set3, or 9, is "1b".
+std::string h264_level_name(std::uint8_t level, std::uint8_t flags) {
+  if (level == 0U) {
+    return {};
+  }
+  if ((level == 11U && (flags & 0x10U) != 0U) || level == 9U) {
+    return "1b";
+  }
+  if (level % 10U == 0U) {
+    return level / 10U <= 9U ? std::to_string(level / 10U) : std::string();
+  }
+  switch (level) {
+  case 11:
+  case 12:
+  case 13:
+  case 21:
+  case 22:
+  case 31:
+  case 32:
+  case 41:
+  case 42:
+  case 51:
+  case 52:
+  case 61:
+  case 62:
+    return std::to_string(level / 10U) + "." + std::to_string(level % 10U);
+  default:
+    return {};
+  }
+}
+
+// h264parse's get_max_samples_per_second (H.264 A.3.4, its level_limits_map): level 1b on Baseline
+// and Main is level 11 with constraint_set3; an unknown level takes the table's last row.
+std::uint64_t h264_max_samples_per_second(std::uint8_t level, std::uint8_t profile,
+                                          std::uint8_t flags) noexcept {
+  if (level == 11U && (profile == 66U || profile == 77U) && (flags & 0x10U) != 0U) {
+    level = 9U;
+  }
+  switch (level) {
+  case 10:
+  case 9:
+    return 380160U;
+  case 11:
+    return 768000U;
+  case 12:
+    return 1536000U;
+  case 13:
+  case 20:
+    return 3041280U;
+  case 21:
+    return 5068800U;
+  case 22:
+    return 5184000U;
+  case 30:
+    return 10368000U;
+  case 31:
+    return 27648000U;
+  case 32:
+    return 55296000U;
+  case 40:
+  case 41:
+  case 42:
+    return 62914560U;
+  case 50:
+    return 150994994U;
+  case 51:
+    return 251658240U;
+  case 52:
+    return 530841600U;
+  case 60:
+    return 1069547520U;
+  case 61:
+    return 2139095040U;
+  default:
+    return 4278190080U;
+  }
+}
+
+// gst_video_colorimetry_to_string of what h264parse makes of the VUI's colour description
+// (gst_video_color_matrix_from_iso, _transfer_function_from_iso, _color_primaries_from_iso; the
+// range only when all three are known), in GStreamer's enum values; "" when GStreamer states none.
+std::string gst_colorimetry(const media::ParameterSetFacts& f) {
+  if (!f.colour_described) {
+    return {};
+  }
+  unsigned matrix = 0; // GstVideoColorMatrix
+  switch (f.matrix_coefficients) {
+  case 0:
+    matrix = 1; // RGB
+    break;
+  case 1:
+    matrix = 3; // BT709
+    break;
+  case 4:
+    matrix = 2; // FCC
+    break;
+  case 5:
+  case 6:
+    matrix = 4; // BT601
+    break;
+  case 7:
+    matrix = 5; // SMPTE240M
+    break;
+  case 9:
+    matrix = 6; // BT2020
+    break;
+  default:
+    break;
+  }
+  unsigned transfer = 0; // GstVideoTransferFunction
+  switch (f.transfer_characteristics) {
+  case 1:
+    transfer = 5; // BT709
+    break;
+  case 4:
+    transfer = 4; // GAMMA22
+    break;
+  case 5:
+    transfer = 8; // GAMMA28
+    break;
+  case 6:
+    transfer = 16; // BT601
+    break;
+  case 7:
+    transfer = 6; // SMPTE240M
+    break;
+  case 8:
+    transfer = 1; // GAMMA10
+    break;
+  case 9:
+    transfer = 9; // LOG100
+    break;
+  case 10:
+    transfer = 10; // LOG316
+    break;
+  case 13:
+    transfer = 7; // SRGB
+    break;
+  case 14:
+    transfer = 13; // BT2020_10
+    break;
+  case 15:
+    transfer = 11; // BT2020_12
+    break;
+  case 16:
+    transfer = 14; // SMPTE2084
+    break;
+  case 18:
+    transfer = 15; // ARIB_STD_B67
+    break;
+  default:
+    break;
+  }
+  unsigned primaries = 0; // GstVideoColorPrimaries
+  switch (f.colour_primaries) {
+  case 1:
+    primaries = 1; // BT709
+    break;
+  case 4:
+    primaries = 2; // BT470M
+    break;
+  case 5:
+    primaries = 3; // BT470BG
+    break;
+  case 6:
+    primaries = 4; // SMPTE170M
+    break;
+  case 7:
+    primaries = 5; // SMPTE240M
+    break;
+  case 8:
+    primaries = 6; // FILM
+    break;
+  case 9:
+    primaries = 7; // BT2020
+    break;
+  case 10:
+    primaries = 9; // SMPTEST428
+    break;
+  case 11:
+    primaries = 10; // SMPTERP431
+    break;
+  case 12:
+    primaries = 11; // SMPTEEG432
+    break;
+  case 22:
+    primaries = 12; // EBU3213
+    break;
+  default:
+    break;
+  }
+  const unsigned range = matrix != 0U && transfer != 0U && primaries != 0U
+                             ? (f.full_range ? 1U : 2U) // 0_255, 16_235
+                             : 0U;
+  struct Named {
+    const char* name;
+    unsigned range, matrix, transfer, primaries;
+  };
+  static constexpr Named kNamed[] = {
+      {"bt601", 2, 4, 16, 4},     {"bt709", 2, 3, 5, 1},       {"smpte240m", 2, 5, 6, 5},
+      {"sRGB", 1, 1, 7, 1},       {"bt2020", 2, 6, 11, 7},     {"bt2020-10", 2, 6, 13, 7},
+      {"bt2100-pq", 2, 6, 14, 7}, {"bt2100-hlg", 2, 6, 15, 7},
+  };
+  for (const Named& n : kNamed) {
+    if (n.range == range && n.matrix == matrix && n.transfer == transfer &&
+        n.primaries == primaries) {
+      return n.name;
+    }
+  }
+  if (range == 0U && matrix == 0U && transfer == 0U && primaries == 0U) {
+    return {};
+  }
+  return std::to_string(range) + ":" + std::to_string(matrix) + ":" + std::to_string(transfer) +
+         ":" + std::to_string(primaries);
+}
+
+std::string h264_caps(const media::StreamDescription& d) {
+  const media::ParameterSetFacts& f = d.parameter_sets;
+  // rtph264depay's caps first (h264parse copies its sink caps), then h264parse's fields in the
+  // order gst_h264_parse_update_src_caps sets them.
+  std::string caps = "video/x-h264, stream-format=(string)byte-stream, alignment=(string)au";
+  if (f.sar_width != 0U && f.sar_height != 0U) {
+    caps += ", pixel-aspect-ratio=(fraction)" + gst_fraction(f.sar_width, f.sar_height);
+  }
+  caps += ", width=(int)" + std::to_string(d.width) + ", height=(int)" + std::to_string(d.height);
+  // gst_h264_video_calculate_framerate for a frame (no picture timing SEI: two fields a frame),
+  // then the level's limit (A.3.4): a rate above twice the level's maximum is no rate, 0/1.
+  std::uint64_t fps_num = 0;
+  std::uint64_t fps_den = 1;
+  if (f.num_units_in_tick != 0U) {
+    fps_num = f.time_scale;
+    fps_den = std::uint64_t{f.num_units_in_tick} * 2U;
+    const std::uint64_t luma = std::uint64_t{d.coded_width} * d.coded_height;
+    if (fps_num > 0U && luma > 0U) {
+      const double max_fps =
+          static_cast<double>(h264_max_samples_per_second(d.level_idc, f.profile_idc,
+                                                          f.constraint_flags)) /
+          static_cast<double>(luma);
+      if (max_fps * 2.0 < static_cast<double>(fps_num) / static_cast<double>(fps_den)) {
+        fps_num = 0;
+        fps_den = 1;
+      }
+    }
+  }
+  caps += ", framerate=(fraction)" + gst_fraction(fps_num, fps_den);
+  caps += std::string(", coded-picture-structure=(string)") + (f.frames_only ? "frame" : "field");
+  static constexpr const char* kChroma[] = {"4:0:0", "4:2:0", "4:2:2", "4:4:4"};
+  if (d.chroma_format <= 3U) {
+    caps += std::string(", chroma-format=(string)") + kChroma[d.chroma_format] +
+            ", bit-depth-luma=(uint)" + std::to_string(f.bit_depth_luma) +
+            ", bit-depth-chroma=(uint)" +
+            std::to_string(d.chroma_format == 0U ? 0U : unsigned{f.bit_depth_chroma});
+  }
+  if (const std::string colorimetry = gst_colorimetry(f); !colorimetry.empty()) {
+    caps += ", colorimetry=(string)" + colorimetry;
+  }
+  caps += ", parsed=(boolean)true";
+  if (const char* profile = h264_profile_name(f.profile_idc, f.constraint_flags)) {
+    caps += std::string(", profile=(string)") + profile;
+  }
+  if (const std::string level = h264_level_name(d.level_idc, f.constraint_flags); !level.empty()) {
+    caps += ", level=(string)" + level;
+  }
+  caps += ", lcevc=(boolean)false";
+  return caps;
+}
+
+} // namespace
+
+std::string dataflow_encoded_caps(const media::StreamDescription& d,
+                                  EncodedSpec::Codec codec) {
+  switch (codec) {
+  case EncodedSpec::Codec::H264:
+    return h264_caps(d);
+  default: // a second codec of an encoded chain adds its case here (h265parse's caps)
+    return {};
+  }
 }
 
 } // namespace simaai::neat::runtime

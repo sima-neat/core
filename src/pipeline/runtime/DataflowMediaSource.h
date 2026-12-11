@@ -148,6 +148,12 @@ struct DataflowCameraConfig {
   /// behind its Model's last stage.
   std::vector<std::size_t> frame_outputs;
   std::vector<std::size_t> route_outputs;
+  /// A decoded chain's tap: the Outputs that take its access units beside the decoder (indexes
+  /// into the Run's outputs), and the parameter_set_interval of those units as GStreamer's chain
+  /// hands them on (H264Depacketize's h264parse: X < 0 -> 0, X -> X). With a tap the source runs
+  /// with that interval: the decoder restarts from the parameter sets it holds.
+  std::vector<std::size_t> unit_outputs;
+  std::int32_t units_parameter_set_interval = 0;
 };
 
 // One component of a camera graph (DataflowCameraGraph.h): what one Session runs. Its cameras'
@@ -370,6 +376,13 @@ DataflowCameraConfig::Codec dataflow_camera_codec(std::span<const DataflowCamera
                                                std::initializer_list<std::string> actions);
 
 #pragma GCC visibility pop
+
+// The caps text of an encoded chain's access units, byte for byte as GStreamer 1.26's h264parse
+// states it behind rtph264depay (gst_h264_parse_update_src_caps): every field the stream's
+// SPS decides, from its description (StreamDescription::parameter_sets), in h264parse's order and
+// with its names for the profile, the level and the colorimetry. "" for a codec without a case.
+std::string dataflow_encoded_caps(const simaai::dataflow::media::StreamDescription& d,
+                                  EncodedSpec::Codec codec);
 
 } // namespace simaai::neat::runtime
 

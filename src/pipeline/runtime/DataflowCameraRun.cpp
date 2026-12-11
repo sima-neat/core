@@ -69,6 +69,21 @@ void require(df::Status status, const char* where) {
 // the source back until its queue drops to a keyframe, as GStreamer's appsink behind h264parse.
 void compile_and_start(DataflowCameraRun& run, df::Net&& net, const char* where);
 
+// The source's access units as a Fetch takes them: one UInt8 tensor, at most the stream's bound.
+df::PortSpec units_spec(const media::StreamDescription& d) {
+  const std::int64_t bound = std::max<std::int64_t>(d.max_unit_bytes, 1);
+  return df::PortSpec{.payload = df::TensorSpec{.dtype = df::DType::UInt8,
+                                                .shape = df::Shape::of({df::Dim{1, bound}}),
+                                                .layout = df::Dense{}},
+                      .media = true};
+}
+
+// An Output's link from the source's units: Block, as deep as the Output's.
+df::LinkPolicy units_link(const DataflowRunConfig& config, std::size_t output) {
+  return df::LinkPolicy{
+      .depth = config.outputs[output].link_depth, .overflow = df::Overflow::Block, .stale_after = {}};
+}
+
 std::unique_ptr<DataflowCameraRun> start_encoded(const DataflowRunConfig& config,
                                                  const DataflowCameraConfig& camera,
                                                  const DataflowStreamDescription& d,
@@ -82,11 +97,8 @@ std::unique_ptr<DataflowCameraRun> start_encoded(const DataflowRunConfig& config
   run->framerate_milli = camera.stated_fps > 0
                              ? static_cast<std::uint32_t>(camera.stated_fps) * 1000U
                              : d.framerate_milli;
-  const std::int64_t bound = std::max<std::int64_t>(session.description().max_unit_bytes, 1);
-  const df::PortSpec units{.payload = df::TensorSpec{.dtype = df::DType::UInt8,
-                                                     .shape = df::Shape::of({df::Dim{1, bound}}),
-                                                     .layout = df::Dense{}},
-                           .media = true};
+  run->caps = dataflow_encoded_caps(session.description(), run->codec);
+  const df::PortSpec units = units_spec(session.description());
   df::Net net;
   const auto source = net.add<media::RtspSource>("camera", std::move(session));
   run->source = source.index;
@@ -97,12 +109,8 @@ std::unique_ptr<DataflowCameraRun> start_encoded(const DataflowRunConfig& config
     const auto fetch =
         net.add<df::Fetch>(one ? std::string("output") : "output" + std::to_string(output), units,
                            df::Fetch::Options{.retained = 1});
-    run->fetches.push_back({output, fetch.index, false});
-    require(net.connect(source.out(), fetch.in(),
-                        df::LinkPolicy{.depth = config.outputs[output].link_depth,
-                                       .overflow = df::Overflow::Block,
-                                       .stale_after = {}}),
-            where);
+    run->fetches.push_back({output, fetch.index, false, 0U, /*units=*/true});
+    require(net.connect(source.out(), fetch.in(), units_link(config, output)), where);
   }
   compile_and_start(*run, std::move(net), where);
   return run;
@@ -390,6 +398,12 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
     run->loaded = load_dataflow_model_route(*run->model, where);
     run->binding.pulled = &run->model->output;
   }
+  // A tap's units (DataflowCameraConfig::unit_outputs) as an encoded chain's: one camera only, of
+  // H.264 (the compiler refuses a tap beside another codec's decoder).
+  if (!first.unit_outputs.empty()) {
+    run->codec = EncodedSpec::Codec::H264;
+    run->caps = dataflow_encoded_caps(sessions[0]->description(), run->codec);
+  }
   // The Net: each camera -> its decoder -> [its Outputs], and either the one camera's route or the
   // merge of every camera -> [the route] -> its Outputs. One camera keeps the names it always had.
   df::Net net;
@@ -410,6 +424,10 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
   constexpr df::LinkPolicy kRouteLink{
       .depth = 1, .overflow = df::Overflow::Block, .stale_after = {}};
   std::vector<df::OperatorRef<DecodeOp>> decoder_ops;
+  std::vector<df::PortSpec> units; // per camera: its access units as a tap's Fetch takes them
+  for (std::size_t k = 0; k < n; ++k) {
+    units.push_back(units_spec(sessions[k]->description()));
+  }
   for (std::size_t k = 0; k < n; ++k) {
     const DataflowCameraConfig& camera = planned.chains[k];
     const auto source = net.add<media::RtspSource>(name("camera", k), std::move(*sessions[k]));
@@ -420,6 +438,15 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
       run->decoder = decoder.index;
     }
     decoder_ops.push_back(decoder);
+    // A tap: the source's port fans out to the decoder and to these Fetches, one message shared
+    // by every link (no copy of the units).
+    for (const std::size_t output : camera.unit_outputs) {
+      const auto fetch =
+          net.add<df::Fetch>(fetch_name(output), units[k], df::Fetch::Options{.retained = 1});
+      run->fetches.push_back(
+          {output, fetch.index, false, static_cast<std::uint32_t>(k), /*units=*/true});
+      require(net.connect(source.out(), fetch.in(), units_link(config, output)), where);
+    }
     require(
         net.connect(source.out(), decoder.in(),
                     df::LinkPolicy{.depth = 4, .overflow = df::Overflow::Block, .stale_after = {}}),
@@ -506,14 +533,16 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
 }
 
 std::string dataflow_camera_caps(const DataflowCameraRun& run) {
+  if (run.encoded) {
+    return run.caps;
+  }
   std::uint64_t num = run.framerate_milli;
   std::uint64_t den = 1000U;
   const std::uint64_t g = num == 0U ? den : std::gcd(num, den);
   num /= g;
   den /= g;
-  return std::string(run.encoded       ? dataflow_encoded_caps_head(run.codec)
-                     : run.frame.nv16 ? "video/x-raw, format=(string)NV16"
-                                      : "video/x-raw, format=(string)NV12") +
+  return std::string(run.frame.nv16 ? "video/x-raw, format=(string)NV16"
+                                     : "video/x-raw, format=(string)NV12") +
          ", width=(int)" + std::to_string(run.frame.width) + ", height=(int)" +
          std::to_string(run.frame.height) + ", framerate=(fraction)" + std::to_string(num) + "/" +
          std::to_string(den);
@@ -537,14 +566,6 @@ const char* dataflow_encoded_tag(EncodedSpec::Codec codec) noexcept {
   }
 }
 
-const char* dataflow_encoded_caps_head(EncodedSpec::Codec codec) noexcept {
-  switch (codec) {
-  case EncodedSpec::Codec::H264:
-    return "video/x-h264, stream-format=(string)byte-stream, alignment=(string)au";
-  default:
-    return "";
-  }
-}
 
 std::int64_t dataflow_camera_frame_duration(const DataflowCameraRun& run) noexcept {
   return run.framerate_milli == 0U

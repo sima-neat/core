@@ -295,7 +295,7 @@ public:
       camera_of_.assign(config_.outputs.size(), {});
       for (std::size_t k = 0; k < cameras_.size(); ++k) {
         for (const DataflowCameraRun::Fetched& f : cameras_[k]->fetches) {
-          camera_of_[f.output] = {k, f.fetch, f.routed, f.camera};
+          camera_of_[f.output] = {k, f.fetch, f.routed, f.camera, f.units};
         }
         if (const auto& merged = config_.cameras[k]->merge) {
           for (std::size_t j = 0; j < merged->pushed_inputs.size(); ++j) {
@@ -1272,9 +1272,9 @@ private:
                              ? at.source_time.ns
                              : -1;
     const bool owned = owned_output();
-    if (camera.encoded) {
-      // An encoded unit (a chain that ends encoded), as GStreamer's Run hands an encoded buffer
-      // (InputStreamPull: make_encoded_sample).
+    if (fetched.units) {
+      // An encoded unit (a chain that ends encoded, or a tap beside the decoder), as GStreamer's
+      // Run hands an encoded buffer (InputStreamPull: make_encoded_sample).
       if (sample) {
         TensorList tensors = std::move(sample->tensors);
         tensors.clear();
@@ -1285,15 +1285,17 @@ private:
         out.media_type = dataflow_encoded_media_type(camera.codec);
         out.payload_type = PayloadType::Encoded;
         out.payload_tag = dataflow_encoded_tag(camera.codec);
-        out.caps_string = dataflow_camera_caps(camera);
+        out.caps_string = camera.caps;
         out.tensors = std::move(tensors);
         dataflow_device::pulled_encoded_unit(owned, message, camera.codec,
                                              out.tensors.emplace_back());
         Stamp stamp;
         codec::core_stamp(message.stamp(), streams_, stamp);
         pipeline_internal::apply_pulled_stamp(stamp, out);
-        out.stream_label = stamp.stream_name;
-        out.segment_name = stamp.stream_name;
+        // GStreamer's units come from h264parse, which names no buffer (no GstSimaMeta): no
+        // label, no segment name (InputStreamPull: fill_output_meta_from_sample).
+        out.stream_label.clear();
+        out.segment_name.clear();
         out.input_seq = -1;
         out.orig_input_seq = -1;
         out.pts_ns = pts;
@@ -1366,12 +1368,14 @@ private:
 
   std::vector<std::unique_ptr<DataflowCameraRun>> cameras_; ///< one per component (one Session)
   /// Per Output, found once at the start: its component, that component's Fetch for it, and
-  /// whether the Fetch takes the Model route's results (DataflowCameraRun::fetches).
+  /// whether the Fetch takes the Model route's results or the source's units
+  /// (DataflowCameraRun::fetches).
   struct CameraOutput {
     std::size_t camera = 0;
     std::uint32_t fetch = 0;
     bool routed = false;
     std::uint32_t chain = 0; ///< the component's camera it takes, or DataflowCameraRun::kMerged
+    bool units = false; ///< the Fetch takes the source's access units (encoded chain, tap)
   };
   std::vector<CameraOutput> camera_of_;
   /// Per component, per camera: what its source said of its end (dataflow_camera_on_event).
