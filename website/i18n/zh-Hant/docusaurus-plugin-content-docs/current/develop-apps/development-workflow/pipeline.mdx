@@ -1339,7 +1339,7 @@ except pyneat.NeatError as error:
 
 ### 建置圖時離線的攝影機
 
-呼叫 `graph.build()` 時沒有回應的攝影機不會讓建置失敗。啟用重新連線時，`graph.build()` 會傳回，後端會依重新連線間隔持續嘗試連線該攝影機。在攝影機回應之前，從其輸出 pull 會傳回 `Timeout`，而 `run.pull_status("frame7", 0)` 會立即傳回 `Timeout`。攝影機回應後，`run.poll_source_event()` 會回報 `Recovered`，接著送出其影格。圖中的其他攝影機從一開始就會送出影格。在 Dataflow 後端，已回應但只在下一個關鍵影格才送出參數集的攝影機，有 20 秒可以送出參數集。
+呼叫 `graph.build()` 時沒有回應的攝影機不會讓建置失敗。啟用重新連線時，`graph.build()` 會傳回，後端會依重新連線間隔持續嘗試連線該攝影機。在攝影機回應之前，從其輸出 pull 會傳回 `Timeout`，而 `run.pull_status("frame7", 0)` 會立即傳回 `Timeout`。攝影機回應後，`run.poll_source_event()` 會回報 `Recovered`，接著送出其影格。圖中的其他攝影機從一開始就會送出影格。在 Dataflow 後端上，啟用重新連線時，`graph.build()` 最多等候攝影機回應 2 秒，並最多等候已回應的攝影機送出參數集 20 秒。未能及時回應或送出參數集的攝影機會在背景中重試。關閉重新連線時，`graph.build()` 最多等候攝影機 20 秒，已回應但到時仍未送出參數集的攝影機會以編解碼器錯誤（例如 `codec.invalid_h264_stream`）讓建置失敗。
 
 停用重新連線時，`graph.build()` 也會傳回。該攝影機會回報一次 `Disconnected` 事件，其輸出會傳回 `Closed`，且 `error.code == "io.rtsp_connection_failed"`。只有該攝影機的圖會停止執行；有多台攝影機的圖中，其他攝影機會繼續送出影格。
 
