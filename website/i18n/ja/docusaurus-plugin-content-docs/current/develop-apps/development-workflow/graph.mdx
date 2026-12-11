@@ -745,7 +745,7 @@ nodes::Output("sink1");   // describes runtime wiring instead of application mea
 nodes::Output("out");     // acceptable for small tests, but unclear in applications
 ```
 
-フラグメントに複数の名前のない出力が含まれている場合、Neat は、`classes_0`、`classes_1`、および `classes_2` のような決定的なサフィックスを割り当てます。直接 1 つずつ接続した名前のない `Output()` ノードはデフォルトの名前を共有し、接続した順にサフィックスが付きます: `output`、`output_2`、`output_3`。アプリケーションコードでは、明確な名前を使用することを推奨します。
+名前のない `Output()` ノードを 3 つ直接接続すると、名前は `output`、`output_2`、`output_3` になります。`Graph("classes")` フラグメントに `add()` で追加した名前のない出力が 3 つだけ含まれる場合、名前は `classes_0`、`classes_1`、`classes_2` になります。`connect()` では、名前付きフラグメント内の出力はデフォルト名を保持する場合があります。明示的な名前とユーザーが命名したフラグメントが優先されます。
 
 ### 経験則
 

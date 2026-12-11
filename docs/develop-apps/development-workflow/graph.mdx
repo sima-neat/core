@@ -781,7 +781,7 @@ nodes::Output("sink1");   // describes runtime wiring instead of application mea
 nodes::Output("out");     // acceptable for small tests, but unclear in applications
 ```
 
-If a fragment contains several unnamed outputs, Neat assigns deterministic suffixes such as `classes_0`, `classes_1`, and `classes_2`. Unnamed `Output()` nodes that you connect directly, one at a time, share the default name and get a suffix in connection order: `output`, `output_2`, `output_3`. Prefer explicit names in application code.
+Three unnamed `Output()` nodes connected directly get the names `output`, `output_2`, and `output_3`. A `Graph("classes")` fragment containing only three unnamed outputs added with `add()` gives them the names `classes_0`, `classes_1`, and `classes_2`. With `connect()`, outputs can keep their default names inside a named fragment. Explicit names and user-named fragments take priority.
 
 ### Rules of thumb
 

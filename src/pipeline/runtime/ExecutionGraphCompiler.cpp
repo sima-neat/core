@@ -17,11 +17,13 @@
 #include "nodes/rtp/H265Depacketize.h"
 #include "nodes/sima/PCIeSrc.h"
 #include "nodes/sima/SimaDecode.h"
+#include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
 #include "pipeline/graph/GraphDetail.h"
 #include "pipeline/internal/BuildTiming.h"
 #include "pipeline/internal/CapsStringUtil.h"
 #include "pipeline/internal/EnvUtil.h"
+#include "pipeline/internal/ErrorUtil.h"
 #include "pipeline/internal/InputSpecCapabilities.h"
 #include "pipeline/internal/InputStreamUtil.h"
 #include "pipeline/internal/InputPolicy.h"
@@ -2893,22 +2895,36 @@ void map_named_public_endpoints(
   add_pass(true);
   add_pass(false);
 
-  // Output names are not derived here: Graph::outputs() named each public Output vertex from the
-  // graph definition, and the same name is bound to that vertex's runtime endpoint.
-  std::unordered_set<std::string> used_outputs;
+  std::unordered_map<graph::NodeId, const Endpoint*> by_node;
+  for (const auto& endpoint : plan->output_endpoints) {
+    by_node.emplace(endpoint.node, &endpoint);
+  }
+  std::unordered_map<std::string, std::size_t> owners;
   for (const auto& [name, vertex] : output_names) {
-    const graph::NodeId runtime_node = vertex < runtime_node_for_vertex.size()
-                                           ? runtime_node_for_vertex[vertex]
-                                           : graph::kInvalidNode;
-    if (runtime_node == graph::kInvalidNode) {
-      continue;
+    if (vertex == std::numeric_limits<std::size_t>::max()) {
+      continue; // Model egress names have no Output vertex.
     }
-    for (const auto& endpoint : plan->output_endpoints) {
-      if (endpoint.node == runtime_node) {
-        add_named_endpoint(&plan->named_outputs, &used_outputs, name, true, endpoint, "output");
-        break;
-      }
+    const auto id = vertex < runtime_node_for_vertex.size() ? runtime_node_for_vertex[vertex]
+                                                            : graph::kInvalidNode;
+    const auto endpoint = by_node.find(id);
+    if (endpoint == by_node.end()) {
+      pipeline_internal::error_util::throw_session_error(
+          error_codes::kPipelineShape, "Graph::build could not bind output '" + name +
+                                           "' at vertex " + std::to_string(vertex) +
+                                           " to a runtime endpoint");
     }
+    const auto [it, inserted] = owners.emplace(name, vertex);
+    if (!inserted && it->second != vertex) {
+      const auto describe = [&](std::size_t index) {
+        return "Output[" + std::to_string(index) + "] '" +
+               public_node_label(vertices[index], index) + "'";
+      };
+      pipeline_internal::error_util::throw_session_error(
+          error_codes::kPipelineShape,
+          "Graph endpoint name '" + name + "' is used by more than one output (" +
+              describe(it->second) + " and " + describe(vertex) + "). Choose unique Output names.");
+    }
+    plan->named_outputs.emplace(name, *endpoint->second);
   }
 }
 
@@ -3467,12 +3483,16 @@ ExecutionGraphPlan compile_public_graph(const simaai::neat::Graph& public_graph,
       project_model_input_spec(*seed_spec, model_input_shapes.front().second);
   }
 
+  const auto output_names = public_graph.output_names_();
   auto prune_to_public_interface = [&](ExecutionGraphPlan* plan) {
     if (!plan) {
       return;
     }
-    auto prune = [](auto& named, const std::vector<std::string>& keep_names) {
-      const std::unordered_set<std::string> keep(keep_names.begin(), keep_names.end());
+    auto prune = [](auto& named, const auto& keep_names) {
+      std::unordered_set<std::string> keep;
+      for (const auto& name : keep_names) {
+        keep.insert(name);
+      }
       for (auto it = named.begin(); it != named.end();) {
         if (keep.find(it->first) == keep.end()) {
           it = named.erase(it);
@@ -3482,7 +3502,7 @@ ExecutionGraphPlan compile_public_graph(const simaai::neat::Graph& public_graph,
       }
     };
     prune(plan->named_inputs, public_graph.inputs());
-    prune(plan->named_outputs, public_graph.outputs());
+    prune(plan->named_outputs, output_names | std::views::keys);
   };
 
   if (!view.linear) {
@@ -3524,7 +3544,7 @@ ExecutionGraphPlan compile_public_graph(const simaai::neat::Graph& public_graph,
     fuse_encoded_video_sender_fanouts(lowering.graph, &plan);
     validate_routable_pcie_source_outputs(plan);
     map_named_public_endpoints(runtime_node_for_vertex, graph_range_by_node, view.vertices,
-                               view.named_fragments, public_graph.output_names_(), &plan);
+                               view.named_fragments, output_names, &plan);
     map_explicit_public_vertex_endpoints(runtime_node_for_vertex, view.vertices, &plan);
     prune_to_public_interface(&plan);
     attach_public_graph_view(view, runtime_node_for_vertex, &plan);

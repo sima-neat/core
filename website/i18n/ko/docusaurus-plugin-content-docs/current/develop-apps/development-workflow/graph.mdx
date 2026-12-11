@@ -771,7 +771,7 @@ nodes::Output("sink1");   // describes runtime wiring instead of application mea
 nodes::Output("out");     // acceptable for small tests, but unclear in applications
 ```
 
-프래그먼트에 여러 개의 이름이 지정되지 않은 출력이 포함된 경우, Neat는 `classes_0`, `classes_1` 및 `classes_2`와 같은 결정론적 접미사를 할당합니다. 직접 하나씩 연결한 이름 없는 `Output()` 노드는 기본 이름을 공유하며 연결한 순서대로 접미사가 붙습니다: `output`, `output_2`, `output_3`. 애플리케이션 코드에서는 명시적인 이름을 사용하는 것이 좋습니다.
+이름 없는 `Output()` 노드 세 개를 직접 연결하면 `output`, `output_2`, `output_3`이라는 이름이 지정됩니다. `Graph("classes")` 프래그먼트에 `add()`로 추가한 이름 없는 출력 세 개만 있으면 각각 `classes_0`, `classes_1`, `classes_2`라는 이름이 지정됩니다. `connect()`를 사용하면 이름이 있는 프래그먼트 안에서 출력이 기본 이름을 유지할 수 있습니다. 명시적인 이름과 사용자가 이름을 지정한 프래그먼트가 우선합니다.
 
 ### 일반적인 지침
 

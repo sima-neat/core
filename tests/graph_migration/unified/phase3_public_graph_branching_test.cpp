@@ -2,6 +2,8 @@
 #include "nodes/common/Output.h"
 #include "nodes/common/Queue.h"
 #include "nodes/io/Input.h"
+#include "pipeline/ErrorCodes.h"
+#include "pipeline/NeatError.h"
 #include "test_main.h"
 #include "test_utils.h"
 
@@ -310,8 +312,13 @@ RUN_TEST("graph_migration_phase3_public_graph_branching_test", [] {
     bool threw = false;
     try {
       (void)app.build();
-    } catch (const std::exception& e) {
+    } catch (const simaai::neat::NeatError& e) {
       threw = true;
+      require(e.report().error_code == simaai::neat::error_codes::kPipelineShape,
+              what + " should report a graph configuration error");
+      const std::string message = e.what();
+      require(message.find("Output[") != message.rfind("Output["),
+              what + " should identify both vertices");
       require_contains(std::string(e.what()), "used by more than one output",
                        what + " should be diagnosed as a repeated output name");
     }
@@ -329,18 +336,44 @@ RUN_TEST("graph_migration_phase3_public_graph_branching_test", [] {
     require_repeated_name_refused(app, "a fragment name that repeats an Output(name)");
   }
 
-  const auto make_connected_post = [] {
-    simaai::neat::Graph g("post");
+  {
+    auto queue = simaai::neat::nodes::Queue();
+    simaai::neat::Graph app;
+    app.connect(queue, simaai::neat::nodes::Output("x"));
+    app.connect(simaai::neat::nodes::Input("first"), queue);
+    app.connect(simaai::neat::nodes::Input("second"), simaai::neat::nodes::Output("x"));
+    require_repeated_name_refused(app, "downstream-first duplicate Output(x)");
+  }
+
+  const auto connected_output = [](const std::string& name) {
+    simaai::neat::Graph g(name);
     g.connect(simaai::neat::nodes::Queue(), simaai::neat::nodes::Output());
     return g;
   };
   for (const auto& other :
-       {make_named_output_node("post"), make_output("post"), make_connected_post()}) {
+       {make_named_output_node("post"), make_output("post"), connected_output("post")}) {
     auto input = make_input("image");
     simaai::neat::Graph app;
-    app.connect(input, make_connected_post());
+    app.connect(input, connected_output("post"));
     app.connect(input, other);
     require_repeated_name_refused(app, "a connected fragment's name that repeats another output");
+  }
+
+  {
+    simaai::neat::Graph nested("c");
+    nested.add(connected_output("output"));
+    auto input = make_input("image");
+    simaai::neat::Graph app;
+    app.connect(input, nested);
+    app.connect(input, simaai::neat::nodes::Output("c"));
+    require_repeated_name_refused(app, "outer fragment matching an explicit output");
+  }
+
+  {
+    simaai::neat::Graph app;
+    app.connect(simaai::neat::nodes::Input("second"), simaai::neat::nodes::Output());
+    app.connect(simaai::neat::nodes::Input("first"), connected_output("output"));
+    require_own_branch_frame(app, "bare output before connected Graph(output)");
   }
 
   {
@@ -443,5 +476,60 @@ RUN_TEST("graph_migration_phase3_public_graph_branching_test", [] {
     app.connect(input, make_named_output_node("x", "output"));
     app.connect(input, simaai::neat::nodes::Output());
     require_names(app, {"image"}, {"x", "output"}, "explicitly named node in a named fragment");
+  }
+
+  {
+    simaai::neat::Graph app;
+    app.connect(make_input("image"), connected_output("post"));
+    require_names(app, {"image"}, {"output"}, "connected fragment keeps its inner Output name");
+  }
+
+  {
+    simaai::neat::Graph post("post");
+    post.add(simaai::neat::nodes::Queue());
+    post.add(simaai::neat::nodes::Output());
+    simaai::neat::Graph app;
+    app.connect(make_input("image"), post);
+    require_names(app, {"image"}, {"post"}, "linear fragment names its Output");
+  }
+
+  {
+    auto input = make_input("image");
+    simaai::neat::Graph app;
+    app.connect(input, simaai::neat::nodes::Output());
+    app.connect(input, simaai::neat::nodes::Output());
+    app.connect(input, make_named_output_node("output_2"));
+    require_names(app, {"image"}, {"output_2", "output", "output_3"},
+                  "explicit name in a later unnamed fragment");
+  }
+
+  {
+    auto input = make_input("image");
+    simaai::neat::Graph pair;
+    pair.add(simaai::neat::nodes::Output());
+    pair.add(simaai::neat::nodes::Output());
+    simaai::neat::Graph app;
+    app.connect(input, connected_output("output_0"));
+    app.connect(input, pair);
+    require_names(app, {"image"}, {"output", "output_0", "output_1"},
+                  "connected fragment next to an indexed name");
+  }
+
+  {
+    auto input = make_input("image");
+    simaai::neat::Graph app;
+    app.connect(input, make_named_output_node("x", "c"));
+    app.connect(input, connected_output("c"));
+    require_names(app, {"image"}, {"x", "output"}, "explicit name overrides the fragment label");
+  }
+
+  {
+    simaai::neat::Graph wrapped;
+    wrapped.add(simaai::neat::nodes::Queue());
+    wrapped.add(simaai::neat::nodes::Output());
+    simaai::neat::Graph app;
+    app.connect(simaai::neat::nodes::Input("second"), wrapped);
+    app.connect(simaai::neat::nodes::Input("first"), simaai::neat::nodes::Output());
+    require_own_branch_frame(app, "bare output keeps its name after an unnamed linear fragment");
   }
 });
