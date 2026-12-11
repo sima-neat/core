@@ -530,6 +530,9 @@ private:
   std::shared_ptr<const pipeline_internal::InputRouteProcessor> input_route_processor_;
 
   void mark_composition_changed() noexcept;
+  // Every outputs() name in listing order, paired with the Output vertex the build binds it to,
+  // or with CompositionGraph::kInvalid when the name belongs to no Output vertex.
+  std::vector<std::pair<std::string, std::size_t>> output_names_() const;
   std::pair<std::size_t, std::size_t> append_linear_fragment_(const Graph& fragment,
                                                               const char* where);
   std::pair<std::size_t, std::size_t> import_composition_fragment_(const Graph& fragment,
