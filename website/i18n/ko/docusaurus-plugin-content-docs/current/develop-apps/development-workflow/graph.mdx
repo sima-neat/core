@@ -708,6 +708,7 @@ C++와 Python 모두 `GraphLinkOptions`에서 이러한 필드를 노출하며, 
 - `max_inflight_per_stream`(기본값 4)은 한 카메라에서 디코더와 결과 사이에 있는 프레임 수를 제한합니다. `max_inflight_total`은 모든 카메라의 합계를 제한합니다. 값은 링크에 설정된 가장 작은 값이고, 설정되지 않았다면 `SIMA_GRAPH_REALTIME_CREDIT_MAX_INFLIGHT_GLOBAL`, 그것도 없다면 8과 카메라별 제한의 합 중 작은 값입니다. 합계 0은 GStreamer 백엔드와 마찬가지로 합계 제한을 두지 않습니다.
 - 끊긴 카메라는 자신의 스트림만 종료하고, 다른 카메라는 계속 처리됩니다. 검출기의 출력은 모든 카메라가 종료되면 닫힙니다. 결과는 `Closed`이며, 카메라가 여러 대일 때는 `io.source_ended`입니다.
 - 그래프를 빌드할 때 연결할 수 없는 카메라가 있으면 GStreamer 백엔드와 같은 오류로 빌드가 실패합니다.
+- 애플리케이션 `Input`을 카메라에 합류시킬 수 있습니다. 프레임을 카메라와 같은 크기의 NV12로 선언하고(`InputOptions::format`을 `FormatTag::NV12`로 설정하고 `width`와 `height` 지정), 카메라 다음에 또는 `RealtimeLatestByStream` 링크로 검출기에 연결한 뒤 `Run::push`로 프레임을 푸시합니다. 그 프레임은 카메라 프레임과 차례로 처리되며 `max_inflight_per_stream`과 `max_inflight_total`에 포함되지 않습니다. `close_input()`은 그 입력만 종료합니다. 검출기의 출력은 모든 카메라가 끝나고 입력이 닫히면 닫힙니다.
 
 GStreamer 백엔드와 다른 동작은 두 가지입니다.
 
@@ -721,7 +722,7 @@ Dataflow 백엔드는 다음 그래프를 빌드 시 거부합니다. 오류는 
 - 하나의 검출기에 카메라를 64대보다 많이 연결하는 경우
 - 인코딩된 스트림(`RtspEncodedInput`)을 검출기에 연결하는 경우
 - 카메라 디코더 뒤의 `Queue` 오버플로 정책이 `OverflowPolicy::KeepLatest`가 아닌 경우
-- 애플리케이션 `Input`을 카메라와 같은 검출기에 연결하는 경우
+- 검출기에 연결한 애플리케이션 `Input`이 카메라와 같은 크기의 NV12 프레임을 선언하지 않은 경우
 
 ## 하나의 스트림에서 여러 스트림으로 확장
 

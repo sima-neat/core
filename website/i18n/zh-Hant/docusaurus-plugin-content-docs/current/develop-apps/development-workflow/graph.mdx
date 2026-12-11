@@ -701,6 +701,7 @@ C++ 和 Python 都會在 `GraphLinkOptions` 上公開這些欄位，該欄位會
 - `max_inflight_per_stream`（預設為 4）限制一台攝影機從解碼器到其結果之間的影格數。`max_inflight_total` 限制所有攝影機的總數：取連結上設定的最小值；若未設定，則取 `SIMA_GRAPH_REALTIME_CREDIT_MAX_INFLIGHT_GLOBAL`；若仍未設定，則取 8 與各攝影機上限總和中較小者。總數為 0 表示不設總數上限，與 GStreamer 後端相同。
 - 失去連線的攝影機只會結束自己的串流，其他攝影機會繼續運作。當所有攝影機都結束時，偵測器的輸出才會關閉：結果為 `Closed`，有多台攝影機時附帶 `io.source_ended`。
 - 若建構圖時有攝影機無法連線，建構會以與 GStreamer 後端相同的錯誤失敗。
+- 應用程式的 `Input` 可以加入攝影機：將其影格宣告為與攝影機相同大小的 NV12（`InputOptions::format` 設為 `FormatTag::NV12`，並指定 `width` 與 `height`），在攝影機之後或以 `RealtimeLatestByStream` 連結連接到偵測器，再以 `Run::push` 推送影格。其影格與攝影機的影格輪流處理，且不計入 `max_inflight_per_stream` 或 `max_inflight_total`。`close_input()` 只會結束該輸入；當所有攝影機都已結束且該輸入已關閉時，偵測器的輸出才會關閉。
 
 有兩項行為與 GStreamer 後端不同：
 
@@ -714,7 +715,7 @@ Dataflow 後端會在建構時拒絕下列圖，錯誤會指出 Dataflow 後端�
 - 將超過 64 台攝影機接入同一個偵測器；
 - 將編碼串流（`RtspEncodedInput`）連結到偵測器；
 - 攝影機解碼器後方的 `Queue`，其溢位策略不是 `OverflowPolicy::KeepLatest`；
-- 將應用程式的 `Input` 連結到與攝影機相同的偵測器。
+- 連結到偵測器的應用程式 `Input` 未宣告與攝影機相同大小的 NV12 影格。
 
 ## 從單一串流擴展到多個串流
 
