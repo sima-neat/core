@@ -216,6 +216,7 @@ std::string decoder_fact() {
 enum class AfterBuild {
   Pending, // reconnect on, attempts left: every pull times out while the camera is tried
   Lost,    // reconnect_attempts = 0: no attempt left, GStreamer's lost camera at once
+  Failed,  // a camera of a merge: the build fails, its whole component with it (not carried yet)
 };
 
 // A chain the backend carries: its build goes on to the camera. In a build of libsima_neat with no
@@ -226,8 +227,10 @@ enum class AfterBuild {
 // (DECISIONS.md 96; develop's GStreamer with reconnect on builds with its camera offline, its
 // rtsp_reconnect_test offline start). Then each Output's pull(0) answers Timeout and the Run runs;
 // with reconnect_attempts = 0 (`after` Lost) each Output answers GStreamer's lost camera, Closed
-// io.rtsp_connection_failed "RTSP source <label>: <why>", and a linear Run stops. Every row of a
-// run gives the decoder or not; the first row tells which.
+// io.rtsp_connection_failed "RTSP source <label>: <why>", and a linear Run stops. A camera of a
+// merge (`after` Failed) is not pending: the build fails with GStreamer's connection error, which
+// names the camera by its source (its URL without credentials). Every row of a run gives the
+// decoder or not; the first row tells which.
 void carried(const std::string& row, Graph g, const std::string& decoder = "SimaDecode",
              std::size_t cameras = 1U, AfterBuild after = AfterBuild::Pending) {
   static int decoder_built = -1;
@@ -255,6 +258,13 @@ void carried(const std::string& row, Graph g, const std::string& decoder = "Sima
                           " is not carried by the Dataflow backend: " + decoder_fact() + kHint) !=
                     std::string::npos,
             row + ": refused at the decoder, unconnected: " + what);
+  } else if (after == AfterBuild::Failed) {
+    require(!run.has_value() && made == cameras && code == error_codes::kRtspConnectionFailed &&
+                what.find("Neat could not connect to the RTSP source.") != std::string::npos &&
+                what.find("Source: " + camera().redacted()) != std::string::npos,
+            row + ": each camera connected once (" + std::to_string(made) + " connections for " +
+                std::to_string(cameras) + "), then the merge's build fails, naming its camera: " +
+                what);
   } else {
     require(run.has_value() && made == cameras,
             row + ": each camera connected once (" + std::to_string(made) + " connections for " +
@@ -519,15 +529,16 @@ void merge_rows() {
     std::cout << "[OK] " << row << "\n";
   }
   carried("merge: the default chain of 2 cameras into one Output", merged(2, detector()),
-          "SimaDecode", 2U);
+          "SimaDecode", 2U, AfterBuild::Failed);
   carried("merge: the default chain of 8 cameras into one Output", merged(8, detector()),
-          "SimaDecode", 8U);
+          "SimaDecode", 8U, AfterBuild::Failed);
   {
     GraphLinkOptions link;
     link.policy = GraphLinkPolicy::RealtimeLatestByStream;
     link.max_inflight_per_stream = 2;
     link.max_inflight_total = 3;
-    carried("merge: 2 cameras, explicit caps", merged(2, detector(), &link), "SimaDecode", 2U);
+    carried("merge: 2 cameras, explicit caps", merged(2, detector(), &link), "SimaDecode", 2U,
+            AfterBuild::Failed);
   }
   {
     // A merged camera with an Output of its own beside the merge (its decoder fans out).
@@ -537,7 +548,8 @@ void merge_rows() {
     g.connect(first, into);
     g.connect(first, nodes::Output("camera0"));
     g.connect(nodes::groups::RtspDecodedInput(options()), into);
-    carried("merge: a merged camera with its own Output", std::move(g), "SimaDecode", 2U);
+    carried("merge: a merged camera with its own Output", std::move(g), "SimaDecode", 2U,
+            AfterBuild::Failed);
   }
   refused("merge: 65 cameras", merged(65, detector()), error_codes::kPipelineShape, kSubjectByLabel,
           "it is fed by 65 cameras, and a merge on this backend takes at most 64");
@@ -1172,13 +1184,14 @@ void model_rows(const std::string& archive) {
             "camera's decoded frames stands right behind the decoder");
   }
   carried("model: the default chain of 2 cameras into an NV12 YOLOv8 (a merge)",
-          merged(2, detector(&nv12)), "SimaDecode", 2U);
+          merged(2, detector(&nv12)), "SimaDecode", 2U, AfterBuild::Failed);
   carried("model: the default chain of 8 cameras into an NV12 YOLOv8 (a merge)",
-          merged(8, detector(&nv12)), "SimaDecode", 8U);
+          merged(8, detector(&nv12)), "SimaDecode", 8U, AfterBuild::Failed);
   carried("model: an H.264 and an H.265 camera into an NV12 YOLOv8 (a merge)",
-          mixed_codecs(detector(&nv12)), "SimaDecode", 2U);
+          mixed_codecs(detector(&nv12)), "SimaDecode", 2U, AfterBuild::Failed);
   carried("model: 2 cameras and an Input of NV12 frames into an NV12 YOLOv8 (a merge)",
-          merged_with_input(2, detector(&nv12), nv12_frames()), "SimaDecode", 2U);
+          merged_with_input(2, detector(&nv12), nv12_frames()), "SimaDecode", 2U,
+          AfterBuild::Failed);
   const Model bgr(archive, model_options(PreprocessColorFormat::BGR));
   const std::size_t before = camera().connections();
   std::string what;
