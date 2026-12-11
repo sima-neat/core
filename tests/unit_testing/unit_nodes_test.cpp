@@ -241,6 +241,8 @@ int main() {
 
     auto pay = simaai::neat::nodes::H264Packetize(96, 1);
     require_contains(pay->backend_fragment(9), "rtph264pay name=pay0", "Pay fragment mismatch");
+    // 1228-byte datagrams cross a 1280-byte MTU path; GStreamer's 1400-byte default does not.
+    require_contains(pay->backend_fragment(9), " mtu=1200 ", "Pay must fit a 1280-byte path MTU");
 
     auto sink = simaai::neat::nodes::Output();
     require_contains(sink->backend_fragment(0), "appsink name=mysink", "Output fragment mismatch");

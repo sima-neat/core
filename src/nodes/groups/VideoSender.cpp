@@ -4,6 +4,7 @@
 #include "nodes/groups/internal/VideoSenderRawIngress.h"
 #include "nodes/io/UdpOutput.h"
 #include "nodes/io/internal/JpegRtpUdpSink.h"
+#include "nodes/rtp/internal/RtpPacketSize.h"
 #include "nodes/sima/internal/SimaEncode.h"
 #include "nodes/common/JpegParse.h"
 #include "nodes/sima/H264EncodeSima.h"
@@ -70,7 +71,8 @@ public:
   std::string backend_fragment(int /*node_index*/) const override {
     std::ostringstream fragment;
     fragment << "rtph265pay name=pay0 pt=" << payload_type_
-             << " config-interval=" << config_interval_ << " timestamp-offset=0";
+             << " config-interval=" << config_interval_
+             << " mtu=" << simaai::neat::internal::kDefaultRtpPacketBytes << " timestamp-offset=0";
     return fragment.str();
   }
   std::vector<std::string> element_names(int /*node_index*/) const override {
@@ -104,7 +106,9 @@ public:
     return "capsfilter name=" + name +
            "_rtp_jpeg_dimensions caps=\"image/jpeg,width=(int)[8,2040,8],"
            "height=(int)[8,2040,8]\" ! rtpjpegpay name=" +
-           name + "_jpegpay pt=" + std::to_string(payload_type_) + " timestamp-offset=0";
+           name + "_jpegpay pt=" + std::to_string(payload_type_) +
+           " mtu=" + std::to_string(simaai::neat::internal::kDefaultRtpPacketBytes) +
+           " timestamp-offset=0";
   }
   std::vector<std::string> element_names(int node_index) const override {
     const auto name = "n" + std::to_string(node_index);
