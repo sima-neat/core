@@ -1379,3 +1379,7 @@ The camera's SPS and PPS go in front of a keyframe as h264parse's `config-interv
 On the Dataflow backend the seconds are counted on the camera's RTP timestamps, so every run gives the same access units. GStreamer counts them on the arrival times its jitter buffer computes: with a keyframe interval of exactly a whole number of seconds it can choose different keyframes from run to run.
 
 The Dataflow backend refuses two different intervals in one chain (`H264Depacketize` with an interval above zero followed by `H264Parse` with another one) and `H264ParseOptions` that ask for AVC framing or NAL alignment. The error tells you to run the program on the GStreamer backend.
+
+Each pull's `Sample::caps_string` is the caps text GStreamer's `h264parse` gives for the camera's stream, for example `video/x-h264, stream-format=(string)byte-stream, alignment=(string)au, ..., profile=(string)high, level=(string)4`: the size, frame rate, pixel aspect ratio, chroma format, bit depths, colorimetry, profile and level the camera's SPS states, in the same order and with the same names on both backends. `Sample::stream_label` is empty.
+
+To keep the access units and also decode the stream, put a `graphs::Branch` behind the `RtspEncodedInput`: one branch goes to an `Output` that receives the access units, the other goes through `SimaDecode` to an `Output` that receives the decoded frames. Both Outputs come from one connection to the camera, and the access units are the same as without the decoding branch.

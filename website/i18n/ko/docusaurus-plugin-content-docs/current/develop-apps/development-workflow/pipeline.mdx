@@ -1366,3 +1366,7 @@ except pyneat.NeatError as error:
 Dataflow 백엔드는 초를 카메라의 RTP 타임스탬프로 세므로 실행할 때마다 같은 액세스 유닛을 줍니다. GStreamer는 지터 버퍼가 계산한 도착 시각으로 세므로, 키프레임 간격이 정확히 정수 초이면 실행마다 다른 키프레임을 고를 수 있습니다.
 
 Dataflow 백엔드는 한 체인에 서로 다른 두 간격(0보다 큰 간격의 `H264Depacketize` 뒤에 다른 간격의 `H264Parse`)과 AVC 프레이밍 또는 NAL 정렬을 요청하는 `H264ParseOptions`를 거부합니다. 오류는 프로그램을 GStreamer 백엔드에서 실행하라고 안내합니다.
+
+각 pull의 `Sample::caps_string`은 GStreamer의 `h264parse`가 카메라 스트림에 주는 caps 텍스트입니다. 예: `video/x-h264, stream-format=(string)byte-stream, alignment=(string)au, ..., profile=(string)high, level=(string)4`. 카메라의 SPS가 밝히는 크기, 프레임 레이트, 픽셀 종횡비, 크로마 포맷, 비트 깊이, 컬러리메트리, 프로파일, 레벨이 두 백엔드에서 같은 순서와 같은 이름으로 들어갑니다. `Sample::stream_label`은 비어 있습니다.
+
+액세스 유닛을 받으면서 스트림도 디코딩하려면 `RtspEncodedInput` 뒤에 `graphs::Branch`를 둡니다. 한 브랜치는 액세스 유닛을 받는 `Output`으로, 다른 브랜치는 `SimaDecode`를 거쳐 디코딩된 프레임을 받는 `Output`으로 갑니다. 두 Output은 카메라에 대한 하나의 연결에서 나오며, 액세스 유닛은 디코딩 브랜치가 없을 때와 같습니다.
