@@ -1165,6 +1165,17 @@ void plan_cameras(const DataflowGraphView& view, const Qualification& q, Dataflo
                   "camera of its own on this backend"};
           return;
         }
+        if (camera->codec != DataflowCameraConfig::Codec::H264) {
+          // U1 carries H.264 access units; another codec's tap is not carried yet.
+          *why = {nullptr, "node " + camera->source_text,
+                  "it hands the camera's " +
+                      std::string(camera->codec == DataflowCameraConfig::Codec::H265
+                                      ? "H.265"
+                                      : "Motion JPEG") +
+                      " units to Outputs beside the decoder, and a tap beside the decoder on this "
+                      "backend carries H.264 access units only"};
+          return;
+        }
         // A tap beside the decoder: the source runs with the tap's interval (PLAN-U1 section 3).
         camera->parameter_set_interval = camera->units_parameter_set_interval;
         for (const std::size_t vertex : chain.unit_outputs) {

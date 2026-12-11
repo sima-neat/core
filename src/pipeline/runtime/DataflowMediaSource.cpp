@@ -445,11 +445,13 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
     out.encoded = true;
     if (out.codec != Codec::H264) {
       // U1 carries H.264 access units; another codec's units to an Output are not carried yet.
-      return decline("node " + depacketize_text,
-                     "it hands the camera's " +
-                         std::string(out.codec == Codec::H265 ? "H.265" : "Motion JPEG") +
-                         " units to an Output without a decoder, and an encoded camera Output "
-                         "on this backend carries H.264 access units only");
+      decline("node " + depacketize_text,
+              "it hands the camera's " +
+                  std::string(out.codec == Codec::H265 ? "H.265" : "Motion JPEG") +
+                  " units to an Output without a decoder, and an encoded camera Output on this "
+                  "backend carries H.264 access units only");
+      why->code = error_codes::kPipelineShape; // the chain's shape, not one of its options
+      return std::nullopt;
     }
     const int depacketized = std::max(depacketize_interval, 0);
     if (parser == nullptr) {

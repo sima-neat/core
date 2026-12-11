@@ -862,6 +862,53 @@ void codec_rows() {
             error_codes::kOptionOutOfRange, "option RTPJpegDepacketize::payload_type = 200",
             "it is above 127, the largest RTP payload type");
   }
+  // An encoded chain (no decoder) and a tap beside the decoder carry H.264 access units only
+  // (U1); another codec's units to an Output are not carried yet.
+  {
+    Graph g;
+    g.add(nodes::RTSPInput(camera().url()));
+    g.add(nodes::H265Depacketize());
+    g.add(nodes::Output());
+    refused("codecs: H265Depacketize to an Output (no decoder)", std::move(g),
+            error_codes::kPipelineShape, "node H265Depacketize",
+            "it hands the camera's H.265 units to an Output without a decoder, and an encoded "
+            "camera Output on this backend carries H.264 access units only");
+  }
+  {
+    Graph g;
+    g.add(nodes::RTSPInput(camera().url()));
+    g.add(nodes::RTPJpegDepacketize());
+    g.add(nodes::Output());
+    refused("codecs: RTPJpegDepacketize to an Output (no decoder)", std::move(g),
+            error_codes::kPipelineShape, "node RTPJpegDepacketize",
+            "it hands the camera's Motion JPEG units to an Output without a decoder, and an "
+            "encoded camera Output on this backend carries H.264 access units only");
+  }
+  {
+    // A tap beside an H.265 decoder (graphs::Branch behind RtspEncodedInput).
+    nodes::groups::RtspEncodedInputOptions o;
+    o.url = camera().url();
+    o.codec = RtspCodec::H265;
+    o.source_fps = 30;
+    SimaDecodeOptions decode;
+    decode.type = SimaDecodeType::H265;
+    Graph branch = graphs::Branch("encoded", {"units", "decode"});
+    Graph units("units");
+    units.add(nodes::Input("units"));
+    units.add(nodes::Output("units_out"));
+    Graph decoded_frames("decode");
+    decoded_frames.add(nodes::Input("decode"));
+    decoded_frames.add(nodes::SimaDecode(decode));
+    decoded_frames.add(nodes::Output("frames_out"));
+    Graph g;
+    g.connect(nodes::groups::RtspEncodedInput(o), branch);
+    g.connect(branch, units);
+    g.connect(branch, decoded_frames);
+    refused("codecs: a tap beside an H.265 decoder", std::move(g), error_codes::kPipelineShape,
+            "node RTSPInput '" + camera().redacted() + "'",
+            "it hands the camera's H.265 units to Outputs beside the decoder, and a tap beside "
+            "the decoder on this backend carries H.264 access units only");
+  }
 }
 
 void option_rows() {
