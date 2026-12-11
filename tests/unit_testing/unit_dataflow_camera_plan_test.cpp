@@ -1268,7 +1268,7 @@ void model_rows(const std::string& archive) {
   const Model nv16(archive, model_options(PreprocessColorFormat::NV16));
   carried("model: an NV16 camera into an NV16 YOLOv8", camera_into(nv16, mjpeg422));
   carried("model: 2 NV16 cameras into an NV16 YOLOv8 (a merge)",
-          merged(2, detector(&nv16), nullptr, mjpeg422), "SimaDecode", 2U);
+          merged(2, detector(&nv16), nullptr, mjpeg422), "SimaDecode", 2U, AfterBuild::Failed);
   // A tap beside a Motion JPEG camera's decoder (graphs::Branch behind RtspEncodedInput) whose
   // frames go into a Model: U1 carries H.264 taps only, whatever the Model reads; a Model that does
   // not read the decoder's NV16 frames is misconfig.media_format first, as without the tap.
