@@ -1360,7 +1360,7 @@ With reconnect off, `graph.build()` also returns. That camera reports one `Disco
 
 A camera that answers without video of its configured codec, or with another frame size than the one the options state, returns `Error` with `error.code == "misconfig.media_caps"`.
 
-On the Dataflow backend one case still fails the build: a camera that is merged with other cameras into one output. If it does not answer, `graph.build()` throws `io.rtsp_connection_failed` and the error names that camera.
+A camera that is merged with other cameras into one output and does not answer also leaves `graph.build()` returning, as long as another camera of the merge answers. The merged output delivers the other cameras' frames from the start. With reconnect on, the camera joins the merge when it answers; if it then sends another frame size than the other cameras, it reports `Disconnected` and the others go on. With reconnect off, it reports one `Disconnected` event. On the Dataflow backend two cases still fail the build: no camera of the merge answers (`io.rtsp_connection_failed`, and the error names the camera), and no camera of the merge that answered uses the offline camera's codec (`misconfig.option_out_of_range`).
 
 ## Camera codecs on the Dataflow backend
 

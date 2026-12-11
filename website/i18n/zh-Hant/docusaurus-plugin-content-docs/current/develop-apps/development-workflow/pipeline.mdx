@@ -1345,7 +1345,7 @@ except pyneat.NeatError as error:
 
 回應時沒有所設定編解碼器的視訊，或影格大小與選項所指定的不同的攝影機，會傳回 `Error`，且 `error.code == "misconfig.media_caps"`。
 
-在 Dataflow 後端，仍有一種情況會讓建置失敗：與其他攝影機合併到同一個輸出的攝影機。若它沒有回應，`graph.build()` 會擲出 `io.rtsp_connection_failed`，錯誤會指出該攝影機。
+與其他攝影機合併到同一個輸出的攝影機沒有回應時，只要合併中的另一台攝影機有回應，`graph.build()` 也會傳回。合併後的輸出從一開始就送出其他攝影機的影格。啟用重新連線時，該攝影機在回應後加入合併；若之後送出的影格大小與其他攝影機不同，它會回報 `Disconnected`，其他攝影機繼續送出影格。停用重新連線時，它會回報一次 `Disconnected` 事件。在 Dataflow 後端，仍有兩種情況會讓建置失敗：合併中沒有任何攝影機回應（`io.rtsp_connection_failed`，錯誤會指出該攝影機），以及合併中有回應的攝影機都不使用離線攝影機的編解碼器（`misconfig.option_out_of_range`）。
 
 ## Dataflow 後端的攝影機編解碼器
 
