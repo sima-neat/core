@@ -44,6 +44,7 @@
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
 #include "pipeline/NeatError.h"
+#include "pipeline/internal/RealtimeLinkOptions.h"
 #include "cli_utils.h"
 #include "support/backend_selection.h"
 #include "test_main.h"
@@ -58,11 +59,14 @@
 #include <atomic>
 #include <cerrno>
 #include <thread>
+#include <cstdint>
 #include <cstdlib>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -415,6 +419,50 @@ void merge_rows() {
   }
 }
 
+// A merge's total cap, as GStreamer's neatlatestbystreammux takes it: an explicit total wins, then
+// the environment's, then min(sum of the per-stream caps, 8). A total of 0 (the environment's 0) is
+// no total gate on GStreamer's mux, so the merge enforces only each stream's cap: per_stream x N.
+void total_rows() {
+  namespace pi = simaai::neat::pipeline_internal;
+  constexpr const char* kEnv = "SIMA_GRAPH_REALTIME_CREDIT_MAX_INFLIGHT_GLOBAL";
+  const char* saved = std::getenv(kEnv);
+  const std::string restore = saved ? saved : "";
+  GraphLinkOptions link;
+  link.policy = GraphLinkPolicy::RealtimeLatestByStream;
+  const auto same = [](const GraphLinkOptions& o) -> const GraphLinkOptions& { return o; };
+  const auto enforced = [&](const std::vector<GraphLinkOptions>& links) {
+    return pi::enforced_realtime_max_inflight_total(
+        pi::resolved_realtime_max_inflight_total(links, same),
+        pi::resolved_realtime_max_inflight_per_stream(links.front()), links.size());
+  };
+  ::unsetenv(kEnv);
+  require(enforced(std::vector<GraphLinkOptions>(2, link)) == 8U &&
+              enforced(std::vector<GraphLinkOptions>(8, link)) == 8U,
+          "total: the default is min(sum of per-stream caps, 8)");
+  ::setenv(kEnv, "0", 1);
+  require(pi::resolved_realtime_max_inflight_total(std::vector<GraphLinkOptions>(8, link), same) ==
+                  0 &&
+              enforced(std::vector<GraphLinkOptions>(2, link)) == 8U &&
+              enforced(std::vector<GraphLinkOptions>(8, link)) == 32U,
+          "total: the environment's 0 is no total gate (GStreamer's mux), per-stream x N");
+  ::setenv(kEnv, "3", 1);
+  require(enforced(std::vector<GraphLinkOptions>(8, link)) == 3U, "total: the environment's 3");
+  GraphLinkOptions explicit_total = link;
+  explicit_total.max_inflight_total = 5;
+  ::setenv(kEnv, "0", 1);
+  require(enforced({link, explicit_total}) == 5U, "total: an explicit total wins over the "
+                                                  "environment's 0");
+  require(pi::enforced_realtime_max_inflight_total(0, std::numeric_limits<int>::max(), 64U) ==
+              std::numeric_limits<std::uint32_t>::max(),
+          "total: per-stream x N saturates");
+  if (saved) {
+    ::setenv(kEnv, restore.c_str(), 1);
+  } else {
+    ::unsetenv(kEnv);
+  }
+  std::cout << "[OK] merge: total caps (explicit, environment, 0 = per-stream x N, default)\n";
+}
+
 void node_rows() {
   const std::string as_they_are = "and the backend hands on the decoder's NV12 frames as they are";
   RtspDecodedInputOptions convert = options();
@@ -714,6 +762,7 @@ int main(int argc, char** argv) {
   return sima_test::run_test("unit_dataflow_camera_plan_test", [&] {
     shape();
     merge_rows();
+    total_rows();
     node_rows();
     option_rows();
     accepted();

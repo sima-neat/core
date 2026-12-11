@@ -1009,10 +1009,8 @@ void plan_cameras(const DataflowGraphView& view, const Qualification& q, Dataflo
       merged.max_inflight_per_stream = static_cast<std::uint32_t>(merge.max_inflight_per_stream);
       // A total of 0 (the environment's) caps nothing, as on GStreamer's merge: every stream's own
       // cap is the bound.
-      merged.max_inflight_total =
-          merge.max_inflight_total > 0
-              ? static_cast<std::uint32_t>(merge.max_inflight_total)
-              : merged.max_inflight_per_stream * static_cast<std::uint32_t>(merge.chains.size());
+      merged.max_inflight_total = pipeline_internal::enforced_realtime_max_inflight_total(
+          merge.max_inflight_total, merge.max_inflight_per_stream, merge.chains.size());
       if (!merge.stages.empty()) {
         if (!plan_camera_route(view, merge.stages, merge.outputs.front(),
                                planned.chains.front().decoder_text, merged.model_route, why)) {

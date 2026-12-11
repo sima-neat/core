@@ -4,6 +4,8 @@
 #include "pipeline/internal/EnvUtil.h"
 
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <limits>
 
 namespace simaai::neat::pipeline_internal {
@@ -51,6 +53,21 @@ int resolved_realtime_max_inflight_total(const Branches& branches, OptionsOf opt
     return std::max(0, env_limit);
   }
   return default_realtime_max_inflight_total(total_capacity);
+}
+
+// The total a merge of `streams` streams enforces for a resolved `total`. GStreamer's
+// neatlatestbystreammux reads a max-inflight-total of 0 (the environment's 0) as no total gate:
+// its loan gate admits every frame, and each stream's own cap is the only bound. A merge that
+// needs a total states that as per_stream x streams (saturated).
+inline std::uint32_t enforced_realtime_max_inflight_total(int total, int per_stream,
+                                                          std::size_t streams) noexcept {
+  if (total > 0) {
+    return static_cast<std::uint32_t>(total);
+  }
+  const std::uint64_t all =
+      static_cast<std::uint64_t>(std::max(per_stream, 1)) * static_cast<std::uint64_t>(streams);
+  return static_cast<std::uint32_t>(
+      std::min<std::uint64_t>(all, std::numeric_limits<std::uint32_t>::max()));
 }
 
 } // namespace simaai::neat::pipeline_internal
