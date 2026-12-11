@@ -682,7 +682,7 @@ C++とPythonの両方で、これらのフィールドは`GraphLinkOptions`で�
 - `max_inflight_per_stream`（既定値 4）は、1 つのカメラについてデコーダーから結果までの間にあるフレーム数を制限します。`max_inflight_total` はすべてのカメラの合計を制限します。値はリンクに設定された最小値、未設定の場合は `SIMA_GRAPH_REALTIME_CREDIT_MAX_INFLIGHT_GLOBAL`、それもない場合は 8 とカメラごとの上限の合計のうち小さい方です。合計 0 は、GStreamer バックエンドと同様に合計の上限を設けません。
 - 失われたカメラは自身のストリームだけを終了し、ほかのカメラは処理を続けます。検出器の出力は、すべてのカメラが終了したときに閉じます。結果は `Closed` で、カメラが複数ある場合は `io.source_ended` です。
 - グラフのビルド時に到達できないカメラがあると、GStreamer バックエンドと同じエラーでビルドが失敗します。
-- アプリケーションの `Input` をカメラに加えることができます。フレームをカメラと同じサイズの NV12 として宣言し（`InputOptions::format` に `FormatTag::NV12` を設定し、`width` と `height` を指定）、カメラの後に、または `RealtimeLatestByStream` リンクで検出器に接続して、`Run::push` でフレームをプッシュします。そのフレームはカメラのフレームと順番に処理され、`max_inflight_per_stream` と `max_inflight_total` には数えられません。`close_input()` はその入力だけを終了します。検出器の出力は、すべてのカメラが終了し、入力が閉じられた時点で閉じます。
+- アプリケーションの `Input` をカメラに加えることができます。フレームをカメラと同じサイズの NV12 として宣言し（`InputOptions::format` に `FormatTag::NV12` を設定し、`width` と `height` を指定）、カメラの後に、または `RealtimeLatestByStream` リンクで検出器に接続して、`Run::push` でフレームをプッシュします。そのフレームはカメラのフレームと順番に処理され、`max_inflight_per_stream` と `max_inflight_total` には数えられません。プッシュしたフレームは順番を待ちません。前のフレームがまだ待っている間に新しいフレームをプッシュすると、GStreamer バックエンドと同様に新しいフレームが置き換えます。`close_input()` はその入力だけを終了します。検出器の出力は、すべてのカメラが終了し、入力が閉じられた時点で閉じます。
 
 GStreamer バックエンドとは次の 2 点が異なります。
 

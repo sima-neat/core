@@ -726,7 +726,10 @@ inline DataflowPushOutcome DataflowInputPort::publish(Bound& b, const DataflowPu
           if (!block) {
             return b.session.push(b.feed, std::move(loan), stamp, extent, df::Deadline{});
           }
-          if (lossy_block_) {
+          // A pushed Input of a camera merge (borrowed_): the merge keeps one waiting frame per
+          // stream, and a newer frame replaces it, as GStreamer's merge does. So the push applies
+          // the Feed's DropOldest link and never waits for the merge's turn (DECISIONS.md 121).
+          if (lossy_block_ || borrowed_) {
             return b.session.push(b.feed, std::move(loan), stamp, extent, room);
           }
           return b.session.push_waiting(b.feed, std::move(loan), stamp, extent, room);
