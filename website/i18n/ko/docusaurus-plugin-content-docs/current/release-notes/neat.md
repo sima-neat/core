@@ -25,7 +25,7 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 
 ### 로봇 정책 {#v070-vla}
 
-- 새로운 `genai::VisionLanguageActionModel`(`pyneat.VisionLanguageActionModel`)은 LLiMa로 컴파일한 Vision-Language-Action 로봇 정책을 실행합니다. 카메라 이미지, 로봇 상태, 지시문을 입력받아 액션 청크를 출력합니다. 이미지는 NumPy 배열과 EV74 텐서를 포함하여 제자리에서 읽습니다. `genai::graphs::VisionLanguageAction`은 정책을 `Graph`에 구성합니다. `GenAIModel`은 새로운 `GenAITask::VisionLanguageAction` 작업을 보고하지만 실행하지는 않으며, `GenAIServer`는 VLA 모델을 거부합니다. 모델 디렉터리에는 `vlm_config.json`, `whisper_config.json`, `vla_config.json` 중 정확히 하나가 있어야 합니다. 런타임 파일이 `sima_files/` 아래에 있는 ASR 빌드 트리도 이제 LLM 및 VLM 빌드 트리처럼 루트에서 로드됩니다. [로봇 정책 실행](/develop-apps/development-workflow/genai-model/direct-api#run-a-robot-policy)을 참조하십시오.
+- 새로운 `genai::VisionLanguageActionModel`(`pyneat.VisionLanguageActionModel`)은 LLiMa로 컴파일한 Vision-Language-Action 로봇 정책을 실행합니다. 카메라 이미지, 로봇 상태, 지시문을 입력받아 액션 청크를 출력합니다. 카메라 프레임은 EV74의 Preproc 커널이 준비합니다. EV74 메모리의 프레임은 제자리에서 읽고 그 밖의 프레임은 한 번 복사하며, 이 릴리스가 카메라를 EV74에서 준비할 수 없는 정책은 로드되지 않습니다. `ActionRequest::history`는 이전 요청 이후 로봇이 실행한 액션을 에피소드를 기억하는 정책에 전달합니다. [에피소드를 기억하는 정책](/develop-apps/development-workflow/genai-model/direct-api#policies-that-remember-the-episode)을 참조하십시오. `genai::graphs::VisionLanguageAction`은 정책을 `Graph`에 구성합니다. `GenAIModel`은 새로운 `GenAITask::VisionLanguageAction` 작업을 보고하지만 실행하지는 않으며, `GenAIServer`는 VLA 모델을 거부합니다. 모델 디렉터리에는 `vlm_config.json`, `whisper_config.json`, `vla_config.json` 중 정확히 하나가 있어야 합니다. 런타임 파일이 `sima_files/` 아래에 있는 ASR 빌드 트리도 이제 LLM 및 VLM 빌드 트리처럼 루트에서 로드됩니다. [로봇 정책 실행](/develop-apps/development-workflow/genai-model/direct-api#run-a-robot-policy)을 참조하십시오.
 
 ### 사용 중단 예정 {#v070-deprecations}
 

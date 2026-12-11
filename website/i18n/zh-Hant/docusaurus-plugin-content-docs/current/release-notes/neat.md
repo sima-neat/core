@@ -25,7 +25,7 @@ SiMa.ai Neat Library 的版本資訊。
 
 ### 機器人策略 {#v070-vla}
 
-- 新的 `genai::VisionLanguageActionModel`（`pyneat.VisionLanguageActionModel`）可執行由 LLiMa 編譯的視覺-語言-動作機器人策略：輸入攝影機影像、機器人狀態與指令，輸出一個動作區塊。影像會就地讀取，包括 NumPy 陣列與 EV74 張量。`genai::graphs::VisionLanguageAction` 可將策略組合到 `Graph` 中。`GenAIModel` 會回報新的 `GenAITask::VisionLanguageAction` 任務但不會執行它，`GenAIServer` 也會拒絕 VLA 模型。模型目錄必須恰好包含 `vlm_config.json`、`whisper_config.json` 或 `vla_config.json` 其中之一。執行階段檔案位於 `sima_files/` 下的 ASR 建置樹，現在也能像 LLM 與 VLM 建置樹一樣從根目錄載入。請參閱[執行機器人策略](/develop-apps/development-workflow/genai-model/direct-api#run-a-robot-policy)。
+- 新的 `genai::VisionLanguageActionModel`（`pyneat.VisionLanguageActionModel`）可執行由 LLiMa 編譯的視覺-語言-動作機器人策略：輸入攝影機影像、機器人狀態與指令，輸出一個動作區塊。攝影機影格由 EV74 上的 Preproc 核心準備：位於 EV74 記憶體的影格會就地讀取，其他影格會複製一次；若此版本無法在 EV74 上準備策略的攝影機，該策略不會載入。`ActionRequest::history` 會將機器人自上一個請求以來執行的動作，傳給會記住回合的策略；請參閱[會記住回合的策略](/develop-apps/development-workflow/genai-model/direct-api#policies-that-remember-the-episode)。`genai::graphs::VisionLanguageAction` 可將策略組合到 `Graph` 中。`GenAIModel` 會回報新的 `GenAITask::VisionLanguageAction` 任務但不會執行它，`GenAIServer` 也會拒絕 VLA 模型。模型目錄必須恰好包含 `vlm_config.json`、`whisper_config.json` 或 `vla_config.json` 其中之一。執行階段檔案位於 `sima_files/` 下的 ASR 建置樹，現在也能像 LLM 與 VLM 建置樹一樣從根目錄載入。請參閱[執行機器人策略](/develop-apps/development-workflow/genai-model/direct-api#run-a-robot-policy)。
 
 ### 棄用項目 {#v070-deprecations}
 
