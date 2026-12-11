@@ -1364,11 +1364,16 @@ jobs:
                 printf 'SIMA_RF_DETR_DECODER_TAR=%s\n' "${SIMA_RF_DETR_DECODER_TAR:-${RF_DETR_MPKS[1]}}"
               } >> "${GITHUB_ENV}"
             fi
-            # The CLIP NumPy and DLPack test is marked long and runs only in the weekly run.
-            if [[ "${{ inputs.run_long_tests }}" == "true" && -z "${SIMA_CLIP_IMAGE_ENCODER_TAR:-}" ]]; then
-              CLIP_MPK="$(python3 scripts/ci/prepare_model_browser_fixture.py \
-                --id clip_vit_b_16 --variant w16a16 --component image_encoder --output "${MODEL_DIR}")"
-              printf 'SIMA_CLIP_IMAGE_ENCODER_TAR=%s\n' "${CLIP_MPK}" >> "${GITHUB_ENV}"
+            # The CLIP interop tests run only in the weekly long suite.
+            if [[ "${{ inputs.run_long_tests }}" == "true" && ( -z "${SIMA_CLIP_IMAGE_ENCODER_TAR:-}" || -z "${SIMA_CLIP_TEXT_ENCODER_TAR:-}" ) ]]; then
+              CLIP_OUT="$(python3 scripts/ci/prepare_model_browser_fixture.py \
+                --id clip_vit_b_16 --variant w16a16 \
+                --component image_encoder --component text_encoder --output "${MODEL_DIR}")"
+              mapfile -t CLIP_MPKS <<< "${CLIP_OUT}"
+              {
+                printf 'SIMA_CLIP_IMAGE_ENCODER_TAR=%s\n' "${SIMA_CLIP_IMAGE_ENCODER_TAR:-${CLIP_MPKS[0]}}"
+                printf 'SIMA_CLIP_TEXT_ENCODER_TAR=%s\n' "${SIMA_CLIP_TEXT_ENCODER_TAR:-${CLIP_MPKS[1]}}"
+              } >> "${GITHUB_ENV}"
             fi
           fi
 

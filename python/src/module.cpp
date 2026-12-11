@@ -566,6 +566,13 @@ Tensor maybe_convert_chw_image_to_hwc(Tensor in, bool* converted) {
     throw std::runtime_error("byte-size overflow during CHW->HWC conversion");
   }
 
+  if (c == 1 && fmt == ImageSpec::PixelFormat::GRAY8 && sw == elem && sh == w * elem) {
+    in.layout = TensorLayout::HWC;
+    in.shape = {h_i64, w_i64, 1};
+    in.strides_bytes = {sh_i64, sw_i64, static_cast<int64_t>(elem)};
+    return in;
+  }
+
   simaai::neat::Mapping src = in.map_read();
   if (!src.data) {
     throw std::runtime_error("failed to map source tensor during CHW->HWC conversion");
@@ -961,8 +968,9 @@ Tensor tensor_from_dlpack_capsule(const nb::capsule& capsule, bool copy,
                                         memory);
 }
 
-std::optional<TensorLayout> infer_layout_from_object(const nb::object& obj,
-                                                     const std::optional<TensorLayout>& layout) {
+std::optional<TensorLayout>
+infer_layout_from_object(const nb::object& obj, const std::optional<TensorLayout>& layout,
+                         const std::optional<ImageSpec::PixelFormat>& image_format) {
   if (layout.has_value()) {
     return layout;
   }
@@ -989,15 +997,6 @@ std::optional<TensorLayout> infer_layout_from_object(const nb::object& obj,
     return TensorLayout::Unknown;
   }
 
-  bool prefer_chw = false;
-  const int has_device = PyObject_HasAttrString(obj.ptr(), "device");
-  if (has_device < 0) {
-    throw nb::python_error();
-  }
-  if (has_device > 0) {
-    prefer_chw = true;
-  }
-
   const int has_shape = PyObject_HasAttrString(obj.ptr(), "shape");
   if (has_shape < 0) {
     throw nb::python_error();
@@ -1005,54 +1004,17 @@ std::optional<TensorLayout> infer_layout_from_object(const nb::object& obj,
   if (has_shape > 0) {
     try {
       nb::object shape_obj = obj.attr("shape");
-      if (PyTuple_Check(shape_obj.ptr())) {
-        nb::tuple shape = nb::borrow<nb::tuple>(shape_obj);
-        if (shape.size() == 3) {
-          const int64_t c_first = nb::cast<int64_t>(shape[0]);
-          const int64_t c_last = nb::cast<int64_t>(shape[2]);
-          const bool first_channel_like = (c_first == 1 || c_first == 3 || c_first == 4);
-          const bool last_channel_like = (c_last == 1 || c_last == 3 || c_last == 4);
-
-          if (prefer_chw && first_channel_like && !last_channel_like) {
-            return TensorLayout::CHW;
-          }
-          if (last_channel_like && !first_channel_like) {
-            return TensorLayout::HWC;
-          }
-          if (first_channel_like && !last_channel_like) {
-            return TensorLayout::CHW;
-          }
-          if (first_channel_like && last_channel_like) {
-            return TensorLayout::Unknown;
-          }
-          if (!first_channel_like && !last_channel_like) {
-            return TensorLayout::Unknown;
-          }
+      if ((PyTuple_Check(shape_obj.ptr()) || PyList_Check(shape_obj.ptr())) &&
+          nb::len(shape_obj) == 3) {
+        const auto first = nb::cast<int64_t>(shape_obj[0]);
+        const auto last = nb::cast<int64_t>(shape_obj[2]);
+        const bool first_channel = first == 1 || first == 3 || first == 4;
+        const bool last_channel = last == 1 || last == 3 || last == 4;
+        // Leave [1, N, M] untagged so Core reads H=1, W=N, D=M as for Tensor::from_vector.
+        if (first_channel == last_channel || (first == 1 && !image_format)) {
+          return TensorLayout::Unknown;
         }
-      } else if (PyList_Check(shape_obj.ptr())) {
-        nb::list shape = nb::borrow<nb::list>(shape_obj);
-        if (shape.size() == 3) {
-          const int64_t c_first = nb::cast<int64_t>(shape[0]);
-          const int64_t c_last = nb::cast<int64_t>(shape[2]);
-          const bool first_channel_like = (c_first == 1 || c_first == 3 || c_first == 4);
-          const bool last_channel_like = (c_last == 1 || c_last == 3 || c_last == 4);
-
-          if (prefer_chw && first_channel_like && !last_channel_like) {
-            return TensorLayout::CHW;
-          }
-          if (last_channel_like && !first_channel_like) {
-            return TensorLayout::HWC;
-          }
-          if (first_channel_like && !last_channel_like) {
-            return TensorLayout::CHW;
-          }
-          if (first_channel_like && last_channel_like) {
-            return TensorLayout::Unknown;
-          }
-          if (!first_channel_like && !last_channel_like) {
-            return TensorLayout::Unknown;
-          }
-        }
+        return first_channel ? TensorLayout::CHW : TensorLayout::HWC;
       }
     } catch (...) {
       // Fall through to default behavior.
@@ -1130,11 +1092,11 @@ Tensor tensor_from_dlpack_like_object(const nb::object& input, bool copy,
   }
 
   nb::object capsule_obj = dlpack_capsule_from_object(source, copy);
-  return tensor_from_dlpack_capsule_obj(capsule_obj.ptr(), copy,
-                                        byte_format
-                                            ? std::optional<TensorLayout>(TensorLayout::Unknown)
-                                            : infer_layout_from_object(source, layout),
-                                        image_format, byte_format, memory);
+  return tensor_from_dlpack_capsule_obj(
+      capsule_obj.ptr(), copy,
+      byte_format ? std::optional<TensorLayout>(TensorLayout::Unknown)
+                  : infer_layout_from_object(source, layout, image_format),
+      image_format, byte_format, memory);
 }
 
 Tensor tensor_from_python_input(const nb::object& input, bool copy,
