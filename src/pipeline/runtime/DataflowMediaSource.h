@@ -342,8 +342,9 @@ dataflow_camera_attempt_bounds(const DataflowCameraConfig& camera,
 //      |                 | published --> Running (Recovered sent at once; GStreamer sends it at the
 //      |                                 first media buffer)
 //   close(): Pending or Planning --> Closed (an attempt in progress is woken through the eventfd
-//            and ends at once; a plan in progress finishes, its component kept for the owner to
-//            stop: run()); the other states stay
+//            and ends at once, except while it resolves the camera's host name: the runtime's
+//            lookup cannot be woken, and close() waits for the resolver; a plan in progress
+//            finishes, its component kept for the owner to stop: run()); the other states stay
 //
 // Events go through `on_event` (dataflow_camera_on_event): Reconnecting when the camera goes
 // pending (start), once; Disconnected at Exhausted; Recovered at Running. Pulls on the camera's
@@ -367,7 +368,8 @@ public:
   DataflowPendingCamera& operator=(const DataflowPendingCamera&) = delete;
 
   // Wakes the opener (request_close) and joins it. Idempotent; returns within one attempt's wake
-  // (an open ends at its eventfd at once) or a plan in progress.
+  // (an open ends at its eventfd at once, except during a host-name lookup, which close() waits
+  // for: the resolver's own timeout) or a plan in progress.
   void close() noexcept;
   // Only the wake: several pending cameras are woken together, then each close() joins.
   void request_close() noexcept;
