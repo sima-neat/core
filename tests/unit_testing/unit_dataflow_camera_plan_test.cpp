@@ -26,15 +26,18 @@
 //              (RtspDecodedInput with default options, no Queue behind its decoder) carried for 2
 //              and 8 cameras, with explicit caps too, an H.264 and an H.265 camera (each chain
 //              its own codec), and a merged camera with an Output of its own; refused before
-//              anything connects: 65 cameras, different per-stream caps, one stream id twice, a
-//              Queue other than KeepLatest behind a merged decoder, an encoded chain into a merge
+//              anything connects: an NV12 and an NV16 camera, 65 cameras, different per-stream
+//              caps, one stream id twice, a Queue other than KeepLatest behind a merged decoder, an
+//              encoded chain into a merge
 //   decoder    a build of libsima_neat with no video decoder on Dataflow refuses the camera's
 //              decoder, last, after everything else was checked
 //   model      (--model-package, SIMA_TEST_PREPROC_MODEL_PACKAGE or SIMA_YOLO_TAR: a YOLOv8
 //              package) the Model's stages behind the decoder are planned before anything
 //              connects: an NV12 model goes on to the decoder (also behind a merge of 2 and 8
 //              cameras, and of an H.264 and an H.265 camera), a BGR one is refused; a Queue
-//              between the Model's stages is refused
+//              between the Model's stages is refused; a Model that does not read NV16 behind a
+//              4:2:2 Motion JPEG camera (out_format = NV16) is misconfig.media_format, also behind
+//              a merge with such a camera
 #include "model/Model.h"
 #include "nodes/common/JpegParse.h"
 #include "nodes/common/Output.h"
@@ -72,6 +75,7 @@
 #include <iostream>
 #include <limits>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -359,6 +363,40 @@ void merge_rows() {
   constexpr const char* kSubjectByLabel = "";
   carried("merge: an H.264 and an H.265 camera into one Output", mixed_codecs(detector()),
           "SimaDecode", 2U);
+  {
+    // The cameras of one merge give frames of one format: an NV12 and an NV16 camera are refused
+    // before anything connects.
+    RtspDecodedInputOptions mjpeg422 = options();
+    mjpeg422.codec = RtspCodec::MJPEG;
+    mjpeg422.out_format = FormatTag::NV16;
+    const Graph into = detector();
+    Graph g;
+    g.connect(nodes::groups::RtspDecodedInput(options()), into);
+    g.connect(nodes::groups::RtspDecodedInput(mjpeg422), into);
+    const std::string row = "merge: an NV12 and an NV16 camera into one Output";
+    const std::size_t before = camera().connections();
+    std::string what;
+    std::string code;
+    try {
+      (void)g.build(RunOptions{});
+    } catch (const NeatError& e) {
+      what = e.what();
+      code = e.report().error_code;
+    }
+    require(code == error_codes::kPipelineShape, row + ": code " + code + ": " + what);
+    require_contains(what,
+                     "Graph::build: the merge of 2 cameras is not carried by the Dataflow backend: "
+                     "node ",
+                     row);
+    require_contains(what, " gives NV16 frames and node ", row);
+    require_contains(what,
+                     " NV12, and the cameras of one merge give frames of one format on this "
+                     "backend" +
+                         kHint,
+                     row);
+    require(camera().connections() == before, row + ": connected to the camera");
+    std::cout << "[OK] " << row << "\n";
+  }
   carried("merge: the default chain of 2 cameras into one Output", merged(2, detector()),
           "SimaDecode", 2U);
   carried("merge: the default chain of 8 cameras into one Output", merged(8, detector()),
@@ -778,9 +816,9 @@ Model::Options model_options(PreprocessColorFormat format) {
   return o;
 }
 
-Graph camera_into(const Model& model) {
+Graph camera_into(const Model& model, const RtspDecodedInputOptions& chain = options()) {
   Graph g;
-  g.add(nodes::groups::RtspDecodedInput(options()));
+  g.add(nodes::groups::RtspDecodedInput(chain));
   g.add(model.preprocess());
   g.add(model.inference());
   g.add(model.postprocess());
@@ -836,6 +874,53 @@ void model_rows(const std::string& archive) {
                    "model: a BGR YOLOv8 behind the camera");
   require(camera().connections() == before, "model: a BGR YOLOv8: connected to the camera");
   std::cout << "[OK] model: a BGR YOLOv8 behind the camera\n";
+  // DECISIONS.md 114 (c): a 4:2:2 Motion JPEG camera (out_format = NV16) in front of a Model that
+  // reads other frames (its input format unset, or NV12) fails the build with the two formats,
+  // before the camera connects.
+  RtspDecodedInputOptions mjpeg422 = options();
+  mjpeg422.codec = RtspCodec::MJPEG;
+  mjpeg422.out_format = FormatTag::NV16;
+  Model::Options unset_options = model_options(PreprocessColorFormat::NV12);
+  unset_options.preprocess.color_convert.input_format =
+      Model::Options{}.preprocess.color_convert.input_format;
+  const Model unset(archive, unset_options);
+  // An NV16 camera in a merge, in front of a Model, is refused as one NV16 camera in front of it.
+  const auto nv16_merge = [&] {
+    const Graph into = detector(&nv12);
+    Graph g;
+    g.connect(nodes::groups::RtspDecodedInput(options()), into);
+    g.connect(nodes::groups::RtspDecodedInput(mjpeg422), into);
+    return g;
+  };
+  for (const auto& [row, graph, expected] :
+       {std::tuple<const char*, std::function<Graph()>, const char*>{
+            "model: an NV16 camera, the Model's input format unset",
+            [&] { return camera_into(unset, mjpeg422); }, "RGB"},
+        {"model: an NV16 camera, an NV12 Model", [&] { return camera_into(nv12, mjpeg422); },
+         "NV12"},
+        {"model: an H.264 and an NV16 camera into an NV12 Model (a merge)", nv16_merge, "NV12"}}) {
+    const std::size_t connections = camera().connections();
+    std::string text;
+    std::string code;
+    try {
+      (void)graph().build(RunOptions{});
+    } catch (const NeatError& e) {
+      text = e.what();
+      code = e.report().error_code;
+    }
+    require(code == error_codes::kMediaFormat, std::string(row) + ": code " + code + ": " + text);
+    require_contains(text,
+                     "[misconfig.media_format] A pipeline stage received a media format it does "
+                     "not support.\n\nStage: ",
+                     row);
+    require_contains(text,
+                     std::string("\nExpected format: ") + expected +
+                         " (the Model's input format)\nReceived format: NV16 (out_format = NV16)",
+                     row);
+    require(text.find("Source:") == std::string::npos, std::string(row) + ": a Source line");
+    require(camera().connections() == connections, std::string(row) + ": connected to the camera");
+    std::cout << "[OK] " << row << "\n";
+  }
 }
 
 } // namespace

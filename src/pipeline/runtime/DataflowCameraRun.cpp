@@ -12,8 +12,6 @@
 #include "pipeline/runtime/DataflowMediaSource.h"
 #include "pipeline/runtime/DataflowModelRoute.h"
 
-#include <algorithm>
-#include <cctype>
 #include <chrono>
 #include <exception>
 #include <numeric>
@@ -63,44 +61,6 @@ void require(df::Status status, const char* where) {
   if (status) {
     fail(*status, where);
   }
-}
-
-// A Model behind a 4:2:2 Motion JPEG camera's NV16 frames (DECISIONS.md 114): one that reads
-// NV16 is not carried on this backend yet (its preprocessing reads one NV12 frame geometry), and
-// GStreamer runs it; one that reads another format refuses the frames, as GStreamer's run of it
-// yields no result, with the formats both sides state.
-// `model_route` and `options` are the route's (the camera's own, or its merge's).
-void refuse_nv16_model(const DataflowCameraConfig& camera,
-                       const std::vector<std::shared_ptr<Node>>& model_route,
-                       const GraphOptions& options, const char* where) {
-  pipeline_internal::DataflowNotCarried why;
-  const std::optional<pipeline_internal::sima::SimaPluginStaticManifest> manifest =
-      dataflow_model_manifest(model_route, options, &why);
-  if (!manifest) {
-    pipeline_internal::throw_dataflow_not_carried(where, why);
-  }
-  std::string format;
-  for (const pipeline_internal::sima::StageStaticSpec& stage : manifest->stages) {
-    if (stage.processcvu.graph_name == "preproc") {
-      format = stage.processcvu.input_img_type;
-      break;
-    }
-  }
-  std::transform(format.begin(), format.end(), format.begin(),
-                 [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
-  if (format == "NV16") {
-    pipeline_internal::throw_dataflow_not_carried(
-        where, {error_codes::kPipelineShape, "the Model behind node " + camera.decoder_text,
-                "it reads the camera's NV16 frames (a 4:2:2 Motion JPEG camera, out_format = "
-                "NV16)"});
-  }
-  throw_dataflow_camera_format(
-      camera, (format.empty() ? std::string("NV12") : format) + " (the Model's input format)",
-      "NV16 (out_format = NV16)",
-      {"Configure the connected stages to use a supported media format.",
-       "Add an explicit media-format conversion stage when the formats differ.",
-       "Set the Model's input format to NV16 (PreprocessColorFormat::NV16) for this camera's "
-       "frames."});
 }
 
 } // namespace
@@ -286,9 +246,6 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
                      : "Use out_format = NV12 for this 4:2:0 camera (RtspDecodedInputOptions::"
                        "out_format or SimaDecodeOptions::out_format)."});
     }
-    if (camera.yuv422 && !model_route.empty()) {
-      refuse_nv16_model(camera, model_route, route_options, where);
-    }
     // The decoder, as the stream's SPS (a JPEG stream: its header) states it and the chain's
     // options ask.
     decoders.push_back(decoder_options(camera, d));
@@ -316,14 +273,6 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
   run->frame = decoded_frame(frames);
   // The cameras of a merge give one frame: the first camera's, which the route is planned for.
   for (std::size_t k = 1; k < n; ++k) {
-    if (planned.chains[k].yuv422 != first.yuv422) {
-      pipeline_internal::throw_dataflow_not_carried(
-          where, {error_codes::kOptionOutOfRange, "the merge of " + std::to_string(n) + " cameras",
-                  "node " + planned.chains[k].decoder_text + " gives " +
-                      (planned.chains[k].yuv422 ? "NV16" : "NV12") + " frames and node " +
-                      first.decoder_text + " " + (first.yuv422 ? "NV16" : "NV12") +
-                      ", and the cameras of one merge give frames of one format on this backend"});
-    }
     if (!same_frame(decoded_frame(specs[k]), run->frame)) {
       pipeline_internal::throw_dataflow_not_carried(
           where, {error_codes::kOptionOutOfRange, "the merge of " + std::to_string(n) + " cameras",

@@ -36,6 +36,7 @@
 #endif
 
 #include <algorithm>
+#include <cctype>
 #include <cstdint>
 #include <functional>
 #include <set>
@@ -900,10 +901,15 @@ std::string text_of(const DataflowGraphView& view, std::size_t vertex) {
 
 // The Model's route behind a camera's decoder, or behind a merge: an Input of NV12 frames, the
 // stages, the Output (`output`), planned for the decoder's frames into `route`; false and `why`
-// when Dataflow does not carry it. `decoder_text` names the decoder in front.
+// when Dataflow does not carry it. `decoder_text` names the decoder in front. `nv16`: a camera in
+// front that gives NV16 frames (a 4:2:2 Motion JPEG camera, out_format = NV16), or null.
+// Throws, for `nv16`, the build's misconfig.media_format when the Model reads other frames (one
+// that reads NV16 is not carried yet: the route's planning refuses it), before the camera connects
+// (DECISIONS.md 114 (c); GStreamer runs it and gives no result).
 bool plan_camera_route(const DataflowGraphView& view, std::span<const std::size_t> stages,
                        std::size_t output, const std::string& decoder_text,
-                       std::vector<std::shared_ptr<Node>>& route, DataflowNotCarried* why) {
+                       const DataflowCameraConfig* nv16, std::vector<std::shared_ptr<Node>>& route,
+                       DataflowNotCarried* why) {
   InputOptions frames;
   frames.payload_type = PayloadType::Image;
   frames.format = FormatTag::NV12;
@@ -918,6 +924,29 @@ bool plan_camera_route(const DataflowGraphView& view, std::span<const std::size_
   if (!model) {
     return false;
   }
+  if (nv16) {
+    const std::optional<pipeline_internal::sima::SimaPluginStaticManifest> manifest =
+        dataflow_model_manifest(route, view.options, why);
+    if (!manifest) {
+      return false;
+    }
+    std::string format; // what the route's preproc stage reads (unset: the Model's default)
+    for (const pipeline_internal::sima::StageStaticSpec& stage : manifest->stages) {
+      if (stage.processcvu.graph_name == "preproc") {
+        format = stage.processcvu.input_img_type;
+        break;
+      }
+    }
+    std::transform(format.begin(), format.end(), format.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+    throw_dataflow_camera_format(
+        *nv16, (format.empty() ? std::string("NV12") : format) + " (the Model's input format)",
+        "NV16 (out_format = NV16)",
+        {"Configure the connected stages to use a supported media format.",
+         "Add an explicit media-format conversion stage when the formats differ.",
+         "Set the Model's input format to NV16 (PreprocessColorFormat::NV16) for this camera's "
+         "frames."});
+  }
   if (!model->planar_input) {
     *why = {nullptr, "the model behind node " + decoder_text,
             "its route's first stage does not read NV12 frames (" + model->text +
@@ -931,7 +960,7 @@ bool plan_camera_route(const DataflowGraphView& view, std::span<const std::size_
 // when Dataflow does not carry them. Everything that can be refused is refused here, before the
 // camera is connected: the chain's nodes and options, the Model's route for the decoder's NV12
 // frames (planned for frames of the size each one gives, the camera's size being known only once it
-// is connected), and the decoder itself.
+// is connected); the decoder itself last, in plan_cameras.
 std::optional<DataflowCameraConfig> plan_camera_chain(const DataflowGraphView& view,
                                                       const CameraChain& chain,
                                                       DataflowNotCarried* why) {
@@ -956,7 +985,7 @@ std::optional<DataflowCameraConfig> plan_camera_chain(const DataflowGraphView& v
   }
   if (!chain.stages.empty()) {
     if (!plan_camera_route(view, chain.stages, chain.stage_outputs.front(), camera->decoder_text,
-                           camera->model_route, why)) {
+                           camera->yuv422 ? &*camera : nullptr, camera->model_route, why)) {
       return std::nullopt;
     }
     camera->graph_options = view.options;
@@ -969,16 +998,12 @@ std::optional<DataflowCameraConfig> plan_camera_chain(const DataflowGraphView& v
             "frame: only OverflowPolicy::KeepLatest is carried there"};
     return std::nullopt;
   }
-  if (std::string fact = dataflow_camera_decoder_fact(); !fact.empty()) {
-    *why = {nullptr, "node " + camera->decoder_text, std::move(fact)};
-    return std::nullopt;
-  }
   return camera;
 }
 
 // A camera graph's components (DataflowCameraGraph.h), into `config.cameras`, one per Session:
 // each chain planned as plan_camera_chain plans it, and the Outputs each component feeds (indexes
-// into config.outputs). `why` set when Dataflow does not carry one of them.
+// into config.outputs), then the decoder. `why` set when Dataflow does not carry one of them.
 void plan_cameras(const DataflowGraphView& view, const Qualification& q, DataflowRunConfig& config,
                   DataflowNotCarried* why) {
   const auto output_index = [&q](std::size_t vertex) {
@@ -1014,12 +1039,29 @@ void plan_cameras(const DataflowGraphView& view, const Qualification& q, Dataflo
       // cap is the bound.
       merged.max_inflight_total = pipeline_internal::enforced_realtime_max_inflight_total(
           merge.max_inflight_total, merge.max_inflight_per_stream, merge.chains.size());
+      // A merge with an NV16 camera in front of a Model is refused as one NV16 camera in front of
+      // it (plan_camera_route); without a Model the cameras of one merge give frames of one
+      // format: the first camera's.
+      const DataflowCameraConfig& first = planned.chains.front();
+      const auto nv16 = std::find_if(planned.chains.begin(), planned.chains.end(),
+                                     [](const DataflowCameraConfig& c) { return c.yuv422; });
       if (!merge.stages.empty()) {
-        if (!plan_camera_route(view, merge.stages, merge.outputs.front(),
-                               planned.chains.front().decoder_text, merged.model_route, why)) {
+        if (!plan_camera_route(view, merge.stages, merge.outputs.front(), first.decoder_text,
+                               nv16 != planned.chains.end() ? &*nv16 : nullptr, merged.model_route,
+                               why)) {
           return;
         }
         merged.graph_options = view.options;
+      }
+      for (const DataflowCameraConfig& camera : planned.chains) {
+        if (camera.yuv422 != first.yuv422) {
+          *why = {nullptr, "the merge of " + std::to_string(planned.chains.size()) + " cameras",
+                  "node " + camera.decoder_text + " gives " + (camera.yuv422 ? "NV16" : "NV12") +
+                      " frames and node " + first.decoder_text + " " +
+                      (first.yuv422 ? "NV16" : "NV12") +
+                      ", and the cameras of one merge give frames of one format on this backend"};
+          return;
+        }
       }
       for (const std::size_t vertex : merge.outputs) {
         (merge.stages.empty() ? merged.frame_outputs : merged.route_outputs)
@@ -1029,6 +1071,11 @@ void plan_cameras(const DataflowGraphView& view, const Qualification& q, Dataflo
     }
     config.cameras.push_back(
         std::make_shared<const DataflowCameraComponentConfig>(std::move(planned)));
+  }
+  // The decoder last, after everything else was checked (merges included): the first camera's.
+  if (std::string fact = dataflow_camera_decoder_fact(); !fact.empty() && !config.cameras.empty()) {
+    *why = {nullptr, "node " + config.cameras.front()->chains.front().decoder_text,
+            std::move(fact)};
   }
 }
 
