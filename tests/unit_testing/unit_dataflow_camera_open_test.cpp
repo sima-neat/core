@@ -713,8 +713,8 @@ RUN_TEST(
         fails(h265 ? "no H.265" : "no Motion JPEG", config, error_codes::kMediaCaps,
               std::string("The RTSP server offers no ") + (h265 ? "H.265" : "Motion JPEG") +
                   " video stream.",
-              {std::string("Confirm that the RTSP mount serves ") + (h265 ? "H.265" : "Motion JPEG") +
-                   " video, not only audio or another codec.",
+              {std::string("Confirm that the RTSP mount serves ") +
+                   (h265 ? "H.265" : "Motion JPEG") + " video, not only audio or another codec.",
                "Verify the host, port, and mount path of the camera's stream."},
               "dataflow.media_caps");
       }
@@ -1071,8 +1071,8 @@ RUN_TEST(
         // A graph Run's message carries the code in front, as GStreamer's graph path decorates its
         // sources' close (RunCore::graph_pipeline_completed); a linear Run's does not.
         PullError graph_lost;
-        require(runtime::dataflow_camera_end(*end, 1280, 720, kH264, "Run::pull", true, graph_lost) ==
-                        PullStatus::Closed &&
+        require(runtime::dataflow_camera_end(*end, 1280, 720, kH264, "Run::pull", true,
+                                             graph_lost) == PullStatus::Closed &&
                     graph_lost.code == error_codes::kRtspConnectionFailed &&
                     graph_lost.source == end->label &&
                     graph_lost.message == "[io.rtsp_connection_failed] " + expected,
@@ -1566,16 +1566,16 @@ RUN_TEST(
           }
         }));
         const auto t0 = std::chrono::steady_clock::now();
-        Pending pending(
-            reconnecting_camera("rtsp://127.0.0.1:" + std::to_string(server.port()) + "/cam", 1,
-                                -1),
-            m::make_fault_error(m::Fault::Connect, simaai::dataflow::Phase::Prepare), t0);
+        Pending pending(reconnecting_camera(
+                            "rtsp://127.0.0.1:" + std::to_string(server.port()) + "/cam", 1, -1),
+                        m::make_fault_error(m::Fault::Connect, simaai::dataflow::Phase::Prepare),
+                        t0);
         const State state = pending.camera->wait(after_ms(10000));
         require(state == State::Running && pending.planned_width.load() == 1280U &&
                     server.connections() == 1U && seconds_since(t0) >= 2.4 &&
                     seconds_since(t0) < 6.0,
-                "parameter sets late: Running after " + std::to_string(seconds_since(t0)) +
-                    " s, " + std::to_string(server.connections()) + " connections, state " +
+                "parameter sets late: Running after " + std::to_string(seconds_since(t0)) + " s, " +
+                    std::to_string(server.connections()) + " connections, state " +
                     std::to_string(static_cast<int>(state)));
         pending.camera->close();
         std::cout << "[OK] parameter sets late: running " << seconds_since(t0) << " s\n";
@@ -1661,7 +1661,8 @@ RUN_TEST(
           require(pending.camera->wait(after_ms(5000)) == State::Failed,
                   "pending " + name + ": an H.264 answer fails it");
           const std::optional<PullError> failed = pending.camera->failure();
-          require(failed && failed->code == error_codes::kMediaCaps && failed->message == expected &&
+          require(failed && failed->code == error_codes::kMediaCaps &&
+                      failed->message == expected &&
                       expected.find("offers no " + name + " video") != std::string::npos,
                   "pending " + name + ": the build's error for its codec: " +
                       (failed ? failed->message : std::string()));

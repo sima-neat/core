@@ -219,9 +219,10 @@ std::vector<DataflowCameraComponent> start_dataflow_cameras(
       }
     }
   }
-  // A lone camera (its component's only input) that did not answer is pending (PLAN-K4); a camera of
-  // a merge (with other cameras or a pushed Input) that did not answer fails the build, its whole component with it (not carried yet); any
-  // other failure fails the build as today, the first in the graph's order.
+  // A lone camera (its component's only input) that did not answer is pending (PLAN-K4); a camera
+  // of a merge (with other cameras or a pushed Input) that did not answer fails the build, its
+  // whole component with it (not carried yet); any other failure fails the build as today, the
+  // first in the graph's order.
   std::vector<bool> pending(n, false);
   for (std::size_t k = 0; k < n; ++k) {
     if (thrown[k]) {
@@ -350,9 +351,9 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
     }
     if (const std::string size = dataflow_camera_size_check(camera, d.width, d.height);
         !size.empty()) {
-      pipeline_internal::error_util::throw_session_error(
-          error_codes::kMediaCaps, std::string(where) + ": " + size + ".", {},
-          kDataflowCameraSizeHint);
+      pipeline_internal::error_util::throw_session_error(error_codes::kMediaCaps,
+                                                         std::string(where) + ": " + size + ".", {},
+                                                         kDataflowCameraSizeHint);
     }
     if (camera.encoded) {
       // A chain that ends encoded is a component of its own: the qualifier never merges it.

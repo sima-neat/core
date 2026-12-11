@@ -1206,15 +1206,15 @@ private:
   // E0): the decoder's NV12 frame, or the route's tensors; the media row's presentation time as
   // pts_ns; the decoder's name as the stream. A message's latency is from its first packet's
   // arrival (Stamp::source_time) to the pull.
-  // Output `o`'s end answer (of its component `k`), from what its camera said (dataflow_camera_end): the server's end
-  // io.source_ended; a lost camera, or a pending one never come, Closed with
-  // io.rtsp_connection_failed and its source's label; a camera back at another size the
-  // mid-stream size error, as a size change within one session gives it; a stream that stopped
-  // being carried the invalid-stream error with its source's label; a pending camera that failed
-  // the error the build gives it today (DataflowPendingCamera::failure). An Output behind a merge
-  // that a pushed Input joins ends as GStreamer's: that Input makes the fused segment a pushed
-  // one, not a source's (nodes_are_source_like), whose completion carries no close detail, so its
-  // Output answers Closed runtime.pull "stream closed" whichever input ended last.
+  // Output `o`'s end answer (of its component `k`), from what its camera said
+  // (dataflow_camera_end): the server's end io.source_ended; a lost camera, or a pending one never
+  // come, Closed with io.rtsp_connection_failed and its source's label; a camera back at another
+  // size the mid-stream size error, as a size change within one session gives it; a stream that
+  // stopped being carried the invalid-stream error with its source's label; a pending camera that
+  // failed the error the build gives it today (DataflowPendingCamera::failure). An Output behind a
+  // merge that a pushed Input joins ends as GStreamer's: that Input makes the fused segment a
+  // pushed one, not a source's (nodes_are_source_like), whose completion carries no close detail,
+  // so its Output answers Closed runtime.pull "stream closed" whichever input ended last.
   PullStatus output_end(std::size_t k, std::size_t o, const std::string& where,
                         PullError& answer) const {
     if (pending_[k]) {
@@ -1230,13 +1230,14 @@ private:
       error_util::set_pull_error(&answer, error_codes::kRuntimePull, where + ": stream closed");
       return PullStatus::Closed;
     }
-    // The camera's codec (dataflow_camera_codec); a pending camera is never merged: its one chain's.
+    // The camera's codec (dataflow_camera_codec); a pending camera is never merged: its one
+    // chain's.
     const DataflowCameraConfig::Codec codec =
         camera ? dataflow_camera_codec(camera->cameras, chain, {})
                : config_.cameras[k]->chains.front().codec;
     return dataflow_camera_end(end_of(k, o, camera), camera ? camera->frame.width : 0U,
-                               camera ? camera->frame.height : 0U, codec, where,
-                               config_.graph_run, answer);
+                               camera ? camera->frame.height : 0U, codec, where, config_.graph_run,
+                               answer);
   }
 
   // Output `o`'s answer when its camera ended (output_end), and Run::running() as GStreamer's by

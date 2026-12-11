@@ -704,11 +704,11 @@ void throw_dataflow_camera_error(const DataflowCameraConfig& camera,
     // another payload type): GStreamer's code for it, misconfig.media_caps (rtspsrc finds no
     // stream for the configured codec; DECISIONS.md 114's rule, 116), in this backend's words.
     const std::string codec = codec_name(camera.codec);
-    throw_camera(camera, error_codes::kMediaCaps, "dataflow.media_caps",
-                 "The RTSP server offers no " + codec + " video stream.",
-                 {"Confirm that the RTSP mount serves " + codec +
-                      " video, not only audio or another codec.",
-                  "Verify the host, port, and mount path of the camera's stream."});
+    throw_camera(
+        camera, error_codes::kMediaCaps, "dataflow.media_caps",
+        "The RTSP server offers no " + codec + " video stream.",
+        {"Confirm that the RTSP mount serves " + codec + " video, not only audio or another codec.",
+         "Verify the host, port, and mount path of the camera's stream."});
   }
   switch (media::failure_of(error)) {
   case media::Failure::Credentials:
