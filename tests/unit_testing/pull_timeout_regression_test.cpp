@@ -18,16 +18,42 @@ namespace {
 
 struct WaitInterrupted {};
 
-[[noreturn]] void interrupt_wait() {
-  throw WaitInterrupted{};
+thread_local int checks = 0;
+
+void interrupt_once() {
+  if (++checks == 1)
+    throw WaitInterrupted{};
+}
+
+template <typename Notify, typename Wait>
+void require_prompt_wake(const char* name, Notify notify, Wait wait) {
+  using namespace std::chrono_literals;
+  using Clock = std::chrono::steady_clock;
+  checks = 0;
+  const simaai::neat::run_internal::WaitInterruptScope interrupt([] { ++checks; });
+  Clock::time_point notified;
+  std::jthread producer([&] {
+    std::this_thread::sleep_for(325ms);
+    notified = Clock::now();
+    notify();
+  });
+  wait();
+  const auto returned = Clock::now();
+  producer.join();
+  require(checks > 0, std::string(name) + " never checked for interrupts");
+  require(returned >= notified && returned - notified < 40ms,
+          std::string(name) + " did not wake on notification");
 }
 
 template <typename Call> void require_interrupted(const char* name, Call&& call) {
-  const simaai::neat::run_internal::WaitInterruptScope interrupt(interrupt_wait);
+  checks = 0;
+  const simaai::neat::run_internal::WaitInterruptScope interrupt(interrupt_once);
   const auto start = std::chrono::steady_clock::now();
   try {
     call();
   } catch (const WaitInterrupted&) {
+    simaai::neat::run_internal::check_wait_interrupt();
+    require(checks == 1, "another interrupt check ran during unwinding");
     require(std::chrono::steady_clock::now() - start < std::chrono::seconds(1),
             std::string(name) + " was interrupted late");
     return;
@@ -132,7 +158,30 @@ RUN_TEST("pull_timeout_regression_test", [] {
     require(sink.stats().pop_timeout_count == timeouts_before,
             "graph pull() split its wait without an interrupt check");
 
+    require_prompt_wake(
+        "graph pull()", [&] { (void)graph_run.push("image", TensorList{seed}); },
+        [&] { require(graph_run.pull("out", 2000).has_value(), "missed output"); });
     require_interrupted("graph pull()", [&] { (void)graph_run.pull("out"); });
+  }
+
+  {
+    auto core = std::make_shared<runtime::RunCore>();
+    core->pipeline.supports_push = true;
+    core->pipeline.tensor_input_opt_for_cv.emplace().options = input_opt;
+    core->opt.queue_depth = 1;
+    const auto sample = sample_from_tensors(TensorList{seed});
+    require_interrupted("multi-item push()",
+                        [&] { (void)core->push_samples(make_bundle_sample({sample, sample})); });
+    require(core->inputs_enqueued == 1 && core->pipeline.in_queue.size() == 1,
+            "an interrupted push must keep the first accepted input");
+    require_prompt_wake(
+        "push()",
+        [&] {
+          std::lock_guard lock(core->pipeline.in_mu);
+          core->pipeline.in_queue.pop_front();
+          core->pipeline.in_cv.notify_one();
+        },
+        [&] { require(core->push_samples(sample), "push failed after queue drained"); });
   }
 
   Graph delayed;
@@ -163,6 +212,9 @@ RUN_TEST("pull_timeout_regression_test", [] {
   // Graph::run() waits with a finite timeout; an interrupt must end that wait too.
   RunOptions interrupted_opt = delayed_opt;
   interrupted_opt.input_timeout_ms = 60000;
+  // Only a cached runner retries std::exception. A second attempt would miss the one-shot
+  // interrupt.
+  require(!delayed.run(TensorList{seed}, interrupted_opt).empty(), "failed to warm Graph::run()");
   require_interrupted("Graph::run()",
                       [&] { (void)delayed.run(TensorList{seed}, interrupted_opt); });
 

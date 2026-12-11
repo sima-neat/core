@@ -1553,24 +1553,28 @@ std::optional<RuntimeSinkQueueMsg> graph_pull_msg_impl(RunCore& core,
                                 : it->second->pop(queued, pop_timeout_ms);
   };
   bool popped = false;
-  if (!run_internal::wait_interrupt_active()) {
+  if (wait_ms == 0 || !run_internal::wait_interrupt_active()) {
     popped = pop(wait_ms);
   } else {
-    const auto deadline =
-        std::chrono::steady_clock::now() + std::chrono::milliseconds(std::max(0, wait_ms));
+    std::optional<std::chrono::steady_clock::time_point> deadline;
+    if (has_timeout)
+      deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(wait_ms);
     for (;;) {
       auto slice = run_internal::kWaitInterruptSlice;
-      if (has_timeout) {
+      if (deadline) {
         slice = std::clamp(std::chrono::ceil<std::chrono::milliseconds>(
-                               deadline - std::chrono::steady_clock::now()),
+                               *deadline - std::chrono::steady_clock::now()),
                            std::chrono::milliseconds::zero(), slice);
       }
-      // Read before the pop: an output queued ahead of the close must still be delivered.
-      const bool closed = it->second->closed();
       const int slice_ms = static_cast<int>(slice.count());
       popped = pop(slice_ms);
-      if (popped || closed || slice_ms == 0)
+      if (popped || slice_ms == 0)
         break;
+      if (it->second->closed()) {
+        // An output may have arrived between the timed-out pop and the close.
+        popped = pop(0);
+        break;
+      }
       run_internal::check_wait_interrupt();
     }
   }

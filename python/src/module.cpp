@@ -1514,10 +1514,12 @@ struct InterruptibleWait {
 // An InterruptibleWait for a run() call. A signal handler must not call run() on the object it
 // interrupted: Model.run() would deadlock on its lock, and Run.run() could swap outputs.
 struct InterruptibleRun : InterruptibleWait {
-  explicit InterruptibleRun(const void* object) {
+  InterruptibleRun(const void* object, const char* api) {
     if (std::find(active.begin(), active.end(), object) != active.end())
-      throw std::runtime_error("run(): a signal handler cannot call run() on the object whose "
-                               "run() it interrupted");
+      throw std::runtime_error(
+          std::string(api) +
+          "(): a signal handler cannot call run() on the object it interrupted. "
+          "Set a flag in the handler and call run() after the interrupted call returns.");
     active.push_back(object);
   }
   ~InterruptibleRun() {
@@ -1547,6 +1549,11 @@ NB_MODULE(_pyneat_core, m) {
 
   python_main_thread_id = nb::cast<unsigned long>(
       nb::module_::import_("threading").attr("main_thread")().attr("ident"));
+  auto os = nb::module_::import_("os");
+  if (nb::hasattr(os, "register_at_fork")) {
+    os.attr("register_at_fork")("after_in_child"_a = nb::cpp_function(
+                                    [] { python_main_thread_id = PyThread_get_thread_ident(); }));
+  }
   nb::register_exception_translator([](const std::exception_ptr& p, void*) {
     try {
       std::rethrow_exception(p);
@@ -3197,7 +3204,7 @@ NB_MODULE(_pyneat_core, m) {
               auto samples = sample_batch_from_python_input(input);
               simaai::neat::Sample out;
               {
-                InterruptibleRun wait(&run);
+                InterruptibleRun wait(&run, "Run.run");
                 out = run.run(samples, timeout_ms);
               }
               return nb::cast(std::move(out));
@@ -3205,7 +3212,7 @@ NB_MODULE(_pyneat_core, m) {
             auto tensors = tensor_batch_from_python_input(input, copy, layout, image_format);
             simaai::neat::TensorList out;
             {
-              InterruptibleRun wait(&run);
+              InterruptibleRun wait(&run, "Run.run");
               out = run.run(tensors, timeout_ms);
             }
             return nb::cast(std::move(out));
@@ -3522,7 +3529,7 @@ NB_MODULE(_pyneat_core, m) {
               auto samples = sample_batch_from_python_input(input);
               simaai::neat::Sample out;
               {
-                InterruptibleRun wait(&self);
+                InterruptibleRun wait(&self, "Graph.run");
                 out = self.run(samples, options);
               }
               return nb::cast(std::move(out));
@@ -3530,7 +3537,7 @@ NB_MODULE(_pyneat_core, m) {
             auto tensors = tensor_batch_from_python_input(input, copy, layout, image_format);
             simaai::neat::TensorList out;
             {
-              InterruptibleRun wait(&self);
+              InterruptibleRun wait(&self, "Graph.run");
               out = self.run(tensors, options);
             }
             return nb::cast(std::move(out));
@@ -5222,7 +5229,7 @@ NB_MODULE(_pyneat_core, m) {
               auto samples = sample_batch_from_python_input(input);
               simaai::neat::Sample out;
               {
-                InterruptibleRun wait(&runner);
+                InterruptibleRun wait(&runner, "ModelRunner.run");
                 out = runner.run(samples, timeout_ms);
               }
               return nb::cast(std::move(out));
@@ -5230,7 +5237,7 @@ NB_MODULE(_pyneat_core, m) {
             auto tensors = tensor_batch_from_python_input(input, copy, layout, image_format);
             simaai::neat::TensorList out;
             {
-              InterruptibleRun wait(&runner);
+              InterruptibleRun wait(&runner, "ModelRunner.run");
               out = runner.run(tensors, timeout_ms);
             }
             return nb::cast(std::move(out));
@@ -5752,7 +5759,7 @@ NB_MODULE(_pyneat_core, m) {
               auto samples = sample_batch_from_python_input(input);
               simaai::neat::Sample out;
               {
-                InterruptibleRun wait(&model);
+                InterruptibleRun wait(&model, "Model.run");
                 out = model.run(samples, timeout_ms);
               }
               return nb::cast(std::move(out));
@@ -5760,7 +5767,7 @@ NB_MODULE(_pyneat_core, m) {
             auto tensors = tensor_batch_from_python_input(input, copy, std::nullopt, std::nullopt);
             simaai::neat::TensorList out;
             {
-              InterruptibleRun wait(&model);
+              InterruptibleRun wait(&model, "Model.run");
               out = model.run(tensors, timeout_ms);
             }
             return nb::cast(std::move(out));

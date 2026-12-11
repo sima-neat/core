@@ -105,13 +105,14 @@ void clear_graph_output_loan_stall(runtime::RunCore& core, simaai::neat::graph::
   core.graph_loan_stalls.erase(node);
 }
 
-constexpr auto kPullWaitPollQuantum = run_internal::kWaitInterruptSlice;
+constexpr auto kPullWaitPollQuantum = std::chrono::milliseconds(50);
 constexpr auto kPullErrorSettleTimeout = std::chrono::milliseconds(250);
 
 PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
                                               simaai::neat::graph::NodeId node_id, int timeout_ms,
                                               std::string_view where, Sample& out, PullError* err) {
   const std::string label(where.empty() ? "Run::pull" : where);
+  auto loan_wait = std::chrono::milliseconds::zero();
   std::optional<std::chrono::steady_clock::time_point> deadline;
   if (timeout_ms > 0) {
     deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
@@ -194,18 +195,22 @@ PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
       pipeline_internal::error_util::set_pull_error(err, error_codes::kRuntimePull, message);
       return PullStatus::Timeout;
     }
+    auto delay = kPullWaitPollQuantum;
     if (deadline.has_value()) {
       const auto now = std::chrono::steady_clock::now();
       if (now >= *deadline) {
         pipeline_internal::error_util::set_pull_error(err, error_codes::kRuntimePull, message);
         return PullStatus::Timeout;
       }
-      const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(*deadline - now);
-      std::this_thread::sleep_for(std::min(kPullWaitPollQuantum, remaining));
-    } else {
-      std::this_thread::sleep_for(kPullWaitPollQuantum);
+      delay =
+          std::min(delay, std::chrono::duration_cast<std::chrono::milliseconds>(*deadline - now));
     }
-    run_internal::check_wait_interrupt();
+    std::this_thread::sleep_for(delay);
+    loan_wait += delay;
+    if (loan_wait >= run_internal::kWaitInterruptSlice) {
+      run_internal::check_wait_interrupt();
+      loan_wait = std::chrono::milliseconds::zero();
+    }
   }
 }
 
@@ -673,14 +678,15 @@ PullStatus runtime::RunCore::pull(int timeout_ms, Sample& out, PullError* err,
     deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
   }
 
+  const bool interruptible = run_internal::wait_interrupt_active();
+  auto interrupt_check_at = pull_started_at + run_internal::kWaitInterruptSlice;
   std::unique_lock<std::mutex> lock(st->pipeline.out_mu);
-  auto interrupt_check_at = std::chrono::steady_clock::now() + kPullWaitPollQuantum;
   const auto wait_for_output = [&](std::chrono::milliseconds slice) {
     st->pipeline.out_cv.wait_for(lock, slice);
-    if (std::chrono::steady_clock::now() < interrupt_check_at)
+    if (!interruptible || std::chrono::steady_clock::now() < interrupt_check_at)
       return;
     run_internal::check_wait_interrupt(lock);
-    interrupt_check_at = std::chrono::steady_clock::now() + kPullWaitPollQuantum;
+    interrupt_check_at = std::chrono::steady_clock::now() + run_internal::kWaitInterruptSlice;
   };
   if (timeout_ms < 0) {
     while (!wait_ready()) {

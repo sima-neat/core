@@ -30,7 +30,16 @@ _NAMED_PULLS = {
 _CASES = (
     *(f"linear:{name}" for name in _PULLS),
     *(f"connected:{name}" for name in (*_PULLS, *_NAMED_PULLS)),
+    "linear:worker_pull",
     "linear:push",
+    "linear:run_reentered",
+    "connected:graph_run",
+    "model:run",
+    "model:run_reentered",
+    "model:runner_pull",
+    "model:runner_push",
+    "model:runner_run",
+    "model:runner_run_reentered",
     "linear:run",
     "linear:run_close_in_handler",
     "linear:graph_run",
@@ -52,8 +61,9 @@ def _exercise(case: str) -> None:
 
   topology, call = case.split(":")
   graph_run = call.startswith("graph_run")
-  explicit_run = call in ("run", "run_close_in_handler")
-  array = np.zeros((24, 32, 3), dtype=np.uint8)
+  explicit_run = call in ("run", "run_close_in_handler", "run_reentered")
+  shape = (224, 224, 3) if topology == "model" else (24, 32, 3)
+  array = np.zeros(shape, dtype=np.uint8)
   tensor = pyneat.Tensor.from_numpy(
       array, copy=True, image_format=pyneat.PixelFormat.RGB, memory=pyneat.TensorMemory.CPU
   )
@@ -73,7 +83,20 @@ def _exercise(case: str) -> None:
   options.input_timeout_ms = 60000
 
   graph = pyneat.Graph("pull_interrupt")
-  if topology == "linear":
+  if topology == "model":
+    from test_real_model_fixtures import _env_path, _image_input_model
+
+    # Retained device buffers eventually block output without assuming a model's inference time.
+    os.environ["SIMA_OUTPUT_MEMORY_DEFAULT"] = "zerocopy"
+    model = _image_input_model(_env_path("SIMA_RESNET50_TAR"))
+    if call.startswith("runner_"):
+      options.output_memory = pyneat.OutputMemory.ZeroCopy
+      run = model.build([tensor], run_options=options)
+      call = call.removeprefix("runner_")
+    else:
+      run = model
+    assert len(run.run([tensor], timeout_ms=20000)) == 1
+  elif topology == "linear":
     graph.add(pyneat.nodes.input(input_options))
     if explicit_run or graph_run:
       graph.custom("identity drop-probability=1")
@@ -81,20 +104,31 @@ def _exercise(case: str) -> None:
   else:
     source = pyneat.Graph("input")
     source.add(pyneat.nodes.input("input", input_options))
+    if graph_run:
+      source.custom("identity drop-probability=1")
     sink = pyneat.Graph("output")
     sink.add(pyneat.nodes.output("output", pyneat.OutputOptions.every_frame(1)))
     graph.connect(source, sink)
 
   build_started = time.monotonic()
-  run = graph.build([tensor], options) if topology == "linear" else graph.build(options)
-  limit = 1.0
+  if topology != "model":
+    run = graph.build([tensor], options) if topology == "linear" else graph.build(options)
+  limit = 5.0 if topology == "model" else 1.0
   if graph_run:
     # Graph.run() builds and closes its own Run, which a signal cannot cut short.
     run.close()
     run = None
     limit += time.monotonic() - build_started
 
+  held = []
+  worker_outputs = []
+
   def block():
+    if call == "worker_pull":
+      time.sleep(_WATCHDOG_S)
+    if topology == "model" and call in ("run", "run_reentered"):
+      while True:
+        held.append(run.run([tensor]))
     if call == "push":
       while True:
         run.push([tensor])
@@ -114,9 +148,16 @@ def _exercise(case: str) -> None:
     if explicit_run:
       expected, message = RuntimeError, "status=Closed"
     limit = 5.0  # Includes closing the Run.
+  elif call == "worker_pull":
+    worker = threading.Thread(target=lambda: worker_outputs.append(run.pull(timeout_ms=5000)))
+    worker.start()
+  elif call == "run_reentered":
+    signal.signal(signal.SIGINT, lambda signum, frame: run.run([tensor]))
+    expected = RuntimeError
+    message = f"{type(run).__name__}.run()"
   elif call == "graph_run_reentered":
     signal.signal(signal.SIGINT, lambda signum, frame: graph.run([tensor], options))
-    expected, message = RuntimeError, "signal handler cannot call run()"
+    expected, message = RuntimeError, "Graph.run()"
   elif call == "graph_run_other_in_handler":
     other = pyneat.Graph("other")
     other.add(pyneat.nodes.input(input_options))
@@ -148,17 +189,30 @@ def _exercise(case: str) -> None:
   except expected as error:
     assert not closes_run or explicit_run, "closing during pull should return None"
     assert message in str(error), error
+    if call.endswith("_reentered"):
+      assert "signal handler cannot call run()" in str(error) and "Set a flag" in str(error)
   else:
     assert closes_run and not explicit_run and result is None, f"{call} returned {result!r}"
   elapsed = time.monotonic() - sent_at[0]
   sender.join()
   assert elapsed < limit, f"{call} ended {elapsed:.3f} s after SIGINT"
 
-  if run is not None and not closes_run:
+  if topology == "model":
+    held.clear()
+    if run is model:
+      assert len(model.run([tensor], timeout_ms=20000)) == 1
+    else:
+      run.close()
+  elif call == "worker_pull":
+    assert run.push([tensor])
+    worker.join()
+    assert len(worker_outputs) == 1 and worker_outputs[0] is not None
+    run.close()
+  elif run is not None and not closes_run:
     assert run.running(), run.last_error()
     if call == "push":
       assert run.pull(timeout_ms=5000) is not None
-    elif call != "run":
+    elif not explicit_run:
       pushed = run.push([tensor]) if topology == "linear" else run.push("input", [tensor])
       assert pushed and run.pull(timeout_ms=5000) is not None
     run.close()
