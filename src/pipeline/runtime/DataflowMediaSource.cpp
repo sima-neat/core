@@ -972,18 +972,6 @@ try_open_dataflow_camera(const DataflowCameraConfig& camera,
   return media::RtspSession::open(options, deadline, wake, answer_by);
 }
 
-media::RtspSession
-open_dataflow_camera(const DataflowCameraConfig& camera,
-                     std::chrono::steady_clock::time_point deadline, std::uint32_t stream,
-                     std::function<void(const media::RtspSource::Event&)> on_event) {
-  simaai::dataflow::Result<media::RtspSession> opened = try_open_dataflow_camera(
-      camera, deadline, stream, std::move(on_event), -1, simaai::dataflow::kNoDeadline);
-  if (const simaai::dataflow::Error* error = simaai::dataflow::failure(opened)) {
-    throw_dataflow_camera_error(camera, *error);
-  }
-  return std::get<media::RtspSession>(std::move(opened));
-}
-
 namespace {
 
 // Reconnect on: an interval and attempts allowed. Off (interval 0, or reconnect_attempts 0): one
@@ -1370,11 +1358,6 @@ std::int64_t dataflow_encoded_unit_duration(const media::StreamDescription& d,
   // h264parse's duration: gst_util_uint64_scale (GST_SECOND, fps_den, fps_num), rounded down.
   return fps_num == 0U ? otherwise
                        : static_cast<std::int64_t>(1'000'000'000ULL * fps_den / fps_num);
-}
-
-bool dataflow_camera_goes_pending(const DataflowCameraConfig& camera,
-                                  const simaai::dataflow::Error& error) {
-  return dataflow_camera_build_next(camera, error) == media::Next::Retry;
 }
 
 // ---- the pending camera (DataflowPendingCamera) ------------------------------------------------

@@ -280,26 +280,15 @@ inline constexpr std::chrono::seconds kDataflowCameraOpenBudget{20};
 // FailBuild, the camera answered with a definite refusal; Retry, it did not answer, or (explicit)
 // an answer develop's GStreamer retries, or with reconnect on (an interval and attempts allowed)
 // it answered and sent no parameter sets within the budget (DECISIONS.md 122; with reconnect off
-// that is the build's codec error). open_dataflow_camera throws on both; the camera graph's build
+// that is the build's codec error). The camera graph's build
 // (start_dataflow_cameras) turns Retry into the pending camera (DataflowPendingCamera), which with
-// reconnect off is lost at once.
+// reconnect off is lost at once (its Outputs Closed, io.rtsp_connection_failed), as GStreamer's
+// build returns with it lost; FailBuild fails it on both.
 simaai::dataflow::media::Next dataflow_camera_build_next(const DataflowCameraConfig& camera,
                                                          const simaai::dataflow::Error& error);
-// Whether `camera`, whose first attempt at the build failed with `error`, becomes a pending camera
-// (DataflowPendingCamera) instead of failing the build: the build retries the fault
-// (dataflow_camera_build_next: Retry). With reconnect off such a camera is lost at once (its
-// Outputs Closed, io.rtsp_connection_failed), as GStreamer's build returns with it lost; a fault
-// the build does not retry fails it on both.
-bool dataflow_camera_goes_pending(const DataflowCameraConfig& camera,
-                                  const simaai::dataflow::Error& error);
 
-simaai::dataflow::media::RtspSession open_dataflow_camera(
-    const DataflowCameraConfig& camera, std::chrono::steady_clock::time_point deadline,
-    std::uint32_t stream = 0,
-    std::function<void(const simaai::dataflow::media::RtspSource::Event&)> on_event = {});
-
-// One attempt to open `camera`'s session, as open_dataflow_camera opens it, without throwing: the
-// session or the media Error. `wake` (-1: none) ends the attempt with Fault::Stopped when it turns
+// One attempt to open `camera`'s session, without throwing: the session or the media Error (the
+// build's error for it: throw_dataflow_camera_error). `wake` (-1: none) ends the attempt with Fault::Stopped when it turns
 // readable; `answer_by` bounds the connection and the camera's answer to OPTIONS
 // (RtspSession::open).
 simaai::dataflow::Result<simaai::dataflow::media::RtspSession> try_open_dataflow_camera(

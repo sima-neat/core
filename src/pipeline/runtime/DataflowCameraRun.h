@@ -11,7 +11,7 @@
 //   media::RtspSource "camera" --units (Block)--> Fetch "output"   (a chain that ends encoded)
 //   media::RtspSource "camera" --units (Block)--> Fetch "output<k>" beside the decoder (a tap)
 //
-// The camera is connected at the build (open_dataflow_camera, DataflowMediaSource.h); the
+// The camera is connected at the build (try_open_dataflow_camera, DataflowMediaSource.h); the
 // decoder's options are the stream's (its SPS: the coded size, the crop, the level, whether it
 // reorders) and the chain's; the model route is planned again for the decoder's frames
 // (DataflowDecodedFrame). The Run pulls from the one Fetch; nothing is pushed.
@@ -107,10 +107,10 @@ struct DataflowCameraComponent {
 // start), then each component whose cameras answered planned and started in order
 // (plan_camera_component). Every opening thread is joined before this returns, whatever it
 // returns. A lone camera (its component's only one) whose attempt failed with a fault the build
-// retries (dataflow_camera_goes_pending) becomes pending; any other failed attempt, and every
+// retries (dataflow_camera_build_next: Retry) becomes pending; any other failed attempt, and every
 // failed attempt of a merged camera, fails the build: every session already opened is closed
 // (TEARDOWN) and the error of the first such camera, in the graph's order, is thrown as
-// open_dataflow_camera throws it. Throws as plan_camera_component throws for a component whose
+// throw_dataflow_camera_error throws it. Throws as plan_camera_component throws for a component whose
 // cameras answered. `streams` are the cameras' stream ids (a merged camera's is its link's stream
 // id, a lone camera's its decoder's name), `on_events` their sources' handlers
 // (dataflow_camera_on_event), one per camera in the components' order. One camera opens on the

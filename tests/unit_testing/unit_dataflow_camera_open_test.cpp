@@ -1,5 +1,5 @@
-// The camera's session opened at a Dataflow build (DataflowMediaSource.h, open_dataflow_camera),
-// against the runtime's scripted RTSP server (tests/support/rtsp_script_server.h of the runtime) on
+// A camera's session opened as a Dataflow build opens it (try_open_dataflow_camera), against
+// the runtime's scripted RTSP server (tests/support/rtsp_script_server.h of the runtime) on
 // 127.0.0.1: what the build throws for each way a camera cannot be opened, in the form GStreamer's
 // build gives the same failure (its code, title, Stage, Source and actions; this backend's
 // Diagnostic ID), with no credential in any text; a camera that opens, and a frame size the options
@@ -74,7 +74,7 @@
 //                frames' link for no Queue behind the decoder and a Queue of each policy
 //                (dataflow_camera_frames_policy, dataflow_camera_frames_depth)
 //   goes pending a camera that does not answer at the build is pending with reconnect on and a
-//                fault the build retries (dataflow_camera_goes_pending); reconnect off (interval
+//                fault the build retries (dataflow_camera_build_next: Retry); reconnect off (interval
 //                0 or attempts 0) fails the build without parameter sets; the attempt's bounds:
 //                reconnect on, the answer within 2 s and the 20 s budget; off, the 20 s budget
 //   server late  the pending camera (DataflowPendingCamera) behind a camera address that refuses,
@@ -237,6 +237,29 @@ std::chrono::steady_clock::time_point in(std::chrono::seconds s) {
   return std::chrono::steady_clock::now() + s;
 }
 
+// The camera's session as the build opens it (one attempt, try_open_dataflow_camera, no answer
+// bound), or the build's error for it (throw_dataflow_camera_error).
+simaai::dataflow::media::RtspSession
+open_camera(const runtime::DataflowCameraConfig& config,
+            std::chrono::steady_clock::time_point deadline, std::uint32_t stream = 0,
+            std::function<void(const simaai::dataflow::media::RtspSource::Event&)> on_event = {}) {
+  simaai::dataflow::Result<simaai::dataflow::media::RtspSession> opened =
+      runtime::try_open_dataflow_camera(config, deadline, stream, std::move(on_event), -1,
+                                        simaai::dataflow::kNoDeadline);
+  if (const simaai::dataflow::Error* error = simaai::dataflow::failure(opened)) {
+    runtime::throw_dataflow_camera_error(config, *error);
+  }
+  return std::get<simaai::dataflow::media::RtspSession>(std::move(opened));
+}
+
+// Whether a lone camera whose first attempt failed with `error` is pending after the build
+// (start_dataflow_cameras: the build's table says Retry).
+bool goes_pending(const runtime::DataflowCameraConfig& config,
+                  const simaai::dataflow::Error& error) {
+  return runtime::dataflow_camera_build_next(config, error) ==
+         simaai::dataflow::media::Next::Retry;
+}
+
 // The build's error for `config`'s camera, exactly as GStreamer's build renders it with this
 // backend's Diagnostic ID.
 void fails(const std::string& row, const runtime::DataflowCameraConfig& config,
@@ -245,7 +268,7 @@ void fails(const std::string& row, const runtime::DataflowCameraConfig& config,
   std::string what;
   std::string report;
   try {
-    (void)runtime::open_dataflow_camera(config, in(std::chrono::seconds(10)));
+    (void)open_camera(config, in(std::chrono::seconds(10)));
   } catch (const NeatError& e) {
     what = e.what();
     report = e.report().to_json();
@@ -402,7 +425,7 @@ Ended play_to_end(const runtime::DataflowCameraConfig& config,
   auto end = std::make_shared<runtime::DataflowCameraEnd>();
   end->label = "front-door";
   end->reconnect_interval_ms = config.reconnect_interval_ms;
-  m::RtspSession session = runtime::open_dataflow_camera(
+  m::RtspSession session = open_camera(
       config, in(std::chrono::seconds(10)), 0, runtime::dataflow_camera_on_event(events, end));
   const std::uint32_t bound = session.description().max_unit_bytes;
   rt::Net net;
@@ -724,7 +747,7 @@ RUN_TEST(
         t::ScriptServer server(handshake(kSdp));
         const runtime::DataflowCameraConfig config = camera(server.url("/cam"), 640, 360);
         std::optional<simaai::dataflow::media::RtspSession> session(
-            runtime::open_dataflow_camera(config, in(std::chrono::seconds(10))));
+            open_camera(config, in(std::chrono::seconds(10))));
         const auto d = session->description();
         require(d.width > 0 && d.height > 0 && d.coded_width >= d.width &&
                     d.coded_height >= d.height && d.max_unit_bytes > 0,
@@ -1025,7 +1048,7 @@ RUN_TEST(
         auto end = std::make_shared<runtime::DataflowCameraEnd>();
         end->label = runtime::dataflow_camera_source_label(plan, 0);
         m::RtspSession session =
-            runtime::open_dataflow_camera(camera(url, -1, -1, 0), in(std::chrono::seconds(10)), 0,
+            open_camera(camera(url, -1, -1, 0), in(std::chrono::seconds(10)), 0,
                                           runtime::dataflow_camera_on_event(events, end));
         const std::uint32_t bound = session.description().max_unit_bytes;
         rt::Net net;
@@ -1472,22 +1495,22 @@ RUN_TEST(
           return m::make_fault_error(f, simaai::dataflow::Phase::Prepare);
         };
         runtime::DataflowCameraConfig config = camera("rtsp://127.0.0.1:1/cam");
-        require(runtime::dataflow_camera_goes_pending(config, fault(m::Fault::Connect)) &&
-                    runtime::dataflow_camera_goes_pending(config, fault(m::Fault::Timeout)) &&
-                    !runtime::dataflow_camera_goes_pending(config, fault(m::Fault::NotFound)) &&
-                    !runtime::dataflow_camera_goes_pending(config, fault(m::Fault::Unauthorized)) &&
-                    !runtime::dataflow_camera_goes_pending(config, fault(m::Fault::NoMedia)),
+        require(goes_pending(config, fault(m::Fault::Connect)) &&
+                    goes_pending(config, fault(m::Fault::Timeout)) &&
+                    !goes_pending(config, fault(m::Fault::NotFound)) &&
+                    !goes_pending(config, fault(m::Fault::Unauthorized)) &&
+                    !goes_pending(config, fault(m::Fault::NoMedia)),
                 "goes pending: the default path");
         config.reconnect_explicit = true;
-        require(runtime::dataflow_camera_goes_pending(config, fault(m::Fault::NotFound)) &&
-                    !runtime::dataflow_camera_goes_pending(config, fault(m::Fault::Unauthorized)),
+        require(goes_pending(config, fault(m::Fault::NotFound)) &&
+                    !goes_pending(config, fault(m::Fault::Unauthorized)),
                 "goes pending: an explicit interval");
         const runtime::DataflowCameraConfig off = camera("rtsp://127.0.0.1:1/cam", -1, -1, 0);
         require(off.reconnect_interval_ms == 0U &&
-                    runtime::dataflow_camera_goes_pending(off, fault(m::Fault::Connect)) &&
-                    !runtime::dataflow_camera_goes_pending(off, fault(m::Fault::NotFound)) &&
-                    !runtime::dataflow_camera_goes_pending(off, fault(m::Fault::Unauthorized)) &&
-                    !runtime::dataflow_camera_goes_pending(off,
+                    goes_pending(off, fault(m::Fault::Connect)) &&
+                    !goes_pending(off, fault(m::Fault::NotFound)) &&
+                    !goes_pending(off, fault(m::Fault::Unauthorized)) &&
+                    !goes_pending(off,
                                                            fault(m::Fault::ParameterSetsUnread)),
                 "goes pending: reconnect off, as the default path; no parameter sets fail it");
         // Reconnect off is interval 0 or attempts 0 (DECISIONS.md 122): an interval with
@@ -1495,8 +1518,8 @@ RUN_TEST(
         const runtime::DataflowCameraConfig none_left =
             reconnecting_camera("rtsp://127.0.0.1:1/cam", 1, 0);
         require(none_left.reconnect_interval_ms == 1000U &&
-                    runtime::dataflow_camera_goes_pending(none_left, fault(m::Fault::Connect)) &&
-                    !runtime::dataflow_camera_goes_pending(none_left,
+                    goes_pending(none_left, fault(m::Fault::Connect)) &&
+                    !goes_pending(none_left,
                                                            fault(m::Fault::ParameterSetsUnread)),
                 "goes pending: interval 1 s, attempts 0 is reconnect off");
         const auto now = std::chrono::steady_clock::now();

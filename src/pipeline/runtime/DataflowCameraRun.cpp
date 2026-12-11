@@ -254,7 +254,7 @@ std::vector<DataflowCameraComponent> start_dataflow_cameras(
     }
     const DataflowCameraComponentConfig& component = *config.cameras[cameras[k].component];
     const bool lone = component.chains.size() == 1U && !component.merge;
-    if (lone && dataflow_camera_goes_pending(*cameras[k].config, *errors[k])) {
+    if (lone && dataflow_camera_build_next(*cameras[k].config, *errors[k]) == media::Next::Retry) {
       pending[k] = true;
       continue;
     }
