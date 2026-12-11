@@ -10,6 +10,7 @@
 #include "pipeline/NeatError.h"
 #include "pipeline/graph/internal/GraphBuildInternal.h"
 #include "pipeline/runtime/RunCore.h"
+#include "support/legacy_input_memory_policy.h"
 #include "test_main.h"
 #include "test_utils.h"
 
@@ -36,7 +37,7 @@ int built_queue_depth(RunPreset preset, int queue_depth) {
   InputOptions in;
   in.payload_type = PayloadType::Image;
   in.format = FormatTag::BGR;
-  in.memory_policy = InputMemoryPolicy::SystemMemory;
+  in.memory_policy = sima_test::legacy_input_policy::SystemMemory;
   Graph graph;
   graph.add(nodes::Input(in));
   graph.add(nodes::Output());
