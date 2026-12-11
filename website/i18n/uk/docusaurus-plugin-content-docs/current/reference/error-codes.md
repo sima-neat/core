@@ -56,6 +56,7 @@ Neat повідомляє про типізовані збої через `NeatE
 | `io.model_not_found` | `error_codes::kModelNotFound` | `pyneat.ERROR_MODEL_NOT_FOUND` |
 | `io.source_ended` | `error_codes::kSourceEnded` | `pyneat.ERROR_SOURCE_ENDED` |
 | `codec.invalid_h264_stream` | `error_codes::kInvalidH264Stream` | `pyneat.ERROR_INVALID_H264_STREAM` |
+| `codec.invalid_stream` | `error_codes::kInvalidStream` | `pyneat.ERROR_INVALID_STREAM` |
 | `codec.decode_failed` | `error_codes::kDecodeFailed` | `pyneat.ERROR_DECODE_FAILED` |
 | `codec.encode_failed` | `error_codes::kEncodeFailed` | `pyneat.ERROR_ENCODE_FAILED` |
 | `resource.memory_allocation_failed` | `error_codes::kMemoryAllocationFailed` | `pyneat.ERROR_MEMORY_ALLOCATION_FAILED` |
@@ -129,6 +130,7 @@ Neat повідомляє про типізовані збої через `NeatE
 | Код | Коли виникає | Що робити |
 | --- | --- | --- |
 | `codec.invalid_h264_stream` | Вхідні дані не містять жодного дійсного кадру H.264. | Надайте повний потік H.264 і перевірте налаштований кодек. |
+| `codec.invalid_stream` | Вхідні дані не містять дійсного потоку H.265 або Motion JPEG (немає придатних для читання наборів параметрів або кадрів). | Надайте повний потік налаштованого кодека й перевірте кодек. |
 | `codec.decode_failed` | Декодер не може декодувати прийнятий потік. | Перевірте кодек і переконайтеся, що закодовані вхідні дані повні й не пошкоджені. |
 | `codec.encode_failed` | Кодувальник не може закодувати надані кадри. | Перевірте формат вхідних даних, роздільну здатність і налаштування кодувальника. |
 

@@ -1336,3 +1336,15 @@ except pyneat.NeatError as error:
 若串流結束時未回報傳輸錯誤，且協商後的播放範圍包含結束時間（`npt-stop`），Core 會正常關閉串流。對於未告知結束時間的串流，包含錄影回放，Core 會依上述斷線規則處理。
 
 重新連線期間，輸出會保持開啟。呼叫 `run.poll_source_event()` 可取得 `Reconnecting`、`Recovered` 或最終的 `Disconnected` 狀態變更。每個事件都帶有來源圖名稱；佇列為空時會傳回 `None`。
+
+## Dataflow 後端的攝影機編解碼器
+
+`RtspDecodedInput` 在 `codec = RtspCodec::H264`、`RtspCodec::H265` 或 `RtspCodec::MJPEG` 時都可在 Dataflow 後端執行；在 `RtspEncodedInput` 之後接上相同編解碼器的 `SimaDecode` 也是如此。Motion JPEG 攝影機會將 4:2:0 串流解碼為 `NV12`，將 4:2:2 串流解碼為 `NV16`：4:2:2 攝影機請設定 `out_format = FormatTag::NV16`。另一種色度的串流，兩個後端都會在 `Graph::build` 時以 `misconfig.media_format` 拒絕。
+
+兩個後端的差異：
+
+| 情況 | GStreamer 後端 | Dataflow 後端 |
+|---|---|---|
+| 沒有參數集或沒有畫面的 H.265 攝影機 | 第一次 pull 時 `runtime.element_failed`，或 `Graph::build` 時 `misconfig.media_format` | `Graph::build` 時 `codec.invalid_stream` |
+| 輸入格式為 `NV16` 的 Model，由 4:2:2 Motion JPEG 攝影機提供畫面 | 可執行 | `Graph::build` 失敗：不支援，請使用 GStreamer 後端 |
+| 輸入格式未設定或為 `NV12` 的 Model，由 4:2:2 Motion JPEG 攝影機提供畫面 | 可執行但沒有結果 | `Graph::build` 時 `misconfig.media_format` |

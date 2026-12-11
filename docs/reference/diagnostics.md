@@ -52,6 +52,7 @@ Framework errors use stable code families:
 | `io.model_not_found` | Requested model archive does not exist | Correct the model path and confirm it is installed |
 | `io.source_ended` | Input source reached its normal end | Stop consuming it or provide more input |
 | `codec.invalid_h264_stream` | Input has no valid H.264 frames | Supply a complete H.264 stream or correct the codec |
+| `codec.invalid_stream` | Input has no valid H.265 or Motion JPEG stream | Supply a complete stream or correct the codec |
 | `codec.decode_failed` | Decoder failed after accepting the stream | Verify the codec and input integrity |
 | `codec.encode_failed` | Encoder could not encode the supplied frames | Verify input format, resolution, and encoder settings |
 | `resource.memory_allocation_failed` | A required memory allocation failed | Reduce workload memory use and free memory used by other applications or pipelines |

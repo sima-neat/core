@@ -61,6 +61,7 @@ The same values are available in both language APIs:
 | `io.model_not_found` | `error_codes::kModelNotFound` | `pyneat.ERROR_MODEL_NOT_FOUND` |
 | `io.source_ended` | `error_codes::kSourceEnded` | `pyneat.ERROR_SOURCE_ENDED` |
 | `codec.invalid_h264_stream` | `error_codes::kInvalidH264Stream` | `pyneat.ERROR_INVALID_H264_STREAM` |
+| `codec.invalid_stream` | `error_codes::kInvalidStream` | `pyneat.ERROR_INVALID_STREAM` |
 | `codec.decode_failed` | `error_codes::kDecodeFailed` | `pyneat.ERROR_DECODE_FAILED` |
 | `codec.encode_failed` | `error_codes::kEncodeFailed` | `pyneat.ERROR_ENCODE_FAILED` |
 | `resource.memory_allocation_failed` | `error_codes::kMemoryAllocationFailed` | `pyneat.ERROR_MEMORY_ALLOCATION_FAILED` |
@@ -135,6 +136,7 @@ same code and `GraphReport` can surface when the first input materializes the se
 | Code | When raised | What to do |
 | --- | --- | --- |
 | `codec.invalid_h264_stream` | The input contains no valid H.264 frames. | Supply a complete H.264 stream and confirm the configured codec. |
+| `codec.invalid_stream` | The input contains no valid H.265 or Motion JPEG stream (no readable parameter sets or pictures). | Supply a complete stream of the configured codec and confirm the codec. |
 | `codec.decode_failed` | A decoder cannot decode the accepted stream. | Confirm the codec and check that the encoded input is complete and uncorrupted. |
 | `codec.encode_failed` | An encoder cannot encode the supplied frames. | Verify the input format, resolution, and encoder settings. |
 

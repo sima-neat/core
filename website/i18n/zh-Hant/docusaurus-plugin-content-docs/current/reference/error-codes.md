@@ -56,6 +56,7 @@ Neat 透過 `NeatError` 和 `PullError` 呈現類型錯誤。 每次錯誤都會
 | `io.model_not_found` | `error_codes::kModelNotFound` | `pyneat.ERROR_MODEL_NOT_FOUND` |
 | `io.source_ended` | `error_codes::kSourceEnded` | `pyneat.ERROR_SOURCE_ENDED` |
 | `codec.invalid_h264_stream` | `error_codes::kInvalidH264Stream` | `pyneat.ERROR_INVALID_H264_STREAM` |
+| `codec.invalid_stream` | `error_codes::kInvalidStream` | `pyneat.ERROR_INVALID_STREAM` |
 | `codec.decode_failed` | `error_codes::kDecodeFailed` | `pyneat.ERROR_DECODE_FAILED` |
 | `codec.encode_failed` | `error_codes::kEncodeFailed` | `pyneat.ERROR_ENCODE_FAILED` |
 | `resource.memory_allocation_failed` | `error_codes::kMemoryAllocationFailed` | `pyneat.ERROR_MEMORY_ALLOCATION_FAILED` |
@@ -129,6 +130,7 @@ Neat 透過 `NeatError` 和 `PullError` 呈現類型錯誤。 每次錯誤都會
 | 程式碼 | 觸發時 | 處理方式 |
 | --- | --- | --- |
 | `codec.invalid_h264_stream` | 輸入內容不包含有效的 H.264 影格。| 請提供完整的 H.264 串流，並確認已設定的編解碼器。|
+| `codec.invalid_stream` | 輸入內容不包含有效的 H.265 或 Motion JPEG 串流（沒有可讀取的參數集或畫面）。| 請提供所設定編解碼器的完整串流，並確認編解碼器。|
 | `codec.decode_failed` | 解碼器無法解碼接收到的資料流。| 請確認使用的編碼器，並檢查編碼後的輸入資料是否完整且未損毀。|
 | `codec.encode_failed` | 編碼器無法編碼提供的影格。| 請檢查輸入格式、解析度和編碼器設定。|
 

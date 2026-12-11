@@ -51,6 +51,7 @@ sidebar_position: 9
 | `io.model_not_found` | 要求的模型封存檔不存在 | 請更正模型路徑，並確認已正確安裝 |
 | `io.source_ended` | 輸入來源已達到其正常結束點 | 停止處理或提供更多輸入 |
 | `codec.invalid_h264_stream` | 輸入內容沒有有效的 H.264 影格 | 請提供完整的 H.264 串流或更正編碼器 |
+| `codec.invalid_stream` | 輸入內容沒有有效的 H.265 或 Motion JPEG 串流 | 請提供完整的串流或更正編解碼器 |
 | `codec.decode_failed` | 解碼器在接收到資料流後失敗 | 請驗證編解碼器和輸入資料的完整性 |
 | `codec.encode_failed` | 編碼器無法編碼提供的影格 | 請檢查輸入格式、解析度和編碼器設定 |
 | `resource.memory_allocation_failed` | 必要的記憶體設定失敗 | 減少工作負載的記憶體使用量，並釋放其他應用程式或管線所使用的記憶體 |

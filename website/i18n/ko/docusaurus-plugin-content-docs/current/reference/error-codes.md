@@ -56,6 +56,7 @@ Neat는 `NeatError` 및 `PullError`를 통해 유형 오류를 표시합니다. 
 | `io.model_not_found` | `error_codes::kModelNotFound` | `pyneat.ERROR_MODEL_NOT_FOUND` |
 | `io.source_ended` | `error_codes::kSourceEnded` | `pyneat.ERROR_SOURCE_ENDED` |
 | `codec.invalid_h264_stream` | `error_codes::kInvalidH264Stream` | `pyneat.ERROR_INVALID_H264_STREAM` |
+| `codec.invalid_stream` | `error_codes::kInvalidStream` | `pyneat.ERROR_INVALID_STREAM` |
 | `codec.decode_failed` | `error_codes::kDecodeFailed` | `pyneat.ERROR_DECODE_FAILED` |
 | `codec.encode_failed` | `error_codes::kEncodeFailed` | `pyneat.ERROR_ENCODE_FAILED` |
 | `resource.memory_allocation_failed` | `error_codes::kMemoryAllocationFailed` | `pyneat.ERROR_MEMORY_ALLOCATION_FAILED` |
@@ -131,6 +132,7 @@ Neat는 `NeatError` 및 `PullError`를 통해 유형 오류를 표시합니다. 
 | 코드 | 발생 시점 | 해결 방법 |
 | --- | --- | --- |
 | `codec.invalid_h264_stream` | 입력에 유효한 H.264 프레임이 없습니다. | 완전한 H.264 스트림을 제공하고 구성된 코덱을 확인하십시오. |
+| `codec.invalid_stream` | 입력에 유효한 H.265 또는 Motion JPEG 스트림이 없습니다(읽을 수 있는 매개변수 세트나 픽처가 없음). | 구성된 코덱의 완전한 스트림을 제공하고 코덱을 확인하십시오. |
 | `codec.decode_failed` | 디코더가 수신된 스트림을 디코딩할 수 없습니다. | 코덱을 확인하고 인코딩된 입력이 완전하고 손상되지 않았는지 확인하십시오. |
 | `codec.encode_failed` | 인코더가 제공된 프레임을 인코딩할 수 없습니다. | 입력 형식, 해상도 및 인코더 설정을 확인하십시오. |
 

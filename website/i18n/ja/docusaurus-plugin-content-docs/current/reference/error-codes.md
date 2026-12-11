@@ -56,6 +56,7 @@ Neatは、`NeatError`と`PullError`を通じて、型エラーなどの問題を
 | `io.model_not_found` | `error_codes::kModelNotFound` | `pyneat.ERROR_MODEL_NOT_FOUND` |
 | `io.source_ended` | `error_codes::kSourceEnded` | `pyneat.ERROR_SOURCE_ENDED` |
 | `codec.invalid_h264_stream` | `error_codes::kInvalidH264Stream` | `pyneat.ERROR_INVALID_H264_STREAM` |
+| `codec.invalid_stream` | `error_codes::kInvalidStream` | `pyneat.ERROR_INVALID_STREAM` |
 | `codec.decode_failed` | `error_codes::kDecodeFailed` | `pyneat.ERROR_DECODE_FAILED` |
 | `codec.encode_failed` | `error_codes::kEncodeFailed` | `pyneat.ERROR_ENCODE_FAILED` |
 | `resource.memory_allocation_failed` | `error_codes::kMemoryAllocationFailed` | `pyneat.ERROR_MEMORY_ALLOCATION_FAILED` |
@@ -129,6 +130,7 @@ Neatは、`NeatError`と`PullError`を通じて、型エラーなどの問題を
 | コード | 発生時 | 対処法 |
 | --- | --- | --- |
 | `codec.invalid_h264_stream` | 入力に有効なH.264フレームが含まれていません。| 完全なH.264ストリームを供給し、設定されているコーデックを確認してください。|
+| `codec.invalid_stream` | 入力に有効なH.265またはMotion JPEGストリームが含まれていません（読み取り可能なパラメーターセットまたはピクチャがありません）。| 設定されたコーデックの完全なストリームを供給し、コーデックを確認してください。|
 | `codec.decode_failed` | デコーダーが受信したストリームをデコードできません。| コーデックを確認し、エンコードされた入力が完全で破損していないことを確認してください。|
 | `codec.encode_failed` | エンコーダーが入力されたフレームをエンコードできません。| 入力形式、解像度、およびエンコーダー設定を確認してください。|
 
