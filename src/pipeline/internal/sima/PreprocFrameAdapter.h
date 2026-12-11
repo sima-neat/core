@@ -5,8 +5,10 @@
 #include "pipeline/internal/sima/CanonicalKernelLowering.h"
 #include <gst/video/video.h>
 #include <gstsimaaitensorbuffer_meta.h>
+#include <array>
 #include <atomic>
 #include <mutex>
+#include <optional>
 #include <string_view>
 #include <simaai/scheduler/client/frame_adapter.h>
 namespace simaai::neat::pipeline_internal::sima::kernel_lowering {
@@ -40,18 +42,20 @@ public:
   // metadata and no video meta: the same input_specs, static_parameters, parameters and
   // prepare_publication), checked, with the facts published with every frame of it. `row_stride`
   // is the frame's row pitch in bytes: of the one plane of a packed format, or of both planes of
-  // an NV12 frame whose chroma plane follows its luma plane at once (the frame as one buffer of
-  // row_stride x height x 3 / 2 bytes). Cold; opens no session and retains no frame or adapter
-  // state.
+  // an NV12 or NV16 frame held as one buffer. `planes`, for such a frame, are where its luma and
+  // chroma planes begin in that buffer (a decoder's layout, as its video meta states it); unset:
+  // the chroma plane follows the luma plane at once. Cold; opens no session and retains no frame
+  // or adapter state.
   struct FixedFrame {
     std::vector<rt::TensorSpec> inputs, outputs;
     std::vector<rt::Parameter> parameters;
     rt::KernelExecutable executable;
     simaai::gst::TensorBufferPreprocessFactsOwner facts;
   };
-  static rt::Result<FixedFrame> checked_fixed_frame(std::shared_ptr<const CheckedPolicy>,
-                                                    std::size_t width, std::size_t height,
-                                                    std::size_t row_stride);
+  static rt::Result<FixedFrame>
+  checked_fixed_frame(std::shared_ptr<const CheckedPolicy>, std::size_t width, std::size_t height,
+                      std::size_t row_stride,
+                      std::optional<std::array<std::size_t, 2>> planes = std::nullopt);
   // The capacity envelope of the checked policy: the largest frame the stage takes (width,
   // height), which input_specs holds every frame against.
   static std::pair<std::size_t, std::size_t> checked_envelope(const CheckedPolicy&);

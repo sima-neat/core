@@ -776,6 +776,131 @@ void decoder_storage_geometry() {
   std::cout << "Decoder explicit pitch, storage rows and visible NV12 geometry PASS\n";
 }
 
+// A camera decoder's NV12 or NV16 frame as the Dataflow backend asks the stage for it
+// (checked_fixed_frame at the decoder's pitch and plane offsets) is the request GStreamer's bind
+// makes for the same frame from its video meta: the same checked kernel (input tensors with their
+// strides and the frame's span, outputs, parameters), the same plane extents, the planes read at
+// the same offsets. The decoder's layout (DecodeOp::FrameSpec): the pitch a multiple of 256, the
+// chroma plane behind the coded rows rounded up to 64 (720 -> 768, 1080 -> 1088, 560 -> 576).
+void decoder_fixed_frame_request() {
+  struct Size {
+    std::size_t width, height, pitch, storage_rows;
+  };
+  for (const char* format : {"NV12", "NV16"}) {
+    const bool nv16 = std::string_view(format) == "NV16";
+    for (const auto& size :
+         {Size{1280, 720, 1280, 768}, Size{1920, 1080, 2048, 1088}, Size{1000, 560, 1024, 576}}) {
+      const std::string row = std::string(format) + " " + std::to_string(size.width) + "x" +
+                              std::to_string(size.height);
+      const std::size_t uv_offset = size.pitch * size.storage_rows;
+      const std::size_t chroma_rows = nv16 ? size.height : size.height / 2;
+      const std::size_t bytes =
+          uv_offset + size.pitch * (nv16 ? size.storage_rows : size.storage_rows / 2);
+      auto cfg = config();
+      cfg->input_img_type = format;
+      auto input_descriptor = cfg->input_tensors[0].descriptor();
+      input_descriptor.shape.sizes[0] = 1088;
+      input_descriptor.shape.sizes[1] = 1920;
+      input_descriptor.layout.strided.strides_bytes[0] = 1920 * 3;
+      cfg->input_tensors[0] = cfg->input_tensors[0].with_geometry(input_descriptor);
+      // GStreamer: bind of the decoder's buffer, its planes stated by the video meta.
+      probe::Options options;
+      options.capture = preproc_capture();
+      auto stage = take(PreprocProbe::create(cfg, options));
+      std::unique_ptr<GstStructure, decltype(&gst_structure_free)> published(
+          gst_structure_new_empty("test"), gst_structure_free);
+      std::unique_ptr<GstBuffer, decltype(&gst_buffer_unref)> input(
+          gst_buffer_new_allocate(nullptr, bytes, nullptr), gst_buffer_unref);
+      gsize offsets[GST_VIDEO_MAX_PLANES]{0, uv_offset};
+      gint strides[GST_VIDEO_MAX_PLANES]{gint(size.pitch), gint(size.pitch)};
+      require(gst_buffer_add_video_meta_full(input.get(), GST_VIDEO_FRAME_FLAG_NONE,
+                                             nv16 ? GST_VIDEO_FORMAT_NV16 : GST_VIDEO_FORMAT_NV12,
+                                             guint(size.width), guint(size.height), 2, offsets,
+                                             strides),
+              "decoder video metadata allocation failed");
+      struct WholeBuffer final : Storage {
+        std::shared_ptr<Owner> owner;
+        rt::Result<probe::Buffer> resolve(GstBuffer*, GstMemory*, std::size_t offset,
+                                          std::size_t length, probe::Access) const override {
+          return probe::Buffer{owner, offset, length};
+        }
+      } storage;
+      storage.owner = std::make_shared<Owner>(bytes, 0x100000);
+      probe::Binding bound;
+      okay(stage->bind(input.get(), storage, bound, published.get()));
+      // Dataflow: the fixed frame at the decoder's pitch and plane offsets.
+      const auto policy = take(PreprocProbe::check_policy(cfg));
+      const auto fixed = take(lower::PreprocFrameAdapter::checked_fixed_frame(
+          policy, size.width, size.height, size.pitch, std::array<std::size_t, 2>{0, uv_offset}));
+      require(bound.inputs.size() == 2 && fixed.inputs.size() == 2,
+              (row + ": two planes on both paths").c_str());
+      // The packet each path gives the EV74 for the same buffers (the planes of one buffer at
+      // their offsets, the same output): byte for byte the same request.
+      const auto out_bytes = bound.operation->output_requirements(0).storage_bytes;
+      const auto output = std::make_shared<Owner>(out_bytes, 0x40000000);
+      bound.outputs.push_back({output, 0, out_bytes});
+      okay(stage->session()
+               .executor(0)
+               ->submit(*bound.operation, bound.inputs, bound.outputs)
+               .wait());
+      probe::Options fixed_options;
+      fixed_options.capture = preproc_capture();
+      probe::OperationProbe fixed_run;
+      okay(fixed_run.prepare(fixed.executable, fixed_options));
+      const std::vector<probe::Buffer> planes{
+          {storage.owner, 0, fixed_run.operation(0).input_requirements(0).storage_bytes},
+          {storage.owner, uv_offset, fixed_run.operation(0).input_requirements(1).storage_bytes}};
+      const std::vector<probe::Buffer> outputs{{output, 0, out_bytes}};
+      okay(fixed_run.submit(fixed_run.operation(0), planes, outputs).wait());
+      require(!options.capture->packet.empty() &&
+                  fixed_options.capture->packet.payload == options.capture->packet.payload &&
+                  fixed_options.capture->packet.abi == options.capture->packet.abi,
+              (row + ": the fixed frame's EV74 packet is not bind's").c_str());
+      for (std::size_t plane = 0; plane < 2; ++plane)
+        require(fixed_run.operation(0).input_requirements(plane) ==
+                    bound.operation->input_requirements(plane),
+                (row + ": plane extents differ").c_str());
+      const std::size_t at[2] = {0, uv_offset};
+      const std::size_t rows[2] = {size.height, chroma_rows};
+      for (std::size_t plane = 0; plane < 2; ++plane) {
+        const auto& spec = fixed.inputs[plane];
+        const auto* strided = std::get_if<rt::Strided>(&spec.layout);
+        require(spec.shape ==
+                        std::vector<std::int64_t>{1, std::int64_t(rows[plane]),
+                                                  std::int64_t(plane ? size.width / 2 : size.width),
+                                                  plane ? 2 : 1} &&
+                    strided &&
+                    strided->strides_bytes[0] ==
+                        std::int64_t(uv_offset + size.pitch * chroma_rows) &&
+                    strided->strides_bytes[1] == std::int64_t(size.pitch),
+                (row + ": plane geometry (rows, pitch, frame span)").c_str());
+        require(bound.inputs[plane].offset_bytes == at[plane] &&
+                    bound.inputs[plane].length_bytes ==
+                        bound.operation->input_requirements(plane).storage_bytes,
+                (row + ": bind read a plane elsewhere").c_str());
+      }
+      bool named = false;
+      for (const auto& parameter : fixed.parameters) {
+        const auto* scalar = std::get_if<rt::ParameterScalar>(&parameter.value.value);
+        const auto* text = scalar ? std::get_if<std::string>(&scalar->value) : nullptr;
+        if (parameter.name == "input_format")
+          named = text && *text == (nv16 ? "nv16" : "nv12");
+      }
+      require(named, (row + ": input_format parameter").c_str());
+      std::cout << "[OK] decoder fixed frame request equals bind's: " << row << "\n";
+    }
+  }
+  // A layout the fixed frame cannot describe (the chroma plane inside the luma rows) is refused.
+  auto cfg = config();
+  cfg->input_img_type = "NV16";
+  const auto policy = take(PreprocProbe::check_policy(cfg));
+  const auto overlap = lower::PreprocFrameAdapter::checked_fixed_frame(
+      policy, 8, 8, 16, std::array<std::size_t, 2>{0, 16 * 4});
+  const auto* error = std::get_if<rt::Error>(&overlap);
+  require(error && error->field == "input.planes", "an overlapping chroma plane was admitted");
+  std::cout << "Decoder NV12/NV16 fixed frame request equals bind's PASS\n";
+}
+
 void checked_plane_resolver() {
   using Preproc = PreprocProbe;
   struct Format {
@@ -1903,6 +2028,7 @@ int main(int argc, char** argv) {
     typed_format_mapping();
     checked_plane_resolver();
     decoder_storage_geometry();
+    decoder_fixed_frame_request();
     dynamic_preparation_cache();
     maximum_roi_admission();
     publication_ownership_and_replacement();

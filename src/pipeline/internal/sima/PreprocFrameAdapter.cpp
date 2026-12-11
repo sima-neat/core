@@ -762,35 +762,45 @@ PreprocFrameAdapter::instantiate(std::shared_ptr<const CheckedPolicy> policy) {
   return result;
 }
 
-rt::Result<PreprocFrameAdapter::FixedFrame>
-PreprocFrameAdapter::checked_fixed_frame(std::shared_ptr<const CheckedPolicy> policy,
-                                         std::size_t width, std::size_t height,
-                                         std::size_t row_stride) {
+rt::Result<PreprocFrameAdapter::FixedFrame> PreprocFrameAdapter::checked_fixed_frame(
+    std::shared_ptr<const CheckedPolicy> policy, std::size_t width, std::size_t height,
+    std::size_t row_stride, std::optional<std::array<std::size_t, 2>> planes_at) {
   if (!policy || !policy->initial_executable)
     return invalid("preproc.policy", "checked immutable image policy is required");
   PreprocFrameAdapter adapter(std::move(policy));
   const auto& checked = *adapter.policy_;
-  const bool nv12 = checked.envelope.format == GST_VIDEO_FORMAT_NV12;
-  if ((planes(checked.envelope.format) != 1 && !nv12) || checked.image_publication ||
+  // NV12 and NV16: two planes, the chroma plane of half the rows (NV12) or of all of them (NV16).
+  const bool semi_planar = checked.envelope.format == GST_VIDEO_FORMAT_NV12 ||
+                           checked.envelope.format == GST_VIDEO_FORMAT_NV16;
+  if ((planes(checked.envelope.format) != 1 && !semi_planar) || checked.image_publication ||
       checked.prepared->image_transform)
-    return invalid("input.format",
-                   "a fixed frame request is one packed plane, or an NV12 frame, into one tensor");
+    return invalid("input.format", "a fixed frame request is one packed plane, or an NV12 or NV16 "
+                                   "frame, into one tensor");
   if (std::size_t(checked.prepared->batch_size) != checked.initial_geometry.batch)
     return invalid("input.batch", "a fixed frame request has no ROI capacity");
   auto described = describe_geometry(checked.initial_geometry, width, height);
   if (auto* error = std::get_if<Error>(&described))
     return *error;
   auto geometry = std::get<Geometry>(described);
-  if (nv12) {
+  if (semi_planar) {
     // bind's plane overrides for a frame held as one buffer: both planes at the luma's row
-    // pitch, the chroma plane behind the luma's rows.
-    if (height == 0 || (width & 1U) != 0U || (height & 1U) != 0U || row_stride < width ||
-        row_stride > SIZE_MAX / height / 2U)
+    // pitch, each where the buffer's layout puts it (bind's video meta offsets), the frame's
+    // bytes up to the end of its last plane row (bind's span of the planes).
+    const std::size_t chroma_rows =
+        checked.envelope.format == GST_VIDEO_FORMAT_NV16 ? height : height / 2U;
+    if (height == 0 || (width & 1U) != 0U ||
+        (checked.envelope.format == GST_VIDEO_FORMAT_NV12 && (height & 1U) != 0U) ||
+        row_stride < width || row_stride > SIZE_MAX / height / 2U)
       return invalid("input.stride", "source row span is invalid");
+    const std::array<std::size_t, 2> at =
+        planes_at.value_or(std::array<std::size_t, 2>{0U, row_stride * height});
+    if (at[0] > SIZE_MAX / 2U || at[1] > SIZE_MAX / 2U || at[0] + row_stride * height > at[1])
+      return invalid("input.planes",
+                     "the chroma plane does not begin behind the luma plane's rows");
     geometry.strides[0] = geometry.strides[1] = row_stride;
-    geometry.offsets[0] = 0;
-    geometry.offsets[1] = row_stride * height;
-    geometry.frame_bytes = row_stride * height + row_stride * (height / 2U);
+    geometry.offsets[0] = at[0];
+    geometry.offsets[1] = at[1];
+    geometry.frame_bytes = at[1] + row_stride * chroma_rows;
   } else if (row_stride != geometry.strides[0]) {
     // bind's row pitch override.
     if (height == 0 || row_stride < width * channels(geometry.format) ||

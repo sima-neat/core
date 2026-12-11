@@ -1032,13 +1032,13 @@ std::string text_of(const DataflowGraphView& view, std::size_t vertex) {
   return view.vertices[vertex] ? node_text(*view.vertices[vertex]) : std::string("an empty vertex");
 }
 
-// The Model's route behind a camera's decoder, or behind a merge: an Input of NV12 frames, the
-// stages, the Output (`output`), planned for the decoder's frames into `route`; false and `why`
-// when Dataflow does not carry it. `decoder_text` names the decoder in front. `nv16`: a camera in
-// front that gives NV16 frames (a 4:2:2 Motion JPEG camera, out_format = NV16), or null.
-// Throws, for `nv16`, the build's misconfig.media_format when the Model reads other frames (one
-// that reads NV16 is not carried yet: the route's planning refuses it), before the camera connects
-// (DECISIONS.md 114 (c); GStreamer runs it and gives no result).
+// The Model's route behind a camera's decoder, or behind a merge: an Input of the decoder's frames,
+// the stages, the Output (`output`), planned for the decoder's frames into `route`; false and
+// `why` when Dataflow does not carry it. `decoder_text` names the decoder in front. `nv16`: a
+// camera in front that gives NV16 frames (a 4:2:2 Motion JPEG camera, out_format = NV16), or null.
+// Throws, for `nv16`, the build's misconfig.media_format when the Model reads other frames, before
+// its route is planned and before the camera connects (DECISIONS.md 114 (c); GStreamer runs it and
+// gives no result); a Model that reads NV16 frames is planned for them (114 (d)).
 bool plan_camera_route(const DataflowGraphView& view, std::span<const std::size_t> stages,
                        std::size_t output, const std::string& decoder_text,
                        const DataflowCameraConfig* nv16, std::vector<std::shared_ptr<Node>>& route,
@@ -1052,11 +1052,8 @@ bool plan_camera_route(const DataflowGraphView& view, std::span<const std::size_
     route.push_back(view.vertices[stage]);
   }
   route.push_back(view.vertices[output]);
-  const std::shared_ptr<const DataflowModelRoute> model =
-      plan_dataflow_model_route(route, view.options, frames, {}, why);
-  if (!model) {
-    return false;
-  }
+  // The camera not yet connected: its frames' size is known once it is (DataflowRoutePlan.h).
+  DataflowDecodedFrame camera_frames;
   if (nv16) {
     const std::optional<pipeline_internal::sima::SimaPluginStaticManifest> manifest =
         dataflow_model_manifest(route, view.options, why);
@@ -1072,13 +1069,21 @@ bool plan_camera_route(const DataflowGraphView& view, std::span<const std::size_
     }
     std::transform(format.begin(), format.end(), format.begin(),
                    [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
-    throw_dataflow_camera_format(
-        *nv16, (format.empty() ? std::string("NV12") : format) + " (the Model's input format)",
-        "NV16 (out_format = NV16)",
-        {"Configure the connected stages to use a supported media format.",
-         "Add an explicit media-format conversion stage when the formats differ.",
-         "Set the Model's input format to NV16 (PreprocessColorFormat::NV16) for this camera's "
-         "frames."});
+    if (format != "NV16") {
+      throw_dataflow_camera_format(
+          *nv16, (format.empty() ? std::string("NV12") : format) + " (the Model's input format)",
+          "NV16 (out_format = NV16)",
+          {"Configure the connected stages to use a supported media format.",
+           "Add an explicit media-format conversion stage when the formats differ.",
+           "Set the Model's input format to NV16 (PreprocessColorFormat::NV16) for this camera's "
+           "frames."});
+    }
+    camera_frames.nv16 = true;
+  }
+  const std::shared_ptr<const DataflowModelRoute> model = plan_dataflow_model_route(
+      route, view.options, frames, {}, why, nv16 ? &camera_frames : nullptr);
+  if (!model) {
+    return false;
   }
   if (!model->planar_input) {
     *why = {nullptr, "the model behind node " + decoder_text,
@@ -1204,9 +1209,9 @@ void plan_cameras(const DataflowGraphView& view, const Qualification& q, Dataflo
       // cap is the bound.
       merged.max_inflight_total = pipeline_internal::enforced_realtime_max_inflight_total(
           merge.max_inflight_total, merge.max_inflight_per_stream, merge.chains.size());
-      // A merge with an NV16 camera in front of a Model is refused as one NV16 camera in front of
-      // it (plan_camera_route); without a Model the cameras of one merge give frames of one
-      // format: the first camera's.
+      // A merge with an NV16 camera in front of a Model that reads other frames is refused as one
+      // NV16 camera in front of it (plan_camera_route); the cameras of one merge give frames of one
+      // format, the first camera's (a Model that reads NV16 frames behind NV16 cameras only).
       const DataflowCameraConfig& first = planned.chains.front();
       const auto nv16 = std::find_if(planned.chains.begin(), planned.chains.end(),
                                      [](const DataflowCameraConfig& c) { return c.yuv422; });
@@ -1239,6 +1244,15 @@ void plan_cameras(const DataflowGraphView& view, const Qualification& q, Dataflo
       // spec, which is host-addressable device memory: the push itself is a host input's.
       for (std::size_t k = 0; k < merge.pushed.size(); ++k) {
         DataflowInputConfig& input = config.inputs[merge.pushed[k]];
+        if (first.yuv422) {
+          // The merge's frames are its cameras' NV16 frames (4:2:2 Motion JPEG cameras), and a
+          // pushed Input's frame is copied into an NV12 layout
+          // (DataflowInputPort::copy_into_frame).
+          *why = {nullptr, "Input " + dataflow_names_text(input.names),
+                  "it joins a merge of cameras that give NV16 frames (out_format = NV16), and a "
+                  "pushed Input of a merge on this backend takes NV12 frames"};
+          return;
+        }
         std::string fact;
         const std::optional<DataflowInputBinding> declared = bind_dataflow_input(
             input.input, nullptr, &fact, {config.where.c_str(), error_codes::kInputShape});

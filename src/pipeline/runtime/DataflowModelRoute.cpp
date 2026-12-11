@@ -1200,13 +1200,18 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
   }
   const std::string format = upper(payload.input_img_type);
   const bool nv12 = format == "NV12";
-  if (format != "RGB" && format != "BGR" && !nv12) {
+  // NV16 frames come from a camera's decoder only (a 4:2:2 Motion JPEG camera, DECISIONS.md 114
+  // (d)): its frame is one buffer of two planes, as an NV12 decoder's.
+  const bool nv16 = format == "NV16" && decoded;
+  if (format != "RGB" && format != "BGR" && !nv12 && !nv16) {
     return "it reads " + (format.empty() ? std::string("an unnamed format") : format) +
            " frames: only packed RGB and BGR frames and NV12 frames run (I420 and NV16 are other "
            "plane layouts, GRAY another packing)";
   }
-  if (decoded && !nv12) {
-    return "it reads " + format + " frames, and the camera's decoder gives NV12 frames";
+  const char* const decoder_format = decoded && decoded->nv16 ? "NV16" : "NV12";
+  if (decoded && format != decoder_format) {
+    return "it reads " + format + " frames, and the camera's decoder gives " + decoder_format +
+           " frames";
   }
   if (payload.batch_size != 1) {
     return "it has a batch of " + std::to_string(payload.batch_size) +
@@ -1219,12 +1224,15 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
     return "it has several outputs, variants, constants or private buffers";
   }
   PlannedFrame frame;
-  if (decoded) {
+  if (decoded && decoded->width > 0) {
     // A camera's frames: one size, the stream's, known once the camera is connected.
     frame.fixed = true;
     frame.width = decoded->width;
     frame.height = decoded->height;
     frame.from = "the camera's frames";
+  } else if (decoded) {
+    // A camera not yet connected (DataflowDecodedFrame): planned at the stage's envelope, below,
+    // its frame at the decoder's tight layout; the connection plans it again at its size.
   } else if (const std::string why = planned_frame(declared, seed, nv12, frame); !why.empty()) {
     return why;
   }
@@ -1237,13 +1245,20 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
   // The frame's request at one size, rows not padded: a slot of the input's pool holds exactly
   // the frame, and a wrapped frame is one whose rows are tight. A camera decoder's rows are its
   // pitch.
+  // A camera decoder's frame: its rows at the decoder's pitch, each plane where the decoder writes
+  // it (DecodeOp::FrameSpec), as GStreamer's video meta states them to the stage's bind.
+  DataflowDecodedFrame camera;
   const auto request_at = [&](std::int64_t width, std::int64_t height) {
+    if (decoded) {
+      return Adapter::checked_fixed_frame(
+          policy, static_cast<std::size_t>(width), static_cast<std::size_t>(height), camera.pitch,
+          std::array<std::size_t, 2>{static_cast<std::size_t>(camera.y_offset),
+                                     static_cast<std::size_t>(camera.uv_offset)});
+    }
     return Adapter::checked_fixed_frame(
         policy, static_cast<std::size_t>(width), static_cast<std::size_t>(height),
-        decoded
-            ? static_cast<std::size_t>(decoded->pitch)
-            : static_cast<std::size_t>(
-                  nv12 ? width : width * (frame.channels > 0 ? frame.channels : kFrameChannels)));
+        static_cast<std::size_t>(
+            nv12 ? width : width * (frame.channels > 0 ? frame.channels : kFrameChannels)));
   };
   const auto [envelope_width, envelope_height] = Adapter::checked_envelope(*policy);
   if (!frame.fixed) {
@@ -1256,15 +1271,28 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
     if (frame.height <= 0) {
       frame.height = frame.seed_height;
     }
-    const auto bound = [nv12](std::int64_t declared_bound, std::size_t envelope) {
+    const auto bound = [nv12, nv16](std::int64_t declared_bound, std::size_t envelope) {
       std::int64_t value = static_cast<std::int64_t>(envelope);
       if (declared_bound > 0 && declared_bound < value) {
         value = declared_bound;
       }
-      return nv12 ? value & ~std::int64_t{1} : value; // an NV12 frame's sizes are even
+      return nv12 || nv16 ? value & ~std::int64_t{1} : value; // a YUV frame's sizes are even
     };
     frame.width = bound(frame.width, envelope_width);
     frame.height = bound(frame.height, envelope_height);
+  }
+  if (decoded && decoded->width > 0) {
+    camera = *decoded;
+  } else if (decoded) {
+    // The camera not yet connected: a frame at the envelope, its planes tight at its width.
+    frame.fixed = true;
+    frame.from = "the stage's largest frame (the camera's size is known once it is connected)";
+    camera.width = static_cast<std::uint32_t>(frame.width);
+    camera.height = static_cast<std::uint32_t>(frame.height);
+    camera.pitch = camera.width;
+    camera.uv_offset = std::uint64_t{camera.pitch} * camera.height;
+    camera.bytes = camera.uv_offset + (nv16 ? camera.uv_offset : camera.uv_offset / 2U);
+    camera.nv16 = nv16;
   }
   // The seed is a frame the Run will be pushed: it must be one the stage takes. A seed of the
   // bound's size is checked as the bound, below.
@@ -1292,7 +1320,7 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
            ") is not one the stage takes: " + error->field + ": " + error->message;
   }
   Adapter::FixedFrame& request = std::get<Adapter::FixedFrame>(fixed);
-  const std::size_t planes = nv12 ? 2U : 1U;
+  const std::size_t planes = nv12 || nv16 ? 2U : 1U;
   if (request.inputs.size() != planes || request.outputs.size() != 1U ||
       request.inputs.front().shape.size() != 4U) {
     return "the frame's kernel request has other tensors than the frame's planes";
@@ -1334,15 +1362,16 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
   if (decoded) {
     // A camera decoder's frame: one port of bytes, the decoder's buffer, each plane read where the
     // decoder wrote it.
-    const std::uint64_t at[2] = {decoded->y_offset, decoded->uv_offset};
+    const std::uint64_t at[2] = {camera.y_offset, camera.uv_offset};
     for (std::size_t plane = 0; plane < 2U; ++plane) {
       kernel.packed_inputs.push_back({request.inputs[plane], static_cast<std::size_t>(at[plane]),
                                       in_needs[plane].storage_bytes});
     }
-    planned.input_bytes = decoded->bytes;
-    if (decoded->y_offset + kernel.packed_inputs[0].bytes > decoded->uv_offset ||
-        decoded->uv_offset + kernel.packed_inputs[1].bytes > decoded->bytes) {
-      return "the camera decoder's NV12 planes do not lie in its frame's bytes";
+    planned.input_bytes = camera.bytes;
+    if (camera.y_offset + kernel.packed_inputs[0].bytes > camera.uv_offset ||
+        camera.uv_offset + kernel.packed_inputs[1].bytes > camera.bytes) {
+      return std::string("the camera decoder's ") + format +
+             " planes do not lie in its frame's bytes";
     }
     route.frame_shape = {static_cast<std::int64_t>(planned.input_bytes)};
     route.planar_input = true;
@@ -2524,8 +2553,10 @@ std::shared_ptr<const DataflowModelRoute> plan_dataflow_route_stages(
                                       "one kernel stage alone");
   }
   if (decoded && !planned->planar_input) {
-    return decline(route_subject, "its first stage is not the image preproc of NV12 frames, and "
-                                  "the route takes the camera decoder's NV12 frames");
+    const std::string frames = decoded->nv16 ? "NV16" : "NV12";
+    return decline(route_subject, "its first stage is not the image preproc of " + frames +
+                                      " frames, and the route takes the camera decoder's " +
+                                      frames + " frames");
   }
   // Each stage reads the buffer the stage in front writes. Beside the MLA stage a kernel stage's
   // port was brought to the MLA's buffer where that is the kernel's tensor and the MLA's padding

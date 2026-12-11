@@ -501,6 +501,10 @@ void declined(const Model& model, const std::string& archive) {
     // Y4: unit_dataflow_frame_route_test.)
     const Model i420(archive, model_options(PreprocessColorFormat::I420));
     fails(graph(i420), true, "only packed RGB and BGR frames and NV12 frames", "an I420 input");
+    // NV16 frames run behind a 4:2:2 Motion JPEG camera only (unit_dataflow_camera_plan_test):
+    // a Model told its pushed frames are NV16 is declined as before.
+    const Model nv16(archive, model_options(PreprocessColorFormat::NV16));
+    fails(graph(nv16), true, "only packed RGB and BGR frames and NV12 frames", "an NV16 input");
     // An NV12 model with a packed seed: the seed is not a frame the stage reads.
     const Model nv12(archive, model_options(PreprocessColorFormat::NV12));
     fails(graph(nv12), true, "the seed is not an NV12 frame", "a BGR seed for an NV12 model");

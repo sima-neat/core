@@ -32,9 +32,11 @@ struct __attribute__((visibility("hidden"))) DataflowModelRoute; // DataflowMode
 // such frames instead of pushed ones: the visible frame `width` x `height`, its luma plane at
 // `y_offset` and its interleaved chroma plane at `uv_offset` of one buffer of `bytes`, both planes
 // `pitch` bytes a row. `nv16`: a 4:2:2 Motion JPEG camera's NV16 frame, whose chroma plane has
-// `height` rows (an Output's frame only: no model route takes it). The decoder's pitch and chroma
-// offset are its own (the pitch a multiple of 256, the chroma plane behind the coded height rounded
-// up to 64 rows), so the frame's planes are not where a pushed NV12 frame's are.
+// `height` rows (a model route takes it when its preproc reads NV16 frames). The decoder's pitch
+// and chroma offset are its own (the pitch a multiple of 256, the chroma plane behind the coded
+// height rounded up to 64 rows), so the frame's planes are not where a pushed NV12 frame's are. A
+// `width` of 0: a camera not yet connected, whose size is not known (the route planned at its
+// stage's largest frame, the planes tight; the connection plans it again for its frames).
 struct DataflowDecodedFrame {
   std::uint32_t width = 0;
   std::uint32_t height = 0;
