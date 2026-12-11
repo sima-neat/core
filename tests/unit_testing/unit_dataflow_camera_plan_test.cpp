@@ -263,8 +263,8 @@ void carried(const std::string& row, Graph g, const std::string& decoder = "Sima
                 what.find("Neat could not connect to the RTSP source.") != std::string::npos &&
                 what.find("Source: " + camera().redacted()) != std::string::npos,
             row + ": each camera connected once (" + std::to_string(made) + " connections for " +
-                std::to_string(cameras) + "), then the merge's build fails, naming its camera: " +
-                what);
+                std::to_string(cameras) +
+                "), then the merge's build fails, naming its camera: " + what);
   } else {
     require(run.has_value() && made == cameras,
             row + ": each camera connected once (" + std::to_string(made) + " connections for " +
@@ -684,17 +684,18 @@ Graph merged_with_input(std::size_t cameras, Graph into, const InputOptions& in,
 void pushed_rows() {
   constexpr const char* kSubjectByLabel = "";
   carried("pushed: an Input after 2 cameras into one Output",
-          merged_with_input(2, detector(), nv12_frames()), "SimaDecode", 2U);
+          merged_with_input(2, detector(), nv12_frames()), "SimaDecode", 2U, AfterBuild::Failed);
   {
     // Between the cameras the Input's edge needs the link itself: a plain connect() is promoted
     // only next to an edge that is realtime already, or between two live sources.
     GraphLinkOptions realtime;
     realtime.policy = GraphLinkPolicy::RealtimeLatestByStream;
     carried("pushed: an Input between 2 cameras into one Output (RealtimeLatestByStream links)",
-            merged_with_input(2, detector(), nv12_frames(), 1U, &realtime), "SimaDecode", 2U);
+            merged_with_input(2, detector(), nv12_frames(), 1U, &realtime), "SimaDecode", 2U,
+            AfterBuild::Failed);
   }
   carried("pushed: an Input after 8 cameras into one Output",
-          merged_with_input(8, detector(), nv12_frames()), "SimaDecode", 8U);
+          merged_with_input(8, detector(), nv12_frames()), "SimaDecode", 8U, AfterBuild::Failed);
   const std::string kNoSize =
       "it joins a merge of cameras (GraphLinkPolicy::RealtimeLatestByStream) without a declared "
       "NV12 frame size (InputOptions::format NV12, width and height), and a pushed Input of a "
