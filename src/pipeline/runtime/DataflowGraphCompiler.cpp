@@ -645,9 +645,8 @@ Qualification qualify(const DataflowGraphView& view) {
       // Behind the decoder: the one Queue that decides what happens to its frames, then the
       // Outputs of its frames and at most one Model, whose last stage feeds its Outputs.
       if (at == At::Encoded) {
-        const auto index = static_cast<std::uint32_t>(q.camera.chains.size());
+        // A chain outside any merge: the components below give it one of its own.
         q.camera.chains.push_back(std::move(chain));
-        q.camera.components.push_back(CameraComponent{.chains = {index}, .merge = kNoCameraMerge});
         continue;
       }
       std::vector<std::size_t> tail = successors(vertex);
