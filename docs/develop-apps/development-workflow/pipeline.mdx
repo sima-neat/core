@@ -1354,14 +1354,13 @@ While reconnecting, the output stays open. Poll `run.poll_source_event()` for `R
 
 ## Camera codecs on the Dataflow backend
 
-`RtspDecodedInput` runs on the Dataflow backend with `codec = RtspCodec::H264`, `RtspCodec::H265` or `RtspCodec::MJPEG`, and so does `RtspEncodedInput` followed by `SimaDecode` of the same codec. A Motion JPEG camera decodes to `NV12` from a 4:2:0 stream and to `NV16` from a 4:2:2 stream: set `out_format = FormatTag::NV16` for a 4:2:2 camera. Both backends refuse a stream of the other chroma at `Graph::build` with `misconfig.media_format`.
+`RtspDecodedInput` runs on the Dataflow backend with `codec = RtspCodec::H264`, `RtspCodec::H265` or `RtspCodec::MJPEG`, and so does `RtspEncodedInput` followed by `SimaDecode` of the same codec. A Motion JPEG camera decodes to `NV12` from a 4:2:0 stream and to `NV16` from a 4:2:2 stream: set `out_format = FormatTag::NV16` for a 4:2:2 camera. Both backends refuse a stream of the other chroma at `Graph::build` with `misconfig.media_format`. A Model whose input format is `NV16` (`PreprocessColorFormat::NV16`) runs behind a 4:2:2 camera on both backends, also behind several 4:2:2 cameras of one frame size joined into it.
 
 Where the two backends differ:
 
 | Case | GStreamer backend | Dataflow backend |
 |---|---|---|
 | An H.265 camera without parameter sets or without pictures | `runtime.element_failed` at the first pull, or `misconfig.media_format` at `Graph::build` | `codec.invalid_stream` at `Graph::build` |
-| A Model whose input format is `NV16`, fed by a 4:2:2 Motion JPEG camera | Runs | `Graph::build` fails: not carried, use the GStreamer backend |
 | A Model whose input format is unset or `NV12`, fed by a 4:2:2 Motion JPEG camera | Runs without results | `misconfig.media_format` at `Graph::build` |
 
 ## Pull a camera's encoded stream

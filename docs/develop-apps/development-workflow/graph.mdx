@@ -733,6 +733,7 @@ The Dataflow backend refuses these graphs at build, with an error that names the
 - an encoded stream (`RtspEncodedInput`) linked into the detector;
 - a `Queue` behind a camera's decoder whose overflow policy is not `OverflowPolicy::KeepLatest`;
 - an application `Input` linked into the detector that does not declare NV12 frames of the cameras' size.
+- an application `Input` linked into the detector beside 4:2:2 Motion JPEG cameras (`out_format = FormatTag::NV16`).
 
 ## Scale from one stream to many
 

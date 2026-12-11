@@ -716,6 +716,7 @@ Dataflow 後端會在建構時拒絕下列圖，錯誤會指出 Dataflow 後端�
 - 將編碼串流（`RtspEncodedInput`）連結到偵測器；
 - 攝影機解碼器後方的 `Queue`，其溢位策略不是 `OverflowPolicy::KeepLatest`；
 - 連結到偵測器的應用程式 `Input` 未宣告與攝影機相同大小的 NV12 影格。
+- 與 4:2:2 Motion JPEG 攝影機（`out_format = FormatTag::NV16`）一起連結到偵測器的應用程式 `Input`。
 
 ## 從單一串流擴展到多個串流
 

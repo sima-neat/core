@@ -1331,14 +1331,13 @@ except pyneat.NeatError as error:
 
 ## Dataflow バックエンドのカメラコーデック
 
-`RtspDecodedInput` は `codec = RtspCodec::H264`、`RtspCodec::H265`、`RtspCodec::MJPEG` のいずれでも Dataflow バックエンドで動作します。`RtspEncodedInput` の後に同じコーデックの `SimaDecode` を置いた構成も同様です。Motion JPEG カメラは 4:2:0 ストリームを `NV12` に、4:2:2 ストリームを `NV16` にデコードします。4:2:2 カメラには `out_format = FormatTag::NV16` を設定してください。もう一方のクロマのストリームは、どちらのバックエンドでも `Graph::build` で `misconfig.media_format` として拒否されます。
+`RtspDecodedInput` は `codec = RtspCodec::H264`、`RtspCodec::H265`、`RtspCodec::MJPEG` のいずれでも Dataflow バックエンドで動作します。`RtspEncodedInput` の後に同じコーデックの `SimaDecode` を置いた構成も同様です。Motion JPEG カメラは 4:2:0 ストリームを `NV12` に、4:2:2 ストリームを `NV16` にデコードします。4:2:2 カメラには `out_format = FormatTag::NV16` を設定してください。もう一方のクロマのストリームは、どちらのバックエンドでも `Graph::build` で `misconfig.media_format` として拒否されます。入力フォーマットが `NV16`（`PreprocessColorFormat::NV16`）の Model は、どちらのバックエンドでも 4:2:2 カメラの後ろで動作します。同じフレームサイズの複数の 4:2:2 カメラを 1 つの Model に接続した場合も同様です。
 
 2 つのバックエンドの違い:
 
 | ケース | GStreamer バックエンド | Dataflow バックエンド |
 |---|---|---|
 | パラメーターセットまたはピクチャのない H.265 カメラ | 最初の pull で `runtime.element_failed`、または `Graph::build` で `misconfig.media_format` | `Graph::build` で `codec.invalid_stream` |
-| 入力フォーマットが `NV16` の Model に 4:2:2 Motion JPEG カメラを接続 | 動作します | `Graph::build` が失敗します（未対応。GStreamer バックエンドを使用してください） |
 | 入力フォーマットが未設定または `NV12` の Model に 4:2:2 Motion JPEG カメラを接続 | 結果なしで動作します | `Graph::build` で `misconfig.media_format` |
 
 ## カメラのエンコード済みストリームを取得する

@@ -1341,14 +1341,13 @@ except pyneat.NeatError as error:
 
 ## Dataflow 백엔드의 카메라 코덱
 
-`RtspDecodedInput`은 `codec = RtspCodec::H264`, `RtspCodec::H265`, `RtspCodec::MJPEG` 중 어느 것이든 Dataflow 백엔드에서 실행되며, `RtspEncodedInput` 뒤에 같은 코덱의 `SimaDecode`를 둔 구성도 마찬가지입니다. Motion JPEG 카메라는 4:2:0 스트림을 `NV12`로, 4:2:2 스트림을 `NV16`으로 디코딩합니다. 4:2:2 카메라에는 `out_format = FormatTag::NV16`을 설정하십시오. 다른 크로마의 스트림은 두 백엔드 모두 `Graph::build`에서 `misconfig.media_format`으로 거부합니다.
+`RtspDecodedInput`은 `codec = RtspCodec::H264`, `RtspCodec::H265`, `RtspCodec::MJPEG` 중 어느 것이든 Dataflow 백엔드에서 실행되며, `RtspEncodedInput` 뒤에 같은 코덱의 `SimaDecode`를 둔 구성도 마찬가지입니다. Motion JPEG 카메라는 4:2:0 스트림을 `NV12`로, 4:2:2 스트림을 `NV16`으로 디코딩합니다. 4:2:2 카메라에는 `out_format = FormatTag::NV16`을 설정하십시오. 다른 크로마의 스트림은 두 백엔드 모두 `Graph::build`에서 `misconfig.media_format`으로 거부합니다. 입력 형식이 `NV16`(`PreprocessColorFormat::NV16`)인 Model은 두 백엔드 모두에서 4:2:2 카메라 뒤에서 실행되며, 프레임 크기가 같은 여러 4:2:2 카메라를 하나의 Model에 연결한 경우에도 마찬가지입니다.
 
 두 백엔드의 차이:
 
 | 경우 | GStreamer 백엔드 | Dataflow 백엔드 |
 |---|---|---|
 | 매개변수 세트나 픽처가 없는 H.265 카메라 | 첫 pull에서 `runtime.element_failed`, 또는 `Graph::build`에서 `misconfig.media_format` | `Graph::build`에서 `codec.invalid_stream` |
-| 입력 형식이 `NV16`인 Model에 4:2:2 Motion JPEG 카메라 연결 | 실행됩니다 | `Graph::build` 실패: 지원되지 않음, GStreamer 백엔드를 사용하십시오 |
 | 입력 형식이 설정되지 않았거나 `NV12`인 Model에 4:2:2 Motion JPEG 카메라 연결 | 결과 없이 실행됩니다 | `Graph::build`에서 `misconfig.media_format` |
 
 ## 카메라의 인코딩된 스트림 가져오기
