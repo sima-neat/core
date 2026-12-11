@@ -745,15 +745,24 @@ bool Run::push_holder_impl(const std::shared_ptr<void>& holder, bool block) {
   return true;
 }
 
-bool Run::push_message_impl(const Sample& msg, bool block, const char* where) {
-  if (!core_) {
-    throw std::runtime_error(
-        decorate_with_error_code(error_codes::kRuntimePull, "Run::push: stream is closed"));
-  }
-  enforce_public_sample_push_transferable(msg,
-                                          where ? where : (block ? "Run::push" : "Run::try_push"));
-  return push_message_to_core(*core_, msg, block, where);
+bool Run::push_message_impl(const Sample& msg, bool block) {
+  return push_message_impl(msg, block, block ? "Run::push" : "Run::try_push");
 }
+
+bool Run::push_sample_impl(const Sample& msg, bool block) {
+  return push_sample_impl(msg, block, block ? "Run::push" : "Run::try_push", false);
+}
+
+bool Run::push_message_impl(const Sample& msg, bool block, const char* where, bool checked) {
+  const auto core = core_;
+  if (!core) {
+    throw std::runtime_error(decorate_with_error_code(error_codes::kRuntimePull,
+                                                      std::string(where) + ": stream is closed"));
+  }
+  enforce_public_sample_push_transferable(msg, where);
+  return push_message_to_core(*core, msg, block, where, checked);
+}
+
 bool Run::push_sample_impl(const Sample& msg, bool block, const char* where, bool checked) {
   if (core_ && core_->pipeline.public_input_contract && !core_->pipeline.input_route_processor)
     pipeline_internal::validate_ordered_public_input(*core_->pipeline.public_input_contract, msg);
@@ -771,9 +780,7 @@ bool Run::push_sample_impl(const Sample& msg, bool block, const char* where, boo
     }
 #endif
   }
-  if (checked)
-    return push_message_to_core(*core_, msg, block, where, true);
-  return push_message_impl(msg, block, where);
+  return push_message_impl(msg, block, where, checked);
 }
 
 bool Run::push(const std::vector<cv::Mat>& inputs) {
@@ -1070,6 +1077,10 @@ bool runtime::RunCore::push_pipeline_sample(const Sample& sample, bool block) {
   if (pipeline.input_route_processor)
     return push_samples(sample, block);
   return push_sample_to_core(*this, sample, block);
+}
+
+bool runtime::RunCore::push_samples(const Sample& msgs, bool block) {
+  return push_samples(msgs, block, block ? "Run::push" : "Run::try_push");
 }
 
 bool runtime::RunCore::push_samples(const Sample& msgs, bool block, const char* where) {

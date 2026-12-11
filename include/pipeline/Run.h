@@ -760,7 +760,9 @@ private:
   bool push_holder_impl(const std::shared_ptr<void>& holder, bool block);
   bool push_tensors_impl(const TensorList& inputs, bool block, const char* where);
   bool push_samples_impl(const Sample& msgs, bool block, const char* where);
-  bool push_message_impl(const Sample& msg, bool block, const char* where = nullptr);
+  bool push_message_impl(const Sample& msg, bool block);
+  bool push_sample_impl(const Sample& msg, bool block);
+  bool push_message_impl(const Sample& msg, bool block, const char* where, bool checked = false);
   bool push_sample_impl(const Sample& msg, bool block, const char* where, bool checked);
   static Run create(InputStream stream, const RunOptions& opt,
                     const struct InputStreamOptions& stream_opt, RunMode mode = RunMode::Async,
