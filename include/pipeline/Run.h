@@ -155,8 +155,13 @@ struct RunOptions {
    * Framework-created output queues also use this default. A public `Output` node owns its
    * terminal queue contract through `OutputOptions::max_buffers`, which takes precedence over this
    * value.
+   *
+   * With the default `-1`, synchronous runs use depth 1 and asynchronous runs use 2 for
+   * `Realtime`, 4 for `Balanced` and 8 for `Reliable`. An explicit depth overrides the default
+   * in either mode. Zero removes the queue limit, so latency and memory use can grow without
+   * bound. Values below -1 fail at build with `misconfig.option_out_of_range`.
    */
-  int queue_depth = 4;
+  int queue_depth = -1;
   /**
    * @brief Admission policy for `try_push()` on a full input queue.
    *

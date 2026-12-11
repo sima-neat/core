@@ -498,9 +498,15 @@ run = graph.build([tensor])
 
 Backpressure means the graph cannot accept or emit data as fast as the app wants.
 
-- `queue_depth` sets the capacity of each runtime queue that uses this default. Several queues and processing stages can hold frames at the same time.
+- `queue_depth` sets the capacity of each runtime queue that uses this default. Several queues and processing stages can hold frames at the same time. With the default `-1`, synchronous runs use depth 1 and asynchronous runs use 2 for `Realtime`, 4 for `Balanced` and 8 for `Reliable`. An explicit depth such as 4 overrides the default in either mode.
 - `push()` waits for space. `try_push()` applies `overflow_policy` when the input queue is full.
 - `inputs_enqueued` counts accepted submissions. `inputs_dropped` counts samples discarded by the policy. A retryable `Block` refusal increments neither counter.
+
+A depth of `0` removes the queue limit, so memory use and latency can grow without bound. Values below `-1` fail with `misconfig.option_out_of_range`.
+
+With the default depth, asynchronous graphs share a loan window of 4, 6 or 10 device-backed samples across all outputs for `Realtime`, `Balanced` or `Reliable`, respectively. Release samples before the window fills or use `OutputMemory::Owned`. Raising `queue_depth` also deepens input and edge queues.
+
+If your C++ application relies on the default, rebuild it with the updated headers. Code compiled with the old default still passes `queue_depth = 4`. The C++ and Python default for `queue_depth` is now `-1`. Leave it unset for preset behavior. An explicit 4 now gives 4 instead of 2 for `Realtime`, 8 for `Reliable` or 1 for synchronous runs.
 
 For threading, use one push thread and one pull thread for a `Run`. Do not push to the same `Run` concurrently from multiple threads unless your app serializes those calls.
 
