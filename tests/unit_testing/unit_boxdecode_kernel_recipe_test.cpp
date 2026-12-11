@@ -3035,7 +3035,20 @@ void rejects() {
     throw std::runtime_error("crop accepted");
   } catch (const std::invalid_argument&) {
   }
-  // 64-channel DFL box heads are not l/t/r/b distances.
+  const auto expect_box_error = [&](int depth, const char* expected, const char* hint) {
+    try {
+      check(s, {640, 640, 640, 640, ResizeMode::Letterbox});
+      throw std::runtime_error("incompatible box head accepted");
+    } catch (const std::invalid_argument& error) {
+      const std::string message = error.what();
+      require(message.find(box_decode_type_token(s.payload.decode_type)) != std::string::npos &&
+                  message.find(expected) != std::string::npos &&
+                  message.find("Input 0 has " + std::to_string(depth) + " channels") !=
+                      std::string::npos &&
+                  message.find(hint) != std::string::npos,
+              "box refusal lost the decoder, input, depth or fix");
+    }
+  };
   for (auto type : {BoxDecodeType::YoloV26, BoxDecodeType::YoloV6, BoxDecodeType::YoloV26Pose,
                     BoxDecodeType::YoloV26Seg}) {
     const bool pose = type == BoxDecodeType::YoloV26Pose;
@@ -3049,14 +3062,30 @@ void rejects() {
     }
     if (seg)
       input(s, 160, 160, 32);
-    try {
-      check(s, {640, 640, 640, 640, ResizeMode::Letterbox});
-      throw std::runtime_error("DFL box heads accepted by a distance decoder");
-    } catch (const std::invalid_argument& error) {
-      require(std::string(error.what()).find("4 l/t/r/b distance channels; this one has 64") !=
-                  std::string::npos,
-              "DFL box head refusal lost its reason");
-    }
+    expect_box_error(64, "4 l/t/r/b distance channels", "YoloV8");
+  }
+  s = source(BoxDecodeType::YoloV26);
+  input(s, 8, 8, 64, "INT8", 0);
+  s.payload.slice_shapes[0].sizes[2] = 16;
+  input(s, 8, 8, 2, "INT8", 0);
+  expect_box_error(64, "4 l/t/r/b distance channels", "YoloV8");
+
+  for (int depth : {4, 32, 68, 128}) {
+    s = source(BoxDecodeType::YoloV8);
+    input(s, 8, 8, depth);
+    input(s, 8, 8, 2);
+    expect_box_error(depth, "64 DFL channels", depth == 4 ? "YoloV26" : "decode_type_option");
+  }
+  s = source(BoxDecodeType::YoloV8);
+  input(s, 8, 8, 64);
+  input(s, 8, 8, 1);
+  try {
+    check(s);
+    throw std::runtime_error("undersized score storage accepted");
+  } catch (const std::invalid_argument& error) {
+    require(std::string(error.what()).find("logical channel count exceeds source storage") !=
+                std::string::npos,
+            "score storage refusal lost its reason");
   }
   // Channel padding of dense storage is not box depth.
   s = source(BoxDecodeType::YoloV26);
@@ -3113,6 +3142,10 @@ void linear_metadata_contracts() {
 } // namespace
 int main(int argc, char** argv) {
   try {
+    if (argc == 2 && std::string(argv[1]) == "--reject-invalid-recipes") {
+      rejects();
+      return 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "--ssd-completion-guard-test") {
       check_ssd_artifact_completion_guard(argv[0]);
       return 0;

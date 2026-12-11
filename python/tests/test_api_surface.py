@@ -1440,7 +1440,7 @@ def test_distance_decoder_is_rejected_on_dfl_box_heads(decode_type):
   options.preprocess.normalize.enable = pyneat.AutoFlag.On
   frame = pyneat.Tensor.from_numpy(np.zeros((640, 640, 3), dtype=np.uint8), copy=True,
                                    image_format=pyneat.PixelFormat.RGB, memory=pyneat.TensorMemory.DSP)
-  with pytest.raises(pyneat.NeatError, match="4 l/t/r/b distance channels") as error:
+  with pytest.raises(pyneat.NeatError, match=r"4 l/t/r/b distance channels.*Input \d+ has 64.*YoloV8") as error:
     pyneat.Model(str(_strict_yolo_model_path()), options).run([frame], timeout_ms=10000)
   assert error.value.error_code == "misconfig.pipeline_shape"
 

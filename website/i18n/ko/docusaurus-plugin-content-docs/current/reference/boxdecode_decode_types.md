@@ -509,7 +509,7 @@ MPK는 텐서 계약과 디코딩 계열 정보를 제공합니다. 필터링 �
 
 ## 올바른 유형을 선택하세요.
 
-- 내보낸 헤드 계약에 따라 선택합니다. `YoloV6`는 원시 l/t/r/b 거리와 클래스 로짓을 요구합니다. 그래프 안에서 박스를 디코딩한 YOLOv6 패키지에는 `Yolo`를 사용합니다. `[bbox_0..2, class_prob_0..2]` 순서로 묶인 출력에는 `decode_type_option=GroupedByRoleProbability`와 학습된 클래스 수에 맞는 `num_classes`를 설정합니다. `YoloV26`, `YoloV26Seg`, `YoloV26Pose`, `YoloV6`는 4채널 박스 헤드가 필요합니다. 64채널 DFL 박스 헤드에서는 `misconfig.pipeline_shape`로 실패하므로, 해당 헤드를 만든 모델의 DFL 디코드 타입(예: `YoloV8`)을 사용합니다.
+- 내보낸 헤드 계약에 따라 선택합니다. `YoloV6`는 원시 l/t/r/b 거리와 클래스 로짓을 요구합니다. 그래프 안에서 박스를 디코딩한 YOLOv6 패키지에는 `Yolo`를 사용합니다. `[bbox_0..2, class_prob_0..2]` 순서로 묶인 출력에는 `decode_type_option=GroupedByRoleProbability`와 학습된 클래스 수에 맞는 `num_classes`를 설정합니다. `YoloV26`, `YoloV26Seg`, `YoloV26Pose`, `YoloV6`의 박스 채널 수는 정확히 4개여야 합니다. 다른 깊이에서는 `misconfig.pipeline_shape` 오류가 발생합니다. 정확히 64채널(변당 16개 구간)인 DFL 헤드에는 `YoloV8` 등 해당 DFL 디코더를 사용하세요. Core에는 68채널 DFL 헤드용 디코더가 없습니다.
 - 경계 상자가 잘못 이동하거나 크기가 조정된 경우 이미지 크기 조정 정책을 확인하십시오. `resize_mode_override`는 그래프에 크기 조정 메타데이터를 기록하는 상위 `Preproc` 단계가 없을 때만 사용하십시오.
 - 사용자 지정 모델 패키지를 제작하는 경우, 아카이브에 감지 헤드에 대한 정확한 정보(텐서 순서, 논리적 형태, 물리적 저장 방식, dtype/양자화, 점수 범위, 클래스 수, 슬라이싱된 출력 등)가 명확하게 설명되어 있는지 확인하십시오. 애플리케이션 코드는 이러한 세부 사항을 보정할 필요가 없습니다.
 

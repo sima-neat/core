@@ -507,7 +507,7 @@ NMS IoU 為零時，YOLO26 略過 NMS。其他啟用 NMS 的 YOLO 與 SSD 設定
 
 ## 選擇合適的類型
 
-- 請依匯出的模型頭契約選擇：`YoloV6` 接受原始 l/t/r/b 距離與類別 logits。對於在圖內解碼邊界框的 YOLOv6 模型封存檔，請使用 `Yolo`；若輸出依 `[bbox_0..2, class_prob_0..2]` 分組，請設定 `decode_type_option=GroupedByRoleProbability`，並將 `num_classes` 設為訓練時的類別數。`YoloV26`、`YoloV26Seg`、`YoloV26Pose` 與 `YoloV6` 需要 4 個通道的邊界框模型頭；在 64 通道的 DFL 邊界框模型頭上會以 `misconfig.pipeline_shape` 失敗，請改用產生這些模型頭之模型的 DFL 解碼類型，例如 `YoloV8`。
+- 請依匯出的模型頭契約選擇：`YoloV6` 接受原始 l/t/r/b 距離與類別 logits。對於在圖內解碼邊界框的 YOLOv6 模型封存檔，請使用 `Yolo`；若輸出依 `[bbox_0..2, class_prob_0..2]` 分組，請設定 `decode_type_option=GroupedByRoleProbability`，並將 `num_classes` 設為訓練時的類別數。`YoloV26`、`YoloV26Seg`、`YoloV26Pose` 與 `YoloV6` 的邊界框模型頭必須恰好有 4 個通道。其他深度會引發 `misconfig.pipeline_shape` 錯誤。若 DFL 模型頭恰好有 64 個通道（每邊 16 個區間），請使用相符的 DFL 解碼器，例如 `YoloV8`。Core 沒有適用於 68 通道 DFL 模型頭的解碼器。
 - 如果方塊的位置或大小比例顯示不正確，請檢查影像調整大小的策略。僅在您的圖表沒有上游 `Preproc` 階段來寫入調整大小的中繼資料時，才使用 `resize_mode_override`。
 - 如果您正在製作自訂的模型套件，請務必確保封存檔準確地描述了檢測頭：張量順序、邏輯形狀、實際儲存方式、dtype/量化、分數範圍、類別數量，以及任何切片輸出。應用程式程式碼不應需要針對這些細節進行調整。
 

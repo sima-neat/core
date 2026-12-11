@@ -920,11 +920,24 @@ BoxDecodeKernelRecipeResult prepare_boxdecode_kernel(const CompiledBoxDecodeCont
           (count != 2 || logical_depth(boxes) != 4 || logical_depth(scores) != p.num_classes))
         invalid(
             "focal queries require exactly [normalized cxcywh, class logits] without background");
-      if ((selected_profile == "yolo26_v1" || selected_profile == "yolov6_v1") &&
-          logical_depth(boxes) != 4)
-        invalid("YOLO26 and YOLOv6 box heads require 4 l/t/r/b distance channels; this one has " +
-                std::to_string(logical_depth(boxes)) +
-                "; use the decode type of the model that produced these heads");
+      if (selected_profile == "yolo26_v1" || selected_profile == "yolov6_v1" ||
+          selected_profile == "yolo_dfl_v1") {
+        const auto depth = logical_depth(boxes);
+        if (depth != (dfl ? 64 : 4)) {
+          const char* expected =
+              dfl ? "64 DFL channels (4 x 16 bins)" : "4 l/t/r/b distance channels";
+          const char* hint = "check decode_type and decode_type_option against the exported heads";
+          if (depth == 64)
+            hint = "for 4 x 16 DFL bins, use YoloV8, YoloV8Seg or YoloV8Pose";
+          else if (depth == 4)
+            hint = "for l/t/r/b distances, select the matching YoloV26 or YoloV6 decoder";
+          else if (dfl && depth > 64)
+            hint = "check decode_type_option and export 16 DFL bins per side";
+          invalid(std::string(box_decode_type_token(p.decode_type)) + " box heads require " +
+                  expected + ". Input " + std::to_string(boxes) + " has " + std::to_string(depth) +
+                  " channels. " + hint);
+        }
+      }
       channels[boxes] = combined ? 3 * (p.num_classes + 5)
                         : center ? 2
                         : dfl    ? 64
