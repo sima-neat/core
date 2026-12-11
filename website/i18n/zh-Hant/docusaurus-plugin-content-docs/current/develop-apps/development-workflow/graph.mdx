@@ -692,6 +692,30 @@ C++ 和 Python 都會在 `GraphLinkOptions` 上公開這些欄位，該欄位會
 :::
 
 
+### 在 Dataflow 後端將多台攝影機接入同一個模型
+
+以一般的 `connect()` 呼叫或 `RealtimeLatestByStream` 連結，將每台攝影機的 `RtspDecodedInput` 連接到同一個偵測器圖。在 Dataflow 後端上，這些攝影機會共用一條模型路徑，就像在 GStreamer 後端上共用一條融合管線一樣：
+
+- 每台攝影機只保留最新的已解碼影格，模型依序輪流處理各台攝影機。
+- 每個結果的 `Sample::stream_id` 標示其攝影機：若您在連結上設定了 `stream_id` 就是該值，否則是與 GStreamer 後端相同的自動產生 ID。
+- `max_inflight_per_stream`（預設為 4）限制一台攝影機從解碼器到其結果之間的影格數。`max_inflight_total` 限制所有攝影機的總數：取連結上設定的最小值；若未設定，則取 `SIMA_GRAPH_REALTIME_CREDIT_MAX_INFLIGHT_GLOBAL`；若仍未設定，則取 8 與各攝影機上限總和中較小者。總數為 0 表示不設總數上限，與 GStreamer 後端相同。
+- 失去連線的攝影機只會結束自己的串流，其他攝影機會繼續運作。當所有攝影機都結束時，偵測器的輸出才會關閉：結果為 `Closed`，有多台攝影機時附帶 `io.source_ended`。
+- 若建構圖時有攝影機無法連線，建構會以與 GStreamer 後端相同的錯誤失敗。
+
+有兩項行為與 GStreamer 後端不同：
+
+- 在重新連線或停頓後恢復的攝影機，會比其他攝影機先處理一次，之後再依序輪流。GStreamer 後端會保留該攝影機先前的輪次計數，因此從長時間中斷恢復的攝影機，可能會在很長一段時間內優先於其他攝影機。
+- 同一個偵測器的所有攝影機共用一個 `max_inflight_per_stream`。
+
+Dataflow 後端會在建構時拒絕下列圖，錯誤會指出 Dataflow 後端，並說明如何選擇 GStreamer 後端：
+
+- 將影格大小不同的攝影機接入同一個偵測器；
+- 接入同一個偵測器的連結具有不同的 `max_inflight_per_stream` 值，或其中兩條連結具有相同的 `stream_id`；
+- 將超過 64 台攝影機接入同一個偵測器；
+- 將編碼串流（`RtspEncodedInput`）連結到偵測器；
+- 攝影機解碼器後方的 `Queue`，其溢位策略不是 `OverflowPolicy::KeepLatest`；
+- 將應用程式的 `Input` 連結到與攝影機相同的偵測器。
+
 ## 從單一串流擴展到多個串流
 
 多串流圖在進行調整之前，需要先確認其識別性。保留 `stream_id` 和 `frame_id`，以便執行階段指標、合併策略和丟棄報告能夠區分不同的串流。

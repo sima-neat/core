@@ -709,6 +709,30 @@ Migrate preview source code as follows:
 :::
 
 
+### Several cameras into one model on the Dataflow backend
+
+Connect each camera's `RtspDecodedInput` to the same detector graph with plain `connect()` calls, or with a `RealtimeLatestByStream` link. On the Dataflow backend the cameras then share one model route, as they share one fused pipeline on the GStreamer backend:
+
+- Each camera keeps only its newest decoded frame, and the model takes the cameras in turn.
+- Each result's `Sample::stream_id` names its camera: the link's `stream_id` when you set one, otherwise the same generated ID the GStreamer backend gives.
+- `max_inflight_per_stream` (default 4) bounds one camera's frames between its decoder and their results. `max_inflight_total` bounds all cameras together: the smallest value set on the links, otherwise `SIMA_GRAPH_REALTIME_CREDIT_MAX_INFLIGHT_GLOBAL`, otherwise the smaller of 8 and the sum of the per-camera bounds. A total of 0 sets no total bound, as on the GStreamer backend.
+- A lost camera ends only its own stream, and the other cameras go on. The detector's output closes when every camera has ended: `Closed`, with `io.source_ended` when there are several cameras.
+- A camera that cannot be reached when the graph is built fails the build with the same error as on the GStreamer backend.
+
+Two behaviors differ from the GStreamer backend:
+
+- A camera that comes back after a reconnect or a stall is served once ahead of the others, and then in turn. The GStreamer backend keeps the camera's old count of turns, so a camera that comes back from a long outage can be preferred over the others for a long time.
+- All cameras of one detector share one `max_inflight_per_stream`.
+
+The Dataflow backend refuses these graphs at build, with an error that names the Dataflow backend and says how to select the GStreamer backend:
+
+- cameras of different frame sizes into one detector;
+- links into one detector with different `max_inflight_per_stream` values, or two of them with the same `stream_id`;
+- more than 64 cameras into one detector;
+- an encoded stream (`RtspEncodedInput`) linked into the detector;
+- a `Queue` behind a camera's decoder whose overflow policy is not `OverflowPolicy::KeepLatest`;
+- an application `Input` linked into the same detector as the cameras.
+
 ## Scale from one stream to many
 
 A multistream graph needs identity before it needs tuning. Preserve `stream_id` and `frame_id` so runtime metrics, combine policies, and drop reports can tell one stream from another.
