@@ -28,6 +28,9 @@
 //                Timeout, the stream's end Closed with io.source_ended, a mid-stream size change
 //                the not-carried form, a decoder failure codec.decode_failed
 //   caps            an encoded pull's caps text as GStreamer 1.26's h264parse states it.
+//   codecs          step A: the plan of a Motion JPEG and an H.265 chain that ends encoded, the
+//                caps text and durations of their units, and a scripted Motion JPEG camera's
+//                pulls (one JPEG picture each, image/jpeg) to its end (Closed io.source_ended)
 //   parameter sets  RtspSource::Options::parameter_set_interval per chain (PLAN-U1 section 3):
 //                -1 for a decoded chain; h264parse's config-interval for one that ends encoded
 //                (H264Depacketize's -1 -> 0, a parser behind it as given); two timers refused
@@ -101,11 +104,19 @@
 //                kept; raced against a waiter twenty times, each < 0.5 s; raced against the last
 //                attempt's Retry twenty times: Exhausted with Disconnected, or Closed without
 //   404 later    a 404 at a later attempt on the default path is retried: still pending
+#include "nodes/common/EncodedCapsFixup.h"
+#include "nodes/common/JpegParse.h"
+#include "nodes/common/Output.h"
+#include "nodes/common/Queue.h"
+#include "nodes/groups/RtspEncodedInput.h"
 #include "nodes/io/RTSPInput.h"
 #include "nodes/rtp/H264Depacketize.h"
+#include "nodes/rtp/H265Depacketize.h"
+#include "nodes/rtp/RTPJpegDepacketize.h"
 #include "nodes/sima/H264Parse.h"
 #include "nodes/sima/SimaDecode.h"
 #include "pipeline/ErrorCodes.h"
+#include "pipeline/Graph.h"
 #include "pipeline/NeatError.h"
 #include "pipeline/internal/RtspReconnect.h"
 #include "pipeline/runtime/DataflowMediaSource.h"
@@ -199,6 +210,32 @@ std::string in_band_sets() {
   return rtp_nal(sps, 1, 0, false) + rtp_nal(pps, 2, 0, false) +
          rtp_nal(std::string("\x65\x88\x84\x00\x33", 5), 3, 0, true) +
          rtp_nal(std::string("\x41\x9a\x02\x04", 4), 4, 3000, true);
+}
+
+// A Motion JPEG camera (RTP payload type 26) with its a=framerate.
+const std::string kJpegSdp = "v=0\r\ns=x\r\nt=0 0\r\na=control:*\r\nm=video 0 RTP/AVP 26\r\n"
+                             "a=rtpmap:26 JPEG/90000\r\na=framerate:20\r\na=control:stream=0\r\n";
+
+// One RFC 2435 picture in one RTP packet (payload type 26, marker set) interleaved on channel 0:
+// type 1 (4:2:0), Q 80 (the standard tables), 160x120, `scan` as its entropy-coded data.
+std::string rtp_jpeg(std::uint16_t seq, std::uint32_t ts, const std::string& scan) {
+  std::string p;
+  p += static_cast<char>(0x80);
+  p += static_cast<char>(0x80 | 26);
+  p += static_cast<char>(seq >> 8);
+  p += static_cast<char>(seq & 0xffU);
+  for (int i = 3; i >= 0; --i) {
+    p += static_cast<char>((ts >> (8 * i)) & 0xffU);
+  }
+  p += std::string("\x51\x57\xA1\x1E", 4); // SSRC (the BYE rows')
+  // Type-specific 0, fragment offset 0, type 1, Q 80, width 160 / 8, height 120 / 8.
+  p += std::string("\x00\x00\x00\x00\x01\x50\x14\x0f", 8);
+  p += scan;
+  std::string frame = "$";
+  frame += '\0';
+  frame += static_cast<char>(p.size() >> 8);
+  frame += static_cast<char>(p.size() & 0xffU);
+  return frame + p;
 }
 
 const std::string kAudioSdp = "v=0\r\ns=x\r\nt=0 0\r\na=control:*\r\nm=audio 0 RTP/AVP 97\r\n"
@@ -1506,6 +1543,149 @@ RUN_TEST(
                   "caps: h264parse's duration of a 30000/1001 unit");
         }
         std::cout << "[OK] caps\n";
+      }
+      {
+        // Step A: an encoded chain of Motion JPEG (both shapes rtsp_reconnect_test builds) and of
+        // H.265 plans as GStreamer's chain runs it: the units' parameter sets, their stream's
+        // name, the caps facts.
+        const auto plan = [](std::vector<std::shared_ptr<Node>> chain) {
+          std::vector<std::size_t> vertices;
+          for (std::size_t k = 0; k < chain.size(); ++k) {
+            vertices.push_back(k);
+          }
+          pipeline_internal::DataflowNotCarried why;
+          std::optional<runtime::DataflowCameraConfig> out =
+              runtime::plan_dataflow_camera(chain, vertices, "", "", &why);
+          require(out.has_value(), "codecs: the chain plans: " + why.subject + ": " + why.fact);
+          return *out;
+        };
+        const std::string url = "rtsp://127.0.0.1:9/cam";
+        const runtime::DataflowCameraConfig raw =
+            plan({nodes::RTSPInput(url), nodes::RTPJpegDepacketize(26)});
+        require(raw.encoded && raw.codec == Codec::Jpeg && raw.parameter_set_interval == 0 &&
+                    !raw.jpeg_parsed && raw.caps_fixup_fps == -1 &&
+                    raw.stream_name == "n1_rtpjpegdepay",
+                "codecs: RTPJpegDepacketize to an Output: " + raw.stream_name);
+        EncodedCapsFixupOptions fixup{"image/jpeg", 20};
+        const runtime::DataflowCameraConfig parsed =
+            plan({nodes::RTSPInput(url), nodes::Queue(), nodes::RTPJpegDepacketize(26),
+                  nodes::JpegParse(), nodes::Queue(), nodes::EncodedCapsFixup(fixup)});
+        require(parsed.encoded && parsed.codec == Codec::Jpeg && parsed.jpeg_parsed &&
+                    parsed.caps_fixup_fps == 20 && parsed.stream_name == "n3_jpegparse",
+                "codecs: RtspEncodedInput MJPEG's chain: " + parsed.stream_name);
+        const runtime::DataflowCameraConfig h265 =
+            plan({nodes::RTSPInput(url), nodes::H265Depacketize(96, 25)});
+        require(h265.encoded && h265.codec == Codec::H265 && h265.parameter_set_interval == -1 &&
+                    h265.caps_fixup_fps == 25 && h265.stream_name == "n1_h265parse",
+                "codecs: H265Depacketize to an Output: " + h265.stream_name);
+
+        // The caps text and durations (PLAN-STEP-A section 2, the board's GStreamer rows).
+        namespace m = simaai::dataflow::media;
+        m::StreamDescription j;
+        j.width = j.coded_width = 160;
+        j.height = j.coded_height = 120;
+        j.chroma_format = 1;
+        j.framerate_milli = 20000;
+        const auto caps = [](const m::StreamDescription& d, EncodedSpec::Codec c, int fixup,
+                             bool jpeg_parsed) {
+          return runtime::dataflow_encoded_caps(d, c, fixup, jpeg_parsed);
+        };
+        const auto JPEG = EncodedSpec::Codec::JPEG;
+        require(caps(j, JPEG, 20, true) ==
+                    "image/jpeg, parsed=(boolean)true, width=(int)160, height=(int)120, "
+                    "sof-marker=(int)0, colorspace=(string)sYUV, sampling=(string)YCbCr-4:2:0, "
+                    "interlace-mode=(string)progressive, framerate=(fraction)20/1, "
+                    "pixel-aspect-ratio=(fraction)1/1",
+                "codecs: jpegparse's caps: " + caps(j, JPEG, 20, true));
+        require(caps(j, JPEG, -1, false) == "image/jpeg, parsed=(boolean)true, "
+                                            "framerate=(fraction)20/1, width=(int)160, "
+                                            "height=(int)120",
+                "codecs: rtpjpegdepay's caps: " + caps(j, JPEG, -1, false));
+        require(runtime::dataflow_encoded_unit_duration(j, JPEG, 7, true) == 50000000 &&
+                    runtime::dataflow_encoded_unit_duration(j, JPEG, 7, false) == -1,
+                "codecs: a JPEG's duration");
+        j.chroma_format = 2;
+        j.framerate_milli = 0;
+        require(caps(j, JPEG, 15, true) ==
+                    "image/jpeg, parsed=(boolean)true, width=(int)160, height=(int)120, "
+                    "sof-marker=(int)0, colorspace=(string)sYUV, sampling=(string)YCbCr-4:2:2, "
+                    "interlace-mode=(string)progressive, framerate=(fraction)15/1, "
+                    "pixel-aspect-ratio=(fraction)1/1",
+                "codecs: jpegparse's caps, 4:2:2, the fixup's rate: " + caps(j, JPEG, 15, true));
+        require(caps(j, JPEG, -1, false) == "image/jpeg, parsed=(boolean)true, "
+                                            "framerate=(fraction)0/1, width=(int)160, "
+                                            "height=(int)120",
+                "codecs: rtpjpegdepay's caps, no rate: " + caps(j, JPEG, -1, false));
+        m::StreamDescription h;
+        h.width = h.coded_width = 1280;
+        h.height = h.coded_height = 720;
+        h.level_idc = 93;
+        h.parameter_sets.profile_idc = 1;
+        h.parameter_sets.bit_depth_luma = h.parameter_sets.bit_depth_chroma = 8;
+        h.parameter_sets.num_units_in_tick = 1;
+        h.parameter_sets.time_scale = 25;
+        require(caps(h, EncodedSpec::Codec::H265, 0, false) ==
+                    "video/x-h265, stream-format=(string)byte-stream, alignment=(string)au, "
+                    "width=(int)1280, height=(int)720, framerate=(fraction)25/1, "
+                    "chroma-format=(string)4:2:0, bit-depth-luma=(uint)8, "
+                    "bit-depth-chroma=(uint)8, parsed=(boolean)true, profile=(string)main, "
+                    "tier=(string)main, level=(string)3.1",
+                "codecs: h265parse's caps: " + caps(h, EncodedSpec::Codec::H265, 0, false));
+        require(runtime::dataflow_encoded_unit_duration(h, EncodedSpec::Codec::H265, 7) == 40000000,
+                "codecs: h265parse's duration");
+        std::cout << "[OK] codecs: plans, caps, durations\n";
+      }
+      {
+        // A scripted Motion JPEG camera through Graph::build (rtsp_reconnect_test's standalone
+        // shape, reconnect off): two pictures, one JPEG each (SOI ... EOI), then the stream's
+        // end (an RTCP BYE of a stream with a range): Closed with io.source_ended.
+        const std::string scan(64, '\x11');
+        std::string ranged = kJpegSdp;
+        ranged.insert(ranged.find("m=video"), "a=range:npt=0-60\r\n");
+        t::ScriptServer server(played(ranged, [&scan](t::ScriptStream& stream) {
+          const std::string bye = {
+              '$', 1, 0,    8,    static_cast<char>(0x81), static_cast<char>(203),
+              0,   1, 0x51, 0x57, static_cast<char>(0xA1), 0x1E};
+          if (stream.send(rtp_jpeg(1, 0, scan) + rtp_jpeg(2, 4500, scan) + bye)) {
+            stream.hold();
+          }
+        }));
+        Graph g;
+        g.add(nodes::RTSPInput("rtsp://127.0.0.1:" + std::to_string(server.port()) + "/cam", 200,
+                               true, true, "", 0, 0));
+        g.add(nodes::RTPJpegDepacketize(26));
+        g.add(nodes::Output("recording", OutputOptions::EveryFrame()));
+        Run run = g.build();
+        for (int k = 0; k < 2; ++k) {
+          Sample sample;
+          PullError err;
+          const PullStatus status = run.pull("recording", 5000, sample, &err);
+          require(status == PullStatus::Ok, "codecs: scripted JPEG picture " + std::to_string(k) +
+                                                ": " + std::to_string(static_cast<int>(status)) +
+                                                " " + err.code + " " + err.message);
+          require(sample.media_type == "image/jpeg" &&
+                      sample.payload_type == PayloadType::Encoded && sample.tensors.size() == 1U &&
+                      sample.tensors[0].semantic.encoded &&
+                      sample.tensors[0].semantic.encoded->codec == EncodedSpec::Codec::JPEG &&
+                      sample.caps_string == "image/jpeg, parsed=(boolean)true, "
+                                            "framerate=(fraction)20/1, width=(int)160, "
+                                            "height=(int)120",
+                  "codecs: scripted JPEG picture's Sample: " + sample.media_type + " | " +
+                      sample.caps_string);
+          const std::vector<std::uint8_t> bytes = sample.tensors[0].copy_dense_bytes_tight();
+          require(bytes.size() > scan.size() + 4U && bytes[0] == 0xFFU && bytes[1] == 0xD8U &&
+                      bytes[bytes.size() - 2U] == 0xFFU && bytes.back() == 0xD9U,
+                  "codecs: scripted JPEG picture is one JFIF (SOI ... EOI): " +
+                      std::to_string(bytes.size()) + " bytes");
+        }
+        Sample sample;
+        PullError err;
+        const PullStatus end = run.pull("recording", 5000, sample, &err);
+        require(end == PullStatus::Closed && err.code == error_codes::kSourceEnded,
+                "codecs: the scripted JPEG camera's end: " + std::to_string(static_cast<int>(end)) +
+                    " " + err.code + " " + err.message);
+        run.close();
+        std::cout << "[OK] codecs: a scripted Motion JPEG camera\n";
       }
       {
         // A camera that does not answer at the build is pending when the build retries its fault
