@@ -698,7 +698,8 @@ public:
     /// One-shot synchronous push+pull from `cv::Mat` inputs.
     simaai::neat::TensorList run(const std::vector<cv::Mat>& inputs, int timeout_ms = -1);
 #endif
-    /// One-shot synchronous push+pull from `Tensor` inputs.
+    /// One-shot synchronous push+pull from `Tensor` inputs. As in `Run::run()`, the wait
+    /// includes recovery from an earlier timeout. The default `-1` waits without a deadline.
     simaai::neat::TensorList run(const simaai::neat::TensorList& inputs, int timeout_ms = -1);
     /// One-shot synchronous push+pull from `Sample` inputs.
     simaai::neat::Sample run(const simaai::neat::Sample& inputs, int timeout_ms = -1);

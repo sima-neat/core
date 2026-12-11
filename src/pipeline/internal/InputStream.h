@@ -186,6 +186,7 @@ public:
   std::string last_error() const;
   std::optional<PullError> last_error_detail() const;
   InputStreamStats stats() const;
+  std::int64_t next_input_sequence() const;
   std::string diagnostics_summary() const;
   std::shared_ptr<pipeline_internal::DiagCtx> diag_ctx() const;
   // Finalized policy retained by the actual stream, not the caller's build

@@ -717,6 +717,9 @@ public:
   Sample pull_samples(int timeout_ms = -1);
   /// Pull samples from a named graph output (preserves per-sample metadata).
   Sample pull_samples(std::string_view output_name, int timeout_ms = -1);
+  /// On an Async Run, retries skip late outputs from earlier timed-out calls. The wait includes
+  /// recovery, with no deadline for `-1`. Use a finite timeout for graphs that can drop inputs.
+  /// Without automatic input sequences, recovery requires one ordered default output per input.
   /// One-shot synchronous push+pull from `cv::Mat` inputs.
   TensorList run(const std::vector<cv::Mat>& inputs, int timeout_ms = -1);
   /// One-shot synchronous push+pull from `Tensor` inputs.

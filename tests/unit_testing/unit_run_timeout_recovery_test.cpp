@@ -8,6 +8,8 @@
 #include "test_utils.h"
 #include "support/legacy_input_memory_policy.h"
 
+#include <gst/gst.h>
+
 #include <chrono>
 #include <stdexcept>
 #include <string>
@@ -24,7 +26,8 @@ Tensor input(uint8_t value) {
   return make_color_tensor(64, 48, ImageSpec::PixelFormat::RGB, value);
 }
 
-Run build_test_run(const std::string& stage = "identity sleep-time=500000") {
+Run build_test_run(const std::string& stage = "identity sleep-time=500000",
+                   bool preflight = false) {
   InputOptions input_opt;
   input_opt.payload_type = PayloadType::Image;
   input_opt.format = FormatTag::RGB;
@@ -32,13 +35,15 @@ Run build_test_run(const std::string& stage = "identity sleep-time=500000") {
   input_opt.max_width = 96;
   input_opt.max_height = 96;
   input_opt.max_depth = 3;
-  Graph graph;
+  GraphOptions options;
+  options.element_name_suffix = "_recovery";
+  Graph graph(options);
   graph.add(nodes::Input(input_opt));
   graph.custom(stage);
   graph.add(nodes::Output(OutputOptions::EveryFrame()));
   RunOptions opt;
   opt.output_memory = OutputMemory::Owned;
-  opt.startup_preflight = false;
+  opt.startup_preflight = preflight;
   return graph.build(TensorList{input(0x11)}, opt);
 }
 
@@ -60,7 +65,7 @@ Run build_routed_graph() {
   opt.output_memory = OutputMemory::Owned;
   opt.startup_preflight = false;
   Run run = graph.build(TensorList{input(0x11)}, opt);
-  auto core = std::const_pointer_cast<runtime::RunCore>(run_internal::core(run));
+  auto core = run_internal::core(run);
   require(core && core->graph_execution_, "expected a named graph runtime");
   auto& plan = core->graph_execution().plan;
   require(plan.default_input.has_value(), "expected a default graph input");
@@ -113,29 +118,61 @@ RUN_TEST("unit_run_timeout_recovery_test", [] {
     expect_no_output(run);
   }
   {
-    std::cerr << "case: default run() after an output never arrives\n";
-    Run run = build_test_run("valve drop=true");
+    std::cerr << "case: a filter drops one input and accepts the next\n";
+    Run run = build_test_run("valve name=gate drop=true");
     expect_run_timeout(run, 0x40);
-    expect_run_failure(run, TensorList{input(0x50)}, "use a finite timeout", -1);
+    auto core = run_internal::core(run);
+    GstElement* gate =
+        gst_bin_get_by_name(GST_BIN(core->pipeline.stream.pipeline_handle()), "gate_recovery");
+    require(gate != nullptr, "missing valve");
+    g_object_set(gate, "drop", FALSE, nullptr);
+    gst_object_unref(gate);
+    expect_run_output(run, 0x80);
+    expect_no_output(run);
   }
   {
     std::cerr << "case: run() after a timed-out run()\n";
     Run run = build_test_run();
     expect_run_timeout(run, 0x40);
-    expect_run_output(run, 0x80);
+    expect_payload(run.run(TensorList{input(0x80)}), 0x80, "default run()");
+    const auto stats = run_internal::core(run)->stats();
+    require(stats.outputs_pulled == 1 && stats.outputs_dropped == 1,
+            "recovery must count late output as dropped");
     expect_run_output(run, 0xc0);
+    expect_no_output(run);
+  }
+  {
+    std::cerr << "case: startup preflight consumes a sequence number\n";
+    Run run = build_test_run("identity sleep-time=500000", true);
+    expect_run_timeout(run, 0x40);
+    expect_run_output(run, 0x80);
+    expect_no_output(run);
+  }
+  {
+    std::cerr << "case: caller sequences can overlap automatically assigned numbers\n";
+    Run run = build_test_run();
+    auto first = sample_from_tensors(TensorList{input(0x40)});
+    first.input_seq = 1;
+    expect_run_failure(run, first);
+    expect_run_output(run, 0x80);
     expect_no_output(run);
   }
   {
     std::cerr << "case: consecutive timeouts\n";
     Run run = build_test_run();
     expect_run_timeout(run, 0x40);
-    // Times out while the first late output is still pending, so it submits nothing.
-    expect_run_failure(run, TensorList{input(0x50)}, "discarding the late output");
-    std::this_thread::sleep_for(600ms);
-    // Discards the first late output, then submits and times out on its own input.
+    expect_run_failure(run, TensorList{input(0x50)}, "retry with a longer timeout");
     expect_run_timeout(run, 0x60);
     expect_run_output(run, 0x80);
+    expect_no_output(run);
+  }
+  {
+    std::cerr << "case: a late output already queued before retry\n";
+    Run run = build_test_run();
+    expect_run_timeout(run, 0x40);
+    std::this_thread::sleep_for(600ms);
+    expect_run_output(run, 0x80);
+    require(run_internal::core(run)->stats().outputs_dropped == 1, "late output was not dropped");
     expect_no_output(run);
   }
   {
@@ -153,6 +190,33 @@ RUN_TEST("unit_run_timeout_recovery_test", [] {
     Run run = build_test_run();
     expect_run_failure(run, make_bundle_sample({sample_from_tensors(TensorList{input(0x40)}),
                                                 sample_from_tensors(TensorList{input(0x50)})}));
+    expect_run_output(run, 0x80);
+    expect_no_output(run);
+  }
+  {
+    std::cerr << "case: timeout after the first output of a two-sample run\n";
+    int seen = 0;
+    Run run = build_test_run("identity name=delay");
+    auto core = run_internal::core(run);
+    GstElement* delay =
+        gst_bin_get_by_name(GST_BIN(core->pipeline.stream.pipeline_handle()), "delay_recovery");
+    require(delay != nullptr, "missing identity");
+    GstPad* pad = gst_element_get_static_pad(delay, "sink");
+    gst_pad_add_probe(
+        pad, GST_PAD_PROBE_TYPE_BUFFER,
+        [](GstPad*, GstPadProbeInfo*, gpointer data) {
+          if (++*static_cast<int*>(data) == 2) {
+            std::this_thread::sleep_for(500ms);
+            return GST_PAD_PROBE_REMOVE;
+          }
+          return GST_PAD_PROBE_OK;
+        },
+        &seen, nullptr);
+    gst_object_unref(pad);
+    gst_object_unref(delay);
+    expect_run_failure(run, make_bundle_sample({sample_from_tensors(TensorList{input(0x40)}),
+                                                sample_from_tensors(TensorList{input(0x50)})}));
+    require(core->stats().outputs_pulled == 1, "the first bundle item must arrive");
     expect_run_output(run, 0x80);
     expect_no_output(run);
   }
