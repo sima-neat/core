@@ -340,7 +340,9 @@ actions = policy.run(request).actions[0].to_numpy()  # [horizon, action_dim]
 </CodeTab>
 </CodeTabs>
 
-模型會就地讀取影像。請依編譯時的攝影機順序傳入 `uint8` HWC RGB 張量。`Tensor::from_cv_mat_view(..., RGB)`、NumPy 陣列以及位於 EV74 記憶體的張量都不會被複製。`ImageList` 中的 `cv::Mat` 會被視為 BGR 並轉換為 RGB，因此會產生複製。空的 `Tensor` 表示選用的攝影機不存在。在 `run()` 返回之前，請勿變更請求中的張量。在 Python 中，`state`、`tokens`、`noise` 與 `history` 會在設定時複製，`images` 則保留對您陣列的參照。
+請依編譯時的攝影機順序傳入 `uint8` HWC RGB 張量。各攝影機的影格會依照策略編譯時的設定，由 EV74 上的 Preproc 核心準備。位於 EV74 記憶體的影格會就地讀取；其他影格（例如 NumPy 陣列或 `Tensor::from_cv_mat_view(..., RGB)`）會複製一次到 EV74 可讀取的記憶體。`ImageList` 中的 `cv::Mat` 會被視為 BGR，並先轉換為 RGB。空的 `Tensor` 表示選用的攝影機不存在。在 `run()` 返回之前，請勿變更請求中的張量。在 Python 中，`state`、`tokens`、`noise` 與 `history` 會在設定時複製，`images` 則保留對您陣列的參照。
+
+模型會在載入時準備其攝影機。若此 Neat 版本無法在 EV74 上準備策略的某個攝影機，載入會失敗，錯誤訊息會指出該攝影機；若 EV74 韌體無法執行 Preproc 核心，錯誤訊息會指出應安裝的韌體套件。
 
 `state` 包含 `Float32` 張量，其值串接後須依照編譯時的狀態順序。`noise` 為選用：傳入 `Float32` 張量 `[horizon, action lanes]` 即可取代模型取樣的雜訊，例如用來重現參考執行結果。
 

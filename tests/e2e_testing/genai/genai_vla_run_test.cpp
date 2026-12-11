@@ -22,9 +22,10 @@
 #include <vector>
 
 // Runs a compiled vision-language-action model through the public C++ API and the Graph
-// fragment, with images in CPU memory (read in place) and in EV74 memory. Fixed noise makes the
-// direct runs comparable: CPU and EV74 images must return the same actions. The fragment has no
-// noise input, so the model samples its own noise there and only the action shape is compared.
+// fragment, with images in CPU memory (copied once to the EV74) and in EV74 memory. Fixed noise
+// makes the direct runs comparable: CPU and EV74 images must return the same actions. The
+// fragment has no noise input, so the model samples its own noise there and only the action shape
+// is compared.
 // Model fixture (a deployed VLA model directory):
 //   export LLIMA_MODELS_PATH=/media/nvme/llima/models
 //   export SIMA_TEST_LLIMA_VLA_MODEL=<model directory name>

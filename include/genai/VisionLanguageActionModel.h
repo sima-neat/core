@@ -17,7 +17,8 @@ namespace simaai::neat::genai {
  * a chunk of actions out.
  *
  * The step count and the action horizon are fixed when the model is compiled. The model loads
- * when it is constructed and rejects a directory compiled for another SDK or platform.
+ * when it is constructed and rejects a directory compiled for another SDK or platform, or a
+ * policy whose camera preparation this Neat release cannot run on the EV74.
  */
 class VisionLanguageActionModel {
 public:

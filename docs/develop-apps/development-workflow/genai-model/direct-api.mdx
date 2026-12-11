@@ -389,13 +389,19 @@ actions = policy.run(request).actions[0].to_numpy()  # [horizon, action_dim]
 </CodeTab>
 </CodeTabs>
 
-The model reads images in place. Pass `uint8` HWC RGB tensors in the
-compiled camera order. `Tensor::from_cv_mat_view(..., RGB)`, NumPy arrays, and
-tensors in EV74 memory are not copied. A `cv::Mat` in an `ImageList` is treated
-as BGR and converted to RGB, which copies it. An empty `Tensor` marks an
-optional camera as absent. Keep the request's tensors unchanged until `run()`
+Pass `uint8` HWC RGB tensors in the compiled camera order. The Preproc kernel
+prepares each camera's frames on the EV74, as the policy was compiled to
+prepare them. A frame in EV74 memory is read in place; any other frame, such as
+a NumPy array or `Tensor::from_cv_mat_view(..., RGB)`, is copied once into
+memory the EV74 reads. A `cv::Mat` in an `ImageList` is treated as BGR and
+converted to RGB first. An empty `Tensor` marks an optional camera as absent. Keep the request's tensors unchanged until `run()`
 returns. In Python, `state`, `tokens`, `noise`, and `history` are copied when you
 set them, and `images` keep a reference to your arrays.
+
+The model prepares its cameras when it loads. Loading fails with an error that
+names the camera when this Neat release cannot prepare one of the policy's
+cameras on the EV74, and names the firmware package to install when the EV74
+firmware cannot run the Preproc kernel.
 
 `state` holds `Float32` tensors whose values, concatenated, follow the compiled
 state order. `noise` is optional: a `Float32` tensor `[horizon, action lanes]`

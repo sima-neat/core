@@ -340,7 +340,9 @@ actions = policy.run(request).actions[0].to_numpy()  # [horizon, action_dim]
 </CodeTab>
 </CodeTabs>
 
-모델은 이미지를 제자리에서 읽습니다. 컴파일된 카메라 순서대로 `uint8` HWC RGB 텐서를 전달하십시오. `Tensor::from_cv_mat_view(..., RGB)`, NumPy 배열, EV74 메모리의 텐서는 복사되지 않습니다. `ImageList`의 `cv::Mat`은 BGR로 취급되어 RGB로 변환되므로 복사가 발생합니다. 빈 `Tensor`는 선택적 카메라가 없음을 나타냅니다. `run()`이 반환될 때까지 요청의 텐서를 변경하지 마십시오. Python에서 `state`, `tokens`, `noise`, `history`는 설정할 때 복사되며, `images`는 사용자의 배열에 대한 참조를 유지합니다.
+컴파일된 카메라 순서대로 `uint8` HWC RGB 텐서를 전달하십시오. 각 카메라의 프레임은 정책이 컴파일된 방식대로 EV74의 Preproc 커널이 준비합니다. EV74 메모리의 프레임은 제자리에서 읽고, 그 밖의 프레임(NumPy 배열, `Tensor::from_cv_mat_view(..., RGB)` 등)은 EV74가 읽는 메모리로 한 번 복사됩니다. `ImageList`의 `cv::Mat`은 BGR로 취급되어 먼저 RGB로 변환됩니다. 빈 `Tensor`는 선택적 카메라가 없음을 나타냅니다. `run()`이 반환될 때까지 요청의 텐서를 변경하지 마십시오. Python에서 `state`, `tokens`, `noise`, `history`는 설정할 때 복사되며, `images`는 사용자의 배열에 대한 참조를 유지합니다.
+
+모델은 로드할 때 카메라를 준비합니다. 이 Neat 릴리스가 정책의 카메라 중 하나를 EV74에서 준비할 수 없으면 해당 카메라를 명시한 오류로 로드가 실패하고, EV74 펌웨어가 Preproc 커널을 실행할 수 없으면 설치할 펌웨어 패키지를 명시한 오류로 실패합니다.
 
 `state`에는 값을 이어 붙였을 때 컴파일된 상태 순서를 따르는 `Float32` 텐서를 전달합니다. `noise`는 선택 사항입니다. `Float32` 텐서 `[horizon, action lanes]`를 전달하면 모델이 샘플링하는 노이즈를 대체하며, 예를 들어 참조 실행을 재현할 때 사용합니다.
 

@@ -28,12 +28,8 @@ ActionModel::~ActionModel() = default;
 ActionResult ActionModel::run(const ActionRequest& request) {
   auto& engine = fake_llima::engine();
   fake_llima::SeenRequest seen;
-  for (const auto& image : request.images) {
+  for (const auto& image : request.images)
     seen.image_data.push_back(image.data);
-    seen.image_rows.push_back(image.rows);
-    seen.image_cols.push_back(image.cols);
-    seen.image_steps.push_back(image.step[0]);
-  }
   seen.state_data = request.state.data();
   seen.state.assign(request.state.begin(), request.state.end());
   seen.instruction = std::string(request.instruction);

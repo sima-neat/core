@@ -126,11 +126,13 @@ struct GenerationRequest {
 /**
  * @brief Inputs for one `VisionLanguageActionModel::run` call.
  *
- * The model reads the tensors in place: keep them unchanged until `run` returns.
+ * Keep the tensors unchanged until `run` returns: the model reads them in place, except camera
+ * frames outside EV74 memory, which it copies once.
  */
 struct ActionRequest {
-  /// Camera images in the compiled camera order, each uint8 HWC RGB. A default-constructed
-  /// Tensor marks an optional camera as absent.
+  /// Camera images in the compiled camera order, each uint8 HWC RGB, prepared for the policy by
+  /// the Preproc kernel on the EV74. A default-constructed Tensor marks an optional camera as
+  /// absent.
   ImageList images;
   /// Robot state as Float32 tensors whose values, concatenated, follow the compiled state order.
   TensorList state;

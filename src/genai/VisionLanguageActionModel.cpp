@@ -228,17 +228,17 @@ struct VisionLanguageActionModel::Impl {
     internal::ensure_llima_runtime_connected();
     runtime = std::make_unique<simaai::llima::ActionModel>(
         info.root, simaai::llima::ActionModelOptions{.files = std::move(context.files)});
-    choose_camera_path();
+    prepare_cameras_at_load();
   }
 
-  // The camera path is fixed at load from the recipes' content: the EV74 when this release lowers
-  // every step of every camera, otherwise frames go to the engine's own transform.
-  void choose_camera_path() {
+  // Cameras run only on the EV74: a policy whose recipe has a step this release cannot lower to
+  // Preproc does not load.
+  void prepare_cameras_at_load() {
     const auto& engine = runtime->get_info();
     if (engine.camera_inputs.empty())
       return;
+    const std::string model = "VisionLanguageActionModel " + info.package_root.filename().string();
     std::vector<std::pair<int, int>> sizes;
-    std::optional<std::string> unsupported;
     for (std::size_t k = 0; k < engine.camera_inputs.size(); ++k) {
       const auto& input = engine.camera_inputs[k];
       int height = static_cast<int>(input.source_height);
@@ -253,15 +253,9 @@ struct VisionLanguageActionModel::Impl {
         width = static_cast<int>(input.shape[1]);
       }
       sizes.emplace_back(height, width);
-      if (!unsupported)
-        if (auto reason = unsupported_steps(recipe(k, height, width), height, width))
-          unsupported = "camera " + input.key + ", " + *reason;
-    }
-    const std::string model = "VisionLanguageActionModel " + info.package_root.filename().string();
-    if (unsupported) {
-      planner_message(model + ": camera frames go to the engine's own transform; this Neat " +
-                      "release cannot run " + *unsupported);
-      return;
+      if (auto reason = unsupported_steps(recipe(k, height, width), height, width))
+        throw std::runtime_error(model + ": this Neat release cannot prepare camera " + input.key +
+                                 " on the EV74: " + *reason);
     }
     planner_message(model + ": cameras run the Preproc kernel on the EV74");
     cameras.resize(engine.camera_inputs.size());
@@ -405,7 +399,7 @@ struct VisionLanguageActionModel::Impl {
           close_camera(k);
       throw;
     }
-    if (profile) {
+    if (profile && !cameras.empty()) {
       std::string line = "[VLA] cameras:";
       for (std::size_t k = 0; k < cameras.size(); ++k)
         if (pushed[k])
@@ -445,27 +439,10 @@ struct VisionLanguageActionModel::Impl {
                                             history_mappings, joined_history);
 
     std::lock_guard lock(operations);
-    // Images are read in place; an empty Tensor marks an absent optional camera.
-    std::vector<CvMatView> views;
-    std::vector<cv::Mat> images;
     std::vector<simaai::llima::PreparedCamera> prepared;
-    std::vector<Sample> encoder_inputs; // Held until the engine returns.
-    if (!cameras.empty()) {
-      encoder_inputs = prepare_cameras(request.images, prepared);
-      engine_request.prepared = prepared;
-    } else {
-      views.reserve(request.images.size());
-      images.reserve(request.images.size());
-      for (const auto& image : request.images.tensors()) {
-        if (image.shape.empty() && !image.storage) {
-          images.emplace_back();
-          continue;
-        }
-        views.push_back(internal::map_genai_rgb_image(image));
-        images.push_back(views.back().mat);
-      }
-      engine_request.images = images;
-    }
+    // Held until the engine returns: the engine reads the encoder inputs they hold.
+    const std::vector<Sample> encoder_inputs = prepare_cameras(request.images, prepared);
+    engine_request.prepared = prepared;
     try {
       ActionResult result;
       result.actions.push_back(actions_tensor(runtime->run(engine_request)));
@@ -479,8 +456,8 @@ struct VisionLanguageActionModel::Impl {
   std::unique_ptr<simaai::llima::ActionModel> runtime;
   internal::ModelOperations operations;
   const bool profile = pipeline_internal::env_bool("SIMA_LLIMA_RUN_PROFILE", false);
-  // Per camera when cameras run on the EV74; empty when frames go to the engine. Declared after
-  // the engine, so the chains close first.
+  // Per camera, its Preproc chain on the EV74. Declared after the engine, so the chains close
+  // first.
   std::vector<CameraPreproc> cameras;
 };
 

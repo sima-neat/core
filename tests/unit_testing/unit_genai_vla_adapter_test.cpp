@@ -66,26 +66,18 @@ Tensor ids(const std::vector<std::int32_t>& values) {
 
 void model_run_checks(VisionLanguageActionModel& model) {
   auto& engine = fake_llima::engine();
-  cv::Mat camera(48, 64, CV_8UC3, cv::Scalar(10, 20, 30));
-  cv::Mat wide(40, 100, CV_8UC3, cv::Scalar(1, 2, 3));
-  const cv::Mat roi = wide(cv::Rect(10, 5, 32, 24));
   const Tensor state = floats({0.5F, -1.0F, 2.0F});
 
+  // This policy has no cameras; camera frames go only to the EV74 (camera_frame_checks).
   ActionRequest request;
-  request.images = ImageList({rgb_view(camera), Tensor{}, rgb_view(roi)});
   request.state = {state};
   request.instruction = "pick up the cube";
   request.noise = {floats(std::vector<float>(6, 0.25F))};
   const ActionResult result = model.run(request);
 
   const auto& seen = engine.seen;
-  require(seen.image_data.size() == 3U, "every camera must reach the engine");
-  require(seen.image_data[0] == camera.data, "a camera image must be read in place");
-  require(seen.image_data[1] == nullptr && seen.image_rows[1] == 0,
-          "an empty Tensor must reach the engine as an absent camera");
-  require(seen.image_data[2] == roi.data && seen.image_steps[2] == wide.step[0] &&
-              seen.image_cols[2] == 32,
-          "a strided image view must keep its row stride");
+  require(seen.image_data.empty() && seen.prepared.empty(),
+          "a policy without cameras gets no camera input");
   require(seen.state_data == state.data_ptr<float>(), "one state tensor must be read in place");
   require(seen.state == std::vector<float>({0.5F, -1.0F, 2.0F}), "state values mismatch");
   require(seen.instruction == "pick up the cube" && seen.tokens.empty() && !seen.model_coordinates,
@@ -121,11 +113,12 @@ void model_run_checks(VisionLanguageActionModel& model) {
   require_throws<std::invalid_argument>([&] { (void)model.run(request); },
                                         "state tensors must have Float32 dtype");
   request.state = {state};
-  request.images = ImageList({Tensor::from_cv_mat_view(camera, ImageSpec::PixelFormat::BGR)});
-  require_throws<std::invalid_argument>([&] { (void)model.run(request); },
-                                        "must declare RGB image semantics");
-
+  cv::Mat camera(48, 64, CV_8UC3, cv::Scalar(10, 20, 30));
   request.images = ImageList({rgb_view(camera)});
+  require_throws<std::invalid_argument>([&] { (void)model.run(request); },
+                                        "ActionRequest::images has 1 tensors; the model has 0");
+
+  request.images = ImageList();
   engine.non_finite = "non-finite action at step 3";
   try {
     (void)model.run(request);
@@ -157,9 +150,7 @@ Tensor no_rows(std::int64_t width) {
 // without memory refuses them with the engine's own message.
 void history_checks(VisionLanguageActionModel& model) {
   auto& engine = fake_llima::engine();
-  cv::Mat camera(48, 64, CV_8UC3, cv::Scalar(10, 20, 30));
   ActionRequest request;
-  request.images = ImageList({rgb_view(camera)});
   request.state = {floats({0.5F})};
   request.instruction = "fly to the gate";
 
@@ -244,22 +235,30 @@ void graph_node_checks(std::shared_ptr<VisionLanguageActionModel> model) {
   require(out.size() == 1U && out.front().out_port == 0,
           "state before any images runs a policy without cameras");
 
-  cv::Mat camera(8, 8, CV_8UC3, cv::Scalar(7, 7, 7));
-  out.clear();
-  executor->on_input(graph::StageMsg{0, make_tensor_sample("images", rgb_view(camera))}, out);
-  executor->on_input(
-      graph::StageMsg{2, make_tensor_sample("instruction", Tensor::from_text("stack blocks"))},
-      out);
-  require(out.empty(), "images and instruction only update the latest inputs");
-  executor->on_input(graph::StageMsg{1, state_sample}, out);
-  require(out.size() == 1U && out.front().out_port == 0, "state must emit actions");
   require(out.front().sample.frame_id == 41, "actions must carry the state frame");
   require(only_tensor(out.front().sample).shape == std::vector<std::int64_t>({2, 3}),
           "actions tensor shape mismatch");
-  const auto& seen = fake_llima::engine().seen;
-  require(seen.image_data.size() == 1U && seen.image_data[0] == camera.data,
-          "the node must pass the latest image without a copy");
-  require(seen.instruction == "stack blocks", "the node must pass the latest instruction");
+
+  out.clear();
+  executor->on_input(
+      graph::StageMsg{2, make_tensor_sample("instruction", Tensor::from_text("stack blocks"))},
+      out);
+  require(out.empty(), "an instruction only updates the latest inputs");
+  executor->on_input(graph::StageMsg{1, state_sample}, out);
+  require(out.size() == 1U && out.front().out_port == 0 &&
+              fake_llima::engine().seen.instruction == "stack blocks",
+          "the node must pass the latest instruction");
+
+  // The latest images reach the model, which refuses them for a policy without cameras.
+  cv::Mat camera(8, 8, CV_8UC3, cv::Scalar(7, 7, 7));
+  out.clear();
+  executor->on_input(graph::StageMsg{0, make_tensor_sample("images", rgb_view(camera))}, out);
+  require(out.empty(), "images only update the latest inputs");
+  executor->on_input(graph::StageMsg{1, state_sample}, out);
+  require(out.size() == 1U && out.front().out_port == 1 &&
+              only_tensor(out.front().sample).to_text().find("images has 1 tensors") !=
+                  std::string::npos,
+          "the node must pass the latest images");
 }
 
 simaai::llima::CameraInput camera_input(std::uint32_t source_height, std::uint32_t source_width) {
@@ -421,12 +420,12 @@ void camera_chain_error_checks() {
           "another failure's message is kept whole");
 }
 
-// The camera path is chosen at load from the recipe of each camera's reference frame size.
+// Each camera's recipe, at its reference frame size, must lower to Preproc for the policy to load.
 void camera_path_checks(const fs::path& root) {
   auto& engine = fake_llima::engine();
 
-  // A recipe with a step this release cannot lower (a UInt8 patch table) keeps frames going to
-  // the engine.
+  // A recipe with a step this release cannot lower (a UInt8 patch table) does not load: the
+  // error names the model, the camera and the step.
   engine.camera_inputs = {camera_input(480, 640)};
   auto area = bilinear_step();
   area.sampler = simaai::llima::CameraStep::Sampler::AreaOpenCv;
@@ -434,33 +433,36 @@ void camera_path_checks(const fs::path& root) {
   auto unstated = area;
   unstated.patches = simaai::llima::CameraStep::Patches{16, 2, 2};
   engine.recipe = {area, unstated};
+  const std::string refusal = "VisionLanguageActionModel " + root.filename().string() +
+                              ": this Neat release cannot prepare camera "
+                              "observation.images.wrist on the EV74: step 2 of 2: UInt8 "
+                              "patch-ordered output";
+  const auto refused_load = [&] {
+    try {
+      VisionLanguageActionModel model(root);
+    } catch (const std::runtime_error& e) {
+      return std::string(e.what());
+    }
+    return std::string("loaded");
+  };
   engine.recipe_calls.clear();
-  {
-    VisionLanguageActionModel model(root);
-    require(engine.recipe_calls.size() == 1U && engine.recipe_calls[0][1] == 480U &&
-                engine.recipe_calls[0][2] == 640U,
-            "a fixed-size camera's recipe must be read at its source size");
-    cv::Mat frame(480, 640, CV_8UC3, cv::Scalar(1, 2, 3));
-    ActionRequest request;
-    request.images = ImageList({rgb_view(frame)});
-    request.state = {floats({0.0F})};
-    model.run(request);
-    require(engine.seen.prepared.empty() && engine.seen.image_data.size() == 1U &&
-                engine.seen.image_data[0] == frame.data,
-            "a camera this release cannot lower must reach the engine as its frame");
-  }
+  auto what = refused_load();
+  require(what.rfind(refusal, 0) == 0, "an unlowerable camera must refuse the load: " + what);
+  require(engine.recipe_calls.size() == 1U && engine.recipe_calls[0][1] == 480U &&
+              engine.recipe_calls[0][2] == 640U,
+          "a fixed-size camera's recipe must be read at its source size");
 
   // An any-size camera's recipe is read at its encoder input size.
   engine.camera_inputs = {camera_input(0, 0)};
   engine.recipe_calls.clear();
-  { VisionLanguageActionModel model(root); }
+  what = refused_load();
+  require(what.rfind(refusal, 0) == 0, "an unlowerable any-size camera must refuse the load");
   require(engine.recipe_calls.size() == 1U && engine.recipe_calls[0][1] == 224U &&
               engine.recipe_calls[0][2] == 224U,
           "an any-size camera's recipe must be read at its encoder input size");
 
   // A lowerable recipe prepares the EV74 at load. This host has no EV74 memory, so loading fails;
-  // the error names the camera, keeps its own cause and does not blame the firmware. Nothing
-  // falls back to the engine's transform.
+  // the error names the camera, keeps its own cause and does not blame the firmware.
   engine.recipe = {bilinear_step()};
   try {
     VisionLanguageActionModel model(root);
@@ -512,25 +514,15 @@ std::string load_stderr(const fs::path& root) {
   return std::string(std::istreambuf_iterator<char>(in), {});
 }
 
-// The load line says where the camera frames go when the planner topic is set in the
+// The load line says that the cameras run on the EV74 when the planner topic is set in the
 // environment, also for the first model a process loads (no Run has started yet).
 void load_line_checks(const fs::path& root) {
   auto& engine = fake_llima::engine();
   engine.camera_inputs = {camera_input(480, 640)};
-  auto area = bilinear_step();
-  area.sampler = simaai::llima::CameraStep::Sampler::AreaOpenCv;
-  area.output = simaai::llima::CameraStep::Output::UInt8;
-  auto unstated = area;
-  unstated.patches = simaai::llima::CameraStep::Patches{16, 2, 2};
 
   ::setenv("SIMA_NEAT_VERBOSE_TOPICS", "planner", 1);
-  engine.recipe = {area, unstated};
-  auto out = load_stderr(root);
-  require(out.find("[INFO] ") != std::string::npos &&
-              out.find("camera frames go to the engine's own transform") != std::string::npos,
-          "the planner topic must show the engine-transform load line: " + out);
   engine.recipe = {bilinear_step()};
-  out = load_stderr(root);
+  auto out = load_stderr(root);
   require(out.find("[INFO] ") != std::string::npos &&
               out.find("cameras run the Preproc kernel on the EV74") != std::string::npos,
           "the planner topic must show the EV74 load line: " + out);

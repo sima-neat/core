@@ -21,9 +21,7 @@ inline constexpr const char* kNoMemoryRefusal =
 
 /// What the fake engine saw in its last run() call.
 struct SeenRequest {
-  std::vector<const unsigned char*> image_data;
-  std::vector<int> image_rows, image_cols;
-  std::vector<std::size_t> image_steps;
+  std::vector<const unsigned char*> image_data; // Frames for the engine's own transform.
   const float* state_data = nullptr;
   std::vector<float> state;
   std::string instruction;
