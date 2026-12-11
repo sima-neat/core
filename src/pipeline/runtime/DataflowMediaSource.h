@@ -278,7 +278,7 @@ inline constexpr std::chrono::seconds kDataflowCameraOpenBudget{20};
 //   no H.264 video offered (audio only, another codec or payload type)
 //                                   misconfig.media_caps, dataflow.media_caps (GStreamer's code,
 //                                   this backend's title and actions)
-//   a malformed reply, no keyframe in time, no readable parameter sets
+//   a malformed reply, no readable parameter sets within the budget
 //                                   codec.invalid_h264_stream, dataflow.invalid_h264_stream
 // `on_event` is the source's handler (RtspSource::Options::on_event; dataflow_camera_on_event).
 // What the build does when its first attempt to open `camera` fails with `error` (a media Error):
