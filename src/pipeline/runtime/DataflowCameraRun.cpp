@@ -12,6 +12,7 @@
 #include "pipeline/runtime/DataflowMediaSource.h"
 #include "pipeline/runtime/DataflowModelRoute.h"
 
+#include <algorithm>
 #include <chrono>
 #include <exception>
 #include <numeric>
@@ -67,7 +68,10 @@ void require(df::Status status, const char* where) {
 // pull one H.264 access unit as the source gives it (RtspSource::Options::parameter_set_interval,
 // set at the open). Each Output's link is Block and as deep as the Output's: a slow puller holds
 // the source back until its queue drops to a keyframe, as GStreamer's appsink behind h264parse.
-void compile_and_start(DataflowCameraRun& run, df::Net&& net, const char* where);
+// The component's Fetches are put in its Outputs' order (`outputs`, DataflowCameraRun::fetches):
+// a pull finds its own at its Output's place, and every Output has one (else an internal error).
+void compile_and_start(DataflowCameraRun& run, const std::vector<std::size_t>& outputs,
+                       df::Net&& net, const char* where);
 
 // The source's access units as a Fetch takes them: one UInt8 tensor, at most the stream's bound.
 df::PortSpec units_spec(const media::StreamDescription& d) {
@@ -88,7 +92,9 @@ df::LinkPolicy units_link(const DataflowRunConfig& config, std::size_t output) {
 std::unique_ptr<DataflowCameraRun> start_encoded(const DataflowRunConfig& config,
                                                  const DataflowCameraConfig& camera,
                                                  const DataflowStreamDescription& d,
-                                                 media::RtspSession&& session, const char* where) {
+                                                 media::RtspSession&& session,
+                                                 const std::vector<std::size_t>& outputs,
+                                                 const char* where) {
   auto run = std::make_unique<DataflowCameraRun>();
   run->encoded = true;
   // The planner admits an encoded chain of H.264 only (plan_dataflow_camera).
@@ -115,11 +121,25 @@ std::unique_ptr<DataflowCameraRun> start_encoded(const DataflowRunConfig& config
     run->fetches.push_back({output, fetch.index, false, 0U, /*units=*/true});
     require(net.connect(source.out(), fetch.in(), units_link(config, output)), where);
   }
-  compile_and_start(*run, std::move(net), where);
+  compile_and_start(*run, outputs, std::move(net), where);
   return run;
 }
 
-void compile_and_start(DataflowCameraRun& run, df::Net&& net, const char* where) {
+void compile_and_start(DataflowCameraRun& run, const std::vector<std::size_t>& outputs,
+                       df::Net&& net, const char* where) {
+  std::vector<DataflowCameraRun::Fetched> ordered;
+  ordered.reserve(outputs.size());
+  for (const std::size_t output : outputs) {
+    const auto it = std::find_if(run.fetches.begin(), run.fetches.end(),
+                                 [output](const auto& f) { return f.output == output; });
+    if (it == run.fetches.end()) {
+      pipeline_internal::error_util::throw_session_error(
+          error_codes::kInternalPluginFailure,
+          std::string(where) + ": camera Output " + std::to_string(output) + " has no Fetch.");
+    }
+    ordered.push_back(*it);
+  }
+  run.fetches = std::move(ordered);
   df::PlanReport failure;
   df::CompileOptions compile{
       .force_fine_clock = false, .retention_limit_bytes = 0, .failure_report = &failure};
@@ -357,7 +377,7 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
     }
     if (camera.encoded) {
       // A chain that ends encoded is a component of its own: the qualifier never merges it.
-      return start_encoded(config, camera, d, std::move(*sessions[k]), where);
+      return start_encoded(config, camera, d, std::move(*sessions[k]), planned.outputs, where);
     }
     if (camera.codec == Codec::Jpeg && (d.chroma_format == 2U) != camera.yuv422) {
       // GStreamer's decoder refuses a Motion JPEG of another chroma than its out_format at the
@@ -583,7 +603,7 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
     }
     require(net.connect(*head, op(0).in(), head_link), where);
   }
-  compile_and_start(*run, std::move(net), where);
+  compile_and_start(*run, planned.outputs, std::move(net), where);
   return run;
 }
 

@@ -46,9 +46,10 @@ struct DataflowCameraRun {
   std::optional<pipeline_internal::df::Session> session;
   /// The camera of a Fetched entry that is fed by the merge of every camera of the component.
   static constexpr std::uint32_t kMerged = static_cast<std::uint32_t>(-1);
-  /// Each Output it feeds: the Run's output index, its Fetch's operator index, whether the Fetch
-  /// takes the Model route's results (else decoded frames), and the camera (the component's chain)
-  /// whose frames or results it takes, or kMerged.
+  /// Each Output it feeds, in DataflowCameraComponentConfig::outputs order (one each): the Run's
+  /// output index, its Fetch's operator index, whether the Fetch takes the Model route's results
+  /// (else decoded frames), and the camera (the component's chain) whose frames or results it
+  /// takes, or kMerged.
   struct Fetched {
     std::size_t output = 0;
     std::uint32_t fetch = 0;

@@ -308,11 +308,14 @@ public:
       std::vector<DataflowCameraComponent> components =
           start_dataflow_cameras(config_, streams, std::move(on_events));
       camera_of_.assign(config_.outputs.size(), 0U);
+      fetch_at_.assign(config_.outputs.size(), 0U);
       for (std::size_t k = 0; k < components.size(); ++k) {
         cameras_.push_back(std::move(components[k].run));
         pending_.push_back(std::move(components[k].pending));
-        for (const std::size_t o : config_.cameras[k]->outputs) {
-          camera_of_[o] = k;
+        const std::vector<std::size_t>& outputs = config_.cameras[k]->outputs;
+        for (std::size_t j = 0; j < outputs.size(); ++j) {
+          camera_of_[outputs[j]] = k;
+          fetch_at_[outputs[j]] = j; // the component's Fetches are in its Outputs' order
         }
         if (const auto& merged = config_.cameras[k]->merge) {
           for (std::size_t j = 0; j < merged->pushed_inputs.size(); ++j) {
@@ -1472,22 +1475,20 @@ private:
   std::vector<std::shared_ptr<DataflowCameraRun>> cameras_;
   /// One per component: its pending camera, null for a camera that answered at the build.
   std::vector<std::unique_ptr<DataflowPendingCamera>> pending_;
-  /// Per Output: its component (DataflowCameraComponentConfig::outputs).
+  /// Per Output: its component (DataflowCameraComponentConfig::outputs), and its place there,
+  /// which is its Fetch's in the component's DataflowCameraRun::fetches.
   std::vector<std::size_t> camera_of_;
+  std::vector<std::size_t> fetch_at_;
 
   // Component `k`'s Run: started at the build, or its pending camera's once published; else null.
   DataflowCameraRun* camera_run(std::size_t k) const noexcept {
     return cameras_[k] ? cameras_[k].get() : pending_[k] ? pending_[k]->published() : nullptr;
   }
-  // Output `o`'s Fetch in `camera` (DataflowCameraRun::fetches; one or two entries).
-  static const DataflowCameraRun::Fetched& fetch_of(const DataflowCameraRun& camera,
-                                                    std::size_t o) noexcept {
-    for (const DataflowCameraRun::Fetched& f : camera.fetches) {
-      if (f.output == o) {
-        return f;
-      }
-    }
-    return camera.fetches.front(); // not reached: every Output of a component has its Fetch
+  // Output `o`'s Fetch in `camera`, its component's Run (one per Output, in the component's
+  // Outputs' order: plan_camera_component).
+  const DataflowCameraRun::Fetched& fetch_of(const DataflowCameraRun& camera,
+                                             std::size_t o) const noexcept {
+    return camera.fetches[fetch_at_[o]];
   }
   /// Per component, per camera: what its source said of its end (dataflow_camera_on_event).
   std::vector<std::vector<std::shared_ptr<DataflowCameraEnd>>> camera_ends_;
