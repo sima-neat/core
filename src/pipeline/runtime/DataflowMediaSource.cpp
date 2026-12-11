@@ -485,17 +485,15 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
   return out;
 }
 
-DataflowNotCarried dataflow_camera_size_check(const DataflowCameraConfig& camera,
-                                              std::uint32_t width, std::uint32_t height) {
+std::string dataflow_camera_size_check(const DataflowCameraConfig& camera, std::uint32_t width,
+                                       std::uint32_t height) {
   if (camera.stated_by.empty() || (static_cast<std::uint32_t>(camera.stated_width) == width &&
                                    static_cast<std::uint32_t>(camera.stated_height) == height)) {
     return {};
   }
-  return {error_codes::kOptionOutOfRange,
-          "option " + camera.stated_by + " = " + std::to_string(camera.stated_width) + "x" +
-              std::to_string(camera.stated_height),
-          "it differs from the camera's " + std::to_string(width) + "x" + std::to_string(height) +
-              " frames, and the backend hands on the camera's frames at their own size"};
+  return "option " + camera.stated_by + " = " + std::to_string(camera.stated_width) + "x" +
+         std::to_string(camera.stated_height) + " is not the camera's frame size: its frames are " +
+         std::to_string(width) + "x" + std::to_string(height);
 }
 
 std::string dataflow_camera_source_label(const ExecutionGraphPlan& plan,
@@ -700,6 +698,17 @@ void throw_dataflow_camera_error(const DataflowCameraConfig& camera,
            pipeline_internal::dataflow_backend_action(pipeline_internal::DataflowRemedy::Backend)});
     }
     throw_dataflow_camera_format(camera, expected, text, {kFormatConfigure, kFormatConvert});
+  }
+  if (media::fault_of(error) == media::Fault::NoMedia) {
+    // The camera answers and offers no video of its codec (an audio-only mount, another codec,
+    // another payload type): GStreamer's code for it, misconfig.media_caps (rtspsrc finds no
+    // stream for the configured codec; DECISIONS.md 114's rule, 116), in this backend's words.
+    const std::string codec = codec_name(camera.codec);
+    throw_camera(camera, error_codes::kMediaCaps, "dataflow.media_caps",
+                 "The RTSP server offers no " + codec + " video stream.",
+                 {"Confirm that the RTSP mount serves " + codec +
+                      " video, not only audio or another codec.",
+                  "Verify the host, port, and mount path of the camera's stream."});
   }
   switch (media::failure_of(error)) {
   case media::Failure::Credentials:

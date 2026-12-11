@@ -10,8 +10,9 @@
 //   not found    DESCRIBE answered 404: io.rtsp_connection_failed
 //   rejected     credentials refused twice (401, then 401 to the Authorization): io.open
 //   missing      the camera asks for credentials the URL does not give: io.open
-//   no H.264     the SDP has no H.264 video: codec.invalid_h264_stream; an H.265 or Motion JPEG
-//                camera of that SDP: codec.invalid_stream (the codec reaches the source)
+//   no H.264     the SDP has no H.264 video (audio only): misconfig.media_caps, GStreamer's code;
+//                an H.265 or Motion JPEG camera of an SDP without that codec: the same code (the
+//                codec reaches the source; DECISIONS.md 114 (a), 116)
 //   merge codecs a merge of an H.264 and an H.265 camera: a failed pull has the code of the camera
 //                it names (its own Output's camera, or behind the merge the operator the error
 //                names), the first camera's when it names none (dataflow_camera_codec)
@@ -687,29 +688,27 @@ RUN_TEST(
       }
       {
         t::ScriptServer server(handshake(kAudioSdp));
-        fails("no H.264", camera(server.url("/cam", userinfo())), error_codes::kInvalidH264Stream,
-              "No valid H.264 frames were found in the input.",
-              {"Confirm that the source contains H.264 video and is not empty or truncated.",
-               "Use decoder settings that match the source codec."},
-              "dataflow.invalid_h264_stream");
+        fails("no H.264", camera(server.url("/cam", userinfo())), error_codes::kMediaCaps,
+              "The RTSP server offers no H.264 video stream.",
+              {"Confirm that the RTSP mount serves H.264 video, not only audio or another codec.",
+               "Verify the host, port, and mount path of the camera's stream."},
+              "dataflow.media_caps");
       }
       for (const Codec codec : {Codec::H265, Codec::Jpeg}) {
         // The codec reaches the source (its SDP is searched for that codec's video), and an
-        // H.265 or Motion JPEG camera without it has the codec-neutral code (DECISIONS.md 114).
+        // H.265 or Motion JPEG camera without it has GStreamer's code, as an H.264 one
+        // (misconfig.media_caps: DECISIONS.md 114 (a), 116).
         t::ScriptServer server(handshake(kSdp));
         runtime::DataflowCameraConfig config = camera(server.url("/cam", userinfo()));
         config.codec = codec;
         const bool h265 = codec == Codec::H265;
-        fails(h265 ? "no H.265" : "no Motion JPEG", config, error_codes::kInvalidStream,
-              std::string("No valid ") + (h265 ? "H.265" : "Motion JPEG") +
-                  " stream was found in the input (RTSP: the source's SDP has no video stream of "
-                  "the codec asked for with the expected payload type).",
-              {h265 ? "Confirm that the source sends H.265 video with its parameter sets (VPS, "
-                      "SPS, PPS) and pictures, and is not empty or truncated."
-                    : "Confirm that the source sends Motion JPEG frames (RFC 2435) and is not "
-                      "empty or truncated.",
-               "Use decoder settings that match the source codec."},
-              "dataflow.invalid_stream");
+        fails(h265 ? "no H.265" : "no Motion JPEG", config, error_codes::kMediaCaps,
+              std::string("The RTSP server offers no ") + (h265 ? "H.265" : "Motion JPEG") +
+                  " video stream.",
+              {std::string("Confirm that the RTSP mount serves ") + (h265 ? "H.265" : "Motion JPEG") +
+                   " video, not only audio or another codec.",
+               "Verify the host, port, and mount path of the camera's stream."},
+              "dataflow.media_caps");
       }
       {
         t::ScriptServer server(handshake(kSdp));
@@ -721,21 +720,17 @@ RUN_TEST(
                     d.coded_height >= d.height && d.max_unit_bytes > 0,
                 "opened: the camera's description");
         require(server.errors().empty(), "opened: the server saw what it expected");
-        const pipeline_internal::DataflowNotCarried size =
-            runtime::dataflow_camera_size_check(config, d.width, d.height);
+        const std::string size = runtime::dataflow_camera_size_check(config, d.width, d.height);
         const std::string expected =
-            "option H264Depacketize::h264_width, h264_height = 640x360 is not carried by "
-            "the Dataflow backend: it differs from the camera's " +
-            std::to_string(d.width) + "x" + std::to_string(d.height) +
-            " frames, and the backend hands on the camera's frames at their own size";
-        require(pipeline_internal::dataflow_not_carried_sentence(size) == expected &&
-                    size.code == std::string(error_codes::kOptionOutOfRange),
-                "opened: a stated size that is not the camera's: " +
-                    pipeline_internal::dataflow_not_carried_sentence(size));
+            "option H264Depacketize::h264_width, h264_height = 640x360 is not the camera's frame "
+            "size: its frames are " +
+            std::to_string(d.width) + "x" + std::to_string(d.height);
+        require(size == expected, "opened: a stated size that is not the camera's: " + size);
         require(
-            !runtime::dataflow_camera_size_check(
+            runtime::dataflow_camera_size_check(
                 camera(server.url("/cam"), static_cast<int>(d.width), static_cast<int>(d.height)),
-                d.width, d.height),
+                d.width, d.height)
+                .empty(),
             "opened: the camera's own size, stated");
         // A session set up and never played (no Session started it): released, it is torn down
         // without a PLAY (the server's script ends at SETUP; a PLAY would be answered unasked).

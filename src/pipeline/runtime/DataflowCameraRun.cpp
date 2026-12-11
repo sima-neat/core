@@ -348,9 +348,11 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
           where, {error_codes::kOptionOutOfRange, "node " + camera.decoder_text,
                   "it is fed pushed units, which this backend does not carry yet"});
     }
-    if (const pipeline_internal::DataflowNotCarried size =
-            dataflow_camera_size_check(camera, d.width, d.height)) {
-      pipeline_internal::throw_dataflow_not_carried(where, size);
+    if (const std::string size = dataflow_camera_size_check(camera, d.width, d.height);
+        !size.empty()) {
+      pipeline_internal::error_util::throw_session_error(
+          error_codes::kMediaCaps, std::string(where) + ": " + size + ".", {},
+          kDataflowCameraSizeHint);
     }
     if (camera.encoded) {
       // A chain that ends encoded is a component of its own: the qualifier never merges it.

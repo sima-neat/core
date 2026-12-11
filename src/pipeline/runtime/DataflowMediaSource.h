@@ -204,10 +204,13 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
                      const std::string& suffix, pipeline_internal::DataflowNotCarried* why);
 
 // The frame size the options state against the camera's visible `width` x `height`: empty when they
-// agree or none is stated; otherwise the not-carried answer naming the option.
-pipeline_internal::DataflowNotCarried dataflow_camera_size_check(const DataflowCameraConfig& camera,
-                                                                 std::uint32_t width,
-                                                                 std::uint32_t height);
+// agree or none is stated; otherwise the sentence naming the option and the camera's size, which
+// the build fails with as misconfig.media_caps (GStreamer's code: its caps negotiation refuses the
+// stated size on both backends; DECISIONS.md 114's rule), with kDataflowCameraSizeHint.
+std::string dataflow_camera_size_check(const DataflowCameraConfig& camera, std::uint32_t width,
+                                       std::uint32_t height);
+inline constexpr const char* kDataflowCameraSizeHint =
+    "State the camera's own frame size in the options, or none: the frames keep the camera's size.";
 
 // What run_to_json and the run exports draw of a camera Run's topology (the plan GStreamer's build
 // compiles for the Graph) names the source without its credentials: each RTSPInput of `plan` is
@@ -266,7 +269,10 @@ inline constexpr std::chrono::seconds kDataflowCameraOpenBudget{20};
 //   could not connect (no answer, refused, not found, redirects, transport)
 //                                   io.rtsp_connection_failed, dataflow.rtsp_connection_failed
 //   credentials missing or rejected io.open, dataflow.authentication_failed
-//   no H.264 stream, a malformed reply, no keyframe in time
+//   no H.264 video offered (audio only, another codec or payload type)
+//                                   misconfig.media_caps, dataflow.media_caps (GStreamer's code,
+//                                   this backend's title and actions)
+//   a malformed reply, no keyframe in time, no readable parameter sets
 //                                   codec.invalid_h264_stream, dataflow.invalid_h264_stream
 // `on_event` is the source's handler (RtspSource::Options::on_event; dataflow_camera_on_event).
 // What the build does when its first attempt to open `camera` fails with `error` (a media Error):
