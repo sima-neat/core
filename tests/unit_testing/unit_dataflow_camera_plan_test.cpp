@@ -225,13 +225,15 @@ enum class AfterBuild {
 // camera of the graph is connected, once each (the cameras are opened at once), and this camera
 // hangs up, a fault the build retries, so the build returns. With reconnect off (interval 0, the
 // default, DECISIONS.md 129; or reconnect_attempts = 0: `after` Lost) each Output answers
-// GStreamer's lost camera, Closed io.rtsp_connection_failed "RTSP source <label>: <why>", and a
-// linear Run stops. A row that sets an interval with attempts left (`after` Pending) has its
-// camera pending (DECISIONS.md 96; develop's GStreamer with reconnect on builds with its camera
-// offline, its rtsp_reconnect_test offline start): each Output's pull(0) answers Timeout and the
-// Run runs. A camera of a merge (`after` Failed) is not pending: the build fails with GStreamer's
-// connection error, which names the camera by its source (its URL without credentials). Every row
-// of a run gives the decoder or not; the first row tells which.
+// GStreamer's lost camera, Closed io.rtsp_connection_failed "RTSP source <label>: <why>" (a graph
+// Run's, its Outputs named, with "[io.rtsp_connection_failed] " in front, as GStreamer's graph
+// path decorates its sources' close), and a linear Run stops. A row that sets an interval with
+// attempts left (`after` Pending) has its camera pending (DECISIONS.md 96; develop's GStreamer with
+// reconnect on builds with its camera offline, its rtsp_reconnect_test offline start): each
+// Output's pull(0) answers Timeout and the Run runs. A camera of a merge (`after` Failed) is not
+// pending: the build fails with GStreamer's connection error, which names the camera by its source
+// (its URL without credentials). Every row of a run gives the decoder or not; the first row tells
+// which.
 void carried(const std::string& row, Graph g, const std::string& decoder = "SimaDecode",
              std::size_t cameras = 1U, AfterBuild after = AfterBuild::Lost) {
   static int decoder_built = -1;
@@ -285,9 +287,13 @@ void carried(const std::string& row, Graph g, const std::string& decoder = "Sima
                                                    std::to_string(static_cast<int>(status)) + " " +
                                                    err.message);
       } else {
+        // A graph Run (named Outputs) carries the code in front of the message, a linear Run not.
+        const std::string prefix =
+            name.empty() ? std::string()
+                         : "[" + std::string(error_codes::kRtspConnectionFailed) + "] ";
         require(status == PullStatus::Closed && err.code == error_codes::kRtspConnectionFailed &&
                     !err.source.empty() &&
-                    err.message.rfind("RTSP source " + err.source + ": ", 0) == 0,
+                    err.message.rfind(prefix + "RTSP source " + err.source + ": ", 0) == 0,
                 where + "no attempt left: Closed " + err.code + " '" + err.source + "' " +
                     err.message);
       }
