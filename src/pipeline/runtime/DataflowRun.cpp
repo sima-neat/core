@@ -1375,7 +1375,7 @@ private:
     std::uint32_t fetch = 0;
     bool routed = false;
     std::uint32_t chain = 0; ///< the component's camera it takes, or DataflowCameraRun::kMerged
-    bool units = false; ///< the Fetch takes the source's access units (encoded chain, tap)
+    bool units = false;      ///< the Fetch takes the source's access units (encoded chain, tap)
   };
   std::vector<CameraOutput> camera_of_;
   /// Per component, per camera: what its source said of its end (dataflow_camera_on_event).
