@@ -7,6 +7,8 @@
 #include "pipeline/GraphOptions.h"
 #include "pipeline/graph/internal/GraphTestHooks.h"
 #include "pipeline/internal/InputStreamUtil.h"
+#include "pipeline/internal/RealtimeFrameCredit.h"
+#include "pipeline/internal/TensorUtil.h"
 #include "test_main.h"
 
 #include <gst/app/gstappsink.h>
@@ -73,6 +75,42 @@ FrameIds read_ids(GstBuffer* buffer) {
   return ids;
 }
 
+void check_independent_source_credits() {
+  namespace credits = simaai::neat::pipeline_internal;
+  const auto first_frame = [](const credits::RealtimeFrameCreditLanePtr& lane) {
+    BufferPtr frame = make_frame(0);
+    gst_structure_set(add_sima_meta(frame.get()), "frame-id", G_TYPE_INT64, gint64(0), nullptr);
+    run_probe(frame, "camera");
+    simaai::neat::Sample sample;
+    sample.kind = simaai::neat::SampleKind::Tensor;
+    sample.frame_id = read_ids(frame.get()).sample;
+    sample.stream_id = "camera";
+    GstSample* holder = gst_sample_new(frame.get(), nullptr, nullptr, nullptr);
+    auto& tensor = sample.tensor.emplace();
+    tensor.dtype = simaai::neat::TensorDType::UInt8;
+    tensor.shape = {2, 2};
+    tensor.storage = credits::make_gst_sample_storage(holder);
+    gst_sample_unref(holder);
+    const auto id = credits::next_realtime_frame_credit_namespace();
+    require(lane->gate->try_acquire() && credits::register_realtime_frame_credit(
+                                             id, sample.stream_id, sample.frame_id, lane),
+            "source credit registration failed");
+    credits::attach_realtime_frame_credit_to_sample(sample,
+                                                    {id, sample.stream_id, sample.frame_id});
+    return sample;
+  };
+  auto a = credits::make_realtime_frame_credit_lane(1);
+  auto b = credits::make_realtime_frame_credit_lane(1);
+  const auto first = first_frame(a);
+  const auto second = first_frame(b);
+  require(first.frame_id == 0 && second.frame_id == 0, "camera IDs must be source-local");
+  credits::release_realtime_frame_credits_for_sample(second, "graph-sink-pull");
+  require(a->gate->inflight() == 1 && b->gate->inflight() == 0,
+          "pulling one source released another source's frame credit");
+  credits::release_realtime_frame_credits_for_sample(first, "graph-sink-pull");
+  require(a->gate->inflight() == 0, "first source retained its frame credit");
+}
+
 // The stream mux of a fused realtime ingress: every decoded frame passes it before the first
 // probed stage.
 BufferPtr run_stream_mux(GstElement* src, GstElement* sink, BufferPtr frame) {
@@ -91,6 +129,7 @@ RUN_TEST("unit_source_meta_probe_frame_id_test", ([] {
            simaai::neat::gst_init_once();
            require(simaai::gst::tensor_buffer_register_meta(),
                    "TensorBuffer metadata registration failed");
+           check_independent_source_credits();
 
            // Frames without a usable ID, bare or with an invalid source frame ID, take one new
            // ID at the first probed stage and keep it at the second.
