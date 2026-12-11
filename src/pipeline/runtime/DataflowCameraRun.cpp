@@ -102,8 +102,8 @@ start_encoded(const DataflowRunConfig& config, const DataflowCameraConfig& camer
   run->framerate_milli = camera.stated_fps > 0
                              ? static_cast<std::uint32_t>(camera.stated_fps) * 1000U
                              : d.framerate_milli;
-  run->unit_duration_ns = dataflow_encoded_unit_duration(
-      session.description(), run->codec, dataflow_camera_frame_duration(*run), camera.jpeg_parsed);
+  run->unit_duration_ns = dataflow_encoded_unit_duration(session.description(), run->codec,
+                                                         dataflow_camera_frame_duration(*run));
   run->caps = dataflow_encoded_caps(session.description(), run->codec, camera.caps_fixup_fps,
                                     camera.jpeg_parsed);
   const df::PortSpec units = units_spec(session.description());

@@ -1601,9 +1601,8 @@ RUN_TEST(
                                             "framerate=(fraction)20/1, width=(int)160, "
                                             "height=(int)120",
                 "codecs: rtpjpegdepay's caps: " + caps(j, JPEG, -1, false));
-        require(runtime::dataflow_encoded_unit_duration(j, JPEG, 7, true) == 50000000 &&
-                    runtime::dataflow_encoded_unit_duration(j, JPEG, 7, false) == -1,
-                "codecs: a JPEG's duration");
+        require(runtime::dataflow_encoded_unit_duration(j, JPEG, 7) == -1,
+                "codecs: a JPEG's duration (none, with an SDP rate too)");
         j.chroma_format = 2;
         j.framerate_milli = 0;
         require(caps(j, JPEG, 15, true) ==

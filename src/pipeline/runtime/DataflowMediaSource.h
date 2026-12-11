@@ -531,11 +531,10 @@ std::string dataflow_encoded_caps(const simaai::dataflow::media::StreamDescripti
                                   bool jpeg_parsed = false);
 
 // A unit's duration as the chain's last element states it: H.264 and H.265 from the SPS's timing
-// (the rate the caps text states before any caps fixup), else `otherwise`; Motion JPEG behind
-// jpegparse from the SDP's rate, else none (-1), as rtpjpegdepay alone.
+// (the rate the caps text states before any caps fixup), else `otherwise`; Motion JPEG none (-1),
+// as neither rtpjpegdepay nor jpegparse states one.
 std::int64_t dataflow_encoded_unit_duration(const simaai::dataflow::media::StreamDescription& d,
-                                            EncodedSpec::Codec codec, std::int64_t otherwise,
-                                            bool jpeg_parsed = false);
+                                            EncodedSpec::Codec codec, std::int64_t otherwise);
 
 // The codec of an encoded pull's units (EncodedSpec), from the camera's.
 EncodedSpec::Codec dataflow_encoded_codec(DataflowCameraConfig::Codec codec) noexcept;

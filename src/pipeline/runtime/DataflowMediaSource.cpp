@@ -1457,13 +1457,11 @@ std::string dataflow_encoded_caps(const media::StreamDescription& d, EncodedSpec
 }
 
 std::int64_t dataflow_encoded_unit_duration(const media::StreamDescription& d,
-                                            EncodedSpec::Codec codec, std::int64_t otherwise,
-                                            bool jpeg_parsed) {
+                                            EncodedSpec::Codec codec, std::int64_t otherwise) {
   if (codec == EncodedSpec::Codec::JPEG) {
-    // jpegparse's (GstBaseParse's) duration from the rate it is given; rtpjpegdepay states none.
-    return jpeg_parsed && d.framerate_milli != 0U
-               ? static_cast<std::int64_t>(1'000'000'000'000ULL / d.framerate_milli)
-               : -1;
+    // Neither rtpjpegdepay nor jpegparse states a duration, whatever rate the SDP or the caps state
+    // (board session 65-par-1211T1705: -1 on every unit, with and without jpegparse).
+    return -1;
   }
   if (codec != EncodedSpec::Codec::H264 && codec != EncodedSpec::Codec::H265) {
     return otherwise;
