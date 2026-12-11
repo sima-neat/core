@@ -733,16 +733,40 @@ void fill_stage_leaf(Tensor& tensor, const DataflowPulledTensor& pulled,
   tensor.semantic.tess.emplace().format = pulled.format;
 }
 
+namespace {
+
+// The tensors of a pulled message into `out`, each carrying `envelope` (the stamp and the media
+// row, Tensor::metadata()): one function for the Sample form and the list form alike.
+void fill_pulled(const DataflowInputBinding& binding, bool owned, const df::Message& message,
+                 const std::shared_ptr<const TensorEnvelope>& envelope, TensorList& out) {
+  std::int64_t offset = 0;
+  std::shared_ptr<TensorBuffer> storage = leaf_storage(owned, message, offset);
+  if (const DataflowPulledTensor* const pulled = binding.pulled) {
+    if (pulled->beyond_leaf) [[unlikely]] {
+      // Behind an image preproc, or several tensors in the stage's one buffer
+      // (DataflowModelRoute.cpp, so that this unit's code for every other route is as it was).
+      fill_dataflow_stage_tensors(*pulled, storage, message, envelope, out);
+      return;
+    }
+    fill_stage_leaf(out.emplace_back(), *pulled, std::move(storage), offset);
+  } else {
+    codec::fill_leaf(out.emplace_back(), binding, message.extent(), std::move(storage), offset);
+  }
+  out.back().envelope = envelope;
+}
+
+} // namespace
+
 Sample pulled_sample(const DataflowInputBinding& binding,
                      const pipeline_internal::StreamNames& streams, bool owned, df::Message message,
-                     TensorList tensors) {
-  Stamp stamp;
-  codec::core_stamp(message.stamp(), streams, stamp, binding.frame_id_in_user);
+                     TensorList tensors, std::int64_t frame_duration_ns) {
+  const std::shared_ptr<const TensorEnvelope> envelope = codec::pulled_envelope(
+      message.stamp(), message.media(), streams, frame_duration_ns, binding.frame_id_in_user);
+  Sample out;
+  out.kind = SampleKind::TensorSet;
+  out.owned = owned;
+  out.tensors = std::move(tensors);
   if (const DataflowPulledTensor* const pulled = binding.pulled) {
-    Sample out;
-    out.kind = SampleKind::TensorSet;
-    out.owned = owned;
-    out.tensors = std::move(tensors);
     out.media_type = "application/vnd.simaai.tensor";
     out.payload_type = PayloadType::Tensor;
     out.payload_tag = pulled->format;
@@ -753,59 +777,28 @@ Sample pulled_sample(const DataflowInputBinding& binding,
     out.output_index = pulled->route.logical_index;
     out.logical_output_index = pulled->route.logical_index;
     out.route_slot = pulled->route.route_slot;
-    std::int64_t offset = 0;
-    std::shared_ptr<TensorBuffer> storage = leaf_storage(owned, message, offset);
-    if (pulled->beyond_leaf) [[unlikely]] {
-      // Behind an image preproc, or several tensors in the stage's one buffer
-      // (DataflowModelRoute.cpp, so that this unit's code for every other route is as it was).
-      fill_dataflow_stage_tensors(*pulled, storage, message, nullptr, out.tensors);
-    } else {
-      fill_stage_leaf(out.tensors.emplace_back(), *pulled, std::move(storage), offset);
+  } else {
+    // Shaped as codec::make_sample shapes a host input's leaf.
+    const bool image = binding.semantic.image.has_value();
+    out.media_type = image ? "video/x-raw" : "application/vnd.simaai.tensor";
+    out.payload_type = image ? PayloadType::Image : PayloadType::Tensor;
+    if (image) {
+      out.payload_tag = pipeline_internal::pixel_format_token(binding.semantic.image->format);
+      out.format = out.payload_tag;
     }
-    pipeline_internal::apply_pulled_stamp(stamp, out);
-    return out;
   }
-  // Shaped as codec::make_sample shapes a host input's leaf.
-  Sample out;
-  out.kind = SampleKind::TensorSet;
-  out.owned = owned;
-  out.tensors = std::move(tensors);
-  const bool image = binding.semantic.image.has_value();
-  out.media_type = image ? "video/x-raw" : "application/vnd.simaai.tensor";
-  out.payload_type = image ? PayloadType::Image : PayloadType::Tensor;
-  if (image) {
-    out.payload_tag = pipeline_internal::pixel_format_token(binding.semantic.image->format);
-    out.format = out.payload_tag;
-  }
-  std::int64_t offset = 0;
-  std::shared_ptr<TensorBuffer> storage = leaf_storage(owned, message, offset);
-  codec::fill_leaf(out.tensors.emplace_back(), binding, message.extent(), std::move(storage),
-                   offset);
-  pipeline_internal::apply_pulled_stamp(stamp, out);
+  fill_pulled(binding, owned, message, envelope, out.tensors);
+  pipeline_internal::apply_pulled_stamp(envelope->stamp, out);
   return out;
 }
 
 void pulled_tensors(const DataflowInputBinding& binding,
                     const pipeline_internal::StreamNames& streams, bool owned, df::Message message,
                     TensorList& out, std::int64_t frame_duration_ns) {
-  std::shared_ptr<const TensorEnvelope> envelope = codec::pulled_envelope(
+  const std::shared_ptr<const TensorEnvelope> envelope = codec::pulled_envelope(
       message.stamp(), message.media(), streams, frame_duration_ns, binding.frame_id_in_user);
-  std::int64_t offset = 0;
-  std::shared_ptr<TensorBuffer> storage = leaf_storage(owned, message, offset);
   out.clear();
-  if (const DataflowPulledTensor* const pulled = binding.pulled) {
-    if (pulled->beyond_leaf) [[unlikely]] {
-      fill_dataflow_stage_tensors(*pulled, storage, message, envelope, out);
-      return;
-    }
-    Tensor& leaf = out.emplace_back();
-    fill_stage_leaf(leaf, *pulled, std::move(storage), offset);
-    leaf.envelope = std::move(envelope);
-    return;
-  }
-  Tensor& leaf = out.emplace_back();
-  codec::fill_leaf(leaf, binding, message.extent(), std::move(storage), offset);
-  leaf.envelope = std::move(envelope);
+  fill_pulled(binding, owned, message, envelope, out);
 }
 
 } // namespace simaai::neat::runtime::dataflow_device

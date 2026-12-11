@@ -28,7 +28,8 @@
 //                    printed with both values: the storage's size (GStreamer: the stage's
 //                    allocation; Dataflow: the kernel's output buffer), frame_id / input_seq /
 //                    timestamps / caps_string (documented for every Dataflow Run:
-//                    unit_run_backend_differential_test).
+//                    unit_run_backend_differential_test). On Dataflow a result pulled into a
+//                    Sample carries its stamp as a pulled list's does (Tensor::metadata()).
 //   reference        the logits against a reference computed here: the image quantized and
 //                    tessellated in the test, inferred through the MLA-only route, dequantized in
 //                    the test. Both backends against it, for every image.
@@ -282,6 +283,15 @@ std::vector<Frame> run_frames(Graph g, const std::vector<TensorList>& inputs, in
               "differential: Sample pull: " + error.message);
       require(sample.tensors.size() == 1U, "differential: the Sample holds one tensor");
       Frame frame = keep(sample.tensors.front());
+      if (sima_test::on_dataflow() && frame.storage_kind == StorageKind::DeviceHandle) {
+        // Tensor::metadata() on the Dataflow backend: a result of the device route pulled into a
+        // Sample carries its envelope as the list form's does (the stamp OutPort published: seq
+        // from 1), and the Sample's own fields follow that stamp.
+        require(frame.seq >= 1U && frame.frame_id == sample.frame_id,
+                "differential: the Sample's tensor carries its stamp (seq " +
+                    std::to_string(frame.seq) + ", frame_id " + std::to_string(frame.frame_id) +
+                    ", the Sample's " + std::to_string(sample.frame_id) + ")");
+      }
       sample.tensors.clear();
       frame.from_sample = true;
       frame.sample = std::move(sample);

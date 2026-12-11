@@ -1269,7 +1269,8 @@ private:
       tensors.clear();
       if (fetched.routed) {
         *sample = dataflow_device::pulled_sample(camera.binding, streams_, owned,
-                                                 std::move(message), std::move(tensors));
+                                                 std::move(message), std::move(tensors),
+                                                 dataflow_camera_frame_duration(camera));
       } else {
         Sample& out = *sample;
         out = Sample{};
