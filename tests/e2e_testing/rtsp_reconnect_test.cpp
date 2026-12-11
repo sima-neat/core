@@ -359,6 +359,9 @@ int main() {
     setenv("SIMA_GST_STAGE_TIMINGS", "1", 1);
     setenv("SIMA_GST_FLOW_DEBUG", "1", 1);
     simaai::neat::gst_init_once();
+    // The Dataflow backend carries no GStreamer element (nodes::Custom) and keeps no GStreamer
+    // diagnostics (Run::diag_snapshot): those parts are skipped there (DECISIONS.md 127).
+    const bool dataflow = simaai::neat::backend() == simaai::neat::RunBackend::Dataflow;
     std::cout << "phase=open-ended-playback\n" << std::flush;
     check_open_ended_playback(0);
     check_open_ended_playback(10);
@@ -366,7 +369,12 @@ int main() {
     check_finite_playback(0);
     check_finite_playback(30);
     check_finite_playback(0, Playback::CutShort);
-    check_finite_playback(0, Playback::PausedReader);
+    if (dataflow)
+      std::cout << "skipped on dataflow: queued-recording (nodes::Custom \"identity\" is a "
+                   "GStreamer element)\n"
+                << std::flush;
+    else
+      check_finite_playback(0, Playback::PausedReader);
     Publisher healthy, failing;
     healthy.start();
     failing.start();
@@ -492,8 +500,14 @@ int main() {
     require(direct.pull(5000, ignored, &close_error) == PullStatus::Ok,
             "linear source produced no frame");
     const auto owner = run_internal::core(direct);
-    const auto diag = owner->diag_snapshot();
+    const auto diag = dataflow ? decltype(owner->diag_snapshot()){} : owner->diag_snapshot();
+    if (dataflow)
+      std::cout << "skipped on dataflow: the diag_snapshot assertions (GStreamer's stage and "
+                   "element diagnostics)\n"
+                << std::flush;
     for (std::string_view name : {"rtpjpegdepay", "jpegparse"}) {
+      if (dataflow)
+        break;
       require(std::ranges::any_of(diag.stages,
                                   [&](const auto& stage) {
                                     return stage.stage_name.find(name) != std::string::npos;
@@ -523,20 +537,26 @@ int main() {
             "linear source lost the camera error after teardown");
 
     std::cout << "phase=downstream-error\n" << std::flush;
-    Graph broken;
-    broken.add(source(healthy));
-    broken.add(nodes::Custom("identity error-after=15"));
-    broken.add(nodes::Output("broken"));
-    Run faulty = broken.build();
-    PullStatus status = PullStatus::Ok;
-    const auto error_deadline = std::chrono::steady_clock::now() + 5s;
-    while ((status == PullStatus::Ok || status == PullStatus::Timeout) &&
-           std::chrono::steady_clock::now() < error_deadline)
-      status = faulty.pull("broken", 100, ignored, &close_error);
-    require(status == PullStatus::Error && close_error.code != error_codes::kRtspConnectionFailed,
-            "a downstream failure was classified as a camera loss");
-    require(!faulty.poll_source_event(), "downstream failure triggered an RTSP retry");
-    faulty.close();
+    if (dataflow) {
+      std::cout << "skipped on dataflow: downstream-error (nodes::Custom \"identity "
+                   "error-after=15\" is a GStreamer element)\n"
+                << std::flush;
+    } else {
+      Graph broken;
+      broken.add(source(healthy));
+      broken.add(nodes::Custom("identity error-after=15"));
+      broken.add(nodes::Output("broken"));
+      Run faulty = broken.build();
+      PullStatus status = PullStatus::Ok;
+      const auto error_deadline = std::chrono::steady_clock::now() + 5s;
+      while ((status == PullStatus::Ok || status == PullStatus::Timeout) &&
+             std::chrono::steady_clock::now() < error_deadline)
+        status = faulty.pull("broken", 100, ignored, &close_error);
+      require(status == PullStatus::Error && close_error.code != error_codes::kRtspConnectionFailed,
+              "a downstream failure was classified as a camera loss");
+      require(!faulty.poll_source_event(), "downstream failure triggered an RTSP retry");
+      faulty.close();
+    }
 
     std::cout << "phase=offline-startup\n" << std::flush;
     Graph waiting;
