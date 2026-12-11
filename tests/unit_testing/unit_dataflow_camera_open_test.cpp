@@ -1887,8 +1887,12 @@ RUN_TEST(
                     refused.camera->failure() &&
                     refused.camera->failure()->code == error_codes::kPipelineShape,
                 "planning fails: close() after it, the state and its error stay");
+        // Its own server: a scripted server's steps are one sequence across its connections.
+        t::ScriptServer video2(handshake(kSdp));
+        LateCamera up2(LateCamera::Mode::Forward);
+        up2.forward_to(video2.port());
         Pending thrown_plan(
-            reconnecting_camera(up.url("/cam", userinfo()), 1, -1),
+            reconnecting_camera(up2.url("/cam", userinfo()), 1, -1),
             m::make_fault_error(m::Fault::Connect, simaai::dataflow::Phase::Prepare),
             std::chrono::steady_clock::now(),
             [](m::RtspSession) -> std::shared_ptr<runtime::DataflowCameraRun> {
@@ -1996,10 +2000,15 @@ RUN_TEST(
         // attempt retries it (When::Attempt), the camera stays pending, Reconnecting once.
         namespace m = simaai::dataflow::media;
         using State = runtime::DataflowPendingCamera::State;
-        t::ScriptServer server({
-            {"OPTIONS", reply("200 OK", "Public: OPTIONS, DESCRIBE\r\n"), "", false, ""},
-            {"DESCRIBE", reply("404 Not Found"), "", false, ""},
-        });
+        // One OPTIONS and 404 per attempt (a scripted server's steps are one sequence across its
+        // connections).
+        std::vector<t::ScriptStep> steps;
+        for (int i = 0; i < 4; ++i) {
+          steps.push_back(
+              {"OPTIONS", reply("200 OK", "Public: OPTIONS, DESCRIBE\r\n"), "", false, ""});
+          steps.push_back({"DESCRIBE", reply("404 Not Found"), "", false, ""});
+        }
+        t::ScriptServer server(steps);
         LateCamera late(LateCamera::Mode::Forward);
         late.forward_to(server.port());
         runtime::DataflowCameraConfig config =
