@@ -103,6 +103,7 @@ Use this map before you open the full API reference.
 | Voxelize a LiDAR sweep into pillars | `nodes::SimaVoxelize(SimaVoxelizeOptions{...})` | `pyneat.nodes.sima_voxelize(options)` |
 | Scatter pillar features onto a BEV canvas | `nodes::SimaPillarScatter(SimaPillarScatterOptions{...})` | `pyneat.nodes.sima_pillar_scatter(options)` |
 | Pool camera features into a BEV grid | `nodes::SimaBEVPoolPlan(...)` and `nodes::SimaBEVPool(...)` | `pyneat.nodes.sima_bev_pool_plan(options)` and `pyneat.nodes.sima_bev_pool(options)` |
+| Decode CenterHead outputs into 3D boxes | `nodes::SimaCenterHeadDecode(SimaCenterHeadDecodeOptions{...})` | `pyneat.nodes.sima_centerhead_decode(options)` |
 
 Use groups when you want a tested fragment. Use individual nodes when you need explicit topology. Use `Graph` helpers such as `graphs::Branch(...)` and `graphs::Combine(...)` for fan-out and fan-in instead of hiding topology behind duplicated outputs.
 
@@ -203,7 +204,9 @@ H.264 remains the default. Select H.265 or HEVC explicitly.
 
 ### Decode MJPEG cameras
 
-USB cameras send MJPEG with 4:2:0 or 4:2:2 color sampling; most use 4:2:2. With
+USB cameras send MJPEG with 4:2:0 or 4:2:2 color sampling; most use 4:2:2. (A USB
+camera captured as YUYV needs no decoder; see
+[Use a USB Camera](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv).) With
 zero-copy output, the decoder writes only the stream's own sampling, so the graph must
 know it before it is built. For a USB camera, `usb_camera_info(...)` reports it as
 `decoded_format`; use that as the decoder's `out_format`. For another MJPEG source, set
@@ -492,7 +495,7 @@ If a runtime call says the endpoint name is unknown, inspect `run.input_names()`
 
 Use `nodes::Input` when your application already has the frame or tensor and wants to push it into Neat.
 
-Use `InputOptions` when the boundary needs an explicit payload, format, size, timing, or allocation contract.
+Use `InputOptions` when the boundary needs an explicit payload, format, size, or timing contract.
 
 | Need | Field |
 | --- | --- |
@@ -502,16 +505,10 @@ Use `InputOptions` when the boundary needs an explicit payload, format, size, ti
 | Dynamic input limits | `max_width`, `max_height`, `max_depth`, `max_bytes` |
 | Timing and caps | `fps_n`, `fps_d`, `caps_override` |
 | Live-source behavior | `is_live`, `do_timestamp`, `block`, `stream_type` |
-| Allocation | `memory_policy`, `pool_min_buffers`, `pool_max_buffers` |
+| Buffer pool | `pool_min_buffers`, `pool_max_buffers` |
 | Advanced metadata | `buffer_name`, `preprocess_meta` |
 
-`use_simaai_pool` is deprecated. Use `memory_policy` in new code:
-
-- If existing code used `use_simaai_pool=false`, use `memory_policy=SystemMemory`.
-- For the default SiMa allocation behavior, use `memory_policy=Auto`.
-- Use `Ev74` or `Dms0` only when the input boundary needs a specific target.
-- Existing code and older Graph JSON using `use_simaai_pool` are still accepted for compatibility.
-- New saved Graph JSON writes `memory_policy` instead of `use_simaai_pool`.
+Leave input allocation to Core in new graphs. `InputOptions::memory_policy` and `InputMemoryPolicy` are deprecated in 0.7 and will be removed in a future release. Existing overrides, including the deprecated `use_simaai_pool` option, remain supported during migration.
 
 Leave fields unset unless the graph boundary needs the contract. Guessing caps is how you summon the swamp.
 
