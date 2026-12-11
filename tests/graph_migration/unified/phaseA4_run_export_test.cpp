@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <fstream>
 #include <future>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -314,16 +315,28 @@ RUN_TEST("graph_migration_phaseA4_run_export_test", [] {
   err.clear();
   const std::string wide_body = run_to_json(run, wide, &err);
   require(err.empty() && !wide_body.empty(), "run_to_json with indent 1024 failed: " + err);
-  (void)nlohmann::json::parse(wide_body);
-  wide.indent = 1025;
-  err.clear();
-  require(run_to_json(run, wide, &err).empty(), "run_to_json must refuse indent 1025");
-  require_contains(err, "[misconfig.option_out_of_range] RunExportOptions.indent 1025",
-                   "run_to_json indent 1025 error");
-  err.clear();
-  require(run_to_json(run, measured, wide, &err).empty(),
-          "measured run_to_json must refuse indent 1025");
-  require_contains(err, "misconfig.option_out_of_range", "measured run_to_json indent 1025 error");
+  require(nlohmann::json::parse(wide_body).at("schema") == "sima.neat.graph_run",
+          "run_to_json with indent 1024 has the wrong schema");
+  const std::string wide_measured = run_to_json(run, measured, wide, &err);
+  require(err.empty() && nlohmann::json::parse(wide_measured).at("run").contains("measurement"),
+          "measured run_to_json with indent 1024 failed: " + err);
+  wide.indent = -1;
+  const std::string compact = run_to_json(run, wide, &err);
+  require(err.empty() && compact.find('\n') == std::string::npos &&
+              nlohmann::json::parse(compact).at("schema") == "sima.neat.graph_run",
+          "negative indent should export one line");
+  for (int indent : {1025, std::numeric_limits<int>::max()}) {
+    wide.indent = indent;
+    const std::string expected =
+        "[misconfig.option_out_of_range] RunExportOptions.indent " + std::to_string(indent);
+    err.clear();
+    require(run_to_json(run, wide, &err).empty(), "run_to_json accepted excessive indent");
+    require_contains(err, expected, "run_to_json indent error");
+    err.clear();
+    require(run_to_json(run, measured, wide, &err).empty(),
+            "measured run_to_json accepted excessive indent");
+    require_contains(err, expected, "measured run_to_json indent error");
+  }
   require_neat_error([&] { (void)measured.to_json(1025); }, error_codes::kOptionOutOfRange,
                      "MeasureReport::to_json indent 1025");
   require_neat_error([] { (void)ExecutionPlan{}.to_json(1025); }, error_codes::kOptionOutOfRange,
@@ -371,6 +384,15 @@ RUN_TEST("graph_migration_phaseA4_run_export_test", [] {
 
   auto_in.close();
   std::filesystem::remove(auto_path);
+  build_opt.run_export.indent = 1025;
+  require_neat_error([&] { (void)auto_app.build(build_opt); }, error_codes::kOptionOutOfRange,
+                     "RunOptions.run_export.indent 1025");
+  build_opt.graph_run_export = build_opt.run_export;
+  build_opt.run_export = {};
+  require_neat_error([&] { (void)auto_app.build(build_opt); }, error_codes::kOptionOutOfRange,
+                     "RunOptions.graph_run_export.indent 1025");
+  require(!std::filesystem::exists(auto_path), "invalid auto export created an output file");
+
   struct LifetimeGuard {
     std::promise<void> released;
     ~LifetimeGuard() {
@@ -383,17 +405,19 @@ RUN_TEST("graph_migration_phaseA4_run_export_test", [] {
     Graph invalid_export("invalid_auto_export");
     invalid_export.add(nodes::Input());
     invalid_export.add(nodes::Output());
+    const TensorList inputs{graph_phase3_test::make_rgb_tensor(16, 16)};
+    require_neat_error([&] { (void)invalid_export.build(inputs, build_opt); },
+                       error_codes::kOptionOutOfRange, "RunOptions.graph_run_export.indent 1025");
     invalid_export.set_guard(std::move(guard));
-    build_opt.run_export.indent = 1025;
+    build_opt.run_export.path = (auto_path / "missing" / "run.json").string();
     bool refused = false;
     try {
-      (void)invalid_export.build(TensorList{graph_phase3_test::make_rgb_tensor(16, 16)}, build_opt);
+      (void)invalid_export.build(inputs, build_opt);
     } catch (const std::runtime_error& error) {
-      require_contains(error.what(), "[misconfig.option_out_of_range] RunExportOptions.indent 1025",
-                       "auto export indent 1025 error");
+      require_contains(error.what(), "save_run_json: cannot open", "auto export path error");
       refused = true;
     }
-    require(refused, "Graph::build must refuse auto export indent 1025");
+    require(refused, "Graph::build must reject an unwritable path");
   }
   require(!std::filesystem::exists(auto_path), "invalid auto export created an output file");
   require(guard_released.wait_for(std::chrono::seconds(3)) == std::future_status::ready,

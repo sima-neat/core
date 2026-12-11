@@ -1,6 +1,6 @@
 #include "pipeline/runtime/ExecutionPlanAssembly.h"
 
-#include "contracts/ConfigurationError.h"
+#include "pipeline/internal/JsonIndent.h"
 #include "pipeline/BoxDecodeType.h"
 #include "pipeline/internal/sima/InternalEdgeContractResolver.h"
 #include "pipeline/internal/sima/KernelStageRecipe.h"
@@ -371,12 +371,7 @@ int ExecutionPlan::schema_version() const {
 }
 
 std::string ExecutionPlan::to_json(int indent) const {
-  // Same nlohmann::json indent-buffer limit as run_to_json (GraphRunExport.cpp).
-  if (indent > 1024) {
-    contracts::throw_invalid_option("ExecutionPlan::to_json indent " + std::to_string(indent) +
-                                    " is out of range; use at most 1024, or a negative value "
-                                    "for one-line JSON");
-  }
+  pipeline_internal::validate_json_indent(indent, "ExecutionPlan::to_json indent");
   if (!impl_ || impl_->document.is_null()) {
     return "{}";
   }

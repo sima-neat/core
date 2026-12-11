@@ -3,7 +3,7 @@
 #include "RunInternal.h"
 
 #include "builder/OutputSpec.h"
-#include "contracts/ConfigurationError.h"
+#include "pipeline/internal/JsonIndent.h"
 #include "model/internal/ModelRouteRetarget.h"
 #include "nodes/common/FileInput.h"
 #include "nodes/common/Output.h"
@@ -58,19 +58,6 @@ namespace simaai::neat {
 namespace {
 
 using json = nlohmann::ordered_json;
-
-// nlohmann::json starts with a 512-space indent buffer and doubles it at most once per
-// nesting level, so a larger indent reads past the end of that buffer.
-constexpr int kMaxJsonIndent = 1024;
-
-std::string dump_json(const json& doc, int indent, std::string_view option) {
-  if (indent > kMaxJsonIndent) {
-    contracts::throw_invalid_option(
-        std::string(option) + " " + std::to_string(indent) + " is out of range; use at most " +
-        std::to_string(kMaxJsonIndent) + ", or a negative value for one-line JSON");
-  }
-  return doc.dump(indent);
-}
 
 const char* graph_link_policy_name(GraphLinkPolicy policy) {
   switch (policy) {
@@ -1485,6 +1472,7 @@ std::string export_graph_topology_for_test(const runtime::ExecutionGraphPlan& pl
 
 std::string run_to_json(const Run& run, const RunExportOptions& opt, std::string* err) {
   try {
+    pipeline_internal::validate_json_indent(opt.indent, "RunExportOptions.indent");
     const std::shared_ptr<const runtime::RunCore> core = run_internal::core(run);
     if (!core) {
       if (err) {
@@ -1518,7 +1506,7 @@ std::string run_to_json(const Run& run, const RunExportOptions& opt, std::string
     root["graph"] = graph_topology_to_json(*core);
     root["run"] = opt.include_metrics ? run_metrics_to_json(run, *core, opt) : json::object();
     ensure_graph_topology_from_node_metrics(root);
-    return dump_json(root, opt.indent, "RunExportOptions.indent");
+    return root.dump(opt.indent);
   } catch (const std::exception& e) {
     if (err) {
       *err = std::string("run_to_json failed: ") + e.what();
@@ -1528,22 +1516,20 @@ std::string run_to_json(const Run& run, const RunExportOptions& opt, std::string
 }
 
 std::string MeasureReport::to_json(int indent) const {
-  return dump_json(measure_report_to_json(*this, true, true, true, true), indent,
-                   "MeasureReport::to_json indent");
+  pipeline_internal::validate_json_indent(indent, "MeasureReport::to_json indent");
+  return measure_report_to_json(*this, true, true, true, true).dump(indent);
 }
 
 std::string run_to_json(const Run& run, const MeasureReport& report, const RunExportOptions& opt,
                         std::string* err) {
-  std::string base_err;
-  const std::string base = run_to_json(run, opt, &base_err);
-  if (base.empty()) {
-    if (err) {
-      *err = base_err;
-    }
-    return {};
-  }
-
   try {
+    pipeline_internal::validate_json_indent(opt.indent, "RunExportOptions.indent");
+    RunExportOptions compact = opt;
+    compact.indent = -1;
+    const std::string base = run_to_json(run, compact, err);
+    if (base.empty()) {
+      return {};
+    }
     json root = json::parse(base);
     json& run_json = root["run"];
     const json run_lifetime_node_metrics = run_json.value("node_metrics", json::array());
@@ -1590,7 +1576,7 @@ std::string run_to_json(const Run& run, const MeasureReport& report, const RunEx
     run_json["edge_metrics_unattributed"] = measured.at("edge_metrics_unattributed");
     run_json["measurement"] = measured.at("measurement");
     ensure_graph_topology_from_node_metrics(root);
-    return dump_json(root, opt.indent, "RunExportOptions.indent");
+    return root.dump(opt.indent);
   } catch (const std::exception& e) {
     if (err) {
       *err = std::string("run_to_json measured report failed: ") + e.what();
