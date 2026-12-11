@@ -50,8 +50,7 @@ bool attach_public_holder_loan_or_error(runtime::RunCore& core, Sample& sample,
   if (core.pipeline.stream_opt.holder_loan_credits_auto &&
       required > core.pipeline.stream_opt.holder_loan_per_sample_arity) {
     core.pipeline.stream_opt.holder_loan_per_sample_arity = required;
-    const int sample_window = std::max(1, core.pipeline.stream_opt.holder_loan_sample_window);
-    core.pipeline.stream_opt.holder_loan_credits = sample_window * required;
+    core.pipeline.stream_opt.update_holder_loan_credits();
     gate->configure(core.pipeline.stream_opt.holder_loan_credits);
   }
   std::string err;
