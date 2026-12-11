@@ -6,6 +6,8 @@
 #include "pipeline/internal/contract/CompiledNodeContractQuery.h"
 #include "pipeline/internal/contract/CompiledKernelTensor.h"
 #include "pipeline/internal/contract/ContractFacts.h"
+#include "pipeline/ErrorCodes.h"
+#include "pipeline/internal/sima/BevPoolPlanFormat.h"
 #include "pipeline/internal/sima/KernelTensorLayout.h"
 #include "pipeline/internal/sima/KernelStageRecipe.h"
 #include "pipeline/internal/sima/StaticSpecBuilders.h"
@@ -207,6 +209,33 @@ bool compile_bev_contract(const std::string& node_kind, const std::string& eleme
   return true;
 }
 
+// Refusals the Node's options cause carry misconfig.kernel_request to Graph::build.
+bool refuse(const std::exception& exception, bool kernel_request, CompiledNodeContract* out,
+            std::string* error) {
+  if (kernel_request && out)
+    out->failure_error_code = error_codes::kKernelRequest;
+  if (error)
+    *error = exception.what();
+  return false;
+}
+
+// The options a Node's request is built from: its own, except that SimaBEVPool first resolves
+// an Auto plan_format against the plan in the build's input tensors.
+template <typename Options> const Options& request_options(const Options& options, const Sample*) {
+  return options;
+}
+
+SimaBEVPoolOptions request_options(const SimaBEVPoolOptions& options, const Sample* ingress) {
+  auto prepared = options;
+  prepared.plan_format = si::prepared_bev_pool_plan_format(options, ingress);
+  return prepared;
+}
+
+// Only the SimaBEVPoolPlan and SimaBEVPool option refusals carry misconfig.kernel_request so far.
+template <typename Options> constexpr bool kernel_request_refusal = false;
+template <> constexpr bool kernel_request_refusal<SimaBEVPoolPlanOptions> = true;
+template <> constexpr bool kernel_request_refusal<SimaBEVPoolOptions> = true;
+
 // Every Node here compiles its contract the same way and differs only in the request it
 // builds. An ingress contract built for this compilation lives until it returns.
 template <typename NodeType, typename Options>
@@ -220,14 +249,15 @@ bool compile_bev_node(const NodeType& node, const Options& options,
     const auto& upstream = resolve_inputs(input, kind, ingress);
     const auto facts =
         bev_tensor_facts(upstream, ingress ? nullptr : input.immediate_upstream, kind);
-    const auto plan = request(options, facts);
+    const auto plan = request(
+        request_options(options, ingress ? &*input.ingress.ingress_sample : nullptr), facts);
     return compile_bev_contract(kind, node.element_names(input.node_index).front(),
                                 node.contract_definition(), upstream, ingress.has_value(), plan,
                                 out, error);
+  } catch (const kr::KernelRequestError& exception) {
+    return refuse(exception, kernel_request_refusal<Options>, out, error);
   } catch (const std::exception& exception) {
-    if (error)
-      *error = exception.what();
-    return false;
+    return refuse(exception, false, out, error);
   }
 }
 } // namespace

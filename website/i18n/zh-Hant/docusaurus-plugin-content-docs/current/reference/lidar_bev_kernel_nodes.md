@@ -13,10 +13,10 @@ sidebar_position: 8
 
 | 節點 | 運算 | 目標 |
 | --- | --- | --- |
-| `SimaVoxelize` | 將 LiDAR 點轉為經過裝飾與量化的柱體張量 | A65、EV74 |
-| `SimaPillarScatter` | 將柱體特徵轉為密集的 BEV 畫布 | A65、EV74 |
+| `SimaVoxelize` | 將 LiDAR 點轉為經過裝飾與量化的柱體張量 | CPU、DSP |
+| `SimaPillarScatter` | 將柱體特徵轉為密集的 BEV 畫布 | CPU、DSP |
 | `SimaBEVPoolPlan` | 將相機校正資料轉為 BEV 池化計畫 | CPU |
-| `SimaBEVPool` | 將相機深度與上下文特徵轉為 BEV 網格 | A65、EV74 |
+| `SimaBEVPool` | 將相機深度與上下文特徵轉為 BEV 網格 | CPU、DSP |
 | `SimaCenterHeadDecode` | 將 CenterHead 輸出轉為 3D 方框 | CPU |
 
 以下是放在應用程式內的圖建構片段。請在應用程式中實作 `read_sweep()`，
@@ -81,12 +81,20 @@ Python 提供相同的選項型別，以及 `pyneat.nodes.sima_voxelize`、
   特徵模型輸出的 `[1,M,1,C]`。`C` 必須是 16 的倍數。空白格存放 `zero_point`，此值必須是
   讀取畫布的模型其輸入量化對應到 0.0 的 INT8 代碼。INT8 畫布的位元組採用密集的 NHWC 順序。
 - **SimaBEVPoolPlan** 從檢查點的視角轉換取得視錐（`xs`、`ys`、`ds`）與網格（`bx`、`dx`、
-  `nx`）。預設的 `SimaBEVPoolPlanFormat::V1` 依 BEV 格子分組各點；若要供 EV74 的
-  `SimaBEVPool` 使用，請將 `SimaBEVPoolPlanFormat::V2` 與 `context_channels` 搭配使用。根據
-  預設，`P` 是最壞情況的計畫大小；計畫實際使用長度之後的位元組不會寫入。
+  `nx`）。預設的 `SimaBEVPoolPlanFormat::V2` 在 A65 上彙集更快，也是 EV74 唯一的快速路徑。
+  請將 `context_channels` 設為使用此計畫的 `SimaBEVPool` 之 context 通道數 `C`：V2 依此決定
+  快取大小，未設定時建置會以 `misconfig.kernel_request` 失敗。只在每幀重建計畫的 A65 管線
+  （V1 建置約快兩倍），或准入回報幾何超出 V2 限制時才選用 `V1`。根據預設，`P` 是最壞情況的
+  計畫大小；計畫實際使用長度之後的位元組不會寫入。
 - **SimaBEVPool** 針對每個格子的計畫點加總 `depth x context`，再以 `quantization` 量化總和。
-  請將 `cells` 設為計畫的 `nx`、`plan_format` 設為計畫的 `format`，並將
-  INT8 輸入時將 `quantization.multiplier` 設為 `depth_scale * context_scale / output_scale`。使用預設的
+  請將 `cells` 設為計畫的 `nx`，並讓 `plan_format` 保持 `Auto`：節點會採用所連接的
+  `SimaBEVPoolPlan`，或傳給 `Graph::build` 的計畫的格式，因此只需在 `SimaBEVPoolPlan` 上選擇 `V1`；
+  兩者皆無時以 `V2` 建置。與其不符的明確 `plan_format` 會使 `Graph::build` 以
+  `misconfig.kernel_request` 失敗，並列出兩種格式。建置後才提供的計畫（包括不帶輸入的
+  `Graph::build` 之後的第一次 push，以及在影格之間替換的計畫）必須是節點建置時的格式，且不得小於建置時的計畫。較小的計畫會在繫結時以
+  `runtime.kernel_binding` 被拒絕。其他格式的計畫會在寫入任何輸出前被拒絕：A65，以及不帶輸入的 `Graph::build` 之後
+  第一次 push 時的 EV74，回報列出 `inputs[2]` 與兩種格式的 `misconfig.kernel_request`；
+  其他情況下 EV74 回報執行失敗。INT8 輸入時將 `quantization.multiplier` 設為 `depth_scale * context_scale / output_scale`。使用預設的
   `input_storage = SimaBEVPoolStorage::ChannelsLast` 時，輸入會以相機模型產生的 `[N,fH,fW,D]` 與
   `[N,fH,fW,C]` 形式傳入；`SimaBEVPoolStorage::Contiguous` 則接受 `[N,D,fH,fW]` 與 `[N,C,fH,fW]`
   輸入。輸出一律為密集的 NHWC `[1,nX,nY,nZ*C]` 張量，BEV 模型可直接將其作為輸入；

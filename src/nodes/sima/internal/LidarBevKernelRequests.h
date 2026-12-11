@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -68,12 +69,31 @@ struct KernelRequestPlan {
   std::vector<PublishedOutput> published; ///< One per output, same order.
 };
 
+/// Options that cannot form the kernel's request (Graph::build: misconfig.kernel_request), as
+/// opposed to upstream tensors the Node cannot accept (misconfig.pipeline_shape).
+struct KernelRequestError : std::invalid_argument {
+  using std::invalid_argument::invalid_argument;
+};
+
+/// The format in a plan's first eight bytes (little-endian u32 "BVPL" 0x4C505642, then version
+/// 1 or 2); nullopt otherwise, leaving the plan to the kernel.
+std::optional<SimaBEVPoolPlanFormat>
+bev_pool_plan_header_format(std::span<const std::uint8_t> prefix);
+
+/// The declared format, or for Auto the plan's own, else V2. Throws KernelRequestError naming
+/// both when they differ; `plan_format_source` (e.g. "the plan header records format") leads.
+SimaBEVPoolPlanFormat resolve_bev_pool_plan_format(SimaBEVPoolPlanFormat declared,
+                                                   std::optional<SimaBEVPoolPlanFormat> plan,
+                                                   const std::string& plan_format_source);
+
 // Each builder throws std::invalid_argument, prefixed with the Node kind, when
-// the upstream tensors cannot form the operation's request.
+// the upstream tensors cannot form the operation's request (KernelRequestError
+// when the options cannot).
 KernelRequestPlan voxelize_request(const SimaVoxelizeOptions&, std::span<const TensorFact>);
 KernelRequestPlan pillar_scatter_request(const SimaPillarScatterOptions&,
                                          std::span<const TensorFact>);
 KernelRequestPlan bev_pool_plan_request(const SimaBEVPoolPlanOptions&, std::span<const TensorFact>);
+/// `plan_format` must already be resolved to V1 or V2 (resolve_bev_pool_plan_format).
 KernelRequestPlan bev_pool_request(const SimaBEVPoolOptions&, std::span<const TensorFact>);
 KernelRequestPlan centerhead_decode_request(const SimaCenterHeadDecodeOptions&,
                                             std::span<const TensorFact>);
