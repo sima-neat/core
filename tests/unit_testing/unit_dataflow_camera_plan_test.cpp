@@ -564,13 +564,15 @@ void merge_rows() {
     Graph decoded_frames("decode");
     decoded_frames.add(nodes::Input("decode"));
     decoded_frames.add(nodes::SimaDecode());
+    GraphLinkOptions link;
+    link.policy = GraphLinkPolicy::RealtimeLatestByStream;
     Graph into = detector();
     Graph g;
-    g.connect(nodes::groups::RtspDecodedInput(options()), into);
+    g.connect(nodes::groups::RtspDecodedInput(options()), into, link);
     g.connect(nodes::groups::RtspEncodedInput(o), branch);
     g.connect(branch, units);
     g.connect(branch, decoded_frames);
-    g.connect(decoded_frames, into);
+    g.connect(decoded_frames, into, link);
     refused("merge: a camera with a tap beside its decoder into a merge", std::move(g),
             error_codes::kPipelineShape, kSubjectByLabel,
             "it hands its access units to Outputs beside a decoder whose frames go into a merge "
