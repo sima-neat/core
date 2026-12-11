@@ -93,8 +93,6 @@ public:
           throw std::runtime_error("GenAI VisionLanguageAction instruction must be one tensor");
         request_.instruction = text.front().to_text();
       } else if (msg.in_port == state_port_) {
-        if (request_.images.empty())
-          throw std::runtime_error("GenAI VisionLanguageAction received state before any images");
         request_.state = sample_tensors(msg.sample, "GenAI VisionLanguageAction state");
         ActionResult result = model_->run(request_);
         emit(actions_port_,

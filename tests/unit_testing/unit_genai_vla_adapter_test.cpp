@@ -239,11 +239,10 @@ void graph_node_checks(std::shared_ptr<VisionLanguageActionModel> model) {
   std::vector<graph::StageOutMsg> out;
   Sample state_sample = make_tensor_sample("state", floats({0.1F, 0.2F, 0.3F}));
   state_sample.frame_id = 41;
+  // The model, not the node, checks the images against the policy's cameras.
   executor->on_input(graph::StageMsg{1, state_sample}, out);
-  require(out.size() == 1U && out.front().out_port == 1 &&
-              only_tensor(out.front().sample).to_text().find("before any images") !=
-                  std::string::npos,
-          "state before images must report an error");
+  require(out.size() == 1U && out.front().out_port == 0,
+          "state before any images runs a policy without cameras");
 
   cv::Mat camera(8, 8, CV_8UC3, cv::Scalar(7, 7, 7));
   out.clear();
