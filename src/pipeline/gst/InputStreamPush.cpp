@@ -2030,7 +2030,8 @@ bool InputStream::try_push_message(const Sample& msg) {
           : nullptr;
   const SampleTimingOverrides timing_override = sample_timing_overrides_from_sample(transport_msg);
   cache_preprocess_meta(*st, transport_msg, seq.input_seq, seq.orig_input_seq);
-  SampleSpec spec = derive_sample_spec_or_throw(transport_msg);
+  SampleSpec spec =
+      derive_sample_spec_or_throw(transport_msg, st->src_opt.fps_n, st->src_opt.fps_d);
   project_model_input_spec(spec, st->opt.model_input_shape);
   const bool use_tensor_envelope_transport = spec.tensor_envelope_transport;
   // Compressed ingress is CPU-supported; only decoded/raw tensors need device visibility.
@@ -2041,7 +2042,7 @@ bool InputStream::try_push_message(const Sample& msg) {
   }
   enforce_live_gstsample_producer_or_throw(transport_msg, "InputStream::try_push_message",
                                            st->opt.allow_graph_internal_zero_copy_input);
-  // Sample specs are derived without a framerate: rebuild the caps only when the stream sets one.
+  // Envelope specs are derived without the stream framerate: rebuild their caps when it is set.
   if (spec.kind == SampleMediaKind::RawVideo &&
       (spec.fps_n != st->src_opt.fps_n || spec.fps_d != st->src_opt.fps_d)) {
     spec.fps_n = st->src_opt.fps_n;

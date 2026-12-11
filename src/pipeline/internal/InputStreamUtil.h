@@ -231,7 +231,8 @@ void validate_public_input(const Sample&, const InputOptions&, const InputStream
                            const char*);
 
 Expected<SampleSpec, Status> derive_sample_spec_or_error(const Sample& sample);
-SampleSpec derive_sample_spec_or_throw(const Sample& sample);
+// fps_n/fps_d: stream framerate to describe in raw-video caps; 0/1 leaves it out.
+SampleSpec derive_sample_spec_or_throw(const Sample& sample, int fps_n = 0, int fps_d = 1);
 // Envelope descriptors retain physical strides separately from logical caps.
 SampleSpec describe_tensor_spec_or_throw(const simaai::neat::Tensor& input, const InputOptions& opt,
                                          const char* where);

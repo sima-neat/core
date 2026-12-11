@@ -2341,7 +2341,7 @@ SampleSpec sample_tensor_spec(const Sample& sample, const Tensor& tensor, const 
 }
 } // namespace
 
-SampleSpec derive_sample_spec_or_throw(const Sample& sample) {
+SampleSpec derive_sample_spec_or_throw(const Sample& sample, int fps_n, int fps_d) {
   if (sample.kind == SampleKind::Tensor && sample.tensor.has_value()) {
     if (sample_uses_single_tensor_envelope_transport(sample)) {
       return tensor_envelope_spec_from_sample_or_throw(sample, "SampleSpec");
@@ -2401,6 +2401,8 @@ SampleSpec derive_sample_spec_or_throw(const Sample& sample) {
     } else if (!sample.format.empty()) {
       opt.format = sample.format;
     }
+    opt.fps_n = fps_n;
+    opt.fps_d = fps_d;
     return sample_tensor_spec(sample, input, opt);
   }
 
@@ -2527,6 +2529,8 @@ SampleSpec derive_sample_spec_or_throw(const Sample& sample) {
     } else if (!sample.format.empty()) {
       opt.format = sample.format;
     }
+    opt.fps_n = fps_n;
+    opt.fps_d = fps_d;
     return sample_tensor_spec(sample, input, opt);
   }
   if (sample.kind == SampleKind::Bundle) {
