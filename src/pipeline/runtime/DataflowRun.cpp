@@ -268,6 +268,8 @@ public:
       std::vector<std::function<void(const df::media::RtspSource::Event&)>> on_events;
       // One per camera, in the components' order; a merged camera's stream is its link's id.
       for (const auto& component : config_.cameras) {
+        // A merge's own end (its Outputs' with several cameras): no camera's, never disconnected.
+        merge_ends_.push_back(std::make_shared<DataflowCameraEnd>());
         camera_ends_.emplace_back();
         for (const DataflowCameraConfig& chain : component->chains) {
           auto end = std::make_shared<DataflowCameraEnd>();
@@ -1126,6 +1128,26 @@ private:
       }
       std::fputs(out.c_str(), stderr);
     }
+#if defined(SIMANEAT_DATAFLOW_CAMERA)
+    // A camera graph: each component's Session report. A merge's counters are its links' rows:
+    // per camera the input link's accepted (offered) and dropped Oldest (overwritten), and the
+    // merge's output link's accepted (scheduled); GStreamer's fused merge has no realtime row in
+    // run_to_json, so they are here only.
+    for (std::size_t k = 0; k < cameras_.size(); ++k) {
+      if (!cameras_[k]->session) {
+        continue;
+      }
+      std::string text;
+      cameras_[k]->session->report().to_text(text);
+      std::string out = "[NEAT] Run::stop: camera component " + std::to_string(k) + "\n";
+      for (std::size_t at = 0; at < text.size();) {
+        const std::size_t end = std::min(text.find('\n', at), text.size());
+        out += "[NEAT]   " + text.substr(at, end - at) + "\n";
+        at = end + 1;
+      }
+      std::fputs(out.c_str(), stderr);
+    }
+#endif
   }
 
 #if defined(SIMANEAT_DATAFLOW_CAMERA)
@@ -1150,7 +1172,7 @@ private:
       const std::size_t k = camera_of_[o].camera;
       if (status == PullStatus::Closed && output_ended_[o].load(std::memory_order_acquire)) {
         // A pull of an Output that had answered its camera's end: that answer again, from its
-        // component's end record, as GStreamer's Run gives it. An Output that had not (its camera
+        // own end record (end_of), as GStreamer's Run gives it. An Output that had not (its camera
         // ended or not) says what a pull of a stopped Run says.
         PullError answer;
         const PullStatus end = dataflow_camera_end(end_of(camera_of_[o]), cameras_[k]->frame.width,
@@ -1304,11 +1326,19 @@ private:
   std::atomic<std::uint64_t> lost_units_{0};
   /// Per component, per camera: what its source said of its end (dataflow_camera_on_event).
   std::vector<std::vector<std::shared_ptr<DataflowCameraEnd>>> camera_ends_;
-  /// What an Output's end answer reads (dataflow_camera_end): its own camera's end. An Output of a
-  /// merge of one camera answers that camera's end.
+  /// Per component: the end a merged Output answers when the merge has several cameras.
+  std::vector<std::shared_ptr<DataflowCameraEnd>> merge_ends_;
+  /// What an Output's end answer reads (dataflow_camera_end), as GStreamer's close detail
+  /// (CORE-STEP.md section 2): an Output of one camera, its camera's end (a lost camera Closed with
+  /// io.rtsp_connection_failed and its label); an Output behind a merge of several cameras, which
+  /// ends once every camera has ended, the end of the stream (Closed, io.source_ended), no one
+  /// camera's: "a pipeline-level EOS belongs to all producers".
   DataflowCameraEnd& end_of(const CameraOutput& output) const {
     const auto& ends = camera_ends_[output.camera];
-    return *ends[output.chain == DataflowCameraRun::kMerged ? 0U : output.chain];
+    if (output.chain != DataflowCameraRun::kMerged) {
+      return *ends[output.chain];
+    }
+    return ends.size() == 1U ? *ends.front() : *merge_ends_[output.camera];
   }
   std::unique_ptr<std::atomic<bool>[]> output_ended_; ///< per Output: it answered its end
 #endif
