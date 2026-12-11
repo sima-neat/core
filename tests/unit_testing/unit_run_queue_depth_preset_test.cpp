@@ -65,6 +65,11 @@ RUN_TEST("unit_run_queue_depth_preset_test", [] {
   for (const PresetDepth p : {PresetDepth{RunPreset::Realtime, 2, "Realtime"},
                               PresetDepth{RunPreset::Balanced, 4, "Balanced"},
                               PresetDepth{RunPreset::Reliable, 8, "Reliable"}}) {
+    auto direct = runtime::RunCore::start_single_pipeline(InputStream{}, run_options(p.preset, -1),
+                                                          InputStreamOptions{}, RunMode::Async);
+    require(direct->opt.queue_depth == p.depth,
+            "an unresolved preset must not start with unbounded queues");
+    direct->close();
     for (const int requested : {-1, 0, 2, 4, 5}) {
       const int expected = requested < 0 ? p.depth : requested;
       const std::string where =
