@@ -543,7 +543,7 @@ std::string dataflow_camera_caps(const DataflowCameraRun& run) {
   num /= g;
   den /= g;
   return std::string(run.frame.nv16 ? "video/x-raw, format=(string)NV16"
-                                     : "video/x-raw, format=(string)NV12") +
+                                    : "video/x-raw, format=(string)NV12") +
          ", width=(int)" + std::to_string(run.frame.width) + ", height=(int)" +
          std::to_string(run.frame.height) + ", framerate=(fraction)" + std::to_string(num) + "/" +
          std::to_string(den);
