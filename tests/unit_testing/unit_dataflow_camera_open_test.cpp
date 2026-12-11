@@ -1600,7 +1600,7 @@ RUN_TEST(
             std::string("RTSP source front-door: ") + m::fault_text(m::Fault::Connect);
         for (const bool graph_run : {false, true}) {
           PullError answer;
-          require(runtime::dataflow_camera_end(*pending.end, 0, 0, "Run::pull", graph_run,
+          require(runtime::dataflow_camera_end(*pending.end, 0, 0, kH264, "Run::pull", graph_run,
                                                answer) == PullStatus::Closed &&
                       answer.code == error_codes::kRtspConnectionFailed &&
                       answer.source == "front-door" &&
@@ -1621,14 +1621,14 @@ RUN_TEST(
                     m::make_fault_error(m::Fault::Connect, simaai::dataflow::Phase::Prepare),
                     std::chrono::steady_clock::now());
         PullError answer;
-        require(off.config.reconnect_interval_ms == 0U &&
-                    off.camera->wait(simaai::dataflow::Deadline{}) == State::Exhausted &&
-                    off.drained() == std::vector<SourceStatus>{SourceStatus::Disconnected} &&
-                    runtime::dataflow_camera_end(*off.end, 0, 0, "Run::pull", false, answer) ==
-                        PullStatus::Closed &&
-                    answer.code == error_codes::kRtspConnectionFailed && answer.message == expected,
-                "reconnect off: Disconnected at once, Closed " + answer.code + " " +
-                    answer.message);
+        require(
+            off.config.reconnect_interval_ms == 0U &&
+                off.camera->wait(simaai::dataflow::Deadline{}) == State::Exhausted &&
+                off.drained() == std::vector<SourceStatus>{SourceStatus::Disconnected} &&
+                runtime::dataflow_camera_end(*off.end, 0, 0, kH264, "Run::pull", false, answer) ==
+                    PullStatus::Closed &&
+                answer.code == error_codes::kRtspConnectionFailed && answer.message == expected,
+            "reconnect off: Disconnected at once, Closed " + answer.code + " " + answer.message);
         std::cout << "[OK] exhausted\n";
       }
       {
