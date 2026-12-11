@@ -42,7 +42,8 @@ public:
 
   /// Version of the JSON schema `to_json()` emits.
   int schema_version() const;
-  /// Serialize the plan as JSON; `indent < 0` emits one line.
+  /// Serialize the plan as JSON. Negative indents emit one line.
+  /// Values above 1024 throw `NeatError` (`misconfig.option_out_of_range`).
   std::string to_json(int indent = 2) const;
 
 private:

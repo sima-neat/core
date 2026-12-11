@@ -3,6 +3,7 @@
 #include "RunInternal.h"
 
 #include "builder/OutputSpec.h"
+#include "pipeline/internal/JsonIndent.h"
 #include "model/internal/ModelRouteRetarget.h"
 #include "nodes/common/FileInput.h"
 #include "nodes/common/Output.h"
@@ -43,6 +44,7 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <unordered_map>
 #include <vector>
@@ -1470,6 +1472,7 @@ std::string export_graph_topology_for_test(const runtime::ExecutionGraphPlan& pl
 
 std::string run_to_json(const Run& run, const RunExportOptions& opt, std::string* err) {
   try {
+    pipeline_internal::validate_json_indent(opt.indent, "RunExportOptions.indent");
     const std::shared_ptr<const runtime::RunCore> core = run_internal::core(run);
     if (!core) {
       if (err) {
@@ -1513,21 +1516,20 @@ std::string run_to_json(const Run& run, const RunExportOptions& opt, std::string
 }
 
 std::string MeasureReport::to_json(int indent) const {
+  pipeline_internal::validate_json_indent(indent, "MeasureReport::to_json indent");
   return measure_report_to_json(*this, true, true, true, true).dump(indent);
 }
 
 std::string run_to_json(const Run& run, const MeasureReport& report, const RunExportOptions& opt,
                         std::string* err) {
-  std::string base_err;
-  const std::string base = run_to_json(run, opt, &base_err);
-  if (base.empty()) {
-    if (err) {
-      *err = base_err;
-    }
-    return {};
-  }
-
   try {
+    pipeline_internal::validate_json_indent(opt.indent, "RunExportOptions.indent");
+    RunExportOptions compact = opt;
+    compact.indent = -1;
+    const std::string base = run_to_json(run, compact, err);
+    if (base.empty()) {
+      return {};
+    }
     json root = json::parse(base);
     json& run_json = root["run"];
     const json run_lifetime_node_metrics = run_json.value("node_metrics", json::array());

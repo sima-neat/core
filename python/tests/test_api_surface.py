@@ -1,5 +1,6 @@
 
 import importlib
+import json
 import socket
 import warnings
 
@@ -376,6 +377,10 @@ def test_run_export_api_surface():
   assert measure_report.plugin_latency[0].runtime_node_id == 0
   assert hasattr(measure_report, "to_json")
   assert "sima.neat.measure_report" in measure_report.to_json(0)
+  assert json.loads(measure_report.to_json(1024))["schema"] == "sima.neat.measure_report"
+  with pytest.raises(pyneat.NeatError) as exc:
+    measure_report.to_json(1025)
+  assert exc.value.error_code == pyneat.ERROR_OPTION_OUT_OF_RANGE
 
   run = pyneat.Run()
   with pytest.raises(Exception, match="Run has no runtime core"):
@@ -392,6 +397,10 @@ def test_execution_plan_api_surface():
   plan = pyneat.ExecutionPlan()
   assert plan.schema_version == 1
   assert plan.to_json(-1) == "{}"
+  assert json.loads(plan.to_json(1024)) == {}
+  with pytest.raises(pyneat.NeatError) as exc:
+    plan.to_json(1025)
+  assert exc.value.error_code == pyneat.ERROR_OPTION_OUT_OF_RANGE
 
 
 def test_public_graph_connect_no_runtime_port_overload():
