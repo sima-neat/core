@@ -4,6 +4,7 @@
 #include "pipeline/GraphOptions.h"
 #include "pipeline/internal/GstDiagnosticsUtil.h"
 #include "pipeline/internal/TensorMath.h"
+#include "pipeline/internal/SampleUtil.h"
 #include "pipeline/internal/TensorBufferEnvelope.h"
 #include "pipeline/internal/TensorTransfer.h"
 #include "pipeline/internal/InputPolicy.h"
@@ -2312,10 +2313,10 @@ void validate_public_input(const Sample& input, const InputOptions& opt,
 void validate_built_tensor_input(const Sample& input, const SampleSpec& built,
                                  std::span<const std::int64_t> model_input_shape, const char* where,
                                  std::string_view input_name, bool copy_input) {
-  const Tensor* first = input.kind == SampleKind::TensorSet && !input.tensors.empty()
-                            ? &input.tensors.front()
-                        : input.tensor ? &*input.tensor
-                                       : nullptr;
+  const auto& field = pipeline_internal::representative_tensor_field(input);
+  const Tensor* first = sample_has_tensor_list(field) ? &field.tensors.front()
+                        : field.tensor                ? &*field.tensor
+                                                      : nullptr;
   // An explicit queue copy of a GstSample loses axis tags.
   const bool drop_axes = copy_input && first && first->storage &&
                          first->storage->kind == StorageKind::GstSample &&
@@ -2337,8 +2338,11 @@ void validate_built_tensor_input(const Sample& input, const SampleSpec& built,
   }
 
   auto transport = pipeline_internal::canonicalize_tensor_transport_sample(input);
-  if (drop_axes && !transport.tensors.empty())
-    transport.tensors.front().axis_semantics.clear();
+  if (drop_axes) {
+    auto& copied = pipeline_internal::representative_tensor_field(transport);
+    if (sample_has_tensor_list(copied))
+      copied.tensors.front().axis_semantics.clear();
+  }
   auto derived = derive_sample_spec_or_error(transport);
   if (!derived || derived.value().kind != SampleMediaKind::Tensor)
     return;

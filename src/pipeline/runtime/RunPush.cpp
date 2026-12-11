@@ -500,9 +500,10 @@ void validate_linear_sample(const runtime::RunCore& core, const Sample& msg, con
   const auto& stream = core.pipeline.stream_opt;
   validate_public_input(msg, declared_linear_input(core), stream, where);
   if (core.pipeline.built_tensor_input) {
-    // Linear queues only clone TensorSets. Graph handoff canonicalizes a single Tensor first.
-    const bool copy = msg.kind == SampleKind::TensorSet && core.opt.advanced.copy_input &&
-                      !stream.require_device_visible_input;
+    // Linear queues clone TensorSet leaves. Graph handoff canonicalizes single Tensors first.
+    const bool copy =
+        core.opt.advanced.copy_input && !stream.require_device_visible_input &&
+        pipeline_internal::representative_tensor_field(msg).kind == SampleKind::TensorSet;
     validate_built_tensor_input(msg, *core.pipeline.built_tensor_input, stream.model_input_shape,
                                 where, {}, copy);
   }

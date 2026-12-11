@@ -407,9 +407,17 @@ void queued_copy_without_batch_axis() {
   run_internal::force_copy_sample_if_zero_copy(pressure_copy, true);
   require(pressure_copy.tensors.front().axis_semantics == batched.axis_semantics,
           "queue pressure changed the admitted tensor shape");
+  const auto bundle = make_bundle_sample({sample_from_tensors({batched})});
+  const auto batch = make_bundle_sample({bundle});
+  Sample single;
+  single.kind = SampleKind::Tensor;
+  single.tensor = batched;
+  const auto mixed = make_bundle_sample({bundle, make_bundle_sample({single})});
   for (const bool named : {false, true}) {
     Run direct = build(RunOptions{}, named);
     require_neat_error([&] { direct.push(TensorList{batched}); }, error_codes::kInputShape,
+                       "shape=[1,48,64,3]");
+    require_neat_error([&] { direct.try_push(batch); }, error_codes::kInputShape,
                        "shape=[1,48,64,3]");
     direct.stop();
     RunOptions consumer_options;
@@ -420,6 +428,23 @@ void queued_copy_without_batch_axis() {
     require(output.size() == 1 &&
                 output.front().copy_dense_bytes_tight() == value.copy_dense_bytes_tight(),
             "tensor with a batch axis did not round-trip through the queued copy");
+    // Graph handoff turns single Tensor fields into TensorSets before the queue copy.
+    const auto& accepted = named ? mixed : batch;
+    require(consumer.push(accepted), "Run refused a copied Bundle");
+    for (std::size_t i = 0; i < accepted.size(); ++i) {
+      const auto result = consumer.pull_tensors(2000);
+      require(result.size() == 1 &&
+                  result.front().copy_dense_bytes_tight() == value.copy_dense_bytes_tight(),
+              "queued Bundle did not round-trip its copied tensor");
+    }
+    if (!named) {
+      // The linear queue leaves single Tensor fields alone, even inside a Bundle.
+      const auto core = run_internal::core(consumer);
+      const auto before = core->inputs_enqueued.load();
+      require_neat_error([&] { consumer.try_push(mixed); }, error_codes::kInputShape,
+                         "shape=[1,48,64,3]");
+      require(core->inputs_enqueued == before, "partially queued a mismatched Bundle batch");
+    }
     consumer.stop();
   }
   producer.stop();
