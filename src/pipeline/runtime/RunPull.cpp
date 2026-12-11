@@ -360,8 +360,7 @@ bool input_options_expect_tensor_media_local(const std::optional<runtime::Pipeli
       code, with_hint(std::string(tag) + ": pull failed without details (status=Error)", hint)));
 }
 
-// Pulls one run() output. A timed-out Async submission still completes later, so its
-// `outputs_due` outputs are left for the next run() to discard.
+// A timeout or interrupted wait leaves the remaining Async submissions in flight.
 PullStatus pull_run_output(runtime::RunCore* core, int timeout_ms, std::size_t outputs_due,
                            Sample& out, PullError* err) {
   if (!core) {
@@ -369,7 +368,14 @@ PullStatus pull_run_output(runtime::RunCore* core, int timeout_ms, std::size_t o
                                                   "Run::pull: stream is closed");
     return PullStatus::Closed;
   }
-  const PullStatus status = core->pull_impl(timeout_ms, out, err, true, false, outputs_due);
+  PullStatus status;
+  try {
+    status = core->pull_impl(timeout_ms, out, err, true, false, outputs_due);
+  } catch (...) {
+    if (core->mode == RunMode::Async)
+      core->run_outputs_owed.fetch_add(outputs_due, std::memory_order_relaxed);
+    throw;
+  }
   if (status == PullStatus::Timeout && core->mode == RunMode::Async) {
     const auto earlier = core->run_outputs_owed.fetch_add(outputs_due, std::memory_order_relaxed);
     if (earlier) {

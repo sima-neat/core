@@ -195,3 +195,38 @@ def test_graph_run_returns_sample_for_named_endpoints(named):
   result = graph.run([sample])
   tensors = [result.tensor] if result.tensor is not None else list(result.tensors)
   assert [tensor.to_numpy().shape for tensor in tensors] == [(24, 32, 3)]
+
+
+def test_run_retry_after_an_interrupted_wait():
+  import _thread
+  import threading
+
+  def rgb(value):
+    return pn.Tensor.from_numpy(
+        np.full((48, 64, 3), value, dtype=np.uint8), copy=True,
+        memory=pn.TensorMemory.CPU, image_format=pn.PixelFormat.RGB
+    )
+
+  options = pn.InputOptions()
+  options.payload_type = pn.PayloadType.Image
+  options.format = pn.Format.RGB
+  graph = pn.Graph()
+  graph.add(pn.nodes.input(options))
+  graph.add(pn.nodes.custom("identity sleep-time=400000"))
+  graph.add(pn.nodes.output(pn.OutputOptions.every_frame()))
+  run_options = pn.RunOptions()
+  run_options.startup_preflight = False
+  run_options.output_memory = pn.OutputMemory.Owned
+  first, second = rgb(32), rgb(64)
+  run = graph.build([first], run_options)
+  sender = threading.Timer(0.1, _thread.interrupt_main)
+  try:
+    with pytest.raises(KeyboardInterrupt):
+      sender.start()
+      run.run([first], timeout_ms=3000)
+    output, = run.run([second], timeout_ms=3000)
+    np.testing.assert_array_equal(output.to_numpy(copy=True), second.to_numpy(copy=True))
+  finally:
+    sender.cancel()
+    sender.join()
+    run.close()
