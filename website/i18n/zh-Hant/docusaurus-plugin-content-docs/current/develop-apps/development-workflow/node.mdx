@@ -103,6 +103,7 @@ graph.add(pyneat.groups.video_input(vopt))
 | 將 LiDAR 掃描體素化為柱體。 | `nodes::SimaVoxelize(SimaVoxelizeOptions{...})` | `pyneat.nodes.sima_voxelize(options)` |
 | 將柱體特徵散佈到 BEV 畫布。 | `nodes::SimaPillarScatter(SimaPillarScatterOptions{...})` | `pyneat.nodes.sima_pillar_scatter(options)` |
 | 將相機特徵池化為 BEV 網格。 | `nodes::SimaBEVPoolPlan(...)` 與 `nodes::SimaBEVPool(...)` | `pyneat.nodes.sima_bev_pool_plan(options)` 與 `pyneat.nodes.sima_bev_pool(options)` |
+| 將 CenterHead 輸出解碼為 3D 方框。 | `nodes::SimaCenterHeadDecode(SimaCenterHeadDecodeOptions{...})` | `pyneat.nodes.sima_centerhead_decode(options)` |
 
 當您需要一個經過測試的片段時，請使用群組。當您需要明確的拓撲結構時，請使用個別節點。對於扇出和扇入，請使用 `Graph` 輔助工具，例如 `graphs::Branch(...)` 和 `graphs::Combine(...)`，而不是將拓撲結構隱藏在重複的輸出後面。
 
@@ -442,7 +443,7 @@ camera -> model -> telemetry
 
 當您的應用程式已經擁有框架或張量，並且想要將其傳遞到 Neat 時，請使用 `nodes::Input`。
 
-當邊界需要明確的有效載荷、格式、大小、時序或設定合約時，請使用 `InputOptions`。
+需要明確指定輸入酬載、格式、大小或時序時，請使用 `InputOptions`。
 
 | 需要 | 欄位 |
 | --- | --- |
@@ -452,16 +453,10 @@ camera -> model -> telemetry
 | 動態輸入限制 | `max_width`, `max_height`, `max_depth`, `max_bytes` |
 | 時限與上限 | `fps_n`, `fps_d`, `caps_override` |
 | 即時來源行為 | `is_live`, `do_timestamp`, `block`, `stream_type` |
-| 分配 | `memory_policy`, `pool_min_buffers`, `pool_max_buffers` |
+| 緩衝區集區 | `pool_min_buffers`, `pool_max_buffers` |
 | 進階中繼資料 | `buffer_name`, `preprocess_meta` |
 
-`use_simaai_pool` 已被棄用。請在新程式碼中使用 `memory_policy`：
-
-- 如果現有程式碼使用了 `use_simaai_pool=false`，請使用 `memory_policy=SystemMemory`。
-- 對於預設的 SiMa 分配行為，請使用 `memory_policy=Auto`。
-- 僅在輸入邊界需要特定目標時，才使用 `Ev74` 或 `Dms0`。
-- 為了保持相容性，現有的程式碼和較舊版本的圖形 JSON 仍然可以使用 `use_simaai_pool`。
-- 新的已儲存的圖形 JSON 檔案會寫入 `memory_policy`，而不是 `use_simaai_pool`。
+在新圖中，請讓 Core 選擇如何配置輸入記憶體。`InputOptions::memory_policy` 和 `InputMemoryPolicy` 自 0.7 起已棄用，將於未來版本移除。移轉期間仍支援現有的覆寫設定，包括已棄用的 `use_simaai_pool`。
 
 除非圖的邊界需要設定限制，否則請將欄位保持空白。設定上限值是召喚沼澤的方法。
 
