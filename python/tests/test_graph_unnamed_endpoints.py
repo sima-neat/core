@@ -39,14 +39,17 @@ def test_saved_unnamed_outputs_drain_every_accepted_frame(graph_name, tmp_path):
     graph = pyneat.Graph(graph_name)
     source = pyneat.nodes.input("in")
     for _ in range(3):
-        graph.connect(source, pyneat.nodes.output())
+        graph.connect(source, pyneat.nodes.output(pyneat.OutputOptions.every_frame(1)))
     path = str(tmp_path / "fan_out.neat.json")
     graph.save(path)
     loaded = pyneat.Graph.load(path)
     names = ["output", "output_2", "output_3"]
     assert loaded.outputs() == names
 
-    run = loaded.build()
+    options = pyneat.RunOptions()
+    options.queue_depth = 1
+    options.overflow_policy = pyneat.OverflowPolicy.Block
+    run = loaded.build(options)
     try:
         assert run.output_names() == names
         accepted = [v for v in range(1, 11) if run.try_push("in", [_frame(v)])]
@@ -56,6 +59,11 @@ def test_saved_unnamed_outputs_drain_every_accepted_frame(graph_name, tmp_path):
                 out = run.pull_tensors(name, 5000)
                 assert len(out) == 1
                 assert int(out[0].to_numpy().flat[0]) == value
+        assert run.push("in", [_frame(11)])
+        for name in names:
+            out = run.pull_tensors(name, 5000)
+            assert len(out) == 1
+            assert int(out[0].to_numpy().flat[0]) == 11
         assert not run.last_error()
     finally:
         run.close()
