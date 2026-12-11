@@ -157,11 +157,11 @@ dataflow_stream_description(const pipeline_internal::df::media::RtspSession::Des
 // `sessions` are the cameras' opened RTSP sessions, which the Net's sources take; a camera whose
 // units are pushed has none, nor does a late camera (`late`, by camera; its description is its
 // planned one), whose source starts without a session. The first camera with a session gives the
-// frame, the frame rate and the route. Throws the build's NeatError: what the stream is that the backend
-// does not carry (a frame size the options state that is not the camera's, a stream the decoder
-// refuses, merged cameras of different frame sizes, a pushed Input of the merge that declares
-// another size, a model route not carried for the decoders' frames), and the runtime's errors of
-// the compile, the instantiation and the start (DataflowErrorMap.h).
+// frame, the frame rate and the route. Throws the build's NeatError: what the stream is that the
+// backend does not carry (a frame size the options state that is not the camera's, a stream the
+// decoder refuses, merged cameras of different frame sizes, a pushed Input of the merge that
+// declares another size, a model route not carried for the decoders' frames), and the runtime's
+// errors of the compile, the instantiation and the start (DataflowErrorMap.h).
 std::unique_ptr<DataflowCameraRun> plan_camera_component(
     const DataflowRunConfig& config, std::size_t component,
     std::span<const DataflowStreamDescription> descriptions,

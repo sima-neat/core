@@ -303,21 +303,22 @@ std::vector<DataflowCameraComponent> start_dataflow_cameras(
       if (!planned) {
         // No level to plan its decoder from (a guessed top level would hold the decoder's largest
         // pool).
-        const char* const codec = camera.codec == DataflowCameraConfig::Codec::H265   ? "H.265"
-                                  : camera.codec == DataflowCameraConfig::Codec::Jpeg ? "Motion JPEG"
-                                                                                      : "H.264";
+        const char* const codec = camera.codec == DataflowCameraConfig::Codec::H265 ? "H.265"
+                                  : camera.codec == DataflowCameraConfig::Codec::Jpeg
+                                      ? "Motion JPEG"
+                                      : "H.264";
         pipeline_internal::throw_dataflow_not_carried(
-            config.where, {error_codes::kOptionOutOfRange,
-                           "the merge of " + std::to_string(chains) + " cameras",
-                           "the camera of decoder '" + camera.stream_name +
-                               "' did not answer at the build, and no camera of the merge that "
-                               "answered is of its codec (" + codec +
-                               "), which its decoder is planned from"});
+            config.where,
+            {error_codes::kOptionOutOfRange, "the merge of " + std::to_string(chains) + " cameras",
+             "the camera of decoder '" + camera.stream_name +
+                 "' did not answer at the build, and no camera of the merge that "
+                 "answered is of its codec (" +
+                 codec + "), which its decoder is planned from"});
       }
       descriptions.push_back(dataflow_stream_description(*planned));
       own.emplace_back();
-      lates.push_back(DataflowLateCamera{std::move(*planned), *errors[k], streams[k],
-                                         std::move(on_events[k])});
+      lates.push_back(
+          DataflowLateCamera{std::move(*planned), *errors[k], streams[k], std::move(on_events[k])});
     }
     at += chains;
     components[c].run =
@@ -567,9 +568,9 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
   }
   for (std::size_t k = 0; k < n; ++k) {
     const DataflowCameraConfig& camera = planned.chains[k];
-    const auto source =
-        sessions[k] ? net.add<media::RtspSource>(name("camera", k), std::move(*sessions[k]))
-                    : add_dataflow_late_camera(net, name("camera", k), camera, *late[k]);
+    const auto source = sessions[k]
+                            ? net.add<media::RtspSource>(name("camera", k), std::move(*sessions[k]))
+                            : add_dataflow_late_camera(net, name("camera", k), camera, *late[k]);
     const auto decoder = net.add<DecodeOp>(name("decoder", k), decoders[k]);
     run->cameras.push_back({camera.codec, source.index, decoder.index});
     if (k == 0U) {

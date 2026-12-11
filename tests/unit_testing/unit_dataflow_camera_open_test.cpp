@@ -899,11 +899,11 @@ void merge_late_rows() {
     t::ScriptServer cam0(played(kSdp, held));
     t::ScriptServer cam2(played(kSdp, held));
     LateCamera late(LateCamera::Mode::Refuse);
-    Run run = merge_of({merged_camera(cam0.url("/cam")),
-                        merged_camera(late.url("/cam", userinfo())),
-                        merged_camera(cam2.url("/cam"))},
-                       false)
-                  .build();
+    Run run =
+        merge_of({merged_camera(cam0.url("/cam")), merged_camera(late.url("/cam", userinfo())),
+                  merged_camera(cam2.url("/cam"))},
+                 false)
+            .build();
     const std::vector<SourceEvent> events = events_of(run, 2, 2000);
     require(statuses(events) == std::vector<SourceStatus>{SourceStatus::Disconnected},
             "merge late off: one Disconnected, " + std::to_string(events.size()) + " events");
