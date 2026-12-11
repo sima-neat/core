@@ -23,6 +23,10 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 
 - `UsbCameraInput`이 압축되지 않은 YUYV 모드를 캡처합니다. `UsbCameraInputOptions::format`을 `UsbCameraFormat::YUYV`로 설정하면 `usb_camera_info()`가 정확한 모드를 확인하고 카메라의 색 행렬, 범위, 색도 정보를 반환합니다. 프레임으로 모델을 실행하려면 이를 `PreprocOptions::input_color`에, H.264용 NV12로 변환하려면 `ColorConvertOptions::input_colorimetry`에 전달하세요. `SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect`는 인코더 앞의 CPU 변환을 거부합니다. 기본값은 계속 MJPEG입니다. [USB 카메라 사용하기](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)를 참조하세요.
 
+### 로봇 정책 {#v070-vla}
+
+- 새로운 `genai::VisionLanguageActionModel`(`pyneat.VisionLanguageActionModel`)은 LLiMa로 컴파일한 Vision-Language-Action 로봇 정책을 실행합니다. 카메라 이미지, 로봇 상태, 지시문을 입력받아 액션 청크를 출력합니다. 카메라 프레임은 EV74의 Preproc 커널이 준비합니다. EV74 메모리의 프레임은 제자리에서 읽고 그 밖의 프레임은 한 번 복사하며, 이 릴리스가 카메라를 EV74에서 준비할 수 없는 정책은 로드되지 않습니다. `ActionRequest::history`는 이전 요청 이후 로봇이 실행한 액션을 에피소드를 기억하는 정책에 전달합니다. [에피소드를 기억하는 정책](/develop-apps/development-workflow/genai-model/direct-api#policies-that-remember-the-episode)을 참조하십시오. `genai::graphs::VisionLanguageAction`은 정책을 `Graph`에 구성합니다. `GenAIModel`은 새로운 `GenAITask::VisionLanguageAction` 작업을 보고하지만 실행하지는 않으며, `GenAIServer`는 VLA 모델을 거부합니다. 모델 디렉터리에는 `vlm_config.json`, `whisper_config.json`, `vla_config.json` 중 정확히 하나가 있어야 합니다. 런타임 파일이 `sima_files/` 아래에 있는 ASR 빌드 트리도 이제 LLM 및 VLM 빌드 트리처럼 루트에서 로드됩니다. [로봇 정책 실행](/develop-apps/development-workflow/genai-model/direct-api#run-a-robot-policy)을 참조하십시오.
+
 ### 사용 중단 예정 {#v070-deprecations}
 
 - C++과 PyNeat의 `RunAdvancedOptions::prepare_output_cpu_visible`은 사용이 권장되지 않으며 1.0에서 제거됩니다. 이 필드는 설정하지 마세요. 출력 텐서를 매핑할 때 Core가 CPU 접근에 필요한 동기화를 처리합니다.

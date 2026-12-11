@@ -36,6 +36,7 @@ class ASRModel;
 class GenAIModel;
 class GenAIServer;
 class VisionLanguageModel;
+class VisionLanguageActionModel;
 
 /// Options fixed when a model and its bounded sequence cache pool are loaded.
 struct GenAIModelOptions {
@@ -120,6 +121,41 @@ struct GenerationRequest {
   std::string reasoning_effort = "low";
   /// Selects an independent prompt context; omitted uses the unnamed legacy context.
   std::optional<std::string> cache_id;
+};
+
+/**
+ * @brief Inputs for one `VisionLanguageActionModel::run` call.
+ *
+ * Keep the tensors unchanged until `run` returns: the model reads them in place, except camera
+ * frames outside EV74 memory, which it copies once.
+ */
+struct ActionRequest {
+  /// Camera images in the compiled camera order, each uint8 HWC RGB, prepared for the policy by
+  /// the Preproc kernel on the EV74. A default-constructed Tensor marks an optional camera as
+  /// absent.
+  ImageList images;
+  /// Robot state as Float32 tensors whose values, concatenated, follow the compiled state order.
+  TensorList state;
+  /// Task instruction. Ignored when `tokens` is set.
+  std::string instruction;
+  /// Instruction token IDs (Int32, valid IDs only, no padding), used with `model_coordinates`.
+  TensorList tokens;
+  /// Optional Float32 initial noise [horizon, action lanes]; empty lets the model sample it.
+  TensorList noise;
+  /// Actions executed since the previous `run`, oldest first: one or more Float32 tensors
+  /// [steps, action_dim], concatenated in list order, in the units `run` returns, so a slice of the
+  /// previous `ActionResult::actions` is valid as it is.
+  /// Empty: the model assumes every action of its previous answer was executed.
+  /// Only for a policy that remembers the episode; other policies refuse a non-empty history.
+  TensorList history;
+  /// State, tokens and actions are already normalized, as LeRobot's saved processors produce.
+  bool model_coordinates = false;
+};
+
+/// Output of one `VisionLanguageActionModel::run` call.
+struct ActionResult {
+  /// One Float32 tensor [horizon, action_dim].
+  TensorList actions;
 };
 
 class GenerationStream {

@@ -27,13 +27,22 @@ nlohmann::json parse_json_file(const std::filesystem::path& path) {
   }
 }
 
+bool has_task_config(const std::filesystem::path& runtime_root) {
+  for (const char* name : kTaskConfigs) {
+    if (is_existing_regular_file(runtime_root / "devkit" / name))
+      return true;
+  }
+  return false;
+}
+
 std::optional<std::filesystem::path> resolve_draft_model(std::filesystem::path& model_root) {
   for (const auto& runtime_root : {model_root, model_root / "sima_files"}) {
-    const auto config_path = runtime_root / "devkit" / "vlm_config.json";
-    if (!is_existing_regular_file(config_path)) {
+    if (!has_task_config(runtime_root)) {
       continue;
     }
-    if (speculative_role(parse_json_file(config_path)).has_value()) {
+    const auto config_path = runtime_root / "devkit" / "vlm_config.json";
+    if (is_existing_regular_file(config_path) &&
+        speculative_role(parse_json_file(config_path)).has_value()) {
       throw std::runtime_error(
           model_root.string() +
           " is part of a speculative-decoding pair; pass its parent directory so both the "
@@ -135,37 +144,45 @@ ModelDirectoryInfo inspect_model_directory(const std::filesystem::path& model_di
     throw std::runtime_error("GenAI model directory missing elf_files/: " + normalized.string());
   }
 
-  const auto vlm_config = devkit_dir / "vlm_config.json";
-  const auto whisper_config = devkit_dir / "whisper_config.json";
-  const bool has_vlm_config = is_existing_regular_file(vlm_config);
-  const bool has_whisper_config = is_existing_regular_file(whisper_config);
-
-  if (has_vlm_config == has_whisper_config) {
-    throw std::runtime_error(
-        has_vlm_config
-            ? "GenAI model directory has both vlm_config.json and whisper_config.json: " +
-                  normalized.string()
-            : "GenAI model directory missing vlm_config.json or whisper_config.json: " +
-                  normalized.string());
+  const char* task_config = nullptr;
+  for (const char* name : kTaskConfigs) {
+    if (!is_existing_regular_file(devkit_dir / name))
+      continue;
+    if (task_config) {
+      throw std::runtime_error(std::string("GenAI model directory has both ") + task_config +
+                               " and " + name + ": " + normalized.string());
+    }
+    task_config = name;
+  }
+  if (!task_config) {
+    throw std::runtime_error("GenAI model directory missing vlm_config.json, whisper_config.json "
+                             "or vla_config.json: " +
+                             normalized.string());
   }
 
-  if (has_vlm_config) {
-    const nlohmann::json config = parse_json_file(vlm_config);
-    ModelDirectoryInfo info;
-    info.package_root = package_root;
-    info.root = normalized;
-    info.draft_root = draft_root;
+  const nlohmann::json config = parse_json_file(devkit_dir / task_config);
+  ModelDirectoryInfo info = task_info(task_config, config);
+  info.package_root = package_root;
+  info.root = normalized;
+  info.draft_root = draft_root;
+  return info;
+}
+
+ModelDirectoryInfo task_info(std::string_view config_name, const nlohmann::json& config) {
+  ModelDirectoryInfo info;
+  if (config_name == "vlm_config.json") {
     info.task = GenAITask::VisionLanguage;
     info.accepts_text = true;
     info.accepts_image = has_vision_capability(config);
-    return info;
+  } else if (config_name == "whisper_config.json") {
+    info.task = GenAITask::ASR;
+  } else if (config_name == "vla_config.json") {
+    info.task = GenAITask::VisionLanguageAction;
+    info.accepts_text = true;
+    info.accepts_image = true;
+  } else {
+    throw std::invalid_argument("Unknown GenAI model config: " + std::string(config_name));
   }
-
-  (void)parse_json_file(whisper_config);
-  ModelDirectoryInfo info;
-  info.package_root = package_root;
-  info.root = normalized;
-  info.task = GenAITask::ASR;
   return info;
 }
 

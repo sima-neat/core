@@ -1,4 +1,5 @@
 import base64
+import json
 import errno
 import os
 import socket
@@ -15,6 +16,7 @@ _MODEL_ENV = "SIMA_TEST_LLIMA_TEXT_MODEL"
 _LEGACY_MODEL_ENV = "SIMA_NEAT_GENAI_TEST_MODEL"
 _VLM_MODEL_ENV = "SIMA_TEST_LLIMA_VLM_MODEL"
 _ASR_MODEL_ENV = "SIMA_TEST_LLIMA_ASR_MODEL"
+_VLA_MODEL_ENV = "SIMA_TEST_LLIMA_VLA_MODEL"
 _LLIMA_MODELS_PATH_ENV = "LLIMA_MODELS_PATH"
 _DEFAULT_LLIMA_MODELS_PATH = Path("/media/nvme/llima/models")
 _DEFAULT_TEXT_MODEL = "Qwen2.5-0.5B-Instruct-Autoround-a16w4"
@@ -431,6 +433,11 @@ def test_genai_top_level_and_namespace_aliases_exist():
   assert pyneat.genai.GenAIServerOptions is pyneat.GenAIServerOptions
   assert pyneat.genai.ImageList is pyneat.ImageList
   assert pyneat.genai.GenerationRequest is pyneat.GenerationRequest
+  assert pyneat.genai.ActionRequest is pyneat.ActionRequest
+  assert pyneat.genai.ActionResult is pyneat.ActionResult
+  assert pyneat.genai.VisionLanguageActionModel is pyneat.VisionLanguageActionModel
+  assert pyneat.GenAITask.VisionLanguageAction != pyneat.GenAITask.VisionLanguage
+  assert hasattr(pyneat.genai.graphs, "vision_language_action")
   for model_type in (pyneat.VisionLanguageModel, pyneat.GenAIModel):
     assert hasattr(model_type, "set_lora")
     assert hasattr(model_type, "unset_lora")
@@ -1260,3 +1267,79 @@ def test_genai_server_http_text_image_and_audio_requests():
   finally:
     if server is not None:
       server.stop()
+
+
+def test_genai_action_request_reads_images_in_place_and_copies_small_inputs():
+  image = np.zeros((4, 6, 3), dtype=np.uint8)
+  state = np.array([0.5, -1.0], dtype=np.float32)
+  request = pyneat.ActionRequest()
+  assert not request.model_coordinates
+  request.images = [image]
+  request.state = [state]
+  request.tokens = [np.array([2, 0, 7], dtype=np.int64)]
+  request.noise = [np.ones((2, 3), dtype=np.float32)]
+  executed = np.arange(6, dtype=np.float32).reshape(2, 3)
+  request.history = [executed]
+  request.instruction = "pick up the cube"
+  request.model_coordinates = True
+
+  image[0, 0, 0] = 9
+  state[0] = 4.0
+  assert request.images[0].to_numpy()[0, 0, 0] == 9, "images must be read in place"
+  assert request.state[0].to_numpy()[0] == 0.5, "state must be copied"
+  tokens = request.tokens[0].to_numpy()
+  assert tokens.dtype == np.int32 and tokens.tolist() == [2, 0, 7]
+  assert request.noise[0].to_numpy().shape == (2, 3)
+  executed[0, 0] = 9.0
+  history = request.history
+  assert len(history) == 1
+  np.testing.assert_array_equal(history[0].to_numpy(), np.arange(6, dtype=np.float32).reshape(2, 3),
+                                err_msg="history must be copied")
+  request.history = [executed[:1], executed[1:]]
+  assert [t.to_numpy().shape for t in request.history] == [(1, 3), (1, 3)]
+  request.history = []
+  assert not request.history
+  request.history = [executed[:0]]  # no step executed
+  assert not request.history
+  assert request.instruction == "pick up the cube"
+  with pytest.raises(ValueError, match="outside"):
+    request.tokens = [np.array([-1], dtype=np.int64)]
+  with pytest.raises(ValueError, match="integer token IDs"):
+    request.tokens = [np.array([1.5])]
+
+
+def test_genai_direct_vision_language_action_run():
+  model_dir = _model_dir(_VLA_MODEL_ENV, "", Path("devkit/vla_config.json"), "LLiMa VLA")
+  contract = json.loads((Path(model_dir) / "devkit/policy_contract.json").read_text())
+  config = json.loads((Path(model_dir) / "devkit/vla_config.json").read_text())
+  try:
+    model = pyneat.VisionLanguageActionModel(model_dir)
+    rng = np.random.default_rng(0)
+    cameras = sorted(contract["cameras"], key=lambda camera: camera["order"])
+    head_horizon = config["head"]["horizon"]  # noise rows the head computes
+    horizon = contract["actions"]["horizon"]  # actions returned to the caller
+    lanes = config["head"]["action_lanes"]  # padded noise width the head computes
+    request = pyneat.ActionRequest()
+    request.images = [
+        rng.integers(0, 255, (camera["height"], camera["width"], 3), dtype=np.uint8)
+        for camera in cameras
+    ]
+    request.state = [np.full(contract["state"]["size"], 0.1, dtype=np.float32)]
+    request.instruction = "pick up the cube"
+    request.noise = [
+        np.sin(np.arange(head_horizon * lanes, dtype=np.float32)).reshape(head_horizon, lanes)
+    ]
+    result = model.run(request)
+    assert len(result.actions) == 1
+    actions = result.actions[0].to_numpy()
+    assert actions.shape == (horizon, contract["actions"]["size"])
+    assert np.isfinite(actions).all()
+    np.testing.assert_array_equal(model.run(request).actions[0].to_numpy(), actions)
+
+    generic = pyneat.GenAIModel(model_dir)
+    assert generic.task() == pyneat.GenAITask.VisionLanguageAction
+    with pytest.raises(ValueError, match="VisionLanguageActionModel"):
+      generic.run(pyneat.GenerationRequest())
+  except RuntimeError as exc:
+    _skip_if_dispatcher_unavailable(exc)
+    raise

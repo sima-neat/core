@@ -3,6 +3,7 @@
 #include "genai/GenAITypes.h"
 #include "genai/GraphFragments.h"
 #include "genai/GenAIServer.h"
+#include "genai/VisionLanguageActionModel.h"
 #include "genai/VisionLanguageModel.h"
 #include "asset_utils.h"
 #include "test_main.h"
@@ -11,6 +12,26 @@
 #include <memory>
 #include <stdexcept>
 #include <type_traits>
+
+// The vision-language-action types are value types and handles like the rest of GenAI.
+void check_vision_language_action_surface() {
+  using namespace simaai::neat::genai;
+  static_assert(std::is_move_constructible_v<VisionLanguageActionModel>);
+  static_assert(!std::is_copy_constructible_v<VisionLanguageActionModel>);
+  static_assert(std::is_same_v<decltype(ActionRequest::state), simaai::neat::TensorList>);
+  static_assert(std::is_same_v<decltype(ActionRequest::history), simaai::neat::TensorList>);
+  static_assert(std::is_same_v<decltype(ActionResult::actions), simaai::neat::TensorList>);
+  const ActionRequest request;
+  require(!request.model_coordinates && request.images.empty() && request.noise.empty() &&
+              request.history.empty(),
+          "ActionRequest should default to raw robot coordinates, engine noise and no history");
+  try {
+    (void)graphs::VisionLanguageAction(nullptr);
+  } catch (const std::invalid_argument&) {
+    return;
+  }
+  throw std::runtime_error("genai::graphs::VisionLanguageAction should reject nullptr model");
+}
 
 // Verifies that the public GenAI headers are self-contained and expose the
 // lightweight value/handle types expected by external C++ users.
@@ -148,6 +169,7 @@ RUN_TEST("unit_genai_header_compile_surface_test", ([] {
            if (!vision_language_rejected_null) {
              throw std::runtime_error("genai::graphs::VisionLanguage should reject nullptr model");
            }
+           check_vision_language_action_surface();
            bool speech_rejected_null = false;
            try {
              (void)graphs::SpeechTranscriber(nullptr);

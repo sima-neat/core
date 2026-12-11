@@ -584,6 +584,7 @@ set(UNIT_TESTS
   unit_canonical_visual_lowering_test
   unit_metoak_depth_test
   unit_preproc_frame_adapter_test
+  unit_preproc_step_lowering_test
   unit_route_graph_slice_kernel_test
   unit_modelpack_mla_handoff_segment_test
   unit_modelpack_mount_selection_test
@@ -686,6 +687,7 @@ if (SimaLMM_FOUND)
   list(APPEND UNIT_TESTS
     unit_genai_model_directory_test
     unit_genai_tool_call_parser_test
+    unit_genai_vla_task_test
   )
 endif()
 
@@ -727,6 +729,22 @@ endif()
 
 if (TARGET unit_genai_server_port_in_use_regression_test)
   set_tests_properties(unit_genai_server_port_in_use_regression_test PROPERTIES TIMEOUT 60)
+endif()
+
+# Core's vision-language-action adapter against a fake LLiMa engine. The executable links
+# sima_neat and exports its own definitions of LLiMa's ActionModel and connect_mla_rt, which take
+# the place of the installed LLiMa ones at the library boundary; nothing in Core changes.
+if (SimaLMM_FOUND)
+  add_pipeline_test(unit_genai_vla_adapter_test
+    SOURCES
+      ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_genai_vla_adapter_test.cpp
+      ${CMAKE_CURRENT_SOURCE_DIR}/support/fake_llima_action_model.cpp)
+  if (TARGET unit_genai_vla_adapter_test)
+    target_include_directories(unit_genai_vla_adapter_test PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/support)
+    set_target_properties(unit_genai_vla_adapter_test PROPERTIES ENABLE_EXPORTS ON)
+    set_property(TEST unit_genai_vla_adapter_test APPEND PROPERTY LABELS "unit")
+  endif()
 endif()
 
 # Keep host dispatch evidence separate from the real DMA allocation requirement.
@@ -813,7 +831,7 @@ if (TARGET unit_fused_realtime_fast_path_options_test)
   target_link_libraries(unit_fused_realtime_fast_path_options_test PRIVATE SimaScheduler::ClientTestSupport)
 endif()
 
-foreach(canonical_test unit_metoak_depth_test unit_image_transform_render_test unit_image_transform_frontends_test unit_canonical_transform_lowering_test unit_canonical_visual_lowering_test unit_preproc_frame_adapter_test)
+foreach(canonical_test unit_metoak_depth_test unit_image_transform_render_test unit_image_transform_frontends_test unit_canonical_transform_lowering_test unit_canonical_visual_lowering_test unit_preproc_frame_adapter_test unit_preproc_step_lowering_test)
   target_link_libraries(${canonical_test} PRIVATE
     SimaScheduler::frontend  SimaScheduler::ClientTestSupport)
 endforeach()
@@ -1430,6 +1448,16 @@ if (SimaLMM_FOUND)
   if (NOT genai_vlm_run_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
     set_property(TEST genai_vlm_run_test APPEND PROPERTY LABELS "e2e;genai;llima;vlm;long")
     set_property(TEST genai_vlm_run_test APPEND PROPERTY RESOURCE_LOCK "accelerator-device")
+  endif()
+
+  add_pipeline_test_long(
+    genai_vla_run_test
+    e2e_testing/genai/genai_vla_run_test.cpp
+  )
+
+  if (NOT genai_vla_run_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+    set_property(TEST genai_vla_run_test APPEND PROPERTY LABELS "e2e;genai;llima;vla;long")
+    set_property(TEST genai_vla_run_test APPEND PROPERTY RESOURCE_LOCK "accelerator-device")
   endif()
 
   add_pipeline_test_long(

@@ -1,13 +1,13 @@
 ---
 title: "Прямі GenAI API"
-description: "Запускайте моделі LLM, VLM та ASR безпосередньо із застосунків на C++ і Python"
+description: "Запускайте моделі LLM, VLM, ASR та VLA безпосередньо із застосунків на C++ і Python"
 sidebar_position: 3
 slug: /develop-apps/development-workflow/genai-model/direct-api
 ---
 
 # Прямі GenAI API
 
-Використовуйте прямі GenAI API від Neat, коли модель LLM, VLM або ASR працює в тому самому процесі, що й ваш застосунок. Завантажте теку розгорнутої моделі LLiMa, створіть `GenerationRequest`, а потім дочекайтеся повного результату або отримуйте токени потоково в міру їх генерування.
+Використовуйте прямі GenAI API від Neat, коли модель LLM, VLM або ASR працює в тому самому процесі, що й ваш застосунок. Завантажте теку розгорнутої моделі LLiMa, створіть `GenerationRequest`, а потім дочекайтеся повного результату або отримуйте токени потоково в міру їх генерування. Роботизовані політики Vision-Language-Action (VLA) використовують власні типи запиту й результату; див. [Запуск політики робота](#run-a-robot-policy).
 
 Якщо браузеру, сервісу або віддаленому клієнту потрібно викликати модель через HTTP, використовуйте [сервер GenAI](/develop-apps/development-workflow/genai-model/genai-server). Як вибрати між цими двома межами застосунку, пояснено в [огляді моделі GenAI](/develop-apps/development-workflow/genai-model).
 
@@ -28,6 +28,9 @@ slug: /develop-apps/development-workflow/genai-model/direct-api
 | `genai::GenAIModel` | Теки моделей LLM, VLM або ASR з автоматичним визначенням типу. |
 | `genai::VisionLanguageModel` | Текстові LLM і VLM, що підтримують зображення. |
 | `genai::ASRModel` | Моделі перетворення мовлення на текст. |
+| `genai::VisionLanguageActionModel` | Роботизовані політики VLA: на вході зображення з камер, стан робота й інструкція, на виході дії. |
+
+Для теки VLA `GenAIModel` повідомляє `GenAITask::VisionLanguageAction`, але не запускає модель. Його виклики генерації, LoRA та кешу повертають помилку, яка вказує на `VisionLanguageActionModel`, а GenAI Server відхиляє моделі VLA.
 
 ## Надсилання текстового запиту
 
@@ -301,12 +304,122 @@ result = model.run(request)
 </CodeTab>
 </CodeTabs>
 
+## Запуск політики робота {#run-a-robot-policy}
+
+Тека VLA, скомпільована LLiMa, містить `devkit/vla_config.json`. `VisionLanguageActionModel` завантажує її та за кожен виклик обчислює один фрагмент дій. Кількість кроків і горизонт дій фіксуються під час компіляції моделі. Як скомпілювати політику, а також час на запит і точність кожної політики на DevKit див. у [Robot Policies (VLA)](/genai-llima/vla/). Покроковий приклад, який можна запустити, див. у [Запуск політики робота через прямий API](/tutorials/run-a-robot-policy).
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+simaai::neat::genai::VisionLanguageActionModel policy(
+    "/media/nvme/llima/models/my-vla-policy");
+
+simaai::neat::genai::ActionRequest request;
+request.images = {simaai::neat::Tensor::from_cv_mat_view(
+    front_rgb, simaai::neat::ImageSpec::PixelFormat::RGB)};
+request.state = {simaai::neat::Tensor::from_vector(
+    joint_positions, {static_cast<int64_t>(joint_positions.size())},
+    simaai::neat::TensorMemory::CPU)};
+request.instruction = "Pick up the cube.";
+
+auto result = policy.run(request);
+const simaai::neat::Tensor& actions = result.actions.front();  // [horizon, action_dim]
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+policy = neat.genai.VisionLanguageActionModel(
+    "/media/nvme/llima/models/my-vla-policy"
+)
+
+request = neat.genai.ActionRequest()
+request.images = [front_rgb]  # uint8 HWC RGB NumPy array
+request.state = [joint_positions.astype(np.float32)]
+request.instruction = "Pick up the cube."
+
+actions = policy.run(request).actions[0].to_numpy()  # [horizon, action_dim]
+```
+
+</CodeTab>
+</CodeTabs>
+
+Передавайте тензори `uint8` HWC RGB у скомпільованому порядку камер. Кадри кожної камери готує ядро Preproc на EV74 так, як це задано під час компіляції політики. Кадр у пам’яті EV74 читається на місці; будь-який інший кадр, як-от масив NumPy чи `Tensor::from_cv_mat_view(..., RGB)`, один раз копіюється в пам’ять, яку читає EV74. `cv::Mat` в `ImageList` вважається BGR і спершу перетворюється на RGB. Порожній `Tensor` позначає відсутню необов’язкову камеру. Не змінюйте тензори запиту, доки `run()` не завершиться. У Python `state`, `tokens`, `noise` і `history` копіюються під час присвоєння, а `images` зберігають посилання на ваші масиви.
+
+Модель готує свої камери під час завантаження. Завантаження завершується помилкою з назвою камери, якщо цей випуск Neat не може підготувати одну з камер політики на EV74, і помилкою з назвою пакета мікропрограми для встановлення, якщо мікропрограма EV74 не може виконати ядро Preproc.
+
+`state` містить тензори `Float32`, значення яких після об’єднання йдуть у скомпільованому порядку стану. `noise` — необов’язковий тензор `Float32` `[horizon, action lanes]`, який замінює шум, що його вибирає модель, наприклад щоб відтворити еталонний запуск.
+
+Якщо фреймворк, як-от LeRobot, уже токенізує й нормалізує дані своїми збереженими процесорами, задайте `model_coordinates = true`. Тоді стан, `tokens` (ідентифікатори токенів `Int32`, лише дійсні) і дії подаються в нормалізованих координатах моделі. Без `tokens` модель сама токенізує `instruction`.
+
+`run()` викидає `std::invalid_argument` (`ValueError` у Python), коли запит не відповідає скомпільованій моделі, і `std::runtime_error`, коли модель видає нескінченні або нечислові дії. `clear_caches()` скидає стан, який модель зберігає між запитами.
+
+### Політики, що пам’ятають епізод {#policies-that-remember-the-episode}
+
+Деякі політики пам’ятають епізод: кожна відповідь залежить від дій, виконаних до запиту. Передавайте ці дії в `history`, від найстаріших, як один або кілька тензорів `Float32` `[steps, action_dim]`, що об’єднуються в порядку списку. Вони мають ті самі одиниці, що й результат `run()`, тож виконані рядки попередньої відповіді можна передати без змін.
+
+Коли `history` порожній, модель вважає, що виконано всі дії її попередньої відповіді. Це правильно для циклу, який виконує кожну відповідь повністю, перш ніж надіслати наступний запит. Застосунок, який виконує лише частину кожної відповіді й не передає історію, змушує модель пам’ятати дії, яких ніколи не виконували.
+
+Щоб почати новий епізод, викличте `clear_caches()`: перед наступним запитом не буде виконаних дій. Політика, яка не пам’ятає епізод, відхиляє непорожній `history` з `std::invalid_argument` (`ValueError` у Python). Фрагмент Graph нижче завжди надсилає порожню історію, тож якщо ваш цикл виконує менше дій, ніж повертає кожна відповідь, викликайте `run()` напряму.
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+constexpr int64_t kExecuted = 4;  // actions flown before asking again
+
+policy.clear_caches();  // a new episode
+simaai::neat::genai::ActionRequest request;
+request.instruction = "Fly through the red gate.";
+while (flying) {
+  request.images = {simaai::neat::Tensor::from_cv_mat_view(
+      camera_rgb(), simaai::neat::ImageSpec::PixelFormat::RGB)};
+  request.state = {drone_state()};
+  const simaai::neat::Tensor actions = policy.run(request).actions.front();
+  const float* rows = actions.data_ptr<float>();  // [horizon, action_dim]
+  const int64_t dim = actions.shape[1];
+
+  request.history.clear();
+  for (int64_t i = 0; i < kExecuted; ++i) {
+    fly(rows + i * dim);
+    request.history.push_back(simaai::neat::Tensor::from_vector(
+        std::vector<float>(rows + i * dim, rows + (i + 1) * dim), {1, dim},
+        simaai::neat::TensorMemory::CPU));
+  }
+}
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+EXECUTED = 4  # actions flown before asking again
+
+policy.clear_caches()  # a new episode
+request = neat.genai.ActionRequest()
+request.instruction = "Fly through the red gate."
+while flying:
+    request.images = [camera_rgb()]
+    request.state = [drone_state()]
+    actions = policy.run(request).actions[0].to_numpy()  # [horizon, action_dim]
+
+    for action in actions[:EXECUTED]:
+        fly(action)
+    request.history = [actions[:EXECUTED]]
+```
+
+</CodeTab>
+</CodeTabs>
+
 ## Компонування GenAI у граф
 
 Прямі виклики `run()` / `stream()` є найпростішим шляхом для більшості застосунків GenAI. Якщо GenAI є лише одним із етапів у більшому графі Neat, використовуйте публічні фрагменти графа:
 
 - `genai::graphs::VisionLanguage(...)`
 - `genai::graphs::SpeechTranscriber(...)`
+- `genai::graphs::VisionLanguageAction(...)`
 
 Ці фрагменти розкривають етапи GenAI за допомогою іменованих кінцевих точок графа, щоб ви могли об’єднати їх з тією ж моделлю `Graph` і `Run`, яка використовується рештою системи Neat.
 
@@ -380,6 +493,8 @@ fragment = neat.genai.graphs.vision_language(model, options, "vlm")
 
 </CodeTab>
 </CodeTabs>
+
+`graphs::VisionLanguageAction(model)` (`neat.genai.graphs.vision_language_action` у Python) приймає `images`, `state` та `instruction` і видає `actions` та `error`. Під’єднайте камери до `images` як один тензор або TensorSet у скомпільованому порядку камер. Кожен зразок `state` запускає політику з останніми зразками `images` та `instruction` і видає один тензор `actions` з ідентифікатором кадру цього зразка стану. Фрагмент зберігає останні зображення такими, якими вони надійшли, і не перевіряє їхній вік, тому подавайте зображення щонайменше так само часто, як стан; якщо камера може зупинитися, припиніть надсилати `state`, доки її кадри не надходитимуть знову. Фрагмент не має входу для шуму, тож модель сама вибирає шум і дії відрізняються від запуску до запуску; для відтворюваних дій викликайте `run()` з `noise`.
 
 ## Правила запитів
 

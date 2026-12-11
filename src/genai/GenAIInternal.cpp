@@ -16,18 +16,24 @@ ModelLoadContext provider_model_context(const std::filesystem::path& root,
                                         std::shared_ptr<simaai::llima::FileProvider> draft_files) {
   if (!files)
     throw std::invalid_argument("GenAI asset provider is required");
-  const bool vlm = files->exists("devkit/vlm_config.json");
-  const bool asr = files->exists("devkit/whisper_config.json");
-  if (vlm == asr)
-    throw std::runtime_error(
-        "Model must contain exactly one devkit/vlm_config.json or devkit/whisper_config.json");
-  const auto config = nlohmann::json::parse(
-      *files->open_stream(vlm ? "devkit/vlm_config.json" : "devkit/whisper_config.json"));
+  std::string config_name;
+  std::size_t config_count = 0;
+  for (const char* name : kTaskConfigs) {
+    if (files->exists(std::string("devkit/") + name)) {
+      config_name = name;
+      ++config_count;
+    }
+  }
+  if (config_count != 1)
+    throw std::runtime_error("Model must contain exactly one devkit/vlm_config.json, "
+                             "devkit/whisper_config.json or devkit/vla_config.json");
+  const auto config = nlohmann::json::parse(*files->open_stream("devkit/" + config_name));
+  ModelDirectoryInfo info = task_info(config_name, config);
+  const bool vlm = info.task == GenAITask::VisionLanguage;
   const auto role = vlm ? speculative_role(config) : std::nullopt;
   if (role.has_value() != bool(draft_files) || role.value_or(false))
     throw std::invalid_argument(
         "Speculative-decoding package must contain one target and one draft model");
-  ModelDirectoryInfo info;
   info.package_root = info.root = root;
   if (draft_files) {
     if (!draft_files->exists("devkit/vlm_config.json") ||
@@ -37,9 +43,6 @@ ModelLoadContext provider_model_context(const std::filesystem::path& root,
       throw std::invalid_argument("Speculative-decoding draft must declare is_draft=true");
     info.draft_root = draft_files->reserve("devkit/vlm_config.json").parent_path().parent_path();
   }
-  info.task = vlm ? GenAITask::VisionLanguage : GenAITask::ASR;
-  info.accepts_text = vlm;
-  info.accepts_image = vlm && has_vision_capability(config);
   return {std::move(info), std::move(files), std::move(draft_files), {}};
 }
 
@@ -50,6 +53,27 @@ ModelLoadContext local_model_context(const std::filesystem::path& root) {
                          ? std::make_shared<simaai::llima::DiskFileProvider>(*info.draft_root)
                          : nullptr;
   return {std::move(info), std::move(files), std::move(draft_files), {}};
+}
+
+void validate_genai_rgb_image(const Tensor& image) {
+  if (image.dtype != TensorDType::UInt8)
+    throw std::invalid_argument("GenAI image tensor must have UInt8 dtype");
+  if (image.layout != TensorLayout::HWC)
+    throw std::invalid_argument("GenAI image tensor must use HWC layout");
+  if (image.shape.size() != 3U || image.shape[0] <= 0 || image.shape[1] <= 0 || image.shape[2] != 3)
+    throw std::invalid_argument("GenAI image tensor must have shape [H, W, 3]");
+  if (!image.semantic.image.has_value() ||
+      image.semantic.image->format != ImageSpec::PixelFormat::RGB)
+    throw std::invalid_argument("GenAI image tensor must declare RGB image semantics");
+}
+
+CvMatView map_genai_rgb_image(const Tensor& image) {
+  validate_genai_rgb_image(image);
+  auto view = image.map_cv_mat_view(ImageSpec::PixelFormat::RGB);
+  if (!view.has_value())
+    throw std::invalid_argument("GenAI image tensor cannot be read in place; pass a dense, "
+                                "CPU-mappable uint8 HWC RGB tensor");
+  return std::move(*view);
 }
 
 std::string model_id_from_path(const std::filesystem::path& path) {
