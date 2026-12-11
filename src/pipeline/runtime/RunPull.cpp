@@ -508,6 +508,10 @@ run_internal::WaitInterruptScope::~WaitInterruptScope() {
   g_wait_interrupt_check = previous_;
 }
 
+bool run_internal::wait_interrupt_active() {
+  return g_wait_interrupt_check != nullptr;
+}
+
 void run_internal::check_wait_interrupt() {
   // Cleared while it runs and once it throws, so neither a Run the caller closes from it nor the
   // unwinding teardown can be interrupted.

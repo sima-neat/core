@@ -25,6 +25,9 @@ private:
 };
 
 inline constexpr std::chrono::milliseconds kWaitInterruptSlice{50};
+// True while this thread has an interrupt check. Only then is a blocking wait split into
+// kWaitInterruptSlice waits; otherwise it waits once for the caller's timeout.
+bool wait_interrupt_active();
 void check_wait_interrupt();
 void check_wait_interrupt(std::unique_lock<std::mutex>& lock);
 

@@ -1,7 +1,9 @@
 #include "nodes/common/Output.h"
+#include "nodes/common/Queue.h"
 #include "nodes/io/Input.h"
 #include "pipeline/Graph.h"
 #include "pipeline/graph/internal/GraphTestHooks.h"
+#include "pipeline/runtime/RunCore.h"
 #include "pipeline/runtime/RunInternal.h"
 #include "test_main.h"
 #include "test_utils.h"
@@ -103,6 +105,35 @@ RUN_TEST("pull_timeout_regression_test", [] {
   }
 
   run.stop();
+
+  // Without an interrupt check, a graph pull waits once for the caller's timeout: an output that
+  // arrives mid-wait leaves no timed-out pop on the sink queue.
+  {
+    Graph named;
+    named.add(nodes::Input("image"));
+    named.add(nodes::Queue());
+    named.add(nodes::Output("out"));
+    Run graph_run = named.build(RunOptions{});
+    require(graph_run.push("image", TensorList{seed}), "graph push() failed");
+    require(graph_run.pull("out", 5000).has_value(),
+            "graph pull() missed the first output: " + graph_run.last_error());
+    const auto& sinks = run_internal::core(graph_run)->graph_execution().sinks;
+    require(sinks.size() == 1U, "graph should have one output sink");
+    const auto& sink = *sinks.begin()->second;
+    const auto timeouts_before = sink.stats().pop_timeout_count;
+
+    std::thread producer([&] {
+      std::this_thread::sleep_for(std::chrono::milliseconds(325));
+      (void)graph_run.push("image", TensorList{seed});
+    });
+    const auto out = graph_run.pull("out", 2000);
+    producer.join();
+    require(out.has_value(), "graph pull() missed the delayed output: " + graph_run.last_error());
+    require(sink.stats().pop_timeout_count == timeouts_before,
+            "graph pull() split its wait without an interrupt check");
+
+    require_interrupted("graph pull()", [&] { (void)graph_run.pull("out"); });
+  }
 
   Graph delayed;
   delayed.add(nodes::Input(input_opt));
