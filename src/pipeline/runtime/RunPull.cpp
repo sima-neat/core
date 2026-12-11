@@ -1241,20 +1241,23 @@ void Run::enqueue_run_samples(const Sample& inputs) {
 }
 
 TensorList Run::run(const std::vector<cv::Mat>& inputs, int timeout_ms) {
-  const int pull_timeout_ms = discard_owed_run_outputs(core_.get(), timeout_ms);
-  enqueue_run_inputs(core_.get(), [&] { enqueue_run_images(inputs); });
+  const auto core = core_;
+  const int pull_timeout_ms = discard_owed_run_outputs(core.get(), timeout_ms);
+  enqueue_run_inputs(core.get(), [&] { enqueue_run_images(inputs); });
   return pull_tensors_strict(pull_timeout_ms);
 }
 
 TensorList Run::run(const TensorList& inputs, int timeout_ms) {
-  const int pull_timeout_ms = discard_owed_run_outputs(core_.get(), timeout_ms);
-  enqueue_run_inputs(core_.get(), [&] { enqueue_run_tensors(inputs); });
+  const auto core = core_;
+  const int pull_timeout_ms = discard_owed_run_outputs(core.get(), timeout_ms);
+  enqueue_run_inputs(core.get(), [&] { enqueue_run_tensors(inputs); });
   return pull_tensors_strict(pull_timeout_ms);
 }
 
 Sample Run::run(const Sample& inputs, int timeout_ms) {
-  const int pull_timeout_ms = discard_owed_run_outputs(core_.get(), timeout_ms);
-  const auto queued = enqueue_run_inputs(core_.get(), [&] { enqueue_run_samples(inputs); });
+  const auto core = core_;
+  const int pull_timeout_ms = discard_owed_run_outputs(core.get(), timeout_ms);
+  const auto queued = enqueue_run_inputs(core.get(), [&] { enqueue_run_samples(inputs); });
   if (queued <= 1U) {
     return pull_samples_strict(pull_timeout_ms);
   }
@@ -1263,8 +1266,7 @@ Sample Run::run(const Sample& inputs, int timeout_ms) {
   for (std::uint64_t i = 0; i < queued; ++i) {
     Sample batch;
     PullError err;
-    const PullStatus status =
-        pull_run_output(core_.get(), pull_timeout_ms, queued - i, batch, &err);
+    const PullStatus status = pull_run_output(core.get(), pull_timeout_ms, queued - i, batch, &err);
     if (status != PullStatus::Ok) {
       throw_pull_failure_with_context("Run::run", status, std::move(err), last_error());
     }
