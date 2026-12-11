@@ -249,24 +249,17 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
                        "buffer-mode)");
       }
       out.tcp = source->tcp();
-      // Reconnect on by default on this backend (DECISIONS.md 100; ADDENDUM-2 section 9): an
-      // interval above 0 is develop's reconnect exactly (RtspReconnect.cpp: that many seconds
-      // without media, then attempts that far apart); interval 0 is the backend's default, every
-      // 5 s with a lost camera after 20 s of silence, unless the attempts are 0: develop's "only
-      // report the loss", reconnect off on both backends. Attempts per outage, -1 without a limit
-      // (RTSPInput accepts no other negative).
-      constexpr std::uint32_t kDefaultIntervalMs = 5000U;
-      constexpr std::uint32_t kDefaultSilenceMs = 20000U;
+      // Reconnect as on GStreamer (DECISIONS.md 129; ADDENDUM-2 section 9): an interval above 0
+      // is develop's reconnect exactly (RtspReconnect.cpp: that many seconds without media, then
+      // attempts that far apart); interval 0, the default, is no automatic reconnect (RTSPInput.h:
+      // "zero timeout disables it"), and so are attempts 0 (develop's "only report the loss").
+      // Attempts per outage, -1 without a limit (RTSPInput accepts no other negative).
       const int interval_sec = source->reconnect_interval_sec();
       out.reconnect_attempts = source->reconnect_attempts();
-      out.reconnect_explicit = interval_sec > 0;
       if (interval_sec > 0) {
         out.reconnect_interval_ms =
             static_cast<std::uint32_t>(std::min<long long>(interval_sec, 4'294'967LL) * 1000LL);
         out.silence_ms = 0U; // the interval
-      } else if (out.reconnect_attempts != 0) {
-        out.reconnect_interval_ms = kDefaultIntervalMs;
-        out.silence_ms = kDefaultSilenceMs;
       }
       // As rtspsrc takes it (a guint property: GStreamer's build takes a negative value as the
       // unsigned number it is, without a word).
@@ -1017,7 +1010,8 @@ media::Next dataflow_camera_build_next(const DataflowCameraConfig& camera,
     // as one that does not answer (DECISIONS.md 122); with reconnect off the build's codec error.
     return media::Next::Retry;
   }
-  return media::next_after(error, media::When::Build, camera.reconnect_explicit);
+  // The program set an interval (develop's rules exactly: a 404 or a malformed answer retried).
+  return media::next_after(error, media::When::Build, camera.reconnect_interval_ms != 0U);
 }
 
 namespace {
@@ -1681,7 +1675,7 @@ void DataflowPendingCamera::opener() noexcept {
             return;
           }
         }
-        if (media::next_after(*error, media::When::Attempt, camera_.reconnect_explicit) ==
+        if (media::next_after(*error, media::When::Attempt, camera_.reconnect_interval_ms != 0U) ==
             media::Next::Retry) {
           last_ = *error;
           continue;

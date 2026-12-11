@@ -108,24 +108,21 @@ struct DataflowCameraConfig {
   /// (the bytes are the same).
   bool jpeg_parsed = false;
   bool tcp = true; ///< RTSPInput::tcp; false: RTP over UDP, no fallback to TCP (as rtspsrc's udp)
-  /// Reconnect as the runtime's source takes it (RtspSource::Options; ADDENDUM-2 section 9: on by
-  /// default on this backend), from RTSPInput::reconnect_interval_sec and reconnect_attempts:
-  ///   interval_sec, attempts   reconnect_interval_ms  reconnect_attempts  silence_ms  explicit
-  ///   0, -1 (the defaults)     5000                   -1                  20000       no
-  ///   0, n > 0                 5000                   n                   20000       no
-  ///   0, 0                     0 (off: a lost camera ends its stream)  0  0 (20 s)    no
+  /// Reconnect as the runtime's source takes it (RtspSource::Options; ADDENDUM-2 section 9), from
+  /// RTSPInput::reconnect_interval_sec and reconnect_attempts, as on GStreamer (DECISIONS.md 129:
+  /// interval 0, the default, is no automatic reconnect):
+  ///   interval_sec, attempts   reconnect_interval_ms  reconnect_attempts  silence_ms
+  ///   0, a (the default 0, -1) 0 (off: a lost camera ends its stream)  a  0 (20 s)
   ///   N > 0, a                 N * 1000               a                   0 (= the interval:
-  ///   develop's
-  ///                                                                       "seconds without media")
-  ///                                                                       yes
-  /// `reconnect_interval_ms` 0: no reconnect; `reconnect_attempts` per outage, negative unlimited;
-  /// `silence_ms` the silence that counts as a lost camera (0: the runtime's rule);
-  /// `reconnect_explicit` the program set the interval itself (develop's semantics exactly, also at
-  /// the build: dataflow_camera_build_next).
+  ///                                                                       develop's "seconds
+  ///                                                                       without media")
+  /// `reconnect_interval_ms` 0: no reconnect, else the program set the interval (develop's
+  /// semantics exactly, also at the build: dataflow_camera_build_next); `reconnect_attempts` per
+  /// outage, negative unlimited, 0 reconnect off; `silence_ms` the silence that counts as a lost
+  /// camera (0: the runtime's rule).
   std::uint32_t reconnect_interval_ms = 0;
   std::int32_t reconnect_attempts = -1;
   std::uint32_t silence_ms = 0;
-  bool reconnect_explicit = false;
   /// SimaDecodeOptions::decoder_tuning: Stream when it is empty (the decoder's low-latency tuning
   /// when the stream's SPS rules out reordering, DECISIONS.md 36), else the preset it names.
   enum class Tuning : unsigned char { Stream, Default, LowMemory, ThroughputLowLatency, Auto };
@@ -282,14 +279,15 @@ inline constexpr std::chrono::seconds kDataflowCameraOpenBudget{20};
 //                                   codec.invalid_h264_stream, dataflow.invalid_h264_stream
 // `on_event` is the source's handler (RtspSource::Options::on_event; dataflow_camera_on_event).
 // What the build does when its first attempt to open `camera` fails with `error` (a media Error):
-// the runtime's table (media::next_after at When::Build, explicit as `camera.reconnect_explicit`):
-// FailBuild, the camera answered with a definite refusal; Retry, it did not answer, or (explicit)
-// an answer develop's GStreamer retries, or with reconnect on (an interval and attempts allowed)
-// it answered and sent no parameter sets within the budget (DECISIONS.md 122; with reconnect off
-// that is the build's codec error). The camera graph's build
-// (start_dataflow_cameras) turns Retry into the pending camera (DataflowPendingCamera), which with
-// reconnect off is lost at once (its Outputs Closed, io.rtsp_connection_failed), as GStreamer's
-// build returns with it lost; FailBuild fails it on both.
+// the runtime's table (media::next_after at When::Build, explicit when the program set an interval:
+// `camera.reconnect_interval_ms` other than 0, DECISIONS.md 129): FailBuild, the camera answered
+// with a definite refusal; Retry, it did not answer, or (an interval) an answer develop's GStreamer
+// retries, or with reconnect on (an interval and attempts allowed) it answered and sent no
+// parameter sets within the budget (DECISIONS.md 122; with reconnect off, the default, that is the
+// build's codec error). The camera graph's build (start_dataflow_cameras) turns Retry into the
+// pending camera (DataflowPendingCamera), which with reconnect off is lost at once (its Outputs
+// Closed, io.rtsp_connection_failed), as GStreamer's build returns with it lost; FailBuild fails it
+// on both.
 simaai::dataflow::media::Next dataflow_camera_build_next(const DataflowCameraConfig& camera,
                                                          const simaai::dataflow::Error& error);
 
