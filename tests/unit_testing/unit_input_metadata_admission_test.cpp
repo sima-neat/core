@@ -156,7 +156,7 @@ void aggregate_queue_contract() {
 
 void named_input_seed_capacity() {
   InputOptions options;
-  options.memory_policy = InputMemoryPolicy::SystemMemory;
+  options.memory_policy = sima_test::legacy_input_policy::SystemMemory;
   Graph graph;
   graph.add(nodes::Input("in", options));
   graph.add(nodes::Output());
@@ -188,7 +188,7 @@ void named_input_closed_capacity() {
   InputOptions options;
   options.payload_type = PayloadType::Image;
   options.format = FormatTag::RGB;
-  options.memory_policy = InputMemoryPolicy::SystemMemory;
+  options.memory_policy = sima_test::legacy_input_policy::SystemMemory;
   options.max_width = 64;
   Graph graph;
   graph.add(nodes::Input("in", options));
