@@ -110,9 +110,9 @@ struct DataflowCameraComponent {
 // retries (dataflow_camera_build_next: Retry) becomes pending; any other failed attempt, and every
 // failed attempt of a merged camera, fails the build: every session already opened is closed
 // (TEARDOWN) and the error of the first such camera, in the graph's order, is thrown as
-// throw_dataflow_camera_error throws it. Throws as plan_camera_component throws for a component whose
-// cameras answered. `streams` are the cameras' stream ids (a merged camera's is its link's stream
-// id, a lone camera's its decoder's name), `on_events` their sources' handlers
+// throw_dataflow_camera_error throws it. Throws as plan_camera_component throws for a component
+// whose cameras answered. `streams` are the cameras' stream ids (a merged camera's is its link's
+// stream id, a lone camera's its decoder's name), `on_events` their sources' handlers
 // (dataflow_camera_on_event), one per camera in the components' order. One camera opens on the
 // calling thread.
 inline constexpr std::size_t kDataflowCameraOpensAtOnce = 8;

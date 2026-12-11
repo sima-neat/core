@@ -289,8 +289,7 @@ std::vector<DataflowCameraComponent> start_dataflow_cameras(
       components[c].pending = std::make_unique<DataflowPendingCamera>(
           *cameras[k].config, streams[k], std::move(on_events[k]),
           [&config, c](media::RtspSession session) -> std::shared_ptr<DataflowCameraRun> {
-            const DataflowStreamDescription d =
-                dataflow_stream_description(session.description());
+            const DataflowStreamDescription d = dataflow_stream_description(session.description());
             std::vector<std::optional<media::RtspSession>> own;
             own.push_back(std::move(session));
             return plan_camera_component(config, c, std::span(&d, 1), std::move(own));

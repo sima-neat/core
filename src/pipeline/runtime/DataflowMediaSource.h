@@ -288,9 +288,9 @@ simaai::dataflow::media::Next dataflow_camera_build_next(const DataflowCameraCon
                                                          const simaai::dataflow::Error& error);
 
 // One attempt to open `camera`'s session, without throwing: the session or the media Error (the
-// build's error for it: throw_dataflow_camera_error). `wake` (-1: none) ends the attempt with Fault::Stopped when it turns
-// readable; `answer_by` bounds the connection and the camera's answer to OPTIONS
-// (RtspSession::open).
+// build's error for it: throw_dataflow_camera_error). `wake` (-1: none) ends the attempt with
+// Fault::Stopped when it turns readable; `answer_by` bounds the connection and the camera's answer
+// to OPTIONS (RtspSession::open).
 simaai::dataflow::Result<simaai::dataflow::media::RtspSession> try_open_dataflow_camera(
     const DataflowCameraConfig& camera, std::chrono::steady_clock::time_point deadline,
     std::uint32_t stream,
