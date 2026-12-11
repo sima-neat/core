@@ -10,6 +10,7 @@
 #include <nanobind/stl/shared_ptr.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/unordered_map.h>
+#include <nanobind/stl/variant.h>
 #include <nanobind/stl/vector.h>
 #include <nanobind/make_iterator.h>
 
@@ -95,6 +96,7 @@
 #include "pipeline/FeatureTypes.h"
 #include "pipeline/Tensor.h"
 #include "pipeline/TensorCore.h"
+#include "pipeline/internal/ErrorUtil.h"
 #include "pipeline/internal/TensorMath.h"
 #include "pipeline/internal/TensorUtil.h"
 #include "pipeline/FormatSpec.h"
@@ -1060,6 +1062,34 @@ std::optional<TensorLayout> infer_layout_from_object(const nb::object& obj,
   return TensorLayout::Unknown;
 }
 
+// NumPy cannot export a read-only array as a legacy DLPack capsule, and a Tensor cannot hold a
+// negative stride. Import a NumPy copy of such an array, if the caller allows a copy. A
+// C-contiguous array is importable whatever its strides: a negative one can only be on a size-1
+// axis.
+nb::object dlpack_capsule_from_object(nb::object source, bool copy) {
+  if (nb::isinstance(source, nb::module_::import_("numpy").attr("ndarray"))) {
+    const char* cause = nullptr;
+    if (!nb::cast<bool>(source.attr("flags").attr("writeable"))) {
+      cause = "is read-only";
+    } else if (!nb::cast<bool>(source.attr("flags").attr("c_contiguous"))) {
+      for (nb::handle stride : nb::cast<nb::tuple>(source.attr("strides"))) {
+        if (nb::cast<int64_t>(stride) < 0)
+          cause = "has a negative stride (a reversed view such as a[::-1])";
+      }
+    }
+    if (cause && !copy) {
+      simaai::neat::pipeline_internal::error_util::throw_session_error(
+          simaai::neat::error_codes::kInputShape,
+          std::string("Tensor import: the NumPy array ") + cause +
+              ", so it cannot be imported with copy=False.",
+          {}, "Pass copy=True.");
+    }
+    if (cause)
+      source = source.attr("copy")();
+  }
+  return source.attr("__dlpack__")();
+}
+
 Tensor tensor_from_dlpack_like_object(const nb::object& input, bool copy,
                                       const std::optional<TensorLayout>& layout,
                                       const std::optional<ImageSpec::PixelFormat>& image_format,
@@ -1099,7 +1129,7 @@ Tensor tensor_from_dlpack_like_object(const nb::object& input, bool copy,
         "expected Tensor, NumPy/Torch tensor, or any object implementing __dlpack__()");
   }
 
-  nb::object capsule_obj = source.attr("__dlpack__")();
+  nb::object capsule_obj = dlpack_capsule_from_object(source, copy);
   return tensor_from_dlpack_capsule_obj(capsule_obj.ptr(), copy,
                                         byte_format
                                             ? std::optional<TensorLayout>(TensorLayout::Unknown)
@@ -1899,6 +1929,7 @@ NB_MODULE(_pyneat_core, m) {
       .def_static(
           "from_text",
           [](const std::string& text) { return simaai::neat::Tensor::from_text(text); }, "text"_a)
+      .def_static("_dlpack_capsule_from_object", &dlpack_capsule_from_object, "source"_a, "copy"_a)
       .def_static(
           "_from_dlpack_capsule",
           [](const nb::capsule& capsule, bool copy, std::optional<TensorLayout> layout,
@@ -2321,8 +2352,14 @@ NB_MODULE(_pyneat_core, m) {
             images = genai_image_tensors_from_python(tensors);
           });
 
+  nb::class_<simaai::neat::genai::EncodedAudio>(m, "EncodedAudio")
+      .def(nb::init<>())
+      .def_rw("data", &simaai::neat::genai::EncodedAudio::data)
+      .def_rw("format", &simaai::neat::genai::EncodedAudio::format);
+
   nb::class_<simaai::neat::genai::ChatMessage>(m, "ChatMessage")
       .def(nb::init<>())
+      .def_rw("parts", &simaai::neat::genai::ChatMessage::parts)
       .def_rw("role", &simaai::neat::genai::ChatMessage::role)
       .def_rw("content", &simaai::neat::genai::ChatMessage::content)
       .def_prop_rw(
@@ -2368,8 +2405,10 @@ NB_MODULE(_pyneat_core, m) {
             request.images = genai_image_tensors_from_python(images);
           })
       .def_rw("use_cached_images", &simaai::neat::genai::GenerationRequest::use_cached_images)
-      .def_rw("audio", &simaai::neat::genai::GenerationRequest::audio)
-      .def_rw("audio_file", &simaai::neat::genai::GenerationRequest::audio_file)
+      .def_rw("audio", &simaai::neat::genai::GenerationRequest::audio,
+              nb::for_setter(nb::arg("audio").none()))
+      .def_rw("audio_file", &simaai::neat::genai::GenerationRequest::audio_file,
+              nb::for_setter(nb::arg("audio_file").none()))
       .def_rw("language", &simaai::neat::genai::GenerationRequest::language)
       .def_rw("asr_task", &simaai::neat::genai::GenerationRequest::asr_task)
       .def_rw("max_new_tokens", &simaai::neat::genai::GenerationRequest::max_new_tokens)
@@ -2455,6 +2494,7 @@ NB_MODULE(_pyneat_core, m) {
       .def(nb::init<std::filesystem::path>(), "model_dir"_a)
       .def(nb::init<std::filesystem::path, simaai::neat::genai::GenAIModelOptions>(), "model_dir"_a,
            "options"_a)
+      .def("accepts_audio", &simaai::neat::genai::VisionLanguageModel::accepts_audio)
       .def("accepts_image", &simaai::neat::genai::VisionLanguageModel::accepts_image)
       .def("model_id", &simaai::neat::genai::VisionLanguageModel::model_id)
       .def("set_lora", &simaai::neat::genai::VisionLanguageModel::set_lora, "adapter_name"_a,
@@ -2560,6 +2600,7 @@ NB_MODULE(_pyneat_core, m) {
   genai_mod.attr("CacheCapacityError") = m.attr("CacheCapacityError");
   genai_mod.attr("GenAIModelOptions") = m.attr("GenAIModelOptions");
   genai_mod.attr("ImageList") = m.attr("ImageList");
+  genai_mod.attr("EncodedAudio") = m.attr("EncodedAudio");
   genai_mod.attr("ChatMessage") = m.attr("ChatMessage");
   genai_mod.attr("GenerationMetrics") = m.attr("GenerationMetrics");
   genai_mod.attr("GenerationRequest") = m.attr("GenerationRequest");

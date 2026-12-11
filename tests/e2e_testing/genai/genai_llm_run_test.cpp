@@ -222,6 +222,7 @@ int main() {
     std::cout << "GENAI_LLM_TOOL_CALL function=" << tool_name << "\n";
 
     simaai::neat::genai::GenerationRequest bad_audio_request;
+    bad_audio_request.prompt = "Transcribe this clip.";
     bad_audio_request.audio_file = fs::path{"audio.wav"};
     require_throws([&] { (void)generic_model.run(bad_audio_request); },
                    "GenAIModel VisionLanguage audio request");
