@@ -97,10 +97,16 @@ struct DataflowCameraConfig {
   /// encoded chain the config-interval of h264parse as GStreamer's chain runs it:
   ///   H264Depacketize(pt, X) alone          X < 0 -> 0 (h264parse's default), X -> X
   ///   H264Parse / H264ParseAu(Y) behind it   Y, when X is 0 (or below) or X = Y; else not carried
+  /// H.265: -1 (H265Depacketize's h265parse config-interval=-1); Motion JPEG: 0 (no parameter
+  /// sets).
   std::int32_t parameter_set_interval = -1;
-  /// The chain's H264CapsFixup: its fallback fps (0: none); -1 when the chain has none. An
-  /// encoded pull's caps text follows it (dataflow_encoded_caps).
+  /// The chain's caps fixup: H264CapsFixup's fallback fps, EncodedCapsFixup's (Motion JPEG), or
+  /// H265Depacketize's source_fps (its caps filter's rate); 0: none; -1 when the chain has none.
+  /// An encoded pull's caps text follows it (dataflow_encoded_caps).
   int caps_fixup_fps = -1;
+  /// A Motion JPEG chain's JpegParse: its units' caps text is jpegparse's, else rtpjpegdepay's
+  /// (the bytes are the same).
+  bool jpeg_parsed = false;
   bool tcp = true; ///< RTSPInput::tcp; false: RTP over UDP, no fallback to TCP (as rtspsrc's udp)
   /// Reconnect as the runtime's source takes it (RtspSource::Options; ADDENDUM-2 section 9: on by
   /// default on this backend), from RTSPInput::reconnect_interval_sec and reconnect_attempts:
@@ -510,19 +516,29 @@ DataflowCameraConfig::Codec dataflow_camera_codec(std::span<const DataflowCamera
 
 #pragma GCC visibility pop
 
-// The caps text of an encoded chain's access units, byte for byte as GStreamer 1.26's h264parse
-// states it behind rtph264depay (gst_h264_parse_update_src_caps): every field the stream's
-// SPS decides, from its description (StreamDescription::parameter_sets), in h264parse's order and
-// with its names for the profile, the level and the colorimetry. "" for a codec without a case.
-// `caps_fixup_fps`: the chain's H264CapsFixup fallback fps (0: none), -1 when the chain has no
-// H264CapsFixup; with one, a rate that is not whole frames a second becomes the SDP's, rounded.
+// The caps text of an encoded chain's units, byte for byte as GStreamer 1.26 states it: H.264
+// as h264parse behind rtph264depay (gst_h264_parse_update_src_caps), H.265 as h265parse behind
+// rtph265depay, every field the stream's SPS decides, from its description
+// (StreamDescription::parameter_sets), in the parser's order and with its names for the profile,
+// the level and the colorimetry; Motion JPEG as rtpjpegdepay, or as jpegparse behind it when
+// `jpeg_parsed`. "" for a codec without a case.
+// `caps_fixup_fps` (DataflowCameraConfig::caps_fixup_fps): the chain's caps fixup fallback fps
+// (0: none), -1 when the chain has none. H.264: with one, a rate that is not whole frames a
+// second becomes the SDP's, rounded. Motion JPEG: EncodedCapsFixup's rate when the stream states
+// none. H.265: H265Depacketize's source_fps, the rate when the SPS states none.
 std::string dataflow_encoded_caps(const simaai::dataflow::media::StreamDescription& d,
-                                  EncodedSpec::Codec codec, int caps_fixup_fps);
+                                  EncodedSpec::Codec codec, int caps_fixup_fps,
+                                  bool jpeg_parsed = false);
 
-// An access unit's duration as h264parse states it: from the SPS's timing (the rate the caps
-// text states before any caps fixup), else `otherwise`.
+// A unit's duration as the chain's last element states it: H.264 and H.265 from the SPS's timing
+// (the rate the caps text states before any caps fixup), else `otherwise`; Motion JPEG behind
+// jpegparse from the SDP's rate, else none (-1), as rtpjpegdepay alone.
 std::int64_t dataflow_encoded_unit_duration(const simaai::dataflow::media::StreamDescription& d,
-                                            EncodedSpec::Codec codec, std::int64_t otherwise);
+                                            EncodedSpec::Codec codec, std::int64_t otherwise,
+                                            bool jpeg_parsed = false);
+
+// The codec of an encoded pull's units (EncodedSpec), from the camera's.
+EncodedSpec::Codec dataflow_encoded_codec(DataflowCameraConfig::Codec codec) noexcept;
 
 } // namespace simaai::neat::runtime
 

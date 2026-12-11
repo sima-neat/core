@@ -425,8 +425,10 @@ Qualification qualify(const DataflowGraphView& view) {
     //   RTSPInput -> Queue* -> the depacketizer (H.264, H.265, Motion JPEG)
     //     -> (Queue | H264CapsFixup | JpegParse | EncodedCapsFixup)* -> the decoder
     //     -> [Queue] -> any of { Output, a Model's stages -> Output+ (at most one Model) }
-    // or one that ends encoded, the camera's access units to its Outputs (no decoder):
-    //   RTSPInput -> Queue* -> H264Depacketize -> (Queue | H264CapsFixup | H264Parse)* -> Output+
+    // or one that ends encoded, the camera's units to its Outputs (no decoder; each node of its
+    // own codec's chain, plan_dataflow_camera):
+    //   RTSPInput -> Queue* -> the depacketizer
+    //     -> (Queue | H264CapsFixup | H264Parse | JpegParse | EncodedCapsFixup)* -> Output+
     // and a decoded chain may hand its access units to Outputs beside the decoder (a tap, as
     // graphs::Branch behind RtspEncodedInput does), from any node after H264Depacketize:
     //   ... H264Depacketize -> (Queue | H264CapsFixup)* -> { Output+, the decoder's line }

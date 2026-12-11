@@ -65,11 +65,12 @@ void require(df::Status status, const char* where) {
 }
 
 // A chain that ends encoded (DataflowCameraConfig::encoded): camera -> a Fetch per Output, each
-// pull one H.264 access unit as the source gives it (RtspSource::Options::parameter_set_interval,
-// set at the open). Each Output's link is Block and as deep as the Output's: a slow puller holds
-// the source back until its queue drops to a keyframe, as GStreamer's appsink behind h264parse.
-// The component's Fetches are put in its Outputs' order (`outputs`, DataflowCameraRun::fetches):
-// a pull finds its own at its Output's place, and every Output has one (else an internal error).
+// pull one unit as the source gives it: an H.264 or H.265 access unit
+// (RtspSource::Options::parameter_set_interval, set at the open), or one JPEG picture. Each
+// Output's link is Block and as deep as the Output's: a slow puller holds the source back until its
+// queue drops to a keyframe, as GStreamer's appsink behind h264parse. The component's Fetches are
+// put in its Outputs' order (`outputs`, DataflowCameraRun::fetches): a pull finds its own at its
+// Output's place, and every Output has one (else an internal error).
 void compile_and_start(DataflowCameraRun& run, const std::vector<std::size_t>& outputs,
                        df::Net&& net, const char* where);
 
@@ -95,16 +96,16 @@ start_encoded(const DataflowRunConfig& config, const DataflowCameraConfig& camer
               const std::vector<std::size_t>& outputs, const char* where) {
   auto run = std::make_unique<DataflowCameraRun>();
   run->encoded = true;
-  // The planner admits an encoded chain of H.264 only (plan_dataflow_camera).
-  run->codec = EncodedSpec::Codec::H264;
+  run->codec = dataflow_encoded_codec(camera.codec);
   run->frame.width = d.width;
   run->frame.height = d.height;
   run->framerate_milli = camera.stated_fps > 0
                              ? static_cast<std::uint32_t>(camera.stated_fps) * 1000U
                              : d.framerate_milli;
-  run->unit_duration_ns = dataflow_encoded_unit_duration(session.description(), run->codec,
-                                                         dataflow_camera_frame_duration(*run));
-  run->caps = dataflow_encoded_caps(session.description(), run->codec, camera.caps_fixup_fps);
+  run->unit_duration_ns = dataflow_encoded_unit_duration(
+      session.description(), run->codec, dataflow_camera_frame_duration(*run), camera.jpeg_parsed);
+  run->caps = dataflow_encoded_caps(session.description(), run->codec, camera.caps_fixup_fps,
+                                    camera.jpeg_parsed);
   const df::PortSpec units = units_spec(session.description());
   df::Net net;
   const auto source = net.add<media::RtspSource>("camera", std::move(session));
@@ -635,7 +636,11 @@ const char* dataflow_encoded_media_type(EncodedSpec::Codec codec) noexcept {
   switch (codec) {
   case EncodedSpec::Codec::H264:
     return "video/x-h264";
-  default: // a second codec of an encoded chain adds its case here
+  case EncodedSpec::Codec::H265:
+    return "video/x-h265";
+  case EncodedSpec::Codec::JPEG:
+    return "image/jpeg";
+  default:
     return "";
   }
 }

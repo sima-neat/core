@@ -212,6 +212,7 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
   std::string parser_text;
   std::size_t parser_vertex = 0;
   std::size_t depacketize_vertex = 0;
+  std::size_t jpegparse_vertex = 0;
   std::string depacketize_text;
   // An element's name as its node's backend_fragment names it and the Graph's build renders it
   // (GraphNaming.cpp).
@@ -292,8 +293,11 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
       const std::string kind = node->kind();
       int payload_type = 0;
       if (kind == "H265Depacketize") {
+        const auto& depay = static_cast<const H265Depacketize&>(*node);
         out.codec = Codec::H265;
-        payload_type = static_cast<const H265Depacketize&>(*node).payload_type();
+        payload_type = depay.payload_type();
+        // Its caps filter's rate (H265Depacketize::backend_fragment), for an encoded pull's caps.
+        out.caps_fixup_fps = std::max(depay.source_fps(), 0);
       } else if (kind == "RTPJpegDepacketize") {
         out.codec = Codec::Jpeg;
         payload_type = static_cast<const RTPJpegDepacketize&>(*node).payload_type();
@@ -330,14 +334,22 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
       if (kind == "H264CapsFixup") {
         out.caps_fixup_fps = std::max(static_cast<const H264CapsFixup&>(*node).fallback_fps(), 0);
       }
+      if (kind == "JpegParse") {
+        out.jpeg_parsed = true;
+        jpegparse_vertex = vertex;
+      }
       if (kind == "EncodedCapsFixup") {
-        const std::string media =
-            lower_trimmed(static_cast<const EncodedCapsFixup&>(*node).options().media_type);
+        const EncodedCapsFixupOptions& fixup =
+            static_cast<const EncodedCapsFixup&>(*node).options();
+        const std::string media = lower_trimmed(fixup.media_type);
         if (media != "image/jpeg") {
           return decline("node " + text_of(*node),
                          "it states the caps '" + media +
                              "' behind the depacketizer of Motion JPEG (image/jpeg)");
         }
+        // The rate it puts in caps that state none (GraphBuildPipeline's encoded_caps_fixup_apply):
+        // the SDP's (use_rtsp_sdp_fps), which rtpjpegdepay's caps state already, else its own.
+        out.caps_fixup_fps = std::max(fixup.fallback_fps, 0);
       }
       break;
     }
@@ -449,21 +461,29 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
     }
   }
   out.stated_fps = decoder_fps > 0 ? decoder_fps : depacketize_fps;
-  out.units_parameter_set_interval = std::max(depacketize_interval, 0);
+  // A tap's units (H.264) and an encoded chain's: the parser's config-interval as GStreamer's
+  // chain runs it; H265Depacketize's h265parse runs with config-interval=-1; a JPEG has none.
+  out.units_parameter_set_interval = out.codec == Codec::H265   ? -1
+                                     : out.codec == Codec::Jpeg ? 0
+                                                                : std::max(depacketize_interval, 0);
   if (out.decoder_text.empty()) {
-    // An encoded chain: its units are h264parse's, the last parser's config-interval (PLAN-U1
-    // section 3). H264Depacketize's -1 leaves the property unset: h264parse's default, 0.
+    // An encoded chain: its units are the chain's last element's (PLAN-U1 section 3,
+    // PLAN-STEP-A section 4), named as GStreamer names the buffers it pushes.
     out.encoded = true;
-    if (out.codec != Codec::H264) {
-      // U1 carries H.264 access units; another codec's units to an Output are not carried yet.
-      decline("node " + depacketize_text,
-              "it hands the camera's " +
-                  std::string(out.codec == Codec::H265 ? "H.265" : "Motion JPEG") +
-                  " units to an Output without a decoder, and an encoded camera Output on this "
-                  "backend carries H.264 access units only");
-      why->code = error_codes::kPipelineShape; // the chain's shape, not one of its options
-      return std::nullopt;
+    if (out.codec == Codec::H265) {
+      out.parameter_set_interval = out.units_parameter_set_interval;
+      out.stream_name = element_name("n" + std::to_string(depacketize_vertex) + "_h265parse");
+      return out;
     }
+    if (out.codec == Codec::Jpeg) {
+      out.parameter_set_interval = 0;
+      out.stream_name = element_name(
+          out.jpeg_parsed ? "n" + std::to_string(jpegparse_vertex) + "_jpegparse"
+                          : "n" + std::to_string(depacketize_vertex) + "_rtpjpegdepay");
+      return out;
+    }
+    // H.264: h264parse's units, the last parser's config-interval. H264Depacketize's -1 leaves
+    // the property unset: h264parse's default, 0.
     const int depacketized = std::max(depacketize_interval, 0);
     if (parser == nullptr) {
       out.parameter_set_interval = depacketized;
@@ -1337,27 +1357,134 @@ std::string h264_caps(const media::StreamDescription& d, int caps_fixup_fps) {
   return caps;
 }
 
+// h265parse's rate: the VUI's timing, time_scale / num_units_in_tick (one tick per picture);
+// 0/1 when the VUI states none.
+std::pair<std::uint64_t, std::uint64_t> h265_parsed_rate(const media::StreamDescription& d) {
+  const media::ParameterSetFacts& f = d.parameter_sets;
+  if (f.num_units_in_tick == 0U || f.time_scale == 0U) {
+    return {0U, 1U};
+  }
+  return {f.time_scale, f.num_units_in_tick};
+}
+
+// The caps text of h265parse behind rtph265depay and H265Depacketize's caps filter
+// (gst_h265_parse_update_src_caps; the order of the board's GStreamer rows, PLAN-STEP-A section
+// 2). The description states no general_tier_flag: tier "main" (the only tier below level 4).
+std::string h265_caps(const media::StreamDescription& d, int source_fps) {
+  const media::ParameterSetFacts& f = d.parameter_sets;
+  std::string caps = "video/x-h265, stream-format=(string)byte-stream, alignment=(string)au";
+  if (f.sar_width != 0U && f.sar_height != 0U) {
+    caps += ", pixel-aspect-ratio=(fraction)" + gst_fraction(f.sar_width, f.sar_height);
+  }
+  caps += ", width=(int)" + std::to_string(d.width) + ", height=(int)" + std::to_string(d.height);
+  auto [fps_num, fps_den] = h265_parsed_rate(d);
+  if (fps_num == 0U && source_fps > 0) {
+    // The caps filter's rate (H265Depacketize's source_fps) where the SPS states none.
+    fps_num = static_cast<std::uint64_t>(source_fps);
+    fps_den = 1U;
+  }
+  caps += ", framerate=(fraction)" + gst_fraction(fps_num, fps_den);
+  static constexpr const char* kChroma[] = {"4:0:0", "4:2:0", "4:2:2", "4:4:4"};
+  if (d.chroma_format <= 3U) {
+    caps += std::string(", chroma-format=(string)") + kChroma[d.chroma_format] +
+            ", bit-depth-luma=(uint)" + std::to_string(f.bit_depth_luma) +
+            ", bit-depth-chroma=(uint)" +
+            std::to_string(d.chroma_format == 0U ? 0U : unsigned{f.bit_depth_chroma});
+  }
+  if (const std::string colorimetry = gst_colorimetry(f); !colorimetry.empty()) {
+    caps += ", colorimetry=(string)" + colorimetry;
+  }
+  caps += ", parsed=(boolean)true";
+  // gst_codec_utils_h265_get_profile for the profiles without a general_profile_compatibility
+  // test; another profile (range extensions and later) is left out.
+  static constexpr const char* kProfile[] = {nullptr, "main", "main-10", "main-still-picture"};
+  if (f.profile_idc >= 1U && f.profile_idc <= 3U) {
+    caps += std::string(", profile=(string)") + kProfile[f.profile_idc] + ", tier=(string)main";
+  } else {
+    caps += ", tier=(string)main";
+  }
+  // gst_codec_utils_h265_get_level: general_level_idc is 30 x the level ("3.1" for 93).
+  if (d.level_idc != 0U) {
+    const unsigned major = d.level_idc / 30U;
+    const unsigned minor = (d.level_idc % 30U) / 3U;
+    caps += ", level=(string)" + std::to_string(major) +
+            (minor == 0U ? std::string() : "." + std::to_string(minor));
+  }
+  return caps;
+}
+
+// The rate rtpjpegdepay states: the SDP's a=framerate (StreamDescription::framerate_milli), else
+// 0/1.
+std::string jpeg_rate(const media::StreamDescription& d) {
+  return gst_fraction(d.framerate_milli, d.framerate_milli == 0U ? 1U : 1000U);
+}
+
+// The caps text of a Motion JPEG chain's units. rtpjpegdepay alone: parsed, its rate (the SDP's,
+// 0/1 without one), the frame's size. Behind jpegparse: its fields from the JPEG header (an RTP
+// JPEG is a baseline YCbCr frame, SOF0), the upstream rate, pixel-aspect-ratio 1/1 (no JFIF
+// density). EncodedCapsFixup puts its rate in place of a 0/1 rate (gst_structure_set keeps the
+// field's place).
+std::string jpeg_caps(const media::StreamDescription& d, int caps_fixup_fps, bool jpeg_parsed) {
+  const std::string size =
+      "width=(int)" + std::to_string(d.width) + ", height=(int)" + std::to_string(d.height);
+  const std::string rate = d.framerate_milli == 0U && caps_fixup_fps > 0
+                               ? std::to_string(caps_fixup_fps) + "/1"
+                               : jpeg_rate(d);
+  if (!jpeg_parsed) {
+    return "image/jpeg, parsed=(boolean)true, framerate=(fraction)" + rate + ", " + size;
+  }
+  return "image/jpeg, parsed=(boolean)true, " + size +
+         ", sof-marker=(int)0, colorspace=(string)sYUV, sampling=(string)" +
+         (d.chroma_format == 2U ? "YCbCr-4:2:2" : "YCbCr-4:2:0") +
+         ", interlace-mode=(string)progressive, framerate=(fraction)" + rate +
+         ", pixel-aspect-ratio=(fraction)1/1";
+}
+
 } // namespace
 
 std::string dataflow_encoded_caps(const media::StreamDescription& d, EncodedSpec::Codec codec,
-                                  int caps_fixup_fps) {
+                                  int caps_fixup_fps, bool jpeg_parsed) {
   switch (codec) {
   case EncodedSpec::Codec::H264:
     return h264_caps(d, caps_fixup_fps);
-  default: // a second codec of an encoded chain adds its case here (h265parse's caps)
+  case EncodedSpec::Codec::H265:
+    return h265_caps(d, caps_fixup_fps);
+  case EncodedSpec::Codec::JPEG:
+    return jpeg_caps(d, caps_fixup_fps, jpeg_parsed);
+  default:
     return {};
   }
 }
 
 std::int64_t dataflow_encoded_unit_duration(const media::StreamDescription& d,
-                                            EncodedSpec::Codec codec, std::int64_t otherwise) {
-  if (codec != EncodedSpec::Codec::H264) {
+                                            EncodedSpec::Codec codec, std::int64_t otherwise,
+                                            bool jpeg_parsed) {
+  if (codec == EncodedSpec::Codec::JPEG) {
+    // jpegparse's (GstBaseParse's) duration from the rate it is given; rtpjpegdepay states none.
+    return jpeg_parsed && d.framerate_milli != 0U
+               ? static_cast<std::int64_t>(1'000'000'000'000ULL / d.framerate_milli)
+               : -1;
+  }
+  if (codec != EncodedSpec::Codec::H264 && codec != EncodedSpec::Codec::H265) {
     return otherwise;
   }
-  const auto [fps_num, fps_den] = h264_parsed_rate(d);
-  // h264parse's duration: gst_util_uint64_scale (GST_SECOND, fps_den, fps_num), rounded down.
+  const auto [fps_num, fps_den] =
+      codec == EncodedSpec::Codec::H264 ? h264_parsed_rate(d) : h265_parsed_rate(d);
+  // The parser's duration: gst_util_uint64_scale (GST_SECOND, fps_den, fps_num), rounded down.
   return fps_num == 0U ? otherwise
                        : static_cast<std::int64_t>(1'000'000'000ULL * fps_den / fps_num);
+}
+
+EncodedSpec::Codec dataflow_encoded_codec(DataflowCameraConfig::Codec codec) noexcept {
+  switch (codec) {
+  case DataflowCameraConfig::Codec::H265:
+    return EncodedSpec::Codec::H265;
+  case DataflowCameraConfig::Codec::Jpeg:
+    return EncodedSpec::Codec::JPEG;
+  case DataflowCameraConfig::Codec::H264:
+  default:
+    return EncodedSpec::Codec::H264;
+  }
 }
 
 // ---- the pending camera (DataflowPendingCamera) ------------------------------------------------

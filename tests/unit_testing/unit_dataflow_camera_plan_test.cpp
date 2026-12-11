@@ -920,27 +920,59 @@ void codec_rows() {
             error_codes::kOptionOutOfRange, "option RTPJpegDepacketize::payload_type = 200",
             "it is above 127, the largest RTP payload type");
   }
-  // An encoded chain (no decoder) and a tap beside the decoder carry H.264 access units only
-  // (U1); another codec's units to an Output are not carried yet.
+  // An encoded chain (no decoder) of any codec is carried (step A: H.265 access units, JPEG
+  // pictures); a tap beside the decoder carries H.264 access units only.
+  const std::string source_node = "RTSPInput '" + camera().redacted() + "'";
   {
     Graph g;
     g.add(nodes::RTSPInput(camera().url()));
     g.add(nodes::H265Depacketize());
     g.add(nodes::Output());
-    refused("codecs: H265Depacketize to an Output (no decoder)", std::move(g),
-            error_codes::kPipelineShape, "node H265Depacketize",
-            "it hands the camera's H.265 units to an Output without a decoder, and an encoded "
-            "camera Output on this backend carries H.264 access units only");
+    carried("codecs: H265Depacketize to an Output (no decoder, step A)", std::move(g), source_node);
   }
   {
+    // rtsp_reconnect_test's standalone shape.
+    Graph g;
+    g.add(nodes::RTSPInput(camera().url(), 200, true, true, "", 1, 1));
+    g.add(nodes::RTPJpegDepacketize(26));
+    g.add(nodes::Output("recording", OutputOptions::EveryFrame()));
+    carried("codecs: RTPJpegDepacketize to an Output (no decoder, step A)", std::move(g),
+            source_node);
+  }
+  {
+    // rtsp_reconnect_test's source(): RTSPInput, Queue, RTPJpegDepacketize, JpegParse, Queue,
+    // EncodedCapsFixup.
+    nodes::groups::RtspEncodedInputOptions o;
+    o.url = camera().url();
+    o.codec = RtspCodec::MJPEG;
+    o.source_fps = 20;
+    o.reconnect_interval_sec = 10;
+    o.reconnect_attempts = 1;
+    Graph g;
+    g.add(nodes::groups::RtspEncodedInput(o));
+    g.add(nodes::Output());
+    carried("codecs: RtspEncodedInput MJPEG to an Output (step A)", std::move(g), source_node);
+  }
+  {
+    nodes::groups::RtspEncodedInputOptions o;
+    o.url = camera().url();
+    o.codec = RtspCodec::H265;
+    Graph g;
+    g.add(nodes::groups::RtspEncodedInput(o));
+    g.add(nodes::Output());
+    carried("codecs: RtspEncodedInput H265 to an Output (step A)", std::move(g), source_node);
+  }
+  {
+    // H264Parse behind another codec's depacketizer stays refused.
     Graph g;
     g.add(nodes::RTSPInput(camera().url()));
     g.add(nodes::RTPJpegDepacketize());
+    g.add(nodes::H264Parse());
     g.add(nodes::Output());
-    refused("codecs: RTPJpegDepacketize to an Output (no decoder)", std::move(g),
-            error_codes::kPipelineShape, "node RTPJpegDepacketize",
-            "it hands the camera's Motion JPEG units to an Output without a decoder, and an "
-            "encoded camera Output on this backend carries H.264 access units only");
+    refused("codecs: H264Parse behind RTPJpegDepacketize, to an Output", std::move(g),
+            error_codes::kOptionOutOfRange, "node H264Parse",
+            "it is a node of an H.264 camera's chain, behind the depacketizer of Motion JPEG "
+            "(RTPJpegDepacketize)");
   }
   {
     // A tap beside an H.265 decoder (graphs::Branch behind RtspEncodedInput).
