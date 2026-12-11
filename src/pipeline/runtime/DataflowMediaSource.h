@@ -55,6 +55,7 @@ enum class DataflowCameraNode : unsigned char {
   Queue,       ///< Queue: a thread boundary on GStreamer, nothing here
   Depacketize, ///< H264Depacketize, H265Depacketize or RTPJpegDepacketize
   CapsFixup,   ///< H264CapsFixup; a Motion JPEG chain's JpegParse and EncodedCapsFixup
+  Parse,       ///< H264Parse (H264ParseAu): a chain that ends encoded only
   Decoder,     ///< SimaDecode, or the deprecated H264Decode
 };
 DataflowCameraNode dataflow_camera_node(const Node& node);
@@ -87,6 +88,16 @@ struct DataflowCameraConfig {
   enum class Codec : unsigned char { H264, H265, Jpeg };
   Codec codec = Codec::H264;
   bool yuv422 = false;
+  /// The chain ends encoded: its Outputs take the camera's units (no decoder). Set by
+  /// plan_dataflow_camera when the chain has no decoder (the compiler's qualifier decides the
+  /// shape).
+  bool encoded = false;
+  /// Which keyframes carry the stream's SPS and PPS in front (RtspSource::Options::
+  /// parameter_set_interval): -1 every one (a decoded chain: the decoder's contract); for an
+  /// encoded chain the config-interval of h264parse as GStreamer's chain runs it:
+  ///   H264Depacketize(pt, X) alone          X < 0 -> 0 (h264parse's default), X -> X
+  ///   H264Parse / H264ParseAu(Y) behind it   Y, when X is 0 (or below) or X = Y; else not carried
+  std::int32_t parameter_set_interval = -1;
   bool tcp = true; ///< RTSPInput::tcp; false: RTP over UDP, no fallback to TCP (as rtspsrc's udp)
   /// Reconnect as the runtime's source takes it (RtspSource::Options; ADDENDUM-2 section 9: on by
   /// default on this backend), from RTSPInput::reconnect_interval_sec and reconnect_attempts:

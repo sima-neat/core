@@ -425,6 +425,8 @@ Qualification qualify(const DataflowGraphView& view) {
     //   RTSPInput -> Queue* -> the depacketizer (H.264, H.265, Motion JPEG)
     //     -> (Queue | H264CapsFixup | JpegParse | EncodedCapsFixup)* -> the decoder
     //     -> [Queue] -> any of { Output, a Model's stages -> Output+ (at most one Model) }
+    // or one that ends encoded, the camera's access units to its Outputs (no decoder):
+    //   RTSPInput -> Queue* -> H264Depacketize -> (Queue | H264CapsFixup | H264Parse)* -> Output+
     // Every Output is fed by one camera, or by one merge: several decoded chains joined by
     // GraphLinkPolicy::RealtimeLatestByStream links into one Model's first stage or one Output
     // (CameraMerge), whose chains are one component.
@@ -536,15 +538,27 @@ Qualification qualify(const DataflowGraphView& view) {
       feeds.push_back({0U, target, realtime_at(q.inputs[i], target), i});
     }
     for (const std::size_t source : sources) {
-      enum class At { Source, Depacketized, Decoded };
+      enum class At { Source, Depacketized, Decoded, Encoded };
       At at = At::Source;
       std::size_t vertex = source;
       CameraChain chain;
       chain.source = vertex;
       chain.nodes.push_back(vertex);
       // The chain up to its decoder: one line.
-      for (std::size_t steps = 0; at != At::Decoded; ++steps) {
+      for (std::size_t steps = 0; at != At::Decoded && at != At::Encoded; ++steps) {
         const std::vector<std::size_t> next_all = successors(vertex);
+        const bool to_outputs =
+            !next_all.empty() && std::all_of(next_all.begin(), next_all.end(),
+                                             [&](std::size_t v) { return kind[v] == Kind::Out; });
+        if (to_outputs && at == At::Depacketized && steps <= n) {
+          // The chain ends encoded: its Outputs take the access units.
+          for (const std::size_t output : next_all) {
+            chain.outputs.push_back(output);
+            ++fed[output];
+          }
+          at = At::Encoded;
+          break;
+        }
         if (steps > n || next_all.size() != 1U) {
           decline("node " + text(vertex),
                   next_all.empty() ? std::string("it is connected to no Output")
@@ -563,8 +577,8 @@ Qualification qualify(const DataflowGraphView& view) {
                   at == At::Source
                       ? "it hands the camera's RTP packets to an Output, and a camera's chain on "
                         "this backend is RTSPInput, H264Depacketize and a decoder (SimaDecode)"
-                      : "it hands the camera's encoded stream to an Output, and a camera's chain "
-                        "on this backend ends with a decoder (SimaDecode)");
+                      : "it hands the camera's encoded stream to an Output beside other nodes, "
+                        "and a camera's encoded units go to Outputs only on this backend");
           return q;
         }
         if (kind[next] == Kind::Fragment) {
@@ -573,9 +587,19 @@ Qualification qualify(const DataflowGraphView& view) {
           return q;
         }
         const DataflowCameraNode role = role_of(next);
+        if (role == DataflowCameraNode::Decoder && chain.parser != kNoCameraVertex) {
+          // A parser in front of the decoder: the decoded chain's units are the decoder's
+          // contract (every keyframe with its parameter sets), not a parser's.
+          decline("node " + text(chain.parser),
+                  dataflow_camera_node_fact(*view.vertices[chain.parser],
+                                            dataflow_camera_frames(*view.vertices[next])));
+          return q;
+        }
         const bool fits = role == DataflowCameraNode::Queue ||
                           (role == DataflowCameraNode::Depacketize && at == At::Source) ||
                           (role == DataflowCameraNode::CapsFixup && at == At::Depacketized) ||
+                          (role == DataflowCameraNode::Parse && at == At::Depacketized &&
+                           chain.parser == kNoCameraVertex) ||
                           (role == DataflowCameraNode::Decoder && at == At::Depacketized);
         if (!fits) {
           decline("node " + text(next),
@@ -589,6 +613,9 @@ Qualification qualify(const DataflowGraphView& view) {
           return q;
         }
         chain.nodes.push_back(next);
+        if (role == DataflowCameraNode::Parse) {
+          chain.parser = next;
+        }
         if (role == DataflowCameraNode::Depacketize) {
           at = At::Depacketized;
         } else if (role == DataflowCameraNode::Decoder) {
@@ -599,6 +626,12 @@ Qualification qualify(const DataflowGraphView& view) {
       }
       // Behind the decoder: the one Queue that decides what happens to its frames, then the
       // Outputs of its frames and at most one Model, whose last stage feeds its Outputs.
+      if (at == At::Encoded) {
+        const auto index = static_cast<std::uint32_t>(q.camera.chains.size());
+        q.camera.chains.push_back(std::move(chain));
+        q.camera.components.push_back(CameraComponent{.chains = {index}, .merge = kNoCameraMerge});
+        continue;
+      }
       std::vector<std::size_t> tail = successors(vertex);
       if (tail.size() == 1U && role_of(tail.front()) == DataflowCameraNode::Queue &&
           realtime_at(vertex, tail.front()) == kNoEdge) {
@@ -1174,7 +1207,8 @@ void plan_cameras(const DataflowGraphView& view, const Qualification& q, Dataflo
   }
   // The decoder last, after everything else was checked (merges included): the first camera's.
   if (std::string fact = dataflow_camera_decoder_fact(); !fact.empty() && !config.cameras.empty()) {
-    *why = {nullptr, "node " + config.cameras.front()->chains.front().decoder_text,
+    const DataflowCameraConfig& first = config.cameras.front()->chains.front();
+    *why = {nullptr, "node " + (first.encoded ? first.source_text : first.decoder_text),
             std::move(fact)};
   }
 }

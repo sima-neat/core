@@ -1272,6 +1272,45 @@ private:
                              ? at.source_time.ns
                              : -1;
     const bool owned = owned_output();
+    if (camera.encoded) {
+      // An encoded unit (a chain that ends encoded), as GStreamer's Run hands an encoded buffer
+      // (InputStreamPull: make_encoded_sample).
+      if (sample) {
+        TensorList tensors = std::move(sample->tensors);
+        tensors.clear();
+        Sample& out = *sample;
+        out = Sample{};
+        out.kind = SampleKind::TensorSet;
+        out.owned = owned;
+        out.media_type = dataflow_encoded_media_type(camera.codec);
+        out.payload_type = PayloadType::Encoded;
+        out.payload_tag = dataflow_encoded_tag(camera.codec);
+        out.caps_string = dataflow_camera_caps(camera);
+        out.tensors = std::move(tensors);
+        dataflow_device::pulled_encoded_unit(owned, message, camera.codec,
+                                             out.tensors.emplace_back());
+        Stamp stamp;
+        codec::core_stamp(message.stamp(), streams_, stamp);
+        pipeline_internal::apply_pulled_stamp(stamp, out);
+        out.stream_label = stamp.stream_name;
+        out.segment_name = stamp.stream_name;
+        out.input_seq = -1;
+        out.orig_input_seq = -1;
+        out.pts_ns = pts;
+        out.dts_ns = -1;
+        out.duration_ns = dataflow_camera_frame_duration(camera);
+      } else {
+        auto envelope = std::make_shared<TensorEnvelope>();
+        codec::core_stamp(message.stamp(), streams_, envelope->stamp);
+        codec::core_media(row, envelope->media, dataflow_camera_frame_duration(camera));
+        list->clear();
+        Tensor& unit = list->emplace_back();
+        dataflow_device::pulled_encoded_unit(owned, message, camera.codec, unit);
+        unit.envelope = std::move(envelope);
+      }
+      count_pulled(taken);
+      return PullStatus::Ok;
+    }
     if (sample) {
       TensorList tensors = std::move(sample->tensors);
       tensors.clear();

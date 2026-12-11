@@ -8,6 +8,7 @@
 //
 //   media::RtspSource "camera" --units (Block)--> soc::DecodeOp "decoder" --frames--> [the model
 //   route's operators] --> Fetch "output"
+//   media::RtspSource "camera" --units (Block)--> Fetch "output"   (a chain that ends encoded)
 //
 // The camera is connected at the build (open_dataflow_camera, DataflowMediaSource.h); the
 // decoder's options are the stream's (its SPS: the coded size, the crop, the level, whether it
@@ -58,6 +59,10 @@ struct DataflowCameraRun {
   /// The Feed operator of each pushed Input of the merge (DataflowCameraMergeConfig::
   /// pushed_inputs order), into which that Input's port pushes (DataflowInputPort::bind_borrowed).
   std::vector<std::uint32_t> pushed_feeds;
+  /// The chain ends encoded: each pull is one access unit (no decoder; `decoder` is the source,
+  /// `frame` holds only the stream's visible size).
+  bool encoded = false;
+  EncodedSpec::Codec codec = EncodedSpec::Codec::H264; ///< an encoded chain's units (its config's)
   /// What a pulled message is: the model route's output (`binding.pulled`), or the decoder's frame.
   DataflowInputBinding binding;
   DataflowDecodedFrame frame; ///< the decoder's frame layout
@@ -136,8 +141,16 @@ std::unique_ptr<DataflowCameraRun> plan_camera_component(
     std::vector<std::optional<pipeline_internal::df::media::RtspSession>> sessions);
 
 // The caps text of a pulled frame, as GStreamer's Sample::caps_string states a decoded NV12 frame
-// ("video/x-raw, format=(string)NV12, width=(int)W, height=(int)H, framerate=(fraction)N/D").
+// ("video/x-raw, format=(string)NV12, width=(int)W, height=(int)H, framerate=(fraction)N/D"), or
+// for a chain that ends encoded an access unit ("video/x-h264, stream-format=(string)byte-stream,
+// alignment=(string)au, width=..., height=..., framerate=..."; GStreamer's h264parse states more
+// fields: profile, level, pixel-aspect-ratio, chroma-format, bit-depth).
 std::string dataflow_camera_caps(const DataflowCameraRun& run);
+// An encoded chain's codec as a pull states it (DataflowCameraConfig::codec): the media type, the
+// Sample's payload tag, and the head of its caps text. H.264 only; a second codec adds its cases.
+const char* dataflow_encoded_media_type(EncodedSpec::Codec codec) noexcept;
+const char* dataflow_encoded_tag(EncodedSpec::Codec codec) noexcept;
+const char* dataflow_encoded_caps_head(EncodedSpec::Codec codec) noexcept;
 // A frame's duration from the frame rate, ns; -1 when no rate is known.
 std::int64_t dataflow_camera_frame_duration(const DataflowCameraRun& run) noexcept;
 

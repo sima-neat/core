@@ -161,6 +161,11 @@ void pulled_tensors(const DataflowInputBinding& binding,
 // (pulled_storage), or over a CPU copy of the slot with `owned` (OutputMemory::Owned).
 void pulled_camera_frame(const DataflowDecodedFrame& frame, bool owned, const df::Message& message,
                          Tensor& out);
+// A camera's encoded unit (a chain that ends encoded), pulled as GStreamer's Run hands an encoded
+// buffer (make_encoded_sample): one read-only UInt8 tensor [bytes] with `codec` in its encoded
+// semantic, over the slot (pulled_storage), or over a CPU copy with `owned`.
+void pulled_encoded_unit(bool owned, const df::Message& message, EncodedSpec::Codec codec,
+                         Tensor& out);
 
 // One tensor of a model route's pulled message, the stage's published tensor `pulled` over
 // `storage` (the stage's output buffer, from `byte_offset`), as InputStreamPull.cpp's

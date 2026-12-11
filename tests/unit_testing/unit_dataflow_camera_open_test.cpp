@@ -26,6 +26,9 @@
 //                stream without a keyframe codec.invalid_h264_stream, the pull's own deadline
 //                Timeout, the stream's end Closed with io.source_ended, a mid-stream size change
 //                the not-carried form, a decoder failure codec.decode_failed
+//   parameter sets  RtspSource::Options::parameter_set_interval per chain (PLAN-U1 section 3):
+//                -1 for a decoded chain; h264parse's config-interval for one that ends encoded
+//                (H264Depacketize's -1 -> 0, a parser behind it as given); two timers refused
 //   options      tcp and the reconnect options as the runtime's source takes them: reconnect on
 //                by default on this backend (every 5 s, a camera silent 20 s is lost), attempts 0
 //                turns it off, an interval the program sets is develop's (silence = interval)
@@ -70,6 +73,7 @@
 //                (dataflow_camera_frames_policy, dataflow_camera_frames_depth)
 #include "nodes/io/RTSPInput.h"
 #include "nodes/rtp/H264Depacketize.h"
+#include "nodes/sima/H264Parse.h"
 #include "nodes/sima/SimaDecode.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/NeatError.h"
@@ -1007,5 +1011,76 @@ RUN_TEST(
                   std::string("frames: ") + row.what);
         }
         std::cout << "[OK] frames\n";
+      }
+      {
+        // The parameter sets of a chain's units (PLAN-U1 section 3): RtspSource::Options::
+        // parameter_set_interval as each chain gives it. The decoded chain keeps -1 (the
+        // decoder's contract); an encoded chain takes h264parse's config-interval as GStreamer's
+        // chain runs it: H264Depacketize's -1 is the property unset (h264parse's default, 0).
+        struct Row {
+          const char* what;
+          int depacketize;
+          std::optional<int> parse; // an H264ParseAu behind H264Depacketize
+          bool decoder;
+          int expected;
+        };
+        const Row rows[] = {
+            {"decoded, H264Depacketize(96, -1): -1", -1, std::nullopt, true, -1},
+            {"decoded, H264Depacketize(96, 2): -1", 2, std::nullopt, true, -1},
+            {"encoded, H264Depacketize(96, -1) (RtspEncodedInput's default): 0", -1, std::nullopt,
+             false, 0},
+            {"encoded, H264Depacketize(96, 0): 0", 0, std::nullopt, false, 0},
+            {"encoded, H264Depacketize(96, 2): 2", 2, std::nullopt, false, 2},
+            {"encoded, then H264ParseAu(-1): -1", -1, -1, false, -1},
+            {"encoded, then H264ParseAu(1): 1", -1, 1, false, 1},
+            {"encoded, H264Depacketize(96, 0) then H264ParseAu(3): 3", 0, 3, false, 3},
+            {"encoded, H264Depacketize(96, 2) then H264ParseAu(2): 2", 2, 2, false, 2},
+        };
+        for (const Row& row : rows) {
+          std::vector<std::shared_ptr<Node>> chain{nodes::RTSPInput("rtsp://127.0.0.1:9/cam"),
+                                                   nodes::H264Depacketize(96, row.depacketize)};
+          std::vector<std::size_t> vertices{0, 1};
+          if (row.parse) {
+            chain.push_back(nodes::H264ParseAu(*row.parse));
+            vertices.push_back(2);
+          }
+          if (row.decoder) {
+            chain.push_back(nodes::SimaDecode());
+            vertices.push_back(vertices.size());
+          }
+          pipeline_internal::DataflowNotCarried why;
+          const std::optional<runtime::DataflowCameraConfig> config =
+              runtime::plan_dataflow_camera(chain, vertices, "", "", &why);
+          require(config.has_value() && config->encoded == !row.decoder &&
+                      config->codec == runtime::DataflowCameraConfig::Codec::H264 &&
+                      config->parameter_set_interval == row.expected,
+                  std::string("parameter sets: ") + row.what + ": " +
+                      (config ? std::to_string(config->parameter_set_interval)
+                              : why.subject + ": " + why.fact));
+          if (!row.decoder) {
+            const std::string parser = row.parse ? "n2_h264parse" : "n1_h264parse";
+            require(config->stream_name == parser,
+                    std::string("parameter sets: ") + row.what + ": stream " + config->stream_name);
+          }
+        }
+        // Two timers on one stream, and a framing the encoded Output does not give: not carried.
+        const auto refused = [](std::shared_ptr<Node> parse, const std::string& subject) {
+          const std::vector<std::shared_ptr<Node>> chain{nodes::RTSPInput("rtsp://127.0.0.1:9/cam"),
+                                                         nodes::H264Depacketize(96, 1),
+                                                         std::move(parse)};
+          const std::vector<std::size_t> vertices{0, 1, 2};
+          pipeline_internal::DataflowNotCarried why;
+          require(!runtime::plan_dataflow_camera(chain, vertices, "", "", &why) &&
+                      why.subject == subject,
+                  "parameter sets: refused " + subject + ": " + why.subject);
+        };
+        refused(nodes::H264ParseAu(2), "node H264Parse");
+        H264ParseOptions avc;
+        avc.config_interval = 1;
+        avc.enforce_caps = true;
+        avc.stream_format = H264ParseOptions::StreamFormat::AVC;
+        refused(std::make_shared<H264Parse>(avc),
+                "option H264ParseOptions::stream_format = AVC of node H264Parse");
+        std::cout << "[OK] parameter sets\n";
       }
     }));

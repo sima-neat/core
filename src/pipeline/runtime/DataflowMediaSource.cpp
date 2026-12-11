@@ -11,6 +11,7 @@
 #include "nodes/rtp/H264Depacketize.h"
 #include "nodes/rtp/H265Depacketize.h"
 #include "nodes/rtp/RTPJpegDepacketize.h"
+#include "nodes/sima/H264Parse.h"
 #include "nodes/sima/H264DecodeSima.h"
 #include "nodes/sima/SimaDecode.h"
 #include "pipeline/ErrorCodes.h"
@@ -128,6 +129,9 @@ DataflowCameraNode dataflow_camera_node(const Node& node) {
   if (kind == "H264CapsFixup" || kind == "JpegParse" || kind == "EncodedCapsFixup") {
     return DataflowCameraNode::CapsFixup;
   }
+  if (kind == "H264Parse") {
+    return DataflowCameraNode::Parse;
+  }
   if (kind == "SimaDecode" || kind == "H264Decode") {
     return DataflowCameraNode::Decoder;
   }
@@ -194,6 +198,12 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
   };
   int depacketize_fps = 0;
   int decoder_fps = 0;
+  int depacketize_interval = -1; // H264Depacketize's h264parse config-interval (-1: not set)
+  const H264Parse* parser = nullptr;
+  std::string parser_text;
+  std::size_t parser_vertex = 0;
+  std::size_t depacketize_vertex = 0;
+  std::string depacketize_text;
   // An element's name as its node's backend_fragment names it and the Graph's build renders it
   // (GraphNaming.cpp).
   const auto element_name = [&](const std::string& name) {
@@ -282,6 +292,7 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
         const auto& depay = static_cast<const H264Depacketize&>(*node);
         out.codec = Codec::H264;
         payload_type = depay.payload_type();
+        depacketize_interval = depay.h264_parse_config_interval();
         if (depay.enforce_h264_caps()) {
           state_size(depay.h264_width(), depay.h264_height(),
                      "H264Depacketize::h264_width, h264_height");
@@ -293,6 +304,8 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
                        "it is above 127, the largest RTP payload type");
       }
       out.payload_type = payload_type > 0 ? static_cast<std::uint8_t>(payload_type) : 0U;
+      depacketize_vertex = vertex;
+      depacketize_text = text_of(*node);
       break;
     }
     case DataflowCameraNode::CapsFixup: {
@@ -313,6 +326,30 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
                          "it states the caps '" + media +
                              "' behind the depacketizer of Motion JPEG (image/jpeg)");
         }
+      }
+      break;
+    }
+    case DataflowCameraNode::Parse: {
+      // A second h264parse behind H264Depacketize's: access units in, access units out; only its
+      // config-interval changes the bytes (the mapping below). Another framing is not carried.
+      parser = &static_cast<const H264Parse&>(*node);
+      parser_text = text_of(*node);
+      if (out.codec != Codec::H264) {
+        return decline("node " + parser_text,
+                       "it is a node of an H.264 camera's chain, behind the depacketizer of " +
+                           codec_text(out.codec));
+      }
+      parser_vertex = vertex;
+      const H264ParseOptions& o = parser->options();
+      if (o.enforce_caps && o.stream_format == H264ParseOptions::StreamFormat::AVC) {
+        return decline("option H264ParseOptions::stream_format = AVC of node " + parser_text,
+                       "it asks h264parse for AVC framing, and an encoded camera Output on this "
+                       "backend gives Annex-B access units (byte-stream)");
+      }
+      if (o.enforce_caps && o.alignment == H264ParseOptions::Alignment::NAL) {
+        return decline("option H264ParseOptions::alignment = NAL of node " + parser_text,
+                       "it asks h264parse for one NAL unit per buffer, and an encoded camera "
+                       "Output on this backend gives one access unit per pull");
       }
       break;
     }
@@ -400,6 +437,36 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
     }
   }
   out.stated_fps = decoder_fps > 0 ? decoder_fps : depacketize_fps;
+  if (out.decoder_text.empty()) {
+    // An encoded chain: its units are h264parse's, the last parser's config-interval (PLAN-U1
+    // section 3). H264Depacketize's -1 leaves the property unset: h264parse's default, 0.
+    out.encoded = true;
+    if (out.codec != Codec::H264) {
+      // U1 carries H.264 access units; another codec's units to an Output are not carried yet.
+      return decline("node " + depacketize_text,
+                     "it hands the camera's " +
+                         std::string(out.codec == Codec::H265 ? "H.265" : "Motion JPEG") +
+                         " units to an Output without a decoder, and an encoded camera Output "
+                         "on this backend carries H.264 access units only");
+    }
+    const int depacketized = std::max(depacketize_interval, 0);
+    if (parser == nullptr) {
+      out.parameter_set_interval = depacketized;
+    } else if (depacketized == 0 || depacketized == parser->options().config_interval) {
+      out.parameter_set_interval = parser->options().config_interval;
+    } else {
+      return decline("node " + parser_text,
+                     "it runs h264parse with config-interval=" +
+                         std::to_string(parser->options().config_interval) +
+                         " behind H264Depacketize's h264parse with config-interval=" +
+                         std::to_string(depacketized) +
+                         ", two timers on one stream, which an encoded camera Output on this "
+                         "backend does not carry");
+    }
+    // The units' stream: the last h264parse's element, as GStreamer names the buffers it pushes.
+    out.stream_name = element_name(
+        "n" + std::to_string(parser ? parser_vertex : depacketize_vertex) + "_h264parse");
+  }
   return out;
 }
 
@@ -864,6 +931,7 @@ open_dataflow_camera(const DataflowCameraConfig& camera,
   options.reconnect_interval_ms = camera.reconnect_interval_ms;
   options.reconnect_attempts = camera.reconnect_attempts;
   options.silence_ms = camera.silence_ms;
+  options.parameter_set_interval = camera.parameter_set_interval;
   options.on_event = std::move(on_event);
   // The URL lives in these options while the session opens, and nowhere else of this backend.
   struct Wipe {

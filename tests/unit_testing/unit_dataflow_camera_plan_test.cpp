@@ -7,9 +7,12 @@
 // text names them.
 //
 // Rows:
-//   shape      chains the backend does not carry: RTP packets or an encoded stream to an Output,
+//   shape      chains the backend does not carry: RTP packets to an Output,
 //              two cameras, a camera and a public Input, a decoder fed RTP packets, two Queues
-//              behind the decoder
+//              behind the decoder, two parsers' timers on one stream, a parser in front of the
+//              decoder; and the encoded chains it carries (U1): RtspEncodedInput's units to an
+//              Output, H264Depacketize then H264ParseAu(-1) to an Output; an encoded chain of
+//              H.265 or Motion JPEG (no decoder) refused
 //   nodes      the GStreamer-only nodes RtspDecodedInputOptions adds (videoconvert, videoscale,
 //              videorate, a caps filter, a fragment)
 //   codecs     H.265 and Motion JPEG chains (NV12; Motion JPEG NV16) carried; H.265 NV16,
@@ -55,6 +58,7 @@
 #include "nodes/rtp/H264Depacketize.h"
 #include "nodes/rtp/H265Depacketize.h"
 #include "nodes/rtp/RTPJpegDepacketize.h"
+#include "nodes/sima/H264Parse.h"
 #include "nodes/sima/H264DecodeSima.h"
 #include "nodes/sima/SimaDecode.h"
 #include "pipeline/ErrorCodes.h"
@@ -245,6 +249,8 @@ void carried(const std::string& row, Graph g, const std::string& decoder = "Sima
 
 void shape() {
   const std::string source = "node RTSPInput '" + camera().redacted() + "'";
+  // A chain that ends encoded has no decoder: a build without one refuses at its source.
+  const std::string source_node = "RTSPInput '" + camera().redacted() + "'";
   {
     // Two cameras, each into its own Output: two components (C-M1), carried.
     Graph g;
@@ -275,10 +281,42 @@ void shape() {
     Graph g;
     g.add(nodes::groups::RtspEncodedInput(o));
     g.add(nodes::Output());
-    refused("shape: an encoded stream to an Output", std::move(g), error_codes::kPipelineShape,
-            "node H264CapsFixup",
-            "it hands the camera's encoded stream to an Output, and a camera's chain on this "
-            "backend ends with a decoder (SimaDecode)");
+    carried("shape: an encoded stream to an Output (U1)", std::move(g), source_node);
+  }
+  {
+    // H264Depacketize then H264ParseAu(-1): the parser's config-interval, carried.
+    Graph g;
+    g.add(nodes::RTSPInput(camera().url()));
+    g.add(nodes::H264Depacketize(96));
+    g.add(nodes::H264ParseAu(-1));
+    g.add(nodes::Output());
+    carried("shape: H264Depacketize, H264ParseAu(-1), Output (U1)", std::move(g), source_node);
+  }
+  {
+    // Two timers on one stream (config-interval 1, then 2): not carried.
+    Graph g;
+    g.add(nodes::RTSPInput(camera().url()));
+    g.add(nodes::H264Depacketize(96, 1));
+    g.add(nodes::H264Parse(2));
+    g.add(nodes::Output());
+    refused("shape: H264Depacketize(96, 1) then H264Parse(2)", std::move(g),
+            error_codes::kOptionOutOfRange, "node H264Parse",
+            "it runs h264parse with config-interval=2 behind H264Depacketize's h264parse with "
+            "config-interval=1, two timers on one stream, which an encoded camera Output on this "
+            "backend does not carry");
+  }
+  {
+    // A parser in front of the decoder: the decoder's units are its own contract.
+    Graph g;
+    g.add(nodes::RTSPInput(camera().url()));
+    g.add(nodes::H264Depacketize(96));
+    g.add(nodes::H264Parse(1));
+    g.add(nodes::SimaDecode());
+    g.add(nodes::Output());
+    refused("shape: H264Parse in front of the decoder", std::move(g), error_codes::kPipelineShape,
+            "node H264Parse",
+            "it splits a byte stream into access units, and a camera's chain hands the decoder "
+            "whole access units (H264Depacketize)");
   }
   {
     Graph g;

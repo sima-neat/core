@@ -63,6 +63,69 @@ void require(df::Status status, const char* where) {
   }
 }
 
+// A chain that ends encoded (DataflowCameraConfig::encoded): camera -> a Fetch per Output, each
+// pull one H.264 access unit as the source gives it (RtspSource::Options::parameter_set_interval,
+// set at the open). Each Output's link is Block and as deep as the Output's: a slow puller holds
+// the source back until its queue drops to a keyframe, as GStreamer's appsink behind h264parse.
+void compile_and_start(DataflowCameraRun& run, df::Net&& net, const char* where);
+
+std::unique_ptr<DataflowCameraRun> start_encoded(const DataflowRunConfig& config,
+                                                 const DataflowCameraConfig& camera,
+                                                 const DataflowStreamDescription& d,
+                                                 media::RtspSession&& session, const char* where) {
+  auto run = std::make_unique<DataflowCameraRun>();
+  run->encoded = true;
+  // The planner admits an encoded chain of H.264 only (plan_dataflow_camera).
+  run->codec = EncodedSpec::Codec::H264;
+  run->frame.width = d.width;
+  run->frame.height = d.height;
+  run->framerate_milli = camera.stated_fps > 0
+                             ? static_cast<std::uint32_t>(camera.stated_fps) * 1000U
+                             : d.framerate_milli;
+  const std::int64_t bound = std::max<std::int64_t>(session.description().max_unit_bytes, 1);
+  const df::PortSpec units{.payload = df::TensorSpec{.dtype = df::DType::UInt8,
+                                                     .shape = df::Shape::of({df::Dim{1, bound}}),
+                                                     .layout = df::Dense{}},
+                           .media = true};
+  df::Net net;
+  const auto source = net.add<media::RtspSource>("camera", std::move(session));
+  run->source = source.index;
+  run->decoder = source.index;
+  run->cameras.push_back({camera.codec, source.index, source.index});
+  const bool one = camera.frame_outputs.size() == 1U;
+  for (const std::size_t output : camera.frame_outputs) {
+    const auto fetch =
+        net.add<df::Fetch>(one ? std::string("output") : "output" + std::to_string(output), units,
+                           df::Fetch::Options{.retained = 1});
+    run->fetches.push_back({output, fetch.index, false});
+    require(net.connect(source.out(), fetch.in(),
+                        df::LinkPolicy{.depth = config.outputs[output].link_depth,
+                                       .overflow = df::Overflow::Block,
+                                       .stale_after = {}}),
+            where);
+  }
+  compile_and_start(*run, std::move(net), where);
+  return run;
+}
+
+void compile_and_start(DataflowCameraRun& run, df::Net&& net, const char* where) {
+  df::PlanReport failure;
+  df::CompileOptions compile{
+      .force_fine_clock = false, .retention_limit_bytes = 0, .failure_report = &failure};
+  compile.blocks = &df::runner::block_source();
+  df::Result<df::Plan> plan = std::move(net).compile(compile);
+  if (const df::Error* error = df::failure(plan)) {
+    fail(*error, where, failure.mismatch);
+  }
+  df::Result<df::Session> instantiated =
+      std::get<df::Plan>(std::move(plan)).instantiate(df::SessionOptions{});
+  if (const df::Error* error = df::failure(instantiated)) {
+    fail(*error, where);
+  }
+  run.session.emplace(std::get<df::Session>(std::move(instantiated)));
+  require(run.session->start(), where);
+}
+
 } // namespace
 
 df::Overflow dataflow_camera_frames_overflow(const DataflowCameraConfig& camera) {
@@ -230,6 +293,10 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
     if (const pipeline_internal::DataflowNotCarried size =
             dataflow_camera_size_check(camera, d.width, d.height)) {
       pipeline_internal::throw_dataflow_not_carried(where, size);
+    }
+    if (camera.encoded) {
+      // A chain that ends encoded is a component of its own: the qualifier never merges it.
+      return start_encoded(config, camera, d, std::move(*sessions[k]), where);
     }
     if (camera.codec == Codec::Jpeg && (d.chroma_format == 2U) != camera.yuv422) {
       // GStreamer's decoder refuses a Motion JPEG of another chroma than its out_format at the
@@ -434,21 +501,7 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
     }
     require(net.connect(*head, op(0).in(), head_link), where);
   }
-  df::PlanReport failure;
-  df::CompileOptions compile{
-      .force_fine_clock = false, .retention_limit_bytes = 0, .failure_report = &failure};
-  compile.blocks = &df::runner::block_source();
-  df::Result<df::Plan> plan = std::move(net).compile(compile);
-  if (const df::Error* error = df::failure(plan)) {
-    fail(*error, where, failure.mismatch);
-  }
-  df::Result<df::Session> instantiated =
-      std::get<df::Plan>(std::move(plan)).instantiate(df::SessionOptions{});
-  if (const df::Error* error = df::failure(instantiated)) {
-    fail(*error, where);
-  }
-  run->session.emplace(std::get<df::Session>(std::move(instantiated)));
-  require(run->session->start(), where);
+  compile_and_start(*run, std::move(net), where);
   return run;
 }
 
@@ -458,10 +511,39 @@ std::string dataflow_camera_caps(const DataflowCameraRun& run) {
   const std::uint64_t g = num == 0U ? den : std::gcd(num, den);
   num /= g;
   den /= g;
-  return std::string("video/x-raw, format=(string)") + (run.frame.nv16 ? "NV16" : "NV12") +
+  return std::string(run.encoded       ? dataflow_encoded_caps_head(run.codec)
+                     : run.frame.nv16 ? "video/x-raw, format=(string)NV16"
+                                      : "video/x-raw, format=(string)NV12") +
          ", width=(int)" + std::to_string(run.frame.width) + ", height=(int)" +
          std::to_string(run.frame.height) + ", framerate=(fraction)" + std::to_string(num) + "/" +
          std::to_string(den);
+}
+
+const char* dataflow_encoded_media_type(EncodedSpec::Codec codec) noexcept {
+  switch (codec) {
+  case EncodedSpec::Codec::H264:
+    return "video/x-h264";
+  default: // a second codec of an encoded chain adds its case here
+    return "";
+  }
+}
+
+const char* dataflow_encoded_tag(EncodedSpec::Codec codec) noexcept {
+  switch (codec) {
+  case EncodedSpec::Codec::H264:
+    return "H264";
+  default:
+    return "";
+  }
+}
+
+const char* dataflow_encoded_caps_head(EncodedSpec::Codec codec) noexcept {
+  switch (codec) {
+  case EncodedSpec::Codec::H264:
+    return "video/x-h264, stream-format=(string)byte-stream, alignment=(string)au";
+  default:
+    return "";
+  }
 }
 
 std::int64_t dataflow_camera_frame_duration(const DataflowCameraRun& run) noexcept {

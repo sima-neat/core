@@ -710,6 +710,21 @@ void pulled_camera_frame(const DataflowDecodedFrame& frame, bool owned, const df
   plane(PlaneRole::UV, frame.nv16 ? h : h / 2, frame.uv_offset);
 }
 
+void pulled_encoded_unit(bool owned, const df::Message& message, EncodedSpec::Codec codec,
+                         Tensor& out) {
+  std::int64_t offset = 0;
+  out.storage = leaf_storage(owned, message, offset);
+  out.byte_offset = offset;
+  out.dtype = TensorDType::UInt8;
+  out.layout = TensorLayout::Unknown;
+  out.device = {DeviceType::CPU, 0};
+  out.read_only = true;
+  out.shape = {static_cast<std::int64_t>(df::used_bytes(*message.spec(), message.extent()))};
+  out.strides_bytes = {1};
+  out.semantic.encoded = EncodedSpec{};
+  out.semantic.encoded->codec = codec;
+}
+
 void fill_stage_leaf(Tensor& tensor, const DataflowPulledTensor& pulled,
                      std::shared_ptr<TensorBuffer> storage, std::int64_t byte_offset) {
   if (storage->map_fn.target_type() == typeid(SlotMapper)) {
