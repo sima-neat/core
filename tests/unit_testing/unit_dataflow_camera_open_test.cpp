@@ -563,6 +563,13 @@ private:
             break;
           case Mode::Forward: {
             std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms_.load()));
+            // A client that gave up while the camera was slow is not forwarded (its request
+            // would take a step of the scripted server).
+            pollfd gone{fd, POLLRDHUP, 0};
+            if (::poll(&gone, 1, 0) > 0 && (gone.revents & (POLLRDHUP | POLLHUP | POLLERR)) != 0) {
+              ::close(fd);
+              break;
+            }
             const int t = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
             sockaddr_in a{};
             a.sin_family = AF_INET;
@@ -1728,6 +1735,38 @@ RUN_TEST(
           }
         }
         std::cout << "[OK] build: parameter sets late, none, a slow answer\n";
+      }
+      {
+        // A camera that answers 3 s after each connection, reconnect on (interval 1 s): the
+        // build's attempt gives up at the answer bound (2 s) and the camera is pending; a later
+        // attempt has the whole 20 s budget, as rtspsrc waits, so the next one brings it up.
+        namespace m = simaai::dataflow::media;
+        using State = runtime::DataflowPendingCamera::State;
+        t::ScriptServer server(handshake(kSdp));
+        LateCamera slow(LateCamera::Mode::Forward);
+        slow.forward_to(server.port(), std::chrono::milliseconds(3000));
+        const runtime::DataflowCameraConfig config =
+            reconnecting_camera(slow.url("/cam", userinfo()), 1, -1);
+        const auto t0 = std::chrono::steady_clock::now();
+        const runtime::DataflowCameraAttemptBounds bounds =
+            runtime::dataflow_camera_attempt_bounds(config, t0);
+        simaai::dataflow::Result<m::RtspSession> opened = runtime::try_open_dataflow_camera(
+            config, bounds.deadline, 0, {}, -1, bounds.answer_by);
+        const double gave_up = seconds_since(t0);
+        const simaai::dataflow::Error* error = simaai::dataflow::failure(opened);
+        require(error != nullptr && goes_pending(config, *error) && gave_up < 2.6,
+                "slow answer, later attempt: pending after " + std::to_string(gave_up) +
+                    " s at the build");
+        Pending pending(config, *error, t0);
+        const State state = pending.camera->wait(after_ms(15000));
+        const double came = seconds_since(t0);
+        require(state == State::Running && pending.planned_width.load() == 1280U &&
+                    server.connections() == 1U && came >= 4.5 && came < 12.0,
+                "slow answer, later attempt: Running after " + std::to_string(came) + " s, " +
+                    std::to_string(server.connections()) + " connections forwarded, state " +
+                    std::to_string(static_cast<int>(state)));
+        pending.camera->close();
+        std::cout << "[OK] slow answer, later attempt: running " << came << " s\n";
       }
       {
         // The budget out (interval 1 s, attempts 2), and none allowed (attempts 0): Disconnected,

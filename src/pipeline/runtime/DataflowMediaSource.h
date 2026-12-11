@@ -302,8 +302,9 @@ simaai::dataflow::Result<simaai::dataflow::media::RtspSession> try_open_dataflow
 // once it has answered it has kDataflowCameraOpenBudget for its parameter sets (the frame's size
 // plans its route), whatever the interval. With reconnect off (reconnect_interval 0 or
 // reconnect_attempts 0): one attempt with kDataflowCameraOpenBudget, as GStreamer's build waits
-// for its camera. A pending camera's later attempts (DataflowPendingCamera) have the bounds of the
-// first with reconnect on.
+// for its camera. A pending camera's later attempts (DataflowPendingCamera) have no answer bound:
+// each has the whole kDataflowCameraOpenBudget for the answer and the parameter sets, as rtspsrc
+// waits; only the build's attempt bounds the answer, to keep build() short.
 inline constexpr std::chrono::seconds kDataflowCameraAnswerBy{2};
 struct DataflowCameraAttemptBounds {
   std::chrono::steady_clock::time_point deadline;
@@ -318,7 +319,7 @@ dataflow_camera_attempt_bounds(const DataflowCameraConfig& camera,
 // With reconnect off (or reconnect_attempts 0) it is Exhausted at once, with no thread. Otherwise
 // one opener thread tries the camera a reconnect interval after the START of the attempt before
 // (the build's first one included), at once when that attempt took longer, as GStreamer's
-// RtspReconnect times its restarts (each attempt bounded as dataflow_camera_attempt_bounds says),
+// RtspReconnect times its restarts (each attempt bounded by kDataflowCameraOpenBudget alone),
 // sleeping on an eventfd between attempts, and when the camera answers plans its component
 // (`plan`, on the opener's thread) and publishes it:
 //
