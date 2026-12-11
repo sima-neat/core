@@ -394,8 +394,8 @@ compiled camera order. `Tensor::from_cv_mat_view(..., RGB)`, NumPy arrays, and
 tensors in EV74 memory are not copied. A `cv::Mat` in an `ImageList` is treated
 as BGR and converted to RGB, which copies it. An empty `Tensor` marks an
 optional camera as absent. Keep the request's tensors unchanged until `run()`
-returns. In Python, `state`, `tokens`, and `noise` are copied when you set them,
-and `images` keep a reference to your arrays.
+returns. In Python, `state`, `tokens`, `noise`, and `history` are copied when you
+set them, and `images` keep a reference to your arrays.
 
 `state` holds `Float32` tensors whose values, concatenated, follow the compiled
 state order. `noise` is optional: a `Float32` tensor `[horizon, action lanes]`
@@ -410,6 +410,74 @@ valid IDs only), and actions are then in normalized model coordinates. Without
 does not match the compiled model, and `std::runtime_error` when the model
 produces non-finite actions. `clear_caches()` drops state the model keeps
 between requests.
+
+### Policies that remember the episode {#policies-that-remember-the-episode}
+
+Some policies remember the episode: each answer depends on the actions executed
+before the request. Pass those actions in `history`, oldest first, as one or more
+`Float32` tensors `[steps, action_dim]` concatenated in list order. They are in
+the units `run()` returns, so the rows of the previous answer that you executed
+can be passed as they are.
+
+When `history` is empty, the model assumes that every action of its previous
+answer was executed. That is right for a loop that executes each whole answer
+before it asks again. An application that executes only part of each answer and
+passes no history gives the model a memory of actions it never executed.
+
+Call `clear_caches()` to start a new episode: the next request has nothing
+executed before it. A policy that does not remember the episode rejects a
+non-empty `history` with `std::invalid_argument` (`ValueError` in Python). The
+Graph fragment below always sends an empty history, so when your loop executes
+fewer actions than each answer returns, call `run()` directly.
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+constexpr int64_t kExecuted = 4;  // actions flown before asking again
+
+policy.clear_caches();  // a new episode
+simaai::neat::genai::ActionRequest request;
+request.instruction = "Fly through the red gate.";
+while (flying) {
+  request.images = {simaai::neat::Tensor::from_cv_mat_view(
+      camera_rgb(), simaai::neat::ImageSpec::PixelFormat::RGB)};
+  request.state = {drone_state()};
+  const simaai::neat::Tensor actions = policy.run(request).actions.front();
+  const float* rows = actions.data_ptr<float>();  // [horizon, action_dim]
+  const int64_t dim = actions.shape[1];
+
+  request.history.clear();
+  for (int64_t i = 0; i < kExecuted; ++i) {
+    fly(rows + i * dim);
+    request.history.push_back(simaai::neat::Tensor::from_vector(
+        std::vector<float>(rows + i * dim, rows + (i + 1) * dim), {1, dim},
+        simaai::neat::TensorMemory::CPU));
+  }
+}
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+EXECUTED = 4  # actions flown before asking again
+
+policy.clear_caches()  # a new episode
+request = neat.genai.ActionRequest()
+request.instruction = "Fly through the red gate."
+while flying:
+    request.images = [camera_rgb()]
+    request.state = [drone_state()]
+    actions = policy.run(request).actions[0].to_numpy()  # [horizon, action_dim]
+
+    for action in actions[:EXECUTED]:
+        fly(action)
+    request.history = [actions[:EXECUTED]]
+```
+
+</CodeTab>
+</CodeTabs>
 
 ## Compose GenAI into a Graph
 

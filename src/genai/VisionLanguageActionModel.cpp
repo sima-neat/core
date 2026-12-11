@@ -50,7 +50,7 @@ MappedValues map_dense(const Tensor& tensor, const std::string& what) {
 }
 
 // Float32 values the engine reads as one span. A single tensor is read in place; several are
-// concatenated in list order into `joined`.
+// concatenated in list order into `joined`. A tensor without elements adds nothing.
 std::span<const float> float_values(const TensorList& tensors, const std::string& what,
                                     std::vector<MappedValues>& mappings,
                                     std::vector<float>& joined) {
@@ -58,7 +58,8 @@ std::span<const float> float_values(const TensorList& tensors, const std::string
   for (const auto& tensor : tensors) {
     if (tensor.dtype != TensorDType::Float32)
       throw std::invalid_argument("ActionRequest::" + what + " tensors must have Float32 dtype");
-    mappings.push_back(map_dense(tensor, what));
+    if (element_count(tensor) != 0)
+      mappings.push_back(map_dense(tensor, what));
   }
   if (mappings.size() == 1)
     return {static_cast<const float*>(mappings.front().mapping.data), mappings.front().count};
@@ -67,6 +68,18 @@ std::span<const float> float_values(const TensorList& tensors, const std::string
     joined.insert(joined.end(), data, data + values.count);
   }
   return joined;
+}
+
+// Executed actions, as rows of the model's action width, read like `float_values`.
+std::span<const float> history_values(const TensorList& history, std::uint32_t action_dim,
+                                      std::vector<MappedValues>& mappings,
+                                      std::vector<float>& joined) {
+  for (const auto& tensor : history) {
+    if (tensor.shape.size() != 2U || tensor.shape[1] != static_cast<std::int64_t>(action_dim))
+      throw std::invalid_argument("ActionRequest::history tensors must have shape [steps, " +
+                                  std::to_string(action_dim) + "]");
+  }
+  return float_values(history, "history", mappings, joined);
 }
 
 std::vector<std::uint32_t> token_ids(const TensorList& tokens) {
@@ -416,8 +429,8 @@ struct VisionLanguageActionModel::Impl {
   }
 
   ActionResult run(const ActionRequest& request) {
-    std::vector<MappedValues> state_mappings, noise_mappings;
-    std::vector<float> joined_state, joined_noise;
+    std::vector<MappedValues> state_mappings, noise_mappings, history_mappings;
+    std::vector<float> joined_state, joined_noise, joined_history;
     const std::vector<std::uint32_t> tokens = token_ids(request.tokens);
     if (!tokens.empty() && !request.model_coordinates)
       throw std::invalid_argument("ActionRequest::tokens requires model_coordinates");
@@ -428,6 +441,8 @@ struct VisionLanguageActionModel::Impl {
     engine_request.tokens = tokens;
     engine_request.model_coordinates = request.model_coordinates;
     engine_request.noise = float_values(request.noise, "noise", noise_mappings, joined_noise);
+    engine_request.history = history_values(request.history, runtime->get_info().action_dim,
+                                            history_mappings, joined_history);
 
     std::lock_guard lock(operations);
     // Images are read in place; an empty Tensor marks an absent optional camera.

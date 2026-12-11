@@ -15,6 +15,10 @@
 
 namespace fake_llima {
 
+/// The engine's refusal of a history sent to a policy that does not remember the episode.
+inline constexpr const char* kNoMemoryRefusal =
+    "This policy keeps no memory of the episode; its requests take no history";
+
 /// What the fake engine saw in its last run() call.
 struct SeenRequest {
   std::vector<const unsigned char*> image_data;
@@ -25,6 +29,8 @@ struct SeenRequest {
   std::string instruction;
   std::vector<std::uint32_t> tokens;
   std::vector<float> noise;
+  const float* history_data = nullptr;
+  std::vector<float> history;
   bool model_coordinates = false;
   std::vector<simaai::llima::PreparedCamera> prepared;
 };
@@ -33,6 +39,8 @@ struct Engine {
   SeenRequest seen;
   std::uint32_t horizon = 2;
   std::uint32_t action_dim = 3;
+  /// Whether the policy remembers the episode; one that does not refuses a non-empty history.
+  bool memory = false;
   /// Set to make run() report non-finite actions.
   std::optional<std::string> non_finite;
   /// Address of the action buffer the last run() returned.

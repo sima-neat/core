@@ -340,13 +340,70 @@ actions = policy.run(request).actions[0].to_numpy()  # [horizon, action_dim]
 </CodeTab>
 </CodeTabs>
 
-模型會就地讀取影像。請依編譯時的攝影機順序傳入 `uint8` HWC RGB 張量。`Tensor::from_cv_mat_view(..., RGB)`、NumPy 陣列以及位於 EV74 記憶體的張量都不會被複製。`ImageList` 中的 `cv::Mat` 會被視為 BGR 並轉換為 RGB，因此會產生複製。空的 `Tensor` 表示選用的攝影機不存在。在 `run()` 返回之前，請勿變更請求中的張量。在 Python 中，`state`、`tokens` 與 `noise` 會在設定時複製，`images` 則保留對您陣列的參照。
+模型會就地讀取影像。請依編譯時的攝影機順序傳入 `uint8` HWC RGB 張量。`Tensor::from_cv_mat_view(..., RGB)`、NumPy 陣列以及位於 EV74 記憶體的張量都不會被複製。`ImageList` 中的 `cv::Mat` 會被視為 BGR 並轉換為 RGB，因此會產生複製。空的 `Tensor` 表示選用的攝影機不存在。在 `run()` 返回之前，請勿變更請求中的張量。在 Python 中，`state`、`tokens`、`noise` 與 `history` 會在設定時複製，`images` 則保留對您陣列的參照。
 
 `state` 包含 `Float32` 張量，其值串接後須依照編譯時的狀態順序。`noise` 為選用：傳入 `Float32` 張量 `[horizon, action lanes]` 即可取代模型取樣的雜訊，例如用來重現參考執行結果。
 
 當 LeRobot 等框架已使用其儲存的處理器完成 token 化與正規化時，請設定 `model_coordinates = true`。此時狀態、`tokens`（`Int32` token ID，僅限有效 ID）與動作皆為正規化後的模型座標。若未提供 `tokens`，模型會將 `instruction` token 化。
 
 當請求與已編譯的模型不符時，`run()` 會引發 `std::invalid_argument`（Python 中為 `ValueError`）；當模型產生非有限值的動作時，則會引發 `std::runtime_error`。`clear_caches()` 會捨棄模型在請求之間保留的狀態。
+
+### 會記住回合的策略 {#policies-that-remember-the-episode}
+
+有些策略會記住回合：每個回答都取決於請求之前已執行的動作。請將這些動作依從舊到新的順序傳入 `history`，格式為一個或多個 `Float32` 張量 `[steps, action_dim]`，並依清單順序串接。其單位與 `run()` 傳回的相同，因此前一個回答中已執行的列可以直接傳入。
+
+當 `history` 為空時，模型會假設前一個回答的所有動作都已執行。若迴圈在下一次請求前都會執行完整個回答，這個假設就是正確的。若應用程式只執行每個回答的一部分卻未傳入歷史，模型就會記住從未執行過的動作。
+
+呼叫 `clear_caches()` 即可開始新的回合：下一個請求之前沒有任何已執行的動作。不會記住回合的策略會以 `std::invalid_argument`（Python 中為 `ValueError`）拒絕非空的 `history`。下方的 Graph 片段一律傳送空的歷史，因此當迴圈執行的動作少於每個回答傳回的數量時，請直接呼叫 `run()`。
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+constexpr int64_t kExecuted = 4;  // actions flown before asking again
+
+policy.clear_caches();  // a new episode
+simaai::neat::genai::ActionRequest request;
+request.instruction = "Fly through the red gate.";
+while (flying) {
+  request.images = {simaai::neat::Tensor::from_cv_mat_view(
+      camera_rgb(), simaai::neat::ImageSpec::PixelFormat::RGB)};
+  request.state = {drone_state()};
+  const simaai::neat::Tensor actions = policy.run(request).actions.front();
+  const float* rows = actions.data_ptr<float>();  // [horizon, action_dim]
+  const int64_t dim = actions.shape[1];
+
+  request.history.clear();
+  for (int64_t i = 0; i < kExecuted; ++i) {
+    fly(rows + i * dim);
+    request.history.push_back(simaai::neat::Tensor::from_vector(
+        std::vector<float>(rows + i * dim, rows + (i + 1) * dim), {1, dim},
+        simaai::neat::TensorMemory::CPU));
+  }
+}
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+EXECUTED = 4  # actions flown before asking again
+
+policy.clear_caches()  # a new episode
+request = neat.genai.ActionRequest()
+request.instruction = "Fly through the red gate."
+while flying:
+    request.images = [camera_rgb()]
+    request.state = [drone_state()]
+    actions = policy.run(request).actions[0].to_numpy()  # [horizon, action_dim]
+
+    for action in actions[:EXECUTED]:
+        fly(action)
+    request.history = [actions[:EXECUTED]]
+```
+
+</CodeTab>
+</CodeTabs>
 
 ## 將 GenAI 整合到圖中
 

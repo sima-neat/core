@@ -340,13 +340,70 @@ actions = policy.run(request).actions[0].to_numpy()  # [horizon, action_dim]
 </CodeTab>
 </CodeTabs>
 
-모델은 이미지를 제자리에서 읽습니다. 컴파일된 카메라 순서대로 `uint8` HWC RGB 텐서를 전달하십시오. `Tensor::from_cv_mat_view(..., RGB)`, NumPy 배열, EV74 메모리의 텐서는 복사되지 않습니다. `ImageList`의 `cv::Mat`은 BGR로 취급되어 RGB로 변환되므로 복사가 발생합니다. 빈 `Tensor`는 선택적 카메라가 없음을 나타냅니다. `run()`이 반환될 때까지 요청의 텐서를 변경하지 마십시오. Python에서 `state`, `tokens`, `noise`는 설정할 때 복사되며, `images`는 사용자의 배열에 대한 참조를 유지합니다.
+모델은 이미지를 제자리에서 읽습니다. 컴파일된 카메라 순서대로 `uint8` HWC RGB 텐서를 전달하십시오. `Tensor::from_cv_mat_view(..., RGB)`, NumPy 배열, EV74 메모리의 텐서는 복사되지 않습니다. `ImageList`의 `cv::Mat`은 BGR로 취급되어 RGB로 변환되므로 복사가 발생합니다. 빈 `Tensor`는 선택적 카메라가 없음을 나타냅니다. `run()`이 반환될 때까지 요청의 텐서를 변경하지 마십시오. Python에서 `state`, `tokens`, `noise`, `history`는 설정할 때 복사되며, `images`는 사용자의 배열에 대한 참조를 유지합니다.
 
 `state`에는 값을 이어 붙였을 때 컴파일된 상태 순서를 따르는 `Float32` 텐서를 전달합니다. `noise`는 선택 사항입니다. `Float32` 텐서 `[horizon, action lanes]`를 전달하면 모델이 샘플링하는 노이즈를 대체하며, 예를 들어 참조 실행을 재현할 때 사용합니다.
 
 LeRobot 같은 프레임워크가 저장된 프로세서로 이미 토큰화와 정규화를 수행하는 경우 `model_coordinates = true`를 설정하십시오. 이때 상태, `tokens`(`Int32` 토큰 ID, 유효한 ID만), 액션은 정규화된 모델 좌표를 사용합니다. `tokens`가 없으면 모델이 `instruction`을 토큰화합니다.
 
 요청이 컴파일된 모델과 맞지 않으면 `run()`은 `std::invalid_argument`(Python에서는 `ValueError`)를 발생시키고, 모델이 유한하지 않은 액션을 생성하면 `std::runtime_error`를 발생시킵니다. `clear_caches()`는 모델이 요청 사이에 유지하는 상태를 삭제합니다.
+
+### 에피소드를 기억하는 정책 {#policies-that-remember-the-episode}
+
+일부 정책은 에피소드를 기억하므로, 각 응답은 요청 전에 실행된 액션에 따라 달라집니다. 이러한 액션을 오래된 것부터 `history`에 전달하십시오. 하나 이상의 `Float32` 텐서 `[steps, action_dim]`이며 목록 순서대로 이어 붙여집니다. 단위는 `run()`이 반환하는 것과 같으므로, 이전 응답에서 실행한 행을 그대로 전달할 수 있습니다.
+
+`history`가 비어 있으면 모델은 이전 응답의 모든 액션이 실행되었다고 가정합니다. 다음 요청 전에 매번 응답 전체를 실행하는 루프에서는 이 가정이 맞습니다. 각 응답의 일부만 실행하면서 기록을 전달하지 않는 애플리케이션은 실행하지 않은 액션을 모델이 기억하게 만듭니다.
+
+새 에피소드를 시작하려면 `clear_caches()`를 호출하십시오. 다음 요청 이전에는 실행된 액션이 없습니다. 에피소드를 기억하지 않는 정책은 비어 있지 않은 `history`를 `std::invalid_argument`(Python에서는 `ValueError`)로 거부합니다. 아래 Graph 프래그먼트는 항상 빈 기록을 보내므로, 루프가 각 응답에서 반환된 것보다 적은 액션을 실행한다면 `run()`을 직접 호출하십시오.
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+constexpr int64_t kExecuted = 4;  // actions flown before asking again
+
+policy.clear_caches();  // a new episode
+simaai::neat::genai::ActionRequest request;
+request.instruction = "Fly through the red gate.";
+while (flying) {
+  request.images = {simaai::neat::Tensor::from_cv_mat_view(
+      camera_rgb(), simaai::neat::ImageSpec::PixelFormat::RGB)};
+  request.state = {drone_state()};
+  const simaai::neat::Tensor actions = policy.run(request).actions.front();
+  const float* rows = actions.data_ptr<float>();  // [horizon, action_dim]
+  const int64_t dim = actions.shape[1];
+
+  request.history.clear();
+  for (int64_t i = 0; i < kExecuted; ++i) {
+    fly(rows + i * dim);
+    request.history.push_back(simaai::neat::Tensor::from_vector(
+        std::vector<float>(rows + i * dim, rows + (i + 1) * dim), {1, dim},
+        simaai::neat::TensorMemory::CPU));
+  }
+}
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+EXECUTED = 4  # actions flown before asking again
+
+policy.clear_caches()  # a new episode
+request = neat.genai.ActionRequest()
+request.instruction = "Fly through the red gate."
+while flying:
+    request.images = [camera_rgb()]
+    request.state = [drone_state()]
+    actions = policy.run(request).actions[0].to_numpy()  # [horizon, action_dim]
+
+    for action in actions[:EXECUTED]:
+        fly(action)
+    request.history = [actions[:EXECUTED]]
+```
+
+</CodeTab>
+</CodeTabs>
 
 ## GenAI를 그래프로 구성하기
 

@@ -141,6 +141,73 @@ void model_run_checks(VisionLanguageActionModel& model) {
   require(engine.clear_count == 1, "clear_caches must reach the engine");
 }
 
+Tensor rows(const std::vector<float>& values, std::int64_t width) {
+  return Tensor::from_vector(values, {static_cast<std::int64_t>(values.size()) / width, width},
+                             TensorMemory::CPU);
+}
+
+Tensor no_rows(std::int64_t width) {
+  Tensor tensor;
+  tensor.dtype = TensorDType::Float32;
+  tensor.shape = {0, width};
+  return tensor;
+}
+
+// Executed actions reach the engine unchanged, in order and with the request's units; a policy
+// without memory refuses them with the engine's own message.
+void history_checks(VisionLanguageActionModel& model) {
+  auto& engine = fake_llima::engine();
+  cv::Mat camera(48, 64, CV_8UC3, cv::Scalar(10, 20, 30));
+  ActionRequest request;
+  request.images = ImageList({rgb_view(camera)});
+  request.state = {floats({0.5F})};
+  request.instruction = "fly to the gate";
+
+  (void)model.run(request);
+  require(engine.seen.history.empty(), "an empty history must reach the engine as empty");
+
+  engine.memory = true;
+  request.model_coordinates = true;
+  const ActionResult previous = model.run(request);
+  request.history = previous.actions; // [horizon, action_dim], as run returned it
+  (void)model.run(request);
+  require(engine.seen.history_data == previous.actions.front().data_ptr<float>(),
+          "one history tensor must be read in place");
+  require(engine.seen.history == std::vector<float>({0, 1, 2, 3, 4, 5}) &&
+              engine.seen.model_coordinates,
+          "history rows or units mismatch");
+
+  // One tensor per executed step is joined oldest first; a tensor of zero steps adds nothing.
+  request.history = {rows({1, 2, 3}, 3), no_rows(3), rows({4, 5, 6}, 3)};
+  (void)model.run(request);
+  require(engine.seen.history == std::vector<float>({1, 2, 3, 4, 5, 6}), "joined history mismatch");
+  request.history = {no_rows(3)};
+  (void)model.run(request);
+  require(engine.seen.history.empty(), "a history of zero steps must be empty");
+
+  request.history = {rows({1, 2, 3}, 3), rows({1, 2, 3, 4}, 4)};
+  require_throws<std::invalid_argument>(
+      [&] { (void)model.run(request); },
+      "ActionRequest::history tensors must have shape [steps, 3]");
+  request.history = {floats({1, 2, 3})};
+  require_throws<std::invalid_argument>([&] { (void)model.run(request); },
+                                        "ActionRequest::history tensors must have shape");
+  request.history = {
+      Tensor::from_vector(std::vector<std::int32_t>{1, 2, 3}, {1, 3}, TensorMemory::CPU)};
+  require_throws<std::invalid_argument>([&] { (void)model.run(request); },
+                                        "ActionRequest::history tensors must have Float32 dtype");
+
+  engine.memory = false;
+  request.history = {rows({1, 2, 3}, 3)};
+  try {
+    (void)model.run(request);
+    throw std::logic_error("a policy without memory must refuse a history");
+  } catch (const std::invalid_argument& e) {
+    require(std::string(e.what()) == fake_llima::kNoMemoryRefusal,
+            "the engine's refusal must reach the caller unchanged");
+  }
+}
+
 // The node emits each output as a one-tensor TensorSet sample.
 const Tensor& only_tensor(const Sample& sample) {
   require(sample.kind == SampleKind::TensorSet && sample.tensors.size() == 1U,
@@ -487,6 +554,7 @@ RUN_TEST("unit_genai_vla_adapter_test", ([] {
            auto model = std::make_shared<VisionLanguageActionModel>(root);
            require(model->model_id() == root.filename().string(), "model_id mismatch");
            model_run_checks(*model);
+           history_checks(*model);
            graph_node_checks(model);
            camera_path_checks(root);
            camera_frame_checks();

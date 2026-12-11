@@ -35,6 +35,8 @@ public:
   /// compiled model and `std::runtime_error` when the model produces non-finite actions.
   ActionResult run(const ActionRequest& request);
   /// Drops state kept between requests, such as uploaded inputs reused for an unchanged request.
+  /// For a policy that remembers the episode it also starts a new episode: the next request has
+  /// nothing executed before it.
   void clear_caches();
 
 private:

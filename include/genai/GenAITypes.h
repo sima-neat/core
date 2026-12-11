@@ -140,6 +140,12 @@ struct ActionRequest {
   TensorList tokens;
   /// Optional Float32 initial noise [horizon, action lanes]; empty lets the model sample it.
   TensorList noise;
+  /// Actions executed since the previous `run`, oldest first: one or more Float32 tensors
+  /// [steps, action_dim], concatenated in list order, in the units `run` returns, so a slice of the
+  /// previous `ActionResult::actions` is valid as it is.
+  /// Empty: the model assumes every action of its previous answer was executed.
+  /// Only for a policy that remembers the episode; other policies refuse a non-empty history.
+  TensorList history;
   /// State, tokens and actions are already normalized, as LeRobot's saved processors produce.
   bool model_coordinates = false;
 };

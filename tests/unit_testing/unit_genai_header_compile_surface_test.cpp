@@ -19,10 +19,12 @@ void check_vision_language_action_surface() {
   static_assert(std::is_move_constructible_v<VisionLanguageActionModel>);
   static_assert(!std::is_copy_constructible_v<VisionLanguageActionModel>);
   static_assert(std::is_same_v<decltype(ActionRequest::state), simaai::neat::TensorList>);
+  static_assert(std::is_same_v<decltype(ActionRequest::history), simaai::neat::TensorList>);
   static_assert(std::is_same_v<decltype(ActionResult::actions), simaai::neat::TensorList>);
   const ActionRequest request;
-  require(!request.model_coordinates && request.images.empty() && request.noise.empty(),
-          "ActionRequest should default to raw robot coordinates and engine noise");
+  require(!request.model_coordinates && request.images.empty() && request.noise.empty() &&
+              request.history.empty(),
+          "ActionRequest should default to raw robot coordinates, engine noise and no history");
   try {
     (void)graphs::VisionLanguageAction(nullptr);
   } catch (const std::invalid_argument&) {

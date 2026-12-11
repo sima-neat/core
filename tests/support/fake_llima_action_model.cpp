@@ -2,6 +2,8 @@
 
 #include <sima_lmm/MlaModel.hpp>
 
+#include <stdexcept>
+
 namespace fake_llima {
 
 Engine& engine() {
@@ -37,9 +39,13 @@ ActionResult ActionModel::run(const ActionRequest& request) {
   seen.instruction = std::string(request.instruction);
   seen.tokens.assign(request.tokens.begin(), request.tokens.end());
   seen.noise.assign(request.noise.begin(), request.noise.end());
+  seen.history_data = request.history.data();
+  seen.history.assign(request.history.begin(), request.history.end());
   seen.model_coordinates = request.model_coordinates;
   seen.prepared.assign(request.prepared.begin(), request.prepared.end());
   engine.seen = std::move(seen);
+  if (!engine.memory && !request.history.empty())
+    throw std::invalid_argument(fake_llima::kNoMemoryRefusal);
   if (engine.non_finite)
     throw NonFiniteActionError(*engine.non_finite);
 
@@ -59,6 +65,7 @@ void ActionModel::clear_caches() {
 const ActionModelInfo& ActionModel::get_info() const {
   static ActionModelInfo info;
   info.camera_inputs = fake_llima::engine().camera_inputs;
+  info.action_dim = fake_llima::engine().action_dim;
   return info;
 }
 

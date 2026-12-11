@@ -2504,6 +2504,13 @@ NB_MODULE(_pyneat_core, m) {
             request.noise = tensor_batch_from_python_input(noise, true, std::nullopt, std::nullopt,
                                                            std::nullopt, TensorMemory::CPU);
           })
+      .def_prop_rw(
+          "history",
+          [](const simaai::neat::genai::ActionRequest& request) { return request.history; },
+          [](simaai::neat::genai::ActionRequest& request, const nb::object& history) {
+            request.history = tensor_batch_from_python_input(
+                history, true, std::nullopt, std::nullopt, std::nullopt, TensorMemory::CPU);
+          })
       .def_rw("model_coordinates", &simaai::neat::genai::ActionRequest::model_coordinates);
 
   nb::class_<simaai::neat::genai::ActionResult>(m, "ActionResult")

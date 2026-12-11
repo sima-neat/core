@@ -1278,6 +1278,8 @@ def test_genai_action_request_reads_images_in_place_and_copies_small_inputs():
   request.state = [state]
   request.tokens = [np.array([2, 0, 7], dtype=np.int64)]
   request.noise = [np.ones((2, 3), dtype=np.float32)]
+  executed = np.arange(6, dtype=np.float32).reshape(2, 3)
+  request.history = [executed]
   request.instruction = "pick up the cube"
   request.model_coordinates = True
 
@@ -1288,6 +1290,15 @@ def test_genai_action_request_reads_images_in_place_and_copies_small_inputs():
   tokens = request.tokens[0].to_numpy()
   assert tokens.dtype == np.int32 and tokens.tolist() == [2, 0, 7]
   assert request.noise[0].to_numpy().shape == (2, 3)
+  executed[0, 0] = 9.0
+  history = request.history
+  assert len(history) == 1
+  np.testing.assert_array_equal(history[0].to_numpy(), np.arange(6, dtype=np.float32).reshape(2, 3),
+                                err_msg="history must be copied")
+  request.history = [executed[:1], executed[1:]]
+  assert [t.to_numpy().shape for t in request.history] == [(1, 3), (1, 3)]
+  request.history = []
+  assert not request.history
   assert request.instruction == "pick up the cube"
   with pytest.raises(ValueError, match="outside"):
     request.tokens = [np.array([-1], dtype=np.int64)]
