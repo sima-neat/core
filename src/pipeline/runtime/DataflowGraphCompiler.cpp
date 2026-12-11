@@ -559,6 +559,10 @@ Qualification qualify(const DataflowGraphView& view) {
           }
           if (!taps.empty() && others.size() == 1U) {
             for (const std::size_t output : taps) {
+              if (realtime_at(vertex, output) != kNoEdge) {
+                decline("node " + text(output), kMergeFact);
+                return q;
+              }
               chain.unit_outputs.push_back(output);
               ++fed[output];
             }
@@ -569,8 +573,13 @@ Qualification qualify(const DataflowGraphView& view) {
             !next_all.empty() && std::all_of(next_all.begin(), next_all.end(),
                                              [&](std::size_t v) { return kind[v] == Kind::Out; });
         if (to_outputs && at == At::Depacketized && steps <= n) {
-          // The chain ends encoded: its Outputs take the access units.
+          // The chain ends encoded: its Outputs take the access units (never through a merge's
+          // link, which joins decoded frames).
           for (const std::size_t output : next_all) {
+            if (realtime_at(vertex, output) != kNoEdge) {
+              decline("node " + text(output), kMergeFact);
+              return q;
+            }
             chain.outputs.push_back(output);
             ++fed[output];
           }
