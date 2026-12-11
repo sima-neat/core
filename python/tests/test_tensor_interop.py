@@ -80,9 +80,19 @@ def test_tensor_from_dlpack_generic():
     ((1, 7), pn.TensorLayout.HW),
 ])
 def test_tensor_import_infers_layout(factory, shape, layout):
-  tensor = factory(np.zeros(shape, dtype=np.float32), copy=True, memory=pn.TensorMemory.CPU)
+  arr = np.arange(np.prod(shape), dtype=np.float32).reshape(shape)
+  tensor = factory(arr, copy=True, memory=pn.TensorMemory.CPU)
   assert tensor.layout == layout
   assert tuple(tensor.shape) == shape
+  np.testing.assert_array_equal(tensor.to_numpy(copy=True), arr)
+
+
+@pytest.mark.parametrize("factory", [pn.Tensor.from_numpy, pn.Tensor.from_dlpack])
+def test_tensor_import_preserves_explicit_single_channel_chw(factory):
+  arr = np.arange(48, dtype=np.float32).reshape(1, 6, 8)
+  tensor = factory(arr, copy=True, layout=pn.TensorLayout.CHW, memory=pn.TensorMemory.CPU)
+  assert tensor.layout == pn.TensorLayout.CHW
+  np.testing.assert_array_equal(tensor.to_numpy(copy=True), arr)
 
 
 @pytest.mark.parametrize("factory", [pn.Tensor.from_numpy, pn.Tensor.from_dlpack])

@@ -44,6 +44,8 @@ Neat 使用兩種公開類型來處理執行階段資料：
 
 當來源緩衝區可能在 Neat 完成讀取之前消失時，請使用 `copy=True`。只有在您的應用程式擁有生命週期時，才使用 `copy=False`。沒有神秘的緩衝區。
 
+若未為 `[1, H, W]` 陣列指定 `layout` 或 `image_format`，PyNeat 會將配置保留為 `TensorLayout.Unknown`。若第一個軸代表單一通道，請在建立張量時傳入 `layout=pyneat.TensorLayout.CHW`。
+
 <CodeTabs>
 <CodeTab label="NumPy" lang="python">
 

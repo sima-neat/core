@@ -44,6 +44,8 @@ Python では、モデルまたはグラフの入力を常にリストまたは�
 
 Neat が読み込みを完了する前に、ソースバッファーが破棄される可能性がある場合は、`copy=True` を使用します。アプリケーションがライフサイクルを所有している場合にのみ、`copy=False` を使用します。不明なバッファーは使用しないでください。
 
+`[1, H, W]` の配列で `layout` も `image_format` も指定しない場合、PyNeat はレイアウトを `TensorLayout.Unknown` のままにします。先頭の軸が 1 チャンネルを表す場合は、テンソルの作成時に `layout=pyneat.TensorLayout.CHW` を指定してください。
+
 <CodeTabs>
 <CodeTab label="NumPy" lang="python">
 
