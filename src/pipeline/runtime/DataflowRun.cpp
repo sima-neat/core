@@ -1281,10 +1281,9 @@ private:
         out.format = "NV12";
         out.caps_string = dataflow_camera_caps(camera);
         out.tensors = std::move(tensors);
-        dataflow_device::pulled_camera_frame(camera.frame, owned, message,
-                                             out.tensors.emplace_back());
-        Stamp stamp;
-        codec::core_stamp(message.stamp(), streams_, stamp);
+        Tensor& frame = out.tensors.emplace_back();
+        camera_frame(camera, owned, message, frame);
+        const Stamp& stamp = frame.stamp();
         pipeline_internal::apply_pulled_stamp(stamp, out);
         out.stream_label = stamp.stream_name;
         out.segment_name = stamp.stream_name;
@@ -1301,16 +1300,20 @@ private:
       dataflow_device::pulled_tensors(camera.binding, streams_, owned, std::move(message), *list,
                                       dataflow_camera_frame_duration(camera));
     } else {
-      auto envelope = std::make_shared<TensorEnvelope>();
-      codec::core_stamp(message.stamp(), streams_, envelope->stamp);
-      codec::core_media(row, envelope->media, dataflow_camera_frame_duration(camera));
       list->clear();
-      Tensor& frame = list->emplace_back();
-      dataflow_device::pulled_camera_frame(camera.frame, owned, message, frame);
-      frame.envelope = std::move(envelope);
+      camera_frame(camera, owned, message, list->emplace_back());
     }
     count_pulled(taken);
     return PullStatus::Ok;
+  }
+
+  // A camera frame without a Model route as the Tensor a pull gives, in a Sample or a TensorList
+  // alike: its planes and its envelope (the stamp and the media row, Tensor::metadata()).
+  void camera_frame(const DataflowCameraRun& camera, bool owned, const df::Message& message,
+                    Tensor& out) const {
+    dataflow_device::pulled_camera_frame(camera.frame, owned, message, out);
+    out.envelope = codec::pulled_envelope(message.stamp(), message.media(), streams_,
+                                          dataflow_camera_frame_duration(camera));
   }
 
   std::vector<std::unique_ptr<DataflowCameraRun>> cameras_; ///< one per component (one Session)

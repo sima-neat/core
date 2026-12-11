@@ -118,6 +118,37 @@ void dataflow_media_rows() {
     core_media(nullptr, m, kFrame);
     require(!m.has_value(), "no row: no media");
   }
+  { // The envelope a pull gives a camera frame, in a Sample's tensor as in a TensorList
+    // (pulled_envelope): the stamp and the media row; the Sample's own fields follow that stamp.
+    // A message without a media row gives no media.
+    namespace df = ::simaai::dataflow;
+    using simaai::neat::runtime::dataflow_codec::pulled_envelope;
+    pipeline_internal::StreamNames streams("cam");
+    df::Stamp at;
+    at.stream = df::StreamId{streams.intern("cam")};
+    at.seq = 7;
+    at.frame_id = 6;
+    at.source_time = df::TimePoint{1'000'000'000, df::ClockId::Monotonic};
+    df::MediaRow row;
+    row.pts = 240'000'000;
+    row.codec = df::MediaRow::Codec::H265;
+    row.flags = df::MediaRow::kAfterLoss;
+    row.lost = 3;
+    Tensor frame = cpu_tensor();
+    frame.envelope = pulled_envelope(at, &row, streams, 40'000'000);
+    const TensorMetadata md = frame.metadata();
+    require(md.stamp.stream_name == "cam" && md.stamp.seq == 7 && md.stamp.frame_id == 6 &&
+                md.stamp.source_time.ns == 1'000'000'000,
+            "camera frame: the stamp");
+    require(md.media && md.media->pts_ns == 240'000'000 && md.media->duration_ns == 40'000'000 &&
+                md.media->after_loss && md.media->lost == 3 &&
+                md.media->codec == EncodedSpec::Codec::H265,
+            "camera frame: the media row");
+    Sample sample;
+    pipeline_internal::apply_pulled_stamp(frame.stamp(), sample);
+    require(sample.stream_id == "cam" && sample.frame_id == 6, "camera frame: the Sample's fields");
+    require(!pulled_envelope(at, nullptr, streams)->media.has_value(), "no media row: no media");
+  }
 #endif
 }
 

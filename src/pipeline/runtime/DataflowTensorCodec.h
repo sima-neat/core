@@ -145,6 +145,19 @@ static inline void core_media(const df::MediaRow* row, std::optional<TensorMetad
   m.decode_ns = row->decode_us >= 0 ? std::int64_t{row->decode_us} * 1000 : -1;
 }
 
+// The envelope of a pulled message (Tensor::metadata()): its stamp, and its media facts when its
+// port carries a media row (`row`; none, no media). `frame_duration_ns` and `id_in_user` as for
+// core_media and core_stamp.
+static inline std::shared_ptr<const TensorEnvelope>
+pulled_envelope(const df::Stamp& stamp, const df::MediaRow* row,
+                const pipeline_internal::StreamNames& streams, std::int64_t frame_duration_ns = -1,
+                bool id_in_user = false) {
+  auto envelope = std::make_shared<TensorEnvelope>();
+  core_stamp(stamp, streams, envelope->stamp, id_in_user);
+  core_media(row, envelope->media, frame_duration_ns);
+  return envelope;
+}
+
 // A CPU tensor's bytes for the copy into a slot, through its storage's own map, with its
 // byte_offset applied: no allocation for CPU storage. Tensor::map (map_tensor_storage_raw) also
 // wraps the storage and the mapping's guard in one keepalive, so that a Mapping may outlive the
