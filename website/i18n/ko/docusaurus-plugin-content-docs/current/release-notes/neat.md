@@ -19,6 +19,10 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 
 - 텐서 출력을 DSP에서 접근할 수 있는 메모리(Modalix에서는 CMA)에 할당하려면 `OutputOptions::placement`를 `OutputPlacement::DSP`로 설정하세요. `Model::RouteOptions::output`으로 버퍼링, 프레임 삭제, 클록 동기화도 설정할 수 있습니다.
 
+### 소스 프레임 ID {#v070-source-frame-ids}
+
+- 이제 디코더 및 카메라 파이프라인에서 `Model`을 거쳐도 소스의 `Sample::frame_id`가 유지됩니다. ID는 `Run`마다 다시 시작하며 소스 간에 중복될 수 있습니다. 출력 이름으로 소스를 구분하세요. 멀티플렉서에서는 소스마다 서로 다른 `GraphLinkOptions::stream_id`를 할당하고 `stream_id`와 `frame_id`를 함께 사용하세요. 각 소스가 독립적으로 0부터 번호를 매기면 `CombinePolicy::ByFrame`은 캡처 시간과 관계없이 같은 순서의 프레임을 짝짓습니다. 사용 가능한 소스 ID가 없으면 메타데이터 프로브가 프로세스 전체에서 공유하는 카운터로 ID를 할당합니다.
+
 ### USB 카메라 {#v070-usb-cameras}
 
 - `UsbCameraInput`이 압축되지 않은 YUYV 모드를 캡처합니다. `UsbCameraInputOptions::format`을 `UsbCameraFormat::YUYV`로 설정하면 `usb_camera_info()`가 정확한 모드를 확인하고 카메라의 색 행렬, 범위, 색도 정보를 반환합니다. 프레임으로 모델을 실행하려면 이를 `PreprocOptions::input_color`에, H.264용 NV12로 변환하려면 `ColorConvertOptions::input_colorimetry`에 전달하세요. `SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect`는 인코더 앞의 CPU 변환을 거부합니다. 기본값은 계속 MJPEG입니다. [USB 카메라 사용하기](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)를 참조하세요.

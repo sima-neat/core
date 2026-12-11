@@ -19,6 +19,10 @@ SiMa.ai Neat Library 的版本資訊。
 
 - 將 `OutputOptions::placement` 設為 `OutputPlacement::DSP`，即可在 DSP 可存取的記憶體（Modalix 上為 CMA）配置輸出張量。`Model::RouteOptions::output` 也可設定緩衝、丟棄與時脈同步。
 
+### 來源影格 ID {#v070-source-frame-ids}
+
+- 解碼器和相機管線現在會在通過 `Model` 後保留來源的 `Sample::frame_id`。每次 `Run` 都會重新編號，不同來源的 ID 可能重複。請使用輸出名稱區分來源。使用多工器時，請為每個來源指定不同的 `GraphLinkOptions::stream_id`，並搭配使用 `stream_id` 和 `frame_id`。如果各個獨立來源都從零開始編號，`CombinePolicy::ByFrame` 會依照影格順序配對，不考慮擷取時間。如果沒有可用的來源 ID，中繼資料探針會使用整個程序共用的計數器來指派 ID。
+
 ### USB 攝影機 {#v070-usb-cameras}
 
 - `UsbCameraInput` 可擷取未壓縮的 YUYV 模式。將 `UsbCameraInputOptions::format` 設為 `UsbCameraFormat::YUYV`；`usb_camera_info()` 會檢查確切的模式，並傳回攝影機的色彩矩陣、範圍和色度資訊。將它們傳給 `PreprocOptions::input_color` 以對影格執行模型，並傳給 `ColorConvertOptions::input_colorimetry` 以轉換為 H.264 所需的 NV12。`SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` 會拒絕編碼器前的任何 CPU 轉換。預設格式仍為 MJPEG。請參閱[使用 USB 攝影機](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)。

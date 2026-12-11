@@ -80,8 +80,6 @@ render_fused_realtime_pipeline_for_test(const runtime::FusedRealtimeIngress& ing
                                         const GraphOptions& options);
 GstBuffer* make_fused_terminal_probe_buffer_writable_for_test(GstPadProbeInfo* info);
 bool source_sima_meta_probe_required_for_test(const Node& node);
-// Takes ownership of `buffer`; returns the buffer the probe leaves in its data slot.
-GstBuffer* run_source_sima_meta_probe_for_test(GstBuffer* buffer, const std::string& buffer_name);
 
 Sample make_fused_encoded_output_sample_for_test(GstBuffer* buffer, GstCaps* caps,
                                                  const std::string& stream_id,

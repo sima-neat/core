@@ -19,6 +19,10 @@ SiMa.ai Neat Library のリリースノート。
 
 - テンソル出力を DSP からアクセスできるメモリ（Modalix では CMA）に割り当てるには、`OutputOptions::placement` を `OutputPlacement::DSP` に設定します。`Model::RouteOptions::output` では、バッファリング、ドロップ、クロック同期も設定できます。
 
+### ソースのフレーム ID {#v070-source-frame-ids}
+
+- デコーダーとカメラのパイプラインでは、`Model` を通過した後もソースの `Sample::frame_id` が保持されます。ID は `Run` ごとに振り直され、ソース間で重複することがあります。出力名でソースを区別してください。多重化する場合はソースごとに異なる `GraphLinkOptions::stream_id` を割り当て、`stream_id` と `frame_id` を組み合わせて使用してください。独立したソースがそれぞれ 0 から連番を付ける場合、`CombinePolicy::ByFrame` は撮影時刻に関係なく同じ順番のフレームを組み合わせます。有効なソース ID がない場合、メタデータプローブはプロセス全体で共有するカウンターから ID を割り当てます。
+
 ### USB カメラ {#v070-usb-cameras}
 
 - `UsbCameraInput` で非圧縮の YUYV モードをキャプチャできるようになりました。`UsbCameraInputOptions::format` を `UsbCameraFormat::YUYV` に設定すると、`usb_camera_info()` が正確なモードを確認し、カメラの色行列、レンジ、カラリメトリを返します。フレームでモデルを実行するにはそれらを `PreprocOptions::input_color` に、H.264 用に NV12 へ変換するには `ColorConvertOptions::input_colorimetry` に渡します。`SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` を指定すると、エンコーダーの前段での CPU 変換を拒否します。既定値は引き続き MJPEG です。[USBカメラを使う](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv) を参照してください。

@@ -5,7 +5,7 @@
 #include "gst/GstInit.h"
 #include "gst/GstLatestByStreamMux.h"
 #include "pipeline/GraphOptions.h"
-#include "pipeline/graph/internal/GraphTestHooks.h"
+#include "pipeline/graph/internal/GraphBuildInternal.h"
 #include "pipeline/internal/InputStreamUtil.h"
 #include "pipeline/internal/RealtimeFrameCredit.h"
 #include "pipeline/internal/TensorUtil.h"
@@ -18,6 +18,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -51,8 +52,16 @@ GstStructure* add_sima_meta(GstBuffer* buffer) {
 }
 
 void run_probe(BufferPtr& buffer, const char* stage) {
-  buffer.reset(
-      simaai::neat::session_test::run_source_sima_meta_probe_for_test(buffer.release(), stage));
+  simaai::neat::graph_build_internal::SourceSimaMetaProbeCtx ctx;
+  ctx.element_name = stage;
+  ctx.buffer_name = stage;
+  GstPadProbeInfo info{};
+  info.type = GST_PAD_PROBE_TYPE_BUFFER;
+  info.data = buffer.release();
+  const auto result =
+      simaai::neat::graph_build_internal::source_sima_meta_probe_cb(nullptr, &info, &ctx);
+  buffer.reset(GST_PAD_PROBE_INFO_BUFFER(&info));
+  require(result == GST_PAD_PROBE_OK, "source metadata probe rejected a buffer");
   require(bool(buffer), std::string("probe dropped the buffer at ") + stage);
   require(GST_MINI_OBJECT_REFCOUNT_VALUE(buffer.get()) == 1,
           std::string("probe left extra buffer references at ") + stage);
@@ -107,6 +116,11 @@ void check_independent_source_credits() {
   credits::release_realtime_frame_credits_for_sample(second, "graph-sink-pull");
   require(a->gate->inflight() == 1 && b->gate->inflight() == 0,
           "pulling one source released another source's frame credit");
+  require(credits::retain_realtime_frame_credits(credits::realtime_frame_credits_for_sample(first),
+                                                 1, "graph-fan-out"),
+          "could not retain the second branch's credit");
+  credits::release_realtime_frame_credits_for_sample(first, "graph-sink-pull");
+  require(a->gate->inflight() == 1, "first branch released the last branch's credit");
   credits::release_realtime_frame_credits_for_sample(first, "graph-sink-pull");
   require(a->gate->inflight() == 0, "first source retained its frame credit");
 }
@@ -125,115 +139,122 @@ BufferPtr run_stream_mux(GstElement* src, GstElement* sink, BufferPtr frame) {
 
 } // namespace
 
-RUN_TEST("unit_source_meta_probe_frame_id_test", ([] {
-           simaai::neat::gst_init_once();
-           require(simaai::gst::tensor_buffer_register_meta(),
-                   "TensorBuffer metadata registration failed");
-           check_independent_source_credits();
+RUN_TEST(
+    "unit_source_meta_probe_frame_id_test", ([] {
+      simaai::neat::gst_init_once();
+      require(simaai::gst::tensor_buffer_register_meta(),
+              "TensorBuffer metadata registration failed");
+      check_independent_source_credits();
 
-           // Frames without a usable ID, bare or with an invalid source frame ID, take one new
-           // ID at the first probed stage and keep it at the second.
-           std::int64_t previous = -1;
-           for (int i = 0; i < kFrames; ++i) {
-             BufferPtr frame = make_frame(i);
-             const bool stage_stamped = i % 2 == 1;
-             if (stage_stamped) {
-               gst_structure_set(add_sima_meta(frame.get()), "frame-id", G_TYPE_INT64, kStageId,
-                                 "sample-frame-id-valid", G_TYPE_BOOLEAN, FALSE, "sample-frame-id",
-                                 G_TYPE_INT64, gint64(0), nullptr);
-             }
-             run_probe(frame, "preproc");
-             const FrameIds first = read_ids(frame.get());
-             require(first.source >= 0 && first.sample == first.source &&
-                         first.stage == (stage_stamped ? kStageId : first.source),
-                     "first probed stage did not assign one frame id");
-             require(previous < 0 || first.source == previous + 1,
-                     "a source frame consumed more than one frame id");
-             previous = first.source;
-             run_probe(frame, "mla");
-             const FrameIds second = read_ids(frame.get());
-             require(second.stage == first.stage && second.source == first.source &&
-                         second.sample == first.sample,
-                     "second probed stage assigned another frame id");
-           }
+      // Frames without a usable ID, bare or with an invalid source frame ID, take one new
+      // ID at the first probed stage and keep it at the second.
+      std::int64_t previous = -1;
+      struct Stamp {
+        std::optional<gint64> stage;
+        std::optional<bool> valid;
+        std::optional<gint64> source;
+      };
+      const Stamp invalid[] = {
+          {}, {kStageId, false, 0}, {-1, {}, {}}, {kStageId, true, -1}, {kStageId, true, {}}, {}};
+      for (const auto& stamp : invalid) {
+        BufferPtr frame = make_frame(0);
+        if (stamp.stage) {
+          auto* meta = add_sima_meta(frame.get());
+          gst_structure_set(meta, "frame-id", G_TYPE_INT64, *stamp.stage, nullptr);
+          if (stamp.valid)
+            gst_structure_set(meta, "sample-frame-id-valid", G_TYPE_BOOLEAN, *stamp.valid, nullptr);
+          if (stamp.source)
+            gst_structure_set(meta, "sample-frame-id", G_TYPE_INT64, *stamp.source, nullptr);
+        }
+        run_probe(frame, "preproc");
+        const FrameIds first = read_ids(frame.get());
+        require(first.source >= 0 && first.sample == first.source &&
+                    first.stage == stamp.stage.value_or(first.source),
+                "first probed stage did not assign one frame id");
+        require(previous < 0 || first.source == previous + 1,
+                "a source frame consumed more than one frame id");
+        previous = first.source;
+        run_probe(frame, "mla");
+        const FrameIds second = read_ids(frame.get());
+        require(second.stage == first.stage && second.source == first.source &&
+                    second.sample == first.sample,
+                "second probed stage assigned another frame id");
+      }
 
-           // A decoder stamps frame-id and no source frame ID; two probed stages follow it.
-           for (int i = 0; i < kFrames; ++i) {
-             BufferPtr frame = make_frame(i);
-             gst_structure_set(add_sima_meta(frame.get()), "frame-id", G_TYPE_INT64,
-                               kDecoderFirstId + i, "timestamp", G_TYPE_UINT64,
-                               GST_BUFFER_PTS(frame.get()), nullptr);
-             for (const char* stage : {"preproc", "mla"}) {
-               run_probe(frame, stage);
-               const FrameIds ids = read_ids(frame.get());
-               require(ids.stage == kDecoderFirstId + i && ids.source == kDecoderFirstId + i &&
-                           ids.sample == kDecoderFirstId + i,
-                       std::string("decoded frame id changed after ") + stage);
-             }
-             simaai::neat::Sample sample;
-             simaai::neat::restore_sample_timing_from_gst_buffer(frame.get(), &sample);
-             require(sample.pts_ns == static_cast<std::int64_t>(i * kFrameDuration),
-                     "probe changed the frame timestamp");
-           }
+      // A decoder stamps frame-id and no source frame ID; two probed stages follow it.
+      for (int i = 0; i < kFrames; ++i) {
+        BufferPtr frame = make_frame(i);
+        gst_structure_set(add_sima_meta(frame.get()), "frame-id", G_TYPE_INT64, kDecoderFirstId + i,
+                          "timestamp", G_TYPE_UINT64, GST_BUFFER_PTS(frame.get()), nullptr);
+        for (const char* stage : {"preproc", "mla"}) {
+          run_probe(frame, stage);
+          const FrameIds ids = read_ids(frame.get());
+          require(ids.stage == kDecoderFirstId + i && ids.source == kDecoderFirstId + i &&
+                      ids.sample == kDecoderFirstId + i,
+                  std::string("decoded frame id changed after ") + stage);
+        }
+        simaai::neat::Sample sample;
+        simaai::neat::restore_sample_timing_from_gst_buffer(frame.get(), &sample);
+        require(sample.pts_ns == static_cast<std::int64_t>(i * kFrameDuration),
+                "probe changed the frame timestamp");
+      }
 
-           // A valid source frame ID wins over a different stage frame-id, as at the output.
-           for (int i = 0; i < kFrames; ++i) {
-             BufferPtr frame = make_frame(i);
-             gst_structure_set(add_sima_meta(frame.get()), "frame-id", G_TYPE_INT64, kStageId,
-                               "sample-frame-id-valid", G_TYPE_BOOLEAN, TRUE, "sample-frame-id",
-                               G_TYPE_INT64, kSourceFirstId + i, nullptr);
-             run_probe(frame, "preproc");
-             const FrameIds ids = read_ids(frame.get());
-             require(ids.stage == kStageId && ids.source == kSourceFirstId + i &&
-                         ids.sample == kSourceFirstId + i,
-                     "source frame id was replaced");
-           }
+      // A valid source frame ID wins over a different stage frame-id, as at the output.
+      for (int i = 0; i < kFrames; ++i) {
+        BufferPtr frame = make_frame(i);
+        gst_structure_set(add_sima_meta(frame.get()), "frame-id", G_TYPE_INT64, kStageId,
+                          "sample-frame-id-valid", G_TYPE_BOOLEAN, TRUE, "sample-frame-id",
+                          G_TYPE_INT64, kSourceFirstId + i, nullptr);
+        run_probe(frame, "preproc");
+        const FrameIds ids = read_ids(frame.get());
+        require(ids.stage == kStageId && ids.source == kSourceFirstId + i &&
+                    ids.sample == kSourceFirstId + i,
+                "source frame id was replaced");
+      }
 
-           // Fused realtime ingress: the decoder timing probe writes timing without a frame ID,
-           // which marks the source frame ID invalid, and the stream mux then sets it from the
-           // decoder's frame-id.
-           require(simaai::neat::register_latest_by_stream_mux(), "stream mux registration failed");
-           GstElement* mux_pipeline = gst_pipeline_new("frame-id-stream-mux");
-           GstElement* mux_src = gst_element_factory_make("appsrc", nullptr);
-           GstElement* mux = gst_element_factory_make("neatlatestbystreammux", nullptr);
-           GstElement* mux_sink = gst_element_factory_make("appsink", nullptr);
-           require(mux_pipeline && mux_src && mux && mux_sink,
-                   "failed to create the stream mux pipeline");
-           GstCaps* caps =
-               gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING, "GRAY8", "width",
-                                   G_TYPE_INT, 2, "height", G_TYPE_INT, 2, nullptr);
-           g_object_set(mux_src, "format", GST_FORMAT_TIME, "caps", caps, nullptr);
-           gst_caps_unref(caps);
-           g_object_set(mux_sink, "sync", FALSE, "enable-last-sample", FALSE, nullptr);
-           gst_bin_add_many(GST_BIN(mux_pipeline), mux_src, mux, mux_sink, nullptr);
-           GstPad* mux_pad = gst_element_request_pad_simple(mux, "sink_0");
-           GstPad* src_pad = gst_element_get_static_pad(mux_src, "src");
-           require(mux_pad && src_pad && gst_pad_link(src_pad, mux_pad) == GST_PAD_LINK_OK &&
-                       gst_element_link(mux, mux_sink) == TRUE,
-                   "failed to link the stream mux pipeline");
-           gst_object_unref(src_pad);
-           gst_object_unref(mux_pad);
-           require(gst_element_set_state(mux_pipeline, GST_STATE_PLAYING) !=
-                       GST_STATE_CHANGE_FAILURE,
-                   "stream mux pipeline did not start");
-           for (int i = 0; i < kFrames; ++i) {
-             BufferPtr frame = make_frame(i);
-             gst_structure_set(add_sima_meta(frame.get()), "frame-id", G_TYPE_INT64,
-                               kDecoderFirstId + i, nullptr);
-             simaai::neat::SampleTimingOverrides timing;
-             timing.pts_ns = GST_BUFFER_PTS(frame.get());
-             require(simaai::neat::write_sample_timing_to_gst_buffer(frame.get(), timing) &&
-                         read_ids(frame.get()).sample == -1,
-                     "decoder timing did not mark the source frame id invalid");
-             frame = run_stream_mux(mux_src, mux_sink, std::move(frame));
-             for (const char* stage : {"preproc", "mla"}) {
-               run_probe(frame, stage);
-               const FrameIds ids = read_ids(frame.get());
-               require(ids.stage == kDecoderFirstId + i && ids.source == kDecoderFirstId + i &&
-                           ids.sample == kDecoderFirstId + i,
-                       std::string("fused decoded frame id changed after ") + stage);
-             }
-           }
-           gst_element_set_state(mux_pipeline, GST_STATE_NULL);
-           gst_object_unref(mux_pipeline);
-         }));
+      // Fused realtime ingress: the decoder timing probe writes timing without a frame ID,
+      // which marks the source frame ID invalid, and the stream mux then sets it from the
+      // decoder's frame-id.
+      require(simaai::neat::register_latest_by_stream_mux(), "stream mux registration failed");
+      GstElement* mux_pipeline = gst_pipeline_new("frame-id-stream-mux");
+      GstElement* mux_src = gst_element_factory_make("appsrc", nullptr);
+      GstElement* mux = gst_element_factory_make("neatlatestbystreammux", nullptr);
+      GstElement* mux_sink = gst_element_factory_make("appsink", nullptr);
+      require(mux_pipeline && mux_src && mux && mux_sink,
+              "failed to create the stream mux pipeline");
+      GstCaps* caps = gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING, "GRAY8", "width",
+                                          G_TYPE_INT, 2, "height", G_TYPE_INT, 2, nullptr);
+      g_object_set(mux_src, "format", GST_FORMAT_TIME, "caps", caps, nullptr);
+      gst_caps_unref(caps);
+      g_object_set(mux_sink, "sync", FALSE, "enable-last-sample", FALSE, nullptr);
+      gst_bin_add_many(GST_BIN(mux_pipeline), mux_src, mux, mux_sink, nullptr);
+      GstPad* mux_pad = gst_element_request_pad_simple(mux, "sink_0");
+      GstPad* src_pad = gst_element_get_static_pad(mux_src, "src");
+      require(mux_pad && src_pad && gst_pad_link(src_pad, mux_pad) == GST_PAD_LINK_OK &&
+                  gst_element_link(mux, mux_sink) == TRUE,
+              "failed to link the stream mux pipeline");
+      gst_object_unref(src_pad);
+      gst_object_unref(mux_pad);
+      require(gst_element_set_state(mux_pipeline, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
+              "stream mux pipeline did not start");
+      for (int i = 0; i < kFrames; ++i) {
+        BufferPtr frame = make_frame(i);
+        gst_structure_set(add_sima_meta(frame.get()), "frame-id", G_TYPE_INT64, kDecoderFirstId + i,
+                          nullptr);
+        simaai::neat::SampleTimingOverrides timing;
+        timing.pts_ns = GST_BUFFER_PTS(frame.get());
+        require(simaai::neat::write_sample_timing_to_gst_buffer(frame.get(), timing) &&
+                    read_ids(frame.get()).sample == -1,
+                "decoder timing did not mark the source frame id invalid");
+        frame = run_stream_mux(mux_src, mux_sink, std::move(frame));
+        for (const char* stage : {"preproc", "mla"}) {
+          run_probe(frame, stage);
+          const FrameIds ids = read_ids(frame.get());
+          require(ids.stage == kDecoderFirstId + i && ids.source == kDecoderFirstId + i &&
+                      ids.sample == kDecoderFirstId + i,
+                  std::string("fused decoded frame id changed after ") + stage);
+        }
+      }
+      gst_element_set_state(mux_pipeline, GST_STATE_NULL);
+      gst_object_unref(mux_pipeline);
+    }));
