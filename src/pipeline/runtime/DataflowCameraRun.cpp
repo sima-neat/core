@@ -80,8 +80,9 @@ df::PortSpec units_spec(const media::StreamDescription& d) {
 
 // An Output's link from the source's units: Block, as deep as the Output's.
 df::LinkPolicy units_link(const DataflowRunConfig& config, std::size_t output) {
-  return df::LinkPolicy{
-      .depth = config.outputs[output].link_depth, .overflow = df::Overflow::Block, .stale_after = {}};
+  return df::LinkPolicy{.depth = config.outputs[output].link_depth,
+                        .overflow = df::Overflow::Block,
+                        .stale_after = {}};
 }
 
 std::unique_ptr<DataflowCameraRun> start_encoded(const DataflowRunConfig& config,
@@ -565,7 +566,6 @@ const char* dataflow_encoded_tag(EncodedSpec::Codec codec) noexcept {
     return "";
   }
 }
-
 
 std::int64_t dataflow_camera_frame_duration(const DataflowCameraRun& run) noexcept {
   return run.framerate_milli == 0U

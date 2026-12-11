@@ -1241,10 +1241,9 @@ std::string h264_caps(const media::StreamDescription& d) {
     fps_den = std::uint64_t{f.num_units_in_tick} * 2U;
     const std::uint64_t luma = std::uint64_t{d.coded_width} * d.coded_height;
     if (fps_num > 0U && luma > 0U) {
-      const double max_fps =
-          static_cast<double>(h264_max_samples_per_second(d.level_idc, f.profile_idc,
-                                                          f.constraint_flags)) /
-          static_cast<double>(luma);
+      const double max_fps = static_cast<double>(h264_max_samples_per_second(
+                                 d.level_idc, f.profile_idc, f.constraint_flags)) /
+                             static_cast<double>(luma);
       if (max_fps * 2.0 < static_cast<double>(fps_num) / static_cast<double>(fps_den)) {
         fps_num = 0;
         fps_den = 1;
@@ -1276,8 +1275,7 @@ std::string h264_caps(const media::StreamDescription& d) {
 
 } // namespace
 
-std::string dataflow_encoded_caps(const media::StreamDescription& d,
-                                  EncodedSpec::Codec codec) {
+std::string dataflow_encoded_caps(const media::StreamDescription& d, EncodedSpec::Codec codec) {
   switch (codec) {
   case EncodedSpec::Codec::H264:
     return h264_caps(d);

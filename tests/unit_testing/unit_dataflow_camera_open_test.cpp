@@ -1098,9 +1098,10 @@ RUN_TEST(
           m::ParameterSetFacts f;
           const char* gst;
         };
-        const auto facts = [](std::uint8_t profile, std::uint8_t flags, bool frames, std::uint16_t sar_w,
-                              std::uint16_t sar_h, bool colour, std::uint8_t prim, std::uint8_t trc,
-                              std::uint8_t mat, bool full, std::uint32_t tick, std::uint32_t scale) {
+        const auto facts = [](std::uint8_t profile, std::uint8_t flags, bool frames,
+                              std::uint16_t sar_w, std::uint16_t sar_h, bool colour,
+                              std::uint8_t prim, std::uint8_t trc, std::uint8_t mat, bool full,
+                              std::uint32_t tick, std::uint32_t scale) {
           m::ParameterSetFacts f;
           f.profile_idc = profile;
           f.constraint_flags = flags;
@@ -1125,7 +1126,8 @@ RUN_TEST(
              "pixel-aspect-ratio=(fraction)12/11, width=(int)176, height=(int)144, "
              "framerate=(fraction)15/1, coded-picture-structure=(string)frame, "
              "chroma-format=(string)4:2:0, bit-depth-luma=(uint)8, bit-depth-chroma=(uint)8, "
-             "colorimetry=(string)bt601, parsed=(boolean)true, profile=(string)constrained-baseline, "
+             "colorimetry=(string)bt601, parsed=(boolean)true, "
+             "profile=(string)constrained-baseline, "
              "level=(string)1b, lcevc=(boolean)false"},
             {"main 2.1", 320, 240, 320, 240, 21, 1,
              facts(77, 0x40, true, 5, 3, true, 1, 1, 1, true, 1001, 60000),
