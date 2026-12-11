@@ -51,9 +51,8 @@ struct RtspEncodedInputOptions {
   /// default, `0` disables payload filtering, `> 0` selects an exact RTP
   /// payload. Takes precedence over the deprecated per-codec fields above.
   int payload_type = -1;
-  /// Seconds without media before retrying, and the spacing of the retries. Zero: the backend's
-  /// default (Dataflow: reconnect every 5 s, a camera silent for 20 s is lost; GStreamer: no
-  /// automatic reconnect).
+  /// Seconds without media before retrying, and the spacing of the retries; zero disables
+  /// automatic reconnect (the default, on both backends).
   int reconnect_interval_sec = 0;
   /// Retries per outage; -1 is unlimited, 0 only reports the loss (it turns reconnect off on both
   /// backends).

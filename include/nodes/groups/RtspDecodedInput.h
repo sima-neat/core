@@ -93,9 +93,8 @@ struct RtspDecodedInputOptions {
   std::string decoder_tuning;      ///< Optional native decoder tuning; accepted values and
                                    ///< errors as for `SimaDecodeOptions::decoder_tuning`.
   bool decoder_memory_opt = false; ///< If true, enable the decoder memory-optimized path.
-  /// Seconds without media before retrying, and the spacing of the retries. Zero: the backend's
-  /// default (Dataflow: reconnect every 5 s, a camera silent for 20 s is lost; GStreamer: no
-  /// automatic reconnect).
+  /// Seconds without media before retrying, and the spacing of the retries; zero disables
+  /// automatic reconnect (the default, on both backends).
   int reconnect_interval_sec = 0;
   /// Retries per outage; -1 is unlimited, 0 only reports the loss (it turns reconnect off on both
   /// backends).
