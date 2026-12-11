@@ -285,15 +285,26 @@ std::vector<DataflowCameraComponent> start_dataflow_cameras(
       continue;
     }
     const std::size_t c = cameras[k].component;
-    components[c].pending = std::make_unique<DataflowPendingCamera>(
-        *cameras[k].config, streams[k], std::move(on_events[k]),
-        [&config, c](media::RtspSession session) -> std::shared_ptr<DataflowCameraRun> {
-          const DataflowStreamDescription d = dataflow_stream_description(session.description());
-          std::vector<std::optional<media::RtspSession>> own;
-          own.push_back(std::move(session));
-          return plan_camera_component(config, c, std::span(&d, 1), std::move(own));
-        },
-        *errors[k], start);
+    try {
+      components[c].pending = std::make_unique<DataflowPendingCamera>(
+          *cameras[k].config, streams[k], std::move(on_events[k]),
+          [&config, c](media::RtspSession session) -> std::shared_ptr<DataflowCameraRun> {
+            const DataflowStreamDescription d =
+                dataflow_stream_description(session.description());
+            std::vector<std::optional<media::RtspSession>> own;
+            own.push_back(std::move(session));
+            return plan_camera_component(config, c, std::span(&d, 1), std::move(own));
+          },
+          *errors[k], start);
+    } catch (const std::system_error& e) {
+      // No eventfd or thread: the build fails as for any resource the system refuses (the error
+      // map's ResourceExhausted). The pending cameras before it have sent their Reconnecting (or
+      // Disconnected); `components` closes them as this leaves.
+      pipeline_internal::error_util::throw_session_error(
+          error_codes::kMemoryAllocationFailed,
+          config.where + ": the system refused a pending camera its thread or eventfd (" +
+              e.what() + ").");
+    }
   }
   return components;
 }

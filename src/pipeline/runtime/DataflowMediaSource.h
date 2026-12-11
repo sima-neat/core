@@ -359,7 +359,8 @@ public:
   // The pending camera `camera` (which outlives it), whose first attempt began at `first_at` and
   // failed with `first`. Sends Reconnecting, or with no attempt allowed (reconnect off, or
   // reconnect_attempts 0) Disconnected and Exhausted at once, with no thread. Throws
-  // std::system_error when no eventfd or thread can be had.
+  // std::system_error when no eventfd or thread can be had (start_dataflow_cameras throws it as
+  // the build's resource.memory_allocation_failed).
   DataflowPendingCamera(const DataflowCameraConfig& camera, std::uint32_t stream, OnEvent on_event,
                         Plan plan, const simaai::dataflow::Error& first,
                         std::chrono::steady_clock::time_point first_at);
