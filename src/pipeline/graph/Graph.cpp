@@ -526,9 +526,23 @@ std::vector<std::string> Graph::inputs() const {
 
 std::vector<std::string> Graph::outputs() const {
   std::vector<std::string> out;
+  for (auto& [name, vertex] : output_names_()) {
+    append_unique_endpoint_name(&out, std::move(name));
+  }
+  return out;
+}
+
+std::vector<std::pair<std::string, std::size_t>> Graph::output_names_() const {
+  std::vector<std::pair<std::string, std::size_t>> out;
   if (!composition_) {
     return out;
   }
+  const auto add = [&](std::string_view name, std::size_t vertex) {
+    std::string trimmed = trim_endpoint_name(name);
+    if (!trimmed.empty()) {
+      out.emplace_back(std::move(trimmed), vertex);
+    }
+  };
   auto has_downstream = [&](std::size_t vertex) {
     return std::any_of(
         composition_->edges.begin(), composition_->edges.end(), [&](const auto& edge) {
@@ -536,13 +550,18 @@ std::vector<std::string> Graph::outputs() const {
         });
   };
   for (std::size_t vertex = 0; vertex < composition_->vertices.size(); ++vertex) {
-    if (const auto* output = as_output_endpoint(composition_->vertices[vertex])) {
-      if (!has_downstream(vertex)) {
-        append_unique_endpoint_name(&out, output->endpoint_name());
-      }
+    if (as_output_endpoint(composition_->vertices[vertex]) == nullptr || has_downstream(vertex)) {
+      continue;
     }
+    add(explicit_endpoint_name(composition_->vertices[vertex]), vertex);
   }
-  std::vector<std::pair<const NamedFragment*, std::vector<std::size_t>>> output_fragments;
+  struct OutputFragment {
+    const NamedFragment* named = nullptr;
+    std::vector<std::size_t> vertices;
+    bool all_outputs = false;
+  };
+  std::vector<OutputFragment> output_fragments;
+  std::unordered_set<std::size_t> named_vertices;
   for (const auto& named : composition_->named_fragments) {
     if (named.name.empty() || named.end <= named.start ||
         named.end > composition_->vertices.size()) {
@@ -553,23 +572,26 @@ std::vector<std::string> Graph::outputs() const {
     for (std::size_t vertex = named.start; vertex < named.end; ++vertex) {
       if (as_output_endpoint(composition_->vertices[vertex]) == nullptr) {
         all_outputs = false;
-        break;
-      }
-      if (!has_downstream(vertex)) {
+      } else if (!has_downstream(vertex)) {
         public_outputs.push_back(vertex);
       }
     }
-    if (!all_outputs || public_outputs.empty()) {
+    if (public_outputs.empty()) {
       continue;
     }
-    if (public_outputs.size() == 1U) {
-      append_unique_endpoint_name(&out, named.name);
-    } else {
-      for (std::size_t i = 0; i < public_outputs.size(); ++i) {
-        append_unique_endpoint_name(&out, named.name + "_" + std::to_string(i));
+    // The names of fragments that hold only Outputs keep the place they have always had in the
+    // list. The last loop decides which Output each name is bound to.
+    if (all_outputs) {
+      named_vertices.insert(public_outputs.begin(), public_outputs.end());
+      if (public_outputs.size() == 1U) {
+        add(named.name, CompositionGraph::kInvalid);
+      } else {
+        for (std::size_t i = 0; i < public_outputs.size(); ++i) {
+          add(named.name + "_" + std::to_string(i), CompositionGraph::kInvalid);
+        }
       }
     }
-    output_fragments.emplace_back(&named, std::move(public_outputs));
+    output_fragments.push_back({&named, std::move(public_outputs), all_outputs});
   }
   auto fragment_output_connected = [&](const runtime::FragmentPlan& fragment,
                                        const std::string& name) {
@@ -586,15 +608,30 @@ std::vector<std::string> Graph::outputs() const {
     }
     for (const auto& name : fragment.boundary_hints->egress_endpoint_names) {
       if (!fragment_output_connected(fragment, name)) {
-        append_unique_endpoint_name(&out, name);
+        add(name, CompositionGraph::kInvalid);
       }
     }
   }
-  // Same rule as add_fragment_named_candidates(): the build removes every output name this list
-  // omits, so a taken generated name is listed with the "_2", "_3" suffix the build gives it.
+  // An unnamed Output takes its fragment's name, with the first free "_2", "_3" suffix when the
+  // name is taken. User-named fragments choose first, and one with a single output keeps its name.
+  // A fragment that also holds other nodes names its Outputs only when the user named it. An Output
+  // that a fragment of Outputs only names as well takes the user's name only when that name is
+  // already listed or another user-named fragment repeats it. The Output then has that name alone,
+  // and a repeated name is still refused at build.
+  const auto contested = [&](const NamedFragment* self, const std::string& name) {
+    const auto repeats = [&](const OutputFragment& other) {
+      return other.named != self && other.named->user_named && other.vertices.size() == 1U &&
+             other.named->name == name;
+    };
+    return std::any_of(
+               out.begin(), out.end(),
+               [&](const auto& entry) { return entry.first == trim_endpoint_name(name); }) ||
+           std::any_of(output_fragments.begin(), output_fragments.end(), repeats);
+  };
+  std::unordered_set<std::size_t> claimed;
   std::unordered_set<std::string> used;
   for (const bool user_named : {true, false}) {
-    for (const auto& [named, vertices] : output_fragments) {
+    for (const auto& [named, vertices, all_outputs] : output_fragments) {
       if (named->user_named != user_named) {
         continue;
       }
@@ -602,18 +639,25 @@ std::vector<std::string> Graph::outputs() const {
         const std::string explicit_name =
             explicit_endpoint_name(composition_->vertices[vertices[i]]);
         if (!explicit_name.empty()) {
-          used.insert(explicit_name);
+          used.insert(trim_endpoint_name(explicit_name));
           continue;
         }
         const std::string base =
             vertices.size() == 1U ? named->name : named->name + "_" + std::to_string(i);
+        if (all_outputs
+                ? claimed.count(vertices[i]) != 0U
+                : !user_named ||
+                      (named_vertices.count(vertices[i]) != 0U && !contested(named, base)) ||
+                      !claimed.insert(vertices[i]).second) {
+          continue;
+        }
         const bool fixed = user_named && vertices.size() == 1U;
         std::string name = base;
         for (std::size_t suffix = 2U; !fixed && used.count(name) != 0U; ++suffix) {
           name = base + "_" + std::to_string(suffix);
         }
         used.insert(name);
-        append_unique_endpoint_name(&out, std::move(name));
+        add(name, vertices[i]);
       }
     }
   }

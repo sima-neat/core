@@ -2768,13 +2768,13 @@ void map_named_public_endpoints(
     const std::unordered_map<graph::NodeId, std::pair<std::size_t, std::size_t>>&
         graph_range_by_node,
     std::span<const std::shared_ptr<simaai::neat::Node>> vertices, const NamedFragments& fragments,
+    const std::vector<std::pair<std::string, std::size_t>>& output_names,
     ExecutionGraphPlan* plan) {
   if (!plan) {
     return;
   }
 
   std::unordered_set<std::string> used_inputs;
-  std::unordered_set<std::string> used_outputs;
   const auto add_pass = [&](bool user_named_pass) {
     for (const auto& fragment : fragments) {
       if (fragment.user_named != user_named_pass || fragment.name.empty() ||
@@ -2800,29 +2800,28 @@ void map_named_public_endpoints(
       }
       add_fragment_named_candidates(&plan->named_inputs, &used_inputs, input_candidates, vertices,
                                     fragment.name, fragment.user_named, "input");
-
-      std::vector<NamedEndpointCandidate> output_candidates;
-      for (const auto& endpoint : plan->output_endpoints) {
-        auto range = graph_range_by_node.find(endpoint.node);
-        if (range == graph_range_by_node.end() || range->second.second <= fragment.start ||
-            range->second.second > fragment.end) {
-          continue;
-        }
-        const std::size_t vertex = range->second.second - 1U;
-        output_candidates.push_back(NamedEndpointCandidate{
-            .endpoint = endpoint,
-            .vertex = vertex,
-            .explicit_name = vertex < vertices.size()
-                                 ? explicit_public_endpoint_name(vertices[vertex])
-                                 : std::string{},
-        });
-      }
-      add_fragment_named_candidates(&plan->named_outputs, &used_outputs, output_candidates,
-                                    vertices, fragment.name, fragment.user_named, "output");
     }
   };
   add_pass(true);
   add_pass(false);
+
+  // Output names are not derived here: Graph::outputs() named each public Output vertex from the
+  // graph definition, and the same name is bound to that vertex's runtime endpoint.
+  std::unordered_set<std::string> used_outputs;
+  for (const auto& [name, vertex] : output_names) {
+    const graph::NodeId runtime_node = vertex < runtime_node_for_vertex.size()
+                                           ? runtime_node_for_vertex[vertex]
+                                           : graph::kInvalidNode;
+    if (runtime_node == graph::kInvalidNode) {
+      continue;
+    }
+    for (const auto& endpoint : plan->output_endpoints) {
+      if (endpoint.node == runtime_node) {
+        add_named_endpoint(&plan->named_outputs, &used_outputs, name, true, endpoint, "output");
+        break;
+      }
+    }
+  }
 }
 
 void add_named_endpoint_if_absent(std::unordered_map<std::string, Endpoint>* map, std::string name,
@@ -2853,14 +2852,6 @@ void map_explicit_public_vertex_endpoints(
       for (const auto& endpoint : plan->input_endpoints) {
         if (endpoint.node == runtime_node) {
           add_named_endpoint_if_absent(&plan->named_inputs, name, endpoint);
-          break;
-        }
-      }
-    }
-    if (dynamic_cast<const simaai::neat::Output*>(vertices[vertex].get()) != nullptr) {
-      for (const auto& endpoint : plan->output_endpoints) {
-        if (endpoint.node == runtime_node) {
-          add_named_endpoint_if_absent(&plan->named_outputs, name, endpoint);
           break;
         }
       }
@@ -3397,7 +3388,7 @@ ExecutionGraphPlan compile_public_graph(const simaai::neat::Graph& public_graph,
     fuse_encoded_video_sender_fanouts(lowering.graph, &plan);
     validate_routable_pcie_source_outputs(plan);
     map_named_public_endpoints(runtime_node_for_vertex, graph_range_by_node, view.vertices,
-                               view.named_fragments, &plan);
+                               view.named_fragments, public_graph.output_names_(), &plan);
     map_explicit_public_vertex_endpoints(runtime_node_for_vertex, view.vertices, &plan);
     prune_to_public_interface(&plan);
     attach_public_graph_view(view, runtime_node_for_vertex, &plan);

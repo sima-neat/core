@@ -1,5 +1,6 @@
 #include "graph_migration/common/phase3_graph_test_utils.h"
 #include "nodes/common/Output.h"
+#include "nodes/common/Queue.h"
 #include "nodes/io/Input.h"
 #include "test_main.h"
 #include "test_utils.h"
@@ -259,6 +260,87 @@ RUN_TEST("graph_migration_phase3_public_graph_branching_test", [] {
     require(pulled.has_value(), "pull from the second unnamed output timed out");
     require(pulled->stream_id == "second", "second unnamed pair stream_id mismatch");
     run.stop();
+  }
+
+  const std::vector<std::string> branch_inputs({"first", "second"});
+  const std::vector<std::string> branch_names({"output", "output_2"});
+  const auto require_own_branch_frame = [&](simaai::neat::Graph& app, const std::string& what) {
+    require(app.outputs() == branch_names, what + ": Graph::outputs() mismatch");
+    simaai::neat::Run run = app.build();
+    require(run.output_names() == branch_names,
+            what + ": Run output names differ from Graph::outputs()");
+    std::vector<simaai::neat::Sample> pushed;
+    for (std::size_t branch = 0; branch < branch_names.size(); ++branch) {
+      pushed.push_back(graph_phase3_test::make_tensor_sample(static_cast<int>(branch) + 1,
+                                                             branch_inputs[branch]));
+      require(run.push(branch_inputs[branch], pushed[branch]),
+              what + ": push failed on " + branch_inputs[branch]);
+    }
+    for (std::size_t branch = 0; branch < branch_names.size(); ++branch) {
+      auto pulled = run.pull(branch_names[branch], 5000);
+      require(pulled.has_value(), what + ": pull timed out on " + branch_names[branch]);
+      require(pulled->stream_id == branch_inputs[branch] && pulled->tensors.size() == 1U &&
+                  pulled->tensors.front().copy_payload_bytes() ==
+                      pushed[branch].tensor->copy_payload_bytes(),
+              what + ": " + branch_names[branch] + " returned another branch's frame");
+    }
+    run.stop();
+  };
+
+  {
+    auto queue = simaai::neat::nodes::Queue();
+    simaai::neat::Graph app;
+    app.connect(queue, simaai::neat::nodes::Output());
+    app.connect(simaai::neat::nodes::Input("first"), queue);
+    app.connect(simaai::neat::nodes::Input("second"), simaai::neat::nodes::Output());
+    require_own_branch_frame(app, "output connected before its input");
+  }
+
+  {
+    simaai::neat::Graph wrapped("output");
+    wrapped.add(simaai::neat::nodes::Queue());
+    wrapped.add(simaai::neat::nodes::Output());
+    simaai::neat::Graph app;
+    app.connect(simaai::neat::nodes::Input("first"), wrapped);
+    app.connect(simaai::neat::nodes::Input("second"), simaai::neat::nodes::Output());
+    require_own_branch_frame(app, "named fragment that holds a Queue and an Output");
+  }
+
+  const auto require_repeated_name_refused = [](simaai::neat::Graph& app, const std::string& what) {
+    bool threw = false;
+    try {
+      (void)app.build();
+    } catch (const std::exception& e) {
+      threw = true;
+      require_contains(std::string(e.what()), "used by more than one output",
+                       what + " should be diagnosed as a repeated output name");
+    }
+    require(threw, what + " should fail closed at build");
+  };
+
+  {
+    simaai::neat::Graph wrapped("classes");
+    wrapped.add(simaai::neat::nodes::Queue());
+    wrapped.add(simaai::neat::nodes::Output());
+    auto input = make_input("image");
+    simaai::neat::Graph app;
+    app.connect(input, wrapped);
+    app.connect(input, make_named_output_node("classes"));
+    require_repeated_name_refused(app, "a fragment name that repeats an Output(name)");
+  }
+
+  const auto make_connected_post = [] {
+    simaai::neat::Graph g("post");
+    g.connect(simaai::neat::nodes::Queue(), simaai::neat::nodes::Output());
+    return g;
+  };
+  for (const auto& other :
+       {make_named_output_node("post"), make_output("post"), make_connected_post()}) {
+    auto input = make_input("image");
+    simaai::neat::Graph app;
+    app.connect(input, make_connected_post());
+    app.connect(input, other);
+    require_repeated_name_refused(app, "a connected fragment's name that repeats another output");
   }
 
   {
