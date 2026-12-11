@@ -999,7 +999,9 @@ struct Handoff {
   std::array<sima_test::DmaBufSpan, 3> produced{};
   std::array<std::atomic<bool>, 3> ready{}, consumed{};
   std::atomic<unsigned> received{0}, error{0};
-  int width = 130, height = 66;
+  // AVC encode needs even sizes of at least 128x96 (codec SimaEncoderWrapper.cpp:940-959), so
+  // 130x66 fails on height; 136x104 is padded in pitch and cropped in SPS.
+  int width = 136, height = 104;
   void observe(GstBuffer* buffer, bool source) noexcept {
     try {
       const auto span = sima_test::dmabuf_span(buffer);

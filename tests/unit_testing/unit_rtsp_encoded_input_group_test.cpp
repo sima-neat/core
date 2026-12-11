@@ -82,14 +82,11 @@ void require_throws_with(const std::function<void()>& fn, const std::string& nee
   throw std::runtime_error(label + ": expected exception");
 }
 
+// Strict lane: a missing decoder or a backend render failure fails the test, never skips it.
 std::optional<std::string> describe_backend_if_available(const Graph& graph,
                                                          const std::string& label) {
-  try {
-    return graph.describe_backend(false);
-  } catch (const std::exception& e) {
-    std::cout << "[INFO] " << label << ": backend checks skipped: " << e.what() << "\n";
-    return std::nullopt;
-  }
+  require(simaai::neat::element_exists("neatdecoder"), label + ": neatdecoder is required");
+  return graph.describe_backend(false);
 }
 
 simaai::neat::nodes::groups::RtspEncodedInputOptions make_h264_encoded_options() {
@@ -402,6 +399,16 @@ void check_decoded_h264_group() {
     require_contains(*backend, "num-buffers=6", "H264 decoded backend should forward num_buffers");
     require_not_contains(*backend, "rtpjpegdepay",
                          "H264 decoded backend should not contain RTP JPEG");
+    require_not_contains(*backend, "dpb-mode", "unset decoder_dpb_mode must not be sent");
+  }
+
+  auto dpb_opt = opt;
+  dpb_opt.decoder_dpb_mode = "no-reordering";
+  if (const auto backend =
+          describe_backend_if_available(simaai::neat::nodes::groups::RtspDecodedInput(dpb_opt),
+                                        "H264 decoder_dpb_mode backend")) {
+    require_contains(*backend, "dpb-mode=no-reordering",
+                     "H264 decoded backend should forward decoder_dpb_mode");
   }
 
   const auto spec = simaai::neat::nodes::groups::RtspDecodedInputOutputSpec(opt);

@@ -6,6 +6,7 @@
 #include "pipeline/GraphReport.h"
 #include "pipeline/internal/GstErrorNormalizer.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <deque>
@@ -13,6 +14,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -230,7 +232,14 @@ struct DiagCtx {
   std::vector<NextCpuDecision> next_cpu_decisions;
 
   mutable std::mutex bus_mu;
-  std::vector<BusMessage> bus;
+  // Bounded: the first kBusHead and last kBusTail non-ERROR entries; ERROR entries are always kept.
+  std::vector<BusMessage> bus;             // until kBusHead non-ERROR entries; guarded by bus_mu
+  std::deque<BusMessage> bus_tail;         // every later entry; guarded by bus_mu
+  std::size_t bus_head_kept = 0;           // non-ERROR entries in bus; guarded by bus_mu
+  std::size_t bus_tail_kept = 0;           // non-ERROR entries in bus_tail; guarded by bus_mu
+  std::uint64_t bus_dropped = 0;           // guarded by bus_mu
+  int64_t bus_dropped_us = 0;              // time of the last drop; guarded by bus_mu
+  std::set<std::string> reported_warnings; // guarded by bus_mu
 
   std::vector<std::unique_ptr<BoundaryFlowCounters>> boundaries;
   std::vector<std::unique_ptr<StageTimingCounters>> stage_timings;
@@ -252,10 +261,39 @@ struct DiagCtx {
     return (int64_t)g_get_monotonic_time();
   }
 
+  static constexpr std::size_t kBusHead = 64;
+  static constexpr std::size_t kBusTail = 192;
+  static bool is_error_type(const std::string& type) {
+    return g_ascii_strcasecmp(type.c_str(), "error") == 0;
+  }
   void push_bus(const std::string& type, const std::string& src, const std::string& detail) {
+    BusMessage m{redact_gst_credentials(type), redact_gst_credentials(src),
+                 redact_gst_credentials(detail), now_us()};
+    const bool error = is_error_type(type);
     std::lock_guard<std::mutex> lk(bus_mu);
-    bus.push_back(BusMessage{redact_gst_credentials(type), redact_gst_credentials(src),
-                             redact_gst_credentials(detail), now_us()});
+    if (bus_tail.empty() && (error || bus_head_kept < kBusHead)) {
+      bus_head_kept += error ? 0U : 1U;
+      bus.push_back(std::move(m));
+      return;
+    }
+    bus_tail_kept += error ? 0U : 1U;
+    bus_tail.push_back(std::move(m));
+    if (bus_tail_kept <= kBusTail)
+      return;
+    const auto oldest = std::find_if(bus_tail.begin(), bus_tail.end(),
+                                     [](const BusMessage& b) { return !is_error_type(b.type); });
+    bus_dropped_us = oldest->wall_time_us;
+    bus_tail.erase(oldest);
+    --bus_tail_kept;
+    ++bus_dropped;
+  }
+
+  // True the first time this DiagCtx sees a warning line, for up to kMaxReportedWarnings lines;
+  // report_accelerator_warning (GstDiagnosticsUtil.cpp:620) prints only those.
+  static constexpr std::size_t kMaxReportedWarnings = 64;
+  bool first_warning(const std::string& line) {
+    std::lock_guard<std::mutex> lk(bus_mu);
+    return reported_warnings.size() < kMaxReportedWarnings && reported_warnings.insert(line).second;
   }
 
   std::string redacted_pipeline_string() const {
@@ -279,6 +317,12 @@ struct DiagCtx {
     {
       std::lock_guard<std::mutex> lk(bus_mu);
       rep.bus = bus;
+      rep.bus.reserve(bus.size() + 1 + bus_tail.size());
+      if (bus_dropped > 0)
+        rep.bus.push_back(BusMessage{"DROPPED", "neat",
+                                     std::to_string(bus_dropped) + " bus messages dropped",
+                                     bus_dropped_us});
+      rep.bus.insert(rep.bus.end(), bus_tail.begin(), bus_tail.end());
     }
 
     rep.boundaries.reserve(boundaries.size());
