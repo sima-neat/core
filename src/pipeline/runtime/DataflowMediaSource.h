@@ -273,13 +273,15 @@ inline constexpr std::chrono::seconds kDataflowCameraOpenBudget{20};
 // the runtime's table (media::next_after at When::Build, explicit as `camera.reconnect_explicit`):
 // FailBuild, the camera answered with a definite refusal; Retry, it did not answer, or (explicit)
 // an answer develop's GStreamer retries. open_dataflow_camera throws on both; the camera graph's
-// build (start_dataflow_cameras) turns Retry into the pending camera (DataflowPendingCamera) when
-// reconnect is on.
+// build (start_dataflow_cameras) turns Retry into the pending camera (DataflowPendingCamera), which
+// with reconnect off is lost at once.
 simaai::dataflow::media::Next dataflow_camera_build_next(const DataflowCameraConfig& camera,
                                                          const simaai::dataflow::Error& error);
 // Whether `camera`, whose first attempt at the build failed with `error`, becomes a pending camera
-// (DataflowPendingCamera) instead of failing the build: reconnect is on and the build retries the
-// fault (dataflow_camera_build_next: Retry). With reconnect off the build fails, as GStreamer's.
+// (DataflowPendingCamera) instead of failing the build: the build retries the fault
+// (dataflow_camera_build_next: Retry). With reconnect off such a camera is lost at once (its
+// Outputs Closed, io.rtsp_connection_failed), as GStreamer's build returns with it lost; a fault
+// the build does not retry fails it on both.
 bool dataflow_camera_goes_pending(const DataflowCameraConfig& camera,
                                   const simaai::dataflow::Error& error);
 
@@ -313,10 +315,11 @@ dataflow_camera_attempt_bounds(const DataflowCameraConfig& camera,
                                std::chrono::steady_clock::time_point at);
 
 // A camera that did not answer at Graph::build (PLAN-K4; DECISIONS.md 96, 100): its first attempt
-// failed with a fault the runtime retries (dataflow_camera_build_next: Retry) and reconnect is on.
-// The build returns; one opener thread tries the camera every reconnect interval (each attempt
-// bounded by dataflow_camera_attempt_bounds), sleeping on an eventfd between attempts, and when
-// the camera answers plans its component (`plan`, on the opener's thread) and publishes it:
+// failed with a fault the runtime retries (dataflow_camera_build_next: Retry). The build returns.
+// With reconnect off (or reconnect_attempts 0) it is Exhausted at once, with no thread. Otherwise
+// one opener thread tries the camera every reconnect interval (each attempt bounded by
+// dataflow_camera_attempt_bounds), sleeping on an eventfd between attempts, and when the camera
+// answers plans its component (`plan`, on the opener's thread) and publishes it:
 //
 //   Pending --attempt fails, Retry--> Pending (the attempts left counted down)
 //      |  attempts out (or none allowed) --> Exhausted: Disconnected with the last fault, then the
@@ -341,9 +344,9 @@ public:
   using OnEvent = std::function<void(const simaai::dataflow::media::RtspSource::Event&)>;
 
   // The pending camera `camera` (which outlives it), whose first attempt began at `first_at` and
-  // failed with `first`. Sends Reconnecting, or with no attempt allowed (reconnect_attempts 0)
-  // Disconnected and Exhausted at once, with no thread. Throws std::system_error when no eventfd or
-  // thread can be had.
+  // failed with `first`. Sends Reconnecting, or with no attempt allowed (reconnect off, or
+  // reconnect_attempts 0) Disconnected and Exhausted at once, with no thread. Throws
+  // std::system_error when no eventfd or thread can be had.
   DataflowPendingCamera(const DataflowCameraConfig& camera, std::uint32_t stream, OnEvent on_event,
                         Plan plan, const simaai::dataflow::Error& first,
                         std::chrono::steady_clock::time_point first_at);

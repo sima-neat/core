@@ -1353,8 +1353,7 @@ std::int64_t dataflow_encoded_unit_duration(const media::StreamDescription& d,
 
 bool dataflow_camera_goes_pending(const DataflowCameraConfig& camera,
                                   const simaai::dataflow::Error& error) {
-  return camera.reconnect_interval_ms > 0U &&
-         dataflow_camera_build_next(camera, error) == media::Next::Retry;
+  return dataflow_camera_build_next(camera, error) == media::Next::Retry;
 }
 
 // ---- the pending camera (DataflowPendingCamera) ------------------------------------------------
@@ -1388,11 +1387,11 @@ DataflowPendingCamera::DataflowPendingCamera(const DataflowCameraConfig& camera,
                                              const simaai::dataflow::Error& first,
                                              std::chrono::steady_clock::time_point first_at)
     : camera_(camera), stream_(stream), on_event_(std::move(on_event)), plan_(std::move(plan)),
-      attempts_left_(camera.reconnect_attempts),
+      attempts_left_(camera.reconnect_interval_ms == 0U ? 0 : camera.reconnect_attempts),
       next_at_(first_at + std::chrono::milliseconds(camera.reconnect_interval_ms)), last_(first) {
   if (attempts_left_ == 0) {
-    // No attempt allowed: the camera is lost at once, as GStreamer's terminal first failure
-    // (RtspReconnect.cpp: no Reconnecting, Disconnected, the Outputs' Closed).
+    // Reconnect off, or no attempt allowed: the camera is lost at once, as GStreamer's terminal
+    // first failure (RtspReconnect.cpp: no Reconnecting, Disconnected, the Outputs' Closed).
     exhaust();
     return;
   }

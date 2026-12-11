@@ -79,7 +79,7 @@
 //                Reconnecting once, two waiters see Running, Recovered at the publish, warning
 //                lines without URL or credential, close() at once
 //   exhausted    interval 1 s, attempts 2: Disconnected, then Closed io.rtsp_connection_failed with
-//                the last fault (both shapes); attempts 0: Disconnected at once
+//                the last fault (both shapes); attempts 0 and reconnect off: Disconnected at once
 //   fail run     an attempt's answer with no H.264 stream: Failed with the build's error; a plan
 //                that throws: Failed with its error, no Recovered
 //   close        during an attempt (a silent host) < 0.2 s; during a plan < 3 s, its component
@@ -1419,8 +1419,9 @@ RUN_TEST(
         std::cout << "[OK] caps\n";
       }
       {
-        // A camera that does not answer at the build is pending when reconnect is on and the build
-        // retries its fault (PLAN-K4); with reconnect off, or a definite refusal, the build fails.
+        // A camera that does not answer at the build is pending when the build retries its fault
+        // (PLAN-K4), with reconnect off too (then lost at once, as GStreamer's build returns with
+        // it lost); a definite refusal fails the build.
         namespace m = simaai::dataflow::media;
         const auto fault = [](m::Fault f) {
           return m::make_fault_error(f, simaai::dataflow::Phase::Prepare);
@@ -1438,8 +1439,10 @@ RUN_TEST(
                 "goes pending: an explicit interval");
         const runtime::DataflowCameraConfig off = camera("rtsp://127.0.0.1:1/cam", -1, -1, 0);
         require(off.reconnect_interval_ms == 0U &&
-                    !runtime::dataflow_camera_goes_pending(off, fault(m::Fault::Connect)),
-                "goes pending: never with reconnect off");
+                    runtime::dataflow_camera_goes_pending(off, fault(m::Fault::Connect)) &&
+                    !runtime::dataflow_camera_goes_pending(off, fault(m::Fault::NotFound)) &&
+                    !runtime::dataflow_camera_goes_pending(off, fault(m::Fault::Unauthorized)),
+                "goes pending: reconnect off, as the default path");
         const auto now = std::chrono::steady_clock::now();
         const runtime::DataflowCameraAttemptBounds by_default =
             runtime::dataflow_camera_attempt_bounds(camera("rtsp://127.0.0.1:1/cam"), now);
@@ -1543,6 +1546,21 @@ RUN_TEST(
         require(none.camera->wait(simaai::dataflow::Deadline{}) == State::Exhausted &&
                     none.drained() == std::vector<SourceStatus>{SourceStatus::Disconnected},
                 "attempts 0: Disconnected at once, no Reconnecting");
+        // Reconnect off (RTSPInput's interval 0 and attempts 0 on this backend): lost at once as
+        // well, GStreamer's build with an unreachable camera (its Outputs Closed
+        // io.rtsp_connection_failed, the Run built).
+        Pending off(camera(url, -1, -1, 0),
+                    m::make_fault_error(m::Fault::Connect, simaai::dataflow::Phase::Prepare),
+                    std::chrono::steady_clock::now());
+        PullError answer;
+        require(off.config.reconnect_interval_ms == 0U &&
+                    off.camera->wait(simaai::dataflow::Deadline{}) == State::Exhausted &&
+                    off.drained() == std::vector<SourceStatus>{SourceStatus::Disconnected} &&
+                    runtime::dataflow_camera_end(*off.end, 0, 0, "Run::pull", false, answer) ==
+                        PullStatus::Closed &&
+                    answer.code == error_codes::kRtspConnectionFailed && answer.message == expected,
+                "reconnect off: Disconnected at once, Closed " + answer.code + " " +
+                    answer.message);
         std::cout << "[OK] exhausted\n";
       }
       {
