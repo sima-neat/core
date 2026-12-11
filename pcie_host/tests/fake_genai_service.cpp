@@ -95,7 +95,8 @@ int simaai_svc_notify(simaai_svc* sender, const simaai_svc_note* note, unsigned 
     auto reply = nlohmann::json::parse(
         std::string_view(static_cast<const char*>(note->payload), note->payload_len));
     if (reply.at("kind") == "hello") {
-      reply["capabilities"] = {{"text", true}, {"image", true}, {"audio", false}};
+      reply["capabilities"] = {
+          {"task", "vision_language"}, {"text", true}, {"image", true}, {"audio", true}};
     } else if (reply.at("kind") == "generate" && reply.at("body").at("prompt") != "blocked") {
       reply["kind"] = "sample";
       reply["sequence"] = uint64_t{1};
