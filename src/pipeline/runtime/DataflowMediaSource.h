@@ -385,7 +385,8 @@ public:
 
 private:
   void opener() noexcept;
-  bool sleep_until(std::chrono::steady_clock::time_point at) const noexcept;
+  // False when woken (close()); throws std::system_error when it cannot wait.
+  bool sleep_until(std::chrono::steady_clock::time_point at) const;
   void exhaust();
   void fail(PullError failure);
   void fail_with(const simaai::dataflow::Error& error);
@@ -400,8 +401,7 @@ private:
   simaai::dataflow::Error last_{}; ///< the last attempt's error (the opener's thread only)
   mutable std::mutex mu_;
   std::condition_variable cv_;
-  State state_ = State::Pending;
-  bool closing_ = false;
+  State state_ = State::Pending; ///< Closed: close() began (request_close)
   std::shared_ptr<DataflowCameraRun> run_;
   std::atomic<DataflowCameraRun*> published_{nullptr};
   std::optional<PullError> failure_;

@@ -1420,10 +1420,10 @@ DataflowPendingCamera::DataflowPendingCamera(const DataflowCameraConfig& camera,
   if (wake_ < 0) {
     throw std::system_error(errno, std::generic_category(), "eventfd");
   }
-  if (on_event_) {
-    on_event_(camera_event(media::RtspSource::Event::Kind::Reconnecting, &last_));
-  }
   try {
+    if (on_event_) {
+      on_event_(camera_event(media::RtspSource::Event::Kind::Reconnecting, &last_));
+    }
     thread_ = std::thread([this] { opener(); });
   } catch (...) {
     ::close(wake_);
@@ -1442,7 +1442,6 @@ DataflowPendingCamera::~DataflowPendingCamera() {
 void DataflowPendingCamera::request_close() noexcept {
   {
     std::lock_guard<std::mutex> lock(mu_);
-    closing_ = true;
     if (state_ == State::Pending || state_ == State::Planning) {
       // A plan in progress finishes on the opener's thread; its pulls are answered as closed now.
       state_ = State::Closed;
@@ -1488,7 +1487,7 @@ std::optional<PullError> DataflowPendingCamera::failure() const {
   return failure_;
 }
 
-bool DataflowPendingCamera::sleep_until(std::chrono::steady_clock::time_point at) const noexcept {
+bool DataflowPendingCamera::sleep_until(std::chrono::steady_clock::time_point at) const {
   for (;;) {
     const auto now = std::chrono::steady_clock::now();
     if (now >= at) {
@@ -1501,22 +1500,25 @@ bool DataflowPendingCamera::sleep_until(std::chrono::steady_clock::time_point at
       return false; // woken: closing
     }
     if (n < 0 && errno != EINTR) {
-      return false;
+      // Not a close: the opener's failure (Failed), never a camera left Pending for ever.
+      throw std::system_error(errno, std::generic_category(), "poll");
     }
   }
 }
 
 void DataflowPendingCamera::exhaust() {
   // The Disconnected first (it records the end the Outputs answer, dataflow_camera_end), then the
-  // state their pulls read.
-  if (on_event_) {
-    on_event_(camera_event(media::RtspSource::Event::Kind::Disconnected, &last_));
-  }
+  // state their pulls read; none once close() began (a camera stopped, not lost). on_event_ never
+  // takes mu_.
   {
     std::lock_guard<std::mutex> lock(mu_);
-    if (state_ == State::Pending) {
-      state_ = State::Exhausted;
+    if (state_ != State::Pending) {
+      return;
     }
+    if (on_event_) {
+      on_event_(camera_event(media::RtspSource::Event::Kind::Disconnected, &last_));
+    }
+    state_ = State::Exhausted;
   }
   cv_.notify_all();
 }
@@ -1566,25 +1568,21 @@ void DataflowPendingCamera::opener() noexcept {
       if (const simaai::dataflow::Error* error = simaai::dataflow::failure(opened)) {
         {
           std::lock_guard<std::mutex> lock(mu_);
-          if (closing_) {
+          if (state_ == State::Closed) {
             return;
           }
         }
-        switch (media::next_after(*error, media::When::Attempt, camera_.reconnect_explicit)) {
-        case media::Next::Retry:
+        if (media::next_after(*error, media::When::Attempt, camera_.reconnect_explicit) ==
+            media::Next::Retry) {
           last_ = *error;
           continue;
-        case media::Next::EndSource:
-        case media::Next::FailRun:
-        case media::Next::FailBuild:
-          fail_with(*error);
-          return;
         }
+        fail_with(*error); // FailRun (an open makes no EndSource: no Resized, no end of stream)
         return;
       }
       {
         std::lock_guard<std::mutex> lock(mu_);
-        if (closing_) {
+        if (state_ == State::Closed) {
           return; // the session closes (TEARDOWN) as it leaves
         }
         state_ = State::Planning;
@@ -1605,7 +1603,7 @@ void DataflowPendingCamera::opener() noexcept {
       {
         std::lock_guard<std::mutex> lock(mu_);
         run_ = planned; // kept for the owner to stop, also when close() came during the plan
-        if (!closing_ && planned) {
+        if (state_ != State::Closed) { // Planning: plan_ never returns null
           // The Recovered first, then the state pulls read: the application finds the event
           // before the camera's first frame, as GStreamer queues it ahead of the first buffer
           // (RtspReconnect.cpp's boundary probe). on_event_ never takes mu_.
