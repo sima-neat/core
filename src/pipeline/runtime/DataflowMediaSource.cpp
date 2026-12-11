@@ -953,36 +953,76 @@ PullStatus dataflow_camera_end(DataflowCameraEnd& end, std::uint32_t width, std:
   return PullStatus::Closed;
 }
 
+namespace {
+
+MediaRow::Codec media_codec(DataflowCameraConfig::Codec codec) noexcept {
+  return codec == DataflowCameraConfig::Codec::H265   ? MediaRow::Codec::H265
+         : codec == DataflowCameraConfig::Codec::Jpeg ? MediaRow::Codec::Jpeg
+                                                      : MediaRow::Codec::H264;
+}
+
+// A camera's source options as its chain states them. The URL lives in them while the session
+// opens (or the late source is made), and nowhere else of this backend: wiped when they go.
+struct SourceOptions {
+  media::RtspSource::Options options;
+  SourceOptions(const DataflowCameraConfig& camera, std::uint32_t stream,
+                std::function<void(const media::RtspSource::Event&)> on_event) {
+    options.stream = simaai::dataflow::StreamId{stream};
+    options.codec = media_codec(camera.codec);
+    options.payload_type = camera.payload_type;
+    options.latency_ms = camera.latency_ms;
+    options.drop_on_latency = camera.drop_on_latency;
+    options.tcp = camera.tcp;
+    options.reconnect_interval_ms = camera.reconnect_interval_ms;
+    options.reconnect_attempts = camera.reconnect_attempts;
+    options.silence_ms = camera.silence_ms;
+    options.parameter_set_interval = camera.parameter_set_interval;
+    options.on_event = std::move(on_event);
+    options.url = camera.source->url();
+  }
+  ~SourceOptions() {
+    explicit_bzero(options.url.data(), options.url.size());
+    options.url.clear();
+    options.url.shrink_to_fit();
+  }
+  SourceOptions(const SourceOptions&) = delete;
+  SourceOptions& operator=(const SourceOptions&) = delete;
+};
+
+} // namespace
+
 simaai::dataflow::Result<media::RtspSession>
 try_open_dataflow_camera(const DataflowCameraConfig& camera,
                          std::chrono::steady_clock::time_point deadline, std::uint32_t stream,
                          std::function<void(const media::RtspSource::Event&)> on_event, int wake,
                          std::chrono::steady_clock::time_point answer_by) {
-  media::RtspSource::Options options;
-  options.stream = simaai::dataflow::StreamId{stream};
-  options.codec = camera.codec == DataflowCameraConfig::Codec::H265   ? MediaRow::Codec::H265
-                  : camera.codec == DataflowCameraConfig::Codec::Jpeg ? MediaRow::Codec::Jpeg
-                                                                      : MediaRow::Codec::H264;
-  options.payload_type = camera.payload_type;
-  options.latency_ms = camera.latency_ms;
-  options.drop_on_latency = camera.drop_on_latency;
-  options.tcp = camera.tcp;
-  options.reconnect_interval_ms = camera.reconnect_interval_ms;
-  options.reconnect_attempts = camera.reconnect_attempts;
-  options.silence_ms = camera.silence_ms;
-  options.parameter_set_interval = camera.parameter_set_interval;
-  options.on_event = std::move(on_event);
-  // The URL lives in these options while the session opens, and nowhere else of this backend.
-  struct Wipe {
-    std::string& url;
-    ~Wipe() {
-      explicit_bzero(url.data(), url.size());
-      url.clear();
-      url.shrink_to_fit();
+  const SourceOptions source(camera, stream, std::move(on_event));
+  return media::RtspSession::open(source.options, deadline, wake, answer_by);
+}
+
+std::optional<media::StreamDescription>
+dataflow_late_description(const DataflowCameraConfig& camera,
+                          std::span<const media::StreamDescription> answered) {
+  std::optional<media::StreamDescription> planned;
+  for (const media::StreamDescription& d : answered) {
+    if (d.codec != media_codec(camera.codec)) {
+      continue;
     }
-  } wipe{options.url};
-  options.url = camera.source->url();
-  return media::RtspSession::open(options, deadline, wake, answer_by);
+    if (!planned) {
+      planned = d;
+      continue;
+    }
+    planned->level_idc = std::max(planned->level_idc, d.level_idc);
+    planned->reorder_free = planned->reorder_free && d.reorder_free;
+  }
+  return planned;
+}
+
+simaai::dataflow::OperatorRef<media::RtspSource>
+add_dataflow_late_camera(simaai::dataflow::Net& net, std::string name,
+                         const DataflowCameraConfig& camera, const DataflowLateCamera& late) {
+  const SourceOptions source(camera, late.stream, late.on_event);
+  return net.add<media::RtspSource>(std::move(name), source.options, late.planned, late.why);
 }
 
 namespace {

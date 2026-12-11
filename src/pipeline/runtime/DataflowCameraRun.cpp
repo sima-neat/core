@@ -239,10 +239,17 @@ std::vector<DataflowCameraComponent> start_dataflow_cameras(
     }
   }
   // A lone camera (its component's only input) that did not answer is pending (PLAN-K4); a camera
-  // of a merge (with other cameras or a pushed Input) that did not answer fails the build, its
-  // whole component with it (not carried yet); any other failure fails the build as today, the
-  // first in the graph's order.
+  // of a merge (with other cameras or a pushed Input) that did not answer is late when another
+  // camera of the merge answered (DECISIONS.md 130), else it fails the build, its whole component
+  // with it; any other failure fails the build as today, the first in the graph's order.
+  std::vector<bool> answered(config.cameras.size(), false);
+  for (std::size_t k = 0; k < n; ++k) {
+    if (sessions[k]) {
+      answered[cameras[k].component] = true;
+    }
+  }
   std::vector<bool> pending(n, false);
+  std::vector<bool> late(n, false);
   for (std::size_t k = 0; k < n; ++k) {
     if (thrown[k]) {
       sessions.clear();
@@ -251,11 +258,18 @@ std::vector<DataflowCameraComponent> start_dataflow_cameras(
     if (!errors[k]) {
       continue;
     }
-    const DataflowCameraComponentConfig& component = *config.cameras[cameras[k].component];
+    const std::size_t c = cameras[k].component;
+    const DataflowCameraComponentConfig& component = *config.cameras[c];
     const bool lone = component.chains.size() == 1U && !component.merge;
-    if (lone && dataflow_camera_build_next(*cameras[k].config, *errors[k]) == media::Next::Retry) {
-      pending[k] = true;
-      continue;
+    if (dataflow_camera_build_next(*cameras[k].config, *errors[k]) == media::Next::Retry) {
+      if (lone) {
+        pending[k] = true;
+        continue;
+      }
+      if (answered[c]) {
+        late[k] = true;
+        continue;
+      }
     }
     sessions.clear(); // every opened session closes (TEARDOWN) before the error leaves
     throw_dataflow_camera_error(*cameras[k].config, *errors[k]);
@@ -268,14 +282,46 @@ std::vector<DataflowCameraComponent> start_dataflow_cameras(
       at += chains; // a lone camera: its opener plans it when it answers
       continue;
     }
+    std::vector<media::StreamDescription> heard; // the cameras that answered, in order
+    for (std::size_t k = at; k < at + chains; ++k) {
+      if (sessions[k]) {
+        heard.push_back(sessions[k]->description());
+      }
+    }
     std::vector<DataflowStreamDescription> descriptions;
     std::vector<std::optional<media::RtspSession>> own;
+    std::vector<std::optional<DataflowLateCamera>> lates;
     for (std::size_t k = at; k < at + chains; ++k) {
-      descriptions.push_back(dataflow_stream_description(sessions[k]->description()));
-      own.push_back(std::move(sessions[k]));
+      if (!late[k]) {
+        descriptions.push_back(dataflow_stream_description(sessions[k]->description()));
+        own.push_back(std::move(sessions[k]));
+        lates.emplace_back();
+        continue;
+      }
+      const DataflowCameraConfig& camera = *cameras[k].config;
+      std::optional<media::StreamDescription> planned = dataflow_late_description(camera, heard);
+      if (!planned) {
+        // No level to plan its decoder from (a guessed top level would hold the decoder's largest
+        // pool).
+        const char* const codec = camera.codec == DataflowCameraConfig::Codec::H265   ? "H.265"
+                                  : camera.codec == DataflowCameraConfig::Codec::Jpeg ? "Motion JPEG"
+                                                                                      : "H.264";
+        pipeline_internal::throw_dataflow_not_carried(
+            config.where, {error_codes::kOptionOutOfRange,
+                           "the merge of " + std::to_string(chains) + " cameras",
+                           "the camera of decoder '" + camera.stream_name +
+                               "' did not answer at the build, and no camera of the merge that "
+                               "answered is of its codec (" + codec +
+                               "), which its decoder is planned from"});
+      }
+      descriptions.push_back(dataflow_stream_description(*planned));
+      own.emplace_back();
+      lates.push_back(DataflowLateCamera{std::move(*planned), *errors[k], streams[k],
+                                         std::move(on_events[k])});
     }
     at += chains;
-    components[c].run = plan_camera_component(config, c, descriptions, std::move(own));
+    components[c].run =
+        plan_camera_component(config, c, descriptions, std::move(own), std::move(lates));
   }
   // The pending cameras' openers start once every answered component is planned: a build that
   // throws above leaves no opener behind.
@@ -354,14 +400,21 @@ bool same_frame(const DataflowDecodedFrame& a, const DataflowDecodedFrame& b) no
 std::unique_ptr<DataflowCameraRun>
 plan_camera_component(const DataflowRunConfig& config, std::size_t component,
                       std::span<const DataflowStreamDescription> descriptions,
-                      std::vector<std::optional<media::RtspSession>> sessions) {
+                      std::vector<std::optional<media::RtspSession>> sessions,
+                      std::vector<std::optional<DataflowLateCamera>> late) {
   static_assert(kDataflowMergeInputs == df::LatestMerge::kMaxInputs);
   const DataflowCameraComponentConfig& planned = *config.cameras[component];
   const std::size_t n = planned.chains.size();
   const char* const where = config.where.c_str();
   using Codec = DataflowCameraConfig::Codec;
   const DataflowCameraMergeConfig* const merged = planned.merge ? &*planned.merge : nullptr;
-  const DataflowCameraConfig& first = planned.chains.front();
+  const auto is_late = [&late](std::size_t k) { return k < late.size() && late[k].has_value(); };
+  // The first camera that answered gives the frame (a late camera's is planned from the merge's).
+  std::size_t lead = 0;
+  while (lead + 1U < n && is_late(lead)) {
+    ++lead;
+  }
+  const DataflowCameraConfig& first = planned.chains[lead];
   const std::vector<std::shared_ptr<Node>>& model_route =
       merged ? merged->model_route : first.model_route;
   const GraphOptions& route_options = merged ? merged->graph_options : first.graph_options;
@@ -371,7 +424,7 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
   for (std::size_t k = 0; k < n; ++k) {
     const DataflowCameraConfig& camera = planned.chains[k];
     const DataflowStreamDescription& d = descriptions[k];
-    if (!sessions[k]) {
+    if (!sessions[k] && !is_late(k)) {
       // Pushed units (cam-units' chain without a source) plan here too, once that chain is
       // carried.
       pipeline_internal::throw_dataflow_not_carried(
@@ -425,19 +478,19 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
     }
     specs.push_back(std::get<DecodeOp::FrameSpec>(std::move(spec)));
   }
-  const DecodeOp::FrameSpec& frames = specs.front();
+  const DecodeOp::FrameSpec& frames = specs[lead];
   auto run = std::make_unique<DataflowCameraRun>();
   run->frame = decoded_frame(frames);
-  // The cameras of a merge give one frame: the first camera's, which the route is planned for.
-  for (std::size_t k = 1; k < n; ++k) {
+  // The cameras of a merge give one frame: the lead camera's, which the route is planned for.
+  for (std::size_t k = 0; k < n; ++k) {
     if (!same_frame(decoded_frame(specs[k]), run->frame)) {
       pipeline_internal::throw_dataflow_not_carried(
           where, {error_codes::kOptionOutOfRange, "the merge of " + std::to_string(n) + " cameras",
                   "node " + planned.chains[k].decoder_text + " gives " +
                       std::to_string(descriptions[k].width) + "x" +
                       std::to_string(descriptions[k].height) + " frames and node " +
-                      first.decoder_text + " " + std::to_string(descriptions[0].width) + "x" +
-                      std::to_string(descriptions[0].height) +
+                      first.decoder_text + " " + std::to_string(descriptions[lead].width) + "x" +
+                      std::to_string(descriptions[lead].height) +
                       ", and the cameras of one merge give frames of one size on this backend"});
     }
   }
@@ -455,14 +508,14 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
                         (n == 1U ? " camera and " : " cameras and ") + input,
                     input + " declares " + std::to_string(w) + "x" + std::to_string(h) +
                         " frames and node " + first.decoder_text + " gives " +
-                        std::to_string(descriptions[0].width) + "x" +
-                        std::to_string(descriptions[0].height) +
+                        std::to_string(descriptions[lead].width) + "x" +
+                        std::to_string(descriptions[lead].height) +
                         ", and the inputs of one merge give frames of one size on this backend"});
       }
     }
   }
   run->framerate_milli = first.stated_fps > 0 ? static_cast<std::uint32_t>(first.stated_fps) * 1000U
-                                              : descriptions[0].framerate_milli;
+                                              : descriptions[lead].framerate_milli;
   run->binding.spec = frames.frames;
   run->binding.semantic.image =
       ImageSpec{first.yuv422 ? ImageSpec::PixelFormat::NV16 : ImageSpec::PixelFormat::NV12, ""};
@@ -510,11 +563,13 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
   std::vector<df::OperatorRef<DecodeOp>> decoder_ops;
   std::vector<df::PortSpec> units; // per camera: its access units as a tap's Fetch takes them
   for (std::size_t k = 0; k < n; ++k) {
-    units.push_back(units_spec(sessions[k]->description()));
+    units.push_back(units_spec(sessions[k] ? sessions[k]->description() : late[k]->planned));
   }
   for (std::size_t k = 0; k < n; ++k) {
     const DataflowCameraConfig& camera = planned.chains[k];
-    const auto source = net.add<media::RtspSource>(name("camera", k), std::move(*sessions[k]));
+    const auto source =
+        sessions[k] ? net.add<media::RtspSource>(name("camera", k), std::move(*sessions[k]))
+                    : add_dataflow_late_camera(net, name("camera", k), camera, *late[k]);
     const auto decoder = net.add<DecodeOp>(name("decoder", k), decoders[k]);
     run->cameras.push_back({camera.codec, source.index, decoder.index});
     if (k == 0U) {

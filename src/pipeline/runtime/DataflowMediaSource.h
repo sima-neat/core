@@ -301,6 +301,32 @@ simaai::dataflow::Result<simaai::dataflow::media::RtspSession> try_open_dataflow
     std::function<void(const simaai::dataflow::media::RtspSource::Event&)> on_event, int wake,
     std::chrono::steady_clock::time_point answer_by);
 
+// A camera of a merge that did not answer at the build while another camera of the merge did
+// (DECISIONS.md 130): its source starts without a session (RtspSource's late constructor) and the
+// runtime tries it as a lost camera. `planned` is what its source and decoder are planned from
+// (dataflow_late_description), `why` its build attempt's error, `stream` and `on_event` its
+// source's as for a camera that answered.
+struct DataflowLateCamera {
+  simaai::dataflow::media::StreamDescription planned;
+  simaai::dataflow::Error why;
+  std::uint32_t stream = 0;
+  std::function<void(const simaai::dataflow::media::RtspSource::Event&)> on_event;
+};
+
+// A late camera's planned description from the descriptions of its merge's cameras that answered,
+// in order: the first of `camera`'s codec (its coded size, crop, chroma, unit bound and rate: the
+// merge's frame, which every answered camera gives), with the highest level of that codec, and
+// reorder-free only if every one of that codec is. None of its codec answered: nullopt.
+std::optional<simaai::dataflow::media::StreamDescription>
+dataflow_late_description(const DataflowCameraConfig& camera,
+                          std::span<const simaai::dataflow::media::StreamDescription> answered);
+
+// Adds a late camera's source to `net`, with the options try_open_dataflow_camera opens a camera
+// with; the URL is read from the source node into those options and wiped when this returns.
+simaai::dataflow::OperatorRef<simaai::dataflow::media::RtspSource>
+add_dataflow_late_camera(simaai::dataflow::Net& net, std::string name,
+                         const DataflowCameraConfig& camera, const DataflowLateCamera& late);
+
 // The first attempt's bounds at the build (DECISIONS.md 122): with reconnect on the camera answers
 // within kDataflowCameraAnswerBy, so that a camera that does not answer costs the build 2 s, and
 // once it has answered it has kDataflowCameraOpenBudget for its parameter sets (the frame's size
