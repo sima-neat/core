@@ -1363,3 +1363,19 @@ Where the two backends differ:
 | An H.265 camera without parameter sets or without pictures | `runtime.element_failed` at the first pull, or `misconfig.media_format` at `Graph::build` | `codec.invalid_stream` at `Graph::build` |
 | A Model whose input format is `NV16`, fed by a 4:2:2 Motion JPEG camera | Runs | `Graph::build` fails: not carried, use the GStreamer backend |
 | A Model whose input format is unset or `NV12`, fed by a 4:2:2 Motion JPEG camera | Runs without results | `misconfig.media_format` at `Graph::build` |
+
+## Pull a camera's encoded stream
+
+Connect an `RtspEncodedInput` with `codec = RtspCodec::H264` to an `Output` to receive the camera's H.264 access units instead of decoded frames. Each pull returns one access unit in Annex-B byte-stream form: `Sample::payload_type` is `PayloadType::Encoded` and the tensor's `semantic.encoded->codec` is `EncodedSpec::Codec::H264`. The same graph runs on both backends and gives the same bytes.
+
+The camera's SPS and PPS go in front of a keyframe as h264parse's `config-interval` decides:
+
+| Setting | SPS and PPS in front of |
+|---|---|
+| `h264_parse_config_interval = -1` (the default) or `0` | the first access unit, and wherever the camera sends them itself |
+| `h264_parse_config_interval = N` with `N > 0` | a keyframe when at least `N` whole seconds passed since the last keyframe that carried them |
+| `H264Parse(N)` or `H264ParseAu(N)` after `H264Depacketize` | as `N` says; `-1` puts them in front of every keyframe that lacks them |
+
+On the Dataflow backend the seconds are counted on the camera's RTP timestamps, so every run gives the same access units. GStreamer counts them on the arrival times its jitter buffer computes: with a keyframe interval of exactly a whole number of seconds it can choose different keyframes from run to run.
+
+The Dataflow backend refuses two different intervals in one chain (`H264Depacketize` with an interval above zero followed by `H264Parse` with another one) and `H264ParseOptions` that ask for AVC framing or NAL alignment. The error tells you to run the program on the GStreamer backend.

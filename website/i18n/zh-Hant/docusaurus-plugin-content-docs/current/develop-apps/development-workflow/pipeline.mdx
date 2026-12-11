@@ -1348,3 +1348,19 @@ except pyneat.NeatError as error:
 | 沒有參數集或沒有畫面的 H.265 攝影機 | 第一次 pull 時 `runtime.element_failed`，或 `Graph::build` 時 `misconfig.media_format` | `Graph::build` 時 `codec.invalid_stream` |
 | 輸入格式為 `NV16` 的 Model，由 4:2:2 Motion JPEG 攝影機提供畫面 | 可執行 | `Graph::build` 失敗：不支援，請使用 GStreamer 後端 |
 | 輸入格式未設定或為 `NV12` 的 Model，由 4:2:2 Motion JPEG 攝影機提供畫面 | 可執行但沒有結果 | `Graph::build` 時 `misconfig.media_format` |
+
+## 取得攝影機的編碼串流
+
+將 `codec = RtspCodec::H264` 的 `RtspEncodedInput` 連接到 `Output`，即可收到攝影機的 H.264 存取單元，而不是解碼後的影格。每次 pull 回傳一個 Annex-B 位元組串流格式的存取單元：`Sample::payload_type` 為 `PayloadType::Encoded`，張量的 `semantic.encoded->codec` 為 `EncodedSpec::Codec::H264`。同一個圖在兩個後端都能執行，並給出相同的位元組。
+
+攝影機的 SPS 與 PPS 依 h264parse 的 `config-interval` 決定放在關鍵影格之前：
+
+| 設定 | SPS 與 PPS 放在哪些單元之前 |
+|---|---|
+| `h264_parse_config_interval = -1`（預設值）或 `0` | 第一個存取單元，以及攝影機自行傳送它們之處 |
+| `h264_parse_config_interval = N`（`N > 0`） | 距上一個帶有它們的關鍵影格至少經過 `N` 個整秒的關鍵影格 |
+| `H264Depacketize` 之後的 `H264Parse(N)` 或 `H264ParseAu(N)` | 依 `N` 而定；`-1` 會放在每個缺少它們的關鍵影格之前 |
+
+Dataflow 後端以攝影機的 RTP 時間戳記計算秒數，因此每次執行都給出相同的存取單元。GStreamer 以其抖動緩衝區計算的到達時間計算秒數：當關鍵影格間隔剛好是整數秒時，每次執行可能選擇不同的關鍵影格。
+
+Dataflow 後端會拒絕同一條鏈中的兩個不同間隔（間隔大於零的 `H264Depacketize` 之後接另一個間隔的 `H264Parse`），以及要求 AVC 封裝或 NAL 對齊的 `H264ParseOptions`。錯誤訊息會提示您在 GStreamer 後端執行程式。

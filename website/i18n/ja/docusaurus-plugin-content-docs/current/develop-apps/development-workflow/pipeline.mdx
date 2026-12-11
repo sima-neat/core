@@ -1340,3 +1340,19 @@ except pyneat.NeatError as error:
 | パラメーターセットまたはピクチャのない H.265 カメラ | 最初の pull で `runtime.element_failed`、または `Graph::build` で `misconfig.media_format` | `Graph::build` で `codec.invalid_stream` |
 | 入力フォーマットが `NV16` の Model に 4:2:2 Motion JPEG カメラを接続 | 動作します | `Graph::build` が失敗します（未対応。GStreamer バックエンドを使用してください） |
 | 入力フォーマットが未設定または `NV12` の Model に 4:2:2 Motion JPEG カメラを接続 | 結果なしで動作します | `Graph::build` で `misconfig.media_format` |
+
+## カメラのエンコード済みストリームを取得する
+
+`codec = RtspCodec::H264` の `RtspEncodedInput` を `Output` に接続すると、デコード済みフレームの代わりにカメラの H.264 アクセスユニットを受け取れます。1 回の pull は Annex-B バイトストリーム形式のアクセスユニットを 1 つ返します。`Sample::payload_type` は `PayloadType::Encoded`、テンソルの `semantic.encoded->codec` は `EncodedSpec::Codec::H264` です。同じグラフが両方のバックエンドで動作し、同じバイトを返します。
+
+カメラの SPS と PPS は、h264parse の `config-interval` が決めるとおりにキーフレームの前に付きます。
+
+| 設定 | SPS と PPS が前に付く場所 |
+|---|---|
+| `h264_parse_config_interval = -1`（既定値）または `0` | 最初のアクセスユニットと、カメラ自身が送る箇所 |
+| `h264_parse_config_interval = N`（`N > 0`） | SPS と PPS を持つ最後のキーフレームから少なくとも `N` 秒（整数秒）経過したキーフレーム |
+| `H264Depacketize` の後の `H264Parse(N)` または `H264ParseAu(N)` | `N` のとおり。`-1` は SPS と PPS を持たないすべてのキーフレームの前に付けます |
+
+Dataflow バックエンドは秒数をカメラの RTP タイムスタンプで数えるため、実行のたびに同じアクセスユニットを返します。GStreamer はジッターバッファが計算する到着時刻で数えるため、キーフレーム間隔がちょうど整数秒の場合、実行ごとに異なるキーフレームを選ぶことがあります。
+
+Dataflow バックエンドは、1 つのチェーン内の異なる 2 つの間隔（0 より大きい間隔の `H264Depacketize` の後に別の間隔の `H264Parse`）と、AVC フレーミングまたは NAL アラインメントを要求する `H264ParseOptions` を拒否します。エラーは、プログラムを GStreamer バックエンドで実行するよう案内します。
