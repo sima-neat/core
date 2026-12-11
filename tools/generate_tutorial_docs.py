@@ -1649,10 +1649,6 @@ def _category_subdir(category: str) -> str:
     raise ValueError(f"Unknown tutorial category: {category}")
 
 
-def _source_hash(path: pathlib.Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
 def _validate_localized_readme(source_path: pathlib.Path, localized_path: pathlib.Path) -> None:
     """Require translated prose to preserve tutorial executable structure."""
     source = source_path.read_text(encoding="utf-8")
@@ -1715,14 +1711,10 @@ def generate_localized_tutorials(
     mixing translated pages with Docusaurus' English fallback. A translation is
     stored at ``<tutorial>/i18n/<locale>/README.md`` and retains the English
     level-two section names as parser keys; those structural headings are not
-    emitted into the generated page.
+    emitted into the generated page. Whether a translation is up to date with
+    its English README is checked from Git history in CI
+    (``scripts/ci/check_translation_freshness.py``), not here.
     """
-    manifest_path = root / "tutorials" / "i18n" / "translation-sources.json"
-    manifest = (
-        json.loads(manifest_path.read_text(encoding="utf-8"))
-        if manifest_path.exists()
-        else {}
-    )
     canonical_by_folder = {module.folder: module for module in canonical_modules}
     generated_locales: List[str] = []
 
@@ -1743,21 +1735,10 @@ def generate_localized_tutorials(
                 + ", ".join(missing)
             )
 
-        locale_manifest = manifest.get(locale, {})
         localized_modules: List[TutorialModule] = []
         for module_dir in module_dirs:
             canonical = canonical_by_folder[module_dir.name]
             canonical_readme = module_dir / "README.md"
-            source_rel = canonical_readme.relative_to(root).as_posix()
-            expected_hash = locale_manifest.get(source_rel)
-            actual_hash = _source_hash(canonical_readme)
-            if expected_hash != actual_hash:
-                reason = (
-                    "has no source-hash record" if not expected_hash else "is stale"
-                )
-                raise ValueError(
-                    f"{localized_paths[module_dir.name]}: {reason} for {source_rel}"
-                )
             _validate_localized_readme(
                 canonical_readme, localized_paths[module_dir.name]
             )

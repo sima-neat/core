@@ -68,6 +68,13 @@ any tracked authored page lacks any locale. The original
 `npm run check:i18n-pilot` check remains available for source-hash validation of
 the initial review slice.
 
+CI also checks each branch from Git history: when a branch changes an English
+page, the same branch must change that page's translation in every locale. If
+an English edit does not change what the translations say, such as a typo fix,
+add `I18n-Unchanged: docs/path/to/page.md` to a commit message on the branch.
+Until the shared `sima-i18n` checker can skip source hashes, documentation
+pages still need their `translation-sources.json` entries updated as well.
+
 ## Shared Ollama drafting
 
 The shared CLI sends protected prose blocks to an Ollama server locally or
