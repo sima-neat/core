@@ -25,7 +25,7 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 
 ### 전처리 {#v070-preproc}
 
-- 기본 `PreprocOptions`가 이제 생성된 그대로 실행됩니다. `tessellate`의 기본값은 `false`(MLA 단계가 밀집 출력을 직접 타일로 분할), `output_dtype`의 기본값은 `"BF16"`입니다. 이전에는 기본값이 `slice_shape` 없는 테셀레이션과 CVU 커널이 거부하는 `INT16` 출력을 요구했기 때문에 독립형 `Preproc`가 첫 프레임 전에 두 번 실패했습니다. 테셀레이션된 출력이 필요하면 `tessellate = true`를 `slice_shape`와 함께, 양자화된 출력이 필요하면 `output_dtype = "INT8"`을 설정하세요.
+- 기본 `PreprocOptions`가 이제 생성된 그대로 실행됩니다. `tessellate`의 기본값은 `false`(MLA 단계가 밀집 출력을 직접 타일로 분할), `output_dtype`의 기본값은 `"BF16"`입니다. 이전에는 기본값이 `slice_shape` 없는 테셀레이션과 CVU 커널이 거부하는 `INT16` 출력을 요구했기 때문에 독립형 `Preproc`가 첫 프레임 전에 두 번 실패했습니다. 테셀레이션된 출력이 필요하면 `tessellate = true`를 `slice_shape`와 함께, 양자화된 출력이 필요하면 `output_dtype = "INT8"`을 설정하세요. `slice_shape`만 설정한 코드는 이제 경고와 함께 밀집 출력을 받습니다.
 
 ### 사용 중단 예정 {#v070-deprecations}
 

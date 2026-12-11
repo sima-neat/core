@@ -25,7 +25,7 @@ Release notes for the SiMa.ai Neat Library.
 
 ### Preprocessing {#v070-preproc}
 
-- Default `PreprocOptions` now run as constructed: `tessellate` defaults to `false` (the MLA stage tiles the dense output itself) and `output_dtype` to `"BF16"`. Previously the defaults asked for tessellation without a `slice_shape` and for `INT16` output, which the CVU kernel refuses, so a standalone `Preproc` failed twice before its first frame. Set `tessellate = true` with a `slice_shape` for tessellated output, or `output_dtype = "INT8"` for quantized output.
+- Default `PreprocOptions` now run as constructed: `tessellate` defaults to `false` (the MLA stage tiles the dense output itself) and `output_dtype` to `"BF16"`. Previously the defaults asked for tessellation without a `slice_shape` and for `INT16` output, which the CVU kernel refuses, so a standalone `Preproc` failed twice before its first frame. Set `tessellate = true` with a `slice_shape` for tessellated output, or `output_dtype = "INT8"` for quantized output. Code that sets only a `slice_shape` now gets dense output with a warning.
 
 ### Deprecations {#v070-deprecations}
 

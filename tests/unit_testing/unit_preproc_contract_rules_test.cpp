@@ -1080,6 +1080,9 @@ RUN_TEST(
                 "default standalone Preproc output dtype must resolve to the BF16 kernel token");
         require(!node.options().has_slice_shape(),
                 "default standalone Preproc must not carry tile geometry");
+        opt.output_dtype = "";
+        require(Preproc(opt).options().output_dtype == "EVXX_BFLOAT16",
+                "an empty output dtype must resolve to the BF16 kernel token");
       }
 
       {

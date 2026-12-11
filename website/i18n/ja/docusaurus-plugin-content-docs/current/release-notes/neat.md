@@ -25,7 +25,7 @@ SiMa.ai Neat Library のリリースノート。
 
 ### 前処理 {#v070-preproc}
 
-- 既定の `PreprocOptions` が構築したままで実行できるようになりました。`tessellate` の既定値は `false`（MLA ステージが密な出力を自らタイル化）、`output_dtype` の既定値は `"BF16"` です。以前の既定値は `slice_shape` のないテッセレーションと、CVU カーネルが拒否する `INT16` 出力を要求していたため、スタンドアロンの `Preproc` は最初のフレームの前に 2 回失敗していました。テッセレーションされた出力には `tessellate = true` を `slice_shape` と併せて、量子化された出力には `output_dtype = "INT8"` を設定します。
+- 既定の `PreprocOptions` が構築したままで実行できるようになりました。`tessellate` の既定値は `false`（MLA ステージが密な出力を自らタイル化）、`output_dtype` の既定値は `"BF16"` です。以前の既定値は `slice_shape` のないテッセレーションと、CVU カーネルが拒否する `INT16` 出力を要求していたため、スタンドアロンの `Preproc` は最初のフレームの前に 2 回失敗していました。テッセレーションされた出力には `tessellate = true` を `slice_shape` と併せて、量子化された出力には `output_dtype = "INT8"` を設定します。`slice_shape` だけを設定しているコードは、警告とともに密な出力になります。
 
 ### 非推奨 {#v070-deprecations}
 
