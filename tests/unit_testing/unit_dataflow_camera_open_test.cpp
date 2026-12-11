@@ -219,9 +219,8 @@ void thrown(const std::string& row, const std::function<void()>& call, const std
 // the GStreamer backend. The chroma refusal as GStreamer's build gives it (R1 mjpeg-422-nv12).
 void codec_build_errors() {
   runtime::DataflowCameraConfig config = camera("rtsp://127.0.0.1:1/cam");
-  const std::string head =
-      "[misconfig.media_format] A pipeline stage received a media format it "
-      "does not support.\n\nStage: n5_decoder_1";
+  const std::string head = "[misconfig.media_format] A pipeline stage received a media format it "
+                           "does not support.\n\nStage: n5_decoder_1";
   const std::string configure =
       "\n\nHow to fix:\n- Configure the connected stages to use a supported media format.\n- Add "
       "an explicit media-format conversion stage when the formats differ.";
