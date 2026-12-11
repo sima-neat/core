@@ -31,6 +31,8 @@ namespace simaai::neat::runtime {
 
 inline constexpr std::size_t kNoCameraVertex = static_cast<std::size_t>(-1);
 inline constexpr std::uint32_t kNoCameraMerge = static_cast<std::uint32_t>(-1);
+/// The most cameras one merge takes (the runtime's LatestMerge::kMaxInputs).
+inline constexpr std::size_t kDataflowMergeInputs = 64;
 
 struct CameraChain {
   std::size_t source = kNoCameraVertex; ///< RTSPInput; kNoCameraVertex: the chain starts at `input`
@@ -49,7 +51,9 @@ struct CameraChain {
   std::vector<std::size_t> stage_outputs; ///< the Outputs behind those stages
   std::uint32_t merge = kNoCameraMerge;   ///< its merge (CameraGraph::merges), decoded chains only
   std::uint32_t merge_input = 0;          ///< its input's place in that merge
-  std::string stream_id;                  ///< its edge's stream id into the merge; "" if not merged
+  /// Its edge's stream id into the merge (GStreamer's "stream<i>" when the edge has none); "" if
+  /// not merged.
+  std::string stream_id;
 };
 
 struct CameraMerge {

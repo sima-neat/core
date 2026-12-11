@@ -266,21 +266,25 @@ public:
       const ExecutionGraphPlan* plan = core_.graph_export_plan_.get();
       std::vector<std::uint32_t> streams;
       std::vector<std::function<void(const df::media::RtspSource::Event&)>> on_events;
+      // One per camera, in the components' order; a merged camera's stream is its link's id.
       for (const auto& component : config_.cameras) {
-        auto end = std::make_shared<DataflowCameraEnd>();
-        end->reconnect_interval_ms = component->chains.front().reconnect_interval_ms;
-        if (plan) {
-          end->label = dataflow_camera_source_label(*plan, component->chains.front().source_vertex);
+        camera_ends_.emplace_back();
+        for (const DataflowCameraConfig& chain : component->chains) {
+          auto end = std::make_shared<DataflowCameraEnd>();
+          end->reconnect_interval_ms = chain.reconnect_interval_ms;
+          if (plan) {
+            end->label = dataflow_camera_source_label(*plan, chain.source_vertex);
+          }
+          camera_ends_.back().push_back(end);
+          on_events.push_back(dataflow_camera_on_event(core_.source_events, std::move(end)));
+          streams.push_back(streams_.intern(chain.stream_name));
         }
-        camera_ends_.push_back(end);
-        on_events.push_back(dataflow_camera_on_event(core_.source_events, std::move(end)));
-        streams.push_back(streams_.intern(component->chains.front().stream_name));
       }
       cameras_ = start_dataflow_cameras(config_, streams, std::move(on_events));
       camera_of_.assign(config_.outputs.size(), {});
       for (std::size_t k = 0; k < cameras_.size(); ++k) {
         for (const DataflowCameraRun::Fetched& f : cameras_[k]->fetches) {
-          camera_of_[f.output] = {k, f.fetch, f.routed};
+          camera_of_[f.output] = {k, f.fetch, f.routed, f.camera};
         }
       }
       output_ended_ = std::make_unique<std::atomic<bool>[]>(config_.outputs.size());
@@ -1149,7 +1153,7 @@ private:
         // component's end record, as GStreamer's Run gives it. An Output that had not (its camera
         // ended or not) says what a pull of a stopped Run says.
         PullError answer;
-        const PullStatus end = dataflow_camera_end(*camera_ends_[k], cameras_[k]->frame.width,
+        const PullStatus end = dataflow_camera_end(end_of(camera_of_[o]), cameras_[k]->frame.width,
                                                    cameras_[k]->frame.height, where(), answer);
         if (err) {
           *err = std::move(answer);
@@ -1185,7 +1189,7 @@ private:
         // size the mid-stream size error, as a size change within one session gives it; a stream
         // that stopped being carried the invalid-stream error with its source's label.
         PullError answer;
-        const PullStatus end = dataflow_camera_end(*camera_ends_[k], camera.frame.width,
+        const PullStatus end = dataflow_camera_end(end_of(fetched), camera.frame.width,
                                                    camera.frame.height, where(), answer);
         // Run::running() as GStreamer's, by the Run's shape (dataflow_camera_end_stops_run): a
         // plain linear Run stops itself at its Output's Closed end answer, a graph Run never at an
@@ -1294,11 +1298,18 @@ private:
     std::size_t camera = 0;
     std::uint32_t fetch = 0;
     bool routed = false;
+    std::uint32_t chain = 0; ///< the component's camera it takes, or DataflowCameraRun::kMerged
   };
   std::vector<CameraOutput> camera_of_;
   std::atomic<std::uint64_t> lost_units_{0};
-  /// Per component: what its camera's source said of its end (dataflow_camera_on_event).
-  std::vector<std::shared_ptr<DataflowCameraEnd>> camera_ends_;
+  /// Per component, per camera: what its source said of its end (dataflow_camera_on_event).
+  std::vector<std::vector<std::shared_ptr<DataflowCameraEnd>>> camera_ends_;
+  /// What an Output's end answer reads (dataflow_camera_end): its own camera's end. An Output of a
+  /// merge of one camera answers that camera's end.
+  DataflowCameraEnd& end_of(const CameraOutput& output) const {
+    const auto& ends = camera_ends_[output.camera];
+    return *ends[output.chain == DataflowCameraRun::kMerged ? 0U : output.chain];
+  }
   std::unique_ptr<std::atomic<bool>[]> output_ended_; ///< per Output: it answered its end
 #endif
 

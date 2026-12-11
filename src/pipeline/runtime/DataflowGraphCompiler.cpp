@@ -24,6 +24,7 @@
 #include "pipeline/internal/InputStreamUtil.h"
 #include "pipeline/internal/ModelRouteOrigin.h"
 #include "pipeline/internal/PublicInputContract.h"
+#include "pipeline/internal/RealtimeLinkOptions.h"
 #include "pipeline/runtime/DataflowCameraGraph.h"
 #include "pipeline/runtime/RunCore.h"
 
@@ -38,6 +39,7 @@
 #include <cstdint>
 #include <functional>
 #include <set>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -53,7 +55,9 @@ struct __attribute__((visibility("hidden"))) DataflowGraphView {
     std::size_t to = 0;
     bool implicit = false; // Graph::add's chain (ImplicitLinear); every other edge is explicit
     GraphLinkPolicy policy = GraphLinkPolicy::Default;
-    std::string stream_id; // the edge's stream identity, or its link options'
+    std::string stream_id;            // the edge's stream identity, or its link options'
+    int max_inflight_per_stream = -1; // GraphLinkOptions' (a RealtimeLatestByStream edge's caps)
+    int max_inflight_total = -1;
   };
   bool model_route = false; // Graph::input_route_processor_
   // That processor only checks and stamps a frame's tensors and returns them together
@@ -133,10 +137,11 @@ DataflowGraphView DataflowGraphAccess::view(const Graph& graph) {
     }
   }
   for (const auto& edge : composition.edges) {
-    out.edges.push_back({edge.from, edge.to,
-                         edge.kind == Graph::CompositionEdgeKind::ImplicitLinear,
-                         edge.link_options.policy,
-                         edge.stream_id.empty() ? edge.link_options.stream_id : edge.stream_id});
+    out.edges.push_back(
+        {edge.from, edge.to, edge.kind == Graph::CompositionEdgeKind::ImplicitLinear,
+         edge.link_options.policy,
+         edge.stream_id.empty() ? edge.link_options.stream_id : edge.stream_id,
+         edge.link_options.max_inflight_per_stream, edge.link_options.max_inflight_total});
   }
   for (const auto& named : composition.named_fragments) {
     out.named_fragments.push_back({named.start, named.end, named.name, named.user_named});
@@ -343,42 +348,51 @@ Qualification qualify(const DataflowGraphView& view) {
 
   // Every edge leaving a vertex that is not elided, followed through the elided boundaries it
   // enters, to the endpoint it reaches.
+  // In a camera graph a link may pass one GraphLinkPolicy::RealtimeLatestByStream edge (several
+  // cameras into one consumer: a merge); `link_realtime` keeps that edge per link (kNoEdge: none).
+  constexpr std::size_t kNoEdge = static_cast<std::size_t>(-1);
   std::vector<std::pair<std::size_t, std::size_t>> links;
+  std::vector<std::size_t> link_realtime;
   std::vector<bool> visiting(n, false);
-  std::function<bool(std::size_t, std::size_t)> follow = [&](std::size_t start, std::size_t e) {
-    const auto& edge = view.edges[e];
-    if (edge.policy != GraphLinkPolicy::Default) {
-      decline(kThisGraph, "a link of it has a policy other than GraphLinkPolicy::Default");
-      return false;
-    }
-    if (!edge.stream_id.empty()) {
-      decline(kThisGraph, "a link of it has a stream_id ('" + edge.stream_id + "')");
-      return false;
-    }
-    const std::size_t to = edge.to;
-    if (!elide[to]) {
-      links.emplace_back(start, to);
-      return true;
-    }
-    if (visiting[to]) {
-      decline(kThisGraph, "its public boundary declarations form a cycle");
-      return false;
-    }
-    if (outgoing[to].empty()) {
-      decline("node " + text(to), "it is an internal boundary that leads to no endpoint");
-      return false;
-    }
-    visiting[to] = true;
-    for (const std::size_t next : outgoing[to]) {
-      if (!follow(start, next)) {
-        return false;
-      }
-    }
-    visiting[to] = false;
-    return true;
-  };
+  std::function<bool(std::size_t, std::size_t, std::size_t)> follow =
+      [&](std::size_t start, std::size_t e, std::size_t realtime) {
+        const auto& edge = view.edges[e];
+        if (edge.policy != GraphLinkPolicy::Default) {
+          if (!camera || edge.policy != GraphLinkPolicy::RealtimeLatestByStream ||
+              realtime != kNoEdge) {
+            decline(kThisGraph, "a link of it has a policy other than GraphLinkPolicy::Default");
+            return false;
+          }
+          realtime = e;
+        } else if (!edge.stream_id.empty()) {
+          decline(kThisGraph, "a link of it has a stream_id ('" + edge.stream_id + "')");
+          return false;
+        }
+        const std::size_t to = edge.to;
+        if (!elide[to]) {
+          links.emplace_back(start, to);
+          link_realtime.push_back(realtime);
+          return true;
+        }
+        if (visiting[to]) {
+          decline(kThisGraph, "its public boundary declarations form a cycle");
+          return false;
+        }
+        if (outgoing[to].empty()) {
+          decline("node " + text(to), "it is an internal boundary that leads to no endpoint");
+          return false;
+        }
+        visiting[to] = true;
+        for (const std::size_t next : outgoing[to]) {
+          if (!follow(start, next, realtime)) {
+            return false;
+          }
+        }
+        visiting[to] = false;
+        return true;
+      };
   for (std::size_t e = 0; e < view.edges.size(); ++e) {
-    if (!elide[view.edges[e].from] && !follow(view.edges[e].from, e)) {
+    if (!elide[view.edges[e].from] && !follow(view.edges[e].from, e, kNoEdge)) {
       return q;
     }
   }
@@ -389,7 +403,9 @@ Qualification qualify(const DataflowGraphView& view) {
     // A camera graph: no public Input, and one chain per camera, each a component of its own:
     //   RTSPInput -> Queue* -> H264Depacketize -> (Queue | H264CapsFixup)* -> the decoder
     //     -> [Queue] -> any of { Output, a Model's stages -> Output+ (at most one Model) }
-    // Every Output is fed by one camera.
+    // Every Output is fed by one camera, or by one merge: several decoded chains joined by
+    // GraphLinkPolicy::RealtimeLatestByStream links into one Model's first stage or one Output
+    // (CameraMerge), whose chains are one component.
     if (!q.inputs.empty()) {
       decline(kThisGraph, "it has a camera source (RTSPInput) and a public Input");
       return q;
@@ -403,11 +419,86 @@ Qualification qualify(const DataflowGraphView& view) {
       }
       return next;
     };
+    // The RealtimeLatestByStream edge the link from -> to passes; kNoEdge: none.
+    const auto realtime_at = [&](std::size_t from, std::size_t to) {
+      for (std::size_t l = 0; l < links.size(); ++l) {
+        if (links[l].first == from && links[l].second == to) {
+          return link_realtime[l];
+        }
+      }
+      return kNoEdge;
+    };
+    static constexpr const char* kMergeFact =
+        "it is fed through a GraphLinkPolicy::RealtimeLatestByStream link, which on this backend "
+        "joins cameras' decoded frames (a decoder, or the Queue right behind it) into one Model's "
+        "first stage or one Output";
     const auto role_of = [&](std::size_t vertex) {
       return kind[vertex] == Kind::Camera ? dataflow_camera_node(*view.vertices[vertex])
                                           : DataflowCameraNode::None;
     };
-    std::vector<std::size_t> fed(n, 0U); // per Output vertex: the chains that feed it
+    std::vector<std::size_t> fed(n, 0U); // per Output vertex: the chains (or merges) that feed it
+    // A Model's stages from `first`: one line, its last stage feeding Outputs only; false and the
+    // graph declined otherwise.
+    const auto walk_stages = [&](std::size_t first, std::vector<std::size_t>& stages,
+                                 std::vector<std::size_t>& outputs) {
+      std::size_t stage = first;
+      for (std::size_t steps = 0;; ++steps) {
+        if (steps > n || std::find(stages.begin(), stages.end(), stage) != stages.end()) {
+          decline("node " + text(stage),
+                  "it is a stage of a Model that is not behind the camera's decoder in the one "
+                  "chain from the camera to its Output");
+          return false;
+        }
+        stages.push_back(stage);
+        const std::vector<std::size_t> after = successors(stage);
+        for (const std::size_t v : after) {
+          if (realtime_at(stage, v) != kNoEdge) {
+            decline("node " + text(v), kMergeFact);
+            return false;
+          }
+        }
+        if (after.size() == 1U && kind[after.front()] == Kind::Fragment) {
+          stage = after.front();
+          continue;
+        }
+        const bool outputs_only =
+            !after.empty() && std::all_of(after.begin(), after.end(),
+                                          [&](std::size_t v) { return kind[v] == Kind::Out; });
+        if (after.empty()) {
+          decline("node " + text(stage), "it is connected to no Output");
+          return false;
+        }
+        if (!outputs_only) {
+          // The first node behind the stage that is not an Output is named, in C-M0's words.
+          const std::size_t odd = *std::find_if(
+              after.begin(), after.end(), [&](std::size_t v) { return kind[v] != Kind::Out; });
+          decline("node " + text(odd),
+                  kind[odd] == Kind::Fragment
+                      ? std::string("it is a stage of a Model that is not behind the camera's "
+                                    "decoder in the one chain from the camera to its Output")
+                  : role_of(odd) == DataflowCameraNode::Queue
+                      ? std::string("it stands between a Model's stages, and the Queue that "
+                                    "decides what happens to a camera's decoded frames stands "
+                                    "right behind the decoder")
+                      : std::string("it stands where a camera's chain on this backend has none "
+                                    "(RTSPInput, Queue, H264Depacketize, Queue or H264CapsFixup, "
+                                    "the decoder, a Queue, a Model's stages, Outputs)"));
+          return false;
+        }
+        for (const std::size_t output : after) {
+          outputs.push_back(output);
+          ++fed[output];
+        }
+        return true;
+      }
+    };
+    // Each decoded chain's links into a merge: the chain, the vertex it feeds, the realtime edge.
+    struct Feed {
+      std::uint32_t chain = 0;
+      std::size_t target = 0;
+      std::size_t edge = 0;
+    };
+    std::vector<Feed> feeds;
     for (const std::size_t source : sources) {
       enum class At { Source, Depacketized, Decoded };
       At at = At::Source;
@@ -427,6 +518,10 @@ Qualification qualify(const DataflowGraphView& view) {
           return q;
         }
         const std::size_t next = next_all.front();
+        if (realtime_at(vertex, next) != kNoEdge) {
+          decline("node " + text(next), kMergeFact);
+          return q;
+        }
         if (kind[next] == Kind::Out) {
           decline("node " + text(vertex),
                   at == At::Source
@@ -468,7 +563,8 @@ Qualification qualify(const DataflowGraphView& view) {
       // Behind the decoder: the one Queue that decides what happens to its frames, then the
       // Outputs of its frames and at most one Model, whose last stage feeds its Outputs.
       std::vector<std::size_t> tail = successors(vertex);
-      if (tail.size() == 1U && role_of(tail.front()) == DataflowCameraNode::Queue) {
+      if (tail.size() == 1U && role_of(tail.front()) == DataflowCameraNode::Queue &&
+          realtime_at(vertex, tail.front()) == kNoEdge) {
         chain.frames_queue = tail.front();
         vertex = tail.front();
         tail = successors(vertex);
@@ -478,6 +574,15 @@ Qualification qualify(const DataflowGraphView& view) {
         return q;
       }
       for (const std::size_t next : tail) {
+        if (const std::size_t edge = realtime_at(vertex, next); edge != kNoEdge) {
+          if (kind[next] != Kind::Out && kind[next] != Kind::Fragment) {
+            decline("node " + text(next), kMergeFact);
+            return q;
+          }
+          feeds.push_back(
+              {static_cast<std::uint32_t>(q.camera.chains.size()), next, edge}); // this chain
+          continue;
+        }
         if (kind[next] == Kind::Out) {
           chain.outputs.push_back(next);
           ++fed[next];
@@ -503,56 +608,115 @@ Qualification qualify(const DataflowGraphView& view) {
                                         "a camera's frames feed one Model on this backend");
           return q;
         }
-        // The Model's stages: one line, its last stage feeding Outputs only.
-        std::size_t stage = next;
-        for (std::size_t steps = 0;; ++steps) {
-          if (steps > n ||
-              std::find(chain.stages.begin(), chain.stages.end(), stage) != chain.stages.end()) {
-            decline("node " + text(stage),
-                    "it is a stage of a Model that is not behind the camera's decoder in the one "
-                    "chain from the camera to its Output");
-            return q;
-          }
-          chain.stages.push_back(stage);
-          const std::vector<std::size_t> after = successors(stage);
-          if (after.size() == 1U && kind[after.front()] == Kind::Fragment) {
-            stage = after.front();
-            continue;
-          }
-          const bool outputs_only =
-              !after.empty() && std::all_of(after.begin(), after.end(),
-                                            [&](std::size_t v) { return kind[v] == Kind::Out; });
-          if (after.empty()) {
-            decline("node " + text(stage), "it is connected to no Output");
-            return q;
-          }
-          if (!outputs_only) {
-            // The first node behind the stage that is not an Output is named, in C-M0's words.
-            const std::size_t odd = *std::find_if(
-                after.begin(), after.end(), [&](std::size_t v) { return kind[v] != Kind::Out; });
-            decline("node " + text(odd),
-                    kind[odd] == Kind::Fragment
-                        ? std::string("it is a stage of a Model that is not behind the camera's "
-                                      "decoder in the one chain from the camera to its Output")
-                    : role_of(odd) == DataflowCameraNode::Queue
-                        ? std::string("it stands between a Model's stages, and the Queue that "
-                                      "decides what happens to a camera's decoded frames stands "
-                                      "right behind the decoder")
-                        : std::string("it stands where a camera's chain on this backend has none "
-                                      "(RTSPInput, Queue, H264Depacketize, Queue or H264CapsFixup, "
-                                      "the decoder, a Queue, a Model's stages, Outputs)"));
-            return q;
-          }
-          for (const std::size_t output : after) {
-            chain.stage_outputs.push_back(output);
-            ++fed[output];
-          }
-          break;
+        if (!walk_stages(next, chain.stages, chain.stage_outputs)) {
+          return q;
         }
       }
-      const auto index = static_cast<std::uint32_t>(q.camera.chains.size());
       q.camera.chains.push_back(std::move(chain));
-      q.camera.components.push_back(CameraComponent{.chains = {index}, .merge = kNoCameraMerge});
+    }
+    // The merges: the feeds grouped by the vertex they feed, each merge's inputs in the order of
+    // their edges, as GStreamer's fused merge lists its branches.
+    std::stable_sort(feeds.begin(), feeds.end(),
+                     [](const Feed& a, const Feed& b) { return a.edge < b.edge; });
+    std::vector<std::uint32_t> merge_at(n, kNoCameraMerge);
+    std::vector<std::vector<GraphLinkOptions>> merge_links;
+    std::vector<std::size_t> merge_target;
+    for (const Feed& feed : feeds) {
+      CameraChain& chain = q.camera.chains[feed.chain];
+      if (chain.merge != kNoCameraMerge) {
+        decline("node " + text(feed.target),
+                chain.merge == merge_at[feed.target]
+                    ? "it is fed twice by one camera's decoder, and each camera is one input of "
+                      "a merge"
+                    : "it is a second merge behind one camera's decoder, and a camera's frames "
+                      "join one merge on this backend");
+        return q;
+      }
+      if (kind[feed.target] == Kind::Fragment && !chain.stages.empty()) {
+        decline("node " + text(feed.target), "it is a second Model behind one camera's decoder, "
+                                             "and a camera's frames feed one Model on this "
+                                             "backend");
+        return q;
+      }
+      std::uint32_t m = merge_at[feed.target];
+      if (m == kNoCameraMerge) {
+        m = static_cast<std::uint32_t>(q.camera.merges.size());
+        merge_at[feed.target] = m;
+        CameraMerge merge;
+        if (kind[feed.target] == Kind::Out) {
+          merge.outputs.push_back(feed.target);
+          ++fed[feed.target];
+        } else if (!walk_stages(feed.target, merge.stages, merge.outputs)) {
+          return q;
+        }
+        q.camera.merges.push_back(std::move(merge));
+        merge_links.emplace_back();
+        merge_target.push_back(feed.target);
+      }
+      CameraMerge& merge = q.camera.merges[m];
+      const DataflowGraphView::Edge& edge = view.edges[feed.edge];
+      chain.merge = m;
+      chain.merge_input = static_cast<std::uint32_t>(merge.chains.size());
+      // GStreamer's name for a branch without one (fused_stream_ids_csv).
+      chain.stream_id =
+          edge.stream_id.empty() ? "stream" + std::to_string(chain.merge_input) : edge.stream_id;
+      merge.chains.push_back(feed.chain);
+      merge.counts.push_back(true);
+      GraphLinkOptions link;
+      link.policy = edge.policy;
+      link.stream_id = edge.stream_id;
+      link.max_inflight_per_stream = edge.max_inflight_per_stream;
+      link.max_inflight_total = edge.max_inflight_total;
+      merge_links[m].push_back(std::move(link));
+    }
+    for (std::size_t m = 0; m < q.camera.merges.size(); ++m) {
+      CameraMerge& merge = q.camera.merges[m];
+      const std::string subject = "node " + text(merge_target[m]);
+      if (merge.chains.size() > kDataflowMergeInputs) {
+        decline(subject, "it is fed by " + std::to_string(merge.chains.size()) +
+                             " cameras, and a merge on this backend takes at most " +
+                             std::to_string(kDataflowMergeInputs));
+        return q;
+      }
+      for (std::size_t i = 0; i < merge.chains.size(); ++i) {
+        for (std::size_t k = 0; k < i; ++k) {
+          const std::string& id = q.camera.chains[merge.chains[i]].stream_id;
+          if (id == q.camera.chains[merge.chains[k]].stream_id) {
+            decline(subject, "two of its cameras' links carry one stream id ('" + id +
+                                 "'), and each camera of a merge is a stream of its own");
+            return q;
+          }
+        }
+      }
+      merge.max_inflight_per_stream =
+          pipeline_internal::resolved_realtime_max_inflight_per_stream(merge_links[m].front());
+      for (const GraphLinkOptions& link : merge_links[m]) {
+        const int per_stream = pipeline_internal::resolved_realtime_max_inflight_per_stream(link);
+        if (per_stream != merge.max_inflight_per_stream) {
+          decline(subject, "its cameras' links ask for different max_inflight_per_stream (" +
+                               std::to_string(merge.max_inflight_per_stream) + " and " +
+                               std::to_string(per_stream) +
+                               "), and a merge on this backend has one per-stream cap for all "
+                               "its cameras");
+          return q;
+        }
+      }
+      merge.max_inflight_total = pipeline_internal::resolved_realtime_max_inflight_total(
+          merge_links[m],
+          [](const GraphLinkOptions& link) -> const GraphLinkOptions& { return link; });
+    }
+    // The components: a chain outside any merge on its own, a merge's chains together, in the
+    // order of their first chain.
+    std::vector<bool> merge_placed(q.camera.merges.size(), false);
+    for (std::uint32_t c = 0; c < q.camera.chains.size(); ++c) {
+      const std::uint32_t m = q.camera.chains[c].merge;
+      if (m == kNoCameraMerge) {
+        q.camera.components.push_back(CameraComponent{.chains = {c}, .merge = kNoCameraMerge});
+      } else if (!merge_placed[m]) {
+        merge_placed[m] = true;
+        q.camera.components.push_back(
+            CameraComponent{.chains = q.camera.merges[m].chains, .merge = m});
+      }
     }
     for (const std::size_t output : q.outputs) {
       if (fed[output] == 0U) {
@@ -727,6 +891,39 @@ const char* policy_text(OverflowPolicy policy) {
   return "?";
 }
 
+std::string text_of(const DataflowGraphView& view, std::size_t vertex) {
+  return view.vertices[vertex] ? node_text(*view.vertices[vertex]) : std::string("an empty vertex");
+}
+
+// The Model's route behind a camera's decoder, or behind a merge: an Input of NV12 frames, the
+// stages, the Output (`output`), planned for the decoder's frames into `route`; false and `why`
+// when Dataflow does not carry it. `decoder_text` names the decoder in front.
+bool plan_camera_route(const DataflowGraphView& view, std::span<const std::size_t> stages,
+                       std::size_t output, const std::string& decoder_text,
+                       std::vector<std::shared_ptr<Node>>& route, DataflowNotCarried* why) {
+  InputOptions frames;
+  frames.payload_type = PayloadType::Image;
+  frames.format = FormatTag::NV12;
+  frames.memory_policy = InputMemoryPolicy::Ev74;
+  route = {nodes::Input(frames)};
+  for (const std::size_t stage : stages) {
+    route.push_back(view.vertices[stage]);
+  }
+  route.push_back(view.vertices[output]);
+  const std::shared_ptr<const DataflowModelRoute> model =
+      plan_dataflow_model_route(route, view.options, frames, {}, why);
+  if (!model) {
+    return false;
+  }
+  if (!model->planar_input) {
+    *why = {nullptr, "the model behind node " + decoder_text,
+            "its route's first stage does not read NV12 frames (" + model->text +
+                "), and the camera's decoder gives NV12 frames"};
+    return false;
+  }
+  return true;
+}
+
 // One camera's chain and the Model's stages behind it (DataflowMediaSource.h); nullopt and `why`
 // when Dataflow does not carry them. Everything that can be refused is refused here, before the
 // camera is connected: the chain's nodes and options, the Model's route for the decoder's NV12
@@ -755,28 +952,19 @@ std::optional<DataflowCameraConfig> plan_camera_chain(const DataflowGraphView& v
         static_cast<const Queue&>(*view.vertices[chain.frames_queue]));
   }
   if (!chain.stages.empty()) {
-    InputOptions frames;
-    frames.payload_type = PayloadType::Image;
-    frames.format = FormatTag::NV12;
-    frames.memory_policy = InputMemoryPolicy::Ev74;
-    std::vector<std::shared_ptr<Node>> route{nodes::Input(frames)};
-    for (const std::size_t stage : chain.stages) {
-      route.push_back(view.vertices[stage]);
-    }
-    route.push_back(view.vertices[chain.stage_outputs.front()]);
-    const std::shared_ptr<const DataflowModelRoute> model =
-        plan_dataflow_model_route(route, view.options, frames, {}, why);
-    if (!model) {
+    if (!plan_camera_route(view, chain.stages, chain.stage_outputs.front(), camera->decoder_text,
+                           camera->model_route, why)) {
       return std::nullopt;
     }
-    if (!model->planar_input) {
-      *why = {nullptr, "the model behind node " + camera->decoder_text,
-              "its route's first stage does not read NV12 frames (" + model->text +
-                  "), and the camera's decoder gives NV12 frames"};
-      return std::nullopt;
-    }
-    camera->model_route = std::move(route);
     camera->graph_options = view.options;
+  }
+  if (chain.merge != kNoCameraMerge && camera->frames_queue &&
+      dataflow_camera_frames_policy(*camera) != OverflowPolicy::KeepLatest) {
+    *why = {nullptr, "node " + text_of(view, chain.frames_queue),
+            "it is a Queue that keeps frames behind a decoder whose camera feeds a merge "
+            "(GraphLinkPolicy::RealtimeLatestByStream), and the merge keeps each camera's newest "
+            "frame: only OverflowPolicy::KeepLatest is carried there"};
+    return std::nullopt;
   }
   if (std::string fact = dataflow_camera_decoder_fact(); !fact.empty()) {
     *why = {nullptr, "node " + camera->decoder_text, std::move(fact)};
@@ -810,7 +998,33 @@ void plan_cameras(const DataflowGraphView& view, const Qualification& q, Dataflo
         camera->route_outputs.push_back(output_index(vertex));
         planned.outputs.push_back(output_index(vertex));
       }
+      if (chain.merge != kNoCameraMerge) {
+        camera->stream_name = chain.stream_id;
+      }
       planned.chains.push_back(std::move(*camera));
+    }
+    if (component.merge != kNoCameraMerge) {
+      const CameraMerge& merge = q.camera.merges[component.merge];
+      DataflowCameraMergeConfig& merged = planned.merge.emplace();
+      merged.max_inflight_per_stream = static_cast<std::uint32_t>(merge.max_inflight_per_stream);
+      // A total of 0 (the environment's) caps nothing, as on GStreamer's merge: every stream's own
+      // cap is the bound.
+      merged.max_inflight_total =
+          merge.max_inflight_total > 0
+              ? static_cast<std::uint32_t>(merge.max_inflight_total)
+              : merged.max_inflight_per_stream * static_cast<std::uint32_t>(merge.chains.size());
+      if (!merge.stages.empty()) {
+        if (!plan_camera_route(view, merge.stages, merge.outputs.front(),
+                               planned.chains.front().decoder_text, merged.model_route, why)) {
+          return;
+        }
+        merged.graph_options = view.options;
+      }
+      for (const std::size_t vertex : merge.outputs) {
+        (merge.stages.empty() ? merged.frame_outputs : merged.route_outputs)
+            .push_back(output_index(vertex));
+        planned.outputs.push_back(output_index(vertex));
+      }
     }
     config.cameras.push_back(
         std::make_shared<const DataflowCameraComponentConfig>(std::move(planned)));

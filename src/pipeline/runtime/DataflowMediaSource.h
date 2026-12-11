@@ -129,9 +129,23 @@ struct DataflowCameraConfig {
 
 // One component of a camera graph (DataflowCameraGraph.h): what one Session runs. Its cameras'
 // chains, in the component's order, and the Outputs it feeds (indexes into the Run's outputs).
+struct DataflowCameraMergeConfig {
+  std::uint32_t max_inflight_per_stream = 4; ///< resolved as GStreamer resolves its links' caps
+  std::uint32_t max_inflight_total = 8;
+  /// The Model's stages behind the merge as a lone camera's (DataflowCameraConfig::model_route);
+  /// empty: the merged frames go to Outputs.
+  std::vector<std::shared_ptr<Node>> model_route;
+  GraphOptions graph_options;
+  std::vector<std::size_t> frame_outputs; ///< Outputs of the merged frames
+  std::vector<std::size_t> route_outputs; ///< Outputs behind the Model's last stage
+};
 struct DataflowCameraComponentConfig {
   std::vector<DataflowCameraConfig> chains;
   std::vector<std::size_t> outputs;
+  /// Several cameras into one consumer (GraphLinkPolicy::RealtimeLatestByStream): the chains, in
+  /// order, are the merge's inputs; each chain's stream_name is its link's stream id. Absent: one
+  /// camera, its own Outputs.
+  std::optional<DataflowCameraMergeConfig> merge;
 };
 
 // What a camera Run does with the decoded frames its stages cannot take yet (DECISIONS.md 70): the

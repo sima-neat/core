@@ -3548,6 +3548,10 @@ public:
     df::OperatorSpec spec;
     spec.inputs.push_back({.name = "in", .port = &in_, .spec = &in_spec_});
     spec.outputs.push_back({.name = "out", .port = &out_, .spec = &out_spec_, .job_written = true});
+    // A promise the runtime holds it to behind a merge (LatestMerge, decision 113): each process()
+    // that takes a message publishes exactly one wire, an empty result's included (a wire of zero
+    // boxes), or returns an error; there is no drain(). Keep it true if this operator changes.
+    spec.one_result_per_input = true;
     return spec;
   }
 

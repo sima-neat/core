@@ -1121,32 +1121,9 @@ int fused_max_inflight_total(const runtime::FusedRealtimeIngress& ingress,
   if (!enable_terminal_loans || ingress.branches.empty()) {
     return 0;
   }
-
-  int total_capacity = 0;
-  int explicit_limit = -1;
-  for (const auto& branch : ingress.branches) {
-    const int per_stream =
-        pipeline_internal::resolved_realtime_max_inflight_per_stream(branch.link_options);
-    if (total_capacity > std::numeric_limits<int>::max() - per_stream) {
-      total_capacity = std::numeric_limits<int>::max();
-    } else {
-      total_capacity += per_stream;
-    }
-    if (branch.link_options.max_inflight_total > 0) {
-      explicit_limit = explicit_limit > 0
-                           ? std::min(explicit_limit, branch.link_options.max_inflight_total)
-                           : branch.link_options.max_inflight_total;
-    }
-  }
-  if (explicit_limit > 0) {
-    return explicit_limit;
-  }
-
-  int env_limit = 0;
-  if (pipeline_internal::env_int("SIMA_GRAPH_REALTIME_CREDIT_MAX_INFLIGHT_GLOBAL", &env_limit)) {
-    return std::max(0, env_limit);
-  }
-  return pipeline_internal::default_realtime_max_inflight_total(total_capacity);
+  return pipeline_internal::resolved_realtime_max_inflight_total(
+      ingress.branches,
+      [](const auto& branch) -> const GraphLinkOptions& { return branch.link_options; });
 }
 
 GstBuffer* make_fused_terminal_probe_buffer_writable(GstPadProbeInfo* info) {

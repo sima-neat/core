@@ -40,16 +40,21 @@ struct DataflowCameraConfig; // DataflowMediaSource.h
 // A camera's running Session and what a pull reads of it.
 struct DataflowCameraRun {
   std::optional<pipeline_internal::df::Session> session;
-  /// Each Output it feeds: the Run's output index, its Fetch's operator index, and whether the
-  /// Fetch takes the Model route's results (else the decoder's frames).
+  /// The camera of a Fetched entry that is fed by the merge of every camera of the component.
+  static constexpr std::uint32_t kMerged = static_cast<std::uint32_t>(-1);
+  /// Each Output it feeds: the Run's output index, its Fetch's operator index, whether the Fetch
+  /// takes the Model route's results (else decoded frames), and the camera (the component's chain)
+  /// whose frames or results it takes, or kMerged.
   struct Fetched {
     std::size_t output = 0;
     std::uint32_t fetch = 0;
     bool routed = false;
+    std::uint32_t camera = 0;
   };
   std::vector<Fetched> fetches;
-  std::uint32_t source = 0;  ///< RtspSource's operator index (its report row)
-  std::uint32_t decoder = 0; ///< DecodeOp's operator index (its source port's report row)
+  std::uint32_t source = 0;      ///< the first camera's RtspSource operator index (its report row)
+  std::uint32_t decoder = 0;     ///< the first camera's DecodeOp operator index
+  std::uint32_t merge = kMerged; ///< the LatestMerge's operator index; kMerged: none
   /// What a pulled message is: the model route's output (`binding.pulled`), or the decoder's frame.
   DataflowInputBinding binding;
   DataflowDecodedFrame frame; ///< the decoder's frame layout
@@ -67,33 +72,21 @@ struct DataflowCameraRun {
 // Output's drop decides it: they keep their own links.
 pipeline_internal::df::Overflow dataflow_camera_frames_overflow(const DataflowCameraConfig& camera);
 
-// Component `component`'s Run (DataflowRunConfig::cameras; one Session): its camera connected
-// (open_dataflow_camera), then plan_camera_component. `stream` is the stream id the camera's
-// messages carry (the decoder's name, as GStreamer names its frames' stream); `on_event` the
-// camera source's handler (dataflow_camera_on_event).
-// Throws the build's NeatError: the camera's open (DataflowMediaSource.h), what the stream is that
-// the backend does not carry (a frame size the options state that is not the camera's, a stream
-// the decoder refuses, a model route not carried for the decoder's frames), and the runtime's
-// errors of the compile, the instantiation and the start (DataflowErrorMap.h).
-std::unique_ptr<DataflowCameraRun>
-start_dataflow_camera(const DataflowRunConfig& config, std::size_t component, std::uint32_t stream,
-                      std::function<void(const pipeline_internal::df::media::RtspSource::Event&)>
-                          on_event);
-
-// Every component of the camera graph started: their cameras opened at once (at most
-// kDataflowCameraOpensAtOnce at a time, all under one deadline, kDataflowCameraOpenBudget from
-// now, as one camera's), then each component planned and started in order. Every opening thread
-// is joined before this returns, whatever it returns; when one camera cannot be opened, every
-// session already opened is closed (TEARDOWN) and the error of the first such camera, in the
-// graph's order, is thrown as open_dataflow_camera throws it. `streams` are the components'
-// stream ids, `on_events` their camera sources' handlers (dataflow_camera_on_event), one each.
-// One camera opens on the calling thread, as start_dataflow_camera does.
+// Every component of the camera graph started: every camera of every component opened at once (at
+// most kDataflowCameraOpensAtOnce at a time, all under one deadline, kDataflowCameraOpenBudget from
+// now, as one camera's), then each component planned and started in order
+// (plan_camera_component). Every opening thread is joined before this returns, whatever it
+// returns; when one camera cannot be opened, every session already opened is closed (TEARDOWN)
+// and the error of the first such camera, in the graph's order, is thrown as open_dataflow_camera
+// throws it. `streams` are the cameras' stream ids (a merged camera's is its link's stream id, a
+// lone camera's its decoder's name), `on_events` their sources' handlers
+// (dataflow_camera_on_event), one per camera in the components' order. One camera opens on the
+// calling thread.
 inline constexpr std::size_t kDataflowCameraOpensAtOnce = 8;
-std::vector<std::unique_ptr<DataflowCameraRun>>
-start_dataflow_cameras(const DataflowRunConfig& config, std::span<const std::uint32_t> streams,
-                       std::vector<std::function<
-                           void(const pipeline_internal::df::media::RtspSource::Event&)>>
-                           on_events);
+std::vector<std::unique_ptr<DataflowCameraRun>> start_dataflow_cameras(
+    const DataflowRunConfig& config, std::span<const std::uint32_t> streams,
+    std::vector<std::function<void(const pipeline_internal::df::media::RtspSource::Event&)>>
+        on_events);
 
 // A camera's stream as its component is planned from it: the coded size and crop, the visible size,
 // the level and whether the SPS rules out reordering, and the frame rate. It comes from a camera's
@@ -113,16 +106,24 @@ struct DataflowStreamDescription {
 DataflowStreamDescription
 dataflow_stream_description(const pipeline_internal::df::media::RtspSession::Description& d);
 
-// Component `component` of the camera graph (DataflowRunConfig::cameras) planned from its stream's
-// description and started: the size checked against what the options state, the decoder, the
-// Model's route planned again for the decoder's frames, the Net compiled, instantiated and started.
-// `session` is the camera's opened RTSP session, which the Net's source takes; a component whose
-// units are pushed has none. Throws the build's NeatError as start_dataflow_camera does.
-std::unique_ptr<DataflowCameraRun>
-plan_camera_component(const DataflowRunConfig& config, std::size_t component,
-                      const DataflowStreamDescription& description,
-                      std::optional<pipeline_internal::df::media::RtspSession> session,
-                      std::uint32_t stream);
+// Component `component` of the camera graph (DataflowRunConfig::cameras) planned from its cameras'
+// stream descriptions and started: each size checked against what the options state, each
+// decoder, for a merge one frame size of every camera (the first's), the Model's route planned
+// again for the decoders' frames, the Net compiled, instantiated and started:
+//   each camera: RtspSource -> DecodeOp -> [its own Outputs]
+//   one camera:  its DecodeOp -> [the route] -> its Outputs
+//   a merge:     every DecodeOp -> depth 1 DropOldest -> LatestMerge (the component's caps)
+//                  -> [the route] -> its Outputs
+// `sessions` are the cameras' opened RTSP sessions, which the Net's sources take; a camera whose
+// units are pushed has none. Throws the build's NeatError: what the stream is that the backend
+// does not carry (a frame size the options state that is not the camera's, a stream the decoder
+// refuses, merged cameras of different frame sizes, a model route not carried for the decoders'
+// frames), and the runtime's errors of the compile, the instantiation and the start
+// (DataflowErrorMap.h).
+std::unique_ptr<DataflowCameraRun> plan_camera_component(
+    const DataflowRunConfig& config, std::size_t component,
+    std::span<const DataflowStreamDescription> descriptions,
+    std::vector<std::optional<pipeline_internal::df::media::RtspSession>> sessions);
 
 // The caps text of a pulled frame, as GStreamer's Sample::caps_string states a decoded NV12 frame
 // ("video/x-raw, format=(string)NV12, width=(int)W, height=(int)H, framerate=(fraction)N/D").

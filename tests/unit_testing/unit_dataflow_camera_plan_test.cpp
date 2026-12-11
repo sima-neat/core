@@ -14,9 +14,17 @@
 //              adds (videoconvert, videoscale, videorate, a caps filter, a fragment)
 //   options    each option refused, with its text
 //   accepted   options that name GStreamer's mechanics, latency_ms = 0 and -5 (rtspsrc
-//              takes both), tcp = false and the reconnect options (the runtime's), accepted: the build goes on to the decoder, or (a build with the
-//              decoder) to the camera, which hangs up; a Queue behind the decoder of each
-//              overflow policy (DECISIONS.md 70: what happens to the decoded frames)
+//              takes both), tcp = false and the reconnect options (the runtime's), accepted: the
+//              build goes on to the decoder, or (a build with the decoder) to the camera, which
+//              hangs up; a Queue behind the decoder of each overflow policy (DECISIONS.md 70: what
+//              happens to the decoded frames)
+//   merge      several cameras into one consumer (GraphLinkPolicy::RealtimeLatestByStream, the
+//              composition's own for live fan-in): the customer's default chain
+//              (RtspDecodedInput with default options, no Queue behind its decoder) carried for 2
+//              and 8 cameras, with explicit caps too, and a merged camera with an Output of its
+//              own; refused before anything connects: 65 cameras, different per-stream caps, one
+//              stream id twice, a Queue other than KeepLatest behind a merged decoder, an encoded
+//              chain into a merge
 //   decoder    a build of libsima_neat with no video decoder on Dataflow refuses the camera's
 //              decoder, last, after everything else was checked
 //   model      (--model-package, SIMA_TEST_PREPROC_MODEL_PACKAGE or SIMA_YOLO_TAR: a YOLOv8
@@ -138,9 +146,12 @@ void refused(const std::string& row, Graph g, const std::string& code, const std
             row + ": code " + e.report().error_code + " where " + code + " is expected: " + what);
   }
   require(!what.empty(), row + ": the build was not refused");
-  require_contains(
-      what, "Graph::build: " + subject + " is not carried by the Dataflow backend: " + fact + kHint,
-      row + ": the refusal");
+  // An empty subject: a refusal whose subject names a node by its label (the fact is what is
+  // checked).
+  require_contains(what,
+                   (subject.empty() ? std::string() : "Graph::build: " + subject) +
+                       " is not carried by the Dataflow backend: " + fact + kHint,
+                   row + ": the refusal");
   for (const std::string& text : {what, report}) {
     require(text.find(kPassword) == std::string::npos && text.find(kUser) == std::string::npos,
             row + ": a credential in: " + text);
@@ -289,6 +300,118 @@ void shape() {
             "node Queue",
             "it is a second Queue behind the camera's decoder, and the one Queue right behind the "
             "decoder decides what happens to the decoded frames");
+  }
+}
+
+// The detector a program joins cameras into: an Input, a Model's stages (none: the frames), an
+// Output.
+Graph detector(const Model* model = nullptr) {
+  Graph g("detector");
+  g.add(nodes::Input("detector_frame"));
+  if (model) {
+    g.add(model->preprocess());
+    g.add(model->inference());
+    g.add(model->postprocess());
+  }
+  g.add(nodes::Output("detections"));
+  return g;
+}
+
+// `cameras` default chains (RtspDecodedInput, default options: no Queue behind the decoder) joined
+// into `into` by plain connect() calls (the composition promotes them to
+// RealtimeLatestByStream), or with `link` when one is given.
+Graph merged(std::size_t cameras, Graph into, const GraphLinkOptions* link = nullptr,
+             const RtspDecodedInputOptions& o = options()) {
+  Graph g;
+  for (std::size_t i = 0; i < cameras; ++i) {
+    if (link) {
+      g.connect(nodes::groups::RtspDecodedInput(o), into, *link);
+    } else {
+      g.connect(nodes::groups::RtspDecodedInput(o), into);
+    }
+  }
+  return g;
+}
+
+void merge_rows() {
+  constexpr const char* kSubjectByLabel = "";
+  carried("merge: the default chain of 2 cameras into one Output", merged(2, detector()),
+          "SimaDecode", 2U);
+  carried("merge: the default chain of 8 cameras into one Output", merged(8, detector()),
+          "SimaDecode", 8U);
+  {
+    GraphLinkOptions link;
+    link.policy = GraphLinkPolicy::RealtimeLatestByStream;
+    link.max_inflight_per_stream = 2;
+    link.max_inflight_total = 3;
+    carried("merge: 2 cameras, explicit caps", merged(2, detector(), &link), "SimaDecode", 2U);
+  }
+  {
+    // A merged camera with an Output of its own beside the merge (its decoder fans out).
+    Graph g;
+    Graph into = detector();
+    Graph first = nodes::groups::RtspDecodedInput(options());
+    g.connect(first, into);
+    g.connect(first, nodes::Output("camera0"));
+    g.connect(nodes::groups::RtspDecodedInput(options()), into);
+    carried("merge: a merged camera with its own Output", std::move(g), "SimaDecode", 2U);
+  }
+  refused("merge: 65 cameras", merged(65, detector()), error_codes::kPipelineShape, kSubjectByLabel,
+          "it is fed by 65 cameras, and a merge on this backend takes at most 64");
+  {
+    Graph g;
+    Graph into = detector();
+    for (const int cap : {2, 3}) {
+      GraphLinkOptions link;
+      link.policy = GraphLinkPolicy::RealtimeLatestByStream;
+      link.max_inflight_per_stream = cap;
+      g.connect(nodes::groups::RtspDecodedInput(options()), into, link);
+    }
+    refused("merge: different per-stream caps", std::move(g), error_codes::kPipelineShape,
+            kSubjectByLabel,
+            "its cameras' links ask for different max_inflight_per_stream (2 and 3), and a merge "
+            "on this backend has one per-stream cap for all its cameras");
+  }
+  {
+    GraphLinkOptions link;
+    link.policy = GraphLinkPolicy::RealtimeLatestByStream;
+    link.stream_id = "lobby";
+    refused("merge: one stream id twice", merged(2, detector(), &link), error_codes::kPipelineShape,
+            kSubjectByLabel,
+            "two of its cameras' links carry one stream id ('lobby'), and each camera of a merge "
+            "is a stream of its own");
+  }
+  {
+    Graph g;
+    Graph into = detector();
+    for (int i = 0; i < 2; ++i) {
+      Graph c = nodes::groups::RtspDecodedInput(options());
+      QueueOptions q;
+      q.overflow_policy = OverflowPolicy::Block;
+      c.add(nodes::Queue(q));
+      g.connect(c, into);
+    }
+    refused("merge: a Block Queue behind a merged decoder", std::move(g),
+            error_codes::kPipelineShape, "node Queue",
+            "it is a Queue that keeps frames behind a decoder whose camera feeds a merge "
+            "(GraphLinkPolicy::RealtimeLatestByStream), and the merge keeps each camera's newest "
+            "frame: only OverflowPolicy::KeepLatest is carried there");
+  }
+  {
+    nodes::groups::RtspEncodedInputOptions o;
+    o.url = camera().url();
+    o.source_fps = 30;
+    GraphLinkOptions link;
+    link.policy = GraphLinkPolicy::RealtimeLatestByStream;
+    Graph g;
+    Graph into = detector();
+    g.connect(nodes::groups::RtspDecodedInput(options()), into, link);
+    g.connect(nodes::groups::RtspEncodedInput(o), into, link);
+    refused("merge: an encoded chain into a merge", std::move(g), error_codes::kPipelineShape,
+            kSubjectByLabel,
+            "it is fed through a GraphLinkPolicy::RealtimeLatestByStream link, which on this "
+            "backend joins cameras' decoded frames (a decoder, or the Queue right behind it) into "
+            "one Model's first stage or one Output");
   }
 }
 
@@ -550,6 +673,10 @@ void model_rows(const std::string& archive) {
             "it stands between a Model's stages, and the Queue that decides what happens to a "
             "camera's decoded frames stands right behind the decoder");
   }
+  carried("model: the default chain of 2 cameras into an NV12 YOLOv8 (a merge)",
+          merged(2, detector(&nv12)), "SimaDecode", 2U);
+  carried("model: the default chain of 8 cameras into an NV12 YOLOv8 (a merge)",
+          merged(8, detector(&nv12)), "SimaDecode", 8U);
   const Model bgr(archive, model_options(PreprocessColorFormat::BGR));
   const std::size_t before = camera().connections();
   std::string what;
@@ -586,6 +713,7 @@ int main(int argc, char** argv) {
   }
   return sima_test::run_test("unit_dataflow_camera_plan_test", [&] {
     shape();
+    merge_rows();
     node_rows();
     option_rows();
     accepted();
