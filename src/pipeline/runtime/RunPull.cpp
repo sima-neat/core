@@ -151,11 +151,15 @@ bool discard_late_output(runtime::RunCore& core, const Sample& sample, std::uint
   const auto seq = core.graph_execution_ && sample.orig_input_seq >= 0 ? sample.orig_input_seq
                                                                        : sample.input_seq;
   if (seq >= 0 && !core.caller_supplied_sequence.load(std::memory_order_relaxed)) {
-    const auto next = core.graph_execution_
-                          ? static_cast<std::uint64_t>(
-                                core.next_public_graph_input_seq.load(std::memory_order_relaxed))
-                          : core.inputs_enqueued.load(std::memory_order_relaxed) +
-                                static_cast<std::uint64_t>(core.first_input_seq);
+    std::uint64_t next = 0;
+    if (core.graph_execution_) {
+      next = core.next_public_graph_input_seq.load(std::memory_order_relaxed);
+    } else {
+      next = core.inputs_enqueued.load(std::memory_order_relaxed) + core.first_input_seq;
+      // KeepLatest evicts an accepted item before the InputStream assigns its sequence.
+      if (core.opt.overflow_policy == OverflowPolicy::KeepLatest)
+        next -= core.inputs_dropped.load(std::memory_order_relaxed);
+    }
     if (next >= outputs_due && static_cast<std::uint64_t>(seq) == next - outputs_due) {
       core.run_outputs_owed.store(0, std::memory_order_relaxed);
       return false;

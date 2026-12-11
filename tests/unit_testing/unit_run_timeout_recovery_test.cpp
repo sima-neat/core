@@ -118,6 +118,23 @@ RUN_TEST("unit_run_timeout_recovery_test", [] {
     expect_no_output(run);
   }
   {
+    std::cerr << "case: KeepLatest evicted an accepted input before sequence assignment\n";
+    auto core = std::make_shared<runtime::RunCore>();
+    core->pipeline.supports_pull = true;
+    core->opt.overflow_policy = OverflowPolicy::KeepLatest;
+    core->inputs_enqueued = 3;
+    core->inputs_dropped = 1;
+    core->run_outputs_owed = 1;
+    Sample current = sample_from_tensors(TensorList{input(0x80)});
+    current.input_seq = 1;
+    core->pipeline.out_queue.push_back(std::move(current));
+    Sample result;
+    PullError error;
+    require(core->pull_impl(0, result, &error, true, false, 1) == PullStatus::Ok,
+            "retry was discarded after an ingress eviction");
+    expect_payload(tensors_from_sample(result), 0x80, "KeepLatest recovery");
+  }
+  {
     std::cerr << "case: a filter drops one input and accepts the next\n";
     Run run = build_test_run("valve name=gate drop=true");
     expect_run_timeout(run, 0x40);
