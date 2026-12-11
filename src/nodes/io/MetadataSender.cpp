@@ -1,7 +1,5 @@
 #include "nodes/io/MetadataSender.h"
 
-#include "nodes/rtp/internal/UdpPayloadSize.h"
-
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -24,7 +22,7 @@ namespace {
 
 using json = nlohmann::json;
 
-constexpr size_t kMaxDatagramPayload = simaai::neat::internal::kMaxUdpPayloadBytes;
+constexpr size_t kMaxDatagramPayload = 1200;
 constexpr size_t kChunkHeaderSize = 12;
 constexpr size_t kMaxChunkPayload = kMaxDatagramPayload - kChunkHeaderSize;
 constexpr size_t kMaxLogicalPayload = 65507;
