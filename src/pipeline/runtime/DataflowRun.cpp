@@ -1284,7 +1284,7 @@ private:
         out.owned = owned;
         out.media_type = dataflow_encoded_media_type(camera.codec);
         out.payload_type = PayloadType::Encoded;
-        out.payload_tag = dataflow_encoded_tag(camera.codec);
+        // No payload_tag: GStreamer's pull of h264parse's units states none (board rows).
         out.caps_string = camera.caps;
         out.tensors = std::move(tensors);
         Tensor& unit = out.tensors.emplace_back();
@@ -1298,7 +1298,7 @@ private:
         out.orig_input_seq = -1;
         out.pts_ns = pts;
         out.dts_ns = -1;
-        out.duration_ns = dataflow_camera_frame_duration(camera);
+        out.duration_ns = camera.unit_duration_ns;
       } else {
         list->clear();
         encoded_unit(camera, owned, message, list->emplace_back());
@@ -1365,8 +1365,8 @@ private:
   void encoded_unit(const DataflowCameraRun& camera, bool owned, const df::Message& message,
                     Tensor& out) const {
     dataflow_device::pulled_encoded_unit(owned, message, camera.codec, out);
-    out.envelope = codec::pulled_envelope(message.stamp(), message.media(), streams_,
-                                          dataflow_camera_frame_duration(camera));
+    out.envelope =
+        codec::pulled_envelope(message.stamp(), message.media(), streams_, camera.unit_duration_ns);
   }
 
   std::vector<std::unique_ptr<DataflowCameraRun>> cameras_; ///< one per component (one Session)

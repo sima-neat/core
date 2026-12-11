@@ -65,6 +65,9 @@ struct DataflowCameraRun {
   /// `frame` holds only the stream's visible size).
   bool encoded = false;
   EncodedSpec::Codec codec = EncodedSpec::Codec::H264; ///< the units' codec (its config's)
+  /// An encoded unit's duration (an encoded chain's or a tap's): h264parse's, from the SPS's
+  /// timing (dataflow_encoded_unit_duration); -1 when none.
+  std::int64_t unit_duration_ns = -1;
   /// The caps text of the units an encoded chain or a tap hands out, made at the start from the
   /// stream's description (dataflow_encoded_caps).
   std::string caps;
@@ -149,10 +152,10 @@ std::unique_ptr<DataflowCameraRun> plan_camera_component(
 // ("video/x-raw, format=(string)NV12, width=(int)W, height=(int)H, framerate=(fraction)N/D"), or
 // for a chain that ends encoded its access units' (DataflowCameraRun::caps).
 std::string dataflow_camera_caps(const DataflowCameraRun& run);
-// An encoded chain's codec as a pull states it (DataflowCameraConfig::codec): the media type and
-// the Sample's payload tag. H.264 only; a second codec adds its cases.
+// An encoded chain's codec as a pull states it (DataflowCameraConfig::codec): the media type (a
+// GStreamer pull of h264parse's units states no payload tag). H.264 only; a second codec adds its
+// cases.
 const char* dataflow_encoded_media_type(EncodedSpec::Codec codec) noexcept;
-const char* dataflow_encoded_tag(EncodedSpec::Codec codec) noexcept;
 // A frame's duration from the frame rate, ns; -1 when no rate is known.
 std::int64_t dataflow_camera_frame_duration(const DataflowCameraRun& run) noexcept;
 

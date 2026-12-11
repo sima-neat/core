@@ -27,7 +27,9 @@
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
+#include <cmath>
 #include <numeric>
+#include <utility>
 #include <string>
 #include <string_view>
 
@@ -318,6 +320,9 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
         return decline("node " + text_of(*node),
                        "it is a node of " + std::string(jpeg_node ? "a Motion JPEG" : "an H.264") +
                            " camera's chain, behind the depacketizer of " + codec_text(out.codec));
+      }
+      if (kind == "H264CapsFixup") {
+        out.caps_fixup_fps = std::max(static_cast<const H264CapsFixup&>(*node).fallback_fps(), 0);
       }
       if (kind == "EncodedCapsFixup") {
         const std::string media =
@@ -1225,17 +1230,11 @@ std::string gst_colorimetry(const media::ParameterSetFacts& f) {
          ":" + std::to_string(primaries);
 }
 
-std::string h264_caps(const media::StreamDescription& d) {
+// h264parse's frame rate (gst_h264_video_calculate_framerate for a frame, no picture timing SEI:
+// two fields a frame), then the level's limit (A.3.4): a rate above twice the level's maximum is
+// no rate, 0/1.
+std::pair<std::uint64_t, std::uint64_t> h264_parsed_rate(const media::StreamDescription& d) {
   const media::ParameterSetFacts& f = d.parameter_sets;
-  // rtph264depay's caps first (h264parse copies its sink caps), then h264parse's fields in the
-  // order gst_h264_parse_update_src_caps sets them.
-  std::string caps = "video/x-h264, stream-format=(string)byte-stream, alignment=(string)au";
-  if (f.sar_width != 0U && f.sar_height != 0U) {
-    caps += ", pixel-aspect-ratio=(fraction)" + gst_fraction(f.sar_width, f.sar_height);
-  }
-  caps += ", width=(int)" + std::to_string(d.width) + ", height=(int)" + std::to_string(d.height);
-  // gst_h264_video_calculate_framerate for a frame (no picture timing SEI: two fields a frame),
-  // then the level's limit (A.3.4): a rate above twice the level's maximum is no rate, 0/1.
   std::uint64_t fps_num = 0;
   std::uint64_t fps_den = 1;
   if (f.num_units_in_tick != 0U) {
@@ -1250,6 +1249,36 @@ std::string h264_caps(const media::StreamDescription& d) {
         fps_num = 0;
         fps_den = 1;
       }
+    }
+  }
+  return {fps_num, fps_den};
+}
+
+std::string h264_caps(const media::StreamDescription& d, int caps_fixup_fps) {
+  const media::ParameterSetFacts& f = d.parameter_sets;
+  // rtph264depay's caps first (h264parse copies its sink caps), then h264parse's fields in the
+  // order gst_h264_parse_update_src_caps sets them.
+  std::string caps = "video/x-h264, stream-format=(string)byte-stream, alignment=(string)au";
+  if (f.sar_width != 0U && f.sar_height != 0U) {
+    caps += ", pixel-aspect-ratio=(fraction)" + gst_fraction(f.sar_width, f.sar_height);
+  }
+  caps += ", width=(int)" + std::to_string(d.width) + ", height=(int)" + std::to_string(d.height);
+  // h264parse's rate; then the chain's H264CapsFixup (GraphBuildPipeline's h264_caps_fixup_apply)
+  // replaces a rate that is not a whole number of frames a second with the SDP's a=framerate
+  // rounded (within 0.1), else its fallback fps. The description's rate is the SDP's when the
+  // SDP states one (StreamDescription::framerate_milli); without one, GStreamer keeps the SPS's
+  // fraction until it has measured five unit intervals: a recorded difference.
+  auto [fps_num, fps_den] = h264_parsed_rate(d);
+  const std::uint64_t g = fps_num == 0U ? fps_den : std::gcd(fps_num, fps_den);
+  if (caps_fixup_fps >= 0 && !(fps_num > 0U && fps_den / g == 1U)) {
+    const double stated = static_cast<double>(d.framerate_milli) / 1000.0;
+    const double whole = std::round(stated);
+    if (stated > 0.0 && std::fabs(stated - whole) <= 0.1) {
+      fps_num = static_cast<std::uint64_t>(whole);
+      fps_den = 1U;
+    } else if (caps_fixup_fps > 0) {
+      fps_num = static_cast<std::uint64_t>(caps_fixup_fps);
+      fps_den = 1U;
     }
   }
   caps += ", framerate=(fraction)" + gst_fraction(fps_num, fps_den);
@@ -1277,13 +1306,25 @@ std::string h264_caps(const media::StreamDescription& d) {
 
 } // namespace
 
-std::string dataflow_encoded_caps(const media::StreamDescription& d, EncodedSpec::Codec codec) {
+std::string dataflow_encoded_caps(const media::StreamDescription& d, EncodedSpec::Codec codec,
+                                  int caps_fixup_fps) {
   switch (codec) {
   case EncodedSpec::Codec::H264:
-    return h264_caps(d);
+    return h264_caps(d, caps_fixup_fps);
   default: // a second codec of an encoded chain adds its case here (h265parse's caps)
     return {};
   }
+}
+
+std::int64_t dataflow_encoded_unit_duration(const media::StreamDescription& d,
+                                            EncodedSpec::Codec codec, std::int64_t otherwise) {
+  if (codec != EncodedSpec::Codec::H264) {
+    return otherwise;
+  }
+  const auto [fps_num, fps_den] = h264_parsed_rate(d);
+  // h264parse's duration: gst_util_uint64_scale (GST_SECOND, fps_den, fps_num), rounded down.
+  return fps_num == 0U ? otherwise
+                       : static_cast<std::int64_t>(1'000'000'000ULL * fps_den / fps_num);
 }
 
 } // namespace simaai::neat::runtime

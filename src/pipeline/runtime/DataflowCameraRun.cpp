@@ -98,7 +98,9 @@ std::unique_ptr<DataflowCameraRun> start_encoded(const DataflowRunConfig& config
   run->framerate_milli = camera.stated_fps > 0
                              ? static_cast<std::uint32_t>(camera.stated_fps) * 1000U
                              : d.framerate_milli;
-  run->caps = dataflow_encoded_caps(session.description(), run->codec);
+  run->unit_duration_ns = dataflow_encoded_unit_duration(session.description(), run->codec,
+                                                         dataflow_camera_frame_duration(*run));
+  run->caps = dataflow_encoded_caps(session.description(), run->codec, camera.caps_fixup_fps);
   const df::PortSpec units = units_spec(session.description());
   df::Net net;
   const auto source = net.add<media::RtspSource>("camera", std::move(session));
@@ -403,7 +405,9 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
   // H.264 (the compiler refuses a tap beside another codec's decoder).
   if (!first.unit_outputs.empty()) {
     run->codec = EncodedSpec::Codec::H264;
-    run->caps = dataflow_encoded_caps(sessions[0]->description(), run->codec);
+    run->caps = dataflow_encoded_caps(sessions[0]->description(), run->codec, first.caps_fixup_fps);
+    run->unit_duration_ns = dataflow_encoded_unit_duration(sessions[0]->description(), run->codec,
+                                                           dataflow_camera_frame_duration(*run));
   }
   // The Net: each camera -> its decoder -> [its Outputs], and either the one camera's route or the
   // merge of every camera -> [the route] -> its Outputs. One camera keeps the names it always had.
@@ -554,15 +558,6 @@ const char* dataflow_encoded_media_type(EncodedSpec::Codec codec) noexcept {
   case EncodedSpec::Codec::H264:
     return "video/x-h264";
   default: // a second codec of an encoded chain adds its case here
-    return "";
-  }
-}
-
-const char* dataflow_encoded_tag(EncodedSpec::Codec codec) noexcept {
-  switch (codec) {
-  case EncodedSpec::Codec::H264:
-    return "H264";
-  default:
     return "";
   }
 }

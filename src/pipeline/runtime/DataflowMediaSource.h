@@ -98,6 +98,9 @@ struct DataflowCameraConfig {
   ///   H264Depacketize(pt, X) alone          X < 0 -> 0 (h264parse's default), X -> X
   ///   H264Parse / H264ParseAu(Y) behind it   Y, when X is 0 (or below) or X = Y; else not carried
   std::int32_t parameter_set_interval = -1;
+  /// The chain's H264CapsFixup: its fallback fps (0: none); -1 when the chain has none. An
+  /// encoded pull's caps text follows it (dataflow_encoded_caps).
+  int caps_fixup_fps = -1;
   bool tcp = true; ///< RTSPInput::tcp; false: RTP over UDP, no fallback to TCP (as rtspsrc's udp)
   /// Reconnect as the runtime's source takes it (RtspSource::Options; ADDENDUM-2 section 9: on by
   /// default on this backend), from RTSPInput::reconnect_interval_sec and reconnect_attempts:
@@ -381,8 +384,15 @@ DataflowCameraConfig::Codec dataflow_camera_codec(std::span<const DataflowCamera
 // states it behind rtph264depay (gst_h264_parse_update_src_caps): every field the stream's
 // SPS decides, from its description (StreamDescription::parameter_sets), in h264parse's order and
 // with its names for the profile, the level and the colorimetry. "" for a codec without a case.
+// `caps_fixup_fps`: the chain's H264CapsFixup fallback fps (0: none), -1 when the chain has no
+// H264CapsFixup; with one, a rate that is not whole frames a second becomes the SDP's, rounded.
 std::string dataflow_encoded_caps(const simaai::dataflow::media::StreamDescription& d,
-                                  EncodedSpec::Codec codec);
+                                  EncodedSpec::Codec codec, int caps_fixup_fps);
+
+// An access unit's duration as h264parse states it: from the SPS's timing (the rate the caps
+// text states before any caps fixup), else `otherwise`.
+std::int64_t dataflow_encoded_unit_duration(const simaai::dataflow::media::StreamDescription& d,
+                                            EncodedSpec::Codec codec, std::int64_t otherwise);
 
 } // namespace simaai::neat::runtime
 
