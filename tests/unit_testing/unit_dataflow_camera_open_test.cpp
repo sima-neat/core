@@ -106,11 +106,20 @@
 //                kept; raced against a waiter twenty times, each < 0.5 s; raced against the last
 //                attempt's Retry twenty times: Exhausted with Disconnected, or Closed without
 //   404 later    a 404 at a later attempt (an interval of 1 s) is retried: still pending
+//   merge late   a camera of a merge of three that does not answer at the build (DECISIONS.md
+//                130): its planned description (the first answered camera of its codec, the
+//                highest level, reorder-free only if all are); reconnect on, as camera 1 and as
+//                camera 0: the build returns, the merged pull(0) Timeout, Reconnecting, Recovered
+//                when its server comes; reconnect off: one Disconnected, no second attempt; another
+//                frame size: Disconnected, its own Output the size error; a late H.265 camera
+//                beside H.264 cameras: not carried, named by its decoder, no URL
 #include "nodes/common/EncodedCapsFixup.h"
 #include "nodes/common/JpegParse.h"
 #include "nodes/common/Output.h"
 #include "nodes/common/Queue.h"
+#include "nodes/groups/RtspDecodedInput.h"
 #include "nodes/groups/RtspEncodedInput.h"
+#include "nodes/io/Input.h"
 #include "nodes/io/RTSPInput.h"
 #include "nodes/rtp/H264Depacketize.h"
 #include "nodes/rtp/H265Depacketize.h"
@@ -726,6 +735,240 @@ simaai::dataflow::Deadline after_ms(int ms) {
 
 double seconds_since(std::chrono::steady_clock::time_point t0) {
   return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+}
+
+// The runtime's media tests' 1920x1080 camera (level 4.0): another frame size than kSdp's.
+const std::string kSdp1080 = "v=0\r\ns=x\r\nt=0 0\r\na=control:*\r\nm=video 0 RTP/AVP 96\r\n"
+                             "a=rtpmap:96 H264/90000\r\na=fmtp:96 packetization-mode=1;"
+                             "sprop-parameter-sets=Z2QAKKyyAPAET8uAiAAAAwAIAAADAeB4wZJA,aOvMsiw="
+                             "\r\na=control:stream=0\r\n";
+
+// Cameras into one merge, into the Output "merged"; camera 1 also into its own Output "camera1"
+// when `own` (its decoder fans out).
+Graph merge_of(const std::vector<nodes::groups::RtspDecodedInputOptions>& cameras, bool own) {
+  Graph into("merged");
+  into.add(nodes::Input("merged_frame"));
+  into.add(nodes::Output("merged"));
+  Graph g;
+  for (std::size_t k = 0; k < cameras.size(); ++k) {
+    Graph chain = nodes::groups::RtspDecodedInput(cameras[k]);
+    g.connect(chain, into);
+    if (own && k == 1U) {
+      g.connect(chain, nodes::Output("camera1"));
+    }
+  }
+  return g;
+}
+
+nodes::groups::RtspDecodedInputOptions merged_camera(const std::string& url) {
+  nodes::groups::RtspDecodedInputOptions o;
+  o.url = url;
+  o.source_fps = 30;
+  return o;
+}
+
+// The Run's source events until `count` came or `ms` passed; each names one source, none the
+// URL or a credential.
+std::vector<SourceEvent> events_of(Run& run, std::size_t count, int ms) {
+  std::vector<SourceEvent> out;
+  const auto t0 = std::chrono::steady_clock::now();
+  while (out.size() < count && seconds_since(t0) * 1000.0 < ms) {
+    if (std::optional<SourceEvent> e = run.poll_source_event()) {
+      require(!e->source.empty() && e->source.find("rtsp://") == std::string::npos &&
+                  e->source.find(kUser) == std::string::npos,
+              "merge late: an event's source: " + e->source);
+      out.push_back(*e);
+    } else {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+  }
+  return out;
+}
+
+std::vector<SourceStatus> statuses(const std::vector<SourceEvent>& events) {
+  std::vector<SourceStatus> out;
+  for (const SourceEvent& e : events) {
+    out.push_back(e.status);
+  }
+  return out;
+}
+
+// The merged Output's pull(0) while the answered cameras send nothing after PLAY: Timeout, the
+// Run up (the build returned with the late camera in it).
+void merged_waits(const std::string& row, Run& run) {
+  Sample sample;
+  PullError err;
+  const PullStatus status = run.pull("merged", 0, sample, &err);
+  require(status == PullStatus::Timeout && run.running(),
+          row + ": the merged Output's pull(0) answers " +
+              std::to_string(static_cast<int>(status)) + " " + err.code + " " + err.message);
+}
+
+// A camera of a merge that does not answer at the build (DECISIONS.md 130): the build returns
+// with the cameras that answered; the late camera's source starts without a session and is tried
+// by the runtime (RtspSource's late constructor). The answered cameras' servers play and send
+// nothing (no decodable stream on this host: the merged frames are the board's rows D1-D5).
+void merge_late_rows() {
+  namespace m = simaai::dataflow::media;
+  {
+    // The planned description of a late camera (dataflow_late_description): the first answered
+    // camera of its codec's description (coded size, crop, chroma, unit bound, rate), with the
+    // highest level of that codec and reorder-free only if every camera of that codec is; an
+    // answered camera of another codec gives nothing (its coded size and crop are its codec's);
+    // none of its codec: nothing.
+    m::StreamDescription h265;
+    h265.codec = m::MediaRow::Codec::H265;
+    h265.width = h265.coded_width = 1280;
+    h265.height = h265.coded_height = 720;
+    h265.level_idc = 153;
+    h265.reorder_free = true;
+    h265.max_unit_bytes = 692224;
+    m::StreamDescription a;
+    a.codec = m::MediaRow::Codec::H264;
+    a.coded_width = 1280;
+    a.coded_height = 736;
+    a.width = 1280;
+    a.height = 720;
+    a.level_idc = 31;
+    a.reorder_free = true;
+    a.framerate_milli = 25000;
+    a.max_unit_bytes = 708608;
+    m::StreamDescription b = a;
+    b.level_idc = 40;
+    b.reorder_free = false;
+    b.framerate_milli = 30000;
+    b.max_unit_bytes = 1 << 20;
+    const std::vector<m::StreamDescription> answered{h265, a, b};
+    runtime::DataflowCameraConfig late = camera("rtsp://127.0.0.1:1/cam");
+    const std::optional<m::StreamDescription> p =
+        runtime::dataflow_late_description(late, answered);
+    require(p && p->codec == m::MediaRow::Codec::H264 && p->coded_width == 1280 &&
+                p->coded_height == 736 && p->crop_top == 0 && p->width == 1280 &&
+                p->height == 720 && p->chroma_format == 1 && p->level_idc == 40 &&
+                !p->reorder_free && p->framerate_milli == 25000 && p->max_unit_bytes == 708608,
+            "merge late plan: an H.265 camera first, then H.264 of levels 3.1 and 4.0: the first "
+            "H.264 camera's coded size and crop, level 4.0, not reorder-free");
+    const std::vector<m::StreamDescription> reorder_free{h265, a, a};
+    const std::optional<m::StreamDescription> q =
+        runtime::dataflow_late_description(late, reorder_free);
+    require(q && q->level_idc == 31 && q->reorder_free,
+            "merge late plan: two reorder-free cameras of level 3.1");
+    late.codec = Codec::Jpeg;
+    require(!runtime::dataflow_late_description(late, answered),
+            "merge late plan: no answered camera of its codec");
+    std::cout << "[OK] merge late plan\n";
+  }
+  const auto held = [](t::ScriptStream& stream) { stream.hold(); };
+  // Reconnect on for the late camera (interval 1 s); the others reconnect off (no silence bound
+  // under 20 s while they send nothing). Reconnecting at its start, Recovered when its server comes
+  // and its first keyframe is published. Late as camera 1, and as camera 0 (the merge's frame then
+  // planned from camera 1, the first that answered).
+  for (const std::size_t at : {std::size_t{1}, std::size_t{0}}) {
+    const std::string row = at == 1U ? "merge late" : "merge late, camera 0";
+    t::ScriptServer a(played(kSdp, held));
+    t::ScriptServer b(played(kSdp, held));
+    LateCamera late(LateCamera::Mode::Refuse);
+    nodes::groups::RtspDecodedInputOptions lo = merged_camera(late.url("/cam", userinfo()));
+    lo.reconnect_interval_sec = 1;
+    std::vector<nodes::groups::RtspDecodedInputOptions> cameras{merged_camera(a.url("/cam")),
+                                                                merged_camera(b.url("/cam"))};
+    cameras.insert(cameras.begin() + static_cast<std::ptrdiff_t>(at), lo);
+    const auto t0 = std::chrono::steady_clock::now();
+    Run run = merge_of(cameras, false).build();
+    const double built = seconds_since(t0);
+    merged_waits(row, run);
+    const std::vector<SourceEvent> first = events_of(run, 1, 2000);
+    require(statuses(first) == std::vector<SourceStatus>{SourceStatus::Reconnecting},
+            row + ": Reconnecting at the start, " + std::to_string(first.size()) + " events");
+    t::ScriptServer comes(played(kSdp, [](t::ScriptStream& stream) {
+      if (stream.send(in_band_sets())) {
+        stream.hold();
+      }
+    }));
+    const auto up = std::chrono::steady_clock::now();
+    late.forward_to(comes.port());
+    const std::vector<SourceEvent> back = events_of(run, 1, 5000);
+    require(statuses(back) == std::vector<SourceStatus>{SourceStatus::Recovered} &&
+                back.front().source == first.front().source,
+            row + ": Recovered for the same source after its server came");
+    std::cout << "[OK] " << row << ": build " << built << " s, Recovered " << seconds_since(up)
+              << " s after the server came\n";
+  }
+  {
+    // The default options (reconnect off): one Disconnected at its start, the merge goes on.
+    t::ScriptServer cam0(played(kSdp, held));
+    t::ScriptServer cam2(played(kSdp, held));
+    LateCamera late(LateCamera::Mode::Refuse);
+    Run run = merge_of({merged_camera(cam0.url("/cam")),
+                        merged_camera(late.url("/cam", userinfo())),
+                        merged_camera(cam2.url("/cam"))},
+                       false)
+                  .build();
+    const std::vector<SourceEvent> events = events_of(run, 2, 2000);
+    require(statuses(events) == std::vector<SourceStatus>{SourceStatus::Disconnected},
+            "merge late off: one Disconnected, " + std::to_string(events.size()) + " events");
+    merged_waits("merge late off", run);
+    require(late.accepted() == 1U, "merge late off: only the build's attempt, " +
+                                       std::to_string(late.accepted()) + " connections");
+    std::cout << "[OK] merge late off\n";
+  }
+  {
+    // The late camera answers with another frame size: Disconnected; its own Output answers the
+    // size error (dataflow_camera_end: Resized); the merge goes on.
+    t::ScriptServer cam0(played(kSdp, held));
+    t::ScriptServer cam2(played(kSdp, held));
+    t::ScriptServer cam1(played(kSdp1080, held));
+    LateCamera late(LateCamera::Mode::Refuse);
+    nodes::groups::RtspDecodedInputOptions o1 = merged_camera(late.url("/cam", userinfo()));
+    o1.reconnect_interval_sec = 1;
+    Run run = merge_of({merged_camera(cam0.url("/cam")), o1, merged_camera(cam2.url("/cam"))}, true)
+                  .build();
+    require(statuses(events_of(run, 1, 2000)) ==
+                std::vector<SourceStatus>{SourceStatus::Reconnecting},
+            "merge late other size: Reconnecting");
+    late.forward_to(cam1.port());
+    require(statuses(events_of(run, 1, 5000)) ==
+                std::vector<SourceStatus>{SourceStatus::Disconnected},
+            "merge late other size: Disconnected");
+    Sample sample;
+    PullError err;
+    const PullStatus own = run.pull("camera1", 2000, sample, &err);
+    require(own == PullStatus::Error && err.code == error_codes::kPipelineShape &&
+                err.message.find("its frame size changed") != std::string::npos &&
+                err.message.find(kUser) == std::string::npos,
+            "merge late other size: its own Output answers " +
+                std::to_string(static_cast<int>(own)) + " " + err.code + " " + err.message);
+    merged_waits("merge late other size", run);
+    std::cout << "[OK] merge late other size\n";
+  }
+  {
+    // A late H.265 camera beside two H.264 cameras that answered: no level of its codec to plan
+    // its decoder from: not carried, the camera named by its decoder, no URL.
+    t::ScriptServer cam0(played(kSdp, held));
+    t::ScriptServer cam2(played(kSdp, held));
+    LateCamera late(LateCamera::Mode::Refuse);
+    nodes::groups::RtspDecodedInputOptions o1 = merged_camera(late.url("/cam", userinfo()));
+    o1.codec = nodes::groups::RtspCodec::H265;
+    o1.reconnect_interval_sec = 1;
+    std::string what;
+    std::string code;
+    try {
+      (void)merge_of({merged_camera(cam0.url("/cam")), o1, merged_camera(cam2.url("/cam"))}, false)
+          .build();
+    } catch (const NeatError& e) {
+      what = e.what();
+      code = e.report().error_code;
+    }
+    require(code == error_codes::kOptionOutOfRange &&
+                what.find("is not carried by the Dataflow backend: the camera of decoder '") !=
+                    std::string::npos &&
+                what.find("' did not answer at the build, and no camera of the merge that "
+                          "answered is of its codec (H.265)") != std::string::npos &&
+                what.find("rtsp://") == std::string::npos &&
+                what.find(kUser) == std::string::npos && what.find(kPassword) == std::string::npos,
+            "merge late, other codec: " + code + " " + what);
+    std::cout << "[OK] merge late, other codec\n";
+  }
 }
 
 } // namespace
@@ -2254,4 +2497,5 @@ RUN_TEST(
         pending.camera->close();
         std::cout << "[OK] 404 at a later attempt\n";
       }
+      merge_late_rows();
     }));
