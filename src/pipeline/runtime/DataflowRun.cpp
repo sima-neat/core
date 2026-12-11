@@ -1184,10 +1184,29 @@ private:
     // A camera graph: each component's Session report. A merge's counters are its links' rows:
     // per camera the input link's accepted (offered) and dropped Oldest (overwritten), and the
     // merge's output link's accepted (scheduled); GStreamer's fused merge has no realtime row in
-    // run_to_json, so they are here only.
+    // run_to_json, so they are here only. A pending camera's component that has no running
+    // Session yet is one line: the camera's label (credential-free) and its state.
     for (std::size_t k = 0; k < cameras_.size(); ++k) {
       const DataflowCameraRun* camera = camera_run(k); // a pending camera's once published
       if (!camera || !camera->session) {
+        if (pending_[k]) {
+          const char* state = "pending";
+          switch (pending_[k]->wait(simaai::dataflow::Deadline{})) {
+          case DataflowPendingCamera::State::Exhausted:
+            state = "exhausted";
+            break;
+          case DataflowPendingCamera::State::Failed:
+            state = "failed";
+            break;
+          case DataflowPendingCamera::State::Closed:
+            state = "closed";
+            break;
+          default:
+            break;
+          }
+          std::fprintf(stderr, "[NEAT] Run::stop: camera component %zu: camera '%s' %s\n", k,
+                       camera_ends_[k].front()->label.c_str(), state);
+        }
         continue;
       }
       std::string text;
