@@ -460,13 +460,13 @@ ensure_home_pyneat_symlink() {
   # use ~/pyneat/bin/activate on NVMe-backed devices.
   if [[ -L "${home_pyneat}" ]]; then
     local target
-    target="$(readlink "${home_pyneat}")"
+    target="$(readlink "${home_pyneat}")" || return $?
     if [[ "${target}" == "${venv_dir}" ]]; then
       return 0
     fi
-    rm -f "${home_pyneat}"
+    rm -f "${home_pyneat}" || return $?
   elif [[ -d "${home_pyneat}" ]]; then
-    rm -rf "${home_pyneat}"
+    rm -rf "${home_pyneat}" || return $?
     log "Removed existing directory ${home_pyneat} before creating symlink"
   elif [[ -e "${home_pyneat}" ]]; then
     echo "Cannot create ${home_pyneat} symlink; path already exists and is not a directory or symlink." >&2
@@ -475,7 +475,7 @@ ensure_home_pyneat_symlink() {
 
   # Keep activation instructions consistent across devices:
   #   source ~/pyneat/bin/activate
-  ln -sfn "${venv_dir}" "${home_pyneat}"
+  ln -sfn "${venv_dir}" "${home_pyneat}" || return $?
   log "Created symlink ${home_pyneat} -> ${venv_dir}"
 }
 
@@ -1805,7 +1805,7 @@ ensure_sima_neat_symlink() {
     fi
     if sima_neat_path_is_package_owned "${link_path}"; then
       log "Repairing package-owned symlink ${link_path} -> ${link_target}"
-      run_sudo ln -sfn -- "${link_target}" "${link_path}"
+      run_sudo ln -sfn -- "${link_target}" "${link_path}" || return $?
       return 0
     fi
   fi
@@ -1837,8 +1837,8 @@ repair_global_sima_neat_lib_links() {
     fi
   fi
 
-  quarantine_stale_unowned_sima_neat_soname_links "${soname_link}"
-  ensure_sima_neat_symlink "${soname_link}" "${soname_target}" "${versioned_lib}"
+  quarantine_stale_unowned_sima_neat_soname_links "${soname_link}" || return $?
+  ensure_sima_neat_symlink "${soname_link}" "${soname_target}" "${versioned_lib}" || return $?
   ensure_sima_neat_symlink "${devel_link}" "$(basename "${soname_link}")" "${versioned_lib}"
 }
 
@@ -1882,17 +1882,14 @@ verify_global_sima_neat_lib_links() {
 
 complete_board_install_after_packages() {
   local direct_platform_before="${1:-}" direct_platform_after
-  verify_board_platform_admission --installed || return 1
+  verify_board_platform_admission --installed || return $?
   if board_runtime_is_legacy; then
-    migrate_stale_global_dispatcher_libs
-    verify_private_dispatcher_runtime
+    migrate_stale_global_dispatcher_libs || return $?
+    verify_private_dispatcher_runtime || return $?
   fi
-  repair_global_sima_neat_lib_links
-  verify_global_sima_neat_lib_links
-  verify_canonical_palette_installation
-  activate_board_runtime_after_install || return $?
-  restart_board_codec_services
-  verify_board_codec_services
+  repair_global_sima_neat_lib_links || return $?
+  verify_global_sima_neat_lib_links || return $?
+  verify_canonical_palette_installation || return $?
   if [[ -n "${direct_platform_before}" ]]; then
     direct_platform_after="$(capture_direct_platform_identity)" || return 1
     if [[ "${direct_platform_after}" != "${direct_platform_before}" ]]; then
@@ -1900,6 +1897,10 @@ complete_board_install_after_packages() {
       return 1
     fi
   fi
+  install_python_environment || return $?
+  activate_board_runtime_after_install || return $?
+  restart_board_codec_services || return $?
+  verify_board_codec_services
 }
 
 validate_ros2_sdk_native_host() {
@@ -2209,7 +2210,6 @@ install_debs_on_board() {
     direct_platform_before="$(capture_direct_platform_identity)" || return 1
   fi
   refresh_apt_metadata_for_board_install
-  stop_board_runtime_before_install
 
   # Only the authenticated split coordinator may admit continuation of its own
   # incomplete product cohort. Scheduler distinguishes normal deferred triggers
@@ -2237,6 +2237,10 @@ install_debs_on_board() {
 
   local -a board_install_specs=()
   collect_exact_deb_install_specs board_install_specs || return 1
+  # Provision a missing venv prerequisite in the admitted native transaction.
+  if [[ "${repair_incomplete}" != 1 ]] && ! python3 -c 'import ensurepip' >/dev/null 2>&1; then
+    board_install_specs+=(python3-venv)
+  fi
 
   local -a board_heal_specs=()
   mapfile -t board_heal_specs < <(collect_board_heal_specs)
@@ -2300,6 +2304,8 @@ install_debs_on_board() {
 
   verify_scheduler_transaction "${simulation_log}" "${transaction_admission_args[@]}" || return 1
 
+  stop_board_runtime_before_install || return $?
+
   if run_sudo "${apt_install_args[@]}" "${board_install_specs[@]}"; then
     if [[ "${repair_incomplete}" == 1 ]]; then
       # Configuration is only preparation, not successful installation. Never
@@ -2325,9 +2331,11 @@ install_debs_on_board() {
         return 1
       fi
       dpkg_package_database_is_configured || return 1
+      if ! python3 -c 'import ensurepip' >/dev/null 2>&1; then
+        install_board_venv_prerequisite || return $?
+      fi
     fi
-    run_sudo apt-get check || return 1
-    complete_board_install_after_packages "${direct_platform_before}"
+    finish_board_install "${direct_platform_before}"
     return $?
   fi
 
@@ -2355,7 +2363,7 @@ install_debs_on_board() {
     verify_scheduler_transaction "${simulation_log}" || return 1
   fi
   if run_sudo "${apt_install_args[@]}" "${board_install_specs[@]}"; then
-    complete_board_install_after_packages "${direct_platform_before}"
+    finish_board_install "${direct_platform_before}"
     return $?
   fi
 
@@ -2372,9 +2380,39 @@ install_debs_on_board() {
   fi
 
   # Opting into maintenance fallback does not waive file ownership checks.
-  run_sudo dpkg -i "${DEBS[@]}"
-  run_sudo apt-get check
-  complete_board_install_after_packages "${direct_platform_before}"
+  run_sudo dpkg -i "${DEBS[@]}" || return $?
+  finish_board_install "${direct_platform_before}"
+}
+
+install_board_venv_prerequisite() {
+  # Recovery admits only the incoming cohort; new prerequisites need a normal
+  # transaction after both recovery passes have completed.
+  local -a specs=()
+  collect_exact_deb_install_specs specs || return 1
+  specs+=(python3-venv)
+  local -a args=(apt-get install -y --fix-broken --allow-downgrades --reinstall --no-remove)
+  local simulation_log
+  simulation_log="$(mktemp /tmp/sima-neat-venv-simulate-XXXXXX)"
+  INSTALLER_TMP_DIRS+=("${simulation_log}")
+  if ! run_sudo "${args[@]}" --simulate "${specs[@]}" >"${simulation_log}" 2>&1; then
+    cat "${simulation_log}" >&2
+    echo "APT cannot provision python3-venv after cohort recovery." >&2
+    return 1
+  fi
+  verify_board_platform_plan "${simulation_log}" || return 1
+  verify_simulated_package_removals "${simulation_log}" "${specs[@]}" || return 1
+  verify_scheduler_transaction "${simulation_log}" || return 1
+  run_sudo "${args[@]}" "${specs[@]}" || return $?
+  dpkg_package_database_is_configured
+}
+
+finish_board_install() {
+  run_sudo apt-get check || return $?
+  if ! python3 -c 'import ensurepip' >/dev/null 2>&1; then
+    echo "Native installation did not provide usable python3-venv; PyNeat was not changed." >&2
+    return 1
+  fi
+  complete_board_install_after_packages "$@"
 }
 
 remove_stale_global_sima_lmm_pip_install() {
@@ -2408,27 +2446,36 @@ prepare_python_venv() {
   for interpreter in "${venv_dir}/bin/python" "${venv_dir}/bin/python3" "${venv_dir}"/bin/python3.[0-9]*; do
     if [[ -L "${interpreter}" && ! -e "${interpreter}" ]]; then
       log "Removing dangling virtualenv interpreter link: ${interpreter}"
-      rm -- "${interpreter}"
+      rm -- "${interpreter}" || return $?
     fi
   done
-  python3 -m venv --system-site-packages "${venv_dir}"
+  python3 -m venv --system-site-packages "${venv_dir}" || return $?
   if ! "${venv_dir}/bin/python" -c 'import sys; assert sys.prefix != sys.base_prefix'; then
     echo "Virtualenv interpreter is unusable after preparation: ${venv_dir}/bin/python" >&2
     return 1
   fi
 }
 
+# PyNeat is installed after the native transaction, so reject a bundle without
+# its wheel while the board is still untouched.
+require_board_pyneat_wheel() {
+  local -a wheels=()
+  collect_wheel_files "." wheels
+  if [[ "${#wheels[@]}" -lt 1 ]]; then
+    echo "No wheel file found in current directory; nothing was changed." >&2
+    return 1
+  fi
+}
+
 install_python_environment() {
-  ensure_python_venv_support
+  ensure_python_venv_support || return $?
   VENV_DIR="$(resolve_venv_dir)"
   ACTIVATE_PATH="$(activation_path_for_display "${VENV_DIR}")"
-  remove_stale_global_sima_lmm_pip_install
+  remove_stale_global_sima_lmm_pip_install || return $?
   log_green "Preparing Python virtual environment at ${VENV_DIR}"
-  mkdir -p "$(dirname "${VENV_DIR}")"
-  prepare_python_venv "${VENV_DIR}"
-  ensure_home_pyneat_symlink "${VENV_DIR}"
-  print_green_banner "${VENV_DIR}" "${ACTIVATE_PATH}"
-  "${VENV_DIR}/bin/python" -m pip install --upgrade pip
+  mkdir -p "$(dirname "${VENV_DIR}")" || return $?
+  prepare_python_venv "${VENV_DIR}" || return $?
+  "${VENV_DIR}/bin/python" -m pip install --upgrade pip || return $?
 
   WHEEL_FILES=()
   collect_wheel_files "." WHEEL_FILES
@@ -2437,7 +2484,9 @@ install_python_environment() {
     echo "No wheel file found in current directory." >&2
     exit 1
   fi
-  "${VENV_DIR}/bin/python" -m pip install --no-deps --force-reinstall "${WHEEL_FILE}"
+  "${VENV_DIR}/bin/python" -m pip install --no-deps --force-reinstall "${WHEEL_FILE}" || return $?
+  ensure_home_pyneat_symlink "${VENV_DIR}" || return $?
+  print_green_banner "${VENV_DIR}" "${ACTIVATE_PATH}"
 }
 
 validate_single_sima_neat_package_pair() {
@@ -2689,13 +2738,9 @@ install_for_environment() {
       install_agent_skills_for_current_user "/usr/share/sima-neat/skills/sima-neat"
       ;;
     modalix-board)
-      # Sentinel comes first so a required Sentinel that fails to install
-      # leaves the installed Neat packages untouched. Then preserve the
-      # established board ordering: provision PyNeat before the board-specific
-      # package recovery and runtime restart transaction.
-      install_board_sentinel
-      install_python_environment
-      install_debs_on_board
+      require_board_pyneat_wheel || return $?
+      install_board_sentinel || return $?
+      install_debs_on_board || return $?
       install_agent_skills_for_current_user "/usr/share/sima-neat/skills/sima-neat"
       ;;
     *)
