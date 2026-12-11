@@ -50,9 +50,13 @@ struct VideoInputGroupOptions {
   struct OutputCaps {
     bool enable = false;                 ///< If false, no caps filter is inserted.
     FormatSpec format = FormatTag::NV12; ///< Pixel format the group should advertise.
-    int width = -1;                      ///< Output width (-1 = leave unspecified).
-    int height = -1;                     ///< Output height (-1 = leave unspecified).
-    int fps = -1;                        ///< Output frame rate (-1 = leave unspecified).
+    /// Output width (-1 = leave unspecified). Requires `use_videoscale`.
+    int width = -1;
+    /// Output height (-1 = leave unspecified). Requires `use_videoscale`.
+    int height = -1;
+    /// Output frame rate (-1 = leave unspecified). Any value > 0 is refused: the file's own
+    /// rate is delivered.
+    int fps = -1;
     simaai::neat::CapsMemory memory =
         simaai::neat::CapsMemory::Any; ///< Preserve producer memory unless explicitly constrained.
   } output_caps; ///< Optional explicit output caps applied at the group's tail.

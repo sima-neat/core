@@ -8,6 +8,7 @@
 #include "nodes/common/VideoConvert.h"
 #include "nodes/common/VideoRate.h"
 #include "nodes/common/VideoScale.h"
+#include "nodes/groups/internal/ProducibleOutputCaps.h"
 #include "nodes/io/HttpSource.h"
 #include "nodes/sima/SimaDecode.h"
 #include "pipeline/internal/SyncBuild.h"
@@ -161,6 +162,8 @@ simaai::neat::Graph HttpMjpegDecodedInput(const HttpMjpegDecodedInputOptions& op
   if (opt.use_videoscale)
     nodes.push_back(nodes::VideoScale());
 
+  if (caps_enabled(opt.output_caps))
+    require_producible_output_caps(opt, dec);
   if (caps_enabled(opt.output_caps) || opt.use_videorate) {
     const auto& c = opt.output_caps;
     const bool tail_caps = caps_enabled(c);
