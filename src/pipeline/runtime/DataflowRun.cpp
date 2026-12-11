@@ -1182,15 +1182,12 @@ private:
     polls_.fetch_add(1, std::memory_order_relaxed);
     if (stopped_.load(std::memory_order_acquire)) {
       const PullStatus status = closed(o, where(), err);
-      const std::size_t k = camera_of_[o].camera;
       if (status == PullStatus::Closed && output_ended_[o].load(std::memory_order_acquire)) {
         // A pull of an Output that had answered its camera's end: that answer again, from its
         // own end record (end_of), as GStreamer's Run gives it. An Output that had not (its camera
         // ended or not) says what a pull of a stopped Run says.
         PullError answer;
-        const PullStatus end = dataflow_camera_end(
-            end_of(camera_of_[o]), cameras_[k]->frame.width, cameras_[k]->frame.height,
-            dataflow_camera_codec(cameras_[k]->cameras, camera_of_[o].chain, {}), where(), answer);
+        const PullStatus end = output_end(camera_of_[o], where(), answer);
         if (err) {
           *err = std::move(answer);
         }
@@ -1226,9 +1223,7 @@ private:
         // size the mid-stream size error, as a size change within one session gives it; a stream
         // that stopped being carried the invalid-stream error with its source's label.
         PullError answer;
-        const PullStatus end = dataflow_camera_end(
-            end_of(fetched), camera.frame.width, camera.frame.height,
-            dataflow_camera_codec(camera.cameras, fetched.chain, {}), where(), answer);
+        const PullStatus end = output_end(fetched, where(), answer);
         // Run::running() as GStreamer's, by the Run's shape (dataflow_camera_end_stops_run): a
         // plain linear Run stops itself at its Output's Closed end answer, a graph Run never at an
         // Output's end (its other Outputs drain on their own, a Model route's results may still be
@@ -1359,6 +1354,22 @@ private:
     return ends.size() == 1U && cameras_[output.camera]->pushed_feeds.empty()
                ? *ends.front()
                : *merge_ends_[output.camera];
+  }
+  /// An Output's end answer (dataflow_camera_end of its end record). An Output behind a merge
+  /// that a pushed Input joins ends as GStreamer's: that Input makes the fused segment a pushed
+  /// one, not a source's (nodes_are_source_like), whose completion carries no close detail, so
+  /// its Output answers Closed runtime.pull "stream closed" whichever input ended last.
+  PullStatus output_end(const CameraOutput& output, const std::string& where,
+                        PullError& answer) const {
+    const DataflowCameraRun& camera = *cameras_[output.camera];
+    if (output.chain == DataflowCameraRun::kMerged && !camera.pushed_feeds.empty()) {
+      answer = PullError{};
+      error_util::set_pull_error(&answer, error_codes::kRuntimePull, where + ": stream closed");
+      return PullStatus::Closed;
+    }
+    return dataflow_camera_end(end_of(output), camera.frame.width, camera.frame.height,
+                               dataflow_camera_codec(camera.cameras, output.chain, {}), where,
+                               answer);
   }
   std::unique_ptr<std::atomic<bool>[]> output_ended_; ///< per Output: it answered its end
 #endif
