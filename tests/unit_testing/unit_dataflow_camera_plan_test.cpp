@@ -12,7 +12,8 @@
 //              behind the decoder
 //   nodes      the GStreamer-only nodes RtspDecodedInputOptions adds (videoconvert, videoscale,
 //              videorate, a caps filter, a fragment)
-//   codecs     H.265 and Motion JPEG chains (NV12; Motion JPEG NV16) carried; H.265 NV16, a
+//   codecs     H.265 and Motion JPEG chains (NV12; Motion JPEG NV16) carried; H.265 NV16,
+//              Motion JPEG I420, a video conversion behind an NV16 decoder, a
 //              SimaDecode of single JPEG images, a decoder or parser of another codec than the
 //              depacketizer's, refused
 //   options    each option refused, with its text
@@ -522,7 +523,7 @@ void total_rows() {
 }
 
 void node_rows() {
-  const std::string as_they_are = "and the backend hands on the decoder's frames as they are";
+  const std::string as_they_are = "and the backend hands on the decoder's NV12 frames as they are";
   RtspDecodedInputOptions convert = options();
   convert.use_videoconvert = true;
   refused("nodes: use_videoconvert", decoded(convert), error_codes::kPipelineShape,
@@ -558,7 +559,7 @@ void node_rows() {
 // The other codecs' chains (step B): RtspDecodedInput's H.265 and Motion JPEG chains, NV12 and, for
 // Motion JPEG, NV16, go on to the camera; what does not fit one camera chain is refused.
 void codec_rows() {
-  const std::string as_they_are = "and the backend hands on the decoder's frames as they are";
+  const std::string as_they_are = "and the backend hands on the decoder's NV12 frames as they are";
   RtspDecodedInputOptions h265 = options();
   h265.codec = RtspCodec::H265;
   carried("codecs: H.265, NV12", decoded(h265));
@@ -587,8 +588,20 @@ void codec_rows() {
   h265_422.out_format = FormatTag::NV16;
   refused("codecs: H.265, NV16", decoded(h265_422), error_codes::kOptionOutOfRange,
           "option SimaDecodeOptions::out_format = NV16",
-          "it asks the decoder for NV16 frames, " + as_they_are +
-              " (NV12; NV16 from a 4:2:2 Motion JPEG stream)");
+          "it asks the decoder for NV16 frames, " + as_they_are);
+  RtspDecodedInputOptions mjpeg_i420 = mjpeg;
+  mjpeg_i420.out_format = FormatTag::I420;
+  refused("codecs: Motion JPEG, I420", decoded(mjpeg_i420), error_codes::kOptionOutOfRange,
+          "option SimaDecodeOptions::out_format = I420",
+          "it asks the decoder for I420 frames, " + as_they_are +
+              " (NV16 frames from a 4:2:2 Motion JPEG stream with out_format = NV16)");
+  RtspDecodedInputOptions mjpeg422_convert = mjpeg422;
+  mjpeg422_convert.use_videoconvert = true;
+  refused("codecs: Motion JPEG, NV16, use_videoconvert", decoded(mjpeg422_convert),
+          error_codes::kPipelineShape, "node VideoConvert",
+          "it converts the decoded frames with GStreamer's videoconvert "
+          "(RtspDecodedInputOptions::use_videoconvert adds it), and the backend hands on the "
+          "decoder's NV16 frames as they are");
   {
     SimaDecodeOptions jpeg;
     jpeg.type = SimaDecodeType::JPEG;
@@ -639,7 +652,7 @@ void codec_rows() {
 }
 
 void option_rows() {
-  const std::string as_they_are = "and the backend hands on the decoder's frames as they are";
+  const std::string as_they_are = "and the backend hands on the decoder's NV12 frames as they are";
   const std::string source = "node RTSPInput '" + camera().redacted() + "'";
   RtspDecodedInputOptions mode = options();
   mode.buffer_mode = "slave";

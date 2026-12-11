@@ -42,8 +42,11 @@ std::string text_of(const Node& node) {
   return label.empty() ? node.kind() : node.kind() + " '" + label + "'";
 }
 
-// What the native path hands on: the decoder's frames, as they are.
-constexpr const char* kAsTheyAre = "the backend hands on the decoder's frames as they are";
+// What the native path hands on: the decoder's frames as they are, in the format the chain's
+// decoder gives (`frames`: NV12, or NV16 from a 4:2:2 Motion JPEG camera with out_format = NV16).
+std::string as_they_are(std::string_view frames) {
+  return "the backend hands on the decoder's " + std::string(frames) + " frames as they are";
+}
 
 std::string lower_trimmed(std::string_view text) {
   while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front()))) {
@@ -131,7 +134,7 @@ DataflowCameraNode dataflow_camera_node(const Node& node) {
   return DataflowCameraNode::None;
 }
 
-std::string dataflow_camera_node_fact(const Node& node) {
+std::string dataflow_camera_node_fact(const Node& node, std::string_view frames) {
   const std::string kind = node.kind();
   if (kind == "H264Parse") {
     return "it splits a byte stream into access units, and a camera's chain hands the decoder "
@@ -140,27 +143,35 @@ std::string dataflow_camera_node_fact(const Node& node) {
   if (kind == "VideoConvert") {
     return std::string("it converts the decoded frames with GStreamer's videoconvert "
                        "(RtspDecodedInputOptions::use_videoconvert adds it), and ") +
-           kAsTheyAre;
+           as_they_are(frames);
   }
   if (kind == "VideoScale") {
     return std::string("it scales the decoded frames with GStreamer's videoscale "
                        "(RtspDecodedInputOptions::use_videoscale adds it), and ") +
-           kAsTheyAre;
+           as_they_are(frames);
   }
   if (kind == "VideoRate") {
     return std::string("it changes the frame rate with GStreamer's videorate "
                        "(RtspDecodedInputOptions::use_videorate adds it), and ") +
-           kAsTheyAre;
+           as_they_are(frames);
   }
   if (kind == "CapsRaw") {
     return std::string("it is a GStreamer caps filter on the decoded frames "
                        "(RtspDecodedInputOptions::output_caps adds it, and use_videorate), and ") +
-           kAsTheyAre;
+           as_they_are(frames);
   }
   if (kind == "CustomNode") {
     return "it is a GStreamer fragment (RtspDecodedInputOptions::extra_fragment adds it)";
   }
   return {};
+}
+
+std::string_view dataflow_camera_frames(const Node& decoder) {
+  const auto* decode = dynamic_cast<const SimaDecode*>(&decoder);
+  return decode != nullptr && decode->options().type == SimaDecodeType::MJPEG &&
+                 decode->options().out_format.str() == "NV16"
+             ? "NV16"
+             : "NV12";
 }
 
 std::optional<DataflowCameraConfig>
@@ -329,16 +340,18 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
         } else if (format != "NV12") {
           // H.264's refusal keeps its text; the other codecs' name the formats they give.
           return decline("option SimaDecodeOptions::out_format = " + format,
-                         "it asks the decoder for " + format + " frames, and " + kAsTheyAre +
-                             (out.codec == Codec::H264
-                                  ? ""
-                                  : " (NV12; NV16 from a 4:2:2 Motion JPEG stream)"));
+                         "it asks the decoder for " + format + " frames, and " +
+                             as_they_are("NV12") +
+                             (out.codec == Codec::Jpeg
+                                  ? " (NV16 frames from a 4:2:2 Motion JPEG stream with "
+                                    "out_format = NV16)"
+                                  : ""));
         }
         if (!o.raw_output) {
           return decline("option SimaDecodeOptions::raw_output = false",
                          std::string("it converts the decoded frames with GStreamer's "
                                      "videoconvert, and ") +
-                             kAsTheyAre +
+                             as_they_are(out.yuv422 ? "NV16" : "NV12") +
                              " (set SimaDecodeOptions::raw_output, or RtspDecodedInputOptions::"
                              "decoder_raw_output, to true: the default)");
         }
@@ -359,13 +372,14 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
         const std::string format = legacy.out_format().empty() ? "NV12" : legacy.out_format();
         if (format != "NV12") {
           return decline("option out_format = " + format + " of node H264Decode",
-                         "it asks the decoder for " + format + " frames, and " + kAsTheyAre);
+                         "it asks the decoder for " + format + " frames, and " +
+                             as_they_are("NV12"));
         }
         if (!legacy.raw_output()) {
           return decline("option raw_output = false of node H264Decode",
                          std::string("it converts the decoded frames with GStreamer's "
                                      "videoconvert, and ") +
-                             kAsTheyAre +
+                             as_they_are("NV12") +
                              " (raw_output = false is H264Decode's default: construct it with "
                              "raw_output = true, or use SimaDecode)");
         }

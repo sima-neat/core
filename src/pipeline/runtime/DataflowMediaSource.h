@@ -34,6 +34,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace simaai::neat {
@@ -59,8 +60,13 @@ DataflowCameraNode dataflow_camera_node(const Node& node);
 
 // In a graph with a camera: the fact of a node that is a media or video node the camera's chain
 // does not carry (another codec's depacketiser, a parser of pushed bytes, a video conversion, a
-// caps filter, a GStreamer fragment); empty for any other node.
-std::string dataflow_camera_node_fact(const Node& node);
+// caps filter, a GStreamer fragment), naming the chain's `frames` (dataflow_camera_frames of its
+// decoder); empty for any other node.
+std::string dataflow_camera_node_fact(const Node& node, std::string_view frames);
+
+// The frames a camera chain's decoder node gives: "NV16" for a Motion JPEG SimaDecode with
+// out_format = NV16 (a 4:2:2 camera), "NV12" otherwise.
+std::string_view dataflow_camera_frames(const Node& decoder);
 
 // The camera chain's options as the native path takes them.
 struct DataflowCameraConfig {

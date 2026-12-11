@@ -43,6 +43,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -265,6 +266,23 @@ Qualification qualify(const DataflowGraphView& view) {
     return node && dataflow_camera_node(*node) == DataflowCameraNode::Source;
   });
   std::vector<std::size_t> sources;
+  // The frames of the camera chain a vertex is in: its decoder's, up the edges into it (NV12
+  // when no decoder is above it).
+  const auto chain_frames = [&view](std::size_t vertex) -> std::string_view {
+    for (std::size_t hops = 0; hops < view.vertices.size(); ++hops) {
+      const auto in = std::find_if(view.edges.begin(), view.edges.end(),
+                                   [vertex](const auto& edge) { return edge.to == vertex; });
+      if (in == view.edges.end()) {
+        break;
+      }
+      vertex = in->from;
+      const std::shared_ptr<Node>& above = view.vertices[vertex];
+      if (above && dataflow_camera_node(*above) == DataflowCameraNode::Decoder) {
+        return dataflow_camera_frames(*above);
+      }
+    }
+    return "NV12";
+  };
   for (std::size_t vertex = 0; vertex < n; ++vertex) {
     const auto& node = view.vertices[vertex];
     if (!node) {
@@ -283,7 +301,8 @@ Qualification qualify(const DataflowGraphView& view) {
       if (dataflow_camera_node(*node) == DataflowCameraNode::Source) {
         sources.push_back(vertex);
       }
-    } else if (std::string fact = camera ? dataflow_camera_node_fact(*node) : std::string();
+    } else if (std::string fact =
+                   camera ? dataflow_camera_node_fact(*node, chain_frames(vertex)) : std::string();
                !fact.empty()) {
       decline("node " + node_text(*node), std::move(fact));
       return q;
