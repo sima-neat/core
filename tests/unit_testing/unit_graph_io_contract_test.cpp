@@ -2,11 +2,13 @@
 #include "sam_decoder_fixtures.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
+#include "nodes/io/internal/InputMemoryTarget.h"
 #include "nodes/common/Output.h"
 #include "nodes/groups/internal/VideoSenderRawIngress.h"
 #include "nodes/io/Input.h"
 #include "test_main.h"
 #include "test_utils.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include <cstdlib>
 #include <bit>
@@ -87,7 +89,7 @@ RUN_TEST(
       input_opt.format = FormatTag::RGB;
       input_opt.width = 16;
       input_opt.height = 16;
-      input_opt.memory_policy = InputMemoryPolicy::Ev74;
+      input_opt.memory_policy = sima_test::legacy_input_policy::Cma;
       const auto input_node = nodes::Input(input_opt);
       OutputOptions output_options = OutputOptions::Latest();
       output_options.placement = OutputPlacement::DSP;
@@ -141,6 +143,16 @@ RUN_TEST(
       Graph::load(missing_path).save(memory_policy_roundtrip_path);
       require(read_text(memory_policy_roundtrip_path).find("\"placement\":1") == std::string::npos,
               "missing placement must retain Auto");
+
+      Graph planned_input;
+      input_opt.memory_policy = InputMemoryPolicy::Auto;
+      planned_input.add_node_for_internal_graph_(nodes::Input(input_opt),
+                                                 pipeline_internal::InputMemoryTarget::Dms0);
+      planned_input.add(nodes::Output());
+      const auto planned_input_path = tmp_json_path("planned_input.json");
+      planned_input.save(planned_input_path);
+      require_contains(read_text(planned_input_path), "\"memory_policy\":2",
+                       "saved planned input must retain the legacy DMS0 value");
 
       std::string legacy_memory_policy_json = saved_memory_policy_json;
       const std::string memory_policy_key = "\"memory_policy\":1";

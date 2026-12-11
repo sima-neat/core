@@ -168,12 +168,40 @@ def test_genai_vlm_run_and_stream(connection):
     request.prompt = "Describe this image in a short phrase."
     request.images = [cv2.cvtColor(image, cv2.COLOR_BGR2RGB)]
     request.max_new_tokens = 48
-    _generated(model.run(request))
-    text, final = _consume(model.stream(request))
+    result = model.run(request)
+    _generated(result)
+    turn = genai.ChatMessage()
+    turn.role = "user"
+    turn.parts = [request.images[0], request.prompt]
+    history = genai.GenerationRequest()
+    history.messages = [turn]
+    history.max_new_tokens = request.max_new_tokens
+    text, final = _consume(model.stream(history))
     _generated(final, text)
+    assert text == result.text
     _generated(model.run(request))
     model.close()
     model.close()
+
+
+@pytest.mark.skipif(not os.environ.get("SIMA_TEST_LLIMA_REASONING_GEMMA_MODEL"),
+                    reason="Set SIMA_TEST_LLIMA_REASONING_GEMMA_MODEL to an audio-capable Gemma model")
+def test_gemma_audio_in_pcie_chat_history(connection):
+  root = Path(os.environ.get("SIMAPCIE_GENAI_MODELS_PATH", Path.home() / "workspace/models_genai"))
+  model_path = root / os.environ["SIMA_TEST_LLIMA_REASONING_GEMMA_MODEL"]
+  with genai.GenAIModel(str(model_path), connection) as model:
+    assert model.task() == genai.GenAITask.VisionLanguage and model.accepts_audio()
+    recording = genai.ChatMessage()
+    recording.role = "user"
+    recording.parts = [_asset("audio.wav"), "Keep this recording for my next question."]
+    reply = genai.ChatMessage()
+    reply.role, reply.content = "assistant", "OK."
+    question = genai.ChatMessage()
+    question.role, question.content = "user", "Transcribe the recording. Output only the spoken words."
+    request = genai.GenerationRequest()
+    request.messages = [recording, reply, question]
+    request.max_new_tokens = 32
+    assert "tell me a joke please" in _normalized(model.run(request).text)
 
 
 def test_genai_asr_file_pcm_translation_and_stream(connection):

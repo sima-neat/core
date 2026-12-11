@@ -308,7 +308,7 @@ GenAIModel& GenAIModel::operator=(GenAIModel&& other) noexcept {
   return *this;
 }
 GenAITask GenAIModel::task() const {
-  return accepts_audio() ? GenAITask::ASR : GenAITask::VisionLanguage;
+  return impl_->capabilities.at("task") == "asr" ? GenAITask::ASR : GenAITask::VisionLanguage;
 }
 bool GenAIModel::accepts_text() const {
   return impl_->capabilities.at("text");

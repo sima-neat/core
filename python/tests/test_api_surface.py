@@ -2034,7 +2034,6 @@ def test_graph_video_push_uses_input_format_without_image_semantic():
   opt = pyneat.InputOptions()
   opt.payload_type = pyneat.PayloadType.Image
   opt.format = pyneat.Format.RGB
-  opt.memory_policy = pyneat.InputMemoryPolicy.SystemMemory
   graph.add(pyneat.nodes.input(opt))
   graph.add(pyneat.nodes.output())
 
@@ -2080,6 +2079,29 @@ def test_input_options_use_simaai_pool_is_deprecated_compatibility_property():
     opt.use_simaai_pool = False
   assert opt.use_simaai_pool is False
   assert any("use_simaai_pool is deprecated" in str(w.message) for w in caught)
+
+
+def test_input_options_automatic_memory_policy_is_quiet():
+  with warnings.catch_warnings(record=True) as caught:
+    warnings.simplefilter("always")
+    options = pyneat.InputOptions()
+    assert options.memory_policy == pyneat.InputMemoryPolicy.Auto
+    options.memory_policy = pyneat.InputMemoryPolicy.Auto
+    pyneat.nodes.input(options)
+  assert not caught
+
+
+@pytest.mark.parametrize("policy", [
+    pyneat.InputMemoryPolicy.Ev74,
+    pyneat.InputMemoryPolicy.Dms0,
+    pyneat.InputMemoryPolicy.SystemMemory,
+])
+def test_input_options_explicit_memory_policy_warns_and_is_retained(policy):
+  options = pyneat.InputOptions()
+  with pytest.warns(DeprecationWarning, match=r"InputOptions\.memory_policy is deprecated in 0\.7"):
+    options.memory_policy = policy
+  assert options.memory_policy == policy
+  pyneat.nodes.input("in", options)
 
 
 def test_preproc_next_cpu_assignments_warn():
