@@ -567,8 +567,8 @@ postprocess = model.fragment(pyneat.ModelStage.Postprocess)
 
 | 必要です | フィールド | 備考 |
 | --- | --- | --- |
-| モデルによって管理される前処理が実行される場所を選択してください。 | `advanced_execution.preprocess_target` | `AUTO`、`CPU`、または`DSP`を使用してください。ルートでProcessCVUを使用する場合、認識できないターゲットを指定するとビルドが失敗します。 |
-| モデルによって管理される後処理が実行される場所を選択してください。 | `advanced_execution.postprocess_target` | 複数のターゲットで実行できる後処理段階にこれを使用してください。 |
+| モデルによって管理される前処理が実行される場所を選択してください。 | `advanced_execution.preprocess_target` | `AUTO`、`CPU`、または `DSP` を使用してください。認識できないターゲットを指定すると `misconfig.option_out_of_range` が発生します。 |
+| モデルによって管理される後処理が実行される場所を選択してください。 | `advanced_execution.postprocess_target` | 複数のターゲットで実行できる後処理段階にこれを使用してください。 `AUTO`、`CPU`、または `DSP` を使用してください。認識できないターゲットを指定すると `misconfig.option_out_of_range` が発生します。 |
 | 非同期で前処理を実行できるようにします。 | `advanced_execution.preprocess_async` | 機能を有効にする前と有効にした後で、遅延とスループットを測定してください。 |
 | MLA推論を非同期的に実行できるようにします。 | `advanced_execution.inference_async` | 継続的に処理を行うストリーミング型のワークロードに役立ちます。 |
 | 推論出力バッファリングを調整します。 | `advanced_execution.inference_output_buffers` | 測定の結果、出力バッファリングがボトルネックになっていることが判明した場合にのみ、値を増やしてください。 |

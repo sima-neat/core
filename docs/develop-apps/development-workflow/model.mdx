@@ -572,8 +572,8 @@ Most models should run with default execution settings first. Once you have a co
 
 | Need | Field | Notes |
 | --- | --- | --- |
-| Choose where model-managed preprocessing runs | `advanced_execution.preprocess_target` | Use `AUTO`, `CPU`, or `DSP`. When a route uses ProcessCVU, an unrecognized target causes the build to fail. |
-| Choose where model-managed postprocessing runs | `advanced_execution.postprocess_target` | Use this for postprocess stages that can run on more than one target. |
+| Choose where model-managed preprocessing runs | `advanced_execution.preprocess_target` | Use `AUTO`, `CPU`, or `DSP`. Unknown targets raise `misconfig.option_out_of_range`. |
+| Choose where model-managed postprocessing runs | `advanced_execution.postprocess_target` | Use this for postprocess stages that can run on more than one target. Use `AUTO`, `CPU`, or `DSP`. Unknown targets raise `misconfig.option_out_of_range`. |
 | Allow preprocessing to run asynchronously | `advanced_execution.preprocess_async` | Measure latency and throughput before and after enabling it. |
 | Allow MLA inference to run asynchronously | `advanced_execution.inference_async` | Useful for streaming workloads that keep work in flight. |
 | Adjust inference output buffering | `advanced_execution.inference_output_buffers` | Increase only when measurement shows output buffering is the bottleneck. |

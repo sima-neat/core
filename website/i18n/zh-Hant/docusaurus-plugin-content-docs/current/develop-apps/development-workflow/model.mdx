@@ -567,8 +567,8 @@ postprocess = model.fragment(pyneat.ModelStage.Postprocess)
 
 | 需求 | 欄位 | 備註 |
 |---|---|---|
-| 選擇模型管理的預處理在何處執行 | `advanced_execution.preprocess_target` | 使用 `AUTO`、`CPU` 或 `DSP`。當路由使用 ProcessCVU 時，無法辨識的目標會導致建置失敗。 |
-| 選擇模型管理的後處理在何處執行 | `advanced_execution.postprocess_target` | 用於可以在多個目標上執行的後處理階段。 |
+| 選擇模型管理的預處理在何處執行 | `advanced_execution.preprocess_target` | 使用 `AUTO`、`CPU` 或 `DSP`。無法辨識的目標會引發 `misconfig.option_out_of_range` 錯誤。 |
+| 選擇模型管理的後處理在何處執行 | `advanced_execution.postprocess_target` | 用於可以在多個目標上執行的後處理階段。 使用 `AUTO`、`CPU` 或 `DSP`。無法辨識的目標會引發 `misconfig.option_out_of_range` 錯誤。 |
 | 允許預處理以非同步方式執行 | `advanced_execution.preprocess_async` | 在啟用之前和之後測量延遲和吞吐量。 |
 | 允許 MLA 推論以非同步方式執行 | `advanced_execution.inference_async` | 對於保持工作進度的串流工作負載很有用。 |
 | 調整推論輸出緩衝 | `advanced_execution.inference_output_buffers` | 僅在測量結果顯示輸出緩衝是瓶頸時才增加。 |

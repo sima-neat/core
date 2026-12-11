@@ -1020,10 +1020,12 @@ GraphOptions route_options_from_model_route_options(const Model::RouteOptions& o
 
 InputMemoryTarget resolve_model_input_allocation(const internal::PreprocessPlannerResult& plan,
                                                  GraphOptions execution) {
+  execution.resolve_advanced_execution();
+  pipeline_internal::sima::validate_processcvu_run_targets(
+      execution.processcvu, execution.processcvu_requested_run_target);
   if (!plan.session_route_plan.include_pre_stage || plan.session_route_plan.pre_chain.empty()) {
     return InputMemoryTarget::Dms0;
   }
-  execution.resolve_advanced_execution();
   ContractCompileInput input;
   input.processcvu = execution.processcvu;
   input.processcvu_requested_run_target = execution.processcvu_requested_run_target;

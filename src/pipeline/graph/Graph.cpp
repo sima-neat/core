@@ -18,6 +18,7 @@
 #include "pipeline/internal/GstDiagnosticsUtil.h"
 #include "pipeline/internal/SimaaiGuard.h"
 #include "pipeline/internal/SyncBuild.h"
+#include "pipeline/internal/sima/ProcessCvuRunTargetPolicy.h"
 #include "pipeline/internal/TensorUtil.h"
 #include "pipeline/internal/UxLogging.h"
 #include "builder/Node.h"
@@ -366,6 +367,8 @@ Graph::Graph(const GraphOptions& opt)
   // Fold the jargon-free advanced_execution surface into the legacy execution fields before
   // anything consumes them. No-op when unset (default), so existing behavior is unchanged.
   opt_.resolve_advanced_execution();
+  pipeline_internal::sima::validate_processcvu_run_targets(opt_.processcvu,
+                                                           opt_.processcvu_requested_run_target);
   graph_id_ = next_graph_id();
   verbose_guard_ = pipeline_internal::ux::acquire_runtime_verbosity(opt_.verbose);
   if (opt_.element_name_suffix.empty()) {
