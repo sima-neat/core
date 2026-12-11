@@ -37,8 +37,8 @@
 //   build table  what the build does after a failed first attempt (dataflow_camera_build_next,
 //                ADDENDUM-2 9.3): refused (Connect) Retry; 404 FailBuild by default, Retry with an
 //                explicit interval; 401, no H.264 media, transport, no keyframe, a format not
-//                carried, no parameter sets FailBuild. K3: both throw today's error (the rows
-//                above); K4 turns Retry into the pending camera
+//                carried FailBuild; no parameter sets in the budget Retry with reconnect on
+//                (DECISIONS.md 122). K4 turns Retry into the pending camera
 //   source label the label of a camera's events and of its loss, per source: the plan's first
 //                label for one segment; else the segment or fused branch that holds that source
 //   lost camera  a camera that plays, then its connection closes (attempts 0: no reconnect): its
@@ -74,7 +74,9 @@
 //                frames' link for no Queue behind the decoder and a Queue of each policy
 //                (dataflow_camera_frames_policy, dataflow_camera_frames_depth)
 //   goes pending a camera that does not answer at the build is pending with reconnect on and a
-//                fault the build retries (dataflow_camera_goes_pending); the attempt's bounds
+//                fault the build retries (dataflow_camera_goes_pending); reconnect off (interval
+//                0 or attempts 0) fails the build without parameter sets; the attempt's bounds:
+//                reconnect on, the answer within 2 s and the 20 s budget; off, the 20 s budget
 //   server late  the pending camera (DataflowPendingCamera) behind a camera address that refuses,
 //                then forwards to the scripted server: pull(0) at once, a pull waits its deadline,
 //                Reconnecting once, two waiters see Running, Recovered at the publish, warning
@@ -935,7 +937,8 @@ RUN_TEST(
       }
       {
         // The build's table (ADDENDUM-2 9.3) for the first attempt's failures, default path and
-        // an explicit interval.
+        // an explicit interval (both reconnect on: a camera without parameter sets in the budget
+        // is pending, DECISIONS.md 122; reconnect off below, "goes pending").
         namespace m = simaai::dataflow::media;
         struct Row {
           const char* name;
@@ -953,8 +956,8 @@ RUN_TEST(
               Row{"transport", m::Fault::Transport, m::Next::FailBuild, m::Next::FailBuild},
               Row{"no keyframe", m::Fault::NoKeyframe, m::Next::FailBuild, m::Next::FailBuild},
               Row{"format", m::Fault::FormatNotCarried, m::Next::FailBuild, m::Next::FailBuild},
-              Row{"no parameter sets", m::Fault::ParameterSetsUnread, m::Next::FailBuild,
-                  m::Next::FailBuild}}) {
+              Row{"no parameter sets", m::Fault::ParameterSetsUnread, m::Next::Retry,
+                  m::Next::Retry}}) {
           const simaai::dataflow::Error error =
               m::make_fault_error(row.fault, simaai::dataflow::Phase::Prepare);
           config.reconnect_explicit = false;
@@ -1483,17 +1486,39 @@ RUN_TEST(
         require(off.reconnect_interval_ms == 0U &&
                     runtime::dataflow_camera_goes_pending(off, fault(m::Fault::Connect)) &&
                     !runtime::dataflow_camera_goes_pending(off, fault(m::Fault::NotFound)) &&
-                    !runtime::dataflow_camera_goes_pending(off, fault(m::Fault::Unauthorized)),
-                "goes pending: reconnect off, as the default path");
+                    !runtime::dataflow_camera_goes_pending(off, fault(m::Fault::Unauthorized)) &&
+                    !runtime::dataflow_camera_goes_pending(off,
+                                                           fault(m::Fault::ParameterSetsUnread)),
+                "goes pending: reconnect off, as the default path; no parameter sets fail it");
+        // Reconnect off is interval 0 or attempts 0 (DECISIONS.md 122): an interval with
+        // attempts 0 is off too.
+        const runtime::DataflowCameraConfig none_left =
+            reconnecting_camera("rtsp://127.0.0.1:1/cam", 1, 0);
+        require(none_left.reconnect_interval_ms == 1000U &&
+                    runtime::dataflow_camera_goes_pending(none_left, fault(m::Fault::Connect)) &&
+                    !runtime::dataflow_camera_goes_pending(none_left,
+                                                           fault(m::Fault::ParameterSetsUnread)),
+                "goes pending: interval 1 s, attempts 0 is reconnect off");
         const auto now = std::chrono::steady_clock::now();
         const runtime::DataflowCameraAttemptBounds by_default =
             runtime::dataflow_camera_attempt_bounds(camera("rtsp://127.0.0.1:1/cam"), now);
         const runtime::DataflowCameraAttemptBounds bounds_off =
             runtime::dataflow_camera_attempt_bounds(off, now);
-        require(by_default.deadline == now + std::chrono::seconds(5) &&
+        const runtime::DataflowCameraAttemptBounds bounds_none_left =
+            runtime::dataflow_camera_attempt_bounds(none_left, now);
+        const runtime::DataflowCameraAttemptBounds bounds_interval =
+            runtime::dataflow_camera_attempt_bounds(
+                reconnecting_camera("rtsp://127.0.0.1:1/cam", 1, -1), now);
+        // Reconnect on: the answer within 2 s, the parameter sets within the 20 s budget,
+        // whatever the interval; off: one attempt with the 20 s budget.
+        require(by_default.deadline == now + std::chrono::seconds(20) &&
                     by_default.answer_by == now + std::chrono::seconds(2) &&
+                    bounds_interval.deadline == now + std::chrono::seconds(20) &&
+                    bounds_interval.answer_by == now + std::chrono::seconds(2) &&
                     bounds_off.deadline == now + std::chrono::seconds(20) &&
-                    bounds_off.answer_by == simaai::dataflow::kNoDeadline,
+                    bounds_off.answer_by == simaai::dataflow::kNoDeadline &&
+                    bounds_none_left.deadline == now + std::chrono::seconds(20) &&
+                    bounds_none_left.answer_by == simaai::dataflow::kNoDeadline,
                 "goes pending: the attempt's bounds");
         std::cout << "[OK] goes pending\n";
       }

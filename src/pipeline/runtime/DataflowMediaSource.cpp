@@ -984,19 +984,31 @@ open_dataflow_camera(const DataflowCameraConfig& camera,
   return std::get<media::RtspSession>(std::move(opened));
 }
 
+namespace {
+
+// Reconnect on: an interval and attempts allowed. Off (interval 0, or reconnect_attempts 0): one
+// attempt at the build, and a camera that does not answer is lost at once. The one rule of the
+// build's bounds, of its table and of the pending camera.
+bool reconnects(const DataflowCameraConfig& camera) noexcept {
+  return camera.reconnect_interval_ms != 0U && camera.reconnect_attempts != 0;
+}
+
+} // namespace
+
 DataflowCameraAttemptBounds
 dataflow_camera_attempt_bounds(const DataflowCameraConfig& camera,
                                std::chrono::steady_clock::time_point at) {
-  if (camera.reconnect_interval_ms == 0U) {
-    return {at + kDataflowCameraOpenBudget, simaai::dataflow::kNoDeadline};
-  }
-  const auto interval = std::chrono::milliseconds(camera.reconnect_interval_ms);
-  return {at + std::min<std::chrono::steady_clock::duration>(interval, kDataflowCameraOpenBudget),
-          at + kDataflowCameraAnswerBy};
+  return {at + kDataflowCameraOpenBudget,
+          reconnects(camera) ? at + kDataflowCameraAnswerBy : simaai::dataflow::kNoDeadline};
 }
 
 media::Next dataflow_camera_build_next(const DataflowCameraConfig& camera,
                                        const simaai::dataflow::Error& error) {
+  if (media::fault_of(error) == media::Fault::ParameterSetsUnread && reconnects(camera)) {
+    // A camera that answered and played, with no parameter sets in the whole budget: pending,
+    // as one that does not answer (DECISIONS.md 122); with reconnect off the build's codec error.
+    return media::Next::Retry;
+  }
   return media::next_after(error, media::When::Build, camera.reconnect_explicit);
 }
 
@@ -1396,7 +1408,7 @@ DataflowPendingCamera::DataflowPendingCamera(const DataflowCameraConfig& camera,
                                              const simaai::dataflow::Error& first,
                                              std::chrono::steady_clock::time_point first_at)
     : camera_(camera), stream_(stream), on_event_(std::move(on_event)), plan_(std::move(plan)),
-      attempts_left_(camera.reconnect_interval_ms == 0U ? 0 : camera.reconnect_attempts),
+      attempts_left_(reconnects(camera) ? camera.reconnect_attempts : 0),
       next_at_(first_at + std::chrono::milliseconds(camera.reconnect_interval_ms)), last_(first) {
   if (attempts_left_ == 0) {
     // Reconnect off, or no attempt allowed: the camera is lost at once, as GStreamer's terminal

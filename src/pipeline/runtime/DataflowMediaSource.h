@@ -278,9 +278,11 @@ inline constexpr std::chrono::seconds kDataflowCameraOpenBudget{20};
 // What the build does when its first attempt to open `camera` fails with `error` (a media Error):
 // the runtime's table (media::next_after at When::Build, explicit as `camera.reconnect_explicit`):
 // FailBuild, the camera answered with a definite refusal; Retry, it did not answer, or (explicit)
-// an answer develop's GStreamer retries. open_dataflow_camera throws on both; the camera graph's
-// build (start_dataflow_cameras) turns Retry into the pending camera (DataflowPendingCamera), which
-// with reconnect off is lost at once.
+// an answer develop's GStreamer retries, or with reconnect on (an interval and attempts allowed)
+// it answered and sent no parameter sets within the budget (DECISIONS.md 122; with reconnect off
+// that is the build's codec error). open_dataflow_camera throws on both; the camera graph's build
+// (start_dataflow_cameras) turns Retry into the pending camera (DataflowPendingCamera), which with
+// reconnect off is lost at once.
 simaai::dataflow::media::Next dataflow_camera_build_next(const DataflowCameraConfig& camera,
                                                          const simaai::dataflow::Error& error);
 // Whether `camera`, whose first attempt at the build failed with `error`, becomes a pending camera
@@ -306,13 +308,13 @@ simaai::dataflow::Result<simaai::dataflow::media::RtspSession> try_open_dataflow
     std::function<void(const simaai::dataflow::media::RtspSource::Event&)> on_event, int wake,
     std::chrono::steady_clock::time_point answer_by);
 
-// The first attempt's bounds at the build when reconnect is on (PLAN-K4 G3): the camera answers
-// within kDataflowCameraAnswerBy, and the open ends within the reconnect interval (at most
-// kDataflowCameraOpenBudget), so that a camera that does not answer costs the build one interval at
-// most. With reconnect off: kDataflowCameraOpenBudget, as GStreamer's build waits for its camera.
-// A pending camera's later attempts (DataflowPendingCamera) answer within kDataflowCameraAnswerBy
-// and, once connected, have kDataflowCameraOpenBudget (the no-media budget, for the parameter sets
-// of a camera that sends them in band) whatever the interval.
+// The first attempt's bounds at the build (DECISIONS.md 122): with reconnect on the camera answers
+// within kDataflowCameraAnswerBy, so that a camera that does not answer costs the build 2 s, and
+// once it has answered it has kDataflowCameraOpenBudget for its parameter sets (the frame's size
+// plans its route), whatever the interval. With reconnect off (reconnect_interval 0 or
+// reconnect_attempts 0): one attempt with kDataflowCameraOpenBudget, as GStreamer's build waits
+// for its camera. A pending camera's later attempts (DataflowPendingCamera) have the bounds of the
+// first with reconnect on.
 inline constexpr std::chrono::seconds kDataflowCameraAnswerBy{2};
 struct DataflowCameraAttemptBounds {
   std::chrono::steady_clock::time_point deadline;
