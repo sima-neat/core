@@ -704,18 +704,10 @@ public:
         out.dropped_frames += frames_dropped(*port, *report);
       }
     }
-#if defined(SIMANEAT_DATAFLOW_CAMERA)
-    for (const std::unique_ptr<DataflowCameraRun>& camera : cameras_) {
-      // A camera's drops: the frames the decoder's port dropped (a dropping frames link).
-      out.dropped_frames += camera->session->report().dropped_frames;
-    }
-    if (!cameras_.empty()) {
-      // And the access units the cameras' sources dropped to a keyframe, which a frame states in
-      // its media row (MediaRow::lost) and the pulls add up (the units dropped after the last
-      // pulled frame are not counted).
-      out.dropped_frames += lost_units_.load(std::memory_order_relaxed);
-    }
-#endif
+    // A camera's frames are not counted here: GStreamer's dropped_frames is its application input
+    // stream's (the buffers held back for a change of caps), so a camera, a camera merge and an
+    // application Input joined into that merge (borrowed, no report of its own) read 0 there. The
+    // frames a camera graph's depth-1 links replaced are its components' link rows (trace_report).
     const auto avg_us = [](const std::atomic<std::uint64_t>& total_ns, std::uint64_t count) {
       return count == 0U ? 0.0
                          : static_cast<double>(total_ns.load(std::memory_order_relaxed)) /
@@ -1280,9 +1272,6 @@ private:
     df::Message message = std::get<df::Message>(std::move(pulled));
     const df::MediaRow* const row = message.media();
     const std::int64_t pts = row ? row->pts : -1;
-    if (row && row->lost > 0U) {
-      lost_units_.fetch_add(row->lost, std::memory_order_relaxed);
-    }
     const df::Stamp& at = message.stamp();
     taken.published_ns = at.source_time.clock == df::ClockId::Monotonic && at.source_time.ns > 0
                              ? at.source_time.ns
@@ -1351,7 +1340,6 @@ private:
     std::uint32_t chain = 0; ///< the component's camera it takes, or DataflowCameraRun::kMerged
   };
   std::vector<CameraOutput> camera_of_;
-  std::atomic<std::uint64_t> lost_units_{0};
   /// Per component, per camera: what its source said of its end (dataflow_camera_on_event).
   std::vector<std::vector<std::shared_ptr<DataflowCameraEnd>>> camera_ends_;
   /// Per component: the end a merged Output answers when the merge has several inputs (cameras,
