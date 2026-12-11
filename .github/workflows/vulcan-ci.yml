@@ -116,12 +116,18 @@ jobs:
 
       # Compares the branch with its merge base on the protected branch it
       # came from, so other people's merges never make a branch fail here.
-      # See the script for the I18n-Unchanged commit-message line.
+      # See the script for the I18n-Unchanged commit-message line. The branch
+      # condition lives in the script: this job must have no step or job conditions
+      # (tests/tools/test_vulcan_ci_docs_only.py).
       - name: Check translations follow English changes
-        if: ${{ github.event_name == 'push' && github.ref_type == 'branch' && github.ref_name != 'develop' && github.ref_name != 'main' }}
         shell: bash
         run: |
           set -euo pipefail
+          if [[ "${GITHUB_EVENT_NAME}" != "push" || "${GITHUB_REF_TYPE}" != "branch" \
+                || "${GITHUB_REF_NAME}" == "develop" || "${GITHUB_REF_NAME}" == "main" ]]; then
+            echo "Not a feature-branch push; translation drift is reported on develop instead."
+            exit 0
+          fi
           mapfile -t bases < <(git for-each-ref --format='%(refname)' \
               refs/remotes/origin/develop refs/remotes/origin/main 'refs/remotes/origin/release*' \
             | grep -vxF "refs/remotes/origin/${GITHUB_REF_NAME}")
