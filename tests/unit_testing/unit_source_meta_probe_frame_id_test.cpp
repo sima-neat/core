@@ -2,6 +2,7 @@
 #define SIMA_NEAT_INTERNAL 1
 #endif
 
+#include "gst/GstInit.h"
 #include "gst/GstLatestByStreamMux.h"
 #include "pipeline/GraphOptions.h"
 #include "pipeline/graph/internal/GraphTestHooks.h"
@@ -74,25 +75,20 @@ FrameIds read_ids(GstBuffer* buffer) {
 
 // The stream mux of a fused realtime ingress: every decoded frame passes it before the first
 // probed stage.
-BufferPtr run_stream_mux(GstElement* pipeline, BufferPtr frame) {
-  GstElement* src = gst_bin_get_by_name(GST_BIN(pipeline), "src");
-  GstElement* sink = gst_bin_get_by_name(GST_BIN(pipeline), "sink");
-  require(src && sink, "stream mux pipeline has no appsrc or appsink");
+BufferPtr run_stream_mux(GstElement* src, GstElement* sink, BufferPtr frame) {
   require(gst_app_src_push_buffer(GST_APP_SRC(src), frame.release()) == GST_FLOW_OK,
           "stream mux input push failed");
   GstSample* sample = gst_app_sink_try_pull_sample(GST_APP_SINK(sink), 5 * GST_SECOND);
   require(sample != nullptr, "stream mux produced no frame");
   BufferPtr out(gst_buffer_ref(gst_sample_get_buffer(sample)), gst_buffer_unref);
   gst_sample_unref(sample);
-  gst_object_unref(sink);
-  gst_object_unref(src);
   return out;
 }
 
 } // namespace
 
 RUN_TEST("unit_source_meta_probe_frame_id_test", ([] {
-           gst_init(nullptr, nullptr);
+           simaai::neat::gst_init_once();
            require(simaai::gst::tensor_buffer_register_meta(),
                    "TensorBuffer metadata registration failed");
 
@@ -158,14 +154,28 @@ RUN_TEST("unit_source_meta_probe_frame_id_test", ([] {
            // which marks the source frame ID invalid, and the stream mux then sets it from the
            // decoder's frame-id.
            require(simaai::neat::register_latest_by_stream_mux(), "stream mux registration failed");
-           GstElement* mux_pipeline = gst_parse_launch(
-               "appsrc name=src format=time caps=video/x-raw,format=GRAY8,width=2,height=2 ! "
-               "mux.sink_0 neatlatestbystreammux name=mux ! "
-               "appsink name=sink sync=false enable-last-sample=false",
-               nullptr);
-           require(mux_pipeline != nullptr &&
-                       gst_element_set_state(mux_pipeline, GST_STATE_PLAYING) !=
-                           GST_STATE_CHANGE_FAILURE,
+           GstElement* mux_pipeline = gst_pipeline_new("frame-id-stream-mux");
+           GstElement* mux_src = gst_element_factory_make("appsrc", nullptr);
+           GstElement* mux = gst_element_factory_make("neatlatestbystreammux", nullptr);
+           GstElement* mux_sink = gst_element_factory_make("appsink", nullptr);
+           require(mux_pipeline && mux_src && mux && mux_sink,
+                   "failed to create the stream mux pipeline");
+           GstCaps* caps =
+               gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING, "GRAY8", "width",
+                                   G_TYPE_INT, 2, "height", G_TYPE_INT, 2, nullptr);
+           g_object_set(mux_src, "format", GST_FORMAT_TIME, "caps", caps, nullptr);
+           gst_caps_unref(caps);
+           g_object_set(mux_sink, "sync", FALSE, "enable-last-sample", FALSE, nullptr);
+           gst_bin_add_many(GST_BIN(mux_pipeline), mux_src, mux, mux_sink, nullptr);
+           GstPad* mux_pad = gst_element_request_pad_simple(mux, "sink_0");
+           GstPad* src_pad = gst_element_get_static_pad(mux_src, "src");
+           require(mux_pad && src_pad && gst_pad_link(src_pad, mux_pad) == GST_PAD_LINK_OK &&
+                       gst_element_link(mux, mux_sink) == TRUE,
+                   "failed to link the stream mux pipeline");
+           gst_object_unref(src_pad);
+           gst_object_unref(mux_pad);
+           require(gst_element_set_state(mux_pipeline, GST_STATE_PLAYING) !=
+                       GST_STATE_CHANGE_FAILURE,
                    "stream mux pipeline did not start");
            for (int i = 0; i < kFrames; ++i) {
              BufferPtr frame = make_frame(i);
@@ -176,7 +186,7 @@ RUN_TEST("unit_source_meta_probe_frame_id_test", ([] {
              require(simaai::neat::write_sample_timing_to_gst_buffer(frame.get(), timing) &&
                          read_ids(frame.get()).sample == -1,
                      "decoder timing did not mark the source frame id invalid");
-             frame = run_stream_mux(mux_pipeline, std::move(frame));
+             frame = run_stream_mux(mux_src, mux_sink, std::move(frame));
              for (const char* stage : {"preproc", "mla"}) {
                run_probe(frame, stage);
                const FrameIds ids = read_ids(frame.get());
