@@ -48,7 +48,10 @@
 //              4:2:2 Motion JPEG camera (out_format = NV16) is misconfig.media_format, also behind
 //              a merge with such a camera; an NV16 Model goes on to the decoder behind one or two
 //              NV16 cameras, and a merge of an NV12 and an NV16 camera into it is refused, as is a
-//              pushed Input of NV12 frames beside NV16 cameras (into the NV16 Model or an Output)
+//              pushed Input of NV12 frames beside NV16 cameras (into the NV16 Model or an Output);
+//              a tap beside a Motion JPEG decoder in front of a Model stays refused (an NV12 or
+//              NV16 decoder into a Model of its format: H.264 taps only; an NV16 decoder into an
+//              NV12 Model: misconfig.media_format first, as without the tap)
 #include "graphs/Fragments.h"
 #include "model/Model.h"
 #include "nodes/common/JpegParse.h"
@@ -1211,6 +1214,64 @@ void model_rows(const std::string& archive) {
   carried("model: an NV16 camera into an NV16 YOLOv8", camera_into(nv16, mjpeg422));
   carried("model: 2 NV16 cameras into an NV16 YOLOv8 (a merge)",
           merged(2, detector(&nv16), nullptr, mjpeg422), "SimaDecode", 2U);
+  // A tap beside a Motion JPEG camera's decoder (graphs::Branch behind RtspEncodedInput) whose
+  // frames go into a Model: U1 carries H.264 taps only, whatever the Model reads; a Model that does
+  // not read the decoder's NV16 frames is misconfig.media_format first, as without the tap.
+  const auto mjpeg_tap_into = [&](const Model& model, FormatTag out_format) {
+    nodes::groups::RtspEncodedInputOptions o;
+    o.url = camera().url();
+    o.codec = RtspCodec::MJPEG;
+    o.source_fps = 30;
+    SimaDecodeOptions decode;
+    decode.type = SimaDecodeType::MJPEG;
+    decode.out_format = out_format;
+    Graph branch = graphs::Branch("encoded", {"units", "decode"});
+    Graph units("units");
+    units.add(nodes::Input("units"));
+    units.add(nodes::Output("units_out"));
+    Graph decoded_frames("decode");
+    decoded_frames.add(nodes::Input("decode"));
+    decoded_frames.add(nodes::SimaDecode(decode));
+    decoded_frames.add(model.preprocess());
+    decoded_frames.add(model.inference());
+    decoded_frames.add(model.postprocess());
+    decoded_frames.add(nodes::Output("detections"));
+    Graph g;
+    g.connect(nodes::groups::RtspEncodedInput(o), branch);
+    g.connect(branch, units);
+    g.connect(branch, decoded_frames);
+    return g;
+  };
+  for (const auto& [row, graph] :
+       {std::pair<const char*, std::function<Graph()>>{
+            "model: a tap beside an NV16 Motion JPEG decoder into an NV16 YOLOv8",
+            [&] { return mjpeg_tap_into(nv16, FormatTag::NV16); }},
+        {"model: a tap beside an NV12 Motion JPEG decoder into an NV12 YOLOv8",
+         [&] { return mjpeg_tap_into(nv12, FormatTag::NV12); }}}) {
+    refused(row, graph(), error_codes::kPipelineShape,
+            "node RTSPInput '" + camera().redacted() + "'",
+            "it hands the camera's Motion JPEG units to Outputs beside the decoder, and a tap "
+            "beside the decoder on this backend carries H.264 access units only");
+  }
+  {
+    const std::string row = "model: a tap beside an NV16 Motion JPEG decoder into an NV12 YOLOv8";
+    const std::size_t connections = camera().connections();
+    std::string text;
+    std::string code;
+    try {
+      (void)mjpeg_tap_into(nv12, FormatTag::NV16).build(RunOptions{});
+    } catch (const NeatError& e) {
+      text = e.what();
+      code = e.report().error_code;
+    }
+    require(code == error_codes::kMediaFormat, row + ": code " + code + ": " + text);
+    require_contains(text,
+                     "\nExpected format: NV12 (the Model's input format)\nReceived format: NV16 "
+                     "(out_format = NV16)",
+                     row);
+    require(camera().connections() == connections, row + ": connected to the camera");
+    std::cout << "[OK] " << row << "\n";
+  }
   // A pushed Input beside NV16 cameras stays refused: its frames are copied into an NV12 layout.
   for (const auto& [row, graph] :
        {std::pair<const char*, std::function<Graph()>>{
