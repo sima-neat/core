@@ -31,6 +31,10 @@
 //                    caps_string (as on every Dataflow Run).
 //   capacity         another top_k: another wire size, the same bytes on both backends.
 //   owned            OutputMemory::Owned: the same tensor over a CPU copy.
+//   one_result       one wire per frame pushed, of zero boxes (a generated frame) as of n (a real
+//                    image), and none more: the wire serializer's
+//                    OperatorSpec::one_result_per_input, which a merge in front of the route counts
+//                    its caps by.
 //   held             a pulled wire kept while the Run produces more frames than it has output
 //                    buffers, and after the Run is closed, does not change.
 //   refused          with an Input that declares the frame's size, a frame of another size is
@@ -495,6 +499,33 @@ void owned(const Model& model, const std::vector<TensorList>& inputs) {
           "owned: the copy outlives its Run");
 }
 
+// Core's wire serializer (BoxDecodeWireOp) declares one result per input
+// (OperatorSpec::one_result_per_input), the promise a merge in front of it counts its caps by: each
+// frame pushed gives exactly one wire, one of zero boxes as well as one of n, and nothing more.
+void one_result(const Model& model, const std::vector<TensorList>& inputs, std::size_t real) {
+  Graph g = route_graph(model);
+  Run run = g.build(inputs[0], on());
+  std::size_t empty = 0;
+  std::size_t boxes = 0;
+  for (std::size_t i = 0; i < inputs.size(); ++i) {
+    require(run.push(inputs[i]), "one result: push " + std::to_string(i));
+    Result<TensorList> out = run.pull(std::chrono::milliseconds(30000));
+    require(static_cast<bool>(out) && out->size() == 1U,
+            "one result: one wire for frame " + std::to_string(i));
+    const std::int32_t count = wire_count(out->front().copy_dense_bytes_tight());
+    (count == 0 ? empty : boxes) += 1U;
+  }
+  Result<TensorList> extra = run.pull(std::chrono::milliseconds(500));
+  require(!static_cast<bool>(extra), "one result: no wire beyond one per frame");
+  std::cout << "[one result] " << inputs.size() << " frames, " << inputs.size()
+            << " wires: " << empty << " of zero boxes, " << boxes << " with boxes\n";
+  require(empty > 0U, "one result: no frame gave a wire of zero boxes");
+  if (real > 0U) {
+    require(boxes > 0U, "one result: no real image gave a wire with boxes");
+  }
+  run.close();
+}
+
 void held(const Model& model, const std::vector<TensorList>& inputs) {
   constexpr int kMore = 24; // more frames than a Run has output buffers
   Graph g = route_graph(model);
@@ -689,6 +720,7 @@ int main(int argc, char** argv) {
     }
     row("owned", [&] { owned(model, inputs); });
     row("held", [&] { held(model, inputs); });
+    row("one_result", [&] { one_result(model, inputs, real); });
     row("refused", [&] { refused(model, inputs); });
     if (!g_decode.from_file) {
       row("declined", [&] { declined(archive, model, inputs); });
