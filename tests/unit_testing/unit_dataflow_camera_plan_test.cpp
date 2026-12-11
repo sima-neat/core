@@ -2,9 +2,10 @@
 // customer's camera nodes the backend recognises, what each option becomes, and every refusal, in
 // the one not-carried form with its exact code, subject and fact. Public API only.
 //
-// Every build here fails. A refused one connects to nothing: each URL names a port this process
-// listens on, and the listener counts connections. A URL with a user and a password shows that no
-// text names them.
+// A refused build connects to nothing: each URL names a port this process listens on, and the
+// listener counts connections. A carried one goes on to the camera, which hangs up: the build
+// returns with the camera pending (reconnect on), or lost (no attempt left). A URL with a user and
+// a password shows that no text names them.
 //
 // Rows:
 //   shape      chains the backend does not carry: RTP packets to an Output,
@@ -23,8 +24,8 @@
 //   accepted   options that name GStreamer's mechanics, latency_ms = 0 and -5 (rtspsrc
 //              takes both), tcp = false and the reconnect options (the runtime's), accepted: the
 //              build goes on to the decoder, or (a build with the decoder) to the camera, which
-//              hangs up; a Queue behind the decoder of each overflow policy (DECISIONS.md 70: what
-//              happens to the decoded frames)
+//              hangs up and is pending (attempts 0: lost); a Queue behind the decoder of each
+//              overflow policy (DECISIONS.md 70: what happens to the decoded frames)
 //   merge      several cameras into one consumer (GraphLinkPolicy::RealtimeLatestByStream, the
 //              composition's own for live fan-in): the customer's default chain
 //              (RtspDecodedInput with default options, no Queue behind its decoder) carried for 2
@@ -88,6 +89,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <functional>
+#include <optional>
 #include <iostream>
 #include <limits>
 #include <string>
@@ -210,19 +212,31 @@ std::string decoder_fact() {
          "was configured without the codec package SimaCodecs 0.6.2)";
 }
 
+// What a carried row's camera is after the build, when the build has the decoder.
+enum class AfterBuild {
+  Pending, // reconnect on, attempts left: every pull times out while the camera is tried
+  Lost,    // reconnect_attempts = 0: no attempt left, GStreamer's lost camera at once
+};
+
 // A chain the backend carries: its build goes on to the camera. In a build of libsima_neat with no
-// decoder that is the decoder's refusal, last, without a connection; in one with the decoder every
+// decoder that is the decoder's refusal, last, without a connection. In one with the decoder every
 // camera of the graph is connected, once each (the cameras are opened at once), and this camera
-// hangs up: GStreamer's connection error. Every row of a run gives the same one of the two; the
-// first row tells which.
+// hangs up, a fault the build retries: every row here has reconnect on (this backend's default,
+// DECISIONS.md 100, or an interval of its own), so the build returns with the camera pending
+// (DECISIONS.md 96; develop's GStreamer with reconnect on builds with its camera offline, its
+// rtsp_reconnect_test offline start). Then each Output's pull(0) answers Timeout and the Run runs;
+// with reconnect_attempts = 0 (`after` Lost) each Output answers GStreamer's lost camera, Closed
+// io.rtsp_connection_failed "RTSP source <label>: <why>", and a linear Run stops. Every row of a
+// run gives the decoder or not; the first row tells which.
 void carried(const std::string& row, Graph g, const std::string& decoder = "SimaDecode",
-             std::size_t cameras = 1U) {
+             std::size_t cameras = 1U, AfterBuild after = AfterBuild::Pending) {
   static int decoder_built = -1;
   std::string what;
   std::string code;
+  std::optional<Run> run;
   const std::size_t before = camera().connections();
   try {
-    (void)g.build(RunOptions{});
+    run.emplace(g.build(RunOptions{}));
   } catch (const NeatError& e) {
     what = e.what();
     code = e.report().error_code;
@@ -242,11 +256,37 @@ void carried(const std::string& row, Graph g, const std::string& decoder = "Sima
                     std::string::npos,
             row + ": refused at the decoder, unconnected: " + what);
   } else {
-    require(made == cameras && code == error_codes::kRtspConnectionFailed &&
-                what.find("Neat could not connect to the RTSP source.") != std::string::npos &&
-                what.find(camera().redacted()) != std::string::npos,
+    require(run.has_value() && made == cameras,
             row + ": each camera connected once (" + std::to_string(made) + " connections for " +
-                std::to_string(cameras) + "), then GStreamer's connection error: " + what);
+                std::to_string(cameras) + "), then the build returns, its camera pending: " + what);
+    std::vector<std::string> outputs = run->output_names();
+    if (outputs.empty()) {
+      outputs.emplace_back(); // a linear Run: the unnamed pull
+    }
+    for (const std::string& name : outputs) {
+      Sample sample;
+      PullError err;
+      const PullStatus status =
+          name.empty() ? run->pull(0, sample, &err) : run->pull(name, 0, sample, &err);
+      const std::string where = row + ": Output '" + name + "': ";
+      if (after == AfterBuild::Pending) {
+        require(status == PullStatus::Timeout, where + "pull(0) of a pending camera answers " +
+                                                   std::to_string(static_cast<int>(status)) + " " +
+                                                   err.message);
+      } else {
+        require(status == PullStatus::Closed && err.code == error_codes::kRtspConnectionFailed &&
+                    !err.source.empty() &&
+                    err.message.rfind("RTSP source " + err.source + ": ", 0) == 0,
+                where + "no attempt left: Closed " + err.code + " '" + err.source + "' " +
+                    err.message);
+      }
+      for (const std::string& text : {err.message, err.source}) {
+        require(text.find(kPassword) == std::string::npos && text.find(kUser) == std::string::npos,
+                where + "a credential in: " + text);
+      }
+    }
+    require(run->running() == (after == AfterBuild::Pending || !outputs.front().empty()),
+            row + ": running() " + std::to_string(run->running()));
   }
   require(what.find(kPassword) == std::string::npos && what.find(kUser) == std::string::npos,
           row + ": a credential in: " + what);
@@ -1018,7 +1058,8 @@ void accepted() {
   RtspDecodedInputOptions report_only = options();
   report_only.reconnect_interval_sec = 1;
   report_only.reconnect_attempts = 0;
-  carried("accepted: reconnect_interval_sec = 1, reconnect_attempts = 0", decoded(report_only));
+  carried("accepted: reconnect_interval_sec = 1, reconnect_attempts = 0", decoded(report_only),
+          "SimaDecode", 1U, AfterBuild::Lost);
   RtspDecodedInputOptions mechanics = options();
   mechanics.insert_queue = false;
   mechanics.sync_mode = true;
