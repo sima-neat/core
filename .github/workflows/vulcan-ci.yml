@@ -278,11 +278,20 @@ jobs:
             printf '  %s\n' "${changed_files[@]}"
             if [[ "${#changed_files[@]}" -gt 0 ]]; then
               docs_only=true
+              # Tutorial translations and i18n catalogs/manifests are validated by
+              # the documentation-localization job. English tutorial READMEs are
+              # not listed: tests/tutorials checks them against the sources on DevKit.
               for path in "${changed_files[@]}"; do
-                if [[ "${path}" != docs/* && "${path}" != website/* ]]; then
-                  docs_only=false
-                  break
-                fi
+                case "${path}" in
+                  docs/* | website/*) ;;
+                  tutorials/i18n/*) ;;
+                  tutorials/[0-9][0-9][0-9]_*/i18n/*) ;;
+                  pcie_host/tutorials/[0-9][0-9][0-9]_*/i18n/*) ;;
+                  *)
+                    docs_only=false
+                    break
+                    ;;
+                esac
               done
             fi
           else
