@@ -1577,20 +1577,21 @@ void DataflowPendingCamera::opener() noexcept {
         fail(std::move(failure));
         return;
       }
-      bool running = false;
       {
         std::lock_guard<std::mutex> lock(mu_);
         run_ = planned; // kept for the owner to stop, also when close() came during the plan
         if (!closing_ && planned) {
+          // The Recovered first, then the state pulls read: the application finds the event
+          // before the camera's first frame, as GStreamer queues it ahead of the first buffer
+          // (RtspReconnect.cpp's boundary probe). on_event_ never takes mu_.
+          if (on_event_) {
+            on_event_(camera_event(media::RtspSource::Event::Kind::Recovered, nullptr));
+          }
           published_.store(planned.get(), std::memory_order_release);
           state_ = State::Running;
-          running = true;
         }
       }
       cv_.notify_all();
-      if (running && on_event_) {
-        on_event_(camera_event(media::RtspSource::Event::Kind::Recovered, nullptr));
-      }
       return;
     }
   } catch (...) {
