@@ -817,14 +817,14 @@ void merge_late_rows() {
     // answered camera of another codec gives nothing (its coded size and crop are its codec's);
     // none of its codec: nothing.
     m::StreamDescription h265;
-    h265.codec = m::MediaRow::Codec::H265;
+    h265.codec = simaai::dataflow::MediaRow::Codec::H265;
     h265.width = h265.coded_width = 1280;
     h265.height = h265.coded_height = 720;
     h265.level_idc = 153;
     h265.reorder_free = true;
     h265.max_unit_bytes = 692224;
     m::StreamDescription a;
-    a.codec = m::MediaRow::Codec::H264;
+    a.codec = simaai::dataflow::MediaRow::Codec::H264;
     a.coded_width = 1280;
     a.coded_height = 736;
     a.width = 1280;
@@ -842,7 +842,7 @@ void merge_late_rows() {
     runtime::DataflowCameraConfig late = camera("rtsp://127.0.0.1:1/cam");
     const std::optional<m::StreamDescription> p =
         runtime::dataflow_late_description(late, answered);
-    require(p && p->codec == m::MediaRow::Codec::H264 && p->coded_width == 1280 &&
+    require(p && p->codec == simaai::dataflow::MediaRow::Codec::H264 && p->coded_width == 1280 &&
                 p->coded_height == 736 && p->crop_top == 0 && p->width == 1280 &&
                 p->height == 720 && p->chroma_format == 1 && p->level_idc == 40 &&
                 !p->reorder_free && p->framerate_milli == 25000 && p->max_unit_bytes == 708608,
