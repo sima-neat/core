@@ -1267,15 +1267,22 @@ CapKey capkey_from_spec(const SampleSpec& spec) {
     key.height = spec.height;
     key.fps_n = spec.fps_n;
     key.fps_d = spec.fps_d;
-    key.video = spec.video;
-    // GStreamer defines omitted interlace mode and pixel aspect ratio as
-    // progressive and 1/1. Explicitly spelling those defaults is not a caps
-    // change. Color and chroma siting remain unspecified until supplied.
-    if (key.video.interlace_mode.empty())
-      key.video.interlace_mode = "progressive";
-    if (key.video.par_n == 0) {
-      key.video.par_n = 1;
-      key.video.par_d = 1;
+    if (spec.video) {
+      key.video = spec.video;
+      // GStreamer defines omitted interlace mode and pixel aspect ratio as
+      // progressive and 1/1. Explicitly spelling those defaults is not a caps
+      // change. Color and chroma siting remain unspecified until supplied.
+      if (key.video->interlace_mode.empty())
+        key.video->interlace_mode = "progressive";
+      if (key.video->par_n == 0) {
+        key.video->par_n = 1;
+        key.video->par_d = 1;
+      }
+      // A key that only spells those defaults equals one with no interpretation.
+      if (key.video->colorimetry.empty() && key.video->chroma_site.empty() &&
+          key.video->interlace_mode == "progressive" && key.video->par_n == 1 &&
+          key.video->par_d == 1)
+        key.video.reset();
     }
   } else if (spec.kind == SampleMediaKind::Tensor) {
     key.dtype = spec.dtype;
@@ -1315,22 +1322,22 @@ void read_video_interpretation(SampleSpec& spec, const GstCaps* caps) {
       throw std::invalid_argument(std::string("Invalid raw video ") + field);
     value = text;
   };
-  read("colorimetry", spec.video.colorimetry);
-  read("chroma-site", spec.video.chroma_site);
-  read("interlace-mode", spec.video.interlace_mode);
+  auto& video = spec.video ? *spec.video : spec.video.emplace();
+  read("colorimetry", video.colorimetry);
+  read("chroma-site", video.chroma_site);
+  read("interlace-mode", video.interlace_mode);
   if (gst_structure_has_field(structure, "pixel-aspect-ratio") &&
-      (!gst_structure_get_fraction(structure, "pixel-aspect-ratio", &spec.video.par_n,
-                                   &spec.video.par_d) ||
-       spec.video.par_n <= 0 || spec.video.par_d <= 0))
+      (!gst_structure_get_fraction(structure, "pixel-aspect-ratio", &video.par_n, &video.par_d) ||
+       video.par_n <= 0 || video.par_d <= 0))
     throw std::invalid_argument("Invalid raw video pixel-aspect-ratio");
 }
 void read_tensor_video_interpretation(SampleSpec& spec, const Tensor& input) {
   if (spec.kind != SampleMediaKind::RawVideo)
     return;
   GstVideoColorimetry colorimetry{};
-  if (input.semantic.image &&
+  if (input.semantic.image && !input.semantic.image->color_space.empty() &&
       gst_video_colorimetry_from_string(&colorimetry, input.semantic.image->color_space.c_str()))
-    spec.video.colorimetry = input.semantic.image->color_space;
+    spec.video.emplace().colorimetry = input.semantic.image->color_space;
   if (input.storage && input.storage->kind == StorageKind::GstSample && input.storage->holder) {
     auto* sample = static_cast<GstSample*>(input.storage->holder.get());
     if (const auto* caps = gst_sample_get_caps(sample))
@@ -1360,6 +1367,8 @@ std::string caps_string_from_spec(const SampleSpec& spec) {
       }
       oss << ",framerate=" << spec.fps_n << "/" << spec.fps_d;
     }
+    if (!spec.video)
+      return oss.str();
     const auto append = [&](const char* field, const std::string& value) {
       if (value.empty())
         return;
@@ -1373,11 +1382,11 @@ std::string caps_string_from_spec(const SampleSpec& spec) {
       g_free(escaped);
       g_value_unset(&text);
     };
-    append("colorimetry", spec.video.colorimetry);
-    append("chroma-site", spec.video.chroma_site);
-    append("interlace-mode", spec.video.interlace_mode);
-    if (spec.video.par_n > 0 && spec.video.par_d > 0)
-      oss << ",pixel-aspect-ratio=" << spec.video.par_n << '/' << spec.video.par_d;
+    append("colorimetry", spec.video->colorimetry);
+    append("chroma-site", spec.video->chroma_site);
+    append("interlace-mode", spec.video->interlace_mode);
+    if (spec.video->par_n > 0 && spec.video->par_d > 0)
+      oss << ",pixel-aspect-ratio=" << spec.video->par_n << '/' << spec.video->par_d;
     return oss.str();
   }
 
@@ -1449,11 +1458,13 @@ std::size_t CapKeyHash::operator()(const CapKey& key) const {
     seed = hash_combine(seed, std::hash<int>{}(key.height));
     seed = hash_combine(seed, std::hash<int>{}(key.fps_n));
     seed = hash_combine(seed, std::hash<int>{}(key.fps_d));
-    seed = hash_combine(seed, hash_string(key.video.colorimetry));
-    seed = hash_combine(seed, hash_string(key.video.chroma_site));
-    seed = hash_combine(seed, hash_string(key.video.interlace_mode));
-    seed = hash_combine(seed, std::hash<int>{}(key.video.par_n));
-    seed = hash_combine(seed, std::hash<int>{}(key.video.par_d));
+    if (!key.video)
+      break;
+    seed = hash_combine(seed, hash_string(key.video->colorimetry));
+    seed = hash_combine(seed, hash_string(key.video->chroma_site));
+    seed = hash_combine(seed, hash_string(key.video->interlace_mode));
+    seed = hash_combine(seed, std::hash<int>{}(key.video->par_n));
+    seed = hash_combine(seed, std::hash<int>{}(key.video->par_d));
     break;
   case SampleMediaKind::Tensor:
     seed = hash_combine(seed, std::hash<int>{}(static_cast<int>(key.dtype)));
@@ -2574,7 +2585,8 @@ GstCaps* caps_from_spec(const SampleSpec& spec) {
       }
       gst_caps_set_simple(caps, "framerate", GST_TYPE_FRACTION, spec.fps_n, spec.fps_d, nullptr);
     }
-    apply_video_interpretation(caps, spec.video);
+    if (spec.video)
+      apply_video_interpretation(caps, *spec.video);
   } else if (spec.media_type == "application/vnd.simaai.tensor") {
     const std::vector<int64_t>& tensor_shape = spec.shape;
     if (spec.format.empty() || tensor_shape.empty()) {
