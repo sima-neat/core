@@ -1376,4 +1376,6 @@ Dataflow 後端會拒絕同一條鏈中的兩個不同間隔（間隔大於零�
 
 每次 pull 的 `Sample::caps_string` 是 GStreamer 的 `h264parse` 為攝影機串流給出的 caps 文字，例如 `video/x-h264, stream-format=(string)byte-stream, alignment=(string)au, ..., profile=(string)high, level=(string)4`：攝影機 SPS 所述的尺寸、影格率、像素長寬比、色度格式、位元深度、色彩描述、設定檔與等級，在兩個後端都以相同順序、相同名稱呈現。`Sample::stream_label` 為空。
 
+`codec = RtspCodec::H265` 或 `RtspCodec::MJPEG` 的 `RtspEncodedInput` 也以相同方式連接到 `Output`，`RTSPInput` 後接 `RTPJpegDepacketize` 亦同。每次 pull 傳回一個 H.265 存取單元（`EncodedSpec::Codec::H265`，每個關鍵影格前都帶有 VPS、SPS 與 PPS）或一張 JPEG 影像（`EncodedSpec::Codec::JPEG`），兩個後端的位元組與 `Sample::caps_string` 皆相同。在 Dataflow 後端上，下文所述的解碼分支僅適用於 H.264。
+
 若要在接收存取單元的同時解碼串流，請在 `RtspEncodedInput` 後面放一個 `graphs::Branch`：一個分支接到接收存取單元的 `Output`，另一個分支經過 `SimaDecode` 接到接收解碼後影格的 `Output`。兩個 Output 來自與攝影機的同一個連線，存取單元與沒有解碼分支時相同。

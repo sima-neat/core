@@ -1368,4 +1368,6 @@ Dataflow バックエンドは、1 つのチェーン内の異なる 2 つの間
 
 各 pull の `Sample::caps_string` は、GStreamer の `h264parse` がカメラのストリームに与える caps テキストです。例: `video/x-h264, stream-format=(string)byte-stream, alignment=(string)au, ..., profile=(string)high, level=(string)4`。カメラの SPS が示すサイズ、フレームレート、ピクセルアスペクト比、クロマフォーマット、ビット深度、カラリメトリ、プロファイル、レベルが、両方のバックエンドで同じ順序、同じ名前で入ります。`Sample::stream_label` は空です。
 
+`codec = RtspCodec::H265` または `RtspCodec::MJPEG` の `RtspEncodedInput` も同じ方法で `Output` に接続でき、`RTSPInput` の後に `RTPJpegDepacketize` を置いた構成も同様です。各 pull は H.265 のアクセスユニット 1 つ（`EncodedSpec::Codec::H265`、すべてのキーフレームの前に VPS、SPS、PPS が付きます）または JPEG 画像 1 枚（`EncodedSpec::Codec::JPEG`）を返し、バイト列と `Sample::caps_string` は両方のバックエンドで同じです。Dataflow バックエンドでは、以下で説明するデコード用のブランチは H.264 でのみ使用できます。
+
 アクセスユニットを受け取りながらストリームのデコードも行うには、`RtspEncodedInput` の後ろに `graphs::Branch` を置きます。一方のブランチはアクセスユニットを受け取る `Output` へ、もう一方は `SimaDecode` を通ってデコード済みフレームを受け取る `Output` へつなぎます。両方の Output はカメラへの 1 つの接続から得られ、アクセスユニットはデコード側のブランチがない場合と同じです。
