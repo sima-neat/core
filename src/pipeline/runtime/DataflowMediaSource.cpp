@@ -1555,14 +1555,14 @@ void DataflowPendingCamera::opener() noexcept {
       }
       // A later attempt: the camera answers within kDataflowCameraAnswerBy, and an attempt that
       // connected (a camera that plays before its parameter sets come in band) has the no-media
-      // budget, kDataflowCameraOpenBudget, whatever the interval; the next interval starts when
-      // the attempt ends.
+      // budget, kDataflowCameraOpenBudget, whatever the interval. The next attempt is due an
+      // interval after this one's start, as GStreamer's (RtspReconnect.cpp: next_attempt = now +
+      // interval when it restarts its source); at once when this one took longer.
       const auto at = std::chrono::steady_clock::now();
       simaai::dataflow::Result<media::RtspSession> opened =
           try_open_dataflow_camera(camera_, at + kDataflowCameraOpenBudget, stream_, on_event_,
                                    wake_, at + kDataflowCameraAnswerBy);
-      next_at_ = std::chrono::steady_clock::now() +
-                 std::chrono::milliseconds(camera_.reconnect_interval_ms);
+      next_at_ = at + std::chrono::milliseconds(camera_.reconnect_interval_ms);
       if (const simaai::dataflow::Error* error = simaai::dataflow::failure(opened)) {
         {
           std::lock_guard<std::mutex> lock(mu_);

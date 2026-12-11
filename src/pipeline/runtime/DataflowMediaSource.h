@@ -327,10 +327,11 @@ dataflow_camera_attempt_bounds(const DataflowCameraConfig& camera,
 // A camera that did not answer at Graph::build (PLAN-K4; DECISIONS.md 96, 100): its first attempt
 // failed with a fault the runtime retries (dataflow_camera_build_next: Retry). The build returns.
 // With reconnect off (or reconnect_attempts 0) it is Exhausted at once, with no thread. Otherwise
-// one opener thread tries the camera a reconnect interval after the end of the attempt before
-// (each attempt bounded as dataflow_camera_attempt_bounds says), sleeping on an eventfd between
-// attempts, and when the camera answers plans its component (`plan`, on the opener's thread) and
-// publishes it:
+// one opener thread tries the camera a reconnect interval after the START of the attempt before
+// (the build's first one included), at once when that attempt took longer, as GStreamer's
+// RtspReconnect times its restarts (each attempt bounded as dataflow_camera_attempt_bounds says),
+// sleeping on an eventfd between attempts, and when the camera answers plans its component
+// (`plan`, on the opener's thread) and publishes it:
 //
 //   Pending --attempt fails, Retry--> Pending (the attempts left counted down)
 //      |  attempts out (or none allowed) --> Exhausted: Disconnected with the last fault, then the
