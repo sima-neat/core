@@ -32,6 +32,7 @@ _CASES = (
     *(f"connected:{name}" for name in (*_PULLS, *_NAMED_PULLS)),
     "linear:push",
     "linear:run",
+    "linear:run_close_in_handler",
     "linear:graph_run",
     "linear:graph_run_reentered",
     "linear:graph_run_other_in_handler",
@@ -51,6 +52,7 @@ def _exercise(case: str) -> None:
 
   topology, call = case.split(":")
   graph_run = call.startswith("graph_run")
+  explicit_run = call in ("run", "run_close_in_handler")
   array = np.zeros((24, 32, 3), dtype=np.uint8)
   tensor = pyneat.Tensor.from_numpy(
       array, copy=True, image_format=pyneat.PixelFormat.RGB, memory=pyneat.TensorMemory.CPU
@@ -73,7 +75,7 @@ def _exercise(case: str) -> None:
   graph = pyneat.Graph("pull_interrupt")
   if topology == "linear":
     graph.add(pyneat.nodes.input(input_options))
-    if call == "run" or graph_run:
+    if explicit_run or graph_run:
       graph.custom("identity drop-probability=1")
     graph.add(pyneat.nodes.output(pyneat.OutputOptions.every_frame(1)))
   else:
@@ -96,7 +98,7 @@ def _exercise(case: str) -> None:
     if call == "push":
       while True:
         run.push([tensor])
-    if call == "run":
+    if explicit_run:
       return run.run([tensor])
     if graph_run:
       return graph.run([tensor], options)
@@ -106,9 +108,11 @@ def _exercise(case: str) -> None:
   watchdog.daemon = True
   watchdog.start()
   expected, message = KeyboardInterrupt, ""
-  closes_run = call == "close_in_handler"
+  closes_run = call in ("close_in_handler", "run_close_in_handler")
   if closes_run:
     signal.signal(signal.SIGINT, lambda signum, frame: run.close())
+    if explicit_run:
+      expected, message = RuntimeError, "status=Closed"
     limit = 5.0  # Includes closing the Run.
   elif call == "graph_run_reentered":
     signal.signal(signal.SIGINT, lambda signum, frame: graph.run([tensor], options))
@@ -142,10 +146,10 @@ def _exercise(case: str) -> None:
   try:
     result = block()
   except expected as error:
-    assert not closes_run, "a handler that does not raise must not interrupt the call"
+    assert not closes_run or explicit_run, "closing during pull should return None"
     assert message in str(error), error
   else:
-    assert closes_run and result is None, f"{call} returned {result!r}"
+    assert closes_run and not explicit_run and result is None, f"{call} returned {result!r}"
   elapsed = time.monotonic() - sent_at[0]
   sender.join()
   assert elapsed < limit, f"{call} ended {elapsed:.3f} s after SIGINT"
