@@ -1287,11 +1287,9 @@ private:
         out.payload_tag = dataflow_encoded_tag(camera.codec);
         out.caps_string = camera.caps;
         out.tensors = std::move(tensors);
-        dataflow_device::pulled_encoded_unit(owned, message, camera.codec,
-                                             out.tensors.emplace_back());
-        Stamp stamp;
-        codec::core_stamp(message.stamp(), streams_, stamp);
-        pipeline_internal::apply_pulled_stamp(stamp, out);
+        Tensor& unit = out.tensors.emplace_back();
+        encoded_unit(camera, owned, message, unit);
+        pipeline_internal::apply_pulled_stamp(unit.stamp(), out);
         // GStreamer's units come from h264parse, which names no buffer (no GstSimaMeta): no
         // label, no segment name (InputStreamPull: fill_output_meta_from_sample).
         out.stream_label.clear();
@@ -1302,13 +1300,8 @@ private:
         out.dts_ns = -1;
         out.duration_ns = dataflow_camera_frame_duration(camera);
       } else {
-        auto envelope = std::make_shared<TensorEnvelope>();
-        codec::core_stamp(message.stamp(), streams_, envelope->stamp);
-        codec::core_media(row, envelope->media, dataflow_camera_frame_duration(camera));
         list->clear();
-        Tensor& unit = list->emplace_back();
-        dataflow_device::pulled_encoded_unit(owned, message, camera.codec, unit);
-        unit.envelope = std::move(envelope);
+        encoded_unit(camera, owned, message, list->emplace_back());
       }
       count_pulled(taken);
       return PullStatus::Ok;
@@ -1362,6 +1355,16 @@ private:
   void camera_frame(const DataflowCameraRun& camera, bool owned, const df::Message& message,
                     Tensor& out) const {
     dataflow_device::pulled_camera_frame(camera.frame, owned, message, out);
+    out.envelope = codec::pulled_envelope(message.stamp(), message.media(), streams_,
+                                          dataflow_camera_frame_duration(camera));
+  }
+
+  // An encoded unit (a chain that ends encoded, or a tap beside the decoder) as the Tensor a pull
+  // gives, in a Sample or a TensorList alike: its bytes and its envelope (the stamp and the units'
+  // media row: keyframe, pts, after_loss; Tensor::metadata()).
+  void encoded_unit(const DataflowCameraRun& camera, bool owned, const df::Message& message,
+                    Tensor& out) const {
+    dataflow_device::pulled_encoded_unit(owned, message, camera.codec, out);
     out.envelope = codec::pulled_envelope(message.stamp(), message.media(), streams_,
                                           dataflow_camera_frame_duration(camera));
   }
