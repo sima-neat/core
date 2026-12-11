@@ -1523,8 +1523,12 @@ std::optional<RuntimeSinkQueueMsg> graph_pull_msg_impl(RunCore& core,
         else
           pipe.transport.cv.wait(lock, ready);
       } else {
-        while (!pipe.transport.cv.wait_for(lock, run_internal::kWaitInterruptSlice, ready)) {
-          if (has_timeout && std::chrono::steady_clock::now() >= deadline)
+        for (;;) {
+          const auto check_at =
+              std::chrono::steady_clock::now() + run_internal::kWaitInterruptSlice;
+          const auto wake_at = has_timeout ? std::min(deadline, check_at) : check_at;
+          if (pipe.transport.cv.wait_until(lock, wake_at, ready) ||
+              (has_timeout && std::chrono::steady_clock::now() >= deadline))
             break;
           run_internal::check_wait_interrupt(lock);
         }
