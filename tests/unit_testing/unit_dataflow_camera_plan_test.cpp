@@ -493,7 +493,7 @@ Graph mixed_codecs(Graph into) {
 void merge_rows() {
   constexpr const char* kSubjectByLabel = "";
   carried("merge: an H.264 and an H.265 camera into one Output", mixed_codecs(detector()),
-          "SimaDecode", 2U);
+          "SimaDecode", 2U, AfterBuild::Failed);
   {
     // The cameras of one merge give frames of one format: an NV12 and an NV16 camera are refused
     // before anything connects.
