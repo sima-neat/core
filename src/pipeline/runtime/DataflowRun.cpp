@@ -282,13 +282,29 @@ public:
           streams.push_back(streams_.intern(chain.stream_name));
         }
       }
+      // The public Inputs of a camera graph join a merge (C-M3): a port each, bound below to
+      // its component's Session (DataflowInputPort::bind_borrowed). cameras_ is declared before
+      // ports_, so the ports are destroyed first; Run::stop stops the components after them.
+      const DataflowPortContext context{
+          core_,    config_,  stream_options_,
+          streams_, stopped_, config_.inputs.size() > 1U ? &run_seq_ : nullptr};
+      for (std::size_t i = 0; i < config_.inputs.size(); ++i) {
+        ports_.push_back(std::make_unique<DataflowInputPort>(context, i));
+      }
       cameras_ = start_dataflow_cameras(config_, streams, std::move(on_events));
       camera_of_.assign(config_.outputs.size(), {});
       for (std::size_t k = 0; k < cameras_.size(); ++k) {
         for (const DataflowCameraRun::Fetched& f : cameras_[k]->fetches) {
           camera_of_[f.output] = {k, f.fetch, f.routed, f.camera};
         }
+        if (const auto& merged = config_.cameras[k]->merge) {
+          for (std::size_t j = 0; j < merged->pushed_inputs.size(); ++j) {
+            ports_[merged->pushed_inputs[j]]->bind_borrowed(
+                *cameras_[k]->session, cameras_[k]->pushed_feeds[j], cameras_[k]->frame);
+          }
+        }
       }
+      default_input_ = ports_.size() == 1U ? ports_.front().get() : nullptr;
       output_ended_ = std::make_unique<std::atomic<bool>[]>(config_.outputs.size());
       // The unnamed pull reaches the only Output; with several there is no default, as on
       // GStreamer's graph path.
@@ -321,7 +337,9 @@ public:
   // every other input binds at its own first push.
   void bind_at_build(std::span<const Tensor> seed) {
     for (const auto& port : ports_) {
-      port->bind_at_build(seed);
+      if (!port->borrowed()) {
+        port->bind_at_build(seed);
+      }
     }
   }
 
@@ -1109,6 +1127,9 @@ private:
       return;
     }
     for (const auto& port : ports_) {
+      if (port->borrowed()) {
+        continue; // its Feed's rows are in its camera component's report, below
+      }
       const DataflowInputConfig& input = port->config();
       std::string head = "[NEAT] Run::stop: input " + dataflow_names_text(input.names);
       const std::string text = port->report_text();
@@ -1333,19 +1354,23 @@ private:
   std::atomic<std::uint64_t> lost_units_{0};
   /// Per component, per camera: what its source said of its end (dataflow_camera_on_event).
   std::vector<std::vector<std::shared_ptr<DataflowCameraEnd>>> camera_ends_;
-  /// Per component: the end a merged Output answers when the merge has several cameras.
+  /// Per component: the end a merged Output answers when the merge has several inputs (cameras,
+  /// or cameras and pushed Inputs).
   std::vector<std::shared_ptr<DataflowCameraEnd>> merge_ends_;
   /// What an Output's end answer reads (dataflow_camera_end), as GStreamer's close detail
   /// (CORE-STEP.md section 2): an Output of one camera, its camera's end (a lost camera Closed with
-  /// io.rtsp_connection_failed and its label); an Output behind a merge of several cameras, which
-  /// ends once every camera has ended, the end of the stream (Closed, io.source_ended), no one
-  /// camera's: "a pipeline-level EOS belongs to all producers".
+  /// io.rtsp_connection_failed and its label); an Output behind a merge of several inputs, which
+  /// ends once every input has ended (a camera's end, a pushed Input's close_input), the end of
+  /// the stream (Closed, io.source_ended), no one camera's: "a pipeline-level EOS belongs to all
+  /// producers".
   DataflowCameraEnd& end_of(const CameraOutput& output) const {
     const auto& ends = camera_ends_[output.camera];
     if (output.chain != DataflowCameraRun::kMerged) {
       return *ends[output.chain];
     }
-    return ends.size() == 1U ? *ends.front() : *merge_ends_[output.camera];
+    return ends.size() == 1U && cameras_[output.camera]->pushed_feeds.empty()
+               ? *ends.front()
+               : *merge_ends_[output.camera];
   }
   std::unique_ptr<std::atomic<bool>[]> output_ended_; ///< per Output: it answered its end
 #endif

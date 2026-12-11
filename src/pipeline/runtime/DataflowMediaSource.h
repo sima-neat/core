@@ -35,6 +35,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace simaai::neat {
@@ -149,6 +150,12 @@ struct DataflowCameraMergeConfig {
   GraphOptions graph_options;
   std::vector<std::size_t> frame_outputs; ///< Outputs of the merged frames
   std::vector<std::size_t> route_outputs; ///< Outputs behind the Model's last stage
+  /// Public Inputs joined into the merge (C-M3), indexes into DataflowRunConfig::inputs: the
+  /// merge's inputs after the cameras', in order, none counted against the caps. Each declares
+  /// NV12 frames of one size (`pushed_sizes`: width, height), the cameras' size; its stream id is
+  /// its DataflowInputConfig::default_stream.
+  std::vector<std::size_t> pushed_inputs;
+  std::vector<std::pair<std::uint32_t, std::uint32_t>> pushed_sizes;
 };
 struct DataflowCameraComponentConfig {
   std::vector<DataflowCameraConfig> chains;

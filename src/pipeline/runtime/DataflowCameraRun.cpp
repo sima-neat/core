@@ -285,6 +285,25 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
     }
   }
   run->frame.nv16 = first.yuv422;
+  // A pushed Input of the merge declares the frames it pushes: the cameras' size.
+  if (planned.merge) {
+    for (std::size_t j = 0; j < planned.merge->pushed_inputs.size(); ++j) {
+      const auto [w, h] = planned.merge->pushed_sizes[j];
+      if (w != run->frame.width || h != run->frame.height) {
+        const std::string input =
+            "Input " + dataflow_names_text(config.inputs[planned.merge->pushed_inputs[j]].names);
+        pipeline_internal::throw_dataflow_not_carried(
+            where, {error_codes::kOptionOutOfRange,
+                    "the merge of " + std::to_string(n) +
+                        (n == 1U ? " camera and " : " cameras and ") + input,
+                    input + " declares " + std::to_string(w) + "x" + std::to_string(h) +
+                        " frames and node " + first.decoder_text + " gives " +
+                        std::to_string(descriptions[0].width) + "x" +
+                        std::to_string(descriptions[0].height) +
+                        ", and the inputs of one merge give frames of one size on this backend"});
+      }
+    }
+  }
   run->framerate_milli = first.stated_fps > 0 ? static_cast<std::uint32_t>(first.stated_fps) * 1000U
                                               : descriptions[0].framerate_milli;
   run->binding.spec = frames.frames;
@@ -357,18 +376,32 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
   df::LinkPolicy head_link = kRouteLink;
   std::vector<std::size_t> route_outputs = merged ? merged->route_outputs : first.route_outputs;
   if (merged) {
+    // The pushed Inputs (C-M3) are the merge's inputs after the cameras', none counted against
+    // the caps: GStreamer's merge gates only the decoders' frames.
+    const std::size_t pushed = merged->pushed_inputs.size();
+    std::uint64_t uncounted = 0;
+    for (std::size_t j = 0; j < pushed; ++j) {
+      uncounted |= std::uint64_t{1} << (n + j);
+    }
     const auto merge = net.add<df::LatestMerge>(
         "merge", frames.frames,
-        df::LatestMerge::Options{.inputs = static_cast<std::uint32_t>(n),
+        df::LatestMerge::Options{.inputs = static_cast<std::uint32_t>(n + pushed),
                                  .max_inflight_per_stream = merged->max_inflight_per_stream,
                                  .max_inflight_total = merged->max_inflight_total,
-                                 .uncounted = 0});
+                                 .uncounted = uncounted});
     run->merge = merge.index;
-    // Each camera's one waiting frame (LATEST_MERGE.md 1): a newer one replaces it.
+    // Each input's one waiting frame (LATEST_MERGE.md 1): a newer one replaces it.
+    constexpr df::LinkPolicy kWaiting{
+        .depth = 1, .overflow = df::Overflow::DropOldest, .stale_after = {}};
     for (std::size_t k = 0; k < n; ++k) {
-      require(net.connect(decoder_ops[k].out(), merge.in(static_cast<std::uint32_t>(k)),
-                          df::LinkPolicy{
-                              .depth = 1, .overflow = df::Overflow::DropOldest, .stale_after = {}}),
+      require(net.connect(decoder_ops[k].out(), merge.in(static_cast<std::uint32_t>(k)), kWaiting),
+              where);
+    }
+    for (std::size_t j = 0; j < pushed; ++j) {
+      const auto feed =
+          net.add<df::Feed>("input" + std::to_string(j), frames.frames, df::Feed::Options{});
+      run->pushed_feeds.push_back(feed.index);
+      require(net.connect(feed.out(), merge.in(static_cast<std::uint32_t>(n + j)), kWaiting),
               where);
     }
     for (const std::size_t output : merged->frame_outputs) {

@@ -55,6 +55,9 @@ struct DataflowCameraRun {
   std::uint32_t source = 0;      ///< the first camera's RtspSource operator index (its report row)
   std::uint32_t decoder = 0;     ///< the first camera's DecodeOp operator index
   std::uint32_t merge = kMerged; ///< the LatestMerge's operator index; kMerged: none
+  /// The Feed operator of each pushed Input of the merge (DataflowCameraMergeConfig::
+  /// pushed_inputs order), into which that Input's port pushes (DataflowInputPort::bind_borrowed).
+  std::vector<std::uint32_t> pushed_feeds;
   /// What a pulled message is: the model route's output (`binding.pulled`), or the decoder's frame.
   DataflowInputBinding binding;
   DataflowDecodedFrame frame; ///< the decoder's frame layout
@@ -119,12 +122,14 @@ dataflow_stream_description(const pipeline_internal::df::media::RtspSession::Des
 //   one camera:  its DecodeOp -> [the route] -> its Outputs
 //   a merge:     every DecodeOp -> depth 1 DropOldest -> LatestMerge (the component's caps)
 //                  -> [the route] -> its Outputs
+//                and each pushed Input of it (C-M3): a Feed of the merge's frame spec -> depth 1
+//                  DropOldest -> the merge's next input, not counted against the caps
 // `sessions` are the cameras' opened RTSP sessions, which the Net's sources take; a camera whose
 // units are pushed has none. Throws the build's NeatError: what the stream is that the backend
 // does not carry (a frame size the options state that is not the camera's, a stream the decoder
-// refuses, merged cameras of different frame sizes, a model route not carried for the decoders'
-// frames), and the runtime's errors of the compile, the instantiation and the start
-// (DataflowErrorMap.h).
+// refuses, merged cameras of different frame sizes, a pushed Input of the merge that declares
+// another size, a model route not carried for the decoders' frames), and the runtime's errors of
+// the compile, the instantiation and the start (DataflowErrorMap.h).
 std::unique_ptr<DataflowCameraRun> plan_camera_component(
     const DataflowRunConfig& config, std::size_t component,
     std::span<const DataflowStreamDescription> descriptions,

@@ -210,8 +210,10 @@ public:
   /// input of one Feed that feeds several Outputs: those drops are the Outputs', counted by
   /// the push.
   bool counts_frames_dropped() const noexcept {
-    return !lossy_block_ && (frames_paired_.load(std::memory_order_relaxed) ||
-                             (run_.config.link_policy == OverflowPolicy::KeepLatest && !fan_out()));
+    // A borrowed binding's drops are its component's (DataflowRun::input_stats reads them there).
+    return borrowed_ || (!lossy_block_ &&
+                         (frames_paired_.load(std::memory_order_relaxed) ||
+                          (run_.config.link_policy == OverflowPolicy::KeepLatest && !fan_out())));
   }
   /// A device input: InputOptions::memory_policy resolved to Ev74 or Dms0, so its port's
   /// slots are DMA-BUFs. Its pushes and pulls run in DataflowDeviceMemory.cpp.
@@ -235,6 +237,21 @@ public:
     return frames_paired_.load(std::memory_order_relaxed)
                ? static_cast<std::uint64_t>(stamp.frame_id)
                : stamp.seq;
+  }
+
+  // A pushed Input of a camera merge (C-M3): binds, at the build, to the camera component's
+  // running Session `session` and its Feed `feed_op` (DataflowCameraRun::pushed_feeds), whose port
+  // is the merge's frame spec, `frame` its layout; the binding is the Input's declaration (NV12 of
+  // the frame's size). The port then has no Session and no Fetch of its own: its pushes go
+  // through the funnel into that Feed, close_feed closes that Feed alone (which ends that input of
+  // the merge only), and stop and report are the component's (stop and report answer nothing
+  // here). `session` and `frame` must outlive the port: the Run destroys its ports before its
+  // cameras (DataflowRun.cpp). A push after Run::stop reaches the stopped Session, which answers
+  // as a stopped Run's own Session does. Throws NeatError when the declaration binds nothing.
+  void bind_borrowed(pipeline_internal::df::Session& session, std::uint32_t feed_op,
+                     const DataflowDecodedFrame& frame);
+  bool borrowed() const noexcept {
+    return borrowed_;
   }
 
   // Binds now when `seed` (one tensor: a leaf; several: a record), the declaration or, in front of
@@ -362,6 +379,8 @@ public:
   struct Bound {
     Bound(DataflowInputBinding b, df::Session s, std::uint32_t feed_op,
           const std::vector<std::uint32_t>& fetch_ops);
+    // A pushed Input of a camera merge (bind_borrowed): the camera component's Session, borrowed.
+    Bound(DataflowInputBinding b, df::Session& borrowed, std::uint32_t feed_op);
     ~Bound();
     DataflowInputBinding binding;
     // The Run's stream options with the capacity the binding gives a leaf whose Input declares no
@@ -371,7 +390,11 @@ public:
     // counts only where DataflowInputConfig::seed_is_capacity says GStreamer's does; elsewhere
     // the Run's options (InputOptions::max_* alone bound the push). Fixed at bind.
     InputStreamOptions capacity;
-    df::Session session;
+    std::optional<df::Session> own; ///< the input's own Session; empty when it is borrowed
+    /// The Session pushes go to: `own`, or a camera component's (bind_borrowed), which the Run
+    /// keeps alive and stops itself after its ports (DataflowRun.cpp: its cameras outlive its
+    /// ports, and Run::stop stops the components after the ports).
+    df::Session& session;
     df::FeedRef feed;
     std::vector<df::FetchRef> fetches;
     // A model of several inputs whose pushed tensors each go to their kernel in a buffer of
@@ -432,6 +455,10 @@ public:
     /// carries the CPU's address of the tensor's bytes, from this cache of the tensors pushed so
     /// far (DataflowDeviceMemory.h). Null on every other route. Fixed at bind.
     std::shared_ptr<dataflow_device::MappedWraps> mapped_wraps;
+    /// A pushed Input of a camera merge: each frame is copied in the decoders' layout of the
+    /// merge's frame spec, with its geometry and media rows (copy_into_frame). Null otherwise.
+    /// Fixed at bind.
+    const DataflowDecodedFrame* frame = nullptr;
     /// What Plan::compile decided: the operators' names in the Session's report. Cold, last.
     df::PlanReport plan;
   };
@@ -452,6 +479,13 @@ private:
                : std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
   }
   Bound* wait_bound_slow(df::Deadline deadline);
+  // A pushed Input of a camera merge: `tensor` (NV12 of the frame's size, checked) into `loan` at
+  // the decoders' layout `frame`, with the geometry row a decoder writes (the identity of the
+  // visible frame) and an empty media row; the extent of the merge's frame. Out of line.
+  [[gnu::noinline]] static df::Extent copy_into_frame(const DataflowDecodedFrame& frame,
+                                                      const DataflowInputBinding& binding,
+                                                      const Tensor& tensor, df::WriteLoan& loan,
+                                                      const char* where);
   Bound* bind_first(std::span<const Tensor> item, const char* where);
   // `where` names the call (Graph::build, `at_build`, or the first push) in the errors of the
   // input's Plan and Session, and of a binding the route's model does not take.
@@ -494,6 +528,8 @@ private:
   /// The bound input numbers its frames itself (Bound::pairs); set at bind, read by pulls.
   std::atomic<bool> frames_paired_{false};
   const bool device_; ///< InputOptions::memory_policy resolved to Ev74 or Dms0
+  /// Bound to a camera component's Session (bind_borrowed), at the build, before any push or read.
+  bool borrowed_ = false;
   /// A model route: the publish instants of the items it takes, and the depth of the Feed's link
   /// in front of its first operator.
   std::unique_ptr<DataflowPublishTimes> publish_times_;
@@ -711,6 +747,8 @@ inline DataflowPushOutcome DataflowInputPort::publish(Bound& b, const DataflowPu
     }
   } else if (allocation) {
     extent = dataflow_codec::extent_of(first.shape); // the slot is published as it is
+  } else if (b.frame) [[unlikely]] {
+    extent = copy_into_frame(*b.frame, b.binding, first, loan, where);
   } else {
     extent = dataflow_codec::copy_into(b.binding, first, loan.bytes(), where);
   }

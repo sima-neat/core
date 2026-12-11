@@ -43,6 +43,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <limits>
 #include <stdexcept>
 #include <utility>
@@ -204,12 +205,17 @@ DataflowNet compile_dataflow_net(const DataflowRunConfig& config, std::size_t in
 
 DataflowInputPort::Bound::Bound(DataflowInputBinding b, df::Session s, std::uint32_t feed_op,
                                 const std::vector<std::uint32_t>& fetch_ops)
-    : binding(std::move(b)), session(std::move(s)), feed(df::OperatorRef<df::Feed>{feed_op}) {
+    : binding(std::move(b)), own(std::move(s)), session(*own),
+      feed(df::OperatorRef<df::Feed>{feed_op}) {
   fetches.reserve(fetch_ops.size());
   for (const std::uint32_t op : fetch_ops) {
     fetches.emplace_back(df::OperatorRef<df::Fetch>{op});
   }
 }
+
+DataflowInputPort::Bound::Bound(DataflowInputBinding b, df::Session& borrowed,
+                                std::uint32_t feed_op)
+    : binding(std::move(b)), session(borrowed), feed(df::OperatorRef<df::Feed>{feed_op}) {}
 
 DataflowInputPort::Bound::~Bound() = default;
 
@@ -421,6 +427,66 @@ DataflowInputPort::Bound* DataflowInputPort::bind_locked(DataflowInputBinding bi
   return bound_storage_.get();
 }
 
+void DataflowInputPort::bind_borrowed(df::Session& session, std::uint32_t feed_op,
+                                      const DataflowDecodedFrame& frame) {
+  std::string why;
+  std::optional<DataflowInputBinding> binding = bind_dataflow_input(
+      config_.input, nullptr, &why, {run_.config.where.c_str(), error_codes::kInputShape});
+  if (!binding) {
+    // The build checked the declaration (DataflowGraphCompiler.cpp, plan_cameras).
+    pipeline_internal::throw_dataflow_not_carried(
+        run_.config.where,
+        {error_codes::kInputShape, "Input " + dataflow_names_text(config_.names) + " as declared",
+         why.empty() ? std::string("it binds no spec") : why});
+  }
+  auto b = std::make_unique<Bound>(std::move(*binding), session, feed_op);
+  b->capacity = run_.stream_options;
+  b->frame = &frame; // copied, never wrapped: the slot is in the decoders' layout
+  std::lock_guard<std::mutex> lock(mu_);
+  borrowed_ = true;
+  bound_storage_ = std::move(b);
+  bound_.store(bound_storage_.get(), std::memory_order_release);
+  cv_.notify_all();
+}
+
+df::Extent DataflowInputPort::copy_into_frame(const DataflowDecodedFrame& frame,
+                                              const DataflowInputBinding& binding,
+                                              const Tensor& tensor, df::WriteLoan& loan,
+                                              const char* where) {
+  std::uint8_t* const dst = reinterpret_cast<std::uint8_t*>(loan.bytes().data());
+  const auto copy_rows = [&](std::size_t plane, const std::uint8_t* src, std::int64_t src_stride,
+                             std::int64_t rows, std::int64_t row_bytes) {
+    std::uint8_t* const out = dst + (plane == 0U ? frame.y_offset : frame.uv_offset);
+    for (std::int64_t r = 0; r < rows; ++r) {
+      std::memcpy(out + r * frame.pitch, src + r * src_stride, static_cast<std::size_t>(row_bytes));
+    }
+  };
+  std::int64_t h = 0;
+  std::int64_t w = 0;
+  if (!dataflow_codec::copy_cpu_planes(binding, tensor, copy_rows, h, w)) {
+    auto mapped = tensor.map_nv12_read();
+    if (!mapped) {
+      dataflow_codec::throw_input_shape(std::string(where) +
+                                        ": the NV12 tensor could not be mapped");
+    }
+    const Nv12View& v = mapped->view;
+    copy_rows(0, v.y, v.y_stride, v.height, v.width);
+    copy_rows(1, v.uv, v.uv_stride, v.height / 2, v.width);
+  }
+  // What a decoder's frame carries: the identity geometry of the visible frame, and a media row
+  // (nothing known of a pushed frame's stream time).
+  const df::Geometry g =
+      df::identity(static_cast<std::int32_t>(frame.width), static_cast<std::int32_t>(frame.height));
+  loan.geometry().write({.rows = {&g, 1}});
+  if (df::MediaRow* const row = loan.media()) {
+    *row = df::MediaRow{};
+  }
+  df::Extent extent;
+  extent.rank = 1;
+  extent.dims[0] = static_cast<std::int64_t>(frame.bytes);
+  return extent;
+}
+
 DataflowInputPort::Bound* DataflowInputPort::wait_bound_slow(df::Deadline deadline) {
   std::unique_lock<std::mutex> lock(mu_);
   const auto ready = [&] {
@@ -469,7 +535,7 @@ void DataflowInputPort::wake() {
 
 df::Status DataflowInputPort::stop(df::Deadline deadline) {
   Bound* b = bound();
-  return b ? b->session.stop(deadline) : df::Status{};
+  return b && !borrowed_ ? b->session.stop(deadline) : df::Status{};
 }
 
 std::optional<std::uint64_t>
@@ -513,7 +579,7 @@ DataflowInputPort::paired_frames_dropped(const df::SessionReport& report) const 
 
 std::optional<df::SessionReport> DataflowInputPort::report() const {
   Bound* b = bound();
-  return b ? std::optional<df::SessionReport>(b->session.report()) : std::nullopt;
+  return b && !borrowed_ ? std::optional<df::SessionReport>(b->session.report()) : std::nullopt;
 }
 
 bool DataflowInputPort::drops_frames_at_slot() const noexcept {
@@ -523,7 +589,7 @@ bool DataflowInputPort::drops_frames_at_slot() const noexcept {
 
 std::string DataflowInputPort::report_text() const {
   std::string text;
-  if (Bound* b = bound()) {
+  if (Bound* b = bound(); b && !borrowed_) {
     b->session.report().to_text(text, &b->plan);
   }
   return text;
@@ -551,6 +617,13 @@ Tensor DataflowInputPort::alloc(const std::string& at) {
   if (!b || run_.stopped.load(std::memory_order_acquire) || closed()) {
     // A declared shape binds at build, so no binding means a closed input or a stopped Run.
     throw closed_error();
+  }
+  if (b->frame) {
+    // A pushed Input of a camera merge: the slot is a decoder's frame, in its layout.
+    pipeline_internal::throw_dataflow_not_carried(
+        at, {error_codes::kInputShape, "Input " + dataflow_names_text(config_.names),
+             "it joins a merge of cameras, whose frames are written in the decoder's layout, "
+             "and it lends no slot for a frame"});
   }
   if (!b->joined.empty()) {
     // A Feed per tensor of the frame: there is no one slot a frame is written into.

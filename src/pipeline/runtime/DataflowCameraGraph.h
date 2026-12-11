@@ -63,6 +63,11 @@ struct CameraMerge {
   int max_inflight_per_stream = -1;  ///< the edges' GraphLinkOptions, resolved as GStreamer does
   int max_inflight_total = -1;
   std::vector<bool> counts; ///< per input: counts against the caps (false: a pushed Input)
+  /// Public Inputs joined into it (C-M3): indexes into the qualification's inputs, the merge's
+  /// inputs after its cameras', in the order of their edges, and each one's stream id (its edge's,
+  /// else GStreamer's "stream<i>" by its place among every edge into the merge).
+  std::vector<std::size_t> pushed;
+  std::vector<std::string> pushed_streams;
 };
 
 struct CameraComponent {

@@ -30,6 +30,11 @@
 //              anything connects: an NV12 and an NV16 camera, 65 cameras, different per-stream
 //              caps, one stream id twice, a Queue other than KeepLatest behind a merged decoder, an
 //              encoded chain into a merge
+//   pushed     (C-M3) an application's Input joined into the cameras' merge by a plain connect():
+//              carried with its NV12 frames declared, after or between the cameras; refused before
+//              anything connects without a declared NV12 size, with bounds, as BGR, beside the
+//              merge, into Inputs alone, with a camera's stream id, and into a merge of NV16
+//              cameras in front of a Model
 //   decoder    a build of libsima_neat with no video decoder on Dataflow refuses the camera's
 //              decoder, last, after everything else was checked
 //   model      (--model-package, SIMA_TEST_PREPROC_MODEL_PACKAGE or SIMA_YOLO_TAR: a YOLOv8
@@ -478,6 +483,116 @@ void merge_rows() {
   }
 }
 
+// An application's frames as the Input of a merge declares them (C-M3): NV12 1280x720.
+InputOptions nv12_frames(int width = 1280, int height = 720) {
+  InputOptions in;
+  in.payload_type = PayloadType::Image;
+  in.format = FormatTag::NV12;
+  in.width = width;
+  in.height = height;
+  return in;
+}
+
+// `cameras` chains (`chain`, by default the default one) and an Input "app" (`in`) joined into
+// `into` by plain connect() calls, the Input's edge in the place `at` among them, or with `link` on
+// every edge when one is given. A plain connect() of the Input is promoted only behind an edge that
+// is realtime already (two cameras before it): GraphComposition.cpp, Graph::connect.
+Graph merged_with_input(std::size_t cameras, Graph into, const InputOptions& in,
+                        std::size_t at = static_cast<std::size_t>(-1),
+                        const GraphLinkOptions* link = nullptr,
+                        const RtspDecodedInputOptions& chain = options()) {
+  Graph g;
+  Graph app("app_source");
+  app.add(nodes::Input("app", in));
+  const auto connect = [&](const Graph& from) {
+    if (link) {
+      g.connect(from, into, *link);
+    } else {
+      g.connect(from, into);
+    }
+  };
+  for (std::size_t i = 0; i <= cameras; ++i) {
+    if (i == std::min(at, cameras)) {
+      connect(app);
+    }
+    if (i < cameras) {
+      connect(nodes::groups::RtspDecodedInput(chain));
+    }
+  }
+  return g;
+}
+
+// C-M3, an application's Input joined into the cameras' merge: carried with its NV12 frames
+// declared, last or between the cameras; refused before anything connects without a declared
+// NV12 size, with a bound instead of a size, as BGR, beside the merge, into Inputs only, and with
+// a camera's stream id.
+void pushed_rows() {
+  constexpr const char* kSubjectByLabel = "";
+  carried("pushed: an Input after 2 cameras into one Output",
+          merged_with_input(2, detector(), nv12_frames()), "SimaDecode", 2U);
+  {
+    // Between the cameras the Input's edge needs the link itself: a plain connect() is promoted
+    // only next to an edge that is realtime already, or between two live sources.
+    GraphLinkOptions realtime;
+    realtime.policy = GraphLinkPolicy::RealtimeLatestByStream;
+    carried("pushed: an Input between 2 cameras into one Output (RealtimeLatestByStream links)",
+            merged_with_input(2, detector(), nv12_frames(), 1U, &realtime), "SimaDecode", 2U);
+  }
+  carried("pushed: an Input after 8 cameras into one Output",
+          merged_with_input(8, detector(), nv12_frames()), "SimaDecode", 8U);
+  const std::string kNoSize =
+      "it joins a merge of cameras (GraphLinkPolicy::RealtimeLatestByStream) without a declared "
+      "NV12 frame size (InputOptions::format NV12, width and height), and a pushed Input of a "
+      "merge on this backend takes NV12 frames of the cameras' size";
+  refused("pushed: an Input without a declared size",
+          merged_with_input(2, detector(), nv12_frames(-1, -1)), error_codes::kInputShape,
+          "Input [app]", kNoSize);
+  {
+    InputOptions bounded = nv12_frames(-1, -1);
+    bounded.max_width = 1280;
+    bounded.max_height = 720;
+    refused("pushed: an Input with bounds instead of a size",
+            merged_with_input(2, detector(), bounded), error_codes::kInputShape, "Input [app]",
+            kNoSize);
+  }
+  {
+    InputOptions bgr = nv12_frames();
+    bgr.format = FormatTag::BGR;
+    refused("pushed: a BGR Input", merged_with_input(2, detector(), bgr), error_codes::kInputShape,
+            "Input [app]", kNoSize);
+  }
+  {
+    Graph g = merged(2, detector());
+    g.connect(nodes::Input("app", nv12_frames()), nodes::Output("own"));
+    refused("pushed: an Input beside the merge", std::move(g), error_codes::kPipelineShape,
+            "this graph", "it has a camera source (RTSPInput) and a public Input");
+  }
+  {
+    Graph g;
+    Graph into = detector();
+    for (const char* name : {"a", "b"}) {
+      Graph app(std::string(name) + "_source");
+      app.add(nodes::Input(name, nv12_frames()));
+      GraphLinkOptions realtime;
+      realtime.policy = GraphLinkPolicy::RealtimeLatestByStream;
+      g.connect(app, into, realtime);
+    }
+    g.connect(nodes::groups::RtspDecodedInput(options()), nodes::Output("camera"));
+    refused("pushed: Inputs alone into a merge", std::move(g), error_codes::kPipelineShape,
+            "this graph", "it has a camera source (RTSPInput) and a public Input");
+  }
+  {
+    GraphLinkOptions link;
+    link.policy = GraphLinkPolicy::RealtimeLatestByStream;
+    link.stream_id = "lobby";
+    refused("pushed: an Input with a camera's stream id",
+            merged_with_input(1, detector(), nv12_frames(), 1U, &link), error_codes::kPipelineShape,
+            kSubjectByLabel,
+            "two of its inputs' links carry one stream id ('lobby'), and each input of a merge is "
+            "a stream of its own");
+  }
+}
+
 // A merge's total cap, as GStreamer's neatlatestbystreammux takes it: an explicit total wins, then
 // the environment's, then min(sum of the per-stream caps, 8). A total of 0 (the environment's 0) is
 // no total gate on GStreamer's mux, so the merge enforces only each stream's cap: per_stream x N.
@@ -871,6 +986,8 @@ void model_rows(const std::string& archive) {
           merged(8, detector(&nv12)), "SimaDecode", 8U);
   carried("model: an H.264 and an H.265 camera into an NV12 YOLOv8 (a merge)",
           mixed_codecs(detector(&nv12)), "SimaDecode", 2U);
+  carried("model: 2 cameras and an Input of NV12 frames into an NV12 YOLOv8 (a merge)",
+          merged_with_input(2, detector(&nv12), nv12_frames()), "SimaDecode", 2U);
   const Model bgr(archive, model_options(PreprocessColorFormat::BGR));
   const std::size_t before = camera().connections();
   std::string what;
@@ -911,7 +1028,13 @@ void model_rows(const std::string& archive) {
             [&] { return camera_into(unset, mjpeg422); }, "RGB"},
         {"model: an NV16 camera, an NV12 Model", [&] { return camera_into(nv12, mjpeg422); },
          "NV12"},
-        {"model: an H.264 and an NV16 camera into an NV12 Model (a merge)", nv16_merge, "NV12"}}) {
+        {"model: an H.264 and an NV16 camera into an NV12 Model (a merge)", nv16_merge, "NV12"},
+        // C-M3: an Input joined into a merge of NV16 cameras is refused as that merge is.
+        {"model: 2 NV16 cameras and an Input of NV12 frames into an NV12 Model (a merge)",
+         [&] {
+           return merged_with_input(2, detector(&nv12), nv12_frames(), 2U, nullptr, mjpeg422);
+         },
+         "NV12"}}) {
     const std::size_t connections = camera().connections();
     std::string text;
     std::string code;
@@ -955,6 +1078,7 @@ int main(int argc, char** argv) {
   return sima_test::run_test("unit_dataflow_camera_plan_test", [&] {
     shape();
     merge_rows();
+    pushed_rows();
     total_rows();
     node_rows();
     codec_rows();
