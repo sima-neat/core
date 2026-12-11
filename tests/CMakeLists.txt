@@ -3765,8 +3765,10 @@ target_link_libraries(unit_sima_plugins_test PRIVATE SimaScheduler::frontend)
 # running here, and the #1677 contract on Dataflow is unit_run_backend_differential_test's
 # seed-capacity row.
 # rtsp_reconnect_test (#1460: RTSP source loss, reconnect, SourceEvents) opens with an MJPEG camera
-# (RtspEncodedInput, codec MJPEG), which Dataflow does not carry (its camera chain is H.264, and a
-# reconnecting RTSPInput is refused at the build); its _gstreamer twin runs every phase on GStreamer.
+# (RtspEncodedInput, codec MJPEG), whose encoded units Dataflow carries to an Output; one backend
+# guard in the test skips, on Dataflow only, the two phases built on nodes::Custom
+# (queued-recording, downstream-error) and the diag_snapshot() assertions of linear-diagnostics
+# (a Dataflow Run has no GStreamer diagnostics); its _gstreamer twin runs every phase on GStreamer.
 # async_stream_test pushes queue_depth (50) frames before its first pull, with Output max_buffers =
 # 8: on Dataflow the one link holds max(queue_depth, max_buffers) = 50 messages, the deeper of
 # GStreamer's input queue and appsink (DataflowGraphCompiler.cpp, derive_config).
