@@ -874,7 +874,6 @@ RUN_TEST(
         std::cout << "[OK] default reconnect: " << ended.answer.message << "\n";
       }
       {
-        namespace m = simaai::dataflow::media;
         // The server's BYE, reconnect off: with an advertised end the stream's end; without one
         // a lost camera (GStreamer: "RTSP stream ended without an advertised end time").
         const auto bye = [](t::ScriptStream& stream) {
@@ -905,8 +904,8 @@ RUN_TEST(
                       ended.status == PullStatus::Closed &&
                       ended.answer.code == error_codes::kRtspConnectionFailed &&
                       ended.answer.source == "front-door" &&
-                      ended.answer.message == std::string("RTSP source front-door: ") +
-                                                  m::fault_text(m::Fault::UnadvertisedEnd),
+                      ended.answer.message == "RTSP source front-door: RTSP stream ended "
+                                              "without an advertised end time",
                   "stream ends: open-ended: " + ended.answer.code + " " + ended.answer.message);
           require(count_of(lines, "[WARN] camera") == 1U &&
                       count_of(lines, "[WARN] camera 'front-door' is disconnected (") == 1U,
