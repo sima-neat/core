@@ -95,6 +95,11 @@ void raw_sample_caps_string() {
               spec.caps_string.find("colorimetry=(string)sRGB") != std::string::npos,
           "raw-video caps_string carries its colorimetry");
 }
+void derived_caps_are_current(const SampleSpec& spec) {
+  require(spec.caps_key == capkey_from_spec(spec) &&
+              spec.caps_string == caps_string_from_spec(spec),
+          "a derived spec must carry the caps identity of its own fields");
+}
 void raw_interpretation_is_optional() {
   const auto plain = derive_sample_spec_or_throw(rgb_sample(""));
   require(!plain.video && !plain.caps_key.video &&
@@ -110,6 +115,8 @@ void raw_interpretation_is_optional() {
   require(hinted.caps_key != plain.caps_key &&
               hinted.caps_string == plain.caps_string + ",colorimetry=(string)sRGB",
           "a color hint must change the caps identity");
+  for (const auto* spec : {&plain, &spelled, &hinted})
+    derived_caps_are_current(*spec);
 }
 void raw_interpretation_compares_by_value() {
   const auto first = derive_sample_spec_or_throw(rgb_sample("sRGB"));
@@ -134,8 +141,11 @@ void raw_interpretation_compares_by_value() {
               first.caps_key != plain.caps_key && plain.caps_key != first.caps_key,
           "an interpretation must differ from none");
 }
-void rgb_interpretation_change(bool dynamic) {
-  const auto spec = derive_sample_spec_or_throw(rgb_sample(""));
+void rgb_interpretation_change(bool dynamic, int fps_n = 0) {
+  auto spec = derive_sample_spec_or_throw(rgb_sample(""));
+  spec.fps_n = fps_n;
+  spec.caps_key = capkey_from_spec(spec);
+  spec.caps_string = caps_string_from_spec(spec);
   GstElement* pipeline = gst_pipeline_new("rgb-interpretation");
   GstElement* source = GST_ELEMENT(
       g_object_new(GST_TYPE_APP_SRC, "format", GST_FORMAT_TIME, "is-live", TRUE, nullptr));
@@ -150,6 +160,7 @@ void rgb_interpretation_change(bool dynamic) {
   gst_caps_unref(caps);
   InputOptions input;
   input.memory_policy = sima_test::legacy_input_policy::SystemMemory;
+  input.fps_n = fps_n;
   InputStreamOptions options;
   options.copy_input = true;
   options.require_device_visible_input = false;
@@ -163,8 +174,11 @@ void rgb_interpretation_change(bool dynamic) {
     require(stream.try_push_message(rgb_sample(color_space)), "push RGB frame");
     auto* received = gst_app_sink_try_pull_sample(GST_APP_SINK(sink), GST_SECOND);
     require(received, "pull RGB frame");
-    const char* value = gst_structure_get_string(
-        gst_caps_get_structure(gst_sample_get_caps(received), 0), "colorimetry");
+    const auto* fields = gst_caps_get_structure(gst_sample_get_caps(received), 0);
+    gint rate = 0, scale = 1;
+    gst_structure_get_fraction(fields, "framerate", &rate, &scale);
+    require(rate == fps_n && scale == 1, "every frame must carry the stream framerate");
+    const char* value = gst_structure_get_string(fields, "colorimetry");
     const std::string colorimetry = value ? value : "";
     gst_sample_unref(received);
     return colorimetry;
@@ -227,6 +241,7 @@ void packed_view(bool copy_input, int extra_capacity = 0) {
   require(tensor.validate(&error), error.c_str());
   auto message = sample_from_tensors(TensorList{tensor});
   auto spec = derive_sample_spec_or_throw(message);
+  derived_caps_are_current(spec);
   require(spec.format == "YUY2" && spec.depth == 2 && spec.required_bytes_actual == extent,
           "graph handoff must accept packed YUYV active extent");
   require(spec.planes.size() == 1 && spec.planes[0].offset_bytes == offset &&
@@ -410,6 +425,7 @@ int main(int argc, char** argv) {
     raw_interpretation_compares_by_value();
     rgb_interpretation_change(false);
     rgb_interpretation_change(true);
+    rgb_interpretation_change(true, 30);
     // Old function-pointer forms remain unambiguous with explicit signatures.
     [[maybe_unused]] auto old_source =
         static_cast<std::shared_ptr<Node> (*)(UsbCameraInputOptions)>(&nodes::UsbCameraInput);

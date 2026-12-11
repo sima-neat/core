@@ -434,12 +434,13 @@ void validate_spec_with_limits(const InputStream::State& st, const SampleSpec& s
   }
 }
 
+// The callback borrows spec and tensor_set_meta_tensors: run it while both are alive.
 std::function<void(GstBuffer**)>
 make_prepare_for_spec(const SampleSpec& spec, const char* where,
                       std::shared_ptr<GstBuffer> source_preproc_meta_buffer = {},
                       const TensorList* tensor_set_meta_tensors = nullptr,
                       std::optional<PreprocessRuntimeMeta> tensor_preprocess_meta = std::nullopt) {
-  return [spec, where, source_preproc_meta_buffer, tensor_set_meta_tensors,
+  return [&spec, where, source_preproc_meta_buffer, tensor_set_meta_tensors,
           tensor_preprocess_meta](GstBuffer** buf) {
     if (!buf || !*buf) {
       return;
@@ -486,10 +487,11 @@ make_prepare_for_spec(const SampleSpec& spec, const char* where,
   };
 }
 
+// The callback borrows prepare: run it while prepare is alive.
 std::function<void(GstBuffer**)>
 make_copy_prepare_with_attributes(const std::function<void(GstBuffer**)>& prepare,
                                   SampleAttributes attributes, const char* where) {
-  return [prepare, attributes = std::move(attributes), where](GstBuffer** buffer) {
+  return [&prepare, attributes = std::move(attributes), where](GstBuffer** buffer) {
     if (prepare) {
       prepare(buffer);
     }
@@ -510,14 +512,14 @@ make_prepare_for_mat_spec(const SampleSpec& spec, const cv::Mat& contiguous, siz
     meta_spec.planes[0].stride_bytes = static_cast<int64_t>(contiguous.step[0]);
     meta_spec.planes[0].size_bytes = input_bytes;
     meta_spec.required_bytes_actual = input_bytes;
-    return [meta_spec](GstBuffer** buf) {
+    return [meta_spec = std::move(meta_spec)](GstBuffer** buf) {
       apply_video_meta_or_throw(buf, meta_spec, "InputStream::try_push(mat)");
     };
   }
   if (spec.kind == SampleMediaKind::Tensor) {
     SampleSpec size_spec = spec;
     size_spec.required_bytes_actual = input_bytes;
-    return [size_spec](GstBuffer** buf) {
+    return [size_spec = std::move(size_spec)](GstBuffer** buf) {
       apply_tensor_size_or_throw(buf, size_spec, "InputStream::try_push(mat)");
     };
   }
@@ -2039,7 +2041,9 @@ bool InputStream::try_push_message(const Sample& msg) {
   }
   enforce_live_gstsample_producer_or_throw(transport_msg, "InputStream::try_push_message",
                                            st->opt.allow_graph_internal_zero_copy_input);
-  if (spec.kind == SampleMediaKind::RawVideo) {
+  // Sample specs are derived without a framerate: rebuild the caps only when the stream sets one.
+  if (spec.kind == SampleMediaKind::RawVideo &&
+      (spec.fps_n != st->src_opt.fps_n || spec.fps_d != st->src_opt.fps_d)) {
     spec.fps_n = st->src_opt.fps_n;
     spec.fps_d = st->src_opt.fps_d;
     spec.caps_key = capkey_from_spec(spec);
