@@ -47,6 +47,7 @@
 //              between the Model's stages is refused; a Model that does not read NV16 behind a
 //              4:2:2 Motion JPEG camera (out_format = NV16) is misconfig.media_format, also behind
 //              a merge with such a camera
+#include "graphs/Fragments.h"
 #include "model/Model.h"
 #include "nodes/common/JpegParse.h"
 #include "nodes/common/Output.h"
@@ -359,6 +360,37 @@ void shape() {
             "node Queue",
             "it is a second Queue behind the camera's decoder, and the one Queue right behind the "
             "decoder decides what happens to the decoded frames");
+  }
+  {
+    // A tap (E5): H264Depacketize's units to an Output and on to the decoder, carried.
+    Graph g;
+    std::shared_ptr<Node> depacketize = nodes::H264Depacketize(96);
+    std::shared_ptr<Node> decode = nodes::SimaDecode();
+    g.connect(nodes::RTSPInput(camera().url()), depacketize);
+    g.connect(depacketize, nodes::Output("units"));
+    g.connect(depacketize, decode);
+    g.connect(decode, nodes::Output("frames"));
+    carried("shape: a tap, H264Depacketize to an Output and to SimaDecode (U1, E5)", std::move(g));
+  }
+  {
+    // The same tap as graphs::Branch behind RtspEncodedInput: one branch to an Output, the other
+    // through the decoder to an Output, carried.
+    nodes::groups::RtspEncodedInputOptions o;
+    o.url = camera().url();
+    o.source_fps = 30;
+    Graph branch = graphs::Branch("encoded", {"units", "decode"});
+    Graph units("units");
+    units.add(nodes::Input("units"));
+    units.add(nodes::Output("units_out"));
+    Graph decoded_frames("decode");
+    decoded_frames.add(nodes::Input("decode"));
+    decoded_frames.add(nodes::SimaDecode());
+    decoded_frames.add(nodes::Output("frames"));
+    Graph g;
+    g.connect(nodes::groups::RtspEncodedInput(o), branch);
+    g.connect(branch, units);
+    g.connect(branch, decoded_frames);
+    carried("shape: a tap, graphs::Branch behind RtspEncodedInput (U1, E5)", std::move(g));
   }
 }
 
