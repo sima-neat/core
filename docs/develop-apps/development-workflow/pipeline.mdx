@@ -1352,6 +1352,16 @@ If a stream ends without a reported transport failure, Core closes it normally w
 
 While reconnecting, the output stays open. Poll `run.poll_source_event()` for `Reconnecting`, `Recovered` or terminal `Disconnected` transitions. Each event carries the graph source name. An empty queue returns `None`.
 
+### A camera that is offline when the graph is built
+
+A camera that does not answer when you call `graph.build()` does not fail the build. With reconnect on, `graph.build()` returns and the backend keeps trying that camera at the reconnect interval. Until the camera answers, a pull on its output returns `Timeout`, and `run.pull_status("frame7", 0)` returns `Timeout` at once. When the camera answers, `run.poll_source_event()` reports `Recovered` and its frames follow. The other cameras of the graph deliver from the start. On the Dataflow backend, a camera that answers but sends its parameter sets only with its next keyframe has 20 seconds to send them.
+
+With reconnect off, `graph.build()` also returns. That camera reports one `Disconnected` event and its output returns `Closed` with `error.code == "io.rtsp_connection_failed"`. A graph with only that camera stops running; in a graph with several cameras the others keep delivering.
+
+A camera that answers without video of its configured codec, or with another frame size than the one the options state, returns `Error` with `error.code == "misconfig.media_caps"`.
+
+On the Dataflow backend one case still fails the build: a camera that is merged with other cameras into one output. If it does not answer, `graph.build()` throws `io.rtsp_connection_failed` and the error names that camera.
+
 ## Camera codecs on the Dataflow backend
 
 `RtspDecodedInput` runs on the Dataflow backend with `codec = RtspCodec::H264`, `RtspCodec::H265` or `RtspCodec::MJPEG`, and so does `RtspEncodedInput` followed by `SimaDecode` of the same codec. A Motion JPEG camera decodes to `NV12` from a 4:2:0 stream and to `NV16` from a 4:2:2 stream: set `out_format = FormatTag::NV16` for a 4:2:2 camera. Both backends refuse a stream of the other chroma at `Graph::build` with `misconfig.media_format`. A Model whose input format is `NV16` (`PreprocessColorFormat::NV16`) runs behind a 4:2:2 camera on both backends, also behind several 4:2:2 cameras of one frame size joined into it.

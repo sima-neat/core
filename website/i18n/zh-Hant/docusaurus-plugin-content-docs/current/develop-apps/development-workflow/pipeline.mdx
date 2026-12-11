@@ -1337,6 +1337,16 @@ except pyneat.NeatError as error:
 
 重新連線期間，輸出會保持開啟。呼叫 `run.poll_source_event()` 可取得 `Reconnecting`、`Recovered` 或最終的 `Disconnected` 狀態變更。每個事件都帶有來源圖名稱；佇列為空時會傳回 `None`。
 
+### 建置圖時離線的攝影機
+
+呼叫 `graph.build()` 時沒有回應的攝影機不會讓建置失敗。啟用重新連線時，`graph.build()` 會傳回，後端會依重新連線間隔持續嘗試連線該攝影機。在攝影機回應之前，從其輸出 pull 會傳回 `Timeout`，而 `run.pull_status("frame7", 0)` 會立即傳回 `Timeout`。攝影機回應後，`run.poll_source_event()` 會回報 `Recovered`，接著送出其影格。圖中的其他攝影機從一開始就會送出影格。在 Dataflow 後端，已回應但只在下一個關鍵影格才送出參數集的攝影機，有 20 秒可以送出參數集。
+
+停用重新連線時，`graph.build()` 也會傳回。該攝影機會回報一次 `Disconnected` 事件，其輸出會傳回 `Closed`，且 `error.code == "io.rtsp_connection_failed"`。只有該攝影機的圖會停止執行；有多台攝影機的圖中，其他攝影機會繼續送出影格。
+
+回應時沒有所設定編解碼器的視訊，或影格大小與選項所指定的不同的攝影機，會傳回 `Error`，且 `error.code == "misconfig.media_caps"`。
+
+在 Dataflow 後端，仍有一種情況會讓建置失敗：與其他攝影機合併到同一個輸出的攝影機。若它沒有回應，`graph.build()` 會擲出 `io.rtsp_connection_failed`，錯誤會指出該攝影機。
+
 ## Dataflow 後端的攝影機編解碼器
 
 `RtspDecodedInput` 在 `codec = RtspCodec::H264`、`RtspCodec::H265` 或 `RtspCodec::MJPEG` 時都可在 Dataflow 後端執行；在 `RtspEncodedInput` 之後接上相同編解碼器的 `SimaDecode` 也是如此。Motion JPEG 攝影機會將 4:2:0 串流解碼為 `NV12`，將 4:2:2 串流解碼為 `NV16`：4:2:2 攝影機請設定 `out_format = FormatTag::NV16`。另一種色度的串流，兩個後端都會在 `Graph::build` 時以 `misconfig.media_format` 拒絕。輸入格式為 `NV16`（`PreprocessColorFormat::NV16`）的 Model，在兩個後端都可接在 4:2:2 攝影機之後執行；將多台畫面尺寸相同的 4:2:2 攝影機接到同一個 Model 也是如此。
