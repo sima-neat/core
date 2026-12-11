@@ -547,17 +547,21 @@ runtime::DataflowCameraConfig reconnecting_camera(const std::string& url, int in
 
 // A pending camera as the build makes one (DataflowPendingCamera) under the label "front-door",
 // its events queued; its plan keeps the opened session (its description read) and stands for the
-// component (a pointer the camera never reads), or runs `plan` instead when one is given.
+// component (a pointer the camera never reads), or runs `plan` instead when one is given. It keeps
+// its own copy of the camera's config: the camera reads it until it is closed (it outlives the
+// camera, as a Run's config does), so a row may hand over a temporary.
 struct Pending {
+  runtime::DataflowCameraConfig config;
   std::shared_ptr<pipeline_internal::SourceEvents> events =
       std::make_shared<pipeline_internal::SourceEvents>();
   std::shared_ptr<runtime::DataflowCameraEnd> end = std::make_shared<runtime::DataflowCameraEnd>();
   std::atomic<std::uint32_t> planned_width{0};
   std::unique_ptr<runtime::DataflowPendingCamera> camera;
 
-  Pending(const runtime::DataflowCameraConfig& config, const simaai::dataflow::Error& first,
+  Pending(const runtime::DataflowCameraConfig& camera_config, const simaai::dataflow::Error& first,
           std::chrono::steady_clock::time_point first_at,
-          runtime::DataflowPendingCamera::Plan plan = {}) {
+          runtime::DataflowPendingCamera::Plan plan = {})
+      : config(camera_config) {
     end->label = "front-door";
     end->reconnect_interval_ms = config.reconnect_interval_ms;
     if (!plan) {
