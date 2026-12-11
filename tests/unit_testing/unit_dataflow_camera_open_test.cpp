@@ -1521,8 +1521,10 @@ RUN_TEST(
         }
         {
           // A rate of 30000/1001 (main 2.1 on the board): h264parse states the fraction and its
-          // duration; the chain's H264CapsFixup turns the rate into the SDP's, rounded (30/1),
-          // else into its fallback fps; without a fixup the fraction stays.
+          // duration; the chain's H264CapsFixup turns the rate into the SDP's a=framerate,
+          // rounded (30/1), else into its fallback fps; without a fixup the fraction stays.
+          // Without a=framerate the description's rate is the stream's own, and the fraction
+          // stays (DECISIONS.md 123, the board's rows nr and nrc).
           m::StreamDescription d;
           d.width = d.coded_width = 320;
           d.height = d.coded_height = 240;
@@ -1531,11 +1533,16 @@ RUN_TEST(
           d.parameter_sets.num_units_in_tick = 1001;
           d.parameter_sets.time_scale = 60000;
           d.framerate_milli = 29970;
+          d.sdp_framerate_milli = 29970;
           const auto has = [&](int fixup, const char* rate) {
             return runtime::dataflow_encoded_caps(d, EncodedSpec::Codec::H264, fixup)
                        .find(std::string("framerate=(fraction)") + rate + ",") != std::string::npos;
           };
           require(has(-1, "30000/1001") && has(0, "30/1"), "caps: a 30000/1001 rate and the fixup");
+          d.sdp_framerate_milli = 0;
+          require(has(-1, "30000/1001") && has(0, "30000/1001"),
+                  "caps: no a=framerate, the stream's own 30000/1001 stays");
+          require(has(25, "25/1"), "caps: no a=framerate, the fixup's fallback fps");
           d.framerate_milli = 0;
           require(has(0, "30000/1001") && has(25, "25/1"), "caps: the fixup's fallback fps");
           require(runtime::dataflow_encoded_unit_duration(d, EncodedSpec::Codec::H264, -1) ==

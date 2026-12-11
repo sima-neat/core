@@ -1318,13 +1318,13 @@ std::string h264_caps(const media::StreamDescription& d, int caps_fixup_fps) {
   caps += ", width=(int)" + std::to_string(d.width) + ", height=(int)" + std::to_string(d.height);
   // h264parse's rate; then the chain's H264CapsFixup (GraphBuildPipeline's h264_caps_fixup_apply)
   // replaces a rate that is not a whole number of frames a second with the SDP's a=framerate
-  // rounded (within 0.1), else its fallback fps. The description's rate is the SDP's when the
-  // SDP states one (StreamDescription::framerate_milli); without one, GStreamer keeps the SPS's
-  // fraction until it has measured five unit intervals: a recorded difference.
+  // rounded (within 0.1), else its fallback fps. The SDP's rate is
+  // StreamDescription::sdp_framerate_milli; without one the stream's own fraction (30000/1001)
+  // stays, as on GStreamer (DECISIONS.md 123).
   auto [fps_num, fps_den] = h264_parsed_rate(d);
   const std::uint64_t g = fps_num == 0U ? fps_den : std::gcd(fps_num, fps_den);
   if (caps_fixup_fps >= 0 && !(fps_num > 0U && fps_den / g == 1U)) {
-    const double stated = static_cast<double>(d.framerate_milli) / 1000.0;
+    const double stated = static_cast<double>(d.sdp_framerate_milli) / 1000.0;
     const double whole = std::round(stated);
     if (stated > 0.0 && std::fabs(stated - whole) <= 0.1) {
       fps_num = static_cast<std::uint64_t>(whole);
