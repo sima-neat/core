@@ -548,7 +548,10 @@ struct Sample {
   /// @deprecated Use `payload_tag`. Kept for transition.
   std::string format;
 
-  int64_t frame_id = -1;    ///< Source-assigned frame ID, when carried.
+  /// Decoder and camera IDs restart with each Run and can repeat across sources. Use the output
+  /// name or a distinct GraphLinkOptions::stream_id with frame_id. When the source supplies no
+  /// usable ID, a metadata probe uses a process-wide counter. A missing ID is -1.
+  int64_t frame_id = -1;
   std::string stream_id;    ///< Stream identifier (multi-stream pipelines).
   std::string stream_label; ///< Human-readable stream label.
   std::string port_name;    ///< Ingress port name (multi-input models).
