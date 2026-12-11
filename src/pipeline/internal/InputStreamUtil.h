@@ -86,7 +86,8 @@ struct PlaneInfo {
 
 // Interpretation travels with raw pixels across segmented graph edges. Empty
 // fields mean unspecified; never replace them with guessed color defaults.
-// Specs and keys leave it unset for frames that carry none.
+// Specs and keys share it immutably and leave it null for frames that carry
+// none; compare it by value with same_video().
 struct RawVideoInterpretation {
   std::string colorimetry;
   std::string chroma_site;
@@ -96,6 +97,11 @@ struct RawVideoInterpretation {
   bool operator==(const RawVideoInterpretation&) const = default;
 };
 
+inline bool same_video(const std::shared_ptr<const RawVideoInterpretation>& a,
+                       const std::shared_ptr<const RawVideoInterpretation>& b) {
+  return a == b || (a && b && *a == *b);
+}
+
 struct CapKey {
   SampleMediaKind kind = SampleMediaKind::Tensor;
   std::string media_type;
@@ -104,7 +110,7 @@ struct CapKey {
   int height = -1;
   int fps_n = 0;
   int fps_d = 1;
-  std::optional<RawVideoInterpretation> video;
+  std::shared_ptr<const RawVideoInterpretation> video;
   TensorDType dtype = TensorDType::UInt8;
   TensorLayout layout = TensorLayout::Unknown;
   std::vector<int64_t> shape;
@@ -118,7 +124,7 @@ struct CapKey {
     case SampleMediaKind::RawVideo:
       return media_type == other.media_type && format == other.format && width == other.width &&
              height == other.height && fps_n == other.fps_n && fps_d == other.fps_d &&
-             video == other.video;
+             same_video(video, other.video);
     case SampleMediaKind::Tensor:
       return dtype == other.dtype && shape == other.shape &&
              tensor_envelope_transport == other.tensor_envelope_transport;
@@ -168,7 +174,7 @@ struct SampleSpec {
   bool tensor_envelope_transport = false;
   int fps_n = 0;
   int fps_d = 1;
-  std::optional<RawVideoInterpretation> video;
+  std::shared_ptr<const RawVideoInterpretation> video;
   std::vector<PlaneInfo> planes;
   // Selected tensor view bytes; required_bytes_actual may instead describe a
   // larger TensorBuffer carrier transported without a copy.
