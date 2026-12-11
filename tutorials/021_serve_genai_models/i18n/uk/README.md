@@ -99,6 +99,12 @@ python3 share/sima-neat/tutorials/021_serve_genai_models/request_chat_completion
   "Give me three tips for designing a small REST API."
 ```
 
+### Аудіо в запиті чату
+
+Виберіть модель із підтримкою аудіо, наприклад мультимодальну Gemma 4 E2B або E4B. В API C++ або Python задайте `GenerationRequest.prompt` та одне з полів: `audio_file` або `audio` (моно, 16 кГц, Float32 PCM). Для діалогу з кількох реплік розмістіть текст і вкладення в `ChatMessage.parts` у порядку їх появи в запиті.
+
+Для HTTP закодуйте файл WAV або MP3 у Base64. Для `/v1/chat/completions` додайте елемент вмісту `input_audio` до повідомлення користувача. Для `/api/chat` помістіть закодоване аудіо в масив `images` у повідомленні користувача. Для `/api/generate` передайте його в масиві `images` на одному рівні з `prompt`.
+
 ### Запит із викликом інструментів до LLM
 
 Сумісна з OpenAI кінцева точка `POST /v1/chat/completions` і сумісна з Ollama кінцева точка `POST /api/chat` приймають визначення функцій у масиві `tools`. Кожен елемент має містити `type: "function"`, об’єкт `function` і непорожній рядок `function.name`. Опис функції та параметри у форматі JSON Schema можна додати всередину об’єкта `function`:

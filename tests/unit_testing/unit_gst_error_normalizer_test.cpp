@@ -141,6 +141,21 @@ RUN_TEST(
 
       {
         auto raw = raw_error("neatkernelrunner", "gst-stream-error-quark", GST_STREAM_ERROR_FAILED,
+                             "storage.hardware: EV74 requires admitted CMA memory");
+        raw.details["neat-diagnostic-id"] = "neatkernelrunner.failure";
+        raw.details["runtime-category"] = "invalid_binding";
+        raw.details["runtime-field"] = "storage.hardware";
+        const auto diagnostic = classify_gst_error(std::move(raw));
+        require_code(diagnostic, error_codes::kKernelBinding);
+        const auto text = render_diagnostic_body(diagnostic, false);
+        require_contains(text, "tensor.dsp()", "missing explicit transfer guidance");
+        require_contains(text, "OutputOptions.placement to DSP",
+                         "missing producer allocation guidance");
+        require_contains(text, "Copy the input", "transfer guidance must disclose the copy");
+      }
+
+      {
+        auto raw = raw_error("neatkernelrunner", "gst-stream-error-quark", GST_STREAM_ERROR_FAILED,
                              "span mismatch: " + std::string(17000, 'x') + " password=late-secret");
         raw.details["neat-diagnostic-id"] = "neatkernelrunner.failure";
         raw.details["runtime-category"] = "invalid_binding";
@@ -446,6 +461,18 @@ RUN_TEST(
                       "Internal data stream error. streaming stopped, reason not-negotiated (-4)"));
         require(other.diagnostic_id == "gstreamer.caps_incompatible",
                 "non-camera negotiation failures should stay generic");
+      }
+
+      {
+        // pngparse ends a file with no PNG signature with WRONG_TYPE (ImageInputGroup ForcePng).
+        const NormalizedDiagnostic not_png = classify_gst_error(
+            raw_error("pngparse", "gst-stream-error-quark", GST_STREAM_ERROR_WRONG_TYPE,
+                      "No valid frames found before end of stream"));
+        require_code(not_png, error_codes::kDecodeFailed);
+        const NormalizedDiagnostic other_wrong_type = classify_gst_error(raw_error(
+            "typefind", "gst-stream-error-quark", GST_STREAM_ERROR_WRONG_TYPE, "wrong type"));
+        require(other_wrong_type.error_code != error_codes::kDecodeFailed,
+                "WRONG_TYPE from other elements should keep its existing classification");
       }
 
       {
