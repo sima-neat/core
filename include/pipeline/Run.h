@@ -59,6 +59,7 @@ class RunCore;
 #ifdef SIMA_NEAT_INTERNAL
 namespace run_internal {
 std::shared_ptr<runtime::RunCore> release_core(Run& run);
+std::shared_ptr<runtime::RunCore> core(Run& run);
 std::shared_ptr<const runtime::RunCore> core(const Run& run);
 MeasureScope start_measurement_on_core(std::shared_ptr<runtime::RunCore> core,
                                        const MeasureOptions& opt);
@@ -684,6 +685,10 @@ public:
   /// Send EOS into the pipeline. Drain remaining outputs by continuing to pull until
   /// `PullStatus::Closed`.
   void close_input();
+  /// Return the next RTSP source transition, or no value when none is pending.
+  /// Retains the most recent 256 transitions across all sources.
+  std::optional<SourceEvent> poll_source_event();
+
   /**
    * @brief Pull the next output sample with a structured status return.
    * @param timeout_ms Wait up to this many ms; `-1` waits forever; `0` is non-blocking.
@@ -737,6 +742,7 @@ private:
   friend class MeasureScope;
 #ifdef SIMA_NEAT_INTERNAL
   friend std::shared_ptr<runtime::RunCore> run_internal::release_core(Run& run);
+  friend std::shared_ptr<runtime::RunCore> run_internal::core(Run& run);
   friend std::shared_ptr<const runtime::RunCore> run_internal::core(const Run& run);
 #endif
   std::shared_ptr<runtime::RunCore> core_;

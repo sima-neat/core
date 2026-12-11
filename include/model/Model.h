@@ -19,6 +19,7 @@
 #pragma once
 
 #include "model/PreprocessPlan.h"
+#include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
 #include "pipeline/BoxDecodeType.h"
 #include "pipeline/ExecutionPlan.h"
@@ -338,7 +339,7 @@ public:
         last_stage_name; ///< Stop after the named stage (matches MPK contract stage name).
     std::optional<std::string> last_plugin_id; ///< Stop after the first stage using this plugin ID.
     std::optional<std::string>
-        last_processor; ///< Stop after the first stage running on this processor (CVU/MLA/APU).
+        last_processor; ///< Match the last stage's model-plan processor label.
   };
 
   /**
@@ -443,8 +444,8 @@ public:
     InferenceTerminalPolicy inference_terminal;
 
     /// Simple placement for model-managed `processcvu` stages.
-    /// Example: `processcvu.pre_run_target = "EV74";`
-    /// and `processcvu.post_run_target = "A65";`.
+    /// Example: `processcvu.pre_run_target = "DSP";`
+    /// and `processcvu.post_run_target = "CPU";`.
     ProcessCvuOptions processcvu;
 
     /// MLA stage execution options.
@@ -509,7 +510,7 @@ public:
      * @brief Requested backend for model-managed `processcvu` generic-EV stages.
      *
      * `"AUTO"` (default) resolves in core during manifest rendering and prefers A65 when the
-     * stage supports it; otherwise EV74. Set to `"EV74"` or `"A65"` to force a specific backend.
+     * stage supports it; otherwise DSP. Set to `"DSP"` or `"CPU"` to force a specific backend.
      */
     std::string processcvu_requested_run_target = "AUTO";
 
@@ -533,6 +534,8 @@ public:
     /// Preferred jargon-free execution surface; overlaid over Model::Options.advanced_execution
     /// (route wins) and folded into the legacy fields at Graph build time. No-op when unset.
     AdvancedExecutionOptions advanced_execution;
+
+    OutputOptions output; ///< Options for the generated public Output node, when included.
   };
 
   /**
@@ -715,6 +718,7 @@ public:
     simaai::neat::Run run_{};
     std::optional<simaai::neat::InputOptions> tensor_input_opt_for_cv_{};
     std::vector<std::string> ingress_names_;
+    bool tensor_count_checked_ = false;
   };
 
 private:

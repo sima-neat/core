@@ -1,6 +1,7 @@
 #include "model/Model.h"
 
 #include "e2e_pipelines/e2e_utils.h"
+#include "e2e_pipelines/obj_detection/yolov8_test_utils.h"
 #include "test_utils.h"
 
 #include <algorithm>
@@ -15,35 +16,9 @@
 namespace {
 using namespace simaai::neat;
 
-// Match the CI YOLOv8s tensor input.
-TensorList make_input(const Model& model, int phase) {
-  const auto options = model.input_appsrc_options(true);
-  const int height = options.height > 0 ? options.height : options.max_height;
-  const int width = options.width > 0 ? options.width : options.max_width;
-  const int depth = options.depth > 0 ? options.depth : options.max_depth;
-  require(height > 0 && width > 0 && depth > 0, "YOLOv8s needs concrete input dimensions");
-  std::vector<float> values(static_cast<std::size_t>(height) * width * depth);
-  for (std::size_t i = 0; i < values.size(); ++i)
-    values[i] = static_cast<float>((i * (phase ? 17 : 1) + phase * 13) % 251);
-  return {Tensor::from_vector(values, {height, width, depth}, TensorMemory::EV74)};
-}
-
-using OutputSnapshot =
-    std::vector<std::tuple<TensorDType, std::vector<int64_t>, std::vector<std::uint8_t>>>;
-
-OutputSnapshot snapshot(const TensorList& outputs) {
-  require(!outputs.empty(), "inference produced no outputs");
-  OutputSnapshot result;
-  for (const auto& tensor : outputs) {
-    const auto contiguous = tensor.contiguous();
-    const auto mapping = contiguous.view_read();
-    require(mapping.data && mapping.size_bytes > 0, "inference returned empty tensor data");
-    const auto* bytes = static_cast<const std::uint8_t*>(mapping.data);
-    result.emplace_back(tensor.dtype, tensor.shape,
-                        std::vector<std::uint8_t>(bytes, bytes + mapping.size_bytes));
-  }
-  return result;
-}
+using sima_yolov8_test::make_input;
+using sima_yolov8_test::OutputSnapshot;
+using sima_yolov8_test::snapshot;
 
 void require_mla_stage_stats(const BenchmarkReport& report) {
   const auto& stats = report.mla_stage_stats;

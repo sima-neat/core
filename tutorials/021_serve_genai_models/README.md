@@ -102,6 +102,12 @@ python3 share/sima-neat/tutorials/021_serve_genai_models/request_chat_completion
   "Give me three tips for designing a small REST API."
 ```
 
+### Audio in a chat request
+
+Use an audio-capable model such as multimodal Gemma 4 E2B or E4B. With the C++ or Python API, set `GenerationRequest.prompt` and either `audio_file` or `audio` (mono 16 kHz Float32 PCM). For multiple turns, put text and attachments in `ChatMessage.parts` in prompt order.
+
+For HTTP, base64-encode a WAV or MP3 file. On `/v1/chat/completions`, include an `input_audio` content part in the user message. On `/api/chat`, put the encoded clip in the user message’s `images` array. On `/api/generate`, put it in the top-level `images` array alongside `prompt`.
+
 ### Tool-calling request to the LLM
 
 The OpenAI-compatible `POST /v1/chat/completions` endpoint and the Ollama-compatible
@@ -189,8 +195,6 @@ contain no speech. `avg_logprob` is the mean log probability of generated
 tokens, where a higher (less negative) value indicates a more confident decode.
 
 ## In Practice
-
-Use the server when a network boundary is useful. Use direct `GenAIModel`, `VisionLanguageModel`, and `ASRModel` calls for lower-overhead application code inside the same process.
 
 Run one `GenAIServer` process with multiple served model names for normal applications. Multiple server processes can bind different ports if the DevKit has enough memory, but they load their own model instances and still share the same MLA hardware gatekeeper, so they should not be treated as a way to multiply hardware throughput.
 

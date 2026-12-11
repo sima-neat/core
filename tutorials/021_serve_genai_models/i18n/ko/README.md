@@ -98,6 +98,12 @@ python3 share/sima-neat/tutorials/021_serve_genai_models/request_chat_completion
   "Give me three tips for designing a small REST API."
 ```
 
+### 채팅 요청에 오디오 추가
+
+멀티모달 Gemma 4 E2B 또는 E4B와 같이 오디오 입력을 지원하는 모델을 사용합니다. C++ 또는 Python API에서는 `GenerationRequest.prompt`와 함께 `audio_file` 또는 `audio`(모노 16 kHz Float32 PCM)를 설정합니다. 여러 턴을 보낼 때는 텍스트와 첨부 데이터를 프롬프트 순서대로 `ChatMessage.parts`에 넣습니다.
+
+HTTP 요청에는 WAV 또는 MP3 파일을 Base64로 인코딩합니다. `/v1/chat/completions`에서는 사용자 메시지에 `input_audio` 콘텐츠 항목을 추가합니다. `/api/chat`에서는 사용자 메시지의 `images` 배열에, `/api/generate`에서는 `prompt`와 같은 최상위 수준의 `images` 배열에 인코딩한 오디오를 넣습니다.
+
 ### LLM에 대한 도구 호출 요청
 
 OpenAI와 호환되는 `POST /v1/chat/completions` 엔드포인트와 Ollama와 호환되는 `POST /api/chat` 엔드포인트는 `tools` 배열에서 함수 정의를 허용합니다. 각 항목에는 `type: "function"`, `function` 객체 및 비어 있지 않은 문자열 `function.name`이 있어야 합니다. 함수 설명과 JSON 스키마 매개변수는 `function` 객체 내에 포함될 수 있습니다.
@@ -169,8 +175,6 @@ python3 share/sima-neat/tutorials/021_serve_genai_models/request_audio_transcrip
 트랜스크립션은 `POST /v1/audio/transcriptions`를 사용합니다. 두 경로 모두 `stream=true`를 지원합니다. 제공된 클라이언트는 텍스트를 스트리밍하고, 감지된 소스 언어, `no_speech_prob` 및 `avg_logprob`를 최종 이벤트에서 출력합니다. `no_speech_prob` 값이 높을수록 Whisper는 입력에 음성이 없을 가능성이 더 높다고 판단합니다. `avg_logprob`는 생성된 토큰의 평균 로그 확률이며, 값이 높을수록(음수가 작을수록) 디코딩에 대한 신뢰도가 높다는 것을 나타냅니다.
 
 ## In Practice
-
-네트워크 경계가 유용할 때 서버를 사용합니다. 동일한 프로세스 내에서 오버헤드가 적은 애플리케이션 코드를 위해 직접 `GenAIModel`, `VisionLanguageModel` 및 `ASRModel`를 호출합니다.
 
 일반적인 애플리케이션의 경우 여러 모델 이름을 사용하여 하나의 `GenAIServer` 프로세스를 실행합니다. DevKit에 충분한 메모리가 있는 경우 여러 서버 프로세스가 다른 포트에 바인딩될 수 있지만, 각 프로세스는 자체 모델 인스턴스를 로드하고 여전히 동일한 MLA 하드웨어 게이트키퍼를 공유하므로 하드웨어 처리량을 늘리는 방법으로 간주해서는 안 됩니다.
 

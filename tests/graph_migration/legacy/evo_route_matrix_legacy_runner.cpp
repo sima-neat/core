@@ -47,7 +47,7 @@ Tensor make_tensor(const TensorSpec& spec, float fill) {
     count *= static_cast<std::size_t>(dim > 0 ? dim : 1);
   }
   std::vector<float> data(count, fill);
-  return Tensor::from_vector(data, shape, TensorMemory::EV74);
+  return Tensor::from_vector(data, shape, TensorMemory::DSP);
 }
 
 } // namespace

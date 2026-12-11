@@ -46,7 +46,7 @@ struct HttpMjpegDecodedInputOptions {
   std::string decoder_name;                ///< Optional element instance name for the decoder.
   bool decoder_raw_output = true;          ///< Request decoder-native raw output.
   std::string
-      decoder_next_element; ///< Optional next-element selector ("CVU" or "APU") for `neatdecoder`.
+      decoder_next_element; ///< Optional output consumer ("DSP" or "CPU") for `neatdecoder`.
   int dec_width = -1;       ///< Decoded frame width override; `-1` = upstream-defined.
   int dec_height = -1;      ///< Decoded frame height override; `-1` = upstream-defined.
   int dec_fps = -1;         ///< Decoded frame rate override; also fixes missing input caps.
@@ -68,8 +68,10 @@ struct HttpMjpegDecodedInputOptions {
   /// Optional raw GStreamer fragment inserted into the group (advanced use).
   std::string extra_fragment;
 
-  bool ssl_strict = true;     ///< If false, disable strict TLS certificate validation.
-  int source_fps = -1;        ///< Declared source stream FPS; feeds caps repair and decoder FPS.
+  bool ssl_strict = true; ///< If false, disable strict TLS certificate validation.
+  /// Declared source stream FPS; feeds caps repair and decoder FPS. Required (or `dec_fps`)
+  /// unless `header_capture` is set: HTTP multipart MJPEG carries no frame rate.
+  int source_fps = -1;
   bool use_videorate = false; ///< Insert `videorate` after decode to enforce an output FPS.
   int video_rate_fps = -1;    ///< FPS requested from `videorate`; `-1` = use `source_fps`.
 

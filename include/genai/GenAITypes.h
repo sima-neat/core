@@ -18,7 +18,10 @@
 #include <iterator>
 #include <memory>
 #include <optional>
+#include <stdexcept>
+#include <stop_token>
 #include <string>
+#include <variant>
 #include <vector>
 
 #if defined(SIMA_WITH_OPENCV)
@@ -33,6 +36,18 @@ class ASRModel;
 class GenAIModel;
 class GenAIServer;
 class VisionLanguageModel;
+
+/// Options fixed when a model and its bounded sequence cache pool are loaded.
+struct GenAIModelOptions {
+  /// Maximum number of reusable generation contexts, including the unnamed context when used.
+  std::size_t max_cache_slots = 1;
+};
+
+/// A new context was requested while every cache slot was assigned.
+class CacheCapacityError : public std::runtime_error {
+public:
+  using std::runtime_error::runtime_error;
+};
 
 /**
  * @brief Ordered image inputs for GenAI requests and chat messages.
@@ -68,6 +83,9 @@ private:
   std::vector<Tensor> images_;
 };
 
+/// A text fragment, RGB image or PCM tensor, local audio file, or encoded audio.
+using ChatContentPart = std::variant<std::string, Tensor, std::filesystem::path, EncodedAudio>;
+
 struct ChatMessage {
   std::string role;
   std::string content;
@@ -76,6 +94,9 @@ struct ChatMessage {
   Json tool_calls = Json::array();
   std::optional<std::string> tool_call_id;
   std::optional<std::string> name;
+  /// Ordered alternative to content and images, e.g. {std::filesystem::path{"speech.wav"},
+  /// std::string{"Transcribe."}}. In Python, use pathlib.Path for a file and str for text.
+  std::vector<ChatContentPart> parts;
 };
 
 struct GenerationRequest {
@@ -97,6 +118,8 @@ struct GenerationRequest {
   /// How much the model reasons: `low`, `medium` or `high`. Independent of
   /// `enable_thinking`, which controls whether reasoning is returned.
   std::string reasoning_effort = "low";
+  /// Selects an independent prompt context; omitted uses the unnamed legacy context.
+  std::optional<std::string> cache_id;
 };
 
 class GenerationStream {
@@ -149,12 +172,8 @@ private:
   class Producer {
   public:
     void record_metric(const std::string& metric, double value);
-    void record_text(const std::string& text, bool stream_end);
+    void record_text(const std::string& text);
     void push(TokenSample sample);
-    void finish(std::string finish_reason, std::optional<std::uint32_t> generated_tokens,
-                std::string language = {}, std::optional<float> no_speech_prob = std::nullopt,
-                std::optional<float> avg_logprob = std::nullopt);
-    bool cancelled() const;
     GenerationMetrics current_metrics() const;
 
   private:
@@ -164,15 +183,15 @@ private:
 
     friend struct Impl;
   };
-  using ProducerFn = std::function<void(Producer&)>;
-  using CancelFn = std::function<void()>;
+  using ProducerFn = std::function<TokenSample(Producer&, std::stop_token)>;
 
-  explicit GenerationStream(std::unique_ptr<Impl> impl);
-  GenerationStream(ProducerFn producer, CancelFn cancel);
+  explicit GenerationStream(ProducerFn producer);
+  std::stop_source get_stop_source() const;
 
   std::unique_ptr<Impl> impl_;
 
   friend class ASRModel;
+  friend class GenAIServer;
   friend class VisionLanguageModel;
 };
 

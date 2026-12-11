@@ -4,6 +4,7 @@
 
 #include "gst/GstLatestByStreamMux.h"
 #include "gst/GstNeatMultipartJpegDemux.h"
+#include "gst/GstStdioFilter.h"
 #include "gst/NeatCameraMemoryBridge.h"
 #include "gst/SimaTensorSetMetaAbi.h"
 #include "pipeline/internal/BuildTiming.h"
@@ -93,17 +94,21 @@ void glib_message_suppressor(const gchar* domain, GLogLevelFlags level, const gc
 }
 
 bool should_suppress_device_line(const std::string& line) {
-  if (line.find("opening /dev/rpmsg_ctrl0") != std::string::npos)
+  // Match only the legacy dispatcher's whole-line device messages.
+  if (line == "Nodes:")
     return true;
-  if (line.find("opened /dev/rpmsg") != std::string::npos)
-    return true;
-  if (line.find("/dev/rpmsg") != std::string::npos)
-    return true;
-  if (line.find("Nodes:") != std::string::npos)
-    return true;
-  if ((line.find("Loading model ") != std::string::npos ||
-       line.find("Done loading ") != std::string::npos) &&
-      line.find("_mla.elf") != std::string::npos) {
+
+  for (const std::string_view prefix :
+       {std::string_view("\t/dev/rpmsg"), std::string_view("opening /dev/rpmsg"),
+        std::string_view("opened /dev/rpmsg")}) {
+    if (line.starts_with(prefix)) {
+      const std::string_view rest = std::string_view(line).substr(prefix.size());
+      return !rest.empty() && rest.find_first_of(" \t") == std::string_view::npos;
+    }
+  }
+
+  if ((line.starts_with("Loading model ") || line.starts_with("Done loading ")) &&
+      line.ends_with("_mla.elf")) {
     return true;
   }
   return false;
@@ -218,6 +223,21 @@ bool should_suppress_verbosity_line(const std::string& line) {
   return false;
 }
 
+} // namespace
+
+namespace pipeline_internal {
+
+bool should_suppress_stdio_line(int target_fd, const std::string& line) {
+  // The legacy dispatcher writes its device messages to stdout only.
+  if (target_fd == STDOUT_FILENO && should_suppress_device_line(line))
+    return true;
+  return should_suppress_verbosity_line(line);
+}
+
+} // namespace pipeline_internal
+
+namespace {
+
 void start_stdio_filter(int target_fd, std::vector<std::unique_ptr<std::thread>>& threads) {
   int fds[2];
   if (pipe(fds) != 0)
@@ -236,29 +256,31 @@ void start_stdio_filter(int target_fd, std::vector<std::unique_ptr<std::thread>>
   }
   close(fds[1]);
 
-  threads.emplace_back(std::make_unique<std::thread>([read_fd = fds[0], orig_fd]() {
+  threads.emplace_back(std::make_unique<std::thread>([read_fd = fds[0], orig_fd, target_fd]() {
     std::string buffer;
     buffer.reserve(1024);
     char chunk[512];
-    auto flush = [&](bool force_newline) {
+    // A line longer than the buffer is matched by its first 8192 bytes only. The rest of that line
+    // follows the same decision, passed on or dropped as it arrives, until its newline.
+    enum class MidLine { None, Forward, Drop };
+    MidLine mid_line = MidLine::None;
+    auto flush = [&]() {
       if (buffer.empty())
         return;
-      std::string_view raw(buffer);
-      std::string_view trimmed = raw;
-      while (!trimmed.empty() && (trimmed.back() == '\n' || trimmed.back() == '\r')) {
-        trimmed.remove_suffix(1);
+      const bool line_ends = buffer.back() == '\n';
+      bool drop = (mid_line == MidLine::Drop);
+      if (mid_line == MidLine::None) {
+        std::string_view trimmed(buffer);
+        while (!trimmed.empty() && (trimmed.back() == '\n' || trimmed.back() == '\r')) {
+          trimmed.remove_suffix(1);
+        }
+        std::string line(trimmed);
+        drop = !line.empty() && pipeline_internal::should_suppress_stdio_line(target_fd, line);
       }
-      std::string line(trimmed);
-      if (!line.empty() &&
-          (should_suppress_device_line(line) || should_suppress_verbosity_line(line))) {
-        buffer.clear();
-        return;
+      if (!drop) {
+        (void)write(orig_fd, buffer.data(), buffer.size());
       }
-      const ssize_t wrote = write(orig_fd, raw.data(), raw.size());
-      const bool wrote_output = (wrote > 0);
-      if (force_newline && wrote_output && raw.back() != '\n') {
-        (void)write(orig_fd, "\n", 1);
-      }
+      mid_line = line_ends ? MidLine::None : (drop ? MidLine::Drop : MidLine::Forward);
       buffer.clear();
     };
 
@@ -268,14 +290,12 @@ void start_stdio_filter(int target_fd, std::vector<std::unique_ptr<std::thread>>
         break;
       for (ssize_t i = 0; i < n; ++i) {
         buffer.push_back(chunk[i]);
-        if (chunk[i] == '\n') {
-          flush(false);
-        } else if (buffer.size() >= 8192) {
-          flush(true);
+        if (chunk[i] == '\n' || buffer.size() >= 8192) {
+          flush();
         }
       }
     }
-    flush(false);
+    flush();
     close(read_fd);
     close(orig_fd);
   }));

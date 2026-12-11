@@ -9,6 +9,7 @@
 #include "pipeline/TensorAdapters.h"
 #include "pipeline/TensorCore.h"
 #include "pipeline/GraphOptions.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include "test_utils.h"
 
@@ -262,7 +263,7 @@ simaai::neat::Tensor make_padded_decoder_nv12_tensor(int w, int visible_h, int p
   t.dtype = simaai::neat::TensorDType::UInt8;
   t.layout = simaai::neat::TensorLayout::HW;
   t.shape = {visible_h, w};
-  t.device = {simaai::neat::DeviceType::SIMA_CVU, 0};
+  t.device = {simaai::neat::DeviceType::DSP, 0};
   t.read_only = true;
   t.semantic.image = simaai::neat::ImageSpec{simaai::neat::ImageSpec::PixelFormat::NV12, ""};
 
@@ -571,7 +572,7 @@ int main() {
       };
       InputOptions source;
       source.max_width = 4096;
-      source.memory_policy = InputMemoryPolicy::SystemMemory;
+      source.memory_policy = sima_test::legacy_input_policy::SystemMemory;
       source.do_timestamp = false;
       View view;
       view.vertices.push_back(std::make_shared<Input>("image", source));

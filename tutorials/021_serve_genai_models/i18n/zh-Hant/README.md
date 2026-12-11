@@ -98,6 +98,12 @@ python3 share/sima-neat/tutorials/021_serve_genai_models/request_chat_completion
   "Give me three tips for designing a small REST API."
 ```
 
+### 在聊天請求中加入音訊
+
+請使用支援音訊輸入的模型，例如多模態 Gemma 4 E2B 或 E4B。在 C++ 或 Python API 中，設定 `GenerationRequest.prompt`，並設定 `audio_file` 或 `audio`（單聲道 16 kHz Float32 PCM）。若有多輪對話，請依提示中的順序將文字及附件放入 `ChatMessage.parts`。
+
+透過 HTTP 傳送時，請先將 WAV 或 MP3 檔案以 Base64 編碼。在 `/v1/chat/completions` 的使用者訊息中加入 `input_audio` 內容項目。在 `/api/chat` 中，將編碼後的音訊放入使用者訊息的 `images` 陣列。在 `/api/generate` 中，將音訊放入與 `prompt` 同層的頂層 `images` 陣列。
+
 ### 向 LLM 發送工具呼叫請求
 
 與 OpenAI 相容的 `POST /v1/chat/completions` 端點和與 Ollama 相容的
@@ -184,8 +190,6 @@ python3 share/sima-neat/tutorials/021_serve_genai_models/request_audio_transcrip
 包含語音。`avg_logprob` 是生成詞彙單元的平均對數機率，其中較高的（不太負）值表示更可靠的解碼。
 
 ## In Practice
-
-當網路邊界對應用程式有幫助時，請使用伺服器。對於同一進程中的低負載應用程式碼，請使用直接的 `GenAIModel`、`VisionLanguageModel` 和 `ASRModel` 呼叫。
 
 對於一般應用程式，請執行一個 `GenAIServer` 進程，並使用多個已部署的模型名稱。如果 DevKit 具有足夠的記憶體，則多個伺服器進程可以綁定不同的端口，但它們會載入自己的模型實例，並且仍然共享相同的 MLA 硬體閘道器，因此不應將其視為一種增加硬體吞吐量的方法。
 
