@@ -2701,8 +2701,9 @@ bool tensor_has_dmabuf_memory(const Tensor& tensor) {
 
 namespace {
 
-// The dma-buf GstMemory holding a dense tensor's bytes, or null.
-GstMemory* dense_tensor_dmabuf_memory(const Tensor& tensor) {
+// The dma-buf GstMemory holding a dense tensor's bytes, or null. `memory_count`, when given,
+// receives the number of memories of the tensor's buffer.
+GstMemory* dense_tensor_dmabuf_memory(const Tensor& tensor, guint* memory_count = nullptr) {
   if (!tensor.storage || tensor.storage->kind != StorageKind::GstSample ||
       !tensor.storage->holder || !tensor.is_dense() || !tensor.is_contiguous() ||
       tensor.byte_offset < 0 || tensor.route.memory_index < -1)
@@ -2715,22 +2716,37 @@ GstMemory* dense_tensor_dmabuf_memory(const Tensor& tensor) {
     index = 0;
   if (index < 0 || static_cast<guint>(index) >= count)
     return nullptr;
+  if (memory_count)
+    *memory_count = count;
   GstMemory* memory = gst_buffer_peek_memory(buffer, static_cast<guint>(index));
   return gst_is_dmabuf_memory(memory) ? memory : nullptr;
 }
 
-} // namespace
-
-bool tensor_dmabuf_reaches_ev74(const Tensor& tensor) {
-  GstMemory* memory = dense_tensor_dmabuf_memory(tensor);
-  if (!memory)
-    return false;
-  const std::uint64_t flags = tensor.storage->sima_mem_target_flags;
+// What SiMa target flags say about EV74 reach: EV74 yes, an MLA DMS target no, none unknown.
+std::optional<bool> target_flags_reach_ev74(std::uint64_t flags) {
   if (flags & GST_SIMAAI_MEMORY_TARGET_EV74)
     return true;
   if (flags & (GST_SIMAAI_MEMORY_TARGET_DMS0 | GST_SIMAAI_MEMORY_TARGET_DMS1 |
                GST_SIMAAI_MEMORY_TARGET_DMS2 | GST_SIMAAI_MEMORY_TARGET_DMS3))
     return false;
+  return std::nullopt;
+}
+
+} // namespace
+
+bool tensor_dmabuf_reaches_ev74(const Tensor& tensor) {
+  guint memory_count = 0U;
+  GstMemory* memory = dense_tensor_dmabuf_memory(tensor, &memory_count);
+  if (!memory)
+    return false;
+  // The selected memory's own target decides. The storage's flags are the union over every
+  // memory of the buffer, so they describe this memory only when it is the buffer's only one
+  // (a driver dma-buf keeps its placement only in the storage).
+  auto reach = target_flags_reach_ev74(GST_MINI_OBJECT_FLAGS(memory));
+  if (!reach && memory_count == 1U)
+    reach = target_flags_reach_ev74(tensor.storage->sima_mem_target_flags);
+  if (reach)
+    return *reach;
   // The heap is known only for buffers the Scheduler's allocator made; nothing is mapped.
   namespace dma = ::simaai::scheduler::client::dma;
   const auto retained = dma::DmaBufMemory::retain(memory);

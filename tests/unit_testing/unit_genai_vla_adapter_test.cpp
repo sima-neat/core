@@ -316,6 +316,22 @@ DmaBufFrame dmabuf_frame(std::vector<std::uint8_t>& pixels, int height, int widt
   return frame;
 }
 
+// A frame in the first of two dma-buf memories, each tagged with its own target. The storage
+// carries the union of both targets, as for a buffer read from a pipeline.
+DmaBufFrame two_memory_frame(std::vector<std::uint8_t>& pixels, int height, int width,
+                             std::uint64_t image_target, std::uint64_t sibling_target) {
+  auto frame = dmabuf_frame(pixels, height, width, image_target | sibling_target);
+  auto* sample = static_cast<GstSample*>(frame.tensor.storage->holder.get());
+  GstBuffer* buffer = gst_sample_get_buffer(sample);
+  GstBuffer* sibling = sima_test::make_bookkeeping_dmabuf(pixels.size());
+  gst_buffer_append_memory(buffer, gst_buffer_get_memory(sibling, 0U));
+  gst_buffer_unref(sibling);
+  GST_MINI_OBJECT_FLAG_SET(gst_buffer_peek_memory(buffer, 0U), image_target);
+  GST_MINI_OBJECT_FLAG_SET(gst_buffer_peek_memory(buffer, 1U), sibling_target);
+  frame.tensor.route.memory_index = 0;
+  return frame;
+}
+
 // Each kind of camera frame reaches the EV74 with at most one copy, and a frame the EV74 reads in
 // place is never mapped for the CPU.
 void camera_frame_checks() {
@@ -352,7 +368,9 @@ void camera_frame_checks() {
   require(frame.in_place && frame.height == height && frame.width == width && *ev74.maps == 0,
           "an EV74 frame is read in place without a CPU mapping");
 
-  // A dma-buf the EV74 cannot reach, in MLA memory or of unknown origin, is copied once.
+  // A dma-buf the EV74 cannot reach, in MLA memory or of unknown origin, is copied once. The
+  // memories of these single-memory frames carry no target: the storage's target describes them,
+  // as for a driver dma-buf (the EV74 case above too).
   for (const std::uint64_t flags :
        {std::uint64_t(GST_SIMAAI_MEMORY_TARGET_DMS0), std::uint64_t(0)}) {
     auto elsewhere = dmabuf_frame(pixels, height, width, flags);
@@ -361,6 +379,16 @@ void camera_frame_checks() {
     require(copied(elsewhere.tensor, dense) && *elsewhere.maps == 1,
             "a dma-buf outside the EV74's memory is copied once");
   }
+
+  // With two memories, the image memory's own target decides, not its sibling's.
+  constexpr auto ev74_target = std::uint64_t(GST_SIMAAI_MEMORY_TARGET_EV74);
+  constexpr auto mla_target = std::uint64_t(GST_SIMAAI_MEMORY_TARGET_DMS0);
+  auto beside_ev74 = two_memory_frame(pixels, height, width, mla_target, ev74_target);
+  require(!inspect_camera_frame(beside_ev74.tensor).in_place && *beside_ev74.maps == 0,
+          "an MLA image memory beside an EV74 memory is not pushed in place");
+  auto beside_mla = two_memory_frame(pixels, height, width, ev74_target, mla_target);
+  require(inspect_camera_frame(beside_mla.tensor).in_place && *beside_mla.maps == 0,
+          "an EV74 image memory beside an MLA memory is read in place");
 
   // A frame that is not an RGB image is refused before anything is mapped.
   auto bgr = dmabuf_frame(pixels, height, width, GST_SIMAAI_MEMORY_TARGET_EV74);
