@@ -152,3 +152,6 @@ generated/platform_version.h
 
 # Source-first native dependency builds and installed package stages
 /deps/backend/
+
+# Written by sima-i18n translate; tutorial freshness is checked from Git history.
+tutorials/i18n/translation-sources.json

@@ -111,6 +111,38 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      # Compares the branch with its merge base on the protected branch it
+      # came from, so other people's merges never make a branch fail here.
+      # See the script for the I18n-Unchanged commit-message line. The branch
+      # condition lives in the script: this job must have no step or job conditions
+      # (tests/tools/test_vulcan_ci_docs_only.py).
+      - name: Check translations follow English changes
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_EVENT_NAME}" != "push" || "${GITHUB_REF_TYPE}" != "branch" \
+                || "${GITHUB_REF_NAME}" == "develop" || "${GITHUB_REF_NAME}" == "main" ]]; then
+            echo "Not a feature-branch push; translation drift is reported on develop instead."
+            exit 0
+          fi
+          mapfile -t bases < <(git for-each-ref --format='%(refname)' \
+              refs/remotes/origin/develop refs/remotes/origin/main 'refs/remotes/origin/release*' \
+            | grep -vxF "refs/remotes/origin/${GITHUB_REF_NAME}")
+          python3 scripts/ci/check_translation_freshness.py pr --base "${bases[@]}"
+
+      - name: Test localization tooling
+        shell: bash
+        run: |
+          set -euo pipefail
+          test_venv="${RUNNER_TEMP}/localization-tests"
+          python3 -m venv "${test_venv}"
+          "${test_venv}/bin/python" -m pip install --disable-pip-version-check pytest
+          "${test_venv}/bin/python" -m pytest -q \
+            tests/test_check_translation_freshness.py \
+            tests/test_generate_tutorial_docs.py
 
       - name: Setup Node.js
         uses: actions/setup-node@v5
@@ -278,11 +310,20 @@ jobs:
             printf '  %s\n' "${changed_files[@]}"
             if [[ "${#changed_files[@]}" -gt 0 ]]; then
               docs_only=true
+              # Tutorial translations and i18n catalogs/manifests are validated by
+              # the documentation-localization job. English tutorial READMEs are
+              # not listed: tests/tutorials checks them against the sources on DevKit.
               for path in "${changed_files[@]}"; do
-                if [[ "${path}" != docs/* && "${path}" != website/* ]]; then
-                  docs_only=false
-                  break
-                fi
+                case "${path}" in
+                  docs/* | website/*) ;;
+                  tutorials/i18n/*) ;;
+                  tutorials/[0-9][0-9][0-9]_*/i18n/*) ;;
+                  pcie_host/tutorials/[0-9][0-9][0-9]_*/i18n/*) ;;
+                  *)
+                    docs_only=false
+                    break
+                    ;;
+                esac
               done
             fi
           else
@@ -1204,7 +1245,7 @@ jobs:
           export SIMA_TEST_LLIMA_VLM_MODEL="${SIMA_TEST_LLIMA_VLM_MODEL:-LFM2.5-VL-450M-Autoround-a16w4}"
           export SIMA_TEST_LLIMA_ASR_MODEL="${SIMA_TEST_LLIMA_ASR_MODEL:-whisper-small-a16w8}"
           export SIMA_TEST_LLIMA_REASONING_QWEN_MODEL="${SIMA_TEST_LLIMA_REASONING_QWEN_MODEL:-Qwen3-0.6B-Autoround-a16w4}"
-          export SIMA_TEST_LLIMA_REASONING_GEMMA_MODEL="${SIMA_TEST_LLIMA_REASONING_GEMMA_MODEL:-Gemma-4-E2B-it-TextOnly-GPTQ-a16w4}"
+          export SIMA_TEST_LLIMA_REASONING_GEMMA_MODEL="${SIMA_TEST_LLIMA_REASONING_GEMMA_MODEL:-Gemma-4-E2B-it-GPTQ-Multimodal-a16w4}"
 
           prepare_models_lock="${LLIMA_MODELS_PATH}/.prepare-models.lock"
           if [[ "${LLIMA_MODELS_PATH}" == /media/nvme/llima/models ]]; then
