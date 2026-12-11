@@ -551,6 +551,32 @@ void merge_rows() {
             "backend joins cameras' decoded frames (a decoder, or the Queue right behind it) into "
             "one Model's first stage or one Output");
   }
+  {
+    // A camera with a tap beside its decoder (graphs::Branch behind RtspEncodedInput) whose
+    // frames go into a merge: refused before anything connects (U1, E5).
+    nodes::groups::RtspEncodedInputOptions o;
+    o.url = camera().url();
+    o.source_fps = 30;
+    Graph branch = graphs::Branch("encoded", {"units", "decode"});
+    Graph units("units");
+    units.add(nodes::Input("units"));
+    units.add(nodes::Output("units_out"));
+    Graph decoded_frames("decode");
+    decoded_frames.add(nodes::Input("decode"));
+    decoded_frames.add(nodes::SimaDecode());
+    Graph into = detector();
+    Graph g;
+    g.connect(nodes::groups::RtspDecodedInput(options()), into);
+    g.connect(nodes::groups::RtspEncodedInput(o), branch);
+    g.connect(branch, units);
+    g.connect(branch, decoded_frames);
+    g.connect(decoded_frames, into);
+    refused("merge: a camera with a tap beside its decoder into a merge", std::move(g),
+            error_codes::kPipelineShape, kSubjectByLabel,
+            "it hands its access units to Outputs beside a decoder whose frames go into a merge "
+            "of several cameras, and a tap beside the decoder is carried only for a camera of its "
+            "own on this backend");
+  }
 }
 
 // An application's frames as the Input of a merge declares them (C-M3): NV12 1280x720.

@@ -1150,6 +1150,13 @@ void plan_cameras(const DataflowGraphView& view, const Qualification& q, Dataflo
                   "decoder, and an encoded camera's Outputs on this backend are fed from one node"};
           return;
         }
+        if (component.merge != kNoCameraMerge) {
+          *why = {nullptr, "node " + camera->source_text,
+                  "it hands its access units to Outputs beside a decoder whose frames go into a "
+                  "merge of several cameras, and a tap beside the decoder is carried only for a "
+                  "camera of its own on this backend"};
+          return;
+        }
         // A tap beside the decoder: the source runs with the tap's interval (PLAN-U1 section 3).
         camera->parameter_set_interval = camera->units_parameter_set_interval;
         for (const std::size_t vertex : chain.unit_outputs) {
