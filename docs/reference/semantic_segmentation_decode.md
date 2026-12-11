@@ -64,12 +64,11 @@ model output is a single class-map tensor, `[N,H,W]`, and
 
 `nodes::ResizeArgMax(...)` in C++ and `pyneat.nodes.resize_argmax(options)`
 in Python run the same decode on any tensor that matches the contract below. This
-fragment decodes one score tensor, `scores`, into a 512 by 512 class map:
+fragment decodes one CMA-backed score tensor, `scores`, into a 512 by 512 class map:
 
 ```cpp
 InputOptions input;
 input.payload_type = PayloadType::Tensor;
-input.memory_policy = InputMemoryPolicy::Ev74;
 input.caps_override = "application/vnd.simaai.tensor, representation=(string)tensor-set, "
                       "storage=(string)tensorbuffer";
 

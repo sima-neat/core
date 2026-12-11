@@ -3,6 +3,7 @@
 #include <nanobind/stl/optional.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
+#include <nanobind/stl/variant.h>
 
 #include <simaai/neat/pcie/Model.h>
 #include <simaai/neat/pcie/Runtime.h>
@@ -386,10 +387,26 @@ void bind_genai(nb::module_& parent) {
       .def_rw("media_directory", &g::ConnectionOptions::media_directory)
       .def_rw("startup_timeout_ms", &g::ConnectionOptions::startup_timeout_ms)
       .def_rw("request_timeout_ms", &g::ConnectionOptions::request_timeout_ms);
+  nb::class_<g::EncodedAudio>(m, "EncodedAudio")
+      .def(nb::init<>())
+      .def_rw("data", &g::EncodedAudio::data)
+      .def_rw("format", &g::EncodedAudio::format);
   nb::class_<g::ChatMessage>(m, "ChatMessage")
       .def(nb::init<>())
       .def_rw("role", &g::ChatMessage::role)
       .def_rw("content", &g::ChatMessage::content)
+      .def_prop_rw(
+          "parts", [](const g::ChatMessage& m) { return m.parts; },
+          [](g::ChatMessage& m, const std::vector<nb::object>& items) {
+            std::vector<g::ChatContentPart> parts;
+            for (const auto& item : items) {
+              if (nb::hasattr(item, "__array_interface__"))
+                parts.emplace_back(tensor_from_numpy(item, false, pcie::PixelFormat::Unknown, ""));
+              else
+                parts.push_back(nb::cast<g::ChatContentPart>(item));
+            }
+            m.parts = std::move(parts);
+          })
       .def_prop_rw(
           "images", [](const g::ChatMessage& r) { return r.images; },
           [](g::ChatMessage& r, nb::object x) {

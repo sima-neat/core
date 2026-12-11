@@ -195,7 +195,7 @@ Core는 빌드마다 하나의 계획 경로를 사용합니다.
 4. 힙을 선택하고 공통 물리 DAG 수명 증명에 따라 패킹합니다.
 5. 단계별 `FrameLayout`과 게시 정보를 확정하고 배치를 수정하지 않고 한 번 렌더링합니다.
 
-EV74 접근에는 CMA가 필요하며 소유한 MLA/A65 전용 캐리어는 DMS를 사용합니다. 조건을 충족하는 새 A65 공개 종단은 HostCpu를 사용할 수 있습니다. 가져온 저장 공간, 오프셋, 형상 및 생산자 대여는 고정됩니다. 팬아웃은 모든 소비자를 포함하고 뷰는 루트 캐리어를 공유합니다.
+EV74 접근 또는 명시적인 `OutputOptions::placement = OutputPlacement::DSP` 출력에는 CMA가 필요하며 소유한 MLA/A65 전용 캐리어는 DMS를 사용합니다. 조건을 충족하는 새 A65 공개 종단은 HostCpu를 사용할 수 있습니다. 가져온 저장 공간, 오프셋, 형상 및 생산자 대여는 고정됩니다. 팬아웃은 모든 소비자를 포함하고 뷰는 루트 캐리어를 공유합니다.
 
 `AllocationPolicy::PreferDmsThenCma`는 해당 소유 DMS 할당의 용량이 부족할 때 CMA 폴백을 명시적으로 허용합니다. 일반 Linux 메모리를 선택하지 않습니다. 풀 경계, Queue 경계, 독립 호출 및 유지된 출력이 수명 재사용을 제한합니다.
 
@@ -449,7 +449,7 @@ Core 게시/캐리어 메타데이터는 명시적으로 유지되며 수치 타
 `FrameSpan` 오프셋은 그래프 전체 주소가 아니라 해당 할당과 버퍼 그룹 내부 값입니다. 서로 다른 그룹의 같은 오프셋은 겹치지 않습니다. BoxDecode와 ArgMax는 헤드 상대 텐서 오프셋과 저장 공간 오프셋을 분리합니다. 직접 메모리 입력과 런타임 물리 바인딩 입력은 각 주소 지정 방식을 유지합니다.
 
 Core는 Preproc, 변환과 ArgMax, BoxDecode, SuperPoint, LiDAR/BEV 커널 노드(SimaVoxelize, SimaPillarScatter,
-SimaBEVPoolPlan, SimaBEVPool), ResizeArgMax 등의 비전 단계를 표준 요청과
+SimaBEVPoolPlan, SimaBEVPool, SimaCenterHeadDecode), ResizeArgMax 등의 비전 단계를 표준 요청과
 명시적 텐서 포트 매핑으로 lowering합니다. Scheduler의 범용 텐서 단계 엔진은 GStreamer
 바인딩과 게시를 소유하고, Runner는 의존성, 비동기 실행과 실행 중 버퍼 수명을 소유합니다.
 Core는 논리 형상만이 아니라 상위 할당 계약이나 입력 저장소에서 캐리어 용량을 가져옵니다.

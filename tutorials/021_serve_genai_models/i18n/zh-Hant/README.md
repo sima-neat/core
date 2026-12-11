@@ -98,6 +98,12 @@ python3 share/sima-neat/tutorials/021_serve_genai_models/request_chat_completion
   "Give me three tips for designing a small REST API."
 ```
 
+### 在聊天請求中加入音訊
+
+請使用支援音訊輸入的模型，例如多模態 Gemma 4 E2B 或 E4B。在 C++ 或 Python API 中，設定 `GenerationRequest.prompt`，並設定 `audio_file` 或 `audio`（單聲道 16 kHz Float32 PCM）。若有多輪對話，請依提示中的順序將文字及附件放入 `ChatMessage.parts`。
+
+透過 HTTP 傳送時，請先將 WAV 或 MP3 檔案以 Base64 編碼。在 `/v1/chat/completions` 的使用者訊息中加入 `input_audio` 內容項目。在 `/api/chat` 中，將編碼後的音訊放入使用者訊息的 `images` 陣列。在 `/api/generate` 中，將音訊放入與 `prompt` 同層的頂層 `images` 陣列。
+
 ### 向 LLM 發送工具呼叫請求
 
 與 OpenAI 相容的 `POST /v1/chat/completions` 端點和與 Ollama 相容的
