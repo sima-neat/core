@@ -1750,8 +1750,8 @@ RUN_TEST(
         const auto t0 = std::chrono::steady_clock::now();
         const runtime::DataflowCameraAttemptBounds bounds =
             runtime::dataflow_camera_attempt_bounds(config, t0);
-        simaai::dataflow::Result<m::RtspSession> opened = runtime::try_open_dataflow_camera(
-            config, bounds.deadline, 0, {}, -1, bounds.answer_by);
+        simaai::dataflow::Result<m::RtspSession> opened =
+            runtime::try_open_dataflow_camera(config, bounds.deadline, 0, {}, -1, bounds.answer_by);
         const double gave_up = seconds_since(t0);
         const simaai::dataflow::Error* error = simaai::dataflow::failure(opened);
         require(error != nullptr && goes_pending(config, *error) && gave_up < 2.6,

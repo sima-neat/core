@@ -89,12 +89,10 @@ df::LinkPolicy units_link(const DataflowRunConfig& config, std::size_t output) {
                         .stale_after = {}};
 }
 
-std::unique_ptr<DataflowCameraRun> start_encoded(const DataflowRunConfig& config,
-                                                 const DataflowCameraConfig& camera,
-                                                 const DataflowStreamDescription& d,
-                                                 media::RtspSession&& session,
-                                                 const std::vector<std::size_t>& outputs,
-                                                 const char* where) {
+std::unique_ptr<DataflowCameraRun>
+start_encoded(const DataflowRunConfig& config, const DataflowCameraConfig& camera,
+              const DataflowStreamDescription& d, media::RtspSession&& session,
+              const std::vector<std::size_t>& outputs, const char* where) {
   auto run = std::make_unique<DataflowCameraRun>();
   run->encoded = true;
   // The planner admits an encoded chain of H.264 only (plan_dataflow_camera).
