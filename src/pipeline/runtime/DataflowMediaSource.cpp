@@ -327,9 +327,12 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
         if (format == "NV16" && out.codec == Codec::Jpeg) {
           out.yuv422 = true; // a 4:2:2 Motion JPEG stream's frames, as they are
         } else if (format != "NV12") {
+          // H.264's refusal keeps its text; the other codecs' name the formats they give.
           return decline("option SimaDecodeOptions::out_format = " + format,
                          "it asks the decoder for " + format + " frames, and " + kAsTheyAre +
-                             " (NV12; NV16 from a 4:2:2 Motion JPEG stream)");
+                             (out.codec == Codec::H264
+                                  ? ""
+                                  : " (NV12; NV16 from a 4:2:2 Motion JPEG stream)"));
         }
         if (!o.raw_output) {
           return decline("option SimaDecodeOptions::raw_output = false",
