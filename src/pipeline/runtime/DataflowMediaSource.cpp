@@ -518,8 +518,11 @@ namespace media = ::simaai::dataflow::media;
 using ::simaai::dataflow::MediaRow;
 
 // The NeatError GStreamer's build gives a camera's failure (GstErrorNormalizer.cpp: its code, its
-// title, the element as the Stage, the location as the Source, its actions; rendered as
-// render_diagnostic_body renders them), with this backend's Diagnostic ID.
+// title, the element as the Stage, its facts, its actions; rendered as render_diagnostic_body
+// renders them), with this backend's Diagnostic ID. The location (without credentials) is the
+// Source fact only of the failures whose GStreamer form has one: the RTSP source's own, the
+// connection (rtsp_connection_failed) and the credentials (authentication_failed); a parser's or
+// a decoder's (invalid_h264, media_format) has none.
 [[noreturn]] void
 throw_camera(const DataflowCameraConfig& camera, const char* code, const char* id,
              const std::string& title, std::initializer_list<std::string> actions,
@@ -527,7 +530,9 @@ throw_camera(const DataflowCameraConfig& camera, const char* code, const char* i
              std::initializer_list<std::pair<const char*, std::string>> facts = {}) {
   std::string body = title;
   body += "\n\nStage: " + (stage.empty() ? camera.source_element : stage);
-  if (!camera.source_url.empty()) {
+  const std::string_view kind = code;
+  if ((kind == error_codes::kRtspConnectionFailed || kind == error_codes::kIoOpen) &&
+      !camera.source_url.empty()) {
     body += "\nSource: " + camera.source_url;
   }
   for (const auto& [name, value] : facts) {

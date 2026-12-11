@@ -181,8 +181,12 @@ void fails(const std::string& row, const runtime::DataflowCameraConfig& config,
     report = e.report().to_json();
     require(e.report().error_code == code, row + ": code " + e.report().error_code);
   }
-  std::string body = "[" + code + "] " + title +
-                     "\n\nStage: n0_rtspsrc_1\nSource: " + config.source_url + "\n\nHow to fix:";
+  // The location is the Source fact of GStreamer's RTSP source failures (connection,
+  // credentials) only; its invalid-stream form has none.
+  const bool source = code == error_codes::kRtspConnectionFailed || code == error_codes::kIoOpen;
+  std::string body = "[" + code + "] " + title + "\n\nStage: n0_rtspsrc_1" +
+                     (source ? "\nSource: " + config.source_url : std::string()) +
+                     "\n\nHow to fix:";
   for (const std::string& action : actions) {
     body += "\n- " + action;
   }
@@ -217,7 +221,7 @@ void codec_build_errors() {
   runtime::DataflowCameraConfig config = camera("rtsp://127.0.0.1:1/cam");
   const std::string head =
       "[misconfig.media_format] A pipeline stage received a media format it "
-      "does not support.\n\nStage: n5_decoder_1\nSource: rtsp://127.0.0.1:1/cam";
+      "does not support.\n\nStage: n5_decoder_1";
   const std::string configure =
       "\n\nHow to fix:\n- Configure the connected stages to use a supported media format.\n- Add "
       "an explicit media-format conversion stage when the formats differ.";
