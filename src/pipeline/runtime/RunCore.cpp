@@ -962,6 +962,9 @@ bool RunCore::ensure_graph_pipeline_built(std::size_t index, const Sample& sampl
       std::lock_guard<std::mutex> lock(pipe.transport.mu);
       pipe.run_core = std::move(run_core);
       pipe.built_tensor_input = pipe.run_core->pipeline.built_tensor_input;
+      // Publish the child's resolved queue policy with its spec. The plan only has defaults.
+      pipe.stream_opt.copy_input = pipe.run_core->opt.advanced.copy_input &&
+                                   !pipe.run_core->pipeline.stream_opt.require_device_visible_input;
       pipe.transport.built.store(true, std::memory_order_release);
       pipe.transport.building = false;
     }

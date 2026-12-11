@@ -10,8 +10,6 @@ namespace run_internal {
 
 void validate_original_images(const Run& run, const std::vector<cv::Mat>& inputs,
                               const char* where);
-void validate_built_tensor_batch(const runtime::RunCore* core, const Sample& msgs);
-
 RunStats stats(const Run& run);
 InputStreamStats input_stats(const Run& run);
 RunDiagSnapshot diag_snapshot(const Run& run);
@@ -83,17 +81,21 @@ inline int zero_copy_backpressure_cap() {
   return 0;
 }
 
-inline void force_copy_tensor_if_zero_copy(simaai::neat::Tensor& t) {
+inline void force_copy_tensor_if_zero_copy(simaai::neat::Tensor& t, bool preserve_axes) {
   if (!tensor_is_zero_copy(t))
     return;
-  t = t.clone();
+  auto copy = t.clone();
+  // Queue pressure must not change the shape already admitted by the caller.
+  if (preserve_axes)
+    copy.axis_semantics = std::move(t.axis_semantics);
+  t = std::move(copy);
   t.read_only = false;
 }
 
-inline void force_copy_sample_if_zero_copy(Sample& sample) {
+inline void force_copy_sample_if_zero_copy(Sample& sample, bool preserve_axes) {
   if (sample.kind == SampleKind::TensorSet) {
     for (auto& tensor : sample.tensors) {
-      force_copy_tensor_if_zero_copy(tensor);
+      force_copy_tensor_if_zero_copy(tensor, preserve_axes);
     }
     sample.owned = true;
     return;
@@ -101,7 +103,7 @@ inline void force_copy_sample_if_zero_copy(Sample& sample) {
   if (!sample_is_multi_output(sample))
     return;
   for (auto& field : sample.fields) {
-    force_copy_sample_if_zero_copy(field);
+    force_copy_sample_if_zero_copy(field, preserve_axes);
   }
   sample.owned = true;
 }
@@ -143,7 +145,7 @@ inline void maybe_force_copy_for_backpressure(Sample& sample, std::size_t qsize,
   const int cap = zero_copy_backpressure_cap();
   if (cap <= 0 || qsize < static_cast<std::size_t>(cap))
     return;
-  force_copy_sample_if_zero_copy(sample);
+  force_copy_sample_if_zero_copy(sample, true);
   if (debug_enabled) {
     std::fprintf(stderr,
                  "[PIPELINE] zero_copy_backpressure where=%s qsize=%zu cap=%d stream_id=%s\n",
@@ -158,7 +160,7 @@ inline void maybe_force_copy_for_backpressure(simaai::neat::Tensor& tensor, std:
   const int cap = zero_copy_backpressure_cap();
   if (cap <= 0 || qsize < static_cast<std::size_t>(cap))
     return;
-  force_copy_tensor_if_zero_copy(tensor);
+  force_copy_tensor_if_zero_copy(tensor, true);
   if (debug_enabled) {
     std::fprintf(stderr, "[PIPELINE] zero_copy_backpressure where=%s qsize=%zu cap=%d\n",
                  where ? where : "queue", qsize, cap);

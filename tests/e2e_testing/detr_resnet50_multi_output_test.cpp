@@ -385,12 +385,13 @@ int main(int argc, char** argv) {
 
     // Each malformed input gets its own Runner, so a check cannot pass on an earlier error.
     auto check_rejected = [&](const std::string& name, const simaai::neat::TensorList& bad,
-                              const char* expected_reason = nullptr, bool sample_seed = false) {
+                              const char* expected_reason = nullptr, bool sample_seed = false,
+                              const char* expected_code = nullptr) {
       auto fresh = sample_seed ? model.build(simaai::neat::sample_from_tensors({people.tensor}))
                                : model.build(simaai::neat::TensorList{people.tensor});
       std::string what;
       const bool rejected = throws([&] { (void)fresh.run(bad, kTimeoutMs); }, &what);
-      check(rejected &&
+      check(rejected && (!expected_code || what.find(expected_code) != std::string::npos) &&
                 (expected_reason == nullptr || what.find(expected_reason) != std::string::npos),
             name + " is rejected" +
                 (expected_reason ? std::string(" for '") + expected_reason + "'" : ""),
@@ -409,7 +410,8 @@ int main(int argc, char** argv) {
     check_rejected("wrong input shape",
                    {simaai::neat::Tensor::from_vector(small, {1, 320, 320, 3},
                                                       simaai::neat::TensorMemory::DSP)},
-                   "does not match the input this Run was built with");
+                   "does not match the input this Run was built with", false,
+                   "misconfig.input_shape");
     std::vector<uint8_t> bytes(static_cast<std::size_t>(kInputSize) * kInputSize * 3, 0);
     check_rejected("wrong input dtype",
                    {simaai::neat::Tensor::from_vector(bytes, {1, kInputSize, kInputSize, 3},

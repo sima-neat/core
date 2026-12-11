@@ -1101,62 +1101,19 @@ void Run::enqueue_run_images(const std::vector<cv::Mat>& inputs) {
   }
   if (!push_message_impl(pipeline_internal::sample_from_tensors_for_input(
                              tensors, st->pipeline.tensor_input_opt_for_cv->options),
-                         true)) {
+                         true, "Run::run")) {
     throw_push_returned_false("Run::run", last_error());
   }
 }
 
 void Run::enqueue_run_tensors(const TensorList& inputs) {
-  if (inputs.empty()) {
-    throw std::runtime_error(
-        decorate_with_error_code(error_codes::kRuntimePull, "Run::run: empty tensor list"));
-  }
-  if (core_ && core_->graph_execution_) {
-    if (!push(inputs)) {
-      throw_push_returned_false("Run::run", last_error());
-    }
-    return;
-  }
-  if (core_ && core_->pipeline.input_route_processor) {
-    if (!push_message_impl(
-            core_->pipeline.input_route_processor->process_tensors(inputs, "Run::run"), true)) {
-      throw_push_returned_false("Run::run", last_error());
-    }
-    return;
-  }
-  const Sample sample = (core_ && core_->pipeline.tensor_input_opt_for_cv.has_value())
-                            ? pipeline_internal::sample_from_tensors_for_input(
-                                  inputs, core_->pipeline.tensor_input_opt_for_cv->options)
-                            : sample_from_tensors(inputs);
-  if (!push_message_impl(sample, true)) {
+  if (!push_tensors_impl(inputs, true, "Run::run"))
     throw_push_returned_false("Run::run", last_error());
-  }
 }
 
 void Run::enqueue_run_samples(const Sample& inputs) {
-  if (inputs.empty()) {
-    throw std::runtime_error(
-        decorate_with_error_code(error_codes::kRuntimePull, "Run::run: empty sample list"));
-  }
-  if (core_ && core_->graph_execution_) {
-    if (!push(inputs)) {
-      throw_push_returned_false("Run::run", last_error());
-    }
-    return;
-  }
-  if (core_ && core_->pipeline.input_route_processor) {
-    if (!push_message_impl(
-            core_->pipeline.input_route_processor->process_samples(inputs, "Run::run"), true)) {
-      throw_push_returned_false("Run::run", last_error());
-    }
-    return;
-  }
-  run_internal::validate_built_tensor_batch(core_.get(), inputs);
-  for (const auto& msg : inputs) {
-    if (!push_sample_impl(msg, true)) {
-      throw_push_returned_false("Run::run", last_error());
-    }
-  }
+  if (!push_samples_impl(inputs, true, "Run::run"))
+    throw_push_returned_false("Run::run", last_error());
 }
 
 TensorList Run::run(const std::vector<cv::Mat>& inputs, int timeout_ms) {

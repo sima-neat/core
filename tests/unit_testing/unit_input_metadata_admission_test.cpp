@@ -210,6 +210,81 @@ Tensor make_float_tensor(std::vector<std::int64_t> shape, float value) {
   return Tensor::from_vector(std::vector<float>(count, value), std::move(shape), TensorMemory::CPU);
 }
 
+void projected_tensor_admission() {
+  const std::vector<std::int64_t> shape{8, 12, 3};
+  auto bytes = Tensor::from_vector(std::vector<std::uint8_t>(8 * 12 * 3), shape, TensorMemory::CPU);
+  bytes.layout = TensorLayout::HWC;
+  const auto seed = sample_from_tensors({bytes});
+  const auto built = derive_sample_spec_or_throw(seed);
+  const auto validate = [&](const Sample& sample) {
+    validate_built_tensor_input(sample, built, shape, "Run::try_push", "image");
+  };
+  validate(seed);
+  auto batch = bytes;
+  batch.shape = {1, 8, 12, 3};
+  batch.strides_bytes.clear();
+  batch.layout = TensorLayout::Unknown;
+  validate(sample_from_tensors({batch}));
+  validate(sample_from_tensors({make_color_tensor(12, 8, ImageSpec::PixelFormat::RGB)}));
+  const auto wrong =
+      Tensor::from_vector(std::vector<std::int8_t>(8 * 12 * 3), shape, TensorMemory::CPU);
+  require_neat_error([&] { validate(sample_from_tensors({wrong})); }, error_codes::kInputShape,
+                     "Run::try_push input 'image'", "format=");
+  auto changed = built;
+  changed.tensor_envelope_transport = false;
+  changed.caps_key = capkey_from_spec(changed);
+  require_neat_error([&] { validate_built_tensor_input(seed, changed, shape, "Run::run"); },
+                     error_codes::kInputShape, "envelope=0", "envelope=1");
+  changed = built;
+  changed.format = "MLA";
+  require_neat_error([&] { validate_built_tensor_input(seed, changed, shape, "Run::push"); },
+                     error_codes::kInputShape, "format=MLA");
+}
+
+void compare_tensor_admission_with_worker() {
+  const std::vector<std::int64_t> projected{8, 12, 3};
+  std::vector<Sample> samples;
+  for (const auto layout : {TensorLayout::Unknown, TensorLayout::HWC, TensorLayout::CHW}) {
+    for (const auto batch : {0, 1, 2}) {
+      auto shape = projected;
+      if (batch)
+        shape.insert(shape.begin(), batch);
+      auto tensor = make_float_tensor(shape, 0.25f);
+      tensor.layout = layout;
+      samples.push_back(sample_from_tensors({tensor}));
+      if (batch) {
+        tensor.axis_semantics = {TensorAxisSemantic::N, TensorAxisSemantic::H,
+                                 TensorAxisSemantic::W, TensorAxisSemantic::C};
+        samples.push_back(sample_from_tensors({tensor}));
+      }
+    }
+  }
+  for (const auto& model : {std::vector<std::int64_t>{}, projected}) {
+    const auto worker = [&](const Sample& sample) {
+      auto spec = derive_sample_spec_or_throw(
+          pipeline_internal::canonicalize_tensor_transport_sample(sample));
+      project_model_input_spec(spec, model);
+      return spec;
+    };
+    for (const auto& seed : samples) {
+      const auto built = worker(seed);
+      for (const auto& input : samples) {
+        const auto received = worker(input);
+        const bool matches =
+            tensor_spec_matches(built, received) && built.caps_key == received.caps_key;
+        bool accepted = true;
+        try {
+          validate_built_tensor_input(input, built, model, "Run::push");
+        } catch (const NeatError& e) {
+          require(e.report().error_code == error_codes::kInputShape, "wrong admission error");
+          accepted = false;
+        }
+        require(matches == accepted, "tensor admission and worker disagree");
+      }
+    }
+  }
+}
+
 void runner_tensor_shape() {
   InputOptions options;
   options.payload_type = PayloadType::Tensor;
@@ -231,6 +306,9 @@ void runner_tensor_shape() {
   require_neat_error([&] { runner.run(small, 2000); }, error_codes::kInputShape,
                      "does not match the input this Run was built with");
   require_neat_error([&] { runner.push(small); }, error_codes::kInputShape);
+  const auto ints = Tensor::from_vector(std::vector<std::int32_t>(48 * 64 * 3), {1, 48, 64, 3},
+                                        TensorMemory::CPU);
+  require_neat_error([&] { runner.push(TensorList{ints}); }, error_codes::kInputShape);
   require_neat_error([&] { runner.try_push(small); }, error_codes::kInputShape);
   require_neat_error([&] { runner.try_push(sample_from_tensors(small)); },
                      error_codes::kInputShape);
@@ -270,10 +348,20 @@ void named_input_tensor_shape() {
   for (const Tensor& bad : {small, ints}) {
     require_neat_error([&] { run.push(TensorList{bad}); }, error_codes::kInputShape,
                        "does not match the input this Run was built with");
-    require_neat_error([&] { run.try_push("in", TensorList{bad}); }, error_codes::kInputShape);
-    require_neat_error([&] { run.run(TensorList{bad}, 2000); }, error_codes::kInputShape);
+    require_neat_error([&] { run.try_push("in", TensorList{bad}); }, error_codes::kInputShape,
+                       "Run::try_push input 'in'");
+    require_neat_error([&] { run.run(TensorList{bad}, 2000); }, error_codes::kInputShape,
+                       "Run::run");
   }
   const Tensor valid = make_float_tensor({1, 48, 64, 3}, 0.75f);
+  const auto core = run_internal::core(run);
+  const auto enqueued = core->inputs_enqueued.load();
+  Sample batch;
+  batch.push_back(sample_from_tensors({valid}));
+  batch.push_back(sample_from_tensors({small}));
+  require_neat_error([&] { run.push("in", batch); }, error_codes::kInputShape,
+                     "Run::push input 'in'");
+  require(core->inputs_enqueued.load() == enqueued, "graph queued part of a refused batch");
   require(run.push(TensorList{valid}), "Run refused a valid tensor after a shape rejection");
   const TensorList output = run.pull_tensors(2000);
   require(output.size() == 1 &&
@@ -288,11 +376,14 @@ void named_input_tensor_shape() {
 void queued_copy_without_batch_axis() {
   InputOptions options;
   options.memory_policy = sima_test::legacy_input_policy::SystemMemory;
-  const auto build = [&](const RunOptions& run_options) {
+  const auto build = [&](const RunOptions& run_options, bool named = false) {
     Tensor seed = make_float_tensor({48, 64, 3}, 0.5f);
     seed.layout = TensorLayout::HWC;
     Graph graph;
-    graph.add(nodes::Input(options));
+    if (named)
+      graph.add(nodes::Input("in", options));
+    else
+      graph.add(nodes::Input(options));
     graph.add(nodes::Output());
     return graph.build(TensorList{seed}, run_options);
   };
@@ -312,15 +403,25 @@ void queued_copy_without_batch_axis() {
   batched.strides_bytes.clear();
   batched.axis_semantics = {TensorAxisSemantic::N, TensorAxisSemantic::H, TensorAxisSemantic::W,
                             TensorAxisSemantic::C};
-  RunOptions consumer_options;
-  consumer_options.advanced.copy_input = true;
-  Run consumer = build(consumer_options);
-  require(consumer.push(TensorList{batched}), "Run refused a tensor its queued copy matches");
-  const TensorList output = consumer.pull_tensors(2000);
-  require(output.size() == 1 &&
-              output.front().copy_dense_bytes_tight() == value.copy_dense_bytes_tight(),
-          "tensor with a batch axis did not round-trip through the queued copy");
-  consumer.stop();
+  auto pressure_copy = sample_from_tensors({batched});
+  run_internal::force_copy_sample_if_zero_copy(pressure_copy, true);
+  require(pressure_copy.tensors.front().axis_semantics == batched.axis_semantics,
+          "queue pressure changed the admitted tensor shape");
+  for (const bool named : {false, true}) {
+    Run direct = build(RunOptions{}, named);
+    require_neat_error([&] { direct.push(TensorList{batched}); }, error_codes::kInputShape,
+                       "shape=[1,48,64,3]");
+    direct.stop();
+    RunOptions consumer_options;
+    consumer_options.advanced.copy_input = true;
+    Run consumer = build(consumer_options, named);
+    require(consumer.push(TensorList{batched}), "Run refused a tensor its queued copy matches");
+    const TensorList output = consumer.pull_tensors(2000);
+    require(output.size() == 1 &&
+                output.front().copy_dense_bytes_tight() == value.copy_dense_bytes_tight(),
+            "tensor with a batch axis did not round-trip through the queued copy");
+    consumer.stop();
+  }
   producer.stop();
 }
 
@@ -330,6 +431,8 @@ RUN_TEST("unit_input_metadata_admission_test", ([] {
            aggregate_queue_contract();
            named_input_seed_capacity();
            named_input_closed_capacity();
+           projected_tensor_admission();
+           compare_tensor_admission_with_worker();
            runner_tensor_shape();
            named_input_tensor_shape();
            queued_copy_without_batch_axis();

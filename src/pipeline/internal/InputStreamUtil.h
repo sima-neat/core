@@ -222,10 +222,10 @@ void validate_public_input(const Tensor&, const InputOptions&, const InputStream
                            const char*);
 void validate_public_input(const Sample&, const InputOptions&, const InputStreamOptions&,
                            const char*);
-// Throws misconfig.input_shape for a tensor the worker of a tensor-built stream refuses: its
-// dtype or shape differs from `built`.
+bool tensor_spec_matches(const SampleSpec& a, const SampleSpec& b);
 void validate_built_tensor_input(const Sample&, const SampleSpec& built,
-                                 std::span<const std::int64_t> model_input_shape, const char*);
+                                 std::span<const std::int64_t> model_input_shape, const char* where,
+                                 std::string_view input_name = {}, bool copy_input = false);
 
 Expected<SampleSpec, Status> derive_sample_spec_or_error(const Sample& sample);
 SampleSpec derive_sample_spec_or_throw(const Sample& sample);
