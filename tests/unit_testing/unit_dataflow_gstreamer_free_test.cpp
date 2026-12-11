@@ -12,11 +12,11 @@
 //   refusals        an InputOptions::caps_override (refused unparsed), an RTSP source and a
 //                   camera's whole chain (RtspDecodedInput: decoded, and converted with
 //                   videoconvert), each in the one not-carried form; with a decoder in the build
-//                   the decoded chain's build returns with the camera pending (a pull answers
-//                   Timeout, the Run closes promptly); Graph::run (the tensor callback form) of a
-//                   source graph that is not a camera's, refused in its own not-carried form, and
-//                   of the camera's chain with reconnect off, taken to the build (the camera is
-//                   lost at once and Graph::run returns)
+//                   the decoded chain's build with an interval returns with the camera pending (a
+//                   pull answers Timeout, the Run closes promptly); Graph::run (the tensor callback
+//                   form) of a source graph that is not a camera's, refused in its own not-carried
+//                   form, and of the camera's chain with the default (reconnect off), taken to the
+//                   build (the camera is lost at once and Graph::run returns)
 //   kernels         the contracts of a standalone SimaBoxDecode and SimaArgMax compiled from an
 //                   ingress Sample (six YOLOv8 heads in CPU memory; one FP32 tensor), the carriers
 //                   of each head described without GStreamer; a Graph Input -> SimaBoxDecode ->
@@ -233,13 +233,14 @@ void refusals() {
   nodes::groups::RtspDecodedInputOptions camera;
   camera.url = "rtsp://127.0.0.1:1/cam";
   camera.source_fps = 30;
+  camera.reconnect_interval_sec = 5; // reconnect on: the camera that does not answer is pending
   for (const bool convert : {false, true}) {
     camera.use_videoconvert = convert;
     Graph decoded;
     decoded.add(nodes::groups::RtspDecodedInput(camera));
     decoded.add(nodes::Output());
     // Refused (videoconvert, or no decoder in this build), or, with the decoder, the build returns
-    // with the lone camera pending (DECISIONS.md 100, 116, 122: reconnect is Dataflow's default and
+    // with the lone camera pending (DECISIONS.md 116, 122, 129: reconnect on, the interval set, and
     // a lone camera that does not answer no longer fails the build): its pulls answer Timeout and
     // closing the Run stops its opener at once, all without GStreamer.
     std::optional<Run> run;
@@ -284,14 +285,13 @@ void refusals() {
   }
   require(threw, "Graph::run of a file source: refused");
   // Graph::run of a camera's chain: taken to the build, never the source-graph refusal. In a build
-  // without the decoder the build refuses the decoder. With it, the build returns with the camera
-  // pending; with reconnect on (Dataflow's default) Graph::run would wait for its frames for ever
-  // (each pull answers Timeout and is retried, and the callback that could stop it never runs),
-  // so the row turns reconnect off: the camera is lost at once (one Disconnected), the Run's
-  // Output answers Closed io.rtsp_connection_failed, and Graph::run returns, as GStreamer's does
-  // for a closed stream.
+  // without the decoder the build refuses the decoder. With it, the build returns; with the default
+  // (interval 0: reconnect off, DECISIONS.md 129) the camera is lost at once (one Disconnected),
+  // the Run's Output answers Closed io.rtsp_connection_failed, and Graph::run returns, as
+  // GStreamer's does for a closed stream (with reconnect on it would wait for the camera's frames
+  // for ever: each pull answers Timeout and is retried).
   camera.use_videoconvert = false;
-  camera.reconnect_attempts = 0;
+  camera.reconnect_interval_sec = 0;
   Graph camera_graph;
   camera_graph.add(nodes::groups::RtspDecodedInput(camera));
   camera_graph.add(nodes::Output());

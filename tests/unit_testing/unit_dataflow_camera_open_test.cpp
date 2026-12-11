@@ -34,14 +34,16 @@
 //   parameter sets  RtspSource::Options::parameter_set_interval per chain (PLAN-U1 section 3):
 //                -1 for a decoded chain; h264parse's config-interval for one that ends encoded
 //                (H264Depacketize's -1 -> 0, a parser behind it as given); two timers refused
-//   options      tcp and the reconnect options as the runtime's source takes them: reconnect on
-//                by default on this backend (every 5 s, a camera silent 20 s is lost), attempts 0
-//                turns it off, an interval the program sets is develop's (silence = interval)
+//   options      tcp and the reconnect options as the runtime's source takes them: interval 0
+//                (the default) is no automatic reconnect, as on GStreamer (DECISIONS.md 129);
+//                attempts 0 turns it off too; an interval the program sets is develop's (silence
+//                = interval)
 //   build table  what the build does after a failed first attempt (dataflow_camera_build_next,
-//                ADDENDUM-2 9.3): refused (Connect) Retry; 404 FailBuild by default, Retry with an
-//                explicit interval; 401, no H.264 media, transport, no keyframe, a format not
+//                ADDENDUM-2 9.3): refused (Connect) Retry; 404 FailBuild without an interval,
+//                Retry with one; 401, no H.264 media, transport, no keyframe, a format not
 //                carried FailBuild; no parameter sets in the budget Retry with reconnect on
-//                (DECISIONS.md 122). K4 turns Retry into the pending camera
+//                (DECISIONS.md 122), FailBuild with it off (the default). K4 turns Retry into
+//                the pending camera (lost at once with reconnect off)
 //   source label the label of a camera's events and of its loss, per source: the plan's first
 //                label for one segment; else the segment or fused branch that holds that source
 //   lost camera  a camera that plays, then its connection closes (attempts 0: no reconnect): its
@@ -56,8 +58,8 @@
 //                UDP with datagrams dropped as too large one sentence more; a stream that stopped
 //                being carried (no keyframe, units too large, a format not carried: an invalid
 //                stream) Error, codec.invalid_h264_stream, the label and the fault's text
-//   default      reconnect by default: the camera plays, then the server goes (its listener too),
-//   reconnect    attempts 1: Reconnecting, one attempt refused, Disconnected(Connect), Closed
+//   reconnect    an interval of 5 s: the camera plays, then the server goes (its listener too),
+//                attempts 1: Reconnecting, one attempt refused, Disconnected(Connect), Closed
 //                io.rtsp_connection_failed under the label; one warning line at the outage's start
 //                and one at the Disconnected, with the label and no URL or credential
 //   stream ends  a BYE (attempts 0): with an advertised end (a=range:npt=0-60) Closed
@@ -78,9 +80,9 @@
 //                (dataflow_camera_frames_policy, dataflow_camera_frames_depth)
 //   goes pending a camera that does not answer at the build is pending with reconnect on and a
 //                fault the build retries (dataflow_camera_build_next: Retry); reconnect off
-//                (interval 0 or attempts 0) fails the build without parameter sets; the attempt's
-//                bounds: reconnect on, the answer within 2 s and the 20 s budget; off, the 20 s
-//                budget
+//                (interval 0, the default, or attempts 0) fails the build without parameter sets;
+//                the attempt's bounds: reconnect on, the answer within 2 s and the 20 s budget;
+//                off, the 20 s budget
 //   server late  the pending camera (DataflowPendingCamera) behind a camera address that refuses,
 //                then forwards to the scripted server: pull(0) at once, a pull waits its deadline,
 //                Reconnecting once, two waiters see Running, Recovered at the publish, warning
@@ -103,7 +105,7 @@
 //   close        during an attempt (a silent host) < 0.2 s; during a plan < 3 s, its component
 //                kept; raced against a waiter twenty times, each < 0.5 s; raced against the last
 //                attempt's Retry twenty times: Exhausted with Disconnected, or Closed without
-//   404 later    a 404 at a later attempt on the default path is retried: still pending
+//   404 later    a 404 at a later attempt (an interval of 1 s) is retried: still pending
 #include "nodes/common/EncodedCapsFixup.h"
 #include "nodes/common/JpegParse.h"
 #include "nodes/common/Output.h"
@@ -984,20 +986,18 @@ RUN_TEST(
       }
       {
         // RTSPInput's transport and recovery options as the runtime's source takes them
-        // (RtspSource::Options::tcp, reconnect_interval_ms, reconnect_attempts, silence_ms; and
-        // whether the program set the interval itself): ADDENDUM-2 section 9's table.
+        // (RtspSource::Options::tcp, reconnect_interval_ms, reconnect_attempts, silence_ms):
+        // interval 0 is no reconnect whatever the attempts (DECISIONS.md 129).
         struct Row {
           bool tcp;
           int interval_sec;
           int attempts;
           std::uint32_t interval_ms;
           std::uint32_t silence_ms;
-          bool explicit_interval;
         };
-        for (const Row row :
-             {Row{true, 0, -1, 5000U, 20000U, false}, Row{true, 0, 4, 5000U, 20000U, false},
-              Row{true, 0, 0, 0U, 0U, false}, Row{false, 5, 3, 5000U, 0U, true},
-              Row{true, 1, 0, 1000U, 0U, true}, Row{true, 7, -1, 7000U, 0U, true}}) {
+        for (const Row row : {Row{true, 0, -1, 0U, 0U}, Row{true, 0, 4, 0U, 0U},
+                              Row{true, 0, 0, 0U, 0U}, Row{false, 5, 3, 5000U, 0U},
+                              Row{true, 1, 0, 1000U, 0U}, Row{true, 7, -1, 7000U, 0U}}) {
           const std::vector<std::shared_ptr<Node>> chain{
               nodes::RTSPInput("rtsp://127.0.0.1:1/cam", 200, row.tcp, true, "", row.interval_sec,
                                row.attempts),
@@ -1008,9 +1008,7 @@ RUN_TEST(
           require(config && config->tcp == row.tcp &&
                       config->reconnect_interval_ms == row.interval_ms &&
                       config->reconnect_attempts == row.attempts &&
-                      config->silence_ms == row.silence_ms &&
-                      config->reconnect_explicit == row.explicit_interval &&
-                      config->source_vertex == 4U,
+                      config->silence_ms == row.silence_ms && config->source_vertex == 4U,
                   "options: tcp " + std::to_string(row.tcp) + ", interval " +
                       std::to_string(row.interval_sec) + ", attempts " +
                       std::to_string(row.attempts) + ": " + why.subject + " " + why.fact);
@@ -1018,9 +1016,9 @@ RUN_TEST(
         std::cout << "[OK] options\n";
       }
       {
-        // The build's table (ADDENDUM-2 9.3) for the first attempt's failures, default path and
-        // an explicit interval (both reconnect on: a camera without parameter sets in the budget
-        // is pending, DECISIONS.md 122; reconnect off below, "goes pending").
+        // The build's table (ADDENDUM-2 9.3) for the first attempt's failures, the default
+        // (interval 0: reconnect off, DECISIONS.md 129) and an interval of 5 s (reconnect on: a
+        // camera without parameter sets in the budget is pending, DECISIONS.md 122).
         namespace m = simaai::dataflow::media;
         struct Row {
           const char* name;
@@ -1028,7 +1026,9 @@ RUN_TEST(
           m::Next by_default;
           m::Next by_explicit;
         };
-        runtime::DataflowCameraConfig config = camera("rtsp://127.0.0.1:1/cam");
+        const runtime::DataflowCameraConfig by_default_config = camera("rtsp://127.0.0.1:1/cam");
+        const runtime::DataflowCameraConfig interval_config =
+            reconnecting_camera("rtsp://127.0.0.1:1/cam", 5, -1);
         for (const Row& row :
              {Row{"refused", m::Fault::Connect, m::Next::Retry, m::Next::Retry},
               Row{"no answer", m::Fault::Timeout, m::Next::Retry, m::Next::Retry},
@@ -1038,14 +1038,12 @@ RUN_TEST(
               Row{"transport", m::Fault::Transport, m::Next::FailBuild, m::Next::FailBuild},
               Row{"no keyframe", m::Fault::NoKeyframe, m::Next::FailBuild, m::Next::FailBuild},
               Row{"format", m::Fault::FormatNotCarried, m::Next::FailBuild, m::Next::FailBuild},
-              Row{"no parameter sets", m::Fault::ParameterSetsUnread, m::Next::Retry,
+              Row{"no parameter sets", m::Fault::ParameterSetsUnread, m::Next::FailBuild,
                   m::Next::Retry}}) {
           const simaai::dataflow::Error error =
               m::make_fault_error(row.fault, simaai::dataflow::Phase::Prepare);
-          config.reconnect_explicit = false;
-          const m::Next by_default = runtime::dataflow_camera_build_next(config, error);
-          config.reconnect_explicit = true;
-          const m::Next by_explicit = runtime::dataflow_camera_build_next(config, error);
+          const m::Next by_default = runtime::dataflow_camera_build_next(by_default_config, error);
+          const m::Next by_explicit = runtime::dataflow_camera_build_next(interval_config, error);
           require(by_default == row.by_default && by_explicit == row.by_explicit,
                   std::string("build table: ") + row.name);
         }
@@ -1174,14 +1172,13 @@ RUN_TEST(
       }
       {
         namespace m = simaai::dataflow::media;
-        // Reconnect by default, one attempt: the camera plays, then the server goes with its
+        // Reconnect every 5 s, one attempt: the camera plays, then the server goes with its
         // listener; the attempt at once is refused, and after the interval the source ends.
         std::optional<t::ScriptServer> server;
         server.emplace(played(kSdp, [](t::ScriptStream& stream) { stream.hold(); }));
         const runtime::DataflowCameraConfig config =
-            camera(server->url("/cam", userinfo()), -1, -1, 1);
-        require(config.reconnect_interval_ms == 5000U && !config.reconnect_explicit,
-                "default reconnect: on, every 5 s");
+            reconnecting_camera(server->url("/cam", userinfo()), 5, 1);
+        require(config.reconnect_interval_ms == 5000U, "reconnect: on, every 5 s");
         StderrCapture capture;
         const auto t0 = std::chrono::steady_clock::now();
         const Ended ended = play_to_end(config, [&server] {
@@ -1192,15 +1189,15 @@ RUN_TEST(
         const std::string lines = capture.take();
         require(ended.events == std::vector<SourceStatus>{SourceStatus::Reconnecting,
                                                           SourceStatus::Disconnected},
-                "default reconnect: Reconnecting, then Disconnected");
+                "reconnect: Reconnecting, then Disconnected");
         require(ended.status == PullStatus::Closed &&
                     ended.answer.code == error_codes::kRtspConnectionFailed &&
                     ended.answer.source == "front-door" &&
                     ended.answer.message ==
                         std::string("RTSP source front-door: ") + m::fault_text(m::Fault::Connect),
-                "default reconnect: Closed " + ended.answer.code + " " + ended.answer.message);
+                "reconnect: Closed " + ended.answer.code + " " + ended.answer.message);
         require(took >= std::chrono::seconds(4) && took < std::chrono::seconds(15),
-                "default reconnect: one interval of 5 s");
+                "reconnect: one interval of 5 s");
         require(
             count_of(lines, "[WARN] camera 'front-door' does not answer (") == 1U &&
                 count_of(lines, "); retrying every 5 s\n") == 1U &&
@@ -1209,9 +1206,9 @@ RUN_TEST(
                 count_of(lines, "[WARN] camera") == 2U && lines.find(kUser) == std::string::npos &&
                 lines.find(kPassword) == std::string::npos &&
                 lines.find("rtsp://") == std::string::npos,
-            "default reconnect: the warning lines:\n" + lines);
-        running_rule("default reconnect, exhausted", ended.status, true);
-        std::cout << "[OK] default reconnect: " << ended.answer.message << "\n";
+            "reconnect: the warning lines:\n" + lines);
+        running_rule("reconnect, exhausted", ended.status, true);
+        std::cout << "[OK] reconnect: " << ended.answer.message << "\n";
       }
       {
         // The server's BYE, reconnect off: with an advertised end the stream's end; without one
@@ -1696,28 +1693,33 @@ RUN_TEST(
       {
         // A camera that does not answer at the build is pending when the build retries its fault
         // (PLAN-K4), with reconnect off too (then lost at once, as GStreamer's build returns with
-        // it lost); a definite refusal fails the build.
+        // it lost); a definite refusal fails the build. The default (interval 0) is reconnect off
+        // (DECISIONS.md 129).
         namespace m = simaai::dataflow::media;
         const auto fault = [](m::Fault f) {
           return m::make_fault_error(f, simaai::dataflow::Phase::Prepare);
         };
-        runtime::DataflowCameraConfig config = camera("rtsp://127.0.0.1:1/cam");
-        require(goes_pending(config, fault(m::Fault::Connect)) &&
+        const runtime::DataflowCameraConfig config = camera("rtsp://127.0.0.1:1/cam");
+        require(config.reconnect_interval_ms == 0U &&
+                    goes_pending(config, fault(m::Fault::Connect)) &&
                     goes_pending(config, fault(m::Fault::Timeout)) &&
                     !goes_pending(config, fault(m::Fault::NotFound)) &&
                     !goes_pending(config, fault(m::Fault::Unauthorized)) &&
-                    !goes_pending(config, fault(m::Fault::NoMedia)),
-                "goes pending: the default path");
-        config.reconnect_explicit = true;
-        require(goes_pending(config, fault(m::Fault::NotFound)) &&
-                    !goes_pending(config, fault(m::Fault::Unauthorized)),
-                "goes pending: an explicit interval");
+                    !goes_pending(config, fault(m::Fault::NoMedia)) &&
+                    !goes_pending(config, fault(m::Fault::ParameterSetsUnread)),
+                "goes pending: the default (reconnect off)");
+        const runtime::DataflowCameraConfig with_interval =
+            reconnecting_camera("rtsp://127.0.0.1:1/cam", 5, -1);
+        require(goes_pending(with_interval, fault(m::Fault::NotFound)) &&
+                    goes_pending(with_interval, fault(m::Fault::ParameterSetsUnread)) &&
+                    !goes_pending(with_interval, fault(m::Fault::Unauthorized)),
+                "goes pending: an interval");
         const runtime::DataflowCameraConfig off = camera("rtsp://127.0.0.1:1/cam", -1, -1, 0);
         require(off.reconnect_interval_ms == 0U && goes_pending(off, fault(m::Fault::Connect)) &&
                     !goes_pending(off, fault(m::Fault::NotFound)) &&
                     !goes_pending(off, fault(m::Fault::Unauthorized)) &&
                     !goes_pending(off, fault(m::Fault::ParameterSetsUnread)),
-                "goes pending: reconnect off, as the default path; no parameter sets fail it");
+                "goes pending: attempts 0, as the default; no parameter sets fail it");
         // Reconnect off is interval 0 or attempts 0 (DECISIONS.md 122): an interval with
         // attempts 0 is off too.
         const runtime::DataflowCameraConfig none_left =
@@ -1737,9 +1739,9 @@ RUN_TEST(
             runtime::dataflow_camera_attempt_bounds(
                 reconnecting_camera("rtsp://127.0.0.1:1/cam", 1, -1), now);
         // Reconnect on: the answer within 2 s, the parameter sets within the 20 s budget,
-        // whatever the interval; off: one attempt with the 20 s budget.
+        // whatever the interval; off (the default too): one attempt with the 20 s budget.
         require(by_default.deadline == now + std::chrono::seconds(20) &&
-                    by_default.answer_by == now + std::chrono::seconds(2) &&
+                    by_default.answer_by == simaai::dataflow::kNoDeadline &&
                     bounds_interval.deadline == now + std::chrono::seconds(20) &&
                     bounds_interval.answer_by == now + std::chrono::seconds(2) &&
                     bounds_off.deadline == now + std::chrono::seconds(20) &&
@@ -2221,8 +2223,8 @@ RUN_TEST(
         std::cout << "[OK] close\n";
       }
       {
-        // A 404 at a later attempt on the default path (no interval of the program's): the
-        // attempt retries it (When::Attempt), the camera stays pending, Reconnecting once.
+        // A 404 at a later attempt (an interval of 1 s): the attempt retries it (When::Attempt),
+        // the camera stays pending, Reconnecting once.
         namespace m = simaai::dataflow::media;
         using State = runtime::DataflowPendingCamera::State;
         // One OPTIONS and 404 per attempt (a scripted server's steps are one sequence across its
@@ -2236,9 +2238,8 @@ RUN_TEST(
         t::ScriptServer server(steps);
         LateCamera late(LateCamera::Mode::Forward);
         late.forward_to(server.port());
-        runtime::DataflowCameraConfig config =
+        const runtime::DataflowCameraConfig config =
             reconnecting_camera(late.url("/cam", userinfo()), 1, -1);
-        config.reconnect_explicit = false;
         Pending pending(config,
                         m::make_fault_error(m::Fault::Connect, simaai::dataflow::Phase::Prepare),
                         std::chrono::steady_clock::now() - std::chrono::seconds(1));

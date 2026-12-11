@@ -4,8 +4,8 @@
 //
 // A refused build connects to nothing: each URL names a port this process listens on, and the
 // listener counts connections. A carried one goes on to the camera, which hangs up: the build
-// returns with the camera pending (reconnect on), or lost (no attempt left). A URL with a user and
-// a password shows that no text names them.
+// returns with the camera lost (reconnect off, the default), or pending (an interval and attempts
+// left). A URL with a user and a password shows that no text names them.
 //
 // Rows:
 //   shape      chains the backend does not carry: RTP packets to an Output,
@@ -24,8 +24,9 @@
 //   accepted   options that name GStreamer's mechanics, latency_ms = 0 and -5 (rtspsrc
 //              takes both), tcp = false and the reconnect options (the runtime's), accepted: the
 //              build goes on to the decoder, or (a build with the decoder) to the camera, which
-//              hangs up and is pending (attempts 0: lost); a Queue behind the decoder of each
-//              overflow policy (DECISIONS.md 70: what happens to the decoded frames)
+//              hangs up and is lost (pending with an interval and attempts left); a Queue behind
+//              the decoder of each overflow policy (DECISIONS.md 70: what happens to the decoded
+//              frames)
 //   merge      several cameras into one consumer (GraphLinkPolicy::RealtimeLatestByStream, the
 //              composition's own for live fan-in): the customer's default chain
 //              (RtspDecodedInput with default options, no Queue behind its decoder) carried for 2
@@ -214,25 +215,25 @@ std::string decoder_fact() {
 
 // What a carried row's camera is after the build, when the build has the decoder.
 enum class AfterBuild {
-  Pending, // reconnect on, attempts left: every pull times out while the camera is tried
-  Lost,    // reconnect_attempts = 0: no attempt left, GStreamer's lost camera at once
+  Pending, // reconnect on (an interval, attempts left): every pull times out while it is tried
+  Lost,    // reconnect off (interval 0, the default, or attempts 0): GStreamer's lost camera
   Failed,  // a camera of a merge: the build fails, its whole component with it (not carried yet)
 };
 
 // A chain the backend carries: its build goes on to the camera. In a build of libsima_neat with no
 // decoder that is the decoder's refusal, last, without a connection. In one with the decoder every
 // camera of the graph is connected, once each (the cameras are opened at once), and this camera
-// hangs up, a fault the build retries: every row here has reconnect on (this backend's default,
-// DECISIONS.md 100, or an interval of its own), so the build returns with the camera pending
-// (DECISIONS.md 96; develop's GStreamer with reconnect on builds with its camera offline, its
-// rtsp_reconnect_test offline start). Then each Output's pull(0) answers Timeout and the Run runs;
-// with reconnect_attempts = 0 (`after` Lost) each Output answers GStreamer's lost camera, Closed
-// io.rtsp_connection_failed "RTSP source <label>: <why>", and a linear Run stops. A camera of a
-// merge (`after` Failed) is not pending: the build fails with GStreamer's connection error, which
-// names the camera by its source (its URL without credentials). Every row of a run gives the
-// decoder or not; the first row tells which.
+// hangs up, a fault the build retries, so the build returns. With reconnect off (interval 0, the
+// default, DECISIONS.md 129; or reconnect_attempts = 0: `after` Lost) each Output answers
+// GStreamer's lost camera, Closed io.rtsp_connection_failed "RTSP source <label>: <why>", and a
+// linear Run stops. A row that sets an interval with attempts left (`after` Pending) has its
+// camera pending (DECISIONS.md 96; develop's GStreamer with reconnect on builds with its camera
+// offline, its rtsp_reconnect_test offline start): each Output's pull(0) answers Timeout and the
+// Run runs. A camera of a merge (`after` Failed) is not pending: the build fails with GStreamer's
+// connection error, which names the camera by its source (its URL without credentials). Every row
+// of a run gives the decoder or not; the first row tells which.
 void carried(const std::string& row, Graph g, const std::string& decoder = "SimaDecode",
-             std::size_t cameras = 1U, AfterBuild after = AfterBuild::Pending) {
+             std::size_t cameras = 1U, AfterBuild after = AfterBuild::Lost) {
   static int decoder_built = -1;
   std::string what;
   std::string code;
@@ -268,7 +269,7 @@ void carried(const std::string& row, Graph g, const std::string& decoder = "Sima
   } else {
     require(run.has_value() && made == cameras,
             row + ": each camera connected once (" + std::to_string(made) + " connections for " +
-                std::to_string(cameras) + "), then the build returns, its camera pending: " + what);
+                std::to_string(cameras) + "), then the build returns: " + what);
     std::vector<std::string> outputs = run->output_names();
     if (outputs.empty()) {
       outputs.emplace_back(); // a linear Run: the unnamed pull
@@ -937,7 +938,7 @@ void codec_rows() {
     g.add(nodes::RTPJpegDepacketize(26));
     g.add(nodes::Output("recording", OutputOptions::EveryFrame()));
     carried("codecs: RTPJpegDepacketize to an Output (no decoder, step A)", std::move(g),
-            source_node);
+            source_node, 1U, AfterBuild::Pending);
   }
   {
     // rtsp_reconnect_test's source(): RTSPInput, Queue, RTPJpegDepacketize, JpegParse, Queue,
@@ -951,7 +952,8 @@ void codec_rows() {
     Graph g;
     g.add(nodes::groups::RtspEncodedInput(o));
     g.add(nodes::Output());
-    carried("codecs: RtspEncodedInput MJPEG to an Output (step A)", std::move(g), source_node);
+    carried("codecs: RtspEncodedInput MJPEG to an Output (step A)", std::move(g), source_node, 1U,
+            AfterBuild::Pending);
   }
   {
     nodes::groups::RtspEncodedInputOptions o;
@@ -1099,7 +1101,8 @@ void accepted() {
   RtspDecodedInputOptions reconnect = options();
   reconnect.reconnect_interval_sec = 5;
   reconnect.reconnect_attempts = 3;
-  carried("accepted: reconnect_interval_sec = 5, reconnect_attempts = 3", decoded(reconnect));
+  carried("accepted: reconnect_interval_sec = 5, reconnect_attempts = 3", decoded(reconnect),
+          "SimaDecode", 1U, AfterBuild::Pending);
   RtspDecodedInputOptions report_only = options();
   report_only.reconnect_interval_sec = 1;
   report_only.reconnect_attempts = 0;
