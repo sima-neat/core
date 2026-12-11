@@ -962,12 +962,15 @@ RUN_TEST(
                                           "(RTSPInput::tcp = true) carries",
                 "camera ends: a loss over UDP with oversize datagrams: " + silent.message);
         // A playing stream that stopped being carried ends only its source (Disconnected with the
-        // fault): the code a pull gives an invalid stream today, the label, the fault's text.
+        // fault): the code a pull gives that fault (an H.264 camera's invalid stream, a format not
+        // carried misconfig.media_format: DECISIONS.md 114), the label, the fault's text.
         for (const m::Fault why :
              {m::Fault::NoKeyframe, m::Fault::UnitTooLarge, m::Fault::FormatNotCarried}) {
+          const std::string code = why == m::Fault::FormatNotCarried
+                                       ? error_codes::kMediaFormat
+                                       : error_codes::kInvalidH264Stream;
           PullError invalid;
-          require(ended(why, 0, 0, invalid) == PullStatus::Error &&
-                      invalid.code == error_codes::kInvalidH264Stream &&
+          require(ended(why, 0, 0, invalid) == PullStatus::Error && invalid.code == code &&
                       invalid.source == "front-door" &&
                       invalid.message.find(std::string("Run::pull: RTSP source front-door: ") +
                                            m::fault_text(why)) != std::string::npos,
