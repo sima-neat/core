@@ -93,6 +93,15 @@ RUN_TEST(
                          io_case("fractional_ingress_roundtrip",
                                  "fractional encoder ingress rate must survive save/load"));
 
+        const auto bad_path = tmp_json_path("graph_io_invalid_rate.json");
+        for (const char* bad : {"0", "-1", "\"1001\"", "true", "null", "1001.5", "2147483648"}) {
+          auto invalid = nlohmann::json::parse(read_text(ntsc_path));
+          invalid["nodes"][0]["video_sender_raw_ingress"]["fps_den"] = nlohmann::json::parse(bad);
+          write_text(bad_path, invalid.dump());
+          require_neat_error([&] { (void)Graph::load(bad_path); }, error_codes::kIoParse,
+                             "fps_den");
+        }
+
         // Graphs saved before fps_den existed load as fps/1.
         auto legacy = read_text(ntsc_path);
         const std::string den_field = ",\"fps_den\":1001";

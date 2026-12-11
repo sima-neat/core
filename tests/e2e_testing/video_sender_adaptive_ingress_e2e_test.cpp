@@ -4,6 +4,7 @@
 #include "nodes/common/Output.h"
 #include "nodes/groups/VideoSender.h"
 #include "nodes/io/Input.h"
+#include "nodes/sima/ImageTransform.h"
 #include "nodes/sima/SimaDecode.h"
 #include "pipeline/EncodedSampleUtil.h"
 #include "pipeline/Graph.h"
@@ -1512,15 +1513,17 @@ std::vector<RawFrame> decode_units(const EncodedCodec& codec, const std::vector<
   return decoded;
 }
 
-std::vector<Sample> encode_contract(const EncodedCodec& codec, const std::vector<RawFrame>& frames,
-                                    bool dma, int padding, bool cancel = false, bool cbr = false,
-                                    bool intra = false, bool fractional = false) {
+std::vector<Sample> encode_contract(
+    const EncodedCodec& codec, const std::vector<RawFrame>& frames, bool dma, int padding,
+    bool cancel = false, bool cbr = false, bool intra = false, bool fractional = false,
+    simaai::neat::EncoderInputPolicy policy = simaai::neat::EncoderInputPolicy::Compatible) {
   using namespace simaai::neat;
   const int fps_n = fractional ? 30000 : kFps;
   const int fps_d = fractional ? 1001 : 1;
   auto options = encoder_options(codec);
   options.fps = fps_n;
   options.fps_den = fps_d;
+  options.input_policy = policy;
   if (codec.format == FormatTag::ENCODED)
     options.quality = intra ? 50 : 80;
   else {
@@ -1568,6 +1571,15 @@ std::vector<Sample> encode_contract(const EncodedCodec& codec, const std::vector
           "encoder graph roundtrip changed backend");
   Graph execution;
   execution.add(nodes::Input(input));
+  if (policy == EncoderInputPolicy::RequireDirect) {
+    ColorConvertOptions convert;
+    convert.output_format = ImageFormat::NV12;
+    convert.surface = ImageSurfaceLayout::EncoderNv12;
+    convert.color.matrix = ImageColorMatrix::Bt709;
+    convert.color.range = ImageYuvRange::Limited;
+    convert.input_colorimetry = "bt709";
+    execution.add(nodes::ColorConvert(convert));
+  }
   execution.add(cbr ? loaded : graph);
   execution.add(nodes::Output(OutputOptions::EveryFrame(4)));
   auto run = execution.build(seed, run_options);
@@ -2016,9 +2028,13 @@ int main(int argc, char** argv) {
     }
     if (encoder_scenario == "encoder_fractional") {
       const auto frames = patterned_frames(32);
-      require_pattern_quality(
-          frames,
-          decode_units(kH264, encode_contract(kH264, frames, false, 0, false, false, false, true)));
+      for (const auto& codec : {kH264, kH265}) {
+        const auto units = encode_contract(codec, frames, false, 0, false, false, false, true);
+        require_pattern_quality(frames, decode_units(codec, units));
+      }
+      const auto direct = encode_contract(kH264, frames, true, 0, false, false, false, true,
+                                          simaai::neat::EncoderInputPolicy::RequireDirect);
+      require_pattern_quality(frames, decode_units(kH264, direct));
       return 0;
     }
     if (encoder_scenario == "encoder_concurrent") {

@@ -41,12 +41,18 @@ void validate_encode_options(const SimaEncodeOptions& o) {
   require(o.num_buffers == -1 || (o.num_buffers >= 1 && o.num_buffers <= 20),
           "num_buffers must be -1 or within 1..20");
   if (o.type == SimaEncodeType::MJPEG) {
+    require(o.fps <= 65535LL * o.fps_den, "fps / fps_den must be at most 65535 fps for MJPEG");
     require(!o.bitrate_kbps && !o.rate_control && !o.profile && !o.level && !o.gop_length &&
                 !o.idr_interval,
             "MJPEG does not accept bitrate, rate control, profile, level, GOP or IDR settings");
     require(!o.quality || (*o.quality >= 1 && *o.quality <= 100), "quality must be within 1..100");
     return;
   }
+  // The default GOP uses the rounded-up frame rate and is limited to 1000 frames.
+  require(o.fps <= 1000LL * o.fps_den && 65535LL * o.fps >= 1000LL * o.fps_den,
+          "fps / fps_den must be between 1000/65535 and 1000 fps for H.264/H.265");
+  require(o.rate_control != "cbr" || 3LL * o.fps >= o.fps_den,
+          "fps / fps_den must be at least 1/3 fps for CBR");
   require(!o.quality, "quality applies only to MJPEG");
   require(!o.bitrate_kbps || *o.bitrate_kbps > 0, "bitrate_kbps must be positive");
   require(!o.rate_control || one_of(*o.rate_control, {"vbr", "cbr"}),

@@ -126,8 +126,11 @@ public:
     if (config_.require_direct && input.fps_num > 0 &&
         (input.fps_den <= 0 || std::int64_t(input.fps_num) * config_.fps_den !=
                                    std::int64_t(config_.fps) * input.fps_den))
-      throw std::invalid_argument("Strict encoder ingress requires an input frame rate equal to "
-                                  "the encoder's fps/fps_den");
+      throw std::invalid_argument(
+          "Strict encoder ingress requires an input frame rate equal to "
+          "the encoder's fps/fps_den (input " +
+          std::to_string(input.fps_num) + "/" + std::to_string(input.fps_den) + ", encoder " +
+          std::to_string(config_.fps) + "/" + std::to_string(config_.fps_den) + ")");
     auto node = std::make_shared<VideoSenderRawIngressNode>(*this);
     node->variant_ = direct ? IngressVariant::DirectNv12 : IngressVariant::ConvertToNv12;
     return node;

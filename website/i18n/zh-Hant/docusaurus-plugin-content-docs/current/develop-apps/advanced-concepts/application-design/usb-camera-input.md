@@ -337,7 +337,8 @@ convert.color.output_siting = {neat::ImageChromaSiting::Cosited,
 convert.input_colorimetry = info.colorimetry;
 
 neat::SimaEncodeOptions encode;
-encode.fps = 30;
+encode.fps = static_cast<int>(camera.framerate_num);
+encode.fps_den = static_cast<int>(camera.framerate_den);
 encode.input_policy = neat::EncoderInputPolicy::RequireDirect;
 auto sender = neat::nodes::groups::VideoSenderOptions::FromRaw(encode);
 sender.host = "127.0.0.1";
@@ -359,7 +360,8 @@ convert.color.output_siting = [pyneat.ImageChromaSiting.Cosited, pyneat.ImageChr
 convert.input_colorimetry = info.colorimetry
 
 encode = pyneat.SimaEncodeOptions()
-encode.fps = 30
+encode.fps = camera.framerate_num
+encode.fps_den = camera.framerate_den
 encode.input_policy = pyneat.EncoderInputPolicy.RequireDirect
 sender = pyneat.VideoSenderOptions.from_raw(encode)
 sender.host = "127.0.0.1"

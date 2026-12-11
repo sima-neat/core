@@ -113,7 +113,7 @@ graph.add(pyneat.groups.video_sender(opt))
 Raw sending detects resolution from the input frames and preserves it without resizing.
 Start a new run to send raw frames at a different resolution.
 Set `fps` / `fps_den` to the input's exact frame rate; `fps_den` defaults to 1. For a 29.97 fps source, set `fps = 30000` and `fps_den = 1001`.
-Any positive rate works. H.264 and H.265 streams signal rates with `fps_den` 1 or 1001 exactly and other fractions at the nearest rate the encoder supports.
+H.264 and H.265 accept 1000/65535 to 1000 fps. CBR requires at least 1/3 fps. Integer rates and rates such as 24000/1001, 30000/1001 and 60000/1001 are signalled exactly. Other fractions can be rounded. MJPEG accepts positive rates up to 65535 fps. `VideoRate()` can only drop frames. Going from 30/1 to 30000/1001 drops one frame in 1001. It cannot raise 30000/1001 to 30/1.
 Frame timestamps come from the input.
 The legacy `H264RtpUdpFromRaw(width, height, fps)` factory retains its fixed input dimensions.
 

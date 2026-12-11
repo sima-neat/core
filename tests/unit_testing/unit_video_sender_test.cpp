@@ -356,12 +356,43 @@ RUN_TEST(
         invalid.profile = "baseline";
         require_invalid_argument([&] { (void)simaai::neat::SimaEncode(invalid); },
                                  "H265 accepted H264-only profile");
+        using simaai::neat::SimaEncode;
+        using simaai::neat::SimaEncodeType;
+        const auto rejects_rate = [&](int n, int d) {
+          invalid.fps = n;
+          invalid.fps_den = d;
+          require_invalid_argument([&] { (void)SimaEncode(invalid); }, "invalid encoder rate");
+          require_invalid_argument([&] { (void)VideoSenderOptions::FromRaw(invalid); },
+                                   "sender accepted invalid encoder rate");
+        };
         invalid = base;
-        invalid.fps_den = 0;
-        require_invalid_argument([&] { (void)simaai::neat::SimaEncode(invalid); },
-                                 "invalid encoder fps_den accepted");
-        require_invalid_argument([&] { (void)VideoSenderOptions::FromRaw(invalid); },
-                                 "sender accepted invalid encoder fps_den");
+        rejects_rate(30, 0);
+        rejects_rate(30, -1);
+        for (const auto type : {SimaEncodeType::H264, SimaEncodeType::H265}) {
+          invalid = base;
+          invalid.type = type;
+          rejects_rate(1, 100);
+          rejects_rate(1000, 65536);
+          rejects_rate(1001, 1);
+          rejects_rate(2001, 2);
+          invalid.fps = 1000;
+          invalid.fps_den = 1;
+          (void)SimaEncode(invalid);
+          invalid.fps_den = 65535;
+          (void)VideoSenderOptions::FromRaw(invalid);
+          invalid.rate_control = "cbr";
+          rejects_rate(1, 4);
+          invalid.fps_den = 3;
+          (void)SimaEncode(invalid);
+        }
+        invalid = base;
+        invalid.type = SimaEncodeType::MJPEG;
+        rejects_rate(65536, 1);
+        invalid.fps = 65535;
+        (void)SimaEncode(invalid);
+        invalid.fps = 1;
+        invalid.fps_den = 100;
+        (void)SimaEncode(invalid);
       }
       {
         // fps / fps_den pins the ingress caps and output rate; the encoder gets the ceiling.
@@ -375,6 +406,17 @@ RUN_TEST(
         require_contains(VideoSender(VideoSenderOptions::FromRaw(integer)).describe_backend(),
                          "caps=\"video/x-raw,format=NV12,framerate=30/1\"",
                          "default sender NV12 caps changed");
+
+        const simaai::neat::SimaEncodeOptions positional{simaai::neat::SimaEncodeType::H264, 30,
+                                                         4000};
+        require(positional.bitrate_kbps == 4000 && positional.fps_den == 1,
+                "adding fps_den changed positional bitrate initialization");
+
+        simaai::neat::SimaEncodeOptions slow;
+        slow.fps = 15;
+        slow.fps_den = 2;
+        require_contains(simaai::neat::SimaEncode(slow).backend_fragment(3), "enc-frame-rate=8 ",
+                         "fractional encoder rate must round up");
 
         simaai::neat::SimaEncodeOptions ntsc;
         ntsc.fps = 30000;

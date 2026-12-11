@@ -2322,9 +2322,14 @@ def test_sima_encode_and_sender_options(codec):
   ntsc_text = pyneat.groups.video_sender(pyneat.VideoSenderOptions.from_raw(ntsc)).describe_backend()
   assert 'format=NV12,framerate=30000/1001' in ntsc_text
   assert 'enc-frame-rate=30 ' in ntsc_text
-  ntsc.fps_den = 0
-  with pytest.raises(ValueError, match='fps_den'):
-    pyneat.nodes.sima_encode(ntsc)
+  for denominator in (0, -1):
+    ntsc.fps_den = denominator
+    with pytest.raises(ValueError, match='fps_den'):
+      pyneat.nodes.sima_encode(ntsc)
+  if codec != pyneat.SimaEncodeType.MJPEG:
+    ntsc.fps, ntsc.fps_den = 1, 100
+    with pytest.raises(ValueError, match='1000/65535'):
+      pyneat.VideoSenderOptions.from_raw(ntsc)
   assert not sender.is_encoded_input()
   assert pyneat.SimaEncodeType.AVC == pyneat.SimaEncodeType.H264
   assert pyneat.SimaEncodeType.HEVC == pyneat.SimaEncodeType.H265

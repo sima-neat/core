@@ -504,6 +504,15 @@ std::string string_field(const JsonValue::JsonObject& obj, const char* key,
   return value && value->type == JsonValue::Type::String ? value->str : fallback;
 }
 
+int checked_json_integer(const JsonValue& v, const std::string& field) {
+  int result = 0;
+  const char* end = v.str.data() + v.str.size();
+  const auto [ptr, ec] = std::from_chars(v.str.data(), end, result);
+  if (v.type != JsonValue::Type::Number || ec != std::errc{} || ptr != end)
+    throw std::invalid_argument(field + " requires an integer");
+  return result;
+}
+
 int int_field(const JsonValue::JsonObject& obj, const char* key, int fallback = 0) {
   const JsonValue* value = object_field(obj, key);
   return value && value->type == JsonValue::Type::Number ? static_cast<int>(value->num) : fallback;
@@ -583,11 +592,21 @@ parse_video_sender_raw_ingress_json(const JsonValue::JsonObject& node, const std
                        std::to_string(node_index) + ")");
   }
 
+  const auto rate_field = [&](const char* key, int fallback) {
+    const auto* field = object_field(*value->obj, key);
+    try {
+      return field ? checked_json_integer(*field, key) : fallback;
+    } catch (const std::invalid_argument& error) {
+      throw_io_error(error_codes::kIoParse, "Graph::load", path,
+                     std::string("video_sender_raw_ingress.") + error.what() +
+                         " (node_index=" + std::to_string(node_index) + ")");
+    }
+  };
   nodes::groups::internal::VideoSenderRawIngressConfig config{
       .width = int_field(*value->obj, "width", -1),
       .height = int_field(*value->obj, "height", -1),
-      .fps = int_field(*value->obj, "fps", -1),
-      .fps_den = int_field(*value->obj, "fps_den", 1),
+      .fps = rate_field("fps", -1),
+      .fps_den = rate_field("fps_den", 1),
       .fallback_element_names = {},
       .require_direct = bool_field(*value->obj, "require_direct", false),
   };
@@ -740,15 +759,6 @@ void write_preprocess_meta_json(std::ostream& oss, const PreprocessMetaTemplate&
         << ",\"width\":" << roi.width << ",\"height\":" << roi.height << "}";
   }
   oss << "]}";
-}
-
-int checked_json_integer(const JsonValue& v, const std::string& field) {
-  int result = 0;
-  const char* end = v.str.data() + v.str.size();
-  const auto [ptr, ec] = std::from_chars(v.str.data(), end, result);
-  if (v.type != JsonValue::Type::Number || ec != std::errc{} || ptr != end)
-    throw std::invalid_argument(field + " requires an integer");
-  return result;
 }
 
 PreprocessMetaTemplate parse_preprocess_meta(const JsonValue::JsonObject& obj) {

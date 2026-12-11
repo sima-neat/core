@@ -11,7 +11,7 @@ SiMa.ai Neat Library 的版本資訊。
 
 ### 重大變更 {#v070-breaking}
 
-- Neat Library 的 C++ ABI 現在是 8（`libsima_neat.so.8`）。`UsbCameraInputOptions`、`UsbCameraInfo`、`PreprocOptions`、`ColorConvertOptions` 和 `SimaEncodeOptions` 新增了欄位，且 `usb_camera_info()` 以傳值方式傳回變大的 `UsbCameraInfo`，因此只使用 MJPEG 攝影機的 C++ 應用程式也會受到影響。請使用相符的標頭及執行階段套件，重新建置 C++ 應用程式、外掛程式和 Python 繫結；原始碼不需要修改。請勿重複使用 ABI 7 的二進位檔（0.6.2），也不要新增相容性符號連結。
+- Neat Library 的 C++ ABI 現在是 8（`libsima_neat.so.8`）。`UsbCameraInputOptions`、`UsbCameraInfo`、`PreprocOptions`、`ColorConvertOptions`、`SimaEncodeOptions` 和 `VideoSenderOptions` 新增了欄位，且 `usb_camera_info()` 以傳值方式傳回變大的 `UsbCameraInfo`，因此只使用 MJPEG 攝影機的 C++ 應用程式也會受到影響。請使用相符的標頭及執行階段套件，重新建置 C++ 應用程式、外掛程式和 Python 繫結；原始碼不需要修改。請勿重複使用 ABI 7 的二進位檔（0.6.2），也不要新增相容性符號連結。
 - `SimaBEVPool` 一律輸出密集的 NHWC `[1,nX,nY,nZ*C]` 張量，BEV 模型可直接將其作為輸入。`SimaBEVPoolOptions::output_storage` 與 `pyneat.SimaBEVPoolOptions.output_storage` 已連同其所選的 NCHW 輸出一併移除；若需要 NCHW，請自行轉置 bev。請在軸 3 上縮減 bev 的通道，例如 `SimaArgMaxOptions::axis = 3`。`SimaBEVPoolOptions` 的佈局在 ABI 8（`libsima_neat.so.8`）中變更：請使用相符的標頭重新建置 C++ 應用程式、外掛程式與 Python 繫結。
 - Neat Library 的 C++ ABI 現在是 8（`libsima_neat.so.8`）。`OutputOptions` 和 `Model::RouteOptions` 新增了欄位。請使用相符的標頭及執行階段套件，重新建置 C++ 應用程式、外掛程式與 Python 繫結。
 
@@ -25,7 +25,7 @@ SiMa.ai Neat Library 的版本資訊。
 
 ### 視訊編碼 {#v070-video-encoding}
 
-- `SimaEncodeOptions::fps_den` 可設定影格率的分母，因此 `SimaEncode` 與 `VideoSender` 能編碼任何正值輸入影格率。請將 `fps` / `fps_den` 設為來源的確切影格率，例如 29.97 fps 視訊使用 30000/1001，29.97 fps 的 USB 攝影機模式使用 2997/100；`fps_den` 預設為 1。H.264 與 H.265 串流會精確傳遞 `fps_den` 為 1 或 1001 的影格率，其他分數則以編碼器支援的最接近影格率傳遞。影格時間戳記沿用來源的時間戳記。請參閱[傳送視訊](/develop-apps/advanced-concepts/video_sender#raw-frames)。
+- `SimaEncodeOptions::fps_den` 設定 `SimaEncode` 與 `VideoSender` 的影格率分母。請將 `fps` / `fps_den` 設為來源的確切影格率，例如 29.97 fps 視訊使用 30000/1001，29.97 fps 的 USB 攝影機模式使用 2997/100；`fps_den` 預設為 1。H.264 與 H.265 支援 1000/65535 到 1000 fps。CBR 至少需要 1/3 fps。整數影格率及 24000/1001、30000/1001、60000/1001 等影格率會精確傳遞。其他分數則可能取近似值。MJPEG 支援不超過 65535 fps 的正值影格率。`VideoRate()` 只能捨棄影格。從 30/1 降至 30000/1001 時，每 1001 個影格會捨棄一個，無法從 30000/1001 提高至 30/1。影格時間戳記沿用來源的時間戳記。請參閱[傳送視訊](/develop-apps/advanced-concepts/video_sender#raw-frames)。
 
 ### 棄用項目 {#v070-deprecations}
 
