@@ -192,6 +192,8 @@ struct RunCore : std::enable_shared_from_this<RunCore> {
   bool push_named_samples(std::string_view input_name, const Sample& msgs, bool block = true);
   PullStatus pull(int timeout_ms, Sample& out, PullError* err = nullptr,
                   bool acquire_output_loan = true, bool defer_source_stop = false);
+  PullStatus pull_impl(int timeout_ms, Sample& out, PullError* err, bool acquire_output_loan,
+                       bool defer_source_stop, std::uint64_t run_outputs_due);
   PullStatus pull_named_output(std::string_view output_name, int timeout_ms, Sample& out,
                                PullError* err = nullptr);
   std::optional<Sample> pull_optional(int timeout_ms = -1);
@@ -319,10 +321,13 @@ struct RunCore : std::enable_shared_from_this<RunCore> {
   std::atomic<std::uint64_t> outputs_ready{0};
   std::atomic<std::uint64_t> outputs_pulled{0};
   std::atomic<std::uint64_t> outputs_dropped{0};
+  // Upper bound on late default outputs. Caller-provided sequences need FIFO recovery.
+  std::atomic<std::uint64_t> run_outputs_owed{0};
   std::atomic<std::int64_t> next_public_graph_input_seq{0};
 
   std::string error;
   std::atomic<bool> push_refused_after_close{false};
+  std::atomic<bool> caller_supplied_sequence{false};
   std::optional<PullError> terminal_error_detail;
   std::string diag_sysinfo;
 #pragma GCC diagnostic push
@@ -355,6 +360,7 @@ struct RunCore : std::enable_shared_from_this<RunCore> {
   std::atomic<bool> closed{false};
   bool diag_enabled = false;
   std::atomic<bool> diag_logged{false};
+  std::int64_t first_input_seq = 0;
 };
 
 void initialize_run_identity(RunCore& core);

@@ -106,9 +106,74 @@ void clear_graph_output_loan_stall(runtime::RunCore& core, simaai::neat::graph::
 constexpr auto kPullWaitPollQuantum = std::chrono::milliseconds(50);
 constexpr auto kPullErrorSettleTimeout = std::chrono::milliseconds(250);
 
+// A pulled default output settles one output owed by a timed-out run(), if any.
+void settle_owed_run_output(runtime::RunCore& core) {
+  std::uint64_t owed = core.run_outputs_owed.load(std::memory_order_relaxed);
+  while (owed > 0 &&
+         !core.run_outputs_owed.compare_exchange_weak(owed, owed - 1, std::memory_order_relaxed)) {
+  }
+}
+
+void drop_run_output(runtime::RunCore& core, const Sample& sample) {
+  settle_owed_run_output(core);
+  core.outputs_dropped.fetch_add(1, std::memory_order_relaxed);
+  pipeline_internal::release_realtime_frame_credits_for_sample(sample, "run-late-output");
+}
+
+// Release already queued outputs before a blocking retry can fill the input queue.
+void discard_ready_run_outputs(runtime::RunCore& core) {
+  if (core.graph_execution_) {
+    const auto& endpoint = core.graph_execution_->plan.default_output;
+    if (!endpoint)
+      return;
+    while (core.run_outputs_owed.load(std::memory_order_relaxed)) {
+      auto queued = core.graph_pull_msg(endpoint->node, 0);
+      if (!queued)
+        break;
+      drop_run_output(core, queued->sample);
+    }
+    return;
+  }
+  std::lock_guard<std::mutex> lock(core.pipeline.out_mu);
+  while (!core.pipeline.out_queue.empty() &&
+         core.run_outputs_owed.load(std::memory_order_relaxed)) {
+    drop_run_output(core, core.pipeline.out_queue.front());
+    core.pipeline.out_queue.pop_front();
+    core.pipeline.out_cv.notify_one();
+  }
+}
+
+bool discard_late_output(runtime::RunCore& core, const Sample& sample, std::uint64_t outputs_due) {
+  if (!outputs_due || !core.run_outputs_owed.load(std::memory_order_relaxed))
+    return false;
+
+  // A filter or KeepLatest queue may have dropped every earlier submission.
+  const auto seq = core.graph_execution_ && sample.orig_input_seq >= 0 ? sample.orig_input_seq
+                                                                       : sample.input_seq;
+  if (seq >= 0 && !core.caller_supplied_sequence.load(std::memory_order_relaxed)) {
+    std::uint64_t next = 0;
+    if (core.graph_execution_) {
+      next = core.next_public_graph_input_seq.load(std::memory_order_relaxed);
+    } else {
+      next = core.inputs_enqueued.load(std::memory_order_relaxed) + core.first_input_seq;
+      // KeepLatest evicts an accepted item before the InputStream assigns its sequence.
+      if (core.opt.overflow_policy == OverflowPolicy::KeepLatest)
+        next -= core.inputs_dropped.load(std::memory_order_relaxed);
+    }
+    if (next >= outputs_due && static_cast<std::uint64_t>(seq) == next - outputs_due) {
+      core.run_outputs_owed.store(0, std::memory_order_relaxed);
+      return false;
+    }
+  }
+  drop_run_output(core, sample);
+  return true;
+}
+
 PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
                                               simaai::neat::graph::NodeId node_id, int timeout_ms,
-                                              std::string_view where, Sample& out, PullError* err) {
+                                              std::string_view where, Sample& out, PullError* err,
+                                              bool acquire_output_loan = true,
+                                              std::uint64_t run_outputs_due = 0) {
   const std::string label(where.empty() ? "Run::pull" : where);
   std::optional<std::chrono::steady_clock::time_point> deadline;
   if (timeout_ms > 0) {
@@ -159,10 +224,14 @@ PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
       return PullStatus::Timeout;
     }
 
+    if (discard_late_output(core, queued->sample, run_outputs_due)) {
+      (void)core.graph_release_sink_restore_reservation(node_id);
+      continue;
+    }
     const auto delivery = core.graph_sink_delivery(node_id);
     std::string loan_error;
     // The queued sample keeps the producer buffer alive during an owned copy.
-    if (delivery == runtime::GraphSinkQueue::Delivery::Owned ||
+    if (!acquire_output_loan || delivery == runtime::GraphSinkQueue::Delivery::Owned ||
         attach_public_holder_loan_or_error(core, queued->sample, &loan_error)) {
       clear_graph_output_loan_stall(core, node_id);
       out = std::move(queued->sample);
@@ -289,6 +358,55 @@ bool input_options_expect_tensor_media_local(const std::optional<runtime::Pipeli
   }
   throw std::runtime_error(decorate_with_error_code(
       code, with_hint(std::string(tag) + ": pull failed without details (status=Error)", hint)));
+}
+
+// A timeout or interrupted wait leaves the remaining Async submissions in flight.
+PullStatus pull_run_output(runtime::RunCore* core, int timeout_ms, std::size_t outputs_due,
+                           Sample& out, PullError* err) {
+  if (!core) {
+    pipeline_internal::error_util::set_pull_error(err, error_codes::kRuntimePull,
+                                                  "Run::pull: stream is closed");
+    return PullStatus::Closed;
+  }
+  PullStatus status;
+  try {
+    status = core->pull_impl(timeout_ms, out, err, true, false, outputs_due);
+  } catch (...) {
+    if (core->mode == RunMode::Async)
+      core->run_outputs_owed.fetch_add(outputs_due, std::memory_order_relaxed);
+    throw;
+  }
+  if (status == PullStatus::Timeout && core->mode == RunMode::Async) {
+    const auto earlier = core->run_outputs_owed.fetch_add(outputs_due, std::memory_order_relaxed);
+    if (earlier) {
+      throw std::runtime_error(decorate_with_error_code(
+          error_codes::kRuntimePull,
+          "Run::run: timeout waiting for output (status=Timeout). This call submitted its input. " +
+              std::to_string(earlier) +
+              " earlier output(s) remain unaccounted for. Please retry with a longer timeout "
+              "or close and rebuild the Run or ModelRunner if outputs are dropped."));
+    }
+  }
+  return status;
+}
+
+// A route can fold several input fields into one submission. Count the items actually queued.
+template <typename Enqueue>
+std::uint64_t enqueue_run_inputs(runtime::RunCore* core, Enqueue&& enqueue) {
+  if (core && core->run_outputs_owed.load(std::memory_order_relaxed))
+    discard_ready_run_outputs(*core);
+  const std::uint64_t before = core ? core->inputs_enqueued.load(std::memory_order_relaxed) : 0U;
+  try {
+    enqueue();
+  } catch (...) {
+    if (core && core->mode == RunMode::Async) {
+      core->run_outputs_owed.fetch_add(core->inputs_enqueued.load(std::memory_order_relaxed) -
+                                           before,
+                                       std::memory_order_relaxed);
+    }
+    throw;
+  }
+  return core ? core->inputs_enqueued.load(std::memory_order_relaxed) - before : 0U;
 }
 
 struct SegmentInfo {
@@ -527,6 +645,12 @@ bool runtime::RunCore::attach_public_output_loan(Sample& sample, std::string* er
 
 PullStatus runtime::RunCore::pull(int timeout_ms, Sample& out, PullError* err,
                                   bool acquire_output_loan, bool defer_source_stop) {
+  return pull_impl(timeout_ms, out, err, acquire_output_loan, defer_source_stop, 0);
+}
+
+PullStatus runtime::RunCore::pull_impl(int timeout_ms, Sample& out, PullError* err,
+                                       bool acquire_output_loan, bool defer_source_stop,
+                                       std::uint64_t run_outputs_due) {
   const auto pull_started_at = std::chrono::steady_clock::now();
   pipeline_internal::error_util::set_pull_error(err, "", "");
   const auto set_terminal_error = [&](const std::string& code, const std::string& message) {
@@ -544,8 +668,9 @@ PullStatus runtime::RunCore::pull(int timeout_ms, Sample& out, PullError* err,
       return PullStatus::Error;
     }
     Sample value;
-    const PullStatus graph_status = pull_graph_output_with_public_loan(
-        *st, endpoint->node, timeout_ms, "Run::pull", value, err);
+    const PullStatus graph_status =
+        pull_graph_output_with_public_loan(*st, endpoint->node, timeout_ms, "Run::pull", value, err,
+                                           acquire_output_loan, run_outputs_due);
     if (graph_status == PullStatus::Ok) {
       const auto now = std::chrono::steady_clock::now();
       st->record_graph_sample_output(default_output_name(*st), value, now);
@@ -554,6 +679,7 @@ PullStatus runtime::RunCore::pull(int timeout_ms, Sample& out, PullError* err,
                                          value, default_output_name(*st));
       out = std::move(value);
       st->outputs_pulled.fetch_add(1, std::memory_order_relaxed);
+      settle_owed_run_output(*st);
       std::lock_guard<std::mutex> timing_lock(st->latency_mu);
       if (!st->pull_timing_init) {
         st->first_pull_at = now;
@@ -632,6 +758,11 @@ PullStatus runtime::RunCore::pull(int timeout_ms, Sample& out, PullError* err,
            st->pipeline.out_queue.empty();
   };
   const auto wait_ready = [&]() {
+    while (!st->pipeline.out_queue.empty() &&
+           discard_late_output(*st, st->pipeline.out_queue.front(), run_outputs_due)) {
+      st->pipeline.out_queue.pop_front();
+      st->pipeline.out_cv.notify_one();
+    }
     return st->stop_requested.load() || !st->pipeline.out_queue.empty() || done() ||
            (st->pipeline.supports_push && !st->pipeline.stream.running());
   };
@@ -771,6 +902,7 @@ PullStatus runtime::RunCore::pull(int timeout_ms, Sample& out, PullError* err,
     st->pipeline.out_queue.pop_front();
     st->pipeline.loan_stall = {};
     st->outputs_pulled.fetch_add(1, std::memory_order_relaxed);
+    settle_owed_run_output(*st);
     {
       const auto now = std::chrono::steady_clock::now();
       std::lock_guard<std::mutex> timing_lock(st->latency_mu);
@@ -859,6 +991,10 @@ PullStatus runtime::RunCore::pull_named_output(std::string_view output_name, int
                                        output_name);
     out = std::move(value);
     outputs_pulled.fetch_add(1, std::memory_order_relaxed);
+    const auto& default_output = graph_execution_->plan.default_output;
+    if (default_output.has_value() && default_output->node == endpoint->node) {
+      settle_owed_run_output(*this);
+    }
     std::lock_guard<std::mutex> timing_lock(latency_mu);
     if (!pull_timing_init) {
       first_pull_at = now;
@@ -1033,7 +1169,7 @@ Sample Run::pull_samples(std::string_view output_name, int timeout_ms) {
 TensorList Run::pull_tensors_strict(int timeout_ms) {
   Sample out;
   PullError err;
-  const PullStatus status = pull(timeout_ms, out, &err);
+  const PullStatus status = pull_run_output(core_.get(), timeout_ms, 1U, out, &err);
   if (status == PullStatus::Ok) {
     // Normalise detection-stage output tags before unwrapping to TensorList so the
     // type-honest DetectionSpec slot is the source of truth even when the producing
@@ -1048,7 +1184,7 @@ TensorList Run::pull_tensors_strict(int timeout_ms) {
 Sample Run::pull_samples_strict(int timeout_ms) {
   Sample sample;
   PullError err;
-  const PullStatus status = pull(timeout_ms, sample, &err);
+  const PullStatus status = pull_run_output(core_.get(), timeout_ms, 1U, sample, &err);
   if (status == PullStatus::Ok) {
     tag_detection_format_in_sample(sample);
     tag_feature_format_in_sample(sample);
@@ -1159,27 +1295,34 @@ void Run::enqueue_run_samples(const Sample& inputs) {
 }
 
 TensorList Run::run(const std::vector<cv::Mat>& inputs, int timeout_ms) {
-  enqueue_run_images(inputs);
+  const auto core = core_;
+  enqueue_run_inputs(core.get(), [&] { enqueue_run_images(inputs); });
   return pull_tensors_strict(timeout_ms);
 }
 
 TensorList Run::run(const TensorList& inputs, int timeout_ms) {
-  enqueue_run_tensors(inputs);
+  const auto core = core_;
+  enqueue_run_inputs(core.get(), [&] { enqueue_run_tensors(inputs); });
   return pull_tensors_strict(timeout_ms);
 }
 
 Sample Run::run(const Sample& inputs, int timeout_ms) {
-  enqueue_run_samples(inputs);
-  if (core_ && core_->pipeline.input_route_processor) {
-    return pull_samples_strict(timeout_ms);
-  }
-  if (inputs.size() <= 1U) {
+  const auto core = core_;
+  const auto queued = enqueue_run_inputs(core.get(), [&] { enqueue_run_samples(inputs); });
+  if (queued <= 1U) {
     return pull_samples_strict(timeout_ms);
   }
   Sample out;
-  out.reserve(inputs.size());
-  for (std::size_t i = 0; i < inputs.size(); ++i) {
-    Sample batch = pull_samples_strict(timeout_ms);
+  out.reserve(queued);
+  for (std::uint64_t i = 0; i < queued; ++i) {
+    Sample batch;
+    PullError err;
+    const PullStatus status = pull_run_output(core.get(), timeout_ms, queued - i, batch, &err);
+    if (status != PullStatus::Ok) {
+      throw_pull_failure_with_context("Run::run", status, std::move(err), last_error());
+    }
+    tag_detection_format_in_sample(batch);
+    tag_feature_format_in_sample(batch);
     if (batch.kind == SampleKind::Bundle) {
       for (auto& field : batch.fields) {
         out.push_back(std::move(field));

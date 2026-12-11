@@ -616,6 +616,27 @@ def test_resnet_real_fixture_run_preserves_stable_classification_contract(monkey
   assert [summary["argmax"] for summary in summaries] == [208, 208, 208]
 
 
+def test_model_runner_default_retry_returns_its_own_result():
+  model = _image_input_model(_env_path("SIMA_RESNET50_TAR"))
+  image = _decode_rgb_image(_fixture_image_path(Path("pcie_host/tutorials/assets/labrador.jpg")))
+  first = _rgb_tensor(np.zeros_like(image))
+  second = _rgb_tensor(image)
+  runner = model.build([first])
+  try:
+    expected, = runner.run([second], timeout_ms=20000)
+    reference = expected.to_numpy(copy=True)
+    del expected
+    other, = runner.run([first], timeout_ms=20000)
+    assert not np.array_equal(other.to_numpy(copy=True), reference)
+    del other
+    with pytest.raises(RuntimeError, match="status=Timeout"):
+      runner.run([first], timeout_ms=0)
+    actual, = runner.run([second])
+    np.testing.assert_array_equal(actual.to_numpy(copy=True), reference)
+  finally:
+    runner.close()
+
+
 def test_real_fixture_paths_resolve():
   assert _env_path("SIMA_RESNET50_TAR").name.endswith(".tar.gz")
   assert _env_path("SIMA_YOLO_TAR").name.endswith(".tar.gz")

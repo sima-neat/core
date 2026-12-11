@@ -1,0 +1,258 @@
+#include "model/Model.h"
+#include "nodes/common/Output.h"
+#include "nodes/io/Input.h"
+#include "pipeline/Graph.h"
+#include "pipeline/runtime/RunCore.h"
+#include "pipeline/runtime/RunInternal.h"
+#include "test_main.h"
+#include "test_utils.h"
+#include "support/legacy_input_memory_policy.h"
+
+#include <gst/gst.h>
+
+#include <chrono>
+#include <stdexcept>
+#include <string>
+#include <thread>
+
+namespace {
+using namespace simaai::neat;
+using namespace std::chrono_literals;
+
+constexpr int kShortTimeoutMs = 100;
+constexpr int kLongTimeoutMs = 3000;
+
+Tensor input(uint8_t value) {
+  return make_color_tensor(64, 48, ImageSpec::PixelFormat::RGB, value);
+}
+
+Run build_test_run(const std::string& stage = "identity sleep-time=500000",
+                   bool preflight = false) {
+  InputOptions input_opt;
+  input_opt.payload_type = PayloadType::Image;
+  input_opt.format = FormatTag::RGB;
+  input_opt.memory_policy = sima_test::legacy_input_policy::SystemMemory;
+  input_opt.max_width = 96;
+  input_opt.max_height = 96;
+  input_opt.max_depth = 3;
+  GraphOptions options;
+  options.element_name_suffix = "_recovery";
+  Graph graph(options);
+  graph.add(nodes::Input(input_opt));
+  graph.custom(stage);
+  graph.add(nodes::Output(OutputOptions::EveryFrame()));
+  RunOptions opt;
+  opt.output_memory = OutputMemory::Owned;
+  opt.startup_preflight = preflight;
+  return graph.build(TensorList{input(0x11)}, opt);
+}
+
+struct BundleRoute final : pipeline_internal::InputRouteProcessor {
+  void validate_images(const std::vector<cv::Mat>&, const char*) const override {}
+  Sample process_tensors(const TensorList& inputs, const char*) const override {
+    return sample_from_tensors(inputs);
+  }
+  Sample process_samples(const Sample& inputs, const char*) const override {
+    return inputs.front();
+  }
+};
+
+Run build_routed_graph() {
+  Graph graph;
+  graph.add(nodes::Input("image"));
+  graph.add(nodes::Output("out", OutputOptions::EveryFrame()));
+  RunOptions opt;
+  opt.output_memory = OutputMemory::Owned;
+  opt.startup_preflight = false;
+  Run run = graph.build(TensorList{input(0x11)}, opt);
+  auto core = run_internal::core(run);
+  require(core && core->graph_execution_, "expected a named graph runtime");
+  auto& plan = core->graph_execution().plan;
+  require(plan.default_input.has_value(), "expected a default graph input");
+  auto& segment = plan.pipeline_segments.at(plan.default_input->segment);
+  segment.boundary_hints.emplace().input_route_processor = std::make_shared<BundleRoute>();
+  return run;
+}
+
+template <typename Runner, typename Inputs>
+void expect_run_failure(Runner& runner, const Inputs& inputs,
+                        const std::string& expected = "status=Timeout",
+                        int timeout_ms = kShortTimeoutMs) {
+  try {
+    (void)runner.run(inputs, timeout_ms);
+  } catch (const std::exception& error) {
+    require_contains(error.what(), expected, "run() failed with an unexpected error");
+    return;
+  }
+  throw std::runtime_error("run() did not fail");
+}
+
+template <typename Runner> void expect_run_timeout(Runner& runner, uint8_t value) {
+  expect_run_failure(runner, TensorList{input(value)});
+}
+
+void expect_payload(const TensorList& outputs, uint8_t value, const std::string& what) {
+  require(outputs.size() == 1 &&
+              outputs.front().copy_payload_bytes() == input(value).copy_payload_bytes(),
+          what + " returned another input's output");
+}
+
+template <typename Runner> void expect_run_output(Runner& runner, uint8_t value) {
+  expect_payload(runner.run(TensorList{input(value)}, kLongTimeoutMs), value, "run()");
+}
+
+void expect_no_output(Run& run) {
+  require(!run.pull(0).has_value(), "A late output was left queued");
+}
+
+} // namespace
+
+RUN_TEST("unit_run_timeout_recovery_test", [] {
+  {
+    std::cerr << "case: a routed bundle is one submitted sample\n";
+    Run run = build_routed_graph();
+    const auto bundle = make_bundle_sample({sample_from_tensors(TensorList{input(0x40)}),
+                                            sample_from_tensors(TensorList{input(0x50)})});
+    expect_payload(tensors_from_sample(run.run(bundle, kLongTimeoutMs)), 0x40, "routed run()");
+    expect_run_output(run, 0x80);
+    expect_no_output(run);
+  }
+  {
+    std::cerr << "case: KeepLatest evicted an accepted input before sequence assignment\n";
+    auto core = std::make_shared<runtime::RunCore>();
+    core->pipeline.supports_pull = true;
+    core->opt.overflow_policy = OverflowPolicy::KeepLatest;
+    core->inputs_enqueued = 3;
+    core->inputs_dropped = 1;
+    core->run_outputs_owed = 1;
+    Sample current = sample_from_tensors(TensorList{input(0x80)});
+    current.input_seq = 1;
+    core->pipeline.out_queue.push_back(std::move(current));
+    Sample result;
+    PullError error;
+    require(core->pull_impl(0, result, &error, true, false, 1) == PullStatus::Ok,
+            "retry was discarded after an ingress eviction");
+    expect_payload(tensors_from_sample(result), 0x80, "KeepLatest recovery");
+  }
+  {
+    std::cerr << "case: a filter drops one input and accepts the next\n";
+    Run run = build_test_run("valve name=gate drop=true");
+    expect_run_timeout(run, 0x40);
+    auto core = run_internal::core(run);
+    GstElement* gate =
+        gst_bin_get_by_name(GST_BIN(core->pipeline.stream.pipeline_handle()), "gate_recovery");
+    require(gate != nullptr, "missing valve");
+    g_object_set(gate, "drop", FALSE, nullptr);
+    gst_object_unref(gate);
+    expect_run_output(run, 0x80);
+    expect_no_output(run);
+  }
+  {
+    std::cerr << "case: run() after a timed-out run()\n";
+    Run run = build_test_run();
+    expect_run_timeout(run, 0x40);
+    expect_payload(run.run(TensorList{input(0x80)}), 0x80, "default run()");
+    const auto stats = run_internal::core(run)->stats();
+    require(stats.outputs_pulled == 1 && stats.outputs_dropped == 1,
+            "recovery must count late output as dropped");
+    expect_run_output(run, 0xc0);
+    expect_no_output(run);
+  }
+  {
+    std::cerr << "case: startup preflight consumes a sequence number\n";
+    Run run = build_test_run("identity sleep-time=500000", true);
+    expect_run_timeout(run, 0x40);
+    expect_run_output(run, 0x80);
+    expect_no_output(run);
+  }
+  {
+    std::cerr << "case: caller sequences can overlap automatically assigned numbers\n";
+    Run run = build_test_run();
+    auto first = sample_from_tensors(TensorList{input(0x40)});
+    first.input_seq = 1;
+    expect_run_failure(run, first);
+    expect_run_output(run, 0x80);
+    expect_no_output(run);
+  }
+  {
+    std::cerr << "case: consecutive timeouts\n";
+    Run run = build_test_run();
+    expect_run_timeout(run, 0x40);
+    expect_run_failure(run, TensorList{input(0x50)}, "retry with a longer timeout");
+    expect_run_timeout(run, 0x60);
+    expect_run_output(run, 0x80);
+    expect_no_output(run);
+  }
+  {
+    std::cerr << "case: a late output already queued before retry\n";
+    Run run = build_test_run();
+    expect_run_timeout(run, 0x40);
+    std::this_thread::sleep_for(600ms);
+    expect_run_output(run, 0x80);
+    require(run_internal::core(run)->stats().outputs_dropped == 1, "late output was not dropped");
+    expect_no_output(run);
+  }
+  {
+    std::cerr << "case: pull() takes the late output\n";
+    Run run = build_test_run();
+    expect_run_timeout(run, 0x40);
+    const auto late = run.pull(kLongTimeoutMs);
+    require(late.has_value(), "pull() did not return the late output");
+    expect_payload(tensors_from_sample(*late), 0x40, "pull()");
+    expect_run_output(run, 0x80);
+    expect_no_output(run);
+  }
+  {
+    std::cerr << "case: run() after a timed-out multi-sample run()\n";
+    Run run = build_test_run();
+    expect_run_failure(run, make_bundle_sample({sample_from_tensors(TensorList{input(0x40)}),
+                                                sample_from_tensors(TensorList{input(0x50)})}));
+    expect_run_output(run, 0x80);
+    expect_no_output(run);
+  }
+  {
+    std::cerr << "case: timeout after the first output of a two-sample run\n";
+    int seen = 0;
+    Run run = build_test_run("identity name=delay");
+    auto core = run_internal::core(run);
+    GstElement* delay =
+        gst_bin_get_by_name(GST_BIN(core->pipeline.stream.pipeline_handle()), "delay_recovery");
+    require(delay != nullptr, "missing identity");
+    GstPad* pad = gst_element_get_static_pad(delay, "sink");
+    gst_pad_add_probe(
+        pad, GST_PAD_PROBE_TYPE_BUFFER,
+        [](GstPad*, GstPadProbeInfo*, gpointer data) {
+          if (++*static_cast<int*>(data) == 2) {
+            std::this_thread::sleep_for(500ms);
+            return GST_PAD_PROBE_REMOVE;
+          }
+          return GST_PAD_PROBE_OK;
+        },
+        &seen, nullptr);
+    gst_object_unref(pad);
+    gst_object_unref(delay);
+    expect_run_failure(run, make_bundle_sample({sample_from_tensors(TensorList{input(0x40)}),
+                                                sample_from_tensors(TensorList{input(0x50)})}));
+    require(core->stats().outputs_pulled == 1, "the first bundle item must arrive");
+    expect_run_output(run, 0x80);
+    expect_no_output(run);
+  }
+  {
+    std::cerr << "case: run() after a multi-sample run() refused a later sample\n";
+    Run run = build_test_run();
+    const Tensor too_wide = make_color_tensor(128, 48, ImageSpec::PixelFormat::RGB, 0x50);
+    expect_run_failure(run,
+                       make_bundle_sample({sample_from_tensors(TensorList{input(0x40)}),
+                                           sample_from_tensors(TensorList{too_wide})}),
+                       "misconfig.");
+    expect_run_output(run, 0x80);
+    expect_no_output(run);
+  }
+  {
+    std::cerr << "case: Model::Runner::run() after a timeout\n";
+    Model::Runner runner(build_test_run());
+    expect_run_timeout(runner, 0x40);
+    expect_run_output(runner, 0x80);
+    expect_run_output(runner, 0xc0);
+  }
+});

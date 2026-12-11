@@ -163,6 +163,11 @@ std::optional<PullError> InputStream::last_error_detail() const {
   return state_->terminal_error;
 }
 
+std::int64_t InputStream::next_input_sequence() const {
+  const auto state = std::atomic_load_explicit(&state_, std::memory_order_acquire);
+  return state ? state->next_input_seq.load(std::memory_order_relaxed) : 0;
+}
+
 InputStreamStats InputStream::stats() const {
   InputStreamStats out;
   const auto state = std::atomic_load_explicit(&state_, std::memory_order_acquire);

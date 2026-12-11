@@ -1239,6 +1239,30 @@ void require_graph_output_loan_stall_warns_once_per_stall() {
           "releasing the held graph output must let the stalled pull recover");
   require(core->pull(300, blocked, &error) == PullStatus::Timeout && captured.count(warning) == 2,
           "a new graph output loan stall after recovery must warn again");
+
+  auto& plan = core->graph_execution_->plan;
+  plan.named_outputs["default"] = endpoint;
+  runtime::Endpoint other = endpoint;
+  other.node = kSinkNode + 1;
+  plan.named_outputs["other"] = other;
+  auto other_sink = std::make_shared<runtime::GraphSinkQueue>();
+  core->graph_execution_->sinks[other.node] = other_sink;
+  other_sink->push(runtime::RuntimeSinkQueueMsg{Sample{}});
+  core->run_outputs_owed = 1;
+  Sample other_output;
+  require(core->pull_named_output("other", 0, other_output, &error) == PullStatus::Ok &&
+              core->run_outputs_owed == 1,
+          "another named output must not settle a late default output");
+  Sample late;
+  require(core->pull_impl(0, late, &error, true, false, 1U) == PullStatus::Timeout &&
+              sink->size() == 0U && core->run_outputs_owed == 0U && core->outputs_dropped == 1U &&
+              core->holder_loan_gate->inflight() == 1,
+          "discarding a late graph output must not need the loan the app still holds");
+  sink->push(runtime::RuntimeSinkQueueMsg{Sample{}});
+  core->run_outputs_owed = 1;
+  require(core->pull_named_output("default", 0, late, &error) == PullStatus::Ok &&
+              core->run_outputs_owed == 0,
+          "pulling the default output by name must settle a late output");
 }
 
 void require_owned_sibling_bypasses_dsp_loan_gate() {

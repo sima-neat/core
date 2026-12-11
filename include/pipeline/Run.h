@@ -171,8 +171,8 @@ struct RunOptions {
    * @brief Output-wait timeout for input-mode `Graph::run()` and supported seeded build preflight.
    *
    * In milliseconds; `-1` selects framework defaults (and legacy env-var fallback).
-   * `Run::run()` and `Model::run()` use their per-call `timeout_ms` instead; `-1` means
-   * unlimited, as in `Run::pull(-1)`.
+   * `Run::run()` and `Model::run()` use their per-call `timeout_ms` instead.
+   * With `-1`, the call's own output wait is unlimited.
    */
   int input_timeout_ms = -1;
   /**
@@ -717,6 +717,10 @@ public:
   Sample pull_samples(int timeout_ms = -1);
   /// Pull samples from a named graph output (preserves per-sample metadata).
   Sample pull_samples(std::string_view output_name, int timeout_ms = -1);
+  /// On an Async Run, retries skip late outputs after a timeout or interrupted wait.
+  /// The wait includes recovery, with no deadline for `-1`. Use a finite timeout for graphs
+  /// that can drop inputs.
+  /// Without automatic input sequences, recovery requires one ordered default output per input.
   /// One-shot synchronous push+pull from `cv::Mat` inputs.
   TensorList run(const std::vector<cv::Mat>& inputs, int timeout_ms = -1);
   /// One-shot synchronous push+pull from `Tensor` inputs.
