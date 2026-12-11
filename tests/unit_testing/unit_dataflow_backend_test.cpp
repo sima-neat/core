@@ -14,7 +14,8 @@
 // try_push accounting
 // under KeepLatest, DropIncoming and Block; a blocking push that never drops under DropIncoming and
 // KeepLatest; close_input cancelling a parked push; stop unblocking a pending pull; pull timeouts
-// -1/0/t; identity (frame_id, stream_id, pts_ns, input_seq) round trip; NV12 planes; DMA-heap
+// -1/0/t; identity (frame_id, stream_id, pts_ns, input_seq) round trip, also in the pulled
+// tensor's metadata(); NV12 planes; DMA-heap
 // tensors; Owned output; a pulled tensor outliving its Run; named endpoints; the push-time checks
 // of a tensor that repeats an accepted geometry, back for any change they read (C7a); a try_push
 // refused by a full link reading none of its tensor's bytes (C7c; with copy_input, so that the
@@ -1169,6 +1170,14 @@ void identity_round_trip_and_names() {
   require(first->kind == SampleKind::TensorSet && first->payload_tag == "RGB" &&
               first->media_type == "video/x-raw",
           "the pulled Sample's shape and tags");
+  // Tensor::metadata() of a host route's Sample: its tensor carries the envelope a pulled list's
+  // tensor carries (the stamp; seq = input_seq + 1), and the Sample's fields follow that stamp.
+  const TensorMetadata md = first->tensors.front().metadata();
+  require(md.stamp.stream_name == "cam-a" && md.stamp.frame_id == 7 && md.stamp.seq == 1U &&
+              !md.media.has_value(),
+          "the pulled Sample's tensor carries its stamp (seq " + std::to_string(md.stamp.seq) +
+              ", frame_id " + std::to_string(md.stamp.frame_id) + ", stream '" +
+              md.stamp.stream_name + "')");
   bool unknown = false;
   try {
     (void)run.push("nope", TensorList{rgb(32, 24, 1)});

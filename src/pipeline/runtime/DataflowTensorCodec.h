@@ -583,14 +583,15 @@ struct PulledMessage {
 
 // The pulled Sample, shaped as the GStreamer Input -> Output Run returns it
 // (fill_output_meta_minimal_from_sample): a TensorSet of the item's tensors, media type and payload
-// tag from the first tensor, identity from the stamp (SampleProjection). `tensors` (empty) lends
-// its buffer to the Sample's list. `owned`: OutputMemory::Owned; `has_wraps`: the input has
-// wrapped.
+// tag from the first tensor, identity from the stamp (SampleProjection). Every tensor carries the
+// envelope fill_tensors gives the list form (pulled_envelope: the stamp, and the media facts when
+// the port carries a media row). `tensors` (empty) lends its buffer to the Sample's list. `owned`:
+// OutputMemory::Owned; `has_wraps`: the input has wrapped.
 static inline Sample make_sample(const DataflowInputBinding& binding, bool has_wraps,
                                  const pipeline_internal::StreamNames& streams, bool owned,
                                  df::Message message, TensorList tensors) {
-  Stamp stamp;
-  core_stamp(message.stamp(), streams, stamp, binding.frame_id_in_user);
+  const std::shared_ptr<const TensorEnvelope> envelope =
+      pulled_envelope(message.stamp(), message.media(), streams, -1, binding.frame_id_in_user);
   Sample out;
   out.kind = SampleKind::TensorSet;
   out.owned = owned;
@@ -625,7 +626,10 @@ static inline Sample make_sample(const DataflowInputBinding& binding, bool has_w
       fill_leaf(tensor, binding, extent, lease_storage(leased, std::move(holder)), 0);
     }
   }
-  pipeline_internal::apply_pulled_stamp(stamp, out);
+  for (Tensor& tensor : out.tensors) {
+    tensor.envelope = envelope;
+  }
+  pipeline_internal::apply_pulled_stamp(envelope->stamp, out);
   return out;
 }
 
