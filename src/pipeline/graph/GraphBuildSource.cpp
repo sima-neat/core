@@ -643,8 +643,8 @@ GstBuffer* source_sima_meta_preserve_existing(GstBuffer* buffer, SourceSimaMetaP
   return writable;
 }
 
-// Same precedence as restore_sample_timing_from_gst_buffer(): sample-frame-id-valid, when
-// present, decides; otherwise frame-id.
+// Reads GstSimaMeta only, not compact TensorBuffer frame metadata. For GstSimaMeta the precedence
+// is the output's: sample-frame-id-valid, when present, decides; otherwise frame-id.
 std::optional<int64_t> source_sima_meta_existing_frame_id(GstBuffer* buffer) {
   GstCustomMeta* meta = gst_buffer_get_custom_meta(buffer, "GstSimaMeta");
   const GstStructure* s = meta ? gst_custom_meta_get_structure(meta) : nullptr;
