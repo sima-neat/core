@@ -1309,11 +1309,15 @@ private:
     const df::Deadline deadline = deadline_after(timeout_ms);
     Taken taken;
     taken.wait_start_ns = dataflow_now_ns();
-    if (pending_[k]) [[unlikely]] {
+    // A component started at the build, or a pending camera's once published (one acquire load):
+    // its Fetch. Only a camera not yet published waits on its state.
+    DataflowCameraRun* running = camera_run(k);
+    if (running == nullptr) [[unlikely]] {
       // A camera pending since the build (DataflowPendingCamera): the pull waits on its state up
       // to its deadline, then takes the Fetch with the time left once the component is published.
       switch (pending_[k]->wait(deadline)) {
       case DataflowPendingCamera::State::Running:
+        running = pending_[k]->published(); // set before the state turned Running
         break;
       case DataflowPendingCamera::State::Pending:
       case DataflowPendingCamera::State::Planning:
@@ -1327,7 +1331,7 @@ private:
         return closed(o, where(), err);
       }
     }
-    DataflowCameraRun& camera = *camera_run(k);
+    DataflowCameraRun& camera = *running;
     const DataflowCameraRun::Fetched& fetched = fetch_of(camera, o);
     df::Result<df::Message> pulled = camera.session->pull(df::FetchRef{df::OperatorRef<df::Fetch> {
                                                             fetched.fetch
