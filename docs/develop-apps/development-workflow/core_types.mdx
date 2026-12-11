@@ -44,7 +44,7 @@ Use the constructor that matches your source data.
 
 Use `copy=True` when the source buffer might go away before Neat finishes reading it. Use `copy=False` only when your app owns the lifetime. No mystery buffers.
 
-For a `[1, H, W]` array without `layout` or `image_format`, PyNeat leaves the layout as `TensorLayout.Unknown`. If the first axis represents a single channel, pass `layout=pyneat.TensorLayout.CHW` when creating the tensor.
+For a `[1, H, W]` array without `layout` or `image_format`, PyNeat leaves the layout as `TensorLayout.Unknown`. If the first axis represents a single channel, pass `layout=pyneat.TensorLayout.CHW` when creating the tensor. For raw arrays, `Graph.build` and `run.push` accept the same `layout` keyword.
 
 <CodeTabs>
 <CodeTab label="NumPy" lang="python">

@@ -831,7 +831,22 @@ int limit_for_axis(const InputStreamOptions::ResolvedShapeLimits& limits, char a
   }
 }
 
-void validate_dim_with_effective_max(const std::string& tag, int value,
+std::string geometry_fix_hint(const InputGeometry& geometry, const char* dimension, int value,
+                              int max_width, int max_height, int max_depth) {
+  if (geometry.kind == SampleMediaKind::Tensor && geometry.layout == TensorLayout::Unknown &&
+      geometry.shape.size() == 3) {
+    const auto chw = tensor_compat_dims_from_shape(geometry.shape, TensorLayout::CHW);
+    if ((max_width <= 0 || chw.width <= max_width) &&
+        (max_height <= 0 || chw.height <= max_height) &&
+        (max_depth <= 0 || chw.depth <= max_depth)) {
+      return "If axis 0 is channels, set layout=TensorLayout.CHW (C++ TensorLayout::CHW).";
+    }
+  }
+  return pipeline_internal::shape_limit_fix_hint(dimension, value);
+}
+
+void validate_dim_with_effective_max(const std::string& tag, const InputGeometry& geometry,
+                                     int value,
                                      const InputStreamOptions::ResolvedShapeLimits& limits,
                                      char axis) {
   const int limit = limit_for_axis(limits, axis);
@@ -840,8 +855,9 @@ void validate_dim_with_effective_max(const std::string& tag, int value,
 
   const char* dimension = axis == 'w' ? "width" : (axis == 'h' ? "height" : "depth");
   throw std::invalid_argument(
-      pipeline_internal::shape_limit_exceeded_message(tag, dimension, value, limit) +
-      ". Fix: " + pipeline_internal::shape_limit_fix_hint(dimension, value));
+      pipeline_internal::shape_limit_exceeded_message(tag, dimension, value, limit) + ". Fix: " +
+      geometry_fix_hint(geometry, dimension, value, limits.max_width, limits.max_height,
+                        limits.max_depth));
 }
 
 const char* fmt_from_tensor_image(const simaai::neat::Tensor& input) {
@@ -1944,9 +1960,12 @@ SampleSpec describe_tensor_spec_or_throw(const Tensor& input, const InputOptions
   const auto dims = geometry.kind == SampleMediaKind::Tensor && !geometry.shape.empty()
                         ? tensor_compat_dims_from_shape(geometry.shape, geometry.layout)
                         : TensorCompatDims{geometry.width, geometry.height, geometry.depth};
-  validate_dim_with_effective_max(where ? where : "describe_tensor_spec", dims.width, limits, 'w');
-  validate_dim_with_effective_max(where ? where : "describe_tensor_spec", dims.height, limits, 'h');
-  validate_dim_with_effective_max(where ? where : "describe_tensor_spec", dims.depth, limits, 'd');
+  validate_dim_with_effective_max(where ? where : "describe_tensor_spec", geometry, dims.width,
+                                  limits, 'w');
+  validate_dim_with_effective_max(where ? where : "describe_tensor_spec", geometry, dims.height,
+                                  limits, 'h');
+  validate_dim_with_effective_max(where ? where : "describe_tensor_spec", geometry, dims.depth,
+                                  limits, 'd');
   SampleSpec spec;
   spec.kind = geometry.kind;
   spec.media_type = geometry.media_type;
@@ -2183,18 +2202,21 @@ void validate_public_geometry(const InputGeometry& geometry, const InputOptions&
                         ? tensor_compat_dims_from_shape(geometry.shape, geometry.layout)
                         : TensorCompatDims{geometry.width, geometry.height, geometry.depth};
   const auto limit = [](int resolved, int declared) { return resolved > 0 ? resolved : declared; };
+  const int width = limit(limits.max_width, explicit_limits.max_width);
+  const int height = limit(limits.max_height, explicit_limits.max_height);
+  const int depth = limit(limits.max_depth, explicit_limits.max_depth);
   const auto check = [&](const char* axis, int actual, int bound) {
     if (actual <= 0 || bound <= 0 || actual <= bound)
       return;
     pipeline_internal::error_util::throw_session_error(
         error_codes::kInputCapacity,
         pipeline_internal::shape_limit_exceeded_message(where, axis, actual, bound), {},
-        pipeline_internal::shape_limit_fix_hint(axis, actual));
+        geometry_fix_hint(geometry, axis, actual, width, height, depth));
   };
   if (!envelope && geometry.kind != SampleMediaKind::Encoded) {
-    check("width", dims.width, limit(limits.max_width, explicit_limits.max_width));
-    check("height", dims.height, limit(limits.max_height, explicit_limits.max_height));
-    check("depth", dims.depth, limit(limits.max_depth, explicit_limits.max_depth));
+    check("width", dims.width, width);
+    check("height", dims.height, height);
+    check("depth", dims.depth, depth);
   }
   if (stream.max_input_bytes && geometry.required_bytes_actual > stream.max_input_bytes)
     pipeline_internal::error_util::throw_session_error(

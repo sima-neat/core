@@ -44,7 +44,7 @@ Python에서는 항상 모델 또는 그래프 입력을 리스트 또는 튜플
 
 Neat가 읽기를 완료하기 전에 소스 버퍼가 사라질 수 있는 경우 `copy=True`를 사용합니다. 앱이 수명을 소유하는 경우에만 `copy=False`를 사용합니다. 알 수 없는 버퍼는 사용하지 않습니다.
 
-`[1, H, W]` 배열에 `layout`과 `image_format`을 모두 지정하지 않으면 PyNeat는 레이아웃을 `TensorLayout.Unknown`으로 유지합니다. 첫 번째 축이 단일 채널을 나타내면 텐서를 생성할 때 `layout=pyneat.TensorLayout.CHW`를 지정하세요.
+`[1, H, W]` 배열에 `layout`과 `image_format`을 모두 지정하지 않으면 PyNeat는 레이아웃을 `TensorLayout.Unknown`으로 유지합니다. 첫 번째 축이 단일 채널을 나타내면 텐서를 생성할 때 `layout=pyneat.TensorLayout.CHW`를 지정하세요. 원시 배열에는 `Graph.build`와 `run.push`에도 같은 `layout` 키워드를 사용할 수 있습니다.
 
 <CodeTabs>
 <CodeTab label="NumPy" lang="python">

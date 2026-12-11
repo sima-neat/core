@@ -63,7 +63,7 @@ def _normalize_memory(core, memory):
   return memory
 
 
-def _infer_layout(core, obj, *, prefer_chw: bool = False, image_format=None):
+def _infer_layout(core, obj, *, image_format=None):
   if not hasattr(obj, "ndim"):
     return core.TensorLayout.Unknown
 
@@ -84,19 +84,10 @@ def _infer_layout(core, obj, *, prefer_chw: bool = False, image_format=None):
     channel_like_first = c_first in (1, 3, 4)
     channel_like_last = c_last in (1, 3, 4)
 
-    # Without an image format, a leading 1 is a batch axis, as in [1, 77, 512].
-    if c_first == 1 and not channel_like_last and image_format is None:
+    # Leave [1, N, M] untagged so Core reads H=1, W=N, D=M as for Tensor::from_vector.
+    if channel_like_first == channel_like_last or (c_first == 1 and image_format is None):
       return core.TensorLayout.Unknown
-    if prefer_chw and channel_like_first and not channel_like_last:
-      return core.TensorLayout.CHW
-    if channel_like_last and not channel_like_first:
-      return core.TensorLayout.HWC
-    if channel_like_first and not channel_like_last:
-      return core.TensorLayout.CHW
-    if channel_like_first and channel_like_last:
-      return core.TensorLayout.Unknown
-    if not channel_like_first and not channel_like_last:
-      return core.TensorLayout.Unknown
+    return core.TensorLayout.CHW if channel_like_first else core.TensorLayout.HWC
 
   return core.TensorLayout.Unknown
 
@@ -163,7 +154,7 @@ def install_wrappers(core) -> None:
     if byte_format is not None:
       layout = core.TensorLayout.Unknown
     elif layout is None:
-      layout = _infer_layout(core, obj, prefer_chw=False, image_format=image_format)
+      layout = _infer_layout(core, obj, image_format=image_format)
 
     return cls._from_dlpack_capsule(
         capsule,
@@ -183,7 +174,7 @@ def install_wrappers(core) -> None:
     if byte_format is not None:
       layout = core.TensorLayout.Unknown
     elif layout is None:
-      layout = _infer_layout(core, arr, prefer_chw=False, image_format=image_format)
+      layout = _infer_layout(core, arr, image_format=image_format)
     return cls._from_dlpack_capsule(
         cls._dlpack_capsule_from_object(arr, copy),
         copy=copy,
@@ -221,7 +212,7 @@ def install_wrappers(core) -> None:
     if byte_format is not None:
       layout = core.TensorLayout.Unknown
     elif layout is None:
-      layout = _infer_layout(core, tensor, prefer_chw=True, image_format=image_format)
+      layout = _infer_layout(core, tensor, image_format=image_format)
 
     return cls._from_dlpack_capsule(
         tensor.__dlpack__(),

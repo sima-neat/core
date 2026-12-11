@@ -1,5 +1,6 @@
 import ctypes
 import gc
+import warnings
 import pytest
 import numpy as np
 
@@ -75,6 +76,13 @@ def test_tensor_from_dlpack_generic():
     ((1, 77, 512), pn.TensorLayout.Unknown),
     ((1, 3584, 64), pn.TensorLayout.Unknown),
     ((1, 16, 256), pn.TensorLayout.Unknown),
+    ((1, 77, 3), pn.TensorLayout.Unknown),
+    ((1, 77, 4), pn.TensorLayout.Unknown),
+    ((1, 3, 4), pn.TensorLayout.Unknown),
+    ((1, 1, 1), pn.TensorLayout.Unknown),
+    ((4, 8, 8), pn.TensorLayout.CHW),
+    ((8, 8, 1), pn.TensorLayout.HWC),
+    ((2, 8, 8), pn.TensorLayout.Unknown),
     ((3, 8, 8), pn.TensorLayout.CHW),
     ((8, 8, 3), pn.TensorLayout.HWC),
     ((1, 7), pn.TensorLayout.HW),
@@ -96,11 +104,21 @@ def test_tensor_import_preserves_explicit_single_channel_chw(factory):
 
 
 @pytest.mark.parametrize("factory", [pn.Tensor.from_numpy, pn.Tensor.from_dlpack])
-def test_tensor_import_converts_single_channel_gray8_to_hwc(factory):
+@pytest.mark.parametrize("copy", [False, True])
+def test_tensor_import_converts_single_channel_gray8_to_hwc(factory, copy):
   arr = np.arange(64, dtype=np.uint8).reshape(1, 8, 8)
-  tensor = factory(arr, copy=True, image_format=pn.PixelFormat.GRAY8, memory=pn.TensorMemory.CPU)
+  with warnings.catch_warnings():
+    warnings.filterwarnings("error", message=".*full memory copy.*")
+    tensor = factory(arr, copy=copy, image_format=pn.PixelFormat.GRAY8, memory=pn.TensorMemory.CPU)
+  assert np.shares_memory(tensor.to_numpy(copy=False), arr) == (not copy)
   assert tensor.layout == pn.TensorLayout.HWC
   np.testing.assert_array_equal(tensor.to_numpy(copy=True), arr.reshape(8, 8, 1))
+
+
+def test_tensor_from_list_leaves_leading_one_untagged():
+  tensor = pn.Tensor.from_list(list(range(48)), shape=(1, 6, 8), memory=pn.TensorMemory.CPU)
+  assert tensor.layout == pn.TensorLayout.Unknown
+  np.testing.assert_array_equal(tensor.to_numpy(), np.arange(48).reshape(1, 6, 8))
 
 
 @pytest.mark.parametrize("dtype", [np.int32, np.float32, np.float64])

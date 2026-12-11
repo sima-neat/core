@@ -84,7 +84,7 @@ def test_run_chw_image_autoconverts_to_hwc_with_warning():
     )
 
 
-def test_graph_build_reads_leading_one_of_raw_array_as_batch():
+def test_graph_build_leaves_raw_tensor_geometry_untagged():
   options = pn.InputOptions()
   options.payload_type = pn.PayloadType.Tensor
   options.width, options.height, options.depth = 77, 1, 512
@@ -101,6 +101,37 @@ def test_graph_build_reads_leading_one_of_raw_array_as_batch():
     assert sample is not None
     output = sample.tensor if sample.tensor is not None else sample.tensors[0]
     assert list(output.shape) == [1, 77, 512]
+    array.fill(2)
+    outputs = run.run([array], timeout_ms=2000)
+    assert len(outputs) == 1
+    np.testing.assert_array_equal(outputs[0].to_numpy(copy=True), array)
+  finally:
+    run.close()
+
+
+@pytest.mark.parametrize("raw", [False, True])
+def test_single_channel_tensor_needs_explicit_chw(raw):
+  options = pn.InputOptions()
+  options.payload_type = pn.PayloadType.Tensor
+  options.width, options.height, options.depth = 8, 6, 1
+  graph = pn.Graph()
+  graph.add(pn.nodes.input(options))
+  graph.add(pn.nodes.output())
+  array = np.arange(48, dtype=np.float32).reshape(1, 6, 8)
+  run_options = pn.RunOptions()
+  run_options.startup_preflight = False
+  untagged = array if raw else pn.Tensor.from_numpy(array, memory=pn.TensorMemory.CPU)
+  tagged = array if raw else pn.Tensor.from_numpy(array, layout=pn.TensorLayout.CHW,
+                                                 memory=pn.TensorMemory.CPU)
+  run = graph.build([tagged], run_options, layout=pn.TensorLayout.CHW)
+  try:
+    with pytest.raises(pn.NeatError, match=r"layout=TensorLayout\.CHW") as error:
+      run.push([untagged])
+    assert error.value.error_code == "misconfig.input_capacity"
+    assert run.push([tagged], layout=pn.TensorLayout.CHW)
+    outputs = run.pull_tensors(2000)
+    assert len(outputs) == 1
+    np.testing.assert_array_equal(outputs[0].to_numpy(copy=True), array)
   finally:
     run.close()
 
@@ -119,7 +150,7 @@ def test_run_push_converts_single_channel_gray8_raw_array():
   array = np.arange(48, dtype=np.uint8).reshape(1, 6, 8)
   try:
     with warnings.catch_warnings():
-      warnings.simplefilter("ignore")
+      warnings.filterwarnings("error", message=".*full memory copy.*")
       run.push([array], image_format=pn.PixelFormat.GRAY8)
     sample = run.pull(2000)
     assert sample is not None
