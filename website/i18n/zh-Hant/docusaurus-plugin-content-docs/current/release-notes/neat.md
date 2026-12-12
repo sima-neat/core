@@ -25,7 +25,7 @@ SiMa.ai Neat Library 的版本資訊。
 
 ### 視訊編碼 {#v070-video-encoding}
 
-- `SimaEncodeOptions::fps_den` 設定 `SimaEncode` 與 `VideoSender` 的影格率分母。請將 `fps` / `fps_den` 設為來源的確切影格率，例如 29.97 fps 視訊使用 30000/1001，29.97 fps 的 USB 攝影機模式使用 2997/100；`fps_den` 預設為 1。H.264 與 H.265 支援 1000/65535 到 1000 fps。CBR 至少需要 1/3 fps。整數影格率及 24000/1001、30000/1001、60000/1001 等影格率會精確傳遞。其他分數則可能取近似值。MJPEG 支援不超過 65535 fps 的正值影格率。`VideoRate()` 只能捨棄影格。從 30/1 降至 30000/1001 時，每 1001 個影格會捨棄一個，無法從 30000/1001 提高至 30/1。影格時間戳記沿用來源的時間戳記。請參閱[傳送視訊](/develop-apps/advanced-concepts/video_sender#raw-frames)。
+- `SimaEncodeOptions::fps_den` 設定 `SimaEncode` 與 `VideoSender` 的影格率分母。請將 `fps` / `fps_den` 設為來源的確切影格率，例如 29.97 fps 視訊使用 30000/1001，29.97 fps 的 USB 攝影機模式使用 2997/100；`fps_den` 預設為 1。H.264 與 H.265 支援 1000/65535 到 1000 fps。CBR 至少需要 1/3 fps。在高位元率下，編解碼器等級可能會限制緩衝區大小，因此需要更高的最低影格率。整數影格率及 24000/1001、30000/1001、60000/1001 等影格率會精確傳遞。其他分數則可能取近似值。MJPEG 支援不超過 65535 fps 的正值影格率。`VideoRate()` 只能捨棄影格。從 30/1 降至 30000/1001 時，每 1001 個影格會捨棄一個，無法從 30000/1001 提高至 30/1。影格時間戳記沿用來源的時間戳記。請參閱[傳送視訊](/develop-apps/advanced-concepts/video_sender#raw-frames)。
 
 ### 棄用項目 {#v070-deprecations}
 

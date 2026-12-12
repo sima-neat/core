@@ -25,7 +25,7 @@ Release notes for the SiMa.ai Neat Library.
 
 ### Video encoding {#v070-video-encoding}
 
-- `SimaEncodeOptions::fps_den` sets the frame-rate denominator for `SimaEncode` and `VideoSender`. Set `fps` / `fps_den` to the source's exact rate, such as 30000/1001 for 29.97 fps video or 2997/100 for a 29.97 fps USB camera mode; `fps_den` defaults to 1. H.264 and H.265 accept 1000/65535 to 1000 fps. CBR requires at least 1/3 fps. Integer rates and rates such as 24000/1001, 30000/1001 and 60000/1001 are signalled exactly. Other fractions can be rounded. MJPEG accepts positive rates up to 65535 fps. `VideoRate()` can only drop frames. Going from 30/1 to 30000/1001 drops one frame in 1001. It cannot raise 30000/1001 to 30/1. Frame timestamps come from the source. See [Send Video](/develop-apps/advanced-concepts/video_sender#raw-frames).
+- `SimaEncodeOptions::fps_den` sets the frame-rate denominator for `SimaEncode` and `VideoSender`. Set `fps` / `fps_den` to the source's exact rate, such as 30000/1001 for 29.97 fps video or 2997/100 for a 29.97 fps USB camera mode; `fps_den` defaults to 1. H.264 and H.265 accept 1000/65535 to 1000 fps. CBR requires at least 1/3 fps. At high bitrates, the codec level can limit the buffer size and require a higher minimum frame rate. Integer rates and rates such as 24000/1001, 30000/1001 and 60000/1001 are signalled exactly. Other fractions can be rounded. MJPEG accepts positive rates up to 65535 fps. `VideoRate()` can only drop frames. Going from 30/1 to 30000/1001 drops one frame in 1001. It cannot raise 30000/1001 to 30/1. Frame timestamps come from the source. See [Send Video](/develop-apps/advanced-concepts/video_sender#raw-frames).
 
 ### Deprecations {#v070-deprecations}
 
