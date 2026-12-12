@@ -62,18 +62,18 @@ def _exercise(case: str) -> None:
   topology, call = case.split(":")
   graph_run = call.startswith("graph_run")
   explicit_run = call in ("run", "run_close_in_handler", "run_reentered")
-  shape = (224, 224, 3) if topology == "model" else (24, 32, 3)
-  array = np.zeros(shape, dtype=np.uint8)
-  tensor = pyneat.Tensor.from_numpy(
-      array, copy=True, image_format=pyneat.PixelFormat.RGB, memory=pyneat.TensorMemory.CPU
-  )
+  if topology != "model":
+    array = np.zeros((24, 32, 3), dtype=np.uint8)
+    tensor = pyneat.Tensor.from_numpy(
+        array, copy=True, image_format=pyneat.PixelFormat.RGB, memory=pyneat.TensorMemory.CPU
+    )
 
-  input_options = pyneat.InputOptions()
-  input_options.payload_type = pyneat.PayloadType.Image
-  input_options.format = pyneat.Format.RGB
-  input_options.width, input_options.height, input_options.depth = 32, 24, 3
-  input_options.max_width, input_options.max_height, input_options.max_depth = 32, 24, 3
-  input_options.memory_policy = pyneat.InputMemoryPolicy.SystemMemory
+    input_options = pyneat.InputOptions()
+    input_options.payload_type = pyneat.PayloadType.Image
+    input_options.format = pyneat.Format.RGB
+    input_options.width, input_options.height, input_options.depth = 32, 24, 3
+    input_options.max_width, input_options.max_height, input_options.max_depth = 32, 24, 3
+    input_options.memory_policy = pyneat.InputMemoryPolicy.SystemMemory
 
   options = pyneat.RunOptions()
   options.queue_depth = 1
@@ -84,10 +84,11 @@ def _exercise(case: str) -> None:
 
   graph = pyneat.Graph("pull_interrupt")
   if topology == "model":
-    from test_real_model_fixtures import _env_path, _image_input_model
+    from test_real_model_fixtures import _env_path, _image_input_model, _rgb_tensor
 
     # Retained device buffers eventually block output without assuming a model's inference time.
     os.environ["SIMA_OUTPUT_MEMORY_DEFAULT"] = "zerocopy"
+    tensor = _rgb_tensor(np.zeros((224, 224, 3), dtype=np.uint8))
     model = _image_input_model(_env_path("SIMA_RESNET50_TAR"))
     if call.startswith("runner_"):
       options.output_memory = pyneat.OutputMemory.ZeroCopy
