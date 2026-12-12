@@ -81,8 +81,8 @@
 //   goes pending a camera that does not answer at the build is pending with reconnect on and a
 //                fault the build retries (dataflow_camera_build_next: Retry); reconnect off
 //                (interval 0, the default, or attempts 0) fails the build without parameter sets;
-//                the attempt's bounds: reconnect on, the answer within 2 s and the 20 s budget;
-//                off, the 20 s budget
+//                the attempt's bounds: the answer within 2 s and the 20 s budget, reconnect on
+//                or off (DECISIONS.md 133)
 //   server late  the pending camera (DataflowPendingCamera) behind a camera address that refuses,
 //                then forwards to the scripted server: pull(0) at once, a pull waits its deadline,
 //                Reconnecting once, two waiters see Running, Recovered at the publish, warning
@@ -92,8 +92,8 @@
 //   build bounds the build's first attempt (DECISIONS.md 122): parameter sets 3 s after PLAY with
 //                interval 1 s, the camera answers at the build; none by the deadline, reconnect
 //                on pending, reconnect off (interval 0, or attempts 0) the codec error; a camera
-//                that answers after 3 s, opened with interval 1 s and attempts 0, pending with
-//                reconnect on (the 2 s answer bound)
+//                that answers after 3 s: Timeout at the 2 s answer bound and pending, reconnect
+//                on or off
 //   exhausted    interval 1 s, attempts 2: Disconnected, then Closed io.rtsp_connection_failed with
 //                the last fault (both shapes); attempts 0 and reconnect off: Disconnected at once
 //   pending codecs  a pending H.265 / Motion JPEG camera is tried with its own codec: an H.264
@@ -122,6 +122,13 @@
 //                and two Disconnected, no second event once it runs; one silent camera in the
 //                round holds the others at most 2 s; a late camera of a codec nobody answered
 //                with: not carried; close() < 0.5 s; with a pushed Input: the build fails
+//   cut          reconnect off and a camera that neither answers nor refuses (DECISIONS.md 133):
+//                the build returns within 3 s; a lone silent camera Disconnected about 20 s after
+//                the build began, its Output lost; one that answers at 4 s starts, no event; a
+//                refusing one, or attempts 0, lost at once; a silent camera merged with an
+//                answered one late, one Disconnected from its source; a merge nobody answered
+//                starts at the budget's end with the camera that answered, the other
+//                Disconnected; with an interval: Reconnecting, pending
 #include "nodes/common/EncodedCapsFixup.h"
 #include "nodes/common/JpegParse.h"
 #include "nodes/common/Output.h"
@@ -584,10 +591,13 @@ public:
     return "rtsp://" + user + "@127.0.0.1:" + std::to_string(port_) + path;
   }
   // From now on, connections go to `port` (the scripted server), each `delay` after it was
-  // accepted (a camera slow to answer; the loop waits, one connection at a time).
+  // accepted and not before `from` (a camera slow to answer, or one that answers from a time on;
+  // the loop waits, one connection at a time).
   void forward_to(std::uint16_t port,
-                  std::chrono::milliseconds delay = std::chrono::milliseconds(0)) {
+                  std::chrono::milliseconds delay = std::chrono::milliseconds(0),
+                  std::chrono::steady_clock::time_point from = {}) {
     delay_ms_.store(delay.count());
+    from_.store(from);
     target_.store(port);
     mode_.store(Mode::Forward);
   }
@@ -623,6 +633,7 @@ private:
             break;
           case Mode::Forward: {
             std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms_.load()));
+            std::this_thread::sleep_until(from_.load());
             // A client that gave up while the camera was slow is not forwarded (its request
             // would take a step of the scripted server).
             pollfd gone{fd, POLLRDHUP, 0};
@@ -678,6 +689,7 @@ private:
   std::atomic<Mode> mode_;
   std::atomic<std::uint16_t> target_{0};
   std::atomic<long long> delay_ms_{0};
+  std::atomic<std::chrono::steady_clock::time_point> from_{};
   std::atomic<bool> stop_{false};
   std::atomic<std::size_t> accepted_{0};
   int listen_ = -1;
@@ -1240,6 +1252,178 @@ void merge_all_offline_rows() {
     require(code == error_codes::kRtspConnectionFailed && what.find(kUser) == std::string::npos,
             "merge all offline, pushed Input: the build answers " + code + " " + what);
     std::cout << "[OK] merge all offline, pushed Input\n";
+  }
+}
+
+// One camera into the Output "camera".
+Graph lone_of(const nodes::groups::RtspDecodedInputOptions& camera) {
+  Graph g;
+  g.connect(nodes::groups::RtspDecodedInput(camera), nodes::Output("camera"));
+  return g;
+}
+
+// Reconnect off (the defaults) and a camera that neither answers nor refuses at the build
+// (DECISIONS.md 133): every build's attempt waits for the answer 2 s; a cut attempt goes on in the
+// background until the 20 s budget from the build's start is used, with no Reconnecting and no
+// Recovered; a camera that refuses is lost at once as before. Two rows wait out the whole budget
+// (the silent lone camera, the merge nobody answered): the budget's end is what they check.
+void cut_rows() {
+  const auto held = [](t::ScriptStream& stream) { stream.hold(); };
+  {
+    // Silent, lone, off: the build returns within 3 s; no event until one Disconnected about
+    // 20 s after the build began; the Output ends as a lost camera's.
+    LateCamera silent(LateCamera::Mode::Hold);
+    const auto t0 = std::chrono::steady_clock::now();
+    Run run = lone_of(merged_camera(silent.url("/cam", userinfo()))).build();
+    const double built = seconds_since(t0);
+    require(built < 3.0, "cut, silent lone: build " + std::to_string(built) + " s");
+    const std::vector<SourceEvent> events = events_of(run, 1, 23000);
+    const double lost = seconds_since(t0);
+    require(statuses(events) == std::vector<SourceStatus>{SourceStatus::Disconnected} &&
+                lost >= 19.0 && lost < 22.0,
+            "cut, silent lone: one Disconnected " + std::to_string(lost) + " s after the call, " +
+                std::to_string(events.size()) + " events");
+    lost_end("cut, silent lone", run, "camera");
+    require(silent.accepted() == 2U && events_of(run, 1, 1000).empty(),
+            "cut, silent lone: the build's attempt and one more, " +
+                std::to_string(silent.accepted()) + " connections; no second event");
+    std::cout << "[OK] cut, silent lone: build " << built << " s, Disconnected " << lost
+              << " s after the call\n";
+  }
+  {
+    // Late answer, lone, off: the camera answers from 4 s after the build began; the build
+    // returns within 3 s, the component starts when it answers, no event at all.
+    t::ScriptServer server(played(kSdp, held));
+    LateCamera late(LateCamera::Mode::Forward);
+    const auto t0 = std::chrono::steady_clock::now();
+    late.forward_to(server.port(), std::chrono::milliseconds(0), t0 + std::chrono::seconds(4));
+    Run run = lone_of(merged_camera(late.url("/cam", userinfo()))).build();
+    const double built = seconds_since(t0);
+    require(built < 3.0, "cut, late answer lone: build " + std::to_string(built) + " s");
+    for (int i = 0; i < 800 && server.connections() == 0U; ++i) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    const double came = seconds_since(t0);
+    require(server.connections() == 1U && came >= 3.9 && came < 6.0,
+            "cut, late answer lone: answered " + std::to_string(came) + " s after the call");
+    const std::vector<SourceEvent> events = events_of(run, 1, 4000);
+    Sample sample;
+    PullError err;
+    const PullStatus status = run.pull("camera", 0, sample, &err);
+    require(events.empty() && status == PullStatus::Timeout && run.running(),
+            "cut, late answer lone: no event (" + std::to_string(events.size()) +
+                "), pull(0) answers " + std::to_string(static_cast<int>(status)) + " " + err.code);
+    std::cout << "[OK] cut, late answer lone: build " << built << " s, answered " << came
+              << " s after the call, no event\n";
+  }
+  {
+    // Refused, lone, off: unchanged, lost at once (one Disconnected, Closed
+    // io.rtsp_connection_failed), never tried again.
+    LateCamera refusing(LateCamera::Mode::Refuse);
+    const auto t0 = std::chrono::steady_clock::now();
+    Run run = lone_of(merged_camera(refusing.url("/cam", userinfo()))).build();
+    const double built = seconds_since(t0);
+    const std::vector<SourceEvent> events = events_of(run, 2, 1500);
+    require(built < 1.0 &&
+                statuses(events) == std::vector<SourceStatus>{SourceStatus::Disconnected},
+            "cut, refused lone: build " + std::to_string(built) + " s, " +
+                std::to_string(events.size()) + " events");
+    lost_end("cut, refused lone", run, "camera");
+    require(refusing.accepted() == 1U,
+            "cut, refused lone: " + std::to_string(refusing.accepted()) + " connections, not 1");
+    std::cout << "[OK] cut, refused lone: build " << built << " s\n";
+  }
+  {
+    // Silent, lone, attempts 0 (no further attempt of any kind): the build returns within 3 s,
+    // the camera given up at the 2 s cut: one Disconnected at once, never tried again.
+    LateCamera silent(LateCamera::Mode::Hold);
+    nodes::groups::RtspDecodedInputOptions o = merged_camera(silent.url("/cam", userinfo()));
+    o.reconnect_attempts = 0;
+    const auto t0 = std::chrono::steady_clock::now();
+    Run run = lone_of(o).build();
+    const double built = seconds_since(t0);
+    const std::vector<SourceEvent> events = events_of(run, 2, 1500);
+    require(built < 3.0 &&
+                statuses(events) == std::vector<SourceStatus>{SourceStatus::Disconnected},
+            "cut, silent lone, attempts 0: build " + std::to_string(built) + " s, " +
+                std::to_string(events.size()) + " events");
+    lost_end("cut, silent lone, attempts 0", run, "camera");
+    require(silent.accepted() == 1U, "cut, silent lone, attempts 0: " +
+                                         std::to_string(silent.accepted()) + " connections, not 1");
+    std::cout << "[OK] cut, silent lone, attempts 0: build " << built << " s\n";
+  }
+  {
+    // Silent, merge with an answered camera, off: the build returns within 3 s; the silent camera
+    // is late with why = the build's timeout and its own source reports it (one Disconnected,
+    // nothing from the build); the merge goes on. Runtime 28b06e3: Disconnected at the source's
+    // start; with the late source's one attempt: about 20 s after the source's start.
+    t::ScriptServer cam0(played(kSdp, held));
+    LateCamera silent(LateCamera::Mode::Hold);
+    const auto t0 = std::chrono::steady_clock::now();
+    Run run = merge_of({merged_camera(cam0.url("/cam")),
+                        merged_camera(silent.url("/cam", userinfo()))},
+                       false)
+                  .build();
+    const double built = seconds_since(t0);
+    require(built < 3.0, "cut, silent merged with an answered camera: build " +
+                             std::to_string(built) + " s");
+    merged_waits("cut, silent merged with an answered camera", run);
+    const std::vector<SourceEvent> events = events_of(run, 2, 25000);
+    require(statuses(events) == std::vector<SourceStatus>{SourceStatus::Disconnected},
+            "cut, silent merged with an answered camera: one Disconnected, " +
+                std::to_string(events.size()) + " events");
+    merged_waits("cut, silent merged with an answered camera", run);
+    std::cout << "[OK] cut, silent merged with an answered camera: build " << built
+              << " s, its source's attempts " << silent.accepted() << "\n";
+  }
+  {
+    // Silent, merge nobody answered, off: the build returns within 3 s, no event; camera 0
+    // answers from 4 s, camera 1 stays silent: the round is joined, the merge starts with camera
+    // 0 when camera 1's attempt ends at the budget's end, camera 1 Disconnected then; no
+    // Reconnecting, no Recovered.
+    t::ScriptServer comes(played(kSdp, held));
+    LateCamera cam0(LateCamera::Mode::Forward);
+    LateCamera silent(LateCamera::Mode::Hold);
+    const auto t0 = std::chrono::steady_clock::now();
+    cam0.forward_to(comes.port(), std::chrono::milliseconds(0), t0 + std::chrono::seconds(4));
+    Run run = merge_of({merged_camera(cam0.url("/cam", userinfo())),
+                        merged_camera(silent.url("/cam", userinfo()))},
+                       true)
+                  .build();
+    const double built = seconds_since(t0);
+    require(built < 3.0, "cut, merge nobody answered: build " + std::to_string(built) + " s");
+    require(events_of(run, 1, 1000).empty(), "cut, merge nobody answered: no event at the build");
+    merged_waits("cut, merge nobody answered", run);
+    const std::vector<SourceEvent> events = events_of(run, 2, 25000);
+    const double lost = seconds_since(t0);
+    require(statuses(events) == std::vector<SourceStatus>{SourceStatus::Disconnected} &&
+                comes.connections() == 1U && lost >= 19.0 && lost < 24.0,
+            "cut, merge nobody answered: one Disconnected " + std::to_string(lost) +
+                " s after the call, " + std::to_string(events.size()) + " events, camera 0 " +
+                std::to_string(comes.connections()) + " answers");
+    merged_waits("cut, merge nobody answered", run);
+    std::cout << "[OK] cut, merge nobody answered: build " << built << " s, Disconnected " << lost
+              << " s after the call\n";
+  }
+  {
+    // Silent, lone, an interval (reconnect on): unchanged, Reconnecting, pending.
+    LateCamera silent(LateCamera::Mode::Hold);
+    nodes::groups::RtspDecodedInputOptions o = merged_camera(silent.url("/cam", userinfo()));
+    o.reconnect_interval_sec = 1;
+    const auto t0 = std::chrono::steady_clock::now();
+    Run run = lone_of(o).build();
+    const double built = seconds_since(t0);
+    const std::vector<SourceEvent> events = events_of(run, 2, 2000);
+    Sample sample;
+    PullError err;
+    const PullStatus status = run.pull("camera", 0, sample, &err);
+    require(built < 3.0 &&
+                statuses(events) == std::vector<SourceStatus>{SourceStatus::Reconnecting} &&
+                status == PullStatus::Timeout,
+            "cut, silent lone, interval: build " + std::to_string(built) + " s, " +
+                std::to_string(events.size()) + " events, pull(0) " +
+                std::to_string(static_cast<int>(status)));
+    std::cout << "[OK] cut, silent lone, interval: build " << built << " s, Reconnecting\n";
   }
 }
 
@@ -2253,16 +2437,16 @@ RUN_TEST(
         const runtime::DataflowCameraAttemptBounds bounds_interval =
             runtime::dataflow_camera_attempt_bounds(
                 reconnecting_camera("rtsp://127.0.0.1:1/cam", 1, -1), now);
-        // Reconnect on: the answer within 2 s, the parameter sets within the 20 s budget,
-        // whatever the interval; off (the default too): one attempt with the 20 s budget.
+        // Reconnect on or off (the default too, DECISIONS.md 133): the answer within 2 s, the
+        // parameter sets within the 20 s budget, whatever the interval.
         require(by_default.deadline == now + std::chrono::seconds(20) &&
-                    by_default.answer_by == simaai::dataflow::kNoDeadline &&
+                    by_default.answer_by == now + std::chrono::seconds(2) &&
                     bounds_interval.deadline == now + std::chrono::seconds(20) &&
                     bounds_interval.answer_by == now + std::chrono::seconds(2) &&
                     bounds_off.deadline == now + std::chrono::seconds(20) &&
-                    bounds_off.answer_by == simaai::dataflow::kNoDeadline &&
+                    bounds_off.answer_by == now + std::chrono::seconds(2) &&
                     bounds_none_left.deadline == now + std::chrono::seconds(20) &&
-                    bounds_none_left.answer_by == simaai::dataflow::kNoDeadline,
+                    bounds_none_left.answer_by == now + std::chrono::seconds(2),
                 "goes pending: the attempt's bounds");
         std::cout << "[OK] goes pending\n";
       }
@@ -2412,9 +2596,9 @@ RUN_TEST(
                         ": the build's codec error " + code);
           }
         }
-        // A camera slow to answer (3 s): with interval 1 s and attempts 0 (reconnect off) the
-        // one attempt has no answer bound and opens; with reconnect on the answer bound (2 s)
-        // passes, a fault the build retries (the camera is pending).
+        // A camera slow to answer (3 s): reconnect on, or interval 1 s and attempts 0 (reconnect
+        // off, DECISIONS.md 133), the answer bound (2 s) passes: Fault::Timeout, a fault the build
+        // retries (the camera is pending; with reconnect off its attempt goes on there).
         for (const bool on : {false, true}) {
           t::ScriptServer server(handshake(kSdp));
           LateCamera slow(LateCamera::Mode::Forward);
@@ -2428,14 +2612,10 @@ RUN_TEST(
               config, bounds.deadline, 0, {}, -1, bounds.answer_by);
           const double took = seconds_since(t0);
           const simaai::dataflow::Error* error = simaai::dataflow::failure(opened);
-          if (on) {
-            require(error != nullptr && goes_pending(config, *error) && took < 2.6,
-                    "slow answer, reconnect on: pending after " + std::to_string(took) + " s");
-          } else {
-            require(error == nullptr && took >= 2.9 && took < 8.0,
-                    "slow answer, interval 1 s, attempts 0: opened after " + std::to_string(took) +
-                        " s");
-          }
+          require(error != nullptr && m::fault_of(*error) == m::Fault::Timeout &&
+                      goes_pending(config, *error) && took < 2.6,
+                  std::string("slow answer, ") + (on ? "reconnect on" : "interval 1 s, attempts 0") +
+                      ": pending after " + std::to_string(took) + " s");
         }
         std::cout << "[OK] build: parameter sets late, none, a slow answer\n";
       }
@@ -2772,4 +2952,5 @@ RUN_TEST(
       }
       merge_late_rows();
       merge_all_offline_rows();
+      cut_rows();
     }));
