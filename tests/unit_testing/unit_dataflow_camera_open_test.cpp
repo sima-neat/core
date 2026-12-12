@@ -1360,13 +1360,13 @@ void cut_rows() {
     t::ScriptServer cam0(played(kSdp, held));
     LateCamera silent(LateCamera::Mode::Hold);
     const auto t0 = std::chrono::steady_clock::now();
-    Run run = merge_of({merged_camera(cam0.url("/cam")),
-                        merged_camera(silent.url("/cam", userinfo()))},
-                       false)
-                  .build();
+    Run run =
+        merge_of({merged_camera(cam0.url("/cam")), merged_camera(silent.url("/cam", userinfo()))},
+                 false)
+            .build();
     const double built = seconds_since(t0);
-    require(built < 3.0, "cut, silent merged with an answered camera: build " +
-                             std::to_string(built) + " s");
+    require(built < 3.0,
+            "cut, silent merged with an answered camera: build " + std::to_string(built) + " s");
     merged_waits("cut, silent merged with an answered camera", run);
     const std::vector<SourceEvent> events = events_of(run, 2, 25000);
     require(statuses(events) == std::vector<SourceStatus>{SourceStatus::Disconnected},
@@ -2614,8 +2614,9 @@ RUN_TEST(
           const simaai::dataflow::Error* error = simaai::dataflow::failure(opened);
           require(error != nullptr && m::fault_of(*error) == m::Fault::Timeout &&
                       goes_pending(config, *error) && took < 2.6,
-                  std::string("slow answer, ") + (on ? "reconnect on" : "interval 1 s, attempts 0") +
-                      ": pending after " + std::to_string(took) + " s");
+                  std::string("slow answer, ") +
+                      (on ? "reconnect on" : "interval 1 s, attempts 0") + ": pending after " +
+                      std::to_string(took) + " s");
         }
         std::cout << "[OK] build: parameter sets late, none, a slow answer\n";
       }

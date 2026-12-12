@@ -421,8 +421,9 @@ public:
   // The pending `cameras` (one, or a merge's in order), whose first attempts began at `first_at`.
   // Sends Disconnected for each camera with no attempt allowed (reconnect off and not cut, or
   // reconnect_attempts 0), then Exhausted at once with no thread when none is left, else
-  // Reconnecting for each other camera with reconnect on. Throws std::system_error when no eventfd or thread can be
-  // had (start_dataflow_cameras throws it as the build's resource.memory_allocation_failed).
+  // Reconnecting for each other camera with reconnect on. Throws std::system_error when no eventfd
+  // or thread can be had (start_dataflow_cameras throws it as the build's
+  // resource.memory_allocation_failed).
   DataflowPendingCamera(std::vector<Camera> cameras, Plan plan,
                         std::chrono::steady_clock::time_point first_at);
   ~DataflowPendingCamera(); // close()
