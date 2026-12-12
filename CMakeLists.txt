@@ -138,27 +138,27 @@ simaneat_configure_sanitizers()
 
 # ------------------------------------------------------------------------------
 # Build/package versioning:
-# Exact tags use the tag version; branch builds append branch/sha metadata.
+# Release tags use the version tools/release_version.py allows for the manifest,
+# as tools/compute_version.sh does; branch builds append branch/sha metadata.
 # ------------------------------------------------------------------------------
 set(SIMANEAT_VERSION "${SIMANEAT_PACKAGE_BASE_VERSION}")
 execute_process(
-  COMMAND git describe --tags --exact-match
+  COMMAND python3 tools/release_version.py
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-  RESULT_VARIABLE GIT_TAG_RESULT
-  OUTPUT_VARIABLE GIT_TAG
-  ERROR_QUIET
+  RESULT_VARIABLE SIMANEAT_RELEASE_RESULT
+  OUTPUT_VARIABLE SIMANEAT_RELEASE_VERSION
+  ERROR_VARIABLE SIMANEAT_RELEASE_ERROR
   OUTPUT_STRIP_TRAILING_WHITESPACE
 )
+if (NOT SIMANEAT_RELEASE_RESULT EQUAL 0)
+  message(FATAL_ERROR "${SIMANEAT_RELEASE_ERROR}")
+endif()
 
-if (GIT_TAG_RESULT EQUAL 0 AND NOT GIT_TAG STREQUAL "")
-  set(SIMANEAT_VERSION "${GIT_TAG}")
+if (NOT SIMANEAT_RELEASE_VERSION STREQUAL "")
+  set(SIMANEAT_VERSION "${SIMANEAT_RELEASE_VERSION}")
 else()
   set(GIT_BRANCH "")
   set(GIT_HASH "")
-
-  if ("$ENV{GITHUB_REF_TYPE}" STREQUAL "tag" AND NOT "$ENV{GITHUB_REF_NAME}" STREQUAL "")
-    set(SIMANEAT_VERSION "$ENV{GITHUB_REF_NAME}")
-  endif()
 
   execute_process(
     COMMAND git rev-parse --abbrev-ref HEAD
@@ -192,8 +192,7 @@ else()
     set(GIT_HASH_RESULT 0)
   endif()
 
-  if (SIMANEAT_VERSION STREQUAL SIMANEAT_PACKAGE_BASE_VERSION
-      AND GIT_BRANCH_RESULT EQUAL 0 AND GIT_HASH_RESULT EQUAL 0
+  if (GIT_BRANCH_RESULT EQUAL 0 AND GIT_HASH_RESULT EQUAL 0
       AND NOT GIT_BRANCH STREQUAL "" AND NOT GIT_HASH STREQUAL "")
     string(TOLOWER "${GIT_BRANCH}" GIT_BRANCH_VERSION)
     string(REGEX REPLACE "[^a-z0-9.+~-]+" "-" GIT_BRANCH_VERSION "${GIT_BRANCH_VERSION}")
@@ -205,19 +204,9 @@ else()
   endif()
 endif()
 
-# Build-cohort tags use the same package version as tools/compute_version.sh.
-if (SIMANEAT_VERSION MATCHES "^v?([0-9]+\\.[0-9]+\\.[0-9]+)_B([1-9][0-9]*)$")
-  set(SIMANEAT_VERSION "${CMAKE_MATCH_1}+b${CMAKE_MATCH_2}")
-endif()
-
 # Debian package versions do not allow underscores. Keep branch-derived versions
 # installable by normalizing every non-Debian-version character to '-'.
 string(REGEX REPLACE "[^A-Za-z0-9.+~-]" "-" SIMANEAT_VERSION "${SIMANEAT_VERSION}")
-
-# Debian version must start with a digit. Also normalize common "v1.2.3" tags.
-if (SIMANEAT_VERSION MATCHES "^v[0-9].*")
-  string(REGEX REPLACE "^v" "" SIMANEAT_VERSION "${SIMANEAT_VERSION}")
-endif()
 
 if (SIMANEAT_STRICT_WARNINGS)
   if (MSVC)
