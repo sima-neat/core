@@ -23,6 +23,10 @@ Release notes for the SiMa.ai Neat Library.
 
 - `UsbCameraInput` captures uncompressed YUYV modes. Set `UsbCameraInputOptions::format` to `UsbCameraFormat::YUYV`; `usb_camera_info()` checks the exact mode and returns the camera's color matrix, range and colorimetry. Pass them to `PreprocOptions::input_color` to run a model on the frames, and to `ColorConvertOptions::input_colorimetry` to convert them to NV12 for H.264. `SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` refuses any CPU conversion in front of the encoder. MJPEG stays the default. See [Use a USB Camera](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv).
 
+### Preprocessing {#v070-preproc}
+
+- Default `PreprocOptions` now run as constructed: `tessellate` defaults to `false` (the MLA stage tiles the dense output itself) and `output_dtype` to `"BF16"`. Previously the defaults asked for tessellation without a `slice_shape` and for `INT16` output, which the CVU kernel refuses, so a standalone `Preproc` failed twice before its first frame. Set `tessellate = true` with a `slice_shape` for tessellated output, or `output_dtype = "INT8"` for quantized output. Code that sets only a `slice_shape` now gets dense output with a warning.
+
 ### Deprecations {#v070-deprecations}
 
 - `RunAdvancedOptions::prepare_output_cpu_visible` is deprecated in C++ and PyNeat and will be removed in 1.0. Leave it unset. Core handles CPU visibility when mapping output tensors.

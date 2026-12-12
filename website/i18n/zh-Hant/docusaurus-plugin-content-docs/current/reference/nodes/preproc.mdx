@@ -99,6 +99,8 @@ model = pyneat.Model("/path/to/bf16_model.tar.gz", options)
 
 BF16 預設仍使用截斷。只有明確指定 `PreprocFloatingConversion.NearestEven` 才會使用最接近偶數捨入。獨立的 `PreprocOptions.output_dtype="FP16"` 會選擇 binary16，且一律使用最接近偶數捨入。獨立 `PreprocOptions` 也提供相同固定選項；`NormalizationOptions` 另接受 `rescale_factor` 與 `floating_conversion`，而 `ResizeInterpolation.BilinearAntialiased` 可選擇 `nodes.resize` 的取樣方式。
 
+以預設值建構的獨立 `PreprocOptions` 可直接執行：`tessellate` 為 `false`，因此節點輸出密集（dense）影像，由 MLA 階段自行切成圖塊；`output_dtype` 為 `"BF16"`，不需要量化參數。若需要圖塊化（tessellated）輸出，請將 `tessellate = true` 與 `slice_shape` 一併設定；若需要量化輸出，請設定 `output_dtype = "INT8"`（搭配 `q_scale` 與 `q_zp`，或 `quantization_step`）。
+
 INT8 輸出必須提供原始正值 `quantization_step`。Core 會檢查其 FP32 倒數是否符合 MPK 乘數，並保留模型的零點。這是相容性檢查，不是還原原始步長。缺少或衝突的步長會明確失敗。獨立圖需指定 `q_zp`，傳輸中繼資料的乘數可由步長推導。執行時會除以原始步長，將商捨入至最接近偶數，再加上零點並飽和處理。
 
 YUV-to-RGB 的 `color_conversion_placement` 預設為 `PreprocColorConversionPlacement.AfterResize`：先縮放各分量，再經過 UInt8 RGB 解碼邊界，最後重新縮放數值與正規化。`BeforeResize` 會將此解碼邊界移至 RGB 數值縮放與取樣之前。其他色彩路徑會拒絕此覆寫。請勿假設其等同於 Pillow/torchvision；應驗證順序與中間 dtype。

@@ -1058,6 +1058,36 @@ RUN_TEST(
       }
 
       {
+        // Default options form a configuration that runs (#1398): dense output, which the
+        // MLA stage tiles itself, and BF16, which needs no quantization parameters.
+        PreprocOptions opt;
+        require(!opt.tessellate, "default PreprocOptions must not ask for tessellation");
+        require(opt.output_dtype == "BF16", "default PreprocOptions output dtype must be BF16");
+
+        Preproc node(opt);
+        const OutputSpec out = node.output_spec(make_rgb_input_spec(1280, 720));
+        require(out.width == 1280 && out.height == 720,
+                "default standalone Preproc keeps the upstream geometry");
+        require(out.media_type == "application/vnd.simaai.tensor" && out.dtype == "BFloat16",
+                "default standalone Preproc must publish the BF16 tensor it emits");
+        require(out.byte_size == std::size_t{1280} * 720 * 3 * 2,
+                "default standalone Preproc byte size must count two bytes per element");
+        const OutputSpec again = node.output_spec(make_rgb_input_spec(1280, 720));
+        require(again.media_type == out.media_type && again.dtype == out.dtype &&
+                    again.byte_size == out.byte_size,
+                "repeated output_spec() on a standalone Preproc must describe the same output");
+        require(node.options().output_dtype == "EVXX_BFLOAT16",
+                "default standalone Preproc output dtype must resolve to the BF16 kernel token");
+        require(!node.options().has_slice_shape(),
+                "default standalone Preproc must not carry tile geometry");
+        opt.output_dtype = "";
+        Preproc unset(opt);
+        require(unset.output_spec(make_rgb_input_spec(1280, 720)).dtype == "BFloat16" &&
+                    unset.options().output_dtype == "EVXX_BFLOAT16",
+                "an empty output dtype must resolve to the BF16 kernel token");
+      }
+
+      {
         PreprocOptions opt;
         opt.set_output_shape({640, 640});
         opt.output_img_type = "RGB";

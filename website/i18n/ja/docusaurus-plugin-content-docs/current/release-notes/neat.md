@@ -23,6 +23,10 @@ SiMa.ai Neat Library のリリースノート。
 
 - `UsbCameraInput` で非圧縮の YUYV モードをキャプチャできるようになりました。`UsbCameraInputOptions::format` を `UsbCameraFormat::YUYV` に設定すると、`usb_camera_info()` が正確なモードを確認し、カメラの色行列、レンジ、カラリメトリを返します。フレームでモデルを実行するにはそれらを `PreprocOptions::input_color` に、H.264 用に NV12 へ変換するには `ColorConvertOptions::input_colorimetry` に渡します。`SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` を指定すると、エンコーダーの前段での CPU 変換を拒否します。既定値は引き続き MJPEG です。[USBカメラを使う](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv) を参照してください。
 
+### 前処理 {#v070-preproc}
+
+- 既定の `PreprocOptions` が構築したままで実行できるようになりました。`tessellate` の既定値は `false`（MLA ステージが密な出力を自らタイル化）、`output_dtype` の既定値は `"BF16"` です。以前の既定値は `slice_shape` のないテッセレーションと、CVU カーネルが拒否する `INT16` 出力を要求していたため、スタンドアロンの `Preproc` は最初のフレームの前に 2 回失敗していました。テッセレーションされた出力には `tessellate = true` を `slice_shape` と併せて、量子化された出力には `output_dtype = "INT8"` を設定します。`slice_shape` だけを設定しているコードは、警告とともに密な出力になります。
+
 ### 非推奨 {#v070-deprecations}
 
 - C++ と PyNeat の `RunAdvancedOptions::prepare_output_cpu_visible` は非推奨になり、1.0 で削除されます。このフィールドは設定しないでください。出力テンソルのマッピング時に、Core が CPU からのアクセスに必要な同期を行います。
