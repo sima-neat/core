@@ -16,7 +16,6 @@ namespace {
 simaai::neat::Model::Options boxdecode_model_options() {
   simaai::neat::Model::Options options;
   options.preprocess.kind = simaai::neat::InputKind::Tensor;
-  options.preprocess.enable = simaai::neat::AutoFlag::Auto;
   options.preprocess.resize.enable = simaai::neat::AutoFlag::Off;
   options.preprocess.color_convert.enable = simaai::neat::AutoFlag::Off;
   options.preprocess.layout_convert.enable = simaai::neat::AutoFlag::Off;

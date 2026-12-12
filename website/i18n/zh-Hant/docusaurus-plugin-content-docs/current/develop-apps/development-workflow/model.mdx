@@ -196,7 +196,14 @@ model = pyneat.Model(model_path)
 </CodeTab>
 </CodeTabs>
 
-既有的 `preprocess.enable = Off` 設定不會選擇僅執行 MLA，也不會移除 MPK 所需的 Cast/Quant/Tess 轉接器。非空的 `preprocess.transforms` 清單優先於 `Off`。
+### 遷移 `preprocess.enable` {#migrate-preprocess-enable}
+
+| 原本用法 | 遷移方式 |
+| --- | --- |
+| 已明確設定影像處理並使用 `On` | 省略開關，保留影像處理設定。 |
+| 以 `Off` 停用 `COCO_YOLO` 等預設組態 | 一併移除不需要的預設組態或影像處理操作。在 0.7 中，非空的 `transforms` 清單仍優先於 `Off`。 |
+| 已處理的張量 | 遵循 `model.input_specs()`。Core 會保留 QuantTess 等必要轉接器。只有在上游直接提供 MLA 實體輸入時，才直接使用 `model.inference()`。 |
+| 提供給 YOLOv8 等支援裁切的偵測器的上游裁切輸入 | 保留上游的裁切中繼資料與仿射轉換。若模型不調整影像大小，請設定 `preprocess.resize.enable = Off`，讓偵測結果維持在原始影像座標系中。 |
 
 ### 預處理欄位指南
 
@@ -205,7 +212,6 @@ model = pyneat.Model(model_path)
 | 需求 | 欄位 |
 |---|---|
 | 選擇圖像或張量輸入 | `preprocess.kind` |
-| 既有前處理控制（保留 MPK 所需的轉接器） | `preprocess.enable` |
 | 限制動態圖像輸入 | `preprocess.input_max_width`、`preprocess.input_max_height`、`preprocess.input_max_depth` |
 | 調整大小、裁剪或使用信箱格式（置中或左上角放置） | `preprocess.resize`、`preprocess.resize.placement` |
 | 轉換 RGB、BGR、NV12、I420 或灰度 | `preprocess.color_convert` |

@@ -81,7 +81,6 @@ int run_case(const fs::path& root) {
 
   simaai::neat::Model::Options model_opt;
   model_opt.preprocess.kind = simaai::neat::InputKind::Image;
-  model_opt.preprocess.enable = simaai::neat::AutoFlag::On;
   model_opt.preprocess.normalize.enable = simaai::neat::AutoFlag::On;
   model_opt.preprocess.color_convert.input_format = simaai::neat::PreprocessColorFormat::BGR;
   model_opt.decode_type = simaai::neat::BoxDecodeType::YoloV8;

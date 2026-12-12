@@ -196,7 +196,14 @@ model = pyneat.Model(model_path)
 </CodeTab>
 </CodeTabs>
 
-The legacy `preprocess.enable = Off` setting does not select MLA-only execution or remove MPK-required Cast/Quant/Tess adapters. A non-empty `preprocess.transforms` list takes precedence over `Off`.
+### Migrating `preprocess.enable` {#migrate-preprocess-enable}
+
+| Previous use | Migration |
+| --- | --- |
+| `On` with an explicit image recipe | Omit the switch and keep the recipe. |
+| `Off` suppressing a preset such as `COCO_YOLO` | Remove the unwanted preset or image operations too. In 0.7 a nonempty `transforms` list still takes precedence over `Off`. |
+| Prepared tensor | Match `model.input_specs()`. Core keeps required adapters such as QuantTess. Use `model.inference()` directly only when the producer supplies the physical MLA input. |
+| Externally cropped input for a crop-capable detector such as YOLOv8 | Preserve the producer’s crop metadata and affine transform. If the model performs no resize, use `preprocess.resize.enable = Off` to keep detections in the original image coordinates. |
 
 ### Preprocess field guide
 
@@ -205,7 +212,6 @@ The legacy `preprocess.enable = Off` setting does not select MLA-only execution 
 | Need | Field |
 | --- | --- |
 | Choose image or tensor input | `preprocess.kind` |
-| Legacy preprocessing control (required MPK adapters remain) | `preprocess.enable` |
 | Bound dynamic image input | `preprocess.input_max_width`, `preprocess.input_max_height`, `preprocess.input_max_depth` |
 | Resize, crop, or letterbox (centered or top-left) | `preprocess.resize`, `preprocess.resize.placement` |
 | Convert RGB, BGR, NV12, I420, or grayscale | `preprocess.color_convert` |

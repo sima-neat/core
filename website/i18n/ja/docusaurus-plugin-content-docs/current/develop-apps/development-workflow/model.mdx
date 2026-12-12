@@ -196,7 +196,14 @@ model = pyneat.Model(model_path)
 </CodeTab>
 </CodeTabs>
 
-従来の`preprocess.enable = Off`設定は、MLAのみの実行を選択したり、MPKに必要なCast/Quant/Tessアダプターを削除したりしません。空でない`preprocess.transforms`リストは`Off`より優先されます。
+### `preprocess.enable` からの移行 {#migrate-preprocess-enable}
+
+| 従来の使い方 | 移行方法 |
+| --- | --- |
+| 画像処理を明示して `On` | スイッチを省略し、画像処理の設定は残します。 |
+| `Off` で `COCO_YOLO` などのプリセットを抑制 | 不要なプリセットや画像処理も削除します。0.7 では空でない `transforms` が `Off` より優先されます。 |
+| 処理済みテンソル | `model.input_specs()` に合わせます。Core は QuantTess などの必須アダプターを維持します。生成側が MLA の物理入力を供給する場合に限り、`model.inference()` を直接使用します。 |
+| YOLOv8 などクロップ対応の検出器に渡す、上流でクロップした入力 | 生成側のクロップメタデータとアフィン変換を保持します。モデルがリサイズしない場合は `preprocess.resize.enable = Off` とし、検出結果を元画像の座標に戻します。 |
 
 ### フィールドガイドの準備
 
@@ -205,7 +212,6 @@ model = pyneat.Model(model_path)
 | 必要です | フィールド |
 | --- | --- |
 | 画像またはテンソルを入力として選択してください。 | `preprocess.kind` |
-| 従来の前処理制御（MPKに必要なアダプターは維持） | `preprocess.enable` |
 | 動的な画像の入力を制限する | `preprocess.input_max_width`, `preprocess.input_max_height`, `preprocess.input_max_depth` |
 | サイズ変更、トリミング、またはレターボックス表示（中央または左上配置） | `preprocess.resize`、`preprocess.resize.placement` |
 | RGB、BGR、NV12、I420、またはグレースケールに変換します。 | `preprocess.color_convert` |

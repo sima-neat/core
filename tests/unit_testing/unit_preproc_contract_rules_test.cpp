@@ -428,7 +428,7 @@ RUN_TEST(
                                                   nlohmann::json::array({0.2, 0.8}));
         Model::Options image;
         image.preprocess.kind = InputKind::Image;
-        image.preprocess.enable = AutoFlag::On;
+        image.preprocess.color_convert.input_format = PreprocessColorFormat::RGB;
         check(fixture, image, false, true, "explicit image route");
         require(!PreprocOptions(Model(fixture.tar_path, image)).normalize,
                 "model-managed Preproc must keep unconfigured normalization Off");
@@ -475,15 +475,13 @@ RUN_TEST(
         options = {};
         options.preprocess.kind = InputKind::Tensor;
         check(tensor_fixture, options, false, false, "tensor route");
-        options.preprocess.enable = AutoFlag::Off;
-        check(make_infer_only_fixture("normalize_preprocessing_disabled"), options, false, false,
-              "preprocessing disabled");
+        check(make_infer_only_fixture("normalize_infer_only"), options, false, false,
+              "inference-only model");
       }
 
       {
         const auto fixture = make_infer_only_fixture("preproc_contract_missing");
         Model::Options model_opt;
-        model_opt.preprocess.enable = AutoFlag::Off;
         model_opt.preprocess.kind = InputKind::Tensor;
         Model model(fixture.tar_path, model_opt);
 
@@ -515,7 +513,6 @@ RUN_TEST(
         const auto fixture = make_preproc_fixture("preproc_contract_present");
         Model::Options model_opt;
         model_opt.preprocess.kind = InputKind::Image;
-        model_opt.preprocess.enable = AutoFlag::On;
         model_opt.preprocess.color_convert.input_format = PreprocessColorFormat::RGB;
         Model model(fixture.tar_path, model_opt);
 
@@ -673,7 +670,6 @@ RUN_TEST(
         const auto fixture = make_preproc_fixture("preproc_dynamic_capacity_rebind");
         Model::Options model_opt;
         model_opt.preprocess.kind = InputKind::Image;
-        model_opt.preprocess.enable = AutoFlag::On;
         model_opt.preprocess.input_max_width = 1920;
         model_opt.preprocess.input_max_height = 1080;
         model_opt.preprocess.input_max_depth = 3;
@@ -814,7 +810,6 @@ RUN_TEST(
                                                   nlohmann::json::array({0.0, 1.0}), false, 1);
         Model::Options model_opt;
         model_opt.preprocess.kind = InputKind::Image;
-        model_opt.preprocess.enable = AutoFlag::On;
         model_opt.preprocess.input_max_depth = 1;
         model_opt.preprocess.color_convert.input_format = PreprocessColorFormat::GRAY8;
         model_opt.preprocess.normalize.enable = AutoFlag::On;
@@ -864,7 +859,6 @@ RUN_TEST(
         const auto fixture = make_preproc_fixture("preproc_default_capacity_seed_rebind");
         Model::Options model_opt;
         model_opt.preprocess.kind = InputKind::Image;
-        model_opt.preprocess.enable = AutoFlag::On;
         model_opt.preprocess.color_convert.input_format = PreprocessColorFormat::RGB;
         model_opt.preprocess.resize.enable = AutoFlag::On;
         model_opt.preprocess.resize.width = 640;
@@ -1162,7 +1156,6 @@ RUN_TEST(
         for (const auto placement : {LetterboxPlacement::Center, LetterboxPlacement::TopLeft}) {
           Model::Options model_opt;
           model_opt.preprocess.kind = InputKind::Image;
-          model_opt.preprocess.enable = AutoFlag::On;
           model_opt.preprocess.input_max_width = 1280;
           model_opt.preprocess.input_max_height = 720;
           model_opt.preprocess.color_convert.input_format = PreprocessColorFormat::RGB;
@@ -1226,7 +1219,6 @@ RUN_TEST(
                                                {1001, 667, center, 1024, 683, 0, 170, 0, 171}}) {
           Model::Options model_opt;
           model_opt.preprocess.kind = InputKind::Image;
-          model_opt.preprocess.enable = AutoFlag::On;
           model_opt.preprocess.input_max_width = c.width;
           model_opt.preprocess.input_max_height = c.height;
           model_opt.preprocess.color_convert.input_format = PreprocessColorFormat::RGB;

@@ -26,6 +26,7 @@ sidebar_position: 3
 ### Застарілі API {#v070-deprecations}
 
 - Поле `RunAdvancedOptions::prepare_output_cpu_visible` у C++ і PyNeat застаріло. Його вилучать у версії 1.0. Залишайте це поле без налаштування. Core забезпечує видимість даних для CPU під час відображення вихідних тензорів у пам’ять.
+- Перемикач моделі `preprocess.enable` застарів у 0.7. Його буде вилучено у 1.0. [Посібник із переходу](../develop-apps/development-workflow/model.mdx#migrate-preprocess-enable)
 - `InputOptions::memory_policy` та `InputMemoryPolicy` застаріли в C++ і PyNeat. Їх вилучать у майбутньому випуску. У нових графах залишайте виділення пам’яті для входу Core. Наявні перевизначення й збережені графи підтримуються протягом переходу.
 
 ## 0.6.2 {#v062}

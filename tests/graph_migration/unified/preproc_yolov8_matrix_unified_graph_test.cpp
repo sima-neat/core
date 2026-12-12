@@ -381,7 +381,6 @@ DTypeFamily expected_preproc_dtype_for_model(const simaai::neat::Model& model,
 simaai::neat::Model::Options baseline_options() {
   simaai::neat::Model::Options opt;
   opt.preprocess.kind = simaai::neat::InputKind::Auto;
-  opt.preprocess.enable = simaai::neat::AutoFlag::Auto;
   opt.preprocess.color_convert.input_format = simaai::neat::PreprocessColorFormat::Auto;
   opt.upstream_name = "decoder";
   return opt;
@@ -394,7 +393,6 @@ simaai::neat::Model::Options forced_preproc_options() {
   opt.nms_iou_threshold = 0.5f;
   opt.top_k = 100;
   opt.preprocess.kind = simaai::neat::InputKind::Image;
-  opt.preprocess.enable = simaai::neat::AutoFlag::On;
   opt.preprocess.preset = simaai::neat::NormalizePreset::COCO_YOLO;
   opt.preprocess.resize.enable = simaai::neat::AutoFlag::On;
   opt.preprocess.resize.width = 640;
@@ -425,9 +423,6 @@ void require_forced_preproc_options_complete(const simaai::neat::Model::Options&
         "' for model " + model_id + " (" + reason + ")");
   };
 
-  if (p.enable != simaai::neat::AutoFlag::On) {
-    fail_missing("preprocess.enable", "must be On; observed=" + auto_flag_name(p.enable));
-  }
   if (p.kind != simaai::neat::InputKind::Image) {
     fail_missing("preprocess.kind", "must be Image for this test");
   }

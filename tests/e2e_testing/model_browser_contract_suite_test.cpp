@@ -418,7 +418,6 @@ void check_person_masks(const TensorList& outputs, const std::string& image, int
 // channel order the model was trained on.
 void image_input(Model::Options& opt, simaai::neat::PreprocessColorFormat model_format) {
   opt.preprocess.kind = simaai::neat::InputKind::Image;
-  opt.preprocess.enable = AutoFlag::On;
   opt.preprocess.color_convert.enable = AutoFlag::On;
   opt.preprocess.color_convert.input_format = simaai::neat::PreprocessColorFormat::BGR;
   opt.preprocess.color_convert.output_format = model_format;

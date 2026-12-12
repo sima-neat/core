@@ -149,7 +149,6 @@ RUN_TEST(
 
         simaai::neat::Model::Options opt;
         opt.preprocess.kind = simaai::neat::InputKind::Image;
-        opt.preprocess.enable = simaai::neat::AutoFlag::On;
         opt.preprocess.color_convert.input_format = simaai::neat::PreprocessColorFormat::RGB;
 
         simaai::neat::Model model(fixture.tar_path, opt);

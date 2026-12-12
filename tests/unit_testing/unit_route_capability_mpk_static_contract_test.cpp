@@ -83,7 +83,6 @@ RUN_TEST(
           sima_test::is_strict_mpk_tar_gz(apps48_yolo26)) {
         Model::Options options;
         options.preprocess.kind = InputKind::Image;
-        options.preprocess.enable = AutoFlag::On;
         options.preprocess.color_convert.input_format = PreprocessColorFormat::NV12;
         options.preprocess.preset = NormalizePreset::COCO_YOLO;
         options.decode_type = BoxDecodeType::YoloV26;

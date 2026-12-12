@@ -29,7 +29,6 @@ void require_contains(const std::string& text, const std::string& needle,
 simaai::neat::Model::Options make_options(bool set_input_max) {
   simaai::neat::Model::Options options;
   options.preprocess.kind = simaai::neat::InputKind::Image;
-  options.preprocess.enable = simaai::neat::AutoFlag::On;
   options.preprocess.color_convert.input_format = simaai::neat::PreprocessColorFormat::BGR;
   options.preprocess.normalize.enable = simaai::neat::AutoFlag::On;
   if (set_input_max) {

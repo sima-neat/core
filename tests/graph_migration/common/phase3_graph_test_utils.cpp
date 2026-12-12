@@ -135,7 +135,6 @@ simaai::neat::Sample make_tensor_sample(int frame_id, std::string stream_id, int
 simaai::neat::Model::Options yolo_image_bgr_to_rgb_bf16_options() {
   simaai::neat::Model::Options opt;
   opt.preprocess.kind = simaai::neat::InputKind::Image;
-  opt.preprocess.enable = simaai::neat::AutoFlag::On;
   opt.preprocess.preset = simaai::neat::NormalizePreset::COCO_YOLO;
   opt.preprocess.resize.enable = simaai::neat::AutoFlag::On;
   opt.preprocess.resize.width = 640;

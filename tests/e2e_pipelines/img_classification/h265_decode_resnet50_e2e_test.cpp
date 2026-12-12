@@ -78,7 +78,6 @@ simaai::neat::Graph make_graph(const simaai::neat::Sample& seed, const std::stri
 
   simaai::neat::Model::Options model_options;
   model_options.preprocess.kind = simaai::neat::InputKind::Image;
-  model_options.preprocess.enable = simaai::neat::AutoFlag::On;
   model_options.preprocess.color_convert.input_format = simaai::neat::PreprocessColorFormat::NV12;
   model_options.preprocess.preset = simaai::neat::NormalizePreset::ImageNet;
   model_options.upstream_name = decoder_name;

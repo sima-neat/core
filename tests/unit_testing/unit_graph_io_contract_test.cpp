@@ -415,6 +415,20 @@ RUN_TEST(
                        io_case("superpoint_output_format_roundtrip",
                                "SuperPoint output format should survive save/load"));
 
+      {
+        auto legacy = nlohmann::json::parse(superpoint_options_json);
+        const auto off = static_cast<int>(AutoFlag::Off);
+        legacy["model_fragments"][0]["model_options"]["preprocess"]["enable"] = off;
+        const auto path = tmp_json_path("graph_io_legacy_preprocess_off.json");
+        write_text(path, legacy.dump());
+        Graph::load(path).save(path);
+        const auto restored = nlohmann::json::parse(read_text(path));
+        require(
+            restored.at("model_fragments")[0].at("model_options").at("preprocess").at("enable") ==
+                off,
+            "legacy preprocess.enable=Off must survive graph save/load");
+      }
+
       // Exercise authored Model options through the actual graph writer and
       // reader. The infer-only provenance does not execute/qualify pixels.
       auto typed_options = nlohmann::json::parse(superpoint_options_json);

@@ -127,20 +127,18 @@ RUN_TEST(
                     transformed_plan.resolved_plan.effective.resize.scaling_type == "NEAREST" &&
                     transformed_plan.resolved_plan.graph_family == PreprocessGraphFamily::Preproc,
                 "typed legacy transform must preserve explicit resize intent");
-        for (int fault = 0; fault < 4; ++fault) {
+        for (int fault = 0; fault < 3; ++fault) {
           Model::Options typed;
           typed.preprocess.resize.interpolation = ResizeInterpolation::Nearest;
           if (fault == 0)
             typed.preprocess.kind = InputKind::Tensor;
           if (fault == 1)
-            typed.preprocess.enable = AutoFlag::Off;
-          if (fault == 2)
             typed.preprocess.resize.enable = AutoFlag::Off;
-          if (fault == 3)
+          if (fault == 2)
             typed.preprocess.quantize.enable = AutoFlag::On;
           require_throws_contains([&] { (void)plan_preprocess(typed, caps); },
-                                  fault == 2   ? "resize.enable=Off"
-                                  : fault == 3 ? "Preproc image route"
+                                  fault == 1   ? "resize.enable=Off"
+                                  : fault == 2 ? "Preproc image route"
                                                : "fixed image preprocessing",
                                   "typed sampler was silently routed away");
         }
@@ -163,7 +161,7 @@ RUN_TEST(
                       planned.resolved_plan.effective.resize.height == 0,
                   "Crop was ignored or replaced output contract authority");
         }
-        for (int fault = 0; fault < 7; ++fault) {
+        for (int fault = 0; fault < 6; ++fault) {
           auto bad = opt;
           if (fault == 0)
             bad.preprocess.resize.mode = ResizeMode::Stretch;
@@ -176,13 +174,11 @@ RUN_TEST(
           if (fault == 4)
             bad.preprocess.kind = InputKind::Tensor;
           if (fault == 5)
-            bad.preprocess.enable = AutoFlag::Off;
-          if (fault == 6)
             bad.preprocess.quantize.enable = AutoFlag::On;
           require_throws_contains([&] { (void)plan_preprocess(bad, caps); },
                                   fault < 3    ? "shorter_side"
                                   : fault == 3 ? "resize.enable=Off"
-                                  : fault == 6 ? "Preproc image route"
+                                  : fault == 5 ? "Preproc image route"
                                                : "fixed image preprocessing",
                                   "incompatible Crop policy was silently accepted");
         }
@@ -208,18 +204,16 @@ RUN_TEST(
                     planned.resolved_plan.effective.resize.enable == AutoFlag::On &&
                     planned.resolved_plan.effective.rescale_factor == opt.preprocess.rescale_factor,
                 "fixed options disappeared during input planning");
-        for (int fault = 0; fault < 4; ++fault) {
+        for (int fault = 0; fault < 3; ++fault) {
           auto bad = opt;
           if (fault == 0)
-            bad.preprocess.enable = AutoFlag::Off;
-          if (fault == 1)
             bad.preprocess.kind = InputKind::Tensor;
-          if (fault == 2)
+          if (fault == 1)
             bad.preprocess.transforms.push_back(Transform{});
-          if (fault == 3)
+          if (fault == 2)
             bad.preprocess.resize.enable = AutoFlag::Off;
           require_throws_contains([&] { (void)plan_preprocess(bad, caps); },
-                                  fault == 3 ? "resize.enable=Off" : "fixed image preprocessing",
+                                  fault == 2 ? "resize.enable=Off" : "fixed image preprocessing",
                                   "contradictory fixed intent was silently ignored");
         }
         // Quant/Tess families cannot carry source image arithmetic. With
@@ -335,26 +329,25 @@ RUN_TEST(
                 "planner: transform resize height should override simple flags");
       }
 
-      // preprocess.enable=Off + transforms => warn + apply transforms.
+      // The legacy master switch rejects fixed image settings, but a transform list takes priority.
       {
         Model::Options opt;
-        opt.preprocess.kind = InputKind::Image;
         opt.preprocess.enable = AutoFlag::Off;
+        opt.preprocess.resize.interpolation = ResizeInterpolation::Nearest;
+        require_throws_contains([&] { (void)plan_preprocess(opt, caps); },
+                                "fixed image preprocessing",
+                                "legacy Off must reject an explicit sampler");
 
-        Transform t;
-        t.type = TransformType::Normalize;
-        t.normalize.enable = AutoFlag::On;
-        t.normalize.has_explicit_stats = true;
-        t.normalize.mean = {0.0f, 0.0f, 0.0f};
-        t.normalize.stddev = {255.0f, 255.0f, 255.0f};
-        opt.preprocess.transforms.push_back(t);
-
-        const PreprocessPlannerResult out = plan_preprocess(opt, caps);
-        require(out.resolved_plan.enabled, "planner: transforms should keep preprocess enabled");
-        require(has_warning(out, "enable=Off with non-empty transforms"),
-                "planner: expected enable-off transform warning");
-        require(out.resolved_plan.effective.normalize.enable == AutoFlag::On,
-                "planner: normalize should stay enabled from transforms");
+        opt.preprocess.resize = {};
+        Transform transform;
+        transform.type = TransformType::Normalize;
+        transform.normalize.enable = AutoFlag::On;
+        opt.preprocess.transforms = {transform};
+        const auto plan = plan_preprocess(opt, caps);
+        require(plan.resolved_plan.enabled &&
+                    plan.resolved_plan.effective.normalize.enable == AutoFlag::On &&
+                    has_warning(plan, "enable=Off with non-empty transforms"),
+                "legacy Off must warn and apply an explicit transform list");
       }
 
       // COCO_YOLO preset expansion defaults.

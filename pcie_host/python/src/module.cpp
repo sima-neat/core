@@ -642,7 +642,18 @@ NB_MODULE(_pyneatpcie_core, m) {
   nb::class_<pcie::ModelOptions::Preprocess>(m, "PreprocessOptions")
       .def(nb::init<>())
       .def_rw("kind", &pcie::ModelOptions::Preprocess::kind)
-      .def_rw("enable", &pcie::ModelOptions::Preprocess::enable)
+      .def_prop_rw(
+          "enable", [](const pcie::ModelOptions::Preprocess& pre) { return pre.enable; },
+          [](pcie::ModelOptions::Preprocess& pre, pcie::AutoFlag value) {
+            if (value != pcie::AutoFlag::Auto &&
+                PyErr_WarnEx(PyExc_DeprecationWarning,
+                             "preprocess.enable is deprecated in 0.7 and will be removed in 1.0. "
+                             "Configure the required preprocessing operations directly.",
+                             1) < 0)
+              throw nb::python_error();
+            pre.enable = value;
+          },
+          "Deprecated in 0.7. Configure the required preprocessing operations directly.")
       .def_rw("input_max_width", &pcie::ModelOptions::Preprocess::input_max_width)
       .def_rw("input_max_height", &pcie::ModelOptions::Preprocess::input_max_height)
       .def_rw("input_max_depth", &pcie::ModelOptions::Preprocess::input_max_depth)

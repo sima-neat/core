@@ -73,7 +73,6 @@ int main(int argc, char** argv) {
 
     Model::Options options;
     options.preprocess.kind = InputKind::Image;
-    options.preprocess.enable = AutoFlag::On;
     options.preprocess.color_convert.input_format = PreprocessColorFormat::BGR;
     options.preprocess.normalize.enable = AutoFlag::On;
     if (mode != "defaults") {

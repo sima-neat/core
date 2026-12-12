@@ -246,8 +246,9 @@ struct Transform {
  */
 struct PreprocessOptions {
   InputKind kind = InputKind::Auto; ///< Whether inputs are images or pre-shaped tensors.
-  AutoFlag enable = AutoFlag::Auto; ///< Legacy preprocessing control; `Off` retains MPK-required
-                                    ///< adapters and does not select MLA-only execution.
+  /// @deprecated Since 0.7. Configure the required preprocessing operations directly.
+  /// Removal is planned for 1.0. Legacy `Off` retains MPK-required adapters.
+  AutoFlag enable = AutoFlag::Auto;
 
   int input_max_width = 0;  ///< Input-width capacity; `0` uses the image default (1920 px).
   int input_max_height = 0; ///< Input-height capacity; `0` uses the image default (1080 px).

@@ -373,7 +373,6 @@ RUN_TEST(
 
       Model::Options model_opt;
       model_opt.preprocess.kind = InputKind::Image;
-      model_opt.preprocess.enable = AutoFlag::On;
       model_opt.preprocess.color_convert.input_format = PreprocessColorFormat::BGR;
       model_opt.preprocess.normalize.enable = AutoFlag::On;
       model_opt.upstream_name = "decoder";
@@ -513,7 +512,6 @@ RUN_TEST(
 
         Model::Options bf16_opt;
         bf16_opt.preprocess.kind = InputKind::Tensor;
-        bf16_opt.preprocess.enable = AutoFlag::On;
         Model bf16_model(bf16_path.string(), bf16_opt);
 
         const CastTessOptions tess_opt(bf16_model);

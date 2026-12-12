@@ -2389,7 +2389,6 @@ TerminalOutputKind detect_terminal_output_kind(
 simaai::neat::Model::Options default_model_options() {
   simaai::neat::Model::Options opt;
   opt.preprocess.kind = simaai::neat::InputKind::Auto;
-  opt.preprocess.enable = simaai::neat::AutoFlag::Auto;
   opt.preprocess.color_convert.input_format = simaai::neat::PreprocessColorFormat::Auto;
   opt.upstream_name = "decoder";
   return opt;
@@ -2398,7 +2397,6 @@ simaai::neat::Model::Options default_model_options() {
 simaai::neat::Model::Options canonical_model_options(BoxDecodeRunMode boxdecode_mode) {
   simaai::neat::Model::Options opt;
   opt.preprocess.kind = simaai::neat::InputKind::Tensor;
-  opt.preprocess.enable = simaai::neat::AutoFlag::Auto;
   opt.preprocess.resize.enable = simaai::neat::AutoFlag::Off;
   opt.preprocess.color_convert.enable = simaai::neat::AutoFlag::Off;
   opt.preprocess.layout_convert.enable = simaai::neat::AutoFlag::Off;
@@ -3611,7 +3609,6 @@ PreMlaParityResult run_pre_mla_parity_check_local(const ProbeResult& probe, Rout
 
     simaai::neat::Model::Options sync_opt = default_model_options();
     sync_opt.preprocess.kind = simaai::neat::InputKind::Image;
-    sync_opt.preprocess.enable = simaai::neat::AutoFlag::On;
     sync_opt.preprocess.color_convert.input_format = simaai::neat::PreprocessColorFormat::BGR;
     sync_opt.preprocess.normalize.enable = simaai::neat::AutoFlag::On;
     sync_opt.upstream_name = "decoder";

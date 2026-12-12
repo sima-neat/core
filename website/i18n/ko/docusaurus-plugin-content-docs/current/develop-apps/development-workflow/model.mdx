@@ -196,7 +196,14 @@ model = pyneat.Model(model_path)
 </CodeTab>
 </CodeTabs>
 
-기존 `preprocess.enable = Off` 설정은 MLA 전용 실행을 선택하거나 MPK에 필요한 Cast/Quant/Tess 어댑터를 제거하지 않습니다. 비어 있지 않은 `preprocess.transforms` 목록은 `Off`보다 우선합니다.
+### `preprocess.enable` 마이그레이션 {#migrate-preprocess-enable}
+
+| 기존 사용 방식 | 변경 방법 |
+| --- | --- |
+| 이미지 연산을 명시하고 `On` 설정 | 스위치만 생략하고 연산 설정은 유지합니다. |
+| `Off`로 `COCO_YOLO` 등의 프리셋 억제 | 불필요한 프리셋이나 이미지 연산도 제거합니다. 0.7에서는 비어 있지 않은 `transforms` 목록이 `Off`보다 우선합니다. |
+| 준비된 텐서 | `model.input_specs()`에 맞춥니다. Core는 QuantTess와 같은 필수 어댑터를 유지합니다. 생산자가 MLA의 물리 입력을 제공하는 경우에만 `model.inference()`를 직접 사용합니다. |
+| YOLOv8 등 크롭을 지원하는 검출기에 전달할 때 상위 단계에서 자른 입력 | 생산자의 크롭 메타데이터와 아핀 변환을 보존합니다. 모델이 크기를 조정하지 않으면 `preprocess.resize.enable = Off`로 설정해 검출 결과를 원본 이미지 좌표로 유지합니다. |
 
 ### 전처리 필드 가이드
 
@@ -205,7 +212,6 @@ model = pyneat.Model(model_path)
 | 필요 | 필드 |
 |---|---|
 | 이미지 또는 텐서 입력 선택 | `preprocess.kind` |
-| 기존 전처리 제어(필수 MPK 어댑터는 유지됨) | `preprocess.enable` |
 | 동적 이미지 입력 제한 | `preprocess.input_max_width`, `preprocess.input_max_height`, `preprocess.input_max_depth` |
 | 크기 조정, 자르기 또는 레터박스 적용(가운데 또는 왼쪽 위 배치) | `preprocess.resize`, `preprocess.resize.placement` |
 | RGB, BGR, NV12, I420 또는 흑백으로 변환 | `preprocess.color_convert` |

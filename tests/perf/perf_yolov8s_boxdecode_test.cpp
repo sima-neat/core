@@ -53,7 +53,6 @@ std::string require_yolov8s_archive() {
 simaai::neat::Model::Options make_model_options() {
   simaai::neat::Model::Options options;
   options.preprocess.kind = simaai::neat::InputKind::Image;
-  options.preprocess.enable = simaai::neat::AutoFlag::On;
   options.preprocess.normalize.enable = simaai::neat::AutoFlag::On;
   options.preprocess.color_convert.input_format = simaai::neat::PreprocessColorFormat::BGR;
   options.decode_type = simaai::neat::BoxDecodeType::YoloV8;

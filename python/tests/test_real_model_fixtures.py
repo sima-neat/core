@@ -99,7 +99,6 @@ def _tensor_input_model(
 ) -> pyneat.Model:
   opt = pyneat.ModelOptions()
   opt.preprocess.kind = pyneat.InputKind.Tensor
-  opt.preprocess.enable = pyneat.AutoFlag.Off
   opt.decode_type = decode_type
   opt.top_k = top_k
   return pyneat.Model(str(model_tar), opt)
@@ -112,7 +111,6 @@ def _image_input_model(
 ) -> pyneat.Model:
   opt = pyneat.ModelOptions()
   opt.preprocess.kind = pyneat.InputKind.Image
-  opt.preprocess.enable = pyneat.AutoFlag.On
   opt.preprocess.resize.enable = pyneat.AutoFlag.On
   opt.preprocess.normalize.enable = pyneat.AutoFlag.On
   opt.decode_type = decode_type
@@ -775,7 +773,7 @@ def test_tensor_input_model_uses_quantize_frontend_contract():
     assert list(input_spec.shape) == [1, 640, 640, 3]
     assert appsrc.payload_type == pyneat.PayloadType.Tensor
     assert appsrc.format == pyneat.Format.FP32
-    # Image preprocessing is disabled; the authored tensor frontend remains active.
+    # The tensor route keeps the authored quantization stage.
     assert "quantize" in list(info.pre_kernels)
     assert info.needs.pre_quantization
     assert info.capabilities.has_pre_quantization

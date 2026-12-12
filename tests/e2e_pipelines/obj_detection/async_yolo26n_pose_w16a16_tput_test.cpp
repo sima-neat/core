@@ -85,7 +85,6 @@ int main(int argc, char** argv) {
     const auto image = sima_yolov8_test::load_people_image_or_skip(root);
     Model::Options options;
     options.preprocess.kind = InputKind::Image;
-    options.preprocess.enable = AutoFlag::On;
     // Image input leaves normalization off unless set; YOLO packages expect [0, 1] pixels.
     options.preprocess.preset = NormalizePreset::COCO_YOLO;
     options.preprocess.color_convert.input_format = PreprocessColorFormat::BGR;

@@ -254,7 +254,6 @@ RUN_TEST(
       // including its full preproc-owned group and the global stage identities.
       Model::Options live_options;
       live_options.preprocess.kind = InputKind::Image;
-      live_options.preprocess.enable = AutoFlag::On;
       live_options.preprocess.color_convert.input_format = PreprocessColorFormat::NV12;
       live_options.preprocess.normalize.enable = AutoFlag::On;
       Model live_model(fixture.tar_path, live_options);
