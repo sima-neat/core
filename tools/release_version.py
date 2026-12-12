@@ -21,8 +21,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def head_tags(root):
     # Vulcan stages sources without .git; CI names the tag in the environment.
-    result = subprocess.run(['git', '-C', str(root), 'tag', '--points-at', 'HEAD'],
-                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, check=False)
+    try:
+        result = subprocess.run(['git', '-C', str(root), 'tag', '--points-at', 'HEAD'],
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, check=False)
+    except OSError:
+        return []  # A source tree can be built where git is not installed.
     return result.stdout.split() if result.returncode == 0 else []
 
 

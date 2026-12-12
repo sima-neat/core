@@ -210,6 +210,19 @@ def test_branch_build_without_git_uses_the_event_identity(versioned_source, monk
     assert shell.stdout.strip() == version == '1.0.0+codex-some-branch.'+'a'*12
 
 
+def test_source_tree_builds_where_git_is_not_installed(versioned_source, tmp_path, monkeypatch):
+    fixture, run = versioned_source
+    (fixture/'deps/manifest.json').write_text(json.dumps(DAILY))
+    path = tmp_path/'bin'
+    path.mkdir()
+    for name in ('bash', 'cmake', 'dirname', 'python3', 'sed', 'tr'):
+        (path/name).symlink_to(shutil.which(name))
+    monkeypatch.setenv('PATH', str(path))
+    assert shutil.which('git') is None
+    shell, native, version = run()
+    assert shell.stdout.strip() == version == '1.0.0', shell.stderr+native.stderr
+
+
 def test_shared_version_rule_is_the_unmodified_github_helper():
     # scripts/package_version.py in sima-neat/.github at 056e60bdbe8e15fff7c2a1c34dd046c53099b60f.
     digest = hashlib.sha256((ROOT / 'tools/package_version.py').read_bytes()).hexdigest()
