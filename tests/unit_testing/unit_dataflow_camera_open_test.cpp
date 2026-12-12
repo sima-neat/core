@@ -818,6 +818,28 @@ std::vector<SourceEvent> events_of(Run& run, std::size_t count, int ms) {
   return out;
 }
 
+// A merge's events of the cameras after camera 0 (camera 0's source label is "fragment0", the
+// merge's first chain) for up to `ms`, until 1 s after the first; `at` = the first one's time since
+// `t0`, `seen` = every event. Camera 0's own events are not counted: its scripted server plays and
+// sends no keyframe, so the runtime's "no keyframe" rule ends that source about 20 s after it
+// started, whatever its reconnect options: the test camera's own end, not the late camera's.
+std::vector<SourceEvent> others_of(Run& run, std::chrono::steady_clock::time_point t0, int ms,
+                                   double& at, std::string& seen) {
+  std::vector<SourceEvent> out;
+  while (seconds_since(t0) * 1000.0 < ms && (out.empty() || seconds_since(t0) < at + 1.0)) {
+    if (std::optional<SourceEvent> e = run.poll_source_event()) {
+      seen += " " + e->source + ":" + std::to_string(static_cast<int>(e->status));
+      if (e->source != "fragment0") {
+        at = out.empty() ? seconds_since(t0) : at;
+        out.push_back(*e);
+      }
+    } else {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+  }
+  return out;
+}
+
 std::vector<SourceStatus> statuses(const std::vector<SourceEvent>& events) {
   std::vector<SourceStatus> out;
   for (const SourceEvent& e : events) {
@@ -1352,43 +1374,40 @@ void cut_rows() {
                                          std::to_string(silent.accepted()) + " connections, not 1");
     std::cout << "[OK] cut, silent lone, attempts 0: build " << built << " s\n";
   }
-  {
-    // Silent, merge with an answered camera, off: the build returns within 3 s; the silent camera
-    // is late with why = the build's timeout and its own source reports it (one Disconnected,
-    // nothing from the build); the merge goes on. Runtime 28b06e3: Disconnected at the source's
-    // start; with the late source's one attempt: about 20 s after the source's start. Camera 0's
-    // server plays and sends nothing: its interval 30 s keeps its silence bound (20 s with
-    // reconnect off) past the row's 25 s, so the one event is the silent camera's.
+  // Silent, merge with an answered camera, off: the build returns within 3 s; the silent camera
+  // is late with why = the build's timeout and its own source makes one attempt (the server sees a
+  // second connection) and reports one Disconnected about 20 s after that source started, nothing
+  // else; nothing from the build; the merge goes on. Camera 0's events are its own and not counted
+  // (others_of: its server sends no keyframe).
+  const auto silent_merged = [&](const std::string& row, int attempts) {
     t::ScriptServer cam0(played(kSdp, held));
     LateCamera silent(LateCamera::Mode::Hold);
-    nodes::groups::RtspDecodedInputOptions o0 = merged_camera(cam0.url("/cam"));
-    o0.reconnect_interval_sec = 30;
+    nodes::groups::RtspDecodedInputOptions o1 = merged_camera(silent.url("/cam", userinfo()));
+    o1.reconnect_attempts = attempts;
     const auto t0 = std::chrono::steady_clock::now();
-    Run run = merge_of({o0, merged_camera(silent.url("/cam", userinfo()))}, false).build();
+    Run run = merge_of({merged_camera(cam0.url("/cam")), o1}, false).build();
     const double built = seconds_since(t0);
-    require(built < 3.0,
-            "cut, silent merged with an answered camera: build " + std::to_string(built) + " s");
-    merged_waits("cut, silent merged with an answered camera", run);
-    const std::vector<SourceEvent> events = events_of(run, 2, 25000);
+    require(built < 3.0, row + ": build " + std::to_string(built) + " s");
+    merged_waits(row, run);
+    double lost = 0.0;
     std::string seen;
-    for (const SourceEvent& e : events) {
-      seen += " " + e.source + ":" + std::to_string(static_cast<int>(e.status));
-    }
+    const std::vector<SourceEvent> events = others_of(run, t0, 27000, lost, seen);
     // A SourceEvent carries no reason text: the merged Output's answer gives the fault's text.
     Sample merged_sample;
     PullError merged_err;
     const PullStatus merged_status = run.pull("merged", 0, merged_sample, &merged_err);
     seen += "; merged pull(0) " + std::to_string(static_cast<int>(merged_status)) + " " +
             merged_err.code + " " + merged_err.message;
-    require(statuses(events) == std::vector<SourceStatus>{SourceStatus::Disconnected},
-            "cut, silent merged with an answered camera: one Disconnected, " +
+    require(statuses(events) == std::vector<SourceStatus>{SourceStatus::Disconnected} &&
+                lost - built >= 19.0 && silent.accepted() == 2U,
+            row + ": one Disconnected about 20 s after its source started, " +
                 std::to_string(events.size()) + " events (" + seen + " ) at " +
-                std::to_string(seconds_since(t0)) + " s, its source's attempts " +
-                std::to_string(silent.accepted()));
-    merged_waits("cut, silent merged with an answered camera", run);
-    std::cout << "[OK] cut, silent merged with an answered camera: build " << built
-              << " s, its source's attempts " << silent.accepted() << "\n";
-  }
+                std::to_string(lost) + " s, build " + std::to_string(built) +
+                " s, its source's attempts " + std::to_string(silent.accepted()));
+    std::cout << "[OK] " << row << ": build " << built << " s, Disconnected " << lost
+              << " s after the call, its source's attempts " << silent.accepted() << "\n";
+  };
+  silent_merged("cut, silent merged with an answered camera", -1);
   {
     // Silent, merge nobody answered, off: the build returns within 3 s, no event; camera 0
     // answers from 4 s, camera 1 stays silent: the round is joined, the merge starts with camera
@@ -1407,13 +1426,14 @@ void cut_rows() {
     require(built < 3.0, "cut, merge nobody answered: build " + std::to_string(built) + " s");
     require(events_of(run, 1, 1000).empty(), "cut, merge nobody answered: no event at the build");
     merged_waits("cut, merge nobody answered", run);
-    const std::vector<SourceEvent> events = events_of(run, 2, 25000);
-    const double lost = seconds_since(t0);
+    double lost = 0.0;
+    std::string seen;
+    const std::vector<SourceEvent> events = others_of(run, t0, 25000, lost, seen);
     require(statuses(events) == std::vector<SourceStatus>{SourceStatus::Disconnected} &&
                 comes.connections() == 1U && lost >= 19.0 && lost < 24.0,
             "cut, merge nobody answered: one Disconnected " + std::to_string(lost) +
-                " s after the call, " + std::to_string(events.size()) + " events, camera 0 " +
-                std::to_string(comes.connections()) + " answers");
+                " s after the call, " + std::to_string(events.size()) + " events (" + seen +
+                " ), camera 0 " + std::to_string(comes.connections()) + " answers");
     merged_waits("cut, merge nobody answered", run);
     std::cout << "[OK] cut, merge nobody answered: build " << built << " s, Disconnected " << lost
               << " s after the call\n";
