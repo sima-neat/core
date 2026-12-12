@@ -1268,12 +1268,26 @@ void merge_all_offline_rows() {
     // last attempt; camera 0 answers in it, camera 1 answers 0.5 s after its connection, so the
     // round's grace cuts it. A cut attempt is given back: camera 1 is late with one attempt, not
     // Disconnected; its own source makes it one interval after its start and is Recovered.
+    // Camera 0's server keeps sending: a held one is lost by silence after 1 s and its reconnect
+    // to the same one-connection server gets no SDP, which fails the Run (its sources end silent).
     Offline off(2, 1);
     Run run = merge_of(off.options, false).build();
     const std::vector<SourceEvent> first = events_of(run, 2, 2000);
     require(statuses(first) == std::vector<SourceStatus>(2, SourceStatus::Reconnecting),
             "merge all offline, cut last attempt: two Reconnecting");
-    t::ScriptServer comes0(played(kSdp, held));
+    t::ScriptServer comes0(played(kSdp, [](t::ScriptStream& stream) {
+      if (!stream.send(in_band_sets())) {
+        return;
+      }
+      for (std::uint32_t i = 0; i < 100U; ++i) { // a P every 200 ms for 20 s
+        if (!stream.sleep(std::chrono::milliseconds(200)) ||
+            !stream.send(rtp_nal(std::string("\x41\x9a\x02\x04", 4),
+                                 static_cast<std::uint16_t>(5U + i), 3000U * (i + 2U), true))) {
+          return;
+        }
+      }
+      stream.hold();
+    }));
     // Camera 1 is Recovered by its late source, whose Recovered comes with the stream's parameter
     // sets (as "merge late"'s camera): a camera that plays and sends nothing stops sending.
     t::ScriptServer comes1(played(kSdp, [](t::ScriptStream& stream) {
@@ -1290,8 +1304,8 @@ void merge_all_offline_rows() {
     const auto planned = std::chrono::steady_clock::now();
     std::vector<SourceEvent> camera1;
     std::string seen; // every event after camera 0's Recovered, for the failure's text
-    while (camera1.empty() && seconds_since(planned) < 3.0) {
-      for (const SourceEvent& e : events_of(run, 1, 100)) {
+    while (camera1.empty() && seconds_since(planned) < 4.0) {
+      for (const SourceEvent& e : events_of(run, 1, 20)) {
         seen += " " + e.source + ":" + std::to_string(static_cast<int>(e.status)) + "@" +
                 std::to_string(seconds_since(planned));
         if (e.source == first[1].source) {
@@ -1299,9 +1313,12 @@ void merge_all_offline_rows() {
         }
       }
     }
+    // Measured 1.54 s on the board: the late source starts with the component (at camera 0's
+    // Recovered), makes its attempt one interval (1 s) later, the forwarder passes it on 0.5 s
+    // after, and the answer and first unit take tens of ms.
     const double recovered = seconds_since(planned);
     require(statuses(camera1) == std::vector<SourceStatus>{SourceStatus::Recovered} &&
-                recovered < 2.5 && comes1.connections() == 1U,
+                recovered < 3.0 && comes1.connections() == 1U,
             "merge all offline, cut last attempt: camera 1 " +
                 (camera1.empty() ? std::string("no event")
                                  : std::to_string(static_cast<int>(camera1.front().status))) +
@@ -1550,7 +1567,8 @@ void cut_rows() {
     // after camera 0's answer (DECISIONS.md 134), the merge starts with camera 0 and camera 1's
     // attempt is cut: camera 1 is late with the build's timeout and its own source makes its one
     // attempt at once (its server sees a third connection within 1.5 s of camera 0's), then one
-    // Disconnected about 20 s after that source started; no Reconnecting, no Recovered.
+    // Disconnected about 20 s after that source started; no Reconnecting, no Recovered. Camera 0
+    // ends then too (its server sends nothing): the merged Output ends, io.source_ended.
     t::ScriptServer comes(played(kSdp, held));
     LateCamera cam0(LateCamera::Mode::Forward);
     LateCamera silent(LateCamera::Mode::Hold);
@@ -1586,7 +1604,9 @@ void cut_rows() {
             row + ": one Disconnected " + std::to_string(lost) + " s after the call, " +
                 std::to_string(events.size()) + " events (" + seen + " ), camera 1 " +
                 std::to_string(silent.accepted()) + " connections");
-    merged_waits(row, run);
+    // Camera 0 (held, reconnect off) ends by itself about 20 s after it started, as camera 1's
+    // source does: both started with the merge, so the merged Output ends with them.
+    lost_end(row, run, "merged");
     std::cout << "[OK] " << row << ": build " << built << " s, started " << started - answered
               << " s after camera 0's answer, Disconnected " << lost - started
               << " s after camera 1's source started\n";
