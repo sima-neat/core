@@ -1586,11 +1586,11 @@ DataflowPendingCamera::DataflowPendingCamera(std::vector<Camera> cameras, Plan p
                                              std::chrono::steady_clock::time_point first_at)
     : cameras_(std::move(cameras)), plan_(std::move(plan)), first_at_(first_at) {
   for (Camera& c : cameras_) {
-    // Reconnect off and the build's attempt cut at the answer bound (Fault::Timeout; a refusal is
-    // another fault): one attempt more, at once, the rest of the budget (DECISIONS.md 133), unless
-    // reconnect_attempts is 0 (no further attempt of any kind).
-    const bool cut = !reconnects(*c.config) && c.config->reconnect_attempts != 0 &&
-                     media::fault_of(c.last) == media::Fault::Timeout;
+    // No interval and the build's attempt cut at the answer bound (Fault::Timeout; a refusal is
+    // another fault): one attempt more, at once, the rest of the budget (DECISIONS.md 133);
+    // without an interval reconnect_attempts has no effect, as on GStreamer.
+    const bool cut =
+        c.config->reconnect_interval_ms == 0U && media::fault_of(c.last) == media::Fault::Timeout;
     c.attempts_left = reconnects(*c.config) ? c.config->reconnect_attempts : (cut ? 1 : 0);
     c.next_at =
         cut ? first_at : first_at + std::chrono::milliseconds(c.config->reconnect_interval_ms);

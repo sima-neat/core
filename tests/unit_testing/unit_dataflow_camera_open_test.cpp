@@ -122,13 +122,15 @@
 //                and two Disconnected, no second event once it runs; one silent camera in the
 //                round holds the others at most 2 s; a late camera of a codec nobody answered
 //                with: not carried; close() < 0.5 s; with a pushed Input: the build fails
-//   cut          reconnect off and a camera that neither answers nor refuses (DECISIONS.md 133):
-//                the build returns within 3 s; a lone silent camera Disconnected about 20 s after
-//                the build began, its Output lost; one that answers at 4 s starts, no event; a
-//                refusing one, or attempts 0, lost at once; a silent camera merged with an
-//                answered one late, one Disconnected from its source; a merge nobody answered
-//                starts at the budget's end with the camera that answered, the other
-//                Disconnected; with an interval: Reconnecting, pending
+//   cut          no interval and a camera that neither answers nor refuses (DECISIONS.md 133;
+//                reconnect_attempts has no effect without an interval): the build returns within
+//                3 s; a lone silent camera Disconnected about 20 s after the build began, its
+//                Output lost; one that answers at 4 s starts, no event (attempts 0 too); a
+//                refusing one, or one with an interval and attempts 0, lost at once; a silent
+//                camera merged with an answered one late, its source's one attempt, one
+//                Disconnected (attempts 0 too); a merge nobody answered starts at the budget's end
+//                with the camera that answered, the other Disconnected; with an interval:
+//                Reconnecting, pending
 #include "nodes/common/EncodedCapsFixup.h"
 #include "nodes/common/JpegParse.h"
 #include "nodes/common/Output.h"
@@ -1312,32 +1314,36 @@ void cut_rows() {
     std::cout << "[OK] cut, silent lone: build " << built << " s, Disconnected " << lost
               << " s after the call\n";
   }
-  {
-    // Late answer, lone, off: the camera answers from 4 s after the build began; the build
-    // returns within 3 s, the component starts when it answers, no event at all.
+  // Late answer, lone, off: the camera answers from 4 s after the build began; the build
+  // returns within 3 s, the component starts when it answers, no event at all. Attempts 0 the
+  // same: without an interval reconnect_attempts has no effect.
+  const auto late_answer = [&](const std::string& row, int attempts) {
     t::ScriptServer server(played(kSdp, held));
     LateCamera late(LateCamera::Mode::Forward);
+    nodes::groups::RtspDecodedInputOptions o = merged_camera(late.url("/cam", userinfo()));
+    o.reconnect_attempts = attempts;
     const auto t0 = std::chrono::steady_clock::now();
     late.forward_to(server.port(), std::chrono::milliseconds(0), t0 + std::chrono::seconds(4));
-    Run run = lone_of(merged_camera(late.url("/cam", userinfo()))).build();
+    Run run = lone_of(o).build();
     const double built = seconds_since(t0);
-    require(built < 3.0, "cut, late answer lone: build " + std::to_string(built) + " s");
+    require(built < 3.0, row + ": build " + std::to_string(built) + " s");
     for (int i = 0; i < 800 && server.connections() == 0U; ++i) {
       std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     const double came = seconds_since(t0);
     require(server.connections() == 1U && came >= 3.9 && came < 6.0,
-            "cut, late answer lone: answered " + std::to_string(came) + " s after the call");
+            row + ": answered " + std::to_string(came) + " s after the call");
     const std::vector<SourceEvent> events = events_of(run, 1, 4000);
     Sample sample;
     PullError err;
     const PullStatus status = run.pull("camera", 0, sample, &err);
     require(events.empty() && status == PullStatus::Timeout && run.running(),
-            "cut, late answer lone: no event (" + std::to_string(events.size()) +
-                "), pull(0) answers " + std::to_string(static_cast<int>(status)) + " " + err.code);
-    std::cout << "[OK] cut, late answer lone: build " << built << " s, answered " << came
+            row + ": no event (" + std::to_string(events.size()) + "), pull(0) answers " +
+                std::to_string(static_cast<int>(status)) + " " + err.code);
+    std::cout << "[OK] " << row << ": build " << built << " s, answered " << came
               << " s after the call, no event\n";
-  }
+  };
+  late_answer("cut, late answer lone", -1);
   {
     // Refused, lone, off: unchanged, lost at once (one Disconnected, Closed
     // io.rtsp_connection_failed), never tried again.
@@ -1355,11 +1361,14 @@ void cut_rows() {
             "cut, refused lone: " + std::to_string(refusing.accepted()) + " connections, not 1");
     std::cout << "[OK] cut, refused lone: build " << built << " s\n";
   }
+  late_answer("cut, late answer lone, attempts 0", 0);
   {
-    // Silent, lone, attempts 0 (no further attempt of any kind): the build returns within 3 s,
-    // the camera given up at the 2 s cut: one Disconnected at once, never tried again.
+    // Silent, lone, interval 1 s and attempts 0 (reconnect off: no further attempt of any kind):
+    // the build returns within 3 s, the camera given up at the 2 s cut: one Disconnected at once,
+    // never tried again.
     LateCamera silent(LateCamera::Mode::Hold);
     nodes::groups::RtspDecodedInputOptions o = merged_camera(silent.url("/cam", userinfo()));
+    o.reconnect_interval_sec = 1;
     o.reconnect_attempts = 0;
     const auto t0 = std::chrono::steady_clock::now();
     Run run = lone_of(o).build();
@@ -1367,12 +1376,12 @@ void cut_rows() {
     const std::vector<SourceEvent> events = events_of(run, 2, 1500);
     require(built < 3.0 &&
                 statuses(events) == std::vector<SourceStatus>{SourceStatus::Disconnected},
-            "cut, silent lone, attempts 0: build " + std::to_string(built) + " s, " +
+            "silent lone, interval 1 s, attempts 0: build " + std::to_string(built) + " s, " +
                 std::to_string(events.size()) + " events");
-    lost_end("cut, silent lone, attempts 0", run, "camera");
-    require(silent.accepted() == 1U, "cut, silent lone, attempts 0: " +
+    lost_end("silent lone, interval 1 s, attempts 0", run, "camera");
+    require(silent.accepted() == 1U, "silent lone, interval 1 s, attempts 0: " +
                                          std::to_string(silent.accepted()) + " connections, not 1");
-    std::cout << "[OK] cut, silent lone, attempts 0: build " << built << " s\n";
+    std::cout << "[OK] silent lone, interval 1 s, attempts 0: build " << built << " s\n";
   }
   // Silent, merge with an answered camera, off: the build returns within 3 s; the silent camera
   // is late with why = the build's timeout and its own source makes one attempt (the server sees a
@@ -1408,6 +1417,7 @@ void cut_rows() {
               << " s after the call, its source's attempts " << silent.accepted() << "\n";
   };
   silent_merged("cut, silent merged with an answered camera", -1);
+  silent_merged("cut, silent merged with an answered camera, attempts 0", 0);
   {
     // Silent, merge nobody answered, off: the build returns within 3 s, no event; camera 0
     // answers from 4 s, camera 1 stays silent: the round is joined, the merge starts with camera

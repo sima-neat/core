@@ -314,8 +314,15 @@ std::vector<DataflowCameraComponent> start_dataflow_cameras(
         own.push_back(std::move(sessions[k]));
         lates.emplace_back();
         if (late[k]) {
-          lates.back() = DataflowLateCamera{
-              .why = *errors[k], .stream = streams[k], .on_event = std::move(on_events[k])};
+          // No interval: its source finishes a cut attempt whatever reconnect_attempts says
+          // (without an interval it has no effect, DECISIONS.md 133).
+          lates.back() =
+              DataflowLateCamera{.why = *errors[k],
+                                 .stream = streams[k],
+                                 .on_event = std::move(on_events[k]),
+                                 .attempts = cameras[k].config->reconnect_interval_ms == 0U
+                                                 ? std::optional<std::int32_t>(-1)
+                                                 : std::nullopt};
         }
       }
       components[c].run = plan_answered_component(config, c, std::move(own), std::move(lates));
