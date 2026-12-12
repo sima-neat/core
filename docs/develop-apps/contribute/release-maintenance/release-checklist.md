@@ -140,19 +140,22 @@ The commands use `0.7.0`; for a patch release use its version, for example `0.6.
 ## Perf Regression Contract
 
 - Perf gate entrypoint is `scripts/ci/run_perf_regression_gate.sh`.
-- Baselines are profile-scoped under `tests/perf/baselines/v2/modalix_default/`:
-  - `profile.json` defines the fixed Modalix environment contract.
-  - one scenario file per scenario ID (`<scenario_id>.json`).
-- Required scenarios:
-  - `runtime_session_sync_rgb`
-  - `runtime_session_async_rgb`
-  - `runtime_graph_fanout`
-  - `runtime_graph_join_bundle`
-  - `runtime_codec_mjpeg_decode`
-  - `runtime_codec_h264_decode`
-  - `runtime_codec_h265_decode`
-  - `runtime_model_archive_load`
-- Every perf run publishes per-scenario result files in `build-perf-gate/perf_results/`.
+- Baselines are profile-scoped. Each profile directory holds `profile.json`,
+  which defines the fixed Modalix environment contract, and one scenario file per
+  scenario ID (`<scenario_id>.json`):
+  - `tests/perf/baselines/v2/modalix_default/` for the default suite.
+  - `tests/perf/baselines/v2/modalix_encoder/` for the encoder suite.
+- `tests/perf/tools/perf_schema.py` defines the required scenario IDs. The gate
+  fails when a profile directory lacks a baseline for any ID in its suite:
+  - Default suite: `STANDARD_SCENARIO_IDS` and `LONG_SCENARIO_IDS`. Runs include
+    the long scenarios only with `--include-long`, which CI passes for weekly
+    long-test runs.
+  - Encoder suite: `ENCODER_SCENARIO_IDS`.
+- Every perf run writes per-scenario result files, with encoder results in an
+  `encoder/` subdirectory. The gate script writes them to
+  `build-perf-gate/perf_results/` by default (`RESULTS_DIR` overrides it). CI
+  writes them to `_work/perf-results/` and uploads that directory as a workflow
+  artifact.
 - Each result must include:
   - `scenario_id`
   - `modalix_profile_id`
