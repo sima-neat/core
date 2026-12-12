@@ -47,7 +47,7 @@ RTP/JPEG 的限制更嚴格：MJPEG 原始傳送的尺寸必須可被八整除�
 
 ### 嚴格的編碼器輸入 {#strict-encoder-input}
 
-在傳給 `VideoSenderOptions::FromRaw` 的選項中將 `SimaEncodeOptions::input_policy` 設為 `EncoderInputPolicy::RequireDirect`（Python：`pyneat.EncoderInputPolicy.RequireDirect`），`VideoSender` 便絕不會在 CPU 上轉換或複製原始影格。它需要 H.264、由使用 `ImageSurfaceLayout::EncoderNv12` 的 `ColorConvert` 產生且採用編碼器排列方式的 NV12 輸入，以及等於編碼器整數 `fps` 的輸入影格率。其他輸入會在建置圖時失敗。它會在 H.264 串流中傳遞輸入的 colorimetry，包括原色、傳遞特性、矩陣與範圍。`input_policy` 為 `RequireDirect` 的獨立 `SimaEncode` 也會套用相同規則。預設的 `EncoderInputPolicy::Compatible` 維持上述轉換。YUYV 攝影機檢視器請參閱[使用 USB 攝影機](./usb-camera-input.md#view-yuyv-frames-as-h264)。
+在傳給 `VideoSenderOptions::FromRaw` 的選項中將 `SimaEncodeOptions::input_policy` 設為 `EncoderInputPolicy::RequireDirect`（Python：`pyneat.EncoderInputPolicy.RequireDirect`），`VideoSender` 便絕不會在 CPU 上轉換或複製原始影格。它需要 H.264、由使用 `ImageSurfaceLayout::EncoderNv12` 的 `ColorConvert` 產生且採用編碼器排列方式的 NV12 輸入，以及等於編碼器 `fps` / `fps_den` 的輸入影格率。其他輸入會在建置圖時失敗。它會在 H.264 串流中傳遞輸入的 colorimetry，包括原色、傳遞特性、矩陣與範圍。`input_policy` 為 `RequireDirect` 的獨立 `SimaEncode` 也會套用相同規則。預設的 `EncoderInputPolicy::Compatible` 維持上述轉換。YUYV 攝影機檢視器請參閱[使用 USB 攝影機](./usb-camera-input.md#view-yuyv-frames-as-h264)。
 
 ```cpp
 simaai::neat::Graph graph;
@@ -87,6 +87,9 @@ graph.add(pyneat.groups.video_sender(opt))
 
 原始傳送會從輸入影格偵測解析度，並保留該解析度而不縮放。
 要以不同解析度傳送原始影格，請開始新的執行。
+請將 `fps` / `fps_den` 設為輸入的確切影格率；`fps_den` 預設為 1。29.97 fps 的來源請設定 `fps = 30000` 與 `fps_den = 1001`。
+H.264 與 H.265 支援 1000/65535 到 1000 fps。CBR 至少需要 1/3 fps。在高位元率下，編解碼器等級可能會限制緩衝區大小，因此需要更高的最低影格率。整數影格率及 24000/1001、30000/1001、60000/1001 等影格率會精確傳遞。其他分數則可能取近似值。MJPEG 支援不超過 65535 fps 的正值影格率。`VideoRate()` 只能捨棄影格。從 30/1 降至 30000/1001 時，每 1001 個影格會捨棄一個，無法從 30000/1001 提高至 30/1。
+影格時間戳記沿用輸入的時間戳記。
 舊版 `H264RtpUdpFromRaw(width, height, fps)` 工廠會保留固定輸入尺寸。
 
 使用 MJPEG 時，請在 C++ 選擇 `SimaEncodeType::MJPEG`，或在 Python 選擇

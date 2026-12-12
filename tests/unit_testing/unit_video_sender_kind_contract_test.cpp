@@ -62,7 +62,32 @@ int main() {
     auto fractional = input;
     fractional.fps_num = 30000;
     fractional.fps_den = 1001;
-    rejects(fractional, "exact integer frame rate");
+    rejects(fractional, "equal to the encoder's fps/fps_den (input 30000/1001, encoder 30/1)");
+    // A fractional encoder rate admits only the same fraction.
+    const auto strict_ntsc = VideoSenderRawIngress({.width = 64,
+                                                    .height = 64,
+                                                    .fps = 30000,
+                                                    .fps_den = 1001,
+                                                    .fallback_element_names = {},
+                                                    .require_direct = true});
+    const auto* ntsc_specializer =
+        dynamic_cast<const internal::InputSpecSpecializer*>(strict_ntsc.get());
+    if (ntsc_specializer->specialize_for_input(fractional, context)
+            ->backend_fragment(0)
+            .find("framerate=30000/1001") == std::string::npos)
+      throw std::runtime_error("strict ingress must accept an exactly matching fractional rate");
+    auto unreduced = fractional;
+    unreduced.fps_num = 60000;
+    unreduced.fps_den = 2002;
+    (void)ntsc_specializer->specialize_for_input(unreduced, context);
+    auto integer = input;
+    integer.fps_num = 30;
+    integer.fps_den = 1;
+    try {
+      (void)ntsc_specializer->specialize_for_input(integer, context);
+      throw std::runtime_error("strict 30000/1001 ingress accepted 30/1 input");
+    } catch (const std::invalid_argument&) {
+    }
     return 0;
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

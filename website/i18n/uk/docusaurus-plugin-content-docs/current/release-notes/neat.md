@@ -11,7 +11,7 @@ sidebar_position: 3
 
 ### Несумісні зміни {#v070-breaking}
 
-- C++ ABI Neat Library тепер має версію 8 (`libsima_neat.so.8`). До `UsbCameraInputOptions`, `UsbCameraInfo`, `PreprocOptions`, `ColorConvertOptions` і `SimaEncodeOptions` додано поля, а `usb_camera_info()` повертає більшу структуру `UsbCameraInfo` за значенням, тому це стосується й застосунків C++, які використовують лише камери MJPEG. Перезберіть застосунки C++, плагіни та прив’язки Python з відповідними заголовками й пакетами середовища виконання; змінювати вихідний код не потрібно. Не використовуйте повторно двійкові файли ABI 7 (0.6.2) і не додавайте символьні посилання для сумісності.
+- C++ ABI Neat Library тепер має версію 8 (`libsima_neat.so.8`). До `UsbCameraInputOptions`, `UsbCameraInfo`, `PreprocOptions`, `ColorConvertOptions`, `SimaEncodeOptions` і `VideoSenderOptions` додано поля, а `usb_camera_info()` повертає більшу структуру `UsbCameraInfo` за значенням, тому це стосується й застосунків C++, які використовують лише камери MJPEG. Перезберіть застосунки C++, плагіни та прив’язки Python з відповідними заголовками й пакетами середовища виконання; змінювати вихідний код не потрібно. Не використовуйте повторно двійкові файли ABI 7 (0.6.2) і не додавайте символьні посилання для сумісності.
 - `SimaBEVPool` завжди публікує щільний тензор NHWC `[1,nX,nY,nZ*C]`, який модель BEV приймає безпосередньо як вхід. `SimaBEVPoolOptions::output_storage` і `pyneat.SimaBEVPoolOptions.output_storage` вилучено разом із виходом NCHW, який вони вибирали; якщо потрібен NCHW, транспонуйте bev самостійно. Зводьте канали bev за віссю 3, наприклад `SimaArgMaxOptions::axis = 3`. Розміщення `SimaBEVPoolOptions` у пам’яті змінюється в ABI 8 (`libsima_neat.so.8`): перезберіть застосунки C++, плагіни та прив’язки Python з відповідними заголовками.
 - C++ ABI Neat Library тепер має версію 8 (`libsima_neat.so.8`). До `OutputOptions` і `Model::RouteOptions` додано поля. Перезберіть застосунки C++, плагіни та прив’язки Python з відповідними заголовками й пакетами середовища виконання.
 
@@ -22,6 +22,10 @@ sidebar_position: 3
 ### USB-камери {#v070-usb-cameras}
 
 - `UsbCameraInput` захоплює нестиснені режими YUYV. Задайте `UsbCameraInputOptions::format` значення `UsbCameraFormat::YUYV`; `usb_camera_info()` перевіряє точний режим і повертає матрицю кольорів, діапазон і колориметрію камери. Передайте їх у `PreprocOptions::input_color`, щоб запускати модель на кадрах, і в `ColorConvertOptions::input_colorimetry`, щоб перетворювати їх на NV12 для H.264. `SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` забороняє будь-яке перетворення на CPU перед кодувальником. Типовим форматом лишається MJPEG. Див. [Використання USB-камери](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv).
+
+### Кодування відео {#v070-video-encoding}
+
+- `SimaEncodeOptions::fps_den` задає знаменник частоти кадрів для `SimaEncode` і `VideoSender`. Задайте `fps` / `fps_den` рівними точній частоті джерела, як-от 30000/1001 для відео 29.97 fps або 2997/100 для режиму USB-камери 29.97 fps; типове значення `fps_den` — 1. H.264 і H.265 підтримують частоти від 1000/65535 до 1000 fps. Для CBR потрібно щонайменше 1/3 fps. За високого бітрейту рівень кодека може обмежувати розмір буфера й вимагати вищої мінімальної частоти кадрів. Цілі частоти й такі дроби, як 24000/1001, 30000/1001 і 60000/1001, передаються точно. Інші дроби можуть округлюватися. MJPEG підтримує додатні частоти до 65535 fps. `VideoRate()` може лише відкидати кадри. Перехід із 30/1 на 30000/1001 відкидає один кадр із 1001. Підвищити частоту з 30000/1001 до 30/1 неможливо. Часові мітки кадрів беруться з джерела. Див. [Передавання відео](/develop-apps/advanced-concepts/video_sender#raw-frames).
 
 ### Застарілі API {#v070-deprecations}
 

@@ -11,7 +11,7 @@ SiMa.ai Neat Library のリリースノート。
 
 ### 互換性に影響する変更 {#v070-breaking}
 
-- Neat Library の C++ ABI は 8（`libsima_neat.so.8`）になりました。`UsbCameraInputOptions`、`UsbCameraInfo`、`PreprocOptions`、`ColorConvertOptions`、`SimaEncodeOptions` にフィールドが追加されました。`usb_camera_info()` は大きくなった `UsbCameraInfo` を値で返すため、MJPEG カメラだけを使う C++ アプリケーションも影響を受けます。対応するヘッダーとランタイムパッケージで C++ アプリケーション、プラグイン、Python バインディングを再ビルドしてください。ソースコードの変更は不要です。ABI 7 のバイナリ（0.6.2）を再利用したり、互換用のシンボリックリンクを追加したりしないでください。
+- Neat Library の C++ ABI は 8（`libsima_neat.so.8`）になりました。`UsbCameraInputOptions`、`UsbCameraInfo`、`PreprocOptions`、`ColorConvertOptions`、`SimaEncodeOptions`、`VideoSenderOptions` にフィールドが追加されました。`usb_camera_info()` は大きくなった `UsbCameraInfo` を値で返すため、MJPEG カメラだけを使う C++ アプリケーションも影響を受けます。対応するヘッダーとランタイムパッケージで C++ アプリケーション、プラグイン、Python バインディングを再ビルドしてください。ソースコードの変更は不要です。ABI 7 のバイナリ（0.6.2）を再利用したり、互換用のシンボリックリンクを追加したりしないでください。
 - `SimaBEVPool` は常に密な NHWC `[1,nX,nY,nZ*C]` テンソルを出力し、BEV モデルはこれをそのまま入力として受け取ります。`SimaBEVPoolOptions::output_storage` と `pyneat.SimaBEVPoolOptions.output_storage` は、それらが選択していた NCHW 出力とともに削除されました。NCHW が必要な場合は、bev を自分で転置してください。bev のチャネルは軸 3 で縮約してください（例: `SimaArgMaxOptions::axis = 3`）。`SimaBEVPoolOptions` のレイアウトは ABI 8（`libsima_neat.so.8`）で変更されます。対応するヘッダーで C++ アプリケーション、プラグイン、Python バインディングを再ビルドしてください。
 - Neat Library の C++ ABI は 8（`libsima_neat.so.8`）になりました。`OutputOptions` と `Model::RouteOptions` にフィールドが追加されました。対応するヘッダーとランタイムパッケージで C++ アプリケーション、プラグイン、Python バインディングを再ビルドしてください。
 
@@ -22,6 +22,10 @@ SiMa.ai Neat Library のリリースノート。
 ### USB カメラ {#v070-usb-cameras}
 
 - `UsbCameraInput` で非圧縮の YUYV モードをキャプチャできるようになりました。`UsbCameraInputOptions::format` を `UsbCameraFormat::YUYV` に設定すると、`usb_camera_info()` が正確なモードを確認し、カメラの色行列、レンジ、カラリメトリを返します。フレームでモデルを実行するにはそれらを `PreprocOptions::input_color` に、H.264 用に NV12 へ変換するには `ColorConvertOptions::input_colorimetry` に渡します。`SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` を指定すると、エンコーダーの前段での CPU 変換を拒否します。既定値は引き続き MJPEG です。[USBカメラを使う](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv) を参照してください。
+
+### ビデオエンコード {#v070-video-encoding}
+
+- `SimaEncodeOptions::fps_den` で `SimaEncode` と `VideoSender` のフレームレートの分母を設定します。`fps` / `fps_den` をソースの正確なフレームレートに設定します（29.97 fps の映像では 30000/1001、29.97 fps の USB カメラモードでは 2997/100 など）。`fps_den` の既定値は 1 です。H.264 と H.265 は 1000/65535～1000 fps に対応します。CBR では 1/3 fps 以上が必要です。ビットレートが高い場合、コーデックのレベルによってバッファーサイズが制限され、より高い最低フレームレートが必要になることがあります。整数のフレームレートと 24000/1001、30000/1001、60000/1001 などは正確に伝達されます。その他の分数は丸められる場合があります。MJPEG は 65535 fps 以下の正の値に対応します。`VideoRate()` はフレームの間引きのみを行います。30/1 から 30000/1001 に下げると、1001 フレームに 1 フレームを間引きます。30000/1001 から 30/1 には上げられません。フレームのタイムスタンプはソースのものを使用します。[ビデオを送信](/develop-apps/advanced-concepts/video_sender#raw-frames) を参照してください。
 
 ### 非推奨 {#v070-deprecations}
 

@@ -17,15 +17,6 @@ inline const std::uint64_t kMinimumFrames = kQualification ? 1000 : 500;
 constexpr int kInputFps = 30, kBuffers = 4, kCaptureFrames = 64;
 inline const double kMinimumSeconds = kQualification ? 10 : 2;
 inline const double kPacedSeconds = kQualification ? 60 : 2;
-inline GstClockTime pts_for(std::uint64_t id) {
-  return gst_util_uint64_scale(id, GST_SECOND, kInputFps);
-}
-inline std::uint64_t id_from_pts(GstClockTime pts) {
-  require(GST_CLOCK_TIME_IS_VALID(pts), "output has no PTS");
-  auto id = gst_util_uint64_scale_round(pts, kInputFps, GST_SECOND);
-  require(pts == pts_for(id), "output PTS differs from submitted PTS");
-  return id;
-}
 inline std::int64_t now_ns() {
   return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch())
       .count();
@@ -53,7 +44,8 @@ inline RtpHeader header(const unsigned char* p, std::size_t size, int payload_ty
 // of attempted publishes each immutable timestamp before Run::push can complete.
 // Each latency vector has exactly one writer; inspect only after Run::stop/join.
 struct Accounting {
-  explicit Accounting(int pt) : payload_type(pt), submitted(kMaximumFrames) {
+  Accounting(int pt, int numerator, int denominator)
+      : payload_type(pt), fps_n(numerator), fps_d(denominator), submitted(kMaximumFrames) {
     output_latency.reserve(65536);
     encoder_latency.reserve(65536);
   }
@@ -65,6 +57,8 @@ struct Accounting {
   std::vector<std::vector<std::uint8_t>> reference;
   std::string error;
   int payload_type;
+  const int fps_n, fps_d;
+  double first_au_ms = 0, first_packet_ms = 0;
   std::vector<std::int64_t> submitted;
   RtpHeader first{}; // Written before the first release of sent_packets; immutable afterward.
   // neatjpegudpsink packetizes inside the sink: no src pad to count, so the first received
@@ -72,18 +66,25 @@ struct Accounting {
   bool sink_sends = false;
   std::mutex error_mutex, callback_mutex;
 
+  GstClockTime pts_for(std::uint64_t id) const {
+    return gst_util_uint64_scale(id, GST_SECOND * fps_d, fps_n);
+  }
+  std::uint64_t id_from_pts(GstClockTime pts) const {
+    require(GST_CLOCK_TIME_IS_VALID(pts), "output has no PTS");
+    const auto id = gst_util_uint64_scale_round(pts, fps_n, GST_SECOND * fps_d);
+    require(pts == pts_for(id), "output PTS differs from submitted PTS");
+    return id;
+  }
   void fail(const std::string& message) {
     std::lock_guard lock(error_mutex);
     if (!failed)
       error = message;
     failed = true;
   }
-  std::uint64_t submit() {
-    const auto id = attempted.load();
+  void submit(std::uint64_t id) {
     require(id < submitted.size(), "encoder perf frame limit exceeded");
     submitted[id] = now_ns();
     attempted.store(id + 1);
-    return id;
   }
   void complete(GstBuffer* buffer) {
     std::lock_guard lock(callback_mutex);
@@ -92,6 +93,8 @@ struct Accounting {
                 id < static_cast<std::int64_t>(attempted.load()),
             "encoded/forwarded AU missing, duplicated or reordered");
     require(gst_buffer_get_size(buffer) != 0, "empty encoded access unit");
+    if (id == 0)
+      first_au_ms = seconds(submitted[0], now) * 1000;
     if (id >= kWarmup)
       encoder_latency.push_back(seconds(submitted[id], now) * 1000);
     if (id < kCaptureFrames) {
@@ -114,8 +117,10 @@ struct Accounting {
   }
   std::uint64_t rtp_id(const RtpHeader& h) const {
     const std::uint64_t delta = std::uint32_t(h.timestamp - first.timestamp);
-    const auto id = (delta + 1500) / 3000; // Fixed 30 FPS caps; a 90 kHz RTP clock.
-    const auto error = static_cast<std::int64_t>(delta) - static_cast<std::int64_t>(id * 3000);
+    // Both benchmark rates have an integral frame period on the 90 kHz RTP clock.
+    const auto ticks = 90000ULL * fps_d / fps_n;
+    const auto id = (delta + ticks / 2) / ticks;
+    const auto error = static_cast<std::int64_t>(delta) - static_cast<std::int64_t>(id * ticks);
     require(id < kMaximumFrames && error >= -1 && error <= 1, "unexpected RTP timestamp cadence");
     return id; // +/- one tick accommodates nanosecond-to-RTP rounding, never a frame gap.
   }
@@ -150,6 +155,10 @@ struct Accounting {
             "RTP receiver packet loss, duplication or reordering");
     require((sink_sends || received_packets < sent_packets) && rtp_id(h) == output.load(),
             "RTP receiver frame mismatch");
+    if (received_packets == 0) {
+      require(attempted.load() > 0, "received a packet before the first push");
+      first_packet_ms = seconds(submitted[0], now_ns()) * 1000;
+    }
     ++received_packets;
     if (h.marker)
       delivered(rtp_id(h));

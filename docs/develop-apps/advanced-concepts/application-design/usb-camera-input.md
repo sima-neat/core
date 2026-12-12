@@ -226,7 +226,7 @@ Webcams often pad frames past the JPEG end marker, and some frames arrive incomp
 | `YUYV requires explicit input color` | Set `PreprocOptions::input_color` to `info.color`. |
 | `YUYV input does not support antialiased sampling`, `FP32 transforms require supported RGB/Gray tensor output`, `crop currently requires RGB, BGR or Gray input` or `ROI lists require RGB/BGR/Gray inputs/outputs` | The model's preprocessing needs an option YUYV input does not support. See [Run a model on YUYV frames](#run-a-model-on-yuyv-frames). |
 | `Strict encoder ingress requires EncoderNv12 output from ColorConvert` | Put `ColorConvert` with `ImageSurfaceLayout::EncoderNv12` and NV12 output before the strict `VideoSender`. |
-| `Strict encoder ingress requires an exact integer frame rate` | Capture a mode with an integer frame rate and set the encoder's `fps` to it. |
+| `Strict encoder ingress requires an input frame rate equal to the encoder's fps/fps_den` | Set the encoder's `fps` and `fps_den` to the mode's `framerate_num` and `framerate_den`, for example `2997` and `100`. |
 | `Graph JSON does not store PreprocOptions::input_color or ColorConvertOptions::input_colorimetry` | Build a graph that captures YUYV in code; `Graph::save` cannot store the camera's color. |
 
 ## Capture YUYV {#capture-yuyv}
@@ -337,7 +337,8 @@ convert.color.output_siting = {neat::ImageChromaSiting::Cosited,
 convert.input_colorimetry = info.colorimetry;
 
 neat::SimaEncodeOptions encode;
-encode.fps = 30;
+encode.fps = static_cast<int>(camera.framerate_num);
+encode.fps_den = static_cast<int>(camera.framerate_den);
 encode.input_policy = neat::EncoderInputPolicy::RequireDirect;
 auto sender = neat::nodes::groups::VideoSenderOptions::FromRaw(encode);
 sender.host = "127.0.0.1";
@@ -359,7 +360,8 @@ convert.color.output_siting = [pyneat.ImageChromaSiting.Cosited, pyneat.ImageChr
 convert.input_colorimetry = info.colorimetry
 
 encode = pyneat.SimaEncodeOptions()
-encode.fps = 30
+encode.fps = camera.framerate_num
+encode.fps_den = camera.framerate_den
 encode.input_policy = pyneat.EncoderInputPolicy.RequireDirect
 sender = pyneat.VideoSenderOptions.from_raw(encode)
 sender.host = "127.0.0.1"
@@ -372,6 +374,6 @@ viewer.add(pyneat.groups.video_sender(sender))
 </CodeTab>
 </CodeTabs>
 
-The strict sender never converts or copies frames on the CPU, and it signals the camera's primaries, transfer, matrix and range in the H.264 stream. It needs even width and height and an integer frame rate equal to the encoder's `fps`; it rejects other input instead of rounding. See [Send Video](./video_sender.md#strict-encoder-input).
+The strict sender never converts or copies frames on the CPU, and it signals the camera's primaries, transfer, matrix and range in the H.264 stream. It needs even width and height and a frame rate equal to the encoder's `fps` / `fps_den`; it rejects other input instead of rounding. Set them to the mode's `framerate_num` and `framerate_den`, such as 2997/100 for 29.97 fps. The H.264 stream signals a rate like this at the nearest rate the encoder supports, and frame timestamps come from the camera. See [Send Video](./video_sender.md#strict-encoder-input).
 
 No frame is copied between capture and the model or the encoder; the kernel UVC driver still copies the USB packets into each frame buffer. `UsbCameraInput` drops the frames the driver flags as corrupt. The driver's byte count for each frame does not reach the graph, so an incomplete frame the driver does not flag passes through with the rest of its buffer left from an earlier frame.

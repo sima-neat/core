@@ -1219,7 +1219,7 @@ if (NOT video_sender_adaptive_ingress_e2e_test IN_LIST PIPELINESESSION_TEST_BLAC
     RESOURCE_LOCK "accelerator-device;udp")
   set_tests_properties(video_sender_adaptive_ingress_e2e_test PROPERTIES TIMEOUT 600)
 
-  foreach(encoder_case IN ITEMS h264 h265 mjpeg concurrent)
+  foreach(encoder_case IN ITEMS h264 h265 mjpeg fractional concurrent)
     set(encoder_test_name "encoder_${encoder_case}_contract_test")
     simaneat_add_test(NAME ${encoder_test_name}
       COMMAND video_sender_adaptive_ingress_e2e_test --scenario encoder_${encoder_case})

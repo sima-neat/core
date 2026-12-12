@@ -11,7 +11,7 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 
 ### 호환성에 영향을 주는 변경 {#v070-breaking}
 
-- Neat Library C++ ABI는 이제 8(`libsima_neat.so.8`)입니다. `UsbCameraInputOptions`, `UsbCameraInfo`, `PreprocOptions`, `ColorConvertOptions`, `SimaEncodeOptions`에 필드가 추가되었습니다. `usb_camera_info()`가 더 커진 `UsbCameraInfo`를 값으로 반환하므로 MJPEG 카메라만 사용하는 C++ 애플리케이션도 영향을 받습니다. 일치하는 헤더와 런타임 패키지로 C++ 애플리케이션, 플러그인, Python 바인딩을 다시 빌드하세요. 소스 코드는 변경할 필요가 없습니다. ABI 7 바이너리(0.6.2)를 재사용하거나 호환용 심볼릭 링크를 추가하지 마세요.
+- Neat Library C++ ABI는 이제 8(`libsima_neat.so.8`)입니다. `UsbCameraInputOptions`, `UsbCameraInfo`, `PreprocOptions`, `ColorConvertOptions`, `SimaEncodeOptions`, `VideoSenderOptions`에 필드가 추가되었습니다. `usb_camera_info()`가 더 커진 `UsbCameraInfo`를 값으로 반환하므로 MJPEG 카메라만 사용하는 C++ 애플리케이션도 영향을 받습니다. 일치하는 헤더와 런타임 패키지로 C++ 애플리케이션, 플러그인, Python 바인딩을 다시 빌드하세요. 소스 코드는 변경할 필요가 없습니다. ABI 7 바이너리(0.6.2)를 재사용하거나 호환용 심볼릭 링크를 추가하지 마세요.
 - `SimaBEVPool`은 항상 밀집 NHWC `[1,nX,nY,nZ*C]` 텐서를 출력하며, BEV 모델은 이를 입력으로 바로 받습니다. `SimaBEVPoolOptions::output_storage`와 `pyneat.SimaBEVPoolOptions.output_storage`는 이들이 선택하던 NCHW 출력과 함께 제거되었습니다. NCHW가 필요하면 bev를 직접 전치하세요. bev의 채널은 축 3에서 축소하세요(예: `SimaArgMaxOptions::axis = 3`). `SimaBEVPoolOptions`의 레이아웃은 ABI 8(`libsima_neat.so.8`)에서 변경됩니다. 일치하는 헤더로 C++ 애플리케이션, 플러그인, Python 바인딩을 다시 빌드하세요.
 - Neat Library C++ ABI는 이제 8(`libsima_neat.so.8`)입니다. `OutputOptions`와 `Model::RouteOptions`에 필드가 추가되었습니다. 일치하는 헤더와 런타임 패키지로 C++ 애플리케이션, 플러그인, Python 바인딩을 다시 빌드하세요.
 
@@ -22,6 +22,10 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 ### USB 카메라 {#v070-usb-cameras}
 
 - `UsbCameraInput`이 압축되지 않은 YUYV 모드를 캡처합니다. `UsbCameraInputOptions::format`을 `UsbCameraFormat::YUYV`로 설정하면 `usb_camera_info()`가 정확한 모드를 확인하고 카메라의 색 행렬, 범위, 색도 정보를 반환합니다. 프레임으로 모델을 실행하려면 이를 `PreprocOptions::input_color`에, H.264용 NV12로 변환하려면 `ColorConvertOptions::input_colorimetry`에 전달하세요. `SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect`는 인코더 앞의 CPU 변환을 거부합니다. 기본값은 계속 MJPEG입니다. [USB 카메라 사용하기](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)를 참조하세요.
+
+### 비디오 인코딩 {#v070-video-encoding}
+
+- `SimaEncodeOptions::fps_den`은 `SimaEncode`와 `VideoSender`의 프레임 속도 분모를 설정합니다. `fps` / `fps_den`을 소스의 정확한 속도로 설정하세요(예: 29.97 fps 비디오에는 30000/1001, 29.97 fps USB 카메라 모드에는 2997/100). `fps_den`의 기본값은 1입니다. H.264와 H.265는 1000/65535~1000 fps를 지원합니다. CBR에는 최소 1/3 fps가 필요합니다. 비트 전송률이 높으면 코덱 레벨에 따라 버퍼 크기가 제한되어 더 높은 최소 프레임 속도가 필요할 수 있습니다. 정수 속도와 24000/1001, 30000/1001, 60000/1001 등의 속도는 정확히 전달됩니다. 다른 분수는 반올림될 수 있습니다. MJPEG는 65535 fps 이하의 양수 속도를 지원합니다. `VideoRate()`는 프레임을 제거하는 기능만 제공합니다. 30/1에서 30000/1001로 낮추면 1001프레임마다 한 프레임을 제거합니다. 30000/1001에서 30/1로 높일 수 없습니다. 프레임 타임스탬프는 소스의 타임스탬프를 사용합니다. [비디오 보내기](/develop-apps/advanced-concepts/video_sender#raw-frames)를 참조하세요.
 
 ### 사용 중단 예정 {#v070-deprecations}
 

@@ -24,6 +24,7 @@ namespace {
 struct Config {
   std::string path = "standalone", codec = "h264", memory = "dma", capture;
   double median_fps = 0;
+  int fps_n = ep::kInputFps, fps_d = 1;
   bool sender() const {
     return path == "raw-sender" || path == "encoded-sender";
   }
@@ -49,7 +50,11 @@ Config arguments(int argc, char** argv) {
       c.memory = value;
     else if (key == "--capture")
       c.capture = value;
-    else if (key == "--median-fps") {
+    else if (key == "--input-fps") {
+      require(value == "30/1" || value == "30000/1001", "expected --input-fps 30/1 or 30000/1001");
+      c.fps_n = value == "30/1" ? ep::kInputFps : 30000;
+      c.fps_d = value == "30/1" ? 1 : 1001;
+    } else if (key == "--median-fps") {
       std::size_t used = 0;
       c.median_fps = std::stod(value, &used);
       require(used == value.size() && std::isfinite(c.median_fps) && c.median_fps > 0,
@@ -63,6 +68,8 @@ Config arguments(int argc, char** argv) {
   require(c.memory == "cpu" || c.memory == "dma", "unknown input memory");
   require(c.path != "legacy" || c.memory == "dma", "legacy encoder requires --input dma");
   require(!c.passthrough() || c.memory == "cpu", "encoded sender requires --input cpu");
+  require(c.fps_d == 1 || (c.path != "legacy" && !c.passthrough()),
+          "fractional input requires standalone or raw-sender encoding");
   require(!c.paced() || std::max<double>(ep::kMinimumFrames,
                                          std::ceil(.90 * c.median_fps * ep::kPacedSeconds)) +
                                 ep::kWarmup <
@@ -222,7 +229,8 @@ neat::Graph graph_for(const Config& c, const neat::Sample& seed, int port) {
   input.pool_max_buffers = ep::kBuffers;
   input.memory_policy = c.memory == "dma" ? sima_test::legacy_input_policy::Cma
                                           : sima_test::legacy_input_policy::SystemMemory;
-  input.fps_n = ep::kInputFps;
+  input.fps_n = c.fps_n;
+  input.fps_d = c.fps_d;
   if (c.passthrough()) {
     input.payload_type = neat::PayloadType::Encoded;
     input.caps_override = seed.caps_string;
@@ -236,7 +244,8 @@ neat::Graph graph_for(const Config& c, const neat::Sample& seed, int port) {
   graph.add(neat::nodes::Input(input));
   neat::SimaEncodeOptions encode;
   encode.type = encode_type(c);
-  encode.fps = ep::kInputFps;
+  encode.fps = c.fps_n;
+  encode.fps_den = c.fps_d;
   // Native output default is checked below. Legacy GOP/IDR zero sentinels
   // resolve to FPS and three times FPS, matching the explicit 30/90 preset.
   encode.num_buffers = -1;
@@ -309,7 +318,7 @@ json execute(const Config& c) {
   const auto build_start = ep::now_ns();
   auto run = graph.build(neat::Sample{prepared.front()}, options);
   const double startup = ep::seconds(build_start, ep::now_ns()) * 1000;
-  ep::Accounting state(payload_type(c));
+  ep::Accounting state(payload_type(c), c.fps_n, c.fps_d);
   state.sink_sends = sink_sends(c);
   using Element = std::unique_ptr<GstElement, decltype(&gst_object_unref)>;
   Element encoder(c.passthrough() ? nullptr : ep::find_factory(run, "neatencoder"),
@@ -341,13 +350,14 @@ json execute(const Config& c) {
     producer = std::thread([&] {
       try {
         const auto push = [&] {
-          const auto id = state.submit(); // Publish timestamp before asynchronous callbacks.
+          const auto id = state.attempted.load();
           auto sample = prepared[id % prepared.size()];
           sample.frame_id = id;
-          sample.pts_ns = ep::pts_for(id);
+          sample.pts_ns = state.pts_for(id);
           sample.dts_ns = sample.pts_ns;
-          sample.duration_ns = ep::pts_for(id + 1) - ep::pts_for(id);
+          sample.duration_ns = state.pts_for(id + 1) - state.pts_for(id);
           sample.stream_id = "encoder_perf";
+          state.submit(id);
           require(run.push(sample), "Core rejected input");
           ++state.accepted;
           if (target && state.start && ep::seconds(state.start, ep::now_ns()) >= scheduled_seconds)
@@ -415,7 +425,7 @@ json execute(const Config& c) {
         if (status == neat::PullStatus::Ok) {
           require(neat::sample_payload_type(sample) == neat::PayloadType::Encoded,
                   "non-encoded public output");
-          state.delivered(ep::id_from_pts(sample.pts_ns));
+          state.delivered(state.id_from_pts(sample.pts_ns));
         }
       }
 
@@ -494,6 +504,10 @@ json execute(const Config& c) {
                  {"failure", state.error},
                  {"measured_seconds", duration},
                  {"native_encoder_settings", settings}};
+  if (!c.passthrough())
+    result["first_au_ms"] = state.first_au_ms;
+  if (receiver)
+    result["first_rtp_packet_ms"] = state.first_packet_ms;
   result["counts"] = {{"attempted", state.attempted.load()},
                       {"accepted", state.accepted.load()},
                       {"completed", state.completed.load()},
@@ -520,11 +534,13 @@ json execute(const Config& c) {
   result["workload"] = {
       {"width", 1280},
       {"height", 720},
-      {"input_fps", 30},
+      {"input_fps", c.fps_n},
       {"warmup_frames", ep::kWarmup},
       {"input_fingerprint", fingerprint},
       {"input_buffers", ep::kBuffers},
       {"pattern", c.passthrough() ? "prepared-codec-perf-fixture" : "static-blocks-v1"}};
+  if (c.fps_d != 1)
+    result["workload"]["input_fps_den"] = c.fps_d;
   result["completion_semantics"] =
       c.passthrough() ? "forwarded_access_units" : "native_encoder_access_units";
   result["output_semantics"] =

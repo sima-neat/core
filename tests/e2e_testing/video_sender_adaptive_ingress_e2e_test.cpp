@@ -4,6 +4,7 @@
 #include "nodes/common/Output.h"
 #include "nodes/groups/VideoSender.h"
 #include "nodes/io/Input.h"
+#include "nodes/sima/ImageTransform.h"
 #include "nodes/sima/SimaDecode.h"
 #include "pipeline/EncodedSampleUtil.h"
 #include "pipeline/Graph.h"
@@ -220,7 +221,8 @@ GstVideoFormat video_format(FormatTag format) {
   }
 }
 
-std::string raw_caps(FormatTag format, int width = -1, int height = -1) {
+std::string raw_caps(FormatTag format, int width = -1, int height = -1, int fps_n = kFps,
+                     int fps_d = 1) {
   if (width <= 0) {
     width = g_geometry.width;
   }
@@ -229,7 +231,7 @@ std::string raw_caps(FormatTag format, int width = -1, int height = -1) {
   }
   std::ostringstream caps;
   caps << "video/x-raw,format=(string)" << gst_format(format) << ",width=(int)" << width
-       << ",height=(int)" << height << ",framerate=(fraction)" << kFps << "/1";
+       << ",height=(int)" << height << ",framerate=(fraction)" << fps_n << "/" << fps_d;
   return caps.str();
 }
 
@@ -492,7 +494,8 @@ RawFrame convert_frame(const RawFrame& input, FormatTag output_format) {
   return tight_frame_from_sample(sample.get(), output_format, context);
 }
 
-Tensor tensor_from_frame(const RawFrame& frame, int row_padding, bool use_dmabuf = false) {
+Tensor tensor_from_frame(const RawFrame& frame, int row_padding, bool use_dmabuf = false,
+                         const std::string& frame_caps = {}) {
   const MappedPlaneLayout source_layout = tight_layout(frame.format, frame.width, frame.height);
   const MappedPlaneLayout destination_layout =
       tight_layout(frame.format, frame.width, frame.height, row_padding);
@@ -532,7 +535,9 @@ Tensor tensor_from_frame(const RawFrame& frame, int row_padding, bool use_dmabuf
   add_video_meta(buffer, frame.format, frame.width, frame.height, destination_layout,
                  "real-frame buffer");
 
-  GstCaps* caps = gst_caps_from_string(raw_caps(frame.format, frame.width, frame.height).c_str());
+  GstCaps* caps = gst_caps_from_string(
+      frame_caps.empty() ? raw_caps(frame.format, frame.width, frame.height).c_str()
+                         : frame_caps.c_str());
   require(caps != nullptr, "failed to create real-frame caps");
   GstSample* sample = gst_sample_new(buffer, caps, nullptr, nullptr);
   gst_caps_unref(caps);
@@ -1512,11 +1517,17 @@ std::vector<RawFrame> decode_units(const EncodedCodec& codec, const std::vector<
   return decoded;
 }
 
-std::vector<Sample> encode_contract(const EncodedCodec& codec, const std::vector<RawFrame>& frames,
-                                    bool dma, int padding, bool cancel = false, bool cbr = false,
-                                    bool intra = false) {
+std::vector<Sample> encode_contract(
+    const EncodedCodec& codec, const std::vector<RawFrame>& frames, bool dma, int padding,
+    bool cancel = false, bool cbr = false, bool intra = false, bool fractional = false,
+    simaai::neat::EncoderInputPolicy policy = simaai::neat::EncoderInputPolicy::Compatible) {
   using namespace simaai::neat;
+  const int fps_n = fractional ? 30000 : kFps;
+  const int fps_d = fractional ? 1001 : 1;
   auto options = encoder_options(codec);
+  options.fps = fps_n;
+  options.fps_den = fps_d;
+  options.input_policy = policy;
   if (codec.format == FormatTag::ENCODED)
     options.quality = intra ? 50 : 80;
   else {
@@ -1526,10 +1537,14 @@ std::vector<Sample> encode_contract(const EncodedCodec& codec, const std::vector
       options.idr_interval = 1;
     }
   }
+  auto frame_caps =
+      raw_caps(FormatTag::NV12, frames.front().width, frames.front().height, fps_n, fps_d);
+  if (policy == EncoderInputPolicy::RequireDirect)
+    frame_caps += ",colorimetry=bt709,chroma-site=mpeg2";
   std::vector<Tensor> tensors;
   std::vector<std::uint64_t> hashes;
   for (const auto& frame : frames) {
-    tensors.push_back(tensor_from_frame(frame, padding, dma));
+    tensors.push_back(tensor_from_frame(frame, padding, dma, frame_caps));
     hashes.push_back(fnv1a(tensors.back()));
   }
   auto seed = sample_from_tensors(TensorList{tensors.front()});
@@ -1540,8 +1555,8 @@ std::vector<Sample> encode_contract(const EncodedCodec& codec, const std::vector
     input.width = frames.front().width;
     input.height = frames.front().height;
   }
-  input.fps_n = kFps;
-  input.fps_d = 1;
+  input.fps_n = fps_n;
+  input.fps_d = fps_d;
   input.is_live = true;
   input.do_timestamp = false;
   input.block = true;
@@ -1564,6 +1579,17 @@ std::vector<Sample> encode_contract(const EncodedCodec& codec, const std::vector
           "encoder graph roundtrip changed backend");
   Graph execution;
   execution.add(nodes::Input(input));
+  if (policy == EncoderInputPolicy::RequireDirect) {
+    ColorConvertOptions convert;
+    convert.output_format = ImageFormat::NV12;
+    convert.surface = ImageSurfaceLayout::EncoderNv12;
+    convert.color.matrix = ImageColorMatrix::Bt709;
+    convert.color.range = ImageYuvRange::Limited;
+    convert.color.input_siting = {ImageChromaSiting::Cosited, ImageChromaSiting::Centered};
+    convert.color.output_siting = convert.color.input_siting;
+    convert.input_colorimetry = "bt709";
+    execution.add(nodes::ColorConvert(convert));
+  }
   execution.add(cbr ? loaded : graph);
   execution.add(nodes::Output(OutputOptions::EveryFrame(4)));
   auto run = execution.build(seed, run_options);
@@ -1575,9 +1601,9 @@ std::vector<Sample> encode_contract(const EncodedCodec& codec, const std::vector
     try {
       for (std::size_t i = 0; i < frames.size() && !stopping; ++i) {
         auto sample = sample_from_tensors(TensorList{tensors[i]});
-        sample.pts_ns = i * 1000000000LL / kFps;
+        sample.pts_ns = i * 1000000000LL * fps_d / fps_n;
         sample.dts_ns = sample.pts_ns;
-        sample.duration_ns = 1000000000LL / kFps;
+        sample.duration_ns = 1000000000LL * fps_d / fps_n;
         sample.frame_id = i;
         if (!run.push(std::move(sample))) {
           require(stopping, "Core rejected an input before cancellation");
@@ -1602,7 +1628,8 @@ std::vector<Sample> encode_contract(const EncodedCodec& codec, const std::vector
         break;
       require(status == PullStatus::Ok, "Core encode failed: " + error.message);
       require(sample_payload_type(sample) == PayloadType::Encoded, "encoder returned raw output");
-      require(sample.pts_ns == static_cast<std::int64_t>(units.size()) * 1000000000LL / kFps,
+      require(sample.pts_ns ==
+                  static_cast<std::int64_t>(units.size()) * 1000000000LL * fps_d / fps_n,
               "encoder lost, duplicated or reordered input timestamps");
       const auto tensor = tensors_from_sample(sample, true).front();
       require(!sample.owned && tensor.storage && tensor.storage->kind == StorageKind::GstSample,
@@ -1615,6 +1642,12 @@ std::vector<Sample> encode_contract(const EncodedCodec& codec, const std::vector
                   gst_structure_get_int(structure, "height", &height) &&
                   width == frames.front().width && height == frames.front().height,
               "encoded output caps do not match input resolution");
+      if (fractional) {
+        int caps_fps_n = 0, caps_fps_d = 0;
+        require(gst_structure_get_fraction(structure, "framerate", &caps_fps_n, &caps_fps_d) &&
+                    caps_fps_n == fps_n && caps_fps_d == fps_d,
+                "encoded output caps do not carry the input frame rate");
+      }
       auto* native_buffer = gst_sample_get_buffer(native_sample);
       // Mapping multiple memories can replace them with a copy, hiding lifetime bugs.
       std::vector<std::uint8_t> bytes(gst_buffer_get_size(native_buffer));
@@ -2002,6 +2035,17 @@ int main(int argc, char** argv) {
         run_encoder_contract(codec);
         return 0;
       }
+    }
+    if (encoder_scenario == "encoder_fractional") {
+      const auto frames = patterned_frames(32);
+      for (const auto& codec : {kH264, kH265}) {
+        const auto units = encode_contract(codec, frames, false, 0, false, false, false, true);
+        require_pattern_quality(frames, decode_units(codec, units));
+      }
+      const auto direct = encode_contract(kH264, frames, true, 0, false, false, false, true,
+                                          simaai::neat::EncoderInputPolicy::RequireDirect);
+      require_pattern_quality(frames, decode_units(kH264, direct));
+      return 0;
     }
     if (encoder_scenario == "encoder_concurrent") {
       const auto frames = patterned_frames(16);

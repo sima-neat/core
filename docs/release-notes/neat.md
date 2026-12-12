@@ -11,7 +11,7 @@ Release notes for the SiMa.ai Neat Library.
 
 ### Breaking changes {#v070-breaking}
 
-- The Neat Library C++ ABI is now 8 (`libsima_neat.so.8`). `UsbCameraInputOptions`, `UsbCameraInfo`, `PreprocOptions`, `ColorConvertOptions` and `SimaEncodeOptions` gained fields, and `usb_camera_info()` returns the larger `UsbCameraInfo` by value, so C++ applications that only use MJPEG cameras are affected too. Rebuild C++ applications, plugins and Python bindings with matching headers and runtime packages; source code needs no changes. Do not reuse ABI 7 binaries (0.6.2) or add compatibility symlinks.
+- The Neat Library C++ ABI is now 8 (`libsima_neat.so.8`). `UsbCameraInputOptions`, `UsbCameraInfo`, `PreprocOptions`, `ColorConvertOptions`, `SimaEncodeOptions` and `VideoSenderOptions` gained fields, and `usb_camera_info()` returns the larger `UsbCameraInfo` by value, so C++ applications that only use MJPEG cameras are affected too. Rebuild C++ applications, plugins and Python bindings with matching headers and runtime packages; source code needs no changes. Do not reuse ABI 7 binaries (0.6.2) or add compatibility symlinks.
 - `SimaBEVPool` always publishes a dense NHWC `[1,nX,nY,nZ*C]` tensor, which a BEV model takes as its input. `SimaBEVPoolOptions::output_storage` and `pyneat.SimaBEVPoolOptions.output_storage` are removed, with the NCHW output they selected; transpose the bev yourself if you need NCHW. Reduce the bev's channels over axis 3, for example with `SimaArgMaxOptions::axis = 3`. `SimaBEVPoolOptions` changes layout under ABI 8 (`libsima_neat.so.8`): rebuild C++ applications, plugins and Python bindings against matching headers.
 - The Neat Library C++ ABI is now 8 (`libsima_neat.so.8`). `OutputOptions` and `Model::RouteOptions` gained fields. Rebuild C++ applications, plugins, and Python bindings with matching headers and runtime packages.
 
@@ -22,6 +22,10 @@ Release notes for the SiMa.ai Neat Library.
 ### USB cameras {#v070-usb-cameras}
 
 - `UsbCameraInput` captures uncompressed YUYV modes. Set `UsbCameraInputOptions::format` to `UsbCameraFormat::YUYV`; `usb_camera_info()` checks the exact mode and returns the camera's color matrix, range and colorimetry. Pass them to `PreprocOptions::input_color` to run a model on the frames, and to `ColorConvertOptions::input_colorimetry` to convert them to NV12 for H.264. `SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` refuses any CPU conversion in front of the encoder. MJPEG stays the default. See [Use a USB Camera](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv).
+
+### Video encoding {#v070-video-encoding}
+
+- `SimaEncodeOptions::fps_den` sets the frame-rate denominator for `SimaEncode` and `VideoSender`. Set `fps` / `fps_den` to the source's exact rate, such as 30000/1001 for 29.97 fps video or 2997/100 for a 29.97 fps USB camera mode; `fps_den` defaults to 1. H.264 and H.265 accept 1000/65535 to 1000 fps. CBR requires at least 1/3 fps. At high bitrates, the codec level can limit the buffer size and require a higher minimum frame rate. Integer rates and rates such as 24000/1001, 30000/1001 and 60000/1001 are signalled exactly. Other fractions can be rounded. MJPEG accepts positive rates up to 65535 fps. `VideoRate()` can only drop frames. Going from 30/1 to 30000/1001 drops one frame in 1001. It cannot raise 30000/1001 to 30/1. Frame timestamps come from the source. See [Send Video](/develop-apps/advanced-concepts/video_sender#raw-frames).
 
 ### Deprecations {#v070-deprecations}
 
