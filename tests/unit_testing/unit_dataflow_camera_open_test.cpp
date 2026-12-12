@@ -699,6 +699,11 @@ runtime::DataflowCameraConfig reconnecting_camera(const std::string& url, int in
   return *out;
 }
 
+// A pending component's Plan's arguments (DataflowPendingCamera::Plan): the round's sessions and
+// the late cameras, by camera.
+using Sessions = std::vector<std::optional<simaai::dataflow::media::RtspSession>>;
+using Lates = std::vector<std::optional<runtime::DataflowLateCamera>>;
+
 // A pending camera as the build makes one (DataflowPendingCamera) under the label "front-door",
 // its events queued; its plan keeps the opened session (its description read) and stands for the
 // component (a pointer the camera never reads), or runs `plan` instead when one is given. It keeps
@@ -719,17 +724,21 @@ struct Pending {
     end->label = "front-door";
     end->reconnect_interval_ms = config.reconnect_interval_ms;
     if (!plan) {
-      plan = [this](simaai::dataflow::media::RtspSession session) {
-        planned_width.store(session.description().width);
+      plan = [this](Sessions sessions, Lates) {
+        planned_width.store(sessions.front()->description().width);
         auto holder = std::make_shared<std::optional<simaai::dataflow::media::RtspSession>>(
-            std::move(session));
+            std::move(sessions.front()));
         return std::shared_ptr<runtime::DataflowCameraRun>(
             holder, reinterpret_cast<runtime::DataflowCameraRun*>(holder.get()));
       };
     }
-    camera = std::make_unique<runtime::DataflowPendingCamera>(
-        config, 0U, runtime::dataflow_camera_on_event(events, end), std::move(plan), first,
-        first_at);
+    std::vector<runtime::DataflowPendingCamera::Camera> cameras;
+    cameras.push_back({.config = &config,
+                       .stream = 0U,
+                       .on_event = runtime::dataflow_camera_on_event(events, end),
+                       .last = first});
+    camera = std::make_unique<runtime::DataflowPendingCamera>(std::move(cameras), std::move(plan),
+                                                              first_at);
   }
   std::vector<SourceStatus> drained() {
     std::vector<SourceStatus> out;
@@ -2586,7 +2595,7 @@ RUN_TEST(
         Pending refused(reconnecting_camera(up.url("/cam", userinfo()), 1, -1),
                         m::make_fault_error(m::Fault::Connect, simaai::dataflow::Phase::Prepare),
                         std::chrono::steady_clock::now(),
-                        [](m::RtspSession) -> std::shared_ptr<runtime::DataflowCameraRun> {
+                        [](Sessions, Lates) -> std::shared_ptr<runtime::DataflowCameraRun> {
                           GraphReport report;
                           report.error_code = error_codes::kPipelineShape;
                           throw NeatError("[pipeline.shape] the plan refuses it", report);
@@ -2610,7 +2619,7 @@ RUN_TEST(
             reconnecting_camera(up2.url("/cam", userinfo()), 1, -1),
             m::make_fault_error(m::Fault::Connect, simaai::dataflow::Phase::Prepare),
             std::chrono::steady_clock::now(),
-            [](m::RtspSession) -> std::shared_ptr<runtime::DataflowCameraRun> {
+            [](Sessions, Lates) -> std::shared_ptr<runtime::DataflowCameraRun> {
               throw std::runtime_error("the plan ran out of something");
             });
         const std::optional<PullError> other =
@@ -2653,10 +2662,11 @@ RUN_TEST(
           Pending pending(
               reconnecting_camera(up.url("/cam", userinfo()), 1, -1), lost,
               std::chrono::steady_clock::now() - std::chrono::seconds(1),
-              [&planning](m::RtspSession session) {
+              [&planning](Sessions sessions, Lates) {
                 planning.store(true);
                 std::this_thread::sleep_for(std::chrono::milliseconds(1000));
-                auto holder = std::make_shared<std::optional<m::RtspSession>>(std::move(session));
+                auto holder =
+                    std::make_shared<std::optional<m::RtspSession>>(std::move(sessions.front()));
                 return std::shared_ptr<runtime::DataflowCameraRun>(
                     holder, reinterpret_cast<runtime::DataflowCameraRun*>(holder.get()));
               });

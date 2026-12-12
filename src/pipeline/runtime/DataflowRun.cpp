@@ -302,9 +302,9 @@ public:
       for (std::size_t i = 0; i < config_.inputs.size(); ++i) {
         ports_.push_back(std::make_unique<DataflowInputPort>(context, i));
       }
-      // A camera that did not answer is pending (DataflowPendingCamera): its Outputs are known
-      // from the plan, its Fetches when the camera answers and its component is published. A
-      // component a pushed Input joins is a merge: never pending (start_dataflow_cameras).
+      // A component of which no camera answered is pending (DataflowPendingCamera): its Outputs
+      // are known from the plan, its Fetches when a camera answers and its component is
+      // published. A merge a pushed Input joins is never pending (start_dataflow_cameras).
       std::vector<DataflowCameraComponent> components =
           start_dataflow_cameras(config_, streams, std::move(on_events));
       camera_of_.assign(config_.outputs.size(), 0U);
@@ -1204,8 +1204,12 @@ private:
           default:
             break;
           }
-          std::fprintf(stderr, "[NEAT] Run::stop: camera component %zu: camera '%s' %s\n", k,
-                       camera_ends_[k].front()->label.c_str(), state);
+          std::string labels;
+          for (const std::shared_ptr<DataflowCameraEnd>& end : camera_ends_[k]) {
+            labels += (labels.empty() ? "'" : ", '") + end->label + "'";
+          }
+          std::fprintf(stderr, "[NEAT] Run::stop: camera component %zu: camera%s %s %s\n", k,
+                       camera_ends_[k].size() > 1U ? "s" : "", labels.c_str(), state);
         }
         continue;
       }
@@ -1252,11 +1256,10 @@ private:
       error_util::set_pull_error(&answer, error_codes::kRuntimePull, where + ": stream closed");
       return PullStatus::Closed;
     }
-    // The camera's codec (dataflow_camera_codec); a pending camera is never merged: its one
-    // chain's.
+    // The camera's codec (dataflow_camera_codec); a pending component's: the Output's camera's.
     const DataflowCameraConfig::Codec codec =
         camera ? dataflow_camera_codec(camera->cameras, chain, {})
-               : config_.cameras[k]->chains.front().codec;
+               : config_.cameras[k]->chains[pending_chain(k, o)].codec;
     return dataflow_camera_end(end_of(k, o, camera), camera ? camera->frame.width : 0U,
                                camera ? camera->frame.height : 0U, codec, where, config_.graph_run,
                                answer);
@@ -1509,6 +1512,20 @@ private:
                                              std::size_t o) const noexcept {
     return camera.fetches[fetch_at_[o]];
   }
+  // The camera of component `k` whose own Output `o` is (its frames, its Model's results or its
+  // units), from the options: what a pending component's Output answers; 0 for a merged Output.
+  std::size_t pending_chain(std::size_t k, std::size_t o) const noexcept {
+    const std::vector<DataflowCameraConfig>& chains = config_.cameras[k]->chains;
+    for (std::size_t j = 0; j < chains.size(); ++j) {
+      for (const std::vector<std::size_t>* outputs :
+           {&chains[j].frame_outputs, &chains[j].route_outputs, &chains[j].unit_outputs}) {
+        if (std::find(outputs->begin(), outputs->end(), o) != outputs->end()) {
+          return j;
+        }
+      }
+    }
+    return 0;
+  }
   /// Per component, per camera: what its source said of its end (dataflow_camera_on_event).
   std::vector<std::vector<std::shared_ptr<DataflowCameraEnd>>> camera_ends_;
   /// Per component: the end a merged Output answers when the merge has several inputs (cameras,
@@ -1520,12 +1537,13 @@ private:
   /// ends once every input has ended (a camera's end, a pushed Input's close_input), the end of
   /// the stream (Closed, io.source_ended), no one camera's: "a pipeline-level EOS belongs to all
   /// producers".
-  // Output `o` of component `k`, whose Run is `camera` (null while its one camera is pending: a
-  // pending camera is never merged, start_dataflow_cameras).
+  // Output `o` of component `k`, whose Run is `camera` (null while the component is pending: the
+  // end of the camera whose own Output it is, a merged Output's the first camera's, each camera
+  // lost as a lone one is).
   DataflowCameraEnd& end_of(std::size_t k, std::size_t o, const DataflowCameraRun* camera) const {
     const auto& ends = camera_ends_[k];
     if (camera == nullptr) {
-      return *ends.front();
+      return *ends[pending_chain(k, o)];
     }
     const std::uint32_t chain = fetch_of(*camera, o).camera;
     if (chain != DataflowCameraRun::kMerged) {

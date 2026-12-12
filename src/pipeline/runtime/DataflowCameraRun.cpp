@@ -17,7 +17,6 @@
 #include <exception>
 #include <numeric>
 #include <optional>
-#include <semaphore>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -184,6 +183,54 @@ DataflowStreamDescription dataflow_stream_description(const media::RtspSession::
           .chroma_format = d.chroma_format};
 }
 
+namespace {
+
+// Component `c` planned and started from its cameras' sessions (by camera; none: the camera is
+// late, `late[k]` without its planned description, which this makes from the answered cameras':
+// dataflow_late_description). At the build, and on a pending component's opener for the round in
+// which a camera answered. Throws the not-carried error for a late camera of a codec no answered
+// camera has, and as plan_camera_component throws.
+std::unique_ptr<DataflowCameraRun>
+plan_answered_component(const DataflowRunConfig& config, std::size_t c,
+                        std::vector<std::optional<media::RtspSession>> sessions,
+                        std::vector<std::optional<DataflowLateCamera>> late) {
+  const std::vector<DataflowCameraConfig>& chains = config.cameras[c]->chains;
+  std::vector<media::StreamDescription> heard; // the cameras that answered, in order
+  for (const std::optional<media::RtspSession>& session : sessions) {
+    if (session) {
+      heard.push_back(session->description());
+    }
+  }
+  std::vector<DataflowStreamDescription> descriptions;
+  for (std::size_t k = 0; k < chains.size(); ++k) {
+    if (sessions[k]) {
+      descriptions.push_back(dataflow_stream_description(sessions[k]->description()));
+      continue;
+    }
+    const DataflowCameraConfig& camera = chains[k];
+    std::optional<media::StreamDescription> planned = dataflow_late_description(camera, heard);
+    if (!planned) {
+      // No level to plan its decoder from (a guessed top level would hold the decoder's largest
+      // pool).
+      const char* const codec = camera.codec == DataflowCameraConfig::Codec::H265   ? "H.265"
+                                : camera.codec == DataflowCameraConfig::Codec::Jpeg ? "Motion JPEG"
+                                                                                    : "H.264";
+      pipeline_internal::throw_dataflow_not_carried(
+          config.where, {error_codes::kOptionOutOfRange,
+                         "the merge of " + std::to_string(chains.size()) + " cameras",
+                         "the camera of decoder '" + camera.stream_name +
+                             "' did not answer at the build, and no camera of the merge that "
+                             "answered is of its codec (" +
+                             codec + "), which its decoder is planned from"});
+    }
+    descriptions.push_back(dataflow_stream_description(*planned));
+    late[k]->planned = std::move(*planned);
+  }
+  return plan_camera_component(config, c, descriptions, std::move(sessions), std::move(late));
+}
+
+} // namespace
+
 std::vector<DataflowCameraComponent> start_dataflow_cameras(
     const DataflowRunConfig& config, std::span<const std::uint32_t> streams,
     std::vector<std::function<void(const media::RtspSource::Event&)>> on_events) {
@@ -204,7 +251,7 @@ std::vector<DataflowCameraComponent> start_dataflow_cameras(
   std::vector<std::optional<media::RtspSession>> sessions(n);
   std::vector<std::optional<df::Error>> errors(n);
   std::vector<std::exception_ptr> thrown(n);
-  const auto open = [&](std::size_t k) {
+  dataflow_open_cameras(n, [&](std::size_t k) {
     try {
       const DataflowCameraConfig& camera = *cameras[k].config;
       const DataflowCameraAttemptBounds bounds = dataflow_camera_attempt_bounds(camera, start);
@@ -218,30 +265,13 @@ std::vector<DataflowCameraComponent> start_dataflow_cameras(
     } catch (...) {
       thrown[k] = std::current_exception();
     }
-  };
-  if (n == 1U) {
-    open(0);
-  } else {
-    std::counting_semaphore<kDataflowCameraOpensAtOnce> slots(kDataflowCameraOpensAtOnce);
-    std::vector<std::jthread> opening; // joined when this block ends, on every path
-    opening.reserve(n);
-    for (std::size_t k = 0; k < n; ++k) {
-      const auto bounded = [&, k] {
-        slots.acquire();
-        open(k);
-        slots.release();
-      };
-      try {
-        opening.emplace_back(bounded);
-      } catch (const std::system_error&) {
-        bounded(); // no thread to be had: this camera on this thread
-      }
-    }
-  }
-  // A lone camera (its component's only input) that did not answer is pending (PLAN-K4); a camera
-  // of a merge (with other cameras or a pushed Input) that did not answer is late when another
-  // camera of the merge answered (DECISIONS.md 130), else it fails the build, its whole component
-  // with it; any other failure fails the build as today, the first in the graph's order.
+  });
+  // A camera of a merge (with other cameras or a pushed Input) that did not answer is late when
+  // another camera of the merge answered (DECISIONS.md 130). When none of its component answered,
+  // a lone camera (its component's only input, PLAN-K4) or a merge of cameras without a pushed
+  // Input (whose frame no answer states then) is pending as a whole; else it fails the build, its
+  // whole component with it. Any other failure fails the build as today, the first in the graph's
+  // order.
   std::vector<bool> answered(config.cameras.size(), false);
   for (std::size_t k = 0; k < n; ++k) {
     if (sessions[k]) {
@@ -260,14 +290,14 @@ std::vector<DataflowCameraComponent> start_dataflow_cameras(
     }
     const std::size_t c = cameras[k].component;
     const DataflowCameraComponentConfig& component = *config.cameras[c];
-    const bool lone = component.chains.size() == 1U && !component.merge;
+    const bool cameras_only = !component.merge || component.merge->pushed_inputs.empty();
     if (dataflow_camera_build_next(*cameras[k].config, *errors[k]) == media::Next::Retry) {
-      if (lone) {
-        pending[k] = true;
-        continue;
-      }
       if (answered[c]) {
         late[k] = true;
+        continue;
+      }
+      if (cameras_only) {
+        pending[k] = true;
         continue;
       }
     }
@@ -275,81 +305,56 @@ std::vector<DataflowCameraComponent> start_dataflow_cameras(
     throw_dataflow_camera_error(*cameras[k].config, *errors[k]);
   }
   std::vector<DataflowCameraComponent> components(config.cameras.size());
-  std::size_t at = 0;
-  for (std::size_t c = 0; c < config.cameras.size(); ++c) {
+  for (std::size_t c = 0, at = 0; c < config.cameras.size(); ++c) {
     const std::size_t chains = config.cameras[c]->chains.size();
-    if (pending[at]) {
-      at += chains; // a lone camera: its opener plans it when it answers
-      continue;
-    }
-    std::vector<media::StreamDescription> heard; // the cameras that answered, in order
-    for (std::size_t k = at; k < at + chains; ++k) {
-      if (sessions[k]) {
-        heard.push_back(sessions[k]->description());
-      }
-    }
-    std::vector<DataflowStreamDescription> descriptions;
-    std::vector<std::optional<media::RtspSession>> own;
-    std::vector<std::optional<DataflowLateCamera>> lates;
-    for (std::size_t k = at; k < at + chains; ++k) {
-      if (!late[k]) {
-        descriptions.push_back(dataflow_stream_description(sessions[k]->description()));
+    if (!pending[at]) { // pending: every camera of it; its opener plans it when one answers
+      std::vector<std::optional<media::RtspSession>> own;
+      std::vector<std::optional<DataflowLateCamera>> lates;
+      for (std::size_t k = at; k < at + chains; ++k) {
         own.push_back(std::move(sessions[k]));
         lates.emplace_back();
-        continue;
+        if (late[k]) {
+          lates.back() = DataflowLateCamera{
+              .why = *errors[k], .stream = streams[k], .on_event = std::move(on_events[k])};
+        }
       }
-      const DataflowCameraConfig& camera = *cameras[k].config;
-      std::optional<media::StreamDescription> planned = dataflow_late_description(camera, heard);
-      if (!planned) {
-        // No level to plan its decoder from (a guessed top level would hold the decoder's largest
-        // pool).
-        const char* const codec = camera.codec == DataflowCameraConfig::Codec::H265 ? "H.265"
-                                  : camera.codec == DataflowCameraConfig::Codec::Jpeg
-                                      ? "Motion JPEG"
-                                      : "H.264";
-        pipeline_internal::throw_dataflow_not_carried(
-            config.where,
-            {error_codes::kOptionOutOfRange, "the merge of " + std::to_string(chains) + " cameras",
-             "the camera of decoder '" + camera.stream_name +
-                 "' did not answer at the build, and no camera of the merge that "
-                 "answered is of its codec (" +
-                 codec + "), which its decoder is planned from"});
-      }
-      descriptions.push_back(dataflow_stream_description(*planned));
-      own.emplace_back();
-      lates.push_back(
-          DataflowLateCamera{std::move(*planned), *errors[k], streams[k], std::move(on_events[k])});
+      components[c].run = plan_answered_component(config, c, std::move(own), std::move(lates));
     }
     at += chains;
-    components[c].run =
-        plan_camera_component(config, c, descriptions, std::move(own), std::move(lates));
   }
-  // The pending cameras' openers start once every answered component is planned: a build that
+  // The pending components' openers start once every answered component is planned: a build that
   // throws above leaves no opener behind.
-  for (std::size_t k = 0; k < n; ++k) {
-    if (!pending[k]) {
-      continue;
+  for (std::size_t c = 0, at = 0; c < config.cameras.size(); ++c) {
+    const std::size_t chains = config.cameras[c]->chains.size();
+    if (pending[at]) {
+      std::vector<DataflowPendingCamera::Camera> waiting;
+      for (std::size_t k = at; k < at + chains; ++k) {
+        waiting.push_back({.config = cameras[k].config,
+                           .stream = streams[k],
+                           .on_event = std::move(on_events[k]),
+                           .last = *errors[k]});
+      }
+      try {
+        components[c].pending = std::make_unique<DataflowPendingCamera>(
+            std::move(waiting),
+            [&config, c](std::vector<std::optional<media::RtspSession>> answered_sessions,
+                         std::vector<std::optional<DataflowLateCamera>> late_cameras)
+                -> std::shared_ptr<DataflowCameraRun> {
+              return plan_answered_component(config, c, std::move(answered_sessions),
+                                             std::move(late_cameras));
+            },
+            start);
+      } catch (const std::system_error& e) {
+        // No eventfd or thread: the build fails as for any resource the system refuses (the error
+        // map's ResourceExhausted). The pending cameras before it have sent their Reconnecting (or
+        // Disconnected); `components` closes them as this leaves.
+        pipeline_internal::error_util::throw_session_error(
+            error_codes::kMemoryAllocationFailed,
+            config.where + ": the system refused a pending camera its thread or eventfd (" +
+                e.what() + ").");
+      }
     }
-    const std::size_t c = cameras[k].component;
-    try {
-      components[c].pending = std::make_unique<DataflowPendingCamera>(
-          *cameras[k].config, streams[k], std::move(on_events[k]),
-          [&config, c](media::RtspSession session) -> std::shared_ptr<DataflowCameraRun> {
-            const DataflowStreamDescription d = dataflow_stream_description(session.description());
-            std::vector<std::optional<media::RtspSession>> own;
-            own.push_back(std::move(session));
-            return plan_camera_component(config, c, std::span(&d, 1), std::move(own));
-          },
-          *errors[k], start);
-    } catch (const std::system_error& e) {
-      // No eventfd or thread: the build fails as for any resource the system refuses (the error
-      // map's ResourceExhausted). The pending cameras before it have sent their Reconnecting (or
-      // Disconnected); `components` closes them as this leaves.
-      pipeline_internal::error_util::throw_session_error(
-          error_codes::kMemoryAllocationFailed,
-          config.where + ": the system refused a pending camera its thread or eventfd (" +
-              e.what() + ").");
-    }
+    at += chains;
   }
   return components;
 }

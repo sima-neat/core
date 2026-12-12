@@ -305,12 +305,18 @@ simaai::dataflow::Result<simaai::dataflow::media::RtspSession> try_open_dataflow
 // (DECISIONS.md 130): its source starts without a session (RtspSource's late constructor) and the
 // runtime tries it as a lost camera. `planned` is what its source and decoder are planned from
 // (dataflow_late_description), `why` its build attempt's error, `stream` and `on_event` its
-// source's as for a camera that answered.
+// source's as for a camera that answered. A camera of a pending merge (DataflowPendingCamera) that
+// did not answer in the round that started it: `why` its last attempt's error, `attempts` the
+// attempts it has left (negative: unlimited; none: its options'), and `reported` when the pending
+// merge already sent the event the source sends at its start (Reconnecting, or Disconnected
+// without an attempt left), which its source's first event then is and is not sent again.
 struct DataflowLateCamera {
   simaai::dataflow::media::StreamDescription planned;
   simaai::dataflow::Error why;
   std::uint32_t stream = 0;
   std::function<void(const simaai::dataflow::media::RtspSource::Event&)> on_event;
+  std::optional<std::int32_t> attempts;
+  bool reported = false;
 };
 
 // A late camera's planned description from the descriptions of its merge's cameras that answered,
@@ -344,45 +350,73 @@ DataflowCameraAttemptBounds
 dataflow_camera_attempt_bounds(const DataflowCameraConfig& camera,
                                std::chrono::steady_clock::time_point at);
 
-// A camera that did not answer at Graph::build (PLAN-K4; DECISIONS.md 96, 100): its first attempt
+// Calls open(k) for every k below n, at once: on threads (at most kDataflowCameraOpensAtOnce at a
+// time; a thread the system refuses: that k on the calling thread), one alone on the calling
+// thread; every thread joined before it returns. `open` does not throw. The build's first attempts
+// (start_dataflow_cameras) and a pending merge's rounds (DataflowPendingCamera).
+inline constexpr std::size_t kDataflowCameraOpensAtOnce = 8;
+void dataflow_open_cameras(std::size_t n, const std::function<void(std::size_t)>& open);
+
+// The cameras of a component of which none answered at Graph::build (PLAN-K4; DECISIONS.md 96,
+// 100, 130): a lone camera, or every camera of a merge without a pushed Input, each first attempt
 // failed with a fault the runtime retries (dataflow_camera_build_next: Retry). The build returns.
-// With reconnect off (or reconnect_attempts 0) it is Exhausted at once, with no thread. Otherwise
-// one opener thread tries the camera a reconnect interval after the START of the attempt before
-// (the build's first one included), at once when that attempt took longer, as GStreamer's
-// RtspReconnect times its restarts (each attempt bounded by kDataflowCameraOpenBudget alone),
-// sleeping on an eventfd between attempts, and when the camera answers plans its component
-// (`plan`, on the opener's thread) and publishes it:
+// A camera with reconnect off (or reconnect_attempts 0) is lost at once (Disconnected), never
+// tried again; when no camera is left the component is Exhausted at once, with no thread.
+// Otherwise one opener thread tries each camera a reconnect interval (its own) after the START of
+// its attempt before (the build's first one included), at once when that attempt took longer, as
+// GStreamer's RtspReconnect times its restarts, sleeping on an eventfd between rounds. A round
+// opens every camera then due in parallel (dataflow_open_cameras): a lone camera's attempt bounded
+// by kDataflowCameraOpenBudget alone, a merge's camera by the build's bounds
+// (dataflow_camera_attempt_bounds: an answer within kDataflowCameraAnswerBy), so that a silent
+// camera holds the others of its round 2 s at most. When a camera answers, its component is
+// planned (`plan`, on the opener's thread: the round's sessions, every other camera late) and
+// published:
 //
-//   Pending --attempt fails, Retry--> Pending (the attempts left counted down)
-//      |  attempts out (or none allowed) --> Exhausted: Disconnected with the last fault, then the
-//      |                                     Outputs' end answer (dataflow_camera_end: Closed,
-//      |                                     io.rtsp_connection_failed), as GStreamer's
+//   Pending --round fails, Retry--> Pending (each camera's attempts left counted down; a camera
+//      |                            whose attempts are out: its Disconnected)
+//      |  every camera's attempts out (or none allowed) --> Exhausted: the Disconnected with each
+//      |              camera's last fault, then the Outputs' end answer (dataflow_camera_end:
+//      |              Closed, io.rtsp_connection_failed), as GStreamer's
 //      |  another fault (FailRun) --> Failed: the error Graph::build gives it today
-//      |  opened --> Planning --plan throws--> Failed: the NeatError plan threw, as a PullError
-//      |                 | published --> Running (Recovered sent at once; GStreamer sends it at the
-//      |                                 first media buffer)
-//   close(): Pending or Planning --> Closed (an attempt in progress is woken through the eventfd
-//            and ends at once, except while it resolves the camera's host name: the runtime's
-//            lookup cannot be woken, and close() waits for the resolver; a plan in progress
-//            finishes, its component kept for the owner to stop: run()); the other states stay
+//      |  one opened --> Planning --plan throws--> Failed: the NeatError plan threw, as a PullError
+//      |                    | published --> Running (Recovered sent at once for each camera that
+//      |                                    answered; GStreamer sends it at the first media buffer)
+//   close(): Pending or Planning --> Closed (the attempts in progress are woken through the eventfd
+//            and end at once, except while one resolves a camera's host name: the runtime's lookup
+//            cannot be woken, and close() waits for the resolver; a plan in progress finishes, its
+//            component kept for the owner to stop: run()); the other states stay
 //
-// Events go through `on_event` (dataflow_camera_on_event): Reconnecting when the camera goes
-// pending (start), once; Disconnected at Exhausted; Recovered at Running. Pulls on the camera's
-// Outputs wait() on its state; no thread polls.
+// Events go through each camera's `on_event` (dataflow_camera_on_event): Reconnecting when it goes
+// pending (start), once; Disconnected when its attempts are out; Recovered at Running. A late
+// camera's source does not send its start's event again (DataflowLateCamera::reported). Pulls on
+// the component's Outputs wait() on its state; no thread polls.
 class DataflowPendingCamera {
 public:
   enum class State : std::uint8_t { Pending, Planning, Running, Exhausted, Failed, Closed };
+  /// The round's sessions and the other cameras late (DataflowLateCamera without `planned`), by
+  /// camera.
   using Plan = std::function<std::shared_ptr<DataflowCameraRun>(
-      simaai::dataflow::media::RtspSession session)>;
+      std::vector<std::optional<simaai::dataflow::media::RtspSession>> sessions,
+      std::vector<std::optional<DataflowLateCamera>> late)>;
   using OnEvent = std::function<void(const simaai::dataflow::media::RtspSource::Event&)>;
+  /// A camera of the component: its options (which outlive it), stream and handler, and its
+  /// build attempt's error; the rest is the opener's.
+  struct Camera {
+    const DataflowCameraConfig* config = nullptr;
+    std::uint32_t stream = 0;
+    OnEvent on_event;
+    simaai::dataflow::Error last{}; ///< the last attempt's error
+    std::int32_t attempts_left = 0; ///< negative: unlimited (the opener's thread only)
+    std::chrono::steady_clock::time_point next_at{}; ///< its next attempt (the opener's only)
+    bool lost = false;                               ///< its Disconnected sent
+  };
 
-  // The pending camera `camera` (which outlives it), whose first attempt began at `first_at` and
-  // failed with `first`. Sends Reconnecting, or with no attempt allowed (reconnect off, or
-  // reconnect_attempts 0) Disconnected and Exhausted at once, with no thread. Throws
-  // std::system_error when no eventfd or thread can be had (start_dataflow_cameras throws it as
-  // the build's resource.memory_allocation_failed).
-  DataflowPendingCamera(const DataflowCameraConfig& camera, std::uint32_t stream, OnEvent on_event,
-                        Plan plan, const simaai::dataflow::Error& first,
+  // The pending `cameras` (one, or a merge's in order), whose first attempts began at `first_at`.
+  // Sends Disconnected for each camera with no attempt allowed (reconnect off, or
+  // reconnect_attempts 0), then Exhausted at once with no thread when none is left, else
+  // Reconnecting for each other camera. Throws std::system_error when no eventfd or thread can be
+  // had (start_dataflow_cameras throws it as the build's resource.memory_allocation_failed).
+  DataflowPendingCamera(std::vector<Camera> cameras, Plan plan,
                         std::chrono::steady_clock::time_point first_at);
   ~DataflowPendingCamera(); // close()
   DataflowPendingCamera(const DataflowPendingCamera&) = delete;
@@ -410,18 +444,15 @@ private:
   void opener() noexcept;
   // False when woken (close()); throws std::system_error when it cannot wait.
   bool sleep_until(std::chrono::steady_clock::time_point at) const;
-  void exhaust();
+  // Disconnected for each camera whose attempts are out; Exhausted when every camera's are. False
+  // when it is not Pending any more (Exhausted, or close() began).
+  bool exhaust();
   void fail(PullError failure);
-  void fail_with(const simaai::dataflow::Error& error);
+  void fail_with(const DataflowCameraConfig& camera, const simaai::dataflow::Error& error);
 
-  const DataflowCameraConfig& camera_;
-  const std::uint32_t stream_;
-  const OnEvent on_event_;
+  std::vector<Camera> cameras_;
   const Plan plan_;
   int wake_ = -1;
-  std::int32_t attempts_left_ = -1; ///< negative: unlimited (the opener's thread only)
-  std::chrono::steady_clock::time_point next_at_; ///< the next attempt (the opener's thread only)
-  simaai::dataflow::Error last_{}; ///< the last attempt's error (the opener's thread only)
   mutable std::mutex mu_;
   std::condition_variable cv_;
   State state_ = State::Pending; ///< Closed: close() began (request_close)

@@ -94,30 +94,29 @@ struct DataflowCameraRun {
 // Output's drop decides it: they keep their own links.
 pipeline_internal::df::Overflow dataflow_camera_frames_overflow(const DataflowCameraConfig& camera);
 
-// A component of the camera graph after the build: its started Run, or its pending camera (a lone
-// camera that did not answer at the build, DataflowPendingCamera), whose Run is planned when the
-// camera answers.
+// A component of the camera graph after the build: its started Run, or its pending cameras (a
+// lone camera, or a merge without a pushed Input, of which no camera answered at the build,
+// DataflowPendingCamera), whose Run is planned when a camera answers.
 struct DataflowCameraComponent {
   std::shared_ptr<DataflowCameraRun> run;
   std::unique_ptr<DataflowPendingCamera> pending;
 };
 
-// Every component of the camera graph started: every camera's first attempt at once (at most
-// kDataflowCameraOpensAtOnce at a time, each bounded by dataflow_camera_attempt_bounds from one
-// start), then each component whose cameras answered planned and started in order
-// (plan_camera_component). Every opening thread is joined before this returns, whatever it
-// returns. A lone camera (its component's only one) whose attempt failed with a fault the build
-// retries (dataflow_camera_build_next: Retry) becomes pending; a camera of a merge whose attempt
-// failed so is late when another camera of the merge answered (DataflowLateCamera, DECISIONS.md
-// 130: its component planned with it, a late camera of a codec no answered camera has not carried);
-// any other failed attempt fails the build: every session already opened is closed (TEARDOWN) and
-// the error of the first such camera, in the graph's order, is thrown as
-// throw_dataflow_camera_error throws it. Throws as plan_camera_component throws for a component
-// whose cameras answered. `streams` are the cameras' stream ids (a merged camera's is its link's
-// stream id, a lone camera's its decoder's name), `on_events` their sources' handlers
-// (dataflow_camera_on_event), one per camera in the components' order. One camera opens on the
-// calling thread.
-inline constexpr std::size_t kDataflowCameraOpensAtOnce = 8;
+// Every component of the camera graph started: every camera's first attempt at once
+// (dataflow_open_cameras, each bounded by dataflow_camera_attempt_bounds from one start), then
+// each component whose cameras answered planned and started in order (plan_camera_component).
+// Every opening thread is joined before this returns, whatever it returns. A camera whose attempt
+// failed with a fault the build retries (dataflow_camera_build_next: Retry) is late when another
+// camera of its merge answered (DataflowLateCamera, DECISIONS.md 130: its component planned with
+// it, a late camera of a codec no answered camera has not carried); when none of its component
+// answered and the component is a lone camera or a merge without a pushed Input, the component's
+// cameras are pending (DataflowPendingCamera). Any other failed attempt fails the build: every
+// session already opened is closed (TEARDOWN) and the error of the first such camera, in the
+// graph's order, is thrown as throw_dataflow_camera_error throws it. Throws as
+// plan_camera_component throws for a component whose cameras answered. `streams` are the cameras'
+// stream ids (a merged camera's is its link's stream id, a lone camera's its decoder's name),
+// `on_events` their sources' handlers (dataflow_camera_on_event), one per camera in the
+// components' order.
 std::vector<DataflowCameraComponent> start_dataflow_cameras(
     const DataflowRunConfig& config, std::span<const std::uint32_t> streams,
     std::vector<std::function<void(const pipeline_internal::df::media::RtspSource::Event&)>>
