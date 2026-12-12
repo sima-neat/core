@@ -371,7 +371,7 @@ case simaai::neat::PullStatus::Error:
 - 「我該如何將工作固定到 CUDA 串流／OpenCL 佇列中？」——您不需要這樣做；透過非同步方式將生產者和消費者分開。 `push`/`pull` 並調整 `RunOptions` 相反。
 - **「為什麼吞吐量低於標示的 TOPS？」**——通常是由於主機負載、佇列資源不足、輸出反壓或捨棄策略所導致，而非加速器本身的問題。請參閱 [執行圖。](/develop-apps/development-workflow/pipeline)。
 
-## 當您遇到問題時：診斷。
+## 當您遇到問題時：診斷。 {#when-youre-stuck-diagnostics}
 
 在猜測之前，請先查看以下內容。
 
@@ -424,11 +424,11 @@ export SIMA_GST_DOT_DIR=/tmp     # writes .dot graphs on build/failure; default:
 
 ## 錯誤碼
 
-`NeatError`（以及 `GraphReport::error_code`/ `PullError::code`）會回報一個 `domain.reason` 錯誤碼。框架明確定義了這些錯誤碼——啟用該錯誤碼，然後閱讀訊息以獲取詳細資訊。
+`NeatError`（以及 `GraphReport::error_code`/ `PullError::code`）會回報一個 `domain.reason` 錯誤碼。下表列出常見的錯誤碼——依錯誤碼分支處理，並閱讀訊息以取得詳細資訊。
 
 | 程式碼 | 觸發條件 |
 |---|---|
-| 無法開啟檔案或裝置路徑 `io.open` | — 檔案遺失、權限不足，或缺少核心裝置（例如 `/dev/rpmsg*`）。|
+| `io.open` | Neat 無法開啟檔案、裝置或遠端資源——例如缺少核心裝置（例如 `/dev/rpmsg*`）。部分檔案遺失與權限失敗會改為回報 `io.file_not_found` 或 `io.permission_denied`。|
 | `io.parse` | JSON/設定檔解析錯誤——通常是 MPK 合約或各階段設定檔出現問題。|
 | `misconfig.pipeline_shape` | 管線的幾何形狀或最終名稱的完整性有誤——例如，匯流點數量不正確、存在迴圈、缺少終端 `Output`，或元素名稱重複。|
 | `misconfig.caps` | 在開始串流之前，一個大寫字母覆寫或相鄰節點合約未能通過框架驗證。|

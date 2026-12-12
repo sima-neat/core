@@ -145,7 +145,7 @@ graph.add_output_tensor(output)
 
 エンコードされたメディアまたはグラフ境界のネゴシエーションをデバッグする際には、`payload_tag`、`payload_type`、`media_type`、および `caps_string` を組み合わせて使用します。
 
-## 前処理メタデータと ROI ブレッドクラム
+## 前処理メタデータと ROI ブレッドクラム {#preprocess-metadata-and-roi-breadcrumbs}
 
 検出、デコード、レンダリング、および ROI ワークフローでは、モデル空間の座標をソースフレームの座標にマッピングするために、前処理メタデータが必要です。
 
