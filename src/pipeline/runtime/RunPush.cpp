@@ -285,8 +285,10 @@ Sample stamp_public_graph_ingress_sample(runtime::RunCore& core, const Sample& i
 }
 
 bool push_graph_samples_to_endpoint(runtime::RunCore& core, const runtime::Endpoint& endpoint,
-                                    std::string_view endpoint_name, const Sample& msgs,
-                                    bool block) {
+                                    std::string_view endpoint_name, const Sample& msgs, bool block,
+                                    const char* where = nullptr) {
+  if (!where)
+    where = block ? "Run::push" : "Run::try_push";
   const auto* segment = graph_input_segment_for_endpoint(core, endpoint);
   if (segment && segment->public_input_contract) {
     for (const auto& msg : msgs)
@@ -303,6 +305,10 @@ bool push_graph_samples_to_endpoint(runtime::RunCore& core, const runtime::Endpo
     }
   } public_push_guard{core};
 
+  const auto& graph = *core.graph_execution_;
+  const auto it = graph.node_to_pipeline.find(endpoint.node);
+  const auto* pipe =
+      it != graph.node_to_pipeline.end() ? graph.pipelines[it->second].get() : nullptr;
   // Reject invalid items before queuing any part of the batch.
   for (const auto& msg : msgs) {
     if (segment) {
@@ -312,17 +318,22 @@ bool push_graph_samples_to_endpoint(runtime::RunCore& core, const runtime::Endpo
       static const InputOptions inferred;
       validate_public_input(
           msg, routed ? inferred : runtime::pipeline_segment_declared_ingress(*segment),
-          routed ? InputStreamOptions{} : segment->stream_options, "Run::push");
+          routed ? InputStreamOptions{} : segment->stream_options, where);
       // The segment worker re-checks against the seed-completed ingress. Refuse
       // here what it would refuse there, so the caller gets the error and the Run
       // keeps running.
       if (!routed) {
         const auto ingress = runtime::pipeline_segment_ingress_input(*segment);
         validate_public_input(msg, ingress ? ingress->options : inferred, segment->stream_options,
-                              "Run::push");
+                              where);
+        if (pipe && pipe->transport.built.load(std::memory_order_acquire) &&
+            pipe->built_tensor_input)
+          validate_built_tensor_input(msg, *pipe->built_tensor_input,
+                                      segment->stream_options.model_input_shape, where,
+                                      endpoint_name, pipe->stream_opt.copy_input);
       }
     }
-    enforce_public_sample_push_transferable(msg, "Run::push");
+    enforce_public_sample_push_transferable(msg, where);
   }
 
   for (const auto& msg : msgs) {
@@ -462,7 +473,8 @@ bool push_mat_to_core(runtime::RunCore& core, const cv::Mat& input, bool block) 
   if (core.pipeline.public_input_contract)
     pipeline_internal::validate_ordered_public_input(*core.pipeline.public_input_contract,
                                                      Sample{});
-  validate_public_input(input, declared_linear_input(core), core.pipeline.stream_opt, "Run::push");
+  validate_public_input(input, declared_linear_input(core), core.pipeline.stream_opt,
+                        block ? "Run::push" : "Run::try_push");
   auto* st = &core;
   {
     std::unique_lock<std::mutex> lock(st->pipeline.in_mu);
@@ -484,9 +496,25 @@ bool push_mat_to_core(runtime::RunCore& core, const cv::Mat& input, bool block) 
   return true;
 }
 
-bool push_message_to_core(runtime::RunCore& core, const Sample& msg, bool block) {
+void validate_linear_sample(const runtime::RunCore& core, const Sample& msg, const char* where) {
+  const auto& stream = core.pipeline.stream_opt;
+  validate_public_input(msg, declared_linear_input(core), stream, where);
+  if (core.pipeline.built_tensor_input) {
+    // Linear queues clone TensorSet leaves. Graph handoff canonicalizes single Tensors first.
+    const bool copy =
+        core.opt.advanced.copy_input && !stream.require_device_visible_input &&
+        pipeline_internal::representative_tensor_field(msg).kind == SampleKind::TensorSet;
+    validate_built_tensor_input(msg, *core.pipeline.built_tensor_input, stream.model_input_shape,
+                                where, {}, copy);
+  }
+}
+
+bool push_message_to_core(runtime::RunCore& core, const Sample& msg, bool block,
+                          const char* where = nullptr, bool checked = false) {
+  if (!where)
+    where = block ? "Run::push" : "Run::try_push";
   if (core.graph_execution_) {
-    return core.push_samples(Sample{msg}, block);
+    return core.push_samples(Sample{msg}, block, where);
   }
   if (!core.pipeline.supports_push) {
     throw std::runtime_error(decorate_with_error_code(
@@ -500,9 +528,9 @@ bool push_message_to_core(runtime::RunCore& core, const Sample& msg, bool block)
   if (core.pipeline.input_route_processor) {
     InputStreamOptions handoff;
     handoff.max_input_bytes = core.pipeline.stream_opt.max_input_bytes;
-    validate_public_input(msg, InputOptions{}, handoff, "Run::push");
-  } else {
-    validate_public_input(msg, declared_linear_input(core), core.pipeline.stream_opt, "Run::push");
+    validate_public_input(msg, InputOptions{}, handoff, where);
+  } else if (!checked) {
+    validate_linear_sample(core, msg, where);
   }
   const bool timing = run_push_timing_enabled();
   const auto t0 =
@@ -527,7 +555,7 @@ bool push_message_to_core(runtime::RunCore& core, const Sample& msg, bool block)
     Sample copy = msg;
     const bool force_copy = st->opt.advanced.copy_input;
     if (force_copy && !st->pipeline.stream_opt.require_device_visible_input) {
-      run_internal::force_copy_sample_if_zero_copy(copy);
+      run_internal::force_copy_sample_if_zero_copy(copy, false);
     } else if (!input_prefers_device_storage(*st)) {
       const std::size_t qsize = st->pipeline.in_queue.size();
       run_internal::maybe_force_copy_for_backpressure(
@@ -576,7 +604,8 @@ bool push_sample_to_core(runtime::RunCore& core, const Sample& msg, bool block) 
 #if defined(SIMA_WITH_OPENCV)
     // Validate the original before a possible snapshot; the queue helper checks
     // the new handoff. PreserveSample delegates directly to that helper instead.
-    validate_public_input(msg, declared_linear_input(core), core.pipeline.stream_opt, "Run::push");
+    validate_public_input(msg, declared_linear_input(core), core.pipeline.stream_opt,
+                          block ? "Run::push" : "Run::try_push");
     if (auto snapshot = try_materialize_image_sample(msg); snapshot.has_value()) {
       return push_message_to_core(core, *snapshot, block);
     }
@@ -594,6 +623,16 @@ void run_internal::validate_original_images(const Run& run, const std::vector<cv
     throw std::runtime_error(std::string(where) + ": stream is closed");
   ::simaai::neat::validate_original_images(*retained, inputs,
                                            graph_default_input_segment(*retained), where);
+}
+
+static bool validate_built_tensor_batch(const runtime::RunCore* core, const Sample& msgs,
+                                        const char* where) {
+  // The single-pipeline loops queue each sample as it passes; refuse the batch before any of it.
+  if (!core || !core->pipeline.built_tensor_input || msgs.size() < 2U)
+    return false;
+  for (const auto& msg : msgs)
+    validate_linear_sample(*core, msg, where);
+  return true;
 }
 
 void Run::require_async_mode(const char* where) const {
@@ -708,34 +747,41 @@ bool Run::push_holder_impl(const std::shared_ptr<void>& holder, bool block) {
 }
 
 bool Run::push_message_impl(const Sample& msg, bool block) {
-  if (!core_) {
-    throw std::runtime_error(
-        decorate_with_error_code(error_codes::kRuntimePull, "Run::push: stream is closed"));
-  }
-  enforce_public_sample_push_transferable(msg, "Run::push");
-  return push_message_to_core(*core_, msg, block);
+  return push_message_impl(msg, block, block ? "Run::push" : "Run::try_push");
 }
+
 bool Run::push_sample_impl(const Sample& msg, bool block) {
+  return push_sample_impl(msg, block, block ? "Run::push" : "Run::try_push", false);
+}
+
+bool Run::push_message_impl(const Sample& msg, bool block, const char* where, bool checked) {
+  const auto core = core_;
+  if (!core) {
+    throw std::runtime_error(decorate_with_error_code(error_codes::kRuntimePull,
+                                                      std::string(where) + ": stream is closed"));
+  }
+  enforce_public_sample_push_transferable(msg, where);
+  return push_message_to_core(*core, msg, block, where, checked);
+}
+
+bool Run::push_sample_impl(const Sample& msg, bool block, const char* where, bool checked) {
   if (core_ && core_->pipeline.public_input_contract && !core_->pipeline.input_route_processor)
     pipeline_internal::validate_ordered_public_input(*core_->pipeline.public_input_contract, msg);
   if (core_ && core_->graph_execution_)
-    return push_message_impl(msg, block);
-  enforce_public_sample_push_transferable(msg, "Run::push");
-  if (core_ && core_->push_sample_policy == runtime::PushSamplePolicy::PreserveSample) {
-    return push_message_impl(msg, block);
-  }
-  if (core_ && !input_prefers_device_storage(*core_) &&
+    return push_message_impl(msg, block, where);
+  enforce_public_sample_push_transferable(msg, where);
+  if (core_ && core_->push_sample_policy != runtime::PushSamplePolicy::PreserveSample &&
+      !input_prefers_device_storage(*core_) &&
       !input_options_expect_tensor_media(core_->pipeline.tensor_input_opt_for_cv)) {
 #if defined(SIMA_WITH_OPENCV)
     // A materialized image is a different handoff, not a duplicate admission.
-    validate_public_input(msg, declared_linear_input(*core_), core_->pipeline.stream_opt,
-                          "Run::push");
+    validate_public_input(msg, declared_linear_input(*core_), core_->pipeline.stream_opt, where);
     if (auto snapshot = try_materialize_image_sample(msg); snapshot.has_value()) {
-      return push_message_impl(*snapshot, block);
+      return push_message_impl(*snapshot, block, where);
     }
 #endif
   }
-  return push_message_impl(msg, block);
+  return push_message_impl(msg, block, where, checked);
 }
 
 bool Run::push(const std::vector<cv::Mat>& inputs) {
@@ -917,36 +963,41 @@ bool Run::try_push(std::string_view input_name, const std::vector<cv::Mat>& inpu
 
 bool Run::push(const TensorList& inputs) {
   require_async_mode("Run::push");
+  return push_tensors_impl(inputs, true, "Run::push");
+}
+
+bool Run::push_tensors_impl(const TensorList& inputs, bool block, const char* where) {
   if (inputs.empty()) {
-    throw std::runtime_error(
-        decorate_with_error_code(error_codes::kRuntimePull, "Run::push: empty tensor list"));
+    throw std::runtime_error(decorate_with_error_code(error_codes::kRuntimePull,
+                                                      std::string(where) + ": empty tensor list"));
   }
   if (core_ && core_->graph_execution_) {
     if (auto route = graph_default_input_route_processor(*core_)) {
-      return core_->push_samples(Sample{route->process_tensors(inputs, "Run::push")}, true);
+      return core_->push_samples(Sample{route->process_tensors(inputs, where)}, block, where);
     }
     const auto input_opt = graph_default_ingress_input(*core_);
     if (!input_options_expect_tensor_media(input_opt) && inputs.size() != 1U) {
       throw std::runtime_error(decorate_with_error_code(
           error_codes::kRuntimePull,
-          "Run::push: raw-image graph ingress supports exactly one tensor per inference item"));
+          std::string(where) +
+              ": raw-image graph ingress supports exactly one tensor per inference item"));
     }
     Sample sample =
         input_opt.has_value()
             ? pipeline_internal::sample_from_tensors_for_input(inputs, input_opt->options)
             : sample_from_tensors(inputs);
-    return core_->push_samples(Sample{std::move(sample)}, true);
+    return core_->push_samples(Sample{std::move(sample)}, block, where);
   }
   if (core_ && core_->pipeline.input_route_processor) {
-    return push_message_impl(
-        core_->pipeline.input_route_processor->process_tensors(inputs, "Run::push"), true);
+    return push_message_impl(core_->pipeline.input_route_processor->process_tensors(inputs, where),
+                             block, where);
   }
   if (core_ && core_->pipeline.tensor_input_opt_for_cv.has_value()) {
     return push_message_impl(pipeline_internal::sample_from_tensors_for_input(
                                  inputs, core_->pipeline.tensor_input_opt_for_cv->options),
-                             true);
+                             block, where);
   }
-  return push_message_impl(sample_from_tensors(inputs), true);
+  return push_message_impl(sample_from_tensors(inputs), block, where);
 }
 
 bool Run::push(std::string_view input_name, const TensorList& inputs) {
@@ -980,36 +1031,7 @@ bool Run::push(std::string_view input_name, const TensorList& inputs) {
 
 bool Run::try_push(const TensorList& inputs) {
   require_async_mode("Run::try_push");
-  if (inputs.empty()) {
-    throw std::runtime_error(
-        decorate_with_error_code(error_codes::kRuntimePull, "Run::try_push: empty tensor list"));
-  }
-  if (core_ && core_->graph_execution_) {
-    if (auto route = graph_default_input_route_processor(*core_)) {
-      return core_->push_samples(Sample{route->process_tensors(inputs, "Run::try_push")}, false);
-    }
-    const auto input_opt = graph_default_ingress_input(*core_);
-    if (!input_options_expect_tensor_media(input_opt) && inputs.size() != 1U) {
-      throw std::runtime_error(decorate_with_error_code(
-          error_codes::kRuntimePull,
-          "Run::try_push: raw-image graph ingress supports exactly one tensor per inference item"));
-    }
-    Sample sample =
-        input_opt.has_value()
-            ? pipeline_internal::sample_from_tensors_for_input(inputs, input_opt->options)
-            : sample_from_tensors(inputs);
-    return core_->push_samples(Sample{std::move(sample)}, false);
-  }
-  if (core_ && core_->pipeline.input_route_processor) {
-    return push_message_impl(
-        core_->pipeline.input_route_processor->process_tensors(inputs, "Run::try_push"), false);
-  }
-  if (core_ && core_->pipeline.tensor_input_opt_for_cv.has_value()) {
-    return push_message_impl(pipeline_internal::sample_from_tensors_for_input(
-                                 inputs, core_->pipeline.tensor_input_opt_for_cv->options),
-                             false);
-  }
-  return push_message_impl(sample_from_tensors(inputs), false);
+  return push_tensors_impl(inputs, false, "Run::try_push");
 }
 
 bool Run::try_push(std::string_view input_name, const TensorList& inputs) {
@@ -1059,6 +1081,10 @@ bool runtime::RunCore::push_pipeline_sample(const Sample& sample, bool block) {
 }
 
 bool runtime::RunCore::push_samples(const Sample& msgs, bool block) {
+  return push_samples(msgs, block, block ? "Run::push" : "Run::try_push");
+}
+
+bool runtime::RunCore::push_samples(const Sample& msgs, bool block, const char* where) {
   if (mode == RunMode::Sync) {
     throw std::runtime_error(decorate_with_error_code(
         error_codes::kRuntimePull,
@@ -1077,7 +1103,8 @@ bool runtime::RunCore::push_samples(const Sample& msgs, bool block) {
           "inputs: " +
               available_input_names(*this)));
     }
-    return push_graph_samples_to_endpoint(*this, *endpoint, default_input_name(*this), msgs, block);
+    return push_graph_samples_to_endpoint(*this, *endpoint, default_input_name(*this), msgs, block,
+                                          where);
   }
   if (pipeline.input_route_processor) {
     return push_message_to_core(
@@ -1108,22 +1135,27 @@ bool runtime::RunCore::push_named_samples(std::string_view input_name, const Sam
 
 bool Run::push(const Sample& msgs) {
   require_async_mode("Run::push");
+  return push_samples_impl(msgs, true, "Run::push");
+}
+
+bool Run::push_samples_impl(const Sample& msgs, bool block, const char* where) {
   if (msgs.empty()) {
-    throw std::runtime_error(
-        decorate_with_error_code(error_codes::kRuntimePull, "Run::push: empty sample list"));
+    throw std::runtime_error(decorate_with_error_code(error_codes::kRuntimePull,
+                                                      std::string(where) + ": empty sample list"));
   }
   if (core_ && core_->graph_execution_) {
     if (auto route = graph_default_input_route_processor(*core_)) {
-      return core_->push_samples(Sample{route->process_samples(msgs, "Run::push")}, true);
+      return core_->push_samples(Sample{route->process_samples(msgs, where)}, block, where);
     }
-    return core_->push_samples(msgs, true);
+    return core_->push_samples(msgs, block, where);
   }
   if (core_ && core_->pipeline.input_route_processor) {
-    return push_message_impl(
-        core_->pipeline.input_route_processor->process_samples(msgs, "Run::push"), true);
+    return push_message_impl(core_->pipeline.input_route_processor->process_samples(msgs, where),
+                             block, where);
   }
+  const bool checked = validate_built_tensor_batch(core_.get(), msgs, where);
   for (const auto& msg : msgs) {
-    if (!push_sample_impl(msg, true)) {
+    if (!push_sample_impl(msg, block, where, checked)) {
       return false;
     }
   }
@@ -1151,26 +1183,7 @@ bool Run::push(std::string_view input_name, const Sample& msgs) {
 
 bool Run::try_push(const Sample& msgs) {
   require_async_mode("Run::try_push");
-  if (msgs.empty()) {
-    throw std::runtime_error(
-        decorate_with_error_code(error_codes::kRuntimePull, "Run::try_push: empty sample list"));
-  }
-  if (core_ && core_->graph_execution_) {
-    if (auto route = graph_default_input_route_processor(*core_)) {
-      return core_->push_samples(Sample{route->process_samples(msgs, "Run::try_push")}, false);
-    }
-    return core_->push_samples(msgs, false);
-  }
-  if (core_ && core_->pipeline.input_route_processor) {
-    return push_message_impl(
-        core_->pipeline.input_route_processor->process_samples(msgs, "Run::try_push"), false);
-  }
-  for (const auto& msg : msgs) {
-    if (!push_sample_impl(msg, false)) {
-      return false;
-    }
-  }
-  return true;
+  return push_samples_impl(msgs, false, "Run::try_push");
 }
 
 bool Run::try_push(std::string_view input_name, const Sample& msgs) {

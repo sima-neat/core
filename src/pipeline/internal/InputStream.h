@@ -192,6 +192,9 @@ public:
   // options. Absence means no State; neither result certifies retirement.
   std::optional<pipeline_internal::InputStreamTeardownPolicy>
   effective_teardown_policy() const noexcept;
+  // Copy of the tensor spec the stream was created with, or null. Reads worker state without a
+  // lock: call it before the worker thread starts.
+  std::shared_ptr<const SampleSpec> tensor_input_spec() const;
   GstElement* pipeline_handle() const;
   // Owned reference (caller unrefs) taken under the teardown lock, or nullptr once stop() or
   // close() has released the pipeline. Use this from threads that can race stop().

@@ -238,6 +238,13 @@ InputStream::effective_teardown_policy() const noexcept {
   return state->opt.teardown_policy;
 }
 
+std::shared_ptr<const SampleSpec> InputStream::tensor_input_spec() const {
+  const auto state = std::atomic_load_explicit(&state_, std::memory_order_acquire);
+  if (!state || !state->current_tensor_spec)
+    return nullptr;
+  return std::make_shared<const SampleSpec>(*state->current_tensor_spec);
+}
+
 GstElement* InputStream::pipeline_handle() const {
   if (!state_)
     return nullptr;

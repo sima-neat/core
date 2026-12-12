@@ -327,7 +327,6 @@ BuiltBuffer build_buffer_with_fill(
 
 void apply_video_meta_or_throw(GstBuffer** buffer, const SampleSpec& spec, const char* where);
 void apply_tensor_size_or_throw(GstBuffer** buffer, const SampleSpec& spec, const char* where);
-bool tensor_spec_matches(const SampleSpec& a, const SampleSpec& b);
 void ensure_alloc_for_bytes(InputStream::State& st, size_t bytes, const char* where);
 
 bool apply_caps_or_throw(InputStream::State& st, const SampleSpec& caps_spec, const char* where);

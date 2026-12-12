@@ -4,6 +4,7 @@
 #include "pipeline/GraphOptions.h"
 #include "pipeline/internal/GstDiagnosticsUtil.h"
 #include "pipeline/internal/TensorMath.h"
+#include "pipeline/internal/SampleUtil.h"
 #include "pipeline/internal/TensorBufferEnvelope.h"
 #include "pipeline/internal/TensorTransfer.h"
 #include "pipeline/internal/InputPolicy.h"
@@ -1520,6 +1521,28 @@ void validate_declared_tensor_storage(const Tensor& input, const char* where) {
     }
   }
 }
+
+std::span<const int64_t> normalized_tensor_shape(const Tensor& input, bool drop_axes,
+                                                 const char* tag) {
+  std::span<const int64_t> normalized_shape = input.shape;
+  const bool allow_batch_one_shorthand = input.layout != TensorLayout::Unknown;
+  const size_t expected_rank = (input.layout == TensorLayout::HW) ? 2u : 3u;
+  const bool has_explicit_leading_batch_axis =
+      !drop_axes && input.axis_semantics.size() == normalized_shape.size() &&
+      !input.axis_semantics.empty() && input.axis_semantics.front() == TensorAxisSemantic::N;
+  if (allow_batch_one_shorthand && normalized_shape.size() == expected_rank + 1 &&
+      !has_explicit_leading_batch_axis) {
+    const int64_t batch = normalized_shape.front();
+    if (batch <= 0) {
+      throw std::invalid_argument(std::string(tag) + ": invalid leading batch dimension");
+    }
+    if (batch == 1) {
+      normalized_shape = normalized_shape.subspan(1);
+    }
+  }
+
+  return normalized_shape;
+}
 } // namespace
 
 InputGeometry describe_tensor_geometry_or_throw(const simaai::neat::Tensor& input,
@@ -1828,23 +1851,7 @@ InputGeometry describe_tensor_geometry_or_throw(const simaai::neat::Tensor& inpu
     if (!input.is_dense()) {
       throw std::invalid_argument(std::string(tag) + ": tensor input must be dense");
     }
-    std::span<const int64_t> normalized_shape = input.shape;
-    const bool allow_batch_one_shorthand = input.layout != TensorLayout::Unknown;
-    const size_t expected_rank = (input.layout == TensorLayout::HW) ? 2u : 3u;
-    const bool has_explicit_leading_batch_axis =
-        input.axis_semantics.size() == normalized_shape.size() && !input.axis_semantics.empty() &&
-        input.axis_semantics.front() == TensorAxisSemantic::N;
-    if (allow_batch_one_shorthand && normalized_shape.size() == expected_rank + 1 &&
-        !has_explicit_leading_batch_axis) {
-      const int64_t batch = normalized_shape.front();
-      if (batch <= 0) {
-        throw std::invalid_argument(std::string(tag) + ": invalid leading batch dimension");
-      }
-      if (batch == 1) {
-        normalized_shape = normalized_shape.subspan(1);
-      }
-    }
-
+    const auto normalized_shape = normalized_tensor_shape(input, false, tag);
     const TensorCompatDims compat = tensor_compat_dims_from_shape(normalized_shape, input.layout);
     if (input.layout == TensorLayout::HWC) {
       if (normalized_shape.size() != 3 && normalized_shape.size() != 4) {
@@ -2301,6 +2308,68 @@ void validate_public_input(const Sample& input, const InputOptions& opt,
         error_codes::kInputShape, std::string(where) + ": sample has no tensor metadata");
   };
   visit(visit, input);
+}
+
+void validate_built_tensor_input(const Sample& input, const SampleSpec& built,
+                                 std::span<const std::int64_t> model_input_shape, const char* where,
+                                 std::string_view input_name, bool copy_input) {
+  const auto& field = pipeline_internal::representative_tensor_field(input);
+  const Tensor* first = sample_has_tensor_list(field) ? &field.tensors.front()
+                        : field.tensor                ? &*field.tensor
+                                                      : nullptr;
+  // An explicit queue copy of a GstSample loses axis tags.
+  const bool drop_axes = copy_input && first && first->storage &&
+                         first->storage->kind == StorageKind::GstSample &&
+                         !first->axis_semantics.empty();
+  if (first && input.fields.empty() && input.payload_type == PayloadType::Tensor &&
+      built.tensor_envelope_transport && built.media_type == "application/vnd.simaai.tensor" &&
+      (input.media_type.empty() || input.media_type == built.media_type) &&
+      first->dtype == built.dtype && !first->semantic.image && !first->semantic.encoded &&
+      !first->semantic.tess && !first->semantic.byte_stream && !first->semantic.detection) {
+    const std::string_view format = input.payload_tag.empty() ? input.format : input.payload_tag;
+    auto shape = normalized_tensor_shape(*first, drop_axes, where);
+    if (shape.size() == 4 && shape.front() == 1 &&
+        std::ranges::equal(shape.subspan(1), model_input_shape))
+      shape = shape.subspan(1);
+    if ((format.empty() ? std::string_view(fmt_from_dtype(first->dtype)) : format) ==
+            built.format &&
+        std::ranges::equal(shape, built.shape))
+      return;
+  }
+
+  auto transport = pipeline_internal::canonicalize_tensor_transport_sample(input);
+  if (drop_axes) {
+    auto& copied = pipeline_internal::representative_tensor_field(transport);
+    if (sample_has_tensor_list(copied))
+      copied.tensors.front().axis_semantics.clear();
+  }
+  auto derived = derive_sample_spec_or_error(transport);
+  if (!derived || derived.value().kind != SampleMediaKind::Tensor)
+    return;
+  auto& received = derived.value();
+  project_model_input_spec(received, model_input_shape);
+  if (tensor_spec_matches(built, received) && built.caps_key == received.caps_key)
+    return;
+
+  const auto describe = [](const SampleSpec& spec) {
+    std::ostringstream oss;
+    oss << "dtype=" << fmt_from_dtype(spec.dtype) << " shape=[";
+    for (std::size_t i = 0; i < spec.shape.size(); ++i)
+      oss << (i ? "," : "") << spec.shape[i];
+    oss << "] media=" << spec.media_type << " format=" << spec.format
+        << " envelope=" << spec.tensor_envelope_transport;
+    return oss.str();
+  };
+  std::string context = where;
+  if (!input_name.empty())
+    context += " input '" + std::string(input_name) + "'";
+  if (first && first->shape != received.shape)
+    context += " (supplied shape=[" + tensor_shape_csv_local(first->shape) + "])";
+  pipeline_internal::error_util::throw_session_error(
+      error_codes::kInputShape,
+      context + ": tensor input does not match the input this Run was built with (expected " +
+          describe(built) + ", received " + describe(received) + ")",
+      {}, "Match the build input's dtype, shape and transport format, or rebuild the Run.");
 }
 
 namespace {
