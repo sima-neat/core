@@ -1370,9 +1370,21 @@ void cut_rows() {
             "cut, silent merged with an answered camera: build " + std::to_string(built) + " s");
     merged_waits("cut, silent merged with an answered camera", run);
     const std::vector<SourceEvent> events = events_of(run, 2, 25000);
+    std::string seen;
+    for (const SourceEvent& e : events) {
+      seen += " " + e.source + ":" + std::to_string(static_cast<int>(e.status));
+    }
+    // A SourceEvent carries no reason text: the merged Output's answer gives the fault's text.
+    Sample merged_sample;
+    PullError merged_err;
+    const PullStatus merged_status = run.pull("merged", 0, merged_sample, &merged_err);
+    seen += "; merged pull(0) " + std::to_string(static_cast<int>(merged_status)) + " " +
+            merged_err.code + " " + merged_err.message;
     require(statuses(events) == std::vector<SourceStatus>{SourceStatus::Disconnected},
             "cut, silent merged with an answered camera: one Disconnected, " +
-                std::to_string(events.size()) + " events");
+                std::to_string(events.size()) + " events (" + seen + " ) at " +
+                std::to_string(seconds_since(t0)) + " s, its source's attempts " +
+                std::to_string(silent.accepted()));
     merged_waits("cut, silent merged with an answered camera", run);
     std::cout << "[OK] cut, silent merged with an answered camera: build " << built
               << " s, its source's attempts " << silent.accepted() << "\n";
