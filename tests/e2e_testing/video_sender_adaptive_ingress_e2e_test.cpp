@@ -221,7 +221,8 @@ GstVideoFormat video_format(FormatTag format) {
   }
 }
 
-std::string raw_caps(FormatTag format, int width = -1, int height = -1) {
+std::string raw_caps(FormatTag format, int width = -1, int height = -1, int fps_n = kFps,
+                     int fps_d = 1) {
   if (width <= 0) {
     width = g_geometry.width;
   }
@@ -230,7 +231,7 @@ std::string raw_caps(FormatTag format, int width = -1, int height = -1) {
   }
   std::ostringstream caps;
   caps << "video/x-raw,format=(string)" << gst_format(format) << ",width=(int)" << width
-       << ",height=(int)" << height << ",framerate=(fraction)" << kFps << "/1";
+       << ",height=(int)" << height << ",framerate=(fraction)" << fps_n << "/" << fps_d;
   return caps.str();
 }
 
@@ -493,7 +494,8 @@ RawFrame convert_frame(const RawFrame& input, FormatTag output_format) {
   return tight_frame_from_sample(sample.get(), output_format, context);
 }
 
-Tensor tensor_from_frame(const RawFrame& frame, int row_padding, bool use_dmabuf = false) {
+Tensor tensor_from_frame(const RawFrame& frame, int row_padding, bool use_dmabuf = false,
+                         const std::string& frame_caps = {}) {
   const MappedPlaneLayout source_layout = tight_layout(frame.format, frame.width, frame.height);
   const MappedPlaneLayout destination_layout =
       tight_layout(frame.format, frame.width, frame.height, row_padding);
@@ -533,7 +535,9 @@ Tensor tensor_from_frame(const RawFrame& frame, int row_padding, bool use_dmabuf
   add_video_meta(buffer, frame.format, frame.width, frame.height, destination_layout,
                  "real-frame buffer");
 
-  GstCaps* caps = gst_caps_from_string(raw_caps(frame.format, frame.width, frame.height).c_str());
+  GstCaps* caps = gst_caps_from_string(
+      frame_caps.empty() ? raw_caps(frame.format, frame.width, frame.height).c_str()
+                         : frame_caps.c_str());
   require(caps != nullptr, "failed to create real-frame caps");
   GstSample* sample = gst_sample_new(buffer, caps, nullptr, nullptr);
   gst_caps_unref(caps);
@@ -1533,10 +1537,14 @@ std::vector<Sample> encode_contract(
       options.idr_interval = 1;
     }
   }
+  auto frame_caps =
+      raw_caps(FormatTag::NV12, frames.front().width, frames.front().height, fps_n, fps_d);
+  if (policy == EncoderInputPolicy::RequireDirect)
+    frame_caps += ",colorimetry=bt709,chroma-site=mpeg2";
   std::vector<Tensor> tensors;
   std::vector<std::uint64_t> hashes;
   for (const auto& frame : frames) {
-    tensors.push_back(tensor_from_frame(frame, padding, dma));
+    tensors.push_back(tensor_from_frame(frame, padding, dma, frame_caps));
     hashes.push_back(fnv1a(tensors.back()));
   }
   auto seed = sample_from_tensors(TensorList{tensors.front()});
@@ -1577,6 +1585,8 @@ std::vector<Sample> encode_contract(
     convert.surface = ImageSurfaceLayout::EncoderNv12;
     convert.color.matrix = ImageColorMatrix::Bt709;
     convert.color.range = ImageYuvRange::Limited;
+    convert.color.input_siting = {ImageChromaSiting::Cosited, ImageChromaSiting::Centered};
+    convert.color.output_siting = convert.color.input_siting;
     convert.input_colorimetry = "bt709";
     execution.add(nodes::ColorConvert(convert));
   }
