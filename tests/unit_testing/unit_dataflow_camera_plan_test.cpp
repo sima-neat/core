@@ -233,10 +233,10 @@ enum class AfterBuild {
 // Output's pull(0) answers Timeout and the Run runs. A merge of cameras only, none answering, is
 // pending as a whole (DECISIONS.md 130): with reconnect off each camera is lost at the build, a
 // camera's own Output ends as a lost lone camera's and the merged Output ("detections") as a
-// running merge's whose cameras all ended, Closed io.source_ended (`after` Lost). A merge with a pushed Input (`after`
-// Failed) is not pending: the build fails with GStreamer's connection error, which names the
-// camera by its source (its URL without credentials). Every row of a run gives the decoder or not;
-// the first row tells which.
+// running merge's whose cameras all ended, Closed io.source_ended (`after` Lost). A merge with a
+// pushed Input (`after` Failed) is not pending: the build fails with GStreamer's connection error,
+// which names the camera by its source (its URL without credentials). Every row of a run gives the
+// decoder or not; the first row tells which.
 void carried(const std::string& row, Graph g, const std::string& decoder = "SimaDecode",
              std::size_t cameras = 1U, AfterBuild after = AfterBuild::Lost) {
   static int decoder_built = -1;
