@@ -333,14 +333,17 @@ simaai::dataflow::OperatorRef<simaai::dataflow::media::RtspSource>
 add_dataflow_late_camera(simaai::dataflow::Net& net, std::string name,
                          const DataflowCameraConfig& camera, const DataflowLateCamera& late);
 
-// The first attempt's bounds at the build (DECISIONS.md 122): with reconnect on the camera answers
-// within kDataflowCameraAnswerBy, so that a camera that does not answer costs the build 2 s, and
-// once it has answered it has kDataflowCameraOpenBudget for its parameter sets (the frame's size
-// plans its route), whatever the interval. With reconnect off (reconnect_interval 0 or
-// reconnect_attempts 0): one attempt with kDataflowCameraOpenBudget, as GStreamer's build waits
-// for its camera. A pending camera's later attempts (DataflowPendingCamera) have no answer bound:
-// each has the whole kDataflowCameraOpenBudget for the answer and the parameter sets, as rtspsrc
-// waits; only the build's attempt bounds the answer, to keep build() short.
+// The first attempt's bounds at the build (DECISIONS.md 122, 133): every camera, reconnect on or
+// off, answers within kDataflowCameraAnswerBy, so that a camera that does not answer costs the
+// build 2 s, and once it has answered it has kDataflowCameraOpenBudget for its parameter sets (the
+// frame's size plans its route), whatever the interval. With reconnect off (reconnect_interval 0
+// or reconnect_attempts 0) an attempt cut at that bound (Fault::Timeout) goes on in the
+// background until kDataflowCameraOpenBudget from the build's start is used, as GStreamer's camera
+// may still come in that time (DataflowPendingCamera; a merge's late camera: its source), unless
+// reconnect_attempts is 0 (no further attempt of any kind: given up at the cut). A pending
+// camera's later attempts have no answer bound: each has the whole kDataflowCameraOpenBudget for
+// the answer and the parameter sets, as rtspsrc waits; only the build's attempt bounds the answer,
+// to keep build() short.
 inline constexpr std::chrono::seconds kDataflowCameraAnswerBy{2};
 struct DataflowCameraAttemptBounds {
   std::chrono::steady_clock::time_point deadline;
@@ -361,7 +364,11 @@ void dataflow_open_cameras(std::size_t n, const std::function<void(std::size_t)>
 // 100, 130): a lone camera, or every camera of a merge without a pushed Input, each first attempt
 // failed with a fault the runtime retries (dataflow_camera_build_next: Retry). The build returns.
 // A camera with reconnect off (or reconnect_attempts 0) is lost at once (Disconnected), never
-// tried again; when no camera is left the component is Exhausted at once, with no thread.
+// tried again, except a CUT one (DECISIONS.md 133: reconnect off, reconnect_attempts not 0, its
+// build attempt ended at the answer bound with Fault::Timeout): it has one attempt more, at once,
+// bounded by kDataflowCameraOpenBudget from the build's start (`first_at`) with no answer bound,
+// and sends neither Reconnecting nor Recovered (only a Disconnected when that attempt fails); when
+// no camera is left the component is Exhausted at once, with no thread.
 // Otherwise one opener thread tries each camera a reconnect interval (its own) after the START of
 // its attempt before (the build's first one included), at once when that attempt took longer, as
 // GStreamer's RtspReconnect times its restarts, sleeping on an eventfd between rounds. A round
@@ -412,9 +419,9 @@ public:
   };
 
   // The pending `cameras` (one, or a merge's in order), whose first attempts began at `first_at`.
-  // Sends Disconnected for each camera with no attempt allowed (reconnect off, or
+  // Sends Disconnected for each camera with no attempt allowed (reconnect off and not cut, or
   // reconnect_attempts 0), then Exhausted at once with no thread when none is left, else
-  // Reconnecting for each other camera. Throws std::system_error when no eventfd or thread can be
+  // Reconnecting for each other camera with reconnect on. Throws std::system_error when no eventfd or thread can be
   // had (start_dataflow_cameras throws it as the build's resource.memory_allocation_failed).
   DataflowPendingCamera(std::vector<Camera> cameras, Plan plan,
                         std::chrono::steady_clock::time_point first_at);
@@ -452,6 +459,7 @@ private:
 
   std::vector<Camera> cameras_;
   const Plan plan_;
+  const std::chrono::steady_clock::time_point first_at_; ///< the build's start: a cut one's budget
   int wake_ = -1;
   mutable std::mutex mu_;
   std::condition_variable cv_;
