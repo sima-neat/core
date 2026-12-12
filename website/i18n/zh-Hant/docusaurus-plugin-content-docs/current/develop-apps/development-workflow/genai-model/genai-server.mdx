@@ -232,6 +232,8 @@ curl http://<modalix-ip>:9998/v1/audio/transcriptions \
 
 使用 `/v1/audio/translations`，並使用相同的表單欄位，將語音翻譯成英文。這兩種方法都支援 `stream=true`。結果包括產生的文字、偵測到的語言，以及當模型提供時的 ASR 置信度指標。
 
+若要引導拼寫與詞彙（例如產品名稱或專業術語），請如同 OpenAI 的 API 加入 `prompt` 欄位。也接受 openai-whisper 的名稱 `initial_prompt`，但同時傳送兩者會傳回 HTTP 400。含有 Whisper 特殊詞彙單元（例如 `<|en|>`）或無效 UTF-8 的提示詞也會傳回 HTTP 400。
+
 ## 串流和取消
 
 與 OpenAI 相容的聊天、完成和音訊串流使用 `text/event-stream`，發出 `data:` 事件，並以 `data: [DONE]` 結束。與 Ollama 相容的串流使用 `application/x-ndjson`。串流回應包括 `ttft` 和 `tps`（如果有的話）。產生的 Token 數量在與 OpenAI 相容的串流中使用 `generated_tokens`，在與 Ollama 相容的串流中使用 `eval_count`。

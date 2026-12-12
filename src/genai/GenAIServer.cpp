@@ -155,6 +155,15 @@ void write_sink(httplib::DataSink& sink, const std::string& text) {
   sink.write(text.data(), text.size());
 }
 
+// Reads a multipart or query field.
+std::optional<std::string> form_field(const httplib::Request& req, const std::string& name) {
+  if (req.has_param(name))
+    return req.get_param_value(name);
+  if (req.has_file(name))
+    return req.get_file_value(name).content;
+  return std::nullopt;
+}
+
 bool parse_bool_string(const std::string& value) {
   return value == "true" || value == "1" || value == "True" || value == "TRUE";
 }
@@ -745,6 +754,12 @@ struct TempFileGuard {
     std::error_code ec;
     std::filesystem::remove(path, ec);
   }
+};
+
+// Keeps an uploaded audio file until the stream reading it has stopped.
+struct AudioUploadStream {
+  TempFileGuard upload;
+  std::optional<GenerationStream> stream;
 };
 
 } // namespace
@@ -1747,15 +1762,26 @@ struct GenAIServer::Impl {
         stream = parse_bool_string(req.get_file_value("stream").content);
       }
 
-      const auto audio_path = write_uploaded_file(req.get_file_value("file"));
+      // initial_prompt is the openai-whisper name for prompt.
+      auto prompt = form_field(req, "prompt");
+      auto initial_prompt = form_field(req, "initial_prompt");
+      if (prompt && initial_prompt) {
+        set_error(res, "Use either prompt or initial_prompt, not both", 400);
+        return;
+      }
+
+      auto audio = std::make_shared<AudioUploadStream>();
+      audio->upload.path = write_uploaded_file(req.get_file_value("file"));
+      GenerationRequest request;
+      request.audio_file = audio->upload.path;
+      request.language = language;
+      request.asr_task = task;
+      request.prompt = prompt ? std::move(prompt) : std::move(initial_prompt);
       if (stream) {
-        handle_audio_stream(res, model_name, std::move(model), audio_path, language, task);
+        // Starting the stream here validates the request before the response begins.
+        audio->stream.emplace(model->stream(request));
+        handle_audio_stream(res, std::move(model_name), std::move(audio), task);
       } else {
-        TempFileGuard guard{audio_path};
-        GenerationRequest request;
-        request.audio_file = audio_path;
-        request.language = language;
-        request.asr_task = task;
         const auto result = model->run(request);
         nlohmann::json body = {{"text", result.text},
                                {"model", model_name},
@@ -1771,28 +1797,21 @@ struct GenAIServer::Impl {
         set_json(res, std::move(body));
       }
     } catch (const std::exception& e) {
-      set_error(res, e.what(), 500);
+      set_error(res, e);
     }
   }
 
   void handle_audio_stream(httplib::Response& res, std::string model_name,
-                           std::shared_ptr<GenAIModel> model, std::filesystem::path audio_path,
-                           std::string language, ASRTask task) {
+                           std::shared_ptr<AudioUploadStream> audio, ASRTask task) {
     res.set_header("Content-Type", "text/event-stream");
     res.set_header("Cache-Control", "no-cache");
     res.set_header("Connection", "keep-alive");
     res.set_chunked_content_provider(
-        "text/event-stream", [this, model_name = std::move(model_name), model = std::move(model),
-                              audio_path = std::move(audio_path), language = std::move(language),
-                              task](std::size_t, httplib::DataSink& sink) mutable {
-          TempFileGuard guard{audio_path};
+        "text/event-stream", [this, model_name = std::move(model_name), audio = std::move(audio),
+                              task](std::size_t, httplib::DataSink& sink) {
           try {
-            GenerationRequest request;
-            request.audio_file = audio_path;
-            request.language = language;
-            request.asr_task = task;
             ActiveStreamRegistration active_stream{*this, model_name};
-            auto stream = model->stream(request);
+            auto& stream = *audio->stream;
             active_stream.attach(stream.get_stop_source());
             bool ttft_sent = false;
             for (auto sample = stream.next(); sample.has_value(); sample = stream.next()) {

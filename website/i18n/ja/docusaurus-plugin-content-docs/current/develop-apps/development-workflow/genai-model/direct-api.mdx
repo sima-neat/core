@@ -272,6 +272,8 @@ print(f"language={result.language}")
 </CodeTab>
 </CodeTabs>
 
+`request.prompt` に専門用語などの先行コンテキストのテキストを設定すると、OpenAI の `prompt` と同様に Whisper の綴りや語彙を誘導できます。`<|en|>` などの Whisper 特殊トークンや無効な UTF-8 を含むプロンプトは、C++ では `std::invalid_argument`、Python では `ValueError` を送出します。
+
 デフォルトの言語は`auto`であるため、多言語対応のWhisperモデルは入力言語を検知します。入力言語がわかっている場合は、`request.language`をサポートされている言語コードまたは名前に設定してください。また、読み込まれたWhisperアーティファクトがそれらのプローブを提供する場合、`no_speech_prob`と`avg_logprob`も結果として表示されます。`no_speech_prob`の値が高いほど、入力に音声が含まれていない可能性が高くなります。`avg_logprob`の値が高い（より負の値が小さい）ほど、Whisperが生成されたトークンにより高い平均確率を割り当てたことを意味します。
 
 音声を英語に翻訳するには、翻訳タスクを選択してください。

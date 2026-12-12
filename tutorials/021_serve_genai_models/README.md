@@ -194,6 +194,24 @@ language, `no_speech_prob`, and `avg_logprob` from the final event. A higher
 contain no speech. `avg_logprob` is the mean log probability of generated
 tokens, where a higher (less negative) value indicates a more confident decode.
 
+To guide spelling and vocabulary, such as product names or domain terms, add
+`--prompt`. The client sends it as the `prompt` form field, which works like
+OpenAI's `prompt`. The server also accepts openai-whisper's `initial_prompt`
+name, but not both fields together:
+
+```bash
+python3 share/sima-neat/tutorials/021_serve_genai_models/request_audio_transcription.py \
+  --server-ip <modalix-ip> \
+  --model asr \
+  --prompt "Modalix, LLiMa, DevKit" \
+  speech.wav
+```
+
+With the C++ or Python API, set `GenerationRequest.prompt` on the ASR request.
+Prompts must not contain Whisper special tokens such as `<|en|>`; the server
+rejects them with HTTP 400. A long or repetitive prompt can make Whisper repeat
+it or skip speech.
+
 ## In Practice
 
 Run one `GenAIServer` process with multiple served model names for normal applications. Multiple server processes can bind different ports if the DevKit has enough memory, but they load their own model instances and still share the same MLA hardware gatekeeper, so they should not be treated as a way to multiply hardware throughput.

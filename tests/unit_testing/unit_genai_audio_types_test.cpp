@@ -88,10 +88,15 @@ RUN_TEST("unit_genai_audio_types_test", ([] {
                [&] { simaai::neat::genai::internal::validate_asr_generation_request(mixed); },
                "exactly one");
 
-           GenerationRequest text_field;
-           text_field.audio = valid;
-           text_field.prompt = std::string{"hello"};
+           GenerationRequest prompted;
+           prompted.audio = valid;
+           prompted.prompt = std::string{"Modalix"};
+           simaai::neat::genai::internal::validate_asr_generation_request(prompted);
+
+           GenerationRequest chat_field;
+           chat_field.audio = valid;
+           chat_field.system_prompt = std::string{"hello"};
            require_throws_contains(
-               [&] { simaai::neat::genai::internal::validate_asr_generation_request(text_field); },
-               "text fields");
+               [&] { simaai::neat::genai::internal::validate_asr_generation_request(chat_field); },
+               "chat fields");
          }));

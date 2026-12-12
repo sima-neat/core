@@ -794,6 +794,80 @@ void request_audio(int port, const fs::path& audio_path, const std::string& endp
           "server audio avg_logprob should be finite");
 }
 
+// Sends a transcription with optional form fields and returns the text, or the joined chunks
+// when streaming.
+std::string transcribe_with_fields(int port, const fs::path& audio_path,
+                                   const httplib::MultipartFormDataItems& fields, bool stream,
+                                   const std::string& label) {
+  auto client = make_client(port);
+  httplib::MultipartFormDataItems items = {
+      {"model", "asr", "", ""},
+      {"file", read_file(audio_path), audio_path.filename().string(), "audio/wav"},
+  };
+  items.insert(items.end(), fields.begin(), fields.end());
+  if (stream) {
+    items.push_back({"stream", "true", "", ""});
+  }
+  const auto result = client.Post("/v1/audio/transcriptions", items);
+  if (!stream) {
+    return parse_response(result, label).at("text").get<std::string>();
+  }
+  require(result && result->status == 200,
+          label + ": expected HTTP 200, got " +
+              (result ? std::to_string(result->status) + ": " + result->body
+                      : httplib::to_string(result.error())));
+  std::string text;
+  std::istringstream lines(result->body);
+  for (std::string line; std::getline(lines, line);) {
+    if (line.rfind("data:", 0) != 0 || trim_text(line.substr(5)) == "[DONE]") {
+      continue;
+    }
+    const Json chunk = Json::parse(line.substr(5));
+    require(!chunk.contains("error"), label + ": stream reported " + chunk.dump());
+    text += chunk.at("text").get<std::string>();
+  }
+  return text;
+}
+
+// The prompt changes the default model's transcript of this recording from
+// " Why is the sky blue?" to " why is the sky blue".
+void request_audio_prompt(int port, const fs::path& audio_path, bool default_asr_model) {
+  const std::string style_prompt = "hey there how are you doing today";
+  const std::string plain = transcribe_with_fields(port, audio_path, {}, false, "no prompt");
+  const std::string prompted =
+      transcribe_with_fields(port, audio_path, {{"prompt", style_prompt, "", ""}}, false, "prompt");
+  std::cout << "GENAI_SERVER_ASR_PROMPT plain=" << plain << " prompted=" << prompted << "\n";
+  require(transcribe_with_fields(port, audio_path, {{"initial_prompt", style_prompt, "", ""}},
+                                 false, "initial_prompt") == prompted,
+          "initial_prompt should match prompt");
+  require(trim_text(transcribe_with_fields(port, audio_path, {{"prompt", style_prompt, "", ""}},
+                                           true, "streamed prompt")) == trim_text(prompted),
+          "streamed prompted transcript should match the non-streamed one");
+  if (default_asr_model) {
+    require(prompted != plain, "prompt should change the transcript");
+    require_contains(normalize_transcript(prompted), "why is the sky blue",
+                     "prompted transcript should keep the speech");
+  }
+
+  auto client = make_client(port);
+  for (const bool stream : {false, true}) {
+    for (const auto& fields : std::vector<httplib::MultipartFormDataItems>{
+             {{"prompt", "sky", "", ""}, {"initial_prompt", "sky", "", ""}},
+             {{"prompt", "<|en|> sky", "", ""}}}) {
+      httplib::MultipartFormDataItems items = {
+          {"model", "asr", "", ""},
+          {"file", read_file(audio_path), audio_path.filename().string(), "audio/wav"},
+          {"stream", stream ? "true" : "false", "", ""},
+      };
+      items.insert(items.end(), fields.begin(), fields.end());
+      (void)parse_error_response(client.Post("/v1/audio/transcriptions", items), 400,
+                                 "invalid prompt fields, stream=" + std::to_string(stream));
+    }
+  }
+  require(transcribe_with_fields(port, audio_path, {}, false, "no prompt after errors") == plain,
+          "a later request without a prompt should be unchanged");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -814,6 +888,8 @@ int main(int argc, char** argv) {
     const fs::path image_path = fixture_path(argv[1], "tests/images/people.jpg");
     const fs::path audio_path = fixture_path(argv[1], "tests/assets/genai/audio.wav");
     const fs::path german_audio_path = fixture_path(argv[1], "tests/assets/genai/audio_de.wav");
+    const fs::path sky_audio_path =
+        fixture_path(argv[1], "tests/assets/genai/why_is_the_sky_blue.wav");
     const int port = choose_free_port();
 
     std::cout << "GENAI_SERVER text_model_dir=" << text_model_dir << "\n";
@@ -867,6 +943,7 @@ int main(int argc, char** argv) {
                   "en", default_asr_model);
     request_audio(port, german_audio_path, "/v1/audio/translations", "translate",
                   kExpectedTranslation, "de", default_asr_model);
+    request_audio_prompt(port, sky_audio_path, default_asr_model);
 
     server.stop();
     std::cout << "[OK] genai_server_http_test passed\n";
