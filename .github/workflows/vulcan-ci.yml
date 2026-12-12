@@ -396,7 +396,13 @@ jobs:
         env:
           SIMANEAT_STRICT_WARNINGS: "ON"
           TIDY_INSTALL_DEPS: "1"
+        shell: bash
         run: |
+          set -euo pipefail
+          # Pushes carry no PR base; check every commit of a topic branch against develop.
+          if [[ "$GITHUB_REF_TYPE" == branch && ! "$GITHUB_REF_NAME" =~ ^(develop|main|release-.*)$ ]]; then
+            export HYGIENE_BASE_REF=origin/develop
+          fi
           ./scripts/ci/run_code_hygiene.sh --changed-only --format-verbose
 
       - name: Test sccache configuration
