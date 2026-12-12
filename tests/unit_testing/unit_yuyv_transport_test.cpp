@@ -13,7 +13,6 @@
 #include <gst/video/video.h>
 #include <gstsimaaitensorbuffer_meta.h>
 #include <iostream>
-#include <memory>
 #include <stdexcept>
 #include <type_traits>
 
@@ -22,11 +21,6 @@ namespace {
 void require(bool value, const char* message) {
   if (!value)
     throw std::runtime_error(message);
-}
-template <class Edit> void edit_video(SampleSpec& spec, Edit edit) {
-  auto video = spec.video ? *spec.video : RawVideoInterpretation{};
-  edit(video);
-  spec.video = std::make_shared<const RawVideoInterpretation>(std::move(video));
 }
 void raw_caps_defaults() {
   SampleSpec implicit;
@@ -43,22 +37,20 @@ void raw_caps_defaults() {
           "fixture must follow GStreamer's raw-video defaults");
   gst_caps_unref(caps);
   auto explicit_defaults = implicit;
-  edit_video(explicit_defaults, [](auto& video) {
-    video.interlace_mode = "progressive";
-    video.par_n = video.par_d = 1;
-  });
+  explicit_defaults.video.emplace().interlace_mode = "progressive";
+  explicit_defaults.video->par_n = explicit_defaults.video->par_d = 1;
   require(capkey_from_spec(implicit) == capkey_from_spec(explicit_defaults),
           "spelling GStreamer defaults must not trigger renegotiation");
   auto changed = explicit_defaults;
-  edit_video(changed, [](auto& video) { video.colorimetry = "bt709"; });
+  changed.video->colorimetry = "bt709";
   require(capkey_from_spec(implicit) != capkey_from_spec(changed),
           "unspecified color must not be guessed");
   changed = explicit_defaults;
-  edit_video(changed, [](auto& video) { video.interlace_mode = "interleaved"; });
+  changed.video->interlace_mode = "interleaved";
   require(capkey_from_spec(implicit) != capkey_from_spec(changed),
           "interlaced input is not the progressive default");
   changed = explicit_defaults;
-  edit_video(changed, [](auto& video) { video.par_n = 2; });
+  changed.video->par_n = 2;
   require(capkey_from_spec(implicit) != capkey_from_spec(changed),
           "non-square pixels must retain distinct caps identity");
 }
@@ -121,10 +113,9 @@ void raw_interpretation_is_optional() {
 void raw_interpretation_compares_by_value() {
   const auto first = derive_sample_spec_or_throw(rgb_sample("sRGB"));
   const auto second = derive_sample_spec_or_throw(rgb_sample("sRGB"));
-  require(first.video && second.video && first.video != second.video && first.caps_key.video &&
-              second.caps_key.video && first.caps_key.video != second.caps_key.video,
-          "fixture must derive distinct interpretation objects");
-  require(same_video(first.video, second.video) && first.caps_key == second.caps_key &&
+  require(first.video && second.video && first.caps_key.video && second.caps_key.video,
+          "fixture must derive interpretations");
+  require(first.video == second.video && first.caps_key == second.caps_key &&
               CapKeyHash{}(first.caps_key) == CapKeyHash{}(second.caps_key),
           "equal interpretations must compare and hash equal");
   const auto spelled = derive_sample_spec_or_throw(
@@ -132,12 +123,12 @@ void raw_interpretation_compares_by_value() {
                      "interlace-mode=progressive,pixel-aspect-ratio=1/1"));
   require(spelled.caps_key.video == spelled.video && spelled.caps_key == first.caps_key &&
               CapKeyHash{}(spelled.caps_key) == CapKeyHash{}(first.caps_key),
-          "a normalized interpretation must be shared and keep its caps identity");
+          "a normalized interpretation must keep its caps identity");
   const auto other = derive_sample_spec_or_throw(rgb_sample("bt709"));
-  require(!same_video(first.video, other.video) && first.caps_key != other.caps_key,
+  require(first.video != other.video && first.caps_key != other.caps_key,
           "different interpretations must compare unequal");
   const auto plain = derive_sample_spec_or_throw(rgb_sample(""));
-  require(!same_video(first.video, plain.video) && !same_video(plain.video, first.video) &&
+  require(first.video != plain.video && plain.video != first.video &&
               first.caps_key != plain.caps_key && plain.caps_key != first.caps_key,
           "an interpretation must differ from none");
 }
@@ -261,7 +252,7 @@ void packed_view(bool copy_input, int extra_capacity = 0) {
   require(gst_caps_is_equal(rebuilt, serialized), "caps string and object must agree");
   gst_caps_unref(serialized);
   auto changed = spec;
-  edit_video(changed, [](auto& video) { video.colorimetry = "bt601"; });
+  changed.video->colorimetry = "bt601";
   changed.caps_key = capkey_from_spec(changed);
   changed.caps_string = caps_string_from_spec(changed);
   require(changed.caps_key != spec.caps_key, "color changes must invalidate the caps key");
@@ -273,11 +264,11 @@ void packed_view(bool copy_input, int extra_capacity = 0) {
   for (int field = 0; field < 3; ++field) {
     auto other = spec;
     if (field == 0)
-      edit_video(other, [](auto& video) { video.chroma_site = "mpeg2"; });
+      other.video->chroma_site = "mpeg2";
     if (field == 1)
-      edit_video(other, [](auto& video) { video.interlace_mode = "interleaved"; });
+      other.video->interlace_mode = "interleaved";
     if (field == 2)
-      edit_video(other, [](auto& video) { video.par_n = 2; });
+      other.video->par_n = 2;
     require(capkey_from_spec(other) != spec.caps_key, "raw interpretation is caps identity");
   }
   auto verify_pixels = [&](GstBuffer* output, bool copied) {

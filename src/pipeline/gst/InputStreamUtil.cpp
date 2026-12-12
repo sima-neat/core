@@ -1268,24 +1268,21 @@ CapKey capkey_from_spec(const SampleSpec& spec) {
     key.fps_n = spec.fps_n;
     key.fps_d = spec.fps_d;
     if (spec.video) {
-      auto video = *spec.video;
+      key.video = spec.video;
       // GStreamer defines omitted interlace mode and pixel aspect ratio as
       // progressive and 1/1. Explicitly spelling those defaults is not a caps
       // change. Color and chroma siting remain unspecified until supplied.
-      if (video.interlace_mode.empty())
-        video.interlace_mode = "progressive";
-      if (video.par_n == 0) {
-        video.par_n = 1;
-        video.par_d = 1;
+      if (key.video->interlace_mode.empty())
+        key.video->interlace_mode = "progressive";
+      if (key.video->par_n == 0) {
+        key.video->par_n = 1;
+        key.video->par_d = 1;
       }
       // A key that only spells those defaults equals one with no interpretation.
-      const bool defaults_only = video.colorimetry.empty() && video.chroma_site.empty() &&
-                                 video.interlace_mode == "progressive" && video.par_n == 1 &&
-                                 video.par_d == 1;
-      if (!defaults_only)
-        key.video = video == *spec.video
-                        ? spec.video
-                        : std::make_shared<const RawVideoInterpretation>(std::move(video));
+      if (key.video->colorimetry.empty() && key.video->chroma_site.empty() &&
+          key.video->interlace_mode == "progressive" && key.video->par_n == 1 &&
+          key.video->par_d == 1)
+        key.video.reset();
     }
   } else if (spec.kind == SampleMediaKind::Tensor) {
     key.dtype = spec.dtype;
@@ -1325,7 +1322,7 @@ void read_video_interpretation(SampleSpec& spec, const GstCaps* caps) {
       throw std::invalid_argument(std::string("Invalid raw video ") + field);
     value = text;
   };
-  auto video = spec.video ? *spec.video : RawVideoInterpretation{};
+  auto& video = spec.video ? *spec.video : spec.video.emplace();
   read("colorimetry", video.colorimetry);
   read("chroma-site", video.chroma_site);
   read("interlace-mode", video.interlace_mode);
@@ -1333,7 +1330,6 @@ void read_video_interpretation(SampleSpec& spec, const GstCaps* caps) {
       (!gst_structure_get_fraction(structure, "pixel-aspect-ratio", &video.par_n, &video.par_d) ||
        video.par_n <= 0 || video.par_d <= 0))
     throw std::invalid_argument("Invalid raw video pixel-aspect-ratio");
-  spec.video = std::make_shared<const RawVideoInterpretation>(std::move(video));
 }
 void read_tensor_video_interpretation(SampleSpec& spec, const Tensor& input) {
   if (spec.kind != SampleMediaKind::RawVideo)
@@ -1341,8 +1337,7 @@ void read_tensor_video_interpretation(SampleSpec& spec, const Tensor& input) {
   GstVideoColorimetry colorimetry{};
   if (input.semantic.image && !input.semantic.image->color_space.empty() &&
       gst_video_colorimetry_from_string(&colorimetry, input.semantic.image->color_space.c_str()))
-    spec.video = std::make_shared<const RawVideoInterpretation>(
-        RawVideoInterpretation{.colorimetry = input.semantic.image->color_space});
+    spec.video.emplace().colorimetry = input.semantic.image->color_space;
   if (input.storage && input.storage->kind == StorageKind::GstSample && input.storage->holder) {
     auto* sample = static_cast<GstSample*>(input.storage->holder.get());
     if (const auto* caps = gst_sample_get_caps(sample))
