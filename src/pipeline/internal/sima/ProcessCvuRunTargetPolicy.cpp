@@ -1,5 +1,6 @@
 #include "pipeline/internal/sima/ProcessCvuRunTargetPolicy.h"
 #include "pipeline/internal/sima/CanonicalStageIdentity.h"
+#include "contracts/ConfigurationError.h"
 #include <simaai/scheduler/client/kernel.h>
 
 #include <algorithm>
@@ -25,28 +26,7 @@ std::string lower_copy(std::string value) {
   return value;
 }
 
-// SIMA_PROCESSCVU_RUN_TARGET is retained as a legacy/debug override for
-// callers that do not use explicit Model/Graph processcvu placement.
-std::string env_run_target_override() {
-  const char* raw = std::getenv("SIMA_PROCESSCVU_RUN_TARGET");
-  if (!raw || !*raw) {
-    return {};
-  }
-  std::string v = upper_copy(std::string(raw));
-  if (v == "A65" || v == "APU" || v == "CPU" || v == "SIMA_EV_RUN_A65") {
-    return "A65";
-  }
-  if (v == "DSP" || v == "EV" || v == "EVXX" || v == "CVU" || v == "EV74" ||
-      v == "SIMA_EV_RUN_EV74") {
-    return "EV74";
-  }
-  if (v == "AUTO" || v == "SIMA_EV_RUN_AUTO") {
-    return "AUTO";
-  }
-  return {};
-}
-
-std::string normalize_processcvu_run_target_token_no_env(std::string value) {
+std::optional<std::string> known_run_target_token(std::string value) {
   value = upper_copy(std::move(value));
   if (value.empty()) {
     return "AUTO";
@@ -64,7 +44,25 @@ std::string normalize_processcvu_run_target_token_no_env(std::string value) {
   if (value == "A65" || value == "EV74" || value == "AUTO") {
     return value;
   }
-  return "AUTO";
+  return std::nullopt;
+}
+
+std::string normalize_processcvu_run_target_token_no_env(std::string value) {
+  return known_run_target_token(std::move(value)).value_or("AUTO");
+}
+
+std::string require_known_run_target(const std::string& value, const char* field) {
+  auto target = known_run_target_token(value);
+  if (!target) {
+    contracts::throw_invalid_option(std::string(field) + " '" + value +
+                                    "' is not a processcvu run target. Use AUTO, DSP or CPU.");
+  }
+  return *target;
+}
+
+std::string env_run_target_override() {
+  const char* raw = std::getenv("SIMA_PROCESSCVU_RUN_TARGET");
+  return raw && *raw ? require_known_run_target(raw, "SIMA_PROCESSCVU_RUN_TARGET") : std::string{};
 }
 
 bool explicit_run_target_token(const std::string& value) {
@@ -205,6 +203,16 @@ std::optional<ExplicitProcessCvuTarget> explicit_prepost_target(const ProcessCvu
 
 } // namespace
 
+void validate_processcvu_run_targets(const ProcessCvuOptions& options,
+                                     const std::string& requested) {
+  require_known_run_target(options.pre_run_target,
+                           "advanced_execution.preprocess_target (processcvu.pre_run_target)");
+  require_known_run_target(options.post_run_target,
+                           "advanced_execution.postprocess_target (processcvu.post_run_target)");
+  require_known_run_target(requested, "processcvu_requested_run_target");
+  (void)env_run_target_override();
+}
+
 std::string normalize_processcvu_run_target_token(std::string value) {
   if (auto override_v = env_run_target_override(); !override_v.empty()) {
     return override_v;
@@ -275,6 +283,8 @@ ProcessCvuBackendDecision resolve_processcvu_backend_decision(
     const ProcessCvuStagePayload& payload, const ContractCompileInput& compile_input,
     std::string_view stage_identity,
     const std::optional<static_contract::PhysicalCommandRole> physical_command_role) {
+  validate_processcvu_run_targets(compile_input.processcvu,
+                                  compile_input.processcvu_requested_run_target);
   ProcessCvuBackendDecision decision;
   const auto stage_role = processcvu_stage_role(payload, stage_identity, physical_command_role);
   std::string requested_source = "legacy_or_env";

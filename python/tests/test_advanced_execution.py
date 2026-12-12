@@ -7,6 +7,8 @@ binding surface, the S2 "no raw fields on GraphOptions" tiering, and an end-to-e
 
 from __future__ import annotations
 
+import pytest
+
 import pyneat
 
 
@@ -79,3 +81,24 @@ def test_graph_kernel_runner_worker_budget():
   assert options.kernel_runner_a65_workers == 2
   options.kernel_runner_a65_workers = 1
   assert options.kernel_runner_a65_workers == 1
+
+
+@pytest.mark.parametrize("field", ["preprocess_target", "postprocess_target"])
+def test_unknown_execution_target(field):
+  options = pyneat.GraphOptions()
+  setattr(options.advanced_execution, field, "EV47")
+  with pytest.raises(pyneat.NeatError) as exc:
+    pyneat.Graph(options=options)
+  assert exc.value.error_code == pyneat.ERROR_OPTION_OUT_OF_RANGE
+  assert f"advanced_execution.{field}" in str(exc.value)
+  assert "EV47" in str(exc.value)
+
+
+@pytest.mark.parametrize("target", ["AUTO", "CPU"])
+def test_unknown_execution_target_override(monkeypatch, target):
+  monkeypatch.setenv("SIMA_PROCESSCVU_RUN_TARGET", "EV47")
+  options = pyneat.GraphOptions()
+  options.advanced_execution.preprocess_target = target
+  with pytest.raises(pyneat.NeatError, match="SIMA_PROCESSCVU_RUN_TARGET") as exc:
+    pyneat.Graph(options=options)
+  assert exc.value.error_code == pyneat.ERROR_OPTION_OUT_OF_RANGE

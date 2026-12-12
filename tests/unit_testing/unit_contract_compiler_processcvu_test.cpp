@@ -16,6 +16,7 @@
 #include "pipeline/internal/sima/stagesemantics/ProcessCvuStageSemanticsInternal.h"
 #include "pipeline/internal/sima/stagesemantics/ProcessCvuRuntimeConfigAdapter.h"
 #include "test_main.h"
+#include "test_utils.h"
 #include "support/processcvu_plan_fixture.h"
 
 #include <algorithm>
@@ -558,6 +559,40 @@ RUN_TEST(
         }
         require(rejected, "an explicit CPU request for DSP-only preproc must fail");
 
+        const auto refused_target = [&](const ContractCompileInput& input, const char* field) {
+          require_neat_error(
+              [&] {
+                (void)pipeline_internal::sima::resolve_processcvu_backend_decision(preproc, input,
+                                                                                   "preproc");
+              },
+              error_codes::kOptionOutOfRange, field, "Use AUTO, DSP or CPU");
+        };
+        ContractCompileInput typo;
+        typo.processcvu.pre_run_target = "EV47";
+        refused_target(typo, "processcvu.pre_run_target");
+        typo.processcvu.post_run_target = "A56";
+        refused_target(typo, "processcvu.pre_run_target");
+        typo.processcvu.pre_run_target.clear();
+        refused_target(typo, "processcvu.post_run_target");
+        typo.processcvu.post_run_target.clear();
+        typo.processcvu_requested_run_target = "EV47";
+        refused_target(typo, "processcvu_requested_run_target 'EV47'");
+        typo.processcvu_requested_run_target = " DSP";
+        refused_target(typo, "processcvu_requested_run_target ' DSP'");
+
+        using pipeline_internal::sima::ProcessCvuResolvedExecBackend;
+        for (const char* alias : {"", "Auto", "dsp", "ev74", "EV", "evxx", "CVU",
+                                  "sima_ev_run_ev74", "sima_ev_run_auto"}) {
+          ContractCompileInput aliased;
+          aliased.processcvu.pre_run_target = alias;
+          const auto resolved = pipeline_internal::sima::resolve_processcvu_backend_decision(
+              preproc, aliased, "preproc");
+          require(resolved.resolved_exec_backend == ProcessCvuResolvedExecBackend::Evxx,
+                  "DSP and automatic targets must place preprocessing on EV74");
+          if (!*alias)
+            require(resolved.requested_run_target == "AUTO", "empty target must select AUTO");
+        }
+
         ContractCompileInput supported;
         supported.processcvu.pre_run_target = "DSP";
         const auto decision = pipeline_internal::sima::resolve_processcvu_backend_decision(
@@ -568,6 +603,14 @@ RUN_TEST(
         pipeline_internal::sima::ProcessCvuStagePayload dual_backend;
         dual_backend.graph_family_enum = pipeline_internal::sima::ProcessCvuGraphFamily::Quant;
         dual_backend.graph_name = "quant";
+        for (const char* alias : {"cpu", "a65", "apu", "sima_ev_run_a65"}) {
+          ContractCompileInput aliased;
+          aliased.processcvu.pre_run_target = alias;
+          const auto resolved = pipeline_internal::sima::resolve_processcvu_backend_decision(
+              dual_backend, aliased, "pre_quant");
+          require(resolved.resolved_exec_backend == ProcessCvuResolvedExecBackend::A65,
+                  "CPU aliases must place quantization on A65");
+        }
         const auto a65_decision = pipeline_internal::sima::resolve_processcvu_backend_decision(
             dual_backend, unsupported, "pre_quant");
         require(

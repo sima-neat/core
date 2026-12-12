@@ -242,6 +242,7 @@ enum class RunMode {
  * Use this to select executors for pre- and post-MLA stages. The public tokens
  * are `"AUTO"`, `"DSP"`, and `"CPU"` (case-insensitive). The legacy
  * `"EV74"`, `"CVU"`, and `"A65"` spellings are deprecated in 0.7 and planned for removal in 1.0.
+ * Unknown tokens are refused.
  *
  * Example:
  *
