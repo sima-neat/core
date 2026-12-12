@@ -340,6 +340,8 @@ void InputStream::start(std::function<void(Sample)> on_output,
               GstCallGuard guard(*st);
               pipeline_internal::throw_if_bus_error(st->pipeline, st->diag, "InputStream::start");
               pipeline_internal::drain_bus(st->pipeline, st->diag, "InputStream::start", &eos_seen);
+              pipeline_internal::throw_if_decoder_pool_stalled(st->pipeline, st->diag,
+                                                               "InputStream::start");
             }
           }
         } else {

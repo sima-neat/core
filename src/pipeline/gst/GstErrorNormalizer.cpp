@@ -1096,6 +1096,53 @@ NormalizedDiagnostic output_pool_exhausted(RawGstError raw) {
   return out;
 }
 
+// Decimal digits that directly follow `marker` in `text`, or empty.
+std::string number_after(const std::string& text, std::string_view marker) {
+  const std::size_t at = text.find(marker);
+  if (at == std::string::npos)
+    return {};
+  std::size_t begin = at + marker.size();
+  std::size_t end = begin;
+  while (end < text.size() && std::isdigit(static_cast<unsigned char>(text[end])))
+    ++end;
+  return text.substr(begin, end - begin);
+}
+
+// neatdecoder: "num-buffers=8 is below the decoder's recommended 22 for this 1280x720 stream;
+// a smaller zero-copy pool can stop output without an error. ..." The plugin keeps the explicit
+// count as the client's policy and warns once; the decoder then waits for a free picture
+// forever. Core reports it against the Neat option the user set.
+NormalizedDiagnostic decoder_output_pool_below_recommendation(RawGstError raw) {
+  const std::string text = combined_raw(raw);
+  NormalizedDiagnostic out =
+      base(std::move(raw), error_codes::kOptionOutOfRange, kDecoderOutputPoolBelowRecommendationId,
+           "num_buffers is below the decoded-output buffers this stream needs, so the decoder "
+           "stops before its first frame.");
+  const std::string count = number_after(text, "num-buffers=");
+  const std::string needed = number_after(text, "recommended ");
+  std::string stream;
+  if (const std::size_t at = text.find("for this "); at != std::string::npos) {
+    const std::size_t begin = at + 9;
+    const std::size_t end = text.find(" stream", begin);
+    if (end != std::string::npos && end - begin <= 16)
+      stream = text.substr(begin, end - begin);
+  }
+  add_fact(out, "num_buffers", count);
+  add_fact(out, "Buffers the stream needs", needed);
+  add_fact(out, "Stream", stream);
+  if (const auto stalled = find_detail(out.raw, {"stalled-ms", "stalled_ms"}); stalled.has_value())
+    add_fact(out, "No decoded frame for", *stalled + " ms");
+  out.actions = {
+      "Leave `num_buffers` unset (-1) on `SimaDecodeOptions` or `RtspDecodedInputOptions` so the "
+      "decoder sizes its output pool from the stream's level.",
+      "To cap memory, set `num_buffers` to at least " +
+          (needed.empty() ? std::string("the count above") : needed) +
+          ": the H.264 level's decoded picture buffer plus the pictures the decoder keeps in "
+          "flight. `decoder_tuning=low-memory` lowers that count but does not remove it.",
+  };
+  return out;
+}
+
 NormalizedDiagnostic dispatcher_unavailable(RawGstError raw) {
   NormalizedDiagnostic out =
       base(std::move(raw), error_codes::kDispatcherUnavailable, "neat.dispatcher_unavailable",
@@ -1245,13 +1292,16 @@ NormalizedDiagnostic input_contract_mismatch(RawGstError raw) {
 
 } // namespace
 
-RawGstError parse_gst_error_message(GstMessage* message) {
+namespace {
+
+RawGstError parse_gst_error_or_warning_message(GstMessage* message) {
   RawGstError out;
   out.wall_time_us = std::chrono::duration_cast<std::chrono::microseconds>(
                          std::chrono::steady_clock::now().time_since_epoch())
                          .count();
   if (!message)
     return out;
+  const bool warning = GST_MESSAGE_TYPE(message) == GST_MESSAGE_WARNING;
 
   if (GST_MESSAGE_SRC(message) && GST_IS_OBJECT(GST_MESSAGE_SRC(message))) {
     const char* source_name = GST_OBJECT_NAME(GST_MESSAGE_SRC(message));
@@ -1289,7 +1339,10 @@ RawGstError parse_gst_error_message(GstMessage* message) {
 
   GError* error = nullptr;
   gchar* debug = nullptr;
-  gst_message_parse_error(message, &error, &debug);
+  if (warning)
+    gst_message_parse_warning(message, &error, &debug);
+  else
+    gst_message_parse_error(message, &error, &debug);
   if (error) {
     const char* domain = g_quark_to_string(error->domain);
     out.domain_name = domain ? domain : "";
@@ -1301,7 +1354,10 @@ RawGstError parse_gst_error_message(GstMessage* message) {
   g_free(debug);
 
   const GstStructure* details = nullptr;
-  gst_message_parse_error_details(message, &details);
+  if (warning)
+    gst_message_parse_warning_details(message, &details);
+  else
+    gst_message_parse_error_details(message, &details);
   if (details) {
     // The named Neat wire format is versioned. Unknown or unversioned payloads from that
     // namespace must not be interpreted as a contract we understand; retaining the ordinary
@@ -1331,6 +1387,16 @@ RawGstError parse_gst_error_message(GstMessage* message) {
     }
   }
   return out;
+}
+
+} // namespace
+
+RawGstError parse_gst_error_message(GstMessage* message) {
+  return parse_gst_error_or_warning_message(message);
+}
+
+RawGstError parse_gst_warning_message(GstMessage* message) {
+  return parse_gst_error_or_warning_message(message);
 }
 
 std::string redact_gst_credentials(std::string text) {
@@ -1417,6 +1483,10 @@ NormalizedDiagnostic classify_gst_error(RawGstError raw) {
   if (diagnostic_id == "neatargmax.tensor_dtype_missing" ||
       contains_ci(text, "field=dtype|format")) {
     return dtype_missing(std::move(raw));
+  }
+  if (diagnostic_id == kDecoderOutputPoolBelowRecommendationId ||
+      (contains_ci(text, "below the decoder's recommended") && contains_ci(text, "num-buffers="))) {
+    return decoder_output_pool_below_recommendation(std::move(raw));
   }
   if (diagnostic_id.find("output_pool_exhausted") != std::string::npos ||
       contains_ci(text, "failed to acquire output buffer from pool") ||

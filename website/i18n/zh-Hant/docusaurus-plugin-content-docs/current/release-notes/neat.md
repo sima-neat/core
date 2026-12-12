@@ -23,6 +23,10 @@ SiMa.ai Neat Library 的版本資訊。
 
 - `UsbCameraInput` 可擷取未壓縮的 YUYV 模式。將 `UsbCameraInputOptions::format` 設為 `UsbCameraFormat::YUYV`；`usb_camera_info()` 會檢查確切的模式，並傳回攝影機的色彩矩陣、範圍和色度資訊。將它們傳給 `PreprocOptions::input_color` 以對影格執行模型，並傳給 `ColorConvertOptions::input_colorimetry` 以轉換為 H.264 所需的 NV12。`SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` 會拒絕編碼器前的任何 CPU 轉換。預設格式仍為 MJPEG。請參閱[使用 USB 攝影機](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)。
 
+### 影片解碼 {#v070-decode}
+
+- 低於 H.264 串流層級所需的 `num_buffers` 不再無聲停滯。解碼器會保留你設定的數量並警告一次；Core 現在會印出該警告，若解碼器已收下輸入幀卻在 3 秒內未輸出任何一幀，執行會以 `misconfig.option_out_of_range` 失敗，並指出 `num_buffers`、設定值、串流大小與串流所需的數量，因此 `pull` 會回報錯誤，而不是在 `last_error()` 為空的情況下逾時。將 `num_buffers` 保留為 `-1` 可依串流決定集區大小；`decoder_tuning=low-memory` 會降低需求但不會消除。
+
 ### 棄用項目 {#v070-deprecations}
 
 - C++ 和 PyNeat 的 `RunAdvancedOptions::prepare_output_cpu_visible` 已棄用，並將於 1.0 移除。請勿設定此欄位。Core 會在對應輸出張量時處理 CPU 存取所需的同步。

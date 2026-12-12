@@ -772,7 +772,7 @@ The RTSP decoded group exposes the same decoder controls in C++ and Python:
 | `RtspDecodedInputOptions` field | Default | Purpose |
 | --- | --- | --- |
 | `decoder_input_buffers` | `-1` | Compressed-input buffer count; leave unset for the runtime default. |
-| `num_buffers` | `-1` | Decoded-output pool count; leave unset for automatic sizing. |
+| `num_buffers` | `-1` | Decoded-output pool count; leave unset for automatic sizing. An explicit count must cover the stream's decoded picture buffer (set by its H.264 level) plus the decoder's in-flight pictures, or the run fails with `misconfig.option_out_of_range` once the decoder stalls. |
 | `decoder_tuning` | `""` | Optional decoder preset, such as `throughput-low-latency`. |
 | `decoder_memory_opt` | `false` | Legacy memory preset; explicit `decoder_tuning` takes precedence. |
 

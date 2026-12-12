@@ -735,7 +735,7 @@ RTSP 디코딩 그룹은 C++와 Python에서 동일한 디코더 제어 옵션�
 | `RtspDecodedInputOptions` 필드 | 기본값 | 용도 |
 | --- | --- | --- |
 | `decoder_input_buffers` | `-1` | 압축 입력 버퍼 수입니다. 설정하지 않으면 런타임 기본값을 사용합니다. |
-| `num_buffers` | `-1` | 디코딩 출력 풀의 버퍼 수입니다. 설정하지 않으면 자동으로 크기를 정합니다. |
+| `num_buffers` | `-1` | 디코딩 출력 풀의 버퍼 수입니다. 설정하지 않으면 자동으로 크기를 정합니다. 명시적인 값은 스트림의 디코딩 픽처 버퍼(H.264 레벨이 정함)에 디코더의 처리 중 픽처 수를 더한 값을 충족해야 하며, 그렇지 않으면 디코더가 멈춘 뒤 실행이 `misconfig.option_out_of_range`로 실패합니다. |
 | `decoder_tuning` | `""` | `throughput-low-latency`와 같은 선택적 디코더 프리셋입니다. |
 | `decoder_memory_opt` | `false` | 레거시 메모리 프리셋입니다. 명시적인 `decoder_tuning`이 우선합니다. |
 

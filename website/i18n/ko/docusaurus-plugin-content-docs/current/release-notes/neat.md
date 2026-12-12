@@ -23,6 +23,10 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 
 - `UsbCameraInput`이 압축되지 않은 YUYV 모드를 캡처합니다. `UsbCameraInputOptions::format`을 `UsbCameraFormat::YUYV`로 설정하면 `usb_camera_info()`가 정확한 모드를 확인하고 카메라의 색 행렬, 범위, 색도 정보를 반환합니다. 프레임으로 모델을 실행하려면 이를 `PreprocOptions::input_color`에, H.264용 NV12로 변환하려면 `ColorConvertOptions::input_colorimetry`에 전달하세요. `SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect`는 인코더 앞의 CPU 변환을 거부합니다. 기본값은 계속 MJPEG입니다. [USB 카메라 사용하기](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)를 참조하세요.
 
+### 비디오 디코딩 {#v070-decode}
+
+- H.264 스트림의 레벨에 필요한 것보다 작은 `num_buffers`가 더 이상 조용히 멈추지 않습니다. 디코더는 설정한 값을 유지하고 한 번 경고하며, Core는 이제 그 경고를 출력하고, 디코더가 프레임을 받아들였는데도 3초 동안 아무 프레임도 내보내지 않으면 `num_buffers`, 설정한 값, 스트림 크기, 스트림에 필요한 개수를 담은 `misconfig.option_out_of_range`로 실행을 실패시킵니다. 따라서 `pull`은 빈 `last_error()`와 함께 시간 초과되는 대신 오류를 보고합니다. 스트림에 맞게 풀 크기를 정하려면 `num_buffers`를 `-1`로 두세요. `decoder_tuning=low-memory`는 필요한 개수를 줄이지만 없애지는 않습니다.
+
 ### 사용 중단 예정 {#v070-deprecations}
 
 - C++과 PyNeat의 `RunAdvancedOptions::prepare_output_cpu_visible`은 사용이 권장되지 않으며 1.0에서 제거됩니다. 이 필드는 설정하지 마세요. 출력 텐서를 매핑할 때 Core가 CPU 접근에 필요한 동기화를 처리합니다.

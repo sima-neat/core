@@ -64,6 +64,12 @@ void drain_bus(GstElement* pipeline, const std::shared_ptr<DiagCtx>& diag,
 void throw_if_bus_error(GstElement* pipeline, const std::shared_ptr<DiagCtx>& diag,
                         const char* where);
 
+// Decoder pool shortfall (#1562): a probe records each neatdecoder's first output frame, and every
+// empty poll checks whether a decoder's recorded shortfall became a stall.
+void note_decoder_output(GstElement* decoder);
+void throw_if_decoder_pool_stalled(GstElement* pipeline, const std::shared_ptr<DiagCtx>& diag,
+                                   const char* where);
+
 // -----------------------------
 // Appsink polling helper
 // Returns a GstSample* that the caller must gst_sample_unref().
