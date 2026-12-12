@@ -1057,7 +1057,14 @@ void merge_all_offline_rows() {
     const double recovered = seconds_since(up);
     merged_waits("merge all offline", run);
     const std::size_t tried = off.cameras[0]->accepted();
-    require(events_of(run, 1, 2500).empty(), "merge all offline: no event after the start");
+    // Camera 1's server sends nothing after PLAY: with its interval of 1 s that silence is a lost
+    // camera (develop's "seconds without media"), so its own source may report it and come back;
+    // the late cameras 0 and 2 report nothing more.
+    for (const SourceEvent& e : events_of(run, 100, 2500)) {
+      require(e.source == first[1].source &&
+                  (e.status == SourceStatus::Reconnecting || e.status == SourceStatus::Recovered),
+              "merge all offline: an event of " + e.source + " after the start");
+    }
     require(off.cameras[0]->accepted() > tried && off.cameras[2]->accepted() > 1U,
             "merge all offline: cameras 0 and 2 still tried by their sources");
     std::cout << "[OK] merge all offline: build " << built << " s, Recovered " << recovered
@@ -1126,7 +1133,13 @@ void merge_all_offline_rows() {
     require(statuses(back) == std::vector<SourceStatus>{SourceStatus::Recovered} &&
                 back.front().source == source0,
             "merge all offline, mixed: Recovered for camera 0");
-    require(events_of(run, 1, 2000).empty(), "merge all offline, mixed: no second event");
+    // Camera 0's server sends nothing after PLAY: its 1 s interval makes that silence a lost
+    // camera, reported by its own source; the late cameras 1 and 2 (reconnect off) report nothing.
+    for (const SourceEvent& e : events_of(run, 100, 2000)) {
+      require(e.source == source0 &&
+                  (e.status == SourceStatus::Reconnecting || e.status == SourceStatus::Recovered),
+              "merge all offline, mixed: an event of " + e.source + " after the start");
+    }
     merged_waits("merge all offline, mixed", run);
     require(off.cameras[1]->accepted() == 1U && off.cameras[2]->accepted() == 1U,
             "merge all offline, mixed: cameras 1 and 2 tried only at the build");
