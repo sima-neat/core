@@ -2994,7 +2994,9 @@ void output_capacity() {
       const std::string message = error.what();
       rejected = capacity == 0
                      ? message.find("top_k is unresolved") != std::string::npos &&
-                           message.find("positive output capacity") != std::string::npos
+                           message.find("positive output capacity") != std::string::npos &&
+                           message.find("Model::Options (C++)") != std::string::npos &&
+                           message.find("ModelOptions (Python)") != std::string::npos
                      : message.find("top_k output capacity must be 1..65536") != std::string::npos;
     }
     require(rejected, "invalid output capacity did not produce its specific diagnostic");
