@@ -1274,7 +1274,13 @@ void merge_all_offline_rows() {
     require(statuses(first) == std::vector<SourceStatus>(2, SourceStatus::Reconnecting),
             "merge all offline, cut last attempt: two Reconnecting");
     t::ScriptServer comes0(played(kSdp, held));
-    t::ScriptServer comes1(played(kSdp, held));
+    // Camera 1 is Recovered by its late source, whose Recovered comes with the stream's parameter
+    // sets (as "merge late"'s camera): a camera that plays and sends nothing stops sending.
+    t::ScriptServer comes1(played(kSdp, [](t::ScriptStream& stream) {
+      if (stream.send(in_band_sets())) {
+        stream.hold();
+      }
+    }));
     off.cameras[1]->forward_to(comes1.port(), std::chrono::milliseconds(500));
     off.cameras[0]->forward_to(comes0.port());
     const std::vector<SourceEvent> back = events_of(run, 1, 2500);
