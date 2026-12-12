@@ -1,8 +1,10 @@
 #include "nodes/groups/VideoInputGroup.h"
 
+#include "contracts/ConfigurationError.h"
 #include "nodes/common/Caps.h"
 #include "nodes/common/FileInput.h"
 #include "nodes/common/VideoTrackSelect.h"
+#include "nodes/common/internal/IsoBmffVideoTracks.h"
 #include "nodes/common/Queue.h"
 #include "nodes/common/VideoConvert.h"
 #include "nodes/common/VideoScale.h"
@@ -10,8 +12,11 @@
 #include "nodes/sima/SimaDecode.h"
 #include "pipeline/internal/SyncBuild.h"
 
+#include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -22,9 +27,49 @@ bool caps_enabled(const VideoInputGroupOptions::OutputCaps& c) {
   return c.enable || c.width > 0 || c.height > 0 || c.fps > 0;
 }
 
+std::string video_track_count_text(int tracks) {
+  if (tracks == 0) {
+    return "no video track";
+  }
+  if (tracks == 1) {
+    return "1 video track (index 0)";
+  }
+  return std::to_string(tracks) + " video tracks (indices 0.." + std::to_string(tracks - 1) + ")";
+}
+
+// The demuxer names a file's video tracks video_0, video_1, ... in file order. A pad the file
+// does not have is a configuration mistake, so refuse it here with the option named rather than
+// letting the pipeline fail at build() as an unclassified stage failure (#1561). Only an index
+// the file cannot satisfy is refused; one below the track count is still the demuxer's to
+// accept. A missing file stays with the pipeline, which reports it as io.file_not_found; a file
+// whose track index this check cannot read (not an MP4/MOV container) stays with the demuxer.
+void require_demux_video_pad_index(const VideoInputGroupOptions& opt) {
+  const int index = opt.demux_video_pad_index;
+  if (index < 0) {
+    contracts::throw_invalid_option(
+        "VideoInputGroup: demux_video_pad_index=" + std::to_string(index) +
+        " is negative; the demuxer numbers a file's video tracks from 0, so use 0 for the first "
+        "video track.");
+  }
+  std::error_code ec;
+  if (opt.path.empty() || !std::filesystem::is_regular_file(opt.path, ec) || ec) {
+    return;
+  }
+  const std::optional<int> tracks = nodes::internal::count_iso_bmff_video_tracks(opt.path);
+  if (!tracks.has_value() || index < *tracks) {
+    return;
+  }
+  contracts::throw_invalid_option(
+      "VideoInputGroup: demux_video_pad_index=" + std::to_string(index) +
+      " selects a video track that the file does not have; '" + opt.path + "' has " +
+      video_track_count_text(*tracks) + ".");
+}
+
 } // namespace
 
 simaai::neat::Graph VideoInputGroup(const VideoInputGroupOptions& opt) {
+  require_demux_video_pad_index(opt);
+
   std::vector<std::shared_ptr<simaai::neat::Node>> nodes;
 
   nodes.push_back(nodes::FileInput(opt.path));

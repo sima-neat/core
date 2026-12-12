@@ -23,6 +23,10 @@ sidebar_position: 3
 
 - `UsbCameraInput` захоплює нестиснені режими YUYV. Задайте `UsbCameraInputOptions::format` значення `UsbCameraFormat::YUYV`; `usb_camera_info()` перевіряє точний режим і повертає матрицю кольорів, діапазон і колориметрію камери. Передайте їх у `PreprocOptions::input_color`, щоб запускати модель на кадрах, і в `ColorConvertOptions::input_colorimetry`, щоб перетворювати їх на NV12 для H.264. `SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` забороняє будь-яке перетворення на CPU перед кодувальником. Типовим форматом лишається MJPEG. Див. [Використання USB-камери](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv).
 
+### Відеовхід {#v070-video-input}
+
+- `VideoInputGroup` / `groups.video_input` тепер відхиляють `demux_video_pad_index`, який файл не може задовольнити, під час створення групи з кодом `misconfig.option_out_of_range` і повідомленням, що називає опцію: від’ємний індекс або індекс поза межами відеодоріжок файлу MP4/MOV (повідомлення вказує, скільки відеодоріжок має файл). Раніше конвеєр завершувався помилкою в `build()` з кодом `runtime.element_failed`, що вказував на внутрішню чергу. Відсутній файл, як і раніше, повідомляється в `build()` як `io.file_not_found`.
+
 ### Застарілі API {#v070-deprecations}
 
 - Поле `RunAdvancedOptions::prepare_output_cpu_visible` у C++ і PyNeat застаріло. Його вилучать у версії 1.0. Залишайте це поле без налаштування. Core забезпечує видимість даних для CPU під час відображення вихідних тензорів у пам’ять.

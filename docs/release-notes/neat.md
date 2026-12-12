@@ -23,6 +23,10 @@ Release notes for the SiMa.ai Neat Library.
 
 - `UsbCameraInput` captures uncompressed YUYV modes. Set `UsbCameraInputOptions::format` to `UsbCameraFormat::YUYV`; `usb_camera_info()` checks the exact mode and returns the camera's color matrix, range and colorimetry. Pass them to `PreprocOptions::input_color` to run a model on the frames, and to `ColorConvertOptions::input_colorimetry` to convert them to NV12 for H.264. `SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` refuses any CPU conversion in front of the encoder. MJPEG stays the default. See [Use a USB Camera](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv).
 
+### Video input {#v070-video-input}
+
+- `VideoInputGroup` / `groups.video_input` now refuse a `demux_video_pad_index` the file cannot satisfy when the group is constructed, with `misconfig.option_out_of_range` and a message that names the option: a negative index, or an index past the video tracks of an MP4/MOV file (the message says how many video tracks the file has). Previously the pipeline failed at `build()` with `runtime.element_failed` naming an internal queue. A missing file is still reported at `build()` as `io.file_not_found`.
+
 ### Deprecations {#v070-deprecations}
 
 - `RunAdvancedOptions::prepare_output_cpu_visible` is deprecated in C++ and PyNeat and will be removed in 1.0. Leave it unset. Core handles CPU visibility when mapping output tensors.
