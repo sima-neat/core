@@ -428,14 +428,16 @@ int main(int argc, char** argv) {
       bad[kLatentInput] = simaai::neat::Tensor::from_vector(
           slot(base[kLatentInput], 0), kVocoderInput, simaai::neat::TensorMemory::DSP);
       check_rejected("a batch-1 noisy latent", bad,
-                     "ingress[0] does not match canonical logical_shape");
+                     "input 'noisy_latent': ingress[0] does not match canonical logical_shape "
+                     "[2,1,192,144], got [1,1,192,144]");
     }
     {
       simaai::neat::TensorList bad = to_tensors(base);
       std::vector<uint8_t> bytes(base[kLatentInput].size(), 0);
       bad[kLatentInput] = simaai::neat::Tensor::from_vector(bytes, kVectorInputs[kLatentInput],
                                                             simaai::neat::TensorMemory::DSP);
-      check_rejected("a uint8 noisy latent", bad, "tensor format does not match dtype");
+      check_rejected("a uint8 noisy latent", bad,
+                     "input 'noisy_latent': tensor format FP32 does not match dtype UINT8");
     }
     {
       simaai::neat::TensorList bad = to_tensors(base);

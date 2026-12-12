@@ -3460,25 +3460,29 @@ public:
     // The user-facing Preproc source contract, not the MLA resize output, owns
     // these limits. Check every member before the caller converts even the first.
     for (std::size_t i = 0; i < inputs.size(); ++i) {
-      validate_public_input(inputs[i], source_options_.at(i), InputStreamOptions{}, where);
-      validate_branch_geometry(describe_mat_geometry_or_throw(inputs[i], source_options_[i], where),
-                               i, where);
+      const std::string at = input_where(where, i);
+      validate_public_input(inputs[i], source_options_.at(i), InputStreamOptions{}, at.c_str());
+      validate_branch_geometry(
+          describe_mat_geometry_or_throw(inputs[i], source_options_[i], at.c_str()), i, at.c_str());
     }
   }
 
   void validate_tensors(const TensorList& inputs, const char* where) const {
     require_exact_ingress_count(inputs.size(), ingress_contracts_, where, "tensor inputs");
     for (std::size_t i = 0; i < inputs.size(); ++i) {
-      validate_public_input(inputs[i], source_options_.at(i), InputStreamOptions{}, where);
+      const std::string at = input_where(where, i);
+      validate_public_input(inputs[i], source_options_.at(i), InputStreamOptions{}, at.c_str());
       validate_branch_geometry(
-          describe_tensor_geometry_or_throw(inputs[i], source_options_[i], where), i, where);
+          describe_tensor_geometry_or_throw(inputs[i], source_options_[i], at.c_str()), i,
+          at.c_str());
     }
   }
 
   void validate_samples(const Sample& inputs, const char* where) const {
     require_exact_ingress_count(inputs.size(), ingress_contracts_, where, "sample inputs");
     for (std::size_t i = 0; i < inputs.size(); ++i) {
-      validate_public_input(inputs[i], source_options_.at(i), InputStreamOptions{}, where);
+      const std::string at = input_where(where, i);
+      validate_public_input(inputs[i], source_options_.at(i), InputStreamOptions{}, at.c_str());
       // Branch ingress is one logical tensor per input; inspect the retained
       // value directly rather than copying or mapping tensors_from_sample().
       const auto& sample = inputs[i];
@@ -3488,12 +3492,12 @@ public:
                                  : nullptr;
       if (!uses_direct_tensor_set_route() && !tensor)
         throw_model_error(error_codes::kInputShape,
-                          std::string(where) +
-                              ": branch ingress requires one tensor per logical input",
+                          at + ": branch ingress requires one tensor per logical input",
                           "Pass inputs in declared order.");
       if (tensor)
         validate_branch_geometry(
-            describe_tensor_geometry_or_throw(*tensor, source_options_[i], where), i, where);
+            describe_tensor_geometry_or_throw(*tensor, source_options_[i], at.c_str()), i,
+            at.c_str());
     }
   }
 
@@ -3644,6 +3648,14 @@ public:
   }
 
 private:
+  // Names the ingress tensor in per-input refusals, as require_exact_ingress_count does.
+  std::string input_where(const char* where, std::size_t i) const {
+    const std::string name =
+        i < ingress_contracts_.size() ? ingress_contracts_[i].source_tensor_name : std::string();
+    return std::string(where) + " input '" + (name.empty() ? "ifm" + std::to_string(i) : name) +
+           "'";
+  }
+
   void validate_branch_geometry(const InputGeometry& geometry, std::size_t i,
                                 const char* where) const {
     // Image/Preproc source dimensions are dynamic and constrained by the
@@ -3660,12 +3672,20 @@ private:
                               ? TensorLayout::CHW
                           : expected.layout == "HW" ? TensorLayout::HW
                                                     : TensorLayout::Unknown;
-      if (!input_geometry_matches_logical_shape(geometry, expected.logical_shape, layout))
+      if (!input_geometry_matches_logical_shape(geometry, expected.logical_shape, layout)) {
+        auto dims = [](auto shape) {
+          std::string out = "[";
+          for (std::size_t k = 0; k < shape.size(); ++k)
+            out += (k ? "," : "") + std::to_string(shape[k]);
+          return out + "]";
+        };
         throw_model_error(
             error_codes::kInputShape,
             std::string(where) + ": ingress[" + std::to_string(i) +
-                "] does not match canonical logical_shape",
+                "] does not match canonical logical_shape " + dims(expected.logical_shape) +
+                ", got " + dims(geometry.shape),
             "Pass every logical axis, including non-unit batch, as declared by the model.");
+      }
       return;
     }
     const auto dims = geometry.shape.empty()
@@ -3673,11 +3693,18 @@ private:
                           : tensor_compat_dims_from_shape(geometry.shape, geometry.layout);
     if ((expected.width > 0 && dims.width != expected.width) ||
         (expected.height > 0 && dims.height != expected.height) ||
-        (expected.depth > 0 && dims.depth != expected.depth))
+        (expected.depth > 0 && dims.depth != expected.depth)) {
+      auto whd = [](auto w, auto h, auto d) {
+        return "width=" + std::to_string(w) + " height=" + std::to_string(h) +
+               " depth=" + std::to_string(d);
+      };
       throw_model_error(error_codes::kInputShape,
                         std::string(where) + ": ingress[" + std::to_string(i) +
-                            "] shape does not match the declared logical input",
+                            "] shape does not match the declared logical input: expected " +
+                            whd(expected.width, expected.height, expected.depth) + ", got " +
+                            whd(dims.width, dims.height, dims.depth),
                         "Pass inputs with their declared shapes before branch preprocessing.");
+    }
   }
 
   bool uses_direct_tensor_set_route() const {
