@@ -1571,8 +1571,8 @@ RUN_TEST(
         const Row rows[] = {
             {"a silent camera", m::make_fault_error(m::Fault::Silence, rt::Phase::Process),
              PullStatus::Error, error_codes::kRtspConnectionFailed,
-             "Run::pull: Neat lost the connection to the RTSP source (RTSP: the source sent "
-             "nothing for 20 s)"},
+             "Run::pull: Neat lost the connection to the RTSP source (RTSP: the source stopped "
+             "sending)"},
             {"a lost camera", m::make_fault_error(m::Fault::SessionLost, rt::Phase::Process),
              PullStatus::Error, error_codes::kRtspConnectionFailed,
              "Run::pull: Neat lost the connection to the RTSP source (RTSP: the connection to "
