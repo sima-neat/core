@@ -1234,7 +1234,8 @@ private:
   // arrival (Stamp::source_time) to the pull.
   // Output `o`'s end answer (of its component `k`), from what its camera said
   // (dataflow_camera_end): the server's end io.source_ended; a lost camera, or a pending one never
-  // come, Closed with io.rtsp_connection_failed and its source's label; a camera back at another
+  // come, Closed with io.rtsp_connection_failed and its source's label (an Output behind a merge
+  // of cameras that all never came: the merge's end, io.source_ended); a camera back at another
   // size the mid-stream size error, as a size change within one session gives it; a stream that
   // stopped being carried the invalid-stream error with its source's label; a pending camera that
   // failed the error the build gives it today (DataflowPendingCamera::failure). An Output behind a
@@ -1259,7 +1260,7 @@ private:
     // The camera's codec (dataflow_camera_codec); a pending component's: the Output's camera's.
     const DataflowCameraConfig::Codec codec =
         camera ? dataflow_camera_codec(camera->cameras, chain, {})
-               : config_.cameras[k]->chains[pending_chain(k, o)].codec;
+               : config_.cameras[k]->chains[own_chain(k, o).value_or(0U)].codec;
     return dataflow_camera_end(end_of(k, o, camera), camera ? camera->frame.width : 0U,
                                camera ? camera->frame.height : 0U, codec, where, config_.graph_run,
                                answer);
@@ -1349,8 +1350,10 @@ private:
         return timed_out(timeout_ms, where(), err);
       case DataflowPendingCamera::State::Exhausted:
       case DataflowPendingCamera::State::Failed:
-        // The camera never came (Closed, io.rtsp_connection_failed, as GStreamer's), or it came
-        // with a stream the build would have refused (the build's error): its Outputs' end.
+        // The camera never came (Closed, io.rtsp_connection_failed, as GStreamer's; an Output
+        // behind a merge of cameras that all never came Closed io.source_ended, as a running
+        // merge's whose cameras all ended), or it came with a stream the build would have
+        // refused (the build's error): its Outputs' end.
         return first_end_answer(o, where(), err);
       case DataflowPendingCamera::State::Closed:
         return closed(o, where(), err);
@@ -1513,8 +1516,9 @@ private:
     return camera.fetches[fetch_at_[o]];
   }
   // The camera of component `k` whose own Output `o` is (its frames, its Model's results or its
-  // units), from the options: what a pending component's Output answers; 0 for a merged Output.
-  std::size_t pending_chain(std::size_t k, std::size_t o) const noexcept {
+  // units), from the options: what a pending component's Output answers; none for a merged
+  // Output (or one after the merge).
+  std::optional<std::size_t> own_chain(std::size_t k, std::size_t o) const noexcept {
     const std::vector<DataflowCameraConfig>& chains = config_.cameras[k]->chains;
     for (std::size_t j = 0; j < chains.size(); ++j) {
       for (const std::vector<std::size_t>* outputs :
@@ -1524,7 +1528,7 @@ private:
         }
       }
     }
-    return 0;
+    return std::nullopt;
   }
   /// Per component, per camera: what its source said of its end (dataflow_camera_on_event).
   std::vector<std::vector<std::shared_ptr<DataflowCameraEnd>>> camera_ends_;
@@ -1538,12 +1542,13 @@ private:
   /// the stream (Closed, io.source_ended), no one camera's: "a pipeline-level EOS belongs to all
   /// producers".
   // Output `o` of component `k`, whose Run is `camera` (null while the component is pending: the
-  // end of the camera whose own Output it is, a merged Output's the first camera's, each camera
-  // lost as a lone one is).
+  // end of the camera whose own Output it is, each camera lost as a lone one is; an Output behind
+  // a merge of several cameras the merge's own end, as a running merge's whose cameras all ended).
   DataflowCameraEnd& end_of(std::size_t k, std::size_t o, const DataflowCameraRun* camera) const {
     const auto& ends = camera_ends_[k];
     if (camera == nullptr) {
-      return *ends[pending_chain(k, o)];
+      const std::optional<std::size_t> own = own_chain(k, o);
+      return own || ends.size() == 1U ? *ends[own.value_or(0U)] : *merge_ends_[k];
     }
     const std::uint32_t chain = fetch_of(*camera, o).camera;
     if (chain != DataflowCameraRun::kMerged) {

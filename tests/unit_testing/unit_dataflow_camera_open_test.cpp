@@ -116,7 +116,8 @@
 //   merge all offline  no camera of a merge of three answers at the build (DECISIONS.md 130):
 //                the component is pending; reconnect on: three Reconnecting, the merged pull(0)
 //                Timeout, a camera whose server comes Recovered, the others late and still tried;
-//                attempts 2: three Disconnected, the Outputs Closed io.rtsp_connection_failed;
+//                attempts 2: three Disconnected, a camera's Output Closed
+//                io.rtsp_connection_failed, the merged Output Closed io.source_ended;
 //                defaults: three Disconnected at the build, never tried again; mixed: Reconnecting
 //                and two Disconnected, no second event once it runs; one silent camera in the
 //                round holds the others at most 2 s; a late camera of a codec nobody answered
@@ -1017,12 +1018,15 @@ std::size_t count_status(const std::vector<SourceEvent>& events, SourceStatus st
   return n;
 }
 
-// The Output `name`'s end as a lost lone camera's: Closed io.rtsp_connection_failed, no URL.
+// The Output `name`'s end as a lost lone camera's: Closed io.rtsp_connection_failed, no URL; the
+// merged Output's as a running merge's whose cameras all ended: Closed io.source_ended.
 void lost_end(const std::string& row, Run& run, const std::string& name) {
   Sample sample;
   PullError err;
   const PullStatus status = run.pull(name, 3000, sample, &err);
-  require(status == PullStatus::Closed && err.code == error_codes::kRtspConnectionFailed &&
+  const std::string code(name == "merged" ? error_codes::kSourceEnded
+                                          : error_codes::kRtspConnectionFailed);
+  require(status == PullStatus::Closed && err.code == code &&
               err.message.find("rtsp://") == std::string::npos &&
               err.message.find(kUser) == std::string::npos,
           row + ": the Output '" + name + "' answers " + std::to_string(static_cast<int>(status)) +
@@ -1071,8 +1075,8 @@ void merge_all_offline_rows() {
               << " s after the server came\n";
   }
   {
-    // Two attempts after the build's: every camera Disconnected once they are used up; every
-    // Output ends as a lost lone camera's.
+    // Two attempts after the build's: every camera Disconnected once they are used up; a
+    // camera's Output ends as a lost lone camera's, the merged Output as the merge's end.
     Offline off(3, 2);
     Run run = merge_of(off.options, true).build();
     const auto t0 = std::chrono::steady_clock::now();
