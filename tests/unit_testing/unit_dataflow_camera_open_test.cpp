@@ -113,6 +113,14 @@
 //                when its server comes; reconnect off: one Disconnected, no second attempt; another
 //                frame size: Disconnected, its own Output the size error; a late H.265 camera
 //                beside H.264 cameras: not carried, named by its decoder, no URL
+//   merge all offline  no camera of a merge of three answers at the build (DECISIONS.md 130):
+//                the component is pending; reconnect on: three Reconnecting, the merged pull(0)
+//                Timeout, a camera whose server comes Recovered, the others late and still tried;
+//                attempts 2: three Disconnected, the Outputs Closed io.rtsp_connection_failed;
+//                defaults: three Disconnected at the build, never tried again; mixed: Reconnecting
+//                and two Disconnected, no second event once it runs; one silent camera in the
+//                round holds the others at most 2 s; a late camera of a codec nobody answered
+//                with: not carried; close() < 0.5 s; with a pushed Input: the build fails
 #include "nodes/common/EncodedCapsFixup.h"
 #include "nodes/common/JpegParse.h"
 #include "nodes/common/Output.h"
@@ -585,6 +593,9 @@ public:
   std::size_t accepted() const noexcept {
     return accepted_.load();
   }
+  std::uint16_t port_of() const noexcept {
+    return port_;
+  }
 
 private:
   void run() {
@@ -968,6 +979,240 @@ void merge_late_rows() {
                 what.find(kUser) == std::string::npos && what.find(kPassword) == std::string::npos,
             "merge late, other codec: " + code + " " + what);
     std::cout << "[OK] merge late, other codec\n";
+  }
+}
+
+// `count` cameras into "merged" (camera 1 also into "camera1" in merge_of(.., true)), each behind
+// a LateCamera that refuses (none answers at the build), reconnect on with an interval of 1 s and
+// `attempts`, except the cameras `off` names, which keep the defaults (reconnect off).
+struct Offline {
+  std::vector<std::unique_ptr<LateCamera>> cameras;
+  std::vector<nodes::groups::RtspDecodedInputOptions> options;
+  Offline(std::size_t count, int attempts, const std::vector<bool>& off = {}) {
+    for (std::size_t k = 0; k < count; ++k) {
+      cameras.push_back(std::make_unique<LateCamera>(LateCamera::Mode::Refuse));
+      options.push_back(merged_camera(cameras.back()->url("/cam", userinfo())));
+      if (k >= off.size() || !off[k]) {
+        options.back().reconnect_interval_sec = 1;
+        options.back().reconnect_attempts = attempts;
+      }
+    }
+  }
+};
+
+std::size_t count_status(const std::vector<SourceEvent>& events, SourceStatus status) {
+  std::size_t n = 0;
+  for (const SourceEvent& e : events) {
+    n += e.status == status ? 1U : 0U;
+  }
+  return n;
+}
+
+// The Output `name`'s end as a lost lone camera's: Closed io.rtsp_connection_failed, no URL.
+void lost_end(const std::string& row, Run& run, const std::string& name) {
+  Sample sample;
+  PullError err;
+  const PullStatus status = run.pull(name, 3000, sample, &err);
+  require(status == PullStatus::Closed && err.code == error_codes::kRtspConnectionFailed &&
+              err.message.find("rtsp://") == std::string::npos &&
+              err.message.find(kUser) == std::string::npos,
+          row + ": the Output '" + name + "' answers " + std::to_string(static_cast<int>(status)) +
+              " " + err.code + " " + err.message);
+}
+
+// A merge whose cameras all fail to answer at the build (DECISIONS.md 130, last part): the
+// component is pending as a whole; each round opens every camera still to be tried; the first
+// round in which one answers plans and starts it, the others late.
+void merge_all_offline_rows() {
+  const auto held = [](t::ScriptStream& stream) { stream.hold(); };
+  {
+    // Reconnect on: the build returns, Reconnecting per camera, the merged Output waits; camera
+    // 1's server comes: Recovered for it, the component runs, cameras 0 and 2 late (their own
+    // sources go on trying, no second event).
+    Offline off(3, -1);
+    const auto t0 = std::chrono::steady_clock::now();
+    Run run = merge_of(off.options, true).build();
+    const double built = seconds_since(t0);
+    require(built < 3.0, "merge all offline: build " + std::to_string(built) + " s");
+    const std::vector<SourceEvent> first = events_of(run, 3, 2000);
+    require(statuses(first) == std::vector<SourceStatus>(3, SourceStatus::Reconnecting),
+            "merge all offline: three Reconnecting, " + std::to_string(first.size()) + " events");
+    merged_waits("merge all offline", run);
+    t::ScriptServer comes(played(kSdp, held));
+    const auto up = std::chrono::steady_clock::now();
+    off.cameras[1]->forward_to(comes.port());
+    const std::vector<SourceEvent> back = events_of(run, 1, 5000);
+    require(statuses(back) == std::vector<SourceStatus>{SourceStatus::Recovered} &&
+                back.front().source == first[1].source,
+            "merge all offline: Recovered for camera 1 after its server came");
+    const double recovered = seconds_since(up);
+    merged_waits("merge all offline", run);
+    const std::size_t tried = off.cameras[0]->accepted();
+    require(events_of(run, 1, 2500).empty(), "merge all offline: no event after the start");
+    require(off.cameras[0]->accepted() > tried && off.cameras[2]->accepted() > 1U,
+            "merge all offline: cameras 0 and 2 still tried by their sources");
+    std::cout << "[OK] merge all offline: build " << built << " s, Recovered " << recovered
+              << " s after the server came\n";
+  }
+  {
+    // Two attempts after the build's: every camera Disconnected once they are used up; every
+    // Output ends as a lost lone camera's.
+    Offline off(3, 2);
+    Run run = merge_of(off.options, true).build();
+    const auto t0 = std::chrono::steady_clock::now();
+    const std::vector<SourceEvent> events = events_of(run, 6, 6000);
+    require(count_status(events, SourceStatus::Reconnecting) == 3U &&
+                count_status(events, SourceStatus::Disconnected) == 3U && events.size() == 6U,
+            "merge all offline, attempts: three Reconnecting and three Disconnected, " +
+                std::to_string(events.size()) + " events");
+    const double lost = seconds_since(t0);
+    lost_end("merge all offline, attempts", run, "merged");
+    lost_end("merge all offline, attempts", run, "camera1");
+    for (const auto& c : off.cameras) {
+      require(c->accepted() == 3U, "merge all offline, attempts: " + std::to_string(c->accepted()) +
+                                       " connections, not 3");
+    }
+    std::cout << "[OK] merge all offline, attempts: Disconnected " << lost
+              << " s after the build\n";
+  }
+  {
+    // The default options (reconnect off): one Disconnected per camera at the build, the Outputs
+    // ended, never tried again.
+    Offline off(3, -1, {true, true, true});
+    Run run = merge_of(off.options, true).build();
+    const std::vector<SourceEvent> events = events_of(run, 3, 2000);
+    require(statuses(events) == std::vector<SourceStatus>(3, SourceStatus::Disconnected),
+            "merge all offline off: three Disconnected, " + std::to_string(events.size()) +
+                " events");
+    lost_end("merge all offline off", run, "merged");
+    lost_end("merge all offline off", run, "camera1");
+    require(events_of(run, 1, 2000).empty(), "merge all offline off: no second event");
+    for (const auto& c : off.cameras) {
+      require(c->accepted() == 1U,
+              "merge all offline off: " + std::to_string(c->accepted()) + " connections, not 1");
+    }
+    std::cout << "[OK] merge all offline off\n";
+  }
+  {
+    // Camera 0 with an interval, cameras 1 and 2 with the defaults: Reconnecting for camera 0,
+    // Disconnected for the others at the build; camera 0 comes: Recovered; the others, late with
+    // reconnect off, report nothing more.
+    Offline off(3, -1, {false, true, true});
+    Run run = merge_of(off.options, false).build();
+    const std::vector<SourceEvent> first = events_of(run, 3, 2000);
+    require(count_status(first, SourceStatus::Reconnecting) == 1U &&
+                count_status(first, SourceStatus::Disconnected) == 2U && first.size() == 3U,
+            "merge all offline, mixed: one Reconnecting, two Disconnected, " +
+                std::to_string(first.size()) + " events");
+    std::string source0;
+    for (const SourceEvent& e : first) {
+      if (e.status == SourceStatus::Reconnecting) {
+        source0 = e.source;
+      }
+    }
+    merged_waits("merge all offline, mixed", run);
+    t::ScriptServer comes(played(kSdp, held));
+    off.cameras[0]->forward_to(comes.port());
+    const std::vector<SourceEvent> back = events_of(run, 1, 5000);
+    require(statuses(back) == std::vector<SourceStatus>{SourceStatus::Recovered} &&
+                back.front().source == source0,
+            "merge all offline, mixed: Recovered for camera 0");
+    require(events_of(run, 1, 2000).empty(), "merge all offline, mixed: no second event");
+    merged_waits("merge all offline, mixed", run);
+    require(off.cameras[1]->accepted() == 1U && off.cameras[2]->accepted() == 1U,
+            "merge all offline, mixed: cameras 1 and 2 tried only at the build");
+    std::cout << "[OK] merge all offline, mixed\n";
+  }
+  {
+    // In the round after the build, camera 0 goes to a playing server and camera 1 to a host that
+    // accepts and never answers: the round waits for camera 1's answer at most the build's 2 s;
+    // camera 0 is Recovered within 3.5 s of its server coming; camera 1 is late.
+    Offline off(3, -1);
+    Run run = merge_of(off.options, false).build();
+    const std::vector<SourceEvent> first = events_of(run, 3, 2000);
+    require(first.size() == 3U, "merge all offline, one silent: three Reconnecting");
+    LateCamera silent(LateCamera::Mode::Hold);
+    t::ScriptServer comes(played(kSdp, held));
+    const auto up = std::chrono::steady_clock::now();
+    off.cameras[0]->forward_to(comes.port()); // first: a round between the two still passes
+    off.cameras[1]->forward_to(silent.port_of());
+    const std::vector<SourceEvent> back = events_of(run, 1, 3500);
+    const double recovered = seconds_since(up);
+    require(statuses(back) == std::vector<SourceStatus>{SourceStatus::Recovered} &&
+                back.front().source == first[0].source,
+            "merge all offline, one silent: Recovered for camera 0 within 3.5 s");
+    merged_waits("merge all offline, one silent", run);
+    std::cout << "[OK] merge all offline, one silent: Recovered " << recovered
+              << " s after the server came\n";
+  }
+  {
+    // The round's answered camera is H.264; camera 0, H.265, did not answer: no level to plan its
+    // decoder from: Failed, the merged Output answers the build's not-carried error.
+    Offline off(3, -1);
+    off.options[0].codec = nodes::groups::RtspCodec::H265;
+    Run run = merge_of(off.options, false).build();
+    require(events_of(run, 3, 2000).size() == 3U, "merge all offline, other codec: Reconnecting");
+    t::ScriptServer comes(played(kSdp, held));
+    off.cameras[1]->forward_to(comes.port());
+    Sample sample;
+    PullError err;
+    const PullStatus status = run.pull("merged", 5000, sample, &err);
+    require(status == PullStatus::Error && err.code == error_codes::kOptionOutOfRange &&
+                err.message.find("answered is of its codec (H.265)") != std::string::npos &&
+                err.message.find("rtsp://") == std::string::npos &&
+                err.message.find(kUser) == std::string::npos,
+            "merge all offline, other codec: " + std::to_string(static_cast<int>(status)) + " " +
+                err.code + " " + err.message);
+    std::cout << "[OK] merge all offline, other codec\n";
+  }
+  // close() while the component is pending, between rounds and during a round's open of a host
+  // that never answers: it returns at once.
+  for (const bool mid_round : {false, true}) {
+    Offline off(3, -1);
+    LateCamera silent(LateCamera::Mode::Hold);
+    Run run = merge_of(off.options, false).build();
+    (void)events_of(run, 3, 2000);
+    if (mid_round) {
+      off.cameras[2]->forward_to(silent.port_of());
+      std::this_thread::sleep_for(std::chrono::milliseconds(1300)); // inside the next round
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    run.close();
+    const double took = seconds_since(t0);
+    require(took < 0.5, "merge all offline, close: " + std::to_string(took) + " s");
+    std::cout << "[OK] merge all offline, close" << (mid_round ? " mid-round: " : ": ") << took
+              << " s\n";
+  }
+  {
+    // A merge with a pushed Input and no camera answering: the build fails as before (the
+    // merge's frame is not known).
+    Offline off(2, -1);
+    InputOptions in;
+    in.payload_type = PayloadType::Image;
+    in.format = FormatTag::NV12;
+    in.width = 1280;
+    in.height = 720;
+    Graph into("merged");
+    into.add(nodes::Input("merged_frame"));
+    into.add(nodes::Output("merged"));
+    Graph app("app_source");
+    app.add(nodes::Input("app", in));
+    Graph g;
+    for (const auto& o : off.options) {
+      g.connect(nodes::groups::RtspDecodedInput(o), into);
+    }
+    g.connect(app, into);
+    std::string code;
+    std::string what;
+    try {
+      (void)g.build();
+    } catch (const NeatError& e) {
+      code = e.report().error_code;
+      what = e.what();
+    }
+    require(code == error_codes::kRtspConnectionFailed && what.find(kUser) == std::string::npos,
+            "merge all offline, pushed Input: the build answers " + code + " " + what);
+    std::cout << "[OK] merge all offline, pushed Input\n";
   }
 }
 
@@ -2498,4 +2743,5 @@ RUN_TEST(
         std::cout << "[OK] 404 at a later attempt\n";
       }
       merge_late_rows();
+      merge_all_offline_rows();
     }));
