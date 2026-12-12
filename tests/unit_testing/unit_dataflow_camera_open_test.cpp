@@ -1356,14 +1356,15 @@ void cut_rows() {
     // Silent, merge with an answered camera, off: the build returns within 3 s; the silent camera
     // is late with why = the build's timeout and its own source reports it (one Disconnected,
     // nothing from the build); the merge goes on. Runtime 28b06e3: Disconnected at the source's
-    // start; with the late source's one attempt: about 20 s after the source's start.
+    // start; with the late source's one attempt: about 20 s after the source's start. Camera 0's
+    // server plays and sends nothing: its interval 30 s keeps its silence bound (20 s with
+    // reconnect off) past the row's 25 s, so the one event is the silent camera's.
     t::ScriptServer cam0(played(kSdp, held));
     LateCamera silent(LateCamera::Mode::Hold);
+    nodes::groups::RtspDecodedInputOptions o0 = merged_camera(cam0.url("/cam"));
+    o0.reconnect_interval_sec = 30;
     const auto t0 = std::chrono::steady_clock::now();
-    Run run =
-        merge_of({merged_camera(cam0.url("/cam")), merged_camera(silent.url("/cam", userinfo()))},
-                 false)
-            .build();
+    Run run = merge_of({o0, merged_camera(silent.url("/cam", userinfo()))}, false).build();
     const double built = seconds_since(t0);
     require(built < 3.0,
             "cut, silent merged with an answered camera: build " + std::to_string(built) + " s");
