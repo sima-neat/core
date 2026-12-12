@@ -8,7 +8,9 @@
 
 #include <gst/gst.h>
 
+#include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <functional>
@@ -195,6 +197,13 @@ std::vector<float> tensor_float_values(const simaai::neat::Tensor& tensor) {
   return values;
 }
 
+// The first `n` float values of a decoded tensor (fewer if the tensor is shorter).
+std::vector<float> leading_values(const simaai::neat::Tensor& tensor, std::size_t n) {
+  const std::vector<float> values = tensor_float_values(tensor);
+  const std::size_t count = std::min(n, values.size());
+  return std::vector<float>(values.begin(), values.begin() + static_cast<std::ptrdiff_t>(count));
+}
+
 void check_boxdecode_tensor_roundtrip(const simaai::neat::Tensor& tensor) {
   using namespace simaai::neat;
   const std::string format = read_detection_format(tensor);
@@ -359,6 +368,24 @@ RUN_TEST(
       require(pose_as_bbox.size() == 1 && pose_as_bbox[0].shape[1] == kDecodedBoxColumns,
               "decode_bbox should keep working on pose payloads");
 
+      // strict must not reject a valid payload just because top_k caps its rows.
+      {
+        const Tensor strict_pose =
+            make_wire_tensor(make_pose_payload(2, 3), kDetectionFormatBboxPose);
+        const auto full = decode_pose(TensorList{strict_pose}, 0, 0, 0, true).front();
+        const auto capped = decode_pose(TensorList{strict_pose}, 0, 0, 1, true).front();
+        require(capped.boxes.shape == std::vector<int64_t>({1, kDecodedBoxColumns}) &&
+                    capped.keypoints.shape ==
+                        std::vector<int64_t>({1, kDecodedPoseKeypoints, kDecodedPoseColumns}),
+                "strict pose top_k should cap boxes and keypoints");
+        require(tensor_float_values(capped.boxes) == leading_values(full.boxes, 6) &&
+                    tensor_float_values(capped.keypoints) == leading_values(full.keypoints, 51),
+                "strict pose top_k should keep the leading rows");
+        require(decode_bbox(TensorList{strict_pose}, 0, 0, 1, true).front().shape ==
+                    std::vector<int64_t>({1, kDecodedBoxColumns}),
+                "strict decode_bbox top_k should cap pose payload boxes");
+      }
+
       const Tensor pose_tensor_with_bbox_tag =
           make_wire_tensor(make_pose_payload(1, 1), kDetectionFormatBbox);
       require(decode_pose(TensorList{pose_tensor_with_bbox_tag}).front().keypoints.shape[0] == 1,
@@ -380,6 +407,25 @@ RUN_TEST(
                                        static_cast<std::size_t>(kDecodedMaskHeight),
               "segmentation mask payload size mismatch");
       require(mask_bytes[0] == 0 && mask_bytes[255] == 255, "segmentation mask values mismatch");
+
+      {
+        const Tensor strict_seg =
+            make_wire_tensor(make_segmentation_payload(2, 3), kDetectionFormatBboxSegmentation);
+        const auto full = decode_segmentation(TensorList{strict_seg}, 0, 0, 0, true).front();
+        const auto capped = decode_segmentation(TensorList{strict_seg}, 0, 0, 1, true).front();
+        require(capped.boxes.shape == std::vector<int64_t>({1, kDecodedBoxColumns}) &&
+                    capped.masks.shape ==
+                        std::vector<int64_t>({1, kDecodedMaskHeight, kDecodedMaskWidth}),
+                "strict segmentation top_k should cap boxes and masks");
+        const std::vector<uint8_t> full_masks = full.masks.copy_payload_bytes();
+        require(tensor_float_values(capped.boxes) == leading_values(full.boxes, 6) &&
+                    capped.masks.copy_payload_bytes() ==
+                        std::vector<uint8_t>(full_masks.begin(), full_masks.begin() + 25600),
+                "strict segmentation top_k should keep the leading rows");
+        require(decode_bbox(TensorList{strict_seg}, 0, 0, 1, true).front().shape ==
+                    std::vector<int64_t>({1, kDecodedBoxColumns}),
+                "strict decode_bbox top_k should cap segmentation payload boxes");
+      }
 
       require(throws_with([&]() { (void)decode_pose(TensorList{seg_tensor}); }, "format mismatch"),
               "decode_pose should reject segmentation-tagged tensors");
@@ -556,6 +602,17 @@ RUN_TEST(
                   },
                   "exceeds"),
               "strict mode must reject a count header beyond capacity");
+      // The row cap applies after the capacity check, so it cannot hide an overrun.
+      require(throws_with(
+                  [&]() {
+                    (void)decode_segmentation_pose(TensorList{overrun_tensor}, 0, 0, 1,
+                                                   /*strict=*/true);
+                  },
+                  "exceeds"),
+              "strict top_k must still reject a count header beyond capacity");
+      require(throws_with([&]() { (void)decode_bbox(TensorList{overrun_tensor}, 0, 0, 1, true); },
+                          "exceeds"),
+              "strict decode_bbox top_k must still reject a count header beyond capacity");
 
       // top_k caps the rows returned without changing the region strides.
       const Tensor capped_tensor = make_wire_tensor(make_segmentation_pose_payload(4, 8),
@@ -568,6 +625,29 @@ RUN_TEST(
               "top_k must cap the decoded row count");
       require(capped.masks.copy_payload_bytes()[sp_mask_bytes] == 2,
               "a top_k-capped decode must keep the capacity-derived mask stride");
+
+      // strict + top_k caps the rows of every region, still strided by capacity.
+      {
+        const auto full =
+            decode_segmentation_pose(TensorList{capped_tensor}, 0, 0, 0, true).front();
+        const auto strict_capped =
+            decode_segmentation_pose(TensorList{capped_tensor}, 0, 0, /*top_k=*/2, /*strict=*/true)
+                .front();
+        require(strict_capped.boxes.shape[0] == 2 && strict_capped.masks.shape[0] == 2 &&
+                    strict_capped.keypoints.shape[0] == 2,
+                "strict top_k must cap the decoded row count");
+        require(tensor_float_values(strict_capped.boxes) == leading_values(full.boxes, 12) &&
+                    tensor_float_values(strict_capped.keypoints) ==
+                        leading_values(full.keypoints, 2 * sp_pose_stride),
+                "strict top_k should keep the leading boxes and keypoints");
+        const std::vector<uint8_t> strict_masks = strict_capped.masks.copy_payload_bytes();
+        require(strict_masks.size() == 2U * sp_mask_bytes && strict_masks[0] == 1 &&
+                    strict_masks[sp_mask_bytes] == 2,
+                "a strict top_k-capped decode must keep the capacity-derived mask stride");
+        require(decode_bbox(TensorList{capped_tensor}, 0, 0, 2, true).front().shape ==
+                    std::vector<int64_t>({2, kDecodedBoxColumns}),
+                "strict decode_bbox top_k should cap segmentation-pose payload boxes");
+      }
 
       // ---- versioned masks payload (Segment Anything) ----
 
@@ -602,11 +682,20 @@ RUN_TEST(
         const auto as_boxes = decode_bbox(TensorList{v1}).front();
         require(as_boxes.shape == std::vector<int64_t>({2, kDecodedBoxColumns}),
                 "decode_bbox must read V1 records, not the magic as a count");
+        const auto strict_capped = decode_segmentation(TensorList{v1}, 0, 0, 1, true).front();
         require(decode_segmentation(TensorList{v1}, 0, 0, 1).front().masks.shape ==
                         std::vector<int64_t>({1, 720, 1280}) &&
-                    throws_with([&]() { (void)decode_segmentation(TensorList{v1}, 0, 0, 1, true); },
-                                "exceeds"),
-                "V1 top_k must cap non-strict and reject strict decoding");
+                    strict_capped.masks.shape == std::vector<int64_t>({1, 720, 1280}),
+                "V1 top_k must cap both non-strict and strict decoding");
+        require(tensor_float_values(strict_capped.boxes) ==
+                    std::vector<float>({0, 0, 0, 0, .875f, 3}),
+                "strict V1 top_k should keep the leading record, including an empty mask");
+        const std::vector<uint8_t> strict_mask = strict_capped.masks.copy_payload_bytes();
+        require(strict_mask.front() == 3 && strict_mask.back() == 3,
+                "strict V1 top_k should keep the leading mask");
+        require(decode_bbox(TensorList{v1}, 0, 0, 1, true).front().shape ==
+                    std::vector<int64_t>({1, kDecodedBoxColumns}),
+                "strict decode_bbox top_k should cap V1 records");
         require(throws_with([&]() { (void)decode_pose(TensorList{v1}); }, "no keypoints") ||
                     throws_with([&]() { (void)decode_pose(TensorList{v1}); }, "format"),
                 "pose decoding of a masks payload must fail");
