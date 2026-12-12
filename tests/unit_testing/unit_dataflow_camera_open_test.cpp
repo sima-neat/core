@@ -1289,8 +1289,11 @@ void merge_all_offline_rows() {
             "merge all offline, cut last attempt: Recovered for camera 0");
     const auto planned = std::chrono::steady_clock::now();
     std::vector<SourceEvent> camera1;
+    std::string seen; // every event after camera 0's Recovered, for the failure's text
     while (camera1.empty() && seconds_since(planned) < 3.0) {
       for (const SourceEvent& e : events_of(run, 1, 100)) {
+        seen += " " + e.source + ":" + std::to_string(static_cast<int>(e.status)) + "@" +
+                std::to_string(seconds_since(planned));
         if (e.source == first[1].source) {
           camera1.push_back(e);
         }
@@ -1303,7 +1306,9 @@ void merge_all_offline_rows() {
                 (camera1.empty() ? std::string("no event")
                                  : std::to_string(static_cast<int>(camera1.front().status))) +
                 " at " + std::to_string(recovered) + " s after camera 0's start, " +
-                std::to_string(comes1.connections()) + " connections of its server");
+                std::to_string(comes1.connections()) + " connections of its server, " +
+                std::to_string(comes0.connections()) + " of camera 0's, running " +
+                std::to_string(static_cast<int>(run.running())) + ", events" + seen);
     std::cout << "[OK] merge all offline, cut last attempt: camera 1 Recovered " << recovered
               << " s after camera 0's start\n";
   }
