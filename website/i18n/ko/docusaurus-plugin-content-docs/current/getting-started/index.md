@@ -13,7 +13,8 @@ Palette SDK는 Modalix에서 AI 애플리케이션을 구축하기 위한 SiMa.a
 이 개요에서 Palette SDK의 주요 구성 요소를 살펴보고 설정, 모델 준비 또는
 애플리케이션 개발에 적합한 경로를 선택할 수 있습니다.
 
-![Palette SDK, Neat Library, Model Compiler, LLiMa 및 Modalix DevKit으로 구성된 Palette SDK 소프트웨어 스택](@site/../docs/images/neat-software-stack-animated.svg)
+![Palette SDK, Library, Model Compiler, LLiMa 및 Modalix DevKit으로 구성된 Palette 소프트웨어 스택](@site/../docs/images/neat-software-stack-animated.svg#gh-light-mode-only)
+![Palette SDK, Library, Model Compiler, LLiMa 및 Modalix DevKit으로 구성된 Palette 소프트웨어 스택](@site/../docs/images/neat-software-stack-animated-dark.svg#gh-dark-mode-only)
 
 <div class="overview-section-label">개발자 여정</div>
 
