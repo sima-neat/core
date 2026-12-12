@@ -21,7 +21,7 @@ struct VideoSenderRtpOptions {
 
 struct VideoSenderEncoderOptions {
   int bitrate_kbps = 4000;
-  std::string profile = "baseline";
+  std::string profile = "main";
   std::string level = "4.0";
 };
 

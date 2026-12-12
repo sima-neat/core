@@ -87,7 +87,7 @@ graph.add(pyneat.groups.video_sender(opt))
 
 MJPEG를 사용하려면 C++에서는 `SimaEncodeType::MJPEG`, Python에서는 `pyneat.SimaEncodeType.MJPEG`를 선택하고 `quality`를 1~100으로 설정합니다. 비트레이트, 속도 제어, 프로파일, 레벨, GOP, IDR 설정은 지정하지 않습니다. `FromRaw`는 전달한 옵션을 복사하므로 팩토리를 호출하기 전에 설정해야 합니다.
 
-기존 `opt.encoder`의 비트레이트/프로파일/레벨 재정의는 원시 H.264/H.265 전송에 계속 적용됩니다. `sync=true`는 타임스탬프에 맞춰 전송하며 기본값 `false`는 해당 클록 대기 없이 전송합니다. `async=true`는 UDP 싱크 시작 시 첫 버퍼를 기다릴 수 있게 하며 기본값은 `false`입니다. Python에서는 이 옵션을 `async_`로 제공합니다.
+기존 `opt.encoder`의 비트레이트/프로파일/레벨 재정의는 원시 H.264/H.265 전송에 계속 적용됩니다. 프로파일을 지정하지 않은 원시 H.264 전송은 `main`으로 인코딩하지만, 단독으로 사용하는 `SimaEncode`의 기본값은 `baseline`입니다. `sync=true`는 타임스탬프에 맞춰 전송하며 기본값 `false`는 해당 클록 대기 없이 전송합니다. `async=true`는 UDP 싱크 시작 시 첫 버퍼를 기다릴 수 있게 하며 기본값은 `false`입니다. Python에서는 이 옵션을 `async_`로 제공합니다.
 
 ## 인코딩된 프레임
 

@@ -247,6 +247,8 @@ neat::Graph graph_for(const Config& c, const neat::Sample& seed, int port) {
     encode.rate_control = "vbr";
     encode.gop_length = 30;
     encode.idr_interval = 90;
+    if (c.codec == "h264")
+      encode.profile = "baseline"; // the saved references were measured at baseline
   }
   if (c.sender()) {
     auto sender = c.passthrough() ? groups::VideoSenderOptions::Passthrough(sender_codec(c))
