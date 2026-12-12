@@ -1112,8 +1112,10 @@ void merge_all_offline_rows() {
   {
     // Camera 0 with an interval, cameras 1 and 2 with the defaults: Reconnecting for camera 0,
     // Disconnected for the others at the build; camera 0 comes: Recovered; the others, late with
-    // reconnect off, report nothing more.
+    // reconnect off, report nothing more. Camera 0's interval (4 s) is its silence bound: its
+    // server serves one connection, so the row ends before camera 0 is lost.
     Offline off(3, -1, {false, true, true});
+    off.options[0].reconnect_interval_sec = 4;
     Run run = merge_of(off.options, false).build();
     const std::vector<SourceEvent> first = events_of(run, 3, 2000);
     require(count_status(first, SourceStatus::Reconnecting) == 1U &&
@@ -1129,12 +1131,11 @@ void merge_all_offline_rows() {
     merged_waits("merge all offline, mixed", run);
     t::ScriptServer comes(played(kSdp, held));
     off.cameras[0]->forward_to(comes.port());
-    const std::vector<SourceEvent> back = events_of(run, 1, 5000);
+    const std::vector<SourceEvent> back = events_of(run, 1, 7000);
     require(statuses(back) == std::vector<SourceStatus>{SourceStatus::Recovered} &&
                 back.front().source == source0,
             "merge all offline, mixed: Recovered for camera 0");
-    // Camera 0's server sends nothing after PLAY: its 1 s interval makes that silence a lost
-    // camera, reported by its own source; the late cameras 1 and 2 (reconnect off) report nothing.
+    // The late cameras 1 and 2 (reconnect off) report nothing.
     for (const SourceEvent& e : events_of(run, 100, 2000)) {
       require(e.source == source0 &&
                   (e.status == SourceStatus::Reconnecting || e.status == SourceStatus::Recovered),
