@@ -292,6 +292,50 @@ def test_graph_ambiguous_default_diagnostic_python():
         run.close()
 
 
+def _rgb_tensor(width, height):
+    return pyneat.Tensor.from_numpy(np.zeros((height, width, 3), np.uint8), copy=True,
+                                    image_format=pyneat.PixelFormat.RGB)
+
+
+def _resize_capacity_run(input_max, resize_max):
+    resize = pyneat.ResizeOptions()
+    resize.width, resize.height = 32, 24
+    input_options = pyneat.InputOptions()
+    if input_max:
+        input_options.max_width, input_options.max_height = 128, 96
+    if resize_max:
+        resize.max_input_width, resize.max_input_height = 128, 96
+    graph = pyneat.Graph("resize_capacity")
+    graph.add(pyneat.nodes.input("in", input_options))
+    graph.add(pyneat.nodes.resize(resize))
+    graph.add(pyneat.nodes.output())
+    return graph.build([_rgb_tensor(64, 48)])
+
+
+@pytest.mark.parametrize("input_max", [False, True])
+def test_resize_graph_accepts_frames_up_to_declared_max(input_max):
+    _require_phase3_runtime()
+
+    run = _resize_capacity_run(input_max, resize_max=True)
+    try:
+        assert list(run.run([_rgb_tensor(128, 96)], timeout_ms=10000)[0].shape) == [24, 32, 3]
+        with pytest.raises(Exception, match="input width 129 exceeds configured capacity 128"):
+            run.run([_rgb_tensor(129, 96)], timeout_ms=10000)
+    finally:
+        run.close()
+
+
+def test_input_max_alone_reaches_the_resize_bound():
+    _require_phase3_runtime()
+
+    run = _resize_capacity_run(input_max=True, resize_max=False)
+    try:
+        with pytest.raises(Exception, match="Set ResizeOptions.max_input_width"):
+            run.run([_rgb_tensor(128, 96)], timeout_ms=10000)
+    finally:
+        run.close()
+
+
 @pytest.mark.parametrize("shape,axes", [((1, 8, 8, 4), "NHWC"), ((8, 8, 4), "HWC"),
                                        ((1, 8, 8, 4), "")])
 @pytest.mark.parametrize("with_quant_metadata", [False, True])
