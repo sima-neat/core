@@ -307,10 +307,11 @@ simaai::dataflow::Result<simaai::dataflow::media::RtspSession> try_open_dataflow
 // (dataflow_late_description), `why` its build attempt's error, `stream` and `on_event` its
 // source's as for a camera that answered. A camera of a pending merge (DataflowPendingCamera) that
 // did not answer in the round that started it: `why` its last attempt's error, `attempts` the
-// attempts it has left (negative: unlimited; none: its options'; a camera late at the build with
-// no interval: -1, so that its source finishes the cut attempt), and `reported` when the pending
-// merge already sent the event the source sends at its start (Reconnecting, or Disconnected
-// without an attempt left), which its source's first event then is and is not sent again.
+// attempts it has left (negative: unlimited; none: its options'; a camera late at the build, or
+// cut by a pending merge's round, with no interval: -1, so that its source finishes the cut
+// attempt), and `reported` when the pending merge already sent the event the source sends at its
+// start (Reconnecting, or Disconnected without an attempt left), which its source's first event
+// then is and is not sent again.
 struct DataflowLateCamera {
   simaai::dataflow::media::StreamDescription planned;
   simaai::dataflow::Error why;
@@ -347,6 +348,9 @@ add_dataflow_late_camera(simaai::dataflow::Net& net, std::string name,
 // the answer and the parameter sets, as rtspsrc waits; only the build's attempt bounds the answer,
 // to keep build() short.
 inline constexpr std::chrono::seconds kDataflowCameraAnswerBy{2};
+// How long a pending merge's round waits for its other cameras after its first answer
+// (DataflowPendingCamera; DECISIONS.md 134): cameras that answer together start together.
+inline constexpr std::chrono::milliseconds kDataflowCameraRoundGrace{200};
 struct DataflowCameraAttemptBounds {
   std::chrono::steady_clock::time_point deadline;
   std::chrono::steady_clock::time_point answer_by;
@@ -376,10 +380,14 @@ void dataflow_open_cameras(std::size_t n, const std::function<void(std::size_t)>
 // GStreamer's RtspReconnect times its restarts, sleeping on an eventfd between rounds. A round
 // opens every camera then due in parallel (dataflow_open_cameras): a lone camera's attempt bounded
 // by kDataflowCameraOpenBudget alone, a merge's camera by the build's bounds
-// (dataflow_camera_attempt_bounds: an answer within kDataflowCameraAnswerBy), so that a silent
-// camera holds the others of its round 2 s at most. When a camera answers, its component is
-// planned (`plan`, on the opener's thread: the round's sessions, every other camera late) and
-// published:
+// (dataflow_camera_attempt_bounds: an answer within kDataflowCameraAnswerBy). A round of more than
+// one camera ends kDataflowCameraRoundGrace after its first answer, sooner when no other open is
+// still running (DECISIONS.md 134): its opens get a wake of the round's own, which then cuts the
+// opens still running (Fault::Stopped). A cut open has not failed: its camera's last error stays,
+// no event, and with an interval the attempt is given back (its late source makes it); without
+// one, its late source makes the one background attempt (attempts -1). When a camera answers, its
+// component is planned (`plan`, on the opener's thread: the round's sessions, every other camera
+// late) and published:
 //
 //   Pending --round fails, Retry--> Pending (each camera's attempts left counted down; a camera
 //      |                            whose attempts are out: its Disconnected)
@@ -463,6 +471,7 @@ private:
   const Plan plan_;
   const std::chrono::steady_clock::time_point first_at_; ///< the build's start: a cut one's budget
   int wake_ = -1;
+  int round_wake_ = -1; ///< the round's opens' wake (its grace's end, close()); drained each round
   mutable std::mutex mu_;
   std::condition_variable cv_;
   State state_ = State::Pending; ///< Closed: close() began (request_close)
