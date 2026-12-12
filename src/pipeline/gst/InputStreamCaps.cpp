@@ -96,20 +96,14 @@ bool apply_caps_or_throw(InputStream::State& st, const SampleSpec& caps_spec, co
   return true;
 }
 
+// spec.caps_key and spec.caps_string must describe spec at the stream framerate.
 CapsDecision maybe_update_caps_for_spec(InputStream::State& st, const SampleSpec& spec,
                                         const char* where) {
-  SampleSpec caps_spec = spec;
-  if (caps_spec.kind == SampleMediaKind::RawVideo) {
-    caps_spec.fps_n = st.src_opt.fps_n;
-    caps_spec.fps_d = st.src_opt.fps_d;
-  }
-  caps_spec.caps_key = capkey_from_spec(caps_spec);
-  caps_spec.caps_string = caps_string_from_spec(caps_spec);
-  CapKey key = caps_spec.caps_key;
+  const CapKey& key = spec.caps_key;
 
   if (spec.kind == SampleMediaKind::Encoded) {
     if (!st.current_key.has_value()) {
-      apply_caps_or_throw(st, caps_spec, where);
+      apply_caps_or_throw(st, spec, where);
       return CapsDecision::Push;
     }
     if (*st.current_key != key) {
@@ -148,7 +142,7 @@ CapsDecision maybe_update_caps_for_spec(InputStream::State& st, const SampleSpec
       throw std::runtime_error(oss.str());
     }
     if (!st.current_key.has_value()) {
-      const bool applied = apply_caps_or_throw(st, caps_spec, where);
+      const bool applied = apply_caps_or_throw(st, spec, where);
       if (applied) {
         st.current_tensor_spec = spec;
       }
@@ -194,7 +188,7 @@ CapsDecision maybe_update_caps_for_spec(InputStream::State& st, const SampleSpec
     oss << (where ? where : "InputStream")
         << ": input payload kind/caps mismatch. This stream was built for tensor input; "
         << "expected " << sample_spec_payload_summary(*st.current_tensor_spec) << ", received "
-        << sample_spec_payload_summary(caps_spec)
+        << sample_spec_payload_summary(spec)
         << ". If you are feeding a cv::Mat or RGB/BGR/GRAY image Tensor, enable Generic "
            "Preproc with Model::Options::preprocess.kind=InputKind::Image and "
            "preprocess.enable=AutoFlag::On; otherwise feed a Tensor that already matches "
@@ -207,7 +201,7 @@ CapsDecision maybe_update_caps_for_spec(InputStream::State& st, const SampleSpec
   }
 
   if (!st.current_key.has_value()) {
-    apply_caps_or_throw(st, caps_spec, where);
+    apply_caps_or_throw(st, spec, where);
     return CapsDecision::Push;
   }
   if (*st.current_key == key) {
@@ -267,11 +261,11 @@ CapsDecision maybe_update_caps_for_spec(InputStream::State& st, const SampleSpec
     st.pending_count += 1;
     if (st.pending_count < stable)
       return CapsDecision::Queue;
-    apply_caps_or_throw(st, caps_spec, where);
+    apply_caps_or_throw(st, spec, where);
     return CapsDecision::Flush;
   }
 
-  apply_caps_or_throw(st, caps_spec, where);
+  apply_caps_or_throw(st, spec, where);
   return CapsDecision::Push;
 }
 } // namespace simaai::neat
