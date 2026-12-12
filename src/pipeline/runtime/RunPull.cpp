@@ -40,6 +40,8 @@ using pipeline_internal::trim_copy;
 
 namespace {
 
+thread_local void (*g_wait_interrupt_check)() = nullptr;
+
 bool attach_public_holder_loan_or_error(runtime::RunCore& core, Sample& sample,
                                         std::string* message) {
   auto gate = core.holder_loan_gate;
@@ -110,6 +112,7 @@ PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
                                               simaai::neat::graph::NodeId node_id, int timeout_ms,
                                               std::string_view where, Sample& out, PullError* err) {
   const std::string label(where.empty() ? "Run::pull" : where);
+  auto loan_wait = std::chrono::milliseconds::zero();
   std::optional<std::chrono::steady_clock::time_point> deadline;
   if (timeout_ms > 0) {
     deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
@@ -192,16 +195,21 @@ PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
       pipeline_internal::error_util::set_pull_error(err, error_codes::kRuntimePull, message);
       return PullStatus::Timeout;
     }
+    auto delay = kPullWaitPollQuantum;
     if (deadline.has_value()) {
       const auto now = std::chrono::steady_clock::now();
       if (now >= *deadline) {
         pipeline_internal::error_util::set_pull_error(err, error_codes::kRuntimePull, message);
         return PullStatus::Timeout;
       }
-      const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(*deadline - now);
-      std::this_thread::sleep_for(std::min(kPullWaitPollQuantum, remaining));
-    } else {
-      std::this_thread::sleep_for(kPullWaitPollQuantum);
+      delay =
+          std::min(delay, std::chrono::duration_cast<std::chrono::milliseconds>(*deadline - now));
+    }
+    std::this_thread::sleep_for(delay);
+    loan_wait += delay;
+    if (loan_wait >= run_internal::kWaitInterruptSlice) {
+      run_internal::check_wait_interrupt();
+      loan_wait = std::chrono::milliseconds::zero();
     }
   }
 }
@@ -498,13 +506,41 @@ std::optional<SourceEvent> Run::poll_source_event() {
   return core_ && core_->source_events ? core_->source_events->pop() : std::nullopt;
 }
 
+run_internal::WaitInterruptScope::WaitInterruptScope(void (*check)())
+    : previous_(std::exchange(g_wait_interrupt_check, check)) {}
+
+run_internal::WaitInterruptScope::~WaitInterruptScope() {
+  g_wait_interrupt_check = previous_;
+}
+
+bool run_internal::wait_interrupt_active() {
+  return g_wait_interrupt_check != nullptr;
+}
+
+void run_internal::check_wait_interrupt() {
+  // Cleared while it runs and once it throws, so neither a Run the caller closes from it nor the
+  // unwinding teardown can be interrupted.
+  if (auto* check = std::exchange(g_wait_interrupt_check, nullptr)) {
+    check();
+    g_wait_interrupt_check = check;
+  }
+}
+
+void run_internal::check_wait_interrupt(std::unique_lock<std::mutex>& lock) {
+  lock.unlock();
+  check_wait_interrupt();
+  lock.lock();
+}
+
 PullStatus Run::pull(int timeout_ms, Sample& out, PullError* err) {
-  if (!core_) {
+  // Held because an interrupt check may close this Run while the pull waits.
+  const auto core = core_;
+  if (!core) {
     pipeline_internal::error_util::set_pull_error(err, error_codes::kRuntimePull,
                                                   "Run::pull: stream is closed");
     return PullStatus::Closed;
   }
-  return core_->pull(timeout_ms, out, err);
+  return core->pull(timeout_ms, out, err);
 }
 
 PullStatus Run::pull(std::string_view output_name, int timeout_ms, Sample& out, PullError* err) {
@@ -513,12 +549,13 @@ PullStatus Run::pull(std::string_view output_name, int timeout_ms, Sample& out, 
                                                   "Run::pull(name): output name is empty");
     return PullStatus::Error;
   }
-  if (!core_) {
+  const auto core = core_;
+  if (!core) {
     pipeline_internal::error_util::set_pull_error(err, error_codes::kRuntimePull,
                                                   "Run::pull(name): stream is closed");
     return PullStatus::Closed;
   }
-  return core_->pull_named_output(output_name, timeout_ms, out, err);
+  return core->pull_named_output(output_name, timeout_ms, out, err);
 }
 
 bool runtime::RunCore::attach_public_output_loan(Sample& sample, std::string* err) {
@@ -641,7 +678,16 @@ PullStatus runtime::RunCore::pull(int timeout_ms, Sample& out, PullError* err,
     deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
   }
 
+  const bool interruptible = run_internal::wait_interrupt_active();
+  auto interrupt_check_at = pull_started_at + run_internal::kWaitInterruptSlice;
   std::unique_lock<std::mutex> lock(st->pipeline.out_mu);
+  const auto wait_for_output = [&](std::chrono::milliseconds slice) {
+    st->pipeline.out_cv.wait_for(lock, slice);
+    if (!interruptible || std::chrono::steady_clock::now() < interrupt_check_at)
+      return;
+    run_internal::check_wait_interrupt(lock);
+    interrupt_check_at = std::chrono::steady_clock::now() + run_internal::kWaitInterruptSlice;
+  };
   if (timeout_ms < 0) {
     while (!wait_ready()) {
       const std::string loop_err = last_error();
@@ -649,7 +695,7 @@ PullStatus runtime::RunCore::pull(int timeout_ms, Sample& out, PullError* err,
         lock.unlock();
         return handle_stream_error(loop_err);
       }
-      st->pipeline.out_cv.wait_for(lock, kPullWaitPollQuantum);
+      wait_for_output(kPullWaitPollQuantum);
     }
   } else {
     while (!wait_ready()) {
@@ -726,7 +772,7 @@ PullStatus runtime::RunCore::pull(int timeout_ms, Sample& out, PullError* err,
         return PullStatus::Timeout;
       }
       const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(*deadline - now);
-      st->pipeline.out_cv.wait_for(lock, std::min(kPullWaitPollQuantum, remaining));
+      wait_for_output(std::min(kPullWaitPollQuantum, remaining));
     }
   }
 
@@ -761,9 +807,9 @@ PullStatus runtime::RunCore::pull(int timeout_ms, Sample& out, PullError* err,
         }
         const auto remaining =
             std::chrono::duration_cast<std::chrono::milliseconds>(*deadline - now);
-        st->pipeline.out_cv.wait_for(lock, std::min(kPullWaitPollQuantum, remaining));
+        wait_for_output(std::min(kPullWaitPollQuantum, remaining));
       } else {
-        st->pipeline.out_cv.wait_for(lock, kPullWaitPollQuantum);
+        wait_for_output(kPullWaitPollQuantum);
       }
       continue;
     }
@@ -920,7 +966,8 @@ void Run::require_async_pull_mode(const char* where) const {
 
 std::optional<Sample> Run::pull(int timeout_ms) {
   require_async_pull_mode("Run::pull");
-  return core_ ? core_->pull_optional(timeout_ms) : std::nullopt;
+  const auto core = core_;
+  return core ? core->pull_optional(timeout_ms) : std::nullopt;
 }
 
 std::optional<Sample> Run::pull(std::string_view output_name, int timeout_ms) {

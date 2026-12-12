@@ -2374,7 +2374,7 @@ void rebuild_sync_cache(CachePtrT& run_cache, BuildFn& build_sync_runner, const 
 template <typename InputT, typename NodesVersionT, typename CachePtrT, typename BuildFn>
 Sample run_sync_cached_input(const std::vector<std::shared_ptr<Node>>& nodes,
                              NodesVersionT& nodes_version, std::string& last_pipeline,
-                             CachePtrT& run_cache, const InputT& input, const RunOptions& opt,
+                             CachePtrT& graph_cache, const InputT& input, const RunOptions& opt,
                              RunInputKind kind, BuildFn&& build_sync_runner,
                              pipeline_internal::InputMemoryTarget planned_allocation =
                                  pipeline_internal::InputMemoryTarget::Unspecified) {
@@ -2400,6 +2400,8 @@ Sample run_sync_cached_input(const std::vector<std::shared_ptr<Node>>& nodes,
   const uint64_t version = nodes_version.load(std::memory_order_relaxed);
   const RunOptions run_opt = session_build_resolve_build_opt(RunMode::Sync, opt);
   const int timeout_ms = resolved_input_timeout_ms(run_opt);
+  // Owned by this call: a Python signal handler can change the graph while the call waits.
+  CachePtrT run_cache = std::move(graph_cache);
   const bool reuse_cache =
       should_reuse_sync_cache(run_cache, kind, version, run_opt, spec.caps_key);
 
@@ -2453,12 +2455,16 @@ Sample run_sync_cached_input(const std::vector<std::shared_ptr<Node>>& nodes,
           timeout_ms, run_cache && run_cache->sync_prefill_warmed ? 1 : 0);
     }
     try {
+      Sample out;
       if (max_buffers > 1) {
         const bool allow_startup_lag = !run_cache->sync_prefill_warmed;
-        return run_sync_prefill_typed(run_cache, input, timeout_ms, max_buffers, allow_startup_lag);
+        out = run_sync_prefill_typed(run_cache, input, timeout_ms, max_buffers, allow_startup_lag);
+      } else {
+        run_cache->sync_prefill_warmed = true;
+        out = run_sync_once_typed(run_cache->runner, input, timeout_ms);
       }
-      run_cache->sync_prefill_warmed = true;
-      return run_sync_once_typed(run_cache->runner, input, timeout_ms);
+      graph_cache = std::move(run_cache);
+      return out;
     } catch (...) {
       // A failed call may still produce output; it must not satisfy the next call.
       run_cache.reset();

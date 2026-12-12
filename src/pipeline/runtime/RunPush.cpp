@@ -423,10 +423,16 @@ bool admit_input_queue_locked(runtime::RunCore& core, runtime::PipelineSegmentRu
   // failure. The drop / keep-latest policies apply only to non-blocking callers (the user-facing
   // try_push at graph ingress, which pushes with block=false).
   if (block) {
-    segment.in_cv.wait(lock, [&]() {
+    const auto admissible = [&]() {
       return (core.stop_requested.load() || segment.stream.reached_eos()) || segment.input_closed ||
              !run_internal::queue_full(segment.in_queue, max);
-    });
+    };
+    if (run_internal::wait_interrupt_active()) {
+      while (!segment.in_cv.wait_for(lock, run_internal::kWaitInterruptSlice, admissible))
+        run_internal::check_wait_interrupt(lock);
+    } else {
+      segment.in_cv.wait(lock, admissible);
+    }
   } else if (core.opt.overflow_policy == OverflowPolicy::Block) {
     if (run_internal::queue_full(segment.in_queue, max)) {
       return reject("queue_full_block");
@@ -708,12 +714,14 @@ bool Run::push_holder_impl(const std::shared_ptr<void>& holder, bool block) {
 }
 
 bool Run::push_message_impl(const Sample& msg, bool block) {
-  if (!core_) {
+  // Held because an interrupt check may close this Run while the push waits.
+  const auto core = core_;
+  if (!core) {
     throw std::runtime_error(
         decorate_with_error_code(error_codes::kRuntimePull, "Run::push: stream is closed"));
   }
   enforce_public_sample_push_transferable(msg, "Run::push");
-  return push_message_to_core(*core_, msg, block);
+  return push_message_to_core(*core, msg, block);
 }
 bool Run::push_sample_impl(const Sample& msg, bool block) {
   if (core_ && core_->pipeline.public_input_contract && !core_->pipeline.input_route_processor)
