@@ -200,7 +200,8 @@ class VulcanCiDocsOnlyTests(unittest.TestCase):
         self.assertEqual(hardware["if"],
                          "${{ !cancelled() && (inputs.build_mode || 'standard') == 'standard' "
                          "&& needs.detect-changes.outputs.docs_only != 'true' "
-                         "&& needs.build.result == 'success' && needs.build-pciehost-packages.result == 'success' "
+                         "&& needs.build.result == 'success' && needs.resolve-test-runner.result == 'success' "
+                         "&& needs.build-pciehost-packages.result == 'success' "
                          "&& ((inputs.validation_only && needs.publish-vulcan-artifacts.result == 'skipped' "
                          "&& needs.publish-pciehost-package.result == 'skipped') "
                          "|| (!inputs.validation_only && needs.publish-vulcan-artifacts.result == 'success' "
@@ -256,23 +257,32 @@ class VulcanCiDocsOnlyTests(unittest.TestCase):
     def test_pcie_card_check_requires_the_exact_build(self) -> None:
         daily, official = "3.1.0_develop_B3120", "3.0.1_master_B2798"
         build = "SIMA_BUILD_VERSION = {}\n".format
-        for name, expected, card, ssh_status, accepted in (
+        other = build("3.1.0_develop_B3393")
+        for name, expected, files, ssh_status, accepted in (
             ("daily", daily, build(daily), 0, True),
             ("official", official, build(official), 0, True),
-            ("both build files agree", daily, build(daily) + f"SIMA_BUILD_VERSION={daily}\n", 0, True),
+            ("both build files agree", daily, (build(daily), f"SIMA_BUILD_VERSION={daily}\n"), 0, True),
+            ("first file has no final newline", daily, (build(daily).strip(), build(daily)), 0, True),
+            ("other build after an unfinished line", daily, (build(daily) + "X = 1", other), 0, False),
             ("same platform, other build", "3.1.0_develop_B3393",
              "DISTRO_VERSION = 3.1.0\n" + build(daily), 0, False),
             ("build number is a prefix", "3.1.0_develop_B312", build(daily), 0, False),
-            ("build files disagree", daily, build(daily) + build("3.1.0_develop_B3393"), 0, False),
+            ("build files disagree", daily, (build(daily), other), 0, False),
             ("platform only", daily, "DISTRO_VERSION = 3.1.0\n", 0, False),
+            ("ssh fails after printing the right build", daily, build(daily), 255, False),
             ("card unreachable", daily, "", 255, False),
             ("runner not resolved", "", build(daily), 0, False),
             ("expected is only a platform", "3.1.0", build(daily), 0, False),
         ):
             with self.subTest(case=name), tempfile.TemporaryDirectory() as work:
                 root = Path(work)
-                (root / "card").write_text(card)
-                (root / "ssh").write_text(f'#!/bin/sh\ncat "{root}/card"\nexit {ssh_status}\n')
+                # Run the real remote command against fixture files.
+                (root / "etc").mkdir()
+                for file, text in zip(("build", "buildinfo"), files if isinstance(files, tuple) else (files,)):
+                    (root / "etc" / file).write_text(text)
+                (root / "ssh").write_text(
+                    "#!/bin/sh\nfor command; do :; done\n"
+                    f'sh -c "$(printf %s "$command" | sed "s|/etc/|{root}/etc/|g")"\nexit {ssh_status}\n')
                 (root / "ssh").chmod(0o755)
                 output = root / "output"
                 output.write_text("")

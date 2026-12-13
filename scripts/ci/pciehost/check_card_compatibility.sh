@@ -14,7 +14,8 @@ if [[ ! "${expected}" =~ ^[0-9]+\.[0-9]+\.[0-9]+_(master|develop)_B[1-9][0-9]*$ 
   exit 1
 fi
 
-build_files="$(ssh_card 'cat /etc/build /etc/buildinfo 2>/dev/null || true')"
+# The echo keeps the files apart when the first has no final newline.
+build_files="$(ssh_card 'for file in /etc/build /etc/buildinfo; do cat "$file" 2>/dev/null; echo; done')"
 actual="$(sed -nE 's/^[[:space:]]*SIMA_BUILD_VERSION[[:space:]]*=[[:space:]]*([^[:space:]]+)[[:space:]]*$/\1/p' \
   <<<"${build_files}" | sort -u | paste -sd, -)"
 

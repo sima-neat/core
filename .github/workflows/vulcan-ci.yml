@@ -1851,7 +1851,7 @@ jobs:
 
   test-pciehost-hardware:
     name: Test PCIe Host Hardware
-    if: ${{ !cancelled() && (inputs.build_mode || 'standard') == 'standard' && needs.detect-changes.outputs.docs_only != 'true' && needs.build.result == 'success' && needs.build-pciehost-packages.result == 'success' && ((inputs.validation_only && needs.publish-vulcan-artifacts.result == 'skipped' && needs.publish-pciehost-package.result == 'skipped') || (!inputs.validation_only && needs.publish-vulcan-artifacts.result == 'success' && needs.publish-pciehost-package.result == 'success')) }}
+    if: ${{ !cancelled() && (inputs.build_mode || 'standard') == 'standard' && needs.detect-changes.outputs.docs_only != 'true' && needs.build.result == 'success' && needs.resolve-test-runner.result == 'success' && needs.build-pciehost-packages.result == 'success' && ((inputs.validation_only && needs.publish-vulcan-artifacts.result == 'skipped' && needs.publish-pciehost-package.result == 'skipped') || (!inputs.validation_only && needs.publish-vulcan-artifacts.result == 'success' && needs.publish-pciehost-package.result == 'success')) }}
     needs:
       - detect-changes
       - resolve-vulcan-config
