@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import numpy as np
 import pytest
 
 import pyneat
@@ -62,3 +63,40 @@ def test_tensor_from_list_is_isolated_from_source():
   tensor = pyneat.Tensor.from_list(data)
   data[0] = 99.0  # mutating the source list must not affect the tensor
   assert tensor.to_numpy().tolist() == [1.0, 2.0, 3.0]
+
+
+def test_tensor_from_list_keeps_the_int32_limits():
+  limits = [-(2**31), 2**31 - 1]
+  tensor = pyneat.Tensor.from_list(limits, memory="cpu")
+  assert tensor.dtype == pyneat.TensorDType.Int32
+  assert tensor.to_numpy().tolist() == limits
+
+
+@pytest.mark.parametrize(
+    "data, refused",
+    [
+        ([2**31], "data[0] = 2147483648"),
+        ([-(2**31) - 1], "data[0] = -2147483649"),
+        ([1, 2**31, 3_000_000_000, -(2**40), 1733700000123456789], "data[1] = 2147483648"),
+        ([2**63 - 1], "data[0] = 9223372036854775807"),
+        ([-(2**63)], "data[0] = -9223372036854775808"),
+        ([[1, 2], [3, 2**40]], "data[1][1] = 1099511627776"),
+        ([True, 2**40], "data[1] = 1099511627776"),
+        ([np.int64(2**40), 1], "data[0] = 1099511627776"),
+        ([np.uint32(3_000_000_000), -1], "data[0] = 3000000000"),
+        ([42, 2**64 - 59], "data[1] = 18446744073709551557"),  # NumPy infers float64
+        ([[-1], [2**63 + 1]], "data[1][0] = 9223372036854775809"),
+    ],
+)
+def test_tensor_from_list_refuses_integers_outside_int32(data, refused):
+  with pytest.raises(ValueError) as error:
+    pyneat.Tensor.from_list(data, memory="cpu")
+  message = str(error.value)
+  assert f"{refused} does not fit Int32 (-2147483648 to 2147483647)" in message
+  assert 'pass dtype="float64" if every value is within +/-2**53' in message
+
+
+def test_tensor_from_list_keeps_large_floats():
+  tensor = pyneat.Tensor.from_list([1, 2.0**63], memory="cpu")
+  assert tensor.dtype == pyneat.TensorDType.Float64
+  assert tensor.to_numpy().tolist() == [1.0, 2.0**63]
