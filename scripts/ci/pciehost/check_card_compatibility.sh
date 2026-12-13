@@ -5,47 +5,31 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=common.sh
 source "${SCRIPT_DIR}/common.sh"
 
-expected="$({
-  python3 - "${WORKSPACE}/deps/manifest.json" <<'PY'
-import json
-import sys
-
-with open(sys.argv[1], encoding="utf-8") as manifest_file:
-    version = str(json.load(manifest_file).get("platform-version", "")).strip()
-if not version:
-    raise SystemExit("deps/manifest.json does not define platform-version")
-print(version.split("+", 1)[0])
-PY
-})"
-
-actual="$(ssh_card "awk -F= '\
-  \$1 ~ /^[[:space:]]*DISTRO_VERSION[[:space:]]*\$/ { \
-    value=\$2; \
-    sub(/^[[:space:]]+/, \"\", value); \
-    sub(/[[:space:]]+\$/, \"\", value); \
-    print value; \
-    exit \
-  }' /etc/buildinfo")"
-
-if [[ -z "${actual}" ]]; then
-  echo "ERROR: PCIe card /etc/buildinfo does not define DISTRO_VERSION." >&2
+# The DevKit firmware for this build's SDK, such as 3.1.0_develop_B3120. CI takes
+# it from the runner resolver: for official builds it differs from the manifest's
+# elxr_version.
+expected="${EXPECTED_ELXR_VERSION:-}"
+if [[ ! "${expected}" =~ ^[0-9]+\.[0-9]+\.[0-9]+_(master|develop)_B[1-9][0-9]*$ ]]; then
+  echo "ERROR: EXPECTED_ELXR_VERSION must name the exact build the PCIe card needs, got '${expected}'." >&2
   exit 1
 fi
 
+build_files="$(ssh_card 'cat /etc/build /etc/buildinfo 2>/dev/null || true')"
+actual="$(sed -nE 's/^[[:space:]]*SIMA_BUILD_VERSION[[:space:]]*=[[:space:]]*([^[:space:]]+)[[:space:]]*$/\1/p' \
+  <<<"${build_files}" | sort -u | paste -sd, -)"
+
+write_state_var PCIE_CARD_BUILD_EXPECTED "${expected}"
+write_state_var PCIE_CARD_BUILD_ACTUAL "${actual}"
+
+compatible=false
 if [[ "${actual}" == "${expected}" ]]; then
-  echo "PCIe card platform is compatible: ${actual}"
-else
-  write_state_var PCIE_CARD_PLATFORM_EXPECTED "${expected}"
-  write_state_var PCIE_CARD_PLATFORM_ACTUAL "${actual}"
-  if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
-    printf 'compatible=false\n' >>"${GITHUB_OUTPUT}"
-  fi
-  echo "ERROR: PCIe card platform ${actual} is incompatible with package platform ${expected}." >&2
+  compatible=true
+fi
+if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+  printf 'compatible=%s\n' "${compatible}" >>"${GITHUB_OUTPUT}"
+fi
+if [[ "${compatible}" != true ]]; then
+  echo "ERROR: The PCIe card is on ${actual:-an unknown build}, but this build needs ${expected}. Update the card before rerunning." >&2
   exit 1
 fi
-
-write_state_var PCIE_CARD_PLATFORM_EXPECTED "${expected}"
-write_state_var PCIE_CARD_PLATFORM_ACTUAL "${actual}"
-if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
-  printf 'compatible=true\n' >>"${GITHUB_OUTPUT}"
-fi
+echo "PCIe card is on the exact build: ${actual}"

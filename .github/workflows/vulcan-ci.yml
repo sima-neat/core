@@ -1855,6 +1855,7 @@ jobs:
     needs:
       - detect-changes
       - resolve-vulcan-config
+      - resolve-test-runner
       - build
       - build-pciehost-packages
       - publish-vulcan-artifacts
@@ -1958,9 +1959,11 @@ jobs:
           set -euo pipefail
           ./scripts/ci/pciehost/prepare_card_prerequisites.sh
 
-      - name: Check PCIe card platform compatibility
+      - name: Check PCIe card build
         id: check_pcie_card_compatibility
         shell: bash
+        env:
+          EXPECTED_ELXR_VERSION: ${{ needs.resolve-test-runner.outputs.devkit_firmware }}
         run: |
           set -euo pipefail
           ./scripts/ci/pciehost/check_card_compatibility.sh
