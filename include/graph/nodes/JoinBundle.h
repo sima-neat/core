@@ -61,7 +61,9 @@ struct JoinBundleOptions {
  *
  * Buffers samples per join key (selected by `JoinKeyPolicy`) and emits a bundle once the
  * required inputs are present (or once `emit_partial` allows). Unmatched keys are evicted
- * by capacity (`max_pending_keys`) or by timeout (`timeout_ms`).
+ * by capacity (`max_pending_keys`) or by timeout (`timeout_ms`). Every sample dropped by
+ * eviction, replaced by a same-key sample on the same input, or still pending at `stop()` is
+ * reported through `StageEmitter::report_dropped_inputs()`; no partial bundle is emitted.
  *
  * @see JoinBundleNode
  * @see JoinKeyPolicy
@@ -75,10 +77,14 @@ public:
 
   /// Bind the executor to its runtime ports.
   void set_ports(const StagePorts& ports) override;
+  /// Keep the runtime emitter used to report dropped samples.
+  void set_emitter(StageEmitter* emitter) override;
   /// Buffer the incoming sample under its join key, emit a bundle if ready.
   void on_input(StageMsg&& msg, std::vector<StageOutMsg>& out) override;
   /// Periodic tick used to evict timed-out pending keys.
   void on_tick(std::int64_t now_ns, std::vector<StageOutMsg>& out) override;
+  /// Drop, count and release every sample still pending.
+  void stop() override;
 
 private:
   /// Per-key in-flight bundle being assembled — one entry per pending join key.
@@ -94,6 +100,7 @@ private:
   void evict_oldest_();
   bool ready_(const Pending& pending) const;
   void erase_key_(const std::string& key);
+  void report_dropped_(std::size_t count);
 
   JoinBundleOptions opt_;
   std::vector<std::string> input_names_;
@@ -103,6 +110,7 @@ private:
   std::unordered_map<std::string, Pending> pending_;
   std::deque<std::string> order_;
   PortId out_port_ = kInvalidPort;
+  StageEmitter* emitter_ = nullptr;
 };
 
 /**

@@ -3,10 +3,12 @@
 #include "nodes/common/Caps.h"
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
+#include "pipeline/runtime/RunInternal.h"
 #include "test_main.h"
 #include "test_utils.h"
 
 #include <chrono>
+#include <cstdint>
 #include <functional>
 #include <string>
 #include <thread>
@@ -66,6 +68,50 @@ void require_strict_combine_error(simaai::neat::Run& run, const std::string& inp
   auto out = run.pull("combined", 100);
   require(!out.has_value(), label + ": strict combine should not emit an output");
   require_contains(run.last_error(), needle, label + ": runtime error mismatch");
+}
+
+// Samples that a ByFrame combine never matches must be accounted for once its input ends: every
+// pushed sample is either part of a delivered bundle or counted as a dropped input.
+void require_unmatched_combine_samples_are_counted() {
+  constexpr int kFrames = 12;
+  simaai::neat::Graph join = simaai::neat::graphs::Combine({"left", "right"}, "combined",
+                                                           simaai::neat::CombinePolicy::ByFrame);
+  simaai::neat::Run run = join.build();
+
+  int matched = 0;
+  for (int frame = 0; frame < kFrames; ++frame) {
+    require(run.push("left", simaai::neat::Sample{sample_with_frame(frame, "cam-left", 0x11)}),
+            "Unmatched Combine left push failed: " + run.last_error());
+    if (frame % 2 == 0) {
+      require(run.push("right", simaai::neat::Sample{sample_with_frame(frame, "cam-right", 0x22)}),
+              "Unmatched Combine right push failed: " + run.last_error());
+      auto out = run.pull("combined", 5000);
+      require(out.has_value(), "Unmatched Combine pull timed out: " + run.last_error());
+      require_bundle_fields(*out, "Unmatched Combine");
+      ++matched;
+    }
+  }
+
+  run.close_input();
+  while (run.pull("combined", 2000).has_value()) {
+    ++matched;
+  }
+
+  const int unmatched = kFrames - matched;
+  const simaai::neat::RunStats stats = simaai::neat::run_internal::stats(run);
+  require(matched == kFrames / 2,
+          "Unmatched Combine should deliver only the matched bundles, got " +
+              std::to_string(matched));
+  require(stats.inputs_dropped == static_cast<std::uint64_t>(unmatched),
+          "Unmatched Combine should count each unmatched sample as dropped: inputs_dropped=" +
+              std::to_string(stats.inputs_dropped) + " expected=" + std::to_string(unmatched));
+  require(stats.inputs_pushed == 2U * static_cast<std::uint64_t>(matched) + stats.inputs_dropped,
+          "Unmatched Combine stats should reconcile: inputs_pushed=" +
+              std::to_string(stats.inputs_pushed) + " matched=" + std::to_string(matched) +
+              " inputs_dropped=" + std::to_string(stats.inputs_dropped));
+  require(run.last_error().empty(),
+          "Unmatched Combine should not raise an error: " + run.last_error());
+  run.close();
 }
 
 } // namespace
@@ -394,6 +440,8 @@ RUN_TEST("graph_migration_phaseA3_combine_helper_test", [] {
                                  "Combine ByFrame must not fall back to PTS");
     run.close();
   }
+
+  require_unmatched_combine_samples_are_counted();
 
   {
     simaai::neat::Graph join = simaai::neat::graphs::Combine({"left", "right"}, "combined",
