@@ -70,6 +70,14 @@ RUN_TEST("unit_run_queue_depth_preset_test", [] {
     require(direct->opt.queue_depth == p.depth,
             "an unresolved preset must not start with unbounded queues");
     direct->close();
+    auto sync = runtime::RunCore::start_single_pipeline(InputStream{}, run_options(p.preset, -1),
+                                                        InputStreamOptions{}, RunMode::Sync);
+    require(sync->opt.queue_depth == 1,
+            "a synchronous direct start must resolve an unset depth to 1");
+    sync->close();
+    require(runtime::graph_runtime_options_from_run_options(run_options(p.preset, -1)).edge_queue ==
+                static_cast<std::size_t>(p.depth),
+            "an unset edge queue must follow the preset");
     for (const int requested : {-1, 0, 2, 4, 5}) {
       const int expected = requested < 0 ? p.depth : requested;
       const std::string where =
@@ -120,6 +128,15 @@ RUN_TEST("unit_run_queue_depth_preset_test", [] {
   stream.update_holder_loan_credits();
   require(stream.holder_loan_credits == std::numeric_limits<int>::max() - 1,
           "large queues must reserve whole samples without overflowing the credit count");
+
+  bool direct_threw = false;
+  try {
+    (void)runtime::RunCore::start_single_pipeline(
+        InputStream{}, run_options(RunPreset::Balanced, -2), InputStreamOptions{}, RunMode::Async);
+  } catch (const NeatError& e) {
+    direct_threw = e.report().error_code == error_codes::kOptionOutOfRange;
+  }
+  require(direct_threw, "a direct start must refuse depth -2 with misconfig.option_out_of_range");
 
   bool threw = false;
   try {
