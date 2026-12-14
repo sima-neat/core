@@ -48,7 +48,7 @@ void validate_encode_options(const SimaEncodeOptions& o) {
     require(!o.quality || (*o.quality >= 1 && *o.quality <= 100), "quality must be within 1..100");
     return;
   }
-  // The default GOP uses the rounded-up frame rate and is limited to 1000 frames.
+  // Scheduler caps the rounded-up encoder rate at 1000 and the clock ratio at 65535.
   require(o.fps <= 1000LL * o.fps_den && 65535LL * o.fps >= 1000LL * o.fps_den,
           "fps / fps_den must be between 1000/65535 and 1000 fps for H.264/H.265");
   require(o.rate_control != "cbr" || 3LL * o.fps >= o.fps_den,

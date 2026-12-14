@@ -54,6 +54,7 @@ struct Accounting {
   std::atomic<std::int64_t> start{0}, last_output{0}, last_encoder{0}, producer_end{0};
   std::atomic<bool> failed{false}, producer_done{false};
   std::vector<double> output_latency, encoder_latency;
+  std::uint64_t measured_au_bytes = 0;
   std::vector<std::vector<std::uint8_t>> reference;
   std::string error;
   int payload_type;
@@ -95,8 +96,10 @@ struct Accounting {
     require(gst_buffer_get_size(buffer) != 0, "empty encoded access unit");
     if (id == 0)
       first_au_ms = seconds(submitted[0], now) * 1000;
-    if (id >= kWarmup)
+    if (id >= kWarmup) {
       encoder_latency.push_back(seconds(submitted[id], now) * 1000);
+      measured_au_bytes += gst_buffer_get_size(buffer);
+    }
     if (id < kCaptureFrames) {
       std::vector<std::uint8_t> bytes(gst_buffer_get_size(buffer));
       require(gst_buffer_extract(buffer, 0, bytes.data(), bytes.size()) == bytes.size(),

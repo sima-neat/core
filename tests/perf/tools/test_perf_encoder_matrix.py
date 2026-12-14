@@ -139,6 +139,33 @@ class EncoderMatrixTest(unittest.TestCase):
         self.assertEqual(result.reason_code, schema.ReasonCode.REGRESSION_P50)
         self.assertEqual(result.run_meta["regression_reasons"], ["REGRESSION_P50", "REGRESSION_P95"])
 
+    def test_fractional_h264_dma_references_match_commands(self):
+        root = Path(__file__).resolve().parents[1] / "baselines/v2/modalix_encoder"
+        cases = [s for s in runner.ENCODER_SCENARIOS if "30000/1001" in s.args]
+        self.assertEqual({s.args[1] for s in cases}, {"standalone", "raw-sender"})
+        for spec in cases:
+            data = json.loads((root / f"{spec.scenario_id}.json").read_text())
+            baseline = schema.parse_scenario_baseline(data)
+            self.assertEqual(baseline.scenario_id, spec.scenario_id)
+            self.assertGreater(baseline.metrics_thresholds.first_au_ms_max, 0)
+            workload = baseline.encoder_reference["workload"]
+            self.assertEqual((workload["input_fps"], workload["input_fps_den"]), (30000, 1001))
+
+    def test_first_access_unit_limit_uses_median_of_three_cold_starts(self):
+        self.baseline = replace(self.baseline, metrics_thresholds=replace(
+            self.baseline.metrics_thresholds, first_au_ms_max=28))
+        def measure(first):
+            self.calls.clear()
+            return self.run_case(lambda i, row: row.update(first_au_ms=first[i]))
+
+        self.assertEqual(measure([28, 28, 45, 50]).status, schema.ResultStatus.PASS)
+        late = measure([29, 29, 20, 10])
+        self.assertEqual(late.reason_code, schema.ReasonCode.REGRESSION_STARTUP)
+        self.assertEqual(late.run_meta["median_first_au_ms"], 29)
+        self.assertEqual(measure([0, 10, 10, 10]).reason_code, schema.ReasonCode.HARNESS_SCHEMA_INVALID)
+        self.calls.clear()
+        self.assertEqual(self.run_case().reason_code, schema.ReasonCode.HARNESS_SCHEMA_INVALID)
+
     def test_encoder_references_cannot_omit_identity_or_allow_zero_fps_or_loss(self):
         good = asdict(self.baseline)
         self.assertEqual(schema.parse_scenario_baseline(good), self.baseline)

@@ -1480,7 +1480,8 @@ std::vector<RawFrame> patterned_frames(int count) {
   return frames;
 }
 
-std::vector<RawFrame> decode_units(const EncodedCodec& codec, const std::vector<Sample>& units) {
+std::vector<RawFrame> decode_units(const EncodedCodec& codec, const std::vector<Sample>& units,
+                                   int expected_fps_n, int expected_fps_d) {
   auto pipeline = parse_pipeline("appsrc name=source format=time caps=\"" + encoded_caps(codec) +
                                      "\" ! " + codec.parser + " ! " + software_decoder(codec) +
                                      " ! videoconvert ! video/x-raw,format=NV12 ! "
@@ -1511,6 +1512,20 @@ std::vector<RawFrame> decode_units(const EncodedCodec& codec, const std::vector<
     require(decoded.size() < units.size(), "decoder produced duplicate output");
     require(GST_BUFFER_PTS(gst_sample_get_buffer(out.get())) == units[decoded.size()].pts_ns,
             "decoded timestamp differs from encoded timestamp");
+    // The reference decoder gets no input rate. H.264 and H.265 carry it in the bitstream.
+    if (codec.format != FormatTag::ENCODED) {
+      const auto* caps = gst_sample_get_caps(out.get());
+      const auto* structure = caps ? gst_caps_get_structure(caps, 0) : nullptr;
+      int decoded_fps_n = 0;
+      int decoded_fps_d = 0;
+      require(
+          structure &&
+              gst_structure_get_fraction(structure, "framerate", &decoded_fps_n, &decoded_fps_d) &&
+              decoded_fps_n == expected_fps_n && decoded_fps_d == expected_fps_d,
+          std::string(codec.name) + " decoded caps do not signal " +
+              std::to_string(expected_fps_n) + "/" + std::to_string(expected_fps_d) + " (got " +
+              std::to_string(decoded_fps_n) + "/" + std::to_string(decoded_fps_d) + ")");
+    }
     decoded.push_back(tight_frame_from_sample(out.get(), FormatTag::NV12, "decoded output"));
   }
   require(decoded.size() == units.size(), "software decode lost accepted frames");
@@ -1519,11 +1534,9 @@ std::vector<RawFrame> decode_units(const EncodedCodec& codec, const std::vector<
 
 std::vector<Sample> encode_contract(
     const EncodedCodec& codec, const std::vector<RawFrame>& frames, bool dma, int padding,
-    bool cancel = false, bool cbr = false, bool intra = false, bool fractional = false,
+    bool cancel = false, bool cbr = false, bool intra = false, int fps_n = kFps, int fps_d = 1,
     simaai::neat::EncoderInputPolicy policy = simaai::neat::EncoderInputPolicy::Compatible) {
   using namespace simaai::neat;
-  const int fps_n = fractional ? 30000 : kFps;
-  const int fps_d = fractional ? 1001 : 1;
   auto options = encoder_options(codec);
   options.fps = fps_n;
   options.fps_den = fps_d;
@@ -1642,7 +1655,7 @@ std::vector<Sample> encode_contract(
                   gst_structure_get_int(structure, "height", &height) &&
                   width == frames.front().width && height == frames.front().height,
               "encoded output caps do not match input resolution");
-      if (fractional) {
+      if (fps_d != 1) {
         int caps_fps_n = 0, caps_fps_d = 0;
         require(gst_structure_get_fraction(structure, "framerate", &caps_fps_n, &caps_fps_d) &&
                     caps_fps_n == fps_n && caps_fps_d == fps_d,
@@ -1859,15 +1872,16 @@ void run_encoder_contract(const EncodedCodec& codec) {
     reject_unrepresentable_jpeg_dimensions();
   const auto frames = patterned_frames(32);
   const auto first = encode_contract(codec, frames, false, 64);
-  const auto decoded = decode_units(codec, first);
+  const auto decoded = decode_units(codec, first, kFps, 1);
   require_pattern_quality(frames, decoded);
-  const auto second = decode_units(codec, encode_contract(codec, frames, true, 0));
+  const auto second = decode_units(codec, encode_contract(codec, frames, true, 0), kFps, 1);
   require_pattern_quality(frames, second);
   for (std::size_t i = 0; i < decoded.size(); ++i)
     require(decoded[i].bytes == second[i].bytes,
             "decoded encoder output is not deterministic across sessions");
   require_pattern_quality(
-      frames, decode_units(codec, encode_contract(codec, frames, false, 0, false, true, true)));
+      frames,
+      decode_units(codec, encode_contract(codec, frames, false, 0, false, true, true), kFps, 1));
   (void)encode_contract(codec, frames, false, 0, true);
   sender_contract(codec, frames, first, true, false);
   sender_contract(codec, frames, first, false, true);
@@ -2039,12 +2053,16 @@ int main(int argc, char** argv) {
     if (encoder_scenario == "encoder_fractional") {
       const auto frames = patterned_frames(32);
       for (const auto& codec : {kH264, kH265}) {
-        const auto units = encode_contract(codec, frames, false, 0, false, false, false, true);
-        require_pattern_quality(frames, decode_units(codec, units));
+        const auto units =
+            encode_contract(codec, frames, false, 0, false, false, false, 30000, 1001);
+        require_pattern_quality(frames, decode_units(codec, units, 30000, 1001));
+        const auto low_rate_units =
+            encode_contract(codec, frames, false, 0, false, false, false, 15, 2);
+        require_pattern_quality(frames, decode_units(codec, low_rate_units, 8000, 1067));
       }
-      const auto direct = encode_contract(kH264, frames, true, 0, false, false, false, true,
+      const auto direct = encode_contract(kH264, frames, true, 0, false, false, false, 30000, 1001,
                                           simaai::neat::EncoderInputPolicy::RequireDirect);
-      require_pattern_quality(frames, decode_units(kH264, direct));
+      require_pattern_quality(frames, decode_units(kH264, direct, 30000, 1001));
       return 0;
     }
     if (encoder_scenario == "encoder_concurrent") {

@@ -160,6 +160,9 @@ VideoSenderOptions VideoSenderOptions::H264RtpUdpFromRaw(int width, int height, 
   require_positive(width, "width");
   require_positive(height, "height");
   require_positive(fps, "fps");
+  simaai::neat::SimaEncodeOptions encode;
+  encode.fps = fps;
+  simaai::neat::internal::validate_encode_options(encode);
 
   VideoSenderOptions opt;
   opt.input_kind_ = InputKind::Raw;

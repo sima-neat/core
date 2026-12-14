@@ -10,11 +10,14 @@
 
 namespace {
 
-void require_invalid_argument(const std::function<void()>& fn, const std::string& msg) {
+void require_invalid_argument(const std::function<void()>& fn, const std::string& msg,
+                              const std::string& text = {}) {
   try {
     fn();
-  } catch (const std::invalid_argument&) {
-    return;
+  } catch (const std::invalid_argument& ex) {
+    if (text.empty() || std::string(ex.what()).find(text) != std::string::npos)
+      return;
+    throw std::runtime_error(msg + " (unexpected message: " + ex.what() + ")");
   } catch (const std::exception& ex) {
     throw std::runtime_error(msg + " (unexpected exception: " + ex.what() + ")");
   }
@@ -358,12 +361,13 @@ RUN_TEST(
                                  "H265 accepted H264-only profile");
         using simaai::neat::SimaEncode;
         using simaai::neat::SimaEncodeType;
-        const auto rejects_rate = [&](int n, int d) {
+        const auto rejects_rate = [&](int n, int d, const std::string& text = {}) {
           invalid.fps = n;
           invalid.fps_den = d;
-          require_invalid_argument([&] { (void)SimaEncode(invalid); }, "invalid encoder rate");
+          require_invalid_argument([&] { (void)SimaEncode(invalid); }, "invalid encoder rate",
+                                   text);
           require_invalid_argument([&] { (void)VideoSenderOptions::FromRaw(invalid); },
-                                   "sender accepted invalid encoder rate");
+                                   "sender accepted invalid encoder rate", text);
         };
         invalid = base;
         rejects_rate(30, 0);
@@ -381,13 +385,13 @@ RUN_TEST(
           invalid.fps_den = 65535;
           (void)VideoSenderOptions::FromRaw(invalid);
           invalid.rate_control = "cbr";
-          rejects_rate(1, 4);
+          rejects_rate(1, 4, "at least 1/3 fps for CBR");
           invalid.fps_den = 3;
           (void)SimaEncode(invalid);
         }
         invalid = base;
         invalid.type = SimaEncodeType::MJPEG;
-        rejects_rate(65536, 1);
+        rejects_rate(65536, 1, "at most 65535 fps for MJPEG");
         invalid.fps = 65535;
         (void)SimaEncode(invalid);
         invalid.fps = 1;
@@ -459,6 +463,9 @@ RUN_TEST(
                                "VideoSender should reject invalid raw height");
       require_invalid_argument([] { (void)VideoSenderOptions::H264RtpUdpFromRaw(1280, 720, 0); },
                                "VideoSender should reject invalid raw fps");
+      require_invalid_argument([] { (void)VideoSenderOptions::H264RtpUdpFromRaw(1280, 720, 1001); },
+                               "legacy VideoSender should reject rates above the Scheduler limit",
+                               "between 1000/65535 and 1000 fps for H.264/H.265");
       require_invalid_argument(
           [] { (void)VideoSenderOptions::Passthrough(static_cast<RtspCodec>(-1)); },
           "VideoSender should reject an unsupported codec");
