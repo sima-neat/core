@@ -389,6 +389,58 @@ def test_run_export_api_surface():
     pyneat.run_to_json(run, measure_report, export_opt)
 
 
+def test_run_export_invalid_indent_raises_structured_error(tmp_path):
+  run = pyneat.Run()
+  report = pyneat.MeasureReport()
+  options = pyneat.RunExportOptions()
+  options.indent = 1025
+  path = tmp_path / "invalid-indent.json"
+
+  exports = (
+      lambda: pyneat.run_to_json(run, options),
+      lambda: pyneat.run_to_json(run, report, options),
+      lambda: pyneat.save_run_json(run, str(path), options),
+      lambda: pyneat.save_run_json(run, report, str(path), options),
+      lambda: run.json(options),
+      lambda: run.json(report, options),
+      lambda: run.save_json(str(path), options),
+      lambda: run.save_json(report, str(path), options),
+      lambda: pyneat.graph_run_to_json(run, options),
+      lambda: pyneat.graph_run_to_json(run, report, options),
+      lambda: pyneat.save_graph_run_json(run, str(path), options),
+      lambda: pyneat.save_graph_run_json(run, report, str(path), options),
+      lambda: run.graph_run_json(options),
+      lambda: run.graph_run_json(report, options),
+      lambda: run.save_graph_run_json(str(path), options),
+      lambda: run.save_graph_run_json(report, str(path), options),
+  )
+
+  for export in exports:
+    with pytest.raises(pyneat.NeatError) as exc:
+      export()
+    assert exc.value.error_code == pyneat.ERROR_OPTION_OUT_OF_RANGE
+
+  assert not path.exists()
+
+  valid_options = pyneat.RunExportOptions()
+  with pytest.raises(RuntimeError, match="Run has no runtime core"):
+    pyneat.run_to_json(run, valid_options)
+  with pytest.raises(RuntimeError, match="Run has no runtime core"):
+    run.json(valid_options)
+  with pytest.raises(RuntimeError):
+    pyneat.save_run_json(run, str(path), valid_options)
+  with pytest.raises(RuntimeError):
+    run.save_json(str(path), valid_options)
+  with pytest.raises(RuntimeError, match="Run has no runtime core"):
+    pyneat.graph_run_to_json(run, pyneat.GraphRunExportOptions())
+  with pytest.raises(RuntimeError, match="Run has no runtime core"):
+    run.graph_run_json(pyneat.GraphRunExportOptions())
+  with pytest.raises(RuntimeError):
+    pyneat.save_graph_run_json(run, str(path), pyneat.GraphRunExportOptions())
+  with pytest.raises(RuntimeError):
+    run.save_graph_run_json(str(path), pyneat.GraphRunExportOptions())
+
+
 def test_execution_plan_api_surface():
   assert hasattr(pyneat.Model, "execution_plan")
   for owner in (pyneat.ModelRunner, pyneat.Graph, pyneat.Run):
