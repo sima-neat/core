@@ -15,18 +15,16 @@ import pytest
 
 import model_fixture_helpers as model_fixtures
 import pyneat
-from test_real_model_fixtures import _fixture_image_path
+from test_detr_real_fixtures import IMAGENET_MEAN, IMAGENET_STD
+from test_real_model_fixtures import _decode_rgb_image, _resolve_fixture_image
 
 TIMEOUT_MS = 30000
 SIZE = 224
 SHORTER_SIDE = 256
 LABRADOR_CLASS = 208
-IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], np.float32)
-IMAGENET_STD = np.array([0.229, 0.224, 0.225], np.float32)
 LABRADOR = Path("pcie_host/tutorials/assets/labrador.jpg")
-# Measured on a Modalix DevKit: 0.9998 against the matching reference, 0.9981 to 0.9983 against
-# the other one, and 0.9988 for Crop without shorter_side against the shorter_side reference.
-# Device and host order the classes after the first two differently, so the logits are compared.
+# Measured on a Modalix DevKit: 0.9998 against the matching reference, at most 0.9988 against a
+# wrong one. Device and host rank lower classes differently, so the logits are compared.
 MIN_COSINE = 0.9995
 
 
@@ -68,9 +66,10 @@ def _cosine(a: np.ndarray, b: np.ndarray) -> float:
 
 @pytest.fixture(scope="module")
 def labrador_rgb() -> np.ndarray:
-  bgr = cv2.imread(str(_fixture_image_path(LABRADOR)), cv2.IMREAD_COLOR)
-  assert bgr is not None, f"cannot read {LABRADOR}"
-  return cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+  # A missing fixture must fail, not skip, or the check silently stops running.
+  path = _resolve_fixture_image(LABRADOR)
+  assert path is not None, f"{LABRADOR} is not installed"
+  return _decode_rgb_image(path)
 
 
 @pytest.fixture(scope="module")
