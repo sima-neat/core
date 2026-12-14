@@ -100,10 +100,8 @@ def test_threshold_above_every_score_gives_an_empty_result_of_the_usual_shape(im
 def test_model_keeps_the_options_it_was_built_with(image):
   opt = _yolov8_options(0.5, 100)
   built = _model(opt)
-  # The binding hands the caller's struct to Model by const reference and Model::Impl copies it
-  # (python/src/module.cpp Model init, src/model/Model.cpp Model::Impl). Model.run builds its
-  # pipeline only on the first call and reads score_threshold and top_k there, so these edits
-  # come before that call: a Model that read the caller's struct would build with them.
+  # Edit the options before the first run, which builds the pipeline and reads them.
+  # A Model that still read the caller's object would build with the edited values.
   opt.score_threshold = LOW_THRESHOLD
   opt.top_k = WIDE_TOP_K
 
