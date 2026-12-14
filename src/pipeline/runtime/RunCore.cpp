@@ -192,6 +192,8 @@ void restore_sample_identity_if_needed(Sample& sample, const SampleIdentity& id,
 
 struct MaterializedSegmentNodes {
   std::vector<std::shared_ptr<simaai::neat::Node>> nodes;
+  pipeline_internal::InputMemoryTarget input_allocation =
+      pipeline_internal::InputMemoryTarget::Unspecified;
   bool injected_input = false;
   bool injected_output = false;
 };
@@ -199,6 +201,7 @@ struct MaterializedSegmentNodes {
 MaterializedSegmentNodes materialize_segment_nodes(const PipelineSegmentPlan& segment) {
   MaterializedSegmentNodes out;
   out.nodes = segment.nodes;
+  out.input_allocation = segment.stream_options.input_memory_target;
 
   if (!segment.boundary.source_like && segment.input_edges.empty() &&
       simaai::neat::graph::has_internal_source(segment.nodes) &&
@@ -210,8 +213,9 @@ MaterializedSegmentNodes materialize_segment_nodes(const PipelineSegmentPlan& se
 
   if (segment.boundary.needs_input && !segment.boundary.source_like &&
       !simaai::neat::graph::has_input_appsrc(segment.nodes)) {
-    out.nodes.insert(out.nodes.begin(),
-                     simaai::neat::nodes::Input(injected_boundary_input_options(segment)));
+    auto ingress = injected_boundary_ingress(segment);
+    out.nodes.insert(out.nodes.begin(), simaai::neat::nodes::Input(std::move(ingress.options)));
+    out.input_allocation = ingress.allocation;
     out.injected_input = true;
   }
 
@@ -227,8 +231,8 @@ bool input_options_request_encoded_system_memory(const InputOptions& opt) {
   if (opt.payload_type != PayloadType::Encoded) {
     return false;
   }
-  const bool system_memory = opt.memory_policy == InputMemoryPolicy::SystemMemory ||
-                             (!opt.use_simaai_pool && opt.memory_policy == InputMemoryPolicy::Auto);
+  const bool system_memory = pipeline_internal::legacy_input_memory_target(opt) ==
+                             pipeline_internal::InputMemoryTarget::SystemMemory;
   if (!system_memory) {
     return false;
   }
@@ -1726,6 +1730,7 @@ std::shared_ptr<RunCore> RunCore::start_pipeline_segment(const PipelineSegmentPl
       nodes, route_options, opt.mode, opt.run_options, public_output_contract);
   const auto context_us = pipeline_internal::build_timing_us(context_start);
   InputStreamOptions build_stream_opt = ctx.stream_opt;
+  build_stream_opt.input_memory_target = materialized.input_allocation;
   build_stream_opt.compatible_output_names = segment.stream_options.compatible_output_names;
   build_stream_opt.output_placement = graph_build_internal::terminal_output_placement(
       nodes, build_stream_opt.compatible_output_names);

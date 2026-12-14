@@ -166,7 +166,6 @@ ModelDirectoryInfo inspect_model_directory(const std::filesystem::path& model_di
   info.package_root = package_root;
   info.root = normalized;
   info.task = GenAITask::ASR;
-  info.accepts_audio = true;
   return info;
 }
 

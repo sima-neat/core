@@ -16,6 +16,12 @@ enum class ASRTask {
   Translate,
 };
 
+/// Base64-encoded WAV or MP3, as supplied by a chat client.
+struct EncodedAudio {
+  std::string data;
+  std::string format;
+};
+
 struct GenerationMetrics {
   std::uint32_t generated_tokens = 0;
   double time_to_first_token_s = 0.0;

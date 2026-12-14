@@ -1,5 +1,6 @@
 #include "pipeline/internal/InputPolicy.h"
 
+#include "nodes/common/Queue.h"
 #include "pipeline/internal/EnvUtil.h"
 #include "pipeline/internal/TensorMath.h"
 #include "pipeline/internal/InputStreamUtil.h"
@@ -21,18 +22,18 @@ resolve_memory_policy_from_first_downstream_node(const std::vector<std::shared_p
       continue;
     }
     const std::string kind = node->kind();
-    if (kind == "Cast") {
+    if (kind == "Cast" || dynamic_cast<const Queue*>(node.get()) != nullptr) {
       continue;
     }
     if (kind == "Preproc" || kind == "Quant" || kind == "Tess" || kind == "QuantTess" ||
         kind == "CastTess") {
-      return {InputMemoryPolicy::Ev74, true};
+      return {InputMemoryTarget::Cma, true};
     }
     if (kind == "ModelFragment") {
-      return {InputMemoryPolicy::Dms0, true};
+      return {InputMemoryTarget::Dms0, true};
     }
     if (node->memory_contract() == MemoryContract::PreferDeviceZeroCopy) {
-      return {InputMemoryPolicy::Ev74, false};
+      return {InputMemoryTarget::Cma, false};
     }
     return {};
   }
@@ -53,14 +54,12 @@ TensorCompatDims seed_compat_dims_from_spec(const SampleSpec& seed) {
 } // namespace
 
 InputMemoryResolution resolve_input_memory(const InputOptions& options,
-                                           const std::vector<std::shared_ptr<Node>>& nodes) {
-  if (options.memory_policy != InputMemoryPolicy::Auto) {
-    return {options.memory_policy, options.memory_policy == InputMemoryPolicy::Ev74 ||
-                                       options.memory_policy == InputMemoryPolicy::Dms0};
-  }
-  if (!options.use_simaai_pool) {
-    return {};
-  }
+                                           const std::vector<std::shared_ptr<Node>>& nodes,
+                                           InputMemoryTarget planned) {
+  const auto requested = legacy_input_memory_target(options);
+  const auto target = requested == InputMemoryTarget::Unspecified ? planned : requested;
+  if (target != InputMemoryTarget::Unspecified)
+    return {target, is_device_input_memory(target)};
   return resolve_memory_policy_from_first_downstream_node(nodes);
 }
 
