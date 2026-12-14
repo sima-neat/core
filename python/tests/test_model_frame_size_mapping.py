@@ -11,9 +11,8 @@ import model_fixture_helpers as model_fixtures
 import pyneat
 from test_real_model_fixtures import _decode_rgb_image, _resolve_fixture_image, _rgb_tensor
 
-# A 2x frame is letterboxed at scale 0.5, so one pixel of the 640x640 model input is two
-# frame pixels. On the board every coordinate of the 2x run was within 2 px of twice the
-# 1x run; 4 px allows one more input pixel of rounding on a newer build.
+# One pixel of the 640x640 model input is two pixels of the 2x frame. The DevKit stayed within
+# 2 px of twice the 1x boxes; 4 px allows one more input pixel of rounding.
 SCALED_BOX_TOLERANCE_PX = 4.0
 
 
