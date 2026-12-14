@@ -89,6 +89,7 @@ struct PlaneInfo {
 
 // Interpretation travels with raw pixels across segmented graph edges. Empty
 // fields mean unspecified; never replace them with guessed color defaults.
+// Specs and keys leave it unset for frames that carry none.
 struct RawVideoInterpretation {
   std::string colorimetry;
   std::string chroma_site;
@@ -106,7 +107,7 @@ struct CapKey {
   int height = -1;
   int fps_n = 0;
   int fps_d = 1;
-  RawVideoInterpretation video;
+  std::optional<RawVideoInterpretation> video;
   TensorDType dtype = TensorDType::UInt8;
   TensorLayout layout = TensorLayout::Unknown;
   std::vector<int64_t> shape;
@@ -170,7 +171,7 @@ struct SampleSpec {
   bool tensor_envelope_transport = false;
   int fps_n = 0;
   int fps_d = 1;
-  RawVideoInterpretation video;
+  std::optional<RawVideoInterpretation> video;
   std::vector<PlaneInfo> planes;
   // Selected tensor view bytes; required_bytes_actual may instead describe a
   // larger TensorBuffer carrier transported without a copy.
@@ -231,7 +232,8 @@ void validate_public_input(const Sample&, const InputOptions&, const InputStream
 void enforce_device_visible_tensors_or_throw(std::span<const Tensor> tensors, const char* where);
 
 Expected<SampleSpec, Status> derive_sample_spec_or_error(const Sample& sample);
-SampleSpec derive_sample_spec_or_throw(const Sample& sample);
+// fps_n/fps_d: stream framerate to describe in raw-video caps; 0/1 leaves it out.
+SampleSpec derive_sample_spec_or_throw(const Sample& sample, int fps_n = 0, int fps_d = 1);
 // Envelope descriptors retain physical strides separately from logical caps.
 SampleSpec describe_tensor_spec_or_throw(const simaai::neat::Tensor& input, const InputOptions& opt,
                                          const char* where);
