@@ -677,11 +677,11 @@ bool claim_failure_report(GstElement* pipeline) {
 // which the decoder never delivers its first picture. Core reports the warning to the user as
 // soon as it is seen and raises it as the run's error, so the pull fails instead of timing out
 // with an empty last_error(), once the stall window has passed with the decoder blocked on its
-// output pool: compressed frames accepted, nothing output. A decoder that has output any frame is
-// not this failure (the bus is only read between empty pulls, so a flowing stream may surface the
-// warning long after its first frame), and neither is a decoder that has accepted no input yet,
-// such as a live source still waiting for an IDR. Both records live on the decoder element, so one
-// decoder's progress never hides another's stall.
+// output pool: a pool's worth of compressed frames accepted, nothing output. A decoder that has
+// output any frame is not this failure (the bus is only read between empty pulls, so a flowing
+// stream may surface the warning long after its first frame), and neither is a decoder that has
+// accepted less input than that, such as a live source still waiting for an IDR. Both records live
+// on the decoder element, so one decoder's progress never hides another's stall.
 struct DecoderPoolShortfall {
   std::string element_name;
   std::string message;
@@ -734,8 +734,9 @@ GstMessage* make_decoder_pool_shortfall_error_message(GstElement* pipeline,
 }
 
 // neatdecoder counts the compressed frames it took in, copied into its input pool or decoded in
-// place. A decoder that has accepted frames and delivered none is blocked on its output pool; one
-// that has accepted nothing is still waiting for input and must not be failed.
+// place. A pool of num-buffers pictures cannot run out before that many frames went in, so a
+// decoder that has accepted fewer is still waiting for input (a live source before its IDR, a
+// caller that pushed one access unit and paused) and must not be failed.
 bool decoder_accepted_input(GstElement* decoder) {
   guint64 accepted = 0;
   for (const char* counter : {"copy-count", "passthrough-count"}) {
@@ -746,7 +747,11 @@ bool decoder_accepted_input(GstElement* decoder) {
       accepted += value;
     }
   }
-  return accepted > 0;
+  gint pool = 1;
+  GParamSpec* spec = g_object_class_find_property(G_OBJECT_GET_CLASS(decoder), "num-buffers");
+  if (spec && spec->value_type == G_TYPE_INT)
+    g_object_get(decoder, "num-buffers", &pool, nullptr);
+  return accepted >= static_cast<guint64>(std::max(pool, 1));
 }
 
 // The stall error for the first decoder whose recorded shortfall has passed the window with frames
