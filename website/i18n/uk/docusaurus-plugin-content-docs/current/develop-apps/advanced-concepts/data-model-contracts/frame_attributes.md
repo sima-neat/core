@@ -93,7 +93,7 @@ sample.attributes = {"image-time": "..."}   # replaces the whole map
 
 Некоректний список дозволених заголовків відхиляється під час створення винятком `std::invalid_argument`.
 
-## Непідтримувані шляхи
+## Непідтримувані шляхи {#unsupported-paths}
 
 Коли захоплення ввімкнено, `HttpMjpegDecodedInput` відмовляється будувати граф, що містить
 `use_videoconvert`, `use_videoscale`, `use_videorate` або `extra_fragment`. Збереження атрибутів
