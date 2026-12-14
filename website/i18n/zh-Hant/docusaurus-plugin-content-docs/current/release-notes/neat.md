@@ -16,6 +16,11 @@ SiMa.ai Neat Library 的版本資訊。
 - 若未明確指定 `dtype`，現在 `Tensor.from_list` 在整數轉換成 `Int32` 會溢位時，會引發 `ValueError`。請檢查顯示的索引並修正該值，或選擇能精確保留該值且受支援的資料類型。
 - Neat Library 的 C++ ABI 現在是 8（`libsima_neat.so.8`）。`OutputOptions` 和 `Model::RouteOptions` 新增了欄位。請使用相符的標頭及執行階段套件，重新建置 C++ 應用程式、外掛程式與 Python 繫結。
 
+### 圖形輸出名稱 {#v070-graph-outputs}
+
+- 請從 `Run::output_names()` 列出的每個名稱擷取輸出，讓扇出的各分支持續排出資料。如果先連接未命名的輸出，再連接其輸入，`output` 現在可能會指向與以往不同的分支。若要維持固定的路由，請在各分支使用不同的 `Output("name")`。現在即使先從下游連接分支，明確指定的名稱重複時也會導致建置失敗。
+- 儲存已連接的圖形時，系統會將自動產生的輸出名稱記錄為明確指定的名稱。載入後，`Graph::outputs()` 會依節點順序列出這些名稱。如果打算合併片段，請在儲存前指定不重複的名稱。
+
 ### 輸出配置 {#v070-output-placement}
 
 - 將 `OutputOptions::placement` 設為 `OutputPlacement::DSP`，即可在 DSP 可存取的記憶體（Modalix 上為 CMA）配置輸出張量。`Model::RouteOptions::output` 也可設定緩衝、丟棄與時脈同步。

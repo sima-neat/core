@@ -147,7 +147,7 @@ graph.add_output_tensor(output)
 
 Use `payload_tag`, `payload_type`, `media_type`, and `caps_string` together when debugging encoded media or graph boundary negotiation.
 
-## Preprocess metadata and ROI breadcrumbs
+## Preprocess metadata and ROI breadcrumbs {#preprocess-metadata-and-roi-breadcrumbs}
 
 Detection decode, render, and ROI workflows need preprocessing metadata to map model-space coordinates back to source-frame coordinates.
 
