@@ -86,6 +86,8 @@ ENCODER_SCENARIO_IDS = tuple(
 STANDARD_SCENARIO_IDS = (
     "runtime_session_sync_rgb",
     "runtime_session_async_rgb",
+    "runtime_async_run_rgb",
+    "runtime_async_run_timeout_recovery_rgb",
     "runtime_graph_fanout",
     "runtime_graph_join_bundle",
     "runtime_codec_mjpeg_decode",

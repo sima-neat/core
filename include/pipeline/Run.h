@@ -717,15 +717,18 @@ public:
   Sample pull_samples(int timeout_ms = -1);
   /// Pull samples from a named graph output (preserves per-sample metadata).
   Sample pull_samples(std::string_view output_name, int timeout_ms = -1);
-  /// On an Async Run, retries skip late outputs after a timeout or interrupted wait.
-  /// The wait includes recovery, with no deadline for `-1`. Use a finite timeout for graphs
-  /// that can drop inputs.
-  /// Without automatic input sequences, recovery requires one ordered default output per input.
-  /// One-shot synchronous push+pull from `cv::Mat` inputs.
+  /// On an Async Run, each call submits its input before waiting. After a timeout, retries skip
+  /// late outputs only when automatic input sequences identify them. If an input supplies its own
+  /// sequence or an output has no sequence, close and rebuild the Run. The default `-1` waits
+  /// indefinitely, including during recovery; use a finite timeout for graphs that can drop input.
+  /// A retry submits another input, so allow about twice normal inference latency or drain pending
+  /// output with `pull()` first. One-shot synchronous push+pull from `cv::Mat` inputs.
   TensorList run(const std::vector<cv::Mat>& inputs, int timeout_ms = -1);
-  /// One-shot synchronous push+pull from `Tensor` inputs.
+  /// One-shot synchronous push+pull from `Tensor` inputs. See the recovery behavior documented
+  /// on the `cv::Mat` overload.
   TensorList run(const TensorList& inputs, int timeout_ms = -1);
-  /// One-shot synchronous push+pull from `Sample` inputs.
+  /// One-shot synchronous push+pull from `Sample` inputs. See the recovery behavior documented
+  /// on the `cv::Mat` overload.
   Sample run(const Sample& inputs, int timeout_ms = -1);
 
   /// Start observing a caller-owned push/pull interval without consuming outputs.

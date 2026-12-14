@@ -321,9 +321,11 @@ struct RunCore : std::enable_shared_from_this<RunCore> {
   std::atomic<std::uint64_t> outputs_ready{0};
   std::atomic<std::uint64_t> outputs_pulled{0};
   std::atomic<std::uint64_t> outputs_dropped{0};
-  // Upper bound on late default outputs. Caller-provided sequences need FIFO recovery.
+  // Upper bound on late default outputs. Caller-provided sequences cannot be correlated safely.
   std::atomic<std::uint64_t> run_outputs_owed{0};
   std::atomic<std::int64_t> next_public_graph_input_seq{0};
+  // run() cannot safely recover after a timeout if its outputs cannot be correlated.
+  std::atomic<bool> run_recovery_unavailable{false};
 
   std::string error;
   std::atomic<bool> push_refused_after_close{false};

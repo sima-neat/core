@@ -11,6 +11,7 @@
 #include <gst/gst.h>
 
 #include <chrono>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -72,6 +73,19 @@ Run build_routed_graph() {
   auto& segment = plan.pipeline_segments.at(plan.default_input->segment);
   segment.boundary_hints.emplace().input_route_processor = std::make_shared<BundleRoute>();
   return run;
+}
+
+Run build_named_graph(const std::string& stage) {
+  GraphOptions options;
+  options.element_name_suffix = "_named_recovery";
+  Graph graph(options);
+  graph.add(nodes::Input("image"));
+  graph.custom(stage);
+  graph.add(nodes::Output("out", OutputOptions::EveryFrame()));
+  RunOptions opt;
+  opt.output_memory = OutputMemory::Owned;
+  opt.startup_preflight = false;
+  return graph.build(TensorList{input(0x11)}, opt);
 }
 
 template <typename Runner, typename Inputs>
@@ -148,6 +162,42 @@ RUN_TEST("unit_run_timeout_recovery_test", [] {
     expect_no_output(run);
   }
   {
+    std::cerr << "case: named graph ingress recovers across a dropped input\n";
+    Run run = build_named_graph("valve name=gate drop=true");
+    expect_run_timeout(run, 0x40);
+    auto core = run_internal::core(run);
+    require(core->graph_execution_ != nullptr, "expected a named graph runtime");
+    GstElement* gate = nullptr;
+    for (auto& segment : core->graph_execution_->pipelines) {
+      if (!segment)
+        continue;
+      std::shared_ptr<runtime::RunCore> child;
+      {
+        std::lock_guard<std::mutex> lock(segment->transport.mu);
+        child = segment->run_core;
+      }
+      GstElement* pipeline = child ? child->pipeline.stream.acquire_pipeline_ref() : nullptr;
+      if (!pipeline)
+        continue;
+      gate = gst_bin_get_by_name(GST_BIN(pipeline), "gate_named_recovery");
+      gst_object_unref(pipeline);
+      if (gate)
+        break;
+    }
+    require(gate != nullptr, "missing named graph valve");
+    g_object_set(gate, "drop", FALSE, nullptr);
+    gst_object_unref(gate);
+    expect_run_output(run, 0x80);
+    expect_no_output(run);
+  }
+  {
+    std::cerr << "case: named graph retry waits for its own output after a timeout\n";
+    Run run = build_named_graph("identity sleep-time=500000");
+    expect_run_timeout(run, 0x40);
+    expect_payload(run.run(TensorList{input(0x80)}), 0x80, "named graph default-timeout retry");
+    expect_no_output(run);
+  }
+  {
     std::cerr << "case: run() after a timed-out run()\n";
     Run run = build_test_run();
     expect_run_timeout(run, 0x40);
@@ -166,13 +216,16 @@ RUN_TEST("unit_run_timeout_recovery_test", [] {
     expect_no_output(run);
   }
   {
-    std::cerr << "case: caller sequences can overlap automatically assigned numbers\n";
+    std::cerr << "case: caller sequences cannot recover safely after timeout\n";
     Run run = build_test_run();
     auto first = sample_from_tensors(TensorList{input(0x40)});
     first.input_seq = 1;
-    expect_run_failure(run, first);
-    expect_run_output(run, 0x80);
-    expect_no_output(run);
+    expect_run_failure(run, first, "caller-supplied input sequences");
+    const auto enqueued = run_internal::core(run)->inputs_enqueued.load();
+    expect_run_failure(run, Sample{sample_from_tensors(TensorList{input(0x80)})},
+                       "recovery is unavailable");
+    require(run_internal::core(run)->inputs_enqueued.load() == enqueued,
+            "run() submitted another input after recovery became unavailable");
   }
   {
     std::cerr << "case: consecutive timeouts\n";

@@ -713,7 +713,7 @@ endforeach()
 
 # Bound the default-timeout retry regression if it waits for an extra output.
 if (TARGET unit_run_timeout_recovery_test)
-  set_tests_properties(unit_run_timeout_recovery_test PROPERTIES TIMEOUT 30)
+  set_tests_properties(unit_run_timeout_recovery_test PROPERTIES TIMEOUT 90)
 endif()
 
 # The delivery-mode flag is cached; exercise the same contract in separate processes.
@@ -1597,6 +1597,8 @@ set(PERF_TARGETS
   perf_runtime_encoder_test
   perf_runtime_graph_sync_rgb_test
   perf_runtime_graph_async_rgb_test
+  perf_runtime_async_run_test
+  perf_runtime_async_run_timeout_recovery_test
   perf_runtime_graph_fanout_test
   perf_runtime_graph_join_bundle_test
   perf_runtime_codec_mjpeg_decode_test

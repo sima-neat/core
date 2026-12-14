@@ -114,6 +114,13 @@ void settle_owed_run_output(runtime::RunCore& core) {
   }
 }
 
+[[noreturn]] void throw_uncorrelated_run_recovery() {
+  throw std::runtime_error(pipeline_internal::error_util::decorate_error(
+      error_codes::kRuntimePull,
+      "Run::run: cannot correlate a late output with its input sequence. Recovery is "
+      "unavailable for this Run; close and rebuild it."));
+}
+
 void drop_run_output(runtime::RunCore& core, const Sample& sample) {
   settle_owed_run_output(core);
   core.outputs_dropped.fetch_add(1, std::memory_order_relaxed);
@@ -127,19 +134,40 @@ void discard_ready_run_outputs(runtime::RunCore& core) {
     if (!endpoint)
       return;
     while (core.run_outputs_owed.load(std::memory_order_relaxed)) {
-      auto queued = core.graph_pull_msg(endpoint->node, 0);
+      auto queued = core.graph_pull_msg_with_restore_reservation(endpoint->node, 0);
       if (!queued)
         break;
+      const auto seq = queued->sample.orig_input_seq >= 0 ? queued->sample.orig_input_seq
+                                                          : queued->sample.input_seq;
+      if (seq < 0 || core.caller_supplied_sequence.load(std::memory_order_relaxed)) {
+        core.run_recovery_unavailable.store(true, std::memory_order_relaxed);
+        if (!core.graph_restore_reserved_sink_front(endpoint->node, std::move(*queued))) {
+          (void)core.graph_release_sink_restore_reservation(endpoint->node);
+          drop_run_output(core, queued->sample);
+        }
+        throw_uncorrelated_run_recovery();
+      }
+      (void)core.graph_release_sink_restore_reservation(endpoint->node);
       drop_run_output(core, queued->sample);
     }
     return;
   }
-  std::lock_guard<std::mutex> lock(core.pipeline.out_mu);
-  while (!core.pipeline.out_queue.empty() &&
-         core.run_outputs_owed.load(std::memory_order_relaxed)) {
-    drop_run_output(core, core.pipeline.out_queue.front());
-    core.pipeline.out_queue.pop_front();
-    core.pipeline.out_cv.notify_one();
+  while (core.run_outputs_owed.load(std::memory_order_relaxed)) {
+    Sample discarded;
+    {
+      std::lock_guard<std::mutex> lock(core.pipeline.out_mu);
+      if (core.pipeline.out_queue.empty())
+        break;
+      auto& sample = core.pipeline.out_queue.front();
+      if (sample.input_seq < 0 || core.caller_supplied_sequence.load(std::memory_order_relaxed)) {
+        core.run_recovery_unavailable.store(true, std::memory_order_relaxed);
+        throw_uncorrelated_run_recovery();
+      }
+      discarded = std::move(sample);
+      core.pipeline.out_queue.pop_front();
+      core.pipeline.out_cv.notify_one();
+    }
+    drop_run_output(core, discarded);
   }
 }
 
@@ -150,20 +178,22 @@ bool discard_late_output(runtime::RunCore& core, const Sample& sample, std::uint
   // A filter or KeepLatest queue may have dropped every earlier submission.
   const auto seq = core.graph_execution_ && sample.orig_input_seq >= 0 ? sample.orig_input_seq
                                                                        : sample.input_seq;
-  if (seq >= 0 && !core.caller_supplied_sequence.load(std::memory_order_relaxed)) {
-    std::uint64_t next = 0;
-    if (core.graph_execution_) {
-      next = core.next_public_graph_input_seq.load(std::memory_order_relaxed);
-    } else {
-      next = core.inputs_enqueued.load(std::memory_order_relaxed) + core.first_input_seq;
-      // KeepLatest evicts an accepted item before the InputStream assigns its sequence.
-      if (core.opt.overflow_policy == OverflowPolicy::KeepLatest)
-        next -= core.inputs_dropped.load(std::memory_order_relaxed);
-    }
-    if (next >= outputs_due && static_cast<std::uint64_t>(seq) == next - outputs_due) {
-      core.run_outputs_owed.store(0, std::memory_order_relaxed);
-      return false;
-    }
+  if (seq < 0 || core.caller_supplied_sequence.load(std::memory_order_relaxed)) {
+    core.run_recovery_unavailable.store(true, std::memory_order_relaxed);
+    throw_uncorrelated_run_recovery();
+  }
+  std::uint64_t next = 0;
+  if (core.graph_execution_) {
+    next = core.next_public_graph_input_seq.load(std::memory_order_relaxed);
+  } else {
+    next = core.inputs_enqueued.load(std::memory_order_relaxed) + core.first_input_seq;
+    // KeepLatest evicts an accepted item before the InputStream assigns its sequence.
+    if (core.opt.overflow_policy == OverflowPolicy::KeepLatest)
+      next -= core.inputs_dropped.load(std::memory_order_relaxed);
+  }
+  if (next >= outputs_due && static_cast<std::uint64_t>(seq) == next - outputs_due) {
+    core.run_outputs_owed.store(0, std::memory_order_relaxed);
+    return false;
   }
   drop_run_output(core, sample);
   return true;
@@ -224,7 +254,17 @@ PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
       return PullStatus::Timeout;
     }
 
-    if (discard_late_output(core, queued->sample, run_outputs_due)) {
+    bool late_output = false;
+    try {
+      late_output = discard_late_output(core, queued->sample, run_outputs_due);
+    } catch (...) {
+      if (!core.graph_restore_reserved_sink_front(node_id, std::move(*queued))) {
+        (void)core.graph_release_sink_restore_reservation(node_id);
+        drop_run_output(core, queued->sample);
+      }
+      throw;
+    }
+    if (late_output) {
       (void)core.graph_release_sink_restore_reservation(node_id);
       continue;
     }
@@ -291,7 +331,7 @@ void validate_run_image_inputs(const std::vector<cv::Mat>& inputs, const char* w
   }
   for (std::size_t i = 0; i < inputs.size(); ++i) {
     if (inputs[i].empty()) {
-      throw std::runtime_error(decorate_with_error_code(
+      throw std::runtime_error(pipeline_internal::error_util::decorate_error(
           error_codes::kRuntimePull,
           std::string(tag) + ": empty image input at index " + std::to_string(i)));
     }
@@ -378,6 +418,14 @@ PullStatus pull_run_output(runtime::RunCore* core, int timeout_ms, std::size_t o
   }
   if (status == PullStatus::Timeout && core->mode == RunMode::Async) {
     const auto earlier = core->run_outputs_owed.fetch_add(outputs_due, std::memory_order_relaxed);
+    if (core->caller_supplied_sequence.load(std::memory_order_relaxed)) {
+      core->run_recovery_unavailable.store(true, std::memory_order_relaxed);
+      throw std::runtime_error(decorate_with_error_code(
+          error_codes::kRuntimePull,
+          "Run::run: timeout with caller-supplied input sequences (status=Timeout). A later output "
+          "cannot be "
+          "correlated safely. Close and rebuild this Run before another run()."));
+    }
     if (earlier) {
       throw std::runtime_error(decorate_with_error_code(
           error_codes::kRuntimePull,
@@ -393,6 +441,11 @@ PullStatus pull_run_output(runtime::RunCore* core, int timeout_ms, std::size_t o
 // A route can fold several input fields into one submission. Count the items actually queued.
 template <typename Enqueue>
 std::uint64_t enqueue_run_inputs(runtime::RunCore* core, Enqueue&& enqueue) {
+  if (core && core->run_recovery_unavailable.load(std::memory_order_relaxed)) {
+    throw std::runtime_error(decorate_with_error_code(
+        error_codes::kRuntimePull,
+        "Run::run: recovery is unavailable for this Run; close and rebuild it."));
+  }
   if (core && core->run_outputs_owed.load(std::memory_order_relaxed))
     discard_ready_run_outputs(*core);
   const std::uint64_t before = core ? core->inputs_enqueued.load(std::memory_order_relaxed) : 0U;
