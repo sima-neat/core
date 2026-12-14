@@ -382,6 +382,11 @@ RUN_TEST("graph_migration_phaseA4_run_export_test", [] {
           "auto export should include public endpoint edge auto_image -> auto_classes");
   auto_run.close();
 
+  RunOptions no_export_opt;
+  no_export_opt.run_export.indent = 1025;
+  Run no_export_run = auto_app.build(no_export_opt);
+  no_export_run.close();
+
   auto_in.close();
   std::filesystem::remove(auto_path);
   build_opt.run_export.indent = 1025;
