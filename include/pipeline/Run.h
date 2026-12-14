@@ -91,8 +91,8 @@ enum class RunPreset {
  * Retained tensors and their mappings hold producer-buffer loans; release them
  * to allow the pool to progress. `Owned` explicitly copies into independent
  * framework-owned system memory, without retaining the producer pool loan or
- * using device (CMA) memory. Explicit CPU conversion remains available through
- * Tensor::cpu().
+ * using device (CMA) memory. It is not supported for outputs that require DSP
+ * placement. Explicit CPU conversion remains available through `Tensor::cpu()`.
  * An explicit owned environment override also applies
  * to `Auto`, but never overrides an explicit per-run choice.
  * @ingroup pipeline

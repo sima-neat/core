@@ -489,7 +489,7 @@ run = graph.build([tensor])
 
 深度 `0` 會移除佇列上限，記憶體用量和延遲可能無限制增加。低於 `-1` 的值會引發 `misconfig.option_out_of_range` 錯誤。
 
-使用預設深度時，非同步圖形所有輸出共用的裝置記憶體樣本借用上限在 `Realtime`、`Balanced`、`Reliable` 下分別為 4、6、10。請在達到上限前釋放樣本，或使用 `OutputMemory::Owned`。增加 `queue_depth` 也會加深輸入與邊的佇列。
+使用預設深度時，非同步圖形所有輸出共用的裝置記憶體樣本借用上限在 `Realtime`、`Balanced`、`Reliable` 下分別為 4、6、10。請在視窗填滿前釋放樣本和對應映射。只有在可接受 CPU 複製，且沒有輸出需要 DSP 配置時，才能使用 `OutputMemory::Owned`。如果大型 `queue_depth` 超出保留輸出的預算（`kernel-runner.output-pool`），請降低 `queue_depth`。增加 `queue_depth` 也會加深輸入與邊的佇列。
 
 若 C++ 應用程式依賴預設值，請使用更新後的標頭檔重新建置。使用舊預設值編譯的程式碼仍會傳入 `queue_depth = 4`。 C++ 和 Python 的 `queue_depth` 預設值現為 `-1`。若要沿用預設組態，請勿設定此值。明確指定 4 時，以前在 `Realtime` 下為 2、在 `Reliable` 下為 8、同步執行時為 1，現在一律為 4。
 
