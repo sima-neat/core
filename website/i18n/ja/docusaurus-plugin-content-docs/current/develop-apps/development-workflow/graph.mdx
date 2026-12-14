@@ -140,7 +140,7 @@ graph.add(pyneat.nodes.output(
 
 `RunOptions::queue_depth` は、グラフへの入力と内部ランタイムキューを制御します。これは、パブリックな `Output` のキューコントラクトを置き換えるものではありません。`OutputOptions::max_buffers` と `drop` は、そのターミナルキューを制御し、優先されます。フレームワークによって作成された出力キューは、`RunOptions` のデフォルト設定に戻ります。
 
-### キューを無制限に増やさずにフレーム処理を重ねる
+### キューを無制限に増やさずにフレーム処理を重ねる {#overlap-frames-without-growing-queues-indefinitely}
 
 非同期送信では、デバイスであるフレームを実行しながら、CPU で別のフレームを準備または消費できます。グラフを一度構築して再利用し、独立した入力の処理中件数を制限してください。push の直後にその出力を pull すると、グラフが非同期実行をサポートしていても、利用可能なフレームは 1 つだけになります。
 
@@ -533,7 +533,7 @@ auto classes = run.pull();
 
 複数の入力または出力が利用可能な場合、名前のない`push(...)`または`pull()`が失敗し、ユーザーが意図したものを推測する代わりに、利用可能なエンドポイント名を一覧表示します。
 
-## ライブフラグメントを接続する
+## ライブフラグメントを接続する {#connect-live-fragments}
 
 ランタイムポリシーまたは明示的な生フレームの許容制限が必要な接続には、[`GraphLinkOptions`](/reference/{lsa}/structs/simaai-neat-graphlinkoptions) を使用します。
 

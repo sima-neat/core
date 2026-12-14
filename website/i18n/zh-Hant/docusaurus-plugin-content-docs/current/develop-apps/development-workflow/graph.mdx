@@ -140,7 +140,7 @@ graph.add(pyneat.nodes.output(
 
 `RunOptions::queue_depth` 控制圖的輸入和內部執行階段佇列。它不會取代公用 `Output` 的佇列合約：`OutputOptions::max_buffers` 和 `drop` 控制該終端佇列，並優先使用。框架建立的輸出佇列會回退到 `RunOptions` 的預設值。
 
-### 讓影格重疊執行，而不使佇列無限增長
+### 讓影格重疊執行，而不使佇列無限增長 {#overlap-frames-without-growing-queues-indefinitely}
 
 非同步提交可讓一個影格在裝置執行時，由 CPU 準備或使用另一個影格。
 只建置一次圖並重複使用，且維持有界數量的獨立輸入同時在途。
@@ -552,7 +552,7 @@ auto classes = run.pull();
 
 如果有多個輸入或輸出可用，未命名的 `push(...)` 或 `pull()` 將會失敗，並列出可用的端點名稱，而不是猜測您想要使用哪個。
 
-## 連接即時片段
+## 連接即時片段 {#connect-live-fragments}
 
 當連接需要執行階段原則或明確的原始影格傳輸限制時，請使用 [`GraphLinkOptions`](/reference/{lsa}/structs/simaai-neat-graphlinkoptions)。
 
