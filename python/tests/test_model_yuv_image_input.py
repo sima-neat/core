@@ -16,11 +16,8 @@ from test_real_model_fixtures import _decode_rgb_image, _resolve_fixture_image, 
 FRAME_WIDTH = 640
 FRAME_HEIGHT = 426
 
-# The YUV frames carry half the chroma resolution, and Neat converts them back with its own
-# coefficients, not OpenCV's, so the result is close to the RGB run but not equal. On the board
-# every coordinate was within 1 px of the RGB run and every score within 0.022. The score
-# tolerance is what catches swapped chroma: with U and V exchanged the boxes still moved only
-# 2 px, but one score dropped by 0.105.
+# The DevKit stayed within 1 px and 0.022 of the RGB run. With U and V swapped the boxes moved
+# only 2 px but one score dropped by 0.105, so the score tolerance is what catches it.
 BOX_TOLERANCE_PX = 3.0
 SCORE_TOLERANCE = 0.05
 
