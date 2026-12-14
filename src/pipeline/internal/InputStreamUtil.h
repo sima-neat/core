@@ -212,6 +212,7 @@ struct InputGeometry {
 bool input_geometry_matches_logical_shape(const InputGeometry&,
                                           std::span<const std::int64_t> expected,
                                           TensorLayout expected_layout) noexcept;
+bool needs_gray8_video_pack(const Tensor&);
 InputGeometry describe_tensor_geometry_or_throw(const Tensor&, const InputOptions&, const char*);
 InputGeometry describe_mat_geometry_or_throw(const cv::Mat&, const InputOptions&, const char*);
 SampleSpec derive_mat_spec_or_throw(const cv::Mat&, const InputOptions&);

@@ -1551,6 +1551,17 @@ void validate_declared_tensor_storage(const Tensor& input, const char* where) {
 }
 } // namespace
 
+bool needs_gray8_video_pack(const Tensor& tensor) {
+  if (tensor.device.type != DeviceType::CPU || !tensor.planes.empty() || !tensor.semantic.image ||
+      tensor.semantic.image->format != ImageSpec::PixelFormat::GRAY8 ||
+      tensor.dtype != TensorDType::UInt8 || tensor.layout != TensorLayout::HWC ||
+      tensor.shape.size() != 3 || tensor.shape[0] <= 0 || tensor.shape[1] <= 0 ||
+      tensor.shape[2] != 1 || tensor.strides_bytes.size() != 3) {
+    return false;
+  }
+  return tensor.strides_bytes[1] != 1 || tensor.strides_bytes[0] != tensor.shape[1];
+}
+
 InputGeometry describe_tensor_geometry_or_throw(const simaai::neat::Tensor& input,
                                                 const InputOptions& opt, const char* where) {
   const char* tag = where ? where : "derive_tensor_spec";
@@ -1648,6 +1659,7 @@ InputGeometry describe_tensor_geometry_or_throw(const simaai::neat::Tensor& inpu
     int h = shape_dim(input.shape, static_cast<size_t>(packed_h_index));
     int w = shape_dim(input.shape, static_cast<size_t>(packed_w_index));
 
+    bool gray8_cpu_requires_pack = false;
     if (fmt == "YUY2") {
       if (input.is_composite() || input.layout != TensorLayout::HWC || input.shape.size() != 3 ||
           input.shape[2] != 2 || h <= 0 || w <= 0 || (w & 1))
@@ -1792,6 +1804,7 @@ InputGeometry describe_tensor_geometry_or_throw(const simaai::neat::Tensor& inpu
       if (shape_d > 0 && shape_d != expected_depth) {
         throw std::invalid_argument(std::string(tag) + ": video depth does not match format");
       }
+      gray8_cpu_requires_pack = fmt == "GRAY8" && needs_gray8_video_pack(input);
       spec.width = w;
       spec.height = h;
       spec.depth = expected_depth;
@@ -1802,13 +1815,13 @@ InputGeometry describe_tensor_geometry_or_throw(const simaai::neat::Tensor& inpu
       plane.height = h;
       const int64_t expected_stride =
           static_cast<int64_t>(w) * static_cast<int64_t>(expected_depth);
-      const int64_t stride = !input.strides_bytes.empty()
-                                 ? input.strides_bytes[static_cast<size_t>(packed_h_index)]
-                                 : expected_stride;
+      const int64_t stride = gray8_cpu_requires_pack || input.strides_bytes.empty()
+                                 ? expected_stride
+                                 : input.strides_bytes[static_cast<size_t>(packed_h_index)];
       if (stride < expected_stride) {
         throw std::invalid_argument(std::string(tag) + ": packed video stride too small");
       }
-      if (input.strides_bytes.size() > 1 &&
+      if (!gray8_cpu_requires_pack && input.strides_bytes.size() > 1 &&
           input.strides_bytes.back() != static_cast<int64_t>(dtype_bytes(input.dtype))) {
         throw std::invalid_argument(std::string(tag) + ": packed video element stride mismatch");
       }

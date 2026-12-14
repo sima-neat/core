@@ -232,6 +232,37 @@ def test_run_push_converts_single_channel_gray8_raw_array():
     run.close()
 
 
+@pytest.mark.parametrize("pixel_stride", [1, 2])
+def test_run_build_and_push_pack_strided_gray8_at_video_submission(pixel_stride):
+  options = pn.InputOptions()
+  options.payload_type = pn.PayloadType.Image
+  options.format = pn.Format.GRAY8
+  options.width, options.height, options.depth = 8, 6, 1
+  graph = pn.Graph()
+  graph.add(pn.nodes.input(options))
+  graph.add(pn.nodes.output())
+  run_options = pn.RunOptions()
+  run_options.startup_preflight = False
+  source = np.arange(12 * 16, dtype=np.uint8).reshape(12, 16)
+  view = source[::2, :8 * pixel_stride:pixel_stride]
+  tensor = pn.Tensor.from_numpy(view[None, :, :], copy=False,
+                                image_format=pn.PixelFormat.GRAY8,
+                                memory=pn.TensorMemory.CPU)
+  imported = tensor.to_numpy(copy=False)
+  assert np.shares_memory(imported, source)
+  assert imported.strides == (view.strides[0], view.strides[1], 1)
+
+  run = graph.build([tensor], run_options)
+  try:
+    assert run.push([tensor])
+    sample = run.pull(2000)
+    assert sample is not None
+    output = sample.tensor if sample.tensor is not None else sample.tensors[0]
+    np.testing.assert_array_equal(output.to_numpy(copy=True).reshape(6, 8), view)
+  finally:
+    run.close()
+
+
 @pytest.mark.parametrize("named", [False, True])
 def test_run_pull_status_distinguishes_timeout_output_and_closed(named):
   import threading

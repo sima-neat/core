@@ -1998,7 +1998,7 @@ bool InputStream::try_push_message(const Sample& msg) {
     throw std::runtime_error("InputStream::try_push_message: appsrc not available (no Input)");
   }
 
-  const Sample transport_msg = pipeline_internal::canonicalize_tensor_transport_sample(msg);
+  Sample transport_msg = pipeline_internal::canonicalize_tensor_transport_sample(msg);
   if (pipeline_internal::sample_timing_debug_enabled()) {
     std::fprintf(
         stderr,
@@ -2018,6 +2018,12 @@ bool InputStream::try_push_message(const Sample& msg) {
   const bool allow_zero_copy_transport = !state_->opt.copy_input;
   if (!tensor_like_message) {
     throw std::runtime_error("InputStream::try_push_message: missing tensor");
+  }
+
+  // Pack only at the raw-video boundary so imported views keep their original strides.
+  if (sample_has_tensor_list(transport_msg) && !transport_msg.tensors.empty() &&
+      needs_gray8_video_pack(transport_msg.tensors.front())) {
+    transport_msg.tensors.front() = transport_msg.tensors.front().clone();
   }
 
   auto st = state_;
