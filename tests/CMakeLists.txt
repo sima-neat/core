@@ -3108,6 +3108,11 @@ install(
   COMPONENT extras
 )
 install(
+  FILES "${CMAKE_SOURCE_DIR}/tests/assets/genai/why_is_the_sky_blue.wav"
+  DESTINATION share/sima-neat/test-assets/tests/assets/genai
+  COMPONENT extras
+)
+install(
   FILES "${CMAKE_SOURCE_DIR}/tests/assets/preproc_dynamic/ilena_488.jpg"
         "${CMAKE_SOURCE_DIR}/tests/assets/preproc_dynamic/fronalpstock_1330.jpg"
         "${CMAKE_SOURCE_DIR}/tests/assets/preproc_dynamic/lichtenstein_512.png"
