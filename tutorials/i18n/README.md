@@ -27,10 +27,17 @@ copy belongs in `<locale>/heading.mm`. A locale is generated only when all
 tutorial folders contain its localized README, so the published tutorial area
 never silently mixes translated and English pages.
 
-`translation-sources.json` records the SHA-256 of each canonical README at the
-time its translation was reviewed. Update the corresponding hash whenever the
-translation is brought up to date. The docs build rejects missing or stale hash
-records before generating localized tutorial pages.
+When a branch changes an English tutorial README, CI requires the same branch
+to change that tutorial's translation in every locale. If an English edit does
+not change what the translations say, such as a typo fix, add a line naming
+the README to a commit message on the branch:
+
+```text
+I18n-Unchanged: tutorials/001_run_your_first_model/README.md
+```
+
+There is no hash manifest to update. `scripts/ci/check_translation_freshness.py`
+runs the branch check, and reports translations that fall behind on `develop`.
 
 To create protected translation drafts with the same Ollama workflow used by
 the rest of the site, run:
@@ -45,5 +52,5 @@ npm --prefix website run translate:i18n-tutorials -- \
 Omit `--local` to use the configured SSH host. The shared CLI reads
 `sima-i18n.tutorials.json`, preserves tutorial schema headings, metadata,
 commands, code, links, and walkthrough anchors, and writes each result into its
-tutorial folder. Treat the generated files and source-hash entries as drafts
+tutorial folder. Treat the generated files as drafts
 until a native technical reviewer approves them.

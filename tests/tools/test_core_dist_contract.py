@@ -1555,9 +1555,10 @@ DEBS=(./scheduler.deb)
 refresh_apt_metadata_for_board_install() { :; }
 stop_board_runtime_before_install() { :; }
 collect_board_heal_specs() { :; }
+install_python_environment() { echo PYNEAT >> commands; }
 dpkg_package_database_is_configured() { return 0; }
 board_runtime_is_legacy() { return 0; }
-complete_board_install_after_packages() { echo COMPLETE; }
+complete_board_install_after_packages() { install_python_environment; echo COMPLETE; }
 remove_installed_local_deb_packages() { echo REMOVE >> commands; }
 run_sudo() {
   printf '%s\\n' "$*" >> commands
@@ -1588,6 +1589,9 @@ def test_board_applies_only_authenticated_admitted_transaction(tmp_path, repair,
     commands = (root / 'commands').read_text()
     assert ('APPLY' in commands) == allowed
     assert ('COMPLETE' in result.stdout) == allowed
+    assert ('PYNEAT' in commands) == allowed
+    if allowed:
+        assert commands.rindex('APPLY') < commands.index('PYNEAT')
     calls = [json.loads(line) for line in marker.with_suffix('.calls').read_text().splitlines()]
     admissions = [call for call in calls if call[0] == 'transaction']
     assert len(admissions) == (2 if allowed and repair else 1)
@@ -1809,6 +1813,7 @@ def test_board_stages_protected_preflight_then_full_installed_admission(tmp_path
 eval "$original_complete"
 EVENTS="${PWD%/*}/executed.calls"
 install_board_sentinel() { printf '%s\\n' '["sentinel"]' >> "$EVENTS"; }
+require_board_pyneat_wheel() { :; }
 install_python_environment() { printf '%s\\n' '["python"]' >> "$EVENTS"; }
 install_agent_skills_for_current_user() { :; }
 board_runtime_is_legacy() { return 1; }
@@ -1816,8 +1821,14 @@ capture_direct_platform_identity() { echo fixture-platform-identity; }
 repair_global_sima_neat_lib_links() { :; }
 verify_global_sima_neat_lib_links() { :; }
 verify_canonical_palette_installation() { :; }
-activate_board_runtime_after_install() { echo ACTIVATE >> commands; }
-restart_board_codec_services() { echo RESTART >> commands; }
+activate_board_runtime_after_install() {
+  echo ACTIVATE >> commands
+  printf '%s\\n' '["activate"]' >> "$EVENTS"
+}
+restart_board_codec_services() {
+  echo RESTART >> commands
+  printf '%s\\n' '["restart"]' >> "$EVENTS"
+}
 verify_board_codec_services() { :; }
 ''' + ('apt_package_database_is_healthy() { grep -q APPLY commands 2>/dev/null; }\n'
        if repair else 'apt_package_database_is_healthy() { return 0; }\n') + r'''
@@ -1829,6 +1840,7 @@ run_sudo() {
     echo 'Conf simaai-scheduler (1 local-deb [arm64])'
   elif [[ "$1 ${2:-}" == 'apt-get install' ]]; then
     echo APPLY >> commands
+    printf '%s\n' '["apply"]' >> "$EVENTS"
     if [[ "$FAILURE" != ordinary ]]; then touch "$DEPENDENCY"; fi
     if [[ "$FAILURE" == changed_provider ]]; then
       python3 - "$BOARD_PLATFORM_ADMISSION_DIR/before.json" <<'MUTATE'
@@ -1838,6 +1850,8 @@ v['providers']['libfixture.so']['sha256'] = 'b' * 64
 p.write_text(json.dumps(v))
 MUTATE
     fi
+  elif [[ "$1 ${2:-}" == 'apt-get check' ]]; then
+    printf '%s\n' '["apt-check"]' >> "$EVENTS"
   fi
 }
 ENV_MODE=modalix-board; FORCE_INSTALL=1
@@ -1851,8 +1865,19 @@ install_for_environment
     assert ('ACTIVATE' in commands) == (failure is None)
     assert ('RESTART' in commands) == (failure is None)
     events = [json.loads(line) for line in marker.with_suffix('.calls').read_text().splitlines()]
-    assert events[:2] == [['sentinel'], ['python']]
-    calls = events[2:]
+    assert events[0] == ['sentinel']
+    assert sum(event == ['python'] for event in events) == int(failure is None)
+    if failure is None:
+        python_index = events.index(['python'])
+        last_apply = max(i for i, event in enumerate(events) if event == ['apply'])
+        assert last_apply < events.index(['apt-check']) < python_index
+        assert events[python_index - 1][0] == 'check'
+        assert '--installed' in events[python_index - 1]
+        assert events[python_index + 1] == ['activate']
+        assert sum(event[0] == 'check' and '--installed' in event for event in events) == 1
+        assert python_index < events.index(['activate']) < events.index(['restart'])
+    calls = [event for event in events
+             if event[0] in ('preflight', 'transaction', 'check', 'retirements')]
     assert calls[0][0] == 'preflight'
     assert '--prepare' in calls[0]
     assert sum(call[0] == 'preflight' for call in calls) == (2 if repair and failure != 'protected' else 1)
@@ -1869,7 +1894,9 @@ install_for_environment
         assert 'identity changed' in result.stderr
     else:
         assert calls[-1] == ['check', '--directory', str(root), '--installed', *token_args]
-        assert all(call[0] != 'check' for call in calls[:-1])
+        checks = [call for call in calls if call[0] == 'check']
+        assert len(checks) == 1
+        assert calls[-len(checks):] == checks
         assert sum(call[0] == 'transaction' for call in calls) == (2 if repair else 1)
         if failure == 'ordinary':
             assert 'producer rejected missing ordinary dependency' in result.stderr
