@@ -21,7 +21,7 @@ Insight's RTP/WebRTC viewer supports H.264 and H.265, and MJPEG (RTP/JPEG, paylo
 
 If the receiver runs behind container port remapping, pass the mapped host and a matching `video_port_base` from the app.
 
-## Raw Frames
+## Raw Frames {#raw-frames}
 
 Use the raw path when the pipeline input to `VideoSender` is raw video frames.
 Neat selects the safe encoder ingress automatically:
