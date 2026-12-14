@@ -81,10 +81,40 @@ constexpr const char* kMixedExitMpk = R"json({
  ]
 })json";
 
-sima_test::ModelArchiveFixture make_mixed_exit_fixture() {
-  auto fixture = sima_test::make_model_archive_fixture(
-      "unit_post_region_mixed_exit", {{"etc/mixed_outputs_mpk.json", kMixedExitMpk}}, false);
-  sima_test::write_mpk_topology_elfs(fixture.root_dir, kMixedExitMpk);
+// The mixed exit plus a third MLA output that leaves through a plain Detess.
+std::string mixed_exit_with_detess_mpk() {
+  std::string mpk = kMixedExitMpk;
+  const auto replace = [&](const std::string& from, const std::string& to) {
+    const auto at = mpk.find(from);
+    if (at == std::string::npos) {
+      throw std::runtime_error("mixed exit fixture text changed: " + from);
+    }
+    mpk.replace(at, from.size(), to);
+  };
+  replace(R"({"name": "MLA_0_1", "type": "buffer", "size": 65536}])",
+          R"({"name": "MLA_0_1", "type": "buffer", "size": 65536}, )"
+          R"({"name": "MLA_0_2", "type": "buffer", "size": 65536}])");
+  replace(R"(  {"name": "PassThrough", "sequence": 6)",
+          R"(  {"name": "detess_5", "sequence": 6, "processor": "EV74", "type": "sgpProcess",
+   "config_params": {"desired_batch_size": 1, "actual_batch_size": 1, "kernel": "detessellation_transform", "params": {"slice_shape": [16, 16, 8], "align_c16": false, "cblock": false, "frame_type": "bfloat16", "frame_shape": [1, 64, 64, 8], "input_shapes": [[1, 65536]], "output_shapes": [[1, 64, 64, 8]]}},
+   "input_nodes": [{"name": "MLA_0_2", "size": 65536}],
+   "output_nodes": [{"name": "detess_5/out_c", "type": "buffer", "size": 65536}],
+   "resources": {"executable": "kernel_name_tbd"}},
+  {"name": "PassThrough", "sequence": 7)");
+  replace(
+      R"({"name": "dequantize_4/out_b", "size": 131072}])",
+      R"({"name": "dequantize_4/out_b", "size": 131072}, {"name": "detess_5/out_c", "size": 65536}])");
+  replace(R"({"name": "pass_through_out_1", "type": "buffer", "size": 131072}])",
+          R"({"name": "pass_through_out_1", "type": "buffer", "size": 131072}, )"
+          R"({"name": "pass_through_out_2", "type": "buffer", "size": 65536}])");
+  return mpk;
+}
+
+sima_test::ModelArchiveFixture make_mixed_exit_fixture(const std::string& name,
+                                                       const std::string& mpk) {
+  auto fixture =
+      sima_test::make_model_archive_fixture(name, {{"etc/mixed_outputs_mpk.json", mpk}}, false);
+  sima_test::write_mpk_topology_elfs(fixture.root_dir, mpk);
   const std::string cmd = "tar -czf " + sima_test::model_archive_shell_quote(fixture.tar_path) +
                           " -C " + sima_test::model_archive_shell_quote(fixture.root_dir) + " .";
   if (std::system(cmd.c_str()) != 0) {
@@ -554,7 +584,7 @@ RUN_TEST(
       {
         // #1339: outputs leaving the MLA through cast (BF16) and dequantize (INT8)
         // must stay parallel. One post stage owns both, so neither output is lost.
-        const auto fixture = make_mixed_exit_fixture();
+        const auto fixture = make_mixed_exit_fixture("unit_post_region_mixed_exit", kMixedExitMpk);
         Model::Options opt;
         opt.preprocess.kind = InputKind::Tensor;
         Model model(fixture.tar_path, opt);
@@ -585,5 +615,16 @@ RUN_TEST(
                     payload.q_scale_list == std::vector<double>{1.0, 32.0} &&
                     payload.q_zp_list == std::vector<int>{0, 3},
                 "mixed exit stage must name each member's operation with aligned qparams");
+      }
+      {
+        // A Detess exit beside them keeps the per-kind stages that develop builds.
+        const auto fixture = make_mixed_exit_fixture("unit_post_region_mixed_detess_exit",
+                                                     mixed_exit_with_detess_mpk());
+        Model::Options opt;
+        opt.preprocess.kind = InputKind::Tensor;
+        Model model(fixture.tar_path, opt);
+        const auto post = ModelAccess::build_postprocess_nodes(model, false);
+        require(post.size() == 3U, "a detess exit must keep the per-kind post stages; got " +
+                                       std::to_string(post.size()));
       }
     }));

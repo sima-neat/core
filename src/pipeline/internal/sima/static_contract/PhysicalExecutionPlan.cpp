@@ -656,16 +656,36 @@ bool add_aligned_cohorts(const ModelExecutionPlan& plan, std::vector<Lane> lanes
                          const bool align_from_boundary_end, const PhysicalCommandRole role,
                          std::unordered_set<OpId>* claimed, std::vector<DraftCommand>* drafts,
                          PhysicalCohortId* next_cohort_id, std::string* error) {
-  std::map<CohortKey, std::vector<ReducedMember>> cohorts;
+  std::vector<std::vector<ReducedMember>> reduced_lanes;
   for (const auto& lane : lanes) {
     auto reduced = reduce_lane(plan, lane, error);
     if (!reduced) {
       return false;
     }
-    for (std::size_t index = 0; index < reduced->size(); ++index) {
-      auto& member = (*reduced)[index];
-      const auto boundary_distance = align_from_boundary_end ? reduced->size() - index - 1U : index;
-      cohorts[{boundary_distance, physical_cohort_operation(member.rule.operation, role),
+    reduced_lanes.push_back(std::move(*reduced));
+  }
+  // Cast and dequant exits share a stage only when each lane holds just one of them;
+  // RoutePlanner merges its post regions under the same rule.
+  const auto has_exit = [&](std::string_view operation) {
+    return std::any_of(reduced_lanes.begin(), reduced_lanes.end(), [&](const auto& reduced) {
+      return reduced.size() == 1U && reduced.front().rule.operation == operation;
+    });
+  };
+  const bool merge_exits =
+      has_exit("cast") && has_exit("dequant") &&
+      std::all_of(reduced_lanes.begin(), reduced_lanes.end(), [](const auto& reduced) {
+        return reduced.empty() ||
+               (reduced.size() == 1U && (reduced.front().rule.operation == "cast" ||
+                                         reduced.front().rule.operation == "dequant"));
+      });
+  std::map<CohortKey, std::vector<ReducedMember>> cohorts;
+  for (auto& reduced : reduced_lanes) {
+    for (std::size_t index = 0; index < reduced.size(); ++index) {
+      auto& member = reduced[index];
+      const auto boundary_distance = align_from_boundary_end ? reduced.size() - index - 1U : index;
+      cohorts[{boundary_distance,
+               merge_exits ? physical_cohort_operation(member.rule.operation, role)
+                           : std::string(member.rule.operation),
                member.batch, member.processor, member.align_c16, member.cblock,
                member.physical.pad_output_channels}]
           .push_back(std::move(member));

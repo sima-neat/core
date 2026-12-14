@@ -1721,16 +1721,27 @@ std::optional<std::vector<RouteRegion>> build_post_regions_from_mpk_graph_lineag
   if (max_depth == 0U) {
     return std::vector<RouteRegion>{};
   }
-  // Physical lowering merges cast and dequant exits only when each is its lane's sole
-  // materialized op; a Detess or fused exit keeps the per-kind regions.
-  const bool exits_alone = std::all_of(lineages.begin(), lineages.end(), [&](const auto& lineage) {
-    return std::none_of(lineage.begin(), lineage.empty() ? lineage.end() : lineage.end() - 1,
-                        [&](std::size_t node) {
-                          return node >= graph.nodes.size() ||
-                                 is_materialized_post_graph_kind(
-                                     route_graph_kind_from_mpk_node_local(graph.nodes[node]));
-                        });
-  });
+  // Cast and Dequantize exits share one Dequantize region only when each lane's sole
+  // materialized op is one of them; PhysicalExecutionPlan merges under the same rule.
+  using GraphKind = pipeline_internal::sima::RouteGraphKernelKind;
+  bool has_cast_exit = false;
+  bool has_dequant_exit = false;
+  bool fp32_exits_only = true;
+  for (const auto& lineage : lineages) {
+    for (std::size_t index = 0; index < lineage.size(); ++index) {
+      const auto node_kind = lineage[index] < graph.nodes.size()
+                                 ? route_graph_kind_from_mpk_node_local(graph.nodes[lineage[index]])
+                                 : GraphKind::Unknown;
+      if (lineage[index] < graph.nodes.size() && !is_materialized_post_graph_kind(node_kind)) {
+        continue;
+      }
+      has_cast_exit |= node_kind == GraphKind::Cast;
+      has_dequant_exit |= node_kind == GraphKind::Dequantize;
+      fp32_exits_only &= index + 1U == lineage.size() &&
+                         (node_kind == GraphKind::Cast || node_kind == GraphKind::Dequantize);
+    }
+  }
+  const bool merge_exits = fp32_exits_only && has_cast_exit && has_dequant_exit;
 
   std::vector<RouteRegion> regions;
   regions.reserve(max_depth);
@@ -1752,17 +1763,14 @@ std::optional<std::vector<RouteRegion>> build_post_regions_from_mpk_graph_lineag
         return std::nullopt;
       }
       const auto node_kind = route_graph_kind_from_mpk_node_local(graph.nodes[member]);
+      if (merge_exits && reverse_offset == 0U && !is_materialized_post_graph_kind(node_kind)) {
+        continue;
+      }
       if (!kind_set) {
         kind = node_kind;
         kind_set = true;
       } else if (node_kind != kind) {
-        // Terminal Cast (BF16 exit) and Dequantize (INT8 exit) run as one dequant stage.
-        using GraphKind = pipeline_internal::sima::RouteGraphKernelKind;
-        const auto is_fp32_exit = [](GraphKind k) {
-          return k == GraphKind::Cast || k == GraphKind::Dequantize;
-        };
-        if (reverse_offset != 0U || !exits_alone || !is_fp32_exit(node_kind) ||
-            !is_fp32_exit(kind)) {
+        if (!merge_exits || reverse_offset != 0U) {
           return std::nullopt;
         }
         kind = GraphKind::Dequantize;
