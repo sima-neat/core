@@ -23,8 +23,8 @@ SIZE = 224
 SHORTER_SIDE = 256
 LABRADOR_CLASS = 208
 LABRADOR = Path("pcie_host/tutorials/assets/labrador.jpg")
-# Measured on a Modalix DevKit: 0.9998 against the matching reference, at most 0.9988 against a
-# wrong one. Device and host rank lower classes differently, so the logits are compared.
+# Modalix DevKit: 0.9998 against the matching reference, up to 0.9983 against the other one and
+# 0.9988 for Crop without shorter_side. Lower ranks differ between device and host.
 MIN_COSINE = 0.9995
 
 
