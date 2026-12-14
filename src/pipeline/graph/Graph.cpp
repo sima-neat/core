@@ -1028,8 +1028,9 @@ std::pair<std::size_t, std::size_t> Graph::append_linear_fragment_(const Graph& 
   composition_->pipeline_vertex_by_identity.reserve(
       composition_->pipeline_vertex_by_identity.size() + nodes.size());
   const auto start = composition_->size();
-  for (const auto& node : nodes) {
-    composition_->append_vertex(node);
+  for (const auto& vertex : fragment.composition_->vertices) {
+    const auto index = composition_->append_vertex(vertex.pipeline_node);
+    composition_->vertices[index].input_allocation = vertex.input_allocation;
   }
   const auto end = composition_->size();
   for (const auto& group : fragment.groups_) {
@@ -1087,8 +1088,9 @@ std::pair<std::size_t, std::size_t> Graph::import_composition_fragment_(const Gr
   const std::size_t start = composition_->vertices.size();
   for (const auto& vertex : source.vertices) {
     if (vertex.kind == CompositionGraph::CompositionVertex::Kind::PipelineNode) {
-      composition_->append_unlinked_pipeline_vertex(vertex.pipeline_node,
-                                                    where ? where : "Graph::connect");
+      const auto index = composition_->append_unlinked_pipeline_vertex(
+          vertex.pipeline_node, where ? where : "Graph::connect");
+      composition_->vertices[index].input_allocation = vertex.input_allocation;
     } else {
       composition_->append_unlinked_runtime_vertex(vertex.runtime_node);
     }
@@ -1471,10 +1473,17 @@ void Graph::connect_runtime_port_for_internal_graph_(std::size_t from, std::stri
 }
 
 Graph& Graph::add(std::shared_ptr<Node> node) {
+  return add_node_for_internal_graph_(std::move(node),
+                                      pipeline_internal::InputMemoryTarget::Unspecified);
+}
+
+Graph& Graph::add_node_for_internal_graph_(std::shared_ptr<Node> node,
+                                           pipeline_internal::InputMemoryTarget input_allocation) {
   CompositionMutation mutation(*this);
   const NodeCapsBehavior behavior = node ? node->caps_behavior() : NodeCapsBehavior::Dynamic;
   const auto [start, end] = composition_->append_node(std::move(node));
   if (end > start) {
+    composition_->vertices[start].input_allocation = input_allocation;
     groups_.push_back({start, end, behavior, ""});
   }
   mutation.commit();

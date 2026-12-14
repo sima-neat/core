@@ -245,6 +245,10 @@ std::shared_ptr<runtime::RunCore> run_internal::release_core(Run& run) {
   return std::move(run.core_);
 }
 
+std::shared_ptr<runtime::RunCore> run_internal::core(Run& run) {
+  return run.core_;
+}
+
 std::shared_ptr<const runtime::RunCore> run_internal::core(const Run& run) {
   return run.core_;
 }
@@ -265,7 +269,7 @@ Run::~Run() {
 
 std::shared_ptr<runtime::RunCore> runtime::RunCore::start_single_pipeline(
     InputStream stream, const RunOptions& opt, const InputStreamOptions& stream_opt, RunMode mode,
-    const std::optional<InputOptions>& tensor_input_opt_for_cv,
+    const std::optional<PipelineIngress>& tensor_input_opt_for_cv,
     pipeline_internal::InputRouteProcessorPtr input_route_processor,
     std::function<void()> after_pipeline_start_for_test) {
   auto st = std::make_shared<runtime::RunCore>();

@@ -24,6 +24,7 @@
 #include <optional>
 #include <stdexcept>
 #include <thread>
+#include "support/legacy_input_memory_policy.h"
 
 namespace {
 using namespace simaai::neat;
@@ -655,7 +656,7 @@ void run_case(const std::string& label, const std::vector<Image>& inputs, const 
   InputOptions in;
   in.payload_type = PayloadType::Image;
   in.format = name(inputs[0].format);
-  in.memory_policy = InputMemoryPolicy::Ev74;
+  in.memory_policy = sima_test::legacy_input_policy::Cma;
   in.pool_min_buffers = 3;
   in.pool_max_buffers = 3;
   graph.add(nodes::Input("image", in));
@@ -1166,7 +1167,7 @@ void encoder() {
   in.format = FormatTag::RGB;
   in.fps_n = Handoff::frame_rate;
   in.fps_d = 1;
-  in.memory_policy = InputMemoryPolicy::Ev74;
+  in.memory_policy = sima_test::legacy_input_policy::Cma;
   graph.add(nodes::Input("image", in));
   ColorConvertOptions color;
   color.output_format = F::NV12;

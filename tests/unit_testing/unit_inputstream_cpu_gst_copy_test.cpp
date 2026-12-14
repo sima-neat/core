@@ -5,6 +5,7 @@
 #include "pipeline/internal/InputStream.h"
 #include "pipeline/internal/InputStreamUtil.h"
 #include "test_main.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include <gstsimaaitensorbuffer_meta.h>
 #include <gst/allocators/gstdmabuf.h>
@@ -95,7 +96,7 @@ struct InputFrame {
   std::shared_ptr<std::atomic<bool>> released = std::make_shared<std::atomic<bool>>(false);
 };
 
-InputFrame make_frame(const Layout& layout, bool source_roi) {
+InputFrame make_frame(const Layout& layout, bool source_roi, bool with_preprocess = true) {
   InputFrame frame;
   frame.bytes.assign(layout.bytes(), 0xEA);
   for (int plane = 0; plane < (layout.nv12() ? 2 : 1); ++plane) {
@@ -156,7 +157,8 @@ InputFrame make_frame(const Layout& layout, bool source_roi) {
     preprocess.roi_source_height = kHeight;
     preprocess.roi_source_stride_bytes = layout.stride;
   }
-  require(write_simaai_preprocess_meta(buffer, preprocess), "write source preprocess");
+  require(!with_preprocess || write_simaai_preprocess_meta(buffer, preprocess),
+          "write source preprocess");
   GST_BUFFER_PTS(buffer) = 1;
   GST_BUFFER_DTS(buffer) = 2;
   GST_BUFFER_DURATION(buffer) = 3;
@@ -184,7 +186,8 @@ InputFrame make_frame(const Layout& layout, bool source_roi) {
 // routing test; only --device requests Ev74 and proves actual DMA-backed publication.
 class StreamFixture {
 public:
-  StreamFixture(const Sample& sample, bool require_device, bool device_allocator) {
+  StreamFixture(const Sample& sample, bool require_device, bool device_allocator,
+                std::optional<PreprocessMetaTemplate> ingress_template = std::nullopt) {
     // Canonical CTest disables system-plugin discovery. Use the actual linked app
     // GTypes instead of depending on a cached registry containing the app plugin.
     GstElement* pipeline = gst_pipeline_new("raw-gst-copy");
@@ -203,9 +206,10 @@ public:
     gst_app_src_set_caps(GST_APP_SRC(source), caps);
     gst_caps_unref(caps);
     InputOptions input;
-    input.memory_policy =
-        device_allocator ? InputMemoryPolicy::Ev74 : InputMemoryPolicy::SystemMemory;
+    input.memory_policy = device_allocator ? sima_test::legacy_input_policy::Cma
+                                           : sima_test::legacy_input_policy::SystemMemory;
     input.do_timestamp = false;
+    input.preprocess_meta = std::move(ingress_template);
     InputStreamOptions options;
     options.copy_input = false;
     options.require_device_visible_input = require_device;
@@ -367,6 +371,45 @@ void run_case(const Layout& layout, bool device_allocator, bool require_device,
   }
 }
 
+// A forwarded holder carries the Input's preprocess template as work still to do. Without the
+// marker a Crop Preproc composes the template with its own crop and maps boxes twice.
+void check_holder_template_is_prospective(const Layout& layout, bool device_allocator) {
+  std::cout << "case=" << layout.name << " holder ingress template\n";
+  InputFrame frame = make_frame(layout, false, false);
+  Sample sample = frame.sample;
+  SamplePtr uploaded;
+  if (device_allocator) {
+    // Copy the frame into Ev74 memory first, so the templated push forwards a DMA holder.
+    CopyPermission allowed(true);
+    StreamFixture upload(sample, true, true);
+    require(upload.stream.try_push_message(sample), "upload to Ev74 failed");
+    uploaded = upload.pull();
+    require(uploaded != nullptr, "upload to Ev74 timed out");
+    sample = sample_from_tensors({from_gst_sample(uploaded.get())});
+  }
+  GstMemory* source_memory =
+      uploaded ? gst_buffer_peek_memory(gst_sample_get_buffer(uploaded.get()), 0) : frame.memory;
+  PreprocessMetaTemplate crop;
+  crop.enabled = true;
+  crop.target_width = crop.target_height = kHeight;
+  crop.scaled_width = crop.scaled_height = kHeight;
+  crop.resize_mode = "crop";
+  CopyPermission disabled(false);
+  StreamFixture fixture(sample, device_allocator, device_allocator, crop);
+  require(fixture.stream.try_push_message(sample), "templated holder push failed");
+  SamplePtr output = fixture.pull();
+  require(output != nullptr, "templated holder pull timed out");
+  GstBuffer* buffer = gst_sample_get_buffer(output.get());
+  require(gst_buffer_peek_memory(buffer, 0) == source_memory, "templated push must be zero-copy");
+  GstCustomMeta* custom = gst_buffer_get_custom_meta(buffer, "GstSimaMeta");
+  const GstStructure* meta = custom ? gst_custom_meta_get_structure(custom) : nullptr;
+  gboolean prospective = FALSE;
+  require(meta && gst_structure_has_field(meta, "preproc_affine_m00"),
+          "holder push did not attach the ingress template");
+  require(gst_structure_get_boolean(meta, "preproc_ingress_template", &prospective) && prospective,
+          "holder ingress template must be marked as prospective");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -392,5 +435,6 @@ int main(int argc, char** argv) {
              device_allocator, true, PreprocessCase::RoiOverride);
     run_case({"NV12-split-global-offset", GST_VIDEO_FORMAT_NV12, 12, 64, true, true},
              device_allocator, true, PreprocessCase::EmptyRoiOverride);
+    check_holder_template_is_prospective(bgr, device_allocator);
   });
 }
