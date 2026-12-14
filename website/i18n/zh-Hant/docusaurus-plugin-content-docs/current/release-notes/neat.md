@@ -16,6 +16,11 @@ SiMa.ai Neat Library 的版本資訊。
 - Neat Library 的 C++ ABI 現在是 8（`libsima_neat.so.8`）。`OutputOptions` 和 `Model::RouteOptions` 新增了欄位。請使用相符的標頭及執行階段套件，重新建置 C++ 應用程式、外掛程式與 Python 繫結。
 - C++ 和 Python 的 `queue_depth` 預設值現為 `-1`。若要沿用預設組態，請勿設定此值。明確指定 4 時，以前在 `Realtime` 下為 2、在 `Reliable` 下為 8、同步執行時為 1，現在一律為 4。若未設定深度，非同步圖形所有輸出共用的裝置記憶體樣本借用上限在 `Realtime` 下從 6 改為 4，在 `Reliable` 下從 6 改為 10。`Balanced` 的上限仍為 6。
 
+### 圖形輸出名稱 {#v070-graph-outputs}
+
+- 請從 `Run::output_names()` 列出的每個名稱擷取輸出，讓扇出的各分支持續排出資料。如果先連接未命名的輸出，再連接其輸入，`output` 現在可能會指向與以往不同的分支。若要維持固定的路由，請在各分支使用不同的 `Output("name")`。現在即使先從下游連接分支，明確指定的名稱重複時也會導致建置失敗。
+- 儲存已連接的圖形時，系統會將自動產生的輸出名稱記錄為明確指定的名稱。載入後，`Graph::outputs()` 會依節點順序列出這些名稱。如果打算合併片段，請在儲存前指定不重複的名稱。
+
 ### 輸出配置 {#v070-output-placement}
 
 - 將 `OutputOptions::placement` 設為 `OutputPlacement::DSP`，即可在 DSP 可存取的記憶體（Modalix 上為 CMA）配置輸出張量。`Model::RouteOptions::output` 也可設定緩衝、丟棄與時脈同步。
