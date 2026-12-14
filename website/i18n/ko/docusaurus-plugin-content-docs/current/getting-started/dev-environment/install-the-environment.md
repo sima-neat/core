@@ -55,7 +55,7 @@ SDK 2.0.0, 2.1.2.0 및 2.1.2.1에서는 이미지 가져오기와 설정에 별�
 
 설치 후 SDK 설정을 변경하려면 [SDK 구성](/getting-started/dev-environment/configure-sdk/)을 참조하십시오. 제한된 네트워크 환경에서는 [오프라인 설치](/getting-started/dev-environment/offline-installation/)를 참조하십시오.
 
-## SDK에 접속
+## SDK에 접속 {#access-the-sdk}
 
 설정이 완료되면 터미널, Chrome 브라우저 또는 VS Code에서 SDK에 접속할 수 있습니다.
 
