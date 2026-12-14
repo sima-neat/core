@@ -15,6 +15,7 @@ import numpy as np
 
 import model_fixture_helpers as model_fixtures
 import pyneat
+from test_decode_bbox import _yolov8_image_model
 from test_real_model_fixtures import (
     _decode_rgb_image,
     _image_input_model,
@@ -45,15 +46,8 @@ def _resnet50():
 
 
 def _yolov8s():
-  # The options of the Graph example in docs/develop-apps/hello-neat/run_an_app.md.
-  opt = pyneat.ModelOptions()
-  opt.preprocess.kind = pyneat.InputKind.Image
-  opt.preprocess.preset = pyneat.NormalizePreset.COCO_YOLO
-  opt.decode_type = pyneat.BoxDecodeType.YoloV8
-  opt.score_threshold = 0.25
-  opt.nms_iou_threshold = 0.45
-  opt.top_k = 100
-  return pyneat.Model(str(model_fixtures.strict_model_tar_path("SIMA_YOLO_TAR")), opt)
+  # The helper's defaults are the options of the Graph example in hello-neat/run_an_app.md.
+  return _yolov8_image_model(model_fixtures.strict_model_tar_path("SIMA_YOLO_TAR"))
 
 
 def _tensor_arrays(tensors):
