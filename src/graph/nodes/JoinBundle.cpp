@@ -255,9 +255,8 @@ void JoinBundle::on_tick(std::int64_t now_ns, std::vector<StageOutMsg>& /*out*/)
 
 void JoinBundle::stop() {
   std::size_t dropped = 0;
-  for (const auto& [key, pending] : pending_) {
-    (void)key;
-    dropped += pending.samples.size();
+  for (const auto& entry : pending_) {
+    dropped += entry.second.samples.size();
   }
   pending_.clear();
   order_.clear();

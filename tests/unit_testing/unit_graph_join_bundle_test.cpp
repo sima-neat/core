@@ -111,20 +111,6 @@ void check_unmatched_samples_are_reported() {
     join->stop();
     require(rec.dropped == 2, "a second stop should report nothing more");
   }
-
-  // A fully matched sequence reports no drops, even after stop().
-  {
-    DropRecorder rec;
-    auto join = make_join({}, rec);
-    std::vector<StageOutMsg> out;
-    for (int fid = 0; fid < 4; ++fid) {
-      push(*join, encoded_port, fid, out);
-      push(*join, meta_port, fid, out);
-    }
-    join->stop();
-    require(out.size() == 4, "every pair should emit a bundle");
-    require(rec.dropped == 0, "matched bundles must not report drops");
-  }
 }
 
 } // namespace

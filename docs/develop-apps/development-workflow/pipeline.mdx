@@ -281,7 +281,7 @@ When you combine streams, preserve the matching key that the graph expects. `Com
 | Seeded build should catch first-sample errors early | `startup_preflight = true` | Keeps seeded build honest. Disable only when first-sample failures can surface later through `pull(...)` or `last_error()`. |
 | Source buffer lifetime is short | `advanced.copy_input = true` | Protects input memory that may disappear after `push(...)`. |
 | Input size needs a guardrail | `advanced.max_input_bytes` | Rejects oversized input before it enters the graph. |
-| Measure input drops | `inputs_dropped`, `on_input_drop` | The counter records overflow-policy drops and samples a frame-keyed combine discards without delivering. The callback reports frames discarded during input format changes. |
+| Measure input drops | `inputs_dropped`, `on_input_drop` | The counter records overflow-policy drops and samples a `ByFrame` or `ByPts` combine discards without delivering. The callback reports frames discarded during input format changes. |
 | You need build-time evidence | `run_export` | Writes a run snapshot when the run is built. |
 
 ### Retain and release DMA-BUF outputs
@@ -500,7 +500,7 @@ Backpressure means the graph cannot accept or emit data as fast as the app wants
 
 - `queue_depth` sets the capacity of each runtime queue that uses this default. Several queues and processing stages can hold frames at the same time.
 - `push()` waits for space. `try_push()` applies `overflow_policy` when the input queue is full.
-- `inputs_enqueued` counts accepted submissions. `inputs_dropped` counts samples discarded by the policy, plus samples a frame-keyed combine discards without delivering (evicted, replaced by a same-key sample, or still unmatched when its input ends or the run stops). A retryable `Block` refusal increments neither counter.
+- `inputs_enqueued` counts accepted submissions. `inputs_dropped` counts samples discarded by the policy, plus samples a `ByFrame` or `ByPts` combine discards without delivering (evicted, replaced by a same-key sample, or still unmatched when its input ends or the run stops). A retryable `Block` refusal increments neither counter.
 
 For threading, use one push thread and one pull thread for a `Run`. Do not push to the same `Run` concurrently from multiple threads unless your app serializes those calls.
 

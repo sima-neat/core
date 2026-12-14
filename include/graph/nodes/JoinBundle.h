@@ -77,7 +77,7 @@ public:
 
   /// Bind the executor to its runtime ports.
   void set_ports(const StagePorts& ports) override;
-  /// Keep the runtime emitter used to report dropped samples.
+  /// Bind the emitter that receives the dropped-sample count.
   void set_emitter(StageEmitter* emitter) override;
   /// Buffer the incoming sample under its join key, emit a bundle if ready.
   void on_input(StageMsg&& msg, std::vector<StageOutMsg>& out) override;
