@@ -143,7 +143,7 @@ the queue contract of a public `Output`: `OutputOptions::max_buffers` and `drop`
 terminal queue and take precedence. Framework-created output queues fall back to the `RunOptions`
 defaults.
 
-### Overlap frames without growing queues indefinitely
+### Overlap frames without growing queues indefinitely {#overlap-frames-without-growing-queues-indefinitely}
 
 Async submission lets one frame run on a device while another frame is prepared
 or consumed on the CPU. Build the graph once, reuse it, and keep a bounded number
@@ -569,7 +569,7 @@ auto classes = run.pull();
 
 If more than one input or output is available, an unnamed `push(...)` or `pull()` fails and lists the available endpoint names instead of guessing which one you intended.
 
-## Connect live fragments
+## Connect live fragments {#connect-live-fragments}
 
 Use [`GraphLinkOptions`](/reference/{lsa}/structs/simaai-neat-graphlinkoptions) when a connection needs a runtime policy or explicit raw-frame admission limits.
 

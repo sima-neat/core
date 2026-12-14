@@ -140,7 +140,7 @@ graph.add(pyneat.nodes.output(
 
 `RunOptions::queue_depth`는 그래프 입력 및 내부 런타임 큐를 제어합니다. 이는 공개 `Output`의 큐 계약을 대체하지 않습니다. `OutputOptions::max_buffers` 및 `drop`은 해당 터미널 큐를 제어하며 우선 적용됩니다. 프레임워크에서 생성된 출력 큐는 `RunOptions`의 기본값으로 되돌아갑니다.
 
-### 큐를 무한히 늘리지 않고 프레임 겹치기
+### 큐를 무한히 늘리지 않고 프레임 겹치기 {#overlap-frames-without-growing-queues-indefinitely}
 
 비동기 제출을 사용하면 장치가 한 프레임을 실행하는 동안 CPU가 다른 프레임을
 준비하거나 소비할 수 있습니다. 그래프를 한 번 빌드해 재사용하고, 독립된 입력을
@@ -559,7 +559,7 @@ auto classes = run.pull();
 
 둘 이상의 입력 또는 출력이 사용 가능한 경우, 이름이 지정되지 않은 `push(...)` 또는 `pull()` 작업이 실패하고, 사용자가 의도한 엔드포인트를 추측하는 대신 사용 가능한 엔드포인트 이름을 나열합니다.
 
-## 실시간으로 조각들을 연결합니다.
+## 실시간으로 조각들을 연결합니다. {#connect-live-fragments}
 
 런타임 정책이나 명시적인 원본 프레임 허용 제한이 필요한 연결을 설정할 때는 [`GraphLinkOptions`](/reference/{lsa}/structs/simaai-neat-graphlinkoptions)를 사용합니다.
 

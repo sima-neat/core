@@ -152,7 +152,8 @@ def test_hygiene_acquires_without_core_build_and_stops_on_failure(tmp_path, prof
               run_block('Run changed-code hygiene'))
     result = subprocess.run(['/bin/bash', '-c', script], cwd=tmp_path, text=True, capture_output=True,
                             env={**os.environ, 'PATH': str(Path(sys.executable).parent) + ':' + os.environ['PATH'],
-                                 'TEST_PROFILE': profile, 'GITHUB_HEAD_REF': head_ref, 'GITHUB_REF_NAME': 'develop',
+                                 'TEST_PROFILE': profile, 'GITHUB_HEAD_REF': head_ref,
+                                 'GITHUB_REF_TYPE': 'branch', 'GITHUB_REF_NAME': 'develop',
                                  'NEAT_VULCAN_ENV': 'production', 'RUNNER_TEMP': str(tmp_path),
                                  'GITHUB_ENV': str(github_env)})
     output = tmp_path / 'core-hygiene-dependencies'
@@ -170,6 +171,54 @@ def test_hygiene_acquires_without_core_build_and_stops_on_failure(tmp_path, prof
                 'NEAT_SCHEDULER_CLIENT_TEST_PACKAGE_DIR': str(output / 'client-test')}
     assert json.loads((tmp_path / 'analysis.json').read_text()) == expected
     assert github_env.read_text() == 'EXISTING=value\n' + ''.join(f'{key}={value}\n' for key, value in expected.items())
+
+
+@pytest.mark.parametrize(('ref_type', 'ref_name', 'base'), [
+    ('branch', 'fix/123-topic', 'origin/develop'), ('branch', 'develop', None),
+    ('branch', 'main', None), ('branch', 'release-0.6', None), ('tag', 'v1.0.0', None),
+])
+def test_hygiene_checks_every_commit_of_a_topic_branch(tmp_path, ref_type, ref_name, base):
+    """A push of several commits checks the whole topic branch, not only its last commit."""
+    def git(*args):
+        subprocess.run(['git', *args], cwd=tmp_path, check=True, capture_output=True,
+                       env={**os.environ, 'GIT_AUTHOR_NAME': 'ci', 'GIT_AUTHOR_EMAIL': 'ci@example.com',
+                            'GIT_COMMITTER_NAME': 'ci', 'GIT_COMMITTER_EMAIL': 'ci@example.com'})
+
+    calls = tmp_path / 'calls'
+    for name in ('scripts/ci/run_code_hygiene.sh', 'scripts/check_duplicate_includes.sh',
+                 'scripts/check_duplicate_includes.py'):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text((ROOT / name).read_text())
+        (tmp_path / name).chmod(0o755)
+    for name in ('check_internal_headers.sh', 'check_format.sh', 'check_cmake_format.sh', 'run_cpp_tidy.sh'):
+        (tmp_path / 'scripts' / name).write_text(f'#!/bin/sh\necho "{name} $*" >> "{calls}"\n')
+        (tmp_path / 'scripts' / name).chmod(0o755)
+    git('init', '-q', '-b', 'develop')
+    git('add', '.')
+    git('commit', '-qm', 'base')
+    git('update-ref', 'refs/remotes/origin/develop', 'HEAD')
+    git('checkout', '-qb', 'topic')
+    for name, text in (('first.cpp', '#include <memory>\n#include <memory>\n'),
+                       ('second.cpp', '#include <memory>\n')):
+        (tmp_path / name).write_text(text)
+        git('add', name)
+        git('commit', '-qm', name)
+
+    result = subprocess.run(['/bin/bash', '-c', run_block('Run changed-code hygiene')], cwd=tmp_path,
+                            text=True, capture_output=True,
+                            env={**os.environ, 'CI': 'true', 'GITHUB_REF_TYPE': ref_type,
+                                 'GITHUB_REF_NAME': ref_name, 'HYGIENE_BASE_REF': ''})
+    base_args = f' --base-ref {base}' if base else ''
+    checkers = ['check_internal_headers.sh ', f'check_format.sh --changed-only{base_args} --verbose',
+                f'check_cmake_format.sh --changed-only{base_args}']
+    if base:
+        assert result.returncode != 0
+        assert "first.cpp:2: duplicate include 'memory'" in result.stderr
+    else:
+        assert result.returncode == 0, result.stderr
+        assert '[include-hygiene] OK (1 files)' in result.stdout
+        checkers.append('run_cpp_tidy.sh --changed-only')
+    assert calls.read_text().splitlines() == checkers
 
 
 @pytest.mark.parametrize('profile', ['ready', 'broken-headers-root', 'missing-tool-unprivileged', 'missing-native-module-root', 'apt-failure', 'preinstalled-required'])
