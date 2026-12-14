@@ -1690,6 +1690,16 @@ void Graph::save(const std::string& path) const {
                      "The manual model route changes the number of serialized nodes.",
                      "Use a Model fragment to preserve its route and endpoints.");
     }
+    // The saved topology omits fragment labels. Preserve the resolved endpoint on each Output
+    // so a reload cannot silently route a name to another branch.
+    std::unordered_map<std::size_t, std::string> output_names;
+    if (composition_->endpoint_mode) {
+      for (auto& [name, vertex] : output_names_()) {
+        if (vertex != CompositionGraph::kInvalid) {
+          output_names.emplace(vertex, std::move(name));
+        }
+      }
+    }
     const NameTransform name_transform = make_name_transform(opt_);
     for (std::size_t i = 0; i < composition_->vertices.size(); ++i) {
       const auto& n = plan_linear ? planned[i] : composition_->vertices[i].pipeline_node;
@@ -1709,7 +1719,9 @@ void Graph::save(const std::string& path) const {
         oss << ",";
       }
       if (const auto* output = dynamic_cast<const Output*>(n.get())) {
-        oss << "\"endpoint\":\"" << json_escape(output->endpoint_name()) << "\",";
+        const auto name = output_names.find(i);
+        const auto& endpoint = name == output_names.end() ? output->endpoint_name() : name->second;
+        oss << "\"endpoint\":\"" << json_escape(endpoint) << "\",";
         oss << "\"output_options\":";
         write_output_options_json(oss, output->options());
         oss << ",";
