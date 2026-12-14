@@ -229,11 +229,11 @@ void validate_run_image_inputs(const std::vector<cv::Mat>& inputs, const char* w
   }
 }
 
-bool input_options_expect_tensor_media_local(const std::optional<InputOptions>& opt) {
+bool input_options_expect_tensor_media_local(const std::optional<runtime::PipelineIngress>& opt) {
   if (!opt.has_value()) {
     return false;
   }
-  const std::string media = pipeline_internal::lower_copy(resolve_input_media_type(*opt));
+  const std::string media = pipeline_internal::lower_copy(resolve_input_media_type(opt->options));
   return media == "application/vnd.simaai.tensor";
 }
 
@@ -1089,17 +1089,18 @@ void Run::enqueue_run_images(const std::vector<cv::Mat>& inputs) {
     st->pipeline.input_route_processor->validate_images(inputs, "Run::run");
   } else {
     for (const auto& input : inputs)
-      validate_public_input(input, *st->pipeline.tensor_input_opt_for_cv, st->pipeline.stream_opt,
-                            "Run::run");
+      validate_public_input(input, st->pipeline.tensor_input_opt_for_cv->options,
+                            st->pipeline.stream_opt, "Run::run");
   }
   TensorList tensors;
   tensors.reserve(inputs.size());
   for (const auto& input : inputs) {
-    tensors.emplace_back(
-        tensor_from_cv_mat(input, *st->pipeline.tensor_input_opt_for_cv, "Run::run(inputs)"));
+    tensors.emplace_back(tensor_from_cv_mat(input, st->pipeline.tensor_input_opt_for_cv->options,
+                                            "Run::run(inputs)",
+                                            st->pipeline.tensor_input_opt_for_cv->allocation));
   }
   if (!push_message_impl(pipeline_internal::sample_from_tensors_for_input(
-                             tensors, *st->pipeline.tensor_input_opt_for_cv),
+                             tensors, st->pipeline.tensor_input_opt_for_cv->options),
                          true)) {
     throw_push_returned_false("Run::run", last_error());
   }
@@ -1125,7 +1126,7 @@ void Run::enqueue_run_tensors(const TensorList& inputs) {
   }
   const Sample sample = (core_ && core_->pipeline.tensor_input_opt_for_cv.has_value())
                             ? pipeline_internal::sample_from_tensors_for_input(
-                                  inputs, *core_->pipeline.tensor_input_opt_for_cv)
+                                  inputs, core_->pipeline.tensor_input_opt_for_cv->options)
                             : sample_from_tensors(inputs);
   if (!push_message_impl(sample, true)) {
     throw_push_returned_false("Run::run", last_error());

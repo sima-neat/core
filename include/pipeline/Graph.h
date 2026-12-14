@@ -66,7 +66,10 @@ class Node;
 }
 namespace pipeline_internal {
 struct InputRouteProcessor;
-}
+#ifdef SIMA_NEAT_INTERNAL
+enum class InputMemoryTarget;
+#endif
+} // namespace pipeline_internal
 
 class Graph;
 class Model;
@@ -249,6 +252,8 @@ public:
   Graph& connect(std::shared_ptr<Node> from, const Model& to);
 
 #ifdef SIMA_NEAT_INTERNAL
+  Graph& add_node_for_internal_graph_(std::shared_ptr<Node> node,
+                                      pipeline_internal::InputMemoryTarget input_allocation);
   /// Internal bridge: append a public/pipeline vertex without creating an implicit add() edge.
   std::size_t append_pipeline_vertex_for_internal_graph_(std::shared_ptr<Node> node);
   /// Internal bridge: append a runtime-stage vertex without exposing graph::Graph publicly.

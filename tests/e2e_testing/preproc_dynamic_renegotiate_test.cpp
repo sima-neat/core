@@ -5,6 +5,7 @@
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
 #include "nodes/sima/Preproc.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include "e2e_pipelines/e2e_utils.h"
 #include "gst/GstHelpers.h"
@@ -260,7 +261,7 @@ int main() {
     InputOptions src_opt;
     src_opt.payload_type = PayloadType::Image;
     src_opt.format = simaai::neat::FormatTag::RGB;
-    src_opt.memory_policy = simaai::neat::InputMemoryPolicy::Ev74;
+    src_opt.memory_policy = sima_test::legacy_input_policy::Cma;
     p.add(nodes::Input(src_opt));
 
     PreprocOptions pre_opt;
@@ -403,7 +404,7 @@ int main() {
       InputOptions fmt_src;
       fmt_src.payload_type = PayloadType::Image;
       fmt_src.format = "";
-      fmt_src.memory_policy = simaai::neat::InputMemoryPolicy::Ev74;
+      fmt_src.memory_policy = sima_test::legacy_input_policy::Cma;
       p2.add(nodes::Input(fmt_src));
       auto fmt_preproc = std::make_shared<Preproc>(fmt_opt);
       p2.add(fmt_preproc);
