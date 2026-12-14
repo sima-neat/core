@@ -173,7 +173,8 @@ RUN_TEST(
         auto mjpeg = VideoSenderOptions::Passthrough(RtspCodec::MJPEG);
         mjpeg.host = "10.0.0.7";
         mjpeg.channel = 4;
-        mjpeg.sync = true;
+        auto synced_mjpeg = mjpeg;
+        synced_mjpeg.sync = true;
         simaai::neat::SimaEncodeOptions jpeg_encode;
         jpeg_encode.type = simaai::neat::SimaEncodeType::MJPEG;
         const auto raw_mjpeg = VideoSenderOptions::FromRaw(jpeg_encode);
@@ -202,7 +203,7 @@ RUN_TEST(
             require_in_order(backend,
                              {"jpegparse name=n0_jpegparse_", "neatjpegudpsink name=n0_jpegudp_",
                               " host=10.0.0.7 port=9004 pt=26 mtu=1400 timestamp-offset=0 "
-                              "sync=true async=false enable-last-sample=false"},
+                              "sync=false async=false enable-last-sample=false"},
                              "MJPEG sender must pass its destination and timing to the sink");
             require(backend.find("rtpjpegpay") == std::string::npos &&
                         backend.find("udpsink host=") == std::string::npos,
@@ -217,7 +218,7 @@ RUN_TEST(
             require(described.find("JpegRtpUdpSink") == std::string::npos,
                     "MJPEG sender must not render a missing factory");
             require_contains(backend, "rtpjpegpay", "MJPEG fallback payloader missing");
-            require_contains(backend, "udpsink host=10.0.0.7 port=9004 sync=true async=false",
+            require_contains(backend, "udpsink host=10.0.0.7 port=9004 sync=false async=false",
                              "MJPEG fallback UDP sink mismatch");
             require(backend.find("neatjpegudpsink") == std::string::npos,
                     "MJPEG fallback must not reference neatjpegudpsink");
@@ -225,6 +226,13 @@ RUN_TEST(
                              {"SimaEncode", "JpegParse", "JpegPacketize", "UdpOutput"},
                              "raw MJPEG sender without neatjpegudpsink must keep rtpjpegpay");
           }
+          // A synchronized sender keeps the separate sink whichever Scheduler is installed.
+          require_in_order(VideoSender(synced_mjpeg).describe(),
+                           {"JpegParse", "JpegPacketize", "UdpOutput"},
+                           "synchronized MJPEG sender must keep rtpjpegpay and udpsink");
+          require_contains(VideoSender(synced_mjpeg).describe_backend(),
+                           "udpsink host=10.0.0.7 port=9004 sync=true async=false",
+                           "synchronized MJPEG sender UDP sink mismatch");
           require(VideoSender(h264).describe() == h264_nodes &&
                       VideoSender(h265).describe() == h265_nodes,
                   "H.264/H.265 sender compositions must not depend on neatjpegudpsink");

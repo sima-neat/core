@@ -1702,7 +1702,7 @@ frames can feed both `VideoSender` passthrough (MJPEG) and `SimaDecode` (MJPEG),
 which decodes to the camera's native layout, NV12 for 4:2:0 and NV16 for 4:2:2.
 
 An MJPEG `VideoSender` is the internal `JpegRtpUdpSink` (`neatjpegudpsink`) alone
-when that factory is registered, and `JpegParse`, `JpegPacketize` (`rtpjpegpay`) and
+when that factory is registered and `sync` is false, and `JpegParse`, `JpegPacketize` (`rtpjpegpay`) and
 `UdpOutput` otherwise. `VideoSender` checks the registry when the Graph is
 constructed. The sink reads each frame's JPEG headers itself but its caps require
 width and height, so `JpegRtpUdpSink` is an input-spec specializer: an input whose

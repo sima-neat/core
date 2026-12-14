@@ -247,8 +247,10 @@ simaai::neat::Graph VideoSender(const VideoSenderOptions& opt) {
   // A Scheduler with neatjpegudpsink reads the JPEG headers, packetizes and sends in one sink;
   // older ones keep jpegparse ! rtpjpegpay ! udpsink. The registry decides, so equal
   // environments build equal graphs.
+  // A synchronized sender keeps the separate sink: the combined one cannot pace on the upstream
+  // segment while its RTP timestamps follow the buffer PTS.
   const bool jpeg_rtp_udp_sink =
-      opt.codec_ == RtspCodec::MJPEG &&
+      opt.codec_ == RtspCodec::MJPEG && !opt.sync &&
       simaai::neat::element_exists(simaai::neat::internal::kJpegRtpUdpSinkFactory);
   if (jpeg_rtp_udp_sink) {
     simaai::neat::internal::JpegRtpUdpSinkOptions sink_opt;
