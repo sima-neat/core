@@ -26,4 +26,6 @@ Core already uses the shared `.github` Modalix resolver and Vulcan build on
 `main`. The resolver reads the selected Scheduler policy artifact and chooses the
 compatible physical firmware separately from the SDK identity. Each DevKit
 verifies `devkit_firmware` before installation, with fallback disabled. Existing
-capability-aware sharding and 16 GB GenAI admission remain in force.
+capability-aware sharding and 16 GB GenAI admission remain in force. The PCIe
+host test requires the card to report that same `devkit_firmware`, not only the
+platform version, so update the card before moving Core to a new build.

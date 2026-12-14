@@ -99,7 +99,7 @@ env:
   # job (tools/ci/remove_dataflow.sh). Each hardware job checks these before any install (tests/tools ties them to
   # deps/manifest.json).
   DATAFLOW_PREP_DEVKIT_GROUP: modalix-devkit-3.1.0
-  DATAFLOW_PREP_FIRMWARE: 3.1.0_develop_B3120
+  DATAFLOW_PREP_FIRMWARE: 3.1.0_develop_B3393
   DATAFLOW_PREP_PCIE_RUNNER: sima-B690-linux-x64-uwioue
 
 jobs:
@@ -251,6 +251,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       docs_only: ${{ steps.detect.outputs.docs_only }}
+      platform_version: ${{ steps.platform.outputs.platform_version }}
 
     steps:
       - name: Checkout code
@@ -258,6 +259,19 @@ jobs:
         with:
           clean: true
           fetch-depth: 0
+
+      - name: Read platform version
+        id: platform
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The PCIe host runner is labelled <platform-version>-pcie-test.
+          platform_version="$(jq -er '."platform-version"' deps/manifest.json)"
+          if [[ ! "${platform_version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "deps/manifest.json platform-version is not X.Y.Z: ${platform_version}" >&2
+            exit 1
+          fi
+          echo "platform_version=${platform_version}" | tee -a "${GITHUB_OUTPUT}"
 
       - name: Detect docs-only changeset
         id: detect
@@ -1876,15 +1890,16 @@ jobs:
 
   test-pciehost-hardware:
     name: Test PCIe Host Hardware
-    if: ${{ !cancelled() && (inputs.build_mode || 'standard') == 'standard' && needs.detect-changes.outputs.docs_only != 'true' && needs.build.result == 'success' && needs.build-pciehost-packages.result == 'success' && ((inputs.validation_only && needs.publish-vulcan-artifacts.result == 'skipped' && needs.publish-pciehost-package.result == 'skipped') || (!inputs.validation_only && needs.publish-vulcan-artifacts.result == 'success' && needs.publish-pciehost-package.result == 'success')) }}
+    if: ${{ !cancelled() && (inputs.build_mode || 'standard') == 'standard' && needs.detect-changes.outputs.docs_only != 'true' && needs.build.result == 'success' && needs.resolve-test-runner.result == 'success' && needs.build-pciehost-packages.result == 'success' && ((inputs.validation_only && needs.publish-vulcan-artifacts.result == 'skipped' && needs.publish-pciehost-package.result == 'skipped') || (!inputs.validation_only && needs.publish-vulcan-artifacts.result == 'success' && needs.publish-pciehost-package.result == 'success')) }}
     needs:
       - detect-changes
       - resolve-vulcan-config
+      - resolve-test-runner
       - build
       - build-pciehost-packages
       - publish-vulcan-artifacts
       - publish-pciehost-package
-    runs-on: [self-hosted, Linux, X64, pcie, 3.1.0-pcie-test]
+    runs-on: [self-hosted, Linux, X64, pcie, "${{ needs.detect-changes.outputs.platform_version }}-pcie-test"]
     env:
       VULCAN_ENV: ${{ needs.resolve-vulcan-config.outputs.vulcan_env }}
       SIMA_CLI_CHECK_FOR_UPDATE: "0"
@@ -1992,9 +2007,11 @@ jobs:
           set -euo pipefail
           ./scripts/ci/pciehost/prepare_card_prerequisites.sh
 
-      - name: Check PCIe card platform compatibility
+      - name: Check PCIe card build
         id: check_pcie_card_compatibility
         shell: bash
+        env:
+          EXPECTED_ELXR_VERSION: ${{ needs.resolve-test-runner.outputs.devkit_firmware }}
         run: |
           set -euo pipefail
           ./scripts/ci/pciehost/check_card_compatibility.sh

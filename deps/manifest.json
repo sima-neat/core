@@ -1,16 +1,16 @@
 {
   "scheduler": {
     "branch": "3.1.0-prep",
-    "spec": "67cc37bfb90f"
+    "spec": "19b6f161232a"
   },
   "dataflow": {
     "repository": "sima-neat/scheduler",
     "branch": "feature/neat-dataflow",
-    "spec": "db18f7a645f8"
+    "spec": "0ddfad1b9f4d"
   },
   "llima": {
     "branch": "3.1.0-prep",
-    "spec": "1df7e00a89ed"
+    "spec": "a0e09d710ff9"
   },
   "sdk": {
     "channel": "develop"
@@ -19,5 +19,5 @@
   "platform-version": "3.1.0",
   "modelzoo-version": "2.1.3",
   "abi-version": "8",
-  "elxr_version": "3.1.0_develop_B3120"
+  "elxr_version": "3.1.0_develop_B3393"
 }

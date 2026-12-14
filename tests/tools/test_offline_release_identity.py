@@ -1,6 +1,7 @@
 """Release bundles bind the source revision through the hashed Core receipt."""
 import importlib.util
 import io
+import hashlib
 import json
 import os
 import shutil
@@ -121,24 +122,108 @@ def test_cohort_source_receipt_retains_the_exact_build_tag(tmp_path):
             assembly.release_source_revision(Path(bad['publication']), metadata)
 
 
-@pytest.mark.parametrize('tag,expected', [
-    ('v1.0.0_B3120', '1.0.0+b3120'), ('v1.0.0', '1.0.0'),
-])
-def test_native_and_shell_cohort_version_stamping(tag, expected, tmp_path):
+DAILY = {'package-version': '1.0.0', 'elxr_version': '3.1.0_develop_B3393', 'sdk': {'channel': 'develop'}}
+PRERELEASE = {'package-version': '1.0.0', 'elxr_version': '3.0.1_master_B2722', 'sdk': {'channel': 'develop'}}
+OFFICIAL = {'package-version': '1.0.0', 'elxr_version': '3.0.1_master_B2796',
+            'sdk': {'channel': 'develop', 'sysroot-version': '3.0.1'}}
+ACCEPTED = [('v1.0.0_B3393', DAILY, '1.0.0+b3393'), ('v1.0.0_B2722', PRERELEASE, '1.0.0+b2722'),
+            ('v1.0.0', OFFICIAL, '1.0.0')]
+REFUSED = [('v1.0.0_B3120', DAILY), ('v1.1.0_B3393', DAILY), ('v1.0.0', DAILY),
+           ('v1.0.0_B2796', OFFICIAL), ('v1.1.0', OFFICIAL), ('v1.0.0-rc1', DAILY)]
+
+
+@pytest.fixture
+def versioned_source(tmp_path, monkeypatch):
+    """Run the real shell and CMake version logic against one manifest."""
+    for name in ('GITHUB_REF_TYPE', 'GITHUB_REF_NAME', 'GITHUB_HEAD_REF', 'GITHUB_SHA'):
+        monkeypatch.delenv(name, raising=False)
     fixture = tmp_path/'source'
     (fixture/'tools').mkdir(parents=True)
     (fixture/'deps').mkdir()
-    shutil.copyfile(ROOT/'tools/compute_version.sh', fixture/'tools/compute_version.sh')
-    (fixture/'deps/manifest.json').write_text(json.dumps({'package-version': '1.0.0'}))
-    env = {**os.environ, 'GITHUB_REF_TYPE': 'tag', 'GITHUB_REF_NAME': tag,
-           'GITHUB_SHA': 'a'*40}
-    shell = subprocess.check_output(['bash', str(fixture/'tools/compute_version.sh')], env=env, text=True)
-    assert shell.strip() == expected
+    for name in ('compute_version.sh', 'package_version.py', 'release_version.py'):
+        shutil.copyfile(ROOT/'tools'/name, fixture/'tools'/name)
     cmake = (ROOT/'CMakeLists.txt').read_text()
     start = cmake.index('set(SIMANEAT_VERSION "${SIMANEAT_PACKAGE_BASE_VERSION}")')
     end = cmake.index('if (SIMANEAT_STRICT_WARNINGS)', start)
-    script = fixture/'version.cmake'
+    script = tmp_path/'version.cmake'
     script.write_text('set(SIMANEAT_PACKAGE_BASE_VERSION "1.0.0")\n'+cmake[start:end]+
-                      '\nfile(WRITE "version.txt" "${SIMANEAT_VERSION}")\n')
-    subprocess.run(['cmake', '-P', str(script)], cwd=fixture, env=env, check=True)
-    assert (fixture/'version.txt').read_text() == expected
+                      '\nfile(WRITE "${OUTPUT}" "${SIMANEAT_VERSION}")\n')
+
+    def run():
+        output = tmp_path/'version.txt'
+        output.unlink(missing_ok=True)
+        shell = subprocess.run(['bash', str(fixture/'tools/compute_version.sh')],
+                               capture_output=True, text=True)
+        native = subprocess.run(['cmake', f'-DOUTPUT={output}', '-P', str(script)], cwd=fixture,
+                                capture_output=True, text=True)
+        return shell, native, output.read_text() if output.exists() else None
+    return fixture, run
+
+
+@pytest.mark.parametrize('tag,manifest,expected', ACCEPTED)
+def test_native_and_shell_release_version_stamping(tag, manifest, expected, versioned_source, monkeypatch):
+    fixture, run = versioned_source
+    (fixture/'deps/manifest.json').write_text(json.dumps(manifest))
+    monkeypatch.setenv('GITHUB_REF_TYPE', 'tag')
+    monkeypatch.setenv('GITHUB_REF_NAME', tag)
+    monkeypatch.setenv('GITHUB_SHA', 'a'*40)
+    shell, native, version = run()
+    assert (shell.returncode, shell.stdout.strip()) == (0, expected), shell.stderr
+    assert (native.returncode, version) == (0, expected), native.stderr
+
+
+@pytest.mark.parametrize('tag,manifest', REFUSED)
+def test_release_tag_that_disagrees_with_the_manifest_is_refused(tag, manifest, versioned_source, monkeypatch):
+    fixture, run = versioned_source
+    (fixture/'deps/manifest.json').write_text(json.dumps(manifest))
+    monkeypatch.setenv('GITHUB_REF_TYPE', 'tag')
+    monkeypatch.setenv('GITHUB_REF_NAME', tag)
+    monkeypatch.setenv('GITHUB_SHA', 'a'*40)
+    shell, native, version = run()
+    assert shell.returncode != 0 and shell.stdout == '' and f'tag {tag}' in shell.stderr
+    assert native.returncode != 0 and version is None and f'tag {tag}' in native.stderr
+
+
+def test_local_checkout_uses_only_a_release_tag_that_agrees(versioned_source):
+    fixture, run = versioned_source
+    (fixture/'deps/manifest.json').write_text(json.dumps(DAILY))
+    def git(*args):
+        subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@example.invalid',
+                        '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', *args], cwd=fixture, check=True)
+    git('init', '-q', '-b', 'topic'); git('add', '.'); git('commit', '-qm', 'fixture')
+    for tag in ('v1.0.0', 'v1.0.0_B3120', 'elxr_3.0.0_B2038'):
+        git('tag', tag)
+    shell, native, version = run()
+    assert shell.stdout.strip() == version and version.startswith('1.0.0+topic.'), shell.stderr+native.stderr
+    git('tag', 'v1.0.0_B3393')
+    shell, native, version = run()
+    assert shell.stdout.strip() == version == '1.0.0+b3393', shell.stderr+native.stderr
+
+
+def test_branch_build_without_git_uses_the_event_identity(versioned_source, monkeypatch):
+    fixture, run = versioned_source
+    (fixture/'deps/manifest.json').write_text(json.dumps(DAILY))
+    monkeypatch.setenv('GITHUB_REF_TYPE', 'branch')
+    monkeypatch.setenv('GITHUB_REF_NAME', 'codex/Some_Branch')
+    monkeypatch.setenv('GITHUB_SHA', 'a'*40)
+    shell, native, version = run()
+    assert shell.stdout.strip() == version == '1.0.0+codex-some-branch.'+'a'*12
+
+
+def test_source_tree_builds_where_git_is_not_installed(versioned_source, tmp_path, monkeypatch):
+    fixture, run = versioned_source
+    (fixture/'deps/manifest.json').write_text(json.dumps(DAILY))
+    path = tmp_path/'bin'
+    path.mkdir()
+    for name in ('bash', 'cmake', 'dirname', 'python3', 'sed', 'tr'):
+        (path/name).symlink_to(shutil.which(name))
+    monkeypatch.setenv('PATH', str(path))
+    assert shutil.which('git') is None
+    shell, native, version = run()
+    assert shell.stdout.strip() == version == '1.0.0', shell.stderr+native.stderr
+
+
+def test_shared_version_rule_is_the_unmodified_github_helper():
+    # scripts/package_version.py in sima-neat/.github at 056e60bdbe8e15fff7c2a1c34dd046c53099b60f.
+    digest = hashlib.sha256((ROOT / 'tools/package_version.py').read_bytes()).hexdigest()
+    assert digest == 'd13a619e231389b1bb4c6e89ec41d125752e7ddbaab2be9d9afbd685379bed97'

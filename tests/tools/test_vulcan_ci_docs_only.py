@@ -75,7 +75,7 @@ class VulcanCiDocsOnlyTests(unittest.TestCase):
         # feature/neat-dataflow follows 3.1.0-prep: its firmware is the prep Scheduler set's (scheduler_sdk_policy
         # validate() requires the two to be equal) and the prep DevKits run it.
         self.assertEqual(dependencies["platform-version"], "3.1.0")
-        self.assertEqual(dependencies["elxr_version"], "3.1.0_develop_B3120")
+        self.assertEqual(dependencies["elxr_version"], "3.1.0_develop_B3393")
         # feature/neat-dataflow selects an explicit 3.1.0-prep Scheduler set, not prep's snap: the index
         # lists this branch (it lists every GitHub branch) with no Scheduler publication, so snap would
         # fail here instead of falling back (scheduler_dependency.branch_is_unpublished). The pin is the
@@ -248,16 +248,105 @@ class VulcanCiDocsOnlyTests(unittest.TestCase):
         self.assertEqual(hardware["if"],
                          "${{ !cancelled() && (inputs.build_mode || 'standard') == 'standard' "
                          "&& needs.detect-changes.outputs.docs_only != 'true' "
-                         "&& needs.build.result == 'success' && needs.build-pciehost-packages.result == 'success' "
+                         "&& needs.build.result == 'success' && needs.resolve-test-runner.result == 'success' "
+                         "&& needs.build-pciehost-packages.result == 'success' "
                          "&& ((inputs.validation_only && needs.publish-vulcan-artifacts.result == 'skipped' "
                          "&& needs.publish-pciehost-package.result == 'skipped') "
                          "|| (!inputs.validation_only && needs.publish-vulcan-artifacts.result == 'success' "
                          "&& needs.publish-pciehost-package.result == 'success')) }}")
-        self.assertEqual(hardware["runs-on"], ["self-hosted", "Linux", "X64", "pcie", "3.1.0-pcie-test"])
+        self.assertEqual(hardware["runs-on"], [
+            "self-hosted", "Linux", "X64", "pcie",
+            "${{ needs.detect-changes.outputs.platform_version }}-pcie-test"])
+        self.assertIn("detect-changes", hardware["needs"])
         self.assertEqual(hardware["env"]["SIMAPCIE_CARD_HOST"], "10.0.0.2")
         self.assertEqual(hardware["env"]["DEVKIT_PASSWORD"],
                          "${{ secrets.DEVKIT_PASSWORD || secrets.DEVKIT_DEFAULT_PASSWORD_SIMA }}")
         self.assertEqual(hardware["env"]["SUDO_PASSWORD"], "${{ secrets.PCIEHOST_SUDO_PASSWORD }}")
+
+    def test_pcie_host_label_comes_from_the_manifest_platform(self) -> None:
+        detect = yaml.safe_load(job_block("detect-changes"))
+        self.assertEqual(detect["outputs"]["platform_version"],
+                         "${{ steps.platform.outputs.platform_version }}")
+        step = next(s for s in detect["steps"] if s.get("id") == "platform")
+        manifest = json.loads((ROOT / "deps/manifest.json").read_text())
+        with tempfile.TemporaryDirectory() as work:
+            for name, platform, ok in (
+                ("committed", manifest["platform-version"], True),
+                ("next", "3.2.0", True),
+                ("four-part", "3.1.0.1", False),
+                ("missing", None, False),
+            ):
+                with self.subTest(case=name):
+                    deps = Path(work) / name / "deps"
+                    deps.mkdir(parents=True)
+                    data = dict(manifest)
+                    if platform is None:
+                        data.pop("platform-version")
+                    else:
+                        data["platform-version"] = platform
+                    (deps / "manifest.json").write_text(json.dumps(data))
+                    output = Path(work) / name / "output"
+                    output.write_text("")
+                    result = subprocess.run(
+                        ["bash", "-c", step["run"]], cwd=deps.parent, text=True,
+                        capture_output=True, env={**os.environ, "GITHUB_OUTPUT": str(output)})
+                    self.assertEqual(result.returncode == 0, ok, result.stderr)
+                    if ok:
+                        self.assertEqual(output.read_text(), f"platform_version={platform}\n")
+
+    def test_pcie_card_is_checked_against_the_resolved_devkit_build(self) -> None:
+        hardware = yaml.safe_load(job_block("test-pciehost-hardware"))
+        self.assertIn("resolve-test-runner", hardware["needs"])
+        step = next(s for s in hardware["steps"] if s.get("id") == "check_pcie_card_compatibility")
+        # Not the manifest's elxr_version: an official SDK build has another DevKit build.
+        self.assertEqual(step["env"]["EXPECTED_ELXR_VERSION"],
+                         "${{ needs.resolve-test-runner.outputs.devkit_firmware }}")
+
+    def test_pcie_card_check_requires_the_exact_build(self) -> None:
+        daily, official = "3.1.0_develop_B3120", "3.0.1_master_B2798"
+        build = "SIMA_BUILD_VERSION = {}\n".format
+        other = build("3.1.0_develop_B3393")
+        # An optional sixth value is DATAFLOW_PREP_FIRMWARE; it defaults to the expected build.
+        for name, expected, files, ssh_status, accepted, *prep in (
+            ("daily", daily, build(daily), 0, True),
+            ("official", official, build(official), 0, True),
+            ("both build files agree", daily, (build(daily), f"SIMA_BUILD_VERSION={daily}\n"), 0, True),
+            ("first file has no final newline", daily, (build(daily).strip(), build(daily)), 0, True),
+            ("other build after an unfinished line", daily, (build(daily) + "X = 1", other), 0, False),
+            ("same platform, other build", "3.1.0_develop_B3393",
+             "DISTRO_VERSION = 3.1.0\n" + build(daily), 0, False),
+            ("build number is a prefix", "3.1.0_develop_B312", build(daily), 0, False),
+            ("build files disagree", daily, (build(daily), other), 0, False),
+            ("platform only", daily, "DISTRO_VERSION = 3.1.0\n", 0, False),
+            ("ssh fails after printing the right build", daily, build(daily), 255, False),
+            ("card unreachable", daily, "", 255, False),
+            ("runner not resolved", "", build(daily), 0, False),
+            ("expected is only a platform", "3.1.0", build(daily), 0, False),
+            ("prep firmware unset", daily, build(daily), 0, False, ""),
+            ("card on the build, prep firmware is another build", daily, build(daily), 0, False,
+             "3.1.0_develop_B3393"),
+        ):
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as work:
+                root = Path(work)
+                # Run the real remote command against fixture files.
+                (root / "etc").mkdir()
+                for file, text in zip(("build", "buildinfo"), files if isinstance(files, tuple) else (files,)):
+                    (root / "etc" / file).write_text(text)
+                (root / "ssh").write_text(
+                    "#!/bin/sh\nfor command; do :; done\n"
+                    f'sh -c "$(printf %s "$command" | sed "s|/etc/|{root}/etc/|g")"\nexit {ssh_status}\n')
+                (root / "ssh").chmod(0o755)
+                output = root / "output"
+                output.write_text("")
+                result = subprocess.run(
+                    ["bash", str(ROOT / "scripts/ci/pciehost/check_card_compatibility.sh")],
+                    text=True, capture_output=True, env={
+                        "PATH": f"{root}:{os.environ['PATH']}", "HOME": work,
+                        "GITHUB_WORKSPACE": str(ROOT), "SIMAPCIE_WORK_DIR": str(root / "work"),
+                        "GITHUB_OUTPUT": str(output), "EXPECTED_ELXR_VERSION": expected,
+                        "DATAFLOW_PREP_FIRMWARE": prep[0] if prep else expected})
+                self.assertEqual(result.returncode == 0, accepted, result.stderr)
+                self.assertEqual("compatible=true" in output.read_text(), accepted)
 
     def test_pcie_hardware_job_retains_complete_qualification_steps(self) -> None:
         hardware = yaml.safe_load(job_block("test-pciehost-hardware"))
