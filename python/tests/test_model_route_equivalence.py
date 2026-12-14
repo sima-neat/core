@@ -110,6 +110,8 @@ def _assert_same(got, expected, what):
     assert actual.dtype == reference.dtype, f"{context}: {actual.dtype} vs {reference.dtype}"
     assert actual.shape == reference.shape, f"{context}: {actual.shape} vs {reference.shape}"
     assert np.array_equal(actual, reference), f"{context}:\n{actual}\nexpected\n{reference}"
+    # array_equal takes +0.0 and -0.0 as equal.
+    assert actual.tobytes() == reference.tobytes(), f"{context}: equal values, different bytes"
 
 
 def _assert_routes_agree(repeats, outputs):
