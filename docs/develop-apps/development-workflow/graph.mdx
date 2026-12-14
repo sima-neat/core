@@ -45,7 +45,7 @@ classifier.add(model);
 classifier.add(simaai::neat::nodes::Output("classes"));
 ```
 
-Here, `image` is the input endpoint and `classes` is the output endpoint. The Graph name, `classifier`, is only a label for diagnostics and visualization; it does not create an input or output.
+Here, `image` is the input endpoint and `classes` is the output endpoint. The Graph name, `classifier`, does not create an endpoint on its own. A label can name an unnamed `Output` when a fragment built with `add()` is connected. Give other outputs distinct names.
 
 ### Inspect endpoints before build
 
@@ -143,7 +143,7 @@ the queue contract of a public `Output`: `OutputOptions::max_buffers` and `drop`
 terminal queue and take precedence. Framework-created output queues fall back to the `RunOptions`
 defaults.
 
-### Overlap frames without growing queues indefinitely
+### Overlap frames without growing queues indefinitely {#overlap-frames-without-growing-queues-indefinitely}
 
 Async submission lets one frame run on a device while another frame is prepared
 or consumed on the CPU. Build the graph once, reuse it, and keep a bounded number
@@ -569,7 +569,7 @@ auto classes = run.pull();
 
 If more than one input or output is available, an unnamed `push(...)` or `pull()` fails and lists the available endpoint names instead of guessing which one you intended.
 
-## Connect live fragments
+## Connect live fragments {#connect-live-fragments}
 
 Use [`GraphLinkOptions`](/reference/{lsa}/structs/simaai-neat-graphlinkoptions) when a connection needs a runtime policy or explicit raw-frame admission limits.
 
@@ -781,7 +781,7 @@ nodes::Output("sink1");   // describes runtime wiring instead of application mea
 nodes::Output("out");     // acceptable for small tests, but unclear in applications
 ```
 
-If a fragment contains several unnamed outputs, Neat assigns deterministic suffixes such as `classes_0`, `classes_1`, and `classes_2`. Prefer explicit names in application code.
+Three unnamed `Output()` nodes connected directly get the names `output`, `output_2`, and `output_3`. A `Graph("classes")` fragment containing only three unnamed outputs added with `add()` gives them the names `classes_0`, `classes_1`, and `classes_2`. With `connect()`, outputs can keep their default names inside a named fragment. Explicit names and user-named fragments take priority.
 
 ### Rules of thumb
 
