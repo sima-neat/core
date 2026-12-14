@@ -4,9 +4,8 @@
 
 namespace simaai::neat::pipeline_internal {
 
-// Core packetizers set timestamp-offset=0 so that RTP follows buffer PTS. rtpbasepayload stamps
-// from running time, so the payloader's TIME segment is rewritten to the zero segment, which makes
-// RTP equal the buffer PTS whatever segment upstream elements announce.
+// rtpbasepayload stamps from running time. Giving the payloader the zero TIME segment makes RTP
+// follow the buffer PTS (with timestamp-offset=0) whatever segment upstream elements announce.
 inline GstSegment pts_timeline_segment(const GstSegment& segment) {
   GstSegment out = segment;
   if (segment.format != GST_FORMAT_TIME) {

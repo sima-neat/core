@@ -1,6 +1,5 @@
-// RTP timestamps sent by a VideoSender must follow Sample.pts_ns whatever the graph shape.
-// An MP4 with B-frames carries an edit-list start offset; when the sender shares a pipeline with
-// the demuxer, that offset must not shift the RTP timestamps.
+// RTP timestamps sent by a VideoSender must follow Sample.pts_ns. The fixture is an MP4 with
+// B-frames, whose edit-list start offset must not shift them.
 #include "asset_utils.h"
 #include "gst/GstInit.h"
 #include "nodes/common/FileInput.h"
@@ -14,6 +13,8 @@
 #include "test_utils.h"
 #include "udp_test_utils.h"
 
+#include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -64,8 +65,10 @@ std::vector<std::uint32_t> sent_rtp_timestamps() {
 
   std::vector<std::uint32_t> timestamps;
   std::string packet;
-  while (receiver.recv_one(&packet, 2000)) {
-    if (packet.size() < 12)
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (timestamps.size() < static_cast<std::size_t>(kFrames) &&
+         std::chrono::steady_clock::now() < deadline) {
+    if (!receiver.recv_one(&packet, 200) || packet.size() < 12)
       continue;
     const auto* bytes = reinterpret_cast<const std::uint8_t*>(packet.data());
     if ((bytes[1] & 0x80) == 0)
@@ -176,7 +179,7 @@ void segment_probe_replaces_only_shifted_time_segments() {
   gst_event_ref(original); // keep it alive to observe that the probe drops its own reference
   GstEvent* replaced = run_probe(original);
   require(replaced != original, "shifted TIME segment must be replaced");
-  require(GST_OBJECT_REFCOUNT_VALUE(original) == 1, "probe must release the original event");
+  require(GST_MINI_OBJECT_REFCOUNT_VALUE(original) == 1, "probe must release the original event");
   require(gst_event_get_seqnum(replaced) == seqnum, "replacement must keep the seqnum");
   const GstSegment* out = nullptr;
   gst_event_parse_segment(replaced, &out);
@@ -194,11 +197,7 @@ void attached_probe_zeroes_segment_on_any_payloader() {
     GstElement* pipeline = gst_pipeline_new(nullptr);
     GstElement* bin = gst_bin_new("outer");
     GstElement* pay = gst_element_factory_make(factory, "renamed_element");
-    if (!pay) {
-      gst_object_unref(pipeline);
-      gst_object_unref(bin);
-      continue;
-    }
+    require(pay != nullptr, std::string(factory) + ": element is not available");
     gst_bin_add(GST_BIN(bin), pay);
     gst_bin_add(GST_BIN(pipeline), bin);
     simaai::neat::pipeline_internal::attach_rtp_payloader_pts_timeline_probes(pipeline);
