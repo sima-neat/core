@@ -1,5 +1,7 @@
 #pragma once
 
+#include "nodes/io/internal/JpegRtpUdpSink.h"
+
 #include <gst/gst.h>
 
 namespace simaai::neat::pipeline_internal {
@@ -48,7 +50,8 @@ inline void attach_rtp_payloader_pts_timeline_probes(GstElement* pipeline) {
   if (!pipeline || !GST_IS_BIN(pipeline)) {
     return;
   }
-  static constexpr const char* kPayloaders[] = {"rtph264pay", "rtph265pay", "rtpjpegpay"};
+  static constexpr const char* kPayloaders[] = {"rtph264pay", "rtph265pay", "rtpjpegpay",
+                                                internal::kJpegRtpUdpSinkFactory};
   GstIterator* iterator = gst_bin_iterate_recurse(GST_BIN(pipeline));
   GValue item = G_VALUE_INIT;
   while (gst_iterator_next(iterator, &item) == GST_ITERATOR_OK) {

@@ -2,6 +2,7 @@
 // B-frames, whose edit-list start offset must not shift them.
 #include "asset_utils.h"
 #include "gst/GstInit.h"
+#include "jpeg_rtp_udp_sink_fixture.h"
 #include "nodes/common/FileInput.h"
 #include "nodes/common/Output.h"
 #include "nodes/common/VideoTrackSelect.h"
@@ -193,7 +194,11 @@ void segment_probe_replaces_only_shifted_time_segments() {
 // The payloader is found by factory, whatever its element name or nesting.
 void attached_probe_zeroes_segment_on_any_payloader() {
   simaai::neat::gst_init_once();
-  for (const char* factory : {"rtph264pay", "rtph265pay", "rtpjpegpay"}) {
+  // A stand-in keeps the sink's factory name available whichever Scheduler is installed.
+  const jpeg_rtp_udp_sink_fixture::RestoreRegistry restore_registry;
+  jpeg_rtp_udp_sink_fixture::set_factory_present(true);
+  for (const char* factory :
+       {"rtph264pay", "rtph265pay", "rtpjpegpay", simaai::neat::internal::kJpegRtpUdpSinkFactory}) {
     GstElement* pipeline = gst_pipeline_new(nullptr);
     GstElement* bin = gst_bin_new("outer");
     GstElement* pay = gst_element_factory_make(factory, "renamed_element");
