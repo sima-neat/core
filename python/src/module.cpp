@@ -512,9 +512,6 @@ Tensor maybe_convert_chw_image_to_hwc(Tensor in, bool* converted) {
   if (in.layout != TensorLayout::CHW || !in.semantic.image.has_value()) {
     return in;
   }
-  if (!in.is_dense()) {
-    return in;
-  }
   if (in.shape.size() != 3 || in.strides_bytes.size() != 3) {
     return in;
   }
@@ -529,6 +526,9 @@ Tensor maybe_convert_chw_image_to_hwc(Tensor in, bool* converted) {
   }
 
   const int64_t c_i64 = in.shape[0];
+  if (!(c_i64 == 1 && fmt == ImageSpec::PixelFormat::GRAY8) && !in.is_dense()) {
+    return in;
+  }
   const int64_t h_i64 = in.shape[1];
   const int64_t w_i64 = in.shape[2];
   if (c_i64 <= 0 || h_i64 <= 0 || w_i64 <= 0) {
@@ -566,7 +566,7 @@ Tensor maybe_convert_chw_image_to_hwc(Tensor in, bool* converted) {
     throw std::runtime_error("byte-size overflow during CHW->HWC conversion");
   }
 
-  if (c == 1 && fmt == ImageSpec::PixelFormat::GRAY8 && sw == elem && sh == w * elem) {
+  if (c == 1 && fmt == ImageSpec::PixelFormat::GRAY8) {
     in.layout = TensorLayout::HWC;
     in.shape = {h_i64, w_i64, 1};
     in.strides_bytes = {sh_i64, sw_i64, static_cast<int64_t>(elem)};
@@ -1213,6 +1213,12 @@ python_preproc_images_to_cv_mats(const nb::object& images, const simaai::neat::M
     if (tensor.shape.size() == 3) {
       channels = int_dim_or_throw(tensor.shape[2], "channel");
       if (channels != 1 && channels != 3) {
+        const auto leading = tensor.shape[0];
+        if (leading == 1 || leading == 3 || leading == 4) {
+          throw std::runtime_error(
+              "pyneat.stages.preproc: rank-3 images must be HWC. This shape may be CHW, "
+              "so convert it to HWC before preprocessing");
+        }
         throw std::runtime_error("pyneat.stages.preproc: rank-3 images must have 1 or 3 channels");
       }
     }

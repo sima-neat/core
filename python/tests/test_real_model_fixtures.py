@@ -154,6 +154,14 @@ def test_standalone_preproc_matches_graph_and_preserves_batch_outputs():
     assert bytes(crop.copy_payload_bytes()) == bytes(single.copy_payload_bytes())
 
 
+def test_standalone_preproc_rejects_ambiguous_chw_shape_with_hwc_guidance():
+  model = _image_input_model(_env_path("SIMA_YOLO_TAR"))
+  images = [np.zeros((1, 6, 8), dtype=np.uint8)]
+  with pytest.raises(RuntimeError, match="rank-3 images must be HWC") as error:
+    pyneat.stages.preproc(images, model)
+  assert "convert it to HWC" in str(error.value)
+
+
 def _rgb_tensor(image: np.ndarray) -> pyneat.Tensor:
   return pyneat.Tensor.from_numpy(image, copy=True, image_format=pyneat.PixelFormat.RGB)
 

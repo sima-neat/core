@@ -839,7 +839,9 @@ std::string geometry_fix_hint(const InputGeometry& geometry, const char* dimensi
     if ((max_width <= 0 || chw.width <= max_width) &&
         (max_height <= 0 || chw.height <= max_height) &&
         (max_depth <= 0 || chw.depth <= max_depth)) {
-      return "If axis 0 is channels, set layout=TensorLayout.CHW (C++ TensorLayout::CHW).";
+      return "If axis 0 is channels, set layout=TensorLayout.CHW (C++ TensorLayout::CHW) "
+             "when creating the tensor. Otherwise, " +
+             pipeline_internal::shape_limit_fix_hint(dimension, value);
     }
   }
   return pipeline_internal::shape_limit_fix_hint(dimension, value);

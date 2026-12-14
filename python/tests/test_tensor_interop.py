@@ -77,6 +77,7 @@ def test_tensor_from_dlpack_generic():
     ((1, 3584, 64), pn.TensorLayout.Unknown),
     ((1, 16, 256), pn.TensorLayout.Unknown),
     ((1, 77, 3), pn.TensorLayout.Unknown),
+    ((1, 77, 8), pn.TensorLayout.Unknown),
     ((1, 77, 4), pn.TensorLayout.Unknown),
     ((1, 3, 4), pn.TensorLayout.Unknown),
     ((1, 1, 1), pn.TensorLayout.Unknown),
@@ -103,6 +104,13 @@ def test_tensor_import_preserves_explicit_single_channel_chw(factory):
   np.testing.assert_array_equal(tensor.to_numpy(copy=True), arr)
 
 
+def test_tensor_import_explicit_unknown_image_format_infers_chw():
+  arr = np.arange(48, dtype=np.uint8).reshape(1, 6, 8)
+  tensor = pn.Tensor.from_numpy(arr, image_format=pn.PixelFormat.UNKNOWN, copy=True,
+                                memory=pn.TensorMemory.CPU)
+  assert tensor.layout == pn.TensorLayout.CHW
+
+
 @pytest.mark.parametrize("factory", [pn.Tensor.from_numpy, pn.Tensor.from_dlpack])
 @pytest.mark.parametrize("copy", [False, True])
 def test_tensor_import_converts_single_channel_gray8_to_hwc(factory, copy):
@@ -113,6 +121,19 @@ def test_tensor_import_converts_single_channel_gray8_to_hwc(factory, copy):
   assert np.shares_memory(tensor.to_numpy(copy=False), arr) == (not copy)
   assert tensor.layout == pn.TensorLayout.HWC
   np.testing.assert_array_equal(tensor.to_numpy(copy=True), arr.reshape(8, 8, 1))
+
+
+@pytest.mark.parametrize("factory", [pn.Tensor.from_numpy, pn.Tensor.from_dlpack])
+def test_tensor_import_gray8_preserves_strided_rows(factory):
+  source = np.arange(12 * 16, dtype=np.uint8).reshape(12, 16)
+  chw = source[::2, ::2][None, :, :]
+  tensor = factory(chw, copy=False, image_format=pn.PixelFormat.GRAY8,
+                   memory=pn.TensorMemory.CPU)
+  view = tensor.to_numpy(copy=False)
+  assert tensor.layout == pn.TensorLayout.HWC
+  assert np.shares_memory(view, chw)
+  assert view.strides == (chw.strides[1], chw.strides[2], 1)
+  np.testing.assert_array_equal(view, chw.reshape(6, 8, 1))
 
 
 def test_tensor_from_list_leaves_leading_one_untagged():

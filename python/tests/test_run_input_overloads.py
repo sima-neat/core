@@ -1,6 +1,9 @@
+import subprocess
+import sys
+import warnings
+
 import numpy as np
 import pytest
-import warnings
 
 import pyneat as pn
 
@@ -84,6 +87,50 @@ def test_run_chw_image_autoconverts_to_hwc_with_warning():
     )
 
 
+def test_chw_image_warning_is_emitted_in_fresh_process():
+  code = """
+import warnings
+import numpy as np
+import pyneat as pn
+
+def make_run(fmt, width, height, depth, seed):
+  options = pn.InputOptions()
+  options.payload_type = pn.PayloadType.Image
+  options.format = fmt
+  options.width, options.height, options.depth = width, height, depth
+  graph = pn.Graph()
+  graph.add(pn.nodes.input(options))
+  graph.add(pn.nodes.output())
+  run_options = pn.RunOptions()
+  run_options.startup_preflight = False
+  return graph.build([seed], run_options)
+
+gray_run = make_run(pn.Format.GRAY8, 8, 6, 1, np.zeros((6, 8), dtype=np.uint8))
+try:
+  with warnings.catch_warnings(record=True) as gray_warnings:
+    warnings.simplefilter('always')
+    assert gray_run.push([np.zeros((1, 6, 8), dtype=np.uint8)],
+                         image_format=pn.PixelFormat.GRAY8)
+  assert not any('full memory copy' in str(item.message) for item in gray_warnings)
+  assert gray_run.pull(2000) is not None
+finally:
+  gray_run.close()
+
+rgb_run = make_run(pn.Format.RGB, 8, 8, 3, np.zeros((8, 8, 3), dtype=np.uint8))
+try:
+  with warnings.catch_warnings(record=True) as rgb_warnings:
+    warnings.simplefilter('always')
+    assert rgb_run.push([np.zeros((3, 8, 8), dtype=np.uint8)],
+                        image_format=pn.PixelFormat.RGB)
+  assert any('Auto-converting to HWC' in str(item.message) and
+             'full memory copy' in str(item.message) for item in rgb_warnings)
+  assert rgb_run.pull(2000) is not None
+finally:
+  rgb_run.close()
+"""
+  subprocess.run([sys.executable, "-c", code], check=True)
+
+
 def test_graph_build_leaves_raw_tensor_geometry_untagged():
   options = pn.InputOptions()
   options.payload_type = pn.PayloadType.Tensor
@@ -136,6 +183,33 @@ def test_single_channel_tensor_needs_explicit_chw(raw):
     run.close()
 
 
+def test_graph_build_raw_single_channel_chw_hint_preserves_capacity_advice():
+  options = pn.InputOptions()
+  options.payload_type = pn.PayloadType.Tensor
+  options.width, options.height, options.depth = 8, 6, 1
+  graph = pn.Graph()
+  graph.add(pn.nodes.input(options))
+  graph.add(pn.nodes.output())
+  array = np.arange(48, dtype=np.float32).reshape(1, 6, 8)
+  run_options = pn.RunOptions()
+  run_options.startup_preflight = False
+  with pytest.raises(pn.NeatError) as error:
+    graph.run([array], run_options)
+  assert error.value.error_code == "misconfig.input_shape"
+  assert "layout=TensorLayout.CHW" in str(error.value)
+  assert "Increase max_depth" in str(error.value)
+
+  run = graph.build([array], run_options)
+  try:
+    with pytest.raises(pn.NeatError) as error:
+      run.push([array])
+    assert error.value.error_code == "misconfig.input_capacity"
+    assert "layout=TensorLayout.CHW" in str(error.value)
+    assert "Increase max_depth" in str(error.value)
+  finally:
+    run.close()
+
+
 def test_run_push_converts_single_channel_gray8_raw_array():
   options = pn.InputOptions()
   options.payload_type = pn.PayloadType.Image
@@ -149,9 +223,7 @@ def test_run_push_converts_single_channel_gray8_raw_array():
   run = graph.build([np.zeros((6, 8), dtype=np.uint8)], run_options)
   array = np.arange(48, dtype=np.uint8).reshape(1, 6, 8)
   try:
-    with warnings.catch_warnings():
-      warnings.filterwarnings("error", message=".*full memory copy.*")
-      run.push([array], image_format=pn.PixelFormat.GRAY8)
+    run.push([array], image_format=pn.PixelFormat.GRAY8)
     sample = run.pull(2000)
     assert sample is not None
     output = sample.tensor if sample.tensor is not None else sample.tensors[0]
