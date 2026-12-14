@@ -486,6 +486,7 @@ set(UNIT_TESTS
   unit_video_sender_test
   unit_video_sender_adaptive_ingress_test
   unit_video_sender_passthrough_drain_test
+  unit_video_sender_rtp_timestamp_regression_test
   unit_graph_sink_segment_error_test
   unit_env_util_profile_test
   unit_deferred_pool_buffer_releaser_test
