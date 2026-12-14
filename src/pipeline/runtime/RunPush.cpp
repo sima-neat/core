@@ -520,7 +520,7 @@ bool push_message_to_core(runtime::RunCore& core, const Sample& msg, bool block,
     throw std::runtime_error(decorate_with_error_code(
         error_codes::kRuntimePull, "Run::push: pipeline has no Input (push not supported)"));
   }
-  if (core.pipeline.public_input_contract && !core.pipeline.input_route_processor)
+  if (!checked && core.pipeline.public_input_contract && !core.pipeline.input_route_processor)
     pipeline_internal::validate_ordered_public_input(*core.pipeline.public_input_contract, msg);
   // The route already validates each original input. Its output is a different,
   // possibly heterogeneous carrier, not another instance of the source geometry.
@@ -630,8 +630,12 @@ static bool validate_built_tensor_batch(const runtime::RunCore* core, const Samp
   // The single-pipeline loops queue each sample as it passes; refuse the batch before any of it.
   if (!core || !core->pipeline.built_tensor_input || msgs.size() < 2U)
     return false;
-  for (const auto& msg : msgs)
+  for (const auto& msg : msgs) {
+    if (core->pipeline.public_input_contract && !core->pipeline.input_route_processor)
+      pipeline_internal::validate_ordered_public_input(*core->pipeline.public_input_contract, msg);
+    enforce_public_sample_push_transferable(msg, where);
     validate_linear_sample(*core, msg, where);
+  }
   return true;
 }
 
@@ -760,16 +764,19 @@ bool Run::push_message_impl(const Sample& msg, bool block, const char* where, bo
     throw std::runtime_error(decorate_with_error_code(error_codes::kRuntimePull,
                                                       std::string(where) + ": stream is closed"));
   }
-  enforce_public_sample_push_transferable(msg, where);
+  if (!checked)
+    enforce_public_sample_push_transferable(msg, where);
   return push_message_to_core(*core, msg, block, where, checked);
 }
 
 bool Run::push_sample_impl(const Sample& msg, bool block, const char* where, bool checked) {
-  if (core_ && core_->pipeline.public_input_contract && !core_->pipeline.input_route_processor)
+  if (!checked && core_ && core_->pipeline.public_input_contract &&
+      !core_->pipeline.input_route_processor)
     pipeline_internal::validate_ordered_public_input(*core_->pipeline.public_input_contract, msg);
   if (core_ && core_->graph_execution_)
     return push_message_impl(msg, block, where);
-  enforce_public_sample_push_transferable(msg, where);
+  if (!checked)
+    enforce_public_sample_push_transferable(msg, where);
   if (core_ && core_->push_sample_policy != runtime::PushSamplePolicy::PreserveSample &&
       !input_prefers_device_storage(*core_) &&
       !input_options_expect_tensor_media(core_->pipeline.tensor_input_opt_for_cv)) {
