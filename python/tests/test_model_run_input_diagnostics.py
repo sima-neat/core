@@ -15,6 +15,7 @@ import pytest
 
 import model_fixture_helpers as model_fixtures
 import pyneat
+from test_detr_real_fixtures import IMAGENET_MEAN, IMAGENET_STD
 from test_real_model_fixtures import (
     _decode_rgb_image,
     _resolve_fixture_image,
@@ -24,8 +25,6 @@ TIMEOUT_MS = 30000
 # labrador.jpg is class 208 on the image route (tutorial 026); the same steps on the host keep it.
 LABRADOR_CLASS = 208
 RESNET_SIZE = 224
-IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], np.float32)
-IMAGENET_STD = np.array([0.229, 0.224, 0.225], np.float32)
 
 
 def _image(rel_path):
