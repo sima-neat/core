@@ -548,7 +548,7 @@ struct Sample {
   /// @deprecated Use `payload_tag`. Kept for transition.
   std::string format;
 
-  /// Decoder and camera IDs restart with each Run and can repeat across sources. Use the output
+  /// Source IDs can restart with each Run and can repeat across sources. Use the output
   /// name or a distinct GraphLinkOptions::stream_id with frame_id. When the source supplies no
   /// usable ID, a metadata probe uses a process-wide counter. A missing ID is -1.
   int64_t frame_id = -1;

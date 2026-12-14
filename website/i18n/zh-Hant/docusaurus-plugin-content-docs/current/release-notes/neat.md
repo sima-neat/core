@@ -21,7 +21,7 @@ SiMa.ai Neat Library 的版本資訊。
 
 ### 來源影格 ID {#v070-source-frame-ids}
 
-- 解碼器和相機管線現在會在通過 `Model` 後保留來源的 `Sample::frame_id`。每次 `Run` 都會重新編號，不同來源的 ID 可能重複。請使用輸出名稱區分來源。使用多工器時，請為每個來源指定不同的 `GraphLinkOptions::stream_id`，並搭配使用 `stream_id` 和 `frame_id`。如果各個獨立來源都從零開始編號，`CombinePolicy::ByFrame` 會依照影格順序配對，不考慮擷取時間。如果沒有可用的來源 ID，中繼資料探針會使用整個程序共用的計數器來指派 ID。
+- 解碼器和相機管線現在會在通過 `Model` 後保留來源的 `Sample::frame_id`。來源提供的 ID 可能會在每次 `Run` 重新開始編號，也可能在不同來源間重複。請使用輸出名稱區分來源。使用多工器時，請為每個來源指定不同的 `GraphLinkOptions::stream_id`，並搭配使用 `stream_id` 和 `frame_id`。如果各個獨立來源都從零開始編號，`CombinePolicy::ByFrame` 會依照影格順序配對，不考慮擷取時間。如果沒有可用的來源 ID，中繼資料探針會使用整個程序共用的計數器來指派 ID。
 
 ### USB 攝影機 {#v070-usb-cameras}
 

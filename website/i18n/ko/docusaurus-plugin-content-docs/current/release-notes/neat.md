@@ -21,7 +21,7 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 
 ### 소스 프레임 ID {#v070-source-frame-ids}
 
-- 이제 디코더 및 카메라 파이프라인에서 `Model`을 거쳐도 소스의 `Sample::frame_id`가 유지됩니다. ID는 `Run`마다 다시 시작하며 소스 간에 중복될 수 있습니다. 출력 이름으로 소스를 구분하세요. 멀티플렉서에서는 소스마다 서로 다른 `GraphLinkOptions::stream_id`를 할당하고 `stream_id`와 `frame_id`를 함께 사용하세요. 각 소스가 독립적으로 0부터 번호를 매기면 `CombinePolicy::ByFrame`은 캡처 시간과 관계없이 같은 순서의 프레임을 짝짓습니다. 사용 가능한 소스 ID가 없으면 메타데이터 프로브가 프로세스 전체에서 공유하는 카운터로 ID를 할당합니다.
+- 이제 디코더 및 카메라 파이프라인에서 `Model`을 거쳐도 소스의 `Sample::frame_id`가 유지됩니다. 소스가 제공한 ID는 `Run`마다 다시 시작할 수 있으며 소스 간에 중복될 수 있습니다. 출력 이름으로 소스를 구분하세요. 멀티플렉서에서는 소스마다 서로 다른 `GraphLinkOptions::stream_id`를 할당하고 `stream_id`와 `frame_id`를 함께 사용하세요. 각 소스가 독립적으로 0부터 번호를 매기면 `CombinePolicy::ByFrame`은 캡처 시간과 관계없이 같은 순서의 프레임을 짝짓습니다. 사용 가능한 소스 ID가 없으면 메타데이터 프로브가 프로세스 전체에서 공유하는 카운터로 ID를 할당합니다.
 
 ### USB 카메라 {#v070-usb-cameras}
 

@@ -21,7 +21,7 @@ Release notes for the SiMa.ai Neat Library.
 
 ### Source frame IDs {#v070-source-frame-ids}
 
-- Decoder and camera pipelines now preserve the source’s `Sample::frame_id` through a `Model`. IDs restart with each `Run` and can repeat across sources. Use the output name to distinguish sources. At a mux, assign a distinct `GraphLinkOptions::stream_id` to each source and use `stream_id` with `frame_id`. For independent sources numbered from zero, `CombinePolicy::ByFrame` pairs frames by position, regardless of capture time. Without a usable source ID, a metadata probe assigns one from a process-wide counter.
+- Decoder and camera pipelines now preserve the source’s `Sample::frame_id` through a `Model`. Source-provided IDs may restart with each `Run` and can repeat across sources. Use the output name to distinguish sources. At a mux, assign a distinct `GraphLinkOptions::stream_id` to each source and use `stream_id` with `frame_id`. For independent sources numbered from zero, `CombinePolicy::ByFrame` pairs frames by position, regardless of capture time. Without a usable source ID, a metadata probe assigns one from a process-wide counter.
 
 ### USB cameras {#v070-usb-cameras}
 
