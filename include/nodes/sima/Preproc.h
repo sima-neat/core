@@ -78,10 +78,10 @@ struct PreprocOptions {
   std::vector<float> channel_mean = {0.0f, 0.0f, 0.0f};   ///< Per-channel mean used by normalize.
   std::vector<float> channel_stddev = {1.0f, 1.0f, 1.0f}; ///< Per-channel stddev used by normalize.
 
-  std::string input_img_type;          ///< Input pixel format (e.g. `"NV12"`, `"RGB"`).
-  std::string output_img_type = "RGB"; ///< Output color space.
-  std::string output_dtype = "BF16";   ///< Output element dtype: `"BF16"` (default), `"FP16"`,
-                                       ///< `"INT8"` (quantized; see `q_scale`/`q_zp`) or `"INT16"`.
+  std::string input_img_type;            ///< Input pixel format (e.g. `"NV12"`, `"RGB"`).
+  std::string output_img_type = "RGB";   ///< Output color space.
+  std::string output_dtype = "BF16";     ///< Output element dtype, e.g. `"BF16"` (default) or
+                                         ///< `"INT8"` (quantized; see `q_scale`/`q_zp`).
   std::string scaling_type = "BILINEAR"; ///< Resize interpolation (`"BILINEAR"`, `"NEAREST"`).
   std::string padding_type = "CENTER";   ///< Letterbox padding mode (`"CENTER"`, `"TOPLEFT"`).
   int pad_value = 0;                     ///< Raw image-space letterbox pad fill value.
