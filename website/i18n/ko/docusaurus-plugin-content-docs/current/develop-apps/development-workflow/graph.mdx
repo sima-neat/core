@@ -45,7 +45,7 @@ classifier.add(model);
 classifier.add(simaai::neat::nodes::Output("classes"));
 ```
 
-여기서 `image`는 입력 엔드포인트이고, `classes`는 출력 엔드포인트입니다. 그래프 이름인 `classifier`는 진단 및 시각화를 위한 레이블일 뿐이며, 입력 또는 출력을 생성하지 않습니다.
+여기서 `image`는 입력 엔드포인트이고 `classes`는 출력 엔드포인트입니다. 그래프 이름 `classifier`만으로는 엔드포인트가 생성되지 않습니다. `add()`로 구성한 프래그먼트를 연결할 때 레이블이 이름 없는 `Output`의 이름이 될 수 있습니다. 다른 출력에는 서로 다른 이름을 지정하세요.
 
 ### 빌드하기 전에 엔드포인트를 검사하십시오.
 

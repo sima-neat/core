@@ -45,7 +45,7 @@ classifier.add(model);
 classifier.add(simaai::neat::nodes::Output("classes"));
 ```
 
-在這裡，`image` 是輸入端點，而 `classes` 是輸出端點。圖的名稱，`classifier`，僅用於診斷和視覺化，它不會建立輸入或輸出。
+在這裡，`image` 是輸入端點，而 `classes` 是輸出端點。圖的名稱 `classifier` 本身不會建立端點。連接以 `add()` 建構的片段時，標籤可以用來命名未命名的 `Output`。其他輸出請使用不同名稱。
 
 ### 在建構之前檢查端點
 
