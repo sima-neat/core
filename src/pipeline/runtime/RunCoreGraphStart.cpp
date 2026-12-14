@@ -151,7 +151,7 @@ std::uint64_t edge_port_key(NodeId id, PortId port) {
 
 bool is_simple_linear_plan(const ExecutionGraphPlan& plan) {
   return plan.linear_compat && plan.pipeline_segments.size() == 1U && plan.stage_nodes.empty() &&
-         plan.edges.empty() && plan.named_inputs.empty() && plan.named_outputs.empty();
+         plan.edges.empty();
 }
 
 std::size_t runtime_node_count(const ExecutionGraphPlan& plan) {
@@ -377,6 +377,7 @@ void materialize_pipeline_runtimes(const std::shared_ptr<RunCore>& core) {
     sess_opt.verbose.progress = false;
 
     std::vector<std::shared_ptr<simaai::neat::Node>> nodes = seg.nodes;
+    auto input_allocation = seg.stream_options.input_memory_target;
     const bool forwarded_placement =
         forwards_storage(seg) &&
         graph_build_internal::terminal_output_placement(seg.nodes) == OutputPlacement::DSP;
@@ -417,7 +418,9 @@ void materialize_pipeline_runtimes(const std::shared_ptr<RunCore>& core) {
 
     if (seg.boundary.needs_input && !seg.boundary.source_like &&
         !simaai::neat::graph::has_input_appsrc(seg.nodes)) {
-      nodes.insert(nodes.begin(), simaai::neat::nodes::Input(injected_boundary_input_options(seg)));
+      auto ingress = injected_boundary_ingress(seg);
+      nodes.insert(nodes.begin(), simaai::neat::nodes::Input(std::move(ingress.options)));
+      input_allocation = ingress.allocation;
       injected_input = true;
     }
 
@@ -456,6 +459,7 @@ void materialize_pipeline_runtimes(const std::shared_ptr<RunCore>& core) {
     if (const auto found = compatible_producers.find(seg.id); found != compatible_producers.end())
       runtime->seg.stream_options.compatible_output_names = found->second;
     runtime->seg.nodes = runtime->nodes;
+    runtime->seg.stream_options.input_memory_target = input_allocation;
     runtime->seg.route_options = runtime->route_options;
     runtime->seg.run_options = runtime->run_options;
     runtime->seg.materialized_node_attribution =
@@ -1740,7 +1744,10 @@ GraphRuntimeOptions graph_runtime_options_from_run_options(const RunOptions& opt
 std::shared_ptr<RunCore> RunCore::start(ExecutionGraphPlan plan, RunCoreStartOptions opt) {
   gst_init_once();
 
-  if (is_simple_linear_plan(plan)) {
+  // Run::run feeds a graph-backed Run through push(), which a sync Run refuses, so a sync
+  // single-segment plan starts as a pipeline segment even when its endpoints are named.
+  const bool named = !plan.named_inputs.empty() || !plan.named_outputs.empty();
+  if (is_simple_linear_plan(plan) && (opt.mode == RunMode::Sync || !named)) {
     if (!plan.node_labels.empty())
       opt.source_monitor.label = plan.node_labels.front();
     auto export_plan = std::make_unique<ExecutionGraphPlan>(plan);

@@ -11,6 +11,7 @@
 #include "nodes/groups/VideoSender.h"
 #include "nodes/io/Input.h"
 #include "test_utils.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include <gst/app/gstappsink.h>
 #include <gst/gst.h>
@@ -139,7 +140,7 @@ void pooled_source_keeps_recycling(GraphLinkPolicy policy, const char* label) {
   src_opt.payload_type = PayloadType::Encoded;
   src_opt.format = FormatTag::ENCODED;
   src_opt.caps_override = kCaps;
-  src_opt.memory_policy = InputMemoryPolicy::SystemMemory;
+  src_opt.memory_policy = sima_test::legacy_input_policy::SystemMemory;
   Graph source("drain_source");
   source.add(nodes::Input(src_opt));
   GraphLinkOptions link;

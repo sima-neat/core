@@ -41,7 +41,6 @@ voxelize.target = SimaKernelTarget::DSP;
 // One sample holds every input tensor of the node, in order.
 InputOptions input;
 input.payload_type = PayloadType::Tensor;
-input.memory_policy = InputMemoryPolicy::Ev74;
 input.caps_override = "application/vnd.simaai.tensor, representation=(string)tensor-set, "
                       "storage=(string)tensorbuffer";
 

@@ -59,6 +59,7 @@ class RunCore;
 #ifdef SIMA_NEAT_INTERNAL
 namespace run_internal {
 std::shared_ptr<runtime::RunCore> release_core(Run& run);
+std::shared_ptr<runtime::RunCore> core(Run& run);
 std::shared_ptr<const runtime::RunCore> core(const Run& run);
 MeasureScope start_measurement_on_core(std::shared_ptr<runtime::RunCore> core,
                                        const MeasureOptions& opt);
@@ -741,6 +742,7 @@ private:
   friend class MeasureScope;
 #ifdef SIMA_NEAT_INTERNAL
   friend std::shared_ptr<runtime::RunCore> run_internal::release_core(Run& run);
+  friend std::shared_ptr<runtime::RunCore> run_internal::core(Run& run);
   friend std::shared_ptr<const runtime::RunCore> run_internal::core(const Run& run);
 #endif
   std::shared_ptr<runtime::RunCore> core_;

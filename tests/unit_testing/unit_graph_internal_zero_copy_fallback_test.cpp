@@ -28,6 +28,7 @@
 #include "nodes/io/CameraInput.h"
 #include "nodes/io/HttpSource.h"
 #include "nodes/io/Input.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include <gst/gst.h>
 #include <simaai/scheduler/client/frame_layout.h>
@@ -535,9 +536,10 @@ void require_output_policy_matrix() {
 
 void require_device_preferred_input_ownership() {
   using namespace simaai::neat;
+  using pipeline_internal::InputMemoryTarget;
   ScopedEnv cap("SIMA_GRAPH_ZERO_COPY_BACKPRESSURE_CAP", "1");
   for (const auto allocation :
-       {InputMemoryPolicy::Ev74, InputMemoryPolicy::Dms0, InputMemoryPolicy::SystemMemory}) {
+       {InputMemoryTarget::Cma, InputMemoryTarget::Dms0, InputMemoryTarget::SystemMemory}) {
     for (const bool dma : {false, true}) {
       for (const bool copy_input : {false, true}) {
         // No streaming worker: inspect ownership at queue admission. Only an
@@ -546,11 +548,11 @@ void require_device_preferred_input_ownership() {
         core->pipeline.supports_push = true;
         core->opt.queue_depth = 4;
         core->opt.advanced.copy_input = copy_input;
-        core->pipeline.tensor_input_opt_for_cv = InputOptions{};
-        core->pipeline.tensor_input_opt_for_cv->memory_policy = allocation;
+        core->pipeline.tensor_input_opt_for_cv =
+            runtime::PipelineIngress{InputOptions{}, allocation};
         // Also cover the strict requirement when cached allocation is not device.
         core->pipeline.stream_opt.require_device_visible_input =
-            allocation == InputMemoryPolicy::SystemMemory;
+            allocation == InputMemoryTarget::SystemMemory;
         require(core->push_sample_policy == runtime::PushSamplePolicy::PublicCompatibility,
                 "device preference must not require graph-internal sample policy");
 
@@ -596,16 +598,16 @@ void require_device_preferred_input_ownership() {
 
 void require_cpu_admissible_input_preserves_dmabuf_images() {
   using namespace simaai::neat;
+  using pipeline_internal::InputMemoryTarget;
   ScopedEnv cap("SIMA_GRAPH_ZERO_COPY_BACKPRESSURE_CAP", "1");
-  for (const auto allocation : {InputMemoryPolicy::Auto, InputMemoryPolicy::SystemMemory}) {
+  for (const auto allocation : {InputMemoryTarget::Unspecified, InputMemoryTarget::SystemMemory}) {
     // Allocation preference must not materialize storage that the caller already
     // owns. Keep strict device admission disabled to exercise public compatibility.
     auto core = std::make_shared<runtime::RunCore>();
     core->pipeline.supports_push = true;
     core->opt.queue_depth = 4;
     core->opt.advanced.copy_input = false;
-    core->pipeline.tensor_input_opt_for_cv = InputOptions{};
-    core->pipeline.tensor_input_opt_for_cv->memory_policy = allocation;
+    core->pipeline.tensor_input_opt_for_cv = runtime::PipelineIngress{InputOptions{}, allocation};
     core->pipeline.stream_opt.require_device_visible_input = false;
     require(core->push_sample_policy == runtime::PushSamplePolicy::PublicCompatibility,
             "DMA image preservation must not require an internal sample policy");
@@ -1106,7 +1108,7 @@ void require_owned_output_reenters_device_input_through_to() {
     return graph.build(TensorList{Tensor::from_vector(values, shape)}, options);
   };
 
-  auto producer = build(InputMemoryPolicy::SystemMemory, OutputMemory::Owned);
+  auto producer = build(sima_test::legacy_input_policy::SystemMemory, OutputMemory::Owned);
   require(producer.push(TensorList{Tensor::from_vector(values, shape, TensorMemory::CPU)}),
           "Owned producer push");
   const auto produced = producer.pull(5000);
@@ -1116,7 +1118,7 @@ void require_owned_output_reenters_device_input_through_to() {
           "producer must publish one Owned CPU tensor");
   const Tensor owned = produced->tensors[0];
 
-  auto rejecting = build(InputMemoryPolicy::Ev74, OutputMemory::Auto);
+  auto rejecting = build(sima_test::legacy_input_policy::Cma, OutputMemory::Auto);
   std::string error = "accepted";
   try {
     if (!rejecting.push(TensorList{owned})) {
@@ -1131,7 +1133,7 @@ void require_owned_output_reenters_device_input_through_to() {
   require(error.find("device-visible") != std::string::npos,
           "device-visible input must reject an Owned CPU tensor, got: " + error);
 
-  auto accepting = build(InputMemoryPolicy::Ev74, OutputMemory::Auto);
+  auto accepting = build(sima_test::legacy_input_policy::Cma, OutputMemory::Auto);
   require(accepting.push(TensorList{owned.to({DeviceType::DSP, 0})}),
           "device-visible input must accept an Owned tensor copied with Tensor::to");
   const auto delivered = accepting.pull(5000);
