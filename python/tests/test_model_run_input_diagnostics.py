@@ -1,12 +1,13 @@
 """ResNet-50 tensor route: Model.run and ModelRunner.run name a wrong input count, then recover.
 
 Each rejected call names the method, and a wrong count names the count it got. The next valid
-frame gives the same output as before the rejection. Wrong shape and wrong dtype are not checked
-here: on this route Model.build and ModelRunner.run pass the tensors on to the graph, and the
-message then depends on the route.
+frame gives the same output as a run that follows no rejection. Wrong shape and wrong dtype are
+not checked here: on this route Model.build and ModelRunner.run pass the tensors on to the graph,
+and the message then depends on the route.
 
 Needs SIMA_RESNET50_TAR and pcie_host/tutorials/assets/labrador.jpg.
 """
+import re
 from pathlib import Path
 
 import cv2
@@ -68,7 +69,7 @@ def _assert_count_rejected(call, where, count):
   message = str(error.value)
   assert error.value.error_code == "misconfig.input_shape", message
   assert f"{where}: expected exactly 1 ingress tensor inputs" in message, message
-  assert f", got {count}" in message, message
+  assert re.search(rf", got {count}\b", message), message
 
 
 def test_model_run_names_a_wrong_input_count_and_recovers():
@@ -81,11 +82,14 @@ def test_model_run_names_a_wrong_input_count_and_recovers():
                          "Model::build", 2)
 
   first = _arrays(model.run([frame], timeout_ms=TIMEOUT_MS))
-  _check_resnet(first)
+  # The baseline is a run that does not directly follow a rejection.
+  clean = _arrays(model.run([frame], timeout_ms=TIMEOUT_MS))
+  _check_resnet(clean)
+  _assert_same(first, clean, "after a rejected first Model.run")
   # Later calls reach the cached runner, and Model.run drops it when it throws.
   _assert_count_rejected(lambda: model.run([frame, frame], timeout_ms=TIMEOUT_MS),
                          "Model::Runner::run", 2)
-  _assert_same(_arrays(model.run([frame], timeout_ms=TIMEOUT_MS)), first,
+  _assert_same(_arrays(model.run([frame], timeout_ms=TIMEOUT_MS)), clean,
                "after a rejected Model.run")
 
 
@@ -96,9 +100,11 @@ def test_model_runner_run_names_a_wrong_input_count_and_recovers():
     first = _arrays(runner.run([frame], timeout_ms=TIMEOUT_MS))
     _check_resnet(first)
     _assert_count_rejected(lambda: runner.run([], timeout_ms=TIMEOUT_MS), "Model::Runner::run", 0)
+    _assert_same(_arrays(runner.run([frame], timeout_ms=TIMEOUT_MS)), first,
+                 "after ModelRunner.run with no tensors")
     _assert_count_rejected(lambda: runner.run([frame, frame], timeout_ms=TIMEOUT_MS),
                            "Model::Runner::run", 2)
     _assert_same(_arrays(runner.run([frame], timeout_ms=TIMEOUT_MS)), first,
-                 "after rejected ModelRunner.run calls")
+                 "after ModelRunner.run with two tensors")
   finally:
     runner.close()
