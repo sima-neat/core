@@ -114,6 +114,39 @@ void require_unmatched_combine_samples_are_counted() {
   run.close();
 }
 
+// Samples still pending in a ByFrame combine when the run stops are counted as dropped inputs by
+// the time stop() returns.
+void require_pending_combine_samples_are_counted_at_stop() {
+  constexpr int kUnmatched = 5;
+  simaai::neat::Graph join = simaai::neat::graphs::Combine({"left", "right"}, "combined",
+                                                           simaai::neat::CombinePolicy::ByFrame);
+  simaai::neat::Run run = join.build();
+
+  for (int frame = 0; frame < kUnmatched; ++frame) {
+    require(run.push("left", simaai::neat::Sample{sample_with_frame(frame, "cam-left", 0x11)}),
+            "Stopped Combine left push failed: " + run.last_error());
+  }
+  // The pair is pushed last on the same inputs, so its bundle shows that the combine has already
+  // taken every earlier sample.
+  require(run.push("left", simaai::neat::Sample{sample_with_frame(kUnmatched, "cam-left", 0x11)}),
+          "Stopped Combine matched left push failed: " + run.last_error());
+  require(run.push("right", simaai::neat::Sample{sample_with_frame(kUnmatched, "cam-right", 0x22)}),
+          "Stopped Combine matched right push failed: " + run.last_error());
+  auto out = run.pull("combined", 5000);
+  require(out.has_value(), "Stopped Combine pull timed out: " + run.last_error());
+  require_bundle_fields(*out, "Stopped Combine");
+
+  run.stop();
+
+  const simaai::neat::RunStats stats = simaai::neat::run_internal::stats(run);
+  require(stats.inputs_dropped == static_cast<std::uint64_t>(kUnmatched),
+          "Stopped Combine should count each pending sample as dropped: inputs_dropped=" +
+              std::to_string(stats.inputs_dropped) + " expected=" + std::to_string(kUnmatched));
+  require(run.last_error().empty(),
+          "Stopped Combine should not raise an error: " + run.last_error());
+  run.close();
+}
+
 } // namespace
 
 RUN_TEST("graph_migration_phaseA3_combine_helper_test", [] {
@@ -442,6 +475,7 @@ RUN_TEST("graph_migration_phaseA3_combine_helper_test", [] {
   }
 
   require_unmatched_combine_samples_are_counted();
+  require_pending_combine_samples_are_counted_at_stop();
 
   {
     simaai::neat::Graph join = simaai::neat::graphs::Combine({"left", "right"}, "combined",
