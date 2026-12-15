@@ -14,8 +14,8 @@ Neat 프레임워크의 파이프라인은 GStreamer 위에서 실행됩니다. 
 | GStreamer 개념 | 프레임워크 추상화 |
 |---|---|
 | `gst-launch` 텍스트 조각 | `Node::backend_fragment(int node_index)` |
-| 요소 이름(`name=…`) | `Node::element_names()`에서 결정적인 `n<idx>_<role>` |
-| 파이프라인 문자열(조각 연결) | `Graph::add()`는 파이프라인을 구축하고 연결합니다. |
+| 요소 이름(`name=…`) | `Node::element_names()`에서 가져옵니다. 많은 노드의 기본 형식은 `n<idx>_<role>`입니다. |
+| 선형 파이프라인 텍스트 | `Graph::describe_backend()` (사용 가능한 경우) |
 | Caps 협상 | `Graph::build()`는 `NodeCapsBehavior`를 통해 caps를 검증합니다. |
 | `gst_element_set_state()` | `Graph::build(...)`와 `Graph::run(...)`이 시작을 관리합니다. |
 | 버스 메시지 | `GraphReport::bus` |
@@ -25,7 +25,7 @@ Neat 프레임워크의 파이프라인은 GStreamer 위에서 실행됩니다. 
 
 `Graph::build(...)`가 반환하는 `Run`은 이미 실행 중이므로 별도의 시작 호출이 필요하지 않습니다.
 
-애플리케이션은 런처 문자열을 직접 작성하거나, 요소를 직접 지정하거나, GStreamer C API에 직접 액세스하지 않습니다. 모든 것은 노드를 통해 이루어집니다.
+일반적인 애플리케이션 코드에서는 실행 문자열을 작성하거나 GStreamer C API를 직접 호출하는 대신 노드를 사용합니다.
 
 ## 드러나는 것
 
@@ -35,27 +35,21 @@ Neat 프레임워크의 파이프라인은 GStreamer 위에서 실행됩니다. 
 - **버퍼 플래그** - 불연속성, EOS, 간격. 프레임워크는 이러한 플래그를 `Sample`에 전달하여 애플리케이션 코드가 스트림 경계에 반응할 수 있도록 합니다.
 - **이벤트 순서** - GStreamer는 이벤트(caps, 세그먼트, EOS)가 버퍼와 함께 순서대로 흐르도록 보장합니다. 프레임워크는 풀 측에서 이 순서를 유지합니다.
 
-빌드된 그래프에 대한 정확한 GStreamer 런처 문자열이 필요한 경우 `Graph::describe()`를 호출하십시오. 그러면 파이프라인을 바이트 단위로 재현하는 결정적인 `gst-launch` 재현기가 생성됩니다.
+공개 그래프와 그 노드를 확인하려면 `Graph::describe()`를 사용합니다. 지원되는 선형 그래프에서는 `Graph::describe_backend()`가 생성된 GStreamer 파이프라인 텍스트를 보여 줍니다. 비선형 연결 그래프에서는 단일 `gst-launch-1.0` 명령이 아니라 실행 계획을 표시합니다.
 
 ## 원시 GStreamer를 사용해야 하는 경우
 
 일반적인 애플리케이션 코드에서는 필요하지 않습니다. 적절한 경우는 다음과 같습니다.
 
 - **사용자 지정 GStreamer 플러그인** - 프레임워크가 노드로 제공하지 않는 GStreamer 요소를 원할 경우, 플러그인을 래핑하고 올바른 `backend_fragment()`를 출력하는 노드 서브클래스를 작성하십시오.
-- **진단 도구** - `Graph::describe()`에서 생성된 `repro_gst_launch` 재현기는 GStreamer가 소비할 런처 문자열과 정확히 동일합니다. 오프라인 디버깅을 위해 `gst-launch-1.0`에 붙여넣을 수 있습니다.
+- **진단 도구** — `GraphReport`의 `report.repro_gst_launch`가 비어 있지 않으면 이를 진단의 출발점으로 사용합니다. 텍스트의 일부가 가려질 수 있으며, 오류를 재현하려면 동일한 플러그인, 애플리케이션이 공급하는 입력 및 프레임워크 설정이 여전히 필요할 수 있습니다.
 - **플러그인 작성** - SiMa의 자체 GStreamer 플러그인( `sima*` 제품군)은 플러그인 매니페스트 ABI( [`gst/SimaPluginStaticManifestAbi.h`](/reference/cppapi/files/include-gst-simapluginstaticmanifestabi-h) 참조)에 설명되어 있으며 프레임워크에서 자동으로 로드됩니다.
 
-## 결정론적 보장
+## 요소 이름
 
-프레임워크의 요소 명명 방식은 결정적입니다. 즉, 동일한 옵션을 가진 동일한 노드 목록은 항상 동일한 `gst-launch` 문자열을 생성합니다. 이것이 다음을 가능하게 합니다.
-
-- `repro_gst_launch` 필드를 실제로 재현 가능하게 만듭니다.
-- 테스트 스냅샷을 여러 실행에 걸쳐 안정적으로 유지합니다.
-- 요소 식별(예: 측정 속성 지정)을 기계가 쉽게 처리할 수 있도록 합니다.
-
-규칙은 `n<node_index>_<role>`이며, 여기서 `role`은 노드 작성자가 선택하는 짧고 안정적인 식별자입니다. 이 명명 방식에 참여하는 공개 노드 래퍼는 [노드 API 그룹](/reference/cppapi/groups/nodes)에서 확인할 수 있습니다.
+많은 노드의 기본 이름 규칙은 `n<node_index>_<role>`이며, `role`은 노드 작성자가 선택하는 짧은 식별자입니다. 안정적인 이름은 진단과 시간 측정 결과를 개별 요소에 연결하는 데 도움이 되지만, 동일한 실행 텍스트나 독립 실행을 통한 재현을 보장하지 않습니다. 공개 노드 래퍼는 [노드 API 그룹](/reference/cppapi/groups/nodes)을 참조하세요.
 
 ## 추가 정보
 
-- [노드 API](/reference/cppapi/groups/nodes) — 결정적인 백엔드 조각을 생성하는 구체적인 노드 래퍼.
-- [`Graph::describe()`](/reference/cppapi/classes/simaai-neat-graph) — 실행 문자열을 출력합니다.
+- [노드 API](/reference/cppapi/groups/nodes) — 공개 노드 래퍼와 해당 백엔드 프래그먼트.
+- [`Graph::describe()`와 `Graph::describe_backend()`](/reference/cppapi/classes/simaai-neat-graph) — 공개 그래프 또는 백엔드 설명을 확인합니다.

@@ -248,10 +248,14 @@ box_array = boxes[0].to_numpy(copy=True)
 
 Використовуйте `TensorSet`, коли подальший код має обробляти тензори як один результат. Використовуйте `Bundle`, коли подальший код має обробляти або перевіряти поля окремо. Якщо ви переплутаєте їх, дані все ще можуть передаватися, але сенс буде втрачено.
 
+Щоб надіслати зразок типу `Bundle` на іменований асинхронний вхід, який приймає такі зразки, помістіть його в пакет з одним елементом. Якщо в C++ передати цей зразок безпосередньо, кожне поле буде надіслано окремо. Задайте `stream_id` і `frame_id` для зразка всередині пакета, щоб надіслати ідентифікатори разом з іменованими полями. Якщо `push` повертає `false`, не чекайте результату цього надсилання.
+
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
 
 ```cpp
+#include <stdexcept>
+
 auto image = simaai::neat::make_tensor_sample("image", image_tensor);
 auto metadata = simaai::neat::make_tensor_sample(
     "metadata",
@@ -261,7 +265,11 @@ auto bundle = simaai::neat::make_bundle_sample({image, metadata});
 bundle.stream_id = "camera-0";
 bundle.frame_id = frame_number;
 
-run.push("request", bundle);
+simaai::neat::Sample batch;
+batch.push_back(bundle);
+if (!run.push("request", batch)) {
+  throw std::runtime_error("Push to request was refused");
+}
 ```
 
 </CodeTab>
@@ -277,7 +285,8 @@ bundle.append(metadata)
 bundle.stream_id = "camera-0"
 bundle.frame_id = frame_number
 
-run.push("request", [bundle])
+if not run.push("request", [bundle]):
+    raise RuntimeError("Push to request was refused")
 ```
 
 </CodeTab>

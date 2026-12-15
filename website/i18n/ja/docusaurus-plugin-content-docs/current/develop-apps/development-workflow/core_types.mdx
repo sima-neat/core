@@ -248,10 +248,14 @@ Python の `Sample` はイテラブルです。バンドルでないサンプル
 
 ダウンストリームコードでテンソルを 1 つの結果として扱う必要がある場合は、`TensorSet` を使用します。ダウンストリームコードでフィールドを個別にルーティングまたは検査する必要がある場合は、`Bundle` を使用します。これらを混同すると、バイトはまだ伝送される可能性がありますが、意味が損なわれる可能性があります。
 
+バンドルを受け付ける名前付きの非同期入力には、`Bundle` を 1 要素のバッチに入れて送信します。C++ でバンドルを直接渡すと、各フィールドが個別に送信されます。バッチ内のバンドルに `stream_id` と `frame_id` を設定すると、ID と名前付きフィールドをまとめて送信できます。`push` が `false` を返した場合は、その送信に対する結果を待たないでください。
+
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
 
 ```cpp
+#include <stdexcept>
+
 auto image = simaai::neat::make_tensor_sample("image", image_tensor);
 auto metadata = simaai::neat::make_tensor_sample(
     "metadata",
@@ -261,7 +265,11 @@ auto bundle = simaai::neat::make_bundle_sample({image, metadata});
 bundle.stream_id = "camera-0";
 bundle.frame_id = frame_number;
 
-run.push("request", bundle);
+simaai::neat::Sample batch;
+batch.push_back(bundle);
+if (!run.push("request", batch)) {
+  throw std::runtime_error("Push to request was refused");
+}
 ```
 
 </CodeTab>
@@ -277,7 +285,8 @@ bundle.append(metadata)
 bundle.stream_id = "camera-0"
 bundle.frame_id = frame_number
 
-run.push("request", [bundle])
+if not run.push("request", [bundle]):
+    raise RuntimeError("Push to request was refused")
 ```
 
 </CodeTab>

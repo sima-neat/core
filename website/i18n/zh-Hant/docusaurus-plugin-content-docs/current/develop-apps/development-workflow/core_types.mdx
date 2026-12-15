@@ -249,10 +249,14 @@ Python `Sample` 是一個可迭代的物件。非 Bundle 樣本的行為就像�
 
 當下游程式碼應將張量視為一個結果時，請使用 `TensorSet`。當下游程式碼應單獨路由或檢查欄位時，請使用 `Bundle`。如果將它們混淆，位元組可能仍然會移動，但意義可能會在小巷中被搶走。
 
+若具名非同步輸入可接受套組，請將 `Bundle` 放入僅含一個項目的批次。在 C++ 中直接傳入套組會分別送出各個欄位。請在批次內的套組設定 `stream_id` 和 `frame_id`，讓 ID 與具名欄位一併送出。如果 `push` 傳回 `false`，請勿等待這次送出的結果。
+
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
 
 ```cpp
+#include <stdexcept>
+
 auto image = simaai::neat::make_tensor_sample("image", image_tensor);
 auto metadata = simaai::neat::make_tensor_sample(
     "metadata",
@@ -262,7 +266,11 @@ auto bundle = simaai::neat::make_bundle_sample({image, metadata});
 bundle.stream_id = "camera-0";
 bundle.frame_id = frame_number;
 
-run.push("request", bundle);
+simaai::neat::Sample batch;
+batch.push_back(bundle);
+if (!run.push("request", batch)) {
+  throw std::runtime_error("Push to request was refused");
+}
 ```
 
 </CodeTab>
@@ -278,7 +286,8 @@ bundle.append(metadata)
 bundle.stream_id = "camera-0"
 bundle.frame_id = frame_number
 
-run.push("request", [bundle])
+if not run.push("request", [bundle]):
+    raise RuntimeError("Push to request was refused")
 ```
 
 </CodeTab>

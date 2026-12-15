@@ -248,10 +248,14 @@ Python `Sample`은 반복 가능합니다. 번들이 아닌 샘플은 하나의 
 
 다운스트림 코드가 텐서를 하나의 결과로 처리해야 하는 경우 `TensorSet`을 사용합니다. 다운스트림 코드가 필드를 별도로 라우팅하거나 검사해야 하는 경우 `Bundle`을 사용합니다. 이러한 구분을 잘못 사용하면 바이트는 여전히 이동할 수 있지만 의미가 왜곡될 수 있습니다.
 
+번들을 받는 이름 있는 비동기 입력에는 `Bundle`을 항목이 하나뿐인 배치에 담아 제출합니다. C++에서 번들을 직접 전달하면 각 필드가 따로 제출됩니다. 배치 안의 번들에 `stream_id`와 `frame_id`를 설정하면 ID와 이름이 지정된 필드가 함께 제출됩니다. `push`가 `false`를 반환하면 해당 제출의 결과를 기다리지 마십시오.
+
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
 
 ```cpp
+#include <stdexcept>
+
 auto image = simaai::neat::make_tensor_sample("image", image_tensor);
 auto metadata = simaai::neat::make_tensor_sample(
     "metadata",
@@ -261,7 +265,11 @@ auto bundle = simaai::neat::make_bundle_sample({image, metadata});
 bundle.stream_id = "camera-0";
 bundle.frame_id = frame_number;
 
-run.push("request", bundle);
+simaai::neat::Sample batch;
+batch.push_back(bundle);
+if (!run.push("request", batch)) {
+  throw std::runtime_error("Push to request was refused");
+}
 ```
 
 </CodeTab>
@@ -277,7 +285,8 @@ bundle.append(metadata)
 bundle.stream_id = "camera-0"
 bundle.frame_id = frame_number
 
-run.push("request", [bundle])
+if not run.push("request", [bundle]):
+    raise RuntimeError("Push to request was refused")
 ```
 
 </CodeTab>
