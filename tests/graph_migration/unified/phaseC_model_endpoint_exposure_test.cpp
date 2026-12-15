@@ -210,7 +210,7 @@ RUN_TEST("graph_migration_phaseC_model_endpoint_exposure_test", [] {
           "model.graph() should expose one open aggregate output");
   check_names(model_fragment_for_names, ingress, egress, "bare model");
 
-  Graph left;
+  Graph left("left_source");
   left.add(nodes::Input("image_l"));
 
   Graph right;

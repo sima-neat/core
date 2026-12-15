@@ -512,9 +512,10 @@ std::vector<std::string> Graph::inputs() const {
       continue;
     }
     bool all_inputs = true;
-    std::vector<std::size_t> public_inputs;
+    std::vector<const Input*> public_inputs;
     for (std::size_t vertex = named.start; vertex < named.end; ++vertex) {
-      if (as_input_endpoint(composition_->vertices[vertex]) == nullptr) {
+      const auto* input = as_input_endpoint(composition_->vertices[vertex]);
+      if (!input) {
         all_inputs = false;
         break;
       }
@@ -523,17 +524,17 @@ std::vector<std::string> Graph::inputs() const {
             return edge.kind == CompositionEdgeKind::PublicEndpoint && edge.to == vertex;
           });
       if (!connected) {
-        public_inputs.push_back(vertex);
+        public_inputs.push_back(input);
       }
     }
-    if (!all_inputs || public_inputs.empty()) {
+    if (!all_inputs) {
       continue;
     }
-    if (public_inputs.size() == 1U) {
-      append_unique_endpoint_name(&out, named.name);
-    } else {
-      for (std::size_t i = 0; i < public_inputs.size(); ++i) {
-        append_unique_endpoint_name(&out, named.name + "_" + std::to_string(i));
+    // Match runtime naming: explicit inputs occupy suffix positions but do not get aliases.
+    for (std::size_t i = 0; i < public_inputs.size(); ++i) {
+      if (public_inputs[i]->endpoint_name().empty()) {
+        append_unique_endpoint_name(
+            &out, public_inputs.size() == 1U ? named.name : named.name + "_" + std::to_string(i));
       }
     }
   }
