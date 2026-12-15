@@ -143,6 +143,21 @@ static inline void core_media(const df::MediaRow* row, std::optional<TensorMetad
   m.crop_left = row->crop_left;
   m.crop_top = row->crop_top;
   m.decode_ns = row->decode_us >= 0 ? std::int64_t{row->decode_us} * 1000 : -1;
+  m.exposure_ns = row->exposure_us > 0 ? std::int64_t{row->exposure_us} * 1000 : -1;
+  switch (row->instant) {
+  case df::MediaRow::Instant::ExposureStart:
+    m.instant = TensorMedia::Instant::ExposureStart;
+    break;
+  case df::MediaRow::Instant::FrameEnd:
+    m.instant = TensorMedia::Instant::FrameEnd;
+    break;
+  case df::MediaRow::Instant::Arrival:
+    m.instant = TensorMedia::Instant::Arrival;
+    break;
+  default:
+    m.instant = TensorMedia::Instant::Unknown;
+    break;
+  }
 }
 
 // The envelope of a pulled message (Tensor::metadata()): its stamp, and its media facts when its

@@ -732,7 +732,10 @@ struct TensorMedia {
   std::int64_t pts_ns = -1;      ///< Presentation time on the stream's clock; -1: unknown.
   std::int64_t dts_ns = -1;      ///< Decode time on the stream's clock; -1: unknown.
   std::int64_t duration_ns = -1; ///< The frame's duration; -1: unknown.
-  std::int64_t wall_ns = 0;      ///< The sender's wall clock (ns since 1970); 0: unknown.
+  /// Wall-clock time of the instant `instant` names (ns since 1970); 0: unknown. A camera on this
+  /// board: its realtime clock (CLOCK_REALTIME) at the same instant as `stamp.source_time`. An IP
+  /// camera: the sender's wall clock for this frame or unit.
+  std::int64_t wall_ns = 0;
   EncodedSpec::Codec codec = EncodedSpec::Codec::UNKNOWN; ///< The stream's codec.
   bool keyframe = false;   ///< Decodable on its own (an encoded unit), or decoded from one.
   bool after_loss = false; ///< The first one after data was lost or dropped.
@@ -744,6 +747,24 @@ struct TensorMedia {
   int crop_top = 0;       ///< Where the visible frame starts in the decoder's picture.
   std::int64_t decode_ns =
       -1; ///< From the unit's push into the decoder to its picture; -1: not measured.
+  /// The frame's exposure time, as the camera reported it for this frame; -1: unknown (an IP
+  /// camera, or a camera that does not report it).
+  std::int64_t exposure_ns = -1;
+
+  /// Which instant of the frame `stamp.source_time` (and `wall_ns`) marks.
+  enum class Instant : std::uint8_t {
+    Unknown,       ///< Not stated.
+    ExposureStart, ///< The start of the frame's exposure.
+    /// The end of the sensor frame's arrival on this board, before the ISP (a MIPI camera). The
+    /// middle of the exposure is `source_time - readout - exposure_ns / 2`; the readout is a
+    /// constant of the sensor's mode, which a camera-IMU calibration gives as its fixed time
+    /// offset.
+    FrameEnd,
+    /// The frame's or unit's arrival on this board, after the camera's own work and transport (a
+    /// USB or an IP camera).
+    Arrival,
+  };
+  Instant instant = Instant::Unknown; ///< Which instant `stamp.source_time` marks.
 };
 
 /**

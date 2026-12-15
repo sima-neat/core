@@ -243,7 +243,10 @@ def test_tensor_metadata_is_a_frozen_value():
   assert stamped.clone().metadata.stamp == pn.Stamp()
   assert all(hasattr(pn.TensorMetadata.Media, f) for f in (
       "pts_ns", "dts_ns", "duration_ns", "wall_ns", "codec", "keyframe", "after_loss",
-      "concealed", "lost", "coded_width", "coded_height", "crop_left", "crop_top", "decode_ns"))
+      "concealed", "lost", "coded_width", "coded_height", "crop_left", "crop_top", "decode_ns",
+      "exposure_ns", "instant"))
+  assert [v.name for v in pn.TensorMetadata.Media.Instant] == [
+      "Unknown", "ExposureStart", "FrameEnd", "Arrival"]
 
 
 def test_tensor_records_without_a_run():

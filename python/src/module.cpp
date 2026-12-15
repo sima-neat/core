@@ -2284,13 +2284,32 @@ NB_MODULE(_pyneat_core, m) {
       "stream on the Dataflow backend, the media facts (None otherwise; always None on the "
       "GStreamer backend). The time to fuse sensors on is stamp.source_time.");
   using TensorMedia = simaai::neat::TensorMetadata::Media;
-  nb::class_<TensorMedia>(tensor_metadata, "Media",
-                          "The media facts of a Tensor from a media stream: times on the "
-                          "stream's own clock (-1: unknown), codec, keyframe, loss, decoder.")
-      .def_ro("pts_ns", &TensorMedia::pts_ns)
+  nb::class_<TensorMedia> tensor_media(
+      tensor_metadata, "Media",
+      "The media facts of a Tensor from a media stream: times on the stream's own clock (-1: "
+      "unknown), codec, keyframe, loss, decoder, and a camera frame's exposure time (exposure_ns), "
+      "which instant stamp.source_time marks (instant) and that instant on the wall clock "
+      "(wall_ns).");
+  nb::enum_<TensorMedia::Instant>(
+      tensor_media, "Instant", "Which instant of the frame stamp.source_time (and wall_ns) marks.")
+      .value("Unknown", TensorMedia::Instant::Unknown, "Not stated.")
+      .value("ExposureStart", TensorMedia::Instant::ExposureStart,
+             "The start of the frame's exposure.")
+      .value("FrameEnd", TensorMedia::Instant::FrameEnd,
+             "The end of the sensor frame's arrival on this board, before the ISP (a MIPI "
+             "camera). The middle of the exposure is source_time - readout - exposure_ns / 2; "
+             "the readout is a constant of the sensor's mode, which a camera-IMU calibration "
+             "gives as its fixed time offset.")
+      .value("Arrival", TensorMedia::Instant::Arrival,
+             "The frame's or unit's arrival on this board, after the camera's own work and "
+             "transport (a USB or an IP camera).");
+  tensor_media.def_ro("pts_ns", &TensorMedia::pts_ns)
       .def_ro("dts_ns", &TensorMedia::dts_ns)
       .def_ro("duration_ns", &TensorMedia::duration_ns)
-      .def_ro("wall_ns", &TensorMedia::wall_ns)
+      .def_ro("wall_ns", &TensorMedia::wall_ns,
+              "The instant stamp.source_time marks on the wall clock (ns since 1970; 0: "
+              "unknown): this board's realtime clock for its own camera, the sender's for an IP "
+              "camera.")
       .def_ro("codec", &TensorMedia::codec)
       .def_ro("keyframe", &TensorMedia::keyframe)
       .def_ro("after_loss", &TensorMedia::after_loss)
@@ -2300,7 +2319,11 @@ NB_MODULE(_pyneat_core, m) {
       .def_ro("coded_height", &TensorMedia::coded_height)
       .def_ro("crop_left", &TensorMedia::crop_left)
       .def_ro("crop_top", &TensorMedia::crop_top)
-      .def_ro("decode_ns", &TensorMedia::decode_ns);
+      .def_ro("decode_ns", &TensorMedia::decode_ns)
+      .def_ro("exposure_ns", &TensorMedia::exposure_ns,
+              "The frame's exposure time, as the camera reported it; -1: unknown.")
+      .def_ro("instant", &TensorMedia::instant,
+              "Which instant stamp.source_time marks (TensorMetadata.Media.Instant).");
   tensor_metadata.def_ro("stamp", &simaai::neat::TensorMetadata::stamp)
       .def_ro("media", &simaai::neat::TensorMetadata::media);
 
