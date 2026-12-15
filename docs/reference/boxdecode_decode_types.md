@@ -150,9 +150,9 @@ A non-centered letterbox, such as `LetterboxPlacement::TopLeft` (see
 They map boxes through each frame's model-to-original affine. A preprocessing affine
 describes where pixels came from; it does not make an unsupported resize valid. For a direct
 whole-frame resize, use Stretch for `Detr`, `DetrFocal` and SSD, not either Letterbox
-placement. The YOLO pose and segmentation profiles, the 91-class multiclass SSD recipes and
-RCNN proposals refuse a non-centered letterbox, naming the profile; see
-[Crop coordinate mapping](#crop-coordinate-mapping). Segment Anything has its own
+placement. With Letterbox, the YOLO pose and segmentation profiles and RCNN proposals need
+a centered placement. Core refuses an off-center placement that it finds when the decoder
+is set up, naming the profile; see [Crop coordinate mapping](#crop-coordinate-mapping). Segment Anything has its own
 requirements; see [Segment Anything rules](#segment-anything-rules).
 
 ## Classic DETR {#classic-detr}
@@ -870,16 +870,16 @@ to the original image. Missing or conflicting transform metadata fails explicitl
 A Preproc that crops a region of interest (ROI) and resizes it into the model canvas
 publishes the affine from model coordinates to the full, uncropped source frame. Ingress
 that publishes only the image dimensions, with no affine, keeps the whole-frame mapping.
-The YOLO pose and segmentation profiles, the 91-class multiclass SSD recipes and RCNN
-proposals map boxes over the whole frame. They refuse an ROI, a Crop resize and a
-non-centered letterbox, and the error names the profile. For these profiles, preprocess the
-whole frame.
+The YOLO pose and segmentation profiles, SSD-Mobile-300-v1, SSDlite-Mobile-320-v1 and RCNN
+proposals map boxes over the whole frame. Preprocess the whole frame, and keep a Letterbox
+centered. Core refuses an ROI frame and a Crop resize, naming the profile, and refuses an
+off-center letterbox that it finds when the decoder is set up.
 
 Pass one ROI per BoxDecode call. For an ROI-list buffer, use capacity 1.
 
 | Profile | Single ROI or Crop, within the profile's resize rules |
 | --- | --- |
-| YOLO26, YOLOv5, YOLOv6, YOLOv7, YOLOv8 (also YOLO11 models), YOLOv9, YOLOv10, YOLOX, decoded YOLO, EfficientDet, CenterNet, DETR, DetrFocal, SSD (not the 91-class multiclass SSD recipes) | Boxes in source-frame pixels |
+| YOLO26, YOLOv5, YOLOv6, YOLOv7, YOLOv8 (also YOLO11 models), YOLOv9, YOLOv10, YOLOX, decoded YOLO, EfficientDet, CenterNet, DETR, DetrFocal, SSD (not SSD-Mobile-300-v1 or SSDlite-Mobile-320-v1) | Boxes in source-frame pixels |
 | YOLOX segmentation and pose | Boxes and keypoints in source-frame pixels; masks keep the model grid |
 | Oriented boxes | Boxes in source-frame pixels; both axes need [one scale](#yolo26-oriented-boxes), whole-pixel rounding of a resize is accepted |
 | YOLOv8 and YOLO26 pose; YOLOv5, YOLOv7, YOLOv8, YOLOv9, YOLOv10 and YOLO26 segmentation; 91-class SSD-Mobile-300-v1 and SSDlite-Mobile-320-v1; RCNN proposals | Fails, naming the profile; preprocess the whole frame |

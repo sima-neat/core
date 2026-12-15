@@ -117,7 +117,7 @@ if n:
 
 ## 信箱式放置位置 {#letterbox-placement}
 
-[YOLO 偵測設定檔](#crop-coordinate-mapping)、已解碼的 YOLO、EfficientDet 與 CenterNet 支援未置中的信箱式調整，例如 `LetterboxPlacement::TopLeft`（請參閱 [Preproc 調整大小](/reference/nodes/preproc#resize-and-aspect-ratio)）。它們透過每個影格的模型至原始影像仿射轉換來映射邊界框。預處理仿射轉換描述的是像素的來源位置，並不會讓不支援的調整大小方式變為有效。要直接調整整個影格的大小時，`Detr`、`DetrFocal` 與 SSD 請使用 Stretch，而不是任何一種 Letterbox 放置方式。YOLO 姿態與分割設定檔、91 類別的多類別 SSD 配方與 RCNN 提案會拒絕未置中的信箱式調整，並指出設定檔名稱；請參閱[裁切座標映射](#crop-coordinate-mapping)。Segment Anything 有自己的要求；請參閱 [Segment Anything 規則](#segment-anything-rules)。
+[YOLO 偵測設定檔](#crop-coordinate-mapping)、已解碼的 YOLO、EfficientDet 與 CenterNet 支援未置中的信箱式調整，例如 `LetterboxPlacement::TopLeft`（請參閱 [Preproc 調整大小](/reference/nodes/preproc#resize-and-aspect-ratio)）。它們透過每個影格的模型至原始影像仿射轉換來映射邊界框。預處理仿射轉換描述的是像素的來源位置，並不會讓不支援的調整大小方式變為有效。要直接調整整個影格的大小時，`Detr`、`DetrFocal` 與 SSD 請使用 Stretch，而不是任何一種 Letterbox 放置方式。使用 Letterbox 時，YOLO 姿態與分割設定檔及 RCNN 提案需要置中放置。若在設定解碼器時發現未置中的放置方式，Core 會拒絕並指出設定檔名稱；請參閱[裁切座標映射](#crop-coordinate-mapping)。Segment Anything 有自己的要求；請參閱 [Segment Anything 規則](#segment-anything-rules)。
 
 ## 傳統 DETR {#classic-detr}
 
@@ -638,13 +638,13 @@ Core 保留這些逐埠資訊供 Kernels 准入使用，而不會將第一個輸
 
 模型管理的 Crop 將實際的影像反向轉換提供給支援的偵測設定檔，包括傳統 DETR、DetrFocal 與一般 YOLO 偵測。DETR 會使用該設定檔的 Stretch 數值備援以及此轉換；Crop 不會使 Letterbox 受到支援。選取與 NMS 在模型座標中進行，再將保留的邊界框映射並裁切至原始影像。缺少轉換中繼資料或資料互相衝突時會明確失敗。
 
-裁切感興趣區域（ROI）並將其調整至模型畫布的 Preproc，會發布從模型座標到未裁切的完整來源影格的仿射轉換。只發布影像尺寸而沒有仿射轉換的輸入，會保留整個影格的映射。YOLO 姿態與分割設定檔、91 類別的多類別 SSD 配方與 RCNN 提案會以整個影格映射邊界框。它們會拒絕 ROI、Crop 調整大小與未置中的信箱式調整，錯誤訊息會指出設定檔名稱。對於這些設定檔，請預處理整個影格。
+裁切感興趣區域（ROI）並將其調整至模型畫布的 Preproc，會發布從模型座標到未裁切的完整來源影格的仿射轉換。只發布影像尺寸而沒有仿射轉換的輸入，會保留整個影格的映射。YOLO 姿態與分割設定檔、SSD-Mobile-300-v1、SSDlite-Mobile-320-v1 與 RCNN 提案會以整個影格映射邊界框。請預處理整個影格，並讓 Letterbox 保持置中。Core 會拒絕 ROI 影格與 Crop 調整大小並指出設定檔名稱，也會拒絕在設定解碼器時發現的未置中信箱式調整。
 
 每次 BoxDecode 呼叫請傳入一個 ROI。ROI 清單緩衝區請使用容量 1。
 
 | 設定檔 | 在設定檔的調整大小規則內的單一 ROI 或 Crop |
 | --- | --- |
-| YOLO26、YOLOv5、YOLOv6、YOLOv7、YOLOv8（也包括 YOLO11 模型）、YOLOv9、YOLOv10、YOLOX、已解碼的 YOLO、EfficientDet、CenterNet、DETR、DetrFocal、SSD（不含 91 類別的多類別 SSD 配方） | 以來源影格像素表示的邊界框 |
+| YOLO26、YOLOv5、YOLOv6、YOLOv7、YOLOv8（也包括 YOLO11 模型）、YOLOv9、YOLOv10、YOLOX、已解碼的 YOLO、EfficientDet、CenterNet、DETR、DetrFocal、SSD（不含 SSD-Mobile-300-v1 與 SSDlite-Mobile-320-v1） | 以來源影格像素表示的邊界框 |
 | YOLOX 分割與姿態 | 以來源影格像素表示的邊界框與關鍵點；遮罩維持模型網格 |
 | 旋轉框 | 以來源影格像素表示的邊界框；兩軸須共用[一個縮放係數](#yolo26-oriented-boxes)，但接受縮放時取整為整數像素所造成的差異 |
 | YOLOv8 與 YOLO26 姿態；YOLOv5、YOLOv7、YOLOv8、YOLOv9、YOLOv10 與 YOLO26 分割；91 類別的 SSD-Mobile-300-v1 與 SSDlite-Mobile-320-v1；RCNN 提案 | 失敗並指出設定檔名稱；請預處理整個影格 |
