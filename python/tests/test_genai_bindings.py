@@ -504,11 +504,15 @@ def test_genai_request_list_mutation():
   tool["function"]["name"] = "outside"
   assert other.tools[0]["function"]["name"] == "lookup"
   assert pyneat.GenerationRequest().tools == []
+  # A list field defaults to a list, so None is refused at assignment and the list is kept.
+  for owner, field in ((other, "tools"), (pyneat.ChatMessage(), "tool_calls")):
+    kept = getattr(owner, field)
+    with pytest.raises(TypeError):
+      setattr(owner, field, None)
+    assert getattr(owner, field) is kept
   previous_tools = other.tools
   other.tools = {"a": [1, True, None]}
   assert other.tools == {"a": [1, True, None]} and len(previous_tools) == 1
-  other.tools = None
-  assert other.tools is None
 
   # A JSON null item is a value, unlike a null collection.
   null_items = pyneat.ChatMessage()
@@ -523,13 +527,15 @@ def test_genai_request_list_mutation():
   assert holder.messages[0].tool_calls == [None, {"a": None}, None]
 
   # A refused insertion names the value's type and leaves the list unchanged.
+  wrong_value = "expected None, dict, list, tuple, str, int, float or bool, got object"
   for owner, field in ((pyneat.GenerationRequest(), "tools"), (pyneat.ChatMessage(), "tool_calls")):
     current = getattr(owner, field)
     current.append({"keep": 1})
-    for insert in (lambda: current.append(object()),
-                   lambda: current.extend([{"ok": 2}, {"bad": object()}])):
-      with pytest.raises(TypeError, match="expected None, dict, list, tuple, str, int, float or "
-                         "bool, got object") as refused:
+    for insert, expected in ((lambda: current.append(object()), wrong_value),
+                             (lambda: current.extend([{"ok": 2}, {"bad": object()}]), wrong_value),
+                             (lambda: current.append({object(): 1}),
+                              "dict keys must be str, got object")):
+      with pytest.raises(TypeError, match=expected) as refused:
         insert()
       assert "config_json" not in str(refused.value)
       assert getattr(owner, field) == [{"keep": 1}]

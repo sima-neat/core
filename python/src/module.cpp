@@ -293,6 +293,11 @@ nlohmann::json python_to_json(nb::handle value, const char* where) {
     const JsonRecursionGuard recursion;
     nlohmann::json out = nlohmann::json::object();
     for (auto item : nb::borrow<nb::dict>(value)) {
+      if (!PyUnicode_Check(item.first.ptr())) {
+        throw nb::type_error((std::string(where) + ": dict keys must be str, got " +
+                              Py_TYPE(item.first.ptr())->tp_name + "; pass JSON-like Python data")
+                                 .c_str());
+      }
       out[nb::cast<std::string>(item.first)] = python_to_json(item.second, where);
     }
     return out;
@@ -2691,7 +2696,7 @@ NB_MODULE(_pyneat_core, m) {
           [](PythonChatMessage& message, const nb::object& value) {
             replace_request_json_collection(message.tool_call_list, value);
           },
-          nb::for_setter(nb::arg("tool_calls").none()))
+          nb::for_setter(nb::arg("tool_calls")))
       .def_rw("tool_call_id", &simaai::neat::genai::ChatMessage::tool_call_id,
               nb::for_setter(nb::arg("tool_call_id").none()))
       .def_rw("name", &simaai::neat::genai::ChatMessage::name,
@@ -2742,7 +2747,7 @@ NB_MODULE(_pyneat_core, m) {
           [](PythonGenerationRequest& request, const nb::object& value) {
             replace_request_json_collection(request.tool_list, value);
           },
-          nb::for_setter(nb::arg("tools").none()))
+          nb::for_setter(nb::arg("tools")))
       .def_prop_rw(
           "tool_choice",
           [](const PythonGenerationRequest& request) {
