@@ -14,13 +14,13 @@ Release notes for the SiMa.ai Neat Library.
 - The Neat Library C++ ABI is now 8 (`libsima_neat.so.8`). `UsbCameraInputOptions`, `UsbCameraInfo`, `PreprocOptions`, `ColorConvertOptions` and `SimaEncodeOptions` gained fields, and `usb_camera_info()` returns the larger `UsbCameraInfo` by value, so C++ applications that only use MJPEG cameras are affected too. Rebuild C++ applications, plugins and Python bindings with matching headers and runtime packages; source code needs no changes. Do not reuse ABI 7 binaries (0.6.2) or add compatibility symlinks.
 - `SimaBEVPool` always publishes a dense NHWC `[1,nX,nY,nZ*C]` tensor, which a BEV model takes as its input. `SimaBEVPoolOptions::output_storage` and `pyneat.SimaBEVPoolOptions.output_storage` are removed, with the NCHW output they selected; transpose the bev yourself if you need NCHW. Reduce the bev's channels over axis 3, for example with `SimaArgMaxOptions::axis = 3`. `SimaBEVPoolOptions` changes layout under ABI 8 (`libsima_neat.so.8`): rebuild C++ applications, plugins and Python bindings against matching headers.
 - The Neat Library C++ ABI is now 8 (`libsima_neat.so.8`). `OutputOptions` and `Model::RouteOptions` gained fields. Rebuild C++ applications, plugins, and Python bindings with matching headers and runtime packages.
+- PyNeat now copies tensor metadata when you read `Sample.tensor` or `Sample.tensors`. After editing metadata, assign the tensor or list back to the sample. The tensor data remains shared.
 - The Neat CLI rejects options for the wrong command. Use `--offline` and `--json` only with status, and `--yes` (or `-y`), `--channel`, `--tag`, `--core-only`, and `--insight-only` only with update. Use at most one component selector.
 
 ### Neat CLI status {#v070-cli-status}
 
 - SDK and DevKit status JSON adds `versionState` for PyNeat and Insight. Use this field to distinguish `installed`, `missing`, and `unknown`. For PyNeat, `importFailed` and `importTimedOut` keep `version` set to `null` and report the known package version in `metadataVersion`. With `metadataOnly`, the import was not checked.
 - For Core and Insight, `updateAvailable` is `null` without comparable tags, and text status does not show such a component as outdated. For Insight, `venv` is `null` when the directory is absent. The update plan shows missing Insight as a first install and defaults to `main` when no channel is supplied or known.
-- PyNeat now copies tensor metadata when you read `Sample.tensor` or `Sample.tensors`. After editing metadata, assign the tensor or list back to the sample. The tensor data remains shared.
 
 ### Graph output names {#v070-graph-outputs}
 
