@@ -374,8 +374,10 @@ every supplied limit, even when another field takes precedence. In order of
 precedence, it uses `max_tokens`, then `max_completion_tokens`, then
 `options.num_predict` on Ollama-compatible routes. Omit a limit or set it to
 `null` to skip that field. A selected value of 0 leaves the model default
-unchanged. Negative values, including `-1` and `-2`, are not supported.
-The model context still limits generation.
+unchanged. On Ollama-compatible routes, `options.num_predict` also accepts `-1`
+and `-2`, and `options` may be `null`; these set no limit of their own, as if
+the field were omitted. Other negative values are not supported. The model
+context still limits generation.
 
 Before streaming starts, failures use a JSON envelope, for example
 `{"error":{"message":"...","type":"invalid_request_error"}}`. After a

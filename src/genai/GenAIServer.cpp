@@ -273,7 +273,7 @@ std::string default_served_name(const std::filesystem::path& model_root) {
 }
 
 std::optional<std::uint32_t> read_token_limit(const nlohmann::json& body, const char* key,
-                                              const char* field) {
+                                              const char* field, bool ollama_sentinels = false) {
   const auto value = body.find(key);
   if (value == body.end() || value->is_null())
     return std::nullopt;
@@ -287,9 +287,13 @@ std::optional<std::uint32_t> read_token_limit(const nlohmann::json& body, const 
     const auto limit = value->get<std::int64_t>();
     if (limit >= 0 && limit <= kMaxTokens)
       return static_cast<std::uint32_t>(limit);
+    // Ollama's -1 (no limit) and -2 (fill the context) set no limit of their own.
+    if (ollama_sentinels && (limit == -1 || limit == -2))
+      return std::nullopt;
   }
   throw std::invalid_argument(
-      std::string(field) + ": expected an integer from 0 to 65535, got " +
+      std::string(field) + ": expected " + (ollama_sentinels ? "-1, -2 or " : "") +
+      "an integer from 0 to 65535, got " +
       (value->is_number() || value->is_boolean() ? value->dump() : value->type_name()) +
       "; supply a limit in range or omit the field");
 }
@@ -299,13 +303,13 @@ std::optional<std::uint32_t> request_token_limit(const nlohmann::json& body, boo
   const auto max_completion_tokens =
       read_token_limit(body, "max_completion_tokens", "max_completion_tokens");
   std::optional<std::uint32_t> num_predict;
-  if (ollama && body.contains("options")) {
+  if (ollama && body.contains("options") && !body.at("options").is_null()) {
     const auto& options = body.at("options");
     if (!options.is_object()) {
       throw std::invalid_argument(
           "options: expected a JSON object; send an object or omit options");
     }
-    num_predict = read_token_limit(options, "num_predict", "options.num_predict");
+    num_predict = read_token_limit(options, "num_predict", "options.num_predict", true);
   }
 
   // Every supplied limit must be valid, even when another alias takes precedence.

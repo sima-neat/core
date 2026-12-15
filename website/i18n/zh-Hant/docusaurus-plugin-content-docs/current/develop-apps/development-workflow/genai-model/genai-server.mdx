@@ -278,7 +278,7 @@ curl http://<modalix-ip>:9998/unset_lora \
 - 所有槽位已指派時，要求新快取 ID 的非串流請求會傳回 HTTP 429，錯誤型別為 `cache_capacity_error`。
 - 串流開始前發生其他伺服器或執行錯誤時，會傳回 HTTP 500。
 
-詞元上限必須是 0 到 65535 之間的整數（含兩端）。即使另一個欄位的優先順序較高，伺服器也會檢查每個已指定的上限。優先順序依序為 `max_tokens`、`max_completion_tokens`，以及 Ollama 相容路由上的 `options.num_predict`。若要略過某個欄位，請省略該上限或設為 `null`。選用的值為 0 時，會保留模型的預設值。不支援負值，包括 `-1` 和 `-2`。生成仍受模型的上下文長度限制。
+詞元上限必須是 0 到 65535 之間的整數（含兩端）。即使另一個欄位的優先順序較高，伺服器也會檢查每個已指定的上限。優先順序依序為 `max_tokens`、`max_completion_tokens`，以及 Ollama 相容路由上的 `options.num_predict`。若要略過某個欄位，請省略該上限或設為 `null`。選用的值為 0 時，會保留模型的預設值。在 Ollama 相容路由上，`options.num_predict` 也接受 `-1` 與 `-2`，且 `options` 可以是 `null`；這些值如同省略該欄位，不會自行設定上限。不支援其他負值。生成仍受模型的上下文長度限制。
 
 串流開始前會以 JSON 封裝傳回錯誤，例如 `{"error":{"message":"...","type":"invalid_request_error"}}`。串流開始後，錯誤會透過端點的 SSE 或 NDJSON 串流傳送。快取容量已滿時，OpenAI 相容串流會傳送型別為 `cache_capacity_error` 的 SSE 錯誤，並以 `[DONE]` 結束。Ollama 相容串流則將 `code` 設為 `cache_capacity_error` 後結束。
 

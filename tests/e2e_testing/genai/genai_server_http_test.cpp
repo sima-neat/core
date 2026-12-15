@@ -712,11 +712,20 @@ void check_request_validation(int port) {
         if (ollama)
           replace("options", {{"num_predict", limit}}, "options.num_predict");
       }
+      for (const int sentinel : {-1, -2}) {
+        replace("max_tokens", sentinel, "max_tokens");
+        replace("max_completion_tokens", sentinel, "max_completion_tokens");
+      }
       if (ollama) {
         replace("options", "invalid", "options");
-        replace("options", nullptr, "options");
-        for (const int sentinel : {-1, -2})
-          replace("options", {{"num_predict", sentinel}}, "options.num_predict");
+        replace("options", {{"num_predict", -3}}, "options.num_predict");
+        // Ollama's num_predict -1 and -2 and null options set no limit.
+        for (const Json& options :
+             {Json(nullptr), Json{{"num_predict", -1}}, Json{{"num_predict", -2}}}) {
+          auto accepted = valid;
+          accepted["options"] = options;
+          require_text_success(client, route, accepted);
+        }
       }
 
       auto boundary = valid;

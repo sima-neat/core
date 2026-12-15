@@ -31,7 +31,7 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 
 ### GenAI 서버 {#v070-genai-server}
 
-- 이제 서버는 잘못된 JSON, 본문의 원시 NUL 바이트, JSON 객체가 아닌 본문, 문자열이 아닌 `model`, 사용할 수 없는 `messages` 또는 `prompt`에 대해 스트림이 시작되기 전에 HTTP 500 대신 HTTP 400을 반환합니다. 토큰 한도는 0~65535 범위의 정수여야 하며, `-5`나 `"64"`처럼 이전에는 허용되던 다른 값도 이제 HTTP 400을 반환합니다.
+- 이제 서버는 잘못된 JSON, 본문의 원시 NUL 바이트, JSON 객체가 아닌 본문, 문자열이 아닌 `model`, 사용할 수 없는 `messages` 또는 `prompt`에 대해 스트림이 시작되기 전에 HTTP 500 대신 HTTP 400을 반환합니다. 토큰 한도는 0~65535 범위의 정수여야 하며, `-5`나 `"64"`처럼 이전에는 허용되던 다른 값도 이제 HTTP 400을 반환합니다. Ollama 호환 경로에서 `options.num_predict`의 `-1`과 `-2`, 그리고 `"options": null`은 계속 허용되며 자체 한도를 설정하지 않습니다.
 - 클라이언트 연결이 끊긴 스트림은 다음 쓰기가 실패할 때 취소되므로, 다음 요청이 더 이상 버려진 응답을 기다리지 않습니다.
 - 이제 `GenAIServer::stop()`은 전체 응답을 기다리지 않고 활성 스트림을 취소합니다. 채팅 및 텍스트 완성 스트림은 `request_cancelled` 오류 이벤트와 `[DONE]`으로 끝납니다. 오디오 스트림은 `finish_reason: "interrupted"`가 있는 `audio.transcription.done` 또는 `audio.translation.done` 이벤트와 `[DONE]`으로 끝나고, Ollama 호환 `/api/*` 스트림은 `"done": true`와 `"done_reason": "interrupted"`가 있는 마지막 줄로 끝납니다. 워밍업 중에 `stop()`을 호출하면 `start()`는 예외를 발생시키고 `serve()`는 수신 대기하지 않고 반환됩니다.
 - 프롬프트가 응답 공간을 남기지 않으면 Ollama 호환 스트림은 `"done": true`와 `"code": "context_length_exceeded"`가 있는 마지막 줄로 끝납니다.
