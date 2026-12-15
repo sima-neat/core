@@ -117,8 +117,7 @@ start_encoded(const DataflowRunConfig& config, const DataflowCameraConfig& camer
   const auto source = net.add<media::RtspSource>("camera", std::move(session));
   run->source = source.index;
   run->decoder = source.index;
-  run->cameras.push_back(
-      {camera.codec, DataflowCameraConfig::Bus::Rtsp, source.index, source.index});
+  run->cameras.push_back({camera.codec, source.index, source.index});
   const bool one = camera.frame_outputs.size() == 1U;
   for (const std::size_t output : camera.frame_outputs) {
     const auto fetch =
@@ -761,7 +760,7 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
       source_out = source.out();
     }
     const auto decoder = net.add<DecodeOp>(name("decoder", k), decoders[k]);
-    run->cameras.push_back({camera.codec, camera.bus, source_index, decoder.index});
+    run->cameras.push_back({camera.codec, source_index, decoder.index, camera.bus});
     if (k == 0U) {
       run->source = source_index;
       run->decoder = decoder.index;

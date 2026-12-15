@@ -603,9 +603,9 @@ PullStatus dataflow_camera_pull_failure(const simaai::dataflow::Error& error, st
 // and DecodeOp's operator indices, which a failure's Error::op names.
 struct DataflowCameraCodec {
   DataflowCameraConfig::Codec codec = DataflowCameraConfig::Codec::H264;
-  DataflowCameraConfig::Bus bus = DataflowCameraConfig::Bus::Rtsp; ///< a local camera's: MIPI, USB
   std::uint32_t source = 0;
   std::uint32_t decoder = 0;
+  DataflowCameraConfig::Bus bus = DataflowCameraConfig::Bus::Rtsp; ///< a local camera's: MIPI, USB
 };
 
 // The codec of the camera a failed pull names (the `codec` of dataflow_camera_pull_failure and
