@@ -11,6 +11,8 @@
 #include "pipeline/runtime/DataflowCameraGraph.h"
 #include "pipeline/runtime/DataflowMediaSource.h"
 #include "pipeline/runtime/DataflowModelRoute.h"
+#include "nodes/io/internal/CameraInputUsb.h"
+#include "nodes/io/internal/UvcCaptureFacts.h"
 
 #include <algorithm>
 #include <chrono>
@@ -185,6 +187,57 @@ DataflowStreamDescription dataflow_stream_description(const media::RtspSession::
 
 namespace {
 
+// A local camera's asked rate in frames per 1000 s, rounded (30000/1001: 29970).
+std::uint32_t dataflow_local_framerate_milli(const DataflowCameraConfig& camera) noexcept {
+  const std::uint64_t den = camera.local_fps_den;
+  return den == 0U ? 0U
+                   : static_cast<std::uint32_t>(
+                         (std::uint64_t{camera.local_fps_num} * 1000U + den / 2U) / den);
+}
+
+// A local camera's stream as its options state it: the asked size, all visible, the asked rate,
+// and the chroma its format asks (the USB probe has refused another).
+DataflowStreamDescription local_description(const DataflowCameraConfig& camera) {
+  const auto width = static_cast<std::uint32_t>(camera.stated_width);
+  const auto height = static_cast<std::uint32_t>(camera.stated_height);
+  return {.coded_width = width,
+          .coded_height = height,
+          .crop_left = 0,
+          .crop_top = 0,
+          .width = width,
+          .height = height,
+          .level_idc = 0,
+          .reorder_free = true,
+          .framerate_milli = dataflow_local_framerate_milli(camera),
+          .chroma_format = static_cast<std::uint8_t>(camera.yuv422 ? 2U : 1U)};
+}
+
+// A USB camera's source, as the build reads it: the shared probe resolves the camera's node (it
+// reads a frame unless the node has a CameraInfo, and refuses a format its JPEGs do not decode to),
+// then capture_facts reads its bus and the mode's frame size. Nothing stays open. Throws the
+// probe's "CameraInput: " texts.
+media::UvcSource::Options dataflow_usb_camera(const DataflowCameraConfig& camera,
+                                              std::uint32_t stream) {
+  namespace node = simaai::neat::internal::camera;
+  const CameraInputOptions& opt = *node::camera_input_options(*camera.local);
+  const CameraInfo info =
+      node::resolve_usb_camera_input(opt, node::usb_camera_input_info(*camera.local));
+  const simaai::neat::internal::uvc::CaptureFacts facts =
+      simaai::neat::internal::uvc::capture_facts(opt.camera_name.value_or(""), info.device,
+                                                 opt.width, opt.height);
+  media::UvcSource::Options out;
+  out.device = info.device;
+  out.bus_info = facts.bus_info;
+  out.mode = media::UvcSource::Options::Mode::Mjpeg;
+  out.width = opt.width;
+  out.height = opt.height;
+  out.fps_num = opt.framerate_num;
+  out.fps_den = opt.framerate_den;
+  out.frame_bytes = facts.frame_bytes;
+  out.stream = ::simaai::dataflow::StreamId{stream};
+  return out;
+}
+
 // Component `c` planned and started from its cameras' sessions (by camera; none: the camera is
 // late, `late[k]` without its planned description, which this makes from the answered cameras':
 // dataflow_late_description). At the build, and on a pending component's opener for the round in
@@ -205,6 +258,10 @@ plan_answered_component(const DataflowRunConfig& config, std::size_t c,
   for (std::size_t k = 0; k < chains.size(); ++k) {
     if (sessions[k].rtsp) {
       descriptions.push_back(dataflow_stream_description(sessions[k].rtsp->description()));
+      continue;
+    }
+    if (sessions[k].usb) {
+      descriptions.push_back(local_description(chains[k]));
       continue;
     }
     const DataflowCameraConfig& camera = chains[k];
@@ -246,27 +303,34 @@ std::vector<DataflowCameraComponent> start_dataflow_cameras(
     }
   }
   const std::size_t n = cameras.size();
-  // A local camera (MIPI, USB) is opened first, serially on this thread, so that an absent one
-  // fails the build before any IP camera is connected (INTENT-CORE-LOCAL section 3). Not yet: the
-  // build stops here, before anything is opened.
+  // A local camera is opened first, serially on this thread, so that an absent one fails the
+  // build before any IP camera is connected. A USB camera: the probe resolves its node (it reads a
+  // frame unless the node has a CameraInfo), then its bus and frame size are read; nothing stays
+  // open until its source's prepare. A MIPI camera is not opened yet: the build stops before
+  // anything is opened.
   for (const Camera& camera : cameras) {
-    if (camera.config->bus != DataflowCameraConfig::Bus::Rtsp) {
+    if (camera.config->bus == DataflowCameraConfig::Bus::Mipi) {
       pipeline_internal::throw_dataflow_not_carried(
-          config.where,
-          {error_codes::kOptionOutOfRange, "node " + camera.config->source_text,
-           std::string("it is a ") +
-               (camera.config->bus == DataflowCameraConfig::Bus::Mipi ? "MIPI" : "USB") +
-               " camera, which this backend does not open yet"});
+          config.where, {error_codes::kOptionOutOfRange, "node " + camera.config->source_text,
+                         "it is a MIPI camera, which this backend does not open yet"});
     }
   }
-  // Every camera at once, bounded, from one start; each thread keeps its session or its error.
-  const auto start = std::chrono::steady_clock::now();
   std::vector<DataflowOpenedCamera> sessions(n);
+  for (std::size_t k = 0; k < n; ++k) {
+    if (cameras[k].config->bus == DataflowCameraConfig::Bus::Usb) {
+      sessions[k].usb = dataflow_usb_camera(*cameras[k].config, streams[k]);
+    }
+  }
+  // Every IP camera at once, bounded, from one start; each thread keeps its session or its error.
+  const auto start = std::chrono::steady_clock::now();
   std::vector<std::optional<df::Error>> errors(n);
   std::vector<std::exception_ptr> thrown(n);
   dataflow_open_cameras(n, [&](std::size_t k) {
     try {
       const DataflowCameraConfig& camera = *cameras[k].config;
+      if (camera.bus != DataflowCameraConfig::Bus::Rtsp) {
+        return;
+      }
       const DataflowCameraAttemptBounds bounds = dataflow_camera_attempt_bounds(camera, start);
       df::Result<media::RtspSession> opened = try_open_dataflow_camera(
           camera, bounds.deadline, streams[k], on_events[k], -1, bounds.answer_by);
@@ -420,14 +484,6 @@ DataflowDecodedFrame decoded_frame(const DecodeOp::FrameSpec& frames) {
               std::get<df::TensorSpec>(frames.frames.payload).shape.dims[0].max)};
 }
 
-// A local camera's asked rate in frames per 1000 s, rounded (30000/1001: 29970).
-std::uint32_t dataflow_local_framerate_milli(const DataflowCameraConfig& camera) noexcept {
-  const std::uint64_t den = camera.local_fps_den;
-  return den == 0U ? 0U
-                   : static_cast<std::uint32_t>(
-                         (std::uint64_t{camera.local_fps_num} * 1000U + den / 2U) / den);
-}
-
 bool same_frame(const DataflowDecodedFrame& a, const DataflowDecodedFrame& b) noexcept {
   return a.width == b.width && a.height == b.height && a.pitch == b.pitch &&
          a.y_offset == b.y_offset && a.uv_offset == b.uv_offset && a.bytes == b.bytes;
@@ -462,7 +518,7 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
   for (std::size_t k = 0; k < n; ++k) {
     const DataflowCameraConfig& camera = planned.chains[k];
     const DataflowStreamDescription& d = descriptions[k];
-    if (!sessions[k].rtsp && !is_late(k)) {
+    if (!sessions[k].rtsp && !sessions[k].usb && !is_late(k)) {
       // Pushed units (cam-units' chain without a source) plan here too, once that chain is
       // carried.
       pipeline_internal::throw_dataflow_not_carried(
@@ -497,6 +553,11 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
     // The decoder, as the stream's SPS (a JPEG stream: its header) states it and the chain's
     // options ask.
     decoders.push_back(decoder_options(camera, d));
+    if (sessions[k].usb) {
+      // The USB camera's JPEGs are decoded in place from the source's slots: the two port specs
+      // are equal when the decoder imports units of the source's bound, align4K(frame_bytes).
+      decoders.back().import_unit_bytes = (sessions[k].usb->frame_bytes + 4095U) & ~4095U;
+    }
     // The level in its codec's unit: H.264 10 x the level, H.265 30 x; Motion JPEG has none.
     const unsigned per_level = camera.codec == Codec::H265 ? 30U : 10U;
     const std::string stream_text =
@@ -608,19 +669,35 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
   std::vector<df::OperatorRef<DecodeOp>> decoder_ops;
   std::vector<df::PortSpec> units; // per camera: its access units as a tap's Fetch takes them
   for (std::size_t k = 0; k < n; ++k) {
-    units.push_back(
-        units_spec(sessions[k].rtsp ? sessions[k].rtsp->description() : late[k]->planned));
+    // A local camera has no tap (the qualifier keeps taps to IP cameras): no units spec.
+    units.push_back(sessions[k].usb ? df::PortSpec{}
+                                    : units_spec(sessions[k].rtsp ? sessions[k].rtsp->description()
+                                                                  : late[k]->planned));
   }
   for (std::size_t k = 0; k < n; ++k) {
     const DataflowCameraConfig& camera = planned.chains[k];
-    const auto source =
-        sessions[k].rtsp
-            ? net.add<media::RtspSource>(name("camera", k), std::move(*sessions[k].rtsp))
-            : add_dataflow_late_camera(net, name("camera", k), camera, *late[k]);
+    // The camera's source: its RTSP session, a late camera's opener, or a USB camera's capture
+    // (each JPEG a units message the decoder takes in place; a full link drops at the source).
+    std::uint32_t source_index = 0;
+    std::optional<df::OutputRef> source_out;
+    df::LinkPolicy units_to_decoder{.depth = 4, .overflow = df::Overflow::Block, .stale_after = {}};
+    if (sessions[k].usb) {
+      const auto source = net.add<media::UvcSource>(name("camera", k), *sessions[k].usb);
+      source_index = source.index;
+      source_out = source.out();
+      units_to_decoder.depth = 1;
+    } else {
+      const auto source =
+          sessions[k].rtsp
+              ? net.add<media::RtspSource>(name("camera", k), std::move(*sessions[k].rtsp))
+              : add_dataflow_late_camera(net, name("camera", k), camera, *late[k]);
+      source_index = source.index;
+      source_out = source.out();
+    }
     const auto decoder = net.add<DecodeOp>(name("decoder", k), decoders[k]);
-    run->cameras.push_back({camera.codec, source.index, decoder.index});
+    run->cameras.push_back({camera.codec, source_index, decoder.index});
     if (k == 0U) {
-      run->source = source.index;
+      run->source = source_index;
       run->decoder = decoder.index;
     }
     decoder_ops.push_back(decoder);
@@ -631,12 +708,9 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
           net.add<df::Fetch>(fetch_name(output), units[k], df::Fetch::Options{.retained = 1});
       run->fetches.push_back(
           {output, fetch.index, false, static_cast<std::uint32_t>(k), /*units=*/true});
-      require(net.connect(source.out(), fetch.in(), units_link(config, output)), where);
+      require(net.connect(*source_out, fetch.in(), units_link(config, output)), where);
     }
-    require(
-        net.connect(source.out(), decoder.in(),
-                    df::LinkPolicy{.depth = 4, .overflow = df::Overflow::Block, .stale_after = {}}),
-        where);
+    require(net.connect(*source_out, decoder.in(), units_to_decoder), where);
     // The decoder's frames to its own Outputs through the frames link the chain's Queue decides
     // (DECISIONS.md 70).
     for (const std::size_t output : camera.frame_outputs) {

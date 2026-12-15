@@ -5177,7 +5177,8 @@ NB_MODULE(_pyneat_core, m) {
                                                                   capture_buffer_count);
       },
       "options"_a = simaai::neat::CameraInputOptions{}, "capture_buffer_count"_a = 0U);
-  // Reuses camera_info()'s result: the Graph build only confirms the device, without opening it.
+  // Reuses camera_info()'s result: the Graph build confirms the device and opens it without
+  // reading a frame.
   nodes_mod.def("camera_input",
                 static_cast<std::shared_ptr<simaai::neat::Node> (*)(
                     simaai::neat::CameraInputOptions, const simaai::neat::CameraInfo&)>(

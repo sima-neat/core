@@ -97,8 +97,8 @@ using CameraInfo = UsbCameraInfo;
  * `colorimetry` are recorded: pass `color` to `PreprocOptions::input_color` or
  * `ColorConvertOptions::color`.
  *
- * Pass the result to nodes::CameraInput(opt, info) so that the Graph build does not open the
- * camera a second time.
+ * Pass the result to nodes::CameraInput(opt, info) so that the Graph build does not read a frame
+ * from the camera a second time (it still opens the camera, without reading a frame).
  *
  * @throws std::invalid_argument when `opt` is not a USB camera's or is invalid; the message names
  *         the field.
@@ -157,8 +157,8 @@ std::shared_ptr<simaai::neat::Node> CameraInput(simaai::neat::CameraInputOptions
 /**
  * @brief CameraInput for a USB camera that camera_info(opt) already checked.
  *
- * Pass the same `opt` that produced `info`. The Graph build reuses `info` and only confirms that
- * `info.device` still belongs to the camera, instead of opening it again.
+ * Pass the same `opt` that produced `info`. The Graph build reuses `info`, confirms that
+ * `info.device` still belongs to the camera and opens it without reading a frame.
  * @throws std::invalid_argument for invalid options, a MIPI `opt`, or an `info` checked for
  *         another format or mode.
  */
