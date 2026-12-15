@@ -407,8 +407,7 @@ int main(int argc, char** argv) {
 
     // Each malformed input set gets its own Runner, so a check cannot pass on an earlier error.
     // The refusal must name its cause, so an unrelated error such as a timeout cannot pass.
-    auto check_rejected = [&](const std::string& name, const simaai::neat::TensorList& bad,
-                              const std::string& reason) {
+    auto check_rejected = [&](const std::string& name, const auto& bad, const std::string& reason) {
       auto fresh = vector.build(to_tensors(base));
       std::string what;
       const bool rejected = throws([&] { (void)fresh.run(bad, kTimeoutMs); }, &what);
@@ -428,14 +427,27 @@ int main(int argc, char** argv) {
       bad[kLatentInput] = simaai::neat::Tensor::from_vector(
           slot(base[kLatentInput], 0), kVocoderInput, simaai::neat::TensorMemory::DSP);
       check_rejected("a batch-1 noisy latent", bad,
-                     "ingress[0] does not match canonical logical_shape");
+                     "input 'noisy_latent': ingress[0] does not match canonical logical_shape "
+                     "[2,1,192,144], got [1,1,192,144]");
+    }
+    // A Mat has no shape of its own: the refusal prints its rows, columns and channels. Both
+    // have one row, because this input's capacity check refuses a taller Mat first.
+    for (const auto& [type, got] : {std::pair{CV_32FC1, "[1,1]"}, std::pair{CV_32FC3, "[1,7,3]"}}) {
+      std::vector<cv::Mat> bad(kVectorInputs.size(), cv::Mat(1, 1, CV_32FC1, cv::Scalar(0)));
+      if (type == CV_32FC3)
+        bad[kLatentInput] = cv::Mat(1, 7, CV_32FC3, cv::Scalar(0));
+      check_rejected(std::string("a Mat noisy latent of ") + got, bad,
+                     std::string("input 'noisy_latent': ingress[0] does not match canonical "
+                                 "logical_shape [2,1,192,144], got ") +
+                         got);
     }
     {
       simaai::neat::TensorList bad = to_tensors(base);
       std::vector<uint8_t> bytes(base[kLatentInput].size(), 0);
       bad[kLatentInput] = simaai::neat::Tensor::from_vector(bytes, kVectorInputs[kLatentInput],
                                                             simaai::neat::TensorMemory::DSP);
-      check_rejected("a uint8 noisy latent", bad, "tensor format does not match dtype");
+      check_rejected("a uint8 noisy latent", bad,
+                     "input 'noisy_latent': tensor format FP32 does not match dtype UINT8");
     }
     {
       simaai::neat::TensorList bad = to_tensors(base);

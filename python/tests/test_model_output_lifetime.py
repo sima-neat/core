@@ -7,8 +7,6 @@ frames outnumber the pool, and each one gives a different answer from the kept r
 Needs SIMA_RESNET50_TAR, pcie_host/tutorials/assets/labrador.jpg, tests/images/people.jpg and
 test.jpg.
 """
-from pathlib import Path
-
 import cv2
 import numpy as np
 
@@ -16,7 +14,7 @@ import model_fixture_helpers as model_fixtures
 from test_real_model_fixtures import (
     _decode_rgb_image,
     _image_input_model,
-    _resolve_fixture_image,
+    _required_fixture_image,
     _rgb_tensor,
 )
 
@@ -27,10 +25,7 @@ LABRADOR_CLASS = 208
 
 
 def _image(rel_path):
-  # A missing fixture must fail, not skip, or the check silently stops running.
-  path = _resolve_fixture_image(Path(rel_path))
-  assert path is not None, f"{rel_path} is not installed"
-  return _decode_rgb_image(path)
+  return _decode_rgb_image(_required_fixture_image(rel_path))
 
 
 def _arrays(tensors):
