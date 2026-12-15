@@ -244,6 +244,21 @@ void info_overload() {
       [&] { (void)nodes::CameraInput(usb("YUYV"), yuyv); },
       "CameraInput: capture info describes another mode; call camera_info again",
       "YUYV info for another mode");
+  yuyv.width = 640;
+  yuyv.row_stride = 1280;
+  yuyv.storage_bytes = 1280U * 480U;
+  yuyv.colorimetry = "1:4:7:1";
+  require(internal::camera::usb_camera_input_info(*nodes::CameraInput(usb("yuyv"), yuyv)) !=
+              nullptr,
+          "a complete YUYV info is accepted");
+  yuyv.storage_bytes -= 1;
+  require_throws<std::invalid_argument>(
+      [&] { (void)nodes::CameraInput(usb("YUYV"), yuyv); },
+      "CameraInput: invalid YUYV capture info; call camera_info again", "YUYV info too small");
+  require_throws<std::invalid_argument>(
+      [&] { (void)nodes::CameraInput(usb("MJPEG"), mjpeg_info(FormatTag::YUYV)); },
+      "CameraInput: capture info format does not match the selected mode; call camera_info again",
+      "MJPEG info with a packed decoded layout");
   CameraInputOptions bad = usb();
   bad.allow_cpu_fallback = true;
   require_throws<std::invalid_argument>(
