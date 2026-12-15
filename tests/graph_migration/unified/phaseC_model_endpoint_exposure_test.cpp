@@ -1,3 +1,4 @@
+#include "graphs/Fragments.h"
 #include "model/Model.h"
 #include "model_archive_fixture_utils.h"
 #include "nodes/common/Output.h"
@@ -7,11 +8,12 @@
 #include "test_main.h"
 #include "test_utils.h"
 
-#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 #include <string>
+#include <vector>
 
 #include <opencv2/core/mat.hpp>
 
@@ -176,12 +178,36 @@ RUN_TEST("graph_migration_phaseC_model_endpoint_exposure_test", [] {
   model_opt.async_queue_depth = 3;
   Model model(fixture.tar_path, model_opt);
 
+  // Report all discovery mismatches before the backend and round-trip checks.
+  std::ostringstream discovery_errors;
+  const auto check_names = [&](const Graph& graph, const std::vector<std::string>& inputs,
+                               const std::vector<std::string>& outputs, const char* label) {
+    const auto check = [&](const char* side, const std::vector<std::string>& actual,
+                           const std::vector<std::string>& expected) {
+      if (actual == expected) {
+        return;
+      }
+      discovery_errors << '\n' << label << ' ' << side << ": expected [";
+      for (const auto& name : expected) {
+        discovery_errors << ' ' << name;
+      }
+      discovery_errors << " ], got [";
+      for (const auto& name : actual) {
+        discovery_errors << ' ' << name;
+      }
+      discovery_errors << " ]";
+    };
+    check("inputs", graph.inputs(), inputs);
+    check("outputs", graph.outputs(), outputs);
+  };
+
+  const std::vector<std::string> ingress({"image_l", "image_uv"});
   const Graph model_fragment_for_names = model.graph();
-  const auto model_inputs = model_fragment_for_names.inputs();
-  require(std::find(model_inputs.begin(), model_inputs.end(), "image_l") != model_inputs.end(),
-          "model.graph().inputs() should expose image_l");
-  require(std::find(model_inputs.begin(), model_inputs.end(), "image_uv") != model_inputs.end(),
-          "model.graph().inputs() should expose image_uv");
+  // The default egress name varies with the extraction directory.
+  const auto egress = model_fragment_for_names.outputs();
+  require(egress.size() == 1U && !egress.front().empty(),
+          "model.graph() should expose one open aggregate output");
+  check_names(model_fragment_for_names, ingress, egress, "bare model");
 
   Graph left;
   left.add(nodes::Input("image_l"));
@@ -194,17 +220,70 @@ RUN_TEST("graph_migration_phaseC_model_endpoint_exposure_test", [] {
 
   Graph app("model_endpoints");
   app.connect(left, model);
+  check_names(app, ingress, egress, "only image_l connected");
   app.connect(right, model);
   app.connect(model, classes);
+  check_names(app, ingress, {"classes"}, "both model inputs connected");
 
-  const auto app_inputs = app.inputs();
-  require(app_inputs.size() == 2U &&
-              std::find(app_inputs.begin(), app_inputs.end(), "image_l") != app_inputs.end() &&
-              std::find(app_inputs.begin(), app_inputs.end(), "image_uv") != app_inputs.end(),
-          "composed multi-ingress app should expose only external image_l/image_uv inputs");
-  const auto app_outputs = app.outputs();
-  require(app_outputs.size() == 1U && app_outputs.front() == "classes",
-          "composed multi-ingress app should expose only external classes output");
+  Graph linear;
+  linear.add(nodes::Input("image"));
+  linear.add(model);
+  check_names(linear, {"image"}, egress, "implicit bundled ingress only");
+  linear.add(nodes::Output("predictions"));
+  check_names(linear, {"image"}, {"predictions"}, "both implicit crossings");
+
+  Graph output_only;
+  output_only.add(model);
+  output_only.add(nodes::Output("predictions"));
+  check_names(output_only, ingress, {"predictions"}, "implicit egress only");
+
+  Model::RouteOptions discovery_opt;
+  discovery_opt.buffer_name = "output";
+  const Graph route_for_names = model.graph(discovery_opt);
+  check_names(route_for_names, ingress, {"output"}, "bare route with buffer name");
+
+  Graph explicit_collision;
+  explicit_collision.add(nodes::Input("image_l"));
+  explicit_collision.add(route_for_names);
+  explicit_collision.add(nodes::Output("output"));
+  check_names(explicit_collision, {"image_l"}, {"output"}, "explicit names equal to hints");
+
+  // The consumed "output" hint must not reserve a name before unnamed sinks are numbered.
+  Graph generated;
+  generated.add(nodes::Input("image"));
+  generated.add(route_for_names);
+  generated.add(nodes::Output());
+  auto auxiliary = nodes::Input("aux");
+  generated.connect(auxiliary, nodes::Output());
+  generated.connect(auxiliary, nodes::Output("output_2"));
+  check_names(generated, {"image", "aux"}, {"output_2", "output", "output_3"},
+              "generated outputs with an explicit suffix");
+
+  Graph open_collision;
+  open_collision.add(route_for_names);
+  open_collision.connect(auxiliary, nodes::Output());
+  check_names(open_collision, {"aux", "image_l", "image_uv"}, {"output", "output_2"},
+              "open hint still reserves its name");
+
+  discovery_opt.include_input = true;
+  discovery_opt.include_output = true;
+  const Graph with_boundaries = model.graph(discovery_opt);
+  check_names(with_boundaries, ingress, {"output"}, "bare route with included boundaries");
+
+  const Graph branch = graphs::Branch("image_input", {"model_image", "original_image"});
+  Graph inference("inference");
+  inference.add(nodes::Input("model_image"));
+  inference.add(model);
+  inference.add(nodes::Output("bbox"));
+  const Graph combine = graphs::Combine({"original_image", "bbox"}, "render_inputs");
+  Graph nested;
+  nested.connect(branch, inference);
+  nested.connect(branch, combine);
+  nested.connect(inference, combine);
+  check_names(nested, {"image_input"}, {"render_inputs"}, "nested Branch and Combine");
+
+  require(discovery_errors.str().empty(),
+          "model endpoint discovery mismatches:" + discovery_errors.str());
 
   const std::string public_description = app.describe();
   require_contains_local(public_description, "endpoint image_l -> image_l",

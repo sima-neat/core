@@ -6,11 +6,14 @@ exact equality: every route runs the same package on the same pixels. Model.run 
 Model because it keeps its runner. The ModelRunner is closed before the Graph builds, so no
 route can reuse a runner that another route built.
 
+Named YOLOv8 graphs also check that discovery matches the endpoints used for a live frame.
+
 Needs SIMA_RESNET50_TAR, SIMA_YOLO_TAR, pcie_host/tutorials/assets/labrador.jpg and
 tests/images/people.jpg.
 """
 from pathlib import Path
 
+import cv2
 import numpy as np
 
 import model_fixture_helpers as model_fixtures
@@ -139,3 +142,80 @@ def test_yolov8_routes_give_the_same_detections():
   # Equal empty results would prove nothing.
   assert len(rows[0]) > 0, "Model.run found no detections on people.jpg"
   _assert_routes_agree(repeats, outputs)
+
+
+def _yolov8_endpoint_fixture():
+  opt = pyneat.ModelOptions()
+  opt.preprocess.kind = pyneat.InputKind.Image
+  opt.preprocess.preset = pyneat.NormalizePreset.COCO_YOLO
+  opt.decode_type = pyneat.BoxDecodeType.YoloV8
+  opt.top_k = 100
+  model = pyneat.Model(str(model_fixtures.strict_model_tar_path("SIMA_YOLO_TAR")), opt)
+  return model, cv2.resize(_image(PEOPLE), (640, 640))
+
+
+def _assert_yolov8_detections(detections):
+  rows, = detections
+  assert rows.ndim == 2 and rows.shape[1] == 6 and len(rows) > 0, rows.shape
+
+
+def test_yolov8_linear_graph_exposes_only_live_endpoints():
+  model, image = _yolov8_endpoint_fixture()
+  graph = pyneat.Graph("classifier")
+  graph.add(pyneat.nodes.input("image"))
+  graph.add(model)
+  graph.add(pyneat.nodes.output("classes"))
+  graph_names = graph.inputs(), graph.outputs()
+
+  run = graph.build()
+  try:
+    run_names = run.input_names(), run.output_names()
+    assert run_names == (["image"], ["classes"])
+    assert run.push("image", [_rgb_tensor(image)]), run.last_error()
+    detections = _decoded_rows(run.pull_tensors("classes", timeout_ms=TIMEOUT_MS))
+  finally:
+    run.close()
+    _release_accelerator_outputs()
+
+  _assert_yolov8_detections(detections)
+  assert graph_names == run_names
+
+
+def test_yolov8_branch_combine_exposes_only_live_endpoints():
+  model, image = _yolov8_endpoint_fixture()
+  branch = pyneat.graphs.branch("image_input", ["model_image", "original_image"])
+  inference = pyneat.Graph("model_inference_graph")
+  inference.add(pyneat.nodes.input("model_image"))
+  inference.add(model)
+  inference.add(pyneat.nodes.output("bbox"))
+  combine = pyneat.graphs.combine(
+      ["original_image", "bbox"], "render_inputs", pyneat.CombinePolicy.ByFrame)
+  app = pyneat.Graph("app")
+  app.connect(branch, inference)
+  app.connect(branch, combine)
+  app.connect(inference, combine)
+  graph_names = app.inputs(), app.outputs()
+
+  frame = pyneat.make_tensor_sample("image_input", _rgb_tensor(image))
+  frame.frame_id = 0
+  run = app.build()
+  sample = None
+  try:
+    run_names = run.input_names(), run.output_names()
+    assert run_names == (["image_input"], ["render_inputs"])
+    assert run.push("image_input", [frame]), run.last_error()
+    sample = run.pull("render_inputs", timeout_ms=TIMEOUT_MS)
+    assert sample is not None, run.last_error()
+    assert sample.kind == pyneat.SampleKind.Bundle
+    assert sample.frame_id == frame.frame_id
+    assert [field.stream_label for field in sample.fields] == ["original_image", "bbox"]
+    preview = _tensor_arrays(_sample_tensors(sample.fields[0]))
+    detections = _decoded_rows(_sample_tensors(sample.fields[1]))
+  finally:
+    del sample
+    run.close()
+    _release_accelerator_outputs()
+
+  _assert_same(preview, [image], "original_image")
+  _assert_yolov8_detections(detections)
+  assert graph_names == run_names
