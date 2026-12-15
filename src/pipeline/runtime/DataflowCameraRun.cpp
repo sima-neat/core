@@ -347,18 +347,20 @@ DataflowStreamDescription local_description(const DataflowCameraConfig& camera) 
 
 // A USB camera's source, as the build reads it: the shared probe resolves the camera's node (it
 // reads a frame unless the node has a CameraInfo, and refuses a format its JPEGs do not decode to),
-// then capture_facts reads its bus and the mode's frame size. Nothing stays open. Throws the
-// probe's failures as throw_usb_probe_error gives them.
+// then capture_facts reads its bus and the mode's frame size (a YUYV mode: its row pitch too).
+// Nothing stays open. `info`: the camera as the probe resolved it. Throws the probe's failures as
+// throw_usb_probe_error gives them.
 media::UvcSource::Options dataflow_usb_camera(const DataflowCameraConfig& camera,
-                                              std::uint32_t stream, const std::string& where) {
+                                              std::uint32_t stream, const std::string& where,
+                                              CameraInfo& info) {
   namespace node = simaai::neat::internal::camera;
   const CameraInputOptions& opt = *node::camera_input_options(*camera.local);
   const std::string id = opt.camera_name.value_or("");
-  CameraInfo info;
   simaai::neat::internal::uvc::CaptureFacts facts;
   try {
     info = node::resolve_usb_camera_input(opt, node::usb_camera_input_info(*camera.local));
-    facts = simaai::neat::internal::uvc::capture_facts(id, info.device, opt.width, opt.height);
+    facts = simaai::neat::internal::uvc::capture_facts(id, info.device, opt.width, opt.height,
+                                                       camera.yuyv);
   } catch (const NeatError&) {
     throw;
   } catch (const std::runtime_error& e) {
@@ -367,12 +369,14 @@ media::UvcSource::Options dataflow_usb_camera(const DataflowCameraConfig& camera
   media::UvcSource::Options out;
   out.device = info.device;
   out.bus_info = facts.bus_info;
-  out.mode = media::UvcSource::Options::Mode::Mjpeg;
+  out.mode =
+      camera.yuyv ? media::UvcSource::Options::Mode::Yuyv : media::UvcSource::Options::Mode::Mjpeg;
   out.width = opt.width;
   out.height = opt.height;
   out.fps_num = opt.framerate_num;
   out.fps_den = opt.framerate_den;
   out.frame_bytes = facts.frame_bytes;
+  out.row_bytes = camera.yuyv ? facts.row_bytes : 0U;
   out.stream = ::simaai::dataflow::StreamId{stream};
   return out;
 }
@@ -498,7 +502,8 @@ start_dataflow_cameras(const DataflowRunConfig& config, std::span<const std::uin
       std::chrono::steady_clock::now() + kDataflowCameraOpenBudget;
   for (std::size_t k = 0; k < n; ++k) {
     if (cameras[k].config->bus == DataflowCameraConfig::Bus::Usb) {
-      sessions[k].usb = dataflow_usb_camera(*cameras[k].config, streams[k], config.where);
+      sessions[k].usb =
+          dataflow_usb_camera(*cameras[k].config, streams[k], config.where, sessions[k].usb_info);
       sessions[k].usb->on_event = std::move(on_events[k].usb);
     } else if (cameras[k].config->bus == DataflowCameraConfig::Bus::Mipi) {
       sessions[k].mipi = dataflow_mipi_camera(*cameras[k].config, streams[k],
@@ -663,14 +668,25 @@ DecodeOp::Options decoder_options(const DataflowCameraConfig& camera,
   return options;
 }
 
-DataflowDecodedFrame decoded_frame(const DecodeOp::FrameSpec& frames) {
-  return {frames.width,
-          frames.height,
-          frames.pitch,
-          frames.y_offset,
-          frames.uv_offset,
-          static_cast<std::uint64_t>(
-              std::get<df::TensorSpec>(frames.frames.payload).shape.dims[0].max)};
+// A camera's frame: its layout as `frames` states it, its format as its chain gives it, and a
+// YUYV camera's colour as the probe read it (`info`, CameraInfo::color).
+DataflowDecodedFrame decoded_frame(const DecodeOp::FrameSpec& frames,
+                                   const DataflowCameraConfig& camera, const CameraInfo& info) {
+  DataflowDecodedFrame out{frames.width,
+                           frames.height,
+                           frames.pitch,
+                           frames.y_offset,
+                           frames.uv_offset,
+                           static_cast<std::uint64_t>(
+                               std::get<df::TensorSpec>(frames.frames.payload).shape.dims[0].max)};
+  if (camera.yuyv) {
+    out.format = DataflowDecodedFrame::Format::YUYV;
+    out.matrix = info.color.matrix;
+    out.range = info.color.range;
+  } else if (camera.yuv422) {
+    out.format = DataflowDecodedFrame::Format::NV16;
+  }
+  return out;
 }
 
 // A layout as a refusal names it: "WxH NV12, pitch P".
@@ -737,6 +753,26 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
       specs.push_back(sessions[k].mipi->frame_spec());
       continue;
     }
+    if (camera.yuyv) {
+      // A YUYV camera's frames as its UvcSource gives them: one packed 4:2:2 picture of `height`
+      // rows at the camera's bytesperline, fixed, with a geometry row; no decoder.
+      const media::UvcSource::Options& usb = *sessions[k].usb;
+      DecodeOp::FrameSpec yuyv;
+      yuyv.frames = df::PortSpec{
+          .payload = df::TensorSpec{.dtype = df::DType::UInt8,
+                                    .shape = df::Shape::of(
+                                        {std::int64_t{usb.height} * std::int64_t{usb.row_bytes}}),
+                                    .layout = df::Dense{}},
+          .memory = df::MemoryKind::Ev74,
+          .geometry = 1,
+          .media = true};
+      yuyv.width = usb.width;
+      yuyv.height = usb.height;
+      yuyv.pitch = usb.row_bytes;
+      decoders.emplace_back();
+      specs.push_back(std::move(yuyv));
+      continue;
+    }
     if (camera.codec == Codec::Jpeg && (d.chroma_format == 2U) != camera.yuv422) {
       // GStreamer's decoder refuses a Motion JPEG of another chroma than its out_format at the
       // build, with these facts (DECISIONS.md 94, 114).
@@ -783,10 +819,7 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
   auto run = std::make_unique<DataflowCameraRun>();
   std::vector<DataflowDecodedFrame> layouts;
   for (std::size_t k = 0; k < n; ++k) {
-    layouts.push_back(decoded_frame(specs[k]));
-    if (planned.chains[k].yuv422) {
-      layouts.back().format = DataflowDecodedFrame::Format::NV16;
-    }
+    layouts.push_back(decoded_frame(specs[k], planned.chains[k], sessions[k].usb_info));
   }
   // In front of a Model the layouts are as many as its operators keep kernels; an Output keeps
   // none.
@@ -796,7 +829,7 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
         where,
         {error_codes::kOptionOutOfRange, "the merge of " + std::to_string(n) + " cameras", fact});
   }
-  run->frame = decoded_frame(frames);
+  run->frame = layouts[lead];
   // Cameras of unlike frames in one merge: each frame forwarded as it is, described by its
   // camera's layout and, in front of a Model, run by its layout's kernels. Otherwise the cameras
   // of a merge give one frame: the lead camera's, which the route is planned for.
@@ -814,8 +847,8 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
                       "layout on this backend"});
     }
   }
-  if (first.yuv422) {
-    run->frame.format = DataflowDecodedFrame::Format::NV16;
+  if (first.yuyv) {
+    run->colorimetry = sessions[lead].usb_info.colorimetry;
   }
   // A pushed Input of the merge declares the frames it pushes: the cameras' size.
   if (planned.merge) {
@@ -855,8 +888,10 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
   run->caps_fps_num = run->chains[lead].caps_fps_num;
   run->caps_fps_den = run->chains[lead].caps_fps_den;
   run->binding.spec = frames.frames;
-  run->binding.semantic.image =
-      ImageSpec{first.yuv422 ? ImageSpec::PixelFormat::NV16 : ImageSpec::PixelFormat::NV12, ""};
+  run->binding.semantic.image = ImageSpec{first.yuyv     ? ImageSpec::PixelFormat::YUYV
+                                          : first.yuv422 ? ImageSpec::PixelFormat::NV16
+                                                         : ImageSpec::PixelFormat::NV12,
+                                          ""};
   if (!model_route.empty()) {
     // The Model's route, planned again for the one frame size and layout the camera has.
     InputOptions nv12;
@@ -1139,10 +1174,16 @@ std::string dataflow_camera_caps(const DataflowCameraRun& run, std::uint32_t cam
     num /= g;
     den /= g;
   }
+  const std::string size = ", width=(int)" + std::to_string(frame.width) + ", height=(int)" +
+                           std::to_string(frame.height) + ", framerate=(fraction)" +
+                           std::to_string(num) + "/" + std::to_string(den);
+  if (frame.format == DataflowDecodedFrame::Format::YUYV) {
+    // UsbCameraInput's capsfilter on GStreamer, its fields in its order.
+    return "video/x-raw, format=(string)YUY2, interlace-mode=(string)progressive" + size +
+           ", colorimetry=(string)" + run.colorimetry + ", chroma-site=(string)jpeg";
+  }
   return std::string("video/x-raw, format=(string)") + dataflow_frame_format_name(frame.format) +
-         ", width=(int)" + std::to_string(frame.width) + ", height=(int)" +
-         std::to_string(frame.height) + ", framerate=(fraction)" + std::to_string(num) + "/" +
-         std::to_string(den);
+         size;
 }
 
 const char* dataflow_encoded_media_type(EncodedSpec::Codec codec) noexcept {

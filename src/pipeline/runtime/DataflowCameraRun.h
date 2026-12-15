@@ -16,6 +16,7 @@
 // reorders) and the chain's; the model route is planned again for the decoder's frames
 // (DataflowDecodedFrame). The Run pulls from the one Fetch; nothing is pushed.
 
+#include "nodes/io/CameraInput.h"
 #include "pipeline/runtime/DataflowInputBinding.h"
 #include "pipeline/runtime/DataflowMediaSource.h"
 #include "pipeline/runtime/DataflowRoutePlan.h"
@@ -78,6 +79,9 @@ struct DataflowCameraRun {
   /// What a pulled message is: the model route's output (`binding.pulled`), or the decoder's frame.
   DataflowInputBinding binding;
   DataflowDecodedFrame frame; ///< the decoder's frame layout
+  /// A YUYV camera's colorimetry as the probe negotiated it (CameraInfo::colorimetry), which the
+  /// caps text of its pulled frames states as UsbCameraInput's does.
+  std::string colorimetry;
   /// The layout of every camera's frames (a late camera's: as it is planned), the one owner of
   /// them; `frame` is the first answered camera's.
   DataflowMergeLayouts layouts;
@@ -160,6 +164,8 @@ struct DataflowOpenedCamera {
   std::optional<pipeline_internal::df::media::RtspSession> rtsp;
   std::optional<pipeline_internal::df::media::CameraSource::Camera> mipi;
   std::optional<pipeline_internal::df::media::UvcSource::Options> usb;
+  /// A USB camera as the probe resolved it: a YUYV camera's colour and colorimetry.
+  CameraInfo usb_info;
   [[nodiscard]] bool opened() const noexcept {
     return rtsp || mipi || usb;
   }
@@ -227,7 +233,8 @@ const DataflowDecodedFrame& dataflow_camera_layout(const DataflowCameraRun& run,
 // The caps text of a pulled frame of camera `camera` (kMerged: the first answered camera's), as
 // GStreamer's Sample::caps_string states a decoded frame ("video/x-raw, format=(string)NV12,
 // width=(int)W, height=(int)H, framerate=(fraction)N/D"): its layout's format and size, its own
-// rate; or for a chain that ends encoded its access units' (DataflowCameraRun::caps).
+// rate; a YUYV camera's frame as UsbCameraInput's capsfilter states it (format YUY2, its
+// colorimetry); or for a chain that ends encoded its access units' (DataflowCameraRun::caps).
 std::string dataflow_camera_caps(const DataflowCameraRun& run,
                                  std::uint32_t camera = DataflowCameraRun::kMerged);
 // An encoded chain's codec as a pull states it (DataflowCameraConfig::codec): the media type (a

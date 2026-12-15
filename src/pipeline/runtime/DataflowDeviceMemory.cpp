@@ -693,6 +693,15 @@ void pulled_camera_frame(const DataflowDecodedFrame& frame, bool owned, const df
   const auto h = static_cast<std::int64_t>(frame.height);
   const auto w = static_cast<std::int64_t>(frame.width);
   const auto pitch = static_cast<std::int64_t>(frame.pitch);
+  if (frame.format == DataflowDecodedFrame::Format::YUYV) {
+    // A YUYV frame as GStreamer's pull gives it: packed HWC, two bytes a pixel, no planes.
+    out.layout = TensorLayout::HWC;
+    out.shape = {h, w, 2};
+    out.strides_bytes = {pitch, 2, 1};
+    out.semantic.image = ImageSpec{ImageSpec::PixelFormat::YUYV, ""};
+    out.planes.clear();
+    return;
+  }
   out.shape = {h, w};
   out.strides_bytes = {pitch, 1};
   out.semantic.image =

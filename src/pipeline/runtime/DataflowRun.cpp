@@ -1464,7 +1464,11 @@ private:
         out.owned = owned;
         out.media_type = "video/x-raw";
         out.payload_type = PayloadType::Image;
-        out.payload_tag = dataflow_frame_format_name(dataflow_camera_layout(camera, of).format);
+        // GStreamer's tag of a YUYV frame is its caps' format name.
+        const DataflowDecodedFrame::Format format = dataflow_camera_layout(camera, of).format;
+        out.payload_tag = format == DataflowDecodedFrame::Format::YUYV
+                              ? "YUY2"
+                              : dataflow_frame_format_name(format);
         out.format = out.payload_tag;
         out.caps_string = dataflow_camera_caps(camera, of);
         out.tensors = std::move(tensors);

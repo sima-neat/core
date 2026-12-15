@@ -128,7 +128,8 @@ DataflowCameraConfig::Tuning tuning_of(const std::string& value) {
 // - transport: MIPI gives Bus::Mipi; USB gives Bus::Usb, its JPEGs decoded (codec Jpeg).
 // - format: compared in any case; a MIPI camera takes "NV12" only, a USB camera "NV12" or "NV16"
 //   (yuv422), decoded in the chain (codec Jpeg); "MJPEG" gives the camera's JPEGs as units
-//   (local_units: to Outputs, or to a SimaDecode behind it); YUYV is refused.
+//   (local_units: to Outputs, or to a SimaDecode behind it); "YUYV" gives the camera's packed
+//   4:2:2 frames as they are (yuyv: no decoder).
 // - width, height: the size its frames must have, checked once the camera is open.
 // - framerate_num, framerate_den: asked of the camera; the caps text carries the fraction as
 //   asked and each frame's duration comes from it.
@@ -175,10 +176,8 @@ std::optional<DataflowCameraConfig> plan_local_camera(const std::shared_ptr<Node
       out.units_parameter_set_interval = 0;
     }
     if (format == "YUYV") {
-      return decline("YUYV frames are not carried yet on this backend (on the GStreamer backend "
-                     "nodes::UsbCameraInput captures them)");
-    }
-    if (!out.local_units) {
+      out.yuyv = true;
+    } else if (!out.local_units) {
       out.codec = Codec::Jpeg;
       out.yuv422 = format == "NV16";
     }
@@ -272,7 +271,8 @@ std::string dataflow_local_camera_format(const CameraInputOptions& opt) {
 
 std::string_view dataflow_camera_frames(const Node& decoder) {
   if (const auto* usb = simaai::neat::internal::camera::usb_camera_input_options(decoder)) {
-    return dataflow_local_camera_format(*usb) == "NV16" ? "NV16" : "NV12";
+    const std::string format = dataflow_local_camera_format(*usb);
+    return format == "NV16" ? "NV16" : format == "YUYV" ? "YUYV" : "NV12";
   }
   const auto* decode = dynamic_cast<const SimaDecode*>(&decoder);
   return decode != nullptr && decode->options().type == SimaDecodeType::MJPEG &&

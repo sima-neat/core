@@ -68,7 +68,8 @@ DataflowCameraNode dataflow_camera_node(const Node& node);
 std::string dataflow_camera_node_fact(const Node& node, std::string_view frames);
 
 // The frames a camera chain's decoder node gives: "NV16" for a Motion JPEG SimaDecode with
-// out_format = NV16 (a 4:2:2 camera), "NV12" otherwise.
+// out_format = NV16 (a 4:2:2 camera) or a USB CameraInput of format "NV16", "YUYV" for a USB
+// CameraInput of format "YUYV", "NV12" otherwise.
 std::string_view dataflow_camera_frames(const Node& decoder);
 
 // A local camera's format as this backend compares it: CameraInputOptions::format in upper case
@@ -102,6 +103,9 @@ struct DataflowCameraConfig {
   enum class Codec : unsigned char { H264, H265, Jpeg };
   Codec codec = Codec::H264;
   bool yuv422 = false;
+  /// A USB camera of format "YUYV": its frames as the camera captures them (packed 4:2:2, one
+  /// plane at the camera's row pitch), no decoder; its codec and yuv422 have no meaning.
+  bool yuyv = false;
   /// The chain ends encoded: its Outputs take the camera's units (no decoder). Set by
   /// plan_dataflow_camera when the chain has no decoder (the compiler's qualifier decides the
   /// shape).

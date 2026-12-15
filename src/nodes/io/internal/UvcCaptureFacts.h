@@ -15,11 +15,11 @@ struct CaptureFacts {
 };
 
 /// Checks that `device` (/dev/videoN) is a uvcvideo node by its sysfs driver link before opening
-/// it, then opens it, reads its bus with VIDIOC_QUERYCAP, sets the MJPEG mode `width` x `height`
-/// with VIDIOC_S_FMT and closes it. `id` names the camera in the texts.
+/// it, then opens it, reads its bus with VIDIOC_QUERYCAP, sets the MJPEG mode (`yuyv`: the YUYV
+/// mode) `width` x `height` with VIDIOC_S_FMT and closes it. `id` names the camera in the texts.
 /// @throws std::runtime_error "CameraInput: USB camera '<id>' ..." when the node is not uvcvideo's,
 ///         cannot be opened, is in use, or adjusts the mode.
 CaptureFacts capture_facts(const std::string& id, const std::string& device, std::uint32_t width,
-                           std::uint32_t height, const std::string& sysfs_root = "/sys");
+                           std::uint32_t height, bool yuyv, const std::string& sysfs_root = "/sys");
 
 } // namespace simaai::neat::internal::uvc

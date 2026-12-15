@@ -9,16 +9,17 @@
 //             installed (...)" (build.plugin_missing, the not-carried form); with it, the camera's
 //             own outcome naming its node. A USB camera is looked for and not found: the probe's
 //             "CameraInput: no USB camera with ID '<id>'". MIPI and USB to an Output, a capture
-//             buffer count, allow_cpu_fallback, a lower-case nv12, a Queue node behind the camera
-//             (it decides instead of the node's own queue), insert_queue = false, a lower-case USB
-//             format, two cameras in two components and in one merge, a USB and an IP camera in one
-//             merge (the local camera is opened before any IP camera is connected)
+//             buffer count, allow_cpu_fallback, a lower-case nv12, YUYV, a Queue node behind the
+//             camera (it decides instead of the node's own queue), insert_queue = false, a
+//             lower-case USB format, two cameras in two components and in one merge, a USB and an
+//             IP camera in one merge (the local camera is opened before any IP camera is connected)
 //   refused   a MIPI format other than NV12; a camera and a public Input (the source named by its
-//             kind); a USB camera's MJPEG and YUYV frames (steps C5, C6); a
-//             SimaDecode behind a USB camera; UsbCameraInput, GStreamer's node, by name; a MIPI
-//             camera merged with a USB or an IP camera (step C4); a local camera's own queue with
-//             leaky_queue = false in front of a merge (a Block link: the queue mapping), while
-//             leaky_queue = true and insert_queue = false are carried there (KeepLatest)
+//             kind); a USB camera's JPEGs into a Model (step C5); a SimaDecode behind a USB
+//             camera of format NV12 or YUYV; a YUYV and an NV12 camera merged into an Output;
+//             UsbCameraInput, GStreamer's node, by name; a MIPI camera merged with a USB or an IP
+//             camera (step C4); a local camera's own queue with leaky_queue = false in front of a
+//             merge (a Block link: the queue mapping), while leaky_queue = true and insert_queue =
+//             false are carried there (KeepLatest)
 #include "nodes/common/JpegParse.h"
 #include "nodes/common/Output.h"
 #include "nodes/common/Queue.h"
@@ -290,6 +291,8 @@ void carried_rows() {
   opens_usb("USB: NV12 to an Output", to_output(nodes::CameraInput(usb())), kId);
   opens_usb("USB: NV16 to an Output", to_output(nodes::CameraInput(usb("NV16"))), kId);
   opens_usb("USB: nv12 in lower case", to_output(nodes::CameraInput(usb("nv12"))), kId);
+  opens_usb("USB: YUYV to an Output", to_output(nodes::CameraInput(usb("YUYV"))), kId);
+  opens_usb("USB: yuyv in lower case", to_output(nodes::CameraInput(usb("yuyv"))), kId);
   {
     CameraInputOptions opt = usb();
     opt.leaky_queue = false; // a Block link of depth 4 to its own Output
@@ -454,10 +457,26 @@ void refused_rows() {
             "option SimaDecodeOptions::dec_fps = 29 is not the camera's rate: it captures "
             "30000/1001 frames per second (CameraInput framerate_num, framerate_den)");
   }
-  refused("USB: YUYV", to_output(nodes::CameraInput(usb("YUYV"))), error_codes::kOptionOutOfRange,
-          node(usb()),
-          "YUYV frames are not carried yet on this backend (on the GStreamer backend "
-          "nodes::UsbCameraInput captures them)");
+  {
+    // A "YUYV" camera's frames are uncompressed: no decoder takes them.
+    SimaDecodeOptions decode;
+    decode.type = SimaDecodeType::MJPEG;
+    Graph g;
+    g.add(nodes::CameraInput(usb("YUYV")));
+    g.add(nodes::SimaDecode(decode));
+    g.add(nodes::Output());
+    fails("USB: YUYV into a SimaDecode", std::move(g), error_codes::kPipelineShape,
+          {" is not carried by the Dataflow backend: the camera's frames are uncompressed (format "
+           "\"YUYV\"): remove this decoder, or set format to \"MJPEG\" to decode the camera's "
+           "JPEGs with it" +
+           kHint});
+  }
+  fails("USB: a YUYV and an NV12 camera in one merge into an Output",
+        merged({usb("NV12", "usb-a"), usb("YUYV", "usb-b")}), error_codes::kPipelineShape,
+        {"Graph::build: the merge of 2 cameras is not carried by the Dataflow backend: node "
+         "CameraInput 'usb-b' gives YUYV frames and node CameraInput 'usb-a' NV12, and the "
+         "cameras of one merge give frames of one format on this backend" +
+         kHint});
   {
     SimaDecodeOptions decode;
     decode.type = SimaDecodeType::MJPEG;

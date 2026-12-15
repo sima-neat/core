@@ -731,6 +731,14 @@ Qualification qualify(const DataflowGraphView& view) {
           continue;
         }
         if (local && local->transport == CameraTransport::USB &&
+            role_of(next) == DataflowCameraNode::Decoder &&
+            dataflow_local_camera_format(*local) == "YUYV") {
+          decline("node " + text(next),
+                  "the camera's frames are uncompressed (format \"YUYV\"): remove this decoder, "
+                  "or set format to \"MJPEG\" to decode the camera's JPEGs with it");
+          return q;
+        }
+        if (local && local->transport == CameraTransport::USB &&
             role_of(next) == DataflowCameraNode::Decoder) {
           decline("node " + text(next),
                   "the camera's JPEGs are decoded inside CameraInput on this backend with format "
@@ -1291,7 +1299,20 @@ void plan_cameras(const DataflowGraphView& view, const Qualification& q, Dataflo
       }
       // Cameras of unlike frames (format, size, a MIPI camera's ISP layout beside a decoder's)
       // merge as they are: each frame is described, and in front of a Model run, by its own
-      // camera's layout (plan_camera_component).
+      // camera's layout (plan_camera_component). A merge into an Output gives YUYV frames of
+      // every camera or of none.
+      const auto format = [](const DataflowCameraConfig& c) {
+        return c.yuyv ? "YUYV" : c.yuv422 ? "NV16" : "NV12";
+      };
+      for (const DataflowCameraConfig& camera : planned.chains) {
+        if (merge.stages.empty() && camera.yuyv != first.yuyv) {
+          *why = {nullptr, "the merge of " + std::to_string(planned.chains.size()) + " cameras",
+                  "node " + camera.decoder_text + " gives " + format(camera) + " frames and node " +
+                      first.decoder_text + " " + format(first) +
+                      ", and the cameras of one merge give frames of one format on this backend"};
+          return;
+        }
+      }
       for (const std::size_t vertex : merge.outputs) {
         (merge.stages.empty() ? merged.frame_outputs : merged.route_outputs)
             .push_back(output_index(vertex));
@@ -1303,13 +1324,15 @@ void plan_cameras(const DataflowGraphView& view, const Qualification& q, Dataflo
       // spec, which is host-addressable device memory: the push itself is a host input's.
       for (std::size_t k = 0; k < merge.pushed.size(); ++k) {
         DataflowInputConfig& input = config.inputs[merge.pushed[k]];
-        if (first.yuv422) {
-          // The merge's frames are its cameras' NV16 frames (4:2:2 Motion JPEG cameras), and a
-          // pushed Input's frame is copied into an NV12 layout
+        if (first.yuv422 || first.yuyv) {
+          // The merge's frames are its cameras' NV16 frames (4:2:2 Motion JPEG cameras) or YUYV
+          // frames, and a pushed Input's frame is copied into an NV12 layout
           // (DataflowInputPort::copy_into_frame).
           *why = {nullptr, "Input " + dataflow_names_text(input.names),
-                  "it joins a merge of cameras that give NV16 frames (out_format = NV16), and a "
-                  "pushed Input of a merge on this backend takes NV12 frames"};
+                  std::string("it joins a merge of cameras that give ") +
+                      (first.yuyv ? "YUYV frames (format \"YUYV\")"
+                                  : "NV16 frames (out_format = NV16)") +
+                      ", and a pushed Input of a merge on this backend takes NV12 frames"};
           return;
         }
         std::string fact;

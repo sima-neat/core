@@ -27,7 +27,9 @@ int xioctl(int fd, unsigned long request, void* arg) {
 } // namespace
 
 CaptureFacts capture_facts(const std::string& id, const std::string& device, std::uint32_t width,
-                           std::uint32_t height, const std::string& sysfs_root) {
+                           std::uint32_t height, bool yuyv, const std::string& sysfs_root) {
+  const std::uint32_t pixelformat = yuyv ? V4L2_PIX_FMT_YUYV : V4L2_PIX_FMT_MJPEG;
+  const std::string mode = yuyv ? "YUYV" : "MJPEG";
   const auto fail = [&](const std::string& what) {
     return std::runtime_error("CameraInput: USB camera '" + id + "' (" + device + ") " + what);
   };
@@ -49,18 +51,18 @@ CaptureFacts capture_facts(const std::string& id, const std::string& device, std
   fmt.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
   fmt.fmt.pix.width = width;
   fmt.fmt.pix.height = height;
-  fmt.fmt.pix.pixelformat = V4L2_PIX_FMT_MJPEG;
+  fmt.fmt.pix.pixelformat = pixelformat;
   fmt.fmt.pix.field = V4L2_FIELD_ANY;
   std::string error;
   if (xioctl(fd, VIDIOC_QUERYCAP, &cap) != 0) {
     error = std::string("refused VIDIOC_QUERYCAP: ") + std::strerror(errno);
   } else if (xioctl(fd, VIDIOC_S_FMT, &fmt) != 0) {
     error = errno == EBUSY ? std::string("is in use by another process")
-                           : std::string("rejected MJPEG format: ") + std::strerror(errno);
+                           : "rejected " + mode + " format: " + std::strerror(errno);
   } else if (fmt.fmt.pix.width != width || fmt.fmt.pix.height != height ||
-             fmt.fmt.pix.pixelformat != V4L2_PIX_FMT_MJPEG || fmt.fmt.pix.sizeimage == 0U) {
-    error = "adjusted MJPEG " + std::to_string(width) + "x" + std::to_string(height) + " to " +
-            std::to_string(fmt.fmt.pix.width) + "x" + std::to_string(fmt.fmt.pix.height);
+             fmt.fmt.pix.pixelformat != pixelformat || fmt.fmt.pix.sizeimage == 0U) {
+    error = "adjusted " + mode + " " + std::to_string(width) + "x" + std::to_string(height) +
+            " to " + std::to_string(fmt.fmt.pix.width) + "x" + std::to_string(fmt.fmt.pix.height);
   }
   ::close(fd);
   if (!error.empty()) {

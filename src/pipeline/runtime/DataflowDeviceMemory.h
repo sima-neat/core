@@ -158,7 +158,8 @@ void pulled_tensors(const DataflowInputBinding& binding,
 // A camera decoder's NV12 frame (`frame`, DataflowRoutePlan.h's layout), pulled as GStreamer's
 // Run hands a decoded frame (media experiment E0): one UInt8 tensor [height, width], its Y plane
 // and its interleaved UV plane at the decoder's pitch and offsets, over the slot's device memory
-// (pulled_storage), or over a CPU copy of the slot with `owned` (OutputMemory::Owned).
+// (pulled_storage), or over a CPU copy of the slot with `owned` (OutputMemory::Owned). A YUYV
+// frame: one UInt8 HWC tensor [height, width, 2] at the camera's pitch, no planes.
 void pulled_camera_frame(const DataflowDecodedFrame& frame, bool owned, const df::Message& message,
                          Tensor& out);
 // A camera's encoded unit (a chain that ends encoded), pulled as GStreamer's Run hands an encoded
