@@ -1351,9 +1351,7 @@ static GstPadProbeReturn debug_buffer_probe_cb(GstPad* pad, GstPadProbeInfo* inf
     std::cerr << " caps=" << caps_str;
   }
   std::cerr << "\n";
-  if (pipeline_internal::env_bool("SIMA_INPUTSTREAM_META_DEBUG", false)) {
-    dump_sima_meta_full(buf, label.c_str());
-  }
+  dump_sima_meta_full(buf, label.c_str());
   if (env_bool("SIMA_GST_BUFFER_MEMFLAGS_DEBUG", false)) {
     log_buffer_memory_flags(*ctx, buf);
   }

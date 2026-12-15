@@ -4,6 +4,7 @@
 #endif
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cstddef>
 #include <cstdlib>
@@ -399,14 +400,25 @@ inline bool sample_timing_debug_enabled() {
   return enabled;
 }
 
-inline bool inputstream_meta_debug_enabled() {
-  static const bool enabled = env_bool("SIMA_INPUTSTREAM_META_DEBUG", false);
-  return enabled;
-}
-
 inline bool preproc_meta_trace_enabled() {
   static const bool enabled = env_bool("SIMA_PREPROC_META_TRACE", false);
   return enabled;
+}
+
+// Read several times per frame and follows GraphOptions::verbose, so the verbosity lease
+// refreshes it whenever it rewrites the verbose environment.
+inline std::atomic<bool>& inputstream_meta_debug_flag() {
+  static std::atomic<bool> enabled{env_bool("SIMA_INPUTSTREAM_META_DEBUG", false)};
+  return enabled;
+}
+
+inline bool inputstream_meta_debug_enabled() {
+  return inputstream_meta_debug_flag().load(std::memory_order_relaxed);
+}
+
+inline void refresh_inputstream_meta_debug() {
+  inputstream_meta_debug_flag().store(env_bool("SIMA_INPUTSTREAM_META_DEBUG", false),
+                                      std::memory_order_relaxed);
 }
 
 inline bool multi_io_bundled_appsrc_enabled() {

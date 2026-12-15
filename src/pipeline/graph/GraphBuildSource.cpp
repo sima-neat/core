@@ -344,9 +344,9 @@ std::string source_meta_upper_copy(std::string value) {
 }
 
 bool source_meta_debug_enabled() {
-  static const bool enabled =
-      env_bool("SIMA_SOURCE_META_DEBUG", false) || env_bool("SIMA_INPUTSTREAM_META_DEBUG", false);
-  return enabled;
+  // No verbose topic controls SIMA_SOURCE_META_DEBUG; the inputstream flag follows the Graph.
+  static const bool source_only = env_bool("SIMA_SOURCE_META_DEBUG", false);
+  return source_only || pipeline_internal::inputstream_meta_debug_enabled();
 }
 
 int source_meta_channels_from_format(const std::string& format, int fallback = -1) {

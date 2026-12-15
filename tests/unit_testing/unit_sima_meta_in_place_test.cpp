@@ -4,6 +4,8 @@
 #include "pipeline/graph/internal/GraphBuildInternal.h"
 #include "pipeline/graph/internal/GraphTestHooks.h"
 #include "pipeline/internal/InputStreamUtil.h"
+#include "pipeline/internal/EnvUtil.h"
+#include "pipeline/internal/UxLogging.h"
 #include "support/CompactFrameFixture.h"
 #include "support/SimaMetaFixture.h"
 #include "test_main.h"
@@ -14,6 +16,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -493,6 +496,83 @@ void fused_timing_probe_keeps_observer() {
   require(logs.count() == 0, "fused timing probe emitted a GLib warning or critical");
 }
 
+// Clears every variable that can switch the metadata dump and restores them on exit.
+class MetaDebugEnvCleared {
+public:
+  MetaDebugEnvCleared() {
+    for (const char* key : kKeys) {
+      const char* value = g_getenv(key);
+      saved_.emplace_back(key, value ? std::optional<std::string>(value) : std::nullopt);
+      g_unsetenv(key);
+    }
+  }
+  ~MetaDebugEnvCleared() {
+    for (const auto& [key, value] : saved_) {
+      if (value)
+        g_setenv(key, value->c_str(), TRUE);
+      else
+        g_unsetenv(key);
+    }
+  }
+  MetaDebugEnvCleared(const MetaDebugEnvCleared&) = delete;
+  MetaDebugEnvCleared& operator=(const MetaDebugEnvCleared&) = delete;
+
+private:
+  static constexpr std::array<const char*, 6> kKeys{
+      "SIMA_INPUTSTREAM_META_DEBUG", "SIMA_SOURCE_META_DEBUG",
+      "SIMA_DEBUG_PROFILE",          "SIMA_DEBUG_LEVEL",
+      "SIMA_NEAT_VERBOSE_LEVEL",     "SIMA_NEAT_VERBOSE_TOPICS"};
+  std::vector<std::pair<const char*, std::optional<std::string>>> saved_;
+};
+
+// GraphOptions::verbose.inputstream switches the metadata dump per graph: every lease change is
+// seen at once by the per-frame helper and by a fresh source probe.
+void meta_debug_follows_verbose_leases() {
+  using namespace simaai::neat::graph_build_internal;
+  using pipeline_internal::ux::acquire_runtime_verbosity;
+  const MetaDebugEnvCleared env;
+  VerboseOptions verbose = VerboseOptions::production();
+  verbose.inputstream = true;
+  const VerboseOptions quiet = VerboseOptions::quiet();
+
+  const auto source_probe_logs = [] {
+    SourceSimaMetaProbeCtx ctx;
+    ctx.buffer_name = "synthetic-source";
+    ProbeBuffer slot(sima_meta_buffer(20).release());
+    require(source_sima_meta_probe_cb(nullptr, &slot.info, &ctx) == GST_PAD_PROBE_OK,
+            "source probe failed");
+    return ctx.logged.load();
+  };
+  const auto expect = [&](bool on, const std::string& when) {
+    require(pipeline_internal::inputstream_meta_debug_enabled() == on,
+            std::string("metadata dump helper is ") + (on ? "off" : "on") + " " + when);
+    require(source_probe_logs() == on,
+            std::string("fresh source probe dump is ") + (on ? "off" : "on") + " " + when);
+  };
+
+  {
+    // Releasing a lease refreshes the flag from the cleared environment.
+    const auto lease = acquire_runtime_verbosity(quiet);
+    expect(false, "under one quiet lease");
+  }
+  {
+    const auto lease = acquire_runtime_verbosity(verbose);
+    expect(true, "under one verbose lease");
+  }
+  expect(false, "after the only verbose lease was released");
+
+  auto quiet_lease = acquire_runtime_verbosity(quiet);
+  auto verbose_lease = acquire_runtime_verbosity(verbose);
+  expect(true, "with a quiet and a verbose lease");
+  verbose_lease.reset();
+  expect(false, "after the verbose lease left the quiet one");
+  verbose_lease = acquire_runtime_verbosity(verbose);
+  quiet_lease.reset();
+  expect(true, "after the quiet lease left the verbose one");
+  verbose_lease.reset();
+  expect(false, "after the last lease was released");
+}
+
 } // namespace
 
 RUN_TEST("unit_sima_meta_in_place_test", ([] {
@@ -511,4 +591,5 @@ RUN_TEST("unit_sima_meta_in_place_test", ([] {
            source_probe_keeps_structure();
            shared_source_probe_keeps_observer();
            fused_timing_probe_keeps_observer();
+           meta_debug_follows_verbose_leases();
          }));
