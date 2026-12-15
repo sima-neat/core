@@ -167,6 +167,19 @@ For a measured window, use `Run::start_measurement()` and pass the returned `Mea
 `min_ms`/`max_ms` are marked unavailable because cumulative min/max counters cannot be subtracted
 exactly without window-local counters.
 
+With `MeasureOptions.include_edge_latency`, a queue residence row measures time from insertion to
+dequeue on one physical queue, when both occur in the measured window. These samples count queue
+operations, not unique frames. The count, total, average, minimum, and maximum cover the whole
+window. Percentiles are exact for up to 4,096 samples per queue; above that, the report warns that
+percentiles are unavailable and marks the row unreliable. Pad transport rows have only a count,
+total, and average. Boundary flow rows have only a count.
+
+For graph-backed runs, `input.push_count` counts accepted messages. `input.avg_push_us` covers
+admission, including waits for capacity, not graph execution or the underlying stream's push cost.
+`outputs_ready` counts publications to terminal queues, while `outputs_pulled` counts successful
+pulls. The first successful pull seeds frame-gap timing; each subsequent successful pull adds one
+gap, even when the report cannot correlate that output with an input.
+
 Power note: the current DVT board can validate option plumbing and JSON shape, but its wattage
 readings are not treated as numerically reliable. SOM hardware is the intended platform for
 power-number validation.

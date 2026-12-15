@@ -8,14 +8,27 @@
 
 namespace simaai::neat {
 
-RunStats runtime::RunCore::stats() const {
+RunStats runtime::RunCore::counter_stats() const {
   RunStats out;
   out.inputs_enqueued = inputs_enqueued.load();
   out.inputs_dropped = inputs_dropped.load();
   out.inputs_pushed = inputs_pushed.load();
-  out.outputs_ready = outputs_ready.load();
+  if (graph_execution_) {
+    for (const auto& [node, sink] : graph_execution().sinks) {
+      if (sink) {
+        out.outputs_ready += sink->push_count();
+      }
+    }
+  } else {
+    out.outputs_ready = outputs_ready.load();
+  }
   out.outputs_pulled = outputs_pulled.load();
   out.outputs_dropped = outputs_dropped.load();
+  return out;
+}
+
+RunStats runtime::RunCore::stats() const {
+  RunStats out = counter_stats();
   {
     std::lock_guard<std::mutex> lock(latency_mu);
     if (latency_count > 0) {

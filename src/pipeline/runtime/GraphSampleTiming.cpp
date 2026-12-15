@@ -50,12 +50,7 @@ GraphSampleTimingEvent make_timing_event(std::string_view endpoint,
 void RunCore::record_graph_sample_entry(std::string_view endpoint, const Sample& sample,
                                         std::chrono::steady_clock::time_point at) {
   const auto key = make_graph_sample_identity_key(sample);
-  if (!key.has_value()) {
-    graph_sample_timing_unkeyed.fetch_add(1, std::memory_order_relaxed);
-    return;
-  }
-
-  {
+  if (key) {
     std::lock_guard<std::mutex> lock(graph_sample_timing_mu);
     const std::uint64_t gen = ++graph_sample_timing_generation;
     auto [it, inserted] = graph_sample_timing_by_key.emplace(
@@ -77,41 +72,56 @@ void RunCore::record_graph_sample_entry(std::string_view endpoint, const Sample&
   }
 
   std::lock_guard<std::mutex> lock(latency_mu);
+  inputs_pushed.fetch_add(1, std::memory_order_relaxed);
+  if (!key) {
+    graph_sample_timing_unkeyed.fetch_add(1, std::memory_order_relaxed);
+  }
   if (measurement_active) {
-    measurement_graph_entries.push_back(
-        make_timing_event(endpoint, *key, at, measurement_started_at));
+    const auto admitted = std::chrono::steady_clock::now();
+    measurement_graph_admission_ns += static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(admitted - at).count());
+    if (key) {
+      measurement_graph_entries.push_back(
+          make_timing_event(endpoint, *key, at, measurement_started_at));
+    }
   }
 }
 
-void RunCore::record_graph_sample_output(std::string_view endpoint, const Sample& sample,
-                                         std::chrono::steady_clock::time_point at) {
-  std::optional<GraphSampleTimingState> state;
+void RunCore::record_graph_sample_output(std::string_view endpoint, const Sample& sample) {
+  std::optional<std::chrono::steady_clock::time_point> entry_at;
   const auto key = make_graph_sample_identity_key(sample);
-  if (!key.has_value()) {
-    graph_sample_timing_misses.fetch_add(1, std::memory_order_relaxed);
-    return;
-  }
-
-  {
+  if (key) {
     std::lock_guard<std::mutex> lock(graph_sample_timing_mu);
     auto it = graph_sample_timing_by_key.find(*key);
     if (it != graph_sample_timing_by_key.end()) {
-      if (it->second.ambiguous) {
-        graph_sample_timing_by_key.erase(it);
-        graph_sample_timing_misses.fetch_add(1, std::memory_order_relaxed);
-        return;
+      if (!it->second.ambiguous) {
+        entry_at = it->second.graph_entry_at;
       }
-      state = it->second;
       graph_sample_timing_by_key.erase(it);
     }
   }
-  if (!state.has_value()) {
+  std::lock_guard<std::mutex> lock(latency_mu);
+  const auto at = std::chrono::steady_clock::now();
+  outputs_pulled.fetch_add(1, std::memory_order_relaxed);
+  if (!pull_timing_init) {
+    first_pull_at = at;
+    pull_timing_init = true;
+  }
+  last_pull_at = at;
+  if (measurement_active) {
+    if (measurement_output_timing_init) {
+      measurement_frame_gaps_ms.push_back(
+          std::chrono::duration<double, std::milli>(at - measurement_last_output_at).count());
+    }
+    measurement_last_output_at = at;
+    measurement_output_timing_init = true;
+  }
+  if (!entry_at) {
     graph_sample_timing_misses.fetch_add(1, std::memory_order_relaxed);
     return;
   }
 
-  const double ms = std::chrono::duration<double, std::milli>(at - state->graph_entry_at).count();
-  std::lock_guard<std::mutex> lock(latency_mu);
+  const double ms = std::chrono::duration<double, std::milli>(at - *entry_at).count();
   ++latency_count;
   if (!latency_init) {
     latency_mean_ms = latency_min_ms = latency_max_ms = ms;

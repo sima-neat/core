@@ -35,6 +35,8 @@ class NeatError;
 
 namespace simaai::neat::runtime {
 
+struct MeasurementObservers;
+
 struct ExecutionGraphPlan;
 struct PipelineSegmentPlan;
 
@@ -197,6 +199,7 @@ struct RunCore : std::enable_shared_from_this<RunCore> {
   std::optional<Sample> pull_optional(int timeout_ms = -1);
   bool attach_public_output_loan(Sample& sample, std::string* err = nullptr);
 
+  RunStats counter_stats() const;
   RunStats stats() const;
   InputStreamStats input_stats() const;
   RunDiagSnapshot diag_snapshot() const;
@@ -249,8 +252,7 @@ struct RunCore : std::enable_shared_from_this<RunCore> {
                   bool has_port, const Sample& sample, const EdgeRouterOptions& options);
   void record_graph_sample_entry(std::string_view endpoint, const Sample& sample,
                                  std::chrono::steady_clock::time_point at);
-  void record_graph_sample_output(std::string_view endpoint, const Sample& sample,
-                                  std::chrono::steady_clock::time_point at);
+  void record_graph_sample_output(std::string_view endpoint, const Sample& sample);
   void graph_sanitize_pipeline_input(std::size_t index, Sample& sample);
   void graph_restore_stream_id_if_needed(std::size_t index, Sample& sample);
   std::optional<RuntimeSinkQueueMsg> graph_pull_msg(simaai::neat::graph::NodeId node_id,
@@ -307,6 +309,11 @@ struct RunCore : std::enable_shared_from_this<RunCore> {
   bool pull_timing_init = false;
   bool measurement_active = false;
   bool measurement_output_timing_init = false;
+  // Optional observers are controlled only by measurement start/stop/abandon.
+  std::mutex measurement_control_mu;
+  std::weak_ptr<MeasurementObservers> measurement_observers;
+  std::uint64_t measurement_epoch = 0;
+  std::uint64_t measurement_graph_admission_ns = 0;
   std::chrono::steady_clock::time_point measurement_started_at{};
   std::vector<double> measurement_latencies_ms;
   std::vector<double> measurement_frame_gaps_ms;

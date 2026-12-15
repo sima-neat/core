@@ -14,15 +14,27 @@
 #include "pipeline/Graph.h"
 #include "pipeline/NeatError.h"
 #include "pipeline/Run.h"
+#include "pipeline/RunExport.h"
+#include "pipeline/runtime/EdgeMetrics.h"
+#include "pipeline/runtime/LttngMetricsCollector.h"
+#include "pipeline/runtime/RunInternal.h"
 #include "test_main.h"
+#include "model_archive_test_utils.h"
 #include "perf/process_cpu_metrics.h"
 #include "test_utils.h"
+
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <functional>
+#include <future>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <sstream>
@@ -948,6 +960,535 @@ void internal_graph_run_measurement_collects_e2e_latency_and_throughput() {
           "GraphRun default measurement must keep plugin latency off");
 }
 
+simaai::neat::Run make_measured_named_graph() {
+  using namespace simaai::neat;
+  Graph graph;
+  graph.add(nodes::Input("in"));
+  graph.add(nodes::Output("out", OutputOptions::EveryFrame(32)));
+  RunOptions options;
+  options.output_memory = OutputMemory::Owned;
+  return graph.build(TensorList{make_rgb_input(0)}, options);
+}
+
+void wait_for_measured_sink(const simaai::neat::Run& run) {
+  using namespace simaai::neat;
+  const auto& sinks = run_internal::core(run)->graph_execution().sinks;
+  require(sinks.size() == 1U, "fixture must have one terminal sink");
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kTimeoutMs);
+  while (sinks.begin()->second->size() == 0U) {
+    require(std::chrono::steady_clock::now() < deadline, "fixture did not publish to its sink");
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+}
+
+constexpr int kWindowFrames = 20;
+
+void run_measured_named_window(simaai::neat::Run& run, bool dwell) {
+  using namespace simaai::neat;
+  for (int frame = 0; frame < kWindowFrames; ++frame) {
+    require(run.push("in", TensorList{make_rgb_input(frame)}), "measured named push failed");
+    if (dwell) {
+      wait_for_measured_sink(run);
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    const auto out = frame % 2 == 0 ? run.pull(kTimeoutMs) : run.pull("out", kTimeoutMs);
+    require_measured_output(out, "named graph measured pull");
+  }
+}
+
+void graph_edge_latency_window() {
+  using namespace simaai::neat;
+  auto run = make_measured_named_graph();
+  auto options = make_fast_measure_options();
+  options.include_edge_latency = true;
+  for (int pass = 0; pass < 2; ++pass) {
+    auto scope = run.start_measurement(options);
+    run_measured_named_window(run, true);
+    const auto report = scope.stop();
+    const auto exported = nlohmann::json::parse(run_to_json(run, report));
+    const auto& exported_edges = exported.at("run").at("edge_metrics");
+    for (const auto* kind : {"graph_sink_queue", "pipeline_input_queue"}) {
+      const auto row = std::find_if(report.edge_latency.begin(), report.edge_latency.end(),
+                                    [kind](const auto& e) { return e.attribution_source == kind; });
+      require(row != report.edge_latency.end(), std::string("missing residence row: ") + kind);
+      const auto counts = std::string(kind) + ": count=" + std::to_string(row->samples) +
+                          ", p50_ms=" + std::to_string(row->p50_ms);
+      require(row->samples == kWindowFrames && row->reliable && std::isfinite(row->max_ms) &&
+                  row->min_ms <= row->p50_ms && row->p50_ms <= row->p95_ms &&
+                  row->p95_ms <= row->max_ms && row->min_ms <= row->avg_ms &&
+                  row->avg_ms <= row->max_ms && row->avg_ms > 0.0,
+              "incorrect measured-window queue distribution, " + counts);
+      require_near(row->total_ms, row->avg_ms * kWindowFrames, counts);
+      if (row->attribution_source == "graph_sink_queue") {
+        require(row->p50_ms >= 1.0, "sink percentiles omit controlled queue dwell, " + counts);
+      }
+      const auto metric =
+          std::find_if(exported_edges.begin(), exported_edges.end(),
+                       [kind](const auto& e) { return e["attribution_source"] == kind; });
+      require(metric != exported_edges.end(),
+              std::string("run export lost the queue row: ") + kind);
+      const auto& latency = metric->at("latency_ms");
+      require(latency.at("min_max_available") == true &&
+                  latency.at("percentiles_available") == true &&
+                  latency.at("max_semantics") == "measured_window_sample_max",
+              "run export must mark an exact queue window available");
+    }
+  }
+  run.close();
+}
+
+void graph_measurement_boundaries() {
+  auto run = make_measured_named_graph();
+  for (const bool edges : {false, true}) {
+    auto options = make_fast_measure_options();
+    options.include_edge_latency = edges;
+    auto scope = run.start_measurement(options);
+    run_measured_named_window(run, false);
+    const auto report = scope.stop();
+    require(report.outputs == kWindowFrames && report.counters.inputs_pushed == kWindowFrames &&
+                report.counters.outputs_pulled == kWindowFrames &&
+                report.end_to_end.count == kWindowFrames,
+            "fixture must push, pull and correlate all frames");
+    require(report.counters.outputs_ready == kWindowFrames &&
+                report.input.push_count == kWindowFrames && report.input.avg_push_us > 0.0 &&
+                report.frame_gap.count == kWindowFrames - 1 && report.frame_gap.avg_ms > 0.0 &&
+                report.frame_gap.p50_ms <= report.frame_gap.p95_ms &&
+                report.frame_gap.p95_ms <= report.frame_gap.max_ms,
+            "wrong graph boundary stats: ready=" + std::to_string(report.counters.outputs_ready) +
+                ", push_count=" + std::to_string(report.input.push_count) +
+                ", frame_gaps=" + std::to_string(report.frame_gap.count));
+    if (!edges) {
+      require(report.edge_latency.empty(), "default graph measurement must not collect edge rows");
+    }
+  }
+  run.close();
+}
+
+void edge_latency_window_math() {
+  using namespace simaai::neat;
+  using graph::runtime::QueueResidenceWindow;
+  using pipeline_internal::summarize_queue_residence;
+  MeasureReport report;
+  QueueResidenceWindow first;
+  first.observe(99000000);
+  MeasureEdgeLatency prior;
+  summarize_queue_residence(first, prior, report.warnings);
+  require(prior.samples == 1 && prior.p50_ms == 99.0 && prior.p95_ms == 99.0,
+          "singleton must report its observed sample at every percentile");
+  QueueResidenceWindow second;
+  MeasureEdgeLatency exact;
+  exact.edge_id = "queue exact";
+  summarize_queue_residence(second, exact, report.warnings);
+  require(exact.samples == 0, "empty queue measurement must not invent samples");
+  for (const auto ns : {3000000, 1000000, 4000000, 2000000}) {
+    second.observe(ns);
+  }
+  summarize_queue_residence(second, exact, report.warnings);
+  require(exact.samples == 4 && exact.reliable && exact.total_ms == 10.0 && exact.avg_ms == 2.5 &&
+              exact.min_ms == 1.0 && exact.p50_ms == 2.5 && exact.max_ms == 4.0,
+          "exact queue summary must use measured samples, not lifetime high water");
+  require_near(exact.p95_ms, 3.85, "queue p95 interpolation");
+  report.edge_latency.push_back(exact);
+
+  QueueResidenceWindow capped;
+  for (std::size_t i = 0; i < QueueResidenceWindow::kSampleCapacity; ++i) {
+    capped.observe(0);
+  }
+  MeasureEdgeLatency limit;
+  limit.edge_id = "queue over cap";
+  summarize_queue_residence(capped, limit, report.warnings);
+  require(limit.reliable && limit.p50_ms == 0.0 && limit.max_ms == 0.0 && report.warnings.empty(),
+          "zero duration is a valid observation at the exact sample capacity");
+  capped.observe(5000000);
+  summarize_queue_residence(capped, limit, report.warnings);
+  require(!limit.reliable && limit.samples == QueueResidenceWindow::kSampleCapacity + 1 &&
+              capped.samples_ns.size() == QueueResidenceWindow::kSampleCapacity &&
+              limit.min_ms == 0.0 && limit.max_ms == 5.0 && limit.total_ms == 5.0,
+          "overflow must still retain whole-window count, total and extrema");
+  require_near(limit.avg_ms, 5.0 / static_cast<double>(limit.samples), "overflow mean");
+  require(report.warnings.size() == 1, "overflow requires exactly one warning per report row");
+  require_contains(
+      report.warnings.front(),
+      "Edge latency percentiles unavailable for queue over cap: sample capacity exceeded.",
+      "overflow warning must identify the affected row");
+  report.edge_latency.push_back(limit);
+
+  RunDiagSnapshot before;
+  before.element_pad_timings.push_back({.element_name = "pad",
+                                        .pad_name = "sink",
+                                        .is_sink = true,
+                                        .queue_wait_samples = 1,
+                                        .queue_wait_total_us = 99000,
+                                        .queue_wait_max_us = 99000});
+  auto after = before;
+  after.element_pad_timings.front().queue_wait_samples = 5;
+  after.element_pad_timings.front().queue_wait_total_us = 109000;
+  after.boundaries.push_back({.boundary_name = "boundary count",
+                              .in_buffers = 6,
+                              .out_buffers = 5,
+                              .last_in_wall_us = 100,
+                              .last_out_wall_us = 200});
+  const auto aggregates = pipeline_internal::build_edge_latency_from_diag_delta(before, after);
+  require(aggregates.size() == 2, "pad and boundary delta must each emit one row");
+  const auto& pad = aggregates[0];
+  const auto& boundary = aggregates[1];
+  require(!pad.reliable && pad.samples == 4 && pad.total_ms == 10.0 && pad.avg_ms == 2.5 &&
+              pad.max_ms == 0.0 && !boundary.reliable && boundary.samples == 6 &&
+              boundary.total_ms == 0.0 && boundary.avg_ms == 0.0,
+          "pad aggregate and boundary count must not present unrelated timing values");
+  report.edge_latency.insert(report.edge_latency.end(), aggregates.begin(), aggregates.end());
+  const auto exported = nlohmann::json::parse(report.to_json()).at("edge_metrics");
+  require(exported[0]["latency_ms"]["percentiles_available"] == true &&
+              exported[1]["latency_ms"]["percentiles_available"] == false &&
+              exported[1]["latency_ms"]["min_max_available"] == true &&
+              exported[2]["latency_ms"]["max_semantics"] == "unavailable" &&
+              exported[3]["latency_ms"]["max_semantics"] == "unavailable",
+          "JSON must distinguish exact, capped, pad and boundary observations");
+  require_contains(report.to_text(), "N/A", "text must mark unsupported timings unavailable");
+}
+
+void queue_timing_window_transitions() {
+  using namespace simaai::neat::graph::runtime;
+  BlockingQueue<int> queue(1);
+  const auto epoch = std::make_shared<QueueTimingEpoch>();
+  std::promise<void> pending;
+  auto observed = pending.get_future();
+  auto consumer = std::async(std::launch::async, [&] {
+    pending.set_value();
+    int value = 0;
+    return queue.pop(value, kTimeoutMs) && value == 7;
+  });
+  require(observed.wait_for(std::chrono::milliseconds(kTimeoutMs)) == std::future_status::ready,
+          "fixture consumer did not reach the pop");
+  require(queue.push_interruptible(7, kTimeoutMs,
+                                   [&] {
+                                     queue.attach_timing(epoch, true);
+                                     epoch->start = std::chrono::steady_clock::now();
+                                     epoch->active.store(true, std::memory_order_release);
+                                     return false;
+                                   }),
+          "first producer must publish after activation in its unlocked predicate");
+  require(consumer.get(), "pending consumer must receive the first timed entry");
+  int value = 0;
+  std::optional<int> evicted;
+  require(queue.try_push(8) && !queue.try_push(9) &&
+              queue.offer(9, &evicted) == QueueOffer::ReplacedOldest && evicted == 8 &&
+              queue.pop_with_restore_reservation(value, 0) && value == 9 &&
+              queue.restore_reserved_front(std::move(value)) && queue.pop(value, 0) && value == 9 &&
+              !queue.pop(value, 0),
+          "restore, replacement and empty poll must retain their queue behavior");
+  require(queue.try_push(10), "queue old-window entry for the next scope");
+  epoch->active.store(false, std::memory_order_release);
+  const auto first = queue.detach_timing(*epoch);
+  require(first && first->count == 3 && queue.push_count() == 4,
+          "first timed pop and both physical pulls of the restored entry must be counted");
+
+  const auto next = std::make_shared<QueueTimingEpoch>();
+  queue.attach_timing(next, true);
+  next->start = std::chrono::steady_clock::now();
+  next->active.store(true, std::memory_order_release);
+  require(!queue.detach_timing(*epoch), "a stale detach cannot clear the current queue window");
+  require(queue.pop(value, 0) && value == 10 && queue.restore_front(std::move(value)),
+          "restore starts a new physical wait");
+  queue.close();
+  require(queue.pop(value, 0) && value == 10 && !queue.pop(value, 0) && !queue.try_push(11),
+          "closing drains existing entries without admitting a new one");
+  next->active.store(false, std::memory_order_release);
+  const auto second = queue.detach_timing(*next);
+  const auto lifetime = queue.stats();
+  require(second && second->count == 1 && lifetime.residence_count == 5 &&
+              lifetime.max_residence_ns >= first->max_ns && !lifetime.timing_enabled,
+          "stale enqueue and failed operations are excluded from the new window, not lifetime");
+}
+
+void graph_measurement_window_isolation() {
+  using namespace simaai::neat;
+  auto run = make_measured_named_graph();
+  auto options = make_fast_measure_options();
+  options.include_edge_latency = true;
+  require(run.push("in", TensorList{make_rgb_input(0)}), "warm-up push must succeed");
+  require_measured_output(run.pull("out", kTimeoutMs), "warm-up pull");
+  {
+    auto empty = run.start_measurement(options);
+    require(!run.pull("out", 0), "empty timed poll must not return a frame");
+    const auto report = empty.stop();
+    require(report.frame_gap.count == 0 && report.counters.outputs_ready == 0 &&
+                report.input.push_count == 0 && report.edge_latency.empty(),
+            "warm-up and empty poll must not leak into a later window");
+  }
+  std::optional<MeasureScope> abandoned{run.start_measurement(options)};
+  auto first = run.start_measurement(options);
+  abandoned.reset();
+  require(run.push("in", TensorList{make_rgb_input(1)}), "first measured push must succeed");
+  wait_for_measured_sink(run);
+  auto moved = std::move(first);
+  require(first.stopped(), "the moved-from scope must not own the window");
+  const auto ready = moved.stop();
+  require(
+      ready.input.push_count == 1 && ready.counters.outputs_ready == 1 &&
+          ready.counters.outputs_pulled == 0 && ready.frame_gap.count == 0 &&
+          !ready.edge_latency.empty(),
+      "ready count must include queued output; old scope destruction must leave this scope armed");
+
+  auto next = run.start_measurement(options);
+  require(moved.stop().counters.outputs_ready == 1, "cached stop must not touch the next window");
+  require_measured_output(run.pull(kTimeoutMs), "drain previous-window publication");
+  require(!run.pull(0), "drained output must not repeat");
+  run.close_input();
+  require(!run.try_push("in", TensorList{make_rgb_input(2)}), "closed input must reject push");
+  run.close();
+  const auto drained = next.stop();
+  require(drained.counters.outputs_ready == 0 && drained.counters.outputs_pulled == 1 &&
+              drained.input.push_count == 0 && drained.input.avg_push_us == 0.0 &&
+              drained.frame_gap.count == 0 && drained.edge_latency.empty(),
+          "warm backlog and failed admission must not become new ready or queue samples");
+}
+
+bool terminal_queue_timing(const simaai::neat::Run& run) {
+  const auto& sinks = simaai::neat::run_internal::core(run)->graph_execution().sinks;
+  require(sinks.size() == 1, "expected one terminal queue");
+  return sinks.begin()->second->stats().timing_enabled;
+}
+
+void submit_measured_frame(simaai::neat::Run& run, int frame) {
+  using namespace simaai::neat;
+  require(run.push("in", TensorList{make_rgb_input(frame)}), "replacement-window push failed");
+  require_measured_output(run.pull("out", kTimeoutMs), "replacement-window pull");
+}
+
+void require_retired_window(const simaai::neat::MeasureReport& report, const std::string& title) {
+  const bool warned =
+      std::any_of(report.warnings.begin(), report.warnings.end(),
+                  [](const auto& w) { return w.find("superseded") != std::string::npos; });
+  require(report.options.title == title && report.outputs == 0 && report.edge_latency.empty() &&
+              report.edge_latency_unattributed.empty() && report.plugin_latency.empty() &&
+              report.node_metrics.empty() && report.frame_gap.count == 0 && warned,
+          "superseded scope must report no observations and warn about supersession");
+}
+
+void require_two_frame_window(const simaai::neat::MeasureReport& report, bool edges) {
+  require(report.counters.inputs_pushed == 2 && report.counters.outputs_ready == 2 &&
+              report.counters.outputs_pulled == 2 && report.frame_gap.count == 1 &&
+              report.edge_latency.empty() == !edges,
+          "successor must retain both pushes/publications/pulls, one gap and only requested edges");
+}
+
+void graph_replaces_measurement_observers(bool successor_edges) {
+  auto run = make_measured_named_graph();
+  auto edges = make_fast_measure_options();
+  edges.title = "outgoing";
+  edges.include_edge_latency = true;
+  auto next = make_fast_measure_options();
+  next.include_edge_latency = successor_edges;
+  auto old = run.start_measurement(edges);
+  require(terminal_queue_timing(run), "edge window did not attach queue timing");
+  auto replacement = run.start_measurement(next);
+  const bool timing_before_stale_stop = terminal_queue_timing(run);
+  submit_measured_frame(run, 1);
+  const auto stale = old.stop();
+  submit_measured_frame(run, 2);
+  const auto current = replacement.stop();
+  run.close();
+  require(timing_before_stale_stop == successor_edges,
+          "replacement must disarm an omitted queue observer before the old scope stops");
+  require_retired_window(stale, "outgoing");
+  require_two_frame_window(current, successor_edges);
+  require(old.stop().warnings == stale.warnings, "stale stop must be cached");
+}
+
+void graph_move_assigns_default_window() {
+  auto run = make_measured_named_graph();
+  auto edges = make_fast_measure_options();
+  edges.include_edge_latency = true;
+  auto scope = run.start_measurement(edges);
+  auto replacement = run.start_measurement(make_fast_measure_options());
+  const bool timing_before_move = terminal_queue_timing(run);
+  submit_measured_frame(run, 1);
+  scope = std::move(replacement);
+  submit_measured_frame(run, 2);
+  const auto current = scope.stop();
+  run.close();
+  require(!timing_before_move, "incoming default window is active before old scope assignment");
+  require_two_frame_window(current, false);
+}
+
+void graph_message_only_keeps_queue_wait_without_rows() {
+  using namespace simaai::neat;
+  auto run = make_measured_named_graph();
+  auto message = make_fast_measure_options();
+  message.include_message_latency = true;
+  message.message_latency_source = MetricsTraceSource::Off;
+  auto window = run.start_measurement(message);
+  require(terminal_queue_timing(run), "message-only request must retain the queue timing path");
+  submit_measured_frame(run, 1);
+  const auto report = window.stop();
+  require(!terminal_queue_timing(run) && report.outputs == 1 && report.edge_latency.empty(),
+          "message-only timing must detach and must not report queue distributions");
+  run.close();
+}
+
+struct PrivateTraceDirectory {
+  const std::filesystem::path path = sima_test::make_temp_dir("unit_measurement_trace_commands");
+  ~PrivateTraceDirectory() {
+    std::error_code error;
+    std::filesystem::remove_all(path, error);
+  }
+};
+
+// No real commands may be resolved: PATH contains just the two owned stubs.
+class PrivateTraceCommands {
+public:
+  PrivateTraceCommands() {
+    require(directory_.path.is_absolute() &&
+                directory_.path.string().find(':') == std::string::npos,
+            "trace stub path must be one absolute PATH entry");
+    for (const auto* name : {"lttng", "babeltrace2"}) {
+      const auto executable = directory_.path / name;
+      std::ofstream script(executable, std::ios::binary);
+      script << "#!/bin/sh\nprintf '%s\\n' '" << name
+             << "' >> \"$SIMA_NEAT_TEST_TRACE_MARKER\"\nexit 0\n";
+      script.close();
+      require(script.good(), "could not write private trace stub");
+      std::filesystem::permissions(executable, std::filesystem::perms::owner_all);
+      require(!std::filesystem::is_symlink(executable) && ::access(executable.c_str(), X_OK) == 0,
+              "private trace stub is not executable");
+    }
+    require_env("PATH", directory_.path.string());
+    require_env("SIMA_NEAT_METRICS_TRACE_DIR", directory_.path.string());
+    require_env("SIMA_NEAT_METRICS_RETAIN_TRACE", "0");
+    require_env("SIMA_NEAT_LTTNG_ENABLE_REMOTE_CORE", "0");
+    require_env("SIMA_NEAT_TEST_TRACE_MARKER", marker_.string());
+  }
+
+  const std::filesystem::path& directory() const {
+    return directory_.path;
+  }
+  std::string calls() const {
+    std::ifstream stream(marker_);
+    return {std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>()};
+  }
+
+private:
+  static void require_env(const char* key, const std::string& expected) {
+    const char* current = std::getenv(key);
+    require(current && expected == current, std::string("could not pin private trace env ") + key);
+  }
+
+  PrivateTraceDirectory directory_;
+  const std::filesystem::path marker_ = directory_.path / "commands.log";
+  sima_test::ScopedEnvVar path_{"PATH", directory_.path.string()};
+  sima_test::ScopedEnvVar trace_dir_{"SIMA_NEAT_METRICS_TRACE_DIR", directory_.path.string()};
+  sima_test::ScopedEnvVar keep_{"SIMA_NEAT_METRICS_RETAIN_TRACE", "0"};
+  sima_test::ScopedEnvVar remote_{"SIMA_NEAT_LTTNG_ENABLE_REMOTE_CORE", "0"};
+  sima_test::ScopedEnvVar marker_env_{"SIMA_NEAT_TEST_TRACE_MARKER", marker_.string()};
+};
+
+void graph_replaces_private_trace(bool check_contention) {
+  using namespace simaai::neat;
+  PrivateTraceCommands fixture;
+  auto run = make_measured_named_graph();
+  const auto& execution = run_internal::core(run)->graph_execution();
+  auto trace = make_fast_measure_options();
+  trace.include_message_latency = true;
+  trace.message_latency_source = MetricsTraceSource::Lttng;
+  trace.title = "outgoing trace";
+  auto old = run.start_measurement(trace);
+  require(execution.message_trace_enabled.load() && execution.trace_run_id_hash.load() != 0 &&
+              execution.trace_graph_id_hash.load() != 0 && !fixture.calls().empty(),
+          "explicit private trace must start with valid message identities");
+  if (check_contention) {
+    const auto first_run_hash = execution.trace_run_id_hash.load();
+    for (int attempt = 0; attempt < 2; ++attempt) {
+      std::string refusal;
+      try {
+        auto contender = run.start_measurement(trace);
+      } catch (const std::runtime_error& error) {
+        refusal = error.what();
+      }
+      require_contains(refusal, "already active",
+                       "a required trace must not evict the current owner");
+      require(execution.message_trace_enabled.load() &&
+                  execution.trace_run_id_hash.load() == first_run_hash,
+              "an unsuccessful start must not disarm the active trace");
+    }
+    (void)old.stop();
+    run.close();
+    return;
+  }
+  auto replacement = run.start_measurement(make_fast_measure_options());
+  const bool still_armed = execution.message_trace_enabled.load() ||
+                           execution.trace_run_id_hash.load() != 0 ||
+                           execution.trace_graph_id_hash.load() != 0;
+  submit_measured_frame(run, 1);
+  const auto stale = old.stop();
+  const bool parsed = fixture.calls().find("babeltrace2\n") != std::string::npos;
+  submit_measured_frame(run, 2);
+  const auto current = replacement.stop();
+  run.close();
+  require(!still_armed && !parsed,
+          std::string("replacement must disable stale trace without parsing it; armed=") +
+              (still_armed ? "yes" : "no") + " parser=" + (parsed ? "yes" : "no"));
+  require_retired_window(stale, "outgoing trace");
+  require_two_frame_window(current, false);
+}
+
+void private_trace_collector_slot(bool old_cleanup) {
+  using namespace simaai::neat::pipeline_internal;
+  PrivateTraceCommands fixture;
+  InternalMetricsTraceOptions options;
+  options.trace_dir = fixture.directory().string();
+  std::optional<LttngMetricsCollector> owner{std::in_place, options, TraceIdentityContext{}};
+  std::string error;
+  require(owner->start(&error), "private trace owner failed: " + error);
+  LttngMetricsCollector successor(options, {});
+  if (old_cleanup) {
+    require(owner->stop_and_destroy(&error), "private owner stop failed: " + error);
+    require(successor.start(&error), "private successor failed: " + error);
+    owner->cleanup_noexcept();
+    owner.reset();
+  } else {
+    LttngMetricsCollector refused(options, {});
+    require(!refused.start(&error), "private contender unexpectedly acquired the owned slot");
+    require_contains(error, "already active", "fixture requires the real active-collector refusal");
+  }
+  LttngMetricsCollector third(options, {});
+  require(!third.start(&error), "non-owner cleanup released another private collector's slot");
+  require_contains(error, "already active",
+                   "active trace owner must still exclude a third request");
+  require((old_cleanup ? successor : *owner).stop_and_destroy(&error),
+          "private active stop failed");
+  require(third.start(&error) && third.stop_and_destroy(&error),
+          "the rightful owner's stop must release the private test slot");
+}
+
+void graph_unmatched_pulls_keep_cadence() {
+  using namespace simaai::neat;
+  graph::Graph g;
+  const auto pass = g.add(make_graph_pass_node("unmatched-pass"));
+  auto run = graph::build(std::move(g));
+  const auto output = run.output(pass);
+  auto options = make_fast_measure_options();
+  options.include_edge_latency = true;
+  auto scope = run.start_measurement(options);
+  auto unkeyed = sample_from_tensors(TensorList{make_rgb_input(0)});
+  unkeyed.frame_id = unkeyed.input_seq = unkeyed.orig_input_seq = -1;
+  require(run.push(pass, Sample{unkeyed}) && run.push(pass, Sample{unkeyed}),
+          "unkeyed inputs must be admitted");
+  auto ambiguous = make_keyed_sample(1);
+  require(run.push(pass, Sample{ambiguous}) && run.push(pass, Sample{ambiguous}),
+          "ambiguous identity does not prevent input admission");
+  for (int i = 0; i < 4; ++i) {
+    require_measured_output(output.pull(kTimeoutMs), "unmatched output");
+  }
+  const auto report = scope.stop();
+  run.stop();
+  require(report.counters.outputs_ready == 4 && report.outputs == 4 &&
+              report.input.push_count == 4 && report.input.avg_push_us > 0.0 &&
+              report.frame_gap.count == 3 && report.end_to_end.count == 0 &&
+              report.graph_sample_timing_unkeyed == 2 && report.graph_sample_timing_misses == 4,
+          "unmatched frames must count for cadence and admission without inventing correlation");
+}
+
 void model_benchmark_projection_uses_same_window_reports() {
   using namespace simaai::neat;
 
@@ -1084,74 +1625,89 @@ void measurement_boolean_flags_make_profiling_explicit() {
 
 } // namespace
 
-RUN_TEST("unit_benchmark_measurement_contract_test", ([] {
-           std::vector<std::string> failures;
-           const auto run_case = [&](std::string name, const std::function<void()>& fn) {
-             try {
-               fn();
-             } catch (const std::exception& e) {
-               failures.push_back(std::move(name) + ": " + e.what());
-             }
-           };
+RUN_TEST(
+    "unit_benchmark_measurement_contract_test", ([] {
+      std::vector<std::string> failures;
+      const auto run_case = [&](std::string name, const std::function<void()>& fn) {
+        try {
+          fn();
+        } catch (const std::exception& e) {
+          failures.push_back(std::move(name) + ": " + e.what());
+        }
+      };
 
-           run_case("process_cpu_window",
-                    process_cpu_window_reports_cost_separately_from_utilization);
-           run_case("benchmark_style_tensorlist_latency",
-                    benchmark_style_tensorlist_push_must_collect_latency_for_every_output);
-           run_case("keyed_sample_latency_control",
-                    keyed_sample_push_is_a_control_that_collects_exact_latency_samples);
-           run_case("model_runner_pull_is_singular",
-                    model_runner_pull_returns_one_ready_output_at_a_time);
-           run_case("logical_batch_throughput", logical_batch_size_controls_inference_throughput);
-           run_case("graph_sample_timing_counter_deltas",
-                    graph_sample_timing_counters_are_measurement_window_deltas);
-           run_case("composite_close_preserves_active_measurement_node_metrics",
-                    composite_close_preserves_active_measurement_node_metrics);
-           run_case("internal_graph_run_measurement",
-                    internal_graph_run_measurement_collects_e2e_latency_and_throughput);
-           run_case("model_benchmark_projection",
-                    model_benchmark_projection_uses_same_window_reports);
-           run_case("model_benchmark_projection_without_power",
-                    model_benchmark_projection_without_power_keeps_kpis);
-           run_case("model_benchmark_projection_rejects_unreliable_correlation",
-                    model_benchmark_projection_rejects_unreliable_correlation);
-           run_case("model_benchmark_projection_rejects_bad_batch_arithmetic",
-                    model_benchmark_projection_rejects_bad_batch_arithmetic);
-           run_case("measurement_boolean_flags_make_profiling_explicit",
-                    measurement_boolean_flags_make_profiling_explicit);
-           run_case("benchmark_options_api_is_additive", benchmark_options_api_is_additive);
-           run_case("synthetic_benchmark_rejects_planar_images",
-                    synthetic_benchmark_rejects_planar_images);
-           run_case("provided_image_inputs_need_one_tensor_with_image_format",
-                    provided_image_inputs_need_one_tensor_with_image_format);
-           run_case("provided_tensor_inputs_match_ingress_contracts",
-                    provided_tensor_inputs_match_ingress_contracts);
-           run_case("provided_tensor_inputs_follow_multi_ingress_order",
-                    provided_tensor_inputs_follow_multi_ingress_order);
-           run_case("provided_image_geometry_rejects_conflicting_original_size",
-                    provided_image_geometry_rejects_conflicting_original_size);
-           run_case("provided_image_supplies_boxdecode_source_geometry",
-                    provided_image_supplies_boxdecode_source_geometry);
-           run_case("provided_tensor_keeps_its_preprocess_metadata",
-                    provided_tensor_keeps_its_preprocess_metadata);
-           run_case("benchmark_build_options_prefer_runtime_metadata",
-                    benchmark_build_options_prefer_runtime_metadata);
-           run_case("benchmark_preprocess_meta_defaults",
-                    benchmark_preprocess_meta_defaults_to_model_geometry);
-           run_case("benchmark_image_input_uses_requested_source_size",
-                    benchmark_image_input_uses_requested_source_size);
-           run_case("benchmark_image_input_defaults_to_model_size",
-                    benchmark_image_input_defaults_to_model_size);
-           run_case("benchmark_tensor_input_keeps_model_shape",
-                    benchmark_tensor_input_keeps_model_shape);
-           run_case("benchmark_preprocess_meta_matches_allocated_image_size",
-                    benchmark_preprocess_meta_matches_allocated_image_size);
-           run_case("benchmark_disabled_resize_keeps_decode_recipe_geometry",
-                    benchmark_disabled_resize_keeps_decode_recipe_geometry);
-           run_case("benchmark_preprocess_meta_explicit_geometry",
-                    benchmark_preprocess_meta_supports_explicit_geometry);
-           run_case("benchmark_preprocess_meta_invalid_options",
-                    benchmark_preprocess_meta_rejects_invalid_options);
+      run_case("refused_collector_keeps_owner", [] { private_trace_collector_slot(false); });
+      run_case("retired_collector_keeps_successor", [] { private_trace_collector_slot(true); });
+      run_case("graph_replaces_private_trace", [] { graph_replaces_private_trace(false); });
+      run_case("graph_failed_trace_start_keeps_owner", [] { graph_replaces_private_trace(true); });
+      run_case("process_cpu_window", process_cpu_window_reports_cost_separately_from_utilization);
+      run_case("benchmark_style_tensorlist_latency",
+               benchmark_style_tensorlist_push_must_collect_latency_for_every_output);
+      run_case("keyed_sample_latency_control",
+               keyed_sample_push_is_a_control_that_collects_exact_latency_samples);
+      run_case("model_runner_pull_is_singular",
+               model_runner_pull_returns_one_ready_output_at_a_time);
+      run_case("logical_batch_throughput", logical_batch_size_controls_inference_throughput);
+      run_case("graph_sample_timing_counter_deltas",
+               graph_sample_timing_counters_are_measurement_window_deltas);
+      run_case("composite_close_preserves_active_measurement_node_metrics",
+               composite_close_preserves_active_measurement_node_metrics);
+      run_case("internal_graph_run_measurement",
+               internal_graph_run_measurement_collects_e2e_latency_and_throughput);
+      run_case("graph_edge_latency_window", graph_edge_latency_window);
+      run_case("graph_measurement_boundaries", graph_measurement_boundaries);
+      run_case("edge_latency_window_math", edge_latency_window_math);
+      run_case("queue_timing_window_transitions", queue_timing_window_transitions);
+      run_case("graph_measurement_window_isolation", graph_measurement_window_isolation);
+      run_case("graph_edge_to_default_replacement",
+               [] { graph_replaces_measurement_observers(false); });
+      run_case("graph_edge_to_edge_replacement",
+               [] { graph_replaces_measurement_observers(true); });
+      run_case("graph_measurement_move_assignment", graph_move_assigns_default_window);
+      run_case("graph_message_only_wait", graph_message_only_keeps_queue_wait_without_rows);
+      run_case("graph_unmatched_pulls_keep_cadence", graph_unmatched_pulls_keep_cadence);
+      run_case("model_benchmark_projection", model_benchmark_projection_uses_same_window_reports);
+      run_case("model_benchmark_projection_without_power",
+               model_benchmark_projection_without_power_keeps_kpis);
+      run_case("model_benchmark_projection_rejects_unreliable_correlation",
+               model_benchmark_projection_rejects_unreliable_correlation);
+      run_case("model_benchmark_projection_rejects_bad_batch_arithmetic",
+               model_benchmark_projection_rejects_bad_batch_arithmetic);
+      run_case("measurement_boolean_flags_make_profiling_explicit",
+               measurement_boolean_flags_make_profiling_explicit);
+      run_case("benchmark_options_api_is_additive", benchmark_options_api_is_additive);
+      run_case("synthetic_benchmark_rejects_planar_images",
+               synthetic_benchmark_rejects_planar_images);
+      run_case("provided_image_inputs_need_one_tensor_with_image_format",
+               provided_image_inputs_need_one_tensor_with_image_format);
+      run_case("provided_tensor_inputs_match_ingress_contracts",
+               provided_tensor_inputs_match_ingress_contracts);
+      run_case("provided_tensor_inputs_follow_multi_ingress_order",
+               provided_tensor_inputs_follow_multi_ingress_order);
+      run_case("provided_image_geometry_rejects_conflicting_original_size",
+               provided_image_geometry_rejects_conflicting_original_size);
+      run_case("provided_image_supplies_boxdecode_source_geometry",
+               provided_image_supplies_boxdecode_source_geometry);
+      run_case("provided_tensor_keeps_its_preprocess_metadata",
+               provided_tensor_keeps_its_preprocess_metadata);
+      run_case("benchmark_build_options_prefer_runtime_metadata",
+               benchmark_build_options_prefer_runtime_metadata);
+      run_case("benchmark_preprocess_meta_defaults",
+               benchmark_preprocess_meta_defaults_to_model_geometry);
+      run_case("benchmark_image_input_uses_requested_source_size",
+               benchmark_image_input_uses_requested_source_size);
+      run_case("benchmark_image_input_defaults_to_model_size",
+               benchmark_image_input_defaults_to_model_size);
+      run_case("benchmark_tensor_input_keeps_model_shape",
+               benchmark_tensor_input_keeps_model_shape);
+      run_case("benchmark_preprocess_meta_matches_allocated_image_size",
+               benchmark_preprocess_meta_matches_allocated_image_size);
+      run_case("benchmark_disabled_resize_keeps_decode_recipe_geometry",
+               benchmark_disabled_resize_keeps_decode_recipe_geometry);
+      run_case("benchmark_preprocess_meta_explicit_geometry",
+               benchmark_preprocess_meta_supports_explicit_geometry);
+      run_case("benchmark_preprocess_meta_invalid_options",
+               benchmark_preprocess_meta_rejects_invalid_options);
 
-           require(failures.empty(), join_failures(failures));
-         }));
+      require(failures.empty(), join_failures(failures));
+    }));

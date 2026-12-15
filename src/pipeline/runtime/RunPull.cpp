@@ -547,19 +547,11 @@ PullStatus runtime::RunCore::pull(int timeout_ms, Sample& out, PullError* err,
     const PullStatus graph_status = pull_graph_output_with_public_loan(
         *st, endpoint->node, timeout_ms, "Run::pull", value, err);
     if (graph_status == PullStatus::Ok) {
-      const auto now = std::chrono::steady_clock::now();
-      st->record_graph_sample_output(default_output_name(*st), value, now);
+      st->record_graph_sample_output(default_output_name(*st), value);
       runtime::trace_graph_message_event(runtime::TraceGraphMessageEventType::GraphOutputPull,
                                          st->graph_execution_.get(), runtime::invalid_edge_index(),
                                          value, default_output_name(*st));
       out = std::move(value);
-      st->outputs_pulled.fetch_add(1, std::memory_order_relaxed);
-      std::lock_guard<std::mutex> timing_lock(st->latency_mu);
-      if (!st->pull_timing_init) {
-        st->first_pull_at = now;
-        st->pull_timing_init = true;
-      }
-      st->last_pull_at = now;
       return PullStatus::Ok;
     }
     return graph_status;
@@ -852,19 +844,11 @@ PullStatus runtime::RunCore::pull_named_output(std::string_view output_name, int
       *this, endpoint->node, timeout_ms, "Run::pull(\"" + std::string(output_name) + "\")", value,
       err);
   if (graph_status == PullStatus::Ok) {
-    const auto now = std::chrono::steady_clock::now();
-    record_graph_sample_output(output_name, value, now);
+    record_graph_sample_output(output_name, value);
     runtime::trace_graph_message_event(runtime::TraceGraphMessageEventType::GraphOutputPull,
                                        graph_execution_.get(), runtime::invalid_edge_index(), value,
                                        output_name);
     out = std::move(value);
-    outputs_pulled.fetch_add(1, std::memory_order_relaxed);
-    std::lock_guard<std::mutex> timing_lock(latency_mu);
-    if (!pull_timing_init) {
-      first_pull_at = now;
-      pull_timing_init = true;
-    }
-    last_pull_at = now;
     return PullStatus::Ok;
   }
   return graph_status;

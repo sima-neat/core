@@ -352,7 +352,6 @@ bool push_graph_samples_to_endpoint(runtime::RunCore& core, const runtime::Endpo
     }
     core.inputs_enqueued.fetch_add(1, std::memory_order_relaxed);
     core.record_graph_sample_entry(endpoint_name, stamped, entry_at);
-    core.inputs_pushed.fetch_add(1, std::memory_order_relaxed);
   }
   return true;
 }

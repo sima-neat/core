@@ -445,7 +445,6 @@ bool GraphRun::push_state(const std::shared_ptr<State>& state, NodeId node_id, P
         has_port ? ("graph_input.n" + std::to_string(node_id) + ".p" + std::to_string(port))
                  : ("graph_input.n" + std::to_string(node_id));
     state->core->record_graph_sample_entry(endpoint, sample, entry_at);
-    state->core->inputs_pushed.fetch_add(1, std::memory_order_relaxed);
   } else {
     state->core->inputs_dropped.fetch_add(1, std::memory_order_relaxed);
   }
@@ -604,27 +603,7 @@ std::optional<Sample> GraphRun::Output::pull(int timeout_ms, GraphRunStats* stat
       graph_debug_sample("output_pull", result);
     }
 
-    const auto now = std::chrono::steady_clock::now();
-    state->core->record_graph_sample_output("graph_output.n" + std::to_string(node_), result, now);
-    state->core->outputs_pulled.fetch_add(1, std::memory_order_relaxed);
-    {
-      std::lock_guard<std::mutex> timing_lock(state->core->latency_mu);
-      if (!state->core->pull_timing_init) {
-        state->core->first_pull_at = now;
-        state->core->pull_timing_init = true;
-      }
-      state->core->last_pull_at = now;
-      if (state->core->measurement_active) {
-        if (state->core->measurement_output_timing_init) {
-          const double gap_ms = std::chrono::duration<double, std::milli>(
-                                    now - state->core->measurement_last_output_at)
-                                    .count();
-          state->core->measurement_frame_gaps_ms.push_back(gap_ms);
-        }
-        state->core->measurement_last_output_at = now;
-        state->core->measurement_output_timing_init = true;
-      }
-    }
+    state->core->record_graph_sample_output("graph_output.n" + std::to_string(node_), result);
     const char* label = nullptr;
     if (node_ < state->execution().node_labels.size()) {
       label = state->execution().node_labels[node_].c_str();
