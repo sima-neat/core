@@ -45,7 +45,7 @@ Run build_seedless(Graph& graph, bool delayed) {
   input.memory_policy = sima_test::legacy_input_policy::SystemMemory;
   graph.add(nodes::Input("in", input));
   if (delayed) {
-    graph.custom("identity sleep-time=750000");
+    graph.custom("identity sleep-time=1600000");
   }
   graph.add(nodes::Output("out", OutputOptions::EveryFrame(2)));
   RunOptions options;
@@ -131,10 +131,12 @@ void lazy_build_shares_pull_deadline() {
   const auto& built = lazy_output_built(run);
   require(!built.load(std::memory_order_acquire), "Delayed graph output is already built");
   const TensorList payload{make_color_tensor(32, 24, ImageSpec::PixelFormat::RGB, 0x93)};
-  constexpr int timeout_ms = 1000;
+  // Leave about 1200 ms for the build so the frame arrives after the shared deadline
+  // but within a restarted queue wait.
+  constexpr int timeout_ms = 2000;
   const auto start = Clock::now();
   auto producer = std::async(std::launch::async, [&] {
-    std::this_thread::sleep_until(start + 600ms);
+    std::this_thread::sleep_until(start + 800ms);
     require(run.try_push("in", payload), "Delayed producer could not push its frame");
     require(built.load(std::memory_order_acquire), "Delayed push did not build the output segment");
     return Clock::now();
@@ -142,12 +144,16 @@ void lazy_build_shares_pull_deadline() {
 
   Sample sample;
   PullError error;
+  const auto pull_start = Clock::now();
   const auto status = run.pull("out", timeout_ms, sample, &error);
-  const int measured_ms = elapsed_ms(start, Clock::now());
-  const int built_ms = elapsed_ms(start, producer.get());
+  const auto pull_end = Clock::now();
+  const auto push_complete = producer.get();
+  const int measured_ms = elapsed_ms(pull_start, pull_end);
+  const int built_ms = elapsed_ms(pull_start, push_complete);
   std::cout << "delayed request_ms=" << timeout_ms << " elapsed_ms=" << measured_ms
             << " push_complete_ms=" << built_ms << " status=" << static_cast<int>(status) << '\n';
-  require(built_ms < timeout_ms, "Delayed output segment did not build within the test budget");
+  require(pull_start < push_complete && push_complete < pull_end && built_ms < timeout_ms,
+          "Delayed push must complete during the first pull and before its deadline");
   require_graph_timeout(run, true, status, sample, error);
   require_timeout_window("shared build and pull deadline", measured_ms, timeout_ms);
   require_next_frame(run, payload.front(), 5000);

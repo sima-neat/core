@@ -38,21 +38,25 @@ sidebar_label: "그래프 실행"
 
 ## 소스가 소유한 그래프를 실행합니다.
 
-그래프에 자체 소스 노드가 포함된 경우, 앱 입력을 사용하지 않고 그래프를 빌드하거나 실행합니다. 이미 소스를 포함하고 있는 그래프에 추가하지 마십시오. 그래프가 출력을 제공할 때 명명된 출력을 가져오고, 그래프가 싱크 노드로 끝날 때 싱크 노드가 출력을 처리하도록 합니다.
+그래프에 자체 소스 노드가 있으면 앱 입력 없이 그래프를 빌드하거나 실행합니다. 소스가 있는 그래프에는 입력을 푸시하지 마세요. 이름이 지정된 출력이 있으면 풀(pull) 작업으로 읽고, 그래프가 싱크 노드로 끝나면 해당 노드가 출력을 처리하도록 합니다.
 
-그래프가 입력과 출력을 모두 포함하는 소스-싱크 작업에는 `graph.run()`을 사용합니다. 앱에서 결과를 가져오거나, 실행을 측정하거나, 의도적으로 실행을 중지해야 할 때는 `graph.build()`을 사용합니다.
+그래프가 입력과 출력을 모두 포함하는 소스-싱크 작업에는 `graph.run()`을 사용합니다. 앱에서 풀 작업으로 결과를 읽거나, 실행을 측정하거나, 필요할 때 실행을 중지하려면 `graph.build()`를 사용합니다.
+
+파이프라인 세그먼트가 여러 개인 그래프에서는 첫 풀 작업이 다운스트림 세그먼트의 빌드를 기다릴 수 있습니다. 이 대기 시간도 `timeout_ms`에 포함됩니다. 시작에 필요한 시간을 고려하여 첫 프레임 타임아웃을 정하세요. 다음 예에서는 기본 출력인 `detections`에 첫 프레임이 도착할 때까지 시도당 최대 5초를 기다리고, 이후 풀 작업에는 1초를 사용합니다.
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
 
 ```cpp
 auto run = graph.build();
+int timeout_ms = 5000;
 
 while (running && run.can_pull()) {
-  auto sample = run.pull("detections", /*timeout_ms=*/1000);
+  auto sample = run.pull("detections", timeout_ms);
   if (!sample) {
     continue;
   }
+  timeout_ms = 1000;
   handle(*sample);
 }
 
@@ -64,12 +68,14 @@ run.close();
 
 ```python
 run = graph.build()
+timeout_ms = 5000
 
 try:
     while running and run.can_pull():
-        sample = run.pull("detections", timeout_ms=1000)
+        sample = run.pull("detections", timeout_ms=timeout_ms)
         if sample is None:
             continue
+        timeout_ms = 1000
         handle(sample)
 finally:
     run.close()
@@ -78,7 +84,7 @@ finally:
 </CodeTab>
 </CodeTabs>
 
-오랫동안 실행되는 소스의 경우, 애플리케이션에서 루프를 종료할 시점을 결정하고 `close()`를 호출하도록 합니다. 타임아웃은 해당 시간 동안 출력값이 도착하지 않았음을 의미하며, 항상 소스가 완료되었음을 의미하는 것은 아닙니다.
+빈 결과는 타임아웃이나 스트림 종료를 뜻할 수 있습니다. 애플리케이션에 출력이 계속 필요하고 `run.can_pull()`이 참이면 다시 시도하세요. 루프를 벗어날 때 `close()`를 호출하세요.
 
 ## 한 번 실행
 

@@ -39,21 +39,25 @@ sidebar_label: "グラフを実行する"
 
 ## ソースが所有するグラフを実行します。
 
-グラフに独自のソースノードが含まれている場合は、アプリからの入力なしで、グラフを構築または実行してください。すでにソースノードを持つグラフにノードを追加しないでください。グラフが特定の出力を持つ場合、それらを出力として取り出します。グラフがシンクで終わる場合は、シンクノードが出力を処理するようにします。
+グラフに独自のソースノードが含まれている場合は、アプリからの入力なしでグラフを構築または実行します。ソースを持つグラフには入力をプッシュしないでください。名前付き出力がある場合はその出力をプルし、グラフがシンクで終わる場合はシンクノードに出力の処理を任せます。
 
-入力と出力の両方をグラフが持つソースからシンクへのジョブには、`graph.run()`を使用します。アプリが結果を取り出したり、実行を計測したり、意図的に停止したりする必要がある場合は、`graph.build()`を使用します。
+入力と出力の両方をグラフが持つソースからシンクへのジョブには、`graph.run()` を使用します。アプリで結果をプルしたり、実行を計測したり、必要に応じて停止したりする場合は、`graph.build()` を使用します。
+
+複数のパイプラインセグメントを持つグラフでは、最初のプルで下流のセグメントが構築されるまで待つことがあります。この待機時間も `timeout_ms` に含まれます。起動にかかる時間を考慮して、最初のフレームのタイムアウトを決めてください。以下の例では、既定の出力 `detections` に最初のフレームが届くまで 1 回の試行につき 5 秒を、以降のプルには 1 秒を設定します。
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
 
 ```cpp
 auto run = graph.build();
+int timeout_ms = 5000;
 
 while (running && run.can_pull()) {
-  auto sample = run.pull("detections", /*timeout_ms=*/1000);
+  auto sample = run.pull("detections", timeout_ms);
   if (!sample) {
     continue;
   }
+  timeout_ms = 1000;
   handle(*sample);
 }
 
@@ -65,12 +69,14 @@ run.close();
 
 ```python
 run = graph.build()
+timeout_ms = 5000
 
 try:
     while running and run.can_pull():
-        sample = run.pull("detections", timeout_ms=1000)
+        sample = run.pull("detections", timeout_ms=timeout_ms)
         if sample is None:
             continue
+        timeout_ms = 1000
         handle(sample)
 finally:
     run.close()
@@ -79,7 +85,7 @@ finally:
 </CodeTab>
 </CodeTabs>
 
-長時間実行されるソースの場合、アプリケーションでループをいつ終了し、`close()` を呼び出すかを決定するようにします。タイムアウトとは、指定された時間内にデータが出力されなかったことを意味し、必ずしもソースの処理が完了したことを意味するわけではありません。
+結果が空の場合は、タイムアウトかストリームの終了が考えられます。アプリで引き続き出力が必要で、`run.can_pull()` が真であれば再試行します。ループを抜けたら `close()` を呼び出します。
 
 ## 1回実行する
 

@@ -43,17 +43,21 @@ If the graph contains its own source node, build or run it without app input. Do
 
 Use `graph.run()` for a source-to-sink job where the graph owns both input and output. Use `graph.build()` when your app needs to pull results, measure the run, or stop it deliberately.
 
+On a graph with multiple pipeline segments, the first pull may need to wait for downstream segments to build. That wait counts toward `timeout_ms`. Choose a first-frame timeout that leaves room for startup. These examples allow 5 seconds per attempt until the first frame arrives on the default output, `detections`, then use 1 second for later pulls.
+
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
 
 ```cpp
 auto run = graph.build();
+int timeout_ms = 5000;
 
 while (running && run.can_pull()) {
-  auto sample = run.pull("detections", /*timeout_ms=*/1000);
+  auto sample = run.pull("detections", timeout_ms);
   if (!sample) {
     continue;
   }
+  timeout_ms = 1000;
   handle(*sample);
 }
 
@@ -65,12 +69,14 @@ run.close();
 
 ```python
 run = graph.build()
+timeout_ms = 5000
 
 try:
     while running and run.can_pull():
-        sample = run.pull("detections", timeout_ms=1000)
+        sample = run.pull("detections", timeout_ms=timeout_ms)
         if sample is None:
             continue
+        timeout_ms = 1000
         handle(sample)
 finally:
     run.close()
@@ -79,7 +85,7 @@ finally:
 </CodeTab>
 </CodeTabs>
 
-For long-running sources, make your application decide when to exit the loop and call `close()`. A timeout means no output arrived in that window; it does not always mean the source is done.
+An empty result can mean a timeout or end-of-stream. Retry while your application still wants output and `run.can_pull()` is true. Call `close()` when you leave the loop.
 
 ## Run once
 

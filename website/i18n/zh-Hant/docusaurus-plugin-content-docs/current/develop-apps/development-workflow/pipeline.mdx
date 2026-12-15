@@ -38,21 +38,25 @@ sidebar_label: "執行圖"
 
 ## 執行來源擁有圖
 
-如果圖包含自己的來源節點，則不帶應用程式輸入建立或執行它。不要推入已經擁有來源的圖。當圖公開輸出時，拉出具名輸出；當圖以接收節點結束時，讓接收節點處理輸出。
+如果圖包含自己的來源節點，請在不提供應用程式輸入的情況下建立或執行該圖。不要向已有來源的圖推送輸入。圖提供具名輸出時，請拉取這些輸出；圖以接收節點結束時，則由接收節點處理輸出。
 
-對於圖同時擁有輸入和輸出的來源到接收作業，請使用 `graph.run()`。當您的應用程式需要拉出結果、測量執行或故意停止時，請使用 `graph.build()`。
+對於圖同時擁有輸入和輸出的來源到接收作業，請使用 `graph.run()`。如果應用程式需要拉取結果、測量執行情況或自行停止執行，請使用 `graph.build()`。
+
+圖中若有多個管線區段，第一次拉取可能要等下游區段建置完成。這段等待時間會計入 `timeout_ms`。設定第一個影格的逾時時，請為啟動預留時間。以下範例在預設輸出 `detections` 收到第一個影格前，每次嘗試最多等待 5 秒，之後每次拉取最多等待 1 秒。
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
 
 ```cpp
 auto run = graph.build();
+int timeout_ms = 5000;
 
 while (running && run.can_pull()) {
-  auto sample = run.pull("detections", /*timeout_ms=*/1000);
+  auto sample = run.pull("detections", timeout_ms);
   if (!sample) {
     continue;
   }
+  timeout_ms = 1000;
   handle(*sample);
 }
 
@@ -64,12 +68,14 @@ run.close();
 
 ```python
 run = graph.build()
+timeout_ms = 5000
 
 try:
     while running and run.can_pull():
-        sample = run.pull("detections", timeout_ms=1000)
+        sample = run.pull("detections", timeout_ms=timeout_ms)
         if sample is None:
             continue
+        timeout_ms = 1000
         handle(sample)
 finally:
     run.close()
@@ -78,7 +84,7 @@ finally:
 </CodeTab>
 </CodeTabs>
 
-對於長時間執行的資料來源，讓您的應用程式決定何時結束迴圈，並呼叫 `close()`。 超時表示在該時間範圍內沒有收到任何輸出；這並不總是表示資料來源已完成。
+空結果可能表示逾時，也可能表示串流結束。只要應用程式仍需要輸出，且 `run.can_pull()` 回傳真值，就可以重試。離開迴圈時，請呼叫 `close()`。
 
 ## 執行一次
 
