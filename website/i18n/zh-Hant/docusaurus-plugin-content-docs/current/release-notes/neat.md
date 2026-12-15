@@ -14,7 +14,7 @@ SiMa.ai Neat Library 的版本資訊。
 - Neat Library 的 C++ ABI 現在是 8（`libsima_neat.so.8`）。`UsbCameraInputOptions`、`UsbCameraInfo`、`PreprocOptions`、`ColorConvertOptions` 和 `SimaEncodeOptions` 新增了欄位，且 `usb_camera_info()` 以傳值方式傳回變大的 `UsbCameraInfo`，因此只使用 MJPEG 攝影機的 C++ 應用程式也會受到影響。請使用相符的標頭及執行階段套件，重新建置 C++ 應用程式、外掛程式和 Python 繫結；原始碼不需要修改。請勿重複使用 ABI 7 的二進位檔（0.6.2），也不要新增相容性符號連結。
 - `SimaBEVPool` 一律輸出密集的 NHWC `[1,nX,nY,nZ*C]` 張量，BEV 模型可直接將其作為輸入。`SimaBEVPoolOptions::output_storage` 與 `pyneat.SimaBEVPoolOptions.output_storage` 已連同其所選的 NCHW 輸出一併移除；若需要 NCHW，請自行轉置 bev。請在軸 3 上縮減 bev 的通道，例如 `SimaArgMaxOptions::axis = 3`。`SimaBEVPoolOptions` 的佈局在 ABI 8（`libsima_neat.so.8`）中變更：請使用相符的標頭重新建置 C++ 應用程式、外掛程式與 Python 繫結。
 - Neat Library 的 C++ ABI 現在是 8（`libsima_neat.so.8`）。`OutputOptions` 和 `Model::RouteOptions` 新增了欄位。請使用相符的標頭及執行階段套件，重新建置 C++ 應用程式、外掛程式與 Python 繫結。
-- 接收應用程式資料的 `Input` 會在輸入端保留傳入的 `pts_ns` 或 `dts_ns`（包括 0），而不會補上另一種時間戳記。這同時適用於原始影格與已編碼資料。如果 `InputOptions::do_timestamp` 已啟用，且兩種時間戳記皆未設定，輸入會將兩者設為可取得的管線運行時間：在提交時設定；若影格是在管線開始播放前提交至非即時輸入（`InputOptions::is_live` 為 false），則在影格離開輸入佇列時設定。若已知來源的 DTS，請傳入該值；否則請保留未設定的狀態。這項變更不保證中繼資料在通過剖析器後仍會保留，也不保證後續階段的時間戳記順序。
+- 接收應用程式資料的 `Input` 會在輸入端保留傳入的 `pts_ns` 或 `dts_ns`（包括 0），而不會補上另一種時間戳記。這同時適用於原始影格與已編碼資料。如果 `InputOptions::do_timestamp` 已啟用，輸入只會為兩種時間戳記皆未設定的影格設定這兩個值：若提交時可取得管線運行時間，就使用該時間；否則，在非即時輸入（`InputOptions::is_live` 為 false）上，若影格離開輸入佇列時已可取得，就使用當時的運行時間。最早的影格可能在此之前就離開佇列，因而沒有時間戳記。第一個影格在提交時取得時間戳記時，仍在佇列中等待的影格不會取得晚於該影格的時間。若已知來源的 DTS，請傳入該值；否則請保留未設定的狀態。這項變更不保證中繼資料在通過剖析器後仍會保留，也不保證後續階段的時間戳記順序。
 - 現在讀取 `Sample.tensor` 或 `Sample.tensors` 時，PyNeat 會複製張量的中繼資料。編輯中繼資料後，請將張量或清單指派回樣本的欄位。張量資料仍會共用。
 
 ### 圖形輸出名稱 {#v070-graph-outputs}

@@ -324,34 +324,26 @@ static inline bool stamp_untimed_buffer(GstElement* appsrc, GstBuffer** buffer) 
   return !GST_CLOCK_TIME_IS_VALID(running_time) || set_buffer_time(buffer, running_time);
 }
 
-// A child gets its clock first and its base time just before it plays: in between, its running
-// time would be the absolute clock time.
-static inline bool has_running_time_base(GstElement* element) {
-  GstClock* clock = gst_element_get_clock(element);
-  if (!clock) {
-    return false;
-  }
-  gst_object_unref(clock);
-  return gst_element_get_base_time(element) != 0;
-}
-
 // Non-live input: a frame pushed before the pipeline starts is stamped when it leaves the queue,
-// one pushed after it at push. The first push-time stamp caps later queue-time stamps, so times
-// never decrease across the start.
+// one pushed after at push; the first push time caps later queue times, so times never decrease.
 static inline bool stamp_untimed_non_live(GstElement* appsrc, InputUntimedHandoff& handoff,
                                           GstBuffer** buffer, bool at_push) {
-  if (buffer_has_time(*buffer) || !has_running_time_base(appsrc)) {
+  // A child gets its clock before its base time: in between, running time is absolute clock time.
+  if (buffer_has_time(*buffer) || gst_element_get_base_time(appsrc) == 0) {
     return true;
   }
-  std::lock_guard<std::mutex> lock(handoff.mu);
-  auto time = gst_element_get_current_running_time(appsrc);
-  if (!GST_CLOCK_TIME_IS_VALID(time)) {
-    return true;
-  }
-  if (at_push && !GST_CLOCK_TIME_IS_VALID(handoff.time)) {
-    handoff.time = time;
-  } else if (!at_push && GST_CLOCK_TIME_IS_VALID(handoff.time)) {
-    time = std::min(time, handoff.time);
+  GstClockTime time = GST_CLOCK_TIME_NONE;
+  {
+    std::lock_guard<std::mutex> lock(handoff.mu);
+    time = gst_element_get_current_running_time(appsrc);
+    if (!GST_CLOCK_TIME_IS_VALID(time)) {
+      return true;
+    }
+    if (at_push && !GST_CLOCK_TIME_IS_VALID(handoff.time)) {
+      handoff.time = time;
+    } else if (!at_push && GST_CLOCK_TIME_IS_VALID(handoff.time)) {
+      time = std::min(time, handoff.time);
+    }
   }
   return set_buffer_time(buffer, time);
 }

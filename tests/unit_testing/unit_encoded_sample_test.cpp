@@ -219,31 +219,33 @@ public:
   explicit BufferGate(GstElement* appsrc)
       : appsrc_(appsrc), pad_(gst_element_get_static_pad(appsrc, "src")) {
     require(pad_ != nullptr, "input source pad missing");
+    // The probe owns its state: removing it does not wait for a callback that is still running.
+    using Shared = std::shared_ptr<State>;
     probe_ = gst_pad_add_probe(
         pad_, static_cast<GstPadProbeType>(GST_PAD_PROBE_TYPE_BUFFER | GST_PAD_PROBE_TYPE_BLOCK),
         +[](GstPad*, GstPadProbeInfo*, gpointer data) -> GstPadProbeReturn {
-          auto* gate = static_cast<BufferGate*>(data);
-          std::unique_lock lock(gate->mu_);
-          const int index = gate->arrived_++;
-          gate->cv_.notify_all();
-          gate->cv_.wait(lock, [&] { return gate->opened_ > index; });
+          auto& state = **static_cast<Shared*>(data);
+          std::unique_lock lock(state.mu);
+          const int index = state.arrived++;
+          state.cv.notify_all();
+          if (!state.cv.wait_for(lock, std::chrono::seconds(10),
+                                 [&] { return state.opened > index; }))
+            state.timed_out = true;
           return GST_PAD_PROBE_PASS;
         },
-        this, nullptr);
+        new Shared(state_), [](gpointer data) { delete static_cast<Shared*>(data); });
     require(probe_ != 0, "could not hold input buffers");
   }
   BufferGate(const BufferGate&) = delete;
   BufferGate& operator=(const BufferGate&) = delete;
   ~BufferGate() {
-    open(std::numeric_limits<int>::max());
+    release(std::numeric_limits<int>::max());
     gst_pad_remove_probe(pad_, probe_);
     gst_object_unref(pad_);
   }
 
   void open(int count) {
-    std::lock_guard lock(mu_);
-    opened_ = count;
-    cv_.notify_all();
+    require(!release(count), "a buffer was let through the gate after waiting 10 s");
   }
 
   // Bounded wait until buffer `index` waits at the gate and `queued` more wait inside appsrc.
@@ -255,8 +257,8 @@ public:
     while (true) {
       g_object_get(appsrc_, "current-level-buffers", &level, nullptr);
       {
-        std::lock_guard lock(mu_);
-        arrived = arrived_;
+        std::lock_guard lock(state_->mu);
+        arrived = state_->arrived;
       }
       if ((arrived == index + 1 && level == queued) || std::chrono::steady_clock::now() > deadline)
         break;
@@ -269,13 +271,26 @@ public:
   }
 
 private:
+  struct State {
+    std::mutex mu;
+    std::condition_variable cv;
+    int arrived = 0;
+    int opened = 0;
+    bool timed_out = false;
+  };
+
+  // Lets `count` buffers through; returns whether a waiting buffer timed out before.
+  bool release(int count) {
+    std::lock_guard lock(state_->mu);
+    state_->opened = count;
+    state_->cv.notify_all();
+    return state_->timed_out;
+  }
+
   GstElement* appsrc_;
   GstPad* pad_;
   gulong probe_ = 0;
-  std::mutex mu_;
-  std::condition_variable cv_;
-  int arrived_ = 0;
-  int opened_ = 0;
+  std::shared_ptr<State> state_ = std::make_shared<State>();
 };
 
 void require_no_running_time(GstElement* appsrc) {
