@@ -291,7 +291,7 @@ def _classifier_roundtrip_process(phase, directory):
                "no-model save/load")
 
 
-def test_resnet50_saved_graph_runs_in_a_fresh_process(tmp_path):
+def test_resnet50_saved_graph_runs_in_a_fresh_process(tmp_path, capfd):
   archive = model_fixtures.strict_model_tar_path("SIMA_RESNET50_TAR").resolve()
 
   def digest():
@@ -302,28 +302,33 @@ def test_resnet50_saved_graph_runs_in_a_fresh_process(tmp_path):
     return value.digest()
 
   before = digest()
-  # Keep extraction paths short enough for the model runtime and isolate cleanup.
-  with tempfile.TemporaryDirectory(prefix="ng-", dir=os.environ.get("SIMA_MPK_EXTRACT_ROOT")) as mpk:
-    env = dict(os.environ, SIMA_RESNET50_TAR=str(archive), SIMA_MPK_CLEANUP_EXTRACTED="1",
-               SIMA_MPK_EXTRACT_ROOT=mpk, SIMA_MPK_EXTRACT_GC_STALE_PROC="0")
+  # Use a short, private extraction path that is retained on failure.
+  mpk = Path(tempfile.mkdtemp(prefix="ng-", dir=os.environ.get("SIMA_MPK_EXTRACT_ROOT")))
+  env = dict(os.environ, SIMA_RESNET50_TAR=str(archive), SIMA_MPK_CLEANUP_EXTRACTED="1",
+             SIMA_MPK_EXTRACT_ROOT=str(mpk), SIMA_MPK_EXTRACT_GC_STALE_PROC="0")
 
-    def phase(name):
-      # Do not kill a process that may still own accelerator buffers.
-      result = subprocess.run([sys.executable, str(Path(__file__).resolve()), name, str(tmp_path)],
-                              env=env, capture_output=True, text=True)
-      assert result.returncode == 0, result.stdout + result.stderr
+  def phase(name):
+    # Send diagnostics to the outer owner, even under pytest's default capture.
+    with capfd.disabled():
+      child = subprocess.Popen(
+          [sys.executable, str(Path(__file__).resolve()), name, str(tmp_path)], env=env)
+    # A reporting interruption must not kill a child that may still own accelerator buffers.
+    code = child.wait()
+    assert code == 0, f"classifier {name} exited with {code}; extraction root: {mpk}"
+    assert not any(mpk.iterdir()), f"classifier {name} left files in {mpk}"
 
-    phase("save")
-    original = json.loads((tmp_path / "classifier.json").read_text())
-    fragment, = original["model_fragments"]
-    resaved = json.loads((tmp_path / "classifier-resaved.json").read_text())
-    assert Path(fragment["source_path"]) == archive
-    assert resaved["model_fragments"][0]["model_id"] == fragment["model_id"]
-    extraction = Path(fragment["model_id"])
-    assert Path(mpk).resolve() in extraction.parents
-    assert not extraction.exists(), "save process did not retire its extraction directory"
-    phase("load")
+  phase("save")
+  original = json.loads((tmp_path / "classifier.json").read_text())
+  fragment, = original["model_fragments"]
+  resaved = json.loads((tmp_path / "classifier-resaved.json").read_text())
+  assert Path(fragment["source_path"]) == archive
+  assert resaved["model_fragments"][0]["model_id"] == fragment["model_id"]
+  extraction = Path(fragment["model_id"])
+  assert mpk.resolve() in extraction.parents
+  assert not extraction.exists(), "save process did not retire its extraction directory"
+  phase("load")
   assert digest() == before
+  mpk.rmdir()
 
 
 def test_yolov8_connected_saved_graph_keeps_named_detections(tmp_path):
