@@ -120,15 +120,18 @@ InputStream::~InputStream() {
 }
 
 InputStream::operator bool() const noexcept {
-  return state_ && state_->pipeline;
+  const auto state = std::atomic_load_explicit(&state_, std::memory_order_acquire);
+  return state && state->pipeline;
 }
 
 bool InputStream::can_push() const noexcept {
-  return state_ && state_->appsrc;
+  const auto state = std::atomic_load_explicit(&state_, std::memory_order_acquire);
+  return state && state->appsrc;
 }
 
 bool InputStream::can_pull() const noexcept {
-  return state_ && state_->appsink;
+  const auto state = std::atomic_load_explicit(&state_, std::memory_order_acquire);
+  return state && state->appsink;
 }
 
 bool InputStream::running() const {
@@ -564,6 +567,7 @@ void InputStream::stop() {
   GstElement* pipeline_ref = nullptr;
   GstElement* appsrc_ref = nullptr;
   std::unique_ptr<InputStream::State::CallbackCtx> cb_ctx_local;
+  std::deque<GstSample*> dropped_samples;
   bool callbacks_active = false;
   {
     std::lock_guard<std::mutex> lock(state_->pipeline_mu);
@@ -573,10 +577,7 @@ void InputStream::stop() {
       gst_app_sink_set_callbacks(GST_APP_SINK(state_->appsink), &empty, nullptr, nullptr);
       {
         std::lock_guard<std::mutex> qlock(state_->cb_mu);
-        for (auto* sample : state_->cb_queue) {
-          gst_sample_unref(sample);
-        }
-        state_->cb_queue.clear();
+        dropped_samples.swap(state_->cb_queue);
       }
       state_->cb_eos.store(true);
       cb_ctx_local = std::move(state_->cb_ctx);
@@ -590,6 +591,9 @@ void InputStream::stop() {
       appsrc_ref = state_->appsrc;
     }
   }
+  // Unlocked for the same reason as the pipeline teardown below.
+  for (GstSample* sample : dropped_samples)
+    gst_sample_unref(sample);
   if (callbacks_active) {
     const int timeout_ms = inputstream_cb_stop_timeout_ms();
     if (timeout_ms > 0) {
@@ -708,12 +712,16 @@ void InputStream::stop() {
       std::fprintf(stderr, "[STOP] InputStream::stop teardown state=%p pipeline=%p\n",
                    static_cast<void*>(state_.get()), static_cast<void*>(pipeline_ref));
     }
-    std::lock_guard<std::mutex> lock(state_->pipeline_mu);
-    if (state_->pipeline && !state_->teardown_started.exchange(true)) {
-      GstElement* pipeline = state_->pipeline;
-      state_->pipeline = nullptr;
-      pipeline_internal::stop_and_unref_no_flush(pipeline, state_->opt.teardown_policy);
+    // Unlock before the NULL transition: it can be slow, and it can free Python-owned buffers that
+    // need the GIL while the GIL's holder waits in acquire_pipeline_ref().
+    GstElement* pipeline = nullptr;
+    {
+      std::lock_guard<std::mutex> lock(state_->pipeline_mu);
+      if (state_->pipeline && !state_->teardown_started.exchange(true))
+        pipeline = std::exchange(state_->pipeline, nullptr);
     }
+    if (pipeline)
+      pipeline_internal::stop_and_unref_no_flush(pipeline, state_->opt.teardown_policy);
   }
   if (state_->worker.joinable()) {
     if (stop_trace_enabled()) {

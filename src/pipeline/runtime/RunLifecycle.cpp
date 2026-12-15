@@ -81,8 +81,10 @@ void runtime::RunCore::stop() {
   // Ensure the input thread can exit cleanly.
   close_input();
   {
+    // Freed after in_mu is released: a Python-owned input may wait for the GIL here.
+    std::deque<InputItem> dropped;
     std::lock_guard<std::mutex> lock(st->pipeline.in_mu);
-    st->pipeline.in_queue.clear();
+    dropped.swap(st->pipeline.in_queue);
   }
   st->stop_requested.store(true);
   if (st->power_monitor) {
