@@ -7,6 +7,9 @@
 #include "pipeline/graph/internal/GraphBuildInternal.h"
 #include "pipeline/runtime/RunInternal.h"
 #include "graph/internal/GraphRunState.h"
+#include "graph/GraphBuild.h"
+#include "graph/StageExecutor.h"
+#include "graph/nodes/StageNode.h"
 #include "graph/nodes/JoinBundle.h"
 #include "dmabuf_test_utils.h"
 #include "owned_output_test_utils.h"
@@ -36,8 +39,10 @@
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <future>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -46,6 +51,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -1292,6 +1298,204 @@ void require_owned_sibling_bypasses_dsp_loan_gate() {
           "releasing a DSP loan must recover the queued output");
 }
 
+template <class Cleanup> struct ScopeExit {
+  Cleanup cleanup;
+  ~ScopeExit() {
+    cleanup();
+  }
+};
+
+// Polls a counter that another thread advances; the bound only stops a hang.
+template <class Predicate> void wait_for(Predicate&& reached, const char* what) {
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (!reached()) {
+    require(std::chrono::steady_clock::now() < deadline, what);
+    std::this_thread::yield();
+  }
+}
+
+// One DSP output whose loans the application holds, so the next pull of it stalls.
+struct StalledDspOutput {
+  std::shared_ptr<simaai::neat::runtime::RunCore> core;
+  std::shared_ptr<simaai::neat::runtime::GraphSinkQueue> sink;
+  std::vector<simaai::neat::Sample> held;
+
+  StalledDspOutput() {
+    using namespace simaai::neat;
+    runtime::ExecutionGraphPlan plan;
+    auto output = OutputOptions::EveryFrame(4);
+    output.placement = OutputPlacement::DSP;
+    auto& segment = plan.pipeline_segments.emplace_back();
+    segment.id = 0;
+    segment.nodes.push_back(nodes::Output("dsp", output));
+    segment.node_ids.push_back(0);
+    segment.boundary.direct_graph_sink = true;
+    plan.named_outputs.emplace("dsp", runtime::Endpoint{runtime::Endpoint::Kind::GraphSink, 0});
+    runtime::RunCoreStartOptions start;
+    start.run_options.queue_depth = 1;
+    start.graph_options = runtime::graph_runtime_options_from_run_options(start.run_options);
+    core = runtime::RunCore::start(std::move(plan), std::move(start));
+    sink = core->graph_execution().sinks.at(0);
+    require(core->holder_loan_gate != nullptr, "DSP output must use the loan gate");
+    held.resize(static_cast<std::size_t>(core->holder_loan_gate->credit_limit()));
+    for (auto& sample : held) {
+      enqueue(1);
+      PullError error;
+      require(pull(0, sample, error) == PullStatus::Ok, "DSP output should take an available loan");
+    }
+  }
+
+  void enqueue(int frame_id) const {
+    require(sink->try_push({make_legacy_device_gst_sample(frame_id)}),
+            "fixture could not queue a device frame");
+  }
+
+  simaai::neat::PullStatus pull(int timeout_ms, simaai::neat::Sample& sample,
+                                simaai::neat::PullError& error) const {
+    return core->pull_named_output("dsp", timeout_ms, sample, &error);
+  }
+
+  std::uint64_t pops() const {
+    return sink->stats().pop_count;
+  }
+};
+
+void require_loan_stalled_poll_keeps_frame_across_close() {
+  using namespace simaai::neat;
+  StalledDspOutput run;
+  run.enqueue(9);
+  Sample sample;
+  PullError error;
+  require(run.pull(0, sample, error) == PullStatus::Timeout, "a loan-stalled poll must time out");
+  run.sink->close();
+  require(run.pull(0, sample, error) == PullStatus::Timeout,
+          "a loan-stalled poll after close must keep the frame queued");
+  run.held.back() = {};
+  require(run.pull(0, sample, error) == PullStatus::Ok && sample.frame_id == 9,
+          "the stalled frame must arrive once a loan is free");
+  Sample after;
+  require(run.pull(0, after, error) == PullStatus::Closed,
+          "the output must close after its last frame");
+}
+
+void require_loan_stalled_wait_survives_close() {
+  using namespace simaai::neat;
+  StalledDspOutput run;
+  run.enqueue(10);
+  const auto first_pop = run.pops() + 1U;
+  auto waiting = std::async(std::launch::async, [&] {
+    Sample sample;
+    PullError error;
+    const auto status = run.pull(-1, sample, error);
+    return std::pair{status, sample.frame_id};
+  });
+  const ScopeExit stop{[&] { run.core->graph_signal_stop(); }};
+  wait_for([&] { return run.pops() >= first_pop; }, "the pull never took the stalled frame");
+  run.sink->close();
+  const auto retry = run.pops() + 1U;
+  wait_for([&] { return run.pops() >= retry; }, "the stalled pull did not retry after close");
+  run.held.back() = {};
+  const auto [status, frame_id] = waiting.get();
+  require(status == PullStatus::Ok && frame_id == 10,
+          "a loan-stalled unbounded pull must deliver the frame after close");
+  Sample sample;
+  PullError error;
+  require(run.pull(0, sample, error) == PullStatus::Closed,
+          "the frame must be delivered exactly once before Closed");
+}
+
+void require_stop_ends_loan_stalled_wait() {
+  using namespace simaai::neat;
+  for (const bool failed : {false, true}) {
+    StalledDspOutput run;
+    run.enqueue(11);
+    const auto retried = run.pops() + 2U;
+    auto waiting = std::async(std::launch::async, [&] {
+      Sample sample;
+      PullError error;
+      const auto status = run.pull(-1, sample, error);
+      return std::pair{status, error};
+    });
+    const ScopeExit stop{[&] { run.core->graph_signal_stop(); }};
+    wait_for([&] { return run.pops() >= retried; }, "the stalled pull did not retry");
+    if (failed) {
+      run.core->graph_request_stop(std::string("Test stage failed."));
+    } else {
+      run.core->graph_signal_stop();
+    }
+    const auto [status, error] = waiting.get();
+    require(status == PullStatus::Error, "a stop must end a loan-stalled pull with Error");
+    if (failed) {
+      require(error.code == error_codes::kRuntimeElementFailed &&
+                  error.message.find("Test stage failed.") != std::string::npos,
+              "an error-driven stop must report the recorded error");
+    } else {
+      require(error.code == error_codes::kRuntimePull &&
+                  error.message.find("release older zero-copy outputs and retry") !=
+                      std::string::npos &&
+                  error.message.find("failed to restore") == std::string::npos,
+              "a stop must report the loan wait it ended");
+    }
+    require(run.sink->size() == 1U, "a stop must leave the stalled frame queued");
+  }
+}
+
+class PassThroughStage final : public simaai::neat::graph::StageExecutor {
+public:
+  void set_ports(const simaai::neat::graph::StagePorts& ports) override {
+    out_port_ = ports.only_output();
+  }
+
+  void on_input(simaai::neat::graph::StageMsg&& msg,
+                std::vector<simaai::neat::graph::StageOutMsg>& out) override {
+    out.push_back(
+        simaai::neat::graph::StageOutMsg{.out_port = out_port_, .sample = std::move(msg.sample)});
+  }
+
+private:
+  simaai::neat::graph::PortId out_port_ = simaai::neat::graph::kInvalidPort;
+};
+
+void require_graph_run_output_loan_stall_ends_on_stop() {
+  using namespace simaai::neat;
+  using graph::PortDesc;
+  graph::Graph g;
+  const auto pass = g.add(std::make_shared<graph::nodes::StageNode>(
+      "PassThrough", [] { return std::make_unique<PassThroughStage>(); },
+      std::vector<PortDesc>{PortDesc{.name = "in", .spec = OutputSpec{}}},
+      std::vector<PortDesc>{PortDesc{.name = "out", .spec = OutputSpec{}}}, "pass"));
+  graph::GraphRunOptions options;
+  options.pipeline.queue_depth = 1;
+  options.pipeline.output_memory = OutputMemory::ZeroCopy;
+  graph::GraphRun run = graph::build(std::move(g), options);
+  auto out = run.output(pass);
+
+  std::vector<Sample> held;
+  for (int id = 1;; ++id) {
+    require(id <= 64, "the GraphRun zero-copy output never ran out of loans");
+    require(run.push(pass, make_legacy_device_gst_sample(id)), "GraphRun rejected a device frame");
+    auto sample = out.pull(2000);
+    if (!sample) {
+      break;
+    }
+    held.push_back(std::move(*sample));
+  }
+  require(!held.empty() && !out.pull(0).has_value(),
+          "a loan-stalled GraphRun poll must return no sample");
+  // Releasing one output proves the loans held the frame back; holding the frame stalls again.
+  const auto stalled_id = static_cast<std::int64_t>(held.size()) + 1;
+  held.back() = {};
+  auto recovered = out.pull(2000);
+  require(recovered.has_value() && recovered->frame_id == stalled_id,
+          "a GraphRun pull must deliver the stalled frame once a loan is free");
+  held.back() = std::move(*recovered);
+  require(run.push(pass, make_legacy_device_gst_sample(static_cast<int>(stalled_id) + 1)),
+          "GraphRun rejected a device frame");
+  auto waiting = std::async(std::launch::async, [&] { return out.pull(-1); });
+  run.stop();
+  require(!waiting.get().has_value(), "stop must end a loan-stalled GraphRun pull");
+}
+
 } // namespace
 
 RUN_TEST(
@@ -1306,6 +1510,10 @@ RUN_TEST(
       require_loan_stall_warns_once_per_stall();
       require_graph_output_loan_stall_warns_once_per_stall();
       require_owned_sibling_bypasses_dsp_loan_gate();
+      require_loan_stalled_poll_keeps_frame_across_close();
+      require_loan_stalled_wait_survives_close();
+      require_stop_ends_loan_stalled_wait();
+      require_graph_run_output_loan_stall_ends_on_stop();
       require_owned_internal_output_releases_producer_loans();
       require_owned_pull_copies_every_borrowed_tensor();
       require_owned_pull_copies_app_wrapped_storage();

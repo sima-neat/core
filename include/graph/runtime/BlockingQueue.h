@@ -270,7 +270,8 @@ public:
   }
 
   /// Restore an item popped by `pop_with_restore_reservation()` without exposing the reserved slot
-  /// to producers in between. Returns false only if the queue was closed or no reservation exists.
+  /// to producers in between. The item was accepted before any close(), so a closed queue takes it
+  /// back too. Returns false only if no reservation exists.
   bool restore_reserved_front(T&& item) {
     const bool timing = timing_enabled();
     std::lock_guard<std::mutex> lock(mu_);
@@ -278,11 +279,6 @@ public:
       return false;
     }
     --restore_reservations_;
-    if (closed_) {
-      push_closed_count_.fetch_add(1, std::memory_order_relaxed);
-      cv_not_full_.notify_one();
-      return false;
-    }
     queue_.push_front(QueueEntry{std::move(item), timing
                                                       ? std::chrono::steady_clock::now()
                                                       : std::chrono::steady_clock::time_point{}});

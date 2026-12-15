@@ -581,7 +581,9 @@ std::optional<Sample> GraphRun::Output::pull(int timeout_ms, GraphRunStats* stat
     std::string loan_error;
     if (!state->core->attach_public_output_loan(result, &loan_error)) {
       queued->sample = std::move(result);
-      (void)state->core->graph_restore_reserved_sink_front(node_, std::move(*queued));
+      if (!state->core->graph_restore_reserved_sink_front(node_, std::move(*queued)) ||
+          state->core->graph_stop_requested())
+        return std::nullopt;
       if (timeout_ms == 0)
         return std::nullopt;
       if (has_deadline) {

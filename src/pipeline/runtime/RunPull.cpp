@@ -192,6 +192,17 @@ PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
           err, error_codes::kRuntimePull, message + " (failed to restore graph output queue)");
       return PullStatus::Error;
     }
+    // The frame stays queued; a stop ends the wait for a loan that may never be released.
+    if (core.graph_stop_requested()) {
+      if (std::optional<PullError> typed = core.graph_last_error_detail(); typed.has_value()) {
+        if (err) {
+          *err = std::move(*typed);
+        }
+      } else {
+        pipeline_internal::error_util::set_pull_error(err, error_codes::kRuntimePull, message);
+      }
+      return PullStatus::Error;
+    }
     warn_if_graph_output_loan_stalled(core, node_id, message);
     if (timeout_ms == 0) {
       pipeline_internal::error_util::set_pull_error(err, error_codes::kRuntimePull, message);

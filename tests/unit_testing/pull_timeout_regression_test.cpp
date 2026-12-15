@@ -216,6 +216,14 @@ template <class Predicate> void wait_for_queue(Predicate&& reached, const char* 
   }
 }
 
+// Runs before the pulling future joins, so a failed check cannot leave that pull blocked.
+template <class Cleanup> struct ScopeExit {
+  Cleanup cleanup;
+  ~ScopeExit() {
+    cleanup();
+  }
+};
+
 void close_after_miss_keeps_last_frame() {
   const DirectSinkRun run;
   // The pull checks for errors after an empty pop: holding that lock parks it right there.
@@ -226,6 +234,11 @@ void close_after_miss_keeps_last_frame() {
     const auto status = run.pull(0, sample, error);
     return std::pair{status, error.message};
   });
+  const ScopeExit unlock{[&] {
+    if (errors.owns_lock()) {
+      errors.unlock();
+    }
+  }};
   wait_for_queue([&] { return run.sink->stats().pop_timeout_count == 1U; },
                  "The pull never missed the empty queue");
   run.enqueue(41);
@@ -238,43 +251,48 @@ void close_after_miss_keeps_last_frame() {
   run.require_last_frame(41);
 }
 
-// A reservation is a frame another pull of this output is still delivering.
-void close_waits_for_reserved_frame() {
+// A reservation is a frame another pull of this output is still delivering; it may come back.
+void close_keeps_reserved_frame() {
   {
     const DirectSinkRun run;
     run.enqueue(42);
-    require(run.core->graph_pull_msg_with_restore_reservation(kDirectSink, 0).has_value(),
-            "Could not reserve the queued frame");
+    auto reserved = run.core->graph_pull_msg_with_restore_reservation(kDirectSink, 0);
+    require(reserved.has_value(), "Could not reserve the queued frame");
     run.sink->close();
     Sample sample;
     PullError error;
     require(run.pull(0, sample, error) == PullStatus::Timeout,
             "A poll reported Closed while a frame was reserved");
-    require(run.core->graph_release_sink_restore_reservation(kDirectSink),
-            "Could not release the reserved frame");
-    run.require_closed();
+    require(run.core->graph_restore_reserved_sink_front(kDirectSink, std::move(*reserved)),
+            "A reserved frame could not be put back after the output closed");
+    run.require_last_frame(42);
   }
 
   const DirectSinkRun run;
   run.enqueue(43);
-  require(run.core->graph_pull_msg_with_restore_reservation(kDirectSink, 0).has_value(),
-          "Could not reserve the queued frame");
+  auto reserved = run.core->graph_pull_msg_with_restore_reservation(kDirectSink, 0);
+  require(reserved.has_value(), "Could not reserve the queued frame");
   run.sink->close();
-  std::atomic<bool> released{false};
   auto waiting = std::async(std::launch::async, [&] {
     Sample sample;
     PullError error;
     const auto status = run.pull(-1, sample, error);
-    return std::pair{status, released.load()};
+    return std::pair{status, sample.frame_id};
   });
-  wait_for_queue([&] { return run.sink->stats().pop_closed_empty_count >= 1U; },
-                 "The unbounded pull never saw the closed queue");
-  released.store(true);
-  require(run.core->graph_release_sink_restore_reservation(kDirectSink),
-          "Could not release the reserved frame");
-  const auto [status, after_release] = waiting.get();
-  require(status == PullStatus::Closed && after_release,
-          "An unbounded pull ended before the reserved frame was delivered");
+  bool settled = false;
+  const ScopeExit settle{[&] {
+    if (!settled) {
+      (void)run.core->graph_release_sink_restore_reservation(kDirectSink);
+    }
+  }};
+  // A second empty pop of the closed queue shows the pull waited while the frame was reserved.
+  wait_for_queue([&] { return run.sink->stats().pop_closed_empty_count >= 2U; },
+                 "The unbounded pull did not wait for the reserved frame");
+  settled = run.core->graph_restore_reserved_sink_front(kDirectSink, std::move(*reserved));
+  require(settled, "A reserved frame could not be put back after the output closed");
+  const auto [status, frame_id] = waiting.get();
+  require(status == PullStatus::Ok && frame_id == 43,
+          "An unbounded pull did not deliver the reserved frame");
   run.require_closed();
 }
 
@@ -284,7 +302,7 @@ RUN_TEST("pull_timeout_regression_test", [] {
   using namespace simaai::neat;
 
   close_after_miss_keeps_last_frame();
-  close_waits_for_reserved_frame();
+  close_keeps_reserved_frame();
   seedless_pull_respects_timeout();
   lazy_build_shares_pull_deadline();
 
