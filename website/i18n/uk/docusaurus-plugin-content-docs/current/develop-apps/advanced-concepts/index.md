@@ -16,7 +16,7 @@ slug: /develop-apps/advanced-concepts/
     <ul class="overview-link-list">
       <li><a class="overview-link-card" href="/develop-apps/advanced-concepts/graphs/"><strong>Графи</strong><span>Компонуйте моделі, вузли, іменовані входи й виходи, гілки та запуски.</span></a></li>
       <li><a class="overview-link-card" href="/develop-apps/advanced-concepts/mipi-camera-input/"><strong>Використання камери MIPI</strong><span>Побудуйте граф від камери до моделі з власним джерелом, входом libcamera та попередньою обробкою на CVU.</span></a></li>
-      <li><a class="overview-link-card" href="/develop-apps/advanced-concepts/usb-camera-input/"><strong>Використання USB-камери</strong><span>Зчитуйте вебкамеру UVC MJPEG за її стабільним ідентифікатором, декодуйте її кадри на місці або пересилайте її JPEG.</span></a></li>
+      <li><a class="overview-link-card" href="/develop-apps/advanced-concepts/usb-camera-input/"><strong>Використання USB-камери</strong><span>Зчитуйте вебкамеру UVC MJPEG за її стабільним ідентифікатором, декодуйте її кадри або пересилайте її JPEG.</span></a></li>
       <li><a class="overview-link-card" href="/develop-apps/advanced-concepts/video_sender/"><strong>Передавання відео</strong><span>Передавайте вихідне відео застосунку Neat потоком H.264 через RTP/UDP.</span></a></li>
       <li><a class="overview-link-card" href="/develop-apps/advanced-concepts/metadata_sender/"><strong>Надсилання метаданих JSON</strong><span>Публікуйте структуровані метадані застосунку у форматі JSON через UDP.</span></a></li>
     </ul>

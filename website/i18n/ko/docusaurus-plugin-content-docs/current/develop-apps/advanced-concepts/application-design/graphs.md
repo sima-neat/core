@@ -736,13 +736,27 @@ RTSP 디코딩 그룹은 C++와 Python에서 동일한 디코더 제어 옵션�
 
 | `RtspDecodedInputOptions` 필드 | 기본값 | 용도 |
 | --- | --- | --- |
-| `decoder_input_buffers` | `-1` | 압축 입력 버퍼 수입니다. 설정하지 않으면 런타임 기본값을 사용합니다. |
-| `num_buffers` | `-1` | 디코딩 출력 풀의 버퍼 수입니다. 설정하지 않으면 자동으로 크기를 정합니다. |
-| `decoder_tuning` | `""` | `throughput-low-latency`와 같은 선택적 디코더 프리셋입니다. |
-| `decoder_memory_opt` | `false` | 레거시 메모리 프리셋입니다. 명시적인 `decoder_tuning`이 우선합니다. |
+| `decoder_input_buffers` | `-1` | 압축 입력 풀의 버퍼 수(2~100)입니다. 설정하지 않으면 디코더 기본값을 사용합니다. |
+| `num_buffers` | `-1` | 디코딩 출력 풀의 버퍼 수(2~100)입니다. 설정하지 않으면 디코더 기본값을 사용합니다. |
+| `decoder_tuning` | `""` | 더 이상 사용되지 않으며, 설정하면 경고를 한 번 출력합니다. `throughput-low-latency`는 `decoder_dpb_mode`가 비어 있으면 `no-reordering`을 설정하고, 다른 값은 효과가 없습니다. |
+| `decoder_memory_opt` | `false` | 더 이상 사용되지 않으며 효과가 없습니다. true이면 경고를 한 번 출력합니다. |
+| `decoder_dpb_mode` | `""` | `normal` 또는 `no-reordering`(스트림에 재정렬이 필요 없다는 호출자의 약속). 비워 두면 디코더 기본값을 사용합니다. |
 | `decoder_sched` | `""` | 채널 허용 방식에 대한 선택적 부하 검사: `realtime`은 맞지 않는 채널을 거부합니다. 비워 두면 디코더 기본값(`non-realtime`, 부하 검사 없음, 이전과 동일). |
 
-튜닝 프리셋을 사용해도 양수로 지정한 버퍼 수는 유지됩니다. 미설정 값으로는 `-1`을 사용합니다. 기존의 0 이하 값도 해당 속성을 설정하지 않습니다. `throughput-low-latency` 프리셋은 재정렬을 비활성화하므로 B 프레임의 표시 순서 재정렬이 없는 호환 스트림이 필요합니다. 입력 버퍼 수는 바이트 용량을 설정하지 않습니다. 이 제어 옵션은 이미 `SimaDecodeOptions`의 `input_buffers`, `num_buffers`, `decoder_tuning`, `memory_opt`로 제공됩니다.
+미설정 값으로는 `-1`을 사용합니다. 기존의 0 이하 값도 해당 속성을 설정하지 않습니다. 2~100 범위를 벗어난 양수 버퍼 수를 지정하면 그룹은 생성 시 `misconfig.option_out_of_range`로 거부합니다. 디코더는 입력을 최대 64개, 출력을 최대 50개까지 사용합니다. 이보다 큰 `decoder_input_buffers`와 `num_buffers`는 각각 경고와 함께 낮춥니다. 입력 버퍼 수는 바이트 용량을 설정하지 않습니다. `decoder_tuning`과 `decoder_memory_opt`는 디코더로 전송되지 않으며, `decoder_memory_opt`는 효과가 없습니다. 이 제어 옵션은 `SimaDecodeOptions`에도 `input_buffers`, `num_buffers`, `decoder_tuning`, `memory_opt`로 제공됩니다.
+
+`decoder_dpb_mode`(`SimaDecodeOptions`에서는 `dpb_mode`)는 `dpb-mode`로 `neatdecoder`에 전달됩니다.
+`no-reordering`은 스트림에 재정렬이 필요 없다는 호출자의 약속입니다.
+프로그레시브 H.264에서는 스트림이 무엇을 선언하든 적용되며, 재정렬이 있는 스트림도 (출력 버퍼가 충분하면) 오류 없이 디코딩되지만 프레임은 디코딩 순서로 출력되고 각자의 타임스탬프를 가집니다.
+HEVC는 이를 출력 동작에만 적용합니다.
+픽처는 디코딩이 끝나기 전까지 출력되고, DPB 크기와 최소 출력 개수는 레벨의 값 그대로입니다.
+재정렬이 있는 HEVC 스트림은 표시 순서도 보장된 디코딩 순서도 아닌 순서로 출력되며, 각 프레임은 한 번씩 출력됩니다.
+SPS가 인터레이스 부호화를 허용하는 H.264(`frame_mbs_only_flag` 0)와 JPEG는 일반 모드로 동작하며 디코더가 경고를 출력합니다.
+프레임 자르기가 없는 프레임 픽처로 된 이런 H.264 스트림(MBAFF 아님, 필드 픽처 아님)은 일반 DPB로 디코딩되며, 설정된 너비 곱하기 높이가 921,600픽셀 이하(1280x720과 720x1280 포함)이면 명령을 하나만 처리 중으로 두고 동작합니다. DevKit 한 대에서 `no-reordering`을 지정한 1280x704 스트림은 60프레임을 모두 소프트웨어 디코딩과 같게 디코딩했고, 경고 `dpb-mode=no-reordering was not applied; the decoder runs with the normal DPB (minimum output count 8)`가 출력되었습니다. 페이싱 없는 속도는 기본 모드보다 36퍼센트 낮았고(프로그레시브 스트림은 37퍼센트 낮음), 자동 출력 개수는 기본 모드의 11에 비해 10이었습니다(`no-reordering`을 지정한 프로그레시브 스트림은 7).
+프레임 자르기가 있으면 디코더는 SPS 수직 오프셋의 절반만 자릅니다. 16행을 자르도록 1280x736으로 부호화된 1280x720 스트림은 1280x728로 보고되고, 플러그인이 다시 시작되며 첫 GOP가 손실되고(60프레임 중 30프레임), `no-reordering`에서는 실행이 `Automatic decoder output count changed`로 실패합니다.
+디코더는 H.264 필드 픽처를 프레임을 전달하기 전에 거부하지만(상태 525, `neatdecoder`의 치명적 오류 하나 `Decoder refused the stream: unsupported interlaced stream`, 재시작 없음. 슬라이스 헤더가 필드 픽처를 선언하도록 만든 클립(헤더만 고친 것이며 인코더가 만든 필드 스트림이 아닙니다)으로 보드에서 확인했습니다) MBAFF 스트림은 스트림 끝이 알려진 뒤에야 거부하며(상태 527), 그때까지는 프레임도 오류도 전달하지 않습니다.
+`dpb-mode` 속성이 없는 `neatdecoder`는 파이프라인
+파싱에 실패합니다.
 
 `decoder_sched`(`SimaDecodeOptions`에서는 `sched`)는 `dec-sched`로 `neatdecoder`에 전달됩니다. 두 모드에 대한 설명은 노드 레퍼런스를 참조하십시오. `dec-sched` 속성이 없는 `neatdecoder`는 파이프라인 구문 분석에 실패합니다.
 
@@ -750,7 +764,6 @@ RTSP 디코딩 그룹은 C++와 Python에서 동일한 디코더 제어 옵션�
 source = pyneat.RtspDecodedInputOptions()
 source.url = "rtsp://camera/stream"
 source.decoder_input_buffers = 2
-source.decoder_tuning = "throughput-low-latency"
 # Leave num_buffers at -1 to use automatic output sizing.
 app.add(pyneat.groups.rtsp_decoded_input(source))
 ```
