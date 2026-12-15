@@ -78,6 +78,13 @@ def _resolve_fixture_image(rel_path: Path) -> Path | None:
   return None
 
 
+def _required_fixture_image(rel_path) -> Path:
+  # A missing fixture must fail, not skip, or the check silently stops running.
+  path = _resolve_fixture_image(Path(rel_path))
+  assert path is not None, f"{rel_path} is not installed"
+  return path
+
+
 def _fixture_image_path(rel_path: Path) -> Path:
   path = _resolve_fixture_image(rel_path)
   if path is not None:
@@ -749,9 +756,7 @@ def test_yolo_boxdecode_real_fixture_path_is_runtime_usable(tmp_path):
 
 def test_yolo_model_run_respects_input_format():
   model_tar = _env_path("SIMA_YOLO_TAR")
-  image_path = _resolve_fixture_image(Path("tests/images/people.jpg"))
-  assert image_path is not None, "Missing tests/images/people.jpg"
-  rgb = _decode_rgb_image(image_path)
+  rgb = _decode_rgb_image(_required_fixture_image("tests/images/people.jpg"))
   bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
   opt = pyneat.ModelOptions()
   opt.preprocess.kind = pyneat.InputKind.Image
