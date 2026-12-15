@@ -112,7 +112,9 @@ void carried(const std::string& row, Graph g, const std::string& subject) {
     require(got == error_codes::kCameraNotFound || got == error_codes::kIoOpen ||
                 got == error_codes::kMediaCaps,
             row + ": code " + got + ": " + what);
-    require_contains(what, "Graph::build: " + subject + ": ", row);
+    // Cameras without a camera_name both take the first camera listed: the second is in use, and
+    // the error names that node, not necessarily `subject`.
+    require_contains(what, "Graph::build: node CameraInput '", row);
   }
   std::cout << "[OK] " << row << " (camera library present: " << got << ")\n";
 }
