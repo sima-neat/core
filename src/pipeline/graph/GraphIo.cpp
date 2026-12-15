@@ -962,7 +962,12 @@ ResizeSpec parse_resize_json(const JsonValue::JsonObject& obj) {
       value && value->type != JsonValue::Type::Null) {
     spec.interpolation =
         static_cast<ResizeInterpolation>(strict_enum_field(obj, "interpolation", 0));
-    (void)internal::resolve_resize_scaling_type(spec);
+    try {
+      (void)internal::resolve_resize_scaling_type(spec);
+    } catch (const NeatError& e) {
+      // The file boundary supplies the save/load error code, not the planner.
+      throw std::invalid_argument(e.report().repro_note);
+    }
   }
   if (const auto* value = object_field(obj, "shorter_side");
       value && value->type != JsonValue::Type::Null) {
