@@ -1442,8 +1442,8 @@ void model_rows(const std::string& archive) {
          "takes NV12 frames",
          [&] { return merged_with_input(2, detector(), nv12_frames(), 2U, nullptr, mjpeg422); }}}) {
     refused(row, graph(), error_codes::kPipelineShape, "Input [app]",
-            "it joins a merge of cameras that give NV16 frames (out_format = NV16), and a pushed "
-            "Input of a merge on this backend takes NV12 frames");
+            "it joins a merge in which node SimaDecode gives NV16 frames (out_format = NV16), and "
+            "a pushed Input of a merge on this backend takes NV12 frames");
   }
   {
     // Cameras of two formats in front of a Model are planned once they answer, each by its own

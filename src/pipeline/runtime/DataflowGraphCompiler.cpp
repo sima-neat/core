@@ -1317,16 +1317,24 @@ void plan_cameras(const DataflowGraphView& view, const Qualification& q, Dataflo
       // holds against the cameras' once they are open (plan_camera_component); its frames carry
       // its link's stream id. Its push copies each frame into a slot of the merge's own frame
       // spec, which is host-addressable device memory: the push itself is a host input's.
+      // A camera of NV16 frames (4:2:2 Motion JPEG) or YUYV frames anywhere in the merge: a pushed
+      // Input's frame is copied into an NV12 layout (DataflowInputPort::copy_into_frame), so it is
+      // refused here, before any camera is opened.
+      const auto not_nv12 =
+          std::find_if(planned.chains.begin(), planned.chains.end(),
+                       [](const DataflowCameraConfig& c) { return c.yuv422 || c.yuyv; });
       for (std::size_t k = 0; k < merge.pushed.size(); ++k) {
         DataflowInputConfig& input = config.inputs[merge.pushed[k]];
-        if (first.yuv422 || first.yuyv) {
-          // The merge's frames are its cameras' NV16 frames (4:2:2 Motion JPEG cameras) or YUYV
-          // frames, and a pushed Input's frame is copied into an NV12 layout
-          // (DataflowInputPort::copy_into_frame).
+        if (not_nv12 != planned.chains.end()) {
+          // A USB camera of format "NV16" decodes inside CameraInput; any other NV16 camera's
+          // SimaDecode states out_format = NV16.
+          const bool usb_nv16 =
+              not_nv12->bus == DataflowCameraConfig::Bus::Usb && !not_nv12->local_units;
+          const char* frames = not_nv12->yuyv ? "YUYV frames (format \"YUYV\")"
+                               : usb_nv16     ? "NV16 frames (format \"NV16\")"
+                                              : "NV16 frames (out_format = NV16)";
           *why = {nullptr, "Input " + dataflow_names_text(input.names),
-                  std::string("it joins a merge of cameras that give ") +
-                      (first.yuyv ? "YUYV frames (format \"YUYV\")"
-                                  : "NV16 frames (out_format = NV16)") +
+                  "it joins a merge in which node " + not_nv12->decoder_text + " gives " + frames +
                       ", and a pushed Input of a merge on this backend takes NV12 frames"};
           return;
         }

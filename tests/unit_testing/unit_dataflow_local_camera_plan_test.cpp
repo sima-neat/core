@@ -17,7 +17,8 @@
 //             with a USB or an IP camera
 //   refused   a MIPI format other than NV12; a camera and a public Input (the source named by its
 //             kind); a USB camera's JPEGs into a Model; a SimaDecode behind a USB camera of format
-//             NV12 or YUYV; UsbCameraInput, GStreamer's node, by name; a local camera's own queue
+//             NV12 or YUYV; a pushed Input in a merge with a YUYV camera (not the first);
+//             UsbCameraInput, GStreamer's node, by name; a local camera's own queue
 //             with leaky_queue = false in front of a merge (a Block link: the queue mapping), while
 //             leaky_queue = true and insert_queue = false are carried there (KeepLatest)
 #include "nodes/common/JpegParse.h"
@@ -475,6 +476,29 @@ void refused_rows() {
   // camera's layout: the build goes on to open the cameras.
   merges("USB: a YUYV and an NV12 camera in one merge into an Output",
          merged({usb("NV12", "usb-a"), usb("YUYV", "usb-b")}));
+  {
+    // A pushed Input beside a YUYV camera that is not the merge's first: refused before any camera
+    // is opened (no camera of these IDs exists), naming that camera.
+    InputOptions in;
+    in.payload_type = PayloadType::Image;
+    in.format = FormatTag::NV12;
+    in.width = 640;
+    in.height = 480;
+    Graph g;
+    const Graph into = detector();
+    for (const CameraInputOptions& opt : {usb("NV12", "usb-a"), usb("YUYV", "usb-b")}) {
+      Graph chain;
+      chain.add(nodes::CameraInput(opt));
+      g.connect(chain, into);
+    }
+    Graph app("app_source");
+    app.add(nodes::Input("app", in));
+    g.connect(app, into);
+    refused("USB: an NV12 and a YUYV camera and a pushed Input in one merge", std::move(g),
+            error_codes::kPipelineShape, "Input [app]",
+            "it joins a merge in which node CameraInput 'usb-b' gives YUYV frames (format "
+            "\"YUYV\"), and a pushed Input of a merge on this backend takes NV12 frames");
+  }
   {
     SimaDecodeOptions decode;
     decode.type = SimaDecodeType::MJPEG;
