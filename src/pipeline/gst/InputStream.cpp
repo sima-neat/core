@@ -637,6 +637,9 @@ bool flush_pending_buffer(InputStream::State& st, const char* where) {
   std::chrono::steady_clock::time_point t_push_start{};
   if (timings)
     t_push_start = std::chrono::steady_clock::now();
+  if (!apply_input_timestamp_fallback(st, &buf)) {
+    throw std::runtime_error("InputStream: failed to prepare pending buffer timestamps");
+  }
   auto observed = st.input_publication_measurement.observe(buf);
   GstFlowReturn ret = gst_app_src_push_buffer(GST_APP_SRC(st.appsrc), buf);
   observed.finish(ret);
@@ -850,10 +853,18 @@ BuiltBuffer build_buffer_with_fill(
   }
   update_simaai_meta_fields(buf, frame_id_override, input_seq_override, orig_input_seq_override,
                             stream_id_override, buffer_name_override, timing_override.pts_ns);
-  if (!write_sample_timing_to_gst_buffer(buf, timing_override)) {
-    if (!st.opt.reuse_input_buffer || release_reuse_buffer_on_fail) {
-      release_input_buffer(buf, (std::string(tag) + ":sample_timing_fail").c_str());
+  if (st.opt.reuse_input_buffer) {
+    // Submit a separate header so explicit and automatic timing never sticks to the backing.
+    buf = gst_buffer_copy(buf);
+    if (!buf) {
+      throw std::runtime_error(std::string(where) + ": failed to copy reusable input header");
     }
+    GST_BUFFER_PTS(buf) = GST_CLOCK_TIME_NONE;
+    GST_BUFFER_DTS(buf) = GST_CLOCK_TIME_NONE;
+    GST_BUFFER_DURATION(buf) = GST_CLOCK_TIME_NONE;
+  }
+  if (!write_sample_timing_to_gst_buffer(buf, timing_override)) {
+    release_input_buffer(buf, (std::string(tag) + ":sample_timing_fail").c_str());
     throw std::runtime_error(std::string(where) + ": failed to write sample timing metadata");
   }
   if (!has_simaai_preprocess_meta(buf) && input_width > 0 && input_height > 0) {
@@ -866,7 +877,7 @@ BuiltBuffer build_buffer_with_fill(
   }
 
   BuiltBuffer out;
-  out.buffer = st.opt.reuse_input_buffer ? gst_buffer_ref(buf) : buf;
+  out.buffer = buf;
   if (record_timings) {
     out.alloc_ns = static_cast<std::uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(t_alloc_end - t_alloc_start).count());
@@ -991,15 +1002,13 @@ bool InputStream::push_with_fill(const char* where,
       timings || push_timing, "push_with_fill", true, input_width, input_height);
   const auto t_build_end =
       push_timing ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-  GstBuffer* buf = built.buffer;
-  GstBuffer* push_src = buf;
+  GstBuffer* push_buf = built.buffer;
 
   std::chrono::steady_clock::time_point t_push_start{};
   if (timings || push_timing)
     t_push_start = std::chrono::steady_clock::now();
-  GstBuffer* push_buf = push_src;
-  if (st->opt.reuse_input_buffer && push_src == buf) {
-    push_buf = gst_buffer_ref(buf);
+  if (!apply_input_timestamp_fallback(*st, &push_buf)) {
+    throw std::runtime_error("InputStream: failed to prepare input buffer timestamps");
   }
   const size_t buf_bytes = gst_buffer_get_size(push_buf);
   log_push_refcount(where, push_buf);
@@ -1036,11 +1045,7 @@ bool InputStream::push_with_fill(const char* where,
   }
 
   if (ret != GST_FLOW_OK) {
-    if (st->opt.reuse_input_buffer) {
-      release_input_buffer_on_push_fail(push_buf, "push_with_fill:push_fail_ref");
-    } else {
-      release_input_buffer_on_push_fail(buf, "push_with_fill:push_fail");
-    }
+    release_input_buffer_on_push_fail(push_buf, "push_with_fill:push_fail");
     if (timings) {
       st->push_failures.fetch_add(1, std::memory_order_relaxed);
     }

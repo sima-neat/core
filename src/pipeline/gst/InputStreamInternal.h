@@ -292,6 +292,26 @@ void release_input_buffer_on_push_fail(GstBuffer* buffer, const char* where);
 void log_push_failure(InputStream::State& st, const char* where, GstFlowReturn ret);
 bool handle_appsrc_push_fail(InputStream::State& st, const char* where, GstFlowReturn ret);
 
+static inline bool apply_input_timestamp_fallback(const InputStream::State& st,
+                                                  GstBuffer** buffer) {
+  if (!st.src_opt.do_timestamp || GST_BUFFER_PTS(*buffer) != GST_CLOCK_TIME_NONE ||
+      GST_BUFFER_DTS(*buffer) != GST_CLOCK_TIME_NONE) {
+    return true;
+  }
+  const auto running_time = gst_element_get_current_running_time(st.appsrc);
+  if (!GST_CLOCK_TIME_IS_VALID(running_time)) {
+    return true;
+  }
+  // Match appsrc's copy-on-write on the reference owned by this submission.
+  *buffer = gst_buffer_make_writable(*buffer);
+  if (!*buffer) {
+    return false;
+  }
+  GST_BUFFER_PTS(*buffer) = running_time;
+  GST_BUFFER_DTS(*buffer) = running_time;
+  return true;
+}
+
 struct BufferUnrefGuard {
   GstBuffer** buffer = nullptr;
   const char* where = nullptr;

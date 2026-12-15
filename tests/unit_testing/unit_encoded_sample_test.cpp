@@ -116,39 +116,31 @@ struct ScopedEnv {
   }
 };
 
-struct EncodedTimestampFixture {
+struct InputTimestampFixture {
   GstElementPtr pipeline{nullptr, gst_object_unref};
   GstElementPtr src{nullptr, gst_object_unref};
   GstElementPtr sink{nullptr, gst_object_unref};
   simaai::neat::InputStream stream;
 
-  EncodedTimestampFixture(const std::string& caps, const std::vector<uint8_t>& bytes,
-                          bool source_timestamps, bool request_timestamps, bool copy_input,
-                          bool start_paused = false) {
+  InputTimestampFixture(const simaai::neat::SampleSpec& spec,
+                        const simaai::neat::InputOptions& source_options,
+                        const simaai::neat::InputStreamOptions& stream_options,
+                        bool source_timestamps, bool start_paused = false) {
     using namespace simaai::neat;
     // No codec element: the raw sink observes exactly the header the source sends.
     pipeline.reset(
         gst_parse_launch("appsrc name=source is-live=true format=time "
                          "! appsink name=sink sync=false async=false enable-last-sample=false",
                          nullptr));
-    require(bool(pipeline), "could not create encoded timestamp fixture");
+    require(bool(pipeline), "could not create timestamp fixture");
     src.reset(gst_bin_get_by_name(GST_BIN(pipeline.get()), "source"));
     sink.reset(gst_bin_get_by_name(GST_BIN(pipeline.get()), "sink"));
-    require(src && sink, "encoded timestamp fixture endpoints missing");
+    require(src && sink, "timestamp fixture endpoints missing");
     g_object_set(src.get(), "do-timestamp", gboolean(source_timestamps), "block",
-                 gboolean(!copy_input), nullptr);
-
-    InputOptions source_options;
-    source_options.payload_type = PayloadType::Encoded;
-    source_options.format = FormatTag::H264;
-    source_options.caps_override = caps;
-    source_options.memory_policy = sima_test::legacy_input_policy::SystemMemory;
-    source_options.do_timestamp = request_timestamps;
-    source_options.block = !copy_input;
-    InputStreamOptions stream_options;
-    stream_options.copy_input = copy_input;
-    const auto spec = derive_sample_spec_or_throw(make_encoded_sample(bytes, caps));
-    GstCaps* gst_caps = gst_caps_from_string(caps.c_str());
+                 gboolean(source_options.block), nullptr);
+    GstCaps* gst_caps = source_options.caps_override.empty()
+                            ? caps_from_spec(spec)
+                            : gst_caps_from_string(source_options.caps_override.c_str());
     require(gst_caps != nullptr, "fixture caps missing");
     gst_app_src_set_caps(GST_APP_SRC(src.get()), gst_caps);
     gst_caps_unref(gst_caps);
@@ -165,29 +157,159 @@ struct EncodedTimestampFixture {
 
   void set_state(GstState target) {
     require(gst_element_set_state(pipeline.get(), target) != GST_STATE_CHANGE_FAILURE,
-            "could not start encoded timestamp fixture");
+            "could not start timestamp fixture");
     GstState state = GST_STATE_NULL;
     const auto result = gst_element_get_state(pipeline.get(), &state, nullptr, GST_SECOND);
     require((result == GST_STATE_CHANGE_SUCCESS || result == GST_STATE_CHANGE_NO_PREROLL) &&
                 state == target,
-            "encoded timestamp fixture did not reach target state");
+            "timestamp fixture did not reach target state");
   }
 
   GstSamplePtr pull() {
     GstSamplePtr pulled(gst_app_sink_try_pull_sample(GST_APP_SINK(sink.get()), GST_SECOND));
-    require(bool(pulled), "encoded header fixture did not produce output");
+    require(bool(pulled), "timestamp fixture did not produce output");
     return pulled;
   }
 
   void finish() {
     require(gst_app_src_end_of_stream(GST_APP_SRC(src.get())) == GST_FLOW_OK,
-            "could not end encoded timestamp fixture");
+            "could not end timestamp fixture");
     GstSamplePtr extra(gst_app_sink_try_pull_sample(GST_APP_SINK(sink.get()), GST_SECOND));
     require(!extra && gst_app_sink_is_eos(GST_APP_SINK(sink.get())),
-            "encoded timestamp fixture did not drain to EOS");
+            "timestamp fixture did not drain to EOS");
     stream.close();
   }
 };
+
+struct EncodedTimestampFixture : InputTimestampFixture {
+  EncodedTimestampFixture(const std::string& caps, const std::vector<uint8_t>& bytes,
+                          bool source_timestamps, bool request_timestamps, bool copy_input,
+                          bool start_paused = false)
+      : InputTimestampFixture(
+            simaai::neat::derive_sample_spec_or_throw(
+                simaai::neat::make_encoded_sample(bytes, caps)),
+            [&] {
+              using namespace simaai::neat;
+              InputOptions options;
+              options.payload_type = PayloadType::Encoded;
+              options.format = FormatTag::H264;
+              options.caps_override = caps;
+              options.memory_policy = sima_test::legacy_input_policy::SystemMemory;
+              options.do_timestamp = request_timestamps;
+              options.block = !copy_input;
+              return options;
+            }(),
+            simaai::neat::InputStreamOptions{.copy_input = copy_input}, source_timestamps,
+            start_paused) {}
+};
+
+void check_raw_source_timestamp_headers() {
+  using namespace simaai::neat;
+  auto make_frame = [](int width = 16) {
+    return sample_from_tensors(TensorList{
+        make_color_tensor(width, 16, ImageSpec::PixelFormat::RGB, static_cast<uint8_t>(width))});
+  };
+  InputOptions input;
+  input.payload_type = PayloadType::Image;
+  input.format = FormatTag::RGB;
+  input.memory_policy = sima_test::legacy_input_policy::SystemMemory;
+  const auto raw_spec = derive_sample_spec_or_throw(make_frame());
+  require(raw_spec.kind == SampleMediaKind::RawVideo, "fixture did not select raw video ingress");
+  InputStreamOptions options;
+  options.copy_input = true;
+  options.stability_frames = 2;
+  options.dynamic_capability = InputStreamOptions::DynamicCapability::FullyDynamic;
+  InputTimestampFixture fixture(raw_spec, input, options, true);
+
+  auto timed = make_frame();
+  timed.pts_ns = 0;
+  timed.duration_ns = 79;
+  require(fixture.stream.try_push_message(timed), "raw PTS-only input was refused");
+  auto pulled = fixture.pull();
+  auto* buffer = gst_sample_get_buffer(pulled.get());
+  require(buffer != nullptr, "raw PTS-only output missing buffer");
+  require(GST_BUFFER_PTS(buffer) == 0 && !GST_CLOCK_TIME_IS_VALID(GST_BUFFER_DTS(buffer)) &&
+              GST_BUFFER_DURATION(buffer) == 79,
+          "raw PTS-only transport changed header: PTS=" + std::to_string(GST_BUFFER_PTS(buffer)) +
+              " DTS=" + std::to_string(GST_BUFFER_DTS(buffer)));
+  require(timed.pts_ns == 0 && timed.dts_ns == -1, "raw push mutated caller timing");
+
+  auto push_untimed = [](InputTimestampFixture& stream, const Sample& frame) {
+    const auto before = gst_element_get_current_running_time(stream.src.get());
+    require(stream.stream.try_push_message(frame), "untimed raw input was refused");
+    const auto after = gst_element_get_current_running_time(stream.src.get());
+    auto output = stream.pull();
+    auto* header = gst_sample_get_buffer(output.get());
+    require(header && GST_CLOCK_TIME_IS_VALID(before) && GST_CLOCK_TIME_IS_VALID(after) &&
+                GST_BUFFER_PTS(header) == GST_BUFFER_DTS(header) &&
+                GST_BUFFER_PTS(header) >= before && GST_BUFFER_PTS(header) <= after,
+            "untimed raw header was not stamped at submission");
+    return GST_BUFFER_PTS(header);
+  };
+  (void)push_untimed(fixture, make_frame());
+
+  const auto larger = make_frame(20);
+  require(fixture.stream.try_push_message(larger), "pending raw input was refused");
+  GstSamplePtr premature(gst_app_sink_try_pull_sample(GST_APP_SINK(fixture.sink.get()), 0));
+  require(!premature && fixture.stream.stats().renegotiations == 0,
+          "raw stability gate submitted before accepting the new geometry");
+  (void)push_untimed(fixture, larger);
+  require(fixture.stream.stats().renegotiations == 1, "raw fixture did not exercise pending flush");
+  fixture.finish();
+
+  options.reuse_input_buffer = true;
+  InputTimestampFixture reuse(raw_spec, input, options, true);
+  const auto first = push_untimed(reuse, make_frame());
+  const auto second = push_untimed(reuse, make_frame());
+  require(second > first, "reused raw buffer carried the previous push's timestamp");
+  require(reuse.stream.try_push_message(timed), "reused raw PTS-only input was refused");
+  {
+    auto out = reuse.pull();
+    auto* header = gst_sample_get_buffer(out.get());
+    require(header && GST_BUFFER_PTS(header) == 0 &&
+                !GST_CLOCK_TIME_IS_VALID(GST_BUFFER_DTS(header)),
+            "reused raw PTS-only input carried earlier automatic DTS");
+  }
+  require(push_untimed(reuse, make_frame()) > second,
+          "reused raw buffer carried an explicit timestamp into an untimed push");
+
+  auto dts_only = make_frame();
+  dts_only.dts_ns = 41;
+  require(reuse.stream.try_push_message(dts_only), "reused raw DTS-only input was refused");
+  {
+    auto out = reuse.pull();
+    auto* header = gst_sample_get_buffer(out.get());
+    require(header && GST_BUFFER_DTS(header) == 41, "reused raw DTS-only input lost its DTS");
+  }
+  require(reuse.stream.try_push_message(timed), "second reused raw PTS-only input was refused");
+  {
+    auto out = reuse.pull();
+    auto* header = gst_sample_get_buffer(out.get());
+    require(header && GST_BUFFER_PTS(header) == 0 &&
+                !GST_CLOCK_TIME_IS_VALID(GST_BUFFER_DTS(header)),
+            "reused raw PTS-only input carried explicit DTS from the previous push");
+  }
+  reuse.finish();
+
+  InputStreamOptions retained_options;
+  InputTimestampFixture retained(raw_spec, input, retained_options, true);
+  auto retained_tensor = from_gst_sample(pulled.get());
+  require(retained_tensor.storage && retained_tensor.storage->holder,
+          "raw hold fixture did not retain the input");
+  require(retained.stream.try_push_holder(retained_tensor.storage->holder),
+          "retained raw PTS-only input was refused");
+  {
+    auto out = retained.pull();
+    auto* header = gst_sample_get_buffer(out.get());
+    require(header && GST_BUFFER_PTS(header) == 0 &&
+                !GST_CLOCK_TIME_IS_VALID(GST_BUFFER_DTS(header)) &&
+                gst_buffer_peek_memory(header, 0) == gst_buffer_peek_memory(buffer, 0),
+            "retained raw transport lost timing or replaced shareable memory");
+    require(GST_BUFFER_PTS(buffer) == 0 && !GST_CLOCK_TIME_IS_VALID(GST_BUFFER_DTS(buffer)),
+            "retained raw push mutated caller timing");
+  }
+  retained.finish();
+}
 
 struct CountingAllocator {
   GstAllocator parent;
@@ -630,6 +752,7 @@ int main() {
     using namespace simaai::neat;
     simaai::neat::gst_init_once();
 
+    check_raw_source_timestamp_headers();
     check_untimed_shared_encoded_holder_without_writable_views();
     check_encoded_source_timestamp_headers();
     check_retained_encoded_timing();
