@@ -120,6 +120,19 @@ void carried(const std::string& row, Graph g, const std::string& subject) {
   std::cout << "[OK] " << row << " (camera library present: " << got << ")\n";
 }
 
+// A merge the planner carries: the build goes on to open its cameras, and whatever an open says
+// (no camera library, no such camera, a refused connection), it is no refusal of the merge.
+void merges(const std::string& row, Graph g) {
+  std::string what;
+  try {
+    (void)g.build(RunOptions{});
+  } catch (const std::exception& e) {
+    what = e.what();
+  }
+  require(what.find("the merge of 2 cameras") == std::string::npos, row + ": " + what);
+  std::cout << "[OK] " << row << "\n";
+}
+
 // Carried by the planner: the build goes on to open the USB camera `id`, which the probe does not
 // find (no such camera is connected): its own text, as camera_info(opt) gives it.
 void opens_usb(const std::string& row, Graph g, const std::string& id) {
@@ -449,13 +462,9 @@ void refused_rows() {
     refused("a MIPI camera and a public Input", std::move(g), error_codes::kPipelineShape,
             "this graph", "it has a camera source (CameraInput) and a public Input");
   }
-  fails("a MIPI and a USB camera in one merge", merged({mipi("cam0"), usb()}),
-        error_codes::kPipelineShape,
-        {"Graph::build: the merge of 2 cameras is not carried by the Dataflow backend: " +
-         node(mipi("cam0")) + " gives frames its ISP lays out and " + node(usb()) +
-         " frames a decoder lays out, and a merge of a MIPI camera with a decoded camera is "
-         "not carried yet on this backend" +
-         kHint});
+  // A MIPI camera merges with decoded cameras, each frame by its own camera's layout: the build
+  // goes on to open the cameras.
+  merges("a MIPI and a USB camera in one merge", merged({mipi("cam0"), usb()}));
   {
     nodes::groups::RtspDecodedInputOptions rtsp;
     rtsp.url = "rtsp://127.0.0.1:9/cam";
@@ -466,12 +475,7 @@ void refused_rows() {
     chain.add(nodes::CameraInput(mipi("cam0")));
     g.connect(chain, into);
     g.connect(nodes::groups::RtspDecodedInput(rtsp), into);
-    fails("a MIPI and an IP camera in one merge", std::move(g), error_codes::kPipelineShape,
-          {"Graph::build: the merge of 2 cameras is not carried by the Dataflow backend: " +
-               node(mipi("cam0")) + " gives frames its ISP lays out and node ",
-           " frames a decoder lays out, and a merge of a MIPI camera with a decoded camera is not "
-           "carried yet on this backend" +
-               kHint});
+    merges("a MIPI and an IP camera in one merge", std::move(g));
   }
   {
     CameraInputOptions opt = mipi("cam1");

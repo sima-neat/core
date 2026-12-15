@@ -673,6 +673,12 @@ DataflowDecodedFrame decoded_frame(const DecodeOp::FrameSpec& frames) {
               std::get<df::TensorSpec>(frames.frames.payload).shape.dims[0].max)};
 }
 
+// A layout as a refusal names it: "WxH NV12, pitch P".
+std::string layout_text(const DataflowDecodedFrame& frame) {
+  return std::to_string(frame.width) + "x" + std::to_string(frame.height) +
+         (frame.nv16 ? " NV16, pitch " : " NV12, pitch ") + std::to_string(frame.pitch);
+}
+
 } // namespace
 
 std::unique_ptr<DataflowCameraRun>
@@ -780,27 +786,30 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
     layouts.push_back(decoded_frame(specs[k]));
     layouts.back().nv16 = planned.chains[k].yuv422;
   }
-  if (const std::string fact = dataflow_merge_layouts(layouts, run->layouts); !fact.empty()) {
+  // In front of a Model the layouts are as many as its operators keep kernels; an Output keeps
+  // none.
+  if (const std::string fact = dataflow_merge_layouts(layouts, run->layouts);
+      !fact.empty() && !model_route.empty()) {
     pipeline_internal::throw_dataflow_not_carried(
         where,
         {error_codes::kOptionOutOfRange, "the merge of " + std::to_string(n) + " cameras", fact});
   }
   run->frame = decoded_frame(frames);
-  // Cameras of unlike frames in one merge in front of a Model: each frame forwarded as it is and
-  // run by its layout's preproc. Otherwise the cameras of a merge give one frame: the lead
-  // camera's, which the route is planned for.
-  const bool by_layout = run->layouts.layouts.size() > 1U && merged && !model_route.empty() &&
-                         merged->pushed_inputs.empty();
+  // Cameras of unlike frames in one merge: each frame forwarded as it is, described by its
+  // camera's layout and, in front of a Model, run by its layout's kernels. Otherwise the cameras
+  // of a merge give one frame: the lead camera's, which the route is planned for.
+  const bool by_layout =
+      run->layouts.layouts.size() > 1U && merged && merged->pushed_inputs.empty();
   for (std::size_t k = 0; k < n && !by_layout; ++k) {
     if (run->layouts.of[k] != run->layouts.of[lead]) {
       pipeline_internal::throw_dataflow_not_carried(
           where, {error_codes::kOptionOutOfRange, "the merge of " + std::to_string(n) + " cameras",
                   "node " + planned.chains[k].decoder_text + " gives " +
-                      std::to_string(descriptions[k].width) + "x" +
-                      std::to_string(descriptions[k].height) + " frames and node " +
-                      first.decoder_text + " " + std::to_string(descriptions[lead].width) + "x" +
-                      std::to_string(descriptions[lead].height) +
-                      ", and the cameras of one merge give frames of one size on this backend"});
+                      layout_text(run->layouts.layouts[run->layouts.of[k]]) + " frames and node " +
+                      first.decoder_text + " " +
+                      layout_text(run->layouts.layouts[run->layouts.of[lead]]) +
+                      ", and the cameras of a merge with a pushed Input give frames of one "
+                      "layout on this backend"});
     }
   }
   run->frame.nv16 = first.yuv422;
@@ -1059,7 +1068,7 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
     }
     for (const std::size_t output : merged->frame_outputs) {
       const auto fetch =
-          net.add<df::Fetch>(fetch_name(output), frames.frames, df::Fetch::Options{.retained = 1});
+          net.add<df::Fetch>(fetch_name(output), merged_frames, df::Fetch::Options{.retained = 1});
       run->fetches.push_back({output, fetch.index, false, DataflowCameraRun::kMerged});
       require(net.connect(merge.out(), fetch.in(), output_link(output)), where);
     }

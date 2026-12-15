@@ -509,8 +509,8 @@ void merge_rows() {
   carried("merge: an H.264 and an H.265 camera into one Output", mixed_codecs(detector()),
           "SimaDecode", 2U, AfterBuild::Lost);
   {
-    // The cameras of one merge give frames of one format: an NV12 and an NV16 camera are refused
-    // before anything connects.
+    // Cameras of two formats merge into one Output, each frame described by its own camera's
+    // layout (the cameras here hang up first).
     RtspDecodedInputOptions mjpeg422 = options();
     mjpeg422.codec = RtspCodec::MJPEG;
     mjpeg422.out_format = FormatTag::NV16;
@@ -518,29 +518,8 @@ void merge_rows() {
     Graph g;
     g.connect(nodes::groups::RtspDecodedInput(options()), into);
     g.connect(nodes::groups::RtspDecodedInput(mjpeg422), into);
-    const std::string row = "merge: an NV12 and an NV16 camera into one Output";
-    const std::size_t before = camera().connections();
-    std::string what;
-    std::string code;
-    try {
-      (void)g.build(RunOptions{});
-    } catch (const NeatError& e) {
-      what = e.what();
-      code = e.report().error_code;
-    }
-    require(code == error_codes::kPipelineShape, row + ": code " + code + ": " + what);
-    require_contains(what,
-                     "Graph::build: the merge of 2 cameras is not carried by the Dataflow backend: "
-                     "node ",
-                     row);
-    require_contains(what, " gives NV16 frames and node ", row);
-    require_contains(what,
-                     " NV12, and the cameras of one merge give frames of one format on this "
-                     "backend" +
-                         kHint,
-                     row);
-    require(camera().connections() == before, row + ": connected to the camera");
-    std::cout << "[OK] " << row << "\n";
+    carried("merge: an NV12 and an NV16 camera into one Output", std::move(g), "SimaDecode", 2U,
+            AfterBuild::Lost);
   }
   carried("merge: the default chain of 2 cameras into one Output", merged(2, detector()),
           "SimaDecode", 2U, AfterBuild::Lost);

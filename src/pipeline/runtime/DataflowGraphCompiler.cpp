@@ -1289,33 +1289,9 @@ void plan_cameras(const DataflowGraphView& view, const Qualification& q, Dataflo
         }
         merged.graph_options = view.options;
       }
-      // In front of a Model each camera's frames are run by its own layout's preproc
-      // (plan_camera_component); a merge into an Output gives frames of one layout.
-      for (const DataflowCameraConfig& camera : planned.chains) {
-        if (merge.stages.empty() && camera.yuv422 != first.yuv422) {
-          *why = {nullptr, "the merge of " + std::to_string(planned.chains.size()) + " cameras",
-                  "node " + camera.decoder_text + " gives " + (camera.yuv422 ? "NV16" : "NV12") +
-                      " frames and node " + first.decoder_text + " " +
-                      (first.yuv422 ? "NV16" : "NV12") +
-                      ", and the cameras of one merge give frames of one format on this backend"};
-          return;
-        }
-      }
-      // A MIPI camera's frames are laid out by its ISP, a decoded camera's by the decoder: the
-      // merge of both is decided with their layouts (step C4).
-      for (const DataflowCameraConfig& camera : planned.chains) {
-        using Bus = DataflowCameraConfig::Bus;
-        if (merge.stages.empty() && (camera.bus == Bus::Mipi) != (first.bus == Bus::Mipi)) {
-          const DataflowCameraConfig& mipi = camera.bus == Bus::Mipi ? camera : first;
-          const DataflowCameraConfig& decoded = camera.bus == Bus::Mipi ? first : camera;
-          *why = {nullptr, "the merge of " + std::to_string(planned.chains.size()) + " cameras",
-                  "node " + mipi.source_text + " gives frames its ISP lays out and node " +
-                      decoded.decoder_text +
-                      " frames a decoder lays out, and a merge of a MIPI camera with a decoded "
-                      "camera is not carried yet on this backend"};
-          return;
-        }
-      }
+      // Cameras of unlike frames (format, size, a MIPI camera's ISP layout beside a decoder's)
+      // merge as they are: each frame is described, and in front of a Model run, by its own
+      // camera's layout (plan_camera_component).
       for (const std::size_t vertex : merge.outputs) {
         (merge.stages.empty() ? merged.frame_outputs : merged.route_outputs)
             .push_back(output_index(vertex));
