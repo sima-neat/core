@@ -1,5 +1,6 @@
 #include "nodes/groups/GroupOutputSpec.h"
 
+#include "nodes/groups/internal/ImageInputGroupFormat.h"
 #include "nodes/groups/internal/RtspCodecMapping.h"
 #include "nodes/sima/SimaDecode.h"
 #include "pipeline/PayloadType.h"
@@ -187,9 +188,9 @@ OutputSpec HttpMjpegDecodedInputOutputSpec(const HttpMjpegDecodedInputOptions& o
 OutputSpec ImageInputGroupOutputSpec(const ImageInputGroupOptions& opt) {
   const auto& c = opt.output_caps;
   const bool has_caps = c.enable || c.width > 0 || c.height > 0 || c.fps > 0;
-  // Without the SiMa decoder only applied caps fix the format (a positive frame rate applies
-  // them too); otherwise the decoder or downstream chooses it.
-  std::string format = c.format.empty() ? "NV12" : c.format.str();
+  // The SiMa decoder fixes the format; otherwise only applied caps do (a positive frame rate
+  // applies them too), and without them the decoder or downstream chooses it.
+  std::string format = opt.sima_decoder.enable ? sima_decoder_format(opt) : c.format.str();
   const bool rate_caps = opt.use_videorate && opt.fps > 0;
   if (!opt.sima_decoder.enable && (c.format.empty() || !(has_caps || rate_caps)))
     format.clear();

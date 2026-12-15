@@ -9,6 +9,7 @@
 #include "nodes/common/VideoRate.h"
 #include "nodes/common/VideoScale.h"
 #include "nodes/common/JpegDecode.h"
+#include "nodes/groups/internal/ImageInputGroupFormat.h"
 #include "nodes/sima/H264EncodeSima.h"
 #include "nodes/sima/H264Parse.h"
 #include "nodes/sima/SimaDecode.h"
@@ -197,12 +198,10 @@ simaai::neat::Graph ImageInputGroup(const ImageInputGroupOptions& opt) {
     }
     nodes.push_back(nodes::H264Parse(/*config_interval=*/1));
 
-    const std::string out_fmt =
-        caps.format.empty() ? (opt.sima_decoder.raw_output ? "NV12" : "RGB") : caps.format;
     simaai::neat::SimaDecodeOptions dec;
     dec.type = simaai::neat::SimaDecodeType::H264;
     dec.sima_allocator_type = opt.sima_decoder.sima_allocator_type;
-    dec.out_format = out_fmt;
+    dec.out_format = sima_decoder_format(opt);
     dec.decoder_name = opt.sima_decoder.decoder_name;
     dec.raw_output = opt.sima_decoder.raw_output;
     dec.next_element = opt.sima_decoder.next_element;

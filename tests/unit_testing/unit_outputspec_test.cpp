@@ -348,6 +348,16 @@ int main() {
     inactive_opt.fps = 30;
     require(simaai::neat::nodes::groups::ImageInputGroupOutputSpec(inactive_opt).format == "NV12",
             "image group spec with a resolved frame rate applies the NV12 caps");
+    // With Auto the SiMa decoder gives NV12 only as raw output; otherwise it converts to RGB.
+    auto sima_opt = img_opt;
+    sima_opt.sima_decoder.enable = true;
+    for (const bool raw : {false, true}) {
+      sima_opt.sima_decoder.raw_output = raw;
+      const auto sima_spec = simaai::neat::nodes::groups::ImageInputGroupOutputSpec(sima_opt);
+      require(sima_spec.format == (raw ? "NV12" : "RGB") && sima_spec.width == 32 &&
+                  sima_spec.height == 16,
+              "image group spec with the SiMa decoder and Auto must report the decoded format");
+    }
 
     simaai::neat::nodes::groups::RtspEncodedInputOptions rtsp_encoded;
     rtsp_encoded.codec = simaai::neat::nodes::groups::RtspCodec::MJPEG;
