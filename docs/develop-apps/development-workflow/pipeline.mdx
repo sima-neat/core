@@ -624,7 +624,7 @@ Pick the shutdown path that matches your intent. Do not keep pushing into a run 
 
 For batch work, close input, drain output, then close the run. For live work, stop producers first, then stop or close the run. No zombie producers, no haunted queues.
 
-If the application needs to check for cancellation between pulls, use a finite wait with `run.pull(timeout_ms, sample, &error)` in C++ or `run.pull_status(timeout_ms)` in Python. Pass the output name as the first argument when needed. Consume a sample only on `Ok`, check for cancellation and retry on `Timeout`, finish the drain on `Closed`, and handle `Error` explicitly. The timeout bounds one pull, not the whole drain. Cancellation is not end-of-stream.
+If the application needs to check for cancellation between pulls, use a finite wait with `run.pull(timeout_ms, sample, &error)` in C++ or `run.pull_status(timeout_ms)` in Python. Pass the output name as the first argument when needed. Consume a sample only on `Ok`, check for cancellation and retry on `Timeout`, finish the drain on `Closed`, and handle `Error` explicitly. The timeout bounds one pull, not the whole drain. Cancellation is not end-of-stream. A pull with `-1` returns only with a sample, `Closed`, an error, or after `stop()`. While older zero-copy outputs are held, including the `Sample` you pass to the pull, it waits for their release, so release them before a blocking pull.
 
 ## Choose output ownership
 
