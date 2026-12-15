@@ -509,62 +509,6 @@ void source_meta_maybe_apply_preprocess_template(GstPad* pad, GstBuffer* buffer,
   (void)apply_simaai_preprocess_meta_template(buffer, ctx->opt, width, height);
 }
 
-bool source_sima_meta_structure_mutable(GstStructure* s) {
-  if (!s) {
-    return false;
-  }
-#if defined(GST_STRUCTURE_IS_MUTABLE)
-  return GST_STRUCTURE_IS_MUTABLE(s);
-#elif defined(GST_STRUCTURE_IS_WRITABLE)
-  return GST_STRUCTURE_IS_WRITABLE(s);
-#else
-  return false;
-#endif
-}
-
-GstStructure* source_sima_meta_get_mutable_structure(GstBuffer* buffer) {
-  if (!buffer) {
-    return nullptr;
-  }
-  GstCustomMeta* meta = gst_buffer_get_custom_meta(buffer, "GstSimaMeta");
-  if (!meta) {
-    return nullptr;
-  }
-  GstStructure* s = gst_custom_meta_get_structure(meta);
-  if (!s) {
-    return nullptr;
-  }
-  if (source_sima_meta_structure_mutable(s)) {
-    return s;
-  }
-  if (!gst_buffer_is_writable(buffer)) {
-    return nullptr;
-  }
-
-  GstStructure* snapshot = gst_structure_copy(s);
-  gst_buffer_remove_meta(buffer, &meta->meta);
-  meta = gst_buffer_add_custom_meta(buffer, "GstSimaMeta");
-  s = meta ? gst_custom_meta_get_structure(meta) : nullptr;
-  if (!s) {
-    if (snapshot) {
-      gst_structure_free(snapshot);
-    }
-    return nullptr;
-  }
-  if (snapshot) {
-    gst_structure_foreach(
-        snapshot,
-        +[](GQuark field_id, const GValue* value, gpointer user_data) -> gboolean {
-          auto* dst = static_cast<GstStructure*>(user_data);
-          gst_structure_set_value(dst, g_quark_to_string(field_id), value);
-          return TRUE;
-        },
-        s);
-    gst_structure_free(snapshot);
-  }
-  return s;
-}
-
 void source_sima_meta_set_int64_if_missing(GstStructure* s, const char* field, gint64 value) {
   gint64 existing = 0;
   if (!s || gst_structure_get_int64(s, field, &existing) == TRUE) {
@@ -607,7 +551,7 @@ GstBuffer* source_sima_meta_preserve_existing(GstBuffer* buffer, SourceSimaMetaP
   if (!writable) {
     return nullptr;
   }
-  GstStructure* s = source_sima_meta_get_mutable_structure(writable);
+  GstStructure* s = sima_meta_structure_for_write(writable, SimaMetaWrite::Existing);
   if (!s) {
     return writable;
   }
@@ -664,7 +608,7 @@ GstPadProbeReturn source_sima_meta_probe_cb(GstPad* pad, GstPadProbeInfo* info,
     timing.duration_ns = static_cast<uint64_t>(GST_BUFFER_DURATION(buffer));
   }
 
-  const bool had_sima_meta = gst_buffer_get_custom_meta(buffer, "GstSimaMeta") != nullptr;
+  const bool had_sima_meta = sima_meta_find(buffer) != nullptr;
   GstBuffer* writable = nullptr;
   if (had_sima_meta) {
     writable = source_sima_meta_preserve_existing(buffer, ctx, timing);

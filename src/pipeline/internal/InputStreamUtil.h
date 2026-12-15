@@ -290,8 +290,20 @@ GstBuffer* allocate_input_buffer(size_t bytes, const InputOptions& opt, InputBuf
                                  pipeline_internal::InputMemoryTarget target =
                                      pipeline_internal::InputMemoryTarget::Unspecified);
 int64_t next_input_frame_id();
+// GstSimaMeta of `buffer`, found through its registered API type; nullptr when
+// absent or not registered yet.
+GstCustomMeta* sima_meta_find(GstBuffer* buffer);
+enum class SimaMetaWrite {
+  Existing,     ///< Write only a GstSimaMeta the buffer already carries.
+  AddIfMissing, ///< Add an empty GstSimaMeta when the buffer has none.
+};
+// The GstSimaMeta structure of `buffer` for an in-place write. A GstCustomMeta
+// structure takes its buffer's refcount as parent, so it is writable exactly
+// when the buffer is. nullptr for a shared buffer, for a missing meta with
+// Existing, or when GstSimaMeta is not registered. Never copies, removes or
+// re-adds the meta.
+GstStructure* sima_meta_structure_for_write(GstBuffer* buffer, SimaMetaWrite mode);
 bool maybe_add_simaai_meta(GstBuffer* buffer, int64_t frame_id, const InputOptions& opt);
-void maybe_update_simaai_meta_name(GstBuffer* buffer, const std::string& name);
 void dump_buffer_memories(GstBuffer* buffer, const char* label);
 void dump_sima_meta(GstBuffer* buffer, const char* label);
 void dump_sima_meta_full(GstBuffer* buffer, const char* label);

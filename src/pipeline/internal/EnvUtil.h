@@ -399,6 +399,11 @@ inline bool sample_timing_debug_enabled() {
   return enabled;
 }
 
+inline bool inputstream_meta_debug_enabled() {
+  static const bool enabled = env_bool("SIMA_INPUTSTREAM_META_DEBUG", false);
+  return enabled;
+}
+
 inline bool preproc_meta_trace_enabled() {
   static const bool enabled = env_bool("SIMA_PREPROC_META_TRACE", false);
   return enabled;
