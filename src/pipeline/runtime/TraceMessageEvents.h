@@ -8,6 +8,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <string_view>
 
 namespace simaai::neat::runtime {
@@ -35,7 +36,7 @@ struct TraceGraphMessageArgs {
   std::int32_t src_runtime_node_id = -1;
   std::int32_t dst_runtime_node_id = -1;
   std::string_view endpoint;
-  std::string_view stream_id;
+  std::string stream_id;
   std::int64_t frame_id = -1;
   std::int64_t input_seq = -1;
   std::int64_t orig_input_seq = -1;

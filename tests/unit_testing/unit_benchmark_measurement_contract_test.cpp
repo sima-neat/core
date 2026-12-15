@@ -1580,6 +1580,37 @@ void graph_message_trace_window() {
   run.close();
 }
 
+void trace_stream_after_offer(const std::string& id, bool refuse) {
+  using namespace simaai::neat;
+  using namespace simaai::neat::runtime;
+  GraphSinkQueue queue(1);
+  RuntimeSinkQueueMsg reserved;
+  std::chrono::steady_clock::time_point stamp;
+  if (refuse) {
+    require(queue.try_push(RuntimeSinkQueueMsg{}) &&
+                queue.pop_with_restore_reservation(reserved, stamp, 0),
+            "could not reserve the sole Latest slot");
+  }
+  Sample sample;
+  sample.stream_id = id;
+  const auto args = make_trace_graph_message_args(nullptr, 0, sample);
+  const bool borrowed = args.stream_id.data() == sample.stream_id.data();
+  {
+    RuntimeSinkQueueMsg message{std::move(sample), 0};
+    const auto result =
+        enqueue_graph_sink_output(queue, OutputOptions::Latest(), std::move(message), 0);
+    if (refuse) {
+      require(result == FusedEncodedOutputEnqueueResult::DroppedIncoming, "expected refusal");
+      queue.release_restore_reservation(stamp);
+    } else {
+      require(result == FusedEncodedOutputEnqueueResult::Enqueued && queue.pop(message, 0),
+              "expected immediate consumption");
+    }
+  }
+  // Never read a borrowed ID after the queued or refused message has been destroyed.
+  require(!borrowed && args.stream_id == id, "trace stream ID did not survive the queue offer");
+}
+
 void graph_replaces_trace_with_auto(bool plugins) {
   using namespace simaai::neat;
   PrivateTraceCommands fixture;
@@ -1994,6 +2025,12 @@ RUN_TEST(
       run_case("linear_trace_start", [] { exclude_trace_startup(false); });
       run_case("graph_trace_start", [] { exclude_trace_startup(true); });
       run_case("message_window", graph_message_trace_window);
+      for (bool refuse : {false, true}) {
+        const std::string outcome = refuse ? "drop" : "queue_in";
+        run_case(outcome + "_short", [=] { trace_stream_after_offer("cam", refuse); });
+        run_case(outcome + "_long",
+                 [=] { trace_stream_after_offer(std::string(128, 's'), refuse); });
+      }
       run_case("both_auto", [] { graph_replaces_trace_with_auto(true); });
       run_case("message_auto", [] { graph_replaces_trace_with_auto(false); });
       run_case("another_trace", [] { graph_optional_trace_unavailable(true); });

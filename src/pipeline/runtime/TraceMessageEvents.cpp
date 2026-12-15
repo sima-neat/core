@@ -81,7 +81,6 @@ void trace_graph_message_event(TraceGraphMessageEventType type,
                                const TraceGraphMessageArgs& args) noexcept {
 #if SIMA_NEAT_HAS_EDGE_MESSAGE_TRACEPOINT
   const std::string endpoint(args.endpoint);
-  const std::string stream_id(args.stream_id);
   sima_neat_edge_message_args payload;
   payload.event_type = static_cast<std::uint32_t>(type);
   payload.run_id_hash = args.run_id_hash;
@@ -101,7 +100,7 @@ void trace_graph_message_event(TraceGraphMessageEventType type,
   payload.dst_pad = type == TraceGraphMessageEventType::GraphOutputPull && !endpoint.empty()
                         ? endpoint.c_str()
                         : "";
-  payload.stream_id = stream_id.empty() ? "" : stream_id.c_str();
+  payload.stream_id = args.stream_id.c_str();
   payload.frame_id = args.frame_id;
   payload.input_seq = args.input_seq;
   payload.orig_input_seq = args.orig_input_seq;
