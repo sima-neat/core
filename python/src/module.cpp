@@ -566,7 +566,9 @@ Tensor maybe_convert_chw_image_to_hwc(Tensor in, bool* converted) {
     throw std::runtime_error("byte-size overflow during CHW->HWC conversion");
   }
 
-  if (c == 1 && fmt == ImageSpec::PixelFormat::GRAY8) {
+  // Broadcast and short overlapping views need packing before clone or video submission.
+  if (c == 1 && fmt == ImageSpec::PixelFormat::GRAY8 && sh && sw &&
+      in.storage->size_bytes >= total_bytes) {
     in.layout = TensorLayout::HWC;
     in.shape = {h_i64, w_i64, 1};
     in.strides_bytes = {sh_i64, sw_i64, static_cast<int64_t>(elem)};

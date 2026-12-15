@@ -136,6 +136,19 @@ def test_tensor_import_gray8_preserves_strided_rows(factory):
   np.testing.assert_array_equal(view, chw.reshape(6, 8, 1))
 
 
+@pytest.mark.parametrize("strides", [(1, 1), (0, 8), (16, 0)])
+@pytest.mark.parametrize("copy", [False, True])
+def test_tensor_import_gray8_packs_overlapping_pixels(strides, copy):
+  source = np.arange(6 * 16, dtype=np.uint8)
+  chw = np.ndarray((1, 6, 8), dtype=np.uint8, buffer=source, strides=(0, *strides))
+  tensor = pn.Tensor.from_numpy(chw, copy=copy, image_format=pn.PixelFormat.GRAY8,
+                                memory=pn.TensorMemory.CPU)
+  pixels = tensor.to_numpy(copy=False)
+  assert tensor.layout == pn.TensorLayout.HWC
+  assert pixels.flags.c_contiguous
+  np.testing.assert_array_equal(pixels, chw[0, :, :, None])
+
+
 def test_tensor_from_list_leaves_leading_one_untagged():
   tensor = pn.Tensor.from_list(list(range(48)), shape=(1, 6, 8), memory=pn.TensorMemory.CPU)
   assert tensor.layout == pn.TensorLayout.Unknown
