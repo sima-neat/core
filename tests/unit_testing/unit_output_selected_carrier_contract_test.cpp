@@ -55,8 +55,8 @@ void unselected_dma_sibling_is_never_mapped() {
   const auto output = neat::output_from_sample_stream(input.sample.get(), "selected CPU only", true,
                                                       &selected, &state);
   const auto stats = internal::snapshot_tensor_io_stats();
-  require(stats.tensor_copy_count == 1 && stats.tensor_copy_bytes == 64,
-          "CPU subset copied an unselected DMA sibling");
+  require(stats.tensor_copy_count == 1 && stats.tensor_copy_bytes == 16,
+          "CPU subset did not copy exactly the selected head");
   require(output.owned && output.tensors.size() == 1, "CPU subset ownership/logical count");
   const auto& tensor = output.tensors[0];
   auto* buffer = selected_buffer(tensor, "CPU subset");
@@ -67,6 +67,7 @@ void unselected_dma_sibling_is_never_mapped() {
   require_equal(tensor.byte_offset, 8, "CPU subset: logical offset");
   require_equal(tensor.storage->sima_segments.size(), 1U, "CPU subset: segment count");
   require_equal(tensor.storage->sima_segments[0].name, "arena1", "CPU subset: segment name");
+  sima_test::require_owned_carrier_extent(tensor, 24, "CPU subset");
   (void)sima_test::require_owned_output(output, "CPU subset independent output");
   require_payload(tensor, input.seed, 1, 8, 16, "CPU subset");
 }
@@ -158,7 +159,7 @@ void admitted_binding_survives_projection(bool route_identity_only, bool compact
         const auto stats = internal::snapshot_tensor_io_stats();
         require_equal(stats.tensor_copy_count, retained ? 0U : 1U,
                       context + ": selected carrier copy count");
-        require_equal(stats.tensor_copy_bytes, retained ? 0U : 64U,
+        require_equal(stats.tensor_copy_bytes, retained ? 0U : 16U,
                       context + ": selected carrier copy bytes");
         if (retained) {
           require_equal(stats.gst_memory_map_calls, 0U,
@@ -196,6 +197,7 @@ void admitted_binding_survives_projection(bool route_identity_only, bool compact
           require_equal(tensor.storage->sima_segments[0].name,
                         admitted.segment_name(head->memory_index),
                         context + ": selected physical segment name");
+          sima_test::require_owned_carrier_extent(tensor, packed ? 32 : 24, context);
           (void)sima_test::require_owned_output(output, context);
         }
         require_payload(tensor, input.seed, packed ? 0 : 1, head->byte_offset, 16, context);
@@ -224,7 +226,7 @@ void unmatched_projection_keeps_actual_name_precedence() {
     const auto stats = internal::snapshot_tensor_io_stats();
     require_equal(stats.tensor_copy_count, copy ? 1U : 0U,
                   "unmatched actual name: selected copy count");
-    require_equal(stats.tensor_copy_bytes, copy ? 64U : 0U,
+    require_equal(stats.tensor_copy_bytes, copy ? 16U : 0U,
                   "unmatched actual name: selected copy bytes");
     if (!copy) {
       require_equal(stats.gst_memory_map_calls, 0U, "unmatched actual name: extraction map count");
@@ -235,6 +237,9 @@ void unmatched_projection_keeps_actual_name_precedence() {
                   "unmatched actual name: destination selector");
     require_equal(tensor.route.segment_name, admitted.segment_name(1),
                   "unmatched actual name: selected segment name");
+    if (copy) {
+      sima_test::require_owned_carrier_extent(tensor, 24, "unmatched actual name");
+    }
     require_payload(tensor, input.seed, 1, 8, 16, "unmatched actual name: selected bytes");
   }
 }
@@ -274,11 +279,10 @@ void single_head_expansion_keeps_matching_authority_and_copy_dedup() {
       const auto stats = internal::snapshot_tensor_io_stats();
       require_equal(stats.tensor_copy_count, copy ? 1U : 0U,
                     "single-head expansion: selected shared carrier copy count");
-      require_equal(stats.tensor_copy_bytes, copy ? 64U : 0U,
+      require_equal(stats.tensor_copy_bytes, copy ? 32U : 0U,
                     "single-head expansion: selected shared carrier copy bytes");
-      if (!copy) {
-        require_equal(stats.gst_memory_map_calls, 0U, "single-head expansion: projection CPU maps");
-      }
+      require_equal(stats.gst_memory_map_calls, 0U,
+                    "single-head expansion: generic GstMemory maps");
       const auto& output = outputs.back();
       require_equal(output.tensors.size(), 2U, "single-head expansion: projected logical count");
       require_equal(output.owned, copy, "single-head expansion: ownership flag");
@@ -295,6 +299,9 @@ void single_head_expansion_keeps_matching_authority_and_copy_dedup() {
       for (const auto& tensor : output.tensors) {
         require_equal(tensor.route.memory_index, copy ? 0 : 1,
                       "single-head expansion: selected current carrier");
+        if (copy) {
+          sima_test::require_owned_carrier_extent(tensor, 48, "single-head expansion");
+        }
       }
       require(selected_memory(output.tensors[0], "single-head first") ==
                   selected_memory(output.tensors[1], "single-head second"),
@@ -302,6 +309,14 @@ void single_head_expansion_keeps_matching_authority_and_copy_dedup() {
       require_payload(matching, input.seed, 1, 8, 16, "single-head matching current bytes");
       require_payload(output.tensors[1], input.seed, 1, 32, 16,
                       "single-head unmatched actual-name current bytes");
+      if (copy) {
+        const auto map = matching.storage->map(neat::MapMode::Read);
+        require(map.data && map.size_bytes == 48, "single-head expansion: mapped extent");
+        const auto* bytes = static_cast<const std::uint8_t*>(map.data);
+        require(std::all_of(bytes, bytes + 8, [](auto byte) { return byte == 0; }) &&
+                    std::all_of(bytes + 24, bytes + 32, [](auto byte) { return byte == 0; }),
+                "single-head expansion: unused prefix and gap must be zero");
+      }
     }
     require_payload(outputs[0].tensors[0], inputs[0].seed, 1, 8, 16,
                     "held single-head matching output after warm rebinding");
@@ -367,14 +382,20 @@ void aliases_across_envelopes_copy_checked_span_once(bool different_span) {
   internal::materialize_owned_output(output, false);
   const auto stats = internal::snapshot_tensor_io_stats();
   require(output.owned && output.tensors.size() == 2, "Owned alias logical count");
-  require(stats.tensor_copy_count == (different_span ? 2U : 1U) &&
-              stats.tensor_copy_bytes == (different_span ? 96U : 64U),
-          "DMA alias dedup ignored checked backing identity+offset+length");
+  require(stats.tensor_copy_count == (different_span ? 2U : 1U) && stats.tensor_copy_bytes == 32U,
+          "DMA aliases should copy only published bytes of each checked backing span");
   // Aliases of one checked span share one copied memory; different spans do not.
   require((selected_memory(output.tensors[0], "first alias") ==
            selected_memory(output.tensors[1], "second alias")) == !different_span,
           "alias output merged different spans or lost shared span");
   (void)sima_test::require_owned_output(output, "separate valid Owned carriers");
+  for (const auto& tensor : output.tensors) {
+    sima_test::require_owned_carrier_extent(tensor, different_span ? 16 : 32, "DMA alias");
+    require_equal(tensor.route.memory_index, 0, "DMA alias: envelope-local slot");
+  }
+  require(output.tensors[1].byte_offset == (different_span ? 0 : 16) &&
+              output.tensors[1].route.physical_byte_offset == (different_span ? 32 : 16),
+          "DMA alias: changed local offset or physical provenance");
   require_payload(output.tensors[0], input.seed, 0, 0, 16, "first alias");
   require_payload(output.tensors[1], input.seed, 0, different_span ? 32 : 16, 16, "second alias");
   // A shared copy is attached to both envelopes. Both aliases must still map for
@@ -390,6 +411,11 @@ void aliases_across_envelopes_copy_checked_span_once(bool different_span) {
   auto* byte = static_cast<std::uint8_t*>(kept.data);
   *byte = static_cast<std::uint8_t>(~*byte);
   const auto written = *byte;
+  if (!different_span) {
+    const auto first = output.tensors[0].storage->map(neat::MapMode::Read);
+    require(static_cast<const std::uint8_t*>(first.data)[16] == written,
+            "DMA alias: writes through the second envelope missed the common carrier");
+  }
   output = {};
   require(*static_cast<const std::uint8_t*>(kept.data) == written,
           "Owned Mapping did not keep its copy alive");
@@ -415,10 +441,11 @@ void broadcast_stride_publication_preserves_aliasing() {
   const auto output = neat::output_from_sample_stream(input.sample.get(), "broadcast publication",
                                                       true, nullptr, &state);
   const auto stats = internal::snapshot_tensor_io_stats();
-  require(stats.tensor_copy_count == 1 && stats.tensor_copy_bytes == 64,
-          "broadcast publication must copy its selected physical carrier once");
+  require(stats.tensor_copy_count == 1 && stats.tensor_copy_bytes == 2,
+          "broadcast publication must copy just two physical bytes");
   require(output.owned && output.tensors.size() == 1, "broadcast output ownership/count");
   const auto& tensor = output.tensors[0];
+  sima_test::require_owned_carrier_extent(tensor, 8, "broadcast");
   require(tensor.shape == std::vector<int64_t>({2, 2}) &&
               tensor.strides_bytes == std::vector<int64_t>({0, 1}) && tensor.byte_offset == 4 &&
               tensor.route.physical_byte_offset == 4 && tensor.route.physical_index == 0,
@@ -441,6 +468,21 @@ void broadcast_stride_publication_preserves_aliasing() {
   }
   require(logical == expected, "broadcast logical rows no longer alias the same physical elements");
   (void)sima_test::require_owned_output(output, "independent broadcast carrier");
+  const auto base = tensor.storage->map(neat::MapMode::Read);
+  require(base.data && base.size_bytes == 8, "broadcast mapped capacity");
+  const auto* carrier = static_cast<const std::uint8_t*>(base.data);
+  require(std::all_of(carrier, carrier + 4, [](auto byte) { return byte == 0; }) &&
+              carrier[6] == 0 && carrier[7] == 0,
+          "broadcast unused prefix and descriptor tail must be zero");
+  std::string error;
+  auto holder = internal::sample_to_gst_envelope_holder(output, &error, true);
+  require(bool(holder), "broadcast re-entry: " + error);
+  const auto restored = neat::sample_from_gst_envelope(static_cast<GstSample*>(holder.get()),
+                                                       "broadcast re-entry", false, nullptr);
+  require(restored.tensors.size() == 1 && restored.tensors[0].byte_offset == 4 &&
+              restored.tensors[0].strides_bytes == std::vector<int64_t>({0, 1}) &&
+              restored.tensors[0].copy_dense_bytes_tight() == expected,
+          "broadcast re-entry lost its offset, strides or logical values");
 }
 void whole_fragmented_encoded_policy(bool all_dma) {
   auto input = frame(contract(true), {true, all_dma}, 67);
@@ -542,7 +584,7 @@ void counterfeit_owned_helper_rejects_bad_metadata() {
     auto counterfeit = owned;
     if (defect == 0) {
       counterfeit.tensors[0].byte_offset =
-          60; // 16-byte head ends beyond its actual 64-byte memory.
+          30; // A 16-byte head cannot start two bytes before the end of its carrier.
     } else {
       counterfeit.tensors[0].route.memory_index = defect == 1 ? 1 : -2;
     }
