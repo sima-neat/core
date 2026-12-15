@@ -116,7 +116,7 @@ run = graph.build([seed])
 
 2차원 `uint8` 이미지(OpenCV에서는 `CV_8UC1`)에는 Y 행이 먼저 나오고, 그 뒤에 절반 수의 인터리브 UV 행이 이어집니다. 모든 행의 바이트 스트라이드는 같습니다. 이 예의 논리 이미지 높이는 720행이고 저장된 행은 1080개입니다. 형식 인수는 기존 바이트의 형식을 나타낼 뿐 색을 변환하지 않습니다. 결과 텐서의 형태는 `[720, 1280]`이며 Y 평면과 UV 평면을 가집니다.
 
-두 호출 모두 기본적으로 DSP 메모리에 자체 저장소를 소유하는 텐서를 만듭니다. 입력이 CPU 메모리를 허용하는 경우에만 `TensorMemory::CPU`(C++) 또는 `memory=pyneat.TensorMemory.CPU`(Python)를 전달하세요. `Tensor::from_cv_mat_view`로 만들거나 Python에서 `copy=False`와 CPU 메모리로 만든 뷰는 원본의 행 스트라이드를 유지하므로, 더 넓은 이미지의 한 영역도 사용할 수 있습니다. 빌드와 푸시는 보이는 바이트만 복사합니다. Python에서는 `Tensor.from_dlpack`, `Tensor.from_torch`, 그리고 `image_format=pyneat.PixelFormat.NV12`를 지정해 `build`, `run`, `push`에 전달한 배열에도 같은 규칙이 적용됩니다. 시드에 메타데이터를 붙이려면 `TensorList` 대신 `Sample`을 사용하세요. C++에서는 행을 쌓은 행렬을 `std::vector<cv::Mat>` 오버로드에 전달하지 마세요. 해당 경로는 NV12 평면이 아니라 패킹된 이미지를 받습니다.
+두 호출 모두 기본적으로 DSP 메모리에 자체 저장소를 소유하는 텐서를 만듭니다. 입력이 CPU 메모리를 허용하는 경우에만 `TensorMemory::CPU`(C++) 또는 `memory=pyneat.TensorMemory.CPU`(Python)를 전달하세요. `Tensor::from_cv_mat_view`로 만들거나 Python에서 `copy=False`와 CPU 메모리로 만든 뷰는 원본의 행 스트라이드를 유지하므로, 더 넓은 이미지의 한 영역도 사용할 수 있습니다. 빌드와 푸시는 보이는 바이트만 복사합니다. NV12 영역은 Y와 UV의 모든 행을 포함하고 짝수 열에서 시작할 때만 사용할 수 있습니다. 그 밖의 NV12 영역은 오류 없이 잘못된 색을 만듭니다. 행이 부족하면 Y 행이 UV로 읽히고, 홀수 열에서 시작하면 U와 V가 뒤바뀝니다. 다른 방식으로 잘라야 한다면 NV12로 변환하기 전에 이미지를 자르거나, 잘라낸 Y와 UV 행을 새로 쌓은 이미지에 복사하세요. Python에서는 `Tensor.from_dlpack`, `Tensor.from_torch`, 그리고 `image_format=pyneat.PixelFormat.NV12`를 지정해 `build`, `run`, `push`에 전달한 배열에도 같은 규칙이 적용됩니다. 시드에 메타데이터를 붙이려면 `TensorList` 대신 `Sample`을 사용하세요. C++에서는 행을 쌓은 행렬을 `std::vector<cv::Mat>` 오버로드에 전달하지 마세요. 해당 경로는 NV12 평면이 아니라 패킹된 이미지를 받습니다.
 
 NV12 텐서에는 평면이 있으므로 `to_numpy()`나 DLPack 내보내기를 사용할 수 없습니다. 픽셀을 읽으려면 `copy_payload_bytes()`를 호출하고 `planes`의 각 항목에 있는 `byte_offset`과 `strides_bytes`를 사용하세요.
 

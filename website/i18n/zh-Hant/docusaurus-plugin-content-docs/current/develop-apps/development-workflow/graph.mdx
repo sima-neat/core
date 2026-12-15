@@ -116,7 +116,7 @@ run = graph.build([seed])
 
 二維 `uint8` 影像（在 OpenCV 中為 `CV_8UC1`）先存放 Y 列，再存放列數為 Y 一半的交錯 UV 列；各列的位元組步幅皆相同。此範例的邏輯影像高度為 720 列，實際儲存 1080 列。格式引數只描述已有的位元組，不會轉換色彩。產生的張量形狀為 `[720, 1280]`，並具有 Y 平面和 UV 平面。
 
-兩種呼叫預設都在 DSP 記憶體中建立擁有自身儲存空間的張量。只有在輸入接受 CPU 記憶體時，才傳入 `TensorMemory::CPU`（C++）或 `memory=pyneat.TensorMemory.CPU`（Python）。以 `Tensor::from_cv_mat_view` 建立，或在 Python 中以 `copy=False` 和 CPU 記憶體建立的檢視會保留來源的列步幅，因此也可以使用較寬影像中的一個區域：建置和推送只會複製可見的位元組。在 Python 中，`Tensor.from_dlpack`、`Tensor.from_torch`，以及搭配 `image_format=pyneat.PixelFormat.NV12` 傳給 `build`、`run` 或 `push` 的陣列都遵循相同規則。若需在種子上附加中繼資料，請使用 `Sample` 取代 `TensorList`。在 C++ 中，不要把堆疊的矩陣傳入 `std::vector<cv::Mat>` 多載：該路徑接受像素存於單一平面的影像，而非 NV12 平面。
+兩種呼叫預設都在 DSP 記憶體中建立擁有自身儲存空間的張量。只有在輸入接受 CPU 記憶體時，才傳入 `TensorMemory::CPU`（C++）或 `memory=pyneat.TensorMemory.CPU`（Python）。以 `Tensor::from_cv_mat_view` 建立，或在 Python 中以 `copy=False` 和 CPU 記憶體建立的檢視會保留來源的列步幅，因此也可以使用較寬影像中的一個區域：建置和推送只會複製可見的位元組。NV12 區域必須保留所有 Y 與 UV 列，並從偶數欄開始，才能正確使用。其他 NV12 區域不會產生錯誤，但顏色會不正確：列數不足時，Y 列會被當成 UV 讀取；從奇數欄開始則會使 U 與 V 對調。若需要其他裁切方式，請在轉換為 NV12 之前裁切影像，或把裁切後的 Y 與 UV 列複製到新的堆疊影像中。在 Python 中，`Tensor.from_dlpack`、`Tensor.from_torch`，以及搭配 `image_format=pyneat.PixelFormat.NV12` 傳給 `build`、`run` 或 `push` 的陣列都遵循相同規則。若需在種子上附加中繼資料，請使用 `Sample` 取代 `TensorList`。在 C++ 中，不要把堆疊的矩陣傳入 `std::vector<cv::Mat>` 多載：該路徑接受像素存於單一平面的影像，而非 NV12 平面。
 
 NV12 張量具有平面，因此沒有 `to_numpy()` 或 DLPack 匯出。若要讀取像素，請呼叫 `copy_payload_bytes()`，並使用 `planes` 中每個項目的 `byte_offset` 和 `strides_bytes`。
 

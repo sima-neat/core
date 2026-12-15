@@ -33,7 +33,7 @@ SiMa.ai Neat Library のリリースノート。
 ### NV12 画像入力 {#v070-nv12-image-inputs}
 
 - `Tensor::from_cv_mat` が行を積み重ねた `CV_8UC1` の NV12 画像に対応し、`pyneat.Tensor.from_numpy` も同じレイアウトの 2 次元 `uint8` 配列に対応しました。`ImageSpec::PixelFormat::NV12` または `image_format=pyneat.PixelFormat.NV12` を渡し、そのテンソルをシードとしてビルドすれば、デコーダーを起動する必要はありません。[NV12 画像入力にシードを渡す](/develop-apps/development-workflow/graph#seed-nv12-without-a-decoder)を参照してください。
-- より広い `cv::Mat` の一部の領域など、行パディングを持つ画像のビューも、シードやプッシュするフレームとして使えるようになりました。ビルドとプッシュでは見えているバイトだけがコピーされます。以前は、このようなビューは `storage too small for video input` で拒否されていました。
+- より広い `cv::Mat` の一部の領域など、行パディングを持つ画像のビューも、シードやプッシュするフレームとして使えるようになりました。ビルドとプッシュでは見えているバイトだけがコピーされます。NV12 の領域は、Y と UV のすべての行を含み、偶数列から始まる必要があります。それ以外の NV12 領域では、エラーにならずに色が正しくなくなります。以前は、このようなビューは `storage too small for video input` で拒否されていました。
 - PyNeat で `image_format=pyneat.PixelFormat.NV12` を指定して取り込んだ 2 次元配列は、平面を持たない `[H*3/2, W]` ではなく、Y 平面と UV 平面を持つ `[H, W]` の形状になりました。このテンソルは `to_numpy()` や DLPack エクスポートに対応しないため、`copy_payload_bytes()` と平面のオフセットおよびストライドを使って読み取ります。以前のテンソルはビルドも実行もできませんでした。
 
 ### 非推奨 {#v070-deprecations}
