@@ -26,7 +26,7 @@ Core public entry points:
 
 Frequently used node headers:
 
-- Input: `nodes/io/Input.h` for application-supplied data, `nodes/io/RTSPInput.h` for an RTSP source
+- Input: `nodes/io/Input.h` for application-supplied data, `nodes/groups/RtspDecodedInput.h` for decoded RTSP
 - Output: `nodes/common/Output.h` for application consumption, `nodes/io/UdpOutput.h` for UDP
 - Utility: `nodes/common/Caps.h`, `nodes/common/Queue.h`, `nodes/common/VideoConvert.h`, `nodes/common/VideoScale.h`
 

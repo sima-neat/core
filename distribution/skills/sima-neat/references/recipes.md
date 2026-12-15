@@ -19,7 +19,7 @@
 
 ## 4) Source pipeline (no pushed input)
 
-- Build a `Graph` with a source such as an RTSP input node and a terminal `nodes::Output()`.
+- In the `simaai::neat` scope, add the source with `graph.add(nodes::groups::RtspDecodedInput({.url = "rtsp://camera/stream"}))`, then add the terminal node with `graph.add(nodes::Output())`.
 - Call `graph.build()` (or pass `RunOptions`), then pull from the returned `Run` with a timeout. Do not push into a source graph.
 
 ## 5) Validation-first flow
