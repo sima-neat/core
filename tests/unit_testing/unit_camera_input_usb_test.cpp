@@ -258,6 +258,12 @@ void info_overload() {
       [&] { (void)nodes::CameraInput(usb("MJPEG"), mjpeg_info(FormatTag::YUYV)); },
       "CameraInput: capture info format does not match the selected mode; call camera_info again",
       "MJPEG info with a packed decoded layout");
+  CameraInfo other_size = mjpeg_info(FormatTag::NV16);
+  other_size.height = 360;
+  require_throws<std::invalid_argument>(
+      [&] { (void)nodes::CameraInput(usb("NV16"), other_size); },
+      "CameraInput: capture info describes another mode; call camera_info again",
+      "MJPEG-based info for another mode");
   CameraInputOptions bad = usb();
   bad.allow_cpu_fallback = true;
   require_throws<std::invalid_argument>(

@@ -198,11 +198,11 @@ void check_usb_info(const CameraInputOptions& opt, const CameraInfo& info) {
            : info.decoded_format == FormatTag::NV12 || info.decoded_format == FormatTag::NV16;
   if (!decoded_matches)
     throw usb_error("capture info format does not match the selected mode; call camera_info again");
-  if (!yuyv)
-    return;
   if (opt.width != info.width || opt.height != info.height ||
       opt.framerate_num != info.framerate_num || opt.framerate_den != info.framerate_den)
     throw usb_error("capture info describes another mode; call camera_info again");
+  if (!yuyv)
+    return;
   if (info.row_stride < std::uint64_t(opt.width) * 2 ||
       info.storage_bytes <
           std::uint64_t(opt.height - 1) * info.row_stride + std::uint64_t(opt.width) * 2 ||
