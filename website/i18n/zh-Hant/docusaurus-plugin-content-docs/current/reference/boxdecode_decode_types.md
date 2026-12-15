@@ -87,7 +87,7 @@ opt.top_k = 100;
 
 邊界框第 `i` 列與遮罩平面 `i` 描述同一個偵測。有預處理中繼資料時，邊界框座標以原始影像像素為單位。YOLO 遮罩是涵蓋整個模型畫布（含填充區）的網格，而不是邊界框或原始影像。數值是前景強度（0–255）。Segment Anything 遮罩已是原始影像大小，不需要投影。
 
-要將遮罩放到原始影像上，請使用同一影格的預處理轉換。單一輸出的分割 `Model` 會在 `outputs[0].semantic.preprocess` 中傳回此轉換；在圖中，請讀取您要解碼的封裝輸出張量的 `semantic.preprocess`。有多個輸出時，請使用每個結果各自的張量。其中包含畫布大小（`resized_width` × `resized_height`）、來源大小，以及模型至原始影像的仿射轉換。若不存在，請使用預處理該影格時儲存的轉換，不要只根據尺寸推測。
+要將遮罩放到原始影像上，請使用同一影格的預處理轉換。單一輸出的分割 `Model` 會在 `outputs[0].semantic.preprocess` 中傳回此轉換；在圖中，請讀取您要解碼的封裝輸出張量的 `semantic.preprocess`。有多個輸出時，請使用每個結果各自的張量。其中包含畫布大小（`resized_width` × `resized_height`）、來源大小，以及模型至原始影像的仿射轉換。若不存在或不完整，請使用預處理該影格時儲存的轉換，不要只根據尺寸推測。只有來源大小的中繼資料，其畫布為 0，範例會拒絕。未發布 `affine_*` 欄位時，矩陣維持預設的恆等轉換；只有在來源未經縮放並位於畫布原點時（`scaled_width` × `scaled_height` 等於來源大小，且 `pad_left` 與 `pad_top` 為 0），這個恆等轉換才是實際的轉換。
 
 ```python
 import cv2
@@ -99,7 +99,7 @@ p = outputs[0].semantic.preprocess
 seg = pyneat.decode_segmentation(outputs)[0]
 n, rows, cols = seg.masks.shape
 if n:
-    if p is None:
+    if p is None or min(p.resized_width, p.resized_height, p.affine_m00, p.affine_m11) <= 0:
         raise ValueError("Use the preprocessing transform saved for this frame")
     mask = seg.masks.to_numpy(copy=False)[0]
     sx = p.affine_m00 * p.resized_width / cols
@@ -111,7 +111,9 @@ if n:
 
 網格第 `j` 欄的中心位於畫布 x `(j + 0.5) * resized_width / cols`。仿射轉換將其映射到來源；OpenCV 以像素中心編號，因此再減去 0.5。列的計算方式相同。`matrix` 就是這個正向映射：請勿反轉，也不要再次移除填充區。在 C++ 中，從 `outputs.front().semantic.preprocess` 讀取相同欄位，並將相同的 2×3 矩陣傳給 `cv::warpAffine`。若要二元疊加，請對 `on_frame` 套用閾值，例如大於 127。
 
-相同的程式碼也適用於 `decode_segmentation_pose` 與允許的單一 ROI：ROI 移動的是原始影像上的疊加位置，而不是傳回的平面。例如，在置中的 640×640 信箱式畫布上，網格的步幅為 4 個模型像素。1280×720 來源佔據網格列 `[35, 125)`；720×1280 來源則佔據相同範圍的欄。640×427 來源上方有 106 列、下方有 107 列填充，因此佔據網格列 `[26.5, 133.25)`：以整列裁切網格會使遮罩偏移。
+相同的程式碼也適用於 `decode_segmentation_pose` 與允許的單一 ROI：ROI 移動的是原始影像上的疊加位置，而不是傳回的平面。對於 ROI，請只在原始影像內的所選區域中繪製：也就是將內容矩形（`pad_left`、`pad_top`、`scaled_width` × `scaled_height`）經仿射轉換映射後的區域，即 ROI 本身。內插可能使遮罩超出該邊界最多半個網格儲存格。
+
+例如，在置中的 640×640 信箱式畫布上，網格的步幅為 4 個模型像素。1280×720 來源佔據網格列 `[35, 125)`；720×1280 來源則佔據相同範圍的欄。640×427 來源上方有 106 列、下方有 107 列填充，因此佔據網格列 `[26.5, 133.25)`：以整列裁切網格會使遮罩偏移。
 
 ## 信箱式放置位置 {#letterbox-placement}
 

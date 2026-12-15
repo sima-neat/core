@@ -97,8 +97,12 @@ To place a mask on the source image, use the preprocessing transform of the same
 single-output segmentation `Model` returns it in `outputs[0].semantic.preprocess`; in a graph,
 read `semantic.preprocess` of the packed output tensor you decode. With several outputs, use
 each result's own tensor. It holds the canvas size (`resized_width` × `resized_height`), the
-source size and the model-to-original affine. If it is absent, use the transform you saved
-when you preprocessed that frame; do not guess it from sizes alone.
+source size and the model-to-original affine. If it is absent or incomplete, use the
+transform you saved when you preprocessed that frame; do not guess it from sizes alone.
+Metadata with only the source size has a zero canvas, which the example refuses. Without
+published `affine_*` fields the matrix keeps its default identity; that identity is a real
+transform only when the source sits unscaled at the canvas origin (`scaled_width` ×
+`scaled_height` equal to the source size, `pad_left` and `pad_top` 0).
 
 ```python
 import cv2
@@ -110,7 +114,7 @@ p = outputs[0].semantic.preprocess
 seg = pyneat.decode_segmentation(outputs)[0]
 n, rows, cols = seg.masks.shape
 if n:
-    if p is None:
+    if p is None or min(p.resized_width, p.resized_height, p.affine_m00, p.affine_m11) <= 0:
         raise ValueError("Use the preprocessing transform saved for this frame")
     mask = seg.masks.to_numpy(copy=False)[0]
     sx = p.affine_m00 * p.resized_width / cols
@@ -128,11 +132,15 @@ pass the same 2×3 matrix to `cv::warpAffine`. For a binary overlay, threshold `
 example above 127.
 
 The same lines serve `decode_segmentation_pose` and an admitted single ROI: the ROI moves
-the overlay on the source image, not the returned plane. For example, on a centered 640×640
-letterbox the grid has a stride of 4 model pixels. A 1280×720 source fills grid rows
-`[35, 125)`; a 720×1280 source fills those columns. A 640×427 source has 106 rows of padding
-above and 107 below, so it fills grid rows `[26.5, 133.25)`: trimming whole grid rows would
-shift the mask.
+the overlay on the source image, not the returned plane. For an ROI, draw only inside the
+selected region within the source image: the content rectangle (`pad_left`, `pad_top`,
+`scaled_width` × `scaled_height`) mapped through the affine, which is the ROI itself.
+Interpolation can spread a mask up to half a grid cell past that edge.
+
+For example, on a centered 640×640 letterbox the grid has a stride of 4 model pixels. A
+1280×720 source fills grid rows `[35, 125)`; a 720×1280 source fills those columns. A 640×427
+source has 106 rows of padding above and 107 below, so it fills grid rows `[26.5, 133.25)`:
+trimming whole grid rows would shift the mask.
 
 ## Letterbox placement {#letterbox-placement}
 

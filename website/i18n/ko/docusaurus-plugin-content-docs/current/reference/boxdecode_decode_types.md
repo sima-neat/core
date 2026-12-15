@@ -89,7 +89,7 @@ opt.top_k = 100;
 
 박스 행 `i`와 마스크 평면 `i`는 같은 검출을 나타냅니다. 전처리 메타데이터가 있으면 박스 좌표는 원본 이미지의 픽셀 단위입니다. YOLO 마스크는 박스나 원본 이미지가 아니라 패딩을 포함한 모델 캔버스 전체를 덮는 격자입니다. 값은 전경 강도(0–255)입니다. Segment Anything 마스크는 이미 원본 이미지 크기이므로 변환이 필요하지 않습니다.
 
-마스크를 원본 이미지에 배치하려면 같은 프레임의 전처리 변환을 사용하십시오. 출력이 하나인 분할 `Model`은 이를 `outputs[0].semantic.preprocess`로 반환합니다. 그래프에서는 디코딩하는 패킹된 출력 텐서의 `semantic.preprocess`를 읽으십시오. 출력이 여러 개이면 각 결과에 해당하는 텐서를 사용하십시오. 여기에는 캔버스 크기 (`resized_width` × `resized_height`), 원본 크기, 모델 좌표를 원본 좌표로 변환하는 아핀 변환이 들어 있습니다. 없으면 해당 프레임을 전처리할 때 저장한 변환을 사용하고, 크기만으로 추측하지 마십시오.
+마스크를 원본 이미지에 배치하려면 같은 프레임의 전처리 변환을 사용하십시오. 출력이 하나인 분할 `Model`은 이를 `outputs[0].semantic.preprocess`로 반환합니다. 그래프에서는 디코딩하는 패킹된 출력 텐서의 `semantic.preprocess`를 읽으십시오. 출력이 여러 개이면 각 결과에 해당하는 텐서를 사용하십시오. 여기에는 캔버스 크기 (`resized_width` × `resized_height`), 원본 크기, 모델 좌표를 원본 좌표로 변환하는 아핀 변환이 들어 있습니다. 없거나 불완전하면 해당 프레임을 전처리할 때 저장한 변환을 사용하고, 크기만으로 추측하지 마십시오. 원본 크기만 있는 메타데이터는 캔버스가 0이므로 예제에서 거부됩니다. `affine_*` 필드가 게시되지 않으면 행렬은 기본 항등 변환으로 남습니다. 이 항등 변환은 원본이 크기 변경 없이 캔버스 원점에 놓인 경우(`scaled_width` × `scaled_height`가 원본 크기와 같고 `pad_left`와 `pad_top`이 0)에만 실제 변환입니다.
 
 ```python
 import cv2
@@ -101,7 +101,7 @@ p = outputs[0].semantic.preprocess
 seg = pyneat.decode_segmentation(outputs)[0]
 n, rows, cols = seg.masks.shape
 if n:
-    if p is None:
+    if p is None or min(p.resized_width, p.resized_height, p.affine_m00, p.affine_m11) <= 0:
         raise ValueError("Use the preprocessing transform saved for this frame")
     mask = seg.masks.to_numpy(copy=False)[0]
     sx = p.affine_m00 * p.resized_width / cols
@@ -113,7 +113,9 @@ if n:
 
 격자 열 `j`의 중심은 캔버스 x `(j + 0.5) * resized_width / cols`에 있습니다. 아핀 변환이 이를 원본으로 매핑하며, 픽셀을 중심 기준으로 번호 매기는 OpenCV에 맞추려면 0.5를 뺍니다. 행도 같은 방식입니다. `matrix`는 이 순방향 매핑입니다. 역변환하지 말고 패딩을 다시 제거하지 마십시오. C++에서는 `outputs.front().semantic.preprocess`에서 같은 필드를 읽고 같은 2×3 행렬을 `cv::warpAffine`에 전달합니다. 이진 오버레이가 필요하면 `on_frame`에 임계값을 적용하십시오. 예를 들어 127보다 큰 값을 사용합니다.
 
-같은 코드는 `decode_segmentation_pose`와 허용된 단일 ROI에도 사용됩니다. ROI는 반환된 평면이 아니라 원본 이미지 위의 오버레이 위치를 옮깁니다. 예를 들어 중앙 배치된 640×640 레터박스에서 격자의 스트라이드는 모델 픽셀 4개입니다. 1280×720 원본은 격자 행 `[35, 125)`를 채우고, 720×1280 원본은 같은 범위의 열을 채웁니다. 640×427 원본은 위에 106행, 아래에 107행의 패딩이 있으므로 격자 행 `[26.5, 133.25)`를 채웁니다. 격자 행을 정수 단위로 잘라 내면 마스크가 어긋납니다.
+같은 코드는 `decode_segmentation_pose`와 허용된 단일 ROI에도 사용됩니다. ROI는 반환된 평면이 아니라 원본 이미지 위의 오버레이 위치를 옮깁니다. ROI에서는 원본 이미지 안의 선택된 영역 내부에만 그리십시오. 이 영역은 콘텐츠 사각형(`pad_left`, `pad_top`, `scaled_width` × `scaled_height`)을 아핀 변환으로 매핑한 것이며 ROI 자체입니다. 보간 때문에 마스크가 그 경계 밖으로 최대 격자 셀 절반만큼 퍼질 수 있습니다.
+
+예를 들어 중앙 배치된 640×640 레터박스에서 격자의 스트라이드는 모델 픽셀 4개입니다. 1280×720 원본은 격자 행 `[35, 125)`를 채우고, 720×1280 원본은 같은 범위의 열을 채웁니다. 640×427 원본은 위에 106행, 아래에 107행의 패딩이 있으므로 격자 행 `[26.5, 133.25)`를 채웁니다. 격자 행을 정수 단위로 잘라 내면 마스크가 어긋납니다.
 
 ## 레터박스 배치 {#letterbox-placement}
 
