@@ -319,12 +319,16 @@ void exercise_owned_span_boundaries() {
   };
   const auto check = [&](const Tensor& view, std::size_t extent, std::size_t begin,
                          std::size_t length, const std::string& context,
-                         PayloadType payload = PayloadType::Tensor) {
+                         PayloadType payload = PayloadType::Tensor,
+                         std::string_view payload_tag = {}) {
     std::string error;
     const bool valid = view.validate(&error);
     require(valid, context + ": invalid Owned fixture: " + error);
     auto output = sample_from_tensors({view});
     output.payload_type = payload;
+    if (!payload_tag.empty()) {
+      output.payload_tag = payload_tag;
+    }
     reset_tensor_io_stats();
     materialize_owned_output(output);
     const auto stats = snapshot_tensor_io_stats();
@@ -347,22 +351,60 @@ void exercise_owned_span_boundaries() {
   require(check(scalar, 12, 8, 4, "nonzero scalar").copy_dense_bytes_tight() ==
               std::vector<std::uint8_t>(source.begin() + 8, source.begin() + 12),
           "scalar lost its native value bytes");
-  const auto tiled_copy = check(tile, 40, 8, 32, "nonzero padded tile");
+  const auto tiled_copy = check(tile, 64, 0, 64, "nonzero padded tile");
   require(tiled_copy.has_tiled_storage() && tiled_copy.semantic.tess->storage_bytes == 32 &&
               tiled_copy.copy_payload_bytes() ==
                   std::vector<std::uint8_t>(source.begin() + 8, source.begin() + 40),
           "tiled tensor lost layout authority or physical padding");
+  tile.byte_offset = 0;
+  check(tile, 64, 0, 64, "offset-zero padded tile");
   check(opaque, 64, 0, 64, "shape-less opaque storage");
   check(byte_stream, 64, 0, 64, "byte stream with padded backing");
   check(image, 64, 0, 64, "dense raw image");
   image.semantic.image.reset();
   check(image, 64, 0, 64, "raw image identified by the Sample", PayloadType::Image);
-  auto full_alias = sample_from_tensors({scalar, byte_stream});
+  auto tagged = scalar;
+  tagged.dtype = TensorDType::BFloat16;
+  tagged.shape = {2, 2};
+  tagged.strides_bytes = {8, 2};
+  tagged.semantic.tess = TessSpec{{}, "evxx_bfloat16"};
+  tagged.semantic.preprocess.emplace();
+  tagged.semantic.preprocess->affine_m02 = 1.25;
+  const auto tagged_copy =
+      check(tagged, 20, 8, 12, "format-only affine-strided view", PayloadType::Tensor, "BF16");
+  const std::vector<std::uint8_t> logical{9, 10, 11, 12, 17, 18, 19, 20};
+  require(tagged_copy.copy_dense_bytes_tight() == logical && tagged_copy.semantic.preprocess &&
+              tagged_copy.semantic.preprocess->affine_m02 == 1.25,
+          "tagged copy must preserve native values and preprocess affine metadata");
+
+  auto layout_sensitive = tagged;
+  for (const auto* format : {"INT16", "BF16_TESS", "BF16_COMPRESSED", "MLA", "VENDOR_OPAQUE"}) {
+    layout_sensitive.semantic.tess->format = format;
+    check(layout_sensitive, 64, 0, 64, format);
+  }
+  layout_sensitive.semantic.tess->format = "BF16";
+  layout_sensitive.semantic.tess->slice_shape = {1, 1, 2, 2};
+  check(layout_sensitive, 64, 0, 64, "plain dtype token with tile shape");
+  layout_sensitive.semantic.tess->slice_shape.clear();
+  layout_sensitive.semantic.tess->axes = {-1, -1, 0, 1};
+  check(layout_sensitive, 64, 0, 64, "plain dtype token with tile axes");
+  auto rankless = tagged;
+  rankless.shape.clear();
+  rankless.strides_bytes.clear();
+  check(rankless, 64, 0, 64, "plain dtype token without dense geometry");
+  check(tagged, 64, 0, 64, "plain dtype token on opaque Sample", PayloadType::Tensor, "BYTESTREAM");
+  auto object = tagged;
+  object.semantic.feature = FeatureSpec{"FEATURE_POINTS_V1"};
+  check(object, 64, 0, 64, "plain dtype token on a structured payload");
+
+  auto full_alias = sample_from_tensors({tagged, byte_stream});
   reset_tensor_io_stats();
   materialize_owned_output(full_alias);
   const auto alias_stats = snapshot_tensor_io_stats();
   require(alias_stats.tensor_copy_count == 1 && alias_stats.tensor_copy_bytes == 64 &&
-              full_alias.tensors[0].storage->data == full_alias.tensors[1].storage->data,
+              full_alias.tensors[0].storage->data == full_alias.tensors[1].storage->data &&
+              full_alias.tensors[0].byte_offset == 8 &&
+              full_alias.tensors[0].copy_dense_bytes_tight() == logical,
           "whole authority must dominate a smaller numerical alias without splitting it");
   sima_test::require_owned_carrier_extent(full_alias.tensors[0], 64, "whole authority alias");
   check(short_broadcast, 6, 4, 2, "physical-only broadcast capacity");
@@ -415,9 +457,10 @@ void exercise_tight_single_reentry(const Tensor& tensor, const Tensor& borrowed,
   const auto set = sample_from_tensors({tensor});
   const auto legacy_spec = derive_sample_spec_or_throw(legacy);
   const auto spec = derive_sample_spec_or_throw(set);
-  require(!legacy_spec.tensor_envelope_transport && legacy_spec.required_bytes_actual == 18 &&
-              spec.tensor_envelope_transport && spec.required_bytes_actual == 18,
-          "only the legacy single tensor loses the size-mismatch reason for an envelope");
+  require(legacy_spec.tensor_envelope_transport == tensor.semantic.tess.has_value() &&
+              legacy_spec.required_bytes_actual == expected.size() &&
+              spec.tensor_envelope_transport && spec.required_bytes_actual == expected.size(),
+          "only an untagged legacy single tensor loses the envelope requirement");
 
   // Actual push still normalizes the legacy Sample to a TensorSet.
   auto* pipeline = gst_pipeline_new("owned-single-reentry");
@@ -451,24 +494,33 @@ void exercise_tight_single_reentry(const Tensor& tensor, const Tensor& borrowed,
     require(tensor_buffer_descriptor_from_sample(received.get(), &descriptor, &error),
             "single-tensor re-entry descriptor: " + error);
     require(descriptor.tensors.size() == 1 && descriptor.tensors[0].byte_offset == 0 &&
-                descriptor.tensors[0].size_bytes == 18 &&
+                descriptor.tensors[0].size_bytes == expected.size() &&
                 descriptor.tensors[0].shape == tensor.shape &&
-                gst_buffer_get_size(gst_sample_get_buffer(received.get())) == 18,
+                gst_buffer_get_size(gst_sample_get_buffer(received.get())) == expected.size(),
             "wrong single-tensor re-entry metadata or payload extent");
     const auto decoded =
         sample_from_gst_envelope(received.get(), "single-tensor re-entry", false, nullptr);
-    require(decoded.tensors.size() == 1 && decoded.tensors[0].dtype == TensorDType::BFloat16 &&
+    require(decoded.tensors.size() == 1 && decoded.tensors[0].dtype == tensor.dtype &&
                 decoded.tensors[0].copy_dense_bytes_tight() == expected,
             "single-tensor re-entry lost the native values after producer reuse");
   }
 }
 
 void exercise_packed_sibling_reentry() {
-  enum class Layout { Alignment, Format, Tiled };
-  for (const auto layout : {Layout::Alignment, Layout::Format, Layout::Tiled}) {
-    const std::array<std::uint16_t, 16> feature = {0x3F80, 0x4000, 0x4040, 0x4080, 0x40A0, 0x40C0,
-                                                   0x40E0, 0x4100, 0x4110, 0xA1A1, 0xA2A2, 0xA3A3,
-                                                   0xA4A4, 0xA5A5, 0xA6A6, 0xA7A7};
+  enum class Layout { Alignment, Bf16, Fp32, Opaque, Tiled };
+  const std::array<std::uint16_t, 16> bf16 = {0x3F80, 0x4000, 0x4040, 0x4080, 0x40A0, 0x40C0,
+                                              0x40E0, 0x4100, 0x4110, 0xA1A1, 0xA2A2, 0xA3A3,
+                                              0xA4A4, 0xA5A5, 0xA6A6, 0xA7A7};
+  const std::array<float, 8> fp32 = {1.25F, -2.5F, 3.75F, -4.F, 5.5F, 10.F, 20.F, 30.F};
+  constexpr std::size_t kFirstCapacity = 32;
+  static_assert(sizeof(bf16) == kFirstCapacity && sizeof(fp32) == kFirstCapacity);
+  for (const auto layout :
+       {Layout::Fp32, Layout::Bf16, Layout::Alignment, Layout::Opaque, Layout::Tiled}) {
+    const bool is_fp32 = layout == Layout::Fp32;
+    const auto* feature =
+        is_fp32 ? static_cast<const void*>(fp32.data()) : static_cast<const void*>(bf16.data());
+    const std::size_t logical_bytes = is_fp32 ? 20U : 18U;
+    const int first_dtype = is_fp32 ? SIMA_TENSOR_SET_DTYPE_FP32_V1 : SIMA_TENSOR_SET_DTYPE_BF16_V1;
     const std::array<std::uint16_t, 2> sibling = {0x4180, 0x4200};
     constexpr std::size_t kSiblingCapacity = 16;
     const auto backing = [](std::size_t bytes, const void* payload, std::size_t payload_bytes) {
@@ -483,27 +535,32 @@ void exercise_packed_sibling_reentry() {
       require(bool(sample), "packed sibling producer sample");
       return std::pair{std::move(sample), producer};
     };
-    const auto [first_source, first_bytes] =
-        backing(sizeof(feature), feature.data(), sizeof(feature));
+    const auto [first_source, first_bytes] = backing(kFirstCapacity, feature, kFirstCapacity);
     const auto [second_source, second_bytes] =
         backing(kSiblingCapacity, sibling.data(), sizeof(sibling));
     Tensor first;
     first.storage = make_gst_sample_storage(first_source.get());
-    first.dtype = TensorDType::BFloat16;
-    first.shape = {1, 1, 1, 9};
-    first.strides_bytes = {18, 18, 18, 2};
+    first.dtype = is_fp32 ? TensorDType::Float32 : TensorDType::BFloat16;
+    first.shape = is_fp32 ? std::vector<int64_t>{1, 5} : std::vector<int64_t>{1, 1, 1, 9};
+    first.strides_bytes =
+        is_fp32 ? std::vector<int64_t>{20, 4} : std::vector<int64_t>{18, 18, 18, 2};
     first.route.logical_index = 0;
     first.route.physical_index = 7;
     first.route.segment_name = "packed";
     first.route.name = "feature";
-    if (layout == Layout::Format) {
+    if (is_fp32) {
+      first.semantic.tess = TessSpec{{}, "EVXX_FLOAT32"};
+    } else if (layout == Layout::Bf16) {
       first.semantic.tess = TessSpec{{}, "BF16"};
+    } else if (layout == Layout::Opaque) {
+      first.semantic.tess = TessSpec{{}, "MLA"};
     } else if (layout == Layout::Tiled) {
       first.semantic.tess = padded_bf16_layout();
       first.strides_bytes.clear();
     }
     Tensor second = first;
     second.storage = make_gst_sample_storage(second_source.get());
+    second.dtype = TensorDType::BFloat16;
     second.shape = {1, 1, 1, 2};
     second.strides_bytes = {4, 4, 4, 2};
     second.route.logical_index = 1;
@@ -514,24 +571,34 @@ void exercise_packed_sibling_reentry() {
     require(first_valid, "invalid packed first fixture: " + error);
     const bool second_valid = second.validate(&error);
     require(second_valid, "invalid packed sibling fixture: " + error);
-    require(first.dense_bytes_tight() == 18 && second.dense_bytes_tight() == 4 &&
+    require(first.dense_bytes_tight() == logical_bytes && second.dense_bytes_tight() == 4 &&
                 first.has_tiled_storage() == (layout == Layout::Tiled),
-            "packed fixture must distinguish logical BF16 bytes from tiled storage");
-    const std::size_t second_offset = layout == Layout::Alignment ? 18U : 32U;
+            "packed fixture must distinguish logical bytes from carrier capacity");
+    const std::size_t second_offset =
+        layout == Layout::Tiled || layout == Layout::Opaque ? kFirstCapacity : logical_bytes;
     auto owned = sample_from_tensors({first, second});
+    if (is_fp32) {
+      owned.payload_tag = "EVXX_FLOAT32";
+    }
+    const std::string format = first.semantic.tess ? first.semantic.tess->format : "untagged";
     reset_tensor_io_stats();
     materialize_owned_output(owned);
     const auto stats = snapshot_tensor_io_stats();
     require(stats.tensor_copy_count == 2 && stats.tensor_copy_bytes == second_offset + 4,
-            "packed sibling: copy tagged authority, not untagged alignment padding");
+            "packed sibling " + format + ": expected " + std::to_string(second_offset + 4) +
+                " copied bytes in two carriers, got " + std::to_string(stats.tensor_copy_bytes));
     sima_test::require_owned_carrier_extent(owned.tensors[0], second_offset, "packed first");
     sima_test::require_owned_carrier_extent(owned.tensors[1], 4, "packed sibling");
     require(owned.tensors[0].has_tiled_storage() == first.has_tiled_storage() &&
-                owned.tensors[0].strides_bytes == first.strides_bytes,
+                owned.tensors[0].strides_bytes == first.strides_bytes &&
+                owned.tensors[0].semantic.tess.has_value() == first.semantic.tess.has_value() &&
+                (!first.semantic.tess ||
+                 owned.tensors[0].semantic.tess->format == first.semantic.tess->format),
             "Owned first tensor must retain its layout metadata");
+    (void)sima_test::require_owned_output(owned, "packed sibling independent output");
     // The samples keep the producer bytes alive. Overwrite them only after
     // materialization has finished reading, without write-mapping shared buffers.
-    std::memset(first_bytes, 0xEE, sizeof(feature));
+    std::memset(first_bytes, 0xEE, kFirstCapacity);
     std::memset(second_bytes, 0xEE, kSiblingCapacity);
 
     auto holder = make_sample_holder_from_bundle(owned, &error, /*allow_zero_copy=*/false);
@@ -571,7 +638,7 @@ void exercise_packed_sibling_reentry() {
                   raw[0].physical_index == first.route.physical_index &&
                   raw[1].physical_index == second.route.physical_index &&
                   raw[0].memory_index == 0 && raw[1].memory_index == 0 && raw[0].byte_offset == 0 &&
-                  raw[0].size_bytes == sizeof(feature) &&
+                  raw[0].size_bytes == kFirstCapacity &&
                   raw[1].byte_offset == static_cast<int64_t>(second_offset) &&
                   raw[1].size_bytes == sizeof(sibling) &&
                   raw[0].dtype == SIMA_TENSOR_SET_DTYPE_BF16_V1 &&
@@ -583,10 +650,10 @@ void exercise_packed_sibling_reentry() {
                              raw[1].stride_bytes),
               "raw tiled descriptors changed the first extent or the packed sibling binding");
 
-      std::array<std::uint8_t, sizeof(feature) + sizeof(sibling)> payload{};
+      std::array<std::uint8_t, kFirstCapacity + sizeof(sibling)> payload{};
       const auto sibling_offset = static_cast<std::size_t>(raw[1].byte_offset);
       require(gst_buffer_extract(buffer, 0, payload.data(), payload.size()) == payload.size() &&
-                  std::memcmp(payload.data(), feature.data(), sizeof(feature)) == 0 &&
+                  std::memcmp(payload.data(), feature, kFirstCapacity) == 0 &&
                   std::memcmp(payload.data() + sibling_offset, sibling.data(), sizeof(sibling)) ==
                       0,
               "tiled parent lost physical payload, padding or sibling bytes after producer reuse");
@@ -623,9 +690,16 @@ void exercise_packed_sibling_reentry() {
             "packed sibling descriptor at offset " + std::to_string(second_offset) + ": " + error);
     require(descriptor.tensors.size() == 2 && descriptor.tensors[0].memory_index == 0 &&
                 descriptor.tensors[1].memory_index == 0 && descriptor.tensors[0].byte_offset == 0 &&
-                descriptor.tensors[0].size_bytes == 18 &&
+                descriptor.tensors[0].logical_index == first.route.logical_index &&
+                descriptor.tensors[1].logical_index == second.route.logical_index &&
+                descriptor.tensors[0].physical_index == first.route.physical_index &&
+                descriptor.tensors[1].physical_index == second.route.physical_index &&
+                descriptor.tensors[0].logical_name == "feature" &&
+                descriptor.tensors[0].segment_name == "packed" &&
+                descriptor.tensors[0].size_bytes == logical_bytes &&
                 descriptor.tensors[0].shape == first.shape &&
-                descriptor.tensors[0].dtype == SIMA_TENSOR_SET_DTYPE_BF16_V1 &&
+                descriptor.tensors[0].stride_bytes == first.strides_bytes &&
+                descriptor.tensors[0].dtype == first_dtype &&
                 descriptor.tensors[1].logical_name == "sibling" &&
                 descriptor.tensors[1].segment_name == "packed" &&
                 descriptor.tensors[1].byte_offset == static_cast<int64_t>(second_offset) &&
@@ -636,22 +710,27 @@ void exercise_packed_sibling_reentry() {
             "packed sibling descriptor lost identity, shared parent, offset or size");
     const auto decoded =
         sample_from_gst_envelope(sample, "packed sibling re-entry", false, nullptr);
-    require(decoded.tensors.size() == 2 && decoded.tensors[1].dtype == TensorDType::BFloat16 &&
+    require(decoded.tensors.size() == 2 && decoded.tensors[0].dtype == first.dtype &&
+                decoded.tensors[0].byte_offset == 0 && decoded.tensors[1].dtype == second.dtype &&
                 decoded.tensors[1].byte_offset == static_cast<int64_t>(second_offset),
             "packed sibling native tensor binding");
     const auto packed_bytes = decoded.tensors[0].storage->map(MapMode::Read);
     require(packed_bytes.data && packed_bytes.size_bytes == second_offset + 4 &&
-                std::memcmp(packed_bytes.data, feature.data(), second_offset) == 0 &&
+                std::memcmp(packed_bytes.data, feature, second_offset) == 0 &&
                 std::memcmp(static_cast<const std::uint8_t*>(packed_bytes.data) + second_offset,
                             sibling.data(), sizeof(sibling)) == 0,
             "packed parent lost first payload/padding or second payload after producer reuse");
+    const auto native_first = decoded.tensors[0].copy_dense_bytes_tight();
+    require(native_first.size() == logical_bytes &&
+                std::memcmp(native_first.data(), feature, logical_bytes) == 0,
+            "native first tensor values changed after producer reuse");
     const auto native = decoded.tensors[1].copy_dense_bytes_tight();
     require(native.size() == sizeof(sibling) &&
                 std::memcmp(native.data(), sibling.data(), sizeof(sibling)) == 0,
             "native BF16 sibling values changed after producer reuse");
-    if (layout == Layout::Alignment) {
-      const auto* data = reinterpret_cast<const std::uint8_t*>(feature.data());
-      exercise_tight_single_reentry(owned.tensors[0], first, {data, data + 18});
+    if (layout != Layout::Opaque) {
+      const auto* data = static_cast<const std::uint8_t*>(feature);
+      exercise_tight_single_reentry(owned.tensors[0], first, {data, data + logical_bytes});
     }
   }
 }
@@ -753,8 +832,8 @@ void exercise_packed_runtime_whole() {
 RUN_TEST("unit_owned_output_storage_test", ([] {
            gst_init_once();
            exercise_overlapping_owned_views();
-           exercise_owned_span_boundaries();
            exercise_packed_sibling_reentry();
+           exercise_owned_span_boundaries();
            exercise_packed_runtime_whole();
            for (bool dma_source : {false, true})
              for (bool compact : {false, true})

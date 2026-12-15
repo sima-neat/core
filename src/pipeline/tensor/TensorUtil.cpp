@@ -28,6 +28,7 @@
 #include <memory>
 #include <span>
 #include <stdexcept>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -1327,6 +1328,50 @@ void release_owned_copy_holder(gpointer holder) {
   delete static_cast<std::shared_ptr<void>*>(holder);
 }
 
+bool plain_dtype_format_matches(std::string_view format, TensorDType dtype) {
+  const auto matches = [format](std::string_view token) {
+    return format.size() == token.size() &&
+           g_ascii_strncasecmp(format.data(), token.data(), token.size()) == 0;
+  };
+  switch (dtype) {
+  case TensorDType::UInt8:
+    return matches("UINT8") || matches("EVXX_UINT8");
+  case TensorDType::Int8:
+    return matches("INT8") || matches("EVXX_INT8");
+  case TensorDType::UInt16:
+    return matches("UINT16") || matches("EVXX_UINT16");
+  case TensorDType::Int16:
+    return matches("INT16") || matches("EVXX_INT16");
+  case TensorDType::Int32:
+    return matches("INT32") || matches("EVXX_INT32");
+  case TensorDType::BFloat16:
+    return matches("BF16") || matches("BFLOAT16") || matches("EVXX_BF16") ||
+           matches("EVXX_BFLOAT16");
+  case TensorDType::Float32:
+    return matches("FP32") || matches("FLOAT32") || matches("EVXX_FLOAT32");
+  case TensorDType::Float64:
+    return matches("FP64") || matches("FLOAT64");
+  }
+  return false;
+}
+
+bool layout_requires_whole_carrier(const Tensor& tensor, const Sample& sample) {
+  const auto& tess = tensor.semantic.tess;
+  if (!tess) {
+    return false;
+  }
+  // Layout-bearing tags can require backing beyond the checked view itself.
+  if (tensor.has_tiled_storage() || !tess->slice_shape.empty() || !tess->axes.empty() ||
+      tensor.shape.empty() || tensor.semantic.feature ||
+      !plain_dtype_format_matches(tess->format, tensor.dtype)) {
+    return true;
+  }
+  // A per-view dtype cannot override an opaque or conflicting payload tag.
+  const auto& format = sample.payload_tag.empty() ? sample.format : sample.payload_tag;
+  return !format.empty() && format != tess->format &&
+         !plain_dtype_format_matches(format, tensor.dtype);
+}
+
 // A plan belongs to one output operation. It retains source authority until all
 // copies complete, then publishes envelopes containing only selected carriers.
 // Allocation identity alone is insufficient: aliases reuse a copy only when
@@ -1771,13 +1816,11 @@ private:
     const auto payload = sample.payload_type != PayloadType::Auto
                              ? sample.payload_type
                              : payload_type_from_media_type(sample.media_type);
-    // Packed re-entry sizes offset-zero tagged views from the live segment.
-    // A format-only tag supplies no checked physical layout for narrowing it.
-    const bool keep_layout_extent = semantic.tess && (offset == 0 || !tensor.has_tiled_storage());
     const bool whole = selected.whole_buffer || !tensor.is_dense() ||
                        payload == PayloadType::Image || payload == PayloadType::Encoded ||
                        semantic.image || semantic.encoded || semantic.byte_stream ||
-                       semantic.text || semantic.detection || keep_layout_extent;
+                       semantic.text || semantic.detection ||
+                       layout_requires_whole_carrier(tensor, sample);
     const std::size_t begin = whole ? 0 : offset;
     const std::size_t end = whole ? selected.source->size_bytes : offset + selected.span;
     carrier->extent = std::max(carrier->extent, end);
