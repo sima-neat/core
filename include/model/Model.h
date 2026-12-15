@@ -446,6 +446,7 @@ public:
     /// Simple placement for model-managed `processcvu` stages.
     /// Example: `processcvu.pre_run_target = "DSP";`
     /// and `processcvu.post_run_target = "CPU";`.
+    /// Use `"AUTO"`, `"DSP"` or `"CPU"`, in any case; unknown values are refused.
     ProcessCvuOptions processcvu;
 
     /// MLA stage execution options.
