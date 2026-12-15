@@ -101,6 +101,10 @@ struct DataflowCameraConfig {
   /// plan_dataflow_camera when the chain has no decoder (the compiler's qualifier decides the
   /// shape).
   bool encoded = false;
+  /// A USB camera of format "MJPEG": its source hands the camera's JPEGs on as units, to its
+  /// Outputs (`encoded`) or to the chain's SimaDecode (type MJPEG), as an IP camera's
+  /// depacketizer hands them on.
+  bool local_units = false;
   /// Which keyframes carry the stream's SPS and PPS in front (RtspSource::Options::
   /// parameter_set_interval): -1 every one (a decoded chain: the decoder's contract); for an
   /// encoded chain the config-interval of h264parse as GStreamer's chain runs it:

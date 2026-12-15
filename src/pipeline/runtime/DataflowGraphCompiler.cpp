@@ -483,6 +483,10 @@ Qualification qualify(const DataflowGraphView& view) {
         "it is fed through a GraphLinkPolicy::RealtimeLatestByStream link, which on this backend "
         "joins cameras' decoded frames (a decoder, or the Queue right behind it) into one Model's "
         "first stage or one Output";
+    static constexpr const char* kUsbJpegFact =
+        "it is fed a USB camera's JPEG frames (format \"MJPEG\"), which go on this backend to "
+        "Outputs or to a SimaDecode of type MJPEG: put one in front of it, or set the camera's "
+        "format to \"NV12\" or \"NV16\" for decoded frames";
     const auto role_of = [&](std::size_t vertex) {
       return kind[vertex] == Kind::Camera ? dataflow_camera_node(*view.vertices[vertex])
                                           : DataflowCameraNode::None;
@@ -570,14 +574,25 @@ Qualification qualify(const DataflowGraphView& view) {
           view.vertices[source]->kind() == "CameraInput"
               ? simaai::neat::internal::camera::camera_input_options(*view.vertices[source])
               : nullptr;
-      if (local) {
+      // A USB camera of format "MJPEG" gives the camera's JPEGs: its chain goes on as an IP
+      // camera's after its depacketizer (to Outputs, or to a SimaDecode), without a tap.
+      const bool local_units = local != nullptr && local->transport == CameraTransport::USB && [&] {
+        std::string f = local->format;
+        std::transform(f.begin(), f.end(), f.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+        return f == "MJPEG";
+      }();
+      if (local && !local_units) {
         at = At::Decoded;
         chain.decoder = vertex;
+      } else if (local_units) {
+        at = At::Depacketized;
       }
       // The chain up to its decoder: one line.
       for (std::size_t steps = 0; at != At::Decoded && at != At::Encoded; ++steps) {
         std::vector<std::size_t> next_all = successors(vertex);
-        if (at == At::Depacketized && next_all.size() > 1U && chain.unit_outputs.empty()) {
+        if (at == At::Depacketized && next_all.size() > 1U && chain.unit_outputs.empty() &&
+            !local_units) {
           // A tap: Outputs on the units, and one other node, the line on to the decoder.
           std::vector<std::size_t> taps;
           std::vector<std::size_t> others;
@@ -635,6 +650,10 @@ Qualification qualify(const DataflowGraphView& view) {
                         "and a camera's encoded units go to Outputs only on this backend");
           return q;
         }
+        if (local_units && kind[next] == Kind::Fragment) {
+          decline("node " + text(next), kUsbJpegFact);
+          return q;
+        }
         if (kind[next] == Kind::Fragment) {
           decline("node " + text(next), "it is a stage of a Model that is not behind the camera's "
                                         "decoder in the one chain from the camera to its Output");
@@ -655,6 +674,10 @@ Qualification qualify(const DataflowGraphView& view) {
                           (role == DataflowCameraNode::Parse && at == At::Depacketized &&
                            chain.parser == kNoCameraVertex) ||
                           (role == DataflowCameraNode::Decoder && at == At::Depacketized);
+        if (!fits && local_units) {
+          decline("node " + text(next), kUsbJpegFact);
+          return q;
+        }
         if (!fits) {
           decline("node " + text(next),
                   role == DataflowCameraNode::Decoder && at == At::Source
@@ -713,8 +736,10 @@ Qualification qualify(const DataflowGraphView& view) {
         }
         if (local && local->transport == CameraTransport::USB &&
             role_of(next) == DataflowCameraNode::Decoder) {
-          decline("node " + text(next), "set format to \"NV12\" or \"NV16\": the camera's JPEGs "
-                                        "are decoded inside CameraInput on this backend");
+          decline("node " + text(next),
+                  "the camera's JPEGs are decoded inside CameraInput on this backend with format "
+                  "\"NV12\" or \"NV16\": remove this decoder, or set format to \"MJPEG\" to "
+                  "decode them with it");
           return q;
         }
         if (kind[next] != Kind::Fragment) {

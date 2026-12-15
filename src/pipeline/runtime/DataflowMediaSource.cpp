@@ -134,7 +134,8 @@ std::string upper(std::string text) {
 // Nothing is opened here. How each option is taken:
 // - transport: MIPI gives Bus::Mipi; USB gives Bus::Usb, its JPEGs decoded (codec Jpeg).
 // - format: compared in any case; a MIPI camera takes "NV12" only, a USB camera "NV12" or "NV16"
-//   (yuv422); MJPEG and YUYV are refused.
+//   (yuv422), decoded in the chain (codec Jpeg); "MJPEG" gives the camera's JPEGs as units
+//   (local_units: to Outputs, or to a SimaDecode behind it); YUYV is refused.
 // - width, height: the size its frames must have, checked once the camera is open.
 // - framerate_num, framerate_den: asked of the camera; the caps text carries the fraction as
 //   asked and each frame's duration comes from it.
@@ -171,15 +172,23 @@ std::optional<DataflowCameraConfig> plan_local_camera(const std::shared_ptr<Node
   } else {
     out.bus = DataflowCameraConfig::Bus::Usb;
     if (format == "MJPEG") {
-      return decline("it is a USB camera's JPEG frames, which this backend hands only decoded: set "
-                     "format to \"NV12\" or \"NV16\"");
+      // The camera's JPEGs as they are: an encoded chain unless a SimaDecode follows
+      // (plan_dataflow_camera), its units' stream the camera's element.
+      out.codec = Codec::Jpeg;
+      out.local_units = true;
+      out.encoded = true;
+      out.decoder_text.clear();
+      out.parameter_set_interval = 0;
+      out.units_parameter_set_interval = 0;
     }
     if (format == "YUYV") {
       return decline("YUYV frames are not carried yet on this backend (on the GStreamer backend "
                      "nodes::UsbCameraInput captures them)");
     }
-    out.codec = Codec::Jpeg;
-    out.yuv422 = format == "NV16";
+    if (!out.local_units) {
+      out.codec = Codec::Jpeg;
+      out.yuv422 = format == "NV16";
+    }
   }
   out.stated_width = static_cast<int>(opt.width);
   out.stated_height = static_cast<int>(opt.height);
@@ -281,15 +290,21 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
     why->fact = std::move(fact);
     return std::nullopt;
   };
-  if (chain.size() == 1U && chain.front()->kind() == "CameraInput") {
-    return plan_local_camera(
+  std::optional<DataflowCameraConfig> local;
+  if (!chain.empty() && chain.front()->kind() == "CameraInput") {
+    local = plan_local_camera(
         chain.front(), vertices.empty() ? 0U : vertices.front(),
         apply_name_transform(NameTransform{prefix, suffix},
                              "n" + std::to_string(vertices.empty() ? 0U : vertices.front()) +
                                  "_camera_src"),
         why);
+    // A camera that decodes its JPEGs itself is its chain alone (the compiler's qualifier); a
+    // "MJPEG" camera's chain goes on to a SimaDecode, read below as an IP camera's decoder.
+    if (!local || chain.size() == 1U) {
+      return local;
+    }
   }
-  DataflowCameraConfig out;
+  DataflowCameraConfig out = local ? std::move(*local) : DataflowCameraConfig{};
   const auto state_size = [&out](int width, int height, std::string by) {
     if (width > 0 && height > 0 && out.stated_by.empty()) {
       out.stated_width = width;
@@ -311,10 +326,16 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
   const auto element_name = [&](const std::string& name) {
     return apply_name_transform(NameTransform{prefix, suffix}, name);
   };
-  for (std::size_t k = 0; k < chain.size(); ++k) {
+  for (std::size_t k = local ? 1U : 0U; k < chain.size(); ++k) {
     const std::shared_ptr<Node>& node = chain[k];
     const std::size_t vertex = k < vertices.size() ? vertices[k] : k;
-    switch (dataflow_camera_node(*node)) {
+    const DataflowCameraNode role = dataflow_camera_node(*node);
+    if (local && role != DataflowCameraNode::Queue && role != DataflowCameraNode::Decoder) {
+      return decline("node " + text_of(*node),
+                     "it is fed a USB camera's JPEG frames, which go on this backend to Outputs "
+                     "or to a SimaDecode of type MJPEG (a Queue between them allowed)");
+    }
+    switch (role) {
     case DataflowCameraNode::Source: {
       const auto source = std::static_pointer_cast<const RTSPInput>(node);
       out.source = source;
@@ -544,6 +565,13 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
     case DataflowCameraNode::None:
       break;
     }
+  }
+  if (local) {
+    // A "MJPEG" camera's decoder: its frames, the camera's rate and size (no other source states
+    // them; a SimaDecode's dec_width/dec_height or dec_fps do not change them).
+    out.encoded = out.decoder_text.empty();
+    out.parameter_set_interval = -1;
+    return out;
   }
   out.stated_fps = decoder_fps > 0 ? decoder_fps : depacketize_fps;
   // A tap's units (H.264) and an encoded chain's: the parser's config-interval as GStreamer's

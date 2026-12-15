@@ -19,6 +19,7 @@
 //             camera merged with a USB or an IP camera (step C4); a local camera's own queue with
 //             leaky_queue = false in front of a merge (a Block link: the queue mapping), while
 //             leaky_queue = true and insert_queue = false are carried there (KeepLatest)
+#include "nodes/common/JpegParse.h"
 #include "nodes/common/Output.h"
 #include "nodes/common/Queue.h"
 #include "nodes/groups/RtspDecodedInput.h"
@@ -321,6 +322,43 @@ void carried_rows() {
     g.connect(nodes::groups::RtspDecodedInput(rtsp), into);
     opens_usb("a USB and an IP camera in one merge", std::move(g), kId);
   }
+  // A "MJPEG" camera: its JPEGs to an Output, or decoded by a SimaDecode behind it (its frames go
+  // on as an IP camera's decoded ones, here into a Model).
+  opens_usb("USB: MJPEG to an Output", to_output(nodes::CameraInput(usb("MJPEG"))), kId);
+  {
+    SimaDecodeOptions decode;
+    decode.type = SimaDecodeType::MJPEG;
+    Graph g;
+    g.add(nodes::CameraInput(usb("MJPEG")));
+    g.add(nodes::SimaDecode(decode));
+    g.add(nodes::Output());
+    opens_usb("USB: MJPEG into a SimaDecode", std::move(g), kId);
+  }
+  {
+    SimaDecodeOptions decode;
+    decode.type = SimaDecodeType::MJPEG;
+    decode.out_format = "NV16";
+    Graph g;
+    Graph chain;
+    chain.add(nodes::CameraInput(usb("MJPEG")));
+    chain.add(nodes::SimaDecode(decode));
+    g.connect(chain, detector());
+    opens_usb("USB: MJPEG into a SimaDecode (NV16) and a Model", std::move(g), kId);
+  }
+  {
+    // Any other node between the camera and its decoder (a Queue is allowed).
+    SimaDecodeOptions decode;
+    decode.type = SimaDecodeType::MJPEG;
+    Graph g;
+    g.add(nodes::CameraInput(usb("MJPEG")));
+    g.add(nodes::JpegParse());
+    g.add(nodes::SimaDecode(decode));
+    g.add(nodes::Output());
+    refused("USB: MJPEG, JpegParse in front of a SimaDecode", std::move(g),
+            error_codes::kOptionOutOfRange, "node JpegParse",
+            "it is fed a USB camera's JPEG frames, which go on this backend to Outputs or to a "
+            "SimaDecode of type MJPEG (a Queue between them allowed)");
+  }
 }
 
 void refused_rows() {
@@ -331,10 +369,33 @@ void refused_rows() {
             node(opt),
             "it captures RGB888 frames, and a MIPI camera on this backend gives NV12 frames");
   }
-  refused("USB: MJPEG", to_output(nodes::CameraInput(usb("MJPEG"))), error_codes::kOptionOutOfRange,
-          node(usb()),
-          "it is a USB camera's JPEG frames, which this backend hands only decoded: set format to "
-          "\"NV12\" or \"NV16\"");
+  {
+    // A "MJPEG" camera's JPEGs straight into a Model's stage, or into a node of no camera chain.
+    const std::string fact =
+        " is not carried by the Dataflow backend: it is fed a USB camera's JPEG frames (format "
+        "\"MJPEG\"), which go on this backend to Outputs or to a SimaDecode of type MJPEG: put "
+        "one in front of it, or set the camera's format to \"NV12\" or \"NV16\" for decoded "
+        "frames" +
+        kHint;
+    Graph g;
+    Graph chain;
+    chain.add(nodes::CameraInput(usb("MJPEG")));
+    g.connect(chain, detector());
+    fails("USB: MJPEG into a Model", std::move(g), error_codes::kPipelineShape, {fact});
+  }
+  {
+    // A tap (units to an Output beside the decoder) is an IP camera's only.
+    SimaDecodeOptions decode;
+    decode.type = SimaDecodeType::MJPEG;
+    Graph g;
+    auto camera = nodes::CameraInput(usb("MJPEG"));
+    auto decoder = nodes::SimaDecode(decode);
+    g.connect(camera, decoder);
+    g.connect(decoder, nodes::Output("frames"));
+    g.connect(camera, nodes::Output("jpegs"));
+    fails("USB: MJPEG to an Output beside a SimaDecode", std::move(g), error_codes::kPipelineShape,
+          {"it feeds 2 nodes, and a camera's chain is one line from its source to its decoder"});
+  }
   refused("USB: YUYV", to_output(nodes::CameraInput(usb("YUYV"))), error_codes::kOptionOutOfRange,
           node(usb()),
           "YUYV frames are not carried yet on this backend (on the GStreamer backend "
@@ -343,12 +404,13 @@ void refused_rows() {
     SimaDecodeOptions decode;
     decode.type = SimaDecodeType::MJPEG;
     Graph g;
-    g.add(nodes::CameraInput(usb("MJPEG")));
+    g.add(nodes::CameraInput(usb("NV12")));
     g.add(nodes::SimaDecode(decode));
     g.add(nodes::Output());
-    fails("USB: MJPEG into a SimaDecode", std::move(g), error_codes::kPipelineShape,
-          {" is not carried by the Dataflow backend: set format to \"NV12\" or \"NV16\": the "
-           "camera's JPEGs are decoded inside CameraInput on this backend" +
+    fails("USB: NV12 into a SimaDecode", std::move(g), error_codes::kPipelineShape,
+          {" is not carried by the Dataflow backend: the camera's JPEGs are decoded inside "
+           "CameraInput on this backend with format \"NV12\" or \"NV16\": remove this decoder, "
+           "or set format to \"MJPEG\" to decode them with it" +
            kHint});
   }
   {

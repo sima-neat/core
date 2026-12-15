@@ -130,6 +130,55 @@ start_encoded(const DataflowRunConfig& config, const DataflowCameraConfig& camer
   return run;
 }
 
+std::uint32_t dataflow_local_framerate_milli(const DataflowCameraConfig& camera) noexcept;
+
+// A USB camera of format "MJPEG" whose chain ends encoded: its source -> a Fetch per Output, each
+// pull one JPEG picture as the camera gave it, in the source's Ev74 slot (no copy). The caps text
+// is the one UsbCameraInput's capsfilter states on GStreamer (image/jpeg, the size and the rate as
+// asked); each unit lasts the asked frame period, as v4l2src stamps it. Each Output's link is
+// Block and as deep as the Output's: a slow puller makes the source drop at its port (it never
+// holds the camera back).
+std::unique_ptr<DataflowCameraRun> start_encoded_usb(const DataflowRunConfig& config,
+                                                     const DataflowCameraConfig& camera,
+                                                     const media::UvcSource::Options& usb,
+                                                     const std::vector<std::size_t>& outputs,
+                                                     const char* where) {
+  auto run = std::make_unique<DataflowCameraRun>();
+  run->encoded = true;
+  run->codec = EncodedSpec::Codec::JPEG;
+  run->frame.width = usb.width;
+  run->frame.height = usb.height;
+  run->framerate_milli = dataflow_local_framerate_milli(camera);
+  run->caps_fps_num = camera.local_fps_num;
+  run->caps_fps_den = camera.local_fps_den;
+  run->unit_duration_ns = dataflow_camera_frame_duration(*run);
+  run->caps = "image/jpeg, width=(int)" + std::to_string(usb.width) + ", height=(int)" +
+              std::to_string(usb.height) + ", framerate=(fraction)" + std::to_string(usb.fps_num) +
+              "/" + std::to_string(usb.fps_den);
+  const std::int64_t bound =
+      std::max<std::int64_t>((std::int64_t{usb.frame_bytes} + 4095) & ~4095, 1);
+  const df::PortSpec units{.payload = df::TensorSpec{.dtype = df::DType::UInt8,
+                                                     .shape = df::Shape::of({df::Dim{1, bound}}),
+                                                     .layout = df::Dense{}},
+                           .memory = df::MemoryKind::Ev74,
+                           .media = true};
+  df::Net net;
+  const auto source = net.add<media::UvcSource>("camera", usb);
+  run->source = source.index;
+  run->decoder = source.index;
+  run->cameras.push_back({camera.codec, source.index, source.index, camera.bus});
+  const bool one = camera.frame_outputs.size() == 1U;
+  for (const std::size_t output : camera.frame_outputs) {
+    const auto fetch =
+        net.add<df::Fetch>(one ? std::string("output") : "output" + std::to_string(output), units,
+                           df::Fetch::Options{.retained = 1});
+    run->fetches.push_back({output, fetch.index, false, 0U, /*units=*/true});
+    require(net.connect(source.out(), fetch.in(), units_link(config, output)), where);
+  }
+  compile_and_start(*run, outputs, std::move(net), where, std::span(&camera, 1));
+  return run;
+}
+
 void compile_and_start(DataflowCameraRun& run, const std::vector<std::size_t>& outputs,
                        df::Net&& net, const char* where,
                        std::span<const DataflowCameraConfig> chains) {
@@ -642,6 +691,9 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
       pipeline_internal::error_util::throw_session_error(error_codes::kMediaCaps,
                                                          std::string(where) + ": " + size + ".", {},
                                                          kDataflowCameraSizeHint);
+    }
+    if (camera.encoded && sessions[k].usb) {
+      return start_encoded_usb(config, camera, *sessions[k].usb, planned.outputs, where);
     }
     if (camera.encoded) {
       // A chain that ends encoded is a component of its own: the qualifier never merges it.
