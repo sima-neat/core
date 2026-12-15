@@ -211,8 +211,8 @@ node = pyneat.nodes.camera_input(opt, info)  # USB, info = pyneat.camera_info(op
 | MIPI, `NV12` | Yes. | Yes. |
 | MIPI, another raw format | Refused at `Graph::build` (`misconfig.option_out_of_range`): a MIPI camera gives `NV12` frames on this backend. | Yes, when the camera offers it. |
 | USB, `NV12` or `NV16` | Yes: the camera's JPEGs are decoded inside `CameraInput`. | Refused at `Graph::build` (`misconfig.pipeline_shape`): use `nodes::UsbCameraInput` with the same camera ID. |
-| USB, `MJPEG` | Refused at `Graph::build` (`misconfig.option_out_of_range`): set `format` to `"NV12"` or `"NV16"`. | Use `nodes::UsbCameraInput`. |
-| USB, `YUYV` | Refused at `Graph::build` (`misconfig.option_out_of_range`). | Use `nodes::UsbCameraInput` ([Capture YUYV](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)). |
+| USB, `MJPEG` | Yes: one JPEG picture per frame, to an `Output` or to a `SimaDecode` of type `MJPEG` (a `Queue` between them is allowed). Into a model or any other node, refused at `Graph::build` (`misconfig.pipeline_shape`). | Use `nodes::UsbCameraInput`. |
+| USB, `YUYV` | Yes: packed 4:2:2 frames, for `Preproc` or `ColorConvert` with `camera_info().color`. Even width only. | Use `nodes::UsbCameraInput` ([Capture YUYV](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)). |
 
 A refusal names what is not carried and how to select the other backend. Neither backend falls back to the other.
 

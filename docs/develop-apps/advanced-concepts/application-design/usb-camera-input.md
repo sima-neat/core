@@ -37,6 +37,10 @@ neat::Run run = graph.build();
 
 `CameraInput` decodes the camera's JPEGs on the hardware decoder and outputs `NV12` or `NV16` frames, which a model's preprocessing takes directly. Most webcams send 4:2:2 JPEGs, which decode to `NV16`: set the model's `preprocess.color_convert.input_format` to `PreprocessColorFormat::NV16` for them.
 
+To keep the camera's JPEGs, set `format` to `"MJPEG"`. Each pull of an `Output` then returns one JPEG picture (`PayloadType::Encoded`, codec `JPEG`). To also decode them, put a `SimaDecode` of type `MJPEG` behind the camera, with `out_format` set to `decoded_format`; a JPEG camera feeds a model only through that decoder or with `format` `"NV12"` or `"NV16"`.
+
+To capture uncompressed frames, set `format` to `"YUYV"` and pick a YUYV mode with an even width. `camera_info()` then records the camera's color in `info.color`: pass it to `PreprocOptions::input_color` to run a model, or to `ColorConvertOptions::color` to convert the frames to NV12, as [Capture YUYV](#capture-yuyv) shows for `UsbCameraInput`.
+
 Each frame carries its arrival time on the board's monotonic clock: see [Frame time and sensor fusion](/reference/nodes/camera-input#frame-time). For the options, the formats each backend carries and the error codes, see the [CameraInput reference](/reference/nodes/camera-input#failures). With two USB cameras, connect them to different USB controllers when their modes are large: cameras on one controller share its bandwidth, and a camera that cannot get enough fails the build with `io.open`.
 
 A USB camera that is unplugged while the graph runs is not reconnected: its `Output` returns `Closed` with `io.camera_not_found`. Build the graph again once the camera is back.
