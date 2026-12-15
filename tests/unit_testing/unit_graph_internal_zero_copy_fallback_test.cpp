@@ -1411,6 +1411,17 @@ RUN_TEST(
               "successful retry should consume the preserved queued output");
 
       {
+        simaai::neat::graph::runtime::BlockingQueue<int> nonblocking_queue(1);
+        int unavailable = 0;
+        require(!nonblocking_queue.pop(unavailable, 0),
+                "empty zero-timeout pop should return without waiting for an item");
+        require(nonblocking_queue.try_push(1),
+                "zero-timeout probe should leave capacity available to a producer");
+        require(nonblocking_queue.pop(unavailable, 0) && unavailable == 1,
+                "zero-timeout pop should still consume an immediately available item");
+      }
+
+      {
         simaai::neat::graph::runtime::BlockingQueue<int> bounded_queue(1);
         require(bounded_queue.try_push(1), "bounded queue should accept first item");
         int restored_candidate = 0;

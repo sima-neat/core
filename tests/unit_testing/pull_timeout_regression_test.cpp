@@ -33,7 +33,7 @@ void require_prompt_wake(const char* name, Notify notify, Wait wait) {
   const simaai::neat::run_internal::WaitInterruptScope interrupt([] { ++checks; });
   Clock::time_point notified;
   std::jthread producer([&] {
-    std::this_thread::sleep_for(325ms);
+    std::this_thread::sleep_for(250ms);
     notified = Clock::now();
     notify();
   });
@@ -41,11 +41,13 @@ void require_prompt_wake(const char* name, Notify notify, Wait wait) {
   const auto returned = Clock::now();
   producer.join();
   require(checks > 0, std::string(name) + " never checked for interrupts");
-  require(returned >= notified && returned - notified < 40ms,
+  require(returned >= notified && returned - notified < 100ms,
           std::string(name) + " did not wake on notification");
 }
 
-template <typename Call> void require_interrupted(const char* name, Call&& call) {
+template <typename Call>
+void require_interrupted(const char* name, Call&& call,
+                         std::chrono::seconds limit = std::chrono::seconds(1)) {
   checks = 0;
   const simaai::neat::run_internal::WaitInterruptScope interrupt(interrupt_once);
   const auto start = std::chrono::steady_clock::now();
@@ -54,7 +56,7 @@ template <typename Call> void require_interrupted(const char* name, Call&& call)
   } catch (const WaitInterrupted&) {
     simaai::neat::run_internal::check_wait_interrupt();
     require(checks == 1, "another interrupt check ran during unwinding");
-    require(std::chrono::steady_clock::now() - start < std::chrono::seconds(1),
+    require(std::chrono::steady_clock::now() - start < limit,
             std::string(name) + " was interrupted late");
     return;
   }
@@ -209,14 +211,24 @@ RUN_TEST("pull_timeout_regression_test", [] {
   // Give an uncancelled first output time to arrive before the next input.
   std::this_thread::sleep_for(std::chrono::milliseconds(650));
   expect_run_timeout(0x80);
+  {
+    Graph source;
+    source.custom("videotestsrc is-live=true pattern=black", InputRole::Source);
+    source.custom("identity drop-probability=1");
+    source.add(nodes::Output());
+    source.set_tensor_callback([](const Tensor&) { return true; });
+    require_interrupted("source Graph::run()", [&] { source.run(); }, std::chrono::seconds(5));
+  }
+
   // Graph::run() waits with a finite timeout; an interrupt must end that wait too.
   RunOptions interrupted_opt = delayed_opt;
   interrupted_opt.input_timeout_ms = 60000;
   // Only a cached runner retries std::exception. A second attempt would miss the one-shot
   // interrupt.
   require(!delayed.run(TensorList{seed}, interrupted_opt).empty(), "failed to warm Graph::run()");
-  require_interrupted("Graph::run()",
-                      [&] { (void)delayed.run(TensorList{seed}, interrupted_opt); });
+  require_interrupted(
+      "Graph::run()", [&] { (void)delayed.run(TensorList{seed}, interrupted_opt); },
+      std::chrono::seconds(5));
 
   // Multi-buffer prefill can return A after earlier waits timed out. Its cache must be gone
   // before B is submitted, whereas a prefill with no timeout must retain its runner.

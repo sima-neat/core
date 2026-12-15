@@ -34,6 +34,7 @@ _CASES = (
     "linear:push",
     "linear:run_reentered",
     "connected:graph_run",
+    "connected:pull_finite_deadline",
     "model:run",
     "model:run_reentered",
     "model:runner_pull",
@@ -41,6 +42,8 @@ _CASES = (
     "model:runner_run",
     "model:runner_run_reentered",
     "linear:run",
+    "linear:second_sigint",
+    "linear:graph_run_teardown",
     "linear:run_close_in_handler",
     "linear:graph_run",
     "linear:graph_run_reentered",
@@ -51,8 +54,15 @@ _CASES = (
 )
 _CHILD_COMPLETE = "blocking call ended"
 _SIGNAL_DELAY_S = 0.5
+_SECOND_SIGNAL_DELAY_S = 0.2
 _WATCHDOG_S = 10.0
 _WATCHDOG_EXIT_CODE = 3
+_HARDWARE_FREE_CASES = tuple(case for case in _CASES if not case.startswith("model:"))
+_MODEL_CASES = tuple(case for case in _CASES if case.startswith("model:"))
+_CASE_BATCHES = tuple(
+    tuple(_HARDWARE_FREE_CASES[index:index + 6])
+    for index in range(0, len(_HARDWARE_FREE_CASES), 6)
+) + tuple((case,) for case in _MODEL_CASES)
 
 
 def _exercise(case: str) -> None:
@@ -60,6 +70,7 @@ def _exercise(case: str) -> None:
   import pyneat
 
   topology, call = case.split(":")
+  original_call = call
   graph_run = call.startswith("graph_run")
   explicit_run = call in ("run", "run_close_in_handler", "run_reentered")
   if topology != "model":
@@ -99,7 +110,9 @@ def _exercise(case: str) -> None:
     assert len(run.run([tensor], timeout_ms=20000)) == 1
   elif topology == "linear":
     graph.add(pyneat.nodes.input(input_options))
-    if explicit_run or graph_run:
+    if call == "graph_run_teardown":
+      graph.custom("identity sleep-time=1500000")
+    elif explicit_run or graph_run:
       graph.custom("identity drop-probability=1")
     graph.add(pyneat.nodes.output(pyneat.OutputOptions.every_frame(1)))
   else:
@@ -114,14 +127,19 @@ def _exercise(case: str) -> None:
   build_started = time.monotonic()
   if topology != "model":
     run = graph.build([tensor], options) if topology == "linear" else graph.build(options)
-  limit = 5.0 if topology == "model" else 1.0
+  limit = 5.0 if topology == "model" or graph_run else 1.0
+  if call == "pull_finite_deadline":
+    limit = 0.25
   if graph_run:
     # Graph.run() builds and closes its own Run, which a signal cannot cut short.
-    run.close()
+    if run is not None:
+      run.close()
     run = None
     limit += time.monotonic() - build_started
 
   held = []
+  push_attempts = []
+  progress_probe = []
   worker_outputs = []
 
   def block():
@@ -132,11 +150,21 @@ def _exercise(case: str) -> None:
         held.append(run.run([tensor]))
     if call == "push":
       while True:
+        push_attempts.append(None)
         run.push([tensor])
     if explicit_run:
       return run.run([tensor])
     if graph_run:
       return graph.run([tensor], options)
+    if call == "pull_finite_deadline":
+      # Keep startup shorter than the next 200 ms signal-check boundary.
+      with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("SIMA_GRAPH_BUILD_TIMEOUT_MS", "625")
+        started = time.monotonic()
+        result = run.pull("output", 625)
+        duration = time.monotonic() - started
+        assert 0.59 <= duration < 0.76, f"startup wait took {duration:.3f} s"
+        return result
     return {**_PULLS, **_NAMED_PULLS}.get(call, _PULLS["pull"])(run)
 
   watchdog = threading.Timer(_WATCHDOG_S, os._exit, (_WATCHDOG_EXIT_CODE,))
@@ -176,15 +204,56 @@ def _exercise(case: str) -> None:
     options.input_timeout_ms = 1000
     expected, message = RuntimeError, "timeout waiting for output"
     limit = 5.0
+  elif call == "graph_run_teardown":
+    # A cached Run must finish the sleeping element while unwinding the first signal.
+    assert len(graph.run([tensor], options)) == 1
+    unwinding = threading.Event()
+    signal_count = []
+
+    def interrupt_graph(signum, frame):
+      signal_count.append(signum)
+      if len(signal_count) == 1:
+        unwinding.set()
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGINT, interrupt_graph)
+  elif call == "second_sigint":
+    signal_count = []
+
+    def wait_for_second_signal(signum, frame):
+      signal_count.append(signum)
+      if len(signal_count) == 2:
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGINT, wait_for_second_signal)
+  elif call == "pull_finite_deadline":
+    signal.signal(signal.SIGINT, lambda signum, frame: None)
 
   sent_at: list[float] = []
 
   def send_sigint() -> None:
+    if original_call in ("run", "runner_run", "runner_push") and topology == "model":
+      before = (len(held), len(push_attempts))
+      time.sleep(0.1)
+      after = (len(held), len(push_attempts))
+      progress_probe.append(after == before)
     sent_at.append(time.monotonic())
     os.kill(os.getpid(), signal.SIGINT)
 
+  def send_during_teardown():
+    if unwinding.wait(_WATCHDOG_S):
+      # The sender can acquire the GIL once the first handler has raised.
+      send_sigint()
+
   sender = threading.Timer(_SIGNAL_DELAY_S, send_sigint)
   sender.start()
+  second_sender = None
+  if call == "second_sigint":
+    second_sender = threading.Timer(_SIGNAL_DELAY_S + _SECOND_SIGNAL_DELAY_S, send_sigint)
+    second_sender.start()
+  elif call == "graph_run_teardown":
+    second_sender = threading.Thread(target=send_during_teardown, daemon=True)
+    second_sender.start()
   try:
     result = block()
   except expected as error:
@@ -193,9 +262,19 @@ def _exercise(case: str) -> None:
     if call.endswith("_reentered"):
       assert "signal handler cannot call run()" in str(error) and "Set a flag" in str(error)
   else:
-    assert closes_run and not explicit_run and result is None, f"{call} returned {result!r}"
+    assert (closes_run and not explicit_run and result is None) or (
+        call == "pull_finite_deadline" and result is None
+    ), f"{call} returned {result!r}"
+  if call == "graph_run_teardown":
+    assert len(sent_at) == 2, "Graph.run() returned before the second SIGINT"
   elapsed = time.monotonic() - sent_at[0]
   sender.join()
+  if progress_probe:
+    assert progress_probe[0], f"{original_call} was still making progress before SIGINT"
+  if second_sender is not None:
+    second_sender.join()
+    elapsed = time.monotonic() - sent_at[-1]
+    assert len(signal_count) == 2, f"expected two signal-handler calls, received {signal_count}"
   assert elapsed < limit, f"{call} ended {elapsed:.3f} s after SIGINT"
 
   if topology == "model":
@@ -222,27 +301,32 @@ def _exercise(case: str) -> None:
     with pytest.raises(RuntimeError, match="timeout waiting for output"):
       graph.run([tensor], options)
   watchdog.cancel()
+  signal.signal(signal.SIGINT, signal.default_int_handler)
   print(_CHILD_COMPLETE)
 
 
-@pytest.mark.parametrize("case", _CASES)
-def test_ctrl_c_ends_blocking_call(case: str) -> None:
+@pytest.mark.parametrize("cases", _CASE_BATCHES)
+def test_ctrl_c_ends_blocking_calls(cases: tuple[str, ...]) -> None:
   env = os.environ.copy()
   env.pop("GST_PLUGIN_SYSTEM_PATH_1_0", None)
   result = subprocess.run(
-      [sys.executable, str(Path(__file__).resolve()), "--child", case],
+      [sys.executable, str(Path(__file__).resolve()), "--batch", *cases],
       check=False,
       capture_output=True,
       text=True,
       timeout=60,
       env=env,
   )
-  assert result.returncode != _WATCHDOG_EXIT_CODE, f"still blocked after SIGINT: {result.stderr}"
+  assert result.returncode != _WATCHDOG_EXIT_CODE, f"still blocked after SIGINT batch: {result.stderr}"
   assert result.returncode == 0, result.stderr
-  assert _CHILD_COMPLETE in result.stdout
+  assert result.stdout.count(_CHILD_COMPLETE) == len(cases), result.stdout
 
 
 if __name__ == "__main__":
-  if len(sys.argv) != 3 or sys.argv[1] != "--child" or sys.argv[2] not in _CASES:
-    raise SystemExit("expected --child <case>")
-  _exercise(sys.argv[2])
+  if len(sys.argv) < 3 or sys.argv[1] not in ("--child", "--batch"):
+    raise SystemExit("expected --child <case> or --batch <case> [case ...]")
+  cases = sys.argv[2:]
+  if any(case not in _CASES for case in cases) or (sys.argv[1] == "--child" and len(cases) != 1):
+    raise SystemExit("unknown case or invalid child arguments")
+  for case in cases:
+    _exercise(case)

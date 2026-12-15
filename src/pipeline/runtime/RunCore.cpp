@@ -1563,15 +1563,21 @@ std::optional<RuntimeSinkQueueMsg> graph_pull_msg_impl(RunCore& core,
     std::optional<std::chrono::steady_clock::time_point> deadline;
     if (has_timeout)
       deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(wait_ms);
+    bool first_slice = true;
     for (;;) {
       auto slice = run_internal::kWaitInterruptSlice;
       if (deadline) {
-        slice = std::clamp(std::chrono::ceil<std::chrono::milliseconds>(
-                               *deadline - std::chrono::steady_clock::now()),
-                           std::chrono::milliseconds::zero(), slice);
+        if (first_slice) {
+          slice = std::min(slice, std::chrono::milliseconds(wait_ms));
+        } else {
+          slice = std::clamp(std::chrono::ceil<std::chrono::milliseconds>(
+                                 *deadline - std::chrono::steady_clock::now()),
+                             std::chrono::milliseconds::zero(), slice);
+        }
       }
       const int slice_ms = static_cast<int>(slice.count());
       popped = pop(slice_ms);
+      first_slice = false;
       if (popped || slice_ms == 0)
         break;
       if (it->second->closed()) {

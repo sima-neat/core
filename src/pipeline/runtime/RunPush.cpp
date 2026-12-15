@@ -428,8 +428,11 @@ bool admit_input_queue_locked(runtime::RunCore& core, runtime::PipelineSegmentRu
              !run_internal::queue_full(segment.in_queue, max);
     };
     if (run_internal::wait_interrupt_active()) {
-      while (!segment.in_cv.wait_for(lock, run_internal::kWaitInterruptSlice, admissible))
+      while (!admissible()) {
+        if (segment.in_cv.wait_for(lock, run_internal::kWaitInterruptSlice, admissible))
+          break;
         run_internal::check_wait_interrupt(lock);
+      }
     } else {
       segment.in_cv.wait(lock, admissible);
     }

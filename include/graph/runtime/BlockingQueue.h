@@ -424,7 +424,7 @@ private:
     std::unique_lock<std::mutex> lock(mu_);
     if (timeout_ms < 0) {
       cv_not_empty_.wait(lock, [&] { return closed_ || !queue_.empty(); });
-    } else if (queue_.empty() && !closed_) {
+    } else if (timeout_ms > 0 && queue_.empty() && !closed_) {
       cv_not_empty_.wait_for(lock, std::chrono::milliseconds(timeout_ms),
                              [&] { return closed_ || !queue_.empty(); });
     }
