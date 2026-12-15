@@ -4,6 +4,7 @@
 #include "pipeline/Graph.h"
 #include "pipeline/TensorOpenCV.h"
 #include "pipeline/internal/GstDataAdapter.h"
+#include "support/legacy_input_memory_policy.h"
 #include "test_main.h"
 
 #include <gst/allocators/gstdmabuf.h>
@@ -20,6 +21,7 @@ namespace {
 using namespace simaai::neat;
 using PixelFormat = ImageSpec::PixelFormat;
 constexpr auto kNv12 = PixelFormat::NV12;
+constexpr uint8_t kNeighbourByte = 238;
 
 using Buffer = std::unique_ptr<GstBuffer, decltype(&gst_buffer_unref)>;
 
@@ -79,14 +81,14 @@ std::vector<uint8_t> fill_nv12(cv::Mat& stacked, uint8_t base) {
   return expected;
 }
 
-template <typename F> void require_runtime_error(F fn, std::string_view fragment) {
+template <typename F> void require_error(F fn, std::string_view fragment) {
   try {
     fn();
-  } catch (const std::runtime_error& error) {
+  } catch (const std::exception& error) {
     require_contains(error.what(), std::string(fragment), "unexpected error");
     return;
   }
-  throw std::runtime_error("expected a runtime error");
+  throw std::runtime_error("expected an error containing: " + std::string(fragment));
 }
 
 void default_dsp() {
@@ -121,7 +123,7 @@ void views_and_copies() {
   }
   require(view.read_only && !writable.read_only && !borrowed.tensors.at(0).read_only,
           "view access flags must not imply different ownership");
-  require_runtime_error([&] { (void)view.map(MapMode::Write); }, "read-only");
+  require_error([&] { (void)view.map(MapMode::Write); }, "read-only");
   auto changed = expected;
   {
     auto mapping = writable.map(MapMode::Write);
@@ -184,10 +186,9 @@ void validation() {
                            ", pixel_step=" + std::to_string(malformed.step[1]),
                        hint);
   }
-  require_runtime_error([&] { (void)Tensor::from_cv_mat_view(cv::Mat(), kNv12); }, "empty cv::Mat");
+  require_error([&] { (void)Tensor::from_cv_mat_view(cv::Mat(), kNv12); }, "empty cv::Mat");
   for (const auto format : {PixelFormat::I420, PixelFormat::NV16}) {
-    require_runtime_error([&] { (void)Tensor::from_cv_mat_view(mat, format); },
-                          "unsupported pixel format");
+    require_error([&] { (void)Tensor::from_cv_mat_view(mat, format); }, "unsupported pixel format");
   }
   const auto gray = Tensor::from_cv_mat_view(mat, PixelFormat::GRAY8);
   require(gray.is_dense() && gray.shape == std::vector<int64_t>{9, 8},
@@ -228,6 +229,126 @@ void seeded_graph(bool use_sample) {
   }
   run.close();
 }
+
+// Bytes of a mapped graph output at its video metadata's offsets and strides.
+struct OutputFrame {
+  std::vector<uint8_t> bytes;
+  std::vector<std::size_t> offsets;
+  std::vector<int> strides;
+};
+
+OutputFrame output_frame(const Tensor& output) {
+  const auto buffer = buffer_for(output);
+  const auto* meta = gst_buffer_get_video_meta(buffer.get());
+  require(meta != nullptr, "graph output must carry video metadata");
+  OutputFrame frame;
+  for (guint i = 0; i < meta->n_planes; ++i) {
+    frame.offsets.push_back(meta->offset[i]);
+    frame.strides.push_back(meta->stride[i]);
+  }
+  GstMapInfo map{};
+  require(gst_buffer_map(buffer.get(), &map, GST_MAP_READ), "graph output must map");
+  frame.bytes.assign(map.data, map.data + map.size);
+  gst_buffer_unmap(buffer.get(), &map);
+  return frame;
+}
+
+// The right-hand columns of a wider image, so the view's storage ends exactly at the last
+// visible byte and every padding byte belongs to the neighbour.
+cv::Mat right_hand_view(cv::Mat& parent, int cols) {
+  parent.setTo(cv::Scalar::all(kNeighbourByte));
+  return parent(cv::Rect(parent.cols - cols, 0, cols, parent.rows));
+}
+
+// A padded view enters a graph through build and push. The output keeps the view's stride, holds
+// the pushed pixels, and has zero padding instead of the neighbour's bytes.
+void padded_view_through_graph(PixelFormat format) {
+  const bool nv12 = format == kNv12;
+  Graph graph;
+  InputOptions input;
+  input.payload_type = PayloadType::Image;
+  input.format = nv12 ? FormatTag::NV12 : FormatTag::BGR;
+  input.memory_policy = sima_test::legacy_input_policy::SystemMemory;
+  graph.add(nodes::Input("image", input));
+  graph.add(nodes::Output("frames", OutputOptions::Latest()));
+
+  // NV12: 8x6 in a 12-byte stride. BGR: 4x4 pixels (12 bytes) in an 18-byte stride.
+  cv::Mat seed_parent = nv12 ? cv::Mat(9, 12, CV_8UC1) : cv::Mat(4, 6, CV_8UC3);
+  cv::Mat frame_parent = seed_parent.clone();
+  cv::Mat seed = right_hand_view(seed_parent, nv12 ? 8 : 4);
+  cv::Mat frame = right_hand_view(frame_parent, nv12 ? 8 : 4);
+  seed.setTo(cv::Scalar::all(9));
+  const std::size_t row_bytes = frame.cols * frame.elemSize();
+  std::vector<uint8_t> expected;
+  for (int row = 0; row < frame.rows; ++row) {
+    for (std::size_t col = 0; col < row_bytes; ++col) {
+      frame.ptr<uint8_t>(row)[col] = static_cast<uint8_t>(1 + (row * 31 + col * 7) % 200);
+      expected.push_back(frame.ptr<uint8_t>(row)[col]);
+    }
+  }
+  const auto view = Tensor::from_cv_mat_view(frame, format);
+  require(view.storage->size_bytes == frame.step[0] * (frame.rows - 1) + row_bytes,
+          "the view's storage must end at its last visible byte");
+
+  Run run = graph.build(TensorList{Tensor::from_cv_mat_view(seed, format)});
+  require(run.push(TensorList{view}), "push of a padded view must be accepted");
+  const auto outputs = run.pull_tensors(10000);
+  require(outputs.size() == 1, "expected one output frame");
+  const Tensor& output = outputs.front();
+  const auto pixels = nv12 ? output.copy_nv12_contiguous() : output.copy_dense_bytes_tight();
+  require(pixels == expected, "graph output must hold the pushed view's visible pixels");
+  const auto out = output_frame(output);
+  const int stride = static_cast<int>(frame.step[0]);
+  require(out.strides == (nv12 ? std::vector<int>{stride, stride} : std::vector<int>{stride}) &&
+              out.offsets == (nv12 ? std::vector<std::size_t>{0, std::size_t(6 * stride)}
+                                   : std::vector<std::size_t>{0}) &&
+              out.bytes.size() == std::size_t(stride * frame.rows),
+          "graph output must keep the view's row stride and plane offsets");
+  for (std::size_t at = 0; at < out.bytes.size(); ++at) {
+    if (at % stride >= row_bytes) {
+      require(out.bytes[at] == 0, "padding byte " + std::to_string(at) + " must be zero, got " +
+                                      std::to_string(out.bytes[at]));
+    }
+  }
+
+  // A storage whose mapping ends before the last visible byte is refused, never read past.
+  Tensor short_mapping = view;
+  auto storage = std::make_shared<TensorBuffer>(*view.storage);
+  const auto full = view.storage;
+  storage->map_fn = [full](MapMode mode) {
+    Mapping mapping = full->map(mode);
+    mapping.size_bytes -= 1;
+    return mapping;
+  };
+  short_mapping.storage = storage;
+  std::string error = "no error";
+  try {
+    // The copy may run after push returns; its failure then reaches the pull.
+    if (!run.push(TensorList{short_mapping}))
+      error = "push returned false";
+    else
+      (void)run.pull_tensors(10000);
+  } catch (const std::exception& e) {
+    error = e.what();
+  }
+  require_contains(error, "video copy", "a mapping shorter than the view must be refused");
+  run.close();
+}
+
+// The cv::Mat overloads take packed images; the refusal names the NV12 tensor factory.
+void stacked_mat_overload() {
+  Graph graph;
+  InputOptions input;
+  input.payload_type = PayloadType::Image;
+  input.format = FormatTag::NV12;
+  graph.add(nodes::Input("image", input));
+  graph.add(nodes::Output("frames", OutputOptions::Latest()));
+  const cv::Mat stacked(12, 8, CV_8UC1, cv::Scalar(0));
+  Run run = graph.build(TensorList{Tensor::from_cv_mat(stacked, kNv12)});
+  require_error([&] { (void)run.push(std::vector<cv::Mat>{stacked}); },
+                "for NV12 pass Tensor::from_cv_mat(mat, ImageSpec::PixelFormat::NV12)");
+  run.close();
+}
 } // namespace
 
 RUN_TEST("unit_tensor_from_cv_mat_nv12_test", [] {
@@ -236,4 +357,7 @@ RUN_TEST("unit_tensor_from_cv_mat_nv12_test", [] {
   validation();
   seeded_graph(false);
   seeded_graph(true);
+  padded_view_through_graph(kNv12);
+  padded_view_through_graph(PixelFormat::BGR);
+  stacked_mat_overload();
 });

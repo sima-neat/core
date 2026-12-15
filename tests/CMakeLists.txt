@@ -646,6 +646,7 @@ set(UNIT_TESTS
   unit_sima_decode_test
   unit_usb_camera_input_test
   unit_yuyv_copy_test
+  unit_video_payload_copy_test
   unit_yuyv_transport_test
   unit_decoder_admission_test
   unit_kernel200_envelope_guard_test
