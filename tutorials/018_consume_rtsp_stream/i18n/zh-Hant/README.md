@@ -74,8 +74,8 @@ HEVC Main 設定檔，輸入須為 8 位元、4:2:0。
 `--url`。如果您沒有攝影機，請透過 RTSP 伺服器發布相容的影片，並指向 `--url` 在它上面執行。執行 **Python** 和 **C++（預先建置）** 指令，從 **Neat 安裝根目錄（包含 `share/` 以及
 `lib/`）；從**原始碼**開始執行**建置**指令，指令從**儲存庫的根目錄**執行。
 
-自動化的教學回歸測試會執行這兩種編解碼器。它會讀取第一個可用的 URL。 `SIMANEAT_TEST_RTSP_H264_URL` 或 `SIMANEAT_TEST_RTSP_H264_URLS`，以及
-來自 `SIMANEAT_TEST_RTSP_H265_URL` 或 `SIMANEAT_TEST_RTSP_H265_URLS`。該測試會探查每個來源，並將其偵測到的 FPS 值傳送到 RTSP 群組。
+自動化的教學回歸測試會執行這兩種編解碼器。它會從 `SIMANEAT_TEST_RTSP_H264_URL` 或 `SIMANEAT_TEST_RTSP_H264_URLS`，以及
+`SIMANEAT_TEST_RTSP_H265_URL` 或 `SIMANEAT_TEST_RTSP_H265_URLS` 讀取第一個設定的 URL。該測試會探查每個來源，並將其偵測到的 FPS 值傳送到 RTSP 群組。
 
 **Python:**
 ```bash

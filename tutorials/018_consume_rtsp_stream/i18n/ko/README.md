@@ -57,8 +57,8 @@
 `--url`카메라가 없는 경우, RTSP 서버를 통해 호환되는 비디오를 게시하고 해당 비디오를 가리킵니다. `--url` 해당 작업을 수행합니다. **Python** 및 **C++(미리 빌드된 버전)** 명령을 실행합니다.Neat root 디렉터리(해당 디렉터리에 포함된)를 설치합니다. `share/` 그리고
 `lib/`); 소스 코드를 기반으로 빌드하는 명령어를 실행하고, **저장소의 루트 디렉터리**에서 실행합니다.
 
-자동화된 튜토리얼 회귀 테스트는 두 가지 코덱을 모두 실행합니다. 사용 가능한 첫 번째 URL을 읽습니다. `SIMANEAT_TEST_RTSP_H264_URL` 또는 `SIMANEAT_TEST_RTSP_H264_URLS`그리고
-부터 `SIMANEAT_TEST_RTSP_H265_URL` 또는 `SIMANEAT_TEST_RTSP_H265_URLS`. 테스트는 각 소스를 검사하고, 감지된 FPS 값을 RTSP 그룹에 전달합니다.
+자동화된 튜토리얼 회귀 테스트는 두 가지 코덱을 모두 실행합니다. `SIMANEAT_TEST_RTSP_H264_URL` 또는 `SIMANEAT_TEST_RTSP_H264_URLS`,
+그리고 `SIMANEAT_TEST_RTSP_H265_URL` 또는 `SIMANEAT_TEST_RTSP_H265_URLS`에서 처음 설정된 URL을 읽습니다. 테스트는 각 소스를 검사하고, 감지된 FPS 값을 RTSP 그룹에 전달합니다.
 
 **Python:**
 ```bash

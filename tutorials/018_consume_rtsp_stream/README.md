@@ -83,7 +83,7 @@ server and point `--url` at it. Run the **Python** and **C++ (prebuilt)** comman
 from the **Neat install root** (the directory that contains `share/` and
 `lib/`); run the **build from source** commands from the **repo root**.
 
-The automated tutorial regression runs both codecs. It reads the first usable
+The automated tutorial regression runs both codecs. It reads the first configured
 URL from `SIMANEAT_TEST_RTSP_H264_URL` or `SIMANEAT_TEST_RTSP_H264_URLS`, and
 from `SIMANEAT_TEST_RTSP_H265_URL` or `SIMANEAT_TEST_RTSP_H265_URLS`. The test
 probes each source and supplies its detected FPS to the RTSP group.

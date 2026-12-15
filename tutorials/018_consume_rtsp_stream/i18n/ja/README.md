@@ -55,7 +55,7 @@ FPS プローブを行う場合、OpenCV がストリームを開けなかった
 `lib/`を含むディレクトリ）から、**Python**および**C++（事前にビルドされたもの）**コマンドを実行します。**ソースからビルドする**コマンドは、**リポジトリのルート**から実行します。
 
 自動化されたチュートリアル回帰テストは、両方のコーデックを実行します。これは、`SIMANEAT_TEST_RTSP_H264_URL`または`SIMANEAT_TEST_RTSP_H264_URLS`、および
-`SIMANEAT_TEST_RTSP_H265_URL`または`SIMANEAT_TEST_RTSP_H265_URLS`から、最初に利用可能なURLを読み取ります。テストは、各ソースをプローブし、検出されたFPSをRTSPグループに供給します。
+`SIMANEAT_TEST_RTSP_H265_URL`または`SIMANEAT_TEST_RTSP_H265_URLS`から、最初に設定されたURLを読み取ります。テストは、各ソースをプローブし、検出されたFPSをRTSPグループに供給します。
 
 **Python:**
 ```bash
