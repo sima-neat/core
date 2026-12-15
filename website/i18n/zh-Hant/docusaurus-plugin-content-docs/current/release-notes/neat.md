@@ -17,6 +17,7 @@ SiMa.ai Neat Library 的版本資訊。
 - `Run::push` 和 `Run::try_push` 現在會在發生明確的輸入、輸入端點或生命週期錯誤時擲出 `NeatError`。請改用 `misconfig.input_shape`、`misconfig.pipeline_shape` 或新的 `runtime.push`，而非比對舊有的 `[runtime.pull]` 前綴。背壓、輸入端關閉時傳回 false 的行為，以及拉取行為均維持不變。
 - `Run::run` 和 `Model::Runner::run` 現在對輸入驗證與提交使用相同的 `NeatError` 代碼。呼叫 `close_input()` 後提交遭拒且沒有更明確原因時，代碼為 `runtime.push`。在 Python 中，請捕捉 `pyneat.NeatError`，而不是只捕捉 `RuntimeError`，並依 `error_code` 分流。等待輸出與逾時的行為不變。
 - 無效的推論終止階段選擇、前處理設定（包括由模型管理的 `Preproc` 輸出資料類型），以及視訊群組 `RtspEncodedInput`、`RtspDecodedInput`、`HttpMjpegDecodedInput`、`VideoSender` 與工廠函式 `SimaEncode`、`RTSPInput`、`HttpSource`、`MultipartJpegDemux` 的選項，現在都會在原有的驗證時點擲出 `NeatError`。`normalize_multipart_header_capture()` 仍會擲出 `std::invalid_argument`。`Graph::load` 會以 `io.parse` 拒絕尺寸為奇數的已儲存 `VideoSender`。在 Python 中，請將只捕捉 `RuntimeError` 或 `ValueError` 的處理改為捕捉 `pyneat.NeatError`，並依 `error_code` 分流。在 C++ 中，這些錯誤請改捕捉 `NeatError`，而非 `std::invalid_argument`，並讀取 `report().error_code`。請參閱[錯誤碼目錄](/reference/error-codes)。
+- 現在讀取 `Sample.tensor` 或 `Sample.tensors` 時，PyNeat 會複製張量的中繼資料。編輯中繼資料後，請將張量或清單指派回樣本的欄位。張量資料仍會共用。
 
 ### 圖形輸出名稱 {#v070-graph-outputs}
 
