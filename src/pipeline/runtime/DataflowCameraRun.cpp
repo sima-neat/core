@@ -155,7 +155,13 @@ start_encoded(const DataflowRunConfig& config, const DataflowCameraConfig& camer
   return run;
 }
 
-std::uint32_t dataflow_local_framerate_milli(const DataflowCameraConfig& camera) noexcept;
+// A local camera's asked rate in frames per 1000 s, rounded (30000/1001: 29970).
+std::uint32_t dataflow_local_framerate_milli(const DataflowCameraConfig& camera) noexcept {
+  const std::uint64_t den = camera.local_fps_den;
+  return den == 0U ? 0U
+                   : static_cast<std::uint32_t>(
+                         (std::uint64_t{camera.local_fps_num} * 1000U + den / 2U) / den);
+}
 
 // A USB camera of format "MJPEG" whose chain ends encoded: its source -> a Fetch per Output, each
 // pull one JPEG picture as the camera gave it, in the source's Ev74 slot (no copy). The caps text
@@ -310,14 +316,6 @@ DataflowStreamDescription dataflow_stream_description(const media::RtspSession::
 }
 
 namespace {
-
-// A local camera's asked rate in frames per 1000 s, rounded (30000/1001: 29970).
-std::uint32_t dataflow_local_framerate_milli(const DataflowCameraConfig& camera) noexcept {
-  const std::uint64_t den = camera.local_fps_den;
-  return den == 0U ? 0U
-                   : static_cast<std::uint32_t>(
-                         (std::uint64_t{camera.local_fps_num} * 1000U + den / 2U) / den);
-}
 
 // A local camera's stream as its options state it: the asked size, all visible, the asked rate,
 // and the chroma its format asks (the USB probe has refused another).
@@ -481,9 +479,6 @@ start_dataflow_cameras(const DataflowRunConfig& config, std::span<const std::uin
   // camera: the probe resolves its node (it reads a frame unless the node has a CameraInfo), then
   // its bus and frame size are read; nothing stays open until its source's prepare. A MIPI camera
   // is acquired and configured (dataflow_mipi_camera) and held here until its source takes it.
-  // A failure leaves through `sessions`, whose destruction releases every camera opened before
-  // it (CameraSource::Camera's destructor); after a source took its camera, the failed Session's
-  // stop and destruction release it (compile_and_start).
   // A local camera's size no camera gives fails the build before any camera is opened.
   for (const Camera& camera : cameras) {
     if (camera.config->bus != DataflowCameraConfig::Bus::Rtsp) {
@@ -496,6 +491,9 @@ start_dataflow_cameras(const DataflowRunConfig& config, std::span<const std::uin
       }
     }
   }
+  // A failure leaves through `sessions`, whose destruction releases every camera opened before
+  // it (CameraSource::Camera's destructor); after a source took its camera, the failed Session's
+  // stop and destruction release it (compile_and_start).
   std::vector<DataflowOpenedCamera> sessions(n);
   const ::simaai::dataflow::Deadline local_by =
       std::chrono::steady_clock::now() + kDataflowCameraOpenBudget;

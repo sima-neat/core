@@ -40,6 +40,7 @@
 
 namespace simaai::neat {
 class RTSPInput;
+struct CameraInputOptions;
 } // namespace simaai::neat
 
 namespace simaai::neat::runtime {
@@ -69,6 +70,10 @@ std::string dataflow_camera_node_fact(const Node& node, std::string_view frames)
 // The frames a camera chain's decoder node gives: "NV16" for a Motion JPEG SimaDecode with
 // out_format = NV16 (a 4:2:2 camera), "NV12" otherwise.
 std::string_view dataflow_camera_frames(const Node& decoder);
+
+// A local camera's format as this backend compares it: CameraInputOptions::format in upper case
+// ("NV12", "NV16", "MJPEG", "YUYV"), in any case as written.
+std::string dataflow_local_camera_format(const CameraInputOptions& opt);
 
 // The camera chain's options as the native path takes them.
 struct DataflowCameraConfig {

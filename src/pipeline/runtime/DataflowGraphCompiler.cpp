@@ -576,12 +576,8 @@ Qualification qualify(const DataflowGraphView& view) {
               : nullptr;
       // A USB camera of format "MJPEG" gives the camera's JPEGs: its chain goes on as an IP
       // camera's after its depacketizer (to Outputs, or to a SimaDecode), without a tap.
-      const bool local_units = local != nullptr && local->transport == CameraTransport::USB && [&] {
-        std::string f = local->format;
-        std::transform(f.begin(), f.end(), f.begin(),
-                       [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
-        return f == "MJPEG";
-      }();
+      const bool local_units = local != nullptr && local->transport == CameraTransport::USB &&
+                               dataflow_local_camera_format(*local) == "MJPEG";
       if (local && !local_units) {
         at = At::Decoded;
         chain.decoder = vertex;

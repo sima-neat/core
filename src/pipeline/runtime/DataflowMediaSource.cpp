@@ -123,13 +123,6 @@ DataflowCameraConfig::Tuning tuning_of(const std::string& value) {
   return Tuning::ThroughputLowLatency; // its four spellings
 }
 
-std::string upper(std::string text) {
-  for (char& c : text) {
-    c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-  }
-  return text;
-}
-
 // A local camera's chain, its CameraInput alone (DataflowCameraConfig::Bus), or nullopt and `why`.
 // Nothing is opened here. How each option is taken:
 // - transport: MIPI gives Bus::Mipi; USB gives Bus::Usb, its JPEGs decoded (codec Jpeg).
@@ -156,7 +149,7 @@ std::optional<DataflowCameraConfig> plan_local_camera(const std::shared_ptr<Node
   out.decoder_text = out.source_text;
   out.source_element = element;
   out.stream_name = std::move(element);
-  const std::string format = upper(opt.format);
+  const std::string format = dataflow_local_camera_format(opt);
   const auto decline = [&](std::string fact) {
     why->code = error_codes::kOptionOutOfRange;
     why->subject = "node " + out.source_text;
@@ -269,9 +262,17 @@ std::string dataflow_camera_node_fact(const Node& node, std::string_view frames)
   return {};
 }
 
+std::string dataflow_local_camera_format(const CameraInputOptions& opt) {
+  std::string format = opt.format;
+  for (char& c : format) {
+    c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+  }
+  return format;
+}
+
 std::string_view dataflow_camera_frames(const Node& decoder) {
   if (const auto* usb = simaai::neat::internal::camera::usb_camera_input_options(decoder)) {
-    return upper(usb->format) == "NV16" ? "NV16" : "NV12";
+    return dataflow_local_camera_format(*usb) == "NV16" ? "NV16" : "NV12";
   }
   const auto* decode = dynamic_cast<const SimaDecode*>(&decoder);
   return decode != nullptr && decode->options().type == SimaDecodeType::MJPEG &&
@@ -314,6 +315,8 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
   };
   int depacketize_fps = 0;
   int decoder_fps = 0;
+  int decoder_width = 0; // a SimaDecode's dec_width, dec_height (0: not set)
+  int decoder_height = 0;
   int depacketize_interval = -1; // H264Depacketize's h264parse config-interval (-1: not set)
   const H264Parse* parser = nullptr;
   std::string parser_text;
@@ -527,6 +530,8 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
         out.memory_opt = o.memory_opt;
         state_size(o.dec_width, o.dec_height, "SimaDecodeOptions::dec_width, dec_height");
         decoder_fps = std::max(o.dec_fps, 0);
+        decoder_width = std::max(o.dec_width, 0);
+        decoder_height = std::max(o.dec_height, 0);
         element = o.decoder_name;
       } else {
         const auto& legacy = static_cast<const H264Decode&>(*node);
@@ -567,8 +572,32 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
     }
   }
   if (local) {
-    // A "MJPEG" camera's decoder: its frames, the camera's rate and size (no other source states
-    // them; a SimaDecode's dec_width/dec_height or dec_fps do not change them).
+    // A "MJPEG" camera's decoder: its frames, the camera's rate and size. A SimaDecode that states
+    // another size or rate is refused with its option, as a size an IP camera's stream does not
+    // have is.
+    if (decoder_width > 0 && decoder_height > 0 &&
+        (decoder_width != out.stated_width || decoder_height != out.stated_height)) {
+      why->code = error_codes::kMediaCaps;
+      why->subject = "node " + out.decoder_text;
+      why->fact = "option SimaDecodeOptions::dec_width, dec_height = " +
+                  std::to_string(decoder_width) + "x" + std::to_string(decoder_height) +
+                  " is not the camera's frame size: its frames are " +
+                  std::to_string(out.stated_width) + "x" + std::to_string(out.stated_height) +
+                  " (CameraInput width, height)";
+      return std::nullopt;
+    }
+    if (decoder_fps > 0 &&
+        (out.local_fps_den == 0U ||
+         std::uint64_t{out.local_fps_num} != std::uint64_t{out.local_fps_den} *
+                                                 static_cast<std::uint64_t>(decoder_fps))) {
+      why->code = error_codes::kMediaCaps;
+      why->subject = "node " + out.decoder_text;
+      why->fact = "option SimaDecodeOptions::dec_fps = " + std::to_string(decoder_fps) +
+                  " is not the camera's rate: it captures " + std::to_string(out.local_fps_num) +
+                  "/" + std::to_string(out.local_fps_den) +
+                  " frames per second (CameraInput framerate_num, framerate_den)";
+      return std::nullopt;
+    }
     out.encoded = out.decoder_text.empty();
     out.parameter_set_interval = -1;
     return out;
