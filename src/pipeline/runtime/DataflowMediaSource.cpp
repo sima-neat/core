@@ -133,9 +133,10 @@ std::string upper(std::string text) {
 // A local camera's chain, its CameraInput alone (DataflowCameraConfig::Bus): the options as the
 // native path takes them (INTENT-CORE-LOCAL section 4), or nullopt and `why`. Nothing is opened.
 //   transport                 MIPI: Bus::Mipi; USB: Bus::Usb, its JPEGs decoded (codec Jpeg)
-//   format                    MIPI "NV12" only; USB "NV12"/"NV16" (yuv422); MJPEG, YUYV refused
-//   width, height             the size its frames must have (stated: checked once it is open)
-//   framerate_num/den         asked of the camera, the caps text's rate
+//   format                    any case; MIPI "NV12" only; USB "NV12"/"NV16" (yuv422); MJPEG, YUYV
+//   refused width, height             the size its frames must have (stated: checked once it is
+//   open) framerate_num/den         asked of the camera; the caps text's fraction as asked, each
+//                             frame's duration from it
 //   insert_queue, leaky_queue, queue_depth
 //                             the frames link: insert && leaky -> KeepLatest (DropOldest), insert
 //                             && !leaky -> Block, each queue_depth deep (0: the Output's depth);
@@ -163,7 +164,7 @@ std::optional<DataflowCameraConfig> plan_local_camera(const std::shared_ptr<Node
   };
   if (opt.transport == CameraTransport::MIPI) {
     out.bus = DataflowCameraConfig::Bus::Mipi;
-    if (opt.format != "NV12") {
+    if (format != "NV12") {
       return decline("it captures " + opt.format +
                      " frames, and a MIPI camera on this backend gives NV12 frames");
     }
@@ -184,7 +185,8 @@ std::optional<DataflowCameraConfig> plan_local_camera(const std::shared_ptr<Node
   out.stated_height = static_cast<int>(opt.height);
   out.stated_by = "CameraInput width, height";
   if (opt.framerate_den > 0U) {
-    out.stated_fps = static_cast<int>(opt.framerate_num / opt.framerate_den);
+    out.local_fps_num = opt.framerate_num;
+    out.local_fps_den = opt.framerate_den;
   }
   if (opt.insert_queue) {
     QueueOptions queue;

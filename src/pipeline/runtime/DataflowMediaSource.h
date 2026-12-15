@@ -147,6 +147,10 @@ struct DataflowCameraConfig {
   /// The frame rate the options state (the decoder's dec_fps, else H264Depacketize's h264_fps),
   /// for the caps text of a pulled frame; 0 when none.
   int stated_fps = 0;
+  /// A local camera's frame rate as its options ask it (framerate_num / framerate_den), for the
+  /// caps text (that fraction) and each frame's duration; 0 / 0 for an IP camera.
+  std::uint32_t local_fps_num = 0;
+  std::uint32_t local_fps_den = 0;
   /// The name GStreamer gives the decoder's element, which its frames carry as their stream
   /// (Sample::stream_id, stream_label, segment_name, Stamp::stream_name): SimaDecodeOptions::
   /// decoder_name, or "n<vertex>_decoder", with the Graph's element-name prefix and suffix.

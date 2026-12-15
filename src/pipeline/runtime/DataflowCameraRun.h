@@ -83,6 +83,10 @@ struct DataflowCameraRun {
   /// The frame rate the caps text of a pulled frame states, frames per 1000 s (the options' rate,
   /// else the stream's); 0 when neither says one.
   std::uint32_t framerate_milli = 0;
+  /// A local camera's rate as asked (DataflowCameraConfig::local_fps_num/den): the caps text's
+  /// fraction exactly (30000/1001 stays so); 0 / 0: the fraction of framerate_milli.
+  std::uint32_t caps_fps_num = 0;
+  std::uint32_t caps_fps_den = 0;
   std::shared_ptr<const DataflowModelRoute> model; ///< the route behind the decoder, or null
   std::shared_ptr<void> loaded;                    ///< its loaded model and kernels
 };

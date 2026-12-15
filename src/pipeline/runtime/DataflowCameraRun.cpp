@@ -420,6 +420,14 @@ DataflowDecodedFrame decoded_frame(const DecodeOp::FrameSpec& frames) {
               std::get<df::TensorSpec>(frames.frames.payload).shape.dims[0].max)};
 }
 
+// A local camera's asked rate in frames per 1000 s, rounded (30000/1001: 29970).
+std::uint32_t dataflow_local_framerate_milli(const DataflowCameraConfig& camera) noexcept {
+  const std::uint64_t den = camera.local_fps_den;
+  return den == 0U ? 0U
+                   : static_cast<std::uint32_t>(
+                         (std::uint64_t{camera.local_fps_num} * 1000U + den / 2U) / den);
+}
+
 bool same_frame(const DataflowDecodedFrame& a, const DataflowDecodedFrame& b) noexcept {
   return a.width == b.width && a.height == b.height && a.pitch == b.pitch &&
          a.y_offset == b.y_offset && a.uv_offset == b.uv_offset && a.bytes == b.bytes;
@@ -546,6 +554,12 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
   }
   run->framerate_milli = first.stated_fps > 0 ? static_cast<std::uint32_t>(first.stated_fps) * 1000U
                                               : descriptions[lead].framerate_milli;
+  if (first.local_fps_den > 0U) {
+    // A local camera: frames per 1000 s rounded from the fraction asked, which the caps text keeps.
+    run->framerate_milli = dataflow_local_framerate_milli(first);
+    run->caps_fps_num = first.local_fps_num;
+    run->caps_fps_den = first.local_fps_den;
+  }
   run->binding.spec = frames.frames;
   run->binding.semantic.image =
       ImageSpec{first.yuv422 ? ImageSpec::PixelFormat::NV16 : ImageSpec::PixelFormat::NV12, ""};
@@ -708,11 +722,15 @@ std::string dataflow_camera_caps(const DataflowCameraRun& run) {
   if (run.encoded) {
     return run.caps;
   }
-  std::uint64_t num = run.framerate_milli;
-  std::uint64_t den = 1000U;
-  const std::uint64_t g = num == 0U ? den : std::gcd(num, den);
-  num /= g;
-  den /= g;
+  std::uint64_t num = run.caps_fps_num;
+  std::uint64_t den = run.caps_fps_den;
+  if (den == 0U) {
+    num = run.framerate_milli;
+    den = 1000U;
+    const std::uint64_t g = num == 0U ? den : std::gcd(num, den);
+    num /= g;
+    den /= g;
+  }
   return std::string(run.frame.nv16 ? "video/x-raw, format=(string)NV16"
                                     : "video/x-raw, format=(string)NV12") +
          ", width=(int)" + std::to_string(run.frame.width) + ", height=(int)" +

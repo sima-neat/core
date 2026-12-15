@@ -7,10 +7,10 @@
 //   carried   a carried graph's build goes as far as the camera's open, which this step does not do
 //             yet: it ends with "it is a MIPI (USB) camera, which this backend does not open yet"
 //             (misconfig.option_out_of_range). MIPI and USB to an Output, a capture buffer count,
-//             allow_cpu_fallback, a Queue node behind the camera (it decides instead of the node's
-//             own queue), insert_queue = false, a lower-case USB format, two cameras in two
-//             components and in one merge, a USB and an IP camera in one merge (the local camera
-//             stops the build before any IP camera is connected)
+//             allow_cpu_fallback, a lower-case nv12, a Queue node behind the camera (it decides
+//             instead of the node's own queue), insert_queue = false, a lower-case USB format, two
+//             cameras in two components and in one merge, a USB and an IP camera in one merge (the
+//             local camera stops the build before any IP camera is connected)
 //   refused   a MIPI format other than NV12; a USB camera's MJPEG and YUYV frames (steps C5, C6); a
 //             SimaDecode behind a USB camera; UsbCameraInput, GStreamer's node, by name; a MIPI
 //             camera merged with a USB or an IP camera (step C4); a local camera's own queue with
@@ -141,6 +141,12 @@ void carried_rows() {
     opt.width = 1280;
     opt.height = 720;
     carried("MIPI: another size and rate", to_output(nodes::CameraInput(opt)), node(opt), true);
+  }
+  {
+    // The format in any case, as the GStreamer backend takes it (it upper-cases it).
+    CameraInputOptions opt = mipi();
+    opt.format = "nv12";
+    carried("MIPI: a lower-case nv12", to_output(nodes::CameraInput(opt)), node(opt), true);
   }
   for (const OverflowPolicy policy :
        {OverflowPolicy::Block, OverflowPolicy::KeepLatest, OverflowPolicy::DropIncoming}) {
