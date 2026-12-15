@@ -1307,20 +1307,7 @@ void plan_cameras(const DataflowGraphView& view, const Qualification& q, Dataflo
       }
       // Cameras of unlike frames (format, size, a MIPI camera's ISP layout beside a decoder's)
       // merge as they are: each frame is described, and in front of a Model run, by its own
-      // camera's layout (plan_camera_component). A merge into an Output gives YUYV frames of
-      // every camera or of none.
-      const auto format = [](const DataflowCameraConfig& c) {
-        return c.yuyv ? "YUYV" : c.yuv422 ? "NV16" : "NV12";
-      };
-      for (const DataflowCameraConfig& camera : planned.chains) {
-        if (merge.stages.empty() && camera.yuyv != first.yuyv) {
-          *why = {nullptr, "the merge of " + std::to_string(planned.chains.size()) + " cameras",
-                  "node " + camera.decoder_text + " gives " + format(camera) + " frames and node " +
-                      first.decoder_text + " " + format(first) +
-                      ", and the cameras of one merge give frames of one format on this backend"};
-          return;
-        }
-      }
+      // camera's layout (plan_camera_component).
       for (const std::size_t vertex : merge.outputs) {
         (merge.stages.empty() ? merged.frame_outputs : merged.route_outputs)
             .push_back(output_index(vertex));
