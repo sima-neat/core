@@ -1,4 +1,5 @@
 #include "gst/GstInit.h"
+#include "gst/SimaTensorSetMetaAbi.h"
 #include "pipeline/gst/InputStreamInternal.h"
 #include "pipeline/internal/TensorBufferEnvelope.h"
 #include "pipeline/internal/TensorUtil.h"
@@ -10,6 +11,7 @@
 #include "owned_output_test_utils.h"
 #include "support/legacy_input_memory_policy.h"
 
+#include <algorithm>
 #include <array>
 #include <cstring>
 #include <limits>
@@ -538,10 +540,87 @@ void exercise_packed_sibling_reentry() {
     auto* buffer = gst_sample_get_buffer(sample);
     require(gst_buffer_n_memory(buffer) == 1 && gst_buffer_get_size(buffer) == second_offset + 4,
             "packed sibling re-entry must produce one real parent");
+    if (layout == Layout::Tiled) {
+      // This legacy writer can build the parent, but its tiled descriptor is
+      // not canonically admissible. Check the bytes without decoding it as linear BF16.
+      auto* meta = gst_buffer_get_custom_meta(buffer, SIMA_TENSOR_SET_META_NAME);
+      require(meta != nullptr, "packed tiled parent has no raw tensor metadata");
+      const auto* structure = gst_custom_meta_get_structure(meta);
+      guint count = 0;
+      guint descriptor_size = 0;
+      require(
+          structure &&
+              gst_structure_get_uint(structure, SIMA_TENSOR_SET_META_FIELD_TENSOR_COUNT, &count) &&
+              count == 2 &&
+              gst_structure_get_uint(structure, SIMA_TENSOR_SET_META_FIELD_DESCRIPTOR_SIZE,
+                                     &descriptor_size) &&
+              descriptor_size == sizeof(SimaTensorDescriptorV2),
+          "packed tiled parent has wrong descriptor count or element size");
+      const auto* value =
+          gst_structure_get_value(structure, SIMA_TENSOR_SET_META_FIELD_DESCRIPTORS);
+      require(value && G_VALUE_HOLDS(value, G_TYPE_BYTES), "missing packed tiled descriptor bytes");
+      auto* bytes = static_cast<GBytes*>(g_value_get_boxed(value));
+      require(bytes != nullptr, "missing packed tiled descriptor payload");
+      gsize size = 0;
+      const auto* data = g_bytes_get_data(bytes, &size);
+      std::array<SimaTensorDescriptorV2, 2> raw{};
+      require(data && size == raw.size() * sizeof(raw[0]), "wrong raw descriptor bytes length");
+      std::memcpy(raw.data(), data, size);
+      require(raw[0].logical_index == first.route.logical_index &&
+                  raw[1].logical_index == second.route.logical_index &&
+                  raw[0].physical_index == first.route.physical_index &&
+                  raw[1].physical_index == second.route.physical_index &&
+                  raw[0].memory_index == 0 && raw[1].memory_index == 0 && raw[0].byte_offset == 0 &&
+                  raw[0].size_bytes == sizeof(feature) &&
+                  raw[1].byte_offset == static_cast<int64_t>(second_offset) &&
+                  raw[1].size_bytes == sizeof(sibling) &&
+                  raw[0].dtype == SIMA_TENSOR_SET_DTYPE_BF16_V1 &&
+                  raw[1].dtype == SIMA_TENSOR_SET_DTYPE_BF16_V1 &&
+                  raw[0].rank == first.shape.size() && raw[1].rank == second.shape.size() &&
+                  std::equal(first.shape.begin(), first.shape.end(), raw[0].shape) &&
+                  std::equal(second.shape.begin(), second.shape.end(), raw[1].shape) &&
+                  std::equal(second.strides_bytes.begin(), second.strides_bytes.end(),
+                             raw[1].stride_bytes),
+              "raw tiled descriptors changed the first extent or the packed sibling binding");
+
+      std::array<std::uint8_t, sizeof(feature) + sizeof(sibling)> payload{};
+      const auto sibling_offset = static_cast<std::size_t>(raw[1].byte_offset);
+      require(gst_buffer_extract(buffer, 0, payload.data(), payload.size()) == payload.size() &&
+                  std::memcmp(payload.data(), feature.data(), sizeof(feature)) == 0 &&
+                  std::memcmp(payload.data() + sibling_offset, sibling.data(), sizeof(sibling)) ==
+                      0,
+              "tiled parent lost physical payload, padding or sibling bytes after producer reuse");
+      Tensor native_sibling;
+      native_sibling.dtype = second.dtype;
+      native_sibling.shape = second.shape;
+      native_sibling.strides_bytes = second.strides_bytes;
+      native_sibling.storage =
+          make_cpu_external_storage(payload.data() + sibling_offset, sizeof(sibling));
+      const auto native = native_sibling.copy_dense_bytes_tight();
+      require(native.size() == sizeof(sibling) &&
+                  std::memcmp(native.data(), sibling.data(), sizeof(sibling)) == 0,
+              "raw tiled parent's independent BF16 sibling changed after producer reuse");
+
+      TensorBufferView rejected;
+      error.clear();
+      const bool admitted = tensor_buffer_descriptor_from_sample(sample, &rejected, &error);
+      require(!admitted && error == "tensor buffer view logical bytes do not match shape/dtype",
+              "expected unchanged rejection of the packed tiled descriptor: " + error);
+      std::string decode_error;
+      try {
+        (void)sample_from_gst_envelope(sample, "packed tiled re-entry", false, nullptr);
+      } catch (const std::runtime_error& failure) {
+        decode_error = failure.what();
+      }
+      require(decode_error == "packed tiled re-entry: invalid canonical TensorSet: " + error,
+              "canonical decode must reject the packed tiled descriptor: " + decode_error);
+      continue;
+    }
+
     TensorBufferView descriptor;
     const bool admitted = tensor_buffer_descriptor_from_sample(sample, &descriptor, &error);
-    require(admitted, "packed sibling descriptor at offset " + std::to_string(second_offset) +
-                          (first.has_tiled_storage() ? " (tiled): " : ": ") + error);
+    require(admitted,
+            "packed sibling descriptor at offset " + std::to_string(second_offset) + ": " + error);
     require(descriptor.tensors.size() == 2 && descriptor.tensors[0].memory_index == 0 &&
                 descriptor.tensors[1].memory_index == 0 && descriptor.tensors[0].byte_offset == 0 &&
                 descriptor.tensors[0].size_bytes == 18 &&
