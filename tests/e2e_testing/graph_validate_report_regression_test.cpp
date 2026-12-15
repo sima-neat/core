@@ -2,8 +2,10 @@
 #include "nodes/io/Input.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
+#include "nodes/io/internal/InputMemoryTarget.h"
 #include "test_main.h"
 #include "test_utils.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include <opencv2/core.hpp>
 
@@ -80,7 +82,7 @@ RUN_TEST(
         InputOptions src_opt;
         src_opt.payload_type = simaai::neat::PayloadType::Image;
         src_opt.format = simaai::neat::FormatTag::RGB;
-        src_opt.memory_policy = simaai::neat::InputMemoryPolicy::SystemMemory;
+        src_opt.memory_policy = sima_test::legacy_input_policy::SystemMemory;
         with_input.add(nodes::Input(src_opt));
         with_input.add(nodes::Output(OutputOptions::Latest()));
 
@@ -145,6 +147,26 @@ RUN_TEST(
                 "validate(input parse failure): expected node attribution in the report");
         require(rep.to_json().find("user:secret") == std::string::npos,
                 "validate(input parse failure): report must redact node credentials");
+      }
+
+      {
+        ScopedEnv target_env("SIMA_INPUTSTREAM_TENSOR_TARGET", "DMS0");
+        InputOptions src_opt;
+        src_opt.payload_type = PayloadType::Image;
+        src_opt.format = FormatTag::RGB;
+        src_opt.is_live = false;
+        src_opt.pool_min_buffers = 0;
+
+        Graph planned;
+        planned.add_node_for_internal_graph_(nodes::Input(src_opt),
+                                             pipeline_internal::InputMemoryTarget::SystemMemory);
+        planned.add(nodes::Output(OutputOptions::Latest()));
+
+        // A zero minimum is valid for host allocation and rejected by a DMA pool.
+        const cv::Mat input(2, 2, CV_8UC3, cv::Scalar(0, 0, 0));
+        const auto report = planned.validate(ValidateOptions{}, input);
+        require(report.error_code.empty(),
+                "validate(input) must use planned system memory: " + report.repro_note);
       }
 
       // Live source validate() should time out in PAUSED and report deterministically.

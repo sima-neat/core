@@ -14,7 +14,7 @@ sidebar_position: 6
 
 BoxDecode 與 SuperPoint 透過 `neatkernelrunner` 使用已檢查的 Kernels 執行物件。
 姿態估計與分割的輸出保留原有的資料配置，並使用各自的格式標籤。YOLO26 旋轉框解碼使用獨立的版本化格式。直接張量輸入請使用共用 CMA 張量
-（`TensorMemory::EV74`），即使解碼在 A65 執行也一樣：此記憶體選擇提供的是
+（`TensorMemory::DSP`），即使解碼在 A65 執行也一樣：此記憶體選擇提供的是
 DMA-BUF 傳輸，而非執行目標。
 
 RCNN 第 1 階段使用核心擁有的逐層 top-K 契約：先全域 NMS，再於每個模型面積層級
@@ -174,7 +174,7 @@ BoxDecode 張量使用[具版本的遮罩酬載](#versioned-masks-payload)。`de
 
 - **解碼器輸出。** 提示解碼器會匯出遮罩 logit（遮罩數量與指定模型相同：1、3 或 4）、每個遮罩一個預測 IoU，EdgeTAM 另有物件分數；接受 INT8、BF16 與 FP32 輸出。概念影像模型會匯出偵測 `[Q, 6]` 與每個查詢的遮罩 logit。
 - **選項。** 提示解碼器：`top_k` 請保持為 0 或 1，`nms_iou_threshold` 保持為 0；`score_threshold` 必須小於 1，除此之外會被忽略；`num_classes` 為遮罩數量或 0。概念影像模型：將 `top_k` 設為 1..Q。
-- **影像幾何。** 畫布、原始影像大小與調整大小方式取自解碼器輸入的 `tensor.semantic.preprocess`，且必須與上表相符；否則建構會失敗並指出要修改的設定。請以 `.cvu()` 將編碼器的輸出傳給解碼器，並以 `build(inputs)` 或 `execution_plan(inputs)` 從輸入建構提示解碼器。在概念影像模型的張量路線上，請將這些資訊附加到其像素張量上。
+- **影像幾何。** 畫布、原始影像大小與調整大小方式取自解碼器輸入的 `tensor.semantic.preprocess`，且必須與上表相符；否則建構會失敗並指出要修改的設定。請以 `.dsp()` 將編碼器的輸出傳給解碼器，並以 `build(inputs)` 或 `execution_plan(inputs)` 從輸入建構提示解碼器。在概念影像模型的張量路線上，請將這些資訊附加到其像素張量上。
 - **整張影像，只調整一次大小。** 調整大小前的裁切或 ROI 會被拒絕，解碼器無法重現的縮放尺寸也會被拒絕。MobileSAM 請在前處理影像的 Model 上以 `resize.placement=TopLeft` 進行信箱式調整（其四捨五入方式與 Segment Anything 相同），而不要使用獨立的 `Preproc` 節點。自行附加的資訊必須包含仿射變換：`affine_m00` = 原始寬度 / 縮放後寬度，`affine_m11` = 原始高度 / 縮放後高度。
 - **每個 runner 一種影像大小。** 遮罩具有原始影像的大小，因此建構好的 runner 只服務一種大小。`Model::run` 會為新的大小建構另一個 runner；串流圖會拒絕其他大小的影格。
 
@@ -196,8 +196,8 @@ options.multimask_output = False  # a box prompt; keep True for one click
 decoder = pyneat.Model("/path/to/mobile_sam_prompt_decoder_mpk.tar.gz", options)
 
 embeddings = encoder.run([image])[0]
-# .cvu() keeps the encoder's preprocess metadata on the embeddings.
-outputs = decoder.run([embeddings.cvu(), point_encoding, point_types])
+# .dsp() keeps the encoder's preprocess metadata on the embeddings.
+outputs = decoder.run([embeddings.dsp(), point_encoding, point_types])
 result = pyneat.decode_segmentation(outputs)[0]
 box = result.boxes.to_numpy()[0]  # x1, y1, x2, y2, IoU, mask index
 mask = result.masks.to_numpy()[0]  # uint8 [H, W], 0 or 255
@@ -507,7 +507,7 @@ NMS IoU 為零時，YOLO26 略過 NMS。其他啟用 NMS 的 YOLO 與 SSD 設定
 
 ## 選擇合適的類型
 
-- 請依匯出的模型頭契約選擇：`YoloV6` 接受原始 l/t/r/b 距離與類別 logits。對於在圖內解碼邊界框的 YOLOv6 模型封存檔，請使用 `Yolo`；若輸出依 `[bbox_0..2, class_prob_0..2]` 分組，請設定 `decode_type_option=GroupedByRoleProbability`，並將 `num_classes` 設為訓練時的類別數。
+- 請依匯出的模型頭契約選擇：`YoloV6` 接受原始 l/t/r/b 距離與類別 logits。對於在圖內解碼邊界框的 YOLOv6 模型封存檔，請使用 `Yolo`；若輸出依 `[bbox_0..2, class_prob_0..2]` 分組，請設定 `decode_type_option=GroupedByRoleProbability`，並將 `num_classes` 設為訓練時的類別數。`YoloV26`、`YoloV26Seg`、`YoloV26Pose` 與 `YoloV6` 的邊界框模型頭必須恰好有 4 個通道。其他深度會引發 `misconfig.pipeline_shape` 錯誤。若 DFL 模型頭恰好有 64 個通道（每邊 16 個區間），請使用相符的 DFL 解碼器，例如 `YoloV8`。Core 沒有適用於 68 通道 DFL 模型頭的解碼器。
 - 如果方塊的位置或大小比例顯示不正確，請檢查影像調整大小的策略。僅在您的圖表沒有上游 `Preproc` 階段來寫入調整大小的中繼資料時，才使用 `resize_mode_override`。
 - 如果您正在製作自訂的模型套件，請務必確保封存檔準確地描述了檢測頭：張量順序、邏輯形狀、實際儲存方式、dtype/量化、分數範圍、類別數量，以及任何切片輸出。應用程式程式碼不應需要針對這些細節進行調整。
 
@@ -583,7 +583,7 @@ masks = seg.masks.to_numpy()
 
 ## 升級
 
-先前的 BoxDecode 選項引入了 ABI 6。目前的來源運算選項需要 ABI 7 (`libsima_neat.so.7`)。請以相符的標頭與函式庫重新建置 C++ 應用程式、外掛程式及 Python 繫結；不要透過相容性符號連結載入 ABI 5 或 6 二進位檔。
+先前的 BoxDecode 選項引入了 ABI 6。來源運算選項引入了 ABI 7。目前的 ABI 為 8 (`libsima_neat.so.8`)。請以相符的標頭與函式庫重新建置 C++ 應用程式、外掛程式及 Python 繫結；不要透過相容性符號連結載入 ABI 5、6 或 7 二進位檔。
 
 
 ### 組合 YOLOX 輸入准入

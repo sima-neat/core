@@ -1,3 +1,4 @@
+#include "builder/NextCpuPolicy.h"
 #include "nodes/sima/H264DecodeSima.h"
 #include "nodes/sima/SimaDecode.h"
 #include "nodes/sima/internal/JpegOutputFormat.h"
@@ -128,7 +129,7 @@ void check_jpeg_raw_output_options() {
   opt.sima_allocator_type = 3;
   opt.out_format = simaai::neat::FormatTag::I420;
   opt.decoder_name = "jpeg_decoder";
-  opt.next_element = "CVU";
+  opt.next_element = "DSP";
   opt.dec_width = 640;
   opt.dec_height = 480;
   opt.dec_fps = 30;
@@ -146,6 +147,9 @@ void check_jpeg_raw_output_options() {
   require_contains(fragment, "dec-fmt=YUV420P",
                    "SimaDecode should map public I420 to decoder YUV420P");
   require_contains(fragment, "next-element=CVU", "SimaDecode next-element missing");
+  opt.next_element = "CPU";
+  require_contains(simaai::neat::SimaDecode(opt).backend_fragment(4), "next-element=APU",
+                   "SimaDecode CPU selector did not map to the decoder property");
   require_contains(fragment, "dec-width=640", "SimaDecode width override missing");
   require_contains(fragment, "dec-height=480", "SimaDecode height override missing");
   require_contains(fragment, "dec-fps=30", "SimaDecode fps override missing");
@@ -343,6 +347,17 @@ void check_h264_decode_wrapper_compatibility() {
   require(out.width == 1280 && out.height == 720,
           "H264Decode should preserve input shape in output spec");
   require(out.memory == "SimaAI", "H264Decode raw output should advertise SimaAI memory");
+
+  for (const std::string wire_name : {"APU", "CVU"}) {
+    const auto target =
+        simaai::neat::next_cpu_domain_name(simaai::neat::next_cpu_domain_from_string(wire_name));
+    for (const bool raw_output : {true, false}) {
+      const auto node = simaai::neat::nodes::H264Decode(2, "NV12", "", raw_output, target);
+      require_contains(node->backend_fragment(6), "next-element=" + wire_name,
+                       std::string("H264Decode ") + (raw_output ? "raw" : "converted") +
+                           " output should translate " + target);
+    }
+  }
 }
 
 } // namespace

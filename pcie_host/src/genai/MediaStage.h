@@ -9,6 +9,7 @@ public:
 
 private:
   void prepare();
+  Json part(const ChatContentPart& value, uint32_t sample_rate);
   Json file(const std::filesystem::path& source);
   Json tensor(const Tensor& tensor, bool audio, uint32_t rate);
   Json descriptor(const std::filesystem::path& path);

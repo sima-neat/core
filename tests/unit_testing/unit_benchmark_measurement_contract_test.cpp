@@ -1,4 +1,5 @@
 #include "pipeline/internal/sima/BoxDecodeKernelAdmission.h"
+#include "support/legacy_input_memory_policy.h"
 #ifndef SIMA_NEAT_INTERNAL
 #define SIMA_NEAT_INTERNAL 1
 #endif
@@ -77,7 +78,7 @@ simaai::neat::Run make_benchmark_style_rgb_run(const simaai::neat::Tensor& seed)
   InputOptions src_opt;
   src_opt.payload_type = PayloadType::Image;
   src_opt.format = FormatTag::RGB;
-  src_opt.memory_policy = simaai::neat::InputMemoryPolicy::SystemMemory;
+  src_opt.memory_policy = sima_test::legacy_input_policy::SystemMemory;
   src_opt.max_width = 16;
   src_opt.max_height = 16;
   src_opt.max_depth = 3;

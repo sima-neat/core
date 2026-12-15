@@ -48,7 +48,7 @@ struct SimaPillarScatterOptions {
   int columns = 0;    ///< Canvas width `W`.
   int zero_point = 0; ///< INT8 code stored in every unoccupied cell; 0 (+0.0) for BF16.
   /// Execution target; no fallback.
-  SimaKernelTarget target = SimaKernelTarget::A65;
+  SimaKernelTarget target = SimaKernelTarget::CPU;
 };
 
 /**

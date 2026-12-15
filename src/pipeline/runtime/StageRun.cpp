@@ -9,6 +9,7 @@
 #include "nodes/sima/Preproc.h"
 #include "nodes/sima/SimaBoxDecode.h"
 #include "pipeline/Graph.h"
+#include "nodes/io/internal/InputMemoryTarget.h"
 #include "pipeline/internal/PipelineBuild.h"
 #include "pipeline/internal/contract/ContractApply.h"
 #include "pipeline/internal/contract/ContractCompiler.h"
@@ -167,6 +168,8 @@ struct WireCaps {
 struct WireInput {
   simaai::neat::Tensor tensor;
   InputOptions appsrc;
+  pipeline_internal::InputMemoryTarget allocation =
+      pipeline_internal::InputMemoryTarget::Unspecified;
   WireCaps caps;
 };
 
@@ -1042,7 +1045,7 @@ const Tensor& resolve_preproc_selected_tensor(const Sample& sample, const Prepro
 
 Tensor own_preproc_output(const Tensor& tensor) {
   // Release the cached producer's buffer while keeping the result usable by Infer and MLA.
-  auto owned = pipeline_internal::transfer_to_device(tensor, {DeviceType::SIMA_CVU, 0}, nullptr);
+  auto owned = pipeline_internal::transfer_to_device(tensor, {DeviceType::DSP, 0}, nullptr);
   auto* buffer = gst_sample_get_buffer(static_cast<GstSample*>(owned.storage->holder.get()));
   std::string error;
   if (!pipeline_internal::attach_tensor_set_meta_from_tensors(buffer, {owned}, &error)) {
@@ -1283,6 +1286,11 @@ WireInput build_wire_input_from_tensor(const simaai::neat::Tensor& input, const 
   out.caps = wire;
   out.tensor = pipeline_internal::stage_source_tensor_view(input);
   out.appsrc = appsrc_for_tensor_wire(out.tensor, wire);
+  const std::string wire_format = upper_copy(out.appsrc.format);
+  if (wire_format.starts_with("EVXX_") || wire_format.starts_with("EV74_")) {
+    // Keep the ingress target for tensors packed by the DSP.
+    out.allocation = pipeline_internal::InputMemoryTarget::Cma;
+  }
   if (!wire.caps_override.empty()) {
     out.appsrc.caps_override = wire.caps_override;
   }
@@ -1638,7 +1646,7 @@ make_device_packed_preproc_source_batch_tensor(const std::vector<cv::Mat>& input
   }
   std::vector<Segment> segments{{"ifm0", device_bytes}};
   simaai::neat::Tensor device = pipeline_internal::transfer_to_device(
-      cpu, simaai::neat::Device{simaai::neat::DeviceType::SIMA_CVU, 0}, &segments);
+      cpu, simaai::neat::Device{simaai::neat::DeviceType::DSP, 0}, &segments);
   device.semantic.preprocess = runtime_meta;
   if (GstBuffer* buf = tensor_holder_buffer(device)) {
     (void)write_simaai_preprocess_meta(buf, runtime_meta);
@@ -1710,12 +1718,6 @@ InputOptions appsrc_for_tensor_wire(const simaai::neat::Tensor& input, const Wir
     throw std::runtime_error("StageRun: tensor input missing width/height");
   }
   opt.buffer_name = pipeline_internal::tensor_wire_source_segment_name(input, wire.buffer_name);
-  const std::string wire_format = upper_copy(opt.format);
-  if (wire_format.rfind("EVXX_", 0) == 0 || wire_format.rfind("EV74_", 0) == 0) {
-    // Staged handoff for EVXX/EV74-packed tensors should preserve the EV-side ingress target.
-    // Falling back to the generic ModelFragment=>DMS0 heuristic breaks standalone MLA ingress.
-    opt.memory_policy = InputMemoryPolicy::Ev74;
-  }
   return opt;
 }
 
@@ -2670,7 +2672,7 @@ simaai::neat::Sample InferSample(const simaai::neat::Sample& input,
     nodes.push_back(output_node);
 
     Graph p;
-    p.add(input_node);
+    p.add_node_for_internal_graph_(input_node, wire_input.allocation);
     for (const auto& node : group) {
       p.add(node);
     }
@@ -2800,7 +2802,7 @@ simaai::neat::Sample MLASample(const simaai::neat::Sample& input,
     nodes.push_back(output_node);
 
     Graph p;
-    p.add(input_node);
+    p.add_node_for_internal_graph_(input_node, wire_input.allocation);
     for (const auto& node : group) {
       p.add(node);
     }
@@ -2966,7 +2968,7 @@ Sample Postprocess(const simaai::neat::Sample& input, const simaai::neat::Model&
     nodes.push_back(output_node);
 
     Graph p;
-    p.add(input_node);
+    p.add_node_for_internal_graph_(input_node, wire_input.allocation);
     for (const auto& node : group) {
       p.add(node);
     }
