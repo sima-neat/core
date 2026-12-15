@@ -166,7 +166,6 @@ void check_model_run_mat_after_rgb_tensor(const std::string& tar_gz, const cv::M
   constexpr int kTopK = 100;
   Model::Options options;
   options.preprocess.kind = InputKind::Image;
-  options.preprocess.enable = AutoFlag::On;
   options.preprocess.normalize.enable = AutoFlag::On;
   options.decode_type = BoxDecodeType::YoloV8;
   options.score_threshold = 0.49f;

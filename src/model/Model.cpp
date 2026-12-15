@@ -1597,6 +1597,14 @@ std::string input_info_debug_string(const InputInfo* input) {
   return oss.str();
 }
 
+void warn_image_format_rebuild_once() {
+  static std::once_flag warned;
+  std::call_once(warned, []() {
+    std::fprintf(stderr, "[WARN] Model::run rebuilt its runner because the image format changed. "
+                         "If frames alternate between formats, use one Model per format.\n");
+  });
+}
+
 #if defined(SIMA_WITH_OPENCV)
 InputInfo input_info_from_mat(const cv::Mat& input) {
   InputInfo info;
@@ -4509,8 +4517,10 @@ struct Model::Impl {
           model, tensors_from_sample(inputs, false));
     // Preprocessing is built for one image format; another format gets its own runner.
     const std::string image_format = internal::ModelAccess::runner_image_format(model, inputs);
-    if (sync_ready && ((original_size && original_size != sync_original_size) ||
-                       (!image_format.empty() && image_format != sync_image_format))) {
+    const bool format_changed = !image_format.empty() && image_format != sync_image_format;
+    if (sync_ready && ((original_size && original_size != sync_original_size) || format_changed)) {
+      if (format_changed)
+        warn_image_format_rebuild_once();
       sync_ready = false;
       sync_runner = Runner{};
     }

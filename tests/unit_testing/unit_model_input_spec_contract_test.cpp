@@ -268,10 +268,8 @@ void check_runner_image_format() {
   using PixelFormat = ImageSpec::PixelFormat;
   Model::Options options;
   options.preprocess.kind = InputKind::Image;
-  options.preprocess.enable = AutoFlag::On;
   const Model image(require_yolov9_tar(), options);
   options.preprocess.kind = InputKind::Tensor;
-  options.preprocess.enable = AutoFlag::Off;
   const Model raw(require_yolov9_tar(), options);
   const auto frame = [](PixelFormat format) {
     Tensor tensor =
