@@ -1438,6 +1438,9 @@ public:
       script << "#!/bin/sh\nprintf '%s\\n' '" << name << "' >> \"$SIMA_NEAT_TEST_TRACE_MARKER\"\n"
              << R"sh(
 dir=${0%/*}
+if [ "${0##*/}" = babeltrace2 ] && [ -f "$dir/events" ]; then
+  /bin/cat "$dir/events"
+fi
 if [ "$1" = stop ] && [ -f "$dir/fail-stop" ]; then exit 1; fi
 if [ "$1" = start ]; then
   [ ! -f "$dir/fail" ] || exit 1
@@ -1609,6 +1612,50 @@ void trace_stream_after_offer(const std::string& id, bool refuse) {
   }
   // Never read a borrowed ID after the queued or refused message has been destroyed.
   require(!borrowed && args.stream_id == id, "trace stream ID did not survive the queue offer");
+}
+
+void graph_message_spans(bool plugins) {
+  using namespace simaai::neat;
+  PrivateTraceCommands fixture;
+  auto run = make_measured_named_graph();
+  auto& probe = add_trace_probe(run);
+  auto options = make_fast_measure_options();
+  options.include_message_latency = true;
+  options.include_plugin_latency = plugins;
+  auto scope = run.start_measurement(options);
+  submit_measured_frame(run, 1);
+  const auto& entries = run_internal::core(run)->measurement_graph_entries;
+  require(probe.enabled && entries && entries->size() == 1, "missing selected trace identities");
+  const auto& key = entries->front();
+  const auto& identity = probe.current;
+  std::ostringstream fields;
+  fields << ", run_id_hash = " << identity.run << ", graph_id_hash = " << identity.graph
+         << ", stream_id = \"" << key.stream_id << "\", message_id = " << key.value
+         << ", frame_id = 1";
+  std::ofstream events(fixture.directory() / "events");
+  events << "[1.000] sima_neat_edge:message: { event_type = 5" << fields.str() << " }\n";
+  for (int type : {0, 1}) {
+    events << "[1.00" << (type + 1) << "] sima_neat_plugin:plugin_span: { event_type = " << type
+           << fields.str() << ", pipeline_segment_id = " << identity.segment
+           << ", runtime_node_id = 0, plugin_instance_id = \"" << identity.instance << "\" }\n";
+  }
+  events.close();
+  const auto result = scope.stop_with_plugin_percentiles();
+  const auto& report = result.report;
+  require(report.message_latency_status == "collected" &&
+              report.path_timing.node_arrival.size() == 1,
+          "message path timing must retain selected plugin spans");
+  if (plugins) {
+    require(report.plugin_latency_status == "collected" &&
+                result.plugin_latency.size() + result.plugin_latency_unattributed.size() == 1,
+            "explicit plugin tracing must publish the selected span");
+  } else {
+    require(report.plugin_latency_status == "off" && report.plugin_latency_source == "none" &&
+                report.plugin_latency.empty() && report.plugin_latency_unattributed.empty() &&
+                result.plugin_latency.empty() && result.plugin_latency_unattributed.empty(),
+            "message-only tracing published disabled plugin latency or percentiles");
+  }
+  run.close();
 }
 
 void graph_replaces_trace_with_auto(bool plugins) {
@@ -2031,6 +2078,8 @@ RUN_TEST(
         run_case(outcome + "_long",
                  [=] { trace_stream_after_offer(std::string(128, 's'), refuse); });
       }
+      run_case("message_only_spans", [] { graph_message_spans(false); });
+      run_case("message_and_plugin_spans", [] { graph_message_spans(true); });
       run_case("both_auto", [] { graph_replaces_trace_with_auto(true); });
       run_case("message_auto", [] { graph_replaces_trace_with_auto(false); });
       run_case("another_trace", [] { graph_optional_trace_unavailable(true); });

@@ -625,10 +625,13 @@ MeasureReport MeasureScope::stop() {
         report.metrics_trace_dir = collector->trace_dir();
         trace_failed();
       } else {
-        report.plugin_latency = std::move(parsed.plugin_metrics);
-        plugin_percentiles = std::move(parsed.plugin_metric_percentiles);
-        report.plugin_latency_unattributed = std::move(parsed.plugin_metrics_unattributed);
-        plugin_percentiles_unattributed = std::move(parsed.plugin_metric_percentiles_unattributed);
+        if (impl_->trace_plugins) {
+          report.plugin_latency = std::move(parsed.plugin_metrics);
+          plugin_percentiles = std::move(parsed.plugin_metric_percentiles);
+          report.plugin_latency_unattributed = std::move(parsed.plugin_metrics_unattributed);
+          plugin_percentiles_unattributed =
+              std::move(parsed.plugin_metric_percentiles_unattributed);
+        }
         report.edge_latency.insert(report.edge_latency.end(),
                                    std::make_move_iterator(parsed.edge_metrics.begin()),
                                    std::make_move_iterator(parsed.edge_metrics.end()));
