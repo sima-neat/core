@@ -1175,6 +1175,15 @@ void connected_plan_formats() {
     require(pool_format(c) == v1, "a seedless build still takes the connected producer's V1");
   }
   {
+    // A Queue forwards the plan unchanged, so a producer behind one still decides the format.
+    auto c = composed(automatic, {nodes::Queue()});
+    c.edges.emplace_back(c.vertices.size(), c.vertices.size() - 1);
+    c.vertices.push_back(plan_node(v1));
+    c.linear = c.vertices;
+    resolve(c, true);
+    require(pool_format(c) == v1, "a seedless build takes a V1 producer behind a Queue");
+  }
+  {
     auto c = composed(v1, {});
     const auto original = c.vertices[5];
     resolve(c, true);

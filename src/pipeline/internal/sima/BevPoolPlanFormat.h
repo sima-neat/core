@@ -23,8 +23,9 @@ std::optional<SimaBEVPoolPlanFormat> ingress_bev_pool_plan_format(const Sample& 
 SimaBEVPoolPlanFormat prepared_bev_pool_plan_format(const SimaBEVPoolOptions& options,
                                                     const Sample* ingress);
 
-/// Resolves each SimaBEVPool fed by SimaBEVPoolPlan Nodes through endpoints (graphs::Combine)
-/// to their format; throws misconfig.kernel_request on a conflict. `edges` are vertex indices.
+/// Resolves each SimaBEVPool fed by SimaBEVPoolPlan Nodes through endpoints (graphs::Combine) and
+/// Queues to their format; throws misconfig.kernel_request on a conflict. `edges` are vertex
+/// indices.
 /// Without such a producer, a pool that reads the graph's only root Input through endpoints and
 /// Queues is prepared_bev_pool_plan_format against `build_input` (the inputs Graph::build(inputs)
 /// received for a connected graph), so a fan-out of that Input cannot defer the check to the

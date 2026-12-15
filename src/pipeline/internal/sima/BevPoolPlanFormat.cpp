@@ -67,7 +67,8 @@ SimaBEVPoolPlanFormat prepared_bev_pool_plan_format(const SimaBEVPoolOptions& op
 }
 
 namespace {
-// The formats of the SimaBEVPoolPlan Nodes that reach `pool` through Input/Output endpoints only.
+// The formats of the SimaBEVPoolPlan Nodes that reach `pool` through Input/Output endpoints and
+// Queues only, which forward the plan unchanged.
 std::vector<SimaBEVPoolPlanFormat>
 connected_plan_formats(const std::vector<std::shared_ptr<Node>>& vertices,
                        std::span<const std::pair<std::size_t, std::size_t>> edges,
@@ -85,7 +86,8 @@ connected_plan_formats(const std::vector<std::shared_ptr<Node>>& vertices,
       const Node* node = vertices[from].get();
       if (const auto* plan = dynamic_cast<const SimaBEVPoolPlan*>(node))
         formats.push_back(plan->options().format);
-      else if (dynamic_cast<const Input*>(node) || dynamic_cast<const Output*>(node))
+      else if (dynamic_cast<const Input*>(node) || dynamic_cast<const Output*>(node) ||
+               dynamic_cast<const Queue*>(node))
         pending.push_back(from);
     }
   }

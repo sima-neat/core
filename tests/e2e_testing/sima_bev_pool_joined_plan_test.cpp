@@ -53,12 +53,15 @@ neat::Sample camera_sample(const ref::BEVPoolCase& c, std::int64_t frame) {
 // camera ─┐
 //         ├─ Combine(ByFrame) ─ pool_in ─ SimaBEVPool ─ bev
 // calibration ─ SimaBEVPoolPlan ─ plan ─┘
-neat::Graph joined_graph(const Joined& j, const neat::SimaBEVPoolOptions& pool_options) {
+neat::Graph joined_graph(const Joined& j, const neat::SimaBEVPoolOptions& pool_options,
+                         bool queued = false) {
   neat::Graph camera("camera");
   camera.add(neat::nodes::Input("camera", bt::input_options()));
   neat::Graph plan("plan");
   plan.add(neat::nodes::Input("calibration", bt::input_options()));
   plan.add(neat::nodes::SimaBEVPoolPlan(j.plan.options));
+  if (queued)
+    plan.add(neat::nodes::Queue());
   plan.add(neat::nodes::Output("plan"));
   auto join = neat::graphs::Combine({"camera", "plan"}, "pool_in", neat::CombinePolicy::ByFrame);
   neat::Graph pool("pool");
@@ -93,9 +96,9 @@ void check(const neat::Sample& output, const ref::BEVPoolCase& c, const std::str
       ref::to_channels_last(ref::bev_pool(c), 1, k, nx, ny), what + " INT8 bev");
 }
 
-void inherits_v1_from_the_joined_plan() {
+void inherits_v1_from_the_joined_plan(bool queued = false) {
   const auto j = joined_case();
-  auto app = joined_graph(j, j.pool.options);
+  auto app = joined_graph(j, j.pool.options, queued);
   auto run = app.build(bt::run_options());
   try {
     for (std::int64_t frame = 0; frame < kFrames; ++frame) {
@@ -140,8 +143,11 @@ void refuses_an_explicit_conflicting_format() {
 int main(int argc, char**) {
   return bt::main_test(argc, [] {
     bt::Suite suite("SimaBEVPool joined plan",
-                    {"inherits_v1_from_the_joined_plan", "refuses_an_explicit_conflicting_format"});
-    suite.run("inherits_v1_from_the_joined_plan", inherits_v1_from_the_joined_plan);
+                    {"inherits_v1_from_the_joined_plan", "inherits_v1_through_a_queued_plan",
+                     "refuses_an_explicit_conflicting_format"});
+    suite.run("inherits_v1_from_the_joined_plan", [] { inherits_v1_from_the_joined_plan(); });
+    // A Queue after the producer forwards the plan unchanged, so the pool still inherits V1.
+    suite.run("inherits_v1_through_a_queued_plan", [] { inherits_v1_from_the_joined_plan(true); });
     suite.run("refuses_an_explicit_conflicting_format", refuses_an_explicit_conflicting_format);
     suite.finish();
   });
