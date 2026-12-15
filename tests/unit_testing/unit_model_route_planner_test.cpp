@@ -956,14 +956,9 @@ RUN_TEST(
                   "a named scale and a broadcast zero point must remain independent");
           named.q_zp.reset();
 
-          const auto reject = [](const DequantOptions& invalid, const char* expected) {
-            std::string message;
-            try {
-              (void)nodes::Dequant(invalid);
-            } catch (const std::invalid_argument& error) {
-              message = error.what();
-            }
-            require_contains(message, expected, "invalid Dequant override must be diagnosed");
+          const auto reject = [](const DequantOptions& invalid, const std::string& expected) {
+            require_neat_error([&] { (void)nodes::Dequant(invalid); },
+                               "misconfig.option_out_of_range", expected);
           };
           named.q_scale = 0.5;
           reject(named, "conflicting scalar and named q_scale");
@@ -988,6 +983,12 @@ RUN_TEST(
           (void)nodes::Dequant(named);
           named.q_scale_by_output[name] = 0.25;
           reject(named, "distinct published names");
+
+          DequantOptions standalone;
+          standalone.q_scale = 0.5;
+          standalone.q_zp = 0;
+          standalone.q_scale_by_output = {{name, 0.25}};
+          reject(standalone, "named quantization requires DequantOptions(Model)");
 
           // Isolate one admitted member for option compilation; this is not an executable graph.
           // The real single-output model and numerical results are covered by the ResNet test.

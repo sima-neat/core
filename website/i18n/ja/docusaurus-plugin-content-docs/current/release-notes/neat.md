@@ -15,7 +15,7 @@ SiMa.ai Neat Library のリリースノート。
 - `SimaBEVPool` は常に密な NHWC `[1,nX,nY,nZ*C]` テンソルを出力し、BEV モデルはこれをそのまま入力として受け取ります。`SimaBEVPoolOptions::output_storage` と `pyneat.SimaBEVPoolOptions.output_storage` は、それらが選択していた NCHW 出力とともに削除されました。NCHW が必要な場合は、bev を自分で転置してください。bev のチャネルは軸 3 で縮約してください（例: `SimaArgMaxOptions::axis = 3`）。`SimaBEVPoolOptions` のレイアウトは ABI 8（`libsima_neat.so.8`）で変更されます。対応するヘッダーで C++ アプリケーション、プラグイン、Python バインディングを再ビルドしてください。
 - Neat Library の C++ ABI は 8（`libsima_neat.so.8`）になりました。`OutputOptions` と `Model::RouteOptions` にフィールドが追加されました。対応するヘッダーとランタイムパッケージで C++ アプリケーション、プラグイン、Python バインディングを再ビルドしてください。
 
-- `DequantOptions` に、モデルに紐付けた逆量子化用の `q_scale_by_output` と `q_zp_by_output` が追加されました。複数の出力をまとめて処理するモデルでは、出力名ごとの既定値が公開されます。スカラーの `q_scale` または `q_zp` を上書きすると、そのパラメーターが全出力で変わります。出力名を指定して上書きした場合は、その出力だけが変わります。同じパラメーターのスカラー値と名前付きの値に矛盾する変更を加えると、エラーになります。単独の `Dequant` は、上流の量子化メタデータではなく、明示した `q_scale` と `q_zp` の組を使用します。ABI 8 (`libsima_neat.so.8`) で C++ のレイアウトが変わるため、対応するヘッダーとランタイムパッケージを使って C++ アプリケーション、プラグイン、Python バインディングをリビルドしてください。
+- `DequantOptions(model)` で、モデルのコンパイル済みスケールとゼロポイントを使用する、動作する `Dequant` ノードを構築できるようになりました。C++ では、`DequantOptions` に出力名をキーとする `q_scale_by_output` と `q_zp_by_output` が追加されました。互いに異なる名前の出力を複数持つモデルではこれらに既定値が設定され、出力が 1 つのモデルでは `q_scale` と `q_zp` に既定値が設定されます。PyNeat では、`DequantOptions.q_scale` と `DequantOptions.q_zp` に、数値、出力名をキーとする辞書、またはモデルの値に戻すための `None` を指定できます。数値を指定するとそのパラメーターが全出力で変わり、名前付きの値を指定するとその出力だけが変わります。無効な値、不明な出力名、または同じパラメーターのスカラー値と名前付きの値に矛盾する変更を加えた場合は、コード `misconfig.option_out_of_range` の `NeatError` が発生します。単独の `Dequant` は、上流の量子化メタデータではなく、明示した `q_scale` と `q_zp` の組を使用します。ABI 8 (`libsima_neat.so.8`) で C++ のレイアウトが変わるため、対応するヘッダーとランタイムパッケージを使って C++ アプリケーション、プラグイン、Python バインディングをリビルドしてください。
 
 ### グラフの出力名 {#v070-graph-outputs}
 

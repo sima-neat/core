@@ -233,8 +233,9 @@ def test_dequant_options_from_model():
 
   opt.q_scale = {"not-an-output": 1.0}
   saved_mapping = opt.q_scale
-  with pytest.raises(ValueError, match="unknown output 'not-an-output'"):
+  with pytest.raises(pyneat.NeatError, match="unknown output 'not-an-output'") as error:
     pyneat.nodes.dequant(opt)
+  assert error.value.error_code == pyneat.ERROR_OPTION_OUT_OF_RANGE
   del opt
   saved_mapping["not-an-output"] = 2.0
   assert saved_mapping["not-an-output"] == 2.0
@@ -242,14 +243,23 @@ def test_dequant_options_from_model():
   opt = pyneat.DequantOptions(model)
   for invalid in (0.0, float("nan"), float("inf"), 1e-100):
     opt.q_scale = invalid
-    with pytest.raises(ValueError, match="finite positive multiplier"):
+    with pytest.raises(pyneat.NeatError, match="finite positive multiplier") as error:
       pyneat.nodes.dequant(opt)
+    assert error.value.error_code == pyneat.ERROR_OPTION_OUT_OF_RANGE
   opt.q_scale = None
   opt.q_zp = -129
-  with pytest.raises(ValueError, match="INT8 zero point"):
+  with pytest.raises(pyneat.NeatError, match="INT8 zero point") as error:
     pyneat.nodes.dequant(opt)
+  assert error.value.error_code == pyneat.ERROR_OPTION_OUT_OF_RANGE
   opt.q_zp = None
   assert isinstance(pyneat.nodes.dequant(opt), pyneat.Node)
+
+  standalone = pyneat.DequantOptions()
+  standalone.q_scale = {"output": 0.5}
+  standalone.q_zp = 0
+  with pytest.raises(pyneat.NeatError, match=r"requires DequantOptions\(Model\)") as error:
+    pyneat.nodes.dequant(standalone)
+  assert error.value.error_code == pyneat.ERROR_OPTION_OUT_OF_RANGE
 
 
 def test_cvu_atom_from_model_constructors_registered():

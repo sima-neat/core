@@ -1,5 +1,6 @@
 #include "nodes/sima/Dequant.h"
 
+#include "contracts/ConfigurationError.h"
 #include "gst/GstHelpers.h"
 #include "pipeline/internal/contract/ContractFacts.h"
 #include "model/internal/ModelInternal.h"
@@ -51,7 +52,7 @@ Dequant::Dequant(DequantOptions opt) : opt_(std::move(opt)) {
   }
   if (!opt_.processcvu_compiled_contract &&
       (!opt_.q_scale_by_output.empty() || !opt_.q_zp_by_output.empty())) {
-    throw std::invalid_argument("Dequant: named quantization requires DequantOptions(Model).");
+    contracts::throw_invalid_option("Dequant: named quantization requires DequantOptions(Model).");
   }
   if (!opt_.compiled_contract && !opt_.processcvu_compiled_contract &&
       (!opt_.q_scale.has_value() || !opt_.q_zp.has_value())) {

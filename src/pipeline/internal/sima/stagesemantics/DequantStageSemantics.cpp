@@ -1,5 +1,6 @@
 #include "pipeline/internal/sima/stagesemantics/DequantStageSemantics.h"
 
+#include "contracts/ConfigurationError.h"
 #include "nodes/sima/Dequant.h"
 #include "pipeline/internal/contract/ContractFacts.h"
 #include "pipeline/internal/contract/CompiledNodeContractQuery.h"
@@ -80,9 +81,9 @@ resolve_model_dequant_parameter(std::string_view parameter, const std::vector<St
       const auto constraint = std::is_same_v<Value, double>
                                   ? "a finite positive multiplier usable in FP32"
                                   : "an INT8 zero point in [-128, 127]";
-      throw std::invalid_argument("Dequant: " + std::string(parameter) + " value " +
-                                  std::to_string(value) + " is invalid; supply " + constraint +
-                                  ".");
+      contracts::throw_invalid_option("Dequant: " + std::string(parameter) + " value " +
+                                      std::to_string(value) + " is invalid; supply " + constraint +
+                                      ".");
     }
   };
   auto effective = defaults;
@@ -101,8 +102,8 @@ resolve_model_dequant_parameter(std::string_view parameter, const std::vector<St
         valid += entry.first;
         valid += "'";
       }
-      throw std::invalid_argument("Dequant: unknown output '" + name + "' for " +
-                                  std::string(parameter) + "; use one of " + valid + ".");
+      contracts::throw_invalid_option("Dequant: unknown output '" + name + "' for " +
+                                      std::string(parameter) + "; use one of " + valid + ".");
     }
     const auto index = member->second;
     if (value == defaults[index]) {
@@ -110,9 +111,9 @@ resolve_model_dequant_parameter(std::string_view parameter, const std::vector<St
     }
     validate(value);
     if (broadcast && value != *scalar) {
-      throw std::invalid_argument("Dequant: conflicting scalar and named " +
-                                  std::string(parameter) + " for output '" + name +
-                                  "'; clear either override.");
+      contracts::throw_invalid_option("Dequant: conflicting scalar and named " +
+                                      std::string(parameter) + " for output '" + name +
+                                      "'; clear either override.");
     }
     effective[index] = static_cast<Stored>(value);
   }
@@ -349,7 +350,7 @@ void apply_model_dequant_options(CompiledProcessCvuContract& contract,
   const auto defaults = model_dequant_parameters(contract);
   if (defaults.members.empty() &&
       (!options.q_scale_by_output.empty() || !options.q_zp_by_output.empty())) {
-    throw std::invalid_argument(
+    contracts::throw_invalid_option(
         "Dequant: model outputs do not have distinct published names; use a scalar override.");
   }
   auto scales = resolve_model_dequant_parameter("q_scale", defaults.scales, defaults.members,
