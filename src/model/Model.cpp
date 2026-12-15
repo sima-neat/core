@@ -2144,11 +2144,32 @@ TensorSpec tensor_spec_from_public_egress(const internal::EgressTensorContract& 
   return spec;
 }
 
-std::vector<std::string> aggregate_egress_name_for_model_route(const std::string& model_id,
+std::vector<std::string> aggregate_egress_name_for_model_route(const internal::ModelPack& pack,
+                                                               std::string_view archive_path,
+                                                               std::string_view model_suffix,
                                                                const Model::RouteOptions& opt) {
-  std::string name = !opt.buffer_name.empty() ? opt.buffer_name : model_id;
+  if (!opt.buffer_name.empty()) {
+    return make_unique_endpoint_names({opt.buffer_name}, "output");
+  }
+  const auto& contract = pack.mpk_contract();
+  std::string name = contract ? contract->model_name : std::string{};
+  if (name.empty()) {
+    const auto slash = archive_path.find_last_of("/\\");
+    auto base = slash == std::string_view::npos ? archive_path : archive_path.substr(slash + 1);
+    for (const std::string_view suffix : {".tar.gz", ".tgz", ".mpk", ".tar"}) {
+      if (base.ends_with(suffix)) {
+        base.remove_suffix(suffix.size());
+        break;
+      }
+    }
+    name = base;
+  }
   if (name.empty()) {
     name = "output";
+  }
+  if (!model_suffix.empty()) {
+    name += "::";
+    name += model_suffix;
   }
   return make_unique_endpoint_names({std::move(name)}, "output");
 }
@@ -8830,7 +8851,8 @@ Graph ModelAccess::build_graph_fragment(const Model& model, Model::RouteOptions 
   fragment_hints.egress_endpoint_names =
       model_route_exposes_individual_outputs(route_plan, opt)
           ? egress_names_from_contracts(route_plan)
-          : aggregate_egress_name_for_model_route(ModelAccess::model_id(model), opt);
+          : aggregate_egress_name_for_model_route(model.impl_->pack, model.impl_->source_path,
+                                                  model.impl_->options.name_suffix, opt);
   if (bundled_fan_in) {
     for (auto& ingress : fragment_hints.ingress_inputs) {
       ingress.caps_override = "application/vnd.simaai.tensor, representation=(string)tensor-set, "

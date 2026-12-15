@@ -757,19 +757,27 @@ run = loaded.build()
 </CodeTab>
 </CodeTabs>
 
-Saved graph files are definitions, not model snapshots. To load a graph that contains a model
-route, keep the original model archive available at the recorded `source_path`. You do not need
-the old extraction directory: the saved `model_id` is informational, not a path used for loading.
+Saved graph files are definitions, not model snapshots. Keep the original model archive available
+at the recorded `source_path`. Relative paths are resolved from the loading process's working
+directory, not the saved graph's directory. The previous extraction directory is not needed, and
+any saved model identifier is informational.
 
-The loader rebuilds the model stages from the archive and checks them against the saved graph.
-Older files use the existing defaults for settings they did not record. If the original graph
-used settings that are missing from the file, rebuild it from the original application code and
-save it again. If loading reports a mismatch, restore the original archive or recreate the graph
-and save a new definition. A successful load does not certify that a replacement archive is
-identical to the original.
+The loader rebuilds model fragments from their archives and checks them against the saved graph.
+If loading or restoring a fragment reports a structured model error, the loader preserves that
+error and any recovery advice and identifies the saved graph and fragment. Malformed saved fields or inconsistent connections are
+still errors in the graph definition. If a changed archive or a different Core release cannot
+rebuild the same fragment, recreate the graph in code and save a new definition. A successful
+load does not prove that a replacement archive is identical to the original.
 
-Saving fails if a model or graph execution setting cannot be represented. Use a supported setting
-or keep the graph in code instead of relying on the JSON file.
+For a graph with a `Model` fragment, saving records the containing graph's nondefault
+`kernel_runner_a65_workers` setting, not a fragment's setting. The valid range is `1`–`64`;
+files that omit it use `2`. This setting is not saved for a graph without a model fragment.
+A graph file does not preserve every execution setting: use supported values, or keep the
+configuration in your application code when it cannot be saved.
+
+Only model fragments are regenerated from an archive. Some standalone nodes, such as `Preproc`
+or `SimaBoxDecode`, require typed configuration that saving the graph may not preserve. In that
+case, recreating the standalone nodes in code may be necessary before the graph can build.
 
 ## Best practices
 
@@ -794,6 +802,23 @@ nodes::Output("out");     // acceptable for small tests, but unclear in applicat
 ```
 
 Three unnamed `Output()` nodes connected directly get the names `output`, `output_2`, and `output_3`. A `Graph("classes")` fragment containing only three unnamed outputs added with `add()` gives them the names `classes_0`, `classes_1`, and `classes_2`. With `connect()`, outputs can keep their default names inside a named fragment. Explicit names and user-named fragments take priority.
+
+A named fragment containing only `Input` nodes can provide fallback names for its open,
+unnamed inputs. Explicit input names still take priority. Saving records the resolved input
+names so the same names are available after loading.
+
+`Graph::inputs()` and `Graph::outputs()` can list open model ports for composition. If the
+route already adds an `Input` or `Output` node on one side, discovery does not also list a
+model port hint for that side. The opposite side can still have open ports. After building,
+use `Run::input_names()` and `Run::output_names()` for the actual runtime endpoints.
+
+For an open aggregate model output, `Model::RouteOptions::buffer_name` takes precedence.
+Otherwise the name comes from the model manifest's top-level `name` (`mpk.json` or
+`*_mpk.json`). If it is missing or empty, the default is the archive's basename without
+its archive suffix. The derived name keeps `Model::Options::name_suffix`, and normal endpoint
+name cleanup still applies. Set distinct model suffixes when instances need distinct default
+names. This does not rename an `Output` node, individually exposed model outputs, or a pulled
+tensor's `tensor.route.name`.
 
 ### Rules of thumb
 

@@ -570,11 +570,65 @@ RUN_TEST(
         mutated = saved;
         mutated["model_fragments"][0]["continues_model_stage"] = true;
         reject(mutated, "continues_model_stage");
+        const auto require_model_failure = [&](const Json& definition, const Model::Options& opt,
+                                               const char* code, const char* reason) {
+          const auto source = definition["model_fragments"][0]["source_path"].get<std::string>();
+          GraphReport upstream;
+          try {
+            (void)Model(source, opt);
+          } catch (const NeatError& error) {
+            upstream = error.report();
+          }
+          require(upstream.error_code == code, "direct Model construction must fail as expected");
+          require_contains(upstream.repro_note, reason, "direct Model diagnostic");
+
+          const auto error_path = tmp_json_path("graph_io_error.json?password=fixture-marker");
+          write_text(error_path, definition.dump());
+          try {
+            (void)Graph::load(error_path);
+          } catch (const NeatError& error) {
+            const auto& report = error.report();
+            const auto& note = report.repro_note;
+            const std::string prefix = "[" + std::string(code) + "] ";
+            require(report.error_code == code, "Graph::load changed the Model error code");
+            require_contains(note, "model_fragments entry (index=0)", "missing fragment context");
+            require_contains(note, tmp_json_path("graph_io_error.json?password=<redacted>"),
+                             "missing redacted graph file context");
+            require(note.find("fixture-marker") == std::string::npos,
+                    "Graph::load exposed an unredacted graph path");
+            require_contains(note, "source_path='" + source + "'", "missing model path context");
+            require(note.starts_with("Graph::load:") && note.ends_with(": " + upstream.repro_note),
+                    "load context must precede the complete Model diagnostic and hint");
+            require(note.substr(0, note.size() - upstream.repro_note.size()).find("\nHint: ") ==
+                        std::string::npos,
+                    "Graph::load added a restoration hint to the Model diagnostic");
+            require(note.find(prefix) == std::string::npos && error.what() == prefix + note,
+                    "only what() should carry the code prefix, exactly once");
+            upstream.repro_note = note;
+            require(Json::parse(report.to_json()) == Json::parse(upstream.to_json()),
+                    "Graph::load changed the rest of the Model report");
+            return;
+          }
+          require(false, "Graph::load must propagate the Model failure");
+        };
         mutated = saved;
-        mutated["model_fragments"][0]["source_path"] = fixture.tar_path + ".missing";
-        reject(mutated, "source_path");
+        mutated["model_fragments"][0]["source_path"] = fixture.tar_path + ".missing.tar.gz";
+        require_model_failure(mutated, base, error_codes::kModelNotFound,
+                              "\nHint: Correct the model path");
         mutated["model_fragments"][0].erase("source_path");
-        reject(mutated, "source_path");
+        write_text(path, mutated.dump());
+        require_neat_error([&] { (void)Graph::load(path); }, error_codes::kIoParse,
+                           "model_fragments entry (index=0)", "missing source_path");
+        mutated["model_fragments"][0]["source_path"] = true;
+        write_text(path, mutated.dump());
+        require_neat_error([&] { (void)Graph::load(path); }, error_codes::kIoParse,
+                           "model_fragments entry (index=0)", "source_path requires a string");
+        mutated = saved;
+        auto incompatible = base;
+        incompatible.decode_type = BoxDecodeType::YoloV8;
+        mutated["model_fragments"][0]["model_options"]["decode_type"] =
+            static_cast<int>(incompatible.decode_type);
+        require_model_failure(mutated, incompatible, error_codes::kPipelineShape, "BoxDecode");
         mutated = saved;
         mutated["model_fragments"][0]["start"] = 0.5;
         reject(mutated, "start");
@@ -666,15 +720,71 @@ RUN_TEST(
                   "saved model_id must remain opaque");
         }
 
+        const char* worker_field = "kernel_runner_a65_workers";
+        GraphOptions worker_options;
+        worker_options.kernel_runner_a65_workers = 64;
+        Graph child(worker_options);
+        child.add(model.graph());
+        for (const int workers : {1, 4, 64}) {
+          worker_options.kernel_runner_a65_workers = workers;
+          Graph owner(worker_options);
+          owner.add(child);
+          owner.save(path);
+          const Json expected_execution = {{worker_field, workers}};
+          require(Json::parse(read_text(path)).at("model_execution") == expected_execution,
+                  "worker-only model_execution must come from the owner, not the child");
+          Graph::load(path).save(path);
+          require(Json::parse(read_text(path)).at("model_execution") == expected_execution,
+                  "loading and re-saving lost the model owner's worker count");
+        }
+
+        mutated = saved;
+        mutated["model_execution"][worker_field] = 4;
+        write_text(path, mutated.dump());
+        Graph::load(path).save(path);
+        require(Json::parse(read_text(path)).at("model_execution") == mutated["model_execution"],
+                "a worker count must coexist with other owner execution options");
+
+        Graph default_owner;
+        default_owner.add(child);
+        default_owner.save(path);
+        const auto default_workers = Json::parse(read_text(path));
+        require(!default_workers.contains("model_execution"),
+                "a default owner must not persist the child's worker count");
+        Graph::load(path).save(path);
+        require(!Json::parse(read_text(path)).contains("model_execution"),
+                "an absent worker count must reload as the default");
+
+        for (const auto& invalid :
+             {Json(0), Json(65), Json(1.5), Json(4.0), Json("4"), Json(true), Json(nullptr),
+              Json(std::numeric_limits<std::uint64_t>::max())}) {
+          mutated = default_workers;
+          mutated["model_execution"][worker_field] = invalid;
+          reject(mutated, worker_field);
+        }
+
+        Graph plain(worker_options);
+        plain.add(nodes::Input("in"));
+        plain.add(nodes::Output("out"));
+        plain.save(path);
+        auto plain_json = Json::parse(read_text(path));
+        require(!plain_json.contains("model_execution"), "plain graph save policy changed");
+        plain_json["model_execution"][worker_field] = 0;
+        write_text(path, plain_json.dump());
+        Graph::load(path).save(path);
+        require(!Json::parse(read_text(path)).contains("model_execution"),
+                "plain graph load policy changed");
+
         const std::string has_original = "keep existing file";
-        write_text(path, has_original);
-        GraphOptions unsupported;
-        unsupported.kernel_runner_a65_workers = 1;
-        Graph custom_workers(unsupported);
-        custom_workers.add(model.graph());
-        require_neat_error([&] { custom_workers.save(path); }, error_codes::kPipelineShape,
-                           "kernel_runner_a65_workers", "rebuild");
-        require(read_text(path) == has_original, "failed save truncated the existing definition");
+        for (const int invalid : {0, 65}) {
+          write_text(path, has_original);
+          worker_options.kernel_runner_a65_workers = invalid;
+          Graph invalid_owner(worker_options);
+          invalid_owner.add(child);
+          require_neat_error([&] { invalid_owner.save(path); }, error_codes::kPipelineShape,
+                             worker_field, "rebuild");
+          require(read_text(path) == has_original, "failed save truncated the existing definition");
+        }
       }
       for (const std::string key : {"rescale_factor", "quantization_step"}) {
         for (const auto& invalid : {nlohmann::json(1e300), nlohmann::json("not-a-number")}) {

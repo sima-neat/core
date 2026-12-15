@@ -19,6 +19,13 @@ Release notes for the SiMa.ai Neat Library.
 
 - Pull from every name in `Run::output_names()` to keep fan-out branches draining. Connecting an unnamed output before its input can now make `output` refer to a different branch. Use a distinct `Output("name")` on each branch for stable routing. Duplicate explicit names now fail at build even when a branch was connected downstream first.
 - Saving a connected graph records generated output names as explicit names. After loading, `Graph::outputs()` lists these names in node order. Choose unique names before saving fragments that you plan to combine.
+- An open aggregate model output now defaults to the top-level `name` in the MPK manifest, or the archive basename if that field is missing or empty. `Model::Options::name_suffix` still distinguishes instances that use the default, and `Model::RouteOptions::buffer_name` still overrides it. Individually exposed outputs and `tensor.route.name` are unchanged.
+- `Graph::inputs()` and `Graph::outputs()` no longer list a model port hint on a side the route already covers with an input or output node. Saving retains resolved input names supplied by wrappers. Older saved connections to a single aggregate model output without an explicit name override can still load.
+
+### Saved graphs with models {#v070-saved-model-graphs}
+
+- `Graph::load()` needs the original model archive at the recorded `source_path` to regenerate model fragments. A structured model error keeps its original diagnostic and any recovery advice and identifies the failed graph fragment. Malformed saved definitions are still rejected. If a changed archive or Core release cannot rebuild the same fragment, recreate and save the graph again. Standalone nodes that need typed configuration may still need to be recreated in code.
+- Graphs with a `Model` fragment now save the owning graph's nondefault `kernel_runner_a65_workers` value; when absent, it defaults to `2`. Graphs without a model fragment do not save this setting.
 
 ### Output placement {#v070-output-placement}
 

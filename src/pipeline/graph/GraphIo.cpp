@@ -22,6 +22,7 @@
 #include "pipeline/internal/Diagnostics.h"
 #include "pipeline/internal/ErrorUtil.h"
 #include "pipeline/internal/GstDiagnosticsUtil.h"
+#include "pipeline/internal/GstErrorNormalizer.h"
 #include "pipeline/internal/SimaaiGuard.h"
 #include "pipeline/internal/SyncBuild.h"
 #include "pipeline/internal/TensorUtil.h"
@@ -111,6 +112,22 @@ namespace {
   const std::string message =
       pipeline_internal::error_util::decorate_error(rep.error_code, rep.repro_note);
   throw NeatError(message, std::move(rep));
+}
+
+[[noreturn]] void rethrow_model_load_error(const NeatError& error, const std::string& path,
+                                           std::size_t index, const std::string& source_path) {
+  GraphReport report = error.report();
+  if (report.error_code.empty())
+    report.error_code = error_codes::kIoParse;
+  if (report.repro_note.empty())
+    report.repro_note = "could not restore the model fragment";
+  const std::string context = pipeline_internal::redact_gst_credentials(
+      "Graph::load: model_fragments entry (index=" + std::to_string(index) + ") (path='" + path +
+      "', source_path='" + source_path + "'): ");
+  report.repro_note.insert(0, context);
+  const std::string message =
+      pipeline_internal::error_util::decorate_error(report.error_code, report.repro_note);
+  throw NeatError(message, std::move(report));
 }
 
 struct JsonValue {
@@ -1287,8 +1304,18 @@ PreparedRunnerOptions parse_prepared_runner_options_json(const JsonValue::JsonOb
   return opt;
 }
 
+constexpr const char* kA65WorkersField = "kernel_runner_a65_workers";
+
+int checked_a65_workers(int workers) {
+  if (workers < 1 || workers > 64)
+    throw std::invalid_argument(std::string(kA65WorkersField) + " must be between 1 and 64, got " +
+                                std::to_string(workers));
+  return workers;
+}
+
 void write_execution_json(std::ostream& oss, const AdvancedExecutionOptions& opt,
-                          const std::string& coarse_target = "AUTO") {
+                          const std::string& coarse_target = "AUTO",
+                          std::optional<int> a65_workers = std::nullopt) {
   const char* separator = "";
   const auto key = [&](const char* name) {
     oss << separator << '"' << name << "\":";
@@ -1331,6 +1358,10 @@ void write_execution_json(std::ostream& oss, const AdvancedExecutionOptions& opt
     key("internal_queue_depth");
     oss << *opt.internal_queue_depth;
   }
+  if (a65_workers) {
+    key(kA65WorkersField);
+    oss << *a65_workers;
+  }
   oss << '}';
 }
 
@@ -1360,6 +1391,8 @@ AdvancedExecutionOptions parse_execution_json(const JsonValue::JsonObject& obj) 
 std::string graph_execution_json(const GraphOptions& opt) {
   AdvancedExecutionOptions execution = opt.advanced_execution;
   const GraphOptions defaults;
+  const int workers = checked_a65_workers(opt.kernel_runner_a65_workers);
+  const bool has_worker_override = workers != defaults.kernel_runner_a65_workers;
   if (opt.processcvu.pre_run_target != defaults.processcvu.pre_run_target)
     execution.preprocess_target = opt.processcvu.pre_run_target;
   if (opt.processcvu.post_run_target != defaults.processcvu.post_run_target)
@@ -1377,12 +1410,13 @@ std::string graph_execution_json(const GraphOptions& opt) {
     execution.prepared_runner = opt.prepared_runner;
   if (opt.async_queue_depth != defaults.async_queue_depth)
     execution.internal_queue_depth = opt.async_queue_depth;
-  if (!has_execution_options(execution) &&
+  if (!has_worker_override && !has_execution_options(execution) &&
       opt.processcvu_requested_run_target == defaults.processcvu_requested_run_target)
     return {};
   std::ostringstream oss;
   oss.imbue(std::locale::classic());
-  write_execution_json(oss, execution, opt.processcvu_requested_run_target);
+  write_execution_json(oss, execution, opt.processcvu_requested_run_target,
+                       has_worker_override ? std::optional{workers} : std::nullopt);
   (void)parse_execution_json(*JsonParser(oss.str()).parse().obj);
   return oss.str();
 }
@@ -2171,8 +2205,6 @@ void Graph::save(const std::string& path) const {
     oss << "  \"element_name_suffix\":\"" << json_escape(opt_.element_name_suffix) << "\",\n";
     if (model_bearing) {
       try {
-        if (opt_.kernel_runner_a65_workers != GraphOptions{}.kernel_runner_a65_workers)
-          throw std::invalid_argument("kernel_runner_a65_workers is not stored");
         const auto execution = graph_execution_json(opt_);
         if (!execution.empty())
           oss << "  \"model_execution\":" << execution << ",\n";
@@ -2180,6 +2212,40 @@ void Graph::save(const std::string& path) const {
         throw_io_error(error_codes::kPipelineShape, "Graph::save", path, e.what(),
                        "Use representable Graph execution settings or rebuild the Graph in code.");
       }
+    }
+    // Keep wrapper order and precedence instead of promoting fallback names to explicit aliases.
+    std::vector<const NamedFragment*> input_wrappers;
+    bool has_input_fallback = false;
+    for (const auto& named : composition_->named_fragments) {
+      if (named.name.empty() || !composition_->is_input_only_range(named.start, named.end))
+        continue;
+      input_wrappers.push_back(&named);
+      if (!has_input_fallback) {
+        for (auto vertex = named.start; vertex < named.end; ++vertex) {
+          const auto* input = static_cast<const Input*>(composition_->vertices[vertex].get());
+          if (input->endpoint_name().empty() &&
+              std::none_of(composition_->edges.begin(), composition_->edges.end(),
+                           [vertex](const auto& edge) {
+                             return edge.kind == CompositionEdgeKind::PublicEndpoint &&
+                                    edge.to == vertex;
+                           })) {
+            has_input_fallback = true;
+            break;
+          }
+        }
+      }
+    }
+    if (has_input_fallback) {
+      oss << "  \"input_wrappers\":[";
+      for (std::size_t i = 0; i < input_wrappers.size(); ++i) {
+        const auto& named = *input_wrappers[i];
+        if (i)
+          oss << ",";
+        oss << "{\"start\":" << named.start << ",\"end\":" << named.end << ",\"name\":\""
+            << json_escape(named.name)
+            << "\",\"user_named\":" << (named.user_named ? "true" : "false") << "}";
+      }
+      oss << "],\n";
     }
     oss << "  \"nodes\": [\n";
 
@@ -2404,6 +2470,11 @@ Graph Graph::load(const std::string& path) {
                    kModelLoadHint);
   };
   const auto it_edges = root.obj->find("edges");
+  const bool has_input_wrappers = object_field(*root.obj, "input_wrappers") != nullptr;
+  if (has_input_wrappers && it_edges == root.obj->end()) {
+    throw_io_error(error_codes::kIoParse, "Graph::load", path,
+                   "'input_wrappers' requires connected Graph schema v2");
+  }
   if (it_edges != root.obj->end()) {
     if (it_edges->second.type != JsonValue::Type::Array || !it_edges->second.arr) {
       throw_io_error(error_codes::kIoParse, "Graph::load", path,
@@ -2417,6 +2488,36 @@ Graph Graph::load(const std::string& path) {
       if (!nodes[i].obj)
         throw_io_error(error_codes::kIoParse, "Graph::load", path,
                        "node entry must be object (node_index=" + std::to_string(i) + ")");
+
+    const auto input_wrapper_error = [&](std::size_t index, const std::string& reason) {
+      throw_io_error(error_codes::kIoParse, "Graph::load", path,
+                     "input_wrappers entry (index=" + std::to_string(index) + "): " + reason);
+    };
+    std::vector<NamedFragment> input_wrappers;
+    if (has_input_wrappers) {
+      try {
+        if (scalar_field(*root.obj, "version", 0) != 2)
+          throw std::invalid_argument("'input_wrappers' requires connected Graph schema v2");
+        const auto& saved = *optional_array(*root.obj, "input_wrappers");
+        input_wrappers.reserve(saved.size());
+        for (const auto& entry : saved) {
+          const auto& obj = checked_object(entry, "input_wrappers entry");
+          const auto start = scalar_field(obj, "start", nodes.size());
+          const auto end = scalar_field(obj, "end", std::size_t{0});
+          auto name = scalar_field(obj, "name", std::string{});
+          const auto user_named = optional_field<bool>(obj, "user_named");
+          if (start >= end || end > nodes.size())
+            throw std::invalid_argument("invalid input wrapper range (start/end)");
+          if (std::ranges::all_of(name, [](unsigned char c) { return std::isspace(c) != 0; }))
+            throw std::invalid_argument("name requires a nonblank string");
+          if (!user_named.has_value())
+            throw std::invalid_argument("user_named requires a boolean");
+          input_wrappers.push_back({start, end, std::move(name), *user_named});
+        }
+      } catch (const std::invalid_argument& e) {
+        input_wrapper_error(input_wrappers.size(), e.what());
+      }
+    }
 
     std::vector<SavedModelFragment> fragments;
     std::vector<std::size_t> owner(nodes.size(), CompositionGraph::kInvalid);
@@ -2452,6 +2553,8 @@ Graph Graph::load(const std::string& path) {
           graph_options.processcvu_requested_run_target =
               scalar_field(*execution, "processcvu_requested_run_target",
                            graph_options.processcvu_requested_run_target);
+          graph_options.kernel_runner_a65_workers = checked_a65_workers(
+              scalar_field(*execution, kA65WorkersField, graph_options.kernel_runner_a65_workers));
         }
         graph_options.element_name_prefix =
             scalar_field(*root.obj, "element_name_prefix", std::string{});
@@ -2606,8 +2709,7 @@ Graph Graph::load(const std::string& path) {
             models[index] =
                 std::make_shared<Model>(provenance.model_source_path, fragment.model_options);
         } catch (const NeatError& e) {
-          model_error(index, "failed to rehydrate model fragment from source_path '" +
-                                 provenance.model_source_path + "': " + e.report().repro_note);
+          rethrow_model_load_error(e, path, index, provenance.model_source_path);
         } catch (const std::exception& e) {
           model_error(index, "failed to rehydrate model fragment from source_path '" +
                                  provenance.model_source_path + "': " + e.what());
@@ -2631,8 +2733,7 @@ Graph Graph::load(const std::string& path) {
             return internal::ModelAccess::build_stage_graph_fragment(*models[index],
                                                                      *fragment.stage);
           } catch (const NeatError& e) {
-            model_error(index, "failed to rehydrate model fragment from source_path '" +
-                                   provenance.model_source_path + "': " + e.report().repro_note);
+            rethrow_model_load_error(e, path, index, provenance.model_source_path);
           } catch (const std::exception& e) {
             model_error(index, "failed to rehydrate model fragment from source_path '" +
                                    provenance.model_source_path + "': " + e.what());
@@ -2763,7 +2864,15 @@ Graph Graph::load(const std::string& path) {
       }
     }
 
-    if (!graph.endpoint_name_.empty() && !graph.composition_->vertices.empty()) {
+    if (has_input_wrappers) {
+      for (std::size_t i = 0; i < input_wrappers.size(); ++i) {
+        const auto& wrapper = input_wrappers[i];
+        if (!graph.composition_->is_input_only_range(wrapper.start, wrapper.end)) {
+          input_wrapper_error(i, "range must contain only Input vertices");
+        }
+      }
+      graph.composition_->named_fragments = std::move(input_wrappers);
+    } else if (!graph.endpoint_name_.empty() && !graph.composition_->vertices.empty()) {
       graph.composition_->named_fragments.push_back(NamedFragment{
           .start = 0,
           .end = graph.composition_->vertices.size(),

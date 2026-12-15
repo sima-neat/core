@@ -7,6 +7,7 @@ Model because it keeps its runner. The ModelRunner is closed before the Graph bu
 route can reuse a runner that another route built.
 
 Named YOLOv8 graphs also check that discovery matches the endpoints used for a live frame.
+The ResNet save/load fixture checks aggregate naming and replays an older connected name.
 
 Needs SIMA_RESNET50_TAR, SIMA_YOLO_TAR, pcie_host/tutorials/assets/labrador.jpg and
 tests/images/people.jpg.
@@ -15,12 +16,14 @@ from pathlib import Path
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 
 import cv2
 import numpy as np
+import pytest
 
 import model_fixture_helpers as model_fixtures
 import pyneat
@@ -41,6 +44,7 @@ LABRADOR = "pcie_host/tutorials/assets/labrador.jpg"
 PEOPLE = "tests/images/people.jpg"
 # Same image and class as tutorial 026 and test_real_model_fixtures.py.
 LABRADOR_CLASS = 208
+RESNET50_MPK_NAME = "resnet_50_w8a8"
 
 
 def _image(rel_path):
@@ -259,17 +263,76 @@ def _classifier_logits(graph, image, *, seeded=False):
   return logits
 
 
+def _classifier_egress(document):
+  edge, = [edge for edge in document["edges"]
+           if edge["kind"] == "public_endpoint" and edge.get("to_endpoint") == "classes"]
+  return edge
+
+
+def _save_legacy_classifier(route, path):
+  ingress = pyneat.Graph()
+  ingress.add(pyneat.nodes.input("image"))
+  egress = pyneat.Graph()
+  egress.add(pyneat.nodes.output("classes"))
+  graph = pyneat.Graph("classifier")
+  graph.connect(ingress, route)
+  graph.connect(route, egress)
+  graph.save(str(path))
+
+  document = json.loads(path.read_text())
+  fragment, = document["model_fragments"]
+  assert not fragment["route_options"].pop("buffer_name", "")
+  edge = _classifier_egress(document)
+  assert edge["from_endpoint"] == RESNET50_MPK_NAME
+  # Older Graphs saved the sanitized extraction path as the aggregate edge label.
+  edge["from_endpoint"] = "tmp_ng-old_resnet_etc"
+  path.write_text(json.dumps(document))
+
+
+def _assert_missing_classifier_archive(saved):
+  archive = saved.parent / "missing-resnet.tar.gz"
+  path = saved.parent / "classifier-missing.json"
+  document = json.loads(saved.read_text())
+  document["model_fragments"][0]["source_path"] = str(archive)
+  path.write_text(json.dumps(document))
+
+  with pytest.raises(pyneat.NeatError) as direct:
+    pyneat.Model(str(archive))
+  with pytest.raises(pyneat.NeatError) as loaded:
+    pyneat.Graph.load(str(path))
+  error = loaded.value
+  assert error.error_code == direct.value.error_code == "io.model_not_found"
+  upstream = json.loads(direct.value.report_json)
+  restored = json.loads(error.report_json)
+  assert restored.pop("repro_note") == error.repro_note
+  detail, hint = error.repro_note.split("\nHint: ")
+  assert hint and hint == upstream.pop("repro_note").split("\nHint: ", 1)[1]
+  assert restored == upstream
+  for context in ("Graph::load", "model_fragments", "index=0", str(path), str(archive)):
+    assert context in detail
+  prefix = f"[{error.error_code}]"
+  assert prefix not in error.repro_note
+  assert str(error) == f"{prefix} {error.repro_note}"
+
+
 def _classifier_roundtrip_process(phase, directory):
   image = cv2.resize(_image(LABRADOR), (224, 224))
   saved = directory / "classifier.json"
   again = directory / "classifier-resaved.json"
   control = directory / "identity.json"
+  open_route = directory / "open-route.json"
+  legacy = directory / "legacy-classifier.json"
+  options = pyneat.ModelOptions()
+  options.preprocess.kind = pyneat.InputKind.Image
+  options.preprocess.preset = pyneat.NormalizePreset.ImageNet
+  archive = model_fixtures.strict_model_tar_path("SIMA_RESNET50_TAR")
   if phase == "save":
-    options = pyneat.ModelOptions()
-    options.preprocess.kind = pyneat.InputKind.Image
-    options.preprocess.preset = pyneat.NormalizePreset.ImageNet
-    archive = model_fixtures.strict_model_tar_path("SIMA_RESNET50_TAR")
-    graph = _classifier_graph(pyneat.Model(str(archive), options))
+    model = pyneat.Model(str(archive), options)
+    route = model.graph()
+    assert route.outputs() == [RESNET50_MPK_NAME]
+    route.save(str(open_route))
+    _save_legacy_classifier(route, legacy)
+    graph = _classifier_graph(model)
     reference = _classifier_logits(graph, image)
     _assert_same([_classifier_logits(graph, image, seeded=True)], [reference], "original seeded")
     np.save(directory / "logits.npy", reference)
@@ -287,6 +350,21 @@ def _classifier_roundtrip_process(phase, directory):
       for seeded in (False, True):
         _assert_same([_classifier_logits(graph, image, seeded=seeded)], [reference],
                      f"fresh process ({path.name}, seeded={seeded})")
+
+    names = pyneat.Graph.load(str(open_route)).outputs()
+    assert names == [RESNET50_MPK_NAME]
+    renamed = directory / "renamed-classifier.tar.gz"
+    shutil.copyfile(archive, renamed)
+    assert pyneat.Model(str(renamed), options).graph().outputs() == names
+
+    graph = pyneat.Graph.load(str(legacy))
+    _assert_same([_classifier_logits(graph, image)], [reference], "legacy endpoint replay")
+    legacy_again = directory / "legacy-resaved.json"
+    graph.save(str(legacy_again))
+    old_edge = _classifier_egress(json.loads(legacy.read_text()))
+    new_edge = _classifier_egress(json.loads(legacy_again.read_text()))
+    assert new_edge["from_endpoint"] == old_edge["from_endpoint"]
+    _assert_missing_classifier_archive(saved)
   _assert_same(_named_graph_outputs(pyneat.Graph.load(str(control)), image), [image],
                "no-model save/load")
 

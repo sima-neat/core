@@ -13,6 +13,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -20,9 +21,9 @@
 
 namespace {
 
-sima_test::ModelArchiveFixture make_multi_ingress_model_fixture(const std::string& tag) {
-  const auto fixture =
-      sima_test::make_model_archive_fixture(tag, {{"etc/phaseC_multi_ingress_mpk.json", R"json({
+sima_test::ModelArchiveFixture make_multi_ingress_model_fixture(const std::string& tag,
+                                                                bool named = true) {
+  std::string manifest = R"json({
   "name": "phaseC_multi_ingress",
   "model_path": "phaseC_multi_ingress.onnx",
   "model_sdk_version": "2.0.0",
@@ -132,8 +133,14 @@ sima_test::ModelArchiveFixture make_multi_ingress_model_fixture(const std::strin
       "resources": { "executable": "stage0.elf" }
     }
   ]
-})json"}},
-                                            false);
+})json";
+  if (!named) {
+    auto mpk = nlohmann::json::parse(manifest);
+    mpk.erase("name");
+    manifest = mpk.dump();
+  }
+  const auto fixture = sima_test::make_model_archive_fixture(
+      tag, {{"etc/phaseC_multi_ingress_mpk.json", std::move(manifest)}}, false);
   // Each packed INT8 input occupies an aligned 16-byte component. Endpoint graph
   // planning requires topology, but this test never executes MLA.
   const auto share = std::filesystem::path(fixture.root_dir) / "share";
@@ -203,12 +210,21 @@ RUN_TEST("graph_migration_phaseC_model_endpoint_exposure_test", [] {
   };
 
   const std::vector<std::string> ingress({"image_l", "image_uv"});
+  const std::vector<std::string> egress{"phasec_multi_ingress__phasec"};
   const Graph model_fragment_for_names = model.graph();
-  // The default egress name varies with the extraction directory.
-  const auto egress = model_fragment_for_names.outputs();
-  require(egress.size() == 1U && !egress.front().empty(),
-          "model.graph() should expose one open aggregate output");
   check_names(model_fragment_for_names, ingress, egress, "bare model");
+
+  const auto renamed_path =
+      std::filesystem::path(fixture.tar_path).parent_path() / "renamed_phaseC_model.tar.gz";
+  std::filesystem::copy_file(fixture.tar_path, renamed_path,
+                             std::filesystem::copy_options::overwrite_existing);
+  Model renamed(renamed_path.string(), model_opt);
+  const auto renamed_route = renamed.graph();
+  check_names(renamed_route, ingress, egress, "renamed archive");
+
+  const auto nameless = make_multi_ingress_model_fixture("phaseC_archive_fallback", false);
+  Model nameless_model(nameless.tar_path);
+  check_names(nameless_model.graph(), ingress, {"phasec_archive_fallback"}, "nameless archive");
 
   Graph left("left_source");
   left.add(nodes::Input("image_l"));
@@ -273,10 +289,27 @@ RUN_TEST("graph_migration_phaseC_model_endpoint_exposure_test", [] {
   check_names(open_collision, {"aux", "image_l", "image_uv"}, {"output", "output_2"},
               "open hint still reserves its name");
 
-  discovery_opt.include_input = true;
-  discovery_opt.include_output = true;
-  const Graph with_boundaries = model.graph(discovery_opt);
-  check_names(with_boundaries, ingress, {"output"}, "bare route with included boundaries");
+  for (const bool include_input : {false, true}) {
+    for (const bool include_output : {false, true}) {
+      discovery_opt.include_input = include_input;
+      discovery_opt.include_output = include_output;
+      const Graph route_with_boundaries = model.graph(discovery_opt);
+      const std::vector<std::string> expected_inputs =
+          include_input ? std::vector<std::string>{} : ingress;
+      const std::vector<std::string> expected_outputs =
+          include_output ? std::vector<std::string>{} : std::vector<std::string>{"output"};
+      const std::string label = std::string("route include_input=") +
+                                (include_input ? "true" : "false") +
+                                " include_output=" + (include_output ? "true" : "false");
+      check_names(route_with_boundaries, expected_inputs, expected_outputs, label.c_str());
+      const auto path =
+          tmp_path(std::string("phaseC_model_covered_") + (include_input ? "1" : "0") +
+                   (include_output ? "1" : "0") + ".neat.json");
+      route_with_boundaries.save(path.string());
+      check_names(Graph::load(path.string()), expected_inputs, expected_outputs,
+                  (label + " after load").c_str());
+    }
+  }
 
   const Graph branch = graphs::Branch("image_input", {"model_image", "original_image"});
   Graph inference("inference");
@@ -292,6 +325,20 @@ RUN_TEST("graph_migration_phaseC_model_endpoint_exposure_test", [] {
 
   require(discovery_errors.str().empty(),
           "model endpoint discovery mismatches:" + discovery_errors.str());
+
+  // Two multi-ingress models cannot share a graph's input route processor. Use
+  // an independent named sink to check deduplication of an open model name.
+  Graph same_name;
+  same_name.connect(camera, model_fragment_for_names);
+  same_name.connect(nodes::Input("other_camera"), nodes::Output(egress.front()));
+  require(same_name.outputs() == egress, "a repeated open output name should be listed once");
+
+  const Graph matching_input = graphs::Combine({egress.front(), "unrelated_input"}, "combined");
+  Graph connect_by_name;
+  connect_by_name.connect(model_fragment_for_names, matching_input);
+  require_contains_local(connect_by_name.describe(),
+                         "endpoint " + egress.front() + " -> " + egress.front(),
+                         "aggregate name should select a destination among several inputs");
 
   const std::string public_description = app.describe();
   require_contains_local(public_description, "endpoint image_l -> image_l",

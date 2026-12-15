@@ -209,6 +209,18 @@ bool in_half_open(std::size_t value, std::size_t start, std::size_t end) {
 
 enum class FragmentBoundary { Ingress, Egress };
 
+template <typename Vertices>
+bool model_route_owns_endpoint(const Vertices& vertices, const runtime::FragmentPlan& fragment,
+                               FragmentBoundary boundary) {
+  if (fragment.provenance.model_stage_role != "route" || fragment.graph_end > vertices.size() ||
+      fragment.graph_start >= fragment.graph_end) {
+    return false;
+  }
+  return boundary == FragmentBoundary::Ingress
+             ? as_input_endpoint(vertices[fragment.graph_start]) != nullptr
+             : as_output_endpoint(vertices[fragment.graph_end - 1]) != nullptr;
+}
+
 template <typename Edges>
 bool fragment_boundary_connected(const Edges& edges, const runtime::FragmentPlan& fragment,
                                  FragmentBoundary boundary, std::string_view name,
@@ -490,6 +502,18 @@ const std::string& Graph::name() const noexcept {
   return endpoint_name_;
 }
 
+bool Graph::CompositionGraph::is_input_only_range(VertexId start, VertexId end) const {
+  if (start >= end || end > vertices.size()) {
+    return false;
+  }
+  for (auto vertex = start; vertex < end; ++vertex) {
+    if (!as_input_endpoint(vertices[vertex])) {
+      return false;
+    }
+  }
+  return true;
+}
+
 std::vector<std::string> Graph::inputs() const {
   std::vector<std::string> out;
   if (!composition_) {
@@ -507,28 +531,18 @@ std::vector<std::string> Graph::inputs() const {
     }
   }
   for (const auto& named : composition_->named_fragments) {
-    if (named.name.empty() || named.end <= named.start ||
-        named.end > composition_->vertices.size()) {
+    if (named.name.empty() || !composition_->is_input_only_range(named.start, named.end)) {
       continue;
     }
-    bool all_inputs = true;
     std::vector<const Input*> public_inputs;
     for (std::size_t vertex = named.start; vertex < named.end; ++vertex) {
-      const auto* input = as_input_endpoint(composition_->vertices[vertex]);
-      if (!input) {
-        all_inputs = false;
-        break;
-      }
       const bool connected = std::any_of(
           composition_->edges.begin(), composition_->edges.end(), [&](const auto& edge) {
             return edge.kind == CompositionEdgeKind::PublicEndpoint && edge.to == vertex;
           });
       if (!connected) {
-        public_inputs.push_back(input);
+        public_inputs.push_back(as_input_endpoint(composition_->vertices[vertex]));
       }
-    }
-    if (!all_inputs) {
-      continue;
     }
     // Match runtime naming: explicit inputs occupy suffix positions but do not get aliases.
     for (std::size_t i = 0; i < public_inputs.size(); ++i) {
@@ -539,7 +553,9 @@ std::vector<std::string> Graph::inputs() const {
     }
   }
   for (const auto& fragment : composition_->fragments) {
-    if (!fragment.boundary_hints.has_value()) {
+    // A route-owned Input covers this side in discovery, but compilation still needs its hints.
+    if (!fragment.boundary_hints.has_value() ||
+        model_route_owns_endpoint(composition_->vertices, fragment, FragmentBoundary::Ingress)) {
       continue;
     }
     const auto& names = fragment.boundary_hints->ingress_endpoint_names;
@@ -646,7 +662,8 @@ std::vector<std::pair<std::string, std::size_t>> Graph::output_names_() const {
     }
   }
   for (const auto& fragment : composition_->fragments) {
-    if (!fragment.boundary_hints.has_value()) {
+    if (!fragment.boundary_hints.has_value() ||
+        model_route_owns_endpoint(vertices, fragment, FragmentBoundary::Egress)) {
       continue;
     }
     const auto& names = fragment.boundary_hints->egress_endpoint_names;
