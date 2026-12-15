@@ -45,7 +45,25 @@ struct DataflowDecodedFrame {
   std::uint64_t uv_offset = 0;
   std::uint64_t bytes = 0;
   bool nv16 = false;
+  bool operator==(const DataflowDecodedFrame&) const = default;
 };
+
+// The layout table of the cameras of one component: equal frames (size, pitch, plane offsets,
+// bytes and format, DataflowDecodedFrame) are one layout. One layout is today's path: a merge of
+// one spec, a route planned for one frame. Several are a merge of unlike cameras: each frame
+// forwarded as it is, and the stages behind the merge choose a frame's kernel by its camera's
+// layout. An NV12 or NV16 layout has no colour (the Preproc reads it as BT.601 full range).
+// A YUYV layout will carry its camera's colour matrix and range, which its Preproc request takes.
+struct DataflowMergeLayouts {
+  static constexpr std::size_t kMax = 16; ///< as many as a KernelOp keeps variants
+  std::vector<DataflowDecodedFrame> layouts; ///< distinct, in the order of the cameras
+  std::vector<std::uint32_t> of;             ///< per camera, its layout's index in `layouts`
+};
+
+// The layouts of `frames` (one per camera, in the component's order) into `out`. "" when there
+// are at most kMax; otherwise the refusal's fact, which states the count and the limit.
+__attribute__((visibility("default"))) std::string
+dataflow_merge_layouts(std::span<const DataflowDecodedFrame> frames, DataflowMergeLayouts& out);
 
 // The stage manifest of `route` (the nodes of GStreamer's segment: the Input, the model's stage
 // nodes, the Output) as GStreamer's build compiles, renders and lowers it under `options`: each

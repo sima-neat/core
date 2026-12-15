@@ -77,6 +77,9 @@ struct DataflowCameraRun {
   /// What a pulled message is: the model route's output (`binding.pulled`), or the decoder's frame.
   DataflowInputBinding binding;
   DataflowDecodedFrame frame; ///< the decoder's frame layout
+  /// The layout of every camera's frames (a late camera's: as it is planned), the one owner of
+  /// them; `frame` is the first answered camera's.
+  DataflowMergeLayouts layouts;
   /// Each camera of the component (its chains, in order): what a failed pull names of it
   /// (dataflow_camera_codec).
   std::vector<DataflowCameraCodec> cameras;

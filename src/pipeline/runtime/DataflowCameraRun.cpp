@@ -2,6 +2,31 @@
 
 #include "pipeline/runtime/DataflowCameraRun.h"
 
+#include <algorithm>
+
+namespace simaai::neat::runtime {
+
+std::string dataflow_merge_layouts(std::span<const DataflowDecodedFrame> frames,
+                                   DataflowMergeLayouts& out) {
+  out.layouts.clear();
+  out.of.clear();
+  for (const DataflowDecodedFrame& frame : frames) {
+    const auto at = std::find(out.layouts.begin(), out.layouts.end(), frame);
+    out.of.push_back(static_cast<std::uint32_t>(at - out.layouts.begin()));
+    if (at == out.layouts.end()) {
+      out.layouts.push_back(frame);
+    }
+  }
+  if (out.layouts.size() > DataflowMergeLayouts::kMax) {
+    return "its cameras give frames of " + std::to_string(out.layouts.size()) +
+           " layouts (format, size, pitch and plane offsets), and one merge takes " +
+           std::to_string(DataflowMergeLayouts::kMax) + " at most on this backend";
+  }
+  return {};
+}
+
+} // namespace simaai::neat::runtime
+
 #if defined(SIMANEAT_WITH_DATAFLOW_MEDIA) && defined(SIMANEAT_WITH_DATAFLOW_SOC_DECODE)
 
 #include "pipeline/ErrorCodes.h"
@@ -750,6 +775,16 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
   }
   const DecodeOp::FrameSpec& frames = specs[lead];
   auto run = std::make_unique<DataflowCameraRun>();
+  std::vector<DataflowDecodedFrame> layouts;
+  for (std::size_t k = 0; k < n; ++k) {
+    layouts.push_back(decoded_frame(specs[k]));
+    layouts.back().nv16 = planned.chains[k].yuv422;
+  }
+  if (const std::string fact = dataflow_merge_layouts(layouts, run->layouts); !fact.empty()) {
+    pipeline_internal::throw_dataflow_not_carried(
+        where, {error_codes::kOptionOutOfRange,
+                "the merge of " + std::to_string(n) + " cameras", fact});
+  }
   run->frame = decoded_frame(frames);
   // The cameras of a merge give one frame: the lead camera's, which the route is planned for.
   for (std::size_t k = 0; k < n; ++k) {

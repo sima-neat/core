@@ -782,6 +782,16 @@ if (SIMANEAT_DATAFLOW_LINKED AND
   set_property(TEST unit_dataflow_camera_plan_test APPEND PROPERTY LABELS "unit;dataflow")
 endif()
 
+# The layout table of a merge of cameras on the Dataflow backend (DataflowRoutePlan.h): a pure
+# function of the cameras' frames; no camera, no device.
+if (SIMANEAT_DATAFLOW_LINKED AND
+    NOT unit_dataflow_merge_layouts_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+  add_pipeline_test(unit_dataflow_merge_layouts_test
+    SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_dataflow_merge_layouts_test.cpp
+  )
+  set_property(TEST unit_dataflow_merge_layouts_test APPEND PROPERTY LABELS "unit;dataflow")
+endif()
+
 # A local camera (CameraInput, MIPI or USB) on the Dataflow backend: the shapes the planner carries
 # and every refusal's text, with no camera (nothing is opened).
 if (SIMANEAT_DATAFLOW_LINKED AND
