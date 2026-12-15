@@ -4,15 +4,15 @@
 // code, subject and fact. Public API only; no camera is needed: no camera of these IDs exists.
 //
 // Rows:
-//   carried   a carried graph's build goes as far as the camera's open. A MIPI camera is not opened
-//             yet: "it is a MIPI camera, which this backend does not open yet"
-//             (misconfig.option_out_of_range), before any camera is opened. A USB camera is looked
-//             for and not found: the probe's "CameraInput: no USB camera with ID '<id>'". MIPI and
-//             USB to an Output, a capture buffer count, allow_cpu_fallback, a lower-case nv12, a
-//             Queue node behind the camera (it decides instead of the node's own queue),
-//             insert_queue = false, a lower-case USB format, two cameras in two components and in
-//             one merge, a USB and an IP camera in one merge (the local camera is opened before
-//             any IP camera is connected)
+//   carried   a carried graph's build goes as far as the camera's open, the local cameras in the
+//             graph's order. A MIPI camera without the camera library: "the camera library is not
+//             installed (...)" (build.plugin_missing, the not-carried form); with it, the camera's
+//             own outcome naming its node. A USB camera is looked for and not found: the probe's
+//             "CameraInput: no USB camera with ID '<id>'". MIPI and USB to an Output, a capture
+//             buffer count, allow_cpu_fallback, a lower-case nv12, a Queue node behind the camera
+//             (it decides instead of the node's own queue), insert_queue = false, a lower-case USB
+//             format, two cameras in two components and in one merge, a USB and an IP camera in one
+//             merge (the local camera is opened before any IP camera is connected)
 //   refused   a MIPI format other than NV12; a camera and a public Input (the source named by its
 //             kind); a USB camera's MJPEG and YUYV frames (steps C5, C6); a
 //             SimaDecode behind a USB camera; UsbCameraInput, GStreamer's node, by name; a MIPI
@@ -31,6 +31,8 @@
 #include "pipeline/NeatError.h"
 #include "support/backend_selection.h"
 #include "test_utils.h"
+
+#include <dlfcn.h>
 
 #include <initializer_list>
 #include <iostream>
@@ -73,11 +75,46 @@ void refused(const std::string& row, Graph g, const std::string& code, const std
         {"Graph::build: " + subject + " is not carried by the Dataflow backend: " + fact + kHint});
 }
 
-// Carried by the planner: the build goes on to open the MIPI camera named by `subject`, where the
-// build stops (a MIPI camera is not opened yet), before any camera is opened.
+// Whether this machine has the camera library a MIPI camera's open loads.
+bool camera_library() {
+  static const bool present = [] {
+    void* library = ::dlopen("libsima_neat_camera.so.1", RTLD_NOW | RTLD_LOCAL);
+    if (library) {
+      ::dlclose(library);
+    }
+    return library != nullptr;
+  }();
+  return present;
+}
+
+// Carried by the planner: the build goes on to open the MIPI camera named by `subject`, the first
+// local camera of the graph. Without the camera library (a host, a board without it) the open
+// fails there, through the runtime's real path: build.plugin_missing in the not-carried form, the
+// runtime's text without its class name. With it the open finds a camera or not: the build either
+// runs or fails naming that node with one of the camera's codes, never a planner refusal.
 void carried(const std::string& row, Graph g, const std::string& subject) {
-  refused(row, std::move(g), error_codes::kOptionOutOfRange, subject,
-          "it is a MIPI camera, which this backend does not open yet");
+  if (!camera_library()) {
+    fails(row, std::move(g), error_codes::kPluginMissing,
+          {"Graph::build: " + subject +
+               " is not carried by the Dataflow backend: the camera library is not installed (",
+           kHint});
+    return;
+  }
+  std::string what;
+  std::string got = "opened";
+  try {
+    (void)g.build(RunOptions{});
+  } catch (const NeatError& e) {
+    what = e.what();
+    got = e.report().error_code;
+  }
+  if (got != "opened") {
+    require(got == error_codes::kCameraNotFound || got == error_codes::kIoOpen ||
+                got == error_codes::kMediaCaps,
+            row + ": code " + got + ": " + what);
+    require_contains(what, "Graph::build: " + subject + ": ", row);
+  }
+  std::cout << "[OK] " << row << " (camera library present: " << got << ")\n";
 }
 
 // Carried by the planner: the build goes on to open the USB camera `id`, which the probe does not
@@ -199,11 +236,11 @@ void carried_rows() {
     carried("two MIPI cameras in two components", std::move(g), node(mipi("cam0")));
   }
   {
+    // The local cameras are opened in the graph's order: the USB camera is looked for first.
     Graph g;
     g.connect(nodes::CameraInput(usb("NV12", "usb-a")), nodes::Output("a"));
     g.connect(nodes::CameraInput(mipi("cam1")), nodes::Output("b"));
-    // The MIPI camera stops the build before the USB camera is looked for.
-    carried("a USB and a MIPI camera in two components", std::move(g), node(mipi("cam1")));
+    opens_usb("a USB and a MIPI camera in two components", std::move(g), "usb-a");
   }
   carried("two MIPI cameras in one merge", merged({mipi("cam0"), mipi("cam1")}),
           node(mipi("cam0")));

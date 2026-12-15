@@ -178,7 +178,9 @@ dataflow_stream_description(const pipeline_internal::df::media::RtspSession::Des
 //                and each pushed Input of it (C-M3): a Feed of the merge's frame spec -> depth 1
 //                  DropOldest -> the merge's next input, not counted against the caps
 // `sessions` are the cameras as the build opened them (DataflowOpenedCamera), which the Net's
-// sources take: an IP camera's RTSP session (a local camera is not carried yet here); a camera
+// sources take: an IP camera's RTSP session, a USB camera's options (its source, then its
+// DecodeOp, as an IP camera's), or a MIPI camera's opened Camera (its CameraSource gives the
+// frames: no decoder; the camera's NV12 layout, Camera::frame_spec(), is the frame); a camera
 // whose units are pushed has none, nor does a late camera (`late`, by camera; its description is
 // its planned one), whose source starts without a session. The first camera with a session gives
 // the frame, the frame rate and the route. Throws the build's NeatError: what the stream is that
