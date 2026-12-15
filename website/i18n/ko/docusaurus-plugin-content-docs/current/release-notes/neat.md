@@ -18,7 +18,7 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 - Neat Library C++ ABI는 이제 8(`libsima_neat.so.8`)입니다. `OutputOptions`와 `Model::RouteOptions`에 필드가 추가되었습니다. 일치하는 헤더와 런타임 패키지로 C++ 애플리케이션, 플러그인, Python 바인딩을 다시 빌드하세요.
 - 이제 PyNeat에서 `Sample.tensor` 또는 `Sample.tensors`를 읽으면 텐서 메타데이터가 복사됩니다. 메타데이터를 수정한 후 텐서 또는 목록을 샘플에 다시 할당하세요. 텐서 데이터는 계속 공유됩니다.
 - 이제 `OutputMemory::Owned` pull의 스토리지와 매핑이 생산자 버퍼보다 짧을 수 있습니다([소유 출력](#v070-owned-outputs) 참조). 생산자 버퍼 크기에 의존하지 말고 텐서 뷰를 통해 읽으세요.
-- `format` 또는 `data_type`이 `EVXX_BF16`, `EVXX_FP32`, `INT16`처럼 데이터 타입을 지정하는 텐서 caps는 이제 `UInt8` 바이트 대신 해당 타입의 텐서를 만듭니다(예: `from_gst_sample`의 결과). 두 필드가 모두 있으면 `data_type`이 우선합니다. 알 수 없는 이름은 계속 바이트로 읽습니다.
+- `format`이 `INT16`, `FP64`, `EVXX_BF16`처럼 데이터 타입을 지정하는 텐서 caps는 이제 `UInt8` 바이트 대신 해당 타입의 텐서를 만듭니다(예: `from_gst_sample`의 결과). `data_type`은 이제 `EVXX_BF16`, `EVXX_FP32`, `EVXX_FP64`, `EVXX_FLOAT64`도 받으며 그 밖의 이름은 이전과 같이 읽습니다. 두 필드가 모두 있으면 `data_type`이 우선하고, 알 수 없는 이름은 계속 바이트로 읽습니다.
 
 ### 그래프 출력 이름 {#v070-graph-outputs}
 

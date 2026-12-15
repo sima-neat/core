@@ -18,7 +18,7 @@ SiMa.ai Neat Library 的版本資訊。
 - Neat Library 的 C++ ABI 現在是 8（`libsima_neat.so.8`）。`OutputOptions` 和 `Model::RouteOptions` 新增了欄位。請使用相符的標頭及執行階段套件，重新建置 C++ 應用程式、外掛程式與 Python 繫結。
 - 現在讀取 `Sample.tensor` 或 `Sample.tensors` 時，PyNeat 會複製張量的中繼資料。編輯中繼資料後，請將張量或清單指派回樣本的欄位。張量資料仍會共用。
 - `OutputMemory::Owned` 的 pull，其儲存與對應現在可能比產生端的緩衝區短（請參閱[擁有權輸出](#v070-owned-outputs)）。請透過張量檢視讀取，而不要依賴產生端的緩衝區大小。
-- `format` 或 `data_type` 指定資料型別（例如 `EVXX_BF16`、`EVXX_FP32` 或 `INT16`）的張量 caps，現在會產生該型別的張量（例如 `from_gst_sample` 的結果），而非 `UInt8` 位元組。兩個欄位都設定時，以 `data_type` 為準。未知名稱仍視為位元組。
+- `format` 指定資料型別（例如 `INT16`、`FP64` 或 `EVXX_BF16`）的張量 caps，現在會產生該型別的張量（例如 `from_gst_sample` 的結果），而非 `UInt8` 位元組；`data_type` 新增接受 `EVXX_BF16`、`EVXX_FP32`、`EVXX_FP64` 與 `EVXX_FLOAT64`，其他名稱的讀取方式不變。兩個欄位都設定時以 `data_type` 為準，未知名稱仍視為位元組。
 
 ### 圖形輸出名稱 {#v070-graph-outputs}
 

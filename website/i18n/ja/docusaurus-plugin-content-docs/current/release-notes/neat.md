@@ -18,7 +18,7 @@ SiMa.ai Neat Library のリリースノート。
 - Neat Library の C++ ABI は 8（`libsima_neat.so.8`）になりました。`OutputOptions` と `Model::RouteOptions` にフィールドが追加されました。対応するヘッダーとランタイムパッケージで C++ アプリケーション、プラグイン、Python バインディングを再ビルドしてください。
 - PyNeat で `Sample.tensor` または `Sample.tensors` を読み取ると、テンソルのメタデータがコピーされるようになりました。メタデータを編集したら、テンソルまたはリストをサンプルに代入し直してください。テンソルのデータは引き続き共有されます。
 - `OutputMemory::Owned` の pull のストレージとマッピングは、生成側のバッファより短くなることがあります（[所有出力](#v070-owned-outputs) を参照）。生成側のバッファサイズに頼らず、テンソルビューを通して読み取ってください。
-- `format` または `data_type` が `EVXX_BF16`、`EVXX_FP32`、`INT16` などのデータ型を指定するテンソル caps は、`UInt8` のバイトではなく、その型のテンソルになりました（`from_gst_sample` の結果など）。両方のフィールドがある場合は `data_type` が優先されます。不明な名前は引き続きバイトとして扱われます。
+- `format` が `INT16`、`FP64`、`EVXX_BF16` などのデータ型を指定するテンソル caps は、`UInt8` のバイトではなく、その型のテンソルになりました（`from_gst_sample` の結果など）。`data_type` は新たに `EVXX_BF16`、`EVXX_FP32`、`EVXX_FP64`、`EVXX_FLOAT64` を受け付け、その他の名前は従来どおりに読み取ります。両方のフィールドがある場合は `data_type` が優先され、不明な名前は引き続きバイトとして扱われます。
 
 ### グラフの出力名 {#v070-graph-outputs}
 
