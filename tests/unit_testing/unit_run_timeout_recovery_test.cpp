@@ -1,4 +1,4 @@
-#include "graph/nodes/LambdaStage.h"
+#include "graph/nodes/Map.h"
 #include "model/Model.h"
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
@@ -93,6 +93,27 @@ Run build_named_graph(const std::string& stage) {
   opt.output_memory = OutputMemory::Owned;
   opt.startup_preflight = false;
   return graph.build(TensorList{input(0x11)}, opt);
+}
+
+Run build_parallel_graph(int instances, graph::nodes::SampleMapFn worker,
+                         graph::nodes::SampleMapFn observe = {}) {
+  Graph app;
+  InputOptions opt;
+  opt.payload_type = PayloadType::Tensor;
+  const auto source = app.append_pipeline_vertex_for_internal_graph_(nodes::Input("in", opt));
+  const auto workers = app.append_runtime_vertex_for_internal_graph_(
+      graph::nodes::Map(std::move(worker), "workers", {.instances = instances}));
+  app.connect_runtime_port_for_internal_graph_(source, "out", workers, "in");
+  auto tail = workers;
+  if (observe) {
+    tail = app.append_runtime_vertex_for_internal_graph_(
+        graph::nodes::Map(std::move(observe), "observer"));
+    app.connect_runtime_port_for_internal_graph_(workers, "out", tail, "in");
+  }
+  const auto sink = app.append_pipeline_vertex_for_internal_graph_(
+      nodes::Output("out", OutputOptions::EveryFrame()));
+  app.connect_runtime_port_for_internal_graph_(tail, "out", sink, "in");
+  return app.build();
 }
 
 template <typename Runner, typename Inputs>
@@ -249,29 +270,13 @@ RUN_TEST("unit_run_timeout_recovery_test", [] {
     std::cerr << "case: a second stage worker finishes the retry before the timed-out input\n";
     std::promise<void> entered;
     std::promise<void> release;
-    Graph app;
-    InputOptions opt;
-    opt.payload_type = PayloadType::Tensor;
-    const auto source = app.append_pipeline_vertex_for_internal_graph_(nodes::Input("in", opt));
-    const auto workers =
-        app.append_runtime_vertex_for_internal_graph_(graph::nodes::LambdaStageNode(
-            "DelayedFirst", {"in"}, {"out"},
-            [&entered, gate = release.get_future().share()](graph::StageMsg&& msg,
-                                                            std::vector<graph::StageOutMsg>& out,
-                                                            const graph::StagePorts& ports) {
-              if (msg.sample.orig_input_seq == 0) {
-                entered.set_value();
-                if (gate.wait_for(10s) != std::future_status::ready)
-                  throw std::runtime_error("timed-out worker was never released");
-              }
-              out.push_back({.out_port = ports.only_output(), .sample = std::move(msg.sample)});
-            },
-            "workers", {.instances = 2}));
-    const auto sink = app.append_pipeline_vertex_for_internal_graph_(
-        nodes::Output("out", OutputOptions::EveryFrame()));
-    app.connect_runtime_port_for_internal_graph_(source, "out", workers, "in");
-    app.connect_runtime_port_for_internal_graph_(workers, "out", sink, "in");
-    Run run = app.build();
+    Run run = build_parallel_graph(2, [&entered, gate = release.get_future().share()](Sample& msg) {
+      if (msg.orig_input_seq == 0) {
+        entered.set_value();
+        if (gate.wait_for(10s) != std::future_status::ready)
+          throw std::runtime_error("timed-out worker was never released");
+      }
+    });
     try {
       expect_run_timeout(run, 0x40);
       require(entered.get_future().wait_for(3s) == std::future_status::ready,
@@ -286,6 +291,37 @@ RUN_TEST("unit_run_timeout_recovery_test", [] {
     expect_run_output(run, 0xc0);
     require(run_internal::core(run)->stats().outputs_dropped == 1,
             "the late output from the first worker must be counted once");
+    expect_no_output(run);
+  }
+  {
+    std::cerr << "case: parallel batch retry finishes C before late A and current B\n";
+    std::promise<void> release_a;
+    std::promise<void> release_b;
+    Run run = build_parallel_graph(
+        3,
+        [a = release_a.get_future().share(), b = release_b.get_future().share()](Sample& msg) {
+          if (msg.orig_input_seq == 0 && a.wait_for(5s) != std::future_status::ready)
+            throw std::runtime_error("A waited too long for C");
+          if (msg.orig_input_seq == 1 && b.wait_for(5s) != std::future_status::ready)
+            throw std::runtime_error("B waited too long for A");
+        },
+        [&](Sample& msg) {
+          // This single worker forwards each result before it can receive the next one.
+          if (msg.orig_input_seq == 2)
+            release_a.set_value();
+          if (msg.orig_input_seq == 0)
+            release_b.set_value();
+        });
+    expect_run_timeout(run, 0x40);
+    const auto retry = make_bundle_sample({sample_from_tensors(TensorList{input(0x80)}),
+                                           sample_from_tensors(TensorList{input(0xc0)})});
+    const auto outputs = run.run(retry, kLongTimeoutMs);
+    require(outputs.size() == 2, "batch retry must deliver two results");
+    const bool c_first = outputs.front().orig_input_seq == 2;
+    expect_payload(tensors_from_sample(outputs[c_first ? 1 : 0]), 0x80, "batch retry B");
+    expect_payload(tensors_from_sample(outputs[c_first ? 0 : 1]), 0xc0, "batch retry C");
+    require(run_internal::core(run)->stats().outputs_dropped == 1,
+            "only the timed-out A may be discarded");
     expect_no_output(run);
   }
   {

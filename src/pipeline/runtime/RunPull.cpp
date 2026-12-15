@@ -171,8 +171,9 @@ void discard_ready_run_outputs(runtime::RunCore& core) {
   }
 }
 
-bool discard_late_output(runtime::RunCore& core, const Sample& sample, std::uint64_t outputs_due) {
-  if (!outputs_due || !core.run_outputs_owed.load(std::memory_order_relaxed))
+bool discard_late_output(runtime::RunCore& core, const Sample& sample,
+                         std::uint64_t sequence_count) {
+  if (!sequence_count || !core.run_outputs_owed.load(std::memory_order_relaxed))
     return false;
 
   // A filter or KeepLatest queue may have dropped every earlier submission.
@@ -191,7 +192,10 @@ bool discard_late_output(runtime::RunCore& core, const Sample& sample, std::uint
     if (core.opt.overflow_policy == OverflowPolicy::KeepLatest)
       next -= core.inputs_dropped.load(std::memory_order_relaxed);
   }
-  if (next >= outputs_due && static_cast<std::uint64_t>(seq) == next - outputs_due) {
+  // A parallel stage can finish any item in this call first. The sequence
+  // range stays fixed while the number still owed to the caller decreases.
+  const auto current = static_cast<std::uint64_t>(seq);
+  if (current < next && next - current <= sequence_count) {
     // Parallel workers can finish a retry before an earlier submission. Keep
     // checking the expected sequence until the late outputs actually arrive.
     if (core.graph_execution_) {
@@ -211,7 +215,7 @@ PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
                                               simaai::neat::graph::NodeId node_id, int timeout_ms,
                                               std::string_view where, Sample& out, PullError* err,
                                               bool acquire_output_loan = true,
-                                              std::uint64_t run_outputs_due = 0) {
+                                              std::uint64_t run_sequence_count = 0) {
   const std::string label(where.empty() ? "Run::pull" : where);
   std::optional<std::chrono::steady_clock::time_point> deadline;
   if (timeout_ms > 0) {
@@ -264,7 +268,7 @@ PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
 
     bool late_output = false;
     try {
-      late_output = discard_late_output(core, queued->sample, run_outputs_due);
+      late_output = discard_late_output(core, queued->sample, run_sequence_count);
     } catch (...) {
       if (!core.graph_restore_reserved_sink_front(node_id, std::move(*queued))) {
         (void)core.graph_release_sink_restore_reservation(node_id);
@@ -410,7 +414,7 @@ bool input_options_expect_tensor_media_local(const std::optional<runtime::Pipeli
 
 // A timeout or interrupted wait leaves the remaining Async submissions in flight.
 PullStatus pull_run_output(runtime::RunCore* core, int timeout_ms, std::size_t outputs_due,
-                           Sample& out, PullError* err) {
+                           Sample& out, PullError* err, std::uint64_t batch_size = 1) {
   if (!core) {
     pipeline_internal::error_util::set_pull_error(err, error_codes::kRuntimePull,
                                                   "Run::pull: stream is closed");
@@ -418,7 +422,8 @@ PullStatus pull_run_output(runtime::RunCore* core, int timeout_ms, std::size_t o
   }
   PullStatus status;
   try {
-    status = core->pull_impl(timeout_ms, out, err, true, false, outputs_due);
+    status = core->pull_impl(timeout_ms, out, err, true, false,
+                             core->graph_execution_ ? batch_size : outputs_due);
   } catch (...) {
     if (core->mode == RunMode::Async)
       core->run_outputs_owed.fetch_add(outputs_due, std::memory_order_relaxed);
@@ -711,7 +716,7 @@ PullStatus runtime::RunCore::pull(int timeout_ms, Sample& out, PullError* err,
 
 PullStatus runtime::RunCore::pull_impl(int timeout_ms, Sample& out, PullError* err,
                                        bool acquire_output_loan, bool defer_source_stop,
-                                       std::uint64_t run_outputs_due) {
+                                       std::uint64_t run_sequence_count) {
   const auto pull_started_at = std::chrono::steady_clock::now();
   pipeline_internal::error_util::set_pull_error(err, "", "");
   const auto set_terminal_error = [&](const std::string& code, const std::string& message) {
@@ -731,7 +736,7 @@ PullStatus runtime::RunCore::pull_impl(int timeout_ms, Sample& out, PullError* e
     Sample value;
     const PullStatus graph_status =
         pull_graph_output_with_public_loan(*st, endpoint->node, timeout_ms, "Run::pull", value, err,
-                                           acquire_output_loan, run_outputs_due);
+                                           acquire_output_loan, run_sequence_count);
     if (graph_status == PullStatus::Ok) {
       const auto now = std::chrono::steady_clock::now();
       st->record_graph_sample_output(default_output_name(*st), value, now);
@@ -742,7 +747,7 @@ PullStatus runtime::RunCore::pull_impl(int timeout_ms, Sample& out, PullError* e
       st->outputs_pulled.fetch_add(1, std::memory_order_relaxed);
       // A matching run() result belongs to this call. Only a manual pull
       // can settle an earlier submission without discarding it.
-      if (!run_outputs_due)
+      if (!run_sequence_count)
         settle_owed_run_output(*st);
       std::lock_guard<std::mutex> timing_lock(st->latency_mu);
       if (!st->pull_timing_init) {
@@ -823,7 +828,7 @@ PullStatus runtime::RunCore::pull_impl(int timeout_ms, Sample& out, PullError* e
   };
   const auto wait_ready = [&]() {
     while (!st->pipeline.out_queue.empty() &&
-           discard_late_output(*st, st->pipeline.out_queue.front(), run_outputs_due)) {
+           discard_late_output(*st, st->pipeline.out_queue.front(), run_sequence_count)) {
       st->pipeline.out_queue.pop_front();
       st->pipeline.out_cv.notify_one();
     }
@@ -1381,7 +1386,8 @@ Sample Run::run(const Sample& inputs, int timeout_ms) {
   for (std::uint64_t i = 0; i < queued; ++i) {
     Sample batch;
     PullError err;
-    const PullStatus status = pull_run_output(core.get(), timeout_ms, queued - i, batch, &err);
+    const PullStatus status =
+        pull_run_output(core.get(), timeout_ms, queued - i, batch, &err, queued);
     if (status != PullStatus::Ok) {
       throw_pull_failure_with_context("Run::run", status, std::move(err), last_error());
     }

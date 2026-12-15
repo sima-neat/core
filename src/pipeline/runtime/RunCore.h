@@ -193,7 +193,7 @@ struct RunCore : std::enable_shared_from_this<RunCore> {
   PullStatus pull(int timeout_ms, Sample& out, PullError* err = nullptr,
                   bool acquire_output_loan = true, bool defer_source_stop = false);
   PullStatus pull_impl(int timeout_ms, Sample& out, PullError* err, bool acquire_output_loan,
-                       bool defer_source_stop, std::uint64_t run_outputs_due);
+                       bool defer_source_stop, std::uint64_t run_sequence_count);
   PullStatus pull_named_output(std::string_view output_name, int timeout_ms, Sample& out,
                                PullError* err = nullptr);
   std::optional<Sample> pull_optional(int timeout_ms = -1);
