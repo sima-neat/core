@@ -1499,6 +1499,8 @@ void stop_run(Run& run) {
 void close_run(Run& run) {
   if (const auto core = simaai::neat::run_internal::core(run)) {
     nb::gil_scoped_release release;
+    // Every caller returns with the Run closed, so it can reopen the same camera at once.
+    std::lock_guard<std::mutex> lock(core->python_close_mu);
     core->close();
   }
   run.close();

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import socket
 import sys
 import tarfile
 import threading
@@ -130,6 +131,48 @@ def test_run_close_from_two_threads(make_run: Callable[[], pyneat.Run], other: s
     _run_together([run.close, getattr(run, other)])
     run.close()
     assert not run.running()
+
+
+def test_every_close_returns_with_the_source_released() -> None:
+  # The UDP port stands for a camera: only one owner at a time.
+  with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+    probe.bind(("0.0.0.0", 0))
+    port = probe.getsockname()[1]
+  stop = threading.Event()
+
+  def send() -> None:
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
+      while not stop.wait(0.01):
+        sender.sendto(bytes(32 * 24 * 3), ("127.0.0.1", port))
+
+  def open_run() -> pyneat.Run:
+    graph = pyneat.Graph("lifecycle_gil_udp")
+    graph.add(
+        pyneat.nodes.custom(
+            f"udpsrc port={port} reuse=false do-timestamp=true "
+            'caps="video/x-raw,format=RGB,width=32,height=24,framerate=30/1"',
+            pyneat.InputRole.Source,
+        )
+    )
+    graph.add(pyneat.nodes.output("output", pyneat.OutputOptions.every_frame(1)))
+    return graph.build(pyneat.RunOptions())
+
+  sender = threading.Thread(target=send)
+  sender.start()
+  try:
+    for _ in range(5):
+      run = open_run()
+      in_turn = threading.Lock()
+
+      def close_and_claim() -> None:
+        run.close()
+        with in_turn, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as claim:
+          claim.bind(("0.0.0.0", port))
+
+      _run_together([close_and_claim, close_and_claim])
+  finally:
+    stop.set()
+    sender.join(5)
 
 
 def _resnet() -> tuple[pyneat.Model, pyneat.Tensor]:
