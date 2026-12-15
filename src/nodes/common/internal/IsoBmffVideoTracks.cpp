@@ -70,18 +70,23 @@ bool read_box(std::istream& in, std::uint64_t offset, std::uint64_t limit, Box& 
   return true;
 }
 
-// Visits the boxes laid out in [begin, end) in order and stops at the first malformed header.
-// The visitor returns false to stop early.
+// Visits the boxes laid out in [begin, end) in order. The visitor returns false to stop early.
+// Returns false when a header that could not be read or is malformed ended the walk before
+// `end`, so the boxes after it were never seen.
 template <typename Visit>
-void for_each_box(std::istream& in, std::uint64_t begin, std::uint64_t end, Visit&& visit) {
+bool for_each_box(std::istream& in, std::uint64_t begin, std::uint64_t end, Visit&& visit) {
   std::uint64_t offset = begin;
   Box box;
-  while (offset < end && read_box(in, offset, end, box)) {
+  while (offset < end) {
+    if (!read_box(in, offset, end, box)) {
+      return false;
+    }
     if (!visit(box)) {
-      return;
+      return true;
     }
     offset = box.end;
   }
+  return true;
 }
 
 // `hdlr` is a FullBox: version(1) flags(3), then pre_defined (ISO) or component_type (QuickTime)
@@ -124,7 +129,8 @@ std::optional<int> count_iso_bmff_video_tracks(std::istream& in, std::uint64_t s
     }
     int video_tracks = 0;
     bool unknown = false;
-    for_each_box(in, box.payload_begin, box.end, [&](const Box& child) {
+    // A walk cut short may have missed tracks, so its partial count is not an upper bound.
+    const bool complete = for_each_box(in, box.payload_begin, box.end, [&](const Box& child) {
       if (child.type == "cmov") {
         // QuickTime stores the whole movie header zlib-compressed here, so the traks are not
         // readable in place. qtdemux decompresses it and plays the file, so leave the count
@@ -146,7 +152,7 @@ std::optional<int> count_iso_bmff_video_tracks(std::istream& in, std::uint64_t s
       }
       return true;
     });
-    if (!unknown) {
+    if (complete && !unknown) {
       count = video_tracks;
     }
     return false;

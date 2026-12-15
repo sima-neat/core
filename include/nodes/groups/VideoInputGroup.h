@@ -36,7 +36,9 @@ struct VideoInputGroupOptions {
   int demux_video_pad_index = 0; ///< Index of the demuxed video pad to follow: the file's video
                                  ///< tracks numbered from 0 in file order. Refused at
                                  ///< construction with `misconfig.option_out_of_range` when
-                                 ///< negative, or past the video tracks of an MP4/MOV file.
+                                 ///< negative, or past the video tracks of an MP4/MOV file whose
+                                 ///< track list can be read in full. Any other file leaves the
+                                 ///< index to the pipeline at `build()`.
   bool insert_queue = true;      ///< Insert a queue between demux and the parser.
   bool sync_mode = false;        ///< If true, sink elements run in sync (real-time) mode.
 

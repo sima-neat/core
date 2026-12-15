@@ -14,6 +14,7 @@
 #include "nodes/io/RTSPInput.h"
 #include "nodes/rtp/H264Depacketize.h"
 #include "nodes/sima/H264DecodeSima.h"
+#include "nodes/common/internal/IsoBmffVideoTracks.h"
 #include "nodes/sima/H264Parse.h"
 #include "nodes/sima/SimaDecode.h"
 #include "pipeline/ErrorCodes.h"
@@ -28,6 +29,7 @@
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -323,6 +325,23 @@ int main(int argc, char** argv) {
                                                       iso_box("cmvd", std::string(16, '\x78')))));
       require_contains(VideoInputGroup(video_options(compressed, 3)).describe_backend(), ".video_3",
                        "a compressed MOV header must not be judged by the container check");
+
+      // A walk of the movie header that stops early may have missed tracks, so its partial
+      // count must not refuse a pad: an invalid length on the second track, then a read that
+      // comes up short at that track's header.
+      const std::string two_tracks = iso_file({"vide", "vide"});
+      const std::size_t second_trak = two_tracks.find("trak", two_tracks.find("trak") + 4);
+      for (const std::uint32_t length : {1U, 4U, 7U, 0xFFFFFFFFU}) {
+        std::string damaged = two_tracks;
+        damaged.replace(second_trak - 4, 4, be32(length));
+        const fs::path bad_length = write_file(dir / "bad_length.mp4", damaged);
+        require_contains(VideoInputGroup(video_options(bad_length, 1)).describe_backend(),
+                         ".video_1", "an invalid track length must leave the count unknown");
+      }
+      std::istringstream short_read(two_tracks.substr(0, second_trak));
+      require(!simaai::neat::nodes::internal::count_iso_bmff_video_tracks(short_read,
+                                                                          two_tracks.size()),
+              "a short read at a track header must leave the count unknown");
 
       // Not a container this check reads, or no file yet: left to the pipeline as before
       // (the demuxer, or io.file_not_found at build()).

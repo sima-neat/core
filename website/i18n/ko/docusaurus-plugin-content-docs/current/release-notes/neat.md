@@ -25,7 +25,7 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 
 ### 비디오 입력 {#v070-video-input}
 
-- `VideoInputGroup` / `groups.video_input`은 이제 파일이 충족할 수 없는 `demux_video_pad_index`를 그룹 생성 시점에 `misconfig.option_out_of_range`로 거부하며, 오류 메시지에 옵션 이름을 표시합니다. 음수 인덱스이거나 MP4/MOV 파일의 비디오 트랙 수를 넘는 인덱스인 경우이며, 메시지에는 파일에 비디오 트랙이 몇 개 있는지 표시됩니다. 이전에는 파이프라인이 `build()`에서 내부 queue를 가리키는 `runtime.element_failed`로 실패했습니다. 파일이 없는 경우는 지금처럼 `build()`에서 `io.file_not_found`로 보고됩니다.
+- `VideoInputGroup` / `groups.video_input`은 이제 파일이 충족할 수 없는 `demux_video_pad_index`를 그룹 생성 시점에 `misconfig.option_out_of_range`로 거부하며, 오류 메시지에 옵션 이름을 표시합니다. 음수 인덱스이거나 MP4/MOV 파일의 비디오 트랙 수를 넘는 인덱스인 경우이며, 메시지에는 파일에 비디오 트랙이 몇 개 있는지 표시됩니다. 이전에는 파이프라인이 `build()`에서 내부 queue를 가리키는 `runtime.element_failed`로 실패했습니다. 파일이 없는 경우는 지금처럼 `build()`에서 `io.file_not_found`로 보고됩니다. 트랙 수를 넘는 인덱스는 파일의 트랙 목록을 끝까지 읽을 수 있을 때에만 생성 시점에 거부되며, 그렇지 않으면 지금처럼 `build()`에서 파이프라인이 판단합니다.
 
 ### 사용 중단 예정 {#v070-deprecations}
 
