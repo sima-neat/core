@@ -304,8 +304,8 @@ public:
    * @param opt    Runtime options (queue depth, overflow policy).
    * @throws NeatError on validation or build failure.
    *
-   * This overload takes packed images. For stacked NV12, use `Tensor::from_cv_mat` with
-   * `ImageSpec::PixelFormat::NV12` and pass the resulting tensor in a `TensorList`.
+   * For image inputs, this overload expects packed pixels. For stacked NV12, use
+   * `Tensor::from_cv_mat` with `ImageSpec::PixelFormat::NV12` and pass the tensor in a `TensorList`.
    *
    * `build(...)` always returns a reusable push/pull runner. Use `run(...)` for one-shot
    * synchronous execution.

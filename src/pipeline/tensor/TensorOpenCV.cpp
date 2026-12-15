@@ -82,11 +82,7 @@ std::optional<CvImageTraits> traits_for_format(ImageSpec::PixelFormat fmt) {
   return std::nullopt;
 }
 
-/**
- * Validate that the provided cv::Mat is a supported input image for wrapping.
- * Packed images require matching channels and CV_8U depth. Explicit NV12
- * needs its own shape check: the stored row count includes the UV plane.
- */
+// Packed images require matching channels; explicit NV12 rows include the UV plane.
 void validate_cv_mat_or_throw(const cv::Mat& mat, ImageSpec::PixelFormat fmt) {
   if (mat.empty() || mat.data == nullptr) {
     throw std::runtime_error("from_cv_mat: empty cv::Mat");
@@ -202,10 +198,7 @@ Tensor from_cv_mat_view(const cv::Mat& mat, ImageSpec::PixelFormat fmt, bool rea
   const std::size_t rows = static_cast<std::size_t>(mat.rows);
   const std::size_t step0 = mat.step[0];
 
-  // IMPORTANT: cv::Mat may be an ROI (submatrix). In that case,
-  // mat.data points to the ROI origin, but mat.step[0] still refers
-  // to the parent row stride. Using step*rows can overrun the parent buffer
-  // when the ROI starts at x>0. Use the tight span: step*(rows-1) + row_bytes.
+  // The final ROI row need not include trailing padding from the parent stride.
   const std::size_t row_bytes = static_cast<std::size_t>(mat.cols) * mat.elemSize();
   const std::size_t bytes = required_span_bytes_checked(step0, row_bytes, rows);
   if (nv12) {
