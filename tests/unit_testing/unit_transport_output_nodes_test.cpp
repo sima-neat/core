@@ -4,6 +4,7 @@
 #include "nodes/io/UdpOutput.h"
 #include "nodes/io/internal/JpegRtpUdpSink.h"
 #include "nodes/rtp/H264CapsFixup.h"
+#include "nodes/sima/H264EncodeSima.h"
 #include "nodes/sima/QuantTess.h"
 #include "jpeg_rtp_udp_sink_fixture.h"
 #include "test_main.h"
@@ -251,6 +252,44 @@ RUN_TEST(
         require_contains(snapshot, "2) UdpOutput", "UdpH264OutputGroup no-caps node[2] mismatch");
         require(snapshot.find("CustomNode") == std::string::npos,
                 "UdpH264OutputGroup without caps should skip custom caps node");
+      }
+
+      // UdpOutputGroupG defaults to encoder geometry negotiated from upstream caps.
+      {
+        using simaai::neat::nodes::groups::UdpOutputGroupG;
+        using simaai::neat::nodes::groups::UdpOutputGroupGOptions;
+        const auto defaults = UdpOutputGroupG({});
+        const std::string default_snapshot = graph_snapshot(defaults);
+        require_contains(default_snapshot, "H264EncodeSima",
+                         "default UdpOutputGroupG should include its encoder");
+        require(default_snapshot.find("enc-width=") == std::string::npos &&
+                    default_snapshot.find("enc-height=") == std::string::npos,
+                "default UdpOutputGroupG should omit both encoder geometry properties");
+
+        UdpOutputGroupGOptions width_unspecified;
+        width_unspecified.height = 720;
+        const std::string height_only = graph_snapshot(UdpOutputGroupG(width_unspecified));
+        require_contains(height_only, "video/x-raw,format=NV12,height=720",
+                         "height-only UdpOutputGroupG should constrain upstream caps");
+        require(height_only.find("enc-width=") == std::string::npos &&
+                    height_only.find("enc-height=") == std::string::npos,
+                "height-only UdpOutputGroupG should negotiate encoder geometry");
+
+        UdpOutputGroupGOptions height_unspecified;
+        height_unspecified.width = 1280;
+        const std::string width_only = graph_snapshot(UdpOutputGroupG(height_unspecified));
+        require_contains(width_only, "video/x-raw,format=NV12,width=1280",
+                         "width-only UdpOutputGroupG should constrain upstream caps");
+        require(width_only.find("enc-width=") == std::string::npos &&
+                    width_only.find("enc-height=") == std::string::npos,
+                "width-only UdpOutputGroupG should negotiate encoder geometry");
+
+        const std::string fixed_dimensions =
+            simaai::neat::nodes::H264EncodeSima(1280, 720, 30)->backend_fragment(0);
+        require_contains(fixed_dimensions, "enc-width=1280",
+                         "fixed-size H264EncodeSima width mismatch");
+        require_contains(fixed_dimensions, "enc-height=720",
+                         "fixed-size H264EncodeSima height mismatch");
       }
 
       // UdpOutputGroupG snapshot behavior.

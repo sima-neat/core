@@ -63,8 +63,8 @@ public:
   std::string backend_fragment(int node_index) const override {
     const auto names = fallback_element_names(node_index);
     std::ostringstream geometry;
-    if (config_.width > 0 && config_.height > 0) {
-      geometry << ",width=" << config_.width << ",height=" << config_.height;
+    if (caps_width_ > 0 && caps_height_ > 0) {
+      geometry << ",width=" << caps_width_ << ",height=" << caps_height_;
     }
     geometry << ",framerate=" << config_.fps << "/" << config_.fps_den;
     const std::string caps = "video/x-raw,format=NV12" + geometry.str();
@@ -131,8 +131,16 @@ public:
           "the encoder's fps/fps_den (input " +
           std::to_string(input.fps_num) + "/" + std::to_string(input.fps_den) + ", encoder " +
           std::to_string(config_.fps) + "/" + std::to_string(config_.fps_den) + ")");
-    auto node = std::make_shared<VideoSenderRawIngressNode>(*this);
-    node->variant_ = direct ? IngressVariant::DirectNv12 : IngressVariant::ConvertToNv12;
+    auto node = std::make_shared<VideoSenderRawIngressNode>(
+        config_, direct ? IngressVariant::DirectNv12 : IngressVariant::ConvertToNv12);
+    // Fixed peer caps let the encoder prepare size and fractional rate together.
+    // Keep inferred geometry out of the saved configuration and future builds.
+    if (config_.width == 0 && certainty_is_stable(input.certainty) &&
+        input.media_type == "video/x-raw" && input.has_shape() && input.width % 2 == 0 &&
+        input.height % 2 == 0) {
+      node->caps_width_ = input.width;
+      node->caps_height_ = input.height;
+    }
     return node;
   }
 
@@ -151,6 +159,8 @@ private:
 
   VideoSenderRawIngressConfig config_;
   IngressVariant variant_;
+  int caps_width_ = config_.width;
+  int caps_height_ = config_.height;
 };
 
 } // namespace

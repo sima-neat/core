@@ -223,6 +223,8 @@ RUN_TEST(
             require(count_substrings(backend, "neatencoderinput name=") == 1U &&
                         count_substrings(backend, "neatencoder name=") == 1U,
                     "standalone encoder must prepare and encode input exactly once");
+            require_contains(backend, "format=NV12,width=1280,height=720,framerate=30/1",
+                             "explicit input geometry must reach the encoder before startup");
           }
           require(encoder->memory_contract() == simaai::neat::MemoryContract::AllowEitherButReport,
                   "specialization must not mutate a reusable public encoder");
@@ -248,6 +250,8 @@ RUN_TEST(
           require(unknown.nodes.front()->memory_contract() ==
                       simaai::neat::MemoryContract::AllowEitherButReport,
                   "recompiling for unknown input must restore conservative preparation");
+          require(unknown.nodes.front()->backend_fragment(4) == encoder->backend_fragment(4),
+                  "unknown input must not retain geometry from an earlier specialization");
           require(direct.output_spec.media_type == "video/x-h264" &&
                       direct.output_spec.width == kWidth && direct.output_spec.height == kHeight &&
                       direct.nodes.front()->element_names(4).back() ==
@@ -255,6 +259,37 @@ RUN_TEST(
                       unknown.nodes.front()->element_names(4) == encoder->element_names(4),
                   "specialization must preserve encoded output and element names");
         }
+      }
+
+      {
+        using simaai::neat::pipeline_internal::specialize_pipeline_nodes_for_input;
+        simaai::neat::SimaEncodeOptions options;
+        options.type = simaai::neat::SimaEncodeType::H265;
+        options.fps = 30000;
+        options.fps_den = 1001;
+        const std::vector<std::shared_ptr<simaai::neat::Node>> nodes{
+            simaai::neat::nodes::SimaEncode(options)};
+        auto input = raw_spec("NV12", "SimaAI", SpecCertainty::Authoritative);
+        input.fps_num = 30000;
+        input.fps_den = 1001;
+        const auto selected =
+            specialize_pipeline_nodes_for_input(nodes, input, layout_aware_context);
+        const auto fragment = selected.nodes.front()->backend_fragment(4);
+        require_contains(fragment, "format=NV12,width=1280,height=720,framerate=30000/1001",
+                         "encoder startup needs the exact rate alongside the known size");
+        require(fragment.find("enc-width=") == std::string::npos &&
+                    fragment.find("enc-height=") == std::string::npos,
+                "explicit size properties would start the fractional stream at the integer rate");
+        input.certainty = SpecCertainty::Hint;
+        const auto hint = specialize_pipeline_nodes_for_input(nodes, input, layout_aware_context);
+        require_contains(hint.nodes.front()->backend_fragment(4),
+                         "format=NV12,framerate=", "hinted dimensions must still negotiate");
+        input.certainty = SpecCertainty::Derived;
+        input.height = -1;
+        const auto partial =
+            specialize_pipeline_nodes_for_input(nodes, input, layout_aware_context);
+        require_contains(partial.nodes.front()->backend_fragment(4),
+                         "format=NV12,framerate=", "a single known dimension must still negotiate");
       }
 
       // Direct mode is intentionally narrow: a stable raw NV12 contract, a

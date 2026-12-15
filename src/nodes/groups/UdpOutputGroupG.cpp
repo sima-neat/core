@@ -25,7 +25,13 @@ simaai::neat::Graph UdpOutputGroupG(const UdpOutputGroupGOptions& opt) {
 
   if (opt.width == 0 || opt.height == 0) {
     // Preserve this group's negotiated-geometry compatibility path.
-    nodes.push_back(nodes::H264EncodeSima(opt.width, opt.height, opt.fps, opt.bitrate_kbps));
+    if (opt.width > 0 || opt.height > 0) {
+      nodes.push_back(
+          nodes::CapsRaw("NV12", opt.width > 0 ? opt.width : -1, opt.height > 0 ? opt.height : -1));
+      nodes.push_back(nodes::H264EncodeSima(0, 0, opt.fps, opt.bitrate_kbps));
+    } else {
+      nodes.push_back(nodes::H264EncodeSima(opt.width, opt.height, opt.fps, opt.bitrate_kbps));
+    }
   } else {
     nodes.push_back(internal::VideoSenderRawIngress(opt.width, opt.height, opt.fps));
     nodes.push_back(simaai::neat::internal::SimaEncodeAccess::prepared_input(
