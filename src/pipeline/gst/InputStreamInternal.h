@@ -240,7 +240,6 @@ bool pipeline_debug_enabled();
 bool graph_debug_enabled();
 bool pipeline_or_graph_debug_enabled();
 bool push_ref_debug_enabled();
-bool unref_on_push_fail_enabled();
 bool push_fail_debug_enabled();
 bool push_fail_detail_enabled();
 bool drop_holder_after_push_enabled();
@@ -288,7 +287,6 @@ void verify_buffer_name_override(const InputOptions& opt,
                                  const std::optional<std::string>& buffer_name_override,
                                  const char* where);
 void release_input_buffer(GstBuffer* buffer, const char* where);
-void release_input_buffer_on_push_fail(GstBuffer* buffer, const char* where);
 void log_push_failure(InputStream::State& st, const char* where, GstFlowReturn ret);
 bool handle_appsrc_push_fail(InputStream::State& st, const char* where, GstFlowReturn ret);
 

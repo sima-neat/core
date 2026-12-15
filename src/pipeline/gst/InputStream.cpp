@@ -75,8 +75,6 @@ struct InputStreamDebugFlags {
   bool holder_debug = pipeline_internal::env_bool("SIMA_INPUTSTREAM_HOLDER_DEBUG", false);
   bool stop_trace = pipeline_internal::env_bool("SIMA_STOP_TRACE", false);
   bool push_ref_debug = pipeline_internal::env_bool("SIMA_INPUTSTREAM_PUSH_REF_DEBUG", false);
-  bool unref_on_push_fail =
-      pipeline_internal::env_bool("SIMA_INPUTSTREAM_UNREF_ON_PUSH_FAIL", false);
   bool push_fail_debug = pipeline_internal::env_bool("SIMA_INPUTSTREAM_PUSH_FAIL_DEBUG", false);
   bool push_fail_detail = pipeline_internal::env_bool("SIMA_INPUTSTREAM_PUSH_FAIL_DETAIL", false);
   bool drop_holder_after_push =
@@ -135,10 +133,6 @@ bool pipeline_or_graph_debug_enabled() {
 
 bool push_ref_debug_enabled() {
   return inputstream_debug_flags().push_ref_debug;
-}
-
-bool unref_on_push_fail_enabled() {
-  return inputstream_debug_flags().unref_on_push_fail;
 }
 
 bool push_fail_debug_enabled() {
@@ -516,14 +510,6 @@ void release_input_buffer(GstBuffer* buffer, const char* where) {
   gst_buffer_unref(buffer);
 }
 
-void release_input_buffer_on_push_fail(GstBuffer* buffer, const char* where) {
-  if (!buffer)
-    return;
-  if (unref_on_push_fail_enabled()) {
-    release_input_buffer(buffer, where);
-  }
-}
-
 void log_push_failure(InputStream::State& st, const char* where, GstFlowReturn ret) {
   if (!push_fail_debug_enabled())
     return;
@@ -656,7 +642,6 @@ bool flush_pending_buffer(InputStream::State& st, const char* where) {
   }
 
   if (ret != GST_FLOW_OK) {
-    release_input_buffer_on_push_fail(buf, "flush_pending_buffer:push_fail");
     if (timings) {
       st.push_failures.fetch_add(1, std::memory_order_relaxed);
     }
@@ -1045,7 +1030,6 @@ bool InputStream::push_with_fill(const char* where,
   }
 
   if (ret != GST_FLOW_OK) {
-    release_input_buffer_on_push_fail(push_buf, "push_with_fill:push_fail");
     if (timings) {
       st->push_failures.fetch_add(1, std::memory_order_relaxed);
     }

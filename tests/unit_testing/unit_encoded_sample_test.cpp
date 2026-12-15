@@ -18,6 +18,7 @@
 #include <gst/app/gstappsink.h>
 #include <gst/app/gstappsrc.h>
 #include <gst/gst.h>
+#include <gst/video/video.h>
 
 #include <array>
 #include <atomic>
@@ -309,6 +310,85 @@ void check_raw_source_timestamp_headers() {
             "retained raw push mutated caller timing");
   }
   retained.finish();
+}
+
+void check_failed_raw_buffer_handoff() {
+  using namespace simaai::neat;
+  auto finalized = std::make_shared<std::promise<void>>();
+  auto released = finalized->get_future();
+  {
+    const std::string caps = "video/x-raw,format=RGB,width=16,height=16";
+    const auto holder = make_gst_encoded_sample(caps, std::vector<uint8_t>(16 * 16 * 3, 0x5a));
+    auto* original = gst_sample_get_buffer(holder.get());
+    require(original && gst_buffer_add_video_meta(original, GST_VIDEO_FRAME_FLAG_NONE,
+                                                  GST_VIDEO_FORMAT_RGB, 16, 16),
+            "could not prepare raw holder buffer");
+    const auto frame = sample_from_tensors(TensorList{from_gst_sample(holder.get())});
+    const auto spec = derive_sample_spec_or_throw(frame);
+    require(spec.kind == SampleMediaKind::RawVideo, "failed-push fixture is not raw video");
+    auto* memory = gst_buffer_peek_memory(original, 0);
+    gst_mini_object_weak_ref(
+        GST_MINI_OBJECT_CAST(memory),
+        [](gpointer data, GstMiniObject*) {
+          std::unique_ptr<std::shared_ptr<std::promise<void>>> done(
+              static_cast<std::shared_ptr<std::promise<void>>*>(data));
+          (*done)->set_value();
+        },
+        new std::shared_ptr<std::promise<void>>(finalized));
+
+    InputOptions input;
+    input.payload_type = PayloadType::Image;
+    input.format = FormatTag::RGB;
+    input.memory_policy = sima_test::legacy_input_policy::SystemMemory;
+    InputTimestampFixture fixture(spec, input, InputStreamOptions{}, true);
+    require(GST_CLOCK_TIME_IS_VALID(gst_element_get_current_running_time(fixture.src.get())),
+            "raw failure fixture clock unavailable");
+    require(gst_app_src_end_of_stream(GST_APP_SRC(fixture.src.get())) == GST_FLOW_OK,
+            "could not trigger raw buffer handoff refusal");
+    require(!fixture.stream.try_push_message(frame), "raw holder push after EOS reported success");
+    require(released.wait_for(std::chrono::seconds(0)) == std::future_status::timeout &&
+                gst_buffer_peek_memory(original, 0) == memory &&
+                !GST_CLOCK_TIME_IS_VALID(GST_BUFFER_PTS(original)) &&
+                !GST_CLOCK_TIME_IS_VALID(GST_BUFFER_DTS(original)),
+            "failed raw buffer handoff released or mutated the retained original");
+    fixture.stream.close();
+  }
+  // Raw metadata views release their parent through the deferred buffer releaser.
+  require(released.wait_for(std::chrono::seconds(1)) == std::future_status::ready,
+          "failed raw buffer handoff retained the shared payload");
+}
+
+void check_tensor_push_before_clock() {
+  using namespace simaai::neat;
+  Sample frame;
+  frame.kind = SampleKind::Tensor;
+  frame.tensor = Tensor::from_vector(std::vector<uint8_t>{2, 3, 5, 7}, {4}, TensorMemory::CPU);
+  const auto spec =
+      derive_sample_spec_or_throw(pipeline_internal::canonicalize_tensor_transport_sample(frame));
+  require(spec.kind == SampleMediaKind::Tensor, "no-clock fixture is not numerical tensor ingress");
+  InputOptions input;
+  input.payload_type = PayloadType::Tensor;
+  input.format = FormatTag::UINT8;
+  input.memory_policy = sima_test::legacy_input_policy::SystemMemory;
+  InputStreamOptions options;
+  options.copy_input = true;
+  InputTimestampFixture fixture(spec, input, options, true, /*start_paused=*/true);
+  require(!GST_CLOCK_TIME_IS_VALID(gst_element_get_current_running_time(fixture.src.get())),
+          "paused tensor fixture already has running time");
+  for (int i = 0; i < 2; ++i)
+    require(fixture.stream.try_push_message(frame), "tensor push before clock was refused");
+  fixture.set_state(GST_STATE_PLAYING);
+  for (int i = 0; i < 2; ++i) {
+    const auto output = fixture.pull();
+    auto* header = gst_sample_get_buffer(output.get());
+    require(header &&
+                (!GST_CLOCK_TIME_IS_VALID(GST_BUFFER_PTS(header)) ||
+                 (i == 0 && GST_BUFFER_PTS(header) == 0)) &&
+                (!GST_CLOCK_TIME_IS_VALID(GST_BUFFER_DTS(header)) ||
+                 (i == 0 && GST_BUFFER_DTS(header) == 0)),
+            "tensor ingress invented a running-time stamp for a buffer submitted before the clock");
+  }
+  fixture.finish();
 }
 
 struct CountingAllocator {
@@ -750,8 +830,12 @@ void check_stop_with_pending_encoded_push() {
 int main() {
   try {
     using namespace simaai::neat;
+    // InputStream caches debug flags at first use in this isolated test process.
+    const ScopedEnv push_timing("SIMA_INPUTSTREAM_PUSH_TIMING", "1");
     simaai::neat::gst_init_once();
 
+    check_failed_raw_buffer_handoff();
+    check_tensor_push_before_clock();
     check_raw_source_timestamp_headers();
     check_untimed_shared_encoded_holder_without_writable_views();
     check_encoded_source_timestamp_headers();
