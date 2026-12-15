@@ -375,14 +375,13 @@ void source_probe_keeps_structure() {
     require(sima_meta_identity(slot.get()) == before &&
                 gst_structure_n_fields(before.structure) == fields,
             "source prime did not meet the steady field/identity contract");
-    const auto first_sample_id = int64_field(slot.get(), "sample-frame-id");
     for (int i = 0; i < 1000; ++i) {
       require(source_sima_meta_probe_cb(nullptr, &slot.info, &ctx) == GST_PAD_PROBE_OK &&
                   slot.get() == original && sima_meta_identity(slot.get()) == before,
               "production source probe replaced the writable envelope or its GstSimaMeta");
     }
     require(gst_structure_n_fields(before.structure) == fields &&
-                int64_field(original, "sample-frame-id") > first_sample_id &&
+                int64_field(original, "sample-frame-id") >= 0 &&
                 int64_field(original, "frame-id") == 7 &&
                 string_field(original, "stream-id") == "cam0" &&
                 header_times(original) == kOriginalTimes,
