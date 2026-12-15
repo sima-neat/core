@@ -570,6 +570,11 @@ struct MeasureReportWithPluginPercentiles {
  * This does not own the inference loop and does not consume outputs. Start it before
  * normal application push/pull code, then call `stop()` to get throughput, app-visible
  * latency samples, counter deltas, plugin/edge aggregation, and optional power telemetry.
+ *
+ * Starting a new scope on the same Run supersedes the active observations. Stopping a
+ * superseded scope still reports counter deltas, elapsed time, and throughput from its
+ * own start to stop, but no latency samples or optional diagnostics. It does not disturb
+ * the newer scope.
  */
 class MeasureScope {
 public:

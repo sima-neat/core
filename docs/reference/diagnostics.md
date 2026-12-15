@@ -167,12 +167,17 @@ For a measured window, use `Run::start_measurement()` and pass the returned `Mea
 `min_ms`/`max_ms` are marked unavailable because cumulative min/max counters cannot be subtracted
 exactly without window-local counters.
 
+Starting a new scope on the same run supersedes the earlier scope. When you stop the earlier scope,
+it returns no latency samples or optional diagnostics, but still reports counter deltas, elapsed time,
+and throughput from its own start to stop. These deltas can include operations also counted by the
+newer scope. Stopping the earlier scope does not affect the newer scope's measurements.
+
 With `MeasureOptions.include_edge_latency`, a queue residence row measures time from insertion to
 dequeue on one physical queue, when both occur in the measured window. These samples count queue
-operations, not unique frames. The count, total, average, minimum, and maximum cover the whole
-window. Percentiles are exact for up to 4,096 samples per queue; above that, the report warns that
-percentiles are unavailable and marks the row unreliable. Pad transport rows have only a count,
-total, and average. Boundary flow rows have only a count.
+operations, not unique frames. Percentiles are exact for up to 4,096 samples per queue. Above that,
+the report warns that percentiles are unavailable and sets `reliable=false` for the row. The count,
+total, average, minimum, and maximum still cover the full window and remain exact. Pad transport
+rows have only a count, total, and average. Boundary flow rows have only a count.
 
 For graph-backed runs, `input.push_count` counts accepted messages. `input.avg_push_us` covers
 admission, including waits for capacity, not graph execution or the underlying stream's push cost.

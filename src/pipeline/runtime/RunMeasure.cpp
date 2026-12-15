@@ -68,6 +68,25 @@ RunStats delta_counters(const RunStats& before, const RunStats& after) {
   return out;
 }
 
+void populate_measurement_totals(MeasureReport& report, const MeasureOptions& options,
+                                 const RunStats& measured, double elapsed_s) {
+  report.options = options;
+  if (report.options.logical_batch_size <= 0)
+    report.options.logical_batch_size = 1;
+  report.counters.inputs_enqueued = measured.inputs_enqueued;
+  report.counters.inputs_pushed = measured.inputs_pushed;
+  report.counters.outputs_ready = measured.outputs_ready;
+  report.counters.outputs_pulled = measured.outputs_pulled;
+  report.counters.inputs_dropped = measured.inputs_dropped;
+  report.counters.outputs_dropped = measured.outputs_dropped;
+  report.outputs = static_cast<std::size_t>(measured.outputs_pulled);
+  report.elapsed_s = elapsed_s;
+  report.throughput_batches_per_s =
+      report.elapsed_s > 0.0 ? static_cast<double>(report.outputs) / report.elapsed_s : 0.0;
+  report.throughput_inferences_per_s =
+      report.throughput_batches_per_s * static_cast<double>(report.options.logical_batch_size);
+}
+
 MeasureInputStats delta_input_stats(const InputStreamStats& before, const InputStreamStats& after) {
   const auto delta = [](std::uint64_t b, std::uint64_t a) -> std::uint64_t {
     return a >= b ? a - b : 0;
@@ -473,6 +492,8 @@ MeasureReport MeasureScope::stop() {
       end = Clock::now();
     }
     owns_window = core->measurement_epoch == impl_->measurement_epoch;
+    if (!owns_window && graph)
+      after = core->counter_stats();
     if (owns_window && core->measurement_active) {
       if (observers)
         observers->disarm_queues();
@@ -502,9 +523,12 @@ MeasureReport MeasureScope::stop() {
     }
   }
   if (!owns_window) {
+    if (!graph)
+      after = core->counter_stats();
     if (observers)
       observers->retire(core);
-    impl_->cached.options = impl_->options;
+    populate_measurement_totals(impl_->cached, impl_->options, delta_counters(impl_->before, after),
+                                std::chrono::duration<double>(end - impl_->start).count());
     impl_->cached.plugin_latency_status = "off";
     impl_->cached.plugin_latency_source = "none";
     impl_->cached.message_latency_status = "off";
@@ -558,15 +582,8 @@ MeasureReport MeasureScope::stop() {
   const RunStats measured = delta_counters(impl_->before, after);
   std::vector<MeasurePluginLatencyPercentiles> plugin_percentiles;
   std::vector<MeasurePluginLatencyPercentiles> plugin_percentiles_unattributed;
-  report.options = impl_->options;
-  if (report.options.logical_batch_size <= 0)
-    report.options.logical_batch_size = 1;
-  report.counters.inputs_enqueued = measured.inputs_enqueued;
-  report.counters.inputs_pushed = measured.inputs_pushed;
-  report.counters.outputs_ready = measured.outputs_ready;
-  report.counters.outputs_pulled = measured.outputs_pulled;
-  report.counters.inputs_dropped = measured.inputs_dropped;
-  report.counters.outputs_dropped = measured.outputs_dropped;
+  populate_measurement_totals(report, impl_->options, measured,
+                              std::chrono::duration<double>(end - impl_->start).count());
   if (graph) {
     report.input.push_count = measured.inputs_pushed;
     if (report.input.push_count != 0U) {
@@ -574,12 +591,6 @@ MeasureReport MeasureScope::stop() {
                                  (1000.0 * static_cast<double>(report.input.push_count));
     }
   }
-  report.outputs = static_cast<std::size_t>(measured.outputs_pulled);
-  report.elapsed_s = std::chrono::duration<double>(end - impl_->start).count();
-  report.throughput_batches_per_s =
-      report.elapsed_s > 0.0 ? static_cast<double>(report.outputs) / report.elapsed_s : 0.0;
-  report.throughput_inferences_per_s =
-      report.throughput_batches_per_s * static_cast<double>(report.options.logical_batch_size);
   report.plugin_latency_status = impl_->plugin_latency_status;
   report.plugin_latency_source = impl_->plugin_latency_source;
   report.message_latency_status = impl_->message_latency_status;

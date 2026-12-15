@@ -218,7 +218,8 @@ void summarize_queue_residence(graph::runtime::QueueResidenceWindow& window,
     row.p50_ms = 0.0;
     row.p95_ms = 0.0;
     warnings.push_back("Edge latency percentiles unavailable for " + row.edge_id +
-                       ": sample capacity exceeded.");
+                       ": sample capacity exceeded. Count, total, average, minimum, and maximum "
+                       "remain exact.");
   }
 }
 

@@ -1111,6 +1111,9 @@ void edge_latency_window_math() {
       report.warnings.front(),
       "Edge latency percentiles unavailable for queue over cap: sample capacity exceeded.",
       "overflow warning must identify the affected row");
+  require_contains(report.warnings.front(),
+                   "Count, total, average, minimum, and maximum remain exact.",
+                   "overflow warning must identify the exact aggregates");
   report.edge_latency.push_back(limit);
 
   RunDiagSnapshot before;
@@ -1256,14 +1259,29 @@ void submit_measured_frame(simaai::neat::Run& run, int frame) {
   require_measured_output(run.pull("out", kTimeoutMs), "replacement-window pull");
 }
 
-void require_retired_window(const simaai::neat::MeasureReport& report, const std::string& title) {
+void require_retired_window(const simaai::neat::MeasureReport& report, const std::string& title,
+                            std::size_t count, int logical_batch_size = 1) {
   const bool warned =
       std::any_of(report.warnings.begin(), report.warnings.end(),
                   [](const auto& w) { return w.find("superseded") != std::string::npos; });
-  require(report.options.title == title && report.outputs == 0 && report.edge_latency.empty() &&
+  require(report.options.title == title && report.edge_latency.empty() &&
               report.edge_latency_unattributed.empty() && report.plugin_latency.empty() &&
-              report.node_metrics.empty() && report.frame_gap.count == 0 && warned,
-          "superseded scope must report no observations and warn about supersession");
+              report.plugin_latency_unattributed.empty() && report.node_metrics.empty() &&
+              report.end_to_end.count == 0 && report.frame_gap.count == 0 &&
+              !report.latency_samples_collected && !report.path_timing.available && warned,
+          "superseded scope must not report observations and must warn about supersession");
+  require(report.outputs == count && report.counters.inputs_enqueued == count &&
+              report.counters.inputs_pushed == count && report.counters.outputs_ready == count &&
+              report.counters.outputs_pulled == count && report.counters.inputs_dropped == 0 &&
+              report.counters.outputs_dropped == 0 &&
+              report.options.logical_batch_size == logical_batch_size,
+          "superseded scope must retain its own counter deltas through stop");
+  require(std::isfinite(report.elapsed_s) && report.elapsed_s > 0.0,
+          "superseded scope must retain elapsed time");
+  const double batches = static_cast<double>(count) / report.elapsed_s;
+  require_near(report.throughput_batches_per_s, batches, "superseded batch throughput");
+  require_near(report.throughput_inferences_per_s, batches * logical_batch_size,
+               "superseded inference throughput");
 }
 
 void require_two_frame_window(const simaai::neat::MeasureReport& report, bool edges) {
@@ -1275,13 +1293,14 @@ void require_two_frame_window(const simaai::neat::MeasureReport& report, bool ed
 
 void graph_replaces_measurement_observers(bool successor_edges) {
   auto run = make_measured_named_graph();
-  auto edges = make_fast_measure_options();
+  auto edges = make_fast_measure_options(3);
   edges.title = "outgoing";
   edges.include_edge_latency = true;
   auto next = make_fast_measure_options();
   next.include_edge_latency = successor_edges;
   auto old = run.start_measurement(edges);
   require(terminal_queue_timing(run), "edge window did not attach queue timing");
+  submit_measured_frame(run, 0);
   auto replacement = run.start_measurement(next);
   const bool timing_before_stale_stop = terminal_queue_timing(run);
   submit_measured_frame(run, 1);
@@ -1291,9 +1310,43 @@ void graph_replaces_measurement_observers(bool successor_edges) {
   run.close();
   require(timing_before_stale_stop == successor_edges,
           "replacement must disarm an omitted queue observer before the old scope stops");
-  require_retired_window(stale, "outgoing");
+  require_retired_window(stale, "outgoing", 2, 3);
   require_two_frame_window(current, successor_edges);
-  require(old.stop().warnings == stale.warnings, "stale stop must be cached");
+  const auto cached = old.stop();
+  require(cached.warnings == stale.warnings && cached.elapsed_s == stale.elapsed_s &&
+              cached.counters.outputs_pulled == stale.counters.outputs_pulled,
+          "stale stop must be cached");
+}
+
+void linear_replaces_measurement_observers() {
+  using namespace simaai::neat;
+  auto run = make_benchmark_style_rgb_run(make_rgb_input(0));
+  const auto core = run_internal::core(run);
+  require(core && !core->graph_execution_, "fixture must use the linear runtime");
+  const auto submit = [&](int frame) {
+    const auto before = core->inputs_pushed.load();
+    require(run.push(TensorList{make_rgb_input(frame)}), "linear measurement push failed");
+    require_measured_output(run.pull(kTimeoutMs), "linear measurement pull");
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kTimeoutMs);
+    while (core->inputs_pushed.load() == before) {
+      require(std::chrono::steady_clock::now() < deadline,
+              "linear push accounting did not complete");
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  };
+  submit(0);
+  auto options = make_fast_measure_options(3);
+  options.title = "outgoing linear";
+  auto old = run.start_measurement(options);
+  submit(1);
+  auto replacement = run.start_measurement(make_fast_measure_options());
+  submit(2);
+  const auto stale = old.stop();
+  submit(3);
+  const auto current = replacement.stop();
+  run.close();
+  require_retired_window(stale, "outgoing linear", 2, 3);
+  require_two_frame_window(current, false);
 }
 
 void graph_move_assigns_default_window() {
@@ -1428,7 +1481,7 @@ void graph_replaces_private_trace(bool check_contention) {
   require(!still_armed && !parsed,
           std::string("replacement must disable stale trace without parsing it; armed=") +
               (still_armed ? "yes" : "no") + " parser=" + (parsed ? "yes" : "no"));
-  require_retired_window(stale, "outgoing trace");
+  require_retired_window(stale, "outgoing trace", 1);
   require_two_frame_window(current, false);
 }
 
@@ -1663,6 +1716,7 @@ RUN_TEST(
                [] { graph_replaces_measurement_observers(false); });
       run_case("graph_edge_to_edge_replacement",
                [] { graph_replaces_measurement_observers(true); });
+      run_case("linear_measurement_replacement", linear_replaces_measurement_observers);
       run_case("graph_measurement_move_assignment", graph_move_assigns_default_window);
       run_case("graph_message_only_wait", graph_message_only_keeps_queue_wait_without_rows);
       run_case("graph_unmatched_pulls_keep_cadence", graph_unmatched_pulls_keep_cadence);
