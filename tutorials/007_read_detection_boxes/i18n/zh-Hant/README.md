@@ -27,7 +27,7 @@
 
 **C++:** `decode_type` 採用 `BoxDecodeType::YoloV8` 列舉。閾值/NMS/`top_k` 值稍後通過 `stages::BoxDecodeOptions` 傳遞，而不是通過 `Model::Options`。
 
-**Python:** `decode_type` 採用 `pyneat.BoxDecodeType.YoloV8` 列舉，並且 `score_threshold`、`nms_iou_threshold` 和 `top_k` 直接設定在 `ModelOptions` 上。（`score_threshold` 和 C++ 中的 `detection_threshold` 名稱相同，控制相同的內容——請參閱「實務參考」中的命名說明。）
+**Python:** `decode_type` 採用 `pyneat.BoxDecodeType.YoloV8` 列舉，並且 `score_threshold`、`nms_iou_threshold` 和 `top_k` 直接設定在 `ModelOptions` 上。（`score_threshold` 和 C++ 的 `detection_threshold` 名稱不同，但設定的是同一個偵測分數閾值。請參閱「實務參考」中的命名說明。）
 
 ### 建置模型 {#step-load-model}
 

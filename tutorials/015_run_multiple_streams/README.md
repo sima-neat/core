@@ -31,7 +31,7 @@ The output queue is bounded. Instead of allocating enough queue space for the fu
 
 For each stream and frame, push a synthetic RGB sample into each named input with the same `stream_id` and `frame_id`. The formula `frame * streams + sid` gives each pair a frame ID unique across the entire workload. This matters because `ByFrame` matches on frame ID, not stream ID. Drain that pair's output before pushing the next pair.
 
-**C++:** Each sample is constructed explicitly as a `Sample` wrapping a `Tensor` (HWC, UInt8, RGB) with `frame_id` and `stream_id` set; `run.push("left", sample)` returns a bool you should check against `run.last_error()`.
+**C++:** Each sample is constructed explicitly as a `Sample` wrapping a `Tensor` (HWC, UInt8, RGB) with `frame_id` and `stream_id` set. Check the bool returned by `run.push("left", sample)`. If it returns false, inspect `run.last_error()` for details.
 
 **Python:** `make_rgb_sample(...)` builds the `Sample` from a NumPy array via `Tensor.from_numpy(...)`; `run.push("left", [sample])` takes a list of samples.
 

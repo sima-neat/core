@@ -31,7 +31,7 @@
 
 ストリームとフレームの組み合わせごとに、同じ `stream_id` と `frame_id` を付けた合成 RGB サンプルを、2つの名前付き入力それぞれにプッシュします。`frame * streams + sid` によって、ワークロード全体でペアごとに一意のフレーム ID が得られます。これは `ByFrame` がストリーム ID ではなくフレーム ID で照合するためです。次のペアをプッシュする前に、そのペアの出力を取り出します。
 
-**C++:** 各サンプルは、`frame_id`と`stream_id`が設定された`Tensor`（HWC、UInt8、RGB）をラップした`Sample`として明示的に構築されます。`run.push("left", sample)`は、`run.last_error()`に対して確認すべきboolを返します。
+**C++:** 各サンプルは、`frame_id`と`stream_id`が設定された`Tensor`（HWC、UInt8、RGB）をラップした`Sample`として明示的に構築されます。`run.push("left", sample)` の戻り値を確認してください。false の場合は、`run.last_error()` でエラーの詳細を確認してください。
 
 **Python:** `make_rgb_sample(...)`は、`Tensor.from_numpy(...)`を介してNumPy配列から`Sample`を構築します。`run.push("left", [sample])`は、サンプルのリストを受け取ります。
 

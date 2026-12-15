@@ -31,7 +31,7 @@
 
 對每個串流與影格的組合，分別向兩個具名輸入推送具有相同 `stream_id` 和 `frame_id` 的合成 RGB 樣本。公式 `frame * streams + sid` 讓每一對在整個工作負載中都具有唯一的影格 ID。這很重要，因為 `ByFrame` 使用影格 ID 而非串流 ID 來配對。取出這一對的輸出後，再推送下一對。
 
-**C++:**每個樣本都是明確地建構而成，作為一個 `Sample`，它包含一個 `Tensor`（HWC、UInt8、RGB），並設定了 `frame_id` 和 `stream_id`；`run.push("left", sample)` 會傳回一個布林值，您應該將其與 `run.last_error()` 進行比較。
+**C++:** 每個樣本都是明確地建構而成，作為一個 `Sample`，它包含一個 `Tensor`（HWC、UInt8、RGB），並設定了 `frame_id` 和 `stream_id`。請檢查 `run.push("left", sample)` 傳回的布林值。如果傳回 false，請查看 `run.last_error()` 是否提供錯誤詳細資訊。
 
 **Python:**`make_rgb_sample(...)` 透過 `Tensor.from_numpy(...)` 從 NumPy 陣列建構 `Sample`；`run.push("left", [sample])` 接受一個樣本列表。
 

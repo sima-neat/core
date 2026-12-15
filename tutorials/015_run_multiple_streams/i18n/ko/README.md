@@ -31,7 +31,7 @@
 
 각 스트림과 프레임의 조합마다 같은 `stream_id`와 `frame_id`를 가진 합성 RGB 샘플을 이름이 지정된 두 입력에 각각 푸시합니다. `frame * streams + sid`를 계산하면 전체 워크로드에서 쌍마다 고유한 프레임 ID를 얻습니다. `ByFrame`은 스트림 ID가 아니라 프레임 ID로 짝을 맞추므로 이 고유성이 중요합니다. 다음 쌍을 푸시하기 전에 해당 쌍의 출력을 가져옵니다.
 
-**C++:** 각 샘플은 `frame_id` 및 `stream_id`가 설정된 `Tensor` (HWC, UInt8, RGB)를 래핑하는 `Sample`로 명시적으로 구성됩니다. `run.push("left", sample)`은 `run.last_error()`와 비교하여 확인해야 하는 bool 값을 반환합니다.
+**C++:** 각 샘플은 `frame_id` 및 `stream_id`가 설정된 `Tensor` (HWC, UInt8, RGB)를 래핑하는 `Sample`로 명시적으로 구성됩니다. `run.push("left", sample)`의 반환값을 확인하세요. false이면 `run.last_error()`에서 오류 세부 정보를 확인하세요.
 
 **Python:** `make_rgb_sample(...)`은 `Tensor.from_numpy(...)`를 통해 NumPy 배열에서 `Sample`을 생성합니다. `run.push("left", [sample])`은 샘플 목록을 받습니다.
 
