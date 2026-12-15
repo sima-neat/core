@@ -535,7 +535,11 @@ def test_realtime_video_frame_ids(source_id_clip, case, record_testsuite_propert
     for line in links:
         fields = dict(item.split("=", 1) for item in line.split() if item.startswith("credit_"))
         assert int(fields["credit_inflight"]) == 0, line
-        registered += int(fields["credit_registered"])
+        if int(fields["credit_registered"]):
+            # Shutdown can drain outstanding credits without delivering a frame.
+            by_output, _ = fields["credit_released"].split("/")
+            assert int(by_output) > 0, line
+            registered += int(fields["credit_registered"])
     if case == "slow_fanout":
         assert registered > 0, diagnostics[-10:]
 

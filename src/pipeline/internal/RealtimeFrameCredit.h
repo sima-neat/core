@@ -50,7 +50,8 @@ std::uint64_t next_realtime_frame_credit_namespace();
 bool register_realtime_frame_credit(
     std::uint64_t namespace_id, const std::string& stream_id, std::int64_t frame_id,
     const RealtimeFrameCreditLanePtr& lane,
-    const std::vector<RealtimeFrameCreditLanePtr>& companion_lanes = {});
+    const std::vector<RealtimeFrameCreditLanePtr>& companion_lanes = {},
+    std::uint64_t* admitted_namespace = nullptr);
 bool alias_registered_realtime_frame_credits(const std::vector<RealtimeFrameCredit>& credits,
                                              const Sample& sample, const char* mode);
 bool retain_registered_realtime_frame_credits(const std::vector<RealtimeFrameCredit>& credits,

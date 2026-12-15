@@ -874,7 +874,8 @@ void RealtimeLatestLink::run_() {
           companions.push_back(global_credit_lane);
         }
         credit_registered = pipeline_internal::register_realtime_frame_credit(
-            credit.namespace_id, credit.stream_id, credit.frame_id, primary_lane, companions);
+            credit_namespace_, credit.stream_id, credit.frame_id, primary_lane, companions,
+            &credit.namespace_id);
         if (credit_registered) {
           pipeline_internal::attach_realtime_frame_credit_to_sample(sample, credit);
           if (!pipeline_internal::sample_has_attached_realtime_frame_credit(sample)) {

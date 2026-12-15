@@ -67,6 +67,7 @@ struct CreditAliasKeyHash {
 };
 
 struct CreditEntry {
+  std::uint64_t owner_namespace = 0;
   RealtimeFrameCreditLanePtr lane;
   std::vector<RealtimeFrameCreditLanePtr> companion_lanes;
   std::uint64_t ref_count = 1;
@@ -180,27 +181,6 @@ bool consume_credit_ref_locked(const std::shared_ptr<CreditEntry>& entry) {
   erase_aliases_for_entry_locked(entry);
   erase_primary_keys_for_entry_locked(entry);
   return true;
-}
-
-void force_release_credit_entry(const std::shared_ptr<CreditEntry>& entry, bool by_output) {
-  if (!entry) {
-    return;
-  }
-  bool should_release = false;
-  {
-    std::lock_guard<std::mutex> lock(credit_registry_mutex());
-    bool expected = false;
-    should_release = entry->released.compare_exchange_strong(
-        expected, true, std::memory_order_acq_rel, std::memory_order_relaxed);
-    if (should_release) {
-      entry->ref_count = 0;
-      erase_aliases_for_entry_locked(entry);
-      erase_primary_keys_for_entry_locked(entry);
-    }
-  }
-  if (should_release) {
-    release_credit_lanes(entry, by_output);
-  }
 }
 
 // Public IDs are source-local. Registration order cannot disambiguate two
@@ -338,10 +318,10 @@ std::uint64_t next_realtime_frame_credit_namespace() {
   return ns;
 }
 
-bool register_realtime_frame_credit(
-    std::uint64_t namespace_id, const std::string& stream_id, std::int64_t frame_id,
-    const RealtimeFrameCreditLanePtr& lane,
-    const std::vector<RealtimeFrameCreditLanePtr>& companion_lanes) {
+bool register_realtime_frame_credit(std::uint64_t namespace_id, const std::string& stream_id,
+                                    std::int64_t frame_id, const RealtimeFrameCreditLanePtr& lane,
+                                    const std::vector<RealtimeFrameCreditLanePtr>& companion_lanes,
+                                    std::uint64_t* admitted_namespace) {
   if (!lane || !lane->gate || !lane->gate->enabled() || namespace_id == 0 || stream_id.empty() ||
       frame_id < 0) {
     if (lane) {
@@ -369,24 +349,21 @@ bool register_realtime_frame_credit(
   entry->lane = lane;
   entry->companion_lanes = companion_lanes;
 
-  std::shared_ptr<CreditEntry> replaced;
+  entry->owner_namespace = namespace_id;
   {
     std::lock_guard<std::mutex> lock(credit_registry_mutex());
-    CreditKey key{namespace_id, stream_id, frame_id};
     auto& registry = credit_registry();
-    auto it = registry.find(key);
-    if (it != registry.end()) {
-      replaced = it->second;
-      erase_aliases_for_entry_locked(replaced);
-      it->second = entry;
-    } else {
-      registry.emplace(std::move(key), entry);
+    // A reconnect can restart a source at zero before the previous output
+    // leaves the sink. Preserve both loans and keep teardown scoped to the link.
+    while (!registry.try_emplace(CreditKey{namespace_id, stream_id, frame_id}, entry).second) {
+      if (!admitted_namespace)
+        return false;
+      namespace_id = next_realtime_frame_credit_namespace();
     }
   }
+  if (admitted_namespace)
+    *admitted_namespace = namespace_id;
   lane->registered.fetch_add(1, std::memory_order_relaxed);
-  if (replaced) {
-    force_release_credit_entry(replaced, /*by_output=*/false);
-  }
   if (credit_debug_enabled()) {
     std::fprintf(
         stderr, "[graph][credit] register ns=%llu stream=%s frame=%lld inflight=%d limit=%d\n",
@@ -568,9 +545,9 @@ void release_all_registered_realtime_frame_credits(std::uint64_t namespace_id, c
     std::lock_guard<std::mutex> lock(credit_registry_mutex());
     auto& registry = credit_registry();
     for (auto it = registry.begin(); it != registry.end();) {
-      if (it->first.namespace_id == namespace_id) {
+      if (it->second->owner_namespace == namespace_id) {
         keys.push_back(it->first);
-        if (it->second && !it->second->released.exchange(true, std::memory_order_acq_rel)) {
+        if (!it->second->released.exchange(true, std::memory_order_acq_rel)) {
           it->second->ref_count = 0;
           entries.push_back(it->second);
         }
