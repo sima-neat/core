@@ -2,15 +2,14 @@
 
 Needs SIMA_YOLO_TAR and tests/images/people.jpg.
 """
-from pathlib import Path
-
 import cv2
 import numpy as np
 import pytest
 
 import model_fixture_helpers as model_fixtures
 import pyneat
-from test_real_model_fixtures import _decode_rgb_image, _resolve_fixture_image, _rgb_tensor
+from test_decode_bbox import _yolov8_image_options
+from test_real_model_fixtures import _decode_rgb_image, _required_fixture_image, _rgb_tensor
 
 # 4:2:0 frames need an even height; people.jpg is 640x427.
 FRAME_WIDTH = 640
@@ -23,15 +22,9 @@ SCORE_TOLERANCE = 0.05
 
 
 def _yolov8_image_model():
-  opt = pyneat.ModelOptions()
-  opt.preprocess.kind = pyneat.InputKind.Image
-  opt.preprocess.preset = pyneat.NormalizePreset.COCO_YOLO
+  opt = _yolov8_image_options(score_threshold=0.5)
   opt.preprocess.input_max_width = FRAME_WIDTH
   opt.preprocess.input_max_height = FRAME_HEIGHT
-  opt.decode_type = pyneat.BoxDecodeType.YoloV8
-  opt.score_threshold = 0.5
-  opt.nms_iou_threshold = 0.45
-  opt.top_k = 100
   model_tar = model_fixtures.strict_model_tar_path("SIMA_YOLO_TAR")
   return pyneat.Model(str(model_tar), opt)
 
@@ -85,10 +78,7 @@ def _rows(tensor):
 @pytest.mark.parametrize("pixel_format", [pyneat.PixelFormat.NV12, pyneat.PixelFormat.I420],
                          ids=["nv12", "i420"])
 def test_model_yuv_frame_matches_rgb_detections(pixel_format):
-  # A missing fixture must fail, not skip, or the check silently stops running.
-  image_path = _resolve_fixture_image(Path("tests/images/people.jpg"))
-  assert image_path is not None, "tests/images/people.jpg is not installed"
-  image = _decode_rgb_image(image_path)
+  image = _decode_rgb_image(_required_fixture_image("tests/images/people.jpg"))
   rgb = cv2.resize(image, (FRAME_WIDTH, FRAME_HEIGHT), interpolation=cv2.INTER_AREA)
 
   expected = _rows(_rgb_tensor(rgb))
