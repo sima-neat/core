@@ -8,6 +8,7 @@
 #include "pipeline/internal/sima/stagesemantics/ProcessCvuStageSemantics.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -81,11 +82,12 @@ resolve_model_dequant_parameter(std::string_view parameter, const std::vector<St
       const auto constraint = std::is_same_v<Value, double>
                                   ? "a finite positive multiplier usable in FP32"
                                   : "an INT8 zero point in [-128, 127]";
-      // Stream formatting keeps tiny values recognizable (1e-100, not 0.000000).
-      std::ostringstream message;
-      message << "Dequant: " << parameter << " value " << value << " is invalid; supply "
-              << constraint << ".";
-      contracts::throw_invalid_option(message.str());
+      // Shortest text that reads back as the refused value (3.402824e+38, not 3.40282e+38).
+      char text[32];
+      const auto end = std::to_chars(text, text + sizeof(text), value).ptr;
+      contracts::throw_invalid_option("Dequant: " + std::string(parameter) + " value " +
+                                      std::string(text, end) + " is invalid; supply " + constraint +
+                                      ".");
     }
   };
   auto effective = defaults;
