@@ -30,7 +30,9 @@ Release notes for the SiMa.ai Neat Library.
 
 ### NV12 image inputs {#v070-nv12-image-inputs}
 
-- `Tensor::from_cv_mat` now accepts stacked `CV_8UC1` NV12 images. Pass `ImageSpec::PixelFormat::NV12` and build with `TensorList{seed}` without starting a decoder. See [Seed an NV12 image input](/develop-apps/development-workflow/graph#seed-nv12-without-a-decoder).
+- `Tensor::from_cv_mat` now accepts stacked `CV_8UC1` NV12 images, and `pyneat.Tensor.from_numpy` accepts the same layout as a two-dimensional `uint8` array. Pass `ImageSpec::PixelFormat::NV12` or `image_format=pyneat.PixelFormat.NV12` and build with the tensor as a seed without starting a decoder. See [Seed an NV12 image input](/develop-apps/development-workflow/graph#seed-nv12-without-a-decoder).
+- A view of an image with row padding, such as a region of a wider `cv::Mat`, can now be a seed or a pushed frame. Build and push copy only its visible bytes. Before, such a view was refused with `storage too small for video input`.
+- In PyNeat, a two-dimensional array imported with `image_format=pyneat.PixelFormat.NV12` now has the shape `[H, W]` and Y and UV planes instead of `[H*3/2, W]` without planes. Such a tensor has no `to_numpy()` or DLPack export; read it with `copy_payload_bytes()` and its plane offsets and strides. The old tensor could not be built or run.
 
 ### Deprecations {#v070-deprecations}
 

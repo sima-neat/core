@@ -89,18 +89,36 @@ For app-pushed graphs, name the input endpoint around the application concept: `
 
 ### Seed an NV12 image input without a decoder {#seed-nv12-without-a-decoder}
 
-In C++ with OpenCV support, use a seed to establish the shape and format of an app-pushed graph with one unambiguous NV12 image input. Choose representative even dimensions within the input limits. For an already configured `graph`:
+Use a seed to establish the shape and format of an app-pushed graph with one unambiguous NV12 image input. Choose representative even dimensions within the input limits. For an already configured `graph`:
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
 
 ```cpp
+// Needs a Neat Library built with OpenCV support.
 cv::Mat nv12(720 * 3 / 2, 1280, CV_8UC1, cv::Scalar(0));
 auto seed = simaai::neat::Tensor::from_cv_mat(
     nv12, simaai::neat::ImageSpec::PixelFormat::NV12);
 auto run = graph.build(simaai::neat::TensorList{seed});
 ```
 
-The `CV_8UC1` matrix stores the Y rows followed by half as many rows of interleaved UV, all at the same byte stride. This example has 720 logical image rows and 1080 stored rows. The format argument describes existing bytes; it does not convert colors.
+</CodeTab>
+<CodeTab label="Python" lang="python">
 
-This overload creates an owned tensor in DSP memory by default. Pass `TensorMemory::CPU` only if your input accepts CPU memory. Use `Sample` instead of `TensorList` if you need to attach metadata to the seed. Do not pass the stacked matrix directly to the `std::vector<cv::Mat>` overload: that path expects packed images, not NV12 planes.
+```python
+nv12 = np.zeros((720 * 3 // 2, 1280), dtype=np.uint8)
+seed = pyneat.Tensor.from_numpy(nv12, image_format=pyneat.PixelFormat.NV12)
+run = graph.build([seed])
+```
+
+</CodeTab>
+</CodeTabs>
+
+The two-dimensional `uint8` image (`CV_8UC1` in OpenCV) stores the Y rows followed by half as many rows of interleaved UV, all at the same byte stride. This example has 720 logical image rows and 1080 stored rows. The format argument describes existing bytes; it does not convert colors. The resulting tensor has the shape `[720, 1280]` and a Y and a UV plane.
+
+Both calls create an owned tensor in DSP memory by default. Pass `TensorMemory::CPU` (C++) or `memory=pyneat.TensorMemory.CPU` (Python) only if your input accepts CPU memory. A view, made with `Tensor::from_cv_mat_view` or with `copy=False` and CPU memory in Python, keeps the row stride of its source, so a region of a wider image also works: build and push copy only its visible bytes. In Python, `Tensor.from_dlpack`, `Tensor.from_torch`, and arrays passed to `build`, `run`, or `push` with `image_format=pyneat.PixelFormat.NV12` follow the same rule. Use `Sample` instead of `TensorList` if you need to attach metadata to the seed. In C++, do not pass the stacked matrix to the `std::vector<cv::Mat>` overload: that path expects packed images, not NV12 planes.
+
+An NV12 tensor has planes, so it has no `to_numpy()` or DLPack export. To read its pixels, take `copy_payload_bytes()` and use the `byte_offset` and `strides_bytes` of each entry in `planes`.
 
 With `startup_preflight` enabled, the build may submit the seed and discard its output. Push actual frames after the build. The seed does not change `preprocess.input_max_width` or `preprocess.input_max_height`, or the model's target size. Source-owned graphs normally use `graph.build()` without app input.
 

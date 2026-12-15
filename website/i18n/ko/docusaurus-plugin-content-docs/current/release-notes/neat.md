@@ -30,7 +30,9 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 
 ### NV12 이미지 입력 {#v070-nv12-image-inputs}
 
-- `Tensor::from_cv_mat`는 이제 행을 쌓은 `CV_8UC1` NV12 이미지를 받습니다. `ImageSpec::PixelFormat::NV12`를 전달한 뒤 `TensorList{seed}`로 빌드하면 디코더를 시작할 필요가 없습니다. [NV12 이미지 입력에 시드 제공하기](/develop-apps/development-workflow/graph#seed-nv12-without-a-decoder)를 참조하세요.
+- `Tensor::from_cv_mat`는 이제 행을 쌓은 `CV_8UC1` NV12 이미지를 받고, `pyneat.Tensor.from_numpy`는 같은 레이아웃의 2차원 `uint8` 배열을 받습니다. `ImageSpec::PixelFormat::NV12` 또는 `image_format=pyneat.PixelFormat.NV12`를 전달하고 이 텐서를 시드로 빌드하면 디코더를 시작할 필요가 없습니다. [NV12 이미지 입력에 시드 제공하기](/develop-apps/development-workflow/graph#seed-nv12-without-a-decoder)를 참조하세요.
+- 더 넓은 `cv::Mat`의 한 영역처럼 행 패딩이 있는 이미지의 뷰도 이제 시드나 푸시할 프레임으로 사용할 수 있습니다. 빌드와 푸시는 보이는 바이트만 복사합니다. 이전에는 이런 뷰가 `storage too small for video input` 오류로 거부되었습니다.
+- PyNeat에서 `image_format=pyneat.PixelFormat.NV12`로 가져온 2차원 배열은 이제 평면이 없는 `[H*3/2, W]` 대신 Y 평면과 UV 평면을 가진 `[H, W]` 형태입니다. 이런 텐서는 `to_numpy()`나 DLPack 내보내기를 지원하지 않으므로 `copy_payload_bytes()`와 평면의 오프셋 및 스트라이드로 읽으세요. 이전의 텐서는 빌드하거나 실행할 수 없었습니다.
 
 ### 사용 중단 예정 {#v070-deprecations}
 

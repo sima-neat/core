@@ -89,18 +89,36 @@ print("graph outputs:", classifier.outputs())
 
 ### デコーダーを使わずに NV12 画像入力にシードを渡す {#seed-nv12-without-a-decoder}
 
-OpenCV 対応の C++ で、アプリケーションがデータをプッシュし、対象の NV12 画像入力が一つに定まっているグラフでは、シードで入力の形状と形式を指定できます。入力制限の範囲内で、実際の入力を代表する偶数の幅と高さを選びます。構成済みの `graph` に次のように渡します。
+アプリケーションがデータをプッシュし、対象の NV12 画像入力が一つに定まっているグラフでは、シードで入力の形状と形式を指定できます。入力制限の範囲内で、実際の入力を代表する偶数の幅と高さを選びます。構成済みの `graph` に次のように渡します。
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
 
 ```cpp
+// Needs a Neat Library built with OpenCV support.
 cv::Mat nv12(720 * 3 / 2, 1280, CV_8UC1, cv::Scalar(0));
 auto seed = simaai::neat::Tensor::from_cv_mat(
     nv12, simaai::neat::ImageSpec::PixelFormat::NV12);
 auto run = graph.build(simaai::neat::TensorList{seed});
 ```
 
-`CV_8UC1` 行列では、Y 行の後ろにその半分の数のインターリーブされた UV 行を格納します。各行のバイトストライドは同じです。この例では、論理上の画像は 720 行で、実際には 1080 行を格納します。形式の引数は既存のバイト列を記述するだけで、色は変換しません。
+</CodeTab>
+<CodeTab label="Python" lang="python">
 
-このオーバーロードは、既定で DSP メモリに独自のストレージを持つテンソルを作成します。入力が CPU メモリを受け入れる場合に限り、`TensorMemory::CPU` を渡してください。シードにメタデータを付ける場合は `Sample` を使います。`TensorList` はテンソルだけを渡す場合に使います。行を積み重ねた行列を `std::vector<cv::Mat>` オーバーロードに直接渡さないでください。その経路は NV12 平面ではなくパック形式の画像を想定します。
+```python
+nv12 = np.zeros((720 * 3 // 2, 1280), dtype=np.uint8)
+seed = pyneat.Tensor.from_numpy(nv12, image_format=pyneat.PixelFormat.NV12)
+run = graph.build([seed])
+```
+
+</CodeTab>
+</CodeTabs>
+
+2 次元の `uint8` 画像（OpenCV では `CV_8UC1`）では、Y 行の後ろにその半分の数のインターリーブされた UV 行を格納します。各行のバイトストライドは同じです。この例では、論理上の画像は 720 行で、実際には 1080 行を格納します。形式の引数は既存のバイト列を記述するだけで、色は変換しません。作成されるテンソルの形状は `[720, 1280]` で、Y 平面と UV 平面を持ちます。
+
+どちらの呼び出しも、既定で DSP メモリに独自のストレージを持つテンソルを作成します。入力が CPU メモリを受け入れる場合に限り、`TensorMemory::CPU`（C++）または `memory=pyneat.TensorMemory.CPU`（Python）を渡してください。`Tensor::from_cv_mat_view`、または Python で `copy=False` と CPU メモリを指定して作成したビューは元の行ストライドを保持するため、より広い画像の一部の領域も使えます。ビルドとプッシュでは見えているバイトだけがコピーされます。Python では、`Tensor.from_dlpack`、`Tensor.from_torch`、および `image_format=pyneat.PixelFormat.NV12` を指定して `build`、`run`、`push` に渡した配列にも同じ規則が適用されます。シードにメタデータを付ける場合は、`TensorList` の代わりに `Sample` を使います。C++ では、行を積み重ねた行列を `std::vector<cv::Mat>` オーバーロードに渡さないでください。その経路は NV12 平面ではなくパック形式の画像を想定します。
+
+NV12 テンソルは平面を持つため、`to_numpy()` や DLPack エクスポートは使えません。ピクセルを読むには `copy_payload_bytes()` を呼び出し、`planes` の各要素の `byte_offset` と `strides_bytes` を使います。
 
 `startup_preflight` が有効な場合、ビルド中にシードを送信し、その出力を破棄することがあります。実際のフレームはビルド後にプッシュしてください。シードは `preprocess.input_max_width`、`preprocess.input_max_height`、モデルのターゲットサイズを変更しません。ソースが入力を所有するグラフでは、通常はアプリケーションから入力を渡さずに `graph.build()` を呼び出します。
 
