@@ -1541,16 +1541,24 @@ def make_pyneat_python(venv_dir: Path, version: str | None, source: str = "") ->
         ),
         (
             "import atexit, os; atexit.register(os._exit, 3)",
-            "PyNeat was imported, then Python ended with status 3",
+            "PyNeat was imported, then Python ended with an error",
+        ),
+        (
+            "import atexit, os; atexit.register(os._exit, 139)",
+            "PyNeat was imported, then Python ended with an error",
         ),
         (
             "import atexit, os, signal; atexit.register(os.kill, os.getpid(), signal.SIGSEGV)",
-            "PyNeat was imported, then Python ended with signal 11",
+            "PyNeat was imported, then Python ended with an error",
+        ),
+        (
+            "import atexit, os, signal; atexit.register(os.kill, os.getpid(), signal.SIGKILL)",
+            "PyNeat was imported, then Python ended with an error",
         ),
     ],
     ids=[
         "no-module", "import-error", "early-exit", "exit-124", "exit-137", "killed",
-        "exit-after-import", "crash-after-import",
+        "exit-after-import", "exit-139-after-import", "crash-after-import", "killed-after-import",
     ],
 )
 def test_devkit_pyneat_import_failure_does_not_fall_back(
