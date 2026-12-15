@@ -871,15 +871,15 @@ A Preproc that crops a region of interest (ROI) and resizes it into the model ca
 publishes the affine from model coordinates to the full, uncropped source frame. Ingress
 that publishes only the image dimensions, with no affine, keeps the whole-frame mapping.
 The YOLO pose and segmentation profiles, SSD-Mobile-300-v1, SSDlite-Mobile-320-v1 and RCNN
-proposals map boxes over the whole frame. Preprocess the whole frame, and keep a Letterbox
-centered. Core refuses an ROI frame and a Crop resize, naming the profile, and refuses an
+proposals map boxes over the whole frame. Preprocess the whole frame. Use Stretch for SSD;
+keep a Letterbox centered for YOLO pose, YOLO segmentation and RCNN proposals. Core refuses an ROI frame and a Crop resize, naming the profile, and refuses an
 off-center letterbox that it finds when the decoder is set up.
 
 Pass one ROI per BoxDecode call. For an ROI-list buffer, use capacity 1.
 
 | Profile | Single ROI or Crop, within the profile's resize rules |
 | --- | --- |
-| YOLO26, YOLOv5, YOLOv6, YOLOv7, YOLOv8 (also YOLO11 models), YOLOv9, YOLOv10, YOLOX, decoded YOLO, EfficientDet, CenterNet, DETR, DetrFocal, SSD (not SSD-Mobile-300-v1 or SSDlite-Mobile-320-v1) | Boxes in source-frame pixels |
+| YOLO26, YOLOv5, YOLOv6, YOLOv7, YOLOv8 (also YOLO11 models), YOLOv9, YOLOv10, YOLOX, decoded YOLO, EfficientDet, CenterNet, DETR, DetrFocal, SSD (an ROI with Stretch, no Crop; not SSD-Mobile-300-v1 or SSDlite-Mobile-320-v1) | Boxes in source-frame pixels |
 | YOLOX segmentation and pose | Boxes and keypoints in source-frame pixels; masks keep the model grid |
 | Oriented boxes | Boxes in source-frame pixels; both axes need [one scale](#yolo26-oriented-boxes), whole-pixel rounding of a resize is accepted |
 | YOLOv8 and YOLO26 pose; YOLOv5, YOLOv7, YOLOv8, YOLOv9, YOLOv10 and YOLO26 segmentation; 91-class SSD-Mobile-300-v1 and SSDlite-Mobile-320-v1; RCNN proposals | Fails, naming the profile; preprocess the whole frame |

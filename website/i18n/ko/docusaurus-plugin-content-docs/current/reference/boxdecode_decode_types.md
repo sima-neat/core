@@ -649,13 +649,13 @@ seg = pyneat.decode_segmentation(outputs)[0]  # segmentation model: seg.boxes, s
 
 모델 관리 Crop은 기존 DETR, DetrFocal, 일반 YOLO 검출 등 지원 프로필에 실제 이미지 역변환을 전달합니다. DETR은 해당 변환과 함께 프로필의 수치 계산용 Stretch 폴백을 사용합니다. Crop을 사용한다고 Letterbox가 지원되는 것은 아닙니다. 선택과 NMS는 모델 좌표에서 수행한 뒤 선택된 박스를 원본 이미지로 매핑하고 클리핑합니다. 변환 메타데이터가 없거나 충돌하면 명시적으로 실패합니다.
 
-관심 영역(ROI)을 잘라 모델 캔버스에 맞게 크기를 조정하는 Preproc은 모델 좌표에서 잘라 내기 전의 전체 소스 프레임으로 가는 아핀 변환을 게시합니다. 아핀 변환 없이 이미지 크기만 게시하는 입력은 전체 프레임 매핑을 유지합니다. YOLO 포즈 및 분할 프로필, SSD-Mobile-300-v1, SSDlite-Mobile-320-v1, RCNN 제안은 전체 프레임 기준으로 박스를 매핑합니다. 전체 프레임을 전처리하고 Letterbox는 중앙에 배치하십시오. Core는 ROI 프레임과 Crop 크기 조정을 프로필 이름과 함께 거부하며, 디코더를 설정할 때 발견한 중앙이 아닌 레터박스도 거부합니다.
+관심 영역(ROI)을 잘라 모델 캔버스에 맞게 크기를 조정하는 Preproc은 모델 좌표에서 잘라 내기 전의 전체 소스 프레임으로 가는 아핀 변환을 게시합니다. 아핀 변환 없이 이미지 크기만 게시하는 입력은 전체 프레임 매핑을 유지합니다. YOLO 포즈 및 분할 프로필, SSD-Mobile-300-v1, SSDlite-Mobile-320-v1, RCNN 제안은 전체 프레임 기준으로 박스를 매핑합니다. 전체 프레임을 전처리하십시오. SSD에는 Stretch를 사용하고, YOLO 포즈, YOLO 분할, RCNN 제안에서는 Letterbox를 중앙에 배치하십시오. Core는 ROI 프레임과 Crop 크기 조정을 프로필 이름과 함께 거부하며, 디코더를 설정할 때 발견한 중앙이 아닌 레터박스도 거부합니다.
 
 BoxDecode 호출마다 ROI를 하나씩 전달하십시오. ROI 목록 버퍼에는 용량 1을 사용하십시오.
 
 | 프로필 | 프로필의 크기 조정 규칙 내 단일 ROI 또는 Crop |
 | --- | --- |
-| YOLO26, YOLOv5, YOLOv6, YOLOv7, YOLOv8(YOLO11 모델 포함), YOLOv9, YOLOv10, YOLOX, 디코딩된 YOLO, EfficientDet, CenterNet, DETR, DetrFocal, SSD(SSD-Mobile-300-v1 및 SSDlite-Mobile-320-v1 제외) | 소스 프레임 픽셀 단위의 박스 |
+| YOLO26, YOLOv5, YOLOv6, YOLOv7, YOLOv8(YOLO11 모델 포함), YOLOv9, YOLOv10, YOLOX, 디코딩된 YOLO, EfficientDet, CenterNet, DETR, DetrFocal, SSD(Stretch를 사용한 ROI만 가능, Crop 불가. SSD-Mobile-300-v1 및 SSDlite-Mobile-320-v1 제외) | 소스 프레임 픽셀 단위의 박스 |
 | YOLOX 분할 및 포즈 | 소스 프레임 픽셀 단위의 박스와 키포인트, 마스크는 모델 격자 유지 |
 | 회전 박스 | 소스 프레임 픽셀 단위의 박스. 두 축에 공통된 [하나의 배율](#yolo26-oriented-boxes)이 필요하지만, 크기 조정 시 정수 픽셀로 반올림되는 것은 허용됩니다 |
 | YOLOv8 및 YOLO26 포즈, YOLOv5, YOLOv7, YOLOv8, YOLOv9, YOLOv10 및 YOLO26 분할, 91 클래스 SSD-Mobile-300-v1 및 SSDlite-Mobile-320-v1, RCNN 제안 | 프로필 이름과 함께 실패. 전체 프레임을 전처리하십시오 |

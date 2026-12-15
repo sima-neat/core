@@ -608,13 +608,13 @@ seg = pyneat.decode_segmentation(outputs)[0]  # segmentation model: seg.boxes, s
 
 モデル管理の Crop は、従来の DETR、DetrFocal、通常の YOLO 検出などの対応プロファイルへ実際の画像逆変換を渡します。DETR は、その変換とともにプロファイルの数値計算用の Stretch フォールバックを使用します。Crop によって Letterbox が使えるようになるわけではありません。選択と NMS はモデル座標で行い、採用されたボックスを元画像へ変換してクリップします。変換メタデータの不足や矛盾は明示的に失敗します。
 
-関心領域 (ROI) を切り出してモデルキャンバスに合わせる Preproc は、モデル座標から切り出し前のソースフレーム全体へのアフィン変換を公開します。画像寸法だけを公開しアフィン変換を公開しない入力は、フレーム全体のマッピングを維持します。YOLO のポーズとセグメンテーションのプロファイル、SSD-Mobile-300-v1、SSDlite-Mobile-320-v1、RCNN 提案は、フレーム全体でボックスを写します。フレーム全体を前処理し、Letterbox は中央に配置してください。Core は ROI のフレームと Crop リサイズをプロファイル名を示して拒否し、デコーダーのセットアップ時に見つかった中央以外のレターボックスも拒否します。
+関心領域 (ROI) を切り出してモデルキャンバスに合わせる Preproc は、モデル座標から切り出し前のソースフレーム全体へのアフィン変換を公開します。画像寸法だけを公開しアフィン変換を公開しない入力は、フレーム全体のマッピングを維持します。YOLO のポーズとセグメンテーションのプロファイル、SSD-Mobile-300-v1、SSDlite-Mobile-320-v1、RCNN 提案は、フレーム全体でボックスを写します。フレーム全体を前処理してください。SSD には Stretch を使用し、YOLO のポーズ、YOLO のセグメンテーション、RCNN 提案では Letterbox を中央に配置してください。Core は ROI のフレームと Crop リサイズをプロファイル名を示して拒否し、デコーダーのセットアップ時に見つかった中央以外のレターボックスも拒否します。
 
 BoxDecode の呼び出しごとに ROI を 1 つ渡してください。ROI リストバッファには容量 1 を使用してください。
 
 | プロファイル | プロファイルのリサイズ規則内での単一 ROI または Crop |
 | --- | --- |
-| YOLO26、YOLOv5、YOLOv6、YOLOv7、YOLOv8 (YOLO11 モデルも含む)、YOLOv9、YOLOv10、YOLOX、デコード済み YOLO、EfficientDet、CenterNet、DETR、DetrFocal、SSD (SSD-Mobile-300-v1 と SSDlite-Mobile-320-v1 を除く) | ソースフレームのピクセル単位のボックス |
+| YOLO26、YOLOv5、YOLOv6、YOLOv7、YOLOv8 (YOLO11 モデルも含む)、YOLOv9、YOLOv10、YOLOX、デコード済み YOLO、EfficientDet、CenterNet、DETR、DetrFocal、SSD (Stretch での ROI のみ、Crop は不可。SSD-Mobile-300-v1 と SSDlite-Mobile-320-v1 を除く) | ソースフレームのピクセル単位のボックス |
 | YOLOX のセグメンテーションと姿勢 | ソースフレームのピクセル単位のボックスとキーポイント。マスクはモデルグリッドのまま |
 | 回転ボックス | ソースフレームのピクセル単位のボックス。両軸に共通する [1 つのスケール](#yolo26-oriented-boxes)が必要ですが、リサイズ時の整数ピクセルへの丸めは許容されます |
 | YOLOv8 と YOLO26 の姿勢、YOLOv5、YOLOv7、YOLOv8、YOLOv9、YOLOv10、YOLO26 のセグメンテーション、91 クラスの SSD-Mobile-300-v1 と SSDlite-Mobile-320-v1、RCNN 提案 | プロファイル名を示して失敗します。フレーム全体を前処理してください |
