@@ -54,7 +54,7 @@ mdx:
 
     [開啟或下載範例圖片](../../images/tutorial_sample_image.png)。
 
-## 逐步講解程式碼
+## 逐步講解程式碼 {#walk-through-the-code}
 
 該程式由八個簡短的程式碼片段組成。切換每個程式碼片段的語言標籤。
 
