@@ -371,6 +371,10 @@ Use source-owned groups when the graph should read media by itself. Build those 
 | Raw or encoded H.264/H.265/MJPEG video output | `nodes::groups::VideoSender(...)` / `pyneat.groups.video_sender(...)` | `VideoSenderOptions::FromRaw(encode_options)` or `Passthrough(codec)` | `host`, `channel`, `video_port_base`, encoder/RTP options |
 | RTP/H.264 over UDP output | `nodes::groups::UdpH264OutputGroup(...)` / `pyneat.groups.udp_h264_output_group(...)` | destination host/port when the defaults are not right | `h264_caps`, `payload_type`, `config_interval` |
 
+:::note
+A still image keeps the chroma grid of its output format: NV12 and I420 need an even width and height, NV16 an even width, and RGB, BGR and GRAY8 keep any size. When `output_caps` leaves a needed dimension unset, sets the format to `Auto` or is off, `ImageInputGroup` resizes the decoded image once, before repeating it, so a 640x427 photo can arrive as 640x426. Use the size of the delivered frame for coordinates and saved frames. A positive odd `output_caps.width` or `output_caps.height` that the format does not allow raises `misconfig.caps` when the group is built.
+:::
+
 A source-owned graph is a different runtime shape than an app-pushed graph:
 
 ```text

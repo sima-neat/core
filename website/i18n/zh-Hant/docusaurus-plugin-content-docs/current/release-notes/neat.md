@@ -14,7 +14,8 @@ SiMa.ai Neat Library 的版本資訊。
 - Neat Library 的 C++ ABI 現在是 8（`libsima_neat.so.8`）。`UsbCameraInputOptions`、`UsbCameraInfo`、`PreprocOptions`、`ColorConvertOptions` 和 `SimaEncodeOptions` 新增了欄位，且 `usb_camera_info()` 以傳值方式傳回變大的 `UsbCameraInfo`，因此只使用 MJPEG 攝影機的 C++ 應用程式也會受到影響。請使用相符的標頭及執行階段套件，重新建置 C++ 應用程式、外掛程式和 Python 繫結；原始碼不需要修改。請勿重複使用 ABI 7 的二進位檔（0.6.2），也不要新增相容性符號連結。
 - `SimaBEVPool` 一律輸出密集的 NHWC `[1,nX,nY,nZ*C]` 張量，BEV 模型可直接將其作為輸入。`SimaBEVPoolOptions::output_storage` 與 `pyneat.SimaBEVPoolOptions.output_storage` 已連同其所選的 NCHW 輸出一併移除；若需要 NCHW，請自行轉置 bev。請在軸 3 上縮減 bev 的通道，例如 `SimaArgMaxOptions::axis = 3`。`SimaBEVPoolOptions` 的佈局在 ABI 8（`libsima_neat.so.8`）中變更：請使用相符的標頭重新建置 C++ 應用程式、外掛程式與 Python 繫結。
 - Neat Library 的 C++ ABI 現在是 8（`libsima_neat.so.8`）。`OutputOptions` 和 `Model::RouteOptions` 新增了欄位。請使用相符的標頭及執行階段套件，重新建置 C++ 應用程式、外掛程式與 Python 繫結。
-- 針對 NV12 和 I420，如果未指定輸出寬度或高度，`ImageInputGroup` 現在會協商出皆為偶數的寬度與高度，並在必要時先調整靜態影像的大小，再重複輸出。對於這些格式（包括 SiMa 解碼器路徑中的中間 NV12 格式），若將 `output_caps.width` 或 `output_caps.height` 設為正奇數，建立群組時會發生 `misconfig.caps` 錯誤。請將每個明確指定的尺寸設為偶數。
+- `ImageInputGroup` 會讓靜態影像符合其輸出格式的色度網格：NV12 和 I420 需要偶數的寬度與高度，NV16 需要偶數寬度。若未設定所需的尺寸、`output_caps.format` 為 `Auto`，或已停用輸出 caps，群組會在重複輸出前對解碼後的影像調整一次大小，因此 640x427 的相片可能以 640x426 送達；座標與儲存的影格請使用送達的尺寸。RGB、BGR 和 GRAY8 可保留任何尺寸。若將 `output_caps.width` 或 `output_caps.height` 設為該格式不允許的正奇數（包括 SiMa 解碼器路徑所需的 NV12），建立群組時現在會發生 `misconfig.caps`。缺少輸出尺寸或影格率時的兩個 SiMa 解碼器錯誤，現在也會發生 `misconfig.caps`。在沒有任何設定固定格式時，`ImageInputGroupOutputSpec`（`pyneat.groups.image_input_output_spec`）不會回報格式。
+- 寬度或高度為奇數的原始 `NV12`、`NV16` 和 `I420` 影格，現在會描述緩衝區中的每一列與每一欄色度，例如 640x427 `NV12` 的 UV 平面為 `[214, 640]`。`Tensor::validate()` 仍會將這類影格回報為無效。若緩衝區小於這些平面，會發生 `misconfig.input_shape`。
 
 ### 圖形輸出名稱 {#v070-graph-outputs}
 

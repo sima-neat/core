@@ -308,6 +308,10 @@ SimaDecode(MJPEG)`を使用します。
 | 生入力またはエンコード済みの H.264/H.265/MJPEG ビデオ出力 | `nodes::groups::VideoSender(...)` / `pyneat.groups.video_sender(...)` | `VideoSenderOptions::FromRaw(encode_options)` または `Passthrough(codec)` | `host`、`channel`、`video_port_base`、エンコーダー／RTP オプション |
 | RTP/H.264 over UDP出力 | `nodes::groups::UdpH264OutputGroup(...)` / `pyneat.groups.udp_h264_output_group(...)` | デフォルトが適切でない場合の宛先ホスト/ポート | `h264_caps`、`payload_type`、`config_interval` |
 
+:::note
+静止画像は出力形式のクロマグリッドに従います。NV12 と I420 は幅と高さが偶数、NV16 は幅が偶数である必要があり、RGB、BGR、GRAY8 は任意のサイズのままです。`output_caps` で必要な寸法が未指定の場合、形式が `Auto` の場合、または無効になっている場合、`ImageInputGroup` はデコードした画像を繰り返す前に一度だけリサイズするため、640x427 の写真が 640x426 で届くことがあります。座標や保存するフレームには、届いたフレームのサイズを使用してください。形式で許可されない正の奇数を `output_caps.width` または `output_caps.height` に指定すると、グループ作成時に `misconfig.caps` が発生します。
+:::
+
 ソースが所有するグラフは、アプリケーションがプッシュするグラフとは異なるランタイム構造を持ちます。
 
 ```text

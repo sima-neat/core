@@ -59,6 +59,8 @@ Text, audio, byte-stream, and opaque-byte payloads use tensor semantics or speci
 | `NV12` | `Image` | `HW`, `[H, W]` plus plane metadata | Composite Y + UV planes. |
 | `I420` | `Image` | `HW`, `[H, W]` plus plane metadata | Composite Y + U + V planes. |
 
+The chroma planes of `NV12`, `NV16`, and `I420` frames read from a graph cover every chroma sample in the buffer. An odd width or height rounds up: a 640x427 `NV12` frame has a `[214, 640]` UV plane. Such a frame is still off the even grid of its format, so `Tensor::validate()` (`validate()` in Python) reports it as invalid.
+
 For packed formats, depth is the channel count. For tensor payloads, depth is derived from the selected layout and shape.
 
 ## Read format, layout, and axis semantics together
