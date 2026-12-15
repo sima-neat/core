@@ -14,59 +14,84 @@
 namespace simaai::neat::pipeline_internal::sima {
 namespace {
 
-std::string upper_copy(std::string value) {
-  std::transform(value.begin(), value.end(), value.begin(),
-                 [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
-  return value;
-}
-
 std::string lower_copy(std::string value) {
   std::transform(value.begin(), value.end(), value.begin(),
                  [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
   return value;
 }
 
-std::optional<std::string> known_run_target_token(std::string value) {
-  value = upper_copy(std::move(value));
-  if (value.empty()) {
-    return "AUTO";
+bool matches_target(std::string_view value, std::string_view upper) {
+  if (value.size() != upper.size()) {
+    return false;
   }
-  if (value == "APU" || value == "CPU" || value == "SIMA_EV_RUN_A65") {
-    return "A65";
+  for (std::size_t i = 0; i < value.size(); ++i) {
+    char c = value[i];
+    if (c >= 'a' && c <= 'z') {
+      c = static_cast<char>(c - 'a' + 'A');
+    }
+    if (c != upper[i]) {
+      return false;
+    }
   }
-  if (value == "DSP" || value == "EV" || value == "EVXX" || value == "CVU" ||
-      value == "SIMA_EV_RUN_EV74") {
-    return "EV74";
-  }
-  if (value == "SIMA_EV_RUN_AUTO") {
-    return "AUTO";
-  }
-  if (value == "A65" || value == "EV74" || value == "AUTO") {
-    return value;
-  }
-  return std::nullopt;
+  return true;
 }
 
-std::string normalize_processcvu_run_target_token_no_env(std::string value) {
-  return known_run_target_token(std::move(value)).value_or("AUTO");
+const char* known_run_target_token(std::string_view value) {
+  switch (value.size()) {
+  case 0:
+    return "AUTO";
+  case 2:
+    return matches_target(value, "EV") ? "EV74" : nullptr;
+  case 3:
+    if (matches_target(value, "CPU") || matches_target(value, "APU") ||
+        matches_target(value, "A65")) {
+      return "A65";
+    }
+    if (matches_target(value, "DSP") || matches_target(value, "CVU")) {
+      return "EV74";
+    }
+    return nullptr;
+  case 4:
+    if (matches_target(value, "AUTO")) {
+      return "AUTO";
+    }
+    if (matches_target(value, "EV74") || matches_target(value, "EVXX")) {
+      return "EV74";
+    }
+    return nullptr;
+  case 15:
+    return matches_target(value, "SIMA_EV_RUN_A65") ? "A65" : nullptr;
+  case 16:
+    if (matches_target(value, "SIMA_EV_RUN_EV74")) {
+      return "EV74";
+    }
+    return matches_target(value, "SIMA_EV_RUN_AUTO") ? "AUTO" : nullptr;
+  default:
+    return nullptr;
+  }
 }
 
-std::string require_known_run_target(const std::string& value, const char* field) {
-  auto target = known_run_target_token(value);
+const char* normalize_processcvu_run_target_token_no_env(std::string_view value) {
+  const char* target = known_run_target_token(value);
+  return target ? target : "AUTO";
+}
+
+const char* require_known_run_target(std::string_view value, const char* field) {
+  const char* target = known_run_target_token(value);
   if (!target) {
-    contracts::throw_invalid_option(std::string(field) + " '" + value +
+    contracts::throw_invalid_option(std::string(field) + " '" + std::string(value) +
                                     "' is not a processcvu run target. Use AUTO, DSP or CPU.");
   }
-  return *target;
+  return target;
 }
 
-std::string env_run_target_override() {
+const char* env_run_target_override() {
   const char* raw = std::getenv("SIMA_PROCESSCVU_RUN_TARGET");
-  return raw && *raw ? require_known_run_target(raw, "SIMA_PROCESSCVU_RUN_TARGET") : std::string{};
+  return raw && *raw ? require_known_run_target(raw, "SIMA_PROCESSCVU_RUN_TARGET") : nullptr;
 }
 
-bool explicit_run_target_token(const std::string& value) {
-  return normalize_processcvu_run_target_token_no_env(value) != "AUTO";
+bool explicit_run_target_token(std::string_view value) {
+  return std::string_view(normalize_processcvu_run_target_token_no_env(value)) != "AUTO";
 }
 
 enum class ProcessCvuStageRole {
@@ -214,10 +239,10 @@ void validate_processcvu_run_targets(const ProcessCvuOptions& options,
 }
 
 std::string normalize_processcvu_run_target_token(std::string value) {
-  if (auto override_v = env_run_target_override(); !override_v.empty()) {
+  if (const char* override_v = env_run_target_override()) {
     return override_v;
   }
-  return normalize_processcvu_run_target_token_no_env(std::move(value));
+  return normalize_processcvu_run_target_token_no_env(value);
 }
 
 const char* processcvu_resolved_exec_backend_token(ProcessCvuResolvedExecBackend backend) {
