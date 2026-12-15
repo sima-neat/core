@@ -64,11 +64,12 @@ def _image_run() -> pyneat.Run:
   return graph.build(pyneat.RunOptions())
 
 
-def _source_run() -> pyneat.Run:
+def _source_run(tail: str = "") -> pyneat.Run:
   graph = pyneat.Graph("lifecycle_gil_source")
   graph.add(
       pyneat.nodes.custom(
-          "videotestsrc is-live=true ! video/x-raw,format=RGB,width=32,height=24,framerate=30/1",
+          "videotestsrc is-live=true ! video/x-raw,format=RGB,width=32,height=24,framerate=30/1"
+          + tail,
           pyneat.InputRole.Source,
       )
   )
@@ -116,8 +117,10 @@ def test_model_load_releases_gil(tmp_path: Path, with_options: bool) -> None:
 
 @pytest.mark.parametrize("method", ["stop", "close"])
 def test_run_teardown_releases_gil(method: str) -> None:
-  run = _image_run()
+  # Teardown waits for the frame inside identity, so it always lasts long enough to see a tick.
+  run = _source_run(" ! identity sleep-time=100000")
   try:
+    assert run.pull(5000) is not None
     assert _ticks_during(getattr(run, method)) > 0
   finally:
     run.close()
