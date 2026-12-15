@@ -29,11 +29,11 @@ This graph consumes raw tensors, not decoded images, so the input contract is de
 
 ### Build the graph and a seed run {#step-build-seed-run}
 
-We compose the same minimal `Input -> Output` topology from chapter 004 and `build()` it into a `Run`. `build()` needs a representative sample to lock in negotiated shapes, so we pass a single seed tensor (all zeros) of the same shape the real fields will use. The seed is only for shape negotiation — the real data comes next.
+We compose the same minimal `Input -> Output` topology from chapter 004 and `build()` it into a `Run`. `build()` needs a representative sample to lock in negotiated shapes, so we pass a single seed tensor (all zeros) of the same shape the real fields will use. By default, `build()` also pushes the seed through once as a startup check and discards that result, so the program reads only the bundle's result.
 
 ### Build the bundle {#step-make-bundle}
 
-Now assemble the multi-input event. Each input gets a name via `make_tensor_sample(port_name, tensor)`, and those named fields are what the model addresses by port. Here `left` is filled with `1.0` and `right` with `2.0` so you can tell them apart on the way out.
+Now assemble the multi-input event. Each input gets a name via `make_tensor_sample(port_name, tensor)`. Here `left` is filled with `1.0` and `right` with `2.0` so you can tell them apart on the way out.
 
 **C++:** `make_bundle_sample({...})` wraps the named fields into one `Sample` whose `kind` is `Bundle`.
 
@@ -97,8 +97,8 @@ How to apply the bundle pattern beyond this two-field demo.
 
 ### Naming and routing
 
-- `port_name` is the wiring contract: it is how a multi-input model addresses each field. Match the names to the model's declared input ports.
-- The output bundle preserves field structure, so you can match results back to the inputs by name rather than position.
+- A model matches bundle fields to its inputs by position, not by `port_name`. Put the fields in the order of `model.input_specs()`. If two inputs have the same shape, swapped fields are not detected.
+- In this pass-through example, the output bundle keeps each field's `port_name`, so you can match the results to the inputs by name.
 
 ### Inspecting output bundles
 
