@@ -856,21 +856,7 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
       pipeline_internal::throw_dataflow_not_carried(where, why);
     }
     if (by_layout) {
-      // Each layout's route, for its preproc alone. Until the BoxDecode stage and the pulled
-      // tensors' facts follow the frame's layout too, a route with a BoxDecode stage keeps the
-      // refusal of unlike frames.
-      const std::string unlike = "its cameras give frames of " +
-                                 std::to_string(run->layouts.layouts.size()) +
-                                 " layouts (format, size, pitch and plane offsets)";
-      for (const DataflowModelStage& stage : run->model->stages) {
-        if (std::holds_alternative<DataflowModelStage::Wire>(stage.kind)) {
-          pipeline_internal::throw_dataflow_not_carried(
-              where,
-              {error_codes::kOptionOutOfRange, "the merge of " + std::to_string(n) + " cameras",
-               unlike + ", and a merge of unlike cameras in front of a Model with a "
-                        "BoxDecode stage is not carried yet on this backend"});
-        }
-      }
+      // Each layout's route, for its preproc's and its BoxDecode's kernels and its facts.
       for (std::uint32_t key = 0; key < run->layouts.layouts.size(); ++key) {
         DataflowLayoutRoute& layout = run->layout_routes.emplace_back();
         for (std::size_t k = 0; k < n; ++k) {
@@ -885,21 +871,36 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
         }
         layout.route =
             plan_dataflow_model_route(model_route, route_options, nv12, {}, &why, &frame);
-        if (!layout.route) {
+        std::string fact = layout.route ? dataflow_layout_route_fact(*run->model, *layout.route)
+                                        : why.subject + ": " + why.fact;
+        if (!fact.empty()) {
           const std::size_t k = static_cast<std::size_t>(
               std::find(run->layouts.of.begin(), run->layouts.of.end(), key) -
               run->layouts.of.begin());
           pipeline_internal::throw_dataflow_not_carried(
-              where,
-              {why.code, "node " + planned.chains[k].decoder_text,
-               "it gives " + std::to_string(frame.width) + "x" + std::to_string(frame.height) +
-                   (frame.nv16 ? " NV16" : " NV12") +
-                   " frames, which the Model's image preproc stage does not take: " + why.fact});
+              where, {layout.route ? error_codes::kOptionOutOfRange : why.code,
+                      "node " + planned.chains[k].decoder_text,
+                      "it gives " + std::to_string(frame.width) + "x" +
+                          std::to_string(frame.height) + (frame.nv16 ? " NV16" : " NV12") +
+                          " frames, which the Model does not take behind this merge: " +
+                          std::move(fact)});
         }
       }
     }
     run->loaded = load_dataflow_model_route(*run->model, where);
     run->binding.pulled = &run->model->output;
+    if (by_layout && run->model->output.preprocess) {
+      // The pulled tensors publish the facts of their frame's camera's layout.
+      run->pulled = std::make_shared<DataflowPulledTensor>(run->model->output);
+      for (const DataflowLayoutRoute& layout : run->layout_routes) {
+        for (const std::uint32_t stream : layout.streams) {
+          if (layout.route->output.preprocess) {
+            run->pulled->stream_preprocess.emplace_back(stream, &*layout.route->output.preprocess);
+          }
+        }
+      }
+      run->binding.pulled = run->pulled.get();
+    }
   }
   // A tap's units (DataflowCameraConfig::unit_outputs) as an encoded chain's: one camera only, of
   // H.264 (the compiler refuses a tap beside another codec's decoder).

@@ -38,6 +38,7 @@ namespace simaai::neat::runtime {
 #pragma GCC visibility push(hidden)
 
 struct DataflowModelRoute;
+struct DataflowPulledTensor; // DataflowModelRoute.h
 struct DataflowCameraConfig; // DataflowMediaSource.h
 class DataflowPendingCamera; // DataflowMediaSource.h
 
@@ -104,6 +105,9 @@ struct DataflowCameraRun {
   std::shared_ptr<void> loaded;                    ///< its loaded model and kernels
   /// A merge of unlike cameras in front of the route: per layout, its route and its streams.
   std::vector<DataflowLayoutRoute> layout_routes;
+  /// Behind a merge of unlike cameras, the route's pulled tensor with each stream's facts
+  /// (DataflowPulledTensor::stream_preprocess), which `binding.pulled` points to; else null.
+  std::shared_ptr<DataflowPulledTensor> pulled;
 };
 
 // The frames link behind the decoder (DECISIONS.md 70): its overflow, the one place that decides

@@ -2807,6 +2807,14 @@ std::shared_ptr<const PreprocessRuntimeMeta> frame_facts(const DataflowFrames* f
   // push stated in the message's stamp.
   const std::shared_ptr<const PreprocessRuntimeMeta> own =
       pulled.frames ? frame_facts(pulled.frames, message.stamp().user) : nullptr;
+  // Behind a merge of cameras of unlike layouts: the facts of the frame's camera's layout.
+  const PreprocessRuntimeMeta* layout = nullptr;
+  for (const auto& [stream, facts] : pulled.stream_preprocess) {
+    if (stream == message.stamp().stream.value) {
+      layout = facts;
+      break;
+    }
+  }
   const auto fill = [&](const DataflowPulledTensor& one) {
     Tensor& tensor = out.emplace_back();
     // The stage's output buffer is a slot of its own pool (or its Owned copy): from byte 0.
@@ -2820,6 +2828,8 @@ std::shared_ptr<const PreprocessRuntimeMeta> frame_facts(const DataflowFrames* f
       apply_dataflow_frame_semantics(one, tensor);
       if (own && one.preprocess) {
         tensor.semantic.preprocess = *own;
+      } else if (layout && one.preprocess) {
+        tensor.semantic.preprocess = *layout;
       }
     }
     tensor.envelope = envelope;
@@ -3852,6 +3862,61 @@ std::vector<DataflowJoinedInput> dataflow_joined_inputs(const DataflowModelRoute
   return ports;
 }
 
+std::string dataflow_layout_route_fact(const DataflowModelRoute& route,
+                                       const DataflowModelRoute& layout) {
+  if (layout.stages.size() != route.stages.size()) {
+    return "its route has " + std::to_string(layout.stages.size()) + " stages and the first " +
+           "camera's " + std::to_string(route.stages.size());
+  }
+  for (std::size_t i = 1; i < route.stages.size(); ++i) {
+    const DataflowModelStage& lead = route.stages[i];
+    const DataflowModelStage& own = layout.stages[i];
+    const std::string stage = "stage " + lead.key + ": ";
+    if (lead.kind.index() != own.kind.index() || lead.input_bytes != own.input_bytes ||
+        lead.output_bytes != own.output_bytes) {
+      return stage + "it is another stage for these frames than for the first camera's";
+    }
+    const auto* kernel = std::get_if<DataflowModelStage::Kernel>(&lead.kind);
+    if (!kernel) {
+      continue;
+    }
+    const auto& mine = std::get<DataflowModelStage::Kernel>(own.kind);
+    bool same = kernel->operation == mine.operation && kernel->ev74 == mine.ev74 &&
+                kernel->more.size() == mine.more.size() &&
+                kernel->packed_inputs.size() == mine.packed_inputs.size() &&
+                kernel->packed_outputs.size() == mine.packed_outputs.size() &&
+                kernel->made.size() == mine.made.size();
+    for (std::size_t v = 0; same && v < kernel->packed_inputs.size(); ++v) {
+      same = kernel->packed_inputs[v].offset == mine.packed_inputs[v].offset;
+    }
+    for (std::size_t v = 0; same && v < kernel->packed_outputs.size(); ++v) {
+      same = kernel->packed_outputs[v].offset == mine.packed_outputs[v].offset;
+    }
+#if defined(SIMANEAT_WITH_DATAFLOW_SOC_KERNELS)
+    // A kernel made at the plan (BoxDecode's): a layout's kernel is a variant of the operator's,
+    // which keeps its ports.
+    for (std::size_t v = 0; same && v < kernel->made.size(); ++v) {
+      const std::shared_ptr<df::soc::Kernel>& a = kernel->made[v];
+      const std::shared_ptr<df::soc::Kernel>& b = mine.made[v];
+      same = a && b && a->inputs().size() == b->inputs().size() &&
+             a->outputs().size() == b->outputs().size();
+      for (std::size_t t = 0; same && t < a->inputs().size(); ++t) {
+        same = a->inputs()[t] == b->inputs()[t];
+      }
+      for (std::size_t t = 0; same && t < a->outputs().size(); ++t) {
+        same = a->outputs()[t] == b->outputs()[t];
+      }
+    }
+#endif
+    if (!same) {
+      return stage + "its kernel (" + kernel->operation +
+             ") has other tensors for these frames than for the first camera's, and one operator "
+             "runs the frames of every camera of the merge";
+    }
+  }
+  return {};
+}
+
 std::vector<std::uint32_t> add_dataflow_model_ops(df::Net& net, const DataflowModelRoute& route,
                                                   const std::shared_ptr<void>& loaded_route,
                                                   const df::PortSpec& input, df::PortSpec& output,
@@ -3999,6 +4064,21 @@ std::vector<std::uint32_t> add_dataflow_model_ops(df::Net& net, const DataflowMo
       options.variants.input_offsets = [offsets](std::uint64_t key, const df::Extent&) {
         return offsets[key];
       };
+    } else if (i > 0U && layouts.size() > 1U && !last &&
+               std::holds_alternative<DataflowModelStage::Wire>(route.stages[i + 1U].kind)) {
+      // A merge of unlike cameras: the BoxDecode kernel of a frame's camera's layout (that
+      // layout's route's, made at its plan with the layout's image size and geometry), found by
+      // the frame's stream; the heads' port and offsets are the operator's.
+      std::vector<std::shared_ptr<df::soc::Kernel>> kernels;
+      for (std::uint32_t key = 0; key < layouts.size(); ++key) {
+        kernels.push_back(make_kernel(layouts[key].route->stages[i], "Graph::build",
+                                      pipeline_internal::DataflowErrorSite::Build));
+        for (const std::uint32_t stream : layouts[key].streams) {
+          options.variants.streams.push_back({stream, key});
+        }
+      }
+      options.variants.make = [kernels](std::uint64_t key, const df::Extent&)
+          -> df::Result<std::shared_ptr<df::soc::Kernel>> { return kernels[key]; };
     } else if (request.variants != Variants::None) {
       const bool decode = request.variants == Variants::DecodeByWord;
       options.variants.keyed = true; // the key is the stamp's user word (dataflow_frame_word)
@@ -4020,6 +4100,10 @@ std::vector<std::uint32_t> add_dataflow_model_ops(df::Net& net, const DataflowMo
 }
 
 #else
+
+std::string dataflow_layout_route_fact(const DataflowModelRoute&, const DataflowModelRoute&) {
+  return {};
+}
 
 std::shared_ptr<void> load_dataflow_model_route(const DataflowModelRoute&, const char* where) {
   pipeline_internal::error_util::throw_session_error(

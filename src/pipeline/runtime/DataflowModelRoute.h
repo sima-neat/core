@@ -184,6 +184,7 @@
 #include <span>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -248,6 +249,10 @@ struct DataflowPulledTensor {
   /// port's bound's, and the pull publishes each frame's own from this table by the pulled
   /// message's stamp. The route owns it. Null: one frame size.
   const DataflowFrames* frames = nullptr;
+  /// Behind a merge of cameras of unlike layouts: per stream, the facts its camera's layout's
+  /// route publishes (that route's `preprocess`, which it owns), which the pull publishes for a
+  /// message of that Stamp::stream (one search). Empty: `preprocess` for every message.
+  std::vector<std::pair<std::uint32_t, const PreprocessRuntimeMeta*>> stream_preprocess;
   /// The stage's further published tensors, in its logical order, each one a view at its own
   /// `byte_offset` of the same output buffer: the pull returns this tensor and then these, all
   /// over the one pulled message (one storage, which every one of them keeps alive). Without a
@@ -486,13 +491,23 @@ std::vector<DataflowJoinedInput> dataflow_joined_inputs(const DataflowModelRoute
 // first with `joined`, which has the input ports of dataflow_joined_inputs and reads `input`
 // for their memory only) and the spec of the last one's output port in `output`. The caller
 // connects them. `media`: every operator's ports carry the media row its input message brought
-// (a camera's frames: storage/media.h), handed on as it is.
+// (a camera's frames: storage/media.h), handed on as it is. `layouts`: a merge of cameras of
+// unlike layouts in front (DataflowLayoutRoute, each route checked by dataflow_layout_route_fact):
+// the image preproc and the BoxDecode kernel run each frame with its layout's kernel, found by
+// the frame's stream.
 std::vector<std::uint32_t>
 add_dataflow_model_ops(pipeline_internal::df::Net& net, const DataflowModelRoute& route,
                        const std::shared_ptr<void>& loaded,
                        const pipeline_internal::df::PortSpec& input,
                        pipeline_internal::df::PortSpec& output, bool joined = false,
                        bool media = false, std::span<const DataflowLayoutRoute> layouts = {});
+
+// "" when `layout`, the route planned for another layout of a merge's cameras, runs behind the
+// operators of `route` (add_dataflow_model_ops with layouts): the same stages, and a BoxDecode
+// kernel of the same tensors (only its parameters, the image's size and geometry, are the
+// layout's); otherwise what of it differs, its subject the stage.
+std::string dataflow_layout_route_fact(const DataflowModelRoute& route,
+                                       const DataflowModelRoute& layout);
 
 // The pulled tensor's Semantic behind an image preproc stage or a BoxDecode stage
 // (`pulled.frame_semantics`): the tiled output's storage description in Semantic::tess, the

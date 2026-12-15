@@ -1391,8 +1391,7 @@ void model_rows(const std::string& archive) {
   }
   {
     // Cameras of two formats in front of a Model are planned once they answer, each by its own
-    // layout's preproc; a YOLOv8's BoxDecode stage refuses unlike frames there (the cameras here
-    // hang up first).
+    // layout's preproc and BoxDecode kernel (the cameras here hang up first).
     const Graph into = detector(&nv16);
     Graph g;
     g.connect(nodes::groups::RtspDecodedInput(options()), into);
