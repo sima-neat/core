@@ -3679,11 +3679,17 @@ private:
             out += (k ? "," : "") + std::to_string(shape[k]);
           return out + "]";
         };
+        // A Mat carries no shape span: print the HW or HWC dimensions the matcher compared.
+        const std::array<std::int64_t, 3> mat{geometry.height, geometry.width, geometry.depth};
+        const auto got = geometry.shape.empty()
+                             ? std::span<const std::int64_t>(
+                                   mat.data(), geometry.layout == TensorLayout::HW ? 2U : 3U)
+                             : geometry.shape;
         throw_model_error(
             error_codes::kInputShape,
             std::string(where) + ": ingress[" + std::to_string(i) +
                 "] does not match canonical logical_shape " + dims(expected.logical_shape) +
-                ", got " + dims(geometry.shape),
+                ", got " + dims(got),
             "Pass every logical axis, including non-unit batch, as declared by the model.");
       }
       return;
