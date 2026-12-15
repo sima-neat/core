@@ -179,9 +179,8 @@ void check_yuv(const Tensor& tensor, std::int64_t payload_size, const std::strin
   }
 }
 
-// Pulls the two repeated frames and checks that each is a valid tensor in one of `formats` (any
-// format when empty). A zero expected axis accepts any size; an odd expected axis that the format
-// requires to be even accepts one less or one more.
+// A zero expected axis accepts any size; an odd expected axis that the format requires to be
+// even accepts one less or one more.
 std::vector<std::uint8_t> check_still(Graph& graph, const std::string& label,
                                       const std::vector<PixelFormat>& formats, int width,
                                       int height, bool check_dsp = false) {
@@ -217,8 +216,8 @@ std::vector<std::uint8_t> check_still(Graph& graph, const std::string& label,
     }
     std::cout << std::endl;
     require(valid, label + ": invalid tensor: " + why_invalid);
-    require(actual.has_value() && (formats.empty() || std::find(formats.begin(), formats.end(),
-                                                                *actual) != formats.end()),
+    require(actual.has_value() &&
+                std::find(formats.begin(), formats.end(), *actual) != formats.end(),
             label + ": wrong pixel format");
     const auto [even_width, even_height] = even_axes(*actual);
     const auto matches = [](int got, int expected, bool even) {
