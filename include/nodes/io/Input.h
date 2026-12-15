@@ -104,7 +104,7 @@ struct InputOptions {
   /// Optional full caps string override (used for multi-tensor caps).
   std::string caps_override;
 
-  bool is_live = true;         ///< Mark the source as live (`appsrc` `is-live`).
+  bool is_live = true; ///< Mark the source as live (`appsrc` `is-live`).
   /// Enable source timestamping. An encoded input only uses running time when neither PTS nor
   /// DTS is set and the source has a running time available.
   bool do_timestamp = true;
