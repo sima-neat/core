@@ -430,11 +430,12 @@ int main(int argc, char** argv) {
                      "input 'noisy_latent': ingress[0] does not match canonical logical_shape "
                      "[2,1,192,144], got [1,1,192,144]");
     }
-    // A Mat has no shape of its own: the refusal prints its rows, columns and channels.
-    for (const auto& [type, got] : {std::pair{CV_32FC1, "[1,1]"}, std::pair{CV_32FC3, "[4,7,3]"}}) {
+    // A Mat has no shape of its own: the refusal prints its rows, columns and channels. Both
+    // have one row, because this input's capacity check refuses a taller Mat first.
+    for (const auto& [type, got] : {std::pair{CV_32FC1, "[1,1]"}, std::pair{CV_32FC3, "[1,7,3]"}}) {
       std::vector<cv::Mat> bad(kVectorInputs.size(), cv::Mat(1, 1, CV_32FC1, cv::Scalar(0)));
       if (type == CV_32FC3)
-        bad[kLatentInput] = cv::Mat(4, 7, CV_32FC3, cv::Scalar(0));
+        bad[kLatentInput] = cv::Mat(1, 7, CV_32FC3, cv::Scalar(0));
       check_rejected(std::string("a Mat noisy latent of ") + got, bad,
                      std::string("input 'noisy_latent': ingress[0] does not match canonical "
                                  "logical_shape [2,1,192,144], got ") +
