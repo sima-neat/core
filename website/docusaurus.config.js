@@ -322,6 +322,10 @@ const config = {
   ],
   themes: ["docusaurus-theme-openapi-docs"],
   themeConfig: {
+    // ApiItem wraps every docs page and reads sessionStorage unguarded; Send is hidden: keep nothing.
+    api: {
+      authPersistence: false,
+    },
     docs: {
       sidebar: {
         autoCollapseCategories: true,
