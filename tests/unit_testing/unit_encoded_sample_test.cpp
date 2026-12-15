@@ -1,4 +1,5 @@
 #include "pipeline/EncodedSampleUtil.h"
+#include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
 #include "pipeline/NeatError.h"
 #include "pipeline/TensorAdapters.h"
@@ -480,18 +481,23 @@ void check_failed_encoded_holder_release() {
             "failed-push fixture must reach the shared running-time fallback");
     require(gst_app_src_end_of_stream(GST_APP_SRC(fixture.src.get())) == GST_FLOW_OK,
             "could not end input before failed push");
-    constexpr const char* failure = "synthetic encoded holder push failure";
-    GError* error = g_error_new_literal(GST_STREAM_ERROR, GST_STREAM_ERROR_FAILED, failure);
+    constexpr const char* failure_id = "test.encoded_holder_push_failure";
+    GError* error = g_error_new_literal(GST_STREAM_ERROR, GST_STREAM_ERROR_FAILED,
+                                        "synthetic encoded holder push failure");
+    GstStructure* detail =
+        gst_structure_new("simaai-neat-error", "neat-schema-version", G_TYPE_UINT, 1U,
+                          "neat-diagnostic-id", G_TYPE_STRING, failure_id, nullptr);
     const bool posted = gst_element_post_message(
         fixture.pipeline.get(),
-        gst_message_new_error(GST_OBJECT(fixture.src.get()), error, nullptr));
+        gst_message_new_error_with_details(GST_OBJECT(fixture.src.get()), error, nullptr, detail));
     g_error_free(error);
     require(posted, "could not post a test bus error for the failed push");
     bool got_error = false;
     try {
       (void)fixture.stream.try_push_holder(message.tensors.front().storage->holder);
     } catch (const NeatError& e) {
-      got_error = std::string_view(e.what()).find(failure) != std::string_view::npos;
+      got_error = e.report().error_code == error_codes::kRuntimeElementFailed &&
+                  e.report().repro_note.find(failure_id) != std::string::npos;
     }
     require(got_error, "failed encoded holder push did not report the test bus error");
     require(!GST_CLOCK_TIME_IS_VALID(GST_BUFFER_PTS(buffer)) &&
