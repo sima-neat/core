@@ -308,6 +308,20 @@ RUN_TEST("graph_migration_phaseC_model_endpoint_exposure_test", [] {
       route_with_boundaries.save(path.string());
       check_names(Graph::load(path.string()), expected_inputs, expected_outputs,
                   (label + " after load").c_str());
+
+      // Older files can describe a full route with an empty or absent role.
+      std::ifstream stream(path);
+      auto legacy = nlohmann::json::parse(stream);
+      stream.close();
+      auto& fragment = legacy.at("model_fragments").at(0);
+      fragment["stage_role"] = "";
+      std::ofstream(path) << legacy.dump();
+      check_names(Graph::load(path.string()), expected_inputs, expected_outputs,
+                  (label + " with empty role").c_str());
+      fragment.erase("stage_role");
+      std::ofstream(path) << legacy.dump();
+      check_names(Graph::load(path.string()), expected_inputs, expected_outputs,
+                  (label + " without role").c_str());
     }
   }
 

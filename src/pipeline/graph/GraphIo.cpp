@@ -1678,9 +1678,8 @@ struct SavedModelFragment {
   std::optional<Model::Stage> stage;
   std::optional<bool> continues_stage;
   bool typed = false;
-  // For older files, absent role meant a full *route*, not Model::Stage::Full.
   bool is_route() const {
-    return plan.provenance.model_stage_role.empty() || plan.provenance.model_stage_role == "route";
+    return plan.provenance.model_stage_role == "route";
   }
 };
 
@@ -1741,7 +1740,10 @@ SavedModelFragment parse_saved_model_fragment(const JsonValue& item,
   if (provenance.model_source_path.empty())
     throw std::invalid_argument("model_fragments entry is missing source_path");
   provenance.model_id = scalar_field(obj, "model_id", std::string{});
-  provenance.model_stage_role = scalar_field(obj, "stage_role", std::string("route"));
+  // Older files use an absent or empty role for a route, not Model::Stage::Full.
+  provenance.model_stage_role = scalar_field(obj, "stage_role", std::string{});
+  if (provenance.model_stage_role.empty())
+    provenance.model_stage_role = "route";
   fragment.continues_stage = optional_field<bool>(obj, "continues_model_stage");
   fragment.typed = claims_typed_model(obj, nodes, start, end);
   fragment.stage = saved_model_stage(provenance.model_stage_role);
