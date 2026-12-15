@@ -101,8 +101,8 @@ std::string temp_path(const std::string& name) {
       .string();
 }
 
-Graph usb_graph(const CameraInputOptions& opt) {
-  Graph g;
+Graph usb_graph(const CameraInputOptions& opt, const GraphOptions& graph_opt = {}) {
+  Graph g(graph_opt);
   g.add(nodes::CameraInput(opt));
   g.add(nodes::Output());
   return g;
@@ -110,6 +110,23 @@ Graph usb_graph(const CameraInputOptions& opt) {
 
 const std::string kDescription =
     std::string("CameraInput (USB) '") + kId + "': carried by the Dataflow backend only";
+
+// Graph::describe() lists the node by default and gives its one line when asked for the backend
+// fragment; it never throws, on either backend.
+void require_describes(const Graph& g, const std::string& row) {
+  require_contains(g.describe(), "0) CameraInput", row + ": describe() lists the node");
+  GraphPrinter::Options with_fragment;
+  with_fragment.show_backend_fragment = true;
+  require_contains(g.describe(with_fragment), kDescription,
+                   row + ": describe() with the backend fragment");
+}
+
+GraphOptions with_name_transform() {
+  GraphOptions opt;
+  opt.element_name_prefix = "cam_";
+  opt.element_name_suffix = "_t";
+  return opt;
+}
 
 // ---- rows that hold on both backends ------------------------------------------------------------
 
@@ -352,7 +369,7 @@ void save_and_load() {
     const Graph loaded = Graph::load(first);
     loaded.save(second);
     require(read_file(second) == saved, "load then save gives the same file");
-    require_contains(loaded.describe(), kDescription, "the loaded node is the USB CameraInput");
+    require_describes(loaded, "the loaded USB CameraInput");
     std::remove(first.c_str());
     std::remove(second.c_str());
   }
@@ -381,7 +398,12 @@ void save_and_load() {
 }
 
 void describe_names_the_node() {
-  require_contains(usb_graph(usb()).describe(), kDescription, "Graph::describe of a USB graph");
+  require_describes(usb_graph(usb()), "a built USB graph");
+  require_describes(usb_graph(usb(), with_name_transform()), "a built USB graph, name transform");
+  const std::string path = temp_path("named");
+  usb_graph(usb(), with_name_transform()).save(path);
+  require_describes(Graph::load(path), "a loaded USB graph, name transform");
+  std::remove(path.c_str());
 }
 
 // ---- GStreamer --------------------------------------------------------------------------------

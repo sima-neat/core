@@ -1704,8 +1704,19 @@ std::string Graph::describe(const GraphPrinter::Options& opt) const {
 
   const NameTransform name_transform = make_name_transform(opt_);
   const auto nodes = linear_nodes_snapshot("Graph::describe");
-  const std::vector<std::shared_ptr<Node>> describe_nodes =
+  std::vector<std::shared_ptr<Node>> describe_nodes =
       session_build_materialize_model_bound_nodes(nodes, false);
+  // A USB CameraInput has no GStreamer text: one line names it, on either backend, with or
+  // without a name transform.
+  for (auto& node : describe_nodes) {
+    const CameraInputOptions* usb =
+        node ? internal::camera::usb_camera_input_options(*node) : nullptr;
+    if (usb) {
+      node = std::make_shared<ConfiguredNode>(node->kind(), node->user_label(),
+                                              internal::camera::usb_camera_input_description(*usb),
+                                              std::vector<std::string>{});
+    }
+  }
   if (!name_transform_enabled(name_transform)) {
     return pipeline_internal::redact_gst_credentials(GraphPrinter::to_text(describe_nodes, opt));
   }
@@ -1718,13 +1729,7 @@ std::string Graph::describe(const GraphPrinter::Options& opt) const {
       renamed.push_back(nullptr);
       continue;
     }
-    // A USB CameraInput has no GStreamer text: one line names it, on either backend.
-    const CameraInputOptions* usb = internal::camera::usb_camera_input_options(*node);
-    NodeFragment frag;
-    if (usb)
-      frag.fragment = internal::camera::usb_camera_input_description(*usb);
-    else
-      frag = make_node_fragment(node, static_cast<int>(i), name_transform);
+    const NodeFragment frag = make_node_fragment(node, static_cast<int>(i), name_transform);
     renamed.push_back(std::make_shared<ConfiguredNode>(node->kind(), node->user_label(),
                                                        frag.fragment, frag.element_names));
   }
