@@ -94,9 +94,7 @@ simaai::neat::Graph ImageInputGroup(const ImageInputGroupOptions& opt) {
         R"(capsfilter caps="video/x-raw,width=(int)[2,2147483646,2],height=(int)[2,2147483646,2]")"));
   }
 
-  // Honor explicit finite source counts exactly.  A still-image fixture that asks for one frame
-  // must not be silently inflated into a large burst before the hardware encode/decode path; burst
-  // stress belongs in dedicated decoder tests, not in every finite image source.
+  // Keep finite frame counts exact; extra repeated frames can overload the encoder path.
   nodes.push_back(nodes::ImageFreeze(opt.imagefreeze_num_buffers));
 
   if (want_videorate) {
