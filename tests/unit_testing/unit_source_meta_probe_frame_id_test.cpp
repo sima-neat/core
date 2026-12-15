@@ -16,6 +16,7 @@
 #include <gst/gst.h>
 #include <gstsimaaitensorbuffer_meta.h>
 
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -65,6 +66,54 @@ void run_probe(BufferPtr& buffer, const char* stage) {
   require(bool(buffer), std::string("probe dropped the buffer at ") + stage);
   require(GST_MINI_OBJECT_REFCOUNT_VALUE(buffer.get()) == 1,
           std::string("probe left extra buffer references at ") + stage);
+}
+
+void measure_source_meta_probe() {
+  constexpr int kFields = 40;
+  constexpr int kWarmup = 128;
+  constexpr int kIterations = 2048;
+  BufferPtr frame = make_frame(0);
+  GstStructure* structure = add_sima_meta(frame.get());
+  gst_structure_set(structure, "frame-id", G_TYPE_INT64, gint64(42), nullptr);
+  run_probe(frame, "perf-source");
+  auto* meta = gst_buffer_get_custom_meta(frame.get(), "GstSimaMeta");
+  structure = gst_custom_meta_get_structure(meta);
+  const int extra_fields = kFields - gst_structure_n_fields(structure);
+  require(extra_fields > 0, "source metadata exceeds the timing fixture");
+  for (int i = 0; i < extra_fields; ++i) {
+    const std::string name = "perf-field-" + std::to_string(i);
+    gst_structure_set(structure, name.c_str(), G_TYPE_INT, i, nullptr);
+  }
+  for (int i = 0; i < kWarmup; ++i)
+    run_probe(frame, "perf-source");
+
+  simaai::neat::graph_build_internal::SourceSimaMetaProbeCtx ctx;
+  ctx.element_name = "perf-source";
+  ctx.buffer_name = "perf-source";
+  GstPadProbeInfo info{};
+  info.type = GST_PAD_PROBE_TYPE_BUFFER;
+  const auto start = std::chrono::steady_clock::now();
+  bool valid = true;
+  for (int i = 0; i < kIterations; ++i) {
+    info.data = frame.release();
+    const auto result =
+        simaai::neat::graph_build_internal::source_sima_meta_probe_cb(nullptr, &info, &ctx);
+    frame.reset(GST_PAD_PROBE_INFO_BUFFER(&info));
+    valid = valid && result == GST_PAD_PROBE_OK && frame &&
+            GST_MINI_OBJECT_REFCOUNT_VALUE(frame.get()) == 1;
+  }
+  const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(
+      std::chrono::steady_clock::now() - start);
+  const auto ns_per_probe = elapsed.count() / kIterations;
+  require(valid, "source metadata probe rejected, dropped, or retained a buffer during timing");
+  meta = gst_buffer_get_custom_meta(frame.get(), "GstSimaMeta");
+  structure = meta ? gst_custom_meta_get_structure(meta) : nullptr;
+  gint value = -1;
+  require(structure && gst_structure_n_fields(structure) == kFields &&
+              gst_structure_get_int(structure, "perf-field-0", &value) && value == 0,
+          "source metadata probe changed an unrelated custom field");
+  std::cout << "[PERF] source_sima_meta_probe fields=" << gst_structure_n_fields(structure)
+            << " iterations=" << kIterations << " ns_per_probe=" << ns_per_probe << "\n";
 }
 
 FrameIds read_ids(GstBuffer* buffer) {
@@ -144,6 +193,7 @@ RUN_TEST(
       simaai::neat::gst_init_once();
       require(simaai::gst::tensor_buffer_register_meta(),
               "TensorBuffer metadata registration failed");
+      measure_source_meta_probe();
       check_independent_source_credits();
 
       // Frames without a usable ID, bare or with an invalid source frame ID, take one new

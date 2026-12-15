@@ -529,13 +529,11 @@ bool ensure_custom_meta_structure_mutable(GstBuffer* buffer, const char* meta_na
     }
   }
   GstCustomMeta* meta = gst_buffer_get_custom_meta(buffer, meta_name);
-  bool added_meta = false;
   if (!meta) {
     if (!gst_buffer_is_writable(buffer)) {
       return false;
     }
     meta = gst_buffer_add_custom_meta(buffer, meta_name);
-    added_meta = true;
   }
   if (!meta) {
     return false;
@@ -544,41 +542,9 @@ bool ensure_custom_meta_structure_mutable(GstBuffer* buffer, const char* meta_na
   if (!s) {
     return false;
   }
-
-  bool structure_mutable = added_meta;
-#if defined(GST_STRUCTURE_IS_MUTABLE)
-  structure_mutable = GST_STRUCTURE_IS_MUTABLE(s);
-#elif defined(GST_STRUCTURE_IS_WRITABLE)
-  structure_mutable = GST_STRUCTURE_IS_WRITABLE(s);
-#endif
-  if (!structure_mutable) {
-    if (!gst_buffer_is_writable(buffer)) {
-      return false;
-    }
-    GstStructure* snapshot = gst_structure_copy(s);
-    gst_buffer_remove_meta(buffer, &meta->meta);
-    meta = gst_buffer_add_custom_meta(buffer, meta_name);
-    s = meta ? gst_custom_meta_get_structure(meta) : nullptr;
-    if (!s) {
-      if (snapshot) {
-        gst_structure_free(snapshot);
-      }
-      return false;
-    }
-    if (snapshot) {
-      const gint n_fields = gst_structure_n_fields(snapshot);
-      for (gint i = 0; i < n_fields; ++i) {
-        const char* fname = gst_structure_nth_field_name(snapshot, i);
-        if (!fname) {
-          continue;
-        }
-        const GValue* val = gst_structure_get_value(snapshot, fname);
-        if (val) {
-          gst_structure_set_value(s, fname, val);
-        }
-      }
-      gst_structure_free(snapshot);
-    }
+  // GstCustomMeta's structure follows the writability of its owning buffer.
+  if (!gst_buffer_is_writable(buffer)) {
+    return false;
   }
 
   *meta_out = meta;
@@ -2708,22 +2674,10 @@ int64_t next_input_frame_id() {
 
 bool maybe_add_simaai_meta(GstBuffer* buffer, int64_t frame_id, const InputOptions& opt) {
 #if SIMA_HAS_SIMAAI_POOL
-  if (!buffer)
+  if (!buffer || !gst_buffer_is_writable(buffer))
     return false;
   dump_sima_meta(buffer, "maybe_add_simaai_meta(before)");
   GstCustomMeta* meta = gst_buffer_get_custom_meta(buffer, "GstSimaMeta");
-  if (meta) {
-    GstStructure* s = gst_custom_meta_get_structure(meta);
-#if defined(GST_STRUCTURE_IS_WRITABLE)
-    if (!s || !GST_STRUCTURE_IS_WRITABLE(s)) {
-      gst_buffer_remove_meta(buffer, &meta->meta);
-      meta = nullptr;
-    }
-#else
-    if (!s)
-      meta = nullptr;
-#endif
-  }
   if (!meta) {
     meta = gst_buffer_add_custom_meta(buffer, "GstSimaMeta");
   }
@@ -2767,7 +2721,7 @@ bool maybe_add_simaai_meta(GstBuffer* buffer, int64_t frame_id, const InputOptio
 
 void maybe_update_simaai_meta_name(GstBuffer* buffer, const std::string& name) {
 #if SIMA_HAS_SIMAAI_POOL
-  if (!buffer || name.empty())
+  if (!buffer || name.empty() || !gst_buffer_is_writable(buffer))
     return;
   GstCustomMeta* meta = gst_buffer_get_custom_meta(buffer, "GstSimaMeta");
   if (!meta)
@@ -2775,12 +2729,6 @@ void maybe_update_simaai_meta_name(GstBuffer* buffer, const std::string& name) {
   GstStructure* s = gst_custom_meta_get_structure(meta);
   if (!s)
     return;
-#if defined(GST_STRUCTURE_IS_WRITABLE)
-  if (!GST_STRUCTURE_IS_WRITABLE(s))
-    return;
-#else
-  return;
-#endif
   gst_structure_set(s, "buffer-name", G_TYPE_STRING, name.c_str(), "origin_stage_id", G_TYPE_STRING,
                     name.c_str(), nullptr);
 #else
@@ -2951,41 +2899,8 @@ bool update_simaai_meta_fields(GstBuffer* buffer, const std::optional<int64_t>& 
   GstStructure* s = gst_custom_meta_get_structure(meta);
   if (!s)
     return false;
-  bool structure_mutable = true;
-#if defined(GST_STRUCTURE_IS_MUTABLE)
-  structure_mutable = GST_STRUCTURE_IS_MUTABLE(s);
-#elif defined(GST_STRUCTURE_IS_WRITABLE)
-  structure_mutable = GST_STRUCTURE_IS_WRITABLE(s);
-#else
-  structure_mutable = false;
-#endif
-  GstStructure* snapshot = nullptr;
-  if (!structure_mutable) {
-    if (!gst_buffer_is_writable(buffer)) {
-      return false;
-    }
-    snapshot = gst_structure_copy(s);
-    gst_buffer_remove_meta(buffer, &meta->meta);
-    meta = gst_buffer_add_custom_meta(buffer, "GstSimaMeta");
-    s = meta ? gst_custom_meta_get_structure(meta) : nullptr;
-    if (!s) {
-      if (snapshot)
-        gst_structure_free(snapshot);
-      return false;
-    }
-    if (snapshot) {
-      const gint n_fields = gst_structure_n_fields(snapshot);
-      for (gint i = 0; i < n_fields; ++i) {
-        const char* fname = gst_structure_nth_field_name(snapshot, i);
-        if (!fname)
-          continue;
-        const GValue* val = gst_structure_get_value(snapshot, fname);
-        if (!val)
-          continue;
-        gst_structure_set_value(s, fname, val);
-      }
-      gst_structure_free(snapshot);
-    }
+  if (!gst_buffer_is_writable(buffer)) {
+    return false;
   }
   if (frame_id_override.has_value()) {
     gst_structure_set(s, "frame-id", G_TYPE_INT64, static_cast<gint64>(*frame_id_override),
