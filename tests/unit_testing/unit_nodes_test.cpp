@@ -132,7 +132,8 @@ int main() {
 
     simaai::neat::CameraInputOptions fallback_cam_opt = cam_opt;
     fallback_cam_opt.allow_cpu_fallback = true;
-    auto camera_factory = &simaai::neat::nodes::CameraInput;
+    std::shared_ptr<simaai::neat::Node> (*camera_factory)(simaai::neat::CameraInputOptions) =
+        &simaai::neat::nodes::CameraInput;
     auto cam = camera_factory(fallback_cam_opt);
     require_contains(cam->backend_fragment(0), "libcamerasrc name=n0_camera_src",
                      "CameraInput source missing");
