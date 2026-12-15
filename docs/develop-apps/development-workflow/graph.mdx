@@ -709,7 +709,7 @@ Migrate preview source code as follows:
 :::
 
 
-### Several cameras into one model on the Dataflow backend
+### Several cameras into one model on the Dataflow backend {#several-cameras-into-one-model-on-the-dataflow-backend}
 
 Connect each camera's `RtspDecodedInput` to the same detector graph with plain `connect()` calls, or with a `RealtimeLatestByStream` link. On the Dataflow backend the cameras then share one model route, as they share one fused pipeline on the GStreamer backend:
 
@@ -718,13 +718,15 @@ Connect each camera's `RtspDecodedInput` to the same detector graph with plain `
 - `max_inflight_per_stream` (default 4) bounds one camera's frames between its decoder and their results. `max_inflight_total` bounds all cameras together: the smallest value set on the links, otherwise `SIMA_GRAPH_REALTIME_CREDIT_MAX_INFLIGHT_GLOBAL`, otherwise the smaller of 8 and the sum of the per-camera bounds. A total of 0 sets no total bound, as on the GStreamer backend.
 - A lost camera ends only its own stream, and the other cameras go on. The detector's output closes when every camera has ended: `Closed`, with `io.source_ended` when there are several cameras.
 - A camera that cannot be reached when the graph is built fails the build with the same error as on the GStreamer backend.
-- An application `Input` can join the cameras: declare its frames as NV12 of the cameras' size (`InputOptions::format` set to `FormatTag::NV12`, with `width` and `height`), connect it to the detector after the cameras or with a `RealtimeLatestByStream` link, and push frames with `Run::push`. Its frames take their turn with the cameras' frames and do not count against `max_inflight_per_stream` or `max_inflight_total`. A pushed frame does not wait for its turn: while one is still waiting, a newer one replaces it, as on the GStreamer backend. `close_input()` ends only that input; the detector's output closes once every camera has ended and the input is closed.
+- An application `Input` can join cameras that all give NV12 frames of one layout: declare its frames as NV12 of the cameras' size (`InputOptions::format` set to `FormatTag::NV12`, with `width` and `height`), connect it to the detector after the cameras or with a `RealtimeLatestByStream` link, and push frames with `Run::push`. Its frames take their turn with the cameras' frames and do not count against `max_inflight_per_stream` or `max_inflight_total`. A pushed frame does not wait for its turn: while one is still waiting, a newer one replaces it, as on the GStreamer backend. `close_input()` ends only that input; the detector's output closes once every camera has ended and the input is closed.
 
 The cameras may differ in frame size, pixel format and bus: IP cameras, MIPI cameras and USB cameras (`CameraInput`) can feed one model. No option is needed:
 
 - each camera's frames are preprocessed for the model in that camera's own size and format, and each result's coordinates are in its own camera's pixels;
-- up to 16 different frame layouts (size, format and color together) and up to 64 cameras feed one model; more fail the build;
+- up to 16 different frame layouts and up to 64 cameras feed one model; more fail the build. A layout is a frame size and format, with the rows and planes where the camera's source puts them in memory: cameras of one size and format on different buses may be two layouts, and `YUYV` cameras of different color are always two layouts;
 - a model without its own image preprocessing takes its input as it is, so every camera must match it.
+
+Cameras connected to one `Output` without a model may differ in the same ways, up to 64 cameras. Each pulled frame is described by its own camera: its size, format, `Sample::caps_string` and frame duration.
 
 Two behaviors differ from the GStreamer backend:
 
@@ -738,8 +740,8 @@ The Dataflow backend refuses these graphs at build, with an error that names the
 - more than 64 cameras into one detector;
 - an encoded stream (`RtspEncodedInput`) linked into the detector;
 - a `Queue` behind a camera's decoder whose overflow policy is not `OverflowPolicy::KeepLatest`;
-- an application `Input` linked into the detector that does not declare NV12 frames of the cameras' size.
-- an application `Input` linked into the detector beside 4:2:2 Motion JPEG cameras (`out_format = FormatTag::NV16`).
+- an application `Input` linked into the detector that does not declare NV12 frames of the cameras' size;
+- an application `Input` linked into the detector beside cameras of different frame layouts, or beside cameras that give `NV16` or `YUYV` frames.
 
 ## Scale from one stream to many
 

@@ -251,7 +251,7 @@ neat::Run run = graph.build();
 neat::TensorList frame = run.pull("left", std::chrono::milliseconds(5000)).value();
 ```
 
-When the second camera starts, the first one may pause once for a fraction of a second. To run one model on both cameras, connect each `CameraInput` to the same model graph, as [Several cameras into one model](/develop-apps/development-workflow/graph#several-cameras-into-one-model-on-the-dataflow-backend) describes; each result's `Sample::stream_id` names its camera. On the Dataflow backend the cameras may differ in size and format, and may be USB or IP cameras too.
+To run one model on both cameras, connect each `CameraInput` to the same model graph, as [Several cameras into one model](/develop-apps/development-workflow/graph#several-cameras-into-one-model-on-the-dataflow-backend) describes; each result's `Sample::stream_id` names its camera. On the Dataflow backend the cameras may differ in size and format, and may be USB or IP cameras too.
 
 ## Choose the right memory mode
 
@@ -311,7 +311,7 @@ The camera gives you frames. The CVU should do the frame math. The CPU should no
 | Strict zero-copy fails | Set `allow_cpu_fallback = true`, or use a camera stack that delivers each frame as one DMA-BUF. |
 | `io.camera_not_found` | `camera_name` is not a name `cam -l` lists, or the camera is not detected. |
 | `io.open` | Another program holds the camera, or two `CameraInput` nodes open the same camera: set `camera_name` on each. |
-| `misconfig.pipeline_shape` naming an odd size | Ask for an even width and height. |
+| `misconfig.media_caps` naming an odd size | Ask for an even width and height. |
 | `build.plugin_missing` on the Dataflow backend | The board's Neat runtime has no camera library. Select the GStreamer backend, as the message says. |
 | Output colors look wrong | Confirm the frame is interpreted as `NV12`, not RGB/BGR. If a JPEG produced directly from `libcamerasrc` is also wrong, debug camera ISP/tuning before debugging Neat. |
 | Throughput is low | Remove CPU video conversion/scaling, pull continuously, and use a live-source queue policy that favors freshness. |

@@ -152,9 +152,9 @@ frame = run.pull_result(timeout_ms=5000).value()
 </CodeTab>
 </CodeTabs>
 
-`camera_info()` validates the options as `CameraInput` does, finds the camera by its ID, checks that it lists the mode and, for decoded frames, reads one frame: `decoded_format` is the layout the camera's JPEGs decode to. Most webcams send 4:2:2 JPEGs, which decode to `NV16`. Passing `info` to `CameraInput` saves the build a second frame read. A failure throws (`std::runtime_error` in C++) with a message that lists the connected IDs or the camera's modes.
+`camera_info()` validates the options as `CameraInput` does, finds the camera by its ID, checks that it lists the mode and, for `NV12`, `NV16` and `MJPEG`, reads one frame: `decoded_format` is the layout the camera's JPEGs decode to. Most webcams send 4:2:2 JPEGs, which decode to `NV16`. For `YUYV` it reads no frame and records the camera's color in `color`. Passing `info` to `CameraInput` saves the build a second frame read. A failure throws (`std::runtime_error` in C++) with a message that lists the connected IDs or the camera's modes.
 
-Because `CameraInput` owns the source, build the graph without a public `Input` node.
+`CameraInput` owns its source: the program does not push frames into it.
 
 ## API surface
 
@@ -210,21 +210,30 @@ node = pyneat.nodes.camera_input(opt, info)  # USB, info = pyneat.camera_info(op
 | --- | --- | --- |
 | MIPI, `NV12` | Yes. | Yes. |
 | MIPI, another raw format | Refused at `Graph::build` (`misconfig.option_out_of_range`): a MIPI camera gives `NV12` frames on this backend. | Yes, when the camera offers it. |
-| USB, `NV12` or `NV16` | Yes: the camera's JPEGs are decoded inside `CameraInput`. | Refused at `Graph::build` (`misconfig.pipeline_shape`): use `nodes::UsbCameraInput` with the same camera ID. |
-| USB, `MJPEG` | Yes: one JPEG picture per frame, to an `Output` or to a `SimaDecode` of type `MJPEG` (a `Queue` between them is allowed). Into a model or any other node, refused at `Graph::build` (`misconfig.pipeline_shape`). | Use `nodes::UsbCameraInput`. |
-| USB, `YUYV` | Yes: packed 4:2:2 frames, for `Preproc` or `ColorConvert` with `camera_info().color`. Even width only. | Use `nodes::UsbCameraInput` ([Capture YUYV](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)). |
+| USB, `NV12` or `NV16` | Yes: the camera's JPEGs are decoded inside `CameraInput`, so a `SimaDecode` behind the camera is refused. | Refused at `Graph::build` (`misconfig.pipeline_shape`): use `nodes::UsbCameraInput` with the same camera ID. |
+| USB, `MJPEG` | Yes: one JPEG picture per frame, to an `Output` or to a `SimaDecode` of type `MJPEG` (a `Queue` between them is allowed). Into a model or any other node, refused at `Graph::build` (`misconfig.pipeline_shape`). The JPEGs and their decoded frames cannot both go out: an `Output` beside the `SimaDecode` is refused. | Use `nodes::UsbCameraInput`. |
+| USB, `YUYV` | Yes: packed 4:2:2 frames to an `Output`, or into a model whose input format is `NV12`, `NV16` or `YUYV`. Even width only. A decoder behind the camera is refused (`misconfig.pipeline_shape`). | Use `nodes::UsbCameraInput` ([Capture YUYV](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)). |
 
 A refusal names what is not carried and how to select the other backend. Neither backend falls back to the other.
 
-On the Dataflow backend each frame also carries its capture time: see [Frame time and sensor fusion](#frame-time). On the GStreamer backend `Tensor::metadata()` gives no media facts.
+On the Dataflow backend a model takes a camera's frames as they come, with no conversion stage, when its input format (`preprocess.color_convert.input_format`) fits them:
+
+| Camera frames | Model input format |
+| --- | --- |
+| `NV12` or `NV16` | `NV12` or `NV16` |
+| `YUYV` | `NV12`, `NV16` or `YUYV` |
+
+The model's preprocessing reads `NV12` and `NV16` frames as BT.601 full range. It reads a `YUYV` camera's frames with the camera's own color, the one `camera_info().color` reports, unless the model's `Preproc` sets `input_color`.
+
+On the Dataflow backend each frame also carries its capture time: see [Frame time and sensor fusion](#frame-time). On the GStreamer backend `Tensor::metadata()` has no `media`.
 
 ## Input and output contract
 
 | Contract item | Behavior |
 | --- | --- |
 | Input role | Source node. The graph pulls frames from the camera; the app does not push samples into this node. |
-| Output media type | `video/x-raw`. |
-| Output format | The requested `format`. |
+| Output media type | `video/x-raw`. With `format` `"MJPEG"`: `image/jpeg`, one encoded JPEG picture per sample (`PayloadType::Encoded`, codec `JPEG`). |
+| Output format | The requested `format`. A `YUYV` frame is tagged `YUY2`, as GStreamer names it, and its tensor is `UInt8` in HWC layout, shape `{height, width, 2}`. |
 | Memory contract | The camera's frames go downstream in device memory without a copy. On the GStreamer backend, with fallback enabled, a MIPI frame that is not one DMA-BUF is copied into a CMA DMA-BUF. |
 | Caps certainty | Static hint based on the requested options. |
 
@@ -313,8 +322,7 @@ def frame_time(run, readout_ns):
 ## Limits
 
 - One program at a time holds a camera. A second program, or a second `CameraInput` on the same camera, fails `Graph::build` with `io.open`.
-- `capture_buffer_count` is at most `128`. A graph that holds more frames of a MIPI camera at once than the camera takes fails `Graph::build` with `misconfig.option_out_of_range`; the message gives the numbers. Lower `capture_buffer_count`, `queue_depth`, or the `max_buffers` of the `Queue` or `Output` behind the camera.
-- When a second MIPI camera starts, the first one may pause once, for a fraction of a second, and its frames of that moment are lost.
+- `capture_buffer_count` is at most `128`. The camera's driver decides how many frames it gives. A graph that holds more frames of a MIPI camera at once than the driver gives fails `Graph::build` with `misconfig.option_out_of_range`; the message gives the numbers. Lower `capture_buffer_count`, `queue_depth`, or the `max_buffers` of the `Queue` or `Output` behind the camera.
 - A MIPI camera's first frames may come faster than the frame rate you asked; the rate settles after them. Use `source_time`, not the frame count, to measure time.
 - A local camera that is unplugged or stops sending is not reconnected: build the graph again. An IP camera is reconnected as its reconnect options say.
 
@@ -377,6 +385,16 @@ CameraInput -> model.graph({include_input=false, include_output=true})
 
 For model pipelines, configure preprocessing through `Model::Options::preprocess` or `pyneat.ModelOptions.preprocess` so resize, color conversion, normalization, quantization, and tessellation stay in the model-managed CVU route.
 
+On the Dataflow backend, run several cameras through one model, or pull them from one `Output`:
+
+```text
+CameraInput (MIPI, NV12)  --+
+CameraInput (USB, YUYV)   --+--> model.graph(...) or Output
+RtspDecodedInput (IP)     --+
+```
+
+The cameras may differ in bus, frame size and format. See [Several cameras into one model](/develop-apps/development-workflow/graph#several-cameras-into-one-model-on-the-dataflow-backend).
+
 ## Failure modes {#failures}
 
 On the Dataflow backend a camera's failure carries one of these codes, for MIPI and USB cameras alike. The message names the `CameraInput` and the camera, and a hint says what to do.
@@ -388,10 +406,12 @@ On the Dataflow backend a camera's failure carries one of these codes, for MIPI 
 | A USB camera cannot get the USB bandwidth its mode needs. | `io.open` | Ask the other cameras on the same USB controller for a smaller mode or rate, or connect this camera to another controller. |
 | A USB camera sends no frame when the graph is built, for example right after it was plugged in. | `io.open` | Build the graph again. |
 | The camera does not offer the format, size and frame rate asked. | `misconfig.media_caps` | Ask for a mode the camera offers. For a USB camera the message lists its modes; `camera_info()` checks one before the build. |
-| A USB camera's JPEGs decode to the other layout than `format` (`NV12` for `NV16`, or the reverse). | `misconfig.media_format` | Set `format` to `camera_info().decoded_format`. |
-| A MIPI camera asked for an odd width or height. | `misconfig.pipeline_shape` | Ask for an even width and height. |
+| A USB camera's JPEGs decode to a different layout from the one `format` names (`format` is `NV12` and they decode to `NV16`, or the reverse). | `misconfig.media_format` | Set `format` to `camera_info().decoded_format`. |
+| A camera is asked for an odd width or height, or a MIPI camera for a width or height of 0. | `misconfig.media_caps` | Ask for an even width and height, such as 1280x720. |
+| A `SimaDecode` behind an `MJPEG` camera states a size or frame rate different from the camera's (`dec_width`, `dec_height`, `dec_fps`). | `misconfig.media_caps` | Leave those options unset, or set them to the camera's mode. |
+| A model behind an `NV16` or `YUYV` camera has another input format than those in [What each backend carries](#backends). | `misconfig.media_format` | Set the model's `preprocess.color_convert.input_format` to one the camera's frames fit. |
 | An option is invalid for the bus, for example a USB camera without `camera_name`, `"YUYV"` with an odd width, or `allow_cpu_fallback = true` for a USB camera. | `std::invalid_argument` when the node is created | Fix the field the message names. |
-| The graph holds more frames of a MIPI camera at once than the camera takes. | `misconfig.option_out_of_range` | Lower `capture_buffer_count`, `queue_depth`, or the `max_buffers` of the `Queue` or `Output` behind the camera. |
+| The graph holds more frames of a MIPI camera at once than the camera's driver gives. | `misconfig.option_out_of_range` | Lower `capture_buffer_count`, `queue_depth`, or the `max_buffers` of the `Queue` or `Output` behind the camera. |
 | The Neat runtime on the board was installed without its camera library. | `build.plugin_missing` | Select the GStreamer backend, as the message says. |
 | The camera is unplugged, or stops sending, while the graph runs. | `io.camera_not_found` | See below. |
 

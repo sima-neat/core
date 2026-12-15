@@ -1300,7 +1300,7 @@ fresh adapters. Scheduler retains its generic binding, allocation, completion an
 publication paths; immutable constants are copied once during preparation, not
 uploaded per frame.
 
-### Push/pull runtime model
+### Push/pull runtime model {#pushpull-runtime-model}
 
 `Run` owns input/output queues and an input thread:
 
