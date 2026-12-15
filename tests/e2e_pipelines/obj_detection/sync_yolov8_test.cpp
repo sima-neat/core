@@ -17,6 +17,7 @@
 #include "test_utils.h"
 
 #include <opencv2/imgcodecs.hpp>
+#include <opencv2/imgproc.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -158,6 +159,51 @@ RunSummary run_yolov8_sync(const std::string& tar_gz, const cv::Mat& img,
   return res;
 }
 
+// A cv::Mat is BGR: after an RGB Tensor, Model::run must not read it with the RGB runner.
+void check_model_run_mat_after_rgb_tensor(const std::string& tar_gz, const cv::Mat& bgr) {
+  using namespace simaai::neat;
+  constexpr int kTimeoutMs = 30000;
+  constexpr int kTopK = 100;
+  Model::Options options;
+  options.preprocess.kind = InputKind::Image;
+  options.preprocess.enable = AutoFlag::On;
+  options.preprocess.normalize.enable = AutoFlag::On;
+  options.decode_type = BoxDecodeType::YoloV8;
+  options.score_threshold = 0.49f;
+  options.nms_iou_threshold = 0.5f;
+  options.top_k = kTopK;
+
+  const auto run_bgr_mat = [&](Model& model) {
+    std::vector<std::uint8_t> payload;
+    std::string err;
+    require(
+        objdet::extract_bbox_payload(
+            sample_from_tensors(model.run(std::vector<cv::Mat>{bgr}, kTimeoutMs)), payload, err),
+        err);
+    return objdet::parse_boxes_strict(payload, bgr.cols, bgr.rows, kTopK, false);
+  };
+  std::vector<objdet::Box> expected;
+  {
+    Model fresh(tar_gz, options);
+    expected = run_bgr_mat(fresh);
+  }
+  require(!expected.empty(), "a new Model found no boxes in the BGR cv::Mat");
+
+  Model model(tar_gz, options);
+  cv::Mat rgb;
+  cv::cvtColor(bgr, rgb, cv::COLOR_BGR2RGB);
+  const TensorList rgb_frame{
+      Tensor::from_cv_mat(rgb, ImageSpec::PixelFormat::RGB, TensorMemory::DSP)};
+  require(!model.run(rgb_frame, kTimeoutMs).empty(), "the RGB Tensor produced no output");
+  const std::vector<objdet::Box> actual = run_bgr_mat(model);
+  const auto same = [](const objdet::Box& a, const objdet::Box& b) {
+    return a.x1 == b.x1 && a.y1 == b.y1 && a.x2 == b.x2 && a.y2 == b.y2 && a.score == b.score &&
+           a.class_id == b.class_id;
+  };
+  require(std::equal(actual.begin(), actual.end(), expected.begin(), expected.end(), same),
+          "a BGR cv::Mat after an RGB Tensor must give the boxes of a new Model");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -179,7 +225,12 @@ int main(int argc, char** argv) {
       std::cout << "SYNC_YOLOV8 diagnostics\n" << res.diagnostics << "\n";
     }
 
-    return res.ok ? 0 : 2;
+    if (!res.ok)
+      return 2;
+
+    check_model_run_mat_after_rgb_tensor(tar_gz, img_bgr);
+    std::cout << "SYNC_YOLOV8 Model::run cv::Mat after RGB Tensor ok=1\n";
+    return 0;
   } catch (const SkipTest& e) {
     std::cout << "[SKIP] " << e.what() << "\n";
     return skip_long_test(e.what());

@@ -263,7 +263,7 @@ void check_ingress_memory_policy() {
   }
 }
 
-// Model::run rebuilds its runner when this key changes, so BGR then RGB builds a second one.
+// Checks only the format Model::run compares between calls. The rebuild itself needs a DevKit.
 void check_runner_image_format() {
   using PixelFormat = ImageSpec::PixelFormat;
   Model::Options options;
