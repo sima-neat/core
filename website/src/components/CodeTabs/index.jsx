@@ -86,7 +86,6 @@ export function CodeTabs({children}) {
                     blockElementScrollPositionUntilNextRender(event.currentTarget);
                   }
                   setLanguage(tab.lang);
-                  setActiveLang(tab.lang);
                   trackDocsEvent('language_tab_select', {
                     language: tab.lang,
                     tab_label: tab.label,

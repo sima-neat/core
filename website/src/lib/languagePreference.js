@@ -14,6 +14,23 @@ export function normalizeLanguage(lang) {
   return lower;
 }
 
+// The stored choice (null when none), or undefined when the browser blocks storage.
+function readStored() {
+  try {
+    return normalizeLanguage(window.localStorage.getItem(STORAGE_KEY));
+  } catch (_) {
+    return undefined;
+  }
+}
+
+function isSessionStorage(area) {
+  try {
+    return area === window.sessionStorage;
+  } catch (_) {
+    return false;
+  }
+}
+
 function announce(lang) {
   current = lang;
   window.dispatchEvent(new CustomEvent(CHANGE_EVENT, {detail: {lang}}));
@@ -21,14 +38,7 @@ function announce(lang) {
 
 export function currentLanguage() {
   if (typeof window === 'undefined') return 'cpp';
-  if (current === null) {
-    try {
-      current = normalizeLanguage(window.localStorage.getItem(STORAGE_KEY));
-    } catch (_) {
-      // Blocked storage: use the default.
-    }
-    current = current || 'cpp';
-  }
+  if (current === null) current = readStored() || 'cpp';
   return current;
 }
 
@@ -45,7 +55,9 @@ export function setLanguage(lang) {
 if (typeof window !== 'undefined') {
   // Another tab changed, removed or cleared (key null) the choice. Never write it back.
   window.addEventListener('storage', (event) => {
-    if (event.key !== null && event.key !== STORAGE_KEY) return;
-    announce(normalizeLanguage(event.newValue) || 'cpp');
+    if ((event.key !== null && event.key !== STORAGE_KEY) || isSessionStorage(event.storageArea)) return;
+    // The event can arrive after a newer choice here: follow storage, its value only if unreadable.
+    const stored = readStored();
+    announce((stored === undefined ? normalizeLanguage(event.newValue) : stored) || 'cpp');
   });
 }

@@ -97,18 +97,22 @@ function page({stored = null, blocked = false, full = false} = {}) {
     },
     requestAnimationFrame: fn => frames.push(fn),
   };
-  Object.defineProperty(window, 'localStorage', {get() {
-    // A browser that blocks site data throws on access, not only on a call.
+  const local = {
+    getItem: key => storage.get(key) ?? null,
+    setItem(key, value) {
+      if (access.full) throw new Error('Storage full');
+      storage.set(key, value);
+      calls.push(['store', key, value]);
+    },
+  };
+  const session = {};
+  // A browser that blocks site data throws on access, not only on a call.
+  const guarded = area => ({get() {
     if (access.blocked) throw new Error('Storage unavailable');
-    return {
-      getItem: key => storage.get(key) ?? null,
-      setItem(key, value) {
-        if (access.full) throw new Error('Storage full');
-        storage.set(key, value);
-        calls.push(['store', key, value]);
-      },
-    };
+    return area;
   }});
+  Object.defineProperty(window, 'localStorage', guarded(local));
+  Object.defineProperty(window, 'sessionStorage', guarded(session));
   const document = {
     body: {},
     documentElement: {classList: {toggle() {}}},
@@ -186,7 +190,11 @@ function page({stored = null, blocked = false, full = false} = {}) {
       if (key === null) storage.clear();
       else if (value === null) storage.delete(key);
       else storage.set(key, value);
-      window.dispatchEvent({type: 'storage', key, newValue: value});
+      this.storageEvent(key, value);
+    },
+    // The browser delivers another tab's change, possibly after this tab acted.
+    storageEvent(key, newValue, area = 'local') {
+      window.dispatchEvent({type: 'storage', key, newValue, storageArea: area === 'local' ? local : session});
     },
     // Code tabs, language text, API link and navbar, each reduced to the language it shows.
     everything() {
@@ -230,7 +238,6 @@ test('language change anchors the initiating button before it is saved and broad
       ['anchor', currentTarget],
       ['store', KEY, next],
       ['neat:langchange', next],
-      ['state', next],
       ['state', next],
       ['language_tab_select', {language: next, tab_label: label}],
     ]);
@@ -313,6 +320,22 @@ test('a change or clear in another tab updates the page and is not written back'
     ['neat:langchange', 'py'],
     ['neat:langchange', 'cpp'],
   ]);
+});
+
+test('a late event from another tab does not undo a newer choice', () => {
+  const p = page({stored: 'cpp'});
+  const ui = p.everything();
+  p.storage.set(KEY, 'py');
+  ui.tabs.click(1);
+  p.storageEvent(KEY, 'py');
+  assert.deepEqual(ui.shown(), everywhere('cpp'), 'storage holds C++');
+  p.storageEvent(null, null, 'session');
+  p.storageEvent(KEY, 'py', 'session');
+  assert.deepEqual(ui.shown(), everywhere('cpp'), 'session storage events are not the choice');
+  const blocked = page({blocked: true});
+  const view = blocked.everything();
+  blocked.storageEvent(KEY, 'py');
+  assert.deepEqual(view.shown(), everywhere('py'), 'unreadable storage: the event value');
 });
 
 test('route changes add no window listener', () => {
