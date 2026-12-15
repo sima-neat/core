@@ -180,22 +180,56 @@ reported through the normal pipeline error path.
 Use `dec_width`, `dec_height`, and `dec_fps` only when you need to override the
 upstream dimensions or frame rate; `-1` leaves them upstream-defined. These
 options do not reserve decoder capacity. Core passes an explicit `num_buffers`
-value to the decoder, which applies its hardware pool requirements; `-1` keeps
-the decoder policy.
+value to the decoder, which uses it as given and only lowers a count above the
+codec maximum; `-1` keeps the decoder policy.
+`num_buffers` and `input_buffers` must be 2 to 100, or 0 or less (such as `-1`) for
+the decoder default; other values make the node refuse at creation with
+`misconfig.option_out_of_range`. The decoder uses at most 64 inputs and at most
+50 outputs (32 for AV1): it lowers a larger `input_buffers` or `num_buffers` and
+posts a warning for each.
 
-Leave `decoder_tuning` empty to keep the plugin default. Explicit values, including
-`default` and `auto`, are forwarded to the plugin alongside `memory_opt` and buffer
-count overrides so the decoder can apply its tuning precedence.
-The canonical presets are `auto`, `default`, `low-memory`, and
-`throughput-low-latency`; the decoder's aliases, such as `low_memory` and
-`throughput`, are also accepted. Matching ignores case and surrounding whitespace.
-Any other non-empty value makes `SimaDecode` and `RtspDecodedInput` refuse at
-creation with `misconfig.option_out_of_range`.
-`throughput-low-latency` disables decoded-picture reordering and uses command
-depth one through 720p, or two for larger frames. Use it only for
-streams encoded without B-frames; leave tuning unset for general streams.
+An explicit `num_buffers` below the decoder's minimum for the stream decodes with one decoder
+warning and can stall with no error. In the measurements below, the pipeline stopped after 0 to
+4 frames, with no error and no exit, and logged only the startup warning and a `No session
+completion` warning about every 2 s. In a PyNeat run (640x480 H.264, 10 frames, minimum 20,
+recommended 22), `num_buffers` 2 gave 2 of 10 frames and then the 5 s pull timeout of the
+application; 4 and 8, also below the minimum, gave 10 of 10. The minimum in the warning is
+conservative: some counts below it decoded all frames.
+Core prints warnings of Neat elements (`neat*`, `sima*`) to stderr as
+`[WARN] <element>: <text>` and keeps them in `GraphReport::bus`. Leave `num_buffers`
+unset (`-1`) or use at least the recommended count.
 
-`sched` (`decoder_sched` on `RtspDecodedInputOptions`) selects the decoder's channel admission: `""` (the decoder default, which is `non-realtime`), `realtime` or `non-realtime` (`non_realtime` is accepted too), ignoring case and surrounding whitespace; any other value makes `SimaDecode` and `RtspDecodedInput` refuse at creation with `misconfig.option_out_of_range`. It is sent to `neatdecoder` as `dec-sched` and takes effect at the next decoder start. `realtime` counts only the channels of this process against the decoder's capacity and refuses a channel that does not fit (status 506). `non-realtime` has no load check, so the total load can exceed what the decoder IP sustains and the frame rates of all channels then drop. `realtime` and `non-realtime` channels cannot be mixed in one process: the channel of the other mode is refused. Processes are not coordinated. The decoder allows at most 96 channels. A `neatdecoder` without the `dec-sched` property fails the pipeline parse, so set the option only with a matching scheduler.
+`decoder_tuning` and `memory_opt` are deprecated; each prints one warning per
+process when set, and neither is sent to the decoder. `memory_opt` has no effect.
+`decoder_tuning` `throughput-low-latency` (also `throughput_low_latency`,
+`throughput` and `low-latency-throughput`) sets `dpb_mode` to `no-reordering`
+when `dpb_mode` is empty, the DPB setting that preset made before 0.7.0; an
+explicit `dpb_mode` wins. The other presets have no effect. `decoder_tuning` is
+validated: the presets `auto`, `default`, `low-memory`, and `throughput-low-latency`
+and their aliases, such as `low_memory`, are accepted, ignoring case and
+surrounding whitespace. Any other non-empty value makes `SimaDecode` and
+`RtspDecodedInput` refuse at creation with `misconfig.option_out_of_range`.
+
+`dpb_mode` (`decoder_dpb_mode` on `RtspDecodedInputOptions`) requests a decoder DPB
+mode: `""` (the decoder default), `normal`, or `no-reordering`, ignoring case and
+surrounding whitespace; any other value makes `SimaDecode` and `RtspDecodedInput`
+refuse at creation with `misconfig.option_out_of_range`. It is sent to `neatdecoder`
+as `dpb-mode`. `no-reordering` is the caller's promise that the stream needs no reordering. For
+H.264 it is applied whatever the stream says; a stream that does reorder is decoded
+without error (with enough output buffers) but its frames come out in decoding order,
+with their own timestamps. HEVC applies it to the output only: a picture is output no later than the end of its decoding, and the DPB size and the minimum output count stay the level's. A HEVC stream that does reorder comes out in an order that is neither display order nor guaranteed decoding order, every frame once. AV1 and JPEG run in normal mode and the decoder warns. A
+`neatdecoder` without the `dpb-mode` property fails the pipeline parse, so set the
+option only with a matching scheduler. `decoder_tuning` `throughput-low-latency` alone now sends `dpb-mode` too, so it needs such a scheduler as well, and `decoder_dpb_mode` and `decoder_sched` (`dec-sched`) need one that has their property.
+
+As a measurement, not a guarantee: for camera-like H.264 streams that do not declare no reordering (no VUI `bitstream_restriction`), the normal DPB needs more output buffers. With one 720p stream of 150 frames, run as a gst plug-in pipeline (`neatdecoder`) on one board, one run per count, the normal DPB stalled with `num_buffers` 2, 3, 4 and 6 at level 3.1 and 2, 3, 4, 6, 8 and 10 at level 4.0, and decoded all frames from 8 and 13 (7, 11 and 12 were not tried); with `dpb_mode` `no-reordering` (or `decoder_tuning` `throughput-low-latency`, which selects it), 3 or more buffers decoded all 150 frames at both levels, and 2 stalled. For one stream with B-frames, `no-reordering` stalled with 2 to 4 buffers and decoded all frames from 6.
+
+`sched` (`decoder_sched` on `RtspDecodedInputOptions`) selects the decoder's channel admission: `""` (the decoder default, which is `non-realtime`), `realtime` or `non-realtime` (`non_realtime` is accepted too), ignoring case and surrounding whitespace; any other value makes `SimaDecode` and `RtspDecodedInput` refuse at creation with `misconfig.option_out_of_range`. It is sent to `neatdecoder` as `dec-sched` and takes effect at the next decoder start. `realtime` counts only the channels of this process against the decoder's capacity and refuses a channel that does not fit (status 506). `non-realtime` has no load check, so the total load can exceed what the decoder IP sustains and the frame rates of all channels then drop. `realtime` and `non-realtime` channels cannot be mixed in one process: the channel of the other mode is refused. Processes are not coordinated. The decoder allows at most 96 channels per process (8 for AV1). A `neatdecoder` without the `dec-sched` property fails the pipeline parse, so set the option only with a matching scheduler.
+
+If the decoder hardware reports a failed command, the decoder restarts and the run
+continues. `neatdecoder` prints one warning per restart, `Decoder restarted: input dropped
+until the next random-access point`, and Core keeps it in `GraphReport::bus`. The
+pictures between the failure and the next keyframe (or the next frame of an MJPEG
+stream) are lost, and the output resumes from there.
 
 `nodes::JpegDecode()` and `pyneat.nodes.jpeg_decode()` are separate CPU/GStreamer
 JPEG decode nodes. Use them for simple CPU image pipelines. Do not use them for
@@ -797,6 +831,25 @@ encode.fps = 30
 encode.quality = 80
 graph.add(pyneat.nodes.sima_encode(encode))
 ```
+
+Hardware encoder size limits (checked by the codec before encoding starts; a size outside them fails the run):
+
+| Codec | Smallest size | Largest size | Other rule |
+|---|---|---|---|
+| H.264 | 128x96 | 4096x4096 | width and height multiples of 8 |
+| H.265 | 256x128 | 4096x4096 | width and height multiples of 8 |
+| MJPEG | 32x32 | 4096x8192 | width a multiple of 16, even height |
+
+Frames wider than 2048 use both encoder cores. The encoder takes 8-bit 4:2:0 input.
+
+The encoder specification sets a size multiple of 8 for H.264 and H.265 (for MJPEG, width 16 and height 2). The codec also accepts even sizes that are not a multiple of 8; these are outside the specification. It refuses odd sizes.
+
+H.264 and H.265 sizes that are not a multiple of 8, such as 1366x768, encode the whole
+picture and the stream keeps the exact size; the last columns and rows were lost
+before. H.265 uses the encoder's flat scaling list, so a stream differs from one made
+by 0.6.2 at the same settings; the quality on real footage is about the same.
+
+`SimaEncode` (the `neatencoder` element) requests non-realtime encoder channels. More than two encoders of width up to 2048, which use one encoder core each, can therefore start in one process; before, a third encoder in one process was refused when the encoders started one after another. A non-realtime channel has no load check, so the total load of all channels can exceed what the encoder IP sustains, and the frame rates of all channels then drop. The codec refuses to mix realtime and non-realtime channels in one process: per `SimaEncoderIF.h`, a non-realtime start while the process runs realtime channels returns `-EAGAIN`. There is no option to change the mode.
 
 Resolution is taken from the input frames when encoding starts. The encoder does
 not resize them. Start a new run to encode a different resolution.
