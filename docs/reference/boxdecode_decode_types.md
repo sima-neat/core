@@ -130,8 +130,9 @@ padding again. In C++, read the same fields from `outputs.front().semantic.prepr
 pass the same 2×3 matrix to `cv::warpAffine`. For a binary overlay, threshold `on_frame`, for
 example above 127.
 
-The same lines serve `decode_segmentation_pose` and an admitted single ROI: the ROI moves
-the overlay on the source image, not the returned plane. For an ROI, draw only inside the
+The same lines serve `decode_segmentation_pose`. With the YOLOX segmentation and pose
+profile (`YoloXSegPose`), the only mask profile that takes a single ROI, the ROI moves the
+overlay on the source image, not the returned plane. For an ROI, draw only inside the
 selected region within the source image: the content rectangle (`pad_left`, `pad_top`,
 `scaled_width` × `scaled_height`) mapped through the affine, which is the ROI itself.
 Interpolation can spread a mask up to half a grid cell past that edge.
@@ -149,7 +150,8 @@ A non-centered letterbox, such as `LetterboxPlacement::TopLeft` (see
 They map boxes through each frame's model-to-original affine. A preprocessing affine
 describes where pixels came from; it does not make an unsupported resize valid. For a direct
 whole-frame resize, use Stretch for `Detr`, `DetrFocal` and SSD, not either Letterbox
-placement. For pose, segmentation and RCNN proposals, see
+placement. The YOLO pose and segmentation profiles, the 91-class multiclass SSD recipes and
+RCNN proposals refuse a non-centered letterbox, naming the profile; see
 [Crop coordinate mapping](#crop-coordinate-mapping). Segment Anything has its own
 requirements; see [Segment Anything rules](#segment-anything-rules).
 
@@ -868,18 +870,17 @@ to the original image. Missing or conflicting transform metadata fails explicitl
 A Preproc that crops a region of interest (ROI) and resizes it into the model canvas
 publishes the affine from model coordinates to the full, uncropped source frame. Ingress
 that publishes only the image dimensions, with no affine, keeps the whole-frame mapping.
-For the YOLO pose and segmentation profiles and the 91-class multiclass SSD recipes in the
-table below, a single ROI requires both Core and the installed Kernels to accept the
-profile's transform. Without that support, preprocess the whole frame. Use Crop or
-off-center Letterbox only when the profile also admits that resize and placement.
+The YOLO pose and segmentation profiles, the 91-class multiclass SSD recipes and RCNN
+proposals map boxes over the whole frame. They refuse an ROI, a Crop resize and a
+non-centered letterbox, and the error names the profile. For these profiles, preprocess the
+whole frame.
 
 Pass one ROI per BoxDecode call. For an ROI-list buffer, use capacity 1.
 
-| Profile | Single ROI, crop or stretch, within the profile's resize rules |
+| Profile | Single ROI or Crop, within the profile's resize rules |
 | --- | --- |
 | YOLO26, YOLOv5, YOLOv6, YOLOv7, YOLOv8 (also YOLO11 models), YOLOv9, YOLOv10, YOLOX, decoded YOLO, EfficientDet, CenterNet, DETR, DetrFocal, SSD (not the 91-class multiclass SSD recipes) | Boxes in source-frame pixels |
 | YOLOX segmentation and pose | Boxes and keypoints in source-frame pixels; masks keep the model grid |
 | Oriented boxes | Boxes in source-frame pixels; both axes need [one scale](#yolo26-oriented-boxes), whole-pixel rounding of a resize is accepted |
-| YOLOv8 and YOLO26 pose; YOLOv5, YOLOv7, YOLOv8, YOLOv9, YOLOv10 and YOLO26 segmentation; 91-class SSD-Mobile-300-v1 and SSDlite-Mobile-320-v1 | When the transform is accepted, boxes and keypoints in source-frame pixels; masks keep the model grid. Otherwise the ROI is refused, naming the profile |
-| RCNN proposals | Whole frame only |
+| YOLOv8 and YOLO26 pose; YOLOv5, YOLOv7, YOLOv8, YOLOv9, YOLOv10 and YOLO26 segmentation; 91-class SSD-Mobile-300-v1 and SSDlite-Mobile-320-v1; RCNN proposals | Fails, naming the profile; preprocess the whole frame |
 | Segment Anything | Whole image resized once |

@@ -113,13 +113,13 @@ if n:
 
 격자 열 `j`의 중심은 캔버스 x `(j + 0.5) * resized_width / cols`에 있습니다. 아핀 변환이 이를 원본으로 매핑하며, 픽셀을 중심 기준으로 번호 매기는 OpenCV에 맞추려면 0.5를 뺍니다. 행도 같은 방식입니다. `matrix`는 이 순방향 매핑입니다. 역변환하지 말고 패딩을 다시 제거하지 마십시오. C++에서는 `outputs.front().semantic.preprocess`에서 같은 필드를 읽고 같은 2×3 행렬을 `cv::warpAffine`에 전달합니다. 이진 오버레이가 필요하면 `on_frame`에 임계값을 적용하십시오. 예를 들어 127보다 큰 값을 사용합니다.
 
-같은 코드는 `decode_segmentation_pose`와 허용된 단일 ROI에도 사용됩니다. ROI는 반환된 평면이 아니라 원본 이미지 위의 오버레이 위치를 옮깁니다. ROI에서는 원본 이미지 안의 선택된 영역 내부에만 그리십시오. 이 영역은 콘텐츠 사각형(`pad_left`, `pad_top`, `scaled_width` × `scaled_height`)을 아핀 변환으로 매핑한 것이며 ROI 자체입니다. 보간 때문에 마스크가 그 경계 밖으로 최대 격자 셀 절반만큼 퍼질 수 있습니다.
+같은 코드는 `decode_segmentation_pose`에도 사용됩니다. 단일 ROI를 받는 마스크 프로필은 YOLOX 분할 및 포즈 프로필(`YoloXSegPose`)뿐입니다. 이 프로필에서 ROI는 반환된 평면이 아니라 원본 이미지 위의 오버레이 위치를 옮깁니다. ROI에서는 원본 이미지 안의 선택된 영역 내부에만 그리십시오. 이 영역은 콘텐츠 사각형(`pad_left`, `pad_top`, `scaled_width` × `scaled_height`)을 아핀 변환으로 매핑한 것이며 ROI 자체입니다. 보간 때문에 마스크가 그 경계 밖으로 최대 격자 셀 절반만큼 퍼질 수 있습니다.
 
 예를 들어 중앙 배치된 640×640 레터박스에서 격자의 스트라이드는 모델 픽셀 4개입니다. 1280×720 원본은 격자 행 `[35, 125)`를 채우고, 720×1280 원본은 같은 범위의 열을 채웁니다. 640×427 원본은 위에 106행, 아래에 107행의 패딩이 있으므로 격자 행 `[26.5, 133.25)`를 채웁니다. 격자 행을 정수 단위로 잘라 내면 마스크가 어긋납니다.
 
 ## 레터박스 배치 {#letterbox-placement}
 
-`LetterboxPlacement::TopLeft`와 같이 중앙이 아닌 레터박스 배치([Preproc 크기 조정](/reference/nodes/preproc#resize-and-aspect-ratio) 참조)는 [YOLO 검출 프로필](#crop-coordinate-mapping), 디코딩된 YOLO, EfficientDet, CenterNet에서 지원합니다. 이 프로필들은 각 프레임의 모델 좌표를 원본 좌표로 변환하는 아핀 변환으로 박스를 매핑합니다. 전처리 아핀 변환은 픽셀이 어디에서 왔는지를 나타낼 뿐, 지원되지 않는 크기 조정을 유효하게 만들지 않습니다. 전체 프레임을 직접 크기 조정하는 경우 `Detr`, `DetrFocal`, SSD에는 어떤 Letterbox 배치도 아닌 Stretch를 사용하십시오. 포즈, 분할, RCNN 제안은 [자르기 좌표 매핑](#crop-coordinate-mapping)을 참조하십시오. Segment Anything에는 별도의 요구 사항이 있습니다. [Segment Anything 규칙](#segment-anything-rules)을 참조하십시오.
+`LetterboxPlacement::TopLeft`와 같이 중앙이 아닌 레터박스 배치([Preproc 크기 조정](/reference/nodes/preproc#resize-and-aspect-ratio) 참조)는 [YOLO 검출 프로필](#crop-coordinate-mapping), 디코딩된 YOLO, EfficientDet, CenterNet에서 지원합니다. 이 프로필들은 각 프레임의 모델 좌표를 원본 좌표로 변환하는 아핀 변환으로 박스를 매핑합니다. 전처리 아핀 변환은 픽셀이 어디에서 왔는지를 나타낼 뿐, 지원되지 않는 크기 조정을 유효하게 만들지 않습니다. 전체 프레임을 직접 크기 조정하는 경우 `Detr`, `DetrFocal`, SSD에는 어떤 Letterbox 배치도 아닌 Stretch를 사용하십시오. YOLO 포즈 및 분할 프로필, 91 클래스 다중 클래스 SSD 레시피, RCNN 제안은 중앙이 아닌 레터박스를 프로필 이름과 함께 거부합니다. [자르기 좌표 매핑](#crop-coordinate-mapping)을 참조하십시오. Segment Anything에는 별도의 요구 사항이 있습니다. [Segment Anything 규칙](#segment-anything-rules)을 참조하십시오.
 
 ## 기존 DETR {#classic-detr}
 
@@ -649,15 +649,14 @@ seg = pyneat.decode_segmentation(outputs)[0]  # segmentation model: seg.boxes, s
 
 모델 관리 Crop은 기존 DETR, DetrFocal, 일반 YOLO 검출 등 지원 프로필에 실제 이미지 역변환을 전달합니다. DETR은 해당 변환과 함께 프로필의 수치 계산용 Stretch 폴백을 사용합니다. Crop을 사용한다고 Letterbox가 지원되는 것은 아닙니다. 선택과 NMS는 모델 좌표에서 수행한 뒤 선택된 박스를 원본 이미지로 매핑하고 클리핑합니다. 변환 메타데이터가 없거나 충돌하면 명시적으로 실패합니다.
 
-관심 영역(ROI)을 잘라 모델 캔버스에 맞게 크기를 조정하는 Preproc은 모델 좌표에서 잘라 내기 전의 전체 소스 프레임으로 가는 아핀 변환을 게시합니다. 아핀 변환 없이 이미지 크기만 게시하는 입력은 전체 프레임 매핑을 유지합니다. 아래 표의 YOLO 포즈 및 분할 프로필과 91 클래스 다중 클래스 SSD 레시피에서 단일 ROI를 사용하려면 Core와 설치된 Kernels가 모두 프로필의 변환을 수락해야 합니다. 수락하지 않으면 전체 프레임을 전처리하십시오. Crop 또는 중앙이 아닌 Letterbox는 프로필이 해당 크기 조정과 배치도 허용할 때만 사용하십시오.
+관심 영역(ROI)을 잘라 모델 캔버스에 맞게 크기를 조정하는 Preproc은 모델 좌표에서 잘라 내기 전의 전체 소스 프레임으로 가는 아핀 변환을 게시합니다. 아핀 변환 없이 이미지 크기만 게시하는 입력은 전체 프레임 매핑을 유지합니다. YOLO 포즈 및 분할 프로필, 91 클래스 다중 클래스 SSD 레시피, RCNN 제안은 전체 프레임 기준으로 박스를 매핑합니다. 이 프로필들은 ROI, Crop 크기 조정, 중앙이 아닌 레터박스를 거부하며, 오류에 프로필 이름이 표시됩니다. 이 프로필들에서는 전체 프레임을 전처리하십시오.
 
 BoxDecode 호출마다 ROI를 하나씩 전달하십시오. ROI 목록 버퍼에는 용량 1을 사용하십시오.
 
-| 프로필 | 프로필의 크기 조정 규칙 내 단일 ROI, 자르기 또는 늘이기 |
+| 프로필 | 프로필의 크기 조정 규칙 내 단일 ROI 또는 Crop |
 | --- | --- |
 | YOLO26, YOLOv5, YOLOv6, YOLOv7, YOLOv8(YOLO11 모델 포함), YOLOv9, YOLOv10, YOLOX, 디코딩된 YOLO, EfficientDet, CenterNet, DETR, DetrFocal, SSD(91 클래스 다중 클래스 SSD 레시피 제외) | 소스 프레임 픽셀 단위의 박스 |
 | YOLOX 분할 및 포즈 | 소스 프레임 픽셀 단위의 박스와 키포인트, 마스크는 모델 격자 유지 |
 | 회전 박스 | 소스 프레임 픽셀 단위의 박스. 두 축에 공통된 [하나의 배율](#yolo26-oriented-boxes)이 필요하지만, 크기 조정 시 정수 픽셀로 반올림되는 것은 허용됩니다 |
-| YOLOv8 및 YOLO26 포즈, YOLOv5, YOLOv7, YOLOv8, YOLOv9, YOLOv10 및 YOLO26 분할, 91 클래스 SSD-Mobile-300-v1 및 SSDlite-Mobile-320-v1 | 변환이 수락되면 소스 프레임 픽셀 단위의 박스와 키포인트, 마스크는 모델 격자 유지. 그렇지 않으면 프로필 이름과 함께 ROI가 거부됨 |
-| RCNN 제안 | 전체 프레임만 |
+| YOLOv8 및 YOLO26 포즈, YOLOv5, YOLOv7, YOLOv8, YOLOv9, YOLOv10 및 YOLO26 분할, 91 클래스 SSD-Mobile-300-v1 및 SSDlite-Mobile-320-v1, RCNN 제안 | 프로필 이름과 함께 실패. 전체 프레임을 전처리하십시오 |
 | Segment Anything | 전체 이미지를 한 번만 크기 조정 |
