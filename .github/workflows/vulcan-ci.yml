@@ -226,6 +226,8 @@ jobs:
           python3 -m venv "${test_venv}"
           "${test_venv}/bin/python" -m pip install --disable-pip-version-check pytest packaging PyYAML
           "${test_venv}/bin/python" scripts/ci/check_contributor_skills.py
+          # The unquoted glob runs every tests/tools/test_*.py. Do not pass the folder instead: pytest
+          # then drops check_kernel_runner_default.py, which its file-name rule does not collect.
           "${test_venv}/bin/python" -m pytest -q --durations=25 \
             python/tests/test_neat_cli.py \
             python/tests/test_neat_pcie_status.py \
@@ -233,43 +235,8 @@ jobs:
             tests/test_prepare_model_browser_fixture.py \
             tests/test_build_pyneat_wheel.py \
             tests/test_resolve_compiler_cache.py \
-            tests/tools/test_internals_package_boundary.py \
-            tests/tools/check_kernel_runner_default.py \
-            tests/tools/test_build_dependencies.py \
-            tests/tools/test_install_neat_framework_native_restore.py \
-            tests/tools/test_cleanup_devkit_storage.py \
-            tests/tools/test_neat_model_compiler_discovery.py \
-            tests/tools/test_core_dist_contract.py \
-            tests/tools/test_tutorial_model_wrapper.py \
-            tests/tools/test_package_buildinfo.py \
-            tests/tools/test_build_install_sanity.py \
-            tests/tools/test_core_inventory_soname.py \
-            tests/tools/test_native_platform_baseline.py \
-            tests/tools/test_offline_core.py \
-            tests/tools/test_offline_pcie_discovery.py \
-            tests/tools/test_offline_pcie_assembly.py \
-            tests/tools/test_offline_release_identity.py \
-            tests/tools/test_offline_pcie_ci.py \
-            tests/tools/test_offline_pcie_install.py \
-            tests/tools/test_offline_pcie_host_process.py \
-            tests/tools/test_offline_pcie_deploy.py \
-            tests/tools/test_pcie_local_candidate.py \
-            tests/tools/test_pcie_build_options.py \
-            tests/tools/test_required_test_coverage.py \
-            tests/tools/test_ci_weekly_preparation.py \
-            tests/tools/test_devkit_sharding.py \
-            tests/tools/test_install_test_dependencies.py \
-            tests/tools/test_docs_native_prerequisites.py \
-            tests/tools/test_ci_hygiene_cohort.py \
-            tests/tools/test_published_artifact.py \
-            tests/tools/test_ci_dependency_setup.py \
-            tests/tools/test_scheduler_sdk_policy.py \
-            tests/tools/test_release_sdk_admission.py \
-            tests/tools/test_guarded_ctest_configuration.py \
-            tests/tools/test_codec_stream_registration.py \
-            tests/tools/test_vulcan_ci_docs_only.py \
-            tests/tools/test_cpp_tidy_scope.py \
-            tests/tools/test_vulcan_ci_notification.py
+            tests/tools/test_*.py \
+            tests/tools/check_kernel_runner_default.py
 
   detect-changes:
     if: ${{ !inputs.offline_source_run_id }}
