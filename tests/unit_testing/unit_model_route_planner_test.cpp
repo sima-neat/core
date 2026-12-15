@@ -715,6 +715,9 @@ sima_test::ModelArchiveFixture make_packed_post_fixture(const int batch) {
             {"input_shapes", {{batch, 2, 2, 4}}},
             {"output_shapes", {{batch, 2, 2, 4}}}});
   }
+  // The public order is independent of the order in which the MLA heads are processed.
+  std::reverse(dequant_outputs.begin(), dequant_outputs.end());
+  std::reverse(public_outputs.begin(), public_outputs.end());
   append("publish", "pass_through", dequant_outputs, public_outputs, json::object());
   const json manifest{{"name", "packed_post"},
                       {"model_sdk_version", "3.0.0"},
@@ -815,11 +818,27 @@ RUN_TEST(
                 "direct Dequant must leave naming to the graph");
         const auto& payload = contract->payload;
         require(payload.has_q_scale && payload.has_q_zp && !payload.q_scale_list.empty() &&
-                    !payload.q_zp_list.empty() && direct_options.q_scale == payload.q_scale &&
-                    direct_options.q_zp == payload.q_zp &&
+                    !payload.q_zp_list.empty() && !direct_options.q_scale && !direct_options.q_zp &&
                     payload.q_scale == payload.q_scale_list.front() &&
                     payload.q_zp == payload.q_zp_list.front(),
-                "direct scalar copies must come from the first compiled postprocess member");
+                "grouped Dequant options must not expose the first member as a scalar default");
+        const auto& exposed = contract->exposed_view.exposed_logical_outputs;
+        require(exposed.size() == 6U && direct_options.q_scale_by_output.size() == exposed.size() &&
+                    direct_options.q_zp_by_output.size() == exposed.size(),
+                "grouped Dequant options must expose every member by published name");
+        for (const auto& output : exposed) {
+          const auto index = static_cast<std::size_t>(output.backend_output_index);
+          require(direct_options.q_scale_by_output.at(output.logical_name) ==
+                          payload.q_scale_list.at(index) &&
+                      direct_options.q_zp_by_output.at(output.logical_name) ==
+                          payload.q_zp_list.at(index),
+                  "grouped Dequant defaults must follow published names, not output position");
+        }
+        if (batch == 1) {
+          require(exposed.front().logical_name == "dequant5" &&
+                      exposed.front().backend_output_index != 0,
+                  "batch-one fixture must publish in a different order from kernel members");
+        }
         const auto require_head_params = [&](const auto& member_payload) {
           require(member_payload.q_scale_list.size() == 6U && member_payload.q_zp_list.size() == 6U,
                   "compiled postprocess must retain all six quantization pairs");
@@ -856,6 +875,8 @@ RUN_TEST(
                       routed_contract->model_execution_source == contract->model_execution_source &&
                       routed_contract->physical_command_ids == contract->physical_command_ids &&
                       opt.q_scale == direct_options.q_scale && opt.q_zp == direct_options.q_zp &&
+                      opt.q_scale_by_output == direct_options.q_scale_by_output &&
+                      opt.q_zp_by_output == direct_options.q_zp_by_output &&
                       routed_contract->payload.q_scale_list == payload.q_scale_list &&
                       routed_contract->payload.q_zp_list == payload.q_zp_list,
                   "routed and direct Dequant must bind the same model commands and parameters");
@@ -876,7 +897,11 @@ RUN_TEST(
                     last.processcvu->payload.graph_family_enum ==
                         sima::ProcessCvuGraphFamily::Dequant,
                 "direct model Dequant must use ProcessCVU, not a standalone scalar contract");
-        require_head_params(last.processcvu->payload);
+        require(last.processcvu->payload.q_scale_list == std::vector<double>(6U, 0.5) &&
+                    last.processcvu->payload.q_zp_list == std::vector<int>(6U, 123),
+                "a scalar override must reach every compiled Dequant member");
+        require(last.processcvu->payload.q_scale == 0.5 && last.processcvu->payload.q_zp == 123,
+                "scalar overrides must also update the compiled scalar mirrors");
         const auto& scopes = compiled.model_storage_scopes;
         require(scopes && scopes->scopes.size() == 1U &&
                     scopes->scopes.front().source == contract->model_execution_source,
@@ -886,6 +911,83 @@ RUN_TEST(
                     origins.back().compile_stage_index == compiled.stages.size() - 1U &&
                     origins.back().commands == contract->physical_command_ids,
                 "the inference storage scope must retain the direct postprocess commands");
+
+        if (batch == 1) {
+          const auto& selected = exposed.front();
+          const auto index = static_cast<std::size_t>(selected.backend_output_index);
+          const auto& name = selected.logical_name;
+          DequantOptions named(model);
+          named.q_scale_by_output = {{name, 0.25}};
+          // A scale-only override must keep all model zero points.
+          auto named_nodes = ModelAccess::build_public_inference_nodes(model);
+          named_nodes.push_back(nodes::Dequant(named));
+          const auto named_compiled = compile_node_contracts(named_nodes, {}, &diagnostics);
+          require(named_compiled.fully_renderable && diagnostics.errors.empty() &&
+                      !named_compiled.stages.empty() && named_compiled.stages.back().processcvu,
+                  "partial named Dequant overrides must compile");
+          const auto& named_contract = *named_compiled.stages.back().processcvu;
+          auto expected_scales = payload.q_scale_list;
+          expected_scales.at(index) = 0.25;
+          require(named_contract.payload.q_scale_list == expected_scales &&
+                      named_contract.payload.q_zp_list == payload.q_zp_list &&
+                      named_contract.payload.dq_scale_list == payload.dq_scale_list &&
+                      named_contract.payload.dq_zp_list == payload.dq_zp_list &&
+                      named_contract.payload.q_scale == expected_scales.front() &&
+                      named_contract.payload.q_zp == payload.q_zp_list.front(),
+                  "only the named kernel member and its scalar mirror may change");
+          const auto& named_input = named_contract.runtime_contract.logical_inputs.at(index);
+          require(named_input.backend_input_index == selected.backend_output_index &&
+                      named_input.quant && named_input.quant->scales == std::vector<double>{0.25} &&
+                      named_input.quant->zero_points ==
+                          std::vector<std::int64_t>{payload.q_zp_list.at(index)},
+                  "runtime quantization metadata must match the changed kernel member");
+          require_head_params(payload);
+          require_head_params(DequantOptions(model).processcvu_compiled_contract->payload);
+
+          named.q_zp = -128;
+          named_nodes.back() = nodes::Dequant(named);
+          const auto mixed = compile_node_contracts(named_nodes, {}, &diagnostics);
+          require(mixed.fully_renderable && diagnostics.errors.empty() && !mixed.stages.empty() &&
+                      mixed.stages.back().processcvu &&
+                      mixed.stages.back().processcvu->payload.q_scale_list == expected_scales &&
+                      mixed.stages.back().processcvu->payload.q_zp_list ==
+                          std::vector<int>(6U, -128),
+                  "a named scale and a broadcast zero point must remain independent");
+          named.q_zp.reset();
+
+          const auto reject = [](const DequantOptions& invalid, const char* expected) {
+            std::string message;
+            try {
+              (void)nodes::Dequant(invalid);
+            } catch (const std::invalid_argument& error) {
+              message = error.what();
+            }
+            require_contains(message, expected, "invalid Dequant override must be diagnosed");
+          };
+          named.q_scale = 0.5;
+          reject(named, "conflicting scalar and named q_scale");
+          named.q_scale.reset();
+          named.q_scale_by_output = {{"unpublished", 0.25}};
+          reject(named, "unknown output 'unpublished'");
+          reject(named, name.c_str());
+          named.q_scale_by_output = {{name, 0.0}};
+          reject(named, "finite positive multiplier");
+          named.q_scale_by_output = {{name, 0.25}};
+          named.q_zp_by_output = {{name, 128}};
+          reject(named, "INT8 zero point");
+
+          auto ambiguous = std::make_shared<CompiledProcessCvuContract>(*contract);
+          auto& names = ambiguous->exposed_view.exposed_logical_outputs;
+          names.front().logical_name = names.back().logical_name;
+          named.processcvu_compiled_contract = ambiguous;
+          named.q_scale_by_output.clear();
+          named.q_zp_by_output.clear();
+          (void)nodes::Dequant(named);
+          named.q_scale = 0.5;
+          (void)nodes::Dequant(named);
+          named.q_scale_by_output[name] = 0.25;
+          reject(named, "distinct published names");
+        }
 
         std::string override_error;
         direct_options.num_buffers = 1;
@@ -1198,6 +1300,45 @@ RUN_TEST(
                 "explicit dequant fixture should select dequant post kind");
         require(!planned.route_plan.post_cast_bf16_to_fp32,
                 "explicit dequant fixture should not record BF16->FP32 post cast");
+
+        // This test compiles node contracts only; the topology ELF is never executed.
+        const auto executable = std::filesystem::path(fixture.root_dir) / "share/placeholder.elf";
+        sima_test::write_topology_elf(executable, "data.ifm.b0", 32, "data.ofm.b0", 16, 1);
+        const auto command = "tar -czf " + sima_test::model_archive_shell_quote(fixture.tar_path) +
+                             " -C " + sima_test::model_archive_shell_quote(fixture.root_dir) + " .";
+        require(std::system(command.c_str()) == 0, "single Dequant fixture needs its topology ELF");
+        Model::Options options;
+        options.preprocess.kind = InputKind::Tensor;
+        options.processcvu.post_run_target = "A65";
+        const Model model(fixture.tar_path, options);
+        DequantOptions opt(model);
+        require(opt.q_scale == 1.0 && opt.q_zp == 0 && opt.q_scale_by_output.empty() &&
+                    opt.q_zp_by_output.empty(),
+                "one model output must expose the original scalar defaults");
+        const auto node = [](const DequantOptions& params) {
+          return std::dynamic_pointer_cast<Dequant>(nodes::Dequant(params));
+        };
+        const auto check = [](const Dequant& stage, double scale, int zp) {
+          simaai::neat::CompiledNodeContract compiled;
+          std::string error;
+          require(stage.compile_node_contract({}, &compiled, &error) && error.empty() &&
+                      compiled.processcvu,
+                  "single model Dequant must compile: " + error);
+          const auto& payload = compiled.processcvu->payload;
+          require(payload.q_scale_list == std::vector<double>{scale} &&
+                      payload.q_zp_list == std::vector<int>{zp},
+                  "single model Dequant must lower the requested pair");
+        };
+        const auto original = node(opt);
+        opt.q_scale = 20.0;
+        check(*node(opt), 20.0, 0);
+        opt.q_zp = 3;
+        check(*node(opt), 20.0, 3);
+        opt.q_scale.reset();
+        check(*node(opt), 1.0, 3);
+        opt.q_zp.reset();
+        check(*node(opt), 1.0, 0);
+        check(*original, 1.0, 0);
       }
 
       const auto check_real_model_route =

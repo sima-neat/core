@@ -125,11 +125,50 @@
 #include <vector>
 
 NB_MAKE_OPAQUE(simaai::neat::SampleAttributes);
+NB_MAKE_OPAQUE(simaai::neat::DequantOptions::ScaleByOutput);
+NB_MAKE_OPAQUE(simaai::neat::DequantOptions::ZeroPointByOutput);
 
 namespace nb = nanobind;
 using namespace nb::literals;
 
 namespace {
+
+using simaai::neat::DequantOptions;
+
+template <typename Value>
+auto dequant_parameter_getter(std::optional<Value> DequantOptions::*scalar,
+                              std::map<std::string, Value> DequantOptions::*named) {
+  return [scalar, named](DequantOptions& options) -> nb::object {
+    if (options.*scalar) {
+      return nb::cast(*(options.*scalar));
+    }
+    if (options.processcvu_compiled_contract || !(options.*named).empty()) {
+      return nb::cast(options.*named, nb::rv_policy::reference_internal, nb::find(options));
+    }
+    return nb::none();
+  };
+}
+
+template <typename Value>
+auto dequant_parameter_setter(std::optional<Value> DequantOptions::*scalar,
+                              std::map<std::string, Value> DequantOptions::*named) {
+  return [scalar, named](DequantOptions& options, nb::object value) {
+    using Map = std::map<std::string, Value>;
+    std::optional<Value> number;
+    Map entries;
+    if (nb::isinstance<nb::dict>(value)) {
+      for (auto [key, item] : nb::borrow<nb::dict>(value)) {
+        entries.emplace(nb::cast<std::string>(key), nb::cast<Value>(item));
+      }
+    } else if (nb::isinstance<Map>(value)) {
+      entries = nb::cast<const Map&>(value);
+    } else if (!value.is_none()) {
+      number = nb::cast<Value>(value);
+    }
+    options.*scalar = number;
+    options.*named = std::move(entries);
+  };
+}
 
 using simaai::neat::ByteFormat;
 using simaai::neat::ByteStreamSpec;
@@ -4447,15 +4486,30 @@ NB_MODULE(_pyneat_core, m) {
           .def_rw("num_buffers", &simaai::neat::CastTessOptions::num_buffers)
           .def_rw("num_buffers_model", &simaai::neat::CastTessOptions::num_buffers_model)
           .def_rw("num_buffers_locked", &simaai::neat::CastTessOptions::num_buffers_locked);
+  nb::bind_map<DequantOptions::ScaleByOutput>(m, "_DequantScaleByOutput");
+  nb::bind_map<DequantOptions::ZeroPointByOutput>(m, "_DequantZeroPointByOutput");
   auto dequant_opts_cls =
-      nb::class_<simaai::neat::DequantOptions>(m, "DequantOptions")
+      nb::class_<DequantOptions>(m, "DequantOptions")
           .def(nb::init<>())
           .def_rw("element_name", &simaai::neat::DequantOptions::element_name)
           .def_rw("stage_id", &simaai::neat::DequantOptions::stage_id)
           .def_rw("model_managed", &simaai::neat::DequantOptions::model_managed)
-          .def_rw("q_scale", &simaai::neat::DequantOptions::q_scale,
-                  "Positive quantization multiplier. FP32 output is (INT8 input - q_zp) / q_scale.")
-          .def_rw("q_zp", &simaai::neat::DequantOptions::q_zp)
+          .def_prop_rw(
+              "q_scale",
+              dequant_parameter_getter(&DequantOptions::q_scale,
+                                       &DequantOptions::q_scale_by_output),
+              dequant_parameter_setter(&DequantOptions::q_scale,
+                                       &DequantOptions::q_scale_by_output),
+              nb::for_setter("value"_a.none()),
+              "Positive multiplier: (input - q_zp) / q_scale. For a model-bound node, "
+              "use a number for every output, a mapping by tensor route name, or None to reset.")
+          .def_prop_rw(
+              "q_zp",
+              dequant_parameter_getter(&DequantOptions::q_zp, &DequantOptions::q_zp_by_output),
+              dequant_parameter_setter(&DequantOptions::q_zp, &DequantOptions::q_zp_by_output),
+              nb::for_setter("value"_a.none()),
+              "INT8 zero point. For a model-bound node, use an integer for every output, "
+              "a mapping by tensor route name, or None to reset.")
           .def_rw("num_buffers", &simaai::neat::DequantOptions::num_buffers)
           .def_rw("num_buffers_model", &simaai::neat::DequantOptions::num_buffers_model)
           .def_rw("num_buffers_locked", &simaai::neat::DequantOptions::num_buffers_locked);

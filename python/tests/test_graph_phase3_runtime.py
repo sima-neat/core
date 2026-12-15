@@ -3,6 +3,7 @@ import json
 import sys
 from pathlib import Path
 
+import model_fixture_helpers as model_fixtures
 import numpy as np
 import pytest
 
@@ -365,6 +366,65 @@ def test_standalone_dequant_from_graph_input(shape, axes, with_quant_metadata):
                                    (values.astype(np.float32) - 3) * 0.05, rtol=1e-6)
     finally:
         run.close()
+
+
+def test_model_bound_dequant_uses_explicit_quantization():
+    _require_phase3_runtime()
+    model = pyneat.Model(str(model_fixtures.strict_model_tar_path("SIMA_RESNET50_TAR")))
+    shape = model.input_specs()[0].shape
+    values = np.random.default_rng(0).normal(size=shape).astype(np.float32)
+    tensor = pyneat.Tensor.from_numpy(values, copy=True)
+
+    def run_graph(options=None):
+        graph = pyneat.Graph()
+        graph.add(pyneat.nodes.input("in"))
+        graph.add(model.preprocess())
+        graph.add(model.inference())
+        if options is not None:
+            graph.add(pyneat.nodes.dequant(options))
+        graph.add(pyneat.nodes.output("out"))
+        run = graph.build([tensor])
+        try:
+            assert run.push([tensor])
+            result, = run.pull_tensors(10000)
+            return result.route.name, result.to_numpy(copy=True)
+        finally:
+            run.close()
+
+    _, raw = run_graph()
+    assert raw.dtype == np.int8
+    reference, = model.run([tensor], 10000)
+    name, default = run_graph(pyneat.DequantOptions(model))
+    assert name == reference.route.name
+    assert default.dtype == np.float32
+    np.testing.assert_allclose(default, reference.to_numpy(copy=True), rtol=1e-6, atol=1e-6)
+
+    opt = pyneat.DequantOptions(model)
+    default_scale, default_zero = opt.q_scale, opt.q_zp
+    opt.q_scale, opt.q_zp = 20.0, 3
+    expected = (raw.astype(np.float32) - 3) / 20.0
+    assert not np.allclose(default, expected)
+    _, actual = run_graph(opt)
+    np.testing.assert_allclose(actual, expected, rtol=1e-6, atol=1e-6)
+
+    # Each parameter falls back independently; the live mapping must reach the kernel.
+    opt.q_scale = {name: 20.0}
+    opt.q_scale[name] = 5.0
+    opt.q_zp = None
+    _, actual = run_graph(opt)
+    np.testing.assert_allclose(
+        actual, (raw.astype(np.float32) - default_zero) / 5.0, rtol=1e-6, atol=1e-6)
+
+    opt.q_scale = None
+    opt.q_zp = {name: 3}
+    opt.q_zp[name] = -7
+    _, actual = run_graph(opt)
+    np.testing.assert_allclose(
+        actual, (raw.astype(np.float32) + 7) / default_scale, rtol=1e-6, atol=1e-6)
+
+    opt.q_zp = None
+    _, restored = run_graph(opt)
+    np.testing.assert_allclose(restored, default, rtol=1e-6, atol=1e-6)
 
 
 def test_standalone_dequant_rejects_int16():

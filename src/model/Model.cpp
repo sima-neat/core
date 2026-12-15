@@ -47,6 +47,7 @@
 #include "pipeline/internal/sima/BoxDecodeTypeUtils.h"
 #include "pipeline/internal/sima/MlaStaticContractExtractor.h"
 #include "pipeline/internal/sima/stagesemantics/BoxDecodeStageSemantics.h"
+#include "pipeline/internal/sima/stagesemantics/DequantStageSemantics.h"
 #include "pipeline/internal/sima/stagesemantics/ProcessCvuStageSemantics.h"
 #include "pipeline/internal/TensorMath.h"
 #include "pipeline/ErrorCodes.h"
@@ -8417,13 +8418,7 @@ DequantOptions ModelAccess::build_dequant_stage_options(const Model& model, bool
   opt.num_buffers_locked = true;
   opt.processcvu_compiled_contract = std::make_shared<const CompiledProcessCvuContract>(
       require_model_managed_postprocess_contract(pack, internal::ExecutionStageKind::Dequant));
-  const auto& payload = opt.processcvu_compiled_contract->payload;
-  if (payload.has_q_scale) {
-    opt.q_scale = payload.q_scale;
-  }
-  if (payload.has_q_zp) {
-    opt.q_zp = payload.q_zp;
-  }
+  pipeline_internal::sima::stagesemantics::initialize_model_dequant_options(opt);
   return opt;
 }
 

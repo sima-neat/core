@@ -16,6 +16,7 @@
 #include "builder/NodeContractProvider.h"
 
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -35,7 +36,7 @@ struct DequantOptions {
   /// For standalone dequantization, default-construct and set both `q_scale` and `q_zp`.
   DequantOptions() = default;
   /// Bind the compiled dequantization contract of a model with an unfused `Dequant` stage.
-  /// For grouped outputs, the scalar options mirror the first compiled member's parameters.
+  /// Single outputs initialize the scalars; grouped outputs initialize the named maps.
   explicit DequantOptions(const simaai::neat::Model& model);
 
   std::string element_name; ///< Optional GStreamer element name (default: auto-generated).
@@ -49,13 +50,22 @@ struct DequantOptions {
       q_zp; ///< Dequantization zero point; required without a compiled contract.
   std::shared_ptr<const CompiledDequantContract>
       compiled_contract; ///< Pre-compiled neatdequant contract; bypasses re-compilation.
-  std::shared_ptr<const CompiledProcessCvuContract>
-      processcvu_compiled_contract; ///< Model-bound ProcessCVU contract; takes precedence over the
-                                    ///< scalar options and retains each member's parameters.
+  /// Model-bound ProcessCVU contract with the default parameters.
+  std::shared_ptr<const CompiledProcessCvuContract> processcvu_compiled_contract;
 
   int num_buffers = 0; ///< Override for the element's buffer pool size; 0 = use default/model.
   int num_buffers_model = 0;       ///< Buffer count derived from the bound model.
   bool num_buffers_locked = false; ///< If true, planner won't override `num_buffers`.
+
+  using ScaleByOutput = std::map<std::string, double>;
+  using ZeroPointByOutput = std::map<std::string, std::int64_t>;
+
+  /// Model-bound overrides keyed by the published tensor's `route.name`. Omitted entries use
+  /// the compiled value unless a scalar override supplies a value for every output.
+  ScaleByOutput q_scale_by_output;
+  /// Zero points in the INT8 range, keyed like `q_scale_by_output`. Conflicting edits to a
+  /// scalar and a named value for the same parameter are rejected.
+  ZeroPointByOutput q_zp_by_output;
 };
 
 /**

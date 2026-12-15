@@ -215,6 +215,8 @@ def test_dequant_requires_quant_params():
 
 
 def test_dequant_options_from_model():
+  import pytest
+
   path = model_fixtures.strict_model_tar_path("SIMA_RESNET50_TAR")
   model = pyneat.Model(str(path))
   opt = pyneat.DequantOptions(model)
@@ -227,6 +229,26 @@ def test_dequant_options_from_model():
 
   opt.q_scale *= 2
   opt.q_zp += 1
+  assert isinstance(pyneat.nodes.dequant(opt), pyneat.Node)
+
+  opt.q_scale = {"not-an-output": 1.0}
+  saved_mapping = opt.q_scale
+  with pytest.raises(ValueError, match="unknown output 'not-an-output'"):
+    pyneat.nodes.dequant(opt)
+  del opt
+  saved_mapping["not-an-output"] = 2.0
+  assert saved_mapping["not-an-output"] == 2.0
+
+  opt = pyneat.DequantOptions(model)
+  for invalid in (0.0, float("nan"), float("inf"), 1e-100):
+    opt.q_scale = invalid
+    with pytest.raises(ValueError, match="finite positive multiplier"):
+      pyneat.nodes.dequant(opt)
+  opt.q_scale = None
+  opt.q_zp = -129
+  with pytest.raises(ValueError, match="INT8 zero point"):
+    pyneat.nodes.dequant(opt)
+  opt.q_zp = None
   assert isinstance(pyneat.nodes.dequant(opt), pyneat.Node)
 
 

@@ -50,10 +50,13 @@ int main() {
       facts.input_quant = quant;
 
       simaai::neat::CompiledRuntimeContract upstream;
+      auto upstream_quant = quant;
+      upstream_quant.scales = {20.0};
+      upstream_quant.zero_points = {3};
       upstream.logical_outputs.push_back(
           simaai::neat::pipeline_internal::sima::specbuilders::build_logical_output_static_spec(
               0, 0, 0, 0, 0, {80, 80, 64}, "INT8", "HWC", "MLA_0_0", "MLA_0_0", "MLA_0_0", 0, 0,
-              quant));
+              upstream_quant));
       upstream.physical_outputs.push_back(
           simaai::neat::pipeline_internal::sima::specbuilders::build_physical_buffer_static_spec(
               0, 0,
@@ -105,6 +108,14 @@ int main() {
               "model-managed dequant quant scale mismatch");
       require(logical_input.quant->zero_points == std::vector<std::int64_t>{-7},
               "model-managed dequant quant zero-point mismatch");
+      auto implicit_facts = facts;
+      implicit_facts.input_quant.reset();
+      const auto implicit_contract = simaai::neat::pipeline_internal::sima::stagesemantics::
+          build_dequant_compiled_contract_from_upstream(upstream, implicit_facts, &error);
+      const auto& inherited = implicit_contract.runtime_contract.logical_inputs.front().quant;
+      require(error.empty() && inherited && inherited->scales == upstream_quant.scales &&
+                  inherited->zero_points == upstream_quant.zero_points,
+              "dequant without authored parameters should retain upstream quantization");
       require(logical_output.logical_name == "bbox_0",
               "model-managed dequant output alias mismatch");
       require(logical_output.shape == std::vector<std::int64_t>({80, 80, 64}),

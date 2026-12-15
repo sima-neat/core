@@ -27,6 +27,8 @@ std::shared_ptr<Dequant::ConfigHolder> init_config_holder(const DequantOptions& 
   }
   if (opt.processcvu_compiled_contract) {
     holder->processcvu_compiled_contract = *opt.processcvu_compiled_contract;
+    pipeline_internal::sima::stagesemantics::apply_model_dequant_options(
+        *holder->processcvu_compiled_contract, opt);
   }
   return holder;
 }
@@ -46,6 +48,10 @@ Dequant::Dequant(DequantOptions opt) : opt_(std::move(opt)) {
       throw std::runtime_error(
           "Dequant: num_buffers must be 4 (async) or 1 (sync) for model pipelines.");
     }
+  }
+  if (!opt_.processcvu_compiled_contract &&
+      (!opt_.q_scale_by_output.empty() || !opt_.q_zp_by_output.empty())) {
+    throw std::invalid_argument("Dequant: named quantization requires DequantOptions(Model).");
   }
   if (!opt_.compiled_contract && !opt_.processcvu_compiled_contract &&
       (!opt_.q_scale.has_value() || !opt_.q_zp.has_value())) {

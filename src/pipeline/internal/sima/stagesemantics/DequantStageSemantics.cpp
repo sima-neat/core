@@ -1,17 +1,123 @@
 #include "pipeline/internal/sima/stagesemantics/DequantStageSemantics.h"
 
+#include "nodes/sima/Dequant.h"
 #include "pipeline/internal/contract/ContractFacts.h"
 #include "pipeline/internal/contract/CompiledNodeContractQuery.h"
 #include "pipeline/internal/sima/StaticSpecBuilders.h"
 #include "pipeline/internal/sima/stagesemantics/ProcessCvuStageSemantics.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
+#include <map>
 #include <sstream>
+#include <stdexcept>
+#include <string_view>
+#include <type_traits>
+#include <utility>
 
 namespace simaai::neat::pipeline_internal::sima::stagesemantics {
 namespace {
+
+struct ModelDequantParameters {
+  const std::vector<double>& scales;
+  const std::vector<int>& zeros;
+  std::map<std::string_view, std::size_t> members;
+};
+
+ModelDequantParameters model_dequant_parameters(const CompiledProcessCvuContract& contract) {
+  const auto& payload = contract.payload;
+  const auto& scales = payload.dq_scale_list.empty() ? payload.q_scale_list : payload.dq_scale_list;
+  const auto& zeros = payload.dq_zp_list.empty() ? payload.q_zp_list : payload.dq_zp_list;
+  const auto count = payload.input_tensors.size();
+  const auto& exposed = contract.exposed_view.exposed_logical_outputs;
+  if (count == 0 || scales.size() != count || zeros.size() != count ||
+      contract.runtime_contract.logical_inputs.size() != count) {
+    throw std::runtime_error("Dequant: model contract does not identify every quantized output.");
+  }
+  ModelDequantParameters result{scales, zeros, {}};
+  if (exposed.size() != count) {
+    return result;
+  }
+  std::vector<bool> seen(count);
+  for (const auto& output : exposed) {
+    // Public output order can differ from the kernel's member order.
+    const auto index = static_cast<std::size_t>(output.backend_output_index);
+    if (index >= count || seen[index] || output.logical_name.empty() ||
+        !result.members.emplace(output.logical_name, index).second) {
+      result.members.clear();
+      return result;
+    }
+    seen[index] = true;
+  }
+  return result;
+}
+
+bool valid_dequant_parameter(double value) {
+  if (!(value > 0.0) || value > std::numeric_limits<float>::max()) {
+    return false;
+  }
+  const auto multiplier = static_cast<float>(value);
+  return multiplier > 0.0F && std::isfinite(1.0F / multiplier);
+}
+
+bool valid_dequant_parameter(std::int64_t value) {
+  return value >= std::numeric_limits<std::int8_t>::min() &&
+         value <= std::numeric_limits<std::int8_t>::max();
+}
+
+template <typename Value, typename Stored>
+std::vector<Stored>
+resolve_model_dequant_parameter(std::string_view parameter, const std::vector<Stored>& defaults,
+                                const std::map<std::string_view, std::size_t>& members,
+                                std::optional<Value> scalar,
+                                const std::map<std::string, Value>& by_output) {
+  const auto validate = [parameter](Value value) {
+    if (!valid_dequant_parameter(value)) {
+      const auto constraint = std::is_same_v<Value, double>
+                                  ? "a finite positive multiplier usable in FP32"
+                                  : "an INT8 zero point in [-128, 127]";
+      throw std::invalid_argument("Dequant: " + std::string(parameter) + " value " +
+                                  std::to_string(value) + " is invalid; supply " + constraint +
+                                  ".");
+    }
+  };
+  auto effective = defaults;
+  // Constructor-provided scalar and named defaults describe the original contract, not edits.
+  const bool broadcast = scalar && (defaults.size() != 1 || *scalar != defaults.front());
+  if (broadcast) {
+    validate(*scalar);
+    std::fill(effective.begin(), effective.end(), static_cast<Stored>(*scalar));
+  }
+  for (const auto& [name, value] : by_output) {
+    const auto member = members.find(name);
+    if (member == members.end()) {
+      std::string valid;
+      for (const auto& entry : members) {
+        valid += (valid.empty() ? "'" : ", '");
+        valid += entry.first;
+        valid += "'";
+      }
+      throw std::invalid_argument("Dequant: unknown output '" + name + "' for " +
+                                  std::string(parameter) + "; use one of " + valid + ".");
+    }
+    const auto index = member->second;
+    if (value == defaults[index]) {
+      continue;
+    }
+    validate(value);
+    if (broadcast && value != *scalar) {
+      throw std::invalid_argument("Dequant: conflicting scalar and named " +
+                                  std::string(parameter) + " for output '" + name +
+                                  "'; clear either override.");
+    }
+    effective[index] = static_cast<Stored>(value);
+  }
+  return effective;
+}
 
 bool dequant_contract_compare_enabled() {
   const char* env = std::getenv("SIMA_DEQUANT_CONTRACT_COMPARE");
@@ -221,6 +327,65 @@ void populate_dequant_node_contract_common(
 
 } // namespace
 
+void initialize_model_dequant_options(DequantOptions& options) {
+  const auto defaults = model_dequant_parameters(*options.processcvu_compiled_contract);
+  if (defaults.scales.size() == 1) {
+    options.q_scale = defaults.scales.front();
+    options.q_zp = defaults.zeros.front();
+    return;
+  }
+  for (const auto& [name, index] : defaults.members) {
+    options.q_scale_by_output.emplace(name, defaults.scales[index]);
+    options.q_zp_by_output.emplace(name, defaults.zeros[index]);
+  }
+}
+
+void apply_model_dequant_options(CompiledProcessCvuContract& contract,
+                                 const DequantOptions& options) {
+  if (!options.q_scale && !options.q_zp && options.q_scale_by_output.empty() &&
+      options.q_zp_by_output.empty()) {
+    return;
+  }
+  const auto defaults = model_dequant_parameters(contract);
+  if (defaults.members.empty() &&
+      (!options.q_scale_by_output.empty() || !options.q_zp_by_output.empty())) {
+    throw std::invalid_argument(
+        "Dequant: model outputs do not have distinct published names; use a scalar override.");
+  }
+  auto scales = resolve_model_dequant_parameter("q_scale", defaults.scales, defaults.members,
+                                                options.q_scale, options.q_scale_by_output);
+  auto zeros = resolve_model_dequant_parameter("q_zp", defaults.zeros, defaults.members,
+                                               options.q_zp, options.q_zp_by_output);
+  if (scales == defaults.scales && zeros == defaults.zeros) {
+    return;
+  }
+  auto& payload = contract.payload;
+  for (auto& input : contract.runtime_contract.logical_inputs) {
+    const auto index = static_cast<std::size_t>(input.backend_input_index);
+    if (index >= scales.size()) {
+      throw std::runtime_error("Dequant: model input has no matching quantized output member.");
+    }
+    if (scales[index] != defaults.scales[index] || zeros[index] != defaults.zeros[index]) {
+      QuantStaticSpec quant;
+      quant.scales = {scales[index]};
+      quant.zero_points = {zeros[index]};
+      input.quant = std::move(quant);
+    }
+  }
+  payload.has_q_scale = payload.has_q_zp = true;
+  payload.q_scale = scales.front();
+  payload.q_zp = zeros.front();
+  // Keep any existing legacy aliases synchronized without adding new publication metadata.
+  if (!payload.dq_scale_list.empty()) {
+    payload.dq_scale_list = scales;
+  }
+  if (!payload.dq_zp_list.empty()) {
+    payload.dq_zp_list = zeros;
+  }
+  payload.q_scale_list = std::move(scales);
+  payload.q_zp_list = std::move(zeros);
+}
+
 CompiledDequantContract
 build_dequant_compiled_contract_from_facts(const DequantCanonicalFacts& facts) {
   CompiledDequantContract compiled;
@@ -268,7 +433,8 @@ CompiledDequantContract build_dequant_compiled_contract_from_upstream(
   logical_input.logical_name = input.logical_name.empty() ? facts.input_name : input.logical_name;
   logical_input.backend_name = input.backend_name.empty() ? facts.input_name : input.backend_name;
   logical_input.segment_name = input.segment_name.empty() ? facts.input_name : input.segment_name;
-  logical_input.quant = input.quant.has_value() ? input.quant : facts.input_quant;
+  // Explicit standalone parameters are an interpretation of the bytes, not producer metadata.
+  logical_input.quant = facts.input_quant.has_value() ? facts.input_quant : input.quant;
 
   auto& binding = compiled.runtime_contract.input_bindings.front();
   binding.local_logical_input_index = logical_input.logical_index;
