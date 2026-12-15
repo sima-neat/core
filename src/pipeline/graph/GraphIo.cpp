@@ -39,7 +39,9 @@
 #include "pipeline/Tensor.h"
 #include "pipeline/TensorAdapters.h"
 #include "nodes/groups/internal/VideoSenderRawIngress.h"
+#include "nodes/io/CameraInput.h"
 #include "nodes/io/RTSPInput.h"
+#include "nodes/io/internal/CameraInputUsb.h"
 #include "nodes/rtp/H264CapsFixup.h"
 #include "nodes/sima/Cast.h"
 #include "nodes/sima/CastTess.h"
@@ -555,6 +557,59 @@ void reject_unsaved_source_color(const std::shared_ptr<Node>& node, const std::s
                    "Graph JSON does not store PreprocOptions::input_color or "
                    "ColorConvertOptions::input_colorimetry.",
                    "Build this Graph in code from usb_camera_info(...) instead of saving it.");
+}
+
+// A USB CameraInput is saved as its options, never as a device path or a GStreamer text: Graph::load
+// makes the node again, and its build finds the camera by its ID.
+void write_camera_input_json(std::ostream& out, const CameraInputOptions& opt) {
+  out << "{\"transport\":\"USB\",\"camera_name\":\"" << json_escape(opt.camera_name.value_or(""))
+      << "\",\"width\":" << opt.width << ",\"height\":" << opt.height
+      << ",\"framerate_num\":" << opt.framerate_num << ",\"framerate_den\":" << opt.framerate_den
+      << ",\"format\":\"" << json_escape(opt.format) << "\",\"buffer_name\":\""
+      << json_escape(opt.buffer_name) << "\",\"insert_queue\":"
+      << (opt.insert_queue ? "true" : "false")
+      << ",\"leaky_queue\":" << (opt.leaky_queue ? "true" : "false")
+      << ",\"queue_depth\":" << opt.queue_depth << "}";
+}
+
+// The node a saved "camera_input" object describes; nullptr when the entry has none.
+std::shared_ptr<Node> parse_camera_input_json(const JsonValue::JsonObject& nobj,
+                                              const std::string& path, std::size_t idx) {
+  const JsonValue* value = object_field(nobj, "camera_input");
+  if (!value)
+    return nullptr;
+  const std::string where = " (node_index=" + std::to_string(idx) + ")";
+  if (value->type != JsonValue::Type::Object || !value->obj)
+    throw_io_error(error_codes::kIoParse, "Graph::load", path,
+                   "node 'camera_input' must be object" + where);
+  const auto& obj = *value->obj;
+  if (string_field(obj, "transport") != "USB")
+    throw_io_error(error_codes::kIoParse, "Graph::load", path,
+                   "node 'camera_input' transport must be \"USB\"" + where);
+  CameraInputOptions opt;
+  opt.transport = CameraTransport::USB;
+  opt.camera_name = string_field(obj, "camera_name");
+  try {
+    const auto u32 = [&obj](const char* key, std::uint32_t fallback) {
+      const std::uint64_t v = uint64_field(obj, key, fallback);
+      if (v > std::numeric_limits<std::uint32_t>::max())
+        throw std::invalid_argument(std::string(key) + " requires an unsigned 32-bit integer");
+      return static_cast<std::uint32_t>(v);
+    };
+    opt.width = u32("width", opt.width);
+    opt.height = u32("height", opt.height);
+    opt.framerate_num = u32("framerate_num", opt.framerate_num);
+    opt.framerate_den = u32("framerate_den", opt.framerate_den);
+    opt.queue_depth = u32("queue_depth", opt.queue_depth);
+    opt.format = string_field(obj, "format", opt.format);
+    opt.buffer_name = string_field(obj, "buffer_name", opt.buffer_name);
+    opt.insert_queue = bool_field(obj, "insert_queue", opt.insert_queue);
+    opt.leaky_queue = bool_field(obj, "leaky_queue", opt.leaky_queue);
+    return nodes::CameraInput(std::move(opt));
+  } catch (const std::invalid_argument& error) {
+    throw_io_error(error_codes::kIoParse, "Graph::load", path,
+                   std::string("node 'camera_input': ") + error.what() + where);
+  }
 }
 
 void write_video_sender_raw_ingress_json(std::ostream& out, const Node* node) {
@@ -1663,7 +1718,13 @@ std::string Graph::describe(const GraphPrinter::Options& opt) const {
       renamed.push_back(nullptr);
       continue;
     }
-    NodeFragment frag = make_node_fragment(node, static_cast<int>(i), name_transform);
+    // A USB CameraInput has no GStreamer text: one line names it, on either backend.
+    const CameraInputOptions* usb = internal::camera::usb_camera_input_options(*node);
+    NodeFragment frag;
+    if (usb)
+      frag.fragment = internal::camera::usb_camera_input_description(*usb);
+    else
+      frag = make_node_fragment(node, static_cast<int>(i), name_transform);
     renamed.push_back(std::make_shared<ConfiguredNode>(node->kind(), node->user_label(),
                                                        frag.fragment, frag.element_names));
   }
@@ -1712,10 +1773,18 @@ void Graph::save(const std::string& path) const {
       }
       const std::string kind = n ? n->kind() : "<null>";
       const std::string label = n ? n->user_label() : "";
-      NodeFragment frag = make_node_fragment(n, static_cast<int>(i), name_transform);
+      const CameraInputOptions* usb =
+          n ? internal::camera::usb_camera_input_options(*n) : nullptr;
+      NodeFragment frag =
+          usb ? NodeFragment{} : make_node_fragment(n, static_cast<int>(i), name_transform);
 
       oss << "    {\"kind\":\"" << json_escape(kind) << "\"," << "\"label\":\""
           << json_escape(label) << "\",";
+      if (usb) {
+        oss << "\"camera_input\":";
+        write_camera_input_json(oss, *usb);
+        oss << ",";
+      }
       if (const auto* input = dynamic_cast<const Input*>(n.get())) {
         oss << "\"endpoint\":\"" << json_escape(input->endpoint_name()) << "\",";
         oss << "\"input_options\":";
@@ -1822,12 +1891,19 @@ void Graph::save(const std::string& path) const {
 
     const std::string kind = n->kind();
     const std::string label = n->user_label();
-    NodeFragment frag = make_node_fragment(n, static_cast<int>(i), name_transform);
+    const CameraInputOptions* usb = internal::camera::usb_camera_input_options(*n);
+    NodeFragment frag =
+        usb ? NodeFragment{} : make_node_fragment(n, static_cast<int>(i), name_transform);
     const std::string& fragment = frag.fragment;
     const auto& elements = frag.element_names;
 
     oss << "    {\"kind\":\"" << json_escape(kind) << "\"," << "\"label\":\"" << json_escape(label)
         << "\",";
+    if (usb) {
+      oss << "\"camera_input\":";
+      write_camera_input_json(oss, *usb);
+      oss << ",";
+    }
     write_video_sender_raw_ingress_json(oss, n.get());
     oss << "\"fragment\":\"" << json_escape(fragment) << "\"," << "\"elements\":[";
 
@@ -1921,6 +1997,8 @@ Graph Graph::load(const std::string& path) {
       if (const auto raw_ingress = parse_video_sender_raw_ingress_json(nobj, path, idx);
           raw_ingress.has_value()) {
         node = nodes::groups::internal::VideoSenderRawIngress(*raw_ingress);
+      } else if (auto camera = parse_camera_input_json(nobj, path, idx)) {
+        node = std::move(camera);
       } else if (kind == "Input") {
         InputOptions opt;
         if (const JsonValue* input_opt = object_field(nobj, "input_options");
@@ -2193,6 +2271,10 @@ Graph Graph::load(const std::string& path) {
       }
     }
 
+    if (auto camera = parse_camera_input_json(nobj, path, idx)) {
+      sess.add(std::move(camera));
+      continue;
+    }
     if (fragment.empty()) {
       throw_io_error(error_codes::kIoParse, "Graph::load", path,
                      "node fragment is empty (node_index=" + std::to_string(idx) + ", kind='" +
