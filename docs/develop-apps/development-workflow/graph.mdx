@@ -720,6 +720,12 @@ Connect each camera's `RtspDecodedInput` to the same detector graph with plain `
 - A camera that cannot be reached when the graph is built fails the build with the same error as on the GStreamer backend.
 - An application `Input` can join the cameras: declare its frames as NV12 of the cameras' size (`InputOptions::format` set to `FormatTag::NV12`, with `width` and `height`), connect it to the detector after the cameras or with a `RealtimeLatestByStream` link, and push frames with `Run::push`. Its frames take their turn with the cameras' frames and do not count against `max_inflight_per_stream` or `max_inflight_total`. A pushed frame does not wait for its turn: while one is still waiting, a newer one replaces it, as on the GStreamer backend. `close_input()` ends only that input; the detector's output closes once every camera has ended and the input is closed.
 
+The cameras may differ in frame size, pixel format and bus: IP cameras, MIPI cameras and USB cameras (`CameraInput`) can feed one model. No option is needed:
+
+- each camera's frames are preprocessed for the model in that camera's own size and format, and each result's coordinates are in its own camera's pixels;
+- up to 16 different frame layouts (size, format and color together) and up to 64 cameras feed one model; more fail the build;
+- a model without its own image preprocessing takes its input as it is, so every camera must match it.
+
 Two behaviors differ from the GStreamer backend:
 
 - A camera that comes back after a reconnect or a stall is served once ahead of the others, and then in turn. The GStreamer backend keeps the camera's old count of turns, so a camera that comes back from a long outage can be preferred over the others for a long time.
@@ -727,7 +733,7 @@ Two behaviors differ from the GStreamer backend:
 
 The Dataflow backend refuses these graphs at build, with an error that names the Dataflow backend and says how to select the GStreamer backend:
 
-- cameras of different frame sizes into one detector;
+- cameras of more than 16 different frame layouts into one detector;
 - links into one detector with different `max_inflight_per_stream` values, or two of them with the same `stream_id`;
 - more than 64 cameras into one detector;
 - an encoded stream (`RtspEncodedInput`) linked into the detector;

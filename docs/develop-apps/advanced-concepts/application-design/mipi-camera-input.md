@@ -251,7 +251,7 @@ neat::Run run = graph.build();
 neat::TensorList frame = run.pull("left", std::chrono::milliseconds(5000)).value();
 ```
 
-When the second camera starts, the first one may pause once for a fraction of a second. To run one model on both cameras, connect each `CameraInput` to the same model graph, as [Several cameras into one model](/develop-apps/development-workflow/graph#several-cameras-into-one-model-on-the-dataflow-backend) describes for IP cameras; each result's `Sample::stream_id` names its camera.
+When the second camera starts, the first one may pause once for a fraction of a second. To run one model on both cameras, connect each `CameraInput` to the same model graph, as [Several cameras into one model](/develop-apps/development-workflow/graph#several-cameras-into-one-model-on-the-dataflow-backend) describes; each result's `Sample::stream_id` names its camera. On the Dataflow backend the cameras may differ in size and format, and may be USB or IP cameras too.
 
 ## Choose the right memory mode
 
