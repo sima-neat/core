@@ -2,8 +2,13 @@
 #include "RemoteRuntime.h"
 
 #include <chrono>
+#include <cstdint>
 #include <iostream>
 #include <stdexcept>
+#include <string>
+#include <utility>
+
+#include <unistd.h>
 
 namespace pcie_internal = simaai::neat::pcie::internal;
 
@@ -61,6 +66,97 @@ void test_start_failure_cleanup_classification() {
   const pcie_internal::RemoteStartError error("cleanup failed", false, 1234);
   require(!error.cleanup_safe() && error.launched_pid() == 1234,
           "remote start failure did not preserve its launched PID");
+}
+
+struct UploadName {
+  std::uint64_t sequence = 0;
+  std::size_t basename_size = 0;
+  std::string filename;
+};
+
+// Checks a generated upload path and splits its "sima-neat-pcie-<pid>-<time>-<seq>-" prefix
+// from the filename part.
+UploadName upload_name(const std::string& local_path) {
+  const std::string remote = pcie_internal::RemoteRuntime::unique_remote_upload_path(local_path);
+  const std::string dir = "/tmp/";
+  const std::string marker = "sima-neat-pcie-";
+  require(remote.rfind(dir + marker, 0) == 0, "upload path outside /tmp: " + remote);
+  require(pcie_internal::RemoteRuntime::is_managed_upload_path(remote),
+          "generated upload path is not managed: " + remote);
+  const std::string basename = remote.substr(dir.size());
+  require(basename.size() <= 255, "upload basename longer than 255 bytes: " + remote);
+  require(basename.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+                                     "0123456789._-") == std::string::npos,
+          "upload basename has a byte outside [A-Za-z0-9._-]: " + remote);
+  std::size_t pos = marker.size();
+  std::string fields[3];
+  for (std::string& field : fields) {
+    const std::size_t dash = basename.find('-', pos);
+    require(dash != std::string::npos && dash > pos, "upload prefix truncated: " + remote);
+    field = basename.substr(pos, dash - pos);
+    require(field.find_first_not_of("0123456789") == std::string::npos,
+            "upload prefix field is not numeric: " + remote);
+    pos = dash + 1;
+  }
+  require(fields[0] == std::to_string(getpid()), "upload prefix lost its PID: " + remote);
+  return {std::stoull(fields[2]), basename.size(), basename.substr(pos)};
+}
+
+void test_upload_path_names() {
+  const std::pair<std::string, std::string> mapped[] = {
+      {"/models/my model.tar.gz", "my_model.tar.gz"},
+      {"/models/a$(touch PWNED).tar.gz", "a__touch_PWNED_.tar.gz"},
+      {"/models/a;b`c`*'d\"e\nf.tar.gz", "a_b_c___d_e_f.tar.gz"},
+      {"/models/mod\xC3\xA8le.tar.gz", "mod__le.tar.gz"},
+      {"/models/\xFFm.json", "_m.json"},
+      {"/models/ $;&", "____"},
+      {"/models/()().tar.gz", "____.tar.gz"},
+      {"/models/&&.json", "__.json"},
+      {"/tmp/sima-neat-pcie-options-aB3xZ9.json", "sima-neat-pcie-options-aB3xZ9.json"},
+      {"/models/.hidden.tar.gz", ".hidden.tar.gz"},
+      {"/models/...", "..."},
+      {"/models/..", ".."},
+  };
+  for (const auto& [local, expected] : mapped) {
+    const std::string name = upload_name(local).filename;
+    require(name == expected, "upload name for " + local + " is " + name + ", want " + expected);
+  }
+
+  const UploadName first = upload_name("/a/a b.tar.gz");
+  const UploadName second = upload_name("/b/a;b.tar.gz");
+  require(first.filename == "a_b.tar.gz" && second.filename == first.filename &&
+              second.sequence == first.sequence + 1,
+          "names that map alike must keep distinct upload paths");
+
+  for (const std::string& local : {std::string("/models/"), std::string()}) {
+    bool rejected = false;
+    try {
+      (void)pcie_internal::RemoteRuntime::unique_remote_upload_path(local);
+    } catch (const std::invalid_argument&) {
+      rejected = true;
+    }
+    require(rejected, "upload path without a filename must be rejected: '" + local + "'");
+  }
+
+  std::string spaced;
+  std::string spaced_mapped;
+  while (spaced.size() < 4096) {
+    spaced += "x y";
+    spaced_mapped += "x_y";
+  }
+  const std::pair<std::string, std::string> long_names[] = {
+      {std::string(248, 'm') + ".tar.gz", std::string(248, 'm') + ".tar.gz"},
+      {"options " + std::string(250, 'j') + ".json", "options_" + std::string(250, 'j') + ".json"},
+      {spaced + ".tar.gz", spaced_mapped + ".tar.gz"},
+  };
+  for (const auto& [filename, expected] : long_names) {
+    const UploadName upload = upload_name("/models/" + filename);
+    require(upload.basename_size == 255,
+            "long upload basename is not 255 bytes: " + std::to_string(upload.basename_size));
+    require(upload.filename.size() < expected.size() &&
+                upload.filename == expected.substr(expected.size() - upload.filename.size()),
+            "long upload name must keep its rightmost bytes: " + upload.filename);
+  }
 }
 
 } // namespace
@@ -124,6 +220,7 @@ int main() {
         throw std::runtime_error("unsafe remote upload path accepted: " + path);
       }
     }
+    test_upload_path_names();
     test_child_cleanup_shell();
     test_start_failure_cleanup_classification();
     std::cout << "[PASS] ssh runner\n";

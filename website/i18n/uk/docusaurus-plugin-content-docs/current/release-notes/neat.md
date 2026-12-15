@@ -32,6 +32,10 @@ sidebar_position: 3
 
 - `UsbCameraInput` захоплює нестиснені режими YUYV. Задайте `UsbCameraInputOptions::format` значення `UsbCameraFormat::YUYV`; `usb_camera_info()` перевіряє точний режим і повертає матрицю кольорів, діапазон і колориметрію камери. Передайте їх у `PreprocOptions::input_color`, щоб запускати модель на кадрах, і в `ColorConvertOptions::input_colorimetry`, щоб перетворювати їх на NV12 для H.264. `SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` забороняє будь-яке перетворення на CPU перед кодувальником. Типовим форматом лишається MJPEG. Див. [Використання USB-камери](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv).
 
+### Виправлення {#v070-fixes}
+
+- PCIe `Model::build()` завантажує архіви, імена файлів яких містять пробіли або символи оболонки, на хостах з OpenSSH, старішим за 9.0, як-от Ubuntu 22.04. На карті символи в імені завантаженої копії, крім літер ASCII, цифр, `.`, `_` і `-`, відображаються як `_`. Довгі імена завантажених файлів скорочуються з початку, щоб вміститися в обмеження довжини імені файлу на карті, зі збереженням суфікса.
+
 ### Застарілі API {#v070-deprecations}
 
 - Поле `RunAdvancedOptions::prepare_output_cpu_visible` у C++ і PyNeat застаріло. Його вилучать у версії 1.0. Залишайте це поле без налаштування. Core забезпечує видимість даних для CPU під час відображення вихідних тензорів у пам’ять.
