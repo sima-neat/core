@@ -9,8 +9,6 @@ route can reuse a runner that another route built.
 Needs SIMA_RESNET50_TAR, SIMA_YOLO_TAR, pcie_host/tutorials/assets/labrador.jpg and
 tests/images/people.jpg.
 """
-from pathlib import Path
-
 import numpy as np
 
 import model_fixture_helpers as model_fixtures
@@ -20,7 +18,7 @@ from test_real_model_fixtures import (
     _decode_rgb_image,
     _image_input_model,
     _release_accelerator_outputs,
-    _resolve_fixture_image,
+    _required_fixture_image,
     _rgb_tensor,
     _sample_tensors,
     _single_sample,
@@ -32,13 +30,6 @@ LABRADOR = "pcie_host/tutorials/assets/labrador.jpg"
 PEOPLE = "tests/images/people.jpg"
 # Same image and class as tutorial 026 and test_real_model_fixtures.py.
 LABRADOR_CLASS = 208
-
-
-def _image(rel_path):
-  # A missing fixture must fail, not skip, or the check silently stops running.
-  path = _resolve_fixture_image(Path(rel_path))
-  assert path is not None, f"{rel_path} is not installed"
-  return _decode_rgb_image(path)
 
 
 def _resnet50():
@@ -122,7 +113,8 @@ def _assert_routes_agree(repeats, outputs):
 
 
 def test_resnet50_routes_give_the_same_logits():
-  repeats, outputs = _route_outputs(_resnet50, _image(LABRADOR), _tensor_arrays)
+  image = _decode_rgb_image(_required_fixture_image(LABRADOR))
+  repeats, outputs = _route_outputs(_resnet50, image, _tensor_arrays)
 
   logits = outputs["Model.run"]
   assert len(logits) == 1 and logits[0].shape == (1, 1000), [a.shape for a in logits]
@@ -132,7 +124,8 @@ def test_resnet50_routes_give_the_same_logits():
 
 
 def test_yolov8_routes_give_the_same_detections():
-  repeats, outputs = _route_outputs(_yolov8s, _image(PEOPLE), _decoded_rows)
+  image = _decode_rgb_image(_required_fixture_image(PEOPLE))
+  repeats, outputs = _route_outputs(_yolov8s, image, _decoded_rows)
 
   rows = outputs["Model.run"]
   assert len(rows) == 1 and rows[0].shape[1] == 6, [a.shape for a in rows]

@@ -8,7 +8,6 @@ and the message then depends on the route.
 Needs SIMA_RESNET50_TAR and pcie_host/tutorials/assets/labrador.jpg.
 """
 import re
-from pathlib import Path
 
 import cv2
 import numpy as np
@@ -19,20 +18,13 @@ import pyneat
 from test_detr_real_fixtures import IMAGENET_MEAN, IMAGENET_STD
 from test_real_model_fixtures import (
     _decode_rgb_image,
-    _resolve_fixture_image,
+    _required_fixture_image,
 )
 
 TIMEOUT_MS = 30000
 # labrador.jpg is class 208 on the image route (tutorial 026); the same steps on the host keep it.
 LABRADOR_CLASS = 208
 RESNET_SIZE = 224
-
-
-def _image(rel_path):
-  # A missing fixture must fail, not skip, or the check silently stops running.
-  path = _resolve_fixture_image(Path(rel_path))
-  assert path is not None, f"{rel_path} is not installed"
-  return _decode_rgb_image(path)
 
 
 def _check_resnet(outputs):
@@ -46,8 +38,8 @@ def _resnet_route():
   model = pyneat.Model(str(model_fixtures.strict_model_tar_path("SIMA_RESNET50_TAR")), opt)
   # The host does the image route's steps, stretch to 224 and ImageNet normalization, and the
   # tensor route gets NHWC float32.
-  rgb = cv2.resize(_image("pcie_host/tutorials/assets/labrador.jpg"), (RESNET_SIZE, RESNET_SIZE),
-                   interpolation=cv2.INTER_LINEAR)
+  labrador = _decode_rgb_image(_required_fixture_image("pcie_host/tutorials/assets/labrador.jpg"))
+  rgb = cv2.resize(labrador, (RESNET_SIZE, RESNET_SIZE), interpolation=cv2.INTER_LINEAR)
   data = ((rgb.astype(np.float32) / 255.0 - IMAGENET_MEAN) / IMAGENET_STD)[None]
   return model, pyneat.Tensor.from_numpy(np.ascontiguousarray(data), copy=True)
 

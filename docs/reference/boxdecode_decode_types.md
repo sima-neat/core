@@ -415,14 +415,19 @@ score cutoff is strict (`score > detection_threshold`). The raw angle is already
 in radians; the decoder does not apply sigmoid or normalize its range.
 
 Preprocess metadata must supply an explicit, finite model-to-original transform
-with positive equal X/Y scales and no shear. An explicit identity transform is
-required even for model-sized tiles. The profile rejects missing or anisotropic
-transforms rather than approximating a rotated rectangle. It preserves signed
-finite widths/heights and does not clip to image bounds. For tiled DOTA evaluation,
-use an identity transform for each tile, then perform tile-offset recovery and
-cross-tile polygon suppression in the application.
+with one positive scale for both axes and no shear. An explicit identity transform
+is required even for model-sized tiles. A letterbox or crop rounds the resized image
+to whole pixels, which can leave slightly different X and Y scales. When they differ
+by less than one model pixel across the resized image, the profile decodes with one
+of them. Box centers inside the resized image shift by at most half a model pixel.
+Centers in the letterbox padding can shift farther. The profile rejects a missing
+transform, or a larger difference such as a stretch, rather than
+approximating a rotated rectangle. It preserves signed finite widths/heights and does
+not clip to image bounds. For tiled DOTA evaluation, use an identity transform for each
+tile, then perform tile-offset recovery and cross-tile polygon suppression in the
+application.
 
-In source-driven graphs, Core derives cold admission geometry from a checked upstream Preproc contract. This is only a preparation seed: every frame must still carry a finite, positive uniform affine and a matching model canvas. A missing frame transform is an error, not an identity fallback.
+In source-driven graphs, Core derives cold admission geometry from a checked upstream Preproc contract. This is only a preparation seed: every frame must still carry a finite, positive affine that meets the same scale rule and a matching model canvas. A missing frame transform is an error, not an identity fallback.
 
 The output is tagged `BBOX_OBB_V1`: a 32-byte versioned header followed by `top_k`
 32-byte records. Unused records are zero. `decode_obb_tensor(tensor)` validates a
@@ -875,7 +880,7 @@ Pass one ROI per BoxDecode call. For an ROI-list buffer, use capacity 1.
 | --- | --- |
 | YOLO26, YOLOv5, YOLOv6, YOLOv7, YOLOv8 (also YOLO11 models), YOLOv9, YOLOv10, YOLOX, decoded YOLO, EfficientDet, CenterNet, DETR, DetrFocal, SSD (not the 91-class multiclass SSD recipes) | Boxes in source-frame pixels |
 | YOLOX segmentation and pose | Boxes and keypoints in source-frame pixels; masks keep the model grid |
-| Oriented boxes | Boxes in source-frame pixels; the scales must be [equal](#yolo26-oriented-boxes) |
+| Oriented boxes | Boxes in source-frame pixels; both axes need [one scale](#yolo26-oriented-boxes), whole-pixel rounding of a resize is accepted |
 | YOLOv8 and YOLO26 pose; YOLOv5, YOLOv7, YOLOv8, YOLOv9, YOLOv10 and YOLO26 segmentation; 91-class SSD-Mobile-300-v1 and SSDlite-Mobile-320-v1 | When the transform is accepted, boxes and keypoints in source-frame pixels; masks keep the model grid. Otherwise the ROI is refused, naming the profile |
 | RCNN proposals | Whole frame only |
 | Segment Anything | Whole image resized once |
