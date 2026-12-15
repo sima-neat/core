@@ -34,6 +34,7 @@
 #include "pipeline/internal/InputRouteProcessor.h"
 #include "pipeline/internal/PublicInputContract.h"
 #include "pipeline/internal/SampleUtil.h"
+#include "pipeline/internal/StageRunCache.h"
 #include "pipeline/internal/TensorTransfer.h"
 #include "pipeline/internal/TensorUtil.h"
 #include "pipeline/internal/UxLogging.h"
@@ -67,6 +68,7 @@
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
+#include <deque>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -2745,7 +2747,7 @@ Graph build_ingress_branch_graph(const Model& model, const internal::PreprocessP
   return branch;
 }
 
-Sample run_ingress_branch(Graph& branch, Run& runner,
+Sample run_ingress_branch(Graph& branch, pipeline_internal::CachedStageRun& runner,
                           const internal::IngressTensorContract& ingress, Sample sample,
                           const char* where) {
   sample = apply_ingress_sample_identity(std::move(sample), ingress);
@@ -2778,10 +2780,10 @@ Sample run_ingress_branch(Graph& branch, Run& runner,
   branch_run_opt.queue_depth = 1;
   branch_run_opt.overflow_policy = OverflowPolicy::Block;
   branch_run_opt.output_memory = OutputMemory::ZeroCopy;
-  if (!runner) {
-    runner = branch.build_seeded_internal(Sample{sample}, RunMode::Sync, branch_run_opt);
-  }
-  Sample out = runner.run(Sample{std::move(sample)}, 10000);
+  const Sample inputs{std::move(sample)};
+  Sample out = runner.run(inputs, 10000, [&] {
+    return branch.build_seeded_internal(inputs, RunMode::Sync, branch_run_opt);
+  });
   if (out.size() != 1U) {
     std::ostringstream oss;
     oss << (where ? where : "Model ingress") << ": expected exactly one branch output for ingress["
@@ -3818,8 +3820,7 @@ private:
 
   void reset_branch_runners() const {
     for (auto& runner : branch_runners_) {
-      runner.close();
-      runner = Run{};
+      runner.reset();
     }
   }
 
@@ -4050,7 +4051,7 @@ private:
   // public input segment for QMLA/public-IO artifacts.
   bool direct_tensor_set_ingress_ = false;
   mutable std::vector<Graph> branch_graphs_;
-  mutable std::vector<Run> branch_runners_;
+  mutable std::deque<pipeline_internal::CachedStageRun> branch_runners_;
 };
 
 struct Range {

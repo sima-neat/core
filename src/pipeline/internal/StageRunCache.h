@@ -3,6 +3,8 @@
 #error "Internal header. Not part of the public API."
 #endif
 
+#include "pipeline/Run.h"
+
 #include <cstddef>
 #include <list>
 #include <memory>
@@ -12,6 +14,36 @@
 #include <utility>
 
 namespace simaai::neat::pipeline_internal {
+
+// Keep submission and pull together. Another caller can already hold this entry
+// when a timeout leaves a late output, so retire the Run inside the entry.
+class CachedStageRun {
+public:
+  CachedStageRun() = default;
+  explicit CachedStageRun(Run runner) : runner_(std::move(runner)) {}
+
+  template <class Inputs, class Builder>
+  auto run(const Inputs& inputs, int timeout_ms, Builder&& build) {
+    std::lock_guard lock(mutex_);
+    if (!runner_)
+      runner_ = build();
+    try {
+      return runner_.run(inputs, timeout_ms);
+    } catch (...) {
+      runner_ = Run{};
+      throw;
+    }
+  }
+
+  void reset() {
+    std::lock_guard lock(mutex_);
+    runner_ = Run{};
+  }
+
+private:
+  std::mutex mutex_;
+  Run runner_;
+};
 
 // Bounds retained cache ownership, not active callers. Construction and final
 // destruction can start/close a Run, so neither may happen under the cache lock.

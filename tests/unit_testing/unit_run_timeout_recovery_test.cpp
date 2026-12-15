@@ -2,6 +2,7 @@
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
 #include "pipeline/Graph.h"
+#include "pipeline/internal/StageRunCache.h"
 #include "pipeline/runtime/RunCore.h"
 #include "pipeline/runtime/RunInternal.h"
 #include "test_main.h"
@@ -27,8 +28,8 @@ Tensor input(uint8_t value) {
   return make_color_tensor(64, 48, ImageSpec::PixelFormat::RGB, value);
 }
 
-Run build_test_run(const std::string& stage = "identity sleep-time=500000",
-                   bool preflight = false) {
+Run build_test_run(const std::string& stage = "identity sleep-time=500000", bool preflight = false,
+                   RunMode mode = RunMode::Async) {
   InputOptions input_opt;
   input_opt.payload_type = PayloadType::Image;
   input_opt.format = FormatTag::RGB;
@@ -45,6 +46,10 @@ Run build_test_run(const std::string& stage = "identity sleep-time=500000",
   RunOptions opt;
   opt.output_memory = OutputMemory::Owned;
   opt.startup_preflight = preflight;
+  if (mode == RunMode::Sync) {
+    opt.advanced.sync_num_buffers_override = 1;
+    return graph.build_seeded_internal(TensorList{input(0x11)}, mode, opt);
+  }
   return graph.build(TensorList{input(0x11)}, opt);
 }
 
@@ -115,6 +120,33 @@ template <typename Runner> void expect_run_output(Runner& runner, uint8_t value)
   expect_payload(runner.run(TensorList{input(value)}, kLongTimeoutMs), value, "run()");
 }
 
+using SyncCache =
+    pipeline_internal::BoundedStageCache<int, pipeline_internal::CachedStageRun, std::hash<int>>;
+
+void check_sync_retry(pipeline_internal::CachedStageRun& first,
+                      pipeline_internal::CachedStageRun& retry, int& builds) {
+  const auto submit = [&](pipeline_internal::CachedStageRun& entry, uint8_t value, int timeout) {
+    const Sample inputs{sample_from_tensors(TensorList{input(value)})};
+    return entry.run(inputs, timeout, [&] {
+      return build_test_run(++builds == 1 ? "identity sleep-time=500000" : "identity", false,
+                            RunMode::Sync);
+    });
+  };
+  try {
+    (void)submit(first, 0x40, kShortTimeoutMs);
+    throw std::runtime_error("delayed Sync input did not time out");
+  } catch (const std::exception& error) {
+    require_contains(error.what(), "status=Timeout", "unexpected Sync failure");
+  }
+  std::this_thread::sleep_for(600ms);
+  for (uint8_t value : {0x80, 0xc0}) {
+    const auto output = submit(retry, value, kLongTimeoutMs);
+    require(output.size() == 1, "expected one output from cached Sync run");
+    expect_payload(tensors_from_sample(output.front()), value, "cached Sync retry");
+  }
+  require(builds == 2, "expected only the timed-out Sync run to be replaced");
+}
+
 void expect_no_output(Run& run) {
   require(!run.pull(0).has_value(), "A late output was left queued");
 }
@@ -122,6 +154,27 @@ void expect_no_output(Run& run) {
 } // namespace
 
 RUN_TEST("unit_run_timeout_recovery_test", [] {
+  {
+    std::cerr << "case: stage cache caller already holds the entry when another times out\n";
+    using Entry = pipeline_internal::CachedStageRun;
+    SyncCache cache(1);
+    int builds = 0;
+    const auto build = [&] {
+      ++builds;
+      return std::make_shared<Entry>(
+          build_test_run("identity sleep-time=500000", false, RunMode::Sync));
+    };
+    auto first = cache.get_or_build(1, build);
+    auto retry = cache.get_or_build(1, build);
+    require(first == retry, "same stage must share the cached entry");
+    check_sync_retry(*first, *retry, builds);
+  }
+  {
+    std::cerr << "case: lazily built ingress branch retries with a fresh Sync run\n";
+    pipeline_internal::CachedStageRun branch;
+    int builds = 0;
+    check_sync_retry(branch, branch, builds);
+  }
   {
     std::cerr << "case: a routed bundle is one submitted sample\n";
     Run run = build_routed_graph();
