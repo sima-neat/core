@@ -14,6 +14,7 @@
 #include <cstring>
 #include <limits>
 #include <string_view>
+#include <utility>
 
 namespace {
 using namespace simaai::neat;
@@ -450,19 +451,27 @@ void exercise_tight_single_reentry(const Tensor& tensor, const Tensor& borrowed,
 void exercise_packed_sibling_reentry() {
   enum class Layout { Alignment, Format, Tiled };
   for (const auto layout : {Layout::Alignment, Layout::Format, Layout::Tiled}) {
-    const auto backing = [](std::size_t bytes) {
-      auto buffer = std::shared_ptr<GstBuffer>(gst_buffer_new_allocate(nullptr, bytes, nullptr),
-                                               gst_buffer_unref);
-      require(bool(buffer), "packed sibling producer buffer");
-      return std::shared_ptr<GstSample>(gst_sample_new(buffer.get(), nullptr, nullptr, nullptr),
-                                        gst_sample_unref);
-    };
-    const auto first_source = backing(32);
-    const auto second_source = backing(16);
     const std::array<std::uint16_t, 16> feature = {0x3F80, 0x4000, 0x4040, 0x4080, 0x40A0, 0x40C0,
                                                    0x40E0, 0x4100, 0x4110, 0xA1A1, 0xA2A2, 0xA3A3,
                                                    0xA4A4, 0xA5A5, 0xA6A6, 0xA7A7};
     const std::array<std::uint16_t, 2> sibling = {0x4180, 0x4200};
+    constexpr std::size_t kSiblingCapacity = 16;
+    const auto backing = [](std::size_t bytes, const void* payload, std::size_t payload_bytes) {
+      auto* producer = g_malloc(bytes);
+      std::memset(producer, 0xEE, bytes);
+      std::memcpy(producer, payload, payload_bytes);
+      auto buffer =
+          std::shared_ptr<GstBuffer>(gst_buffer_new_wrapped(producer, bytes), gst_buffer_unref);
+      require(bool(buffer), "packed sibling producer buffer");
+      return std::pair{
+          std::shared_ptr<GstSample>(gst_sample_new(buffer.get(), nullptr, nullptr, nullptr),
+                                     gst_sample_unref),
+          producer};
+    };
+    const auto [first_source, first_bytes] =
+        backing(sizeof(feature), feature.data(), sizeof(feature));
+    const auto [second_source, second_bytes] =
+        backing(kSiblingCapacity, sibling.data(), sizeof(sibling));
     Tensor first;
     first.storage = make_gst_sample_storage(first_source.get());
     first.dtype = TensorDType::BFloat16;
@@ -484,16 +493,6 @@ void exercise_packed_sibling_reentry() {
     second.route.logical_index = 1;
     second.route.name = "sibling";
     second.semantic.tess.reset();
-    const auto stamp = [](const Tensor& tensor, const void* data, std::size_t bytes) {
-      const auto map = tensor.storage->map(MapMode::Write);
-      require(map.data && map.size_bytes >= bytes, "packed sibling producer mapping");
-      std::memset(map.data, 0xEE, map.size_bytes);
-      if (data) {
-        std::memcpy(map.data, data, bytes);
-      }
-    };
-    stamp(first, feature.data(), sizeof(feature));
-    stamp(second, sibling.data(), sizeof(sibling));
     const std::size_t second_offset = layout == Layout::Alignment ? 18U : 32U;
     auto owned = sample_from_tensors({first, second});
     reset_tensor_io_stats();
@@ -503,8 +502,10 @@ void exercise_packed_sibling_reentry() {
             "packed sibling: copy tagged authority, not untagged alignment padding");
     sima_test::require_owned_carrier_extent(owned.tensors[0], second_offset, "packed first");
     sima_test::require_owned_carrier_extent(owned.tensors[1], 4, "packed sibling");
-    stamp(first, nullptr, 0);
-    stamp(second, nullptr, 0);
+    // The samples keep the producer bytes alive. Overwrite them only after
+    // materialization has finished reading, without write-mapping shared buffers.
+    std::memset(first_bytes, 0xEE, sizeof(feature));
+    std::memset(second_bytes, 0xEE, kSiblingCapacity);
 
     std::string error;
     auto holder = make_sample_holder_from_bundle(owned, &error, /*allow_zero_copy=*/false);
