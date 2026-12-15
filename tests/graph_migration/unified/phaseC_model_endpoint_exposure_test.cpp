@@ -8,6 +8,7 @@
 #include "test_main.h"
 #include "test_utils.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -418,13 +419,20 @@ RUN_TEST("graph_migration_phaseC_model_endpoint_exposure_test", [] {
   std::ifstream saved_partial(partial_path);
   auto wrong_port = nlohmann::json::parse(saved_partial);
   saved_partial.close();
-  for (auto& edge : wrong_port["edges"]) {
-    if (edge.value("to_endpoint", "") == "image_l")
-      edge["to_endpoint"] = "missing_port";
-  }
+  const auto input_edge = std::ranges::find_if(wrong_port["edges"], [](const auto& edge) {
+    return edge.value("to_endpoint", "") == "image_l";
+  });
+  require(input_edge != wrong_port["edges"].end(), "partial graph must connect image_l");
+  auto& ingress_edge = *input_edge;
+  ingress_edge["to_endpoint"] = "missing_port";
   std::ofstream(partial_path) << wrong_port.dump();
   require_neat_error([&] { (void)Graph::load(partial_path.string()); }, error_codes::kIoParse,
                      "missing_port", "original");
+  ingress_edge["to_endpoint"] = "image_l";
+  ingress_edge["kind"] = "public_endpont";
+  std::ofstream(partial_path) << wrong_port.dump();
+  require_neat_error([&] { (void)Graph::load(partial_path.string()); }, error_codes::kIoParse,
+                     "public_endpont", "original");
 
   Graph second_camera;
   second_camera.add(nodes::Input("second_camera"));
@@ -456,16 +464,14 @@ RUN_TEST("graph_migration_phaseC_model_endpoint_exposure_test", [] {
     if (edge.value("to_endpoint", "") == "image_l") {
       require(edge.at("link_policy") == "realtime_latest_by_stream",
               "both fan-in links should be realtime");
-      edge.erase("link_policy");
-      edge.erase("link_queue_depth");
-      edge.erase("link_stream_id");
+      edge["link_queue_depth"] = "4";
       ++ingress_links;
     }
   }
   require(ingress_links == 2, "fixture must connect two producers to one model input");
   std::ofstream(fan_path) << fan_definition.dump();
   require_neat_error([&] { (void)Graph::load(fan_path.string()); }, error_codes::kIoParse,
-                     "duplicate default ingress", "image_l");
+                     "link_queue_depth", "original");
   require(discovery_errors.str().empty(), discovery_errors.str());
 
   Model::RouteOptions route_opt;

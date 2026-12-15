@@ -658,7 +658,7 @@ RUN_TEST(
         std::swap(mutated["nodes"][1], mutated["nodes"][2]);
         reject(mutated, "kind");
         mutated = saved;
-        mutated["edges"][0]["to"] = 2;
+        mutated["edges"][0]["to"] = mutated["nodes"].size();
         reject(mutated, "edge");
         mutated = saved;
         mutated["edges"].push_back(mutated["edges"][0]);

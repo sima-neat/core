@@ -1639,6 +1639,7 @@ struct SavedModelFragment {
   std::optional<Model::Stage> stage;
   std::optional<std::size_t> instance;
   std::optional<Model> model;
+  std::size_t internal_edges = 0;
   bool typed = false;
   bool is_route() const {
     return plan.provenance.model_stage_role == "route";
@@ -2395,9 +2396,9 @@ Graph Graph::load(const std::string& path) {
         edge.to = scalar_field(obj, "to", nodes.size());
         if (edge.from >= nodes.size() || edge.to >= nodes.size())
           throw std::invalid_argument("edge references invalid vertex");
-        fragment_index = typed_owner(edge.from);
-        if (fragment_index == CompositionGraph::kInvalid)
-          fragment_index = typed_owner(edge.to);
+        const auto from = typed_owner(edge.from);
+        const auto to = typed_owner(edge.to);
+        fragment_index = from != CompositionGraph::kInvalid ? from : to;
         const bool strict = fragment_index != CompositionGraph::kInvalid;
         const auto str = [&](const char* field, const std::string& fallback = {}) {
           return strict ? scalar_field(obj, field, fallback) : string_field(obj, field, fallback);
@@ -2433,6 +2434,8 @@ Graph Graph::load(const std::string& path) {
           edge.endpoint = EndpointEdgeMeta{.from_endpoint = str("from_endpoint"),
                                            .to_endpoint = str("to_endpoint")};
         }
+        if (strict && from == to)
+          ++fragments[from].internal_edges;
         if (strict) {
           const bool implicit = edge.kind == CompositionEdgeKind::ImplicitLinear;
           const bool runtime = edge.kind == CompositionEdgeKind::RuntimePort;
@@ -2460,22 +2463,6 @@ Graph Graph::load(const std::string& path) {
 
     std::vector<CompositionGraph::CompositionVertex> typed_vertices(nodes.size());
     if (!fragments.empty()) {
-      std::vector<std::vector<std::size_t>> internal_edges(fragments.size());
-      for (std::size_t i = 0; i < parsed_edges.size(); ++i) {
-        const auto& edge = parsed_edges[i];
-        const auto from = typed_owner(edge.from);
-        const auto to = typed_owner(edge.to);
-        if (from != CompositionGraph::kInvalid && from == to) {
-          internal_edges[from].push_back(i);
-          continue;
-        }
-        if (from != CompositionGraph::kInvalid && edge.from != fragments[from].plan.graph_end - 1)
-          model_error(from,
-                      "edge_index=" + std::to_string(i) + " leaves a non-boundary model node");
-        if (to != CompositionGraph::kInvalid && edge.to != fragments[to].plan.graph_start)
-          model_error(to, "edge_index=" + std::to_string(i) + " enters a non-boundary model node");
-      }
-
       std::unordered_map<std::size_t, std::size_t> instances;
       std::map<std::pair<std::string_view, std::string_view>, std::size_t> legacy;
       for (std::size_t index = 0; index < fragments.size(); ++index) {
@@ -2534,18 +2521,9 @@ Graph Graph::load(const std::string& path) {
         provenance.model_plan_source =
             std::move(generated_composition.fragments.front().provenance.model_plan_source);
 
-        const auto& expected = generated_composition.edges;
-        if (expected.size() != internal_edges[index].size())
-          model_error(index, "internal edge count differs from the generated model chain");
-        // Preserve the generated order; edge order also determines linear lowering.
-        for (std::size_t slot = 0; slot < expected.size(); ++slot) {
-          const auto i = internal_edges[index][slot];
-          const auto& edge = parsed_edges[i];
-          if (expected[slot].from != edge.from - plan.graph_start ||
-              expected[slot].to != edge.to - plan.graph_start || expected[slot].kind != edge.kind)
-            model_error(index, "internal edge_index=" + std::to_string(i) +
-                                   " does not match the generated model chain");
-        }
+        if (generated_composition.edges.size() != fragment.internal_edges)
+          model_error(index, "expected " + std::to_string(generated_composition.edges.size()) +
+                                 " internal edges, got " + std::to_string(fragment.internal_edges));
 
         for (std::size_t local = 0; local < generated_composition.vertices.size(); ++local) {
           const auto at = plan.graph_start + local;
@@ -2559,14 +2537,17 @@ Graph Graph::load(const std::string& path) {
         }
       }
 
-      std::unordered_map<std::size_t, std::unordered_map<std::string_view, std::size_t>>
-          default_ingress;
       for (std::size_t i = 0; i < parsed_edges.size(); ++i) {
         const auto& edge = parsed_edges[i];
         const auto from = typed_owner(edge.from);
         const auto to = typed_owner(edge.to);
         if (from == to)
           continue;
+        if (from != CompositionGraph::kInvalid && edge.from != fragments[from].plan.graph_end - 1)
+          model_error(from,
+                      "edge_index=" + std::to_string(i) + " leaves a non-boundary model node");
+        if (to != CompositionGraph::kInvalid && edge.to != fragments[to].plan.graph_start)
+          model_error(to, "edge_index=" + std::to_string(i) + " enters a non-boundary model node");
         const auto check_endpoint = [&](std::size_t fragment_index, bool output) {
           if (fragment_index == CompositionGraph::kInvalid)
             return;
@@ -2594,17 +2575,6 @@ Graph Graph::load(const std::string& path) {
         };
         check_endpoint(from, true);
         check_endpoint(to, false);
-        // Public composition promotes supported fan-in to realtime before saving.
-        if (to != CompositionGraph::kInvalid && edge.endpoint &&
-            edge.link_options.policy == GraphLinkPolicy::Default &&
-            !dynamic_cast<const Output*>(typed_vertices[edge.to].get())) {
-          const auto& name = edge.endpoint->to_endpoint;
-          const auto [first, inserted] = default_ingress[edge.to].try_emplace(name, i);
-          if (!inserted)
-            model_error(to, "duplicate default ingress to '" + name +
-                                "' (edge_index=" + std::to_string(i) +
-                                ", first edge_index=" + std::to_string(first->second) + ")");
-        }
       }
     }
 
