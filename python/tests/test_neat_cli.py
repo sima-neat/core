@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -23,13 +24,15 @@ def write_exe(path: Path, content: str) -> None:
     path.chmod(0o755)
 
 
-def run_neat(tmp_path: Path, args: list[str], env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+def run_neat(
+    tmp_path: Path, args: list[str], env: dict[str, str], *, script: Path = NEAT,
+) -> subprocess.CompletedProcess[str]:
     # CLI fixtures describe the complete environment. In particular, do not
     # inherit a real Insight venv, shell startup file, or package registry.
     merged = {"LC_ALL": "C", **env}
     merged.setdefault("NO_COLOR", "1")
     return subprocess.run(
-        [str(NEAT), *args],
+        [str(script), *args],
         cwd=tmp_path,
         env=merged,
         text=True,
@@ -48,7 +51,7 @@ def base_env(tmp_path: Path, bin_dir: Path) -> dict[str, str]:
     tools.mkdir()
     for name in (
         "awk", "basename", "bash", "cat", "dirname", "env", "find", "grep",
-        "head", "mkdir", "mktemp", "python3", "rm", "sed", "sort", "tail", "tar", "timeout", "tr",
+        "head", "mkdir", "mktemp", "python3", "rm", "sed", "sort", "tail", "tar", "tr",
     ):
         executable = shutil.which(name, path="/usr/bin:/bin")
         assert executable is not None, f"required CLI test tool is missing: {name}"
@@ -1526,11 +1529,15 @@ def make_pyneat_python(venv_dir: Path, version: str | None, source: str = "") ->
             "probe exited before reporting an import result",
         ),
         (
+            "import os; os._exit(137)",
+            "probe exited before reporting an import result",
+        ),
+        (
             "import os, signal; os.kill(os.getpid(), signal.SIGKILL)",
             "probe exited before reporting an import result",
         ),
     ],
-    ids=["no-module", "import-error", "early-exit", "exit-124", "killed"],
+    ids=["no-module", "import-error", "early-exit", "exit-124", "exit-137", "killed"],
 )
 def test_devkit_pyneat_import_failure_does_not_fall_back(
     tmp_path: Path, source: str | None, reason: str,
@@ -1650,42 +1657,48 @@ def test_devkit_pyneat_probe_stderr_is_not_a_reply(tmp_path: Path) -> None:
 def test_devkit_pyneat_import_timeout_is_nonfatal(tmp_path: Path, ignore_term: bool) -> None:
     env, selected_venv, _, _ = optional_distribution_env(tmp_path, "pyneat")
     marker = tmp_path / "import-progress"
+    probe_pid = tmp_path / "import-pid"
     handler = "SIG_IGN" if ignore_term else "SIG_DFL"
     make_pyneat_python(
         selected_venv,
         "1.0",
         f"""\
+        import os
         import signal
         import time
         from pathlib import Path
 
         signal.signal(signal.SIGTERM, signal.{handler})
+        Path({str(probe_pid)!r}).write_text(str(os.getpid()), encoding="utf-8")
         progress = Path({str(marker)!r})
         progress.write_text("started", encoding="utf-8")
         time.sleep(10)
         progress.write_text("finished", encoding="utf-8")
         """,
     )
-    # Shorten the wait without changing the command, kill grace or exit status.
-    system_timeout = tmp_path / "tools" / "timeout"
-    write_exe(
-        tmp_path / "bin" / "timeout",
-        f"""\
-        #!/usr/bin/env bash
-        [[ $1 == --kill-after=* ]] || exit 2
-        exec "{system_timeout}" "$1" 1s "${{@:3}}"
-        """,
-    )
-    text = run_neat(tmp_path, ["status", "--offline"], env)
+    # Run the real supervisor with a shorter deadline and the same TERM grace.
+    script = tmp_path / "neat"
+    source = NEAT.read_text(encoding="utf-8")
+    deadline = "communicate(timeout=15)"
+    assert source.count(deadline) == 1
+    write_exe(script, source.replace(deadline, "communicate(timeout=2)"))
+
+    def assert_probe_reaped() -> None:
+        assert marker.read_text(encoding="utf-8") == "started"
+        with pytest.raises(ProcessLookupError):
+            os.kill(int(probe_pid.read_text(encoding="utf-8")), 0)
+
+    text = run_neat(tmp_path, ["status", "--offline"], env, script=script)
     assert text.returncode == 0, text.stderr
-    assert marker.read_text(encoding="utf-8") == "started"
+    assert_probe_reaped()
     line = component_line(text.stdout, "PyNeat")
     assert "1.0" in line and "import timed out" in line
     assert "import failed" not in line and "not installed" not in line
     marker.unlink()
-    result = run_neat(tmp_path, ["status", "--offline", "--json"], env)
+    probe_pid.unlink()
+    result = run_neat(tmp_path, ["status", "--offline", "--json"], env, script=script)
     assert result.returncode == 0, result.stderr
-    assert marker.read_text(encoding="utf-8") == "started"
+    assert_probe_reaped()
     payload = json.loads(result.stdout)
     assert payload["schema"] == "sima.neat.status.v1"
     pyneat = payload["components"]["pyneat"]
