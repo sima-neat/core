@@ -95,7 +95,9 @@ struct ImageInputGroupOptions {
  * of its output format: NV12 and I420 need an even width and height, NV16 and YUYV an even
  * width, other formats any size. When the format is fixed but a needed dimension is not, or
  * the format is `Auto` or the output caps are off, the group negotiates the nearest valid size
- * before `imagefreeze`; resizing may change the pixel aspect ratio.
+ * before `imagefreeze`; resizing may change the pixel aspect ratio. With `use_videoconvert` and
+ * no fixed format, the group offers only NV12, I420, NV16, YUYV, RGB, BGR and GRAY8; for another
+ * format (such as RGBA from a PNG), disable `use_videoconvert` and convert downstream.
  *
  * @param opt Configuration controlling source path, decoder backend, and output caps.
  * @return The configured `Graph` ready to be `add()`ed to a Graph.

@@ -342,6 +342,10 @@ int main() {
     require(inactive_spec.format.empty() && inactive_spec.byte_size == 0,
             "image group spec without output caps must leave the format unknown");
     inactive_opt.use_videorate = true;
+    inactive_opt.fps = 0;
+    require(simaai::neat::nodes::groups::ImageInputGroupOutputSpec(inactive_opt).format.empty(),
+            "image group spec with videorate but no frame rate applies no caps");
+    inactive_opt.fps = 30;
     require(simaai::neat::nodes::groups::ImageInputGroupOutputSpec(inactive_opt).format == "NV12",
             "image group spec with a resolved frame rate applies the NV12 caps");
 

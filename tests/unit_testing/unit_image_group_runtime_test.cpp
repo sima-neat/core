@@ -231,7 +231,12 @@ std::vector<std::uint8_t> check_still(Graph& graph, const std::string& label,
 
     auto payload = tensor.copy_payload_bytes();
     require(!payload.empty(), label + ": empty payload");
-    if (even_width) {
+    if (*actual == PixelFormat::YUYV) {
+      // Packed 4:2:2: one HWC2 view, no planes.
+      require(tensor.width() % 2 == 0 && tensor.planes.empty() &&
+                  tensor.shape == std::vector<std::int64_t>{tensor.height(), tensor.width(), 2},
+              label + ": wrong packed YUYV layout");
+    } else if (even_width) {
       check_yuv(tensor, static_cast<std::int64_t>(payload.size()), label);
     }
     if (even_height) {
@@ -334,9 +339,22 @@ int run_even_caps() {
               {PixelFormat::RGB, PixelFormat::BGR, PixelFormat::GRAY8}, 639, 427);
   automatic.output_caps.width = 640;
   auto odd_height = ImageInputGroup(automatic);
-  check_still(odd_height, "Auto format, odd fixed height", {}, 640, 427);
+  // A fixed size is never resized, so 4:2:0 cannot be offered for an odd height.
+  check_still(odd_height, "Auto format, odd fixed height",
+              {PixelFormat::NV16, PixelFormat::YUYV, PixelFormat::RGB, PixelFormat::BGR,
+               PixelFormat::GRAY8},
+              640, 427);
   automatic.output_caps.width = -1;
   automatic.output_caps.height = -1;
+
+  // The same holds when the odd size is requested downstream of the group.
+  auto caps_off = automatic;
+  caps_off.output_caps.enable = false;
+  auto odd_downstream = ImageInputGroup(caps_off);
+  odd_downstream.add(
+      simaai::neat::nodes::CapsRaw("", 639, 427, -1, simaai::neat::CapsMemory::SystemMemory));
+  check_still(odd_downstream, "caps off, odd size downstream",
+              {PixelFormat::RGB, PixelFormat::BGR, PixelFormat::GRAY8}, 639, 427);
 
   // Downstream can still choose a 4:2:2 format at the decoded size (regression).
   automatic.use_videoconvert = true;

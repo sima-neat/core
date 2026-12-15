@@ -96,11 +96,9 @@ std::string grid_caps(FormatTag tail, int width, int height, bool converts) {
     if (!off_grid(grid, width, height))
       caps += grid_structure(tag == FormatTag::NV12 ? "{NV12,I420}" : "{NV16,YUY2}", grid) + ";";
   }
-  // Converting after an odd fixed axis, the group chooses the format, so it must be one Core
-  // can deliver at that size; otherwise the lowest-loss pick can be one Core cannot wrap.
-  const bool odd_axis = off_grid({true, true}, width, height);
-  return caps +
-         grid_structure(converts && odd_axis ? "{RGB,BGR,GRAY8}" : formats_without_grid(), {});
+  // When the group converts it chooses the format, so it may offer only formats Core delivers;
+  // otherwise videoconvert's lowest-loss pick for an odd size (such as AV12) cannot be wrapped.
+  return caps + grid_structure(converts ? "{RGB,BGR,GRAY8}" : formats_without_grid(), {});
 }
 
 } // namespace

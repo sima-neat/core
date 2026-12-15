@@ -187,10 +187,11 @@ OutputSpec HttpMjpegDecodedInputOutputSpec(const HttpMjpegDecodedInputOptions& o
 OutputSpec ImageInputGroupOutputSpec(const ImageInputGroupOptions& opt) {
   const auto& c = opt.output_caps;
   const bool has_caps = c.enable || c.width > 0 || c.height > 0 || c.fps > 0;
-  // Without the SiMa decoder only applied caps fix the format (a frame rate applies them too);
-  // otherwise the decoder or downstream chooses it.
+  // Without the SiMa decoder only applied caps fix the format (a positive frame rate applies
+  // them too); otherwise the decoder or downstream chooses it.
   std::string format = c.format.empty() ? "NV12" : c.format.str();
-  if (!opt.sima_decoder.enable && (c.format.empty() || !(has_caps || opt.use_videorate)))
+  const bool rate_caps = opt.use_videorate && opt.fps > 0;
+  if (!opt.sima_decoder.enable && (c.format.empty() || !(has_caps || rate_caps)))
     format.clear();
   if (has_caps) {
     return from_caps(format, c.width, c.height, c.fps, c.memory, "ImageInputGroup output_caps",
