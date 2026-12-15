@@ -18,7 +18,7 @@ from test_real_model_fixtures import (
     _decode_rgb_image,
     _image_input_model,
     _release_accelerator_outputs,
-    _resolve_fixture_image,
+    _required_fixture_image,
 )
 
 TIMEOUT_MS = 30000
@@ -40,10 +40,7 @@ def _logits(image, pixel_format):
 
 
 def test_resnet50_rgb_and_bgr_frames_give_the_same_logits():
-  # A missing fixture must fail, not skip, or the check silently stops running.
-  path = _resolve_fixture_image(LABRADOR)
-  assert path is not None, f"{LABRADOR} is not installed"
-  rgb = _decode_rgb_image(path)
+  rgb = _decode_rgb_image(_required_fixture_image(LABRADOR))
 
   from_rgb = _logits(rgb, pyneat.PixelFormat.RGB)
   from_bgr = _logits(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), pyneat.PixelFormat.BGR)
