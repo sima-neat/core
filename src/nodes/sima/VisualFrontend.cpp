@@ -1,5 +1,7 @@
 #include "nodes/sima/VisualFrontend.h"
 
+#include "nodes/sima/MetoakAlignedRgbdParams.h"
+
 #include "gst/GstHelpers.h"
 #include "pipeline/internal/contract/CompiledNodeContract.h"
 #include "pipeline/internal/contract/ContractFacts.h"
@@ -302,6 +304,49 @@ void require_metoak_depth_envelope(const MetoakDepthOptions& opt) {
       checked_mul_u64(owner, "points_dst_size", luma_bytes, 3ULL * sizeof(float)));
 }
 
+void require_metoak_aligned_rgbd_envelope(const MetoakAlignedRgbdOptions& opt) {
+  constexpr const char* owner = "MetoakAlignedRgbd";
+  // The limits of the firmware (ocl_sima_metoak_aligned_rgbd.h) and of the host contract.
+  require_range(owner, "isp_width", opt.isp_width, 8, 4096);
+  require_range(owner, "isp_height", opt.isp_height, 8, 1536);
+  require_range(owner, "disp_width", opt.disp_width, 8, 640);
+  require_range(owner, "disp_height", opt.disp_height, 8, 1536);
+  require_range(owner, "out_width", opt.out_width, 8, 640);
+  require_range(owner, "out_height", opt.out_height, 8, 1536);
+  if (opt.isp_width % 2 != 0) {
+    throw std::runtime_error("MetoakAlignedRgbd: isp_width must be even (4:2:2 macropixels)");
+  }
+  if (opt.disp_width != opt.out_width) {
+    throw std::runtime_error("MetoakAlignedRgbd: disp_width must equal out_width");
+  }
+  if (opt.out_height < opt.disp_height) {
+    throw std::runtime_error("MetoakAlignedRgbd: out_height must be at least disp_height");
+  }
+  require_range(owner, "debug", opt.debug, 0, 2);
+  require_non_negative(owner, "num_buffers", opt.num_buffers);
+  if (opt.isp_name != "isp_src" || opt.disp_name != "disp_src" || opt.params_name != "params_src" ||
+      opt.color_output_name != "color_dst" || opt.depth_output_name != "depth_dst" ||
+      opt.points_output_name != "points_dst") {
+    throw std::runtime_error("MetoakAlignedRgbd: graph 22 requires the canonical tensor names");
+  }
+  const auto isp_px = checked_mul_u64(owner, "isp_size", static_cast<std::uint64_t>(opt.isp_width),
+                                      static_cast<std::uint64_t>(opt.isp_height));
+  const auto disp_px =
+      checked_mul_u64(owner, "disp_size", static_cast<std::uint64_t>(opt.disp_width),
+                      static_cast<std::uint64_t>(opt.disp_height));
+  const auto out_px = checked_mul_u64(owner, "out_size", static_cast<std::uint64_t>(opt.out_width),
+                                      static_cast<std::uint64_t>(opt.out_height));
+  require_u32_buffer_bytes(owner, "isp_src", checked_mul_u64(owner, "isp_src_size", isp_px, 2ULL));
+  require_u32_buffer_bytes(owner, "disp_src",
+                           checked_mul_u64(owner, "disp_src_size", disp_px, 2ULL));
+  require_u32_buffer_bytes(owner, "color_dst",
+                           checked_mul_u64(owner, "color_dst_size", out_px, 3ULL));
+  require_u32_buffer_bytes(owner, "depth_dst",
+                           checked_mul_u64(owner, "depth_dst_size", out_px, 2ULL));
+  require_u32_buffer_bytes(owner, "points_dst",
+                           checked_mul_u64(owner, "points_dst_size", out_px, 3ULL * sizeof(float)));
+}
+
 std::string default_element_name(int node_index, const char* suffix) {
   return "n" + std::to_string(node_index) + "_" + suffix;
 }
@@ -353,10 +398,13 @@ sima_ev_tensor_desc build_contract_tensor_desc(const std::vector<int>& shape,
                                                const char* owner) {
   sima_ev_tensor_desc desc{};
   std::string err;
-  // Graph 20 owns unsigned-16 arithmetic despite the legacy EV tag alias. Never
+  // Graphs 20 and 22 own unsigned-16 arithmetic despite the legacy EV tag alias. Never
   // admit UInt16 through the generic cast/conversion helpers based on byte width.
+  const std::string owner_name(owner);
   const std::string wire_dtype =
-      std::string(owner) == "simor_depth_map" && dtype == "UINT16" ? "INT16" : dtype;
+      (owner_name == "simor_depth_map" || owner_name == "metoak_aligned_rgbd") && dtype == "UINT16"
+          ? "INT16"
+          : dtype;
   bool ok = false;
   if (layout.empty()) {
     ok = tensorsemantics::build_generic_dense_tensor_desc(
@@ -744,6 +792,38 @@ NativeVisualSpec spec_from_options(const MetoakDepthOptions& opt) {
   return spec;
 }
 
+NativeVisualSpec spec_from_options(const MetoakAlignedRgbdOptions& opt) {
+  require_metoak_aligned_rgbd_envelope(opt);
+  NativeVisualSpec spec;
+  spec.graph_name = "metoak_aligned_rgbd";
+  spec.graph_id = 22;
+  spec.input_names = {opt.isp_name, opt.disp_name, opt.params_name};
+  spec.input_shapes = {
+      {opt.isp_height, opt.isp_width, 2},                  // isp_src
+      {opt.disp_height, opt.disp_width},                   // disp_src
+      {static_cast<int>(sizeof(MetoakAlignedRgbdParams))}, // params_src
+  };
+  spec.transport_input_shapes = spec.input_shapes;
+  spec.input_dtypes = {"UINT8", "UINT16", "UINT8"};
+  // params_src is a plain vector of bytes, not an image: its layout stays empty.
+  spec.input_layouts = {"HWC", "HW", ""};
+  spec.runtime_output_names = {opt.color_output_name, opt.depth_output_name,
+                               opt.points_output_name};
+  spec.published_output_names = spec.runtime_output_names;
+  spec.output_shapes = {
+      {opt.out_height, opt.out_width, 3}, // color_dst
+      {opt.out_height, opt.out_width},    // depth_dst
+      {opt.out_height, opt.out_width, 3}, // points_dst
+  };
+  spec.transport_output_shapes = spec.output_shapes;
+  spec.output_dtypes = {"UINT8", "UINT16", "FP32"};
+  spec.output_layouts = {"HWC", "HW", "HWC"};
+  spec.logical_output_layouts = spec.output_layouts;
+  // Primary for output_spec()'s single-boundary description only; all three are published.
+  spec.primary_output_name = opt.depth_output_name;
+  return spec;
+}
+
 RuntimeConfig make_runtime(const FeatureHistogramOptions& opt) {
   auto runtime = make_runtime_base(spec_from_options(opt));
   runtime.width = opt.width;
@@ -820,6 +900,25 @@ RuntimeConfig make_runtime(const MetoakDepthOptions& opt) {
   return runtime;
 }
 
+RuntimeConfig make_runtime(const MetoakAlignedRgbdOptions& opt) {
+  const auto spec = spec_from_options(opt);
+  auto runtime = make_runtime_base(spec);
+  for (std::size_t i = 0; i < runtime.input_tensors.size(); ++i) {
+    runtime.input_tensors[i].storage.nbytes =
+        shape_bytes(spec.input_shapes[i], spec.input_dtypes[i]);
+  }
+  for (std::size_t i = 0; i < runtime.output_tensors.size(); ++i) {
+    runtime.output_tensors[i].storage.nbytes =
+        shape_bytes(spec.output_shapes[i], spec.output_dtypes[i]);
+  }
+  // The stage's width/height are the outputs'. The ISP and disparity sizes reach the
+  // config manager through the shapes of their tensors.
+  runtime.width = opt.out_width;
+  runtime.height = opt.out_height;
+  runtime.debug = opt.debug;
+  return runtime;
+}
+
 } // namespace
 
 FeatureHistogram::FeatureHistogram(FeatureHistogramOptions opt) : opt_(std::move(opt)) {}
@@ -827,6 +926,7 @@ GriderFast::GriderFast(GriderFastOptions opt) : opt_(std::move(opt)) {}
 TrackDescriptor::TrackDescriptor(TrackDescriptorOptions opt) : opt_(std::move(opt)) {}
 TrackKLT::TrackKLT(TrackKLTOptions opt) : opt_(std::move(opt)) {}
 MetoakDepth::MetoakDepth(MetoakDepthOptions opt) : opt_(std::move(opt)) {}
+MetoakAlignedRgbd::MetoakAlignedRgbd(MetoakAlignedRgbdOptions opt) : opt_(std::move(opt)) {}
 
 std::string FeatureHistogramOptions::summary() const {
   std::ostringstream ss;
@@ -906,6 +1006,20 @@ std::string MetoakDepthOptions::summary() const {
   return ss.str();
 }
 
+std::string MetoakAlignedRgbdOptions::summary() const {
+  std::ostringstream ss;
+  ss << "MetoakAlignedRgbdOptions(graph=metoak_aligned_rgbd,graph_id=22,isp=" << isp_width << "x"
+     << isp_height << ",disp=" << disp_width << "x" << disp_height << ",out=" << out_width << "x"
+     << out_height << ",debug=" << debug << ",num_buffers=" << num_buffers
+     << ",element_name=" << quoted_or_auto(element_name) << ",isp=" << quoted_or_auto(isp_name)
+     << ",disp=" << quoted_or_auto(disp_name) << ",params=" << quoted_or_auto(params_name)
+     << ",color_output=" << quoted_or_auto(color_output_name)
+     << ",depth_output=" << quoted_or_auto(depth_output_name)
+     << ",points_output=" << quoted_or_auto(points_output_name)
+     << ",params_bytes=" << sizeof(MetoakAlignedRgbdParams) << ")";
+  return ss.str();
+}
+
 NodeContractDefinition FeatureHistogram::contract_definition() const {
   const auto spec = spec_from_options(opt_);
   return make_contract_definition(kind(), spec.input_names, spec.published_output_names);
@@ -929,6 +1043,41 @@ NodeContractDefinition TrackKLT::contract_definition() const {
 NodeContractDefinition MetoakDepth::contract_definition() const {
   const auto spec = spec_from_options(opt_);
   return make_contract_definition(kind(), spec.input_names, spec.published_output_names);
+}
+
+NodeContractDefinition MetoakAlignedRgbd::contract_definition() const {
+  const auto spec = spec_from_options(opt_);
+  return make_contract_definition(kind(), spec.input_names, spec.published_output_names);
+}
+
+bool MetoakAlignedRgbd::compile_node_contract(const ContractCompileInput& input,
+                                              CompiledNodeContract* out, std::string* err) const {
+  const std::string name = element_names(input.node_index).front();
+  return compile_runtime_contract(kind(), name, contract_definition(), make_runtime(opt_), out,
+                                  err);
+}
+
+void MetoakAlignedRgbd::apply_compiled_contract(const CompiledNodeContract&, std::string* err) {
+  if (err)
+    err->clear();
+}
+
+std::string MetoakAlignedRgbd::backend_fragment(int node_index) const {
+  const auto names = element_names(node_index);
+  // Same explicit async four-buffer default as MetoakDepth.
+  const int num_buffers = opt_.num_buffers > 0 ? opt_.num_buffers : 4;
+  return processcvu_backend_fragment(names.front(), num_buffers);
+}
+
+std::vector<std::string> MetoakAlignedRgbd::element_names(int node_index) const {
+  return {opt_.element_name.empty() ? default_element_name(node_index, "metoak_aligned_rgbd")
+                                    : opt_.element_name};
+}
+
+OutputSpec MetoakAlignedRgbd::output_spec(const OutputSpec& input) const {
+  const auto spec = spec_from_options(opt_);
+  return tensor_output_spec("METOAK_ALIGNED_DEPTH", spec.output_shapes[1], spec.output_dtypes[1],
+                            input, spec.output_layouts[1]);
 }
 
 bool FeatureHistogram::compile_node_contract(const ContractCompileInput& input,
@@ -1075,5 +1224,8 @@ std::shared_ptr<simaai::neat::Node> TrackKLT(TrackKLTOptions opt) {
 }
 std::shared_ptr<simaai::neat::Node> MetoakDepth(MetoakDepthOptions opt) {
   return std::make_shared<simaai::neat::MetoakDepth>(std::move(opt));
+}
+std::shared_ptr<simaai::neat::Node> MetoakAlignedRgbd(MetoakAlignedRgbdOptions opt) {
+  return std::make_shared<simaai::neat::MetoakAlignedRgbd>(std::move(opt));
 }
 } // namespace simaai::neat::nodes

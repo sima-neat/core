@@ -229,6 +229,56 @@ void test_metoak_depth_launch_buffer_contract() {
   require(rejected, "Missing pool properties must still fail before pipeline parsing");
 }
 
+void test_metoak_aligned_rgbd_public_api() {
+  using namespace simaai::neat;
+  MetoakAlignedRgbdOptions opt; // S315 defaults: ISP 1280x480, disparity 640x360, out 640x480
+  MetoakAlignedRgbd node(opt);
+  const auto def = node.contract_definition();
+  require(def.inputs.size() == 3U && def.outputs.size() == 3U,
+          "MetoakAlignedRgbd must expose three inputs and three outputs");
+  const char* inputs[] = {"isp_src", "disp_src", "params_src"};
+  const char* outputs[] = {"color_dst", "depth_dst", "points_dst"};
+  for (std::size_t i = 0; i < 3U; ++i) {
+    require_port(def.inputs[i], inputs[i], "Metoak aligned input");
+    require_port(def.outputs[i], outputs[i], "Metoak aligned output");
+  }
+  require_contains(opt.summary(), "graph_id=22", "Metoak aligned graph identity");
+  require_contains(opt.summary(), "params_bytes=208", "Metoak aligned parameter block size");
+  require(nodes::MetoakAlignedRgbd(opt)->kind() == "MetoakAlignedRgbd", "Metoak aligned factory");
+  require(sizeof(MetoakAlignedRgbdParams) == 208U, "Metoak aligned parameter ABI");
+
+  const auto rejected = [](MetoakAlignedRgbdOptions bad) {
+    try {
+      (void)MetoakAlignedRgbd(std::move(bad)).contract_definition();
+    } catch (const std::runtime_error&) {
+      return true;
+    }
+    return false;
+  };
+  auto bad = opt;
+  bad.isp_width = 1281;
+  require(rejected(bad), "odd ISP width must fail");
+  bad = opt;
+  bad.out_width = 320;
+  require(rejected(bad), "output width must equal disparity width");
+  bad = opt;
+  bad.out_width = bad.disp_width = 1280;
+  require(rejected(bad), "output wider than the kernel's row buffers must fail");
+  bad = opt;
+  bad.out_height = 240;
+  require(rejected(bad), "output shorter than the disparity plane must fail");
+  bad = opt;
+  bad.params_name = "tuning";
+  require(rejected(bad), "non-canonical tensor names must fail");
+
+  const std::vector<std::shared_ptr<Node>> graph_nodes = {
+      nodes::Input(), nodes::MetoakAlignedRgbd(opt), nodes::Output()};
+  const std::string launch =
+      build_pipeline_full(graph_nodes, false, "mysink", false, {}).pipeline_string;
+  require_contains(launch, "num-buffers=4", "Metoak aligned auto pool must be explicit");
+  session_build_enforce_mla_num_buffers(launch, "Metoak aligned default async", false);
+}
+
 } // namespace
 
 int main() {
@@ -239,6 +289,7 @@ int main() {
     test_track_klt_public_api();
     test_metoak_depth_public_api();
     test_metoak_depth_launch_buffer_contract();
+    test_metoak_aligned_rgbd_public_api();
     std::cout << "[OK] unit_visual_frontend_node_api_test passed\n";
     return 0;
   } catch (const std::exception& e) {

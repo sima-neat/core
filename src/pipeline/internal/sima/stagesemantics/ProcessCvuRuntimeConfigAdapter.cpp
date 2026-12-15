@@ -45,6 +45,9 @@ std::string native_visual_canonical_name_runtime(std::string name) {
   if (name == "metoakdepth" || name == "simordepthmap" || name == "simor_depth_map") {
     return "simor_depth_map";
   }
+  if (name == "metoakalignedrgbd" || name == "metoak_aligned_rgbd") {
+    return "metoak_aligned_rgbd";
+  }
   return name;
 }
 
@@ -64,11 +67,16 @@ int native_visual_graph_id_runtime(const std::string& name) {
   // SIMA_GRAPH_SIMOR_DEPTH_MAP), which this adapter must not renumber.
   if (token == "simor_depth_map")
     return 20;
+  // metoak_aligned_rgbd (MetoakAlignedRgbd) is a separate graph beside 20; SIMA_GRAPH_
+  // METOAK_ALIGNED_RGBD in the firmware's dispatch table.
+  if (token == "metoak_aligned_rgbd")
+    return 22;
   return -1;
 }
 
 bool is_native_visual_runtime_config(const CompiledProcessCvuRuntimeConfig& config) {
-  if ((config.graph_id >= 235 && config.graph_id <= 238) || config.graph_id == 20) {
+  if ((config.graph_id >= 235 && config.graph_id <= 238) || config.graph_id == 20 ||
+      config.graph_id == 22) {
     return true;
   }
   return native_visual_graph_id_runtime(!config.graph_name.empty() ? config.graph_name
@@ -495,6 +503,28 @@ void validate_runtime_output_config_strict(const CompiledProcessCvuRuntimeConfig
         config.runtime_output_dtype_list != std::vector<std::string>{"UINT8", "UINT16", "FP32"}) {
       throw std::invalid_argument(
           "MetoakDepth requires the canonical six-input/three-output typed contract");
+    }
+  }
+
+  if (config.graph_id == 22 || native_visual_graph_id_runtime(config.graph_name) == 22 ||
+      native_visual_graph_id_runtime(config.graph_family) == 22) {
+    const std::vector<std::string> inputs{"isp_src", "disp_src", "params_src"};
+    const std::vector<std::string> outputs{"color_dst", "depth_dst", "points_dst"};
+    if (config.graph_id != 22 || native_visual_graph_id_runtime(config.graph_name) != 22 ||
+        config.batch_size != 1 || config.width < 8 || config.width > 640 || config.height < 8 ||
+        config.height > 1536 || config.debug < 0 || config.debug > 2) {
+      throw std::invalid_argument("MetoakAlignedRgbd requires graph 22, output width 8..640, "
+                                  "height 8..1536, batch 1 and debug 0..2");
+    }
+    if (physical_input_names != inputs || config.runtime_input_names != inputs ||
+        physical_output_names != outputs || config.runtime_output_names != outputs ||
+        config.published_output_names != outputs || config.primary_output_name != "depth_dst" ||
+        config.input_tensors.size() != inputs.size() ||
+        config.output_tensors.size() != outputs.size() ||
+        config.runtime_input_dtype_list != std::vector<std::string>{"UINT8", "UINT16", "UINT8"} ||
+        config.runtime_output_dtype_list != std::vector<std::string>{"UINT8", "UINT16", "FP32"}) {
+      throw std::invalid_argument(
+          "MetoakAlignedRgbd requires the canonical three-input/three-output typed contract");
     }
   }
 

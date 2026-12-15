@@ -2338,6 +2338,9 @@ std::string canonical_family_name(std::string graph_family) {
       graph_family == "simor_depth_map") {
     return "simor_depth_map";
   }
+  if (graph_family == "metoakalignedrgbd" || graph_family == "metoak_aligned_rgbd") {
+    return "metoak_aligned_rgbd";
+  }
   return graph_family;
 }
 
@@ -2374,7 +2377,7 @@ ProcessCvuGraphFamily family_enum_from_name(const std::string& graph_family) {
     return ProcessCvuGraphFamily::DetessDequant;
   }
   if (family == "feature_histogram" || family == "grider_fast" || family == "track_descriptor" ||
-      family == "track_klt" || family == "simor_depth_map") {
+      family == "track_klt" || family == "simor_depth_map" || family == "metoak_aligned_rgbd") {
     // simor_depth_map (MetoakDepth) reuses the VisualFrontend family: it's the same
     // "native, non-ML EV74 kernel dispatched through neatprocesscvu" shape as the
     // feature/tracking graphs, just with its own six-input/three-output contract and its
@@ -4288,13 +4291,14 @@ ProcessCvuCanonicalFacts build_preproc_facts_from_payload(const ProcessCvuStageP
 }
 
 bool native_visual_payload_prefers_logical_input_shapes(const ProcessCvuStagePayload& payload) {
-  if ((payload.graph_id >= 235 && payload.graph_id <= 238) || payload.graph_id == 20) {
+  if ((payload.graph_id >= 235 && payload.graph_id <= 238) || payload.graph_id == 20 ||
+      payload.graph_id == 22) {
     return true;
   }
   const std::string family = canonical_family_name(
       !payload.graph_family.empty() ? payload.graph_family : payload.graph_name);
   return family == "feature_histogram" || family == "grider_fast" || family == "track_descriptor" ||
-         family == "track_klt" || family == "simor_depth_map";
+         family == "track_klt" || family == "simor_depth_map" || family == "metoak_aligned_rgbd";
 }
 
 ProcessCvuCanonicalFacts
@@ -4447,9 +4451,10 @@ build_multi_io_processcvu_facts_from_payload(const ProcessCvuStagePayload& paylo
       }
       input_dtype = payload.runtime_input_dtype_list[i];
       std::uint32_t declared_ev = 0U;
+      const std::string wire_family = canonical_family_name(payload.graph_name);
       const std::string wire_dtype =
-          payload.graph_id == 20 &&
-                  canonical_family_name(payload.graph_name) == "simor_depth_map" &&
+          ((payload.graph_id == 20 && wire_family == "simor_depth_map") ||
+           (payload.graph_id == 22 && wire_family == "metoak_aligned_rgbd")) &&
                   input_dtype == "UINT16"
               ? "INT16"
               : input_dtype;

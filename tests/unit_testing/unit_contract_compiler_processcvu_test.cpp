@@ -790,6 +790,42 @@ RUN_TEST(
       }
 
       {
+        MetoakAlignedRgbd node{MetoakAlignedRgbdOptions{}};
+        ContractCompileInput input;
+        input.node_index = 7;
+        CompiledNodeContract compiled;
+        std::string err;
+        require(node.compile_node_contract(input, &compiled, &err), err.c_str());
+        require(compiled.processcvu.has_value(), "Metoak aligned processcvu contract missing");
+        const auto& cvu = *compiled.processcvu;
+        require(cvu.payload.graph_id == 22 && cvu.payload.graph_name == "metoak_aligned_rgbd",
+                "Metoak aligned graph identity");
+        require(cvu.payload.batch_size == 1, "Metoak aligned batch must be one");
+        require(cvu.payload.width == 640 && cvu.payload.height == 480,
+                "Metoak aligned stage size is the output size");
+        require(cvu.runtime_contract.logical_inputs.size() == 3U, "Metoak aligned three inputs");
+        require(cvu.runtime_contract.physical_outputs.size() == 3U, "Metoak aligned three outputs");
+        require(cvu.exposed_view.exposed_output_order.size() == 3U,
+                "Metoak aligned publishes all outputs");
+        require(cvu.payload.primary_output_name == "depth_dst", "Metoak aligned depth primary");
+        const char* dtypes[] = {"UINT8", "UINT16", "UINT8"};
+        const std::uint64_t sizes[] = {1280ULL * 480 * 2, 640ULL * 360 * 2, 208};
+        for (std::size_t i = 0; i < 3U; ++i) {
+          require(cvu.runtime_contract.logical_inputs[i].dtype == dtypes[i],
+                  "Metoak aligned per-input logical dtype");
+          require(cvu.runtime_contract.logical_inputs[i].size_bytes == sizes[i],
+                  "Metoak aligned input byte contract");
+        }
+        require(cvu.payload.input_shapes[0] == std::vector<int>({480, 1280, 2}) &&
+                    cvu.payload.input_shapes[1] == std::vector<int>({360, 640}) &&
+                    cvu.payload.input_shapes[2] == std::vector<int>({208}),
+                "Metoak aligned input shapes");
+        require(cvu.payload.runtime_output_dtype_list ==
+                    std::vector<std::string>({"UINT8", "UINT16", "FP32"}),
+                "Metoak aligned output types");
+      }
+
+      {
         TrackKLTOptions klt_opt;
         klt_opt.width = 640;
         klt_opt.height = 480;
