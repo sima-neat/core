@@ -614,6 +614,21 @@ void require_text_success(httplib::Client& client, const std::string& route, con
   }
 }
 
+// done_reason and eval_count of an Ollama reply: the body, or the final line of a stream.
+std::pair<std::string, int> ollama_finish(httplib::Client& client, const std::string& route,
+                                          const Json& body) {
+  const auto response = client.Post(route, body.dump(), "application/json");
+  require(response && response->status == 200, route + " did not succeed: " + body.dump());
+  Json last;
+  std::istringstream lines(response->body);
+  for (std::string line; std::getline(lines, line);)
+    if (!line.empty())
+      last = Json::parse(line);
+  require(last.is_object() && last.value("done", false),
+          route + " did not finish: " + response->body);
+  return {last.value("done_reason", std::string{}), last.value("eval_count", 0)};
+}
+
 void check_request_validation(int port) {
   auto client = make_client(port);
   for (const std::string route : kTextRoutes) {
@@ -719,12 +734,21 @@ void check_request_validation(int port) {
       if (ollama) {
         replace("options", "invalid", "options");
         replace("options", {{"num_predict", -3}}, "options.num_predict");
-        // Ollama's num_predict -1 and -2 and null options set no limit.
+        // Ollama's num_predict -1 and -2 and null options set no limit: without max_tokens they
+        // finish like a request without any limit, not after one token.
+        auto unlimited = valid;
+        unlimited.erase("max_tokens");
+        const auto control = ollama_finish(client, route, unlimited);
+        require(control.second > 1, route + ": the control without a limit gave one token");
         for (const Json& options :
              {Json(nullptr), Json{{"num_predict", -1}}, Json{{"num_predict", -2}}}) {
-          auto accepted = valid;
+          auto accepted = unlimited;
           accepted["options"] = options;
-          require_text_success(client, route, accepted);
+          const auto finish = ollama_finish(client, route, accepted);
+          require(finish.first == control.first && finish.second > 1,
+                  route + " options " + options.dump() + ": expected no limit like the control (" +
+                      control.first + "), got " + finish.first + " after " +
+                      std::to_string(finish.second) + " tokens");
         }
       }
 
