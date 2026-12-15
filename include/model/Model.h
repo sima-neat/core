@@ -809,7 +809,8 @@ public:
    *
    * The first call lazily builds and caches an internal Runner; later calls reuse that Runner
    * and only push/pull. Use this for unit tests, single-image inference, batch processing, or
-   * Python frame loops where rebuilding every frame would be expensive.
+   * Python frame loops where rebuilding every frame would be expensive. On a route that
+   * preprocesses images, a call in another image format rebuilds the Runner.
    *
    * @param inputs     Input tensors (one per ingress port).
    * @param timeout_ms Maximum wait for the result, in milliseconds; `-1` waits forever.
