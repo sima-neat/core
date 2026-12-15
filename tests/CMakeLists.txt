@@ -782,6 +782,17 @@ if (SIMANEAT_DATAFLOW_LINKED AND
   set_property(TEST unit_dataflow_camera_plan_test APPEND PROPERTY LABELS "unit;dataflow")
 endif()
 
+# A local camera (CameraInput, MIPI or USB) on the Dataflow backend: the shapes the planner carries
+# and every refusal's text, with no camera (nothing is opened).
+if (SIMANEAT_DATAFLOW_LINKED AND
+    NOT unit_dataflow_local_camera_plan_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+  add_pipeline_test(unit_dataflow_local_camera_plan_test
+    SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_dataflow_local_camera_plan_test.cpp
+    ARGS --backend=dataflow
+  )
+  set_property(TEST unit_dataflow_local_camera_plan_test APPEND PROPERTY LABELS "unit;dataflow;camera")
+endif()
+
 # The camera's session opened at a Dataflow build (DataflowMediaSource.cpp, compiled in, with the
 # runtime's media classes from libsimaai_dataflow) against the runtime's scripted RTSP server on 127.0.0.1: each way a
 # camera cannot be opened as the build's error, and a camera that opens. No device.
