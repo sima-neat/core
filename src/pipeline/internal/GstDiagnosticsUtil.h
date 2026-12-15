@@ -64,11 +64,9 @@ void drain_bus(GstElement* pipeline, const std::shared_ptr<DiagCtx>& diag,
 void throw_if_bus_error(GstElement* pipeline, const std::shared_ptr<DiagCtx>& diag,
                         const char* where);
 
-// Decoder pool shortfall (#1562): a probe records each neatdecoder's first output frame, and every
-// empty poll checks whether a decoder's recorded shortfall became a stall.
+// Decoder pool shortfall (#1562): a probe records each neatdecoder's first output frame, and
+// throw_if_bus_error() checks whether a decoder's recorded shortfall became a stall.
 void note_decoder_output(GstElement* decoder);
-void throw_if_decoder_pool_stalled(GstElement* pipeline, const std::shared_ptr<DiagCtx>& diag,
-                                   const char* where);
 // A stream that keeps delivering never reaches the empty poll, so a second decoder could stall
 // unreported behind it. Call with each delivered sample: at most once per 200 ms this notes the
 // pending bus warnings and checks the stall deadlines. Releases `sample` when it throws.

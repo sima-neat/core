@@ -233,6 +233,18 @@ void require_decoder_pool_shortfall_escalation() {
     require(!pull(fixture, 600, "shortfall_reported").has_value(),
             "the stall must be reported once per pipeline");
   }
+  {
+    // A run without an Output never pulls: it only polls the bus, like the sink segment watch.
+    ShortfallFixture fixture("shortfall_no_output", 5, 3);
+    fixture.post_warning();
+    pipeline_internal::throw_if_bus_error(fixture.pipeline, diag, "shortfall_no_output");
+    std::this_thread::sleep_for(std::chrono::milliseconds(400));
+    require_neat_error(
+        [&] {
+          pipeline_internal::throw_if_bus_error(fixture.pipeline, diag, "shortfall_no_output");
+        },
+        error_codes::kOptionOutOfRange, "num_buffers");
+  }
   // The same counts with a decoded frame, before or after the warning, stay quiet. Only the
   // output guard separates these from the failure above.
   for (const bool output_first : {true, false}) {
@@ -309,6 +321,44 @@ void require_decoder_pool_shortfall_escalation() {
   }
 }
 
+// Two bus errors of equal priority are reported in the order they were posted: the failing stage,
+// then the source error that follows it. A stream that keeps delivering reads the bus several
+// times before the empty poll reports them, and must leave them where they are.
+void require_delivery_keeps_bus_error_order() {
+  using namespace simaai::neat;
+  auto diag = std::make_shared<DiagCtx>();
+  ShortfallFixture fixture("bus_error_order", 0, 0);
+  const auto deliver = [&] {
+    fixture.push_frame();
+    const auto sample = pipeline_internal::try_pull_sample_sliced(fixture.pipeline, fixture.appsink,
+                                                                  1000, diag, "bus_error_order");
+    require(sample.has_value() && *sample, "pending errors must not hold back a delivered frame");
+    gst_sample_unref(*sample);
+  };
+  deliver(); // The stream is running before anything fails.
+  for (GstElement* failing : {fixture.decoder, fixture.appsrc}) {
+    GError* err = g_error_new_literal(GST_STREAM_ERROR, GST_STREAM_ERROR_FAILED, "stage failure");
+    require(
+        gst_element_post_message(failing, gst_message_new_error(GST_OBJECT(failing), err, "debug")),
+        "posting a bus error failed");
+    g_error_free(err);
+  }
+  // Far enough apart for the delivery check to read the bus on each of the three frames.
+  for (int i = 0; i < 3; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    deliver();
+  }
+  std::string reported;
+  try {
+    (void)pipeline_internal::try_pull_sample_sliced(fixture.pipeline, fixture.appsink, 1000, diag,
+                                                    "bus_error_order");
+  } catch (const NeatError& error) {
+    reported = error.what();
+  }
+  require(reported.find("Stage: n9_decoder") != std::string::npos,
+          "the first of two pending errors must stay the one reported: " + reported);
+}
+
 RUN_TEST(
     "unit_gst_error_normalizer_test", ([] {
       using namespace simaai::neat;
@@ -322,6 +372,7 @@ RUN_TEST(
 
       require_drain_keeps_bus_error();
       require_decoder_pool_shortfall_escalation();
+      require_delivery_keeps_bus_error_order();
 
       {
         // #1562: the decoder's num-buffers shortfall, as the plugin words it.

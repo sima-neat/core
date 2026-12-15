@@ -626,9 +626,16 @@ void drain_bus(GstElement* pipeline, const std::shared_ptr<DiagCtx>& diag, const
   if (!bus)
     return;
 
-  while (GstMessage* msg = gst_bus_pop(bus)) {
+  while (GstMessage* head = gst_bus_peek(bus)) {
+    // An ERROR stays at the head for throw_if_bus_error(), which names the first of equal
+    // priority. Popping and re-posting it would move it behind a later ERROR.
+    const bool error_next = GST_MESSAGE_TYPE(head) == GST_MESSAGE_ERROR;
+    gst_message_unref(head);
+    GstMessage* msg = error_next ? nullptr : gst_bus_pop(bus);
+    if (!msg)
+      break;
     const GstMessageType t = GST_MESSAGE_TYPE(msg);
-    // A filtered pop would silently discard ERROR; hand it back so throw_if_bus_error() sees it.
+    // Another reader took the peeked message: hand the ERROR back rather than discard it.
     if (t == GST_MESSAGE_ERROR) {
       gst_bus_post(bus, msg);
       break;
@@ -683,7 +690,6 @@ bool claim_failure_report(GstElement* pipeline) {
 // accepted less input than that, such as a live source still waiting for an IDR. Both records live
 // on the decoder element, so one decoder's progress never hides another's stall.
 struct DecoderPoolShortfall {
-  std::string element_name;
   std::string message;
   std::string debug;
   std::chrono::steady_clock::time_point since;
@@ -712,12 +718,9 @@ std::chrono::milliseconds decoder_pool_stall_window() {
 
 // Mirrors the plugin's warning as an ERROR from the same element so the normal bus error path
 // classifies and reports it.
-GstMessage* make_decoder_pool_shortfall_error_message(GstElement* pipeline,
+GstMessage* make_decoder_pool_shortfall_error_message(GstElement* decoder,
                                                       const DecoderPoolShortfall& shortfall,
                                                       std::chrono::milliseconds stalled) {
-  GstElement* source = shortfall.element_name.empty()
-                           ? nullptr
-                           : gst_bin_get_by_name(GST_BIN(pipeline), shortfall.element_name.c_str());
   const std::string text = shortfall.message + " No decoded frame was delivered in the " +
                            std::to_string(stalled.count()) + " ms after this warning.";
   GError* error =
@@ -725,11 +728,9 @@ GstMessage* make_decoder_pool_shortfall_error_message(GstElement* pipeline,
   GstStructure* details = gst_structure_new(
       "details", "neat-diagnostic-id", G_TYPE_STRING, kDecoderOutputPoolBelowRecommendationId,
       "stalled-ms", G_TYPE_INT, static_cast<gint>(stalled.count()), nullptr);
-  GstMessage* msg = gst_message_new_error_with_details(GST_OBJECT(source ? source : pipeline),
-                                                       error, shortfall.debug.c_str(), details);
+  GstMessage* msg = gst_message_new_error_with_details(GST_OBJECT(decoder), error,
+                                                       shortfall.debug.c_str(), details);
   g_error_free(error);
-  if (source)
-    gst_object_unref(source);
   return msg;
 }
 
@@ -771,7 +772,7 @@ GstMessage* pop_error_for_decoder_pool_shortfall(GstElement* pipeline) {
     if (shortfall && !g_object_get_qdata(G_OBJECT(decoder), decoder_output_quark()) &&
         stalled >= decoder_pool_stall_window() && decoder_accepted_input(decoder) &&
         claim_failure_report(pipeline)) {
-      stall = make_decoder_pool_shortfall_error_message(pipeline, *shortfall, stalled);
+      stall = make_decoder_pool_shortfall_error_message(decoder, *shortfall, stalled);
     }
     g_value_reset(&item);
   }
@@ -861,7 +862,6 @@ void note_bus_warning(GstElement* pipeline, GstMessage* msg) {
   if (!source || !GST_IS_ELEMENT(source) || decoder_pool_shortfall_of(GST_ELEMENT(source)))
     return; // Already reported for this decoder.
   auto* shortfall = new DecoderPoolShortfall{};
-  shortfall->element_name = raw.source_name;
   shortfall->message = raw.message;
   shortfall->debug = raw.debug;
   shortfall->since = std::chrono::steady_clock::now();
@@ -911,6 +911,8 @@ void throw_if_bus_error(GstElement* pipeline, const std::shared_ptr<DiagCtx>& di
     mark_failure_reported(pipeline);
   } else {
     msg = pop_error_for_parked_queue_flow(pipeline, bus, diag);
+    if (!msg)
+      msg = pop_error_for_decoder_pool_shortfall(pipeline);
     if (!msg) {
       gst_object_unref(bus);
       return;
@@ -959,10 +961,11 @@ void note_decoder_output(GstElement* decoder) {
     g_object_set_qdata(G_OBJECT(decoder), decoder_output_quark(), GINT_TO_POINTER(1));
 }
 
+namespace {
+
+// Raises a stall as the bus error it is, without raising a bus ERROR that is only pending.
 void throw_if_decoder_pool_stalled(GstElement* pipeline, const std::shared_ptr<DiagCtx>& diag,
                                    const char* where) {
-  if (!pipeline)
-    return;
   GstMessage* stall = pop_error_for_decoder_pool_shortfall(pipeline);
   if (!stall)
     return;
@@ -975,6 +978,8 @@ void throw_if_decoder_pool_stalled(GstElement* pipeline, const std::shared_ptr<D
   gst_object_unref(bus);
   throw_if_bus_error(pipeline, diag, where);
 }
+
+} // namespace
 
 void throw_if_decoder_pool_stalled_on_delivery(GstElement* pipeline,
                                                const std::shared_ptr<DiagCtx>& diag,
@@ -992,8 +997,9 @@ void throw_if_decoder_pool_stalled_on_delivery(GstElement* pipeline,
   try {
     // The decoder's warning is only seen when the bus is read. A bus ERROR is left for the
     // empty poll, so a failing pipeline still delivers the frames it already produced, and so
-    // is EOS, which every caller also reads from its appsink.
-    drain_bus(pipeline, diag, where, nullptr);
+    // is EOS, which every caller also reads from its appsink. Nothing read here is logged: a
+    // stream can deliver for days and the diagnostics log has no limit.
+    drain_bus(pipeline, nullptr, where, nullptr);
     throw_if_decoder_pool_stalled(pipeline, diag, where);
   } catch (...) {
     if (sample)
@@ -1065,9 +1071,6 @@ std::optional<GstSample*> try_pull_sample_sliced(GstElement* pipeline, GstElemen
 
     throw_if_bus_error(pipeline, diag, where);
     drain_bus(pipeline, diag, where, eos_seen);
-    // Only a pull knows that nothing reached the appsink; a sink-only segment keeps the
-    // decoder's warning as a warning.
-    throw_if_decoder_pool_stalled(pipeline, diag, where);
 
     if (timeout_ms == 0) {
       maybe_log_caps("timeout=0");
