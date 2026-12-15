@@ -200,3 +200,67 @@ graph.add(nodes::MetoakDepth(depth));
 기존 `debug`, `num_buffers`, `element_name` 필드를 그대로 사용할 수 있습니다.
 `num_buffers = 0`은 그래프의 기본 용량을 사용하며 양수는 이 단계의 실행 용량을 지정합니다.
 복원된 공개 API는 C++이며 Python Metoak 팩토리는 추가하지 않습니다.
+
+## Metoak aligned RGB-D (C++)
+
+`nodes::MetoakAlignedRgbd`는 Metoak 스테레오 카메라의 원시 프레임을 하나의 핀홀 모델을 공유하는 색상, 깊이, XYZ로 변환합니다.
+색상이 이미 시차 평면과 같은 크기의 정류된 I420이면 `nodes::MetoakDepth`를 사용하세요.
+카메라의 패킹된 YUV 4:2:2 ISP 프레임과 시차 평면을 캡처된 그대로 가지고 있으면 이 노드를 사용하세요. 이 노드는 한쪽 눈을 정류하고 왜곡을 보정하며, 시차 행을 출력 높이에 배치하고, 먼저 시차를 필터링할 수 있습니다.
+이 노드는 카메라 캡처가 아닌 EV74 연산을 수행하므로 카메라 없이 합성 텐서를 사용할 수 있습니다.
+
+이 노드는 항상 배치 1이며 선행 배치 차원이 없습니다.
+짝수 `isp_width`는 `[8,4096]`, `isp_height`, `disp_height`, `out_height`는 `[8,1536]`, `width`는 `[8,640]` 범위로 설정합니다. `width`는 시차 평면과 모든 출력의 너비입니다.
+표준 라우트 이름을 유지하고 아래 순서로 입력을 전달하세요.
+
+| 텐서 | 자료형 | 형상 |
+| --- | --- | --- |
+| isp_src | UInt8 | [isp_height,isp_width,2] |
+| disp_src | UInt16 | [disp_height,width] |
+| params_src | UInt8 | [208] |
+| state_src | UInt8 | [3*disp_height*width] |
+| color_dst | UInt8 | [out_height,width,3] |
+| depth_dst | UInt16 | [out_height,width] |
+| points_dst | Float32 | [out_height,width,3] |
+| state_dst | UInt8 | [3*disp_height*width] |
+
+`params_src`는 바이트 단위로 그대로 복사한 `MetoakAlignedRgbdParams` 하나를 담습니다.
+커널이 매 프레임 이를 읽으므로 그래프를 다시 빌드하지 않고도 보정, 정류할 눈, 깊이 레이아웃, 색상 정렬, 두 시차 필터를 프레임 사이에 변경할 수 있습니다.
+보정 필드를 채우세요. `bf_mm`, `base_mm`, `depth_cx`, `depth_cy`, `isp_eye_x`, `isp_eye_width`, `color_k`, `color_d`, `color_r`에는 사용할 수 있는 기본값이 없습니다.
+커널은 범위를 벗어난 값을 클램프하지 않고 해당 프레임을 거부하므로 그 프레임은 실패합니다.
+
+`state_src`와 `state_dst`는 시간 필터의 상태를 전달합니다. 이 상태는 불투명합니다.
+모두 0으로 시작하고 스트림의 첫 프레임에서 `temporal_reset = 1`을 설정한 다음, 각 프레임의 `state_dst`를 다음 프레임의 `state_src`로 전달하세요.
+`state_dst`는 매 프레임 공개되며, 시간 필터가 비활성화되어 있는 동안에는 0입니다.
+
+깊이는 mm 단위로 반올림하고 UInt16 상한에서 포화됩니다. XYZ는 공개된 그 깊이를 역투영한 값이며 m 단위입니다.
+깊이 0은 데이터 없음을 뜻하며 그 XYZ는 NaN입니다. 기본 출력 설명이 깊이여도 네 출력 모두 사용할 수 있습니다.
+
+```cpp
+MetoakAlignedRgbdOptions aligned;
+aligned.isp_width = 1280;
+aligned.isp_height = 480;
+aligned.width = 640;
+aligned.disp_height = 360;
+aligned.out_height = 480;
+graph.add(nodes::MetoakAlignedRgbd(aligned));
+
+MetoakAlignedRgbdParams params;
+params.bf_mm = 22661.375F;
+params.base_mm = 59.9453F;
+params.depth_cx = 316.94F;
+params.depth_cy = 180.94F;
+params.isp_eye_x = 640; // The right eye.
+params.isp_eye_width = 640;
+// Fill color_k, color_d and color_r from the camera's calibration.
+params.temporal_reset = 1; // First frame of the stream.
+```
+
+`num_buffers = 0`은 그래프의 기본 용량을 사용하며 양수는 이 단계의 실행 용량을 지정합니다.
+이 노드에는 커널 패키지에 `metoak_aligned_rgbd` 연산이 포함된 런타임이 필요합니다.
+이 변경은 Python 팩토리를 추가하지 않습니다.
+
+DevKit에서 카메라가 필요 없는 검사를 실행하세요.
+
+```bash
+ctest --test-dir "$CORE_TEST_DIR" -R '^metoak_aligned_rgbd_ev_test$' --output-on-failure
+```

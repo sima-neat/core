@@ -2,7 +2,7 @@
  * @file
  * @ingroup nodes_sima
  * @brief EV74 visual-frontend processcvu Nodes (`FeatureHistogram`, `GriderFast`,
- *        `TrackDescriptor`, `TrackKLT`, `MetoakDepth`).
+ *        `TrackDescriptor`, `TrackKLT`, `MetoakDepth`, `MetoakAlignedRgbd`).
  */
 #pragma once
 
@@ -236,6 +236,55 @@ struct MetoakDepthOptions {
   std::string summary() const;
 };
 
+/**
+ * @brief Metoak stereo camera, raw frames to aligned RGB-D on EV74: rectified color of one
+ *        eye, metric depth and XYZ on one pinhole model, with optional disparity filtering.
+ *
+ * Use `MetoakDepth` when color is already rectified I420 of the disparity plane's size.
+ * This node instead takes the camera's packed YUV 4:2:2 ISP frame and its disparity plane
+ * as captured, rectifies and undistorts one eye, lays the disparity rows out in the output
+ * height, and can filter the disparity first.
+ *
+ * Batch one. Ordered inputs: UInt8 ISP frame `[isp_height,isp_width,2]`, UInt16 disparity
+ * `[disp_height,width]`, UInt8 `[208]` holding one `MetoakAlignedRgbdParams`, and the
+ * temporal filter's state, UInt8 `[3*disp_height*width]`. Ordered outputs: UInt8 RGB
+ * `[out_height,width,3]`, UInt16 depth `[out_height,width]` in millimetres, Float32 XYZ
+ * `[out_height,width,3]` in metres, and the next temporal state in the state shape. Zero
+ * depth means no data; its XYZ is NaN.
+ *
+ * Everything that tunes the result is in the parameter tensor and is read on every frame.
+ * The temporal state is opaque tensor data: feed `state_dst` of one frame to `state_src` of
+ * the next (all zeros is the empty state) and set `temporal_reset` on the first frame.
+ * Camera capture, calibration readout and frame pairing remain application
+ * responsibilities.
+ */
+struct MetoakAlignedRgbdOptions {
+  /// Width of the whole ISP frame, all eyes side by side. Even, 8..4096.
+  int isp_width = 0;
+  /// Height of the ISP frame. 8..1536.
+  int isp_height = 0;
+  /// Width of the disparity plane and of every output. 8..640.
+  int width = 0;
+  /// Height of the disparity plane. 8..1536.
+  int disp_height = 0;
+  /// Height of the RGB, depth and XYZ outputs. 8..1536.
+  int out_height = 0;
+  /// Stage execution depth override; zero uses the normal graph buffer policy.
+  int num_buffers = 0;
+  std::string element_name;
+  /// Canonical port names.
+  std::string isp_name = "isp_src";
+  std::string disp_name = "disp_src";
+  std::string params_name = "params_src";
+  std::string state_name = "state_src";
+  std::string color_output_name = "color_dst";
+  std::string depth_output_name = "depth_dst";
+  std::string points_output_name = "points_dst";
+  std::string state_output_name = "state_dst";
+
+  std::string summary() const;
+};
+
 class FeatureHistogram final : public Node,
                                public OutputSpecProvider,
                                public NodeContractProvider,
@@ -371,6 +420,33 @@ private:
   MetoakDepthOptions opt_;
 };
 
+class MetoakAlignedRgbd final : public Node,
+                                public OutputSpecProvider,
+                                public NodeContractProvider,
+                                public NodeContractConfigurable {
+public:
+  explicit MetoakAlignedRgbd(MetoakAlignedRgbdOptions opt = {});
+  std::string kind() const override {
+    return "MetoakAlignedRgbd";
+  }
+  NodeCapsBehavior caps_behavior() const override {
+    return NodeCapsBehavior::Static;
+  }
+  NodeContractDefinition contract_definition() const override;
+  bool compile_node_contract(const ContractCompileInput& input, CompiledNodeContract* out,
+                             std::string* err) const override;
+  void apply_compiled_contract(const CompiledNodeContract& contract, std::string* err) override;
+  std::string backend_fragment(int node_index) const override;
+  std::vector<std::string> element_names(int node_index) const override;
+  OutputSpec output_spec(const OutputSpec& input) const override;
+  const MetoakAlignedRgbdOptions& options() const {
+    return opt_;
+  }
+
+private:
+  MetoakAlignedRgbdOptions opt_;
+};
+
 } // namespace simaai::neat
 
 namespace simaai::neat::nodes {
@@ -379,4 +455,5 @@ std::shared_ptr<simaai::neat::Node> GriderFast(GriderFastOptions opt = {});
 std::shared_ptr<simaai::neat::Node> TrackDescriptor(TrackDescriptorOptions opt = {});
 std::shared_ptr<simaai::neat::Node> TrackKLT(TrackKLTOptions opt = {});
 std::shared_ptr<simaai::neat::Node> MetoakDepth(MetoakDepthOptions opt = {});
+std::shared_ptr<simaai::neat::Node> MetoakAlignedRgbd(MetoakAlignedRgbdOptions opt = {});
 } // namespace simaai::neat::nodes

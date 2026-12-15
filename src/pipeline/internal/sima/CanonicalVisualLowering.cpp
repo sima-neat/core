@@ -12,7 +12,7 @@ Error invalid(const char* field, const char* message) {
 } // namespace
 bool visual_family(std::string_view name) {
   return name == "feature_histogram" || name == "grider_fast" || name == "track_descriptor" ||
-         name == "track_klt" || name == "simor_depth_map";
+         name == "track_klt" || name == "simor_depth_map" || name == "metoak_aligned_rgbd";
 }
 Result<std::shared_ptr<KernelStageRecipe>> check_visual_stage(const StageStaticSpec& stage) {
   const auto& cfg = stage.processcvu;
@@ -48,9 +48,11 @@ Result<std::shared_ptr<KernelStageRecipe>> check_visual_stage(const StageStaticS
     compiled.dependencies = std::move(member.dependencies);
     result->members.push_back(std::move(compiled));
   };
-  if (cfg.graph_name == "simor_depth_map") {
+  if (cfg.graph_name == "simor_depth_map" || cfg.graph_name == "metoak_aligned_rgbd") {
+    // Both Metoak kernels take every tensor from the stage's own descriptors.
+    const bool aligned = cfg.graph_name == "metoak_aligned_rgbd";
     if (cfg.batch_size != 1)
-      return invalid("batch_size", "SIMOR requires batch one");
+      return invalid("batch_size", "Metoak kernels require batch one");
     std::vector<TensorSpec> inputs, outputs;
     const auto convert = [](const auto& descriptors, auto& specs) -> Status {
       for (const auto& descriptor : descriptors) {
@@ -65,8 +67,12 @@ Result<std::shared_ptr<KernelStageRecipe>> check_visual_stage(const StageStaticS
       return *error;
     if (auto error = convert(cfg.output_tensors, outputs))
       return *error;
-    append(check_kernel({"simor_depth_map", Hardware::EV74, inputs, outputs, {}}),
-           {{0, 1, 2, 3, 4, 5}, {0, 1, 2}, {}});
+    if (aligned)
+      append(check_kernel({"metoak_aligned_rgbd", Hardware::EV74, inputs, outputs, {}}),
+             {{0, 1, 2, 3}, {0, 1, 2, 3}, {}});
+    else
+      append(check_kernel({"simor_depth_map", Hardware::EV74, inputs, outputs, {}}),
+             {{0, 1, 2, 3, 4, 5}, {0, 1, 2}, {}});
   } else if (cfg.graph_name == "feature_histogram") {
     const std::array inputs{image},
         outputs{TensorSpec{std::vector<std::int64_t>{b, 256}, DType::Int32}};

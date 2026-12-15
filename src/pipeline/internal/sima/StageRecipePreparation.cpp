@@ -166,7 +166,7 @@ bool processcvu_stage_is_manifest_substitution_local(const StageStaticSpec& stag
          canonical_family == "cast" || canonical_family == "casttess" ||
          canonical_family == "feature_histogram" || canonical_family == "grider_fast" ||
          canonical_family == "track_descriptor" || canonical_family == "track_klt" ||
-         canonical_family == "simor_depth_map";
+         canonical_family == "simor_depth_map" || canonical_family == "metoak_aligned_rgbd";
 }
 
 bool stage_is_graph_owned_local(const StageStaticSpec& stage) {
@@ -727,7 +727,7 @@ bool processcvu_is_native_visual_graph_local(const std::string& graph_name) {
   const std::string canonical = processcvu_canonical_graph_name_local(graph_name);
   return canonical == "feature_histogram" || canonical == "grider_fast" ||
          canonical == "track_descriptor" || canonical == "track_klt" ||
-         canonical == "simor_depth_map";
+         canonical == "simor_depth_map" || canonical == "metoak_aligned_rgbd";
 }
 
 bool processcvu_graph_family_uses_packed_input_transport_local(const std::string& graph_family) {

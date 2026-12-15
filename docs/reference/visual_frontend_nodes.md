@@ -202,3 +202,81 @@ The existing `debug`, `num_buffers` and `element_name` fields remain available.
 `num_buffers = 0` uses the graph's default capacity; a positive value selects
 this stage's execution capacity. C++ is the restored public surface; this change
 does not add a Python Metoak factory.
+
+## Metoak aligned RGB-D (C++)
+
+`nodes::MetoakAlignedRgbd` turns the raw frames of a Metoak stereo camera into
+color, depth and XYZ that share one pinhole model. Use `nodes::MetoakDepth`
+when color is already rectified I420 of the disparity plane's size. Use this
+node when you have the camera's packed YUV 4:2:2 ISP frame and its disparity
+plane as captured: it rectifies and undistorts one eye, places the disparity
+rows in the output height, and can filter the disparity first. This node
+performs EV74 computation, not camera capture; synthetic tensors work without a
+camera.
+
+The node always uses batch one, with no leading batch dimension. Set even
+`isp_width` in `[8,4096]`, `isp_height`, `disp_height` and `out_height` in
+`[8,1536]`, and `width` in `[8,640]`; `width` is the width of the disparity
+plane and of every output. Keep the canonical route names and supply the inputs
+in the order below.
+
+| Tensor | Dtype | Shape |
+| --- | --- | --- |
+| isp_src | UInt8 | [isp_height,isp_width,2] |
+| disp_src | UInt16 | [disp_height,width] |
+| params_src | UInt8 | [208] |
+| state_src | UInt8 | [3*disp_height*width] |
+| color_dst | UInt8 | [out_height,width,3] |
+| depth_dst | UInt16 | [out_height,width] |
+| points_dst | Float32 | [out_height,width,3] |
+| state_dst | UInt8 | [3*disp_height*width] |
+
+`params_src` holds one `MetoakAlignedRgbdParams`, copied byte for byte. The
+kernel reads it on every frame, so calibration, the eye to rectify, the depth
+layout, the color alignment and both disparity filters can change between
+frames without rebuilding the graph. Fill the calibration fields: `bf_mm`,
+`base_mm`, `depth_cx`, `depth_cy`, `isp_eye_x`, `isp_eye_width`, `color_k`,
+`color_d` and `color_r` have no usable default. The kernel rejects a frame whose
+values are out of range instead of clamping them, so that frame fails.
+
+`state_src` and `state_dst` carry the temporal filter's state. The state is
+opaque. Start with all zeros and set `temporal_reset = 1` on the first frame of
+a stream, then pass each frame's `state_dst` as the next frame's `state_src`.
+`state_dst` is published on every frame; it is zero while the temporal filter
+is disabled.
+
+Depth is rounded to millimetres and saturated to UInt16. XYZ is that published
+depth deprojected, in metres. Zero depth means no data and its XYZ is NaN. All
+four outputs remain available even though depth is the primary output
+description.
+
+```cpp
+MetoakAlignedRgbdOptions aligned;
+aligned.isp_width = 1280;
+aligned.isp_height = 480;
+aligned.width = 640;
+aligned.disp_height = 360;
+aligned.out_height = 480;
+graph.add(nodes::MetoakAlignedRgbd(aligned));
+
+MetoakAlignedRgbdParams params;
+params.bf_mm = 22661.375F;
+params.base_mm = 59.9453F;
+params.depth_cx = 316.94F;
+params.depth_cy = 180.94F;
+params.isp_eye_x = 640; // The right eye.
+params.isp_eye_width = 640;
+// Fill color_k, color_d and color_r from the camera's calibration.
+params.temporal_reset = 1; // First frame of the stream.
+```
+
+`num_buffers = 0` uses the graph's default capacity; a positive value selects
+this stage's execution capacity. The node needs a runtime whose kernel package
+includes the `metoak_aligned_rgbd` operation. This change does not add a Python
+factory.
+
+On the DevKit, run the camera-free check:
+
+```bash
+ctest --test-dir "$CORE_TEST_DIR" -R '^metoak_aligned_rgbd_ev_test$' --output-on-failure
+```

@@ -200,3 +200,73 @@ graph.add(nodes::MetoakDepth(depth));
 既有的 `debug`、`num_buffers`、`element_name` 欄位仍可使用。
 `num_buffers = 0` 使用圖的預設容量；正值指定此階段的執行容量。
 此次恢復的是 C++ 公開 API，不會新增 Python Metoak 工廠函式。
+
+## Metoak 對齊 RGB-D（C++）
+
+`nodes::MetoakAlignedRgbd` 將 Metoak 立體攝影機的原始影格轉換為共用同一個針孔模型的彩色、深度及 XYZ。
+如果彩色影像已是經立體校正、尺寸與視差平面相同的 I420，請使用 `nodes::MetoakDepth`。
+如果手上是攝影機擷取到的封裝 YUV 4:2:2 ISP 影格及其視差平面，請使用此節點：
+它會對其中一眼做立體校正並去畸變，將視差列放入輸出高度，並可先對視差濾波。
+此節點執行 EV74 運算，而非攝影機擷取；沒有攝影機也能使用合成張量。
+
+此節點固定使用批次一，且沒有前置批次維度。
+將 `isp_width` 設為 `[8,4096]` 內的偶數，`isp_height`、`disp_height` 與 `out_height` 設在
+`[8,1536]` 內，`width` 設在 `[8,640]` 內；`width` 是視差平面及每個輸出的寬度。
+保留標準路由名稱，並依下列順序提供輸入。
+
+| 張量 | 資料型別 | 形狀 |
+| --- | --- | --- |
+| isp_src | UInt8 | [isp_height,isp_width,2] |
+| disp_src | UInt16 | [disp_height,width] |
+| params_src | UInt8 | [208] |
+| state_src | UInt8 | [3*disp_height*width] |
+| color_dst | UInt8 | [out_height,width,3] |
+| depth_dst | UInt16 | [out_height,width] |
+| points_dst | Float32 | [out_height,width,3] |
+| state_dst | UInt8 | [3*disp_height*width] |
+
+`params_src` 存放一個 `MetoakAlignedRgbdParams`，逐位元組複製。
+核心在每個影格都會讀取它，因此校正值、要做立體校正的眼、深度佈局、彩色對齊及兩個視差濾波器
+都可以在影格之間變更，無須重建圖。
+請填入校正欄位：`bf_mm`、`base_mm`、`depth_cx`、`depth_cy`、`isp_eye_x`、`isp_eye_width`、`color_k`、
+`color_d` 與 `color_r` 沒有可用的預設值。
+核心會拒絕數值超出範圍的影格，而不是將其箝位，因此該影格會失敗。
+
+`state_src` 與 `state_dst` 承載時域濾波器的狀態。此狀態是不透明的。
+請從全零開始，並在串流的第一個影格設定 `temporal_reset = 1`，之後將每個影格的 `state_dst`
+作為下一個影格的 `state_src` 傳入。
+`state_dst` 在每個影格都會發布；時域濾波器停用時其內容為零。
+
+深度會四捨五入為 mm，並在 UInt16 上限飽和。XYZ 是將該已發布的深度反投影而得，單位為 m。
+深度為零表示沒有資料，其 XYZ 為 NaN。
+即使深度是主要輸出描述，四個輸出仍可全部取得。
+
+```cpp
+MetoakAlignedRgbdOptions aligned;
+aligned.isp_width = 1280;
+aligned.isp_height = 480;
+aligned.width = 640;
+aligned.disp_height = 360;
+aligned.out_height = 480;
+graph.add(nodes::MetoakAlignedRgbd(aligned));
+
+MetoakAlignedRgbdParams params;
+params.bf_mm = 22661.375F;
+params.base_mm = 59.9453F;
+params.depth_cx = 316.94F;
+params.depth_cy = 180.94F;
+params.isp_eye_x = 640; // The right eye.
+params.isp_eye_width = 640;
+// Fill color_k, color_d and color_r from the camera's calibration.
+params.temporal_reset = 1; // First frame of the stream.
+```
+
+`num_buffers = 0` 使用圖的預設容量；正值指定此階段的執行容量。
+此節點需要其核心套件包含 `metoak_aligned_rgbd` 運算的執行階段。
+此次變更不會新增 Python 工廠函式。
+
+在 DevKit 上執行不需攝影機的檢查：
+
+```bash
+ctest --test-dir "$CORE_TEST_DIR" -R '^metoak_aligned_rgbd_ev_test$' --output-on-failure
+```
