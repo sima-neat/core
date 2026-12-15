@@ -6,6 +6,7 @@
 #include "pipeline/internal/sima/StageMemoryPolicy.h"
 #include "pipeline/internal/sima/StageRecipePreparation.h"
 #include "test_utils.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include <array>
 #include <iostream>
@@ -54,7 +55,7 @@ void check_contract(int width, int height) {
 
   n::InputOptions source;
   source.payload_type = n::PayloadType::Tensor;
-  source.memory_policy = n::InputMemoryPolicy::Ev74;
+  source.memory_policy = sima_test::legacy_input_policy::Cma;
   source.width = source.max_width = width;
   source.height = source.max_height = height;
   const std::vector<std::shared_ptr<n::Node>> nodes{

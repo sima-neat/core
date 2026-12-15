@@ -240,7 +240,7 @@ int main(int argc, char** argv) {
                         "GENAI_GRAPH_VLM_DIRECT_STREAMING", true);
 
     require(direct_streaming_run.push(
-                "image", make_image_input(image_bgr, simaai::neat::TensorMemory::EV74, 3)),
+                "image", make_image_input(image_bgr, simaai::neat::TensorMemory::DSP, 3)),
             "Run::push EV74 image failed");
     encoded = pull_encoded(direct_streaming_run);
     require(bundle_field_text(encoded, "mode") == "direct", "EV74 image should stay direct");

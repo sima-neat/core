@@ -4,6 +4,7 @@
 #include "nodes/io/Input.h"
 #include "test_main.h"
 #include "test_utils.h"
+#include "support/legacy_input_memory_policy.h"
 
 RUN_TEST("unit_pipeline_internal_build_test", ([] {
            using namespace simaai::neat;
@@ -53,7 +54,7 @@ RUN_TEST("unit_pipeline_internal_build_test", ([] {
            InputOptions input;
            input.payload_type = PayloadType::Image;
            input.format = FormatTag::RGB;
-           input.memory_policy = InputMemoryPolicy::SystemMemory;
+           input.memory_policy = sima_test::legacy_input_policy::SystemMemory;
            input.max_width = 96;
            input.max_height = 96;
            input.max_depth = 3;

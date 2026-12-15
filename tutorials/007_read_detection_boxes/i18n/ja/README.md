@@ -21,13 +21,13 @@
 
 ### デコードを構成する {#step-configure-decode}
 
-これらのオプションは、入力の契約と後処理の動作の両方を設定します。`decode_type`（ここでは`YoloV8`）は、モデルファミリーのデコードパスを選択します。信頼度しきい値は、NMSの前に弱い候補を削除します。NMS IoUしきい値は、重複するバウンディングボックスの結合をどの程度積極的に行うかを制御します。`top_k`は、決定的な下流のコストのために最終的なカウントを制限します。そして、`boxdecode_original_width`/`boxdecode_original_height`は、デコードされた座標をソース画像のピクセルにマッピングします。これらの各項目の調整に関するガイダンスは、以下に示す「実践」にあります。
+これらのオプションは、入力の契約と後処理の動作の両方を設定します。`decode_type`（ここでは`YoloV8`）は、モデルファミリーのデコードパスを選択します。信頼度しきい値は、NMSの前に弱い候補を削除します。NMS IoUしきい値は、重複するバウンディングボックスの結合をどの程度積極的に行うかを制御します。そして、`top_k`は、決定的な下流のコストのために最終的なカウントを制限します。デコーダーは、前処理が各フレームとともに記録するフレームサイズとリサイズ情報を使って、ボックスをソース画像のピクセルにマッピングし直します。これらの各項目の調整に関するガイダンスは、以下に示す「実践」にあります。
 
 この YOLO モデルは `[0,1]` の RGB 値を想定しているため、この例では `normalize.enable = On` を設定しています。
 
 **C++:** `decode_type`は、`BoxDecodeType::YoloV8` enumを受け取ります。しきい値/NMS/`top_k`の値は、`Model::Options`ではなく、後で`stages::BoxDecodeOptions`を通じて渡されます。
 
-**Python:** `decode_type`は、`pyneat.BoxDecodeType.YoloV8` enumを受け取り、`score_threshold`、`nms_iou_threshold`、`top_k`、および`boxdecode_original_width`/`boxdecode_original_height`は、`ModelOptions`に直接設定されます。（`score_threshold`とC++の`detection_threshold`は、同じ制御を行います。命名に関する注意については、「実践」を参照してください。）
+**Python:** `decode_type`は、`pyneat.BoxDecodeType.YoloV8` enumを受け取り、`score_threshold`、`nms_iou_threshold`、および`top_k`は、`ModelOptions`に直接設定されます。（`score_threshold`とC++の`detection_threshold`は、同じ制御を行います。命名に関する注意については、「実践」を参照してください。）
 
 ### モデルを構築する {#step-load-model}
 
@@ -105,11 +105,11 @@ struct Box {
 
 ### 座標空間
 
-`BBOX`からデコードされた座標は、**元の画像ピクセル**にあり、これは、`original_width` / `original_height`として渡された（またはモデルアーカイブにパッケージ化された）のと同じ座標系です。これらは`[0, 1]`に正規化されておらず、モデルの内部のレターボックス形式の入力空間で表現されていません。パーサーは`(x1, y1, x2, y2)`を`[0, original_width]` / `[0, original_height]`にクリップするため、呼び出しコードはこれらをソースフレームに直接描画できます。
+`BBOX`からデコードされた座標は、**ソースフレームのピクセル**単位です。前処理は各フレームのサイズとリサイズ情報を記録し、デコーダーはそれを使ってリサイズを元に戻します。これらは`[0, 1]`に正規化されておらず、モデルの内部のレターボックス形式の入力空間で表現されていません。パーサーは`(x1, y1, x2, y2)`をソースフレームの範囲にクリップするため、呼び出しコードはこれらをソースフレームに直接描画できます。
 
 ### 動作例
 
-チュートリアルのランタイム構成（`original_width = 640`、`original_height = 640`、`top_k = 100`）と、標準のYOLOv8パック（boxdecode構成内の`buffers.input[0].size = 20160`）を使用すると、デコードされた単一のフレームは次のようになります。
+チュートリアルのランタイム構成（`top_k = 100`）と、標準のYOLOv8パック（boxdecode構成内の`buffers.input[0].size = 20160`）を使用すると、デコードされた単一のフレームは次のようになります。
 
 - `out.kind == SampleKind.Tensor`
 - `out.payload_tag == "BBOX"`
@@ -149,7 +149,7 @@ SimaBoxDecode(const Model& model,
 |---|---|---|
 | `decode_type` | `""` (空) | モデルアーカイブ / モデルパス推論を保持 |
 | `decode_type` | 空でない文字列 | この実行のためにモデルアーカイブの値を上書き |
-| `original_width` / `original_height` | `0` | モデルアーカイブにパッケージ化された次元を保持 |
+| `original_width` / `original_height` | `0` | 前処理メタデータからソースサイズを取得 |
 | `original_width` / `original_height` | 正の整数 | 有効な構成における `original_width` / `original_height` を書き換える |
 | `detection_threshold` | `0.0` | モデルアーカイブにパッケージ化された閾値を保持 |
 | `detection_threshold` | `> 0.0` | 上書き (YOLOv8 のクリフ警告もトリガー) |
@@ -160,12 +160,12 @@ SimaBoxDecode(const Model& model,
 
 このルールは、フィールドごとに厳密に適用されます。
 
-- **Python パス** — チュートリアルではすべてのフィールドが上書きされます。なぜなら、`ModelOptions` が正の値に設定されるからです。
-- **C++ パス** — `read_detection_boxes.cpp` は `0.55f, 0.5f, 100` を渡します (したがって、`detection_threshold`、`nms_iou_threshold`、および `top_k` が上書きされます) さらに `bgr.cols, bgr.rows` を正の値で渡します (したがって、`original_width` / `original_height` も上書きされます)。
+- **Python パス** — チュートリアルでは `decode_type`、`detection_threshold`、`nms_iou_threshold`、および `top_k` が上書きされ、`original_width` / `original_height` は `0` のままです。
+- **C++ パス** — `read_detection_boxes.cpp` は `0.55f, 0.5f, 100` を渡します (したがって、`detection_threshold`、`nms_iou_threshold`、および `top_k` が上書きされます)、`original_width` / `original_height` は `0` のままです。
 
 実用的な影響:
 
-- モデルアーカイブが、ソースフレームとは異なる解像度でパックされている場合、`original_width` と `original_height` を明示的に渡して、座標がソースピクセルに一致するようにします。
+- `original_width` と `original_height` は `0` のままにしてください。デコーダーは各フレームのサイズを前処理メタデータから読み取るため、どのフレームサイズでも座標がソースピクセルに一致します。正の値を指定すると、フレームサイズに関係なく、すべてのボックスがその固定された座標空間にマッピングされます。
 - `detection_threshold` と `nms_iou_threshold` を `0.0` のままにしておくことは、モデルアーカイブの検証済みのデフォルトを取得する最も安全な方法です。意図的に再調整する場合にのみ上書きしてください。
 - `detection_threshold` を低い値に設定する場合は、注意してください。値が低いほど、しきい値処理を通過する候補ボックスが多くなり、NMS のコストは、生き残ったボックスの数の 2 乗に比例して増加します。したがって、非常に低いしきい値は、後処理の計算量とレイテンシーを大幅に増加させる可能性があります。弱い検出を捉えるために必要な範囲までのみ値を下げ、`top_k` と組み合わせて、最悪の場合の数を制限します。
 

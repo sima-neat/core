@@ -29,11 +29,11 @@
 
 ### 宣告後處理 {#step-set-postproc}
 
-第二個區塊定義了檢測器的輸出。`decode_type` 選擇了 YOLOv8 框解碼路徑，`score_threshold`、`nms_iou_threshold` 和 `top_k` 過濾了原始檢測結果——捨棄了低置信度的框，合併了重疊的框，並限制了存留的框的數量。`boxdecode_original_width`/`boxdecode_original_height` 為解碼器提供了源幀幾何資訊，以便將正規化的坐標映射回像素，`name_suffix` 使生成的階段名稱保持穩定，以便在與其他階段組合時，圖（graph）保持可讀性。
+第二個區塊定義了檢測器的輸出。`decode_type` 選擇了 YOLOv8 框解碼路徑，`score_threshold`、`nms_iou_threshold` 和 `top_k` 過濾了原始檢測結果——捨棄了低置信度的框，合併了重疊的框，並限制了存留的框的數量。解碼器會使用預處理隨每一幀記錄的幀尺寸與縮放資訊，將框映射回源幀像素，因此不需要任何尺寸選項。`name_suffix` 使生成的階段名稱保持穩定，以便在與其他階段組合時，圖（graph）保持可讀性。
 
-**C++：** `decode_type = BoxDecodeType::YoloV8`；幾何欄位為 `boxdecode_original_width`/`boxdecode_original_height`。
+**C++：** `decode_type = BoxDecodeType::YoloV8`。
 
-**Python：** `decode_type = pyneat.BoxDecodeType.YoloV8`；幾何欄位為 `boxdecode_original_width`/`boxdecode_original_height`。
+**Python：** `decode_type = pyneat.BoxDecodeType.YoloV8`。
 
 ### 載入並檢查已解析的合約 {#step-load-and-inspect}
 

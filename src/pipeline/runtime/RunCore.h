@@ -4,6 +4,7 @@
 #endif
 
 #include "pipeline/internal/RunDiagnostics.h"
+#include "pipeline/internal/RtspReconnect.h"
 #include "ExecutionGraphRuntime.h"
 #include "EdgeRouter.h"
 #include "PipelineSegmentRuntime.h"
@@ -116,11 +117,12 @@ enum class PushSamplePolicy {
 };
 
 struct RunCoreStartOptions {
+  pipeline_internal::SourceMonitor source_monitor;
   RunOptions run_options{};
   RunMode mode = RunMode::Async;
   std::shared_ptr<const cv::Mat> image_seed;
   std::optional<Sample> seed;
-  std::optional<InputOptions> tensor_input_opt_for_cv;
+  std::optional<PipelineIngress> tensor_input_opt_for_cv;
   std::shared_ptr<void> guard;
   pipeline_internal::InputRouteProcessorPtr input_route_processor;
   std::string* last_pipeline = nullptr;
@@ -131,6 +133,7 @@ struct RunCoreStartOptions {
   std::shared_ptr<void> graph_verbose_guard;
   PushSamplePolicy push_sample_policy = PushSamplePolicy::PublicCompatibility;
   FusedEncodedOutputDispatch fused_encoded_output_dispatch;
+  FusedEncodedOutputCloseDispatch fused_encoded_output_close;
   std::function<void()> after_pipeline_start_for_test;
 };
 
@@ -156,17 +159,18 @@ enum class InputStreamCloseState {
 };
 
 struct RunCore : std::enable_shared_from_this<RunCore> {
+  std::shared_ptr<pipeline_internal::SourceEvents> source_events;
   static std::shared_ptr<RunCore> start(ExecutionGraphPlan plan, RunCoreStartOptions opt);
   static std::shared_ptr<RunCore> create_graph_compat();
   static std::shared_ptr<RunCore> start_pipeline_segment(const PipelineSegmentPlan& segment,
                                                          RunCoreStartOptions opt);
 
-  static std::shared_ptr<RunCore>
-  start_single_pipeline(InputStream stream, const RunOptions& opt,
-                        const InputStreamOptions& stream_opt, RunMode mode = RunMode::Async,
-                        const std::optional<InputOptions>& tensor_input_opt_for_cv = std::nullopt,
-                        pipeline_internal::InputRouteProcessorPtr input_route_processor = nullptr,
-                        std::function<void()> after_pipeline_start_for_test = {});
+  static std::shared_ptr<RunCore> start_single_pipeline(
+      InputStream stream, const RunOptions& opt, const InputStreamOptions& stream_opt,
+      RunMode mode = RunMode::Async,
+      const std::optional<PipelineIngress>& tensor_input_opt_for_cv = std::nullopt,
+      pipeline_internal::InputRouteProcessorPtr input_route_processor = nullptr,
+      std::function<void()> after_pipeline_start_for_test = {});
 
   ~RunCore();
 
@@ -187,7 +191,7 @@ struct RunCore : std::enable_shared_from_this<RunCore> {
   bool push_pipeline_sample(const Sample& sample, bool block = true);
   bool push_named_samples(std::string_view input_name, const Sample& msgs, bool block = true);
   PullStatus pull(int timeout_ms, Sample& out, PullError* err = nullptr,
-                  bool acquire_output_loan = true);
+                  bool acquire_output_loan = true, bool defer_source_stop = false);
   PullStatus pull_named_output(std::string_view output_name, int timeout_ms, Sample& out,
                                PullError* err = nullptr);
   std::optional<Sample> pull_optional(int timeout_ms = -1);
@@ -212,6 +216,8 @@ struct RunCore : std::enable_shared_from_this<RunCore> {
   void graph_request_stop(const NeatError& err);
   void graph_request_stop_from_pipeline(const std::shared_ptr<RunCore>& pipeline_core,
                                         bool has_pull_worker);
+  void graph_encoded_output_completed(PipelineSegmentRuntime& pipe, std::size_t branch,
+                                      const PullError* reason);
   void graph_pipeline_completed(std::size_t pipeline_index,
                                 std::optional<PullError> close_detail = std::nullopt);
   void graph_stage_worker_completed(std::size_t group_index);
@@ -256,11 +262,14 @@ struct RunCore : std::enable_shared_from_this<RunCore> {
                                          RuntimeSinkQueueMsg&& msg);
   bool graph_release_sink_restore_reservation(simaai::neat::graph::NodeId node_id);
   std::optional<Sample> graph_pull(simaai::neat::graph::NodeId node_id, int timeout_ms);
+  GraphSinkQueue::Delivery graph_sink_delivery(graph::NodeId sink) const;
   // Releases realtime credits and applies Owned copying to a sample leaving a graph sink.
-  void graph_finish_sink_pull(Sample& sample);
+  void graph_finish_sink_pull(Sample& sample, GraphSinkQueue::Delivery delivery);
 
   RunOptions opt;
   RunMode mode = RunMode::Async;
+  pipeline_internal::InputMemoryTarget model_input_allocation =
+      pipeline_internal::InputMemoryTarget::Unspecified;
 
   // Phase 3B: the existing linear Run path is represented as one default
   // pipeline segment. Later Phase 3 slices will generalize this to a vector of

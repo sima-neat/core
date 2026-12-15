@@ -3,6 +3,7 @@
 #include "pipeline/Graph.h"
 #include "test_main.h"
 #include "test_utils.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include <algorithm>
 #include <atomic>
@@ -37,7 +38,7 @@ RUN_TEST("stress_run_try_push_holder_race_test", ([] {
            InputOptions src_opt;
            src_opt.payload_type = simaai::neat::PayloadType::Image;
            src_opt.format = simaai::neat::FormatTag::RGB;
-           src_opt.memory_policy = simaai::neat::InputMemoryPolicy::SystemMemory;
+           src_opt.memory_policy = sima_test::legacy_input_policy::SystemMemory;
            src_opt.max_width = 96;
            src_opt.max_height = 96;
            src_opt.max_depth = 3;
