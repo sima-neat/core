@@ -64,7 +64,7 @@ opt.top_k = 100;
 | `top_k` | 최대 출력 개수. 원시 바운딩 박스 디코딩에는 명시적인 양의 상한이 필요합니다. 모델에 연결된 노드에서 `0`은 해석된 Model 상한을 상속합니다. SuperPoint는 `0`에 프로파일 기본값을 사용합니다. |
 | `original_width`, `original_height` | 원본 이미지 크기(raw-geometry 생성자를 사용할 때 좌표 매핑에 사용). |
 | `model_width`, `model_height` | 모델 입력 크기 재정의. 다음을 사용하여 `Model` 생성자는 패키징된 텐서 계약이 아닌 공간 디코딩 관련 설정을 변경합니다. |
-| `resize_mode_override` | 업스트림 `Preproc` 단계에서 크기 조정 메타데이터를 기록하지 않고, 크기 조정/레터박스/자르기 동작을 명시적으로 지정해야 할 때만 사용하십시오. |
+| `resize_mode_override` | 업스트림 `Preproc`의 크기 조정 메타데이터가 없는 원시 경로에서만 디코더 프로필이 허용하는 크기 조정 방식을 지정하십시오. 생산자가 실제로 기록한 메타데이터는 덮어쓰지 마십시오. |
 | `decode_type_option` | 고급 하위 레이아웃 선택기입니다. 내보낸 헤드 레이아웃을 알고 있지 않다면 모델 팩을 사용할 때 `Auto`로 설정하십시오. |
 
 ## 입력 및 출력
@@ -78,22 +78,28 @@ opt.top_k = 100;
 | 감지 | `decode_bbox(...)` | `pyneat.decode_bbox(...)` | `[N, 6]` float32 박스: `x1, y1, x2, y2, score, class_id` |
 | 회전 객체 감지 | `decode_obb(...)` | `pyneat.decode_obb(...)` | 소유권이 있는 기하 정보 `[N, 5]` float32 (`cx, cy, width, height, angle_radians`), 점수 `[N]` float32, 클래스 ID `[N]` int32 |
 | 자세 | `decode_pose(...)` | `pyneat.decode_pose(...)` | 박스 `[N, 6]` 및 키포인트 `[N, 17, 3]` float32: `x, y, visibility` |
-| 분할 | `decode_segmentation(...)` | `pyneat.decode_segmentation(...)` | 박스 `[N, 6]` float32 및 마스크 `[N, 160, 160]` uint8 |
-| 분할 + 포즈 | `decode_segmentation_pose(...)` | `pyneat.decode_segmentation_pose(...)` | 박스 `[N, 6]` float32, 마스크 `[N, 160, 160]` uint8, 키포인트 `[N, 17, 3]` float32 |
+| YOLO 분할 | `decode_segmentation(...)` | `pyneat.decode_segmentation(...)` | 박스 `[N, 6]` float32 및 모델 격자의 마스크 `[N, 160, 160]` uint8 |
+| YOLOX 분할 + 포즈 | `decode_segmentation_pose(...)` | `pyneat.decode_segmentation_pose(...)` | 박스 `[N, 6]` float32, 모델 격자의 마스크 `[N, 160, 160]` uint8, 키포인트 `[N, 17, 3]` float32 |
 | Segment Anything | `decode_segmentation(...)` | `pyneat.decode_segmentation(...)` | 박스 `[N, 6]` float32와 원본 이미지 크기의 마스크 `[N, H, W]` uint8(프롬프트 디코더에서는 N이 1) |
 | SuperPoint | `decode_superpoint(...)` | `pyneat.decode_superpoint(...)` | 키포인트 `[N,2]`, 점수 `[N]`, 디스크립터 `[N,D]` |
+
+**YOLO 마스크를 겹쳐 표시하기.** 유지된 박스의 행 `i`는 마스크 평면 `i`에 대응합니다. 전처리 메타데이터가 있으면 박스 좌표는 원본 이미지의 픽셀 단위입니다. 마스크는 박스 사각형이나 원본 이미지가 아니라 패딩을 포함한 모델 캔버스 전체를 덮습니다. 값은 전경 강도(0–255)이며 클래스 ID나 이진 값이 아닙니다. `N`이 0이면 표시할 마스크가 없습니다.
+
+전체 프레임에 레터박스를 적용한 경우, 프레임별로 실제 크기 조정된 영상 영역과 패딩을 사용하십시오. 캔버스 경계를 마스크 격자로 변환하려면 x에 `160 / model_width`를, y에 `160 / model_height`를 곱합니다. 경계가 격자 셀 사이에 있으면 잘라낼 양을 각각 반올림하지 말고 변환에 따라 샘플링하십시오. 패딩 없는 전체 프레임에서는 제거할 패딩이 없습니다.
+
+예를 들어 중앙에 배치한 640×640 레터박스 캔버스에서 160×160 격자의 스트라이드는 모델 픽셀 4개입니다. 1280×720 원본은 640×360으로 줄어들고 위아래에 각각 140행의 패딩이 생깁니다. 마스크 평면 **하나**에서 모든 열의 행 `[35, 125)`를 가져온 뒤 160×90 영역을 1280×720으로 크기 조정하십시오. 세로 방향의 720×1280 원본에서는 모든 행의 열 `[35, 125)`를 가져옵니다. 패딩이 포함된 평면 전체를 프레임 크기로 늘이지 마십시오. 이진 표시가 필요하면 리샘플링한 값에 예를 들어 127 초과 조건을 적용할 수 있습니다. 필수 임계값은 없습니다. Segment Anything 마스크는 이미 원본 이미지 크기이므로 이 변환이 필요하지 않습니다.
 
 축 정렬 감지 표시 그래프는 결과를 `SimaRender`에 전달할 수 있습니다. `decode_bbox(...)`는 기존 박스 선두 형식에만 사용하십시오. 이 함수와 `SimaRender`는 회전 박스를 지원하지 않습니다.
 
 ## 레터박스 배치 {#letterbox-placement}
 
-`LetterboxPlacement::TopLeft` 같은 가운데가 아닌 레터박스([Preproc 크기 조정](/reference/nodes/preproc#resize-and-aspect-ratio) 참조)는 검출 프로필이 지원하며, 검출 프로필은 각 프레임의 모델-원본 아핀 변환으로 박스를 변환합니다. 대상은 YOLO 검출 계열, 디코딩된 YOLO, EfficientDet, DETR, DetrFocal, CenterNet, SSD입니다. 포즈, 세그멘테이션, RCNN 제안 프로필은 어긋난 결과를 반환하는 대신 이를 거부합니다. 가운데 배치 레터박스는 기존 변환을 유지합니다. Segment Anything 유형에는 별도의 요구 사항이 있습니다. [Segment Anything 규칙](#segment-anything-rules)을 참조하세요.
+`LetterboxPlacement::TopLeft`와 같이 중앙이 아닌 레터박스 배치([Preproc 크기 조정](/reference/nodes/preproc#resize-and-aspect-ratio) 참조)는 해당 YOLO 검출 계열, 디코딩된 YOLO, EfficientDet, CenterNet에서 지원합니다. 이 프로필들은 각 프레임의 모델 좌표를 원본 좌표로 변환하는 아핀 변환으로 박스를 매핑합니다. `Detr`, `DetrFocal`, SSD는 중앙 배치와 비중앙 배치 모두에서 Letterbox를 지원하지 않습니다. 전체 프레임을 직접 크기 조정하려면 `ResizeMode::Stretch`를 사용하십시오. 중앙 배치가 필요한 포즈 전용, 세그멘테이션 전용, RCNN 제안 프로필은 비중앙 레터박스를 거부합니다. Segment Anything에는 별도의 요구 사항이 있습니다. [Segment Anything 규칙](#segment-anything-rules)을 참조하십시오.
 
 ## 기존 DETR {#classic-detr}
 
 동일한 쿼리 격자의 4채널 박스 로짓 헤드와 마지막에 배경 채널이 있는 클래스 로짓 헤드에는 `Detr`를 선택합니다. `decode_type_option`은 `Auto`로 유지하세요. 레시피가 텐서 이름과 무관하게 Softmax를 선택합니다. 배경은 분모에는 포함되지만 전경 클래스 수와 출력 선택에서는 제외됩니다. 박스 좌표에는 sigmoid가 적용됩니다. 이미 정규화된 focal-loss 박스를 위한 디코더는 아닙니다.
 
-Stretch와 양수 `top_k`를 사용하세요. 디코더는 NMS를 적용하지 않으며 전처리 메타데이터로 원본 프레임 좌표를 복원합니다. 확률값 레이아웃이나 충돌하는 점수 활성화 설정은 거부됩니다.
+양수 `top_k`를 사용하십시오. 전체 프레임을 직접 크기 조정하려면 `ResizeMode::Stretch`를 사용하십시오. 디코더는 NMS를 적용하지 않으며 전처리 메타데이터로 원본 프레임 좌표를 복원합니다. 확률값 레이아웃이나 충돌하는 점수 활성화 설정은 거부됩니다.
 
 ```python
 options = pyneat.ModelOptions()
@@ -107,7 +113,7 @@ options.score_threshold = 0.7
 
 정규화된 `cx,cy,width,height` 좌표(깊이4), 독립 클래스 로짓(깊이N) 순서의 두 텐서에는 `BoxDecodeType::DetrFocal`(Python: `pyneat.BoxDecodeType.DetrFocal`, 토큰 `detr-focal`)을 사용합니다. 쿼리 축과 데이터 형식이 일치해야 하며 N은1–1024입니다. FP32, BF16 및 명시된 양자화 정보를 가진 INT8 저장 형식을 지원합니다.
 
-클래스 로짓에만 sigmoid를 적용하고 전체 쿼리/클래스 쌍에서 상위K개를 선택합니다. 한 쿼리에서 여러 클래스를 출력할 수 있습니다. 배경 클래스, 박스 sigmoid, 쿼리별 argmax, NMS 또는 작은 면적 필터는 없습니다. 양수 `top_k`, 필터 없는 top-K를 위한 `detection_threshold=0`, 필수 값 `nms_iou_threshold=0`을 설정합니다. Stretch와 실제 이미지/모델 크기를 사용하세요.
+클래스 로짓에만 sigmoid를 적용하고 전체 쿼리/클래스 쌍에서 상위K개를 선택합니다. 한 쿼리에서 여러 클래스를 출력할 수 있습니다. 배경 클래스, 박스 sigmoid, 쿼리별 argmax, NMS 또는 작은 면적 필터는 없습니다. 양수 `top_k`, 필터 없는 top-K를 위한 `detection_threshold=0`, 필수 값 `nms_iou_threshold=0`을 설정합니다. 전체 프레임을 직접 크기 조정하려면 `ResizeMode::Stretch`와 실제 이미지 및 모델 크기를 사용하십시오.
 
 기존 `BBOX` 출력은 박스를 이미지 경계로 잘라내고 XYWH 좌표를 정수로 반올림합니다. `decode_bbox`는 이 값을 실수로 제공하지만 서브픽셀 정밀도를 복원하지 않습니다. 잘라내지 않은 부동소수점 기준과 비교할 때 이 표현의 정확도 영향을 별도로 측정하세요. 기존 `BoxDecodeType::Detr`는 변경되지 않으며, 이 텐서가 아닌 박스 로짓과 배경 클래스를 포함한 softmax 점수를 요구합니다.
 
@@ -161,6 +167,7 @@ Python도 같은 이름을 사용합니다: `pyneat.BoxDecodeType.MobileSam`, `E
 ### 각 출력의 의미 {#segment-anything-outputs}
 
 BoxDecode 텐서는 [버전이 지정된 마스크 페이로드](#versioned-masks-payload)를 사용합니다. `decode_segmentation`은 박스 `[N, 6]`과 마스크 `[N, H, W]`를 반환합니다.
+YOLO 모델 격자의 마스크와 달리, 이 마스크는 이미 원본 이미지 크기입니다.
 
 - **박스.** 원본 이미지 픽셀 단위의 `x1, y1, x2, y2`입니다. 프롬프트 디코더의 박스는 마스크 픽셀을 감싸는 최소 박스입니다. `x2`와 `y2`는 마스크의 마지막 열과 행의 다음 위치이므로 `x2 - x1`은 마스크의 너비입니다. 개념 검출의 박스는 검출 헤드에서 가져와 원본 이미지에 맞게 스케일링하며 잘라내지 않습니다.
 - **점수.** 선택된 마스크의 예측 IoU, 또는 개념 쿼리의 점수입니다.
@@ -374,7 +381,8 @@ offset  size  content
 
 하나의 레코드에 대한 일치하는 Python `struct` 형식은 `"<iiiifi"`입니다.
 
-업스트림 전처리 메타데이터가 있는 경우 좌표는 원본 이미지 픽셀 단위로 표시됩니다. ROI에서 전처리한 프레임의 원본 이미지는 ROI가 아니라 전체 소스 프레임입니다([자르기 좌표 매핑](#crop-coordinate-mapping) 참조). 좌표는 `[0, 1]`로 정규화되지 않으며 모델의 내부 레터박스 입력 공간으로 표현되지 않습니다.
+업스트림 전처리 메타데이터가 있는 경우 박스 좌표는 원본 이미지 픽셀 단위로 표시됩니다. ROI에서 전처리한 프레임의 원본 이미지는 ROI가 아니라 전체 소스 프레임입니다([자르기 좌표 매핑](#crop-coordinate-mapping) 참조). 좌표는 `[0, 1]`로 정규화되지 않으며 모델의 내부 레터박스 입력 공간으로 표현되지 않습니다.
+뒤에 추가된 YOLO 마스크 평면은 여전히 모델 격자를 사용합니다.
 
 ### 분할 + 포즈 결합 페이로드
 
@@ -388,6 +396,7 @@ offset  size  content
 | 포즈 | `4 + (24 + mask_w*mask_h)*top_k` | 204 | 17 x `{uint32 x, uint32 y, float32 visibility}` |
 
 `decode_segmentation_pose(...)`로 박스, 마스크, 키포인트를 가져옵니다. 각 텐서의 행 `i`는 동일한 검출을 나타냅니다. 박스만 필요하면 `decode_bbox(...)` 또는 `BoxDecodeResults(...)`를 사용하십시오.
+위의 YOLO 마스크와 마찬가지로 마스크 평면은 패딩을 포함한 모델 캔버스를 덮습니다. 허용된 ROI의 마스크는 프레임 전체로 늘이지 말고 모델 좌표를 원본 좌표로 변환하는 아핀 변환을 사용해 소스 프레임에 배치하십시오.
 
 결합 디코더는 레거시 `BBOX` 태그도 허용합니다. 마스크와 포즈의 동시 렌더링은
 지원하지 않습니다. 결합 버퍼를 `poseyolo`에 전달하지 마세요. 해당 렌더러는 박스
@@ -414,7 +423,7 @@ options.yolox_seg_pose.pose_classes = [0, 5]
 
 ### 버전이 지정된 마스크 페이로드 {#versioned-masks-payload}
 
-Segment Anything 출력처럼 160×160이 아닌 마스크는 앞부분의 개수 대신 버전이 지정된 헤더를 사용합니다. 레이아웃은 `pipeline/DetectionTypes.h`의 [`SegmentationMasksHeaderV1`](/reference/cppapi/structs/simaai-neat-segmentationmasksheaderv1)이며, 헤더 뒤에 `RawBox` 레코드가 오고, 그 뒤에 레코드마다 하나의 `uint8` 마스크(값 0 또는 255)가 옵니다. `decode_segmentation`으로 읽으세요. 이 함수는 박스와 마스크를 반환하고 잘못된 헤더나 범위는 거부합니다. 새 텐서에는 `BBOX_SEGMENTATION` 태그가 붙습니다. `decode_segmentation`과 `decode_bbox`는 마스크 헤더를 통해 이전 형식의 `BBOX` 텐서도 식별합니다. `SimaRender`는 이 페이로드를 받지 않습니다.
+Segment Anything은 선두의 개수 대신 버전이 지정된 헤더를 사용합니다. 마스크 크기가 아니라 헤더로 페이로드를 식별하십시오. 레이아웃은 `pipeline/DetectionTypes.h`의 [`SegmentationMasksHeaderV1`](/reference/cppapi/structs/simaai-neat-segmentationmasksheaderv1)이며, 헤더 뒤에 `RawBox` 레코드가 오고, 그 뒤에 레코드마다 하나의 `uint8` 마스크(값 0 또는 255)가 옵니다. `decode_segmentation`으로 읽으세요. 이 함수는 박스와 마스크를 반환하고 잘못된 헤더나 범위는 거부합니다. 새 텐서에는 `BBOX_SEGMENTATION` 태그가 붙습니다. `decode_segmentation`과 `decode_bbox`는 마스크 헤더를 통해 이전 형식의 `BBOX` 텐서도 식별합니다. `SimaRender`는 이 페이로드를 받지 않습니다.
 
 ## `model.run`이 원본 헤더를 반환할 때
 
@@ -605,6 +614,7 @@ masks = seg.masks.to_numpy()
 세 감지 수준의 스트라이드는 두 축 모두 8, 16, 32입니다. 모델 너비와 높이는 32의
 배수여야 하지만 같을 필요는 없습니다. 프로토타입은 160×160×32로 유지되며 모델
 크기에 맞춰 조용히 리사이즈되지 않습니다.
+직사각형 캔버스에서는 160×160 마스크 격자의 간격이 축마다 다릅니다.
 
 중심에서 벗어난 패딩이나 자르기 좌표에는 전처리 메타데이터를 사용합니다. 아핀은
 **모델에서 원본으로** 좌표를 매핑합니다. 이 결합 프로파일은 전단, 회전 및 슬롯이 둘 이상인 ROI 목록을
@@ -616,13 +626,13 @@ masks = seg.masks.to_numpy()
 
 ## 자르기 좌표 매핑 {#crop-coordinate-mapping}
 
-모델 관리 Crop은 기존 DETR, DetrFocal 및 일반 YOLO 검출을 포함한 지원 프로파일에 실제 이미지 역변환을 전달합니다. 선택과 NMS는 모델 좌표에서 수행한 뒤 선택된 상자를 원본 이미지에 매핑하고 클리핑합니다. 변환 메타데이터가 없거나 충돌하면 명시적으로 실패합니다. 마스크, 포즈, RCNN 제안 또는 SSD multiclass의 새 자르기 조합은 활성화하지 않습니다. 기존 회전 상자 프로파일은 여전히 동일한 축 배율을 요구하며 정수 크기 조정으로 배율이 달라질 수 있습니다.
+모델 관리 Crop은 기존 DETR, DetrFocal, 일반 YOLO 검출 등 지원 프로필에 실제 이미지 역변환을 전달합니다. DETR은 해당 변환과 함께 프로필의 수치 계산용 Stretch 폴백을 사용합니다. Crop을 사용한다고 Letterbox가 지원되는 것은 아닙니다. 선택과 NMS는 모델 좌표에서 수행한 뒤 선택된 박스를 원본 이미지로 매핑하고 클리핑합니다. 변환 메타데이터가 없거나 충돌하면 명시적으로 실패합니다. 마스크, 포즈, RCNN 제안, 다중 클래스 SSD에 새로운 자르기 조합을 추가하지 않습니다. 기존 회전 박스는 두 축의 배율이 같아야 하며, 정수 크기 조정 치수 때문에 배율이 달라질 수 있습니다.
 
-관심 영역(ROI)을 잘라 모델 캔버스에 레터박스하거나 늘이는 Preproc는 프레임마다 모델 좌표를 전체 소스 프레임으로 되돌리는 아핀 변환을 게시합니다. 검출 프로필은 각 프레임을 해당 전처리가 게시한 아핀 변환으로 디코딩하므로, 단일 ROI, 가운데 또는 가운데가 아닌 레터박스, 늘이기, 전체 프레임 모두에서 박스가 소스 프레임 픽셀 단위로 나옵니다. 소스 프레임은 자르지 않은 이미지이며 ROI가 아닙니다. 전체 프레임 검출 결과도 소스 프레임 픽셀 단위로 보고됩니다. 이미지 크기만 게시하고 아핀 변환을 게시하지 않는 입력은 전체 프레임 매핑을 유지합니다.
+관심 영역(ROI)을 잘라 모델 캔버스 크기로 조정하는 Preproc은 모델 좌표를 자르기 전 전체 소스 프레임으로 되돌리는 아핀 변환을 게시합니다. 아핀 변환은 **허용된** 기하만 매핑하며, 지원되지 않는 크기 조정 방식을 사용할 수 있게 하는 것은 아닙니다. 예를 들어 지원 프로필은 늘인 단일 ROI를 전체 프레임의 픽셀 좌표로 매핑할 수 있습니다. 레터박스는 이를 허용하는 프로필에서만 사용하십시오. 이미지 치수만 게시하고 아핀 변환을 게시하지 않는 입력은 전체 프레임 매핑을 유지합니다.
 
 BoxDecode 호출마다 ROI를 하나씩 전달하세요. ROI 목록 버퍼에는 용량 1을 사용하세요.
 
-| 프로필 | 단일 ROI, 자르기 또는 늘이기 |
+| 프로필 | 프로필의 크기 조정 제약을 따르는 단일 ROI, 자르기 또는 늘이기 |
 | --- | --- |
 | YOLO26, YOLOv5, YOLOv6, YOLOv7, YOLOv8~YOLOv11, YOLOX, 디코딩된 YOLO, EfficientDet, CenterNet, DETR, DetrFocal, SSD(91개 클래스 다중 클래스 SSD 레시피 제외) | 소스 프레임 픽셀 단위의 박스 |
 | YOLOX 세그멘테이션 및 포즈, 방향 박스 | 소스 프레임 픽셀 단위의 박스(방향 박스는 두 축의 배율이 같아야 함) |

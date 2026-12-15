@@ -206,7 +206,7 @@ opt.preprocess.resize.mode = pyneat.ResizeMode.Letterbox
 opt.preprocess.resize.placement = pyneat.LetterboxPlacement.TopLeft
 ```
 
-The output tensor's `semantic.preprocess` metadata records the actual pads and the model-to-original affine for either placement. Detection BoxDecode profiles use that affine for a non-centered letterbox; see [BoxDecode Decode Types](/reference/boxdecode_decode_types#letterbox-placement).
+The output tensor's `semantic.preprocess` metadata records the actual pads and the model-to-original affine for either placement. For detection profiles that support a non-centered letterbox, BoxDecode uses that affine to map boxes; see [BoxDecode Decode Types](/reference/boxdecode_decode_types#letterbox-placement).
 
 ### Color, normalization, quantization, and tessellation
 

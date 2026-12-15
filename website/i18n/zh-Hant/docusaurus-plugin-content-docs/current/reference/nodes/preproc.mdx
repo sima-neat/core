@@ -206,7 +206,7 @@ opt.preprocess.resize.mode = pyneat.ResizeMode.Letterbox
 opt.preprocess.resize.placement = pyneat.LetterboxPlacement.TopLeft
 ```
 
-無論採用哪種放置方式，輸出張量的 `semantic.preprocess` 中繼資料都會記錄實際的填充，以及從模型座標到原始影像座標的仿射轉換。偵測用的 BoxDecode 設定檔會在信箱式影像未置中時使用此仿射轉換；請參閱 [BoxDecode Decode Types](/reference/boxdecode_decode_types#letterbox-placement)。
+無論採用哪種放置方式，輸出張量的 `semantic.preprocess` 中繼資料都會記錄實際的填充，以及從模型座標到原始影像座標的仿射轉換。對於支援未置中信箱式調整的偵測設定檔，BoxDecode 使用此仿射轉換映射邊界框；請參閱 [BoxDecode Decode Types](/reference/boxdecode_decode_types#letterbox-placement)。
 
 ### 色彩、正規化、量化和鑲嵌
 

@@ -62,7 +62,7 @@ opt.top_k = 100;
 | `top_k` | 最大輸出數量。原始邊界框解碼需要明確的正值上限。綁定模型的節點中，`0` 繼承已解析的 Model 上限。SuperPoint 在 `0` 時使用其設定組合預設值。 |
 | `original_width`, `original_height` | 使用原始幾何建構函時，用於座標映射的原始影像大小。|
 | `model_width`、`model_height` | 用於覆寫模型輸入大小。在使用 `Model` 建構函式時，這會更改空間解碼參數，而非已封裝的張量合約。|
-| `resize_mode_override` | 僅在沒有上游 `Preproc` 階段寫入調整大小的元資料，且您需要明確指定拉伸/信箱/裁剪行為時使用。|
+| `resize_mode_override` | 僅在上游 `Preproc` 未提供調整大小中繼資料的原始路徑中，指定解碼器設定檔允許的調整模式。請勿覆寫產生端實際提供的中繼資料。 |
 | `decode_type_option` | 進階子版面設定選擇器。除非您知道匯出的版面設定，否則請保留為 `Auto`，以便用於模型套件。|
 
 ## 輸入與輸出
@@ -76,22 +76,28 @@ opt.top_k = 100;
 | 偵測 | `decode_bbox(...)` | `pyneat.decode_bbox(...)` | `[N, 6]` float32 框：`x1, y1, x2, y2, score, class_id` |
 | 旋轉物件偵測 | `decode_obb(...)` | `pyneat.decode_obb(...)` | 具有自身儲存空間的幾何資料 `[N, 5]` float32（`cx, cy, width, height, angle_radians`）、分數 `[N]` float32、類別 ID `[N]` int32 |
 | 姿勢 | `decode_pose(...)` | `pyneat.decode_pose(...)` | 方框 `[N, 6]` 和關鍵點 `[N, 17, 3]` float32：`x, y, visibility` |
-| 分割 | `decode_segmentation(...)` | `pyneat.decode_segmentation(...)` | 方塊 `[N, 6]` float32，以及遮罩 `[N, 160, 160]` uint8 |
-| 分割 + 姿態 | `decode_segmentation_pose(...)` | `pyneat.decode_segmentation_pose(...)` | 邊界框 `[N, 6]` float32、遮罩 `[N, 160, 160]` uint8、關鍵點 `[N, 17, 3]` float32 |
+| YOLO 分割 | `decode_segmentation(...)` | `pyneat.decode_segmentation(...)` | 邊界框 `[N, 6]` float32，以及模型網格上的遮罩 `[N, 160, 160]` uint8 |
+| YOLOX 分割 + 姿態 | `decode_segmentation_pose(...)` | `pyneat.decode_segmentation_pose(...)` | 邊界框 `[N, 6]` float32、模型網格上的遮罩 `[N, 160, 160]` uint8、關鍵點 `[N, 17, 3]` float32 |
 | Segment Anything | `decode_segmentation(...)` | `pyneat.decode_segmentation(...)` | 邊界框 `[N, 6]` float32，以及原始影像大小的遮罩 `[N, H, W]` uint8；提示解碼器的 N 為 1 |
 | SuperPoint | `decode_superpoint(...)` | `pyneat.decode_superpoint(...)` | 關鍵點 `[N,2]`，分數 `[N]`，描述子 `[N,D]` |
+
+**疊加 YOLO 遮罩。** 保留的邊界框第 `i` 列對應遮罩平面 `i`。有預處理中繼資料時，邊界框座標以原始影像像素為單位。遮罩涵蓋含填充區的整個模型畫布，而不是邊界框矩形或原始影像。數值是前景強度（0–255），不是類別 ID 或二元值。`N` 為 0 時沒有遮罩可疊加。
+
+針對整個影格做信箱式調整時，請使用該影格實際縮放後的影像區域和填充量。將畫布上的區域邊界映射到遮罩網格時，x 乘以 `160 / model_width`，y 乘以 `160 / model_height`。若邊界落在網格單元之間，請依該轉換取樣，不要分別將裁切量取整數。沒有填充的完整影格不需要移除填充區。
+
+例如，置中的 640×640 信箱式畫布上，160×160 網格的步幅是 4 個模型像素。1280×720 的來源影像會縮放至 640×360，上下各填充 140 列。取出**一個**遮罩平面的第 `[35, 125)` 列（全部欄），再將 160×90 的影像區域縮放至 1280×720。對 720×1280 的直式來源影像，改取第 `[35, 125)` 欄（全部列）。不要把含填充區的平面直接拉伸至影格大小。若需要二值顯示，可對重新取樣後的數值套用閾值，例如只顯示大於 127 的值；並無強制的閾值。Segment Anything 遮罩已是原始影像大小，不需要此投影。
 
 軸對齊偵測結果的顯示圖可將結果傳給 `SimaRender`。`decode_bbox(...)` 僅適用於既有的方框前置格式；此函式與 `SimaRender` 都不接受旋轉框。
 
 ## 信箱式放置位置 {#letterbox-placement}
 
-未置中的信箱式調整（例如 `LetterboxPlacement::TopLeft`，請參閱 [Preproc 調整大小](/reference/nodes/preproc#resize-and-aspect-ratio)）受偵測設定檔支援，這些設定檔會使用每個影格的模型座標到原始影像座標仿射轉換來對應邊界框：YOLO 偵測系列、已解碼的 YOLO、EfficientDet、DETR、DetrFocal、CenterNet 與 SSD。姿勢、分割與 RCNN 提議設定檔會拒絕這種調整，而不是傳回偏移的結果。置中的信箱式調整會維持其對應方式。Segment Anything 類型有各自的要求；請參閱 [Segment Anything 規則](#segment-anything-rules)。
+符合條件的 YOLO 偵測系列、已解碼的 YOLO、EfficientDet 與 CenterNet 支援未置中的信箱式調整，例如 `LetterboxPlacement::TopLeft`（請參閱 [Preproc 調整大小](/reference/nodes/preproc#resize-and-aspect-ratio)）。這些設定檔透過每個影格的模型至原始影像仿射轉換來映射邊界框。`Detr`、`DetrFocal` 和 SSD 不支援置中或未置中的 Letterbox；要直接調整整個影格的大小，請使用 `ResizeMode::Stretch`。需要置中的純姿態、純分割及 RCNN 提案設定檔會拒絕未置中的 Letterbox。Segment Anything 有自己的要求；請參閱 [Segment Anything 規則](#segment-anything-rules)。
 
 ## 傳統 DETR {#classic-detr}
 
 對於同一查詢網格上的四通道方框 logits，以及最後一個通道為背景的類別 logits，請選擇 `Detr`。將 `decode_type_option` 保持為 `Auto`：配方會選擇 Softmax，不依賴張量名稱。背景會參與分母計算，但不計入前景類別數，也不會被選為輸出。方框座標會套用 sigmoid；此解碼器不適用於已正規化的 focal-loss 方框。
 
-請使用 Stretch 與正值 `top_k`。解碼器不套用 NMS，並透過前處理中繼資料還原原始影格座標。明確指定機率值的配置或衝突的分數啟用函數會遭拒絕。
+請使用正值 `top_k`。要直接調整整個影格的大小，請使用 `ResizeMode::Stretch`。解碼器不套用 NMS，並透過前處理中繼資料還原原始影格座標。明確指定機率值的配置或衝突的分數啟用函數會遭拒絕。
 
 ```python
 options = pyneat.ModelOptions()
@@ -105,7 +111,7 @@ options.score_threshold = 0.7
 
 對依序排列的兩個張量使用 `BoxDecodeType::DetrFocal`（Python：`pyneat.BoxDecodeType.DetrFocal`，權杖 `detr-focal`）：深度4的正規化 `cx,cy,width,height` 座標，接著是深度N的獨立類別logits。查詢軸與資料型別必須相符；N為1–1024。支援FP32、BF16及具有明確量化資訊的INT8儲存格式。
 
-此設定檔僅對類別logits套用sigmoid，並從所有查詢／類別配對中選取全域前K名。同一查詢可產生多個類別。沒有背景類別、方框sigmoid、逐查詢argmax、NMS或小面積篩選。設定正數 `top_k`；若不篩選top-K，設定 `detection_threshold=0`；`nms_iou_threshold=0` 為必要值。使用Stretch及實際的影像／模型尺寸。
+此設定檔僅對類別logits套用sigmoid，並從所有查詢／類別配對中選取全域前K名。同一查詢可產生多個類別。沒有背景類別、方框sigmoid、逐查詢argmax、NMS或小面積篩選。設定正數 `top_k`；若不篩選top-K，設定 `detection_threshold=0`；`nms_iou_threshold=0` 為必要值。要直接調整整個影格的大小，請使用 `ResizeMode::Stretch` 和實際的影像及模型尺寸。
 
 既有 `BBOX` 輸出會將方框裁切至影像邊界，並將XYWH座標四捨五入為整數。`decode_bbox` 將這些座標顯示為浮點數，但不會還原次像素精度。與未裁切的浮點參考比較時，請分別衡量此表示方式對準確度的影響。傳統 `BoxDecodeType::Detr` 維持不變：它需要方框logits及包含背景類別的softmax分數，而非這些張量。
 
@@ -158,7 +164,8 @@ Python 使用相同的名稱：`pyneat.BoxDecodeType.MobileSam`、`EdgeTamSeg`�
 
 ### 各輸出的意義 {#segment-anything-outputs}
 
-BoxDecode 張量使用[具版本的遮罩酬載](#versioned-masks-payload)。`decode_segmentation` 會傳回邊界框 `[N, 6]` 與遮罩 `[N, H, W]`：
+BoxDecode 張量使用[具版本的遮罩酬載](#versioned-masks-payload)。`decode_segmentation` 會傳回邊界框 `[N, 6]` 與遮罩 `[N, H, W]`。
+與 YOLO 模型網格遮罩不同，這些遮罩已是原始影像大小：
 
 - **邊界框。** 以原始影像像素表示的 `x1, y1, x2, y2`。提示解碼器的邊界框是緊貼遮罩像素的邊界框：`x2` 與 `y2` 指向遮罩最後一欄與最後一列的下一個位置，因此 `x2 - x1` 即遮罩的寬度。概念偵測的邊界框來自偵測頭，縮放到原始影像且不裁切。
 - **分數。** 所選遮罩的預測 IoU，或概念查詢的分數。
@@ -374,7 +381,8 @@ offset  size  content
 
 對應的 Python `struct` 格式，用於單一記錄，為 `"<iiiifi"`。
 
-如果存在上游預處理的元資料，則座標將以原始影像的像素為單位。對於由 ROI 預處理的影格，原始影像是完整的來源影格，而不是 ROI (請參閱 [裁切座標映射](#crop-coordinate-mapping))。它們不會正規化到 `[0, 1]`，也不會以模型內部「黑邊」輸入空間的形式表示。
+如果存在上游預處理的元資料，則邊界框座標將以原始影像的像素為單位。對於由 ROI 預處理的影格，原始影像是完整的來源影格，而不是 ROI (請參閱 [裁切座標映射](#crop-coordinate-mapping))。它們不會正規化到 `[0, 1]`，也不會以模型內部「黑邊」輸入空間的形式表示。
+附加的 YOLO 遮罩平面仍使用模型網格。
 
 ### 分割 + 姿態的組合酬載
 
@@ -388,6 +396,7 @@ offset  size  content
 | 姿態 | `4 + (24 + mask_w*mask_h)*top_k` | 204 | 17 x `{uint32 x, uint32 y, float32 visibility}` |
 
 使用 `decode_segmentation_pose(...)` 取得邊界框、遮罩及關鍵點。各張量的第 `i` 列代表同一次偵測。若只需邊界框，請使用 `decode_bbox(...)` 或 `BoxDecodeResults(...)`。
+與上述 YOLO 遮罩相同，遮罩平面使用包含填充區的模型畫布。對於允許的 ROI，請使用模型到原始影像的仿射轉換，將遮罩放在來源影格中的正確位置，而不是將它拉伸到整個影格。
 
 組合解碼器也接受舊式 `BBOX` 標籤。不支援同時繪製遮罩與姿態。
 不要將組合緩衝區傳給 `poseyolo`：該繪製器預期方框後緊接關鍵點，
@@ -414,7 +423,7 @@ options.yolox_seg_pose.pose_classes = [0, 5]
 
 ### 版本化遮罩酬載 {#versioned-masks-payload}
 
-不是 160×160 的遮罩（例如 Segment Anything 的輸出）會使用版本化標頭，而不是開頭的數量。其版面配置為 `pipeline/DetectionTypes.h` 中的 [`SegmentationMasksHeaderV1`](/reference/cppapi/structs/simaai-neat-segmentationmasksheaderv1)：先是標頭，接著是 `RawBox` 記錄，然後每筆記錄一個 `uint8` 遮罩，值為 0 或 255。請使用 `decode_segmentation` 讀取，它會傳回邊界框與遮罩，並拒絕格式錯誤的標頭或範圍。新產生的張量帶有 `BBOX_SEGMENTATION` 標籤。`decode_segmentation` 和 `decode_bbox` 也能透過遮罩標頭辨識帶有 `BBOX` 標籤的舊版張量。`SimaRender` 不接受此酬載。
+Segment Anything 使用版本化標頭，而不是開頭的計數。請以標頭而非遮罩尺寸識別酬載。其配置定義於 `pipeline/DetectionTypes.h` 中的 [`SegmentationMasksHeaderV1`](/reference/cppapi/structs/simaai-neat-segmentationmasksheaderv1)：先是標頭，接著是 `RawBox` 記錄，然後每筆記錄一個 `uint8` 遮罩，值為 0 或 255。請使用 `decode_segmentation` 讀取，它會傳回邊界框與遮罩，並拒絕格式錯誤的標頭或範圍。新產生的張量帶有 `BBOX_SEGMENTATION` 標籤。`decode_segmentation` 和 `decode_bbox` 也能透過遮罩標頭辨識帶有 `BBOX` 標籤的舊版張量。`SimaRender` 不接受此酬載。
 
 ## 當 `model.run` 傳回原始的標題時
 
@@ -596,6 +605,7 @@ Core 保留這些逐埠資訊供 Kernels 准入使用，而不會將第一個輸
 套用到所有埠。三個偵測層級在兩軸的步幅分別為 8、16 與 32。
 模型寬度與高度必須是 32 的倍數，但不必相等。原型維持 160×160×32，
 不會隨模型尺寸暗中調整大小。
+長方形畫布上的 160×160 遮罩網格在兩個軸上有不同間距。
 
 偏心填補或裁切座標請使用前處理中繼資料。仿射轉換將**模型映射到原始**座標；
 此組合設定不支援剪切、旋轉，以及含多個槽位的 ROI 清單。裁切在準備階段需要權威性的仿射中繼資料。
@@ -605,13 +615,13 @@ Core 保留這些逐埠資訊供 Kernels 准入使用，而不會將第一個輸
 
 ## 裁切座標映射 {#crop-coordinate-mapping}
 
-模型管理的 Crop 會將實際影像反向轉換提供給支援的偵測設定檔，包括傳統 DETR、DetrFocal 及一般 YOLO 偵測。選取與 NMS 保持在模型座標中，再將接受的框映射並裁切至原始影像範圍。缺少或衝突的轉換中繼資料會明確失敗。這不會啟用遮罩、姿態、RCNN 提案或 SSD multiclass 的新裁切組合。既有旋轉框設定檔仍要求兩軸縮放比例相同；整數縮放尺寸可能導致比例不同。
+模型管理的 Crop 將實際的影像反向轉換提供給支援的偵測設定檔，包括傳統 DETR、DetrFocal 與一般 YOLO 偵測。DETR 會使用該設定檔的 Stretch 數值備援以及此轉換；Crop 不會使 Letterbox 受到支援。選取與 NMS 在模型座標中進行，再將保留的邊界框映射並裁切至原始影像。缺少轉換中繼資料或資料互相衝突時會明確失敗。這不會啟用遮罩、姿態、RCNN 提案或多類別 SSD 的新裁切組合。現有的旋轉框設定檔仍要求兩軸縮放比例相同；取整數的縮放尺寸可能造成比例不同。
 
-裁切感興趣區域 (ROI) 並將其以黑邊或拉伸方式放入模型畫布的 Preproc，會為每個影格發佈將模型座標對應回完整來源影格的仿射轉換。偵測設定檔會以其預處理所發佈的仿射轉換解碼每個影格，因此無論是單一 ROI、置中或非置中的黑邊、拉伸或整個影格，方框都會以來源影格的像素為單位輸出。來源影格是未經裁切的影像，而不是 ROI。整個影格的偵測結果以來源影格的像素回報。只發佈影像尺寸而未發佈仿射轉換的輸入，維持整個影格的對應方式。
+裁切感興趣區域 (ROI) 並將其調整至模型畫布的 Preproc，會發佈從模型座標到完整、未裁切來源影格的仿射轉換。仿射轉換可映射**允許的**幾何，但不會使不受支援的調整模式有效。例如，支援的設定檔可以將拉伸的單一 ROI 映射回完整影格的像素。只有允許信箱式調整的設定檔才能使用這種模式。只提供影像尺寸、沒有仿射轉換的輸入，維持完整影格的映射。
 
 每次 BoxDecode 呼叫請傳入一個 ROI。對於 ROI 清單緩衝區，請使用容量 1。
 
-| 設定檔 | 單一 ROI、裁切或拉伸 |
+| 設定檔 | 符合設定檔調整限制的單一 ROI、裁切或拉伸 |
 | --- | --- |
 | YOLO26、YOLOv5、YOLOv6、YOLOv7、YOLOv8 至 YOLOv11、YOLOX、已解碼 YOLO、EfficientDet、CenterNet、DETR、DetrFocal、SSD (不含 91 類多類別 SSD 配方) | 以來源影格像素為單位的方框 |
 | YOLOX 分割與姿勢、旋轉方框 | 以來源影格像素為單位的方框 (旋轉方框需要兩軸縮放比例相同) |

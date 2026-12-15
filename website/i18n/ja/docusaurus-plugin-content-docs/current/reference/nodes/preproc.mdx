@@ -206,7 +206,7 @@ opt.preprocess.resize.mode = pyneat.ResizeMode.Letterbox
 opt.preprocess.resize.placement = pyneat.LetterboxPlacement.TopLeft
 ```
 
-出力テンソルの `semantic.preprocess` メタデータには、どちらの配置でも実際のパディングとモデル座標から元画像座標へのアフィン変換が記録されます。検出用の BoxDecode プロファイルは、中央以外に配置されたレターボックスでこのアフィン変換を使用します。[BoxDecode Decode Types](/reference/boxdecode_decode_types#letterbox-placement) を参照してください。
+出力テンソルの `semantic.preprocess` メタデータには、どちらの配置でも実際のパディングとモデル座標から元画像座標へのアフィン変換が記録されます。中央以外のレターボックス配置に対応する検出プロファイルでは、BoxDecode はこのアフィン変換でボックスを写します。[BoxDecode Decode Types](/reference/boxdecode_decode_types#letterbox-placement) を参照してください。
 
 ### 色、正規化、量子化、およびテッセレーション
 

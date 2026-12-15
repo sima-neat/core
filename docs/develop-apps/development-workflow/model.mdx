@@ -124,6 +124,14 @@ model = pyneat.Model(model_path, options)
 </CodeTab>
 </CodeTabs>
 
+:::tip
+For `InputKind::Image` (`pyneat.InputKind.Image`), use `graph.add(model)` between the
+graph's public input and output. The model supplies the route selected for its archive
+and options. A classifier's Preproc → MLA → DetessDequant chain is not a template for
+every image model. If you compose stages explicitly, check the resolved route first.
+See **Inspect the route plan** and **Use a model in a Graph** below.
+:::
+
 Keep the setup honest: do not set default or deprecated fields unless they change the contract you need. If tensor or image metadata already carries the source format, avoid repeating it unless the page explains why.
 
 ### Detection decode field guide

@@ -206,7 +206,7 @@ opt.preprocess.resize.mode = pyneat.ResizeMode.Letterbox
 opt.preprocess.resize.placement = pyneat.LetterboxPlacement.TopLeft
 ```
 
-Метадані `semantic.preprocess` вихідного тензора фіксують фактичні поля та афінне перетворення з координат моделі в координати оригіналу для будь-якого розміщення. Профілі BoxDecode для виявлення використовують це перетворення, якщо зображення розміщене не по центру; див. [BoxDecode Decode Types](/reference/boxdecode_decode_types#letterbox-placement).
+Метадані `semantic.preprocess` вихідного тензора фіксують фактичні поля та афінне перетворення з координат моделі в координати оригіналу для будь-якого розміщення. Для профілів виявлення, що підтримують нецентрований letterbox, BoxDecode відображає рамки за цим перетворенням; див. [BoxDecode Decode Types](/reference/boxdecode_decode_types#letterbox-placement).
 
 ### Колір, нормалізація, квантування та теселяція.
 
