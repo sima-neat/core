@@ -74,6 +74,7 @@ def test_camera_input_output_smoke(with_model: bool) -> None:
   camera.allow_cpu_fallback = True
 
   graph = pyneat.Graph("mipi_camera_output_smoke")
+  graph.add(pyneat.nodes.camera_input(camera))
   if with_model:
     if not MODEL:
       pytest.skip("set SIMA_NEAT_TUTORIAL_MODEL_MIPI to run the camera model tutorial")
@@ -90,10 +91,8 @@ def test_camera_input_output_smoke(with_model: bool) -> None:
     route.buffer_name = camera.buffer_name
     route.name_suffix = "_camera0"
     route.advanced_execution.preprocess_target = "DSP"
-    graph.add(pyneat.nodes.camera_input(camera, capture_buffer_count=32))
     graph.add(model.graph(route))
   else:
-    graph.add(pyneat.nodes.camera_input(camera))
     graph.add(pyneat.nodes.output("frames"))
 
   run = graph.build()
