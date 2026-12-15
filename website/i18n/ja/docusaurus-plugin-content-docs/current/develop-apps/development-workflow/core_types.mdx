@@ -42,6 +42,8 @@ Python では、モデルまたはグラフの入力を常にリストまたは�
 | Python リスト | `pyneat.Tensor.from_list(data, shape=..., dtype=...)` |
 | エンコードされたメディアバイト | `pyneat.Sample.from_encoded(data, caps_string, port_name=...)` |
 
+`dtype` を省略すると、`Tensor.from_list` は NumPy が `int64` として読み取る Python 整数のリストを `Int32` に変換します。`-2147483648` から `2147483647` までの範囲を外れる最初の値で `ValueError` が発生し、そのインデックスと値が表示されます。モデルが浮動小数点入力を受け付ける場合、`dtype="float64"` を指定すると、`-(2**53)` から `2**53` までのすべての整数を正確に表現できます。
+
 Neat が読み込みを完了する前に、ソースバッファーが破棄される可能性がある場合は、`copy=True` を使用します。アプリケーションがライフサイクルを所有している場合にのみ、`copy=False` を使用します。不明なバッファーは使用しないでください。
 
 `[1, H, W]` の配列で `layout` も `image_format` も指定しない場合、PyNeat はレイアウトを `TensorLayout.Unknown` のままにします。先頭の軸が 1 チャンネルを表す場合は、テンソルの作成時に `layout=pyneat.TensorLayout.CHW` を指定してください。 生の配列の場合、`Graph.build` と `run.push` でも同じ `layout` キーワードを指定できます。 `Model.build` と `Model.run` は `layout` キーワードを受け付けません。先に `Tensor.from_numpy(array, layout=pyneat.TensorLayout.CHW)` でレイアウトを指定したテンソルを作成してください。
