@@ -1,3 +1,4 @@
+import os
 import subprocess
 import sys
 import warnings
@@ -128,7 +129,9 @@ try:
 finally:
   rgb_run.close()
 """
-  subprocess.run([sys.executable, "-c", code], check=True)
+  env = os.environ.copy()
+  env.pop("GST_PLUGIN_SYSTEM_PATH_1_0", None)
+  subprocess.run([sys.executable, "-c", code], check=True, env=env)
 
 
 def test_graph_build_leaves_raw_tensor_geometry_untagged():
