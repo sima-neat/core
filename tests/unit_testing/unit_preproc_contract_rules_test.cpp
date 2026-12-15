@@ -1080,11 +1080,18 @@ RUN_TEST(
                 "default standalone Preproc output dtype must resolve to the BF16 kernel token");
         require(!node.options().has_slice_shape(),
                 "default standalone Preproc must not carry tile geometry");
+        const auto described = node.contract_definition().outputs.front();
+        require(described.media_type == out.media_type && described.format == out.format,
+                "contract_definition() must describe the same output as output_spec()");
         opt.output_dtype = "";
         Preproc unset(opt);
-        require(unset.output_spec(make_rgb_input_spec(1280, 720)).dtype == "BFloat16" &&
-                    unset.options().output_dtype == "EVXX_BFLOAT16",
+        const OutputSpec unset_out = unset.output_spec(make_rgb_input_spec(1280, 720));
+        require(unset_out.dtype == "BFloat16" && unset.options().output_dtype == "EVXX_BFLOAT16",
                 "an empty output dtype must resolve to the BF16 kernel token");
+        const auto unset_described = unset.contract_definition().outputs.front();
+        require(unset_described.media_type == unset_out.media_type &&
+                    unset_described.format == unset_out.format,
+                "an empty output dtype must be described the same way by both");
       }
 
       {
