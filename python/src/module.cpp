@@ -807,6 +807,29 @@ PyObject* tensor_to_dlpack_capsule(const Tensor& input) {
   return capsule;
 }
 
+std::string int64_list_text(const std::vector<int64_t>& values) {
+  std::string out = "[";
+  for (std::size_t i = 0; i < values.size(); ++i)
+    out += (i ? ", " : "") + std::to_string(values[i]);
+  return out + "]";
+}
+
+// A 2-D import with image_format=NV12 is the stacked frame: H rows of Y, then H/2 rows of
+// interleaved UV. Describe its planes, or refuse it rather than import it with the wrong shape.
+void describe_stacked_nv12_or_throw(Tensor& tensor) {
+  const std::string shape = int64_list_text(tensor.shape);
+  const std::string strides = int64_list_text(tensor.strides_bytes);
+  if (const char* reason = simaai::neat::pipeline_internal::describe_stacked_nv12(tensor)) {
+    simaai::neat::pipeline_internal::error_util::throw_session_error(
+        simaai::neat::error_codes::kInputShape,
+        std::string("Tensor import: image_format=NV12 cannot use this array; ") + reason +
+            "; got shape=" + shape + ", strides_bytes=" + strides,
+        {},
+        "Pass a uint8 array of H*3/2 rows by W columns (H rows of Y, then H/2 rows of "
+        "interleaved UV) with even H and W, and rows of contiguous bytes.");
+  }
+}
+
 Tensor tensor_from_dlpack_capsule_obj(PyObject* capsule_obj, bool copy,
                                       const std::optional<TensorLayout>& layout,
                                       const std::optional<ImageSpec::PixelFormat>& image_format,
@@ -916,6 +939,9 @@ Tensor tensor_from_dlpack_capsule_obj(PyObject* capsule_obj, bool copy,
     spec.format = *byte_format;
     out.semantic.byte_stream = spec;
     out.layout = TensorLayout::Unknown;
+  }
+  if (image_format == ImageSpec::PixelFormat::NV12 && ndim == 2) {
+    describe_stacked_nv12_or_throw(out);
   }
 
   bool chw_to_hwc_converted = false;
@@ -1145,6 +1171,10 @@ Tensor tensor_from_python_input(const nb::object& input, bool copy,
   if (nb::isinstance<Tensor>(input)) {
     Tensor tensor = nb::cast<Tensor>(input);
     if (image_format.has_value() && !tensor.semantic.image.has_value()) {
+      if (image_format == ImageSpec::PixelFormat::NV12 && tensor.is_dense() &&
+          tensor.shape.size() == 2 && !byte_format.has_value()) {
+        describe_stacked_nv12_or_throw(tensor);
+      }
       tensor.semantic.image = ImageSpec{*image_format, ""};
     }
     if (byte_format.has_value()) {

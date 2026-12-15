@@ -201,18 +201,19 @@ Tensor from_cv_mat_view(const cv::Mat& mat, ImageSpec::PixelFormat fmt, bool rea
   // The final ROI row need not include trailing padding from the parent stride.
   const std::size_t row_bytes = static_cast<std::size_t>(mat.cols) * mat.elemSize();
   const std::size_t bytes = required_span_bytes_checked(step0, row_bytes, rows);
-  if (nv12) {
-    const auto begin = reinterpret_cast<std::uintptr_t>(mat.data);
-    const auto end = reinterpret_cast<std::uintptr_t>(mat.dataend);
-    if (step0 < row_bytes || mat.step[1] != 1 || bytes == 0 || !std::in_range<int64_t>(step0) ||
-        !std::in_range<int64_t>(bytes) || end < begin || bytes > end - begin) {
-      pipeline_internal::error_util::throw_session_error(
-          error_codes::kInputShape,
-          "from_cv_mat: invalid NV12 byte span or stride; got rows=" + std::to_string(mat.rows) +
-              ", cols=" + std::to_string(mat.cols) + ", step=" + std::to_string(step0) +
-              ", pixel_step=" + std::to_string(mat.step[1]),
-          {}, kNv12LayoutHint);
-    }
+  const auto begin = reinterpret_cast<std::uintptr_t>(mat.data);
+  const auto end = reinterpret_cast<std::uintptr_t>(mat.dataend);
+  const auto invalid_nv12 = [&] {
+    pipeline_internal::error_util::throw_session_error(
+        error_codes::kInputShape,
+        "from_cv_mat: invalid NV12 byte span or stride; got rows=" + std::to_string(mat.rows) +
+            ", cols=" + std::to_string(mat.cols) + ", step=" + std::to_string(step0) +
+            ", pixel_step=" + std::to_string(mat.step[1]),
+        {}, kNv12LayoutHint);
+  };
+  if (nv12 && (bytes == 0 || !std::in_range<int64_t>(step0) || !std::in_range<int64_t>(bytes) ||
+               end < begin || bytes > end - begin)) {
+    invalid_nv12();
   } else if (bytes == 0) {
     throw std::runtime_error("from_cv_mat: invalid byte span");
   }
@@ -226,7 +227,7 @@ Tensor from_cv_mat_view(const cv::Mat& mat, ImageSpec::PixelFormat fmt, bool rea
   out.byte_offset = 0;
   out.read_only = read_only;
 
-  const int h = nv12 ? 2 * (mat.rows / 3) : mat.rows;
+  const int h = mat.rows;
   const int w = mat.cols;
   const int64_t row_step = static_cast<int64_t>(step0);
 
@@ -235,13 +236,11 @@ Tensor from_cv_mat_view(const cv::Mat& mat, ImageSpec::PixelFormat fmt, bool rea
   const int64_t pixel_bytes = static_cast<int64_t>(mat.elemSize()); // channels * elemSize1()
 
   if (nv12) {
+    // The real column step, so that the shared NV12 rule refuses a Mat that skips bytes.
     out.shape = {h, w};
-    out.strides_bytes = {row_step, 1};
-    out.layout = TensorLayout::HW;
-    out.planes.reserve(2);
-    out.planes.push_back({PlaneRole::Y, {h, w}, {row_step, 1}, 0});
-    // H is before the last stored row, so the checked span also bounds H*S.
-    out.planes.push_back({PlaneRole::UV, {h / 2, w}, {row_step, 1}, h * row_step});
+    out.strides_bytes = {row_step, static_cast<int64_t>(mat.step[1])};
+    if (pipeline_internal::describe_stacked_nv12(out) != nullptr)
+      invalid_nv12();
   } else if (fmt == ImageSpec::PixelFormat::GRAY8) {
     out.shape = {h, w};
     out.strides_bytes = {row_step, channel_bytes}; // channel_bytes == 1 for CV_8U

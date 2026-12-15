@@ -434,3 +434,108 @@ def test_rank_zero_scalar_validates_and_exports():
   ok, message = tensor.validate()
   assert ok, message
   assert tensor.to_numpy(copy=False).item() == backing.view(np.int32)[1]
+
+
+# A stacked NV12 frame: H rows of Y, then H/2 rows of interleaved UV, as OpenCV and cameras give it.
+_NV12_HEIGHT, _NV12_WIDTH = 6, 16
+
+
+def _stacked_nv12(base=0):
+  rows = _NV12_HEIGHT * 3 // 2
+  return ((np.arange(rows * _NV12_WIDTH) + base) % 251).astype(np.uint8).reshape(rows, _NV12_WIDTH)
+
+
+def _nv12_rows(tensor):
+  """The visible Y and UV rows of an NV12 tensor, read with its plane offsets and strides."""
+  data = np.frombuffer(tensor.copy_payload_bytes(), np.uint8)
+  rows = []
+  for plane in tensor.planes:
+    height, width = plane.shape
+    for row in range(height):
+      start = plane.byte_offset + row * plane.strides_bytes[0]
+      rows.append(data[start:start + width])
+  return np.stack(rows)
+
+
+@pytest.mark.parametrize("memory", [pn.TensorMemory.CPU, pn.TensorMemory.DSP, pn.TensorMemory.MLA])
+@pytest.mark.parametrize("copy", [False, True])
+def test_stacked_nv12_import_describes_y_and_uv_planes(memory, copy):
+  stacked = _stacked_nv12()
+  tensor = pn.Tensor.from_numpy(stacked, copy=copy, image_format=pn.PixelFormat.NV12,
+                                memory=memory)
+  assert tensor.validate()[0]
+  assert tensor.is_nv12()
+  assert list(tensor.shape) == [_NV12_HEIGHT, _NV12_WIDTH]
+  assert [p.role for p in tensor.planes] == [pn.PlaneRole.Y, pn.PlaneRole.UV]
+  assert [list(p.shape) for p in tensor.planes] == [[6, 16], [3, 16]]
+  assert tensor.planes[1].byte_offset == _NV12_HEIGHT * tensor.planes[1].strides_bytes[0]
+  np.testing.assert_array_equal(_nv12_rows(tensor), stacked)
+
+
+def test_borrowed_padded_nv12_view_keeps_its_owner_and_aliases_it():
+  parent = np.full((9, 24), 238, np.uint8)
+  view = parent[:, 8:]
+  view[:] = _stacked_nv12()
+  tensor = pn.Tensor.from_numpy(view, copy=False, image_format=pn.PixelFormat.NV12,
+                                memory=pn.TensorMemory.CPU)
+  assert [list(p.strides_bytes) for p in tensor.planes] == [[24, 1], [24, 1]]
+  assert tensor.planes[1].byte_offset == _NV12_HEIGHT * 24
+  view[6, 0] = 7
+  expected = view.copy()
+  del parent, view
+  gc.collect()
+  np.testing.assert_array_equal(_nv12_rows(tensor), expected)
+
+
+def test_nv12_cpu_copy_is_independent_of_its_source():
+  stacked = _stacked_nv12()
+  tensor = pn.Tensor.from_numpy(stacked, copy=True, image_format=pn.PixelFormat.NV12,
+                                memory=pn.TensorMemory.CPU)
+  expected = stacked.copy()
+  stacked[:] = 0
+  np.testing.assert_array_equal(_nv12_rows(tensor), expected)
+
+
+@pytest.mark.parametrize("array", [
+    np.zeros((9, 32), np.uint8)[:, ::2],  # skips every other byte
+    np.zeros((9, 16), np.float32),
+    np.zeros((8, 16), np.uint8),  # rows not divisible by 3
+    np.zeros((9, 15), np.uint8),  # odd width
+], ids=["column-stride", "float32", "rows", "odd-width"])
+def test_stacked_nv12_import_refuses_other_arrays(array):
+  with pytest.raises(pn.NeatError) as error:
+    pn.Tensor.from_numpy(array, copy=False, image_format=pn.PixelFormat.NV12,
+                         memory=pn.TensorMemory.CPU)
+  assert error.value.error_code == pn.ERROR_INPUT_SHAPE
+  assert "image_format=NV12" in str(error.value)
+
+
+def test_flat_and_i420_imports_are_unchanged():
+  stacked = _stacked_nv12()
+  flat = pn.Tensor.from_numpy(stacked.reshape(-1), image_format=pn.PixelFormat.NV12,
+                              memory=pn.TensorMemory.CPU)
+  assert list(flat.shape) == [stacked.size] and not flat.planes
+  i420 = pn.Tensor.from_numpy(stacked, image_format=pn.PixelFormat.I420,
+                              memory=pn.TensorMemory.CPU)
+  assert list(i420.shape) == list(stacked.shape) and not i420.planes
+
+
+def test_graph_builds_and_pushes_stacked_nv12_arrays_and_tensors():
+  graph = pn.Graph()
+  options = pn.InputOptions()
+  options.payload_type = pn.PayloadType.Image
+  options.format = pn.Format.NV12
+  graph.add(pn.nodes.input("in", options))
+  graph.add(pn.nodes.output())
+  # Arrays and existing dense tensors take the NV12 meaning from image_format.
+  run = graph.build([_stacked_nv12(base=3)], image_format=pn.PixelFormat.NV12)
+  try:
+    frames = [(_stacked_nv12(base=11), 11), (pn.Tensor.from_numpy(_stacked_nv12(base=29)), 29)]
+    for frame, base in frames:
+      expected = _stacked_nv12(base=base)
+      assert run.push([frame], image_format=pn.PixelFormat.NV12)
+      result, = run.pull_tensors(10000)
+      assert result.is_nv12()
+      np.testing.assert_array_equal(_nv12_rows(result), expected)
+  finally:
+    run.close()

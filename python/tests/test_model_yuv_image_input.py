@@ -1,6 +1,8 @@
 """An image-input YOLOv8 Model gives the same detections for an NV12 or I420 frame as for RGB.
 
-Needs SIMA_YOLO_TAR and tests/images/people.jpg.
+The NV12 route is built with a synthetic stacked NV12 seed and then receives the real frame, both
+imported with Tensor.from_numpy(stacked, image_format=NV12). Needs SIMA_YOLO_TAR and
+tests/images/people.jpg.
 """
 from pathlib import Path
 
@@ -45,41 +47,58 @@ def _plane(role, rows, cols, offset):
   return plane
 
 
-def _yuv_tensor(rgb, pixel_format):
-  """A contiguous NV12 or I420 frame of `rgb`, converted by OpenCV on the host."""
+def _stacked_nv12(rgb):
+  """The NV12 frame of `rgb` as OpenCV and cameras hand it over: H rows of Y, H/2 rows of UV."""
   height, width = rgb.shape[:2]
   luma = width * height
   i420 = cv2.cvtColor(rgb, cv2.COLOR_RGB2YUV_I420).reshape(-1)
   y, u, v = i420[:luma], i420[luma:luma + luma // 4], i420[luma + luma // 4:]
-  if pixel_format == pyneat.PixelFormat.NV12:
-    data = np.concatenate([y, np.stack([u, v], axis=1).reshape(-1)])
-    planes = [
-        _plane(pyneat.PlaneRole.Y, height, width, 0),
-        _plane(pyneat.PlaneRole.UV, height // 2, width, luma),
-    ]
-  else:
-    data = i420
-    planes = [
-        _plane(pyneat.PlaneRole.Y, height, width, 0),
-        _plane(pyneat.PlaneRole.U, height // 2, width // 2, luma),
-        _plane(pyneat.PlaneRole.V, height // 2, width // 2, luma + luma // 4),
-    ]
+  return np.concatenate([y, np.stack([u, v], axis=1).reshape(-1)]).reshape(-1, width)
+
+
+def _i420_tensor(rgb):
+  """A contiguous I420 frame of `rgb`, its three planes described by hand."""
+  height, width = rgb.shape[:2]
+  luma = width * height
+  data = cv2.cvtColor(rgb, cv2.COLOR_RGB2YUV_I420).reshape(-1)
   # The planes are described after import, so the import stays on the CPU and the planar
   # tensor is then copied to DSP memory, which the Model's image route requires.
   tensor = pyneat.Tensor.from_numpy(
-      data.reshape(-1, width), copy=True, image_format=pixel_format,
+      data.reshape(-1, width), copy=True, image_format=pyneat.PixelFormat.I420,
       memory=pyneat.TensorMemory.CPU)
   tensor.shape = [height, width]
   tensor.strides_bytes = []
   tensor.layout = pyneat.TensorLayout.HW
-  tensor.planes = planes
+  tensor.planes = [
+      _plane(pyneat.PlaneRole.Y, height, width, 0),
+      _plane(pyneat.PlaneRole.U, height // 2, width // 2, luma),
+      _plane(pyneat.PlaneRole.V, height // 2, width // 2, luma + luma // 4),
+  ]
   return tensor.dsp()
+
+
+def _decoded(outputs):
+  return pyneat.decode_bbox(outputs)[0].to_numpy(copy=True).reshape(-1, 6)
 
 
 def _rows(tensor):
   """Decoded rows (x1, y1, x2, y2, score, class_id) of one run on a new Model."""
-  outputs = _yolov8_image_model().run([tensor], timeout_ms=30000)
-  return pyneat.decode_bbox(outputs)[0].to_numpy(copy=True).reshape(-1, 6)
+  return _decoded(_yolov8_image_model().run([tensor], timeout_ms=30000))
+
+
+def _seeded_nv12_rows(rgb):
+  """Rows of the real NV12 frame pushed into a route built with a different, synthetic seed."""
+  stacked = _stacked_nv12(rgb)
+  seed = (np.arange(stacked.size) % 251).astype(np.uint8).reshape(stacked.shape)
+  runner = _yolov8_image_model().build(
+      [pyneat.Tensor.from_numpy(seed, image_format=pyneat.PixelFormat.NV12)])
+  try:
+    assert runner.push([pyneat.Tensor.from_numpy(stacked, image_format=pyneat.PixelFormat.NV12)])
+    sample = runner.pull(timeout_ms=30000)
+    assert sample is not None, "no output for the pushed NV12 frame"
+    return _decoded(sample.tensors)
+  finally:
+    runner.close()
 
 
 @pytest.mark.parametrize("pixel_format", [pyneat.PixelFormat.NV12, pyneat.PixelFormat.I420],
@@ -92,7 +111,10 @@ def test_model_yuv_frame_matches_rgb_detections(pixel_format):
   rgb = cv2.resize(image, (FRAME_WIDTH, FRAME_HEIGHT), interpolation=cv2.INTER_AREA)
 
   expected = _rows(_rgb_tensor(rgb))
-  got = _rows(_yuv_tensor(rgb, pixel_format))
+  if pixel_format == pyneat.PixelFormat.NV12:
+    got = _seeded_nv12_rows(rgb)
+  else:
+    got = _rows(_i420_tensor(rgb))
 
   assert len(expected) > 0
   assert len(got) == len(expected), f"RGB: {expected}\n{pixel_format}: {got}"
