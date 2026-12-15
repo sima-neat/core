@@ -18,8 +18,10 @@
 #include <gst/app/gstappsrc.h>
 #include <gst/gst.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
+#include <optional>
 #include <string>
 #include <thread>
 #include <utility>
@@ -72,25 +74,84 @@ constexpr const char* kPoolShortfallWarning =
     "num-buffers=8 is below the decoder's recommended 22 for this 1280x720 stream; a smaller "
     "zero-copy pool can stop output without an error. Unset num-buffers to use the recommendation.";
 
-// appsrc -> appsink, built like the other DevKit-run fixtures (no parse_launch). The appsink
-// stands in for the decoder as the warning's source.
+// The counters decoder_accepted_input() reads from neatdecoder, on a pad-less stand-in element.
+struct StandInDecoder {
+  GstElement parent;
+  guint64 counts[2]; // copy-count, passthrough-count
+  gint num_buffers;
+};
+struct StandInDecoderClass {
+  GstElementClass parent_class;
+};
+G_DEFINE_TYPE(StandInDecoder, stand_in_decoder, GST_TYPE_ELEMENT)
+
+enum { kCopyCount = 1, kPassthroughCount, kNumBuffers };
+
+static void stand_in_decoder_set_property(GObject* object, guint id, const GValue* value,
+                                          GParamSpec*) {
+  auto* self = reinterpret_cast<StandInDecoder*>(object);
+  if (id == kNumBuffers)
+    self->num_buffers = g_value_get_int(value);
+  else
+    self->counts[id - kCopyCount] = g_value_get_uint64(value);
+}
+
+static void stand_in_decoder_get_property(GObject* object, guint id, GValue* value, GParamSpec*) {
+  auto* self = reinterpret_cast<StandInDecoder*>(object);
+  if (id == kNumBuffers)
+    g_value_set_int(value, self->num_buffers);
+  else
+    g_value_set_uint64(value, self->counts[id - kCopyCount]);
+}
+
+static void stand_in_decoder_class_init(StandInDecoderClass* klass) {
+  GObjectClass* object = G_OBJECT_CLASS(klass);
+  object->set_property = stand_in_decoder_set_property;
+  object->get_property = stand_in_decoder_get_property;
+  g_object_class_install_property(
+      object, kCopyCount,
+      g_param_spec_uint64("copy-count", "", "", 0, G_MAXUINT64, 0, G_PARAM_READWRITE));
+  g_object_class_install_property(
+      object, kPassthroughCount,
+      g_param_spec_uint64("passthrough-count", "", "", 0, G_MAXUINT64, 0, G_PARAM_READWRITE));
+  g_object_class_install_property(
+      object, kNumBuffers, g_param_spec_int("num-buffers", "", "", -1, 64, -1, G_PARAM_READWRITE));
+}
+
+static void stand_in_decoder_init(StandInDecoder*) {}
+
+// A healthy appsrc -> appsink stream with the stand-in decoder beside it, built like the other
+// DevKit-run fixtures (no parse_launch). The stand-in posts the decoder's warning and reports the
+// compressed frames it accepted against a pool of eight.
 struct ShortfallFixture {
+  static constexpr gsize kFrameBytes = 64 * 48 * 3;
   GstElement* pipeline = nullptr;
   GstElement* appsrc = nullptr;
   GstElement* appsink = nullptr;
+  GstElement* decoder = nullptr;
+  std::atomic<int> pushed{0};
+  std::atomic<int> freed{0};
 
-  explicit ShortfallFixture(const char* where) {
+  ShortfallFixture(const char* where, guint64 copied, guint64 passed_through) {
     pipeline = gst_pipeline_new(where);
     appsrc = gst_element_factory_make("appsrc", "src");
-    appsink = gst_element_factory_make("appsink", "n9_decoder");
-    require(pipeline && appsrc && appsink,
-            std::string(where) + ": failed to create appsrc/appsink fixture");
-    g_object_set(appsrc, "is-live", TRUE, "format", GST_FORMAT_TIME, nullptr);
-    g_object_set(appsink, "sync", FALSE, nullptr);
-    gst_bin_add_many(GST_BIN(pipeline), appsrc, appsink, nullptr);
+    appsink = gst_element_factory_make("appsink", "sink");
+    decoder = GST_ELEMENT(g_object_new(stand_in_decoder_get_type(), "name", "n9_decoder",
+                                       "copy-count", copied, "passthrough-count", passed_through,
+                                       "num-buffers", 8, nullptr));
+    require(pipeline && appsrc && appsink && decoder,
+            std::string(where) + ": failed to create the fixture elements");
+    GstCaps* caps =
+        gst_caps_from_string("video/x-raw,format=RGB,width=64,height=48,framerate=30/1");
+    g_object_set(appsrc, "is-live", TRUE, "format", GST_FORMAT_TIME, "do-timestamp", TRUE, "caps",
+                 caps, nullptr);
+    gst_caps_unref(caps);
+    g_object_set(appsink, "sync", FALSE, "enable-last-sample", FALSE, nullptr);
+    gst_bin_add_many(GST_BIN(pipeline), appsrc, appsink, decoder, nullptr);
     require(gst_element_link(appsrc, appsink), std::string(where) + ": failed to link fixture");
     gst_object_ref(appsrc);
     gst_object_ref(appsink);
+    gst_object_ref(decoder);
     require(gst_element_set_state(pipeline, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
             std::string(where) + ": fixture did not start");
   }
@@ -100,10 +161,34 @@ struct ShortfallFixture {
     GError* warn =
         g_error_new_literal(GST_RESOURCE_ERROR, GST_RESOURCE_ERROR_SETTINGS, kPoolShortfallWarning);
     require(gst_element_post_message(
-                appsink, gst_message_new_warning(GST_OBJECT(appsink), warn,
+                decoder, gst_message_new_warning(GST_OBJECT(decoder), warn,
                                                  "policy=explicit count=8 recommended=22")),
             "posting the decoder warning failed");
     g_error_free(warn);
+  }
+
+  // One frame of the healthy stream. `freed` counts the frames that were released again.
+  void push_frame() {
+    GstBuffer* buffer = gst_buffer_new_allocate(nullptr, kFrameBytes, nullptr);
+    gst_buffer_memset(buffer, 0, 0, kFrameBytes);
+    gst_mini_object_weak_ref(
+        GST_MINI_OBJECT(buffer),
+        +[](gpointer counter, GstMiniObject*) {
+          static_cast<std::atomic<int>*>(counter)->fetch_add(1);
+        },
+        &freed);
+    pushed.fetch_add(1);
+    require(gst_app_src_push_buffer(GST_APP_SRC(appsrc), buffer) == GST_FLOW_OK,
+            "pushing a frame failed");
+  }
+
+  // Stops the stream, since appsink keeps the last frame it handed out until then. True once no
+  // pushed frame is still held, by a leaked sample for one.
+  bool frames_released() const {
+    gst_element_set_state(pipeline, GST_STATE_NULL);
+    for (int i = 0; i < 100 && freed.load() != pushed.load(); ++i)
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    return freed.load() == pushed.load();
   }
 
   ~ShortfallFixture() {
@@ -113,39 +198,115 @@ struct ShortfallFixture {
       gst_object_unref(appsrc);
     if (appsink)
       gst_object_unref(appsink);
+    if (decoder)
+      gst_object_unref(decoder);
     if (pipeline)
       gst_object_unref(pipeline);
   }
 };
 
 // #1562: neatdecoder keeps an explicit num-buffers below the stream's need and only WARNs. Core
-// raises that as the run's error only with evidence the decoder is blocked on its output pool:
-// compressed frames accepted and nothing delivered for the stall window. This fixture's stand-in
-// decoder reports no accepted input, like a live source still waiting for an IDR after the SPS,
-// so the warning must stay a warning and the pull must keep timing out quietly. The escalation
-// itself runs against the real decoder in the DevKit pytest.
-void require_decoder_pool_shortfall_waits_for_input_evidence() {
+// raises that as the run's error only with evidence the decoder is blocked on its output pool: a
+// pool's worth of compressed frames accepted and nothing output for the stall window. The stand-in
+// decoder reports the same counters as neatdecoder, so each guard is checked on its own here. The
+// escalation against the real decoder runs in the DevKit pytest.
+void require_decoder_pool_shortfall_escalation() {
   using namespace simaai::neat;
-  setenv("SIMA_DECODER_POOL_STALL_MS", "300", 1);
   auto diag = std::make_shared<DiagCtx>();
-  ShortfallFixture fixture("shortfall_no_input");
-  fixture.post_warning();
-  auto none = pipeline_internal::try_pull_sample_sliced(fixture.pipeline, fixture.appsink, 1500,
-                                                        diag, "shortfall_no_input");
-  require(!none.has_value(), "a shortfall warning with no accepted input must stay a warning");
-
-  // A delivered frame keeps it quiet as well, whether it came before or after the warning.
-  require(gst_app_src_push_buffer(GST_APP_SRC(fixture.appsrc),
-                                  gst_buffer_new_allocate(nullptr, 16, nullptr)) == GST_FLOW_OK,
-          "pushing the delivered frame failed");
-  auto delivered = pipeline_internal::try_pull_sample_sliced(fixture.pipeline, fixture.appsink,
-                                                             1000, diag, "shortfall_delivered");
-  require(delivered.has_value() && *delivered, "the pushed frame must reach the appsink");
-  gst_sample_unref(*delivered);
-  auto later = pipeline_internal::try_pull_sample_sliced(fixture.pipeline, fixture.appsink, 800,
-                                                         diag, "shortfall_after_delivery");
-  require(!later.has_value(), "with a frame delivered, a later pull must time out quietly");
-  unsetenv("SIMA_DECODER_POOL_STALL_MS");
+  const auto pull = [&](const ShortfallFixture& fixture, int timeout_ms, const char* where) {
+    return pipeline_internal::try_pull_sample_sliced(fixture.pipeline, fixture.appsink, timeout_ms,
+                                                     diag, where);
+  };
+  {
+    // No accepted input, like a live source still waiting for an IDR: the warning stays a warning.
+    ShortfallFixture fixture("shortfall_no_input", 0, 0);
+    fixture.post_warning();
+    require(!pull(fixture, 1500, "shortfall_no_input").has_value(),
+            "a shortfall warning with no accepted input must stay a warning");
+  }
+  {
+    // A pool's worth accepted and nothing output for the window: the pull fails, once.
+    ShortfallFixture fixture("shortfall_stalled", 5, 3);
+    fixture.post_warning();
+    require_neat_error([&] { (void)pull(fixture, 1500, "shortfall_stalled"); },
+                       error_codes::kOptionOutOfRange, "num_buffers");
+    require(!pull(fixture, 600, "shortfall_reported").has_value(),
+            "the stall must be reported once per pipeline");
+  }
+  // The same counts with a decoded frame, before or after the warning, stay quiet. Only the
+  // output guard separates these from the failure above.
+  for (const bool output_first : {true, false}) {
+    ShortfallFixture fixture("shortfall_output", 5, 3);
+    if (output_first)
+      pipeline_internal::note_decoder_output(fixture.decoder);
+    fixture.post_warning();
+    require(!pull(fixture, 100, "shortfall_warned").has_value(),
+            "the warning alone must not fail the pull");
+    pipeline_internal::note_decoder_output(fixture.decoder);
+    require(!pull(fixture, 1000, "shortfall_output").has_value(),
+            "a decoder that output a frame must not be failed");
+  }
+  {
+    // A healthy stream keeps every pull successful, so the stall of a second decoder has to be
+    // found on the delivery path. The failing pull releases the sample it took.
+    ShortfallFixture fixture("shortfall_delivering", 5, 3);
+    fixture.post_warning();
+    bool failed = false;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (!failed && std::chrono::steady_clock::now() < deadline) {
+      fixture.push_frame();
+      try {
+        auto sample = pull(fixture, 1000, "shortfall_delivering");
+        require(sample.has_value() && *sample, "the healthy stream must keep delivering");
+        gst_sample_unref(*sample);
+      } catch (const NeatError& error) {
+        require(error.report().error_code == error_codes::kOptionOutOfRange,
+                std::string("unexpected error behind a delivering stream: ") + error.what());
+        failed = true;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    require(failed, "a stall behind a delivering stream must fail a successful pull");
+    require(fixture.frames_released(), "the failing pull must release the sample it took");
+  }
+  {
+    // The same through the appsink callbacks, where the worker takes samples from its own queue
+    // and never polls the appsink.
+    require(inputstream_use_appsink_callbacks_enabled(),
+            "the callback case needs SIMA_INPUTSTREAM_USE_APPSINK_CALLBACKS");
+    ShortfallFixture fixture("shortfall_callbacks", 5, 3);
+    fixture.post_warning();
+    SampleSpec spec;
+    spec.kind = SampleMediaKind::Encoded;
+    spec.caps_string = "application/octet-stream";
+    spec.caps_key = capkey_from_spec(spec);
+    InputStreamOptions options;
+    options.timeout_ms = 500;
+    options.worker_poll_ms = 5;
+    options.appsink_drop = true;
+    options.appsink_max_buffers = 1;
+    options.copy_output = false;
+    std::atomic<int> delivered{0};
+    std::optional<PullError> error;
+    {
+      InputStream stream = InputStream::create(
+          GST_ELEMENT(gst_object_ref(fixture.pipeline)), nullptr,
+          GST_ELEMENT(gst_object_ref(fixture.appsink)), spec, InputOptions{}, options, {}, nullptr);
+      stream.start([&](Sample) { delivered.fetch_add(1); });
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+      while (stream.last_error().empty() && std::chrono::steady_clock::now() < deadline) {
+        fixture.push_frame();
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      }
+      error = stream.last_error_detail();
+      stream.close();
+    }
+    require(error.has_value() && error->code == error_codes::kOptionOutOfRange,
+            "a stall behind a delivering stream must fail the callback worker: " +
+                (error ? error->message : std::string("no error")));
+    require(delivered.load() > 0, "the healthy stream must deliver before the stall is raised");
+    require(fixture.frames_released(), "the failing worker must release the sample it took");
+  }
 }
 
 RUN_TEST(
@@ -153,10 +314,14 @@ RUN_TEST(
       using namespace simaai::neat;
       using namespace simaai::neat::pipeline_internal;
 
+      // Both are read once per process: a short stall window, and the appsink callbacks the
+      // delivery case below runs through.
+      setenv("SIMA_DECODER_POOL_STALL_MS", "300", 1);
+      setenv("SIMA_INPUTSTREAM_USE_APPSINK_CALLBACKS", "1", 1);
       gst_init_once();
 
       require_drain_keeps_bus_error();
-      require_decoder_pool_shortfall_waits_for_input_evidence();
+      require_decoder_pool_shortfall_escalation();
 
       {
         // #1562: the decoder's num-buffers shortfall, as the plugin words it.

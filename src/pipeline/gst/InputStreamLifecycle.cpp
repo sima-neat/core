@@ -343,6 +343,10 @@ void InputStream::start(std::function<void(Sample)> on_output,
               pipeline_internal::throw_if_decoder_pool_stalled(st->pipeline, st->diag,
                                                                "InputStream::start");
             }
+          } else if (!st->teardown_started.load() && st->pipeline) {
+            GstCallGuard guard(*st);
+            pipeline_internal::throw_if_decoder_pool_stalled_on_delivery(
+                st->pipeline, st->diag, "InputStream::start", sample);
           }
         } else {
           if (!st->teardown_started.load() && st->pipeline && st->appsink) {

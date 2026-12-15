@@ -678,8 +678,8 @@ bool claim_failure_report(GstElement* pipeline) {
 // soon as it is seen and raises it as the run's error, so the pull fails instead of timing out
 // with an empty last_error(), once the stall window has passed with the decoder blocked on its
 // output pool: a pool's worth of compressed frames accepted, nothing output. A decoder that has
-// output any frame is not this failure (the bus is only read between empty pulls, so a flowing
-// stream may surface the warning long after its first frame), and neither is a decoder that has
+// output any frame is not this failure (the bus is read at intervals, so a flowing stream may
+// surface the warning after its first frame), and neither is a decoder that has
 // accepted less input than that, such as a live source still waiting for an IDR. Both records live
 // on the decoder element, so one decoder's progress never hides another's stall.
 struct DecoderPoolShortfall {
@@ -976,6 +976,32 @@ void throw_if_decoder_pool_stalled(GstElement* pipeline, const std::shared_ptr<D
   throw_if_bus_error(pipeline, diag, where);
 }
 
+void throw_if_decoder_pool_stalled_on_delivery(GstElement* pipeline,
+                                               const std::shared_ptr<DiagCtx>& diag,
+                                               const char* where, GstSample* sample) {
+  if (!pipeline)
+    return;
+  // Bounded: delivery must not read the bus and walk the graph for every frame.
+  static const GQuark serviced = g_quark_from_static_string("simaai-neat-decoder-stall-serviced");
+  constexpr gsize kIntervalMs = 200;
+  const gsize now = static_cast<gsize>(g_get_monotonic_time() / 1000) | 1U;
+  const gsize last = GPOINTER_TO_SIZE(g_object_get_qdata(G_OBJECT(pipeline), serviced));
+  if (last != 0 && now - last < kIntervalMs)
+    return;
+  g_object_set_qdata(G_OBJECT(pipeline), serviced, GSIZE_TO_POINTER(now));
+  try {
+    // The decoder's warning is only seen when the bus is read. A bus ERROR is left for the
+    // empty poll, so a failing pipeline still delivers the frames it already produced, and so
+    // is EOS, which every caller also reads from its appsink.
+    drain_bus(pipeline, diag, where, nullptr);
+    throw_if_decoder_pool_stalled(pipeline, diag, where);
+  } catch (...) {
+    if (sample)
+      gst_sample_unref(sample);
+    throw;
+  }
+}
+
 std::optional<GstSample*> try_pull_sample_sliced(GstElement* pipeline, GstElement* appsink,
                                                  int timeout_ms,
                                                  const std::shared_ptr<DiagCtx>& diag,
@@ -1033,6 +1059,7 @@ std::optional<GstSample*> try_pull_sample_sliced(GstElement* pipeline, GstElemen
     if (s) {
       log_appsink_pull_state(appsink, s, where);
       log_appsink_last_sample(appsink, where);
+      throw_if_decoder_pool_stalled_on_delivery(pipeline, diag, where, s);
       return s;
     }
 
