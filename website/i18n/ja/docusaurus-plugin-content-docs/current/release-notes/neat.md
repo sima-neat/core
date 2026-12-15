@@ -31,8 +31,9 @@ SiMa.ai Neat Library のリリースノート。
 
 ### GenAI サーバー {#v070-genai-server}
 
-- 不正な JSON、型の誤ったフィールド、0 ～ 65535 の範囲外のトークン数上限などの無効なリクエストには、HTTP 500 ではなく、ストリームの開始前に HTTP 400 が返されるようになりました。
-- `GenAIServer::stop()` は応答の完了を待たずに、実行中のストリームをキャンセルするようになりました。OpenAI 互換のストリームは `request_cancelled` エラーイベントと `[DONE]` で終了し、Ollama 互換の `/api/*` ストリームは `"done": true` と `"done_reason": "interrupted"` を含む最後の行で終了します。ウォームアップ中に `stop()` を呼び出すと、`start()` は例外をスローし、`serve()` はリッスンせずに戻ります。
+- 不正な JSON、本文に含まれる生の NUL バイト、JSON オブジェクトではない本文、文字列ではない `model`、使用できない `messages` または `prompt` には、HTTP 500 ではなく、ストリームの開始前に HTTP 400 が返されるようになりました。トークン数上限は 0 ～ 65535 の整数で指定する必要があり、以前は受け付けられていた `-5` や `"64"` などの値にも HTTP 400 が返されるようになりました。
+- クライアントが切断されたストリームは次の書き込みが失敗した時点でキャンセルされるため、次のリクエストが放棄された応答を待つことはなくなりました。
+- `GenAIServer::stop()` は応答の完了を待たずに、実行中のストリームをキャンセルするようになりました。チャットとテキスト補完のストリームは `request_cancelled` エラーイベントと `[DONE]` で終了します。音声ストリームは `finish_reason: "interrupted"` を含む `audio.transcription.done` または `audio.translation.done` イベントと `[DONE]` で終了し、Ollama 互換の `/api/*` ストリームは `"done": true` と `"done_reason": "interrupted"` を含む最後の行で終了します。ウォームアップ中に `stop()` を呼び出すと、`start()` は例外をスローし、`serve()` はリッスンせずに戻ります。
 - プロンプトに応答用の空きがない場合、Ollama 互換のストリームは `"done": true` と `"code": "context_length_exceeded"` を含む最後の行で終了します。
 
 ### 非推奨 {#v070-deprecations}

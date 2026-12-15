@@ -244,7 +244,7 @@ curl http://<modalix-ip>:9998/stop \
   -d '{"model": "llm"}'
 ```
 
-省略 `model` 或傳送空白的要求主體，可取消所有進行中的串流。`POST /stop` 不會取消同步要求，也不會停止伺服器。仍保持連線的 OpenAI 相容聊天或文字補全串流遭取消時，會先收到 `request_cancelled` 錯誤事件，再收到 `[DONE]`。
+省略 `model` 或傳送空白的要求主體，可取消所有進行中的串流。`POST /stop` 不會取消同步要求，也不會停止伺服器。仍保持連線的 OpenAI 相容聊天或文字補全串流遭取消時，會先收到 `request_cancelled` 錯誤事件，再收到 `[DONE]`。遭取消的音訊串流會以含 `finish_reason: "interrupted"` 的 `audio.transcription.done` 或 `audio.translation.done` 事件和 `[DONE]` 結束；Ollama 相容的 `/api/*` 串流則以含 `"done": true` 與 `"done_reason": "interrupted"` 的最後一行結束。
 
 如果串流用戶端中斷連線而導致寫入失敗，伺服器只會取消該串流。伺服器可能要等到嘗試寫入時，才能偵測到連線已中斷。
 

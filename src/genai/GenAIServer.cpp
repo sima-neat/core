@@ -817,9 +817,8 @@ struct GenAIServer::Impl {
       int enable = 1;
       ::setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &enable, sizeof(enable));
     });
-    // httplib::Server::stop() misses a listener that has not started. httplib marks itself
-    // running before it asks for this queue, so a stop() before then is seen here and closes the
-    // listener before it accepts; the default thread pool is kept.
+    // httplib marks itself running before it asks for this queue, so a stop() it missed before
+    // then closes the listener here, before any accept; the default thread pool is kept.
     http.new_task_queue = [this, make_queue = std::move(http.new_task_queue)] {
       if (active_streams.closed())
         http.stop();
@@ -1830,7 +1829,8 @@ struct GenAIServer::Impl {
     begin_serving();
     try {
       warmup_models_once();
-      if (!http.listen(options.host, options.port)) {
+      // A stop() during warm-up ends this call without opening the port.
+      if (!active_streams.closed() && !http.listen(options.host, options.port)) {
         if (!active_streams.closed())
           throw_listen_failure();
         // stop() asked for this end; only clear the "decommissioned" state of a failed bind.

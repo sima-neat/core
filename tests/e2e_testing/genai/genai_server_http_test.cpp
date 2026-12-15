@@ -11,8 +11,10 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cctype>
@@ -36,6 +38,22 @@
 
 namespace fs = std::filesystem;
 using Json = nlohmann::json;
+
+namespace {
+std::atomic<int> g_watched_port{-1};
+std::atomic<bool> g_watched_port_opened{false};
+} // namespace
+
+// The server's listen() calls resolve to this definition first, so a test can see that a port
+// was opened even when no connection was ever accepted.
+extern "C" int listen(int fd, int backlog) noexcept {
+  sockaddr_in addr{};
+  socklen_t len = sizeof(addr);
+  if (::getsockname(fd, reinterpret_cast<sockaddr*>(&addr), &len) == 0 &&
+      addr.sin_family == AF_INET && ntohs(addr.sin_port) == g_watched_port.load())
+    g_watched_port_opened = true;
+  return static_cast<int>(::syscall(SYS_listen, fd, backlog));
+}
 
 namespace {
 
@@ -836,7 +854,20 @@ void stop_during_stream(int port, simaai::neat::genai::GenAIServer& server,
   const bool got_text = ready.wait_for(kFirstChunkDeadline) == std::future_status::ready;
   server.stop();
   require(got_text, "server stop test did not receive generated text");
-  require_cancelled_openai_stream(reader.get());
+  const auto capture = reader.get();
+  if (!route.starts_with("/api/")) {
+    require_cancelled_openai_stream(capture);
+    return;
+  }
+  // An Ollama-compatible stream ends with exactly one final line, which says interrupted.
+  const auto done = capture.body.find("\"done\":true");
+  const auto last = capture.body.rfind('\n', capture.body.size() - 2);
+  const auto final_line = Json::parse(capture.body.substr(last == std::string::npos ? 0 : last));
+  require(capture.first_text && done != std::string::npos &&
+              capture.body.find("\"done\":true", done + 1) == std::string::npos &&
+              final_line.value("done", false) &&
+              final_line.value("done_reason", "") == "interrupted",
+          route + ": stop() must end the stream with one interrupted final line: " + capture.body);
 }
 
 void request_multi_turn(int port) {
@@ -1185,6 +1216,8 @@ void check_stop_during_warmup(const std::shared_ptr<simaai::neat::genai::GenAIMo
   using namespace std::chrono_literals;
   const char* api = background ? "start()" : "serve()";
   const int port = choose_free_port();
+  g_watched_port_opened = false;
+  g_watched_port = port;
   simaai::neat::genai::GenAIServer server({"127.0.0.1", static_cast<std::uint16_t>(port)});
   server.add_model("llm", model);
   simaai::neat::genai::GenerationRequest request;
@@ -1235,6 +1268,7 @@ void check_stop_during_warmup(const std::shared_ptr<simaai::neat::genai::GenAIMo
     escaped = serves_models(port);
     server.stop();
   }
+  g_watched_port = -1;
 
   require(warming, std::string(api) + " did not reach the warm-up behind the direct stream");
   require(last && last->is_final && last->finish_reason == "interrupted",
@@ -1245,6 +1279,8 @@ void check_stop_during_warmup(const std::shared_ptr<simaai::neat::genai::GenAIMo
   } else {
     require(error.empty(), "serve() stopped during warm-up threw: " + error);
   }
+  require(!g_watched_port_opened,
+          std::string(api) + " opened the port after stop() during warm-up");
   require(!escaped, std::string(api) + " listened after stop() during warm-up");
   require(server.model_names().empty(), std::string(api) + " kept models after the stop");
   require(!serves_models(port), std::string(api) + " left the port served");
@@ -1350,7 +1386,7 @@ int main(int argc, char** argv) {
       server.add_model(text_model_dir, "llm", text_model_options);
       server.start();
       request_text_completion(port, default_text_model);
-      server.stop();
+      stop_during_stream(port, server, "/api/chat");
     });
     // One text model for the remaining servers, so the warm-up cases can hold it.
     const auto text_model =

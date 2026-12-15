@@ -314,7 +314,10 @@ curl http://<modalix-ip>:9998/stop \
 Omit `model` or send an empty body to cancel all active streams. `POST /stop`
 does not cancel synchronous requests or stop the server. A connected
 OpenAI-compatible chat or text completion stream that is cancelled receives
-a `request_cancelled` error event followed by `[DONE]`.
+a `request_cancelled` error event followed by `[DONE]`. A cancelled audio stream
+ends with an `audio.transcription.done` or `audio.translation.done` event with
+`finish_reason: "interrupted"` and `[DONE]`, and an Ollama-compatible `/api/*`
+stream with a final line with `"done": true` and `"done_reason": "interrupted"`.
 
 If a write fails because a streaming client has disconnected, the server
 cancels only that stream. The server may not detect the disconnect until
