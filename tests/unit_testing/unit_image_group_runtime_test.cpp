@@ -313,36 +313,37 @@ int run_even_caps() {
   auto i420 = ImageInputGroup(planar);
   check_still(i420, "I420 odd-height JPEG", {PixelFormat::I420}, 640, 427);
 
-  // Without a fixed format the decoder's native I420 must still land on the chroma grid.
+  // Without a fixed format videoconvert keeps the decoder's native I420, which must still land on
+  // the chroma grid.
   auto automatic = opt;
   automatic.output_caps.format = FormatTag::Auto;
   auto auto_graph = ImageInputGroup(automatic);
-  check_still(auto_graph, "Auto format odd-height JPEG", {}, 640, 427);
+  check_still(auto_graph, "Auto format odd-height JPEG", {PixelFormat::I420}, 640, 427);
   automatic.use_videoconvert = false;
   auto native = ImageInputGroup(automatic);
   check_still(native, "Auto format without conversion", {PixelFormat::I420}, 640, 427);
   auto disabled = opt;
   disabled.output_caps.enable = false;
   auto disabled_graph = ImageInputGroup(disabled);
-  check_still(disabled_graph, "disabled output caps", {}, 640, 427);
+  check_still(disabled_graph, "disabled output caps", {PixelFormat::I420}, 640, 427);
   disabled.use_videorate = true;
   auto fps_constrained = ImageInputGroup(disabled);
   check_still(fps_constrained, "resolved fps enables NV12 caps", {PixelFormat::NV12}, 640, 427);
   require_scaler(fps_constrained.describe_backend(), "resolved fps enables NV12 caps", true);
 
   // With conversion and an odd fixed size, the group must choose a format Core can deliver.
+  // videoconvert scores RGB and BGR equally from I420, so either may win; GRAY8 never does.
   automatic.use_videoconvert = true;
   automatic.output_caps.width = 639;
   automatic.output_caps.height = 427;
   auto odd_size = ImageInputGroup(automatic);
-  check_still(odd_size, "Auto format, odd fixed size",
-              {PixelFormat::RGB, PixelFormat::BGR, PixelFormat::GRAY8}, 639, 427);
+  check_still(odd_size, "Auto format, odd fixed size", {PixelFormat::RGB, PixelFormat::BGR}, 639,
+              427);
   automatic.output_caps.width = 640;
   auto odd_height = ImageInputGroup(automatic);
-  // A fixed size is never resized, so 4:2:0 cannot be offered for an odd height.
-  check_still(odd_height, "Auto format, odd fixed height",
-              {PixelFormat::NV16, PixelFormat::YUYV, PixelFormat::RGB, PixelFormat::BGR,
-               PixelFormat::GRAY8},
+  // A fixed size is never resized, so 4:2:0 cannot be offered for an odd height; NV16 and YUYV
+  // score equally from I420 and both beat RGB.
+  check_still(odd_height, "Auto format, odd fixed height", {PixelFormat::NV16, PixelFormat::YUYV},
               640, 427);
   automatic.output_caps.width = -1;
   automatic.output_caps.height = -1;
@@ -353,8 +354,8 @@ int run_even_caps() {
   auto odd_downstream = ImageInputGroup(caps_off);
   odd_downstream.add(
       simaai::neat::nodes::CapsRaw("", 639, 427, -1, simaai::neat::CapsMemory::SystemMemory));
-  check_still(odd_downstream, "caps off, odd size downstream",
-              {PixelFormat::RGB, PixelFormat::BGR, PixelFormat::GRAY8}, 639, 427);
+  check_still(odd_downstream, "caps off, odd size downstream", {PixelFormat::RGB, PixelFormat::BGR},
+              639, 427);
 
   // Downstream can still choose a 4:2:2 format at the decoded size (regression).
   automatic.use_videoconvert = true;
