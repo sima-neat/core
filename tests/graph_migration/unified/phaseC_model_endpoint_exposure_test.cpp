@@ -364,6 +364,47 @@ RUN_TEST("graph_migration_phaseC_model_endpoint_exposure_test", [] {
   std::ofstream(partial_path) << wrong_port.dump();
   require_neat_error([&] { (void)Graph::load(partial_path.string()); }, error_codes::kIoParse,
                      "missing_port", "original");
+
+  Graph second_camera;
+  second_camera.add(nodes::Input("second_camera"));
+  second_camera.add(nodes::Output("image_l"));
+  Graph mirror;
+  mirror.add(nodes::Output("mirror"));
+  Graph fan;
+  GraphLinkOptions link;
+  link.policy = GraphLinkPolicy::RealtimeLatestByStream;
+  link.queue_depth = 4;
+  link.stream_id = "main";
+  fan.connect(camera, model_fragment_for_names, link);
+  link.stream_id = "second";
+  fan.connect(second_camera, model_fragment_for_names, link);
+  fan.connect(model_fragment_for_names, classes);
+  fan.connect(model_fragment_for_names, mirror);
+  const auto fan_path = tmp_path("phaseC_model_fan_in_out_roundtrip.neat.json");
+  fan.save(fan_path.string());
+  const auto read_saved_fan = [&] {
+    std::ifstream in(fan_path);
+    return nlohmann::json::parse(in);
+  };
+  auto fan_definition = read_saved_fan();
+  Graph::load(fan_path.string()).save(fan_path.string());
+  require(read_saved_fan()["edges"] == fan_definition["edges"],
+          "model round trip changed realtime fan-in or default output fan-out");
+  int ingress_links = 0;
+  for (auto& edge : fan_definition["edges"]) {
+    if (edge.value("to_endpoint", "") == "image_l") {
+      require(edge.at("link_policy") == "realtime_latest_by_stream",
+              "both fan-in links should be realtime");
+      edge.erase("link_policy");
+      edge.erase("link_queue_depth");
+      edge.erase("link_stream_id");
+      ++ingress_links;
+    }
+  }
+  require(ingress_links == 2, "fixture must connect two producers to one model input");
+  std::ofstream(fan_path) << fan_definition.dump();
+  require_neat_error([&] { (void)Graph::load(fan_path.string()); }, error_codes::kIoParse,
+                     "duplicate default ingress", "image_l");
   require(discovery_errors.str().empty(), discovery_errors.str());
 
   Model::RouteOptions route_opt;
@@ -496,6 +537,27 @@ RUN_TEST("graph_migration_phaseC_model_endpoint_exposure_test", [] {
   require_file_contains(
       infer_resaved_path, "\"stage_role\":\"inference\"",
       "loaded Model::fragment(Inference) should preserve stage role when resaved");
+
+  Graph linked_stages;
+  linked_stages.add(preprocess_fragment);
+  linked_stages.add(infer_fragment);
+  const auto split_path = tmp_path("phaseC_split_stage_mismatch.neat.json");
+  linked_stages.save(split_path.string());
+  std::ifstream saved_split(split_path);
+  const auto split = nlohmann::json::parse(saved_split);
+  saved_split.close();
+  require(split.at("model_fragments").at(1).at("continues_model_stage") == true,
+          "linked stage fixture must record a shared invocation");
+  auto mismatched_split = split;
+  mismatched_split["model_fragments"][1]["model_options"]["name_suffix"] = "_different";
+  std::ofstream(split_path) << mismatched_split.dump();
+  require_neat_error([&] { (void)Graph::load(split_path.string()); }, error_codes::kIoParse,
+                     "continues_model_stage conflicts with model_options", "index=1");
+  mismatched_split = split;
+  mismatched_split["model_fragments"][1]["source_path"] = "different-model.tar.gz";
+  std::ofstream(split_path) << mismatched_split.dump();
+  require_neat_error([&] { (void)Graph::load(split_path.string()); }, error_codes::kIoParse,
+                     "continues_model_stage conflicts with source_path", "index=1");
 
   Graph wrong;
   wrong.add(nodes::Input("wrong"));

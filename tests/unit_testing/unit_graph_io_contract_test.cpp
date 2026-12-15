@@ -393,6 +393,15 @@ RUN_TEST(
       }
 
       const Graph loaded_superpoint_model_graph = Graph::load(superpoint_options_path);
+      {
+        auto opaque = nlohmann::json::parse(superpoint_options_json);
+        opaque["version"] = 2;
+        opaque.erase("edges");
+        const auto path = tmp_json_path("graph_io_opaque_no_edges.json");
+        write_text(path, opaque.dump());
+        require_contains(Graph::load(path).describe_backend(false), "superpoint_provenance",
+                         "opaque ranges without edges must retain legacy loading");
+      }
       const std::string superpoint_options_roundtrip_path =
           tmp_json_path("graph_io_superpoint_options_roundtrip.json");
       loaded_superpoint_model_graph.save(superpoint_options_roundtrip_path);
@@ -529,23 +538,22 @@ RUN_TEST(
         const auto wrapped = nlohmann::json::parse(read_text(path));
         require(!wrapped.contains("model_execution"),
                 "a default wrapper must not inherit the child execution settings");
-        write_text(path, saved.dump());
         for (const int buffers : {0, 5}) {
-          if (buffers == 0) {
-            route.advanced_execution.inference_output_buffers = 0;
-            model.graph(route).save(path);
-          }
+          route.advanced_execution.inference_output_buffers = buffers;
+          model.graph(route).save(path);
           Graph::load(path).save(path);
           const auto restored = nlohmann::json::parse(read_text(path));
           const auto& fragment = restored["model_fragments"][0];
-          require(fragment["model_options"]["advanced_execution"]["inference_output_buffers"] ==
-                          3 &&
-                      fragment["route_options"]["advanced_execution"]["inference_output_buffers"] ==
-                          buffers &&
-                      fragment["route_options"]["advanced_execution"]["inference_async"] == false &&
-                      fragment["route_options"]["advanced_execution"]["preprocess_target"] == "" &&
-                      fragment["route_options"]["advanced_execution"]["internal_queue_depth"] == 0,
-                  "model and route overrides were merged or lost");
+          require(
+              fragment["model_options"]["advanced_execution"]["inference_output_buffers"] == 3 &&
+                  fragment["route_options"]["advanced_execution"]["inference_output_buffers"] ==
+                      buffers &&
+                  fragment["route_options"]["advanced_execution"]["inference_async"] == false &&
+                  fragment["route_options"]["advanced_execution"]["preprocess_target"] == "" &&
+                  fragment["route_options"]["advanced_execution"]["internal_queue_depth"] == 0 &&
+                  restored["model_execution"]["inference_output_buffers"] == buffers,
+              "model, route or owner overrides were merged or lost for output buffer count " +
+                  std::to_string(buffers));
         }
 
         using Json = nlohmann::json;
@@ -555,6 +563,14 @@ RUN_TEST(
                              "original");
         };
         auto mutated = saved;
+        mutated.erase("edges");
+        reject(mutated, "'edges'");
+        mutated["model_fragments"][0].erase("continues_model_stage");
+        reject(mutated, "'edges'");
+        mutated = saved;
+        mutated["model_fragments"][0]["continues_model_stage"] = true;
+        reject(mutated, "continues_model_stage");
+        mutated = saved;
         mutated["model_fragments"][0]["source_path"] = fixture.tar_path + ".missing";
         reject(mutated, "source_path");
         mutated["model_fragments"][0].erase("source_path");
@@ -590,7 +606,25 @@ RUN_TEST(
         mutated["edges"].push_back(mutated["edges"][0]);
         reject(mutated, "edge");
         mutated = saved;
+        mutated["edges"][0]["link_queue_depth"] = "invalid";
+        reject(mutated, "link_queue_depth");
+        mutated["edges"][0]["link_queue_depth"] = -1;
+        reject(mutated, "link_queue_depth");
+        mutated["edges"][0]["link_queue_depth"] = 16;
+        reject(mutated, "link_queue_depth");
+        mutated = saved;
+        const auto outside = mutated["nodes"].size();
+        mutated["nodes"].push_back(saved["nodes"][0]);
+        mutated["edges"].push_back({{"from", outside}, {"to", 1}, {"kind", "implicit"}});
+        reject(mutated, "enters a non-boundary model node");
+        mutated = saved;
         mutated["nodes"][0]["input_options"]["buffer_name"] = "not_frames";
+        reject(mutated, "input_options");
+        mutated = saved;
+        mutated["nodes"][0]["output_options"] = saved["nodes"].back()["output_options"];
+        reject(mutated, "output_options");
+        mutated = saved;
+        mutated["nodes"].back()["input_options"] = saved["nodes"][0]["input_options"];
         reject(mutated, "input_options");
         mutated = saved;
         mutated["nodes"].back()["output_options"]["drop"] = false;
@@ -686,6 +720,15 @@ RUN_TEST(
           rejected = std::string(error.what()).find("interpolation") != std::string::npos;
         }
         require(rejected, "invalid serialized typed sampler silently changed its meaning");
+      }
+      {
+        auto malformed = typed_options;
+        auto& resize = malformed["model_fragments"][0]["model_options"]["preprocess"]["resize"];
+        resize = {{"interpolation", 0}, {"scaling_type", "BICUBIC"}};
+        const auto path = tmp_json_path("graph_io_conflicting_resize.json");
+        write_text(path, malformed.dump());
+        require_neat_error([&] { (void)Graph::load(path); }, error_codes::kIoParse, "Graph::load",
+                           "interpolation conflicts with legacy scaling_type");
       }
       // Letterbox placement survives save/load; the default Center stays implicit.
       for (int placement : {0, 1}) {

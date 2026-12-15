@@ -1032,7 +1032,12 @@ ResizeSpec parse_resize_json(const JsonValue::JsonObject& obj) {
       value && value->type != JsonValue::Type::Null) {
     spec.interpolation = enum_field(obj, "interpolation", ResizeInterpolation::Nearest,
                                     ResizeInterpolation::BilinearAntialiased);
-    (void)internal::resolve_resize_scaling_type(spec);
+    try {
+      (void)internal::resolve_resize_scaling_type(spec);
+    } catch (const NeatError& e) {
+      // The file boundary supplies the save/load error code, not the planner.
+      throw std::invalid_argument(e.report().repro_note);
+    }
   }
   if (const auto* value = object_field(obj, "shorter_side");
       value && value->type != JsonValue::Type::Null) {
@@ -1662,32 +1667,49 @@ runtime::ModelRouteOptionsProvenance route_provenance(const Model::RouteOptions&
   };
 }
 
+std::pair<std::size_t, std::size_t> saved_model_range(const JsonValue::JsonObject& obj,
+                                                      std::size_t node_count) {
+  std::size_t start, end;
+  try {
+    start = scalar_field(obj, "start", node_count);
+    end = scalar_field(obj, "end", node_count);
+  } catch (const std::invalid_argument& e) {
+    throw std::invalid_argument(std::string("model_fragments entry has invalid range: ") +
+                                e.what());
+  }
+  if (!object_field(obj, "end") || start >= end || end > node_count)
+    throw std::invalid_argument("model_fragments entry has invalid range (start/end)");
+  return {start, end};
+}
+
+bool claims_typed_model(const JsonValue::JsonObject& obj, const JsonValue::JsonArray& nodes,
+                        std::size_t start, std::size_t end) {
+  if (object_field(obj, "continues_model_stage"))
+    return true;
+  for (std::size_t i = start; i < end; ++i) {
+    const auto& node = checked_object(nodes[i], "model node");
+    if (model_stage_kind(scalar_field(node, "kind", std::string("Gst"))))
+      return true;
+  }
+  return false;
+}
+
 SavedModelFragment parse_saved_model_fragment(const JsonValue& item,
                                               const JsonValue::JsonArray& nodes) {
   const auto& obj = checked_object(item, "model_fragments entry");
   SavedModelFragment fragment;
   auto& plan = fragment.plan;
   auto& provenance = plan.provenance;
-  try {
-    plan.graph_start = scalar_field(obj, "start", nodes.size());
-    plan.graph_end = scalar_field(obj, "end", nodes.size() + 1);
-  } catch (const std::invalid_argument& e) {
-    throw std::invalid_argument(std::string("model_fragments entry has invalid range: ") +
-                                e.what());
-  }
-  if (plan.graph_start >= plan.graph_end || plan.graph_end > nodes.size())
-    throw std::invalid_argument("model_fragments entry has invalid range (start/end)");
+  const auto [start, end] = saved_model_range(obj, nodes.size());
+  plan.graph_start = start;
+  plan.graph_end = end;
   provenance.model_source_path = scalar_field(obj, "source_path", std::string{});
   if (provenance.model_source_path.empty())
     throw std::invalid_argument("model_fragments entry is missing source_path");
   provenance.model_id = scalar_field(obj, "model_id", std::string{});
   provenance.model_stage_role = scalar_field(obj, "stage_role", std::string("route"));
   fragment.continues_stage = optional_field<bool>(obj, "continues_model_stage");
-  fragment.typed = fragment.continues_stage.has_value();
-  for (std::size_t index = plan.graph_start; index < plan.graph_end; ++index) {
-    const auto& node = checked_object(nodes[index], "model node");
-    fragment.typed |= model_stage_kind(scalar_field(node, "kind", std::string("Gst")));
-  }
+  fragment.typed = claims_typed_model(obj, nodes, start, end);
   fragment.stage = saved_model_stage(provenance.model_stage_role);
   if (!fragment.is_route() && !fragment.stage &&
       (fragment.typed || provenance.model_stage_role != "infer"))
@@ -1779,6 +1801,8 @@ std::shared_ptr<Node> checked_model_node(const JsonValue::JsonObject& saved,
   }
 
   if (const auto* input = dynamic_cast<const Input*>(generated.get())) {
+    if (object_field(saved, "output_options"))
+      throw std::invalid_argument("output_options cannot be used on Input");
     if (const auto* options = object_field(saved, "input_options")) {
       auto checked = checked_object(*options, "input_options");
       if (const auto* legacy = object_field(checked, "input_type");
@@ -1814,6 +1838,8 @@ std::shared_ptr<Node> checked_model_node(const JsonValue::JsonObject& saved,
     if (!endpoint.empty() && endpoint != input->endpoint_name())
       return nodes::Input(endpoint, input->options());
   } else if (const auto* output = dynamic_cast<const Output*>(generated.get())) {
+    if (object_field(saved, "input_options"))
+      throw std::invalid_argument("input_options cannot be used on Output");
     if (const auto* options = object_field(saved, "output_options")) {
       std::ostringstream canonical;
       canonical.imbue(std::locale::classic());
@@ -2372,7 +2398,12 @@ Graph Graph::load(const std::string& path) {
     throw_io_error(error_codes::kIoParse, "Graph::load", path, "missing required 'nodes' array");
   }
 
-  auto it_edges = root.obj->find("edges");
+  const auto model_error = [&](std::size_t fragment, const std::string& reason) {
+    throw_io_error(error_codes::kIoParse, "Graph::load", path,
+                   "model_fragments entry (index=" + std::to_string(fragment) + "): " + reason,
+                   kModelLoadHint);
+  };
+  const auto it_edges = root.obj->find("edges");
   if (it_edges != root.obj->end()) {
     if (it_edges->second.type != JsonValue::Type::Array || !it_edges->second.arr) {
       throw_io_error(error_codes::kIoParse, "Graph::load", path,
@@ -2387,11 +2418,6 @@ Graph Graph::load(const std::string& path) {
         throw_io_error(error_codes::kIoParse, "Graph::load", path,
                        "node entry must be object (node_index=" + std::to_string(i) + ")");
 
-    const auto model_error = [&](std::size_t fragment, const std::string& reason) {
-      throw_io_error(error_codes::kIoParse, "Graph::load", path,
-                     "model_fragments entry (index=" + std::to_string(fragment) + "): " + reason,
-                     kModelLoadHint);
-    };
     std::vector<SavedModelFragment> fragments;
     std::vector<std::size_t> owner(nodes.size(), CompositionGraph::kInvalid);
     try {
@@ -2478,9 +2504,13 @@ Graph Graph::load(const std::string& path) {
         const auto link_policy = str("link_policy", "default");
         if (link_policy == "realtime_latest_by_stream") {
           edge.link_options.policy = GraphLinkPolicy::RealtimeLatestByStream;
-          edge.link_options.queue_depth = integer("link_queue_depth", 16);
+          edge.link_options.queue_depth =
+              strict ? size_field(obj, "link_queue_depth", edge.link_options.queue_depth)
+                     : integer("link_queue_depth", edge.link_options.queue_depth);
         } else if (!link_policy.empty() && link_policy != "default") {
           throw std::invalid_argument("unsupported edge link_policy '" + link_policy + "'");
+        } else if (strict && object_field(obj, "link_queue_depth")) {
+          throw std::invalid_argument("link_queue_depth requires realtime_latest_by_stream");
         }
         edge.link_options.max_inflight_per_stream = integer("link_max_inflight_per_stream", -1);
         edge.link_options.max_inflight_total = integer("link_max_inflight_total", -1);
@@ -2502,7 +2532,7 @@ Graph Graph::load(const std::string& path) {
           if ((implicit && (link_policy == "realtime_latest_by_stream" || !edge.stream_id.empty() ||
                             edge.link_options.max_inflight_per_stream != -1 ||
                             edge.link_options.max_inflight_total != -1)) ||
-              edge.link_options.queue_depth < 0 || edge.link_options.max_inflight_per_stream < -1 ||
+              edge.link_options.max_inflight_per_stream < -1 ||
               edge.link_options.max_inflight_total < -1)
             throw std::invalid_argument("edge has incompatible link settings");
         }
@@ -2551,8 +2581,21 @@ Graph Graph::load(const std::string& path) {
             predecessor &&
             predecessor->provenance.model_source_path == provenance.model_source_path &&
             predecessor->provenance.model_options_json == provenance.model_options_json;
-        if (fragment.continues_stage.value_or(false) && !compatible)
-          model_error(index, "continues_model_stage has no compatible preceding stage edge");
+        if (fragment.continues_stage.value_or(false) && !compatible) {
+          if (predecessor) {
+            const char* field =
+                predecessor->provenance.model_source_path != provenance.model_source_path
+                    ? "source_path"
+                    : "model_options";
+            model_error(index, std::string("continues_model_stage conflicts with ") + field +
+                                   " of the preceding model fragment (node_index=" +
+                                   std::to_string(predecessor->graph_start) + ")");
+          } else {
+            model_error(index, "continues_model_stage requires a one-to-one edge from an advancing "
+                               "model stage into node_index=" +
+                                   std::to_string(plan.graph_start));
+          }
+        }
         if (compatible && fragment.continues_stage.value_or(true)) {
           const auto earlier = owner[predecessor->graph_start];
           self(self, earlier);
@@ -2639,6 +2682,8 @@ Graph Graph::load(const std::string& path) {
       for (std::size_t i = 0; i < fragments.size(); ++i)
         regenerate(regenerate, i);
 
+      std::unordered_map<std::size_t, std::unordered_map<std::string_view, std::size_t>>
+          default_ingress;
       for (std::size_t i = 0; i < parsed_edges.size(); ++i) {
         const auto& edge = parsed_edges[i];
         const auto from = typed_owner(edge.from);
@@ -2672,6 +2717,17 @@ Graph Graph::load(const std::string& path) {
         };
         check_endpoint(from, true);
         check_endpoint(to, false);
+        // Public composition promotes supported fan-in to realtime before saving.
+        if (to != CompositionGraph::kInvalid && edge.endpoint &&
+            edge.link_options.policy == GraphLinkPolicy::Default &&
+            !dynamic_cast<const Output*>(typed_vertices[edge.to].get())) {
+          const auto& name = edge.endpoint->to_endpoint;
+          const auto [first, inserted] = default_ingress[edge.to].try_emplace(name, i);
+          if (!inserted)
+            model_error(to, "duplicate default ingress to '" + name +
+                                "' (edge_index=" + std::to_string(i) +
+                                ", first edge_index=" + std::to_string(first->second) + ")");
+        }
       }
     }
 
@@ -2718,6 +2774,25 @@ Graph Graph::load(const std::string& path) {
     graph.composition_->recompute_unique_tail();
     graph.mark_composition_changed();
     return graph;
+  }
+
+  const auto* version = object_field(*root.obj, "version");
+  if (version && version->type == JsonValue::Type::Number && version->num == 2) {
+    std::size_t index = 0;
+    try {
+      if (const auto* fragments = optional_array(*root.obj, "model_fragments")) {
+        const auto& nodes = *it_nodes->second.arr;
+        for (const auto& fragment : *fragments) {
+          const auto& obj = checked_object(fragment, "model_fragments entry");
+          const auto [start, end] = saved_model_range(obj, nodes.size());
+          if (claims_typed_model(obj, nodes, start, end))
+            throw std::invalid_argument("typed model definition requires an 'edges' array");
+          ++index;
+        }
+      }
+    } catch (const std::invalid_argument& e) {
+      model_error(index, e.what());
+    }
   }
 
   Graph sess;

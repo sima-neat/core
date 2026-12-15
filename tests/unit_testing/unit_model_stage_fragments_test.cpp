@@ -145,7 +145,7 @@ sima_test::ModelArchiveFixture make_stage_fixture(const std::string& tag) {
 }
 
 void check_saved_model_contracts(simaai::neat::Graph& graph, const std::filesystem::path& path,
-                                 std::size_t invocations) {
+                                 std::size_t invocations, const std::string& route) {
   using namespace simaai::neat;
   graph.save(path.string());
   auto restored = Graph::load(path.string());
@@ -174,27 +174,43 @@ void check_saved_model_contracts(simaai::neat::Graph& graph, const std::filesyst
     auto manifest = render_manifest_from_compiled_contracts(contracts, {}, &diagnostics);
     require(contracts.fully_renderable && manifest && diagnostics.errors.empty(),
             "typed model contract must be fully renderable after save/load");
-    finalize_storage(*manifest);
     return std::move(*manifest);
   };
-  const auto want = compile(expected);
-  const auto got = compile(actual);
+  auto want = compile(expected);
+  auto got = compile(actual);
+  const auto scope_count = [](const auto& manifest) {
+    return manifest.model_storage_scopes ? manifest.model_storage_scopes->scopes.size() : 0U;
+  };
   require(want.model_storage_scopes && got.model_storage_scopes &&
-              want.model_storage_scopes->scopes.size() == invocations &&
-              got.model_storage_scopes->scopes.size() == invocations,
-          "restored route changed model invocation scopes");
+              scope_count(want) == invocations && scope_count(got) == invocations,
+          route + ": model invocation scope count: expected " + std::to_string(invocations) +
+              ", original " + std::to_string(scope_count(want)) + ", restored " +
+              std::to_string(scope_count(got)));
   for (std::size_t s = 0; s < invocations; ++s) {
     const auto& left = want.model_storage_scopes->scopes[s];
     const auto& right = got.model_storage_scopes->scopes[s];
-    require(left.stages.size() == right.stages.size() &&
-                left.imported_inputs == right.imported_inputs &&
-                left.published_outputs == right.published_outputs,
-            "restored model storage boundary changed");
-    for (std::size_t i = 0; i < left.stages.size(); ++i)
-      require(left.stages[i].compile_stage_index == right.stages[i].compile_stage_index &&
-                  left.stages[i].commands == right.stages[i].commands,
-              "restored stage no longer binds the same commands");
+    const auto scope = route + ": storage scope " + std::to_string(s);
+    require(left.stages.size() == right.stages.size(),
+            scope + " stage count: original " + std::to_string(left.stages.size()) + ", restored " +
+                std::to_string(right.stages.size()));
+    require(left.imported_inputs == right.imported_inputs, scope + " changed imported inputs");
+    require(left.published_outputs == right.published_outputs,
+            scope + " changed published outputs");
+    for (std::size_t i = 0; i < left.stages.size(); ++i) {
+      const auto& from = left.stages[i];
+      const auto& to = right.stages[i];
+      require(from.compile_stage_index == to.compile_stage_index,
+              scope + " stage " + std::to_string(i) + " compile index: original " +
+                  std::to_string(from.compile_stage_index) + ", restored " +
+                  std::to_string(to.compile_stage_index));
+      require(from.commands == to.commands, scope + " compile stage " +
+                                                std::to_string(from.compile_stage_index) +
+                                                " changed bound commands");
+    }
   }
+  // Finalization consumes the scope table and publishes the stage layouts.
+  finalize_storage(want);
+  finalize_storage(got);
   require(want.stages.size() == got.stages.size(), "restored stage count changed");
   for (std::size_t i = 0; i < want.stages.size(); ++i) {
     const auto& left = want.stages[i];
@@ -553,9 +569,9 @@ RUN_TEST(
       direct_model_graph.add(model);
 
       const auto save_path = std::filesystem::path(fixture.root_dir) / "route.neat.json";
-      check_saved_model_contracts(sess, save_path, 1);
+      check_saved_model_contracts(sess, save_path, 1, "route with generated boundaries");
       auto full_stage = model.fragment(Model::Stage::Full);
-      check_saved_model_contracts(full_stage, save_path, 1);
+      check_saved_model_contracts(full_stage, save_path, 1, "full stage");
       GraphOptions wrapper_options;
       wrapper_options.element_name_prefix = "wrap_";
       wrapper_options.element_name_suffix = "_restored";
@@ -566,14 +582,14 @@ RUN_TEST(
       wrapped.add(nodes::Input("image"));
       wrapped.add(model);
       wrapped.add(nodes::Output("classes"));
-      check_saved_model_contracts(wrapped, save_path, 1);
+      check_saved_model_contracts(wrapped, save_path, 1, "wrapped route");
       Graph split_graph(wrapper_options);
       split_graph.add(nodes::Input("image"));
       split_graph.add(pre);
       split_graph.add(infer);
       split_graph.add(post);
       split_graph.add(nodes::Output("classes"));
-      check_saved_model_contracts(split_graph, save_path, 1);
+      check_saved_model_contracts(split_graph, save_path, 1, "linked split stages");
 
       Graph repeated;
       repeated.add(full_graph);
@@ -581,14 +597,14 @@ RUN_TEST(
       independent_options.name_suffix = "_independent";
       Model independent(fixture.tar_path, independent_options);
       repeated.add(independent.graph());
-      check_saved_model_contracts(repeated, save_path, 2);
+      check_saved_model_contracts(repeated, save_path, 2, "repeated same-archive routes");
 
       Model same_source(fixture.tar_path);
       Graph independent_stages;
       independent_stages.add(pre);
       independent_stages.add(same_source.inference());
       independent_stages.add(same_source.postprocess());
-      check_saved_model_contracts(independent_stages, save_path, 1);
+      check_saved_model_contracts(independent_stages, save_path, 1, "independent preprocess");
 
       for (const bool model_owned : {false, true}) {
         Model::Options base;
@@ -599,7 +615,9 @@ RUN_TEST(
         execution.internal_queue_depth = 2;
         Model configured(fixture.tar_path, base);
         auto direct = configured.graph(route);
-        check_saved_model_contracts(direct, save_path, 1);
+        check_saved_model_contracts(direct, save_path, 1,
+                                    model_owned ? "model execution options"
+                                                : "route execution options");
       }
 
       Model::Options nonfinite;
