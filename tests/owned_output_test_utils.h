@@ -411,27 +411,40 @@ public:
         const auto& semantics = tensor.semantic;
         const bool numerical_payload =
             simaai::neat::sample_payload_type(sample) == simaai::neat::PayloadType::Tensor;
-        if (tensors.size() == 1 && it->bytes.size() == 1 && begin + 1 == end && tensor.is_dense() &&
-            numerical_payload && !tensor.shape.empty() && !semantics.image && !semantics.encoded &&
-            !semantics.byte_stream && !semantics.text && !semantics.detection && !semantics.tess) {
+        // ResNet publishes a dtype-only tag. Compare all 1,000 scores with the
+        // producer, not its allocator padding. Other layout tags stay opaque here.
+        const bool plain_fp32 = tensor.dtype == simaai::neat::TensorDType::Float32 &&
+                                semantics.tess && semantics.tess->format == "EVXX_FLOAT32" &&
+                                semantics.tess->axes.empty() &&
+                                semantics.tess->slice_shape.empty() && !tensor.has_tiled_storage();
+        if (tensors.size() == 1 && (it->bytes.size() == 1 || plain_fp32) && begin + 1 == end &&
+            tensor.is_dense() && numerical_payload && !tensor.shape.empty() && !semantics.image &&
+            !semantics.encoded && !semantics.byte_stream && !semantics.text &&
+            !semantics.detection && (!semantics.tess || plain_fp32)) {
           const auto element = simaai::neat::pipeline_internal::dtype_bytes(tensor.dtype);
           const auto span =
               checked_owned_test_span(tensor.shape, tensor.strides_bytes, element, context);
           const auto offset = static_cast<std::size_t>(tensor.byte_offset);
-          const auto& producer = it->bytes.front();
-          require(offset <= producer.size() && span <= producer.size() - offset,
-                  context + ": numerical view exceeds producer bytes");
           const auto tight = checked_owned_test_span(tensor.shape, {}, element, context);
-          const auto extent = !tensor.strides_bytes.empty() && tight <= producer.size() - offset
-                                  ? std::max(span, tight)
-                                  : span;
-          const auto capacity = std::max<std::size_t>(1, offset + extent);
-          require_owned_carrier_extent(tensor, capacity, context);
-          require(actual.size() == capacity, context + ": wrong numerical mapping extent");
-          for (std::size_t i = 0; i < capacity; ++i) {
-            require(actual[i] == (i >= offset && i - offset < span ? producer[i] : 0),
-                    context + ": numerical range or uncovered bytes differ from expected output");
-          }
+          // The producer can also carry an unselected input. Match the entire
+          // checked view to exactly one snapshot, not just its first memory.
+          const auto matches = [&](const auto& producer) {
+            if (offset > producer.size() || span > producer.size() - offset)
+              return false;
+            const auto extent = !tensor.strides_bytes.empty() && tight <= producer.size() - offset
+                                    ? std::max(span, tight)
+                                    : span;
+            if (actual.size() != std::max<std::size_t>(1, offset + extent))
+              return false;
+            for (std::size_t i = 0; i < actual.size(); ++i) {
+              if (actual[i] != (i >= offset && i - offset < span ? producer[i] : 0))
+                return false;
+            }
+            return true;
+          };
+          require(std::count_if(it->bytes.begin(), it->bytes.end(), matches) == 1,
+                  context + ": numerical extent or bytes do not identify one producer memory");
+          require_owned_carrier_extent(tensor, actual.size(), context);
         } else {
           require(std::find(it->bytes.begin(), it->bytes.end(), actual) != it->bytes.end(),
                   context + ": selected independent carrier differs from current producer bytes");

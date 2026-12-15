@@ -16,6 +16,7 @@
 #include <cstring>
 #include <limits>
 #include <string_view>
+#include <tuple>
 #include <utility>
 
 namespace {
@@ -376,6 +377,19 @@ void exercise_owned_span_boundaries() {
   require(tagged_copy.copy_dense_bytes_tight() == logical && tagged_copy.semantic.preprocess &&
               tagged_copy.semantic.preprocess->affine_m02 == 1.25,
           "tagged copy must preserve native values and preprocess affine metadata");
+
+  auto typed = scalar;
+  typed.shape = {2};
+  for (const auto& [format, dtype, span] :
+       {std::tuple{"U8", TensorDType::UInt8, 2U}, std::tuple{"EVXX_FP32", TensorDType::Float32, 8U},
+        std::tuple{"evxx_fp64", TensorDType::Float64, 16U},
+        std::tuple{"EVXX_FLOAT64", TensorDType::Float64, 16U}}) {
+    typed.semantic.tess = TessSpec{{}, format};
+    typed.dtype = dtype;
+    check(typed, 8 + span, 8, span, format);
+    typed.dtype = TensorDType::Int32;
+    check(typed, 64, 0, 64, std::string("mismatched ") + format);
+  }
 
   auto layout_sensitive = tagged;
   for (const auto* format : {"INT16", "BF16_TESS", "BF16_COMPRESSED", "MLA", "VENDOR_OPAQUE"}) {

@@ -1335,7 +1335,7 @@ bool plain_dtype_format_matches(std::string_view format, TensorDType dtype) {
   };
   switch (dtype) {
   case TensorDType::UInt8:
-    return matches("UINT8") || matches("EVXX_UINT8");
+    return matches("U8") || matches("UINT8") || matches("EVXX_UINT8");
   case TensorDType::Int8:
     return matches("INT8") || matches("EVXX_INT8");
   case TensorDType::UInt16:
@@ -1348,9 +1348,9 @@ bool plain_dtype_format_matches(std::string_view format, TensorDType dtype) {
     return matches("BF16") || matches("BFLOAT16") || matches("EVXX_BF16") ||
            matches("EVXX_BFLOAT16");
   case TensorDType::Float32:
-    return matches("FP32") || matches("FLOAT32") || matches("EVXX_FLOAT32");
+    return matches("FP32") || matches("FLOAT32") || matches("EVXX_FP32") || matches("EVXX_FLOAT32");
   case TensorDType::Float64:
-    return matches("FP64") || matches("FLOAT64");
+    return matches("FP64") || matches("FLOAT64") || matches("EVXX_FP64") || matches("EVXX_FLOAT64");
   }
   return false;
 }
