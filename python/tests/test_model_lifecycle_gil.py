@@ -63,6 +63,18 @@ def _image_run() -> pyneat.Run:
   return graph.build(pyneat.RunOptions())
 
 
+def _source_run() -> pyneat.Run:
+  graph = pyneat.Graph("lifecycle_gil_source")
+  graph.add(
+      pyneat.nodes.custom(
+          "videotestsrc is-live=true ! video/x-raw,format=RGB,width=32,height=24,framerate=30/1",
+          pyneat.InputRole.Source,
+      )
+  )
+  graph.add(pyneat.nodes.output("output", pyneat.OutputOptions.every_frame(1)))
+  return graph.build(pyneat.RunOptions())
+
+
 def _run_together(calls: list[Callable[[], None]]) -> None:
   ready = threading.Barrier(len(calls))
   errors: list[BaseException] = []
@@ -110,10 +122,13 @@ def test_run_teardown_releases_gil(method: str) -> None:
     run.close()
 
 
-def test_run_close_from_two_threads() -> None:
+@pytest.mark.parametrize("make_run", [_image_run, _source_run])
+@pytest.mark.parametrize("other", ["stop", "close"])
+def test_run_close_from_two_threads(make_run: Callable[[], pyneat.Run], other: str) -> None:
   for _ in range(10):
-    run = _image_run()
-    _run_together([run.close, run.close])
+    run = make_run()
+    _run_together([run.close, getattr(run, other)])
+    run.close()
     assert not run.running()
 
 
@@ -125,19 +140,21 @@ def _resnet() -> tuple[pyneat.Model, pyneat.Tensor]:
   return model, frame
 
 
-def test_model_build_and_close_release_gil() -> None:
+@pytest.mark.parametrize("form", ["build()", "build_with_route_options()", "build(input)"])
+def test_model_build_and_close_release_gil(form: str) -> None:
   model, frame = _resnet()
-  builds = {
+  build = {
       "build()": lambda: model.build(),
       "build_with_route_options()": lambda: model.build_with_route_options(
           pyneat.ModelRouteOptions()
       ),
       "build(input)": lambda: model.build([frame]),
-  }
-  for name, build in builds.items():
-    runners = []
-    assert _ticks_during(lambda: runners.append(build())) > 0, name
-    assert _ticks_during(runners[0].close) > 0, f"close() after {name}"
+  }[form]
+  runners: list[pyneat.ModelRunner] = []
+  ticks = {"build": _ticks_during(lambda: runners.append(build()))}
+  # Both counts are checked only after the close, so a failure never leaves the runner open.
+  ticks["close"] = _ticks_during(runners[0].close)
+  assert all(ticks.values()), ticks
 
 
 def test_one_model_builds_from_two_threads() -> None:
