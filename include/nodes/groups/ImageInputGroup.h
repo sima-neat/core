@@ -90,15 +90,18 @@ struct ImageInputGroupOptions {
 /**
  * @brief Build an image-input Graph: file source, decoder, and `imagefreeze` to a video stream.
  *
- * The group decodes the still, repeats it with `imagefreeze`, and applies the configured
- * frame rate, format, and size. When the group requests NV12 or I420 with an unspecified
- * dimension, it negotiates an even pixel grid, scaling the decoded still only if needed
- * and before repeating it. Resizing may change the pixel aspect ratio.
+ * The group decodes the still, converts and scales it once, repeats it with `imagefreeze`,
+ * and applies the configured frame rate, format, and size. The still stays on the chroma grid
+ * of its output format: NV12 and I420 need an even width and height, NV16 and YUYV an even
+ * width, other formats any size. When the format is fixed but a needed dimension is not, or
+ * the format is `Auto` or the output caps are off, the group negotiates the nearest valid size
+ * before `imagefreeze`; resizing may change the pixel aspect ratio.
  *
  * @param opt Configuration controlling source path, decoder backend, and output caps.
  * @return The configured `Graph` ready to be `add()`ed to a Graph.
- * @throws NeatError with `misconfig.caps` for a positive odd output width or height when
- * the group requests NV12 or I420, including NV12 required by the SiMa decoder path.
+ * @throws NeatError with `misconfig.caps` for a positive odd output width or height that the
+ * output format does not allow, including the NV12 the SiMa decoder path needs, and when the
+ * SiMa decoder path has no output size or frame rate.
  *
  * @see VideoInputGroup
  * @see RtspDecodedInput

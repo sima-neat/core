@@ -14,16 +14,89 @@
 #include "nodes/sima/SimaDecode.h"
 
 #include <memory>
-#include <stdexcept>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
+
+#include <gst/video/video.h>
 
 namespace simaai::neat::nodes::groups {
 namespace {
 
 bool caps_enabled(const ImageInputGroupOptions::OutputCaps& c) {
   return c.enable || c.width > 0 || c.height > 0 || c.fps > 0;
+}
+
+// Axes that chroma subsampling requires to be even: 4:2:0 both, 4:2:2 the width.
+struct SamplingGrid {
+  bool even_width = false;
+  bool even_height = false;
+};
+
+SamplingGrid sampling_grid(FormatTag format) {
+  switch (format) {
+  case FormatTag::NV12:
+  case FormatTag::I420:
+    return {true, true};
+  case FormatTag::NV16:
+  case FormatTag::YUYV:
+    return {true, false};
+  default:
+    return {};
+  }
+}
+
+bool off_grid(SamplingGrid grid, int width, int height) {
+  return (grid.even_width && width > 0 && width % 2 != 0) ||
+         (grid.even_height && height > 0 && height % 2 != 0);
+}
+
+// One caps structure; 2147483646 is the largest even caps int.
+std::string grid_structure(const std::string& formats, SamplingGrid grid) {
+  std::string caps = "video/x-raw(ANY)";
+  if (!formats.empty())
+    caps += ",format=(string)" + formats;
+  if (grid.even_width)
+    caps += ",width=(int)[2,2147483646,2]";
+  if (grid.even_height)
+    caps += ",height=(int)[2,2147483646,2]";
+  return caps;
+}
+
+// Every raw format GStreamer knows except the four with a chroma grid, as a caps list.
+const std::string& formats_without_grid() {
+  static const std::string list = [] {
+    std::string out;
+    std::istringstream all(GST_VIDEO_FORMATS_ANY_STR);
+    for (std::string name; std::getline(all, name, ',');) {
+      name.erase(0, name.find_first_not_of(' '));
+      if (name != "NV12" && name != "I420" && name != "NV16" && name != "YUY2")
+        out += (out.empty() ? "{" : ",") + name;
+    }
+    return out + "}";
+  }();
+  return list;
+}
+
+// Caps that keep the still on the chroma grid of its tail format, applied once before
+// imagefreeze; empty when there is nothing to constrain. Positive axes are pinned at the tail.
+std::string grid_caps(FormatTag tail, int width, int height) {
+  if (tail != FormatTag::Auto) {
+    const auto grid = sampling_grid(tail);
+    const SamplingGrid inferred{grid.even_width && width <= 0, grid.even_height && height <= 0};
+    return inferred.even_width || inferred.even_height ? grid_structure({}, inferred)
+                                                       : std::string{};
+  }
+  // Without a fixed format each format family keeps its own grid, so the decoder's format or a
+  // downstream choice is kept; an explicit odd axis leaves only the formats without a grid.
+  std::string caps;
+  for (const auto tag : {FormatTag::NV12, FormatTag::NV16}) {
+    const auto grid = sampling_grid(tag);
+    if (!off_grid(grid, width, height))
+      caps += grid_structure(tag == FormatTag::NV12 ? "{NV12,I420}" : "{NV16,YUY2}", grid) + ";";
+  }
+  return caps + grid_structure(formats_without_grid(), {});
 }
 
 } // namespace
@@ -63,35 +136,46 @@ simaai::neat::Graph ImageInputGroup(const ImageInputGroupOptions& opt) {
     caps.fps = opt.fps;
     want_videorate = true;
   }
-  const bool fixed_size = caps.width > 0 && caps.height > 0;
+  const std::string size = "got " + std::to_string(caps.width) + "x" + std::to_string(caps.height);
   if (opt.sima_decoder.enable) {
-    if (!fixed_size) {
-      throw std::runtime_error("ImageInputGroup: sima_decoder requires output_caps.width/height");
+    if (caps.width <= 0 || caps.height <= 0) {
+      contracts::throw_invalid_caps(
+          "ImageInputGroup: sima_decoder requires output_caps.width/height, " + size +
+          "; set both to positive even values");
     }
     if (caps.fps <= 0) {
-      throw std::runtime_error("ImageInputGroup: sima_decoder requires fps or output_caps.fps");
+      contracts::throw_invalid_caps(
+          "ImageInputGroup: sima_decoder requires fps or output_caps.fps, got " +
+          std::to_string(caps.fps) + "; set a positive frame rate");
     }
   }
 
   const bool apply_output_caps = caps_enabled(caps);
-  const bool needs_even_size =
-      opt.sima_decoder.enable || (apply_output_caps && (caps.format.tag == FormatTag::NV12 ||
-                                                        caps.format.tag == FormatTag::I420));
-  if (needs_even_size &&
-      ((caps.width > 0 && caps.width % 2 != 0) || (caps.height > 0 && caps.height % 2 != 0))) {
-    const std::string format = opt.sima_decoder.enable ? "NV12" : caps.format.str();
-    contracts::throw_invalid_caps("ImageInputGroup: " + format +
-                                  " requires even output_caps.width and output_caps.height (got " +
-                                  std::to_string(caps.width) + "x" + std::to_string(caps.height) +
-                                  "). Set each specified dimension to an even value.");
+  // The SiMa encoder always takes NV12; otherwise only applied caps fix the format.
+  const FormatTag tail = opt.sima_decoder.enable ? FormatTag::NV12
+                         : apply_output_caps     ? caps.format.tag
+                                                 : FormatTag::Auto;
+  const auto grid = sampling_grid(tail);
+  if (off_grid(grid, caps.width, caps.height)) {
+    const std::string format = format_tag_name(tail);
+    contracts::throw_invalid_caps(
+        grid.even_height ? "ImageInputGroup: " + format +
+                               " requires even output_caps.width and output_caps.height, " + size +
+                               "; set even values"
+                         : "ImageInputGroup: " + format + " requires an even output_caps.width, " +
+                               size + "; set an even width");
   }
 
-  const bool scale_still = needs_even_size && !fixed_size;
-  if (scale_still) {
-    // Scale the decoded still once, before repetition. 2147483646 is the largest even caps int.
+  // Convert, scale and constrain the decoded still once, before imagefreeze repeats it.
+  const std::string grid_filter = grid_caps(tail, caps.width, caps.height);
+  if (opt.use_videoconvert) {
+    nodes.push_back(nodes::VideoConvert());
+  }
+  if (opt.use_videoscale || caps.width > 0 || caps.height > 0 || !grid_filter.empty()) {
     nodes.push_back(nodes::VideoScale());
-    nodes.push_back(nodes::Custom(
-        R"(capsfilter caps="video/x-raw,width=(int)[2,2147483646,2],height=(int)[2,2147483646,2]")"));
+  }
+  if (!grid_filter.empty()) {
+    nodes.push_back(nodes::Custom("capsfilter caps=\"" + grid_filter + "\""));
   }
 
   // Keep finite frame counts exact; extra repeated frames can overload the encoder path.
@@ -99,14 +183,6 @@ simaai::neat::Graph ImageInputGroup(const ImageInputGroupOptions& opt) {
 
   if (want_videorate) {
     nodes.push_back(nodes::VideoRate());
-  }
-
-  if (opt.use_videoconvert) {
-    nodes.push_back(nodes::VideoConvert());
-  }
-
-  if (!scale_still && (opt.use_videoscale || caps.width > 0 || caps.height > 0)) {
-    nodes.push_back(nodes::VideoScale());
   }
 
   if (opt.sima_decoder.enable) {
