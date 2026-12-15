@@ -12,6 +12,12 @@ Needs SIMA_RESNET50_TAR, SIMA_YOLO_TAR, pcie_host/tutorials/assets/labrador.jpg 
 tests/images/people.jpg.
 """
 from pathlib import Path
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import tempfile
 
 import cv2
 import numpy as np
@@ -219,3 +225,126 @@ def test_yolov8_branch_combine_exposes_only_live_endpoints():
   _assert_same(preview, [image], "original_image")
   _assert_yolov8_detections(detections)
   assert graph_names == run_names
+
+
+def _named_graph_outputs(graph, image, *, seeded=False, convert=_tensor_arrays):
+  names = (["image"], ["classes"])
+  tensor = _rgb_tensor(image)
+  run = graph.build([tensor]) if seeded else graph.build()
+  try:
+    assert (run.input_names(), run.output_names()) == names
+    assert run.push("image", [tensor]), run.last_error()
+    outputs = convert(run.pull_tensors("classes", timeout_ms=TIMEOUT_MS))
+  finally:
+    run.close()
+    _release_accelerator_outputs()
+  assert (graph.inputs(), graph.outputs()) == names
+  return outputs
+
+
+def _classifier_graph(model=None):
+  graph = pyneat.Graph("classifier")
+  graph.add(pyneat.nodes.input("image"))
+  if model is not None:
+    graph.add(model)
+  graph.add(pyneat.nodes.output("classes"))
+  return graph
+
+
+def _classifier_logits(graph, image, *, seeded=False):
+  outputs = _named_graph_outputs(graph, image, seeded=seeded)
+  logits, = outputs
+  assert logits.shape == (1, 1000) and logits.dtype == np.float32
+  assert int(logits.argmax()) == LABRADOR_CLASS
+  return logits
+
+
+def _classifier_roundtrip_process(phase, directory):
+  image = cv2.resize(_image(LABRADOR), (224, 224))
+  saved = directory / "classifier.json"
+  again = directory / "classifier-resaved.json"
+  control = directory / "identity.json"
+  if phase == "save":
+    options = pyneat.ModelOptions()
+    options.preprocess.kind = pyneat.InputKind.Image
+    options.preprocess.preset = pyneat.NormalizePreset.ImageNet
+    archive = model_fixtures.strict_model_tar_path("SIMA_RESNET50_TAR")
+    graph = _classifier_graph(pyneat.Model(str(archive), options))
+    reference = _classifier_logits(graph, image)
+    _assert_same([_classifier_logits(graph, image, seeded=True)], [reference], "original seeded")
+    np.save(directory / "logits.npy", reference)
+    graph.save(str(saved))
+    _classifier_graph().save(str(control))
+    loaded = pyneat.Graph.load(str(saved))
+    for seeded in (False, True):
+      _assert_same([_classifier_logits(loaded, image, seeded=seeded)], [reference],
+                   f"same-process reload (seeded={seeded})")
+    loaded.save(str(again))
+  else:
+    reference = np.load(directory / "logits.npy", allow_pickle=False)
+    for path in (saved, again):
+      graph = pyneat.Graph.load(str(path))
+      for seeded in (False, True):
+        _assert_same([_classifier_logits(graph, image, seeded=seeded)], [reference],
+                     f"fresh process ({path.name}, seeded={seeded})")
+  _assert_same(_named_graph_outputs(pyneat.Graph.load(str(control)), image), [image],
+               "no-model save/load")
+
+
+def test_resnet50_saved_graph_runs_in_a_fresh_process(tmp_path):
+  archive = model_fixtures.strict_model_tar_path("SIMA_RESNET50_TAR").resolve()
+
+  def digest():
+    value = hashlib.sha256()
+    with archive.open("rb") as source:
+      for chunk in iter(lambda: source.read(1024 * 1024), b""):
+        value.update(chunk)
+    return value.digest()
+
+  before = digest()
+  # Keep extraction paths short enough for the model runtime and isolate cleanup.
+  with tempfile.TemporaryDirectory(prefix="ng-", dir=os.environ.get("SIMA_MPK_EXTRACT_ROOT")) as mpk:
+    env = dict(os.environ, SIMA_RESNET50_TAR=str(archive), SIMA_MPK_CLEANUP_EXTRACTED="1",
+               SIMA_MPK_EXTRACT_ROOT=mpk, SIMA_MPK_EXTRACT_GC_STALE_PROC="0")
+
+    def phase(name):
+      # Do not kill a process that may still own accelerator buffers.
+      result = subprocess.run([sys.executable, str(Path(__file__).resolve()), name, str(tmp_path)],
+                              env=env, capture_output=True, text=True)
+      assert result.returncode == 0, result.stdout + result.stderr
+
+    phase("save")
+    original = json.loads((tmp_path / "classifier.json").read_text())
+    fragment, = original["model_fragments"]
+    resaved = json.loads((tmp_path / "classifier-resaved.json").read_text())
+    assert Path(fragment["source_path"]) == archive
+    assert resaved["model_fragments"][0]["model_id"] == fragment["model_id"]
+    extraction = Path(fragment["model_id"])
+    assert Path(mpk).resolve() in extraction.parents
+    assert not extraction.exists(), "save process did not retire its extraction directory"
+    phase("load")
+  assert digest() == before
+
+
+def test_yolov8_connected_saved_graph_keeps_named_detections(tmp_path):
+  model, image = _yolov8_endpoint_fixture()
+  ingress = pyneat.Graph("ingress")
+  ingress.add(pyneat.nodes.input("image"))
+  route = model.graph()
+  egress = pyneat.Graph("egress")
+  egress.add(pyneat.nodes.output("classes"))
+  graph = pyneat.Graph("detector")
+  graph.connect(ingress, route)
+  graph.connect(route, egress)
+
+  expected = _named_graph_outputs(graph, image, convert=_decoded_rows)
+  _assert_yolov8_detections(expected)
+  saved = str(tmp_path / "detector.json")
+  graph.save(saved)
+  loaded = pyneat.Graph.load(saved)
+  _assert_same(_named_graph_outputs(loaded, image, convert=_decoded_rows), expected,
+               "connected YOLO reload")
+
+
+if __name__ == "__main__":
+  _classifier_roundtrip_process(sys.argv[1], Path(sys.argv[2]))

@@ -757,7 +757,19 @@ run = loaded.build()
 </CodeTab>
 </CodeTabs>
 
-Treat saved graph files as build artifacts unless your application deliberately versions them. They capture graph composition; they do not replace model contracts, input data, or runtime measurement.
+Saved graph files are definitions, not model snapshots. To load a graph that contains a model
+route, keep the original model archive available at the recorded `source_path`. You do not need
+the old extraction directory: the saved `model_id` is informational, not a path used for loading.
+
+The loader rebuilds the model stages from the archive and checks them against the saved graph.
+Older files use the existing defaults for settings they did not record. If the original graph
+used settings that are missing from the file, rebuild it from the original application code and
+save it again. If loading reports a mismatch, restore the original archive or recreate the graph
+and save a new definition. A successful load does not certify that a replacement archive is
+identical to the original.
+
+Saving fails if a model or graph execution setting cannot be represented. Use a supported setting
+or keep the graph in code instead of relying on the JSON file.
 
 ## Best practices
 

@@ -6838,7 +6838,7 @@ nlohmann::ordered_json prepared_runner_options_json(const PreparedRunnerOptions&
           {"dequant_flags", opt.dequant_flags}};
 }
 
-std::string model_options_json_for_graph_provenance(const Model::Options& opt) {
+std::string model_options_json_for_stage_cache(const Model::Options& opt) {
   nlohmann::ordered_json terminal;
   terminal["mla_only"] = opt.inference_terminal.mla_only;
   if (opt.inference_terminal.last_stage_index.has_value()) {
@@ -8171,7 +8171,7 @@ std::string model_stage_options_cache_identity(const Model::Options& options) {
   effective.prepared_runner = execution.prepared_runner;
   effective.async_queue_depth = execution.async_queue_depth;
   effective.advanced_execution = {};
-  return model_options_json_for_graph_provenance(effective);
+  return model_options_json_for_stage_cache(effective);
 }
 
 std::string ModelAccess::source_path(const Model& model) {
@@ -8783,8 +8783,8 @@ Graph ModelAccess::build_stage_graph_fragment(const Model& model, Model::Stage s
   provenance.model_id = ModelAccess::model_id(model);
   provenance.model_source_path = ModelAccess::source_path(model);
   provenance.model_stage_role = public_stage_role_name(stage);
-  provenance.model_options_json =
-      model_options_json_for_graph_provenance(ModelAccess::options(model));
+  provenance.model_options_json = model_options_json_for_graph_io(ModelAccess::options(model));
+  provenance.model_plan_source = model.impl_->pack.fragment_plan_source();
   graph.attach_fragment_boundary_hints_(0, range_end, std::move(hints), std::move(provenance));
   return graph;
 }
@@ -8851,8 +8851,8 @@ Graph ModelAccess::build_graph_fragment(const Model& model, Model::RouteOptions 
   provenance.model_id = ModelAccess::model_id(model);
   provenance.model_source_path = ModelAccess::source_path(model);
   provenance.model_stage_role = "route";
-  provenance.model_options_json =
-      model_options_json_for_graph_provenance(ModelAccess::options(model));
+  provenance.model_options_json = model_options_json_for_graph_io(ModelAccess::options(model));
+  provenance.model_plan_source = model.impl_->pack.fragment_plan_source();
   provenance.model_route.present = true;
   provenance.model_route.upstream_name = opt.upstream_name;
   provenance.model_route.name_suffix = opt.name_suffix;
@@ -8864,6 +8864,7 @@ Graph ModelAccess::build_graph_fragment(const Model& model, Model::RouteOptions 
   provenance.model_route.async_queue_depth = opt.async_queue_depth;
   provenance.model_route.expose_all_outputs = opt.expose_all_outputs;
   provenance.model_route.output = opt.output;
+  provenance.model_route.advanced_execution = opt.advanced_execution;
   graph.attach_fragment_boundary_hints_(0, range_end, std::move(fragment_hints),
                                         std::move(provenance));
 

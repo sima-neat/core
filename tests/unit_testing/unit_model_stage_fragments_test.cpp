@@ -11,6 +11,7 @@
 #include "pipeline/internal/sima/StageRecipePreparation.h"
 #include "model_archive_fixture_utils.h"
 #include "pipeline/Graph.h"
+#include "pipeline/ErrorCodes.h"
 #include "pipeline/runtime/ExecutionGraphPlan.h"
 #include "test_main.h"
 #include "test_utils.h"
@@ -19,6 +20,9 @@
 
 #include <algorithm>
 #include <array>
+#include <filesystem>
+#include <fstream>
+#include <limits>
 #include <iterator>
 #include <set>
 #include <variant>
@@ -138,6 +142,69 @@ sima_test::ModelArchiveFixture make_stage_fixture(const std::string& tag) {
                                                       },
                                                       true, "yolo_v9c_seg",
                                                       /*include_executable_artifacts=*/true);
+}
+
+void check_saved_model_contracts(simaai::neat::Graph& graph, const std::filesystem::path& path,
+                                 std::size_t invocations) {
+  using namespace simaai::neat;
+  graph.save(path.string());
+  auto restored = Graph::load(path.string());
+  const auto before = runtime::compile_public_graph(graph, {});
+  const auto after = runtime::compile_public_graph(restored, {});
+  require(before.pipeline_segments.size() == 1 && after.pipeline_segments.size() == 1,
+          "a saved linear model route must stay linear");
+  const auto& expected = before.pipeline_segments.front();
+  const auto& actual = after.pipeline_segments.front();
+  require(actual.input_allocation == expected.input_allocation,
+          "restored input allocation changed");
+  require(actual.route_options.element_name_prefix == expected.route_options.element_name_prefix &&
+              actual.route_options.element_name_suffix ==
+                  expected.route_options.element_name_suffix,
+          "graph name transform changed");
+  require(actual.route_options.async_queue_depth == expected.route_options.async_queue_depth &&
+              actual.route_options.processcvu.async == expected.route_options.processcvu.async &&
+              actual.route_options.processmla.async == expected.route_options.processmla.async &&
+              actual.route_options.processmla.output_pool_buffers ==
+                  expected.route_options.processmla.output_pool_buffers,
+          "effective owner execution settings changed");
+
+  const auto compile = [](const auto& segment) {
+    si::ManifestBuildDiagnostics diagnostics;
+    auto contracts = compile_node_contracts(segment.nodes, {}, &diagnostics);
+    auto manifest = render_manifest_from_compiled_contracts(contracts, {}, &diagnostics);
+    require(contracts.fully_renderable && manifest && diagnostics.errors.empty(),
+            "typed model contract must be fully renderable after save/load");
+    finalize_storage(*manifest);
+    return std::move(*manifest);
+  };
+  const auto want = compile(expected);
+  const auto got = compile(actual);
+  require(want.model_storage_scopes && got.model_storage_scopes &&
+              want.model_storage_scopes->scopes.size() == invocations &&
+              got.model_storage_scopes->scopes.size() == invocations,
+          "restored route changed model invocation scopes");
+  for (std::size_t s = 0; s < invocations; ++s) {
+    const auto& left = want.model_storage_scopes->scopes[s];
+    const auto& right = got.model_storage_scopes->scopes[s];
+    require(left.stages.size() == right.stages.size() &&
+                left.imported_inputs == right.imported_inputs &&
+                left.published_outputs == right.published_outputs,
+            "restored model storage boundary changed");
+    for (std::size_t i = 0; i < left.stages.size(); ++i)
+      require(left.stages[i].compile_stage_index == right.stages[i].compile_stage_index &&
+                  left.stages[i].commands == right.stages[i].commands,
+              "restored stage no longer binds the same commands");
+  }
+  require(want.stages.size() == got.stages.size(), "restored stage count changed");
+  for (std::size_t i = 0; i < want.stages.size(); ++i) {
+    const auto& left = want.stages[i];
+    const auto& right = got.stages[i];
+    require(left.payload_kind == right.payload_kind && left.element_name == right.element_name &&
+                left.frame_layout && right.frame_layout &&
+                left.frame_layout->ownership == right.frame_layout->ownership &&
+                same_allocations(*left.frame_layout, *right.frame_layout),
+            "restored stage order or layout changed");
+  }
 }
 
 } // namespace
@@ -484,6 +551,68 @@ RUN_TEST(
       Graph full_graph = model.graph();
       Graph direct_model_graph;
       direct_model_graph.add(model);
+
+      const auto save_path = std::filesystem::path(fixture.root_dir) / "route.neat.json";
+      check_saved_model_contracts(sess, save_path, 1);
+      auto full_stage = model.fragment(Model::Stage::Full);
+      check_saved_model_contracts(full_stage, save_path, 1);
+      GraphOptions wrapper_options;
+      wrapper_options.element_name_prefix = "wrap_";
+      wrapper_options.element_name_suffix = "_restored";
+      wrapper_options.advanced_execution.inference_async = false;
+      wrapper_options.advanced_execution.internal_queue_depth = 2;
+      wrapper_options.advanced_execution.inference_output_buffers = 3;
+      Graph wrapped(wrapper_options);
+      wrapped.add(nodes::Input("image"));
+      wrapped.add(model);
+      wrapped.add(nodes::Output("classes"));
+      check_saved_model_contracts(wrapped, save_path, 1);
+      Graph split_graph(wrapper_options);
+      split_graph.add(nodes::Input("image"));
+      split_graph.add(pre);
+      split_graph.add(infer);
+      split_graph.add(post);
+      split_graph.add(nodes::Output("classes"));
+      check_saved_model_contracts(split_graph, save_path, 1);
+
+      Graph repeated;
+      repeated.add(full_graph);
+      Model::Options independent_options;
+      independent_options.name_suffix = "_independent";
+      Model independent(fixture.tar_path, independent_options);
+      repeated.add(independent.graph());
+      check_saved_model_contracts(repeated, save_path, 2);
+
+      Model same_source(fixture.tar_path);
+      Graph independent_stages;
+      independent_stages.add(pre);
+      independent_stages.add(same_source.inference());
+      independent_stages.add(same_source.postprocess());
+      check_saved_model_contracts(independent_stages, save_path, 1);
+
+      for (const bool model_owned : {false, true}) {
+        Model::Options base;
+        Model::RouteOptions route;
+        auto& execution = model_owned ? base.advanced_execution : route.advanced_execution;
+        execution.inference_async = false;
+        execution.inference_output_buffers = 3;
+        execution.internal_queue_depth = 2;
+        Model configured(fixture.tar_path, base);
+        auto direct = configured.graph(route);
+        check_saved_model_contracts(direct, save_path, 1);
+      }
+
+      Model::Options nonfinite;
+      nonfinite.score_threshold = std::numeric_limits<float>::infinity();
+      Model unused_decode_settings(fixture.tar_path, nonfinite);
+      auto unrepresentable = unused_decode_settings.inference();
+      std::ofstream(save_path) << "keep existing file";
+      require_neat_error([&] { unrepresentable.save(save_path.string()); },
+                         error_codes::kPipelineShape, "score_threshold", "Graph");
+      std::ifstream saved(save_path);
+      std::string original;
+      std::getline(saved, original);
+      require(original == "keep existing file", "failed save truncated the existing file");
 
       require_contains(pre.describe_backend(false), "neatkernelrunner",
                        "Model::preprocess should produce a non-empty Graph fragment");

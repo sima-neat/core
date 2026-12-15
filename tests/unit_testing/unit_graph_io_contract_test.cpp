@@ -12,11 +12,13 @@
 
 #include <cstdlib>
 #include <bit>
+#include <cmath>
 #include <cstdint>
 #include <nlohmann/json.hpp>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <string>
 
 namespace {
@@ -454,6 +456,191 @@ RUN_TEST(
         require(restored_preprocess["color_conversion_placement"] == 1 &&
                     restored_preprocess["floating_conversion"] == 1,
                 "graph save/load lost preprocessing conversion policies");
+      }
+
+      {
+        auto options = typed_options;
+        auto& model = options["model_fragments"][0]["model_options"];
+        model["num_classes"] = 7;
+        model["decode_type_option"] = static_cast<int>(BoxDecodeTypeOption::GroupedByRole);
+        model["semantic_segmentation"] = {{"enable", false},
+                                          {"output_width", 160},
+                                          {"output_height", 128},
+                                          {"align_corners", true}};
+        model["inference_terminal"] = {{"last_stage_index", 0}, {"last_stage_name", ""}};
+        const double scale = std::nextafter(0.125, 1.0);
+        model["preprocess"] = {{"transforms",
+                                {{{"type", static_cast<int>(TransformType::Normalize)},
+                                  {"normalize", {{"mean", {0.1f, 0.2f, 0.3f}}}},
+                                  {"quantize", {{"scale", scale}}}}}}};
+        model["advanced_execution"] = {
+            {"inference_output_buffers", 3},
+            {"inference_async", false},
+            {"internal_queue_depth", 0},
+            {"prepared_runner",
+             {{"mode", ""}, {"ring_depth", 0}, {"profile", false}, {"dequant_flags", ""}}}};
+        const auto path = tmp_json_path("graph_io_optional_model_options.json");
+        write_text(path, options.dump());
+        Graph::load(path).save(path);
+        const auto written = nlohmann::json::parse(read_text(path));
+        const auto& restored = written["model_fragments"][0]["model_options"];
+        for (const auto* key :
+             {"num_classes", "decode_type_option", "semantic_segmentation", "advanced_execution"})
+          require(restored.at(key) == model.at(key), std::string("changed model option: ") + key);
+        require(restored["inference_terminal"]["last_stage_name"] == "",
+                "an explicit empty terminal selector is not an absent selector");
+        require(restored["preprocess"]["transforms"][0]["quantize"]["scale"] == scale,
+                "round-tripping a transform rounded its FP64 scale");
+      }
+
+      {
+        const auto fixture = sima_test::make_strict_model_archive_fixture(
+            "graph_io_executable_model_route", {}, true, "yolo_v9c_seg", true);
+        Model::Options base;
+        base.preprocess.kind = InputKind::Tensor;
+        base.score_threshold = std::nextafter(0.5f, 1.0f);
+        base.advanced_execution.inference_output_buffers = 3;
+        base.advanced_execution.inference_async = true;
+        base.advanced_execution.internal_queue_depth = 4;
+        Model model(fixture.tar_path, base);
+        Model::RouteOptions route;
+        route.include_input = true;
+        route.include_output = true;
+        route.buffer_name = "frames";
+        route.name_suffix = "_instance";
+        route.output = OutputOptions::Latest();
+        route.output.placement = OutputPlacement::DSP;
+        route.advanced_execution.inference_output_buffers = 5;
+        route.advanced_execution.inference_async = false;
+        route.advanced_execution.internal_queue_depth = 0;
+        route.advanced_execution.preprocess_target = "";
+        const auto path = tmp_json_path("graph_io_executable_model_route.json");
+        model.graph(route).save(path);
+        const auto saved = nlohmann::json::parse(read_text(path));
+        require(saved["model_fragments"][0]["model_options"]["score_threshold"].get<float>() ==
+                    base.score_threshold,
+                "writing model settings rounded a threshold");
+        require(saved["model_execution"]["inference_output_buffers"] == 5 &&
+                    saved["model_execution"]["inference_async"] == false,
+                "direct graph must save its own resolved execution settings");
+        Graph wrapper;
+        wrapper.add(model.graph(route));
+        wrapper.save(path);
+        const auto wrapped = nlohmann::json::parse(read_text(path));
+        require(!wrapped.contains("model_execution"),
+                "a default wrapper must not inherit the child execution settings");
+        write_text(path, saved.dump());
+        for (const int buffers : {0, 5}) {
+          if (buffers == 0) {
+            route.advanced_execution.inference_output_buffers = 0;
+            model.graph(route).save(path);
+          }
+          Graph::load(path).save(path);
+          const auto restored = nlohmann::json::parse(read_text(path));
+          const auto& fragment = restored["model_fragments"][0];
+          require(fragment["model_options"]["advanced_execution"]["inference_output_buffers"] ==
+                          3 &&
+                      fragment["route_options"]["advanced_execution"]["inference_output_buffers"] ==
+                          buffers &&
+                      fragment["route_options"]["advanced_execution"]["inference_async"] == false &&
+                      fragment["route_options"]["advanced_execution"]["preprocess_target"] == "" &&
+                      fragment["route_options"]["advanced_execution"]["internal_queue_depth"] == 0,
+                  "model and route overrides were merged or lost");
+        }
+
+        using Json = nlohmann::json;
+        const auto reject = [&](Json mutated, const char* field) {
+          write_text(path, mutated.dump());
+          require_neat_error([&] { (void)Graph::load(path); }, error_codes::kIoParse, field,
+                             "original");
+        };
+        auto mutated = saved;
+        mutated["model_fragments"][0]["source_path"] = fixture.tar_path + ".missing";
+        reject(mutated, "source_path");
+        mutated["model_fragments"][0].erase("source_path");
+        reject(mutated, "source_path");
+        mutated = saved;
+        mutated["model_fragments"][0]["start"] = 0.5;
+        reject(mutated, "start");
+        mutated = saved;
+        mutated["model_fragments"].push_back(mutated["model_fragments"][0]);
+        reject(mutated, "overlap");
+        mutated = saved;
+        mutated["model_fragments"][0]["end"] = std::numeric_limits<std::uint64_t>::max();
+        reject(mutated, "range");
+        mutated = saved;
+        mutated["model_fragments"][0]["stage_role"] = false;
+        reject(mutated, "stage_role");
+        mutated = saved;
+        mutated["model_fragments"][0]["stage_role"] = "inference";
+        reject(mutated, "stage_role");
+        mutated = saved;
+        mutated["nodes"][1]["elements"][0] = "different_element";
+        reject(mutated, "elements");
+        mutated = saved;
+        mutated["nodes"][1]["label"] = "different_label";
+        reject(mutated, "label");
+        mutated = saved;
+        std::swap(mutated["nodes"][1], mutated["nodes"][2]);
+        reject(mutated, "kind");
+        mutated = saved;
+        mutated["edges"][0]["to"] = 2;
+        reject(mutated, "edge");
+        mutated = saved;
+        mutated["edges"].push_back(mutated["edges"][0]);
+        reject(mutated, "edge");
+        mutated = saved;
+        mutated["nodes"][0]["input_options"]["buffer_name"] = "not_frames";
+        reject(mutated, "input_options");
+        mutated = saved;
+        mutated["nodes"].back()["output_options"]["drop"] = false;
+        reject(mutated, "output_options");
+        mutated = saved;
+        mutated["model_fragments"][0]["route_options"]["advanced_execution"]["inference_async"] = 0;
+        reject(mutated, "inference_async");
+        mutated = saved;
+        mutated["model_fragments"][0]["model_options"]["inference_terminal"]["last_stage_index"] =
+            -1;
+        reject(mutated, "last_stage_index");
+        mutated = saved;
+        mutated["model_fragments"][0]["model_options"]["preprocess"]["transforms"] = {false};
+        reject(mutated, "transforms");
+        mutated = saved;
+        mutated["model_execution"]["internal_queue_depth"] = -1;
+        reject(mutated, "internal_queue_depth");
+        mutated = saved;
+        mutated["nodes"][1]["fragment"] = "not a model contract";
+        write_text(path, mutated.dump());
+        Graph::load(path).save(path);
+        require(Json::parse(read_text(path))["nodes"][1]["fragment"] ==
+                    saved["nodes"][1]["fragment"],
+                "the loader must regenerate launch text rather than replaying it");
+        for (const bool stale : {true, false}) {
+          auto sparse = saved;
+          auto& fragment = sparse["model_fragments"][0];
+          fragment.erase("stage_role");
+          fragment.erase("continues_model_stage");
+          if (stale)
+            fragment["model_id"] = "retired-extraction-directory";
+          else
+            fragment.erase("model_id");
+          write_text(path, sparse.dump());
+          Graph::load(path).save(path);
+          const auto restored = Json::parse(read_text(path));
+          require(restored["model_fragments"][0]["model_id"] ==
+                      (stale ? "retired-extraction-directory" : ""),
+                  "saved model_id must remain opaque");
+        }
+
+        const std::string has_original = "keep existing file";
+        write_text(path, has_original);
+        GraphOptions unsupported;
+        unsupported.kernel_runner_a65_workers = 1;
+        Graph custom_workers(unsupported);
+        custom_workers.add(model.graph());
+        require_neat_error([&] { custom_workers.save(path); }, error_codes::kPipelineShape,
+                           "kernel_runner_a65_workers", "rebuild");
+        require(read_text(path) == has_original, "failed save truncated the existing definition");
       }
       for (const std::string key : {"rescale_factor", "quantization_step"}) {
         for (const auto& invalid : {nlohmann::json(1e300), nlohmann::json("not-a-number")}) {

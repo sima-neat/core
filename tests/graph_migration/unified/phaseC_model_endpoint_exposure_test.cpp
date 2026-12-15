@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 
+#include <nlohmann/json.hpp>
 #include <opencv2/core/mat.hpp>
 
 namespace {
@@ -329,6 +330,7 @@ RUN_TEST("graph_migration_phaseC_model_endpoint_exposure_test", [] {
                         "model endpoint save should preserve model async queue depth option");
 
   Graph loaded = Graph::load(saved_path.string());
+  check_names(loaded, ingress, {"classes"}, "reloaded connected model");
   const std::string loaded_description = loaded.describe();
   require_contains_local(loaded_description, "endpoint image_l -> image_l",
                          "loaded graph should preserve left model endpoint edge");
@@ -347,6 +349,22 @@ RUN_TEST("graph_migration_phaseC_model_endpoint_exposure_test", [] {
                         "loaded graph should preserve model option name suffix when resaved");
   require_file_contains(resaved_path, "\"route_options\"",
                         "loaded graph should preserve route options when saved again");
+
+  const auto partial_path = tmp_path("phaseC_model_partial_roundtrip.neat.json");
+  partial.save(partial_path.string());
+  Graph loaded_partial = Graph::load(partial_path.string());
+  check_names(loaded_partial, {"camera", "image_uv"}, egress, "reloaded partial model");
+  std::ifstream saved_partial(partial_path);
+  auto wrong_port = nlohmann::json::parse(saved_partial);
+  saved_partial.close();
+  for (auto& edge : wrong_port["edges"]) {
+    if (edge.value("to_endpoint", "") == "image_l")
+      edge["to_endpoint"] = "missing_port";
+  }
+  std::ofstream(partial_path) << wrong_port.dump();
+  require_neat_error([&] { (void)Graph::load(partial_path.string()); }, error_codes::kIoParse,
+                     "missing_port", "original");
+  require(discovery_errors.str().empty(), discovery_errors.str());
 
   Model::RouteOptions route_opt;
   route_opt.name_suffix = "_route";
@@ -427,6 +445,17 @@ RUN_TEST("graph_migration_phaseC_model_endpoint_exposure_test", [] {
   require(loaded_linear_report.error_code.empty(),
           "loaded linear model Graph should validate, got " + loaded_linear_report.error_code +
               ": " + loaded_linear_report.repro_note);
+
+  // The alias belongs to the graph endpoint, not the generated output stage.
+  std::ifstream saved_linear(linear_saved_path);
+  auto alias = nlohmann::json::parse(saved_linear);
+  saved_linear.close();
+  alias["nodes"].back()["endpoint"] = "predictions";
+  std::ofstream(linear_saved_path) << alias.dump();
+  Graph::load(linear_saved_path.string()).save(linear_saved_path.string());
+  require_file_contains(linear_saved_path, "\"endpoint\":\"predictions\"",
+                        "model output alias should survive re-save");
+  (void)Graph::load(linear_saved_path.string());
 
   Graph preprocess_fragment = model.preprocess();
   const std::filesystem::path pre_saved_path =
