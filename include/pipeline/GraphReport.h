@@ -7,8 +7,8 @@
  * `GraphReport` is the framework's primary triage record: when something fails (or even
  * when validation passes), it returns a structured snapshot of the pipeline shape, GStreamer
  * bus messages, build-adaptation history, optional caps dumps and DOT graph paths, plus
- * **reproducer information** — a standalone `gst-launch-1.0` command that re-creates the
- * pipeline outside the framework, env-var suggestions, and a human-readable summary.
+ * **reproducer information** — a diagnostic `gst-launch-1.0` command (which can be redacted and
+ * is not a guaranteed reproducer), env-var suggestions, and a human-readable summary.
  *
  * @see NeatError for the exception type that carries this report
  */
@@ -128,11 +128,11 @@ struct BuildAdaptationSummary {
  * Returned by `Graph::validate()` (always) and carried by `NeatError::report()` (when
  * thrown). On success, contains the pipeline string and any informational diagnostics; on
  * failure, also contains `error_code`, captured bus messages, optional caps dumps, and a
- * standalone reproducer command.
+ * diagnostic launch command.
  *
  * **Triage workflow**: read `error_code` first (machine-bucketable), then `repro_note` (human
- * summary), then `bus[]` for first terminal errors, then `repro_gst_launch` to replay outside
- * the framework.
+ * summary), then `bus[]` for first terminal errors, then `repro_gst_launch` as a starting point
+ * outside the framework.
  *
  * @see NeatError, ValidateOptions
  * @ingroup diagnostics
@@ -156,8 +156,8 @@ struct GraphReport {
   std::vector<std::string> dot_paths; ///< Paths to GraphViz `.dot` files dumped for visualization.
 
   // ── Reproducer helpers ───────────────────────────────────────────────────────────────────
-  std::string repro_gst_launch; ///< Standalone `gst-launch-1.0 -v '...'` command that reproduces
-                                ///< the pipeline.
+  std::string repro_gst_launch; ///< Diagnostic `gst-launch-1.0 -v '...'` command; can be redacted
+                                ///< and may need changes to reproduce the failure.
   std::string repro_env;        ///< Suggested env vars for reproduction (GST_DEBUG, DOT dir, etc.).
   std::string repro_note;       ///< Human-readable summary + actionable hint.
 
