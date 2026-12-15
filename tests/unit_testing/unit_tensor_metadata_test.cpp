@@ -11,6 +11,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 
 using namespace simaai::neat;
 
@@ -52,6 +53,8 @@ TensorMetadata::Media camera_media() {
   m.crop_left = 0;
   m.crop_top = 8;
   m.decode_ns = 4000000;
+  m.exposure_ns = 8000000;
+  m.instant = TensorMetadata::Media::Instant::FrameEnd;
   return m;
 }
 
@@ -60,7 +63,8 @@ bool same_media(const TensorMetadata::Media& a, const TensorMetadata::Media& b) 
          a.wall_ns == b.wall_ns && a.codec == b.codec && a.keyframe == b.keyframe &&
          a.after_loss == b.after_loss && a.concealed == b.concealed && a.lost == b.lost &&
          a.coded_width == b.coded_width && a.coded_height == b.coded_height &&
-         a.crop_left == b.crop_left && a.crop_top == b.crop_top && a.decode_ns == b.decode_ns;
+         a.crop_left == b.crop_left && a.crop_top == b.crop_top && a.decode_ns == b.decode_ns &&
+         a.exposure_ns == b.exposure_ns && a.instant == b.instant;
 }
 
 bool same_stamp(const Stamp& a, const Stamp& b) {
@@ -118,6 +122,39 @@ void dataflow_media_rows() {
     core_media(nullptr, m, kFrame);
     require(!m.has_value(), "no row: no media");
   }
+  { // A camera frame's time: the exposure in ns (0 us in the row: unknown, -1), the instant
+    // source_time marks, and the wall clock of that instant as the row gives it.
+    namespace df = ::simaai::dataflow;
+    using simaai::neat::runtime::dataflow_codec::core_media;
+    using Instant = TensorMetadata::Media::Instant;
+    df::MediaRow row;
+    require(row.exposure_us == 0 && row.instant == df::MediaRow::Instant::Unknown,
+            "the runtime's row: no exposure, no instant");
+    std::optional<TensorMetadata::Media> m;
+    core_media(&row, m);
+    require(m && m->exposure_ns == -1 && m->instant == Instant::Unknown && m->wall_ns == 0,
+            "row without exposure or instant: unknown");
+    const std::pair<df::MediaRow::Instant, Instant> instants[] = {
+        {df::MediaRow::Instant::Unknown, Instant::Unknown},
+        {df::MediaRow::Instant::ExposureStart, Instant::ExposureStart},
+        {df::MediaRow::Instant::FrameEnd, Instant::FrameEnd},
+        {df::MediaRow::Instant::Arrival, Instant::Arrival}};
+    for (const auto& [in, out] : instants) {
+      row.instant = in;
+      row.exposure_us = 16'667;
+      row.wall = 1'796'900'000'123'456'789;
+      m.reset();
+      core_media(&row, m);
+      require(m && m->instant == out && m->exposure_ns == 16'667'000 &&
+                  m->wall_ns == 1'796'900'000'123'456'789,
+              "instant " + std::to_string(static_cast<int>(in)) + ": mapped, exposure in ns");
+    }
+    row.exposure_us = 0;
+    m.reset();
+    core_media(&row, m);
+    require(m && m->exposure_ns == -1 && m->instant == Instant::Arrival,
+            "an exposure of 0 us: unknown (-1)");
+  }
   { // The envelope a pull gives a camera frame, in a Sample's tensor as in a TensorList
     // (pulled_envelope): the stamp and the media row; the Sample's own fields follow that stamp.
     // A message without a media row gives no media.
@@ -134,6 +171,9 @@ void dataflow_media_rows() {
     row.codec = df::MediaRow::Codec::H265;
     row.flags = df::MediaRow::kAfterLoss;
     row.lost = 3;
+    row.exposure_us = 10'000;
+    row.instant = df::MediaRow::Instant::FrameEnd;
+    row.wall = 1'796'900'001'000'000'000;
     Tensor frame = cpu_tensor();
     frame.envelope = pulled_envelope(at, &row, streams, 40'000'000);
     const TensorMetadata md = frame.metadata();
@@ -142,8 +182,21 @@ void dataflow_media_rows() {
             "camera frame: the stamp");
     require(md.media && md.media->pts_ns == 240'000'000 && md.media->duration_ns == 40'000'000 &&
                 md.media->after_loss && md.media->lost == 3 &&
-                md.media->codec == EncodedSpec::Codec::H265,
+                md.media->codec == EncodedSpec::Codec::H265 &&
+                md.media->exposure_ns == 10'000'000 &&
+                md.media->instant == TensorMetadata::Media::Instant::FrameEnd &&
+                md.media->wall_ns == 1'796'900'001'000'000'000,
             "camera frame: the media row");
+    // A model's output computed from the frame: its port carries the frame's row, and the
+    // pulled output tensor gives the same time facts.
+    Tensor scores = cpu_tensor();
+    scores.envelope = pulled_envelope(at, &row, streams, 40'000'000);
+    const TensorMetadata out = scores.metadata();
+    require(out.media && out.media->exposure_ns == 10'000'000 &&
+                out.media->instant == TensorMetadata::Media::Instant::FrameEnd &&
+                out.media->wall_ns == 1'796'900'001'000'000'000 &&
+                out.stamp.source_time.ns == 1'000'000'000,
+            "model output: the frame's exposure, instant and wall clock");
     Sample sample;
     pipeline_internal::apply_pulled_stamp(frame.stamp(), sample);
     require(sample.stream_id == "cam" && sample.frame_id == 6, "camera frame: the Sample's fields");
@@ -160,7 +213,8 @@ RUN_TEST("unit_tensor_metadata_test", ([] {
              const TensorMetadata::Media d{};
              require(d.pts_ns == -1 && d.dts_ns == -1 && d.duration_ns == -1 && d.wall_ns == 0 &&
                          d.codec == EncodedSpec::Codec::UNKNOWN && !d.keyframe && d.lost == -1 &&
-                         d.decode_ns == -1,
+                         d.decode_ns == -1 && d.exposure_ns == -1 &&
+                         d.instant == TensorMetadata::Media::Instant::Unknown,
                      "Media's defaults read unknown");
            }
            const Tensor frame = pulled_camera_frame();
