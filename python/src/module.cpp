@@ -142,7 +142,8 @@ auto dequant_parameter_getter(std::optional<Value> DequantOptions::*scalar,
     if (options.*scalar) {
       return nb::cast(*(options.*scalar));
     }
-    if (options.processcvu_compiled_contract || !(options.*named).empty()) {
+    // An empty map reads as None, the model's own values, exactly as a None assignment stores it.
+    if (!(options.*named).empty()) {
       return nb::cast(options.*named, nb::rv_policy::reference_internal, nb::find(options));
     }
     return nb::none();
@@ -4504,14 +4505,16 @@ NB_MODULE(_pyneat_core, m) {
                                        &DequantOptions::q_scale_by_output),
               nb::for_setter("value"_a.none()),
               "Positive multiplier: (input - q_zp) / q_scale. For a model-bound node, "
-              "use a number for every output, a mapping by tensor route name, or None to reset.")
+              "use a number for every output, a mapping by tensor route name, or None to use "
+              "the model's values; None reads back as None.")
           .def_prop_rw(
               "q_zp",
               dequant_parameter_getter(&DequantOptions::q_zp, &DequantOptions::q_zp_by_output),
               dequant_parameter_setter(&DequantOptions::q_zp, &DequantOptions::q_zp_by_output),
               nb::for_setter("value"_a.none()),
               "INT8 zero point. For a model-bound node, use an integer for every output, "
-              "a mapping by tensor route name, or None to reset.")
+              "a mapping by tensor route name, or None to use the model's values; None reads "
+              "back as None.")
           .def_rw("num_buffers", &simaai::neat::DequantOptions::num_buffers)
           .def_rw("num_buffers_model", &simaai::neat::DequantOptions::num_buffers_model)
           .def_rw("num_buffers_locked", &simaai::neat::DequantOptions::num_buffers_locked);

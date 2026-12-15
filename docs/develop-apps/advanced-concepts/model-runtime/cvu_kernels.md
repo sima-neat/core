@@ -35,7 +35,7 @@ Bridge FP32 / BF16 / INT8 across the MLA boundary:
 
 In C++, use `q_scale` or `q_zp` to set one value for every output, or `q_scale_by_output` and `q_zp_by_output` to set values by name. Conflicting edits to the scalar and a named value for the same parameter are rejected. In Python, assign a number or a dictionary to `q_scale` or `q_zp`; when a field returns a mapping, you can edit it in place.
 
-Use the published `tensor.route.name` as the key, not its position or the graph endpoint name. With no scalar override, names you omit keep their compiled values. Scale and zero point are independent: erase a named entry or clear a C++ scalar with `std::nullopt`, or assign `None` to the Python field to restore the model values for that parameter. The override affects only the `Dequant` node you create; it does not change the model.
+Use the published `tensor.route.name` as the key, not its position or the graph endpoint name. With no scalar override, names you omit keep their compiled values. Scale and zero point are independent: erase a named entry or clear a C++ scalar with `std::nullopt`, or assign `None` to the Python field to restore the model values for that parameter; the field then reads `None`. The override affects only the `Dequant` node you create; it does not change the model.
 
 ### Fused kernels
 

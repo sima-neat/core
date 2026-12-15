@@ -246,12 +246,15 @@ def test_dequant_options_from_model():
     with pytest.raises(pyneat.NeatError, match="finite positive multiplier") as error:
       pyneat.nodes.dequant(opt)
     assert error.value.error_code == pyneat.ERROR_OPTION_OUT_OF_RANGE
+    assert f"q_scale value {invalid:g} is invalid" in str(error.value)
   opt.q_scale = None
   opt.q_zp = -129
   with pytest.raises(pyneat.NeatError, match="INT8 zero point") as error:
     pyneat.nodes.dequant(opt)
   assert error.value.error_code == pyneat.ERROR_OPTION_OUT_OF_RANGE
   opt.q_zp = None
+  # None means the model's own values, and reads back as set.
+  assert opt.q_scale is None and opt.q_zp is None
   assert isinstance(pyneat.nodes.dequant(opt), pyneat.Node)
 
   standalone = pyneat.DequantOptions()

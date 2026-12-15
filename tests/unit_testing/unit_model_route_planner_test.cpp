@@ -968,6 +968,8 @@ RUN_TEST(
           reject(named, name.c_str());
           named.q_scale_by_output = {{name, 0.0}};
           reject(named, "finite positive multiplier");
+          named.q_scale_by_output = {{name, 1e-100}};
+          reject(named, "q_scale value 1e-100 is invalid");
           named.q_scale_by_output = {{name, 0.25}};
           named.q_zp_by_output = {{name, 128}};
           reject(named, "INT8 zero point");

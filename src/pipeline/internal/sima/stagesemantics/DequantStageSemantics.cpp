@@ -81,9 +81,11 @@ resolve_model_dequant_parameter(std::string_view parameter, const std::vector<St
       const auto constraint = std::is_same_v<Value, double>
                                   ? "a finite positive multiplier usable in FP32"
                                   : "an INT8 zero point in [-128, 127]";
-      contracts::throw_invalid_option("Dequant: " + std::string(parameter) + " value " +
-                                      std::to_string(value) + " is invalid; supply " + constraint +
-                                      ".");
+      // Stream formatting keeps tiny values recognizable (1e-100, not 0.000000).
+      std::ostringstream message;
+      message << "Dequant: " << parameter << " value " << value << " is invalid; supply "
+              << constraint << ".";
+      contracts::throw_invalid_option(message.str());
     }
   };
   auto effective = defaults;

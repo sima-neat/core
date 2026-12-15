@@ -428,8 +428,15 @@ def test_model_bound_dequant_uses_explicit_quantization():
         actual, (raw.astype(np.float32) + 7) / default_scale, rtol=1e-6, atol=1e-6)
 
     opt.q_zp = None
+    assert opt.q_scale is None and opt.q_zp is None
     _, restored = run_graph(opt)
     np.testing.assert_allclose(restored, default, rtol=1e-6, atol=1e-6)
+
+    opt.q_scale = {name: 5.0}
+    assert dict(opt.q_scale.items()) == {name: 5.0}
+    _, actual = run_graph(opt)
+    np.testing.assert_allclose(
+        actual, (raw.astype(np.float32) - default_zero) / 5.0, rtol=1e-6, atol=1e-6)
 
 
 def test_model_bound_dequant_changes_only_the_named_output():
