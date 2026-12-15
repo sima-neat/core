@@ -27,7 +27,7 @@ SiMa.ai Neat Library 的版本資訊。
 
 - `Graph::load()` 會根據 `source_path` 指向的封存檔及儲存的選項重建模型節點，不會使用檔案中產生的節點選項、標籤和啟動文字。載入器不會驗證封存檔是否與原始檔案相同，請保留原始封存檔。模型回報結構化錯誤時，會保留診斷及復原建議，並指出失敗的片段。若 Core 無法重建相同的節點，請重新建立並儲存圖形。需要特定型別設定的獨立節點仍可能要在程式碼中重新建立。
 - 含有 `Model` 片段的圖形現在會儲存包含該片段的圖形所設定的非預設 `kernel_runner_a65_workers` 值；未記錄時使用 `2`。不含模型片段的圖形不會儲存此設定。
-- 0.7.0 之前儲存的檔案不會記錄模型選項 `num_classes`、`decode_type_option`、`semantic_segmentation` 和 `advanced_execution`、路由選項 `advanced_execution`，以及所屬圖形的執行設定，因此載入時會使用預設值；若您的圖形設定了其中任何一項，請在程式碼中重新建立一次，再重新儲存。
+- 0.7.0 之前儲存的檔案可能未記錄模型選項 `num_classes`、`decode_type_option`、`semantic_segmentation` 和 `advanced_execution`、路由選項 `advanced_execution`，以及所屬圖形的執行設定；未記錄的設定在載入時會使用預設值。若您的圖形設定了其中任何一項，請在程式碼中重新建立一次，再重新儲存。
 
 ### 輸出配置 {#v070-output-placement}
 

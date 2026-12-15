@@ -746,7 +746,7 @@ run = loaded.build()
 
 儲存含有 `Model` 片段的圖形時，系統會記錄包含該片段的圖形所設定的非預設 `kernel_runner_a65_workers` 值，而非片段自身的設定。有效範圍為 `1` 到 `64`，未記錄此設定的檔案會使用 `2`。不含模型片段的圖形不會儲存此設定。圖形檔案不會保留所有執行設定；請使用支援的值，或將無法儲存的設定留在應用程式程式碼中。
 
-0.7.0 之前儲存的檔案不會記錄模型選項 `num_classes`、`decode_type_option`、`semantic_segmentation` 和 `advanced_execution`、路由選項 `advanced_execution`，以及包含該片段的圖形所用的執行設定，例如 `kernel_runner_a65_workers`。載入這類檔案時，這些設定會使用預設值；若您的圖形設定了其中任何一項，請在程式碼中重新建立圖形一次，再重新儲存。
+0.7.0 之前儲存的檔案可能未記錄模型選項 `num_classes`、`decode_type_option`、`semantic_segmentation` 和 `advanced_execution`、路由選項 `advanced_execution`，以及包含該片段的圖形所用的執行設定，例如 `kernel_runner_a65_workers`。未記錄的設定在載入時會使用預設值；若您的圖形設定了其中任何一項，請在程式碼中重新建立圖形一次，再重新儲存。
 
 只有模型片段會從封存檔重建。某些獨立節點，例如 `Preproc` 或 `SimaBoxDecode`，需要特定型別的設定，而圖形檔案不一定會保留這些設定。這種情況下，可能要先在程式碼中重新建立獨立節點，才能建置圖形。
 
