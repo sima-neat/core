@@ -502,6 +502,34 @@ def test_genai_request_list_mutation():
   assert other.tools == {"a": [1, True, None]} and len(previous_tools) == 1
 
 
+@pytest.mark.parametrize("field", ["tools", "tool_calls", "messages"])
+@pytest.mark.parametrize("append", [False, True], ids=["assignment", "append"])
+def test_genai_request_json_preserves_embedded_nuls(field, append):
+  request = pyneat.GenerationRequest()
+  message = pyneat.ChatMessage()
+  expected = {"a": "first", "a\0b": "café\0日本語"}
+  payload = expected.copy()
+  if field == "messages":
+    # Seed the live dict directly so this case isolates the nested message copy.
+    message.tool_calls = [{"function": {}}]
+    message.tool_calls[0]["function"]["arguments"] = payload
+    owner, item = request, message
+  else:
+    owner = request if field == "tools" else message
+    item = {"function": {"arguments": payload}}
+
+  if append:
+    getattr(owner, field).append(item)
+  else:
+    setattr(owner, field, [item])
+
+  stored, = getattr(owner, field)
+  if field == "messages":
+    stored, = stored.tool_calls
+  payload["a"] = "outside"
+  assert stored["function"]["arguments"] == expected
+
+
 def test_genai_top_level_and_namespace_aliases_exist():
   assert pyneat.genai.ASRTask is pyneat.ASRTask
   assert pyneat.genai.CacheCapacityError is pyneat.CacheCapacityError

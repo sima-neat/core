@@ -243,8 +243,10 @@ nb::object json_to_python(const nlohmann::json& value) {
     return nb::int_(value.get<std::uint64_t>());
   if (value.is_number_float())
     return nb::float_(value.get<double>());
-  if (value.is_string())
-    return nb::str(value.get_ref<const std::string&>().c_str());
+  if (value.is_string()) {
+    const auto& text = value.get_ref<const std::string&>();
+    return nb::str(text.c_str(), text.size());
+  }
   if (value.is_array()) {
     nb::list out;
     for (const auto& item : value) {
@@ -255,7 +257,8 @@ nb::object json_to_python(const nlohmann::json& value) {
   if (value.is_object()) {
     nb::dict out;
     for (auto it = value.begin(); it != value.end(); ++it) {
-      out[nb::str(it.key().c_str())] = json_to_python(it.value());
+      const auto& key = it.key();
+      out[nb::str(key.c_str(), key.size())] = json_to_python(it.value());
     }
     return std::move(out);
   }
