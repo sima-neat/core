@@ -2755,7 +2755,8 @@ void oriented_contract_and_execution() {
         2., "preproc_affine_scale_y", G_TYPE_DOUBLE, sy, "preproc_affine_offset_x", G_TYPE_DOUBLE,
         10., "preproc_affine_offset_y", G_TYPE_DOUBLE, -10., nullptr);
     const auto selected = resolve(executor.preparer(), carriers);
-    require(std::holds_alternative<c::Error>(selected) == (sy != 2.),
+    // One ulp is within the whole-pixel rounding of a letterbox.
+    require(std::holds_alternative<c::Error>(selected) == (sy == 3. || !std::isfinite(sy)),
             "OBB geometry resolver accepted anisotropic/nonfinite transform or failed retry");
     if (sy == 2.) {
       const auto variant = take(selected);
@@ -2908,11 +2909,13 @@ void normalization() {
   require(check(chw).decode_member == 0,
           "CHW logical axes over explicit HWC FP32 storage added an unnecessary copy");
   auto packed = source(BoxDecodeType::YoloV26);
-  input(packed, 8, 8, 16, "INT8", 0);
+  input(packed, 8, 8, 4, "INT8", 0);
+  packed.payload.slice_shapes[0].sizes[2] = 16;
   input(packed, 8, 8, 16, "INT8", 0);
   require(check(packed).decode_member == 0, "C-block coordinates must not add a detess pass");
   auto hwc16 = source(BoxDecodeType::YoloV26);
-  input(hwc16, 8, 8, 16, "BF16", 2);
+  input(hwc16, 8, 8, 4, "BF16", 2);
+  hwc16.payload.slice_shapes[0].sizes[2] = 16;
   input(hwc16, 8, 8, 16, "BF16", 2);
   require(check(hwc16).decode_member == 2, "HWC-C16 normalization missing");
 }
@@ -2994,7 +2997,9 @@ void output_capacity() {
       const std::string message = error.what();
       rejected = capacity == 0
                      ? message.find("top_k is unresolved") != std::string::npos &&
-                           message.find("positive output capacity") != std::string::npos
+                           message.find("positive output capacity") != std::string::npos &&
+                           message.find("Model::Options (C++)") != std::string::npos &&
+                           message.find("ModelOptions (Python)") != std::string::npos
                      : message.find("top_k output capacity must be 1..65536") != std::string::npos;
     }
     require(rejected, "invalid output capacity did not produce its specific diagnostic");
@@ -3033,10 +3038,154 @@ void rejects() {
     throw std::runtime_error("crop accepted");
   } catch (const std::invalid_argument&) {
   }
+  const auto expect_box_error = [&](int depth, const char* expected, const char* hint) {
+    try {
+      check(s, {640, 640, 640, 640, ResizeMode::Letterbox});
+      throw std::runtime_error("incompatible box head accepted");
+    } catch (const std::invalid_argument& error) {
+      const std::string message = error.what();
+      require(message.find(box_decode_type_token(s.payload.decode_type)) != std::string::npos &&
+                  message.find(expected) != std::string::npos &&
+                  message.find("Input 0 has " + std::to_string(depth) + " channels") !=
+                      std::string::npos &&
+                  message.find(hint) != std::string::npos,
+              "box refusal lost the decoder, input, depth or fix");
+    }
+  };
+  for (auto type : {BoxDecodeType::YoloV26, BoxDecodeType::YoloV6, BoxDecodeType::YoloV26Pose,
+                    BoxDecodeType::YoloV26Seg}) {
+    const bool pose = type == BoxDecodeType::YoloV26Pose;
+    const bool seg = type == BoxDecodeType::YoloV26Seg;
+    s = source(type, pose ? 1 : 2);
+    for (int n : {80, 40, 20}) {
+      input(s, n, n, 64);
+      input(s, n, n, pose ? 1 : 2);
+      if (pose || seg)
+        input(s, n, n, pose ? 51 : 32);
+    }
+    if (seg)
+      input(s, 160, 160, 32);
+    expect_box_error(64, "4 l/t/r/b distance channels", "YoloV8");
+  }
+  s = source(BoxDecodeType::YoloV26);
+  input(s, 8, 8, 64, "INT8", 0);
+  s.payload.slice_shapes[0].sizes[2] = 16;
+  input(s, 8, 8, 2, "INT8", 0);
+  expect_box_error(64, "4 l/t/r/b distance channels", "YoloV8");
+
+  for (int depth : {4, 32, 68, 128}) {
+    s = source(BoxDecodeType::YoloV8);
+    input(s, 8, 8, depth);
+    input(s, 8, 8, 2);
+    expect_box_error(depth, "64 DFL channels", depth == 4 ? "YoloV26" : "decode_type_option");
+  }
+  s = source(BoxDecodeType::YoloV8);
+  input(s, 8, 8, 64);
+  input(s, 8, 8, 1);
+  try {
+    check(s);
+    throw std::runtime_error("undersized score storage accepted");
+  } catch (const std::invalid_argument& error) {
+    require(std::string(error.what()).find("logical channel count exceeds source storage") !=
+                std::string::npos,
+            "score storage refusal lost its reason");
+  }
+  // Channel padding of dense storage is not box depth.
+  s = source(BoxDecodeType::YoloV26);
+  input(s, 8, 8, 4, "INT8");
+  input(s, 8, 8, 2, "INT8");
+  auto& padded = s.runtime_contract.logical_inputs.front();
+  padded.shape.back() = 16;
+  padded.stride_bytes = {8 * 16, 16, 1};
+  padded.size_bytes = 8 * 8 * 16;
+  check(s);
 }
 #include "boxdecode_obb_conversion_cases.inc"
 #include "boxdecode_obb_publication_cases.inc"
 #include "boxdecode_roi_affine_cases.inc"
+// A letterbox rounds the scaled image to whole pixels, so an ordinary frame publishes X and Y
+// scales that differ slightly. 128x85 into 64x64 is 64x42.5: 43 rows.
+void oriented_letterbox_rounding(BoxDecodeType type) {
+  auto heads = source(type, 2);
+  heads.payload.decode_type_option = BoxDecodeTypeOption::GroupedByRoleLogit;
+  heads.payload.nms_iou_threshold = 0;
+  for (int channels : {type == BoxDecodeType::YoloV8Obb ? 64 : 4, 2, 1})
+    for (int side : {8, 4, 2})
+      input(heads, side, side, channels, "FP32");
+  heads = roi_heads(std::move(heads));
+  const auto frame = [](int width, int height, std::array<std::int64_t, 4> placed) {
+    const double x = double(width) / double(placed[2]), y = double(height) / double(placed[3]);
+    RoiFrame published;
+    published.original_width = width;
+    published.original_height = height;
+    published.canvas = 64;
+    published.primary = {0, 0, width, height};
+    published.placed = placed;
+    published.affine = {x, 0., -double(placed[0]) * x, 0., y, -double(placed[1]) * y};
+    return roi_carrier(published);
+  };
+  // The cold seed is the nearest Preproc's own geometry: an exact letterbox, a rounded one, or a
+  // later image stage that only sees the finished 64x64 canvas.
+  struct Seed {
+    int width, height;
+    ResizeMode mode;
+  };
+  for (const Seed seed :
+       {Seed{128, 64, ResizeMode::Letterbox}, Seed{128, 85, ResizeMode::Letterbox},
+        Seed{64, 64, ResizeMode::Stretch}}) {
+    PreprocOptions options;
+    options.set_input_shape({seed.height, seed.width, 3});
+    options.input_img_type = options.output_img_type = "RGB";
+    options.set_output_shape({64, 64, 3});
+    options.scaled_width = options.scaled_height = 64;
+    options.output_dtype = "BF16";
+    options.tessellate = false;
+    options.single_output_handoff = true;
+    options.aspect_ratio = seed.mode == ResizeMode::Letterbox;
+    CompiledNodeContract preproc;
+    std::string error;
+    require(Preproc(options).compile_node_contract({}, &preproc, &error), error.c_str());
+    ContractCompileInput context;
+    context.upstream_preprocess = &preproc.processcvu.value();
+    const auto admitted = compile_boxdecode_kernel(heads, context, {64, 64, 0, 0, seed.mode});
+    test::OperationProbe executor;
+    require(!executor.prepare(admitted.recipe->members[0].executable),
+            "rounded letterbox OBB preparation");
+    auto resolve = admitted.recipe->resolver_factories.front().instantiate();
+    const auto select = [&](const test::GstBufferOwner& carrier) {
+      const std::array<GstBuffer*, 1> carriers{carrier.get()};
+      return resolve(executor.preparer(), carriers);
+    };
+    const auto decodes = [&](const test::GstBufferOwner& carrier) {
+      return std::holds_alternative<c::PreparedSelection>(select(carrier));
+    };
+    if (seed.mode == ResizeMode::Stretch) {
+      // The frame keeps the letterbox's affine, with the whole canvas as the placed image.
+      RoiFrame chained;
+      chained.original_width = 100;
+      chained.original_height = 66;
+      chained.canvas = 64;
+      chained.mode = "stretch";
+      chained.primary = chained.placed = {0, 0, 64, 64};
+      chained.affine = {100. / 64, 0., 0., 0., 66. / 43, -660. / 43};
+      require(decodes(roi_carrier(chained)),
+              "a rounded letterbox behind another image stage was refused");
+      chained.affine = {100. / 64, 0., 0., 0., 66. / 64, 0.};
+      require(is_error(select(roi_carrier(chained)), "equal authoritative affine scales"),
+              "a stretch behind another image stage decoded as oriented boxes");
+      continue;
+    }
+    require(decodes(frame(128, 64, {0, 16, 64, 32})), "an exact letterbox was refused");
+    require(decodes(frame(128, 85, {0, 10, 64, 43})),
+            "a centered letterbox rounded up to whole pixels was refused");
+    // 100x66 is 64x42.24: the Model's top-left letterbox rounds down to 42 rows.
+    require(decodes(frame(100, 66, {0, 0, 64, 42})),
+            "a top-left letterbox rounded to the nearest pixel was refused");
+    require(decodes(frame(85, 128, {10, 0, 43, 64})), "a rounded portrait letterbox was refused");
+    require(is_error(select(frame(128, 85, {0, 0, 64, 64})), "equal authoritative affine scales"),
+            "a stretch decoded as oriented boxes");
+  }
+}
 void linear_metadata_contracts() {
   require(boxdecode_linear_storage({1, 4, 8, 6}, {}, "NCHW", 4)->stride_bytes ==
               std::vector<std::int64_t>{24, 4, 192},
@@ -3079,6 +3228,10 @@ void linear_metadata_contracts() {
 } // namespace
 int main(int argc, char** argv) {
   try {
+    if (argc == 2 && std::string(argv[1]) == "--reject-invalid-recipes") {
+      rejects();
+      return 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "--ssd-completion-guard-test") {
       check_ssd_artifact_completion_guard(argv[0]);
       return 0;
@@ -3155,6 +3308,8 @@ int main(int argc, char** argv) {
     oriented_publication_sample_bridge(BoxDecodeType::YoloV8Obb);
     oriented_source_geometry(BoxDecodeType::YoloV8Obb);
     oriented_source_geometry();
+    oriented_letterbox_rounding(BoxDecodeType::YoloV8Obb);
+    oriented_letterbox_rounding(BoxDecodeType::YoloV26Obb);
     oriented_publication_sample_bridge();
     linear_metadata_contracts();
     focal_query_contract();
