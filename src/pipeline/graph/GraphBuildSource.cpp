@@ -6,6 +6,7 @@
 
 #include "GraphDetail.h"
 #include "internal/GraphBuildInternal.h"
+#include "pipeline/internal/InputStreamUtil.h"
 #include "pipeline/internal/RtpJpegEndMarker.h"
 #include "pipeline/internal/TensorUtil.h"
 
@@ -1348,7 +1349,7 @@ GstPadProbeReturn fused_realtime_pad_probe_cb(GstPad* pad, GstPadProbeInfo* info
 
   std::string stream_id;
   gint64 frame_id = -1;
-  if (GstCustomMeta* meta = gst_buffer_get_custom_meta(buffer, "GstSimaMeta")) {
+  if (GstCustomMeta* meta = sima_meta_find(buffer)) {
     if (GstStructure* s = gst_custom_meta_get_structure(meta)) {
       if (const char* stream = gst_structure_get_string(s, "orig-stream-id")) {
         stream_id = stream;
@@ -1565,7 +1566,7 @@ std::string fused_stage_counter_stream_id(GstBuffer* buffer) {
   if (!buffer) {
     return {};
   }
-  if (GstCustomMeta* meta = gst_buffer_get_custom_meta(buffer, "GstSimaMeta")) {
+  if (GstCustomMeta* meta = sima_meta_find(buffer)) {
     if (GstStructure* s = gst_custom_meta_get_structure(meta)) {
       if (const char* stream = gst_structure_get_string(s, "orig-stream-id")) {
         return stream;

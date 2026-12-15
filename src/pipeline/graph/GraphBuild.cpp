@@ -372,7 +372,7 @@ bool extract_element_timing_key(GstBuffer* buf, pipeline_internal::ElementTiming
     // are not: never guess a correlation key from one of the two headers.
     if (!error.empty())
       return false;
-    GstCustomMeta* meta = gst_buffer_get_custom_meta(buf, "GstSimaMeta");
+    GstCustomMeta* meta = sima_meta_find(buf);
     GstStructure* s = meta ? gst_custom_meta_get_structure(meta) : nullptr;
     if (!s)
       return false;
