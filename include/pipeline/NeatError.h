@@ -6,8 +6,8 @@
  * Every `Graph::build()`, `Model::run()`, `Run::push()`, etc. that fails throws `NeatError`.
  * The exception's `what()` string is human-readable; `.report()` returns the structured
  * `GraphReport` with `error_code`, `repro_note`, GStreamer bus messages, a diagnostic
- * `gst-launch-1.0` command (can be redacted), and DOT graph paths. Catch this exception type to
- * handle all framework failures uniformly.
+ * `gst-launch-1.0` command when available (can be redacted), and DOT graph paths. Catch this
+ * exception type to handle all framework failures uniformly.
  */
 #pragma once
 
