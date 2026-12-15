@@ -653,7 +653,7 @@ BoxDecode 호출마다 ROI를 하나씩 전달하십시오. ROI 목록 버퍼에
 
 | 프로필 | 프로필의 크기 조정 규칙 내 단일 ROI, 자르기 또는 늘이기 |
 | --- | --- |
-| YOLO26, YOLOv5, YOLOv6, YOLOv7, YOLOv8, YOLOv9, YOLOv10, YOLOX, 디코딩된 YOLO, EfficientDet, CenterNet, DETR, DetrFocal, SSD(91 클래스 다중 클래스 SSD 레시피 제외) | 소스 프레임 픽셀 단위의 박스 |
+| YOLO26, YOLOv5, YOLOv6, YOLOv7, YOLOv8(YOLO11 모델 포함), YOLOv9, YOLOv10, YOLOX, 디코딩된 YOLO, EfficientDet, CenterNet, DETR, DetrFocal, SSD(91 클래스 다중 클래스 SSD 레시피 제외) | 소스 프레임 픽셀 단위의 박스 |
 | YOLOX 분할 및 포즈 | 소스 프레임 픽셀 단위의 박스와 키포인트, 마스크는 모델 격자 유지 |
 | 회전 박스 | 소스 프레임 픽셀 단위의 박스, 배율이 [같아야 함](#yolo26-oriented-boxes) |
 | YOLOv8 및 YOLO26 포즈, YOLOv5, YOLOv7, YOLOv8, YOLOv9, YOLOv10 및 YOLO26 분할, 91 클래스 SSD-Mobile-300-v1 및 SSDlite-Mobile-320-v1 | 변환이 수락되면 소스 프레임 픽셀 단위의 박스와 키포인트, 마스크는 모델 격자 유지. 그렇지 않으면 프로필 이름과 함께 ROI가 거부됨 |

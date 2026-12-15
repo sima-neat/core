@@ -865,7 +865,7 @@ Pass one ROI per BoxDecode call. For an ROI-list buffer, use capacity 1.
 
 | Profile | Single ROI, crop or stretch, within the profile's resize rules |
 | --- | --- |
-| YOLO26, YOLOv5, YOLOv6, YOLOv7, YOLOv8, YOLOv9, YOLOv10, YOLOX, decoded YOLO, EfficientDet, CenterNet, DETR, DetrFocal, SSD (not the 91-class multiclass SSD recipes) | Boxes in source-frame pixels |
+| YOLO26, YOLOv5, YOLOv6, YOLOv7, YOLOv8 (also YOLO11 models), YOLOv9, YOLOv10, YOLOX, decoded YOLO, EfficientDet, CenterNet, DETR, DetrFocal, SSD (not the 91-class multiclass SSD recipes) | Boxes in source-frame pixels |
 | YOLOX segmentation and pose | Boxes and keypoints in source-frame pixels; masks keep the model grid |
 | Oriented boxes | Boxes in source-frame pixels; the scales must be [equal](#yolo26-oriented-boxes) |
 | YOLOv8 and YOLO26 pose; YOLOv5, YOLOv7, YOLOv8, YOLOv9, YOLOv10 and YOLO26 segmentation; 91-class SSD-Mobile-300-v1 and SSDlite-Mobile-320-v1 | When the transform is accepted, boxes and keypoints in source-frame pixels; masks keep the model grid. Otherwise the ROI is refused, naming the profile |

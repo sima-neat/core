@@ -642,7 +642,7 @@ Core 保留這些逐埠資訊供 Kernels 准入使用，而不會將第一個輸
 
 | 設定檔 | 在設定檔的調整大小規則內的單一 ROI、裁切或拉伸 |
 | --- | --- |
-| YOLO26、YOLOv5、YOLOv6、YOLOv7、YOLOv8、YOLOv9、YOLOv10、YOLOX、已解碼的 YOLO、EfficientDet、CenterNet、DETR、DetrFocal、SSD（不含 91 類別的多類別 SSD 配方） | 以來源影格像素表示的邊界框 |
+| YOLO26、YOLOv5、YOLOv6、YOLOv7、YOLOv8（也包括 YOLO11 模型）、YOLOv9、YOLOv10、YOLOX、已解碼的 YOLO、EfficientDet、CenterNet、DETR、DetrFocal、SSD（不含 91 類別的多類別 SSD 配方） | 以來源影格像素表示的邊界框 |
 | YOLOX 分割與姿態 | 以來源影格像素表示的邊界框與關鍵點；遮罩維持模型網格 |
 | 旋轉框 | 以來源影格像素表示的邊界框；縮放比例必須[相同](#yolo26-oriented-boxes) |
 | YOLOv8 與 YOLO26 姿態；YOLOv5、YOLOv7、YOLOv8、YOLOv9、YOLOv10 與 YOLO26 分割；91 類別的 SSD-Mobile-300-v1 與 SSDlite-Mobile-320-v1 | 轉換被接受時，以來源影格像素表示的邊界框與關鍵點；遮罩維持模型網格。否則會拒絕該 ROI，並指出設定檔名稱 |

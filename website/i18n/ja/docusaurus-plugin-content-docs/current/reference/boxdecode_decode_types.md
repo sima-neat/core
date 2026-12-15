@@ -612,7 +612,7 @@ BoxDecode の呼び出しごとに ROI を 1 つ渡してください。ROI リ�
 
 | プロファイル | プロファイルのリサイズ規則内での単一 ROI、クロップ、またはストレッチ |
 | --- | --- |
-| YOLO26、YOLOv5、YOLOv6、YOLOv7、YOLOv8、YOLOv9、YOLOv10、YOLOX、デコード済み YOLO、EfficientDet、CenterNet、DETR、DetrFocal、SSD (91 クラスのマルチクラス SSD レシピを除く) | ソースフレームのピクセル単位のボックス |
+| YOLO26、YOLOv5、YOLOv6、YOLOv7、YOLOv8 (YOLO11 モデルも含む)、YOLOv9、YOLOv10、YOLOX、デコード済み YOLO、EfficientDet、CenterNet、DETR、DetrFocal、SSD (91 クラスのマルチクラス SSD レシピを除く) | ソースフレームのピクセル単位のボックス |
 | YOLOX のセグメンテーションと姿勢 | ソースフレームのピクセル単位のボックスとキーポイント。マスクはモデルグリッドのまま |
 | 回転ボックス | ソースフレームのピクセル単位のボックス。倍率は[等しい](#yolo26-oriented-boxes)必要があります |
 | YOLOv8 と YOLO26 の姿勢、YOLOv5、YOLOv7、YOLOv8、YOLOv9、YOLOv10、YOLO26 のセグメンテーション、91 クラスの SSD-Mobile-300-v1 と SSDlite-Mobile-320-v1 | 変換が受け付けられた場合、ソースフレームのピクセル単位のボックスとキーポイント。マスクはモデルグリッドのまま。それ以外の場合、ROI はプロファイル名を示して拒否されます |
