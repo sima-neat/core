@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import textwrap
+import time
 import venv
 from pathlib import Path
 
@@ -1653,11 +1654,30 @@ def test_devkit_pyneat_probe_stderr_is_not_a_reply(tmp_path: Path) -> None:
     assert "9.9.9" not in result.stderr
 
 
-@pytest.mark.parametrize("ignore_term", [False, True], ids=["term", "kill-after"])
-def test_devkit_pyneat_import_timeout_is_nonfatal(tmp_path: Path, ignore_term: bool) -> None:
+@pytest.mark.parametrize(
+    ("ignore_term", "spawn_helper"),
+    [(False, False), (True, False), (False, True)],
+    ids=["term", "kill-after", "kill-helper-after-leader-exits"],
+)
+def test_devkit_pyneat_import_timeout_is_nonfatal(
+    tmp_path: Path, ignore_term: bool, spawn_helper: bool,
+) -> None:
     env, selected_venv, _, _ = optional_distribution_env(tmp_path, "pyneat")
     marker = tmp_path / "import-progress"
     probe_pid = tmp_path / "import-pid"
+    helper_marker = tmp_path / "helper-progress"
+    helper_source = textwrap.dedent(f"""\
+        import os
+        import signal
+        import time
+        from pathlib import Path
+
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        progress = Path({str(helper_marker)!r})
+        progress.write_text(f"{{os.getpid()}} started", encoding="utf-8")
+        time.sleep(8)
+        progress.write_text(f"{{os.getpid()}} finished", encoding="utf-8")
+        """)
     handler = "SIG_IGN" if ignore_term else "SIG_DFL"
     make_pyneat_python(
         selected_venv,
@@ -1665,10 +1685,18 @@ def test_devkit_pyneat_import_timeout_is_nonfatal(tmp_path: Path, ignore_term: b
         f"""\
         import os
         import signal
+        import subprocess
+        import sys
         import time
         from pathlib import Path
 
         signal.signal(signal.SIGTERM, signal.{handler})
+        if {spawn_helper!r}:
+            # Inherit the private process group, but not the supervisor reply pipe.
+            subprocess.Popen(
+                [sys.executable, "-I", "-B", "-c", {helper_source!r}],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
         Path({str(probe_pid)!r}).write_text(str(os.getpid()), encoding="utf-8")
         progress = Path({str(marker)!r})
         progress.write_text("started", encoding="utf-8")
@@ -1687,6 +1715,22 @@ def test_devkit_pyneat_import_timeout_is_nonfatal(tmp_path: Path, ignore_term: b
         assert marker.read_text(encoding="utf-8") == "started"
         with pytest.raises(ProcessLookupError):
             os.kill(int(probe_pid.read_text(encoding="utf-8")), 0)
+        if spawn_helper:
+            helper_pid, state = helper_marker.read_text(encoding="utf-8").split()
+            assert state == "started"
+            stat = Path(f"/proc/{int(helper_pid)}/stat")
+            # The kernel can finish delivering KILL after the leader is reaped.
+            until = time.monotonic() + 1
+            while True:
+                try:
+                    state = stat.read_text(encoding="utf-8").rsplit(") ", 1)[1].split()[0]
+                except FileNotFoundError:
+                    break
+                if state == "Z":
+                    break
+                assert time.monotonic() < until, "same-group helper survived the import deadline"
+                time.sleep(0.01)
+            assert helper_marker.read_text(encoding="utf-8") == f"{helper_pid} started"
 
     text = run_neat(tmp_path, ["status", "--offline"], env, script=script)
     assert text.returncode == 0, text.stderr
@@ -1696,6 +1740,8 @@ def test_devkit_pyneat_import_timeout_is_nonfatal(tmp_path: Path, ignore_term: b
     assert "import failed" not in line and "not installed" not in line
     marker.unlink()
     probe_pid.unlink()
+    if spawn_helper:
+        helper_marker.unlink()
     result = run_neat(tmp_path, ["status", "--offline", "--json"], env, script=script)
     assert result.returncode == 0, result.stderr
     assert_probe_reaped()

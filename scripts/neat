@@ -388,11 +388,12 @@ discover_distribution_version() {
     if [[ "${check_import}" -eq 1 ]]; then
       # The system interpreter supervises a separate session; only the selected
       # interpreter reads the probe from stdin and imports the package.
-      probe_cmd=(/usr/bin/python3 -I -B -c '
+      probe_cmd=(/usr/bin/python3 -I -B -S -c '
 import os
 import signal
 import subprocess
 import sys
+import time
 
 def signal_group(child, sig):
     try:
@@ -404,15 +405,12 @@ with subprocess.Popen(sys.argv[1:], start_new_session=True,
                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as child:
     try:
         output, _ = child.communicate(timeout=15)
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as elapsed:
         signal_group(child, signal.SIGTERM)
-        try:
-            output, _ = child.communicate(timeout=1)
-        except subprocess.TimeoutExpired as elapsed:
-            signal_group(child, signal.SIGKILL)
-            # Keep the flushed reply without waiting for additional pipe data.
-            output = elapsed.output or b""
-        sys.stdout.buffer.write(output)
+        # Keep the leader unreaped: a helper can outlive it without holding the pipe.
+        time.sleep(1)
+        signal_group(child, signal.SIGKILL)
+        sys.stdout.buffer.write(elapsed.output or b"")
         sys.exit(124)
 
     sys.stdout.buffer.write(output)
