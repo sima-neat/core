@@ -21,7 +21,7 @@ Before debugging individual elements, check the same minimal Input → Output gr
 
 This linear graph starts with an application-fed `Input()` node, so the check needs a representative frame. Use validation without an input for a source graph that supplies its own frames.
 
-**C++:** Before building the run, call `graph.validate(ValidateOptions{}, rgb)`. The non-live input lets validation use the synthetic frame to check caps and preroll before measurement. An empty `error_code` means validation succeeded. If the code is nonempty, the example prints the report's `repro_note` and exits before building or measuring the run.
+**C++:** Before building the run, call `graph.validate(ValidateOptions{}, rgb)`. Validation with a frame checks caps and preroll only for a non-live input, so the example sets `is_live = false`. With the default live input it times out with `runtime.pull`, even for a working graph. An empty `error_code` means validation succeeded. If the code is nonempty, the example prints the report's `repro_note` and exits before building or measuring the run.
 
 **Python:** `graph.build([tensor], ropt)` uses the frame to check the graph: the build pushes it once and drops the output. A failure raises an error before measurement; the example prints no separate validation line.
 
@@ -93,7 +93,7 @@ Framework errors use stable code families:
 
 | Error code | Meaning | Typical fix |
 | --- | --- | --- |
-| `misconfig.pipeline_shape` | Graph structure or entry point does not match the pipeline | Check node order (`Input()` first for push pipelines, `Output()` last for pull pipelines). For a linear push graph, use input-taking validation in C++ or a seeded build in Python. |
+| `misconfig.pipeline_shape` | Graph structure or entry point does not match the pipeline | Check node order (`Input()` first for push pipelines, `Output()` last for pull pipelines). For a linear push graph, use input-taking validation with `is_live = false` in C++, or a seeded build in Python. |
 | `misconfig.caps` | Framework caps-override or adjacent Node contract mismatch | Align `caps_override` and declared Node contracts |
 | `misconfig.media_caps` | Runtime GStreamer media negotiation mismatch | Align format, resolution, and frame rate or insert conversion |
 | `misconfig.input_shape` | Input tensor/frame/sample shape/layout mismatch | Validate width/height/depth, layout, dtype, storage |

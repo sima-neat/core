@@ -21,7 +21,7 @@
 
 這個線性圖以 `Input()` 節點接收應用程式提供的資料，因此檢查時需要一個具代表性的影格。不帶輸入的驗證適用於由來源自行提供影格的圖。
 
-**C++:** 建立執行物件前，先呼叫 `graph.validate(ValidateOptions{}, rgb)`。此處的輸入不是即時來源，因此可以在量測前用合成影格檢查 caps 與預滾（preroll）。`error_code` 為空表示驗證成功。如果錯誤代碼不為空，範例會輸出報告中的 `repro_note` 並結束，不會建立執行物件或進行量測。
+**C++:** 建立執行物件前，先呼叫 `graph.validate(ValidateOptions{}, rgb)`。傳入影格的驗證只會對非即時輸入檢查 caps 與預滾（preroll），因此範例設定 `is_live = false`。若使用預設的即時輸入，即使圖正常也會以 `runtime.pull` 逾時。`error_code` 為空表示驗證成功。如果錯誤代碼不為空，範例會輸出報告中的 `repro_note` 並結束，不會建立執行物件或進行量測。
 
 **Python:** `graph.build([tensor], ropt)` 會用此影格檢查圖：建置時會推送該影格一次，並捨棄其輸出。若失敗，會在量測前引發錯誤。範例不會另行輸出一行驗證結果。
 
@@ -93,7 +93,7 @@ measure_text_size=...
 
 | 錯誤程式碼 | 意義 | 一般解決方案 |
 |---|---|---|
-| `misconfig.pipeline_shape` | 圖的結構或呼叫方式不符合管線需求 | 檢查節點順序（推送式管線以 `Input()` 為首，拉取式管線以 `Output()` 為末）。若是線性推送圖，C++ 請在驗證時傳入輸入資料，Python 則在建置時傳入。 |
+| `misconfig.pipeline_shape` | 圖的結構或呼叫方式不符合管線需求 | 檢查節點順序（推送式管線以 `Input()` 為首，拉取式管線以 `Output()` 為末）。若是線性推送圖，C++ 請設定 `is_live = false` 並在驗證時傳入輸入資料，Python 則在建置時傳入。 |
 | `misconfig.caps` | 框架的 caps-override 或相鄰節點合約不匹配 | 對齊 `caps_override` 和已宣告的節點合約 |
 | `misconfig.media_caps` | 執行階段 GStreamer 媒體協商不匹配 | 對齊格式、解析度、幀率或插入轉換 |
 | `misconfig.input_shape` | 輸入張量/幀/樣本形狀/佈局不匹配 | 驗證寬度/高度/深度、佈局、dtype、儲存 |
