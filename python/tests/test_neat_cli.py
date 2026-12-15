@@ -1656,12 +1656,15 @@ def test_devkit_pyneat_probe_stderr_is_not_a_reply(tmp_path: Path) -> None:
     assert "9.9.9" not in result.stderr
 
 
-def start_pyneat_supervisor(probe: str) -> subprocess.Popen[bytes]:
+def start_pyneat_supervisor(probe: str, deadline_s: int = 15) -> subprocess.Popen[bytes]:
     # Test the actual embedded watchdog, with a directly owned supervisor handle.
     prefix = "probe_cmd=(/usr/bin/python3 -I -B -S -c '\n"
     source = NEAT.read_text(encoding="utf-8")
     assert source.count(prefix) == 1
     code, _ = source.split(prefix, 1)[1].split("\n' \"${probe_bin}\")", 1)
+    deadline = "deadline = time.monotonic() + 15"
+    assert code.count(deadline) == 1
+    code = code.replace(deadline, f"deadline = time.monotonic() + {deadline_s}")
     return subprocess.Popen(
         ["/usr/bin/python3", "-I", "-B", "-S", "-c", code,
          sys.executable, "-I", "-B", "-S", "-c", probe],
@@ -1743,6 +1746,61 @@ def test_devkit_pyneat_supervisor_preserves_slow_success_reply() -> None:
     assert supervisor.returncode == 0
     assert output == b"importing\t1.0\ninstalled\n"
     assert errors == b""
+
+
+def test_devkit_pyneat_supervisor_stops_helper_that_outlives_the_leader(tmp_path: Path) -> None:
+    leader = tmp_path / "leader"
+    helper = tmp_path / "helper"
+    probe = textwrap.dedent(f"""\
+        import os
+        import signal
+        import time
+        from pathlib import Path
+
+        print("importing\t1.0", flush=True)
+        if os.fork() == 0:
+            # The helper keeps the reply pipe open after the leader is gone.
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            marker = Path({str(helper)!r})
+            marker.write_text(f"{{os.getpid()}} started", encoding="utf-8")
+            time.sleep(8)
+            marker.write_text(f"{{os.getpid()}} finished", encoding="utf-8")
+        else:
+            Path({str(leader)!r}).write_text(f"{{os.getpid()}} exited", encoding="utf-8")
+        os._exit(0)
+        """)
+
+    def proc_state(pid: int) -> str:
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return "gone"
+        return stat.rsplit(") ", 1)[1].split()[0]
+
+    with start_pyneat_supervisor(probe, deadline_s=3) as supervisor:
+        until = time.monotonic() + 10
+        while True:
+            states = [
+                p.read_text(encoding="utf-8").split() if p.exists() else [] for p in (leader, helper)
+            ]
+            if states[0][1:] == ["exited"] and states[1][1:] == ["started"]:
+                break
+            assert time.monotonic() < until, "probe leader and helper never became ready"
+            time.sleep(0.01)
+        leader_pid, helper_pid = (int(state[0]) for state in states)
+        # The exited leader stays unreaped while the helper holds the reply pipe.
+        while (leader_state := proc_state(leader_pid)) != "Z" and supervisor.poll() is None:
+            time.sleep(0.01)
+        assert leader_state == "Z", "the leader did not exit before the deadline"
+        output, errors = supervisor.communicate(timeout=10)
+
+    assert supervisor.returncode == 124
+    assert output == b"importing\t1.0\n"
+    assert errors == b""
+    with pytest.raises(ProcessLookupError):
+        os.kill(leader_pid, 0)
+    assert_probe_stopped(helper_pid, "helper that kept the reply pipe")
+    assert helper.read_text(encoding="utf-8") == f"{helper_pid} started"
 
 
 @pytest.mark.parametrize(
@@ -1874,6 +1932,47 @@ def test_insight_status_has_no_update_without_comparable_tag(tmp_path: Path, pro
     assert "channel=main (assumed)" in line
     assert ("venv=" in line) == (found_venv is not None)
     assert "Update available:" not in text.stdout
+
+
+@pytest.mark.parametrize("insight_outdated", [True, False], ids=["insight-update", "insight-current"])
+def test_untagged_core_is_not_reported_as_outdated(tmp_path: Path, insight_outdated: bool) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    make_curl(bin_dir)
+    # A Core version without a commit and without package provenance has no tag.
+    write_exe(
+        bin_dir / "dpkg-query",
+        '#!/usr/bin/env bash\n[[ ${@: -1} == sima-neat ]] && echo "installed 0.2.2"\n',
+    )
+    make_insight_admin(bin_dir, running=True)
+    env = base_env(tmp_path, bin_dir)
+    env["NO_COLOR"] = ""
+    insight_venv = Path(env["NEAT_INSIGHT_VENV_DIR"])
+    (insight_venv / "bin").mkdir(parents=True)
+    insight_version = "0.0.0+main." + ("1111111" if insight_outdated else "7654321")
+    make_pip(insight_venv / "bin" / "pip3", "neat-insight", insight_version)
+
+    text = run_neat(tmp_path, ["--color=always"], env)
+    assert text.returncode == 0, text.stderr
+    assert "\x1b[0;32m0.2.2" in component_line(text.stdout, "Neat core")
+    insight_color = "\x1b[0;33m" if insight_outdated else "\x1b[0;32m"
+    assert insight_color + insight_version in component_line(text.stdout, "neat-insight")
+    assert ("Update available:" in text.stdout) is insight_outdated
+
+    result = run_neat(tmp_path, ["--json"], env)
+    assert result.returncode == 0, result.stderr
+    components = json.loads(result.stdout)["components"]
+    assert components["core"]["version"] == "0.2.2"
+    assert components["core"]["tag"] is None
+    assert components["core"]["latestTag"] == "abcdef0"
+    assert components["core"]["updateAvailable"] is None
+    assert components["insight"]["updateAvailable"] is insight_outdated
+
+    # Explicit update planning keeps its own rule: it offers the latest Core.
+    plan = run_neat(tmp_path, ["update", "--core-only", "--color=never"], env)
+    assert plan.returncode == 1
+    assert "refusing to update without confirmation" in plan.stderr
+    assert "Neat core     0.2.2 -> 0.0.0+main-abcdef0 (" in plan.stdout
 
 
 @pytest.mark.parametrize(

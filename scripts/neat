@@ -433,6 +433,7 @@ with subprocess.Popen(sys.argv[1:], start_new_session=True,
             else:
                 break
     finally:
+        # Also None when the leader exited but a forked helper still holds the pipe.
         if child.returncode is None:
             signal_group(child, signal.SIGTERM)
             # Keep the leader unreaped through the grace period to retain group identity.
@@ -1126,8 +1127,9 @@ component_tags_match() {
 component_state_from_latest() {
   local current_tag="$1"
   local latest_tag="$2"
-  if [[ -z "${latest_tag}" ]]; then
-    printf '%s' "warning"
+  # Without both tags the versions are not comparable, so nothing is outdated.
+  if [[ -z "${current_tag}" || -z "${latest_tag}" ]]; then
+    printf '%s' "installed"
   elif component_tags_match "${current_tag}" "${latest_tag}"; then
     printf '%s' "current"
   else
@@ -1434,7 +1436,8 @@ def tags_match(current_tag, latest_tag):
 
 
 def update_available(current_tag, latest_tag):
-    if not latest_tag:
+    # Without both tags the versions are not comparable.
+    if not current_tag or not latest_tag:
         return None
     return not tags_match(current_tag, latest_tag)
 
@@ -1580,7 +1583,7 @@ payload = {
             "latestTag": optional(insight_latest_tag),
             "latestVersion": optional(env("NEAT_JSON_INSIGHT_LATEST_VERSION")),
             "metadataUrl": optional(env("NEAT_JSON_INSIGHT_METADATA_URL")),
-            "updateAvailable": update_available(insight_tag, insight_latest_tag) if insight_tag else None,
+            "updateAvailable": update_available(insight_tag, insight_latest_tag),
             "venv": optional(env("NEAT_JSON_INSIGHT_VENV_DIR")),
             "serviceState": env("NEAT_JSON_INSIGHT_SERVICE_STATE"),
         },
@@ -1681,9 +1684,7 @@ print_status() {
     [[ "${INSIGHT_CHANNEL_ASSUMED}" -eq 1 ]] && insight_detail="${insight_detail} (assumed)"
     if [[ -n "${INSIGHT_LATEST_TAG}" ]]; then
       insight_detail="${insight_detail} latest=${INSIGHT_LATEST_TAG}"
-      if [[ -n "${INSIGHT_TAG}" ]]; then
-        insight_state="$(component_state_from_latest "${INSIGHT_TAG}" "${INSIGHT_LATEST_TAG}")"
-      fi
+      insight_state="$(component_state_from_latest "${INSIGHT_TAG}" "${INSIGHT_LATEST_TAG}")"
     fi
   fi
   insight_detail="${insight_detail} $(format_insight_service_state)"
