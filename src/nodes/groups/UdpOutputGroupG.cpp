@@ -24,7 +24,8 @@ simaai::neat::Graph UdpOutputGroupG(const UdpOutputGroupGOptions& opt) {
   nodes.push_back(nodes::Custom(render_fragment));
 
   if (opt.width == 0 || opt.height == 0) {
-    // Preserve this group's negotiated-geometry compatibility path.
+    // Rendering a shared image can produce a surface the encoder cannot import directly.
+    nodes.push_back(nodes::Custom("neatencoderinput"));
     if (opt.width > 0 || opt.height > 0) {
       nodes.push_back(
           nodes::CapsRaw("NV12", opt.width > 0 ? opt.width : -1, opt.height > 0 ? opt.height : -1));

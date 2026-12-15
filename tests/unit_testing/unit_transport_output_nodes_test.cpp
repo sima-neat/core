@@ -284,6 +284,15 @@ RUN_TEST(
                     width_only.find("enc-height=") == std::string::npos,
                 "width-only UdpOutputGroupG should negotiate encoder geometry");
 
+        for (const auto* snapshot : {&default_snapshot, &height_only, &width_only}) {
+          const auto prepare = snapshot->find("neatencoderinput name=");
+          const auto encoder = snapshot->find("H264EncodeSima");
+          require(encoder != std::string::npos && prepare < encoder &&
+                      prepare == snapshot->rfind("neatencoderinput name=") &&
+                      snapshot->find("framerate=") == std::string::npos,
+                  "rendered frames with inherited dimensions need encoder input preparation");
+        }
+
         const std::string fixed_dimensions =
             simaai::neat::nodes::H264EncodeSima(1280, 720, 30)->backend_fragment(0);
         require_contains(fixed_dimensions, "enc-width=1280",
