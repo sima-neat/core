@@ -648,6 +648,16 @@ DataflowCameraFaultError dataflow_camera_fault_error(simaai::dataflow::media::Ca
                                                      std::string_view where,
                                                      std::string_view subject);
 
+// A MIPI camera's Pool fault as the build states it, with the numbers: the graph holds `slots`
+// frames of the camera at once (its frames port's pool: the camera's capture buffers, `buffers`,
+// 0 for the camera's own 8, plus each link's depth behind it and what its consumers hold), more
+// than the camera takes (V4L2: at most 32 on this backend). misconfig.option_out_of_range:
+//   "<where>: <subject>: this graph holds <slots> frames of its camera at once (<B> capture
+//    buffers and <slots - B> in the links behind it), more than the camera takes (at most 32 on
+//    this backend): lower capture_buffer_count or queue_depth"
+DataflowCameraFaultError dataflow_mipi_pool_error(std::uint64_t slots, std::uint32_t buffers,
+                                                  std::string_view where, std::string_view subject);
+
 // The runtime's text of a local camera's failure without the runtime class name it starts with
 // ("UvcSource: ", "CameraSource: ", "media::CameraSource: "): what Core prints says what failed,
 // not which of the runtime's classes saw it. Any other text as it is. The result is a suffix of

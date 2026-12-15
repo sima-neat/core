@@ -219,6 +219,35 @@ void carried_rows() {
     opt.insert_queue = false;
     carried("MIPI: insert_queue = false", to_output(nodes::CameraInput(opt)), node(opt));
   }
+  {
+    // 30 capture buffers + the frames link (2) + the Output's one in hand and one retained: 34
+    // slots, above the 32 a MIPI camera takes on this backend. Without the camera library the
+    // build stops at the open; with a camera it is refused at the Session's prepare, its numbers
+    // stated (the camera released: the next row opens it again).
+    const std::string row = "MIPI: a pool above 32 (capture_buffer_count 30)";
+    Graph g = to_output(nodes::CameraInputWithCaptureBuffers(mipi(), 30));
+    if (!camera_library()) {
+      carried(row, std::move(g), node(mipi()));
+    } else {
+      std::string what;
+      std::string got = "opened";
+      try {
+        (void)g.build(RunOptions{});
+      } catch (const NeatError& e) {
+        what = e.what();
+        got = e.report().error_code;
+      }
+      if (got != error_codes::kCameraNotFound) {
+        require(got == error_codes::kOptionOutOfRange, row + ": code " + got + ": " + what);
+        require_contains(what,
+                         "Graph::build: " + node(mipi()) +
+                             ": this graph holds 34 frames of its camera at once (30 capture "
+                             "buffers and 4 in the links behind it)",
+                         row);
+      }
+      std::cout << "[OK] " << row << " (camera library present: " << got << ")\n";
+    }
+  }
   opens_usb("USB: NV12 to an Output", to_output(nodes::CameraInput(usb())), kId);
   opens_usb("USB: NV16 to an Output", to_output(nodes::CameraInput(usb("NV16"))), kId);
   opens_usb("USB: nv12 in lower case", to_output(nodes::CameraInput(usb("nv12"))), kId);

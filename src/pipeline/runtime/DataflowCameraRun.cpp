@@ -134,7 +134,9 @@ void compile_and_start(DataflowCameraRun& run, const std::vector<std::size_t>& o
                        df::Net&& net, const char* where,
                        std::span<const DataflowCameraConfig> chains) {
   // A local camera's error names its node: the camera whose source the error names, else the
-  // first local camera.
+  // first local camera. A MIPI camera's Pool fault states its numbers: the slots of its frames
+  // port, from the Plan's report (by camera; 0: unknown).
+  std::vector<std::uint64_t> mipi_slots(run.cameras.size(), 0U);
   const auto fail = [&](const df::Error& error, std::string_view detail = {}) {
     if (media::camera_fault_of(error) != media::CameraFault::None) {
       std::size_t k = chains.size();
@@ -143,6 +145,16 @@ void compile_and_start(DataflowCameraRun& run, const std::vector<std::size_t>& o
             (k == chains.size() || run.cameras[i].source == error.op)) {
           k = i;
         }
+      }
+      if (k < chains.size() && media::camera_fault_of(error) == media::CameraFault::Pool &&
+          run.cameras[k].bus == DataflowCameraConfig::Bus::Mipi && k < mipi_slots.size() &&
+          mipi_slots[k] > 0U) {
+        const DataflowCameraFaultError mapped = dataflow_mipi_pool_error(
+            mipi_slots[k],
+            simaai::neat::internal::camera::camera_input_capture_buffer_count(*chains[k].local),
+            where, "node " + chains[k].source_text);
+        pipeline_internal::error_util::throw_session_error(mapped.code, mapped.text, {},
+                                                           mapped.hint);
       }
       if (k < chains.size()) {
         throw_dataflow_camera_fault(error, where, "node " + chains[k].source_text);
@@ -170,6 +182,15 @@ void compile_and_start(DataflowCameraRun& run, const std::vector<std::size_t>& o
   df::Result<df::Plan> plan = std::move(net).compile(compile);
   if (const df::Error* error = df::failure(plan)) {
     fail(*error, failure.mismatch);
+  }
+  for (std::size_t i = 0; i < run.cameras.size(); ++i) {
+    if (run.cameras[i].bus == DataflowCameraConfig::Bus::Mipi) {
+      for (const df::PlanPort& port : std::get<df::Plan>(plan).report().ports) {
+        if (port.op == run.cameras[i].source && port.port == 0U) {
+          mipi_slots[i] = port.capacity;
+        }
+      }
+    }
   }
   df::Result<df::Session> instantiated =
       std::get<df::Plan>(std::move(plan)).instantiate(df::SessionOptions{});

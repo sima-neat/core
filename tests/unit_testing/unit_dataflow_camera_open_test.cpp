@@ -657,6 +657,24 @@ void local_camera_rows() {
             std::string("USB probe: ") + row.text + ": " + (mapped.code ? mapped.code : "none"));
   }
   std::cout << "[OK] USB probe failures\n";
+  // A MIPI camera's pool above what the camera takes: the numbers and what to lower.
+  {
+    const runtime::DataflowCameraFaultError above =
+        runtime::dataflow_mipi_pool_error(34, 30, "Graph::build", "node CameraInput 'camera'");
+    require(above.code && std::string(above.code) == error_codes::kOptionOutOfRange &&
+                above.text == "Graph::build: node CameraInput 'camera': this graph holds 34 "
+                              "frames of its camera at once (30 capture buffers and 4 in the "
+                              "links behind it), more than the camera takes (at most 32 on this "
+                              "backend): lower capture_buffer_count or queue_depth" &&
+                above.hint.find("capture_buffer_count") != std::string::npos,
+            "MIPI pool: " + above.text);
+    const runtime::DataflowCameraFaultError own =
+        runtime::dataflow_mipi_pool_error(40, 0, "Graph::build", "node CameraInput 'camera'");
+    require(own.text.find("holds 40 frames of its camera at once (8 capture buffers and 32 in "
+                          "the links behind it)") != std::string::npos,
+            "MIPI pool, the camera's own buffers: " + own.text);
+  }
+  std::cout << "[OK] MIPI pool\n";
   // A local camera's Disconnected, as each source sends it: one event, then its Output's end.
   const auto ended = [](const std::string& row, auto event, const char* why, const char* printed,
                         bool graph_run) {

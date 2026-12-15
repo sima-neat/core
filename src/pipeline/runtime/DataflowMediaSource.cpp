@@ -1046,6 +1046,23 @@ DataflowCameraFaultError dataflow_camera_fault_error(media::CameraFault fault,
   return {};
 }
 
+DataflowCameraFaultError dataflow_mipi_pool_error(std::uint64_t slots, std::uint32_t buffers,
+                                                  std::string_view where,
+                                                  std::string_view subject) {
+  // CameraSource::Options::buffers 0: the camera's own count of requests.
+  constexpr std::uint32_t kCameraBuffers = 8;
+  const std::uint64_t own = buffers == 0U ? kCameraBuffers : buffers;
+  const std::uint64_t links = slots > own ? slots - own : 0U;
+  return {error_codes::kOptionOutOfRange,
+          std::string(where) + ": " + std::string(subject) + ": this graph holds " +
+              std::to_string(slots) + " frames of its camera at once (" + std::to_string(own) +
+              " capture buffers and " + std::to_string(links) +
+              " in the links behind it), more than the camera takes (at most 32 on this "
+              "backend): lower capture_buffer_count or queue_depth",
+          "Lower capture_buffer_count (0: the camera's 8), the CameraInput's queue_depth, or the "
+          "max_buffers of the Queue or Output behind it."};
+}
+
 DataflowCameraFaultError dataflow_usb_probe_error(std::string_view probe_text, bool connected,
                                                   std::string_view where,
                                                   std::string_view subject) {
