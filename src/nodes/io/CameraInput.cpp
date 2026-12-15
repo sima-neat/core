@@ -21,7 +21,7 @@
 namespace simaai::neat {
 namespace {
 
-std::string upper_copy(std::string v) {
+std::string camera_upper(std::string v) {
   std::transform(v.begin(), v.end(), v.begin(),
                  [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
   return v;
@@ -61,7 +61,7 @@ std::uint64_t camera_expected_frame_bytes(std::uint32_t width, std::uint32_t hei
   if (width == 0 || height == 0)
     return 0;
   const std::uint64_t pixels = static_cast<std::uint64_t>(width) * height;
-  const std::string fmt = upper_copy(format);
+  const std::string fmt = camera_upper(format);
   if (fmt == "NV12" || fmt == "I420")
     return pixels * 3U / 2U;
   if (fmt == "RGB" || fmt == "BGR")
@@ -91,7 +91,7 @@ constexpr internal::uvc::Caller kUsbCaller{"CameraInput", "camera_info", "Camera
 constexpr std::uint32_t kUsbMaxQueueDepth = 58;
 
 bool usb_decoded(const std::string& format) {
-  const std::string f = upper_copy(format);
+  const std::string f = camera_upper(format);
   return f == "NV12" || f == "NV16";
 }
 
@@ -109,7 +109,7 @@ void validate_usb_options(const CameraInputOptions& opt, std::uint32_t capture_b
       opt.framerate_den > limit)
     throw usb_error("a USB camera's width, height and frame rate must each fit a signed 32-bit "
                     "integer");
-  const std::string format = upper_copy(opt.format);
+  const std::string format = camera_upper(opt.format);
   if (format != "NV12" && format != "NV16" && format != "MJPEG" && format != "YUYV")
     throw usb_error("format '" + opt.format +
                     "' is not a USB camera format; use NV12 or NV16 (decoded JPEG), MJPEG or "
@@ -143,7 +143,7 @@ UsbCameraInputOptions uvc_options(const CameraInputOptions& opt) {
   out.insert_queue = opt.insert_queue;
   out.leaky_queue = opt.leaky_queue;
   out.queue_depth = opt.queue_depth;
-  out.format = upper_copy(opt.format) == "YUYV" ? UsbCameraFormat::YUYV : UsbCameraFormat::MJPEG;
+  out.format = camera_upper(opt.format) == "YUYV" ? UsbCameraFormat::YUYV : UsbCameraFormat::MJPEG;
   return out;
 }
 
@@ -181,7 +181,7 @@ void check_decoded_format(const CameraInputOptions& opt, const CameraInfo& info)
   if (!nv16 && info.decoded_format != FormatTag::NV12)
     return;
   const std::string decodes_to = nv16 ? "NV16" : "NV12";
-  if (upper_copy(opt.format) == decodes_to)
+  if (camera_upper(opt.format) == decodes_to)
     return;
   throw std::runtime_error("CameraInput: USB camera '" + opt.camera_name.value_or("") +
                            "' sends " + (nv16 ? "4:2:2" : "4:2:0") + " JPEGs, which decode to " +
@@ -191,7 +191,7 @@ void check_decoded_format(const CameraInputOptions& opt, const CameraInfo& info)
 std::string camera_caps_string(const CameraInputOptions& opt) {
   std::ostringstream caps;
   caps << "video/x-raw";
-  caps << ",format=" << upper_copy(opt.format);
+  caps << ",format=" << camera_upper(opt.format);
   if (opt.width > 0)
     caps << ",width=" << opt.width;
   if (opt.height > 0)
@@ -368,7 +368,7 @@ std::vector<std::string> CameraInput::element_names(int node_index) const {
 OutputSpec CameraInput::output_spec(const OutputSpec& /*input*/) const {
   OutputSpec out;
   if (opt_.transport == CameraTransport::USB) {
-    const std::string format = upper_copy(opt_.format);
+    const std::string format = camera_upper(opt_.format);
     const bool jpeg = format == "MJPEG";
     out.payload_type = jpeg ? PayloadType::Encoded : PayloadType::Image;
     out.media_type = jpeg ? "image/jpeg" : "video/x-raw";
@@ -392,7 +392,7 @@ OutputSpec CameraInput::output_spec(const OutputSpec& /*input*/) const {
   }
   out.payload_type = PayloadType::Image;
   out.media_type = "video/x-raw";
-  out.format = upper_copy(opt_.format);
+  out.format = camera_upper(opt_.format);
   out.width = static_cast<int>(opt_.width);
   out.height = static_cast<int>(opt_.height);
   out.fps_num = static_cast<int>(opt_.framerate_num);
