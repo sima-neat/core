@@ -9,7 +9,9 @@
 #include "graph/StageExecutor.h"
 #include "graph/nodes/StageNode.h"
 #include "model/internal/ModelInternal.h"
+#include "nodes/common/Caps.h"
 #include "nodes/common/Output.h"
+#include "nodes/common/VideoConvert.h"
 #include "nodes/io/Input.h"
 #include "pipeline/Graph.h"
 #include "pipeline/NeatError.h"
@@ -1318,31 +1320,33 @@ void graph_replaces_measurement_observers(bool successor_edges) {
           "stale stop must be cached");
 }
 
+void submit_linear_frame(simaai::neat::Run& run, int frame) {
+  using namespace simaai::neat;
+  const auto core = run_internal::core(run);
+  const auto before = core->inputs_pushed.load();
+  require(run.push(TensorList{make_rgb_input(frame)}), "linear measurement push failed");
+  require_measured_output(run.pull(kTimeoutMs), "linear measurement pull");
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kTimeoutMs);
+  while (core->inputs_pushed.load() == before) {
+    require(std::chrono::steady_clock::now() < deadline, "linear push accounting did not complete");
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+}
+
 void linear_replaces_measurement_observers() {
   using namespace simaai::neat;
   auto run = make_benchmark_style_rgb_run(make_rgb_input(0));
   const auto core = run_internal::core(run);
   require(core && !core->graph_execution_, "fixture must use the linear runtime");
-  const auto submit = [&](int frame) {
-    const auto before = core->inputs_pushed.load();
-    require(run.push(TensorList{make_rgb_input(frame)}), "linear measurement push failed");
-    require_measured_output(run.pull(kTimeoutMs), "linear measurement pull");
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kTimeoutMs);
-    while (core->inputs_pushed.load() == before) {
-      require(std::chrono::steady_clock::now() < deadline,
-              "linear push accounting did not complete");
-      std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
-  };
-  submit(0);
+  submit_linear_frame(run, 0);
   auto options = make_fast_measure_options(3);
   options.title = "outgoing linear";
   auto old = run.start_measurement(options);
-  submit(1);
+  submit_linear_frame(run, 1);
   auto replacement = run.start_measurement(make_fast_measure_options());
-  submit(2);
+  submit_linear_frame(run, 2);
   const auto stale = old.stop();
-  submit(3);
+  submit_linear_frame(run, 3);
   const auto current = replacement.stop();
   run.close();
   require_retired_window(stale, "outgoing linear", 2, 3);
@@ -1391,15 +1395,32 @@ struct PrivateTraceDirectory {
 // No real commands may be resolved: PATH contains just the two owned stubs.
 class PrivateTraceCommands {
 public:
-  PrivateTraceCommands() {
+  explicit PrivateTraceCommands(std::string source = "auto")
+      : source_("SIMA_NEAT_METRICS_TRACE_SOURCE", source) {
+    require_env("SIMA_NEAT_METRICS_TRACE_SOURCE", source);
     require(directory_.path.is_absolute() &&
                 directory_.path.string().find(':') == std::string::npos,
             "trace stub path must be one absolute PATH entry");
     for (const auto* name : {"lttng", "babeltrace2"}) {
       const auto executable = directory_.path / name;
       std::ofstream script(executable, std::ios::binary);
-      script << "#!/bin/sh\nprintf '%s\\n' '" << name
-             << "' >> \"$SIMA_NEAT_TEST_TRACE_MARKER\"\nexit 0\n";
+      script << "#!/bin/sh\nprintf '%s\\n' '" << name << "' >> \"$SIMA_NEAT_TEST_TRACE_MARKER\"\n"
+             << R"sh(
+dir=${0%/*}
+if [ "$1" = start ]; then
+  [ ! -f "$dir/fail" ] || exit 1
+  if [ -f "$dir/gate" ]; then
+    : > "$dir/started"
+    n=0
+    while [ ! -f "$dir/ack" ]; do
+      n=$((n+1))
+      [ "$n" -lt 2000 ] || exit 2
+      /bin/sleep 0.01
+    done
+  fi
+fi
+exit 0
+)sh";
       script.close();
       require(script.good(), "could not write private trace stub");
       std::filesystem::permissions(executable, std::filesystem::perms::owner_all);
@@ -1427,6 +1448,7 @@ private:
     require(current && expected == current, std::string("could not pin private trace env ") + key);
   }
 
+  sima_test::ScopedEnvVar source_;
   PrivateTraceDirectory directory_;
   const std::filesystem::path marker_ = directory_.path / "commands.log";
   sima_test::ScopedEnvVar path_{"PATH", directory_.path.string()};
@@ -1435,6 +1457,194 @@ private:
   sima_test::ScopedEnvVar remote_{"SIMA_NEAT_LTTNG_ENABLE_REMOTE_CORE", "0"};
   sima_test::ScopedEnvVar marker_env_{"SIMA_NEAT_TEST_TRACE_MARKER", marker_.string()};
 };
+
+void exclude_trace_startup(bool named) {
+  using namespace simaai::neat;
+  PrivateTraceCommands fixture;
+  Graph graph;
+  graph.add(named ? nodes::Input("in") : nodes::Input());
+  graph.add(nodes::VideoConvert());
+  graph.add(nodes::CapsRaw("BGR", 16, 16));
+  const auto output = OutputOptions::EveryFrame(8);
+  graph.add(named ? nodes::Output("out", output) : nodes::Output(output));
+  RunOptions options;
+  options.output_memory = OutputMemory::Owned;
+  auto run = graph.build(TensorList{make_rgb_input(0)}, options);
+  require(bool(run_internal::core(run)->graph_execution_) == named, "wrong measurement runtime");
+  auto trace = make_fast_measure_options();
+  trace.include_plugin_latency = true;
+  std::ofstream(fixture.directory() / "gate").close();
+  auto opening = std::async(std::launch::async, [&] { return run.start_measurement(trace); });
+  const auto submit = named ? submit_measured_frame : submit_linear_frame;
+  {
+    struct Release {
+      std::filesystem::path ack;
+      ~Release() {
+        std::ofstream(ack).close();
+      }
+    } release{fixture.directory() / "ack"};
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kTimeoutMs);
+    while (!std::filesystem::exists(fixture.directory() / "started")) {
+      require(std::chrono::steady_clock::now() < deadline, "trace startup did not reach gate");
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    submit(run, 0);
+  }
+  auto scope = opening.get();
+  submit(run, 1);
+  submit(run, 2);
+  const auto report = scope.stop();
+  run.close();
+  std::uint64_t conversions = 0;
+  for (const auto& node : report.node_metrics) {
+    for (const auto& element : node.elements) {
+      if (element.name.find("videoconvert") != std::string::npos)
+        conversions += element.latency.samples;
+    }
+  }
+  require(report.input.push_count == 2 && report.outputs == 2 && conversions == 2,
+          "warmup leaked into measurement: pushes=" + std::to_string(report.input.push_count) +
+              " outputs=" + std::to_string(report.outputs) +
+              " conversion=" + std::to_string(conversions));
+  require_two_frame_window(report, false);
+  require_near(report.throughput_batches_per_s, 2.0 / report.elapsed_s, "post-setup throughput");
+  require_near(report.throughput_inferences_per_s, 2.0 / report.elapsed_s,
+               "post-setup inference rate");
+}
+
+void graph_replaces_trace_with_auto(bool plugins) {
+  using namespace simaai::neat;
+  PrivateTraceCommands fixture;
+  auto run = make_measured_named_graph();
+  const auto core = run_internal::core(run);
+  auto trace = make_fast_measure_options();
+  trace.include_message_latency = true;
+  auto old = run.start_measurement(trace);
+  const auto epoch = core->measurement_epoch;
+  trace.message_latency_source = MetricsTraceSource::Auto;
+  if (plugins) {
+    trace.include_plugin_latency = true;
+    trace.plugin_latency_source = MetricsTraceSource::Auto;
+  }
+  auto current = run.start_measurement(trace);
+  submit_measured_frame(run, 1);
+  const auto stale = old.stop();
+  const auto& execution = core->graph_execution();
+  require(execution.message_trace_enabled.load() && execution.trace_run_id_hash.load() != 0 &&
+              core->measurement_epoch != epoch &&
+              fixture.calls().find("babeltrace2") == std::string::npos,
+          "Auto replacement must own a new active trace after stale stop");
+  require_retired_window(stale, trace.title, 1);
+  require(run.push("in", TensorList{make_rgb_input(2)}), "unpulled trace input");
+  const auto report = current.stop();
+  (void)current.stop();
+  const auto calls = fixture.calls();
+  require(calls.find("babeltrace2") != std::string::npos &&
+              calls.find("babeltrace2") == calls.rfind("babeltrace2") &&
+              report.message_latency_source == "lttng" &&
+              report.plugin_latency_source == (plugins ? "lttng" : "none"),
+          "only the successor should parse once");
+  run.close();
+}
+
+void graph_optional_trace_unavailable(bool occupied) {
+  using namespace simaai::neat;
+  PrivateTraceCommands fixture;
+  auto run = make_measured_named_graph();
+  auto other = make_measured_named_graph();
+  auto trace = make_fast_measure_options();
+  trace.include_message_latency = true;
+  std::optional<MeasureScope> owner;
+  if (occupied)
+    owner.emplace(other.start_measurement(trace));
+  else
+    std::ofstream(fixture.directory() / "fail").close();
+  trace.message_latency_source = MetricsTraceSource::Auto;
+  auto scope = run.start_measurement(trace);
+  submit_measured_frame(run, 1);
+  const auto report = scope.stop();
+  require(report.outputs == 1 && report.message_latency_status == "unavailable" &&
+              report.message_latency_source == "none" && report.plugin_latency_status == "off" &&
+              !report.warnings.empty() &&
+              report.warnings.front().starts_with("LTTng metrics unavailable: "),
+          "disabled plugin request must not require tracing");
+  if (owner)
+    require(run_internal::core(other)->graph_execution().message_trace_enabled.load(),
+            "another Run must keep its collector");
+  owner.reset();
+  run.close();
+  other.close();
+}
+
+void graph_auto_trace_off() {
+  using namespace simaai::neat;
+  PrivateTraceCommands fixture("off");
+  auto run = make_measured_named_graph();
+  auto trace = make_fast_measure_options();
+  trace.include_message_latency = true;
+  trace.message_latency_source = MetricsTraceSource::Auto;
+  auto scope = run.start_measurement(trace);
+  require(terminal_queue_timing(run), "Off must preserve message queue timing");
+  const auto report = scope.stop();
+  require(fixture.calls().empty() && report.message_latency_status == "off" &&
+              report.options.message_latency_source == MetricsTraceSource::Auto,
+          "Off must suppress Auto without changing report options");
+  run.close();
+}
+
+void graph_latest_measurement() {
+  using namespace simaai::neat;
+  Graph graph;
+  graph.add(nodes::Input("in"));
+  graph.add(nodes::Output("out", OutputOptions::Latest()));
+  RunOptions options;
+  options.output_memory = OutputMemory::Owned;
+  auto run = graph.build(TensorList{make_rgb_input(0)}, options);
+  auto measure = make_fast_measure_options();
+  measure.include_edge_latency = true;
+  auto scope = run.start_measurement(measure);
+  for (int i = 0; i < kWindowFrames; ++i) {
+    require(run.push("in", make_keyed_sample(i)), "Latest push");
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kTimeoutMs);
+    while (run_internal::stats(run).outputs_ready < static_cast<std::uint64_t>(i + 1)) {
+      require(std::chrono::steady_clock::now() < deadline, "Latest publication timed out");
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  }
+  const auto newest = run.pull("out", kTimeoutMs);
+  require(newest && newest->frame_id == kWindowFrames - 1, "Latest must retain the newest frame");
+  const auto report = scope.stop();
+  const auto exported = nlohmann::json::parse(run_to_json(run, report));
+  run.close();
+  require(report.counters.outputs_ready == kWindowFrames && report.outputs == 1 &&
+              report.counters.outputs_dropped == kWindowFrames - 1 &&
+              exported.at("run").at("measurement").at("survivor_biased") == true,
+          "Latest must report terminal losses, got " +
+              std::to_string(report.counters.outputs_dropped));
+  const auto sink =
+      std::find_if(report.edge_latency.begin(), report.edge_latency.end(),
+                   [](const auto& e) { return e.attribution_source == "graph_sink_queue"; });
+  require(sink != report.edge_latency.end() && sink->samples == 1, "evictions are not handoffs");
+}
+
+void graph_two_output_cadence() {
+  using namespace simaai::neat;
+  Graph graph;
+  auto input = nodes::Input("in");
+  for (const auto* name : {"a", "b"})
+    graph.connect(input, nodes::Output(name, OutputOptions::EveryFrame(8)));
+  auto run = graph.build(TensorList{make_rgb_input(0)});
+  auto scope = run.start_measurement(make_fast_measure_options());
+  for (int i = 0; i < kWindowFrames; ++i) {
+    require(run.push("in", TensorList{make_rgb_input(i)}), "fanout push");
+    for (const auto* name : {"a", "b"})
+      require_measured_output(run.pull(name, kTimeoutMs), "fanout pull");
+  }
+  const auto report = scope.stop();
+  run.close();
+  require(report.outputs == 2 * kWindowFrames && report.frame_gap.count == 2 * kWindowFrames - 1,
+          "gaps must span outputs, including two pulls for one input");
+}
 
 void graph_replaces_private_trace(bool check_contention) {
   using namespace simaai::neat;
@@ -1689,6 +1899,15 @@ RUN_TEST(
         }
       };
 
+      run_case("linear_trace_start", [] { exclude_trace_startup(false); });
+      run_case("graph_trace_start", [] { exclude_trace_startup(true); });
+      run_case("both_auto", [] { graph_replaces_trace_with_auto(true); });
+      run_case("message_auto", [] { graph_replaces_trace_with_auto(false); });
+      run_case("another_trace", [] { graph_optional_trace_unavailable(true); });
+      run_case("failed_trace", [] { graph_optional_trace_unavailable(false); });
+      run_case("auto_off", graph_auto_trace_off);
+      run_case("latest_measurement", graph_latest_measurement);
+      run_case("two_outputs", graph_two_output_cadence);
       run_case("refused_collector_keeps_owner", [] { private_trace_collector_slot(false); });
       run_case("retired_collector_keeps_successor", [] { private_trace_collector_slot(true); });
       run_case("graph_replaces_private_trace", [] { graph_replaces_private_trace(false); });

@@ -6,7 +6,9 @@
 #include "pipeline/internal/sima/InternalEdgeContractResolver.h"
 #include "pipeline/graph/internal/GraphBuildInternal.h"
 #include "pipeline/runtime/RunInternal.h"
+#include "graph/GraphBuild.h"
 #include "graph/internal/GraphRunState.h"
+#include "graph/nodes/FanOut.h"
 #include "graph/nodes/JoinBundle.h"
 #include "dmabuf_test_utils.h"
 #include "owned_output_test_utils.h"
@@ -1218,6 +1220,10 @@ void require_graph_output_loan_stall_warns_once_per_stall() {
   // ZeroCopy output: the app keeps the loaned sample instead of an owned copy.
   core->pipeline.stream_opt.copy_output = false;
   core->holder_loan_gate = std::make_shared<pipeline_internal::HolderLoanGate>(1);
+  core->graph_execution_->plan.named_outputs.emplace("out", endpoint);
+  MeasureOptions options;
+  options.include_edge_latency = true;
+  auto window = run_internal::start_measurement_on_core(core, options);
   for (const int id : {1, 2, 3}) {
     sink->push(runtime::RuntimeSinkQueueMsg{make_legacy_device_gst_sample(id)});
   }
@@ -1235,10 +1241,49 @@ void require_graph_output_loan_stall_warns_once_per_stall() {
           "a continuing graph output loan stall must not warn again");
 
   held = Sample{};
-  require(core->pull(1000, held, &error) == PullStatus::Ok,
+  require(core->pull_named_output("out", 5000, held, &error) == PullStatus::Ok,
           "releasing the held graph output must let the stalled pull recover");
+  const auto report = window.stop();
+  const auto row =
+      std::find_if(report.edge_latency.begin(), report.edge_latency.end(),
+                   [](const auto& e) { return e.attribution_source == "graph_sink_queue"; });
+  require(row != report.edge_latency.end(), "missing loan queue measurement");
+  require(row->samples == 2 && row->max_ms >= 500 && report.outputs == 2 &&
+              report.counters.outputs_ready == 3 && report.frame_gap.count == 1,
+          "loan retries must span the wait but count once, got " + std::to_string(row->samples));
   require(core->pull(300, blocked, &error) == PullStatus::Timeout && captured.count(warning) == 2,
           "a new graph output loan stall after recovery must warn again");
+}
+
+void require_internal_loan_retry_counts_once() {
+  using namespace simaai::neat;
+  graph::Graph g;
+  const auto node = g.add(graph::nodes::FanOutNode({"out"}));
+  graph::GraphRunOptions opt;
+  opt.pipeline.queue_depth = 1;
+  opt.pipeline.output_memory = OutputMemory::ZeroCopy;
+  auto run = graph::build(std::move(g), opt);
+  const auto output = run.output(node);
+  MeasureOptions measure;
+  measure.include_edge_latency = true;
+  auto scope = run.start_measurement(measure);
+  std::vector<Sample> held;
+  for (int id = 1; id <= 3; ++id) {
+    require(run.push(node, make_legacy_device_gst_sample(id)), "internal loan input");
+    held.push_back(output.pull_or_throw(5000));
+  }
+  require(run.push(node, make_legacy_device_gst_sample(4)), "internal stalled input");
+  require(!output.pull(200) && !output.pull(200), "three held loans must stall the next pull");
+  held.clear();
+  require(output.pull_or_throw(5000).frame_id == 4, "internal retry lost its frame");
+  const auto report = scope.stop();
+  run.stop();
+  const auto sink =
+      std::find_if(report.edge_latency.begin(), report.edge_latency.end(),
+                   [](const auto& e) { return e.attribution_source == "graph_sink_queue"; });
+  require(sink != report.edge_latency.end() && sink->samples == 4 && report.outputs == 4 &&
+              report.counters.outputs_ready == 4 && report.frame_gap.count == 3,
+          "internal loan retries must not duplicate sink handoffs");
 }
 
 void require_owned_sibling_bypasses_dsp_loan_gate() {
@@ -1304,6 +1349,7 @@ RUN_TEST(
       require_output_policy_matrix();
       require_dmabuf_loans_and_pressure_preserve_storage();
       require_loan_stall_warns_once_per_stall();
+      require_internal_loan_retry_counts_once();
       require_graph_output_loan_stall_warns_once_per_stall();
       require_owned_sibling_bypasses_dsp_loan_gate();
       require_owned_internal_output_releases_producer_loans();
