@@ -2,16 +2,23 @@
 #include "nodes/io/Input.h"
 #include "pipeline/Graph.h"
 #include "pipeline/graph/internal/GraphTestHooks.h"
+#include "pipeline/runtime/RunCore.h"
+#include "support/legacy_input_memory_policy.h"
 #include "test_main.h"
 #include "test_utils.h"
-#include "support/legacy_input_memory_policy.h"
 
+#include <atomic>
 #include <chrono>
+#include <future>
 #include <sstream>
 #include <string>
 #include <thread>
 
 namespace {
+
+using namespace simaai::neat;
+using Clock = std::chrono::steady_clock;
+using namespace std::chrono_literals;
 
 int elapsed_ms(std::chrono::steady_clock::time_point start,
                std::chrono::steady_clock::time_point end) {
@@ -31,10 +38,130 @@ void require_timeout_window(const char* op_name, int measured_ms, int timeout_ms
   }
 }
 
+Run build_seedless(Graph& graph, bool delayed) {
+  InputOptions input;
+  input.payload_type = PayloadType::Image;
+  input.format = FormatTag::RGB;
+  input.memory_policy = sima_test::legacy_input_policy::SystemMemory;
+  graph.add(nodes::Input("in", input));
+  if (delayed) {
+    graph.custom("identity sleep-time=750000");
+  }
+  graph.add(nodes::Output("out", OutputOptions::EveryFrame(2)));
+  RunOptions options;
+  options.output_memory = OutputMemory::Owned;
+  options.startup_preflight = false;
+  options.input_timeout_ms = 2000;
+  return graph.build(options);
+}
+
+const std::atomic<bool>& lazy_output_built(const Run& run) {
+  const auto core = run_internal::core(run);
+  const auto& execution = core->graph_execution();
+  const auto node = execution.plan.named_outputs.at("out").node;
+  const auto segment = execution.node_to_pipeline.find(node);
+  require(!execution.direct_sink_nodes.contains(node) &&
+              segment != execution.node_to_pipeline.end(),
+          "Test output must use a lazy pipeline segment");
+  return execution.pipelines.at(segment->second)->transport.built;
+}
+
+void require_graph_timeout(const Run& run, bool named, PullStatus status, const Sample& sample,
+                           const PullError& error) {
+  require(status == PullStatus::Timeout && sample.empty(), "Expected no sample on graph timeout");
+  const char* message = named
+                            ? "[runtime.pull] Run::pull(\"out\"): timeout waiting for graph output"
+                            : "[runtime.pull] Run::pull: timeout waiting for graph output";
+  require(error.code == "runtime.pull" && error.message == message && !error.report,
+          "Graph timeout lost its structured diagnostic");
+  require(run.running() && run.last_error().empty(), "Graph timeout recorded a terminal error");
+}
+
+void expect_empty_pull(Run& run, const char* phase, bool named, int timeout_ms) {
+  Sample sample;
+  PullError error;
+  const auto start = Clock::now();
+  const auto status =
+      named ? run.pull("out", timeout_ms, sample, &error) : run.pull(timeout_ms, sample, &error);
+  const int measured_ms = elapsed_ms(start, Clock::now());
+  std::cout << phase << (named ? " named" : " default") << " request_ms=" << timeout_ms
+            << " elapsed_ms=" << measured_ms << '\n';
+  require_graph_timeout(run, named, status, sample, error);
+  require_timeout_window(phase, measured_ms, timeout_ms);
+}
+
+void require_next_frame(Run& run, const Tensor& expected, int timeout_ms) {
+  Sample output;
+  PullError error;
+  const auto status = run.pull("out", timeout_ms, output, &error);
+  require(status == PullStatus::Ok && error.code.empty() && error.message.empty() && !error.report,
+          "Expected one frame after the first push");
+  const auto tensors = tensors_from_sample(output);
+  require(tensors.size() == 1 &&
+              tensors.front().copy_payload_bytes() == expected.copy_payload_bytes(),
+          "Pull did not return the original input bytes");
+}
+
+void seedless_pull_respects_timeout() {
+  Graph graph;
+  auto run = build_seedless(graph, false);
+  const auto& built = lazy_output_built(run);
+  require(!built.load(std::memory_order_acquire), "Seedless graph output is already built");
+
+  const auto check_empty = [&](const char* phase) {
+    expect_empty_pull(run, phase, true, 0);
+    expect_empty_pull(run, phase, true, 100);
+    expect_empty_pull(run, phase, false, 0);
+    expect_empty_pull(run, phase, false, 50);
+  };
+  check_empty("cold");
+  check_empty("cold repeat");
+  require(!built.load(std::memory_order_acquire), "Empty pulls built the output segment");
+
+  const Tensor input = make_color_tensor(32, 24, ImageSpec::PixelFormat::RGB, 0x44);
+  require(run.try_push("in", TensorList{input}), "Seedless graph rejected its first frame");
+  require_next_frame(run, input, 1000);
+  check_empty("warm");
+  run.close();
+}
+
+void lazy_build_shares_pull_deadline() {
+  Graph graph;
+  auto run = build_seedless(graph, true);
+  const auto& built = lazy_output_built(run);
+  require(!built.load(std::memory_order_acquire), "Delayed graph output is already built");
+  const TensorList payload{make_color_tensor(32, 24, ImageSpec::PixelFormat::RGB, 0x93)};
+  constexpr int timeout_ms = 1000;
+  const auto start = Clock::now();
+  auto producer = std::async(std::launch::async, [&] {
+    std::this_thread::sleep_until(start + 600ms);
+    require(run.try_push("in", payload), "Delayed producer could not push its frame");
+    require(built.load(std::memory_order_acquire), "Delayed push did not build the output segment");
+    return Clock::now();
+  });
+
+  Sample sample;
+  PullError error;
+  const auto status = run.pull("out", timeout_ms, sample, &error);
+  const int measured_ms = elapsed_ms(start, Clock::now());
+  const int built_ms = elapsed_ms(start, producer.get());
+  std::cout << "delayed request_ms=" << timeout_ms << " elapsed_ms=" << measured_ms
+            << " push_complete_ms=" << built_ms << " status=" << static_cast<int>(status) << '\n';
+  require(built_ms < timeout_ms, "Delayed output segment did not build within the test budget");
+  require_graph_timeout(run, true, status, sample, error);
+  require_timeout_window("shared build and pull deadline", measured_ms, timeout_ms);
+  require_next_frame(run, payload.front(), 5000);
+  expect_empty_pull(run, "delayed drained", true, 0);
+  run.close();
+}
+
 } // namespace
 
 RUN_TEST("pull_timeout_regression_test", [] {
   using namespace simaai::neat;
+
+  seedless_pull_respects_timeout();
+  lazy_build_shares_pull_deadline();
 
   Graph graph;
   InputOptions input_opt;

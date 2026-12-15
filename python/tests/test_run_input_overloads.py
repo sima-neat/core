@@ -1,5 +1,6 @@
 import numpy as np
 import pytest
+import time
 import warnings
 
 import pyneat as pn
@@ -82,6 +83,56 @@ def test_run_chw_image_autoconverts_to_hwc_with_warning():
         "Auto-converting to HWC" in str(item.message) and "full memory copy" in str(item.message)
         for item in caught
     )
+
+
+@pytest.mark.parametrize("named", [False, True])
+def test_seedless_run_pull_status_respects_timeout(named):
+  options = pn.InputOptions()
+  options.payload_type = pn.PayloadType.Image
+  options.format = pn.Format.RGB
+  options.memory_policy = pn.InputMemoryPolicy.SystemMemory
+  graph = pn.Graph()
+  graph.add(pn.nodes.input("in", options))
+  graph.add(pn.nodes.output("out"))
+  run_options = pn.RunOptions()
+  run_options.output_memory = pn.OutputMemory.Owned
+  run_options.startup_preflight = False
+  run = graph.build(options=run_options)
+  pull_status = (lambda timeout: run.pull_status("out", timeout)) if named else run.pull_status
+  pull = (lambda timeout: run.pull("out", timeout)) if named else run.pull
+  label = 'Run::pull("out")' if named else "Run::pull"
+
+  def check_empty():
+    for timeout in (0, 100):
+      started = time.monotonic()
+      status, _, error = pull_status(timeout)
+      elapsed_ms = (time.monotonic() - started) * 1000
+      assert status == pn.PullStatus.Timeout
+      assert error.code == "runtime.pull"
+      assert error.message == f"[runtime.pull] {label}: timeout waiting for graph output"
+      assert error.report is None
+      assert run.running() and not run.last_error()
+      assert max(0, timeout - 40) <= elapsed_ms <= timeout + 700, (timeout, elapsed_ms)
+      started = time.monotonic()
+      assert pull(timeout) is None
+      elapsed_ms = (time.monotonic() - started) * 1000
+      assert max(0, timeout - 40) <= elapsed_ms <= timeout + 700, (timeout, elapsed_ms)
+
+  try:
+    check_empty()
+    frame = np.full((24, 32, 3), 0x44, dtype=np.uint8)
+    tensor = pn.Tensor.from_numpy(frame, copy=True, image_format=pn.PixelFormat.RGB,
+                                  memory=pn.TensorMemory.CPU)
+    assert run.try_push("in", [tensor])
+    status, sample, error = pull_status(1000)
+    assert status == pn.PullStatus.Ok
+    assert error.code == "" and error.message == "" and error.report is None
+    output = sample.tensor if sample.tensor is not None else sample.tensors[0]
+    np.testing.assert_array_equal(output.to_numpy(copy=True), frame)
+    del output, sample
+    check_empty()
+  finally:
+    run.close()
 
 
 @pytest.mark.parametrize("named", [False, True])
