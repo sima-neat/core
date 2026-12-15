@@ -24,6 +24,10 @@ SiMa.ai Neat Library 的版本資訊。
 
 - 將 `OutputOptions::placement` 設為 `OutputPlacement::DSP`，即可在 DSP 可存取的記憶體（Modalix 上為 CMA）配置輸出張量。`Model::RouteOptions::output` 也可設定緩衝、丟棄與時脈同步。
 
+### 擁有權輸出 {#v070-owned-outputs}
+
+- `OutputMemory::Owned` 的 pull 只複製張量檢視使用的位元組，因此張量的儲存與對應可能比以前短。偏移量保持不變，檢視之間的間隙為零。請透過張量檢視讀取，而不要依賴產生端的緩衝區大小。
+
 ### USB 攝影機 {#v070-usb-cameras}
 
 - `UsbCameraInput` 可擷取未壓縮的 YUYV 模式。將 `UsbCameraInputOptions::format` 設為 `UsbCameraFormat::YUYV`；`usb_camera_info()` 會檢查確切的模式，並傳回攝影機的色彩矩陣、範圍和色度資訊。將它們傳給 `PreprocOptions::input_color` 以對影格執行模型，並傳給 `ColorConvertOptions::input_colorimetry` 以轉換為 H.264 所需的 NV12。`SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` 會拒絕編碼器前的任何 CPU 轉換。預設格式仍為 MJPEG。請參閱[使用 USB 攝影機](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)。

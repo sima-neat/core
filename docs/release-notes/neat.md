@@ -24,6 +24,10 @@ Release notes for the SiMa.ai Neat Library.
 
 - Set `OutputOptions::placement` to `OutputPlacement::DSP` to allocate a tensor output in DSP-accessible memory (CMA on Modalix). `Model::RouteOptions::output` also configures buffering, dropping, and clock sync.
 
+### Owned outputs {#v070-owned-outputs}
+
+- An `OutputMemory::Owned` pull copies only the bytes its tensor views use, so a tensor's storage and mapping can be shorter than before. Offsets are kept, and the gaps between views are zero. Read through the tensor views rather than relying on the producer's buffer size.
+
 ### USB cameras {#v070-usb-cameras}
 
 - `UsbCameraInput` captures uncompressed YUYV modes. Set `UsbCameraInputOptions::format` to `UsbCameraFormat::YUYV`; `usb_camera_info()` checks the exact mode and returns the camera's color matrix, range and colorimetry. Pass them to `PreprocOptions::input_color` to run a model on the frames, and to `ColorConvertOptions::input_colorimetry` to convert them to NV12 for H.264. `SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` refuses any CPU conversion in front of the encoder. MJPEG stays the default. See [Use a USB Camera](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv).

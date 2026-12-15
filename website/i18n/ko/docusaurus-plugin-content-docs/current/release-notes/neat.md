@@ -24,6 +24,10 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 
 - 텐서 출력을 DSP에서 접근할 수 있는 메모리(Modalix에서는 CMA)에 할당하려면 `OutputOptions::placement`를 `OutputPlacement::DSP`로 설정하세요. `Model::RouteOptions::output`으로 버퍼링, 프레임 삭제, 클록 동기화도 설정할 수 있습니다.
 
+### 소유 출력 {#v070-owned-outputs}
+
+- `OutputMemory::Owned` pull은 텐서 뷰가 사용하는 바이트만 복사하므로, 텐서의 스토리지와 매핑이 이전보다 짧을 수 있습니다. 오프셋은 유지되며 뷰 사이의 빈 공간은 0으로 채워집니다. 생산자 버퍼 크기에 의존하지 말고 텐서 뷰를 통해 읽으세요.
+
 ### USB 카메라 {#v070-usb-cameras}
 
 - `UsbCameraInput`이 압축되지 않은 YUYV 모드를 캡처합니다. `UsbCameraInputOptions::format`을 `UsbCameraFormat::YUYV`로 설정하면 `usb_camera_info()`가 정확한 모드를 확인하고 카메라의 색 행렬, 범위, 색도 정보를 반환합니다. 프레임으로 모델을 실행하려면 이를 `PreprocOptions::input_color`에, H.264용 NV12로 변환하려면 `ColorConvertOptions::input_colorimetry`에 전달하세요. `SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect`는 인코더 앞의 CPU 변환을 거부합니다. 기본값은 계속 MJPEG입니다. [USB 카메라 사용하기](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)를 참조하세요.
