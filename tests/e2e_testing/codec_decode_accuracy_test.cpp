@@ -20,7 +20,6 @@
 #include <iostream>
 #include <numeric>
 #include <set>
-#include <string_view>
 #include <thread>
 
 namespace {
@@ -290,10 +289,8 @@ void run_case(const std::string& name, std::vector<Sample> frames,
 }
 } // namespace
 
-int main(int argc, char** argv) {
+int main() {
   try {
-    const bool parser_only = argc == 2 && std::string_view(argv[1]) == "--parser-only";
-    require(argc == 1 || parser_only, "expected no argument or --parser-only");
     gst_init_once();
     const auto root = sima_test::test_codec_perf_h264_fixture_path().parent_path();
     for (auto codec : {SimaDecodeType::H264, SimaDecodeType::H265}) {
@@ -306,8 +303,6 @@ int main(int argc, char** argv) {
       run_parser_case(name + "-parser-pts-only", pts_only, codec, true);
       run_parser_case(name + "-parser-explicit-dts", both, codec, true);
       run_parser_case(name + "-parser-timestamp-opt-out", pts_only, codec, false);
-      if (parser_only)
-        continue;
 
       SimaDecodeOptions options;
       options.type = codec;
@@ -336,8 +331,6 @@ int main(int argc, char** argv) {
                codec == SimaDecodeType::H264 ? OutputMemory::Owned : OutputMemory::ZeroCopy, 1280,
                720, 30);
     }
-    if (parser_only)
-      return 0;
     std::vector<Sample> jpeg;
     std::vector<std::uint8_t> reference;
     for (int i = 0; i < 4; ++i) {
