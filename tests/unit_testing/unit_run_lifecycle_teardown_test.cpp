@@ -12,6 +12,7 @@
 #include "pipeline/runtime/RunCore.h"
 #include "pipeline/runtime/GraphTransportLifecycle.h"
 #include "pipeline/graph/internal/GraphTestHooks.h"
+#include "pipeline/internal/InputStreamUtil.h"
 #include "runtime_test_utils.h"
 #include "test_main.h"
 #include "test_utils.h"
@@ -189,6 +190,76 @@ void stopped_source_construction_publishes_child_for_normal_teardown() {
   require(child->closed.load() &&
               child->stream_close_state.load() == runtime::InputStreamCloseState::Closed,
           "normal graph teardown did not close the child created during stop");
+}
+
+void block_message_release(gpointer user_data, GstMiniObject*) {
+  auto* probe = static_cast<BlockingProbe*>(user_data);
+  std::unique_lock<std::mutex> lock(probe->mu);
+  probe->entered = true;
+  probe->cv.notify_all();
+  probe->cv.wait(lock, [&] { return probe->released; });
+}
+
+// Run::close() drains a source-only stream before it takes the stop lock, so another thread's
+// Run::stop() can release the pipeline in the middle of the drain.
+void drain_keeps_pipeline_alive_during_concurrent_stop() {
+  using namespace simaai::neat;
+  GstElement* pipeline = gst_parse_launch("fakesrc ! appsink name=sink", nullptr);
+  require(pipeline != nullptr, "drain teardown: pipeline parse failed");
+  GstElement* appsink = find_appsink(pipeline);
+  require(appsink != nullptr, "drain teardown: missing appsink");
+  // READY opens the bus without starting a streaming thread, so every reference is ours.
+  require(gst_element_set_state(pipeline, GST_STATE_READY) == GST_STATE_CHANGE_SUCCESS,
+          "drain teardown: pipeline did not reach READY");
+
+  SampleSpec spec;
+  spec.kind = SampleMediaKind::Encoded;
+  spec.caps_string = "application/octet-stream";
+  spec.caps_key = capkey_from_spec(spec);
+  InputStreamOptions options;
+  options.teardown_policy = pipeline_internal::InputStreamTeardownPolicy::MustReachNull;
+  InputStream stream =
+      InputStream::create(pipeline, nullptr, appsink, spec, InputOptions{}, options, {}, nullptr);
+  GstElement* observed = stream.acquire_pipeline_ref();
+
+  // Releasing this error parks the drain between two uses of the pipeline.
+  BlockingProbe parked;
+  GError* error = g_error_new_literal(GST_STREAM_ERROR, GST_STREAM_ERROR_FAILED, "injected");
+  GstMessage* message = gst_message_new_error(GST_OBJECT(appsink), error, "injected");
+  g_error_free(error);
+  gst_mini_object_weak_ref(GST_MINI_OBJECT(message), block_message_release, &parked);
+  gst_element_post_message(pipeline, message);
+
+  bool drain_raised = false;
+  std::thread drain([&] {
+    try {
+      stream.drain_before_teardown(2000);
+    } catch (const NeatError&) {
+      drain_raised = true;
+    }
+  });
+  bool entered = false;
+  {
+    std::unique_lock<std::mutex> lock(parked.mu);
+    entered = parked.cv.wait_for(lock, std::chrono::seconds(5), [&] { return parked.entered; });
+  }
+  stream.stop();
+  const int references_while_draining = GST_OBJECT_REFCOUNT_VALUE(observed);
+  {
+    std::lock_guard<std::mutex> lock(parked.mu);
+    parked.released = true;
+  }
+  parked.cv.notify_all();
+  drain.join();
+  const int references_after_drain = GST_OBJECT_REFCOUNT_VALUE(observed);
+  stream.close();
+  gst_object_unref(observed);
+
+  require(entered && drain_raised, "drain teardown: the drain never read the injected error");
+  require(references_while_draining == 2,
+          "the drain must own a pipeline reference while stop() releases it; references=" +
+              std::to_string(references_while_draining));
+  require(references_after_drain == 1, "the drain must drop its pipeline reference");
 }
 
 template <class Predicate>
@@ -793,6 +864,7 @@ RUN_TEST("unit_run_lifecycle_teardown_test", ([] {
            detached_stream_close_keeps_measurement_reads_safe();
            input_thread_timeout_hands_off_stream_close();
            concurrent_stop_has_one_thread_owner();
+           drain_keeps_pipeline_alive_during_concurrent_stop();
            composite_child_handoff_preserves_measurement_node_metrics();
            realtime_graph_close_releases_runtime();
            failed_start_releases_runtime_guard(false);

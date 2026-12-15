@@ -273,7 +273,8 @@ void apply_lttng_trace_identity(const std::shared_ptr<const runtime::RunCore>& c
     for (const GraphNodeMetrics& node : nodes) {
       linear_nodes.push_back(&node);
     }
-    GstElement* pipeline = core->pipeline.stream.pipeline_handle();
+    // Another thread may close this Run meanwhile.
+    g_autoptr(GstElement) pipeline = core->pipeline.stream.acquire_pipeline_ref();
     configure_lttng_trace_pipeline(pipeline, linear_nodes, 0U, run_id_hash, graph_id_hash, enable,
                                    measurement_epoch, configured_instances);
     return;
@@ -289,13 +290,15 @@ void apply_lttng_trace_identity(const std::shared_ptr<const runtime::RunCore>& c
     nodes_by_segment[node.pipeline_segment_id].push_back(&node);
   }
   for (const auto& pipe : execution.pipelines) {
-    if (!pipe || !pipe->run_core) {
+    const auto run_core =
+        pipe ? std::atomic_load_explicit(&pipe->run_core, std::memory_order_acquire) : nullptr;
+    if (!run_core) {
       continue;
     }
     const auto it = nodes_by_segment.find(pipe->seg.id);
     static const std::vector<const GraphNodeMetrics*> no_nodes;
-    configure_lttng_trace_pipeline(pipe->run_core->pipeline.stream.pipeline_handle(),
-                                   it == nodes_by_segment.end() ? no_nodes : it->second,
+    g_autoptr(GstElement) pipeline = run_core->pipeline.stream.acquire_pipeline_ref();
+    configure_lttng_trace_pipeline(pipeline, it == nodes_by_segment.end() ? no_nodes : it->second,
                                    pipe->seg.id, run_id_hash, graph_id_hash, enable,
                                    measurement_epoch, configured_instances);
   }

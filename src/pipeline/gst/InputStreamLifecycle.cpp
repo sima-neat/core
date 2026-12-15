@@ -802,34 +802,38 @@ void InputStream::signal_eos() {
 }
 
 void InputStream::drain_before_teardown(int timeout_ms) {
-  if (!state_ || !state_->pipeline || !state_->appsink)
+  const auto state = std::atomic_load_explicit(&state_, std::memory_order_acquire);
+  if (!state || timeout_ms <= 0)
     return;
-  if (timeout_ms <= 0)
+  // Another thread may stop() this stream meanwhile; the reference also keeps the appsink alive.
+  g_autoptr(GstElement) pipeline = acquire_pipeline_ref();
+  GstElement* const appsink = state->appsink;
+  if (!pipeline || !appsink)
     return;
 
-  pipeline_internal::stop_rtsp_reconnect(state_->pipeline);
+  pipeline_internal::stop_rtsp_reconnect(pipeline);
   // Best-effort EOS to let downstream elements flush gracefully.
-  if (state_->appsrc) {
+  if (state->appsrc) {
     try {
       signal_eos();
     } catch (const std::exception&) {
       // Ignore EOS errors during teardown drain.
     }
   } else {
-    gst_element_send_event(state_->pipeline, gst_event_new_eos());
+    gst_element_send_event(pipeline, gst_event_new_eos());
   }
 
   const int worker_poll_ms = std::max(5, std::min(50, timeout_ms / 10));
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
   while (std::chrono::steady_clock::now() < deadline) {
     bool eos_seen = false;
-    auto sample_opt = pipeline_internal::try_pull_sample_sliced(
-        state_->pipeline, state_->appsink, worker_poll_ms, state_->diag,
-        "InputStream::drain_before_teardown", &eos_seen);
+    auto sample_opt =
+        pipeline_internal::try_pull_sample_sliced(pipeline, appsink, worker_poll_ms, state->diag,
+                                                  "InputStream::drain_before_teardown", &eos_seen);
     if (sample_opt.has_value()) {
       gst_sample_unref(sample_opt.value());
     }
-    if (eos_seen || gst_app_sink_is_eos(GST_APP_SINK(state_->appsink))) {
+    if (eos_seen || gst_app_sink_is_eos(GST_APP_SINK(appsink))) {
       break;
     }
   }
