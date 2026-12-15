@@ -15,6 +15,7 @@ SiMa.ai Neat Library のリリースノート。
 - `SimaBEVPool` は常に密な NHWC `[1,nX,nY,nZ*C]` テンソルを出力し、BEV モデルはこれをそのまま入力として受け取ります。`SimaBEVPoolOptions::output_storage` と `pyneat.SimaBEVPoolOptions.output_storage` は、それらが選択していた NCHW 出力とともに削除されました。NCHW が必要な場合は、bev を自分で転置してください。bev のチャネルは軸 3 で縮約してください（例: `SimaArgMaxOptions::axis = 3`）。`SimaBEVPoolOptions` のレイアウトは ABI 8（`libsima_neat.so.8`）で変更されます。対応するヘッダーで C++ アプリケーション、プラグイン、Python バインディングを再ビルドしてください。
 - Neat Library の C++ ABI は 8（`libsima_neat.so.8`）になりました。`OutputOptions` と `Model::RouteOptions` にフィールドが追加されました。対応するヘッダーとランタイムパッケージで C++ アプリケーション、プラグイン、Python バインディングを再ビルドしてください。
 - アプリケーションからデータを受け取る `Input` は、指定された `pts_ns` または `dts_ns`（0 を含む）を保持し、入力時にもう一方のタイムスタンプを補いません。これは生フレームにもエンコード済みデータにも適用されます。`InputOptions::do_timestamp` が有効で、どちらのタイムスタンプも未設定の場合は、取得できるパイプラインの実行時間を両方に設定します。使われるのは送信時の実行時間で、ライブではない入力（`InputOptions::is_live` が false）ではフレームが入力キューを出るときの実行時間です。ソースの DTS が分かる場合は渡し、不明な場合は未設定のままにしてください。この変更は、パーサーを通過した後もメタデータが保持されることや、後段でのタイムスタンプの順序を保証するものではありません。
+- PyNeat で `Sample.tensor` または `Sample.tensors` を読み取ると、テンソルのメタデータがコピーされるようになりました。メタデータを編集したら、テンソルまたはリストをサンプルに代入し直してください。テンソルのデータは引き続き共有されます。
 
 ### グラフの出力名 {#v070-graph-outputs}
 
