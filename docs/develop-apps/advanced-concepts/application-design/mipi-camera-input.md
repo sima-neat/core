@@ -37,6 +37,10 @@ Neat starts at gate 2. It does not select `.dtbo` overlays, load sensor drivers,
 - `libcamerasrc` can negotiate the requested `video/x-raw` caps, typically `NV12`;
 - the caps match the model preprocessing you configure in Neat.
 
+On the Dataflow backend, the default, `CameraInput` opens the camera through libcamera itself and outputs `NV12` frames; it refuses another `format` at `Graph::build`. On the GStreamer backend it streams through `libcamerasrc` in the format you request. See [What each backend carries](/reference/nodes/camera-input#backends).
+
+On the Dataflow backend each frame also carries its capture time, for fusing the camera with an IMU or other sensors: see [Frame time and sensor fusion](/reference/nodes/camera-input#frame-time).
+
 If those conditions are not true yet, fix the camera stack first. A Neat graph can be precise, but it cannot turn an unbound sensor into a stream.
 
 ## Validate the camera stream
@@ -221,7 +225,37 @@ route.advanced_execution.postprocess_target = "DSP"
 
 Leave `decode_type` unset and keep `mla_only = true` when you want raw MLA tensors. Set `decode_type` only when the model route should emit decoded detections or segmentation data.
 
+## Use two cameras {#two-cameras}
+
+Run `cam -l` on the board and set `camera_name` on each `CameraInput`. Without it both nodes open libcamera's first camera, and the second one fails `Graph::build` with `io.open`.
+
+```cpp
+#include <neat.h>
+
+namespace neat = simaai::neat;
+
+neat::CameraInputOptions left;
+left.camera_name = "imx477 5-001a";  // names from `cam -l`
+neat::CameraInputOptions right = left;
+right.camera_name = "imx477 6-001a";
+
+auto cam0 = neat::nodes::CameraInput(left);
+auto cam1 = neat::nodes::CameraInput(right);
+auto out0 = neat::nodes::Output("left");
+auto out1 = neat::nodes::Output("right");
+
+neat::Graph graph;
+graph.connect(cam0, out0);
+graph.connect(cam1, out1);
+neat::Run run = graph.build();
+neat::TensorList frame = run.pull("left", std::chrono::milliseconds(5000)).value();
+```
+
+When the second camera starts, the first one may pause once for a fraction of a second. To run one model on both cameras, connect each `CameraInput` to the same model graph, as [Several cameras into one model](/develop-apps/development-workflow/graph#several-cameras-into-one-model-on-the-dataflow-backend) describes for IP cameras; each result's `Sample::stream_id` names its camera.
+
 ## Choose the right memory mode
+
+This section applies to the GStreamer backend. On the Dataflow backend the camera captures into device memory without a copy, and `allow_cpu_fallback` has no effect.
 
 `CameraInput` has two modes:
 
@@ -275,7 +309,11 @@ The camera gives you frames. The CVU should do the frame math. The CPU should no
 | `libcamerasrc` is missing | Install the matching Neat/runtime camera image or camera packages for the DevKit build. |
 | `misconfig.media_caps` or `not-negotiated` | Validate the exact `format,width,height,framerate` with `gst-launch-1.0`. Try a known supported mode such as `NV12 1920x1080@30`. |
 | Strict zero-copy fails | Set `allow_cpu_fallback = true`, or use a camera stack that delivers each frame as one DMA-BUF. |
+| `io.camera_not_found` | `camera_name` is not a name `cam -l` lists, or the camera is not detected. |
+| `io.open` | Another program holds the camera, or two `CameraInput` nodes open the same camera: set `camera_name` on each. |
+| `misconfig.pipeline_shape` naming an odd size | Ask for an even width and height. |
+| `build.plugin_missing` on the Dataflow backend | The board's Neat runtime has no camera library. Select the GStreamer backend, as the message says. |
 | Output colors look wrong | Confirm the frame is interpreted as `NV12`, not RGB/BGR. If a JPEG produced directly from `libcamerasrc` is also wrong, debug camera ISP/tuning before debugging Neat. |
 | Throughput is low | Remove CPU video conversion/scaling, pull continuously, and use a live-source queue policy that favors freshness. |
 
-For more symptoms, see [Troubleshooting](/reference/troubleshooting).
+For every error code, see [CameraInput failure modes](/reference/nodes/camera-input#failures). For more symptoms, see [Troubleshooting](/reference/troubleshooting).

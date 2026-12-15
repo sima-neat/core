@@ -1,27 +1,42 @@
 ---
 title: CameraInput Node
-description: Configure the MIPI/libcamera CameraInput source node for source-owned Neat graphs.
+description: Open a MIPI (libcamera) or a USB (UVC) camera at the head of a source-owned Neat graph, on the Dataflow or the GStreamer backend, and read each frame's capture time.
 sidebar_position: 2
 ---
 
 # CameraInput Node
 
-`CameraInput` is a source node for MIPI cameras exposed through libcamera and GStreamer `libcamerasrc`. Use it at the head of a source-owned graph when frames should come from the DevKit camera stack instead of from `run.push(...)`.
+`CameraInput` is a source node for a camera on the board: a MIPI camera exposed through libcamera, or a USB (UVC) camera. `CameraInputOptions::transport` selects the bus: `CameraTransport::MIPI` (the default) or `CameraTransport::USB`. Use the node at the head of a source-owned graph when frames come from the camera instead of from `run.push(...)`.
 
-For a task guide, see [Use a MIPI Camera](/develop-apps/advanced-concepts/mipi-camera-input).
+A program runs on the Dataflow backend unless it calls `set_backend(RunBackend::GStreamer)` before it builds its first `Graph` or constructs its first `Model` (see [the backend](/develop-apps/contribute/start-here/architecture#pushpull-runtime-model)). Each backend carries a different set of cameras and formats: see [What each backend carries](#backends).
+
+For task guides, see [Use a MIPI Camera](/develop-apps/advanced-concepts/mipi-camera-input) and [Use a USB Camera](/develop-apps/advanced-concepts/usb-camera-input).
 
 ## Prerequisites
 
-Before you use `CameraInput`, bring up the camera outside Neat:
+Before you use a MIPI camera, bring it up outside Neat:
 
 - attach the camera while the Modalix DevKit is powered off;
 - select a `.dtbo` overlay that matches the carrier board, camera vendor, sensor, and port;
 - confirm libcamera lists the camera;
 - confirm `libcamerasrc` can stream the exact `format,width,height,framerate` you plan to request.
 
-`camera_name` is the libcamera camera name. Leave it unset for the default camera, or copy the name from `cam -l` when the board exposes more than one camera.
+A USB camera needs no bring-up: connect it to a DevKit USB port.
+
+## Choose the camera
+
+| Bus | `camera_name` | How to list the cameras | How to check a mode |
+| --- | --- | --- | --- |
+| MIPI | Optional. The libcamera camera name, for example `"imx477 5-001a"`. Unset: libcamera's first camera. | Run `cam -l` on the board. | Request it; a mode the camera lacks fails `Graph::build`. |
+| USB | Required. One of the stable IDs that `usb_camera_ids()` returns. A USB camera has no default. | `usb_camera_ids()` (Python `pyneat.usb_camera_ids()`). | `camera_info(opt)` checks the mode and reads what the camera sends. |
+
+With two cameras of the same bus, set `camera_name` on each `CameraInput`. Without it both nodes take the same camera, and the second one fails `Graph::build` with `io.open`.
+
+A field that applies to one bus only is refused, by name, when it is set for the other: `allow_cpu_fallback = true` and a nonzero `capture_buffer_count` are MIPI only.
 
 ## Quick start
+
+A MIPI camera:
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
@@ -32,13 +47,12 @@ Before you use `CameraInput`, bring up the camera outside Neat:
 namespace neat = simaai::neat;
 
 neat::CameraInputOptions opt;
+opt.camera_name = "imx477 5-001a";  // from `cam -l`; leave unset for the first camera
 opt.width = 1920;
 opt.height = 1080;
 opt.framerate_num = 30;
 opt.framerate_den = 1;
 opt.format = "NV12";
-opt.buffer_name = "camera0";
-opt.allow_cpu_fallback = true;
 
 neat::Graph graph;
 graph.add(neat::nodes::CameraInput(opt));
@@ -55,13 +69,12 @@ neat::TensorList frame = run.pull(std::chrono::milliseconds(5000)).value();
 import pyneat
 
 opt = pyneat.CameraInputOptions()
+opt.camera_name = "imx477 5-001a"  # from `cam -l`; leave unset for the first camera
 opt.width = 1920
 opt.height = 1080
 opt.framerate_num = 30
 opt.framerate_den = 1
 opt.format = "NV12"
-opt.buffer_name = "camera0"
-opt.allow_cpu_fallback = True
 
 graph = pyneat.Graph()
 graph.add(pyneat.nodes.camera_input(opt))
@@ -74,19 +87,92 @@ frame = run.pull_result(timeout_ms=5000).value()
 </CodeTab>
 </CodeTabs>
 
-Because `CameraInput` owns the source, build the graph without a public `Input` node unless your application really has another app-pushed input.
+A USB camera, on the Dataflow backend:
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+#include <neat.h>
+
+#include <iostream>
+
+namespace neat = simaai::neat;
+
+for (const std::string& id : neat::usb_camera_ids()) {
+  std::cout << id << "\n";
+}
+
+neat::CameraInputOptions opt;
+opt.transport = neat::CameraTransport::USB;
+opt.camera_name = neat::usb_camera_ids().at(0);
+opt.width = 1280;  // an exact mode the camera lists
+opt.height = 720;
+opt.framerate_num = 30;
+opt.framerate_den = 1;
+
+const neat::CameraInfo info = neat::camera_info(opt);  // throws if the mode is missing
+opt.format = info.decoded_format == neat::FormatTag::NV16 ? "NV16" : "NV12";
+
+neat::Graph graph;
+graph.add(neat::nodes::CameraInput(opt, info));
+graph.add(neat::nodes::Output("frames"));
+
+neat::Run run = graph.build();
+neat::TensorList frame = run.pull(std::chrono::milliseconds(5000)).value();
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+import pyneat
+
+print(pyneat.usb_camera_ids())
+
+opt = pyneat.CameraInputOptions()
+opt.transport = pyneat.CameraTransport.USB
+opt.camera_name = pyneat.usb_camera_ids()[0]
+opt.width = 1280  # an exact mode the camera lists
+opt.height = 720
+opt.framerate_num = 30
+opt.framerate_den = 1
+
+info = pyneat.camera_info(opt)  # raises if the mode is missing
+opt.format = "NV16" if info.decoded_format == pyneat.FormatTag.NV16 else "NV12"
+
+graph = pyneat.Graph()
+graph.add(pyneat.nodes.camera_input(opt, info))
+graph.add(pyneat.nodes.output("frames"))
+
+run = graph.build()
+frame = run.pull_result(timeout_ms=5000).value()
+```
+
+</CodeTab>
+</CodeTabs>
+
+`camera_info()` validates the options as `CameraInput` does, finds the camera by its ID, checks that it lists the mode and, for decoded frames, reads one frame: `decoded_format` is the layout the camera's JPEGs decode to. Most webcams send 4:2:2 JPEGs, which decode to `NV16`. Passing `info` to `CameraInput` saves the build a second frame read. A failure throws (`std::runtime_error` in C++) with a message that lists the connected IDs or the camera's modes.
+
+Because `CameraInput` owns the source, build the graph without a public `Input` node.
 
 ## API surface
 
 ```cpp
 namespace simaai::neat {
+enum class CameraTransport : std::uint8_t { MIPI, USB };
 struct CameraInputOptions;
+using CameraInfo = UsbCameraInfo;
+CameraInfo camera_info(const CameraInputOptions& opt);  // USB cameras
+std::vector<std::string> usb_camera_ids();
 class CameraInput;
 }
 
 namespace simaai::neat::nodes {
 std::shared_ptr<simaai::neat::Node> CameraInput(
     simaai::neat::CameraInputOptions opt = {});
+std::shared_ptr<simaai::neat::Node> CameraInput(
+    simaai::neat::CameraInputOptions opt, const simaai::neat::CameraInfo& info);
 std::shared_ptr<simaai::neat::Node> CameraInputWithCaptureBuffers(
     simaai::neat::CameraInputOptions opt,
     std::uint32_t capture_buffer_count);
@@ -97,29 +183,40 @@ Python:
 
 ```python
 opt = pyneat.CameraInputOptions()
-node = pyneat.nodes.camera_input(opt, capture_buffer_count=32)
+node = pyneat.nodes.camera_input(opt, capture_buffer_count=32)  # MIPI
+node = pyneat.nodes.camera_input(opt, info)  # USB, info = pyneat.camera_info(opt)
 ```
 
 ## Options
 
-| Field | Default | Meaning |
-| --- | --- | --- |
-| `camera_name` | unset | Optional libcamera camera name, usually copied from `cam -l`. Leave unset to let libcamera choose the default camera. |
-| `width` | `1920` | Requested frame width in pixels. Must be supported by the camera mode and overlay. |
-| `height` | `1080` | Requested frame height in pixels. |
-| `framerate_num` | `30` | Framerate numerator. |
-| `framerate_den` | `1` | Framerate denominator. `0` is normalized to `1`. |
-| `format` | `"NV12"` | Requested `video/x-raw` format. `NV12` is the recommended model-preproc path. |
-| `buffer_name` | `"camera"` | Logical buffer name used in downstream metadata and model route naming. |
-| `insert_queue` | `true` | Insert a small live-source queue after allocator negotiation and zero-copy validation. |
-| `leaky_queue` | `true` | Make the queue leaky downstream so live graphs prefer recent frames over stale backlog. |
-| `queue_depth` | `2` | Maximum queued buffers when `insert_queue` is true. |
-| `allow_cpu_fallback` | `false` | If `false`, forward the camera's DMA-BUF and fail on any frame that would need a copy. Set it to `true` only to let Neat's private bridge copy such frames into a CMA DMA-BUF. |
+| Field | Default | MIPI | USB |
+| --- | --- | --- | --- |
+| `transport` | `CameraTransport::MIPI` | `MIPI` | `USB` |
+| `camera_name` | unset | Optional libcamera camera name from `cam -l`. | Required, one of `usb_camera_ids()`. |
+| `width`, `height` | `1920`, `1080` | Requested frame size in pixels. | An exact mode the camera lists. |
+| `framerate_num`, `framerate_den` | `30`, `1` | Requested frame rate. `framerate_den = 0` is normalized to `1`. | An exact rate the camera lists for that size; both nonzero. |
+| `format` | `"NV12"` | A raw format such as `"NV12"`. | `"NV12"` or `"NV16"` (the camera's JPEGs decoded by the hardware decoder; the one `camera_info().decoded_format` names), `"MJPEG"`, or `"YUYV"` (even width). See [What each backend carries](#backends). |
+| `buffer_name` | `"camera"` | Logical buffer name used in downstream metadata and model route naming. | Same. |
+| `insert_queue` | `true` | Put a small live-source queue behind the camera. | Same. |
+| `leaky_queue` | `true` | When the queue is full, drop the oldest frame so live graphs get recent frames. | Same. |
+| `queue_depth` | `2` | Frames the queue holds when `insert_queue` is true. | At most `58`. |
+| `allow_cpu_fallback` | `false` | GStreamer backend: let the camera bridge copy a frame it cannot forward. See [Zero-copy and fallback](#zero-copy-and-fallback). | Refused when `true`: a USB camera captures into device memory and never copies. |
 
-`capture_buffer_count` is an argument to `CameraInputWithCaptureBuffers`, not a
-`CameraInputOptions` field. It defaults to `0`, which preserves the camera
-pipeline's own default. The camera pipeline validates its limit; Neat's
-provider supports at most `128`.
+`capture_buffer_count` is an argument to `CameraInputWithCaptureBuffers`, not a `CameraInputOptions` field. It applies to MIPI cameras; a nonzero value is refused for a USB camera. It defaults to `0`, which keeps the camera pipeline's own count. Neat supports at most `128`.
+
+## What each backend carries {#backends}
+
+| Camera and `format` | Dataflow backend | GStreamer backend |
+| --- | --- | --- |
+| MIPI, `NV12` | Yes. | Yes. |
+| MIPI, another raw format | Refused at `Graph::build` (`misconfig.option_out_of_range`): a MIPI camera gives `NV12` frames on this backend. | Yes, when the camera offers it. |
+| USB, `NV12` or `NV16` | Yes: the camera's JPEGs are decoded inside `CameraInput`. | Refused at `Graph::build` (`misconfig.pipeline_shape`): use `nodes::UsbCameraInput` with the same camera ID. |
+| USB, `MJPEG` | Refused at `Graph::build` (`misconfig.option_out_of_range`): set `format` to `"NV12"` or `"NV16"`. | Use `nodes::UsbCameraInput`. |
+| USB, `YUYV` | Refused at `Graph::build` (`misconfig.option_out_of_range`). | Use `nodes::UsbCameraInput` ([Capture YUYV](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)). |
+
+A refusal names what is not carried and how to select the other backend. Neither backend falls back to the other.
+
+On the Dataflow backend each frame also carries its capture time: see [Frame time and sensor fusion](#frame-time). On the GStreamer backend `Tensor::metadata()` gives no media facts.
 
 ## Input and output contract
 
@@ -127,11 +224,103 @@ provider supports at most `128`.
 | --- | --- |
 | Input role | Source node. The graph pulls frames from the camera; the app does not push samples into this node. |
 | Output media type | `video/x-raw`. |
-| Output format | The requested `format`, usually `NV12`. |
-| Memory contract | The camera's own DMA-BUF is forwarded downstream without a copy. With fallback enabled, a frame that is not one DMA-BUF is copied into a CMA DMA-BUF for downstream CVU/MLA stages. |
-| Caps certainty | Static hint based on the requested options. Runtime caps negotiation still depends on the camera stack. |
+| Output format | The requested `format`. |
+| Memory contract | The camera's frames go downstream in device memory without a copy. On the GStreamer backend, with fallback enabled, a MIPI frame that is not one DMA-BUF is copied into a CMA DMA-BUF. |
+| Caps certainty | Static hint based on the requested options. |
 
-## Zero-copy and fallback
+## Frame time and sensor fusion {#frame-time}
+
+On the Dataflow backend every camera frame, and every model output computed from it, carries its capture time. Read it with `Tensor::metadata()` (Python: the property `tensor.metadata`):
+
+| Field | Meaning |
+| --- | --- |
+| `stamp.source_time` | The frame's time, on the clock its `clock` field names. For a camera on the board this is `ClockId::Monotonic`, the board's `CLOCK_MONOTONIC`. |
+| `media.instant` | Which instant of the frame `source_time` marks. |
+| `media.exposure_ns` | The frame's exposure time as the camera reported it; `-1` when the camera does not report it. |
+| `media.wall_ns` | The same instant on the board's wall clock (`CLOCK_REALTIME`, nanoseconds since 1970); `0` when unknown. |
+
+What `source_time` marks depends on the bus:
+
+| Camera | `media.instant` | `source_time` marks |
+| --- | --- | --- |
+| MIPI | `FrameEnd` | The end of the sensor frame's arrival on the board, before the ISP. |
+| USB | `Arrival` | The frame's arrival on the board, after the camera's own processing and the USB transfer. |
+| IP (RTSP) | `Arrival` | The frame's arrival on the board. `wall_ns` is the sender's wall clock. |
+
+For a MIPI camera the middle of the exposure is:
+
+```text
+mid_exposure = source_time - readout - exposure_ns / 2
+```
+
+`readout` is a constant of the sensor mode: take it from a camera-IMU calibration, as its fixed time offset. A USB or IP camera's arrival comes later than its exposure by a delay the program cannot read; calibrate it as a fixed offset as well, and expect it to vary more.
+
+To fuse a camera with other sensors, read every sensor on one clock: the board's `CLOCK_MONOTONIC` (`clock_gettime(CLOCK_MONOTONIC)` in C++, `time.monotonic_ns()` in Python). Compare two `source_time` values only when their `clock` fields are equal.
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+#include <neat.h>
+
+#include <cstdint>
+#include <iostream>
+
+namespace neat = simaai::neat;
+
+void print_frame_time(neat::Run& run, std::int64_t readout_ns) {
+  neat::Result<neat::TensorList> result = run.pull("frames", std::chrono::milliseconds(1000));
+  if (!result.ok()) {
+    return;
+  }
+  const neat::TensorMetadata md = result.value().front().metadata();
+  if (md.stamp.source_time.clock != neat::ClockId::Monotonic || !md.media) {
+    return;  // no capture time, for example on the GStreamer backend
+  }
+  const neat::TensorMedia& media = *md.media;
+  std::int64_t t = md.stamp.source_time.ns;
+  if (media.instant == neat::TensorMedia::Instant::FrameEnd && media.exposure_ns >= 0) {
+    t = t - readout_ns - media.exposure_ns / 2;  // middle of the exposure
+  }
+  std::cout << "frame at " << t << " ns (CLOCK_MONOTONIC), wall " << media.wall_ns << "\n";
+}
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+import pyneat
+
+
+def frame_time(run, readout_ns):
+    result = run.pull_result("frames", 1000)
+    if not result.ok:
+        return None
+    md = result.value()[0].metadata
+    if md.stamp.source_time.clock != pyneat.ClockId.Monotonic or md.media is None:
+        return None  # no capture time, for example on the GStreamer backend
+    t = md.stamp.source_time.ns
+    if (md.media.instant == pyneat.TensorMetadata.Media.Instant.FrameEnd
+            and md.media.exposure_ns >= 0):
+        t = t - readout_ns - md.media.exposure_ns // 2  # middle of the exposure
+    return t  # nanoseconds on CLOCK_MONOTONIC, as time.monotonic_ns()
+```
+
+</CodeTab>
+</CodeTabs>
+
+## Limits
+
+- One program at a time holds a camera. A second program, or a second `CameraInput` on the same camera, fails `Graph::build` with `io.open`.
+- `capture_buffer_count` is at most `128`. A graph that holds more frames of a MIPI camera at once than the camera takes fails `Graph::build` with `misconfig.option_out_of_range`; the message gives the numbers. Lower `capture_buffer_count`, `queue_depth`, or the `max_buffers` of the `Queue` or `Output` behind the camera.
+- When a second MIPI camera starts, the first one may pause once, for a fraction of a second, and its frames of that moment are lost.
+- A MIPI camera's first frames may come faster than the frame rate you asked; the rate settles after them. Use `source_time`, not the frame count, to measure time.
+- A local camera that is unplugged or stops sending is not reconnected: build the graph again. An IP camera is reconnected as its reconnect options say.
+
+## Zero-copy and fallback {#zero-copy-and-fallback}
+
+This section applies to a MIPI camera on the GStreamer backend. On the Dataflow backend the camera captures into device memory without a copy, and `allow_cpu_fallback` has no effect.
 
 `allow_cpu_fallback = false` is the default and requests strict zero-copy: the
 camera writes each frame into its own DMA-BUF, and every downstream stage reads
@@ -188,7 +377,33 @@ CameraInput -> model.graph({include_input=false, include_output=true})
 
 For model pipelines, configure preprocessing through `Model::Options::preprocess` or `pyneat.ModelOptions.preprocess` so resize, color conversion, normalization, quantization, and tessellation stay in the model-managed CVU route.
 
-## Failure modes
+## Failure modes {#failures}
+
+On the Dataflow backend a camera's failure carries one of these codes, for MIPI and USB cameras alike. The message names the `CameraInput` and the camera, and a hint says what to do.
+
+| What happened | Error code | What to do |
+| --- | --- | --- |
+| The camera is not connected, or `camera_name` names no camera. | `io.camera_not_found` | Connect the camera, or pass the name of a connected one (USB: `usb_camera_ids()`; MIPI: `cam -l`). |
+| Another program, or another `CameraInput` of this graph, holds the camera. | `io.open` | Stop the other program. With two cameras, set `camera_name` on each `CameraInput`. |
+| A USB camera cannot get the USB bandwidth its mode needs. | `io.open` | Ask the other cameras on the same USB controller for a smaller mode or rate, or connect this camera to another controller. |
+| A USB camera sends no frame when the graph is built, for example right after it was plugged in. | `io.open` | Build the graph again. |
+| The camera does not offer the format, size and frame rate asked. | `misconfig.media_caps` | Ask for a mode the camera offers. For a USB camera the message lists its modes; `camera_info()` checks one before the build. |
+| A USB camera's JPEGs decode to the other layout than `format` (`NV12` for `NV16`, or the reverse). | `misconfig.media_format` | Set `format` to `camera_info().decoded_format`. |
+| A MIPI camera asked for an odd width or height. | `misconfig.pipeline_shape` | Ask for an even width and height. |
+| An option is invalid for the bus, for example a USB camera without `camera_name`, `"YUYV"` with an odd width, or `allow_cpu_fallback = true` for a USB camera. | `std::invalid_argument` when the node is created | Fix the field the message names. |
+| The graph holds more frames of a MIPI camera at once than the camera takes. | `misconfig.option_out_of_range` | Lower `capture_buffer_count`, `queue_depth`, or the `max_buffers` of the `Queue` or `Output` behind the camera. |
+| The Neat runtime on the board was installed without its camera library. | `build.plugin_missing` | Select the GStreamer backend, as the message says. |
+| The camera is unplugged, or stops sending, while the graph runs. | `io.camera_not_found` | See below. |
+
+When a camera is unplugged or stops sending while the graph runs:
+
+- the console prints `[WARN] camera '<source>' (CameraInput '<camera>') is disconnected (<reason>)`;
+- `run.poll_source_event()` reports `SourceStatus::Disconnected` once for that source;
+- the camera's `Output` returns the frames it already holds, then `Closed` with `io.camera_not_found`. A graph with several cameras goes on with the others.
+
+A camera on the board is not reconnected. Build the graph again once the camera is back.
+
+### Failures on the GStreamer backend
 
 | Error | Likely cause |
 | --- | --- |

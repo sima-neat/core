@@ -1,11 +1,49 @@
 ---
 title: Use a USB Camera
-description: Read MJPEG or YUYV frames from a USB (UVC) webcam with UsbCameraInput, forward or decode the JPEGs, or feed YUYV frames to a model and an H.264 viewer, with no device numbers or pipeline strings.
+description: Read frames from a USB (UVC) webcam with CameraInput on the Dataflow backend, or MJPEG and YUYV frames with UsbCameraInput on the GStreamer backend: forward or decode the JPEGs, or feed YUYV frames to a model and an H.264 viewer, with no device numbers or pipeline strings.
 sidebar_position: 5
 slug: /develop-apps/advanced-concepts/usb-camera-input
 ---
 
 # Use a USB Camera
+
+On the Dataflow backend, the default, open a USB (UVC) webcam with `nodes::CameraInput` and `transport = CameraTransport::USB`, as the next section shows. On the GStreamer backend, use `nodes::UsbCameraInput`, which the rest of this page describes.
+
+## Open the camera with CameraInput {#camera-input}
+
+List the connected cameras with `usb_camera_ids()` and pass one ID as `camera_name`. Width, height and frame rate must be a mode the camera lists. `camera_info(opt)` checks the mode before the build and reports `decoded_format`, the layout the camera's JPEGs decode to:
+
+```cpp
+#include <neat.h>
+
+namespace neat = simaai::neat;
+
+neat::CameraInputOptions opt;
+opt.transport = neat::CameraTransport::USB;
+opt.camera_name = neat::usb_camera_ids().at(0);
+opt.width = 1280;
+opt.height = 720;
+opt.framerate_num = 30;
+opt.framerate_den = 1;
+
+const neat::CameraInfo info = neat::camera_info(opt);
+opt.format = info.decoded_format == neat::FormatTag::NV16 ? "NV16" : "NV12";
+
+neat::Graph graph;
+graph.add(neat::nodes::CameraInput(opt, info));
+graph.add(neat::nodes::Output("frames"));
+neat::Run run = graph.build();
+```
+
+`CameraInput` decodes the camera's JPEGs on the hardware decoder and outputs `NV12` or `NV16` frames, which a model's preprocessing takes directly. Most webcams send 4:2:2 JPEGs, which decode to `NV16`: set the model's `preprocess.color_convert.input_format` to `PreprocessColorFormat::NV16` for them.
+
+Each frame carries its arrival time on the board's monotonic clock: see [Frame time and sensor fusion](/reference/nodes/camera-input#frame-time). For the options, the formats each backend carries and the error codes, see the [CameraInput reference](/reference/nodes/camera-input#failures). With two USB cameras, connect them to different USB controllers when their modes are large: cameras on one controller share its bandwidth, and a camera that cannot get enough fails the build with `io.open`.
+
+A USB camera that is unplugged while the graph runs is not reconnected: its `Output` returns `Closed` with `io.camera_not_found`. Build the graph again once the camera is back.
+
+## Use UsbCameraInput on the GStreamer backend {#usb-camera-input}
+
+The Dataflow backend refuses `UsbCameraInput` at `Graph::build` (`misconfig.pipeline_shape`). To use it, call `set_backend(RunBackend::GStreamer)` (Python: `pyneat.set_backend(pyneat.RunBackend.GStreamer)`) before the program builds its first `Graph` or constructs its first `Model`.
 
 `nodes::UsbCameraInput` reads USB (UVC) webcams. By default it captures MJPEG and outputs the camera's JPEG frames; setting `format` to `UsbCameraFormat::YUYV` captures uncompressed YUYV frames instead, as described in [Capture YUYV](#capture-yuyv). Pass the camera's stable ID. `UsbCameraInputOptions` uses the field names and defaults of `CameraInputOptions` (a [MIPI camera](./mipi-camera-input.md)), except that `camera_name` is required and `format` is a `UsbCameraFormat`, `MJPEG` by default.
 

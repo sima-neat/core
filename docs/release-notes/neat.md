@@ -18,6 +18,12 @@ Release notes for the SiMa.ai Neat Library.
 
 - `UsbCameraInput` captures uncompressed YUYV modes. Set `UsbCameraInputOptions::format` to `UsbCameraFormat::YUYV`; `usb_camera_info()` checks the exact mode and returns the camera's color matrix, range and colorimetry. Pass them to `PreprocOptions::input_color` to run a model on the frames, and to `ColorConvertOptions::input_colorimetry` to convert them to NV12 for H.264. `SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` refuses any CPU conversion in front of the encoder. MJPEG stays the default. See [Use a USB Camera](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv).
 
+### Cameras on the Dataflow backend {#v070-dataflow-cameras}
+
+- `CameraInput` opens MIPI and USB (UVC) cameras on the Dataflow backend. Set `CameraInputOptions::transport` to `CameraTransport::USB` and `camera_name` to one of `usb_camera_ids()` for a USB camera; `camera_info()` checks its mode before the build. A MIPI camera gives `NV12` frames; a USB camera's JPEGs are decoded to `NV12` or `NV16`. On the GStreamer backend, keep using `UsbCameraInput` for USB cameras. See [What each backend carries](/reference/nodes/camera-input#backends).
+- Every camera frame and every model output computed from it carries its capture time on the board's monotonic clock. `Tensor::metadata()` adds `media.instant` (which instant `stamp.source_time` marks), `media.exposure_ns` and `media.wall_ns`, to fuse cameras with other sensors. See [Frame time and sensor fusion](/reference/nodes/camera-input#frame-time).
+- A camera that is absent, in use, short of USB bandwidth, or asked for a mode it lacks fails `Graph::build` with `io.camera_not_found`, `io.open` or `misconfig.media_caps`. A camera unplugged while the graph runs closes its output with `io.camera_not_found`. See [Failure modes](/reference/nodes/camera-input#failures).
+
 ### Deprecations {#v070-deprecations}
 
 - `RunAdvancedOptions::prepare_output_cpu_visible` is deprecated in C++ and PyNeat and will be removed in 1.0. Leave it unset. Core handles CPU visibility when mapping output tensors.
