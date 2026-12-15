@@ -23,10 +23,12 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdlib>
 #include <cstring>
 #include <future>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -210,60 +212,84 @@ struct EncodedTimestampFixture : InputTimestampFixture {
             start_paused, live) {}
 };
 
-// Holds the first buffer on the input's source pad, after the input's own probe saw it, so a
-// non-live pipeline cannot preroll and start its clock until release().
-class FirstBufferHold {
+// Holds buffers on the input's source pad before the input's own probe sees them (blocking probes
+// run before data probes). Buffer i (from 0) waits until open() has let more than i through.
+class BufferGate {
 public:
-  explicit FirstBufferHold(GstElement* appsrc)
+  explicit BufferGate(GstElement* appsrc)
       : appsrc_(appsrc), pad_(gst_element_get_static_pad(appsrc, "src")) {
     require(pad_ != nullptr, "input source pad missing");
     probe_ = gst_pad_add_probe(
         pad_, static_cast<GstPadProbeType>(GST_PAD_PROBE_TYPE_BUFFER | GST_PAD_PROBE_TYPE_BLOCK),
-        +[](GstPad*, GstPadProbeInfo*, gpointer held) -> GstPadProbeReturn {
-          static_cast<std::atomic<bool>*>(held)->store(true);
-          return GST_PAD_PROBE_OK;
+        +[](GstPad*, GstPadProbeInfo*, gpointer data) -> GstPadProbeReturn {
+          auto* gate = static_cast<BufferGate*>(data);
+          std::unique_lock lock(gate->mu_);
+          const int index = gate->arrived_++;
+          gate->cv_.notify_all();
+          gate->cv_.wait(lock, [&] { return gate->opened_ > index; });
+          return GST_PAD_PROBE_PASS;
         },
-        &held_, nullptr);
-    require(probe_ != 0, "could not hold the first input buffer");
+        this, nullptr);
+    require(probe_ != 0, "could not hold input buffers");
   }
-  FirstBufferHold(const FirstBufferHold&) = delete;
-  FirstBufferHold& operator=(const FirstBufferHold&) = delete;
-  ~FirstBufferHold() {
-    release();
+  BufferGate(const BufferGate&) = delete;
+  BufferGate& operator=(const BufferGate&) = delete;
+  ~BufferGate() {
+    open(std::numeric_limits<int>::max());
+    gst_pad_remove_probe(pad_, probe_);
     gst_object_unref(pad_);
   }
 
-  // Bounded wait until the first buffer is held and `queued` more wait inside appsrc.
-  void wait_until_queued(guint64 queued) {
+  void open(int count) {
+    std::lock_guard lock(mu_);
+    opened_ = count;
+    cv_.notify_all();
+  }
+
+  // Bounded wait until buffer `index` waits at the gate and `queued` more wait inside appsrc.
+  void wait_until_queued(int index, guint64 queued) {
     using namespace std::chrono_literals;
     guint64 level = 0;
+    int arrived = 0;
     const auto deadline = std::chrono::steady_clock::now() + 10s;
     while (true) {
       g_object_get(appsrc_, "current-level-buffers", &level, nullptr);
-      if ((held_.load() && level == queued) || std::chrono::steady_clock::now() > deadline)
+      {
+        std::lock_guard lock(mu_);
+        arrived = arrived_;
+      }
+      if ((arrived == index + 1 && level == queued) || std::chrono::steady_clock::now() > deadline)
         break;
       std::this_thread::sleep_for(1ms);
     }
-    require(
-        held_.load() && level == queued,
-        "input burst did not reach the appsrc queue: first held=" + std::to_string(held_.load()) +
-            ", queued=" + std::to_string(level) + ", expected " + std::to_string(queued));
-    require(!GST_CLOCK_TIME_IS_VALID(gst_element_get_current_running_time(appsrc_)),
-            "non-live input has running time before its sink prerolled");
-  }
-
-  void release() {
-    if (probe_ != 0)
-      gst_pad_remove_probe(pad_, probe_);
-    probe_ = 0;
+    require(arrived == index + 1 && level == queued,
+            "input frames did not reach the gate and the appsrc queue: arrived=" +
+                std::to_string(arrived) + ", expected " + std::to_string(index + 1) +
+                ", queued=" + std::to_string(level) + ", expected " + std::to_string(queued));
   }
 
 private:
   GstElement* appsrc_;
   GstPad* pad_;
   gulong probe_ = 0;
-  std::atomic<bool> held_{false};
+  std::mutex mu_;
+  std::condition_variable cv_;
+  int arrived_ = 0;
+  int opened_ = 0;
 };
+
+void require_no_running_time(GstElement* appsrc) {
+  require(!GST_CLOCK_TIME_IS_VALID(gst_element_get_current_running_time(appsrc)),
+          "non-live input has running time before its sink prerolled");
+}
+
+void require_playing(GstElement* pipeline) {
+  GstState state = GST_STATE_NULL;
+  require(gst_element_get_state(pipeline, &state, nullptr, 10 * GST_SECOND) ==
+                  GST_STATE_CHANGE_SUCCESS &&
+              state == GST_STATE_PLAYING,
+          "non-live fixture did not start playing after preroll");
+}
 
 void check_raw_source_timestamp_headers() {
   using namespace simaai::neat;
@@ -871,11 +897,12 @@ void check_non_live_frames_queued_before_clock() {
     g_value_unset(&item);
     gst_iterator_free(sources);
 
-    FirstBufferHold hold(appsrc.get());
+    BufferGate gate(appsrc.get());
     for (const auto& frame : burst)
       require(run.push(Sample{frame}), "non-live burst frame was not accepted");
-    hold.wait_until_queued(burst.size() - 1);
-    hold.release();
+    gate.wait_until_queued(0, burst.size() - 1);
+    require_no_running_time(appsrc.get());
+    gate.open(std::numeric_limits<int>::max());
     std::vector<EncodedHeader> seen;
     for (std::size_t i = 0; i < burst.size(); ++i) {
       const auto output = run.pull(5000);
@@ -932,7 +959,7 @@ void check_non_live_frames_queued_before_clock() {
   require_stamped(timed_on[4], 0, 4);
   require_untimed(timed_off[4]);
 
-  // A queued header the caller still shares is copied before stamping; the payload is not.
+  // A queued header the caller still shares is copied before stamping; shareable payload is not.
   const ScopedEnv view_disabled("SIMA_GST_ZERO_COPY_WRITABLE_VIEW", "0");
   auto prepared = [&](gint64 seq) {
     auto holder = make_gst_encoded_sample(caps, bytes);
@@ -945,7 +972,7 @@ void check_non_live_frames_queued_before_clock() {
     return holder;
   };
   EncodedTimestampFixture fixture(caps, bytes, true, true, false, false, /*live=*/false);
-  FirstBufferHold hold(fixture.src.get());
+  BufferGate gate(fixture.src.get());
   const auto first = prepared(0);
   require(fixture.stream.try_push_message(sample_from_gst_encoded(first.get(), caps)),
           "non-live held frame was not accepted");
@@ -956,8 +983,9 @@ void check_non_live_frames_queued_before_clock() {
                                                                  gst_buffer_unref);
   require(fixture.stream.try_push_message(sample_from_gst_encoded(second.get(), caps)),
           "non-live shared frame was not accepted");
-  hold.wait_until_queued(1);
-  hold.release();
+  gate.wait_until_queued(0, 1);
+  require_no_running_time(fixture.src.get());
+  gate.open(std::numeric_limits<int>::max());
   (void)fixture.pull();
   const auto pulled = fixture.pull();
   GstBuffer* output = gst_sample_get_buffer(pulled.get());
@@ -968,6 +996,162 @@ void check_non_live_frames_queued_before_clock() {
   require(!GST_CLOCK_TIME_IS_VALID(GST_BUFFER_PTS(source)) &&
               !GST_CLOCK_TIME_IS_VALID(GST_BUFFER_DTS(source)),
           "stamping a queued non-live frame modified the caller's header");
+  fixture.finish();
+}
+
+// Startup frames still queued when the clock starts keep the order: a frame pushed after the clock
+// started but behind them is not stamped earlier than they are.
+void check_non_live_push_behind_startup_frames() {
+  using namespace simaai::neat;
+  const std::string caps = "video/x-h264,stream-format=(string)byte-stream,alignment=(string)au";
+  const std::vector<uint8_t> bytes{0, 0, 0, 1, 0x65};
+  const auto untimed = make_encoded_sample(bytes, caps);
+  EncodedTimestampFixture fixture(caps, bytes, true, true, true, false, /*live=*/false);
+  BufferGate gate(fixture.src.get());
+  for (int i = 0; i < 3; ++i)
+    require(fixture.stream.try_push_message(untimed), "non-live startup frame was not accepted");
+  gate.wait_until_queued(0, 2);
+  require_no_running_time(fixture.src.get());
+  gate.open(1);
+  require_playing(fixture.pipeline.get());
+  gate.wait_until_queued(1, 1);
+  require(fixture.stream.try_push_message(untimed), "non-live frame after start was not accepted");
+  gate.open(std::numeric_limits<int>::max());
+  (void)fixture.pull();
+  GstClockTime previous = 0;
+  for (int i = 1; i < 4; ++i) {
+    const auto pulled = fixture.pull();
+    GstBuffer* output = gst_sample_get_buffer(pulled.get());
+    require(output && GST_CLOCK_TIME_IS_VALID(GST_BUFFER_PTS(output)) &&
+                GST_BUFFER_PTS(output) == GST_BUFFER_DTS(output) &&
+                GST_BUFFER_PTS(output) >= previous,
+            "non-live frame pushed behind startup frames broke their order: frame " +
+                std::to_string(i) + " PTS=" + std::to_string(GST_BUFFER_PTS(output)) +
+                " previous=" + std::to_string(previous));
+    previous = GST_BUFFER_PTS(output);
+  }
+  fixture.finish();
+}
+
+// Once a non-live pipeline plays, an untimed frame gets its running time at push, as appsrc did,
+// so a backlog in the input queue keeps the spacing of its pushes.
+void check_non_live_backlog_keeps_push_time() {
+  using namespace simaai::neat;
+  using namespace std::chrono_literals;
+  const std::string caps = "video/x-h264,stream-format=(string)byte-stream,alignment=(string)au";
+  const std::vector<uint8_t> bytes{0, 0, 0, 1, 0x65};
+  const auto untimed = make_encoded_sample(bytes, caps);
+  EncodedTimestampFixture fixture(caps, bytes, true, true, true, false, /*live=*/false);
+  BufferGate gate(fixture.src.get());
+  gate.open(1);
+  require(fixture.stream.try_push_message(untimed), "non-live preroll frame was not accepted");
+  (void)fixture.pull();
+  require_playing(fixture.pipeline.get());
+
+  constexpr int kBacklog = 4;
+  std::array<std::pair<GstClockTime, GstClockTime>, kBacklog> windows{};
+  for (auto& [before, after] : windows) {
+    before = gst_element_get_current_running_time(fixture.src.get());
+    require(fixture.stream.try_push_message(untimed), "non-live backlog frame was not accepted");
+    after = gst_element_get_current_running_time(fixture.src.get());
+    std::this_thread::sleep_for(20ms);
+  }
+  gate.wait_until_queued(1, kBacklog - 1);
+  gate.open(std::numeric_limits<int>::max());
+  for (int i = 0; i < kBacklog; ++i) {
+    const auto pulled = fixture.pull();
+    GstBuffer* output = gst_sample_get_buffer(pulled.get());
+    const auto [before, after] = windows[i];
+    require(output && GST_CLOCK_TIME_IS_VALID(before) && GST_CLOCK_TIME_IS_VALID(after) &&
+                GST_BUFFER_PTS(output) == GST_BUFFER_DTS(output) &&
+                GST_BUFFER_PTS(output) >= before && GST_BUFFER_PTS(output) <= after,
+            "non-live backlog frame was not stamped at push: frame " + std::to_string(i) +
+                " PTS=" + std::to_string(output ? GST_BUFFER_PTS(output) : 0) + " push window [" +
+                std::to_string(before) + ", " + std::to_string(after) + "]");
+  }
+  fixture.finish();
+}
+
+// Under constant load the queue never empties: startup frames still leave it after the clock
+// started while new frames arrive. Each new frame keeps its push time and times never decrease.
+void check_non_live_replenished_queue_after_start() {
+  using namespace simaai::neat;
+  const std::string caps = "video/x-h264,stream-format=(string)byte-stream,alignment=(string)au";
+  const std::vector<uint8_t> bytes{0, 0, 0, 1, 0x65};
+  const auto untimed = make_encoded_sample(bytes, caps);
+  EncodedTimestampFixture fixture(caps, bytes, true, true, true, false, /*live=*/false);
+  BufferGate gate(fixture.src.get());
+  constexpr int kStartup = 4;
+  constexpr int kPushed = 20;
+  for (int i = 0; i < kStartup; ++i)
+    require(fixture.stream.try_push_message(untimed), "non-live startup frame was not accepted");
+  gate.wait_until_queued(0, kStartup - 1);
+  require_no_running_time(fixture.src.get());
+  gate.open(1);
+  require_playing(fixture.pipeline.get());
+  gate.wait_until_queued(1, kStartup - 2);
+  (void)fixture.pull();
+
+  std::vector<GstClockTime> times;
+  std::array<std::pair<GstClockTime, GstClockTime>, kPushed> windows{};
+  for (int i = 0; i < kPushed; ++i) {
+    auto& [before, after] = windows[i];
+    before = gst_element_get_current_running_time(fixture.src.get());
+    require(fixture.stream.try_push_message(untimed),
+            "non-live replenishing frame was not accepted");
+    after = gst_element_get_current_running_time(fixture.src.get());
+    gate.open(2 + i);
+    gate.wait_until_queued(2 + i, kStartup - 2);
+    const auto pulled = fixture.pull();
+    times.push_back(GST_BUFFER_PTS(gst_sample_get_buffer(pulled.get())));
+  }
+  gate.open(std::numeric_limits<int>::max());
+  for (int i = 0; i < kStartup - 1; ++i) {
+    const auto pulled = fixture.pull();
+    times.push_back(GST_BUFFER_PTS(gst_sample_get_buffer(pulled.get())));
+  }
+  GstClockTime previous = 0;
+  for (std::size_t i = 0; i < times.size(); ++i) {
+    require(GST_CLOCK_TIME_IS_VALID(times[i]) && times[i] >= previous,
+            "replenished non-live queue broke the time order: frame " + std::to_string(i + 1) +
+                " PTS=" + std::to_string(times[i]) + " previous=" + std::to_string(previous));
+    previous = times[i];
+    if (i + 1 >= kStartup) {
+      const auto [before, after] = windows[i + 1 - kStartup];
+      require(times[i] >= before && times[i] <= after,
+              "replenishing non-live frame was not stamped at push: frame " +
+                  std::to_string(i + 1) + " PTS=" + std::to_string(times[i]) + " push window [" +
+                  std::to_string(before) + ", " + std::to_string(after) + "]");
+    }
+  }
+  fixture.finish();
+}
+
+// A frame that leaves the queue once appsrc has its clock and base time is stamped, also before
+// appsrc reports PLAYING (the bin gives a child its base time just before its state change).
+void check_non_live_dequeue_after_base_time_before_playing() {
+  using namespace simaai::neat;
+  const std::string caps = "video/x-h264,stream-format=(string)byte-stream,alignment=(string)au";
+  const std::vector<uint8_t> bytes{0, 0, 0, 1, 0x65};
+  EncodedTimestampFixture fixture(caps, bytes, true, true, true, false, /*live=*/false);
+  BufferGate gate(fixture.src.get());
+  require(fixture.stream.try_push_message(make_encoded_sample(bytes, caps)),
+          "non-live frame was not accepted");
+  gate.wait_until_queued(0, 0);
+  require_no_running_time(fixture.src.get());
+  GstClock* clock = gst_system_clock_obtain();
+  gst_element_set_clock(fixture.src.get(), clock);
+  gst_element_set_base_time(fixture.src.get(), gst_clock_get_time(clock));
+  gst_object_unref(clock);
+  GstState state = GST_STATE_NULL;
+  gst_element_get_state(fixture.src.get(), &state, nullptr, 0);
+  require(state != GST_STATE_PLAYING, "fixture input already plays before its base time test");
+  gate.open(1);
+  const auto pulled = fixture.pull();
+  GstBuffer* output = gst_sample_get_buffer(pulled.get());
+  require(output && GST_CLOCK_TIME_IS_VALID(GST_BUFFER_PTS(output)) &&
+              GST_BUFFER_PTS(output) == GST_BUFFER_DTS(output),
+          "frame leaving after the base time was set but before PLAYING stayed untimed");
   fixture.finish();
 }
 
@@ -1037,6 +1221,10 @@ int main() {
     check_failed_encoded_holder_release();
     check_encoded_clock_and_source_options();
     check_non_live_frames_queued_before_clock();
+    check_non_live_push_behind_startup_frames();
+    check_non_live_backlog_keeps_push_time();
+    check_non_live_replenished_queue_after_start();
+    check_non_live_dequeue_after_base_time_before_playing();
     check_stop_with_pending_encoded_push();
 
     Sample sample =

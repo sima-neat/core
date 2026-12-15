@@ -88,6 +88,12 @@ struct CachedTensorSetOutputDecode {
   std::vector<std::uint64_t> required_segment_extents;
 };
 
+// Time of the first frame a non-live input stamped at push (see stamp_untimed_non_live).
+struct InputUntimedHandoff {
+  std::mutex mu;
+  GstClockTime time = GST_CLOCK_TIME_NONE;
+};
+
 struct InputStream::State {
   GstElement* pipeline = nullptr;
   GstElement* appsrc = nullptr;
@@ -109,6 +115,8 @@ struct InputStream::State {
   std::shared_ptr<DiagCtx> diag;
   std::shared_ptr<void> guard;
   std::shared_ptr<void> lifetime_token;
+  // Non-live input with automatic timestamps only; shared with the probe on appsrc's source pad.
+  std::shared_ptr<InputUntimedHandoff> untimed_handoff;
   pipeline_internal::HolderLoanGatePtr holder_loan_gate;
   std::thread worker;
   std::mutex pipeline_mu;
@@ -290,31 +298,71 @@ void release_input_buffer(GstBuffer* buffer, const char* where);
 void log_push_failure(InputStream::State& st, const char* where, GstFlowReturn ret);
 bool handle_appsrc_push_fail(InputStream::State& st, const char* where, GstFlowReturn ret);
 
-// Sets PTS and DTS of a buffer that has neither to the running time of `appsrc`, if it has one.
-// Returns false only when the copy-on-write failed: the reference was consumed, *buffer is null.
-static inline bool stamp_untimed_buffer(GstElement* appsrc, GstBuffer** buffer) {
-  if (GST_BUFFER_PTS(*buffer) != GST_CLOCK_TIME_NONE ||
-      GST_BUFFER_DTS(*buffer) != GST_CLOCK_TIME_NONE) {
-    return true;
-  }
-  const auto running_time = gst_element_get_current_running_time(appsrc);
-  if (!GST_CLOCK_TIME_IS_VALID(running_time)) {
-    return true;
-  }
+// Sets PTS and DTS. Returns false only when the copy-on-write failed: the reference was consumed,
+// *buffer is null.
+static inline bool set_buffer_time(GstBuffer** buffer, GstClockTime time) {
   // Match appsrc's copy-on-write on the reference owned by this submission.
   *buffer = gst_buffer_make_writable(*buffer);
   if (!*buffer) {
     return false;
   }
-  GST_BUFFER_PTS(*buffer) = running_time;
-  GST_BUFFER_DTS(*buffer) = running_time;
+  GST_BUFFER_PTS(*buffer) = time;
+  GST_BUFFER_DTS(*buffer) = time;
   return true;
 }
 
-// A non-live input is stamped when the frame leaves the appsrc queue (InputStream::create).
+static inline bool buffer_has_time(GstBuffer* buffer) {
+  return GST_BUFFER_PTS_IS_VALID(buffer) || GST_BUFFER_DTS_IS_VALID(buffer);
+}
+
+// Live input: a buffer without PTS and DTS gets the running time of `appsrc`, if it has one.
+static inline bool stamp_untimed_buffer(GstElement* appsrc, GstBuffer** buffer) {
+  if (buffer_has_time(*buffer)) {
+    return true;
+  }
+  const auto running_time = gst_element_get_current_running_time(appsrc);
+  return !GST_CLOCK_TIME_IS_VALID(running_time) || set_buffer_time(buffer, running_time);
+}
+
+// A child gets its clock first and its base time just before it plays: in between, its running
+// time would be the absolute clock time.
+static inline bool has_running_time_base(GstElement* element) {
+  GstClock* clock = gst_element_get_clock(element);
+  if (!clock) {
+    return false;
+  }
+  gst_object_unref(clock);
+  return gst_element_get_base_time(element) != 0;
+}
+
+// Non-live input: a frame pushed before the pipeline starts is stamped when it leaves the queue,
+// one pushed after it at push. The first push-time stamp caps later queue-time stamps, so times
+// never decrease across the start.
+static inline bool stamp_untimed_non_live(GstElement* appsrc, InputUntimedHandoff& handoff,
+                                          GstBuffer** buffer, bool at_push) {
+  if (buffer_has_time(*buffer) || !has_running_time_base(appsrc)) {
+    return true;
+  }
+  std::lock_guard<std::mutex> lock(handoff.mu);
+  auto time = gst_element_get_current_running_time(appsrc);
+  if (!GST_CLOCK_TIME_IS_VALID(time)) {
+    return true;
+  }
+  if (at_push && !GST_CLOCK_TIME_IS_VALID(handoff.time)) {
+    handoff.time = time;
+  } else if (!at_push && GST_CLOCK_TIME_IS_VALID(handoff.time)) {
+    time = std::min(time, handoff.time);
+  }
+  return set_buffer_time(buffer, time);
+}
+
 static inline bool apply_input_timestamp_fallback(const InputStream::State& st,
                                                   GstBuffer** buffer) {
-  return !st.src_opt.do_timestamp || !st.src_opt.is_live || stamp_untimed_buffer(st.appsrc, buffer);
+  if (!st.src_opt.do_timestamp) {
+    return true;
+  }
+  return st.untimed_handoff ? stamp_untimed_non_live(st.appsrc, *st.untimed_handoff, buffer, true)
+                            : stamp_untimed_buffer(st.appsrc, buffer);
 }
 
 struct BufferUnrefGuard {

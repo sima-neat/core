@@ -116,7 +116,7 @@ The `caps_string` tells the graph what the bytes mean. `port_name` ties the samp
 
 Pass the source presentation timestamp as `pts_ns`. If the source also provides a decode timestamp, pass it as `dts_ns`; it can differ from the presentation timestamp when frames are reordered. If you don't have a decode timestamp, leave it unset rather than copying the presentation timestamp.
 
-When you push a sample into an `Input`, it preserves either supplied timestamp, including zero. This applies to raw frames as well as encoded data. With automatic timestamping enabled, the input sets both timestamps to the pipeline's running time only if neither is set and the running time is available: at submission or, on a non-live input (`is_live=False`), when the frame leaves the input queue. Set `do_timestamp=False` on the input to disable this fallback.
+When you push a sample into an `Input`, it preserves either supplied timestamp, including zero. This applies to raw frames as well as encoded data. With automatic timestamping enabled, the input sets both timestamps to the pipeline's running time only if neither is set and the running time is available: at submission or, for a frame submitted to a non-live input (`is_live=False`) before its pipeline plays, when the frame leaves the input queue. Set `do_timestamp=False` on the input to disable this fallback.
 
 For a parsed H.265 access unit, use
 `video/x-h265,parsed=true,stream-format=byte-stream,alignment=au`. The H.265

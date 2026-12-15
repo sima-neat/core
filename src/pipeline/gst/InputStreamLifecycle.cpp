@@ -51,12 +51,13 @@ void release_input_stream_resources_once(InputStream::State& state) {
   }
 }
 
-// A non-live pipeline has no running time until its first frame prerolled the sink and it started
-// playing, so its frames are stamped here, when they leave the queue, as appsrc did.
-GstPadProbeReturn stamp_untimed_on_dequeue(GstPad* pad, GstPadProbeInfo* info, gpointer) {
+// A non-live pipeline has no running time until its first frame prerolled the sink: a frame
+// pushed before that is stamped here, when it leaves the queue.
+GstPadProbeReturn stamp_untimed_on_dequeue(GstPad* pad, GstPadProbeInfo* info, gpointer data) {
+  auto& handoff = **static_cast<std::shared_ptr<InputUntimedHandoff>*>(data);
   GstElement* appsrc = GST_PAD_PARENT(pad);
   GstBuffer* buffer = GST_PAD_PROBE_INFO_BUFFER(info);
-  const bool stamped = stamp_untimed_buffer(appsrc, &buffer);
+  const bool stamped = stamp_untimed_non_live(appsrc, handoff, &buffer, false);
   // make_writable consumed the probe's reference: the slot holds the result, even null.
   GST_PAD_PROBE_INFO_DATA(info) = buffer;
   if (stamped) {
@@ -124,14 +125,17 @@ InputStream InputStream::create(GstElement* pipeline, GstElement* appsrc, GstEle
     gboolean live = TRUE;
     g_object_get(appsrc, "do-timestamp", &configured, "is-live", &live, nullptr);
     state->src_opt.do_timestamp = src_opt.do_timestamp && configured;
-    state->src_opt.is_live = live;
     if (configured) {
       // BaseSrc can add a competing DTS even when the caller supplied PTS.
       g_object_set(appsrc, "do-timestamp", FALSE, nullptr);
     }
     if (state->src_opt.do_timestamp && !live) {
+      using Handoff = std::shared_ptr<InputUntimedHandoff>;
+      state->untimed_handoff = std::make_shared<InputUntimedHandoff>();
       GstPad* pad = gst_element_get_static_pad(appsrc, "src");
-      gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER, stamp_untimed_on_dequeue, nullptr, nullptr);
+      gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER, stamp_untimed_on_dequeue,
+                        new Handoff(state->untimed_handoff),
+                        [](gpointer data) { delete static_cast<Handoff*>(data); });
       gst_object_unref(pad);
     }
   }
