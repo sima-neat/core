@@ -341,7 +341,9 @@ struct VisibleRows {
 struct VisibleLayout {
   std::array<VisibleRows, GST_VIDEO_MAX_PLANES> planes{};
   std::size_t count = 0;
-  bool tight = true; // Planes follow each other from offset 0 without padding.
+  std::size_t end = 0;      // One past the last visible byte of any plane.
+  bool tight = true;        // Planes follow each other from offset 0 without padding.
+  bool interleaved = false; // A plane starts before the previous one ends (shared rows).
 };
 
 bool add_visible_rows(VisibleLayout& layout, std::int64_t offset, std::int64_t rows,
@@ -397,11 +399,11 @@ const char* describe_visible_rows(const Tensor& tensor, VisibleLayout& layout) {
   std::size_t cursor = 0;
   for (std::size_t i = 0; i < layout.count; ++i) {
     const auto& r = layout.planes[i];
-    if (r.offset < cursor)
-      return "video copy: planes overlap";
+    layout.interleaved = layout.interleaved || r.offset < cursor;
     layout.tight = layout.tight && r.offset == cursor && (r.rows == 1 || r.stride == r.row_bytes);
-    cursor = r.end;
+    cursor = std::max(cursor, r.end);
   }
+  layout.end = cursor;
   return nullptr;
 }
 
@@ -439,7 +441,7 @@ bool copy_video_payload_to(const Tensor& tensor, const Mapping& mapping, uint8_t
       *err = error;
     return false;
   }
-  const std::size_t end = layout.planes[layout.count - 1].end;
+  const std::size_t end = layout.end;
   const std::size_t room = dst_bytes - offset;
   if (!mapping.data || end > mapping.size_bytes || end > room) {
     if (err)
@@ -452,6 +454,16 @@ bool copy_video_payload_to(const Tensor& tensor, const Mapping& mapping, uint8_t
   std::memset(dst, 0, offset);
   if (layout.tight) {
     std::memcpy(out, src, end);
+  } else if (layout.interleaved) {
+    // Planes share rows (I420 with U and V side by side in one stride): clear once, then copy
+    // each plane's visible rows without touching the bytes between them.
+    std::memset(out, 0, room);
+    for (std::size_t i = 0; i < layout.count; ++i) {
+      const auto& r = layout.planes[i];
+      for (std::size_t row = 0, at = r.offset; row < r.rows; ++row, at += r.stride)
+        std::memcpy(out + at, src + at, r.row_bytes);
+    }
+    return true;
   } else {
     std::size_t cursor = 0;
     for (std::size_t i = 0; i < layout.count; ++i) {

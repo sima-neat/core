@@ -1,10 +1,19 @@
 // The raw-video copy reads only the visible bytes of each plane: padded rows and the gap between
-// planes are zero in the destination and never the neighbour's bytes, and a source mapping that
-// ends before the last visible byte is refused before anything is written.
+// planes are zero in the destination and never the neighbour's bytes, also when planes share rows,
+// and a source mapping that ends before the last visible byte is refused before anything is
+// written.
+#include "nodes/common/Output.h"
+#include "nodes/io/Input.h"
+#include "pipeline/Graph.h"
 #include "pipeline/internal/GstDataAdapter.h"
+#include "support/legacy_input_memory_policy.h"
 #include "test_main.h"
 
+#include <gst/video/gstvideometa.h>
+
 #include <algorithm>
+#include <iostream>
+#include <memory>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -142,6 +151,75 @@ void tight_layouts() {
   require_copy(contiguous, {{0, 3, 12, 12}}, 40, "contiguous BGR with a larger destination");
 }
 
+// I420 with U and V side by side in one 12-byte stride: their extents interleave.
+constexpr int kI420Stride = 12;
+std::vector<PlaneLayout> side_by_side_layout() {
+  return {{0, 4, 8, 12}, {48, 2, 4, 12}, {54, 2, 4, 12}};
+}
+constexpr std::size_t kSideBySideBytes = 54 + 2 * kI420Stride; // What the geometry allocates.
+
+Tensor side_by_side_i420() {
+  Tensor tensor;
+  tensor.dtype = TensorDType::UInt8;
+  tensor.layout = TensorLayout::HW;
+  tensor.shape = {4, 8};
+  tensor.strides_bytes = {kI420Stride, 1};
+  tensor.planes = {{PlaneRole::Y, {4, 8}, {kI420Stride, 1}, 0},
+                   {PlaneRole::U, {2, 4}, {kI420Stride, 1}, 48},
+                   {PlaneRole::V, {2, 4}, {kI420Stride, 1}, 54}};
+  tensor.semantic.image = ImageSpec{ImageSpec::PixelFormat::I420, ""};
+  return tensor;
+}
+
+void side_by_side_planes() {
+  const auto tensor = side_by_side_i420();
+  // Storage covering stride * rows: the copy succeeds and keeps every visible byte.
+  auto full = source_for(side_by_side_layout());
+  full.resize(kSideBySideBytes, kNeighbour);
+  std::vector<uint8_t> destination(kSideBySideBytes, kUnwritten);
+  std::string error;
+  require(pipeline_internal::copy_video_payload_to(tensor, mapping_of(full, full.size()),
+                                                   destination.data(), destination.size(), &error),
+          "side-by-side U and V must be copied: " + error);
+  for (std::size_t at = 0; at < destination.size(); ++at) {
+    if (visible(side_by_side_layout(), at))
+      require(destination[at] == full[at], "visible I420 byte " + std::to_string(at) + " changed");
+  }
+  std::cout << "side-by-side I420 copied from full storage\n";
+  // Storage ending at the last visible byte: gaps are zero and short mappings are refused.
+  require_copy(tensor, side_by_side_layout(), kSideBySideBytes, "side-by-side I420");
+}
+
+// The same frame enters a graph through build and push with its layout.
+void side_by_side_through_graph() {
+  Graph graph;
+  InputOptions input;
+  input.payload_type = PayloadType::Image;
+  input.format = FormatTag::I420;
+  input.memory_policy = sima_test::legacy_input_policy::SystemMemory;
+  graph.add(nodes::Input("image", input));
+  graph.add(nodes::Output("frames", OutputOptions::Latest()));
+  auto source = std::make_shared<std::vector<uint8_t>>(source_for(side_by_side_layout()));
+  Tensor frame = side_by_side_i420();
+  frame.device = {DeviceType::CPU, 0};
+  frame.storage = make_cpu_external_storage(source->data(), source->size(), source, true);
+  frame.read_only = true;
+  Run run = graph.build(TensorList{frame});
+  require(run.push(TensorList{frame}), "push of side-by-side I420 must be accepted");
+  const auto outputs = run.pull_tensors(10000);
+  require(outputs.size() == 1, "expected one output frame");
+  const Mapping out = outputs.front().storage->map(MapMode::Read);
+  require(out.data && out.size_bytes >= kSideBySideBytes, "output must hold the frame");
+  const auto* bytes = static_cast<const uint8_t*>(out.data);
+  for (std::size_t at = 0; at < kSideBySideBytes; ++at) {
+    const uint8_t expected = visible(side_by_side_layout(), at) ? (*source)[at] : 0;
+    require(bytes[at] == expected, "graph output byte " + std::to_string(at) + " is " +
+                                       std::to_string(bytes[at]) + ", expected " +
+                                       std::to_string(expected));
+  }
+  run.close();
+}
+
 void refused_layouts() {
   std::vector<uint8_t> source(256, 1);
   std::vector<uint8_t> destination(256, kUnwritten);
@@ -152,11 +230,6 @@ void refused_layouts() {
   require(!pipeline_internal::copy_video_payload_to(columns, mapping_of(source, source.size()),
                                                     destination.data(), 96, &error),
           "a column slice must be refused");
-  // Planes that share bytes are not an image.
-  const auto overlapping = nv12_tensor(6, 8, 8, 40);
-  require(!pipeline_internal::copy_video_payload_to(overlapping, mapping_of(source, source.size()),
-                                                    destination.data(), 72, &error),
-          "overlapping planes must be refused");
   require(std::all_of(destination.begin(), destination.end(),
                       [](uint8_t b) { return b == kUnwritten; }),
           "a refused layout must not write");
@@ -164,9 +237,11 @@ void refused_layouts() {
 } // namespace
 
 RUN_TEST("unit_video_payload_copy_test", [] {
+  side_by_side_planes();
   padded_nv12();
   nv12_plane_gap();
   padded_bgr();
   tight_layouts();
   refused_layouts();
+  side_by_side_through_graph();
 });
