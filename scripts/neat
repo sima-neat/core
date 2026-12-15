@@ -45,6 +45,8 @@ CORE_TAG=""
 CORE_CHANNEL_ASSUMED=0
 PYNEAT_VERSION=""
 PYNEAT_VERSION_STATE="missing"
+PYNEAT_METADATA_VERSION=""
+PYNEAT_IMPORT_REASON=""
 RUNTIME_VERSION=""
 GST_PLUGINS_VERSION=""
 RUNNER_VERSION=""
@@ -368,6 +370,7 @@ discover_distribution_version() {
   local probe_state="installed"
   local probe_rc=0
   local probe_reason=""
+  local probe_diagnostic=""
 
   printf -v "${version_var}" '%s' ""
   printf -v "${state_var}" '%s' "missing"
@@ -382,44 +385,79 @@ discover_distribution_version() {
 
   if [[ -n "${probe_bin}" ]]; then
     local probe_cmd=("${probe_bin}")
-    local version_prefix=$'installed\t'
     if [[ "${check_import}" -eq 1 ]]; then
-      probe_cmd=(timeout --kill-after=1s 5s "${probe_bin}")
-      version_prefix=$'importing\ninstalled\t'
+      # Keep the watchdog on the process group through TERM, and reserve its
+      # exit codes for deadlines rather than an interpreter that exits or is killed.
+      probe_cmd=(timeout --kill-after=1s 15s bash -c '
+        trap : TERM
+        rc=0
+        "$@" || rc=$?
+        case "$rc" in 124|137) exit 1 ;; esac
+        exit "$rc"
+      ' bash "${probe_bin}")
     fi
     # Query the selected environment, not pip's possibly stale interpreter;
     # isolated mode excludes ambient PYTHONPATH and user-site distributions.
     probe_output="$({
+      if [[ "${check_import}" -eq 1 ]]; then
+        exec 2>/dev/null
+      fi
       "${probe_cmd[@]}" -I -B - "${package}" "${check_import}" <<'PY'
 import importlib.metadata as metadata
 import os
 import sys
 
+check_import = sys.argv[2] == "1"
 try:
     version = metadata.version(sys.argv[1])
+    response = "installed\t" + version
 except metadata.PackageNotFoundError:
     print("missing")
+except TypeError:
+    if check_import:
+        print("metadataError\tTypeError", flush=True)
+    raise
 else:
-    response = "installed\t" + version
-    reply = sys.stdout
-    if sys.argv[2] == "1" and version and not any(c in version for c in "\t\r\n "):
+    if check_import and version and all("!" <= c <= "~" for c in version):
         # Keep the probe reply separate from Python and native import output.
         reply = os.fdopen(os.dup(1), "w", encoding="utf-8")
         with open(os.devnull, "wb") as sink:
             os.dup2(sink.fileno(), 1)
             os.dup2(sink.fileno(), 2)
-        print("importing", file=reply, flush=True)
+        # Keep the known version even if the import never returns.
+        print("importing\t" + version, file=reply, flush=True)
         # Do not let PyNeat pick up runtime files from the caller's directory.
-        os.chdir("/")
-        import pyneat
-    print(response, file=reply, flush=True)
+        try:
+            os.chdir("/")
+            import pyneat
+        except BaseException as exc:
+            reason = f"{type(exc).__name__}: {exc}"[:160]
+            reason = "".join(c if " " <= c <= "~" else " " for c in reason).rstrip()
+            print("importFailed\t" + reason, file=reply, flush=True)
+        else:
+            print("installed", file=reply, flush=True)
+    else:
+        print(response, flush=True)
 PY
     } 2>&1)" || probe_rc=$?
-    if [[ "${probe_rc}" -eq 0 && "${probe_output}" == "${version_prefix}"* ]]; then
-      probe_version="${probe_output#"${version_prefix}"}"
-    elif [[ "${check_import}" -eq 1 && ( "${probe_output}" == importing || "${probe_output}" == importing$'\n'* ) ]]; then
-      printf -v "${state_var}" '%s' "importFailed"
-      return 0
+    local header="${probe_output%%$'\n'*}"
+    if [[ "${check_import}" -eq 1 && "${header}" == importing$'\t'* ]]; then
+      probe_version="${header#importing$'\t'}"
+      local result="${probe_output#"${header}"$'\n'}"
+      if [[ "${probe_rc}" -eq 124 || "${probe_rc}" -eq 137 ]]; then
+        probe_state="importTimedOut"
+      elif [[ "${probe_rc}" -ne 0 || "${result}" != installed ]]; then
+        probe_state="importFailed"
+        PYNEAT_IMPORT_REASON="probe exited before reporting an import result"
+        if [[ "${result}" == importFailed$'\t'* ]]; then
+          local reason="${result#importFailed$'\t'}"
+          if [[ -n "${reason}" && "${#reason}" -le 160 && "${reason}" != *[![:print:]]* ]]; then
+            PYNEAT_IMPORT_REASON="${reason}"
+          fi
+        fi
+      fi
+    elif [[ "${check_import}" -eq 0 && "${probe_rc}" -eq 0 && "${probe_output}" == installed$'\t'* ]]; then
+      probe_version="${probe_output#installed$'\t'}"
     elif [[ "${probe_rc}" -ne 0 ]]; then
       probe_reason="metadata query failed (exit ${probe_rc})"
     elif [[ "${probe_output}" == missing ]]; then
@@ -449,13 +487,22 @@ PY
   fi
 
   if [[ -z "${probe_reason}" && -n "${probe_version}" && "${probe_version}" != *[$'\t\r\n ']* ]]; then
-    printf -v "${version_var}" '%s' "${probe_version}"
+    # A known metadata version does not make a failed import usable.
+    case "${probe_state}" in
+      importFailed|importTimedOut) PYNEAT_METADATA_VERSION="${probe_version}" ;;
+      *) printf -v "${version_var}" '%s' "${probe_version}" ;;
+    esac
     printf -v "${state_var}" '%s' "${probe_state}"
     return 0
   fi
+  if [[ "${check_import}" -eq 0 || "${probe_state}" == metadataOnly ]]; then
+    probe_diagnostic="${probe_output:+: ${probe_output}}"
+  elif [[ "${probe_output}" == metadataError$'\t'TypeError ]]; then
+    probe_diagnostic=": TypeError"
+  fi
   printf -v "${state_var}" '%s' "unknown"
   printf 'neat: cannot determine %s version using %s: %s%s\n' \
-    "${package}" "${probe_bin}" "${probe_reason:-invalid version}" "${probe_output:+: ${probe_output}}" >&2
+    "${package}" "${probe_bin}" "${probe_reason:-invalid version}" "${probe_diagnostic}" >&2
 }
 
 setup_color() {
@@ -481,7 +528,7 @@ status_color() {
   case "$1" in
     ok|current|installed) printf '%s' "${GREEN}" ;;
     update|missing|unknown|warning|assumed) printf '%s' "${YELLOW}" ;;
-    error|importFailed) printf '%s' "${RED}" ;;
+    error|importFailed|importTimedOut) printf '%s' "${RED}" ;;
     *) printf '%s' "${BLUE}" ;;
   esac
 }
@@ -515,7 +562,6 @@ print_component() {
   if [[ -z "${version}" ]]; then
     case "${state}" in
       unknown) version="unknown" ;;
-      importFailed) version="import failed" ;;
       *) version="not installed" ;;
     esac
   fi
@@ -1283,6 +1329,7 @@ print_status_json() {
     NEAT_JSON_CORE_VULCAN_SPEC="${CORE_VULCAN_SPEC}" \
     NEAT_JSON_PYNEAT_VERSION="${PYNEAT_VERSION}" \
     NEAT_JSON_PYNEAT_VERSION_STATE="${PYNEAT_VERSION_STATE}" \
+    NEAT_JSON_PYNEAT_METADATA_VERSION="${PYNEAT_METADATA_VERSION}" \
     NEAT_JSON_RUNTIME_VERSION="${RUNTIME_VERSION}" \
     NEAT_JSON_GST_PLUGINS_VERSION="${GST_PLUGINS_VERSION}" \
     NEAT_JSON_RUNNER_VERSION="${RUNNER_VERSION}" \
@@ -1519,7 +1566,11 @@ if pcie_file:
         payload["components"][key] = {"name": name, "version": package.get("version")}
     payload["components"]["pyneatpcie"] = {"name": "PyNeatPCIe", **payload["pcie"]["host"]["python"].get("pyneatpcie", {"version": None})}
 else:
-    payload["components"]["pyneat"]["versionState"] = env("NEAT_JSON_PYNEAT_VERSION_STATE")
+    pyneat = payload["components"]["pyneat"]
+    pyneat["versionState"] = env("NEAT_JSON_PYNEAT_VERSION_STATE")
+    metadata_version = env("NEAT_JSON_PYNEAT_METADATA_VERSION")
+    if metadata_version:
+        pyneat["metadataVersion"] = metadata_version
     payload["components"]["insight"]["versionState"] = env("NEAT_JSON_INSIGHT_VERSION_STATE")
 update_failures = [
     line for line in env("NEAT_JSON_UPDATE_FAILURES").splitlines() if line.strip()
@@ -1586,6 +1637,8 @@ print_status() {
   case "${PYNEAT_VERSION_STATE}" in
     unknown) pyneat_detail="version unavailable" ;;
     metadataOnly) pyneat_detail="import not verified" ;;
+    importFailed) pyneat_detail="import failed: ${PYNEAT_IMPORT_REASON}" ;;
+    importTimedOut) pyneat_detail="import timed out" ;;
   esac
   if [[ -z "${INSIGHT_VERSION}" ]]; then
     insight_state="${INSIGHT_VERSION_STATE}"
@@ -1594,7 +1647,7 @@ print_status() {
 
   printf '%sComponents%s\n' "${BOLD}" "${RESET}"
   print_component "Neat core" "${CORE_VERSION}" "${core_detail:-${CORE_DETAIL}}" "$([[ -n "${CORE_VERSION}" ]] && echo "${core_state}" || echo missing)" sima-neat
-  print_component "PyNeat" "${PYNEAT_VERSION}" "${pyneat_detail}" "${PYNEAT_VERSION_STATE}"
+  print_component "PyNeat" "${PYNEAT_VERSION:-${PYNEAT_METADATA_VERSION}}" "${pyneat_detail}" "${PYNEAT_VERSION_STATE}"
   if [[ -n "${RUNNER_VERSION}" || -n "${SCHEDULER_VERSION}" ]]; then
     print_component "simaai-runner" "${RUNNER_VERSION}" "" "$([[ -n "${RUNNER_VERSION}" ]] && echo installed || echo missing)"
     print_component "simaai-scheduler" "${SCHEDULER_VERSION}" "" "$([[ -n "${SCHEDULER_VERSION}" ]] && echo installed || echo missing)"

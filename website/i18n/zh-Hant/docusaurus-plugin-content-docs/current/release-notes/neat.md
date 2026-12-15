@@ -14,6 +14,12 @@ SiMa.ai Neat Library 的版本資訊。
 - Neat Library 的 C++ ABI 現在是 8（`libsima_neat.so.8`）。`UsbCameraInputOptions`、`UsbCameraInfo`、`PreprocOptions`、`ColorConvertOptions` 和 `SimaEncodeOptions` 新增了欄位，且 `usb_camera_info()` 以傳值方式傳回變大的 `UsbCameraInfo`，因此只使用 MJPEG 攝影機的 C++ 應用程式也會受到影響。請使用相符的標頭及執行階段套件，重新建置 C++ 應用程式、外掛程式和 Python 繫結；原始碼不需要修改。請勿重複使用 ABI 7 的二進位檔（0.6.2），也不要新增相容性符號連結。
 - `SimaBEVPool` 一律輸出密集的 NHWC `[1,nX,nY,nZ*C]` 張量，BEV 模型可直接將其作為輸入。`SimaBEVPoolOptions::output_storage` 與 `pyneat.SimaBEVPoolOptions.output_storage` 已連同其所選的 NCHW 輸出一併移除；若需要 NCHW，請自行轉置 bev。請在軸 3 上縮減 bev 的通道，例如 `SimaArgMaxOptions::axis = 3`。`SimaBEVPoolOptions` 的佈局在 ABI 8（`libsima_neat.so.8`）中變更：請使用相符的標頭重新建置 C++ 應用程式、外掛程式與 Python 繫結。
 - Neat Library 的 C++ ABI 現在是 8（`libsima_neat.so.8`）。`OutputOptions` 和 `Model::RouteOptions` 新增了欄位。請使用相符的標頭及執行階段套件，重新建置 C++ 應用程式、外掛程式與 Python 繫結。
+- Neat CLI 會拒絕不適用於該命令的選項。`--offline` 和 `--json` 僅供狀態查詢使用；`--yes`（或 `-y`）、`--channel`、`--tag`、`--core-only` 和 `--insight-only` 僅供更新使用。元件選擇選項最多只能指定一個。
+
+### Neat CLI 狀態 {#v070-cli-status}
+
+- SDK 與 DevKit 的狀態 JSON 為 PyNeat 和 Insight 新增 `versionState`。請使用此欄位區分 `installed`、`missing` 和 `unknown`。PyNeat 狀態為 `importFailed` 或 `importTimedOut` 時，`version` 維持 `null`，已知的套件版本則列於 `metadataVersion`。`metadataOnly` 表示未檢查匯入。
+- 對於 Insight，沒有可比較的標籤時，`updateAvailable` 為 `null`；目錄不存在時，`venv` 為 `null`。未安裝 Insight 時，更新計畫會顯示為首次安裝；未提供管道且無法判定既有管道時，預設使用 `main`。
 
 ### 圖形輸出名稱 {#v070-graph-outputs}
 

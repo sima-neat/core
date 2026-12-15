@@ -520,6 +520,7 @@ def test_json_status_exports_components_and_ports(tmp_path: Path) -> None:
     assert payload["components"]["core"]["updateAvailable"] is True
     assert payload["components"]["pyneat"]["version"] == "0.0.0"
     assert payload["components"]["pyneat"]["versionState"] == "metadataOnly"
+    assert "metadataVersion" not in payload["components"]["pyneat"]
     assert payload["components"]["insight"]["version"] == "0.0.0+main.3333333"
     assert payload["components"]["insight"]["versionState"] == "installed"
     assert payload["components"]["insight"]["updateAvailable"] is True
@@ -909,6 +910,7 @@ def test_devkit_status_uses_dpkg_and_pyneat_venv(tmp_path: Path) -> None:
     assert payload["environment"]["devkitBuildVersion"] == "2.0.0_master_B827"
     assert payload["components"]["pyneat"]["version"] == "0.0.0"
     assert payload["components"]["pyneat"]["versionState"] == "metadataOnly"
+    assert "metadataVersion" not in payload["components"]["pyneat"]
 
 
 @pytest.mark.parametrize("mode", ["devkit", "sdk"])
@@ -1508,15 +1510,31 @@ def make_pyneat_python(venv_dir: Path, version: str | None, source: str = "") ->
 
 
 @pytest.mark.parametrize(
-    "source",
+    ("source", "reason"),
     [
-        None,
-        "raise ImportError('synthetic dependency failure')",
-        "import os; os.write(1, b'installed\\t9.9.9\\n'); os._exit(0)",
+        (None, "ModuleNotFoundError: No module named 'pyneat'"),
+        (
+            "raise ImportError('synthetic dependency failure')",
+            "ImportError: synthetic dependency failure",
+        ),
+        (
+            "import os; os.write(1, b'installed\\t9.9.9\\n'); os._exit(0)",
+            "probe exited before reporting an import result",
+        ),
+        (
+            "import os; os._exit(124)",
+            "probe exited before reporting an import result",
+        ),
+        (
+            "import os, signal; os.kill(os.getpid(), signal.SIGKILL)",
+            "probe exited before reporting an import result",
+        ),
     ],
-    ids=["no-module", "import-error", "early-exit"],
+    ids=["no-module", "import-error", "early-exit", "exit-124", "killed"],
 )
-def test_devkit_pyneat_import_failure_does_not_fall_back(tmp_path: Path, source: str | None) -> None:
+def test_devkit_pyneat_import_failure_does_not_fall_back(
+    tmp_path: Path, source: str | None, reason: str,
+) -> None:
     env, selected_venv, package, label = optional_distribution_env(tmp_path, "pyneat")
     if source is None:
         make_metadata_python(selected_venv, package, "9.9.9")
@@ -1531,11 +1549,15 @@ def test_devkit_pyneat_import_failure_does_not_fall_back(tmp_path: Path, source:
     line = component_line(text.stdout, label)
     assert text.returncode == 0, text.stderr
     assert "import failed" in line
-    assert "not installed" not in line and "9.9.9" not in line
+    assert "9.9.9" in line and reason in line
+    assert "not installed" not in line and "import timed out" not in line
     result = run_neat(tmp_path, ["status", "--offline", "--json"], env)
     assert result.returncode == 0, result.stderr
-    pyneat = json.loads(result.stdout)["components"]["pyneat"]
+    payload = json.loads(result.stdout)
+    assert payload["schema"] == "sima.neat.status.v1"
+    pyneat = payload["components"]["pyneat"]
     assert pyneat["version"] is None
+    assert pyneat["metadataVersion"] == "9.9.9"
     assert pyneat["versionState"] == "importFailed"
     assert not system_marker.exists()
     assert text.stderr == result.stderr == ""
@@ -1574,22 +1596,103 @@ def test_devkit_pyneat_import_is_neutral_and_keeps_probe_output_separate(tmp_pat
     assert not insight_marker.exists()
     assert components["pyneat"]["version"] == "1.0"
     assert components["pyneat"]["versionState"] == "installed"
+    assert "metadataVersion" not in components["pyneat"]
     assert components["insight"]["versionState"] == "installed"
     assert result.stderr == ""
 
 
-def test_devkit_pyneat_import_timeout_is_nonfatal(tmp_path: Path) -> None:
+def test_devkit_pyneat_import_diagnostic_is_bounded_and_isolated(tmp_path: Path) -> None:
     env, selected_venv, _, _ = optional_distribution_env(tmp_path, "pyneat")
     make_pyneat_python(
         selected_venv, "1.0",
-        "import signal, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\ntime.sleep(60)\n",
+        """\
+        import os
+
+        os.write(2, b"raw native stderr\\n")
+        os.write(1, b"installed\\n")
+        raise ImportError("synthetic dependency failure\\x1b[31m\\x00\\t\\r\\n" + "x" * 2000)
+        """,
+    )
+    text = run_neat(tmp_path, ["status", "--offline"], env)
+    assert text.returncode == 0, text.stderr
+    line = component_line(text.stdout, "PyNeat")
+    reason = line.split("import failed: ", 1)[1]
+    assert reason.startswith("ImportError: synthetic dependency failure")
+    assert len(reason) <= 160
+    assert all(" " <= char <= "~" for char in reason)
+    assert "\x1b" not in text.stdout and "\x00" not in text.stdout
+    assert "raw native stderr" not in text.stdout
+    result = run_neat(tmp_path, ["status", "--offline", "--json"], env)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["components"]["pyneat"]["versionState"] == "importFailed"
+    assert "synthetic dependency failure" not in result.stdout
+    assert "raw native stderr" not in result.stdout
+    assert text.stderr == result.stderr == ""
+
+
+def test_devkit_pyneat_probe_stderr_is_not_a_reply(tmp_path: Path) -> None:
+    env, selected_venv, _, _ = optional_distribution_env(tmp_path, "pyneat")
+    write_exe(
+        selected_venv / "bin" / "python",
+        "#!/usr/bin/env bash\nprintf 'importing\\t9.9.9\\ninstalled\\n' >&2\nexit 7\n",
     )
     result = run_neat(tmp_path, ["status", "--offline", "--json"], env)
     assert result.returncode == 0, result.stderr
     pyneat = json.loads(result.stdout)["components"]["pyneat"]
     assert pyneat["version"] is None
-    assert pyneat["versionState"] == "importFailed"
-    assert result.stderr == ""
+    assert pyneat["versionState"] == "unknown"
+    assert "metadataVersion" not in pyneat
+    assert "metadata query failed (exit 7)" in result.stderr
+    assert "9.9.9" not in result.stderr
+
+
+@pytest.mark.parametrize("ignore_term", [False, True], ids=["term", "kill-after"])
+def test_devkit_pyneat_import_timeout_is_nonfatal(tmp_path: Path, ignore_term: bool) -> None:
+    env, selected_venv, _, _ = optional_distribution_env(tmp_path, "pyneat")
+    marker = tmp_path / "import-progress"
+    handler = "SIG_IGN" if ignore_term else "SIG_DFL"
+    make_pyneat_python(
+        selected_venv,
+        "1.0",
+        f"""\
+        import signal
+        import time
+        from pathlib import Path
+
+        signal.signal(signal.SIGTERM, signal.{handler})
+        progress = Path({str(marker)!r})
+        progress.write_text("started", encoding="utf-8")
+        time.sleep(10)
+        progress.write_text("finished", encoding="utf-8")
+        """,
+    )
+    # Shorten the wait without changing the command, kill grace or exit status.
+    system_timeout = tmp_path / "tools" / "timeout"
+    write_exe(
+        tmp_path / "bin" / "timeout",
+        f"""\
+        #!/usr/bin/env bash
+        [[ $1 == --kill-after=* ]] || exit 2
+        exec "{system_timeout}" "$1" 1s "${{@:3}}"
+        """,
+    )
+    text = run_neat(tmp_path, ["status", "--offline"], env)
+    assert text.returncode == 0, text.stderr
+    assert marker.read_text(encoding="utf-8") == "started"
+    line = component_line(text.stdout, "PyNeat")
+    assert "1.0" in line and "import timed out" in line
+    assert "import failed" not in line and "not installed" not in line
+    marker.unlink()
+    result = run_neat(tmp_path, ["status", "--offline", "--json"], env)
+    assert result.returncode == 0, result.stderr
+    assert marker.read_text(encoding="utf-8") == "started"
+    payload = json.loads(result.stdout)
+    assert payload["schema"] == "sima.neat.status.v1"
+    pyneat = payload["components"]["pyneat"]
+    assert pyneat["version"] is None
+    assert pyneat["metadataVersion"] == "1.0"
+    assert pyneat["versionState"] == "importTimedOut"
+    assert text.stderr == result.stderr == ""
 
 
 @pytest.mark.parametrize("provider", ["missing", "broken", "untagged"])
@@ -1629,6 +1732,7 @@ def test_insight_status_has_no_update_without_comparable_tag(tmp_path: Path, pro
     text = run_neat(tmp_path, [], env)
     assert text.returncode == 0, text.stderr
     line = component_line(text.stdout, "neat-insight")
+    assert "channel=main (assumed)" in line
     assert ("venv=" in line) == (found_venv is not None)
     assert "Update available:" not in text.stdout
 
@@ -1812,6 +1916,7 @@ def test_optional_distribution_uses_selected_python_metadata_without_pip(
     assert payload["schema"] == "sima.neat.status.v1"
     assert payload["components"][component]["version"] == version
     assert payload["components"][component]["versionState"] == ("installed" if version else "missing")
+    assert "metadataVersion" not in payload["components"][component]
     if component == "insight" and version is not None:
         assert payload["components"][component]["channel"] == "develop"
         assert payload["components"][component]["tag"] == "1234567"

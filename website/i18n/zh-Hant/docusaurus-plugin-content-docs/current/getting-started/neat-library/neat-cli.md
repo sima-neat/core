@@ -9,7 +9,9 @@ sidebar_position: 5
 在 SDK 中，狀態輸出還包含來自 `$HOME/.insight-config/neat-port-map.json` 的 Insight 主機與埠的對應關係。
 
 未安裝 PyNeat 或 Insight 不影響狀態回報。在 DevKit 上，狀態查詢會檢查
-是否能在選定的 Python 環境中匯入 PyNeat；檢查失敗時會顯示 `import failed`。
+是否能在選定的 Python 環境中匯入 PyNeat。若能讀取套件中繼資料，即使匯入失敗
+（顯示 `import failed` 及簡短原因）或超過 15 秒的檢查時限（顯示 `import timed out`），
+文字輸出仍會顯示套件版本。
 SDK 快取的 wheel 檔案或僅透過 pip 查詢 PyNeat 時，可以回報版本而不驗證匯入。
 Insight 和 PCIe 的狀態查詢會讀取套件中繼資料，不會匯入原生模組。
 Python 套件版本查詢失敗時，會將診斷訊息寫入標準錯誤。
@@ -61,8 +63,10 @@ neat --json
 結構描述識別碼 `sima.neat.status.v1` 維持不變。在 SDK 和 DevKit 的狀態輸出中，
 `components.pyneat` 與 `components.insight` 的
 `versionState` 會區分 `installed`、`missing` 和 `unknown`（無法讀取版本）。
-PyNeat 在匯入檢查失敗時使用 `importFailed`，未檢查匯入即回報版本時使用
-`metadataOnly`。無法取得的版本會回報為 `null`。對於 Insight，任一標籤無法取得時，
+PyNeat 狀態為 `importFailed` 或 `importTimedOut` 時，`version` 維持 `null`，
+套件版本則另列於 `metadataVersion`。此欄位不代表安裝可用。狀態為 `metadataOnly`
+時，`version` 來自套件中繼資料，且未檢查匯入。請依據 `versionState` 判斷匯入是否成功。
+無法取得的版本會回報為 `null`。對於 Insight，任一標籤無法取得時，
 `updateAvailable` 為 `null`；目錄不存在時，`venv` 為 `null`。
 
 ## 更新已安裝的元件
@@ -75,7 +79,8 @@ neat update
 </ShellCommand>
 
 如果未安裝 Insight，計畫會顯示安裝目標及其管道。Insight 優先使用
-`--channel` 指定的管道；未指定時則使用現有安裝的管道，若無法判定便使用 `main`。
+`--channel` 指定的管道；未指定時則使用現有安裝的管道，若無法判定便使用 `main`，
+並顯示為 `channel=main (assumed)`。此預設值不會跟隨 Core 的管道。
 
 `--offline` 和 `--json` 僅供狀態查詢使用。`--yes`（或 `-y`）、
 `--channel`、`--tag` 和元件選擇選項僅供更新使用。`--core-only` 與

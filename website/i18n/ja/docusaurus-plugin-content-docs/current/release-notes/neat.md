@@ -14,6 +14,12 @@ SiMa.ai Neat Library のリリースノート。
 - Neat Library の C++ ABI は 8（`libsima_neat.so.8`）になりました。`UsbCameraInputOptions`、`UsbCameraInfo`、`PreprocOptions`、`ColorConvertOptions`、`SimaEncodeOptions` にフィールドが追加されました。`usb_camera_info()` は大きくなった `UsbCameraInfo` を値で返すため、MJPEG カメラだけを使う C++ アプリケーションも影響を受けます。対応するヘッダーとランタイムパッケージで C++ アプリケーション、プラグイン、Python バインディングを再ビルドしてください。ソースコードの変更は不要です。ABI 7 のバイナリ（0.6.2）を再利用したり、互換用のシンボリックリンクを追加したりしないでください。
 - `SimaBEVPool` は常に密な NHWC `[1,nX,nY,nZ*C]` テンソルを出力し、BEV モデルはこれをそのまま入力として受け取ります。`SimaBEVPoolOptions::output_storage` と `pyneat.SimaBEVPoolOptions.output_storage` は、それらが選択していた NCHW 出力とともに削除されました。NCHW が必要な場合は、bev を自分で転置してください。bev のチャネルは軸 3 で縮約してください（例: `SimaArgMaxOptions::axis = 3`）。`SimaBEVPoolOptions` のレイアウトは ABI 8（`libsima_neat.so.8`）で変更されます。対応するヘッダーで C++ アプリケーション、プラグイン、Python バインディングを再ビルドしてください。
 - Neat Library の C++ ABI は 8（`libsima_neat.so.8`）になりました。`OutputOptions` と `Model::RouteOptions` にフィールドが追加されました。対応するヘッダーとランタイムパッケージで C++ アプリケーション、プラグイン、Python バインディングを再ビルドしてください。
+- Neat CLI はコマンドに対応していないオプションを拒否します。`--offline` と `--json` はステータス確認にのみ使用し、`--yes`（または `-y`）、`--channel`、`--tag`、`--core-only`、`--insight-only` は更新にのみ使用してください。コンポーネント選択オプションは 1 つまで指定できます。
+
+### Neat CLI のステータス {#v070-cli-status}
+
+- SDK と DevKit のステータス JSON に、PyNeat と Insight の `versionState` が追加されます。このフィールドで `installed`、`missing`、`unknown` を区別してください。PyNeat が `importFailed` または `importTimedOut` の場合は、`version` を `null` のままにし、既知のパッケージバージョンを `metadataVersion` に表示します。`metadataOnly` の場合は、インポートを確認していません。
+- Insight では、比較可能なタグがない場合は `updateAvailable` が `null`、ディレクトリが存在しない場合は `venv` が `null` になります。Insight がない場合、更新計画には新規インストールとして表示されます。チャンネルの指定がなく、既存のチャンネルも不明な場合は、既定で `main` を使用します。
 
 ### グラフの出力名 {#v070-graph-outputs}
 

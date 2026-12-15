@@ -9,8 +9,10 @@ sidebar_position: 5
 SDKでは、ステータス出力に、`$HOME/.insight-config/neat-port-map.json` から取得した Insight のホストとポートのマッピングも含まれます。
 
 PyNeat や Insight がインストールされていなくても、ステータスを確認できます。
-DevKit では、選択された Python 環境で PyNeat をインポートできるか確認し、失敗した
-場合は `import failed` と表示します。SDK にキャッシュされたホイールや pip のみを
+DevKit では、選択された Python 環境で PyNeat をインポートできるか確認します。
+パッケージのメタデータを読み取れた場合は、インポートに失敗したとき（`import failed` と
+簡潔な理由）や、確認が 15 秒の制限時間を超えたとき（`import timed out`）にも、
+テキスト出力にバージョンを表示します。SDK にキャッシュされたホイールや pip のみを
 使用する PyNeat の照会では、インポートを確認せずにバージョンを表示することが
 あります。Insight と PCIe のステータスは、ネイティブモジュールをインポートせず、
 パッケージのメタデータを読み取ります。Python のパッケージバージョンの照会に
@@ -63,8 +65,11 @@ neat --json
 スキーマ識別子 `sima.neat.status.v1` は変わりません。SDK と DevKit のステータスでは、
 `components.pyneat` と `components.insight` の
 `versionState` は `installed`、`missing`、`unknown`（バージョンを取得できない）を
-区別します。PyNeat では、インポートの確認に失敗した場合は `importFailed`、
-インポートを確認せずにバージョンを報告する場合は `metadataOnly` を使用します。
+区別します。PyNeat が `importFailed` または `importTimedOut` の場合は、`version` を
+`null` のままにし、パッケージのバージョンを別のフィールド `metadataVersion` に表示します。
+このフィールドは、インストールが利用可能であることを示すものではありません。
+`metadataOnly` の場合、`version` はパッケージのメタデータから取得した値で、インポートは
+確認されていません。インポートの成否は `versionState` で判断してください。
 取得できないバージョンは `null` です。Insight の `updateAvailable` は、いずれかの
 タグを取得できない場合に `null` となり、ディレクトリが存在しない場合は
 `venv` が `null` になります。
@@ -80,7 +85,8 @@ neat update
 
 Insight がインストールされていない場合、計画にはインストールする対象と
 チャンネルが表示されます。`--channel` を指定した場合はそのチャンネルを使います。
-指定しない場合は既存の Insight のチャンネルを使い、不明なら `main` を使います。
+指定しない場合は既存の Insight のチャンネルを使い、不明なら `main` を使って
+`channel=main (assumed)` と表示します。この既定値は Core のチャンネルには従いません。
 
 `--offline` と `--json` はステータス確認専用です。`--yes`（または `-y`）、
 `--channel`、`--tag`、コンポーネント選択オプションは更新専用です。

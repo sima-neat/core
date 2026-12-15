@@ -14,6 +14,12 @@ sidebar_position: 3
 - C++ ABI Neat Library тепер має версію 8 (`libsima_neat.so.8`). До `UsbCameraInputOptions`, `UsbCameraInfo`, `PreprocOptions`, `ColorConvertOptions` і `SimaEncodeOptions` додано поля, а `usb_camera_info()` повертає більшу структуру `UsbCameraInfo` за значенням, тому це стосується й застосунків C++, які використовують лише камери MJPEG. Перезберіть застосунки C++, плагіни та прив’язки Python з відповідними заголовками й пакетами середовища виконання; змінювати вихідний код не потрібно. Не використовуйте повторно двійкові файли ABI 7 (0.6.2) і не додавайте символьні посилання для сумісності.
 - `SimaBEVPool` завжди публікує щільний тензор NHWC `[1,nX,nY,nZ*C]`, який модель BEV приймає безпосередньо як вхід. `SimaBEVPoolOptions::output_storage` і `pyneat.SimaBEVPoolOptions.output_storage` вилучено разом із виходом NCHW, який вони вибирали; якщо потрібен NCHW, транспонуйте bev самостійно. Зводьте канали bev за віссю 3, наприклад `SimaArgMaxOptions::axis = 3`. Розміщення `SimaBEVPoolOptions` у пам’яті змінюється в ABI 8 (`libsima_neat.so.8`): перезберіть застосунки C++, плагіни та прив’язки Python з відповідними заголовками.
 - C++ ABI Neat Library тепер має версію 8 (`libsima_neat.so.8`). До `OutputOptions` і `Model::RouteOptions` додано поля. Перезберіть застосунки C++, плагіни та прив’язки Python з відповідними заголовками й пакетами середовища виконання.
+- Neat CLI відхиляє параметри, які не підтримує вибрана команда. Використовуйте `--offline` і `--json` лише для перевірки стану, а `--yes` (або `-y`), `--channel`, `--tag`, `--core-only` й `--insight-only` — лише для оновлення. Указуйте щонайбільше один параметр вибору компонентів.
+
+### Стан у Neat CLI {#v070-cli-status}
+
+- У JSON зі станом SDK і DevKit додано `versionState` для PyNeat та Insight. Використовуйте це поле, щоб розрізняти `installed`, `missing` й `unknown`. Для станів PyNeat `importFailed` і `importTimedOut` поле `version` зберігає значення `null`, а відома версія пакета зазначається в `metadataVersion`. Стан `metadataOnly` означає, що імпорт не перевіряли.
+- Для Insight, якщо немає тегів для порівняння, `updateAvailable` дорівнює `null`, а якщо теки не існує, `venv` дорівнює `null`. Якщо Insight не встановлено, план оновлення показує перше встановлення. Якщо канал не задано й не вдалося визначити наявний, використовується `main`.
 
 ### Імена виходів графа {#v070-graph-outputs}
 

@@ -12,11 +12,14 @@ In the SDK, the status output also includes Insight host-port mappings from
 `$HOME/.insight-config/neat-port-map.json`.
 
 Missing PyNeat or Insight installations do not prevent status reporting. On a
-DevKit, status checks whether PyNeat imports in the selected Python environment
-and shows `import failed` if the check fails. A cached SDK wheel or a pip-only
-PyNeat probe can report a version without verifying the import. Insight and
-PCIe status read package metadata without importing native modules. Failed
-Python package version queries write a diagnostic to standard error.
+DevKit, status checks whether PyNeat imports in the selected Python environment.
+When package metadata is readable, text output shows its version even if
+the import fails (`import failed` with a short reason) or exceeds the 15-second
+probe deadline (`import timed out`).
+A cached SDK wheel or a pip-only PyNeat probe can report a version without
+verifying the import. Insight and PCIe status read package metadata without
+importing native modules. Failed Python package version queries write a
+diagnostic to standard error.
 
 Split installations report `simaai-runner` and `simaai-scheduler`. On the DevKit, versions come
 from the installed package database; in the SDK, they come from the cached DEB control metadata.
@@ -69,10 +72,13 @@ neat --json
 The `sima.neat.status.v1` schema identifier is unchanged. For SDK and DevKit
 status, `components.pyneat` and `components.insight` use `versionState` to
 distinguish `installed`, `missing`, and `unknown` (unreadable version).
-PyNeat also uses `importFailed` for a failed import check and
-`metadataOnly` for a version reported without checking the import. Unavailable
-versions are `null`. For Insight, `updateAvailable` is `null` when either tag
-is unavailable, and `venv` is `null` if the directory does not exist.
+For PyNeat, `importFailed` and `importTimedOut` keep `version` set to `null`
+and report the package version separately in `metadataVersion`. This field does
+not indicate a usable installation. With `metadataOnly`, `version` comes
+from package metadata and the import was not checked. Use `versionState` to
+tell whether the import succeeded. Unavailable versions are `null`.
+For Insight, `updateAvailable` is `null` when either tag is unavailable, and
+`venv` is `null` if the directory does not exist.
 
 ## Update Installed Components
 
@@ -85,7 +91,8 @@ neat update
 
 If Insight is missing, the plan shows an install with its target and channel.
 Insight uses `--channel` if supplied, its installed channel if known, or
-`main` otherwise.
+`main` otherwise, shown as `channel=main (assumed)`. This fallback does not
+follow the Core channel.
 
 Use `--offline` and `--json` only with status. Use `--yes` (or `-y`),
 `--channel`, `--tag`, and component selectors only with update. Use at most
