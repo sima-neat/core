@@ -8,10 +8,11 @@ namespace simaai::neat {
 
 namespace run_internal {
 
-enum class ImageValidationOperation { Push, Run };
+inline constexpr char kInputClosedMessage[] = "Run::push: input is closed";
 
+void validate_image_inputs(const std::vector<cv::Mat>& inputs, const char* where);
 void validate_original_images(const Run& run, const std::vector<cv::Mat>& inputs,
-                              ImageValidationOperation operation);
+                              const char* where);
 
 RunStats stats(const Run& run);
 InputStreamStats input_stats(const Run& run);

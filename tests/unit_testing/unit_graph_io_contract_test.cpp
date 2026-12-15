@@ -492,9 +492,37 @@ RUN_TEST(
             bad_sampler;
         const auto path = tmp_json_path("graph_io_bad_typed_resize.json");
         write_text(path, malformed.dump());
-        require_neat_error([&] { (void)Graph::load(path); }, error_codes::kIoParse,
-                           "[io.parse] Graph::load: failed to rehydrate model fragment",
-                           "interpolation");
+        bool rejected = false;
+        try {
+          (void)Graph::load(path);
+        } catch (const NeatError& error) {
+          const auto& report = error.report();
+          const auto& note = report.repro_note;
+          require(report.error_code == error_codes::kIoParse, "wrong saved resize error code");
+          require(note.starts_with("Graph::load: "), "missing Graph::load context in report");
+          require(error.what() == "[io.parse] " + note, "wrong saved resize error message");
+          // A loader that parses fragments before rehydration adds the fragment index instead.
+          const bool indexed = note.starts_with("Graph::load: model_fragments entry (index=");
+          if (!indexed)
+            require_contains(note, "failed to rehydrate model fragment from source_path",
+                             "missing model fragment context");
+          const bool unknown_enum = bad_sampler == 999;
+          const char* reason =
+              indexed ? (unknown_enum ? "interpolation has unknown enum value 999"
+                                      : "interpolation requires an integer in range")
+                      : (unknown_enum ? "preprocess.resize.interpolation is invalid"
+                                      : "interpolation requires an integer enum value");
+          require_contains(note, reason, "missing saved interpolation failure reason");
+          require_contains(
+              note,
+              indexed ? "Hint: Restore the original model archive, or rebuild the Graph "
+                        "from Model objects and save it again."
+                      : "Hint: Ensure the original model archive is still available, or "
+                        "rebuild the Graph from Model objects instead of loading this saved file.",
+              "missing saved interpolation recovery hint");
+          rejected = true;
+        }
+        require(rejected, "invalid saved interpolation must raise NeatError");
       }
       // Letterbox placement survives save/load; the default Center stays implicit.
       for (int placement : {0, 1}) {

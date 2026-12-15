@@ -12,8 +12,8 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <exception>
 #include <mutex>
-#include <stdexcept>
 #include <sstream>
 #include <string_view>
 
@@ -25,7 +25,21 @@ namespace simaai::neat {
 
 using pipeline_internal::error_util::throw_session_error;
 
+void run_internal::validate_image_inputs(const std::vector<cv::Mat>& inputs, const char* where) {
+  if (inputs.empty()) {
+    throw_session_error(error_codes::kInputShape, std::string(where) + ": empty image list");
+  }
+  for (std::size_t i = 0; i < inputs.size(); ++i) {
+    if (inputs[i].empty()) {
+      throw_session_error(error_codes::kInputShape,
+                          std::string(where) + ": empty image input at index " + std::to_string(i));
+    }
+  }
+}
+
 namespace {
+
+using run_internal::validate_image_inputs;
 
 bool push_return_debug_enabled() {
   return pipeline_internal::env_bool("SIMA_PIPELINE_PUSH_RETURN_DEBUG", false);
@@ -56,19 +70,6 @@ int run_push_timing_limit() {
   static const int limit =
       std::max(0, pipeline_internal::env_int("SIMA_RUN_PUSH_TIMING_LIMIT", 32));
   return limit;
-}
-
-void validate_image_inputs(const std::vector<cv::Mat>& inputs, const char* where) {
-  const char* tag = where ? where : "Run";
-  if (inputs.empty()) {
-    throw_session_error(error_codes::kInputShape, std::string(tag) + ": empty image list");
-  }
-  for (std::size_t i = 0; i < inputs.size(); ++i) {
-    if (inputs[i].empty()) {
-      throw_session_error(error_codes::kInputShape,
-                          std::string(tag) + ": empty image input at index " + std::to_string(i));
-    }
-  }
 }
 
 bool input_options_expect_tensor_media(const std::optional<runtime::PipelineIngress>& opt) {
@@ -583,15 +584,10 @@ bool push_sample_to_core(runtime::RunCore& core, const Sample& msg, bool block) 
 } // namespace
 
 void run_internal::validate_original_images(const Run& run, const std::vector<cv::Mat>& inputs,
-                                            ImageValidationOperation operation) {
-  const bool pushing = operation == ImageValidationOperation::Push;
-  const char* where = pushing ? "Model::Runner::push" : "Model::Runner::run";
+                                            const char* where) {
   const auto retained = run_internal::core(run);
   if (!retained) {
-    const std::string message = std::string(where) + ": stream is closed";
-    if (pushing)
-      throw_session_error(error_codes::kRuntimePush, message);
-    throw std::runtime_error(message);
+    throw_session_error(error_codes::kRuntimePush, std::string(where) + ": stream is closed");
   }
   ::simaai::neat::validate_original_images(*retained, inputs,
                                            graph_default_input_segment(*retained), where);

@@ -26,11 +26,14 @@ Neat 透過 `NeatError` 和 `PullError` 呈現類型錯誤。 每次錯誤都會
 則使用 `runtime.push`。請勿再比對舊有的 `[runtime.pull]` 前綴。
 因背壓或呼叫 `close_input()` 後輸入端關閉而原先傳回 false 的情況，仍會傳回 false。
 若沒有更明確的錯誤，`Run::last_error()` 會以 `[runtime.push]` 說明此輸入拒絕。
-拉取行為不變。
+
+`Run::run` 和 `Model::Runner::run` 對輸入驗證與提交使用相同的錯誤代碼。
+例如，呼叫 `close_input()` 後提交輸入，如果沒有更明確的原因，就會擲出代碼為 `runtime.push`
+的 `NeatError`。等待輸出時發生的錯誤（包括逾時）維持不變。
 
 無效的推論終止階段、前處理、RTSP 影格率及共用編碼器設定，會在原有的驗證時點擲出
 `NeatError`。在 Python 中，若原本只捕捉 `RuntimeError` 或 `ValueError` 來處理這些
-錯誤，請改用 `except pyneat.NeatError` 並依 `error_code` 分流。在 C++ 中，請捕捉
+提交或選項錯誤，請改用 `except pyneat.NeatError` 並依 `error_code` 分流。在 C++ 中，請捕捉
 `NeatError` 並讀取 `report().error_code`；`std::invalid_argument` 不再捕捉這些錯誤，
 但 `std::runtime_error` 仍可捕捉。
 
@@ -113,7 +116,7 @@ Neat 透過 `NeatError` 和 `PullError` 呈現類型錯誤。 每次錯誤都會
 | 程式碼 | 觸發時 | 處理方式 |
 | --- | --- | --- |
 | `runtime.pull` | 由於缺少更具體的錯誤碼，拉取操作失敗。| 請檢查隨附的報告以及第一個上游錯誤。|
-| `runtime.push` | 由於執行個體狀態、模式或影格傳遞的存留期，推送遭明確拒絕。 | 使用開啟的非同步執行個體、呼叫 `Run::run` 以同步執行，或提供可安全傳遞的影格。 |
+| `runtime.push` | 輸入提交遭拒，且沒有更明確的原因。 | 確認執行個體及其輸入端仍開啟，呼叫 `Run::run` 以同步執行，或提供可安全傳遞的影格。 |
 | `runtime.element_failed` | 管線的某個階段在沒有更明確分類的情況下停止。| 請修正已報告的階段設定及其上游輸入。|
 | `runtime.output_timeout` | 核心未在觀察逾時期限內完成。 | 保留相關緩衝區，直到執行完成或裝置復原經過驗證。 |
 | `runtime.unexpected_eos` | 管線在產生必要輸出之前就已達到資料流結束 (EOS)。| 請檢查輸入資料，確認是否過早達到資料流結束，並確認已提供足夠的輸入資料。|

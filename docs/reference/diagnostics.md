@@ -40,7 +40,7 @@ Framework errors use stable code families:
 | `build.plugin_missing` | A required GStreamer element or codec plugin is not installed | Install/replace it and check with `gst-inspect-1.0` |
 | `build.property_invalid` | An element property is unknown or invalid | Check the property name and value with `gst-inspect-1.0` |
 | `runtime.pull` | A pull failed without a more specific root cause | Inspect the attached report and first upstream error |
-| `runtime.push` | A push is refused because of run state, mode, or frame-transfer lifetime | Use an open asynchronous run, call `Run::run` for sync mode, or supply a transferable frame |
+| `runtime.push` | Input submission is refused with no more specific cause | Check that the run and its input are open, call `Run::run` for sync mode, or supply a transferable frame |
 | `runtime.element_failed` | A stage failed without a more specific mapping | Correct the reported stage and its upstream input |
 | `runtime.output_timeout` | A kernel did not complete within its observation timeout | Retain affected buffers until completion or verified device recovery |
 | `runtime.unexpected_eos` | The pipeline reached EOS before a required output | Check for premature source EOS and supply enough input |
@@ -72,6 +72,8 @@ migration guidance for applications that matched the previous coarse codes.
 For exceptions from submission and option validation, catch `NeatError` and use its code
 rather than matching the message prefix. A false return from `push` or `try_push`
 still signals ordinary refusal, such as backpressure or input-side closure, not an exception.
+`Run::run` and `Model::Runner::run` classify a refused submission separately from an error
+while waiting for output. Inspect `error_code` and `repro_note` to distinguish the two.
 
 Production messages intentionally omit GStreamer internals. Plugin debug
 verbosity adds the raw GError domain/code, element factory, message, and

@@ -7451,8 +7451,7 @@ bool Model::Runner::push(const std::vector<cv::Mat>& inputs) {
       require_exact_ingress_count(inputs.size(), ingress_contracts, "Model::Runner::push",
                                   "image inputs");
     }
-    run_internal::validate_original_images(run_, inputs,
-                                           run_internal::ImageValidationOperation::Push);
+    run_internal::validate_original_images(run_, inputs, "Model::Runner::push");
     const auto allocation = model_runner_input_allocation(run_);
     for (const auto& input : inputs)
       validate_public_input(input, *tensor_input_opt_for_cv_, InputStreamOptions{},
@@ -7510,7 +7509,7 @@ simaai::neat::Sample Model::Runner::pull(int timeout_ms) {
 #if defined(SIMA_WITH_OPENCV)
 simaai::neat::TensorList Model::Runner::run(const std::vector<cv::Mat>& inputs, int timeout_ms) {
   if (inputs.empty()) {
-    throw std::runtime_error("Model::Runner::run: empty image list");
+    throw_model_error(error_codes::kInputShape, "Model::Runner::run: empty image list");
   }
   if (tensor_input_opt_for_cv_.has_value()) {
     if (inputs.size() != ingress_names_.size()) {
@@ -7525,8 +7524,7 @@ simaai::neat::TensorList Model::Runner::run(const std::vector<cv::Mat>& inputs, 
       require_exact_ingress_count(inputs.size(), ingress_contracts, "Model::Runner::run",
                                   "image inputs");
     }
-    run_internal::validate_original_images(run_, inputs,
-                                           run_internal::ImageValidationOperation::Run);
+    run_internal::validate_original_images(run_, inputs, "Model::Runner::run");
     const auto allocation = model_runner_input_allocation(run_);
     for (const auto& input : inputs)
       validate_public_input(input, *tensor_input_opt_for_cv_, InputStreamOptions{},

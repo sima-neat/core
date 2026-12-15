@@ -30,12 +30,16 @@ for a missing or ambiguous ingress, and `runtime.push` for a closed run, a synch
 zero-copy frame that cannot be transferred safely. Do not match the old `[runtime.pull]` prefix.
 Backpressure and input-side closure after `close_input()` still return false where they did before.
 If there is no more specific error, `Run::last_error()` explains that input-side refusal with
-`[runtime.push]`. Pull behavior is unchanged.
+`[runtime.push]`.
+
+`Run::run` and `Model::Runner::run` use the same codes for input validation and submission.
+For example, submitting to a run after `close_input()` raises `NeatError` with `runtime.push`
+if there is no more specific cause. Errors while waiting for output, including timeouts, are unchanged.
 
 Invalid inference terminal, preprocessing, RTSP frame-rate, and shared encoder settings now raise
 `NeatError` at the same validation point as before. In Python, replace `RuntimeError`-only or
-`ValueError`-only handlers for these failures with `except pyneat.NeatError` and branch on
-`error_code`. In C++, catch `NeatError` and read `report().error_code`; `std::invalid_argument`
+`ValueError`-only handlers for these submission and option errors with `except pyneat.NeatError`
+and branch on `error_code`. In C++, catch `NeatError` and read `report().error_code`; `std::invalid_argument`
 no longer catches these failures, but `std::runtime_error` still does.
 
 Use the C++ or Python constants rather than repeating string literals. Always keep a default path
@@ -118,7 +122,7 @@ The same values are available in both language APIs:
 | Code | When raised | What to do |
 | --- | --- | --- |
 | `runtime.pull` | A pull operation fails without a more specific code. | Inspect the attached report and the first upstream error. |
-| `runtime.push` | A push is explicitly refused because of run state, mode, or frame-transfer lifetime. | Use an open asynchronous run, call `Run::run` for synchronous execution, or supply a frame that can be transferred safely. |
+| `runtime.push` | Input submission is refused with no more specific cause. | Check that the run and its input are open, call `Run::run` for synchronous execution, or supply a frame that can be transferred safely. |
 | `runtime.element_failed` | A pipeline stage stops without a more specific classification. | Correct the reported stage configuration and its upstream input. |
 | `runtime.output_timeout` | A kernel does not complete within its observation timeout. | Retain affected buffers until completion or verified device recovery. |
 | `runtime.unexpected_eos` | The pipeline reaches EOS before producing a required output. | Check the input for premature EOS and confirm that enough input was supplied. |

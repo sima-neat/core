@@ -807,7 +807,7 @@ std::string Run::last_error() const {
   auto error = core_->last_error();
   if (error.empty() && core_->push_refused_after_close)
     return pipeline_internal::error_util::decorate_error(error_codes::kRuntimePush,
-                                                         "Run::push: input is closed");
+                                                         run_internal::kInputClosedMessage);
   return error;
 }
 

@@ -39,7 +39,7 @@ sidebar_position: 9
 | `build.plugin_missing` | 一個必要的 GStreamer 元件或編解碼器外掛程式未安裝。 | 安裝/更換後，請檢查。 `gst-inspect-1.0` |
 | `build.property_invalid` | 某個元素的屬性未知或無效 | 請使用 `gst-inspect-1.0` 檢查屬性名稱和值 |
 | `runtime.pull` | 由於沒有更明確的根本原因，因此拉取操作失敗。| 請檢查隨附的報告以及第一個上游錯誤。|
-| `runtime.push` | 由於執行個體狀態、模式或影格傳遞的存留期，推送遭拒絕 | 使用開啟的非同步執行個體、呼叫 `Run::run` 以同步執行，或提供可傳遞的影格 |
+| `runtime.push` | 輸入提交遭拒，且沒有更明確的原因。 | 確認執行個體及其輸入端仍開啟，呼叫 `Run::run` 以同步執行，或提供可安全傳遞的影格。 |
 | `runtime.element_failed` | 某個階段在執行階段失敗，但沒有更明確的對應關係 | 請修正報告中出現問題的階段及其上游輸入 |
 | `runtime.output_timeout` | 核心未在觀察逾時期限內完成 | 保留相關緩衝區，直到執行完成或裝置復原經過驗證 |
 | `runtime.unexpected_eos` | 管線在達到預期結束之前就結束了，導致缺少必要的輸出 | 請檢查是否過早達到來源的結束，並確保提供足夠的輸入 |
@@ -70,6 +70,8 @@ sidebar_position: 9
 遇到提交輸入或驗證選項時發生的例外狀況，請捕捉 `NeatError` 並使用其錯誤碼，
 而非比對訊息前綴。`push` 或 `try_push` 傳回 false 仍只表示背壓或輸入端關閉等一般拒絕，
 而非例外狀況。
+`Run::run` 和 `Model::Runner::run` 對提交遭拒與等待輸出時的錯誤採用不同的分類。
+請檢查 `error_code` 和 `repro_note` 以區分兩者。
 
 生產訊息會故意省略 GStreamer 內部細節。外掛程式除錯詳細程度會新增原始 GError 網域/程式碼、元素工廠、訊息和結構化外掛程式詳細資訊。已識別的憑證和 URL 秘密參數（包括 URI 使用者資訊、`auth`、`playback-token`、`hdnts`、`stream-key` 和 `tkn`）在儲存任何形式的資料之前都會被刪除。面向報告的管線字串、節點片段、重現命令和序列化的 JSON 會被刪除，而不會更改內部保存的可執行管線。
 

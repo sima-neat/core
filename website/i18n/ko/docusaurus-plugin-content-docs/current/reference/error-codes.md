@@ -26,10 +26,14 @@ Neat는 `NeatError` 및 `PullError`를 통해 유형 오류를 표시합니다. 
 안전하게 전달할 수 없는 경우에는 `runtime.push`를 사용합니다. 이전 `[runtime.pull]` 접두사와
 비교하지 마십시오. 백프레셔나 `close_input()` 이후 입력이 닫힌 상태에서 이전에 false를
 반환하던 경우에는 계속 false를 반환합니다. 더 구체적인 오류가 없으면 `Run::last_error()`는
-`[runtime.push]`로 이 입력 거부를 표시합니다. 풀 동작은 바뀌지 않습니다.
+`[runtime.push]`로 이 입력 거부를 표시합니다.
+
+`Run::run`과 `Model::Runner::run`은 입력 검증과 제출에 같은 코드를 사용합니다.
+예를 들어 `close_input()` 이후에 제출하면, 더 구체적인 원인이 없을 때 `runtime.push` 코드의
+`NeatError`가 발생합니다. 시간 초과를 포함하여 출력을 기다리는 동안의 오류는 바뀌지 않습니다.
 
 잘못된 추론 종료 단계, 전처리, RTSP 프레임 속도 및 공유 인코더 설정은 이전과 같은 검증
-시점에 `NeatError`를 발생시킵니다. Python에서 이 오류를 `RuntimeError` 또는 `ValueError`만
+시점에 `NeatError`를 발생시킵니다. Python에서 이 제출 및 설정 오류를 `RuntimeError` 또는 `ValueError`만
 잡아 처리했다면 `except pyneat.NeatError`로 바꾸고 `error_code`에 따라 분기하십시오.
 C++에서는 `NeatError`를 잡아 `report().error_code`를 읽으십시오. 이제
 `std::invalid_argument`로는 이 오류를 잡을 수 없지만 `std::runtime_error`로는 여전히 잡을 수 있습니다.
@@ -113,7 +117,7 @@ C++에서는 `NeatError`를 잡아 `report().error_code`를 읽으십시오. 이
 | 코드 | 발생 시점 | 해결 방법 |
 | --- | --- | --- |
 | `runtime.pull` | 더 구체적인 오류 코드가 없으면 런타임 풀 작업이 실패합니다. | 첨부된 보고서와 첫 번째 상위 오류를 확인하십시오. |
-| `runtime.push` | 실행 상태, 모드 또는 프레임 전달 수명 때문에 푸시가 명시적으로 거부되었습니다. | 열려 있는 비동기 실행을 사용하거나, 동기 실행에는 `Run::run`을 호출하거나, 안전하게 전달할 수 있는 프레임을 제공하십시오. |
+| `runtime.push` | 더 구체적인 원인 없이 입력 제출이 거부되었습니다. | 실행과 입력이 열려 있는지 확인하거나, 동기 실행에는 `Run::run`을 호출하거나, 안전하게 전달할 수 있는 프레임을 제공하십시오. |
 <<번역>>
 | `runtime.element_failed` | 파이프라인의 특정 단계가 더 자세한 분류 없이 중단되었습니다. | 보고된 단계 구성과 해당 단계의 상위 입력값을 수정하십시오. |
 | `runtime.output_timeout` | 관찰 제한 시간 내에 커널이 완료되지 않았습니다. | 완료되거나 장치 복구가 검증될 때까지 관련 버퍼를 유지하십시오. |

@@ -1488,7 +1488,18 @@ def test_model_runner_pull_returns_none_without_output():
     assert runner.pull(timeout_ms=500) is None
     assert runner.push([frame])
     assert runner.pull(timeout_ms=30000) is not None
+    with pytest.raises(pyneat.NeatError) as count_failure:
+      runner.run([frame, frame], timeout_ms=30000)
+    _assert_option_error(count_failure.value, "misconfig.input_shape",
+                         "Model::Runner::run: expected exactly 1 ingress tensor inputs")
+    assert "got 2" in count_failure.value.repro_note
+    assert runner.run([frame], timeout_ms=30000)
     runner.close_input()
+    with pytest.raises(pyneat.NeatError) as closed_input:
+      runner.run([frame], timeout_ms=30000)
+    _assert_option_error(closed_input.value, "runtime.push",
+                         "Run::run: push returned false: Run::push: input is closed")
+    assert "[runtime.pull]" not in str(closed_input.value)
     assert runner.pull(timeout_ms=1000) is None
   finally:
     runner.close()
