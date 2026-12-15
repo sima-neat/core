@@ -27,6 +27,7 @@ SiMa.ai Neat Library 的版本資訊。
 ### 擁有權輸出 {#v070-owned-outputs}
 
 - `OutputMemory::Owned` 的 pull 只複製張量檢視使用的位元組，因此張量的儲存與對應可能比以前短。偏移量保持不變，檢視之間的間隙為零。請透過張量檢視讀取，而不要依賴產生端的緩衝區大小。
+- `format` 或 `data_type` 指定資料型別（例如 `EVXX_BF16`、`EVXX_FP32` 或 `INT16`）的張量 caps，現在會產生該型別的張量，而非位元組。未知名稱仍視為位元組。
 
 ### USB 攝影機 {#v070-usb-cameras}
 

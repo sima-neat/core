@@ -27,6 +27,7 @@ Release notes for the SiMa.ai Neat Library.
 ### Owned outputs {#v070-owned-outputs}
 
 - An `OutputMemory::Owned` pull copies only the bytes its tensor views use, so a tensor's storage and mapping can be shorter than before. Offsets are kept, and the gaps between views are zero. Read through the tensor views rather than relying on the producer's buffer size.
+- Tensor caps whose `format` or `data_type` names a data type, such as `EVXX_BF16`, `EVXX_FP32` or `INT16`, now give a tensor of that type instead of bytes. Unknown names still give bytes.
 
 ### USB cameras {#v070-usb-cameras}
 
