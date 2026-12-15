@@ -81,9 +81,11 @@ struct RtspDecodedInputOptions {
   bool drop_on_latency = true; ///< Ask `rtspsrc` to drop late buffers instead of stalling.
   std::string buffer_mode;     ///< Optional `rtspsrc` buffer-mode value; empty = default.
   int mjpeg_payload_type = 26; ///< Deprecated; use `payload_type`. RTP payload type for MJPEG.
-  int dec_width = -1;          ///< Decoded frame width override; `-1` = upstream-defined.
-  int dec_height = -1;         ///< Decoded frame height override; `-1` = upstream-defined.
-  int dec_fps = -1; ///< Decoded frame rate override; for MJPEG also a missing-caps FPS fallback.
+  int dec_width = -1;          ///< Stream width; -1 = unset. Decoder caps of another width fail.
+  int dec_height = -1;         ///< Stream height; -1 = unset. Decoder caps of another height fail.
+  /// Stream rate; -1 = unset. Also the MJPEG missing-caps FPS fallback.
+  /// Decoder caps that round up to another rate fail.
+  int dec_fps = -1;
   int num_buffers = -1; ///< Decoder output pool: 2..100 or <= 0 for the element default;
                         ///< other values throw NeatError when the group is created.
   int source_fps = -1;  ///< Declared source stream FPS; feeds source caps and decoder FPS when set.

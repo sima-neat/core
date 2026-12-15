@@ -48,7 +48,7 @@ must be positive and even; the active codec, profile, level, and hardware define
 the remaining minimum and maximum limits. For example, `680x382`, `672x384`,
 and `642x480` are valid shapes when the installed encoder accepts them.
 
-RTP/JPEG has stricter limits: MJPEG raw sending requires dimensions divisible by eight and within 8..2040 per axis. Encoded JPEG passthrough requires baseline JPEG with standard Huffman tables and dimensions representable by RTP/JPEG. Standalone encoding and RTP transport have separate size limits.
+RTP/JPEG has stricter limits: MJPEG raw sending requires a width that is a multiple of 16 from 32 to 2032 and a height that is a multiple of 8 from 32 to 2040. Encoded JPEG passthrough requires baseline JPEG with standard Huffman tables and dimensions representable by RTP/JPEG. Standalone encoding and RTP transport have separate size limits.
 
 Hardware storage alignment is separate from visible geometry. Neat preserves
 the requested dimensions in caps and produces encoder surfaces

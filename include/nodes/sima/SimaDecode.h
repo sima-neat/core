@@ -38,9 +38,9 @@ struct SimaDecodeOptions {
   std::string decoder_name;                   ///< Decoder element name override; empty = auto-pick.
   bool raw_output = true;   ///< If true, emit decoder-native raw buffers directly.
   std::string next_element; ///< Optional output consumer ("DSP" or "CPU"). Legacy "CVU"/"APU" work.
-  int dec_width = -1;       ///< Decoded frame width override; `-1` = upstream-defined.
-  int dec_height = -1;      ///< Decoded frame height override; `-1` = upstream-defined.
-  int dec_fps = -1;         ///< Decoded frame rate override; `-1` = upstream-defined.
+  int dec_width = -1;       ///< Stream width; -1 = from caps. Caps of another width fail.
+  int dec_height = -1;      ///< Stream height; -1 = from caps. Caps of another height fail.
+  int dec_fps = -1;         ///< Stream rate; -1 = from caps. Caps rounding up to another fail.
   int num_buffers = -1;     ///< Output pool 2..100, decoder caps at 50; <= 0 = element default.
   int input_buffers = -1;   ///< Decoder input buffer count: 2..100; <= 0 = element default.
   /// Deprecated, warns once: throughput-low-latency sets dpb_mode no-reordering (see dpb_mode) if

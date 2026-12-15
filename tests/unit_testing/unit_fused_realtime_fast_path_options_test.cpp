@@ -1901,7 +1901,7 @@ RUN_TEST(
               "the encoded tee must not duplicate the decoded sender's payloader name");
 
       // A USB camera's JPEG split to SimaDecode and an MJPEG passthrough VideoSender joins
-      // the same tee lowering: one pipeline, the capture buffer read in place by both branches.
+      // the same tee lowering: one pipeline, the capture buffer goes to both branches.
       enum class UsbSender { Passthrough, RtpUdpSink, RtpUdpSinkAlone, Async };
       const jpeg_rtp_udp_sink_fixture::RestoreRegistry restore_registry;
       const auto compile_usb_video_app = [&](UsbSender sender_kind, bool decode_realtime,

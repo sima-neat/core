@@ -41,9 +41,9 @@ public:
    * @param decoder_name        Override decoder element name; empty = auto-pick.
    * @param raw_output          If true, emit raw frames without GStreamer metadata adapters.
    * @param next_element        Optional name of the downstream element used for wiring.
-   * @param dec_width           Decoded frame width override; `-1` = let upstream decide.
-   * @param dec_height          Decoded frame height override; `-1` = let upstream decide.
-   * @param dec_fps             Decoded framerate override; `-1` = let upstream decide.
+   * @param dec_width           Stream width; `-1` = from caps. Caps of another width fail.
+   * @param dec_height          Stream height; `-1` = from caps. Caps of another height fail.
+   * @param dec_fps             Stream rate; `-1` = from caps. Caps rounding up to another fail.
    * @param num_buffers         Output buffer pool size: 2..100 or <= 0 for the element default.
    * @throws NeatError `misconfig.option_out_of_range` for a bad num_buffers or raw_output format.
    */
@@ -87,15 +87,15 @@ public:
   const std::string& next_element() const {
     return next_element_;
   }
-  /// Decoded frame width override (`-1` = upstream-defined).
+  /// Declared stream width (`-1` = from caps).
   int dec_width() const {
     return dec_width_;
   }
-  /// Decoded frame height override (`-1` = upstream-defined).
+  /// Declared stream height (`-1` = from caps).
   int dec_height() const {
     return dec_height_;
   }
-  /// Decoded framerate override (`-1` = upstream-defined).
+  /// Declared stream frame rate (`-1` = from caps).
   int dec_fps() const {
     return dec_fps_;
   }
