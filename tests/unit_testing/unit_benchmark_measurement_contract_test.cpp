@@ -19,6 +19,7 @@
 #include "pipeline/Run.h"
 #include "pipeline/RunExport.h"
 #include "pipeline/runtime/EdgeMetrics.h"
+#include "pipeline/runtime/EdgeRouter.h"
 #include "pipeline/runtime/LttngMetricsCollector.h"
 #include "pipeline/runtime/RunInternal.h"
 #include "test_main.h"
@@ -27,6 +28,7 @@
 #include "test_utils.h"
 
 #include <nlohmann/json.hpp>
+#include <simaai/trace/sima_neat_metrics_tp.h>
 
 #include <algorithm>
 #include <chrono>
@@ -1566,7 +1568,7 @@ void graph_message_trace_window() {
   // Complete a handoff synchronously after the element commits its identity, before activation.
   probe.on_enable = std::packaged_task<void()>([&] {
     submit_measured_frame(run, 0);
-    require(!execution.message_trace_enabled.load(), "message trace admitted pre-window work");
+    require(!execution.message_trace_epoch.load(), "message trace admitted pre-window work");
   });
   auto warmup = probe.on_enable.get_future();
   auto options = make_fast_measure_options();
@@ -1575,11 +1577,69 @@ void graph_message_trace_window() {
   require(probe.enabled && warmup.wait_for(std::chrono::seconds(0)) == std::future_status::ready,
           "identity setup did not run the warmup");
   warmup.get();
-  require(execution.message_trace_enabled.load(), "message gate closed during measurement");
+  require(execution.message_trace_epoch.load(), "message gate closed during measurement");
   submit_measured_frame(run, 1);
   const auto report = scope.stop();
-  require(report.outputs == 1 && !execution.message_trace_enabled.load(),
+  require(report.outputs == 1 && !execution.message_trace_epoch.load(),
           "message gate must close with the one-frame window");
+  run.close();
+}
+
+void blocked_trace_offer(bool during_setup, bool accept) {
+  using namespace simaai::neat;
+  using namespace simaai::neat::runtime;
+  using Event = TraceGraphMessageEventType;
+  constexpr auto timeout = std::chrono::seconds(15);
+  PrivateTraceCommands fixture;
+  auto run = make_measured_named_graph();
+  auto& probe = add_trace_probe(run);
+  auto options = make_fast_measure_options();
+  options.include_message_latency = true;
+  options.message_latency_source = MetricsTraceSource::Auto;
+  auto old = run.start_measurement(options);
+  EdgeRouter router(run_internal::core(run)->graph_execution());
+  DownstreamTarget stage{.edge_index = 0};
+  std::promise<void> entered, resume;
+  auto release = resume.get_future();
+  EdgeRouterCallbacks callbacks;
+  callbacks.dispatch_to_stage_group = [&](auto, auto, Sample&&, auto) {
+    entered.set_value();
+    require(release.wait_for(timeout) == std::future_status::ready, "offer was not released");
+    return accept;
+  };
+  auto offer = std::async(std::launch::async, [&] {
+    require(router.dispatch_to_target(stage, Sample{}, {}, callbacks) == accept,
+            "unexpected stage dispatch outcome");
+    return last_edge_event;
+  });
+  // Destroy the release promise before joining the worker if replacement throws.
+  auto signal = std::move(resume);
+  const auto finish = [&] {
+    signal.set_value();
+    require(offer.wait_for(timeout) == std::future_status::ready, "offer did not finish");
+    require(offer.get() == static_cast<unsigned>(Event::EdgeSrcPush),
+            "old offer emitted a queue or drop event in the replacement window");
+  };
+  require(entered.get_future().wait_for(timeout) == std::future_status::ready,
+          "offer did not reach stage dispatch");
+  std::future<void> setup;
+  if (during_setup) {
+    probe.on_enable = std::packaged_task<void()>(finish);
+    setup = probe.on_enable.get_future();
+  }
+  auto current = run.start_measurement(options);
+  if (during_setup) {
+    require(setup.wait_for(timeout) == std::future_status::ready, "missing replacement setup");
+    setup.get();
+  } else {
+    finish();
+  }
+  callbacks.dispatch_to_stage_group = [=](auto, auto, Sample&&, auto) { return accept; };
+  last_edge_event = UINT32_MAX;
+  require(router.dispatch_to_target(stage, Sample{}, {}, callbacks) == accept &&
+              last_edge_event == static_cast<unsigned>(accept ? Event::QueueIn : Event::Drop),
+          "in-window offer must emit its outcome");
+  (void)current.stop();
   run.close();
 }
 
@@ -1596,8 +1656,11 @@ void trace_stream_after_offer(const std::string& id, bool refuse) {
   }
   Sample sample;
   sample.stream_id = id;
-  const auto args = make_trace_graph_message_args(nullptr, 0, sample);
-  const bool borrowed = args.stream_id.data() == sample.stream_id.data();
+  ExecutionGraphRuntime execution;
+  execution.message_trace_epoch.store(1);
+  const auto args = trace_graph_message_push(&execution, 0, sample);
+  require(args.has_value(), "missing active trace snapshot");
+  const bool borrowed = args->stream_id.data() == sample.stream_id.data();
   {
     RuntimeSinkQueueMsg message{std::move(sample), 0};
     const auto result =
@@ -1611,7 +1674,7 @@ void trace_stream_after_offer(const std::string& id, bool refuse) {
     }
   }
   // Never read a borrowed ID after the queued or refused message has been destroyed.
-  require(!borrowed && args.stream_id == id, "trace stream ID did not survive the queue offer");
+  require(!borrowed && args->stream_id == id, "trace stream ID did not survive the queue offer");
 }
 
 void graph_message_spans(bool plugins) {
@@ -1676,8 +1739,8 @@ void graph_replaces_trace_with_auto(bool plugins) {
   submit_measured_frame(run, 1);
   const auto stale = old.stop();
   const auto& execution = core->graph_execution();
-  require(execution.message_trace_enabled.load() && execution.trace_run_id_hash.load() != 0 &&
-              core->measurement_epoch != epoch &&
+  require(execution.message_trace_epoch.load() == core->measurement_epoch &&
+              execution.trace_run_id_hash.load() != 0 && core->measurement_epoch != epoch &&
               fixture.calls().find("babeltrace2") == std::string::npos,
           "Auto replacement must own a new active trace after stale stop");
   require_retired_window(stale, trace.title, 1);
@@ -1720,7 +1783,7 @@ void graph_optional_trace_unavailable(bool occupied) {
               report.warnings.front().starts_with("LTTng metrics unavailable: "),
           "disabled plugin request must not require tracing");
   if (owner)
-    require(run_internal::core(other)->graph_execution().message_trace_enabled.load(),
+    require(run_internal::core(other)->graph_execution().message_trace_epoch.load(),
             "another Run must keep its collector");
   owner.reset();
   require(!run_internal::core(other)->measurement_graph_entries, "abandoned trace retained keys");
@@ -1826,7 +1889,7 @@ void graph_replaces_private_trace(bool check_contention) {
   trace.message_latency_source = MetricsTraceSource::Lttng;
   trace.title = "outgoing trace";
   auto old = run.start_measurement(trace);
-  require(execution.message_trace_enabled.load() && execution.trace_run_id_hash.load() != 0 &&
+  require(execution.message_trace_epoch.load() && execution.trace_run_id_hash.load() != 0 &&
               execution.trace_graph_id_hash.load() != 0 && !fixture.calls().empty(),
           "explicit private trace must start with valid message identities");
   if (check_contention) {
@@ -1840,7 +1903,7 @@ void graph_replaces_private_trace(bool check_contention) {
       }
       require_contains(refusal, "already active",
                        "a required trace must not evict the current owner");
-      require(execution.message_trace_enabled.load() &&
+      require(execution.message_trace_epoch.load() &&
                   execution.trace_run_id_hash.load() == first_run_hash,
               "an unsuccessful start must not disarm the active trace");
     }
@@ -1849,7 +1912,7 @@ void graph_replaces_private_trace(bool check_contention) {
     return;
   }
   auto replacement = run.start_measurement(make_fast_measure_options());
-  const bool still_armed = execution.message_trace_enabled.load() ||
+  const bool still_armed = execution.message_trace_epoch.load() ||
                            execution.trace_run_id_hash.load() != 0 ||
                            execution.trace_graph_id_hash.load() != 0;
   submit_measured_frame(run, 1);
@@ -2074,6 +2137,8 @@ RUN_TEST(
       run_case("message_window", graph_message_trace_window);
       for (bool refuse : {false, true}) {
         const std::string outcome = refuse ? "drop" : "queue_in";
+        run_case(outcome + "_during_setup", [=] { blocked_trace_offer(true, !refuse); });
+        run_case(outcome + "_after_activation", [=] { blocked_trace_offer(false, !refuse); });
         run_case(outcome + "_short", [=] { trace_stream_after_offer("cam", refuse); });
         run_case(outcome + "_long",
                  [=] { trace_stream_after_offer(std::string(128, 's'), refuse); });

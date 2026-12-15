@@ -710,6 +710,13 @@ foreach(test ${UNIT_TESTS})
   endif()
 endforeach()
 
+# Exercise the optional adapter against a private tracepoint recorder.
+target_sources(unit_benchmark_measurement_contract_test PRIVATE
+  ${PROJECT_SOURCE_DIR}/src/pipeline/runtime/TraceMessageEvents.cpp)
+target_include_directories(unit_benchmark_measurement_contract_test BEFORE PRIVATE support/edge_trace)
+target_compile_definitions(unit_benchmark_measurement_contract_test PRIVATE
+  SIMA_NEAT_ENABLE_EDGE_LTTNG_TRACEPOINTS=1)
+
 # The delivery-mode flag is cached; exercise the same contract in separate processes.
 if (TARGET unit_inputstream_idle_resume_test)
   set_tests_properties(unit_inputstream_idle_resume_test PROPERTIES

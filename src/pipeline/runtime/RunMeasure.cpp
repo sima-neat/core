@@ -331,7 +331,7 @@ struct runtime::MeasurementObservers {
 
   void disarm_window(RunCore& core) {
     if (core.graph_execution_)
-      core.graph_execution_->message_trace_enabled.store(false, std::memory_order_release);
+      core.graph_execution_->message_trace_epoch.store(0, std::memory_order_release);
     if (queue_timing)
       queue_timing->active.store(false, std::memory_order_release);
   }
@@ -860,7 +860,8 @@ MeasureScope run_internal::start_measurement_on_core(std::shared_ptr<runtime::Ru
       observers->queue_timing->active.store(true, std::memory_order_release);
     }
     if (graph && impl->trace_messages && observers->lttng_metrics)
-      impl->core->graph_execution_->message_trace_enabled.store(true, std::memory_order_release);
+      impl->core->graph_execution_->message_trace_epoch.store(impl->measurement_epoch,
+                                                              std::memory_order_release);
     if (observers && observers->linear_input_measurement)
       observers->linear_input_measurement->start(impl->measurement_epoch);
   }

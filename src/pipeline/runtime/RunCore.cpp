@@ -1492,17 +1492,6 @@ void RunCore::graph_restore_stream_id_if_needed(std::size_t index, Sample& sampl
   finalize_identity_diag();
 }
 
-namespace {
-void trace_sink_receive(const ExecutionGraphRuntime& execution, const RuntimeSinkQueueMsg& queued) {
-  if (graph_message_trace_enabled(&execution) && queued.edge_index != invalid_edge_index()) {
-    const TraceGraphMessageArgs args =
-        make_trace_graph_message_args(&execution, queued.edge_index, queued.sample);
-    trace_graph_message_event(TraceGraphMessageEventType::QueueOut, args);
-    trace_graph_message_event(TraceGraphMessageEventType::EdgeSinkRecv, args);
-  }
-}
-} // namespace
-
 std::optional<RuntimeSinkQueueMsg>
 RunCore::graph_pull_msg(graph::NodeId node_id, int timeout_ms,
                         std::chrono::steady_clock::time_point* reserved_stamp) {
@@ -1572,7 +1561,7 @@ RunCore::graph_pull_msg(graph::NodeId node_id, int timeout_ms,
     return std::nullopt;
   }
   if (!reserved_stamp)
-    trace_sink_receive(execution, queued);
+    trace_graph_message_receive(execution, queued.edge_index, queued.sample);
   return queued;
 }
 
@@ -1584,7 +1573,7 @@ bool RunCore::graph_restore_reserved_sink_front(graph::NodeId node_id, RuntimeSi
 void RunCore::graph_commit_sink_pull(graph::NodeId node_id, const RuntimeSinkQueueMsg& msg,
                                      std::chrono::steady_clock::time_point stamp) {
   if (graph_execution_->sinks.at(node_id)->release_restore_reservation(stamp))
-    trace_sink_receive(*graph_execution_, msg);
+    trace_graph_message_receive(*graph_execution_, msg.edge_index, msg.sample);
 }
 
 std::optional<Sample> RunCore::graph_pull(simaai::neat::graph::NodeId node_id, int timeout_ms) {

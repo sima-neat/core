@@ -553,10 +553,10 @@ PullStatus runtime::RunCore::pull(int timeout_ms, Sample& out, PullError* err,
         *st, endpoint->node, timeout_ms, "Run::pull", value, err);
     if (graph_status == PullStatus::Ok) {
       st->record_graph_sample_output(value);
-      if (runtime::graph_message_trace_enabled(st->graph_execution_.get()))
-        runtime::trace_graph_message_event(
-            runtime::TraceGraphMessageEventType::GraphOutputPull, st->graph_execution_.get(),
-            runtime::invalid_edge_index(), value, default_output_name(*st));
+      if (const auto args =
+              runtime::make_trace_graph_endpoint_args(st->graph_execution_.get(), value))
+        runtime::trace_graph_message_event(runtime::TraceGraphMessageEventType::GraphOutputPull,
+                                           *args, default_output_name(*st));
       out = std::move(value);
       return PullStatus::Ok;
     }
@@ -851,9 +851,9 @@ PullStatus runtime::RunCore::pull_named_output(std::string_view output_name, int
       err);
   if (graph_status == PullStatus::Ok) {
     record_graph_sample_output(value);
-    runtime::trace_graph_message_event(runtime::TraceGraphMessageEventType::GraphOutputPull,
-                                       graph_execution_.get(), runtime::invalid_edge_index(), value,
-                                       output_name);
+    if (const auto args = runtime::make_trace_graph_endpoint_args(graph_execution_.get(), value))
+      runtime::trace_graph_message_event(runtime::TraceGraphMessageEventType::GraphOutputPull,
+                                         *args, output_name);
     out = std::move(value);
     return PullStatus::Ok;
   }

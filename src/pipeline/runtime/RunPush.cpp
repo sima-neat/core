@@ -340,9 +340,10 @@ bool push_graph_samples_to_endpoint(runtime::RunCore& core, const runtime::Endpo
                    block ? 1 : 0);
     }
     const auto entry_at = std::chrono::steady_clock::now();
-    runtime::trace_graph_message_event(runtime::TraceGraphMessageEventType::GraphEntry,
-                                       core.graph_execution_.get(), runtime::invalid_edge_index(),
-                                       stamped, endpoint_name);
+    if (const auto args =
+            runtime::make_trace_graph_endpoint_args(core.graph_execution_.get(), stamped))
+      runtime::trace_graph_message_event(runtime::TraceGraphMessageEventType::GraphEntry, *args,
+                                         endpoint_name);
     if (!core.graph_push(endpoint.node, endpoint.port,
                          endpoint.port != simaai::neat::graph::kInvalidPort, stamped,
                          graph_router_options_for_push(core, block))) {

@@ -392,7 +392,7 @@ struct ExecutionGraphRuntime {
   std::unordered_set<simaai::neat::graph::NodeId> application_closed_sinks;
 
   std::unordered_map<std::uint64_t, std::vector<DownstreamTarget>> adjacency;
-  std::atomic<bool> message_trace_enabled{false};
+  std::atomic<std::uint64_t> message_trace_epoch{0};
   std::atomic<std::uint64_t> trace_run_id_hash{0};
   std::atomic<std::uint64_t> trace_graph_id_hash{0};
   std::unordered_map<simaai::neat::graph::NodeId, std::shared_ptr<GraphSinkQueue>> sinks;

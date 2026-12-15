@@ -24,17 +24,8 @@
 namespace simaai::neat::runtime {
 namespace {
 
-bool edge_event_requires_edge(TraceGraphMessageEventType type) noexcept {
-  return type == TraceGraphMessageEventType::EdgeSrcPush ||
-         type == TraceGraphMessageEventType::EdgeSinkRecv ||
-         type == TraceGraphMessageEventType::QueueIn ||
-         type == TraceGraphMessageEventType::QueueOut || type == TraceGraphMessageEventType::Drop;
-}
-
-} // namespace
-
-bool graph_message_trace_enabled(const ExecutionGraphRuntime* execution) noexcept {
-  return execution && execution->message_trace_enabled.load(std::memory_order_acquire);
+std::uint64_t graph_message_trace_epoch(const ExecutionGraphRuntime* execution) noexcept {
+  return execution ? execution->message_trace_epoch.load(std::memory_order_acquire) : 0;
 }
 
 std::uint64_t make_numeric_message_id(const Sample& sample) noexcept {
@@ -50,37 +41,45 @@ std::uint64_t make_numeric_message_id(const Sample& sample) noexcept {
   return 0;
 }
 
-TraceGraphMessageArgs make_trace_graph_message_args(const ExecutionGraphRuntime* execution,
-                                                    std::size_t edge_index,
-                                                    const Sample& sample) noexcept {
-  TraceGraphMessageArgs args;
-  args.edge_index = edge_index;
-  args.endpoint = {};
-  args.stream_id = sample.stream_id;
-  args.frame_id = sample.frame_id;
-  args.input_seq = sample.input_seq;
-  args.orig_input_seq = sample.orig_input_seq;
-  args.pts_ns = sample.pts_ns;
-  args.message_id = make_numeric_message_id(sample);
-  if (!execution) {
-    return args;
-  }
-  args.run_id_hash = execution->trace_run_id_hash.load(std::memory_order_relaxed);
-  args.graph_id_hash = execution->trace_graph_id_hash.load(std::memory_order_relaxed);
+std::optional<TraceGraphMessageArgs>
+make_trace_graph_message_args(const ExecutionGraphRuntime* execution, std::size_t edge_index,
+                              const Sample& sample) {
+  const auto epoch = graph_message_trace_epoch(execution);
+  if (!epoch)
+    return std::nullopt;
+  std::optional<TraceGraphMessageArgs> args(std::in_place);
+  args->execution = execution;
+  args->epoch = epoch;
+  args->edge_index = edge_index;
+  args->stream_id = sample.stream_id;
+  args->frame_id = sample.frame_id;
+  args->input_seq = sample.input_seq;
+  args->orig_input_seq = sample.orig_input_seq;
+  args->pts_ns = sample.pts_ns;
+  args->message_id = make_numeric_message_id(sample);
+  args->run_id_hash = execution->trace_run_id_hash.load(std::memory_order_relaxed);
+  args->graph_id_hash = execution->trace_graph_id_hash.load(std::memory_order_relaxed);
   if (edge_index != invalid_edge_index() && edge_index < execution->plan.edges.size()) {
     const auto& edge = execution->plan.edges[edge_index];
-    args.src_runtime_node_id =
+    args->src_runtime_node_id =
         edge.from == graph::kInvalidNode ? -1 : static_cast<std::int32_t>(edge.from);
-    args.dst_runtime_node_id =
+    args->dst_runtime_node_id =
         edge.to == graph::kInvalidNode ? -1 : static_cast<std::int32_t>(edge.to);
   }
   return args;
 }
 
-void trace_graph_message_event(TraceGraphMessageEventType type,
-                               const TraceGraphMessageArgs& args) noexcept {
+} // namespace
+
+std::optional<TraceGraphMessageArgs>
+make_trace_graph_endpoint_args(const ExecutionGraphRuntime* execution, const Sample& sample) {
+  return make_trace_graph_message_args(execution, invalid_edge_index(), sample);
+}
+
+void trace_graph_message_event(TraceGraphMessageEventType type, const TraceGraphMessageArgs& args,
+                               std::string_view endpoint_name) {
 #if SIMA_NEAT_HAS_EDGE_MESSAGE_TRACEPOINT
-  const std::string endpoint(args.endpoint);
+  const std::string endpoint(endpoint_name);
   sima_neat_edge_message_args payload;
   payload.event_type = static_cast<std::uint32_t>(type);
   payload.run_id_hash = args.run_id_hash;
@@ -107,27 +106,35 @@ void trace_graph_message_event(TraceGraphMessageEventType type,
   payload.pts_ns = args.pts_ns >= 0 ? static_cast<std::uint64_t>(args.pts_ns) : 0U;
   payload.bytes = 0U;
   payload.buffer_addr = 0U;
-  tracepoint_sima_neat_edge_message(&payload);
+  // Dispatch may have blocked through teardown and activation of another window.
+  if (args.epoch && args.epoch == graph_message_trace_epoch(args.execution))
+    tracepoint_sima_neat_edge_message(&payload);
 #else
   (void)type;
   (void)args;
-  // Provider emission intentionally lives in libsimaaitrace.so / platform trace package.  This
-  // core TU remains a guarded no-op until that adapter/header is present in the SDK.
+  (void)endpoint_name;
 #endif
 }
 
-void trace_graph_message_event(TraceGraphMessageEventType type,
-                               const ExecutionGraphRuntime* execution, std::size_t edge_index,
-                               const Sample& sample, std::string_view endpoint) noexcept {
-  if (!graph_message_trace_enabled(execution)) {
+std::optional<TraceGraphMessageArgs>
+trace_graph_message_push(const ExecutionGraphRuntime* execution, std::size_t edge_index,
+                         const Sample& sample) {
+  if (edge_index == invalid_edge_index())
+    return std::nullopt;
+  auto args = make_trace_graph_message_args(execution, edge_index, sample);
+  if (args)
+    trace_graph_message_event(TraceGraphMessageEventType::EdgeSrcPush, *args);
+  return args;
+}
+
+void trace_graph_message_receive(const ExecutionGraphRuntime& execution, std::size_t edge_index,
+                                 const Sample& sample) {
+  if (edge_index == invalid_edge_index())
     return;
+  if (const auto args = make_trace_graph_message_args(&execution, edge_index, sample)) {
+    trace_graph_message_event(TraceGraphMessageEventType::QueueOut, *args);
+    trace_graph_message_event(TraceGraphMessageEventType::EdgeSinkRecv, *args);
   }
-  if (edge_event_requires_edge(type) && edge_index == invalid_edge_index()) {
-    return;
-  }
-  TraceGraphMessageArgs args = make_trace_graph_message_args(execution, edge_index, sample);
-  args.endpoint = endpoint;
-  trace_graph_message_event(type, args);
 }
 
 } // namespace simaai::neat::runtime
