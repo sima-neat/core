@@ -140,6 +140,7 @@ CAMERA_INPUT_OPTION_FIELDS = (
     "leaky_queue",
     "queue_depth",
     "allow_cpu_fallback",
+    "transport",
 )
 
 
@@ -682,6 +683,28 @@ def test_usb_camera_input_surface_is_exposed():
     pyneat.nodes.usb_camera_input(opt)
   # The probe-once overload reuses usb_camera_info()'s result.
   doc = pyneat.nodes.usb_camera_input.__doc__
+  assert "info:" in doc and "UsbCameraInfo" in doc
+
+
+def test_camera_input_usb_transport_surface_is_exposed():
+  assert pyneat.CameraInputOptions().transport == pyneat.CameraTransport.MIPI
+  assert pyneat.CameraInfo is pyneat.UsbCameraInfo
+  opt = pyneat.CameraInputOptions()
+  opt.transport = pyneat.CameraTransport.USB
+  # Options are validated before any camera is touched.
+  with pytest.raises(ValueError, match="needs camera_name"):
+    pyneat.nodes.camera_input(opt)
+  with pytest.raises(ValueError, match="needs camera_name"):
+    pyneat.camera_info(opt)
+  opt.camera_name = "/base/pci@7000000000-3.1:1.0-046d:08e5"
+  opt.width, opt.height, opt.format = 640, 480, "NV16"
+  node = pyneat.nodes.camera_input(opt)
+  assert node.kind() == "CameraInput"
+  assert node.input_role() == pyneat.InputRole.Source
+  with pytest.raises(ValueError, match="capture_buffer_count applies to MIPI cameras"):
+    pyneat.nodes.camera_input(opt, capture_buffer_count=4)
+  # The probe-once overload reuses camera_info()'s result.
+  doc = pyneat.nodes.camera_input.__doc__
   assert "info:" in doc and "UsbCameraInfo" in doc
 
 

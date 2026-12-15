@@ -4303,6 +4303,9 @@ NB_MODULE(_pyneat_core, m) {
       .def_static("every_frame", &simaai::neat::OutputOptions::EveryFrame, "max_buffers"_a = 30)
       .def_static("clocked", &simaai::neat::OutputOptions::Clocked, "max_buffers"_a = 1);
 
+  nb::enum_<simaai::neat::CameraTransport>(m, "CameraTransport")
+      .value("MIPI", simaai::neat::CameraTransport::MIPI)
+      .value("USB", simaai::neat::CameraTransport::USB);
   nb::class_<simaai::neat::CameraInputOptions>(m, "CameraInputOptions")
       .def(nb::init<>())
       .def_prop_rw(
@@ -4330,7 +4333,8 @@ NB_MODULE(_pyneat_core, m) {
       .def_rw("insert_queue", &simaai::neat::CameraInputOptions::insert_queue)
       .def_rw("leaky_queue", &simaai::neat::CameraInputOptions::leaky_queue)
       .def_rw("queue_depth", &simaai::neat::CameraInputOptions::queue_depth)
-      .def_rw("allow_cpu_fallback", &simaai::neat::CameraInputOptions::allow_cpu_fallback);
+      .def_rw("allow_cpu_fallback", &simaai::neat::CameraInputOptions::allow_cpu_fallback)
+      .def_rw("transport", &simaai::neat::CameraInputOptions::transport);
 
   nb::enum_<simaai::neat::UsbCameraFormat>(m, "UsbCameraFormat")
       .value("MJPEG", simaai::neat::UsbCameraFormat::MJPEG)
@@ -4362,6 +4366,11 @@ NB_MODULE(_pyneat_core, m) {
   m.def("usb_camera_ids", &simaai::neat::usb_camera_ids);
   // Checking the camera reads a frame; let other Python threads run meanwhile.
   m.def("usb_camera_info", &simaai::neat::usb_camera_info, "options"_a,
+        nb::call_guard<nb::gil_scoped_release>());
+  // CameraInfo is UsbCameraInfo, as in C++.
+  m.attr("CameraInfo") = m.attr("UsbCameraInfo");
+  // Checking the camera can read a frame; let other Python threads run meanwhile.
+  m.def("camera_info", &simaai::neat::camera_info, "options"_a,
         nb::call_guard<nb::gil_scoped_release>());
 
   nb::module_ graphs_mod = m.def_submodule("graphs", "Reusable public Graph fragment helpers");
@@ -5168,6 +5177,12 @@ NB_MODULE(_pyneat_core, m) {
                                                                   capture_buffer_count);
       },
       "options"_a = simaai::neat::CameraInputOptions{}, "capture_buffer_count"_a = 0U);
+  // Reuses camera_info()'s result: the Graph build only confirms the device, without opening it.
+  nodes_mod.def("camera_input",
+                static_cast<std::shared_ptr<simaai::neat::Node> (*)(
+                    simaai::neat::CameraInputOptions, const simaai::neat::CameraInfo&)>(
+                    &simaai::neat::nodes::CameraInput),
+                "options"_a, "info"_a);
   // Opening the camera reads a frame; let other Python threads run meanwhile.
   nodes_mod.def(
       "usb_camera_input",
