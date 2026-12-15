@@ -53,10 +53,11 @@
 //                dataflow_camera_end); no event, PullError or label names the URL's user or
 //                password
 //   local camera every CameraFault as Core's code, text and hint (dataflow_camera_fault_error: None
-//                no code, keeps the table's row), the runtime's text without its class name; a
-//                local camera's Disconnected (a USB Event of Closed, a MIPI Event of Timeout): one
-//                event under its label, and its Output's end Closed io.camera_not_found "<where>:
-//                camera <label>: <why>"
+//                no code, keeps the table's row), the runtime's text without its class name; the
+//                USB probe's texts as its source writes them (dataflow_usb_probe_error); a local
+//                camera's Disconnected (a USB Event of Closed, a MIPI Event of Timeout): one event
+//                under its label, and its Output's end Closed io.camera_not_found "<where>: camera
+//                <label>: <why>"
 //                ("[io.camera_not_found] " first in a graph Run); an RTSP camera's end keeps its
 //                own branch
 //   camera ends  the other terminal answers: the server's end Closed io.source_ended; a camera back
@@ -613,6 +614,49 @@ void local_camera_rows() {
             std::string("local camera text without the class name: ") + in);
   }
   std::cout << "[OK] local camera faults\n";
+  // The USB probe's failures, one row per text its source writes (UvcCamera.cpp,
+  // UvcCaptureFacts.cpp, CameraInput.cpp): a changed text fails here, never becomes io.open.
+  struct ProbeRow {
+    const char* text;
+    bool connected;
+    const char* code;
+  };
+  const ProbeRow probe_rows[] = {
+      {"CameraInput: no USB camera with ID 'usb-x'; connected USB camera IDs: usb-y", false,
+       error_codes::kCameraNotFound},
+      {"CameraInput: USB camera 'usb-x' is in use by another process", true, error_codes::kIoOpen},
+      {"CameraInput: USB camera 'usb-x' (/dev/video0) is in use by another process", true,
+       error_codes::kIoOpen},
+      {"CameraInput: USB camera 'usb-x' has no MJPEG mode 1280x720 at 60/1 fps; its MJPEG modes "
+       "are: 640x480@30/1",
+       true, error_codes::kMediaCaps},
+      {"CameraInput: USB camera 'usb-x' has no YUYV mode 1280x720 at 60/1 fps; YUYV modes: "
+       "640x480@30/1",
+       true, error_codes::kMediaCaps},
+      {"CameraInput: USB camera 'usb-x' adjusted MJPEG 1280x720 to 640x480", true,
+       error_codes::kMediaCaps},
+      {"CameraInput: USB camera 'usb-x' (/dev/video0) adjusted MJPEG 1280x720 to 640x480", true,
+       error_codes::kMediaCaps},
+      {"CameraInput: USB camera 'usb-x' adjusted the requested progressive YUYV mode; select an "
+       "advertised mode",
+       true, error_codes::kMediaCaps},
+      {"CameraInput: USB camera 'usb-x' did not accept 60/1 fps (got 30/1)", true,
+       error_codes::kMediaCaps},
+      {"CameraInput: USB camera 'usb-x' did not accept 60/1 fps", true, error_codes::kMediaCaps},
+      {"CameraInput: USB camera 'usb-x' sends 4:2:0 JPEGs, which decode to NV12; set format to "
+       "\"NV12\"",
+       true, error_codes::kMediaFormat},
+      {"CameraInput: USB camera 'usb-x' (/dev/video0) cannot be opened: Permission denied", true,
+       error_codes::kIoOpen},
+  };
+  for (const ProbeRow& row : probe_rows) {
+    const runtime::DataflowCameraFaultError mapped = runtime::dataflow_usb_probe_error(
+        row.text, row.connected, "Graph::build", "node CameraInput 'cam'");
+    require(mapped.code && std::string(mapped.code) == row.code &&
+                mapped.text == std::string("Graph::build: node CameraInput 'cam': ") + row.text,
+            std::string("USB probe: ") + row.text + ": " + (mapped.code ? mapped.code : "none"));
+  }
+  std::cout << "[OK] USB probe failures\n";
   // A local camera's Disconnected, as each source sends it: one event, then its Output's end.
   const auto ended = [](const std::string& row, auto event, const char* why, const char* printed,
                         bool graph_run) {

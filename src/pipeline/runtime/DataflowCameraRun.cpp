@@ -237,36 +237,15 @@ DataflowStreamDescription local_description(const DataflowCameraConfig& camera) 
           .chroma_format = static_cast<std::uint8_t>(camera.yuv422 ? 2U : 1U)};
 }
 
-// A failure of the USB probe (resolve_usb_camera_input, capture_facts) as the build's NeatError,
-// mapped as a runtime CameraFault is (dataflow_camera_fault_error), the probe's text kept. The
-// probe is the GStreamer node's too and gives no code of its own, so its fixed words decide: a
-// camera that is not connected (read again here) Absent; "is in use by another process" InUse; a
-// mode it does not list, adjusts or a rate it refuses Mode; JPEGs of another chroma than the asked
-// format misconfig.media_format; any other failure to open or read it io.open.
+// A failure of the USB probe as the build's NeatError (dataflow_usb_probe_error), the camera's
+// connection read again.
 [[noreturn]] void throw_usb_probe_error(const DataflowCameraConfig& camera, const std::string& id,
                                         const std::string& what, const std::string& where) {
   namespace uvc = simaai::neat::internal::uvc;
-  const std::string subject = "node " + camera.source_text;
-  const auto has = [&what](const char* words) { return what.find(words) != std::string::npos; };
-  if (has(" JPEGs, which decode to ")) {
-    pipeline_internal::error_util::throw_session_error(error_codes::kMediaFormat,
-                                                       where + ": " + subject + ": " + what);
-  }
   const std::vector<std::string> ids = uvc::camera_ids(uvc::list_nodes());
-  media::CameraFault fault = media::CameraFault::None;
-  if (std::find(ids.begin(), ids.end(), id) == ids.end()) {
-    fault = media::CameraFault::Absent;
-  } else if (has("is in use by another process")) {
-    fault = media::CameraFault::InUse;
-  } else if (has(" has no MJPEG mode ") || has(" has no YUYV mode ") || has(" adjusted ") ||
-             has(" did not accept ")) {
-    fault = media::CameraFault::Mode;
-  }
-  if (fault == media::CameraFault::None) {
-    pipeline_internal::error_util::throw_session_error(error_codes::kIoOpen,
-                                                       where + ": " + subject + ": " + what);
-  }
-  const DataflowCameraFaultError mapped = dataflow_camera_fault_error(fault, what, where, subject);
+  const bool connected = std::find(ids.begin(), ids.end(), id) != ids.end();
+  const DataflowCameraFaultError mapped =
+      dataflow_usb_probe_error(what, connected, where, "node " + camera.source_text);
   pipeline_internal::error_util::throw_session_error(mapped.code, mapped.text, {}, mapped.hint);
 }
 

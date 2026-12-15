@@ -650,6 +650,18 @@ DataflowCameraFaultError dataflow_camera_fault_error(simaai::dataflow::media::Ca
 // `text`.
 std::string_view dataflow_camera_runtime_text(std::string_view text);
 
+// A failure of the USB probe (resolve_usb_camera_input, capture_facts: the GStreamer node's probe
+// too, which gives no code) as Core's code, text "<where>: <subject>: <probe_text>" and hint. The
+// probe's fixed words decide, as its source writes them:
+//   a camera not connected (`connected` false, read again by the caller)  io.camera_not_found
+//   " JPEGs, which decode to " (the other chroma)          misconfig.media_format
+//   " is in use by another process"                         io.open (InUse)
+//   " has no MJPEG mode ", " has no YUYV mode ", " adjusted ", " did not accept "
+//                                                           misconfig.media_caps (Mode)
+//   any other text                                          io.open, no hint
+DataflowCameraFaultError dataflow_usb_probe_error(std::string_view probe_text, bool connected,
+                                                  std::string_view where, std::string_view subject);
+
 // Throws the NeatError of dataflow_camera_fault_error, if `error` is a local camera's (its
 // CameraFault is not None); else returns.
 void throw_dataflow_camera_fault(const simaai::dataflow::Error& error, std::string_view where,

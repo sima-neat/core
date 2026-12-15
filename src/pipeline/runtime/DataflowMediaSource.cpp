@@ -1046,6 +1046,34 @@ DataflowCameraFaultError dataflow_camera_fault_error(media::CameraFault fault,
   return {};
 }
 
+DataflowCameraFaultError dataflow_usb_probe_error(std::string_view probe_text, bool connected,
+                                                  std::string_view where,
+                                                  std::string_view subject) {
+  const auto has = [probe_text](std::string_view words) {
+    return probe_text.find(words) != std::string_view::npos;
+  };
+  if (has(" JPEGs, which decode to ")) {
+    return {error_codes::kMediaFormat,
+            std::string(where) + ": " + std::string(subject) + ": " + std::string(probe_text),
+            {}};
+  }
+  media::CameraFault fault = media::CameraFault::None;
+  if (!connected) {
+    fault = media::CameraFault::Absent;
+  } else if (has(" is in use by another process")) {
+    fault = media::CameraFault::InUse;
+  } else if (has(" has no MJPEG mode ") || has(" has no YUYV mode ") || has(" adjusted ") ||
+             has(" did not accept ")) {
+    fault = media::CameraFault::Mode;
+  }
+  if (fault == media::CameraFault::None) {
+    return {error_codes::kIoOpen,
+            std::string(where) + ": " + std::string(subject) + ": " + std::string(probe_text),
+            {}};
+  }
+  return dataflow_camera_fault_error(fault, probe_text, where, subject);
+}
+
 void throw_dataflow_camera_fault(const simaai::dataflow::Error& error, std::string_view where,
                                  std::string_view subject) {
   const DataflowCameraFaultError mapped = dataflow_camera_fault_error(
