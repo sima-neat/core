@@ -24,6 +24,7 @@
 #include <fstream>
 #include <limits>
 #include <iterator>
+#include <nlohmann/json.hpp>
 #include <set>
 #include <variant>
 
@@ -590,15 +591,15 @@ RUN_TEST(
       split_graph.add(post);
       split_graph.add(nodes::Output("classes"));
       check_saved_model_contracts(split_graph, save_path, 1, "linked split stages");
-      for (Graph* stages : {&full_stage, &split_graph}) {
+      for (Graph* stages : {&split_graph, &full_stage}) {
         stages->save(save_path.string());
         std::ifstream in(save_path);
-        std::string text{std::istreambuf_iterator<char>(in), {}};
-        const std::string saved_target = "\"post_run_target\":\"AUTO\"";
-        const auto at = text.find(saved_target);
-        require(at != std::string::npos, "saved stage must record its post_run_target");
-        std::ofstream(save_path) << text.replace(at, saved_target.size(),
-                                                 "\"post_run_target\":\"EV47\"");
+        auto saved = nlohmann::json::parse(in);
+        in.close();
+        // Every stage of one model shares its options, so all of them carry the unknown target.
+        for (auto& fragment : saved.at("model_fragments"))
+          fragment.at("model_options").at("processcvu").at("post_run_target") = "EV47";
+        std::ofstream(save_path) << saved.dump();
         require_neat_error([&] { (void)Graph::load(save_path.string()); },
                            error_codes::kOptionOutOfRange, "model_fragments[0]",
                            "post_run_target) 'EV47'");

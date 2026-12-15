@@ -803,6 +803,17 @@ RUN_TEST(
         Graph::load(path).save(path);
         require(!Json::parse(read_text(path)).contains("model_execution"),
                 "plain graph load policy changed");
+        {
+          ::setenv("SIMA_PROCESSCVU_RUN_TARGET", "EV47", 1);
+          struct RestoreEnv {
+            ~RestoreEnv() {
+              ::unsetenv("SIMA_PROCESSCVU_RUN_TARGET");
+            }
+          } restore_env;
+          require_neat_error([&] { (void)Graph::load(path); }, error_codes::kOptionOutOfRange,
+                             "graph options (path='" + path + "'",
+                             "SIMA_PROCESSCVU_RUN_TARGET 'EV47'");
+        }
 
         const std::string has_original = "keep existing file";
         for (const int invalid : {0, 65}) {
