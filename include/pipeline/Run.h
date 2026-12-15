@@ -133,6 +133,7 @@ struct RunAutoExportOptions {
   bool include_node_metrics = true;       ///< Include node-level latency rows.
   bool include_plugin_metrics = true;     ///< Include plugin/kernel latency rows when available.
   bool include_empty_node_metrics = true; ///< Keep attributed node rows even before samples arrive.
+  /// Negative values emit one line. Values above 1024 fail the build when export is enabled.
   int indent = 2;
 };
 
@@ -537,7 +538,8 @@ struct MeasureReport {
 
   /// Render a compact customer-facing terminal report.
   std::string to_text() const;
-  /// Render the same measured-window report as JSON.
+  /// Render the same measured-window report as JSON. Negative indents emit one line.
+  /// Values above 1024 throw `NeatError` (`misconfig.option_out_of_range`).
   std::string to_json(int indent = 2) const;
 };
 
