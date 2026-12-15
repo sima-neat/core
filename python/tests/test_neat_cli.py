@@ -1778,21 +1778,33 @@ def test_devkit_pyneat_supervisor_stops_helper_that_outlives_the_leader(tmp_path
         return stat.rsplit(") ", 1)[1].split()[0]
 
     with start_pyneat_supervisor(probe, deadline_s=3) as supervisor:
-        until = time.monotonic() + 10
-        while True:
-            states = [
-                p.read_text(encoding="utf-8").split() if p.exists() else [] for p in (leader, helper)
-            ]
-            if states[0][1:] == ["exited"] and states[1][1:] == ["started"]:
-                break
-            assert time.monotonic() < until, "probe leader and helper never became ready"
-            time.sleep(0.01)
-        leader_pid, helper_pid = (int(state[0]) for state in states)
-        # The exited leader stays unreaped while the helper holds the reply pipe.
-        while (leader_state := proc_state(leader_pid)) != "Z" and supervisor.poll() is None:
-            time.sleep(0.01)
-        assert leader_state == "Z", "the leader did not exit before the deadline"
-        output, errors = supervisor.communicate(timeout=10)
+        try:
+            until = time.monotonic() + 10
+            while True:
+                states = [
+                    p.read_text(encoding="utf-8").split() if p.exists() else []
+                    for p in (leader, helper)
+                ]
+                if states[0][1:] == ["exited"] and states[1][1:] == ["started"]:
+                    break
+                assert time.monotonic() < until, "probe leader and helper never became ready"
+                time.sleep(0.01)
+            leader_pid, helper_pid = (int(state[0]) for state in states)
+            # The exited leader stays unreaped while the helper holds the reply pipe.
+            while (leader_state := proc_state(leader_pid)) != "Z" and supervisor.poll() is None:
+                assert time.monotonic() < until, f"probe leader stayed in state {leader_state}"
+                time.sleep(0.01)
+            assert leader_state == "Z", "the leader did not exit before the deadline"
+            output, errors = supervisor.communicate(timeout=10)
+        finally:
+            # A failed check must not leave the context waiting on a live supervisor.
+            if supervisor.poll() is None:
+                supervisor.terminate()
+                try:
+                    supervisor.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    supervisor.kill()
+                    supervisor.wait()
 
     assert supervisor.returncode == 124
     assert output == b"importing\t1.0\n"
