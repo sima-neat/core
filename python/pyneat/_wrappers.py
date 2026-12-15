@@ -249,7 +249,7 @@ def install_wrappers(core) -> None:
     # Python int lists default to int64, which is not a supported device dtype; map to int32 so the
     # natural from_list([1, 2, 3]) call works. (float lists default to float64, which is supported.)
     integers = arr if dtype is None and arr.dtype == np.int64 else None
-    if dtype is None and arr.dtype == np.float64 and (np.abs(arr) >= 2.0**63).any():
+    if dtype is None and arr.dtype == np.float64 and ((arr < -(2**31)) | (arr >= 2**31)).any():
       # NumPy rounds a mix of int64 and uint64 values to float64, so check the original integers.
       exact = np.asarray(data, dtype=object)
       if all(isinstance(value, (int, np.integer)) for value in exact.flat):

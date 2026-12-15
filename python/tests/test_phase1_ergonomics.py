@@ -84,6 +84,10 @@ def test_tensor_from_list_keeps_the_int32_limits():
         ([True, 2**40], "data[1] = 1099511627776"),
         ([np.int64(2**40), 1], "data[0] = 1099511627776"),
         ([np.uint32(3_000_000_000), -1], "data[0] = 3000000000"),
+        ([np.uint64(2**53 + 1), 1], "data[0] = 9007199254740993"),
+        ([np.uint64(1), np.int64(2**32 + 1)], "data[1] = 4294967297"),
+        ([np.uint64(1), -(2**31) - 1], "data[1] = -2147483649"),
+        ([np.uint64(2**31), 0], "data[0] = 2147483648"),
         ([42, 2**64 - 59], "data[1] = 18446744073709551557"),  # NumPy infers float64
         ([[-1], [2**63 + 1]], "data[1][0] = 9223372036854775809"),
     ],
@@ -100,3 +104,16 @@ def test_tensor_from_list_keeps_large_floats():
   tensor = pyneat.Tensor.from_list([1, 2.0**63], memory="cpu")
   assert tensor.dtype == pyneat.TensorDType.Float64
   assert tensor.to_numpy().tolist() == [1.0, 2.0**63]
+
+
+def test_tensor_from_list_keeps_explicit_float64_for_mixed_integers():
+  tensor = pyneat.Tensor.from_list([np.uint64(2**31), 1], dtype="float64", memory="cpu")
+  assert tensor.dtype == pyneat.TensorDType.Float64
+  assert tensor.to_numpy().tolist() == [2.0**31, 1.0]
+
+
+def test_tensor_from_list_keeps_promoted_dtype_at_int32_minimum():
+  data = [np.uint64(1), np.int64(-(2**31))]
+  tensor = pyneat.Tensor.from_list(data, memory="cpu")
+  assert tensor.dtype == pyneat.TensorDType.Float64
+  assert tensor.to_numpy().tolist() == [1.0, -(2.0**31)]
