@@ -308,12 +308,22 @@ curl http://<modalix-ip>:9998/stop \
   -d '{"model": "llm"}'
 ```
 
-Omit `model` to cancel all active streams. This HTTP route cancels active
-streaming generation; it does not cancel synchronous requests or stop the
-server process. Call `server.stop()` from the owning application to stop a
-server started with `server.start()`.
+Omit `model` or send an empty body to cancel all active streams. `POST /stop`
+does not cancel synchronous requests or stop the server. A connected
+OpenAI-compatible chat or text completion stream that is cancelled receives
+a `request_cancelled` error event followed by `[DONE]`.
 
-A cancelled OpenAI-compatible chat or text completion stream sends a `request_cancelled` error event followed by `[DONE]`.
+If a write fails because a streaming client has disconnected, the server
+cancels only that stream. The server may not detect the disconnect until
+it tries to write.
+
+For a background server started with `server.start()`, call `server.stop()`
+from the owning application. It requests cancellation of active streams
+before waiting for the background server to finish. Synchronous requests
+are not cancelled. For blocking C++ `serve()`, call `server.stop()` once the
+server is serving requests, then wait for `serve()` to return and join its
+calling thread before restarting or destroying the server. Serialize lifecycle
+operations from the owning application.
 
 ## LoRA adapter switching
 
@@ -343,13 +353,22 @@ supported for ASR, speculative-decoding packages, or permanently merged
 
 ## Errors
 
-- HTTP 400 for invalid input, such as a missing `model` or audio `file`.
+- HTTP 400 before streaming for invalid input, such as malformed JSON, an
+  invalid `messages` or `prompt`, or a missing `model` or audio `file`.
   In generation requests, `cache_id` accepts a nonempty string or `null`.
 - HTTP 404 for an unknown served model.
 - HTTP 409 when cache management is requested while the model is busy.
 - HTTP 429 with error type `cache_capacity_error` for a new cache ID in a
   non-streaming request when every slot is assigned.
-- HTTP 500 for other parsing or execution errors before streaming begins.
+- HTTP 500 for other server or execution errors before streaming begins.
+
+Token limits must be integers from 0 to 65535 inclusive. The server checks
+every supplied limit, even when another field takes precedence. In order of
+precedence, it uses `max_tokens`, then `max_completion_tokens`, then
+`options.num_predict` on Ollama-compatible routes. Omit a limit or set it to
+`null` to skip that field. A selected value of 0 leaves the model default
+unchanged. Negative values, including `-1` and `-2`, are not supported.
+The model context still limits generation.
 
 Before streaming starts, failures use a JSON envelope, for example
 `{"error":{"message":"...","type":"invalid_request_error"}}`. After a

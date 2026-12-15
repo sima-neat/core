@@ -2,6 +2,7 @@
 
 #include "genai/GenAIInternal.h"
 #include "genai/internal/Base64Media.h"
+#include "genai/internal/GenAIServerStreaming.h"
 #include "genai/GenAIModel.h"
 
 extern "C" {
@@ -34,7 +35,6 @@ extern "C" {
 #include <set>
 #include <sstream>
 #include <stdexcept>
-#include <stop_token>
 #include <string>
 #include <thread>
 #include <utility>
@@ -42,6 +42,9 @@ extern "C" {
 
 namespace simaai::neat::genai {
 namespace {
+
+using internal::finish_sink;
+using internal::write_sink;
 
 std::uint64_t unix_time_s() {
   return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::seconds>(
@@ -66,8 +69,35 @@ std::string make_completion_id(const char* prefix) {
 nlohmann::json parse_json_body(const httplib::Request& req) {
   try {
     return nlohmann::json::parse(req.body);
-  } catch (const nlohmann::json::exception& e) {
-    throw std::runtime_error(std::string("Malformed JSON request body: ") + e.what());
+  } catch (const Json::parse_error& e) {
+    throw std::invalid_argument("Malformed JSON request body at byte " + std::to_string(e.byte) +
+                                "; send valid JSON");
+  } catch (const Json::out_of_range&) {
+    throw std::invalid_argument("Malformed JSON request body: number is out of range; "
+                                "send valid JSON with representable numbers");
+  }
+}
+
+std::string request_model_name(const Json& body, const char* where) {
+  if (!body.is_object()) {
+    throw std::invalid_argument(std::string(where) +
+                                ": request body must be a JSON object; send an object");
+  }
+  const auto model = body.find("model");
+  if (model == body.end())
+    return {};
+  if (!model->is_string()) {
+    throw std::invalid_argument(std::string(where) +
+                                ": model must be a string; send a served model name");
+  }
+  return model->get<std::string>();
+}
+
+void validate_http_text_request(const GenerationRequest& request) {
+  try {
+    internal::validate_text_generation_request(request);
+  } catch (const std::runtime_error& e) {
+    throw std::invalid_argument(e.what());
   }
 }
 
@@ -82,6 +112,10 @@ void set_error(httplib::Response& res, const std::string& message, int status) {
 
 nlohmann::json cancellation_error() {
   return {{"error", {{"message", "Request was interrupted"}, {"type", "request_cancelled"}}}};
+}
+
+bool finish_cancelled_sse(httplib::DataSink& sink) {
+  return finish_sink(sink, "data: " + cancellation_error().dump() + "\n\ndata: [DONE]\n\n");
 }
 
 nlohmann::json generation_error(const std::exception& error) {
@@ -149,10 +183,6 @@ std::optional<std::string> apply_tool_options(const nlohmann::json& body,
     request.tool_choice = choice;
   }
   return std::nullopt;
-}
-
-void write_sink(httplib::DataSink& sink, const std::string& text) {
-  sink.write(text.data(), text.size());
 }
 
 bool parse_bool_string(const std::string& value) {
@@ -235,20 +265,44 @@ std::string default_served_name(const std::filesystem::path& model_root) {
   return name;
 }
 
-std::optional<std::uint32_t> json_u32(const nlohmann::json& body,
-                                      std::initializer_list<const char*> keys) {
-  for (const char* key : keys) {
-    if (body.contains(key) && body.at(key).is_number_unsigned()) {
-      return body.at(key).get<std::uint32_t>();
-    }
-    if (body.contains(key) && body.at(key).is_number_integer()) {
-      const auto value = body.at(key).get<std::int64_t>();
-      if (value >= 0 && value <= std::numeric_limits<std::uint32_t>::max()) {
-        return static_cast<std::uint32_t>(value);
-      }
-    }
+std::optional<std::uint32_t> read_token_limit(const Json& body, const char* key,
+                                              const char* field) {
+  const auto value = body.find(key);
+  if (value == body.end() || value->is_null())
+    return std::nullopt;
+
+  constexpr auto kMaxTokens = std::numeric_limits<std::uint16_t>::max();
+  if (value->is_number_unsigned()) {
+    const auto limit = value->get<std::uint64_t>();
+    if (limit <= kMaxTokens)
+      return static_cast<std::uint32_t>(limit);
+  } else if (value->is_number_integer()) {
+    const auto limit = value->get<std::int64_t>();
+    if (limit >= 0 && limit <= kMaxTokens)
+      return static_cast<std::uint32_t>(limit);
   }
-  return std::nullopt;
+  throw std::invalid_argument(
+      std::string(field) + ": expected an integer from 0 to 65535, got " +
+      (value->is_number() || value->is_boolean() ? value->dump() : value->type_name()) +
+      "; supply a limit in range or omit the field");
+}
+
+std::optional<std::uint32_t> request_token_limit(const Json& body, bool ollama = false) {
+  const auto max_tokens = read_token_limit(body, "max_tokens", "max_tokens");
+  const auto max_completion_tokens =
+      read_token_limit(body, "max_completion_tokens", "max_completion_tokens");
+  std::optional<std::uint32_t> num_predict;
+  if (ollama && body.contains("options")) {
+    const auto& options = body.at("options");
+    if (!options.is_object()) {
+      throw std::invalid_argument(
+          "options: expected a JSON object; send an object or omit options");
+    }
+    num_predict = read_token_limit(options, "num_predict", "options.num_predict");
+  }
+
+  // Every supplied limit must be valid, even when another alias takes precedence.
+  return max_tokens ? max_tokens : (max_completion_tokens ? max_completion_tokens : num_predict);
 }
 
 bool json_bool(const nlohmann::json& body, const char* key, bool default_value = false) {
@@ -578,9 +632,18 @@ Tensor decode_chat_image(const std::vector<std::uint8_t>& bytes) {
 }
 
 void append_openai_content_part(ChatMessage& message, const nlohmann::json& part) {
-  const std::string type = part.value("type", std::string{});
+  if (!part.is_object() || !part.contains("type") || !part.at("type").is_string()) {
+    throw std::invalid_argument(
+        "Chat message content: each part must be an object with a string type");
+  }
+  const auto& type = part.at("type").get_ref<const std::string&>();
   if (type == "text") {
-    message.parts.emplace_back(part.value("text", std::string{}));
+    if (!part.contains("text") || !part.at("text").is_string()) {
+      throw std::invalid_argument("Chat message content: a text part requires string text");
+    }
+    const auto& text = part.at("text").get_ref<const std::string&>();
+    if (!text.empty())
+      message.parts.emplace_back(text);
   } else if (type == "input_audio") {
     const auto audio = part.find("input_audio");
     if (audio == part.end() || !audio->is_object() || !audio->contains("data") ||
@@ -591,9 +654,15 @@ void append_openai_content_part(ChatMessage& message, const nlohmann::json& part
     message.parts.emplace_back(
         EncodedAudio{std::move(encoded), audio->at("format").get<std::string>()});
   } else if (type == "image_url" || type == "image") {
-    const auto& image = part.at(type);
-    const auto url =
-        image.is_string() ? image.get<std::string>() : image.value("url", std::string{});
+    const auto image = part.find(type);
+    if (image == part.end() ||
+        (!image->is_string() &&
+         (!image->is_object() || !image->contains("url") || !image->at("url").is_string()))) {
+      throw std::invalid_argument("Chat message content: " + type +
+                                  " requires a string or an object with a string url");
+    }
+    const auto& url =
+        (image->is_string() ? *image : image->at("url")).get_ref<const std::string&>();
     const auto comma = url.find(',');
     if (comma == url.npos || !url.starts_with("data:image/") ||
         !std::string_view(url).substr(0, comma).ends_with(";base64"))
@@ -671,11 +740,17 @@ GenerationRequest make_warmup_request(const GenAIModel& model) {
 
 std::vector<ChatMessage> parse_chat_messages(const nlohmann::json& body) {
   if (!body.contains("messages") || !body.at("messages").is_array()) {
-    throw std::runtime_error("Chat request requires messages array");
+    throw std::invalid_argument("Chat request requires messages array");
   }
 
   std::vector<ChatMessage> messages;
   for (const auto& item : body.at("messages")) {
+    if (!item.is_object()) {
+      throw std::invalid_argument("Chat request: each messages entry must be an object");
+    }
+    if (item.contains("role") && !item.at("role").is_string()) {
+      throw std::invalid_argument("Chat request: message role must be a string");
+    }
     ChatMessage message;
     message.role = item.value("role", "user");
 
@@ -688,7 +763,7 @@ std::vector<ChatMessage> parse_chat_messages(const nlohmann::json& body) {
           append_openai_content_part(message, part);
         }
       } else if (!content.is_null()) {
-        throw std::runtime_error("OpenAI chat message content must be string or array");
+        throw std::invalid_argument("Chat message content must be a string or an array");
       }
     }
 
@@ -717,35 +792,12 @@ std::vector<ChatMessage> parse_chat_messages(const nlohmann::json& body) {
     }
     messages.push_back(std::move(message));
   }
+  if (messages.empty()) {
+    throw std::invalid_argument("Chat request has no usable messages; send text, media or a "
+                                "tool turn in messages");
+  }
   return messages;
 }
-
-std::filesystem::path write_uploaded_file(const httplib::MultipartFormData& file) {
-  const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
-  std::filesystem::path extension = std::filesystem::path(file.filename).extension();
-  if (extension.empty()) {
-    extension = ".wav";
-  }
-  const auto path = std::filesystem::temp_directory_path() /
-                    ("sima-neat-openai-audio-" + std::to_string(now) + extension.string());
-  std::ofstream out(path, std::ios::binary);
-  if (!out) {
-    throw std::runtime_error("Unable to create temporary audio upload: " + path.string());
-  }
-  out.write(file.content.data(), static_cast<std::streamsize>(file.content.size()));
-  if (!out) {
-    throw std::runtime_error("Failed to write temporary audio upload: " + path.string());
-  }
-  return path;
-}
-
-struct TempFileGuard {
-  std::filesystem::path path;
-  ~TempFileGuard() {
-    std::error_code ec;
-    std::filesystem::remove(path, ec);
-  }
-};
 
 } // namespace
 
@@ -763,53 +815,6 @@ struct GenAIServer::Impl {
 
   struct Entry {
     std::shared_ptr<GenAIModel> model;
-  };
-
-  struct ActiveStreamHandle {
-    void attach(std::stop_source source) {
-      std::lock_guard<std::mutex> lock(mutex);
-      stop = std::move(source);
-      if (cancelled) {
-        stop.request_stop();
-      }
-    }
-
-    void cancel() {
-      std::lock_guard<std::mutex> lock(mutex);
-      cancelled = true;
-      stop.request_stop();
-    }
-
-    std::mutex mutex;
-    std::stop_source stop{std::nostopstate};
-    bool cancelled = false;
-  };
-
-  class ActiveStreamRegistration {
-  public:
-    ActiveStreamRegistration(Impl& owner_in, std::string model_name_in)
-        : owner(&owner_in), model_name(std::move(model_name_in)),
-          handle(std::make_shared<ActiveStreamHandle>()) {
-      owner->register_active_stream(model_name, handle);
-    }
-
-    ActiveStreamRegistration(const ActiveStreamRegistration&) = delete;
-    ActiveStreamRegistration& operator=(const ActiveStreamRegistration&) = delete;
-
-    ~ActiveStreamRegistration() {
-      if (owner) {
-        owner->unregister_active_stream(model_name, handle);
-      }
-    }
-
-    void attach(std::stop_source stop) {
-      handle->attach(std::move(stop));
-    }
-
-  private:
-    Impl* owner;
-    std::string model_name;
-    std::shared_ptr<ActiveStreamHandle> handle;
   };
 
   void configure_routes() {
@@ -970,61 +975,6 @@ struct GenAIServer::Impl {
     return it == registry.end() ? nullptr : it->second.model;
   }
 
-  void register_active_stream(const std::string& model_name,
-                              const std::shared_ptr<ActiveStreamHandle>& handle) {
-    std::lock_guard<std::mutex> lock(active_streams_mutex);
-    active_streams[model_name].push_back(handle);
-  }
-
-  void unregister_active_stream(const std::string& model_name,
-                                const std::shared_ptr<ActiveStreamHandle>& handle) {
-    std::lock_guard<std::mutex> lock(active_streams_mutex);
-    auto it = active_streams.find(model_name);
-    if (it == active_streams.end()) {
-      return;
-    }
-    auto& handles = it->second;
-    handles.erase(std::remove_if(handles.begin(), handles.end(),
-                                 [&handle](const std::weak_ptr<ActiveStreamHandle>& stored) {
-                                   const auto locked = stored.lock();
-                                   return !locked || locked == handle;
-                                 }),
-                  handles.end());
-    if (handles.empty()) {
-      active_streams.erase(it);
-    }
-  }
-
-  std::size_t cancel_active_streams(const std::optional<std::string>& model_name) {
-    std::vector<std::shared_ptr<ActiveStreamHandle>> handles;
-    {
-      std::lock_guard<std::mutex> lock(active_streams_mutex);
-      if (model_name.has_value()) {
-        const auto it = active_streams.find(*model_name);
-        if (it != active_streams.end()) {
-          for (const auto& weak_handle : it->second) {
-            if (auto handle = weak_handle.lock()) {
-              handles.push_back(std::move(handle));
-            }
-          }
-        }
-      } else {
-        for (const auto& [_, weak_handles] : active_streams) {
-          for (const auto& weak_handle : weak_handles) {
-            if (auto handle = weak_handle.lock()) {
-              handles.push_back(std::move(handle));
-            }
-          }
-        }
-      }
-    }
-
-    for (const auto& handle : handles) {
-      handle->cancel();
-    }
-    return handles.size();
-  }
-
   void handle_models(httplib::Response& res) const {
     set_cors(res);
     nlohmann::json data = nlohmann::json::array();
@@ -1045,13 +995,13 @@ struct GenAIServer::Impl {
       return std::nullopt;
     }
     const auto body = parse_json_body(req);
-    const std::string model = body.value("model", std::string{});
+    const auto model = request_model_name(body, "POST /stop");
     return model.empty() ? std::nullopt : std::optional<std::string>{model};
   }
 
   static std::string completion_prompt(const nlohmann::json& body) {
     if (!body.contains("prompt")) {
-      throw std::runtime_error("OpenAI completion request requires prompt");
+      throw std::invalid_argument("OpenAI completion request requires prompt");
     }
     const auto& prompt = body.at("prompt");
     if (prompt.is_string()) {
@@ -1061,7 +1011,7 @@ struct GenAIServer::Impl {
       std::string out;
       for (const auto& item : prompt) {
         if (!item.is_string()) {
-          throw std::runtime_error("OpenAI completion prompt array must contain strings");
+          throw std::invalid_argument("OpenAI completion prompt array must contain strings");
         }
         if (!out.empty()) {
           out.push_back('\n');
@@ -1070,17 +1020,7 @@ struct GenAIServer::Impl {
       }
       return out;
     }
-    throw std::runtime_error("OpenAI completion prompt must be string or string array");
-  }
-
-  static std::optional<std::uint32_t> ollama_max_tokens(const nlohmann::json& body) {
-    if (const auto max_tokens = json_u32(body, {"max_tokens", "max_completion_tokens"})) {
-      return max_tokens;
-    }
-    if (body.contains("options") && body.at("options").is_object()) {
-      return json_u32(body.at("options"), {"num_predict"});
-    }
-    return std::nullopt;
+    throw std::invalid_argument("OpenAI completion prompt must be string or string array");
   }
 
   std::shared_ptr<GenAIModel> require_model(const std::string& model_name, httplib::Response& res,
@@ -1134,7 +1074,7 @@ struct GenAIServer::Impl {
         set_error(res, "Unknown model: " + *model_name, 404);
         return;
       }
-      const auto cancelled = cancel_active_streams(model_name);
+      const auto cancelled = active_streams.cancel(model_name);
       set_json(res, {{"status", "stopping"},
                      {"model", model_name.value_or(std::string{"*"})},
                      {"cancelled_streams", cancelled}});
@@ -1275,7 +1215,7 @@ struct GenAIServer::Impl {
     set_cors(res);
     try {
       const auto body = parse_json_body(req);
-      const std::string model_name = body.value("model", std::string{});
+      const std::string model_name = request_model_name(body, "POST /v1/chat/completions");
       auto model = require_model(model_name, res, "OpenAI chat");
       if (!model) {
         return;
@@ -1302,9 +1242,10 @@ struct GenAIServer::Impl {
         return;
       }
       internal::validate_chat_media(request, model->accepts_image(), model->accepts_audio());
-      if (const auto max_tokens = json_u32(body, {"max_tokens", "max_completion_tokens"})) {
+      if (const auto max_tokens = request_token_limit(body)) {
         request.max_new_tokens = *max_tokens;
       }
+      validate_http_text_request(request);
       const bool stream = json_bool(body, "stream");
       if (stream) {
         handle_chat_stream(res, model_name, std::move(model), std::move(request));
@@ -1338,7 +1279,7 @@ struct GenAIServer::Impl {
     set_cors(res);
     try {
       const auto body = parse_json_body(req);
-      const std::string model_name = body.value("model", std::string{});
+      const std::string model_name = request_model_name(body, "POST /v1/completions");
       auto model = require_model(model_name, res, "OpenAI completion");
       if (!model) {
         return;
@@ -1360,9 +1301,10 @@ struct GenAIServer::Impl {
         return;
       }
       request.prompt = completion_prompt(body);
-      if (const auto max_tokens = json_u32(body, {"max_tokens", "max_completion_tokens"})) {
+      if (const auto max_tokens = request_token_limit(body)) {
         request.max_new_tokens = *max_tokens;
       }
+      validate_http_text_request(request);
       const bool stream = json_bool(body, "stream");
       if (stream) {
         handle_completion_stream(res, model_name, std::move(model), std::move(request));
@@ -1395,7 +1337,7 @@ struct GenAIServer::Impl {
     set_cors(res);
     try {
       const auto body = parse_json_body(req);
-      const std::string model_name = body.value("model", std::string{});
+      const std::string model_name = request_model_name(body, "POST /api/chat");
       auto model = require_model(model_name, res, "Ollama chat");
       if (!model) {
         return;
@@ -1422,9 +1364,10 @@ struct GenAIServer::Impl {
         return;
       }
       internal::validate_chat_media(request, model->accepts_image(), model->accepts_audio());
-      if (const auto max_tokens = ollama_max_tokens(body)) {
+      if (const auto max_tokens = request_token_limit(body, true)) {
         request.max_new_tokens = *max_tokens;
       }
+      validate_http_text_request(request);
       const bool stream = json_bool(body, "stream", true);
       if (stream) {
         handle_ollama_chat_stream(res, model_name, std::move(model), std::move(request));
@@ -1447,7 +1390,7 @@ struct GenAIServer::Impl {
     set_cors(res);
     try {
       const auto body = parse_json_body(req);
-      const std::string model_name = body.value("model", std::string{});
+      const std::string model_name = request_model_name(body, "POST /api/generate");
       auto model = require_model(model_name, res, "Ollama generate");
       if (!model) {
         return;
@@ -1481,9 +1424,10 @@ struct GenAIServer::Impl {
       }
       request.messages.push_back(std::move(message));
       internal::validate_chat_media(request, model->accepts_image(), model->accepts_audio());
-      if (const auto max_tokens = ollama_max_tokens(body)) {
+      if (const auto max_tokens = request_token_limit(body, true)) {
         request.max_new_tokens = *max_tokens;
       }
+      validate_http_text_request(request);
       const bool stream = json_bool(body, "stream", true);
       if (stream) {
         handle_ollama_generate_stream(res, model_name, std::move(model), std::move(request));
@@ -1518,7 +1462,10 @@ struct GenAIServer::Impl {
           try {
             const auto created = unix_time_s();
             const auto completion_id = make_completion_id("chatcmpl-");
-            ActiveStreamRegistration active_stream{*this, model_name};
+            internal::ActiveStreams::Registration active_stream{active_streams, model_name};
+            if (!active_stream)
+              return finish_cancelled_sse(sink);
+            // Stream destruction requests stop and joins before deregistration.
             auto stream = model->stream(request);
             active_stream.attach(stream.get_stop_source());
             bool ttft_sent = false;
@@ -1526,39 +1473,35 @@ struct GenAIServer::Impl {
               const auto metrics = metrics_with_ttft_once(sample->metrics, ttft_sent);
               if (sample->is_final) {
                 if (sample->finish_reason == "interrupted") {
-                  write_sink(sink, "data: " + cancellation_error().dump() + "\n\ndata: [DONE]\n\n");
-                  sink.done();
-                  return true;
+                  return finish_cancelled_sse(sink);
                 }
                 const auto final_chunk =
                     chat_chunk(model_name, completion_id, created, "",
                                choice_finish_reason(sample->finish_reason), metrics) +
                     "data: [DONE]\n\n";
-                write_sink(sink, final_chunk);
-                sink.done();
-                return true;
+                return finish_sink(sink, final_chunk);
               }
               if (!sample->tool_calls.empty()) {
-                write_sink(sink, chat_tool_call_chunk(model_name, completion_id, created,
-                                                      sample->tool_calls, metrics));
+                if (!write_sink(sink, chat_tool_call_chunk(model_name, completion_id, created,
+                                                           sample->tool_calls, metrics)))
+                  return false;
                 continue;
               }
               const bool reasoning = !sample->reasoning.empty();
               const auto chunk = chat_chunk(model_name, completion_id, created,
                                             reasoning ? sample->reasoning : sample->text,
                                             std::nullopt, metrics, reasoning);
-              write_sink(sink, chunk);
+              if (!write_sink(sink, chunk))
+                return false;
             }
             const auto done =
                 chat_chunk(model_name, completion_id, created, "", "stop") + "data: [DONE]\n\n";
-            write_sink(sink, done);
+            return finish_sink(sink, done);
           } catch (const std::exception& e) {
             const auto error = generation_error(e);
             const std::string chunk = "data: " + error.dump() + "\n\ndata: [DONE]\n\n";
-            write_sink(sink, chunk);
+            return finish_sink(sink, chunk);
           }
-          sink.done();
-          return true;
         });
   }
 
@@ -1574,35 +1517,33 @@ struct GenAIServer::Impl {
           try {
             const auto created = unix_time_s();
             const auto completion_id = make_completion_id("cmpl-");
-            ActiveStreamRegistration active_stream{*this, model_name};
+            internal::ActiveStreams::Registration active_stream{active_streams, model_name};
+            if (!active_stream)
+              return finish_cancelled_sse(sink);
             auto stream = model->stream(request);
             active_stream.attach(stream.get_stop_source());
             for (auto sample = stream.next(); sample.has_value(); sample = stream.next()) {
               if (sample->is_final) {
                 if (sample->finish_reason == "interrupted") {
-                  write_sink(sink, "data: " + cancellation_error().dump() + "\n\ndata: [DONE]\n\n");
-                  sink.done();
-                  return true;
+                  return finish_cancelled_sse(sink);
                 }
                 const auto final_chunk =
                     completion_chunk(model_name, completion_id, created, "",
                                      choice_finish_reason(sample->finish_reason), sample->metrics) +
                     "data: [DONE]\n\n";
-                write_sink(sink, final_chunk);
-                sink.done();
-                return true;
+                return finish_sink(sink, final_chunk);
               }
-              write_sink(sink, completion_chunk(model_name, completion_id, created, sample->text,
-                                                std::nullopt, sample->metrics));
+              if (!write_sink(sink, completion_chunk(model_name, completion_id, created,
+                                                     sample->text, std::nullopt, sample->metrics)))
+                return false;
             }
-            write_sink(sink, completion_chunk(model_name, completion_id, created, "", "stop") +
-                                 "data: [DONE]\n\n");
+            return finish_sink(sink,
+                               completion_chunk(model_name, completion_id, created, "", "stop") +
+                                   "data: [DONE]\n\n");
           } catch (const std::exception& e) {
             const auto error = generation_error(e);
-            write_sink(sink, "data: " + error.dump() + "\n\ndata: [DONE]\n\n");
+            return finish_sink(sink, "data: " + error.dump() + "\n\ndata: [DONE]\n\n");
           }
-          sink.done();
-          return true;
         });
   }
 
@@ -1610,62 +1551,60 @@ struct GenAIServer::Impl {
                                  std::shared_ptr<GenAIModel> model, GenerationRequest request) {
     res.set_header("Content-Type", "application/x-ndjson");
     res.set_header("Cache-Control", "no-cache");
-    res.set_chunked_content_provider(
-        "application/x-ndjson",
-        [this, model_name = std::move(model_name), model = std::move(model),
-         request = std::move(request)](std::size_t, httplib::DataSink& sink) mutable {
-          try {
-            ActiveStreamRegistration active_stream{*this, model_name};
-            auto stream = model->stream(request);
-            active_stream.attach(stream.get_stop_source());
-            Json pending_tool_calls = nullptr;
-            for (auto sample = stream.next(); sample.has_value(); sample = stream.next()) {
-              if (sample->is_final) {
-                if (!pending_tool_calls.is_null()) {
-                  nlohmann::json body;
-                  body["model"] = model_name;
-                  body["message"] = {
-                      {"role", "assistant"},
-                      {"content", ""},
-                      {"tool_calls", openai_tool_calls_to_ollama(pending_tool_calls)}};
-                  body["done"] = true;
-                  body["done_reason"] = choice_finish_reason(sample->finish_reason);
-                  add_cache_metrics(body, sample->metrics);
-                  if (sample->metrics.time_to_first_token_s > 0.0) {
-                    body["ttft"] = sample->metrics.time_to_first_token_s;
-                  }
-                  if (sample->metrics.tokens_per_second > 0.0) {
-                    body["tps"] = sample->metrics.tokens_per_second;
-                  }
-                  if (sample->metrics.generated_tokens > 0U) {
-                    body["eval_count"] = sample->metrics.generated_tokens;
-                  }
-                  write_sink(sink, body.dump() + "\n");
-                  sink.done();
-                  return true;
-                }
-                write_sink(sink, ollama_chat_line(model_name, "", true,
-                                                  choice_finish_reason(sample->finish_reason),
-                                                  sample->metrics));
-                sink.done();
-                return true;
+    res.set_chunked_content_provider("application/x-ndjson", [this,
+                                                              model_name = std::move(model_name),
+                                                              model = std::move(model),
+                                                              request = std::move(request)](
+                                                                 std::size_t,
+                                                                 httplib::DataSink& sink) mutable {
+      try {
+        internal::ActiveStreams::Registration active_stream{active_streams, model_name};
+        if (!active_stream)
+          return finish_sink(sink, ollama_chat_line(model_name, "", true, "interrupted"));
+        auto stream = model->stream(request);
+        active_stream.attach(stream.get_stop_source());
+        Json pending_tool_calls = nullptr;
+        for (auto sample = stream.next(); sample.has_value(); sample = stream.next()) {
+          if (sample->is_final) {
+            if (!pending_tool_calls.is_null()) {
+              nlohmann::json body;
+              body["model"] = model_name;
+              body["message"] = {{"role", "assistant"},
+                                 {"content", ""},
+                                 {"tool_calls", openai_tool_calls_to_ollama(pending_tool_calls)}};
+              body["done"] = true;
+              body["done_reason"] = choice_finish_reason(sample->finish_reason);
+              add_cache_metrics(body, sample->metrics);
+              if (sample->metrics.time_to_first_token_s > 0.0) {
+                body["ttft"] = sample->metrics.time_to_first_token_s;
               }
-              if (!sample->tool_calls.empty()) {
-                pending_tool_calls = sample->tool_calls;
-                continue;
+              if (sample->metrics.tokens_per_second > 0.0) {
+                body["tps"] = sample->metrics.tokens_per_second;
               }
-              const bool reasoning = !sample->reasoning.empty();
-              write_sink(sink,
-                         ollama_chat_line(model_name, reasoning ? sample->reasoning : sample->text,
-                                          false, std::nullopt, sample->metrics, reasoning));
+              if (sample->metrics.generated_tokens > 0U) {
+                body["eval_count"] = sample->metrics.generated_tokens;
+              }
+              return finish_sink(sink, body.dump() + "\n");
             }
-            write_sink(sink, ollama_chat_line(model_name, "", true, "stop"));
-          } catch (const std::exception& e) {
-            write_sink(sink, ollama_stream_error(e));
+            return finish_sink(sink, ollama_chat_line(model_name, "", true,
+                                                      choice_finish_reason(sample->finish_reason),
+                                                      sample->metrics));
           }
-          sink.done();
-          return true;
-        });
+          if (!sample->tool_calls.empty()) {
+            pending_tool_calls = sample->tool_calls;
+            continue;
+          }
+          const bool reasoning = !sample->reasoning.empty();
+          if (!write_sink(sink,
+                          ollama_chat_line(model_name, reasoning ? sample->reasoning : sample->text,
+                                           false, std::nullopt, sample->metrics, reasoning)))
+            return false;
+        }
+        return finish_sink(sink, ollama_chat_line(model_name, "", true, "stop"));
+      } catch (const std::exception& e) {
+        return finish_sink(sink, ollama_stream_error(e));
+      }
+    });
   }
 
   void handle_ollama_generate_stream(httplib::Response& res, std::string model_name,
@@ -1677,28 +1616,28 @@ struct GenAIServer::Impl {
         [this, model_name = std::move(model_name), model = std::move(model),
          request = std::move(request)](std::size_t, httplib::DataSink& sink) mutable {
           try {
-            ActiveStreamRegistration active_stream{*this, model_name};
+            internal::ActiveStreams::Registration active_stream{active_streams, model_name};
+            if (!active_stream)
+              return finish_sink(sink, ollama_generate_line(model_name, "", true, "interrupted"));
             auto stream = model->stream(request);
             active_stream.attach(stream.get_stop_source());
             for (auto sample = stream.next(); sample.has_value(); sample = stream.next()) {
               if (sample->is_final) {
-                write_sink(sink, ollama_generate_line(model_name, "", true,
-                                                      choice_finish_reason(sample->finish_reason),
-                                                      sample->metrics));
-                sink.done();
-                return true;
+                return finish_sink(sink,
+                                   ollama_generate_line(model_name, "", true,
+                                                        choice_finish_reason(sample->finish_reason),
+                                                        sample->metrics));
               }
               const bool reasoning = !sample->reasoning.empty();
-              write_sink(sink, ollama_generate_line(
-                                   model_name, reasoning ? sample->reasoning : sample->text, false,
-                                   std::nullopt, sample->metrics, reasoning));
+              if (!write_sink(sink, ollama_generate_line(
+                                        model_name, reasoning ? sample->reasoning : sample->text,
+                                        false, std::nullopt, sample->metrics, reasoning)))
+                return false;
             }
-            write_sink(sink, ollama_generate_line(model_name, "", true, "stop"));
+            return finish_sink(sink, ollama_generate_line(model_name, "", true, "stop"));
           } catch (const std::exception& e) {
-            write_sink(sink, ollama_stream_error(e));
+            return finish_sink(sink, ollama_stream_error(e));
           }
-          sink.done();
-          return true;
         });
   }
 
@@ -1747,13 +1686,13 @@ struct GenAIServer::Impl {
         stream = parse_bool_string(req.get_file_value("stream").content);
       }
 
-      const auto audio_path = write_uploaded_file(req.get_file_value("file"));
       if (stream) {
-        handle_audio_stream(res, model_name, std::move(model), audio_path, language, task);
+        auto upload = std::make_shared<internal::TempFileGuard>(req.get_file_value("file"));
+        handle_audio_stream(res, model_name, std::move(model), std::move(upload), language, task);
       } else {
-        TempFileGuard guard{audio_path};
+        const internal::TempFileGuard upload{req.get_file_value("file")};
         GenerationRequest request;
-        request.audio_file = audio_path;
+        request.audio_file = upload.path();
         request.language = language;
         request.asr_task = task;
         const auto result = model->run(request);
@@ -1776,22 +1715,27 @@ struct GenAIServer::Impl {
   }
 
   void handle_audio_stream(httplib::Response& res, std::string model_name,
-                           std::shared_ptr<GenAIModel> model, std::filesystem::path audio_path,
-                           std::string language, ASRTask task) {
+                           std::shared_ptr<GenAIModel> model,
+                           std::shared_ptr<internal::TempFileGuard> upload, std::string language,
+                           ASRTask task) {
     res.set_header("Content-Type", "text/event-stream");
     res.set_header("Cache-Control", "no-cache");
     res.set_header("Connection", "keep-alive");
-    res.set_chunked_content_provider(
-        "text/event-stream", [this, model_name = std::move(model_name), model = std::move(model),
-                              audio_path = std::move(audio_path), language = std::move(language),
-                              task](std::size_t, httplib::DataSink& sink) mutable {
-          TempFileGuard guard{audio_path};
+    internal::set_audio_content_provider(
+        res, std::move(upload),
+        [this, model_name = std::move(model_name), model = std::move(model),
+         language = std::move(language),
+         task](const std::string& audio_path, httplib::DataSink& sink) {
           try {
             GenerationRequest request;
             request.audio_file = audio_path;
             request.language = language;
             request.asr_task = task;
-            ActiveStreamRegistration active_stream{*this, model_name};
+            internal::ActiveStreams::Registration active_stream{active_streams, model_name};
+            if (!active_stream) {
+              return finish_sink(sink,
+                                 audio_chunk(task, "", true, "interrupted") + "data: [DONE]\n\n");
+            }
             auto stream = model->stream(request);
             active_stream.attach(stream.get_stop_source());
             bool ttft_sent = false;
@@ -1803,25 +1747,22 @@ struct GenAIServer::Impl {
                                 metrics, sample->language, sample->no_speech_prob,
                                 sample->avg_logprob) +
                     "data: [DONE]\n\n";
-                write_sink(sink, final_chunk);
-                sink.done();
-                return true;
+                return finish_sink(sink, final_chunk);
               }
               const auto chunk = audio_chunk(task, sample->text, false, std::nullopt, metrics);
-              write_sink(sink, chunk);
+              if (!write_sink(sink, chunk))
+                return false;
             }
             const auto done = audio_chunk(task, "", true, "stop") + "data: [DONE]\n\n";
-            write_sink(sink, done);
+            return finish_sink(sink, done);
           } catch (const std::exception& e) {
             const nlohmann::json error = {
                 {"object", std::string{"audio."} + asr_result_name(task) + ".error"},
                 {"task", asr_task_name(task)},
                 {"error", e.what()}};
             const std::string chunk = "data: " + error.dump() + "\n\ndata: [DONE]\n\n";
-            write_sink(sink, chunk);
+            return finish_sink(sink, chunk);
           }
-          sink.done();
-          return true;
         });
   }
 
@@ -1853,22 +1794,35 @@ struct GenAIServer::Impl {
     warmup_complete = true;
   }
 
-  void serve() {
-    if (running.exchange(true)) {
+  void begin_serving() {
+    std::lock_guard lock(lifecycle_mutex);
+    if (running)
       throw std::runtime_error("GenAIServer is already running");
+    active_streams.open();
+    running = true;
+  }
+
+  void finish_serving() {
+    std::unique_lock lock(lifecycle_mutex);
+    if (active_streams.closed()) {
+      lock.unlock();
+      release_models();
+      lock.lock();
     }
+    running = false;
+  }
+
+  void serve() {
+    begin_serving();
     try {
       warmup_models_once();
-      const bool ok = http.listen(options.host, options.port);
-      running.store(false);
-      if (!ok && !stopping.load()) {
-        throw std::runtime_error("GenAIServer failed to listen on " + options.host + ":" +
-                                 std::to_string(options.port));
-      }
+      if (!http.listen(options.host, options.port) && !active_streams.closed())
+        throw_listen_failure();
     } catch (...) {
-      running.store(false);
+      finish_serving();
       throw;
     }
+    finish_serving();
   }
 
   [[noreturn]] void throw_listen_failure() {
@@ -1882,10 +1836,7 @@ struct GenAIServer::Impl {
     if (worker.joinable()) {
       throw std::runtime_error("GenAIServer is already started");
     }
-    if (running.exchange(true)) {
-      throw std::runtime_error("GenAIServer is already running");
-    }
-    stopping.store(false);
+    begin_serving();
     try {
       warmup_models_once();
       // The worker binds and serves, so a failed thread launch never leaves the port bound. A
@@ -1905,18 +1856,31 @@ struct GenAIServer::Impl {
         throw_listen_failure();
       }
     } catch (...) {
-      running.store(false);
+      finish_serving();
       throw;
     }
   }
 
   void stop() {
-    stopping.store(true);
+    bool serving;
+    {
+      std::lock_guard lock(lifecycle_mutex);
+      active_streams.close();
+      serving = running;
+    }
+    // Streams that registered before close() can still attach their stop source after this.
+    active_streams.cancel(std::nullopt);
     http.stop();
     if (worker.joinable()) {
       worker.join();
+      finish_serving();
+    } else if (!serving) {
+      release_models();
     }
+    // For direct serve(), its caller must join after the accept loop drains.
+  }
 
+  void release_models() {
     std::map<std::string, Entry> models_to_release;
     {
       std::lock_guard<std::mutex> lock(registry_mutex);
@@ -1928,21 +1892,18 @@ struct GenAIServer::Impl {
       std::lock_guard<std::mutex> lock(warmup_mutex);
       warmup_complete = false;
     }
-
-    running.store(false);
   }
 
   GenAIServerOptions options;
   httplib::Server http;
   mutable std::mutex registry_mutex;
   std::map<std::string, Entry> registry;
-  mutable std::mutex active_streams_mutex;
-  std::map<std::string, std::vector<std::weak_ptr<ActiveStreamHandle>>> active_streams;
+  internal::ActiveStreams active_streams;
   std::mutex warmup_mutex;
   bool warmup_complete = false;
   std::thread worker;
-  std::atomic<bool> running = false;
-  std::atomic<bool> stopping = false;
+  std::mutex lifecycle_mutex;
+  bool running = false;
 };
 
 GenAIServer::GenAIServer(GenAIServerOptions options)

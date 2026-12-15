@@ -1,5 +1,6 @@
 #include "genai/GenAIModel.h"
 #include "genai/GenAIServer.h"
+#include "genai_http_stream_test_utils.h"
 #include "genai_test_utils.h"
 #include "test_utils.h"
 
@@ -8,6 +9,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #include <chrono>
+#include <future>
 #include <iostream>
 #include <memory>
 #include <thread>
@@ -39,7 +41,9 @@ void check_http(const std::shared_ptr<GenAIModel>& model) {
   server.add_model("alias", model);
   server.start();
   httplib::Client client("127.0.0.1", port);
+  client.set_connection_timeout(5, 0);
   client.set_read_timeout(120, 0);
+  client.set_write_timeout(10, 0);
   for (int i = 0; i < 100; ++i) {
     if (const auto ready = client.Get("/v1/models"); ready && ready->status == 200)
       break;
@@ -121,6 +125,88 @@ void check_http(const std::shared_ptr<GenAIModel>& model) {
               after_stop->body.find("data: [DONE]") != std::string::npos,
           "The next stream did not complete and retain its cache after cancellation");
 
+  // Qualify the save point using a connected cancellation, not elapsed time.
+  server.clear_caches("llm");
+  using namespace simaai::neat::test;
+  const std::string route = "/v1/chat/completions";
+  const auto fresh = std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+  Json long_request = {
+      {"model", "llm"},
+      {"cache_id", "cancel-control-" + fresh},
+      {"stream", true},
+      {"max_tokens", 1024},
+      {"messages",
+       {{{"role", "user"},
+         {"content",
+          "Write the numbers from 1 to 2000 separated by commas. Do not stop early."}}}}};
+  std::promise<void> first;
+  auto ready = first.get_future();
+  auto control = std::async(std::launch::async, [&] {
+    return read_text_stream(port, route, long_request.dump(), [&] { first.set_value(); });
+  });
+  require(ready.wait_for(kFirstChunkDeadline) == std::future_status::ready,
+          "cache save-point control never received generated text");
+  require(post("/stop", {{"model", "llm"}}, 200).at("cancelled_streams") == 1,
+          "cache save-point control was not active at the first chunk");
+  require_cancelled_openai_stream(control.get());
+  const bool releases_before_save = server.cache_count("llm") == 0;
+  server.clear_caches("llm");
+
+  long_request["cache_id"] = "abandoned-" + fresh;
+  request["cache_id"] = "completed-" + fresh;
+  request["stream"] = false;
+  auto peer_request = request;
+  peer_request["model"] = "alias";
+  peer_request["stream"] = true;
+  std::promise<void> peer_headers;
+  auto peer_ready = peer_headers.get_future();
+  std::future<httplib::Result> peer;
+  const auto abandoned = read_text_stream(
+      port, route, long_request.dump(),
+      [&] {
+        // Queue a peer on the same model before resetting the original connection.
+        peer = std::async(std::launch::async, [&] {
+          httplib::Client peer_client("127.0.0.1", port);
+          peer_client.set_connection_timeout(5, 0);
+          peer_client.set_read_timeout(90, 0);
+          peer_client.set_write_timeout(10, 0);
+          httplib::Request req;
+          req.method = "POST";
+          req.path = "/v1/completions";
+          req.headers.emplace("Content-Type", "application/json");
+          req.body = peer_request.dump();
+          req.response_handler = [&](const httplib::Response&) {
+            peer_headers.set_value();
+            return true;
+          };
+          return peer_client.send(req);
+        });
+        require(peer_ready.wait_for(std::chrono::seconds(10)) == std::future_status::ready,
+                "peer did not start before the controlled disconnect");
+      },
+      true);
+  require(abandoned.body.find("data: [DONE]") == std::string::npos,
+          "abandoned cache test did not reset before the terminal event");
+
+  const auto completed = peer.get();
+  require(completed && completed->status == 200 &&
+              completed->body.find("\"cache_created\":true") != std::string::npos &&
+              completed->body.ends_with("data: [DONE]\n\n") &&
+              completed->body.find("request_cancelled") == std::string::npos,
+          "peer stream did not complete naturally and create a separate fresh cache");
+  const auto terminal = post("/stop", {{"model", "llm"}}, 200);
+  require(terminal.at("cancelled_streams") == 0, "disconnected stream remained active");
+  require(post("/v1/completions", request, 200).at("cache_created") == false,
+          "naturally completed cache was not retained");
+  if (releases_before_save) {
+    require(server.cache_count("llm") == 1,
+            "disconnect retained the interrupted cache before its reusable state was saved");
+  } else {
+    std::cout << "GENAI_KV_CACHE first-chunk slot release unqualified: "
+                 "the cancellation control already retained reusable state\n";
+  }
+
+  server.clear_caches("llm");
   server.stop();
   GenerationRequest existing;
   existing.prompt = "Say hello.";

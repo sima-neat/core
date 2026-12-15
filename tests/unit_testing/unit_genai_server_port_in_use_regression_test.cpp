@@ -1,5 +1,8 @@
 #include "genai/GenAIServer.h"
+#include "genai/internal/GenAIServerStreaming.h"
 #include "test_main.h"
+
+#include <nlohmann/json.hpp>
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -8,6 +11,10 @@
 
 #include <chrono>
 #include <cstdint>
+#include <exception>
+#include <filesystem>
+#include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -28,6 +35,20 @@ bool can_connect(uint16_t port) {
   const bool ok = ::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0;
   ::close(fd);
   return ok;
+}
+
+bool wait_for_direct_listener(uint16_t port) {
+  httplib::Client client("127.0.0.1", port);
+  client.set_connection_timeout(1, 0);
+  client.set_read_timeout(1, 0);
+  client.set_write_timeout(1, 0);
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  do {
+    if (const auto ready = client.Get("/v1/models"); ready && ready->status == 200)
+      return true;
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  } while (std::chrono::steady_clock::now() < deadline);
+  return false;
 }
 
 // A free loopback port: bind an ephemeral one and release it again.
@@ -114,11 +135,7 @@ void start_while_serve_is_running_throws() {
   GenAIServer server(options);
 
   std::thread serving([&server] { server.serve(); });
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-  while (!can_connect(options.port) && std::chrono::steady_clock::now() < deadline) {
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
-  }
-  const bool listening = can_connect(options.port);
+  const bool listening = wait_for_direct_listener(options.port);
 
   bool threw = false;
   if (listening) {
@@ -135,6 +152,135 @@ void start_while_serve_is_running_throws() {
   require(threw, "start() while serve() is running must throw std::runtime_error");
 }
 
+void direct_serve_can_restart_after_stop_and_caller_join() {
+  GenAIServerOptions options;
+  options.host = "127.0.0.1";
+  options.port = pick_free_port();
+  GenAIServer server(options);
+
+  server.stop();
+  {
+    GenAIServer blocker(options);
+    blocker.start();
+    bool threw = false;
+    try {
+      server.serve();
+    } catch (const std::runtime_error& e) {
+      require_contains(e.what(), "failed to listen", "unexpected direct serve bind failure");
+      threw = true;
+    }
+    require(threw, "a prior stop hid the bind failure from a later serve");
+  }
+
+  for (int run = 0; run < 2; ++run) {
+    std::exception_ptr listen_failure;
+    std::thread serving([&] {
+      try {
+        server.serve();
+      } catch (...) {
+        listen_failure = std::current_exception();
+      }
+    });
+    const bool listening = wait_for_direct_listener(options.port);
+
+    server.stop();
+    serving.join();
+    if (listen_failure)
+      std::rethrow_exception(listen_failure);
+    require(listening, "direct serve did not accept connections");
+  }
+  // Destruction, not a second caller, owns the join on the background path.
+  server.start();
+}
+
+void queued_provider_admission_and_late_stop_source() {
+  simaai::neat::genai::internal::ActiveStreams streams;
+  streams.open();
+  using Registration = simaai::neat::genai::internal::ActiveStreams::Registration;
+
+  Registration queued(streams, "selected");
+  Registration peer(streams, "peer");
+  require(queued && peer, "running server rejected a stream");
+  std::stop_source peer_stop;
+  peer.attach(peer_stop);
+  require(streams.cancel("selected") == 1 && !peer_stop.stop_requested(),
+          "selective cancellation reached the peer stream");
+
+  std::stop_source selected_stop;
+  queued.attach(selected_stop);
+  require(selected_stop.stop_requested(), "stop was lost before stop-source attachment");
+
+  streams.close();
+  require(streams.cancel(std::nullopt) == 2 && peer_stop.stop_requested(),
+          "shutdown did not see the registrations already admitted");
+  Registration late(streams, "selected");
+  require(!late && streams.cancel(std::nullopt) == 2,
+          "a queued provider was admitted after shutdown closed registration");
+}
+
+void unentered_audio_provider_releases_upload() {
+  using simaai::neat::genai::internal::set_audio_content_provider;
+  using simaai::neat::genai::internal::TempFileGuard;
+  const httplib::MultipartFormData file{"file", "test", "test.wav", "audio/wav"};
+  std::optional<httplib::Response> retained;
+  std::filesystem::path path;
+  bool entered = false;
+  {
+    httplib::Response response;
+    auto upload = std::make_shared<TempFileGuard>(file);
+    path = upload->path();
+    set_audio_content_provider(
+        response, std::move(upload),
+        [&](const std::string&, httplib::DataSink&) { return entered = true; });
+    retained.emplace(response);
+    require(std::filesystem::exists(path), "response did not retain the upload");
+  }
+  require(std::filesystem::exists(path), "the copied provider lost its upload too soon");
+  retained.reset();
+  require(!entered && !std::filesystem::exists(path), "unentered provider leaked its upload");
+}
+
+void empty_registry_rejects_bad_text_body() {
+  const auto port = pick_free_port();
+  GenAIServer server({"127.0.0.1", port});
+  server.start();
+  httplib::Client client("127.0.0.1", port);
+  client.set_connection_timeout(5, 0);
+  client.set_read_timeout(5, 0);
+  client.set_write_timeout(5, 0);
+  for (const char* route :
+       {"/v1/chat/completions", "/v1/completions", "/api/chat", "/api/generate"}) {
+    for (const char* body : {"{bad json", "", "[]", R"({"model":42})"}) {
+      const auto result = client.Post(route, body, "application/json");
+      const auto label = std::string(route) + ": " + body;
+      require(result && result->status == 400 &&
+                  result->get_header_value("Content-Type").starts_with("application/json"),
+              label + " should be rejected as an HTTP 400 JSON response");
+      const auto payload = nlohmann::json::parse(result->body);
+      require(payload.at("error").at("type") == "invalid_request_error", label + " error type");
+    }
+  }
+}
+
+void failed_terminal_write_does_not_finish_the_sink() {
+  httplib::DataSink sink;
+  int writes = 0;
+  int completions = 0;
+  bool writable = false;
+  sink.write = [&](const char*, std::size_t) {
+    ++writes;
+    return writable;
+  };
+  sink.done = [&] { ++completions; };
+  require(!simaai::neat::genai::internal::finish_sink(sink, "terminal"),
+          "terminal provider write did not propagate failure");
+  require(writes == 1 && completions == 0, "a failed write must not write again or call done");
+  writable = true;
+  require(simaai::neat::genai::internal::finish_sink(sink, "terminal") && writes == 2 &&
+              completions == 1,
+          "terminal provider write must call done exactly once on success");
+}
+
 } // namespace
 
 RUN_TEST("unit_genai_server_port_in_use_regression_test", ([] {
@@ -142,4 +288,9 @@ RUN_TEST("unit_genai_server_port_in_use_regression_test", ([] {
            stop_right_after_start_returns();
            started_server_accepts_connections_and_rejects_serve();
            start_while_serve_is_running_throws();
+           direct_serve_can_restart_after_stop_and_caller_join();
+           queued_provider_admission_and_late_stop_source();
+           unentered_audio_provider_releases_upload();
+           failed_terminal_write_does_not_finish_the_sink();
+           empty_registry_rejects_bad_text_body();
          }));
