@@ -710,13 +710,11 @@ auto runner = model.build(route, options);
 options = pyneat.RunOptions()
 options.queue_depth = 2
 options.overflow_policy = pyneat.OverflowPolicy.DropIncoming
-runner = model.build(route_options=route, run_options=options)
+runner = model.build_with_route_options(route, options)
 ```
 
 </CodeTab>
 </CodeTabs>
-
-Python also accepts `model.build_with_route_options(options=route, run_options=options)`. The first keyword is `options` on this alias, but `route_options` on `model.build(...)`.
 
 Seed the build when the actual input should prove shape, format, or payload compatibility before the first production push:
 

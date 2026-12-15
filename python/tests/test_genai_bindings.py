@@ -360,6 +360,13 @@ def test_genai_value_types_and_text_sample_helpers():
   assert req.use_cached_images is False
   assert req.tools[0]["function"]["name"] == "lookup"
   assert req.tool_choice == "auto"
+  for owner, field in ((req, "prompt"), (req, "system_prompt"), (req, "tool_choice"),
+                       (req.messages[0], "tool_call_id"), (req.messages[0], "name")):
+    value = getattr(owner, field)
+    setattr(owner, field, None)
+    assert getattr(owner, field) is None
+    setattr(owner, field, value)
+    assert getattr(owner, field) == value
 
   image_list = pyneat.ImageList(req.images)
   assert not image_list.empty()
@@ -500,6 +507,20 @@ def test_genai_request_list_mutation():
   previous_tools = other.tools
   other.tools = {"a": [1, True, None]}
   assert other.tools == {"a": [1, True, None]} and len(previous_tools) == 1
+  other.tools = None
+  assert other.tools is None
+
+  # A JSON null item is a value, unlike a null collection.
+  null_items = pyneat.ChatMessage()
+  for owner, field in ((pyneat.GenerationRequest(), "tools"), (null_items, "tool_calls")):
+    getattr(owner, field).append(None)
+    assert getattr(owner, field) == [None]
+    setattr(owner, field, [None, {"a": None}])
+    getattr(owner, field).append(None)
+    assert getattr(owner, field) == [None, {"a": None}, None]
+  holder = pyneat.GenerationRequest()
+  holder.messages.append(null_items)
+  assert holder.messages[0].tool_calls == [None, {"a": None}, None]
 
 
 @pytest.mark.parametrize("field", ["tools", "tool_calls", "messages"])
@@ -707,7 +728,8 @@ def test_genai_direct_text_generation_and_streaming():
           invalid = _make_request()
           owner = invalid
           if message_level:
-            invalid.prompt = None
+            # A message request carries neither prompt.
+            invalid.prompt = invalid.system_prompt = None
             owner = pyneat.ChatMessage()
             owner.role, owner.content = "user", _PROMPT
           if append:
@@ -719,7 +741,13 @@ def test_genai_direct_text_generation_and_streaming():
           with pytest.raises(ValueError, match="Model does not accept image input") as refused:
             text_model.run(request=invalid)
           errors.append(str(refused.value))
-        assert errors[0] == errors[1]
+          # stream() checks the text when called and the media when the first token is read.
+          stream = text_model.stream(request=invalid)
+          with pytest.raises(ValueError, match="Model does not accept image input") as refused:
+            stream.next()
+          errors.append(str(refused.value))
+          del stream
+        assert len(set(errors)) == 1
 
       invalid = _make_request()
       invalid.cache_id = request.cache_id
@@ -749,7 +777,7 @@ def test_genai_direct_vlm_generation_and_cached_image():
 
     request = pyneat.GenerationRequest()
     request.prompt = _VLM_PROMPT
-    request.images = [image]
+    request.images.append(image)
     request.max_new_tokens = 48
     result = model.run(request)
     print(f"GENAI_PY_VLM text={result.text}")

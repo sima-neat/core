@@ -221,13 +221,17 @@ std::cout << result.text << "\n";
 <CodeTab label="Python" lang="python">
 
 ```python
+import cv2
+
 model = neat.genai.VisionLanguageModel(
     "/media/nvme/llima/models/Qwen3-VL-4B-Instruct-GPTQ-a16w4"
 )
 
+image = cv2.cvtColor(cv2.imread("scene.jpg"), cv2.COLOR_BGR2RGB)
+
 request = neat.genai.GenerationRequest()
 request.prompt = "What is visible in this image?"
-request.images.append(image_tensor)
+request.images.append(image)
 request.max_new_tokens = 128
 
 print(model.run(request).text)
@@ -446,6 +450,14 @@ ambiguous prompt to the runtime.
 ### Edit a request before submitting it {#edit-a-request-before-submitting-it}
 
 In PyNeat, `GenerationRequest.images`, `GenerationRequest.messages`, and `GenerationRequest.tools`, and `ChatMessage.images`, `ChatMessage.parts`, and `ChatMessage.tool_calls` are live lists when set to lists. Append, extend, replace slices, or reorder them before submission. Assigning a new list replaces the old one. Inserting a message copies its value; editing the inserted message does not edit the original. Repeating a list in place inserts independent message values.
+
+To switch a request from a prompt to messages, clear both prompts first:
+
+```python
+request.prompt = None
+request.system_prompt = None
+request.messages.append(message)
+```
 
 `run(request)` and `stream(request)` snapshot the request at submission. Later list edits cannot change an in-flight request. Tensor storage may still be shared: do not modify its contents while generation uses it. Use `list(request.images)` for a separate list if you only want to change membership locally.
 

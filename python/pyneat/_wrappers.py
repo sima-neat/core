@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from operator import index
-from sys import maxsize
 from warnings import warn
 
 _LEGACY_MEMORY_NAMES = {"a65": "cpu", "ev74": "dsp", "cvu": "dsp", "sima_cvu": "dsp"}
@@ -165,15 +164,10 @@ class _RequestList(list):
 
   def __imul__(self, count):
     count = index(count)
-    if count < -maxsize - 1 or count > maxsize:
-      raise OverflowError("repetition count does not fit in a Python list")
-    if count <= 0:
+    if count > 0:
+      self.extend(list(self) * (count - 1))
+    else:
       self.clear()
-    elif count > 1 and self:
-      if count > maxsize // len(self):
-        raise MemoryError("repeated request list is too large")
-      original = tuple(self)
-      self.extend(item for _ in range(count - 1) for item in original)
     return self
 
 

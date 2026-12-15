@@ -192,13 +192,17 @@ std::cout << result.text << "\n";
 <CodeTab label="Python" lang="python">
 
 ```python
+import cv2
+
 model = neat.genai.VisionLanguageModel(
     "/media/nvme/llima/models/Qwen3-VL-4B-Instruct-GPTQ-a16w4"
 )
 
+image = cv2.cvtColor(cv2.imread("scene.jpg"), cv2.COLOR_BGR2RGB)
+
 request = neat.genai.GenerationRequest()
 request.prompt = "What is visible in this image?"
-request.images.append(image_tensor)
+request.images.append(image)
 request.max_new_tokens = 128
 
 print(model.run(request).text)
@@ -392,6 +396,14 @@ GPT-OSS では、`GenerationRequest.reasoning_effort` に `low`（デフォル�
 ### 送信前にリクエストを編集する {#edit-a-request-before-submitting-it}
 
 PyNeat では、`GenerationRequest.images`、`GenerationRequest.messages`、`GenerationRequest.tools`、`ChatMessage.images`、`ChatMessage.parts`、`ChatMessage.tool_calls` にリストを設定すると、そのリストへの変更がリクエストに反映されます。送信前に項目を追加、一括追加、スライス置換、並べ替えできます。新しいリストを代入すると元のリストは切り離されます。メッセージの挿入時には値をコピーするため、挿入先のメッセージを編集しても元のメッセージは変わりません。リストをインプレースで繰り返すと、追加分のメッセージはそれぞれ独立した値になります。
+
+リクエストをプロンプトからメッセージに切り替えるには、先に両方のプロンプトをクリアしてください。
+
+```python
+request.prompt = None
+request.system_prompt = None
+request.messages.append(message)
+```
 
 `run(request)` と `stream(request)` は送信時にリクエストのスナップショットを取ります。それ以降にリストを編集しても、処理中のリクエストは変わりません。ただしテンソルのストレージは共有される場合があるため、生成処理が使用している間は内容を書き換えないでください。項目の構成だけを手元で変更するなら、`list(request.images)` で別のリストを作ってください。
 

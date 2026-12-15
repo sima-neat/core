@@ -192,13 +192,17 @@ std::cout << result.text << "\n";
 <CodeTab label="Python" lang="python">
 
 ```python
+import cv2
+
 model = neat.genai.VisionLanguageModel(
     "/media/nvme/llima/models/Qwen3-VL-4B-Instruct-GPTQ-a16w4"
 )
 
+image = cv2.cvtColor(cv2.imread("scene.jpg"), cv2.COLOR_BGR2RGB)
+
 request = neat.genai.GenerationRequest()
 request.prompt = "What is visible in this image?"
-request.images.append(image_tensor)
+request.images.append(image)
 request.max_new_tokens = 128
 
 print(model.run(request).text)
@@ -403,6 +407,14 @@ fragment = neat.genai.graphs.vision_language(model, options, "vlm")
 ### Редагування запиту перед надсиланням {#edit-a-request-before-submitting-it}
 
 У PyNeat зміни списків у полях `GenerationRequest.images`, `GenerationRequest.messages`, `GenerationRequest.tools`, `ChatMessage.images`, `ChatMessage.parts` і `ChatMessage.tool_calls` відразу відображаються в запиті. До надсилання можна додавати елементи, розширювати список, замінювати зрізи або змінювати порядок. Присвоєння нового списку від’єднує попередній. Під час вставлення повідомлення його значення копіюється, тому редагування вставленого повідомлення не змінює оригіналу. Повторення списку на місці додає незалежні копії повідомлень.
+
+Щоб перевести запит із промпту на повідомлення, спершу очистьте обидва промпти:
+
+```python
+request.prompt = None
+request.system_prompt = None
+request.messages.append(message)
+```
 
 `run(request)` і `stream(request)` фіксують стан запиту в момент надсилання. Подальші зміни списків не впливають на запит, що виконується. Сховище тензора може залишатися спільним, тому не змінюйте його вміст під час генерації. Якщо потрібно лише змінити набір елементів у локальному списку, створіть окремий список через `list(request.images)`.
 

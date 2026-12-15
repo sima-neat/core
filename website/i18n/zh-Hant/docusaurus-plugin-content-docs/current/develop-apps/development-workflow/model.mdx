@@ -704,13 +704,11 @@ auto runner = model.build(route, options);
 options = pyneat.RunOptions()
 options.queue_depth = 2
 options.overflow_policy = pyneat.OverflowPolicy.DropIncoming
-runner = model.build(route_options=route, run_options=options)
+runner = model.build_with_route_options(route, options)
 ```
 
 </CodeTab>
 </CodeTabs>
-
-Python 也接受 `model.build_with_route_options(options=route, run_options=options)`。這個別名的第一個關鍵字是 `options`，但在 `model.build(...)` 中則是 `route_options`。
 
 在實際輸入應該證明其形狀、格式或有效負載相容性之前，於建置時設定初始值，然後再進行第一次正式版本發布：
 

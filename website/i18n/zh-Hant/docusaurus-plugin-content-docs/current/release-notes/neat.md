@@ -28,9 +28,10 @@ SiMa.ai Neat Library 的版本資訊。
 
 - `UsbCameraInput` 可擷取未壓縮的 YUYV 模式。將 `UsbCameraInputOptions::format` 設為 `UsbCameraFormat::YUYV`；`usb_camera_info()` 會檢查確切的模式，並傳回攝影機的色彩矩陣、範圍和色度資訊。將它們傳給 `PreprocOptions::input_color` 以對影格執行模型，並傳給 `ColorConvertOptions::input_colorimetry` 以轉換為 H.264 所需的 NV12。`SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` 會拒絕編碼器前的任何 CPU 轉換。預設格式仍為 MJPEG。請參閱[使用 USB 攝影機](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)。
 
-### PyNeat 請求清單 {#v070-pyneat-request-lists}
+### PyNeat 繫結 {#v070-pyneat-request-lists}
 
 - PyNeat 現在會提交新增至 `GenerationRequest` 和 `ChatMessage` 清單的項目。先前遭忽略的編輯現在可能改變結果或引發驗證錯誤。若要編輯清單但不改變請求中的項目，請用 `list(request.images)` 建立另一份清單。
+- PyNeat 現在提供 `Graph.set_tensor_callback`、`Graph.validate(options, [frame])`、不需種子輸入的 `Model.build(run_options=...)`，以及四個 `ERROR_KERNEL_*` 常數。
 
 ### 棄用項目 {#v070-deprecations}
 

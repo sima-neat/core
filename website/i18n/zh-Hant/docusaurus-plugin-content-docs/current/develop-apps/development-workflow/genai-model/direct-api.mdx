@@ -192,13 +192,17 @@ std::cout << result.text << "\n";
 <CodeTab label="Python" lang="python">
 
 ```python
+import cv2
+
 model = neat.genai.VisionLanguageModel(
     "/media/nvme/llima/models/Qwen3-VL-4B-Instruct-GPTQ-a16w4"
 )
 
+image = cv2.cvtColor(cv2.imread("scene.jpg"), cv2.COLOR_BGR2RGB)
+
 request = neat.genai.GenerationRequest()
 request.prompt = "What is visible in this image?"
-request.images.append(image_tensor)
+request.images.append(image)
 request.max_new_tokens = 128
 
 print(model.run(request).text)
@@ -393,6 +397,14 @@ fragment = neat.genai.graphs.vision_language(model, options, "vlm")
 ### 在提交前編輯請求 {#edit-a-request-before-submitting-it}
 
 在 PyNeat 中，若將 `GenerationRequest.images`、`GenerationRequest.messages`、`GenerationRequest.tools`、`ChatMessage.images`、`ChatMessage.parts` 和 `ChatMessage.tool_calls` 設為清單，對清單的變更會直接反映在請求中。提交前可以新增或批次加入項目、取代切片或調整順序。指定新清單會與原先的清單解除連結。插入訊息時會複製其值，因此編輯插入的訊息不會改變原始訊息。就地重複清單會插入彼此獨立的訊息值。
+
+若要將請求從提示切換為訊息，請先清除兩個提示：
+
+```python
+request.prompt = None
+request.system_prompt = None
+request.messages.append(message)
+```
 
 `run(request)` 和 `stream(request)` 在提交時會擷取請求的快照。提交後編輯清單不會影響處理中的請求。張量儲存空間仍可能共用：請勿在產生回應期間修改其中的資料。若只想在本機調整清單有哪些項目，請使用 `list(request.images)` 建立另一份清單。
 

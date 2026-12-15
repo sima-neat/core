@@ -1545,9 +1545,10 @@ std::vector<Tensor> genai_image_tensors_from_python(const nb::object& input) {
   return images;
 }
 
-template <auto Convert> nb::object request_list(const nb::object& values = nb::tuple()) {
+template <auto Convert, typename... Extra>
+nb::object request_list(const nb::object& values = nb::tuple(), const Extra&... extra) {
   return nb::module_::import_("pyneat._wrappers")
-      .attr("_RequestList")(nb::cpp_function(Convert), values);
+      .attr("_RequestList")(nb::cpp_function(Convert, extra...), values);
 }
 
 template <auto Convert> void replace_request_sequence(nb::object& dest, const nb::object& values) {
@@ -1574,7 +1575,8 @@ nb::object copy_json_value(nb::handle value) {
 
 nb::object request_json_collection(const nb::object& value) {
   if (python_list_or_tuple(value)) {
-    return request_list<copy_json_value>(value);
+    // JSON null is a valid item.
+    return request_list<copy_json_value>(value, nb::arg("item").none());
   }
   return copy_json_value(value);
 }
@@ -1596,7 +1598,7 @@ nb::object copy_chat_content_part(nb::handle value) {
 struct PythonChatMessage : simaai::neat::genai::ChatMessage {
   nb::object image_list = request_list<genai_image_from_python>();
   nb::object part_list = request_list<copy_chat_content_part>();
-  nb::object tool_call_list = request_list<copy_json_value>();
+  nb::object tool_call_list = request_json_collection(nb::tuple());
 };
 
 std::vector<Tensor> snapshot_request_images(const nb::object& values) {
@@ -1630,7 +1632,7 @@ PythonChatMessage copy_chat_message(const PythonChatMessage& message) {
 struct PythonGenerationRequest : simaai::neat::genai::GenerationRequest {
   nb::object image_list = request_list<genai_image_from_python>();
   nb::object message_list = request_list<copy_chat_message>();
-  nb::object tool_list = request_list<copy_json_value>();
+  nb::object tool_list = request_json_collection(nb::tuple());
 };
 
 simaai::neat::genai::GenerationRequest
@@ -2686,8 +2688,10 @@ NB_MODULE(_pyneat_core, m) {
             replace_request_json_collection(message.tool_call_list, value);
           },
           nb::for_setter(nb::arg("tool_calls").none()))
-      .def_rw("tool_call_id", &simaai::neat::genai::ChatMessage::tool_call_id)
-      .def_rw("name", &simaai::neat::genai::ChatMessage::name);
+      .def_rw("tool_call_id", &simaai::neat::genai::ChatMessage::tool_call_id,
+              nb::for_setter(nb::arg("tool_call_id").none()))
+      .def_rw("name", &simaai::neat::genai::ChatMessage::name,
+              nb::for_setter(nb::arg("name").none()));
 
   nb::class_<simaai::neat::genai::GenerationMetrics>(m, "GenerationMetrics")
       .def(nb::init<>())
@@ -2700,8 +2704,10 @@ NB_MODULE(_pyneat_core, m) {
 
   nb::class_<PythonGenerationRequest>(m, "GenerationRequest")
       .def(nb::init<>())
-      .def_rw("prompt", &simaai::neat::genai::GenerationRequest::prompt)
-      .def_rw("system_prompt", &simaai::neat::genai::GenerationRequest::system_prompt)
+      .def_rw("prompt", &simaai::neat::genai::GenerationRequest::prompt,
+              nb::for_setter(nb::arg("prompt").none()))
+      .def_rw("system_prompt", &simaai::neat::genai::GenerationRequest::system_prompt,
+              nb::for_setter(nb::arg("system_prompt").none()))
       .def_rw("cache_id", &simaai::neat::genai::GenerationRequest::cache_id,
               nb::for_setter(nb::arg("cache_id").none()))
       .def_prop_rw(
@@ -2740,7 +2746,8 @@ NB_MODULE(_pyneat_core, m) {
           },
           [](PythonGenerationRequest& request, nb::handle value) {
             request.tool_choice = python_to_genai_json(value);
-          });
+          },
+          nb::for_setter(nb::arg("tool_choice").none()));
 
   nb::class_<simaai::neat::genai::GenerationResult>(m, "GenerationResult")
       .def(nb::init<>())
@@ -5917,6 +5924,9 @@ NB_MODULE(_pyneat_core, m) {
       static_cast<simaai::neat::BenchmarkReport (simaai::neat::Model::*)(int, bool)>(
           &simaai::neat::Model::benchmark);
 #pragma GCC diagnostic pop
+  const auto model_build_route_run =
+      nb::overload_cast<const simaai::neat::Model::RouteOptions&, const RunOptions&>(
+          &simaai::neat::Model::build);
   nb::class_<simaai::neat::Model>(m, "Model")
       // std::filesystem::path, not std::string: the caster routes through PyOS_FSPath, so str and
       // os.PathLike both work. Same as the GenAI constructors above.
@@ -5979,24 +5989,14 @@ NB_MODULE(_pyneat_core, m) {
       .def("infer_output_name", &simaai::neat::Model::infer_output_name)
       .def("build", static_cast<simaai::neat::Model::Runner (simaai::neat::Model::*)()>(
                         &simaai::neat::Model::build))
-      .def("build_with_route_options",
-           static_cast<simaai::neat::Model::Runner (simaai::neat::Model::*)(
-               const simaai::neat::Model::RouteOptions&)>(&simaai::neat::Model::build),
-           "options"_a)
       .def("build",
            static_cast<simaai::neat::Model::Runner (simaai::neat::Model::*)(const RunOptions&)>(
                &simaai::neat::Model::build),
            "run_options"_a, nb::call_guard<nb::gil_scoped_release>())
-      .def("build",
-           static_cast<simaai::neat::Model::Runner (simaai::neat::Model::*)(
-               const simaai::neat::Model::RouteOptions&, const RunOptions&)>(
-               &simaai::neat::Model::build),
-           "route_options"_a, "run_options"_a, nb::call_guard<nb::gil_scoped_release>())
-      .def("build_with_route_options",
-           static_cast<simaai::neat::Model::Runner (simaai::neat::Model::*)(
-               const simaai::neat::Model::RouteOptions&, const RunOptions&)>(
-               &simaai::neat::Model::build),
-           "options"_a, "run_options"_a, nb::call_guard<nb::gil_scoped_release>())
+      .def("build", model_build_route_run, "route_options"_a, "run_options"_a,
+           nb::call_guard<nb::gil_scoped_release>())
+      .def("build_with_route_options", model_build_route_run, "options"_a,
+           "run_options"_a = RunOptions{}, nb::call_guard<nb::gil_scoped_release>())
       .def(
           "build",
           [](simaai::neat::Model& model, nb::object input,
