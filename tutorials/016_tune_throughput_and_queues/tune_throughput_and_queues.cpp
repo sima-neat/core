@@ -82,22 +82,26 @@ int main(int argc, char** argv) {
     auto scope = run.start_measurement(measure_opt);
     const bool block = opt.overflow_policy == simaai::neat::OverflowPolicy::Block;
     int pulled = 0;
+    constexpr int kRetryPullTimeoutMs = 10000;
     for (int i = 0; i < iters; ++i) {
       while (!run.try_push(inputs)) {
         if (!block)
           break;
         // Free downstream space so the input queue can make progress.
-        if (!run.pull(/*timeout_ms=*/1000).has_value()) {
-          throw std::runtime_error(
-              "tutorial 016: pull returned no output within 1000 ms while retrying input " +
-              std::to_string(i + 1) + " under Block; check for a stalled or closed pipeline.");
+        if (!run.pull(kRetryPullTimeoutMs).has_value()) {
+          throw std::runtime_error("tutorial 016: pull returned no output within " +
+                                   std::to_string(kRetryPullTimeoutMs) +
+                                   " ms while retrying input " + std::to_string(i + 1) +
+                                   " under Block; check for a stalled or closed pipeline.");
         }
         ++pulled;
       }
     }
     run.close_input();
 
-    while (run.pull(/*timeout_ms=*/1000).has_value())
+    // With input closed, pull(-1) waits for each remaining output and returns empty once the
+    // output closes; errors throw.
+    while (run.pull(/*timeout_ms=*/-1).has_value())
       ++pulled;
     const auto measured = scope.stop();
     if (measured.counters.inputs_enqueued <= 0 || pulled <= 0)

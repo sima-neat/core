@@ -64,20 +64,23 @@ def main(argv: list[str]) -> int:
   scope = run.start_measurement(measure)
   block = args.drop == "block"
   pulled = 0
+  retry_pull_timeout_ms = 10000
   for i in range(1, args.iters + 1):
     while not run.try_push(inputs):
       if not block:
         break
       # Free downstream space so the input queue can make progress.
-      if run.pull(timeout_ms=1000) is None:
+      if run.pull(timeout_ms=retry_pull_timeout_ms) is None:
         raise RuntimeError(
-            f"tutorial 016: pull returned no output within 1000 ms while retrying input {i} "
-            "under Block; check for a stalled or closed pipeline."
+            f"tutorial 016: pull returned no output within {retry_pull_timeout_ms} ms while "
+            f"retrying input {i} under Block; check for a stalled or closed pipeline."
         )
       pulled += 1
   run.close_input()
 
-  while run.pull(timeout_ms=1000) is not None:
+  # With input closed, pull(-1) waits for each remaining output and returns None once the
+  # output closes; errors raise.
+  while run.pull(timeout_ms=-1) is not None:
     pulled += 1
   measured = scope.stop()
   if measured.counters.inputs_enqueued <= 0 or pulled <= 0:

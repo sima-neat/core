@@ -27,9 +27,9 @@ Set `queue_depth` for the runtime input queue and `overflow_policy` for `try_pus
 
 ### Push the workload and drain {#step-push-workload}
 
-Reuse the same input container for each `try_push(...)` attempt. Under `Block`, if an attempt is refused, use `pull(...)` with a 1000 ms timeout to make room downstream, then retry the same frame. If the pull returns no output, fail rather than skip the frame. This works here because the graph produces one output per retained input; a graph that needs several inputs before producing output may need a different strategy.
+Reuse the same input container for each `try_push(...)` attempt. Under `Block`, if an attempt is refused, use `pull(...)` with a 10000 ms timeout to make room downstream, then retry the same frame. If the pull returns no output, fail rather than skip the frame. This works here because the graph produces one output per retained input; a graph that needs several inputs before producing output may need a different strategy.
 
-After the burst, call `close_input()` and keep pulling with the same timeout. An empty pull can mean a timeout or closure, so check the totals rather than treating it as proof that all outputs arrived.
+After the burst, call `close_input()` and keep calling `pull(-1)`. It waits without a time limit for each remaining output and returns empty once the output has closed; an error raises an exception. The totals checked in the next step confirm that every frame was accounted for.
 
 ### Read the measurement report {#step-read-measurement}
 
