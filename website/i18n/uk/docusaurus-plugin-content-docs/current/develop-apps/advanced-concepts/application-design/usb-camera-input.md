@@ -1,11 +1,61 @@
 ---
 title: "Використання USB-камери"
-description: "Зчитуйте кадри MJPEG або YUYV з USB-вебкамери (UVC) за допомогою UsbCameraInput, передавайте чи декодуйте JPEG або подавайте кадри YUYV до моделі й переглядача H.264, без номерів пристроїв і рядків конвеєра."
+description: "Зчитуйте кадри з USB-вебкамери (UVC) за допомогою CameraInput на бекенді Dataflow або кадри MJPEG і YUYV за допомогою UsbCameraInput на бекенді GStreamer: передавайте чи декодуйте JPEG або подавайте кадри YUYV до моделі й переглядача H.264, без номерів пристроїв і рядків конвеєра."
 sidebar_position: 5
 slug: /develop-apps/advanced-concepts/usb-camera-input
 ---
 
 # Використання USB-камери
+
+На бекенді Dataflow, який використовується за замовчуванням, відкривайте USB-вебкамеру (UVC) за допомогою `nodes::CameraInput` з `transport = CameraTransport::USB`, як показано в наступному розділі. На бекенді GStreamer використовуйте `nodes::UsbCameraInput`, який описано в решті цієї сторінки.
+
+## Відкриття камери через CameraInput {#camera-input}
+
+Перелічіть під’єднані камери за допомогою `usb_camera_ids()` і передайте один ідентифікатор як `camera_name`. Ширина, висота й частота кадрів мають відповідати режиму, який пропонує камера. `camera_info(opt)` перевіряє режим до збирання й повідомляє `decoded_format` — розміщення, у яке декодуються JPEG камери:
+
+```cpp
+#include <neat.h>
+
+namespace neat = simaai::neat;
+
+neat::CameraInputOptions opt;
+opt.transport = neat::CameraTransport::USB;
+opt.camera_name = neat::usb_camera_ids().at(0);
+opt.width = 1280;
+opt.height = 720;
+opt.framerate_num = 30;
+opt.framerate_den = 1;
+
+const neat::CameraInfo info = neat::camera_info(opt);
+opt.format = info.decoded_format == neat::FormatTag::NV16 ? "NV16" : "NV12";
+
+neat::Graph graph;
+graph.add(neat::nodes::CameraInput(opt, info));
+graph.add(neat::nodes::Output("frames"));
+neat::Run run = graph.build();
+```
+
+`format` визначає, що надсилає камера і що отримує граф:
+
+| `format` | Що надсилає камера | Що отримує `Output` | До моделі |
+| --- | --- | --- | --- |
+| `"NV12"` або `"NV16"` | JPEG, декодовані апаратним декодером усередині `CameraInput` | Кадри `NV12` або `NV16` | Напряму, якщо вхідний формат моделі `NV12` або `NV16` |
+| `"MJPEG"` | JPEG | Одне зображення JPEG на кожен pull (`PayloadType::Encoded`, кодек `JPEG`) | Лише через `SimaDecode` типу `MJPEG` |
+| `"YUYV"` | Нестиснені упаковані кадри 4:2:2 | Кадри `YUY2`, `UInt8`, форма `{height, width, 2}` | Напряму, якщо вхідний формат моделі `NV12`, `NV16` або `YUYV` |
+
+Більшість вебкамер надсилає JPEG 4:2:2, які декодуються в `NV16`. Модель із вхідним форматом (`preprocess.color_convert.input_format`) `NV12` також приймає кадри `NV16`, тому та сама модель працює з вебкамерою будь-якого з цих двох видів.
+
+Щоб декодувати JPEG камери `"MJPEG"`, поставте після неї `SimaDecode` типу `MJPEG`, у якого `out_format` дорівнює `decoded_format`. Один граф не може отримувати і JPEG, і декодовані з них кадри: `Output` поряд із `SimaDecode` відхиляється. `SimaDecode` після камери `"NV12"`, `"NV16"` або `"YUYV"` теж відхиляється.
+
+Для `"YUYV"` виберіть режим YUYV з парною шириною. `camera_info()` записує колір камери в `info.color`, і модель після камери читає кадри з цим кольором. Щоб читати їх з іншим кольором, задайте `input_color` у `Preproc` моделі. Кадри YUYV потребують значно більшої пропускної здатності USB, ніж JPEG, тому камери пропонують YUYV з нижчою роздільністю або частотою кадрів.
+
+Кожен кадр несе час надходження на плату за монотонним годинником плати: див. [Час кадру й злиття даних сенсорів](/reference/nodes/camera-input#frame-time). Параметри, формати, які підтримує кожен бекенд, і коди помилок див. у [довіднику CameraInput](/reference/nodes/camera-input). Якщо у вас дві USB-камери з великими режимами, під’єднайте їх до різних USB-контролерів: камери на одному контролері ділять його пропускну здатність, і камера, якій її не вистачає, спричиняє збій збирання з `io.open`.
+
+USB-камера, яку від’єднали під час роботи графа, не підключається повторно: її `Output` повертає `Closed` з `io.camera_not_found`. Коли камера знову доступна, зберіть граф заново.
+
+## Використання UsbCameraInput на бекенді GStreamer {#usb-camera-input}
+
+Бекенд Dataflow відхиляє `UsbCameraInput` під час `Graph::build` (`misconfig.pipeline_shape`). Щоб використовувати його, викличте `set_backend(RunBackend::GStreamer)` (у Python: `pyneat.set_backend(pyneat.RunBackend.GStreamer)`) до того, як програма збере свій перший `Graph` або створить свій перший `Model`.
 
 `nodes::UsbCameraInput` зчитує USB-вебкамери (UVC). Типово він захоплює MJPEG і виводить кадри JPEG камери; якщо задати `format` значення `UsbCameraFormat::YUYV`, він натомість захоплює нестиснені кадри YUYV, як описано в розділі [Захоплення YUYV](#capture-yuyv). Передайте стабільний ідентифікатор камери. `UsbCameraInputOptions` використовує назви полів і типові значення `CameraInputOptions` ([камери MIPI](./mipi-camera-input.md)), але `camera_name` обов’язкове, а `format` має тип `UsbCameraFormat` і типове значення `MJPEG`.
 

@@ -964,7 +964,7 @@ graph.add(simaai::neat::nodes::Output());
 獨立準備會取得新轉接器。Scheduler 保留一般化綁定、分配、完成與發布路徑；
 不可變常數只在準備時複製一次，不會逐影格上傳。
 
-### 推送/拉取執行階段模型
+### 推送/拉取執行階段模型 {#pushpull-runtime-model}
 
 `Run` 擁有輸入/輸出佇列和一個輸入執行緒：
 

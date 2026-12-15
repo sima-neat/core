@@ -692,7 +692,7 @@ C++ 和 Python 都會在 `GraphLinkOptions` 上公開這些欄位，該欄位會
 :::
 
 
-### 在 Dataflow 後端將多台攝影機接入同一個模型
+### 在 Dataflow 後端將多台攝影機接入同一個模型 {#several-cameras-into-one-model-on-the-dataflow-backend}
 
 以一般的 `connect()` 呼叫或 `RealtimeLatestByStream` 連結，將每台攝影機的 `RtspDecodedInput` 連接到同一個偵測器圖。在 Dataflow 後端上，這些攝影機會共用一條模型路徑，就像在 GStreamer 後端上共用一條融合管線一樣：
 
@@ -701,7 +701,15 @@ C++ 和 Python 都會在 `GraphLinkOptions` 上公開這些欄位，該欄位會
 - `max_inflight_per_stream`（預設為 4）限制一台攝影機從解碼器到其結果之間的影格數。`max_inflight_total` 限制所有攝影機的總數：取連結上設定的最小值；若未設定，則取 `SIMA_GRAPH_REALTIME_CREDIT_MAX_INFLIGHT_GLOBAL`；若仍未設定，則取 8 與各攝影機上限總和中較小者。總數為 0 表示不設總數上限，與 GStreamer 後端相同。
 - 失去連線的攝影機只會結束自己的串流，其他攝影機會繼續運作。當所有攝影機都結束時，偵測器的輸出才會關閉：結果為 `Closed`，有多台攝影機時附帶 `io.source_ended`。
 - 若建構圖時有攝影機無法連線，建構會以與 GStreamer 後端相同的錯誤失敗。
-- 應用程式的 `Input` 可以加入攝影機：將其影格宣告為與攝影機相同大小的 NV12（`InputOptions::format` 設為 `FormatTag::NV12`，並指定 `width` 與 `height`），在攝影機之後或以 `RealtimeLatestByStream` 連結連接到偵測器，再以 `Run::push` 推送影格。其影格與攝影機的影格輪流處理，且不計入 `max_inflight_per_stream` 或 `max_inflight_total`。推送的影格不會等待輪到它：若前一個影格仍在等待，較新的影格會取代它，與 GStreamer 後端相同。`close_input()` 只會結束該輸入；當所有攝影機都已結束且該輸入已關閉時，偵測器的輸出才會關閉。
+- 若所有攝影機都提供同一種排列的 NV12 影格，應用程式的 `Input` 就可以加入它們：將其影格宣告為與攝影機相同大小的 NV12（`InputOptions::format` 設為 `FormatTag::NV12`，並指定 `width` 與 `height`），在攝影機之後或以 `RealtimeLatestByStream` 連結連接到偵測器，再以 `Run::push` 推送影格。其影格與攝影機的影格輪流處理，且不計入 `max_inflight_per_stream` 或 `max_inflight_total`。推送的影格不會等待輪到它：若前一個影格仍在等待，較新的影格會取代它，與 GStreamer 後端相同。`close_input()` 只會結束該輸入；當所有攝影機都已結束且該輸入已關閉時，偵測器的輸出才會關閉。
+
+這些攝影機的影格大小、像素格式與匯流排可以不同：IP 攝影機、MIPI 攝影機與 USB 攝影機（`CameraInput`）都能送入同一個模型，不需要設定任何選項：
+
+- 每台攝影機的影格會依該攝影機自身的大小與格式，為模型進行前處理；每個結果的座標都以其所屬攝影機的像素表示；
+- 一個模型最多可接收 16 種不同的影格排列與 64 台攝影機，超過時建構會失敗。排列指影格的大小與格式，以及攝影機來源把列與平面放在記憶體中的位置：大小與格式相同、但匯流排不同的攝影機可能屬於兩種排列，色彩不同的 `YUYV` 攝影機則一定屬於兩種排列；
+- 沒有自身影像前處理的模型會直接接收輸入，因此每台攝影機都必須與它相符。
+
+不經模型而連接到同一個 `Output` 的攝影機也可以有上述差異，最多 64 台。每個拉取的影格都由其所屬攝影機描述：大小、格式、`Sample::caps_string` 與影格時長。
 
 有兩項行為與 GStreamer 後端不同：
 
@@ -710,13 +718,13 @@ C++ 和 Python 都會在 `GraphLinkOptions` 上公開這些欄位，該欄位會
 
 Dataflow 後端會在建構時拒絕下列圖，錯誤會指出 Dataflow 後端，並說明如何選擇 GStreamer 後端：
 
-- 將影格大小不同的攝影機接入同一個偵測器；
+- 將超過 16 種不同影格排列的攝影機接入同一個偵測器；
 - 接入同一個偵測器的連結具有不同的 `max_inflight_per_stream` 值，或其中兩條連結具有相同的 `stream_id`；
 - 將超過 64 台攝影機接入同一個偵測器；
 - 將編碼串流（`RtspEncodedInput`）連結到偵測器；
 - 攝影機解碼器後方的 `Queue`，其溢位策略不是 `OverflowPolicy::KeepLatest`；
-- 連結到偵測器的應用程式 `Input` 未宣告與攝影機相同大小的 NV12 影格。
-- 與 4:2:2 Motion JPEG 攝影機（`out_format = FormatTag::NV16`）一起連結到偵測器的應用程式 `Input`。
+- 連結到偵測器的應用程式 `Input` 未宣告與攝影機相同大小的 NV12 影格；
+- 連結到偵測器的應用程式 `Input`，而與它並列的攝影機具有不同的影格排列，或提供 `NV16` 或 `YUYV` 影格。
 
 ## 從單一串流擴展到多個串流
 

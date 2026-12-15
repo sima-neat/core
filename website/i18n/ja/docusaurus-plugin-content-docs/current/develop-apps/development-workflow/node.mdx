@@ -84,8 +84,8 @@ graph.add(pyneat.groups.video_input(vopt))
 | アプリケーションが完全なサンプルをプルする | `nodes::Output("name", options)` | `pyneat.nodes.output("name", options)` |
 | ファイルからフレームを読み取る | `nodes::FileInput(...)`とデコードノード、または`nodes::groups::VideoInputGroup(...)` | `pyneat.nodes.file_input(...)`とデコードノード、または`pyneat.groups.video_input(...)` |
 | `run_rtsp()` で静止画を配信する | `nodes::StillImageInput(...)` | `pyneat.nodes.still_image_input(...)` |
-| MIPI/libcameraカメラを読み取る | `nodes::CameraInput(...)` | `pyneat.nodes.camera_input(...)` |
-| USB（UVC）MJPEGカメラを読み取る | `nodes::UsbCameraInput(...)` | `pyneat.nodes.usb_camera_input(...)` |
+| MIPI/libcameraカメラ、またはDataflowバックエンドでUSB（UVC）カメラを読み取る | `nodes::CameraInput(...)` | `pyneat.nodes.camera_input(...)` |
+| GStreamerバックエンドでUSB（UVC）のMJPEGカメラまたはYUYVカメラを読み取る | `nodes::UsbCameraInput(...)` | `pyneat.nodes.usb_camera_input(...)` |
 | RTSPストリームを読み取る | `nodes::RTSPInput(...)`、`nodes::groups::RtspEncodedInput(...)`、または`nodes::groups::RtspDecodedInput(...)` | `pyneat.nodes.rtsp_input(...)`、`pyneat.groups.rtsp_encoded_input(...)`、または`pyneat.groups.rtsp_decoded_input(...)` |
 | HTTPマルチパートMJPEGを読み取る | `nodes::groups::HttpMjpegDecodedInput(...)`、または`nodes::HttpSource(...)`、`MultipartJpegDemux()`、`JpegParse()`（手動でのフレーム処理） | `pyneat.groups.http_mjpeg_decoded_input(...)`、または`pyneat.nodes.http_source(...)`、`pyneat.nodes.multipart_jpeg_demux()`、`pyneat.nodes.jpeg_parse()` |
 | 画像をデコードする | `nodes::ImageDecode()`または`nodes::JpegDecode()` | `pyneat.nodes.image_decode()`または`pyneat.nodes.jpeg_decode()` |
@@ -364,7 +364,7 @@ run = graph.build()
 いくつかの SiMa ノードは、それほど一般的であるため、専用の解説ページや操作方法のページが用意されています。
 
 - [`Preproc`](/reference/nodes/preproc): リサイズ、カラー変換、正規化、量子化、テッセレーション、およびランタイム ROI リストのための、統合された CVU 画像の前処理を行います。
-- [`CameraInput`](/reference/nodes/camera-input): ソースが所有する MIPI/libcamera フレームで、下流の CVU/MLA ステージのために、適応的な SiMaAI メモリハンドオフを行います。
+- [`CameraInput`](/reference/nodes/camera-input): MIPI/libcamera カメラ、または Dataflow バックエンドでは USB（UVC）カメラから、ソースが所有するフレームを取得します。各フレームにはセンサーフュージョン用のキャプチャー時刻が付きます。
 - [`SimaBoxDecode`](/reference/boxdecode_decode_types): モデルのヘッドをバウンディングボックスにデコードし、上流の前処理メタデータを使用して座標マッピングを行う、検出後の処理を行います。
 
 <a id="boundary-nodes"></a>

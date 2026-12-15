@@ -84,8 +84,8 @@ graph.add(pyneat.groups.video_input(vopt))
 | Застосунок отримує повний зразок | `nodes::Output("name", options)` | `pyneat.nodes.output("name", options)` |
 | Зчитати кадри з файлу | `nodes::FileInput(...)` плюс вузли декодування або `nodes::groups::VideoInputGroup(...)` | `pyneat.nodes.file_input(...)` плюс вузли декодування або `pyneat.groups.video_input(...)` |
 | Передати нерухоме зображення через `run_rtsp()` | `nodes::StillImageInput(...)` | `pyneat.nodes.still_image_input(...)` |
-| Зчитати дані з камери MIPI/libcamera | `nodes::CameraInput(...)` | `pyneat.nodes.camera_input(...)` |
-| Зчитати дані з камери USB (UVC) MJPEG | `nodes::UsbCameraInput(...)` | `pyneat.nodes.usb_camera_input(...)` |
+| Зчитати дані з камери MIPI/libcamera або, на бекенді Dataflow, з камери USB (UVC) | `nodes::CameraInput(...)` | `pyneat.nodes.camera_input(...)` |
+| Зчитати дані з камери USB (UVC) MJPEG або YUYV на бекенді GStreamer | `nodes::UsbCameraInput(...)` | `pyneat.nodes.usb_camera_input(...)` |
 | Зчитати потік RTSP | `nodes::RTSPInput(...)`, `nodes::groups::RtspEncodedInput(...)` або `nodes::groups::RtspDecodedInput(...)` | `pyneat.nodes.rtsp_input(...)`, `pyneat.groups.rtsp_encoded_input(...)` або `pyneat.groups.rtsp_decoded_input(...)` |
 | Зчитати потік HTTP multipart MJPEG | `nodes::groups::HttpMjpegDecodedInput(...)` або `nodes::HttpSource(...)`, `MultipartJpegDemux()`, `JpegParse()` для ручного розбиття на кадри | `pyneat.groups.http_mjpeg_decoded_input(...)` або `pyneat.nodes.http_source(...)`, `pyneat.nodes.multipart_jpeg_demux()`, `pyneat.nodes.jpeg_parse()` |
 | Декодувати зображення | `nodes::ImageDecode()` або `nodes::JpegDecode()` | `pyneat.nodes.image_decode()` або `pyneat.nodes.jpeg_decode()` |
@@ -374,7 +374,7 @@ run = graph.build()
 Деякі вузли SiMa досить поширені, тому для них створено спеціалізовані сторінки з довідковою інформацією або інструкції:
 
 - [`Preproc`](/reference/nodes/preproc): об’єднана попередня обробка зображень CVU для зміни розміру, перетворення кольорів, нормалізації, квантування, теселяції та створення списків ROI для середовища виконання.
-- [`CameraInput`](/reference/nodes/camera-input): кадри MIPI/libcamera від власного джерела з адаптивним передаванням пам’яті SiMaAI подальшим етапам обробки CVU/MLA.
+- [`CameraInput`](/reference/nodes/camera-input): кадри від власного джерела з камери MIPI/libcamera або, на бекенді Dataflow, з камери USB (UVC), і час захоплення кожного кадру для злиття даних сенсорів.
 - [`SimaBoxDecode`](/reference/boxdecode_decode_types): постобробка для виявлення об’єктів, яка декодує виходи моделі в обмежувальні рамки й використовує метадані попередньої обробки з попередніх етапів для відображення координат.
 
 <a id="boundary-nodes"></a>

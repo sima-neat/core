@@ -1,27 +1,42 @@
 ---
 title: "카메라 입력 노드"
-description: "소스에서 소유한 Neat 그래프를 위해 MIPI/libcamera CameraInput 소스 노드를 구성합니다."
+description: "Dataflow 또는 GStreamer 백엔드에서 소스 소유 Neat 그래프의 시작 부분에 MIPI(libcamera) 또는 USB(UVC) 카메라를 열고, 각 프레임의 캡처 시각을 읽습니다."
 sidebar_position: 2
 ---
 
 # 카메라 입력 노드
 
-`CameraInput`은 libcamera와 GStreamer의 `libcamerasrc`를 통해 노출된 MIPI 카메라에 대한 소스 노드입니다. 프레임이 `run.push(...)` 대신 DevKit 카메라 스택에서 가져와야 할 때 소스에서 소유한 그래프의 시작 부분에 사용합니다.
+`CameraInput`은 보드에 연결된 카메라를 위한 소스 노드입니다. libcamera로 노출되는 MIPI 카메라와 USB(UVC) 카메라를 지원합니다. 버스는 `CameraInputOptions::transport`로 선택합니다. 값은 `CameraTransport::MIPI`(기본값) 또는 `CameraTransport::USB`입니다. 프레임이 `run.push(...)` 대신 카메라에서 들어올 때, 소스 소유 그래프의 시작 부분에 이 노드를 사용합니다.
 
-작업 가이드는 [MIPI 카메라를 사용하세요.](/develop-apps/advanced-concepts/mipi-camera-input)를 참조하십시오.
+프로그램은 `set_backend(RunBackend::GStreamer)`를 호출하지 않는 한 Dataflow 백엔드에서 실행됩니다. 이 호출은 첫 `Graph`를 빌드하거나 첫 `Model`을 생성하기 전에 해야 합니다([백엔드](/develop-apps/contribute/architecture#pushpull-runtime-model) 참조). 백엔드마다 지원하는 카메라와 형식이 다릅니다. [백엔드별 지원 범위](#backends)를 참조하세요.
+
+작업 가이드는 [MIPI 카메라 사용하기](/develop-apps/advanced-concepts/mipi-camera-input)와 [USB 카메라 사용하기](/develop-apps/advanced-concepts/usb-camera-input)를 참조하세요.
 
 ## 필수 조건
 
-`CameraInput`을 사용하기 전에, Neat 외부에서 카메라를 실행하세요.
+MIPI 카메라를 사용하기 전에 Neat 밖에서 먼저 카메라를 초기화하세요.
 
-- Modalix DevKit의 전원이 꺼진 상태에서 카메라를 연결하십시오.
-- 캐리어 보드, 카메라 제조업체, 센서 및 포트에 맞는 `.dtbo` 오버레이를 선택합니다.
-- libcamera가 카메라 목록을 제대로 표시하는지 확인합니다.
-- 요청하려는 정확한 `format,width,height,framerate`로 `libcamerasrc`가 스트리밍할 수 있는지 확인하십시오.
+- Modalix DevKit의 전원이 꺼진 상태에서 카메라를 연결합니다.
+- 캐리어 보드, 카메라 제조업체, 센서, 포트에 맞는 `.dtbo` 오버레이를 선택합니다.
+- libcamera가 카메라를 나열하는지 확인합니다.
+- `libcamerasrc`가 요청하려는 정확한 `format,width,height,framerate`로 스트리밍할 수 있는지 확인합니다.
 
-`camera_name`은 libcamera 카메라 이름입니다. 기본 카메라를 사용하려면 이 값을 설정하지 않고, 보드가 둘 이상의 카메라를 지원하는 경우 `cam -l`에서 카메라 이름을 복사하여 설정하십시오.
+USB 카메라는 초기화가 필요 없습니다. DevKit USB 포트에 연결하기만 하면 됩니다.
+
+## 카메라 선택
+
+| 버스 | `camera_name` | 카메라 목록 확인 방법 | 모드 확인 방법 |
+| --- | --- | --- | --- |
+| MIPI | 선택 사항입니다. libcamera 카메라 이름입니다(예: `"imx477 5-001a"`). 설정하지 않으면 libcamera의 첫 번째 카메라를 사용합니다. | 보드에서 `cam -l`을 실행합니다. | 그 모드를 요청합니다. 카메라에 없는 모드는 `Graph::build`에서 실패합니다. |
+| USB | 필수입니다. `usb_camera_ids()`가 반환하는 고정 ID 중 하나입니다. USB 카메라에는 기본값이 없습니다. | `usb_camera_ids()`(Python: `pyneat.usb_camera_ids()`). | `camera_info(opt)`가 모드를 확인하고 카메라가 실제로 보내는 프레임을 읽습니다. |
+
+같은 버스의 카메라를 두 대 사용할 때는 `camera_name`을 각 `CameraInput`에 설정하세요. 설정하지 않으면 두 노드가 같은 카메라를 사용하려 하고, 두 번째 노드가 `Graph::build`에서 `io.open`으로 실패합니다.
+
+한 버스에만 적용되는 필드를 다른 버스에 설정하면, 그 필드 이름과 함께 거부됩니다. `allow_cpu_fallback = true`와 0이 아닌 `capture_buffer_count`는 MIPI 전용입니다.
 
 ## 빠른 시작
+
+MIPI 카메라:
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
@@ -32,13 +47,12 @@ sidebar_position: 2
 namespace neat = simaai::neat;
 
 neat::CameraInputOptions opt;
+opt.camera_name = "imx477 5-001a";  // from `cam -l`; leave unset for the first camera
 opt.width = 1920;
 opt.height = 1080;
 opt.framerate_num = 30;
 opt.framerate_den = 1;
 opt.format = "NV12";
-opt.buffer_name = "camera0";
-opt.allow_cpu_fallback = true;
 
 neat::Graph graph;
 graph.add(neat::nodes::CameraInput(opt));
@@ -55,13 +69,12 @@ neat::TensorList frame = run.pull(std::chrono::milliseconds(5000)).value();
 import pyneat
 
 opt = pyneat.CameraInputOptions()
+opt.camera_name = "imx477 5-001a"  # from `cam -l`; leave unset for the first camera
 opt.width = 1920
 opt.height = 1080
 opt.framerate_num = 30
 opt.framerate_den = 1
 opt.format = "NV12"
-opt.buffer_name = "camera0"
-opt.allow_cpu_fallback = True
 
 graph = pyneat.Graph()
 graph.add(pyneat.nodes.camera_input(opt))
@@ -74,78 +87,264 @@ frame = run.pull_result(timeout_ms=5000).value()
 </CodeTab>
 </CodeTabs>
 
-`CameraInput`이 소스 데이터를 소유하므로, 애플리케이션에 다른 앱에서 제공하는 입력이 실제로 필요한 경우가 아니라면 공개 `Input` 노드를 생성하지 않고 그래프를 구축하십시오.
+Dataflow 백엔드의 USB 카메라:
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+#include <neat.h>
+
+#include <iostream>
+
+namespace neat = simaai::neat;
+
+for (const std::string& id : neat::usb_camera_ids()) {
+  std::cout << id << "\n";
+}
+
+neat::CameraInputOptions opt;
+opt.transport = neat::CameraTransport::USB;
+opt.camera_name = neat::usb_camera_ids().at(0);
+opt.width = 1280;  // an exact mode the camera lists
+opt.height = 720;
+opt.framerate_num = 30;
+opt.framerate_den = 1;
+
+const neat::CameraInfo info = neat::camera_info(opt);  // throws if the mode is missing
+opt.format = info.decoded_format == neat::FormatTag::NV16 ? "NV16" : "NV12";
+
+neat::Graph graph;
+graph.add(neat::nodes::CameraInput(opt, info));
+graph.add(neat::nodes::Output("frames"));
+
+neat::Run run = graph.build();
+neat::TensorList frame = run.pull(std::chrono::milliseconds(5000)).value();
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+import pyneat
+
+print(pyneat.usb_camera_ids())
+
+opt = pyneat.CameraInputOptions()
+opt.transport = pyneat.CameraTransport.USB
+opt.camera_name = pyneat.usb_camera_ids()[0]
+opt.width = 1280  # an exact mode the camera lists
+opt.height = 720
+opt.framerate_num = 30
+opt.framerate_den = 1
+
+info = pyneat.camera_info(opt)  # raises if the mode is missing
+opt.format = "NV16" if info.decoded_format == pyneat.FormatTag.NV16 else "NV12"
+
+graph = pyneat.Graph()
+graph.add(pyneat.nodes.camera_input(opt, info))
+graph.add(pyneat.nodes.output("frames"))
+
+run = graph.build()
+frame = run.pull_result(timeout_ms=5000).value()
+```
+
+</CodeTab>
+</CodeTabs>
+
+`camera_info()`는 `CameraInput`과 같은 방식으로 옵션을 검증하고, ID로 카메라를 찾고, 카메라가 그 모드를 제공하는지 확인합니다. `NV12`, `NV16`, `MJPEG`에서는 프레임 하나를 읽습니다. `decoded_format`은 카메라의 JPEG가 디코딩되는 레이아웃입니다. 대부분의 웹캠은 4:2:2 JPEG를 보내며, 이는 `NV16`으로 디코딩됩니다. `YUYV`에서는 프레임을 읽지 않고 카메라의 색 정보를 `color`에 기록합니다. `info`를 `CameraInput`에 전달하면 빌드할 때 프레임을 다시 읽지 않아도 됩니다. 실패하면 예외가 발생하며(C++에서는 `std::runtime_error`), 메시지에 연결된 카메라의 ID 목록이나 카메라의 모드 목록이 나옵니다.
+
+`CameraInput`은 자신의 소스를 소유합니다. 프로그램은 이 노드에 프레임을 푸시하지 않습니다.
 
 ## API 인터페이스
 
 ```cpp
 namespace simaai::neat {
+enum class CameraTransport : std::uint8_t { MIPI, USB };
 struct CameraInputOptions;
+using CameraInfo = UsbCameraInfo;
+CameraInfo camera_info(const CameraInputOptions& opt);  // USB cameras
+std::vector<std::string> usb_camera_ids();
 class CameraInput;
 }
 
 namespace simaai::neat::nodes {
 std::shared_ptr<simaai::neat::Node> CameraInput(
     simaai::neat::CameraInputOptions opt = {});
+std::shared_ptr<simaai::neat::Node> CameraInput(
+    simaai::neat::CameraInputOptions opt, const simaai::neat::CameraInfo& info);
 std::shared_ptr<simaai::neat::Node> CameraInputWithCaptureBuffers(
     simaai::neat::CameraInputOptions opt,
     std::uint32_t capture_buffer_count);
 }
 ```
 
-파이썬:
+Python:
 
 ```python
 opt = pyneat.CameraInputOptions()
-node = pyneat.nodes.camera_input(opt, capture_buffer_count=32)
+node = pyneat.nodes.camera_input(opt, capture_buffer_count=32)  # MIPI
+node = pyneat.nodes.camera_input(opt, info)  # USB, info = pyneat.camera_info(opt)
 ```
 
 ## 옵션
 
-| 필드 | 기본값 | 설명 |
-| --- | --- | --- |
-| `camera_name` | 설정 해제 | 선택 사항: libcamera 카메라 이름입니다. 일반적으로 `cam -l`에서 복사합니다. 설정 해두면 libcamera가 기본 카메라를 선택합니다. |
-| `width` | `1920` | 픽셀 단위로 요청하는 프레임 너비입니다. 카메라 모드 및 오버레이에서 지원해야 합니다. |
-| `height` | `1080` | 픽셀 단위로 요청된 프레임 높이입니다. |
-| `framerate_num` | `30` | 프레임 속도 분자. |
-| `framerate_den` | `1` | 프레임 속도 분모입니다. `0`은 `1`로 정규화됩니다. |
-| `format` | `"NV12"` | 형식의 `video/x-raw`가 요청되었습니다. `NV12`는 권장되는 모델 전처리 경로입니다. |
-<<번역>>
-| `buffer_name` | `"camera"` | 후속 메타데이터 및 모델 경로 이름 지정에 사용되는 논리적 버퍼 이름입니다. |
-| `insert_queue` | `true` | 할당자 협상 및 제로 복사 검증 후에 작은 실시간 소스 큐를 삽입합니다. |
-| `leaky_queue` | `true` | 큐를 하류에서 누수되도록 만들어 실시간 그래프가 오래된 백로그보다 최신 프레임을 선호하도록 합니다. |
-| `queue_depth` | `2` | `insert_queue`가 참일 때, 대기열에 쌓을 수 있는 최대 버퍼 수입니다. |
-| `allow_cpu_fallback` | `false` | `false`인 경우 카메라의 DMA-BUF를 전달하고, 복사가 필요한 프레임이 있으면 실패합니다. Neat의 비공개 브리지가 이러한 프레임을 CMA DMA-BUF로 복사하도록 허용하려는 경우에만 `true`로 설정합니다. |
+| 필드 | 기본값 | MIPI | USB |
+| --- | --- | --- | --- |
+| `transport` | `CameraTransport::MIPI` | `MIPI` | `USB` |
+| `camera_name` | 미설정 | 선택 사항입니다. `cam -l`에서 확인한 libcamera 카메라 이름입니다. | 필수입니다. `usb_camera_ids()` 중 하나입니다. |
+| `width`, `height` | `1920`, `1080` | 요청하는 프레임 크기(픽셀)입니다. | 카메라가 제공하는 정확한 모드입니다. |
+| `framerate_num`, `framerate_den` | `30`, `1` | 요청하는 프레임 속도입니다. `framerate_den = 0`은 `1`로 정규화됩니다. | 카메라가 그 크기에 제공하는 정확한 속도입니다. 둘 다 0이 아니어야 합니다. |
+| `format` | `"NV12"` | `"NV12"` 같은 원시 형식입니다. | `"NV12"` 또는 `"NV16"`(하드웨어 디코더가 디코딩한 카메라의 JPEG로, `camera_info().decoded_format`이 알려 주는 형식), `"MJPEG"`, 또는 `"YUYV"`(짝수 너비)입니다. [백엔드별 지원 범위](#backends)를 참조하세요. |
+| `buffer_name` | `"camera"` | 다운스트림 메타데이터와 모델 경로 이름에 쓰이는 논리 버퍼 이름입니다. | 같습니다. |
+| `insert_queue` | `true` | 카메라 뒤에 작은 라이브 소스 큐를 둡니다. | 같습니다. |
+| `leaky_queue` | `true` | 큐가 가득 차면 가장 오래된 프레임을 버려, 라이브 그래프가 최신 프레임을 받게 합니다. | 같습니다. |
+| `queue_depth` | `2` | `insert_queue`가 true일 때 큐가 보관하는 프레임 수입니다. | 최대 `58`입니다. |
+| `allow_cpu_fallback` | `false` | GStreamer 백엔드: 카메라 브리지가 그대로 전달할 수 없는 프레임을 복사하도록 허용합니다. [제로 복사와 폴백](#zero-copy-and-fallback)을 참조하세요. | `true`이면 거부됩니다. USB 카메라는 장치 메모리로 캡처하며 복사하지 않습니다. |
 
-`capture_buffer_count`는 `CameraInputOptions` 필드가 아닌, `CameraInputWithCaptureBuffers`에 전달되는 인자입니다. 기본값은 `0`이며, 이는 카메라 파이프라인 자체의 기본값을 유지합니다. 카메라 파이프라인은 자체 제한을 검증하며, Neat의 공급자는 최대 `128`까지 지원합니다.
+`capture_buffer_count`는 `CameraInputWithCaptureBuffers`의 인자이며, `CameraInputOptions` 필드가 아닙니다. MIPI 카메라에 적용되며, USB 카메라에 0이 아닌 값을 주면 거부됩니다. 기본값은 `0`이며, 카메라 파이프라인 자체의 버퍼 수를 유지합니다. Neat는 최대 `128`까지 지원합니다.
+
+## 백엔드별 지원 범위 {#backends}
+
+| 카메라와 `format` | Dataflow 백엔드 | GStreamer 백엔드 |
+| --- | --- | --- |
+| MIPI, `NV12` | 지원합니다. | 지원합니다. |
+| MIPI, 다른 원시 형식 | `Graph::build`에서 거부됩니다(`misconfig.option_out_of_range`). 이 백엔드에서 MIPI 카메라는 `NV12` 프레임을 제공합니다. | 카메라가 그 형식을 제공하면 지원합니다. |
+| USB, `NV12` 또는 `NV16` | 지원합니다. 카메라의 JPEG가 `CameraInput` 안에서 디코딩되므로, 카메라 뒤에 `SimaDecode`를 두면 거부됩니다. | `Graph::build`에서 거부됩니다(`misconfig.pipeline_shape`). 같은 카메라 ID로 `nodes::UsbCameraInput`을 사용하세요. |
+| USB, `MJPEG` | 지원합니다. 프레임마다 JPEG 사진 하나를 `Output` 또는 `SimaDecode`(유형 `MJPEG`)로 보냅니다(그 사이에 `Queue`를 둘 수 있습니다). 모델이나 그 밖의 노드로 보내면 `Graph::build`에서 거부됩니다(`misconfig.pipeline_shape`). JPEG와 그 디코딩된 프레임을 함께 내보낼 수는 없습니다. `Output`을 `SimaDecode` 옆에 두면 거부됩니다. | `nodes::UsbCameraInput`을 사용하세요. |
+| USB, `YUYV` | 지원합니다. 패킹된 4:2:2 프레임을 `Output`으로 보내거나, 입력 형식이 `NV12`, `NV16` 또는 `YUYV`인 모델로 보냅니다. 짝수 너비만 지원합니다. 카메라 뒤에 디코더를 두면 거부됩니다(`misconfig.pipeline_shape`). | `nodes::UsbCameraInput`을 사용하세요([YUYV 캡처](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)). |
+
+거부 메시지는 지원되지 않는 항목과 다른 백엔드를 선택하는 방법을 알려 줍니다. 어느 백엔드도 다른 백엔드로 대신 전환하지 않습니다.
+
+Dataflow 백엔드에서는 모델의 입력 형식(`preprocess.color_convert.input_format`)이 카메라 프레임에 맞으면, 모델이 변환 단계 없이 카메라 프레임을 그대로 받습니다.
+
+| 카메라 프레임 | 모델 입력 형식 |
+| --- | --- |
+| `NV12` 또는 `NV16` | `NV12` 또는 `NV16` |
+| `YUYV` | `NV12`, `NV16` 또는 `YUYV` |
+
+모델의 전처리는 `NV12`와 `NV16` 프레임을 BT.601 전체 범위로 읽습니다. `YUYV` 카메라의 프레임은 카메라 자체의 색 정보, 즉 `camera_info().color`가 보고하는 값으로 읽습니다. 단, 모델의 `Preproc`이 `input_color`를 설정하면 그 값을 따릅니다.
+
+Dataflow 백엔드에서는 각 프레임에 캡처 시각도 담깁니다. [프레임 시각과 센서 융합](#frame-time)을 참조하세요. GStreamer 백엔드에서는 `Tensor::metadata()`에 `media`가 없습니다.
 
 ## 입력 및 출력 계약
 
-| 계약 항목 | 행동 |
+| 계약 항목 | 동작 |
 | --- | --- |
-| 입력 역할: | 소스 노드. 이 그래프는 카메라에서 프레임을 가져옵니다. 앱에서 샘플을 이 노드로 보내지는 않습니다. |
-| 출력 미디어 유형: | `video/x-raw`. |
-| 출력 형식 | 요청된 형식은 일반적으로 `format`, 보통 `NV12`입니다. |
-| 메모리 계약 | 카메라 자체의 DMA-BUF가 복사 없이 다운스트림으로 전달됩니다. 폴백 기능이 활성화되면 하나의 DMA-BUF가 아닌 프레임은 후속 CVU/MLA 단계를 위해 CMA DMA-BUF로 복사됩니다. |
-| 요청된 옵션을 기반으로 정지된 힌트를 통해 기능 제한을 확정합니다. 런타임 기능 제한 협상은 여전히 카메라 스택에 따라 달라집니다. | |
+| 입력 역할 | 소스 노드입니다. 그래프가 카메라에서 프레임을 가져오며, 앱은 이 노드에 샘플을 푸시하지 않습니다. |
+| 출력 미디어 유형 | `video/x-raw`입니다. `format`이 `"MJPEG"`이면 `image/jpeg`이며, 샘플마다 인코딩된 JPEG 사진 하나가 담깁니다(`PayloadType::Encoded`, 코덱 `JPEG`). |
+| 출력 형식 | 요청한 `format`입니다. `YUYV` 프레임에는 GStreamer 이름인 `YUY2` 태그가 붙으며, 텐서는 HWC 레이아웃의 `UInt8`이고 형태는 `{height, width, 2}`입니다. |
+| 메모리 계약 | 카메라 프레임은 복사 없이 장치 메모리에 담긴 채로 다운스트림에 전달됩니다. GStreamer 백엔드에서 폴백을 활성화하면, 하나의 DMA-BUF가 아닌 MIPI 프레임은 CMA DMA-BUF로 복사됩니다. |
+| Caps 확실성 | 요청한 옵션을 기반으로 한 정적 힌트입니다. |
 
-## 제로 복사 및 대체
+## 프레임 시각과 센서 융합 {#frame-time}
 
-`allow_cpu_fallback = false`는 기본값이며 엄격한 제로 복사 방식을 요청합니다. 카메라는 각 프레임을 자체 DMA-BUF에 기록하고, 모든 다운스트림 단계는 그 동일한 메모리를 읽습니다. Neat는 카메라의 메모리를 소유하지 않으므로 `libcamerasrc` 속성이 필요하지 않습니다. 물리적으로 연속된 DMA-BUF는 모두 유효한 EV74 입력이며, Neat의 EV74 허용 검사는 해당 DMA-BUF가 CMA 힙 또는 카메라의 연속 캡처 할당자(`videobuf2_dma_contig`)에서 온 경우 이를 받아들입니다.
+Dataflow 백엔드에서는 모든 카메라 프레임과, 그 프레임으로 계산한 모든 모델 출력에 캡처 시각이 담깁니다. `Tensor::metadata()`로 읽습니다(Python: 속성 `tensor.metadata`).
 
-Neat는 항상 자체 카메라 브리지를 capsfilter 바로 뒤, 라이브 큐 앞에 배치합니다. 브리지는 `GST_QUERY_ALLOCATION`을 통해 소스에 `GstVideoMeta`를 첨부하도록 요청한 다음, 평면들이 하나의 DMA-BUF 안에 연속으로 배치된 각 프레임을 단일 메모리로 전달하며, 모든 소비자가 해제할 때까지 카메라의 버퍼를 유지합니다. 엄격한 모드에서는 이 방식으로 전달할 수 없는 프레임이 파이프라인을 실패시키고, 폴백이 활성화된 경우에는 대신 CMA DMA-BUF로 복사됩니다.
+| 필드 | 의미 |
+| --- | --- |
+| `stamp.source_time` | 프레임의 시각이며, 프레임의 `clock` 필드가 가리키는 클록 기준입니다. 보드의 카메라는 `ClockId::Monotonic`, 즉 보드의 `CLOCK_MONOTONIC`입니다. |
+| `media.instant` | `source_time`이 프레임의 어느 순간을 나타내는지 알려 줍니다. |
+| `media.exposure_ns` | 카메라가 보고한 프레임의 노출 시간입니다. 카메라가 보고하지 않으면 `-1`입니다. |
+| `media.wall_ns` | 같은 순간을 보드의 실제 시계(`CLOCK_REALTIME`, 1970년 이후 나노초)로 나타낸 값입니다. 알 수 없으면 `0`입니다. |
 
-다운스트림 소유자를 기반으로 `capture_buffer_count`를 카메라 팩토리에 전달합니다. 임시 인코더 또는 딥 비동기 ML 그래프는 32개의 버퍼가 필요할 수 있습니다. 낮은 대기 시간의 CV 그래프는 더 적은 버퍼를 사용하고 오래된 프레임을 삭제할 수 있습니다. 이 설정은 ISP 출력/애플리케이션 주기를 제어합니다. 커널의 개인 CSI-to-ISP RAW 전송 링을 확장하지 않으며 GStreamer의 `queue_depth` 삭제 정책과 독립적입니다. Platform 3.0에서는 `libcamerasrc`에 `buffer-count` 속성이 없으므로 해당 플랫폼에서는 `capture_buffer_count`를 `0`으로 두십시오.
+`source_time`이 나타내는 순간은 버스에 따라 다릅니다.
 
-브리지는 카메라 자체의 버퍼를 전달하므로, 다운스트림 단계가 아직 보유하고 있는 각 프레임은 libcamera 캡처 링의 버퍼 하나를 묶어 둡니다(Platform 3.0에서 IMX477로 1080p NV12를 캡처할 때 8개 버퍼). 그만큼 많은 프레임을 보유하는 그래프는 프레임을 삭제하는 대신 캡처를 정지시키므로, 가져온 프레임은 즉시 해제하십시오.
+| 카메라 | `media.instant` | `source_time`이 나타내는 순간 |
+| --- | --- | --- |
+| MIPI | `FrameEnd` | 센서 프레임이 보드에 모두 도착한 시점입니다(ISP 이전). |
+| USB | `Arrival` | 카메라 자체 처리와 USB 전송을 거친 뒤 프레임이 보드에 도착한 시점입니다. |
+| IP (RTSP) | `Arrival` | 프레임이 보드에 도착한 시점입니다. `wall_ns`는 송신 측의 실제 시계 기준입니다. |
 
-프레임이 평면들이 연속으로 배치된 하나의 DMA-BUF가 아닐 때 이미 존재하는 브리지가 복사할 수 있도록 `allow_cpu_fallback = true`를 명시적으로 설정합니다. 브리지는 그러한 DMA-BUF인 프레임은 계속 그대로 전달합니다. 그렇지 않으면 카메라 프레임을 비공개 풀의 CMA DMA-BUF로 복사하고 다운스트림 단계에서 예상하는 메타데이터를 연결합니다. 이 풀은 `queue_depth`에 의해 제한되는 대신 필요에 따라 최대 128개 버퍼까지 증가하므로 다운스트림의 누수 큐가 브리지가 먼저 중단되지 않고 오래된 프레임을 삭제할 수 있습니다.
+MIPI 카메라의 노출 중간 시점은 다음과 같습니다.
 
-폴백 이름은 브리지가 OS/libcamera 버퍼를 허용할 수 있음을 의미합니다. 크기 조정, 색상 변환 또는 정규화를 CPU로 이동해야 한다는 의미는 아닙니다. 해당 경로를 지원하는 경우 모델에서 관리하는 CVU 전처리에서 이러한 작업을 수행하십시오.
+```text
+mid_exposure = source_time - readout - exposure_ns / 2
+```
 
-`CameraInput`에 대해 `OsToSima` 노드를 직접 추가하지 마십시오. 적응은 카메라 소스 경로에 속합니다.
+`readout`은 센서 모드의 상수입니다. 카메라-IMU 캘리브레이션에서 구한 고정 시간 오프셋을 사용하세요. USB 카메라나 IP 카메라의 도착 시각은 노출보다 늦으며, 그 지연은 프로그램이 읽을 수 없습니다. 이 지연도 고정 오프셋으로 캘리브레이션하되, 변동이 더 크다는 점을 감안하세요.
 
-## 일반적인 그래프 모양
+카메라를 다른 센서와 융합하려면 모든 센서를 하나의 클록, 즉 보드의 `CLOCK_MONOTONIC`으로 읽으세요(C++에서는 `clock_gettime(CLOCK_MONOTONIC)`, Python에서는 `time.monotonic_ns()`). 두 `source_time` 값은 `clock` 필드가 같을 때만 비교하세요.
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+#include <neat.h>
+
+#include <cstdint>
+#include <iostream>
+
+namespace neat = simaai::neat;
+
+void print_frame_time(neat::Run& run, std::int64_t readout_ns) {
+  neat::Result<neat::TensorList> result = run.pull("frames", std::chrono::milliseconds(1000));
+  if (!result.ok()) {
+    return;
+  }
+  const neat::TensorMetadata md = result.value().front().metadata();
+  if (md.stamp.source_time.clock != neat::ClockId::Monotonic || !md.media) {
+    return;  // no capture time, for example on the GStreamer backend
+  }
+  const neat::TensorMedia& media = *md.media;
+  std::int64_t t = md.stamp.source_time.ns;
+  if (media.instant == neat::TensorMedia::Instant::FrameEnd && media.exposure_ns >= 0) {
+    t = t - readout_ns - media.exposure_ns / 2;  // middle of the exposure
+  }
+  std::cout << "frame at " << t << " ns (CLOCK_MONOTONIC), wall " << media.wall_ns << "\n";
+}
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+import pyneat
+
+
+def frame_time(run, readout_ns):
+    result = run.pull_result("frames", 1000)
+    if not result.ok:
+        return None
+    md = result.value()[0].metadata
+    if md.stamp.source_time.clock != pyneat.ClockId.Monotonic or md.media is None:
+        return None  # no capture time, for example on the GStreamer backend
+    t = md.stamp.source_time.ns
+    if (md.media.instant == pyneat.TensorMetadata.Media.Instant.FrameEnd
+            and md.media.exposure_ns >= 0):
+        t = t - readout_ns - md.media.exposure_ns // 2  # middle of the exposure
+    return t  # nanoseconds on CLOCK_MONOTONIC, as time.monotonic_ns()
+```
+
+</CodeTab>
+</CodeTabs>
+
+## 제한 사항
+
+- 한 번에 한 프로그램만 카메라를 점유할 수 있습니다. 두 번째 프로그램이나 같은 카메라의 두 번째 `CameraInput`은 `Graph::build`에서 `io.open`으로 실패합니다.
+- `capture_buffer_count`는 최대 `128`입니다. 카메라가 제공하는 프레임 수는 카메라 드라이버가 정합니다. MIPI 카메라의 프레임을 드라이버가 제공하는 수보다 많이 동시에 보유하는 그래프는 `Graph::build`에서 `misconfig.option_out_of_range`로 실패하며, 메시지에 해당 수치가 나옵니다. `capture_buffer_count`, `queue_depth`, 또는 `max_buffers`(카메라 뒤의 `Queue` 또는 `Output`)를 낮추세요.
+- MIPI 카메라의 처음 몇 프레임은 요청한 프레임 속도보다 빨리 들어올 수 있으며, 그 뒤에 속도가 안정됩니다. 시간을 측정할 때는 프레임 수가 아니라 `source_time`을 사용하세요.
+- 분리되거나 전송을 멈춘 로컬 카메라는 다시 연결되지 않습니다. 그래프를 다시 빌드하세요. IP 카메라는 재연결 옵션에 따라 다시 연결됩니다.
+
+## 제로 복사와 폴백 {#zero-copy-and-fallback}
+
+이 섹션은 GStreamer 백엔드의 MIPI 카메라에 적용됩니다. Dataflow 백엔드에서는 카메라가 복사 없이 장치 메모리로 캡처하며, `allow_cpu_fallback`은 아무 효과가 없습니다.
+
+`allow_cpu_fallback = false`가 기본값이며, 엄격한 제로 복사를 요청합니다. 카메라는 각 프레임을 자체 DMA-BUF에 기록하고, 모든 다운스트림 단계는 그 같은 메모리를 읽습니다. Neat는 카메라의 메모리를 소유하지 않으므로 `libcamerasrc` 속성은 필요하지 않습니다. 물리적으로 연속된 DMA-BUF는 모두 유효한 EV74 입력입니다. Neat의 EV74 허용 검사는 DMA-BUF가 CMA 힙이나 카메라의 연속 캡처 할당자(`videobuf2_dma_contig`)에서 온 경우 이를 받아들입니다.
+
+Neat는 항상 자체 카메라 브리지를 capsfilter 바로 뒤, 라이브 큐 앞에 둡니다. 브리지는 소스에 `GstVideoMeta`를 첨부하도록 `GST_QUERY_ALLOCATION`으로 요청한 다음, 평면들이 하나의 DMA-BUF 안에 연이어 놓인 프레임을 단일 메모리로 전달하며, 모든 소비자가 해제할 때까지 카메라의 버퍼를 유지합니다. 엄격 모드에서는 이렇게 전달할 수 없는 프레임이 있으면 파이프라인이 실패하고, 폴백을 활성화하면 그 프레임은 CMA DMA-BUF로 복사됩니다.
+
+`capture_buffer_count`는 다운스트림에서 프레임을 보유하는 쪽에 맞춰 카메라 팩토리에 전달합니다. 시간적 인코더나 깊은 비동기 ML 그래프에는 버퍼가 32개 필요할 수 있고, 저지연 CV 그래프는 더 적게 사용하고 오래된 프레임을 버릴 수 있습니다. 이 설정은 ISP 출력/애플리케이션 주기만 제어합니다. 커널 내부의 CSI-to-ISP RAW 전송 링을 늘리지 않으며, GStreamer `queue_depth`의 프레임 버림 정책과도 무관합니다. Platform 3.0에서는 `libcamerasrc`에 `buffer-count` 속성이 없으므로, 그 플랫폼에서는 `capture_buffer_count`를 `0`으로 두세요.
+
+브리지는 카메라 자체의 버퍼를 전달하므로, 다운스트림 단계가 아직 보유한 프레임마다 libcamera 캡처 링의 버퍼가 하나씩 묶입니다(Platform 3.0에서 IMX477로 1080p NV12를 캡처하면 8개). 그만큼 많은 프레임을 보유한 그래프는 프레임을 버리는 대신 캡처가 멈추므로, 가져온 프레임은 바로 해제하세요.
+
+프레임이 평면들이 연이어 놓인 하나의 DMA-BUF가 아닐 때 기존 브리지가 복사할 수 있도록 하려면 `allow_cpu_fallback = true`를 명시적으로 설정하세요. 그런 DMA-BUF인 프레임은 브리지가 계속 그대로 전달합니다. 그렇지 않은 프레임은 비공개 풀의 CMA DMA-BUF로 복사하고, 다운스트림 단계가 기대하는 메타데이터를 첨부합니다. 이 풀은 `queue_depth`로 제한되지 않고 필요에 따라 최대 128개 버퍼까지 늘어나므로, 브리지가 먼저 멈추지 않고 다운스트림의 누수 큐가 오래된 프레임을 버릴 수 있습니다.
+
+폴백이라는 이름은 브리지가 OS/libcamera 버퍼를 받을 수 있다는 뜻입니다. 크기 조정, 색 변환, 정규화를 CPU로 옮기라는 뜻은 아닙니다. 경로가 지원하는 한 이러한 작업은 모델이 관리하는 CVU 전처리에 두세요.
+
+`OsToSima` 노드를 `CameraInput`용으로 직접 추가하지 마세요. 이 변환은 카메라 소스 경로가 담당합니다.
+
+## 일반적인 그래프 형태
 
 카메라 프레임을 직접 가져오기:
 
@@ -153,22 +352,59 @@ Neat는 항상 자체 카메라 브리지를 capsfilter 바로 뒤, 라이브 �
 CameraInput -> Output
 ```
 
-모델에 카메라를 적용하여 실행합니다.
+카메라를 모델로 실행하기:
 
 ```text
 CameraInput -> model.graph({include_input=false, include_output=true})
 ```
 
-모델 파이프라인의 경우, `Model::Options::preprocess` 또는 `pyneat.ModelOptions.preprocess`를 통해 전처리 설정을 구성하여 크기 조정, 색상 변환, 정규화, 양자화 및 테셀레이션이 모델에서 관리하는 CVU 경로 내에 있도록 합니다.
+모델 파이프라인에서는 `Model::Options::preprocess` 또는 `pyneat.ModelOptions.preprocess`로 전처리를 구성하여, 크기 조정, 색 변환, 정규화, 양자화, 테셀레이션이 모델이 관리하는 CVU 경로에 머물게 하세요.
 
-## 고장 유형
+Dataflow 백엔드에서는 여러 카메라를 하나의 모델로 실행하거나, 하나의 `Output`에서 가져올 수 있습니다.
 
-| 오류 | 발생 가능한 원인 |
+```text
+CameraInput (MIPI, NV12)  --+
+CameraInput (USB, YUYV)   --+--> model.graph(...) or Output
+RtspDecodedInput (IP)     --+
+```
+
+카메라마다 버스, 프레임 크기, 형식이 달라도 됩니다. [여러 카메라를 하나의 모델로 연결하기](/develop-apps/development-workflow/graph#several-cameras-into-one-model-on-the-dataflow-backend)를 참조하세요.
+
+## 실패 유형 {#failures}
+
+Dataflow 백엔드에서 카메라가 실패하면, MIPI 카메라와 USB 카메라 모두 다음 코드 중 하나가 붙습니다. 메시지에는 `CameraInput`과 카메라의 이름이 나오고, 힌트가 해결 방법을 알려 줍니다.
+
+| 발생한 상황 | 오류 코드 | 해결 방법 |
+| --- | --- | --- |
+| 카메라가 연결되어 있지 않거나, `camera_name`에 해당하는 카메라가 없습니다. | `io.camera_not_found` | 카메라를 연결하거나, 연결된 카메라의 이름을 전달하세요(USB: `usb_camera_ids()`, MIPI: `cam -l`). |
+| 다른 프로그램이나 이 그래프의 다른 `CameraInput`이 카메라를 점유하고 있습니다. | `io.open` | 다른 프로그램을 중지하세요. 카메라가 두 대이면 `camera_name`을 각 `CameraInput`에 설정하세요. |
+| USB 카메라가 해당 모드에 필요한 USB 대역폭을 확보하지 못합니다. | `io.open` | 같은 USB 컨트롤러의 다른 카메라에 더 작은 모드나 더 낮은 속도를 요청하거나, 이 카메라를 다른 컨트롤러에 연결하세요. |
+| 그래프를 빌드할 때 USB 카메라가 프레임을 보내지 않습니다. 예를 들어 카메라를 연결한 직후입니다. | `io.open` | 그래프를 다시 빌드하세요. |
+| 카메라가 요청한 형식, 크기, 프레임 속도를 제공하지 않습니다. | `misconfig.media_caps` | 카메라가 제공하는 모드를 요청하세요. USB 카메라는 메시지에 모드 목록이 나오며, `camera_info()`로 빌드 전에 모드를 확인할 수 있습니다. |
+| USB 카메라의 JPEG가 `format`이 지정한 것과 다른 레이아웃으로 디코딩됩니다(`format`이 `NV12`인데 `NV16`으로 디코딩되는 경우, 또는 그 반대). | `misconfig.media_format` | `format`을 `camera_info().decoded_format`으로 설정하세요. |
+| 카메라에 홀수 너비나 높이를 요청했거나, MIPI 카메라에 너비나 높이를 0으로 요청했습니다. | `misconfig.media_caps` | 1280x720처럼 짝수 너비와 높이를 요청하세요. |
+| `SimaDecode`가 `MJPEG` 카메라 뒤에 있으면서 카메라와 다른 크기나 프레임 속도를 지정합니다(`dec_width`, `dec_height`, `dec_fps`). | `misconfig.media_caps` | 이 옵션들을 설정하지 않거나, 카메라의 모드로 설정하세요. |
+| `NV16` 또는 `YUYV` 카메라 뒤의 모델이 [백엔드별 지원 범위](#backends)에 없는 입력 형식을 사용합니다. | `misconfig.media_format` | 모델의 `preprocess.color_convert.input_format`을 카메라 프레임에 맞는 형식으로 설정하세요. |
+| 버스에 맞지 않는 옵션입니다. 예를 들어 `camera_name`이 없는 USB 카메라, 홀수 너비의 `"YUYV"`, USB 카메라의 `allow_cpu_fallback = true`입니다. | 노드를 생성할 때 `std::invalid_argument` | 메시지가 가리키는 필드를 수정하세요. |
+| 그래프가 카메라 드라이버가 제공하는 수보다 많은 MIPI 카메라 프레임을 동시에 보유합니다. | `misconfig.option_out_of_range` | `capture_buffer_count`, `queue_depth`, 또는 `max_buffers`(카메라 뒤의 `Queue` 또는 `Output`)를 낮추세요. |
+| 보드의 Neat 런타임이 카메라 라이브러리 없이 설치되었습니다. | `build.plugin_missing` | 메시지 안내대로 GStreamer 백엔드를 선택하세요. |
+| 그래프 실행 중에 카메라가 분리되거나 전송을 멈췄습니다. | `io.camera_not_found` | 아래를 참조하세요. |
+
+그래프 실행 중에 카메라가 분리되거나 전송을 멈추면 다음과 같이 동작합니다.
+
+- 콘솔에 `[WARN] camera '<source>' (CameraInput '<camera>') is disconnected (<reason>)`가 출력됩니다.
+- `run.poll_source_event()`가 그 소스에 대해 `SourceStatus::Disconnected`를 한 번 보고합니다.
+- 카메라의 `Output`은 이미 보유한 프레임을 반환한 다음, `Closed`(`io.camera_not_found`)를 반환합니다. 카메라가 여러 대인 그래프는 나머지 카메라로 계속 실행됩니다.
+
+보드의 카메라는 자동으로 다시 연결되지 않습니다. 카메라가 복구되면 그래프를 다시 빌드하세요.
+
+### GStreamer 백엔드의 실패
+
+| 오류 | 가능한 원인 |
 | --- | --- |
-| `build.plugin_missing` | 런타임 플러그인 세트에서 `libcamerasrc` 또는 `neatcamerabridge`가 누락되었습니다. |
-| `misconfig.media_caps` / `not-negotiated` | 카메라가 요청된 형식, 해상도 또는 프레임 속도를 지원하지 않습니다. |
-| `misconfig.media_caps` / `gstreamer.camera_configuration_unsupported` | 카메라가 요청된 해상도 또는 픽셀 형식을 제공하지 않아 `libcamerasrc`의 협상이 실패했습니다. 지원되는 크기로 캡처하세요. 모델 그래프에서는 모델 전처리가 크기를 조정하도록 하고, 그 밖의 그래프에서는 `VideoScale` 다음에 `CapsRaw`를 사용하세요. |
-| 엄격한 제로 복사 오류, | `allow_cpu_fallback`은 false이고 카메라가 평면들이 연속으로 배치된 하나의 DMA-BUF가 아닌 프레임을 전달했습니다. |
-| 풀 타임아웃 | 카메라가 프레임을 전송하지 못했거나, 그래프에 역압력이 발생했거나, 카메라 스택이 스트리밍을 중단했습니다. |
-<<번역>>
-| 녹색, 보라색 또는 색조가 강한 프레임 | 프레임 형식 또는 모델의 색상 변환 전처리 과정에 오류가 있거나, 카메라 ISP/libcamera 출력에 이미 색조가 적용되어 있습니다. 먼저 `NV12` 캡처를 Neat에서 확인하십시오. |
+| `build.plugin_missing` | 런타임 플러그인 세트에 `libcamerasrc` 또는 `neatcamerabridge`가 없습니다. |
+| `misconfig.media_caps` / `not-negotiated` | 카메라가 요청한 형식, 해상도 또는 프레임 속도를 지원하지 않습니다. |
+| `misconfig.media_caps` / `gstreamer.camera_configuration_unsupported` | 카메라가 요청한 해상도나 픽셀 형식을 제공하지 않아 `libcamerasrc`의 협상이 실패했습니다. 지원되는 크기로 캡처하세요. 모델 그래프에서는 모델 전처리가 크기를 조정하게 하고, 그 밖의 그래프에서는 `VideoScale` 다음에 `CapsRaw`를 사용하세요. |
+| 엄격한 제로 복사 오류 | `allow_cpu_fallback`이 false인데 카메라가 평면들이 연이어 놓인 하나의 DMA-BUF가 아닌 프레임을 전달했습니다. |
+| pull 타임아웃 | 카메라가 프레임을 전달하지 않았거나, 그래프에 역압이 걸렸거나, 카메라 스택이 스트리밍을 멈췄습니다. |
+| 녹색, 보라색 또는 색조가 강한 프레임 | 프레임 형식이나 모델 전처리의 색 변환이 잘못되었거나, 카메라 ISP/libcamera 출력에 이미 색조가 있습니다. 먼저 Neat 밖에서 `NV12` 캡처를 검증하세요. |

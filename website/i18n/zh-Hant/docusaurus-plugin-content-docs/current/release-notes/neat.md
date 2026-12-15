@@ -18,6 +18,13 @@ SiMa.ai Neat Library 的版本資訊。
 
 - `UsbCameraInput` 可擷取未壓縮的 YUYV 模式。將 `UsbCameraInputOptions::format` 設為 `UsbCameraFormat::YUYV`；`usb_camera_info()` 會檢查確切的模式，並傳回攝影機的色彩矩陣、範圍和色度資訊。將它們傳給 `PreprocOptions::input_color` 以對影格執行模型，並傳給 `ColorConvertOptions::input_colorimetry` 以轉換為 H.264 所需的 NV12。`SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` 會拒絕編碼器前的任何 CPU 轉換。預設格式仍為 MJPEG。請參閱[使用 USB 攝影機](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)。
 
+### Dataflow 後端上的攝影機 {#v070-dataflow-cameras}
+
+- `CameraInput` 可在 Dataflow 後端開啟 MIPI 與 USB（UVC）攝影機。若是 USB 攝影機，請將 `CameraInputOptions::transport` 設為 `CameraTransport::USB`，並將 `camera_name` 設為 `usb_camera_ids()` 傳回的其中一個 ID；`camera_info()` 會在建置前檢查其模式。MIPI 攝影機提供 `NV12` 影格；USB 攝影機則提供解碼為 `NV12` 或 `NV16` 的 JPEG、JPEG 本身（`MJPEG`），或未壓縮的 `YUYV` 影格。在 GStreamer 後端，USB 攝影機請繼續使用 `UsbCameraInput`。請參閱[各後端支援的內容](/reference/nodes/camera-input#backends)。
+- 在 Dataflow 後端，大小、格式與匯流排（IP、MIPI 與 USB）不同的攝影機都能送入同一個模型或同一個 `Output`，不需要設定任何選項：每個結果都以其所屬攝影機的像素表示，每個拉取的影格也都由其所屬攝影機描述。一個模型最多可接收 16 種不同的影格排列與 64 台攝影機。輸入格式為 `NV12` 的模型也能接收 `NV16` 與 `YUYV` 攝影機。請參閱[將多台攝影機接入同一個模型](/develop-apps/development-workflow/graph#several-cameras-into-one-model-on-the-dataflow-backend)。
+- 每個攝影機影格，以及由它計算出的每個模型輸出，都附有以板子的單調時鐘表示的擷取時間。`Tensor::metadata()` 新增 `media.instant`（`stamp.source_time` 標記的是哪個時刻）、`media.exposure_ns` 與 `media.wall_ns`，可用來將攝影機與其他感測器融合。請參閱[影格時間與感測器融合](/reference/nodes/camera-input#frame-time)。
+- 攝影機不存在、正在使用中、USB 頻寬不足，或被要求使用它沒有的模式時，`Graph::build` 會以 `io.camera_not_found`、`io.open` 或 `misconfig.media_caps` 失敗。圖執行期間被拔除的攝影機，會以 `io.camera_not_found` 關閉其輸出。請參閱[失敗模式](/reference/nodes/camera-input#failures)。
+
 ### 棄用項目 {#v070-deprecations}
 
 - C++ 和 PyNeat 的 `RunAdvancedOptions::prepare_output_cpu_visible` 已棄用，並將於 1.0 移除。請勿設定此欄位。Core 會在對應輸出張量時處理 CPU 存取所需的同步。

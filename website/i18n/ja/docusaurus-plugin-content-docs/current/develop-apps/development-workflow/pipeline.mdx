@@ -1337,18 +1337,19 @@ except pyneat.NeatError as error:
 
 設定したコーデックの映像なしで応答したカメラ、またはオプションで指定したものと異なるフレームサイズで応答したカメラは `Error` を返し、`error.code == "misconfig.media_caps"` となります。
 
-他のカメラと 1 つの出力にマージされたカメラが応答しない場合も、マージ内の別のカメラが応答していれば `graph.build()` は戻ります。マージされた出力は最初から他のカメラのフレームを配信します。再接続が有効な場合、そのカメラは応答した時点でマージに加わります。その後に他のカメラと異なるフレームサイズを送った場合は `Disconnected` を報告し、他のカメラは配信を続けます。再接続が無効な場合、そのカメラは `Disconnected` イベントを 1 回報告します。マージ内のどのカメラも応答しない場合も `graph.build()` は戻ります。再接続が有効な場合、各カメラは `Reconnecting` を報告し、マージは最初に応答したカメラで開始され、他のカメラは応答した時点で加わります。再接続が無効なカメラは `Disconnected` を 1 回報告し、再試行されません。試行できるカメラが残っていない場合、カメラ自身の出力は `io.rtsp_connection_failed` で `Closed` を返し、マージされた出力は、実行中のマージですべてのカメラが終了したときと同じく、`io.source_ended` で `Closed` を返します。Dataflow バックエンドでは、どのカメラも応答せず、アプリケーションの入力がマージにプッシュされる場合は、引き続きビルドが失敗します (`io.rtsp_connection_failed`、エラーにはそのカメラの名前が含まれます)。応答したマージ内のカメラにオフラインのカメラと同じコーデックのものがない場合、ビルドは `misconfig.option_out_of_range` で失敗します。ビルド時にどのカメラも応答していなかった場合は、マージの出力がそのエラーを返します。
+他のカメラと 1 つの出力にマージされたカメラが応答しない場合も、マージ内の別のカメラが応答していれば `graph.build()` は戻ります。マージされた出力は最初から他のカメラのフレームを配信します。再接続が有効な場合、そのカメラは応答した時点でマージに加わります。その後に他のカメラと異なるフレームサイズを送った場合は `Disconnected` を報告し、他のカメラは配信を続けます。Dataflow バックエンドでは、そのカメラが送るべきサイズは、ビルド時に応答した同じコーデックのカメラのうち、最初のカメラのサイズです。再接続が無効な場合、そのカメラは `Disconnected` イベントを 1 回報告します。マージ内のどのカメラも応答しない場合も `graph.build()` は戻ります。再接続が有効な場合、各カメラは `Reconnecting` を報告し、マージは最初に応答したカメラで開始され、他のカメラは応答した時点で加わります。再接続が無効なカメラは `Disconnected` を 1 回報告し、再試行されません。試行できるカメラが残っていない場合、カメラ自身の出力は `io.rtsp_connection_failed` で `Closed` を返し、マージされた出力は、実行中のマージですべてのカメラが終了したときと同じく、`io.source_ended` で `Closed` を返します。Dataflow バックエンドでは、どのカメラも応答せず、アプリケーションの入力がマージにプッシュされる場合は、引き続きビルドが失敗します (`io.rtsp_connection_failed`、エラーにはそのカメラの名前が含まれます)。応答したマージ内のカメラにオフラインのカメラと同じコーデックのものがない場合、ビルドは `misconfig.option_out_of_range` で失敗します。ビルド時にどのカメラも応答していなかった場合は、マージの出力がそのエラーを返します。
 
 ## Dataflow バックエンドのカメラコーデック
 
-`RtspDecodedInput` は `codec = RtspCodec::H264`、`RtspCodec::H265`、`RtspCodec::MJPEG` のいずれでも Dataflow バックエンドで動作します。`RtspEncodedInput` の後に同じコーデックの `SimaDecode` を置いた構成も同様です。Motion JPEG カメラは 4:2:0 ストリームを `NV12` に、4:2:2 ストリームを `NV16` にデコードします。4:2:2 カメラには `out_format = FormatTag::NV16` を設定してください。もう一方のクロマのストリームは、どちらのバックエンドでも `Graph::build` で `misconfig.media_format` として拒否されます。入力フォーマットが `NV16`（`PreprocessColorFormat::NV16`）の Model は、どちらのバックエンドでも 4:2:2 カメラの後ろで動作します。同じフレームサイズの複数の 4:2:2 カメラを 1 つの Model に接続した場合も同様です。
+`RtspDecodedInput` は `codec = RtspCodec::H264`、`RtspCodec::H265`、`RtspCodec::MJPEG` のいずれでも Dataflow バックエンドで動作します。`RtspEncodedInput` の後に同じコーデックの `SimaDecode` を置いた構成も同様です。Motion JPEG カメラは 4:2:0 ストリームを `NV12` に、4:2:2 ストリームを `NV16` にデコードします。4:2:2 カメラには `out_format = FormatTag::NV16` を設定してください。もう一方のクロマのストリームは、どちらのバックエンドでも `Graph::build` で `misconfig.media_format` として拒否されます。入力フォーマットが `NV16`（`PreprocessColorFormat::NV16`）の Model は、どちらのバックエンドでも 4:2:2 カメラの後ろで動作します。同じフレームサイズの複数の 4:2:2 カメラを 1 つの Model に接続した場合も同様です。Dataflow バックエンドでは、入力フォーマットが `NV12` の Model も 4:2:2 カメラの後ろで動作し、1 つの Model に接続するカメラはサイズとフォーマットが異なっていてもかまいません。[複数のカメラを 1 つのモデルに接続する](/develop-apps/development-workflow/graph#several-cameras-into-one-model-on-the-dataflow-backend)を参照してください。
 
 2 つのバックエンドの違い:
 
 | ケース | GStreamer バックエンド | Dataflow バックエンド |
 |---|---|---|
 | パラメーターセットまたはピクチャのない H.265 カメラ | 最初の pull で `runtime.element_failed`、または `Graph::build` で `misconfig.media_format` | `Graph::build` で `codec.invalid_stream` |
-| 入力フォーマットが未設定または `NV12` の Model に 4:2:2 Motion JPEG カメラを接続 | 結果なしで動作します | `Graph::build` で `misconfig.media_format` |
+| 入力フォーマットが未設定の Model に 4:2:2 Motion JPEG カメラを接続 | 結果なしで動作します | `Graph::build` で `misconfig.media_format` |
+| 入力フォーマットが `NV12` の Model に 4:2:2 Motion JPEG カメラを接続 | 結果なしで動作します | 動作します。Model の前処理が `NV16` フレームを読み取ります |
 
 ## カメラのエンコード済みストリームを取得する
 

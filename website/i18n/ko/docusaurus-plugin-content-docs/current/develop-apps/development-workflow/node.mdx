@@ -84,8 +84,8 @@ graph.add(pyneat.groups.video_input(vopt))
 | 앱이 전체 샘플을 가져옴 | `nodes::Output("name", options)` | `pyneat.nodes.output("name", options)` |
 | 파일에서 프레임 읽기 | `nodes::FileInput(...)` 더하기 디코딩 노드, 또는 `nodes::groups::VideoInputGroup(...)` | `pyneat.nodes.file_input(...)` 더하기 디코딩 노드, 또는 `pyneat.groups.video_input(...)` |
 | `run_rtsp()`로 정지 이미지 스트리밍 | `nodes::StillImageInput(...)` | `pyneat.nodes.still_image_input(...)` |
-| MIPI/libcamera 카메라 읽기 | `nodes::CameraInput(...)` | `pyneat.nodes.camera_input(...)` |
-| USB(UVC) MJPEG 카메라 읽기 | `nodes::UsbCameraInput(...)` | `pyneat.nodes.usb_camera_input(...)` |
+| MIPI/libcamera 카메라 또는 Dataflow 백엔드의 USB(UVC) 카메라 읽기 | `nodes::CameraInput(...)` | `pyneat.nodes.camera_input(...)` |
+| GStreamer 백엔드의 USB(UVC) MJPEG 또는 YUYV 카메라 읽기 | `nodes::UsbCameraInput(...)` | `pyneat.nodes.usb_camera_input(...)` |
 | RTSP 스트림 읽기 | `nodes::RTSPInput(...)`, `nodes::groups::RtspEncodedInput(...)`, 또는 `nodes::groups::RtspDecodedInput(...)` | `pyneat.nodes.rtsp_input(...)`, `pyneat.groups.rtsp_encoded_input(...)`, 또는 `pyneat.groups.rtsp_decoded_input(...)` |
 | HTTP 멀티파트 MJPEG 읽기 | `nodes::groups::HttpMjpegDecodedInput(...)`, 또는 `nodes::HttpSource(...)`, `MultipartJpegDemux()`, `JpegParse()` (수동 프레임 구성) | `pyneat.groups.http_mjpeg_decoded_input(...)`, 또는 `pyneat.nodes.http_source(...)`, `pyneat.nodes.multipart_jpeg_demux()`, `pyneat.nodes.jpeg_parse()` |
 | 이미지 디코딩 | `nodes::ImageDecode()` 또는 `nodes::JpegDecode()` | `pyneat.nodes.image_decode()` 또는 `pyneat.nodes.jpeg_decode()` |
@@ -363,7 +363,7 @@ run = graph.build()
 일부 SiMa 노드는 매우 일반적이어서 별도의 참고 자료 또는 사용 방법 페이지가 있습니다.
 
 - [`Preproc`](/reference/nodes/preproc): 크기 조정, 색상 변환, 정규화, 양자화, 테셀레이션 및 런타임 ROI 목록을 위한 통합 CVU 이미지 전처리.
-- [`CameraInput`](/reference/nodes/camera-input): 소스에서 소유한 MIPI/libcamera 프레임으로, 후속 CVU/MLA 단계를 위해 적응형 SiMaAI 메모리 핸드오프를 수행합니다.
+- [`CameraInput`](/reference/nodes/camera-input): MIPI/libcamera 카메라 또는 Dataflow 백엔드의 USB(UVC) 카메라에서 오는 소스 소유 프레임. 센서 융합을 위해 각 프레임의 캡처 시각을 담습니다.
 - [`SimaBoxDecode`](/reference/boxdecode_decode_types): 모델 헤드를 바운딩 박스로 디코딩하고 상위 전처리 메타데이터를 사용하여 좌표 매핑을 수행하는 감지 후처리.
 
 <a id="boundary-nodes"></a>

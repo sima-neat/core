@@ -37,6 +37,10 @@ Neat 從第二階段開始。它不會選擇 `.dtbo` 疊加層、載入感測器
 - `libcamerasrc` 可以協商所需的 `video/x-raw` caps，通常是 `NV12`；
 - caps 與您在 Neat 中設定的模型預處理相符。
 
+在預設的 Dataflow 後端上，`CameraInput` 會自行透過 libcamera 開啟相機，並輸出 `NV12` 影格；其他 `format` 會在 `Graph::build` 時遭拒絕。在 GStreamer 後端上，它會透過 `libcamerasrc` 以您要求的格式串流。請參閱[各後端支援的內容](/reference/nodes/camera-input#backends)。
+
+在 Dataflow 後端上，每個影格也附有擷取時間，可用來將相機與 IMU 或其他感測器融合：請參閱[影格時間與感測器融合](/reference/nodes/camera-input#frame-time)。
+
 如果這些條件尚未滿足，請先修復相機堆疊。Neat 圖可以精確，但它無法將未綁定的感測器轉換為串流。
 
 ## 驗證相機串流
@@ -221,7 +225,37 @@ route.advanced_execution.postprocess_target = "DSP"
 
 讓 `decode_type` 保持未設定，並在您需要原始 MLA 張量時，保留 `mla_only = true`。僅在模型路徑應輸出已解碼的檢測或分割資料時，設定 `decode_type`。
 
+## 使用兩台相機 {#two-cameras}
+
+在板子上執行 `cam -l`，並在每個 `CameraInput` 上設定 `camera_name`。若未設定，兩個節點都會開啟 libcamera 的第一台相機，第二個節點會使 `Graph::build` 以 `io.open` 失敗。
+
+```cpp
+#include <neat.h>
+
+namespace neat = simaai::neat;
+
+neat::CameraInputOptions left;
+left.camera_name = "imx477 5-001a";  // names from `cam -l`
+neat::CameraInputOptions right = left;
+right.camera_name = "imx477 6-001a";
+
+auto cam0 = neat::nodes::CameraInput(left);
+auto cam1 = neat::nodes::CameraInput(right);
+auto out0 = neat::nodes::Output("left");
+auto out1 = neat::nodes::Output("right");
+
+neat::Graph graph;
+graph.connect(cam0, out0);
+graph.connect(cam1, out1);
+neat::Run run = graph.build();
+neat::TensorList frame = run.pull("left", std::chrono::milliseconds(5000)).value();
+```
+
+若要以同一個模型處理兩台相機，請如[將多台攝影機接入同一個模型](/develop-apps/development-workflow/graph#several-cameras-into-one-model-on-the-dataflow-backend)所述，將每個 `CameraInput` 連接到同一個模型圖；每個結果的 `Sample::stream_id` 會標示其相機。在 Dataflow 後端上，這些相機的大小與格式可以不同，也可以是 USB 或 IP 攝影機。
+
 ## 選擇正確的記憶體模式
+
+本節適用於 GStreamer 後端。在 Dataflow 後端上，相機會直接擷取到裝置記憶體而不複製，`allow_cpu_fallback` 沒有作用。
 
 `CameraInput` 有兩種模式：
 
@@ -254,7 +288,11 @@ route.advanced_execution.postprocess_target = "DSP"
 | 缺少 `libcamerasrc` | 安裝與 DevKit 建置相符的 Neat/runtime 相機影像或相機套件。 |
 | `misconfig.media_caps` 或 `not-negotiated` | 使用 `gst-launch-1.0` 驗證確切的 `format,width,height,framerate`。嘗試使用已知的受支援模式，例如 `NV12 1920x1080@30`。 |
 | 嚴格的零拷貝失敗 | 設定 `allow_cpu_fallback = true`，或使用將每個影格以單一 DMA-BUF 傳遞的相機堆疊。 |
+| `io.camera_not_found` | `camera_name` 不是 `cam -l` 列出的名稱，或未偵測到相機。 |
+| `io.open` | 另一個程式正在使用相機，或兩個 `CameraInput` 節點開啟了同一台相機：請在每個節點上設定 `camera_name`。 |
+| `misconfig.media_caps` 指出大小為奇數 | 請要求偶數的寬度與高度。 |
+| Dataflow 後端上的 `build.plugin_missing` | 板子上的 Neat 執行階段沒有相機程式庫。請依訊息所述選擇 GStreamer 後端。 |
 | 輸出色彩看起來不正確 | 確認畫面是否被解釋為 `NV12`，而不是 RGB/BGR。如果直接從 `libcamerasrc` 產生的 JPEG 也是不正確的，請在除錯 Neat 之前除錯相機 ISP/調整。 |
 | 吞吐量低 | 移除 CPU 影像轉換/縮放，持續拉取，並使用優先考慮即時性的即時來源佇列原則。 |
 
-有關更多症狀，請參閱 [疑難排解](/reference/troubleshooting)。
+如需所有錯誤碼，請參閱 [CameraInput 失敗模式](/reference/nodes/camera-input#failures)。有關更多症狀，請參閱 [疑難排解](/reference/troubleshooting)。

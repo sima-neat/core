@@ -1,11 +1,61 @@
 ---
 title: "USB 카메라 사용하기"
-description: "UsbCameraInput으로 USB(UVC) 웹캠의 MJPEG 또는 YUYV 프레임을 읽고, JPEG를 전달하거나 디코딩하거나, YUYV 프레임을 모델과 H.264 뷰어에 공급합니다. 장치 번호나 파이프라인 문자열은 필요 없습니다."
+description: "Dataflow 백엔드에서는 CameraInput으로 USB(UVC) 웹캠의 프레임을 읽고, GStreamer 백엔드에서는 UsbCameraInput으로 MJPEG와 YUYV 프레임을 읽습니다. JPEG를 전달하거나 디코딩하거나, YUYV 프레임을 모델과 H.264 뷰어에 공급합니다. 장치 번호나 파이프라인 문자열은 필요 없습니다."
 sidebar_position: 5
 slug: /develop-apps/advanced-concepts/usb-camera-input
 ---
 
 # USB 카메라 사용하기
+
+기본 백엔드인 Dataflow 백엔드에서는 다음 섹션처럼 `nodes::CameraInput`과 `transport = CameraTransport::USB`로 USB(UVC) 웹캠을 엽니다. GStreamer 백엔드에서는 `nodes::UsbCameraInput`을 사용하며, 이 페이지의 나머지 부분에서 이를 설명합니다.
+
+## CameraInput으로 카메라 열기 {#camera-input}
+
+`usb_camera_ids()`로 연결된 카메라를 나열하고, ID 하나를 `camera_name`으로 전달합니다. 너비, 높이, 프레임 속도는 카메라가 제공하는 모드여야 합니다. `camera_info(opt)`는 빌드 전에 모드를 확인하고, 카메라의 JPEG가 디코딩되는 레이아웃인 `decoded_format`을 알려 줍니다.
+
+```cpp
+#include <neat.h>
+
+namespace neat = simaai::neat;
+
+neat::CameraInputOptions opt;
+opt.transport = neat::CameraTransport::USB;
+opt.camera_name = neat::usb_camera_ids().at(0);
+opt.width = 1280;
+opt.height = 720;
+opt.framerate_num = 30;
+opt.framerate_den = 1;
+
+const neat::CameraInfo info = neat::camera_info(opt);
+opt.format = info.decoded_format == neat::FormatTag::NV16 ? "NV16" : "NV12";
+
+neat::Graph graph;
+graph.add(neat::nodes::CameraInput(opt, info));
+graph.add(neat::nodes::Output("frames"));
+neat::Run run = graph.build();
+```
+
+`format`은 카메라가 보내는 것과 그래프가 받는 것을 정합니다.
+
+| `format` | 카메라가 보내는 것 | `Output`이 받는 것 | 모델로 보내기 |
+| --- | --- | --- | --- |
+| `"NV12"` 또는 `"NV16"` | JPEG(`CameraInput` 안의 하드웨어 디코더가 디코딩) | `NV12` 또는 `NV16` 프레임 | 모델의 입력 형식이 `NV12` 또는 `NV16`이면 직접 보냅니다 |
+| `"MJPEG"` | JPEG | pull마다 JPEG 사진 하나(`PayloadType::Encoded`, 코덱 `JPEG`) | `SimaDecode`(유형 `MJPEG`)를 거쳐야만 보낼 수 있습니다 |
+| `"YUYV"` | 압축되지 않은 패킹된 4:2:2 프레임 | `YUY2` 프레임, `UInt8`, 형태 `{height, width, 2}` | 모델의 입력 형식이 `NV12`, `NV16` 또는 `YUYV`이면 직접 보냅니다 |
+
+대부분의 웹캠은 4:2:2 JPEG를 보내며, 이는 `NV16`으로 디코딩됩니다. 입력 형식(`preprocess.color_convert.input_format`)이 `NV12`인 모델은 `NV16` 프레임도 받으므로, 어느 종류의 웹캠 뒤에서도 같은 모델이 실행됩니다.
+
+`"MJPEG"` 카메라의 JPEG를 디코딩하려면 카메라 뒤에 `SimaDecode`(유형 `MJPEG`)를 두고 `out_format`을 `decoded_format`으로 설정하세요. 한 그래프에서 JPEG와 그 디코딩된 프레임을 함께 가져올 수는 없습니다. `Output`을 `SimaDecode` 옆에 두면 거부됩니다. `SimaDecode`를 `"NV12"`, `"NV16"`, `"YUYV"` 카메라 뒤에 두어도 거부됩니다.
+
+`"YUYV"`에는 너비가 짝수인 YUYV 모드를 고르세요. `camera_info()`는 카메라의 색 정보를 `info.color`에 기록하며, 카메라 뒤의 모델은 그 색 정보로 프레임을 읽습니다. 다른 색 정보로 읽으려면 `input_color`를 모델의 `Preproc`에 설정하세요. YUYV 프레임은 JPEG보다 훨씬 많은 USB 대역폭이 필요하므로, 카메라는 YUYV를 더 낮은 해상도나 프레임 속도로 제공합니다.
+
+각 프레임에는 보드의 단조 클록 기준 도착 시각이 담깁니다. [프레임 시각과 센서 융합](/reference/nodes/camera-input#frame-time)을 참조하세요. 옵션, 백엔드별 지원 형식, 오류 코드는 [CameraInput 레퍼런스](/reference/nodes/camera-input)를 참조하세요. USB 카메라 두 대의 모드가 크면 서로 다른 USB 컨트롤러에 연결하세요. 한 컨트롤러에 연결된 카메라들은 대역폭을 나눠 쓰며, 대역폭을 충분히 얻지 못한 카메라는 `io.open`으로 빌드에 실패합니다.
+
+그래프 실행 중에 분리된 USB 카메라는 자동으로 다시 연결되지 않으며, 그 카메라의 `Output`은 `Closed`(`io.camera_not_found`)를 반환합니다. 카메라를 다시 연결한 뒤 그래프를 다시 빌드하세요.
+
+## GStreamer 백엔드에서 UsbCameraInput 사용하기 {#usb-camera-input}
+
+Dataflow 백엔드는 `UsbCameraInput`을 `Graph::build`에서 거부합니다(`misconfig.pipeline_shape`). 이 노드를 사용하려면 `set_backend(RunBackend::GStreamer)`(Python: `pyneat.set_backend(pyneat.RunBackend.GStreamer)`)를 호출하세요. 이 호출은 프로그램이 첫 `Graph`를 빌드하거나 첫 `Model`을 생성하기 전에 해야 합니다.
 
 `nodes::UsbCameraInput`은 USB(UVC) 웹캠을 읽습니다. 기본적으로 MJPEG를 캡처하여 카메라의 JPEG 프레임을 출력하며, `format`을 `UsbCameraFormat::YUYV`로 설정하면 [YUYV 캡처](#capture-yuyv)에 설명한 대로 압축되지 않은 YUYV 프레임을 대신 캡처합니다. 카메라의 고정 ID를 전달하세요. `UsbCameraInputOptions`는 ([MIPI 카메라](./mipi-camera-input.md)의) `CameraInputOptions`와 같은 필드 이름과 기본값을 사용하지만, `camera_name`은 필수이고 `format`은 `UsbCameraFormat`이며 기본값은 `MJPEG`입니다.
 

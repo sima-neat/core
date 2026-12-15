@@ -1,27 +1,42 @@
 ---
 title: "Вузол CameraInput"
-description: "Налаштуйте вузол-джерело CameraInput для MIPI/libcamera у графах Neat із власним джерелом."
+description: "Відкрийте камеру MIPI (libcamera) або USB (UVC) на початку графа Neat із власним джерелом, на бекенді Dataflow або GStreamer, і зчитуйте час захоплення кожного кадру."
 sidebar_position: 2
 ---
 
 # Вузол CameraInput
 
-`CameraInput` — це вузол-джерело для камер MIPI, доступних через libcamera і GStreamer `libcamerasrc`. Використовуйте його на початку графа з власним джерелом, коли кадри мають надходити зі стеку камер DevKit, а не з `run.push(...)`.
+`CameraInput` — це вузол-джерело для камери на платі: камери MIPI, доступної через libcamera, або USB-камери (UVC). `CameraInputOptions::transport` вибирає шину: `CameraTransport::MIPI` (за замовчуванням) або `CameraTransport::USB`. Використовуйте вузол на початку графа з власним джерелом, коли кадри надходять із камери, а не з `run.push(...)`.
 
-Покроковий посібник див. на сторінці [Використання камери MIPI](/develop-apps/advanced-concepts/mipi-camera-input).
+Програма працює на бекенді Dataflow, якщо вона не викликає `set_backend(RunBackend::GStreamer)` до того, як збере свій перший `Graph` або створить свій перший `Model` (див. [бекенд](/develop-apps/contribute/architecture#pushpull-runtime-model)). Кожен бекенд підтримує свій набір камер і форматів: див. [Що підтримує кожен бекенд](#backends).
+
+Покрокові посібники див. на сторінках [Використання камери MIPI](/develop-apps/advanced-concepts/mipi-camera-input) і [Використання USB-камери](/develop-apps/advanced-concepts/usb-camera-input).
 
 ## Необхідні умови
 
-Перш ніж використовувати `CameraInput`, запустіть камеру поза Neat:
+Перш ніж використовувати камеру MIPI, запустіть її поза Neat:
 
 - під’єднайте камеру, коли Modalix DevKit вимкнено;
 - виберіть оверлей `.dtbo`, що відповідає платі-носію, виробнику камери, сенсору й порту;
 - переконайтеся, що libcamera показує камеру в списку;
 - переконайтеся, що `libcamerasrc` може передавати потік саме з тими `format,width,height,framerate`, які ви плануєте запитувати.
 
-`camera_name` — це назва камери в libcamera. Не задавайте її, щоб використати камеру за замовчуванням, або скопіюйте назву з виводу `cam -l`, якщо плата надає більше однієї камери.
+USB-камеру не потрібно запускати окремо: під’єднайте її до USB-порту DevKit.
+
+## Вибір камери
+
+| Шина | `camera_name` | Як отримати список камер | Як перевірити режим |
+| --- | --- | --- | --- |
+| MIPI | Необов’язкове. Назва камери в libcamera, наприклад `"imx477 5-001a"`. Якщо не задано, використовується перша камера libcamera. | Виконайте `cam -l` на платі. | Запитайте його; якщо камера не має такого режиму, `Graph::build` завершується помилкою. |
+| USB | Обов’язкове. Один зі стабільних ідентифікаторів, які повертає `usb_camera_ids()`. USB-камери за замовчуванням немає. | `usb_camera_ids()` (у Python `pyneat.usb_camera_ids()`). | `camera_info(opt)` перевіряє режим і зчитує, що надсилає камера. |
+
+Якщо у вас дві камери на одній шині, задайте `camera_name` для кожного `CameraInput`. Без цього обидва вузли беруть ту саму камеру, і другий вузол спричиняє збій `Graph::build` з помилкою `io.open`.
+
+Поле, яке стосується лише однієї шини, відхиляється, якщо його задано для іншої, і повідомлення називає це поле: `allow_cpu_fallback = true` і ненульовий `capture_buffer_count` — лише для MIPI.
 
 ## Швидкий старт
+
+Камера MIPI:
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
@@ -32,13 +47,12 @@ sidebar_position: 2
 namespace neat = simaai::neat;
 
 neat::CameraInputOptions opt;
+opt.camera_name = "imx477 5-001a";  // from `cam -l`; leave unset for the first camera
 opt.width = 1920;
 opt.height = 1080;
 opt.framerate_num = 30;
 opt.framerate_den = 1;
 opt.format = "NV12";
-opt.buffer_name = "camera0";
-opt.allow_cpu_fallback = true;
 
 neat::Graph graph;
 graph.add(neat::nodes::CameraInput(opt));
@@ -55,13 +69,12 @@ neat::TensorList frame = run.pull(std::chrono::milliseconds(5000)).value();
 import pyneat
 
 opt = pyneat.CameraInputOptions()
+opt.camera_name = "imx477 5-001a"  # from `cam -l`; leave unset for the first camera
 opt.width = 1920
 opt.height = 1080
 opt.framerate_num = 30
 opt.framerate_den = 1
 opt.format = "NV12"
-opt.buffer_name = "camera0"
-opt.allow_cpu_fallback = True
 
 graph = pyneat.Graph()
 graph.add(pyneat.nodes.camera_input(opt))
@@ -74,19 +87,92 @@ frame = run.pull_result(timeout_ms=5000).value()
 </CodeTab>
 </CodeTabs>
 
-Оскільки джерелом володіє `CameraInput`, будуйте граф без публічного вузла `Input`, якщо тільки ваш застосунок справді не має ще одного входу, у який він сам надсилає дані.
+USB-камера на бекенді Dataflow:
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+#include <neat.h>
+
+#include <iostream>
+
+namespace neat = simaai::neat;
+
+for (const std::string& id : neat::usb_camera_ids()) {
+  std::cout << id << "\n";
+}
+
+neat::CameraInputOptions opt;
+opt.transport = neat::CameraTransport::USB;
+opt.camera_name = neat::usb_camera_ids().at(0);
+opt.width = 1280;  // an exact mode the camera lists
+opt.height = 720;
+opt.framerate_num = 30;
+opt.framerate_den = 1;
+
+const neat::CameraInfo info = neat::camera_info(opt);  // throws if the mode is missing
+opt.format = info.decoded_format == neat::FormatTag::NV16 ? "NV16" : "NV12";
+
+neat::Graph graph;
+graph.add(neat::nodes::CameraInput(opt, info));
+graph.add(neat::nodes::Output("frames"));
+
+neat::Run run = graph.build();
+neat::TensorList frame = run.pull(std::chrono::milliseconds(5000)).value();
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+import pyneat
+
+print(pyneat.usb_camera_ids())
+
+opt = pyneat.CameraInputOptions()
+opt.transport = pyneat.CameraTransport.USB
+opt.camera_name = pyneat.usb_camera_ids()[0]
+opt.width = 1280  # an exact mode the camera lists
+opt.height = 720
+opt.framerate_num = 30
+opt.framerate_den = 1
+
+info = pyneat.camera_info(opt)  # raises if the mode is missing
+opt.format = "NV16" if info.decoded_format == pyneat.FormatTag.NV16 else "NV12"
+
+graph = pyneat.Graph()
+graph.add(pyneat.nodes.camera_input(opt, info))
+graph.add(pyneat.nodes.output("frames"))
+
+run = graph.build()
+frame = run.pull_result(timeout_ms=5000).value()
+```
+
+</CodeTab>
+</CodeTabs>
+
+`camera_info()` перевіряє параметри так само, як `CameraInput`, знаходить камеру за ідентифікатором, перевіряє, що камера пропонує цей режим, а для `NV12`, `NV16` і `MJPEG` зчитує один кадр: `decoded_format` — це розміщення, у яке декодуються JPEG камери. Більшість вебкамер надсилає JPEG 4:2:2, які декодуються в `NV16`. Для `YUYV` функція не зчитує кадр, а записує колір камери в `color`. Якщо передати `info` у `CameraInput`, збирання не зчитуватиме кадр удруге. У разі збою генерується виняток (`std::runtime_error` у C++) з повідомленням, яке перелічує під’єднані ідентифікатори або режими камери.
+
+Джерелом володіє `CameraInput`: програма не надсилає в нього кадри.
 
 ## Інтерфейс API
 
 ```cpp
 namespace simaai::neat {
+enum class CameraTransport : std::uint8_t { MIPI, USB };
 struct CameraInputOptions;
+using CameraInfo = UsbCameraInfo;
+CameraInfo camera_info(const CameraInputOptions& opt);  // USB cameras
+std::vector<std::string> usb_camera_ids();
 class CameraInput;
 }
 
 namespace simaai::neat::nodes {
 std::shared_ptr<simaai::neat::Node> CameraInput(
     simaai::neat::CameraInputOptions opt = {});
+std::shared_ptr<simaai::neat::Node> CameraInput(
+    simaai::neat::CameraInputOptions opt, const simaai::neat::CameraInfo& info);
 std::shared_ptr<simaai::neat::Node> CameraInputWithCaptureBuffers(
     simaai::neat::CameraInputOptions opt,
     std::uint32_t capture_buffer_count);
@@ -97,38 +183,152 @@ Python:
 
 ```python
 opt = pyneat.CameraInputOptions()
-node = pyneat.nodes.camera_input(opt, capture_buffer_count=32)
+node = pyneat.nodes.camera_input(opt, capture_buffer_count=32)  # MIPI
+node = pyneat.nodes.camera_input(opt, info)  # USB, info = pyneat.camera_info(opt)
 ```
 
 ## Параметри
 
-| Поле | За замовчуванням | Значення |
-| --- | --- | --- |
-| `camera_name` | не задано | Необов’язкова назва камери в libcamera, зазвичай скопійована з `cam -l`. Не задавайте її, щоб libcamera вибрала камеру за замовчуванням. |
-| `width` | `1920` | Запитана ширина кадру в пікселях. Має підтримуватися режимом камери та оверлеєм. |
-| `height` | `1080` | Запитана висота кадру в пікселях. |
-| `framerate_num` | `30` | Чисельник частоти кадрів. |
-| `framerate_den` | `1` | Знаменник частоти кадрів. `0` нормалізується до `1`. |
-| `format` | `"NV12"` | Запитаний формат `video/x-raw`. `NV12` — рекомендований шлях для попередньої обробки моделі. |
-| `buffer_name` | `"camera"` | Логічна назва буфера, що використовується в метаданих нижче за потоком та в іменуванні маршрутів моделі. |
-| `insert_queue` | `true` | Вставляє невелику чергу живого джерела після узгодження розподільника й перевірки режиму без копіювання. |
-| `leaky_queue` | `true` | Вмикає для черги відкидання кадрів (leaky downstream), щоб живі графи надавали перевагу свіжим кадрам, а не застарілим, що накопичилися в черзі. |
-| `queue_depth` | `2` | Максимальна кількість буферів у черзі, коли `insert_queue` має значення true. |
-| `allow_cpu_fallback` | `false` | Якщо `false`, DMA-BUF камери передається далі, а будь-який кадр, що потребував би копіювання, спричиняє помилку. Установлюйте `true`, лише щоб дозволити приватному мосту Neat копіювати такі кадри в DMA-BUF CMA. |
+| Поле | За замовчуванням | MIPI | USB |
+| --- | --- | --- | --- |
+| `transport` | `CameraTransport::MIPI` | `MIPI` | `USB` |
+| `camera_name` | не задано | Необов’язкова назва камери в libcamera з `cam -l`. | Обов’язкове, одне з `usb_camera_ids()`. |
+| `width`, `height` | `1920`, `1080` | Запитаний розмір кадру в пікселях. | Точний режим, який пропонує камера. |
+| `framerate_num`, `framerate_den` | `30`, `1` | Запитана частота кадрів. `framerate_den = 0` нормалізується до `1`. | Точна частота, яку камера пропонує для цього розміру; обидва значення ненульові. |
+| `format` | `"NV12"` | Формат необроблених кадрів, наприклад `"NV12"`. | `"NV12"` або `"NV16"` (JPEG камери, декодовані апаратним декодером; потрібний із двох називає `camera_info().decoded_format`), `"MJPEG"` або `"YUYV"` (парна ширина). Див. [Що підтримує кожен бекенд](#backends). |
+| `buffer_name` | `"camera"` | Логічна назва буфера, що використовується в метаданих нижче за потоком та в іменуванні маршрутів моделі. | Так само. |
+| `insert_queue` | `true` | Вставляє невелику чергу живого джерела після камери. | Так само. |
+| `leaky_queue` | `true` | Коли черга заповнена, відкидає найстаріший кадр, щоб живі графи отримували свіжі кадри. | Так само. |
+| `queue_depth` | `2` | Кількість кадрів у черзі, коли `insert_queue` має значення true. | Не більше `58`. |
+| `allow_cpu_fallback` | `false` | Бекенд GStreamer: дозволяє мосту камери копіювати кадр, який він не може передати далі напряму. Див. [Режим без копіювання й резервний варіант](#zero-copy-and-fallback). | Відхиляється, якщо `true`: USB-камера захоплює кадри в пам’ять пристрою й ніколи їх не копіює. |
 
-`capture_buffer_count` — це аргумент `CameraInputWithCaptureBuffers`, а не поле `CameraInputOptions`. За замовчуванням він дорівнює `0`, що зберігає власне значення конвеєра камери за замовчуванням. Конвеєр камери сам перевіряє свою межу; провайдер Neat підтримує щонайбільше `128`.
+`capture_buffer_count` — це аргумент `CameraInputWithCaptureBuffers`, а не поле `CameraInputOptions`. Він стосується камер MIPI; ненульове значення для USB-камери відхиляється. За замовчуванням він дорівнює `0`, що зберігає власну кількість буферів конвеєра камери. Neat підтримує щонайбільше `128`.
+
+## Що підтримує кожен бекенд {#backends}
+
+| Камера й `format` | Бекенд Dataflow | Бекенд GStreamer |
+| --- | --- | --- |
+| MIPI, `NV12` | Так. | Так. |
+| MIPI, інший необроблений формат | Відхиляється під час `Graph::build` (`misconfig.option_out_of_range`): на цьому бекенді камера MIPI видає кадри `NV12`. | Так, якщо камера його пропонує. |
+| USB, `NV12` або `NV16` | Так: JPEG камери декодуються всередині `CameraInput`, тому `SimaDecode` після камери відхиляється. | Відхиляється під час `Graph::build` (`misconfig.pipeline_shape`): використовуйте `nodes::UsbCameraInput` з тим самим ідентифікатором камери. |
+| USB, `MJPEG` | Так: одне зображення JPEG на кадр, до `Output` або до `SimaDecode` типу `MJPEG` (між ними можна поставити `Queue`). До моделі чи будь-якого іншого вузла — відхиляється під час `Graph::build` (`misconfig.pipeline_shape`). JPEG і декодовані з них кадри не можуть виходити одночасно: `Output` поряд із `SimaDecode` відхиляється. | Використовуйте `nodes::UsbCameraInput`. |
+| USB, `YUYV` | Так: упаковані кадри 4:2:2 до `Output` або до моделі, вхідний формат якої `NV12`, `NV16` або `YUYV`. Лише парна ширина. Декодер після камери відхиляється (`misconfig.pipeline_shape`). | Використовуйте `nodes::UsbCameraInput` ([Захоплення YUYV](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)). |
+
+Повідомлення про відхилення називає те, що не підтримується, і пояснює, як вибрати інший бекенд. Жоден бекенд не перемикається на інший автоматично.
+
+На бекенді Dataflow модель приймає кадри камери такими, як вони надходять, без етапу перетворення, якщо її вхідний формат (`preprocess.color_convert.input_format`) їм відповідає:
+
+| Кадри камери | Вхідний формат моделі |
+| --- | --- |
+| `NV12` або `NV16` | `NV12` або `NV16` |
+| `YUYV` | `NV12`, `NV16` або `YUYV` |
+
+Попередня обробка моделі читає кадри `NV12` і `NV16` як BT.601 з повним діапазоном. Кадри камери `YUYV` вона читає з власним кольором камери, який повідомляє `camera_info().color`, якщо `Preproc` моделі не задає `input_color`.
+
+На бекенді Dataflow кожен кадр також несе час свого захоплення: див. [Час кадру й злиття даних сенсорів](#frame-time). На бекенді GStreamer `Tensor::metadata()` не містить `media`.
 
 ## Контракт входу й виходу
 
 | Елемент контракту | Поведінка |
 | --- | --- |
 | Роль входу | Вузол-джерело. Граф отримує кадри з камери; застосунок не надсилає зразки в цей вузол. |
-| Тип медіа на виході | `video/x-raw`. |
-| Формат виходу | Запитаний `format`, зазвичай `NV12`. |
-| Контракт пам’яті | Власний DMA-BUF камери передається нижче за потоком без копіювання. Якщо резервний варіант увімкнено, кадр, який не є одним DMA-BUF, копіюється в DMA-BUF CMA для етапів CVU/MLA нижче за потоком. |
-| Визначеність caps | Статична підказка на основі запитаних параметрів. Узгодження caps під час виконання все одно залежить від стеку камер. |
+| Тип медіа на виході | `video/x-raw`. З `format` `"MJPEG"`: `image/jpeg`, одне закодоване зображення JPEG на зразок (`PayloadType::Encoded`, кодек `JPEG`). |
+| Формат виходу | Запитаний `format`. Кадр `YUYV` має позначку `YUY2`, як його називає GStreamer, а його тензор має тип `UInt8` у розміщенні HWC і форму `{height, width, 2}`. |
+| Контракт пам’яті | Кадри камери передаються нижче за потоком у пам’яті пристрою без копіювання. На бекенді GStreamer з увімкненим резервним варіантом кадр MIPI, який не є одним DMA-BUF, копіюється в DMA-BUF CMA. |
+| Визначеність caps | Статична підказка на основі запитаних параметрів. |
 
-## Режим без копіювання й резервний варіант
+## Час кадру й злиття даних сенсорів {#frame-time}
+
+На бекенді Dataflow кожен кадр камери й кожен вихід моделі, обчислений із нього, несе час захоплення кадру. Прочитайте його через `Tensor::metadata()` (у Python — властивість `tensor.metadata`):
+
+| Поле | Значення |
+| --- | --- |
+| `stamp.source_time` | Час кадру за годинником, який називає поле `clock`. Для камери на платі це `ClockId::Monotonic`, тобто `CLOCK_MONOTONIC` плати. |
+| `media.instant` | Яку мить кадру позначає `source_time`. |
+| `media.exposure_ns` | Час експозиції кадру, як його повідомила камера; `-1`, якщо камера його не повідомляє. |
+| `media.wall_ns` | Та сама мить за годинником реального часу плати (`CLOCK_REALTIME`, наносекунди від 1970 року); `0`, якщо невідомо. |
+
+Що саме позначає `source_time`, залежить від шини:
+
+| Камера | `media.instant` | Що позначає `source_time` |
+| --- | --- | --- |
+| MIPI | `FrameEnd` | Кінець надходження кадру сенсора на плату, до ISP. |
+| USB | `Arrival` | Надходження кадру на плату після власної обробки в камері й передавання через USB. |
+| IP (RTSP) | `Arrival` | Надходження кадру на плату. `wall_ns` — це годинник реального часу відправника. |
+
+Для камери MIPI середина експозиції дорівнює:
+
+```text
+mid_exposure = source_time - readout - exposure_ns / 2
+```
+
+`readout` — стала величина режиму сенсора: візьміть її з калібрування камери та IMU як фіксований зсув часу. Кадр камери USB або IP надходить пізніше за експозицію на затримку, яку програма не може прочитати; її теж калібруйте як фіксований зсув і будьте готові, що вона коливається сильніше.
+
+Щоб поєднати камеру з іншими сенсорами, зчитуйте всі сенсори за одним годинником: `CLOCK_MONOTONIC` плати (`clock_gettime(CLOCK_MONOTONIC)` у C++, `time.monotonic_ns()` у Python). Порівнюйте два значення `source_time`, лише коли їхні поля `clock` однакові.
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+#include <neat.h>
+
+#include <cstdint>
+#include <iostream>
+
+namespace neat = simaai::neat;
+
+void print_frame_time(neat::Run& run, std::int64_t readout_ns) {
+  neat::Result<neat::TensorList> result = run.pull("frames", std::chrono::milliseconds(1000));
+  if (!result.ok()) {
+    return;
+  }
+  const neat::TensorMetadata md = result.value().front().metadata();
+  if (md.stamp.source_time.clock != neat::ClockId::Monotonic || !md.media) {
+    return;  // no capture time, for example on the GStreamer backend
+  }
+  const neat::TensorMedia& media = *md.media;
+  std::int64_t t = md.stamp.source_time.ns;
+  if (media.instant == neat::TensorMedia::Instant::FrameEnd && media.exposure_ns >= 0) {
+    t = t - readout_ns - media.exposure_ns / 2;  // middle of the exposure
+  }
+  std::cout << "frame at " << t << " ns (CLOCK_MONOTONIC), wall " << media.wall_ns << "\n";
+}
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+import pyneat
+
+
+def frame_time(run, readout_ns):
+    result = run.pull_result("frames", 1000)
+    if not result.ok:
+        return None
+    md = result.value()[0].metadata
+    if md.stamp.source_time.clock != pyneat.ClockId.Monotonic or md.media is None:
+        return None  # no capture time, for example on the GStreamer backend
+    t = md.stamp.source_time.ns
+    if (md.media.instant == pyneat.TensorMetadata.Media.Instant.FrameEnd
+            and md.media.exposure_ns >= 0):
+        t = t - readout_ns - md.media.exposure_ns // 2  # middle of the exposure
+    return t  # nanoseconds on CLOCK_MONOTONIC, as time.monotonic_ns()
+```
+
+</CodeTab>
+</CodeTabs>
+
+## Обмеження
+
+- Камеру одночасно утримує лише одна програма. Якщо камеру відкриває друга програма або другий `CameraInput`, `Graph::build` завершується помилкою `io.open`.
+- `capture_buffer_count` — не більше `128`. Скільки кадрів видає камера, вирішує її драйвер. Якщо граф одночасно утримує більше кадрів камери MIPI, ніж видає драйвер, `Graph::build` завершується помилкою `misconfig.option_out_of_range`; повідомлення наводить числа. Зменште `capture_buffer_count`, `queue_depth` або `max_buffers` у `Queue` чи `Output` після камери.
+- Перші кадри камери MIPI можуть надходити частіше, ніж запитана частота кадрів; після них частота стабілізується. Для вимірювання часу використовуйте `source_time`, а не кількість кадрів.
+- Локальна камера, яку від’єднали або яка перестала надсилати кадри, не підключається повторно: зберіть граф знову. Камера IP підключається повторно відповідно до своїх параметрів повторного підключення.
+
+## Режим без копіювання й резервний варіант {#zero-copy-and-fallback}
+
+Цей розділ стосується камери MIPI на бекенді GStreamer. На бекенді Dataflow камера захоплює кадри в пам’ять пристрою без копіювання, а `allow_cpu_fallback` ні на що не впливає.
 
 `allow_cpu_fallback = false` — значення за замовчуванням, яке вимагає строгого режиму без копіювання: камера записує кожен кадр у власний DMA-BUF, і кожен етап нижче за потоком читає ту саму пам’ять. Neat ніколи не володіє пам’яттю камери, тому не потрібно задавати жодної властивості `libcamerasrc`. Будь-який фізично неперервний DMA-BUF є допустимим входом EV74; перевірка допуску EV74 у Neat приймає його, якщо він походить із купи CMA або з неперервного розподільника буферів захоплення камери (`videobuf2_dma_contig`).
 
@@ -160,7 +360,45 @@ CameraInput -> model.graph({include_input=false, include_output=true})
 
 Для конвеєрів моделей налаштовуйте попередню обробку через `Model::Options::preprocess` або `pyneat.ModelOptions.preprocess`, щоб зміна розміру, перетворення кольору, нормалізація, квантування й теселяція залишалися в маршруті CVU, яким керує модель.
 
-## Можливі збої
+На бекенді Dataflow пропускайте кілька камер через одну модель або отримуйте їхні кадри з одного `Output`:
+
+```text
+CameraInput (MIPI, NV12)  --+
+CameraInput (USB, YUYV)   --+--> model.graph(...) or Output
+RtspDecodedInput (IP)     --+
+```
+
+Камери можуть відрізнятися шиною, розміром кадру й форматом. Див. [Кілька камер в одну модель](/develop-apps/development-workflow/graph#several-cameras-into-one-model-on-the-dataflow-backend).
+
+## Можливі збої {#failures}
+
+На бекенді Dataflow збій камери несе один із цих кодів, однаково для камер MIPI і USB. Повідомлення називає `CameraInput` і камеру, а підказка пояснює, що робити.
+
+| Що сталося | Код помилки | Що робити |
+| --- | --- | --- |
+| Камеру не під’єднано, або `camera_name` не називає жодної камери. | `io.camera_not_found` | Під’єднайте камеру або передайте назву під’єднаної камери (USB: `usb_camera_ids()`; MIPI: `cam -l`). |
+| Камеру утримує інша програма або інший `CameraInput` цього графа. | `io.open` | Зупиніть іншу програму. Якщо камер дві, задайте `camera_name` для кожного `CameraInput`. |
+| USB-камера не може отримати пропускну здатність USB, потрібну її режиму. | `io.open` | Запитайте для інших камер на тому самому USB-контролері менший режим або нижчу частоту кадрів або під’єднайте цю камеру до іншого контролера. |
+| USB-камера не надсилає жодного кадру під час збирання графа, наприклад одразу після під’єднання. | `io.open` | Зберіть граф знову. |
+| Камера не пропонує запитаних формату, розміру й частоти кадрів. | `misconfig.media_caps` | Запитайте режим, який пропонує камера. Для USB-камери повідомлення перелічує її режими; `camera_info()` перевіряє режим до збирання. |
+| JPEG USB-камери декодуються в інше розміщення, ніж те, яке називає `format` (`format` дорівнює `NV12`, а вони декодуються в `NV16`, або навпаки). | `misconfig.media_format` | Задайте `format` значення `camera_info().decoded_format`. |
+| Для камери запитано непарну ширину чи висоту, або для камери MIPI — ширину чи висоту 0. | `misconfig.media_caps` | Запитайте парні ширину й висоту, наприклад 1280x720. |
+| `SimaDecode` після камери `MJPEG` задає інший розмір або частоту кадрів, ніж у камери (`dec_width`, `dec_height`, `dec_fps`). | `misconfig.media_caps` | Не задавайте ці параметри або задайте їм режим камери. |
+| Модель після камери `NV16` або `YUYV` має вхідний формат, якого немає в розділі [Що підтримує кожен бекенд](#backends). | `misconfig.media_format` | Задайте `preprocess.color_convert.input_format` моделі формат, якому відповідають кадри камери. |
+| Параметр недопустимий для цієї шини, наприклад USB-камера без `camera_name`, `"YUYV"` з непарною шириною або `allow_cpu_fallback = true` для USB-камери. | `std::invalid_argument` під час створення вузла | Виправте поле, яке називає повідомлення. |
+| Граф одночасно утримує більше кадрів камери MIPI, ніж видає драйвер камери. | `misconfig.option_out_of_range` | Зменште `capture_buffer_count`, `queue_depth` або `max_buffers` у `Queue` чи `Output` після камери. |
+| Середовище виконання Neat на платі встановлено без бібліотеки камери. | `build.plugin_missing` | Виберіть бекенд GStreamer, як підказує повідомлення. |
+| Камеру від’єднано, або вона перестала надсилати кадри під час роботи графа. | `io.camera_not_found` | Див. нижче. |
+
+Коли камеру від’єднано або вона перестала надсилати кадри під час роботи графа:
+
+- консоль виводить `[WARN] camera '<source>' (CameraInput '<camera>') is disconnected (<reason>)`;
+- `run.poll_source_event()` один раз повідомляє `SourceStatus::Disconnected` для цього джерела;
+- `Output` камери повертає кадри, які вже утримує, а потім `Closed` з `io.camera_not_found`. Граф із кількома камерами продовжує роботу з іншими.
+
+Камера на платі не підключається повторно. Коли камера знову доступна, зберіть граф заново.
+
+### Збої на бекенді GStreamer
 
 | Помилка | Імовірна причина |
 | --- | --- |

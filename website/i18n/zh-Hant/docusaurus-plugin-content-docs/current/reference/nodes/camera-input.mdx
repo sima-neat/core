@@ -1,27 +1,42 @@
 ---
 title: "相機輸入節點"
-description: "為 MIPI/libcamera CameraInput 來源節點設定，使其擁有來源。 Neat 圖。"
+description: "在由來源擁有的 Neat 圖開頭開啟 MIPI（libcamera）或 USB（UVC）攝影機，可用於 Dataflow 或 GStreamer 後端，並讀取每個影格的擷取時間。"
 sidebar_position: 2
 ---
 
 # 相機輸入節點
 
-`CameraInput` 是一個來源節點，用於透過 libcamera 和 GStreamer 的 `libcamerasrc` 暴露的 MIPI 攝影機。當您希望圖中的影格來自 DevKit 攝影機堆疊，而不是來自 `run.push(...)` 時，請將其用於由來源擁有的圖的開頭。
+`CameraInput` 是板子上攝影機的來源節點：可以是透過 libcamera 公開的 MIPI 攝影機，也可以是 USB（UVC）攝影機。`CameraInputOptions::transport` 用來選擇匯流排：`CameraTransport::MIPI`（預設）或 `CameraTransport::USB`。當影格來自攝影機，而不是來自 `run.push(...)` 時，請將此節點放在由來源擁有的圖的開頭。
 
-如需任務指南，請參閱 [使用 MIPI 相機。](/develop-apps/advanced-concepts/mipi-camera-input)。
+除非程式在建置第一個 `Graph` 或建構第一個 `Model` 之前呼叫 `set_backend(RunBackend::GStreamer)`，否則程式會在 Dataflow 後端上執行（請參閱[後端](/develop-apps/contribute/architecture#pushpull-runtime-model)）。兩個後端支援的攝影機與格式並不相同：請參閱[各後端支援的內容](#backends)。
+
+如需任務指南，請參閱[使用 MIPI 攝影機](/develop-apps/advanced-concepts/mipi-camera-input)與[使用 USB 攝影機](/develop-apps/advanced-concepts/usb-camera-input)。
 
 ## 先決條件
 
-在使用 `CameraInput` 之前，請先在 Neat 之外開啟相機：
+使用 MIPI 攝影機之前，請先在 Neat 之外讓它運作起來：
 
-- 在 Modalix DevKit 關閉電源時，連接相機。
-- 選擇一個與載板、相機廠商、感測器和連接埠相符的 `.dtbo` 疊加層；
-- 確認 libcamera 是否已列出相機。
-- 確認 `libcamerasrc` 是否能夠串流您計畫要求的精確 `format,width,height,framerate`。
+- 在 Modalix DevKit 關閉電源時連接攝影機；
+- 選擇與載板、攝影機廠商、感測器和連接埠相符的 `.dtbo` 疊加層；
+- 確認 libcamera 有列出該攝影機；
+- 確認 `libcamerasrc` 能以您打算要求的確切 `format,width,height,framerate` 串流。
 
-`camera_name` 是 libcamera 相機的名稱。如果想要使用預設相機，請不要設定此參數；如果板子上有多個相機，請從 `cam -l` 複製相機名稱。
+USB 攝影機不需要事先準備：將它連接到 DevKit 的 USB 連接埠即可。
+
+## 選擇攝影機
+
+| 匯流排 | `camera_name` | 如何列出攝影機 | 如何檢查模式 |
+| --- | --- | --- | --- |
+| MIPI | 選用。libcamera 的攝影機名稱，例如 `"imx477 5-001a"`。未設定時使用 libcamera 的第一台攝影機。 | 在板子上執行 `cam -l`。 | 直接要求該模式；攝影機沒有的模式會使 `Graph::build` 失敗。 |
+| USB | 必填。`usb_camera_ids()` 傳回的其中一個穩定 ID。USB 攝影機沒有預設值。 | `usb_camera_ids()`（Python 為 `pyneat.usb_camera_ids()`）。 | `camera_info(opt)` 會檢查模式，並讀取攝影機實際傳送的內容。 |
+
+使用兩台相同匯流排的攝影機時，請在每個 `CameraInput` 上設定 `camera_name`。若未設定，兩個節點會取用同一台攝影機，第二個節點會使 `Graph::build` 以 `io.open` 失敗。
+
+只適用於一種匯流排的欄位，若在另一種匯流排上設定，會遭拒絕，並指出該欄位的名稱：`allow_cpu_fallback = true` 與非零的 `capture_buffer_count` 僅適用於 MIPI。
 
 ## 快速入門
+
+MIPI 攝影機：
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
@@ -32,13 +47,12 @@ sidebar_position: 2
 namespace neat = simaai::neat;
 
 neat::CameraInputOptions opt;
+opt.camera_name = "imx477 5-001a";  // from `cam -l`; leave unset for the first camera
 opt.width = 1920;
 opt.height = 1080;
 opt.framerate_num = 30;
 opt.framerate_den = 1;
 opt.format = "NV12";
-opt.buffer_name = "camera0";
-opt.allow_cpu_fallback = true;
 
 neat::Graph graph;
 graph.add(neat::nodes::CameraInput(opt));
@@ -55,13 +69,12 @@ neat::TensorList frame = run.pull(std::chrono::milliseconds(5000)).value();
 import pyneat
 
 opt = pyneat.CameraInputOptions()
+opt.camera_name = "imx477 5-001a"  # from `cam -l`; leave unset for the first camera
 opt.width = 1920
 opt.height = 1080
 opt.framerate_num = 30
 opt.framerate_den = 1
 opt.format = "NV12"
-opt.buffer_name = "camera0"
-opt.allow_cpu_fallback = True
 
 graph = pyneat.Graph()
 graph.add(pyneat.nodes.camera_input(opt))
@@ -74,19 +87,92 @@ frame = run.pull_result(timeout_ms=5000).value()
 </CodeTab>
 </CodeTabs>
 
-由於 `CameraInput` 擁有原始資料，因此在建立圖時，除非您的應用程式確實有另一個應用程式推送的輸入，否則請勿建立公開的 `Input` 節點。
+在 Dataflow 後端上使用 USB 攝影機：
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+#include <neat.h>
+
+#include <iostream>
+
+namespace neat = simaai::neat;
+
+for (const std::string& id : neat::usb_camera_ids()) {
+  std::cout << id << "\n";
+}
+
+neat::CameraInputOptions opt;
+opt.transport = neat::CameraTransport::USB;
+opt.camera_name = neat::usb_camera_ids().at(0);
+opt.width = 1280;  // an exact mode the camera lists
+opt.height = 720;
+opt.framerate_num = 30;
+opt.framerate_den = 1;
+
+const neat::CameraInfo info = neat::camera_info(opt);  // throws if the mode is missing
+opt.format = info.decoded_format == neat::FormatTag::NV16 ? "NV16" : "NV12";
+
+neat::Graph graph;
+graph.add(neat::nodes::CameraInput(opt, info));
+graph.add(neat::nodes::Output("frames"));
+
+neat::Run run = graph.build();
+neat::TensorList frame = run.pull(std::chrono::milliseconds(5000)).value();
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+import pyneat
+
+print(pyneat.usb_camera_ids())
+
+opt = pyneat.CameraInputOptions()
+opt.transport = pyneat.CameraTransport.USB
+opt.camera_name = pyneat.usb_camera_ids()[0]
+opt.width = 1280  # an exact mode the camera lists
+opt.height = 720
+opt.framerate_num = 30
+opt.framerate_den = 1
+
+info = pyneat.camera_info(opt)  # raises if the mode is missing
+opt.format = "NV16" if info.decoded_format == pyneat.FormatTag.NV16 else "NV12"
+
+graph = pyneat.Graph()
+graph.add(pyneat.nodes.camera_input(opt, info))
+graph.add(pyneat.nodes.output("frames"))
+
+run = graph.build()
+frame = run.pull_result(timeout_ms=5000).value()
+```
+
+</CodeTab>
+</CodeTabs>
+
+`camera_info()` 會以與 `CameraInput` 相同的方式驗證選項、依 ID 找到攝影機、檢查攝影機是否列出該模式；對於 `NV12`、`NV16` 與 `MJPEG`，還會讀取一個影格：`decoded_format` 是攝影機的 JPEG 解碼後的排列方式。大多數網路攝影機傳送 4:2:2 JPEG，會解碼為 `NV16`。對於 `YUYV`，它不讀取影格，而是將攝影機的色彩記錄在 `color` 中。將 `info` 傳給 `CameraInput`，建置時就不必再讀取一次影格。失敗時會擲回例外（C++ 為 `std::runtime_error`），訊息會列出已連接的 ID 或攝影機的模式。
+
+`CameraInput` 擁有自己的來源：程式不會將影格推送給它。
 
 ## API 介面
 
 ```cpp
 namespace simaai::neat {
+enum class CameraTransport : std::uint8_t { MIPI, USB };
 struct CameraInputOptions;
+using CameraInfo = UsbCameraInfo;
+CameraInfo camera_info(const CameraInputOptions& opt);  // USB cameras
+std::vector<std::string> usb_camera_ids();
 class CameraInput;
 }
 
 namespace simaai::neat::nodes {
 std::shared_ptr<simaai::neat::Node> CameraInput(
     simaai::neat::CameraInputOptions opt = {});
+std::shared_ptr<simaai::neat::Node> CameraInput(
+    simaai::neat::CameraInputOptions opt, const simaai::neat::CameraInfo& info);
 std::shared_ptr<simaai::neat::Node> CameraInputWithCaptureBuffers(
     simaai::neat::CameraInputOptions opt,
     std::uint32_t capture_buffer_count);
@@ -97,79 +183,228 @@ Python：
 
 ```python
 opt = pyneat.CameraInputOptions()
-node = pyneat.nodes.camera_input(opt, capture_buffer_count=32)
+node = pyneat.nodes.camera_input(opt, capture_buffer_count=32)  # MIPI
+node = pyneat.nodes.camera_input(opt, info)  # USB, info = pyneat.camera_info(opt)
 ```
 
 ## 選項
 
-| 欄位 | 預設值 | 意義 |
-| --- | --- | --- |
-| `camera_name` | 未設定 | 這是 libcamera 相機名稱的選用參數，通常會從 `cam -l` 複製過來。如果未設定，libcamera 將會選擇預設相機。|
-| `width` | `1920` | 以像素為單位，指定所需的畫面寬度。必須受到相機模式和疊加層的支援。|
-| `height` | `1080` | 以像素為單位，指定要求的影格高度。|
-| `framerate_num` | `30` | 幀率分子。|
-| `framerate_den` | `1` | 幀率分母。`0` 已正規化為 `1`。|
-| `format` | `"NV12"` |。已要求使用 `video/x-raw` 格式。`NV12` 是建議的模型預處理路徑。|
-| `buffer_name` | `"camera"` | 邏輯緩衝區名稱，用於後續的中繼資料和模型路徑命名。|
-| `insert_queue` | `true` | 在設定器協商和零拷貝驗證之後，插入一個小型即時來源佇列。|
-| `leaky_queue` | `true` | 讓佇列在下游處具有「漏水」特性，這樣即時圖就會優先選擇較新的影格，而不是過時的後備資料。|
-| `queue_depth` | `2` | 當 `insert_queue` 為 true 時，佇列中最多可容納的緩衝區數量。|
-| `allow_cpu_fallback` | `false` | 如果設定為 `false`，則轉送相機的 DMA-BUF，並在任何需要複製的幀上失敗。 僅在要讓 Neat 的私有橋接將此類幀複製到 CMA DMA-BUF 時，才將其設定為 `true`。|
+| 欄位 | 預設值 | MIPI | USB |
+| --- | --- | --- | --- |
+| `transport` | `CameraTransport::MIPI` | `MIPI` | `USB` |
+| `camera_name` | 未設定 | 選用，來自 `cam -l` 的 libcamera 攝影機名稱。 | 必填，`usb_camera_ids()` 傳回的其中一個 ID。 |
+| `width`, `height` | `1920`, `1080` | 要求的影格大小，以像素為單位。 | 攝影機列出的確切模式。 |
+| `framerate_num`, `framerate_den` | `30`, `1` | 要求的影格率。`framerate_den = 0` 會正規化為 `1`。 | 攝影機針對該大小列出的確切影格率；兩者都不可為零。 |
+| `format` | `"NV12"` | 原始格式，例如 `"NV12"`。 | `"NV12"` 或 `"NV16"`（攝影機的 JPEG 經硬體解碼器解碼後的格式，即 `camera_info().decoded_format` 指出的格式）、`"MJPEG"`，或 `"YUYV"`（寬度須為偶數）。請參閱[各後端支援的內容](#backends)。 |
+| `buffer_name` | `"camera"` | 邏輯緩衝區名稱，用於下游中繼資料與模型路徑命名。 | 同左。 |
+| `insert_queue` | `true` | 在攝影機後方放置一個小型即時來源佇列。 | 同左。 |
+| `leaky_queue` | `true` | 佇列已滿時捨棄最舊的影格，讓即時圖取得最新的影格。 | 同左。 |
+| `queue_depth` | `2` | `insert_queue` 為 true 時，佇列可容納的影格數。 | 最多 `58`。 |
+| `allow_cpu_fallback` | `false` | GStreamer 後端：允許攝影機橋接複製它無法轉送的影格。請參閱[零複製與備援](#zero-copy-and-fallback)。 | 設為 `true` 時會遭拒絕：USB 攝影機直接擷取到裝置記憶體，從不複製。 |
 
-`capture_buffer_count` 是 `CameraInputWithCaptureBuffers` 的一個參數，而不是
-`CameraInputOptions` 欄位。其預設值為 `0`，這可保留相機
-管線本身的預設值。相機管線會驗證其限制；Neat 的
-提供者最多支援 `128`。
+`capture_buffer_count` 是 `CameraInputWithCaptureBuffers` 的參數，而不是 `CameraInputOptions` 的欄位。它適用於 MIPI 攝影機；USB 攝影機若設為非零值會遭拒絕。預設值為 `0`，表示沿用攝影機管線自身的數量。Neat 最多支援 `128`。
+
+## 各後端支援的內容 {#backends}
+
+| 攝影機與 `format` | Dataflow 後端 | GStreamer 後端 |
+| --- | --- | --- |
+| MIPI，`NV12` | 支援。 | 支援。 |
+| MIPI，其他原始格式 | 在 `Graph::build` 時遭拒絕（`misconfig.option_out_of_range`）：在此後端上，MIPI 攝影機只提供 `NV12` 影格。 | 攝影機提供該格式時支援。 |
+| USB，`NV12` 或 `NV16` | 支援：攝影機的 JPEG 在 `CameraInput` 內解碼，因此接在攝影機後方的 `SimaDecode` 會遭拒絕。 | 在 `Graph::build` 時遭拒絕（`misconfig.pipeline_shape`）：請以相同的攝影機 ID 使用 `nodes::UsbCameraInput`。 |
+| USB，`MJPEG` | 支援：每個影格一張 JPEG 圖片，送到 `Output`，或送到類型為 `MJPEG` 的 `SimaDecode`（兩者之間可以有 `Queue`）。送入模型或其他任何節點時，會在 `Graph::build` 時遭拒絕（`misconfig.pipeline_shape`）。JPEG 與其解碼後的影格不能同時輸出：與 `SimaDecode` 並列的 `Output` 會遭拒絕。 | 請使用 `nodes::UsbCameraInput`。 |
+| USB，`YUYV` | 支援：封裝的 4:2:2 影格送到 `Output`，或送入輸入格式為 `NV12`、`NV16` 或 `YUYV` 的模型。寬度須為偶數。接在攝影機後方的解碼器會遭拒絕（`misconfig.pipeline_shape`）。 | 請使用 `nodes::UsbCameraInput`（[擷取 YUYV](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)）。 |
+
+拒絕訊息會指出哪些內容不受支援，以及如何選擇另一個後端。兩個後端都不會自動改用另一個後端。
+
+在 Dataflow 後端上，若模型的輸入格式（`preprocess.color_convert.input_format`）符合攝影機的影格，模型會直接接收這些影格，不經轉換階段：
+
+| 攝影機影格 | 模型輸入格式 |
+| --- | --- |
+| `NV12` 或 `NV16` | `NV12` 或 `NV16` |
+| `YUYV` | `NV12`、`NV16` 或 `YUYV` |
+
+模型的前處理會將 `NV12` 與 `NV16` 影格視為 BT.601 全範圍讀取。`YUYV` 攝影機的影格則以攝影機自身的色彩讀取，也就是 `camera_info().color` 回報的色彩，除非模型的 `Preproc` 設定了 `input_color`。
+
+在 Dataflow 後端上，每個影格也附有擷取時間：請參閱[影格時間與感測器融合](#frame-time)。在 GStreamer 後端上，`Tensor::metadata()` 沒有 `media`。
 
 ## 輸入與輸出合約
 
-| 合約條款 | 行為 |
+| 合約項目 | 行為 |
 | --- | --- |
-| 輸入角色 | 來源節點。圖形會從相機中提取畫面；應用程式不會將樣本推送至此節點。|
-| 輸出媒體類型為 | `video/x-raw`。|
-| 輸出格式 | 要求的 `format`，通常為 `NV12`。|
-| 記憶體合約 | 相機自身的 DMA-BUF 會在不複製的情況下轉送至下游。啟用備援機制後，非單一 DMA-BUF 的幀會被複製到 CMA DMA-BUF 中，以便後續的 CVU/MLA 階段使用。|
-| 限制最大支援能力 | 根據使用者要求的選項，提供靜態提示。在執行階段進行的最大支援能力協商，仍然取決於相機堆疊。|
+| 輸入角色 | 來源節點。圖從攝影機拉取影格；應用程式不會將樣本推送到此節點。 |
+| 輸出媒體類型 | `video/x-raw`。`format` 為 `"MJPEG"` 時：`image/jpeg`，每個樣本一張已編碼的 JPEG 圖片（`PayloadType::Encoded`，編解碼器 `JPEG`）。 |
+| 輸出格式 | 要求的 `format`。`YUYV` 影格會依 GStreamer 的命名標示為 `YUY2`，其張量為 HWC 排列的 `UInt8`，形狀為 `{height, width, 2}`。 |
+| 記憶體合約 | 攝影機的影格留在裝置記憶體中送往下游，不經複製。在 GStreamer 後端上啟用備援時，不是單一 DMA-BUF 的 MIPI 影格會被複製到 CMA DMA-BUF。 |
+| Caps 確定性 | 根據要求的選項提供的靜態提示。 |
 
-## 零複製與備援機制
+## 影格時間與感測器融合 {#frame-time}
 
-`allow_cpu_fallback = false` 是預設值，它要求嚴格的零拷貝：相機會將每個幀寫入其自身的 DMA-BUF，而每個下游階段都會讀取同一塊記憶體。Neat 從不擁有相機的記憶體，因此不需要任何 `libcamerasrc` 屬性。任何實體連續的 DMA-BUF 都是有效的 EV74 輸入；當其來自 CMA 堆積或相機的連續擷取分配器（`videobuf2_dma_contig`）時，Neat 的 EV74 准入檢查會予以接受。
+在 Dataflow 後端上，每個攝影機影格，以及由它計算出的每個模型輸出，都附有擷取時間。請以 `Tensor::metadata()` 讀取（Python：屬性 `tensor.metadata`）：
 
-Neat 始終將其私有相機橋接直接放置在 capsfilter 之後，並在即時佇列之前。該橋接透過 `GST_QUERY_ALLOCATION` 要求來源附加 `GstVideoMeta`，然後將各平面在單一 DMA-BUF 中緊密相連的每個幀作為單一記憶體轉送，並保留相機的緩衝區，直到每個消費端都已釋放它。在嚴格模式下，無法以此方式轉送的幀會使管線失敗；啟用備援機制時，則會改為將其複製到 CMA DMA-BUF 中。
+| 欄位 | 意義 |
+| --- | --- |
+| `stamp.source_time` | 影格的時間，以其 `clock` 欄位指出的時鐘表示。對板子上的攝影機而言，這是 `ClockId::Monotonic`，也就是板子的 `CLOCK_MONOTONIC`。 |
+| `media.instant` | `source_time` 標記的是影格的哪個時刻。 |
+| `media.exposure_ns` | 攝影機回報的影格曝光時間；攝影機未回報時為 `-1`。 |
+| `media.wall_ns` | 同一時刻在板子實際時鐘上的時間（`CLOCK_REALTIME`，自 1970 年起的奈秒數）；未知時為 `0`。 |
 
-根據下游所有者，將 `capture_buffer_count` 傳遞給相機工廠。一個時間編碼器或深度非同步 ML 圖可能需要 32 個緩衝區；一個低延遲的 CV 圖可能使用更少的緩衝區並丟棄過時的幀。此設定僅控制 ISP 輸出/應用程式週期。它不會擴大內核的私有 CSI 到 ISP RAW 傳輸環，並且與 GStreamer 的 `queue_depth` 丟棄策略無關。在 Platform 3.0 上，`libcamerasrc` 沒有 `buffer-count` 屬性，因此請在該平台上將 `capture_buffer_count` 保持為 `0`。
+`source_time` 標記的時刻取決於匯流排：
 
-由於橋接會轉送相機自身的緩衝區，下游階段仍持有的每個幀都會佔用 libcamera 擷取環中的一個緩衝區（在 Platform 3.0 上使用 IMX477 擷取 1080p NV12 時為 8 個緩衝區）。持有這麼多幀的圖會使擷取停滯，而不是丟棄幀，因此請及時釋放已拉取的幀。
+| 攝影機 | `media.instant` | `source_time` 標記 |
+| --- | --- | --- |
+| MIPI | `FrameEnd` | 感測器影格抵達板子的結束時刻，在 ISP 之前。 |
+| USB | `Arrival` | 影格抵達板子的時刻，在攝影機自身的處理與 USB 傳輸之後。 |
+| IP（RTSP） | `Arrival` | 影格抵達板子的時刻。`wall_ns` 是發送端的實際時鐘。 |
 
-明確設定 `allow_cpu_fallback = true`，以允許已存在的橋接在幀並非各平面緊密相連的單一 DMA-BUF 時進行拷貝。對於屬於此類 DMA-BUF 的幀，橋接仍會直接轉送。否則，它會將相機幀複製到私有池中的 CMA DMA-BUF，並附加下游階段所期望的元資料。該池會按需增長至最多 128 個緩衝區，而不是受到 `queue_depth` 的限制，這允許下游的「漏」佇列丟棄過時的幀，而無需橋接首先停止。
+MIPI 攝影機的曝光中點為：
 
-回退名稱表示橋接可以接受作業系統/libcamera 緩衝區。這並不意味著您應該將調整大小、色彩轉換或正規化移動到 CPU。只要路徑支援，請將這些操作保留在模型管理的 CVU 預處理中。
+```text
+mid_exposure = source_time - readout - exposure_ns / 2
+```
 
-不要為 `CameraInput` 添加 `OsToSima` 節點。適配工作屬於相機源路徑。
+`readout` 是感測器模式的常數：請從攝影機與 IMU 的校正結果中取得，作為其固定時間偏移。USB 或 IP 攝影機的抵達時間會比曝光晚一段程式無法讀取的延遲；同樣請將這段延遲校正為固定偏移，並預期它的變動較大。
 
-## 常見的圖形
+若要將攝影機與其他感測器融合，請以同一個時鐘讀取所有感測器：板子的 `CLOCK_MONOTONIC`（C++ 為 `clock_gettime(CLOCK_MONOTONIC)`，Python 為 `time.monotonic_ns()`）。只有在兩個 `source_time` 值的 `clock` 欄位相同時，才能互相比較。
 
-直接擷取相機畫面：
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+#include <neat.h>
+
+#include <cstdint>
+#include <iostream>
+
+namespace neat = simaai::neat;
+
+void print_frame_time(neat::Run& run, std::int64_t readout_ns) {
+  neat::Result<neat::TensorList> result = run.pull("frames", std::chrono::milliseconds(1000));
+  if (!result.ok()) {
+    return;
+  }
+  const neat::TensorMetadata md = result.value().front().metadata();
+  if (md.stamp.source_time.clock != neat::ClockId::Monotonic || !md.media) {
+    return;  // no capture time, for example on the GStreamer backend
+  }
+  const neat::TensorMedia& media = *md.media;
+  std::int64_t t = md.stamp.source_time.ns;
+  if (media.instant == neat::TensorMedia::Instant::FrameEnd && media.exposure_ns >= 0) {
+    t = t - readout_ns - media.exposure_ns / 2;  // middle of the exposure
+  }
+  std::cout << "frame at " << t << " ns (CLOCK_MONOTONIC), wall " << media.wall_ns << "\n";
+}
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+import pyneat
+
+
+def frame_time(run, readout_ns):
+    result = run.pull_result("frames", 1000)
+    if not result.ok:
+        return None
+    md = result.value()[0].metadata
+    if md.stamp.source_time.clock != pyneat.ClockId.Monotonic or md.media is None:
+        return None  # no capture time, for example on the GStreamer backend
+    t = md.stamp.source_time.ns
+    if (md.media.instant == pyneat.TensorMetadata.Media.Instant.FrameEnd
+            and md.media.exposure_ns >= 0):
+        t = t - readout_ns - md.media.exposure_ns // 2  # middle of the exposure
+    return t  # nanoseconds on CLOCK_MONOTONIC, as time.monotonic_ns()
+```
+
+</CodeTab>
+</CodeTabs>
+
+## 限制
+
+- 同一時間只能有一個程式使用一台攝影機。第二個程式，或同一台攝影機上的第二個 `CameraInput`，會使 `Graph::build` 以 `io.open` 失敗。
+- `capture_buffer_count` 最多為 `128`。攝影機的驅動程式決定它提供多少影格。若圖同時持有的 MIPI 攝影機影格多於驅動程式提供的數量，`Graph::build` 會以 `misconfig.option_out_of_range` 失敗；訊息會列出相關數字。請降低 `capture_buffer_count`、`queue_depth`，或攝影機後方 `Queue` 或 `Output` 的 `max_buffers`。
+- MIPI 攝影機最初的幾個影格可能比您要求的影格率更快送達，之後速率就會穩定。測量時間請使用 `source_time`，而不是影格數。
+- 連接在板子上的攝影機被拔除或停止傳送時，不會重新連線：請重新建置圖。IP 攝影機則會依其重新連線選項重新連線。
+
+## 零複製與備援 {#zero-copy-and-fallback}
+
+本節適用於 GStreamer 後端上的 MIPI 攝影機。在 Dataflow 後端上，攝影機會直接擷取到裝置記憶體而不複製，`allow_cpu_fallback` 沒有作用。
+
+`allow_cpu_fallback = false` 是預設值，要求嚴格的零複製：攝影機將每個影格寫入它自己的 DMA-BUF，每個下游階段都讀取同一塊記憶體。Neat 從不擁有攝影機的記憶體，因此不需要設定任何 `libcamerasrc` 屬性。任何實體連續的 DMA-BUF 都是有效的 EV74 輸入；當它來自 CMA 堆積或攝影機的連續擷取分配器（`videobuf2_dma_contig`）時，Neat 的 EV74 准入檢查會接受它。
+
+Neat 一律將其私有的攝影機橋接直接放在 capsfilter 之後、即時佇列之前。橋接會透過 `GST_QUERY_ALLOCATION` 要求來源附加 `GstVideoMeta`，再將各平面在同一個 DMA-BUF 中緊密相連的每個影格作為單一記憶體轉送，並保留攝影機的緩衝區，直到每個消費端都釋放它為止。在嚴格模式下，無法以此方式轉送的影格會使管線失敗；啟用備援時，則改為將它複製到 CMA DMA-BUF。
+
+請依下游的擁有者，將 `capture_buffer_count` 傳給攝影機工廠函式。時域編碼器或深層的非同步 ML 圖可能需要 32 個緩衝區；低延遲的 CV 圖可以使用較少的緩衝區，並捨棄過時的影格。此設定只控制 ISP 輸出與應用程式之間的循環。它不會擴大核心私有的 CSI 到 ISP RAW 傳輸環，也與 GStreamer `queue_depth` 的捨棄策略無關。在 Platform 3.0 上，`libcamerasrc` 沒有 `buffer-count` 屬性，因此請在該平台上將 `capture_buffer_count` 保持為 `0`。
+
+由於橋接轉送的是攝影機自己的緩衝區，下游階段仍持有的每個影格，都會佔用 libcamera 擷取環中的一個緩衝區（在 Platform 3.0 上以 IMX477 擷取 1080p NV12 時為 8 個緩衝區）。持有這麼多影格的圖會使擷取停滯，而不是捨棄影格，因此請及時釋放已拉取的影格。
+
+請明確設定 `allow_cpu_fallback = true`，允許原本就存在的橋接在影格不是各平面緊密相連的單一 DMA-BUF 時進行複製。符合條件的影格，橋接仍會直接轉送。其他影格則會被複製到私有緩衝池中的 CMA DMA-BUF，並附加下游階段預期的中繼資料。此緩衝池會依需求成長，最多 128 個緩衝區，而不受 `queue_depth` 限制，讓下游的 leaky 佇列能捨棄過時的影格，而不會讓橋接先停滯。
+
+「備援」這個名稱表示橋接可以接受作業系統或 libcamera 的緩衝區。這並不表示您應該將縮放、色彩轉換或正規化移到 CPU 上。只要路徑支援，請將這些運算保留在模型管理的 CVU 前處理中。
+
+請勿為 `CameraInput` 自行加入 `OsToSima` 節點。這項轉接屬於攝影機來源路徑的工作。
+
+## 常見的圖形狀
+
+直接拉取攝影機影格：
 
 ```text
 CameraInput -> Output
 ```
 
-將相機對準模型：
+讓攝影機影格經過模型：
 
 ```text
 CameraInput -> model.graph({include_input=false, include_output=true})
 ```
 
-對於模型管線，請透過 `Model::Options::preprocess` 或 `pyneat.ModelOptions.preprocess` 來設定預處理，以確保調整大小、色彩轉換、正規化、量化和細分等操作都保留在模型管理的 CVU 流程中。
+對於模型管線，請透過 `Model::Options::preprocess` 或 `pyneat.ModelOptions.preprocess` 設定前處理，讓縮放、色彩轉換、正規化、量化與鑲嵌都保留在模型管理的 CVU 路徑中。
 
-## 失效模式
+在 Dataflow 後端上，可以讓多台攝影機經過同一個模型，或從同一個 `Output` 拉取它們的影格：
+
+```text
+CameraInput (MIPI, NV12)  --+
+CameraInput (USB, YUYV)   --+--> model.graph(...) or Output
+RtspDecodedInput (IP)     --+
+```
+
+這些攝影機的匯流排、影格大小與格式可以不同。請參閱[將多台攝影機接入同一個模型](/develop-apps/development-workflow/graph#several-cameras-into-one-model-on-the-dataflow-backend)。
+
+## 失敗模式 {#failures}
+
+在 Dataflow 後端上，攝影機的失敗會帶有下列其中一個錯誤碼，MIPI 與 USB 攝影機皆同。訊息會指出 `CameraInput` 與攝影機，並附上提示說明該怎麼做。
+
+| 發生的情況 | 錯誤碼 | 處理方式 |
+| --- | --- | --- |
+| 攝影機未連接，或 `camera_name` 指定的攝影機不存在。 | `io.camera_not_found` | 連接攝影機，或傳入已連接攝影機的名稱（USB：`usb_camera_ids()`；MIPI：`cam -l`）。 |
+| 另一個程式，或此圖中的另一個 `CameraInput`，正在使用該攝影機。 | `io.open` | 停止另一個程式。使用兩台攝影機時，請在每個 `CameraInput` 上設定 `camera_name`。 |
+| USB 攝影機無法取得其模式所需的 USB 頻寬。 | `io.open` | 讓同一個 USB 控制器上的其他攝影機改用較小的模式或較低的影格率，或將此攝影機連接到另一個控制器。 |
+| 建置圖時 USB 攝影機沒有傳送任何影格，例如剛插入時。 | `io.open` | 重新建置圖。 |
+| 攝影機不提供所要求的格式、大小與影格率。 | `misconfig.media_caps` | 要求攝影機提供的模式。對於 USB 攝影機，訊息會列出其模式；`camera_info()` 可在建置前檢查模式。 |
+| USB 攝影機的 JPEG 解碼後的排列與 `format` 指定的不同（`format` 為 `NV12`，但解碼為 `NV16`，或相反）。 | `misconfig.media_format` | 將 `format` 設為 `camera_info().decoded_format`。 |
+| 向攝影機要求了奇數的寬度或高度，或向 MIPI 攝影機要求的寬度或高度為 0。 | `misconfig.media_caps` | 要求偶數的寬度與高度，例如 1280x720。 |
+| `MJPEG` 攝影機後方的 `SimaDecode` 指定的大小或影格率與攝影機不同（`dec_width`、`dec_height`、`dec_fps`）。 | `misconfig.media_caps` | 不要設定這些選項，或將它們設為攝影機的模式。 |
+| `NV16` 或 `YUYV` 攝影機後方的模型，其輸入格式不在[各後端支援的內容](#backends)所列的格式中。 | `misconfig.media_format` | 將模型的 `preprocess.color_convert.input_format` 設為符合攝影機影格的格式。 |
+| 選項對該匯流排無效，例如 USB 攝影機未設定 `camera_name`、`"YUYV"` 搭配奇數寬度，或 USB 攝影機設定 `allow_cpu_fallback = true`。 | 建立節點時擲回 `std::invalid_argument` | 修正訊息指出的欄位。 |
+| 圖同時持有的 MIPI 攝影機影格多於攝影機驅動程式提供的數量。 | `misconfig.option_out_of_range` | 降低 `capture_buffer_count`、`queue_depth`，或攝影機後方 `Queue` 或 `Output` 的 `max_buffers`。 |
+| 板子上的 Neat 執行階段安裝時未包含其攝影機程式庫。 | `build.plugin_missing` | 依訊息所述選擇 GStreamer 後端。 |
+| 圖執行期間攝影機被拔除或停止傳送。 | `io.camera_not_found` | 請參閱下方說明。 |
+
+圖執行期間攝影機被拔除或停止傳送時：
+
+- 主控台會印出 `[WARN] camera '<source>' (CameraInput '<camera>') is disconnected (<reason>)`；
+- `run.poll_source_event()` 會針對該來源回報一次 `SourceStatus::Disconnected`；
+- 攝影機的 `Output` 會先傳回它已持有的影格，再傳回 `Closed` 與 `io.camera_not_found`。有多台攝影機的圖會讓其他攝影機繼續運作。
+
+板子上的攝影機不會重新連線。攝影機接回後，請重新建置圖。
+
+### GStreamer 後端上的失敗
 
 | 錯誤 | 可能原因 |
 | --- | --- |
-| `build.plugin_missing` |，`libcamerasrc` 或 `neatcamerabridge` 缺少於執行階段的外掛程式集中。|
-| `misconfig.media_caps` / `not-negotiated` | 攝影機不支援您所要求的格式、解析度或幀率。|
-| `misconfig.media_caps` / `gstreamer.camera_configuration_unsupported` | 攝影機未提供所要求的解析度或像素格式，因此 `libcamerasrc` 協商失敗。請以支援的尺寸擷取；模型圖形應由模型前處理調整尺寸，其他圖形則使用 `VideoScale`，後接 `CapsRaw`。|
-| 嚴格的零拷貝錯誤 |，`allow_cpu_fallback` 為「否」，且相機傳遞的幀並非各平面緊密相連的單一 DMA-BUF。|
-| 讀取逾時 | 攝影機未傳輸畫面，圖的後壓過大，或攝影機堆疊已停止串流。|
-| 綠色、紫色或顏色過於鮮豔的相框。| 相框格式或模型的預處理色彩轉換可能出錯，或者相框的顏色已經存在於相機的 ISP/libcamera 輸出中。首先驗證一個 `NV12` 格式的圖像，看看是否在 Neat 之外也有同樣的問題。|
+| `build.plugin_missing` | 執行階段的外掛程式集中缺少 `libcamerasrc` 或 `neatcamerabridge`。 |
+| `misconfig.media_caps` / `not-negotiated` | 攝影機不支援所要求的格式、解析度或影格率。 |
+| `misconfig.media_caps` / `gstreamer.camera_configuration_unsupported` | 攝影機未提供所要求的解析度或像素格式，因此 `libcamerasrc` 協商失敗。請以支援的大小擷取；模型圖請交由模型前處理縮放，其他圖則使用 `VideoScale` 再接 `CapsRaw`。 |
+| 嚴格零複製錯誤 | `allow_cpu_fallback` 為 false，且攝影機送出的影格不是各平面緊密相連的單一 DMA-BUF。 |
+| 拉取逾時 | 攝影機沒有送出影格、圖受到背壓，或攝影機堆疊已停止串流。 |
+| 影格呈綠色、紫色或嚴重偏色 | 影格格式或模型前處理的色彩轉換有誤，或偏色原本就存在於攝影機 ISP/libcamera 的輸出中。請先在 Neat 之外驗證一次 `NV12` 擷取。 |

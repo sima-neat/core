@@ -18,6 +18,13 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 
 - `UsbCameraInput`이 압축되지 않은 YUYV 모드를 캡처합니다. `UsbCameraInputOptions::format`을 `UsbCameraFormat::YUYV`로 설정하면 `usb_camera_info()`가 정확한 모드를 확인하고 카메라의 색 행렬, 범위, 색도 정보를 반환합니다. 프레임으로 모델을 실행하려면 이를 `PreprocOptions::input_color`에, H.264용 NV12로 변환하려면 `ColorConvertOptions::input_colorimetry`에 전달하세요. `SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect`는 인코더 앞의 CPU 변환을 거부합니다. 기본값은 계속 MJPEG입니다. [USB 카메라 사용하기](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)를 참조하세요.
 
+### Dataflow 백엔드의 카메라 {#v070-dataflow-cameras}
+
+- `CameraInput`이 Dataflow 백엔드에서 MIPI 카메라와 USB(UVC) 카메라를 엽니다. USB 카메라는 `CameraInputOptions::transport`를 `CameraTransport::USB`로, `camera_name`을 `usb_camera_ids()` 중 하나로 설정하세요. `camera_info()`는 빌드 전에 카메라의 모드를 확인합니다. MIPI 카메라는 `NV12` 프레임을 제공하고, USB 카메라는 `NV12` 또는 `NV16`으로 디코딩한 JPEG, JPEG 자체(`MJPEG`), 또는 압축되지 않은 `YUYV` 프레임을 제공합니다. GStreamer 백엔드에서는 USB 카메라에 계속 `UsbCameraInput`을 사용하세요. [백엔드별 지원 범위](/reference/nodes/camera-input#backends)를 참조하세요.
+- Dataflow 백엔드에서는 크기, 형식, 버스(IP, MIPI, USB)가 서로 다른 카메라들이 별도 옵션 없이 하나의 모델 또는 하나의 `Output`에 프레임을 공급합니다. 각 결과는 해당 카메라의 픽셀 기준이며, 가져온 각 프레임은 해당 카메라를 기준으로 기술됩니다. 하나의 모델에는 서로 다른 프레임 레이아웃 최대 16개와 카메라 최대 64대가 프레임을 공급할 수 있습니다. 입력 형식이 `NV12`인 모델은 `NV16` 카메라와 `YUYV` 카메라도 받습니다. [여러 카메라를 하나의 모델로 연결하기](/develop-apps/development-workflow/graph#several-cameras-into-one-model-on-the-dataflow-backend)를 참조하세요.
+- 모든 카메라 프레임과 그 프레임으로 계산한 모든 모델 출력에는 보드의 단조 클록 기준 캡처 시각이 담깁니다. `Tensor::metadata()`에 `media.instant`(`stamp.source_time`이 나타내는 순간), `media.exposure_ns`, `media.wall_ns`가 추가되어 카메라를 다른 센서와 융합할 수 있습니다. [프레임 시각과 센서 융합](/reference/nodes/camera-input#frame-time)을 참조하세요.
+- 카메라가 없거나, 사용 중이거나, USB 대역폭이 부족하거나, 카메라에 없는 모드를 요청하면 `Graph::build`가 `io.camera_not_found`, `io.open` 또는 `misconfig.media_caps`로 실패합니다. 그래프 실행 중에 분리된 카메라는 `io.camera_not_found`로 출력을 닫습니다. [실패 유형](/reference/nodes/camera-input#failures)을 참조하세요.
+
 ### 사용 중단 예정 {#v070-deprecations}
 
 - C++과 PyNeat의 `RunAdvancedOptions::prepare_output_cpu_visible`은 사용이 권장되지 않으며 1.0에서 제거됩니다. 이 필드는 설정하지 마세요. 출력 텐서를 매핑할 때 Core가 CPU 접근에 필요한 동기화를 처리합니다.

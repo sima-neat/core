@@ -1,11 +1,61 @@
 ---
 title: "使用 USB 攝影機"
-description: "使用 UsbCameraInput 從 USB（UVC）網路攝影機讀取 MJPEG 或 YUYV 影格，轉送或解碼 JPEG，或將 YUYV 影格送入模型與 H.264 檢視器，不需要裝置編號或管線字串。"
+description: "在 Dataflow 後端以 CameraInput 從 USB（UVC）網路攝影機讀取影格，或在 GStreamer 後端以 UsbCameraInput 讀取 MJPEG 與 YUYV 影格：轉送或解碼 JPEG，或將 YUYV 影格送入模型與 H.264 檢視器，不需要裝置編號或管線字串。"
 sidebar_position: 5
 slug: /develop-apps/advanced-concepts/usb-camera-input
 ---
 
 # 使用 USB 攝影機
+
+在預設的 Dataflow 後端上，請以 `nodes::CameraInput` 並設定 `transport = CameraTransport::USB` 開啟 USB（UVC）網路攝影機，如下一節所示。在 GStreamer 後端上，請使用 `nodes::UsbCameraInput`，本頁其餘部分將說明它。
+
+## 以 CameraInput 開啟攝影機 {#camera-input}
+
+以 `usb_camera_ids()` 列出已連接的攝影機，並將其中一個 ID 傳給 `camera_name`。寬度、高度與影格率必須是攝影機列出的模式。`camera_info(opt)` 會在建置前檢查該模式，並回報 `decoded_format`，也就是攝影機的 JPEG 解碼後的排列方式：
+
+```cpp
+#include <neat.h>
+
+namespace neat = simaai::neat;
+
+neat::CameraInputOptions opt;
+opt.transport = neat::CameraTransport::USB;
+opt.camera_name = neat::usb_camera_ids().at(0);
+opt.width = 1280;
+opt.height = 720;
+opt.framerate_num = 30;
+opt.framerate_den = 1;
+
+const neat::CameraInfo info = neat::camera_info(opt);
+opt.format = info.decoded_format == neat::FormatTag::NV16 ? "NV16" : "NV12";
+
+neat::Graph graph;
+graph.add(neat::nodes::CameraInput(opt, info));
+graph.add(neat::nodes::Output("frames"));
+neat::Run run = graph.build();
+```
+
+`format` 決定攝影機傳送什麼，以及圖收到什麼：
+
+| `format` | 攝影機傳送 | `Output` 收到 | 送入模型 |
+| --- | --- | --- | --- |
+| `"NV12"` 或 `"NV16"` | JPEG，由 `CameraInput` 內的硬體解碼器解碼 | `NV12` 或 `NV16` 影格 | 模型的輸入格式為 `NV12` 或 `NV16` 時可直接送入 |
+| `"MJPEG"` | JPEG | 每次 pull 一張 JPEG 圖片（`PayloadType::Encoded`，編解碼器 `JPEG`） | 只能透過類型為 `MJPEG` 的 `SimaDecode` |
+| `"YUYV"` | 未壓縮的封裝 4:2:2 影格 | `YUY2` 影格，`UInt8`，形狀 `{height, width, 2}` | 模型的輸入格式為 `NV12`、`NV16` 或 `YUYV` 時可直接送入 |
+
+大多數網路攝影機傳送 4:2:2 JPEG，會解碼為 `NV16`。輸入格式（`preprocess.color_convert.input_format`）為 `NV12` 的模型也能接收 `NV16` 影格，因此同一個模型可以接在任一種網路攝影機之後執行。
+
+若要解碼 `"MJPEG"` 攝影機的 JPEG，請在其後方放置類型為 `MJPEG` 的 `SimaDecode`，並將 `out_format` 設為 `decoded_format`。同一個圖無法同時拉取 JPEG 與其解碼後的影格：與 `SimaDecode` 並列的 `Output` 會遭拒絕。接在 `"NV12"`、`"NV16"` 或 `"YUYV"` 攝影機後方的 `SimaDecode` 也會遭拒絕。
+
+若使用 `"YUYV"`，請選擇寬度為偶數的 YUYV 模式。`camera_info()` 會將攝影機的色彩記錄在 `info.color` 中，攝影機後方的模型會以該色彩讀取影格。若要改用其他色彩讀取，請在模型的 `Preproc` 上設定 `input_color`。YUYV 影格需要的 USB 頻寬遠高於 JPEG，因此攝影機通常只以較低的解析度或影格率列出 YUYV。
+
+每個影格都附有以板子的單調時鐘表示的抵達時間：請參閱[影格時間與感測器融合](/reference/nodes/camera-input#frame-time)。關於選項、各後端支援的格式與錯誤碼，請參閱 [CameraInput 參考](/reference/nodes/camera-input)。使用兩台 USB 攝影機且模式較大時，請將它們連接到不同的 USB 控制器：同一個控制器上的攝影機會共用其頻寬，無法取得足夠頻寬的攝影機會使建置以 `io.open` 失敗。
+
+在圖執行期間被拔除的 USB 攝影機不會重新連線：其 `Output` 會傳回 `Closed` 與 `io.camera_not_found`。攝影機接回後，請重新建置圖。
+
+## 在 GStreamer 後端使用 UsbCameraInput {#usb-camera-input}
+
+Dataflow 後端會在 `Graph::build` 時拒絕 `UsbCameraInput`（`misconfig.pipeline_shape`）。若要使用它，請在程式建置第一個 `Graph` 或建構第一個 `Model` 之前呼叫 `set_backend(RunBackend::GStreamer)`（Python：`pyneat.set_backend(pyneat.RunBackend.GStreamer)`）。
 
 `nodes::UsbCameraInput` 會讀取 USB（UVC）網路攝影機。預設會擷取 MJPEG 並輸出攝影機的 JPEG 影格；將 `format` 設為 `UsbCameraFormat::YUYV` 則改為擷取未壓縮的 YUYV 影格，詳見[擷取 YUYV](#capture-yuyv)。請傳入攝影機的穩定 ID。`UsbCameraInputOptions` 沿用（[MIPI 攝影機](./mipi-camera-input.md)的）`CameraInputOptions` 欄位名稱與預設值，但 `camera_name` 為必填，且 `format` 為 `UsbCameraFormat`，預設為 `MJPEG`。
 

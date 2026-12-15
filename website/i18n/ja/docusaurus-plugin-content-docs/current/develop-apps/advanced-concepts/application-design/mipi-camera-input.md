@@ -37,6 +37,10 @@ Neat はゲート 2 から開始されます。`.dtbo` オーバーレイを選�
 - `libcamerasrc` は、要求された `video/x-raw` 形式（通常は `NV12`）のビデオストリームを処理できます。
 - ここで設定するキャプションは、Neat で設定するモデルの事前処理と一致します。
 
+既定の Dataflow バックエンドでは、`CameraInput` は libcamera を通じて自身でカメラを開き、`NV12` フレームを出力します。それ以外の `format` は `Graph::build` で拒否されます。GStreamer バックエンドでは、`libcamerasrc` を通じて、要求したフォーマットでストリーミングします。[各バックエンドが扱う内容](/reference/nodes/camera-input#backends)を参照してください。
+
+Dataflow バックエンドでは、各フレームにキャプチャー時刻も付くため、カメラを IMU などのセンサーと融合できます。[フレーム時刻とセンサーフュージョン](/reference/nodes/camera-input#frame-time)を参照してください。
+
 もし、まだそれらの条件が満たされていない場合は、まずカメラのスタックを修正してください。Neatのグラフは正確な結果を出すことができますが、接続されていないセンサーをストリームに変換することはできません。
 
 ## カメラストリームを検証します。
@@ -221,7 +225,37 @@ route.advanced_execution.postprocess_target = "DSP"
 
 `decode_type` は設定せず、生の MLA テンソルが必要な場合は、`mla_only = true` を維持してください。モデルの処理経路でデコードされた検出結果またはセグメンテーションデータを生成する必要がある場合にのみ、`decode_type` を設定します。
 
+## 2 台のカメラを使う {#two-cameras}
+
+ボード上で `cam -l` を実行し、各 `CameraInput` に `camera_name` を設定します。設定しないと、両方のノードが libcamera の最初のカメラを開き、2 つ目のノードは `Graph::build` で `io.open` により失敗します。
+
+```cpp
+#include <neat.h>
+
+namespace neat = simaai::neat;
+
+neat::CameraInputOptions left;
+left.camera_name = "imx477 5-001a";  // names from `cam -l`
+neat::CameraInputOptions right = left;
+right.camera_name = "imx477 6-001a";
+
+auto cam0 = neat::nodes::CameraInput(left);
+auto cam1 = neat::nodes::CameraInput(right);
+auto out0 = neat::nodes::Output("left");
+auto out1 = neat::nodes::Output("right");
+
+neat::Graph graph;
+graph.connect(cam0, out0);
+graph.connect(cam1, out1);
+neat::Run run = graph.build();
+neat::TensorList frame = run.pull("left", std::chrono::milliseconds(5000)).value();
+```
+
+1 つのモデルで両方のカメラを処理するには、[複数のカメラを 1 つのモデルに接続する](/develop-apps/development-workflow/graph#several-cameras-into-one-model-on-the-dataflow-backend)で説明しているように、各 `CameraInput` を同じモデルグラフに接続します。各結果の `Sample::stream_id` がそのカメラを示します。Dataflow バックエンドでは、カメラごとにサイズとフォーマットが異なっていてもよく、USB カメラや IP カメラを混在させることもできます。
+
 ## 適切なメモリモードを選択してください。
+
+この節は GStreamer バックエンドに適用されます。Dataflow バックエンドでは、カメラはコピーなしでデバイスメモリにキャプチャーし、`allow_cpu_fallback` は効果を持ちません。
 
 `CameraInput` には、次の 2 つのモードがあります。
 
@@ -256,7 +290,11 @@ route.advanced_execution.postprocess_target = "DSP"
 | `libcamerasrc` が見つかりません。 | DevKit のビルド用に、対応する Neat/ランタイム カメラ画像またはカメラパッケージをインストールしてください。 |
 | `misconfig.media_caps`、または`not-negotiated`。 | 正確な`format,width,height,framerate`を、`gst-launch-1.0`を使用して検証してください。`NV12 1920x1080@30`など、サポートされていることがわかっているモードを試してください。 |
 | 厳格なゼロコピー処理の失敗 | `allow_cpu_fallback = true` を設定するか、各フレームを 1 つの DMA-BUF として渡すカメラスタックを使用してください。 |
+| `io.camera_not_found` | `camera_name` が `cam -l` の一覧にある名前ではないか、カメラが検出されていません。 |
+| `io.open` | 別のプログラムがカメラを使用しているか、2 つの `CameraInput` ノードが同じカメラを開いています。各ノードに `camera_name` を設定してください。 |
+| 奇数のサイズを示す `misconfig.media_caps` | 幅と高さには偶数を指定してください。 |
+| Dataflow バックエンドでの `build.plugin_missing` | ボードの Neat ランタイムにカメラライブラリがありません。メッセージに従って GStreamer バックエンドを選択してください。 |
 | 出力される色がおかしい | フレームが RGB/BGR ではなく、`NV12` として解釈されていることを確認してください。`libcamerasrc` から直接生成された JPEG 画像も誤っている場合は、Neat のデバッグを行う前に、カメラの ISP/調整をデバッグしてください。 |
 | 処理能力が低い。 | CPUによるビデオ変換／スケーリングを停止し、継続的にデータを取得し、最新のデータに優先順位を置くライブソースキューポリシーを使用します。 |
 
-その他の症状については、[トラブルシューティング](/reference/troubleshooting)（トラブルシューティング）を参照してください。
+すべてのエラーコードについては、[CameraInput の障害モード](/reference/nodes/camera-input#failures)を参照してください。その他の症状については、[トラブルシューティング](/reference/troubleshooting)を参照してください。

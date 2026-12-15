@@ -84,8 +84,8 @@ graph.add(pyneat.groups.video_input(vopt))
 | 應用程式提取完整的樣本。 | `nodes::Output("name", options)` | `pyneat.nodes.output("name", options)` |
 | 從檔案中讀取影格。 | `nodes::FileInput(...)`，再加上解碼節點，或者使用 `nodes::groups::VideoInputGroup(...)`。 | `pyneat.nodes.file_input(...)`，再加上解碼節點，或者使用 `pyneat.groups.video_input(...)`。 |
 | 使用 `run_rtsp()` 串流靜態影像。 | `nodes::StillImageInput(...)` | `pyneat.nodes.still_image_input(...)` |
-| 讀取 MIPI/libcamera 相機 | `nodes::CameraInput(...)` | `pyneat.nodes.camera_input(...)` |
-| 讀取 USB（UVC）MJPEG 攝影機 | `nodes::UsbCameraInput(...)` | `pyneat.nodes.usb_camera_input(...)` |
+| 讀取 MIPI/libcamera 攝影機，或在 Dataflow 後端讀取 USB（UVC）攝影機 | `nodes::CameraInput(...)` | `pyneat.nodes.camera_input(...)` |
+| 在 GStreamer 後端讀取 USB（UVC）MJPEG 或 YUYV 攝影機 | `nodes::UsbCameraInput(...)` | `pyneat.nodes.usb_camera_input(...)` |
 | 讀取 RTSP 串流。 | `nodes::RTSPInput(...)`、`nodes::groups::RtspEncodedInput(...)` 或 `nodes::groups::RtspDecodedInput(...)`。 | `pyneat.nodes.rtsp_input(...)`、`pyneat.groups.rtsp_encoded_input(...)` 或 `pyneat.groups.rtsp_decoded_input(...)` |
 | 讀取 HTTP 多部分 MJPEG 格式。 | `nodes::groups::HttpMjpegDecodedInput(...)`，或用於手動設定畫面的 `nodes::HttpSource(...)`、`MultipartJpegDemux()`、`JpegParse()`。 | `pyneat.groups.http_mjpeg_decoded_input(...)`，或 `pyneat.nodes.http_source(...)`、`pyneat.nodes.multipart_jpeg_demux()`、`pyneat.nodes.jpeg_parse()`。 |
 | 解碼圖片 | `nodes::ImageDecode()` 或 `nodes::JpegDecode()` | `pyneat.nodes.image_decode()` 或 `pyneat.nodes.jpeg_decode()` |
@@ -375,7 +375,7 @@ run = graph.build()
 有些 SiMa 節點相當常見，因此有專門的參考資料或操作指南：
 
 - [`Preproc`](/reference/nodes/preproc): 將 CVU 影像的預處理步驟整合，用於調整大小、色彩轉換、正規化、量化、鑲嵌，以及執行階段的 ROI 列表。
-- [`CameraInput`](/reference/nodes/camera-input)：來源端擁有的 MIPI/libcamera 幀，並採用自適應的 SiMaAI 記憶體傳遞機制，以供後續的 CVU/MLA 階段使用。
+- [`CameraInput`](/reference/nodes/camera-input)：由來源擁有的影格，來自 MIPI/libcamera 攝影機，或在 Dataflow 後端來自 USB（UVC）攝影機；每個影格都附有擷取時間，可用於感測器融合。
 - [`SimaBoxDecode`](/reference/boxdecode_decode_types)：一種偵測後處理方法，用於將模型輸出的結果解碼為邊界框，並使用上游預處理的元資料進行座標映射。
 
 <a id="boundary-nodes"></a>

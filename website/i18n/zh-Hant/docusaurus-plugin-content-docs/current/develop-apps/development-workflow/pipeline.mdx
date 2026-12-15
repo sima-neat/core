@@ -1345,18 +1345,19 @@ except pyneat.NeatError as error:
 
 回應時沒有所設定編解碼器的視訊，或影格大小與選項所指定的不同的攝影機，會傳回 `Error`，且 `error.code == "misconfig.media_caps"`。
 
-與其他攝影機合併到同一個輸出的攝影機沒有回應時，只要合併中的另一台攝影機有回應，`graph.build()` 也會傳回。合併後的輸出從一開始就送出其他攝影機的影格。啟用重新連線時，該攝影機在回應後加入合併；若之後送出的影格大小與其他攝影機不同，它會回報 `Disconnected`，其他攝影機繼續送出影格。停用重新連線時，它會回報一次 `Disconnected` 事件。合併中沒有任何攝影機回應時，`graph.build()` 也會傳回：啟用重新連線時，每台攝影機會回報 `Reconnecting`，合併從最先回應的攝影機開始，其他攝影機在回應後加入；停用重新連線的攝影機會回報一次 `Disconnected`，且不會再嘗試。沒有可嘗試的攝影機時，攝影機自己的輸出會傳回 `Closed` 與 `io.rtsp_connection_failed`，合併後的輸出則如同執行中的合併在所有攝影機都結束時一樣，傳回 `Closed` 與 `io.source_ended`。在 Dataflow 後端，若沒有任何攝影機回應，且有應用程式的輸入推送到合併中，建置仍會失敗（`io.rtsp_connection_failed`，錯誤會指出該攝影機）。若合併中有回應的攝影機都不使用離線攝影機的編解碼器，建置會以 `misconfig.option_out_of_range` 失敗；若建置時沒有任何攝影機回應，則由合併的輸出傳回該錯誤。
+與其他攝影機合併到同一個輸出的攝影機沒有回應時，只要合併中的另一台攝影機有回應，`graph.build()` 也會傳回。合併後的輸出從一開始就送出其他攝影機的影格。啟用重新連線時，該攝影機在回應後加入合併；若之後送出的影格大小與其他攝影機不同，它會回報 `Disconnected`，其他攝影機繼續送出影格。在 Dataflow 後端，它必須送出的影格大小，是建置時最先回應、且使用相同編解碼器之攝影機的影格大小。停用重新連線時，它會回報一次 `Disconnected` 事件。合併中沒有任何攝影機回應時，`graph.build()` 也會傳回：啟用重新連線時，每台攝影機會回報 `Reconnecting`，合併從最先回應的攝影機開始，其他攝影機在回應後加入；停用重新連線的攝影機會回報一次 `Disconnected`，且不會再嘗試。沒有可嘗試的攝影機時，攝影機自己的輸出會傳回 `Closed` 與 `io.rtsp_connection_failed`，合併後的輸出則如同執行中的合併在所有攝影機都結束時一樣，傳回 `Closed` 與 `io.source_ended`。在 Dataflow 後端，若沒有任何攝影機回應，且有應用程式的輸入推送到合併中，建置仍會失敗（`io.rtsp_connection_failed`，錯誤會指出該攝影機）。若合併中有回應的攝影機都不使用離線攝影機的編解碼器，建置會以 `misconfig.option_out_of_range` 失敗；若建置時沒有任何攝影機回應，則由合併的輸出傳回該錯誤。
 
 ## Dataflow 後端的攝影機編解碼器
 
-`RtspDecodedInput` 在 `codec = RtspCodec::H264`、`RtspCodec::H265` 或 `RtspCodec::MJPEG` 時都可在 Dataflow 後端執行；在 `RtspEncodedInput` 之後接上相同編解碼器的 `SimaDecode` 也是如此。Motion JPEG 攝影機會將 4:2:0 串流解碼為 `NV12`，將 4:2:2 串流解碼為 `NV16`：4:2:2 攝影機請設定 `out_format = FormatTag::NV16`。另一種色度的串流，兩個後端都會在 `Graph::build` 時以 `misconfig.media_format` 拒絕。輸入格式為 `NV16`（`PreprocessColorFormat::NV16`）的 Model，在兩個後端都可接在 4:2:2 攝影機之後執行；將多台畫面尺寸相同的 4:2:2 攝影機接到同一個 Model 也是如此。
+`RtspDecodedInput` 在 `codec = RtspCodec::H264`、`RtspCodec::H265` 或 `RtspCodec::MJPEG` 時都可在 Dataflow 後端執行；在 `RtspEncodedInput` 之後接上相同編解碼器的 `SimaDecode` 也是如此。Motion JPEG 攝影機會將 4:2:0 串流解碼為 `NV12`，將 4:2:2 串流解碼為 `NV16`：4:2:2 攝影機請設定 `out_format = FormatTag::NV16`。另一種色度的串流，兩個後端都會在 `Graph::build` 時以 `misconfig.media_format` 拒絕。輸入格式為 `NV16`（`PreprocessColorFormat::NV16`）的 Model，在兩個後端都可接在 4:2:2 攝影機之後執行；將多台畫面尺寸相同的 4:2:2 攝影機接到同一個 Model 也是如此。在 Dataflow 後端，輸入格式為 `NV12` 的 Model 也能接在 4:2:2 攝影機之後執行，而且接到同一個 Model 的攝影機可以有不同的大小與格式：請參閱[將多台攝影機接入同一個模型](/develop-apps/development-workflow/graph#several-cameras-into-one-model-on-the-dataflow-backend)。
 
 兩個後端的差異：
 
 | 情況 | GStreamer 後端 | Dataflow 後端 |
 |---|---|---|
 | 沒有參數集或沒有畫面的 H.265 攝影機 | 第一次 pull 時 `runtime.element_failed`，或 `Graph::build` 時 `misconfig.media_format` | `Graph::build` 時 `codec.invalid_stream` |
-| 輸入格式未設定或為 `NV12` 的 Model，由 4:2:2 Motion JPEG 攝影機提供畫面 | 可執行但沒有結果 | `Graph::build` 時 `misconfig.media_format` |
+| 輸入格式未設定的 Model，由 4:2:2 Motion JPEG 攝影機提供畫面 | 可執行但沒有結果 | `Graph::build` 時 `misconfig.media_format` |
+| 輸入格式為 `NV12` 的 Model，由 4:2:2 Motion JPEG 攝影機提供畫面 | 可執行但沒有結果 | 可執行：Model 的前處理會讀取 `NV16` 影格 |
 
 ## 取得攝影機的編碼串流
 

@@ -18,6 +18,13 @@ SiMa.ai Neat Library のリリースノート。
 
 - `UsbCameraInput` で非圧縮の YUYV モードをキャプチャできるようになりました。`UsbCameraInputOptions::format` を `UsbCameraFormat::YUYV` に設定すると、`usb_camera_info()` が正確なモードを確認し、カメラの色行列、レンジ、カラリメトリを返します。フレームでモデルを実行するにはそれらを `PreprocOptions::input_color` に、H.264 用に NV12 へ変換するには `ColorConvertOptions::input_colorimetry` に渡します。`SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` を指定すると、エンコーダーの前段での CPU 変換を拒否します。既定値は引き続き MJPEG です。[USBカメラを使う](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv) を参照してください。
 
+### Dataflow バックエンドのカメラ {#v070-dataflow-cameras}
+
+- `CameraInput` は Dataflow バックエンドで MIPI カメラと USB（UVC）カメラを開きます。USB カメラでは、`CameraInputOptions::transport` を `CameraTransport::USB` に、`camera_name` を `usb_camera_ids()` のいずれかに設定します。`camera_info()` はビルドの前にモードを確認します。MIPI カメラは `NV12` フレームを出力します。USB カメラは、JPEG を `NV12` または `NV16` にデコードしたフレーム、JPEG そのもの（`MJPEG`）、または非圧縮の `YUYV` フレームを出力します。GStreamer バックエンドでは、USB カメラには引き続き `UsbCameraInput` を使ってください。[各バックエンドが扱う内容](/reference/nodes/camera-input#backends)を参照してください。
+- Dataflow バックエンドでは、サイズ、フォーマット、バス（IP、MIPI、USB）の異なるカメラを、オプションなしで 1 つのモデルまたは 1 つの `Output` に接続できます。各結果はそれぞれのカメラのピクセル単位で、取り出した各フレームはそれぞれのカメラの情報で記述されます。1 つのモデルには最大 16 種類のフレームレイアウトと 64 台のカメラを接続できます。入力フォーマットが `NV12` のモデルは、`NV16` と `YUYV` のカメラも受け付けます。[複数のカメラを 1 つのモデルに接続する](/develop-apps/development-workflow/graph#several-cameras-into-one-model-on-the-dataflow-backend)を参照してください。
+- すべてのカメラフレームと、そこから計算したすべてのモデル出力は、ボードのモノトニッククロックでのキャプチャ時刻を持ちます。`Tensor::metadata()` に `media.instant`（`stamp.source_time` が示す瞬間）、`media.exposure_ns`、`media.wall_ns` が加わり、カメラを他のセンサーと融合できます。[フレーム時刻とセンサーフュージョン](/reference/nodes/camera-input#frame-time)を参照してください。
+- カメラが接続されていない、使用中である、USB 帯域幅が足りない、またはカメラにないモードを要求された場合、`Graph::build` は `io.camera_not_found`、`io.open`、`misconfig.media_caps` のいずれかで失敗します。グラフの実行中にカメラを抜くと、その出力は `io.camera_not_found` で閉じます。[障害モード](/reference/nodes/camera-input#failures)を参照してください。
+
 ### 非推奨 {#v070-deprecations}
 
 - C++ と PyNeat の `RunAdvancedOptions::prepare_output_cpu_visible` は非推奨になり、1.0 で削除されます。このフィールドは設定しないでください。出力テンソルのマッピング時に、Core が CPU からのアクセスに必要な同期を行います。

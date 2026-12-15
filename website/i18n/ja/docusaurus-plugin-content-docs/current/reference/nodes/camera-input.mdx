@@ -1,27 +1,42 @@
 ---
 title: "カメラ入力ノード"
-description: "MIPI/libcamera CameraInput ソースノードを、ソースが所有する Neat グラフ用に設定します。"
+description: "ソースが所有する Neat グラフの先頭で、Dataflow バックエンドまたは GStreamer バックエンドを使って MIPI（libcamera）カメラまたは USB（UVC）カメラを開き、各フレームのキャプチャー時刻を読み取ります。"
 sidebar_position: 2
 ---
 
 # カメラ入力ノード
 
-`CameraInput` は、libcamera および GStreamer の `libcamerasrc` を介して公開される MIPI カメラのソースノードです。フレームを `run.push(...)` ではなく、DevKit カメラスタックから取得する必要がある場合、ソースが所有するグラフの先頭で使用します。
+`CameraInput` は、ボード上のカメラ用のソースノードです。対象は、libcamera を通じて公開される MIPI カメラ、または USB（UVC）カメラです。バスは `CameraInputOptions::transport` で選びます。値は `CameraTransport::MIPI`（既定値）または `CameraTransport::USB` です。フレームを `run.push(...)` ではなくカメラから取得する場合は、ソースが所有するグラフの先頭でこのノードを使います。
 
-タスクガイドについては、[MIPIカメラを使用する](/develop-apps/advanced-concepts/mipi-camera-input) を参照してください。
+プログラムは、最初の `Graph` をビルドする前、または最初の `Model` を構築する前に `set_backend(RunBackend::GStreamer)` を呼び出さない限り、Dataflow バックエンドで実行されます（[バックエンド](/develop-apps/contribute/architecture#pushpull-runtime-model)を参照）。扱えるカメラとフォーマットはバックエンドごとに異なります。[各バックエンドが扱う内容](#backends)を参照してください。
+
+タスクガイドについては、[MIPIカメラを使用する](/develop-apps/advanced-concepts/mipi-camera-input)と[USBカメラを使う](/develop-apps/advanced-concepts/usb-camera-input)を参照してください。
 
 ## 前提条件
 
-`CameraInput`を使用する前に、Neatの外でカメラを起動してください。
+MIPI カメラを使う前に、Neat の外でカメラを起動してください。
 
-- Modalix DevKit の電源を切った状態でカメラを取り付けてください。
-- キャリアボード、カメラベンダー、センサー、ポートに適合する`.dtbo`オーバーレイを選択してください。
-- libcameraがカメラをリストに表示することを確認してください。
-- 要求する予定の正確な `format,width,height,framerate` を、`libcamerasrc` がストリーミングできることを確認してください。
+- Modalix DevKit の電源を切った状態でカメラを取り付けます。
+- キャリアボード、カメラベンダー、センサー、ポートに合った `.dtbo` オーバーレイを選択します。
+- libcamera がカメラを一覧に表示することを確認します。
+- 要求する予定の正確な `format,width,height,framerate` を `libcamerasrc` でストリーミングできることを確認します。
 
-`camera_name` は libcamera のカメラ名です。デフォルトのカメラを使用する場合は、この変数を設定する必要はありません。ボードに複数のカメラが搭載されている場合は、`cam -l` からカメラ名を取得して設定してください。
+USB カメラにはこの準備は不要です。DevKit の USB ポートに接続してください。
+
+## カメラを選ぶ
+
+| バス | `camera_name` | カメラの一覧を表示する方法 | モードを確認する方法 |
+| --- | --- | --- | --- |
+| MIPI | 省略可能。libcamera のカメラ名（例: `"imx477 5-001a"`）。未設定の場合は libcamera の最初のカメラです。 | ボード上で `cam -l` を実行します。 | そのモードを要求します。カメラにないモードは `Graph::build` を失敗させます。 |
+| USB | 必須。`usb_camera_ids()` が返す固定 ID のいずれか。USB カメラに既定値はありません。 | `usb_camera_ids()`（Python では `pyneat.usb_camera_ids()`）。 | `camera_info(opt)` がモードを確認し、カメラが送るデータを読み取ります。 |
+
+同じバスのカメラを 2 台使う場合は、各 `CameraInput` に `camera_name` を設定してください。設定しないと両方のノードが同じカメラを使おうとし、2 つ目のノードは `Graph::build` で `io.open` により失敗します。
+
+一方のバスにだけ適用されるフィールドを、もう一方のバスで設定すると、そのフィールド名を示して拒否されます。`allow_cpu_fallback = true` と 0 以外の `capture_buffer_count` は MIPI 専用です。
 
 ## クイックスタート
+
+MIPI カメラの場合:
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
@@ -32,13 +47,12 @@ sidebar_position: 2
 namespace neat = simaai::neat;
 
 neat::CameraInputOptions opt;
+opt.camera_name = "imx477 5-001a";  // from `cam -l`; leave unset for the first camera
 opt.width = 1920;
 opt.height = 1080;
 opt.framerate_num = 30;
 opt.framerate_den = 1;
 opt.format = "NV12";
-opt.buffer_name = "camera0";
-opt.allow_cpu_fallback = true;
 
 neat::Graph graph;
 graph.add(neat::nodes::CameraInput(opt));
@@ -55,13 +69,12 @@ neat::TensorList frame = run.pull(std::chrono::milliseconds(5000)).value();
 import pyneat
 
 opt = pyneat.CameraInputOptions()
+opt.camera_name = "imx477 5-001a"  # from `cam -l`; leave unset for the first camera
 opt.width = 1920
 opt.height = 1080
 opt.framerate_num = 30
 opt.framerate_den = 1
 opt.format = "NV12"
-opt.buffer_name = "camera0"
-opt.allow_cpu_fallback = True
 
 graph = pyneat.Graph()
 graph.add(pyneat.nodes.camera_input(opt))
@@ -74,99 +87,324 @@ frame = run.pull_result(timeout_ms=5000).value()
 </CodeTab>
 </CodeTabs>
 
-`CameraInput` がソースを所有しているため、アプリケーションに別のアプリからプッシュされる入力が本当に必要でない限り、公開された `Input` ノードなしでグラフを構築してください。
+Dataflow バックエンドで USB カメラを使う場合:
 
-## APIのインターフェース
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+#include <neat.h>
+
+#include <iostream>
+
+namespace neat = simaai::neat;
+
+for (const std::string& id : neat::usb_camera_ids()) {
+  std::cout << id << "\n";
+}
+
+neat::CameraInputOptions opt;
+opt.transport = neat::CameraTransport::USB;
+opt.camera_name = neat::usb_camera_ids().at(0);
+opt.width = 1280;  // an exact mode the camera lists
+opt.height = 720;
+opt.framerate_num = 30;
+opt.framerate_den = 1;
+
+const neat::CameraInfo info = neat::camera_info(opt);  // throws if the mode is missing
+opt.format = info.decoded_format == neat::FormatTag::NV16 ? "NV16" : "NV12";
+
+neat::Graph graph;
+graph.add(neat::nodes::CameraInput(opt, info));
+graph.add(neat::nodes::Output("frames"));
+
+neat::Run run = graph.build();
+neat::TensorList frame = run.pull(std::chrono::milliseconds(5000)).value();
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+import pyneat
+
+print(pyneat.usb_camera_ids())
+
+opt = pyneat.CameraInputOptions()
+opt.transport = pyneat.CameraTransport.USB
+opt.camera_name = pyneat.usb_camera_ids()[0]
+opt.width = 1280  # an exact mode the camera lists
+opt.height = 720
+opt.framerate_num = 30
+opt.framerate_den = 1
+
+info = pyneat.camera_info(opt)  # raises if the mode is missing
+opt.format = "NV16" if info.decoded_format == pyneat.FormatTag.NV16 else "NV12"
+
+graph = pyneat.Graph()
+graph.add(pyneat.nodes.camera_input(opt, info))
+graph.add(pyneat.nodes.output("frames"))
+
+run = graph.build()
+frame = run.pull_result(timeout_ms=5000).value()
+```
+
+</CodeTab>
+</CodeTabs>
+
+`camera_info()` は、`CameraInput` と同じ方法でオプションを検証し、ID でカメラを見つけ、そのカメラがモードを一覧に示していることを確認します。`NV12`、`NV16`、`MJPEG` の場合は、さらに 1 フレームを読み取ります。`decoded_format` は、カメラの JPEG がデコードされるレイアウトです。多くの Web カメラは 4:2:2 の JPEG を送り、これは `NV16` にデコードされます。`YUYV` の場合はフレームを読み取らず、カメラの色を `color` に記録します。`info` を `CameraInput` に渡すと、ビルド時の 2 回目のフレーム読み取りを省けます。失敗した場合は例外（C++ では `std::runtime_error`）をスローし、メッセージには接続されている ID またはカメラのモードが示されます。
+
+`CameraInput` は自身のソースを所有します。プログラムがこのノードにフレームをプッシュすることはありません。
+
+## API のインターフェース
 
 ```cpp
 namespace simaai::neat {
+enum class CameraTransport : std::uint8_t { MIPI, USB };
 struct CameraInputOptions;
+using CameraInfo = UsbCameraInfo;
+CameraInfo camera_info(const CameraInputOptions& opt);  // USB cameras
+std::vector<std::string> usb_camera_ids();
 class CameraInput;
 }
 
 namespace simaai::neat::nodes {
 std::shared_ptr<simaai::neat::Node> CameraInput(
     simaai::neat::CameraInputOptions opt = {});
+std::shared_ptr<simaai::neat::Node> CameraInput(
+    simaai::neat::CameraInputOptions opt, const simaai::neat::CameraInfo& info);
 std::shared_ptr<simaai::neat::Node> CameraInputWithCaptureBuffers(
     simaai::neat::CameraInputOptions opt,
     std::uint32_t capture_buffer_count);
 }
 ```
 
-Python：
+Python:
 
 ```python
 opt = pyneat.CameraInputOptions()
-node = pyneat.nodes.camera_input(opt, capture_buffer_count=32)
+node = pyneat.nodes.camera_input(opt, capture_buffer_count=32)  # MIPI
+node = pyneat.nodes.camera_input(opt, info)  # USB, info = pyneat.camera_info(opt)
 ```
 
 ## オプション
 
-| フィールド | デフォルト値 | 意味 |
-| --- | --- | --- |
-| `camera_name` | を設定解除します。| これは、オプションのlibcameraカメラ名であり、通常は`cam -l`からコピーされます。設定を解除すると、libcameraがデフォルトのカメラを選択します。|
-| `width` | `1920` | ピクセル単位で指定する、要求されるフレームの幅。カメラモードとオーバーレイでサポートされている必要があります。|
-| `height` | `1080` | ピクセル単位で要求されるフレームの高さ。|
-| `framerate_num` | `30` | フレームレートの分子。|
-| `framerate_den` | `1` | フレームレートの分母。`0` は `1` に正規化されます。|
-| `format` | `"NV12"` | が要求されました。`video/x-raw` 形式です。`NV12` が推奨されるモデル前処理パスです。|
-| `buffer_name` | `"camera"` |：後続のメタデータやモデルのルート名に使用される論理的なバッファ名。|
-| `insert_queue` | `true` | アロケーターのネゴシエーションとゼロコピー検証の後に、小さなライブソースキューを挿入します。 |
-| `leaky_queue` | `true` | キューをダウンストリームで「リーキー」にし、リアルタイムのグラフが、古いバックログよりも新しいフレームを優先するようにします。|
-| `queue_depth` | `2` | 。`insert_queue` が true の場合に、キューに格納できる最大バッファー数。|
-| `allow_cpu_fallback` | `false` | `false` の場合、カメラの DMA-BUF を転送し、コピーが必要なフレームがあれば失敗します。`true` に設定するのは、Neat のプライベートブリッジがそのようなフレームを CMA DMA-BUF にコピーできるようにする場合のみです。|
+| フィールド | 既定値 | MIPI | USB |
+| --- | --- | --- | --- |
+| `transport` | `CameraTransport::MIPI` | `MIPI` | `USB` |
+| `camera_name` | 未設定 | `cam -l` で得られる libcamera のカメラ名（省略可能）。 | 必須。`usb_camera_ids()` のいずれか。 |
+| `width`、`height` | `1920`、`1080` | 要求するフレームサイズ（ピクセル単位）。 | カメラが一覧に示す正確なモード。 |
+| `framerate_num`、`framerate_den` | `30`、`1` | 要求するフレームレート。`framerate_den = 0` は `1` に正規化されます。 | そのサイズについてカメラが一覧に示す正確なレート。どちらも 0 以外。 |
+| `format` | `"NV12"` | `"NV12"` などの RAW フォーマット。 | `"NV12"` または `"NV16"`（カメラの JPEG をハードウェアデコーダーでデコードしたもの。`camera_info().decoded_format` が示す方）、`"MJPEG"`、または `"YUYV"`（幅は偶数）。[各バックエンドが扱う内容](#backends)を参照してください。 |
+| `buffer_name` | `"camera"` | 下流のメタデータとモデルのルート名に使われる論理バッファー名。 | 同じ。 |
+| `insert_queue` | `true` | カメラの後ろに小さなライブソースキューを置きます。 | 同じ。 |
+| `leaky_queue` | `true` | キューがいっぱいになると最も古いフレームを破棄し、ライブグラフが新しいフレームを受け取れるようにします。 | 同じ。 |
+| `queue_depth` | `2` | `insert_queue` が true の場合にキューが保持するフレーム数。 | 最大 `58`。 |
+| `allow_cpu_fallback` | `false` | GStreamer バックエンド: 転送できないフレームをカメラブリッジがコピーできるようにします。[ゼロコピーとフォールバック](#zero-copy-and-fallback)を参照してください。 | `true` にすると拒否されます。USB カメラはデバイスメモリにキャプチャーし、コピーは行いません。 |
 
-`capture_buffer_count` は、`CameraInputOptions` のフィールドではなく、`CameraInputWithCaptureBuffers` への引数です。デフォルト値は `0` であり、これによりカメラのパイプライン自身のデフォルトが維持されます。カメラのパイプラインは、その制限を検証します。Neat のプロバイダーは、最大 `128` までをサポートします。
+`capture_buffer_count` は `CameraInputOptions` のフィールドではなく、`CameraInputWithCaptureBuffers` の引数です。MIPI カメラに適用され、USB カメラで 0 以外の値を指定すると拒否されます。既定値は `0` で、カメラパイプライン自身のバッファー数をそのまま使います。Neat がサポートする最大値は `128` です。
+
+## 各バックエンドが扱う内容 {#backends}
+
+| カメラと `format` | Dataflow バックエンド | GStreamer バックエンド |
+| --- | --- | --- |
+| MIPI、`NV12` | 対応します。 | 対応します。 |
+| MIPI、その他の RAW フォーマット | `Graph::build` で拒否されます（`misconfig.option_out_of_range`）。このバックエンドでは、MIPI カメラは `NV12` フレームを出力します。 | カメラが提供していれば対応します。 |
+| USB、`NV12` または `NV16` | 対応します。カメラの JPEG は `CameraInput` の内部でデコードされるため、カメラの後ろに置いた `SimaDecode` は拒否されます。 | `Graph::build` で拒否されます（`misconfig.pipeline_shape`）。同じカメラ ID で `nodes::UsbCameraInput` を使ってください。 |
+| USB、`MJPEG` | 対応します。1 フレームにつき JPEG 画像 1 枚を、`Output` またはタイプ `MJPEG` の `SimaDecode` に送ります（間に `Queue` を置くこともできます）。モデルやその他のノードに送ると、`Graph::build` で拒否されます（`misconfig.pipeline_shape`）。JPEG とそのデコード済みフレームの両方を出力することはできません。`SimaDecode` と並べた `Output` は拒否されます。 | `nodes::UsbCameraInput` を使ってください。 |
+| USB、`YUYV` | 対応します。パックされた 4:2:2 フレームを `Output` に送るか、入力フォーマットが `NV12`、`NV16`、`YUYV` のいずれかのモデルに送ります。幅は偶数のみです。カメラの後ろに置いたデコーダーは拒否されます（`misconfig.pipeline_shape`）。 | `nodes::UsbCameraInput` を使ってください（[YUYVをキャプチャーする](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)）。 |
+
+拒否のメッセージは、扱えないものと、もう一方のバックエンドを選択する方法を示します。どちらのバックエンドも、もう一方のバックエンドにフォールバックすることはありません。
+
+Dataflow バックエンドでは、モデルの入力フォーマット（`preprocess.color_convert.input_format`）がカメラのフレームに合っていれば、モデルは変換段なしでカメラのフレームをそのまま受け取ります。
+
+| カメラのフレーム | モデルの入力フォーマット |
+| --- | --- |
+| `NV12` または `NV16` | `NV12` または `NV16` |
+| `YUYV` | `NV12`、`NV16` または `YUYV` |
+
+モデルの前処理は、`NV12` と `NV16` のフレームを BT.601 フルレンジとして読み取ります。`YUYV` カメラのフレームは、カメラ自身の色、つまり `camera_info().color` が示す色で読み取ります。ただし、モデルの `Preproc` が `input_color` を設定している場合はその色を使います。
+
+Dataflow バックエンドでは、各フレームはキャプチャー時刻も持ちます。[フレーム時刻とセンサーフュージョン](#frame-time)を参照してください。GStreamer バックエンドでは、`Tensor::metadata()` に `media` はありません。
 
 ## 入力と出力の契約
 
 | 契約項目 | 動作 |
 | --- | --- |
-| 入力ロール | ソースノード。このグラフはカメラからフレームを取得します。アプリケーションがこのノードにサンプルを送信することはありません。|
-| 出力メディアの種類は|、`video/x-raw`です。|
-| 出力形式 | は、通常 `NV12` 形式の `format` です。|
-| メモリコントラクト | カメラ自身のDMA-BUFが、コピーなしで下流に転送されます。フォールバックが有効になっている場合、1つのDMA-BUFではないフレームは、後続のCVU/MLAステージのためにCMA DMA-BUFにコピーされます。|
-| 確実性を高める | 要求されたオプションに基づいて静的なヒントを提供します。ランタイムにおける上限のネゴシエーションは、カメラスタックに依存します。|
+| 入力ロール | ソースノード。グラフがカメラからフレームを取得します。アプリケーションがこのノードにサンプルをプッシュすることはありません。 |
+| 出力メディアタイプ | `video/x-raw`。`format` が `"MJPEG"` の場合は `image/jpeg` で、サンプルごとにエンコード済みの JPEG 画像 1 枚です（`PayloadType::Encoded`、コーデック `JPEG`）。 |
+| 出力フォーマット | 要求した `format`。`YUYV` フレームには GStreamer での名前である `YUY2` のタグが付き、そのテンソルは HWC レイアウトの `UInt8` で、形状は `{height, width, 2}` です。 |
+| メモリ契約 | カメラのフレームは、コピーされずにデバイスメモリのまま下流に送られます。GStreamer バックエンドでフォールバックが有効な場合、1 つの DMA-BUF ではない MIPI フレームは CMA DMA-BUF にコピーされます。 |
+| caps の確実性 | 要求したオプションに基づく静的なヒントです。 |
 
-## ゼロコピーとフォールバック
+## フレーム時刻とセンサーフュージョン {#frame-time}
 
-`allow_cpu_fallback = false` はデフォルト設定であり、厳密なゼロコピーを要求します。カメラは各フレームを自身の DMA-BUF に書き込み、下流のすべてのステージはその同じメモリを読み取ります。Neat はカメラのメモリを所有しないため、`libcamerasrc` のプロパティは必要ありません。物理的に連続した DMA-BUF であれば、どれも有効な EV74 入力であり、CMA ヒープまたはカメラの連続キャプチャアロケーター（`videobuf2_dma_contig`）に由来する場合は、Neat の EV74 受け入れチェックがそれを受け入れます。
+Dataflow バックエンドでは、すべてのカメラフレームと、そこから計算したすべてのモデル出力がキャプチャー時刻を持ちます。`Tensor::metadata()`（Python ではプロパティ `tensor.metadata`）で読み取ります。
 
-Neat は、常に独自のカメラブリッジを capsfilter の直後、ライブキューの直前に配置します。ブリッジは、`GST_QUERY_ALLOCATION` を介してソースに `GstVideoMeta` を付加するよう要求し、各平面が 1 つの DMA-BUF 内で連続して並んでいるフレームを単一のメモリとして転送します。その際、すべてのコンシューマーが解放するまでカメラのバッファーを保持します。厳密モードでは、この方法で転送できないフレームはパイプラインを失敗させます。フォールバックが有効な場合は、代わりに CMA DMA-BUF にコピーされます。
+| フィールド | 意味 |
+| --- | --- |
+| `stamp.source_time` | フレームの時刻で、`clock` フィールドが示すクロックでの値です。ボード上のカメラでは `ClockId::Monotonic`、つまりボードの `CLOCK_MONOTONIC` です。 |
+| `media.instant` | `source_time` がフレームのどの瞬間を示すか。 |
+| `media.exposure_ns` | カメラが報告したフレームの露光時間。カメラが報告しない場合は `-1`。 |
+| `media.wall_ns` | 同じ瞬間をボードの実時間クロック（`CLOCK_REALTIME`、1970 年からのナノ秒）で表した値。不明な場合は `0`。 |
 
-ダウンストリームのオーナーに基づいて、`capture_buffer_count` をカメラファクトリに渡します。一時的なエンコーダまたはディープ非同期 ML グラフには 32 個のバッファが必要になる場合があります。低遅延の CV グラフでは、より少ないバッファを使用し、古いフレームを破棄できます。この設定は、ISP 出力/アプリケーションサイクルのみを制御します。カーネルのプライベート CSI-to-ISP RAW トランジットリングを拡張するものではなく、GStreamer の `queue_depth` ドロップポリシーとは独立しています。Platform 3.0 では `libcamerasrc` に `buffer-count` プロパティがないため、そこでは `capture_buffer_count` を `0` のままにしてください。
+`source_time` が示す瞬間はバスによって異なります。
 
-ブリッジはカメラ自身のバッファーを転送するため、下流のステージがまだ保持しているフレームごとに、libcamera のキャプチャリングのバッファーが 1 つずつ使用中のままになります（Platform 3.0 の IMX477 で 1080p NV12 の場合は 8 バッファー）。その数だけフレームを保持するグラフは、フレームを破棄するのではなくキャプチャを停止させるため、取り出したフレームは速やかに解放してください。
+| カメラ | `media.instant` | `source_time` が示す瞬間 |
+| --- | --- | --- |
+| MIPI | `FrameEnd` | センサーフレームがボードに届き終わった時点（ISP の前）。 |
+| USB | `Arrival` | フレームがボードに届いた時点（カメラ自身の処理と USB 転送の後）。 |
+| IP（RTSP） | `Arrival` | フレームがボードに届いた時点。`wall_ns` は送信側の実時間クロックです。 |
 
-`allow_cpu_fallback = true` を明示的に設定して、フレームが、各平面が連続して並んだ 1 つの DMA-BUF ではない場合に、すでに存在するブリッジがコピーできるようにします。ブリッジは、そのような DMA-BUF であるフレームは引き続きそのまま転送します。それ以外の場合は、カメラフレームをプライベートプールの CMA DMA-BUF にコピーし、ダウンストリームステージが期待するメタデータをアタッチします。このプールは、`queue_depth` によって制限されるのではなく、必要に応じて最大 128 バッファーまで拡張されます。これにより、ダウンストリームのリーキーキューが古いフレームを破棄しても、ブリッジが最初に停止することはありません。
+MIPI カメラの場合、露光の中央は次のとおりです。
 
-fallback という名前は、ブリッジが OS/libcamera バッファを受け入れることができることを意味します。リサイズ、カラー変換、または正規化を CPU に移動する必要があるわけではありません。これらの操作は、可能な限り、モデル管理された CVU プリプロセスに含めてください。
+```text
+mid_exposure = source_time - readout - exposure_ns / 2
+```
 
-`CameraInput` に対して、`OsToSima` ノードを自分で追加しないでください。アダプテーションは、カメラソースパスに属します。
+`readout` はセンサーモードの定数です。カメラと IMU のキャリブレーションから、その固定の時間オフセットとして求めてください。USB カメラや IP カメラの到着時刻は、プログラムからは読み取れない遅延の分だけ露光より遅れます。これも固定のオフセットとしてキャリブレーションしてください。ただし、ばらつきはより大きくなります。
 
-## 一般的なグラフの種類
+カメラを他のセンサーと融合するには、すべてのセンサーを 1 つのクロック、つまりボードの `CLOCK_MONOTONIC`（C++ では `clock_gettime(CLOCK_MONOTONIC)`、Python では `time.monotonic_ns()`）で読み取ります。2 つの `source_time` の値を比較するのは、それぞれの `clock` フィールドが等しい場合だけにしてください。
 
-カメラのフレームを直接取り出す：
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+#include <neat.h>
+
+#include <cstdint>
+#include <iostream>
+
+namespace neat = simaai::neat;
+
+void print_frame_time(neat::Run& run, std::int64_t readout_ns) {
+  neat::Result<neat::TensorList> result = run.pull("frames", std::chrono::milliseconds(1000));
+  if (!result.ok()) {
+    return;
+  }
+  const neat::TensorMetadata md = result.value().front().metadata();
+  if (md.stamp.source_time.clock != neat::ClockId::Monotonic || !md.media) {
+    return;  // no capture time, for example on the GStreamer backend
+  }
+  const neat::TensorMedia& media = *md.media;
+  std::int64_t t = md.stamp.source_time.ns;
+  if (media.instant == neat::TensorMedia::Instant::FrameEnd && media.exposure_ns >= 0) {
+    t = t - readout_ns - media.exposure_ns / 2;  // middle of the exposure
+  }
+  std::cout << "frame at " << t << " ns (CLOCK_MONOTONIC), wall " << media.wall_ns << "\n";
+}
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+import pyneat
+
+
+def frame_time(run, readout_ns):
+    result = run.pull_result("frames", 1000)
+    if not result.ok:
+        return None
+    md = result.value()[0].metadata
+    if md.stamp.source_time.clock != pyneat.ClockId.Monotonic or md.media is None:
+        return None  # no capture time, for example on the GStreamer backend
+    t = md.stamp.source_time.ns
+    if (md.media.instant == pyneat.TensorMetadata.Media.Instant.FrameEnd
+            and md.media.exposure_ns >= 0):
+        t = t - readout_ns - md.media.exposure_ns // 2  # middle of the exposure
+    return t  # nanoseconds on CLOCK_MONOTONIC, as time.monotonic_ns()
+```
+
+</CodeTab>
+</CodeTabs>
+
+## 制限事項
+
+- 1 台のカメラを使えるのは、一度に 1 つのプログラムだけです。2 つ目のプログラム、または同じカメラに対する 2 つ目の `CameraInput` は、`Graph::build` で `io.open` により失敗します。
+- `capture_buffer_count` の最大値は `128` です。カメラが提供するフレームの数は、カメラのドライバーが決めます。MIPI カメラのフレームを、ドライバーが提供する数より多く同時に保持するグラフは、`Graph::build` で `misconfig.option_out_of_range` により失敗します。メッセージにはその数が示されます。`capture_buffer_count`、`queue_depth`、またはカメラの後ろにある `Queue` や `Output` の `max_buffers` を小さくしてください。
+- MIPI カメラの最初の数フレームは、要求したフレームレートより速く届くことがあります。その後、レートは安定します。時間の測定には、フレーム数ではなく `source_time` を使ってください。
+- 抜かれた、または送信を停止したローカルカメラは再接続されません。グラフをもう一度ビルドしてください。IP カメラは、再接続オプションの設定に従って再接続されます。
+
+## ゼロコピーとフォールバック {#zero-copy-and-fallback}
+
+この節は、GStreamer バックエンドで MIPI カメラを使う場合に適用されます。Dataflow バックエンドでは、カメラはコピーなしでデバイスメモリにキャプチャーし、`allow_cpu_fallback` は効果を持ちません。
+
+`allow_cpu_fallback = false` は既定値であり、厳密なゼロコピーを要求します。カメラは各フレームを自身の DMA-BUF に書き込み、下流のすべてのステージはその同じメモリを読み取ります。Neat はカメラのメモリを所有しないため、`libcamerasrc` のプロパティは必要ありません。物理的に連続した DMA-BUF であれば、どれも有効な EV74 入力です。CMA ヒープまたはカメラの連続キャプチャーアロケーター（`videobuf2_dma_contig`）に由来する場合は、Neat の EV74 受け入れチェックがそれを受け入れます。
+
+Neat は、常に独自のカメラブリッジを capsfilter の直後、ライブキューの直前に配置します。ブリッジは、`GST_QUERY_ALLOCATION` を介してソースに `GstVideoMeta` を付加するよう要求し、各プレーンが 1 つの DMA-BUF 内で連続して並んでいるフレームを単一のメモリとして転送します。その際、すべてのコンシューマーが解放するまでカメラのバッファーを保持します。厳密モードでは、この方法で転送できないフレームはパイプラインを失敗させます。フォールバックが有効な場合は、代わりに CMA DMA-BUF にコピーされます。
+
+`capture_buffer_count` は、下流でフレームを保持する処理に合わせてカメラファクトリに渡します。時間方向の予測を行うエンコーダーや、深い非同期 ML グラフでは 32 個のバッファーが必要になる場合があります。低遅延の CV グラフでは、より少ないバッファーで古いフレームを破棄できます。この設定は、ISP 出力とアプリケーションの間のサイクルだけを制御します。カーネルのプライベートな CSI-to-ISP RAW 転送リングを拡張するものではなく、GStreamer の `queue_depth` による破棄ポリシーとも独立しています。Platform 3.0 では `libcamerasrc` に `buffer-count` プロパティがないため、`capture_buffer_count` は `0` のままにしてください。
+
+ブリッジはカメラ自身のバッファーを転送するため、下流のステージがまだ保持しているフレームごとに、libcamera のキャプチャーリングのバッファーが 1 つずつ使用中のままになります（Platform 3.0 の IMX477 で 1080p NV12 の場合は 8 バッファー）。その数だけフレームを保持するグラフは、フレームを破棄するのではなくキャプチャーを停止させるため、取り出したフレームは速やかに解放してください。
+
+`allow_cpu_fallback = true` を明示的に設定すると、フレームが各プレーンの連続して並んだ 1 つの DMA-BUF ではない場合に、すでに配置されているブリッジがコピーできるようになります。ブリッジは、そのような DMA-BUF であるフレームは引き続きそのまま転送します。それ以外の場合は、カメラのフレームをプライベートプールの CMA DMA-BUF にコピーし、下流のステージが期待するメタデータを付加します。このプールは `queue_depth` で制限されず、必要に応じて最大 128 バッファーまで拡張されます。これにより、下流のリーキーキューが古いフレームを破棄しても、その前にブリッジが停止することはありません。
+
+fallback という名前は、ブリッジが OS/libcamera のバッファーを受け入れられることを意味します。リサイズ、色変換、正規化を CPU に移すべきだという意味ではありません。ルートがサポートしている限り、これらの処理はモデルが管理する CVU 前処理に置いてください。
+
+`CameraInput` のために `OsToSima` ノードを自分で追加しないでください。この変換はカメラのソース経路が担います。
+
+## 一般的なグラフの形
+
+カメラのフレームを直接取り出す:
 
 ```text
 CameraInput -> Output
 ```
 
-モデルにカメラを移動させてみる：
+カメラのフレームをモデルで処理する:
 
 ```text
 CameraInput -> model.graph({include_input=false, include_output=true})
 ```
 
-モデルのパイプラインの場合、リサイズ、カラー変換、正規化、量子化、およびテッセレーションなどの前処理を、`Model::Options::preprocess`または`pyneat.ModelOptions.preprocess`を使用して設定することで、これらの処理がモデルによって管理されるCVU（コンピュータービジョンユニット）の経路に留まるようにします。
+モデルのパイプラインでは、`Model::Options::preprocess` または `pyneat.ModelOptions.preprocess` で前処理を設定し、リサイズ、色変換、正規化、量子化、テッセレーションがモデル管理の CVU ルートに留まるようにします。
 
-## 故障モード
+Dataflow バックエンドでは、複数のカメラを 1 つのモデルで処理したり、1 つの `Output` から取り出したりできます。
+
+```text
+CameraInput (MIPI, NV12)  --+
+CameraInput (USB, YUYV)   --+--> model.graph(...) or Output
+RtspDecodedInput (IP)     --+
+```
+
+カメラごとにバス、フレームサイズ、フォーマットが異なっていてもかまいません。[複数のカメラを 1 つのモデルに接続する](/develop-apps/development-workflow/graph#several-cameras-into-one-model-on-the-dataflow-backend)を参照してください。
+
+## 障害モード {#failures}
+
+Dataflow バックエンドでは、カメラの障害は、MIPI カメラでも USB カメラでも、次のいずれかのコードを持ちます。メッセージは `CameraInput` とカメラを示し、ヒントが対処方法を示します。
+
+| 発生したこと | エラーコード | 対処 |
+| --- | --- | --- |
+| カメラが接続されていないか、`camera_name` に該当するカメラがありません。 | `io.camera_not_found` | カメラを接続するか、接続されているカメラの名前を渡してください（USB: `usb_camera_ids()`、MIPI: `cam -l`）。 |
+| 別のプログラム、またはこのグラフの別の `CameraInput` がカメラを使用しています。 | `io.open` | 別のプログラムを停止してください。カメラが 2 台ある場合は、各 `CameraInput` に `camera_name` を設定してください。 |
+| USB カメラが、そのモードに必要な USB 帯域幅を確保できません。 | `io.open` | 同じ USB コントローラーにつないだ他のカメラに、より小さいモードやレートを要求するか、このカメラを別のコントローラーに接続してください。 |
+| グラフのビルド時に USB カメラがフレームを送りません（例: 接続した直後）。 | `io.open` | グラフをもう一度ビルドしてください。 |
+| カメラが、要求したフォーマット、サイズ、フレームレートを提供していません。 | `misconfig.media_caps` | カメラが提供するモードを要求してください。USB カメラの場合は、メッセージにそのモードの一覧が示されます。`camera_info()` を使うと、ビルドの前にモードを確認できます。 |
+| USB カメラの JPEG が、`format` が示すものとは異なるレイアウトにデコードされます（`format` が `NV12` なのに `NV16` にデコードされる、またはその逆）。 | `misconfig.media_format` | `format` を `camera_info().decoded_format` に設定してください。 |
+| カメラに奇数の幅または高さが要求されたか、MIPI カメラに幅または高さ 0 が要求されました。 | `misconfig.media_caps` | 1280x720 のように、偶数の幅と高さを要求してください。 |
+| `MJPEG` カメラの後ろの `SimaDecode` が、カメラのものとは異なるサイズまたはフレームレートを指定しています（`dec_width`、`dec_height`、`dec_fps`）。 | `misconfig.media_caps` | これらのオプションを未設定のままにするか、カメラのモードに合わせてください。 |
+| `NV16` または `YUYV` カメラの後ろのモデルの入力フォーマットが、[各バックエンドが扱う内容](#backends)に示したもの以外です。 | `misconfig.media_format` | モデルの `preprocess.color_convert.input_format` を、カメラのフレームに合うものに設定してください。 |
+| バスに対して無効なオプションがあります。例: `camera_name` のない USB カメラ、奇数の幅での `"YUYV"`、USB カメラでの `allow_cpu_fallback = true`。 | ノード作成時の `std::invalid_argument` | メッセージが示すフィールドを修正してください。 |
+| グラフが、カメラのドライバーが提供する数より多くの MIPI カメラのフレームを同時に保持しています。 | `misconfig.option_out_of_range` | `capture_buffer_count`、`queue_depth`、またはカメラの後ろにある `Queue` や `Output` の `max_buffers` を小さくしてください。 |
+| ボード上の Neat ランタイムが、カメラライブラリなしでインストールされています。 | `build.plugin_missing` | メッセージに従って GStreamer バックエンドを選択してください。 |
+| グラフの実行中に、カメラが抜かれたか、送信を停止しました。 | `io.camera_not_found` | 以下を参照してください。 |
+
+グラフの実行中にカメラが抜かれたか、送信を停止した場合:
+
+- コンソールに `[WARN] camera '<source>' (CameraInput '<camera>') is disconnected (<reason>)` が出力されます。
+- `run.poll_source_event()` が、そのソースについて `SourceStatus::Disconnected` を 1 回報告します。
+- カメラの `Output` は、すでに保持しているフレームを返した後、`io.camera_not_found` で `Closed` を返します。複数のカメラを持つグラフは、他のカメラで処理を続けます。
+
+ボード上のカメラは再接続されません。カメラが戻ったら、グラフをもう一度ビルドしてください。
+
+### GStreamer バックエンドでの障害
 
 | エラー | 考えられる原因 |
 | --- | --- |
-| `build.plugin_missing` | ランタイムプラグインセットに、`libcamerasrc` または `neatcamerabridge` が含まれていません。|
-| `misconfig.media_caps` / `not-negotiated` | カメラは、要求されたフォーマット、解像度、またはフレームレートをサポートしていません。|
-| `misconfig.media_caps` / `gstreamer.camera_configuration_unsupported` | カメラが要求された解像度またはピクセルフォーマットを提供していないため、`libcamerasrc` のネゴシエーションが失敗しました。サポートされているサイズでキャプチャしてください。モデルグラフではモデルの前処理でサイズを変更し、それ以外のグラフでは `VideoScale` の後に `CapsRaw` を使用してください。|
-| 厳密なゼロコピーエラーが発生しました。| `allow_cpu_fallback` は false に設定されており、カメラが、各平面が連続して並んだ 1 つの DMA-BUF ではないフレームを渡しました。|
-| プルタイムアウト | カメラからフレームが送信されなかった、グラフにバックプレッシャーがかかっている、またはカメラスタックがストリーミングを停止しました。|
-| 緑色、紫色、または色味が強いフレーム | フレーム形式またはモデルのプリプロセスにおけるカラー変換が正しくないか、すでにカメラのISP/libcamera出力に色味が適用されている可能性があります。まず、`NV12`形式でキャプチャを行い、Neatで検証してください。|
+| `build.plugin_missing` | ランタイムプラグインセットに `libcamerasrc` または `neatcamerabridge` がありません。 |
+| `misconfig.media_caps` / `not-negotiated` | カメラが、要求されたフォーマット、解像度、またはフレームレートをサポートしていません。 |
+| `misconfig.media_caps` / `gstreamer.camera_configuration_unsupported` | カメラが要求された解像度またはピクセルフォーマットを提供していないため、`libcamerasrc` のネゴシエーションが失敗しました。サポートされているサイズでキャプチャーしてください。モデルグラフではモデルの前処理でリサイズし、それ以外のグラフでは `VideoScale` の後に `CapsRaw` を使ってください。 |
+| 厳密なゼロコピーのエラー | `allow_cpu_fallback` が false で、カメラが、各プレーンが連続して並んだ 1 つの DMA-BUF ではないフレームを渡しました。 |
+| pull のタイムアウト | カメラがフレームを送らなかった、グラフにバックプレッシャーがかかっている、またはカメラスタックがストリーミングを停止しました。 |
+| 緑色、紫色、または色味が強いフレーム | フレームフォーマットまたはモデル前処理の色変換が誤っているか、色味がすでにカメラの ISP/libcamera 出力に含まれています。まず Neat の外で `NV12` のキャプチャーを検証してください。 |

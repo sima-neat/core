@@ -1347,18 +1347,19 @@ except pyneat.NeatError as error:
 
 설정한 코덱의 영상 없이 응답하거나 옵션에 지정한 것과 다른 프레임 크기로 응답하는 카메라는 `Error`를 반환하며 `error.code == "misconfig.media_caps"`입니다.
 
-다른 카메라와 하나의 출력으로 병합된 카메라가 응답하지 않아도, 병합의 다른 카메라가 응답하면 `graph.build()`는 반환됩니다. 병합된 출력은 처음부터 다른 카메라의 프레임을 전달합니다. 재연결이 켜져 있으면 그 카메라는 응답할 때 병합에 합류합니다. 그 뒤 다른 카메라와 다른 프레임 크기를 보내면 `Disconnected`를 보고하고 다른 카메라는 계속 전달합니다. 재연결이 꺼져 있으면 그 카메라는 `Disconnected` 이벤트를 한 번 보고합니다. 병합의 어떤 카메라도 응답하지 않아도 `graph.build()`는 반환됩니다. 재연결이 켜져 있으면 각 카메라는 `Reconnecting`을 보고하고, 병합은 먼저 응답한 카메라로 시작하며 다른 카메라는 응답할 때 합류합니다. 재연결이 꺼진 카메라는 `Disconnected`를 한 번 보고하고 다시 시도되지 않습니다. 시도할 카메라가 남지 않으면 카메라 자체의 출력은 `io.rtsp_connection_failed`와 함께 `Closed`를 반환하고, 병합된 출력은 실행 중인 병합에서 모든 카메라가 끝났을 때와 같이 `io.source_ended`와 함께 `Closed`를 반환합니다. Dataflow 백엔드에서는 어떤 카메라도 응답하지 않고 애플리케이션 입력이 병합에 푸시되는 경우 여전히 빌드가 실패합니다(`io.rtsp_connection_failed`, 오류에 그 카메라의 이름이 표시됨). 응답한 병합 카메라 중 오프라인 카메라와 같은 코덱을 쓰는 카메라가 없으면 빌드는 `misconfig.option_out_of_range`로 실패하며, 빌드 때 어떤 카메라도 응답하지 않았다면 병합의 출력이 그 오류를 반환합니다.
+다른 카메라와 하나의 출력으로 병합된 카메라가 응답하지 않아도, 병합의 다른 카메라가 응답하면 `graph.build()`는 반환됩니다. 병합된 출력은 처음부터 다른 카메라의 프레임을 전달합니다. 재연결이 켜져 있으면 그 카메라는 응답할 때 병합에 합류합니다. 그 뒤 다른 카메라와 다른 프레임 크기를 보내면 `Disconnected`를 보고하고 다른 카메라는 계속 전달합니다. Dataflow 백엔드에서 그 카메라가 보내야 하는 크기는 빌드 때 응답한 카메라 중 같은 코덱을 쓰는 첫 번째 카메라의 크기입니다. 재연결이 꺼져 있으면 그 카메라는 `Disconnected` 이벤트를 한 번 보고합니다. 병합의 어떤 카메라도 응답하지 않아도 `graph.build()`는 반환됩니다. 재연결이 켜져 있으면 각 카메라는 `Reconnecting`을 보고하고, 병합은 먼저 응답한 카메라로 시작하며 다른 카메라는 응답할 때 합류합니다. 재연결이 꺼진 카메라는 `Disconnected`를 한 번 보고하고 다시 시도되지 않습니다. 시도할 카메라가 남지 않으면 카메라 자체의 출력은 `io.rtsp_connection_failed`와 함께 `Closed`를 반환하고, 병합된 출력은 실행 중인 병합에서 모든 카메라가 끝났을 때와 같이 `io.source_ended`와 함께 `Closed`를 반환합니다. Dataflow 백엔드에서는 어떤 카메라도 응답하지 않고 애플리케이션 입력이 병합에 푸시되는 경우 여전히 빌드가 실패합니다(`io.rtsp_connection_failed`, 오류에 그 카메라의 이름이 표시됨). 응답한 병합 카메라 중 오프라인 카메라와 같은 코덱을 쓰는 카메라가 없으면 빌드는 `misconfig.option_out_of_range`로 실패하며, 빌드 때 어떤 카메라도 응답하지 않았다면 병합의 출력이 그 오류를 반환합니다.
 
 ## Dataflow 백엔드의 카메라 코덱
 
-`RtspDecodedInput`은 `codec = RtspCodec::H264`, `RtspCodec::H265`, `RtspCodec::MJPEG` 중 어느 것이든 Dataflow 백엔드에서 실행되며, `RtspEncodedInput` 뒤에 같은 코덱의 `SimaDecode`를 둔 구성도 마찬가지입니다. Motion JPEG 카메라는 4:2:0 스트림을 `NV12`로, 4:2:2 스트림을 `NV16`으로 디코딩합니다. 4:2:2 카메라에는 `out_format = FormatTag::NV16`을 설정하십시오. 다른 크로마의 스트림은 두 백엔드 모두 `Graph::build`에서 `misconfig.media_format`으로 거부합니다. 입력 형식이 `NV16`(`PreprocessColorFormat::NV16`)인 Model은 두 백엔드 모두에서 4:2:2 카메라 뒤에서 실행되며, 프레임 크기가 같은 여러 4:2:2 카메라를 하나의 Model에 연결한 경우에도 마찬가지입니다.
+`RtspDecodedInput`은 `codec = RtspCodec::H264`, `RtspCodec::H265`, `RtspCodec::MJPEG` 중 어느 것이든 Dataflow 백엔드에서 실행되며, `RtspEncodedInput` 뒤에 같은 코덱의 `SimaDecode`를 둔 구성도 마찬가지입니다. Motion JPEG 카메라는 4:2:0 스트림을 `NV12`로, 4:2:2 스트림을 `NV16`으로 디코딩합니다. 4:2:2 카메라에는 `out_format = FormatTag::NV16`을 설정하십시오. 다른 크로마의 스트림은 두 백엔드 모두 `Graph::build`에서 `misconfig.media_format`으로 거부합니다. 입력 형식이 `NV16`(`PreprocessColorFormat::NV16`)인 Model은 두 백엔드 모두에서 4:2:2 카메라 뒤에서 실행되며, 프레임 크기가 같은 여러 4:2:2 카메라를 하나의 Model에 연결한 경우에도 마찬가지입니다. Dataflow 백엔드에서는 입력 형식이 `NV12`인 Model도 4:2:2 카메라 뒤에서 실행되며, 하나의 Model에 연결한 카메라들은 크기와 형식이 달라도 됩니다. [여러 카메라를 하나의 모델로 연결하기](/develop-apps/development-workflow/graph#several-cameras-into-one-model-on-the-dataflow-backend)를 참조하십시오.
 
 두 백엔드의 차이:
 
 | 경우 | GStreamer 백엔드 | Dataflow 백엔드 |
 |---|---|---|
 | 매개변수 세트나 픽처가 없는 H.265 카메라 | 첫 pull에서 `runtime.element_failed`, 또는 `Graph::build`에서 `misconfig.media_format` | `Graph::build`에서 `codec.invalid_stream` |
-| 입력 형식이 설정되지 않았거나 `NV12`인 Model에 4:2:2 Motion JPEG 카메라 연결 | 결과 없이 실행됩니다 | `Graph::build`에서 `misconfig.media_format` |
+| 입력 형식이 설정되지 않은 Model에 4:2:2 Motion JPEG 카메라 연결 | 결과 없이 실행됩니다 | `Graph::build`에서 `misconfig.media_format` |
+| 입력 형식이 `NV12`인 Model에 4:2:2 Motion JPEG 카메라 연결 | 결과 없이 실행됩니다 | 실행됩니다. Model의 전처리가 `NV16` 프레임을 읽습니다 |
 
 ## 카메라의 인코딩된 스트림 가져오기
 
