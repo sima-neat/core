@@ -1,4 +1,5 @@
 #include "model_archive_fixture_utils.h"
+#include "model_archive_test_utils.h"
 #include "sam_decoder_fixtures.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
@@ -804,12 +805,7 @@ RUN_TEST(
         require(!Json::parse(read_text(path)).contains("model_execution"),
                 "plain graph load policy changed");
         {
-          ::setenv("SIMA_PROCESSCVU_RUN_TARGET", "EV47", 1);
-          struct RestoreEnv {
-            ~RestoreEnv() {
-              ::unsetenv("SIMA_PROCESSCVU_RUN_TARGET");
-            }
-          } restore_env;
+          sima_test::ScopedEnvVar target("SIMA_PROCESSCVU_RUN_TARGET", "EV47");
           require_neat_error([&] { (void)Graph::load(path); }, error_codes::kOptionOutOfRange,
                              "graph options (path='" + path + "'",
                              "SIMA_PROCESSCVU_RUN_TARGET 'EV47'");
