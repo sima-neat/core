@@ -237,6 +237,16 @@ box_array = boxes[0].to_numpy(copy=True)
 
 Python `Sample`은 반복 가능합니다. 번들이 아닌 샘플은 하나의 논리적 항목처럼 작동합니다. 번들은 해당 `fields`를 반복합니다.
 
+Python에서 `sample.tensor` 또는 `sample.tensors`를 읽으면 텐서 메타데이터가 복사되고 원본 데이터는 공유됩니다. `sample.tensor.route.name`을 직접 수정하면 임시 복사본만 변경됩니다. 샘플을 업데이트하려면 복사본을 수정한 후 원래 필드에 다시 할당하세요.
+
+```python
+tensor = sample.tensor
+tensor.route.name = "boxes"
+sample.tensor = tensor
+```
+
+`TensorSet`의 경우 `tensors = sample.tensors`로 목록을 한 번만 읽으세요. 항목을 수정한 후 `sample.tensors = tensors`로 전체 목록을 다시 할당하세요.
+
 ### `TensorSet` 또는 `Bundle` 선택
 
 `TensorSet`과 `Bundle`은 둘 다 하나 이상의 페이로드를 포함하지만, 의미가 다릅니다.

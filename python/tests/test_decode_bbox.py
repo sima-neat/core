@@ -10,6 +10,7 @@ from SIMA_TEST_IMAGE or the standard fixture lookup.
 """
 import math
 import os
+import struct
 from pathlib import Path
 
 import numpy as np
@@ -27,8 +28,8 @@ from test_real_model_fixtures import (
 BOX_COLUMNS = 6  # x1, y1, x2, y2, score, class_id
 
 
-def _yolov8_image_model(model_tar, score_threshold=0.25, top_k=100):
-  """Image-input YOLOv8 model with the full ModelOptions the doc example uses."""
+def _yolov8_image_options(score_threshold=0.25, top_k=100):
+  """Image-input YOLOv8 ModelOptions as the doc example sets them."""
   opt = pyneat.ModelOptions()
   opt.preprocess.kind   = pyneat.InputKind.Image
   opt.preprocess.preset = pyneat.NormalizePreset.COCO_YOLO
@@ -36,7 +37,12 @@ def _yolov8_image_model(model_tar, score_threshold=0.25, top_k=100):
   opt.score_threshold   = score_threshold
   opt.nms_iou_threshold = 0.45
   opt.top_k             = top_k
-  return pyneat.Model(str(model_tar), opt)
+  return opt
+
+
+def _yolov8_image_model(model_tar, score_threshold=0.25, top_k=100):
+  """Image-input YOLOv8 model with the full ModelOptions the doc example uses."""
+  return pyneat.Model(str(model_tar), _yolov8_image_options(score_threshold, top_k))
 
 
 def _detr_image_model(model_tar, score_threshold, top_k):
@@ -183,6 +189,22 @@ def test_decode_bbox_recognizes_untagged_wire_tensor(yolov8_run):
   assert len(bbox.shape) == 1 and bbox.dtype == pyneat.TensorDType.UInt8
   decoded = pyneat.decode_bbox(outputs)
   assert len(decoded) == len(outputs)
+
+
+def test_decode_bbox_top_k_with_strict_caps_valid_buffer():
+  # top_k is a row cap: strict mode must still accept a valid buffer with more rows.
+  records = b"".join(
+      struct.pack("<iiiifi", 10 + i, 20 + i, 30, 40, 0.9 - 0.1 * i, i) for i in range(4)
+  )
+  wire = np.frombuffer(struct.pack("<I", 3) + records, dtype=np.uint8).copy()
+  tensor = pyneat.Tensor.from_numpy(wire, copy=True, memory=pyneat.TensorMemory.CPU)
+
+  full = pyneat.decode_bbox([tensor], strict=True)[0].to_numpy()
+  assert full.shape == (3, BOX_COLUMNS)
+  for top_k in (1, 2):
+    capped = pyneat.decode_bbox([tensor], top_k=top_k, strict=True)[0].to_numpy()
+    assert capped.shape == (top_k, BOX_COLUMNS)
+    assert np.array_equal(capped, full[:top_k])
 
 
 def test_model_returns_rows_highest_score_first(low_threshold_run):

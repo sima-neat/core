@@ -10,6 +10,7 @@
 #include <functional>
 #include <string>
 #include <thread>
+#include <utility>
 
 namespace {
 
@@ -202,6 +203,9 @@ RUN_TEST("graph_migration_phaseA3_combine_helper_test", [] {
     require(first.has_value(), "Combine RoundRobin first pull timed out: " + run.last_error());
     auto second = run.pull("combined", 5000);
     require(second.has_value(), "Combine RoundRobin second pull timed out: " + run.last_error());
+    // The inputs are pushed separately, so either sample can reach the scheduler first.
+    if (first->stream_id != "left")
+      std::swap(first, second);
     require(first->kind != simaai::neat::SampleKind::Bundle,
             "Combine RoundRobin should forward original samples, not bundles");
     require(second->kind != simaai::neat::SampleKind::Bundle,
@@ -228,6 +232,8 @@ RUN_TEST("graph_migration_phaseA3_combine_helper_test", [] {
     auto second = run.pull("combined", 5000);
     require(second.has_value(),
             "Combine RoundRobin original-stream second pull timed out: " + run.last_error());
+    if (first->stream_id != "cam-left")
+      std::swap(first, second);
     require(first->stream_id == "cam-left",
             "Combine RoundRobin should preserve a non-empty original left stream_id");
     require(second->stream_id == "cam-right",
@@ -254,6 +260,8 @@ RUN_TEST("graph_migration_phaseA3_combine_helper_test", [] {
     auto second = run.pull("combined", 5000);
     require(second.has_value(),
             "Combine RoundRobin no-key second pull timed out: " + run.last_error());
+    if (first->stream_id != "left")
+      std::swap(first, second);
     require(first->kind != simaai::neat::SampleKind::Bundle,
             "Combine RoundRobin no-key should not materialize bundles");
     require(second->kind != simaai::neat::SampleKind::Bundle,
@@ -298,6 +306,8 @@ RUN_TEST("graph_migration_phaseA3_combine_helper_test", [] {
     require(first.has_value(), "Connected RoundRobin first pull timed out: " + run.last_error());
     auto second = run.pull("out", 5000);
     require(second.has_value(), "Connected RoundRobin second pull timed out: " + run.last_error());
+    if (first->stream_id != "left")
+      std::swap(first, second);
     require(first->stream_id == "left", "Connected RoundRobin should preserve left routing");
     require(second->stream_id == "right", "Connected RoundRobin should preserve right routing");
     require(first->kind != simaai::neat::SampleKind::Bundle,
