@@ -19,7 +19,7 @@ SiMa.ai Neat Library 的版本資訊。
 ### Neat CLI 狀態 {#v070-cli-status}
 
 - SDK 與 DevKit 的狀態 JSON 為 PyNeat 和 Insight 新增 `versionState`。請使用此欄位區分 `installed`、`missing` 和 `unknown`。PyNeat 狀態為 `importFailed` 或 `importTimedOut` 時，`version` 維持 `null`，已知的套件版本則列於 `metadataVersion`。`metadataOnly` 表示未檢查匯入。
-- 對於 Insight，沒有可比較的標籤時，`updateAvailable` 為 `null`；目錄不存在時，`venv` 為 `null`。未安裝 Insight 時，更新計畫會顯示為首次安裝；未提供管道且無法判定既有管道時，預設使用 `main`。
+- 對於 Core 與 Insight，沒有可比較的標籤時，`updateAvailable` 為 `null`，文字狀態輸出也不會將該元件顯示為可更新。對於 Insight，目錄不存在時，`venv` 為 `null`。未安裝 Insight 時，更新計畫會顯示為首次安裝；未提供管道且無法判定既有管道時，預設使用 `main`。
 
 ### 圖形輸出名稱 {#v070-graph-outputs}
 

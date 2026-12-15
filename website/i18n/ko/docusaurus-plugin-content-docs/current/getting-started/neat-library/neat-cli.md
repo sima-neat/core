@@ -9,7 +9,9 @@ sidebar_position: 5
 SDK에서 상태 출력에는 `$HOME/.insight-config/neat-port-map.json`의 Insight 호스트-포트 매핑 정보도 포함됩니다.
 
 PyNeat 또는 Insight가 설치되어 있지 않아도 상태를 확인할 수 있습니다. DevKit에서는
-선택된 Python 환경에서 PyNeat를 가져올 수 있는지 확인합니다. 패키지 메타데이터를
+선택된 Python 환경에서 PyNeat를 가져올 수 있는지 확인합니다.
+가져오기를 확인하는 상태 조회는 매번 Python을 시작하고 PyNeat를 가져오므로
+`neat` 또는 `neat --json`을 짧은 간격으로 반복 호출하지 마세요. 패키지 메타데이터를
 읽을 수 있으면 가져오기에 실패하거나(짧은 이유와 함께 `import failed` 표시) 확인이
 제한 시간인 15초를 넘겨도(`import timed out` 표시) 텍스트 출력에 버전을 표시합니다.
 SDK에 캐시된 휠이나 pip만 사용하는 PyNeat 조회에서는 가져오기를 확인하지
@@ -69,8 +71,8 @@ PyNeat 상태가 `importFailed` 또는 `importTimedOut`이면 `version`은 `null
 설치된 PyNeat를 사용할 수 있다는 뜻이 아닙니다. `metadataOnly` 상태의 `version`은
 패키지 메타데이터에서 읽은 값이며 가져오기는 확인하지 않았습니다. 가져오기 성공
 여부는 `versionState`로 판단하세요.
-확인할 수 없는 버전은 `null`입니다. Insight는 두 태그 중 하나라도 확인할 수 없으면
-`updateAvailable`이 `null`이고, 디렉터리가 없으면 `venv`가 `null`입니다.
+확인할 수 없는 버전은 `null`입니다. Core와 Insight는 두 태그 중 하나라도 확인할 수 없으면
+`updateAvailable`이 `null`입니다. Insight는 디렉터리가 없으면 `venv`가 `null`입니다.
 
 ## 설치된 구성 요소 업데이트
 

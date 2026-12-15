@@ -19,7 +19,7 @@ Release notes for the SiMa.ai Neat Library.
 ### Neat CLI status {#v070-cli-status}
 
 - SDK and DevKit status JSON adds `versionState` for PyNeat and Insight. Use this field to distinguish `installed`, `missing`, and `unknown`. For PyNeat, `importFailed` and `importTimedOut` keep `version` set to `null` and report the known package version in `metadataVersion`. With `metadataOnly`, the import was not checked.
-- For Insight, `updateAvailable` is `null` without comparable tags, and `venv` is `null` when the directory is absent. The update plan shows missing Insight as a first install and defaults to `main` when no channel is supplied or known.
+- For Core and Insight, `updateAvailable` is `null` without comparable tags, and text status does not show such a component as outdated. For Insight, `venv` is `null` when the directory is absent. The update plan shows missing Insight as a first install and defaults to `main` when no channel is supplied or known.
 
 ### Graph output names {#v070-graph-outputs}
 

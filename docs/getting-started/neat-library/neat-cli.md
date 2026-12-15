@@ -13,6 +13,8 @@ In the SDK, the status output also includes Insight host-port mappings from
 
 Missing PyNeat or Insight installations do not prevent status reporting. On a
 DevKit, status checks whether PyNeat imports in the selected Python environment.
+Each status call that checks the import starts Python and imports PyNeat, so do
+not poll `neat` or `neat --json` in a tight loop.
 When package metadata is readable, text output shows its version even if
 the import fails (`import failed` with a short reason) or exceeds the 15-second
 probe deadline (`import timed out`).
@@ -77,8 +79,8 @@ and report the package version separately in `metadataVersion`. This field does
 not indicate a usable installation. With `metadataOnly`, `version` comes
 from package metadata and the import was not checked. Use `versionState` to
 tell whether the import succeeded. Unavailable versions are `null`.
-For Insight, `updateAvailable` is `null` when either tag is unavailable, and
-`venv` is `null` if the directory does not exist.
+For Core and Insight, `updateAvailable` is `null` when either tag is unavailable.
+For Insight, `venv` is `null` if the directory does not exist.
 
 ## Update Installed Components
 

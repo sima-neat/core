@@ -10,6 +10,8 @@ SDKでは、ステータス出力に、`$HOME/.insight-config/neat-port-map.json
 
 PyNeat や Insight がインストールされていなくても、ステータスを確認できます。
 DevKit では、選択された Python 環境で PyNeat をインポートできるか確認します。
+インポートを確認するステータスの呼び出しは毎回 Python を起動して PyNeat を
+インポートするため、`neat` や `neat --json` を短い間隔で繰り返し呼び出さないでください。
 パッケージのメタデータを読み取れた場合は、インポートに失敗したとき（`import failed` と
 簡潔な理由）や、確認が 15 秒の制限時間を超えたとき（`import timed out`）にも、
 テキスト出力にバージョンを表示します。SDK にキャッシュされたホイールや pip のみを
@@ -70,8 +72,8 @@ neat --json
 このフィールドは、インストールが利用可能であることを示すものではありません。
 `metadataOnly` の場合、`version` はパッケージのメタデータから取得した値で、インポートは
 確認されていません。インポートの成否は `versionState` で判断してください。
-取得できないバージョンは `null` です。Insight の `updateAvailable` は、いずれかの
-タグを取得できない場合に `null` となり、ディレクトリが存在しない場合は
+取得できないバージョンは `null` です。Core と Insight の `updateAvailable` は、いずれかの
+タグを取得できない場合に `null` となります。Insight では、ディレクトリが存在しない場合は
 `venv` が `null` になります。
 
 ## インストールされているコンポーネントを更新

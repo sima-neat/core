@@ -19,7 +19,7 @@ SiMa.ai Neat Library のリリースノート。
 ### Neat CLI のステータス {#v070-cli-status}
 
 - SDK と DevKit のステータス JSON に、PyNeat と Insight の `versionState` が追加されます。このフィールドで `installed`、`missing`、`unknown` を区別してください。PyNeat が `importFailed` または `importTimedOut` の場合は、`version` を `null` のままにし、既知のパッケージバージョンを `metadataVersion` に表示します。`metadataOnly` の場合は、インポートを確認していません。
-- Insight では、比較可能なタグがない場合は `updateAvailable` が `null`、ディレクトリが存在しない場合は `venv` が `null` になります。Insight がない場合、更新計画には新規インストールとして表示されます。チャンネルの指定がなく、既存のチャンネルも不明な場合は、既定で `main` を使用します。
+- Core と Insight では、比較可能なタグがない場合は `updateAvailable` が `null` になり、テキストのステータス表示ではそのコンポーネントを更新対象として表示しません。Insight では、ディレクトリが存在しない場合は `venv` が `null` になります。Insight がない場合、更新計画には新規インストールとして表示されます。チャンネルの指定がなく、既存のチャンネルも不明な場合は、既定で `main` を使用します。
 
 ### グラフの出力名 {#v070-graph-outputs}
 

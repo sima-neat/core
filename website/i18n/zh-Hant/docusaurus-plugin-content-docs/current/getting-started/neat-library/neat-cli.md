@@ -9,7 +9,9 @@ sidebar_position: 5
 在 SDK 中，狀態輸出還包含來自 `$HOME/.insight-config/neat-port-map.json` 的 Insight 主機與埠的對應關係。
 
 未安裝 PyNeat 或 Insight 不影響狀態回報。在 DevKit 上，狀態查詢會檢查
-是否能在選定的 Python 環境中匯入 PyNeat。若能讀取套件中繼資料，即使匯入失敗
+是否能在選定的 Python 環境中匯入 PyNeat。每次檢查匯入的狀態查詢都會啟動 Python
+並匯入 PyNeat，因此請勿以密集迴圈輪詢 `neat` 或 `neat --json`。
+若能讀取套件中繼資料，即使匯入失敗
 （顯示 `import failed` 及簡短原因）或超過 15 秒的檢查時限（顯示 `import timed out`），
 文字輸出仍會顯示套件版本。
 SDK 快取的 wheel 檔案或僅透過 pip 查詢 PyNeat 時，可以回報版本而不驗證匯入。
@@ -66,8 +68,8 @@ neat --json
 PyNeat 狀態為 `importFailed` 或 `importTimedOut` 時，`version` 維持 `null`，
 套件版本則另列於 `metadataVersion`。此欄位不代表安裝可用。狀態為 `metadataOnly`
 時，`version` 來自套件中繼資料，且未檢查匯入。請依據 `versionState` 判斷匯入是否成功。
-無法取得的版本會回報為 `null`。對於 Insight，任一標籤無法取得時，
-`updateAvailable` 為 `null`；目錄不存在時，`venv` 為 `null`。
+無法取得的版本會回報為 `null`。對於 Core 與 Insight，任一標籤無法取得時，
+`updateAvailable` 為 `null`。對於 Insight，目錄不存在時，`venv` 為 `null`。
 
 ## 更新已安裝的元件
 
