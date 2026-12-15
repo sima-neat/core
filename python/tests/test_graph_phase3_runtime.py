@@ -368,6 +368,23 @@ def test_standalone_dequant_from_graph_input(shape, axes, with_quant_metadata):
         run.close()
 
 
+def _model_outputs(model, tensor, dequant_options=None):
+    """Run one frame through the model's MLA stage, then an optional Dequant node."""
+    graph = pyneat.Graph()
+    graph.add(pyneat.nodes.input("in"))
+    graph.add(model.preprocess())
+    graph.add(model.inference())
+    if dequant_options is not None:
+        graph.add(pyneat.nodes.dequant(dequant_options))
+    graph.add(pyneat.nodes.output("out"))
+    run = graph.build([tensor])
+    try:
+        assert run.push([tensor])
+        return [(t.route.name, t.to_numpy(copy=True)) for t in run.pull_tensors(10000)]
+    finally:
+        run.close()
+
+
 def test_model_bound_dequant_uses_explicit_quantization():
     _require_phase3_runtime()
     model = pyneat.Model(str(model_fixtures.strict_model_tar_path("SIMA_RESNET50_TAR")))
@@ -376,20 +393,8 @@ def test_model_bound_dequant_uses_explicit_quantization():
     tensor = pyneat.Tensor.from_numpy(values, copy=True)
 
     def run_graph(options=None):
-        graph = pyneat.Graph()
-        graph.add(pyneat.nodes.input("in"))
-        graph.add(model.preprocess())
-        graph.add(model.inference())
-        if options is not None:
-            graph.add(pyneat.nodes.dequant(options))
-        graph.add(pyneat.nodes.output("out"))
-        run = graph.build([tensor])
-        try:
-            assert run.push([tensor])
-            result, = run.pull_tensors(10000)
-            return result.route.name, result.to_numpy(copy=True)
-        finally:
-            run.close()
+        (name, result), = _model_outputs(model, tensor, options)
+        return name, result
 
     _, raw = run_graph()
     assert raw.dtype == np.int8
@@ -425,6 +430,41 @@ def test_model_bound_dequant_uses_explicit_quantization():
     opt.q_zp = None
     _, restored = run_graph(opt)
     np.testing.assert_allclose(restored, default, rtol=1e-6, atol=1e-6)
+
+
+def test_model_bound_dequant_changes_only_the_named_output():
+    _require_phase3_runtime()
+    model = pyneat.Model(str(model_fixtures.strict_model_tar_path("SIMA_YOLO_TAR")))
+    shape = model.input_specs()[0].shape
+    values = np.random.default_rng(0).normal(size=shape).astype(np.float32)
+    tensor = pyneat.Tensor.from_numpy(values, copy=True)
+    defaults = pyneat.DequantOptions(model)
+    scales, zeros = dict(defaults.q_scale.items()), dict(defaults.q_zp.items())
+    assert len(scales) == 6 and scales.keys() == zeros.keys()
+
+    raw = _model_outputs(model, tensor)
+    default = _model_outputs(model, tensor, defaults)
+    assert len(raw) == 6 and {name for name, _ in default} == scales.keys()
+    for (_, quantized), (name, value) in zip(raw, default):
+        assert quantized.dtype == np.int8 and quantized.shape == value.shape
+        np.testing.assert_allclose(
+            value, (quantized.astype(np.float32) - zeros[name]) / scales[name],
+            rtol=1e-6, atol=1e-6)
+
+    # Edit one output in the middle of the group, in place in the returned mapping.
+    changed = default[4][0]
+    edited = pyneat.DequantOptions(model)
+    edited.q_scale[changed] = scales[changed] * 2.0
+    result = _model_outputs(model, tensor, edited)
+    assert [name for name, _ in result] == [name for name, _ in default]
+    for (_, quantized), (name, before), (_, after) in zip(raw, default, result):
+        if name == changed:
+            np.testing.assert_allclose(
+                after, (quantized.astype(np.float32) - zeros[name]) / (scales[name] * 2.0),
+                rtol=1e-6, atol=1e-6)
+            assert not np.allclose(after, before)
+        else:
+            np.testing.assert_array_equal(after, before)
 
 
 def test_standalone_dequant_rejects_int16():
