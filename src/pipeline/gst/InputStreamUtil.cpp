@@ -2958,22 +2958,26 @@ SampleTimingOverrides sample_timing_overrides_from_sample(const Sample& sample) 
 }
 
 bool write_sample_timing_to_gst_buffer(GstBuffer* buffer, const SampleTimingOverrides& timing) {
-  if (!pipeline_internal::sample_timing_gst_detail::apply_to_buffer_header(buffer, timing)) {
+  if (!buffer) {
     return false;
   }
 
 #if SIMA_HAS_SIMAAI_POOL
-  GstStructure* s = sima_meta_structure_for_legacy_write(buffer);
-  if (!s) {
-    return timing.empty();
-  }
-  (void)pipeline_internal::sample_timing_gst_detail::write_to_structure(s, timing);
-#else
-  if (!timing.empty()) {
-    return true;
+  if (auto* s = sima_meta_structure_for_legacy_write(buffer)) {
+    (void)pipeline_internal::sample_timing_gst_detail::apply_to_buffer_header(buffer, timing);
+    return pipeline_internal::sample_timing_gst_detail::write_to_structure(s, timing);
   }
 #endif
+  if (!gst_buffer_is_writable(buffer)) {
+    return timing.empty();
+  }
+  // Keep the writable header-only behavior when GstSimaMeta is not registered.
+  (void)pipeline_internal::sample_timing_gst_detail::apply_to_buffer_header(buffer, timing);
+#if SIMA_HAS_SIMAAI_POOL
+  return timing.empty();
+#else
   return true;
+#endif
 }
 
 void restore_sample_timing_from_gst_buffer(GstBuffer* buffer, Sample* out) {

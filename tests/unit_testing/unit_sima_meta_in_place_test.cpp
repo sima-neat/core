@@ -3,6 +3,8 @@
 // buffer keeps the same meta, structure and sequence number; a shared buffer is
 // refused without GLib criticals; a buffer copy owns an independent structure.
 #include "nodes/io/Input.h"
+#include "pipeline/graph/internal/GraphBuildInternal.h"
+#include "pipeline/graph/internal/GraphTestHooks.h"
 #include "pipeline/internal/InputStreamUtil.h"
 #include "support/CompactFrameFixture.h"
 #include "support/SimaMetaFixture.h"
@@ -10,6 +12,7 @@
 
 #include <gstsimaaitensorbuffer_meta.h>
 
+#include <array>
 #include <functional>
 #include <optional>
 #include <string>
@@ -86,6 +89,19 @@ SampleTimingOverrides timing() {
   out.dts_ns = 1900;
   out.duration_ns = 33;
   return out;
+}
+
+using HeaderTimes = std::array<GstClockTime, 3>;
+constexpr HeaderTimes kOriginalTimes{7000, 6800, 77};
+
+HeaderTimes header_times(GstBuffer* b) {
+  return {GST_BUFFER_PTS(b), GST_BUFFER_DTS(b), GST_BUFFER_DURATION(b)};
+}
+
+void set_header_times(GstBuffer* b, const HeaderTimes& times) {
+  GST_BUFFER_PTS(b) = times[0];
+  GST_BUFFER_DTS(b) = times[1];
+  GST_BUFFER_DURATION(b) = times[2];
 }
 
 // One writer, its expected result on a buffer that already carries GstSimaMeta,
@@ -180,6 +196,10 @@ void unregistered_then_registered() {
               sima_meta_structure_for_write(buffer.get(), SimaMetaWrite::AddIfMissing) == nullptr &&
               meta_count(buffer.get()) == 0,
           "unregistered GstSimaMeta was found or added");
+  require(!write_sample_timing_to_gst_buffer(buffer.get(), timing()) &&
+              header_times(buffer.get()) == HeaderTimes{2000, 1900, 33} &&
+              meta_count(buffer.get()) == 0,
+          "a writable header must still receive timing before GstSimaMeta is registered");
   register_sima_meta();
   GstStructure* s = sima_meta_structure_for_write(buffer.get(), SimaMetaWrite::AddIfMissing);
   require(s != nullptr && sima_meta_find(buffer.get()) != nullptr,
@@ -216,21 +236,31 @@ void shared_buffer_refused() {
   GLogCounter logs;
   for (const auto& writer : writers()) {
     auto buffer = sima_meta_buffer(28);
-    gst_buffer_ref(buffer.get());
+    set_header_times(buffer.get(), kOriginalTimes);
+    GstBufferPtr observer(gst_buffer_ref(buffer.get()), gst_buffer_unref);
     const auto before = sima_meta_identity(buffer.get());
     const auto text = sima_meta_string(buffer.get());
     require(!writer.write(buffer.get()), std::string(writer.name) + " wrote a shared buffer");
-    require(sima_meta_identity(buffer.get()) == before && sima_meta_string(buffer.get()) == text,
+    require(header_times(observer.get()) == kOriginalTimes &&
+                sima_meta_identity(observer.get()) == before &&
+                sima_meta_string(observer.get()) == text,
             std::string(writer.name) + " changed a shared buffer's GstSimaMeta");
-    gst_buffer_unref(buffer.get());
+    require(write_sample_timing_to_gst_buffer(buffer.get(), {}) &&
+                header_times(observer.get()) == kOriginalTimes &&
+                sima_meta_string(observer.get()) == text,
+            "empty shared timing write must not change the legacy envelope");
   }
   // Without a meta: a shared buffer gets none, a writable one gets one only from adding writers.
   for (const auto& writer : writers()) {
     auto buffer = plain_buffer();
-    gst_buffer_ref(buffer.get());
-    require(!writer.write(buffer.get()) && !sima_meta_find(buffer.get()),
-            std::string(writer.name) + " added GstSimaMeta to a shared buffer");
-    gst_buffer_unref(buffer.get());
+    set_header_times(buffer.get(), kOriginalTimes);
+    GstBufferPtr observer(gst_buffer_ref(buffer.get()), gst_buffer_unref);
+    require(!writer.write(buffer.get()) && !sima_meta_find(observer.get()) &&
+                header_times(observer.get()) == kOriginalTimes,
+            std::string(writer.name) + " changed a plain shared buffer");
+    require(write_sample_timing_to_gst_buffer(buffer.get(), {}) &&
+                header_times(observer.get()) == kOriginalTimes && !sima_meta_find(observer.get()),
+            "empty shared timing write must not change the plain envelope");
   }
   require(logs.count() == 0, "a refused write logged GLib warnings or criticals");
 
@@ -245,6 +275,24 @@ void shared_buffer_refused() {
               sima_meta_identity(adding.get()).count == 1 &&
               int64_field(adding.get(), "sample-frame-id") == 11,
           "the timing writer did not add GstSimaMeta to a writable buffer");
+  SampleTimingOverrides frame_only;
+  frame_only.frame_id = 144;
+  {
+    GstBufferPtr observer(gst_buffer_ref(adding.get()), gst_buffer_unref);
+    const auto text = sima_meta_string(observer.get());
+    require(!write_sample_timing_to_gst_buffer(adding.get(), frame_only) &&
+                sima_meta_string(observer.get()) == text,
+            "shared frame-only write must be refused");
+  }
+  require(write_sample_timing_to_gst_buffer(adding.get(), {}) &&
+              header_times(adding.get()) == HeaderTimes{2000, 1900, 33},
+          "empty writable timing write must preserve transport headers");
+  gboolean valid = TRUE;
+  require(gst_structure_get_boolean(sima_meta_identity(adding.get()).structure, "sample-pts-valid",
+                                    &valid) &&
+              !valid,
+          "empty writable timing write must clear legacy validity");
+  require(!write_sample_timing_to_gst_buffer(nullptr, {}), "null is not an empty timing target");
 }
 
 void copy_is_independent() {
@@ -283,45 +331,187 @@ void compact_header_path() {
           "materialised GstSimaMeta lost the compact frame facts");
 
   auto shared = make();
-  gst_buffer_ref(shared.get());
+  set_header_times(shared.get(), kOriginalTimes);
+  GstBufferPtr observer(gst_buffer_ref(shared.get()), gst_buffer_unref);
   require(!write_sample_timing_to_gst_buffer(shared.get(), timing()) &&
-              !sima_meta_find(shared.get()),
-          "legacy writer materialised a shared compact buffer");
+              write_sample_timing_to_gst_buffer(shared.get(), {}) &&
+              !sima_meta_find(observer.get()),
+          "legacy writer materialised or mishandled a shared compact buffer");
   const auto* kept = tensor_buffer_frame_metadata(shared.get(), &error);
-  require(kept && kept->frame_id == 987, "shared compact header changed");
-  gst_buffer_unref(shared.get());
+  require(kept && error.empty() && kept->frame_id == 987 && kept->stream_id == "cam0" &&
+              header_times(observer.get()) == kOriginalTimes,
+          "shared compact header or transport timestamps changed");
 }
 
-// The source probe's per-buffer writes on a Preproc/Model/BoxDecode output that
-// already carries GstSimaMeta: structural proof that no write rebuilds the meta.
-void probe_sequence_is_structural() {
-  for (const int fields : {20, 28, 40}) {
-    auto buffer = sima_meta_buffer(fields);
-    const auto before = sima_meta_identity(buffer.get());
-    for (int i = 0; i < 1000; ++i) {
-      GstStructure* s = sima_meta_structure_for_write(buffer.get(), SimaMetaWrite::Existing);
-      require(s == before.structure, "probe accessor returned another structure");
-      gst_structure_set(s, "buffer-id", G_TYPE_INT64, gint64(0), nullptr);
-      SampleTimingOverrides t;
-      t.frame_id = i;
-      t.pts_ns = static_cast<uint64_t>(i) * 33;
-      require(write_sample_timing_to_gst_buffer(buffer.get(), t), "probe timing write");
-      require(!has_simaai_preprocess_meta(buffer.get()), "probe preprocess read");
-      require(sima_meta_identity(buffer.get()) == before,
-              "probe sequence replaced GstSimaMeta at iteration " + std::to_string(i));
-    }
-    require(int64_field(buffer.get(), "sample-frame-id") == 999, "probe sequence last write");
+struct ProbeBuffer {
+  explicit ProbeBuffer(GstBuffer* value) {
+    info.type = GST_PAD_PROBE_TYPE_BUFFER;
+    info.data = value;
   }
+  ProbeBuffer(const ProbeBuffer&) = delete;
+  ProbeBuffer& operator=(const ProbeBuffer&) = delete;
+  ~ProbeBuffer() {
+    if (auto* buffer = get())
+      gst_buffer_unref(buffer);
+  }
+  GstBuffer* get() const {
+    return GST_PAD_PROBE_INFO_BUFFER(&info);
+  }
+  GstPadProbeInfo info{};
+};
+
+void source_probe_keeps_structure() {
+  using namespace simaai::neat::graph_build_internal;
+  SourceSimaMetaProbeCtx ctx;
+  ctx.buffer_name = "synthetic-source";
+  GLogCounter logs;
+  for (const int fields : {20, 28, 40}) {
+    // The first real timing write installs eight fields.
+    auto buffer = sima_meta_buffer(fields - 8);
+    set_header_times(buffer.get(), kOriginalTimes);
+    auto* original = buffer.get();
+    const auto before = sima_meta_identity(original);
+    ProbeBuffer slot(buffer.release());
+    require(source_sima_meta_probe_cb(nullptr, &slot.info, &ctx) == GST_PAD_PROBE_OK,
+            "source prime failed");
+    require(sima_meta_identity(slot.get()) == before &&
+                gst_structure_n_fields(before.structure) == fields,
+            "source prime did not meet the steady field/identity contract");
+    const auto first_sample_id = int64_field(slot.get(), "sample-frame-id");
+    for (int i = 0; i < 1000; ++i) {
+      require(source_sima_meta_probe_cb(nullptr, &slot.info, &ctx) == GST_PAD_PROBE_OK &&
+                  slot.get() == original && sima_meta_identity(slot.get()) == before,
+              "production source probe replaced the writable envelope or its GstSimaMeta");
+    }
+    require(gst_structure_n_fields(before.structure) == fields &&
+                int64_field(original, "sample-frame-id") > first_sample_id &&
+                int64_field(original, "frame-id") == 7 &&
+                string_field(original, "stream-id") == "cam0" &&
+                header_times(original) == kOriginalTimes,
+            "source probe lost the existing frame/stream policy or timing");
+    require_fillers_kept(original, fields - 8, "production source probe");
+  }
+  require(logs.count() == 0, "source probe emitted a GLib warning or critical");
+}
+
+void shared_source_probe_keeps_observer() {
+  using namespace simaai::neat::graph_build_internal;
+  SourceSimaMetaProbeCtx ctx;
+  ctx.buffer_name = "synthetic-source";
+  ctx.opt.width = 16;
+  ctx.opt.height = 8;
+  PreprocessMetaTemplate tmpl;
+  tmpl.enabled = true;
+  tmpl.target_width = tmpl.scaled_width = 8;
+  tmpl.target_height = tmpl.scaled_height = 4;
+  tmpl.resize_mode = "stretch";
+  ctx.opt.preprocess_meta = tmpl;
+
+  GLogCounter logs;
+  for (const bool existing : {false, true}) {
+    bool released = false;
+    auto observer = existing ? sima_meta_buffer(28) : plain_buffer();
+    auto* held = observer.get();
+    gst_mini_object_weak_ref(
+        GST_MINI_OBJECT_CAST(held),
+        +[](gpointer data, GstMiniObject*) { *static_cast<bool*>(data) = true; }, &released);
+    set_header_times(held, kOriginalTimes);
+    const auto held_identity = sima_meta_identity(held);
+    const auto held_meta = sima_meta_string(held);
+    ProbeBuffer slot(gst_buffer_ref(held));
+    require(source_sima_meta_probe_cb(nullptr, &slot.info, &ctx) == GST_PAD_PROBE_OK,
+            "source probe failed to publish a writable replacement");
+    auto* output = slot.get();
+    require(output && output != held && gst_buffer_is_writable(output) && !released &&
+                GST_MINI_OBJECT_REFCOUNT_VALUE(held) == 1 &&
+                gst_buffer_peek_memory(output, 0) == gst_buffer_peek_memory(held, 0),
+            "source probe failed to consume only the slot reference or copied the payload");
+    require(sima_meta_identity(held) == held_identity && sima_meta_string(held) == held_meta &&
+                header_times(held) == kOriginalTimes && !has_simaai_preprocess_meta(held),
+            "source probe mutated the retained observer");
+    const auto out_meta = read_simaai_preprocess_meta(output);
+    require(out_meta && out_meta->original_width == 16 && out_meta->original_height == 8 &&
+                out_meta->scaled_width == 8 && out_meta->scaled_height == 4 &&
+                header_times(output) == kOriginalTimes,
+            "source probe lost the ingress template or header values");
+    const auto* structure = sima_meta_identity(output).structure;
+    if (existing) {
+      require(int64_field(output, "frame-id") == 7 && string_field(output, "stream-id") == "cam0",
+              "shared source replaced an existing identity");
+      require_fillers_kept(output, 28, "shared source probe");
+    } else {
+      require(structure && !gst_structure_has_field(structure, "stream-id") &&
+                  int64_field(output, "frame-id") == int64_field(output, "sample-frame-id") &&
+                  string_field(output, "buffer-name") == ctx.buffer_name,
+              "first source stamp synthesized stream identity or lost frame/buffer identity");
+    }
+    observer.reset();
+    require(released, "source probe leaked the consumed envelope");
+  }
+  require(logs.count() == 0, "shared source probe emitted a GLib warning or critical");
+}
+
+void fused_timing_probe_keeps_observer() {
+  GLogCounter logs;
+  for (const bool match_by_pts : {true, false}) {
+    bool released = false;
+    auto au_buffer = plain_buffer();
+    set_header_times(au_buffer.get(), {2000, 1900, 33});
+    ProbeBuffer input(au_buffer.release());
+    auto unmatched = sima_meta_buffer(20);
+    set_header_times(unmatched.get(), kOriginalTimes);
+    const auto unmatched_meta = sima_meta_string(unmatched.get());
+    ProbeBuffer miss(gst_buffer_ref(unmatched.get()));
+
+    auto observer = sima_meta_buffer(28);
+    const HeaderTimes observed_times =
+        match_by_pts ? HeaderTimes{2000, 1700, 77} : HeaderTimes{2800, 1900, 77};
+    set_header_times(observer.get(), observed_times);
+    const auto original_meta = sima_meta_string(observer.get());
+    gst_mini_object_weak_ref(
+        GST_MINI_OBJECT_CAST(observer.get()),
+        +[](gpointer data, GstMiniObject*) { *static_cast<bool*>(data) = true; }, &released);
+    ProbeBuffer match(gst_buffer_ref(observer.get()));
+    const std::array<GstPadProbeInfo*, 2> outputs{&miss.info, &match.info};
+    require(session_test::run_fused_decoder_timing_probes_for_test(&input.info, outputs) ==
+                GST_PAD_PROBE_OK,
+            "fused timing probe failed");
+    require(miss.get() == unmatched.get() && header_times(miss.get()) == kOriginalTimes &&
+                sima_meta_string(miss.get()) == unmatched_meta,
+            "unmatched fused output must not be replaced or modified");
+    auto* stamped = match.get();
+    require(stamped && stamped != observer.get() &&
+                header_times(stamped) == HeaderTimes{2000, 1900, 33} &&
+                gst_buffer_peek_memory(stamped, 0) == gst_buffer_peek_memory(observer.get(), 0) &&
+                uint64_field(stamped, "sample-dts-ns") == 1900 &&
+                uint64_field(stamped, "sample-duration-ns") == 33,
+            "matched fused output lost timing or copied payload");
+    require(header_times(observer.get()) == observed_times &&
+                sima_meta_string(observer.get()) == original_meta && !released &&
+                GST_MINI_OBJECT_REFCOUNT_VALUE(observer.get()) == 1,
+            "fused timing probe changed or leaked the retained original");
+    observer.reset();
+    require(released, "fused timing probe leaked the consumed reference");
+  }
+  require(logs.count() == 0, "fused timing probe emitted a GLib warning or critical");
 }
 
 } // namespace
 
 RUN_TEST("unit_sima_meta_in_place_test", ([] {
+           // This test must see unregistered metadata before it registers it explicitly.
+           require(g_setenv("GST_PLUGIN_PATH", "", TRUE) &&
+                       g_setenv("GST_PLUGIN_PATH_1_0", "", TRUE) &&
+                       g_setenv("GST_PLUGIN_SYSTEM_PATH", "", TRUE) &&
+                       g_setenv("GST_PLUGIN_SYSTEM_PATH_1_0", "", TRUE),
+                   "could not isolate metadata-only GStreamer plugin discovery");
            gst_init(nullptr, nullptr);
            unregistered_then_registered();
            writable_writes_in_place();
            shared_buffer_refused();
            copy_is_independent();
            compact_header_path();
-           probe_sequence_is_structural();
+           source_probe_keeps_structure();
+           shared_source_probe_keeps_observer();
+           fused_timing_probe_keeps_observer();
          }));
