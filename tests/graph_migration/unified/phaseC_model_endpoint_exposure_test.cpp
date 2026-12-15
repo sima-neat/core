@@ -310,11 +310,26 @@ RUN_TEST("graph_migration_phaseC_model_endpoint_exposure_test", [] {
       check_names(Graph::load(path.string()), expected_inputs, expected_outputs,
                   (label + " after load").c_str());
 
-      // Older files can describe a full route with an empty or absent role.
       std::ifstream stream(path);
       auto legacy = nlohmann::json::parse(stream);
       stream.close();
       auto& fragment = legacy.at("model_fragments").at(0);
+
+      // Core 0.6.x saved output options on the node, not on the model route.
+      legacy.erase("element_name_prefix");
+      legacy.erase("element_name_suffix");
+      legacy.erase("model_execution");
+      fragment.erase("model_instance");
+      fragment.at("route_options").erase("output");
+      if (include_input)
+        legacy.at("nodes").front().at("input_options").erase("preprocess_meta");
+      if (include_output)
+        legacy.at("nodes").back().at("output_options").erase("placement");
+      std::ofstream(path) << legacy.dump();
+      check_names(Graph::load(path.string()), expected_inputs, expected_outputs,
+                  (label + " from Core 0.6.x").c_str());
+
+      // Older files can also describe a full route with an empty or absent role.
       fragment["stage_role"] = "";
       std::ofstream(path) << legacy.dump();
       check_names(Graph::load(path.string()), expected_inputs, expected_outputs,
