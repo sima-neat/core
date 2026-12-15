@@ -4531,6 +4531,7 @@ NB_MODULE(_pyneat_core, m) {
           kDecoderMemoryOptDeprecation)
       .def_rw("decoder_dpb_mode",
               &simaai::neat::nodes::groups::RtspDecodedInputOptions::decoder_dpb_mode)
+      .def_rw("decoder_sched", &simaai::neat::nodes::groups::RtspDecodedInputOptions::decoder_sched)
       .def_rw("use_videoconvert",
               &simaai::neat::nodes::groups::RtspDecodedInputOptions::use_videoconvert)
       .def_rw("use_videoscale",
@@ -4964,7 +4965,8 @@ NB_MODULE(_pyneat_core, m) {
           decoder_deprecated_setter(&simaai::neat::SimaDecodeOptions::memory_opt,
                                     kDecoderMemoryOptDeprecation),
           kDecoderMemoryOptDeprecation)
-      .def_rw("dpb_mode", &simaai::neat::SimaDecodeOptions::dpb_mode);
+      .def_rw("dpb_mode", &simaai::neat::SimaDecodeOptions::dpb_mode)
+      .def_rw("sched", &simaai::neat::SimaDecodeOptions::sched);
   nb::class_<simaai::neat::HttpSourceOptions>(m, "HttpSourceOptions")
       .def(nb::init<>())
       .def_rw("location", &simaai::neat::HttpSourceOptions::location)

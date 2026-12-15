@@ -410,6 +410,35 @@ void check_decoder_tuning_maps_to_dpb_mode() {
   }
 }
 
+void check_sched_option() {
+  simaai::neat::SimaDecodeOptions options;
+  require_not_contains(simaai::neat::SimaDecode(options).backend_fragment(0), "dec-sched",
+                       "unset sched must not be sent");
+  const std::vector<std::pair<std::string, std::string>> cases = {
+      {"realtime", "dec-sched=realtime"},         {"non-realtime", "dec-sched=non-realtime"},
+      {"non_realtime", "dec-sched=non-realtime"}, {"Non-Realtime", "dec-sched=non-realtime"},
+      {"REALTIME", "dec-sched=realtime"},         {" realtime\n", "dec-sched=realtime"}};
+  for (const auto& [value, expected] : cases) {
+    options.sched = value;
+    require_contains(simaai::neat::SimaDecode(options).backend_fragment(0), expected,
+                     "sched '" + value + "' must emit the canonical property");
+  }
+  for (const char* bad : {"auto", "real-time", "nonrealtime", " ", "realtime2"}) {
+    options.sched = bad;
+    try {
+      simaai::neat::SimaDecode decode(options);
+    } catch (const simaai::neat::NeatError& e) {
+      require(e.report().error_code == "misconfig.option_out_of_range",
+              "unknown sched must report misconfig.option_out_of_range");
+      const std::string what = e.what();
+      require_contains(what, "sched", "sched refusal must name the field");
+      require_contains(what, std::string("'") + bad + "'", "sched refusal must name the value");
+      continue;
+    }
+    throw std::runtime_error(std::string("unknown sched must be refused: '") + bad + "'");
+  }
+}
+
 void check_invalid_options() {
   simaai::neat::SimaDecodeOptions invalid_codec;
   invalid_codec.type = static_cast<simaai::neat::SimaDecodeType>(999);
@@ -568,6 +597,7 @@ int main() {
     check_unknown_decoder_tuning_is_refused();
     check_dpb_mode_option();
     check_decoder_tuning_maps_to_dpb_mode();
+    check_sched_option();
     check_invalid_options();
     check_mjpeg_native_nv16();
     check_h264_decode_wrapper_compatibility();

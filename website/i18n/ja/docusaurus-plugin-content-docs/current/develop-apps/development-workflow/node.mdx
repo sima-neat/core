@@ -159,6 +159,8 @@ H.265 デコーダーには、`codec_name=hevc`、`profile=Main`、および `pi
 
 プラグインのデフォルトを使用する場合は、`decoder_tuning` を空のままにします。`default` と `auto` を含む明示的な値は、`memory_opt` とバッファー数の上書きとともにプラグインへ転送され、デコーダーがチューニングの優先順位を適用します。標準プリセットは `auto`、`default`、`low-memory`、`throughput-low-latency` で、`low_memory` や `throughput` などのデコーダーのエイリアスも使用できます。照合では大文字と小文字の違いと前後の空白は無視されます。それ以外の空でない値を指定すると、`SimaDecode` と `RtspDecodedInput` は作成時に `misconfig.option_out_of_range` で拒否します。`throughput-low-latency` はデコードされた画像の並べ替えを無効にし、720p まではコマンド深度 1、それより大きいフレームでは 2 を使用します。B フレームなしでエンコードされたストリームにだけ使用してください。一般的なストリームではチューニングを未設定にします。
 
+`sched`（`RtspDecodedInputOptions` では `decoder_sched`）は、デコーダーのチャネル受け入れに対する負荷チェックをオプトインで有効にします。`""`（デコーダーの既定値で、`non-realtime`。このオプションができる前にデコーダーが使っていたモードのため、設定しないアプリケーションはこれまでどおり動作します）、`realtime`、`non-realtime`（`non_realtime` も使えます）のいずれかで、大文字小文字と前後の空白は無視されます。それ以外の値は、`SimaDecode` と `RtspDecodedInput` が作成時に `misconfig.option_out_of_range` で拒否します。値は `dec-sched` として `neatdecoder` に送られ、次のデコーダー開始時に有効になります。`realtime` は、このプロセスのチャネルだけをデコーダーの容量に対して数え、収まらないチャネルを拒否します（ステータス 506）。`non-realtime` は負荷チェックを行わないため、合計負荷がデコーダー IP の処理能力を超えることがあり、その場合はすべてのチャネルのフレームレートが低下します。`realtime` と `non-realtime` のチャネルを 1 つのプロセスで混在させることはできず、もう一方のモードのチャネルは拒否されます。プロセス間は調整されません。デコーダーのチャネル数の上限は 96 です。`dec-sched` プロパティを持たない `neatdecoder` はパイプラインの解析に失敗するため、このオプションは対応するスケジューラーとのみ使用してください。
+
 `nodes::JpegDecode()` と `pyneat.nodes.jpeg_decode()` は、CPU/ GStreamer JPEG デコードノードです。これらは、単純な CPU イメージパイプラインに使用します。モデルの前処理の前に、ネイティブ MJPEG ビデオのデコードには使用しないでください。
 
 RTSP の場合は、ソースの形状が標準の場合、コーデックを認識するグループを優先します。H.264 はデフォルトのままです。H.265 または HEVC を明示的に選択します。

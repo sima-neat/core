@@ -163,6 +163,7 @@ OutputSpec rtsp_decoder_spec(const RtspDecodedInputOptions& opt, int source_fps)
   dec.decoder_tuning = opt.decoder_tuning;
   dec.memory_opt = opt.decoder_memory_opt;
   dec.dpb_mode = opt.decoder_dpb_mode;
+  dec.sched = opt.decoder_sched;
   simaai::neat::SimaDecode decoder(dec);
   OutputSpec out = decoder.output_spec(
       RtspEncodedInputOutputSpec(encoded_options_from_decoded(opt, source_fps)));

@@ -49,6 +49,10 @@ SiMa.ai Neat Library のリリースノート。
 - C++ と PyNeat の `RunAdvancedOptions::prepare_output_cpu_visible` は非推奨になり、1.0 で削除されます。このフィールドは設定しないでください。出力テンソルのマッピング時に、Core が CPU からのアクセスに必要な同期を行います。
 - `InputOptions::memory_policy` と `InputMemoryPolicy` は C++ と PyNeat で非推奨になり、将来のリリースで削除されます。新しいグラフの入力メモリ割り当ては Core に任せてください。既存の明示的な設定と保存済みグラフは移行期間中もサポートされます。
 
+### デコーダー {#v070-decoder}
+
+- 新しい `SimaDecodeOptions::sched`（`RtspDecodedInputOptions::decoder_sched`。`pyneat` には両方あります）は、デコーダーのチャネル受け入れに対するオプトインの負荷チェックで、`dec-sched` として `neatdecoder` に送られます。空ならデコーダーの既定値である `non-realtime`、つまりデコーダーがこれまで使っていたモードになるため、`sched` を設定しないアプリケーションはこれまでどおり動作します。`realtime` は、このプロセスで数えたデコーダーの容量に収まらないチャネルを拒否します。`non-realtime` は負荷チェックを行わないため、合計負荷がデコーダー IP の処理能力を超えることがあり、その場合はすべてのフレームレートが低下します。2 つのモードを 1 つのプロセスで混在させることはできません。`dec-sched` プロパティを持たない `neatdecoder` はパイプラインの解析に失敗するため、このオプションは対応するスケジューラーとのみ使用してください。
+
 ## 0.6.2 {#v062}
 
 ### 互換性に影響する変更 {#v062-breaking}

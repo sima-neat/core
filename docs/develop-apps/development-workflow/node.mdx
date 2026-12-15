@@ -195,6 +195,8 @@ creation with `misconfig.option_out_of_range`.
 depth one through 720p, or two for larger frames. Use it only for
 streams encoded without B-frames; leave tuning unset for general streams.
 
+`sched` (`decoder_sched` on `RtspDecodedInputOptions`) opts in to a load check on the decoder's channel admission: `""` (the decoder default, which is `non-realtime`, the mode the decoder used before this option, so an application that leaves it unset behaves as before), `realtime` or `non-realtime` (`non_realtime` is accepted too), ignoring case and surrounding whitespace; any other value makes `SimaDecode` and `RtspDecodedInput` refuse at creation with `misconfig.option_out_of_range`. It is sent to `neatdecoder` as `dec-sched` and takes effect at the next decoder start. `realtime` counts only the channels of this process against the decoder's capacity and refuses a channel that does not fit (status 506). `non-realtime` has no load check, so the total load can exceed what the decoder IP sustains and the frame rates of all channels then drop. `realtime` and `non-realtime` channels cannot be mixed in one process: the channel of the other mode is refused. Processes are not coordinated. The decoder allows at most 96 channels. A `neatdecoder` without the `dec-sched` property fails the pipeline parse, so set the option only with a matching scheduler.
+
 `nodes::JpegDecode()` and `pyneat.nodes.jpeg_decode()` are separate CPU/GStreamer
 JPEG decode nodes. Use them for simple CPU image pipelines. Do not use them for
 native MJPEG video decode before model preprocessing.

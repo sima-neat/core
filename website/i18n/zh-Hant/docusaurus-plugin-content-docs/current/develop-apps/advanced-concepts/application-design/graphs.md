@@ -742,10 +742,13 @@ RTSP 解碼群組在 C++ 與 Python 中提供相同的解碼器控制選項：
 | `num_buffers` | `-1` | 解碼輸出集區數量；不設定時自動決定大小。 |
 | `decoder_tuning` | `""` | 選用的解碼器預設組態，例如 `throughput-low-latency`。 |
 | `decoder_memory_opt` | `false` | 舊版記憶體預設組態；明確設定的 `decoder_tuning` 優先。 |
+| `decoder_sched` | `""` | 通道准入方式的選擇性負載檢查：`realtime` 會拒絕放不下的通道；留空則使用解碼器預設值（`non-realtime`，不做負載檢查，與先前相同）。 |
 
 即使使用調校預設組態，正值的數量覆寫仍然有效。使用 `-1` 表示未設定數量；舊版的非正值也會讓屬性維持未設定。`throughput-low-latency` 預設組態會停用重新排序，因此串流必須相容，且不能需要 B 影格顯示順序重排。輸入數量不會設定位元組容量。
 這些控制項已存在於 `SimaDecodeOptions` 中，名稱為 `input_buffers`、
 `num_buffers`、`decoder_tuning` 和 `memory_opt`。
+
+`decoder_sched`（在 `SimaDecodeOptions` 中為 `sched`）以 `dec-sched` 傳送給 `neatdecoder`；兩種模式請見節點參考。沒有 `dec-sched` 屬性的 `neatdecoder` 會導致管線解析失敗。
 
 ```python
 source = pyneat.RtspDecodedInputOptions()

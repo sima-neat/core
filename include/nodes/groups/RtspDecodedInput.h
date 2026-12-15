@@ -99,6 +99,7 @@ struct RtspDecodedInputOptions {
       0; ///< Seconds without media before retrying; zero disables automatic reconnect.
   int reconnect_attempts = -1;  ///< Retries per outage; -1 is unlimited, 0 only reports the loss.
   std::string decoder_dpb_mode; ///< DPB mode request, as for `SimaDecodeOptions::dpb_mode`.
+  std::string decoder_sched;    ///< Channel admission, as for `SimaDecodeOptions::sched`.
 };
 
 /**
