@@ -1459,13 +1459,16 @@ RUN_TEST(
       {
         simaai::neat::graph::runtime::BlockingQueue<int> bounded_queue(1);
         require(bounded_queue.try_push(1), "bounded queue should accept first item");
+        std::chrono::steady_clock::time_point stamp = std::chrono::steady_clock::now();
         int restored_candidate = 0;
-        require(bounded_queue.pop_with_restore_reservation(restored_candidate, 0),
+        require(bounded_queue.pop_with_restore_reservation(restored_candidate, stamp, 0),
                 "reserved pop should return the first bounded queue item");
+        require(stamp == std::chrono::steady_clock::time_point{},
+                "untimed item must return a zero stamp");
         require(restored_candidate == 1, "reserved pop should return the first item");
         require(!bounded_queue.try_push(2),
                 "producer must not see a free capacity slot while restore is reserved");
-        require(bounded_queue.restore_reserved_front(std::move(restored_candidate)),
+        require(bounded_queue.restore_reserved_front(std::move(restored_candidate), stamp),
                 "reserved restore must put back the popped item even for capacity-one queues");
         require(bounded_queue.size() == 1U,
                 "reserved restore must leave bounded queue at capacity, not above it");
@@ -1480,11 +1483,11 @@ RUN_TEST(
 
         require(bounded_queue.try_push(3), "bounded queue should accept another item");
         int consumed = 0;
-        require(bounded_queue.pop_with_restore_reservation(consumed, 0),
+        require(bounded_queue.pop_with_restore_reservation(consumed, stamp, 0),
                 "reserved pop should be available for successful-consume path");
         require(!bounded_queue.try_push(4),
                 "reserved consume path should also keep capacity hidden until released");
-        require(bounded_queue.release_restore_reservation(),
+        require(bounded_queue.release_restore_reservation(stamp),
                 "successful consume path should release the reserved bounded slot");
         require(bounded_queue.try_push(4),
                 "producer should see capacity only after reserved slot release");

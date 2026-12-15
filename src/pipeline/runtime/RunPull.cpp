@@ -128,7 +128,8 @@ PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
           std::chrono::duration_cast<std::chrono::milliseconds>(*deadline - now).count());
     }
 
-    auto queued = core.graph_pull_msg_with_restore_reservation(node_id, wait_ms);
+    std::chrono::steady_clock::time_point stamp;
+    auto queued = core.graph_pull_msg(node_id, wait_ms, &stamp);
     if (!queued.has_value()) {
       if (const std::optional<PullError> typed = core.graph_last_error_detail();
           typed.has_value()) {
@@ -165,8 +166,8 @@ PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
     if (delivery == runtime::GraphSinkQueue::Delivery::Owned ||
         attach_public_holder_loan_or_error(core, queued->sample, &loan_error)) {
       clear_graph_output_loan_stall(core, node_id);
+      core.graph_commit_sink_pull(node_id, *queued, stamp);
       out = std::move(queued->sample);
-      (void)core.graph_release_sink_restore_reservation(node_id);
       try {
         core.graph_finish_sink_pull(out, delivery);
       } catch (const std::exception& e) {
@@ -182,9 +183,13 @@ PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
         label + ": " +
         (loan_error.empty() ? std::string("zero-copy output loan unavailable") : loan_error) +
         "; release older zero-copy outputs and retry";
-    if (!core.graph_restore_reserved_sink_front(node_id, std::move(*queued))) {
+    if (!core.graph_restore_reserved_sink_front(node_id, std::move(*queued), stamp)) {
       pipeline_internal::error_util::set_pull_error(
           err, error_codes::kRuntimePull, message + " (failed to restore graph output queue)");
+      return PullStatus::Error;
+    }
+    if (core.graph_stop_requested()) {
+      pipeline_internal::error_util::set_pull_error(err, error_codes::kRuntimePull, message);
       return PullStatus::Error;
     }
     warn_if_graph_output_loan_stalled(core, node_id, message);

@@ -569,16 +569,15 @@ std::optional<Sample> GraphRun::Output::pull(int timeout_ms, GraphRunStats* stat
           std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count());
     }
 
-    auto queued = state->core->graph_pull_msg_with_restore_reservation(node_, wait_ms);
+    std::chrono::steady_clock::time_point stamp;
+    auto queued = state->core->graph_pull_msg(node_, wait_ms, &stamp);
     if (!queued.has_value())
       return std::nullopt;
 
-    Sample result = std::move(queued->sample);
     std::string loan_error;
-    if (!state->core->attach_public_output_loan(result, &loan_error)) {
-      queued->sample = std::move(result);
-      (void)state->core->graph_restore_reserved_sink_front(node_, std::move(*queued));
-      if (timeout_ms == 0)
+    if (!state->core->attach_public_output_loan(queued->sample, &loan_error)) {
+      if (!state->core->graph_restore_reserved_sink_front(node_, std::move(*queued), stamp) ||
+          state->stop_requested() || timeout_ms == 0)
         return std::nullopt;
       if (has_deadline) {
         const auto now = std::chrono::steady_clock::now();
@@ -593,7 +592,8 @@ std::optional<Sample> GraphRun::Output::pull(int timeout_ms, GraphRunStats* stat
       continue;
     }
 
-    (void)state->core->graph_release_sink_restore_reservation(node_);
+    state->core->graph_commit_sink_pull(node_, *queued, stamp);
+    Sample result = std::move(queued->sample);
 
     if (graph_debug_enabled()) {
       std::fprintf(stderr, "[GRAPH] output_pull node=%zu\n", static_cast<std::size_t>(node_));

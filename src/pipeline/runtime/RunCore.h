@@ -245,14 +245,13 @@ struct RunCore : std::enable_shared_from_this<RunCore> {
   void record_graph_sample_output(const Sample& sample);
   void graph_sanitize_pipeline_input(std::size_t index, Sample& sample);
   void graph_restore_stream_id_if_needed(std::size_t index, Sample& sample);
-  std::optional<RuntimeSinkQueueMsg> graph_pull_msg(simaai::neat::graph::NodeId node_id,
-                                                    int timeout_ms);
   std::optional<RuntimeSinkQueueMsg>
-  graph_pull_msg_with_restore_reservation(simaai::neat::graph::NodeId node_id, int timeout_ms);
-  bool graph_restore_sink_front(simaai::neat::graph::NodeId node_id, RuntimeSinkQueueMsg&& msg);
-  bool graph_restore_reserved_sink_front(simaai::neat::graph::NodeId node_id,
-                                         RuntimeSinkQueueMsg&& msg);
-  bool graph_release_sink_restore_reservation(simaai::neat::graph::NodeId node_id);
+  graph_pull_msg(graph::NodeId node_id, int timeout_ms,
+                 std::chrono::steady_clock::time_point* reserved_stamp = nullptr);
+  bool graph_restore_reserved_sink_front(graph::NodeId node_id, RuntimeSinkQueueMsg&& msg,
+                                         std::chrono::steady_clock::time_point stamp);
+  void graph_commit_sink_pull(graph::NodeId node_id, const RuntimeSinkQueueMsg& msg,
+                              std::chrono::steady_clock::time_point stamp);
   std::optional<Sample> graph_pull(simaai::neat::graph::NodeId node_id, int timeout_ms);
   GraphSinkQueue::Delivery graph_sink_delivery(graph::NodeId sink) const;
   // Releases realtime credits and applies Owned copying to a sample leaving a graph sink.

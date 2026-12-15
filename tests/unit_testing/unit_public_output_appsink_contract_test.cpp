@@ -441,12 +441,13 @@ RUN_TEST(
                     FusedEncodedOutputEnqueueResult::Enqueued,
                 "reserved Latest queue rejected its first sample");
         RuntimeSinkQueueMsg reserved;
-        require(reserved_latest_queue.pop_with_restore_reservation(reserved, 0),
+        std::chrono::steady_clock::time_point stamp;
+        require(reserved_latest_queue.pop_with_restore_reservation(reserved, stamp, 0),
                 "Latest reservation fixture could not reserve its sample");
         require(enqueue_graph_sink_output(reserved_latest_queue, latest, sink_message(41, 41), 0) ==
                     FusedEncodedOutputEnqueueResult::DroppedIncoming,
                 "Latest enqueue treated a public-pull reservation as fatal overflow");
-        require(reserved_latest_queue.restore_reserved_front(std::move(reserved)),
+        require(reserved_latest_queue.restore_reserved_front(std::move(reserved), stamp),
                 "Latest reservation fixture could not restore its sample");
       }
 

@@ -1178,34 +1178,62 @@ void queue_timing_window_transitions() {
   require(consumer.get(), "pending consumer must receive the first timed entry");
   int value = 0;
   std::optional<int> evicted;
+  std::chrono::steady_clock::time_point stamp;
   require(queue.try_push(8) && !queue.try_push(9) &&
               queue.offer(9, &evicted) == QueueOffer::ReplacedOldest && evicted == 8 &&
-              queue.pop_with_restore_reservation(value, 0) && value == 9 &&
-              queue.restore_reserved_front(std::move(value)) && queue.pop(value, 0) && value == 9 &&
-              !queue.pop(value, 0),
-          "restore, replacement and empty poll must retain their queue behavior");
-  require(queue.try_push(10), "queue old-window entry for the next scope");
+              queue.pop_with_restore_reservation(value, stamp, 0) && value == 9,
+          "reserve the replacement");
+  const auto original = stamp;
+  for (int attempt = 0; attempt < 3; ++attempt)
+    require(queue.restore_reserved_front(std::move(value), stamp) &&
+                queue.pop_with_restore_reservation(value, stamp, 0) && value == 9 &&
+                stamp == original,
+            "loan retry must preserve the original enqueue time");
+  require(queue.release_restore_reservation(stamp) && !queue.pop(value, 0) && queue.try_push(10) &&
+              queue.pop_with_restore_reservation(value, stamp, 0),
+          "hold an old-window item across the boundary");
   epoch->active.store(false, std::memory_order_release);
   const auto first = queue.detach_timing(*epoch);
-  require(first && first->count == 3 && queue.push_count() == 4,
-          "first timed pop and both physical pulls of the restored entry must be counted");
+  require(first && first->count == 2 && queue.push_count() == 4,
+          "only the initial pop and the committed retry count");
 
   const auto next = std::make_shared<QueueTimingEpoch>();
   queue.attach_timing(next, true);
   next->start = std::chrono::steady_clock::now();
   next->active.store(true, std::memory_order_release);
   require(!queue.detach_timing(*epoch), "a stale detach cannot clear the current queue window");
-  require(queue.pop(value, 0) && value == 10 && queue.restore_front(std::move(value)),
-          "restore starts a new physical wait");
   queue.close();
+  require(queue.restore_reserved_front(std::move(value), stamp),
+          "a closed queue must accept an outstanding reservation");
   require(queue.pop(value, 0) && value == 10 && !queue.pop(value, 0) && !queue.try_push(11),
           "closing drains existing entries without admitting a new one");
   next->active.store(false, std::memory_order_release);
   const auto second = queue.detach_timing(*next);
   const auto lifetime = queue.stats();
-  require(second && second->count == 1 && lifetime.residence_count == 5 &&
+  require(second && second->count == 0 && lifetime.residence_count == 3 &&
               lifetime.max_residence_ns >= first->max_ns && !lifetime.timing_enabled,
           "stale enqueue and failed operations are excluded from the new window, not lifetime");
+}
+
+void queue_overlapping_reservations() {
+  using namespace simaai::neat::graph::runtime;
+  BlockingQueue<int> queue(2);
+  const auto epoch = std::make_shared<QueueTimingEpoch>();
+  queue.attach_timing(epoch, true);
+  epoch->start = std::chrono::steady_clock::now();
+  epoch->active.store(true);
+  int first = 0, second = 0;
+  std::chrono::steady_clock::time_point a, b;
+  require(queue.try_push(1) && queue.pop_with_restore_reservation(first, a, 0),
+          "reserve first item");
+  std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  require(queue.try_push(2) && queue.pop_with_restore_reservation(second, b, 0) && b > a,
+          "outstanding reservations must have independent timestamps");
+  require(queue.release_restore_reservation(b) && queue.release_restore_reservation(a),
+          "commit reservations in reverse order");
+  const auto window = queue.detach_timing(*epoch);
+  require(window && window->count == 2 && window->samples_ns[0] < window->samples_ns[1],
+          "the earlier insertion committed last must have the longer residence");
 }
 
 void graph_measurement_window_isolation() {
@@ -1957,6 +1985,7 @@ RUN_TEST(
       run_case("graph_edge_latency_window", graph_edge_latency_window);
       run_case("graph_measurement_boundaries", graph_measurement_boundaries);
       run_case("edge_latency_window_math", edge_latency_window_math);
+      run_case("overlapping_reservations", queue_overlapping_reservations);
       run_case("queue_timing_window_transitions", queue_timing_window_transitions);
       run_case("graph_measurement_window_isolation", graph_measurement_window_isolation);
       run_case("graph_edge_to_default_replacement",
