@@ -4,11 +4,16 @@
 
 #include "gst/GstInit.h"
 #include "gst/GstLatestByStreamMux.h"
+#include "nodes/common/Output.h"
+#include "nodes/io/Input.h"
+#include "pipeline/Graph.h"
 #include "pipeline/GraphOptions.h"
 #include "pipeline/graph/internal/GraphBuildInternal.h"
 #include "pipeline/internal/InputStreamUtil.h"
 #include "pipeline/internal/RealtimeFrameCredit.h"
 #include "pipeline/internal/TensorUtil.h"
+#include "pipeline/runtime/ExecutionGraphRuntime.h"
+#include "pipeline/runtime/RunCore.h"
 #include "test_main.h"
 
 #include <gst/app/gstappsink.h>
@@ -21,7 +26,9 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <thread>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -172,6 +179,119 @@ void check_independent_source_credits() {
   require(a->gate->inflight() == 1, "first branch released the last branch's credit");
   credits::release_realtime_frame_credits_for_sample(first, "graph-sink-pull");
   require(a->gate->inflight() == 0, "first source retained its frame credit");
+
+  // Each graph starts its own model input sequence at zero. A model allocates new
+  // output tensors, so no producer storage reaches the downstream sink.
+  const auto through_model = [&](const credits::RealtimeFrameCreditLanePtr& lane) {
+    using namespace simaai::neat;
+    auto graph = runtime::RunCore::create_graph_compat();
+    graph->graph_execution().pipelines.push_back(
+        std::make_unique<runtime::PipelineSegmentRuntime>());
+    auto input = first_frame(lane);
+    graph->graph_sanitize_pipeline_input(0, input);
+    const auto keys = credits::attached_realtime_frame_credits_from_sample(input);
+    require(credits::alias_registered_realtime_frame_credits(keys, input, "model-input"),
+            "could not register a model input alias");
+    Sample output;
+    output.kind = SampleKind::Tensor;
+    output.tensor = Tensor::from_vector(std::vector<float>{1.0F}, {1}, TensorMemory::CPU);
+    output.frame_id = input.frame_id;
+    output.stream_id = input.stream_id;
+    output.input_seq = input.input_seq;
+    graph->graph_restore_stream_id_if_needed(0, output);
+    return output;
+  };
+  const auto output_a = through_model(a);
+  const auto output_b = through_model(b);
+  require(!credits::release_registered_realtime_frame_credit({0, "camera", 0, 0},
+                                                             "ambiguous-output", true),
+          "a repeated stream, frame and input sequence must not identify a producer");
+  const auto keys_b = credits::realtime_frame_credits_for_sample(output_b);
+  require(credits::retain_realtime_frame_credits(keys_b, 1, "graph-fan-out"),
+          "model output lost the producer credit");
+  credits::release_realtime_frame_credits_for_sample(output_b, "graph-sink-pull");
+  require(a->gate->inflight() == 1 && b->gate->inflight() == 1,
+          "first model output branch released a credit too early");
+  credits::release_realtime_frame_credits_without_output(keys_b, "graph-drop");
+  require(a->gate->inflight() == 1 && b->gate->inflight() == 0,
+          "out-of-order model completion released the wrong producer");
+  const auto keys_a = credits::attached_realtime_frame_credits_from_sample(output_a);
+  require(keys_a.size() == 1, "missing or duplicate producer credit on model output");
+  credits::release_all_registered_realtime_frame_credits(keys_a.front().namespace_id, "graph-stop");
+  require(a->gate->inflight() == 0 && b->gate->inflight() == 0,
+          "model credits remained after graph stop");
+}
+
+// Keep the parent from draining the child until its one-slot output queue
+// drops one of two frames whose stream and frame IDs coincide.
+void check_child_output_drop(simaai::neat::OverflowPolicy policy) {
+  using namespace simaai::neat;
+  namespace credits = pipeline_internal;
+  const auto image = [] {
+    return sample_from_tensors({make_color_tensor(32, 24, ImageSpec::PixelFormat::RGB)});
+  };
+  Graph graph;
+  graph.add(nodes::Input("image"));
+  graph.add(nodes::Output());
+  RunOptions options;
+  options.queue_depth = 1;
+  options.overflow_policy = policy;
+  const auto seed = image();
+  const auto plan = runtime::compile_public_graph(graph, options, seed);
+  require(plan.pipeline_segments.size() == 1, "expected one image processing segment");
+  auto parent = runtime::RunCore::create_graph_compat();
+  auto pipe = std::make_unique<runtime::PipelineSegmentRuntime>();
+  pipe->seg = plan.pipeline_segments.front();
+  pipe->seg.boundary.graph_internal_output = true;
+  pipe->run_options = options;
+  parent->graph_execution().pipelines.push_back(std::move(pipe));
+  std::string error;
+  const bool started = parent->ensure_graph_pipeline_built(0, seed, &error);
+  require(started, "credit test segment failed to build: " + error);
+  const auto child = parent->graph_execution().pipelines.front()->run_core;
+  require(child != nullptr, "credit test segment has no child");
+  const auto push = [&](int index) {
+    auto lane = credits::make_realtime_frame_credit_lane(1);
+    auto sample = image();
+    sample.stream_id = "camera";
+    sample.frame_id = 0;
+    sample.pts_ns = index * kFrameDuration;
+    const auto ns = credits::next_realtime_frame_credit_namespace();
+    require(lane->gate->try_acquire() &&
+                credits::register_realtime_frame_credit(ns, sample.stream_id, 0, lane),
+            "child queue registration failed");
+    credits::attach_realtime_frame_credit_to_sample(sample, {ns, sample.stream_id, 0});
+    parent->graph_sanitize_pipeline_input(0, sample);
+    require(child->push_pipeline_sample(sample), "child queue input refused");
+    return lane;
+  };
+  const auto wait_for = [](auto predicate) {
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (!predicate() && std::chrono::steady_clock::now() < end) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return predicate();
+  };
+  const auto first = push(0);
+  require(wait_for([&] { return child->outputs_ready.load() == 1; }),
+          "first frame never reached the child queue");
+  require(first->gate->inflight() == 1, "child consumed a credit before the sink pulled");
+  const auto second = push(1);
+  const bool latest = policy == OverflowPolicy::KeepLatest;
+  const auto& dropped = latest ? first : second;
+  const auto& retained = latest ? second : first;
+  require(wait_for(
+              [&] { return child->outputs_dropped.load() == 1 && dropped->gate->inflight() == 0; }),
+          "child drop did not return the discarded frame's credit");
+  require(retained->gate->inflight() == 1, "child released a queued frame's credit");
+  Sample output;
+  require(child->pull(3000, output) == PullStatus::Ok, "missing retained child output");
+  require(credits::attached_realtime_frame_credits_from_sample(output).size() == 1,
+          "retained child output lost its producer");
+  credits::release_realtime_frame_credits_for_sample(output, "graph-sink-pull");
+  require(retained->gate->inflight() == 0, "credit did not return at the terminal sink");
+  output = {};
+  parent->close();
 }
 
 // The stream mux of a fused realtime ingress: every decoded frame passes it before the first
@@ -195,6 +315,8 @@ RUN_TEST(
               "TensorBuffer metadata registration failed");
       measure_source_meta_probe();
       check_independent_source_credits();
+      check_child_output_drop(simaai::neat::OverflowPolicy::DropIncoming);
+      check_child_output_drop(simaai::neat::OverflowPolicy::KeepLatest);
 
       // Frames without a usable ID, bare or with an invalid source frame ID, take one new
       // ID at the first probed stage and keep it at the second.

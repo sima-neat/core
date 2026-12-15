@@ -1,6 +1,8 @@
 import os
 import json
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -379,3 +381,172 @@ def test_standalone_dequant_rejects_int16():
     graph.add(pyneat.nodes.output("out"))
     with pytest.raises(pyneat.NeatError, match="Dequant requires INT8 input and FP32 output"):
         graph.build([tensor])
+
+
+@pytest.fixture(scope="module")
+def source_id_clip(tmp_path_factory):
+    _require_phase3_runtime()
+    path = tmp_path_factory.mktemp("frame_ids") / "frames.mp4"
+    frame_count = 90
+    subprocess.run(
+        [
+            "gst-launch-1.0", "-q",
+            "videotestsrc", f"num-buffers={frame_count}", "pattern=black", "!",
+            "video/x-raw,format=I420,width=640,height=480,framerate=30/1", "!",
+            "openh264enc", "!", "h264parse", "!", "mp4mux", "!",
+            "filesink", f"location={path}",
+        ],
+        check=True,
+        timeout=45,
+    )
+    return path, frame_count
+
+
+def _video_decoder(path):
+    options = pyneat.VideoInputGroupOptions()
+    options.path = str(path)
+    return pyneat.groups.video_input(options)
+
+
+def _video_resnet():
+    options = pyneat.ModelOptions()
+    options.preprocess.kind = pyneat.InputKind.Image
+    options.preprocess.color_convert.input_format = pyneat.PreprocessColorFormat.NV12
+    options.preprocess.input_max_width = 640
+    options.preprocess.input_max_height = 480
+    options.preprocess.preset = pyneat.NormalizePreset.ImageNet
+    return pyneat.Model(str(_resnet_tar_or_skip()), options)
+
+
+def _lossless_run(graph):
+    options = pyneat.RunOptions()
+    options.overflow_policy = pyneat.OverflowPolicy.Block
+    options.preset = pyneat.RunPreset.Reliable
+    return graph.build(options)
+
+
+def test_video_frame_ids_restart_after_model(source_id_clip):
+    path, count = source_id_clip
+    for with_model in (False, True, True):
+        graph = pyneat.Graph()
+        graph.add(_video_decoder(path))
+        if with_model:
+            graph.add(_video_resnet())
+        graph.add(pyneat.nodes.output(pyneat.OutputOptions.every_frame(4)))
+        run = _lossless_run(graph)
+        try:
+            previous_pts = -1
+            for expected in range(count):
+                status, sample, error = run.pull_status(8000)
+                assert status == pyneat.PullStatus.Ok, (status, error.message, expected)
+                assert sample.frame_id == expected
+                assert sample.pts_ns > previous_pts
+                assert round(sample.pts_ns * 30 / 1e9) == expected
+                previous_pts = sample.pts_ns
+                del sample
+            assert run.pull_status(8000)[0] == pyneat.PullStatus.Closed
+        finally:
+            run.close()
+
+
+def _realtime_video_frame_ids(path, fanout):
+    graph = pyneat.Graph()
+    sources = []
+    for index in range(1 if fanout else 2):
+        source = pyneat.Graph(f"file{index}")
+        source.add(_video_decoder(path))
+        source.add(pyneat.nodes.caps_raw("NV12", 640, 480, 30, pyneat.CapsMemory.Any))
+        source.custom("identity sync=true")
+        source.add(pyneat.nodes.output("raw"))
+        sources.append(source)
+
+    endpoints = ["scores0", "scores1"] if fanout else ["scores"]
+    for index, endpoint in enumerate(endpoints):
+        model = _video_resnet()
+        options = model.input_appsrc_options(False)
+        options.block = True
+        branch = pyneat.Graph(f"model{index}")
+        branch.connect(pyneat.nodes.input("raw", options), model)
+        for i, source in enumerate(sources):
+            link = pyneat.GraphLinkOptions()
+            link.stream_id = f"file{i}"
+            link.policy = pyneat.GraphLinkPolicy.RealtimeLatestByStream
+            graph.connect(source, branch, link)
+        sink = pyneat.Graph(f"results{index}")
+        sink.add(pyneat.nodes.output(endpoint, pyneat.OutputOptions.every_frame(4)))
+        graph.connect(branch, sink)
+
+    delivered = {key: [] for key in (endpoints if fanout else ["file0", "file1"])}
+    run = _lossless_run(graph)
+    deadline = time.monotonic() + 30
+    next_slow_pull = 0
+    try:
+        pending = set(endpoints)
+        while pending:
+            assert time.monotonic() < deadline, (pending, delivered)
+            for endpoint in endpoints:
+                if endpoint not in pending:
+                    continue
+                if endpoint == "scores1" and time.monotonic() < next_slow_pull:
+                    continue
+                status, sample, error = run.pull_status(endpoint, 5)
+                if status == pyneat.PullStatus.Timeout:
+                    continue
+                if status == pyneat.PullStatus.Closed:
+                    pending.remove(endpoint)
+                    continue
+                assert status == pyneat.PullStatus.Ok, (status, error.message)
+                if endpoint == "scores1":
+                    next_slow_pull = time.monotonic() + 0.06
+                assert sample.frame_id == round(sample.pts_ns * 30 / 1e9)
+                delivered[endpoint if fanout else sample.stream_id].append(sample.frame_id)
+                del sample
+            time.sleep(0.002)
+    finally:
+        run.close()
+
+    return delivered
+
+
+@pytest.mark.parametrize("case", ["mux", "slow_fanout"])
+def test_realtime_video_frame_ids(source_id_clip, case, record_testsuite_property):
+    path, count = source_id_clip
+    # Select the native stop counters before GStreamer installs its process-wide
+    # log filter. A subprocess also bounds a failure to drain a blocked branch.
+    env = dict(os.environ, SIMA_GRAPH_DIAG_ON_STOP="1", SIMA_GST_SUPPRESS_DEVICE_LOGS="0")
+    env.pop("GST_PLUGIN_SYSTEM_PATH_1_0", None)
+    result = subprocess.run(
+        [sys.executable, str(Path(__file__).resolve()), case, str(path)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    rows = [line for line in result.stdout.splitlines() if line.startswith("delivered=")]
+    assert len(rows) == 1, result.stdout
+    delivered = json.loads(rows[0].split("=", 1)[1])
+
+    # A fan-in can fuse into a GStreamer mux. The shared source in fan-out
+    # always uses graph links, which report their admission counters on stop.
+    diagnostics = result.stderr.splitlines()
+    links = [line for line in diagnostics if "[GRAPH] realtime_link index=" in line]
+    registered = 0
+    for line in links:
+        fields = dict(item.split("=", 1) for item in line.split() if item.startswith("credit_"))
+        assert int(fields["credit_inflight"]) == 0, line
+        registered += int(fields["credit_registered"])
+    if case == "slow_fanout":
+        assert registered > 0, diagnostics[-10:]
+
+    for key, ids in delivered.items():
+        record_testsuite_property(f"{key}_drops", count - len(ids))
+        assert len(ids) >= 2 and ids == sorted(set(ids)), (key, ids)
+        assert 0 <= ids[0] and count // 2 <= ids[-1] < count, (key, ids)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 3 or sys.argv[1] not in ("mux", "slow_fanout"):
+        raise SystemExit("expected <mux|slow_fanout> <video path>")
+    frames = _realtime_video_frame_ids(Path(sys.argv[2]), sys.argv[1] == "slow_fanout")
+    print("delivered=" + json.dumps(frames))

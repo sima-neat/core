@@ -1280,23 +1280,9 @@ void start_pipeline_pull_thread(const std::shared_ptr<RunCore>& core, std::size_
         }
         last_output = std::chrono::steady_clock::now();
         emit_diag("sample");
-        if (env_bool("SIMA_GRAPH_PRE_RESTORE_DEBUG", false)) {
-          static std::atomic<int> pre_restore_logs{0};
-          const int seen = pre_restore_logs.fetch_add(1, std::memory_order_relaxed);
-          if (seen < env_int("SIMA_GRAPH_PRE_RESTORE_DEBUG_LIMIT", 64)) {
-            std::fprintf(stderr,
-                         "[GRAPH] pre_restore_output seg=%zu kind=%d stream_id=%s frame_id=%lld "
-                         "input_seq=%lld orig_input_seq=%lld pts_ns=%lld fields=%zu "
-                         "tensors=%zu\n",
-                         static_cast<std::size_t>(pipe.seg.id), static_cast<int>(sample.kind),
-                         sample.stream_id.c_str(), static_cast<long long>(sample.frame_id),
-                         static_cast<long long>(sample.input_seq),
-                         static_cast<long long>(sample.orig_input_seq),
-                         static_cast<long long>(sample.pts_ns), sample.fields.size(),
-                         sample.tensors.size());
-          }
+        if (!pipe.transport.has_input) {
+          core->graph_restore_stream_id_if_needed(i, sample);
         }
-        core->graph_restore_stream_id_if_needed(i, sample);
         // Forwarding preserves realtime credits and any internal-edge holder
         // loans until terminal consumption, a drop or a closed sink releases them.
         simaai::neat::graph::log_first_decoded_once(sample, pipe.seg.id);

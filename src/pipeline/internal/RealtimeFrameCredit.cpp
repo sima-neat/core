@@ -9,7 +9,6 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
-#include <limits>
 #include <mutex>
 #include <unordered_map>
 #include <utility>
@@ -70,7 +69,6 @@ struct CreditAliasKeyHash {
 struct CreditEntry {
   RealtimeFrameCreditLanePtr lane;
   std::vector<RealtimeFrameCreditLanePtr> companion_lanes;
-  std::uint64_t sequence = 0;
   std::uint64_t ref_count = 1;
   std::atomic<bool> released{false};
   std::vector<CreditAliasKey> aliases;
@@ -91,11 +89,6 @@ credit_alias_registry() {
   static std::unordered_map<CreditAliasKey, std::shared_ptr<CreditEntry>, CreditAliasKeyHash>
       registry;
   return registry;
-}
-
-std::atomic<std::uint64_t>& credit_sequence_counter() {
-  static std::atomic<std::uint64_t> counter{1};
-  return counter;
 }
 
 std::atomic<std::uint64_t>& credit_namespace_counter() {
@@ -210,133 +203,61 @@ void force_release_credit_entry(const std::shared_ptr<CreditEntry>& entry, bool 
   }
 }
 
-bool release_credit_for_exact_key(const CreditKey& key, const char* mode, bool by_output) {
-  if (key.namespace_id == 0 || key.stream_id.empty() || key.frame_id < 0) {
+// Public IDs are source-local. Registration order cannot disambiguate two
+// producers completing in a different order, including across concurrent Runs.
+bool find_credit_entry_for_credit_locked(const RealtimeFrameCredit& credit,
+                                         std::shared_ptr<CreditEntry>* out_entry,
+                                         CreditKey* out_key) {
+  if (credit.stream_id.empty() || credit.frame_id < 0) {
     return false;
   }
-  std::shared_ptr<CreditEntry> entry;
-  bool final_release = false;
-  {
-    std::lock_guard<std::mutex> lock(credit_registry_mutex());
-    auto& registry = credit_registry();
-    auto it = registry.find(key);
+  auto& registry = credit_registry();
+  if (credit.namespace_id != 0) {
+    auto it = registry.find({credit.namespace_id, credit.stream_id, credit.frame_id});
     if (it == registry.end()) {
       return false;
     }
-    entry = it->second;
-    final_release = consume_credit_ref_locked(entry);
+    *out_entry = it->second;
+    *out_key = it->first;
+    return true;
   }
-  if (credit_debug_enabled()) {
-    std::fprintf(stderr,
-                 "[graph][credit] release ns=%llu stream=%s frame=%lld mode=%s by_output=%d "
-                 "final=%d\n",
-                 static_cast<unsigned long long>(key.namespace_id), key.stream_id.c_str(),
-                 static_cast<long long>(key.frame_id), mode ? mode : "key", by_output ? 1 : 0,
-                 final_release ? 1 : 0);
+  for (const auto& item : registry) {
+    if (item.first.stream_id != credit.stream_id || item.first.frame_id != credit.frame_id ||
+        !item.second) {
+      continue;
+    }
+    if (*out_entry) {
+      return false;
+    }
+    *out_entry = item.second;
+    *out_key = item.first;
   }
-  if (final_release) {
-    release_credit_lanes(entry, by_output);
-  }
-  return true;
+  return *out_entry != nullptr;
 }
 
-bool release_credit_for_unqualified_key(const CreditKey& key, const char* mode, bool by_output) {
-  if (key.stream_id.empty() || key.frame_id < 0) {
-    return false;
-  }
+bool release_credit_for_frame(const RealtimeFrameCredit& credit, const char* mode, bool by_output) {
   std::shared_ptr<CreditEntry> entry;
   CreditKey selected;
-  bool found = false;
-  bool ambiguous = false;
-  std::uint64_t best_sequence = std::numeric_limits<std::uint64_t>::max();
+  bool final_release;
   {
     std::lock_guard<std::mutex> lock(credit_registry_mutex());
-    auto& registry = credit_registry();
-    for (const auto& item : registry) {
-      if (item.first.stream_id != key.stream_id || item.first.frame_id != key.frame_id ||
-          !item.second) {
-        continue;
-      }
-      if (found) {
-        ambiguous = true;
-      }
-      if (!found || item.second->sequence < best_sequence) {
-        selected = item.first;
-        entry = item.second;
-        best_sequence = item.second->sequence;
-        found = true;
-      }
+    if (!find_credit_entry_for_credit_locked(credit, &entry, &selected)) {
+      return false;
     }
-    if (found) {
-      found = entry != nullptr;
-    }
-  }
-  bool final_release = false;
-  if (found) {
-    std::lock_guard<std::mutex> lock(credit_registry_mutex());
     final_release = consume_credit_ref_locked(entry);
-  }
-  if (!found) {
-    return false;
   }
   if (credit_debug_enabled()) {
     std::fprintf(stderr,
                  "[graph][credit] release ns=%llu stream=%s frame=%lld mode=%s "
-                 "by_output=%d unqualified=%d ambiguous=%d final=%d\n",
+                 "by_output=%d unqualified=%d final=%d\n",
                  static_cast<unsigned long long>(selected.namespace_id), selected.stream_id.c_str(),
                  static_cast<long long>(selected.frame_id), mode ? mode : "key", by_output ? 1 : 0,
-                 1, ambiguous ? 1 : 0, final_release ? 1 : 0);
+                 credit.namespace_id == 0 ? 1 : 0, final_release ? 1 : 0);
   }
   if (final_release) {
     release_credit_lanes(entry, by_output);
   }
   return true;
-}
-
-bool find_credit_entry_for_credit_locked(const RealtimeFrameCredit& credit,
-                                         std::shared_ptr<CreditEntry>* out_entry,
-                                         CreditKey* out_key) {
-  auto& registry = credit_registry();
-  const CreditKey requested{credit.namespace_id, credit.stream_id, credit.frame_id};
-  if (requested.namespace_id != 0) {
-    if (requested.stream_id.empty() || requested.frame_id < 0) {
-      return false;
-    }
-    auto it = registry.find(requested);
-    if (it != registry.end()) {
-      if (out_entry) {
-        *out_entry = it->second;
-      }
-      if (out_key) {
-        *out_key = it->first;
-      }
-      return true;
-    }
-    return false;
-  }
-  if (requested.stream_id.empty() || requested.frame_id < 0) {
-    return false;
-  }
-
-  bool found = false;
-  std::uint64_t best_sequence = std::numeric_limits<std::uint64_t>::max();
-  for (const auto& item : registry) {
-    if (item.first.stream_id != requested.stream_id || item.first.frame_id != requested.frame_id ||
-        !item.second) {
-      continue;
-    }
-    if (!found || item.second->sequence < best_sequence) {
-      if (out_entry) {
-        *out_entry = item.second;
-      }
-      if (out_key) {
-        *out_key = item.first;
-      }
-      best_sequence = item.second->sequence;
-      found = true;
-    }
-  }
-  return found;
 }
 
 bool alias_key_matches_unqualified(const CreditAliasKey& candidate, const CreditAliasKey& query) {
@@ -359,55 +280,42 @@ bool release_credit_for_alias_key(const CreditAliasKey& key, const char* mode, b
 
   std::shared_ptr<CreditEntry> entry;
   CreditAliasKey selected;
-  bool found = false;
-  bool ambiguous = false;
-  std::uint64_t best_sequence = std::numeric_limits<std::uint64_t>::max();
+  bool final_release;
   {
     std::lock_guard<std::mutex> lock(credit_registry_mutex());
     auto& aliases = credit_alias_registry();
     if (key.namespace_id != 0) {
       auto it = aliases.find(key);
-      if (it != aliases.end()) {
-        selected = it->first;
-        entry = it->second;
-        found = true;
+      if (it == aliases.end()) {
+        return false;
       }
-    }
-    if (!found) {
+      selected = it->first;
+      entry = it->second;
+    } else {
       for (const auto& item : aliases) {
         if (!item.second || !alias_key_matches_unqualified(item.first, key)) {
           continue;
         }
-        if (found) {
-          ambiguous = true;
+        // The stream-specific and streamless aliases may name the same entry.
+        if (entry && entry != item.second) {
+          return false;
         }
-        if (!found || item.second->sequence < best_sequence) {
-          selected = item.first;
-          entry = item.second;
-          best_sequence = item.second->sequence;
-          found = true;
-        }
+        selected = item.first;
+        entry = item.second;
       }
     }
-    if (found) {
-      found = entry != nullptr;
+    if (!entry) {
+      return false;
     }
-  }
-  bool final_release = false;
-  if (found) {
-    std::lock_guard<std::mutex> lock(credit_registry_mutex());
     final_release = consume_credit_ref_locked(entry);
-  }
-  if (!found) {
-    return false;
   }
   if (credit_debug_enabled()) {
     std::fprintf(stderr,
                  "[graph][credit] release-alias ns=%llu stream=%s %s=%lld mode=%s "
-                 "by_output=%d ambiguous=%d final=%d\n",
+                 "by_output=%d final=%d\n",
                  static_cast<unsigned long long>(selected.namespace_id), selected.stream_id.c_str(),
                  credit_seq_kind_name(selected.kind), static_cast<long long>(selected.seq),
-                 mode ? mode : "key", by_output ? 1 : 0, ambiguous ? 1 : 0, final_release ? 1 : 0);
+                 mode ? mode : "key", by_output ? 1 : 0, final_release ? 1 : 0);
   }
   if (final_release) {
     release_credit_lanes(entry, by_output);
@@ -460,7 +368,6 @@ bool register_realtime_frame_credit(
   auto entry = std::make_shared<CreditEntry>();
   entry->lane = lane;
   entry->companion_lanes = companion_lanes;
-  entry->sequence = credit_sequence_counter().fetch_add(1, std::memory_order_relaxed);
 
   std::shared_ptr<CreditEntry> replaced;
   {
@@ -625,12 +532,7 @@ bool retain_registered_realtime_frame_credits(const std::vector<RealtimeFrameCre
 bool release_registered_realtime_frame_credit(const RealtimeFrameCredit& credit, const char* mode,
                                               bool by_output) {
   const CreditKey key{credit.namespace_id, credit.stream_id, credit.frame_id};
-  bool released = false;
-  if (key.namespace_id != 0) {
-    released = release_credit_for_exact_key(key, mode, by_output);
-  } else {
-    released = release_credit_for_unqualified_key(key, mode, by_output);
-  }
+  bool released = release_credit_for_frame(credit, mode, by_output);
   if (!released && credit.input_seq >= 0) {
     released =
         release_credit_for_alias_key(CreditAliasKey{credit.namespace_id, credit.stream_id,

@@ -951,6 +951,14 @@ bool RunCore::ensure_graph_pipeline_built(std::size_t index, const Sample& sampl
     start_opt.seed = std::move(build_sample);
     start_opt.last_pipeline = &pipe.last_pipeline;
     start_opt.owner = &pipe;
+    start_opt.restore_graph_output = [parent = weak_from_this(), index](Sample& output) {
+      const auto owner = parent.lock();
+      if (!owner) {
+        return false;
+      }
+      owner->graph_restore_stream_id_if_needed(index, output);
+      return true;
+    };
     start_opt.allow_startup_preflight = allow_startup_preflight;
     start_opt.push_sample_policy = PushSamplePolicy::PreserveSample;
     const auto segment_start = pipeline_internal::build_timing_now();
@@ -1228,6 +1236,7 @@ void RunCore::graph_sanitize_pipeline_input(std::size_t index, Sample& sample) {
   const int64_t prev_dts = sample.dts_ns;
   const int64_t prev_duration = sample.duration_ns;
   const int64_t prev_frame = sample.frame_id;
+  auto credits = pipeline_internal::attached_realtime_frame_credits_from_sample(sample);
   sample = simaai::neat::pipeline_internal::canonicalize_tensor_transport_sample(sample);
   copy_encoded_pipeline_input_to_cpu_if_needed(pipe, sample);
   if (simaai::neat::pipeline_internal::sample_timing_debug_enabled()) {
@@ -1254,7 +1263,11 @@ void RunCore::graph_sanitize_pipeline_input(std::size_t index, Sample& sample) {
                  static_cast<long long>(sample.input_seq), sample.stream_id.c_str());
   }
   const std::size_t max_stream_map = effective_identity_map_capacity(pipe);
-  const SampleIdentity identity = capture_sample_identity(sample);
+  SampleIdentity identity = capture_sample_identity(sample);
+  if (!credits.empty()) {
+    identity.credits = std::make_shared<const std::vector<pipeline_internal::RealtimeFrameCredit>>(
+        std::move(credits));
+  }
   if (has_sample_identity(identity)) {
     std::lock_guard<std::mutex> lock(pipe.transport.stream_mu);
     pipe.transport.pending_identities.push_back(identity);
@@ -1368,6 +1381,21 @@ void RunCore::graph_restore_stream_id_if_needed(std::size_t index, Sample& sampl
   if (index >= execution.pipelines.size() || !execution.pipelines[index])
     return;
   auto& pipe = *execution.pipelines[index];
+  if (pipeline_internal::env_bool("SIMA_GRAPH_PRE_RESTORE_DEBUG", false)) {
+    static std::atomic<int> pre_restore_logs{0};
+    const int seen = pre_restore_logs.fetch_add(1, std::memory_order_relaxed);
+    if (seen < pipeline_internal::env_int("SIMA_GRAPH_PRE_RESTORE_DEBUG_LIMIT", 64)) {
+      std::fprintf(
+          stderr,
+          "[GRAPH] pre_restore_output seg=%zu kind=%d stream_id=%s frame_id=%lld "
+          "input_seq=%lld orig_input_seq=%lld pts_ns=%lld fields=%zu "
+          "tensors=%zu\n",
+          static_cast<std::size_t>(pipe.seg.id), static_cast<int>(sample.kind),
+          sample.stream_id.c_str(), static_cast<long long>(sample.frame_id),
+          static_cast<long long>(sample.input_seq), static_cast<long long>(sample.orig_input_seq),
+          static_cast<long long>(sample.pts_ns), sample.fields.size(), sample.tensors.size());
+    }
+  }
   const Sample before = sample;
   const bool looks_internal = is_internal_stream_id(sample.stream_id);
   const bool missing = sample.stream_id.empty();
@@ -1401,6 +1429,13 @@ void RunCore::graph_restore_stream_id_if_needed(std::size_t index, Sample& sampl
     auto it = pipe.transport.identity_by_input_seq.find(key);
     if (it != pipe.transport.identity_by_input_seq.end()) {
       restore_sample_identity_if_needed(sample, it->second, /*prefer_mapped=*/true);
+      // Models replace tensor storage. Restore the producer namespace only on a
+      // sequence match, never from a frame number or a guessed FIFO position.
+      if (it->second.credits) {
+        for (const auto& credit : *it->second.credits) {
+          pipeline_internal::attach_realtime_frame_credit_to_sample(sample, credit);
+        }
+      }
       map_hit = true;
       if (simaai::neat::graph::graph_debug_enabled()) {
         std::fprintf(stderr,
@@ -1759,7 +1794,8 @@ std::shared_ptr<RunCore> RunCore::start_pipeline_segment(const PipelineSegmentPl
   const auto start_single_start = pipeline_internal::build_timing_now();
   auto core = RunCore::start_single_pipeline(
       std::move(stream), ctx.merged_opt, build_stream_opt, ctx.mode, opt.tensor_input_opt_for_cv,
-      std::move(opt.input_route_processor), std::move(opt.after_pipeline_start_for_test));
+      std::move(opt.input_route_processor), std::move(opt.after_pipeline_start_for_test),
+      std::move(opt.restore_graph_output));
   core->push_sample_policy = opt.push_sample_policy;
   core->pipeline.public_input_contract = public_contract;
   core->pipeline.loan_stall_label = "graph segment " + std::to_string(segment.id);
