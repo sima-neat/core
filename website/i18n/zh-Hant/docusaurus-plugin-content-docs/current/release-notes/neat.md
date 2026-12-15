@@ -14,6 +14,7 @@ SiMa.ai Neat Library 的版本資訊。
 - Neat Library 的 C++ ABI 現在是 8（`libsima_neat.so.8`）。`UsbCameraInputOptions`、`UsbCameraInfo`、`PreprocOptions`、`ColorConvertOptions` 和 `SimaEncodeOptions` 新增了欄位，且 `usb_camera_info()` 以傳值方式傳回變大的 `UsbCameraInfo`，因此只使用 MJPEG 攝影機的 C++ 應用程式也會受到影響。請使用相符的標頭及執行階段套件，重新建置 C++ 應用程式、外掛程式和 Python 繫結；原始碼不需要修改。請勿重複使用 ABI 7 的二進位檔（0.6.2），也不要新增相容性符號連結。
 - `SimaBEVPool` 一律輸出密集的 NHWC `[1,nX,nY,nZ*C]` 張量，BEV 模型可直接將其作為輸入。`SimaBEVPoolOptions::output_storage` 與 `pyneat.SimaBEVPoolOptions.output_storage` 已連同其所選的 NCHW 輸出一併移除；若需要 NCHW，請自行轉置 bev。請在軸 3 上縮減 bev 的通道，例如 `SimaArgMaxOptions::axis = 3`。`SimaBEVPoolOptions` 的佈局在 ABI 8（`libsima_neat.so.8`）中變更：請使用相符的標頭重新建置 C++ 應用程式、外掛程式與 Python 繫結。
 - Neat Library 的 C++ ABI 現在是 8（`libsima_neat.so.8`）。`OutputOptions` 和 `Model::RouteOptions` 新增了欄位。請使用相符的標頭及執行階段套件，重新建置 C++ 應用程式、外掛程式與 Python 繫結。
+- 現在讀取 `Sample.tensor` 或 `Sample.tensors` 時，PyNeat 會複製張量的中繼資料。編輯中繼資料後，請將張量或清單指派回樣本的欄位。張量資料仍會共用。
 
 - `DequantOptions(model)` 現在可建立可正常運作的 `Dequant` 節點，並使用模型已編譯的縮放值與零點。在 C++ 中，`DequantOptions` 新增以輸出名稱為鍵的 `q_scale_by_output` 與 `q_zp_by_output`：具有多個不同名稱輸出的模型會在其中填入預設值，只有一個輸出的模型則會填入 `q_scale` 與 `q_zp`。在 PyNeat 中，`DequantOptions.q_scale` 與 `DequantOptions.q_zp` 可接受數值、以輸出名稱為鍵的字典，或用來還原模型值的 `None`。指定數值會變更所有輸出的對應參數；指定具名值則只會變更該輸出。若值無效、輸出名稱不明，或同一參數的純量與具名值有互相衝突的修改，會引發代碼為 `misconfig.option_out_of_range` 的 `NeatError`。獨立的 `Dequant` 會使用明確設定的 `q_scale` 與 `q_zp`，而非上游的量化中繼資料。ABI 8 (`libsima_neat.so.8`) 的 C++ 配置已變更：請使用相符的標頭與執行階段套件重新建置 C++ 應用程式、外掛程式與 Python 繫結。
 

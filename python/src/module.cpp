@@ -2103,8 +2103,10 @@ NB_MODULE(_pyneat_core, m) {
       .def(nb::init<>())
       .def_rw("kind", &Sample::kind)
       .def_rw("owned", &Sample::owned)
-      .def_rw("tensor", &Sample::tensor)
-      .def_rw("tensors", &Sample::tensors)
+      // Copies: a reference into the Sample would change or dangle when the field is assigned
+      // again. A Tensor copy shares its storage.
+      .def_rw("tensor", &Sample::tensor, nb::rv_policy::copy)
+      .def_rw("tensors", &Sample::tensors, nb::rv_policy::copy)
       .def_rw("fields", &Sample::fields)
       .def_rw("caps_string", &Sample::caps_string)
       .def_rw("payload_type", &Sample::payload_type)
