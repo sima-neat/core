@@ -5,6 +5,7 @@
 #include "pipeline/internal/sima/PreprocFrameAdapter.h"
 #include "test_main.h"
 
+#include <gst/video/video.h>
 #include <simaai/scheduler/testing/probe.h>
 
 #include <limits>
@@ -104,9 +105,12 @@ public:
       : probe::AdapterProbe(adapter, adapter->initial_executable()) {}
 };
 
-// The control packet the kernel receives for one frame of `payload`.
+// The control packet the kernel receives for one frame of `payload`. The frame is what the chain
+// delivers: dense rows of width * 3 bytes with a GstVideoMeta stating that pitch (a pushed image
+// and a step's UInt8 output carry one). `input_bytes` receives the span the kernel reads.
 probe::Packet packet(const core::ProcessCvuStagePayload& payload, int height = kInputHeight,
-                     int width = kInputWidth, std::size_t* output_bytes = nullptr) {
+                     int width = kInputWidth, std::size_t* output_bytes = nullptr,
+                     std::size_t* input_bytes = nullptr) {
   auto adapter = take(lower::PreprocFrameAdapter::check(
                           std::make_shared<const core::ProcessCvuStagePayload>(payload)),
                       "check");
@@ -117,7 +121,13 @@ probe::Packet packet(const core::ProcessCvuStagePayload& payload, int height = k
   options.capture = capture;
   if (auto e = stage->prepare(std::move(options)))
     throw std::runtime_error("prepare: " + e->field + ": " + e->message);
-  auto* input = gst_buffer_new_allocate(nullptr, std::size_t(height) * width * 3, nullptr);
+  const auto frame_bytes = std::size_t(height) * width * 3;
+  auto* input = gst_buffer_new_allocate(nullptr, frame_bytes, nullptr);
+  gsize offsets[GST_VIDEO_MAX_PLANES] = {0};
+  gint strides[GST_VIDEO_MAX_PLANES] = {width * 3};
+  require(gst_buffer_add_video_meta_full(input, GST_VIDEO_FRAME_FLAG_NONE, GST_VIDEO_FORMAT_RGB,
+                                         guint(width), guint(height), 1, offsets, strides),
+          "the frame's video meta");
   auto* meta = gst_structure_new_empty("step");
   probe::Binding binding;
   if (auto e = stage->bind(input, probe::Storage{}, binding, meta))
@@ -125,7 +135,10 @@ probe::Packet packet(const core::ProcessCvuStagePayload& payload, int height = k
   const auto bytes = binding.operation->output_requirements(0).storage_bytes;
   if (output_bytes)
     *output_bytes = bytes;
-  binding.outputs.push_back({std::make_shared<probe::Owner>(bytes, 0x200000), 0, bytes});
+  if (input_bytes)
+    *input_bytes = binding.inputs.empty() ? 0 : binding.inputs.front().length_bytes;
+  // Above the probe's input owner (1 MiB) and any frame these cases use.
+  binding.outputs.push_back({std::make_shared<probe::Owner>(bytes, 0x10000000), 0, bytes});
   auto done =
       stage->session().executor(0)->submit(*binding.operation, binding.inputs, binding.outputs);
   if (auto e = done.wait())
@@ -323,6 +336,9 @@ void exact_samplers_reach_the_kernel() {
 // GR00T's recipes at their packages' sizes (policy_contract.json): N1.7, 480 x 640 frames, three
 // steps; N1.6, 256 x 256 frames, two steps; and a letterboxed 480 x 640 first step, whose source
 // reaches 80 rows above and below the frame. The last step's kernel output is the encoder input.
+// N1.7's middle images are 341 and 340 pixels wide: rows of 1023 and 1020 bytes. Each step reads
+// dense rows, and a step reads exactly the bytes the step before it writes. First steps on cameras
+// whose rows are odd or not a multiple of 4 bytes (333 x 250 and 1023 x 577) read dense rows too.
 void gr00t_chains_reach_the_kernel() {
   const auto area = [](std::array<std::int32_t, 4> source, int height, int width) {
     PreprocStep step;
@@ -369,14 +385,24 @@ void gr00t_chains_reach_the_kernel() {
                 {14, 1, 1, PreprocStep::PatchOrder::PixelMajor})},
        324U * 588U * 2U},
       {"letterboxed 480 x 640", 480, 640, {area({0, -80, 640, 640}, 256, 256)}, 256U * 256U * 3U},
+      {"333 x 250 camera", 333, 250, {area({0, 0, 250, 333}, 256, 192)}, 256U * 192U * 3U},
+      {"1023 x 577 camera", 1023, 577, {area({0, 0, 577, 1023}, 256, 144)}, 256U * 144U * 3U},
   };
   for (const auto& chain : chains) {
     int height = chain.height, width = chain.width;
-    std::size_t bytes = 0;
+    std::size_t bytes = 0, read = 0;
     for (const auto& step : chain.steps) {
       require(!internal::unsupported_preproc_step(step, height, width),
               std::string(chain.name) + ": Core refused a step");
-      (void)packet(step_payload(step, height, width), height, width, &bytes);
+      const auto written = bytes;
+      (void)packet(step_payload(step, height, width), height, width, &bytes, &read);
+      const auto dense = std::size_t(height) * width * 3;
+      require(read == dense, std::string(chain.name) + ": a " + std::to_string(height) + " x " +
+                                 std::to_string(width) + " step reads " + std::to_string(read) +
+                                 " bytes, not its dense frame's " + std::to_string(dense));
+      require(written == 0 || written == read,
+              std::string(chain.name) + ": a step reads " + std::to_string(read) +
+                  " bytes; the step before it writes " + std::to_string(written));
       height = step.height;
       width = step.width;
     }
