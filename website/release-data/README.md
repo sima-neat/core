@@ -10,8 +10,11 @@ versions and validate the combinations before changing this snapshot.
 
 Use `%%release.core%%`, `%%release.platform%%`, `%%release.sdk%%`,
 `%%release.sdk_channel%%`, `%%release.sdk_series%%`, `%%release.apps%%`,
-`%%release.model_compiler%%`, `%%release.insight%%`, and `%%release.sima_cli%%`
-only for rolling/current values. Docusaurus substitutes them before Markdown/MDX
+`%%release.model_compiler%%`, `%%release.insight%%`, `%%release.sima_cli%%`,
+and `%%release.standalone_model_compiler%%` only for rolling/current values.
+Use `model_compiler` for the compiler selected by the Palette SDK and
+`standalone_model_compiler` for direct Ubuntu installs.
+Docusaurus substitutes them before Markdown/MDX
 parsing, including prose, inline code, fenced commands, links, tables, and
 `ShellCommand` children. No network request or client-side resolution is used.
 The validated snapshot is embedded in the preprocessor's cache identity, so a

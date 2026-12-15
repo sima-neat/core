@@ -44,16 +44,16 @@ deactivate-model-compiler
 
 スタンドアロンでのインストールは、[互換性](/getting-started/compatibility/#model-compiler) に記載されているホスト環境でのみサポートされます。サポートされているホスト環境から、対応する `sima-cli neat install` コマンドを実行してください。ホストのアーキテクチャを確認するには、`uname -m` を実行します。`x86_64` は `amd64` コマンドを使用し、`aarch64` は `arm64` コマンドを使用します。
 
-`amd64` のホスト上で動作する Model Compiler %%release.model_compiler%% について：
+`amd64` のホスト上で動作する Model Compiler %%release.standalone_model_compiler%% について：
 
 <ShellCommand prompt="host">
-sima-cli neat install model-compiler/amd64@v%%release.model_compiler%%
+sima-cli neat install model-compiler/amd64@v%%release.standalone_model_compiler%%
 </ShellCommand>
 
-`arm64` のホスト上で動作する Model Compiler %%release.model_compiler%% について：
+`arm64` のホスト上で動作する Model Compiler %%release.standalone_model_compiler%% について：
 
 <ShellCommand prompt="host">
-sima-cli neat install model-compiler/arm64@v%%release.model_compiler%%
+sima-cli neat install model-compiler/arm64@v%%release.standalone_model_compiler%%
 </ShellCommand>
 
 `amd64` のホスト上で動作する Model Compiler 2.0.0 について：

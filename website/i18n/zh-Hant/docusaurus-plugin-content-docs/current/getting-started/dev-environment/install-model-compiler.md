@@ -45,16 +45,16 @@ deactivate-model-compiler
 
 僅支援在 [相容性](/getting-started/compatibility/#model-compiler) 中列出的主機環境上進行獨立安裝。從支援的主機環境中執行對應的 `sima-cli neat install` 命令。若要檢查主機架構，請執行 `uname -m`：`x86_64` 使用 `amd64` 命令，而 `aarch64` 使用 `arm64` 命令。
 
-針對在 `amd64` 主機上執行的 Model Compiler %%release.model_compiler%%：
+針對在 `amd64` 主機上執行的 Model Compiler %%release.standalone_model_compiler%%：
 
 <ShellCommand prompt="host">
-sima-cli neat install model-compiler/amd64@v%%release.model_compiler%%
+sima-cli neat install model-compiler/amd64@v%%release.standalone_model_compiler%%
 </ShellCommand>
 
-針對在 `arm64` 主機上執行的 Model Compiler %%release.model_compiler%%：
+針對在 `arm64` 主機上執行的 Model Compiler %%release.standalone_model_compiler%%：
 
 <ShellCommand prompt="host">
-sima-cli neat install model-compiler/arm64@v%%release.model_compiler%%
+sima-cli neat install model-compiler/arm64@v%%release.standalone_model_compiler%%
 </ShellCommand>
 
 針對在 `amd64` 主機上執行的 Model Compiler 2.0.0：

@@ -45,16 +45,16 @@ deactivate-model-compiler
 
 Окреме встановлення підтримується лише в середовищах хоста, перелічених у розділі [Сумісність](/getting-started/compatibility/#model-compiler). Виконайте відповідну команду `sima-cli neat install` у підтримуваному середовищі хоста. Щоб перевірити архітектуру хоста, виконайте `uname -m`: для `x86_64` використовуйте команду `amd64`, а для `aarch64` — команду `arm64`.
 
-Для Model Compiler %%release.model_compiler%% на хостах `amd64`:
+Для Model Compiler %%release.standalone_model_compiler%% на хостах `amd64`:
 
 <ShellCommand prompt="host">
-sima-cli neat install model-compiler/amd64@v%%release.model_compiler%%
+sima-cli neat install model-compiler/amd64@v%%release.standalone_model_compiler%%
 </ShellCommand>
 
-Для Model Compiler %%release.model_compiler%% на хостах `arm64`:
+Для Model Compiler %%release.standalone_model_compiler%% на хостах `arm64`:
 
 <ShellCommand prompt="host">
-sima-cli neat install model-compiler/arm64@v%%release.model_compiler%%
+sima-cli neat install model-compiler/arm64@v%%release.standalone_model_compiler%%
 </ShellCommand>
 
 Для Model Compiler 2.0.0 на хостах `amd64`:

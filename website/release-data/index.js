@@ -3,7 +3,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const root = path.resolve(__dirname, "../..");
-const keys = ["core", "platform", "sdk", "sdk_channel", "sdk_series", "apps", "model_compiler", "insight", "sima_cli"];
+const keys = ["core", "platform", "sdk", "sdk_channel", "sdk_series", "apps", "model_compiler", "standalone_model_compiler", "insight", "sima_cli"];
 const tokenPattern = /%%(release\.[a-z][a-z0-9_]*|dependency\.[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*)%%/g;
 const versionPattern = /^\d+\.\d+\.\d+(?:\.\d+)?(?:-[a-zA-Z0-9]+(?:[.-][a-zA-Z0-9]+)*)?$/;
 

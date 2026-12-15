@@ -57,7 +57,7 @@ test('preprocessor renders prose, inline/fenced code, links, tables and MDX chil
 });
 
 test('release-only changes invalidate preprocessing and update every locale without source/hash edits', () => {
-  const next = {...values, core: '9.8.7', sdk: '9.8.7.6', sdk_channel: 'release-9.8', platform: '9.8.7', apps: '9.8.6', model_compiler: '9.8.5', insight: '9.8.4'};
+  const next = {...values, core: '9.8.7', sdk: '9.8.7.6', sdk_channel: 'release-9.8', platform: '9.8.7', apps: '9.8.6', model_compiler: '9.8.5', standalone_model_compiler: '9.8.3', insight: '9.8.4'};
   assert.notEqual(preprocessor(values).toString(), preprocessor(next).toString());
   for (const locale of ['en', 'ko', 'ja', 'zh-Hant', 'uk']) {
     const base = locale === 'en' ? 'docs' : `website/i18n/${locale}/docusaurus-plugin-content-docs/current`;
@@ -71,6 +71,14 @@ test('release-only changes invalidate preprocessing and update every locale with
       const rendered = resolve(fs.readFileSync(path.join(root, file), 'utf8'), next, file);
       assert.ok(rendered.includes(expected), `${file}: ${expected}`);
       assert.ok(!rendered.includes('%%release'));
+    }
+    const guide = path.join(root, base, 'getting-started/dev-environment/install-model-compiler.md');
+    const commands = resolve(fs.readFileSync(guide, 'utf8'), next);
+    for (const [prompt, version] of [['sdk', next.model_compiler], ['host', next.standalone_model_compiler]]) {
+      for (const arch of ['amd64', 'arm64']) {
+        const command = `sima-cli neat install model-compiler/${arch}@v${version}`;
+        assert.ok(commands.includes(`<ShellCommand prompt="${prompt}">\n${command}\n`), `${locale}: ${prompt} ${command}`);
+      }
     }
     for (const name of ['index.md', 'install-the-environment.md']) {
       const source = fs.readFileSync(path.join(root, base, 'getting-started/dev-environment', name), 'utf8');

@@ -62,16 +62,16 @@ matching `sima-cli neat install` command from the supported host environment. To
 check the host architecture, run `uname -m`: `x86_64` uses the `amd64` command,
 and `aarch64` uses the `arm64` command.
 
-For Model Compiler %%release.model_compiler%% on `amd64` hosts:
+For Model Compiler %%release.standalone_model_compiler%% on `amd64` hosts:
 
 <ShellCommand prompt="host">
-sima-cli neat install model-compiler/amd64@v%%release.model_compiler%%
+sima-cli neat install model-compiler/amd64@v%%release.standalone_model_compiler%%
 </ShellCommand>
 
-For Model Compiler %%release.model_compiler%% on `arm64` hosts:
+For Model Compiler %%release.standalone_model_compiler%% on `arm64` hosts:
 
 <ShellCommand prompt="host">
-sima-cli neat install model-compiler/arm64@v%%release.model_compiler%%
+sima-cli neat install model-compiler/arm64@v%%release.standalone_model_compiler%%
 </ShellCommand>
 
 For Model Compiler 2.0.0 on `amd64` hosts:
