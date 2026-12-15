@@ -648,41 +648,20 @@ bool sample_uses_single_tensor_envelope_transport(const Sample& sample) {
     return tensor->storage->size_bytes > 0U && tensor->storage->size_bytes != tensor_bytes;
   };
 
-  const auto is_plain_dtype_format = [](const std::string& fmt) {
-    return fmt == "UINT8" || fmt == "INT8" || fmt == "UINT16" || fmt == "INT16" || fmt == "BF16" ||
-           fmt == "BFLOAT16" || fmt == "FP32" || fmt == "FLOAT32" || fmt == "FP64" ||
-           fmt == "FLOAT64" || fmt == "INT32" || fmt == "UINT32";
-  };
-
-  std::string fmt = !sample.payload_tag.empty() ? sample.payload_tag : sample.format;
-  fmt = upper_copy(fmt);
-  if (fmt.empty() && tensor->semantic.tess.has_value()) {
-    fmt = upper_copy(tensor->semantic.tess->format);
-  }
-  const std::string caps_fmt = caps_format_field(sample.caps_string);
-  const bool raw_video_sample = sample_payload_type(sample) == PayloadType::Image;
-  if (raw_video_sample && !tensor->semantic.tess.has_value()) {
+  if (sample_payload_type(sample) == PayloadType::Image && !tensor->semantic.tess.has_value()) {
     return false;
   }
-  if (tensor->semantic.byte_stream.has_value()) {
+  if (tensor->semantic.byte_stream.has_value() || tensor->semantic.tess.has_value() ||
+      runtime_view_requires_envelope_transport()) {
     return true;
   }
-  if ((fmt.empty() || is_plain_dtype_format(fmt)) && is_packed_transport_format(caps_fmt)) {
-    fmt = caps_fmt;
-  }
-  if (tensor->semantic.tess.has_value()) {
+  // Packed caps always need the carrier; a packed tag needs it only on runtime backing.
+  const std::string_view tag = !sample.payload_tag.empty() ? sample.payload_tag : sample.format;
+  if (runtime_tensor_backing && is_packed_transport_format(tag)) {
     return true;
   }
-  if (runtime_view_requires_envelope_transport()) {
-    return true;
-  }
-  if (fmt.empty()) {
-    return false;
-  }
-  if (!is_packed_transport_format(fmt) && !is_packed_transport_format(caps_fmt)) {
-    return false;
-  }
-  return runtime_tensor_backing || is_packed_transport_format(caps_fmt);
+  return caps_may_name_packed_transport(sample.caps_string) &&
+         is_packed_transport_format(caps_format_field(sample.caps_string));
 }
 
 bool sample_uses_joined_tensor_envelope_transport(const Sample& sample) {
