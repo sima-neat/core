@@ -79,20 +79,22 @@ struct DataflowCameraRun {
   /// What a pulled message is: the model route's output (`binding.pulled`), or the decoder's frame.
   DataflowInputBinding binding;
   DataflowDecodedFrame frame; ///< the decoder's frame layout
-  /// A YUYV camera's colorimetry as the probe negotiated it (CameraInfo::colorimetry), which the
-  /// caps text of its pulled frames states as UsbCameraInput's does.
+  /// The first answered camera's colorimetry (Chain::colorimetry), the run's own.
   std::string colorimetry;
   /// The layout of every camera's frames (a late camera's: as it is planned), the one owner of
   /// them; `frame` is the first answered camera's.
   DataflowMergeLayouts layouts;
   /// Per camera (its chains, in order): its stream id, which its frames' Stamp::stream states, and
-  /// the frame rate a pull of its frames states (as framerate_milli, caps_fps_num and caps_fps_den
-  /// state the first answered camera's, the run's own).
+  /// the frame rate and colorimetry a pull of its frames states (as framerate_milli, caps_fps_num,
+  /// caps_fps_den and colorimetry state the first answered camera's, the run's own).
   struct Chain {
     std::uint32_t stream = 0;
     std::uint32_t framerate_milli = 0;
     std::uint32_t caps_fps_num = 0;
     std::uint32_t caps_fps_den = 0;
+    /// A YUYV camera's colorimetry as the probe negotiated it (CameraInfo::colorimetry), which the
+    /// caps text of its pulled frames states as UsbCameraInput's does; empty for another camera.
+    std::string colorimetry;
   };
   std::vector<Chain> chains;
   /// Each camera of the component (its chains, in order): what a failed pull names of it

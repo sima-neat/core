@@ -847,9 +847,6 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
                       "layout on this backend"});
     }
   }
-  if (first.yuyv) {
-    run->colorimetry = sessions[lead].usb_info.colorimetry;
-  }
   // A pushed Input of the merge declares the frames it pushes: the cameras' size.
   if (planned.merge) {
     for (std::size_t j = 0; j < planned.merge->pushed_inputs.size(); ++j) {
@@ -883,10 +880,14 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
       chain.caps_fps_num = camera.local_fps_num;
       chain.caps_fps_den = camera.local_fps_den;
     }
+    if (camera.yuyv) {
+      chain.colorimetry = sessions[k].usb_info.colorimetry;
+    }
   }
   run->framerate_milli = run->chains[lead].framerate_milli;
   run->caps_fps_num = run->chains[lead].caps_fps_num;
   run->caps_fps_den = run->chains[lead].caps_fps_den;
+  run->colorimetry = run->chains[lead].colorimetry;
   run->binding.spec = frames.frames;
   run->binding.semantic.image = ImageSpec{first.yuyv     ? ImageSpec::PixelFormat::YUYV
                                           : first.yuv422 ? ImageSpec::PixelFormat::NV16
@@ -1180,7 +1181,8 @@ std::string dataflow_camera_caps(const DataflowCameraRun& run, std::uint32_t cam
   if (frame.format == DataflowDecodedFrame::Format::YUYV) {
     // UsbCameraInput's capsfilter on GStreamer, its fields in its order.
     return "video/x-raw, format=(string)YUY2, interlace-mode=(string)progressive" + size +
-           ", colorimetry=(string)" + run.colorimetry + ", chroma-site=(string)jpeg";
+           ", colorimetry=(string)" + (own ? run.chains[camera].colorimetry : run.colorimetry) +
+           ", chroma-site=(string)jpeg";
   }
   return std::string("video/x-raw, format=(string)") + dataflow_frame_format_name(frame.format) +
          size;
