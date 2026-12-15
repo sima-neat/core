@@ -14,6 +14,7 @@
 #include "pipeline/runtime/DataflowGraphCompiler.h"
 
 #include "nodes/io/Input.h"
+#include "nodes/io/internal/CameraInputUsb.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
 #include "pipeline/graph/internal/GraphBuildInternal.h"
@@ -297,6 +298,12 @@ Qualification qualify(const DataflowGraphView& view) {
         return q;
       }
       kind[vertex] = Kind::Out;
+    } else if (simaai::neat::internal::camera::usb_camera_input_options(*node)) {
+      // The GStreamer backend refuses it too: name the node that carries the camera there.
+      decline("node " + node_text(*node),
+              "it is a USB camera (CameraTransport::USB), not carried yet on either backend; on "
+              "the GStreamer backend use nodes::UsbCameraInput with the same camera ID");
+      return q;
     } else if (camera && dataflow_camera_node(*node) != DataflowCameraNode::None) {
       kind[vertex] = Kind::Camera;
       if (dataflow_camera_node(*node) == DataflowCameraNode::Source) {
