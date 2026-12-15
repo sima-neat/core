@@ -814,9 +814,8 @@ std::string int64_list_text(const std::vector<int64_t>& values) {
   return out + "]";
 }
 
-// A 2-D import with image_format=NV12 is the stacked frame: H rows of Y, then H/2 rows of
-// interleaved UV. Describe its planes, or refuse it rather than import it with the wrong shape.
-// A refused tensor is unchanged, so its shape and strides are formatted only on failure.
+// Stacked NV12 is H rows of Y, then H/2 rows of interleaved UV. A refused tensor is
+// unchanged, so its shape and strides are formatted only on failure.
 void describe_stacked_nv12_or_throw(Tensor& tensor) {
   if (const char* reason = simaai::neat::pipeline_internal::describe_stacked_nv12(tensor)) {
     simaai::neat::pipeline_internal::error_util::throw_session_error(

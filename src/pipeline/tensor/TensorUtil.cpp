@@ -1240,7 +1240,6 @@ const char* describe_stacked_nv12(simaai::neat::Tensor& tensor) {
   tensor.strides_bytes = {stride, 1};
   tensor.layout = TensorLayout::HW;
   tensor.byte_offset = 0;
-  tensor.planes.clear();
   tensor.planes.reserve(2);
   tensor.planes.push_back({PlaneRole::Y, {height, width}, {stride, 1}, y_offset});
   tensor.planes.push_back(
