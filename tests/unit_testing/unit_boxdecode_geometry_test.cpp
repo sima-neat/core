@@ -6,6 +6,7 @@
 #include <gstsimaaitensorbuffer_meta.h>
 
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <iostream>
 #include <limits>
@@ -1010,12 +1011,66 @@ void full_frame_only_geometry() {
                     G_TYPE_INT, 4, nullptr);
   require(refused("ROI, a crop or a window"), "an ROI list decoded in full-frame coordinates");
 }
+// Frames letterboxed into 1024x1024: the rows a centered letterbox (rounds up) and the Model's
+// top-left letterbox (rounds to nearest) place.
+void oriented_uniform_scale() {
+  struct Frame {
+    int width, height, centered, top_left;
+  };
+  for (const Frame frame : {Frame{640, 480, 768, 768}, Frame{640, 427, 684, 683},
+                            Frame{1366, 768, 576, 576}, Frame{4000, 100, 26, 26}})
+    for (const bool centered : {true, false}) {
+      const std::int64_t rows = centered ? frame.centered : frame.top_left;
+      const std::int64_t top = centered ? (1024 - rows) / 2 : 0;
+      const double x = frame.width / 1024., y = double(frame.height) / double(rows);
+      const std::array<double, 6> published{x, 0., 0., 0., y, -double(top) * y};
+      const auto uniform = core::boxdecode_uniform_affine(published, frame.width, frame.height,
+                                                          {0, top, 1024, rows});
+      require(uniform && (*uniform)[0] == x && (*uniform)[4] == x && (*uniform)[2] == 0.,
+              "a rounded letterbox did not take the scale of its full side");
+      require(x != y || *uniform == published, "an exact letterbox changed");
+      // ColorConvert or Normalization after the letterbox publishes the canvas as placed.
+      const auto chained =
+          core::boxdecode_uniform_affine(published, frame.width, frame.height, {0, 0, 1024, 1024});
+      require(chained && (*chained)[0] == x && std::abs((*chained)[5] - (*uniform)[5]) < 1e-9,
+              "a letterbox behind another image stage was refused or moved");
+      const auto moved = [&](double row) {
+        return std::abs((row * x + (*uniform)[5]) - (row * y + published[5]));
+      };
+      require(moved(double(top) + double(rows) / 2) < 1e-9 && moved(double(top)) <= x / 2 &&
+                  moved(double(top + rows)) <= x / 2,
+              "the uniform affine moved the image by more than half a model pixel");
+    }
+  const std::array<std::int64_t, 4> canvas{0, 0, 1024, 1024};
+  const auto uniform = [](double x, double y, const std::array<std::int64_t, 4>& placed) {
+    return core::boxdecode_uniform_affine({x, 0., 0., 0., y, 0.}, 4096, 4096, placed);
+  };
+  // 640x427 cropped to 1024x1024: 427 fills 1024 rows, 1534.8 columns round to 1535.
+  const double column = 640. / 1535, row = 427. / 1024;
+  const auto crop =
+      core::boxdecode_uniform_affine({column, 0., 255 * column, 0., row, 0.}, 640, 427, canvas);
+  require(crop && (*crop)[0] == (*crop)[4] &&
+              std::abs((*crop)[2] + 512 * (*crop)[0] - 767 * column) < 1e-9,
+          "a rounded crop was refused or moved");
+  // 1024x1025 is 1023.001 columns, rounded up to a square: only the Y scale explains it.
+  const auto square = uniform(1., 1025 / 1024., canvas);
+  require(square && (*square)[0] == 1025 / 1024., "a letterbox rounded up to a square was refused");
+  require(!uniform(1., 1023 / 1024., canvas), "a whole pixel of anisotropy was admitted");
+  require(!uniform(640 / 1024., 427 / 1024., canvas), "a stretch was admitted");
+  // 640x427 is 683.2 rows.
+  for (const std::int64_t rows : {682, 685})
+    require(!uniform(.625, 427. / double(rows), {0, 0, 1024, rows}),
+            "a resize more than a pixel from the letterbox's was admitted");
+  require(!uniform(.625, .624, {0, 0, 0, 0}), "an unknown placement was admitted");
+}
 } // namespace
 int main(int argc, char** argv) {
   gst_init(&argc, &argv);
   try {
     letterbox_placement();
     std::cout << "BoxDecode letterbox placement passed\n";
+    oriented_uniform_scale();
+    std::cout << "BoxDecode oriented letterbox scale passed\n";
     sam_geometry();
     std::cout << "BoxDecode Segment Anything geometry passed\n";
     sam_fixed_image();
