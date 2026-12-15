@@ -1341,6 +1341,32 @@ void model_rows(const std::string& archive) {
                      row);
     std::cout << "[OK] " << row << "\n";
   }
+  {
+    // A YUYV webcam and an IP camera (NV12) merged in front of an NV12 YOLOv8: two layouts, each
+    // camera's frames run by its own layout's preproc; the build goes on to look for the webcam,
+    // opened before the IP camera connects.
+    const char* const row = "model: a YUYV and an H.264 camera into an NV12 YOLOv8 (a merge)";
+    CameraInputOptions opt;
+    opt.transport = CameraTransport::USB;
+    opt.camera_name = "usb-0000:00:14.0-1";
+    opt.width = 640;
+    opt.height = 480;
+    opt.format = "YUYV";
+    const Graph into = detector(&nv12);
+    Graph g;
+    Graph webcam;
+    webcam.add(nodes::CameraInput(opt));
+    g.connect(webcam, into);
+    g.connect(nodes::groups::RtspDecodedInput(options()), into);
+    std::string text;
+    try {
+      (void)g.build(RunOptions{});
+    } catch (const std::exception& e) {
+      text = e.what();
+    }
+    require_contains(text, "CameraInput: no USB camera with ID 'usb-0000:00:14.0-1'", row);
+    std::cout << "[OK] " << row << "\n";
+  }
   // A tap beside a Motion JPEG camera's decoder (graphs::Branch behind RtspEncodedInput) whose
   // frames go into a Model: U1 carries H.264 taps only, whatever the Model reads; a Model that does
   // not read the decoder's NV16 frames is misconfig.media_format first, as without the tap.

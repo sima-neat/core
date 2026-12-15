@@ -9,6 +9,9 @@
 //   unlike    another size, pitch, plane offset, byte count or format (NV16 beside NV12): two
 //             layouts, each camera's index its own; equal layouts share one index (64 cameras of
 //             two layouts)
+//   yuyv      a USB webcam's YUYV frames (one packed plane): two cameras of one colour are one
+//             layout; another colour matrix or range is another layout; YUYV cameras beside an
+//             IP camera's NV12 frames, as a merge in front of a Model takes them
 //   limit     16 layouts taken; 17 refused, the text stating the count and the limit
 
 #include "pipeline/runtime/DataflowRoutePlan.h"
@@ -88,6 +91,46 @@ void unlike() {
   }
 }
 
+// A USB webcam's YUYV frame at 640x480: one packed plane at its bytesperline (1280), of colour
+// `matrix` and `range`.
+DataflowDecodedFrame yuyv(simaai::neat::ImageColorMatrix matrix,
+                          simaai::neat::ImageYuvRange range) {
+  DataflowDecodedFrame out{640, 480, 1280, 0, 0, std::uint64_t{1280} * 480U};
+  out.format = DataflowDecodedFrame::Format::YUYV;
+  out.matrix = matrix;
+  out.range = range;
+  return out;
+}
+
+void yuyv_layouts() {
+  using simaai::neat::ImageColorMatrix;
+  using simaai::neat::ImageYuvRange;
+  const DataflowDecodedFrame limited601 = yuyv(ImageColorMatrix::Bt601, ImageYuvRange::Limited);
+  const DataflowDecodedFrame limited709 = yuyv(ImageColorMatrix::Bt709, ImageYuvRange::Limited);
+  const DataflowDecodedFrame full601 = yuyv(ImageColorMatrix::Bt601, ImageYuvRange::Full);
+  const DataflowMergeLayouts like = layouts_of({limited601, limited601});
+  require(like.layouts.size() == 1U && like.layouts.front() == limited601 && like.of[1] == 0U,
+          "two YUYV cameras of one colour: one layout");
+  for (const DataflowDecodedFrame& other : {limited709, full601}) {
+    const DataflowMergeLayouts out = layouts_of({limited601, other});
+    require(out.layouts.size() == 2U && out.layouts[0] == limited601 && out.layouts[1] == other &&
+                out.of[0] == 0U && out.of[1] == 1U,
+            "two YUYV cameras alike but for their colour: two layouts");
+  }
+  // An IP camera's NV12 frames and two webcams' YUYV frames of two colours, the first webcam
+  // twice: three layouts, in the cameras' order.
+  const DataflowMergeLayouts mixed = layouts_of({kIp, limited601, limited709, limited601});
+  require(mixed.layouts.size() == 3U && mixed.layouts[0] == kIp && mixed.layouts[1] == limited601 &&
+              mixed.layouts[2] == limited709,
+          "NV12 and YUYV cameras: three layouts");
+  require(mixed.of[0] == 0U && mixed.of[1] == 1U && mixed.of[2] == 2U && mixed.of[3] == 1U,
+          "NV12 and YUYV cameras: each camera's layout index");
+  // A YUYV frame of the NV12 frame's size, pitch and bytes is still another layout (its format).
+  DataflowDecodedFrame packed = kUsb;
+  packed.format = DataflowDecodedFrame::Format::YUYV;
+  require(layouts_of({kUsb, packed}).layouts.size() == 2U, "YUYV beside NV12: two layouts");
+}
+
 void limit() {
   std::vector<DataflowDecodedFrame> frames;
   for (std::uint32_t k = 0; k < 16U; ++k) {
@@ -107,5 +150,6 @@ void limit() {
 RUN_TEST("unit_dataflow_merge_layouts_test", ([] {
            alike();
            unlike();
+           yuyv_layouts();
            limit();
          }))

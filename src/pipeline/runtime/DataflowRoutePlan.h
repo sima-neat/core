@@ -68,7 +68,8 @@ inline const char* dataflow_frame_format_name(DataflowDecodedFrame::Format forma
 // one spec, a route planned for one frame. Several are a merge of unlike cameras: each frame
 // forwarded as it is, and the stages behind the merge choose a frame's kernel by its camera's
 // layout. An NV12 or NV16 layout has no colour (the Preproc reads it as BT.601 full range).
-// A YUYV layout will carry its camera's colour matrix and range, which its Preproc request takes.
+// A YUYV layout carries its camera's colour matrix and range, which its Preproc request takes:
+// two YUYV cameras alike but for their colour are two layouts.
 struct DataflowMergeLayouts {
   static constexpr std::size_t kMax = 16;    ///< as many as a KernelOp keeps variants
   std::vector<DataflowDecodedFrame> layouts; ///< distinct, in the order of the cameras
