@@ -124,15 +124,16 @@ def test_tensor_import_converts_single_channel_gray8_to_hwc(factory, copy):
 
 
 @pytest.mark.parametrize("factory", [pn.Tensor.from_numpy, pn.Tensor.from_dlpack])
-def test_tensor_import_gray8_preserves_strided_rows(factory):
+@pytest.mark.parametrize("pixel_stride", [1, 2])
+def test_tensor_import_gray8_packs_strided_rows(factory, pixel_stride):
   source = np.arange(12 * 16, dtype=np.uint8).reshape(12, 16)
-  chw = source[::2, ::2][None, :, :]
+  chw = source[::2, :8 * pixel_stride:pixel_stride][None]
   tensor = factory(chw, copy=False, image_format=pn.PixelFormat.GRAY8,
                    memory=pn.TensorMemory.CPU)
   view = tensor.to_numpy(copy=False)
   assert tensor.layout == pn.TensorLayout.HWC
-  assert np.shares_memory(view, chw)
-  assert view.strides == (chw.strides[1], chw.strides[2], 1)
+  assert not np.shares_memory(view, chw)
+  assert view.flags.c_contiguous
   np.testing.assert_array_equal(view, chw.reshape(6, 8, 1))
 
 

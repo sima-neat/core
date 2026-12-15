@@ -236,7 +236,7 @@ def test_run_push_converts_single_channel_gray8_raw_array():
 
 
 @pytest.mark.parametrize("pixel_stride", [1, 2])
-def test_run_build_and_push_pack_strided_gray8_at_video_submission(pixel_stride):
+def test_run_build_and_push_preserve_strided_gray8_pixels(pixel_stride):
   options = pn.InputOptions()
   options.payload_type = pn.PayloadType.Image
   options.format = pn.Format.GRAY8
@@ -251,9 +251,6 @@ def test_run_build_and_push_pack_strided_gray8_at_video_submission(pixel_stride)
   tensor = pn.Tensor.from_numpy(view[None, :, :], copy=False,
                                 image_format=pn.PixelFormat.GRAY8,
                                 memory=pn.TensorMemory.CPU)
-  imported = tensor.to_numpy(copy=False)
-  assert np.shares_memory(imported, source)
-  assert imported.strides == (view.strides[0], view.strides[1], 1)
 
   run = graph.build([tensor], run_options)
   try:
@@ -262,6 +259,33 @@ def test_run_build_and_push_pack_strided_gray8_at_video_submission(pixel_stride)
     assert sample is not None
     output = sample.tensor if sample.tensor is not None else sample.tensors[0]
     np.testing.assert_array_equal(output.to_numpy(copy=True).reshape(6, 8), view)
+  finally:
+    run.close()
+
+
+def test_run_push_bundle_preserves_strided_gray8_pixels():
+  source = np.arange(12 * 16, dtype=np.uint8).reshape(12, 16)
+  view = source[::2, :8]
+  tensor = pn.Tensor.from_numpy(view[None], copy=False, image_format=pn.PixelFormat.GRAY8,
+                                memory=pn.TensorMemory.CPU)
+  bundle = pn.Sample()
+  bundle.append(pn.make_tensor_sample("image", tensor))
+  bundle.append(pn.make_text_sample("metadata", "{}"))
+  graph = pn.Graph()
+  graph.add(pn.nodes.input(pn.InputOptions()))
+  graph.add(pn.nodes.output())
+  options = pn.RunOptions()
+  options.startup_preflight = False
+  run = graph.build([bundle], options)
+  try:
+    assert run.push([bundle])
+    sample = run.pull(2000)
+    assert sample is not None
+    image, metadata = sample.fields
+    assert image.port_name == "image"
+    np.testing.assert_array_equal(image.tensors[0].to_numpy(copy=True), view)
+    assert metadata.port_name == "metadata"
+    assert metadata.tensors[0].to_numpy(copy=True).tobytes() == b"{}"
   finally:
     run.close()
 

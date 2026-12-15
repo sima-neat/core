@@ -505,7 +505,7 @@ std::size_t int64_to_size_or_throw(int64_t value, const char* what) {
   return static_cast<std::size_t>(value);
 }
 
-Tensor maybe_convert_chw_image_to_hwc(Tensor in, bool* converted) {
+Tensor maybe_convert_chw_image_to_hwc(Tensor in, bool cpu_destination, bool* converted) {
   if (converted) {
     *converted = false;
   }
@@ -526,7 +526,8 @@ Tensor maybe_convert_chw_image_to_hwc(Tensor in, bool* converted) {
   }
 
   const int64_t c_i64 = in.shape[0];
-  if (!(c_i64 == 1 && fmt == ImageSpec::PixelFormat::GRAY8) && !in.is_dense()) {
+  const bool gray8 = c_i64 == 1 && fmt == ImageSpec::PixelFormat::GRAY8;
+  if (!gray8 && !in.is_dense()) {
     return in;
   }
   const int64_t h_i64 = in.shape[1];
@@ -566,9 +567,9 @@ Tensor maybe_convert_chw_image_to_hwc(Tensor in, bool* converted) {
     throw std::runtime_error("byte-size overflow during CHW->HWC conversion");
   }
 
-  // Broadcast and short overlapping views need packing before clone or video submission.
-  if (c == 1 && fmt == ImageSpec::PixelFormat::GRAY8 && sh && sw &&
-      in.storage->size_bytes >= total_bytes) {
+  // Pack strided CPU images once at import. Device placement already packs valid views.
+  if (gray8 && ((sh == w && sw == 1) ||
+                (!cpu_destination && sh && sw && in.storage->size_bytes >= total_bytes))) {
     in.layout = TensorLayout::HWC;
     in.shape = {h_i64, w_i64, 1};
     in.strides_bytes = {sh_i64, sw_i64, static_cast<int64_t>(elem)};
@@ -637,6 +638,10 @@ Tensor maybe_convert_chw_image_to_hwc(Tensor in, bool* converted) {
         throw std::runtime_error("destination row offset overflow during CHW->HWC conversion");
       }
       uint8_t* dst_row = dst_c + dst_row_off;
+      if (gray8 && sw == 1) {
+        std::memcpy(dst_row, src_bytes + src_row_off, w);
+        continue;
+      }
       for (std::size_t wi = 0; wi < w; ++wi) {
         std::size_t src_off = 0;
         if (!checked_mul(wi, sw, &term) || !checked_add(src_row_off, term, &src_off)) {
@@ -927,13 +932,12 @@ Tensor tensor_from_dlpack_capsule_obj(PyObject* capsule_obj, bool copy,
     out.layout = TensorLayout::Unknown;
   }
 
-  bool chw_to_hwc_converted = false;
-  out = maybe_convert_chw_image_to_hwc(std::move(out), &chw_to_hwc_converted);
-
   if (memory == TensorMemory::Auto) {
     memory = TensorMemory::DSP;
   }
   const bool cpu_destination = simaai::neat::pipeline_internal::tensor_memory_is_cpu(memory);
+  bool chw_to_hwc_converted = false;
+  out = maybe_convert_chw_image_to_hwc(std::move(out), cpu_destination, &chw_to_hwc_converted);
   if (copy && cpu_destination) {
     if (chw_to_hwc_converted) {
       out.read_only = false;

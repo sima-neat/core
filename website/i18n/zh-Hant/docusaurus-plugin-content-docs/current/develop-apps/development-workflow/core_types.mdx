@@ -46,6 +46,8 @@ Neat 使用兩種公開類型來處理執行階段資料：
 
 若未為 `[1, H, W]` 陣列指定 `layout` 或 `image_format`，PyNeat 會將配置保留為 `TensorLayout.Unknown`。若第一個軸代表單一通道，請在建立張量時傳入 `layout=pyneat.TensorLayout.CHW`。 對於原始陣列，`Graph.build` 和 `run.push` 也接受相同的 `layout` 關鍵字。 `Model.build` 和 `Model.run` 不接受 `layout` 關鍵字。請先使用 `Tensor.from_numpy(array, layout=pyneat.TensorLayout.CHW)` 建立已指定配置的張量。
 
+對於 CPU 記憶體中採用 CHW 配置的 `GRAY8` 影像，指定 `copy=False` 時，PyNeat 可以共用連續陣列。如果每列有填補位元組或像素不連續，即使指定 `copy=False`，PyNeat 也會在匯入時將影像一次複製到連續的記憶體中。
+
 <CodeTabs>
 <CodeTab label="NumPy" lang="python">
 

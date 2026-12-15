@@ -46,6 +46,8 @@ Neat が読み込みを完了する前に、ソースバッファーが破棄さ
 
 `[1, H, W]` の配列で `layout` も `image_format` も指定しない場合、PyNeat はレイアウトを `TensorLayout.Unknown` のままにします。先頭の軸が 1 チャンネルを表す場合は、テンソルの作成時に `layout=pyneat.TensorLayout.CHW` を指定してください。 生の配列の場合、`Graph.build` と `run.push` でも同じ `layout` キーワードを指定できます。 `Model.build` と `Model.run` は `layout` キーワードを受け付けません。先に `Tensor.from_numpy(array, layout=pyneat.TensorLayout.CHW)` でレイアウトを指定したテンソルを作成してください。
 
+CPU メモリ上の CHW 形式の `GRAY8` 画像では、`copy=False` を指定すると PyNeat は連続した配列を共有できます。行にパディングがある場合や画素が連続していない場合は、`copy=False` でもインポート時に画像を一度だけ連続した領域にコピーします。
+
 <CodeTabs>
 <CodeTab label="NumPy" lang="python">
 

@@ -46,6 +46,8 @@ Use `copy=True` when the source buffer might go away before Neat finishes readin
 
 For a `[1, H, W]` array without `layout` or `image_format`, PyNeat leaves the layout as `TensorLayout.Unknown`. If the first axis represents a single channel, pass `layout=pyneat.TensorLayout.CHW` when creating the tensor. For raw arrays, `Graph.build` and `run.push` accept the same `layout` keyword. `Model.build` and `Model.run` do not accept a `layout` keyword. Create a tagged tensor with `Tensor.from_numpy(array, layout=pyneat.TensorLayout.CHW)` first.
 
+For a CHW `GRAY8` image in CPU memory, PyNeat can share a contiguous array with `copy=False`. If rows have padding or pixels are strided, PyNeat packs the image once at import, even with `copy=False`.
+
 <CodeTabs>
 <CodeTab label="NumPy" lang="python">
 
