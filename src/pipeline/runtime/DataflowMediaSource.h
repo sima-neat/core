@@ -651,12 +651,21 @@ DataflowCameraFaultError dataflow_camera_fault_error(simaai::dataflow::media::Ca
 // A MIPI camera's Pool fault as the build states it, with the numbers: the graph holds `slots`
 // frames of the camera at once (its frames port's pool: the camera's capture buffers, `buffers`,
 // 0 for the camera's own 8, plus each link's depth behind it and what its consumers hold), more
-// than the camera takes (V4L2: at most 32 on this backend). misconfig.option_out_of_range:
+// than the camera's driver gives (the driver decides how many). misconfig.option_out_of_range:
 //   "<where>: <subject>: this graph holds <slots> frames of its camera at once (<B> capture
-//    buffers and <slots - B> in the links behind it), more than the camera takes (at most 32 on
-//    this backend): lower capture_buffer_count or queue_depth"
+//    buffers and <slots - B> in the links behind it), more than the camera's driver gives: lower
+//    capture_buffer_count or queue_depth"
 DataflowCameraFaultError dataflow_mipi_pool_error(std::uint64_t slots, std::uint32_t buffers,
                                                   std::string_view where, std::string_view subject);
+
+// A local camera's (MIPI or USB) width x height that no camera gives: 0 or odd (an NV12 or NV16
+// frame's chroma covers 2x2 or 2x1 pixels). Read from the options before any camera is opened, the
+// same words for both buses. misconfig.media_caps, as the size a camera does not give:
+//   "<where>: <subject>: a frame size of <W>x<H>: a camera gives an even width and height, not 0"
+// with "Ask for an even width and height, such as 1280x720." A null code: a size a camera may give.
+DataflowCameraFaultError dataflow_local_camera_size_error(std::uint32_t width, std::uint32_t height,
+                                                          std::string_view where,
+                                                          std::string_view subject);
 
 // The runtime's text of a local camera's failure without the runtime class name it starts with
 // ("UvcSource: ", "CameraSource: ", "media::CameraSource: "): what Core prints says what failed,

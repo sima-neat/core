@@ -408,6 +408,18 @@ start_dataflow_cameras(const DataflowRunConfig& config, std::span<const std::uin
   // A failure leaves through `sessions`, whose destruction releases every camera opened before
   // it (CameraSource::Camera's destructor); after a source took its camera, the failed Session's
   // stop and destruction release it (compile_and_start).
+  // A local camera's size no camera gives fails the build before any camera is opened.
+  for (const Camera& camera : cameras) {
+    if (camera.config->bus != DataflowCameraConfig::Bus::Rtsp) {
+      const CameraInputOptions& opt =
+          *simaai::neat::internal::camera::camera_input_options(*camera.config->local);
+      const DataflowCameraFaultError size = dataflow_local_camera_size_error(
+          opt.width, opt.height, config.where, "node " + camera.config->source_text);
+      if (size.code) {
+        pipeline_internal::error_util::throw_session_error(size.code, size.text, {}, size.hint);
+      }
+    }
+  }
   std::vector<DataflowOpenedCamera> sessions(n);
   const ::simaai::dataflow::Deadline local_by =
       std::chrono::steady_clock::now() + kDataflowCameraOpenBudget;

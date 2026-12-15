@@ -223,10 +223,10 @@ void carried_rows() {
   }
   {
     // 30 capture buffers + the frames link (2) + the Output's one in hand and one retained: 34
-    // slots, above the 32 a MIPI camera takes on this backend. Without the camera library the
-    // build stops at the open; with a camera it is refused at the Session's prepare, its numbers
-    // stated (the camera released: the next row opens it again).
-    const std::string row = "MIPI: a pool above 32 (capture_buffer_count 30)";
+    // slots. The camera's driver decides how many it takes (a Modalix MIPI camera takes them):
+    // without the camera library the build stops at the open; with a camera it opens (a driver
+    // that gives fewer is the Pool fault, unit_dataflow_camera_open_test's row).
+    const std::string row = "MIPI: a pool of 34 (capture_buffer_count 30)";
     Graph g = to_output(nodes::CameraInputWithCaptureBuffers(mipi(), 30));
     if (!camera_library()) {
       carried(row, std::move(g), node(mipi()));
@@ -239,14 +239,8 @@ void carried_rows() {
         what = e.what();
         got = e.report().error_code;
       }
-      if (got != error_codes::kCameraNotFound) {
-        require(got == error_codes::kOptionOutOfRange, row + ": code " + got + ": " + what);
-        require_contains(what,
-                         "Graph::build: " + node(mipi()) +
-                             ": this graph holds 34 frames of its camera at once (30 capture "
-                             "buffers and 4 in the links behind it)",
-                         row);
-      }
+      require(got == "opened" || got == error_codes::kCameraNotFound,
+              row + ": code " + got + ": " + what);
       std::cout << "[OK] " << row << " (camera library present: " << got << ")\n";
     }
   }
@@ -425,6 +419,29 @@ void refused_rows() {
             "its queue keeps frames (insert_queue with leaky_queue = false) and its camera feeds a "
             "merge (GraphLinkPolicy::RealtimeLatestByStream), and the merge keeps each camera's "
             "newest frame: set leaky_queue = true");
+  }
+  // A size no camera gives (0 or odd), on either bus: refused from the options before any camera is
+  // opened, with or without the camera library, in the same words.
+  const auto odd_size = [](const std::string& row, const CameraInputOptions& opt) {
+    const std::string size = std::to_string(opt.width) + "x" + std::to_string(opt.height);
+    fails(row, to_output(nodes::CameraInput(opt)), error_codes::kMediaCaps,
+          {"Graph::build: " + node(opt) + ": a frame size of " + size +
+               ": a camera gives an even width and height, not 0",
+           "Ask for an even width and height"});
+  };
+  {
+    CameraInputOptions opt = mipi();
+    opt.width = 1001;
+    opt.height = 701;
+    odd_size("MIPI: an odd size (1001x701)", opt);
+    opt.width = 0;
+    opt.height = 720;
+    odd_size("MIPI: a width of 0", opt);
+  }
+  {
+    CameraInputOptions opt = usb();
+    opt.width = 641;
+    odd_size("USB: an odd width (641x480)", opt);
   }
 }
 

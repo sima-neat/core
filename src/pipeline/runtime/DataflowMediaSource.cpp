@@ -1057,10 +1057,23 @@ DataflowCameraFaultError dataflow_mipi_pool_error(std::uint64_t slots, std::uint
           std::string(where) + ": " + std::string(subject) + ": this graph holds " +
               std::to_string(slots) + " frames of its camera at once (" + std::to_string(own) +
               " capture buffers and " + std::to_string(links) +
-              " in the links behind it), more than the camera takes (at most 32 on this "
-              "backend): lower capture_buffer_count or queue_depth",
+              " in the links behind it), more than the camera's driver gives: lower "
+              "capture_buffer_count or queue_depth",
           "Lower capture_buffer_count (0: the camera's 8), the CameraInput's queue_depth, or the "
           "max_buffers of the Queue or Output behind it."};
+}
+
+DataflowCameraFaultError dataflow_local_camera_size_error(std::uint32_t width, std::uint32_t height,
+                                                          std::string_view where,
+                                                          std::string_view subject) {
+  if (width != 0U && height != 0U && width % 2U == 0U && height % 2U == 0U) {
+    return {};
+  }
+  return {error_codes::kMediaCaps,
+          std::string(where) + ": " + std::string(subject) + ": a frame size of " +
+              std::to_string(width) + "x" + std::to_string(height) +
+              ": a camera gives an even width and height, not 0",
+          "Ask for an even width and height, such as 1280x720."};
 }
 
 DataflowCameraFaultError dataflow_usb_probe_error(std::string_view probe_text, bool connected,

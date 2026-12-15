@@ -664,8 +664,8 @@ void local_camera_rows() {
     require(above.code && std::string(above.code) == error_codes::kOptionOutOfRange &&
                 above.text == "Graph::build: node CameraInput 'camera': this graph holds 34 "
                               "frames of its camera at once (30 capture buffers and 4 in the "
-                              "links behind it), more than the camera takes (at most 32 on this "
-                              "backend): lower capture_buffer_count or queue_depth" &&
+                              "links behind it), more than the camera's driver gives: lower "
+                              "capture_buffer_count or queue_depth" &&
                 above.hint.find("capture_buffer_count") != std::string::npos,
             "MIPI pool: " + above.text);
     const runtime::DataflowCameraFaultError own =
@@ -675,6 +675,27 @@ void local_camera_rows() {
             "MIPI pool, the camera's own buffers: " + own.text);
   }
   std::cout << "[OK] MIPI pool\n";
+  // A local camera's size no camera gives (0 or odd), either bus: the same code, words and hint.
+  {
+    struct Row {
+      std::uint32_t width;
+      std::uint32_t height;
+    };
+    for (const Row row :
+         {Row{1001, 701}, Row{1280, 721}, Row{641, 480}, Row{0, 720}, Row{1280, 0}}) {
+      const std::string size = std::to_string(row.width) + "x" + std::to_string(row.height);
+      const runtime::DataflowCameraFaultError odd = runtime::dataflow_local_camera_size_error(
+          row.width, row.height, "Graph::build", "node CameraInput 'cam'");
+      require(odd.code && std::string(odd.code) == error_codes::kMediaCaps &&
+                  odd.text == "Graph::build: node CameraInput 'cam': a frame size of " + size +
+                                  ": a camera gives an even width and height, not 0" &&
+                  odd.hint == "Ask for an even width and height, such as 1280x720.",
+              "local camera size " + size + ": " + odd.text);
+    }
+    require(!runtime::dataflow_local_camera_size_error(1000, 700, "Graph::build", "node").code,
+            "local camera size 1000x700 is one a camera may give");
+  }
+  std::cout << "[OK] local camera size\n";
   // A local camera's Disconnected, as each source sends it: one event, then its Output's end.
   const auto ended = [](const std::string& row, auto event, const char* why, const char* printed,
                         bool graph_run) {
