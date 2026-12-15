@@ -14,6 +14,7 @@ SiMa.ai Neat Library 的版本資訊。
 - 現在，若在模型或圖形選項或 `SIMA_PROCESSCVU_RUN_TARGET` 中指定無法辨識的 ProcessCVU 目標，會引發 `misconfig.option_out_of_range` 錯誤。請將無效的值改為 `AUTO`、`CPU` 或 `DSP`。
 - Neat Library 的 C++ ABI 現在是 8（`libsima_neat.so.8`）。`UsbCameraInputOptions`、`UsbCameraInfo`、`PreprocOptions`、`ColorConvertOptions` 和 `SimaEncodeOptions` 新增了欄位，且 `usb_camera_info()` 以傳值方式傳回變大的 `UsbCameraInfo`，因此只使用 MJPEG 攝影機的 C++ 應用程式也會受到影響。請使用相符的標頭及執行階段套件，重新建置 C++ 應用程式、外掛程式和 Python 繫結；原始碼不需要修改。請勿重複使用 ABI 7 的二進位檔（0.6.2），也不要新增相容性符號連結。
 - `SimaBEVPool` 一律輸出密集的 NHWC `[1,nX,nY,nZ*C]` 張量，BEV 模型可直接將其作為輸入。`SimaBEVPoolOptions::output_storage` 與 `pyneat.SimaBEVPoolOptions.output_storage` 已連同其所選的 NCHW 輸出一併移除；若需要 NCHW，請自行轉置 bev。請在軸 3 上縮減 bev 的通道，例如 `SimaArgMaxOptions::axis = 3`。`SimaBEVPoolOptions` 的佈局在 ABI 8（`libsima_neat.so.8`）中變更：請使用相符的標頭重新建置 C++ 應用程式、外掛程式與 Python 繫結。
+- 若未明確指定 `dtype`，現在 `Tensor.from_list` 在整數轉換成 `Int32` 會溢位時，會引發 `ValueError`。請檢查顯示的索引並修正該值，或選擇能精確保留該值且受支援的資料類型。
 - Neat Library 的 C++ ABI 現在是 8（`libsima_neat.so.8`）。`OutputOptions` 和 `Model::RouteOptions` 新增了欄位。請使用相符的標頭及執行階段套件，重新建置 C++ 應用程式、外掛程式與 Python 繫結。
 - `Run::push` 和 `Run::try_push` 現在會在發生明確的輸入、輸入端點或生命週期錯誤時擲出 `NeatError`。請改用 `misconfig.input_shape`、`misconfig.pipeline_shape` 或新的 `runtime.push`，而非比對舊有的 `[runtime.pull]` 前綴。背壓、輸入端關閉時傳回 false 的行為，以及拉取行為均維持不變。
 - `Run::run` 和 `Model::Runner::run` 現在對輸入驗證與提交使用相同的 `NeatError` 代碼。呼叫 `close_input()` 後提交遭拒且沒有更明確原因時，代碼為 `runtime.push`。在 Python 中，請捕捉 `pyneat.NeatError`，而不是只捕捉 `RuntimeError`，並依 `error_code` 分流。等待輸出與逾時的行為不變。
