@@ -52,6 +52,12 @@
 //                io.rtsp_connection_failed and the source's label (dataflow_camera_on_event,
 //                dataflow_camera_end); no event, PullError or label names the URL's user or
 //                password
+//   local camera every CameraFault as Core's code, text and hint (dataflow_camera_fault_error: None
+//                no code, keeps the table's row); a local camera's Disconnected (a USB Event of
+//                Closed, a MIPI Event of Timeout): one event under its label, and its Output's end
+//                Closed io.camera_not_found "<where>: camera <label>: <why>"
+//                ("[io.camera_not_found] " first in a graph Run); an RTSP camera's end keeps its
+//                own branch
 //   camera ends  the other terminal answers: the server's end Closed io.source_ended; a camera back
 //                at another size (Disconnected(Resized)) on a camera with its own Output the
 //                mid-stream size error (Error, pipeline.shape, the text quoted below); a loss over
@@ -550,6 +556,85 @@ Ended play_to_end(const runtime::DataflowCameraConfig& config,
 
 // Run::running() after an Output's first end answer `end` (dataflow_camera_end_stops_run): a plain
 // linear Run stops iff `linear_stops`, a graph Run never.
+// A local camera's failures: the build's mapping of every CameraFault, then its Disconnected.
+void local_camera_rows() {
+  namespace m = simaai::dataflow::media;
+  using F = m::CameraFault;
+  struct Row {
+    F fault;
+    const char* code;
+    bool not_carried;
+  };
+  const Row rows[] = {
+      {F::None, nullptr, false},
+      {F::Absent, error_codes::kCameraNotFound, false},
+      {F::InUse, error_codes::kIoOpen, false},
+      {F::Mode, error_codes::kMediaCaps, false},
+      {F::Library, error_codes::kPluginMissing, true},
+      {F::Gone, error_codes::kCameraNotFound, false},
+      {F::ZeroCopy, error_codes::kPipelineShape, true},
+      {F::Bandwidth, error_codes::kIoOpen, false},
+      {F::Pool, error_codes::kOptionOutOfRange, false},
+      {F::Lost, error_codes::kCameraNotFound, false},
+      {F::Silent, error_codes::kCameraNotFound, false},
+  };
+  require(std::size(rows) == static_cast<std::size_t>(m::kLastCameraFault) + 1U,
+          "local camera: a row per CameraFault");
+  for (const Row& row : rows) {
+    const std::string name = "local camera fault " + std::to_string(static_cast<int>(row.fault));
+    const runtime::DataflowCameraFaultError mapped = runtime::dataflow_camera_fault_error(
+        row.fault, "UvcSource: the runtime's text", "Graph::build", "node CameraInput 'cam'");
+    if (!row.code) {
+      require(mapped.code == nullptr, name + ": no code");
+      continue;
+    }
+    require(mapped.code && std::string(mapped.code) == row.code,
+            name + ": code " + (mapped.code ? mapped.code : "none"));
+    const std::string text =
+        row.not_carried
+            ? "Graph::build: node CameraInput 'cam' is not carried by the Dataflow backend: "
+              "UvcSource: the runtime's text."
+            : "Graph::build: node CameraInput 'cam': UvcSource: the runtime's text";
+    require(mapped.text == text, name + ": text " + mapped.text);
+    require(row.fault == F::Pool || !mapped.hint.empty(), name + ": a hint");
+  }
+  std::cout << "[OK] local camera faults\n";
+  // A local camera's Disconnected, as each source sends it: one event, then its Output's end.
+  const auto ended = [](const std::string& row, auto event, const char* why, bool graph_run) {
+    using Event = decltype(event);
+    auto events = std::make_shared<pipeline_internal::SourceEvents>();
+    auto end = std::make_shared<runtime::DataflowCameraEnd>();
+    end->label = "n1_camera_src";
+    end->bus = runtime::DataflowCameraConfig::Bus::Usb;
+    simaai::dataflow::Error error;
+    error.message = why;
+    event.why = error;
+    runtime::dataflow_local_camera_on_event<Event>(events, end)(event);
+    std::vector<SourceEvent> got;
+    for (std::optional<SourceEvent> e = events->pop(); e; e = events->pop()) {
+      got.push_back(*e);
+    }
+    require(got.size() == 1U && got[0].source == "n1_camera_src" &&
+                got[0].status == SourceStatus::Disconnected,
+            row + ": one Disconnected under the label");
+    PullError answer;
+    require(runtime::dataflow_camera_end(*end, 1280, 720, Codec::Jpeg, "Run::pull", graph_run,
+                                         answer) == PullStatus::Closed,
+            row + ": Closed");
+    const std::string message = std::string(graph_run ? "[io.camera_not_found] " : "") +
+                                "Run::pull: camera n1_camera_src: " + why;
+    require(answer.code == error_codes::kCameraNotFound && answer.source == "n1_camera_src" &&
+                answer.message == message,
+            row + ": " + answer.code + " " + answer.message);
+  };
+  ended("local camera unplugged (USB)", m::UvcSource::Event{},
+        "UvcSource: the USB camera was disconnected", false);
+  ended("local camera silent (MIPI), graph Run", m::CameraSource::Event{},
+        "CameraSource: the camera sent no frame for max(2 s, 10 frame periods) (lost camera)",
+        true);
+  std::cout << "[OK] local camera ends\n";
+}
+
 void running_rule(const std::string& row, PullStatus end, bool linear_stops) {
   require(runtime::dataflow_camera_end_stops_run(false, end) == linear_stops,
           "running rule: " + row + ": a linear Run " + (linear_stops ? "stops" : "keeps running"));
@@ -1876,6 +1961,7 @@ RUN_TEST(
         std::cout << "[OK] merge codecs\n";
       }
       codec_build_errors();
+      local_camera_rows();
       {
         const std::string url = "rtsp://" + userinfo() + "@127.0.0.1:8554/cam";
         runtime::ExecutionGraphPlan plan;
