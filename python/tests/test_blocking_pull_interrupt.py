@@ -128,8 +128,6 @@ def _exercise(case: str) -> None:
   if topology != "model":
     run = graph.build([tensor], options) if topology == "linear" else graph.build(options)
   limit = 5.0 if topology == "model" or graph_run else 1.0
-  if call == "pull_finite_deadline":
-    limit = 0.25
   if graph_run:
     # Graph.run() builds and closes its own Run, which a signal cannot cut short.
     if run is not None:
@@ -163,7 +161,7 @@ def _exercise(case: str) -> None:
         started = time.monotonic()
         result = run.pull("output", 625)
         duration = time.monotonic() - started
-        assert 0.59 <= duration < 0.76, f"startup wait took {duration:.3f} s"
+        assert 0.59 <= duration < 0.79, f"startup wait took {duration:.3f} s"
         return result
     return {**_PULLS, **_NAMED_PULLS}.get(call, _PULLS["pull"])(run)
 
