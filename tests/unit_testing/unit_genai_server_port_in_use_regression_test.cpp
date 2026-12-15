@@ -1,5 +1,6 @@
 #include "genai/GenAIServer.h"
 #include "genai/internal/GenAIServerStreaming.h"
+#include "genai_direct_serve_test_utils.h"
 #include "test_main.h"
 
 #include <nlohmann/json.hpp>
@@ -11,13 +12,12 @@
 
 #include <chrono>
 #include <cstdint>
-#include <exception>
 #include <filesystem>
+#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
-#include <thread>
 
 namespace {
 
@@ -35,20 +35,6 @@ bool can_connect(uint16_t port) {
   const bool ok = ::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0;
   ::close(fd);
   return ok;
-}
-
-bool wait_for_direct_listener(uint16_t port) {
-  httplib::Client client("127.0.0.1", port);
-  client.set_connection_timeout(1, 0);
-  client.set_read_timeout(1, 0);
-  client.set_write_timeout(1, 0);
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-  do {
-    if (const auto ready = client.Get("/v1/models"); ready && ready->status == 200)
-      return true;
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
-  } while (std::chrono::steady_clock::now() < deadline);
-  return false;
 }
 
 // A free loopback port: bind an ephemeral one and release it again.
@@ -134,22 +120,16 @@ void start_while_serve_is_running_throws() {
   options.port = pick_free_port();
   GenAIServer server(options);
 
-  std::thread serving([&server] { server.serve(); });
-  const bool listening = wait_for_direct_listener(options.port);
-
-  bool threw = false;
-  if (listening) {
+  simaai::neat::test::with_direct_genai_server(server, options.port, std::chrono::seconds(10), [&] {
+    bool threw = false;
     try {
       server.start();
     } catch (const std::runtime_error& e) {
       threw = true;
       require_contains(e.what(), "already running", "unexpected start() error");
     }
-  }
-  server.stop();
-  serving.join();
-  require(listening, "serve() did not start listening");
-  require(threw, "start() while serve() is running must throw std::runtime_error");
+    require(threw, "start() while serve() is running must throw std::runtime_error");
+  });
 }
 
 void direct_serve_can_restart_after_stop_and_caller_join() {
@@ -173,24 +153,28 @@ void direct_serve_can_restart_after_stop_and_caller_join() {
   }
 
   for (int run = 0; run < 2; ++run) {
-    std::exception_ptr listen_failure;
-    std::thread serving([&] {
-      try {
-        server.serve();
-      } catch (...) {
-        listen_failure = std::current_exception();
-      }
-    });
-    const bool listening = wait_for_direct_listener(options.port);
-
-    server.stop();
-    serving.join();
-    if (listen_failure)
-      std::rethrow_exception(listen_failure);
-    require(listening, "direct serve did not accept connections");
+    simaai::neat::test::with_direct_genai_server(server, options.port, std::chrono::seconds(10),
+                                                 [] {});
   }
   // Destruction, not a second caller, owns the join on the background path.
   server.start();
+}
+
+void direct_serve_timeout_still_stops_and_joins() {
+  const auto port = pick_free_port();
+  GenAIServer server({"127.0.0.1", port});
+  bool timed_out = false;
+  try {
+    simaai::neat::test::with_direct_genai_server(server, port, std::chrono::seconds(0), [] {
+      require(false, "direct serve check ran after the deadline");
+    });
+  } catch (const std::runtime_error& e) {
+    require_contains(e.what(), "did not become ready", "unexpected direct serve timeout error");
+    timed_out = true;
+  }
+  require(timed_out, "expired readiness deadline must fail the test");
+  server.start();
+  server.stop();
 }
 
 void queued_provider_admission_and_late_stop_source() {
@@ -248,11 +232,14 @@ void empty_registry_rejects_bad_text_body() {
   client.set_connection_timeout(5, 0);
   client.set_read_timeout(5, 0);
   client.set_write_timeout(5, 0);
+  constexpr char kNulTextBody[] = "{\"model\":\"llm\"}\0junk";
   for (const char* route :
        {"/v1/chat/completions", "/v1/completions", "/api/chat", "/api/generate"}) {
-    for (const char* body : {"{bad json", "", "[]", R"({"model":42})"}) {
+    for (const auto& body :
+         std::initializer_list<std::string>{"{bad json", "", "[]", R"({"model":42})",
+                                            std::string(kNulTextBody, sizeof(kNulTextBody) - 1)}) {
       const auto result = client.Post(route, body, "application/json");
-      const auto label = std::string(route) + ": " + body;
+      const auto label = std::string(route) + ": " + nlohmann::json(body).dump();
       require(result && result->status == 400 &&
                   result->get_header_value("Content-Type").starts_with("application/json"),
               label + " should be rejected as an HTTP 400 JSON response");
@@ -289,6 +276,7 @@ RUN_TEST("unit_genai_server_port_in_use_regression_test", ([] {
            started_server_accepts_connections_and_rejects_serve();
            start_while_serve_is_running_throws();
            direct_serve_can_restart_after_stop_and_caller_join();
+           direct_serve_timeout_still_stops_and_joins();
            queued_provider_admission_and_late_stop_source();
            unentered_audio_provider_releases_upload();
            failed_terminal_write_does_not_finish_the_sink();

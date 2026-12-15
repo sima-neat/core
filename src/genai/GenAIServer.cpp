@@ -67,6 +67,11 @@ std::string make_completion_id(const char* prefix) {
 }
 
 nlohmann::json parse_json_body(const httplib::Request& req) {
+  // The parser can treat a literal NUL as EOF and ignore the rest of the body.
+  if (const auto nul = req.body.find('\0'); nul != std::string::npos) {
+    throw std::invalid_argument("Malformed JSON request body at byte " + std::to_string(nul + 1) +
+                                ": unescaped NUL; send valid JSON");
+  }
   try {
     return nlohmann::json::parse(req.body);
   } catch (const Json::parse_error& e) {

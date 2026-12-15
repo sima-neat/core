@@ -1,4 +1,5 @@
 #include "genai/GenAIServer.h"
+#include "genai_direct_serve_test_utils.h"
 #include "genai_http_stream_test_utils.h"
 #include "genai_test_utils.h"
 #include "test_utils.h"
@@ -557,7 +558,8 @@ void check_request_validation(int port) {
       const auto valid = text_request(route, stream);
       auto reject = [&](const std::string& body, const std::string& message, int status = 400) {
         const auto response = client.Post(route, body, "application/json");
-        const std::string label = route + (stream ? " streaming" : " synchronous") + ": " + body;
+        const std::string label =
+            route + (stream ? " streaming" : " synchronous") + ": " + Json(body).dump();
         const auto error = parse_error_response(response, status, label);
         require(response->get_header_value("Content-Type").starts_with("application/json"),
                 label + ": invalid input must not start a stream");
@@ -573,6 +575,12 @@ void check_request_validation(int port) {
 
       reject("{bad json", "Malformed JSON request body");
       reject("", "Malformed JSON request body");
+      constexpr char kMalformedSuffix[] = "\0junk";
+      reject(valid.dump() + std::string(kMalformedSuffix, sizeof(kMalformedSuffix) - 1),
+             "Malformed JSON request body");
+      auto escaped_nul = valid;
+      escaped_nul["unused"] = std::string(1, '\0');
+      require_text_success(client, route, escaped_nul);
       reject("[]", "JSON object");
       replace("model", 42, "model");
       auto unknown = valid;
@@ -741,9 +749,12 @@ void check_stop_requests(int port) {
     require(ready.wait_for(kFirstChunkDeadline) == std::future_status::ready,
             "/stop test did not receive generated text");
     auto client = make_client(port);
-    for (const std::string bad : {"{bad json", "[]", R"({"model":2})", R"({"model":null})"}) {
-      const auto error =
-          parse_error_response(client.Post("/stop", bad, "application/json"), 400, "/stop");
+    constexpr char kNulStopBody[] = "{\"model\":\"llm\"}\0junk";
+    for (const auto& bad : std::initializer_list<std::string>{
+             "{bad json", "[]", R"({"model":2})", R"({"model":null})",
+             std::string(kNulStopBody, sizeof(kNulStopBody) - 1)}) {
+      const auto error = parse_error_response(client.Post("/stop", bad, "application/json"), 400,
+                                              "/stop: " + Json(bad).dump());
       require(error.at("type") == "invalid_request_error", "/stop returned the wrong error type");
     }
     parse_error_response(client.Post("/stop", R"({"model":"unknown"})", "application/json"), 404,
@@ -759,8 +770,10 @@ void check_stop_requests(int port) {
       require(file.at("model") == "vlm" && file.at("cancelled_streams") == 0,
               "/stop did not honor the multipart selector");
     }
-    const auto result = parse_response(
-        client.Post("/stop", select ? R"({"model":"llm"})" : "", "application/json"), "/stop");
+    const auto result =
+        parse_response(client.Post("/stop", select ? R"({"model":"llm","unused":"\u0000"})" : "",
+                                   "application/json"),
+                       "/stop");
     require(result.at("model") == (select ? "llm" : "*") && result.at("cancelled_streams") == 1,
             "valid /stop must still find the active stream after malformed requests");
     require_cancelled_openai_stream(reader.get());
@@ -776,9 +789,9 @@ void stop_during_stream(int port, simaai::neat::genai::GenAIServer& server,
     return read_text_stream(port, route, long_text_request(route).dump(),
                             [&] { first.set_value(); });
   });
-  require(ready.wait_for(kFirstChunkDeadline) == std::future_status::ready,
-          "background stop test did not receive generated text");
+  const bool got_text = ready.wait_for(kFirstChunkDeadline) == std::future_status::ready;
   server.stop();
+  require(got_text, "server stop test did not receive generated text");
   require_cancelled_openai_stream(reader.get());
 }
 
@@ -1222,15 +1235,9 @@ int main(int argc, char** argv) {
     });
     regression("direct-serve-stop", [&] {
       server.add_model(text_model_dir, "llm", text_model_options);
-      auto serving = std::async(std::launch::async, [&] { server.serve(); });
-      try {
-        wait_for_server(port);
+      simaai::neat::test::with_direct_genai_server(server, port, std::chrono::seconds(30), [&] {
         stop_during_stream(port, server, "/v1/chat/completions");
-      } catch (...) {
-        server.stop();
-        throw;
-      }
-      serving.get();
+      });
       require(server.model_names().empty(), "direct serve did not release models after draining");
     });
     for (const auto& failure : failures)
