@@ -142,7 +142,8 @@ PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
         pipeline_internal::error_util::set_pull_error(err, error_codes::kRuntimePull, graph_err);
         return PullStatus::Error;
       }
-      if (core.graph_sink_closed(node_id)) {
+      // The last sample can be queued or restored after the miss; only a drained sink is closed.
+      if (core.graph_sink_drained(node_id)) {
         if (const std::optional<PullError> closed = core.graph_close_detail(node_id);
             closed.has_value()) {
           if (err) {
@@ -153,6 +154,10 @@ PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
                                                         label + ": stream closed");
         }
         return PullStatus::Closed;
+      }
+      if (timeout_ms < 0) {
+        std::this_thread::sleep_for(kPullWaitPollQuantum);
+        continue;
       }
       pipeline_internal::error_util::set_pull_error(err, error_codes::kRuntimePull,
                                                     label + ": timeout waiting for graph output");

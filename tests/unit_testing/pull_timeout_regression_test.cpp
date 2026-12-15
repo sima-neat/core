@@ -9,10 +9,14 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <future>
+#include <memory>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <thread>
+#include <utility>
 
 namespace {
 
@@ -161,11 +165,126 @@ void lazy_build_shares_pull_deadline() {
   run.close();
 }
 
+constexpr graph::NodeId kDirectSink = 3;
+
+struct DirectSinkRun {
+  std::shared_ptr<runtime::RunCore> core = runtime::RunCore::create_graph_compat();
+  std::shared_ptr<runtime::GraphSinkQueue> sink = std::make_shared<runtime::GraphSinkQueue>(
+      0, nullptr, runtime::GraphSinkQueue::Delivery::Owned);
+
+  DirectSinkRun() {
+    auto& execution = core->graph_execution();
+    execution.plan.named_outputs.emplace(
+        "out", runtime::Endpoint{runtime::Endpoint::Kind::GraphSink, kDirectSink});
+    execution.sinks.emplace(kDirectSink, sink);
+  }
+
+  void enqueue(std::int64_t frame_id) const {
+    runtime::RuntimeSinkQueueMsg message;
+    message.sample.frame_id = frame_id;
+    require(sink->push(std::move(message), 0), "Direct sink rejected its frame");
+  }
+
+  PullStatus pull(int timeout_ms, Sample& sample, PullError& error) const {
+    return core->pull_named_output("out", timeout_ms, sample, &error);
+  }
+
+  void require_closed() const {
+    for (const int timeout_ms : {0, -1}) {
+      Sample sample;
+      PullError error;
+      require(pull(timeout_ms, sample, error) == PullStatus::Closed,
+              "A drained output did not report Closed");
+    }
+  }
+
+  void require_last_frame(std::int64_t frame_id) const {
+    Sample sample;
+    PullError error;
+    require(pull(0, sample, error) == PullStatus::Ok && sample.frame_id == frame_id,
+            "The last queued frame was not returned after the output closed");
+    require_closed();
+  }
+};
+
+// Waits for a queue counter that the pulling thread advances; the bound only stops a hang.
+template <class Predicate> void wait_for_queue(Predicate&& reached, const char* what) {
+  const auto deadline = Clock::now() + 10s;
+  while (!reached()) {
+    require(Clock::now() < deadline, what);
+    std::this_thread::yield();
+  }
+}
+
+void close_after_miss_keeps_last_frame() {
+  const DirectSinkRun run;
+  // The pull checks for errors after an empty pop: holding that lock parks it right there.
+  std::unique_lock<std::mutex> errors(run.core->error_mu);
+  auto missed = std::async(std::launch::async, [&] {
+    Sample sample;
+    PullError error;
+    const auto status = run.pull(0, sample, error);
+    return std::pair{status, error.message};
+  });
+  wait_for_queue([&] { return run.sink->stats().pop_timeout_count == 1U; },
+                 "The pull never missed the empty queue");
+  run.enqueue(41);
+  run.sink->close();
+  errors.unlock();
+  const auto [status, message] = missed.get();
+  require(status == PullStatus::Timeout &&
+              message == "[runtime.pull] Run::pull(\"out\"): timeout waiting for graph output",
+          "A pull reported Closed while the last frame was still queued");
+  run.require_last_frame(41);
+}
+
+// A reservation is a frame another pull of this output is still delivering.
+void close_waits_for_reserved_frame() {
+  {
+    const DirectSinkRun run;
+    run.enqueue(42);
+    require(run.core->graph_pull_msg_with_restore_reservation(kDirectSink, 0).has_value(),
+            "Could not reserve the queued frame");
+    run.sink->close();
+    Sample sample;
+    PullError error;
+    require(run.pull(0, sample, error) == PullStatus::Timeout,
+            "A poll reported Closed while a frame was reserved");
+    require(run.core->graph_release_sink_restore_reservation(kDirectSink),
+            "Could not release the reserved frame");
+    run.require_closed();
+  }
+
+  const DirectSinkRun run;
+  run.enqueue(43);
+  require(run.core->graph_pull_msg_with_restore_reservation(kDirectSink, 0).has_value(),
+          "Could not reserve the queued frame");
+  run.sink->close();
+  std::atomic<bool> released{false};
+  auto waiting = std::async(std::launch::async, [&] {
+    Sample sample;
+    PullError error;
+    const auto status = run.pull(-1, sample, error);
+    return std::pair{status, released.load()};
+  });
+  wait_for_queue([&] { return run.sink->stats().pop_closed_empty_count >= 1U; },
+                 "The unbounded pull never saw the closed queue");
+  released.store(true);
+  require(run.core->graph_release_sink_restore_reservation(kDirectSink),
+          "Could not release the reserved frame");
+  const auto [status, after_release] = waiting.get();
+  require(status == PullStatus::Closed && after_release,
+          "An unbounded pull ended before the reserved frame was delivered");
+  run.require_closed();
+}
+
 } // namespace
 
 RUN_TEST("pull_timeout_regression_test", [] {
   using namespace simaai::neat;
 
+  close_after_miss_keeps_last_frame();
+  close_waits_for_reserved_frame();
   seedless_pull_respects_timeout();
   lazy_build_shares_pull_deadline();
 

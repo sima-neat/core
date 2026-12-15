@@ -827,12 +827,12 @@ std::optional<PullError> RunCore::graph_close_detail(simaai::neat::graph::NodeId
   return std::nullopt;
 }
 
-bool RunCore::graph_sink_closed(simaai::neat::graph::NodeId node_id) const {
+bool RunCore::graph_sink_drained(simaai::neat::graph::NodeId node_id) const {
   if (!graph_execution_) {
     return false;
   }
   const auto sink = graph_execution_->sinks.find(node_id);
-  return sink != graph_execution_->sinks.end() && sink->second && sink->second->closed();
+  return sink != graph_execution_->sinks.end() && sink->second && sink->second->drained();
 }
 
 bool RunCore::ensure_graph_pipeline_built(std::size_t index, const Sample& sample, std::string* err,

@@ -233,7 +233,7 @@ struct RunCore : std::enable_shared_from_this<RunCore> {
                                               const PullError* source_close_detail);
   std::optional<PullError> graph_last_error_detail() const;
   std::optional<PullError> graph_close_detail(simaai::neat::graph::NodeId sink_node) const;
-  bool graph_sink_closed(simaai::neat::graph::NodeId node_id) const;
+  bool graph_sink_drained(simaai::neat::graph::NodeId node_id) const;
   bool ensure_graph_pipeline_built(std::size_t index, const Sample& sample, std::string* err,
                                    bool allow_startup_preflight = false,
                                    bool cancel_on_public_input_close = false,
