@@ -310,6 +310,26 @@ RUN_TEST("graph_migration_phaseA4_run_export_test", [] {
             "measured export should nest plugin metrics with explicit runtime_node_id");
   }
 
+  require(measured_json.at("run").at("node_metrics").size() ==
+              json.at("run").at("node_metrics").size(),
+          "empty measured rows should preserve lifetime node metrics");
+  MeasureReport with_nodes;
+  with_nodes.node_metrics.emplace_back().node_id = "measured_node";
+  const auto with_nodes_json = nlohmann::json::parse(run_to_json(run, with_nodes, opt, &err));
+  const auto& rows = with_nodes_json.at("run").at("node_metrics");
+  require(rows.size() == 1 && rows.at(0).at("node_id") == "measured_node" &&
+              rows.at(0).at("aggregation") == "measured_window",
+          "measured rows should replace lifetime node metrics");
+
+  RunExportOptions no_metrics = opt;
+  no_metrics.include_metrics = false;
+  const auto no_metrics_json = nlohmann::json::parse(run_to_json(run, measured, no_metrics, &err));
+  require(no_metrics_json.at("run").at("node_metrics") == nlohmann::json::array(),
+          "measured export without lifetime metrics should preserve an empty node array");
+  require(run_to_json(Run{}, measured, opt, &err).empty() &&
+              err == "run_to_json: Run has no runtime core",
+          "measured export should preserve the missing runtime error");
+
   RunExportOptions wide = opt;
   wide.indent = 1024;
   err.clear();

@@ -207,8 +207,9 @@ def test_run_export_runtime_smoke(tmp_path):
         assert json.loads(post_path.read_text())["schema"] == "sima.neat.graph_run"
 
         export_opt.indent = 1025
-        with pytest.raises(RuntimeError, match=r"misconfig\.option_out_of_range"):
+        with pytest.raises(pyneat.NeatError) as exc:
             run.json(export_opt)
+        assert exc.value.error_code == pyneat.ERROR_OPTION_OUT_OF_RANGE
     finally:
         run.close()
 

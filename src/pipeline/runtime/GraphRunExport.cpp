@@ -1458,6 +1458,43 @@ json measure_report_to_json(const MeasureReport& report, bool include_node_metri
   return out;
 }
 
+json run_document(const Run& run, const RunExportOptions& opt, std::string* err) {
+  const std::shared_ptr<const runtime::RunCore> core = run_internal::core(run);
+  if (!core) {
+    if (err) {
+      *err = "run_to_json: Run has no runtime core";
+    }
+    return {};
+  }
+
+  json root;
+  root["schema"] = "sima.neat.graph_run";
+  root["schema_version"] = 1;
+  root["producer"] = {
+      {"name", "neat"},
+#ifdef SIMANEAT_VERSION_STRING
+      {"version", SIMANEAT_VERSION_STRING},
+#else
+      {"version", "unknown"},
+#endif
+#ifdef SIMANEAT_GIT_SHA
+      {"git", SIMANEAT_GIT_SHA},
+#else
+      {"git", "unknown"},
+#endif
+  };
+  root["label"] = opt.label.empty() ? "run" : opt.label;
+  json metadata = json::object();
+  for (const auto& [key, value] : opt.metadata) {
+    metadata[key] = value;
+  }
+  root["metadata"] = std::move(metadata);
+  root["graph"] = graph_topology_to_json(*core);
+  root["run"] = opt.include_metrics ? run_metrics_to_json(run, *core, opt) : json::object();
+  ensure_graph_topology_from_node_metrics(root);
+  return root;
+}
+
 } // namespace
 
 namespace session_test {
@@ -1472,40 +1509,8 @@ std::string export_graph_topology_for_test(const runtime::ExecutionGraphPlan& pl
 std::string run_to_json(const Run& run, const RunExportOptions& opt, std::string* err) {
   try {
     pipeline_internal::validate_json_indent(opt.indent, "RunExportOptions.indent");
-    const std::shared_ptr<const runtime::RunCore> core = run_internal::core(run);
-    if (!core) {
-      if (err) {
-        *err = "run_to_json: Run has no runtime core";
-      }
-      return {};
-    }
-
-    json root;
-    root["schema"] = "sima.neat.graph_run";
-    root["schema_version"] = 1;
-    root["producer"] = {
-        {"name", "neat"},
-#ifdef SIMANEAT_VERSION_STRING
-        {"version", SIMANEAT_VERSION_STRING},
-#else
-        {"version", "unknown"},
-#endif
-#ifdef SIMANEAT_GIT_SHA
-        {"git", SIMANEAT_GIT_SHA},
-#else
-        {"git", "unknown"},
-#endif
-    };
-    root["label"] = opt.label.empty() ? "run" : opt.label;
-    json metadata = json::object();
-    for (const auto& [key, value] : opt.metadata) {
-      metadata[key] = value;
-    }
-    root["metadata"] = std::move(metadata);
-    root["graph"] = graph_topology_to_json(*core);
-    root["run"] = opt.include_metrics ? run_metrics_to_json(run, *core, opt) : json::object();
-    ensure_graph_topology_from_node_metrics(root);
-    return root.dump(opt.indent);
+    const json root = run_document(run, opt, err);
+    return root.is_null() ? std::string{} : root.dump(opt.indent);
   } catch (const std::exception& e) {
     if (err) {
       *err = std::string("run_to_json failed: ") + e.what();
@@ -1523,20 +1528,16 @@ std::string run_to_json(const Run& run, const MeasureReport& report, const RunEx
                         std::string* err) {
   try {
     pipeline_internal::validate_json_indent(opt.indent, "RunExportOptions.indent");
-    RunExportOptions compact = opt;
-    compact.indent = -1;
-    const std::string base = run_to_json(run, compact, err);
-    if (base.empty()) {
+    json root = run_document(run, opt, err);
+    if (root.is_null()) {
       return {};
     }
-    json root = json::parse(base);
-    json& run_json = root["run"];
-    const json run_lifetime_node_metrics = run_json.value("node_metrics", json::array());
-    const json measured =
+    json& run_json = root.at("run");
+    json measured =
         measure_report_to_json(report, opt.include_node_metrics, opt.include_plugin_metrics,
                                opt.include_empty_node_metrics, opt.include_power);
 
-    run_json["graph_metrics"] = measured.at("graph_metrics");
+    run_json["graph_metrics"] = std::move(measured.at("graph_metrics"));
     const std::shared_ptr<const runtime::RunCore> core_ptr = run_internal::core(run);
     const bool graph_backed = core_ptr && core_ptr->graph_execution_;
     run_json["graph_e2e_latency_ms"] = runtime::graph_e2e_json(
@@ -1545,14 +1546,12 @@ std::string run_to_json(const Run& run, const MeasureReport& report, const RunEx
     if (core_ptr) {
       run_json["output_materialization"] = runtime::output_materialization_json(core_ptr->opt);
     }
-    run_json["path_timing"] = measured.at("path_timing");
-    if (opt.include_node_metrics && measured.contains("node_metrics")) {
-      const json& measured_node_metrics = measured.at("node_metrics");
-      run_json["node_metrics"] = measured_node_metrics.is_array() && !measured_node_metrics.empty()
-                                     ? measured_node_metrics
-                                     : run_lifetime_node_metrics;
-    } else {
-      run_json.erase("node_metrics");
+    run_json["path_timing"] = std::move(measured.at("path_timing"));
+    if (opt.include_node_metrics) {
+      json& rows = measured.at("node_metrics");
+      if (!rows.empty() || !run_json.contains("node_metrics")) {
+        run_json["node_metrics"] = std::move(rows);
+      }
     }
     if (opt.include_plugin_metrics) {
       json* node_metrics = opt.include_node_metrics && run_json.contains("node_metrics") &&
@@ -1563,17 +1562,17 @@ std::string run_to_json(const Run& run, const MeasureReport& report, const RunEx
     } else {
       run_json.erase("plugin_metrics_unattributed");
     }
-    run_json["metrics_sources"] = measured.at("metrics_sources");
-    run_json["plugin_latency"] = measured.at("plugin_latency");
-    run_json["edge_message_latency"] = measured.at("edge_message_latency");
+    run_json["metrics_sources"] = std::move(measured.at("metrics_sources"));
+    run_json["plugin_latency"] = std::move(measured.at("plugin_latency"));
+    run_json["edge_message_latency"] = std::move(measured.at("edge_message_latency"));
     if (measured.contains("warnings")) {
-      run_json["warnings"] = measured.at("warnings");
+      run_json["warnings"] = std::move(measured.at("warnings"));
     } else {
       run_json.erase("warnings");
     }
-    run_json["edge_metrics"] = measured.at("edge_metrics");
-    run_json["edge_metrics_unattributed"] = measured.at("edge_metrics_unattributed");
-    run_json["measurement"] = measured.at("measurement");
+    run_json["edge_metrics"] = std::move(measured.at("edge_metrics"));
+    run_json["edge_metrics_unattributed"] = std::move(measured.at("edge_metrics_unattributed"));
+    run_json["measurement"] = std::move(measured.at("measurement"));
     ensure_graph_topology_from_node_metrics(root);
     return root.dump(opt.indent);
   } catch (const std::exception& e) {
