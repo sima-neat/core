@@ -3,6 +3,7 @@
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
 #include "pipeline/Graph.h"
+#include "pipeline/internal/RealtimeFrameCredit.h"
 #include "pipeline/internal/StageRunCache.h"
 #include "pipeline/runtime/RunCore.h"
 #include "pipeline/runtime/RunInternal.h"
@@ -330,6 +331,30 @@ RUN_TEST("unit_run_timeout_recovery_test", [] {
     expect_run_timeout(run, 0x40);
     expect_payload(run.run(TensorList{input(0x80)}), 0x80, "named graph default-timeout retry");
     expect_no_output(run);
+  }
+  for (bool release_on_pull : {true, false}) {
+    std::cerr << "case: late graph output with release_on_pull=" << release_on_pull << "\n";
+    Run run = build_named_graph("identity sleep-time=500000");
+    expect_run_timeout(run, 0x40);
+    auto core = run_internal::core(run);
+    const auto sink = core->graph_execution().plan.default_output.value().node;
+    auto queued = core->graph_pull_msg_with_restore_reservation(sink, kLongTimeoutMs);
+    require(queued.has_value(), "missing late output");
+    auto lane = pipeline_internal::make_realtime_frame_credit_lane(1);
+    const auto id = pipeline_internal::next_realtime_frame_credit_namespace();
+    require(lane->gate->try_acquire() &&
+                pipeline_internal::register_realtime_frame_credit(id, "image", 1, lane),
+            "could not register frame credit");
+    pipeline_internal::attach_realtime_frame_credit_to_sample(queued->sample,
+                                                              {id, "image", 1, -1, -1, true});
+    queued->release_credits_on_pull = release_on_pull;
+    require(core->graph_restore_reserved_sink_front(sink, std::move(*queued)),
+            "could not restore late output");
+    expect_run_output(run, 0x80);
+    const auto released = lane->released_by_output.load();
+    pipeline_internal::release_all_registered_realtime_frame_credits(id, "test-cleanup");
+    require(released == (release_on_pull ? 1U : 0U),
+            "late discard must release only credits owned by the queue");
   }
   {
     std::cerr << "case: run() after a timed-out run()\n";

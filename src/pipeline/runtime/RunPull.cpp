@@ -121,10 +121,12 @@ void settle_owed_run_output(runtime::RunCore& core) {
       "outputs with pull() before retrying, or rebuild the Run if they never arrive."));
 }
 
-void drop_run_output(runtime::RunCore& core, const Sample& sample) {
+void drop_run_output(runtime::RunCore& core, const Sample& sample, bool release_credits = true) {
   settle_owed_run_output(core);
   core.outputs_dropped.fetch_add(1, std::memory_order_relaxed);
-  pipeline_internal::release_realtime_frame_credits_for_sample(sample, "run-late-output");
+  if (release_credits) {
+    pipeline_internal::release_realtime_frame_credits_for_sample(sample, "run-late-output");
+  }
 }
 
 // Release already queued outputs before a blocking retry can fill the input queue.
@@ -142,12 +144,12 @@ void discard_ready_run_outputs(runtime::RunCore& core) {
       if (seq < 0 || core.caller_supplied_sequence.load(std::memory_order_relaxed)) {
         if (!core.graph_restore_reserved_sink_front(endpoint->node, std::move(*queued))) {
           (void)core.graph_release_sink_restore_reservation(endpoint->node);
-          drop_run_output(core, queued->sample);
+          drop_run_output(core, queued->sample, queued->release_credits_on_pull);
         }
         throw_uncorrelated_run_recovery();
       }
       (void)core.graph_release_sink_restore_reservation(endpoint->node);
-      drop_run_output(core, queued->sample);
+      drop_run_output(core, queued->sample, queued->release_credits_on_pull);
     }
     return;
   }
@@ -267,13 +269,13 @@ PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
     } catch (...) {
       if (!core.graph_restore_reserved_sink_front(node_id, std::move(*queued))) {
         (void)core.graph_release_sink_restore_reservation(node_id);
-        drop_run_output(core, queued->sample);
+        drop_run_output(core, queued->sample, queued->release_credits_on_pull);
       }
       throw;
     }
     if (late_output) {
       (void)core.graph_release_sink_restore_reservation(node_id);
-      drop_run_output(core, queued->sample);
+      drop_run_output(core, queued->sample, queued->release_credits_on_pull);
       continue;
     }
     const auto delivery = core.graph_sink_delivery(node_id);
