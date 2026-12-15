@@ -149,35 +149,38 @@ for i in range(count):
 `(x1, y1, x2, y2)` отримано з `(x, y, x+w, y+h)` і обмежено діапазоном
 координат зображення.
 
-### Контракт перевизначення: розміри під час виконання проти значень за замовчуванням з архіву моделі
+### Правила перевизначення для декодування, прив’язаного до моделі
 
-`SimaBoxDecode` створюється з навченого архіву моделі, у якому упаковано
-значення за замовчуванням для `decode_type`, `detection_threshold`, `nms_iou_threshold`,
-`top_k`, `original_width` і `original_height`. Публічний конструктор
+У C++ задайте `Model::Options::decode_type` під час створення моделі.
+Передайте відповідні `stages::BoxDecodeOptions` до `stages::BoxDecodeResults`.
+Ці параметри налаштовують лише цей виклик і не змінюють маршрут моделі. У прикладі:
 
 ```cpp
-SimaBoxDecode(const Model& model,
-              const std::string& decode_type = "",
-              int original_width = 0, int original_height = 0,
-              double detection_threshold = 0.0,
-              double nms_iou_threshold = 0.0,
-              int top_k = 0);
+simaai::neat::stages::BoxDecodeOptions box(simaai::neat::BoxDecodeType::YoloV8);
+box.detection_threshold = 0.55;
+box.nms_iou_threshold = 0.5;
+box.top_k = 100;
 ```
 
-і його відповідник у Python `pyneat.nodes.sima_box_decode(model, ...)` застосовують до кожного поля просте
-правило: «додатне значення перевизначає, нуль або порожнє значення зберігає».
+У прикладі Python параметри `decode_type`, `score_threshold`,
+`nms_iou_threshold` і `top_k` задають у `ModelOptions` перед створенням моделі.
 
-> **Примітка щодо назв.** `detection_threshold` — це назва, яку використовує
-> конструктор `SimaBoxDecode`. `ModelOptions.score_threshold` (його використовує
-> навчальний посібник Python) передається в той самий аргумент. Обидві назви
-> позначають той самий параметр.
+> **Примітка щодо назв.** `detection_threshold` у параметрах етапу C++ та
+> `ModelOptions.score_threshold` у прикладі Python задають той самий поріг оцінки виявлення.
+
+Обидва приклади беруть розміри початкового кадру з метаданих попередньої обробки.
+Аргументи розмірів у таблиці нижче призначені для безпосереднього створення вузла,
+прив’язаного до моделі, як-от `nodes::SimaBoxDecode(...)` у C++ або
+`pyneat.nodes.sima_box_decode(model, ...)` у Python, а не для параметрів етапу.
+Під час декодування з прив’язкою до моделі додатні пороги й обмеження
+перевизначають чинні значення моделі, а нуль залишає їх без змін.
+У таблиці припускається, що модель використовує числові значення за замовчуванням зі свого архіву.
 
 | Аргумент під час виконання | Передане значення | Поведінка |
 | --- | --- | --- |
-| `decode_type` | `""` (порожній рядок) | зберегти значення з архіву моделі або визначене за шляхом моделі |
-| `decode_type` | непорожній рядок | перевизначити значення з архіву моделі для цього запуску |
-| `original_width` / `original_height` | `0` | взяти розмір початкового кадру з метаданих попередньої обробки |
-| `original_width` / `original_height` | додатне ціле число | переписати `original_width` / `original_height` у чинній конфігурації |
+| `decode_type` | явно задане значення переліку `BoxDecodeType` | вибрати сімейство декодування, сумісне з налаштованою моделлю |
+| `original_width` / `original_height` | обидва дорівнюють `0` | взяти розміри початкового кадру з метаданих попередньої обробки |
+| `original_width` / `original_height` | два додатні цілі числа | задати ширину й висоту початкового кадру для вузла, який створюється безпосередньо |
 | `detection_threshold` | `0.0` | зберегти поріг, упакований в архів моделі |
 | `detection_threshold` | `> 0.0` | перевизначити (також вмикає попередження YOLOv8 про різке зростання витрат, описане нижче) |
 | `nms_iou_threshold` | `0.0` | зберегти NMS IoU, упакований в архів моделі |
@@ -185,22 +188,8 @@ SimaBoxDecode(const Model& model,
 | `top_k` | `0` | зберегти top-K, упакований в архів моделі |
 | `top_k` | `> 0` | перевизначити |
 
-Правило діє окремо для кожного поля:
-
-- **Шлях Python** — навчальний посібник перевизначає `decode_type`,
-  `detection_threshold`, `nms_iou_threshold` і `top_k`, а
-  `original_width` / `original_height` залишає рівними `0`.
-- **Шлях C++** — `read_detection_boxes.cpp` передає `0.55f, 0.5f, 100` (тобто
-  `detection_threshold`, `nms_iou_threshold` і `top_k` перевизначено),
-  і залишає `original_width` / `original_height` рівними `0`.
-
 Практичні наслідки:
 
-- Залишайте `original_width` і `original_height` рівними `0`. Тоді декодер
-  зчитує розмір кожного кадру з метаданих попередньої обробки, тож координати
-  потрапляють у пікселі початкового кадру за будь-якого розміру кадру. Додатне
-  значення натомість переводить кожну рамку в цей фіксований простір координат,
-  незалежно від розміру кадру.
 - Залишити `detection_threshold` і `nms_iou_threshold` рівними `0.0` —
   найнадійніший спосіб отримати перевірені значення за замовчуванням з архіву моделі; перевизначайте їх лише тоді, коли
   свідомо їх переналаштовуєте.
@@ -248,20 +237,13 @@ SimaBoxDecode(const Model& model,
 
 Поведінка з негайною відмовою:
 - `stages::BoxDecodeOptions` треба створювати явно, із зазначенням типу декодування.
-- `stages::BoxDecode(...)` і `nodes::SimaBoxDecode(...)` одразу завершуються помилкою для `BoxDecodeType::Unspecified`.
+- `stages::BoxDecode(...)` не приймає `BoxDecodeType::Unspecified`.
 
-Явне задання типу декодування:
-
-```cpp
-simaai::neat::stages::BoxDecodeOptions opt(simaai::neat::BoxDecodeType::YoloV8);
-opt.detection_threshold = 0.25;
-opt.nms_iou_threshold = 0.5;
-opt.top_k = 100;
-```
+У Python задайте тип декодування в параметрах моделі:
 
 ```python
-opt = neat.ModelOptions()
-opt.decode_type = neat.BoxDecodeType.YoloV8
+opt = pyneat.ModelOptions()
+opt.decode_type = pyneat.BoxDecodeType.YoloV8
 ```
 
 ## Run

@@ -126,29 +126,36 @@ for i in range(count):
 
 C++ では、`stages::BoxDecodeResults` が `BoxDecodeResultList` を返します。チュートリアルでは、リストが空でないことを確認してから先頭の結果を読み取ります。その結果に含まれる各 `Box` は解析済みで、`(x1, y1, x2, y2)` は `(x, y, x+w, y+h)` から求めた値を画像の範囲内に収めたものです。
 
-### オーバーライド契約：ランタイムの次元とパッケージ化されたモデルアーカイブのデフォルト値
+### モデルに結び付いたデコードの上書き規則
 
-`SimaBoxDecode` は学習済みモデルのアーカイブから構築します。アーカイブには `decode_type`、`detection_threshold`、`nms_iou_threshold`、`top_k`、`original_width`、`original_height` の既定値が含まれます。C++ の公開コンストラクターは次のとおりです。
+C++ では、モデルの構築時に `Model::Options::decode_type` を設定します。これと一致する
+`stages::BoxDecodeOptions` を `stages::BoxDecodeResults` に渡します。このオプションが設定するのは
+その呼び出しだけで、モデルのルートは変わりません。このチュートリアルでは次のように設定します。
 
 ```cpp
-SimaBoxDecode(const Model& model,
-              const std::string& decode_type = "",
-              int original_width = 0, int original_height = 0,
-              double detection_threshold = 0.0,
-              double nms_iou_threshold = 0.0,
-              int top_k = 0);
+simaai::neat::stages::BoxDecodeOptions box(simaai::neat::BoxDecodeType::YoloV8);
+box.detection_threshold = 0.55;
+box.nms_iou_threshold = 0.5;
+box.top_k = 100;
 ```
 
-C++ のコンストラクターと、対応する Python の `pyneat.nodes.sima_box_decode(model, ...)` は、フィールドごとに同じ規則に従います。正の値を指定すると上書きし、ゼロまたは空の値を指定すると既存の設定を維持します。
+Python 版では、モデルを構築する前に `ModelOptions` の `decode_type`、`score_threshold`、
+`nms_iou_threshold`、`top_k` を設定します。
 
-> **命名に関する注意:** `detection_threshold` は、`SimaBoxDecode` のコンストラクタで使用される名前です。`ModelOptions.score_threshold` (Python のチュートリアルで使用) は、同じ引数に渡されます。これら 2 つの名前は、同じ基盤となる制御を指します。
+> **名前の違い。** C++ のステージオプションの `detection_threshold` と、この Python 版で使う
+> `ModelOptions.score_threshold` は、どちらも検出スコアのしきい値を設定します。
+
+どちらのチュートリアルも、元のフレームの寸法を前処理メタデータから取得します。以下の寸法引数は
+C++ の `nodes::SimaBoxDecode(...)` や Python の `pyneat.nodes.sima_box_decode(model, ...)` で
+モデルに結び付いたノードを直接作るときのもので、ステージオプションではありません。モデルに結び付いた
+デコードでは、正のしきい値と上限を指定するとモデルで解決済みの値を上書きし、ゼロを指定すると
+その値を維持します。この表は、モデルがアーカイブの数値の既定値を使う場合を前提としています。
 
 | ランタイム引数 | 渡される値 | 動作 |
 |---|---|---|
-| `decode_type` | `""` (空) | モデルアーカイブ / モデルパス推論を保持 |
-| `decode_type` | 空でない文字列 | この実行のためにモデルアーカイブの値を上書き |
-| `original_width` / `original_height` | `0` | 前処理メタデータからソースサイズを取得 |
-| `original_width` / `original_height` | 正の整数 | 有効な構成における `original_width` / `original_height` を書き換える |
+| `decode_type` | 明示的な `BoxDecodeType` 列挙値 | 設定済みのモデルに対応するデコード方式を選ぶ |
+| `original_width` / `original_height` | 両方とも `0` | 前処理メタデータから元のフレームの寸法を取得する |
+| `original_width` / `original_height` | 両方とも正の整数 | 直接構築するノードに元のフレームの幅と高さを設定する |
 | `detection_threshold` | `0.0` | モデルアーカイブにパッケージ化された閾値を保持 |
 | `detection_threshold` | `> 0.0` | 上書き (YOLOv8 のクリフ警告もトリガー) |
 | `nms_iou_threshold` | `0.0` | モデルアーカイブにパッケージ化された NMS IoU を保持 |
@@ -156,14 +163,8 @@ C++ のコンストラクターと、対応する Python の `pyneat.nodes.sima_
 | `top_k` | `0` | モデルアーカイブにパッケージ化されたトップ K を保持 |
 | `top_k` | `> 0` | 上書き |
 
-このルールは、フィールドごとに厳密に適用されます。
-
-- **Python パス** — チュートリアルでは `decode_type`、`detection_threshold`、`nms_iou_threshold`、および `top_k` が上書きされ、`original_width` / `original_height` は `0` のままです。
-- **C++ パス** — `read_detection_boxes.cpp` は `0.55f, 0.5f, 100` を渡します (したがって、`detection_threshold`、`nms_iou_threshold`、および `top_k` が上書きされます)、`original_width` / `original_height` は `0` のままです。
-
 実用的な影響:
 
-- `original_width` と `original_height` は `0` のままにしてください。デコーダーは各フレームのサイズを前処理メタデータから読み取るため、どのフレームサイズでも座標がソースピクセルに一致します。正の値を指定すると、フレームサイズに関係なく、すべてのボックスがその固定された座標空間にマッピングされます。
 - `detection_threshold` と `nms_iou_threshold` を `0.0` のままにしておくことは、モデルアーカイブの検証済みのデフォルトを取得する最も安全な方法です。意図的に再調整する場合にのみ上書きしてください。
 - `detection_threshold` を低い値に設定する場合は、注意してください。値が低いほど、しきい値処理を通過する候補ボックスが多くなり、NMS のコストは、生き残ったボックスの数の 2 乗に比例して増加します。したがって、非常に低いしきい値は、後処理の計算量とレイテンシーを大幅に増加させる可能性があります。弱い検出を捉えるために必要な範囲までのみ値を下げ、`top_k` と組み合わせて、最悪の場合の数を制限します。
 
@@ -203,20 +204,13 @@ C++ のコンストラクターと、対応する Python の `pyneat.nodes.sima_
 
 早期失敗動作:
 - `stages::BoxDecodeOptions` は、デコードタイプを使用して明示的に構築する必要があります。
-- `stages::BoxDecode(...)` および `nodes::SimaBoxDecode(...)` は、`BoxDecodeType::Unspecified` の場合に早期に失敗します。
+- `stages::BoxDecode(...)` は `BoxDecodeType::Unspecified` を受け付けません。
 
-デコードタイプを明示的に設定する:
-
-```cpp
-simaai::neat::stages::BoxDecodeOptions opt(simaai::neat::BoxDecodeType::YoloV8);
-opt.detection_threshold = 0.25;
-opt.nms_iou_threshold = 0.5;
-opt.top_k = 100;
-```
+Python ではモデルオプションでデコードタイプを選択します。
 
 ```python
-opt = neat.ModelOptions()
-opt.decode_type = neat.BoxDecodeType.YoloV8
+opt = pyneat.ModelOptions()
+opt.decode_type = pyneat.BoxDecodeType.YoloV8
 ```
 
 ## Run

@@ -131,29 +131,35 @@ for i in range(count):
 
 在 C++ 中，`stages::BoxDecodeResults` 會傳回 `BoxDecodeResultList`。教學程式會確認清單不為空，再讀取第一筆結果。結果中每個已解析的 `Box` 的 `(x1, y1, x2, y2)` 都取自 `(x, y, x+w, y+h)`，且座標會限制在影像範圍內。
 
-### 覆寫合約：執行階段尺寸與封裝模型封存檔的預設值
+### 模型繫結解碼的覆寫規則
 
-`SimaBoxDecode` 是從一個經過訓練的模型封存檔建構而成，該模型封存檔包含 `decode_type`、`detection_threshold`、`nms_iou_threshold`、`top_k`、`original_width` 和 `original_height` 的封裝預設值。 公開建構函式為：
+在 C++ 中，建立模型時請先設定 `Model::Options::decode_type`，再將相符的
+`stages::BoxDecodeOptions` 傳給 `stages::BoxDecodeResults`。這些選項只設定當次呼叫，
+不會變更模型的路由。教學範例的設定如下：
 
 ```cpp
-SimaBoxDecode(const Model& model,
-              const std::string& decode_type = "",
-              int original_width = 0, int original_height = 0,
-              double detection_threshold = 0.0,
-              double nms_iou_threshold = 0.0,
-              int top_k = 0);
+simaai::neat::stages::BoxDecodeOptions box(simaai::neat::BoxDecodeType::YoloV8);
+box.detection_threshold = 0.55;
+box.nms_iou_threshold = 0.5;
+box.top_k = 100;
 ```
 
-以及其 Python 版本 `pyneat.nodes.sima_box_decode(model, ...)`，每個欄位都使用一個簡單的「正值覆寫，零/空值保留」規則。
+Python 教學程式在建立模型前，會先在 `ModelOptions` 設定 `decode_type`、`score_threshold`、
+`nms_iou_threshold` 和 `top_k`。
 
-> **命名注意事項。** `detection_threshold` 是 `SimaBoxDecode` 建構函式使用的名稱。`ModelOptions.score_threshold`（用於 Python 教程中）會傳遞到同一個參數。這兩個名稱指的是相同的底層控制項。
+> **命名說明。** C++ 階段選項中的 `detection_threshold` 與 Python 教學中的
+> `ModelOptions.score_threshold` 都用來設定偵測分數閾值。
+
+兩個範例都從預處理中繼資料讀取來源尺寸。下表的尺寸引數適用於直接建立繫結模型的節點，
+例如 C++ 的 `nodes::SimaBoxDecode(...)` 或 Python 的 `pyneat.nodes.sima_box_decode(model, ...)`，
+並不是階段選項。解碼器與模型繫結時，正值的閾值和上限會覆寫模型已解析的設定值；零則保留該值。
+下表假設模型使用封存檔中的數值預設設定。
 
 | 執行階段參數 | 傳遞的值 | 行為 |
 |---|---|---|
-| `decode_type` | `""`（空） | 保留模型封存檔 / 模型路徑推論 |
-| `decode_type` | 非空字串 | 覆寫此執行次數的模型封存檔值 |
-| `original_width` / `original_height` | `0` | 從預處理中繼資料取得來源尺寸 |
-| `original_width` / `original_height` | 正整數 | 覆寫有效設定中的 `original_width` / `original_height` |
+| `decode_type` | 明確指定 `BoxDecodeType` 列舉值 | 選擇與已設定模型相容的解碼類型 |
+| `original_width` / `original_height` | 兩者都是 `0` | 從預處理中繼資料取得來源尺寸 |
+| `original_width` / `original_height` | 兩者都是正整數 | 為直接建立的節點設定原始影格的寬度和高度 |
 | `detection_threshold` | `0.0` | 保留模型封存檔封裝的閾值 |
 | `detection_threshold` | `> 0.0` | 覆寫（同時觸發下面的 YOLOv8 臨界警告） |
 | `nms_iou_threshold` | `0.0` | 保留模型封存檔封裝的 NMS IoU |
@@ -161,14 +167,8 @@ SimaBoxDecode(const Model& model,
 | `top_k` | `0` | 保留模型封存檔封裝的 top-K |
 | `top_k` | `> 0` | 覆寫 |
 
-該規則嚴格適用於每個欄位：
-
-- **Python 路徑** — 教程覆寫了 `decode_type`、`detection_threshold`、`nms_iou_threshold` 和 `top_k`，並將 `original_width` / `original_height` 保持為 `0`。
-- **C++ 路徑** — `read_detection_boxes.cpp` 傳遞了 `0.55f, 0.5f, 100`（因此 `detection_threshold`、`nms_iou_threshold` 和 `top_k` 均被覆寫），並將 `original_width` / `original_height` 保持為 `0`。
-
 實際影響：
 
-- 將 `original_width` 和 `original_height` 保持為 `0`。解碼器便會從預處理中繼資料讀取每一幀的尺寸，因此無論幀尺寸為何，坐標都會定位在原始像素中。若設定為正值，則無論幀尺寸為何，每個框都會改為映射到該固定的座標空間。
 - 將 `detection_threshold` 和 `nms_iou_threshold` 保持在 `0.0` 是獲得模型封存檔驗證的預設值的最安全方法；只有在您有意重新調整時才覆寫。
 - 明智地使用較低的 `detection_threshold`。 閾值越低，通過閾值處理的候選框越多，NMS 的成本隨著存活框的數量呈平方增長——因此，非常低的閾值會顯著增加後處理計算量和延遲。 僅將其降低到您需要檢測到弱檢測的程度；將其與 `top_k` 搭配使用，以限制最壞情況。
 
@@ -208,20 +208,13 @@ SimaBoxDecode(const Model& model,
 
 快速失敗機制：
 - `stages::BoxDecodeOptions` 需要以解碼類型明確建構。
-- `stages::BoxDecode(...)` 和 `nodes::SimaBoxDecode(...)` 遇到 `BoxDecodeType::Unspecified` 時會快速失敗。
+- `stages::BoxDecode(...)` 不接受 `BoxDecodeType::Unspecified`。
 
-明確設定解碼類型：
-
-```cpp
-simaai::neat::stages::BoxDecodeOptions opt(simaai::neat::BoxDecodeType::YoloV8);
-opt.detection_threshold = 0.25;
-opt.nms_iou_threshold = 0.5;
-opt.top_k = 100;
-```
+在 Python 中，請在模型選項中選擇解碼類型：
 
 ```python
-opt = neat.ModelOptions()
-opt.decode_type = neat.BoxDecodeType.YoloV8
+opt = pyneat.ModelOptions()
+opt.decode_type = pyneat.BoxDecodeType.YoloV8
 ```
 
 ## Run

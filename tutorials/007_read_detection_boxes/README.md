@@ -150,35 +150,38 @@ checks that the list is nonempty and reads its front result. Each parsed
 `Box` in that result has `(x1, y1, x2, y2)` populated from `(x, y, x+w, y+h)`
 and clamped to the image.
 
-### Override contract: runtime dims vs. packaged model archive defaults
+### Override contract for model-bound decoding
 
-`SimaBoxDecode` is constructed from a trained model archive that ships with packaged
-defaults for `decode_type`, `detection_threshold`, `nms_iou_threshold`,
-`top_k`, `original_width`, and `original_height`. The public constructor
+In C++, set `Model::Options::decode_type` when constructing the model. Pass
+matching `stages::BoxDecodeOptions` to `stages::BoxDecodeResults`: the options
+configure that call without changing the model's route. The tutorial uses:
 
 ```cpp
-SimaBoxDecode(const Model& model,
-              const std::string& decode_type = "",
-              int original_width = 0, int original_height = 0,
-              double detection_threshold = 0.0,
-              double nms_iou_threshold = 0.0,
-              int top_k = 0);
+simaai::neat::stages::BoxDecodeOptions box(simaai::neat::BoxDecodeType::YoloV8);
+box.detection_threshold = 0.55;
+box.nms_iou_threshold = 0.5;
+box.top_k = 100;
 ```
 
-and its Python twin `pyneat.nodes.sima_box_decode(model, ...)` use a simple
-"positive overrides, zero/empty preserves" rule per field.
+In Python, the tutorial sets `decode_type`, `score_threshold`,
+`nms_iou_threshold`, and `top_k` on `ModelOptions` before constructing the model.
 
-> **Naming note.** `detection_threshold` is the name used by
-> `SimaBoxDecode`'s constructor. `ModelOptions.score_threshold` (used in the
-> Python tutorial) is plumbed into that same argument. The two names refer
-> to the same underlying control.
+> **Naming note.** `detection_threshold` in the C++ stage options and
+> `ModelOptions.score_threshold` in the Python tutorial both set the detection
+> score threshold.
+
+Both tutorial paths read the source dimensions from preprocess metadata. The
+dimension arguments below are for direct model-bound nodes, such as
+`nodes::SimaBoxDecode(...)` in C++ and `pyneat.nodes.sima_box_decode(model, ...)`
+in Python, not for the stage options. For model-bound decoding, positive
+thresholds and caps override the resolved model values; zero keeps them. The
+table assumes the model uses its packaged numeric defaults.
 
 | Runtime argument | Value passed | Behavior |
 | --- | --- | --- |
-| `decode_type` | `""` (empty) | preserve model archive / model-path inference |
-| `decode_type` | non-empty string | override the model archive value for this run |
-| `original_width` / `original_height` | `0` | take the source size from preprocess metadata |
-| `original_width` / `original_height` | positive int | rewrite `original_width` / `original_height` in the effective config |
+| `decode_type` | explicit `BoxDecodeType` enum | select a decode family compatible with the configured model |
+| `original_width` / `original_height` | both `0` | take the source size from preprocess metadata |
+| `original_width` / `original_height` | two positive integers | set the original frame width and height for the direct node |
 | `detection_threshold` | `0.0` | preserve model archive packaged threshold |
 | `detection_threshold` | `> 0.0` | override (also triggers the YOLOv8 cliff-warning below) |
 | `nms_iou_threshold` | `0.0` | preserve model archive packaged NMS IoU |
@@ -186,21 +189,8 @@ and its Python twin `pyneat.nodes.sima_box_decode(model, ...)` use a simple
 | `top_k` | `0` | preserve model archive packaged top-K |
 | `top_k` | `> 0` | override |
 
-The rule is strictly per-field:
-
-- **Python path** — the tutorial overrides `decode_type`,
-  `detection_threshold`, `nms_iou_threshold`, and `top_k`, and leaves
-  `original_width` / `original_height` at `0`.
-- **C++ path** — `read_detection_boxes.cpp` passes `0.55f, 0.5f, 100` (so
-  `detection_threshold`, `nms_iou_threshold`, and `top_k` are overridden)
-  and leaves `original_width` / `original_height` at `0`.
-
 Practical consequences:
 
-- Leave `original_width` and `original_height` at `0`. The decoder then
-  reads each frame's size from preprocess metadata, so coordinates land in
-  source pixels for any frame size. A positive value maps every box into that
-  fixed coordinate space instead, whatever the frame size.
 - Leaving `detection_threshold` and `nms_iou_threshold` at `0.0` is the
   safest way to get the model archive's validated defaults; only override when you are
   deliberately retuning.
@@ -248,20 +238,13 @@ Core tensor contract rules:
 
 Fail-fast behavior:
 - `stages::BoxDecodeOptions` requires explicit construction with a decode type.
-- `stages::BoxDecode(...)` and `nodes::SimaBoxDecode(...)` fail fast on `BoxDecodeType::Unspecified`.
+- `stages::BoxDecode(...)` rejects `BoxDecodeType::Unspecified`.
 
-Setting the decode type explicitly:
-
-```cpp
-simaai::neat::stages::BoxDecodeOptions opt(simaai::neat::BoxDecodeType::YoloV8);
-opt.detection_threshold = 0.25;
-opt.nms_iou_threshold = 0.5;
-opt.top_k = 100;
-```
+Select the decode type on the Python model:
 
 ```python
-opt = neat.ModelOptions()
-opt.decode_type = neat.BoxDecodeType.YoloV8
+opt = pyneat.ModelOptions()
+opt.decode_type = pyneat.BoxDecodeType.YoloV8
 ```
 
 ## Run

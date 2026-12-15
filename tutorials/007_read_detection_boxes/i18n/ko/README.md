@@ -126,29 +126,36 @@ for i in range(count):
 
 C++에서 `stages::BoxDecodeResults`는 `BoxDecodeResultList`를 반환합니다. 튜토리얼은 목록이 비어 있지 않은지 확인하고 첫 번째 결과를 읽습니다. 그 결과에서 파싱된 각 `Box`의 `(x1, y1, x2, y2)`는 `(x, y, x+w, y+h)`에서 계산되며 이미지 범위로 제한됩니다.
 
-### 오버라이드 계약: 런타임 차원 대 패키지된 모델 아카이브 기본값
+### 모델에 연결된 디코딩의 재정의 규칙
 
-`SimaBoxDecode`는 학습된 모델의 아카이브로 생성합니다. 이 아카이브에는 `decode_type`, `detection_threshold`, `nms_iou_threshold`, `top_k`, `original_width`, `original_height`의 기본값이 포함되어 있습니다. C++의 공개 생성자는 다음과 같습니다.
+C++에서는 모델을 생성할 때 `Model::Options::decode_type`을 설정합니다. 이 유형과 일치하는
+`stages::BoxDecodeOptions`를 `stages::BoxDecodeResults`에 전달합니다. 이 옵션은 해당 호출만
+설정하며 모델의 경로는 변경하지 않습니다. 튜토리얼에서는 다음과 같이 설정합니다.
 
 ```cpp
-SimaBoxDecode(const Model& model,
-              const std::string& decode_type = "",
-              int original_width = 0, int original_height = 0,
-              double detection_threshold = 0.0,
-              double nms_iou_threshold = 0.0,
-              int top_k = 0);
+simaai::neat::stages::BoxDecodeOptions box(simaai::neat::BoxDecodeType::YoloV8);
+box.detection_threshold = 0.55;
+box.nms_iou_threshold = 0.5;
+box.top_k = 100;
 ```
 
-C++ 생성자와 이에 대응하는 Python의 `pyneat.nodes.sima_box_decode(model, ...)`는 필드별로 같은 규칙을 따릅니다. 양수를 지정하면 값을 재정의하고, 0 또는 빈 값을 지정하면 기존 설정을 유지합니다.
+Python 튜토리얼에서는 모델을 만들기 전에 `ModelOptions`의 `decode_type`, `score_threshold`,
+`nms_iou_threshold`, `top_k`를 설정합니다.
 
-> **이름 지정 참고 사항:** `detection_threshold`는 `SimaBoxDecode`의 생성자에서 사용하는 이름입니다. `ModelOptions.score_threshold` (Python 튜토리얼에서 사용)는 동일한 인수로 전달됩니다. 두 이름은 동일한 기본 제어를 나타냅니다.
+> **이름 참고.** C++ 스테이지 옵션의 `detection_threshold`와 Python 튜토리얼의
+> `ModelOptions.score_threshold`는 모두 탐지 점수 임계값을 설정합니다.
+
+두 튜토리얼 모두 전처리 메타데이터에서 원본 프레임 크기를 읽습니다. 아래의 크기 인수는 C++의
+`nodes::SimaBoxDecode(...)` 또는 Python의 `pyneat.nodes.sima_box_decode(model, ...)`로
+모델에 연결된 노드를 직접 생성할 때 사용하며, 스테이지 옵션에는 속하지 않습니다. 모델에 연결된
+디코딩에서는 양수 임계값과 상한이 모델에 확정된 값을 재정의하며, 0은 그 값을 유지합니다.
+이 표는 모델이 아카이브에 포함된 숫자 기본값을 사용한다고 가정합니다.
 
 | 런타임 인자 | 전달 값 | 동작 |
 |---|---|---|
-| `decode_type` | `""` (빈 값) | 모델 아카이브 / 모델 경로 추론 보존 |
-| `decode_type` | 빈 값이 아닌 문자열 | 이번 실행에 대한 모델 아카이브 값 재정의 |
-| `original_width` / `original_height` | `0` | 전처리 메타데이터에서 소스 크기를 가져옴 |
-| `original_width` / `original_height` | 양의 정수 | 유효한 구성에서 `original_width` / `original_height` 재작성 |
+| `decode_type` | 명시적 `BoxDecodeType` 열거 값 | 구성된 모델과 호환되는 디코딩 계열 선택 |
+| `original_width` / `original_height` | 둘 다 `0` | 전처리 메타데이터에서 원본 프레임 크기 읽기 |
+| `original_width` / `original_height` | 둘 다 양의 정수 | 직접 생성하는 노드에 원본 프레임의 너비와 높이 설정 |
 | `detection_threshold` | `0.0` | 모델 아카이브에 패키징된 임계값 보존 |
 | `detection_threshold` | `> 0.0` | 재정의 (YOLOv8 경고도 트리거됨) |
 | `nms_iou_threshold` | `0.0` | 모델 아카이브에 패키징된 NMS IoU 보존 |
@@ -156,14 +163,8 @@ C++ 생성자와 이에 대응하는 Python의 `pyneat.nodes.sima_box_decode(mod
 | `top_k` | `0` | 모델 아카이브에 패키징된 상위 K 값 보존 |
 | `top_k` | `> 0` | 재정의 |
 
-규칙은 각 필드에 엄격하게 적용됩니다.
-
-- **Python 경로** — 튜토리얼은 `decode_type`, `detection_threshold`, `nms_iou_threshold` 및 `top_k`를 재정의하고, `original_width` / `original_height`는 `0`으로 둡니다.
-- **C++ 경로** — `read_detection_boxes.cpp`는 `0.55f, 0.5f, 100`를 전달합니다 (따라서 `detection_threshold`, `nms_iou_threshold` 및 `top_k`가 재정의됨) `original_width` / `original_height`는 `0`으로 둡니다.
-
 실질적인 결과:
 
-- `original_width` 및 `original_height`는 `0`으로 두십시오. 그러면 디코더가 전처리 메타데이터에서 각 프레임의 크기를 읽으므로, 프레임 크기와 관계없이 좌표가 소스 픽셀에 위치합니다. 양수 값을 지정하면 프레임 크기와 관계없이 모든 박스가 그 고정된 좌표 공간으로 매핑됩니다.
 - `detection_threshold` 및 `nms_iou_threshold`를 `0.0`으로 유지하는 것이 모델 아카이브의 검증된 기본값을 얻는 가장 안전한 방법입니다. 의도적으로 재조정할 때만 재정의하십시오.
 - 낮은 `detection_threshold`를 신중하게 사용하십시오. 값이 낮을수록 임계값을 통과하는 후보 박스의 수가 많아지고, NMS 비용은 생존 박스 수의 제곱에 따라 증가하므로 매우 낮은 임계값은 후처리 계산 및 지연 시간을 크게 증가시킬 수 있습니다. 약한 감지를 감지해야 하는 만큼만 낮추고, `top_k`와 함께 사용하여 최악의 경우를 제한하십시오.
 
@@ -203,20 +204,13 @@ C++ 생성자와 이에 대응하는 Python의 `pyneat.nodes.sima_box_decode(mod
 
 빠른 실패 동작:
 - `stages::BoxDecodeOptions`는 디코딩 유형으로 명시적으로 구성해야 합니다.
-- `stages::BoxDecode(...)` 및 `nodes::SimaBoxDecode(...)`는 `BoxDecodeType::Unspecified`에서 빠르게 실패합니다.
+- `stages::BoxDecode(...)`는 `BoxDecodeType::Unspecified`를 허용하지 않습니다.
 
-디코딩 유형을 명시적으로 설정:
-
-```cpp
-simaai::neat::stages::BoxDecodeOptions opt(simaai::neat::BoxDecodeType::YoloV8);
-opt.detection_threshold = 0.25;
-opt.nms_iou_threshold = 0.5;
-opt.top_k = 100;
-```
+Python에서는 모델 옵션에서 디코딩 유형을 선택합니다.
 
 ```python
-opt = neat.ModelOptions()
-opt.decode_type = neat.BoxDecodeType.YoloV8
+opt = pyneat.ModelOptions()
+opt.decode_type = pyneat.BoxDecodeType.YoloV8
 ```
 
 ## Run
