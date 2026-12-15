@@ -598,6 +598,16 @@ std::uint64_t bev_pool_plan_capacity_bytes(const SimaBEVPoolPlanOptions& opt,
   return checked_add(bytes, checked_mul(8, points, node), node);
 }
 
+void require_plan_request_options(const SimaBEVPoolPlanOptions& opt) {
+  // V2 budgets its context cache per channel; no graph input carries the
+  // consumer's channel count, so the caller states it.
+  if (opt.format == SimaBEVPoolPlanFormat::V2 && opt.context_channels <= 0)
+    throw KernelRequestError(
+        "SimaBEVPoolPlan: format V2 (the default) needs context_channels, the channel count C "
+        "of the context tensor the SimaBEVPool consuming this plan reads; set "
+        "SimaBEVPoolPlanOptions.context_channels, or choose format V1");
+}
+
 KernelRequestPlan bev_pool_plan_request(const SimaBEVPoolPlanOptions& opt,
                                         std::span<const TensorFact> facts) {
   constexpr const char* node = "SimaBEVPoolPlan";
@@ -618,13 +628,7 @@ KernelRequestPlan bev_pool_plan_request(const SimaBEVPoolPlanOptions& opt,
                      describe(facts[i].shape));
   if (facts[3].shape != std::vector<std::int64_t>{4, 4})
     fail(node, "lidar_aug_matrix must be [4,4], got " + describe(facts[3].shape));
-  // V2 budgets its context cache per channel; no graph input carries the
-  // consumer's channel count, so the caller states it.
-  if (opt.format == SimaBEVPoolPlanFormat::V2 && opt.context_channels <= 0)
-    throw KernelRequestError(
-        "SimaBEVPoolPlan: format V2 (the default) needs context_channels, the channel count C "
-        "of the context tensor the SimaBEVPool consuming this plan reads; set "
-        "SimaBEVPoolPlanOptions.context_channels, or choose format V1");
+  require_plan_request_options(opt);
 
   const std::uint64_t capacity = opt.plan_capacity_bytes > 0
                                      ? static_cast<std::uint64_t>(opt.plan_capacity_bytes)

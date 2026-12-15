@@ -104,8 +104,9 @@ checked when the graph is built.
   frames, must have the format the Node was built for and be no smaller than its build
   plan. A smaller plan is refused at binding, as `runtime.kernel_binding`. A plan of the
   other format is refused before any output is written. On A65, and on EV74 in the first
-  push after `Graph::build` without inputs, it is refused as `misconfig.kernel_request`
-  naming `inputs[2]` and both formats; otherwise on EV74 it is an execution failure. For INT8 inputs, set `quantization.multiplier` to
+  push to a pool that Core prepares at that push (after `Graph::build` without inputs, or
+  behind a fan-out of the Input), it is refused as `misconfig.kernel_request` naming
+  `inputs[2]` and both formats; otherwise on EV74 it is an execution failure. For INT8 inputs, set `quantization.multiplier` to
   `depth_scale * context_scale / output_scale`. With the default
   `input_storage = SimaBEVPoolStorage::ChannelsLast`, inputs arrive as `[N,fH,fW,D]`
   and `[N,fH,fW,C]`, as camera models produce them; `SimaBEVPoolStorage::Contiguous`

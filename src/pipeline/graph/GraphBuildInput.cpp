@@ -2799,7 +2799,11 @@ Run Graph::build_seeded_internal(const TensorList& inputs, RunMode mode, const R
   }
   if (composition_ && !composition_->is_linear()) {
     progress.step("Building graph...");
-    runtime::ExecutionGraphPlan plan = runtime::compile_public_graph(*this, opt, std::nullopt);
+    // The seed needs the compiled default input; a pool behind a fan-out of that Input checks
+    // its plan format against these inputs at compile time (core#1528). Group routing reorders.
+    const Sample build_input = sample_from_tensors(inputs);
+    runtime::ExecutionGraphPlan plan = runtime::compile_public_graph(
+        *this, opt, std::nullopt, false, input_route_processor_ ? nullptr : &build_input);
     progress.step("Preparing input stream...");
     Sample seed =
         connected_seed_from_tensors(plan, inputs, input_route_processor_, "Graph::build(inputs)");
@@ -2859,7 +2863,9 @@ Run Graph::build_seeded_internal(const Sample& inputs, RunMode mode, const RunOp
   }
   if (composition_ && !composition_->is_linear()) {
     progress.step("Building graph...");
-    runtime::ExecutionGraphPlan plan = runtime::compile_public_graph(*this, opt, std::nullopt);
+    // As for a TensorList: the plan format of a pool behind a fan-out is checked against these.
+    runtime::ExecutionGraphPlan plan = runtime::compile_public_graph(
+        *this, opt, std::nullopt, false, input_route_processor_ ? nullptr : &inputs.front());
     progress.step("Preparing input stream...");
     Sample seed =
         connected_seed_from_samples(plan, inputs, input_route_processor_, "Graph::build(inputs)");

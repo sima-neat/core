@@ -162,7 +162,7 @@ void rejections() {
   auto no_channels = c.options;
   no_channels.format = neat::SimaBEVPoolPlanFormat::V2;
   bt::expect_rejected(node(no_channels), bt::calibration_tensors(c.calibration),
-                      "SimaBEVPoolPlan: format V2 (the default) needs context_channels",
+                      "format V2 (the default) needs context_channels",
                       "format 2 without context_channels");
   bt::expect_rejected(node(no_channels), bt::calibration_tensors(c.calibration),
                       neat::error_codes::kKernelRequest,
@@ -185,6 +185,62 @@ void rejections() {
   bt::expect_invalid_options([&] { neat::nodes::SimaBEVPoolPlan(bad); }, "format must be V1 or V2",
                              "unknown plan format");
 }
+// Graph::build(RunOptions) prepares a named Input's segment at its first push, so Graph::build
+// checks the V2 context_channels itself, without calibration tensors (core#1528).
+void checks_context_channels_at_a_seedless_build() {
+  const auto seedless = [](const neat::SimaBEVPoolPlanOptions& options) {
+    neat::Graph pipeline;
+    pipeline.add(neat::nodes::Input("in", bt::input_options()));
+    pipeline.add(neat::nodes::SimaBEVPoolPlan(options));
+    pipeline.add(neat::nodes::Output("plan"));
+    return pipeline;
+  };
+  const auto c = ref::bev_pool_plan_case();
+  bt::require(neat::SimaBEVPoolPlanOptions{}.format == neat::SimaBEVPoolPlanFormat::V2,
+              "SimaBEVPoolPlan's default format is V2");
+  auto v2 = c.options;
+  v2.format = neat::SimaBEVPoolPlanFormat::V2;
+  v2.context_channels = 0;
+  std::string failure, code;
+  try {
+    auto pipeline = seedless(v2);
+    auto unexpected = pipeline.build(bt::run_options());
+    unexpected.close();
+  } catch (const neat::NeatError& e) {
+    failure = e.what();
+    code = e.report().error_code;
+  } catch (const std::exception& e) {
+    failure = e.what();
+  }
+  bt::require(!failure.empty(), "Graph::build accepted format V2 without context_channels");
+  bt::require(code == neat::error_codes::kKernelRequest,
+              "the refusal is not misconfig.kernel_request: [" + code + "] " + failure);
+  for (const std::string& needle :
+       {std::string("needs context_channels"), std::string("choose format V1")})
+    bt::require(failure.find(needle) != std::string::npos,
+                "seedless context_channels refusal without '" + needle + "': " + failure);
+  // V1 has no context cache, so it builds without context_channels and plans at the first push.
+  auto v1 = c.options;
+  v1.format = neat::SimaBEVPoolPlanFormat::V1;
+  v1.context_channels = 0;
+  auto pipeline = seedless(v1);
+  auto run = pipeline.build(bt::run_options());
+  try {
+    bt::require(run.push("in", bt::calibration_tensors(c.calibration)),
+                "V1 push failed: " + run.last_error());
+    neat::Sample output;
+    bt::require(run.pull("plan", bt::kTimeoutMs, output) == neat::PullStatus::Ok,
+                "V1 plan without context_channels was not produced: " + run.last_error());
+    const auto plan = neat::tensors_from_sample(output);
+    bt::require(plan.size() == 1, "V1 plan output arity");
+    const auto expected = ref::bev_pool_plan(v1, c.calibration);
+    bt::expect_bytes(used(plan[0], expected.size(), "seedless V1"), expected, "seedless V1 plan");
+  } catch (...) {
+    run.close();
+    throw;
+  }
+  run.close();
+}
 } // namespace
 
 int main(int argc, char**) {
@@ -193,7 +249,8 @@ int main(int argc, char**) {
                     {"v1_reference_plan", "cache_plan_hit_and_miss", "cache_plan_disabled",
                      "calibration_sequence", "bf16_input_dtype", "explicit_capacity",
                      "format2_int8_points", "format2_bf16_points", "retained_outputs_in_flight",
-                     "shared_offset_view", "rejects_invalid_requests"});
+                     "shared_offset_view", "rejects_invalid_requests",
+                     "checks_context_channels_at_a_seedless_build"});
     suite.run("v1_reference_plan", [] {
       const auto c = ref::bev_pool_plan_case();
       run_sequence(c.options, {c.calibration}, kWorstCase, "v1 plan");
@@ -208,6 +265,8 @@ int main(int argc, char**) {
     suite.run("retained_outputs_in_flight", retained_outputs);
     suite.run("shared_offset_view", shared_offset_view);
     suite.run("rejects_invalid_requests", rejections);
+    suite.run("checks_context_channels_at_a_seedless_build",
+              checks_context_channels_at_a_seedless_build);
     suite.finish();
   });
 }

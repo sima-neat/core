@@ -102,8 +102,8 @@ Python では同じオプション型と、`pyneat.nodes.sima_voxelize`、
   形式を示して `misconfig.kernel_request` で失敗します。ビルド後に渡すプラン（入力なしの
   `Graph::build` 後の最初の push や、フレーム間で差し替えるものを含む）は、ノードのビルド時の
   形式で、ビルドに使ったプラン以上の大きさでなければなりません。小さいプランはバインディングで `runtime.kernel_binding` として拒否されます。
-  別の形式のプランは出力を書き込む前に拒否されます。A65 と、入力なしの `Graph::build` 後の
-  最初の push の EV74 では `inputs[2]` と両方の形式を示す `misconfig.kernel_request`、それ以外の
+  別の形式のプランは出力を書き込む前に拒否されます。A65 と、Core がその push でプールを準備する場合（入力なしの `Graph::build` の後、
+  または Input のファンアウトの後ろ）の最初の push の EV74 では `inputs[2]` と両方の形式を示す `misconfig.kernel_request`、それ以外の
   EV74 では実行失敗になります。
   INT8 入力の場合は `quantization.multiplier` に
   `depth_scale * context_scale / output_scale` を設定します。既定の

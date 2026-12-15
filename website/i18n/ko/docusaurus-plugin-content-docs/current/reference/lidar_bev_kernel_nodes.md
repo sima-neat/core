@@ -101,7 +101,8 @@ Python에서도 같은 옵션 형식과 `pyneat.nodes.sima_voxelize`,
   `misconfig.kernel_request`로 실패합니다. 빌드 후 전달하는 계획(입력 없이 `Graph::build`한
   뒤의 첫 push와 프레임 사이에 교체하는 계획 포함)은 노드를 빌드한 형식이어야 하고, 빌드에 쓴
   계획보다 작으면 안 됩니다. 더 작은 계획은 바인딩에서 `runtime.kernel_binding`으로 거부됩니다. 다른 형식의 계획은 출력을 쓰기 전에
-  거부됩니다. A65에서, 그리고 EV74에서도 입력 없이 `Graph::build`한 뒤의 첫 push라면
+  거부됩니다. A65에서, 그리고 EV74에서도 Core가 그 push에서 풀을 준비하는 경우(입력 없이 `Graph::build`한
+  뒤, 또는 Input의 팬아웃 뒤)의 첫 push라면
   `inputs[2]`와 두 형식을 밝히는 `misconfig.kernel_request`가 되고, 그 밖의 EV74에서는 실행
   실패가 됩니다. INT8 입력이면
   `quantization.multiplier`를

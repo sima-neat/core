@@ -82,7 +82,8 @@ struct FragmentPlan;
 struct Provenance;
 ExecutionGraphPlan compile_public_graph(const Graph& graph, const RunOptions& opt,
                                         std::optional<Sample> seed = std::nullopt,
-                                        bool seedless_build = false);
+                                        bool seedless_build = false,
+                                        const Sample* build_input = nullptr);
 } // namespace runtime
 #endif
 
@@ -480,7 +481,8 @@ private:
   friend runtime::ExecutionGraphPlan runtime::compile_public_graph(const Graph& graph,
                                                                    const RunOptions& opt,
                                                                    std::optional<Sample> seed,
-                                                                   bool seedless_build);
+                                                                   bool seedless_build,
+                                                                   const Sample* build_input);
 #endif
 
   /// Drop the built pipeline (if any) and any cached runner. Tears down GStreamer

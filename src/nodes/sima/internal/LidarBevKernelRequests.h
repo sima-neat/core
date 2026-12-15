@@ -93,6 +93,9 @@ KernelRequestPlan voxelize_request(const SimaVoxelizeOptions&, std::span<const T
 KernelRequestPlan pillar_scatter_request(const SimaPillarScatterOptions&,
                                          std::span<const TensorFact>);
 KernelRequestPlan bev_pool_plan_request(const SimaBEVPoolPlanOptions&, std::span<const TensorFact>);
+/// The part of bev_pool_plan_request that needs no tensors, so Graph::build can refuse it before
+/// any segment is prepared: throws KernelRequestError (V2 without context_channels).
+void require_plan_request_options(const SimaBEVPoolPlanOptions&);
 /// `plan_format` must already be resolved to V1 or V2 (resolve_bev_pool_plan_format).
 KernelRequestPlan bev_pool_request(const SimaBEVPoolOptions&, std::span<const TensorFact>);
 KernelRequestPlan centerhead_decode_request(const SimaCenterHeadDecodeOptions&,

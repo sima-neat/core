@@ -25,10 +25,20 @@ SimaBEVPoolPlanFormat prepared_bev_pool_plan_format(const SimaBEVPoolOptions& op
 
 /// Resolves each SimaBEVPool fed by SimaBEVPoolPlan Nodes through endpoints (graphs::Combine)
 /// to their format; throws misconfig.kernel_request on a conflict. `edges` are vertex indices.
-/// With `seedless_build` (Graph::build(RunOptions)), an Auto pool without such a producer is
-/// resolved to V2, so the Run's first push cannot choose its format.
+/// Without such a producer, a pool that reads the graph's only root Input through endpoints and
+/// Queues is prepared_bev_pool_plan_format against `build_input` (the inputs Graph::build(inputs)
+/// received for a connected graph), so a fan-out of that Input cannot defer the check to the
+/// first push.
+/// With `seedless_build` (Graph::build(RunOptions)), an Auto pool without either is resolved to
+/// V2, so the Run's first push cannot choose its format.
 void resolve_connected_bev_pool_plan_formats(
     std::vector<std::shared_ptr<Node>>& vertices, std::vector<std::shared_ptr<Node>>& linear_nodes,
-    std::span<const std::pair<std::size_t, std::size_t>> edges, bool seedless_build = false);
+    std::span<const std::pair<std::size_t, std::size_t>> edges, bool seedless_build = false,
+    const Sample* build_input = nullptr);
+
+/// Refuses SimaBEVPoolPlan options that cannot form a kernel request whatever its tensors
+/// (kernel_requests::require_plan_request_options) with misconfig.kernel_request, so a build
+/// whose segments are prepared at their first push still fails at Graph::build.
+void require_bev_pool_plan_request_options(const std::vector<std::shared_ptr<Node>>& vertices);
 
 } // namespace simaai::neat::pipeline_internal::sima

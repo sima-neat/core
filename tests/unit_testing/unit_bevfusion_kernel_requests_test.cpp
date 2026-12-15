@@ -785,7 +785,19 @@ void bev_pool_plan_formats() {
     require_contains(error.what(), "format V2 (the default) needs context_channels",
                      "the refusal names the missing option");
   }
+  // Graph compilation applies the same check without tensors (core#1528).
+  try {
+    kr::require_plan_request_options(c.options);
+    throw std::runtime_error(
+        "the tensor-free check must refuse a V2 plan without context_channels");
+  } catch (const kr::KernelRequestError& error) {
+    require_contains(error.what(), "or choose format V1", "the tensor-free refusal names V1");
+  }
+  auto unset_v1 = c.options;
+  unset_v1.format = SimaBEVPoolPlanFormat::V1;
+  kr::require_plan_request_options(unset_v1);
   c.options.context_channels = 16;
+  kr::require_plan_request_options(c.options);
   require(scalar<std::int64_t>(kr::bev_pool_plan_request(c.options, facts), "format") == 2,
           "a V2 plan with context_channels forms its request");
 }

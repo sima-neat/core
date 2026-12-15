@@ -5,6 +5,7 @@
 #include "../support/bevfusion_kernel_test_utils.h"
 
 #include <algorithm>
+#include <utility>
 
 namespace bt = bevfusion_test;
 namespace neat = bt::neat;
@@ -339,9 +340,9 @@ void rejections() {
                              "empty grid");
 }
 
-// A65: a V2 plan supplied after a V1 build reaches the kernel, which refuses it before writing.
-// The application sees inputs[2] and both formats (kernels#167, runner#64).
-void rejects_a_swapped_plan_of_the_other_format() {
+// An Auto INT8 case with SimaBEVPoolPlan's V1 plan, and the same case with its V2 plan. Both
+// plans are complete at one capacity, so binding admits either and only the header differs.
+std::pair<ref::BEVPoolCase, ref::BEVPoolCase> v1_and_same_capacity_v2() {
   auto c = int8_case();
   const auto node_plan = [&](neat::SimaBEVPoolPlanFormat format, std::int64_t capacity) {
     auto p = ref::bev_pool_plan_case();
@@ -351,8 +352,6 @@ void rejects_a_swapped_plan_of_the_other_format() {
     p.options.plan_capacity_bytes = capacity;
     return bt::plan_from_node(p.options, p.calibration);
   };
-  // Complete plans of both formats at one capacity, so binding admits the swapped plan and
-  // the kernel reads its header.
   const auto capacity =
       static_cast<std::int64_t>(std::max(node_plan(neat::SimaBEVPoolPlanFormat::V1, 0).size(),
                                          node_plan(neat::SimaBEVPoolPlanFormat::V2, 0).size()));
@@ -360,6 +359,13 @@ void rejects_a_swapped_plan_of_the_other_format() {
   c.options.plan_format = neat::SimaBEVPoolPlanFormat::Auto;
   auto swapped = c;
   swapped.plan = node_plan(neat::SimaBEVPoolPlanFormat::V2, capacity);
+  return {c, swapped};
+}
+
+// A65: a V2 plan supplied after a V1 build reaches the kernel, which refuses it before writing.
+// The application sees inputs[2] and both formats (kernels#167, runner#64).
+void rejects_a_swapped_plan_of_the_other_format() {
+  const auto [c, swapped] = v1_and_same_capacity_v2();
   auto pipeline = bt::graph(neat::nodes::SimaBEVPool(c.options));
   auto run = pipeline.build(inputs(c), bt::run_options());
   std::string failure;
@@ -430,6 +436,100 @@ void graph_run_reads_a_v1_plan_on_a_connected_graph() {
   check(pipeline.run(inputs(c), bt::run_options()), c, "connected Graph::run with a V1 plan");
 }
 
+// Input("in") feeds the pool and Output("tap"). The fan-out gives the pool its own segment,
+// which the Run prepares at its first push, so Graph::build checks the plan format itself.
+neat::Graph tapped(const neat::SimaBEVPoolOptions& options, bool queued = false) {
+  neat::Graph pipeline;
+  const auto in = neat::nodes::Input("in", bt::input_options());
+  const auto pool = neat::nodes::SimaBEVPool(options);
+  if (queued) {
+    const auto queue = neat::nodes::Queue();
+    pipeline.connect(in, queue);
+    pipeline.connect(queue, pool);
+  } else {
+    pipeline.connect(in, pool);
+  }
+  pipeline.connect(pool, neat::nodes::Output("bev"));
+  pipeline.connect(in, neat::nodes::Output("tap"));
+  return pipeline;
+}
+
+// An explicit plan_format that the build's plan contradicts fails Graph::build, also when the
+// pool is behind a fan-out of the Input, directly or through a Queue (core#1528).
+void refuses_a_conflicting_plan_behind_a_fan_out_at_build() {
+  auto c = int8_case(); // the reference V1 plan
+  c.options.plan_format = neat::SimaBEVPoolPlanFormat::V2;
+  for (const bool queued : {false, true}) {
+    const std::string where = queued ? "behind a fan-out and a Queue" : "behind a fan-out";
+    auto pipeline = tapped(c.options, queued);
+    std::string failure, code;
+    try {
+      auto unexpected = pipeline.build(inputs(c), bt::run_options());
+      unexpected.close();
+    } catch (const neat::NeatError& e) {
+      failure = e.what();
+      code = e.report().error_code;
+    } catch (const std::exception& e) {
+      failure = e.what();
+    }
+    bt::require(!failure.empty(),
+                "Graph::build accepted a V1 plan for a plan_format V2 pool " + where);
+    bt::require(code == neat::error_codes::kKernelRequest,
+                "the refusal " + where + " is not misconfig.kernel_request: [" + code + "] " +
+                    failure);
+    for (const std::string& needle :
+         {std::string("inputs[2]"), std::string("expected V2"), std::string("received V1")})
+      bt::require(failure.find(needle) != std::string::npos,
+                  "format refusal " + where + " without '" + needle + "': " + failure);
+  }
+}
+
+// A65: an Auto pool behind a fan-out takes the format of the build's plan, so its first push
+// cannot choose another one; a V1 push is pooled and a V2 first push is refused (core#1528).
+void auto_pool_behind_a_fan_out_keeps_the_build_plan_format() {
+  const auto [c, swapped] = v1_and_same_capacity_v2();
+  {
+    auto pipeline = tapped(c.options);
+    auto run = pipeline.build(inputs(c), bt::run_options());
+    try {
+      bt::require(run.push("in", inputs(c)), "V1 push failed: " + run.last_error());
+      neat::Sample bev, tap;
+      bt::require(run.pull("bev", bt::kTimeoutMs, bev) == neat::PullStatus::Ok,
+                  "V1 frame behind a fan-out was not pooled: " + run.last_error());
+      check(neat::tensors_from_sample(bev), c, "V1 frame behind a fan-out");
+      bt::require(run.pull("tap", bt::kTimeoutMs, tap) == neat::PullStatus::Ok,
+                  "the tap lost the V1 frame: " + run.last_error());
+    } catch (...) {
+      run.close();
+      throw;
+    }
+    run.close();
+  }
+  auto pipeline = tapped(c.options);
+  auto run = pipeline.build(inputs(c), bt::run_options());
+  neat::PullError error;
+  auto status = neat::PullStatus::Ok;
+  std::string failure;
+  try {
+    (void)run.push("in", inputs(swapped)); // false once the refusal has stopped the Run
+    neat::Sample output;
+    status = run.pull("bev", bt::kTimeoutMs, output, &error);
+    failure = "[" + error.code + "] " + error.message + " " + run.last_error();
+  } catch (const std::exception& e) {
+    run.close();
+    throw bt::Failure(std::string("V2 first push threw instead of failing the Run: ") + e.what());
+  }
+  run.close();
+  bt::require(status == neat::PullStatus::Error,
+              "a V2 first push was pooled by a pool built for the V1 plan: " + failure);
+  bt::require(error.code == neat::error_codes::kKernelRequest,
+              "the refusal is not misconfig.kernel_request: " + failure);
+  for (const std::string& needle :
+       {std::string("inputs[2]"), std::string("expected V1"), std::string("received V2")})
+    bt::require(failure.find(needle) != std::string::npos,
+                "fan-out V2 first-push refusal without '" + needle + "': " + failure);
+}
+
 std::vector<std::string> scenarios() {
   std::vector<std::string> names{"int8_v1_channels_last"};
   if (!bt::on_ev74()) // EV74 admits channels-last context only
@@ -441,11 +541,13 @@ std::vector<std::string> scenarios() {
     names.push_back("bf16_contiguous_inputs");
   names.insert(names.end(),
                {"reuse_across_pushes", "retained_outputs_in_flight", "argmax_graph_handoff",
-                "retained_plan_handoff", "shared_offset_view", "rejects_invalid_requests"});
+                "retained_plan_handoff", "shared_offset_view", "rejects_invalid_requests",
+                "refuses_a_conflicting_plan_behind_a_fan_out_at_build"});
   if (!bt::on_ev74()) // A65 format refusals; EV74's native entry reports only a status
     names.insert(names.end(), {"rejects_a_swapped_plan_of_the_other_format",
                                "refuses_a_v1_plan_after_a_seedless_build",
-                               "graph_run_reads_a_v1_plan_on_a_connected_graph"});
+                               "graph_run_reads_a_v1_plan_on_a_connected_graph",
+                               "auto_pool_behind_a_fan_out_keeps_the_build_plan_format"});
   return names;
 }
 } // namespace
@@ -497,6 +599,8 @@ int main(int argc, char**) {
     suite.run("retained_plan_handoff", retained_plan_handoff);
     suite.run("shared_offset_view", shared_offset_view);
     suite.run("rejects_invalid_requests", rejections);
+    suite.run("refuses_a_conflicting_plan_behind_a_fan_out_at_build",
+              refuses_a_conflicting_plan_behind_a_fan_out_at_build);
     if (!bt::on_ev74()) {
       suite.run("rejects_a_swapped_plan_of_the_other_format",
                 rejects_a_swapped_plan_of_the_other_format);
@@ -504,6 +608,8 @@ int main(int argc, char**) {
                 refuses_a_v1_plan_after_a_seedless_build);
       suite.run("graph_run_reads_a_v1_plan_on_a_connected_graph",
                 graph_run_reads_a_v1_plan_on_a_connected_graph);
+      suite.run("auto_pool_behind_a_fan_out_keeps_the_build_plan_format",
+                auto_pool_behind_a_fan_out_keeps_the_build_plan_format);
     }
     suite.finish();
   });

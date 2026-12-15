@@ -14,6 +14,7 @@
 #include "nodes/sima/ResizeArgMax.h"
 #include "nodes/sima/SimaVoxelize.h"
 #include "nodes/common/Output.h"
+#include "nodes/common/Queue.h"
 #include "nodes/io/Input.h"
 #include "nodes/sima/internal/LidarBevKernelRequests.h"
 #include "pipeline/ErrorCodes.h"
@@ -945,6 +946,18 @@ CompiledNodeContract strided_producer(const kr::TensorFact& fact) {
   return result;
 }
 
+// The reference pool's depth, context and `plan`, as CPU tensors.
+Sample pool_sample(const std::vector<std::uint8_t>& plan) {
+  const auto fixture = ref::bev_pool_case();
+  const auto depth = Tensor::from_vector(ref::to_channels_last(fixture.depth, 2, 2, 2, 3),
+                                         {2, 2, 3, 2}, TensorMemory::CPU);
+  const auto context = Tensor::from_vector(ref::to_channels_last(fixture.context, 2, 16, 2, 3),
+                                           {2, 2, 3, 16}, TensorMemory::CPU);
+  return sample_from_tensors(
+      {depth, context,
+       Tensor::from_vector(plan, {static_cast<std::int64_t>(plan.size())}, TensorMemory::CPU)});
+}
+
 // Plan formats from a prebuilt plan in the build's inputs (core#1528, from #1568): an Auto pool
 // takes the header's format and V2 without one; an explicit conflict is misconfig.kernel_request.
 void plan_format_contracts() {
@@ -958,15 +971,7 @@ void plan_format_contracts() {
     ref::detail::put_u32(plan, 4, version);
     return plan;
   };
-  const auto sample = [&](const std::vector<std::uint8_t>& plan) {
-    const auto depth = Tensor::from_vector(ref::to_channels_last(fixture.depth, 2, 2, 2, 3),
-                                           {2, 2, 3, 2}, TensorMemory::CPU);
-    const auto context = Tensor::from_vector(ref::to_channels_last(fixture.context, 2, 16, 2, 3),
-                                             {2, 2, 3, 16}, TensorMemory::CPU);
-    return sample_from_tensors(
-        {depth, context,
-         Tensor::from_vector(plan, {static_cast<std::int64_t>(plan.size())}, TensorMemory::CPU)});
-  };
+  const auto sample = [](const std::vector<std::uint8_t>& plan) { return pool_sample(plan); };
   auto pool = fixture.options;
   require(pool.plan_format == SimaBEVPoolPlanFormat::Auto, "the fixture leaves plan_format Auto");
   const auto prepared = [&](const std::vector<std::uint8_t>& plan) {
@@ -1201,6 +1206,200 @@ void connected_plan_formats() {
           "producers of different formats");
 }
 
+// Graph::build(inputs) on a connected graph: a pool behind a fan-out of the Input is prepared at
+// its first push, so the compile checks its format against the build's plan (core#1528).
+void build_input_plan_formats() {
+  namespace si = pipeline_internal::sima;
+  using Edges = std::vector<std::pair<std::size_t, std::size_t>>;
+  const auto v1 = SimaBEVPoolPlanFormat::V1, v2 = SimaBEVPoolPlanFormat::V2,
+             automatic = SimaBEVPoolPlanFormat::Auto;
+  const auto v1_plan = ref::bev_pool_case().plan;
+  require(v1_plan.size() > 8 && v1_plan[4] == 1, "the reference plan is format 1");
+  auto v2_plan = v1_plan;
+  ref::detail::put_u32(v2_plan, 4, 2);
+  const auto v1_input = pool_sample(v1_plan), v2_input = pool_sample(v2_plan);
+  const auto pool_options = [](SimaBEVPoolPlanFormat declared) {
+    auto options = ref::bev_pool_case().options;
+    options.plan_format = declared;
+    return options;
+  };
+  struct View {
+    std::vector<std::shared_ptr<Node>> vertices, linear;
+    Edges edges;
+  };
+  // Input("in") ─┬→ SimaBEVPool → Output("bev")
+  //              └→ Output("tap")
+  const auto tapped = [&](SimaBEVPoolPlanFormat declared) {
+    View view;
+    view.vertices = {nodes::Input("in"), nodes::SimaBEVPool(pool_options(declared)),
+                     nodes::Output("bev"), nodes::Output("tap")};
+    view.edges = {{0, 1}, {1, 2}, {0, 3}};
+    view.linear = view.vertices;
+    return view;
+  };
+  const auto format = [](const View& view, std::size_t pool = 1) {
+    return std::dynamic_pointer_cast<SimaBEVPool>(view.vertices[pool])->options().plan_format;
+  };
+  const auto resolve = [](View& view, const Sample* build_input) {
+    si::resolve_connected_bev_pool_plan_formats(view.vertices, view.linear, view.edges, false,
+                                                build_input);
+  };
+  {
+    auto view = tapped(automatic);
+    const auto original = view.vertices[1];
+    resolve(view, &v1_input);
+    require(format(view) == v1 && view.linear[1] == view.vertices[1],
+            "an Auto pool behind a fan-out takes the build plan's V1");
+    require(std::dynamic_pointer_cast<SimaBEVPool>(original)->options().plan_format == automatic,
+            "the caller's Node keeps Auto");
+    view = tapped(automatic);
+    resolve(view, &v2_input);
+    require(format(view) == v2, "an Auto pool behind a fan-out takes the build plan's V2");
+    view = tapped(automatic);
+    resolve(view, nullptr);
+    require(format(view) == automatic, "without build inputs the first push still decides");
+  }
+  {
+    auto view = tapped(v1);
+    const auto original = view.vertices[1];
+    resolve(view, &v1_input);
+    require(view.vertices[1] == original, "an explicit format that matches leaves the pool alone");
+  }
+  for (const auto& [declared, input, want, have] :
+       {std::tuple{v2, &v1_input, "V2", "V1"}, std::tuple{v1, &v2_input, "V1", "V2"}}) {
+    auto view = tapped(declared);
+    require_neat_error([&] { resolve(view, input); }, error_codes::kKernelRequest,
+                       "SimaBEVPool (graph vertex 1): the plan in inputs[2]");
+    try {
+      resolve(view, input);
+    } catch (const NeatError& error) {
+      for (const auto& needle : {std::string("expected ") + want, std::string("received ") + have})
+        require_contains(error.what(), needle, "the fan-out refusal names both formats");
+    }
+  }
+  {
+    // A Queue forwards the payload, before the pool or before the fan-out.
+    // Input("in") ─┬→ Queue → SimaBEVPool → Output("bev")
+    //              └→ Output("tap")
+    View queued;
+    queued.vertices = {nodes::Input("in"), nodes::Queue(),
+                       nodes::SimaBEVPool(pool_options(automatic)), nodes::Output("bev"),
+                       nodes::Output("tap")};
+    queued.edges = {{0, 1}, {1, 2}, {2, 3}, {0, 4}};
+    queued.linear = queued.vertices;
+    resolve(queued, &v1_input);
+    require(format(queued, 2) == v1, "an Auto pool behind a Queue takes the build plan's V1");
+    // Input("in") → Queue ─┬→ SimaBEVPool → Output("bev")
+    //                      └→ Output("tap")
+    View shared = queued;
+    shared.vertices[2] = nodes::SimaBEVPool(pool_options(v2));
+    shared.linear = shared.vertices;
+    shared.edges = {{0, 1}, {1, 2}, {2, 3}, {1, 4}};
+    require_neat_error([&] { resolve(shared, &v1_input); }, error_codes::kKernelRequest,
+                       "expected V2, the format the pool was built for, received V1");
+  }
+  {
+    // The pool reads another Node's output, or the graph has two Inputs: the push decides.
+    View behind;
+    behind.vertices = {nodes::Input("in"), nodes::SimaVoxelize(ref::voxelize_case().options),
+                       nodes::SimaBEVPool(pool_options(v2))};
+    behind.edges = {{0, 1}, {1, 2}};
+    behind.linear = behind.vertices;
+    resolve(behind, &v1_input);
+    require(format(behind, 2) == v2, "a pool behind a non-endpoint Node keeps its format");
+    View two;
+    two.vertices = {nodes::Input("a"), nodes::Input("b"), nodes::Output("x"),
+                    nodes::SimaBEVPool(pool_options(v2))};
+    two.edges = {{0, 3}, {1, 2}};
+    two.linear = two.vertices;
+    resolve(two, &v1_input);
+    require(format(two, 3) == v2, "a graph with two Inputs leaves the push to decide");
+  }
+  // Through compile_public_graph, as Graph::build(inputs) calls it for a connected graph.
+  const auto connected = [&](SimaBEVPoolPlanFormat declared) {
+    Graph graph;
+    const auto in = nodes::Input("in");
+    const auto pool = nodes::SimaBEVPool(pool_options(declared));
+    graph.connect(in, pool);
+    graph.connect(pool, nodes::Output("bev"));
+    graph.connect(in, nodes::Output("tap"));
+    return graph;
+  };
+  {
+    const auto graph = connected(automatic);
+    const auto plan =
+        runtime::compile_public_graph(graph, RunOptions{}, std::nullopt, false, &v1_input);
+    bool found = false;
+    for (const auto& segment : plan.pipeline_segments)
+      for (const auto& node : segment.nodes)
+        if (const auto pool = std::dynamic_pointer_cast<SimaBEVPool>(node)) {
+          require(pool->options().plan_format == v1, "the fan-out pool segment is prepared for V1");
+          found = true;
+        }
+    require(found, "the compiled plan has no SimaBEVPool segment");
+  }
+  {
+    const auto graph = connected(v2);
+    require_neat_error(
+        [&] {
+          (void)runtime::compile_public_graph(graph, RunOptions{}, std::nullopt, false, &v1_input);
+        },
+        error_codes::kKernelRequest, "expected V2, the format the pool was built for, received V1");
+  }
+}
+
+// SimaBEVPoolPlan's V2 needs context_channels whatever the tensors, so the compile refuses it
+// before any segment is prepared, also for Graph::build(RunOptions) (core#1528).
+void plan_request_options_at_compile() {
+  const auto plan_options = [](SimaBEVPoolPlanFormat format) {
+    auto options = ref::bev_pool_plan_case().options;
+    options.format = format;
+    options.context_channels = 0;
+    return options;
+  };
+  require_neat_error(
+      [&] {
+        pipeline_internal::sima::require_bev_pool_plan_request_options(
+            {nodes::SimaBEVPoolPlan(plan_options(SimaBEVPoolPlanFormat::V2))});
+      },
+      error_codes::kKernelRequest,
+      "SimaBEVPoolPlan (graph vertex 0): format V2 (the default) needs context_channels");
+  for (const bool connect : {false, true}) {
+    const auto graph = [&](SimaBEVPoolPlanFormat format) {
+      Graph result;
+      const auto in = nodes::Input("in");
+      const auto plan = nodes::SimaBEVPoolPlan(plan_options(format));
+      if (connect) {
+        result.connect(in, plan);
+        result.connect(plan, nodes::Output("plan"));
+      } else {
+        result.add(in);
+        result.add(plan);
+        result.add(nodes::Output("plan"));
+      }
+      return result;
+    };
+    const auto what = std::string(connect ? "connected" : "linear");
+    for (const bool seedless_build : {true, false}) {
+      const auto v2 = graph(SimaBEVPoolPlanFormat::V2);
+      require_neat_error(
+          [&] {
+            (void)runtime::compile_public_graph(v2, RunOptions{}, std::nullopt, seedless_build);
+          },
+          error_codes::kKernelRequest, "needs context_channels");
+      try {
+        (void)runtime::compile_public_graph(v2, RunOptions{}, std::nullopt, seedless_build);
+      } catch (const NeatError& error) {
+        require_contains(error.what(), "choose format V1", what + " refusal names V1");
+        require_contains(error.what(),
+                         "SimaBEVPoolPlan (graph vertex 1): ", what + " refusal names the Node");
+      }
+      const auto v1 = graph(SimaBEVPoolPlanFormat::V1);
+      (void)runtime::compile_public_graph(v1, RunOptions{}, std::nullopt, seedless_build);
+    }
+  }
+}
+
 void resize_argmax_contracts() {
   using Facts = std::vector<kr::TensorFact>;
   // SegFormer-B0 MLA outputs: 150 of 160 stored INT8 channels; BF16 keeps 152.
@@ -1306,6 +1505,8 @@ int main() {
     semantic_contracts();
     plan_format_contracts();
     connected_plan_formats();
+    build_input_plan_formats();
+    plan_request_options_at_compile();
     resize_argmax_contracts();
   } catch (const std::exception& error) {
     std::cerr << "[FAIL] unit_bevfusion_kernel_nodes_test: " << error.what() << "\n";

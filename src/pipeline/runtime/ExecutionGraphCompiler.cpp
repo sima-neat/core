@@ -3401,7 +3401,7 @@ ExecutionGraphPlan build_execution_plan_from_compiled(const graph::Graph& graph,
 
 ExecutionGraphPlan compile_public_graph(const simaai::neat::Graph& public_graph,
                                         const RunOptions& opt, std::optional<Sample> seed,
-                                        bool seedless_build) {
+                                        bool seedless_build, const Sample* build_input) {
   const auto total_start = pipeline_internal::build_timing_now();
   auto view = public_graph.composition_view_for_internal_compile();
   InputAllocations input_allocations;
@@ -3428,8 +3428,9 @@ ExecutionGraphPlan compile_public_graph(const simaai::neat::Graph& public_graph,
     std::vector<std::pair<std::size_t, std::size_t>> edges;
     for (const auto& edge : view.edges)
       edges.emplace_back(edge.from, edge.to);
+    pipeline_internal::sima::require_bev_pool_plan_request_options(view.vertices);
     pipeline_internal::sima::resolve_connected_bev_pool_plan_formats(
-        view.vertices, view.linear_nodes, edges, seedless_build);
+        view.vertices, view.linear_nodes, edges, seedless_build, build_input);
   }
 
   ExecutionGraphPlan empty_plan;

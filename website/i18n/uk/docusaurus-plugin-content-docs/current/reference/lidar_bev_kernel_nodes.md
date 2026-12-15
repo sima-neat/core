@@ -102,7 +102,8 @@ Python надає ті самі типи параметрів і фабрики 
   в першому push після `Graph::build` без входів і замінений між кадрами, має бути у
   форматі, для якого зібрано вузол, і не меншим за план збирання. Менший план відхиляється під час прив’язування як `runtime.kernel_binding`. План
   іншого формату відхиляється до запису будь-якого виходу. На A65, а на EV74 у першому push
-  після `Graph::build` без входів, це `misconfig.kernel_request` з `inputs[2]` і обома
+  до пулу, який Core готує під час цього push (після `Graph::build` без входів або за
+  розгалуженням Input), це `misconfig.kernel_request` з `inputs[2]` і обома
   форматами; в інших випадках на EV74 це збій виконання. Для входів INT8 задайте
   `quantization.multiplier` — `depth_scale * context_scale / output_scale`. З
   типовим `input_storage = SimaBEVPoolStorage::ChannelsLast` входи надходять як `[N,fH,fW,D]` і
