@@ -145,6 +145,16 @@ void validate_options(const UsbCameraInputOptions& opt) {
     throw std::invalid_argument("UsbCameraInput: unsupported capture format");
 }
 
+void validate_capture_info_format(UsbCameraFormat format, const UsbCameraInfo& info) {
+  const bool matches = format == UsbCameraFormat::YUYV ? info.decoded_format == FormatTag::YUYV
+                                                       : info.decoded_format == FormatTag::NV12 ||
+                                                             info.decoded_format == FormatTag::NV16;
+  if (!matches)
+    throw std::invalid_argument(
+        "UsbCameraInput: capture info format does not match the selected mode; "
+        "pass the complete UsbCameraInfo returned by usb_camera_info");
+}
+
 internal::uvc::ResolvedCamera resolve_request(const UsbCameraInputOptions& opt) {
   validate_options(opt);
   if (opt.format == UsbCameraFormat::YUYV && (opt.width & 1U))
@@ -158,89 +168,6 @@ namespace internal::uvc {
 
 std::shared_ptr<Node> camera_node(const UsbCameraInputOptions& opt, const ResolvedCamera& camera) {
   return std::make_shared<UvcCameraNode>(opt, camera);
-}
-
-namespace {
-
-void validate_capture_info_format(UsbCameraFormat format, const UsbCameraInfo& info,
-                                  const Caller& caller) {
-  const bool matches = format == UsbCameraFormat::YUYV ? info.decoded_format == FormatTag::YUYV
-                                                       : info.decoded_format == FormatTag::NV12 ||
-                                                             info.decoded_format == FormatTag::NV16;
-  if (!matches)
-    throw std::invalid_argument(std::string(caller.node) +
-                                ": capture info format does not match the selected mode; "
-                                "pass the complete " +
-                                caller.info + " returned by " + caller.probe);
-}
-
-// The canonical colorimetry of a checked YUYV `info`; throws as check_info.
-std::string checked_yuyv_colorimetry(const UsbCameraInputOptions& opt, const UsbCameraInfo& info,
-                                     const Caller& caller) {
-  const std::string who = caller.node;
-  validate_capture_info_format(UsbCameraFormat::YUYV, info, caller);
-  if (opt.width != info.width || opt.height != info.height ||
-      opt.framerate_num != info.framerate_num || opt.framerate_den != info.framerate_den)
-    throw std::invalid_argument(who + ": capture info describes another mode; call " +
-                                caller.probe + " again");
-  if ((opt.width & 1U) || info.row_stride < std::uint64_t(opt.width) * 2 ||
-      info.storage_bytes <
-          std::uint64_t(opt.height - 1) * info.row_stride + std::uint64_t(opt.width) * 2 ||
-      info.colorimetry.empty())
-    throw std::invalid_argument(who + ": invalid YUYV capture info; call " + caller.probe +
-                                " again");
-  if ((info.color.matrix != ImageColorMatrix::Bt601 &&
-       info.color.matrix != ImageColorMatrix::Bt709) ||
-      (info.color.range != ImageYuvRange::Full && info.color.range != ImageYuvRange::Limited) ||
-      info.color.input_siting !=
-          std::array{ImageChromaSiting::Centered, ImageChromaSiting::Centered})
-    throw std::invalid_argument(who + ": invalid YUYV color interpretation");
-  GstVideoColorimetry color{};
-  if (!gst_video_colorimetry_from_string(&color, info.colorimetry.c_str()) ||
-      (color.matrix != GST_VIDEO_COLOR_MATRIX_BT601 &&
-       color.matrix != GST_VIDEO_COLOR_MATRIX_BT709) ||
-      (color.range != GST_VIDEO_COLOR_RANGE_0_255 && color.range != GST_VIDEO_COLOR_RANGE_16_235) ||
-      color.primaries == GST_VIDEO_COLOR_PRIMARIES_UNKNOWN ||
-      color.transfer == GST_VIDEO_TRANSFER_UNKNOWN ||
-      (color.matrix == GST_VIDEO_COLOR_MATRIX_BT601) !=
-          (info.color.matrix == ImageColorMatrix::Bt601) ||
-      (color.range == GST_VIDEO_COLOR_RANGE_0_255) != (info.color.range == ImageYuvRange::Full))
-    throw std::invalid_argument(who + ": invalid YUYV color metadata; call " + caller.probe +
-                                " again");
-  gchar* canonical = gst_video_colorimetry_to_string(&color);
-  std::string out = canonical ? canonical : "";
-  g_free(canonical);
-  return out;
-}
-
-} // namespace
-
-std::string check_info(const UsbCameraInputOptions& opt, const UsbCameraInfo& info,
-                       const Caller& caller) {
-  if (info.format != opt.format)
-    throw std::invalid_argument(std::string(caller.node) +
-                                ": capture info format does not match opt.format; call " +
-                                caller.probe + " with these options");
-  if (opt.format == UsbCameraFormat::MJPEG) {
-    if (info.decoded_format == FormatTag::YUYV) // Other values keep the MJPEG behaviour.
-      validate_capture_info_format(UsbCameraFormat::MJPEG, info, caller);
-    return {};
-  }
-  return checked_yuyv_colorimetry(opt, info, caller);
-}
-
-ResolvedCamera camera_from_checked_info(const UsbCameraInputOptions& opt,
-                                        const UsbCameraInfo& info, const Caller& caller) {
-  std::string colorimetry = check_info(opt, info, caller);
-  if (opt.format == UsbCameraFormat::MJPEG)
-    return camera_from_info(opt.camera_name, info, "/sys", caller);
-  auto camera = camera_from_info(opt.camera_name, info, "/sys", caller);
-  camera.format = info.format;
-  camera.row_stride = info.row_stride;
-  camera.storage_bytes = info.storage_bytes;
-  camera.color = info.color;
-  camera.colorimetry = std::move(colorimetry);
-  return camera;
 }
 
 } // namespace internal::uvc
@@ -276,7 +203,52 @@ std::shared_ptr<simaai::neat::Node> UsbCameraInput(simaai::neat::UsbCameraInputO
 std::shared_ptr<simaai::neat::Node> UsbCameraInput(simaai::neat::UsbCameraInputOptions opt,
                                                    const simaai::neat::UsbCameraInfo& info) {
   validate_options(opt);
-  return internal::uvc::camera_node(opt, internal::uvc::camera_from_checked_info(opt, info));
+  if (info.format != opt.format)
+    throw std::invalid_argument("UsbCameraInput: capture info format does not match opt.format; "
+                                "call usb_camera_info with these options");
+  if (opt.format == UsbCameraFormat::MJPEG) {
+    if (info.decoded_format == FormatTag::YUYV) // Other values keep the MJPEG behaviour.
+      validate_capture_info_format(UsbCameraFormat::MJPEG, info);
+    return internal::uvc::camera_node(opt, internal::uvc::camera_from_info(opt.camera_name, info));
+  }
+  validate_capture_info_format(UsbCameraFormat::YUYV, info);
+  if (opt.width != info.width || opt.height != info.height ||
+      opt.framerate_num != info.framerate_num || opt.framerate_den != info.framerate_den)
+    throw std::invalid_argument(
+        "UsbCameraInput: capture info describes another mode; call usb_camera_info again");
+  if ((opt.width & 1U) || info.row_stride < std::uint64_t(opt.width) * 2 ||
+      info.storage_bytes <
+          std::uint64_t(opt.height - 1) * info.row_stride + std::uint64_t(opt.width) * 2 ||
+      info.colorimetry.empty())
+    throw std::invalid_argument(
+        "UsbCameraInput: invalid YUYV capture info; call usb_camera_info again");
+  if ((info.color.matrix != ImageColorMatrix::Bt601 &&
+       info.color.matrix != ImageColorMatrix::Bt709) ||
+      (info.color.range != ImageYuvRange::Full && info.color.range != ImageYuvRange::Limited) ||
+      info.color.input_siting !=
+          std::array{ImageChromaSiting::Centered, ImageChromaSiting::Centered})
+    throw std::invalid_argument("UsbCameraInput: invalid YUYV color interpretation");
+  GstVideoColorimetry color{};
+  if (!gst_video_colorimetry_from_string(&color, info.colorimetry.c_str()) ||
+      (color.matrix != GST_VIDEO_COLOR_MATRIX_BT601 &&
+       color.matrix != GST_VIDEO_COLOR_MATRIX_BT709) ||
+      (color.range != GST_VIDEO_COLOR_RANGE_0_255 && color.range != GST_VIDEO_COLOR_RANGE_16_235) ||
+      color.primaries == GST_VIDEO_COLOR_PRIMARIES_UNKNOWN ||
+      color.transfer == GST_VIDEO_TRANSFER_UNKNOWN ||
+      (color.matrix == GST_VIDEO_COLOR_MATRIX_BT601) !=
+          (info.color.matrix == ImageColorMatrix::Bt601) ||
+      (color.range == GST_VIDEO_COLOR_RANGE_0_255) != (info.color.range == ImageYuvRange::Full))
+    throw std::invalid_argument(
+        "UsbCameraInput: invalid YUYV color metadata; call usb_camera_info again");
+  auto camera = internal::uvc::camera_from_info(opt.camera_name, info);
+  camera.format = info.format;
+  camera.row_stride = info.row_stride;
+  camera.storage_bytes = info.storage_bytes;
+  camera.color = info.color;
+  gchar* canonical = gst_video_colorimetry_to_string(&color);
+  camera.colorimetry = canonical;
+  g_free(canonical);
+  return internal::uvc::camera_node(opt, camera);
 }
 
 } // namespace simaai::neat::nodes

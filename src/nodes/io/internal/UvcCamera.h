@@ -61,17 +61,6 @@ void require_still_connected(const ResolvedCamera& camera);
 ResolvedCamera camera_from_info(const std::string& camera_id, const UsbCameraInfo& info,
                                 const std::string& sysfs_root = "/sys", const Caller& caller = {});
 
-/// Throw std::invalid_argument when `info` was not checked for `opt` (another format, or for
-/// YUYV another mode, layout or color), without opening anything. `opt` is already validated.
-/// Returns YUYV's canonical colorimetry; empty for MJPEG.
-std::string check_info(const UsbCameraInputOptions& opt, const UsbCameraInfo& info,
-                const Caller& caller = {});
-
-/// The camera that a checked `info` describes for `opt` (check_info, then camera_from_info), with
-/// YUYV's layout and color taken from `info`.
-ResolvedCamera camera_from_checked_info(const UsbCameraInputOptions& opt,
-                                        const UsbCameraInfo& info, const Caller& caller = {});
-
 /// Find the camera by ID, require the exact MJPEG mode, and read one frame to
 /// learn its chroma sampling. Throws std::runtime_error with the camera ID and
 /// what was found (other IDs, supported modes) when any step fails.

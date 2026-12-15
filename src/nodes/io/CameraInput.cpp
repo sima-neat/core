@@ -99,7 +99,7 @@ std::invalid_argument usb_error(const std::string& what) {
   return std::invalid_argument("CameraInput: " + what);
 }
 
-void validate_usb_options(const CameraInputOptions& opt, std::uint32_t capture_buffer_count) {
+void validate_usb_options(const CameraInputOptions& opt) {
   if (!opt.camera_name.has_value() || opt.camera_name->empty())
     throw usb_error("a USB camera needs camera_name, one of usb_camera_ids()");
   if (opt.width == 0 || opt.height == 0 || opt.framerate_num == 0 || opt.framerate_den == 0)
@@ -119,8 +119,6 @@ void validate_usb_options(const CameraInputOptions& opt, std::uint32_t capture_b
   if (opt.allow_cpu_fallback)
     throw usb_error("allow_cpu_fallback applies to MIPI cameras; a USB camera captures into "
                     "device memory and never copies");
-  if (capture_buffer_count > 0)
-    throw usb_error("capture_buffer_count applies to MIPI cameras");
   if (opt.insert_queue && opt.queue_depth > kUsbMaxQueueDepth)
     throw usb_error("queue_depth is at most " + std::to_string(kUsbMaxQueueDepth) +
                     " for a USB camera");
@@ -186,6 +184,30 @@ void check_decoded_format(const CameraInputOptions& opt, const CameraInfo& info)
   throw std::runtime_error("CameraInput: USB camera '" + opt.camera_name.value_or("") +
                            "' sends " + (nv16 ? "4:2:2" : "4:2:0") + " JPEGs, which decode to " +
                            decodes_to + "; set format to \"" + decodes_to + "\"");
+}
+
+// That `info` is camera_info()'s for validated USB options `opt`, without opening anything. The
+// Graph build confirms the device; the runtime compares stride and size with the driver again.
+void check_usb_info(const CameraInputOptions& opt, const CameraInfo& info) {
+  const bool yuyv = camera_upper(opt.format) == "YUYV";
+  if (info.format != (yuyv ? UsbCameraFormat::YUYV : UsbCameraFormat::MJPEG))
+    throw usb_error("capture info format does not match opt.format; call camera_info with these "
+                    "options");
+  const bool decoded_matches = yuyv ? info.decoded_format == FormatTag::YUYV
+                                    : info.decoded_format == FormatTag::NV12 ||
+                                          info.decoded_format == FormatTag::NV16;
+  if (!decoded_matches)
+    throw usb_error("capture info format does not match the selected mode; call camera_info again");
+  if (!yuyv)
+    return;
+  if (opt.width != info.width || opt.height != info.height ||
+      opt.framerate_num != info.framerate_num || opt.framerate_den != info.framerate_den)
+    throw usb_error("capture info describes another mode; call camera_info again");
+  if (info.row_stride < std::uint64_t(opt.width) * 2 ||
+      info.storage_bytes <
+          std::uint64_t(opt.height - 1) * info.row_stride + std::uint64_t(opt.width) * 2 ||
+      info.colorimetry.empty())
+    throw usb_error("invalid YUYV capture info; call camera_info again");
 }
 
 std::string camera_caps_string(const CameraInputOptions& opt) {
@@ -325,7 +347,7 @@ CameraInput::CameraInput(CameraInputOptions opt) : opt_(std::move(opt)) {
   if (opt_.transport == CameraTransport::USB) {
     if (opt_.buffer_name.empty())
       opt_.buffer_name = "camera";
-    validate_usb_options(opt_, 0);
+    validate_usb_options(opt_);
     return;
   }
   if (opt_.format.empty())
@@ -428,7 +450,7 @@ CameraInfo camera_info(const CameraInputOptions& opt) {
   CameraInputOptions checked = opt;
   if (checked.buffer_name.empty())
     checked.buffer_name = "camera";
-  validate_usb_options(checked, 0);
+  validate_usb_options(checked);
   return probe_usb_camera(checked);
 }
 
@@ -450,18 +472,16 @@ const CameraInfo* usb_camera_input_info(const Node& node) {
 }
 
 CameraInfo resolve_usb_camera_input(const CameraInputOptions& opt, const CameraInfo* info) {
-  validate_usb_options(opt, 0);
+  validate_usb_options(opt);
   if (!info) {
     CameraInfo found = probe_usb_camera(opt);
     check_decoded_format(opt, found);
     return found;
   }
+  check_usb_info(opt, *info);
   check_decoded_format(opt, *info);
-  const auto camera =
-      internal::uvc::camera_from_checked_info(uvc_options(opt), *info, kUsbCaller);
-  CameraInfo out = *info;
-  out.colorimetry = camera.colorimetry;
-  return out;
+  (void)internal::uvc::camera_from_info(*opt.camera_name, *info, "/sys", kUsbCaller);
+  return *info;
 }
 
 std::string usb_camera_input_description(const CameraInputOptions& opt) {
@@ -485,7 +505,7 @@ std::shared_ptr<simaai::neat::Node> CameraInput(simaai::neat::CameraInputOptions
     throw std::invalid_argument(
         "CameraInput: a CameraInfo describes a USB camera; set transport to CameraTransport::USB");
   auto node = std::make_shared<CameraInputCaptureNode>(std::move(opt), 0U, info);
-  (void)simaai::neat::internal::uvc::check_info(uvc_options(node->options()), info, kUsbCaller);
+  check_usb_info(node->options(), info);
   return node;
 }
 
