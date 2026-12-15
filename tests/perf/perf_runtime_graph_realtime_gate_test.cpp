@@ -7,7 +7,6 @@
 #include "perf_metrics_common.h"
 #include "pipeline/Graph.h"
 #include "test_utils.h"
-#include "support/legacy_input_memory_policy.h"
 
 #include <algorithm>
 #include <array>
@@ -33,7 +32,6 @@ Graph make_graph() {
   for (std::size_t i = 0; i < kInputs.size(); ++i) {
     InputOptions input;
     input.payload_type = PayloadType::Tensor;
-    input.memory_policy = sima_test::legacy_input_policy::SystemMemory;
     input.caps_override = "application/"
                           "vnd.simaai.tensor,format=EVXX_FLOAT32,rank=3,dim0=8,dim1=8,dim2=3,shape="
                           "(string)\"8,8,3\",dtype=EVXX_FLOAT32";
@@ -54,7 +52,7 @@ Graph make_graph() {
 }
 
 Tensor make_input() {
-  Tensor tensor = Tensor::from_vector(std::vector<float>(192, 1.5F), {8, 8, 3}, TensorMemory::CPU);
+  Tensor tensor = Tensor::from_vector(std::vector<float>(192, 1.5F), {8, 8, 3}, TensorMemory::DSP);
   tensor.layout = TensorLayout::HWC;
   return tensor;
 }
