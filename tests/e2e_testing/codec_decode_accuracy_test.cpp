@@ -168,6 +168,20 @@ std::vector<std::uint8_t> visible_pixels(const Sample& sample, bool i420, int wi
   return bytes;
 }
 
+void require_distinct_reference_pictures(const std::vector<std::uint8_t>& reference,
+                                         std::size_t frame_count, std::size_t frame_bytes) {
+  require(frame_count > 0 && reference.size() == frame_count * frame_bytes,
+          "expected one complete reference picture per input AU");
+  for (std::size_t i = 0; i < frame_count; ++i) {
+    const auto first = reference.cbegin() + i * frame_bytes;
+    for (std::size_t j = i + 1; j < frame_count; ++j) {
+      require(!std::equal(first, first + frame_bytes, reference.cbegin() + j * frame_bytes),
+              "reference pictures must identify distinct frames: " + std::to_string(i) + " and " +
+                  std::to_string(j));
+    }
+  }
+}
+
 void run_case(const std::string& name, std::vector<Sample> frames,
               const std::vector<std::uint8_t>& reference, SimaDecodeOptions decode,
               OutputMemory memory, int width, int height, int fps,
@@ -185,6 +199,17 @@ void run_case(const std::string& name, std::vector<Sample> frames,
   std::iota(presentation.begin(), presentation.end(), 0);
   std::sort(presentation.begin(), presentation.end(),
             [&](auto a, auto b) { return frames[a].pts_ns < frames[b].pts_ns; });
+
+  if (parse_ingress) {
+    require(!i420, "parser picture identity requires exact NV12 reference bytes");
+    require_distinct_reference_pictures(reference, frames.size(), frame_bytes);
+    require(frames[presentation.front()].pts_ns >= 0 &&
+                std::adjacent_find(presentation.begin(), presentation.end(),
+                                   [&](auto a, auto b) {
+                                     return frames[a].pts_ns == frames[b].pts_ns;
+                                   }) == presentation.end(),
+            "parser picture identity requires distinct valid presentation timestamps");
+  }
 
   Graph graph(name);
   InputOptions input;
@@ -224,18 +249,26 @@ void run_case(const std::string& name, std::vector<Sample> frames,
       if (!parse_ingress) {
         require(out.dts_ns == expected.dts_ns && out.duration_ns == expected.duration_ns,
                 "frame timing changed");
+        require(out.stream_id == expected.stream_id, "stream identity changed");
+        require(out.frame_id == expected.frame_id, "decoder source frame identity changed");
+        require(out.attributes == expected.attributes, "frame attributes shifted");
       }
-      require(out.stream_id == expected.stream_id, "stream identity changed");
-      require(out.frame_id == expected.frame_id, "decoder source frame identity changed");
-      require(out.attributes == expected.attributes, "frame attributes shifted");
       auto pixels = visible_pixels(out, i420, width, height);
-      int max_error = 0;
-      for (std::size_t byte = 0; byte < pixels.size(); ++byte) {
-        max_error = std::max(max_error,
-                             std::abs(int(pixels[byte]) - int(reference[i * frame_bytes + byte])));
+      if (parse_ingress) {
+        // The explicit parser can drop caller metadata. Identify pictures by their exact
+        // reference bytes at this presentation position, not by decoder-generated IDs.
+        require(std::equal(pixels.cbegin(), pixels.cend(), reference.cbegin() + i * frame_bytes),
+                "decoded picture differs from the reference at presentation index " +
+                    std::to_string(i));
+      } else {
+        int max_error = 0;
+        for (std::size_t byte = 0; byte < pixels.size(); ++byte) {
+          max_error = std::max(
+              max_error, std::abs(int(pixels[byte]) - int(reference[i * frame_bytes + byte])));
+        }
+        require(max_error <= (i420 ? 3 : 0),
+                "software-reference pixel mismatch: " + std::to_string(max_error));
       }
-      require(max_error <= (i420 ? 3 : 0),
-              "software-reference pixel mismatch: " + std::to_string(max_error));
       if (i == 0) {
         retained = out;
         retained_bytes = std::move(pixels);
