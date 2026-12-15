@@ -183,6 +183,17 @@ bool consume_credit_ref_locked(const std::shared_ptr<CreditEntry>& entry) {
   return true;
 }
 
+void warn_ambiguous_credit_locked() {
+  static bool warned = false;
+  if (!warned) {
+    warned = true;
+    std::fprintf(stderr,
+                 "[graph][credit] Ambiguous realtime frame credit. Multiple admissions match "
+                 "the public ID. Preserve input sequence metadata across pipeline elements "
+                 "to avoid stalling a realtime link.\n");
+  }
+}
+
 // Public IDs are source-local. Registration order cannot disambiguate two
 // producers completing in a different order, including across concurrent Runs.
 bool find_credit_entry_for_credit_locked(const RealtimeFrameCredit& credit,
@@ -207,6 +218,7 @@ bool find_credit_entry_for_credit_locked(const RealtimeFrameCredit& credit,
       continue;
     }
     if (*out_entry) {
+      warn_ambiguous_credit_locked();
       return false;
     }
     *out_entry = item.second;
@@ -278,6 +290,7 @@ bool release_credit_for_alias_key(const CreditAliasKey& key, const char* mode, b
         }
         // The stream-specific and streamless aliases may name the same entry.
         if (entry && entry != item.second) {
+          warn_ambiguous_credit_locked();
           return false;
         }
         selected = item.first;

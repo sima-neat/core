@@ -12,6 +12,7 @@
 #include "pipeline/internal/InputStreamUtil.h"
 #include "pipeline/internal/RealtimeFrameCredit.h"
 #include "pipeline/internal/TensorUtil.h"
+#include "pipeline/runtime/EdgeRouter.h"
 #include "pipeline/runtime/ExecutionGraphRuntime.h"
 #include "pipeline/runtime/RunCore.h"
 #include "test_main.h"
@@ -182,12 +183,14 @@ void check_independent_source_credits() {
 
   // Each graph starts its own model input sequence at zero. A model allocates new
   // output tensors, so no producer storage reaches the downstream sink.
-  const auto through_model = [&](const credits::RealtimeFrameCreditLanePtr& lane) {
+  const auto through_model = [&](const credits::RealtimeFrameCreditLanePtr& lane,
+                                 const std::string& stream = "camera") {
     using namespace simaai::neat;
     auto graph = runtime::RunCore::create_graph_compat();
     graph->graph_execution().pipelines.push_back(
         std::make_unique<runtime::PipelineSegmentRuntime>());
     auto input = first_frame(lane);
+    input.stream_id = stream;
     graph->graph_sanitize_pipeline_input(0, input);
     const auto keys = credits::attached_realtime_frame_credits_from_sample(input);
     require(credits::alias_registered_realtime_frame_credits(keys, input, "model-input"),
@@ -220,6 +223,58 @@ void check_independent_source_credits() {
   credits::release_all_registered_realtime_frame_credits(keys_a.front().namespace_id, "graph-stop");
   require(a->gate->inflight() == 0 && b->gate->inflight() == 0,
           "model credits remained after graph stop");
+
+  // A downstream realtime link can rename the stream before a second model.
+  const auto renamed = through_model(a, "left");
+  const auto attached = credits::attached_realtime_frame_credits_from_sample(renamed);
+  require(credits::retain_realtime_frame_credits(attached, 1, "graph-fan-out"),
+          "could not retain renamed model output");
+  credits::release_realtime_frame_credits_for_sample(renamed, "graph-sink-pull");
+  require(a->gate->inflight() == 1, "renamed stream released both fan-out branches");
+  credits::release_realtime_frame_credits_for_sample(renamed, "graph-sink-pull");
+  require(a->gate->inflight() == 0, "renamed stream did not release its last branch");
+
+  const auto left = through_model(a, "left");
+  const auto right = through_model(b, "right");
+  credits::release_realtime_frame_credits_for_sample(left, "graph-sink-pull");
+  require(a->gate->inflight() == 0 && b->gate->inflight() == 1,
+          "a second release by input sequence consumed another chain's credit");
+  credits::release_realtime_frame_credits_for_sample(right, "graph-sink-pull");
+
+  // The application pulls EveryFrame on each dispatch but leaves Latest unread.
+  using namespace simaai::neat;
+  auto graph = runtime::RunCore::create_graph_compat();
+  auto& execution = graph->graph_execution();
+  const auto every = OutputOptions::EveryFrame(2);
+  const auto latest = OutputOptions::Latest();
+  execution.sinks[1] = std::make_shared<runtime::GraphSinkQueue>(2, &every);
+  execution.sinks[2] = std::make_shared<runtime::GraphSinkQueue>(1, &latest);
+  runtime::EdgeRouter router(execution);
+  using Target = runtime::DownstreamTarget;
+  const std::vector<Target> targets{{Target::Kind::GraphSink, 1}, {Target::Kind::GraphSink, 2}};
+  for (int frame = 0; frame < 100; ++frame) {
+    auto output = through_model(a);
+    output.pts_ns = frame * kFrameDuration;
+    require(router.dispatch_to_targets(targets, std::move(output), {}, {}),
+            "model fan-out dispatch failed");
+    require(a->gate->inflight() == 1, "Latest released the EveryFrame branch too");
+    require(graph->graph_pull(1, 0).has_value(), "EveryFrame output was lost");
+    require(a->gate->inflight() == 0, "unread Latest output held the only admission credit");
+  }
+  const auto last = graph->graph_pull(2, 0);
+  require(last && last->pts_ns == 99 * kFrameDuration, "Latest lost the newest model result");
+
+  // Replacing one Latest frame and pulling the next must not release either
+  // EveryFrame reference, even when both sources publish frame zero.
+  require(router.dispatch_to_targets(targets, through_model(a), {}, {}) &&
+              router.dispatch_to_targets(targets, through_model(b), {}, {}),
+          "could not queue both model outputs");
+  require(graph->graph_pull(2, 0).has_value(), "missing Latest frame");
+  require(a->gate->inflight() == 1 && b->gate->inflight() == 1,
+          "Latest replacement or pull released an EveryFrame reference twice");
+  require(graph->graph_pull(1, 0) && graph->graph_pull(1, 0) && a->gate->inflight() == 0 &&
+              b->gate->inflight() == 0,
+          "EveryFrame pulls did not release both credits");
 }
 
 // Keep the parent from draining the child until its one-slot output queue

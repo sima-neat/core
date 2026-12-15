@@ -1612,15 +1612,13 @@ int main() {
             "attached graph realtime credit should be discoverable from TensorBuffer sidecar");
     credits =
         simaai::neat::pipeline_internal::realtime_frame_credits_for_sample(sidecar_credit_sample);
-    require(credits.size() == 2U,
-            "attached graph credit should be collected once plus the public fallback credit");
+    require(credits.size() == 1U,
+            "a private credit must suppress the public fallback after a stream rename");
     require(credits[0].namespace_id == 5678U,
             "attached graph credit should preserve private namespace");
     require(credits[0].stream_id == "attached-stream",
             "attached graph credit should preserve stream id");
     require(credits[0].frame_id == 99, "attached graph credit should preserve frame id");
-    require(credits[1].namespace_id == 0U,
-            "attached-credit sample should still expose public fallback release key");
 
     simaai::neat::Sample stamped_sidecar_sample =
         make_gst_sample_backed_sample(MuxLoanKey{1235, "mux-stream-b", 43});

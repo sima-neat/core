@@ -1032,7 +1032,9 @@ bool EdgeRouter::push_to_sink(simaai::neat::graph::NodeId sink_node, Sample&& sa
   bool dropped_incoming = false;
   const OutputOptions* output_options = sink_it->second->output_options();
   if (output_options) {
-    RuntimeSinkQueueMsg message{std::move(sample), edge_index};
+    // An unread dropping output must not hold the last admission needed
+    // to replace its own frame. EveryFrame retains its credit until pull.
+    RuntimeSinkQueueMsg message{std::move(sample), edge_index, !output_options->drop};
     FusedEncodedOutputEnqueueResult result = FusedEncodedOutputEnqueueResult::Overflow;
     if (!output_options->drop && options.request_stop_on_backpressure) {
       // EveryFrame applies lossless backpressure, but graph stop and concurrent close_input()
@@ -1050,6 +1052,9 @@ bool EdgeRouter::push_to_sink(simaai::neat::graph::NodeId sink_node, Sample&& sa
     dropped_incoming = result == FusedEncodedOutputEnqueueResult::DroppedIncoming;
     enqueued = result == FusedEncodedOutputEnqueueResult::Enqueued ||
                result == FusedEncodedOutputEnqueueResult::ReplacedOldest || dropped_incoming;
+    if (output_options->drop && enqueued && !dropped_incoming) {
+      pipeline_internal::release_realtime_frame_credits(realtime_credits, "graph-sink-latest");
+    }
   } else {
     enqueued = sink_it->second->push(RuntimeSinkQueueMsg{std::move(sample), edge_index},
                                      options.push_timeout_ms);

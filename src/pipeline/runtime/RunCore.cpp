@@ -1656,7 +1656,7 @@ std::optional<Sample> RunCore::graph_pull(simaai::neat::graph::NodeId node_id, i
     return std::nullopt;
   }
   Sample out = std::move(queued->sample);
-  graph_finish_sink_pull(out, graph_sink_delivery(node_id));
+  graph_finish_sink_pull(out, graph_sink_delivery(node_id), queued->release_credits_on_pull);
   return out;
 }
 
@@ -1664,8 +1664,11 @@ GraphSinkQueue::Delivery RunCore::graph_sink_delivery(graph::NodeId sink) const 
   return graph_execution_->sinks.at(sink)->delivery();
 }
 
-void RunCore::graph_finish_sink_pull(Sample& sample, GraphSinkQueue::Delivery delivery) {
-  pipeline_internal::release_realtime_frame_credits_for_sample(sample, "graph-sink-pull");
+void RunCore::graph_finish_sink_pull(Sample& sample, GraphSinkQueue::Delivery delivery,
+                                     bool release_credits) {
+  if (release_credits) {
+    pipeline_internal::release_realtime_frame_credits_for_sample(sample, "graph-sink-pull");
+  }
   if (delivery == GraphSinkQueue::Delivery::Owned &&
       run_internal::sample_needs_owned_copy(sample)) {
     pipeline_internal::materialize_owned_output(sample);
