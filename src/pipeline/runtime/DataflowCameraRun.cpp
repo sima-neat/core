@@ -588,7 +588,7 @@ start_dataflow_cameras(const DataflowRunConfig& config, std::span<const std::uin
         }
       }
       components[c].run = plan_answered_component(config, c, streams.subspan(at, chains),
-                                                   std::move(own), std::move(lates));
+                                                  std::move(own), std::move(lates));
     }
     at += chains;
   }
@@ -608,10 +608,11 @@ start_dataflow_cameras(const DataflowRunConfig& config, std::span<const std::uin
         components[c].pending = std::make_unique<DataflowPendingCamera>(
             std::move(waiting),
             [&config, c,
-             own_streams = std::vector<std::uint32_t>(streams.begin() + static_cast<std::ptrdiff_t>(at),
-                                                      streams.begin() + static_cast<std::ptrdiff_t>(at + chains))](
+             own_streams = std::vector<std::uint32_t>(
+                 streams.begin() + static_cast<std::ptrdiff_t>(at),
+                 streams.begin() + static_cast<std::ptrdiff_t>(at + chains))](
                 std::vector<std::optional<media::RtspSession>> answered_sessions,
-                         std::vector<std::optional<DataflowLateCamera>> late_cameras)
+                std::vector<std::optional<DataflowLateCamera>> late_cameras)
                 -> std::shared_ptr<DataflowCameraRun> {
               std::vector<DataflowOpenedCamera> answered(answered_sessions.size());
               for (std::size_t k = 0; k < answered.size(); ++k) {
@@ -787,8 +788,8 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
   }
   if (const std::string fact = dataflow_merge_layouts(layouts, run->layouts); !fact.empty()) {
     pipeline_internal::throw_dataflow_not_carried(
-        where, {error_codes::kOptionOutOfRange,
-                "the merge of " + std::to_string(n) + " cameras", fact});
+        where,
+        {error_codes::kOptionOutOfRange, "the merge of " + std::to_string(n) + " cameras", fact});
   }
   run->frame = decoded_frame(frames);
   // Cameras of unlike frames in one merge in front of a Model: each frame forwarded as it is and
@@ -860,9 +861,10 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
       for (const DataflowModelStage& stage : run->model->stages) {
         if (std::holds_alternative<DataflowModelStage::Wire>(stage.kind)) {
           pipeline_internal::throw_dataflow_not_carried(
-              where, {error_codes::kOptionOutOfRange, "the merge of " + std::to_string(n) + " cameras",
-                      unlike + ", and a merge of unlike cameras in front of a Model with a "
-                               "BoxDecode stage is not carried yet on this backend"});
+              where,
+              {error_codes::kOptionOutOfRange, "the merge of " + std::to_string(n) + " cameras",
+               unlike + ", and a merge of unlike cameras in front of a Model with a "
+                        "BoxDecode stage is not carried yet on this backend"});
         }
       }
       for (std::uint32_t key = 0; key < run->layouts.layouts.size(); ++key) {
@@ -877,17 +879,18 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
           layout.route = run->model;
           continue;
         }
-        layout.route = plan_dataflow_model_route(model_route, route_options, nv12, {}, &why, &frame);
+        layout.route =
+            plan_dataflow_model_route(model_route, route_options, nv12, {}, &why, &frame);
         if (!layout.route) {
           const std::size_t k = static_cast<std::size_t>(
               std::find(run->layouts.of.begin(), run->layouts.of.end(), key) -
               run->layouts.of.begin());
           pipeline_internal::throw_dataflow_not_carried(
-              where, {why.code, "node " + planned.chains[k].decoder_text,
-                      "it gives " + std::to_string(frame.width) + "x" +
-                          std::to_string(frame.height) + (frame.nv16 ? " NV16" : " NV12") +
-                          " frames, which the Model's image preproc stage does not take: " +
-                          why.fact});
+              where,
+              {why.code, "node " + planned.chains[k].decoder_text,
+               "it gives " + std::to_string(frame.width) + "x" + std::to_string(frame.height) +
+                   (frame.nv16 ? " NV16" : " NV12") +
+                   " frames, which the Model's image preproc stage does not take: " + why.fact});
         }
       }
     }
@@ -990,8 +993,8 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
     // The decoder's frames to its own Outputs through the frames link the chain's Queue decides
     // (DECISIONS.md 70).
     for (const std::size_t output : camera.frame_outputs) {
-      const auto fetch =
-          net.add<df::Fetch>(fetch_name(output), specs[k].frames, df::Fetch::Options{.retained = 1});
+      const auto fetch = net.add<df::Fetch>(fetch_name(output), specs[k].frames,
+                                            df::Fetch::Options{.retained = 1});
       run->fetches.push_back({output, fetch.index, false, static_cast<std::uint32_t>(k)});
       require(net.connect(frames_out[k], fetch.in(),
                           df::LinkPolicy{.depth = dataflow_camera_frames_depth(
@@ -1014,26 +1017,27 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
     for (std::size_t j = 0; j < pushed; ++j) {
       uncounted |= std::uint64_t{1} << (n + j);
     }
-    const df::LatestMerge::Options merge_options{
-        .inputs = static_cast<std::uint32_t>(n + pushed),
-        .max_inflight_per_stream = merged->max_inflight_per_stream,
-        .max_inflight_total = merged->max_inflight_total,
-        .uncounted = uncounted};
+    const df::LatestMerge::Options merge_options{.inputs = static_cast<std::uint32_t>(n + pushed),
+                                                 .max_inflight_per_stream =
+                                                     merged->max_inflight_per_stream,
+                                                 .max_inflight_total = merged->max_inflight_total,
+                                                 .uncounted = uncounted};
     std::vector<df::PortSpec> inputs;
     if (by_layout) {
       // Unlike cameras: each input its camera's frames, the output their bytes up to the largest.
       std::int64_t largest = 0;
       for (const DecodeOp::FrameSpec& spec : specs) {
         inputs.push_back(spec.frames);
-        largest = std::max(largest, std::get<df::TensorSpec>(spec.frames.payload).shape.dims[0].max);
+        largest =
+            std::max(largest, std::get<df::TensorSpec>(spec.frames.payload).shape.dims[0].max);
       }
       merged_frames.payload = df::TensorSpec{.dtype = df::DType::UInt8,
                                              .shape = df::Shape::of({df::Dim(1, largest)}),
                                              .layout = df::Dense{}};
     }
-    const auto merge =
-        by_layout ? net.add<df::LatestMerge>("merge", std::move(inputs), merged_frames, merge_options)
-                  : net.add<df::LatestMerge>("merge", frames.frames, merge_options);
+    const auto merge = by_layout ? net.add<df::LatestMerge>("merge", std::move(inputs),
+                                                            merged_frames, merge_options)
+                                 : net.add<df::LatestMerge>("merge", frames.frames, merge_options);
     run->merge = merge.index;
     // Each input's one waiting frame (LATEST_MERGE.md 1): a newer one replaces it.
     constexpr df::LinkPolicy kWaiting{
@@ -1064,9 +1068,9 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
   }
   if (run->model) {
     df::PortSpec produced;
-    const std::vector<std::uint32_t> ops = add_dataflow_model_ops(
-        net, *run->model, run->loaded, merged_frames, produced, false, /*media=*/true,
-        run->layout_routes);
+    const std::vector<std::uint32_t> ops =
+        add_dataflow_model_ops(net, *run->model, run->loaded, merged_frames, produced, false,
+                               /*media=*/true, run->layout_routes);
     const auto op = [&ops](std::size_t i) { return df::OperatorRef<df::Operator>{ops[i]}; };
     for (const std::size_t output : route_outputs) {
       const auto fetch =

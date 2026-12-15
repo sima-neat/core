@@ -21,9 +21,9 @@
 
 namespace {
 
+using simaai::neat::runtime::dataflow_merge_layouts;
 using simaai::neat::runtime::DataflowDecodedFrame;
 using simaai::neat::runtime::DataflowMergeLayouts;
-using simaai::neat::runtime::dataflow_merge_layouts;
 
 // An NV12 (or NV16) frame of `width` x `height`, its rows at `pitch`, the chroma plane behind
 // `rows` luma rows.

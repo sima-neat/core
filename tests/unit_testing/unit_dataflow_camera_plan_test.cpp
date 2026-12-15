@@ -1378,10 +1378,10 @@ void model_rows(const std::string& archive) {
               return merged_with_input(2, detector(&nv12), nv12_frames(), 2U, nullptr, mjpeg422);
             }},
         {"model: 2 NV16 cameras and an Input of NV12 frames into an NV16 YOLOv8 (a merge): the "
-            "pushed Input takes NV12 frames",
-            [&] {
-              return merged_with_input(2, detector(&nv16), nv12_frames(), 2U, nullptr, mjpeg422);
-            }},
+         "pushed Input takes NV12 frames",
+         [&] {
+           return merged_with_input(2, detector(&nv16), nv12_frames(), 2U, nullptr, mjpeg422);
+         }},
         {"merge: 2 NV16 cameras and an Input of NV12 frames into one Output: the pushed Input "
          "takes NV12 frames",
          [&] { return merged_with_input(2, detector(), nv12_frames(), 2U, nullptr, mjpeg422); }}}) {

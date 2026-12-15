@@ -3980,7 +3980,8 @@ std::vector<std::uint32_t> add_dataflow_model_ops(df::Net& net, const DataflowMo
       std::vector<std::vector<std::size_t>> offsets;
       for (std::uint32_t key = 0; key < layouts.size(); ++key) {
         const DataflowModelStage& own = layouts[key].route->stages.front();
-        kernels.push_back(make_kernel(own, "Graph::build", pipeline_internal::DataflowErrorSite::Build));
+        kernels.push_back(
+            make_kernel(own, "Graph::build", pipeline_internal::DataflowErrorSite::Build));
         offsets.emplace_back();
         for (const DataflowModelStage::View& view :
              std::get<DataflowModelStage::Kernel>(own.kind).packed_inputs) {
