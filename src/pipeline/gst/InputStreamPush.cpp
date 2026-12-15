@@ -1508,20 +1508,19 @@ bool push_holder_transport(
           /*log_refcount_on_push=*/false, fail_msg, fail_spec, input_seq_override,
           orig_input_seq_override);
     }
-    GstSample* sample_to_push = sample;
-    GstSample* writable_sample = nullptr;
+    std::unique_ptr<GstSample, decltype(&gst_sample_unref)> replacement(nullptr, gst_sample_unref);
     if (gst_sample_get_buffer(sample) != buf) {
-      writable_sample =
-          gst_sample_new(buf, gst_sample_get_caps(sample), gst_sample_get_segment(sample), nullptr);
-      sample_to_push = writable_sample ? writable_sample : sample;
+      const GstStructure* info = gst_sample_get_info(sample);
+      replacement.reset(gst_sample_new(buf, gst_sample_get_caps(sample),
+                                       gst_sample_get_segment(sample),
+                                       info ? gst_structure_copy(info) : nullptr));
+      if (!replacement) {
+        throw std::runtime_error("InputStream: failed to prepare replacement holder sample");
+      }
+      sample = replacement.get();
     }
-    const bool pushed =
-        push_holder_sample_with_appsrc(st, sample_to_push, buf, where, record_timings, fail_msg,
-                                       fail_spec, input_seq_override, orig_input_seq_override);
-    if (writable_sample) {
-      gst_sample_unref(writable_sample);
-    }
-    return pushed;
+    return push_holder_sample_with_appsrc(st, sample, buf, where, record_timings, fail_msg,
+                                          fail_spec, input_seq_override, orig_input_seq_override);
   }
 
   holder_guard.release();

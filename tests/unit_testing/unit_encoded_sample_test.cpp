@@ -1,5 +1,6 @@
 #include "pipeline/EncodedSampleUtil.h"
 #include "pipeline/Graph.h"
+#include "pipeline/NeatError.h"
 #include "pipeline/TensorAdapters.h"
 #include "pipeline/internal/HolderLoanGate.h"
 #include "pipeline/internal/InputStream.h"
@@ -28,6 +29,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -434,6 +436,73 @@ void check_retained_encoded_timing() {
   fixture.finish();
 }
 
+void check_failed_encoded_holder_release() {
+  using namespace simaai::neat;
+  const ScopedEnv view_disabled("SIMA_GST_ZERO_COPY_WRITABLE_VIEW", "0");
+  const std::string caps = "video/x-h264,stream-format=(string)byte-stream,alignment=(string)au";
+  const std::vector<uint8_t> bytes{0, 0, 0, 1, 0x65};
+  const auto finalized = std::make_shared<std::atomic<bool>>(false);
+  {
+    EncodedTimestampFixture fixture(caps, bytes, true, true, false);
+    const auto unprepared = make_gst_encoded_sample(caps, bytes);
+    auto first = sample_from_gst_encoded(unprepared.get(), caps);
+    bool refused = false;
+    try {
+      (void)fixture.stream.try_push_holder(first.tensors.front().storage->holder);
+    } catch (const std::runtime_error& error) {
+      refused =
+          std::string_view(error.what()).find("could not create a writable metadata envelope") !=
+          std::string_view::npos;
+    }
+    require(refused, "writable views opt-out must still refuse a holder needing new metadata");
+
+    const auto holder = make_gst_encoded_sample(caps, bytes);
+    require(gst_sample_set_info(holder.get(), gst_structure_new_empty("encoded-transport-info")),
+            "could not add fixture sample information");
+    GstBuffer* buffer = gst_sample_get_buffer(holder.get());
+    require(gst_buffer_add_custom_meta(buffer, "GstSimaMeta") &&
+                update_simaai_meta_fields(buffer, std::nullopt, 1, 1, std::nullopt, std::nullopt),
+            "could not prepare matching holder metadata for the failure test");
+    auto message = sample_from_gst_encoded(holder.get(), caps);
+    GstMemory* memory = gst_buffer_peek_memory(buffer, 0);
+    gst_mini_object_weak_ref(
+        GST_MINI_OBJECT_CAST(memory),
+        [](gpointer data, GstMiniObject*) {
+          std::unique_ptr<std::shared_ptr<std::atomic<bool>>> flag(
+              static_cast<std::shared_ptr<std::atomic<bool>>*>(data));
+          (*flag)->store(true);
+        },
+        new std::shared_ptr<std::atomic<bool>>(finalized));
+    std::unique_ptr<GstBuffer, decltype(&gst_buffer_unref)> shared(gst_buffer_ref(buffer),
+                                                                   gst_buffer_unref);
+    require(!gst_buffer_is_writable(buffer) &&
+                GST_CLOCK_TIME_IS_VALID(gst_element_get_current_running_time(fixture.src.get())),
+            "failed-push fixture must reach the shared running-time fallback");
+    require(gst_app_src_end_of_stream(GST_APP_SRC(fixture.src.get())) == GST_FLOW_OK,
+            "could not end input before failed push");
+    constexpr const char* failure = "synthetic encoded holder push failure";
+    GError* error = g_error_new_literal(GST_STREAM_ERROR, GST_STREAM_ERROR_FAILED, failure);
+    const bool posted = gst_element_post_message(
+        fixture.pipeline.get(),
+        gst_message_new_error(GST_OBJECT(fixture.src.get()), error, nullptr));
+    g_error_free(error);
+    require(posted, "could not post a test bus error for the failed push");
+    bool got_error = false;
+    try {
+      (void)fixture.stream.try_push_holder(message.tensors.front().storage->holder);
+    } catch (const NeatError& e) {
+      got_error = std::string_view(e.what()).find(failure) != std::string_view::npos;
+    }
+    require(got_error, "failed encoded holder push did not report the test bus error");
+    require(!GST_CLOCK_TIME_IS_VALID(GST_BUFFER_PTS(buffer)) &&
+                !GST_CLOCK_TIME_IS_VALID(GST_BUFFER_DTS(buffer)) &&
+                gst_structure_has_name(gst_sample_get_info(holder.get()), "encoded-transport-info"),
+            "failed encoded holder push mutated the original sample");
+    fixture.stream.close();
+  }
+  require(finalized->load(), "failed encoded holder push retained its replacement buffer");
+}
+
 void check_encoded_clock_and_source_options() {
   using namespace simaai::neat;
   const std::string caps = "video/x-h264,stream-format=(string)byte-stream,alignment=(string)au";
@@ -558,6 +627,7 @@ int main() {
     check_untimed_shared_encoded_holder_without_writable_views();
     check_encoded_source_timestamp_headers();
     check_retained_encoded_timing();
+    check_failed_encoded_holder_release();
     check_encoded_clock_and_source_options();
     check_stop_with_pending_encoded_push();
 
