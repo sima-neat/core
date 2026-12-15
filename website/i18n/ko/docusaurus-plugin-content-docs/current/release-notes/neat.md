@@ -20,6 +20,7 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 
 - SDK와 DevKit의 상태 JSON에 PyNeat 및 Insight의 `versionState`가 추가됩니다. 이 필드로 `installed`, `missing`, `unknown`을 구분하세요. PyNeat 상태가 `importFailed` 또는 `importTimedOut`이면 `version`은 `null`로 유지하고, 알려진 패키지 버전은 `metadataVersion`에 표시합니다. `metadataOnly` 상태에서는 가져오기를 확인하지 않았습니다.
 - Core와 Insight에서 비교할 수 있는 태그가 없으면 `updateAvailable`이 `null`이고, 텍스트 상태 출력은 해당 구성 요소를 업데이트가 필요한 것으로 표시하지 않습니다. Insight는 디렉터리가 없으면 `venv`가 `null`입니다. Insight가 없으면 업데이트 계획에 신규 설치로 표시됩니다. 지정된 채널이나 알려진 채널이 없으면 기본적으로 `main`을 사용합니다.
+- 이제 PyNeat에서 `Sample.tensor` 또는 `Sample.tensors`를 읽으면 텐서 메타데이터가 복사됩니다. 메타데이터를 수정한 후 텐서 또는 목록을 샘플에 다시 할당하세요. 텐서 데이터는 계속 공유됩니다.
 
 ### 그래프 출력 이름 {#v070-graph-outputs}
 

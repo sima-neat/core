@@ -20,6 +20,7 @@ SiMa.ai Neat Library 的版本資訊。
 
 - SDK 與 DevKit 的狀態 JSON 為 PyNeat 和 Insight 新增 `versionState`。請使用此欄位區分 `installed`、`missing` 和 `unknown`。PyNeat 狀態為 `importFailed` 或 `importTimedOut` 時，`version` 維持 `null`，已知的套件版本則列於 `metadataVersion`。`metadataOnly` 表示未檢查匯入。
 - 對於 Core 與 Insight，沒有可比較的標籤時，`updateAvailable` 為 `null`，文字狀態輸出也不會將該元件顯示為可更新。對於 Insight，目錄不存在時，`venv` 為 `null`。未安裝 Insight 時，更新計畫會顯示為首次安裝；未提供管道且無法判定既有管道時，預設使用 `main`。
+- 現在讀取 `Sample.tensor` 或 `Sample.tensors` 時，PyNeat 會複製張量的中繼資料。編輯中繼資料後，請將張量或清單指派回樣本的欄位。張量資料仍會共用。
 
 ### 圖形輸出名稱 {#v070-graph-outputs}
 
