@@ -62,7 +62,6 @@ struct GraphSampleIdentityKeyHash {
 
 struct GraphSampleTimingState {
   std::chrono::steady_clock::time_point graph_entry_at{};
-  std::string input_endpoint;
   std::uint64_t generation = 0;
   bool ambiguous = false;
 };
@@ -70,14 +69,6 @@ struct GraphSampleTimingState {
 struct GraphSampleTimingOrderEntry {
   GraphSampleIdentityKey key;
   std::uint64_t generation = 0;
-};
-
-struct GraphSampleTimingEvent {
-  std::string endpoint;
-  std::string stream_id;
-  GraphSampleTimingKeyKind key_kind = GraphSampleTimingKeyKind::OrigInputSeq;
-  std::int64_t key_value = -1;
-  double timestamp_s = 0.0;
 };
 
 inline OverflowPolicy resolve_overflow_policy(const RunOptions& options) {
@@ -250,9 +241,8 @@ struct RunCore : std::enable_shared_from_this<RunCore> {
                                    bool cancel_on_public_input_close);
   bool graph_push(simaai::neat::graph::NodeId node_id, simaai::neat::graph::PortId port,
                   bool has_port, const Sample& sample, const EdgeRouterOptions& options);
-  void record_graph_sample_entry(std::string_view endpoint, const Sample& sample,
-                                 std::chrono::steady_clock::time_point at);
-  void record_graph_sample_output(std::string_view endpoint, const Sample& sample);
+  void record_graph_sample_entry(const Sample& sample, std::chrono::steady_clock::time_point at);
+  void record_graph_sample_output(const Sample& sample);
   void graph_sanitize_pipeline_input(std::size_t index, Sample& sample);
   void graph_restore_stream_id_if_needed(std::size_t index, Sample& sample);
   std::optional<RuntimeSinkQueueMsg> graph_pull_msg(simaai::neat::graph::NodeId node_id,
@@ -314,11 +304,9 @@ struct RunCore : std::enable_shared_from_this<RunCore> {
   std::weak_ptr<MeasurementObservers> measurement_observers;
   std::uint64_t measurement_epoch = 0;
   std::uint64_t measurement_graph_admission_ns = 0;
-  std::chrono::steady_clock::time_point measurement_started_at{};
   std::vector<double> measurement_latencies_ms;
   std::vector<double> measurement_frame_gaps_ms;
-  std::vector<GraphSampleTimingEvent> measurement_graph_entries;
-  std::vector<GraphSampleTimingEvent> measurement_graph_pulls;
+  std::optional<std::vector<GraphSampleIdentityKey>> measurement_graph_entries;
 
   std::atomic<std::uint64_t> inputs_enqueued{0};
   std::atomic<std::uint64_t> inputs_dropped{0};

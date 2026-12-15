@@ -479,7 +479,7 @@ std::optional<runtime::Endpoint> named_output_endpoint(const runtime::RunCore& c
   return it->second;
 }
 
-std::string default_output_name(const runtime::RunCore& core) {
+std::string_view default_output_name(const runtime::RunCore& core) {
   if (!core.graph_execution_ || !core.graph_execution_->plan.default_output.has_value()) {
     return "default";
   }
@@ -547,10 +547,11 @@ PullStatus runtime::RunCore::pull(int timeout_ms, Sample& out, PullError* err,
     const PullStatus graph_status = pull_graph_output_with_public_loan(
         *st, endpoint->node, timeout_ms, "Run::pull", value, err);
     if (graph_status == PullStatus::Ok) {
-      st->record_graph_sample_output(default_output_name(*st), value);
-      runtime::trace_graph_message_event(runtime::TraceGraphMessageEventType::GraphOutputPull,
-                                         st->graph_execution_.get(), runtime::invalid_edge_index(),
-                                         value, default_output_name(*st));
+      st->record_graph_sample_output(value);
+      if (runtime::graph_message_trace_enabled(st->graph_execution_.get()))
+        runtime::trace_graph_message_event(
+            runtime::TraceGraphMessageEventType::GraphOutputPull, st->graph_execution_.get(),
+            runtime::invalid_edge_index(), value, default_output_name(*st));
       out = std::move(value);
       return PullStatus::Ok;
     }
@@ -844,7 +845,7 @@ PullStatus runtime::RunCore::pull_named_output(std::string_view output_name, int
       *this, endpoint->node, timeout_ms, "Run::pull(\"" + std::string(output_name) + "\")", value,
       err);
   if (graph_status == PullStatus::Ok) {
-    record_graph_sample_output(output_name, value);
+    record_graph_sample_output(value);
     runtime::trace_graph_message_event(runtime::TraceGraphMessageEventType::GraphOutputPull,
                                        graph_execution_.get(), runtime::invalid_edge_index(), value,
                                        output_name);

@@ -30,31 +30,16 @@ std::optional<GraphSampleIdentityKey> make_graph_sample_identity_key(const Sampl
   return std::nullopt;
 }
 
-GraphSampleTimingEvent make_timing_event(std::string_view endpoint,
-                                         const GraphSampleIdentityKey& key,
-                                         std::chrono::steady_clock::time_point at,
-                                         std::chrono::steady_clock::time_point start) {
-  GraphSampleTimingEvent ev;
-  ev.endpoint = std::string(endpoint);
-  ev.stream_id = key.stream_id;
-  ev.key_kind = key.kind;
-  ev.key_value = key.value;
-  ev.timestamp_s = start.time_since_epoch().count() == 0
-                       ? 0.0
-                       : std::chrono::duration<double>(at - start).count();
-  return ev;
-}
-
 } // namespace
 
-void RunCore::record_graph_sample_entry(std::string_view endpoint, const Sample& sample,
+void RunCore::record_graph_sample_entry(const Sample& sample,
                                         std::chrono::steady_clock::time_point at) {
-  const auto key = make_graph_sample_identity_key(sample);
+  auto key = make_graph_sample_identity_key(sample);
   if (key) {
     std::lock_guard<std::mutex> lock(graph_sample_timing_mu);
     const std::uint64_t gen = ++graph_sample_timing_generation;
-    auto [it, inserted] = graph_sample_timing_by_key.emplace(
-        *key, GraphSampleTimingState{at, std::string(endpoint), gen, false});
+    auto [it, inserted] =
+        graph_sample_timing_by_key.emplace(*key, GraphSampleTimingState{at, gen, false});
     if (!inserted) {
       it->second.ambiguous = true;
     } else {
@@ -80,14 +65,12 @@ void RunCore::record_graph_sample_entry(std::string_view endpoint, const Sample&
     const auto admitted = std::chrono::steady_clock::now();
     measurement_graph_admission_ns += static_cast<std::uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(admitted - at).count());
-    if (key) {
-      measurement_graph_entries.push_back(
-          make_timing_event(endpoint, *key, at, measurement_started_at));
-    }
+    if (key && measurement_graph_entries)
+      measurement_graph_entries->push_back(std::move(*key));
   }
 }
 
-void RunCore::record_graph_sample_output(std::string_view endpoint, const Sample& sample) {
+void RunCore::record_graph_sample_output(const Sample& sample) {
   std::optional<std::chrono::steady_clock::time_point> entry_at;
   const auto key = make_graph_sample_identity_key(sample);
   if (key) {
@@ -133,8 +116,6 @@ void RunCore::record_graph_sample_output(std::string_view endpoint, const Sample
   }
   if (measurement_active) {
     measurement_latencies_ms.push_back(ms);
-    measurement_graph_pulls.push_back(
-        make_timing_event(endpoint, *key, at, measurement_started_at));
   }
 }
 

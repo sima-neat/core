@@ -399,8 +399,7 @@ struct MeasureScope::Impl {
         core->measurement_output_timing_init = false;
         core->measurement_latencies_ms.clear();
         core->measurement_frame_gaps_ms.clear();
-        core->measurement_graph_entries.clear();
-        core->measurement_graph_pulls.clear();
+        core->measurement_graph_entries.reset();
       }
     }
     if (observers) {
@@ -451,8 +450,7 @@ MeasureReport MeasureScope::stop() {
   pipeline_internal::InputPublicationSnapshot linear_input_snapshot;
   std::vector<double> latency_samples;
   std::vector<double> frame_gap_samples;
-  std::vector<runtime::GraphSampleTimingEvent> graph_entry_events;
-  std::vector<runtime::GraphSampleTimingEvent> graph_pull_events;
+  std::vector<runtime::GraphSampleIdentityKey> graph_entries;
   {
     std::lock_guard<std::mutex> lock(core->latency_mu);
     end = Clock::now();
@@ -467,8 +465,10 @@ MeasureReport MeasureScope::stop() {
       frame_gap_samples.swap(core->measurement_frame_gaps_ms);
       if (graph) {
         graph_admission_ns = core->measurement_graph_admission_ns;
-        graph_entry_events.swap(core->measurement_graph_entries);
-        graph_pull_events.swap(core->measurement_graph_pulls);
+        if (core->measurement_graph_entries) {
+          graph_entries.swap(*core->measurement_graph_entries);
+          core->measurement_graph_entries.reset();
+        }
         graph_timing_unkeyed =
             delta(impl_->before_graph_sample_timing_unkeyed,
                   core->graph_sample_timing_unkeyed.load(std::memory_order_relaxed));
@@ -584,9 +584,9 @@ MeasureReport MeasureScope::stop() {
       // Entries, not pulls alone, define this measurement: a warmup frame can
       // finish during the window. Retain unpulled entries so early-stop spans
       // remain incomplete evidence rather than silently disappearing.
-      for (const auto& entry : graph_entry_events) {
+      for (const auto& entry : graph_entries) {
         pipeline_internal::PluginSampleKeyKind kind;
-        switch (entry.key_kind) {
+        switch (entry.kind) {
         case runtime::GraphSampleTimingKeyKind::OrigInputSeq:
           kind = pipeline_internal::PluginSampleKeyKind::OrigInputSeq;
           break;
@@ -598,7 +598,7 @@ MeasureReport MeasureScope::stop() {
           break;
         }
         pipeline_internal::add_measured_plugin_sample(&selection,
-                                                      {entry.stream_id, kind, entry.key_value});
+                                                      {entry.stream_id, kind, entry.value});
       }
       // The optimized linear path has no graph router events. Its measured
       // identities come from final appsrc metadata, before ownership handoff,
@@ -639,8 +639,8 @@ MeasureReport MeasureScope::stop() {
           report.warnings.push_back(std::move(warning));
         }
         if (impl_->trace_messages && graph) {
-          report.path_timing = runtime::build_path_timing(
-              impl_->core->graph_execution_->plan, parsed, graph_entry_events, graph_pull_events);
+          report.path_timing =
+              runtime::build_path_timing(impl_->core->graph_execution_->plan, parsed);
         }
         if (parsed.trace_loss_detected) {
           report.trace_loss_detected = true;
@@ -760,6 +760,7 @@ MeasureScope run_internal::start_measurement_on_core(std::shared_ptr<runtime::Ru
       {
         std::lock_guard<std::mutex> lock(impl->core->latency_mu);
         previous->disarm_queues();
+        impl->core->measurement_graph_entries.reset();
         impl->core->measurement_active = false;
         impl->core->measurement_output_timing_init = false;
         impl->core->measurement_epoch = 0;
@@ -842,10 +843,9 @@ MeasureScope run_internal::start_measurement_on_core(std::shared_ptr<runtime::Ru
       impl->core->measurement_frame_gaps_ms.clear();
     }
     impl->core->measurement_latencies_ms.clear();
-    impl->core->measurement_graph_entries.clear();
-    impl->core->measurement_graph_pulls.clear();
+    if (graph && observers && observers->lttng_metrics)
+      impl->core->measurement_graph_entries.emplace();
     impl->start = Clock::now();
-    impl->core->measurement_started_at = impl->start;
     impl->core->measurement_output_timing_init = false;
     impl->core->measurement_epoch = impl->measurement_epoch;
     impl->core->measurement_graph_admission_ns = 0;

@@ -1046,6 +1046,8 @@ void graph_measurement_boundaries() {
     options.include_edge_latency = edges;
     auto scope = run.start_measurement(options);
     run_measured_named_window(run, false);
+    require(!simaai::neat::run_internal::core(run)->measurement_graph_entries,
+            "untraced windows must not retain input keys");
     const auto report = scope.stop();
     require(report.outputs == kWindowFrames && report.counters.inputs_pushed == kWindowFrames &&
                 report.counters.outputs_pulled == kWindowFrames &&
@@ -1537,7 +1539,10 @@ void graph_replaces_trace_with_auto(bool plugins) {
           "Auto replacement must own a new active trace after stale stop");
   require_retired_window(stale, trace.title, 1);
   require(run.push("in", TensorList{make_rgb_input(2)}), "unpulled trace input");
+  require(core->measurement_graph_entries && core->measurement_graph_entries->size() == 2,
+          "selection must include the unpulled admission");
   const auto report = current.stop();
+  require(!core->measurement_graph_entries, "stop must release the selected keys");
   (void)current.stop();
   const auto calls = fixture.calls();
   require(calls.find("babeltrace2") != std::string::npos &&
@@ -1563,6 +1568,8 @@ void graph_optional_trace_unavailable(bool occupied) {
   trace.message_latency_source = MetricsTraceSource::Auto;
   auto scope = run.start_measurement(trace);
   submit_measured_frame(run, 1);
+  require(!run_internal::core(run)->measurement_graph_entries,
+          "unavailable trace retained input keys");
   const auto report = scope.stop();
   require(report.outputs == 1 && report.message_latency_status == "unavailable" &&
               report.message_latency_source == "none" && report.plugin_latency_status == "off" &&
@@ -1573,6 +1580,7 @@ void graph_optional_trace_unavailable(bool occupied) {
     require(run_internal::core(other)->graph_execution().message_trace_enabled.load(),
             "another Run must keep its collector");
   owner.reset();
+  require(!run_internal::core(other)->measurement_graph_entries, "abandoned trace retained keys");
   run.close();
   other.close();
 }

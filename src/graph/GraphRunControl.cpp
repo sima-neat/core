@@ -441,10 +441,7 @@ bool GraphRun::push_state(const std::shared_ptr<State>& state, NodeId node_id, P
   const bool ok = state->core->graph_push(node_id, port, has_port, sample,
                                           state->core->graph_options.router_options());
   if (ok) {
-    const std::string endpoint =
-        has_port ? ("graph_input.n" + std::to_string(node_id) + ".p" + std::to_string(port))
-                 : ("graph_input.n" + std::to_string(node_id));
-    state->core->record_graph_sample_entry(endpoint, sample, entry_at);
+    state->core->record_graph_sample_entry(sample, entry_at);
   } else {
     state->core->inputs_dropped.fetch_add(1, std::memory_order_relaxed);
   }
@@ -603,7 +600,7 @@ std::optional<Sample> GraphRun::Output::pull(int timeout_ms, GraphRunStats* stat
       graph_debug_sample("output_pull", result);
     }
 
-    state->core->record_graph_sample_output("graph_output.n" + std::to_string(node_), result);
+    state->core->record_graph_sample_output(result);
     const char* label = nullptr;
     if (node_ < state->execution().node_labels.size()) {
       label = state->execution().node_labels[node_].c_str();
