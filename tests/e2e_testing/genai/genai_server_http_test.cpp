@@ -283,6 +283,49 @@ Json parse_error_response(const httplib::Result& result, int expected_status,
   return body.at("error");
 }
 
+// A model context rejection carries one code on every text route: a 400 error object, one SSE
+// error event before [DONE], or one final NDJSON object.
+void require_context_error(const httplib::Result& result, const std::string& route, bool stream,
+                           const std::string& label) {
+  require(static_cast<bool>(result),
+          label + ": request failed" + (result ? "" : ": " + httplib::to_string(result.error())));
+  const std::string seen = "HTTP " + std::to_string(result->status) + ": " + result->body;
+  require(result->status == (stream ? 200 : 400),
+          label + ": expected the model context error, got " + seen);
+  constexpr const char* kCode = "context_length_exceeded";
+  const std::string& text = result->body;
+  if (!stream) {
+    const auto body = Json::parse(text, nullptr, false);
+    const bool ok = !body.is_discarded() && body.contains("error") &&
+                    body.at("error").is_object() &&
+                    body.at("error").value("type", Json()) == "invalid_request_error" &&
+                    body.at("error").value("code", Json()) == kCode;
+    require(ok, label + ": expected error.code " + std::string(kCode) + ", got " + seen);
+  } else if (route.starts_with("/api/")) {
+    const auto body = text.ends_with('\n') && text.find('\n') + 1 == text.size()
+                          ? Json::parse(text, nullptr, false)
+                          : Json(nullptr);
+    const bool ok = body.is_object() && body.value("error", Json()).is_string() &&
+                    body.value("done", Json()) == true && body.value("code", Json()) == kCode;
+    require(ok, label + ": expected one NDJSON error with code " + std::string(kCode) + ", got " +
+                    seen);
+  } else {
+    constexpr std::string_view kPrefix = "data: ";
+    constexpr std::string_view kDone = "\n\ndata: [DONE]\n\n";
+    const bool framed = text.starts_with(kPrefix) && text.ends_with(kDone) &&
+                        text.find("\n\n") + kDone.size() == text.size();
+    const auto body =
+        framed
+            ? Json::parse(text.substr(kPrefix.size(), text.size() - kPrefix.size() - kDone.size()),
+                          nullptr, false)
+            : Json(nullptr);
+    const bool ok = body.is_object() && body.value("error", Json()).is_object() &&
+                    body.at("error").value("code", Json()) == kCode;
+    require(ok, label + ": expected one SSE error with code " + std::string(kCode) +
+                    " and [DONE], got " + seen);
+  }
+}
+
 Json post_chat(int port, const Json& request, const std::string& label) {
   auto client = make_client(port);
   return parse_response(client.Post("/v1/chat/completions", request.dump(), "application/json"),
@@ -683,11 +726,8 @@ void check_request_validation(int port) {
       // The maximum itself passes HTTP validation; the smaller fixture context rejects it later.
       auto context = valid;
       context["max_tokens"] = 65535;
-      const auto response = client.Post(route, context.dump(), "application/json");
-      require(response && response->status == (stream ? 200 : 400),
-              route + ": expected the context check, not a fixed-limit error");
-      require_contains(response->body, stream && ollama ? "context" : "context_length_exceeded",
-                       route + ": maximum token limit must reach the model context check");
+      require_context_error(client.Post(route, context.dump(), "application/json"), route, stream,
+                            route + ": maximum token limit must reach the model context check");
       require_text_success(client, route, valid);
     }
   }
@@ -909,18 +949,9 @@ void check_context_limits(int port, const fs::path& model_dir) {
                     {"max_tokens", 1},
                     {"stream", stream},
                     {"messages", Json::array({{{"role", "user"}, {"content", oversized}}})}};
-    const auto rejected = client.Post("/v1/chat/completions", request.dump(), "application/json");
-    require(rejected != nullptr, "context-limit request failed");
-    require(rejected->status == (stream ? 200 : 400), "wrong context-limit HTTP status");
-    if (stream) {
-      require_contains(rejected->body, "\"code\":\"context_length_exceeded\"",
-                       "stream omitted context-limit error");
-      require_contains(rejected->body, "data: [DONE]", "context error did not finish stream");
-    } else {
-      const auto error = Json::parse(rejected->body).at("error");
-      require(error.at("code") == "context_length_exceeded", "wrong context-limit code");
-      require(error.at("type") == "invalid_request_error", "wrong context-limit error type");
-    }
+    require_context_error(client.Post("/v1/chat/completions", request.dump(), "application/json"),
+                          "/v1/chat/completions", stream,
+                          std::string("oversized prompt") + (stream ? " stream" : ""));
 
     request["messages"][0]["content"] = "What is the capital of Germany?";
     const auto limited = client.Post("/v1/chat/completions", request.dump(), "application/json");

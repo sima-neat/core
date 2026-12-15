@@ -62,6 +62,8 @@ HttpStreamCapture read_text_stream(int port, const std::string& route, const std
   HttpStreamCapture capture;
   std::size_t start = 0;
   int status = 0;
+  std::string content_types;
+  std::size_t content_type_count = 0;
   httplib::Request request;
   request.method = "POST";
   request.path = route;
@@ -69,6 +71,10 @@ HttpStreamCapture read_text_stream(int port, const std::string& route, const std
   request.body = body;
   request.response_handler = [&](const httplib::Response& response) {
     status = response.status;
+    // Checked after send(), so a wrong header cannot skip the cancellation controls below.
+    const auto [first, last] = response.headers.equal_range("Content-Type");
+    for (auto it = first; it != last; ++it, ++content_type_count)
+      content_types += (content_types.empty() ? "" : ", ") + it->second;
     return true;
   };
   request.content_receiver = [&](const char* data, std::size_t size, std::uint64_t, std::uint64_t) {
@@ -94,6 +100,11 @@ HttpStreamCapture read_text_stream(int port, const std::string& route, const std
   };
   const auto response = client.send(request);
   require(status == 200, route + " stream did not start: " + capture.body);
+  const std::string expected_type =
+      route.starts_with("/api/") ? "application/x-ndjson" : "text/event-stream";
+  require(content_type_count == 1 && content_types == expected_type,
+          route + " stream must send one Content-Type " + expected_type + ", got " +
+              std::to_string(content_type_count) + ": " + content_types);
   if (reset) {
     require(!response && response.error() == httplib::Error::Canceled && capture.first_text,
             route + " did not reset after the first generated text chunk: " + capture.body);

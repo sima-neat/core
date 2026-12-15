@@ -137,7 +137,7 @@ curl http://<modalix-ip>:9998/v1/chat/completions \
 VLMリクエストの場合、OpenAIチャット `image_url` コンテンツの一部には、base64でエンコードされたデータURI（例：）が含まれている必要があります。 `data:image/jpeg;base64,...`画像デコードには、 Neat
 OpenCVに対応した状態でビルドします。
 
-応答用の空きがないプロンプトには `context_length_exceeded` を返します（HTTP 400、ストリーミング開始後は SSE エラー）。生成がコンテキストまたは出力トークン数の上限に達すると `finish_reason: "length"` を返します。正常に完了した場合は `"stop"` を返します。チャットリクエストごとにメッセージ履歴全体を送信してください。
+応答用の空きがないプロンプトには `context_length_exceeded` を返します（HTTP 400。ストリーミング開始後は SSE エラー、Ollama 互換ルートでは `"done": true` と `code` を含む最後の NDJSON 行）。生成がコンテキストまたは出力トークン数の上限に達すると `finish_reason: "length"` を返します。正常に完了した場合は `"stop"` を返します。チャットリクエストごとにメッセージ履歴全体を送信してください。
 
 ## プロンプトコンテキストを再利用する
 

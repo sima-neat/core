@@ -164,7 +164,8 @@ data URI such as `data:image/jpeg;base64,...`. Image decoding requires a Neat
 build with OpenCV support.
 
 Prompts that leave no room for a reply return `context_length_exceeded`
-(HTTP 400, or an SSE error after streaming begins). Generation that reaches
+(HTTP 400; after streaming begins, an SSE error, or on Ollama-compatible routes
+a final NDJSON line with `"done": true` and `code`). Generation that reaches
 the context or output-token limit returns `finish_reason: "length"`.
 Normal completion returns `"stop"`. Send the full message history with each
 chat request.

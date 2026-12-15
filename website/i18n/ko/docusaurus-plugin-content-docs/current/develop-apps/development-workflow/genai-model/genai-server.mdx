@@ -133,7 +133,7 @@ curl http://<modalix-ip>:9998/v1/chat/completions \
 
 VLM 요청의 경우 OpenAI 채팅 `image_url` 콘텐츠 부분에는 `data:image/jpeg;base64,...`와 같은 base64 데이터 URI가 포함되어야 합니다. 이미지 디코딩에는 OpenCV 지원이 있는 Neat 빌드가 필요합니다.
 
-프롬프트가 응답 공간을 남기지 않으면 `context_length_exceeded`를 반환합니다(HTTP 400 또는 스트리밍이 시작된 경우 SSE 오류). 생성이 컨텍스트 또는 출력 토큰 한도에 도달하면 `finish_reason: "length"`를 반환합니다. 정상적으로 완료되면 `"stop"`을 반환합니다. 채팅 요청마다 전체 메시지 기록을 보내세요.
+프롬프트가 응답 공간을 남기지 않으면 `context_length_exceeded`를 반환합니다(HTTP 400. 스트리밍이 시작된 경우 SSE 오류, Ollama 호환 경로에서는 `"done": true`와 `code`가 있는 마지막 NDJSON 줄). 생성이 컨텍스트 또는 출력 토큰 한도에 도달하면 `finish_reason: "length"`를 반환합니다. 정상적으로 완료되면 `"stop"`을 반환합니다. 채팅 요청마다 전체 메시지 기록을 보내세요.
 
 ## 프롬프트 컨텍스트 재사용
 

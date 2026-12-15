@@ -12,7 +12,9 @@
 #include <future>
 #include <iostream>
 #include <memory>
+#include <string>
 #include <thread>
+#include <utility>
 
 using namespace simaai::neat::genai;
 
@@ -79,6 +81,17 @@ void check_http(const std::shared_ptr<GenAIModel>& model) {
           "Ollama capacity failure did not finish with a typed error");
   post("/remove_cache", {{"model", 42}, {"cache_id", "a"}}, 400);
   post("/clear_caches", {{"model", nullptr}}, 400);
+  // The JSON parser stops at a raw NUL, so a valid prefix must not act on the cache.
+  constexpr char kNulSuffix[] = "\0junk";
+  for (const auto& [route, body] :
+       {std::pair<std::string, Json>{"/remove_cache", {{"model", "llm"}, {"cache_id", "a"}}},
+        std::pair<std::string, Json>{"/clear_caches", {{"model", "llm"}}}}) {
+    const auto malformed = body.dump() + std::string(kNulSuffix, sizeof(kNulSuffix) - 1);
+    const auto response = client.Post(route, malformed, "application/json");
+    require(response && response->status == 400,
+            route + ": a body with a raw NUL must be rejected with HTTP 400");
+    require(server.cache_count("llm") == 2, route + ": a malformed body changed associations");
+  }
   require(server.cache_count("llm") == 2, "Invalid cache requests changed associations");
   post("/remove_cache", {{"model", "llm"}, {"cache_id", "a"}}, 200);
   require(server.cache_count("alias") == 1, "HTTP removal did not release a slot");

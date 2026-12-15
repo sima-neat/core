@@ -83,7 +83,7 @@ nlohmann::json parse_json_body(const httplib::Request& req) {
   }
 }
 
-std::string request_model_name(const Json& body, const char* where) {
+std::string request_model_name(const nlohmann::json& body, const char* where) {
   if (!body.is_object()) {
     throw std::invalid_argument(std::string(where) +
                                 ": request body must be a JSON object; send an object");
@@ -123,21 +123,23 @@ bool finish_cancelled_sse(httplib::DataSink& sink) {
   return finish_sink(sink, "data: " + cancellation_error().dump() + "\n\ndata: [DONE]\n\n");
 }
 
-nlohmann::json generation_error(const std::exception& error) {
-  nlohmann::json body = {{"error", {{"message", error.what()}, {"type", "invalid_request_error"}}}};
+// One classification for both wire shapes: the OpenAI error object and Ollama's final line.
+nlohmann::json generation_error(const std::exception& error, bool ollama = false) {
+  nlohmann::json body =
+      ollama ? nlohmann::json{{"error", error.what()}, {"done", true}}
+             : nlohmann::json{
+                   {"error", {{"message", error.what()}, {"type", "invalid_request_error"}}}};
+  auto& fields = ollama ? body : body["error"];
   if (dynamic_cast<const CacheCapacityError*>(&error)) {
-    body["error"]["type"] = "cache_capacity_error";
+    fields[ollama ? "code" : "type"] = "cache_capacity_error";
   } else if (dynamic_cast<const std::length_error*>(&error)) {
-    body["error"]["code"] = "context_length_exceeded";
+    fields["code"] = "context_length_exceeded";
   }
   return body;
 }
 
 std::string ollama_stream_error(const std::exception& error) {
-  nlohmann::json body = {{"error", error.what()}, {"done", true}};
-  if (dynamic_cast<const CacheCapacityError*>(&error))
-    body["code"] = "cache_capacity_error";
-  return body.dump() + "\n";
+  return generation_error(error, true).dump() + "\n";
 }
 
 void set_error(httplib::Response& res, const std::exception& error) {
@@ -270,7 +272,7 @@ std::string default_served_name(const std::filesystem::path& model_root) {
   return name;
 }
 
-std::optional<std::uint32_t> read_token_limit(const Json& body, const char* key,
+std::optional<std::uint32_t> read_token_limit(const nlohmann::json& body, const char* key,
                                               const char* field) {
   const auto value = body.find(key);
   if (value == body.end() || value->is_null())
@@ -292,7 +294,7 @@ std::optional<std::uint32_t> read_token_limit(const Json& body, const char* key,
       "; supply a limit in range or omit the field");
 }
 
-std::optional<std::uint32_t> request_token_limit(const Json& body, bool ollama = false) {
+std::optional<std::uint32_t> request_token_limit(const nlohmann::json& body, bool ollama = false) {
   const auto max_tokens = read_token_limit(body, "max_tokens", "max_tokens");
   const auto max_completion_tokens =
       read_token_limit(body, "max_completion_tokens", "max_completion_tokens");
@@ -1176,7 +1178,7 @@ struct GenAIServer::Impl {
   void handle_cache(const httplib::Request& req, httplib::Response& res, bool clear_all) {
     set_cors(res);
     try {
-      const auto body = nlohmann::json::parse(req.body, nullptr, false);
+      const auto body = parse_json_body(req);
       if (!body.is_object()) {
         set_error(res, "Cache request body must be a JSON object", 400);
         return;
@@ -1457,7 +1459,6 @@ struct GenAIServer::Impl {
 
   void handle_chat_stream(httplib::Response& res, std::string model_name,
                           std::shared_ptr<GenAIModel> model, GenerationRequest request) {
-    res.set_header("Content-Type", "text/event-stream");
     res.set_header("Cache-Control", "no-cache");
     res.set_header("Connection", "keep-alive");
     res.set_chunked_content_provider(
@@ -1512,7 +1513,6 @@ struct GenAIServer::Impl {
 
   void handle_completion_stream(httplib::Response& res, std::string model_name,
                                 std::shared_ptr<GenAIModel> model, GenerationRequest request) {
-    res.set_header("Content-Type", "text/event-stream");
     res.set_header("Cache-Control", "no-cache");
     res.set_header("Connection", "keep-alive");
     res.set_chunked_content_provider(
@@ -1554,7 +1554,6 @@ struct GenAIServer::Impl {
 
   void handle_ollama_chat_stream(httplib::Response& res, std::string model_name,
                                  std::shared_ptr<GenAIModel> model, GenerationRequest request) {
-    res.set_header("Content-Type", "application/x-ndjson");
     res.set_header("Cache-Control", "no-cache");
     res.set_chunked_content_provider("application/x-ndjson", [this,
                                                               model_name = std::move(model_name),
@@ -1614,7 +1613,6 @@ struct GenAIServer::Impl {
 
   void handle_ollama_generate_stream(httplib::Response& res, std::string model_name,
                                      std::shared_ptr<GenAIModel> model, GenerationRequest request) {
-    res.set_header("Content-Type", "application/x-ndjson");
     res.set_header("Cache-Control", "no-cache");
     res.set_chunked_content_provider(
         "application/x-ndjson",
@@ -1723,7 +1721,6 @@ struct GenAIServer::Impl {
                            std::shared_ptr<GenAIModel> model,
                            std::shared_ptr<internal::TempFileGuard> upload, std::string language,
                            ASRTask task) {
-    res.set_header("Content-Type", "text/event-stream");
     res.set_header("Cache-Control", "no-cache");
     res.set_header("Connection", "keep-alive");
     internal::set_audio_content_provider(
