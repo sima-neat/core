@@ -7,6 +7,7 @@
 #include "nodes/sima/Dequant.h"
 #include "pipeline/Graph.h"
 #include "pipeline/internal/contract/ContractCompiler.h"
+#include "pipeline/internal/sima/stagesemantics/DequantStageSemantics.h"
 #include "support/yolov8_variant_fixture.h"
 #include "test_main.h"
 #include "test_utils.h"
@@ -987,6 +988,56 @@ RUN_TEST(
           (void)nodes::Dequant(named);
           named.q_scale_by_output[name] = 0.25;
           reject(named, "distinct published names");
+
+          // Isolate one admitted member for option compilation; this is not an executable graph.
+          // The real single-output model and numerical results are covered by the ResNet test.
+          auto single = std::make_shared<CompiledProcessCvuContract>(*contract);
+          auto& single_payload = single->payload;
+          single_payload.input_tensors.erase(single_payload.input_tensors.begin() + 1,
+                                             single_payload.input_tensors.end());
+          single_payload.q_scale_list.resize(1);
+          single_payload.q_zp_list.resize(1);
+          single->runtime_contract.logical_inputs.resize(1);
+          auto& single_exposed = single->exposed_view.exposed_logical_outputs;
+          std::erase_if(single_exposed,
+                        [](const auto& output) { return output.backend_output_index != 0; });
+          require(single_exposed.size() == 1U, "the contract must identify its first member");
+          single_exposed.front().output_slot = 0;
+
+          DequantOptions single_options;
+          single_options.processcvu_compiled_contract = single;
+          sima::stagesemantics::initialize_model_dequant_options(single_options);
+          const auto scale = payload.q_scale_list.front();
+          const auto zero = payload.q_zp_list.front();
+          require(single_options.q_scale == scale && single_options.q_zp == zero &&
+                      single_options.q_scale_by_output.empty() &&
+                      single_options.q_zp_by_output.empty(),
+                  "one model output must expose scalar defaults");
+
+          const auto make_node = [](const DequantOptions& params) {
+            return std::dynamic_pointer_cast<Dequant>(nodes::Dequant(params));
+          };
+          const auto check = [](const Dequant& stage, double expected_scale, int expected_zero) {
+            CompiledNodeContract node_contract;
+            std::string error;
+            require(stage.compile_node_contract({}, &node_contract, &error) && error.empty() &&
+                        node_contract.processcvu,
+                    "single model Dequant must compile: " + error);
+            const auto& data = node_contract.processcvu->payload;
+            require(data.q_scale_list == std::vector<double>{expected_scale} &&
+                        data.q_zp_list == std::vector<int>{expected_zero},
+                    "single model Dequant must lower the requested pair");
+          };
+          const auto original = make_node(single_options);
+          single_options.q_scale = 20.0;
+          check(*make_node(single_options), 20.0, zero);
+          single_options.q_zp = 3;
+          check(*make_node(single_options), 20.0, 3);
+          single_options.q_scale.reset();
+          check(*make_node(single_options), scale, 3);
+          single_options.q_zp.reset();
+          check(*make_node(single_options), scale, zero);
+          check(*original, scale, zero);
         }
 
         std::string override_error;
@@ -1300,45 +1351,6 @@ RUN_TEST(
                 "explicit dequant fixture should select dequant post kind");
         require(!planned.route_plan.post_cast_bf16_to_fp32,
                 "explicit dequant fixture should not record BF16->FP32 post cast");
-
-        // This test compiles node contracts only; the topology ELF is never executed.
-        const auto executable = std::filesystem::path(fixture.root_dir) / "share/placeholder.elf";
-        sima_test::write_topology_elf(executable, "data.ifm.b0", 32, "data.ofm.b0", 16, 1);
-        const auto command = "tar -czf " + sima_test::model_archive_shell_quote(fixture.tar_path) +
-                             " -C " + sima_test::model_archive_shell_quote(fixture.root_dir) + " .";
-        require(std::system(command.c_str()) == 0, "single Dequant fixture needs its topology ELF");
-        Model::Options options;
-        options.preprocess.kind = InputKind::Tensor;
-        options.processcvu.post_run_target = "A65";
-        const Model model(fixture.tar_path, options);
-        DequantOptions opt(model);
-        require(opt.q_scale == 1.0 && opt.q_zp == 0 && opt.q_scale_by_output.empty() &&
-                    opt.q_zp_by_output.empty(),
-                "one model output must expose the original scalar defaults");
-        const auto node = [](const DequantOptions& params) {
-          return std::dynamic_pointer_cast<Dequant>(nodes::Dequant(params));
-        };
-        const auto check = [](const Dequant& stage, double scale, int zp) {
-          simaai::neat::CompiledNodeContract compiled;
-          std::string error;
-          require(stage.compile_node_contract({}, &compiled, &error) && error.empty() &&
-                      compiled.processcvu,
-                  "single model Dequant must compile: " + error);
-          const auto& payload = compiled.processcvu->payload;
-          require(payload.q_scale_list == std::vector<double>{scale} &&
-                      payload.q_zp_list == std::vector<int>{zp},
-                  "single model Dequant must lower the requested pair");
-        };
-        const auto original = node(opt);
-        opt.q_scale = 20.0;
-        check(*node(opt), 20.0, 0);
-        opt.q_zp = 3;
-        check(*node(opt), 20.0, 3);
-        opt.q_scale.reset();
-        check(*node(opt), 1.0, 3);
-        opt.q_zp.reset();
-        check(*node(opt), 1.0, 0);
-        check(*original, 1.0, 0);
       }
 
       const auto check_real_model_route =
