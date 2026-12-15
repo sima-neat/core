@@ -1539,8 +1539,19 @@ def make_pyneat_python(venv_dir: Path, version: str | None, source: str = "") ->
             "import os, signal; os.kill(os.getpid(), signal.SIGKILL)",
             "probe exited before reporting an import result",
         ),
+        (
+            "import atexit, os; atexit.register(os._exit, 3)",
+            "PyNeat was imported, then Python ended with status 3",
+        ),
+        (
+            "import atexit, os, signal; atexit.register(os.kill, os.getpid(), signal.SIGSEGV)",
+            "PyNeat was imported, then Python ended with signal 11",
+        ),
     ],
-    ids=["no-module", "import-error", "early-exit", "exit-124", "exit-137", "killed"],
+    ids=[
+        "no-module", "import-error", "early-exit", "exit-124", "exit-137", "killed",
+        "exit-after-import", "crash-after-import",
+    ],
 )
 def test_devkit_pyneat_import_failure_does_not_fall_back(
     tmp_path: Path, source: str | None, reason: str,

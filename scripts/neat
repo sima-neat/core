@@ -504,7 +504,14 @@ PY
       elif [[ "${probe_rc}" -ne 0 || "${result}" != installed ]]; then
         probe_state="importFailed"
         PYNEAT_IMPORT_REASON="probe exited before reporting an import result"
-        if [[ "${result}" == importFailed$'\t'* ]]; then
+        if [[ "${result}" == installed ]]; then
+          # The import worked; the interpreter failed later, for example at exit.
+          if [[ "${probe_rc}" -gt 128 ]]; then
+            PYNEAT_IMPORT_REASON="PyNeat was imported, then Python ended with signal $((probe_rc - 128))"
+          else
+            PYNEAT_IMPORT_REASON="PyNeat was imported, then Python ended with status ${probe_rc}"
+          fi
+        elif [[ "${result}" == importFailed$'\t'* ]]; then
           local reason="${result#importFailed$'\t'}"
           if [[ -n "${reason}" && "${#reason}" -le 160 && "${reason}" != *[![:print:]]* ]]; then
             PYNEAT_IMPORT_REASON="${reason}"
