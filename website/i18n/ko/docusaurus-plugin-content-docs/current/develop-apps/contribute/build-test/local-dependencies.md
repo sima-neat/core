@@ -192,7 +192,7 @@ EV 장치 빌드는 별도의 라이선스가 필요한 워크플로입니다. �
 일반 Vulcan 빌드는 `deps/manifest.json`의 Scheduler 정책을 `sima-cli`로
 해석한 뒤 선택한 불변 공개본을 다운로드합니다. LLiMa와 마찬가지로 브랜치 `snap`은
 현재 Core 브랜치를 먼저 시도합니다. 해석에 실패하고 Scheduler의 공개 브랜치 목록에서
-해당 브랜치가 없음을 확인한 경우에만 폴백을 알리고 `develop:latest`를 다시 시도합니다.
+해당 브랜치가 없음을 확인한 경우에만 폴백을 알립니다. 매니페스트에 `elxr_version`이 고정되어 있으면 Scheduler와 LLiMa는 `platform-version`에 해당하는 준비 브랜치(예: `3.1.0-prep:latest`)로 다시 시도합니다. 그렇지 않으면 `develop:latest`로 다시 시도합니다.
 목록을 가져올 수 없거나 목록이 유효하지 않은 경우를 포함한 다른 조회 실패는 오류로
 처리합니다. 태그 snap과 명시적인 브랜치/커밋 선택자는 폴백하지 않습니다.
 장치와 PCIe 호스트 획득은 이 정책을 공유하며, PCIe `--scheduler-spec <commit>`도

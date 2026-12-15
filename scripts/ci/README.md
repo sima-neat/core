@@ -1,14 +1,16 @@
 # Core SDK and DevKit dependency admission
 
 Core uses `scheduler: snap` to select the published current-branch Scheduler,
-falling back to develop only when the branch is confirmed unpublished. Scheduler's
+and retries only when the branch index confirms the branch is unpublished.
+If the manifest pins `elxr_version`, Scheduler and LLiMa use the platform's
+prep branch for retries. Otherwise they retry `develop`. Scheduler's
 verified publication owns the exact Runner, Kernels and Codecs cohort; Core does
 not select independent latest versions of those providers. LLiMa uses its own snap
 selection and must declare matching firmware, platform and SDK channel.
 
 The selected Scheduler receipt supplies the SDK firmware and exact sysroot. An
 explicit `sdk.sysroot-version` supports an official release such as B2499 / 3.0.0.
-Core does not duplicate Scheduler's firmware declaration in its manifest.
+If Core pins firmware, the Scheduler receipt must match it.
 
 `prepare_scheduler_sdk.sh` validates the active target firmware and exact
 Palette/base-files versions. Matching target overlays are accepted even when the
