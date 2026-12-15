@@ -229,10 +229,29 @@ RUN_TEST("unit_run_timeout_recovery_test", [] {
   }
   {
     std::cerr << "case: consecutive timeouts\n";
-    Run run = build_test_run();
-    expect_run_timeout(run, 0x40);
-    expect_run_failure(run, TensorList{input(0x50)}, "retry with a longer timeout");
-    expect_run_timeout(run, 0x60);
+    Run run = build_test_run("identity name=delay");
+    auto core = run_internal::core(run);
+    GstElement* delay =
+        gst_bin_get_by_name(GST_BIN(core->pipeline.stream.pipeline_handle()), "delay_recovery");
+    require(delay != nullptr, "missing identity");
+    GstPad* pad = gst_element_get_static_pad(delay, "sink");
+    gst_object_unref(delay);
+    require(pad != nullptr, "missing identity sink");
+    const auto probe = gst_pad_add_probe(
+        pad, static_cast<GstPadProbeType>(GST_PAD_PROBE_TYPE_BLOCK | GST_PAD_PROBE_TYPE_BUFFER),
+        [](GstPad*, GstPadProbeInfo*, gpointer) { return GST_PAD_PROBE_OK; }, nullptr, nullptr);
+    require(probe != 0, "could not hold the first output through the retries");
+    try {
+      expect_run_timeout(run, 0x40);
+      expect_run_failure(run, TensorList{input(0x50)}, "retry with a longer timeout");
+      expect_run_timeout(run, 0x60);
+    } catch (...) {
+      gst_pad_remove_probe(pad, probe);
+      gst_object_unref(pad);
+      throw;
+    }
+    gst_pad_remove_probe(pad, probe);
+    gst_object_unref(pad);
     expect_run_output(run, 0x80);
     expect_no_output(run);
   }

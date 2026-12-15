@@ -6,7 +6,7 @@
   "iterations": 400,
   "metrics_thresholds": {
     "throughput_min": 2400.0,
-    "p50_max": 0.38,
+    "p50_max": 0.34,
     "p95_max": 0.46,
     "startup_max": 12000.0,
     "rss_peak_kb_max": 1200000.0,
