@@ -433,6 +433,21 @@ void exercise_owned_span_boundaries() {
         "BF16", kOpaqueCaps);
   check(tagged, 64, 0, 64, "matching tess tag with opaque caps", PayloadType::Tensor, {}, {},
         kOpaqueCaps);
+  // Caps of another data type override only an untagged view; caps without a format change nothing.
+  constexpr std::string_view kOtherTypeCaps = "application/vnd.simaai.tensor,format=(string)FP32";
+  constexpr std::string_view kNoFormatCaps = "application/vnd.simaai.tensor,rank=(int)2";
+  check(untagged, 64, 0, 64, "untagged view with caps of another type", PayloadType::Tensor, {}, {},
+        kOtherTypeCaps);
+  check(untagged, 20, 8, 12, "matching tag with caps of another type", PayloadType::Tensor, "BF16",
+        {}, kOtherTypeCaps);
+  check(untagged, 20, 8, 12, "untagged view with caps without format", PayloadType::Tensor, {}, {},
+        kNoFormatCaps);
+  check(untagged, 20, 8, 12, "matching tag with caps without format", PayloadType::Tensor, "BF16",
+        {}, kNoFormatCaps);
+  // A field that only ends in "format" must not hide the real `format` field.
+  check(untagged, 64, 0, 64, "matching tag with data_format before opaque format",
+        PayloadType::Tensor, "BF16", {},
+        "application/vnd.simaai.tensor,data_format=(string)BF16,format=(string)BYTESTREAM");
   auto dense = untagged; // Non-envelope tensor transport needs a contiguous view.
   dense.shape = {6};
   dense.strides_bytes = {2};

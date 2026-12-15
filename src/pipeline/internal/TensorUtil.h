@@ -65,8 +65,8 @@ void record_tensor_packed_view_reuse(std::size_t logical_output_count,
                                      std::size_t unique_memory_count, bool materialize_output);
 const char* storage_kind_name(simaai::neat::StorageKind kind);
 
-// The one table of data type names in caps and tags (`FP32`, `EVXX_BF16`, ...), compared
-// exactly and case-insensitively without allocating. Transport formats such as `MLA` are not names.
+// Data type names in tensor caps and tags (`FP32`, `EVXX_BF16`, ...) for Owned-output trimming
+// and the tensor caps adapter; exact, case-insensitive, no allocation. `MLA` is a transport.
 std::optional<simaai::neat::TensorDType> parse_dtype_token(std::string_view token) noexcept;
 
 // Get a ref-counted GstBuffer from a tensor holder (e.g. GstSample holder).

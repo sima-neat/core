@@ -16,6 +16,8 @@ Release notes for the SiMa.ai Neat Library.
 - `SimaBEVPool` always publishes a dense NHWC `[1,nX,nY,nZ*C]` tensor, which a BEV model takes as its input. `SimaBEVPoolOptions::output_storage` and `pyneat.SimaBEVPoolOptions.output_storage` are removed, with the NCHW output they selected; transpose the bev yourself if you need NCHW. Reduce the bev's channels over axis 3, for example with `SimaArgMaxOptions::axis = 3`. `SimaBEVPoolOptions` changes layout under ABI 8 (`libsima_neat.so.8`): rebuild C++ applications, plugins and Python bindings against matching headers.
 - The Neat Library C++ ABI is now 8 (`libsima_neat.so.8`). `OutputOptions` and `Model::RouteOptions` gained fields. Rebuild C++ applications, plugins, and Python bindings with matching headers and runtime packages.
 - PyNeat now copies tensor metadata when you read `Sample.tensor` or `Sample.tensors`. After editing metadata, assign the tensor or list back to the sample. The tensor data remains shared.
+- The storage and mapping of an `OutputMemory::Owned` pull can now be shorter than the producer's buffer (see [Owned outputs](#v070-owned-outputs)). Read through the tensor views rather than relying on the producer's buffer size.
+- Tensor caps whose `format` or `data_type` names a data type, such as `EVXX_BF16`, `EVXX_FP32` or `INT16`, now give a tensor of that type, for example from `from_gst_sample`, instead of `UInt8` bytes. When both fields are set, `data_type` wins. Unknown names still give bytes.
 
 ### Graph output names {#v070-graph-outputs}
 
@@ -28,8 +30,7 @@ Release notes for the SiMa.ai Neat Library.
 
 ### Owned outputs {#v070-owned-outputs}
 
-- An `OutputMemory::Owned` pull copies the byte range of each numerical tensor view instead of the producer's whole buffer, so its storage and mapping can be shorter than before. Offsets and the padding inside a strided view are kept, and the gaps between merged view ranges are zero. Images, encoded data, byte streams, tiled or opaque layouts and other non-numerical outputs still keep every byte. Read through the tensor views rather than relying on the producer's buffer size.
-- Tensor caps whose `format` or `data_type` names a data type, such as `EVXX_BF16`, `EVXX_FP32` or `INT16`, now give a tensor of that type instead of bytes. When both fields are set, `data_type` wins. Unknown names still give bytes.
+- An `OutputMemory::Owned` pull copies the byte range of each numerical tensor view instead of the producer's whole buffer. Offsets and the padding inside a strided view are kept, and the gaps between merged view ranges are zero. Images, encoded data, byte streams, tiled or opaque layouts and other non-numerical outputs still keep every byte.
 
 ### USB cameras {#v070-usb-cameras}
 

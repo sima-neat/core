@@ -16,6 +16,8 @@ SiMa.ai Neat Library 的版本資訊。
 - `SimaBEVPool` 一律輸出密集的 NHWC `[1,nX,nY,nZ*C]` 張量，BEV 模型可直接將其作為輸入。`SimaBEVPoolOptions::output_storage` 與 `pyneat.SimaBEVPoolOptions.output_storage` 已連同其所選的 NCHW 輸出一併移除；若需要 NCHW，請自行轉置 bev。請在軸 3 上縮減 bev 的通道，例如 `SimaArgMaxOptions::axis = 3`。`SimaBEVPoolOptions` 的佈局在 ABI 8（`libsima_neat.so.8`）中變更：請使用相符的標頭重新建置 C++ 應用程式、外掛程式與 Python 繫結。
 - Neat Library 的 C++ ABI 現在是 8（`libsima_neat.so.8`）。`OutputOptions` 和 `Model::RouteOptions` 新增了欄位。請使用相符的標頭及執行階段套件，重新建置 C++ 應用程式、外掛程式與 Python 繫結。
 - 現在讀取 `Sample.tensor` 或 `Sample.tensors` 時，PyNeat 會複製張量的中繼資料。編輯中繼資料後，請將張量或清單指派回樣本的欄位。張量資料仍會共用。
+- `OutputMemory::Owned` 的 pull，其儲存與對應現在可能比產生端的緩衝區短（請參閱[擁有權輸出](#v070-owned-outputs)）。請透過張量檢視讀取，而不要依賴產生端的緩衝區大小。
+- `format` 或 `data_type` 指定資料型別（例如 `EVXX_BF16`、`EVXX_FP32` 或 `INT16`）的張量 caps，現在會產生該型別的張量（例如 `from_gst_sample` 的結果），而非 `UInt8` 位元組。兩個欄位都設定時，以 `data_type` 為準。未知名稱仍視為位元組。
 
 ### 圖形輸出名稱 {#v070-graph-outputs}
 
@@ -28,8 +30,7 @@ SiMa.ai Neat Library 的版本資訊。
 
 ### 擁有權輸出 {#v070-owned-outputs}
 
-- `OutputMemory::Owned` 的 pull 會複製每個數值張量檢視的位元組範圍，而非產生端的整個緩衝區，因此儲存與對應可能比以前短。偏移量與跨步檢視內部的填補會保留，合併後的檢視範圍之間的間隙為零。影像、編碼資料、位元組串流、分塊或不透明配置及其他非數值輸出仍保留所有位元組。請透過張量檢視讀取，而不要依賴產生端的緩衝區大小。
-- `format` 或 `data_type` 指定資料型別（例如 `EVXX_BF16`、`EVXX_FP32` 或 `INT16`）的張量 caps，現在會產生該型別的張量，而非位元組。兩個欄位都設定時，以 `data_type` 為準。未知名稱仍視為位元組。
+- `OutputMemory::Owned` 的 pull 會複製每個數值張量檢視的位元組範圍，而非產生端的整個緩衝區。偏移量與跨步檢視內部的填補會保留，合併後的檢視範圍之間的間隙為零。影像、編碼資料、位元組串流、分塊或不透明配置及其他非數值輸出仍保留所有位元組。
 
 ### USB 攝影機 {#v070-usb-cameras}
 

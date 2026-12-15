@@ -16,6 +16,8 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 - `SimaBEVPool`은 항상 밀집 NHWC `[1,nX,nY,nZ*C]` 텐서를 출력하며, BEV 모델은 이를 입력으로 바로 받습니다. `SimaBEVPoolOptions::output_storage`와 `pyneat.SimaBEVPoolOptions.output_storage`는 이들이 선택하던 NCHW 출력과 함께 제거되었습니다. NCHW가 필요하면 bev를 직접 전치하세요. bev의 채널은 축 3에서 축소하세요(예: `SimaArgMaxOptions::axis = 3`). `SimaBEVPoolOptions`의 레이아웃은 ABI 8(`libsima_neat.so.8`)에서 변경됩니다. 일치하는 헤더로 C++ 애플리케이션, 플러그인, Python 바인딩을 다시 빌드하세요.
 - Neat Library C++ ABI는 이제 8(`libsima_neat.so.8`)입니다. `OutputOptions`와 `Model::RouteOptions`에 필드가 추가되었습니다. 일치하는 헤더와 런타임 패키지로 C++ 애플리케이션, 플러그인, Python 바인딩을 다시 빌드하세요.
 - 이제 PyNeat에서 `Sample.tensor` 또는 `Sample.tensors`를 읽으면 텐서 메타데이터가 복사됩니다. 메타데이터를 수정한 후 텐서 또는 목록을 샘플에 다시 할당하세요. 텐서 데이터는 계속 공유됩니다.
+- 이제 `OutputMemory::Owned` pull의 스토리지와 매핑이 생산자 버퍼보다 짧을 수 있습니다([소유 출력](#v070-owned-outputs) 참조). 생산자 버퍼 크기에 의존하지 말고 텐서 뷰를 통해 읽으세요.
+- `format` 또는 `data_type`이 `EVXX_BF16`, `EVXX_FP32`, `INT16`처럼 데이터 타입을 지정하는 텐서 caps는 이제 `UInt8` 바이트 대신 해당 타입의 텐서를 만듭니다(예: `from_gst_sample`의 결과). 두 필드가 모두 있으면 `data_type`이 우선합니다. 알 수 없는 이름은 계속 바이트로 읽습니다.
 
 ### 그래프 출력 이름 {#v070-graph-outputs}
 
@@ -28,8 +30,7 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 
 ### 소유 출력 {#v070-owned-outputs}
 
-- `OutputMemory::Owned` pull은 생산자 버퍼 전체 대신 각 수치 텐서 뷰의 바이트 범위를 복사하므로, 스토리지와 매핑이 이전보다 짧을 수 있습니다. 오프셋과 스트라이드 뷰 내부의 패딩은 유지되며, 병합된 뷰 범위 사이의 빈 공간은 0으로 채워집니다. 이미지, 인코딩된 데이터, 바이트 스트림, 타일 또는 불투명 레이아웃 및 기타 비수치 출력은 계속 모든 바이트를 유지합니다. 생산자 버퍼 크기에 의존하지 말고 텐서 뷰를 통해 읽으세요.
-- `format` 또는 `data_type`이 `EVXX_BF16`, `EVXX_FP32`, `INT16`처럼 데이터 타입을 지정하는 텐서 caps는 이제 바이트 대신 해당 타입의 텐서를 만듭니다. 두 필드가 모두 있으면 `data_type`이 우선합니다. 알 수 없는 이름은 계속 바이트로 읽습니다.
+- `OutputMemory::Owned` pull은 생산자 버퍼 전체 대신 각 수치 텐서 뷰의 바이트 범위를 복사합니다. 오프셋과 스트라이드 뷰 내부의 패딩은 유지되며, 병합된 뷰 범위 사이의 빈 공간은 0으로 채워집니다. 이미지, 인코딩된 데이터, 바이트 스트림, 타일 또는 불투명 레이아웃 및 기타 비수치 출력은 계속 모든 바이트를 유지합니다.
 
 ### USB 카메라 {#v070-usb-cameras}
 
