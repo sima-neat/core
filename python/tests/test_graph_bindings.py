@@ -1,6 +1,7 @@
 """Model-free Graph binding tests; need GStreamer videotestsrc, capsfilter and app plugins."""
 
 import gc
+import os
 import subprocess
 import sys
 import threading
@@ -84,8 +85,11 @@ def _exercise_source_callbacks():
 
 def test_graph_source_tensor_callback():
   # The subprocess uses only finite CPU test sources and catches reentrancy hangs.
+  # Core refuses to start with the plugin path that an earlier test in this process set.
+  env = os.environ.copy()
+  env.pop("GST_PLUGIN_SYSTEM_PATH_1_0", None)
   child = subprocess.run([sys.executable, str(Path(__file__).resolve())],
-                         capture_output=True, text=True, timeout=30, check=False)
+                         capture_output=True, text=True, timeout=30, check=False, env=env)
   assert child.returncode == 0, child.stdout + child.stderr
   assert "source callbacks complete" in child.stdout
 
