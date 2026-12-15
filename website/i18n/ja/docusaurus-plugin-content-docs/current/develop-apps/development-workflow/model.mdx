@@ -952,7 +952,7 @@ telemetry.save("telemetry.json") # .json writes JSON; other names write YAML
 | 箱を詰めてテンソルとして表現する。 | C++ `simaai::neat::decode_bbox(...)` / Python `pyneat.decode_bbox(...)` |
 | タイプされた記録として梱包された箱 | C++ `simaai::neat::decode_bbox_tensor(...)` / Python `pyneat.detections.decode_bbox_tensor(...)` |
 | ポーズを固定 | C++ `simaai::neat::decode_pose(...)` / Python `pyneat.decode_pose(...)` |
-| パッキングされたセグメンテーション | C++ `simaai::neat::decode_segmentation(...)` / Python `pyneat.decode_segmentation(...)` |
+| パッキングされたセグメンテーション | C++ `simaai::neat::decode_segmentation(...)` / Python `pyneat.decode_segmentation(...)`. 前処理メタデータがある場合、ボックスは元画像のピクセル単位、YOLO のマスクはモデルグリッド上にあります。[YOLO マスクを重ね合わせる](/reference/boxdecode_decode_types#overlay-yolo-masks)を参照してください。 |
 
 次の段階でテンソルが必要な場合は、テンソルデコードを使用します。アプリケーションコードで、`x1`、`y1`、`x2`、`y2`、`score`、および`class_id`を含むレコードが必要な場合は、型付きデコードを使用します。
 

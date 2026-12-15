@@ -964,7 +964,7 @@ telemetry.save("telemetry.json") # .json writes JSON; other names write YAML
 | Упаковані рамки як тензори | C++ `simaai::neat::decode_bbox(...)` / Python `pyneat.decode_bbox(...)` |
 | Упаковані рамки як типізовані записи | C++ `simaai::neat::decode_bbox_tensor(...)` / Python `pyneat.detections.decode_bbox_tensor(...)` |
 | Упакована поза | C++ `simaai::neat::decode_pose(...)` / Python `pyneat.decode_pose(...)` |
-| Упакована сегментація | C++ `simaai::neat::decode_segmentation(...)` / Python `pyneat.decode_segmentation(...)` |
+| Упакована сегментація | C++ `simaai::neat::decode_segmentation(...)` / Python `pyneat.decode_segmentation(...)`. За наявності метаданих попередньої обробки рамки подано в пікселях джерела, а маски YOLO — у сітці моделі. Див. [Як накладати маски YOLO](/reference/boxdecode_decode_types#overlay-yolo-masks). |
 
 Використовуйте декодування тензорів, коли наступний етап потребує тензорів. Використовуйте типізоване декодування, коли коду застосунку потрібні записи з `x1`, `y1`, `x2`, `y2`, `score` та `class_id`.
 

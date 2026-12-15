@@ -301,14 +301,16 @@ PyNeat에서 `PreprocOptions.next_cpu` 설정은 0.7에서 사용 중단 예정�
 
 중요한 메타데이터 필드에는 다음이 포함됩니다.
 
-- `original_width` / `original_height`
-- `resized_width` / `resized_height`
-- `scaled_width` / `scaled_height`
-- `pad_left`, `pad_right`, `pad_top`, `pad_bottom`
+- `original_width` / `original_height`: 소스 프레임
+- `resized_width` / `resized_height`: 패딩을 포함한 모델 캔버스
+- `scaled_width` / `scaled_height`: 캔버스에 배치된 이미지 내용
+- `pad_left`, `pad_right`, `pad_top`, `pad_bottom`: 그 내용 주위의 Letterbox 여백
 - `resize_mode`, `color_in`, `color_out`
 - `normalize`, `quantize`, `tessellate`
-- `affine_*` 변환 필드
+- `affine_*`: 모델 좌표에서 원본 좌표로의 변환. Crop 및 ROI 입력에서는 크기와 패딩 대신 이 값을 사용하십시오
 - `roi_list_enabled`, `rois`, `roi_affines` 및 ROI 개수/용량 필드
+
+모델 출력처럼 해당 프레임에서 계산된 텐서도 같은 `semantic.preprocess`를 가질 수 있습니다. [YOLO 마스크 겹쳐 표시하기](/reference/boxdecode_decode_types#overlay-yolo-masks)를 참조하십시오.
 
 ## 문제 해결
 

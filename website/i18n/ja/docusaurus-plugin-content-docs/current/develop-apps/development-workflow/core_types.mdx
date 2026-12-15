@@ -196,7 +196,7 @@ for spec in model.output_specs():
 | テンソルとしてパックされたボックス | `pyneat.decode_bbox(outputs, clamp_to=(width, height), top_k=..., strict=...)` | 入力ごとに1つのfloat32 `[N, 6]` テンソル: `x1`、`y1`、`x2`、`y2`、`score`、`class_id` |
 | 型付きレコードとしてパックされた1つのボックステンソル | `pyneat.detections.decode_bbox_tensor(tensor, width, height, expected_topk=..., strict=...)` | `BoxDecodeResult`。`boxes` レコードと保持された生のバイトを含む |
 | パックされたポーズ | `pyneat.decode_pose(outputs, clamp_to=(width, height), top_k=..., strict=...)` | ボックスとキーポイント |
-| パックされたセグメンテーション | `pyneat.decode_segmentation(outputs, clamp_to=(width, height), top_k=..., strict=...)` | ボックスとマスク |
+| パックされたセグメンテーション | `pyneat.decode_segmentation(outputs, clamp_to=(width, height), top_k=..., strict=...)` | ボックスとマスク。前処理メタデータがある場合、ボックスは元画像のピクセル単位、YOLO のマスクはモデルグリッド上にあります。[YOLO マスクを重ね合わせる](/reference/boxdecode_decode_types#overlay-yolo-masks)を参照してください |
 
 ```python
 outputs = model.run([tensor], timeout_ms=2000)

@@ -83,17 +83,41 @@ opt.top_k = 100;
 | Segment Anything | `decode_segmentation(...)` | `pyneat.decode_segmentation(...)` | 박스 `[N, 6]` float32와 원본 이미지 크기의 마스크 `[N, H, W]` uint8(프롬프트 디코더에서는 N이 1) |
 | SuperPoint | `decode_superpoint(...)` | `pyneat.decode_superpoint(...)` | 키포인트 `[N,2]`, 점수 `[N]`, 디스크립터 `[N,D]` |
 
-**YOLO 마스크를 겹쳐 표시하기.** 유지된 박스의 행 `i`는 마스크 평면 `i`에 대응합니다. 전처리 메타데이터가 있으면 박스 좌표는 원본 이미지의 픽셀 단위입니다. 마스크는 박스 사각형이나 원본 이미지가 아니라 패딩을 포함한 모델 캔버스 전체를 덮습니다. 값은 전경 강도(0–255)이며 클래스 ID나 이진 값이 아닙니다. `N`이 0이면 표시할 마스크가 없습니다.
-
-전체 프레임에 레터박스를 적용한 경우, 프레임별로 실제 크기 조정된 영상 영역과 패딩을 사용하십시오. 캔버스 경계를 마스크 격자로 변환하려면 x에 `160 / model_width`를, y에 `160 / model_height`를 곱합니다. 경계가 격자 셀 사이에 있으면 잘라낼 양을 각각 반올림하지 말고 변환에 따라 샘플링하십시오. 패딩 없는 전체 프레임에서는 제거할 패딩이 없습니다.
-
-예를 들어 중앙에 배치한 640×640 레터박스 캔버스에서 160×160 격자의 스트라이드는 모델 픽셀 4개입니다. 1280×720 원본은 640×360으로 줄어들고 위아래에 각각 140행의 패딩이 생깁니다. 마스크 평면 **하나**에서 모든 열의 행 `[35, 125)`를 가져온 뒤 160×90 영역을 1280×720으로 크기 조정하십시오. 세로 방향의 720×1280 원본에서는 모든 행의 열 `[35, 125)`를 가져옵니다. 패딩이 포함된 평면 전체를 프레임 크기로 늘이지 마십시오. 이진 표시가 필요하면 리샘플링한 값에 예를 들어 127 초과 조건을 적용할 수 있습니다. 필수 임계값은 없습니다. Segment Anything 마스크는 이미 원본 이미지 크기이므로 이 변환이 필요하지 않습니다.
-
 축 정렬 감지 표시 그래프는 결과를 `SimaRender`에 전달할 수 있습니다. `decode_bbox(...)`는 기존 박스 선두 형식에만 사용하십시오. 이 함수와 `SimaRender`는 회전 박스를 지원하지 않습니다.
+
+### YOLO 마스크 겹쳐 표시하기 {#overlay-yolo-masks}
+
+박스 행 `i`와 마스크 평면 `i`는 같은 검출을 나타냅니다. 전처리 메타데이터가 있으면 박스 좌표는 원본 이미지의 픽셀 단위입니다. YOLO 마스크는 박스나 원본 이미지가 아니라 패딩을 포함한 모델 캔버스 전체를 덮는 격자입니다. 값은 전경 강도(0–255)입니다. Segment Anything 마스크는 이미 원본 이미지 크기이므로 변환이 필요하지 않습니다.
+
+마스크를 원본 이미지에 배치하려면 같은 프레임의 전처리 변환을 사용하십시오. 출력이 하나인 분할 `Model`은 이를 `outputs[0].semantic.preprocess`로 반환합니다. 그래프에서는 디코딩하는 패킹된 출력 텐서의 `semantic.preprocess`를 읽으십시오. 출력이 여러 개이면 각 결과에 해당하는 텐서를 사용하십시오. 여기에는 캔버스 크기 (`resized_width` × `resized_height`), 원본 크기, 모델 좌표를 원본 좌표로 변환하는 아핀 변환이 들어 있습니다. 없으면 해당 프레임을 전처리할 때 저장한 변환을 사용하고, 크기만으로 추측하지 마십시오.
+
+```python
+import cv2
+import numpy as np
+import pyneat
+
+outputs = model.run([image], timeout_ms=20000)
+p = outputs[0].semantic.preprocess
+seg = pyneat.decode_segmentation(outputs)[0]
+n, rows, cols = seg.masks.shape
+if n:
+    if p is None:
+        raise ValueError("Use the preprocessing transform saved for this frame")
+    mask = seg.masks.to_numpy(copy=False)[0]
+    sx = p.affine_m00 * p.resized_width / cols
+    sy = p.affine_m11 * p.resized_height / rows
+    matrix = np.float32([[sx, 0, p.affine_m02 + (sx - 1) / 2],
+                         [0, sy, p.affine_m12 + (sy - 1) / 2]])
+    on_frame = cv2.warpAffine(mask, matrix, (p.original_width, p.original_height))
+```
+
+격자 열 `j`의 중심은 캔버스 x `(j + 0.5) * resized_width / cols`에 있습니다. 아핀 변환이 이를 원본으로 매핑하며, 픽셀을 중심 기준으로 번호 매기는 OpenCV에 맞추려면 0.5를 뺍니다. 행도 같은 방식입니다. `matrix`는 이 순방향 매핑입니다. 역변환하지 말고 패딩을 다시 제거하지 마십시오. C++에서는 `outputs.front().semantic.preprocess`에서 같은 필드를 읽고 같은 2×3 행렬을 `cv::warpAffine`에 전달합니다. 이진 오버레이가 필요하면 `on_frame`에 임계값을 적용하십시오. 예를 들어 127보다 큰 값을 사용합니다.
+
+같은 코드는 `decode_segmentation_pose`와 허용된 단일 ROI에도 사용됩니다. ROI는 반환된 평면이 아니라 원본 이미지 위의 오버레이 위치를 옮깁니다. 예를 들어 중앙 배치된 640×640 레터박스에서 격자의 스트라이드는 모델 픽셀 4개입니다. 1280×720 원본은 격자 행 `[35, 125)`를 채우고, 720×1280 원본은 같은 범위의 열을 채웁니다. 640×427 원본은 위에 106행, 아래에 107행의 패딩이 있으므로 격자 행 `[26.5, 133.25)`를 채웁니다. 격자 행을 정수 단위로 잘라 내면 마스크가 어긋납니다.
 
 ## 레터박스 배치 {#letterbox-placement}
 
-`LetterboxPlacement::TopLeft`와 같이 중앙이 아닌 레터박스 배치([Preproc 크기 조정](/reference/nodes/preproc#resize-and-aspect-ratio) 참조)는 해당 YOLO 검출 계열, 디코딩된 YOLO, EfficientDet, CenterNet에서 지원합니다. 이 프로필들은 각 프레임의 모델 좌표를 원본 좌표로 변환하는 아핀 변환으로 박스를 매핑합니다. `Detr`, `DetrFocal`, SSD는 중앙 배치와 비중앙 배치 모두에서 Letterbox를 지원하지 않습니다. 전체 프레임을 직접 크기 조정하려면 `ResizeMode::Stretch`를 사용하십시오. 중앙 배치가 필요한 포즈 전용, 세그멘테이션 전용, RCNN 제안 프로필은 비중앙 레터박스를 거부합니다. Segment Anything에는 별도의 요구 사항이 있습니다. [Segment Anything 규칙](#segment-anything-rules)을 참조하십시오.
+`LetterboxPlacement::TopLeft`와 같이 중앙이 아닌 레터박스 배치([Preproc 크기 조정](/reference/nodes/preproc#resize-and-aspect-ratio) 참조)는 [YOLO 검출 프로필](#crop-coordinate-mapping), 디코딩된 YOLO, EfficientDet, CenterNet에서 지원합니다. 이 프로필들은 각 프레임의 모델 좌표를 원본 좌표로 변환하는 아핀 변환으로 박스를 매핑합니다. 전처리 아핀 변환은 픽셀이 어디에서 왔는지를 나타낼 뿐, 지원되지 않는 크기 조정을 유효하게 만들지 않습니다. 전체 프레임을 직접 크기 조정하는 경우 `Detr`, `DetrFocal`, SSD에는 어떤 Letterbox 배치도 아닌 Stretch를 사용하십시오. 포즈, 분할, RCNN 제안은 [자르기 좌표 매핑](#crop-coordinate-mapping)을 참조하십시오. Segment Anything에는 별도의 요구 사항이 있습니다. [Segment Anything 규칙](#segment-anything-rules)을 참조하십시오.
 
 ## 기존 DETR {#classic-detr}
 
@@ -382,7 +406,7 @@ offset  size  content
 하나의 레코드에 대한 일치하는 Python `struct` 형식은 `"<iiiifi"`입니다.
 
 업스트림 전처리 메타데이터가 있는 경우 박스 좌표는 원본 이미지 픽셀 단위로 표시됩니다. ROI에서 전처리한 프레임의 원본 이미지는 ROI가 아니라 전체 소스 프레임입니다([자르기 좌표 매핑](#crop-coordinate-mapping) 참조). 좌표는 `[0, 1]`로 정규화되지 않으며 모델의 내부 레터박스 입력 공간으로 표현되지 않습니다.
-뒤에 추가된 YOLO 마스크 평면은 여전히 모델 격자를 사용합니다.
+뒤에 추가된 YOLO 마스크 평면은 여전히 모델 격자를 사용합니다. [YOLO 마스크 겹쳐 표시하기](#overlay-yolo-masks)를 참조하십시오.
 
 ### 분할 + 포즈 결합 페이로드
 
@@ -395,8 +419,7 @@ offset  size  content
 | 마스크 | `4 + 24*top_k` | `mask_w * mask_h` | `uint8`, 슬롯당 평면 하나 |
 | 포즈 | `4 + (24 + mask_w*mask_h)*top_k` | 204 | 17 x `{uint32 x, uint32 y, float32 visibility}` |
 
-`decode_segmentation_pose(...)`로 박스, 마스크, 키포인트를 가져옵니다. 각 텐서의 행 `i`는 동일한 검출을 나타냅니다. 박스만 필요하면 `decode_bbox(...)` 또는 `BoxDecodeResults(...)`를 사용하십시오.
-위의 YOLO 마스크와 마찬가지로 마스크 평면은 패딩을 포함한 모델 캔버스를 덮습니다. 허용된 ROI의 마스크는 프레임 전체로 늘이지 말고 모델 좌표를 원본 좌표로 변환하는 아핀 변환을 사용해 소스 프레임에 배치하십시오.
+`decode_segmentation_pose(...)`로 박스, 마스크, 키포인트를 가져옵니다. 각 텐서의 행 `i`는 동일한 검출을 나타냅니다. 마스크는 [YOLO 마스크 겹쳐 표시하기](#overlay-yolo-masks)와 같은 방법으로 배치하십시오. 박스만 필요하면 `decode_bbox(...)` 또는 `BoxDecodeResults(...)`를 사용하십시오.
 
 결합 디코더는 레거시 `BBOX` 태그도 허용합니다. 마스크와 포즈의 동시 렌더링은
 지원하지 않습니다. 결합 버퍼를 `poseyolo`에 전달하지 마세요. 해당 렌더러는 박스
@@ -582,21 +605,17 @@ opt = pyneat.ModelOptions()
 opt.decode_type = pyneat.BoxDecodeType.YoloV8
 ```
 
-모델 작업에 맞는 헬퍼를 사용하여 출력을 분석합니다.
+모델 작업에 맞는 헬퍼 하나를 사용하여 출력을 분석합니다. 아래의 각 줄은 서로 다른 모델용입니다.
 
 ```python
 outputs = model.run([image])
 
-boxes = pyneat.decode_bbox(outputs)[0].to_numpy()
-
-pose = pyneat.decode_pose(outputs)[0]
-pose_boxes = pose.boxes.to_numpy()
-keypoints = pose.keypoints.to_numpy()
-
-seg = pyneat.decode_segmentation(outputs)[0]
-seg_boxes = seg.boxes.to_numpy()
-masks = seg.masks.to_numpy()
+boxes = pyneat.decode_bbox(outputs)[0].to_numpy()  # detection model
+pose = pyneat.decode_pose(outputs)[0]  # pose model: pose.boxes, pose.keypoints
+seg = pyneat.decode_segmentation(outputs)[0]  # segmentation model: seg.boxes, seg.masks
 ```
+
+분할 마스크를 원본 이미지에 그리려면 [YOLO 마스크 겹쳐 표시하기](#overlay-yolo-masks)를 참조하십시오.
 
 ## 업그레이드
 
@@ -626,17 +645,17 @@ masks = seg.masks.to_numpy()
 
 ## 자르기 좌표 매핑 {#crop-coordinate-mapping}
 
-모델 관리 Crop은 기존 DETR, DetrFocal, 일반 YOLO 검출 등 지원 프로필에 실제 이미지 역변환을 전달합니다. DETR은 해당 변환과 함께 프로필의 수치 계산용 Stretch 폴백을 사용합니다. Crop을 사용한다고 Letterbox가 지원되는 것은 아닙니다. 선택과 NMS는 모델 좌표에서 수행한 뒤 선택된 박스를 원본 이미지로 매핑하고 클리핑합니다. 변환 메타데이터가 없거나 충돌하면 명시적으로 실패합니다. 마스크, 포즈, RCNN 제안, 다중 클래스 SSD에 새로운 자르기 조합을 추가하지 않습니다. 기존 회전 박스는 두 축의 배율이 같아야 하며, 정수 크기 조정 치수 때문에 배율이 달라질 수 있습니다.
+모델 관리 Crop은 기존 DETR, DetrFocal, 일반 YOLO 검출 등 지원 프로필에 실제 이미지 역변환을 전달합니다. DETR은 해당 변환과 함께 프로필의 수치 계산용 Stretch 폴백을 사용합니다. Crop을 사용한다고 Letterbox가 지원되는 것은 아닙니다. 선택과 NMS는 모델 좌표에서 수행한 뒤 선택된 박스를 원본 이미지로 매핑하고 클리핑합니다. 변환 메타데이터가 없거나 충돌하면 명시적으로 실패합니다.
 
-관심 영역(ROI)을 잘라 모델 캔버스 크기로 조정하는 Preproc은 모델 좌표를 자르기 전 전체 소스 프레임으로 되돌리는 아핀 변환을 게시합니다. 아핀 변환은 **허용된** 기하만 매핑하며, 지원되지 않는 크기 조정 방식을 사용할 수 있게 하는 것은 아닙니다. 예를 들어 지원 프로필은 늘인 단일 ROI를 전체 프레임의 픽셀 좌표로 매핑할 수 있습니다. 레터박스는 이를 허용하는 프로필에서만 사용하십시오. 이미지 치수만 게시하고 아핀 변환을 게시하지 않는 입력은 전체 프레임 매핑을 유지합니다.
+관심 영역(ROI)을 잘라 모델 캔버스에 맞게 크기를 조정하는 Preproc은 모델 좌표에서 잘라 내기 전의 전체 소스 프레임으로 가는 아핀 변환을 게시합니다. 아핀 변환 없이 이미지 크기만 게시하는 입력은 전체 프레임 매핑을 유지합니다. 아래 표의 YOLO 포즈 및 분할 프로필과 91 클래스 다중 클래스 SSD 레시피에서 단일 ROI를 사용하려면 Core와 설치된 Kernels가 모두 프로필의 변환을 수락해야 합니다. 수락하지 않으면 전체 프레임을 전처리하십시오. Crop 또는 중앙이 아닌 Letterbox는 프로필이 해당 크기 조정과 배치도 허용할 때만 사용하십시오.
 
-BoxDecode 호출마다 ROI를 하나씩 전달하세요. ROI 목록 버퍼에는 용량 1을 사용하세요.
+BoxDecode 호출마다 ROI를 하나씩 전달하십시오. ROI 목록 버퍼에는 용량 1을 사용하십시오.
 
-| 프로필 | 프로필의 크기 조정 제약을 따르는 단일 ROI, 자르기 또는 늘이기 |
+| 프로필 | 프로필의 크기 조정 규칙 내 단일 ROI, 자르기 또는 늘이기 |
 | --- | --- |
-| YOLO26, YOLOv5, YOLOv6, YOLOv7, YOLOv8~YOLOv11, YOLOX, 디코딩된 YOLO, EfficientDet, CenterNet, DETR, DetrFocal, SSD(91개 클래스 다중 클래스 SSD 레시피 제외) | 소스 프레임 픽셀 단위의 박스 |
-| YOLOX 세그멘테이션 및 포즈, 방향 박스 | 소스 프레임 픽셀 단위의 박스(방향 박스는 두 축의 배율이 같아야 함) |
-| 포즈, 세그멘테이션(YOLOv5, v7, v8, v9, v10, YOLO26), RCNN 제안, 91개 클래스 다중 클래스 SSD | 프로필 이름을 알리며 실패 |
-| Segment Anything | 실패: 전체 이미지를 한 번만 크기 조정해야 함 |
-
-프로필의 커널이 변환을 받지 않으므로, 프로필은 전체 프레임 좌표로 디코딩하는 대신 실패합니다. 전체 프레임은 계속 디코딩합니다. 이러한 프로필에 요청한 Crop 크기 조정은 그래프를 빌드할 때 실패합니다.
+| YOLO26, YOLOv5, YOLOv6, YOLOv7, YOLOv8, YOLOv9, YOLOv10, YOLOX, 디코딩된 YOLO, EfficientDet, CenterNet, DETR, DetrFocal, SSD(91 클래스 다중 클래스 SSD 레시피 제외) | 소스 프레임 픽셀 단위의 박스 |
+| YOLOX 분할 및 포즈 | 소스 프레임 픽셀 단위의 박스와 키포인트, 마스크는 모델 격자 유지 |
+| 회전 박스 | 소스 프레임 픽셀 단위의 박스, 배율이 [같아야 함](#yolo26-oriented-boxes) |
+| YOLOv8 및 YOLO26 포즈, YOLOv5, YOLOv7, YOLOv8, YOLOv9, YOLOv10 및 YOLO26 분할, 91 클래스 SSD-Mobile-300-v1 및 SSDlite-Mobile-320-v1 | 변환이 수락되면 소스 프레임 픽셀 단위의 박스와 키포인트, 마스크는 모델 격자 유지. 그렇지 않으면 프로필 이름과 함께 ROI가 거부됨 |
+| RCNN 제안 | 전체 프레임만 |
+| Segment Anything | 전체 이미지를 한 번만 크기 조정 |

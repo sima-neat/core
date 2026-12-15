@@ -196,7 +196,7 @@ for spec in model.output_specs():
 | 텐서로 패킹된 박스 | `pyneat.decode_bbox(outputs, clamp_to=(width, height), top_k=..., strict=...)` | 입력당 하나의 float32 `[N, 6]` 텐서: `x1`, `y1`, `x2`, `y2`, `score`, `class_id` |
 | 유형이 지정된 레코드로서의 단일 패킹된 박스 텐서 | `pyneat.detections.decode_bbox_tensor(tensor, width, height, expected_topk=..., strict=...)` | `boxes` 레코드와 보존된 원시 바이트가 있는 `BoxDecodeResult` |
 | 패킹된 포즈 | `pyneat.decode_pose(outputs, clamp_to=(width, height), top_k=..., strict=...)` | 박스 + 키포인트 |
-| 패킹된 분할 | `pyneat.decode_segmentation(outputs, clamp_to=(width, height), top_k=..., strict=...)` | 박스 + 마스크 |
+| 패킹된 분할 | `pyneat.decode_segmentation(outputs, clamp_to=(width, height), top_k=..., strict=...)` | 박스와 마스크. 전처리 메타데이터가 있으면 박스는 원본 픽셀 단위이고 YOLO 마스크는 모델 격자를 사용합니다. [YOLO 마스크 겹쳐 표시하기](/reference/boxdecode_decode_types#overlay-yolo-masks)를 참조하십시오 |
 
 ```python
 outputs = model.run([tensor], timeout_ms=2000)

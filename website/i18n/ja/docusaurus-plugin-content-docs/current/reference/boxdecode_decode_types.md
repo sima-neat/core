@@ -71,17 +71,41 @@ opt.top_k = 100;
 | Segment Anything | `decode_segmentation(...)` | `pyneat.decode_segmentation(...)` | ボックス `[N, 6]` float32 と元画像サイズのマスク `[N, H, W]` uint8（プロンプトデコーダーでは N は 1） |
 | SuperPoint | `decode_superpoint(...)` | `pyneat.decode_superpoint(...)` | キーポイント `[N,2]`、スコア `[N]`、記述子 `[N,D]` |
 
-**YOLO マスクを重ね合わせる。** 保持されたボックスの行 `i` はマスクの平面 `i` に対応します。前処理メタデータがある場合、ボックス座標は元画像のピクセル単位です。マスクはパディングを含むモデルキャンバス全体を覆い、ボックスの矩形や元画像全体を表すものではありません。値は前景の強度 (0–255) であり、クラス ID や二値ではありません。`N` が 0 なら重ね合わせるマスクはありません。
-
-フレーム全体をレターボックスでリサイズした場合は、フレームごとに実際のリサイズ後の画像領域とパディングを使います。キャンバス上の領域の境界をマスクグリッドへ写すには、x に `160 / model_width`、y に `160 / model_height` を掛けます。境界がグリッドセルの間にある場合、切り取る量を個別に丸めず、その変換に従ってサンプリングします。パディングのない全体フレームからは何も取り除く必要はありません。
-
-たとえば、中央配置の 640×640 レターボックスキャンバスでは、160×160 グリッドのストライドはモデル上の 4 ピクセルです。1280×720 の元画像は 640×360 に縮小され、上下にそれぞれ 140 行のパディングが付きます。**1 枚**のマスクの行 `[35, 125)`（全列）を取り出して、その 160×90 の領域を 1280×720 にリサイズします。縦長の 720×1280 画像では、代わりに列 `[35, 125)`（全行）を取り出します。パディングが付いたままのマスクをフレームに引き伸ばさないでください。二値で表示するなら、リサンプリング後の値をたとえば 127 より大きいかで判定できます。必須のしきい値はありません。Segment Anything のマスクは最初から元画像サイズなので、この変換は不要です。
-
 軸に平行な検出結果の表示グラフでは、結果を `SimaRender` に渡せます。`decode_bbox(...)` は既存のボックス先頭形式にのみ使ってください。これも `SimaRender` も回転ボックスには対応していません。
+
+### YOLO マスクを重ね合わせる {#overlay-yolo-masks}
+
+ボックスの行 `i` とマスク平面 `i` は同じ検出を表します。前処理メタデータがある場合、ボックス座標は元画像のピクセル単位です。YOLO のマスクは、ボックスや元画像ではなく、パディングを含むモデルキャンバス全体を覆うグリッドです。値は前景の強度 (0–255) です。Segment Anything のマスクは最初から元画像サイズなので、変換は不要です。
+
+マスクを元画像に重ねるには、同じフレームの前処理変換を使います。出力が 1 つのセグメンテーション `Model` では `outputs[0].semantic.preprocess` に入っています。グラフでは、デコードするパック済み出力テンソルの `semantic.preprocess` を読み取ります。出力が複数ある場合は、各結果に対応するテンソルを使います。ここにはキャンバスサイズ (`resized_width` × `resized_height`)、元画像サイズ、モデル座標から元画像座標へのアフィン変換が含まれます。存在しない場合は、そのフレームを前処理したときに保存した変換を使い、サイズだけから推測しないでください。
+
+```python
+import cv2
+import numpy as np
+import pyneat
+
+outputs = model.run([image], timeout_ms=20000)
+p = outputs[0].semantic.preprocess
+seg = pyneat.decode_segmentation(outputs)[0]
+n, rows, cols = seg.masks.shape
+if n:
+    if p is None:
+        raise ValueError("Use the preprocessing transform saved for this frame")
+    mask = seg.masks.to_numpy(copy=False)[0]
+    sx = p.affine_m00 * p.resized_width / cols
+    sy = p.affine_m11 * p.resized_height / rows
+    matrix = np.float32([[sx, 0, p.affine_m02 + (sx - 1) / 2],
+                         [0, sy, p.affine_m12 + (sy - 1) / 2]])
+    on_frame = cv2.warpAffine(mask, matrix, (p.original_width, p.original_height))
+```
+
+グリッド列 `j` の中心はキャンバス上の x `(j + 0.5) * resized_width / cols` にあります。アフィン変換でこれを元画像に写し、ピクセルを中心で数える OpenCV 用に 0.5 を引きます。行も同様です。`matrix` はこの順方向の写像です。逆行列にしたり、パディングを再度取り除いたりしないでください。C++ では、`outputs.front().semantic.preprocess` から同じフィールドを読み取り、同じ 2×3 行列を `cv::warpAffine` に渡します。二値で重ねるには、`on_frame` をたとえば 127 より大きいかで判定します。
+
+同じコードは `decode_segmentation_pose` と許可された単一 ROI にも使えます。ROI によって動くのは元画像上の重ね合わせで、返されるマスク平面ではありません。たとえば中央配置の 640×640 レターボックスでは、グリッドのストライドはモデル上の 4 ピクセルです。1280×720 の元画像はグリッド行 `[35, 125)` を占め、720×1280 の元画像は同じ範囲の列を占めます。640×427 の元画像は上に 106 行、下に 107 行のパディングがあるため、グリッド行 `[26.5, 133.25)` を占めます。グリッド行を整数単位で切り取ると、マスクがずれます。
 
 ## レターボックスの配置 {#letterbox-placement}
 
-`LetterboxPlacement::TopLeft` など中央以外のレターボックス配置（[Preproc のサイズ変更](/reference/nodes/preproc#resize-and-aspect-ratio)を参照）に対応するのは、適用可能な YOLO 検出ファミリー、デコード済み YOLO、EfficientDet、CenterNet です。これらのプロファイルは、各フレームのモデル座標から元画像座標へのアフィン変換でボックスを写します。`Detr`、`DetrFocal`、SSD は、中央配置でもそれ以外でも Letterbox に対応しません。フレーム全体を直接リサイズする場合は `ResizeMode::Stretch` を使用してください。中央配置が必要なポーズ専用、セグメンテーション専用、RCNN 提案の各プロファイルは、中央以外の配置を拒否します。Segment Anything には別の要件があります。[Segment Anything の規則](#segment-anything-rules)を参照してください。
+`LetterboxPlacement::TopLeft` など中央以外のレターボックス配置（[Preproc のサイズ変更](/reference/nodes/preproc#resize-and-aspect-ratio)を参照）に対応するのは、[YOLO 検出プロファイル](#crop-coordinate-mapping)、デコード済み YOLO、EfficientDet、CenterNet です。これらは各フレームのモデル座標から元画像座標へのアフィン変換でボックスを写します。前処理のアフィン変換はピクセルの出どころを表すもので、未対応のリサイズを使用可能にするものではありません。フレーム全体を直接リサイズする場合、`Detr`、`DetrFocal`、SSD では、どちらの Letterbox 配置でもなく Stretch を使用してください。ポーズ、セグメンテーション、RCNN 提案については、[クロップ座標のマッピング](#crop-coordinate-mapping)を参照してください。Segment Anything には別の要件があります。[Segment Anything の規則](#segment-anything-rules)を参照してください。
 
 ## 従来の DETR {#classic-detr}
 
@@ -370,7 +394,7 @@ offset  size  content
 1つのレコードに対応するPythonの`struct`形式は`"<iiiifi"`です。
 
 ボックス座標は、上流のプリプロセス処理メタデータが存在する場合、元の画像のピクセル単位で表されます。ROI からプリプロセスしたフレームの元の画像は、ROI ではなくソースフレーム全体です ([クロップ座標のマッピング](#crop-coordinate-mapping)を参照)。座標は`[0, 1]`に正規化されることも、モデルの内部レターボックス形式の入力空間で表現されることもありません。
-後ろに続く YOLO のマスク平面は、引き続きモデルグリッド上にあります。
+後ろに続く YOLO のマスク平面は、引き続きモデルグリッド上にあります。[YOLO マスクを重ね合わせる](#overlay-yolo-masks)を参照してください。
 
 ### セグメンテーション + ポーズの結合ペイロード
 
@@ -383,8 +407,7 @@ offset  size  content
 | マスク | `4 + 24*top_k` | `mask_w * mask_h` | `uint8`、スロットごとに 1 平面 |
 | ポーズ | `4 + (24 + mask_w*mask_h)*top_k` | 204 | 17 x `{uint32 x, uint32 y, float32 visibility}` |
 
-`decode_segmentation_pose(...)` でボックス、マスク、キーポイントを取得します。各テンソルの行 `i` は同じ検出を表します。ボックスのみが必要な場合は、`decode_bbox(...)` または `BoxDecodeResults(...)` を使用してください。
-上記の YOLO マスクと同じく、マスク平面はパディングを含むモデルキャンバスを覆います。許可された ROI では、マスクをフレーム全体に引き伸ばさず、モデルから元画像へのアフィン変換でソースフレームに配置してください。
+`decode_segmentation_pose(...)` でボックス、マスク、キーポイントを取得します。各テンソルの行 `i` は同じ検出を表します。マスクは [YOLO マスクを重ね合わせる](#overlay-yolo-masks)と同じ方法で配置します。ボックスのみが必要な場合は、`decode_bbox(...)` または `BoxDecodeResults(...)` を使用してください。
 
 複合デコーダーは従来の `BBOX` タグも受け付けます。マスクとポーズの同時描画はサポートされません。複合バッファを `poseyolo` に渡さないでください。このレンダラーはボックスの直後にキーポイントがあることを想定しますが、複合ペイロードではその位置にマスクが格納されます。
 
@@ -555,21 +578,17 @@ opt = pyneat.ModelOptions()
 opt.decode_type = pyneat.BoxDecodeType.YoloV8
 ```
 
-モデルのタスクに合ったヘルパーを使用して、出力を解析します。
+モデルのタスクに合ったヘルパーを 1 つ使用して、出力を解析します。以下の各行はそれぞれ別のモデル用です。
 
 ```python
 outputs = model.run([image])
 
-boxes = pyneat.decode_bbox(outputs)[0].to_numpy()
-
-pose = pyneat.decode_pose(outputs)[0]
-pose_boxes = pose.boxes.to_numpy()
-keypoints = pose.keypoints.to_numpy()
-
-seg = pyneat.decode_segmentation(outputs)[0]
-seg_boxes = seg.boxes.to_numpy()
-masks = seg.masks.to_numpy()
+boxes = pyneat.decode_bbox(outputs)[0].to_numpy()  # detection model
+pose = pyneat.decode_pose(outputs)[0]  # pose model: pose.boxes, pose.keypoints
+seg = pyneat.decode_segmentation(outputs)[0]  # segmentation model: seg.boxes, seg.masks
 ```
+
+セグメンテーションのマスクを元画像に描画するには、[YOLO マスクを重ね合わせる](#overlay-yolo-masks)を参照してください。
 
 ## アップグレード
 
@@ -585,17 +604,17 @@ masks = seg.masks.to_numpy()
 
 ## クロップ座標のマッピング {#crop-coordinate-mapping}
 
-モデル管理の Crop は、従来の DETR、DetrFocal、通常の YOLO 検出などの対応プロファイルへ実際の画像逆変換を渡します。DETR は、その変換とともにプロファイルの数値計算用の Stretch フォールバックを使用します。Crop によって Letterbox が使えるようになるわけではありません。選択と NMS はモデル座標で行い、採用されたボックスを元画像へ変換してクリップします。変換メタデータの不足や矛盾は明示的に失敗します。マスク、ポーズ、RCNN 提案、SSD のマルチクラスで新しいクロップの組み合わせが使えるようになるわけではありません。既存の回転ボックスは引き続き両軸の等しい倍率を要求し、整数のリサイズ寸法では倍率が異なる場合があります。
+モデル管理の Crop は、従来の DETR、DetrFocal、通常の YOLO 検出などの対応プロファイルへ実際の画像逆変換を渡します。DETR は、その変換とともにプロファイルの数値計算用の Stretch フォールバックを使用します。Crop によって Letterbox が使えるようになるわけではありません。選択と NMS はモデル座標で行い、採用されたボックスを元画像へ変換してクリップします。変換メタデータの不足や矛盾は明示的に失敗します。
 
-関心領域 (ROI) を切り出してモデルキャンバスに合わせる Preproc は、モデル座標から切り出し前のソースフレーム全体へのアフィン変換を公開します。アフィン変換で写せるのは**許可された**ジオメトリだけです。未対応のリサイズを使用可能にするものではありません。たとえば、対応プロファイルでは、ストレッチした単一の ROI をフレーム全体のピクセル座標に写せます。レターボックスは対応するプロファイルでのみ使用してください。画像寸法だけを公開しアフィン変換を公開しない入力は、フレーム全体のマッピングを維持します。
+関心領域 (ROI) を切り出してモデルキャンバスに合わせる Preproc は、モデル座標から切り出し前のソースフレーム全体へのアフィン変換を公開します。画像寸法だけを公開しアフィン変換を公開しない入力は、フレーム全体のマッピングを維持します。下の表にある YOLO のポーズとセグメンテーションのプロファイル、および 91 クラスのマルチクラス SSD レシピでは、単一 ROI を使うには Core とインストール済みの Kernels の両方がプロファイルの変換を受け付ける必要があります。受け付けない場合は、フレーム全体を前処理してください。Crop や中央以外の Letterbox は、プロファイルがそのリサイズと配置も受け付ける場合にのみ使用してください。
 
 BoxDecode の呼び出しごとに ROI を 1 つ渡してください。ROI リストバッファには容量 1 を使用してください。
 
-| プロファイル | プロファイルのリサイズ制約内での単一 ROI、クロップ、またはストレッチ |
+| プロファイル | プロファイルのリサイズ規則内での単一 ROI、クロップ、またはストレッチ |
 | --- | --- |
-| YOLO26、YOLOv5、YOLOv6、YOLOv7、YOLOv8～YOLOv11、YOLOX、デコード済み YOLO、EfficientDet、CenterNet、DETR、DetrFocal、SSD (91 クラスのマルチクラス SSD レシピを除く) | ソースフレームのピクセル単位のボックス |
-| YOLOX のセグメンテーションと姿勢、回転ボックス | ソースフレームのピクセル単位のボックス (回転ボックスは両軸の倍率が等しい必要があります) |
-| 姿勢、セグメンテーション (YOLOv5、v7、v8、v9、v10、YOLO26)、RCNN 提案、91 クラスのマルチクラス SSD | プロファイル名を示して失敗 |
-| Segment Anything | 失敗: 画像全体を一度だけリサイズする必要があります |
-
-プロファイルのカーネルが変換を受け付けないため、プロファイルはフレーム全体の座標でデコードする代わりに失敗します。フレーム全体は引き続きデコードされます。このようなプロファイルに対して要求された Crop リサイズは、グラフのビルド時に失敗します。
+| YOLO26、YOLOv5、YOLOv6、YOLOv7、YOLOv8、YOLOv9、YOLOv10、YOLOX、デコード済み YOLO、EfficientDet、CenterNet、DETR、DetrFocal、SSD (91 クラスのマルチクラス SSD レシピを除く) | ソースフレームのピクセル単位のボックス |
+| YOLOX のセグメンテーションと姿勢 | ソースフレームのピクセル単位のボックスとキーポイント。マスクはモデルグリッドのまま |
+| 回転ボックス | ソースフレームのピクセル単位のボックス。倍率は[等しい](#yolo26-oriented-boxes)必要があります |
+| YOLOv8 と YOLO26 の姿勢、YOLOv5、YOLOv7、YOLOv8、YOLOv9、YOLOv10、YOLO26 のセグメンテーション、91 クラスの SSD-Mobile-300-v1 と SSDlite-Mobile-320-v1 | 変換が受け付けられた場合、ソースフレームのピクセル単位のボックスとキーポイント。マスクはモデルグリッドのまま。それ以外の場合、ROI はプロファイル名を示して拒否されます |
+| RCNN 提案 | フレーム全体のみ |
+| Segment Anything | 画像全体を一度だけリサイズ |

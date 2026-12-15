@@ -1016,7 +1016,7 @@ Start by reading the output specs. Decode only when the model output contract sa
 | Packed boxes as tensors | C++ `simaai::neat::decode_bbox(...)` / Python `pyneat.decode_bbox(...)` |
 | Packed boxes as typed records | C++ `simaai::neat::decode_bbox_tensor(...)` / Python `pyneat.detections.decode_bbox_tensor(...)` |
 | Packed pose | C++ `simaai::neat::decode_pose(...)` / Python `pyneat.decode_pose(...)` |
-| Packed segmentation | C++ `simaai::neat::decode_segmentation(...)` / Python `pyneat.decode_segmentation(...)` |
+| Packed segmentation | C++ `simaai::neat::decode_segmentation(...)` / Python `pyneat.decode_segmentation(...)`. With preprocess metadata, boxes use source pixels; YOLO masks use the model grid. See [Overlay YOLO masks](/reference/boxdecode_decode_types#overlay-yolo-masks). |
 
 Use tensor decode when the next stage wants tensors. Use typed decode when application code wants records with `x1`, `y1`, `x2`, `y2`, `score`, and `class_id`.
 

@@ -959,7 +959,7 @@ telemetry.save("telemetry.json") # .json writes JSON; other names write YAML
 | 텐서로 패킹된 박스 | C++ `simaai::neat::decode_bbox(...)` / Python `pyneat.decode_bbox(...)` |
 | 유형이 지정된 레코드로 패킹된 박스 | C++ `simaai::neat::decode_bbox_tensor(...)` / Python `pyneat.detections.decode_bbox_tensor(...)` |
 | 패킹된 자세 | C++ `simaai::neat::decode_pose(...)` / Python `pyneat.decode_pose(...)` |
-| 패킹된 분할 | C++ `simaai::neat::decode_segmentation(...)` / Python `pyneat.decode_segmentation(...)` |
+| 패킹된 분할 | C++ `simaai::neat::decode_segmentation(...)` / Python `pyneat.decode_segmentation(...)`. 전처리 메타데이터가 있으면 박스는 원본 픽셀 단위이고 YOLO 마스크는 모델 격자를 사용합니다. [YOLO 마스크 겹쳐 표시하기](/reference/boxdecode_decode_types#overlay-yolo-masks)를 참조하십시오. |
 
 다음 단계에서 텐서가 필요한 경우 텐서 디코딩을 사용하십시오. 애플리케이션 코드가 `x1`, `y1`, `x2`, `y2`, `score` 및 `class_id`를 포함하는 레코드를 원하는 경우 유형 지정 디코딩을 사용하십시오.
 

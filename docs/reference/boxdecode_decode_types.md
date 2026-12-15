@@ -83,37 +83,67 @@ opt.top_k = 100;
 | Segment Anything | `decode_segmentation(...)` | `pyneat.decode_segmentation(...)` | boxes `[N, 6]` float32 and masks `[N, H, W]` uint8 at the original image size; N is 1 for a prompt decoder |
 | SuperPoint | `decode_superpoint(...)` | `pyneat.decode_superpoint(...)` | keypoints `[N,2]`, scores `[N]`, descriptors `[N,D]` |
 
-**Overlay YOLO masks.** Each retained box row `i` corresponds to mask plane `i`. With
-preprocessing metadata, box coordinates are in source-image pixels. The mask covers the full
-model canvas, including any padding, not the box rectangle or the source image. Its values
-are soft foreground strengths (0–255), not class IDs or binary values. If `N` is zero, there
-are no masks to overlay.
-
-For a whole-frame letterbox, use the actual scaled content rectangle and pads for that
-frame. Map its canvas edges to the mask grid: multiply x by `160 / model_width` and y by
-`160 / model_height`. If an edge falls between grid cells, sample through that transform
-rather than rounding each trim separately. There is no padding to remove for an unpadded
-full frame.
-
-For example, on a centered 640×640 letterbox canvas, the 160×160 grid has a stride of 4
-model pixels. A 1280×720 source scales to 640×360, with 140 rows of padding above and below.
-Take rows `[35, 125)` (all columns) of **one** mask plane, then resize that 160×90 content
-to 1280×720. For a 720×1280 portrait source, take columns `[35, 125)` (all rows) instead.
-Do not stretch the padded plane to the frame. For a binary display you can threshold the
-resampled values, for example above 127; there is no required cutoff. Segment Anything
-masks already have the original image size and do not need this projection.
-
 Axis-aligned detection-display graphs can feed the result to `SimaRender`. Use `decode_bbox(...)` only for the existing box-leading formats; neither it nor `SimaRender` accepts oriented boxes.
+
+### Overlay YOLO masks {#overlay-yolo-masks}
+
+Box row `i` and mask plane `i` describe the same detection. With preprocessing metadata, box
+coordinates are in source-image pixels. A YOLO mask is a grid over the whole model canvas,
+including any padding, not over the box or the source image. Its values are soft foreground
+strengths (0–255). Segment Anything masks already have the original image size and need no
+projection.
+
+To place a mask on the source image, use the preprocessing transform of the same frame. A
+single-output segmentation `Model` returns it in `outputs[0].semantic.preprocess`; in a graph,
+read `semantic.preprocess` of the packed output tensor you decode. With several outputs, use
+each result's own tensor. It holds the canvas size (`resized_width` × `resized_height`), the
+source size and the model-to-original affine. If it is absent, use the transform you saved
+when you preprocessed that frame; do not guess it from sizes alone.
+
+```python
+import cv2
+import numpy as np
+import pyneat
+
+outputs = model.run([image], timeout_ms=20000)
+p = outputs[0].semantic.preprocess
+seg = pyneat.decode_segmentation(outputs)[0]
+n, rows, cols = seg.masks.shape
+if n:
+    if p is None:
+        raise ValueError("Use the preprocessing transform saved for this frame")
+    mask = seg.masks.to_numpy(copy=False)[0]
+    sx = p.affine_m00 * p.resized_width / cols
+    sy = p.affine_m11 * p.resized_height / rows
+    matrix = np.float32([[sx, 0, p.affine_m02 + (sx - 1) / 2],
+                         [0, sy, p.affine_m12 + (sy - 1) / 2]])
+    on_frame = cv2.warpAffine(mask, matrix, (p.original_width, p.original_height))
+```
+
+The center of grid column `j` is at canvas x `(j + 0.5) * resized_width / cols`. The affine
+maps it to the source; subtract 0.5 for OpenCV, which indexes pixels by their centers. Rows
+work the same way. `matrix` is this forward map: do not invert it and do not remove the
+padding again. In C++, read the same fields from `outputs.front().semantic.preprocess` and
+pass the same 2×3 matrix to `cv::warpAffine`. For a binary overlay, threshold `on_frame`, for
+example above 127.
+
+The same lines serve `decode_segmentation_pose` and an admitted single ROI: the ROI moves
+the overlay on the source image, not the returned plane. For example, on a centered 640×640
+letterbox the grid has a stride of 4 model pixels. A 1280×720 source fills grid rows
+`[35, 125)`; a 720×1280 source fills those columns. A 640×427 source has 106 rows of padding
+above and 107 below, so it fills grid rows `[26.5, 133.25)`: trimming whole grid rows would
+shift the mask.
 
 ## Letterbox placement {#letterbox-placement}
 
 A non-centered letterbox, such as `LetterboxPlacement::TopLeft` (see
 [Preproc resize](/reference/nodes/preproc#resize-and-aspect-ratio)), is supported by the
-eligible YOLO detection families, decoded YOLO, EfficientDet, and CenterNet. These profiles
-map boxes through each frame's model-to-original affine. Neither centered nor non-centered
-Letterbox is supported by `Detr`, `DetrFocal`, or SSD; use `ResizeMode::Stretch` for a
-direct whole-frame resize. Pose-only, segmentation-only, and RCNN proposal profiles that
-require centered placement reject non-centered Letterbox. Segment Anything has its own
+[YOLO detection profiles](#crop-coordinate-mapping), decoded YOLO, EfficientDet and CenterNet.
+They map boxes through each frame's model-to-original affine. A preprocessing affine
+describes where pixels came from; it does not make an unsupported resize valid. For a direct
+whole-frame resize, use Stretch for `Detr`, `DetrFocal` and SSD, not either Letterbox
+placement. For pose, segmentation and RCNN proposals, see
+[Crop coordinate mapping](#crop-coordinate-mapping). Segment Anything has its own
 requirements; see [Segment Anything rules](#segment-anything-rules).
 
 ## Classic DETR {#classic-detr}
@@ -516,7 +546,8 @@ Box coordinates are in original-image pixels when upstream preprocessing metadat
 present. For a frame preprocessed from an ROI, the original image is the full source
 frame, not the ROI (see [Crop coordinate mapping](#crop-coordinate-mapping)). Box
 coordinates are not normalized to `[0, 1]` and do not use the model's internal letterboxed
-input space. The appended YOLO mask planes still use the model grid.
+input space. The appended YOLO mask planes still use the model grid; see
+[Overlay YOLO masks](#overlay-yolo-masks).
 
 ### Combined segmentation + pose payload
 
@@ -531,10 +562,9 @@ strided by the same slot count, `top_k`:
 | poses | `4 + (24 + mask_w*mask_h)*top_k` | 204 | 17 x `{uint32 x, uint32 y, float32 visibility}` |
 
 Use `decode_segmentation_pose(...)` to get boxes, masks and keypoints. Row `i` in each
-tensor describes the same detection. The mask plane uses the model canvas, including
-padding, like the YOLO masks above. For an admitted ROI, use the model-to-original affine
-to place its mask in the source frame rather than stretching it across the frame. Use
-`decode_bbox(...)` or `BoxDecodeResults(...)` if you only need boxes.
+tensor describes the same detection. Place the masks as in
+[Overlay YOLO masks](#overlay-yolo-masks). Use `decode_bbox(...)` or `BoxDecodeResults(...)`
+if you only need boxes.
 
 The combined decoder also accepts the legacy `BBOX` tag. Simultaneous mask-and-pose
 rendering is not supported. Do not pass the combined buffer to `poseyolo`: that
@@ -774,21 +804,18 @@ opt = pyneat.ModelOptions()
 opt.decode_type = pyneat.BoxDecodeType.YoloV8
 ```
 
-Parse outputs with the helper that matches the model task:
+Parse outputs with the one helper that matches the model task. Each line below is for a
+different model:
 
 ```python
 outputs = model.run([image])
 
-boxes = pyneat.decode_bbox(outputs)[0].to_numpy()
-
-pose = pyneat.decode_pose(outputs)[0]
-pose_boxes = pose.boxes.to_numpy()
-keypoints = pose.keypoints.to_numpy()
-
-seg = pyneat.decode_segmentation(outputs)[0]
-seg_boxes = seg.boxes.to_numpy()
-masks = seg.masks.to_numpy()
+boxes = pyneat.decode_bbox(outputs)[0].to_numpy()  # detection model
+pose = pyneat.decode_pose(outputs)[0]  # pose model: pose.boxes, pose.keypoints
+seg = pyneat.decode_segmentation(outputs)[0]  # segmentation model: seg.boxes, seg.masks
 ```
+
+To draw segmentation masks on the source image, see [Overlay YOLO masks](#overlay-yolo-masks).
 
 ## Upgrading
 
@@ -824,25 +851,23 @@ Model-managed Crop supplies the actual inverse image transform to supported dete
 profiles, including classic DETR, DetrFocal, and ordinary YOLO detection. DETR uses the
 profile's Stretch numerical fallback with that transform; Crop does not admit Letterbox.
 Selection and NMS stay in model coordinates; accepted boxes are then mapped and clipped
-to the original image. Missing or conflicting transform metadata fails explicitly. This
-does not enable new crop combinations for masks, pose, RCNN proposals, or SSD multiclass.
-Existing oriented-box profiles still require equal axis scales; integer resize dimensions
-may make the scales unequal.
+to the original image. Missing or conflicting transform metadata fails explicitly.
 
 A Preproc that crops a region of interest (ROI) and resizes it into the model canvas
-publishes the affine from model coordinates to the full, uncropped source frame. The
-affine maps **admitted** geometries; it does not make an unsupported resize valid. For
-example, a supported profile can map a stretched single ROI back to the full-frame pixels.
-Use letterbox only for the profiles that admit it. Ingress that publishes only the image
-dimensions, with no affine, keeps the whole-frame mapping.
+publishes the affine from model coordinates to the full, uncropped source frame. Ingress
+that publishes only the image dimensions, with no affine, keeps the whole-frame mapping.
+For the YOLO pose and segmentation profiles and the 91-class multiclass SSD recipes in the
+table below, a single ROI requires both Core and the installed Kernels to accept the
+profile's transform. Without that support, preprocess the whole frame. Use Crop or
+off-center Letterbox only when the profile also admits that resize and placement.
 
 Pass one ROI per BoxDecode call. For an ROI-list buffer, use capacity 1.
 
-| Profile | Single ROI, crop or stretch, within the profile’s resize constraints |
+| Profile | Single ROI, crop or stretch, within the profile's resize rules |
 | --- | --- |
-| YOLO26, YOLOv5, YOLOv6, YOLOv7, YOLOv8 to YOLOv11, YOLOX, decoded YOLO, EfficientDet, CenterNet, DETR, DetrFocal, SSD (not the 91-class multiclass SSD recipes) | Boxes in source-frame pixels |
-| YOLOX segmentation and pose, oriented boxes | Boxes in source-frame pixels (oriented boxes need equal axis scales) |
-| Pose, segmentation (YOLOv5, v7, v8, v9, v10, YOLO26), RCNN proposals, 91-class multiclass SSD | Fails, naming the profile |
-| Segment Anything | Fails: it needs the whole image resized once |
-
-A profile fails instead of decoding in whole-frame coordinates because its kernel accepts no transform. It still decodes whole frames. A Crop resize requested for such a profile fails when the graph is built.
+| YOLO26, YOLOv5, YOLOv6, YOLOv7, YOLOv8, YOLOv9, YOLOv10, YOLOX, decoded YOLO, EfficientDet, CenterNet, DETR, DetrFocal, SSD (not the 91-class multiclass SSD recipes) | Boxes in source-frame pixels |
+| YOLOX segmentation and pose | Boxes and keypoints in source-frame pixels; masks keep the model grid |
+| Oriented boxes | Boxes in source-frame pixels; the scales must be [equal](#yolo26-oriented-boxes) |
+| YOLOv8 and YOLO26 pose; YOLOv5, YOLOv7, YOLOv8, YOLOv9, YOLOv10 and YOLO26 segmentation; 91-class SSD-Mobile-300-v1 and SSDlite-Mobile-320-v1 | When the transform is accepted, boxes and keypoints in source-frame pixels; masks keep the model grid. Otherwise the ROI is refused, naming the profile |
+| RCNN proposals | Whole frame only |
+| Segment Anything | Whole image resized once |

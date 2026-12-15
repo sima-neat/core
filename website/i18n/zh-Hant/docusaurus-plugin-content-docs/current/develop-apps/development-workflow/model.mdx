@@ -960,7 +960,7 @@ telemetry.save("telemetry.json") # .json writes JSON; other names write YAML
 | 以張量形式打包的框 | C++ `simaai::neat::decode_bbox(...)` / Python `pyneat.decode_bbox(...)` |
 | 以類型化記錄形式打包的框 | C++ `simaai::neat::decode_bbox_tensor(...)` / Python `pyneat.detections.decode_bbox_tensor(...)` |
 | 以類型化記錄形式打包的姿勢 | C++ `simaai::neat::decode_pose(...)` / Python `pyneat.decode_pose(...)` |
-| 以類型化記錄形式打包的分割 | C++ `simaai::neat::decode_segmentation(...)` / Python `pyneat.decode_segmentation(...)` |
+| 以類型化記錄形式打包的分割 | C++ `simaai::neat::decode_segmentation(...)` / Python `pyneat.decode_segmentation(...)`. 有預處理中繼資料時，邊界框以來源像素為單位，YOLO 遮罩使用模型網格。請參閱[疊加 YOLO 遮罩](/reference/boxdecode_decode_types#overlay-yolo-masks)。 |
 
 當後續階段需要張量時，使用張量解碼。當應用程式程式碼需要包含 `x1`、`y1`、`x2`、`y2`、`score` 和 `class_id` 的記錄時，使用類型化解碼。
 

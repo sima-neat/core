@@ -332,19 +332,21 @@ struct PreprocessAffine {
  * When the framework's preprocess stage resizes/letterboxes/normalizes an input image, it
  * records what it did into this struct and attaches it as `Tensor::semantic.preprocess`. The
  * downstream BoxDecode (and any user code) uses these fields to map model-space coordinates
- * (e.g., detected boxes in 640×640) back to original image coordinates.
+ * (e.g., detected boxes in 640×640) back to original image coordinates. Tensors computed from
+ * that frame, such as a model's outputs, can carry the same optional facts.
  *
  * The `affine_*` fields encode the full 2×3 affine transform from model input coordinates
  * to original image coordinates, matching preprocess publication and ROI affine metadata.
+ * For Crop and ROI inputs the affine is the mapping to use; the sizes and pads do not imply it.
  * @ingroup tensors
  */
 struct PreprocessRuntimeMeta {
   int original_width = 0;  ///< Width of the source frame in pixels before preprocess.
   int original_height = 0; ///< Height of the source frame in pixels before preprocess.
-  int resized_width = 0;   ///< Width after the resize step (before any padding).
-  int resized_height = 0;  ///< Height after the resize step (before any padding).
-  int scaled_width = 0;    ///< Width after scaling (resize × additional scale factor).
-  int scaled_height = 0;   ///< Height after scaling (resize × additional scale factor).
+  int resized_width = 0;   ///< Width of the model canvas, padding included.
+  int resized_height = 0;  ///< Height of the model canvas, padding included.
+  int scaled_width = 0;    ///< Width of the image content placed on the canvas, without padding.
+  int scaled_height = 0;   ///< Height of the image content placed on the canvas, without padding.
   int pad_left = 0;        ///< Letterbox padding added on the left edge, in pixels.
   int pad_right = 0;       ///< Letterbox padding added on the right edge, in pixels.
   int pad_top = 0;         ///< Letterbox padding added on the top edge, in pixels.
@@ -427,7 +429,7 @@ struct Semantic {
   std::optional<DetectionSpec> detection;    ///< Set for detection-decoder outputs (BBOX, etc.).
   std::optional<FeatureSpec> feature;        ///< Set for feature-extractor outputs.
   std::optional<PreprocessRuntimeMeta>
-      preprocess; ///< Set when the tensor was produced by a preprocess stage.
+      preprocess; ///< Set when the tensor, or the frame it was computed from, was preprocessed.
 };
 
 /**
