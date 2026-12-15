@@ -26,7 +26,7 @@ SiMa.ai Neat Library 的版本資訊。
 
 ### 張量輸入驗證 {#v070-tensor-input-validation}
 
-- 已確立張量建置輸入的 Run 會在輸入進入佇列前檢查中繼資料。只有在 Core 能從提交的輸入推導出張量規格時，才會執行這項檢查。若輸入在宣告容量內，但媒體類型、格式、dtype、形狀或張量封裝格式與建置輸入不同，`Run::push`、`Run::try_push` 和 `Run::run` 會同步以 `misconfig.input_shape` 拒絕；遭拒的輸入不會佔用佇列容量，也不會停止 Run。若要使用不同的張量輸入，請重新建置 Run。
+- 先前 Run 可能先接受不相容的張量，稍後才停止。輸入規格確定後，`Run::push`、`Run::try_push` 和 `Run::run` 現在會立即以 `misconfig.input_shape` 拒絕中繼資料不符的張量。Run 會繼續執行，遭拒的輸入不會佔用佇列空間。若要變更張量規格，請重新建置 Run。
 
 ### USB 攝影機 {#v070-usb-cameras}
 

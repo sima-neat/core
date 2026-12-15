@@ -26,7 +26,7 @@ Release notes for the SiMa.ai Neat Library.
 
 ### Tensor input validation {#v070-tensor-input-validation}
 
-- A Run with an established tensor build input checks metadata before queue admission. This check applies only when Core can derive a tensor specification from the submitted input. An input whose media type, format, dtype, shape, or tensor envelope differs from the build input, within declared capacity, is synchronously rejected by `Run::push`, `Run::try_push`, and `Run::run` with `misconfig.input_shape`. Rejection does not consume queue capacity or stop the Run. Rebuild the Run to use a different tensor input.
+- Previously, a Run could accept an incompatible tensor and stop later. Once the input specification is known, `Run::push`, `Run::try_push` and `Run::run` now reject mismatched tensor metadata immediately with `misconfig.input_shape`. The Run keeps running and the input takes no queue space. Rebuild to change the tensor specification.
 
 ### USB cameras {#v070-usb-cameras}
 

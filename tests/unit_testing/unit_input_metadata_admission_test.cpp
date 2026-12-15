@@ -6,6 +6,7 @@
 #include "model/Model.h"
 #include "pipeline/NeatError.h"
 #include "pipeline/ErrorCodes.h"
+#include "pipeline/EncodedSampleUtil.h"
 #include "pipeline/Graph.h"
 #include "pipeline/runtime/RunCore.h"
 #include "pipeline/runtime/RunInternal.h"
@@ -238,6 +239,59 @@ Tensor make_float_tensor(std::vector<std::int64_t> shape, float value) {
   return Tensor::from_vector(std::vector<float>(count, value), std::move(shape), TensorMemory::CPU);
 }
 
+void named_encoded_capacity() {
+  InputOptions options;
+  options.payload_type = PayloadType::Encoded;
+  options.format = FormatTag::ENCODED;
+  options.caps_override = "image/jpeg,width=(int)16,height=(int)16,framerate=(fraction)30/1";
+  options.memory_policy = sima_test::legacy_input_policy::SystemMemory;
+  Graph graph;
+  graph.add(nodes::Input("in", options));
+  graph.add(nodes::Output());
+  RunOptions limits;
+  limits.advanced.max_input_bytes = 4;
+  const auto seed = make_encoded_sample({0xff, 0xd8, 0xff, 0xd9}, options.caps_override);
+  const auto oversized = make_encoded_sample({0xff, 0xd8, 0x00, 0xff, 0xd9}, options.caps_override);
+  Run run = graph.build(seed, limits);
+  require_neat_error([&] { run.push("in", oversized); }, error_codes::kInputCapacity);
+  require_neat_error([&] { run.try_push("in", oversized); }, error_codes::kInputCapacity);
+  require(run.push("in", seed), "encoded input at capacity refused");
+  require(run.pull(2000).has_value(), "encoded input did not reach output after refusal");
+  run.stop();
+}
+
+void tensor_format_aliases() {
+  const auto check = [](TensorDType dtype, const char* format, const char* alias) {
+    auto tensor = make_float_tensor({1, 16, 16}, 0.25f);
+    tensor.dtype = dtype;
+    tensor.strides_bytes.clear();
+    Sample plain = sample_from_tensors({tensor});
+    plain.payload_tag = plain.format = format;
+    Sample tagged = plain;
+    tagged.payload_tag = tagged.format = alias;
+    auto built = derive_sample_spec_or_throw(plain);
+    built.format = format;
+    auto other = built;
+    other.format = alias;
+    const auto validate = [&] {
+      validate_built_tensor_input(tagged, built, {}, "Run::push");
+      validate_built_tensor_input(plain, other, {}, "Run::push");
+    };
+    validate();
+    tensor_admission_allocations = 0;
+    count_tensor_admission_allocations = true;
+    for (int i = 0; i < 100; ++i)
+      validate();
+    count_tensor_admission_allocations = false;
+    require(tensor_admission_allocations == 0, "matching tensor format aliases allocated");
+  };
+  check(TensorDType::Int16, "INT16", "EVXX_INT16");
+  check(TensorDType::Int32, "INT32", "EVXX_INT32");
+  check(TensorDType::Float32, "FP32", "EVXX_FLOAT32");
+  check(TensorDType::BFloat16, "BF16", "EVXX_BFLOAT16");
+  check(TensorDType::Int8, "INT8", "EVXX_INT8");
+}
+
 void projected_tensor_admission() {
   const std::vector<std::int64_t> shape{8, 12, 3};
   auto bytes = Tensor::from_vector(std::vector<std::uint8_t>(8 * 12 * 3), shape, TensorMemory::CPU);
@@ -298,7 +352,7 @@ void projected_tensor_admission() {
   changed.tensor_envelope_transport = false;
   changed.caps_key = capkey_from_spec(changed);
   require_neat_error([&] { validate_built_tensor_input(seed, changed, shape, "Run::run"); },
-                     error_codes::kInputShape, "tensor envelope (expected 0, received 1)");
+                     error_codes::kInputShape, "tensor data (expected raw, received wrapped)");
   changed = built;
   changed.format = "MLA";
   require_neat_error([&] { validate_built_tensor_input(seed, changed, shape, "Run::push"); },
@@ -571,6 +625,8 @@ RUN_TEST("unit_input_metadata_admission_test", ([] {
            aggregate_queue_contract();
            named_input_seed_capacity();
            named_input_closed_capacity();
+           named_encoded_capacity();
+           tensor_format_aliases();
            projected_tensor_admission();
            compare_tensor_admission_with_worker();
            runner_tensor_shape();

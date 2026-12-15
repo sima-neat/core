@@ -532,7 +532,7 @@ bool push_message_to_core(runtime::RunCore& core, const Sample& msg, bool block,
     handoff.max_input_bytes = core.pipeline.stream_opt.max_input_bytes;
     validate_public_input(msg, InputOptions{}, handoff, where);
   } else if (!checked) {
-    validate_linear_sample(core, msg, where);
+    validate_public_input(msg, declared_linear_input(core), core.pipeline.stream_opt, where);
   }
   const bool timing = run_push_timing_enabled();
   const auto t0 =
@@ -596,11 +596,11 @@ bool push_message_to_core(runtime::RunCore& core, const Sample& msg, bool block,
 }
 
 bool push_sample_to_core(runtime::RunCore& core, const Sample& msg, bool block,
-                         const char* where = "Run::push", bool checked = false) {
-  if (!checked && core.pipeline.public_input_contract && !core.pipeline.input_route_processor)
+                         const char* where = "Run::push") {
+  if (core.pipeline.public_input_contract && !core.pipeline.input_route_processor)
     pipeline_internal::validate_ordered_public_input(*core.pipeline.public_input_contract, msg);
   if (core.push_sample_policy == runtime::PushSamplePolicy::PreserveSample) {
-    return push_message_to_core(core, msg, block, where, checked);
+    return push_message_to_core(core, msg, block, where);
   }
   if (!input_prefers_device_storage(core) &&
       !input_options_expect_tensor_media(core.pipeline.tensor_input_opt_for_cv)) {
@@ -609,11 +609,11 @@ bool push_sample_to_core(runtime::RunCore& core, const Sample& msg, bool block,
     // the new handoff. PreserveSample delegates directly to that helper instead.
     validate_public_input(msg, declared_linear_input(core), core.pipeline.stream_opt, where);
     if (auto snapshot = try_materialize_image_sample(msg); snapshot.has_value()) {
-      return push_message_to_core(core, *snapshot, block, where, checked);
+      return push_message_to_core(core, *snapshot, block, where);
     }
 #endif
   }
-  return push_message_to_core(core, msg, block, where, checked);
+  return push_message_to_core(core, msg, block, where);
 }
 
 } // namespace
@@ -772,6 +772,13 @@ bool Run::push_message_impl(const Sample& msg, bool block, const char* where, bo
   }
   if (!checked)
     enforce_public_sample_push_transferable(msg, where);
+  if (!checked && core->pipeline.built_tensor_input && !core->pipeline.input_route_processor &&
+      !core->graph_execution_) {
+    if (core->pipeline.public_input_contract)
+      pipeline_internal::validate_ordered_public_input(*core->pipeline.public_input_contract, msg);
+    validate_linear_sample(*core, msg, where);
+    checked = true;
+  }
   return push_message_to_core(*core, msg, block, where, checked);
 }
 
@@ -1087,10 +1094,10 @@ bool Run::try_push_holder(const std::shared_ptr<void>& holder) {
   return push_holder_impl(holder, false);
 }
 
-bool runtime::RunCore::push_pipeline_sample(const Sample& sample, bool block, bool caller_checked) {
+bool runtime::RunCore::push_pipeline_sample(const Sample& sample, bool block) {
   if (pipeline.input_route_processor)
     return push_samples(sample, block, block ? "Run::push" : "Run::try_push");
-  return push_sample_to_core(*this, sample, block, "Run::push", caller_checked);
+  return push_sample_to_core(*this, sample, block);
 }
 
 bool runtime::RunCore::push_samples(const Sample& msgs, bool block) {
