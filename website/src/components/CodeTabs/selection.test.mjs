@@ -169,7 +169,7 @@ function page({stored = null, blocked = false, full = false} = {}) {
   const navbar = () => {
     const select = {dataset: {}, value: '', addEventListener: (type, fn) => { select[type] = fn; }};
     selects.push(select);
-    load(NAVBAR).onClientEntry();
+    load(NAVBAR).onRouteDidUpdate();
     flush();
     return select;
   };

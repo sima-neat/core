@@ -54,13 +54,12 @@ const scheduleInit = () => {
   });
 };
 
-export function onClientEntry() {
-  if (!ExecutionEnvironment.canUseDOM) return;
-  // Once per page load: route changes only bind new selects and resynchronise them.
+if (ExecutionEnvironment.canUseDOM) {
+  // Once per page load; route updates only bind new selects and resynchronise them.
   window.addEventListener("neat:langchange", (event) => syncLanguageSelect(event.detail.lang));
-  scheduleInit();
 }
 
+// Docusaurus also calls this for the first render.
 export function onRouteDidUpdate() {
   if (!ExecutionEnvironment.canUseDOM) return;
   scheduleInit();
