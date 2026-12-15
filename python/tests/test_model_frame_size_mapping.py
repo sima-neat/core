@@ -2,14 +2,13 @@
 
 Needs SIMA_YOLO_TAR and tests/images/people.jpg.
 """
-from pathlib import Path
-
 import cv2
 import numpy as np
 
 import model_fixture_helpers as model_fixtures
 import pyneat
-from test_real_model_fixtures import _decode_rgb_image, _resolve_fixture_image, _rgb_tensor
+from test_decode_bbox import _yolov8_image_options
+from test_real_model_fixtures import _decode_rgb_image, _required_fixture_image, _rgb_tensor
 
 # One pixel of the 640x640 model input is two pixels of the 2x frame. The DevKit stayed within
 # 2 px of twice the 1x boxes; 4 px allows one more input pixel of rounding.
@@ -17,15 +16,9 @@ SCALED_BOX_TOLERANCE_PX = 4.0
 
 
 def _yolov8_image_model(max_width, max_height):
-  opt = pyneat.ModelOptions()
-  opt.preprocess.kind = pyneat.InputKind.Image
-  opt.preprocess.preset = pyneat.NormalizePreset.COCO_YOLO
+  opt = _yolov8_image_options(score_threshold=0.5)
   opt.preprocess.input_max_width = max_width
   opt.preprocess.input_max_height = max_height
-  opt.decode_type = pyneat.BoxDecodeType.YoloV8
-  opt.score_threshold = 0.5
-  opt.nms_iou_threshold = 0.45
-  opt.top_k = 100
   model_tar = model_fixtures.strict_model_tar_path("SIMA_YOLO_TAR")
   return pyneat.Model(str(model_tar), opt)
 
@@ -37,10 +30,7 @@ def _rows(model, image):
 
 
 def test_model_boxes_follow_the_frame_size_of_each_run():
-  # A missing fixture must fail, not skip, or the check silently stops running.
-  image_path = _resolve_fixture_image(Path("tests/images/people.jpg"))
-  assert image_path is not None, "tests/images/people.jpg is not installed"
-  small = _decode_rgb_image(image_path)
+  small = _decode_rgb_image(_required_fixture_image("tests/images/people.jpg"))
   height, width = small.shape[:2]
   large = cv2.resize(small, (2 * width, 2 * height), interpolation=cv2.INTER_LINEAR)
   model = _yolov8_image_model(2 * width, 2 * height)

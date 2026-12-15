@@ -20,7 +20,7 @@ from test_detr_real_fixtures import (
     _image,
     _proposals,
 )
-from test_real_model_fixtures import _resolve_fixture_image
+from test_real_model_fixtures import _required_fixture_image
 
 
 def _model(env_name):
@@ -38,9 +38,7 @@ def _assert_output_specs(model, contract):
 @pytest.fixture(scope="module")
 def people_path():
   # _image would skip on a missing image; a missing fixture must fail instead.
-  path = _resolve_fixture_image(PEOPLE)
-  assert path is not None, f"{PEOPLE} is not installed"
-  return path
+  return _required_fixture_image(PEOPLE)
 
 
 def test_detr_resnet50_specs_match_its_output_contract(people_path):
