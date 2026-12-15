@@ -260,16 +260,31 @@ void refused_rows() {
            kHint});
   }
   {
+    // GStreamer's node finds its camera when it is made: the build's refusal needs a connected
+    // camera, and without one the node's own factory refuses.
+    const std::vector<std::string> ids = usb_camera_ids();
     UsbCameraInputOptions opt;
-    opt.camera_name = kId;
+    opt.camera_name = ids.empty() ? std::string(kId) : ids.front();
     opt.width = 640;
     opt.height = 480;
-    fails("UsbCameraInput", to_output(nodes::UsbCameraInput(opt)), error_codes::kPipelineShape,
-          {"Graph::build: node UsbCameraInput",
-           " is not carried by the Dataflow backend: it is the GStreamer backend's USB camera "
-           "node; on this backend use nodes::CameraInput with CameraTransport::USB and the same "
-           "camera ID" +
-               kHint});
+    if (ids.empty()) {
+      std::string what;
+      try {
+        (void)nodes::UsbCameraInput(opt);
+      } catch (const std::exception& e) {
+        what = e.what();
+      }
+      require_contains(what, std::string("no USB camera with ID '") + kId + "'",
+                       "UsbCameraInput without a camera");
+      std::cout << "[OK] UsbCameraInput (no USB camera connected: its factory refuses)\n";
+    } else {
+      fails("UsbCameraInput", to_output(nodes::UsbCameraInput(opt)), error_codes::kPipelineShape,
+            {"Graph::build: node UsbCameraInput",
+             " is not carried by the Dataflow backend: it is the GStreamer backend's USB camera "
+             "node; on this backend use nodes::CameraInput with CameraTransport::USB and the same "
+             "camera ID" +
+                 kHint});
+    }
   }
   fails("a MIPI and a USB camera in one merge", merged({mipi("cam0"), usb()}),
         error_codes::kPipelineShape,
