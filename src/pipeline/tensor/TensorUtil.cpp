@@ -1376,18 +1376,24 @@ bool layout_requires_whole_carrier(const Tensor& tensor, const Sample& sample) {
     return true;
   }
   // A Sample's tag describes its lone tensor; each tensor of a set carries its own tag.
-  if (!tess && (sample.tensor ? 1U : 0U) + sample.tensors.size() != 1U) {
+  const bool lone = (sample.tensor ? 1U : 0U) + sample.tensors.size() == 1U;
+  if (!tess && !lone) {
     return false;
   }
-  std::string_view format = sample.payload_tag.empty() ? sample.format : sample.payload_tag;
-  std::string caps_format;
-  if (!tess && format.empty()) {
-    // Without a tag of its own, the lone tensor's caps name its transport, as on re-entry.
-    caps_format = caps_format_field(sample.caps_string);
-    format = caps_format;
-  }
+  const std::string_view tag = sample.payload_tag.empty() ? sample.format : sample.payload_tag;
   // A per-view dtype cannot override an opaque or conflicting payload tag.
-  return !format.empty() && parse_dtype_token(format) != tensor.dtype;
+  if (!tag.empty() && parse_dtype_token(tag) != tensor.dtype) {
+    return true;
+  }
+  // Re-entry pushes a lone tensor's whole carrier when its caps name a packed transport, even
+  // under a matching tag; an untagged tensor's caps also name its data type.
+  const bool untagged = !tess && tag.empty();
+  if (!lone || (!untagged && !caps_may_name_packed_transport(sample.caps_string))) {
+    return false;
+  }
+  const std::string caps_format = caps_format_field(sample.caps_string);
+  return is_packed_transport_format(caps_format) ||
+         (untagged && !caps_format.empty() && parse_dtype_token(caps_format) != tensor.dtype);
 }
 
 // A plan belongs to one output operation. It retains source authority until all

@@ -415,26 +415,51 @@ void exercise_owned_span_boundaries() {
   check(untagged, 64, 0, 64, "untagged view on conflicting Sample", PayloadType::Tensor, "FP32");
   check(untagged, 64, 0, 64, "untagged view on conflicting legacy format", PayloadType::Tensor, {},
         "FP32");
+  constexpr std::string_view kPlainCaps = "application/vnd.simaai.tensor,format=(string)BF16";
   constexpr std::string_view kOpaqueCaps =
       "application/vnd.simaai.tensor,format=(string)BYTESTREAM";
   check(untagged, 20, 8, 12, "untagged view with plain caps", PayloadType::Tensor, {}, {},
-        "application/vnd.simaai.tensor,format=(string)BF16");
+        kPlainCaps);
   check(untagged, 64, 0, 64, "untagged view with opaque caps", PayloadType::Tensor, {}, {},
         kOpaqueCaps);
-  {
-    // Re-entry reads the same caps as packed transport, so it needs the whole carrier.
-    auto opaque = sample_from_tensors({untagged});
-    opaque.caps_string = kOpaqueCaps;
-    require(derive_sample_spec_or_throw(opaque).tensor_envelope_transport,
-            "caps-only opaque fixture must need envelope transport");
-    materialize_owned_output(opaque);
-    require(derive_sample_spec_or_throw(opaque).tensor_envelope_transport,
-            "caps-only opaque copy must still need envelope transport");
-    // Envelope transport pushes the carrier itself, so every source byte must be in it.
-    const auto mapping = opaque.tensors[0].storage->map(MapMode::Read);
-    require(mapping.data && mapping.size_bytes == source.size() &&
-                std::memcmp(mapping.data, source.data(), source.size()) == 0,
-            "caps-only opaque re-entry carrier lost source bytes");
+  // A matching numerical tag does not hide caps that name a packed transport.
+  check(untagged, 20, 8, 12, "matching tag with plain caps", PayloadType::Tensor, "BF16", {},
+        kPlainCaps);
+  check(tagged, 20, 8, 12, "matching tess tag with plain caps", PayloadType::Tensor, {}, {},
+        kPlainCaps);
+  check(untagged, 64, 0, 64, "matching tag with opaque caps", PayloadType::Tensor, "BF16", {},
+        kOpaqueCaps);
+  check(untagged, 64, 0, 64, "matching legacy format with opaque caps", PayloadType::Tensor, {},
+        "BF16", kOpaqueCaps);
+  check(tagged, 64, 0, 64, "matching tess tag with opaque caps", PayloadType::Tensor, {}, {},
+        kOpaqueCaps);
+  auto dense = untagged; // Non-envelope tensor transport needs a contiguous view.
+  dense.shape = {6};
+  dense.strides_bytes = {2};
+  for (const std::string_view tag : {std::string_view{}, std::string_view{"BF16"}}) {
+    const std::string context = "re-entry with tag '" + std::string(tag) + "'";
+    Sample reentry;
+    reentry.kind = SampleKind::Tensor;
+    reentry.tensor = dense;
+    reentry.payload_tag = tag;
+    reentry.caps_string = kPlainCaps;
+    require(!derive_sample_spec_or_throw(reentry).tensor_envelope_transport,
+            context + ": plain caps must not select envelope transport");
+    reentry.caps_string = kOpaqueCaps;
+    require(derive_sample_spec_or_throw(reentry).tensor_envelope_transport,
+            context + ": opaque caps must select envelope transport");
+    materialize_owned_output(reentry);
+    // Envelope transport pushes the carrier itself, so it must hold every source byte.
+    std::string error;
+    const auto holder = sample_to_gst_envelope_holder(reentry, &error, true);
+    require(holder != nullptr, context + ": envelope: " + error);
+    auto* pushed = gst_sample_get_buffer(static_cast<GstSample*>(holder.get()));
+    GstMapInfo info{};
+    require(pushed && gst_buffer_map(pushed, &info, GST_MAP_READ), context + ": map envelope");
+    const bool whole =
+        info.size == source.size() && std::memcmp(info.data, source.data(), source.size()) == 0;
+    gst_buffer_unmap(pushed, &info);
+    require(whole, context + ": re-entry envelope lost source bytes");
   }
   auto object = tagged;
   object.semantic.feature = FeatureSpec{"FEATURE_POINTS_V1"};
