@@ -1134,7 +1134,7 @@ bool plan_camera_route(const DataflowGraphView& view, std::span<const std::size_
            "Set the Model's input format to NV16 (PreprocessColorFormat::NV16) for this camera's "
            "frames."});
     }
-    camera_frames.nv16 = true;
+    camera_frames.format = DataflowDecodedFrame::Format::NV16;
   }
   const std::shared_ptr<const DataflowModelRoute> model = plan_dataflow_model_route(
       route, view.options, frames, {}, why, nv16 ? &camera_frames : nullptr);

@@ -1464,7 +1464,7 @@ private:
         out.owned = owned;
         out.media_type = "video/x-raw";
         out.payload_type = PayloadType::Image;
-        out.payload_tag = dataflow_camera_layout(camera, of).nv16 ? "NV16" : "NV12";
+        out.payload_tag = dataflow_frame_format_name(dataflow_camera_layout(camera, of).format);
         out.format = out.payload_tag;
         out.caps_string = dataflow_camera_caps(camera, of);
         out.tensors = std::move(tensors);

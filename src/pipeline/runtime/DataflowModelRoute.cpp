@@ -1204,7 +1204,7 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
   si::ProcessCvuStagePayload camera_payload;
   const si::ProcessCvuStagePayload* request_payload = &payload;
   if (decoded && (format == "NV12" || format == "NV16")) {
-    const char* const own = decoded->nv16 ? "NV16" : "NV12";
+    const char* const own = dataflow_frame_format_name(decoded->format);
     if (format != own) {
       camera_payload = payload;
       camera_payload.input_img_type = own;
@@ -1221,7 +1221,7 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
            " frames: only packed RGB and BGR frames and NV12 frames run (I420 and NV16 are other "
            "plane layouts, GRAY another packing)";
   }
-  const char* const decoder_format = decoded && decoded->nv16 ? "NV16" : "NV12";
+  const char* const decoder_format = decoded ? dataflow_frame_format_name(decoded->format) : "NV12";
   if (decoded && format != decoder_format) {
     return "it reads " + format + " frames, and the camera's decoder gives " + decoder_format +
            " frames";
@@ -1305,7 +1305,7 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
     camera.pitch = camera.width;
     camera.uv_offset = std::uint64_t{camera.pitch} * camera.height;
     camera.bytes = camera.uv_offset + (nv16 ? camera.uv_offset : camera.uv_offset / 2U);
-    camera.nv16 = nv16;
+    camera.format = nv16 ? DataflowDecodedFrame::Format::NV16 : DataflowDecodedFrame::Format::NV12;
   }
   // The seed is a frame the Run will be pushed: it must be one the stage takes. A seed of the
   // bound's size is checked as the bound, below.
@@ -2566,7 +2566,7 @@ std::shared_ptr<const DataflowModelRoute> plan_dataflow_route_stages(
                                       "one kernel stage alone");
   }
   if (decoded && !planned->planar_input) {
-    const std::string frames = decoded->nv16 ? "NV16" : "NV12";
+    const std::string frames = dataflow_frame_format_name(decoded->format);
     return decline(route_subject, "its first stage is not the image preproc of " + frames +
                                       " frames, and the route takes the camera decoder's " +
                                       frames + " frames");

@@ -12,6 +12,7 @@
 
 #include "builder/Node.h"
 #include "nodes/io/Input.h"
+#include "nodes/sima/ImageTransform.h"
 #include "pipeline/GraphOptions.h"
 #include "pipeline/TensorCore.h"
 #include "pipeline/internal/DataflowNotCarried.h"
@@ -31,12 +32,15 @@ struct __attribute__((visibility("hidden"))) DataflowModelRoute; // DataflowMode
 // The NV12 frame a camera's decoder writes (soc::DecodeOp::FrameSpec), when a model's route takes
 // such frames instead of pushed ones: the visible frame `width` x `height`, its luma plane at
 // `y_offset` and its interleaved chroma plane at `uv_offset` of one buffer of `bytes`, both planes
-// `pitch` bytes a row. `nv16`: a 4:2:2 Motion JPEG camera's NV16 frame, whose chroma plane has
-// `height` rows (a model route takes it when its preproc reads NV16 frames). The decoder's pitch
-// and chroma offset are its own (the pitch a multiple of 256, the chroma plane behind the coded
-// height rounded up to 64 rows), so the frame's planes are not where a pushed NV12 frame's are. A
-// `width` of 0: a camera not yet connected, whose size is not known (the route planned at its
-// stage's largest frame, the planes tight; the connection plans it again for its frames).
+// `pitch` bytes a row. `format` NV16: a 4:2:2 Motion JPEG camera's NV16 frame, whose chroma plane
+// has `height` rows (a model route takes it when its preproc reads NV16 frames). `matrix` and
+// `range`: the frame's colour where a Preproc request takes one; an NV12 or NV16 frame keeps the
+// defaults (the Preproc reads it as BT.601 full range), so that its layouts stay equal. The
+// decoder's pitch and chroma offset are its own (the pitch a multiple of 256, the chroma plane
+// behind the coded height rounded up to 64 rows), so the frame's planes are not where a pushed NV12
+// frame's are. A `width` of 0: a camera not yet connected, whose size is not known (the route
+// planned at its stage's largest frame, the planes tight; the connection plans it again for its
+// frames).
 struct DataflowDecodedFrame {
   std::uint32_t width = 0;
   std::uint32_t height = 0;
@@ -44,9 +48,17 @@ struct DataflowDecodedFrame {
   std::uint64_t y_offset = 0;
   std::uint64_t uv_offset = 0;
   std::uint64_t bytes = 0;
-  bool nv16 = false;
+  enum class Format : std::uint8_t { NV12, NV16 };
+  Format format = Format::NV12;
+  ImageColorMatrix matrix = ImageColorMatrix::Bt601;
+  ImageYuvRange range = ImageYuvRange::Full;
   bool operator==(const DataflowDecodedFrame&) const = default;
 };
+
+// The name of a frame's format as Core's image formats spell it: "NV12", "NV16".
+inline const char* dataflow_frame_format_name(DataflowDecodedFrame::Format format) {
+  return format == DataflowDecodedFrame::Format::NV16 ? "NV16" : "NV12";
+}
 
 // The layout table of the cameras of one component: equal frames (size, pitch, plane offsets,
 // bytes and format, DataflowDecodedFrame) are one layout. One layout is today's path: a merge of

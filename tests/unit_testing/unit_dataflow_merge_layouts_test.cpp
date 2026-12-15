@@ -30,7 +30,9 @@ using simaai::neat::runtime::DataflowMergeLayouts;
 DataflowDecodedFrame frame(std::uint32_t width, std::uint32_t height, std::uint32_t pitch,
                            std::uint32_t rows, bool nv16 = false) {
   const std::uint64_t luma = std::uint64_t{pitch} * rows;
-  return {width, height, pitch, 0, luma, luma + (nv16 ? luma : luma / 2U), nv16};
+  DataflowDecodedFrame out{width, height, pitch, 0, luma, luma + (nv16 ? luma : luma / 2U)};
+  out.format = nv16 ? DataflowDecodedFrame::Format::NV16 : DataflowDecodedFrame::Format::NV12;
+  return out;
 }
 
 // The ISP's 1080p frame (pitch 1920, the UV plane right behind the Y plane); a decoder's 1080p
@@ -67,7 +69,7 @@ void unlike() {
   DataflowDecodedFrame bytes = kIp;
   bytes.bytes += 4096U;
   DataflowDecodedFrame nv16 = kIp;
-  nv16.nv16 = true;
+  nv16.format = DataflowDecodedFrame::Format::NV16;
   for (const DataflowDecodedFrame& other : {kUsb, kMipi, pitch, offset, bytes, nv16}) {
     const DataflowMergeLayouts out = layouts_of({kIp, other});
     require(out.layouts.size() == 2U && out.layouts[0] == kIp && out.layouts[1] == other,

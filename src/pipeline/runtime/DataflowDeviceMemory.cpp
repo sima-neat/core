@@ -696,7 +696,9 @@ void pulled_camera_frame(const DataflowDecodedFrame& frame, bool owned, const df
   out.shape = {h, w};
   out.strides_bytes = {pitch, 1};
   out.semantic.image =
-      ImageSpec{frame.nv16 ? ImageSpec::PixelFormat::NV16 : ImageSpec::PixelFormat::NV12, ""};
+      ImageSpec{frame.format == DataflowDecodedFrame::Format::NV16 ? ImageSpec::PixelFormat::NV16
+                                                                   : ImageSpec::PixelFormat::NV12,
+                ""};
   out.planes.clear();
   out.planes.reserve(2U);
   const auto plane = [&](PlaneRole role, std::int64_t rows, std::uint64_t at) {
@@ -707,7 +709,8 @@ void pulled_camera_frame(const DataflowDecodedFrame& frame, bool owned, const df
     p.byte_offset = static_cast<std::int64_t>(at);
   };
   plane(PlaneRole::Y, h, frame.y_offset);
-  plane(PlaneRole::UV, frame.nv16 ? h : h / 2, frame.uv_offset);
+  plane(PlaneRole::UV, frame.format == DataflowDecodedFrame::Format::NV16 ? h : h / 2,
+        frame.uv_offset);
 }
 
 void pulled_encoded_unit(bool owned, const df::Message& message, EncodedSpec::Codec codec,

@@ -676,7 +676,7 @@ DataflowDecodedFrame decoded_frame(const DecodeOp::FrameSpec& frames) {
 // A layout as a refusal names it: "WxH NV12, pitch P".
 std::string layout_text(const DataflowDecodedFrame& frame) {
   return std::to_string(frame.width) + "x" + std::to_string(frame.height) +
-         (frame.nv16 ? " NV16, pitch " : " NV12, pitch ") + std::to_string(frame.pitch);
+         " " + dataflow_frame_format_name(frame.format) + ", pitch " + std::to_string(frame.pitch);
 }
 
 } // namespace
@@ -784,7 +784,9 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
   std::vector<DataflowDecodedFrame> layouts;
   for (std::size_t k = 0; k < n; ++k) {
     layouts.push_back(decoded_frame(specs[k]));
-    layouts.back().nv16 = planned.chains[k].yuv422;
+    if (planned.chains[k].yuv422) {
+      layouts.back().format = DataflowDecodedFrame::Format::NV16;
+    }
   }
   // In front of a Model the layouts are as many as its operators keep kernels; an Output keeps
   // none.
@@ -812,7 +814,9 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
                       "layout on this backend"});
     }
   }
-  run->frame.nv16 = first.yuv422;
+  if (first.yuv422) {
+    run->frame.format = DataflowDecodedFrame::Format::NV16;
+  }
   // A pushed Input of the merge declares the frames it pushes: the cameras' size.
   if (planned.merge) {
     for (std::size_t j = 0; j < planned.merge->pushed_inputs.size(); ++j) {
@@ -890,7 +894,8 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
               where, {layout.route ? error_codes::kOptionOutOfRange : why.code,
                       "node " + planned.chains[k].decoder_text,
                       "it gives " + std::to_string(frame.width) + "x" +
-                          std::to_string(frame.height) + (frame.nv16 ? " NV16" : " NV12") +
+                          std::to_string(frame.height) + " " +
+                          dataflow_frame_format_name(frame.format) +
                           " frames, which the Model does not take behind this merge: " +
                           std::move(fact)});
         }
@@ -1134,8 +1139,7 @@ std::string dataflow_camera_caps(const DataflowCameraRun& run, std::uint32_t cam
     num /= g;
     den /= g;
   }
-  return std::string(frame.nv16 ? "video/x-raw, format=(string)NV16"
-                                : "video/x-raw, format=(string)NV12") +
+  return std::string("video/x-raw, format=(string)") + dataflow_frame_format_name(frame.format) +
          ", width=(int)" + std::to_string(frame.width) + ", height=(int)" +
          std::to_string(frame.height) + ", framerate=(fraction)" + std::to_string(num) + "/" +
          std::to_string(den);
