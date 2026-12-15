@@ -16,6 +16,7 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 - Neat Library C++ ABI는 이제 8(`libsima_neat.so.8`)입니다. `OutputOptions`와 `Model::RouteOptions`에 필드가 추가되었습니다. 일치하는 헤더와 런타임 패키지로 C++ 애플리케이션, 플러그인, Python 바인딩을 다시 빌드하세요.
 - `ImageInputGroup`은 정지 이미지를 출력 형식의 크로마 그리드에 맞춥니다. NV12와 I420은 너비와 높이가 짝수여야 하고, NV16은 너비가 짝수여야 합니다. 필요한 치수를 지정하지 않았거나, `output_caps.format`이 `Auto`이거나, 출력 caps가 꺼져 있으면 그룹은 디코딩된 이미지를 반복하기 전에 한 번만 크기를 조정하므로 640x427 사진이 640x426으로 전달될 수 있습니다. 좌표와 저장하는 프레임에는 전달된 크기를 사용하세요. RGB, BGR, GRAY8은 어떤 크기든 그대로 유지합니다. SiMa 디코더 경로에 필요한 NV12를 포함해, 형식이 허용하지 않는 양의 홀수를 `output_caps.width` 또는 `output_caps.height`에 지정하면 이제 그룹을 생성할 때 `misconfig.caps` 오류가 발생합니다. 출력 크기나 프레임 레이트가 없을 때의 두 SiMa 디코더 오류도 이제 `misconfig.caps`를 발생시킵니다. `ImageInputGroupOutputSpec`(`pyneat.groups.image_input_output_spec`)은 형식을 고정하는 설정이 없으면 형식을 보고하지 않습니다.
 - 너비나 높이가 홀수인 원시 `NV12`, `NV16`, `I420` 프레임은 이제 버퍼에 있는 모든 크로마 행과 열을 기술합니다. 예를 들어 640x427 `NV12`의 UV 평면은 `[214, 640]`입니다. `Tensor::validate()`는 여전히 이러한 프레임을 유효하지 않다고 보고합니다. 버퍼가 이러한 평면보다 작으면 `misconfig.input_shape` 오류가 발생합니다.
+- 이제 PyNeat에서 `Sample.tensor` 또는 `Sample.tensors`를 읽으면 텐서 메타데이터가 복사됩니다. 메타데이터를 수정한 후 텐서 또는 목록을 샘플에 다시 할당하세요. 텐서 데이터는 계속 공유됩니다.
 
 ### 그래프 출력 이름 {#v070-graph-outputs}
 

@@ -16,6 +16,7 @@ SiMa.ai Neat Library のリリースノート。
 - Neat Library の C++ ABI は 8（`libsima_neat.so.8`）になりました。`OutputOptions` と `Model::RouteOptions` にフィールドが追加されました。対応するヘッダーとランタイムパッケージで C++ アプリケーション、プラグイン、Python バインディングを再ビルドしてください。
 - `ImageInputGroup` は静止画像を出力形式のクロマグリッドに合わせます。NV12 と I420 は幅と高さが偶数、NV16 は幅が偶数である必要があります。必要な寸法が未指定の場合、`output_caps.format` が `Auto` の場合、または出力 caps が無効の場合、グループはデコードした画像を繰り返す前に一度だけリサイズするため、640x427 の写真が 640x426 で届くことがあります。座標や保存するフレームには届いたサイズを使用してください。RGB、BGR、GRAY8 は任意のサイズのままです。SiMa デコーダー経路が必要とする NV12 を含め、形式で許可されない正の奇数を `output_caps.width` または `output_caps.height` に指定すると、グループ作成時に `misconfig.caps` が発生するようになりました。出力サイズまたはフレームレートがない場合の 2 つの SiMa デコーダーエラーも `misconfig.caps` を発生させるようになりました。`ImageInputGroupOutputSpec`（`pyneat.groups.image_input_output_spec`）は、形式を固定する設定がない場合は形式を報告しません。
 - 幅または高さが奇数の生の `NV12`、`NV16`、`I420` フレームは、バッファー内のすべてのクロマ行と列を記述するようになりました。たとえば 640x427 の `NV12` では UV プレーンが `[214, 640]` になります。`Tensor::validate()` は引き続きこのようなフレームを無効と報告します。これらのプレーンに対してバッファーが小さすぎる場合は `misconfig.input_shape` が発生します。
+- PyNeat で `Sample.tensor` または `Sample.tensors` を読み取ると、テンソルのメタデータがコピーされるようになりました。メタデータを編集したら、テンソルまたはリストをサンプルに代入し直してください。テンソルのデータは引き続き共有されます。
 
 ### グラフの出力名 {#v070-graph-outputs}
 
