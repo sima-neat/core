@@ -225,6 +225,13 @@ RUN_TEST("graph_migration_phaseC_model_endpoint_exposure_test", [] {
   app.connect(model, classes);
   check_names(app, ingress, {"classes"}, "both model inputs connected");
 
+  Graph camera;
+  camera.add(nodes::Input("camera"));
+  camera.add(nodes::Output("image_l"));
+  Graph partial;
+  partial.connect(camera, model);
+  check_names(partial, {"camera", "image_uv"}, egress, "one model input wired through a producer");
+
   Graph linear;
   linear.add(nodes::Input("image"));
   linear.add(model);
