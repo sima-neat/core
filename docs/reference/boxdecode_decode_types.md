@@ -353,8 +353,9 @@ with one positive scale for both axes and no shear. An explicit identity transfo
 is required even for model-sized tiles. A letterbox or crop rounds the resized image
 to whole pixels, which can leave slightly different X and Y scales. When they differ
 by less than one model pixel across the resized image, the profile decodes with one
-of them, and box positions change by at most half a model pixel. The profile rejects
-a missing transform, or a larger difference such as a stretch, rather than
+of them. Box centers inside the resized image shift by at most half a model pixel.
+Centers in the letterbox padding can shift farther. The profile rejects a missing
+transform, or a larger difference such as a stretch, rather than
 approximating a rotated rectangle. It preserves signed finite widths/heights and does
 not clip to image bounds. For tiled DOTA evaluation, use an identity transform for each
 tile, then perform tile-offset recovery and cross-tile polygon suppression in the
