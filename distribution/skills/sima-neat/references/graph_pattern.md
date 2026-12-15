@@ -8,7 +8,8 @@
 4. Build the graph, then drive the returned `Run`:
 
    - For application-supplied input, prefer `graph.build(inputs)` with a representative
-     `TensorList` or `Sample`. Even one tensor goes in a list.
+     `TensorList` or `Sample`. Even one tensor goes in a list. For a multi-input model, seed
+     with one tensor per input in `Model::input_specs()` order, not with a bundle.
    - For a source graph, call `graph.build()` (or pass `RunOptions`) and pull outputs
      without pushing input.
 
