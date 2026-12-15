@@ -690,7 +690,7 @@ if (SimaLMM_FOUND)
 endif()
 
 if (SIMA_WITH_OPENCV AND OPENCV_FOUND)
-  list(APPEND UNIT_TESTS unit_tensor_from_cv_mat_exactness_test)
+  list(APPEND UNIT_TESTS unit_tensor_from_cv_mat_exactness_test unit_tensor_from_cv_mat_nv12_test)
 endif()
 if (SimaLMM_FOUND)
   list(APPEND UNIT_TESTS

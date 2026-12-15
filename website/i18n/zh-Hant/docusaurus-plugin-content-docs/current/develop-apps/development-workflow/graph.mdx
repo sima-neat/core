@@ -87,6 +87,25 @@ print("graph outputs:", classifier.outputs())
 
 對於應用程式推送的圖，請根據應用程式概念命名輸入端點：`image`、`left_camera`、`metadata`、`prompt`。對於來源擁有的圖，請檢查輸出合約，並提取來源路徑發出的內容。
 
+### 不啟動解碼器即可為 NV12 影像輸入提供種子 {#seed-nv12-without-a-decoder}
+
+使用支援 OpenCV 的 C++ 時，如果由應用程式推送資料，且圖只有一個明確的 NV12 影像輸入，可用種子確立輸入形狀和格式。請在輸入限制內選擇能代表實際輸入的偶數寬度和高度。對於已設定的 `graph`，請使用下列程式碼：
+
+```cpp
+cv::Mat nv12(720 * 3 / 2, 1280, CV_8UC1, cv::Scalar(0));
+auto seed = simaai::neat::Tensor::from_cv_mat(
+    nv12, simaai::neat::ImageSpec::PixelFormat::NV12);
+auto run = graph.build(simaai::neat::TensorList{seed});
+```
+
+`CV_8UC1` 矩陣先存放 Y 列，再存放列數為 Y 一半的交錯 UV 列；各列的位元組步幅皆相同。此範例的邏輯影像高度為 720 列，實際儲存 1080 列。格式引數只描述已有的位元組，不會轉換色彩。
+
+此多載預設在 DSP 記憶體中建立擁有自身儲存空間的張量。只有在輸入接受 CPU 記憶體時才傳入 `TensorMemory::CPU`。若需在種子上附加中繼資料，請使用 `Sample` 取代 `TensorList`。不要把堆疊的矩陣直接傳入 `std::vector<cv::Mat>` 多載：該路徑接受像素存於單一平面的影像，而非 NV12 平面。
+
+啟用 `startup_preflight` 時，建置過程可能會提交種子並捨棄它的輸出。請在建置後推送實際影格。種子不會改變 `preprocess.input_max_width` 或 `preprocess.input_max_height`，也不會改變模型的目標尺寸。由來源提供輸入的圖通常直接呼叫 `graph.build()`，不需應用程式提供輸入。
+
+請參閱[以種子建置管線](/develop-apps/development-workflow/pipeline)、[模型輸入限制](/develop-apps/development-workflow/model)，以及[張量和樣本輸入](/develop-apps/development-workflow/core_types)。
+
 ## 選擇圖選項
 
 使用 [`GraphOptions`](/reference/{lsa}/structs/simaai-neat-graphoptions) 來設定圖層級的行為。稍後使用 `RunOptions` 來設定即時執行階段行為。

@@ -87,6 +87,25 @@ print("graph outputs:", classifier.outputs())
 
 アプリからプッシュされるグラフの場合、入力エンドポイントに、アプリケーションの概念に関連する名前を付けます：`image`、`left_camera`、`metadata`、`prompt`。ソースが所有するグラフの場合、出力コントラクトを調べて、ソースパスから出力されるものを取得します。
 
+### デコーダーを使わずに NV12 画像入力にシードを渡す {#seed-nv12-without-a-decoder}
+
+OpenCV 対応の C++ で、アプリケーションがデータをプッシュし、対象の NV12 画像入力が一つに定まっているグラフでは、シードで入力の形状と形式を指定できます。入力制限の範囲内で、実際の入力を代表する偶数の幅と高さを選びます。構成済みの `graph` に次のように渡します。
+
+```cpp
+cv::Mat nv12(720 * 3 / 2, 1280, CV_8UC1, cv::Scalar(0));
+auto seed = simaai::neat::Tensor::from_cv_mat(
+    nv12, simaai::neat::ImageSpec::PixelFormat::NV12);
+auto run = graph.build(simaai::neat::TensorList{seed});
+```
+
+`CV_8UC1` 行列では、Y 行の後ろにその半分の数のインターリーブされた UV 行を格納します。各行のバイトストライドは同じです。この例では、論理上の画像は 720 行で、実際には 1080 行を格納します。形式の引数は既存のバイト列を記述するだけで、色は変換しません。
+
+このオーバーロードは、既定で DSP メモリに独自のストレージを持つテンソルを作成します。入力が CPU メモリを受け入れる場合に限り、`TensorMemory::CPU` を渡してください。シードにメタデータを付ける場合は `Sample` を使います。`TensorList` はテンソルだけを渡す場合に使います。行を積み重ねた行列を `std::vector<cv::Mat>` オーバーロードに直接渡さないでください。その経路は NV12 平面ではなくパック形式の画像を想定します。
+
+`startup_preflight` が有効な場合、ビルド中にシードを送信し、その出力を破棄することがあります。実際のフレームはビルド後にプッシュしてください。シードは `preprocess.input_max_width`、`preprocess.input_max_height`、モデルのターゲットサイズを変更しません。ソースが入力を所有するグラフでは、通常はアプリケーションから入力を渡さずに `graph.build()` を呼び出します。
+
+[シードを使うパイプラインビルド](/develop-apps/development-workflow/pipeline)、[モデル入力の制限](/develop-apps/development-workflow/model)、[テンソルとサンプルの入力](/develop-apps/development-workflow/core_types)を参照してください。
+
 ## グラフのオプションを選択してください。
 
 グラフ全体の動作については、[`GraphOptions`](/reference/{lsa}/structs/simaai-neat-graphoptions) を使用してください。実行時の動作については、後で `RunOptions` を使用します。

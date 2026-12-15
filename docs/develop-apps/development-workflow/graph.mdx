@@ -87,6 +87,25 @@ Every graph has to answer one question: who owns the input?
 
 For app-pushed graphs, name the input endpoint around the application concept: `image`, `left_camera`, `metadata`, `prompt`. For source-owned graphs, inspect the output contract and pull what the source path emits.
 
+### Seed an NV12 image input without a decoder {#seed-nv12-without-a-decoder}
+
+In C++ with OpenCV support, use a seed to establish the shape and format of an app-pushed graph with one unambiguous NV12 image input. Choose representative even dimensions within the input limits. For an already configured `graph`:
+
+```cpp
+cv::Mat nv12(720 * 3 / 2, 1280, CV_8UC1, cv::Scalar(0));
+auto seed = simaai::neat::Tensor::from_cv_mat(
+    nv12, simaai::neat::ImageSpec::PixelFormat::NV12);
+auto run = graph.build(simaai::neat::TensorList{seed});
+```
+
+The `CV_8UC1` matrix stores the Y rows followed by half as many rows of interleaved UV, all at the same byte stride. This example has 720 logical image rows and 1080 stored rows. The format argument describes existing bytes; it does not convert colors.
+
+This overload creates an owned tensor in DSP memory by default. Pass `TensorMemory::CPU` only if your input accepts CPU memory. Use `Sample` instead of `TensorList` if you need to attach metadata to the seed. Do not pass the stacked matrix directly to the `std::vector<cv::Mat>` overload: that path expects packed images, not NV12 planes.
+
+With `startup_preflight` enabled, the build may submit the seed and discard its output. Push actual frames after the build. The seed does not change `preprocess.input_max_width` or `preprocess.input_max_height`, or the model's target size. Source-owned graphs normally use `graph.build()` without app input.
+
+See [seeded pipeline builds](/develop-apps/development-workflow/pipeline), [model input limits](/develop-apps/development-workflow/model), and [tensor and sample inputs](/develop-apps/development-workflow/core_types).
+
 ## Choose graph options
 
 Use [`GraphOptions`](/reference/{lsa}/structs/simaai-neat-graphoptions) for graph-level behavior. Use `RunOptions` later for live runtime behavior.

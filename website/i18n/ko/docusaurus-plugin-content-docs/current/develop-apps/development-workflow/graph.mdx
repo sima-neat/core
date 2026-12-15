@@ -87,6 +87,25 @@ print("graph outputs:", classifier.outputs())
 
 앱 푸시 그래프에서는 입력 엔드포인트의 이름을 `image`, `left_camera`, `metadata`, `prompt`처럼 애플리케이션 개념에 맞게 지정합니다. 소스 소유 그래프에서는 출력 계약을 확인하고 소스 경로가 내보내는 데이터를 가져옵니다.
 
+### 디코더 없이 NV12 이미지 입력에 시드 제공하기 {#seed-nv12-without-a-decoder}
+
+OpenCV를 지원하는 C++에서 애플리케이션이 데이터를 푸시하고 NV12 이미지 입력이 하나로 명확히 정해진 그래프라면, 시드로 입력의 형태와 형식을 정할 수 있습니다. 입력 제한 안에서 실제 입력을 대표하는 짝수 너비와 높이를 선택하세요. 이미 구성한 `graph`에는 다음과 같이 시드를 전달합니다.
+
+```cpp
+cv::Mat nv12(720 * 3 / 2, 1280, CV_8UC1, cv::Scalar(0));
+auto seed = simaai::neat::Tensor::from_cv_mat(
+    nv12, simaai::neat::ImageSpec::PixelFormat::NV12);
+auto run = graph.build(simaai::neat::TensorList{seed});
+```
+
+`CV_8UC1` 행렬에는 Y 행이 먼저 나오고, 그 뒤에 절반 수의 인터리브 UV 행이 이어집니다. 모든 행의 바이트 스트라이드는 같습니다. 이 예의 논리 이미지 높이는 720행이고 저장된 행은 1080개입니다. 형식 인수는 기존 바이트의 형식을 나타낼 뿐 색을 변환하지 않습니다.
+
+이 오버로드는 기본적으로 DSP 메모리에 자체 저장소를 소유하는 텐서를 만듭니다. 입력이 CPU 메모리를 허용하는 경우에만 `TensorMemory::CPU`를 전달하세요. 시드에 메타데이터를 붙이려면 `Sample`을 사용하세요. `TensorList`는 텐서만 전달할 때 사용합니다. 행을 쌓은 행렬을 `std::vector<cv::Mat>` 오버로드에 직접 전달하지 마세요. 해당 경로는 NV12 평면이 아니라 패킹된 이미지를 받습니다.
+
+`startup_preflight`를 사용하면 빌드 중에 시드를 제출하고 그 출력을 버릴 수 있습니다. 실제 프레임은 빌드 후에 푸시하세요. 시드는 `preprocess.input_max_width`, `preprocess.input_max_height` 또는 모델의 대상 크기를 바꾸지 않습니다. 입력을 소스가 소유하는 그래프는 보통 애플리케이션 입력 없이 `graph.build()`를 호출합니다.
+
+[시드를 사용한 파이프라인 빌드](/develop-apps/development-workflow/pipeline), [모델 입력 제한](/develop-apps/development-workflow/model), [텐서와 샘플 입력](/develop-apps/development-workflow/core_types)을 참조하세요.
+
 ## 그래프 옵션을 선택하세요.
 
 [`GraphOptions`](/reference/{lsa}/structs/simaai-neat-graphoptions)를 사용하여 그래프 수준의 동작을 설정합니다. 나중에 `RunOptions`를 사용하여 런타임 동작을 설정합니다.
