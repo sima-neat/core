@@ -276,7 +276,7 @@ public:
       // its source, from the plan the exports draw (compiled before the cameras open).
       const ExecutionGraphPlan* plan = core_.graph_export_plan_.get();
       std::vector<std::uint32_t> streams;
-      std::vector<std::function<void(const df::media::RtspSource::Event&)>> on_events;
+      std::vector<DataflowCameraOnEvent> on_events;
       // One per camera, in the components' order; a merged camera's stream is its link's id.
       for (const auto& component : config_.cameras) {
         // A merge's own end (its Outputs' with several cameras): no camera's, never disconnected.
@@ -288,8 +288,18 @@ public:
           if (plan) {
             end->label = dataflow_camera_source_label(*plan, chain.source_vertex);
           }
+          end->bus = chain.bus;
           camera_ends_.back().push_back(end);
-          on_events.push_back(dataflow_camera_on_event(core_.source_events, std::move(end)));
+          DataflowCameraOnEvent on_event;
+          if (chain.bus == DataflowCameraConfig::Bus::Rtsp) {
+            on_event.rtsp = dataflow_camera_on_event(core_.source_events, std::move(end));
+          } else {
+            on_event.usb = dataflow_local_camera_on_event<df::media::UvcSource::Event>(
+                core_.source_events, end);
+            on_event.mipi = dataflow_local_camera_on_event<df::media::CameraSource::Event>(
+                core_.source_events, std::move(end));
+          }
+          on_events.push_back(std::move(on_event));
           streams.push_back(streams_.intern(chain.stream_name));
         }
       }

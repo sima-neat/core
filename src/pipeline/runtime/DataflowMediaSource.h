@@ -499,6 +499,9 @@ private:
 // pull that finds the end (dataflow_camera_end).
 struct DataflowCameraEnd {
   std::string label; ///< the source's label (dataflow_camera_source_label): no URL
+  /// The camera's transport: a local camera (MIPI, USB) ends through its own branch of
+  /// dataflow_camera_end, never reconnects and names no RTSP source.
+  DataflowCameraConfig::Bus bus = DataflowCameraConfig::Bus::Rtsp;
   std::uint32_t reconnect_interval_ms = 0; ///< DataflowCameraConfig's: the warning's "every N s"
   /// When the outage in progress began (its Reconnecting): the source's thread only.
   std::chrono::steady_clock::time_point outage_since{};
@@ -507,6 +510,8 @@ struct DataflowCameraEnd {
   simaai::dataflow::media::Fault why = simaai::dataflow::media::Fault::None;
   std::uint64_t oversize_datagrams = 0; ///< UDP: datagrams dropped as too large, in the session
   std::uint32_t largest_datagram = 0;
+  /// A local camera's Disconnected: the static text of its source's `why`.
+  const char* local_why = nullptr;
 };
 
 // The source's on_event: each event pushed as {end->label, its SourceStatus} into `events`
@@ -520,9 +525,32 @@ std::function<void(const simaai::dataflow::media::RtspSource::Event&)>
 dataflow_camera_on_event(std::shared_ptr<pipeline_internal::SourceEvents> events,
                          std::shared_ptr<DataflowCameraEnd> end);
 
+// A local camera's Disconnected (its source's `why`, a static text): recorded in `end` first, then
+// one warning line on stderr as an IP camera's, then {end.label, SourceStatus::Disconnected}
+// pushed into `events` (none: not pushed). A local camera has no reconnect: its source sends this
+// once, for an unplugged or failing camera (Closed) and for a silent one (Timeout).
+void dataflow_local_camera_disconnected(pipeline_internal::SourceEvents* events,
+                                        DataflowCameraEnd& end,
+                                        const simaai::dataflow::Status& why);
+
+// The on_event of a local camera's source (media::CameraSource or media::UvcSource: both Events
+// have one Kind, Disconnected, and a static `why`), as dataflow_local_camera_disconnected handles
+// it.
+template <class Event>
+std::function<void(const Event&)>
+dataflow_local_camera_on_event(std::shared_ptr<pipeline_internal::SourceEvents> events,
+                               std::shared_ptr<DataflowCameraEnd> end) {
+  return [events = std::move(events), end = std::move(end)](const Event& e) {
+    dataflow_local_camera_disconnected(events.get(), *end, e.why);
+  };
+}
+
 // The terminal answer of a camera Output's pull once its stream has ended and drained, from what
 // its source said (`end`), naming `where`, in `out`, by the Run's shape (`graph_run`):
 //   no Disconnected (the server's BYE)  Closed, io.source_ended
+//   a local camera's Disconnected       Closed, io.camera_not_found, PullError::source the label,
+//                                       message "<where>: camera <label>: <why>" (a graph Run's
+//                                       starts with "[io.camera_not_found] ")
 //   a lost camera (any other reason)    Closed, io.rtsp_connection_failed, PullError::source the
 //                                       label, message "RTSP source <label>: <reason>" as
 //                                       GStreamer's (RtspReconnect.cpp), with one sentence on the
@@ -575,6 +603,7 @@ PullStatus dataflow_camera_pull_failure(const simaai::dataflow::Error& error, st
 // and DecodeOp's operator indices, which a failure's Error::op names.
 struct DataflowCameraCodec {
   DataflowCameraConfig::Codec codec = DataflowCameraConfig::Codec::H264;
+  DataflowCameraConfig::Bus bus = DataflowCameraConfig::Bus::Rtsp; ///< a local camera's: MIPI, USB
   std::uint32_t source = 0;
   std::uint32_t decoder = 0;
 };

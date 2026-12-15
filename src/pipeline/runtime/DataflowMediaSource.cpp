@@ -913,6 +913,13 @@ PullStatus dataflow_camera_pull_failure(const simaai::dataflow::Error& error, st
   const auto set = [&](const char* code, const std::string& text, const std::string& hint) {
     return pull_error(code, text, hint, out);
   };
+  const media::CameraFault local = media::camera_fault_of(error);
+  if (local == media::CameraFault::Lost || local == media::CameraFault::Silent) {
+    // A local camera's own end, never the pull's deadline: its Output answers from its source's
+    // Disconnected (dataflow_camera_end).
+    out = PullError{};
+    return PullStatus::Closed;
+  }
   switch (media::failure_of(error)) {
   case media::Failure::Lost:
   case media::Failure::Connection:
@@ -983,6 +990,24 @@ dataflow_camera_on_event(std::shared_ptr<pipeline_internal::SourceEvents> events
   };
 }
 
+void dataflow_local_camera_disconnected(pipeline_internal::SourceEvents* events,
+                                        DataflowCameraEnd& end,
+                                        const simaai::dataflow::Status& why) {
+  const char* reason =
+      why && why->message && *why->message ? why->message : "the camera was disconnected";
+  {
+    // Recorded before the warning and the event, and all before the source finishes its port: a
+    // pull that finds the end reads why, and the application finds the event first.
+    std::lock_guard<std::mutex> lock(end.mu);
+    end.disconnected = true;
+    end.local_why = reason;
+  }
+  std::fprintf(stderr, "[WARN] camera '%s' is disconnected (%s)\n", end.label.c_str(), reason);
+  if (events) {
+    events->push({end.label, SourceStatus::Disconnected});
+  }
+}
+
 bool dataflow_camera_end_stops_run(bool graph_run, PullStatus end) {
   return !graph_run && (end == PullStatus::Closed || end == PullStatus::Error);
 }
@@ -1007,6 +1032,16 @@ PullStatus dataflow_camera_end(DataflowCameraEnd& end, std::uint32_t width, std:
   std::unique_lock<std::mutex> lock(end.mu);
   if (!end.disconnected) {
     return source_ended(where, out);
+  }
+  if (end.bus != DataflowCameraConfig::Bus::Rtsp) {
+    // A local camera unplugged, failing or silent: no reconnect, its stream closes (decided).
+    std::string message = where + ": camera " + end.label + ": " + end.local_why;
+    out = PullError{};
+    out.source = end.label;
+    out.code = error_codes::kCameraNotFound;
+    out.message = graph_run ? pipeline_internal::error_util::decorate_error(out.code, message)
+                            : std::move(message);
+    return PullStatus::Closed;
   }
   if (end.why == media::Fault::Resized) {
     lock.unlock();

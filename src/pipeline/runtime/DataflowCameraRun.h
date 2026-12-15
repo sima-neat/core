@@ -119,12 +119,20 @@ struct DataflowCameraComponent {
 // graph's order, is thrown as throw_dataflow_camera_error throws it. Throws as
 // plan_camera_component throws for a component whose cameras answered. `streams` are the cameras'
 // stream ids (a merged camera's is its link's stream id, a lone camera's its decoder's name),
-// `on_events` their sources' handlers (dataflow_camera_on_event), one per camera in the
-// components' order.
-std::vector<DataflowCameraComponent> start_dataflow_cameras(
-    const DataflowRunConfig& config, std::span<const std::uint32_t> streams,
-    std::vector<std::function<void(const pipeline_internal::df::media::RtspSource::Event&)>>
-        on_events);
+// `on_events` their sources' handlers, one per camera in the components' order.
+struct DataflowCameraOnEvent;
+std::vector<DataflowCameraComponent>
+start_dataflow_cameras(const DataflowRunConfig& config, std::span<const std::uint32_t> streams,
+                       std::vector<DataflowCameraOnEvent> on_events);
+
+// A camera's source handler: an IP camera's (dataflow_camera_on_event), or a local camera's, one
+// for the source of its transport (dataflow_local_camera_on_event). No RtspSource handler is made
+// for a local camera.
+struct DataflowCameraOnEvent {
+  std::function<void(const pipeline_internal::df::media::RtspSource::Event&)> rtsp;
+  std::function<void(const pipeline_internal::df::media::UvcSource::Event&)> usb;
+  std::function<void(const pipeline_internal::df::media::CameraSource::Event&)> mipi;
+};
 
 // A camera as the build opened it, which its component's source takes: an IP camera's RTSP
 // session, a MIPI camera acquired and configured, or a USB camera's checked options (the UvcSource

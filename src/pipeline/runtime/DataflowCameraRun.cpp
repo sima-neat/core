@@ -112,7 +112,8 @@ start_encoded(const DataflowRunConfig& config, const DataflowCameraConfig& camer
   const auto source = net.add<media::RtspSource>("camera", std::move(session));
   run->source = source.index;
   run->decoder = source.index;
-  run->cameras.push_back({camera.codec, source.index, source.index});
+  run->cameras.push_back(
+      {camera.codec, DataflowCameraConfig::Bus::Rtsp, source.index, source.index});
   const bool one = camera.frame_outputs.size() == 1U;
   for (const std::size_t output : camera.frame_outputs) {
     const auto fetch =
@@ -288,9 +289,9 @@ plan_answered_component(const DataflowRunConfig& config, std::size_t c,
 
 } // namespace
 
-std::vector<DataflowCameraComponent> start_dataflow_cameras(
-    const DataflowRunConfig& config, std::span<const std::uint32_t> streams,
-    std::vector<std::function<void(const media::RtspSource::Event&)>> on_events) {
+std::vector<DataflowCameraComponent>
+start_dataflow_cameras(const DataflowRunConfig& config, std::span<const std::uint32_t> streams,
+                       std::vector<DataflowCameraOnEvent> on_events) {
   // Every camera of every component, in the components' order: the index of streams, on_events.
   struct Camera {
     const DataflowCameraConfig* config;
@@ -319,6 +320,7 @@ std::vector<DataflowCameraComponent> start_dataflow_cameras(
   for (std::size_t k = 0; k < n; ++k) {
     if (cameras[k].config->bus == DataflowCameraConfig::Bus::Usb) {
       sessions[k].usb = dataflow_usb_camera(*cameras[k].config, streams[k]);
+      sessions[k].usb->on_event = std::move(on_events[k].usb);
     }
   }
   // Every IP camera at once, bounded, from one start; each thread keeps its session or its error.
@@ -333,7 +335,7 @@ std::vector<DataflowCameraComponent> start_dataflow_cameras(
       }
       const DataflowCameraAttemptBounds bounds = dataflow_camera_attempt_bounds(camera, start);
       df::Result<media::RtspSession> opened = try_open_dataflow_camera(
-          camera, bounds.deadline, streams[k], on_events[k], -1, bounds.answer_by);
+          camera, bounds.deadline, streams[k], on_events[k].rtsp, -1, bounds.answer_by);
       if (const df::Error* error = df::failure(opened)) {
         errors[k] = *error;
       } else {
@@ -396,7 +398,7 @@ std::vector<DataflowCameraComponent> start_dataflow_cameras(
           lates.back() =
               DataflowLateCamera{.why = *errors[k],
                                  .stream = streams[k],
-                                 .on_event = std::move(on_events[k]),
+                                 .on_event = std::move(on_events[k].rtsp),
                                  .attempts = cameras[k].config->reconnect_interval_ms == 0U
                                                  ? std::optional<std::int32_t>(-1)
                                                  : std::nullopt};
@@ -415,7 +417,7 @@ std::vector<DataflowCameraComponent> start_dataflow_cameras(
       for (std::size_t k = at; k < at + chains; ++k) {
         waiting.push_back({.config = cameras[k].config,
                            .stream = streams[k],
-                           .on_event = std::move(on_events[k]),
+                           .on_event = std::move(on_events[k].rtsp),
                            .last = *errors[k]});
       }
       try {
@@ -695,7 +697,7 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
       source_out = source.out();
     }
     const auto decoder = net.add<DecodeOp>(name("decoder", k), decoders[k]);
-    run->cameras.push_back({camera.codec, source_index, decoder.index});
+    run->cameras.push_back({camera.codec, camera.bus, source_index, decoder.index});
     if (k == 0U) {
       run->source = source_index;
       run->decoder = decoder.index;
