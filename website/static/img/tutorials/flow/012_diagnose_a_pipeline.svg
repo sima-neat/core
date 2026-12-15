@@ -22,7 +22,7 @@
 <g id="code0" class="fanim" opacity="1">
 <text x="76" y="212" class="fsans fcap">STEP 1 · Validate graph</text>
 <text x="76" y="248" class="fmono fln">1</text>
-<text x="104" y="248" class="fmono fcode" xml:space="preserve"># Python&#x27;s validate() does not take an inpu…</text>
+<text x="104" y="248" class="fmono fcode" xml:space="preserve"># A build with an input pushes that frame t…</text>
 <text x="76" y="274" class="fmono fln">2</text>
 <text x="104" y="274" class="fmono fcode" xml:space="preserve">ropt = pyneat.RunOptions()</text>
 <text x="76" y="300" class="fmono fln">3</text>

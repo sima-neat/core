@@ -23,7 +23,7 @@
 
 **C++:** 実行ハンドルを作成する前に、`graph.validate(ValidateOptions{}, rgb)` を呼び出します。入力は非ライブなので、検証では合成フレームを使って計測前に caps とプリロールを確認できます。`error_code` が空なら検証は成功です。空でなければ、レポートの `repro_note` を出力し、実行ハンドルの作成や計測を行わずに終了します。
 
-**Python:** PyNeat の `validate()` はフレームを受け取りません。サポートされている `graph.build([tensor], ropt)` オーバーロードを使い、サンプル入力でグラフを確認してビルドします。ビルドエラーが発生すると計測前に終了します。検証結果を示す独立した行は出力されません。
+**Python:** `graph.build([tensor], ropt)` はフレームを使ってグラフを確認します。ビルド時にフレームを一度プッシュし、その出力は破棄します。失敗すると計測前にエラーが発生します。検証結果を示す独立した行は出力されません。
 
 ### 1フレームを処理して計測する {#step-run-with-measurement}
 
@@ -114,7 +114,11 @@ measure_text_size=...
 #include "pipeline/NeatError.h"
 
 try {
-  auto run = graph.build(input);
+  auto run = graph.build(input);  // checks the graph with input; keeps no output
+  if (!run.push(input)) {
+    // Not accepted: report run.last_error() and stop.
+    return;
+  }
   simaai::neat::Sample out;
   simaai::neat::PullError perr;
   const auto st = run.pull(500, out, &perr);

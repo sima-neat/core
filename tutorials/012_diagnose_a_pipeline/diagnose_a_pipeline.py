@@ -38,7 +38,7 @@ def main(argv: list[str]) -> int:
 
   # CORE LOGIC
   # STEP validate-graph
-  # Python's validate() does not take an input; use a seeded build for this push graph.
+  # A build with an input pushes that frame through the graph once and drops its output.
   ropt = pyneat.RunOptions()
   ropt.output_memory = pyneat.OutputMemory.Owned
   run = graph.build([tensor], ropt)

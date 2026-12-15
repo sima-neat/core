@@ -23,7 +23,7 @@
 
 **C++:** 실행 핸들을 만들기 전에 `graph.validate(ValidateOptions{}, rgb)`를 호출합니다. 라이브 입력이 아니므로 합성 프레임으로 측정 전에 캡스(caps)와 프리롤을 확인할 수 있습니다. `error_code`가 비어 있으면 검증에 성공한 것입니다. 비어 있지 않으면 보고서의 `repro_note`를 출력하고, 실행 핸들을 만들거나 측정하지 않고 종료합니다.
 
-**Python:** PyNeat의 `validate()`는 프레임을 받지 않습니다. 지원되는 `graph.build([tensor], ropt)` 오버로드로 샘플 입력을 전달해 그래프를 확인하고 빌드합니다. 빌드 오류가 발생하면 측정 전에 예제가 종료됩니다. 별도의 검증 결과 줄은 출력하지 않습니다.
+**Python:** `graph.build([tensor], ropt)`는 프레임으로 그래프를 확인합니다. 빌드 중에 프레임을 한 번 푸시하고 그 출력은 버립니다. 실패하면 측정 전에 오류가 발생합니다. 별도의 검증 결과 줄은 출력하지 않습니다.
 
 ### 프레임 하나를 처리하면서 측정하기 {#step-run-with-measurement}
 
@@ -114,7 +114,11 @@ measure_text_size=...
 #include "pipeline/NeatError.h"
 
 try {
-  auto run = graph.build(input);
+  auto run = graph.build(input);  // checks the graph with input; keeps no output
+  if (!run.push(input)) {
+    // Not accepted: report run.last_error() and stop.
+    return;
+  }
   simaai::neat::Sample out;
   simaai::neat::PullError perr;
   const auto st = run.pull(500, out, &perr);

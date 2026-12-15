@@ -23,7 +23,7 @@
 
 **C++:** 建立執行物件前，先呼叫 `graph.validate(ValidateOptions{}, rgb)`。此處的輸入不是即時來源，因此可以在量測前用合成影格檢查 caps 與預滾（preroll）。`error_code` 為空表示驗證成功。如果錯誤代碼不為空，範例會輸出報告中的 `repro_note` 並結束，不會建立執行物件或進行量測。
 
-**Python:** PyNeat 的 `validate()` 不接受影格。請使用支援的 `graph.build([tensor], ropt)` 多載，傳入範例輸入以檢查並建置圖。若建置失敗，範例會在量測前結束，不會另行輸出一行驗證結果。
+**Python:** `graph.build([tensor], ropt)` 會用此影格檢查圖：建置時會推送該影格一次，並捨棄其輸出。若失敗，會在量測前引發錯誤。範例不會另行輸出一行驗證結果。
 
 ### 處理並量測單一影格 {#step-run-with-measurement}
 
@@ -115,7 +115,11 @@ measure_text_size=...
 #include "pipeline/NeatError.h"
 
 try {
-  auto run = graph.build(input);
+  auto run = graph.build(input);  // checks the graph with input; keeps no output
+  if (!run.push(input)) {
+    // Not accepted: report run.last_error() and stop.
+    return;
+  }
   simaai::neat::Sample out;
   simaai::neat::PullError perr;
   const auto st = run.pull(500, out, &perr);

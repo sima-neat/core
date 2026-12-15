@@ -23,7 +23,7 @@ This linear graph starts with an application-fed `Input()` node, so the check ne
 
 **C++:** Before building the run, call `graph.validate(ValidateOptions{}, rgb)`. The non-live input lets validation use the synthetic frame to check caps and preroll before measurement. An empty `error_code` means validation succeeded. If the code is nonempty, the example prints the report's `repro_note` and exits before building or measuring the run.
 
-**Python:** PyNeat's `validate()` does not accept a frame. Use the supported `graph.build([tensor], ropt)` overload to check and build this graph with a sample input. A build error stops the example before measurement; there is no separate validation report line.
+**Python:** `graph.build([tensor], ropt)` uses the frame to check the graph: the build pushes it once and drops the output. A failure raises an error before measurement; the example prints no separate validation line.
 
 ### Run one measured frame {#step-run-with-measurement}
 
@@ -115,7 +115,11 @@ the migration from the previous coarse runtime and build codes.
 #include "pipeline/NeatError.h"
 
 try {
-  auto run = graph.build(input);
+  auto run = graph.build(input);  // checks the graph with input; keeps no output
+  if (!run.push(input)) {
+    // Not accepted: report run.last_error() and stop.
+    return;
+  }
   simaai::neat::Sample out;
   simaai::neat::PullError perr;
   const auto st = run.pull(500, out, &perr);

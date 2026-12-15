@@ -23,7 +23,7 @@
 
 **C++:** Перш ніж створювати дескриптор запуску, викличте `graph.validate(ValidateOptions{}, rgb)`. Вхід не є джерелом реального часу, тож перевірка може використати синтетичний кадр для перевірки caps і попереднього заповнення (preroll) ще до вимірювання. Порожній `error_code` означає, що перевірка пройшла. Якщо код не порожній, приклад виводить `repro_note` зі звіту й завершується до створення дескриптора запуску та вимірювання.
 
-**Python:** Метод `validate()` у PyNeat не приймає кадру. Скористайтеся підтримуваним перевантаженням `graph.build([tensor], ropt)`, щоб перевірити й побудувати граф із вхідним зразком. Якщо побудова не вдасться, приклад завершиться до вимірювання. Окремий рядок зі звітом про перевірку не виводиться.
+**Python:** `graph.build([tensor], ropt)` перевіряє граф за допомогою кадру: під час побудови кадр один раз надсилається в граф, а його вихід відкидається. У разі збою помилка виникає до вимірювання. Окремий рядок зі звітом про перевірку не виводиться.
 
 ### Обробка одного кадру з вимірюванням {#step-run-with-measurement}
 
@@ -114,7 +114,11 @@ measure_text_size=...
 #include "pipeline/NeatError.h"
 
 try {
-  auto run = graph.build(input);
+  auto run = graph.build(input);  // checks the graph with input; keeps no output
+  if (!run.push(input)) {
+    // Not accepted: report run.last_error() and stop.
+    return;
+  }
   simaai::neat::Sample out;
   simaai::neat::PullError perr;
   const auto st = run.pull(500, out, &perr);
