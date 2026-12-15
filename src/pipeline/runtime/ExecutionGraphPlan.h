@@ -12,6 +12,8 @@
 #include "nodes/io/Input.h"
 #include "nodes/io/UdpOutput.h"
 #include "nodes/io/internal/JpegRtpUdpSink.h"
+#include "nodes/sima/Preproc.h"
+#include "nodes/sima/internal/ImageTransformPolicy.h"
 #include "pipeline/Run.h"
 #include "pipeline/GraphOptions.h"
 #include "pipeline/internal/InputRouteProcessor.h"
@@ -296,6 +298,27 @@ pipeline_segment_ingress_input(const PipelineSegmentPlan& segment, std::size_t i
   }
   if (segment.input_complete) {
     InputOptions options = graph::input_opts_from_spec(segment.input_spec, segment.input_complete);
+    // The seed fixes the media but not the capacity: later pushes are bounded by the source
+    // Input's max_*, or else by the max_input_* of a Resize that directly follows it.
+    if (source) {
+      const auto* resize = segment.nodes.size() > 1U
+                               ? dynamic_cast<const Preproc*>(segment.nodes[1].get())
+                               : nullptr;
+      const auto* policy = resize ? internal::ImageTransformAccess::policy(*resize) : nullptr;
+      const bool resize_bounds = policy && policy->dynamic_input();
+      const auto bound = [](int declared, int resize_max) {
+        return declared > 0 ? declared : resize_max;
+      };
+      const int max_width = bound(source->max_width, resize_bounds ? policy->max_input_width : 0);
+      const int max_height =
+          bound(source->max_height, resize_bounds ? policy->max_input_height : 0);
+      if (max_width > 0)
+        options.max_width = max_width;
+      if (max_height > 0)
+        options.max_height = max_height;
+      if (source->max_depth > 0)
+        options.max_depth = source->max_depth;
+    }
     // Preserve the existing out-of-range metadata fallback without inventing a
     // policy for an input absent from the indexed contract.
     if (has_ingress_hints) {

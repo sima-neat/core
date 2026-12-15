@@ -134,19 +134,13 @@ slug: /develop-apps/contribute/release-checklist
 ## Контракт регресії продуктивності
 
 - Точка входу для перевірки продуктивності: `scripts/ci/run_perf_regression_gate.sh`.
-- Базові значення прив’язано до профілю, вони зберігаються в `tests/perf/baselines/v2/modalix_default/`:
-  - `profile.json` визначає фіксований контракт для середовища Modalix.
-  - один файл сценарію на кожен ідентифікатор сценарію (`<scenario_id>.json`).
-- Обов’язкові сценарії:
-  - `runtime_session_sync_rgb`
-  - `runtime_session_async_rgb`
-  - `runtime_graph_fanout`
-  - `runtime_graph_join_bundle`
-  - `runtime_codec_mjpeg_decode`
-  - `runtime_codec_h264_decode`
-  - `runtime_codec_h265_decode`
-  - `runtime_model_archive_load`
-- Кожен запуск перевірки продуктивності публікує файли результатів для кожного сценарію в `build-perf-gate/perf_results/`.
+- Базові значення прив’язано до профілю. Кожна тека профілю містить `profile.json`, що визначає фіксований контракт для середовища Modalix, і один файл сценарію на кожен ідентифікатор сценарію (`<scenario_id>.json`):
+  - `tests/perf/baselines/v2/modalix_default/` для набору за замовчуванням.
+  - `tests/perf/baselines/v2/modalix_encoder/` для набору кодувальника.
+- Обов’язкові ідентифікатори сценаріїв визначено в `tests/perf/tools/perf_schema.py`. Перевірка завершується помилкою, якщо в теці профілю бракує базового значення для будь-якого ідентифікатора її набору:
+  - Набір за замовчуванням: `STANDARD_SCENARIO_IDS` і `LONG_SCENARIO_IDS`. Довгі сценарії запускаються лише з `--include-long`; CI передає цей прапорець у щотижневих запусках довгих тестів.
+  - Набір кодувальника: `ENCODER_SCENARIO_IDS`.
+- Кожен запуск перевірки продуктивності записує файли результатів для кожного сценарію, а результати кодувальника — у підтеку `encoder/`. Скрипт перевірки продуктивності за замовчуванням записує їх у `build-perf-gate/perf_results/` (шлях можна змінити через `RESULTS_DIR`). CI записує їх у `_work/perf-results/` і завантажує цю теку як артефакт робочого процесу.
 - Кожен результат має містити:
   - `scenario_id`
   - `modalix_profile_id`

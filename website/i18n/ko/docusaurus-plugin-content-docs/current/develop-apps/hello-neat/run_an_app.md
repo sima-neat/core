@@ -54,7 +54,7 @@ mdx:
 
     [샘플 이미지를 열거나 다운로드하세요.](../../images/tutorial_sample_image.png).
 
-## 코드 살펴보기
+## 코드 살펴보기 {#walk-through-the-code}
 
 이 프로그램은 짧은 코드 조각 8개로 구성되어 있습니다. 각 코드 블록에서 언어 탭을 전환하세요.
 

@@ -16,6 +16,11 @@ SiMa.ai Neat Library のリリースノート。
 - `SimaBEVPoolPlanOptions::format` の既定値は `V2` に、`SimaBEVPoolOptions::plan_format` の既定値は新しい `SimaBEVPoolPlanFormat::Auto` になりました（C++ と PyNeat の両方）。既定の `SimaBEVPoolPlan` には、プールのコンテキストチャネル数である `context_channels` が必要です。0.6.2 のプランを使い続けるには `format = V1` を設定してください。`Auto` のプールは、接続された `SimaBEVPoolPlan` または `Graph::build` に渡したプランの形式を使い、どちらもなければ `V2` になります。プランと食い違う `plan_format` を持つプールでは、`Graph::build` が両方の形式を示して `misconfig.kernel_request` で失敗するようになりました（以前は最初のフレームで `infra.accelerator_execution_failed` として失敗していました）。`plan_format = V1` を設定したプールで、プランの `format` を既定のままにしている場合も、このように失敗します。プールは `Auto` のままにするか、プランにも `format = V1` を設定してください。
 - Neat Library の C++ ABI は 8（`libsima_neat.so.8`）になりました。`OutputOptions` と `Model::RouteOptions` にフィールドが追加されました。対応するヘッダーとランタイムパッケージで C++ アプリケーション、プラグイン、Python バインディングを再ビルドしてください。
 
+### グラフの出力名 {#v070-graph-outputs}
+
+- ファンアウトの各分岐でデータを取り出し続けるには、`Run::output_names()` にあるすべての名前からデータを取得してください。入力より先に名前のない出力を接続すると、`output` が以前とは別の分岐を指す場合があります。ルーティングを固定するには、分岐ごとに異なる `Output("name")` を使用してください。下流から先に分岐を接続した場合でも、明示的な名前が重複するとビルドに失敗するようになりました。
+- 接続されたグラフを保存すると、自動生成された出力名は明示的な名前として記録されます。読み込み後、`Graph::outputs()` はこれらの名前をノード順に列挙します。組み合わせる予定のフラグメントを保存する前に、重複しない名前を指定してください。
+
 ### 出力の配置 {#v070-output-placement}
 
 - テンソル出力を DSP からアクセスできるメモリ（Modalix では CMA）に割り当てるには、`OutputOptions::placement` を `OutputPlacement::DSP` に設定します。`Model::RouteOptions::output` では、バッファリング、ドロップ、クロック同期も設定できます。

@@ -16,6 +16,11 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 - `SimaBEVPoolPlanOptions::format`의 기본값은 `V2`로, `SimaBEVPoolOptions::plan_format`의 기본값은 새 `SimaBEVPoolPlanFormat::Auto`로 바뀌었습니다(C++와 PyNeat 모두). 기본 `SimaBEVPoolPlan`에는 풀의 컨텍스트 채널 수인 `context_channels`가 필요합니다. 0.6.2의 계획을 유지하려면 `format = V1`을 설정하세요. `Auto` 풀은 연결된 `SimaBEVPoolPlan` 또는 `Graph::build`에 전달한 계획의 형식을 쓰고, 둘 다 없으면 `V2`를 씁니다. 계획과 다른 `plan_format`을 가진 풀은 이제 `Graph::build`가 두 형식을 모두 밝히며 `misconfig.kernel_request`로 실패합니다(이전에는 첫 프레임에서 `infra.accelerator_execution_failed`로 실패했습니다). `plan_format = V1`로 설정한 풀에서 계획의 `format`을 기본값으로 둔 경우에도 이렇게 실패합니다. 풀을 `Auto`로 두거나 계획에도 `format = V1`을 설정하세요.
 - Neat Library C++ ABI는 이제 8(`libsima_neat.so.8`)입니다. `OutputOptions`와 `Model::RouteOptions`에 필드가 추가되었습니다. 일치하는 헤더와 런타임 패키지로 C++ 애플리케이션, 플러그인, Python 바인딩을 다시 빌드하세요.
 
+### 그래프 출력 이름 {#v070-graph-outputs}
+
+- 팬아웃의 각 분기에서 데이터가 계속 빠져나가도록 `Run::output_names()`에 있는 모든 이름으로 출력을 가져오세요. 입력보다 먼저 이름 없는 출력을 연결하면 `output`이 이전과 다른 분기를 가리킬 수 있습니다. 라우팅을 일정하게 유지하려면 각 분기에 서로 다른 `Output("name")`을 사용하세요. 이제 다운스트림부터 분기를 연결해도 명시적인 이름이 중복되면 빌드가 실패합니다.
+- 연결된 그래프를 저장하면 자동으로 생성된 출력 이름이 명시적인 이름으로 기록됩니다. 불러온 후에는 `Graph::outputs()`가 이 이름을 노드 순서대로 나열합니다. 나중에 결합할 프래그먼트는 저장하기 전에 이름이 중복되지 않도록 지정하세요.
+
 ### 출력 배치 {#v070-output-placement}
 
 - 텐서 출력을 DSP에서 접근할 수 있는 메모리(Modalix에서는 CMA)에 할당하려면 `OutputOptions::placement`를 `OutputPlacement::DSP`로 설정하세요. `Model::RouteOptions::output`으로 버퍼링, 프레임 삭제, 클록 동기화도 설정할 수 있습니다.

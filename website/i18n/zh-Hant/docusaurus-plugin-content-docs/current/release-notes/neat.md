@@ -16,6 +16,11 @@ SiMa.ai Neat Library 的版本資訊。
 - `SimaBEVPoolPlanOptions::format` 的預設值改為 `V2`，`SimaBEVPoolOptions::plan_format` 的預設值改為新的 `SimaBEVPoolPlanFormat::Auto`（C++ 與 PyNeat 皆然）。預設的 `SimaBEVPoolPlan` 需要設定 `context_channels`，即池的 context 通道數；若要沿用 0.6.2 的計畫，請設定 `format = V1`。`Auto` 的池會採用所連接的 `SimaBEVPoolPlan`，或傳給 `Graph::build` 的計畫的格式，兩者皆無時採用 `V2`。`plan_format` 與計畫不符的池，現在會使 `Graph::build` 以 `misconfig.kernel_request` 失敗並列出兩種格式，而不是在第一個影格以 `infra.accelerator_execution_failed` 失敗。設為 `plan_format = V1` 但計畫的 `format` 保持預設值的池，現在也會以此方式失敗；請讓池保持 `Auto`，或在計畫上也設定 `format = V1`。
 - Neat Library 的 C++ ABI 現在是 8（`libsima_neat.so.8`）。`OutputOptions` 和 `Model::RouteOptions` 新增了欄位。請使用相符的標頭及執行階段套件，重新建置 C++ 應用程式、外掛程式與 Python 繫結。
 
+### 圖形輸出名稱 {#v070-graph-outputs}
+
+- 請從 `Run::output_names()` 列出的每個名稱擷取輸出，讓扇出的各分支持續排出資料。如果先連接未命名的輸出，再連接其輸入，`output` 現在可能會指向與以往不同的分支。若要維持固定的路由，請在各分支使用不同的 `Output("name")`。現在即使先從下游連接分支，明確指定的名稱重複時也會導致建置失敗。
+- 儲存已連接的圖形時，系統會將自動產生的輸出名稱記錄為明確指定的名稱。載入後，`Graph::outputs()` 會依節點順序列出這些名稱。如果打算合併片段，請在儲存前指定不重複的名稱。
+
 ### 輸出配置 {#v070-output-placement}
 
 - 將 `OutputOptions::placement` 設為 `OutputPlacement::DSP`，即可在 DSP 可存取的記憶體（Modalix 上為 CMA）配置輸出張量。`Model::RouteOptions::output` 也可設定緩衝、丟棄與時脈同步。

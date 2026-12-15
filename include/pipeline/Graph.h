@@ -224,8 +224,9 @@ public:
    *
    * `add()` means linear splicing. `connect()` means explicit graph topology. Endpoints are
    * declared with existing `nodes::Input("name")` / `nodes::Output("name")` boundary nodes or by
-   * model route boundary hints. `Graph("name")` is only a label/debug name and does not create an
-   * endpoint. All overloads lower through the same
+   * model route boundary hints. `Graph("name")` does not create an endpoint on its own. A label
+   * can name an unnamed `Output` when a fragment built with `add()` is connected. All overloads
+   * lower through the same
    * ExecutionGraphPlan/RunCore path, preserving named endpoints for diagnostics, save/load,
    * visualization, and named `Run::push()` / `Run::pull()`.
    * Passing a Node already present in this Graph reuses its vertex, which supports fan-out without
@@ -533,6 +534,9 @@ private:
   std::shared_ptr<const pipeline_internal::InputRouteProcessor> input_route_processor_;
 
   void mark_composition_changed() noexcept;
+  // Every outputs() name in listing order, paired with the Output vertex the build binds it to,
+  // or with CompositionGraph::kInvalid when the name belongs to no Output vertex.
+  std::vector<std::pair<std::string, std::size_t>> output_names_() const;
   std::pair<std::size_t, std::size_t> append_linear_fragment_(const Graph& fragment,
                                                               const char* where);
   std::pair<std::size_t, std::size_t> import_composition_fragment_(const Graph& fragment,

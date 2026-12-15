@@ -16,6 +16,11 @@ Release notes for the SiMa.ai Neat Library.
 - `SimaBEVPoolPlanOptions::format` now defaults to `V2`, and `SimaBEVPoolOptions::plan_format` to the new `SimaBEVPoolPlanFormat::Auto`, in C++ and PyNeat. A default `SimaBEVPoolPlan` needs `context_channels`, the pool's context channel count; set `format = V1` to keep the 0.6.2 plan. An `Auto` pool takes the format of the connected `SimaBEVPoolPlan` or of a plan passed to `Graph::build`, and `V2` otherwise. A pool whose `plan_format` disagrees with its plan now fails `Graph::build` with `misconfig.kernel_request`, naming both formats, instead of failing its first frame with `infra.accelerator_execution_failed`. A pool set to `plan_format = V1` with a plan left at its default `format` now fails this way; leave the pool at `Auto` or set `format = V1` on the plan too.
 - The Neat Library C++ ABI is now 8 (`libsima_neat.so.8`). `OutputOptions` and `Model::RouteOptions` gained fields. Rebuild C++ applications, plugins, and Python bindings with matching headers and runtime packages.
 
+### Graph output names {#v070-graph-outputs}
+
+- Pull from every name in `Run::output_names()` to keep fan-out branches draining. Connecting an unnamed output before its input can now make `output` refer to a different branch. Use a distinct `Output("name")` on each branch for stable routing. Duplicate explicit names now fail at build even when a branch was connected downstream first.
+- Saving a connected graph records generated output names as explicit names. After loading, `Graph::outputs()` lists these names in node order. Choose unique names before saving fragments that you plan to combine.
+
 ### Output placement {#v070-output-placement}
 
 - Set `OutputOptions::placement` to `OutputPlacement::DSP` to allocate a tensor output in DSP-accessible memory (CMA on Modalix). `Model::RouteOptions::output` also configures buffering, dropping, and clock sync.
