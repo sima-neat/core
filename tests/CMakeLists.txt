@@ -739,6 +739,23 @@ if (SIMANEAT_DATAFLOW_LINKED AND
   set_property(TEST unit_dataflow_backend_test_gstreamer APPEND PROPERTY LABELS "strict;unit")
 endif()
 
+# CameraInput with CameraTransport::USB, with no camera connected: its options, probe refusals,
+# save/load and describe on both backends; GStreamer's build refusal (--backend=gstreamer) and, on
+# Dataflow (--backend=dataflow), the describe_backend() line and the not-carried text.
+if (NOT unit_camera_input_usb_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
+  add_pipeline_test(unit_camera_input_usb_test
+    SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/unit_testing/unit_camera_input_usb_test.cpp
+    ARGS --backend=gstreamer
+  )
+  set_property(TEST unit_camera_input_usb_test APPEND PROPERTY LABELS "unit;camera")
+  if (SIMANEAT_DATAFLOW_LINKED)
+    simaneat_add_test(NAME unit_camera_input_usb_test_dataflow
+      COMMAND unit_camera_input_usb_test --backend=dataflow)
+    simaneat_append_ctest_env(unit_camera_input_usb_test_dataflow)
+    set_property(TEST unit_camera_input_usb_test_dataflow APPEND PROPERTY LABELS "unit;dataflow;camera")
+  endif()
+endif()
+
 # No RTSP credentials in what the Dataflow backend says about a graph it refuses (no server needed).
 if (SIMANEAT_DATAFLOW_LINKED AND
     NOT unit_dataflow_credentials_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
