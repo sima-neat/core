@@ -8,7 +8,7 @@ sidebar_position: 2
 
 `CameraInput` is a source node for a camera on the board: a MIPI camera exposed through libcamera, or a USB (UVC) camera. `CameraInputOptions::transport` selects the bus: `CameraTransport::MIPI` (the default) or `CameraTransport::USB`. Use the node at the head of a source-owned graph when frames come from the camera instead of from `run.push(...)`.
 
-A program runs on the Dataflow backend unless it calls `set_backend(RunBackend::GStreamer)` before it builds its first `Graph` or constructs its first `Model` (see [the backend](/develop-apps/contribute/start-here/architecture#pushpull-runtime-model)). Each backend carries a different set of cameras and formats: see [What each backend carries](#backends).
+A program runs on the Dataflow backend unless it calls `set_backend(RunBackend::GStreamer)` before it builds its first `Graph` or constructs its first `Model` (see [the backend](/develop-apps/contribute/architecture#pushpull-runtime-model)). Each backend carries a different set of cameras and formats: see [What each backend carries](#backends).
 
 For task guides, see [Use a MIPI Camera](/develop-apps/advanced-concepts/mipi-camera-input) and [Use a USB Camera](/develop-apps/advanced-concepts/usb-camera-input).
 
