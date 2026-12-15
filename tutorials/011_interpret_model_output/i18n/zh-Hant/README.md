@@ -11,37 +11,37 @@
 
 ## Concept
 
-從 `run.pull()` 或 `model.run()` 安全地讀取。每次執行都會傳回一個 `Sample`，這是一種小型總和類型，可能是一個張量、一組具名欄位，或兩者皆有，因此您在處理有效載荷之前，應先對其進行分類。
+對單一影格執行圖，並在讀取資料之前檢查結果。本範例的單次執行呼叫在 C++ 中傳回 `TensorList`，在 Python 中則傳回 `Sample`。
 
 ## Walkthrough
 
-在您最佳化吞吐量或新增複雜圖邏輯之前，您需要一種穩定且可靠的方法來讀取執行階段傳回的任何內容。輸出始終是一個 `Sample`，但其形狀會有所不同：它可能是一個單一的張量，或者是一組帶有名稱的欄位（如第 010 章所述）。嘗試從一組欄位中獲取 `.tensor`，或者假設不存在的形狀，這就是本章要教您避免的錯誤。
+存取資料前，先確認 API 傳回的型別。在 Python 中，`Sample` 可以包含單一張量、張量集合，或一組具名欄位（如第 010 章所述）。請依樣本種類選擇要讀取的成員。
 
-我們建置與之前相同的最小同步圖，執行一個框架，然後有系統地*檢查*結果：其 `kind`，是否存在張量，有多少個欄位，以及張量的秩。到最後，您將擁有一個可重複使用的輸出讀取模式，適用於執行階段服務的任何模型。
+兩個範例都以最精簡的圖處理單一 RGB 影格並檢查結果。C++ 會檢查張量清單，再印出第一個張量的階數。Python 還會印出樣本種類、`.tensor` 成員是否有值，以及欄位數量。
 
 ### 設定輸入 {#step-configure-input}
 
 宣告輸入合約——像素 `format`、`width`、`height`、`depth`——與我們將推送的框架匹配。這是整個章節中使用的相同邊界合約。
 
-### 組合並建置圖 {#step-compose-graph}
+### 組合圖 {#step-compose-graph}
 
-將輸入節點連接到輸出節點，並 `build()` 成一個同步 `Run`，傳遞框架，以便 `build()` 可以協商具體的形狀。由於中間沒有模型，因此輸出反映了輸入——這正是使其成為研究輸出結構的理想場所的原因。
+加入一個輸入節點與一個輸出節點。兩者之間沒有模型，輸出會保留輸入影格的內容，方便比較兩種語言各自如何呈現結果。
 
-### 執行一個框架 {#step-run-frame}
+### 處理單一影格 {#step-run-frame}
 
-推送一個框架並同步提取一個結果。單個 `run(...)` 呼叫是單框架快捷方式；它傳回的內容是我們在此要剖析的對象。
+呼叫 `graph.run(...)` 同步處理單一影格。兩個範例都不會另外呼叫 `build()`。
 
-**C++：** `run.run(...)` 傳回一個 `TensorList`——對於單張量輸出，這意味著一個條目，下一步將通過 `out.size()` 和 `out.front()` 檢查該條目。
+**C++:** 將包含 RGB 影格的向量傳給 `graph.run(...)`。在此範例中會傳回只有一個項目的 `TensorList`。
 
-**Python：** `run.run(...)` 傳回一個 `Sample`，直接公開 `.kind`、`.tensor`、`.tensors` 和 `.fields`。
+**Python:** 將 `[input_sample]` 傳給 `graph.run(...)`。這個多載會傳回 `Sample`。
 
-### 檢查樣本 {#step-inspect-sample}
+### 檢查結果 {#step-inspect-sample}
 
-這就是本節的重點：在讀取有效負載之前，先讀取結構。首先檢查存在性和類型，然後從張量的 `shape` 中推導出秩。保護每個步驟（非空輸出、非空形狀）是使輸出讀取器能夠可靠地處理您無法控制其形狀的模型的原因。
+讀取維度前，先確認有張量，且其 `shape` 不為空。
 
-**C++：** 報告 `out.size()` 和張量的存在性，如果為空或 `out.front().shape` 為空，則拋出異常，然後從 `shape.size()` 中列印 `rank`。（`fields=0` 行是一個佔位符——`TensorList` 不會攜帶 Python `Sample` 攜帶的欄位結構。）
+**C++:** 報告 `out.size()` 和張量的存在性，如果為空或 `out.front().shape` 為空，則拋出異常，然後從 `shape.size()` 中列印 `rank`。（`fields=0` 行是一個佔位符——`TensorList` 不會攜帶 Python `Sample` 攜帶的欄位結構。）
 
-**Python：** 輸出 `sample.kind`、`sample.tensor is not None`、`len(sample.fields)`，以及第一個張量的等級——將完整的總和類型表面整合在一個地方。對於張量類型的結果，存在 `.tensor`；對於張量集合的結果，讀取 `.tensors`；對於捆綁分支，讀取 `.kind` 和 `.fields`。
+**Python:** 範例收到的 `SampleKind.TensorSet` 包含一個張量。程式會先檢查清單，再存取第一個張量並計算其階數。`has_tensor=False` 表示 `.tensor` 沒有值，不代表結果不含張量。
 
 ## Run
 
@@ -71,7 +71,7 @@ rank=3
 [OK] 011_interpret_model_output
 ```
 
-Python 建置透過 `Sample` 表面輸出相同的資訊：
+Python 預期輸出：
 
 ```text
 sample_kind=SampleKind.TensorSet
@@ -84,17 +84,19 @@ output_rank=3
 
 ## In Practice
 
-用於讀取任何模型的輸出的防禦性檢查清單。
+讀取 Python `Sample` 時，請依下列清單檢查。
 
 ### 在讀取之前進行分類
 
-- 首先檢查 `kind`。單個張量結果為 `SampleKind.Tensor`；多欄位結果為 `SampleKind.Bundle`。
-- 對於張量類型，存在 `tensor`，且 `fields` 為空。對於捆綁類型，讀取 `fields`，不要假設存在 `tensor`。
+- 先檢查 `.kind`。只看張量數量無法判定樣本種類。
+- 對於 `SampleKind.Tensor`，請先確認 `.tensor` 有值再使用。
+- 對於 `SampleKind.TensorSet`，請讀取 `.tensors`，並在依索引存取前確認清單不為空。張量集合也可以只包含一個張量。
+- 對於 `SampleKind.Bundle`，請讀取 `.fields`；不要假設 `.tensor` 有值。
 
 ### 驗證合約
 
 - 在取消引用張量之前，確認張量存在。
-- 在計算等級或索引維度之前，確認 `shape` 不為空。
+- 在計算階數或依索引讀取維度之前，確認 `shape` 不為空。
 - 當消費者預期特定的元素類型時，檢查 `tensor.dtype`。
 
 ## 原始程式碼檔案
