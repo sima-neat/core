@@ -29,6 +29,12 @@ SiMa.ai Neat Library のリリースノート。
 
 - `UsbCameraInput` で非圧縮の YUYV モードをキャプチャできるようになりました。`UsbCameraInputOptions::format` を `UsbCameraFormat::YUYV` に設定すると、`usb_camera_info()` が正確なモードを確認し、カメラの色行列、レンジ、カラリメトリを返します。フレームでモデルを実行するにはそれらを `PreprocOptions::input_color` に、H.264 用に NV12 へ変換するには `ColorConvertOptions::input_colorimetry` に渡します。`SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` を指定すると、エンコーダーの前段での CPU 変換を拒否します。既定値は引き続き MJPEG です。[USBカメラを使う](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv) を参照してください。
 
+### GenAI サーバー {#v070-genai-server}
+
+- 不正な JSON、型の誤ったフィールド、0 ～ 65535 の範囲外のトークン数上限などの無効なリクエストには、HTTP 500 ではなく、ストリームの開始前に HTTP 400 が返されるようになりました。
+- `GenAIServer::stop()` は応答の完了を待たずに、実行中のストリームをキャンセルするようになりました。OpenAI 互換のストリームは `request_cancelled` エラーイベントと `[DONE]` で終了し、Ollama 互換の `/api/*` ストリームは `"done": true` と `"done_reason": "interrupted"` を含む最後の行で終了します。ウォームアップ中に `stop()` を呼び出すと、`start()` は例外をスローし、`serve()` はリッスンせずに戻ります。
+- プロンプトに応答用の空きがない場合、Ollama 互換のストリームは `"done": true` と `"code": "context_length_exceeded"` を含む最後の行で終了します。
+
 ### 非推奨 {#v070-deprecations}
 
 - C++ と PyNeat の `RunAdvancedOptions::prepare_output_cpu_visible` は非推奨になり、1.0 で削除されます。このフィールドは設定しないでください。出力テンソルのマッピング時に、Core が CPU からのアクセスに必要な同期を行います。

@@ -29,6 +29,12 @@ SiMa.ai Neat Library 的版本資訊。
 
 - `UsbCameraInput` 可擷取未壓縮的 YUYV 模式。將 `UsbCameraInputOptions::format` 設為 `UsbCameraFormat::YUYV`；`usb_camera_info()` 會檢查確切的模式，並傳回攝影機的色彩矩陣、範圍和色度資訊。將它們傳給 `PreprocOptions::input_color` 以對影格執行模型，並傳給 `ColorConvertOptions::input_colorimetry` 以轉換為 H.264 所需的 NV12。`SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` 會拒絕編碼器前的任何 CPU 轉換。預設格式仍為 MJPEG。請參閱[使用 USB 攝影機](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)。
 
+### GenAI 伺服器 {#v070-genai-server}
+
+- 無效的要求，例如格式錯誤的 JSON、類型錯誤的欄位，或超出 0 到 65535 範圍的詞元上限，現在會在任何串流開始前傳回 HTTP 400，而不是 HTTP 500。
+- `GenAIServer::stop()` 現在會取消進行中的串流，而不是等待完整回覆。OpenAI 相容串流會以 `request_cancelled` 錯誤事件和 `[DONE]` 結束；Ollama 相容的 `/api/*` 串流則以含 `"done": true` 與 `"done_reason": "interrupted"` 的最後一行結束。若在暖機期間呼叫 `stop()`，`start()` 會擲回例外，`serve()` 則會在未開始接聽的情況下返回。
+- 若提示未留下回覆空間，Ollama 相容串流會以含 `"done": true` 與 `"code": "context_length_exceeded"` 的最後一行結束。
+
 ### 棄用項目 {#v070-deprecations}
 
 - C++ 和 PyNeat 的 `RunAdvancedOptions::prepare_output_cpu_visible` 已棄用，並將於 1.0 移除。請勿設定此欄位。Core 會在對應輸出張量時處理 CPU 存取所需的同步。

@@ -29,6 +29,12 @@ sidebar_position: 3
 
 - `UsbCameraInput` захоплює нестиснені режими YUYV. Задайте `UsbCameraInputOptions::format` значення `UsbCameraFormat::YUYV`; `usb_camera_info()` перевіряє точний режим і повертає матрицю кольорів, діапазон і колориметрію камери. Передайте їх у `PreprocOptions::input_color`, щоб запускати модель на кадрах, і в `ColorConvertOptions::input_colorimetry`, щоб перетворювати їх на NV12 для H.264. `SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` забороняє будь-яке перетворення на CPU перед кодувальником. Типовим форматом лишається MJPEG. Див. [Використання USB-камери](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv).
 
+### Сервер GenAI {#v070-genai-server}
+
+- Недійсні запити, як-от некоректний JSON, поле неправильного типу чи обмеження кількості токенів поза межами від 0 до 65535, тепер отримують HTTP 400 ще до початку потоку, а не HTTP 500.
+- `GenAIServer::stop()` тепер скасовує активні потоки, а не чекає на повну відповідь. OpenAI-сумісні потоки завершуються подією помилки `request_cancelled` і `[DONE]`; Ollama-сумісні потоки `/api/*` завершуються останнім рядком із `"done": true` і `"done_reason": "interrupted"`. Якщо викликати `stop()` під час прогрівання, `start()` викидає виняток, а `serve()` повертається, так і не почавши слухати.
+- Якщо підказка не залишає місця для відповіді, Ollama-сумісні потоки завершуються останнім рядком із `"done": true` і `"code": "context_length_exceeded"`.
+
 ### Застарілі API {#v070-deprecations}
 
 - Поле `RunAdvancedOptions::prepare_output_cpu_visible` у C++ і PyNeat застаріло. Його вилучать у версії 1.0. Залишайте це поле без налаштування. Core забезпечує видимість даних для CPU під час відображення вихідних тензорів у пам’ять.

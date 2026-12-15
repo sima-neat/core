@@ -29,6 +29,12 @@ Release notes for the SiMa.ai Neat Library.
 
 - `UsbCameraInput` captures uncompressed YUYV modes. Set `UsbCameraInputOptions::format` to `UsbCameraFormat::YUYV`; `usb_camera_info()` checks the exact mode and returns the camera's color matrix, range and colorimetry. Pass them to `PreprocOptions::input_color` to run a model on the frames, and to `ColorConvertOptions::input_colorimetry` to convert them to NV12 for H.264. `SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` refuses any CPU conversion in front of the encoder. MJPEG stays the default. See [Use a USB Camera](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv).
 
+### GenAI server {#v070-genai-server}
+
+- Invalid requests, such as malformed JSON, a field of the wrong type or a token limit outside 0 to 65535, now return HTTP 400 before any stream starts instead of HTTP 500.
+- `GenAIServer::stop()` now cancels active streams instead of waiting for the full reply. OpenAI-compatible streams end with a `request_cancelled` error event and `[DONE]`; Ollama-compatible `/api/*` streams end with a final line with `"done": true` and `"done_reason": "interrupted"`. A `stop()` during warm-up makes `start()` throw and `serve()` return without listening.
+- When a prompt leaves no room for a reply, Ollama-compatible streams end with a final line that carries `"done": true` and `"code": "context_length_exceeded"`.
+
 ### Deprecations {#v070-deprecations}
 
 - `RunAdvancedOptions::prepare_output_cpu_visible` is deprecated in C++ and PyNeat and will be removed in 1.0. Leave it unset. Core handles CPU visibility when mapping output tensors.
