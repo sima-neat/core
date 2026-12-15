@@ -545,10 +545,9 @@ std::thread producer([&] {
 });
 
 std::thread consumer([&] {
-  simaai::neat::Sample output;
-  simaai::neat::PullError error;
-
   while (true) {
+    simaai::neat::Sample output;  // Released before the next wait.
+    simaai::neat::PullError error;
     switch (run.pull("detections", /*timeout_ms=*/100, output, &error)) {
     case simaai::neat::PullStatus::Ok:
       handle_output(output);
@@ -576,7 +575,6 @@ run.close();
 import threading
 
 run = graph.build(options)
-producer_done = threading.Event()
 
 def producer() -> None:
     try:
@@ -587,18 +585,18 @@ def producer() -> None:
             if not run.try_push("image", [sample]):
                 count_local_drop(sample.stream_id)
     finally:
-        producer_done.set()
         run.close_input()
 
 def consumer() -> None:
     while True:
-        timeout_ms = -1 if producer_done.is_set() else 100
-        output = run.pull("detections", timeout_ms=timeout_ms)
-        if output is None:
-            if producer_done.is_set():
-                break
-            continue
-        handle_output(output)
+        status, output, error = run.pull_status("detections", 100)
+        if status == pyneat.PullStatus.Ok:
+            handle_output(output)
+        elif status == pyneat.PullStatus.Closed:
+            break
+        elif status == pyneat.PullStatus.Error:
+            raise RuntimeError(error.message)
+        del output  # On Timeout, pull again; release each output before the next wait.
 
 producer_thread = threading.Thread(target=producer)
 consumer_thread = threading.Thread(target=consumer)
@@ -612,7 +610,7 @@ run.close()
 </CodeTab>
 </CodeTabs>
 
-In C++, use the status-aware `pull(...)` overload when timeout, end-of-stream, and errors must be handled differently. In Python, `pull(...)` returns `None` when no sample is returned for that call, so pair it with your own producer/shutdown state.
+Both consumers use the status-aware pull: `run.pull(name, timeout_ms, sample, &error)` in C++ and `run.pull_status(name, timeout_ms)` in Python. Consume the sample on `Ok`, pull again on `Timeout`, stop on `Closed`, and handle `Error`. In Python, `pull(...)` returns `None` both on a timeout and at the end of the stream, so it cannot end this loop by itself.
 
 ## Close, drain, or stop deliberately
 
@@ -991,8 +989,10 @@ Use this shape for an app-pushed graph. Replace `next_inputs()` with your input 
 auto run = graph.build(options);
 
 for (int i = 0; i < warmup_frames; ++i) {
-  run.push(next_inputs());
-  (void)run.pull(/*timeout_ms=*/5000);
+  // A late warm-up output would be counted in the measurement.
+  if (!run.push(next_inputs()) || !run.pull(/*timeout_ms=*/5000)) {
+    throw std::runtime_error("warm-up output missing; not starting the measurement");
+  }
 }
 
 auto measurement = run.start_measurement();
@@ -1039,8 +1039,9 @@ run.close();
 run = graph.build(options)
 
 for _ in range(warmup_frames):
-    run.push(next_inputs())
-    run.pull(timeout_ms=5000)
+    # A late warm-up output would be counted in the measurement.
+    if not run.push(next_inputs()) or run.pull(timeout_ms=5000) is None:
+        raise RuntimeError("warm-up output missing; not starting the measurement")
 
 measurement = run.start_measurement()
 

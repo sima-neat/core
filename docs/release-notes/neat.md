@@ -23,6 +23,7 @@ Release notes for the SiMa.ai Neat Library.
 ### Graph pull timeout {#v070-graph-pull-timeout}
 
 - `Run::pull` and `pyneat.Run.pull` now honor one `timeout_ms` budget for building the output segment and waiting for a sample, including before the first push. `SIMA_GRAPH_BUILD_TIMEOUT_MS` no longer affects pulls. If startup needs more time, pass a longer timeout, or pass `-1` to wait indefinitely. A first pull can include building a downstream segment. An empty result from a timed pull does not necessarily mean end-of-stream.
+- A graph pull no longer reports `Closed` while the output's last sample is still queued. After a timed pull returns `Timeout`, the next pull returns that sample and then `Closed`.
 
 ### Output placement {#v070-output-placement}
 

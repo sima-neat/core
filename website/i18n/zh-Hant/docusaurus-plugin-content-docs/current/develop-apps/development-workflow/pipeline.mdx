@@ -530,10 +530,9 @@ std::thread producer([&] {
 });
 
 std::thread consumer([&] {
-  simaai::neat::Sample output;
-  simaai::neat::PullError error;
-
   while (true) {
+    simaai::neat::Sample output;  // Released before the next wait.
+    simaai::neat::PullError error;
     switch (run.pull("detections", /*timeout_ms=*/100, output, &error)) {
     case simaai::neat::PullStatus::Ok:
       handle_output(output);
@@ -561,7 +560,6 @@ run.close();
 import threading
 
 run = graph.build(options)
-producer_done = threading.Event()
 
 def producer() -> None:
     try:
@@ -572,18 +570,18 @@ def producer() -> None:
             if not run.try_push("image", [sample]):
                 count_local_drop(sample.stream_id)
     finally:
-        producer_done.set()
         run.close_input()
 
 def consumer() -> None:
     while True:
-        timeout_ms = -1 if producer_done.is_set() else 100
-        output = run.pull("detections", timeout_ms=timeout_ms)
-        if output is None:
-            if producer_done.is_set():
-                break
-            continue
-        handle_output(output)
+        status, output, error = run.pull_status("detections", 100)
+        if status == pyneat.PullStatus.Ok:
+            handle_output(output)
+        elif status == pyneat.PullStatus.Closed:
+            break
+        elif status == pyneat.PullStatus.Error:
+            raise RuntimeError(error.message)
+        del output  # On Timeout, pull again; release each output before the next wait.
 
 producer_thread = threading.Thread(target=producer)
 consumer_thread = threading.Thread(target=consumer)
@@ -597,7 +595,7 @@ run.close()
 </CodeTab>
 </CodeTabs>
 
-在 C++ 中，當需要以不同方式處理逾時、串流結束和錯誤時，請使用具有狀態意識的 `pull(...)` 超載。在 Python 中，如果某次呼叫沒有傳回任何樣本，則 `pull(...)` 會傳回 `None`，因此請將其與您自己的產生器/關閉狀態配對。
+兩個消費者都使用會傳回狀態的擷取：C++ 為 `run.pull(name, timeout_ms, sample, &error)`，Python 為 `run.pull_status(name, timeout_ms)`。狀態為 `Ok` 時處理樣本，`Timeout` 時再次擷取，`Closed` 時停止，`Error` 時則處理錯誤。Python 的 `pull(...)` 在逾時和串流結束時都會傳回 `None`，因此無法單靠它結束這個迴圈。
 
 ## 有意地關閉、清空或停止
 
@@ -974,8 +972,10 @@ graph = pyneat.Graph("detector", graph_options)
 auto run = graph.build(options);
 
 for (int i = 0; i < warmup_frames; ++i) {
-  run.push(next_inputs());
-  (void)run.pull(/*timeout_ms=*/5000);
+  // A late warm-up output would be counted in the measurement.
+  if (!run.push(next_inputs()) || !run.pull(/*timeout_ms=*/5000)) {
+    throw std::runtime_error("warm-up output missing; not starting the measurement");
+  }
 }
 
 auto measurement = run.start_measurement();
@@ -1022,8 +1022,9 @@ run.close();
 run = graph.build(options)
 
 for _ in range(warmup_frames):
-    run.push(next_inputs())
-    run.pull(timeout_ms=5000)
+    # A late warm-up output would be counted in the measurement.
+    if not run.push(next_inputs()) or run.pull(timeout_ms=5000) is None:
+        raise RuntimeError("warm-up output missing; not starting the measurement")
 
 measurement = run.start_measurement()
 

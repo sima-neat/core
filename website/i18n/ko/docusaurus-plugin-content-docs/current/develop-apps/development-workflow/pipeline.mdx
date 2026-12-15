@@ -533,10 +533,9 @@ std::thread producer([&] {
 });
 
 std::thread consumer([&] {
-  simaai::neat::Sample output;
-  simaai::neat::PullError error;
-
   while (true) {
+    simaai::neat::Sample output;  // Released before the next wait.
+    simaai::neat::PullError error;
     switch (run.pull("detections", /*timeout_ms=*/100, output, &error)) {
     case simaai::neat::PullStatus::Ok:
       handle_output(output);
@@ -564,7 +563,6 @@ run.close();
 import threading
 
 run = graph.build(options)
-producer_done = threading.Event()
 
 def producer() -> None:
     try:
@@ -575,18 +573,18 @@ def producer() -> None:
             if not run.try_push("image", [sample]):
                 count_local_drop(sample.stream_id)
     finally:
-        producer_done.set()
         run.close_input()
 
 def consumer() -> None:
     while True:
-        timeout_ms = -1 if producer_done.is_set() else 100
-        output = run.pull("detections", timeout_ms=timeout_ms)
-        if output is None:
-            if producer_done.is_set():
-                break
-            continue
-        handle_output(output)
+        status, output, error = run.pull_status("detections", 100)
+        if status == pyneat.PullStatus.Ok:
+            handle_output(output)
+        elif status == pyneat.PullStatus.Closed:
+            break
+        elif status == pyneat.PullStatus.Error:
+            raise RuntimeError(error.message)
+        del output  # On Timeout, pull again; release each output before the next wait.
 
 producer_thread = threading.Thread(target=producer)
 consumer_thread = threading.Thread(target=consumer)
@@ -600,7 +598,7 @@ run.close()
 </CodeTab>
 </CodeTabs>
 
-C++에서는 시간 초과, 스트림 종료, 오류가 발생할 때 각각 다르게 처리해야 하는 경우 상태를 인식하는 `pull(...)` 오버로드를 사용합니다. Python에서는 해당 호출에 대해 샘플이 반환되지 않으면 `pull(...)`이 `None`을 반환하므로, 자체 프로듀서/종료 상태와 함께 사용하십시오.
+두 소비자 모두 상태를 반환하는 가져오기를 사용합니다. C++에서는 `run.pull(name, timeout_ms, sample, &error)`, Python에서는 `run.pull_status(name, timeout_ms)`입니다. `Ok`이면 샘플을 처리하고, `Timeout`이면 다시 가져오고, `Closed`이면 멈추고, `Error`는 처리합니다. Python의 `pull(...)`은 시간 초과와 스트림 종료 모두에서 `None`을 반환하므로 그것만으로는 이 루프를 끝낼 수 없습니다.
 
 ## 닫거나, 배수하거나, 의도적으로 작동을 중단합니다.
 
@@ -977,8 +975,10 @@ graph = pyneat.Graph("detector", graph_options)
 auto run = graph.build(options);
 
 for (int i = 0; i < warmup_frames; ++i) {
-  run.push(next_inputs());
-  (void)run.pull(/*timeout_ms=*/5000);
+  // A late warm-up output would be counted in the measurement.
+  if (!run.push(next_inputs()) || !run.pull(/*timeout_ms=*/5000)) {
+    throw std::runtime_error("warm-up output missing; not starting the measurement");
+  }
 }
 
 auto measurement = run.start_measurement();
@@ -1025,8 +1025,9 @@ run.close();
 run = graph.build(options)
 
 for _ in range(warmup_frames):
-    run.push(next_inputs())
-    run.pull(timeout_ms=5000)
+    # A late warm-up output would be counted in the measurement.
+    if not run.push(next_inputs()) or run.pull(timeout_ms=5000) is None:
+        raise RuntimeError("warm-up output missing; not starting the measurement")
 
 measurement = run.start_measurement()
 
