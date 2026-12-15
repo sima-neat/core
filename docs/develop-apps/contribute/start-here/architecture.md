@@ -1962,8 +1962,9 @@ Pipelines can be saved and restored as JSON:
 * `Graph::save(path)` writes versioned JSON with node kinds, labels, launch fragments, and element
   names. Model-backed definitions also record the model source and separate model, route, and
   owning-graph execution settings.
-* `Graph::load(path)` reconstructs typed model stages from `source_path` and checks their order,
-  names, and connections. It restores older files with the defaults for omitted settings.
+* `Graph::load(path)` reconstructs typed model stages from `source_path`. It checks the node count,
+  the kind of each node in order, and the connections, and keeps the saved endpoint names. It
+  restores older files with the defaults for omitted settings.
 * Opaque saved nodes still use `ConfiguredNode`. Launch text and provenance-only entries do not
   supply typed execution contracts.
 

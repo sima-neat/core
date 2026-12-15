@@ -27,6 +27,7 @@ Release notes for the SiMa.ai Neat Library.
 
 - `Graph::load()` rebuilds model nodes from the archive at `source_path` and the saved options. It ignores the saved copies of generated node options, labels and launch text. Keep the original archive: the loader does not verify its identity. A structured model error keeps its diagnostic and recovery advice and identifies the failed fragment. If Core cannot reproduce the saved nodes, recreate and save the graph again. Standalone nodes that need typed configuration may still need to be recreated in code.
 - Graphs with a `Model` fragment now save the owning graph's nondefault `kernel_runner_a65_workers` value; when absent, it defaults to `2`. Graphs without a model fragment do not save this setting.
+- Files saved before 0.7.0 do not record the model options `num_classes`, `decode_type_option`, `semantic_segmentation` and `advanced_execution`, the route option `advanced_execution`, or the owning graph's execution settings, so they load with the defaults; if your graph sets any of them, recreate it in code once and save it again.
 
 ### Output placement {#v070-output-placement}
 

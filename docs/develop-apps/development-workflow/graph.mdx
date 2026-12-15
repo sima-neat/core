@@ -776,6 +776,12 @@ files that omit it use `2`. This setting is not saved for a graph without a mode
 A graph file does not preserve every execution setting: use supported values, or keep the
 configuration in your application code when it cannot be saved.
 
+Files saved before 0.7.0 do not record the model options `num_classes`, `decode_type_option`,
+`semantic_segmentation` and `advanced_execution`, the route option `advanced_execution`, or the
+containing graph's execution settings, such as `kernel_runner_a65_workers`. They load with the
+defaults for these settings, so if your graph sets any of them, recreate it in code once and save
+it again.
+
 Only model fragments are regenerated from an archive. Some standalone nodes, such as `Preproc`
 or `SimaBoxDecode`, require typed configuration that saving the graph may not preserve. In that
 case, recreating the standalone nodes in code may be necessary before the graph can build.
