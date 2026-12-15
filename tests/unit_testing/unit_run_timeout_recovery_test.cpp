@@ -1,3 +1,4 @@
+#include "graph/nodes/LambdaStage.h"
 #include "model/Model.h"
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
@@ -12,6 +13,7 @@
 #include <gst/gst.h>
 
 #include <chrono>
+#include <future>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -241,6 +243,49 @@ RUN_TEST("unit_run_timeout_recovery_test", [] {
     g_object_set(gate, "drop", FALSE, nullptr);
     gst_object_unref(gate);
     expect_run_output(run, 0x80);
+    expect_no_output(run);
+  }
+  {
+    std::cerr << "case: a second stage worker finishes the retry before the timed-out input\n";
+    std::promise<void> entered;
+    std::promise<void> release;
+    Graph app;
+    InputOptions opt;
+    opt.payload_type = PayloadType::Tensor;
+    const auto source = app.append_pipeline_vertex_for_internal_graph_(nodes::Input("in", opt));
+    const auto workers =
+        app.append_runtime_vertex_for_internal_graph_(graph::nodes::LambdaStageNode(
+            "DelayedFirst", {"in"}, {"out"},
+            [&entered, gate = release.get_future().share()](graph::StageMsg&& msg,
+                                                            std::vector<graph::StageOutMsg>& out,
+                                                            const graph::StagePorts& ports) {
+              if (msg.sample.orig_input_seq == 0) {
+                entered.set_value();
+                if (gate.wait_for(10s) != std::future_status::ready)
+                  throw std::runtime_error("timed-out worker was never released");
+              }
+              out.push_back({.out_port = ports.only_output(), .sample = std::move(msg.sample)});
+            },
+            "workers", {.instances = 2}));
+    const auto sink = app.append_pipeline_vertex_for_internal_graph_(
+        nodes::Output("out", OutputOptions::EveryFrame()));
+    app.connect_runtime_port_for_internal_graph_(source, "out", workers, "in");
+    app.connect_runtime_port_for_internal_graph_(workers, "out", sink, "in");
+    Run run = app.build();
+    try {
+      expect_run_timeout(run, 0x40);
+      require(entered.get_future().wait_for(3s) == std::future_status::ready,
+              "first input never reached the held worker");
+      expect_run_output(run, 0x80);
+    } catch (...) {
+      release.set_value();
+      throw;
+    }
+    release.set_value();
+    // Round-robin dispatch puts C behind A on the same worker.
+    expect_run_output(run, 0xc0);
+    require(run_internal::core(run)->stats().outputs_dropped == 1,
+            "the late output from the first worker must be counted once");
     expect_no_output(run);
   }
   {

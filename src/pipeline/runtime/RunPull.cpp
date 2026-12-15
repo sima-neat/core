@@ -192,6 +192,14 @@ bool discard_late_output(runtime::RunCore& core, const Sample& sample, std::uint
       next -= core.inputs_dropped.load(std::memory_order_relaxed);
   }
   if (next >= outputs_due && static_cast<std::uint64_t>(seq) == next - outputs_due) {
+    // Parallel workers can finish a retry before an earlier submission. Keep
+    // checking the expected sequence until the late outputs actually arrive.
+    if (core.graph_execution_) {
+      const auto& groups = core.graph_execution_->stage_groups;
+      if (std::any_of(groups.begin(), groups.end(),
+                      [](const auto& group) { return group.instances.size() > 1; }))
+        return false;
+    }
     core.run_outputs_owed.store(0, std::memory_order_relaxed);
     return false;
   }
@@ -732,7 +740,10 @@ PullStatus runtime::RunCore::pull_impl(int timeout_ms, Sample& out, PullError* e
                                          value, default_output_name(*st));
       out = std::move(value);
       st->outputs_pulled.fetch_add(1, std::memory_order_relaxed);
-      settle_owed_run_output(*st);
+      // A matching run() result belongs to this call. Only a manual pull
+      // can settle an earlier submission without discarding it.
+      if (!run_outputs_due)
+        settle_owed_run_output(*st);
       std::lock_guard<std::mutex> timing_lock(st->latency_mu);
       if (!st->pull_timing_init) {
         st->first_pull_at = now;
