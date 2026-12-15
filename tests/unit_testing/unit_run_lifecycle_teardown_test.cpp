@@ -452,30 +452,28 @@ void detached_stream_close_keeps_measurement_reads_safe() {
   }
 
   run.close();
-  // The concurrency assertions below are vacuous unless teardown deferred, so pin the owner.
-  require(core->stream_close_state.load(std::memory_order_acquire) ==
-              runtime::InputStreamCloseState::StreamStopThreadOwns,
-          "measurement teardown: stream stop was not detached");
+  const bool detached = core->stream_close_state.load(std::memory_order_acquire) ==
+                        runtime::InputStreamCloseState::StreamStopThreadOwns;
 
-  std::atomic<bool> start{false};
+  std::atomic<std::size_t> started{0};
   std::atomic<bool> keep_reading{true};
   std::vector<std::thread> readers;
   for (int i = 0; i < 4; ++i) {
     readers.emplace_back([&] {
-      while (!start.load(std::memory_order_acquire)) {
-        std::this_thread::yield();
-      }
+      ++started;
       while (keep_reading.load(std::memory_order_acquire)) {
         (void)core->input_stats();
         (void)core->diag_snapshot();
+        (void)core->last_error();
+        (void)core->last_error_detail();
+        (void)core->diagnostics_summary();
       }
     });
   }
+  const bool ready =
+      wait_until([&] { return started.load() == readers.size(); }, std::chrono::seconds(10));
   std::exception_ptr measurement_error;
   std::thread stop_measurement([&] {
-    while (!start.load(std::memory_order_acquire)) {
-      std::this_thread::yield();
-    }
     try {
       (void)measurement.stop();
     } catch (...) {
@@ -483,7 +481,6 @@ void detached_stream_close_keeps_measurement_reads_safe() {
     }
   });
 
-  start.store(true, std::memory_order_release);
   {
     std::lock_guard<std::mutex> lock(probe.mu);
     probe.released = true;
@@ -491,13 +488,18 @@ void detached_stream_close_keeps_measurement_reads_safe() {
   probe.cv.notify_all();
 
   stop_measurement.join();
-  std::this_thread::sleep_for(std::chrono::milliseconds(500));
+  const bool closed = wait_until(
+      [&] { return core->stream_close_state.load() == runtime::InputStreamCloseState::Closed; },
+      std::chrono::seconds(10));
   keep_reading.store(false, std::memory_order_release);
   for (auto& reader : readers) {
     reader.join();
   }
   gst_object_unref(sink_pad);
   gst_object_unref(appsink);
+  require(detached, "measurement teardown: stream stop was not detached");
+  require(ready, "measurement teardown: readers did not start before stream close");
+  require(closed, "measurement teardown: stream did not close while the readers were running");
   if (measurement_error) {
     std::rethrow_exception(measurement_error);
   }
