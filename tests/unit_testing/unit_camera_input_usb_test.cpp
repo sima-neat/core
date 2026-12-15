@@ -13,6 +13,7 @@
 #include "pipeline/Graph.h"
 #include "pipeline/NeatError.h"
 #include "support/backend_selection.h"
+#include "test_utils.h"
 
 #include <cstdio>
 #include <filesystem>
@@ -26,8 +27,6 @@
 #include <unistd.h>
 
 using namespace simaai::neat;
-using sima_test::require;
-using sima_test::require_contains;
 
 static_assert(std::is_same_v<std::underlying_type_t<CameraTransport>, std::uint8_t>);
 static_assert(static_cast<int>(CameraTransport::MIPI) == 0);
@@ -359,9 +358,9 @@ void save_and_load() {
   const std::string from = "\"format\":\"MJPEG\"";
   text.replace(text.find(from), from.size(), "\"format\":\"RGB\"");
   std::ofstream(path, std::ios::binary | std::ios::trunc) << text;
-  sima_test::require_neat_error([&] { (void)Graph::load(path); }, error_codes::kIoParse,
-                                "node 'camera_input': CameraInput: format 'RGB' is not a USB "
-                                "camera format");
+  require_neat_error([&] { (void)Graph::load(path); }, error_codes::kIoParse,
+                     "node 'camera_input': CameraInput: format 'RGB' is not a USB "
+                     "camera format");
   std::remove(path.c_str());
   // MIPI saves its GStreamer text as before.
   Graph mipi;
@@ -389,10 +388,9 @@ void gstreamer_refuses_at_build() {
                            "camera ID, or select the Dataflow backend (neat/runtime.h: "
                            "set_backend).";
   Graph g = usb_graph(usb());
-  sima_test::require_neat_error([&] { (void)g.build(); }, error_codes::kPipelineShape, summary,
-                                hint);
-  sima_test::require_neat_error([&] { (void)g.describe_backend(); }, error_codes::kPipelineShape,
-                                summary, hint);
+  require_neat_error([&] { (void)g.build(); }, error_codes::kPipelineShape, summary, hint);
+  require_neat_error([&] { (void)g.describe_backend(); }, error_codes::kPipelineShape, summary,
+                     hint);
 }
 
 // ---- Dataflow ---------------------------------------------------------------------------------
@@ -401,7 +399,7 @@ void dataflow_describes_and_refuses() {
   require_contains(usb_graph(usb()).describe_backend(), kDescription,
                    "describe_backend() of a USB graph on Dataflow");
   Graph g = usb_graph(usb());
-  sima_test::require_neat_error(
+  require_neat_error(
       [&] { (void)g.build(); }, error_codes::kPipelineShape,
       std::string("node CameraInput '") + kId +
           "' is not carried by the Dataflow backend: it is a USB camera (CameraTransport::USB), "
