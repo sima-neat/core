@@ -583,10 +583,16 @@ bool push_sample_to_core(runtime::RunCore& core, const Sample& msg, bool block) 
 } // namespace
 
 void run_internal::validate_original_images(const Run& run, const std::vector<cv::Mat>& inputs,
-                                            const char* where) {
+                                            ImageValidationOperation operation) {
+  const bool pushing = operation == ImageValidationOperation::Push;
+  const char* where = pushing ? "Model::Runner::push" : "Model::Runner::run";
   const auto retained = run_internal::core(run);
-  if (!retained)
-    throw std::runtime_error(std::string(where) + ": stream is closed");
+  if (!retained) {
+    const std::string message = std::string(where) + ": stream is closed";
+    if (pushing)
+      throw_session_error(error_codes::kRuntimePush, message);
+    throw std::runtime_error(message);
+  }
   ::simaai::neat::validate_original_images(*retained, inputs,
                                            graph_default_input_segment(*retained), where);
 }

@@ -1,6 +1,7 @@
 #ifndef SIMA_NEAT_INTERNAL
 #define SIMA_NEAT_INTERNAL 1
 #endif
+#include "model/Model.h"
 #include "nodes/common/Caps.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
@@ -173,6 +174,41 @@ void push_error_contract(const simaai::neat::Tensor& seed) {
   require(named.pull("out_alpha", 1000).has_value(), "named output must still be readable");
 }
 
+void model_runner_image_push_errors() {
+  using namespace simaai::neat;
+  InputOptions options;
+  options.payload_type = PayloadType::Tensor;
+  Model::Runner runner(Run{}, options);
+  const cv::Mat image(48, 64, CV_8UC3, cv::Scalar(20, 40, 60));
+  const std::vector<cv::Mat> one_image{image};
+  std::string failures;
+  auto expect_push_error = [&](const std::vector<cv::Mat>& inputs, const char* code,
+                               const char* reason) {
+    try {
+      require_neat_error([&] { runner.push(inputs); }, code,
+                         "[" + std::string(code) + "] " + reason, reason);
+    } catch (const std::exception& e) {
+      failures += "\n" + std::string(e.what());
+    }
+  };
+  expect_push_error({}, error_codes::kInputShape, "Model::Runner::push: empty image list");
+  expect_push_error(one_image, error_codes::kRuntimePush, "Model::Runner::push: stream is closed");
+  expect_push_error({image, image}, error_codes::kInputShape,
+                    "Model::Runner::push: expected exactly 1 ingress image inputs (ifm0), got 2");
+  require(failures.empty(), run_api_case("model_runner_image_push_errors", failures));
+
+  bool legacy_run_error = false;
+  try {
+    (void)runner.run(one_image, 100);
+  } catch (const NeatError&) {
+    throw std::runtime_error("synchronous Runner::run must not inherit the push error code");
+  } catch (const std::runtime_error& e) {
+    legacy_run_error = std::string(e.what()) == "Model::Runner::run: stream is closed";
+  }
+  require(legacy_run_error, "synchronous Runner::run must keep its closed-stream refusal");
+  require(runner.pull(100).empty(), "pull on the closed Runner must still return no output");
+}
+
 } // namespace
 
 RUN_TEST(
@@ -181,6 +217,7 @@ RUN_TEST(
 
       const Tensor seed = make_color_tensor(64, 48, ImageSpec::PixelFormat::RGB, 0x58);
 
+      model_runner_image_push_errors();
       push_error_contract(seed);
 
       // Closed/default behavior.

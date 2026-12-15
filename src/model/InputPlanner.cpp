@@ -264,11 +264,11 @@ void ensure_family_available(const PreprocessCapabilities& caps, PreprocessGraph
     }
     if (available_families.empty())
       available_families = "(none)";
-    throw std::invalid_argument("preprocess planner: requested graph family '" +
-                                family_name(family) +
-                                "' is unavailable in this model pack (no fallback allowed)."
-                                " Available families: " +
-                                available_families);
+    contracts::throw_invalid_pipeline_shape(
+        "preprocess planner: requested graph family '" + family_name(family) +
+        "' is unavailable in this model pack (no fallback allowed)."
+        " Available families: " +
+        available_families);
   }
 }
 
@@ -309,11 +309,11 @@ void ensure_supported(const GraphFamilyCapabilities& fam, bool resize_enabled, b
     }
     if (supported.empty())
       supported = "(none)";
-    throw std::invalid_argument("preprocess planner: graph family '" + family +
-                                "' does not support requested op '" + op +
-                                "' for this model (no fallback allowed)."
-                                " Supported ops for this family: " +
-                                supported);
+    contracts::throw_invalid_pipeline_shape("preprocess planner: graph family '" + family +
+                                            "' does not support requested op '" + op +
+                                            "' for this model (no fallback allowed)."
+                                            " Supported ops for this family: " +
+                                            supported);
   };
   if (resize_enabled && !fam.supports_resize)
     fail("resize");

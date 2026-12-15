@@ -8,8 +8,10 @@ namespace simaai::neat {
 
 namespace run_internal {
 
+enum class ImageValidationOperation { Push, Run };
+
 void validate_original_images(const Run& run, const std::vector<cv::Mat>& inputs,
-                              const char* where);
+                              ImageValidationOperation operation);
 
 RunStats stats(const Run& run);
 InputStreamStats input_stats(const Run& run);

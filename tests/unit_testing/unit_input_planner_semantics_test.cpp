@@ -466,31 +466,36 @@ RUN_TEST(
                 "planner: tensor auto-family should preserve tensor ingress media type");
       }
 
-      // Capability gating: missing requested graph family => hard error.
+      // Capability gating: neither an absent family nor a missing op can fall back.
       {
         Model::Options opt;
         opt.preprocess.kind = InputKind::Tensor;
         opt.preprocess.quantize.enable = AutoFlag::On;
         opt.preprocess.tessellate.enable = AutoFlag::Off;
 
+        std::string failures;
+        const auto check = [&](const PreprocessCapabilities& candidate, const std::string& reason) {
+          try {
+            require_neat_error([&] { (void)plan_preprocess(opt, candidate); }, kPipelineShape,
+                               "[misconfig.pipeline_shape] " + reason, reason);
+          } catch (const std::exception& e) {
+            failures += "\n" + std::string(e.what());
+          }
+        };
         PreprocessCapabilities missing_quant = caps;
         missing_quant.quant = all_ops_family(false);
-        require_throws_contains([&]() { (void)plan_preprocess(opt, missing_quant); }, "unavailable",
-                                "planner: quant family unavailability should throw");
-      }
+        check(missing_quant, "preprocess planner: requested graph family 'Quant' is unavailable "
+                             "in this model pack (no fallback allowed). "
+                             "Available families: Preproc, Tess, QuantTess");
 
-      // Capability gating: op unsupported by selected family => hard error.
-      {
-        Model::Options opt;
-        opt.preprocess.kind = InputKind::Tensor;
-        opt.preprocess.quantize.enable = AutoFlag::On;
-        opt.preprocess.tessellate.enable = AutoFlag::Off;
         opt.preprocess.color_convert.enable = AutoFlag::On;
-
         PreprocessCapabilities limited = caps;
         limited.quant.supports_color_convert = false;
-        require_throws_contains([&]() { (void)plan_preprocess(opt, limited); }, "color_convert",
-                                "planner: unsupported op should throw");
+        check(limited, "preprocess planner: graph family 'Quant' does not support requested op "
+                       "'color_convert' for this model (no fallback allowed). "
+                       "Supported ops for this family: resize, layout_convert, normalize, "
+                       "quantize, tessellate");
+        require(failures.empty(), "planner capability errors:" + failures);
       }
 
       // Meta contract fields should include conversion + normalize context.
