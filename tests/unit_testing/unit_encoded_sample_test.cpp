@@ -5,6 +5,8 @@
 #include "pipeline/internal/InputStream.h"
 #include "pipeline/internal/InputStreamUtil.h"
 #include "pipeline/internal/SampleUtil.h"
+#include "pipeline/runtime/RunCore.h"
+#include "pipeline/runtime/RunInternal.h"
 #include "gst/GstInit.h"
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
@@ -15,11 +17,15 @@
 #include <gst/app/gstappsrc.h>
 #include <gst/gst.h>
 
+#include <array>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
+#include <future>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
@@ -39,8 +45,10 @@ struct GstSampleUnref {
 using GstSamplePtr = std::unique_ptr<GstSample, GstSampleUnref>;
 
 GstSamplePtr make_gst_encoded_sample(const std::string& caps_string,
-                                     const std::vector<uint8_t>& bytes) {
-  GstBuffer* buffer = gst_buffer_new_allocate(nullptr, bytes.size(), nullptr);
+                                     const std::vector<uint8_t>& bytes,
+                                     GstAllocator* allocator = nullptr,
+                                     GstAllocationParams* params = nullptr) {
+  GstBuffer* buffer = gst_buffer_new_allocate(allocator, bytes.size(), params);
   require(buffer != nullptr, "failed to allocate encoded GstBuffer");
 
   GstMapInfo map{};
@@ -81,12 +89,477 @@ void require_encoded_holder_sample(const simaai::neat::Sample& sample,
   require(tensor.storage->holder != nullptr, std::string(where) + ": missing holder");
 }
 
+struct EncodedHeader {
+  GstClockTime pts;
+  GstClockTime dts;
+  GstClockTime duration;
+};
+
+using GstElementPtr = std::unique_ptr<GstElement, decltype(&gst_object_unref)>;
+
+struct ScopedEnv {
+  const char* key;
+  std::optional<std::string> previous;
+  ScopedEnv(const char* name, const char* value) : key(name) {
+    if (const char* old = std::getenv(key))
+      previous = old;
+    require((value ? setenv(key, value, 1) : unsetenv(key)) == 0, "could not set test environment");
+  }
+  ~ScopedEnv() {
+    if (previous)
+      setenv(key, previous->c_str(), 1);
+    else
+      unsetenv(key);
+  }
+};
+
+struct EncodedTimestampFixture {
+  GstElementPtr pipeline{nullptr, gst_object_unref};
+  GstElementPtr src{nullptr, gst_object_unref};
+  GstElementPtr sink{nullptr, gst_object_unref};
+  simaai::neat::InputStream stream;
+
+  EncodedTimestampFixture(const std::string& caps, const std::vector<uint8_t>& bytes,
+                          bool source_timestamps, bool request_timestamps, bool copy_input,
+                          bool start_paused = false) {
+    using namespace simaai::neat;
+    // No codec element: the raw sink observes exactly the header the source sends.
+    pipeline.reset(
+        gst_parse_launch("appsrc name=source is-live=true format=time "
+                         "! appsink name=sink sync=false async=false enable-last-sample=false",
+                         nullptr));
+    require(bool(pipeline), "could not create encoded timestamp fixture");
+    src.reset(gst_bin_get_by_name(GST_BIN(pipeline.get()), "source"));
+    sink.reset(gst_bin_get_by_name(GST_BIN(pipeline.get()), "sink"));
+    require(src && sink, "encoded timestamp fixture endpoints missing");
+    g_object_set(src.get(), "do-timestamp", gboolean(source_timestamps), "block",
+                 gboolean(!copy_input), nullptr);
+
+    InputOptions source_options;
+    source_options.payload_type = PayloadType::Encoded;
+    source_options.format = FormatTag::H264;
+    source_options.caps_override = caps;
+    source_options.memory_policy = sima_test::legacy_input_policy::SystemMemory;
+    source_options.do_timestamp = request_timestamps;
+    source_options.block = !copy_input;
+    InputStreamOptions stream_options;
+    stream_options.copy_input = copy_input;
+    const auto spec = derive_sample_spec_or_throw(make_encoded_sample(bytes, caps));
+    GstCaps* gst_caps = gst_caps_from_string(caps.c_str());
+    require(gst_caps != nullptr, "fixture caps missing");
+    gst_app_src_set_caps(GST_APP_SRC(src.get()), gst_caps);
+    gst_caps_unref(gst_caps);
+    const auto stop_fixture = [](GstElement* element) {
+      gst_element_set_state(element, GST_STATE_NULL);
+    };
+    std::unique_ptr<GstElement, decltype(stop_fixture)> running(pipeline.get(), stop_fixture);
+    set_state(start_paused ? GST_STATE_PAUSED : GST_STATE_PLAYING);
+    stream = InputStream::create(
+        GST_ELEMENT(gst_object_ref(pipeline.get())), GST_ELEMENT(gst_object_ref(src.get())),
+        GST_ELEMENT(gst_object_ref(sink.get())), spec, source_options, stream_options, {}, nullptr);
+    running.release(); // InputStream now owns shutdown.
+  }
+
+  void set_state(GstState target) {
+    require(gst_element_set_state(pipeline.get(), target) != GST_STATE_CHANGE_FAILURE,
+            "could not start encoded timestamp fixture");
+    GstState state = GST_STATE_NULL;
+    const auto result = gst_element_get_state(pipeline.get(), &state, nullptr, GST_SECOND);
+    require((result == GST_STATE_CHANGE_SUCCESS || result == GST_STATE_CHANGE_NO_PREROLL) &&
+                state == target,
+            "encoded timestamp fixture did not reach target state");
+  }
+
+  GstSamplePtr pull() {
+    GstSamplePtr pulled(gst_app_sink_try_pull_sample(GST_APP_SINK(sink.get()), GST_SECOND));
+    require(bool(pulled), "encoded header fixture did not produce output");
+    return pulled;
+  }
+
+  void finish() {
+    require(gst_app_src_end_of_stream(GST_APP_SRC(src.get())) == GST_FLOW_OK,
+            "could not end encoded timestamp fixture");
+    GstSamplePtr extra(gst_app_sink_try_pull_sample(GST_APP_SINK(sink.get()), GST_SECOND));
+    require(!extra && gst_app_sink_is_eos(GST_APP_SINK(sink.get())),
+            "encoded timestamp fixture did not drain to EOS");
+    stream.close();
+  }
+};
+
+struct CountingAllocator {
+  GstAllocator parent;
+};
+struct CountingAllocatorClass {
+  GstAllocatorClass parent;
+};
+struct CountedMemory {
+  GstMemory base;
+  std::uint8_t* bytes;
+};
+
+G_DEFINE_TYPE(CountingAllocator, counting_allocator, GST_TYPE_ALLOCATOR)
+
+void counting_allocator_init(CountingAllocator* self) {
+  auto* allocator = GST_ALLOCATOR(self);
+  allocator->mem_type = "EncodedTimestampTestMemory";
+  allocator->mem_map = [](GstMemory* memory, gsize, GstMapFlags) -> gpointer {
+    return reinterpret_cast<CountedMemory*>(memory)->bytes;
+  };
+  allocator->mem_unmap = [](GstMemory*) {};
+  allocator->mem_copy = [](GstMemory* memory, gssize offset, gssize size) -> GstMemory* {
+    if (offset < 0 || static_cast<gsize>(offset) > memory->size)
+      return nullptr;
+    const auto available = memory->size - offset;
+    const gsize length = size < 0 ? available : static_cast<gsize>(size);
+    if (length > available)
+      return nullptr;
+    auto* result = gst_allocator_alloc(nullptr, length, nullptr);
+    GstMapInfo map{};
+    if (!result || !gst_memory_map(result, &map, GST_MAP_WRITE)) {
+      if (result)
+        gst_memory_unref(result);
+      return nullptr;
+    }
+    std::memcpy(map.data, reinterpret_cast<CountedMemory*>(memory)->bytes + memory->offset + offset,
+                length);
+    gst_memory_unmap(result, &map);
+    auto* copies = static_cast<std::atomic<int>*>(
+        g_object_get_data(G_OBJECT(memory->allocator), "encoded-timestamp-test-copies"));
+    copies->fetch_add(1, std::memory_order_relaxed);
+    return result;
+  };
+}
+
+void counting_allocator_class_init(CountingAllocatorClass* klass) {
+  auto* allocator_class = GST_ALLOCATOR_CLASS(klass);
+  allocator_class->alloc = [](GstAllocator* allocator, gsize size, GstAllocationParams* params) {
+    auto* memory = new CountedMemory{};
+    memory->bytes = new std::uint8_t[size];
+    gst_memory_init(&memory->base, params->flags, allocator, nullptr, size, 0, 0, size);
+    return &memory->base;
+  };
+  allocator_class->free = [](GstAllocator*, GstMemory* memory) {
+    auto* counted = reinterpret_cast<CountedMemory*>(memory);
+    delete[] counted->bytes;
+    delete counted;
+  };
+}
+
+void check_untimed_shared_encoded_holder_without_writable_views() {
+  using namespace simaai::neat;
+  const ScopedEnv view_disabled("SIMA_GST_ZERO_COPY_WRITABLE_VIEW", "0");
+
+  const std::string caps = "video/x-h264,stream-format=(string)byte-stream,alignment=(string)au";
+  const std::vector<uint8_t> bytes{0, 0, 0, 1, 0x65};
+  using AllocatorPtr = std::unique_ptr<GstAllocator, decltype(&gst_object_unref)>;
+  std::atomic<int> copies{0};
+  const AllocatorPtr allocator(GST_ALLOCATOR(g_object_new(counting_allocator_get_type(), nullptr)),
+                               gst_object_unref);
+  g_object_set_data(G_OBJECT(allocator.get()), "encoded-timestamp-test-copies", &copies);
+
+  EncodedTimestampFixture fixture(caps, bytes, true, true, false);
+  for (gint64 seq = 0; seq < 4; ++seq) {
+    const bool no_share = seq >= 2;
+    GstAllocationParams params;
+    gst_allocation_params_init(&params);
+    if (no_share)
+      params.flags = GST_MEMORY_FLAG_NO_SHARE;
+    auto holder =
+        make_gst_encoded_sample(caps, bytes, no_share ? allocator.get() : nullptr, &params);
+    GstBuffer* source = gst_sample_get_buffer(holder.get());
+    require(gst_buffer_is_writable(source), "fixture needs writable initial metadata");
+    require(
+        gst_buffer_add_custom_meta(source, "GstSimaMeta") &&
+            update_simaai_meta_fields(source, std::nullopt, seq, seq, std::nullopt, std::nullopt) &&
+            write_sample_timing_to_gst_buffer(source, SampleTimingOverrides{}),
+        "could not prepare matching input metadata");
+    require(gst_buffer_get_parent_buffer_meta(source) == nullptr,
+            "fixture must not already require a parent envelope");
+    const auto message = sample_from_gst_encoded(holder.get(), caps);
+    GstMemory* original_memory = gst_buffer_peek_memory(source, 0);
+    require(bool(GST_MEMORY_IS_NO_SHARE(original_memory)) == no_share,
+            "fixture did not set the intended memory flags");
+    if (no_share)
+      require(original_memory->allocator == allocator.get(),
+              "fixture did not retain its allocator");
+    // Retain another reference so the existing metadata path must remain a no-op.
+    std::unique_ptr<GstBuffer, decltype(&gst_buffer_unref)> shared(gst_buffer_ref(source),
+                                                                   gst_buffer_unref);
+    require(!gst_buffer_is_writable(source), "fixture did not share input header");
+    const int copies_before = copies.load(std::memory_order_relaxed);
+    const auto before = gst_element_get_current_running_time(fixture.src.get());
+    if (seq % 2 == 0) {
+      require(fixture.stream.try_push_holder(message.tensors.front().storage->holder),
+              "matching shared direct holder was rejected with writable views off");
+    } else {
+      require(fixture.stream.try_push_message(message),
+              "matching shared message holder was rejected with writable views off");
+    }
+    const auto pulled = fixture.pull();
+    const auto after = gst_element_get_current_running_time(fixture.src.get());
+    GstBuffer* output = gst_sample_get_buffer(pulled.get());
+    require(output && GST_CLOCK_TIME_IS_VALID(before) && GST_CLOCK_TIME_IS_VALID(after) &&
+                GST_BUFFER_PTS(output) == GST_BUFFER_DTS(output) &&
+                GST_BUFFER_PTS(output) >= before && GST_BUFFER_PTS(output) <= after,
+            "shared untimed encoded holder did not receive source running time");
+    require(output != source &&
+                (gst_buffer_peek_memory(output, 0) == original_memory) == !no_share &&
+                copies.load(std::memory_order_relaxed) - copies_before == (no_share ? 1 : 0),
+            "shared encoded holder fallback changed copy-on-write behavior");
+    std::vector<uint8_t> actual(bytes.size());
+    require(gst_buffer_get_size(output) == bytes.size() &&
+                gst_buffer_extract(output, 0, actual.data(), actual.size()) == actual.size() &&
+                actual == bytes,
+            "shared encoded holder fallback changed payload");
+    require(!GST_CLOCK_TIME_IS_VALID(GST_BUFFER_PTS(source)) &&
+                !GST_CLOCK_TIME_IS_VALID(GST_BUFFER_DTS(source)),
+            "shared encoded holder fallback modified the caller's header");
+  }
+  fixture.finish();
+  std::cout << "[OK] shared untimed encoded holder transports with writable views off, "
+               "shareable copies=0, NO_SHARE copies=1 per push\n";
+}
+
+void check_encoded_source_timestamp_headers() {
+  using namespace simaai::neat;
+  const std::string caps = "video/x-h264,stream-format=(string)byte-stream,alignment=(string)au";
+  const std::vector<uint8_t> bytes{0, 0, 0, 1, 0x65};
+  struct Timing {
+    int64_t pts = -1;
+    int64_t dts = -1;
+    int64_t duration = -1;
+  };
+  constexpr std::array times{
+      Timing{}, Timing{0}, Timing{17}, Timing{-1, 31}, Timing{71, 47}, Timing{-1, -1, 29}, Timing{},
+  };
+  std::array<EncodedHeader, times.size()> disabled{};
+  std::array<EncodedHeader, times.size()> enabled{};
+  std::array<std::pair<GstClockTime, GstClockTime>, times.size()> clock_windows{};
+  for (const bool do_timestamp : {false, true}) {
+    EncodedTimestampFixture fixture(caps, bytes, do_timestamp, do_timestamp, true);
+    for (std::size_t i = 0; i < times.size(); ++i) {
+      const auto& time = times[i];
+      const auto sample = make_encoded_sample(bytes, caps, time.pts, time.dts, time.duration);
+      const GstClockTime before = gst_element_get_current_running_time(fixture.src.get());
+      require(GST_CLOCK_TIME_IS_VALID(before), "encoded timestamp fixture clock is unavailable");
+      require(fixture.stream.try_push_message(sample),
+              "encoded header fixture did not accept input");
+      const auto pulled = fixture.pull();
+      GstBuffer* buffer = gst_sample_get_buffer(pulled.get());
+      require(buffer != nullptr, "encoded header fixture output has no buffer");
+      std::vector<uint8_t> actual(bytes.size());
+      require(gst_buffer_get_size(buffer) == bytes.size() &&
+                  gst_buffer_extract(buffer, 0, actual.data(), actual.size()) == actual.size() &&
+                  actual == bytes,
+              "encoded header fixture changed the payload");
+      (do_timestamp ? enabled : disabled)[i] = {GST_BUFFER_PTS(buffer), GST_BUFFER_DTS(buffer),
+                                                GST_BUFFER_DURATION(buffer)};
+      if (do_timestamp) {
+        clock_windows[i] = {before, gst_element_get_current_running_time(fixture.src.get())};
+      }
+      require(sample.pts_ns == time.pts && sample.dts_ns == time.dts &&
+                  sample.duration_ns == time.duration,
+              "encoded input mutated caller timing");
+    }
+    fixture.finish();
+  }
+
+  for (std::size_t i : {1, 2}) {
+    const auto expected_pts = static_cast<GstClockTime>(times[i].pts);
+    require(disabled[i].pts == expected_pts && !GST_CLOCK_TIME_IS_VALID(disabled[i].dts),
+            "timestamping opt-out must preserve a PTS-only encoded header");
+    require(enabled[i].pts == expected_pts && !GST_CLOCK_TIME_IS_VALID(enabled[i].dts),
+            "encoded InputStream PTS-only header acquired a competing DTS: PTS=" +
+                std::to_string(enabled[i].pts) + ", DTS=" + std::to_string(enabled[i].dts) +
+                ", caller PTS=" + std::to_string(expected_pts));
+  }
+  require(enabled[3].dts == 31 && enabled[3].pts == disabled[3].pts && disabled[3].dts == 31,
+          "timestamping must not change the DTS-only encoded header");
+  require(enabled[4].pts == 71 && enabled[4].dts == 47 && disabled[4].pts == 71 &&
+              disabled[4].dts == 47,
+          "explicit distinct PTS and DTS must survive encoded ingress");
+  for (std::size_t i : {0, 5, 6}) {
+    const auto [before, after] = clock_windows[i];
+    require(GST_CLOCK_TIME_IS_VALID(after) && enabled[i].pts == enabled[i].dts &&
+                enabled[i].pts >= before && enabled[i].pts <= after,
+            "untimed encoded input must receive source running time");
+    // BaseSrc may use segment zero for its first buffer even with auto timestamping off.
+    require((!GST_CLOCK_TIME_IS_VALID(disabled[i].pts) || (i == 0 && disabled[i].pts == 0)) &&
+                (!GST_CLOCK_TIME_IS_VALID(disabled[i].dts) || (i == 0 && disabled[i].dts == 0)),
+            "disabled encoded timestamping must not introduce running time");
+  }
+  require(enabled[5].duration == 29 && disabled[5].duration == 29,
+          "timestamp fallback must retain explicit duration");
+}
+
+void check_retained_encoded_timing() {
+  using namespace simaai::neat;
+  const ScopedEnv view_enabled("SIMA_GST_ZERO_COPY_WRITABLE_VIEW", "1");
+  const std::string caps = "video/x-h264,stream-format=(string)byte-stream,alignment=(string)au";
+  const std::vector<uint8_t> bytes{0, 0, 0, 1, 0x65};
+  EncodedTimestampFixture fixture(caps, bytes, true, true, false);
+  gboolean automatic = TRUE;
+  g_object_get(fixture.src.get(), "do-timestamp", &automatic, nullptr);
+  require(!automatic, "encoded InputStream did not take over source timestamp fallback");
+  for (int i = 0; i < 3; ++i) {
+    auto holder = make_gst_encoded_sample(caps, bytes);
+    GstBuffer* source = gst_sample_get_buffer(holder.get());
+    GST_BUFFER_PTS(source) = i == 0 ? 0 : 17;
+    GST_BUFFER_DTS(source) = i == 2 ? 11 : GST_CLOCK_TIME_NONE;
+    GST_BUFFER_DURATION(source) = 23;
+    GST_BUFFER_FLAG_SET(source, GST_BUFFER_FLAG_MARKER);
+    const EncodedHeader original{GST_BUFFER_PTS(source), GST_BUFFER_DTS(source),
+                                 GST_BUFFER_DURATION(source)};
+    auto message = sample_from_gst_encoded(holder.get(), caps);
+    if (i == 0) {
+      require(fixture.stream.try_push_holder(message.tensors.front().storage->holder),
+              "retained direct encoded holder was not accepted");
+    } else {
+      if (i == 2)
+        message.pts_ns = 71;
+      require(fixture.stream.try_push_message(message),
+              "retained encoded message was not accepted");
+    }
+    const auto pulled = fixture.pull();
+    GstBuffer* output = gst_sample_get_buffer(pulled.get());
+    require(output && GST_BUFFER_PTS(output) == (i == 2 ? 71 : original.pts) &&
+                GST_BUFFER_DTS(output) == original.dts && GST_BUFFER_DURATION(output) == 23 &&
+                GST_BUFFER_FLAG_IS_SET(output, GST_BUFFER_FLAG_MARKER),
+            "encoded holder transport lost retained timing, override or marker");
+    require(gst_buffer_peek_memory(output, 0) == gst_buffer_peek_memory(source, 0) &&
+                GST_BUFFER_PTS(source) == original.pts && GST_BUFFER_DTS(source) == original.dts &&
+                GST_BUFFER_DURATION(source) == original.duration,
+            "encoded holder transport replaced memory or mutated caller timing");
+  }
+  fixture.finish();
+}
+
+void check_encoded_clock_and_source_options() {
+  using namespace simaai::neat;
+  const std::string caps = "video/x-h264,stream-format=(string)byte-stream,alignment=(string)au";
+  const std::vector<uint8_t> bytes{0, 0, 0, 1, 0x65};
+  const auto untimed = make_encoded_sample(bytes, caps);
+  for (const bool before_clock : {false, true}) {
+    // A requested timestamp must not override a disabled source or invent a clock.
+    EncodedTimestampFixture fixture(caps, bytes, before_clock, true, true, before_clock);
+    if (before_clock) {
+      require(!GST_CLOCK_TIME_IS_VALID(gst_element_get_current_running_time(fixture.src.get())),
+              "paused fixture already has running time");
+    }
+    for (int i = 0; i < 2; ++i)
+      require(fixture.stream.try_push_message(untimed), "untimed encoded control was not accepted");
+    if (before_clock)
+      fixture.set_state(GST_STATE_PLAYING);
+    for (int i = 0; i < 2; ++i) {
+      const auto pulled = fixture.pull();
+      GstBuffer* output = gst_sample_get_buffer(pulled.get());
+      require(output &&
+                  (!GST_CLOCK_TIME_IS_VALID(GST_BUFFER_PTS(output)) ||
+                   (i == 0 && GST_BUFFER_PTS(output) == 0)) &&
+                  (!GST_CLOCK_TIME_IS_VALID(GST_BUFFER_DTS(output)) ||
+                   (i == 0 && GST_BUFFER_DTS(output) == 0)),
+              "encoded fallback ran without an enabled source and a running clock");
+    }
+    fixture.finish();
+  }
+  for (const bool override_non_live : {false, true}) {
+    const ScopedEnv not_live("SIMA_APPSRC_NOT_LIVE", override_non_live ? "1" : nullptr);
+    Graph graph;
+    InputOptions source;
+    source.payload_type = PayloadType::Encoded;
+    source.caps_override = caps;
+    source.memory_policy = sima_test::legacy_input_policy::SystemMemory;
+    source.is_live = override_non_live;
+    source.do_timestamp = true;
+    graph.add(nodes::Input(source));
+    graph.add(nodes::Output(OutputOptions::EveryFrame(2)));
+    RunOptions options;
+    options.output_memory = OutputMemory::ZeroCopy;
+    options.startup_preflight = true;
+    auto run = graph.build(Sample{untimed}, options);
+    for (int i = 0; i < 3; ++i) {
+      require(run.push(Sample{untimed}), "non-live encoded control was not accepted");
+      const auto output = run.pull(1000);
+      require(output.has_value(), "non-live encoded control timed out");
+      require_encoded_holder_sample(*output, EncodedSpec::Codec::H264, "non-live encoded control");
+      GstBuffer* buffer = gst_sample_get_buffer(
+          static_cast<GstSample*>(output->tensors.front().storage->holder.get()));
+      require(buffer != nullptr, "missing non-live encoded transport header");
+      if (i > 0) {
+        require(override_non_live ? !GST_CLOCK_TIME_IS_VALID(GST_BUFFER_PTS(buffer)) &&
+                                        !GST_CLOCK_TIME_IS_VALID(GST_BUFFER_DTS(buffer))
+                                  : GST_CLOCK_TIME_IS_VALID(GST_BUFFER_PTS(buffer)) &&
+                                        GST_BUFFER_PTS(buffer) == GST_BUFFER_DTS(buffer),
+                "encoded timestamping did not preserve non-live source options");
+      }
+    }
+    run.close_input();
+    Sample extra;
+    require(run.pull(1000, extra) == PullStatus::Closed, "non-live encoded control did not drain");
+    run.stop();
+  }
+}
+
+void check_stop_with_pending_encoded_push() {
+  using namespace simaai::neat;
+  using namespace std::chrono_literals;
+  Graph graph;
+  InputOptions source;
+  source.payload_type = PayloadType::Encoded;
+  source.caps_override = "video/x-h264,stream-format=(string)byte-stream,alignment=(string)au";
+  source.memory_policy = sima_test::legacy_input_policy::SystemMemory;
+  graph.add(nodes::Input(source));
+  graph.add(nodes::Output(OutputOptions::EveryFrame(2)));
+  RunOptions options;
+  options.queue_depth = 1;
+  options.overflow_policy = OverflowPolicy::Block;
+  options.startup_preflight = false;
+  const auto sample = make_encoded_sample({0, 0, 0, 1, 0x65}, source.caps_override);
+  auto run = graph.build(Sample{sample}, options);
+  require(run.push(Sample{sample}) && run.pull(1000).has_value(), "encoded stop warmup failed");
+  auto core = std::const_pointer_cast<runtime::RunCore>(run_internal::core(run));
+  require(core != nullptr, "encoded stop fixture has no input worker");
+
+  // Park the worker after dequeue and before transport, as in the appsrc stop race test.
+  std::unique_lock gate(core->latency_mu);
+  require(run.try_push(Sample{sample}), "encoded stop fixture did not enqueue input");
+  bool dequeued = false;
+  auto deadline = std::chrono::steady_clock::now() + 3s;
+  while (std::chrono::steady_clock::now() < deadline) {
+    {
+      std::lock_guard lock(core->pipeline.in_mu);
+      dequeued = core->pipeline.in_queue.empty();
+    }
+    if (dequeued)
+      break;
+    std::this_thread::sleep_for(1ms);
+  }
+  require(dequeued && run.try_push(Sample{sample}), "encoded stop fixture has no pending input");
+  auto stopped = std::async(std::launch::async, [&] { run.stop(); });
+  deadline = std::chrono::steady_clock::now() + 1s;
+  while (!core->stop_requested.load() && std::chrono::steady_clock::now() < deadline)
+    std::this_thread::sleep_for(1ms);
+  const bool stopping = core->stop_requested.load();
+  gate.unlock();
+  stopped.get();
+  require(stopping && core->pipeline.input_thread_done.load(),
+          "encoded stop did not finish the pending input worker");
+  require(!run.try_push(Sample{sample}), "closed encoded input accepted another push");
+  run.close();
+}
+
 } // namespace
 
 int main() {
   try {
     using namespace simaai::neat;
     simaai::neat::gst_init_once();
+
+    check_untimed_shared_encoded_holder_without_writable_views();
+    check_encoded_source_timestamp_headers();
+    check_retained_encoded_timing();
+    check_encoded_clock_and_source_options();
+    check_stop_with_pending_encoded_push();
 
     Sample sample =
         make_encoded_sample(std::vector<uint8_t>(10, 0xAB), "video/x-h264", 100, 200, 300);

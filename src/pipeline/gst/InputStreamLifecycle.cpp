@@ -100,6 +100,16 @@ InputStream InputStream::create(GstElement* pipeline, GstElement* appsrc, GstEle
   }
   state->alloc_bytes = spec.required_bytes_actual;
 
+  if (appsrc && spec.kind == SampleMediaKind::Encoded) {
+    gboolean configured = FALSE;
+    g_object_get(appsrc, "do-timestamp", &configured, nullptr);
+    state->src_opt.do_timestamp = src_opt.do_timestamp && configured;
+    if (configured) {
+      // BaseSrc can add a competing DTS even when the caller supplied PTS.
+      g_object_set(appsrc, "do-timestamp", FALSE, nullptr);
+    }
+  }
+
   return InputStream(std::move(state));
 }
 

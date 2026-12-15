@@ -114,6 +114,10 @@ run.push("video", [sample])
 
 The `caps_string` tells the graph what the bytes mean. `port_name` ties the sample to the graph input name. If you have decoded pixels, do not use this path; create an image tensor or image sample instead.
 
+Pass the source presentation timestamp as `pts_ns`. If the source also provides a decode timestamp, pass it as `dts_ns`; it can differ from the presentation timestamp when frames are reordered. If you don't have a decode timestamp, leave it unset rather than copying the presentation timestamp.
+
+By default, a live encoded input uses the pipeline's running time as a fallback only when neither timestamp is set and that time is available. It does not add a decode timestamp to a sample that supplies only a presentation timestamp. Set `do_timestamp=False` on the input to disable this fallback.
+
 For a parsed H.265 access unit, use
 `video/x-h265,parsed=true,stream-format=byte-stream,alignment=au`. The H.265
 decoder path requires HEVC Main profile, 8-bit, 4:2:0 input.

@@ -105,7 +105,9 @@ struct InputOptions {
   std::string caps_override;
 
   bool is_live = true;         ///< Mark the source as live (`appsrc` `is-live`).
-  bool do_timestamp = true;    ///< Let `appsrc` stamp PTS on push.
+  /// Enable source timestamping. An encoded input only uses running time when neither PTS nor
+  /// DTS is set and the source has a running time available.
+  bool do_timestamp = true;
   bool block = true;           ///< Block on pool exhaustion instead of dropping.
   int stream_type = 0;         ///< `GST_APP_STREAM_TYPE_STREAM` by default.
   std::uint64_t max_bytes = 0; ///< `appsrc` `max-bytes` back-pressure threshold. `0` = unlimited.

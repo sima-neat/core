@@ -1304,6 +1304,25 @@ void write_holder_timing_if_needed_or_throw(GstBuffer** buffer, const SampleSpec
   }
 }
 
+bool apply_encoded_timestamp_fallback(GstBuffer** buffer, GstElement* appsrc, bool enabled) {
+  if (!enabled || GST_BUFFER_PTS(*buffer) != GST_CLOCK_TIME_NONE ||
+      GST_BUFFER_DTS(*buffer) != GST_CLOCK_TIME_NONE) {
+    return true;
+  }
+  const auto running_time = gst_element_get_current_running_time(appsrc);
+  if (!GST_CLOCK_TIME_IS_VALID(running_time)) {
+    return true;
+  }
+  // Consume the owned reference, using the same copy-on-write operation as appsrc.
+  *buffer = gst_buffer_make_writable(*buffer);
+  if (!*buffer) {
+    return false;
+  }
+  GST_BUFFER_PTS(*buffer) = running_time;
+  GST_BUFFER_DTS(*buffer) = running_time;
+  return true;
+}
+
 bool push_holder_transport(
     InputStream::State& st, const std::shared_ptr<void>& holder, const char* where,
     bool record_timings, const std::optional<int64_t>& frame_id_override,
@@ -1466,6 +1485,10 @@ bool push_holder_transport(
   validate_holder_video_meta_or_throw(st, buf);
   (void)prepare_holder_buffer_for_zero_copy_transfer(
       &buf, fail_msg, holder, where ? where : "InputStream::push_holder_transport");
+  if (metadata_spec && metadata_spec->kind == SampleMediaKind::Encoded &&
+      !apply_encoded_timestamp_fallback(&buf, st.appsrc, st.src_opt.do_timestamp)) {
+    throw std::runtime_error("InputStream: failed to prepare encoded holder timestamps");
+  }
 
   if (GstSample* sample = holder_as_gstsample(holder)) {
     const bool has_tensor_set = buf && simaai::gst::tensor_buffer_has_canonical_meta(buf);
@@ -1614,6 +1637,9 @@ bool try_push_message_encoded(InputStream::State& st, const Sample& msg,
     release_input_buffer(buf, "InputStream::try_push_message:encoded_timing_fail");
     throw std::runtime_error(
         "InputStream::try_push_message(encoded): failed to write sample timing metadata");
+  }
+  if (!apply_encoded_timestamp_fallback(&buf, st.appsrc, st.src_opt.do_timestamp)) {
+    throw std::runtime_error("InputStream: failed to prepare encoded buffer timestamps");
   }
 
   std::chrono::steady_clock::time_point t_push_start{};

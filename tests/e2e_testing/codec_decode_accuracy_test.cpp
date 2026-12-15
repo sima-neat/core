@@ -12,6 +12,7 @@
 #include "support/legacy_input_memory_policy.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
@@ -19,6 +20,8 @@
 #include <iostream>
 #include <numeric>
 #include <set>
+#include <string_view>
+#include <thread>
 
 namespace {
 using namespace simaai::neat;
@@ -91,6 +94,68 @@ std::vector<Sample> load_access_units(const fs::path& path, SimaDecodeType codec
   return frames;
 }
 
+std::vector<Sample> presentation_only(const std::vector<Sample>& access_units) {
+  std::vector<Sample> frames;
+  frames.reserve(access_units.size());
+  for (const auto& au : access_units) {
+    // Construct from bytes so no retained GstBuffer can carry the original DTS.
+    frames.push_back(make_encoded_sample(au.tensors.front().copy_payload_bytes(), au.caps_string,
+                                         au.pts_ns, -1, au.duration_ns));
+  }
+  return frames;
+}
+
+void push_access_units(Run& run, const std::vector<Sample>& frames, bool pace) {
+  const auto start = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
+  for (const auto& frame : frames) {
+    if (pace)
+      std::this_thread::sleep_until(start + std::chrono::nanoseconds(frame.pts_ns));
+    require(run.push(Sample{frame}), "encoded input was rejected");
+  }
+  run.close_input();
+}
+
+void run_parser_case(const std::string& name, const std::vector<Sample>& frames,
+                     SimaDecodeType codec, bool do_timestamp) {
+  Graph graph(name);
+  InputOptions input;
+  input.payload_type = PayloadType::Encoded;
+  input.caps_override = frames.front().caps_string;
+  input.memory_policy = sima_test::legacy_input_policy::SystemMemory;
+  input.do_timestamp = do_timestamp;
+  graph.add(nodes::Input(input));
+  add_parser(graph, codec);
+  graph.add(nodes::Output(OutputOptions::EveryFrame(2)));
+  RunOptions options;
+  options.output_memory = OutputMemory::Owned;
+  options.overflow_policy = OverflowPolicy::Block;
+  options.queue_depth = 4;
+  options.startup_preflight = false;
+  auto run = graph.build(Sample{frames.front()}, options);
+  auto producer = std::async(std::launch::async, [&] { push_access_units(run, frames, true); });
+  try {
+    for (std::size_t i = 0; i < frames.size(); ++i) {
+      const auto output = pull_frame(run);
+      require(sample_payload_type(output) == PayloadType::Encoded, name + ": expected encoded AU");
+      require(output.pts_ns == frames[i].pts_ns, name + ": PTS changed at AU " + std::to_string(i) +
+                                                     " (expected " +
+                                                     std::to_string(frames[i].pts_ns) + ", got " +
+                                                     std::to_string(output.pts_ns) + ")");
+    }
+    Sample extra;
+    PullError error;
+    require(run.pull(5000, extra, &error) == PullStatus::Closed,
+            name + ": missing EOS or extra AU");
+    producer.get();
+    run.stop();
+  } catch (...) {
+    run.stop();
+    producer.wait();
+    throw;
+  }
+  std::cout << "[OK] " << name << " access units=" << frames.size() << "\n";
+}
+
 std::vector<std::uint8_t> visible_pixels(const Sample& sample, bool i420, int width, int height) {
   const auto tensors = tensors_from_sample(sample, true);
   require(tensors.size() == 1, "expected one decoded tensor");
@@ -106,7 +171,7 @@ std::vector<std::uint8_t> visible_pixels(const Sample& sample, bool i420, int wi
 void run_case(const std::string& name, std::vector<Sample> frames,
               const std::vector<std::uint8_t>& reference, SimaDecodeOptions decode,
               OutputMemory memory, int width, int height, int fps,
-              const char* custom_decoder = nullptr) {
+              const char* custom_decoder = nullptr, bool parse_ingress = false) {
   const bool i420 = decode.out_format == FormatTag::I420;
   const std::size_t frame_bytes = static_cast<std::size_t>(width * height * 3 / 2);
   require(reference.size() >= frames.size() * frame_bytes, "short software reference");
@@ -129,6 +194,8 @@ void run_case(const std::string& name, std::vector<Sample> frames,
   input.block = true;
   input.pool_max_buffers = 4;
   graph.add(nodes::Input(input));
+  if (parse_ingress)
+    add_parser(graph, decode.type);
   decode.dec_width = width;
   decode.dec_height = height;
   decode.dec_fps = fps;
@@ -144,12 +211,8 @@ void run_case(const std::string& name, std::vector<Sample> frames,
   // A single AU cannot emit reordered video. Build with preflight enabled and push the full stream.
   options.startup_preflight = true;
   auto run = graph.build(Sample{frames.front()}, options);
-  auto producer = std::async(std::launch::async, [&] {
-    for (const auto& frame : frames) {
-      require(run.push(Sample{frame}), "encoded input was rejected");
-    }
-    run.close_input();
-  });
+  const bool pace = parse_ingress && frames.front().dts_ns < 0;
+  auto producer = std::async(std::launch::async, [&] { push_access_units(run, frames, pace); });
   Sample retained;
   std::vector<std::uint8_t> retained_bytes;
   try {
@@ -158,8 +221,10 @@ void run_case(const std::string& name, std::vector<Sample> frames,
       const auto& expected = frames[presentation[i]];
       require(out.owned == (memory == OutputMemory::Owned), "output ownership mode changed");
       require(out.pts_ns == expected.pts_ns, "presentation timestamp/order changed");
-      require(out.dts_ns == expected.dts_ns && out.duration_ns == expected.duration_ns,
-              "frame timing changed");
+      if (!parse_ingress) {
+        require(out.dts_ns == expected.dts_ns && out.duration_ns == expected.duration_ns,
+                "frame timing changed");
+      }
       require(out.stream_id == expected.stream_id, "stream identity changed");
       require(out.frame_id == expected.frame_id, "decoder source frame identity changed");
       require(out.attributes == expected.attributes, "frame attributes shifted");
@@ -192,19 +257,35 @@ void run_case(const std::string& name, std::vector<Sample> frames,
 }
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
   try {
+    const bool parser_only = argc == 2 && std::string_view(argv[1]) == "--parser-only";
+    require(argc == 1 || parser_only, "expected no argument or --parser-only");
     gst_init_once();
     const auto root = sima_test::test_codec_perf_h264_fixture_path().parent_path();
     for (auto codec : {SimaDecodeType::H264, SimaDecodeType::H265}) {
       const std::string name = codec == SimaDecodeType::H264 ? "h264" : "h265";
+      const auto no_b = codec == SimaDecodeType::H264
+                            ? sima_test::test_codec_perf_h264_fixture_path()
+                            : sima_test::test_codec_perf_h265_fixture_path();
+      const auto both = load_access_units(no_b, codec, false);
+      const auto pts_only = presentation_only(both);
+      run_parser_case(name + "-parser-pts-only", pts_only, codec, true);
+      run_parser_case(name + "-parser-explicit-dts", both, codec, true);
+      run_parser_case(name + "-parser-timestamp-opt-out", pts_only, codec, false);
+      if (parser_only)
+        continue;
+
       SimaDecodeOptions options;
       options.type = codec;
       options.decoder_tuning = "default";
-      run_case(name + "-ipb-auto", load_access_units(root / (name + "_ipb.mp4"), codec, true),
-               read_bytes(root / (name + "_ipb.nv12")), options,
+      const auto reordered = load_access_units(root / (name + "_ipb.mp4"), codec, true);
+      const auto reordered_pixels = read_bytes(root / (name + "_ipb.nv12"));
+      run_case(name + "-ipb-auto", reordered, reordered_pixels, options,
                codec == SimaDecodeType::H264 ? OutputMemory::ZeroCopy : OutputMemory::Owned, 160,
                96, 10);
+      run_case(name + "-ipb-parser", reordered, reordered_pixels, options, OutputMemory::Owned, 160,
+               96, 10, nullptr, true);
       if (codec == SimaDecodeType::H264) {
         for (const auto* decoder : {"neatdecoder", "neatdecoder dec-type=\"H264\""}) {
           run_case(decoder, load_access_units(root / "h264_ipb.mp4", codec, true),
@@ -212,17 +293,18 @@ int main() {
                    decoder);
         }
       }
-      const auto no_b = codec == SimaDecodeType::H264
-                            ? sima_test::test_codec_perf_h264_fixture_path()
-                            : sima_test::test_codec_perf_h265_fixture_path();
       options.decoder_tuning = "throughput-low-latency";
       options.input_buffers = 2;
       options.num_buffers = 4;
-      run_case(name + "-no-b-overrides", load_access_units(no_b, codec, false),
-               read_bytes(root / (name + "_no_b.nv12")), options,
+      const auto no_b_pixels = read_bytes(root / (name + "_no_b.nv12"));
+      run_case(name + "-no-b-pts-only-parser", pts_only, no_b_pixels, options, OutputMemory::Owned,
+               1280, 720, 30, nullptr, true);
+      run_case(name + "-no-b-overrides", both, no_b_pixels, options,
                codec == SimaDecodeType::H264 ? OutputMemory::Owned : OutputMemory::ZeroCopy, 1280,
                720, 30);
     }
+    if (parser_only)
+      return 0;
     std::vector<Sample> jpeg;
     std::vector<std::uint8_t> reference;
     for (int i = 0; i < 4; ++i) {
