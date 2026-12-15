@@ -177,6 +177,20 @@ void direct_serve_timeout_still_stops_and_joins() {
   server.stop();
 }
 
+// Replacing a started server by move assignment must stop it, so the replacement can serve the
+// same port.
+void move_assignment_stops_the_replaced_server() {
+  const auto port = pick_free_port();
+  GenAIServer server({"127.0.0.1", port});
+  server.start();
+  require(can_connect(port), "start() returned before the server accepted connections");
+  server = GenAIServer({"127.0.0.1", port});
+  require(!can_connect(port), "move assignment left the replaced server listening");
+  server.start();
+  require(can_connect(port), "the replacement did not serve the same port");
+  server.stop();
+}
+
 void queued_provider_admission_and_late_stop_source() {
   simaai::neat::genai::internal::ActiveStreams streams;
   streams.open();
@@ -277,6 +291,7 @@ RUN_TEST("unit_genai_server_port_in_use_regression_test", ([] {
            start_while_serve_is_running_throws();
            direct_serve_can_restart_after_stop_and_caller_join();
            direct_serve_timeout_still_stops_and_joins();
+           move_assignment_stops_the_replaced_server();
            queued_provider_admission_and_late_stop_source();
            unentered_audio_provider_releases_upload();
            failed_terminal_write_does_not_finish_the_sink();

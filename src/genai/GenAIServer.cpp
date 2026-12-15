@@ -817,7 +817,19 @@ struct GenAIServer::Impl {
       int enable = 1;
       ::setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &enable, sizeof(enable));
     });
+    // httplib::Server::stop() misses a listener that has not started. httplib marks itself
+    // running before it asks for this queue, so a stop() before then is seen here and closes the
+    // listener before it accepts; the default thread pool is kept.
+    http.new_task_queue = [this, make_queue = std::move(http.new_task_queue)] {
+      if (active_streams.closed())
+        http.stop();
+      return make_queue();
+    };
     configure_routes();
+  }
+
+  ~Impl() {
+    stop();
   }
 
   struct Entry {
@@ -1818,8 +1830,12 @@ struct GenAIServer::Impl {
     begin_serving();
     try {
       warmup_models_once();
-      if (!http.listen(options.host, options.port) && !active_streams.closed())
-        throw_listen_failure();
+      if (!http.listen(options.host, options.port)) {
+        if (!active_streams.closed())
+          throw_listen_failure();
+        // stop() asked for this end; only clear the "decommissioned" state of a failed bind.
+        http.stop();
+      }
     } catch (...) {
       finish_serving();
       throw;
@@ -1835,12 +1851,21 @@ struct GenAIServer::Impl {
   }
 
   void start() {
-    if (worker.joinable()) {
-      throw std::runtime_error("GenAIServer is already started");
+    {
+      std::lock_guard lock(lifecycle_mutex);
+      if (worker.joinable())
+        throw std::runtime_error("GenAIServer is already started");
     }
     begin_serving();
     try {
       warmup_models_once();
+      // Held until the listener is ready or has failed: a stop() closing admission in between
+      // would leave the readiness wait below without an end.
+      std::unique_lock lock(lifecycle_mutex);
+      if (active_streams.closed()) {
+        throw std::runtime_error("GenAIServer::start: stopped during warm-up; add models again "
+                                 "before restarting");
+      }
       // The worker binds and serves, so a failed thread launch never leaves the port bound. A
       // failed bind decommissions the server, which ends the readiness wait below; an exception
       // must not escape the worker, so its handler does the same.
@@ -1865,16 +1890,18 @@ struct GenAIServer::Impl {
 
   void stop() {
     bool serving;
+    std::thread background;
     {
       std::lock_guard lock(lifecycle_mutex);
       active_streams.close();
       serving = running;
+      background = std::move(worker);
     }
     // Streams that registered before close() can still attach their stop source after this.
     active_streams.cancel(std::nullopt);
     http.stop();
-    if (worker.joinable()) {
-      worker.join();
+    if (background.joinable()) {
+      background.join();
       finish_serving();
     } else if (!serving) {
       release_models();
@@ -1911,11 +1938,8 @@ struct GenAIServer::Impl {
 GenAIServer::GenAIServer(GenAIServerOptions options)
     : impl_(std::make_unique<Impl>(std::move(options))) {}
 
-GenAIServer::~GenAIServer() {
-  if (impl_) {
-    impl_->stop();
-  }
-}
+// Impl stops itself, so a server replaced by move assignment stops too.
+GenAIServer::~GenAIServer() = default;
 
 bool GenAIServer::model_supports_thinking(const GenAIModel& model) {
   return model.supports_thinking();

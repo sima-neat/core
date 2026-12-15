@@ -1,3 +1,4 @@
+#include "genai/GenAIModel.h"
 #include "genai/GenAIServer.h"
 #include "genai_direct_serve_test_utils.h"
 #include "genai_http_stream_test_utils.h"
@@ -15,12 +16,15 @@
 #include <chrono>
 #include <cmath>
 #include <cctype>
+#include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <future>
 #include <initializer_list>
 #include <iostream>
+#include <memory>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -1166,6 +1170,90 @@ void check_asr_stream(int port, const fs::path& audio_path) {
   }
 }
 
+bool serves_models(int port) {
+  httplib::Client client("127.0.0.1", port);
+  client.set_connection_timeout(1, 0);
+  client.set_read_timeout(5, 0);
+  const auto result = client.Get("/v1/models");
+  return result && result->status == 200;
+}
+
+// stop() while start() or serve() warms up must end that startup. A direct stream holds the
+// model, so the warm-up waits behind it until the test cancels the stream.
+void check_stop_during_warmup(const std::shared_ptr<simaai::neat::genai::GenAIModel>& model,
+                              bool background) {
+  using namespace std::chrono_literals;
+  const char* api = background ? "start()" : "serve()";
+  const int port = choose_free_port();
+  simaai::neat::genai::GenAIServer server({"127.0.0.1", static_cast<std::uint16_t>(port)});
+  server.add_model("llm", model);
+  simaai::neat::genai::GenerationRequest request;
+  request.prompt = "Write the numbers from 1 to 2000 separated by commas. Do not stop early.";
+  request.max_new_tokens = 1024;
+  auto stream = model->stream(request);
+  bool generating = false;
+  for (auto sample = stream.next(); sample && !sample->is_final; sample = stream.next()) {
+    generating = !sample->text.empty();
+    if (generating)
+      break;
+  }
+  require(generating, std::string(api) + ": the direct stream produced no text");
+
+  // Warm-up takes one more owner of each registered model while it waits.
+  const auto baseline = model.use_count();
+  auto starting = std::async(std::launch::async, [&] {
+    if (background)
+      server.start();
+    else
+      server.serve();
+  });
+  const auto deadline = std::chrono::steady_clock::now() + 60s;
+  while (model.use_count() <= baseline && std::chrono::steady_clock::now() < deadline)
+    std::this_thread::sleep_for(5ms);
+  const bool warming = model.use_count() > baseline;
+  server.stop();
+  stream.cancel();
+  std::optional<simaai::neat::genai::TokenSample> last;
+  for (auto sample = stream.next(); sample; sample = stream.next())
+    last = std::move(sample);
+
+  // Own the startup until it ends: a listener that escaped the stop is stopped once reachable.
+  bool escaped = false;
+  while (starting.wait_for(20ms) != std::future_status::ready) {
+    if (!escaped && serves_models(port)) {
+      escaped = true;
+      server.stop();
+    }
+  }
+  std::string error;
+  try {
+    starting.get();
+  } catch (const std::exception& e) {
+    error = e.what();
+  }
+  if (background && error.empty()) {
+    escaped = serves_models(port);
+    server.stop();
+  }
+
+  require(warming, std::string(api) + " did not reach the warm-up behind the direct stream");
+  require(last && last->is_final && last->finish_reason == "interrupted",
+          std::string(api) + ": the direct stream was not interrupted");
+  if (background) {
+    require_contains(error, "GenAIServer::start: stopped during warm-up",
+                     "start() must report a stop during warm-up");
+  } else {
+    require(error.empty(), "serve() stopped during warm-up threw: " + error);
+  }
+  require(!escaped, std::string(api) + " listened after stop() during warm-up");
+  require(server.model_names().empty(), std::string(api) + " kept models after the stop");
+  require(!serves_models(port), std::string(api) + " left the port served");
+  server.add_model("llm", model);
+  server.start();
+  require(serves_models(port), std::string(api) + ": restart after the stop did not serve");
+  server.stop();
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1264,13 +1352,18 @@ int main(int argc, char** argv) {
       request_text_completion(port, default_text_model);
       server.stop();
     });
+    // One text model for the remaining servers, so the warm-up cases can hold it.
+    const auto text_model =
+        std::make_shared<simaai::neat::genai::GenAIModel>(text_model_dir, text_model_options);
     regression("direct-serve-stop", [&] {
-      server.add_model(text_model_dir, "llm", text_model_options);
+      server.add_model("llm", text_model);
       simaai::neat::test::with_direct_genai_server(server, port, std::chrono::seconds(30), [&] {
         stop_during_stream(port, server, "/v1/chat/completions");
       });
       require(server.model_names().empty(), "direct serve did not release models after draining");
     });
+    regression("start-warmup-stop", [&] { check_stop_during_warmup(text_model, true); });
+    regression("serve-warmup-stop", [&] { check_stop_during_warmup(text_model, false); });
     for (const auto& failure : failures)
       std::cerr << "[ERR] " << failure << "\n";
     if (!failures.empty())

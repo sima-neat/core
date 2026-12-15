@@ -77,7 +77,9 @@ Calling `stop()` also removes every registered model; add the models again
 before restarting the same server object.
 `start()` waits until the server is listening. If the configured port is busy,
 it raises an exception and keeps the registered models. Retry once the port is
-free, or create a new server to use a different port.
+free, or create a new server to use a different port. If `stop()` is called
+during warm-up, the warm-up inference still finishes; then `start()` raises an
+exception and `serve()` returns, both without listening.
 
 `GenAIServer` does not provide authentication or TLS termination, and it allows
 CORS requests from any origin. Bind it only to a trusted interface or place it
@@ -321,9 +323,10 @@ it tries to write.
 For a background server started with `server.start()`, call `server.stop()`
 from the owning application. It requests cancellation of active streams
 before waiting for the background server to finish. Synchronous requests
-are not cancelled. For blocking C++ `serve()`, call `server.stop()` once the
-server is serving requests, then wait for `serve()` to return and join its
-calling thread before restarting or destroying the server. Serialize lifecycle
+are not cancelled. For blocking C++ `serve()`, call `server.stop()` from
+another thread once `serve()` has been called, then wait for `serve()` to
+return and join its calling thread before restarting or destroying the server.
+Wait the same way for a `start()` call that runs on another thread. Serialize lifecycle
 operations from the owning application.
 
 ## LoRA adapter switching
