@@ -33,7 +33,7 @@ SiMa.ai Neat Library 的版本資訊。
 ### NV12 影像輸入 {#v070-nv12-image-inputs}
 
 - `Tensor::from_cv_mat` 現在接受堆疊成 `CV_8UC1` 矩陣的 NV12 影像，`pyneat.Tensor.from_numpy` 也接受相同版面配置的二維 `uint8` 陣列。傳入 `ImageSpec::PixelFormat::NV12` 或 `image_format=pyneat.PixelFormat.NV12`，再以該張量作為種子建置，無須啟動解碼器。請參閱[為 NV12 影像輸入提供種子](/develop-apps/development-workflow/graph#seed-nv12-without-a-decoder)。
-- 具有列填補的影像檢視（例如較寬 `cv::Mat` 中的一個區域）現在也能作為種子或推送的影格。建置和推送只會複製可見的位元組。NV12 區域必須保留所有 Y 與 UV 列，並從偶數欄開始；其他 NV12 區域不會產生錯誤，但顏色會不正確。過去這類檢視會因 `storage too small for video input` 而遭拒絕。
+- 具有列填補的影像檢視（例如較寬 `cv::Mat` 中的一個區域）現在也能作為種子或推送的影格。建置和推送只會複製可見的位元組。過去這類檢視會因 `storage too small for video input` 而遭拒絕。NV12 區域必須保留所有已儲存的列，且寬度為偶數並從偶數欄開始。其他 NV12 區域可能遭拒絕，或在沒有錯誤的情況下產生不正確的顏色。
 - 在 PyNeat 中，以 `image_format=pyneat.PixelFormat.NV12` 匯入的二維陣列，現在的形狀是具有 Y 平面和 UV 平面的 `[H, W]`，而不是沒有平面的 `[H*3/2, W]`。這類張量沒有 `to_numpy()` 或 DLPack 匯出；請以 `copy_payload_bytes()` 搭配平面的位移和步幅讀取。過去的張量無法建置或執行。
 
 ### 棄用項目 {#v070-deprecations}
