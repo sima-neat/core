@@ -1617,10 +1617,16 @@ void require_graph_run_output_loan_stall_ends_on_stop() {
 }
 
 // A graph that stops its child segment ends the transport's loan wait without failing, and
-// keeps a premature end of stream that the child held back for its queued frame.
+// keeps a premature end of stream that the child recorded before the stop.
 void require_child_stop_ends_transport_loan_wait_quietly() {
   using namespace simaai::neat;
-  for (const bool premature_eos : {false, true}) {
+  enum class Eos { None, InLoanWait, BetweenPolls };
+  for (const Eos eos : {Eos::None, Eos::InLoanWait, Eos::BetweenPolls}) {
+    // The transport reports each empty poll under the child's latency_mu, where a test can hold it.
+    std::optional<ScopedEnv> poll_report;
+    if (eos == Eos::BetweenPolls) {
+      poll_report.emplace("SIMA_GRAPH_PIPELINE_DIAG_MS", "1");
+    }
     Graph graph;
     graph.add(nodes::Input("image"));
     graph.add(nodes::Output("output", OutputOptions::EveryFrame(4)));
@@ -1639,42 +1645,64 @@ void require_child_stop_ends_transport_loan_wait_quietly() {
     start.seed = seed;
     auto parent = runtime::RunCore::start(std::move(plan), std::move(start));
     const ScopeExit close_parent{[&] { parent->close(); }};
-    const auto child = parent->graph_execution().pipelines.front()->run_core;
+    auto& pipe = *parent->graph_execution().pipelines.front();
+    const auto child = pipe.run_core;
     require(child && child->holder_loan_gate && child->holder_loan_gate->enabled(),
             "internal transport fixture must lend child outputs");
-    // Downstream holders keep every child loan, so the transport waits for one.
+    const auto send_eos = [&] {
+      require(gst_element_send_event(child->pipeline.stream.pipeline_handle(), gst_event_new_eos()),
+              "failed to send EOS to child pipeline");
+      wait_for([&] { return child->stop_requested.load(); },
+               "child must observe the premature end of stream");
+    };
+    std::future<void> stopping;
+    std::unique_lock<std::mutex> hold_polls(child->latency_mu, std::defer_lock);
     int taken = 0;
-    while (child->holder_loan_gate->try_acquire()) {
-      ++taken;
-    }
     const ScopeExit give_back{[&] {
       for (; taken > 0; --taken) {
         child->holder_loan_gate->release();
       }
     }};
-    {
-      std::lock_guard lock(child->pipeline.out_mu);
-      child->pipeline.out_queue.push_back(make_legacy_device_gst_sample(1));
+    if (eos == Eos::BetweenPolls) {
+      hold_polls.lock();
+      const auto polls = pipe.transport.telemetry.pull_thread_pull_calls.load();
+      wait_for([&] { return pipe.transport.telemetry.pull_thread_pull_calls.load() > polls; },
+               "the graph transport never polled the child");
+      send_eos();
+      require(pipe.transport.telemetry.pull_thread_pull_calls.load() == polls + 1,
+              "the graph transport must wait between two polls");
+      stopping = std::async(std::launch::async, [&] { parent->stop(); });
+      wait_for([&] { return parent->graph_stop_requested(); }, "the graph never signalled stop");
+      hold_polls.unlock();
+      ready_within(stopping, "the graph stop never finished");
+    } else {
+      // Downstream holders keep every child loan, so the transport waits for one.
+      while (child->holder_loan_gate->try_acquire()) {
+        ++taken;
+      }
+      {
+        std::lock_guard lock(child->pipeline.out_mu);
+        child->pipeline.out_queue.push_back(make_legacy_device_gst_sample(1));
+      }
+      child->pipeline.out_cv.notify_all();
+      wait_for(
+          [&] {
+            std::lock_guard lock(child->pipeline.out_mu);
+            return child->pipeline.loan_stall.since.has_value();
+          },
+          "the graph transport never waited for a child loan");
+      if (eos == Eos::InLoanWait) {
+        send_eos();
+      }
+      parent->stop();
     }
-    child->pipeline.out_cv.notify_all();
-    wait_for(
-        [&] {
-          std::lock_guard lock(child->pipeline.out_mu);
-          return child->pipeline.loan_stall.since.has_value();
-        },
-        "the graph transport never waited for a child loan");
-    if (premature_eos) {
-      require(gst_element_send_event(child->pipeline.stream.pipeline_handle(), gst_event_new_eos()),
-              "failed to send EOS to child pipeline");
-      wait_for([&] { return child->stop_requested.load(); },
-               "child must observe the premature end of stream");
-    }
-    parent->stop();
     const auto error = parent->last_error_detail();
-    if (premature_eos) {
+    if (eos != Eos::None) {
       require(error.has_value() && error->code == error_codes::kUnexpectedEos &&
                   error->report.has_value(),
-              "a graph stop must keep the child's premature end of stream with its report, got: " +
+              std::string(eos == Eos::InLoanWait ? "in a loan wait" : "between two polls") +
+                  ": a graph stop must keep the child's premature end of stream with its report, "
+                  "got: " +
                   (error ? error->code + " " + error->message : std::string("no error")));
     } else {
       require(!error.has_value(), "a graph stop must not report the transport's loan wait: " +

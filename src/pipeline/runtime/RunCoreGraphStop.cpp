@@ -9,10 +9,12 @@
 #include <cstdio>
 #include <exception>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace simaai::neat::graph {
@@ -188,6 +190,10 @@ void RunCore::stop_graph() {
         // nulling diag_ctx() before an active MeasureScope can read it.
         if (!pipe->retained_diag) {
           pipe->retained_diag = pipe->run_core->pipeline.stream.diag_ctx();
+        }
+        // An error the child recorded but no pull reported yet; read before its stop adds one.
+        if (std::optional<PullError> recorded = pipe->run_core->last_error_detail()) {
+          set_terminal_error(std::move(*recorded));
         }
         pipe->run_core->close_input();
         pipe->run_core->stop();
