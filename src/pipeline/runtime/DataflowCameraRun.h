@@ -80,6 +80,16 @@ struct DataflowCameraRun {
   /// The layout of every camera's frames (a late camera's: as it is planned), the one owner of
   /// them; `frame` is the first answered camera's.
   DataflowMergeLayouts layouts;
+  /// Per camera (its chains, in order): its stream id, which its frames' Stamp::stream states, and
+  /// the frame rate a pull of its frames states (as framerate_milli, caps_fps_num and caps_fps_den
+  /// state the first answered camera's, the run's own).
+  struct Chain {
+    std::uint32_t stream = 0;
+    std::uint32_t framerate_milli = 0;
+    std::uint32_t caps_fps_num = 0;
+    std::uint32_t caps_fps_den = 0;
+  };
+  std::vector<Chain> chains;
   /// Each camera of the component (its chains, in order): what a failed pull names of it
   /// (dataflow_camera_codec).
   std::vector<DataflowCameraCodec> cameras;
@@ -201,16 +211,29 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
                       std::vector<DataflowOpenedCamera> sessions,
                       std::vector<std::optional<DataflowLateCamera>> late = {});
 
-// The caps text of a pulled frame, as GStreamer's Sample::caps_string states a decoded NV12 frame
-// ("video/x-raw, format=(string)NV12, width=(int)W, height=(int)H, framerate=(fraction)N/D"), or
-// for a chain that ends encoded its access units' (DataflowCameraRun::caps).
-std::string dataflow_camera_caps(const DataflowCameraRun& run);
+// The camera whose frame a pull gives, from the Fetch's camera (DataflowCameraRun::Fetched::
+// camera) and the message's Stamp::stream: that camera, or behind the merge (kMerged) the camera of
+// that stream (one look-up); kMerged for a frame of no camera (a pushed Input's), which the first
+// answered camera describes.
+std::uint32_t dataflow_frame_camera(const DataflowCameraRun& run, std::uint32_t camera,
+                                    std::uint32_t stream) noexcept;
+// The layout of camera `camera`'s frames (DataflowCameraRun::layouts); for kMerged, `frame`.
+const DataflowDecodedFrame& dataflow_camera_layout(const DataflowCameraRun& run,
+                                                   std::uint32_t camera) noexcept;
+// The caps text of a pulled frame of camera `camera` (kMerged: the first answered camera's), as
+// GStreamer's Sample::caps_string states a decoded frame ("video/x-raw, format=(string)NV12,
+// width=(int)W, height=(int)H, framerate=(fraction)N/D"): its layout's format and size, its own
+// rate; or for a chain that ends encoded its access units' (DataflowCameraRun::caps).
+std::string dataflow_camera_caps(const DataflowCameraRun& run,
+                                 std::uint32_t camera = DataflowCameraRun::kMerged);
 // An encoded chain's codec as a pull states it (DataflowCameraConfig::codec): the media type (a
 // GStreamer pull of h264parse's units states no payload tag). H.264 only; a second codec adds its
 // cases.
 const char* dataflow_encoded_media_type(EncodedSpec::Codec codec) noexcept;
-// A frame's duration from the frame rate, ns; -1 when no rate is known.
-std::int64_t dataflow_camera_frame_duration(const DataflowCameraRun& run) noexcept;
+// A frame's duration from the frame rate of camera `camera` (kMerged: the run's own), ns; -1 when
+// no rate is known.
+std::int64_t dataflow_camera_frame_duration(
+    const DataflowCameraRun& run, std::uint32_t camera = DataflowCameraRun::kMerged) noexcept;
 
 #pragma GCC visibility pop
 

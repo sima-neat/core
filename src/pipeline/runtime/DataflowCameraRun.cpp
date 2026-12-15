@@ -673,11 +673,6 @@ DataflowDecodedFrame decoded_frame(const DecodeOp::FrameSpec& frames) {
               std::get<df::TensorSpec>(frames.frames.payload).shape.dims[0].max)};
 }
 
-bool same_frame(const DataflowDecodedFrame& a, const DataflowDecodedFrame& b) noexcept {
-  return a.width == b.width && a.height == b.height && a.pitch == b.pitch &&
-         a.y_offset == b.y_offset && a.uv_offset == b.uv_offset && a.bytes == b.bytes;
-}
-
 } // namespace
 
 std::unique_ptr<DataflowCameraRun>
@@ -797,7 +792,7 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
   const bool by_layout = run->layouts.layouts.size() > 1U && merged && !model_route.empty() &&
                          merged->pushed_inputs.empty();
   for (std::size_t k = 0; k < n && !by_layout; ++k) {
-    if (!same_frame(decoded_frame(specs[k]), run->frame)) {
+    if (run->layouts.of[k] != run->layouts.of[lead]) {
       pipeline_internal::throw_dataflow_not_carried(
           where, {error_codes::kOptionOutOfRange, "the merge of " + std::to_string(n) + " cameras",
                   "node " + planned.chains[k].decoder_text + " gives " +
@@ -828,14 +823,24 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
       }
     }
   }
-  run->framerate_milli = first.stated_fps > 0 ? static_cast<std::uint32_t>(first.stated_fps) * 1000U
-                                              : descriptions[lead].framerate_milli;
-  if (first.local_fps_den > 0U) {
-    // A local camera: frames per 1000 s rounded from the fraction asked, which the caps text keeps.
-    run->framerate_milli = dataflow_local_framerate_milli(first);
-    run->caps_fps_num = first.local_fps_num;
-    run->caps_fps_den = first.local_fps_den;
+  for (std::size_t k = 0; k < n; ++k) {
+    const DataflowCameraConfig& camera = planned.chains[k];
+    DataflowCameraRun::Chain& chain = run->chains.emplace_back();
+    chain.stream = streams[k];
+    chain.framerate_milli = camera.stated_fps > 0
+                                ? static_cast<std::uint32_t>(camera.stated_fps) * 1000U
+                                : descriptions[k].framerate_milli;
+    if (camera.local_fps_den > 0U) {
+      // A local camera: frames per 1000 s rounded from the fraction asked, which the caps text
+      // keeps.
+      chain.framerate_milli = dataflow_local_framerate_milli(camera);
+      chain.caps_fps_num = camera.local_fps_num;
+      chain.caps_fps_den = camera.local_fps_den;
+    }
   }
+  run->framerate_milli = run->chains[lead].framerate_milli;
+  run->caps_fps_num = run->chains[lead].caps_fps_num;
+  run->caps_fps_den = run->chains[lead].caps_fps_den;
   run->binding.spec = frames.frames;
   run->binding.semantic.image =
       ImageSpec{first.yuv422 ? ImageSpec::PixelFormat::NV16 : ImageSpec::PixelFormat::NV12, ""};
@@ -1086,23 +1091,43 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
   return run;
 }
 
-std::string dataflow_camera_caps(const DataflowCameraRun& run) {
+std::uint32_t dataflow_frame_camera(const DataflowCameraRun& run, std::uint32_t camera,
+                                    std::uint32_t stream) noexcept {
+  if (camera != DataflowCameraRun::kMerged) {
+    return camera;
+  }
+  for (std::uint32_t k = 0; k < run.chains.size(); ++k) {
+    if (run.chains[k].stream == stream) {
+      return k;
+    }
+  }
+  return DataflowCameraRun::kMerged;
+}
+
+const DataflowDecodedFrame& dataflow_camera_layout(const DataflowCameraRun& run,
+                                                   std::uint32_t camera) noexcept {
+  return camera < run.layouts.of.size() ? run.layouts.layouts[run.layouts.of[camera]] : run.frame;
+}
+
+std::string dataflow_camera_caps(const DataflowCameraRun& run, std::uint32_t camera) {
   if (run.encoded) {
     return run.caps;
   }
-  std::uint64_t num = run.caps_fps_num;
-  std::uint64_t den = run.caps_fps_den;
+  const bool own = camera < run.chains.size();
+  const DataflowDecodedFrame& frame = dataflow_camera_layout(run, camera);
+  std::uint64_t num = own ? run.chains[camera].caps_fps_num : run.caps_fps_num;
+  std::uint64_t den = own ? run.chains[camera].caps_fps_den : run.caps_fps_den;
   if (den == 0U) {
-    num = run.framerate_milli;
+    num = own ? run.chains[camera].framerate_milli : run.framerate_milli;
     den = 1000U;
     const std::uint64_t g = num == 0U ? den : std::gcd(num, den);
     num /= g;
     den /= g;
   }
-  return std::string(run.frame.nv16 ? "video/x-raw, format=(string)NV16"
-                                    : "video/x-raw, format=(string)NV12") +
-         ", width=(int)" + std::to_string(run.frame.width) + ", height=(int)" +
-         std::to_string(run.frame.height) + ", framerate=(fraction)" + std::to_string(num) + "/" +
+  return std::string(frame.nv16 ? "video/x-raw, format=(string)NV16"
+                                : "video/x-raw, format=(string)NV12") +
+         ", width=(int)" + std::to_string(frame.width) + ", height=(int)" +
+         std::to_string(frame.height) + ", framerate=(fraction)" + std::to_string(num) + "/" +
          std::to_string(den);
 }
 
@@ -1119,10 +1144,11 @@ const char* dataflow_encoded_media_type(EncodedSpec::Codec codec) noexcept {
   }
 }
 
-std::int64_t dataflow_camera_frame_duration(const DataflowCameraRun& run) noexcept {
-  return run.framerate_milli == 0U
-             ? -1
-             : static_cast<std::int64_t>(1'000'000'000'000ULL / run.framerate_milli);
+std::int64_t dataflow_camera_frame_duration(const DataflowCameraRun& run,
+                                            std::uint32_t camera) noexcept {
+  const std::uint32_t milli =
+      camera < run.chains.size() ? run.chains[camera].framerate_milli : run.framerate_milli;
+  return milli == 0U ? -1 : static_cast<std::int64_t>(1'000'000'000'000ULL / milli);
 }
 
 } // namespace simaai::neat::runtime

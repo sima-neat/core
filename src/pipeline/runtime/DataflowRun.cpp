@@ -1447,13 +1447,16 @@ private:
       count_pulled(taken);
       return PullStatus::Ok;
     }
+    // The camera whose frame this is (behind a merge: its stream's), which describes it.
+    const std::uint32_t of =
+        dataflow_frame_camera(camera, fetched.camera, message.stamp().stream.value);
     if (sample) {
       TensorList tensors = std::move(sample->tensors);
       tensors.clear();
       if (fetched.routed) {
         *sample = dataflow_device::pulled_sample(camera.binding, streams_, owned,
                                                  std::move(message), std::move(tensors),
-                                                 dataflow_camera_frame_duration(camera));
+                                                 dataflow_camera_frame_duration(camera, of));
       } else {
         Sample& out = *sample;
         out = Sample{};
@@ -1461,12 +1464,12 @@ private:
         out.owned = owned;
         out.media_type = "video/x-raw";
         out.payload_type = PayloadType::Image;
-        out.payload_tag = camera.frame.nv16 ? "NV16" : "NV12";
+        out.payload_tag = dataflow_camera_layout(camera, of).nv16 ? "NV16" : "NV12";
         out.format = out.payload_tag;
-        out.caps_string = dataflow_camera_caps(camera);
+        out.caps_string = dataflow_camera_caps(camera, of);
         out.tensors = std::move(tensors);
         Tensor& frame = out.tensors.emplace_back();
-        camera_frame(camera, owned, message, frame);
+        camera_frame(camera, of, owned, message, frame);
         const Stamp& stamp = frame.stamp();
         pipeline_internal::apply_pulled_stamp(stamp, out);
         out.stream_label = stamp.stream_name;
@@ -1479,25 +1482,26 @@ private:
       }
       sample->pts_ns = pts;
       sample->dts_ns = -1;
-      sample->duration_ns = dataflow_camera_frame_duration(camera);
+      sample->duration_ns = dataflow_camera_frame_duration(camera, of);
     } else if (fetched.routed) {
       dataflow_device::pulled_tensors(camera.binding, streams_, owned, std::move(message), *list,
-                                      dataflow_camera_frame_duration(camera));
+                                      dataflow_camera_frame_duration(camera, of));
     } else {
       list->clear();
-      camera_frame(camera, owned, message, list->emplace_back());
+      camera_frame(camera, of, owned, message, list->emplace_back());
     }
     count_pulled(taken);
     return PullStatus::Ok;
   }
 
   // A camera frame without a Model route as the Tensor a pull gives, in a Sample or a TensorList
-  // alike: its planes and its envelope (the stamp and the media row, Tensor::metadata()).
-  void camera_frame(const DataflowCameraRun& camera, bool owned, const df::Message& message,
-                    Tensor& out) const {
-    dataflow_device::pulled_camera_frame(camera.frame, owned, message, out);
+  // alike: its planes and its envelope (the stamp and the media row, Tensor::metadata()), as camera
+  // `of` gives it (dataflow_frame_camera).
+  void camera_frame(const DataflowCameraRun& camera, std::uint32_t of, bool owned,
+                    const df::Message& message, Tensor& out) const {
+    dataflow_device::pulled_camera_frame(dataflow_camera_layout(camera, of), owned, message, out);
     out.envelope = codec::pulled_envelope(message.stamp(), message.media(), streams_,
-                                          dataflow_camera_frame_duration(camera));
+                                          dataflow_camera_frame_duration(camera, of));
   }
 
   // An encoded unit (a chain that ends encoded, or a tap beside the decoder) as the Tensor a pull
