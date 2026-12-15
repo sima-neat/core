@@ -359,6 +359,23 @@ void carried_rows() {
     opens_usb("USB: MJPEG into a SimaDecode (NV16) and a Model", std::move(g), kId);
   }
   {
+    // dec_width, dec_height and dec_fps equal to the camera's are accepted: dec_fps = 30 states a
+    // camera of 30000/1001 frames per second (a whole number, compared with the rate rounded).
+    CameraInputOptions opt = usb("MJPEG");
+    opt.framerate_num = 30000;
+    opt.framerate_den = 1001;
+    SimaDecodeOptions decode;
+    decode.type = SimaDecodeType::MJPEG;
+    decode.dec_width = 640;
+    decode.dec_height = 480;
+    decode.dec_fps = 30;
+    Graph g;
+    g.add(nodes::CameraInput(opt));
+    g.add(nodes::SimaDecode(decode));
+    g.add(nodes::Output());
+    opens_usb("USB: MJPEG into a SimaDecode stating the camera's size and rate", std::move(g), kId);
+  }
+  {
     // Any other node between the camera and its decoder (a Queue is allowed).
     SimaDecodeOptions decode;
     decode.type = SimaDecodeType::MJPEG;
@@ -408,6 +425,34 @@ void refused_rows() {
     g.connect(camera, nodes::Output("jpegs"));
     fails("USB: MJPEG to an Output beside a SimaDecode", std::move(g), error_codes::kPipelineShape,
           {"it feeds 2 nodes, and a camera's chain is one line from its source to its decoder"});
+  }
+  {
+    // A SimaDecode behind a USB camera that states another size or rate than the camera's.
+    const auto decoded = [](const SimaDecodeOptions& decode) {
+      CameraInputOptions opt = usb("MJPEG");
+      opt.framerate_num = 30000;
+      opt.framerate_den = 1001;
+      Graph g;
+      g.add(nodes::CameraInput(opt));
+      g.add(nodes::SimaDecode(decode));
+      g.add(nodes::Output());
+      return g;
+    };
+    SimaDecodeOptions decode;
+    decode.type = SimaDecodeType::MJPEG;
+    decode.dec_width = 1280;
+    decode.dec_height = 720;
+    refused("USB: MJPEG into a SimaDecode of another size", decoded(decode),
+            error_codes::kMediaCaps, "node SimaDecode",
+            "option SimaDecodeOptions::dec_width, dec_height = 1280x720 is not the camera's frame "
+            "size: its frames are 640x480 (CameraInput width, height)");
+    decode.dec_width = 0;
+    decode.dec_height = 0;
+    decode.dec_fps = 29;
+    refused("USB: MJPEG into a SimaDecode of another rate", decoded(decode),
+            error_codes::kMediaCaps, "node SimaDecode",
+            "option SimaDecodeOptions::dec_fps = 29 is not the camera's rate: it captures "
+            "30000/1001 frames per second (CameraInput framerate_num, framerate_den)");
   }
   refused("USB: YUYV", to_output(nodes::CameraInput(usb("YUYV"))), error_codes::kOptionOutOfRange,
           node(usb()),

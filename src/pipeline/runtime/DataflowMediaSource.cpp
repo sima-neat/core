@@ -586,10 +586,13 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
                   " (CameraInput width, height)";
       return std::nullopt;
     }
+    // dec_fps is a whole number: 30 states a camera of 30000/1001 as well as one of 30/1, so the
+    // camera's rate is compared rounded to the nearest whole number.
     if (decoder_fps > 0 &&
         (out.local_fps_den == 0U ||
-         std::uint64_t{out.local_fps_num} != std::uint64_t{out.local_fps_den} *
-                                                 static_cast<std::uint64_t>(decoder_fps))) {
+         (std::uint64_t{out.local_fps_num} + std::uint64_t{out.local_fps_den} / 2U) /
+                 std::uint64_t{out.local_fps_den} !=
+             static_cast<std::uint64_t>(decoder_fps))) {
       why->code = error_codes::kMediaCaps;
       why->subject = "node " + out.decoder_text;
       why->fact = "option SimaDecodeOptions::dec_fps = " + std::to_string(decoder_fps) +
