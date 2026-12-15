@@ -72,17 +72,6 @@ void require_not_contains(const std::string& haystack, const std::string& needle
   }
 }
 
-void require_throws_with(const std::function<void()>& fn, const std::string& needle,
-                         const std::string& label) {
-  try {
-    fn();
-  } catch (const std::exception& e) {
-    require_contains(e.what(), needle, label);
-    return;
-  }
-  throw std::runtime_error(label + ": expected exception");
-}
-
 std::optional<std::string> describe_backend_if_available(const Graph& graph,
                                                          const std::string& label) {
   try {
@@ -286,9 +275,9 @@ void check_h264_explicit_fallback_caps_without_probe() {
           "H264 explicit fallback output spec fps mismatch");
 
   opt.fallback_h264_height = -1;
-  require_throws_with([&]() { (void)simaai::neat::nodes::groups::RtspEncodedInput(opt); },
-                      "H.264 explicit caps require width, height, and fps",
-                      "H264 explicit fallback should reject incomplete caps");
+  require_neat_error([&]() { (void)simaai::neat::nodes::groups::RtspEncodedInput(opt); },
+                     simaai::neat::error_codes::kCaps,
+                     "H.264 explicit caps require width, height, and fps");
 }
 
 void check_mjpeg_encoded_group() {
@@ -847,20 +836,21 @@ void check_payload_type_resolution_matrix() {
 void check_invalid_codec_errors() {
   auto encoded = make_h264_encoded_options();
   encoded.codec = static_cast<simaai::neat::nodes::groups::RtspCodec>(999);
-  require_throws_with([&]() { (void)simaai::neat::nodes::groups::RtspEncodedInput(encoded); },
-                      "unsupported codec", "encoded group invalid codec");
-  require_throws_with(
-      [&]() { (void)simaai::neat::nodes::groups::RtspEncodedInputOutputSpec(encoded); },
-      "unsupported codec", "encoded output spec invalid codec");
+  const std::string invalid = simaai::neat::error_codes::kOptionOutOfRange;
+  require_neat_error([&]() { (void)simaai::neat::nodes::groups::RtspEncodedInput(encoded); },
+                     invalid, "RtspEncodedInput: unsupported codec");
+  require_neat_error(
+      [&]() { (void)simaai::neat::nodes::groups::RtspEncodedInputOutputSpec(encoded); }, invalid,
+      "RtspEncodedInputOutputSpec: unsupported codec");
 
   simaai::neat::nodes::groups::RtspDecodedInputOptions decoded;
   decoded.url = "rtsp://example.local/invalid";
   decoded.codec = static_cast<simaai::neat::nodes::groups::RtspCodec>(999);
-  require_throws_with([&]() { (void)simaai::neat::nodes::groups::RtspDecodedInput(decoded); },
-                      "unsupported codec", "decoded group invalid codec");
-  require_throws_with(
-      [&]() { (void)simaai::neat::nodes::groups::RtspDecodedInputOutputSpec(decoded); },
-      "unsupported codec", "decoded output spec invalid codec");
+  require_neat_error([&]() { (void)simaai::neat::nodes::groups::RtspDecodedInput(decoded); },
+                     invalid, "unsupported codec");
+  require_neat_error(
+      [&]() { (void)simaai::neat::nodes::groups::RtspDecodedInputOutputSpec(decoded); }, invalid,
+      "unsupported codec");
 }
 
 } // namespace

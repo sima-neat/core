@@ -8,7 +8,6 @@
 #include "nodes/groups/internal/RtspCodecMapping.h"
 #include "nodes/sima/SimaDecode.h"
 
-#include <stdexcept>
 #include <string>
 
 namespace simaai::neat::nodes::groups {
@@ -82,7 +81,7 @@ int resolve_source_fps(const RtspDecodedInputOptions& opt) {
   case RtspCodec::H265:
     return resolve_h265_source_fps(opt);
   }
-  throw std::invalid_argument("RtspDecodedInput: unsupported codec");
+  contracts::throw_invalid_option("RtspDecodedInput: unsupported codec");
 }
 
 int resolve_video_rate_fps(const RtspDecodedInputOptions& opt, int source_fps) {

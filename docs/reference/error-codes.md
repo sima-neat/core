@@ -36,11 +36,15 @@ If there is no more specific error, `Run::last_error()` explains that input-side
 For example, submitting to a run after `close_input()` raises `NeatError` with `runtime.push`
 if there is no more specific cause. Errors while waiting for output, including timeouts, are unchanged.
 
-Invalid inference terminal, preprocessing, RTSP frame-rate, and shared encoder settings now raise
-`NeatError` at the same validation point as before. In Python, replace `RuntimeError`-only or
-`ValueError`-only handlers for these submission and option errors with `except pyneat.NeatError`
-and branch on `error_code`. In C++, catch `NeatError` and read `report().error_code`; `std::invalid_argument`
-no longer catches these failures, but `std::runtime_error` still does.
+Invalid inference terminal and preprocessing settings now raise `NeatError` at the same validation
+point as before. So do invalid options of the video groups `RtspEncodedInput`, `RtspDecodedInput`,
+`HttpMjpegDecodedInput`, and `VideoSender`, and of the factories `SimaEncode`, `RTSPInput`
+(`pyneat.nodes.rtsp_input`), `HttpSource` (`pyneat.nodes.http_source`), and `MultipartJpegDemux`
+(`pyneat.nodes.multipart_jpeg_demux`). `normalize_multipart_header_capture()` still throws
+`std::invalid_argument`. In Python, replace `RuntimeError`-only or `ValueError`-only handlers for
+these submission and option errors with `except pyneat.NeatError` and branch on `error_code`. In
+C++, catch `NeatError` and read `report().error_code`; `std::invalid_argument` no longer catches
+these failures, but `std::runtime_error` still does.
 
 Use the C++ or Python constants rather than repeating string literals. Always keep a default path
 for codes introduced by a newer Neat Library build.
@@ -97,7 +101,7 @@ The same values are available in both language APIs:
 | Code | When raised | What to do |
 | --- | --- | --- |
 | `misconfig.pipeline_shape` | The graph topology, ingress selection, model stage selection, or combination of pipeline options is invalid. | Use an available input or stage name, correct the graph connections, or choose compatible options. |
-| `misconfig.caps` | A caps override, adjacent Node contract, or RTSP frame-rate configuration fails framework validation. | Align the declared format, dimensions, or rate. For RTSP rate conversion, enable `use_videorate` and configure `video_rate_fps` if needed. |
+| `misconfig.caps` | A caps override, adjacent Node contract, or RTSP or HTTP MJPEG frame-rate configuration fails framework validation. | Align the declared format, dimensions, or rate. For rate conversion, enable `use_videorate` and configure `video_rate_fps` if needed. |
 | `misconfig.input_shape` | An input is missing, the input count is wrong, or the input does not match the expected shape, layout, or data type. | Supply the required inputs with the expected shape, layout, and data type, or configure model preprocessing. |
 | `misconfig.sample_attributes` | A sample attribute key or value contains a NUL byte or invalid UTF-8. | Use valid UTF-8 without NUL bytes for both keys and values. |
 | `misconfig.runtime_abi_mismatch` | Neat and an installed runtime plugin use incompatible ABIs. | Install matching Neat Library and runtime-plugin builds. |

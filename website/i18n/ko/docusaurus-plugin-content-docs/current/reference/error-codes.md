@@ -32,8 +32,11 @@ Neat는 `NeatError` 및 `PullError`를 통해 유형 오류를 표시합니다. 
 예를 들어 `close_input()` 이후에 제출하면, 더 구체적인 원인이 없을 때 `runtime.push` 코드의
 `NeatError`가 발생합니다. 시간 초과를 포함하여 출력을 기다리는 동안의 오류는 바뀌지 않습니다.
 
-잘못된 추론 종료 단계, 전처리, RTSP 프레임 속도 및 공유 인코더 설정은 이전과 같은 검증
-시점에 `NeatError`를 발생시킵니다. Python에서 이 제출 및 설정 오류를 `RuntimeError` 또는 `ValueError`만
+잘못된 추론 종료 단계 및 전처리 설정은 이전과 같은 검증 시점에 `NeatError`를 발생시킵니다.
+비디오 그룹 `RtspEncodedInput`, `RtspDecodedInput`, `HttpMjpegDecodedInput`, `VideoSender`와
+팩터리 `SimaEncode`, `RTSPInput`(`pyneat.nodes.rtsp_input`), `HttpSource`(`pyneat.nodes.http_source`),
+`MultipartJpegDemux`(`pyneat.nodes.multipart_jpeg_demux`)의 잘못된 옵션도 마찬가지입니다.
+`normalize_multipart_header_capture()`는 여전히 `std::invalid_argument`를 발생시킵니다. Python에서 이 제출 및 설정 오류를 `RuntimeError` 또는 `ValueError`만
 잡아 처리했다면 `except pyneat.NeatError`로 바꾸고 `error_code`에 따라 분기하십시오.
 C++에서는 `NeatError`를 잡아 `report().error_code`를 읽으십시오. 이제
 `std::invalid_argument`로는 이 오류를 잡을 수 없지만 `std::runtime_error`로는 여전히 잡을 수 있습니다.
@@ -92,7 +95,7 @@ C++에서는 `NeatError`를 잡아 `report().error_code`를 읽으십시오. 이
 | 코드 | 발생 시점 | 해결 방법 |
 | --- | --- | --- |
 | `misconfig.pipeline_shape` | 그래프 토폴로지, 입력 경계 선택, 모델 스테이지 선택 또는 파이프라인 옵션 조합이 유효하지 않습니다. | 사용 가능한 입력 또는 스테이지 이름을 사용하거나 그래프 연결을 수정하거나 호환되는 옵션을 선택하십시오. |
-| `misconfig.caps` | caps 재정의, 인접 노드 계약 또는 RTSP 프레임 속도 설정이 프레임워크 검증을 통과하지 못했습니다. | 선언된 형식, 크기 또는 속도를 맞추십시오. RTSP 속도를 변환하려면 `use_videorate`를 활성화하고 필요하면 `video_rate_fps`를 설정하십시오. |
+| `misconfig.caps` | caps 재정의, 인접 노드 계약 또는 RTSP 또는 HTTP MJPEG 프레임 속도 설정이 프레임워크 검증을 통과하지 못했습니다. | 선언된 형식, 크기 또는 속도를 맞추십시오. 속도를 변환하려면 `use_videorate`를 활성화하고 필요하면 `video_rate_fps`를 설정하십시오. |
 | `misconfig.input_shape` | 입력이 없거나 개수가 잘못되었거나 예상한 형태, 레이아웃 또는 데이터 유형과 일치하지 않습니다. | 예상한 형태, 레이아웃, 데이터 유형에 맞춰 필요한 입력을 제공하거나 모델 전처리를 구성하십시오. |
 | `misconfig.sample_attributes` | 샘플 속성의 키 또는 값에 NUL 바이트나 잘못된 UTF-8이 포함되어 있습니다. | 키와 값에는 NUL 바이트가 없는 유효한 UTF-8을 사용하세요. |
 | `misconfig.runtime_abi_mismatch` | Neat과 설치된 런타임 플러그인이 호환되지 않는 ABI를 사용합니다. | 호환되는 Neat Library 및 런타임 플러그인 버전을 설치하십시오. |

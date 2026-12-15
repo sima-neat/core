@@ -83,6 +83,28 @@ RUN_TEST(
             io_case("strict_ingress_roundtrip", "strict encoder ingress must survive save/load"));
       }
 
+      // Core 0.5.0 saved odd encoder dimensions; both load paths must refuse them as io.parse.
+      for (const bool with_endpoint : {false, true}) {
+        Graph ingress_graph;
+        if (with_endpoint)
+          ingress_graph.add(nodes::Input("frame"));
+        ingress_graph.add(nodes::groups::internal::VideoSenderRawIngress(64, 64, 30));
+        const std::string ingress_path = tmp_json_path("graph_io_odd_ingress.json");
+        ingress_graph.save(ingress_path);
+        const auto saved = nlohmann::json::parse(read_text(ingress_path));
+        require(saved.at("version") == (with_endpoint ? 2 : 1), "odd ingress load path");
+        const std::size_t index = with_endpoint ? 1 : 0;
+        for (const char* key : {"width", "height"}) {
+          auto odd = saved;
+          odd["nodes"][index]["video_sender_raw_ingress"][key] = 65;
+          write_text(ingress_path, odd.dump());
+          require_neat_error([&] { (void)Graph::load(ingress_path); }, error_codes::kIoParse,
+                             "video_sender_raw_ingress requires paired zero or positive even "
+                             "dimensions and positive fps (node_index=" +
+                                 std::to_string(index) + ") (path='" + ingress_path + "')");
+        }
+      }
+
       Graph input_graph;
       InputOptions input_opt;
       input_opt.payload_type = PayloadType::Image;

@@ -589,11 +589,10 @@ parse_video_sender_raw_ingress_json(const JsonValue::JsonObject& node, const std
       .fallback_element_names = {},
       .require_direct = bool_field(*value->obj, "require_direct", false),
   };
-  const bool valid_geometry =
-      (config.width == 0 && config.height == 0) || (config.width > 0 && config.height > 0);
-  if (!valid_geometry || config.fps <= 0) {
+  if (!nodes::groups::internal::valid_raw_ingress_geometry(config.width, config.height) ||
+      config.fps <= 0) {
     throw_io_error(error_codes::kIoParse, "Graph::load", path,
-                   "video_sender_raw_ingress requires paired zero or positive dimensions and "
+                   "video_sender_raw_ingress requires paired zero or positive even dimensions and "
                    "positive fps (node_index=" +
                        std::to_string(node_index) + ")");
   }

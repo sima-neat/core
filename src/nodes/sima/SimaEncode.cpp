@@ -8,7 +8,6 @@
 #include <cstdlib>
 #include <initializer_list>
 #include <sstream>
-#include <stdexcept>
 #include <utility>
 
 namespace simaai::neat {
@@ -107,9 +106,10 @@ SimaEncode::SimaEncode(SimaEncodeOptions options, bool prepare_input)
   internal::validate_encode_options(options_);
   const bool require_direct = options_.input_policy == EncoderInputPolicy::RequireDirect;
   if (options_.input_policy != EncoderInputPolicy::Compatible && !require_direct)
-    throw std::invalid_argument("SimaEncode: invalid input policy");
+    contracts::throw_invalid_option("SimaEncode: invalid input policy");
   if (require_direct && options_.type != SimaEncodeType::H264)
-    throw std::invalid_argument("Strict encoder color signaling currently supports H.264 only");
+    contracts::throw_invalid_pipeline_shape(
+        "Strict encoder color signaling currently supports H.264 only");
   if (prepare_input) {
     input_adapter_ =
         nodes::groups::internal::VideoSenderRawIngress({.width = 0,

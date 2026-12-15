@@ -14,7 +14,6 @@
 #include "pipeline/internal/SyncBuild.h"
 
 #include <memory>
-#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -148,7 +147,7 @@ simaai::neat::Graph RtspEncodedInput(const RtspEncodedInputOptions& opt) {
     add_h265_path(nodes, opt, insert_queue);
     break;
   default:
-    throw std::invalid_argument("RtspEncodedInput: unsupported codec");
+    contracts::throw_invalid_option("RtspEncodedInput: unsupported codec");
   }
 
   RtspSourceGroup::bind(nodes);

@@ -2490,8 +2490,10 @@ def test_sima_encode_and_sender_options(codec):
     _assert_option_error(failure.value, "misconfig.option_out_of_range",
                          "SimaEncode: MJPEG does not accept bitrate")
     sender.encoder.bitrate_kbps = 3000
-    with pytest.raises(ValueError, match='MJPEG'):
+    with pytest.raises(pyneat.NeatError) as failure:
       pyneat.groups.video_sender(sender)
+    _assert_option_error(failure.value, "misconfig.option_out_of_range",
+                         "VideoSender: MJPEG does not accept legacy video encoder overrides")
   else:
     changed = pyneat.VideoSenderEncoderOptions()
     changed.bitrate_kbps, changed.profile, changed.level = 3000, 'main', '4.1'
@@ -2524,6 +2526,57 @@ def test_shared_encoder_option_errors():
                        "SimaEncode: H.264 level must be")
 
 
+def test_strict_encoder_input_requires_h264():
+  encode = pyneat.SimaEncodeOptions()
+  encode.type = pyneat.SimaEncodeType.H265
+  encode.input_policy = pyneat.EncoderInputPolicy.RequireDirect
+  with pytest.raises(pyneat.NeatError) as failure:
+    pyneat.nodes.sima_encode(encode)
+  _assert_option_error(failure.value, "misconfig.pipeline_shape",
+                       "Strict encoder color signaling currently supports H.264 only")
+  with pytest.raises(pyneat.NeatError) as failure:
+    pyneat.groups.video_sender(pyneat.VideoSenderOptions.from_raw(encode))
+  _assert_option_error(failure.value, "misconfig.pipeline_shape",
+                       "Strict VideoSender currently supports H.264 only")
+
+
+@pytest.mark.parametrize("payload_type", [-1, 128])
+def test_video_sender_rejects_rtp_payload_type(payload_type):
+  sender = pyneat.VideoSenderOptions.passthrough(pyneat.RtspCodec.H264)
+  sender.rtp.payload_type = payload_type
+  with pytest.raises(pyneat.NeatError) as failure:
+    pyneat.groups.video_sender(sender)
+  _assert_option_error(failure.value, "misconfig.option_out_of_range",
+                       "VideoSender: RTP payload_type must be within 0..127")
+
+
+@pytest.mark.parametrize("fields,code,reason", [
+    ({"source_fps": 25, "dec_fps": 30}, "misconfig.caps",
+     "HttpMjpegDecodedInput: source_fps conflicts with dec_fps"),
+    ({"source_fps": 25, "video_rate_fps": 15}, "misconfig.caps",
+     "HttpMjpegDecodedInput: video_rate_fps requires use_videorate=true"),
+    ({"source_fps": 25, "output_caps.enable": True, "output_caps.fps": 15}, "misconfig.caps",
+     "HttpMjpegDecodedInput: output_caps.fps conflicts with source_fps"),
+    ({"use_videorate": True}, "misconfig.caps",
+     "HttpMjpegDecodedInput: use_videorate requires video_rate_fps or source_fps"),
+    ({"source_fps": 25, "use_videorate": True, "video_rate_fps": 15, "output_caps.enable": True,
+      "output_caps.fps": 10}, "misconfig.caps",
+     "HttpMjpegDecodedInput: output_caps.fps conflicts with video_rate_fps"),
+    ({}, "misconfig.caps", "HttpMjpegDecodedInput: source_fps is required"),
+    ({"url": "", "source_fps": 25}, "misconfig.option_out_of_range",
+     "HttpSource: location must not be empty"),
+])
+def test_http_mjpeg_option_errors(fields, code, reason):
+  opt = pyneat.HttpMjpegDecodedInputOptions()
+  opt.url = "http://example.local/mjpeg"
+  for path, value in fields.items():
+    owner, _, name = path.rpartition(".")
+    setattr(getattr(opt, owner) if owner else opt, name, value)
+  with pytest.raises(pyneat.NeatError) as failure:
+    pyneat.groups.http_mjpeg_decoded_input(opt)
+  _assert_option_error(failure.value, code, reason)
+
+
 def test_sima_decode_rejects_unknown_decoder_tuning():
   # The factory refuses an unknown tuning; the attribute write itself does not.
   opt = pyneat.SimaDecodeOptions()
@@ -2543,9 +2596,13 @@ def test_rtsp_reconnect_configuration():
     options.reconnect_attempts = 3
     assert isinstance(factory(options), pyneat.Graph)
     options.reconnect_interval_sec = -1
-    with pytest.raises(ValueError, match="reconnect_interval_sec"):
+    with pytest.raises(pyneat.NeatError) as failure:
       factory(options)
+    _assert_option_error(failure.value, "misconfig.option_out_of_range",
+                         "RTSPInput: reconnect_interval_sec must be nonnegative")
   assert pyneat.nodes.rtsp_input("rtsp://example/camera", reconnect_interval_sec=10,
                                 reconnect_attempts=2) is not None
-  with pytest.raises(ValueError, match="reconnect_attempts"):
+  with pytest.raises(pyneat.NeatError) as failure:
     pyneat.nodes.rtsp_input("rtsp://example/camera", reconnect_attempts=-2)
+  _assert_option_error(failure.value, "misconfig.option_out_of_range",
+                       "RTSPInput: reconnect_attempts must be -1 or nonnegative")

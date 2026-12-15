@@ -31,8 +31,11 @@ Neat 透過 `NeatError` 和 `PullError` 呈現類型錯誤。 每次錯誤都會
 例如，呼叫 `close_input()` 後提交輸入，如果沒有更明確的原因，就會擲出代碼為 `runtime.push`
 的 `NeatError`。等待輸出時發生的錯誤（包括逾時）維持不變。
 
-無效的推論終止階段、前處理、RTSP 影格率及共用編碼器設定，會在原有的驗證時點擲出
-`NeatError`。在 Python 中，若原本只捕捉 `RuntimeError` 或 `ValueError` 來處理這些
+無效的推論終止階段與前處理設定，會在原有的驗證時點擲出 `NeatError`。視訊群組
+`RtspEncodedInput`、`RtspDecodedInput`、`HttpMjpegDecodedInput`、`VideoSender`，以及工廠函式
+`SimaEncode`、`RTSPInput`（`pyneat.nodes.rtsp_input`）、`HttpSource`（`pyneat.nodes.http_source`）、
+`MultipartJpegDemux`（`pyneat.nodes.multipart_jpeg_demux`）的無效選項也是如此。
+`normalize_multipart_header_capture()` 仍會擲出 `std::invalid_argument`。在 Python 中，若原本只捕捉 `RuntimeError` 或 `ValueError` 來處理這些
 提交或選項錯誤，請改用 `except pyneat.NeatError` 並依 `error_code` 分流。在 C++ 中，請捕捉
 `NeatError` 並讀取 `report().error_code`；`std::invalid_argument` 不再捕捉這些錯誤，
 但 `std::runtime_error` 仍可捕捉。
@@ -91,7 +94,7 @@ Neat 透過 `NeatError` 和 `PullError` 呈現類型錯誤。 每次錯誤都會
 | 程式碼 | 觸發時 | 處理方式 |
 | --- | --- | --- |
 | `misconfig.pipeline_shape` | 圖形拓撲、輸入端點選擇、模型階段選擇或管線選項組合無效。 | 使用可用的輸入或階段名稱、修正圖形連線，或選擇相容的選項。 |
-| `misconfig.caps` | caps 覆寫、相鄰節點契約或 RTSP 影格率設定未通過框架驗證。 | 對齊宣告的格式、尺寸或速率。若要轉換 RTSP 影格率，請啟用 `use_videorate` 並視需要設定 `video_rate_fps`。 |
+| `misconfig.caps` | caps 覆寫、相鄰節點契約或 RTSP 或 HTTP MJPEG 影格率設定未通過框架驗證。 | 對齊宣告的格式、尺寸或速率。若要轉換影格率，請啟用 `use_videorate` 並視需要設定 `video_rate_fps`。 |
 | `misconfig.input_shape` | 輸入缺失、數量錯誤，或不符合預期的形狀、配置或資料類型。 | 提供所需數量且形狀、配置與資料類型相符的輸入，或設定模型前處理。 |
 | `misconfig.sample_attributes` | 樣本屬性的鍵或值含有 NUL 位元組或無效的 UTF-8 編碼。 | 鍵和值都必須使用有效的 UTF-8 編碼，且不得含有 NUL 位元組。 |
 | `misconfig.runtime_abi_mismatch` | Neat 和已安裝的執行階段外掛程式使用不相容的 ABI。| 請安裝相符的 Neat Library 和執行階段外掛程式版本。|

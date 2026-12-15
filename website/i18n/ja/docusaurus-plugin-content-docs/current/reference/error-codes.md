@@ -33,8 +33,12 @@ Neatは、`NeatError`と`PullError`を通じて、型エラーなどの問題を
 たとえば `close_input()` の後に送信すると、より具体的な原因がなければ `runtime.push` の
 `NeatError` が発生します。タイムアウトを含め、出力を待っている間のエラーは変わりません。
 
-無効な推論終了ステージ、前処理、RTSP フレームレート、共有エンコーダーの設定では、
-従来と同じ検証時点で `NeatError` が発生します。Python でこれらの送信エラーや設定エラーを
+無効な推論終了ステージと前処理の設定では、従来と同じ検証時点で `NeatError` が発生します。
+ビデオグループ `RtspEncodedInput`、`RtspDecodedInput`、`HttpMjpegDecodedInput`、`VideoSender`、
+およびファクトリー `SimaEncode`、`RTSPInput`（`pyneat.nodes.rtsp_input`）、`HttpSource`
+（`pyneat.nodes.http_source`）、`MultipartJpegDemux`（`pyneat.nodes.multipart_jpeg_demux`）の
+無効なオプションも同様です。`normalize_multipart_header_capture()` は引き続き
+`std::invalid_argument` を送出します。Python でこれらの送信エラーや設定エラーを
 `RuntimeError` または `ValueError` のみで捕捉している場合は、`except pyneat.NeatError`
 に変更し、`error_code` で分岐してください。C++ では `NeatError` を捕捉して
 `report().error_code` を読み取ります。`std::invalid_argument` では捕捉できなくなりますが、
@@ -94,7 +98,7 @@ Neatは、`NeatError`と`PullError`を通じて、型エラーなどの問題を
 | コード | 発生時 | 対処法 |
 | --- | --- | --- |
 | `misconfig.pipeline_shape` | グラフ構造、入力先の選択、モデルステージの選択、またはパイプライン設定の組み合わせが無効です。 | 利用できる入力名またはステージ名を使うか、グラフの接続を修正するか、互換性のある設定を選んでください。 |
-| `misconfig.caps` | caps のオーバーライド、隣接ノードの契約、または RTSP フレームレート設定がフレームワークの検証に失敗しました。 | 宣言した形式、寸法、レートを揃えてください。RTSP のレート変換には `use_videorate` を有効にし、必要なら `video_rate_fps` を設定してください。 |
+| `misconfig.caps` | caps のオーバーライド、隣接ノードの契約、または RTSP や HTTP MJPEG のフレームレート設定がフレームワークの検証に失敗しました。 | 宣言した形式、寸法、レートを揃えてください。レート変換には `use_videorate` を有効にし、必要なら `video_rate_fps` を設定してください。 |
 | `misconfig.input_shape` | 入力がない、個数が違う、または期待した形状、レイアウト、データ型と一致しません。 | 期待した形状、レイアウト、データ型の入力を必要な個数だけ指定するか、モデルの前処理を設定してください。 |
 | `misconfig.sample_attributes` | サンプル属性のキーまたは値に NUL バイトまたは不正な UTF-8 が含まれています。 | キーと値には NUL バイトを含まない有効な UTF-8 を使用してください。 |
 | `misconfig.runtime_abi_mismatch` | Neatとインストールされたランタイムプラグインが互換性のないABIを使用しています。| 互換性のあるNeat Libraryとランタイムプラグインのビルドをインストールしてください。|
