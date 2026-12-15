@@ -293,9 +293,10 @@ public:
           DataflowCameraOnEvent on_event;
           if (chain.bus == DataflowCameraConfig::Bus::Rtsp) {
             on_event.rtsp = dataflow_camera_on_event(core_.source_events, std::move(end));
-          } else {
+          } else if (chain.bus == DataflowCameraConfig::Bus::Usb) {
             on_event.usb = dataflow_local_camera_on_event<df::media::UvcSource::Event>(
-                core_.source_events, end);
+                core_.source_events, std::move(end));
+          } else {
             on_event.mipi = dataflow_local_camera_on_event<df::media::CameraSource::Event>(
                 core_.source_events, std::move(end));
           }
