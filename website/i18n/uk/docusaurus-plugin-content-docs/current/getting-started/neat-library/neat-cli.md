@@ -8,10 +8,13 @@ sidebar_position: 5
 
 У SDK вивід стану також містить зіставлення портів хоста для Insight із файлу `$HOME/.insight-config/neat-port-map.json`.
 
-Відсутність установлених PyNeat або Insight не заважає виводу стану.
-Якщо перевірка версії завершується помилкою, компонент показує `unknown`, а `neat`
-записує діагностичне повідомлення провайдера в стандартний потік помилок. Вивід JSON
-зберігає наявну схему й повідомляє недоступні версії як `null`.
+Відсутність PyNeat або Insight не заважає перевірці стану. На DevKit команда
+перевіряє, чи можна імпортувати PyNeat у вибраному середовищі Python, і показує
+`import failed`, якщо перевірка не вдалася. Кешований wheel-пакет SDK або
+перевірка PyNeat лише через pip може дати версію без перевірки імпорту. Для
+визначення стану Insight і PCIe команда читає метадані пакетів, не імпортуючи
+нативні модулі. Якщо не вдалося отримати версію пакета Python, діагностичне
+повідомлення виводиться в стандартний потік помилок.
 
 Розділене встановлення показує `simaai-runner` і `simaai-scheduler`. На DevKit версії беруться з бази встановлених пакетів, у SDK — з кешованих керувальних метаданих DEB. Рядки застарілих `neat-runtime` і `neat-gst-plugins` залишаються видимими, якщо ці пакети встановлено або не виявлено жодного розділеного компонента. JSON додає `components.runner` і `components.scheduler`, зберігаючи старі ключі `runtime` та `gstPlugins`; відсутні версії залишаються `null`.
 
@@ -29,7 +32,7 @@ Neat Environment
 
 Components
   Neat core              %%release.core%% channel=release latest=%%release.core%%
-  PyNeat                 %%release.core%%
+  PyNeat                 %%release.core%% import not verified
   neat-runtime           %%release.core%%
   neat-gst-plugins       %%release.core%%
   neat-insight           %%release.insight%% channel=release status=Running venv=/opt/neat-insight/venv
@@ -57,13 +60,33 @@ Exposed Ports
 neat --json
 </ShellCommand>
 
+Ідентифікатор схеми `sima.neat.status.v1` не змінився. У виводі стану SDK і DevKit
+поле компонентів `components.pyneat` і `components.insight` з назвою `versionState`
+розрізняє `installed`, `missing` і `unknown` (версію не вдалося
+прочитати). Для PyNeat також використовується `importFailed`, якщо перевірка
+імпорту не вдалася, і `metadataOnly`, якщо версію отримано без перевірки імпорту.
+Недоступні версії мають значення `null`. Для Insight поле `updateAvailable`
+дорівнює `null`, якщо недоступний хоча б один тег, а `venv` дорівнює `null`,
+якщо теки не існує.
+
 ## Оновлення встановлених компонентів
 
-Щоб оновити середовище виконання Neat Library, `neat-insight` та встановлені сценарії `sima-cli` з виявленого каналу, виконайте команду:
+Щоб оновити середовище виконання Neat Library, `neat-insight` та встановлені
+сценарії `sima-cli`, виконайте команду:
 
 <ShellCommand prompt="sdk|devkit">
 neat update
 </ShellCommand>
+
+Якщо Insight не встановлено, план показує ціль і канал встановлення. Insight
+використовує канал, заданий через `--channel`. Якщо канал не задано,
+використовується канал наявного встановлення, якщо він відомий, або `main`.
+
+Використовуйте `--offline` і `--json` лише для перевірки стану. Параметри
+`--yes` (або `-y`), `--channel`, `--tag` і параметри вибору компонентів
+використовуйте лише для оновлення. Не поєднуйте `--core-only` та
+`--insight-only`. Якщо значення `--tag` відрізняється від `latest`, потрібен
+один із цих двох параметрів.
 
 Щоб оновити лише середовище виконання Neat Library, не перевіряючи й не
 оновлюючи Insight або сценарії, виконайте:
