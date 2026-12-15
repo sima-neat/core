@@ -109,7 +109,7 @@ model_options.preprocess.resize.height = 640;
 model_options.preprocess.resize.mode = neat::ResizeMode::Letterbox;
 model_options.preprocess.resize.pad_value = 114;
 model_options.preprocess.preset = neat::NormalizePreset::COCO_YOLO;
-model_options.advanced_execution.preprocess_target = "EV74";
+model_options.advanced_execution.preprocess_target = "DSP";
 model_options.inference_terminal.mla_only = true;
 
 neat::Model model("/models/yolo.tar.gz", model_options);
@@ -120,7 +120,7 @@ route.include_output = true;
 route.upstream_name = camera.buffer_name;
 route.buffer_name = camera.buffer_name;
 route.name_suffix = "_camera0";
-route.advanced_execution.preprocess_target = "EV74";
+route.advanced_execution.preprocess_target = "DSP";
 
 neat::Graph graph("camera_mla_smoke");
 graph.add(neat::nodes::CameraInput(camera));
@@ -158,7 +158,7 @@ model_options.preprocess.resize.height = 640
 model_options.preprocess.resize.mode = pyneat.ResizeMode.Letterbox
 model_options.preprocess.resize.pad_value = 114
 model_options.preprocess.preset = pyneat.NormalizePreset.COCO_YOLO
-model_options.advanced_execution.preprocess_target = "EV74"
+model_options.advanced_execution.preprocess_target = "DSP"
 model_options.inference_terminal.mla_only = True
 
 model = pyneat.Model("/models/yolo.tar.gz", model_options)
@@ -169,7 +169,7 @@ route.include_output = True
 route.upstream_name = camera.buffer_name
 route.buffer_name = camera.buffer_name
 route.name_suffix = "_camera0"
-route.advanced_execution.preprocess_target = "EV74"
+route.advanced_execution.preprocess_target = "DSP"
 
 graph = pyneat.Graph("camera_mla_smoke")
 graph.add(pyneat.nodes.camera_input(camera))
@@ -194,12 +194,12 @@ YOLO 스타일의 객체 감지 모델의 경우, BoxDecode를 명시적으로 �
 ```cpp
 model_options.inference_terminal.mla_only = false;
 model_options.decode_type = neat::BoxDecodeType::YoloV9Seg;
-model_options.advanced_execution.postprocess_target = "EV74";
+model_options.advanced_execution.postprocess_target = "DSP";
 model_options.score_threshold = 0.25f;
 model_options.nms_iou_threshold = 0.45f;
 model_options.top_k = 100;
 
-route.advanced_execution.postprocess_target = "EV74";
+route.advanced_execution.postprocess_target = "DSP";
 ```
 
 </CodeTab>
@@ -208,12 +208,12 @@ route.advanced_execution.postprocess_target = "EV74";
 ```python
 model_options.inference_terminal.mla_only = False
 model_options.decode_type = pyneat.BoxDecodeType.YoloV9Seg
-model_options.advanced_execution.postprocess_target = "EV74"
+model_options.advanced_execution.postprocess_target = "DSP"
 model_options.score_threshold = 0.25
 model_options.nms_iou_threshold = 0.45
 model_options.top_k = 100
 
-route.advanced_execution.postprocess_target = "EV74"
+route.advanced_execution.postprocess_target = "DSP"
 ```
 
 </CodeTab>

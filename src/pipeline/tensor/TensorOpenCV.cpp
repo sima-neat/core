@@ -236,7 +236,7 @@ Tensor from_cv_mat(const cv::Mat& mat, ImageSpec::PixelFormat fmt, bool read_onl
 
 Tensor from_cv_mat(const cv::Mat& mat, ImageSpec::PixelFormat fmt, TensorMemory memory) {
   if (memory == TensorMemory::Auto) {
-    memory = TensorMemory::EV74;
+    memory = TensorMemory::DSP;
   }
 #if defined(__GNUC__) || defined(__clang__)
 #pragma GCC diagnostic push
@@ -246,7 +246,7 @@ Tensor from_cv_mat(const cv::Mat& mat, ImageSpec::PixelFormat fmt, TensorMemory 
 #if defined(__GNUC__) || defined(__clang__)
 #pragma GCC diagnostic pop
 #endif
-  if (memory == TensorMemory::CPU || memory == TensorMemory::A65) {
+  if (pipeline_internal::tensor_memory_is_cpu(memory)) {
     return cpu_view.clone();
   }
   const std::size_t bytes = cpu_view.dense_bytes_tight();
@@ -254,13 +254,11 @@ Tensor from_cv_mat(const cv::Mat& mat, ImageSpec::PixelFormat fmt, TensorMemory 
     throw std::runtime_error("from_cv_mat: unable to determine dense byte size");
   }
   std::vector<Segment> segments{{"ifm0", bytes}};
-  if (memory == TensorMemory::EV74) {
-    return pipeline_internal::transfer_to_device(cpu_view, Device{DeviceType::SIMA_CVU, 0},
-                                                 &segments);
+  if (memory == TensorMemory::DSP) {
+    return pipeline_internal::transfer_to_device(cpu_view, Device{DeviceType::DSP, 0}, &segments);
   }
   if (memory == TensorMemory::MLA) {
-    return pipeline_internal::transfer_to_device(cpu_view, Device{DeviceType::SIMA_MLA, 0},
-                                                 &segments);
+    return pipeline_internal::transfer_to_device(cpu_view, Device{DeviceType::MLA, 0}, &segments);
   }
   throw std::invalid_argument("from_cv_mat: unsupported TensorMemory placement");
 }

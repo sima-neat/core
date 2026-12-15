@@ -44,8 +44,6 @@ def main(argv: list[str]) -> int:
   opt.score_threshold = 0.55
   opt.nms_iou_threshold = 0.50
   opt.top_k = 100
-  opt.boxdecode_original_width = args.width
-  opt.boxdecode_original_height = args.height
   # END STEP
 
   # CORE LOGIC

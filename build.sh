@@ -1192,13 +1192,17 @@ fetch_neat_llima_vulcan_artifacts() {
       echo "ERROR: Failed to resolve exact tag-snap LLiMa Vulcan artifact: ${NEAT_LLIMA_VULCAN_REPOSITORY}@${llima_ref}" >&2
       exit 1
     fi
-    if [[ "${NEAT_LLIMA_SNAP_POLICY}" != "ON" || "${llima_ref}" == "develop:latest" ]]; then
+    local fallback_ref=""
+    if [[ "${NEAT_LLIMA_SNAP_POLICY}" == "ON" ]]; then
+      fallback_ref="$(python3 "${REPO_ROOT}/tools/ci/snap_fallback.py" "${NEAT_DEPS_MANIFEST}")" || exit 1
+    fi
+    if [[ -z "${fallback_ref}" || "${llima_ref}" == "${fallback_ref}:latest" ]]; then
       echo "ERROR: Failed to resolve LLiMa Vulcan artifact: ${NEAT_LLIMA_VULCAN_REPOSITORY}@${llima_ref}" >&2
       exit 1
     fi
 
-    echo "No LLiMa Vulcan artifact found for '${llima_ref}'; retrying develop:latest." >&2
-    llima_ref="develop:latest"
+    echo "No LLiMa Vulcan artifact found for '${llima_ref}'; retrying ${fallback_ref}:latest." >&2
+    llima_ref="${fallback_ref}:latest"
     if ! resolve_output="$("${SIMA_CLI_BIN}" "${base_args[@]}" "${NEAT_LLIMA_VULCAN_REPOSITORY}@${llima_ref}" --json)"; then
       echo "ERROR: Failed to resolve fallback LLiMa Vulcan artifact: ${NEAT_LLIMA_VULCAN_REPOSITORY}@${llima_ref}" >&2
       exit 1
@@ -1295,6 +1299,10 @@ ensure_neat_llima() {
     compatibility_args+=(--llima-selector "${NEAT_LLIMA_RESOLVED_REF}"
       --environment "${NEAT_VULCAN_ENV}" --cli "${SIMA_CLI_BIN}")
   fi
+  # Documentation-only runs prepare no Scheduler set to compare against.
+  if [[ "${DOCS_ONLY}" != "ON" ]]; then
+    compatibility_args+=(--cohort-receipt "${NEAT_BACKEND_DIR}/resolved_manifest.json")
+  fi
   python3 tools/ci/scheduler_sdk_policy.py "${compatibility_args[@]}"
 
   if [[ "${using_deb_cache}" != "1" ]]; then
@@ -1304,6 +1312,10 @@ ensure_neat_llima() {
     cp -f "${dev_deb}" "${deb_cache_dir}/$(basename "${dev_deb}")"
     cp -f "${cli_deb}" "${deb_cache_dir}/$(basename "${cli_deb}")"
     cp -f "${artifact_dir}/llima-package-manifest.json" "${artifact_dir}/llima-policy-metadata.json" "${deb_cache_dir}/"
+    rm -f "${deb_cache_dir}/resolved-dependencies.lock.json"
+    if [[ -f "${artifact_dir}/resolved-dependencies.lock.json" ]]; then
+      cp -f "${artifact_dir}/resolved-dependencies.lock.json" "${deb_cache_dir}/"
+    fi
   fi
 
   local -a llima_debs=("${core_deb}" "${dev_deb}")

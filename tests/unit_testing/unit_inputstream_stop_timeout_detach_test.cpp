@@ -137,8 +137,8 @@ RUN_TEST(
         const auto mark_as_device_tensor = [](Tensor& tensor) {
           if (!tensor.storage)
             return;
-          tensor.device.type = DeviceType::SIMA_CVU;
-          tensor.storage->device.type = DeviceType::SIMA_CVU;
+          tensor.device.type = DeviceType::DSP;
+          tensor.storage->device.type = DeviceType::DSP;
         };
         if (sample.tensor.has_value())
           mark_as_device_tensor(*sample.tensor);

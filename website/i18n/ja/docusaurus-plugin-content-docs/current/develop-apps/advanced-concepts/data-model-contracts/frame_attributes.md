@@ -93,7 +93,7 @@ sample.attributes = {"image-time": "..."}   # replaces the whole map
 
 不正な許可リストは、`std::invalid_argument`を使用して構築時に拒否されます。
 
-## サポートされていないパス
+## サポートされていないパス {#unsupported-paths}
 
 キャプチャが有効になっている間、`HttpMjpegDecodedInput`は、`use_videoconvert`、`use_videoscale`、`use_videorate`、または`extra_fragment`を含むグラフを構築することを拒否します。これらの要素を通じての保持は証明されておらず、静かに途中で消えてしまうメタデータよりも、明確な構築エラーの方が優れています。
 

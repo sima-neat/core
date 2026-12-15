@@ -8,6 +8,7 @@
 #include "pipeline/Graph.h"
 #include "test_utils.h"
 #include "owned_output_test_utils.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include <array>
 #include <cstdint>
@@ -159,7 +160,7 @@ simaai::neat::Graph make_decode_graph(const TuningCase& tuning, const simaai::ne
   input.caps_override = seed.caps_string;
   input.block = true;
   input.pool_max_buffers = kQueueDepth;
-  input.memory_policy = simaai::neat::InputMemoryPolicy::SystemMemory;
+  input.memory_policy = sima_test::legacy_input_policy::SystemMemory;
   graph.add(simaai::neat::nodes::Input(input));
 
   simaai::neat::SimaDecodeOptions decode;

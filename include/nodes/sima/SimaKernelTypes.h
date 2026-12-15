@@ -3,9 +3,9 @@
  * @ingroup nodes_sima
  * @brief Shared option types for Nodes that run one SiMa kernels-library operation.
  *
- * `SimaVoxelize`, `SimaPillarScatter`, `SimaBEVPoolPlan` and `SimaBEVPool` each prepare one named
- * kernels-library request through the Scheduler client. They share the execution
- * target and the fused quantization parameters declared here.
+ * `SimaVoxelize`, `SimaPillarScatter`, `SimaBEVPoolPlan`, `SimaBEVPool` and `SimaCenterHeadDecode`
+ * each prepare one named kernels-library request through the Scheduler client. They share the
+ * execution target and the fused quantization parameters declared here.
  */
 #pragma once
 
@@ -20,8 +20,12 @@ namespace simaai::neat {
  * @ingroup nodes_sima
  */
 enum class SimaKernelTarget {
-  A65,  ///< Application CPU (Arm Cortex-A65).
-  EV74, ///< EV74 vector DSP.
+  CPU, ///< Application CPU (Arm Cortex-A65).
+  DSP, ///< DSP (EV74).
+  A65 [[deprecated("Use SimaKernelTarget::CPU. This name will be removed in a future release.")]] =
+      CPU,
+  EV74 [[deprecated("Use SimaKernelTarget::DSP. This name will be removed in a future release.")]] =
+      DSP,
 };
 
 /**

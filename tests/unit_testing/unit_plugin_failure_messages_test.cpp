@@ -9,6 +9,7 @@
 #include "gst/GstHelpers.h"
 #include "gst/GstInit.h"
 #include "test_utils.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include <cstdio>
 #include <filesystem>
@@ -180,7 +181,7 @@ static void test_neatdecoder_failure() {
   src_opt.payload_type = simaai::neat::PayloadType::Encoded;
   src_opt.format = simaai::neat::FormatTag::H264;
   src_opt.caps_override = caps;
-  src_opt.memory_policy = simaai::neat::InputMemoryPolicy::SystemMemory;
+  src_opt.memory_policy = sima_test::legacy_input_policy::SystemMemory;
 
   Graph p;
   p.add(Input(src_opt));
@@ -222,7 +223,7 @@ static void test_neatencoder_dynamic_caps() {
   src_opt.height = in_h;
   src_opt.fps_n = 30;
   src_opt.fps_d = 1;
-  src_opt.memory_policy = simaai::neat::InputMemoryPolicy::SystemMemory;
+  src_opt.memory_policy = sima_test::legacy_input_policy::SystemMemory;
 
   Graph p;
   p.add(Input(src_opt));

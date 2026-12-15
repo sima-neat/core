@@ -35,8 +35,13 @@ struct ImageInputGroupOptions {
   /// Number of buffers `imagefreeze` should produce (-1 = unlimited).
   /// Positive finite counts are honored exactly; use a dedicated decoder stress test for bursts.
   int imagefreeze_num_buffers = -1;
-  int fps = 30;           ///< Output frame rate produced by `imagefreeze`.
-  bool sync_mode = false; ///< If true, sink elements run in sync (real-time) mode.
+  /// Output frame rate when `use_videorate` or `sima_decoder` is set and `output_caps.fps` is not.
+  /// Otherwise, `imagefreeze` negotiates the frame rate with downstream elements. The
+  /// unconstrained default is 25 fps.
+  int fps = 30;
+  /// Not used by this group; it does not pace output. To consume frames at the stream rate, use
+  /// `OutputOptions::Clocked()` on the output.
+  bool sync_mode = false;
 
   bool use_videorate = false;   ///< Insert `videorate` to enforce `fps` exactly.
   bool use_videoconvert = true; ///< Insert `videoconvert` for format adaptation.
@@ -57,7 +62,7 @@ struct ImageInputGroupOptions {
   enum class Decoder {
     Auto = 0,  ///< `decodebin` — auto-detect JPEG/PNG.
     ForceJpeg, ///< Force `jpegdec`.
-    ForcePng,  ///< Force `pngdec`.
+    ForcePng,  ///< Force `pngparse ! pngdec`; a non-PNG file fails with `codec.decode_failed`.
     Custom,    ///< Use `custom_decoder_fragment` verbatim.
   };
 
@@ -70,7 +75,7 @@ struct ImageInputGroupOptions {
     int sima_allocator_type = 2;          ///< SiMa allocator type for decoder output buffers.
     std::string decoder_name = "decoder"; ///< Element instance name for the decoder.
     bool raw_output = false;              ///< Request raw (non-encoded) output from the decoder.
-    /// Optional: select output buffer target ("CVU" or "APU") for `neatdecoder`.
+    /// Optional output consumer ("DSP" or "CPU") for `neatdecoder`.
     std::string next_element;
     bool use_sw_encoder = false; ///< Insert software H264 encoder before the SiMa decoder.
     int sw_bitrate_kbps = 4000;  ///< Bitrate for the optional software H264 encoder.

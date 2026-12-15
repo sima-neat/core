@@ -572,7 +572,7 @@ Most models should run with default execution settings first. Once you have a co
 
 | Need | Field | Notes |
 | --- | --- | --- |
-| Choose where model-managed preprocessing runs | `advanced_execution.preprocess_target` | Use target tokens such as `"AUTO"`, `"A65"`, or `"EV74"` only when you are proving placement. |
+| Choose where model-managed preprocessing runs | `advanced_execution.preprocess_target` | Use target tokens such as `"AUTO"`, `"CPU"`, or `"DSP"` only when you are proving placement. |
 | Choose where model-managed postprocessing runs | `advanced_execution.postprocess_target` | Use this for postprocess stages that can run on more than one target. |
 | Allow preprocessing to run asynchronously | `advanced_execution.preprocess_async` | Measure latency and throughput before and after enabling it. |
 | Allow MLA inference to run asynchronously | `advanced_execution.inference_async` | Useful for streaming workloads that keep work in flight. |
@@ -802,7 +802,7 @@ cv::cvtColor(cv::imread("bus.jpg"), image, cv::COLOR_BGR2RGB);  // the format in
 simaai::neat::BenchmarkOptions options;
 options.inputs = simaai::neat::TensorList{
     simaai::neat::Tensor::from_cv_mat(image, simaai::neat::ImageSpec::PixelFormat::RGB,
-                                      simaai::neat::TensorMemory::EV74)};
+                                      simaai::neat::TensorMemory::DSP)};
 
 simaai::neat::BenchmarkReport report = model.benchmark(options);
 std::cout << "input=" << report.input << " fps=" << report.fps << "\n";  // input=provided
