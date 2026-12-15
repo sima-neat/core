@@ -62,10 +62,10 @@ HEVC Main 設定檔，輸入須為 8 位元、4:2:0。
 擷取成功時會取得一個已解碼的影格。預設的 NV12 輸出是邏輯形狀為 `[H, W]` 的張量，
 並附有 Y 和 UV 平面的中繼資料。
 
-**C++：** 呼叫 `run.pull(5000, sample, &error)`。成功時，以 `tensors_from_sample(sample, true)`
+**C++:** 呼叫 `run.pull(5000, sample, &error)`。成功時，以 `tensors_from_sample(sample, true)`
 取出張量，並印出第一個張量的形狀。樣本中沒有張量時，會發生擷取錯誤，而不是逾時。
 
-**Python：** 呼叫 `run.pull_status(timeout_ms=5000)`。成功時，讀取
+**Python:** 呼叫 `run.pull_status(timeout_ms=5000)`。成功時，讀取
 `frame_sample.tensors` 中的第一個張量並印出其形狀。
 
 ## Run

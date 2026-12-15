@@ -23,9 +23,9 @@
 
 第一種模式要求模型提供一個完全可執行的圖。在路由選項中設定 `include_input = true` 和 `include_output = true`，會指示 `model.graph(opts)` 在模型群組周圍插入明確的公共輸入和輸出邊界，因此，生成的 `Graph` 可以獨立建立和執行，而無需附加任何其他元件。`graph.add(model.graph(opts))` 是整個組合過程——這個單一的 `add` 是所有模式的基礎。列印 `describe_backend()` 會顯示生成的 GStreamer 管線字串。
 
-**C++：**路由選項是 `Model::RouteOptions`；圖是 `simaai::neat::Graph`。
+**C++:**路由選項是 `Model::RouteOptions`；圖是 `simaai::neat::Graph`。
 
-**Python：**路由選項是 `pyneat.ModelRouteOptions`；圖是 `pyneat.Graph`。
+**Python:**路由選項是 `pyneat.ModelRouteOptions`；圖是 `pyneat.Graph`。
 
 ### 設定附加時的路由選項 {#step-route-options}
 
@@ -35,9 +35,9 @@
 
 設定了這些選項後，`graph.add(model.graph(opts))` 會注入相同的模型群組，現在它會連接到指定的上游，而不是攜帶自己的來源。這與第一個模式中的 `add` 呼叫完全相同——只有路由選項發生了變化——這就是重點：組合是一個操作，而 `ModelRouteOptions` 則是決定該群組帶入哪些邊界的控制項。
 
-**C++：**如果提供有效的模型封存檔，範例會印出兩種模型路由的 `describe_backend()` 結果，接著執行另一個 `Input -> Output` 圖並印出 `direct_rank=3`。
+**C++:**如果提供有效的模型封存檔，範例會印出兩種模型路由的 `describe_backend()` 結果，接著執行另一個 `Input -> Output` 圖並印出 `direct_rank=3`。
 
-**Python：**範例會先執行獨立的 `Input -> Output` 圖。以 `add(...)` 加入附加模型群組後，程式會印出 `attached_graph_built=True`。這一行只表示組合完成：範例不會對附加圖呼叫 `build()`，也不會印出它的後端描述。
+**Python:**範例會先執行獨立的 `Input -> Output` 圖。以 `add(...)` 加入附加模型群組後，程式會印出 `attached_graph_built=True`。這一行只表示組合完成：範例不會對附加圖呼叫 `build()`，也不會印出它的後端描述。
 
 ## Run
 

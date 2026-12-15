@@ -31,17 +31,17 @@
 
 對每個串流與影格的組合，分別向兩個具名輸入推送具有相同 `stream_id` 和 `frame_id` 的合成 RGB 樣本。公式 `frame * streams + sid` 讓每一對在整個工作負載中都具有唯一的影格 ID。這很重要，因為 `ByFrame` 使用影格 ID 而非串流 ID 來配對。取出這一對的輸出後，再推送下一對。
 
-**C++：**每個樣本都是明確地建構而成，作為一個 `Sample`，它包含一個 `Tensor`（HWC、UInt8、RGB），並設定了 `frame_id` 和 `stream_id`；`run.push("left", sample)` 會傳回一個布林值，您應該將其與 `run.last_error()` 進行比較。
+**C++:**每個樣本都是明確地建構而成，作為一個 `Sample`，它包含一個 `Tensor`（HWC、UInt8、RGB），並設定了 `frame_id` 和 `stream_id`；`run.push("left", sample)` 會傳回一個布林值，您應該將其與 `run.last_error()` 進行比較。
 
-**Python：**`make_rgb_sample(...)` 透過 `Tensor.from_numpy(...)` 從 NumPy 陣列建構 `Sample`；`run.push("left", [sample])` 接受一個樣本列表。
+**Python:**`make_rgb_sample(...)` 透過 `Tensor.from_numpy(...)` 從 NumPy 陣列建構 `Sample`；`run.push("left", [sample])` 接受一個樣本列表。
 
 ### 提取每個已合併的 bundle {#step-pull-bundles}
 
 推送一對樣本後，從 `"combined"` 取出一次結果，逾時設為兩秒。確認結果是包含兩個欄位的 bundle，再比對 bundle 的 `stream_id` 和 `frame_id` 以及兩個欄位的 ID，確認它們與剛推送的一對樣本相符。bundle 的標頭只會沿用其中一個輸入的 ID，因此只檢查標頭會漏掉另一個欄位的不一致。所有檢查都通過後才將該 bundle 計入總數。這種逐對檢查的方式不假設同時處理多對樣本時，輸出會依推送順序抵達。
 
-**C++：** `run.pull("combined", timeout_ms)` 會傳回以 optional 包裝的樣本。若沒有輸出、樣本不是包含兩個欄位的 bundle，或任何 ID 與預期不同，範例就會停止。
+**C++:** `run.pull("combined", timeout_ms)` 會傳回以 optional 包裝的樣本。若沒有輸出、樣本不是包含兩個欄位的 bundle，或任何 ID 與預期不同，範例就會停止。
 
-**Python：** `run.pull("combined", 2000)` 會傳回樣本或 `None`。執行相同的檢查，並在 `finally` 中呼叫 `run.close()`，確保檢查失敗時也會結束執行。
+**Python:** `run.pull("combined", 2000)` 會傳回樣本或 `None`。執行相同的檢查，並在 `finally` 中呼叫 `run.close()`，確保檢查失敗時也會結束執行。
 
 ## Run
 

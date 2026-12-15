@@ -21,9 +21,9 @@
 
 這個線性圖以 `Input()` 節點接收應用程式提供的資料，因此檢查時需要一個具代表性的影格。不帶輸入的驗證適用於由來源自行提供影格的圖。
 
-**C++：** 建立執行物件前，先呼叫 `graph.validate(ValidateOptions{}, rgb)`。此處的輸入不是即時來源，因此可以在量測前用合成影格檢查 caps 與預滾（preroll）。`error_code` 為空表示驗證成功。如果錯誤代碼不為空，範例會輸出報告中的 `repro_note` 並結束，不會建立執行物件或進行量測。
+**C++:** 建立執行物件前，先呼叫 `graph.validate(ValidateOptions{}, rgb)`。此處的輸入不是即時來源，因此可以在量測前用合成影格檢查 caps 與預滾（preroll）。`error_code` 為空表示驗證成功。如果錯誤代碼不為空，範例會輸出報告中的 `repro_note` 並結束，不會建立執行物件或進行量測。
 
-**Python：** PyNeat 的 `validate()` 不接受影格。請使用支援的 `graph.build([tensor], ropt)` 多載，傳入範例輸入以檢查並建置圖。若建置失敗，範例會在量測前結束，不會另行輸出一行驗證結果。
+**Python:** PyNeat 的 `validate()` 不接受影格。請使用支援的 `graph.build([tensor], ropt)` 多載，傳入範例輸入以檢查並建置圖。若建置失敗，範例會在量測前結束，不會另行輸出一行驗證結果。
 
 ### 處理並量測單一影格 {#step-run-with-measurement}
 

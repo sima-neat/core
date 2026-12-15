@@ -25,9 +25,9 @@
 
 此 YOLO 模型預期 `[0,1]` 範圍的 RGB 值，因此範例設定 `normalize.enable = On`。
 
-**C++：** `decode_type` 採用 `BoxDecodeType::YoloV8` 列舉。閾值/NMS/`top_k` 值稍後通過 `stages::BoxDecodeOptions` 傳遞，而不是通過 `Model::Options`。
+**C++:** `decode_type` 採用 `BoxDecodeType::YoloV8` 列舉。閾值/NMS/`top_k` 值稍後通過 `stages::BoxDecodeOptions` 傳遞，而不是通過 `Model::Options`。
 
-**Python：** `decode_type` 採用 `pyneat.BoxDecodeType.YoloV8` 列舉，並且 `score_threshold`、`nms_iou_threshold` 和 `top_k` 直接設定在 `ModelOptions` 上。（`score_threshold` 和 C++ 中的 `detection_threshold` 名稱相同，控制相同的內容——請參閱「實務參考」中的命名說明。）
+**Python:** `decode_type` 採用 `pyneat.BoxDecodeType.YoloV8` 列舉，並且 `score_threshold`、`nms_iou_threshold` 和 `top_k` 直接設定在 `ModelOptions` 上。（`score_threshold` 和 C++ 中的 `detection_threshold` 名稱相同，控制相同的內容——請參閱「實務參考」中的命名說明。）
 
 ### 建置模型 {#step-load-model}
 
@@ -37,17 +37,17 @@
 
 此時，一個幀將通過預處理、MLA 推理和框解碼器，以產生檢測輸出。
 
-**C++：**路徑以分階段的方式明確定義：`stages::Preproc` 產生輸入張量，`stages::Infer` 執行模型，以及一個 `stages::BoxDecodeOptions`（包含 `detection_threshold = 0.55`、`nms_iou_threshold = 0.5`、`top_k = 100`）設定了解碼，然後執行。
+**C++:**路徑以分階段的方式明確定義：`stages::Preproc` 產生輸入張量，`stages::Infer` 執行模型，以及一個 `stages::BoxDecodeOptions`（包含 `detection_threshold = 0.55`、`nms_iou_threshold = 0.5`、`top_k = 100`）設定了解碼，然後執行。
 
-**Python：**`model.run([tensor])` 在單次呼叫中執行整個已設定的路徑，並傳回一個 `TensorList`。當 BoxDecode 連接到模型路徑時，第一個張量是封裝後的 `BBOX` 輸出。
+**Python:**`model.run([tensor])` 在單次呼叫中執行整個已設定的路徑，並傳回一個 `TensorList`。當 BoxDecode 連接到模型路徑時，第一個張量是封裝後的 `BBOX` 輸出。
 
 ### 讀取框 {#step-read-boxes}
 
 最後，將解碼輸出轉換為您可以使用的內容。
 
-**C++：**`stages::BoxDecodeResults(...)` 傳回一個 `BoxDecodeResultList`；前一個結果的 `boxes` 向量已經解析為 `{x1, y1, x2, y2, score, class_id}`，並限制到來源像素，因此 `decoded.boxes.size()` 是檢測計數。
+**C++:**`stages::BoxDecodeResults(...)` 傳回一個 `BoxDecodeResultList`；前一個結果的 `boxes` 向量已經解析為 `{x1, y1, x2, y2, score, class_id}`，並限制到來源像素，因此 `decoded.boxes.size()` 是檢測計數。
 
-**Python：**如果 `model.run` 的路由包含 BoxDecode，`outputs[0]` 就是 `BBOX` 張量，資料型別為 `UInt8`。從前四個位元組以小端序讀取偵測數量。如果路由不含 BoxDecode，傳回的 `TensorList` 就會包含原始特徵圖輸出。
+**Python:**如果 `model.run` 的路由包含 BoxDecode，`outputs[0]` 就是 `BBOX` 張量，資料型別為 `UInt8`。從前四個位元組以小端序讀取偵測數量。如果路由不含 BoxDecode，傳回的 `TensorList` 就會包含原始特徵圖輸出。
 
 ## In Practice
 

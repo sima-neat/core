@@ -31,17 +31,17 @@
 
 呼叫 `graph.run(...)` 同步處理單一影格。兩個範例都不會另外呼叫 `build()`。
 
-**C++：** 將包含 RGB 影格的向量傳給 `graph.run(...)`。在此範例中會傳回只有一個項目的 `TensorList`。
+**C++:** 將包含 RGB 影格的向量傳給 `graph.run(...)`。在此範例中會傳回只有一個項目的 `TensorList`。
 
-**Python：** 將 `[input_sample]` 傳給 `graph.run(...)`。這個多載會傳回 `Sample`。
+**Python:** 將 `[input_sample]` 傳給 `graph.run(...)`。這個多載會傳回 `Sample`。
 
 ### 檢查結果 {#step-inspect-sample}
 
 讀取維度前，先確認有張量，且其 `shape` 不為空。
 
-**C++：** 報告 `out.size()` 和張量的存在性，如果為空或 `out.front().shape` 為空，則拋出異常，然後從 `shape.size()` 中列印 `rank`。（`fields=0` 行是一個佔位符——`TensorList` 不會攜帶 Python `Sample` 攜帶的欄位結構。）
+**C++:** 報告 `out.size()` 和張量的存在性，如果為空或 `out.front().shape` 為空，則拋出異常，然後從 `shape.size()` 中列印 `rank`。（`fields=0` 行是一個佔位符——`TensorList` 不會攜帶 Python `Sample` 攜帶的欄位結構。）
 
-**Python：** 範例收到的 `SampleKind.TensorSet` 包含一個張量。程式會先檢查清單，再存取第一個張量並計算其階數。`has_tensor=False` 表示 `.tensor` 沒有值，不代表結果不含張量。
+**Python:** 範例收到的 `SampleKind.TensorSet` 包含一個張量。程式會先檢查清單，再存取第一個張量並計算其階數。`has_tensor=False` 表示 `.tensor` 沒有值，不代表結果不含張量。
 
 ## Run
 
