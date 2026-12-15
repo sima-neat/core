@@ -7,6 +7,7 @@
 #include "nodes/common/internal/QueueOptionsAccess.h"
 #include "nodes/common/EncodedCapsFixup.h"
 #include "nodes/io/RTSPInput.h"
+#include "nodes/io/internal/CameraInputUsb.h"
 #include "nodes/rtp/H264CapsFixup.h"
 #include "nodes/rtp/H264Depacketize.h"
 #include "nodes/rtp/H265Depacketize.h"
@@ -122,11 +123,87 @@ DataflowCameraConfig::Tuning tuning_of(const std::string& value) {
   return Tuning::ThroughputLowLatency; // its four spellings
 }
 
+std::string upper(std::string text) {
+  for (char& c : text) {
+    c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+  }
+  return text;
+}
+
+// A local camera's chain, its CameraInput alone (DataflowCameraConfig::Bus): the options as the
+// native path takes them (INTENT-CORE-LOCAL section 4), or nullopt and `why`. Nothing is opened.
+//   transport                 MIPI: Bus::Mipi; USB: Bus::Usb, its JPEGs decoded (codec Jpeg)
+//   format                    MIPI "NV12" only; USB "NV12"/"NV16" (yuv422); MJPEG, YUYV refused
+//   width, height             the size its frames must have (stated: checked once it is open)
+//   framerate_num/den         asked of the camera, the caps text's rate
+//   insert_queue, leaky_queue, queue_depth
+//                             the frames link: insert && leaky -> KeepLatest (DropOldest), insert
+//                             && !leaky -> Block, each queue_depth deep (0: the Output's depth);
+//                             !insert -> KeepLatest at the Output's depth. A Queue node right
+//                             behind it decides instead (DECISIONS.md 70).
+//   buffer_name, allow_cpu_fallback, camera_name, capture_buffer_count
+//                             read from the node when the camera is opened (no effect here)
+std::optional<DataflowCameraConfig> plan_local_camera(const std::shared_ptr<Node>& node,
+                                                      std::size_t vertex, std::string element,
+                                                      DataflowNotCarried* why) {
+  const CameraInputOptions& opt = *simaai::neat::internal::camera::camera_input_options(*node);
+  DataflowCameraConfig out;
+  out.local = node;
+  out.source_vertex = vertex;
+  out.source_text = text_of(*node);
+  out.decoder_text = out.source_text;
+  out.source_element = element;
+  out.stream_name = std::move(element);
+  const std::string format = upper(opt.format);
+  const auto decline = [&](std::string fact) {
+    why->code = error_codes::kOptionOutOfRange;
+    why->subject = "node " + out.source_text;
+    why->fact = std::move(fact);
+    return std::nullopt;
+  };
+  if (opt.transport == CameraTransport::MIPI) {
+    out.bus = DataflowCameraConfig::Bus::Mipi;
+    if (opt.format != "NV12") {
+      return decline("it captures " + opt.format +
+                     " frames, and a MIPI camera on this backend gives NV12 frames");
+    }
+  } else {
+    out.bus = DataflowCameraConfig::Bus::Usb;
+    if (format == "MJPEG") {
+      return decline("it is a USB camera's JPEG frames, which this backend hands only decoded: set "
+                     "format to \"NV12\" or \"NV16\"");
+    }
+    if (format == "YUYV") {
+      return decline("YUYV frames are not carried yet on this backend (on the GStreamer backend "
+                     "nodes::UsbCameraInput captures them)");
+    }
+    out.codec = Codec::Jpeg;
+    out.yuv422 = format == "NV16";
+  }
+  out.stated_width = static_cast<int>(opt.width);
+  out.stated_height = static_cast<int>(opt.height);
+  out.stated_by = "CameraInput width, height";
+  if (opt.framerate_den > 0U) {
+    out.stated_fps = static_cast<int>(opt.framerate_num / opt.framerate_den);
+  }
+  if (opt.insert_queue) {
+    QueueOptions queue;
+    queue.overflow_policy = opt.leaky_queue ? OverflowPolicy::KeepLatest : OverflowPolicy::Block;
+    if (opt.queue_depth > 0U) {
+      queue.max_buffers = static_cast<int>(opt.queue_depth);
+    }
+    out.frames_queue = queue;
+  }
+  return out;
+}
+
 } // namespace
 
 DataflowCameraNode dataflow_camera_node(const Node& node) {
   const std::string kind = node.kind();
-  if (kind == "RTSPInput") {
+  // A local camera (MIPI or USB) is its chain's source; UsbCameraInput, GStreamer's USB node, is
+  // not (the qualifier refuses it by name).
+  if (kind == "RTSPInput" || kind == "CameraInput") {
     return DataflowCameraNode::Source;
   }
   if (kind == "Queue") {
@@ -182,6 +259,9 @@ std::string dataflow_camera_node_fact(const Node& node, std::string_view frames)
 }
 
 std::string_view dataflow_camera_frames(const Node& decoder) {
+  if (const auto* usb = simaai::neat::internal::camera::usb_camera_input_options(decoder)) {
+    return upper(usb->format) == "NV16" ? "NV16" : "NV12";
+  }
   const auto* decode = dynamic_cast<const SimaDecode*>(&decoder);
   return decode != nullptr && decode->options().type == SimaDecodeType::MJPEG &&
                  decode->options().out_format.str() == "NV16"
@@ -199,6 +279,14 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
     why->fact = std::move(fact);
     return std::nullopt;
   };
+  if (chain.size() == 1U && chain.front()->kind() == "CameraInput") {
+    return plan_local_camera(
+        chain.front(), vertices.empty() ? 0U : vertices.front(),
+        apply_name_transform(NameTransform{prefix, suffix},
+                             "n" + std::to_string(vertices.empty() ? 0U : vertices.front()) +
+                                 "_camera_src"),
+        why);
+  }
   DataflowCameraConfig out;
   const auto state_size = [&out](int width, int height, std::string by) {
     if (width > 0 && height > 0 && out.stated_by.empty()) {

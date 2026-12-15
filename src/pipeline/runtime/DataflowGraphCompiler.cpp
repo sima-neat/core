@@ -279,7 +279,8 @@ Qualification qualify(const DataflowGraphView& view) {
       }
       vertex = in->from;
       const std::shared_ptr<Node>& above = view.vertices[vertex];
-      if (above && dataflow_camera_node(*above) == DataflowCameraNode::Decoder) {
+      if (above && (dataflow_camera_node(*above) == DataflowCameraNode::Decoder ||
+                    above->kind() == "CameraInput")) {
         return dataflow_camera_frames(*above);
       }
     }
@@ -298,11 +299,12 @@ Qualification qualify(const DataflowGraphView& view) {
         return q;
       }
       kind[vertex] = Kind::Out;
-    } else if (simaai::neat::internal::camera::usb_camera_input_options(*node)) {
-      // The GStreamer backend refuses it too: name the node that carries the camera there.
+    } else if (node->kind() == "UsbCameraInput") {
+      // GStreamer's USB camera node (DECISIONS.md 135(5)): this backend carries the camera as a
+      // CameraInput.
       decline("node " + node_text(*node),
-              "it is a USB camera (CameraTransport::USB), not carried yet on either backend; on "
-              "the GStreamer backend use nodes::UsbCameraInput with the same camera ID");
+              "it is the GStreamer backend's USB camera node; on this backend use "
+              "nodes::CameraInput with CameraTransport::USB and the same camera ID");
       return q;
     } else if (camera && dataflow_camera_node(*node) != DataflowCameraNode::None) {
       kind[vertex] = Kind::Camera;
@@ -556,6 +558,16 @@ Qualification qualify(const DataflowGraphView& view) {
       CameraChain chain;
       chain.source = vertex;
       chain.nodes.push_back(vertex);
+      // A local camera (CameraInput, MIPI or USB) gives frames itself: its chain is its source
+      // alone, which is also the node whose frames go on.
+      const auto* local =
+          view.vertices[source]->kind() == "CameraInput"
+              ? simaai::neat::internal::camera::camera_input_options(*view.vertices[source])
+              : nullptr;
+      if (local) {
+        at = At::Decoded;
+        chain.decoder = vertex;
+      }
       // The chain up to its decoder: one line.
       for (std::size_t steps = 0; at != At::Decoded && at != At::Encoded; ++steps) {
         std::vector<std::size_t> next_all = successors(vertex);
@@ -692,6 +704,12 @@ Qualification qualify(const DataflowGraphView& view) {
           chain.outputs.push_back(next);
           ++fed[next];
           continue;
+        }
+        if (local && local->transport == CameraTransport::USB &&
+            role_of(next) == DataflowCameraNode::Decoder) {
+          decline("node " + text(next), "set format to \"NV12\" or \"NV16\": the camera's JPEGs "
+                                        "are decoded inside CameraInput on this backend");
+          return q;
         }
         if (kind[next] != Kind::Fragment) {
           decline("node " + text(next),
@@ -1138,6 +1156,16 @@ std::optional<DataflowCameraConfig> plan_camera_chain(const DataflowGraphView& v
     camera->graph_options = view.options;
   }
   if (chain.merge != kNoCameraMerge && camera->frames_queue &&
+      dataflow_camera_frames_policy(*camera) != OverflowPolicy::KeepLatest &&
+      chain.frames_queue == kNoCameraVertex) {
+    // A local camera's own queue (CameraInputOptions::insert_queue, leaky_queue = false).
+    *why = {nullptr, "node " + camera->source_text,
+            "its queue keeps frames (insert_queue with leaky_queue = false) and its camera feeds a "
+            "merge (GraphLinkPolicy::RealtimeLatestByStream), and the merge keeps each camera's "
+            "newest frame: set leaky_queue = true"};
+    return std::nullopt;
+  }
+  if (chain.merge != kNoCameraMerge && camera->frames_queue &&
       dataflow_camera_frames_policy(*camera) != OverflowPolicy::KeepLatest) {
     *why = {nullptr, "node " + text_of(view, chain.frames_queue),
             "it is a Queue that keeps frames behind a decoder whose camera feeds a merge "
@@ -1242,6 +1270,21 @@ void plan_cameras(const DataflowGraphView& view, const Qualification& q, Dataflo
           return;
         }
       }
+      // A MIPI camera's frames are laid out by its ISP, a decoded camera's by the decoder: the
+      // merge of both is decided with their layouts (step C4).
+      for (const DataflowCameraConfig& camera : planned.chains) {
+        using Bus = DataflowCameraConfig::Bus;
+        if ((camera.bus == Bus::Mipi) != (first.bus == Bus::Mipi)) {
+          const DataflowCameraConfig& mipi = camera.bus == Bus::Mipi ? camera : first;
+          const DataflowCameraConfig& decoded = camera.bus == Bus::Mipi ? first : camera;
+          *why = {nullptr, "the merge of " + std::to_string(planned.chains.size()) + " cameras",
+                  "node " + mipi.source_text + " gives frames its ISP lays out and node " +
+                      decoded.decoder_text +
+                      " frames a decoder lays out, and a merge of a MIPI camera with a decoded "
+                      "camera is not carried yet on this backend"};
+          return;
+        }
+      }
       for (const std::size_t vertex : merge.outputs) {
         (merge.stages.empty() ? merged.frame_outputs : merged.route_outputs)
             .push_back(output_index(vertex));
@@ -1286,11 +1329,17 @@ void plan_cameras(const DataflowGraphView& view, const Qualification& q, Dataflo
     config.cameras.push_back(
         std::make_shared<const DataflowCameraComponentConfig>(std::move(planned)));
   }
-  // The decoder last, after everything else was checked (merges included): the first camera's.
-  if (std::string fact = dataflow_camera_decoder_fact(); !fact.empty() && !config.cameras.empty()) {
-    const DataflowCameraConfig& first = config.cameras.front()->chains.front();
-    *why = {nullptr, "node " + (first.encoded ? first.source_text : first.decoder_text),
-            std::move(fact)};
+  // The decoder last, after everything else was checked (merges included): the first camera's
+  // that has one (a MIPI camera has none).
+  if (std::string fact = dataflow_camera_decoder_fact(); !fact.empty()) {
+    for (const auto& component : config.cameras) {
+      for (const DataflowCameraConfig& camera : component->chains) {
+        if (camera.bus != DataflowCameraConfig::Bus::Mipi && !*why) {
+          *why = {nullptr, "node " + (camera.encoded ? camera.source_text : camera.decoder_text),
+                  fact};
+        }
+      }
+    }
   }
 }
 

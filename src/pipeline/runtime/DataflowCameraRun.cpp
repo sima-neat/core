@@ -246,6 +246,19 @@ std::vector<DataflowCameraComponent> start_dataflow_cameras(
     }
   }
   const std::size_t n = cameras.size();
+  // A local camera (MIPI, USB) is opened first, serially on this thread, so that an absent one
+  // fails the build before any IP camera is connected (INTENT-CORE-LOCAL section 3). Not yet: the
+  // build stops here, before anything is opened.
+  for (const Camera& camera : cameras) {
+    if (camera.config->bus != DataflowCameraConfig::Bus::Rtsp) {
+      pipeline_internal::throw_dataflow_not_carried(
+          config.where,
+          {error_codes::kOptionOutOfRange, "node " + camera.config->source_text,
+           std::string("it is a ") +
+               (camera.config->bus == DataflowCameraConfig::Bus::Mipi ? "MIPI" : "USB") +
+               " camera, which this backend does not open yet"});
+    }
+  }
   // Every camera at once, bounded, from one start; each thread keeps its session or its error.
   const auto start = std::chrono::steady_clock::now();
   std::vector<DataflowOpenedCamera> sessions(n);
