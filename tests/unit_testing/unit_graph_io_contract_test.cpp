@@ -565,11 +565,11 @@ RUN_TEST(
         auto mutated = saved;
         mutated.erase("edges");
         reject(mutated, "'edges'");
-        mutated["model_fragments"][0].erase("continues_model_stage");
+        mutated["model_fragments"][0].erase("model_instance");
         reject(mutated, "'edges'");
         mutated = saved;
-        mutated["model_fragments"][0]["continues_model_stage"] = true;
-        reject(mutated, "continues_model_stage");
+        mutated["model_fragments"][0]["model_instance"] = true;
+        reject(mutated, "model_instance");
         const auto require_model_failure = [&](const Json& definition, const Model::Options& opt,
                                                const char* code, const char* reason) {
           const auto source = definition["model_fragments"][0]["source_path"].get<std::string>();
@@ -591,7 +591,7 @@ RUN_TEST(
             const auto& note = report.repro_note;
             const std::string prefix = "[" + std::string(code) + "] ";
             require(report.error_code == code, "Graph::load changed the Model error code");
-            require_contains(note, "model_fragments entry (index=0)", "missing fragment context");
+            require_contains(note, "model_fragments[0]", "missing fragment context");
             require_contains(note, tmp_json_path("graph_io_error.json?password=<redacted>"),
                              "missing redacted graph file context");
             require(note.find("fixture-marker") == std::string::npos,
@@ -618,11 +618,11 @@ RUN_TEST(
         mutated["model_fragments"][0].erase("source_path");
         write_text(path, mutated.dump());
         require_neat_error([&] { (void)Graph::load(path); }, error_codes::kIoParse,
-                           "model_fragments entry (index=0)", "missing source_path");
+                           "model_fragments[0]", "missing source_path");
         mutated["model_fragments"][0]["source_path"] = true;
         write_text(path, mutated.dump());
         require_neat_error([&] { (void)Graph::load(path); }, error_codes::kIoParse,
-                           "model_fragments entry (index=0)", "source_path requires a string");
+                           "model_fragments[0]", "source_path requires a string");
         mutated = saved;
         auto incompatible = base;
         incompatible.decode_type = BoxDecodeType::YoloV8;
@@ -707,7 +707,7 @@ RUN_TEST(
           auto sparse = saved;
           auto& fragment = sparse["model_fragments"][0];
           fragment.erase("stage_role");
-          fragment.erase("continues_model_stage");
+          fragment.erase("model_instance");
           if (stale)
             fragment["model_id"] = "retired-extraction-directory";
           else

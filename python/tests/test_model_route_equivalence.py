@@ -308,7 +308,7 @@ def _assert_missing_classifier_archive(saved):
   detail, hint = error.repro_note.split("\nHint: ")
   assert hint and hint == upstream.pop("repro_note").split("\nHint: ", 1)[1]
   assert restored == upstream
-  for context in ("Graph::load", "model_fragments", "index=0", str(path), str(archive)):
+  for context in ("Graph::load", "model_fragments[0]", str(path), str(archive)):
     assert context in detail
   prefix = f"[{error.error_code}]"
   assert prefix not in error.repro_note

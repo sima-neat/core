@@ -607,18 +607,34 @@ RUN_TEST("graph_migration_phaseC_model_endpoint_exposure_test", [] {
   std::ifstream saved_split(split_path);
   const auto split = nlohmann::json::parse(saved_split);
   saved_split.close();
-  require(split.at("model_fragments").at(1).at("continues_model_stage") == true,
+  const auto& stages = split.at("model_fragments");
+  require(stages.at(0).at("model_instance") == 0 && stages.at(1).at("model_instance") == 0,
           "linked stage fixture must record a shared invocation");
   auto mismatched_split = split;
   mismatched_split["model_fragments"][1]["model_options"]["name_suffix"] = "_different";
   std::ofstream(split_path) << mismatched_split.dump();
   require_neat_error([&] { (void)Graph::load(split_path.string()); }, error_codes::kIoParse,
-                     "continues_model_stage conflicts with model_options", "index=1");
+                     "model_fragments[1]", "model_options differs from model_fragments[0]");
   mismatched_split = split;
-  mismatched_split["model_fragments"][1]["source_path"] = "different-model.tar.gz";
+  mismatched_split["model_fragments"][1]["source_path"] = nameless.tar_path;
   std::ofstream(split_path) << mismatched_split.dump();
   require_neat_error([&] { (void)Graph::load(split_path.string()); }, error_codes::kIoParse,
-                     "continues_model_stage conflicts with source_path", "index=1");
+                     "model_fragments[1]", "source_path differs from model_fragments[0]");
+
+  auto legacy = split;
+  for (auto& stage : legacy["model_fragments"])
+    stage.erase("model_instance");
+  std::ofstream(split_path) << legacy.dump();
+  Graph::load(split_path.string()).save(split_path.string());
+  const auto restored = nlohmann::json::parse(std::ifstream(split_path)).at("model_fragments");
+  require(restored.at(0).at("model_instance") == restored.at(1).at("model_instance"),
+          "legacy stages with identical recipes should share one model");
+
+  auto opaque = nlohmann::json::parse(std::ifstream(infer_saved_path));
+  opaque["nodes"][0] = nlohmann::json({{"kind", "CustomNode"}, {"fragment", "identity"}});
+  std::ofstream(infer_saved_path) << opaque.dump();
+  require_neat_error([&] { (void)Graph::load(infer_saved_path.string()); }, error_codes::kIoParse,
+                     "model_fragments[0]", "kind");
 
   Graph wrong;
   wrong.add(nodes::Input("wrong"));

@@ -72,6 +72,7 @@
 #include <fstream>
 #include <iterator>
 #include <iomanip>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -122,7 +123,7 @@ namespace {
   if (report.repro_note.empty())
     report.repro_note = "could not restore the model fragment";
   const std::string context = pipeline_internal::redact_gst_credentials(
-      "Graph::load: model_fragments entry (index=" + std::to_string(index) + ") (path='" + path +
+      "Graph::load: model_fragments[" + std::to_string(index) + "] (path='" + path +
       "', source_path='" + source_path + "'): ");
   report.repro_note.insert(0, context);
   const std::string message =
@@ -1656,11 +1657,6 @@ std::optional<Model::Stage> saved_model_stage(std::string_view role) {
   return std::nullopt;
 }
 
-bool advancing_model_stages(std::string_view from, std::string_view to) {
-  return (from == "preprocess" && (to == "inference" || to == "postprocess")) ||
-         (from == "inference" && to == "postprocess");
-}
-
 bool model_stage_kind(std::string_view kind) {
   return kind == "Input" || kind == "Output" || kind == "ModelFragment" || kind == "Preproc" ||
          kind == "Quant" || kind == "Tess" || kind == "QuantTess" || kind == "Cast" ||
@@ -1676,7 +1672,8 @@ struct SavedModelFragment {
   Model::Options model_options;
   Model::RouteOptions route_options;
   std::optional<Model::Stage> stage;
-  std::optional<bool> continues_stage;
+  std::optional<std::size_t> instance;
+  std::optional<Model> model;
   bool typed = false;
   bool is_route() const {
     return plan.provenance.model_stage_role == "route";
@@ -1717,7 +1714,7 @@ std::pair<std::size_t, std::size_t> saved_model_range(const JsonValue::JsonObjec
 
 bool claims_typed_model(const JsonValue::JsonObject& obj, const JsonValue::JsonArray& nodes,
                         std::size_t start, std::size_t end) {
-  if (object_field(obj, "continues_model_stage"))
+  if (object_field(obj, "model_instance"))
     return true;
   for (std::size_t i = start; i < end; ++i) {
     const auto& node = checked_object(nodes[i], "model node");
@@ -1744,7 +1741,7 @@ SavedModelFragment parse_saved_model_fragment(const JsonValue& item,
   provenance.model_stage_role = scalar_field(obj, "stage_role", std::string{});
   if (provenance.model_stage_role.empty())
     provenance.model_stage_role = "route";
-  fragment.continues_stage = optional_field<bool>(obj, "continues_model_stage");
+  fragment.instance = optional_field<std::size_t>(obj, "model_instance");
   fragment.typed = claims_typed_model(obj, nodes, start, end);
   fragment.stage = saved_model_stage(provenance.model_stage_role);
   if (!fragment.is_route() && !fragment.stage &&
@@ -1891,58 +1888,12 @@ std::shared_ptr<Node> checked_model_node(const JsonValue::JsonObject& saved,
   return generated;
 }
 
-struct BoundaryAdjacency {
-  std::size_t predecessor = 0;
-  std::size_t inputs = 0;
-  std::size_t outputs = 0;
-};
-
-template <typename Edges>
-std::vector<BoundaryAdjacency> boundary_adjacency(std::size_t size, const Edges& edges) {
-  std::vector<BoundaryAdjacency> adjacency(size);
-  for (const auto& edge : edges) {
-    auto& to = adjacency[edge.to];
-    ++to.inputs;
-    ++adjacency[edge.from].outputs;
-    using Kind = decltype(edge.kind);
-    to.predecessor =
-        edge.kind != Kind::RuntimePort && edge.link_options.policy == GraphLinkPolicy::Default
-            ? edge.from
-            : size;
-  }
-  return adjacency;
-}
-
-const runtime::FragmentPlan*
-linked_model_predecessor(const runtime::FragmentPlan& fragment,
-                         const std::vector<BoundaryAdjacency>& adjacency,
-                         const std::vector<const runtime::FragmentPlan*>& by_tail) {
-  const auto& head = adjacency[fragment.graph_start];
-  if (head.inputs != 1 || head.predecessor >= by_tail.size() ||
-      adjacency[head.predecessor].outputs != 1)
-    return nullptr;
-  const auto* from = by_tail[head.predecessor];
-  return from && advancing_model_stages(from->provenance.model_stage_role,
-                                        fragment.provenance.model_stage_role)
-             ? from
-             : nullptr;
-}
-
-template <typename Vertices, typename Edges>
+template <typename Vertices>
 void write_model_fragments_json(std::ostream& oss,
                                 const std::vector<runtime::FragmentPlan>& fragments,
-                                const Vertices& vertices, const Edges& edges) {
+                                const Vertices& vertices) {
   oss << "  \"model_fragments\": [\n";
-  if (!has_any_model_fragment_provenance(fragments)) {
-    oss << "\n  ]";
-    return;
-  }
-  const auto adjacency = boundary_adjacency(vertices.size(), edges);
-  std::vector<const runtime::FragmentPlan*> by_tail(vertices.size());
-  for (const auto& fragment : fragments)
-    if (fragment.provenance.model_plan_source)
-      by_tail[fragment.graph_end - 1] = &fragment;
-
+  std::unordered_map<const internal::ModelFragmentPlanSource*, std::size_t> instances;
   bool first = true;
   for (const auto& fragment : fragments) {
     if (!has_model_fragment_provenance(fragment)) {
@@ -1963,13 +1914,9 @@ void write_model_fragments_json(std::ostream& oss,
       (void)parse_model_options_json(*JsonParser(options).parse().obj);
       oss << ",\"model_options\":" << options;
     }
-    if (fragment.provenance.model_plan_source) {
-      const auto* from = linked_model_predecessor(fragment, adjacency, by_tail);
-      // A local edge relationship, not a serialized model ID or a path-based identity.
-      oss << ",\"continues_model_stage\":"
-          << (from && from->provenance.model_plan_source == fragment.provenance.model_plan_source
-                  ? "true"
-                  : "false");
+    if (const auto& source = fragment.provenance.model_plan_source) {
+      const auto it = instances.try_emplace(source.get(), instances.size()).first;
+      oss << ",\"model_instance\":" << it->second;
     }
     if (fragment.provenance.model_route.present) {
       const auto& route = fragment.provenance.model_route;
@@ -2358,8 +2305,7 @@ void Graph::save(const std::string& path) const {
     }
     oss << "\n  ],\n";
     try {
-      write_model_fragments_json(oss, composition_->fragments, composition_->vertices,
-                                 composition_->edges);
+      write_model_fragments_json(oss, composition_->fragments, composition_->vertices);
     } catch (const std::exception& e) {
       throw_io_error(error_codes::kPipelineShape, "Graph::save", path,
                      std::string("cannot serialize model options: ") + e.what(),
@@ -2468,8 +2414,7 @@ Graph Graph::load(const std::string& path) {
 
   const auto model_error = [&](std::size_t fragment, const std::string& reason) {
     throw_io_error(error_codes::kIoParse, "Graph::load", path,
-                   "model_fragments entry (index=" + std::to_string(fragment) + "): " + reason,
-                   kModelLoadHint);
+                   "model_fragments[" + std::to_string(fragment) + "]: " + reason, kModelLoadHint);
   };
   const auto it_edges = root.obj->find("edges");
   const bool has_input_wrappers = object_field(*root.obj, "input_wrappers") != nullptr;
@@ -2668,85 +2613,55 @@ Graph Graph::load(const std::string& path) {
           model_error(to, "edge_index=" + std::to_string(i) + " enters a non-boundary model node");
       }
 
-      const auto adjacency = boundary_adjacency(nodes.size(), parsed_edges);
-      std::vector<const runtime::FragmentPlan*> by_tail(nodes.size());
-      for (const auto& f : fragments)
-        if (f.typed)
-          by_tail[f.plan.graph_end - 1] = &f.plan;
-      std::vector<std::shared_ptr<Model>> models(fragments.size());
-
-      const auto regenerate = [&](const auto& self, std::size_t index) -> void {
-        if (models[index])
-          return;
+      std::unordered_map<std::size_t, std::size_t> instances;
+      std::map<std::pair<std::string_view, std::string_view>, std::size_t> legacy;
+      for (std::size_t index = 0; index < fragments.size(); ++index) {
         auto& fragment = fragments[index];
         auto& plan = fragment.plan;
         auto& provenance = plan.provenance;
-        const auto* predecessor = linked_model_predecessor(plan, adjacency, by_tail);
-        const bool compatible =
-            predecessor &&
-            predecessor->provenance.model_source_path == provenance.model_source_path &&
-            predecessor->provenance.model_options_json == provenance.model_options_json;
-        if (fragment.continues_stage.value_or(false) && !compatible) {
-          if (predecessor) {
-            const char* field =
-                predecessor->provenance.model_source_path != provenance.model_source_path
-                    ? "source_path"
-                    : "model_options";
-            model_error(index, std::string("continues_model_stage conflicts with ") + field +
-                                   " of the preceding model fragment (node_index=" +
-                                   std::to_string(predecessor->graph_start) + ")");
-          } else {
-            model_error(index, "continues_model_stage requires a one-to-one edge from an advancing "
-                               "model stage into node_index=" +
-                                   std::to_string(plan.graph_start));
-          }
+        const auto& source = provenance.model_source_path;
+        const auto& options = provenance.model_options_json;
+        // Older writers did not distinguish separate instances of the same recipe.
+        const auto first = fragment.instance
+                               ? instances.try_emplace(*fragment.instance, index).first->second
+                               : legacy.try_emplace({source, options}, index).first->second;
+        const auto& original = fragments[first].plan.provenance;
+        if (source != original.model_source_path || options != original.model_options_json) {
+          const char* field =
+              source != original.model_source_path ? "source_path" : "model_options";
+          model_error(index, "model_instance " + std::to_string(*fragment.instance) + ": " + field +
+                                 " differs from model_fragments[" + std::to_string(first) + "]");
         }
-        if (compatible && fragment.continues_stage.value_or(true)) {
-          const auto earlier = owner[predecessor->graph_start];
-          self(self, earlier);
-          models[index] = models[earlier];
-        }
-        try {
-          if (!models[index])
-            models[index] =
-                std::make_shared<Model>(provenance.model_source_path, fragment.model_options);
-        } catch (const NeatError& e) {
-          rethrow_model_load_error(e, path, index, provenance.model_source_path);
-        } catch (const std::exception& e) {
-          model_error(index, "failed to rehydrate model fragment from source_path '" +
-                                 provenance.model_source_path + "': " + e.what());
-        }
-
-        // Opaque legacy ranges carry metadata, not claims to executable stages.
-        if (!fragment.typed) {
-          plan.boundary_hints.emplace();
-          if (!fragment.is_route() && fragment.stage != Model::Stage::Full)
-            return;
-        }
+        auto& model = fragments[first].model;
         auto& route = fragment.route_options;
         if (fragment.typed && fragment.is_route()) {
           route.include_input = string_field(*nodes[plan.graph_start].obj, "kind") == "Input";
           route.include_output = string_field(*nodes[plan.graph_end - 1].obj, "kind") == "Output";
         }
-        Graph generated = [&] {
-          try {
-            if (fragment.is_route() || !fragment.typed)
-              return internal::ModelAccess::build_graph_fragment(*models[index], route);
-            return internal::ModelAccess::build_stage_graph_fragment(*models[index],
-                                                                     *fragment.stage);
-          } catch (const NeatError& e) {
-            rethrow_model_load_error(e, path, index, provenance.model_source_path);
-          } catch (const std::exception& e) {
-            model_error(index, "failed to rehydrate model fragment from source_path '" +
-                                   provenance.model_source_path + "': " + e.what());
+        Graph generated;
+        try {
+          if (!model)
+            model.emplace(source, fragment.model_options);
+          // Opaque legacy ranges still require the archive, but not executable stages.
+          if (!fragment.typed) {
+            plan.boundary_hints.emplace();
+            if (!fragment.is_route() && fragment.stage != Model::Stage::Full)
+              continue;
           }
-          throw std::logic_error("unreachable model graph rehydration");
-        }();
+          generated =
+              fragment.is_route() || !fragment.typed
+                  ? internal::ModelAccess::build_graph_fragment(*model, route)
+                  : internal::ModelAccess::build_stage_graph_fragment(*model, *fragment.stage);
+        } catch (const NeatError& e) {
+          rethrow_model_load_error(e, path, index, source);
+        } catch (const std::exception& e) {
+          model_error(index, "cannot rebuild from source_path '" + source + "': " + e.what());
+        }
         auto& generated_composition = *generated.composition_;
         if (!generated_composition.fragments.empty())
           plan.boundary_hints = std::move(generated_composition.fragments.front().boundary_hints);
         if (!fragment.typed)
-          return;
+          continue;
 
         if (generated_composition.vertices.size() != plan.graph_end - plan.graph_start)
           model_error(index, "stage_role '" + provenance.model_stage_role + "' generated " +
@@ -2781,9 +2696,7 @@ Graph Graph::load(const std::string& path) {
           }
           typed_vertices[at] = std::move(vertex);
         }
-      };
-      for (std::size_t i = 0; i < fragments.size(); ++i)
-        regenerate(regenerate, i);
+      }
 
       std::unordered_map<std::size_t, std::unordered_map<std::string_view, std::size_t>>
           default_ingress;
