@@ -20,6 +20,22 @@ Neatは、`NeatError`と`PullError`を通じて、型エラーなどの問題を
 | 各`gst_parse_launch`の失敗に対して、`build.parse_launch`を処理します。| プラグインが見つからない、プロパティが無効、またはパイプラインの構文エラーなど、`build.plugin_missing`、`build.property_invalid`、または`build.pipeline_syntax`などの具体的なエラーコードを処理します。| 分類されていないパーサーの失敗の場合は、`build.parse_launch`をフォールバックとして使用します。|
 | 伝播されたバス障害に対する`runtime.pull` | 根本原因コード（例：`misconfig.media_caps`、`io.rtsp_connection_failed`、または`resource.output_pool_exhausted`）| 根本原因コードを処理し、デフォルトのブランチを維持します。`runtime.pull`は、特定の原因がないローカルのプル障害に対するフォールバックとして残ります。|
 
+`Run::push` と `Run::try_push` は、入力の送信を明示的に拒否するときに `NeatError` を
+送出するようになりました。入力がない場合や個数が違う場合は `misconfig.input_shape`、
+入力先がない場合や曖昧な場合は `misconfig.pipeline_shape`、Run が閉じている場合や
+同期モードの場合、ゼロコピーフレームを安全に転送できない場合は `runtime.push` を
+使って判定します。以前の `[runtime.pull]` プレフィックスとは照合しないでください。
+バックプレッシャーや `close_input()` 後の入力側のクローズで従来 false が返っていた
+場合は、引き続き false が返ります。より具体的なエラーがなければ、`Run::last_error()`
+はその入力拒否を `[runtime.push]` で示します。プルの動作は変わりません。
+
+無効な推論終了ステージ、前処理、RTSP フレームレート、共有エンコーダーの設定では、
+従来と同じ検証時点で `NeatError` が発生します。Python でこれらのエラーを
+`RuntimeError` または `ValueError` のみで捕捉している場合は、`except pyneat.NeatError`
+に変更し、`error_code` で分岐してください。C++ では `NeatError` を捕捉して
+`report().error_code` を読み取ります。`std::invalid_argument` では捕捉できなくなりますが、
+`std::runtime_error` では引き続き捕捉できます。
+
 文字列リテラルを繰り返し使用する代わりに、C++またはPythonの定数を使用してください。常に、新しいバージョンのNeat Libraryで導入されたコードに対して、デフォルトのパスを保持するようにしてください。
 
 ## パブリック定数
@@ -44,6 +60,7 @@ Neatは、`NeatError`と`PullError`を通じて、型エラーなどの問題を
 | `build.plugin_missing` | `error_codes::kPluginMissing` | `pyneat.ERROR_PLUGIN_MISSING` |
 | `build.property_invalid` | `error_codes::kPropertyInvalid` | `pyneat.ERROR_PROPERTY_INVALID` |
 | `runtime.pull` | `error_codes::kRuntimePull` | `pyneat.ERROR_RUNTIME_PULL` |
+| `runtime.push` | `error_codes::kRuntimePush` | `pyneat.ERROR_RUNTIME_PUSH` |
 | `runtime.element_failed` | `error_codes::kRuntimeElementFailed` | `pyneat.ERROR_RUNTIME_ELEMENT_FAILED` |
 | `runtime.output_timeout` | `error_codes::kOutputTimeout` | `pyneat.ERROR_OUTPUT_TIMEOUT` |
 | `runtime.unexpected_eos` | `error_codes::kUnexpectedEos` | `pyneat.ERROR_UNEXPECTED_EOS` |
@@ -72,9 +89,9 @@ Neatは、`NeatError`と`PullError`を通じて、型エラーなどの問題を
 
 | コード | 発生時 | 対処法 |
 | --- | --- | --- |
-| `misconfig.pipeline_shape` | グラフのトポロジーが無効であるか、入力/出力境界がありません。| グラフの接続を修正し、必要な`Input`または`Output`ノードを追加してください。|
-| `misconfig.caps` | フレームワークの検証中に、キャプチャオーバーライドまたは隣接するノードとの契約が競合しています。| 宣言されたフォーマット、寸法、レート、および隣接するノードとの契約を調整してください。|
-| `misconfig.input_shape` | 入力テンソルが、想定される形状またはデータ型と一致しません。| 想定される入力を提供するか、モデルオプションを通じてモデルの前処理を設定してください。|
+| `misconfig.pipeline_shape` | グラフ構造、入力先の選択、モデルステージの選択、またはパイプライン設定の組み合わせが無効です。 | 利用できる入力名またはステージ名を使うか、グラフの接続を修正するか、互換性のある設定を選んでください。 |
+| `misconfig.caps` | caps のオーバーライド、隣接ノードの契約、または RTSP フレームレート設定がフレームワークの検証に失敗しました。 | 宣言した形式、寸法、レートを揃えてください。RTSP のレート変換には `use_videorate` を有効にし、必要なら `video_rate_fps` を設定してください。 |
+| `misconfig.input_shape` | 入力がない、個数が違う、または期待した形状、レイアウト、データ型と一致しません。 | 期待した形状、レイアウト、データ型の入力を必要な個数だけ指定するか、モデルの前処理を設定してください。 |
 | `misconfig.sample_attributes` | サンプル属性のキーまたは値に NUL バイトまたは不正な UTF-8 が含まれています。 | キーと値には NUL バイトを含まない有効な UTF-8 を使用してください。 |
 | `misconfig.runtime_abi_mismatch` | Neatとインストールされたランタイムプラグインが互換性のないABIを使用しています。| 互換性のあるNeat Libraryとランタイムプラグインのビルドをインストールしてください。|
 | `misconfig.graph_element_name` | カスタムフラグメントに、安定したノード名を割り当てることができない要素が含まれています。| カスタム要素には、安定した一意の名前を付けてください。|
@@ -82,7 +99,7 @@ Neatは、`NeatError`と`PullError`を通じて、型エラーなどの問題を
 | `misconfig.media_format` | 接続されているステージで互換性のないメディア形式が使用されています。| 共通の形式を設定するか、明示的な形式変換を追加してください。|
 | `misconfig.input_capacity` | 入力された画像が、設定された前処理の入力容量を超えています。| `input_max_width`と`input_max_height`の値を大きくするか、モデル処理の前に画像のサイズを調整してください。|
 | `misconfig.tensor_dtype_missing` | テンソルのデータ型または形式が指定されていません。| 上流のテンソルコントラクトで、サポートされているデータ型を宣言してください。|
-| `misconfig.option_out_of_range` | 現在の入力契約に対して、オプションが無効です。| 診断で示された範囲内の値にオプションを設定してください。|
+| `misconfig.option_out_of_range` | モデル、前処理、またはノードの設定値がサポートされていません。 | 診断に示された対応値または範囲を使用してください。 |
 
 ## ビルドの失敗
 
@@ -98,6 +115,7 @@ Neatは、`NeatError`と`PullError`を通じて、型エラーなどの問題を
 | コード | 発生時 | 対処法 |
 | --- | --- | --- |
 | `runtime.pull` | より具体的なコードがない場合、プル操作は失敗します。 | 添付されているレポートと、最初に発生した上流のエラーを確認してください。 |
+| `runtime.push` | Run の状態、モード、またはフレーム転送時のライフタイムにより、プッシュが明示的に拒否されました。 | 開いている非同期の Run を使うか、同期実行には `Run::run` を呼び出すか、安全に転送できるフレームを渡してください。 |
 | `runtime.element_failed` | より具体的な分類がない場合、パイプラインのステージは停止します。 | 報告されたステージ構成と、その上流からの入力について修正してください。 |
 | `runtime.output_timeout` | 観測タイムアウト内にカーネルが完了しませんでした。 | 完了または検証済みのデバイス復旧まで、対象バッファを保持してください。 |
 | `runtime.unexpected_eos` | パイプラインが、必要な出力を生成する前にEOS（End of Stream）に到達しました。| 入力にEOSが早期に発生していないか確認し、十分な量の入力が供給されていることを確認してください。|

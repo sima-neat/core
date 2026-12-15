@@ -1,6 +1,8 @@
 #include "nodes/groups/VideoSender.h"
 #include "jpeg_rtp_udp_sink_fixture.h"
+#include "pipeline/ErrorCodes.h"
 #include "test_main.h"
+#include "test_utils.h"
 
 #include <functional>
 #include <stdexcept>
@@ -98,13 +100,15 @@ RUN_TEST(
 
         simaai::neat::SimaEncodeOptions encode;
         encode.level = "3.1";
-        require_invalid_argument([&] { (void)VideoSenderOptions::FromRaw(encode); },
-                                 "new sender factory must still validate encoder levels");
+        require_neat_error([&] { (void)VideoSenderOptions::FromRaw(encode); },
+                           simaai::neat::error_codes::kOptionOutOfRange,
+                           "SimaEncode: H.264 level must be");
         encode.level = "4.0";
         auto sender = VideoSenderOptions::FromRaw(encode);
         sender.encoder.level = "3.1";
-        require_invalid_argument([&] { (void)VideoSender(sender); },
-                                 "new sender must validate overrides at graph construction");
+        require_neat_error([&] { (void)VideoSender(sender); },
+                           simaai::neat::error_codes::kOptionOutOfRange,
+                           "SimaEncode: H.264 level must be");
       }
 
       {
@@ -335,27 +339,37 @@ RUN_TEST(
         for (int buffers : {0, -2, 21}) {
           auto invalid = base;
           invalid.num_buffers = buffers;
-          require_invalid_argument([&] { (void)simaai::neat::SimaEncode(invalid); },
-                                   "invalid output count accepted");
+          require_neat_error([&] { (void)simaai::neat::SimaEncode(invalid); },
+                             simaai::neat::error_codes::kOptionOutOfRange,
+                             "SimaEncode: num_buffers must be -1 or within 1..20");
         }
+        auto too_many = base;
+        too_many.num_buffers = 21;
+        require_neat_error([&] { (void)VideoSenderOptions::FromRaw(too_many); },
+                           simaai::neat::error_codes::kOptionOutOfRange,
+                           "SimaEncode: num_buffers must be -1 or within 1..20");
         auto invalid = base;
         invalid.fps = 0;
-        require_invalid_argument([&] { (void)simaai::neat::SimaEncode(invalid); },
-                                 "invalid encoder fps accepted");
+        require_neat_error([&] { (void)simaai::neat::SimaEncode(invalid); },
+                           simaai::neat::error_codes::kOptionOutOfRange,
+                           "SimaEncode: fps must be positive");
         invalid = base;
         invalid.quality = 80;
-        require_invalid_argument([&] { (void)simaai::neat::SimaEncode(invalid); },
-                                 "video codec accepted JPEG quality");
+        require_neat_error([&] { (void)simaai::neat::SimaEncode(invalid); },
+                           simaai::neat::error_codes::kOptionOutOfRange,
+                           "SimaEncode: quality applies only to MJPEG");
         invalid = base;
         invalid.type = simaai::neat::SimaEncodeType::MJPEG;
         invalid.gop_length = 0;
-        require_invalid_argument([&] { (void)VideoSenderOptions::FromRaw(invalid); },
-                                 "JPEG accepted explicitly supplied GOP zero");
+        require_neat_error([&] { (void)VideoSenderOptions::FromRaw(invalid); },
+                           simaai::neat::error_codes::kOptionOutOfRange,
+                           "SimaEncode: MJPEG does not accept bitrate");
         invalid = base;
         invalid.type = simaai::neat::SimaEncodeType::H265;
         invalid.profile = "baseline";
-        require_invalid_argument([&] { (void)simaai::neat::SimaEncode(invalid); },
-                                 "H265 accepted H264-only profile");
+        require_neat_error([&] { (void)simaai::neat::SimaEncode(invalid); },
+                           simaai::neat::error_codes::kOptionOutOfRange,
+                           "SimaEncode: profile is unsupported for the selected codec");
       }
       for (const auto& size : {std::pair{4032, 3040}, std::pair{3842, 720}, std::pair{640, 2162}}) {
         const auto backend =

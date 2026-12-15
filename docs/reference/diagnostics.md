@@ -25,21 +25,22 @@ Framework errors use stable code families:
 
 | Error code | Meaning | Typical fix |
 | --- | --- | --- |
-| `misconfig.pipeline_shape` | Node order/shape contract violation | Ensure `Input()` first for push pipelines and `Output()` last for pull pipelines |
-| `misconfig.caps` | Framework caps-override or adjacent Node contract mismatch | Align `caps_override` and the declared Node contracts |
-| `misconfig.input_shape` | Input tensor/frame/sample shape or data type does not match the model contract | Provide the expected shape and data type, or configure model preprocessing |
+| `misconfig.pipeline_shape` | Invalid graph topology, ingress, stage selection, or option combination | Use an available input or stage and check Node connections and options |
+| `misconfig.caps` | Framework caps-override, Node contract, or RTSP frame-rate mismatch | Align the declared caps and frame rates |
+| `misconfig.input_shape` | Missing input, wrong count, or incompatible shape, layout, or data type | Provide the expected inputs or configure model preprocessing |
 | `misconfig.runtime_abi_mismatch` | Neat and a runtime plugin use incompatible ABIs | Install a version-matched Neat Library and runtime |
 | `misconfig.graph_element_name` | A custom element cannot be assigned a stable Node name | Give custom elements stable, unique names |
 | `misconfig.input_capacity` | Source image exceeds preprocessing input capacity | Increase `input_max_width` / `input_max_height`, or scale before the model stage |
 | `misconfig.media_caps` | Adjacent GStreamer stages require incompatible media caps | Align format, resolution, and frame rate or insert conversion |
 | `misconfig.media_format` | A stage received an unsupported media format | Configure a supported format or insert format conversion |
 | `misconfig.tensor_dtype_missing` | Tensor contract has no dtype/format | Declare a supported tensor dtype in the upstream contract |
-| `misconfig.option_out_of_range` | A stage option is invalid for the current tensor | Choose a value in the range shown by the diagnostic |
+| `misconfig.option_out_of_range` | A model, preprocessing, or Node option has an unsupported value | Use a supported value or range shown by the diagnostic |
 | `build.parse_launch` | A `gst_parse_launch` failure has no more specific classification | Inspect the attached report for the parser context |
 | `build.pipeline_syntax` | Custom GStreamer fragment syntax is invalid | Correct and validate the fragment with `gst-launch-1.0` |
 | `build.plugin_missing` | A required GStreamer element or codec plugin is not installed | Install/replace it and check with `gst-inspect-1.0` |
 | `build.property_invalid` | An element property is unknown or invalid | Check the property name and value with `gst-inspect-1.0` |
 | `runtime.pull` | A pull failed without a more specific root cause | Inspect the attached report and first upstream error |
+| `runtime.push` | A push is refused because of run state, mode, or frame-transfer lifetime | Use an open asynchronous run, call `Run::run` for sync mode, or supply a transferable frame |
 | `runtime.element_failed` | A stage failed without a more specific mapping | Correct the reported stage and its upstream input |
 | `runtime.output_timeout` | A kernel did not complete within its observation timeout | Retain affected buffers until completion or verified device recovery |
 | `runtime.unexpected_eos` | The pipeline reached EOS before a required output | Check for premature source EOS and supply enough input |
@@ -67,6 +68,10 @@ Framework errors use stable code families:
 `PullError.code` uses the same taxonomy (not only exception paths).
 See the [Error code catalog](/reference/error-codes) for the C++ and Python constant names and
 migration guidance for applications that matched the previous coarse codes.
+
+For exceptions from submission and option validation, catch `NeatError` and use its code
+rather than matching the message prefix. A false return from `push` or `try_push`
+still signals ordinary refusal, such as backpressure or input-side closure, not an exception.
 
 Production messages intentionally omit GStreamer internals. Plugin debug
 verbosity adds the raw GError domain/code, element factory, message, and

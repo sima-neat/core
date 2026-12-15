@@ -1,3 +1,6 @@
+"""Run and ModelRunner overloads; runtime cases use CPU image graphs."""
+
+import json
 import numpy as np
 import pytest
 import warnings
@@ -59,14 +62,112 @@ def test_model_runner_try_push_matches_run(method):
   sample.kind = pn.SampleKind.TensorSet
   sample.tensors = [tensor, tensor]
   inputs = sample if method == "try_push_samples" else [tensor, tensor]
-  for value in (inputs, pn.Sample() if method == "try_push_samples" else []):
-    with pytest.raises(RuntimeError) as expected:
+  for value, code in ((inputs, "runtime.push"),
+                      (pn.Sample() if method == "try_push_samples" else [], "misconfig.input_shape")):
+    with pytest.raises(pn.NeatError) as expected:
       getattr(pn.Run(), method)(value)
-    with pytest.raises(RuntimeError) as actual:
+    with pytest.raises(pn.NeatError) as actual:
       getattr(pn.ModelRunner(), method)(value)
+    assert actual.value.error_code == expected.value.error_code == code
     assert str(actual.value) == str(expected.value)
   with pytest.raises(TypeError):
     getattr(pn.ModelRunner(), method)(object())
+
+
+def _assert_push_error(call, code, reason):
+  with pytest.raises(pn.NeatError) as failure:
+    call()
+  error = failure.value
+  prefix = f"[{code}]"
+  assert error.error_code == code
+  assert str(error).startswith(f"{prefix} {reason}")
+  assert str(error).count(prefix) == 1
+  assert error.repro_note.startswith(reason)
+  report = json.loads(error.report_json)
+  assert report["error_code"] == code
+  assert report["repro_note"] == error.repro_note
+  return error
+
+
+def _rgb_input_options():
+  options = pn.InputOptions()
+  options.payload_type = pn.PayloadType.Image
+  options.format = pn.Format.RGB
+  options.memory_policy = pn.InputMemoryPolicy.SystemMemory
+  options.width, options.height, options.depth = 16, 16, 3
+  return options
+
+
+def _rgb_input_tensor():
+  return pn.Tensor.from_numpy(np.zeros((16, 16, 3), dtype=np.uint8), copy=True,
+                              image_format=pn.PixelFormat.RGB, memory=pn.TensorMemory.CPU)
+
+
+@pytest.mark.parametrize("method", ["push", "try_push"])
+def test_push_error_contract(method):
+  graph = pn.Graph()
+  graph.add(pn.nodes.input(_rgb_input_options()))
+  graph.add(pn.nodes.output())
+  tensor = _rgb_input_tensor()
+  options = pn.RunOptions()
+  options.startup_preflight = False
+  run = graph.build([tensor], options)
+  push = getattr(run, method)
+  where = f"Run::{method}"
+  try:
+    for args, operation in [(([],), where), (("missing", []), f"{where}(name)")]:
+      _assert_push_error(lambda: push(*args), "misconfig.input_shape",
+                         f"{operation}: empty tensor list")
+    _assert_push_error(lambda: getattr(run, f"{method}_tensors")([]),
+                       "misconfig.input_shape", f"{where}: empty tensor list")
+    _assert_push_error(lambda: getattr(run, f"{method}_samples")(pn.Sample()),
+                       "misconfig.input_shape", f"{where}: empty sample list")
+    _assert_push_error(lambda: push("missing", [tensor]), "misconfig.pipeline_shape",
+                       "Run::push(name): named inputs require a graph-backed Run")
+    assert push([tensor])
+    run.close_input()
+    assert not push([tensor])
+    assert run.last_error() == "[runtime.push] Run::push: input is closed"
+    assert run.pull(2000) is not None
+  finally:
+    run.close()
+
+  for args, operation in [(([tensor],), "Run::push"), (("missing", [tensor]), f"{where}(name)")]:
+    _assert_push_error(lambda: push(*args), "runtime.push", f"{operation}: stream is closed")
+  assert run.pull(100) is None
+
+
+@pytest.mark.parametrize("method", ["push", "try_push"])
+def test_named_push_error_contract(method):
+  graph = pn.Graph()
+  graph.connect(pn.nodes.input("zeta", _rgb_input_options()), pn.nodes.output("out_zeta"))
+  graph.connect(pn.nodes.input("alpha", _rgb_input_options()), pn.nodes.output("out_alpha"))
+  run = graph.build()
+  push = getattr(run, method)
+  tensor = _rgb_input_tensor()
+  sample = pn.make_tensor_sample("alpha", tensor)
+  try:
+    _assert_push_error(lambda: push("alpha", []), "misconfig.input_shape",
+                       f"Run::{method}(name): empty tensor list")
+    _assert_push_error(lambda: push("", [sample]), "misconfig.pipeline_shape",
+                       "Run::push(name): input name is empty")
+    _assert_push_error(lambda: push("missing", [sample]), "misconfig.pipeline_shape",
+                       'Run::push("missing"): unknown input. Available inputs: [alpha, zeta]')
+    _assert_push_error(lambda: push([tensor]), "misconfig.pipeline_shape",
+                       "Run::push: graph has no unambiguous default input; use push(name, ...). "
+                       "Available inputs: [alpha, zeta]")
+
+    error = _assert_push_error(
+        lambda: push("rtsp://example-user:example-password@example.test/stream", [tensor]),
+        "misconfig.pipeline_shape", "Run::push(")
+    for text in (str(error), error.repro_note, error.report_json):
+      assert "example-password" not in text
+      assert "Available inputs: [alpha, zeta]" in text
+
+    assert push("alpha", [tensor])
+    assert run.pull("out_alpha", 2000) is not None
+  finally:
+    run.close()
 
 
 def test_run_chw_image_autoconverts_to_hwc_with_warning():

@@ -492,13 +492,9 @@ RUN_TEST(
             bad_sampler;
         const auto path = tmp_json_path("graph_io_bad_typed_resize.json");
         write_text(path, malformed.dump());
-        bool rejected = false;
-        try {
-          (void)Graph::load(path);
-        } catch (const std::exception& error) {
-          rejected = std::string(error.what()).find("interpolation") != std::string::npos;
-        }
-        require(rejected, "invalid serialized typed sampler silently changed its meaning");
+        require_neat_error([&] { (void)Graph::load(path); }, error_codes::kIoParse,
+                           "[io.parse] Graph::load: failed to rehydrate model fragment",
+                           "interpolation");
       }
       // Letterbox placement survives save/load; the default Center stays implicit.
       for (int placement : {0, 1}) {

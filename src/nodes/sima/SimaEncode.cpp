@@ -1,6 +1,7 @@
 #include "nodes/sima/SimaEncode.h"
 
 #include "builder/internal/InputSpecSpecialization.h"
+#include "contracts/ConfigurationError.h"
 #include "nodes/groups/internal/VideoSenderRawIngress.h"
 #include "nodes/sima/internal/SimaEncode.h"
 
@@ -16,7 +17,7 @@ namespace {
 
 void require(bool valid, const char* message) {
   if (!valid) {
-    throw std::invalid_argument(std::string("SimaEncode: ") + message);
+    contracts::throw_invalid_option(std::string("SimaEncode: ") + message);
   }
 }
 

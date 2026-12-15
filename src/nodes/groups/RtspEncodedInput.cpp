@@ -32,7 +32,8 @@ struct ResolvedH264Caps {
 void require_same_fps_if_set(const char* group, int source_fps, const char* option_name,
                              int option_fps) {
   if (source_fps > 0 && option_fps > 0 && option_fps != source_fps) {
-    throw std::invalid_argument(std::string(group) + ": source_fps conflicts with " + option_name);
+    contracts::throw_invalid_caps(std::string(group) + ": source_fps conflicts with " +
+                                  option_name);
   }
 }
 

@@ -27,7 +27,8 @@ bool use_h264_auto_caps(const RtspDecodedInputOptions& opt) {
 void require_same_fps_if_set(const char* group, int source_fps, const char* option_name,
                              int option_fps) {
   if (source_fps > 0 && option_fps > 0 && option_fps != source_fps) {
-    throw std::invalid_argument(std::string(group) + ": source_fps conflicts with " + option_name);
+    contracts::throw_invalid_caps(std::string(group) + ": source_fps conflicts with " +
+                                  option_name);
   }
 }
 
@@ -86,11 +87,11 @@ int resolve_source_fps(const RtspDecodedInputOptions& opt) {
 
 int resolve_video_rate_fps(const RtspDecodedInputOptions& opt, int source_fps) {
   if (opt.video_rate_fps > 0 && !opt.use_videorate) {
-    throw std::invalid_argument("RtspDecodedInput: video_rate_fps requires use_videorate=true");
+    contracts::throw_invalid_caps("RtspDecodedInput: video_rate_fps requires use_videorate=true");
   }
   if (!opt.use_videorate) {
     if (opt.source_fps > 0 && opt.output_caps.fps > 0 && opt.output_caps.fps != source_fps) {
-      throw std::invalid_argument(
+      contracts::throw_invalid_caps(
           "RtspDecodedInput: output_caps.fps conflicts with source_fps; use video_rate_fps for "
           "rate conversion");
     }
@@ -99,11 +100,12 @@ int resolve_video_rate_fps(const RtspDecodedInputOptions& opt, int source_fps) {
 
   const int fps = (opt.video_rate_fps > 0) ? opt.video_rate_fps : source_fps;
   if (fps <= 0) {
-    throw std::invalid_argument(
+    contracts::throw_invalid_caps(
         "RtspDecodedInput: use_videorate requires video_rate_fps or source_fps");
   }
   if (tail_caps_enabled(opt.output_caps) && opt.output_caps.fps > 0 && opt.output_caps.fps != fps) {
-    throw std::invalid_argument("RtspDecodedInput: output_caps.fps conflicts with video_rate_fps");
+    contracts::throw_invalid_caps(
+        "RtspDecodedInput: output_caps.fps conflicts with video_rate_fps");
   }
   return fps;
 }
