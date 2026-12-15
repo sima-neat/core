@@ -10,6 +10,14 @@
 
 namespace simaai::neat::internal::uvc {
 
+/// Who reports an error, in the texts below: the node's name ("<node>: ..."), the probe to call
+/// again and the name of the info it returns. UsbCameraInput's by default.
+struct Caller {
+  const char* node = "UsbCameraInput";
+  const char* probe = "usb_camera_info";
+  const char* info = "UsbCameraInfo";
+};
+
 /// A USB video node and the stable camera ID libcamera's uvcvideo handler
 /// would give it: "<controller firmware node>-<ports:config.interface>-<vid:pid>".
 struct CaptureNode {
@@ -51,7 +59,18 @@ void require_still_connected(const ResolvedCamera& camera);
 /// device is opened. Throws std::runtime_error naming usb_camera_info when `info.device` no
 /// longer belongs to `camera_id` or is no longer the node at `info.node_index`.
 ResolvedCamera camera_from_info(const std::string& camera_id, const UsbCameraInfo& info,
-                                const std::string& sysfs_root = "/sys");
+                                const std::string& sysfs_root = "/sys", const Caller& caller = {});
+
+/// Throw std::invalid_argument when `info` was not checked for `opt` (another format, or for
+/// YUYV another mode, layout or color), without opening anything. `opt` is already validated.
+/// Returns YUYV's canonical colorimetry; empty for MJPEG.
+std::string check_info(const UsbCameraInputOptions& opt, const UsbCameraInfo& info,
+                const Caller& caller = {});
+
+/// The camera that a checked `info` describes for `opt` (check_info, then camera_from_info), with
+/// YUYV's layout and color taken from `info`.
+ResolvedCamera camera_from_checked_info(const UsbCameraInputOptions& opt,
+                                        const UsbCameraInfo& info, const Caller& caller = {});
 
 /// Find the camera by ID, require the exact MJPEG mode, and read one frame to
 /// learn its chroma sampling. Throws std::runtime_error with the camera ID and
@@ -59,10 +78,11 @@ ResolvedCamera camera_from_info(const std::string& camera_id, const UsbCameraInf
 ResolvedCamera resolve_mjpeg_camera(const std::string& camera_id, std::uint32_t width,
                                     std::uint32_t height, std::uint32_t framerate_num,
                                     std::uint32_t framerate_den,
-                                    const std::string& sysfs_root = "/sys");
+                                    const std::string& sysfs_root = "/sys",
+                                    const Caller& caller = {});
 
 ResolvedCamera resolve_camera(const UsbCameraInputOptions& options, UsbCameraFormat format,
-                              const std::string& sysfs_root = "/sys");
+                              const std::string& sysfs_root = "/sys", const Caller& caller = {});
 
 /// The UsbCameraInput node for an already resolved camera (validated options).
 std::shared_ptr<Node> camera_node(const UsbCameraInputOptions& opt, const ResolvedCamera& camera);

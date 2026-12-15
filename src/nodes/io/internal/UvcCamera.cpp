@@ -178,9 +178,9 @@ bool captures_format(int fd, std::uint32_t fourcc) {
 // Capture until one frame parses, and return its decoded chroma layout. The
 // mode must already be known to be listed; the driver may still adjust it.
 FormatTag read_sampling(int fd, const std::string& id, std::uint32_t width, std::uint32_t height,
-                        std::uint32_t num, std::uint32_t den) {
-  const auto fail = [&id](const std::string& what) {
-    return std::runtime_error("UsbCameraInput: USB camera '" + id + "' " + what);
+                        std::uint32_t num, std::uint32_t den, const Caller& caller) {
+  const auto fail = [&id, &caller](const std::string& what) {
+    return std::runtime_error(std::string(caller.node) + ": USB camera '" + id + "' " + what);
   };
   v4l2_format fmt{};
   fmt.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
@@ -367,19 +367,22 @@ void require_still_connected(const ResolvedCamera& camera) {
 }
 
 ResolvedCamera camera_from_info(const std::string& id, const UsbCameraInfo& info,
-                                const std::string& sysfs_root) {
+                                const std::string& sysfs_root, const Caller& caller) {
   ResolvedCamera camera{info.device, info.decoded_format, id, sysfs_root, info.node_index};
   if (!still_connected(camera))
-    throw std::runtime_error("UsbCameraInput: USB camera '" + id + "' is not at '" + info.device +
-                             "' as its UsbCameraInfo says; it was unplugged, moved or renumbered "
-                             "since, or the info is for another camera. Call usb_camera_info "
-                             "again and pass the new info.");
+    throw std::runtime_error(std::string(caller.node) + ": USB camera '" + id + "' is not at '" +
+                             info.device + "' as its " + caller.info +
+                             " says; it was unplugged, moved or renumbered since, or the info is "
+                             "for another camera. Call " +
+                             caller.probe + " again and pass the new info.");
   return camera;
 }
 
 ResolvedCamera resolve_mjpeg_camera(const std::string& id, std::uint32_t width,
                                     std::uint32_t height, std::uint32_t framerate_num,
-                                    std::uint32_t framerate_den, const std::string& sysfs_root) {
+                                    std::uint32_t framerate_den, const std::string& sysfs_root,
+                                    const Caller& caller) {
+  const std::string who = caller.node;
   const auto nodes = list_nodes(sysfs_root);
   bool matched = false;
   bool mjpeg_node = false;
@@ -390,7 +393,7 @@ ResolvedCamera resolve_mjpeg_camera(const std::string& id, std::uint32_t width,
     matched = true;
     Fd fd(::open(node.device.c_str(), O_RDWR | O_CLOEXEC));
     if (fd.fd < 0)
-      throw std::runtime_error("UsbCameraInput: cannot open USB camera '" + id + "' (" +
+      throw std::runtime_error(who + ": cannot open USB camera '" + id + "' (" +
                                node.device + "): " + errno_text(errno));
     if (!captures_format(fd.fd, V4L2_PIX_FMT_MJPEG))
       continue;
@@ -399,21 +402,22 @@ ResolvedCamera resolve_mjpeg_camera(const std::string& id, std::uint32_t width,
     if (!mode_listed(fd.fd, V4L2_PIX_FMT_MJPEG, width, height, framerate_num, framerate_den,
                      &modes))
       continue;
-    return {node.device, read_sampling(fd.fd, id, width, height, framerate_num, framerate_den), id,
+    return {node.device, read_sampling(fd.fd, id, width, height, framerate_num, framerate_den, caller),
+            id,
             sysfs_root, node_index(sysfs_root, node.device)};
   }
   if (mjpeg_node) {
     std::ostringstream m;
-    m << "UsbCameraInput: USB camera '" << id << "' has no MJPEG mode " << width << 'x' << height
+    m << who << ": USB camera '" << id << "' has no MJPEG mode " << width << 'x' << height
       << " at " << framerate_num << '/' << framerate_den << " fps; its MJPEG modes are:";
     for (const auto& mode : modes)
       m << ' ' << mode;
     throw std::runtime_error(m.str());
   }
   if (matched)
-    throw std::runtime_error("UsbCameraInput: USB camera '" + id + "' has no MJPEG capture node");
+    throw std::runtime_error(who + ": USB camera '" + id + "' has no MJPEG capture node");
   std::ostringstream m;
-  m << "UsbCameraInput: no USB camera with ID '" << id << "'";
+  m << who << ": no USB camera with ID '" << id << "'";
   const auto ids = camera_ids(nodes);
   if (ids.empty())
     m << "; no USB cameras are connected";
@@ -423,15 +427,16 @@ ResolvedCamera resolve_mjpeg_camera(const std::string& id, std::uint32_t width,
 }
 
 ResolvedCamera resolve_camera(const UsbCameraInputOptions& opt, UsbCameraFormat format,
-                              const std::string& sysfs_root) {
+                              const std::string& sysfs_root, const Caller& caller) {
   if (format == UsbCameraFormat::MJPEG)
     return resolve_mjpeg_camera(opt.camera_name, opt.width, opt.height, opt.framerate_num,
-                                opt.framerate_den, sysfs_root);
+                                opt.framerate_den, sysfs_root, caller);
   if (format != UsbCameraFormat::YUYV || !opt.width || (opt.width & 1U) || !opt.height ||
       !opt.framerate_num || !opt.framerate_den)
-    throw std::invalid_argument("UsbCameraInput: invalid YUYV mode");
+    throw std::invalid_argument(std::string(caller.node) + ": invalid YUYV mode");
   const auto fail = [&](const std::string& reason) {
-    return std::runtime_error("UsbCameraInput: USB camera '" + opt.camera_name + "' " + reason);
+    return std::runtime_error(std::string(caller.node) + ": USB camera '" + opt.camera_name +
+                              "' " + reason);
   };
   bool matched = false, capture = false;
   std::vector<std::string> modes;
