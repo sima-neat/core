@@ -1779,12 +1779,10 @@ bool tensor_buffer_descriptor_from_packed_tensors(const TensorList& tensors,
   out->tensors.reserve(tensors.size());
   for (std::size_t i = 0; i < tensors.size(); ++i) {
     const Tensor& tensor = tensors[i];
-    const std::size_t logical_bytes = tensor_bytes_tight(tensor);
-    // The packed-parent consumer (pre-MLA casttess/quanttess) reads each logical
-    // input at its logical-tight byte offset, so lay tensors out tightly. Only a
-    // genuinely tessellated tensor's larger physical span is meaningful payload;
-    // a device tensor's benign alignment padding (runtime_segment > tight, no
-    // tess) must be dropped or it shifts every subsequent tensor off-contract.
+    const std::size_t logical_bytes =
+        tensor.is_dense() ? tensor.dense_bytes_tight() : tensor_bytes_tight(tensor);
+    // The descriptor must agree with shape and dtype. Only the packed offset
+    // advances by the larger transport extent for tagged views.
     const std::size_t transport_bytes =
         tensor.semantic.tess.has_value() ? tensor_transport_span_bytes_for_materialization(tensor)
                                          : logical_bytes;

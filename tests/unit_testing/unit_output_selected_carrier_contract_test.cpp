@@ -446,27 +446,29 @@ void broadcast_stride_publication_preserves_aliasing() {
   require(output.owned && output.tensors.size() == 1, "broadcast output ownership/count");
   const auto& tensor = output.tensors[0];
   sima_test::require_owned_carrier_extent(tensor, 8, "broadcast");
-  require(tensor.shape == std::vector<int64_t>({2, 2}) &&
-              tensor.strides_bytes == std::vector<int64_t>({0, 1}) && tensor.byte_offset == 4 &&
-              tensor.route.physical_byte_offset == 4 && tensor.route.physical_index == 0,
-          "Owned broadcast view changed admitted strides/offset/provenance");
-  const auto mapping = tensor.view_read();
-  require(mapping.data && mapping.size_bytes >= 2,
-          "broadcast view must expose its two-byte physical span");
-  require(static_cast<const std::uint8_t*>(mapping.data)[0] == input.seed + 4 &&
-              static_cast<const std::uint8_t*>(mapping.data)[1] == input.seed + 5,
-          "broadcast view copied the wrong physical bytes");
+  require(tensor.route.physical_byte_offset == 4 && tensor.route.physical_index == 0,
+          "Owned broadcast view changed physical provenance");
   const std::vector<std::uint8_t> expected = {
       static_cast<std::uint8_t>(input.seed + 4), static_cast<std::uint8_t>(input.seed + 5),
       static_cast<std::uint8_t>(input.seed + 4), static_cast<std::uint8_t>(input.seed + 5)};
-  std::vector<std::uint8_t> logical;
-  const auto* bytes = static_cast<const std::uint8_t*>(mapping.data);
-  for (int row = 0; row != 2; ++row) {
-    for (int column = 0; column != 2; ++column) {
-      logical.push_back(bytes[row * tensor.strides_bytes[0] + column * tensor.strides_bytes[1]]);
+  // Read the admitted view directly: dense compaction requires positive strides.
+  const auto require_broadcast_values = [&](const neat::Tensor& view, const char* context) {
+    require(view.dtype == neat::TensorDType::Int8 && view.shape == std::vector<int64_t>({2, 2}) &&
+                view.strides_bytes == std::vector<int64_t>({0, 1}) && view.byte_offset == 4,
+            std::string(context) + ": changed broadcast view");
+    const auto mapping = view.view_read();
+    require(mapping.data && mapping.size_bytes >= 2,
+            std::string(context) + ": missing two-byte physical span");
+    const auto* bytes = static_cast<const std::uint8_t*>(mapping.data);
+    std::vector<std::uint8_t> logical;
+    for (int row = 0; row != 2; ++row) {
+      for (int column = 0; column != 2; ++column) {
+        logical.push_back(bytes[row * view.strides_bytes[0] + column * view.strides_bytes[1]]);
+      }
     }
-  }
-  require(logical == expected, "broadcast logical rows no longer alias the same physical elements");
+    require(logical == expected, std::string(context) + ": changed logical broadcast values");
+  };
+  require_broadcast_values(tensor, "Owned broadcast");
   (void)sima_test::require_owned_output(output, "independent broadcast carrier");
   const auto base = tensor.storage->map(neat::MapMode::Read);
   require(base.data && base.size_bytes == 8, "broadcast mapped capacity");
@@ -479,10 +481,8 @@ void broadcast_stride_publication_preserves_aliasing() {
   require(bool(holder), "broadcast re-entry: " + error);
   const auto restored = neat::sample_from_gst_envelope(static_cast<GstSample*>(holder.get()),
                                                        "broadcast re-entry", false, nullptr);
-  require(restored.tensors.size() == 1 && restored.tensors[0].byte_offset == 4 &&
-              restored.tensors[0].strides_bytes == std::vector<int64_t>({0, 1}) &&
-              restored.tensors[0].copy_dense_bytes_tight() == expected,
-          "broadcast re-entry lost its offset, strides or logical values");
+  require(restored.tensors.size() == 1, "broadcast re-entry must restore one view");
+  require_broadcast_values(restored.tensors[0], "broadcast re-entry");
 }
 void whole_fragmented_encoded_policy(bool all_dma) {
   auto input = frame(contract(true), {true, all_dma}, 67);
