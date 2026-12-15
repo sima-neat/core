@@ -123,6 +123,10 @@ public:
     return push_count_.load(std::memory_order_relaxed);
   }
 
+  std::uint64_t latest_drop_count() const noexcept {
+    return latest_drop_count_.load(std::memory_order_relaxed);
+  }
+
   /// Push `item` (copy). Blocks up to `timeout_ms` (or forever if -1). Returns false on
   /// close/timeout.
   bool push(const T& item, int timeout_ms = -1) {
@@ -410,6 +414,8 @@ private:
     if (has_capacity_locked()) {
       evicted = nullptr;
     } else if (!evicted || queue_.empty()) {
+      if (evicted) // All slots are reserved, so Latest drops the incoming item.
+        latest_drop_count_.fetch_add(1, std::memory_order_relaxed);
       push_timeout_count_.fetch_add(1, std::memory_order_relaxed);
       return QueueOffer::Full;
     }
@@ -418,6 +424,7 @@ private:
       // Only the move overload requests eviction. The copy overload also supports copy-only T.
       evicted->emplace(std::forward<U>(queue_.front().value));
       queue_.pop_front();
+      latest_drop_count_.fetch_add(1, std::memory_order_relaxed);
     }
     push_count_.fetch_add(1, std::memory_order_relaxed);
     update_high_watermark_locked();
@@ -517,6 +524,7 @@ private:
   std::size_t restore_reservations_ = 0;
   bool closed_ = false;
   mutable std::atomic<std::uint64_t> push_count_{0};
+  std::atomic<std::uint64_t> latest_drop_count_{0};
   mutable std::atomic<std::uint64_t> pop_count_{0};
   mutable std::atomic<std::uint64_t> push_timeout_count_{0};
   mutable std::atomic<std::uint64_t> pop_timeout_count_{0};

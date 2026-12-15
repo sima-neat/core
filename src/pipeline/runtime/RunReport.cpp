@@ -13,17 +13,18 @@ RunStats runtime::RunCore::counter_stats() const {
   out.inputs_enqueued = inputs_enqueued.load();
   out.inputs_dropped = inputs_dropped.load();
   out.inputs_pushed = inputs_pushed.load();
+  out.outputs_dropped = outputs_dropped.load();
   if (graph_execution_) {
     for (const auto& [node, sink] : graph_execution().sinks) {
       if (sink) {
         out.outputs_ready += sink->push_count();
+        out.outputs_dropped += sink->latest_drop_count();
       }
     }
   } else {
     out.outputs_ready = outputs_ready.load();
   }
   out.outputs_pulled = outputs_pulled.load();
-  out.outputs_dropped = outputs_dropped.load();
   return out;
 }
 
