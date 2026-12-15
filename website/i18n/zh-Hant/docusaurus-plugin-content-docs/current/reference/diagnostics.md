@@ -25,7 +25,7 @@ sidebar_position: 9
 | 錯誤碼 | 意義 | 常見的解決方法 |
 | --- | --- | --- |
 | `misconfig.pipeline_shape` | 圖形拓撲、輸入端點、階段選擇或選項組合無效 | 使用可用的輸入或階段，並檢查節點連線與選項 |
-| `misconfig.caps` | 框架 caps 覆寫、節點契約或 RTSP 影格率不相符 | 對齊宣告的 caps 和影格率 |
+| `misconfig.caps` | 框架 caps 覆寫、節點契約或 來源影格率不相符 | 對齊宣告的 caps 和影格率 |
 | `misconfig.input_shape` | 輸入缺失、數量錯誤，或形狀、配置或資料類型不相容 | 提供預期的輸入或設定模型前處理 |
 | `misconfig.runtime_abi_mismatch` | Neat 和一個執行階段外掛程式使用了不相容的 ABI | 請安裝版本相符的 Neat Library 和執行階段 |
 | `misconfig.graph_element_name` | 無法將穩定的節點名稱指派給自訂元素 | 為自訂元素提供穩定且獨一無二的名稱 |
@@ -70,8 +70,9 @@ sidebar_position: 9
 遇到提交輸入或驗證選項時發生的例外狀況，請捕捉 `NeatError` 並使用其錯誤碼，
 而非比對訊息前綴。`push` 或 `try_push` 傳回 false 仍只表示背壓或輸入端關閉等一般拒絕，
 而非例外狀況。
-`Run::run` 和 `Model::Runner::run` 對提交遭拒與等待輸出時的錯誤採用不同的分類。
-請檢查 `error_code` 和 `repro_note` 以區分兩者。
+`Run::run` 或 `Model::Runner::run` 的提交遭拒時會擲出 `NeatError`；若有終止錯誤則使用其錯誤碼，
+否則使用 `runtime.push`。等待輸出的行為不變：逾時或串流關閉會擲出 `std::runtime_error`
+（Python 中為 `RuntimeError`），等待期間的終止錯誤則保留其原本的報告。
 
 生產訊息會故意省略 GStreamer 內部細節。外掛程式除錯詳細程度會新增原始 GError 網域/程式碼、元素工廠、訊息和結構化外掛程式詳細資訊。已識別的憑證和 URL 秘密參數（包括 URI 使用者資訊、`auth`、`playback-token`、`hdnts`、`stream-key` 和 `tkn`）在儲存任何形式的資料之前都會被刪除。面向報告的管線字串、節點片段、重現命令和序列化的 JSON 會被刪除，而不會更改內部保存的可執行管線。
 

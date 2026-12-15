@@ -26,7 +26,7 @@ Framework errors use stable code families:
 | Error code | Meaning | Typical fix |
 | --- | --- | --- |
 | `misconfig.pipeline_shape` | Invalid graph topology, ingress, stage selection, or option combination | Use an available input or stage and check Node connections and options |
-| `misconfig.caps` | Framework caps-override, Node contract, or RTSP frame-rate mismatch | Align the declared caps and frame rates |
+| `misconfig.caps` | Framework caps-override, Node contract, or source frame-rate mismatch | Align the declared caps and frame rates |
 | `misconfig.input_shape` | Missing input, wrong count, or incompatible shape, layout, or data type | Provide the expected inputs or configure model preprocessing |
 | `misconfig.runtime_abi_mismatch` | Neat and a runtime plugin use incompatible ABIs | Install a version-matched Neat Library and runtime |
 | `misconfig.graph_element_name` | A custom element cannot be assigned a stable Node name | Give custom elements stable, unique names |
@@ -72,8 +72,10 @@ migration guidance for applications that matched the previous coarse codes.
 For exceptions from submission and option validation, catch `NeatError` and use its code
 rather than matching the message prefix. A false return from `push` or `try_push`
 still signals ordinary refusal, such as backpressure or input-side closure, not an exception.
-`Run::run` and `Model::Runner::run` classify a refused submission separately from an error
-while waiting for output. Inspect `error_code` and `repro_note` to distinguish the two.
+A refused `Run::run` or `Model::Runner::run` submission throws `NeatError` with the code of the
+terminal error when there is one, otherwise `runtime.push`. Waiting for output is unchanged: a
+timeout or a closed stream throws `std::runtime_error` (`RuntimeError` in Python), and a terminal
+error while waiting keeps its own report.
 
 Production messages intentionally omit GStreamer internals. Plugin debug
 verbosity adds the raw GError domain/code, element factory, message, and
