@@ -468,6 +468,7 @@ struct MeasureCounters {
   std::uint64_t outputs_ready = 0;
   std::uint64_t outputs_pulled = 0;
   std::uint64_t inputs_dropped = 0;
+  /// Includes graph outputs evicted or refused by a dropping terminal queue.
   std::uint64_t outputs_dropped = 0;
 };
 
@@ -508,6 +509,7 @@ struct MeasureReport {
   /// user-visible latency; in async burst / queued workloads it includes queue wait and should be
   /// presented as queue residency, not standalone model latency.
   MeasureLatencyStats end_to_end;
+  /// Graph: successive successful pulls across all outputs and streams. Linear: output arrivals.
   MeasureLatencyStats frame_gap;
   bool latency_samples_collected = false;
   std::string end_to_end_semantics = "queue_inclusive_graph_entry_to_public_pull";
@@ -518,6 +520,7 @@ struct MeasureReport {
   MeasureInputStats input;
   std::vector<MeasurePluginLatency> plugin_latency;
   std::vector<MeasurePluginLatency> plugin_latency_unattributed;
+  /// Queue residence spans insertion through committed dequeue in this window, including retries.
   std::vector<MeasureEdgeLatency> edge_latency;
   std::vector<MeasureEdgeLatency> edge_latency_unattributed;
   std::vector<GraphNodeMetrics> node_metrics;
@@ -574,7 +577,8 @@ struct MeasureReportWithPluginPercentiles {
  * Starting a new scope on the same Run supersedes the active observations. Stopping a
  * superseded scope still reports counter deltas, elapsed time, and throughput from its
  * own start to stop, but no latency samples or optional diagnostics. It does not disturb
- * the newer scope.
+ * the newer scope. An optional Auto trace can replace this Run's collector. If a required
+ * Lttng trace cannot start, the existing scope remains active.
  */
 class MeasureScope {
 public:
