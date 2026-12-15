@@ -6,6 +6,7 @@
 #include "pipeline/internal/InputStreamUtil.h"
 #include "pipeline/internal/EnvUtil.h"
 #include "pipeline/internal/UxLogging.h"
+#include "model_archive_test_utils.h"
 #include "support/CompactFrameFixture.h"
 #include "support/SimaMetaFixture.h"
 #include "test_main.h"
@@ -16,7 +17,6 @@
 #include <functional>
 #include <optional>
 #include <string>
-#include <utility>
 #include <vector>
 
 namespace {
@@ -496,41 +496,11 @@ void fused_timing_probe_keeps_observer() {
   require(logs.count() == 0, "fused timing probe emitted a GLib warning or critical");
 }
 
-// Clears every variable that can switch the metadata dump and restores them on exit.
-class MetaDebugEnvCleared {
-public:
-  MetaDebugEnvCleared() {
-    for (const char* key : kKeys) {
-      const char* value = g_getenv(key);
-      saved_.emplace_back(key, value ? std::optional<std::string>(value) : std::nullopt);
-      g_unsetenv(key);
-    }
-  }
-  ~MetaDebugEnvCleared() {
-    for (const auto& [key, value] : saved_) {
-      if (value)
-        g_setenv(key, value->c_str(), TRUE);
-      else
-        g_unsetenv(key);
-    }
-  }
-  MetaDebugEnvCleared(const MetaDebugEnvCleared&) = delete;
-  MetaDebugEnvCleared& operator=(const MetaDebugEnvCleared&) = delete;
-
-private:
-  static constexpr std::array<const char*, 6> kKeys{
-      "SIMA_INPUTSTREAM_META_DEBUG", "SIMA_SOURCE_META_DEBUG",
-      "SIMA_DEBUG_PROFILE",          "SIMA_DEBUG_LEVEL",
-      "SIMA_NEAT_VERBOSE_LEVEL",     "SIMA_NEAT_VERBOSE_TOPICS"};
-  std::vector<std::pair<const char*, std::optional<std::string>>> saved_;
-};
-
 // GraphOptions::verbose.inputstream switches the metadata dump per graph: every lease change is
 // seen at once by the per-frame helper and by a fresh source probe.
 void meta_debug_follows_verbose_leases() {
   using namespace simaai::neat::graph_build_internal;
   using pipeline_internal::ux::acquire_runtime_verbosity;
-  const MetaDebugEnvCleared env;
   VerboseOptions verbose = VerboseOptions::production();
   verbose.inputstream = true;
   const VerboseOptions quiet = VerboseOptions::quiet();
@@ -551,7 +521,6 @@ void meta_debug_follows_verbose_leases() {
   };
 
   {
-    // Releasing a lease refreshes the flag from the cleared environment.
     const auto lease = acquire_runtime_verbosity(quiet);
     expect(false, "under one quiet lease");
   }
@@ -576,6 +545,12 @@ void meta_debug_follows_verbose_leases() {
 } // namespace
 
 RUN_TEST("unit_sima_meta_in_place_test", ([] {
+           // Process-static debug flags read these before any case runs; every reader treats
+           // an empty value as unset.
+           const sima_test::ScopedEnvVar meta_debug_env[] = {
+               {"SIMA_INPUTSTREAM_META_DEBUG", ""}, {"SIMA_SOURCE_META_DEBUG", ""},
+               {"SIMA_DEBUG_PROFILE", ""},          {"SIMA_DEBUG_LEVEL", ""},
+               {"SIMA_NEAT_VERBOSE_LEVEL", ""},     {"SIMA_NEAT_VERBOSE_TOPICS", ""}};
            // This test must see unregistered metadata before it registers it explicitly.
            require(g_setenv("GST_PLUGIN_PATH", "", TRUE) &&
                        g_setenv("GST_PLUGIN_PATH_1_0", "", TRUE) &&
