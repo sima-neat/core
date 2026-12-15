@@ -2084,6 +2084,12 @@ Graph Graph::load(const std::string& path) {
             (void)internal::ModelAccess::build_graph_fragment(model, route_options, &hints);
           }
         } catch (const std::exception& e) {
+          if (const auto* error = dynamic_cast<const NeatError*>(&e);
+              error && error->report().error_code == error_codes::kOptionOutOfRange) {
+            throw_io_error(error_codes::kOptionOutOfRange, "Graph::load", path,
+                           "model_fragments[" + std::to_string(midx) +
+                               "]: " + error->report().repro_note);
+          }
           throw_io_error(error_codes::kIoParse, "Graph::load", path,
                          "failed to rehydrate model fragment from source_path '" + source_path +
                              "': " + e.what(),
