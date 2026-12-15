@@ -33,7 +33,7 @@
 #include "pipeline/EncodedSampleUtil.h"
 #include "pipeline/internal/GstDiagnosticsUtil.h"
 #include "pipeline/internal/InputStreamUtil.h"
-#include "pipeline/internal/TensorUtil.h" // make_gst_sample_storage()
+#include "pipeline/internal/TensorUtil.h" // make_gst_sample_storage(), parse_dtype_token()
 #include "pipeline/internal/TensorMath.h"
 
 #include <gst/gst.h>
@@ -99,50 +99,24 @@ Plane make_plane(PlaneRole role, int64_t h, int64_t w, int64_t stride_bytes, int
   return plane;
 }
 
-/**
- * Map cap "format" strings (app/vnd.simaai.tensor) to simaai::neat::TensorDType.
- *
- * NOTE: This mapping is repo-specific. Keep it centralized here so format additions
- * don't get duplicated across files.
- *
- * TODO(repo): Confirm the canonical list of tensor "format" strings and extend the mapping.
- */
+// Caps "format" names a data type or one of the transport formats below; unknown means bytes.
 simaai::neat::TensorDType dtype_from_tensor_format(std::string_view fmt) {
+  if (const auto dtype = simaai::neat::pipeline_internal::parse_dtype_token(fmt)) {
+    return *dtype;
+  }
   const std::string s = upper_copy(std::string(fmt));
   if (s == "DETESS")
     return simaai::neat::TensorDType::UInt16;
-  if (s == "DETESSDEQUANT" || s == "FP32" || s == "FLOAT32" || s == "EVXX_FLOAT32")
+  if (s == "DETESSDEQUANT")
     return simaai::neat::TensorDType::Float32;
-  if (s == "EVXX_INT8" || s == "EV74_INT8" || s == "INT8")
+  if (s == "EV74_INT8" || s == "MLA")
     return simaai::neat::TensorDType::Int8;
-  if (s == "MLA")
-    return simaai::neat::TensorDType::Int8;
-  if (s == "EVXX_BFLOAT16" || s == "BF16" || s == "BFLOAT16")
-    return simaai::neat::TensorDType::BFloat16;
-  if (s == "UINT8" || s == "EVXX_UINT8")
-    return simaai::neat::TensorDType::UInt8;
   return simaai::neat::TensorDType::UInt8;
 }
 
 simaai::neat::TensorDType dtype_from_data_type(std::string_view dtype) {
-  const std::string s = upper_copy(std::string(dtype));
-  if (s == "INT8" || s == "EVXX_INT8")
-    return simaai::neat::TensorDType::Int8;
-  if (s == "UINT8" || s == "EVXX_UINT8")
-    return simaai::neat::TensorDType::UInt8;
-  if (s == "INT16" || s == "EVXX_INT16")
-    return simaai::neat::TensorDType::Int16;
-  if (s == "UINT16" || s == "EVXX_UINT16")
-    return simaai::neat::TensorDType::UInt16;
-  if (s == "INT32" || s == "EVXX_INT32")
-    return simaai::neat::TensorDType::Int32;
-  if (s == "BF16" || s == "BFLOAT16" || s == "EVXX_BFLOAT16")
-    return simaai::neat::TensorDType::BFloat16;
-  if (s == "FP32" || s == "FLOAT32" || s == "EVXX_FLOAT32")
-    return simaai::neat::TensorDType::Float32;
-  if (s == "FP64" || s == "FLOAT64")
-    return simaai::neat::TensorDType::Float64;
-  return simaai::neat::TensorDType::UInt8;
+  return simaai::neat::pipeline_internal::parse_dtype_token(dtype).value_or(
+      simaai::neat::TensorDType::UInt8);
 }
 
 const char* find_data_type_field(const GstStructure* st) {

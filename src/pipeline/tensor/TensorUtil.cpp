@@ -26,6 +26,7 @@
 #include <iterator>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string_view>
@@ -35,6 +36,45 @@
 namespace simaai::neat::pipeline_internal {
 namespace memory_client = ::simaai::scheduler::client;
 namespace dma_client = ::simaai::scheduler::client::dma;
+
+std::optional<TensorDType> parse_dtype_token(std::string_view token) noexcept {
+  struct Name {
+    std::string_view name;
+    TensorDType dtype;
+  };
+  static constexpr Name kNames[] = {
+      {"U8", TensorDType::UInt8},
+      {"UINT8", TensorDType::UInt8},
+      {"EVXX_UINT8", TensorDType::UInt8},
+      {"INT8", TensorDType::Int8},
+      {"EVXX_INT8", TensorDType::Int8},
+      {"UINT16", TensorDType::UInt16},
+      {"EVXX_UINT16", TensorDType::UInt16},
+      {"INT16", TensorDType::Int16},
+      {"EVXX_INT16", TensorDType::Int16},
+      {"INT32", TensorDType::Int32},
+      {"EVXX_INT32", TensorDType::Int32},
+      {"BF16", TensorDType::BFloat16},
+      {"BFLOAT16", TensorDType::BFloat16},
+      {"EVXX_BF16", TensorDType::BFloat16},
+      {"EVXX_BFLOAT16", TensorDType::BFloat16},
+      {"FP32", TensorDType::Float32},
+      {"FLOAT32", TensorDType::Float32},
+      {"EVXX_FP32", TensorDType::Float32},
+      {"EVXX_FLOAT32", TensorDType::Float32},
+      {"FP64", TensorDType::Float64},
+      {"FLOAT64", TensorDType::Float64},
+      {"EVXX_FP64", TensorDType::Float64},
+      {"EVXX_FLOAT64", TensorDType::Float64},
+  };
+  for (const auto& entry : kNames) {
+    if (entry.name.size() == token.size() &&
+        g_ascii_strncasecmp(entry.name.data(), token.data(), token.size()) == 0) {
+      return entry.dtype;
+    }
+  }
+  return std::nullopt;
+}
 
 namespace {
 
@@ -1328,48 +1368,21 @@ void release_owned_copy_holder(gpointer holder) {
   delete static_cast<std::shared_ptr<void>*>(holder);
 }
 
-bool plain_dtype_format_matches(std::string_view format, TensorDType dtype) {
-  const auto matches = [format](std::string_view token) {
-    return format.size() == token.size() &&
-           g_ascii_strncasecmp(format.data(), token.data(), token.size()) == 0;
-  };
-  switch (dtype) {
-  case TensorDType::UInt8:
-    return matches("U8") || matches("UINT8") || matches("EVXX_UINT8");
-  case TensorDType::Int8:
-    return matches("INT8") || matches("EVXX_INT8");
-  case TensorDType::UInt16:
-    return matches("UINT16") || matches("EVXX_UINT16");
-  case TensorDType::Int16:
-    return matches("INT16") || matches("EVXX_INT16");
-  case TensorDType::Int32:
-    return matches("INT32") || matches("EVXX_INT32");
-  case TensorDType::BFloat16:
-    return matches("BF16") || matches("BFLOAT16") || matches("EVXX_BF16") ||
-           matches("EVXX_BFLOAT16");
-  case TensorDType::Float32:
-    return matches("FP32") || matches("FLOAT32") || matches("EVXX_FP32") || matches("EVXX_FLOAT32");
-  case TensorDType::Float64:
-    return matches("FP64") || matches("FLOAT64") || matches("EVXX_FP64") || matches("EVXX_FLOAT64");
-  }
-  return false;
-}
-
 bool layout_requires_whole_carrier(const Tensor& tensor, const Sample& sample) {
+  const auto& format = sample.payload_tag.empty() ? sample.format : sample.payload_tag;
   const auto& tess = tensor.semantic.tess;
   if (!tess) {
-    return false;
+    // A Sample's tag describes its lone tensor; each tensor of a set carries its own tag.
+    const bool lone = (sample.tensor ? 1U : 0U) + sample.tensors.size() == 1U;
+    return lone && !format.empty() && !parse_dtype_token(format);
   }
   // Layout-bearing tags can require backing beyond the checked view itself.
   if (tensor.has_tiled_storage() || !tess->slice_shape.empty() || !tess->axes.empty() ||
-      tensor.shape.empty() || tensor.semantic.feature ||
-      !plain_dtype_format_matches(tess->format, tensor.dtype)) {
+      tensor.shape.empty() || parse_dtype_token(tess->format) != tensor.dtype) {
     return true;
   }
   // A per-view dtype cannot override an opaque or conflicting payload tag.
-  const auto& format = sample.payload_tag.empty() ? sample.format : sample.payload_tag;
-  return !format.empty() && format != tess->format &&
-         !plain_dtype_format_matches(format, tensor.dtype);
+  return !format.empty() && format != tess->format && parse_dtype_token(format) != tensor.dtype;
 }
 
 // A plan belongs to one output operation. It retains source authority until all
@@ -1819,7 +1832,7 @@ private:
     const bool whole = selected.whole_buffer || !tensor.is_dense() ||
                        payload == PayloadType::Image || payload == PayloadType::Encoded ||
                        semantic.image || semantic.encoded || semantic.byte_stream ||
-                       semantic.text || semantic.detection ||
+                       semantic.text || semantic.detection || semantic.feature ||
                        layout_requires_whole_carrier(tensor, sample);
     const std::size_t begin = whole ? 0 : offset;
     const std::size_t end = whole ? selected.source->size_bytes : offset + selected.span;

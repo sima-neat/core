@@ -7,7 +7,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
+#include <string_view>
 
 typedef struct _GstSample GstSample;
 typedef struct _GstBuffer GstBuffer;
@@ -62,6 +64,10 @@ void record_tensor_bundle_projection(std::size_t field_count);
 void record_tensor_packed_view_reuse(std::size_t logical_output_count,
                                      std::size_t unique_memory_count, bool materialize_output);
 const char* storage_kind_name(simaai::neat::StorageKind kind);
+
+// The one table of data type names in caps and tags (`FP32`, `EVXX_BF16`, ...), compared
+// exactly and case-insensitively without allocating. Transport formats such as `MLA` are not names.
+std::optional<simaai::neat::TensorDType> parse_dtype_token(std::string_view token) noexcept;
 
 // Get a ref-counted GstBuffer from a tensor holder (e.g. GstSample holder).
 // The returned buffer must be unref'd if it is not pushed into appsrc.

@@ -407,9 +407,15 @@ void exercise_owned_span_boundaries() {
   rankless.strides_bytes.clear();
   check(rankless, 64, 0, 64, "plain dtype token without dense geometry");
   check(tagged, 64, 0, 64, "plain dtype token on opaque Sample", PayloadType::Tensor, "BYTESTREAM");
+  auto untagged = tagged;
+  untagged.semantic.tess.reset();
+  check(untagged, 64, 0, 64, "untagged view on opaque Sample", PayloadType::Tensor, "BYTESTREAM");
+  check(untagged, 20, 8, 12, "untagged view on plain Sample", PayloadType::Tensor, "BF16");
   auto object = tagged;
   object.semantic.feature = FeatureSpec{"FEATURE_POINTS_V1"};
   check(object, 64, 0, 64, "plain dtype token on a structured payload");
+  object.semantic.tess.reset();
+  check(object, 64, 0, 64, "untagged structured payload");
 
   auto full_alias = sample_from_tensors({tagged, byte_stream});
   reset_tensor_io_stats();
