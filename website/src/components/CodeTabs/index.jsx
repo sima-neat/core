@@ -1,22 +1,8 @@
 import React, {useEffect, useMemo, useState} from 'react';
 import {useScrollPositionBlocker} from '@docusaurus/theme-common/internal';
 import {trackDocsEvent} from '@site/src/lib/analytics';
+import {currentLanguage, normalizeLanguage, setLanguage} from '@site/src/lib/languagePreference';
 import styles from './styles.module.css';
-
-const LANG_PREF_KEY = 'neat-docs-language';
-
-function normalizeLang(lang) {
-  if (!lang) return null;
-  const lower = String(lang).toLowerCase();
-  if (lower === 'python' || lower === 'py') return 'py';
-  if (lower === 'c++' || lower === 'cpp' || lower === 'cxx' || lower === 'cc') return 'cpp';
-  return lower;
-}
-
-function getPreferredLang() {
-  if (typeof window === 'undefined') return 'cpp';
-  return normalizeLang(window.localStorage.getItem(LANG_PREF_KEY)) || 'cpp';
-}
 
 function defaultLabel(lang, fallback) {
   if (fallback) return fallback;
@@ -41,7 +27,7 @@ export function CodeTabs({children}) {
     return React.Children.toArray(children)
       .map((child, index) => {
         if (!React.isValidElement(child)) return null;
-        const lang = normalizeLang(child.props?.lang);
+        const lang = normalizeLanguage(child.props?.lang);
         if (!lang) return null;
         const label = defaultLabel(lang, child.props?.label);
         return {
@@ -59,14 +45,10 @@ export function CodeTabs({children}) {
   const {blockElementScrollPositionUntilNextRender} = useScrollPositionBlocker();
 
   useEffect(() => {
-    const sync = (event) => setActiveLang(normalizeLang(event?.detail?.lang) || getPreferredLang());
-    sync();
+    const sync = (event) => setActiveLang(event.detail.lang);
+    setActiveLang(currentLanguage());
     window.addEventListener('neat:langchange', sync);
-    window.addEventListener('storage', sync);
-    return () => {
-      window.removeEventListener('neat:langchange', sync);
-      window.removeEventListener('storage', sync);
-    };
+    return () => window.removeEventListener('neat:langchange', sync);
   }, []);
 
   if (!tabs.length) return null;
@@ -99,12 +81,11 @@ export function CodeTabs({children}) {
               className={`${styles.tabButton} ${active ? styles.tabButtonActive : ''}`}
               onClick={(event) => {
                 if (isLanguageMode) {
-                  window.localStorage.setItem(LANG_PREF_KEY, tab.lang);
                   if (tab.lang !== activeLang) {
                     // A synchronized panel above this one can change height.
                     blockElementScrollPositionUntilNextRender(event.currentTarget);
                   }
-                  window.dispatchEvent(new CustomEvent('neat:langchange', {detail: {lang: tab.lang}}));
+                  setLanguage(tab.lang);
                   setActiveLang(tab.lang);
                   trackDocsEvent('language_tab_select', {
                     language: tab.lang,
