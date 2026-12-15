@@ -1,4 +1,5 @@
 #include "pipeline/gst/TraceIdentity.h"
+#include "pipeline/runtime/ExecutionGraphRuntime.h"
 #include "support/trace_probe.h"
 #include "test_main.h"
 
@@ -75,4 +76,12 @@ RUN_TEST("unit_lttng_trace_identity_test", ([] {
            require(owned->state->committed.size() == 2 && fallback->state->committed.size() == 2,
                    "disable must not commit another session or mutate an earlier snapshot");
            gst_object_unref(pipeline);
+
+           runtime::ExecutionGraphRuntime execution;
+           execution.message_trace_epoch.store(2);
+           Sample sample;
+           sample.stream_id.assign(256, 's');
+           require(!runtime::trace_graph_message_push(&execution, 0, sample) &&
+                       !runtime::make_trace_graph_endpoint_args(&execution, sample),
+                   "a collector without an edge provider must not snapshot the long stream ID");
          }));

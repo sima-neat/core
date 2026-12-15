@@ -6,13 +6,7 @@
 #include <limits>
 #include <string>
 
-// Optional platform adapter.
-//
-// The production provider should live in the SDK trace package / libsimaaitrace.so, not in
-// dlopen-able GStreamer plugins.  Keep this TU buildable in source trees where that provider has
-// not landed yet.  When the SDK installs sima_neat_metrics_tp.h and defines the expected
-// tracepoint helper, this code emits sima_neat_edge:message with the same payload shape that the
-// parser consumes below.
+// The SDK trace provider is optional, even when plugin collection is available.
 #if defined(SIMA_NEAT_ENABLE_EDGE_LTTNG_TRACEPOINTS) &&                                            \
     __has_include(<simaai/trace/sima_neat_metrics_tp.h>)
 #include <simaai/trace/sima_neat_metrics_tp.h>
@@ -25,6 +19,8 @@ namespace simaai::neat::runtime {
 namespace {
 
 std::uint64_t graph_message_trace_epoch(const ExecutionGraphRuntime* execution) noexcept {
+  if constexpr (!SIMA_NEAT_HAS_EDGE_MESSAGE_TRACEPOINT)
+    return 0;
   return execution ? execution->message_trace_epoch.load(std::memory_order_acquire) : 0;
 }
 
