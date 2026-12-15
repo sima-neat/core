@@ -131,10 +131,13 @@ outputs = graph.run([tensor])
 auto run = graph.build();
 
 run.push("image", std::vector<cv::Mat>{frame});
-simaai::neat::TensorList outputs = run.pull_tensors("classes", /*timeout_ms=*/2000);
+{
+  simaai::neat::TensorList outputs = run.pull_tensors("classes", /*timeout_ms=*/2000);
+  // Process outputs before leaving this scope.
+}
 
 run.close_input();
-while (auto sample = run.pull(/*timeout_ms=*/100)) {
+while (auto sample = run.pull(/*timeout_ms=*/-1)) {
   // Drain remaining output after end-of-input.
 }
 run.close();
@@ -148,19 +151,22 @@ run = graph.build()
 
 run.push("image", [tensor])
 outputs = run.pull_tensors("classes", timeout_ms=2000)
+# Process outputs before releasing them.
+del outputs
 
 run.close_input()
 while True:
-    sample = run.pull(timeout_ms=100)
+    sample = run.pull(timeout_ms=-1)
     if sample is None:
         break
+    del sample
 run.close()
 ```
 
 </CodeTab>
 </CodeTabs>
 
-Використовуйте `close_input()`, коли завершите надсилання даних і захочете, щоб поточна робота завершилася. Використовуйте `close()`, коли захочете зупинити виконання; у C++ також передбачено `stop()` як команду для негайної зупинки.
+Використовуйте `close_input()`, коли застосунок завершив надсилання даних і вже прийняту роботу потрібно завершити. У цих прикладах зі скінченним вхідним потоком та одним виходом `pull(-1)` після закриття входу чекає без обмеження часу. Порожній результат (`None` у Python) означає закриття виходу; у разі помилки виникає виняток. Звільняйте позичені вихідні дані перед наступним блокувальним викликом. Для завершення роботи й звільнення ресурсів викличте `close()`; у C++ для негайного скасування також є `stop()`.
 
 ## Використання багаторазового Run для схеми «запит — відповідь»
 
@@ -610,6 +616,8 @@ run.close()
 
 Для пакетної обробки закрийте вхід, спорожніть вихід, а потім закрийте Run. Для обробки в реальному часі спочатку зупиніть виробників, а потім зупиніть або закрийте Run. Жодних виробників-зомбі, жодних черг-привидів.
 
+Якщо застосунок має перевіряти запит на скасування між викликами отримання, задайте скінченний час очікування у `run.pull(timeout_ms, sample, &error)` для C++ або `run.pull_status(timeout_ms)` для Python. За потреби передайте ім’я виходу першим аргументом. Обробляйте зразок лише зі станом `Ok`. Для `Timeout` перевірте, чи не надійшов запит на скасування, і повторіть виклик; `Closed` означає, що всі вихідні дані отримано, а `Error` потрібно обробити явно. Час очікування обмежує один виклик, а не весь процес отримання решти даних. Скасування не означає кінець потоку.
+
 ## Вибір моделі володіння виходами
 
 `OutputMemory` визначає, як отримані тензори пов’язані з буферами в середовищі виконання:
@@ -726,7 +734,7 @@ while (running) {
 }
 
 run.close_input();
-while (auto output = run.pull("detections", /*timeout_ms=*/1000)) {
+while (auto output = run.pull("detections", /*timeout_ms=*/-1)) {
   count_output_by_stream(output->stream_id);
 }
 run.close();
@@ -763,10 +771,11 @@ while running:
 
 run.close_input()
 while True:
-    output = run.pull("detections", timeout_ms=1000)
+    output = run.pull("detections", timeout_ms=-1)
     if output is None:
         break
     count_output_by_stream(output.stream_id)
+    del output
 run.close()
 ```
 
@@ -1004,7 +1013,7 @@ while (has_input() || in_flight > 0) {
 }
 
 run.close_input();
-while (auto output = run.pull(/*timeout_ms=*/1000)) {
+while (auto output = run.pull(/*timeout_ms=*/-1)) {
   ++outputs_seen;
 }
 
@@ -1046,10 +1055,11 @@ while has_input() or in_flight > 0:
 
 run.close_input()
 while True:
-    output = run.pull(timeout_ms=1000)
+    output = run.pull(timeout_ms=-1)
     if output is None:
         break
     outputs_seen += 1
+    del output
 
 report = measurement.stop()
 run.save_json(report, "run_after_measurement.json")

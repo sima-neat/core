@@ -130,10 +130,13 @@ Python에서는 리스트 또는 튜플을 전달합니다. `graph.run([tensor])
 auto run = graph.build();
 
 run.push("image", std::vector<cv::Mat>{frame});
-simaai::neat::TensorList outputs = run.pull_tensors("classes", /*timeout_ms=*/2000);
+{
+  simaai::neat::TensorList outputs = run.pull_tensors("classes", /*timeout_ms=*/2000);
+  // Process outputs before leaving this scope.
+}
 
 run.close_input();
-while (auto sample = run.pull(/*timeout_ms=*/100)) {
+while (auto sample = run.pull(/*timeout_ms=*/-1)) {
   // Drain remaining output after end-of-input.
 }
 run.close();
@@ -147,19 +150,22 @@ run = graph.build()
 
 run.push("image", [tensor])
 outputs = run.pull_tensors("classes", timeout_ms=2000)
+# Process outputs before releasing them.
+del outputs
 
 run.close_input()
 while True:
-    sample = run.pull(timeout_ms=100)
+    sample = run.pull(timeout_ms=-1)
     if sample is None:
         break
+    del sample
 run.close()
 ```
 
 </CodeTab>
 </CodeTabs>
 
-작업을 완료하고 진행 중인 작업을 마무리하려는 경우 `close_input()`를 사용합니다. 실행을 중단하려는 경우 `close()`를 사용합니다. C++에서는 즉시 중단을 나타내는 `stop()`를 사용할 수도 있습니다.
+애플리케이션이 입력 전송을 마쳤고 진행 중인 작업을 완료하려면 `close_input()`을 사용합니다. 입력이 유한하고 출력이 하나인 이 예제에서는 입력을 닫은 뒤 `pull(-1)`로 시간 제한 없이 기다립니다. 빈 결과(Python에서는 `None`)는 출력이 닫혔음을 뜻하며 오류는 예외로 전달됩니다. 차단되는 다음 가져오기 호출 전에 빌린 출력을 해제하세요. 실행을 종료하고 리소스를 해제하려면 `close()`를 사용합니다. C++에서는 `stop()`으로 즉시 취소할 수도 있습니다.
 
 ## 요청/응답에 사용할 수 있는 재사용 가능한 Run을 사용하세요.
 
@@ -608,6 +614,8 @@ C++에서는 시간 초과, 스트림 종료, 오류가 발생할 때 각각 다
 
 일괄 작업의 경우, 입력을 닫고, 출력을 비우고, 그런 다음 작업을 종료합니다. 실시간 작업의 경우, 먼저 프로듀서를 중지한 다음 작업을 중지하거나 종료합니다. 작동하지 않는 프로듀서나 유령 큐는 없어야 합니다.
 
+가져오기 호출 사이에 취소 여부를 확인해야 한다면 C++의 `run.pull(timeout_ms, sample, &error)` 또는 Python의 `run.pull_status(timeout_ms)`에 유한한 대기 시간을 지정하세요. 필요한 경우 출력 이름을 첫 번째 인수로 전달합니다. `Ok`일 때만 샘플을 처리합니다. `Timeout`이면 취소 여부를 확인한 후 다시 시도하고, `Closed`이면 남은 출력의 처리를 완료하며, `Error`는 명시적으로 처리합니다. 시간 제한은 한 번의 호출에만 적용되며 남은 출력을 모두 가져오는 시간에는 적용되지 않습니다. 취소가 스트림의 끝을 뜻하지는 않습니다.
+
 ## 출력 결과의 소유자를 선택하세요.
 
 `OutputMemory`는 가져온 텐서가 런타임 버퍼와 어떻게 관련되는지를 제어합니다.
@@ -723,7 +731,7 @@ while (running) {
 }
 
 run.close_input();
-while (auto output = run.pull("detections", /*timeout_ms=*/1000)) {
+while (auto output = run.pull("detections", /*timeout_ms=*/-1)) {
   count_output_by_stream(output->stream_id);
 }
 run.close();
@@ -760,10 +768,11 @@ while running:
 
 run.close_input()
 while True:
-    output = run.pull("detections", timeout_ms=1000)
+    output = run.pull("detections", timeout_ms=-1)
     if output is None:
         break
     count_output_by_stream(output.stream_id)
+    del output
 run.close()
 ```
 
@@ -1000,7 +1009,7 @@ while (has_input() || in_flight > 0) {
 }
 
 run.close_input();
-while (auto output = run.pull(/*timeout_ms=*/1000)) {
+while (auto output = run.pull(/*timeout_ms=*/-1)) {
   ++outputs_seen;
 }
 
@@ -1042,10 +1051,11 @@ while has_input() or in_flight > 0:
 
 run.close_input()
 while True:
-    output = run.pull(timeout_ms=1000)
+    output = run.pull(timeout_ms=-1)
     if output is None:
         break
     outputs_seen += 1
+    del output
 
 report = measurement.stop()
 run.save_json(report, "run_after_measurement.json")

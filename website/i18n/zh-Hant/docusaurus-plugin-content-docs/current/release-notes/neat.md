@@ -22,7 +22,7 @@ SiMa.ai Neat Library 的版本資訊。
 
 ### 圖的輸出擷取逾時 {#v070-graph-pull-timeout}
 
-- 即使尚未第一次推送資料，`Run::pull` 和 `pyneat.Run.pull` 也會在同一個 `timeout_ms` 時限內建置輸出區段並等待樣本。`SIMA_GRAPH_BUILD_TIMEOUT_MS` 不再影響擷取。如果啟動需要更多時間，請延長逾時時間，或傳入 `-1` 以無限期等待。
+- 即使尚未第一次推送資料，`Run::pull` 和 `pyneat.Run.pull` 也會在同一個 `timeout_ms` 時限內建置輸出區段並等待樣本。`SIMA_GRAPH_BUILD_TIMEOUT_MS` 不再影響擷取。如果啟動需要更多時間，請延長逾時時間，或傳入 `-1` 以無限期等待。第一次擷取可能包括建置下游區段。設有逾時的擷取呼叫傳回空結果時，不一定代表串流已結束。
 
 ### 輸出配置 {#v070-output-placement}
 
