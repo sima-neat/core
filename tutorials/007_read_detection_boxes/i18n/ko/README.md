@@ -47,11 +47,11 @@
 
 **C++:** `stages::BoxDecodeResults(...)`는 `BoxDecodeResultList`를 반환합니다. 첫 번째 결과의 `boxes` 벡터는 이미 소스 픽셀에 맞춰 `{x1, y1, x2, y2, score, class_id}`로 파싱되었으므로 `decoded.boxes.size()`는 감지된 객체의 개수입니다.
 
-**Python:** 결과는 `outputs[0]`에 있는 단일 `BBOX` `uint8` 텐서입니다. 처음 네 개의 리틀 엔디안 바이트는 감지된 객체의 개수(`struct.unpack_from("<I", buf, 0)`)입니다. 전체 레코드 레이아웃은 "실제 적용"에 설명되어 있습니다. 런타임에서 BoxDecode를 `model.run`에 연결하지 않으면 반환되는 `TensorList`에는 원시 특징 맵 헤드가 포함됩니다.
+**Python:** BoxDecode가 `model.run` 경로에 포함되어 있으면 `outputs[0]`은 `BBOX` 텐서이며 데이터 타입은 `UInt8`입니다. 처음 4바이트를 리틀 엔디안으로 해석하여 감지 결과 수를 읽습니다. 경로에 BoxDecode가 없으면 반환되는 `TensorList`에는 대신 원시 특징 맵 헤드가 들어 있습니다.
 
 ## In Practice
 
-`SimaBoxDecode`는 `BBOX` 태그가 지정된 단일 출력 텐서를 출력합니다. 텐서에는 런타임 파서가 부동 소수점 감지로 해석하는 패킹된 바이트 버퍼가 포함됩니다. 두 단계의 계약(와이어 버퍼와 파싱된 `Box` 레코드)을 이해하는 것이 Python 또는 C++에서 출력을 읽는 핵심입니다.
+일반 YOLOv8 바운딩 박스 감지에서 `SimaBoxDecode`는 `BBOX` 텐서 하나를 출력합니다. 이 텐서에 패킹된 바이트를 런타임 파서가 읽어 `Box` 레코드로 변환합니다.
 
 ### BBOX 텐서
 
@@ -61,9 +61,9 @@
 | --- | --- |
 | `semantic.detection.format` | `"BBOX"` |
 | `dtype` | `UInt8` |
-| `shape` | 랭크-1: `[N_bytes]`, 여기서 `N_bytes`는 모델 아카이브에 패킹된 버퍼 용량입니다(예: 표준 YOLOv8 패키지의 경우 `[20160]`). |
+| `shape` | 랭크 1: `[N_bytes]`. 용량은 `N_bytes = 4 + 24 * K`이며, `K`는 담을 수 있는 최대 박스 수입니다. |
 
-텐서의 형태는 **바이트 수**이며, 감지된 객체의 개수가 아닙니다. 패킹된 바이트에는 작은 헤더와 고정 크기 박스 레코드의 연속된 배열이 포함됩니다. `N_bytes`는 모델 아카이브의 `buffers.input[0].size` 필드(박스 디코드 단계의 구성 JSON 내)에 의해 결정되며, 디코더가 단일 프레임에서 출력할 수 있는 최대 감지 객체 수를 제한합니다("런타임 차원과 패키지 값의 상호 작용" 아래 참조).
+텐서의 형태는 감지 결과 수가 아니라 **바이트 수**를 나타냅니다. 헤더에는 감지 결과 수를 저장할 4바이트가 있으며, 최대 `K`개의 박스 레코드를 위해 레코드당 24바이트가 예약됩니다. 이 프레임에서 유효한 레코드 수는 헤더에서 읽습니다. 이 용량 공식은 여기에 나온 일반 YOLOv8 `BBOX` 형식에만 적용되며, 다른 디코드 형식에는 적용되지 않습니다.
 
 ### 패킹된 와이어 형식
 
@@ -109,39 +109,37 @@ struct Box {
 
 ### 예제
 
-튜토리얼의 런타임 구성(`top_k = 100`) 및 표준 YOLOv8 패키지(`buffers.input[0].size = 20160`는 박스 디코딩 구성에 있음)를 사용하면 단일 디코딩된 프레임에서 다음이 생성됩니다.
+이 튜토리얼의 YOLOv8s 모델 아카이브에서 `top_k = 100`으로 설정하면 최대 100개의 박스 레코드를 담을 수 있습니다. Python에서 버퍼를 확인하려면 `first = outputs[0]`으로 첫 번째 텐서를 가져옵니다. `first.semantic.detection.format`은 `"BBOX"`, `first.dtype`은 `UInt8`, `first.shape`는 `[2404]`입니다. 튜토리얼은 텐서의 형태가 아니라 감지 결과 수를 출력합니다.
 
-- `out.kind == SampleKind.Tensor`
-- `out.payload_tag == "BBOX"`
-- `out.tensor.dtype == UInt8`, `out.tensor.shape == [20160]`
-- 바이트 `[0:4]`는 리틀 엔디안으로 `N`를 제공합니다. `0 <= N <= 100`는 `top_k = 100` 때문입니다. `N`가 `0`이면 "이 프레임에서 임계값보다 높은 탐지가 없음"을 의미합니다. 따라서 0번 반복하고 아무것도 출력하지 않습니다.
-- 바이트 `[4 : 4 + 24 * N]`에는 유효한 탐지가 포함됩니다. 그 이후의 모든 바이트는 0/패딩이며 무시해야 합니다.
-
-Python에서 박스를 읽는 것은 `struct.unpack_from`입니다.
+형식이 `BBOX`인지 확인한 뒤 NumPy 뷰에서 `struct.unpack_from`으로 값을 읽습니다. 처음 `N`개의 레코드만 읽습니다. 이 레코드의 바이트 범위는 `[4 : 4 + 24 * N]`이며 이 예제에서는 `0 <= N <= 100`입니다. 개수가 0이면 해당 프레임에 감지 결과가 없다는 뜻입니다. 마지막 유효 레코드 이후의 바이트는 모두 무시합니다.
 
 ```python
 import struct
-payload = out.tensor.copy_payload_bytes()
+
+first = outputs[0]
+payload = first.to_numpy(copy=False)
 count = struct.unpack_from("<I", payload, 0)[0]
 for i in range(count):
     x, y, w, h, score, cls = struct.unpack_from("<iiiifi", payload, 4 + 24 * i)
     # (x, y, w, h) in source pixels; x2 = x + w, y2 = y + h
 ```
 
-C++에서 `stages::BoxDecode` 헬퍼 함수는 이미 이 언패킹 작업을 수행한 `BoxDecodeResult`를 반환합니다. `result.boxes[i]`는 `(x, y, x+w, y+h)`에서 값을 가져와 `(x1, y1, x2, y2)`에 이미 채워진 `Box`입니다. 또한 이미지에 맞게 값이 조정됩니다.
+C++에서 `stages::BoxDecodeResults`는 `BoxDecodeResultList`를 반환합니다. 튜토리얼은 목록이 비어 있지 않은지 확인하고 첫 번째 결과를 읽습니다. 그 결과에서 파싱된 각 `Box`의 `(x1, y1, x2, y2)`는 `(x, y, x+w, y+h)`에서 계산되며 이미지 범위로 제한됩니다.
 
 ### 오버라이드 계약: 런타임 차원 대 패키지된 모델 아카이브 기본값
 
-`SimaBoxDecode`는 `decode_type`, `detection_threshold`, `nms_iou_threshold`, `top_k`, `original_width` 및 `original_height`에 대한 패키지된 기본값을 포함하는 훈련된 모델 아카이브에서 생성됩니다. 공개 생성자는 ```cpp
+`SimaBoxDecode`는 학습된 모델의 아카이브로 생성합니다. 이 아카이브에는 `decode_type`, `detection_threshold`, `nms_iou_threshold`, `top_k`, `original_width`, `original_height`의 기본값이 포함되어 있습니다. C++의 공개 생성자는 다음과 같습니다.
+
+```cpp
 SimaBoxDecode(const Model& model,
               const std::string& decode_type = "",
               int original_width = 0, int original_height = 0,
               double detection_threshold = 0.0,
               double nms_iou_threshold = 0.0,
               int top_k = 0);
-```입니다.
+```
 
-그리고 해당 Python 버전인 `pyneat.nodes.sima_box_decode(model, ...)`은 각 필드에 대해 간단한 "양수 값은 우선 적용, 0/빈 값은 보존" 규칙을 사용합니다.
+C++ 생성자와 이에 대응하는 Python의 `pyneat.nodes.sima_box_decode(model, ...)`는 필드별로 같은 규칙을 따릅니다. 양수를 지정하면 값을 재정의하고, 0 또는 빈 값을 지정하면 기존 설정을 유지합니다.
 
 > **이름 지정 참고 사항:** `detection_threshold`는 `SimaBoxDecode`의 생성자에서 사용하는 이름입니다. `ModelOptions.score_threshold` (Python 튜토리얼에서 사용)는 동일한 인수로 전달됩니다. 두 이름은 동일한 기본 제어를 나타냅니다.
 
@@ -244,14 +242,16 @@ python3 share/sima-neat/tutorials/007_read_detection_boxes/read_detection_boxes.
   --model /tmp/yolo_v8s.tar.gz --image /path/to/frame.jpg
 ```
 
-예상 출력 (경계 상자 수는 프레임에 따라 다르며, 합성 프레임은 0을 반환합니다):
+C++ 출력 예(박스 수는 입력 프레임에 따라 달라집니다):
 
 ```text
 boxes=0
 [OK] 007_read_detection_boxes
 ```
 
-(Python 빌드는 `detections=...`를 출력하거나, 런타임에서 BoxDecode를 `model.run`에 연결하지 않으면 `raw_output_heads=...`를 출력합니다.) 이 장의 C++ 소스 코드를 사용자 지정 `CMakeLists.txt`를 사용하여 자신의 프로젝트에 통합하려면 (추가 폴더는 필요하지 않음), 랜딩 페이지의 [튜토리얼 실행 방법](/tutorials#compile-a-copy-yourself)을 참조하십시오.
+Python은 `detections=...`를 출력합니다. 경로에 BoxDecode가 없으면 대신 `raw_output_heads=...`를 출력합니다. 어느 버전도 패킹된 텐서의 형태는 출력하지 않습니다.
+
+이 장의 C++ 소스 코드를 사용자 지정 `CMakeLists.txt`를 사용하여 자신의 프로젝트에 통합하려면 (추가 폴더는 필요하지 않음), 랜딩 페이지의 [튜토리얼 실행 방법](/tutorials#compile-a-copy-yourself)을 참조하십시오.
 
 ## 소스 파일
 - C++: `tutorials/007_read_detection_boxes/read_detection_boxes.cpp`
