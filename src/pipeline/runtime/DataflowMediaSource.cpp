@@ -579,11 +579,11 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
         (decoder_width != out.stated_width || decoder_height != out.stated_height)) {
       why->code = error_codes::kMediaCaps;
       why->subject = "node " + out.decoder_text;
-      why->fact = "option SimaDecodeOptions::dec_width, dec_height = " +
-                  std::to_string(decoder_width) + "x" + std::to_string(decoder_height) +
-                  " is not the camera's frame size: its frames are " +
-                  std::to_string(out.stated_width) + "x" + std::to_string(out.stated_height) +
-                  " (CameraInput width, height)";
+      why->fact =
+          "option SimaDecodeOptions::dec_width, dec_height = " + std::to_string(decoder_width) +
+          "x" + std::to_string(decoder_height) +
+          " is not the camera's frame size: its frames are " + std::to_string(out.stated_width) +
+          "x" + std::to_string(out.stated_height) + " (CameraInput width, height)";
       return std::nullopt;
     }
     // dec_fps is a whole number: 30 states a camera of 30000/1001 as well as one of 30/1, so the
