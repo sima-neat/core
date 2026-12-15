@@ -33,8 +33,8 @@ static_assert(std::is_same_v<std::underlying_type_t<CameraTransport>, std::uint8
 static_assert(static_cast<int>(CameraTransport::MIPI) == 0);
 static_assert(static_cast<int>(CameraTransport::USB) == 1);
 static_assert(std::is_same_v<CameraInfo, UsbCameraInfo>);
-static_assert(std::is_same_v<decltype(camera_info(std::declval<const CameraInputOptions&>())),
-                             CameraInfo>);
+static_assert(
+    std::is_same_v<decltype(camera_info(std::declval<const CameraInputOptions&>())), CameraInfo>);
 static_assert(std::is_same_v<decltype(nodes::CameraInput(std::declval<CameraInputOptions>(),
                                                          std::declval<const CameraInfo&>())),
                              std::shared_ptr<Node>>);

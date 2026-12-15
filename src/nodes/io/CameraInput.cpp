@@ -181,9 +181,9 @@ void check_decoded_format(const CameraInputOptions& opt, const CameraInfo& info)
   const std::string decodes_to = nv16 ? "NV16" : "NV12";
   if (camera_upper(opt.format) == decodes_to)
     return;
-  throw std::runtime_error("CameraInput: USB camera '" + opt.camera_name.value_or("") +
-                           "' sends " + (nv16 ? "4:2:2" : "4:2:0") + " JPEGs, which decode to " +
-                           decodes_to + "; set format to \"" + decodes_to + "\"");
+  throw std::runtime_error("CameraInput: USB camera '" + opt.camera_name.value_or("") + "' sends " +
+                           (nv16 ? "4:2:2" : "4:2:0") + " JPEGs, which decode to " + decodes_to +
+                           "; set format to \"" + decodes_to + "\"");
 }
 
 // That `info` is camera_info()'s for validated USB options `opt`, without opening anything. The
@@ -193,9 +193,9 @@ void check_usb_info(const CameraInputOptions& opt, const CameraInfo& info) {
   if (info.format != (yuyv ? UsbCameraFormat::YUYV : UsbCameraFormat::MJPEG))
     throw usb_error("capture info format does not match opt.format; call camera_info with these "
                     "options");
-  const bool decoded_matches = yuyv ? info.decoded_format == FormatTag::YUYV
-                                    : info.decoded_format == FormatTag::NV12 ||
-                                          info.decoded_format == FormatTag::NV16;
+  const bool decoded_matches =
+      yuyv ? info.decoded_format == FormatTag::YUYV
+           : info.decoded_format == FormatTag::NV12 || info.decoded_format == FormatTag::NV16;
   if (!decoded_matches)
     throw usb_error("capture info format does not match the selected mode; call camera_info again");
   if (!yuyv)
@@ -407,9 +407,9 @@ OutputSpec CameraInput::output_spec(const OutputSpec& /*input*/) const {
       out.byte_size = expected_byte_size(out);
     }
     out.certainty = SpecCertainty::Hint;
-    out.note = jpeg ? "USB camera input, JPEG frames"
-                    : format == "YUYV" ? "USB camera input, packed YUYV frames"
-                                       : "USB camera input, decoded JPEG frames";
+    out.note = jpeg               ? "USB camera input, JPEG frames"
+               : format == "YUYV" ? "USB camera input, packed YUYV frames"
+                                  : "USB camera input, decoded JPEG frames";
     return out;
   }
   out.payload_type = PayloadType::Image;

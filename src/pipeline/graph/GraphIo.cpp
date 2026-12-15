@@ -559,15 +559,15 @@ void reject_unsaved_source_color(const std::shared_ptr<Node>& node, const std::s
                    "Build this Graph in code from usb_camera_info(...) instead of saving it.");
 }
 
-// A USB CameraInput is saved as its options, never as a device path or a GStreamer text: Graph::load
-// makes the node again, and its build finds the camera by its ID.
+// A USB CameraInput is saved as its options, never as a device path or a GStreamer text:
+// Graph::load makes the node again, and its build finds the camera by its ID.
 void write_camera_input_json(std::ostream& out, const CameraInputOptions& opt) {
   out << "{\"transport\":\"USB\",\"camera_name\":\"" << json_escape(opt.camera_name.value_or(""))
       << "\",\"width\":" << opt.width << ",\"height\":" << opt.height
       << ",\"framerate_num\":" << opt.framerate_num << ",\"framerate_den\":" << opt.framerate_den
       << ",\"format\":\"" << json_escape(opt.format) << "\",\"buffer_name\":\""
-      << json_escape(opt.buffer_name) << "\",\"insert_queue\":"
-      << (opt.insert_queue ? "true" : "false")
+      << json_escape(opt.buffer_name)
+      << "\",\"insert_queue\":" << (opt.insert_queue ? "true" : "false")
       << ",\"leaky_queue\":" << (opt.leaky_queue ? "true" : "false")
       << ",\"queue_depth\":" << opt.queue_depth << "}";
 }
@@ -1773,8 +1773,7 @@ void Graph::save(const std::string& path) const {
       }
       const std::string kind = n ? n->kind() : "<null>";
       const std::string label = n ? n->user_label() : "";
-      const CameraInputOptions* usb =
-          n ? internal::camera::usb_camera_input_options(*n) : nullptr;
+      const CameraInputOptions* usb = n ? internal::camera::usb_camera_input_options(*n) : nullptr;
       NodeFragment frag =
           usb ? NodeFragment{} : make_node_fragment(n, static_cast<int>(i), name_transform);
 

@@ -393,8 +393,8 @@ ResolvedCamera resolve_mjpeg_camera(const std::string& id, std::uint32_t width,
     matched = true;
     Fd fd(::open(node.device.c_str(), O_RDWR | O_CLOEXEC));
     if (fd.fd < 0)
-      throw std::runtime_error(who + ": cannot open USB camera '" + id + "' (" +
-                               node.device + "): " + errno_text(errno));
+      throw std::runtime_error(who + ": cannot open USB camera '" + id + "' (" + node.device +
+                               "): " + errno_text(errno));
     if (!captures_format(fd.fd, V4L2_PIX_FMT_MJPEG))
       continue;
     mjpeg_node = true;
@@ -402,14 +402,14 @@ ResolvedCamera resolve_mjpeg_camera(const std::string& id, std::uint32_t width,
     if (!mode_listed(fd.fd, V4L2_PIX_FMT_MJPEG, width, height, framerate_num, framerate_den,
                      &modes))
       continue;
-    return {node.device, read_sampling(fd.fd, id, width, height, framerate_num, framerate_den, caller),
-            id,
+    return {node.device,
+            read_sampling(fd.fd, id, width, height, framerate_num, framerate_den, caller), id,
             sysfs_root, node_index(sysfs_root, node.device)};
   }
   if (mjpeg_node) {
     std::ostringstream m;
-    m << who << ": USB camera '" << id << "' has no MJPEG mode " << width << 'x' << height
-      << " at " << framerate_num << '/' << framerate_den << " fps; its MJPEG modes are:";
+    m << who << ": USB camera '" << id << "' has no MJPEG mode " << width << 'x' << height << " at "
+      << framerate_num << '/' << framerate_den << " fps; its MJPEG modes are:";
     for (const auto& mode : modes)
       m << ' ' << mode;
     throw std::runtime_error(m.str());
@@ -435,8 +435,8 @@ ResolvedCamera resolve_camera(const UsbCameraInputOptions& opt, UsbCameraFormat 
       !opt.framerate_num || !opt.framerate_den)
     throw std::invalid_argument(std::string(caller.node) + ": invalid YUYV mode");
   const auto fail = [&](const std::string& reason) {
-    return std::runtime_error(std::string(caller.node) + ": USB camera '" + opt.camera_name +
-                              "' " + reason);
+    return std::runtime_error(std::string(caller.node) + ": USB camera '" + opt.camera_name + "' " +
+                              reason);
   };
   bool matched = false, capture = false;
   std::vector<std::string> modes;
