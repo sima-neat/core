@@ -115,17 +115,14 @@ namespace {
   throw NeatError(message, std::move(rep));
 }
 
-[[noreturn]] void rethrow_model_load_error(const NeatError& error, const std::string& path,
-                                           std::size_t index, const std::string& source_path) {
+[[noreturn]] void rethrow_load_error(const NeatError& error, const std::string& context) {
   GraphReport report = error.report();
   if (report.error_code.empty())
     report.error_code = error_codes::kIoParse;
   if (report.repro_note.empty())
-    report.repro_note = "could not restore the model fragment";
-  const std::string context = pipeline_internal::redact_gst_credentials(
-      "Graph::load: model_fragments[" + std::to_string(index) + "] (path='" + path +
-      "', source_path='" + source_path + "'): ");
-  report.repro_note.insert(0, context);
+    report.repro_note = "could not restore the saved graph";
+  report.repro_note.insert(
+      0, pipeline_internal::redact_gst_credentials("Graph::load: " + context + ": "));
   const std::string message =
       pipeline_internal::error_util::decorate_error(report.error_code, report.repro_note);
   throw NeatError(message, std::move(report));
@@ -2380,7 +2377,13 @@ Graph Graph::load(const std::string& path) {
       throw_io_error(error_codes::kIoParse, "Graph::load", path,
                      std::string("invalid graph options: ") + e.what(), kModelLoadHint);
     }
-    Graph graph(string_field(*root.obj, "graph_name"), graph_options);
+    Graph graph = [&] {
+      try {
+        return Graph(string_field(*root.obj, "graph_name"), graph_options);
+      } catch (const NeatError& e) {
+        rethrow_load_error(e, "model_execution (path='" + path + "')");
+      }
+    }();
     graph.opt_.element_name_suffix = graph_options.element_name_suffix;
     const NameTransform transform = make_name_transform(graph.opt_);
 
@@ -2503,7 +2506,8 @@ Graph Graph::load(const std::string& path) {
                   ? internal::ModelAccess::build_graph_fragment(*model, route)
                   : internal::ModelAccess::build_stage_graph_fragment(*model, *fragment.stage);
         } catch (const NeatError& e) {
-          rethrow_model_load_error(e, path, index, source);
+          rethrow_load_error(e, "model_fragments[" + std::to_string(index) + "] (path='" + path +
+                                    "', source_path='" + source + "')");
         } catch (const std::exception& e) {
           model_error(index, "cannot rebuild from source_path '" + source + "': " + e.what());
         }

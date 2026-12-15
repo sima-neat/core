@@ -1018,11 +1018,17 @@ const char* session_pre_stage_op_name(internal::SessionPreStageOp op);
 GraphOptions route_options_from_model_route_options(const Model::RouteOptions& opt,
                                                     const Model::Options* model_opt);
 
-InputMemoryTarget resolve_model_input_allocation(const internal::PreprocessPlannerResult& plan,
-                                                 GraphOptions execution) {
+// Folds advanced_execution and refuses unknown ProcessCVU targets.
+GraphOptions checked_execution(GraphOptions execution) {
   execution.resolve_advanced_execution();
   pipeline_internal::sima::validate_processcvu_run_targets(
       execution.processcvu, execution.processcvu_requested_run_target);
+  return execution;
+}
+
+InputMemoryTarget resolve_model_input_allocation(const internal::PreprocessPlannerResult& plan,
+                                                 GraphOptions execution) {
+  execution = checked_execution(std::move(execution));
   if (!plan.session_route_plan.include_pre_stage || plan.session_route_plan.pre_chain.empty()) {
     return InputMemoryTarget::Dms0;
   }
@@ -8826,6 +8832,7 @@ Graph ModelAccess::build_stage_graph_fragment(const Model& model, Model::Stage s
   // historical Model::preprocess()/inference()/postprocess() contract without
   // needing an internal preparation call.  Introspection paths continue to
   // use the semantic-only builders directly and remain lazy.
+  (void)checked_execution(route_options_from_model_route_options({}, &model.impl_->options));
   model.impl_->pack.prepare_for_execution();
   Graph graph = graph_from_nodes(ModelAccess::build_public_stage_fragment_nodes(model, stage));
   const auto range_end =

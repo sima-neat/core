@@ -590,6 +590,19 @@ RUN_TEST(
       split_graph.add(post);
       split_graph.add(nodes::Output("classes"));
       check_saved_model_contracts(split_graph, save_path, 1, "linked split stages");
+      for (Graph* stages : {&full_stage, &split_graph}) {
+        stages->save(save_path.string());
+        std::ifstream in(save_path);
+        std::string text{std::istreambuf_iterator<char>(in), {}};
+        const std::string saved_target = "\"post_run_target\":\"AUTO\"";
+        const auto at = text.find(saved_target);
+        require(at != std::string::npos, "saved stage must record its post_run_target");
+        std::ofstream(save_path) << text.replace(at, saved_target.size(),
+                                                 "\"post_run_target\":\"EV47\"");
+        require_neat_error([&] { (void)Graph::load(save_path.string()); },
+                           error_codes::kOptionOutOfRange, "model_fragments[0]",
+                           "post_run_target) 'EV47'");
+      }
 
       Graph repeated;
       repeated.add(full_graph);

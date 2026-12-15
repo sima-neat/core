@@ -701,6 +701,27 @@ RUN_TEST(
         mutated = saved;
         mutated["model_execution"]["internal_queue_depth"] = -1;
         reject(mutated, "internal_queue_depth");
+        const auto refuse_target = [&](const Json& definition, const std::string& context) {
+          write_text(path, definition.dump());
+          require_neat_error([&] { (void)Graph::load(path); }, error_codes::kOptionOutOfRange,
+                             context + " (path='" + path + "'",
+                             "'EV47' is not a processcvu run target. Use AUTO, DSP or CPU.");
+        };
+        mutated = saved;
+        mutated["model_execution"]["preprocess_target"] = "EV47";
+        refuse_target(mutated, "model_execution");
+        mutated = saved;
+        mutated["model_fragments"][0]["route_options"]["processcvu_requested_run_target"] = "EV47";
+        refuse_target(mutated, "model_fragments[0]");
+        mutated = saved;
+        mutated["model_fragments"][0]["model_options"]["advanced_execution"]["postprocess_target"] =
+            "EV47";
+        refuse_target(mutated, "model_fragments[0]");
+        mutated["model_fragments"][0]["model_options"]["advanced_execution"]["postprocess_target"] =
+            "Auto";
+        mutated["model_execution"]["preprocess_target"] = "";
+        write_text(path, mutated.dump());
+        (void)Graph::load(path);
         mutated = saved;
         mutated["nodes"][1]["elements"][0] = "different_element";
         mutated["nodes"][1]["label"] = "different_label";
