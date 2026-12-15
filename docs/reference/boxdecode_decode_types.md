@@ -349,14 +349,19 @@ score cutoff is strict (`score > detection_threshold`). The raw angle is already
 in radians; the decoder does not apply sigmoid or normalize its range.
 
 Preprocess metadata must supply an explicit, finite model-to-original transform
-with positive equal X/Y scales and no shear. An explicit identity transform is
-required even for model-sized tiles. The profile rejects missing or anisotropic
-transforms rather than approximating a rotated rectangle. It preserves signed
-finite widths/heights and does not clip to image bounds. For tiled DOTA evaluation,
-use an identity transform for each tile, then perform tile-offset recovery and
-cross-tile polygon suppression in the application.
+with one positive scale for both axes and no shear. An explicit identity transform
+is required even for model-sized tiles. A letterbox or crop rounds the resized image
+to whole pixels, which can leave slightly different X and Y scales. When they differ
+by less than one model pixel across the resized image, the profile decodes with one
+of them. Box centers inside the resized image shift by at most half a model pixel.
+Centers in the letterbox padding can shift farther. The profile rejects a missing
+transform, or a larger difference such as a stretch, rather than
+approximating a rotated rectangle. It preserves signed finite widths/heights and does
+not clip to image bounds. For tiled DOTA evaluation, use an identity transform for each
+tile, then perform tile-offset recovery and cross-tile polygon suppression in the
+application.
 
-In source-driven graphs, Core derives cold admission geometry from a checked upstream Preproc contract. This is only a preparation seed: every frame must still carry a finite, positive uniform affine and a matching model canvas. A missing frame transform is an error, not an identity fallback.
+In source-driven graphs, Core derives cold admission geometry from a checked upstream Preproc contract. This is only a preparation seed: every frame must still carry a finite, positive affine that meets the same scale rule and a matching model canvas. A missing frame transform is an error, not an identity fallback.
 
 The output is tagged `BBOX_OBB_V1`: a 32-byte versioned header followed by `top_k`
 32-byte records. Unused records are zero. `decode_obb_tensor(tensor)` validates a
@@ -645,7 +650,7 @@ the already validated head geometry.
 
 ## Choosing the right type
 
-- Choose by the exported head contract: `YoloV6` expects raw l/t/r/b distances and class logits. For YOLOv6 packs with in-graph box decoding, use `Yolo`; for grouped `[bbox_0..2, class_prob_0..2]` outputs, set `decode_type_option=GroupedByRoleProbability` and `num_classes` to the trained class count.
+- Choose by the exported head contract: `YoloV6` expects raw l/t/r/b distances and class logits. For YOLOv6 packs with in-graph box decoding, use `Yolo`; for grouped `[bbox_0..2, class_prob_0..2]` outputs, set `decode_type_option=GroupedByRoleProbability` and `num_classes` to the trained class count. `YoloV26`, `YoloV26Seg`, `YoloV26Pose` and `YoloV6` require exactly 4 box channels. Other depths fail with `misconfig.pipeline_shape`. For DFL heads with exactly 64 channels (16 bins per side), use the matching DFL decoder, such as `YoloV8`. Core has no decoder for 68-channel DFL heads.
 - If boxes are shifted or scaled incorrectly, check the image resize policy. Use `resize_mode_override` only when your graph does not have an upstream `Preproc` stage writing resize metadata.
 - If you are authoring a custom model pack, ensure the archive describes the detection heads accurately: tensor order, logical shape, physical storage, dtype/quantization, score domain, class count, and any sliced outputs. Application code should not need to compensate for these details.
 
@@ -787,7 +792,7 @@ fewer than 17 keypoints still publishes the fixed
 
 ## Crop coordinate mapping {#crop-coordinate-mapping}
 
-Model-managed Crop supplies the actual inverse image transform to supported detection profiles, including classic DETR, DetrFocal and ordinary YOLO detection. Selection and NMS stay in model coordinates; accepted boxes are then mapped and clipped to the original image. Missing or conflicting transform metadata fails explicitly. This does not enable new crop combinations for masks, pose, RCNN proposals or SSD multiclass. Existing oriented-box profiles still require equal axis scales; integer resize dimensions may make the scales unequal.
+Model-managed Crop supplies the actual inverse image transform to supported detection profiles, including classic DETR, DetrFocal and ordinary YOLO detection. Selection and NMS stay in model coordinates; accepted boxes are then mapped and clipped to the original image. Missing or conflicting transform metadata fails explicitly. This does not enable new crop combinations for masks, pose, RCNN proposals or SSD multiclass. Oriented-box profiles need one scale for both axes, but accept the whole-pixel rounding of a resize; see [YOLO26 oriented boxes](#yolo26-oriented-boxes).
 
 A Preproc that crops a region of interest (ROI) and letterboxes or stretches it into the model canvas publishes, for each frame, the affine that maps model coordinates back to the full source frame. The detection profiles decode every frame with the affine its preprocess published, so boxes come out in source-frame pixels for a single ROI, a centered or non-centered letterbox, a stretch and a whole frame alike. The source frame is the uncropped image, never the ROI. Whole-frame detections are reported in source-frame pixels. Ingress that publishes only the image dimensions, with no affine, keeps the whole-frame mapping.
 
@@ -796,7 +801,7 @@ Pass one ROI per BoxDecode call. For an ROI-list buffer, use capacity 1.
 | Profile | Single ROI, crop or stretch |
 | --- | --- |
 | YOLO26, YOLOv5, YOLOv6, YOLOv7, YOLOv8 to YOLOv11, YOLOX, decoded YOLO, EfficientDet, CenterNet, DETR, DetrFocal, SSD (not the 91-class multiclass SSD recipes) | Boxes in source-frame pixels |
-| YOLOX segmentation and pose, oriented boxes | Boxes in source-frame pixels (oriented boxes need equal axis scales) |
+| YOLOX segmentation and pose, oriented boxes | Boxes in source-frame pixels (oriented boxes need one scale for both axes) |
 | Pose, segmentation (YOLOv5, v7, v8, v9, v10, YOLO26), RCNN proposals, 91-class multiclass SSD | Fails, naming the profile |
 | Segment Anything | Fails: it needs the whole image resized once |
 
