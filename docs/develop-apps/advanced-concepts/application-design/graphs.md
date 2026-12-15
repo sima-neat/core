@@ -780,6 +780,7 @@ The RTSP decoded group exposes the same decoder controls in C++ and Python:
 | `num_buffers` | `-1` | Decoded-output pool count; leave unset for automatic sizing. |
 | `decoder_tuning` | `""` | Optional decoder preset, such as `throughput-low-latency`. |
 | `decoder_memory_opt` | `false` | Legacy memory preset; explicit `decoder_tuning` takes precedence. |
+| `decoder_sched` | `""` | Opt-in load check on channel admission: `realtime` refuses a channel that does not fit; empty keeps the decoder default (`non-realtime`, no load check, as before). |
 
 Positive count overrides remain in effect with a tuning preset. Use `-1` for
 unset counts; older nonpositive values also leave the property unset. The
@@ -787,6 +788,8 @@ unset counts; older nonpositive values also leave the property unset. The
 without B-frame display reordering. Input counts do not set byte capacities.
 These controls already exist on `SimaDecodeOptions` as `input_buffers`,
 `num_buffers`, `decoder_tuning`, and `memory_opt`.
+
+`decoder_sched` (`sched` on `SimaDecodeOptions`) is sent to `neatdecoder` as `dec-sched`; the node reference describes the two modes. A `neatdecoder` without the `dec-sched` property fails the pipeline parse.
 
 ```python
 source = pyneat.RtspDecodedInputOptions()

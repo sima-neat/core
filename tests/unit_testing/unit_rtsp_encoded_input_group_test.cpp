@@ -399,8 +399,11 @@ void check_decoded_output_spec_validates_decoder_options() {
   dpb.decoder_dpb_mode = "bogus";
   auto tuning = opt;
   tuning.decoder_tuning = "bogus";
+  auto sched = opt;
+  sched.decoder_sched = "bogus";
   for (const auto& [bad, needle] :
-       {std::pair{dpb, "dpb_mode 'bogus'"}, std::pair{tuning, "decoder_tuning 'bogus'"}}) {
+       {std::pair{dpb, "dpb_mode 'bogus'"}, std::pair{tuning, "decoder_tuning 'bogus'"},
+        std::pair{sched, "sched 'bogus'"}}) {
     require_throws_with([&]() { (void)simaai::neat::nodes::groups::RtspDecodedInput(bad); }, needle,
                         "decoded group refuses the option");
     require_throws_with(
@@ -434,6 +437,7 @@ void check_decoded_h264_group() {
     require_not_contains(*backend, "rtpjpegdepay",
                          "H264 decoded backend should not contain RTP JPEG");
     require_not_contains(*backend, "dpb-mode", "unset decoder_dpb_mode must not be sent");
+    require_not_contains(*backend, "dec-sched", "unset decoder_sched must not be sent");
   }
 
   auto dpb_opt = opt;
@@ -453,6 +457,14 @@ void check_decoded_h264_group() {
     require_contains(*backend, "dpb-mode=no-reordering",
                      "H264 decoded backend should map throughput-low-latency to no-reordering");
     require_not_contains(*backend, "decoder-tuning", "decoder_tuning must not be sent");
+  }
+
+  auto sched_opt = opt;
+  sched_opt.decoder_sched = "realtime";
+  if (const auto backend = describe_backend_if_available(
+          simaai::neat::nodes::groups::RtspDecodedInput(sched_opt), "H264 decoder_sched backend")) {
+    require_contains(*backend, "dec-sched=realtime",
+                     "H264 decoded backend should forward decoder_sched");
   }
 
   const auto spec = simaai::neat::nodes::groups::RtspDecodedInputOutputSpec(opt);

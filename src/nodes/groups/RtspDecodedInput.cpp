@@ -144,6 +144,7 @@ simaai::neat::Graph RtspDecodedInput(const RtspDecodedInputOptions& opt) {
   dec.decoder_tuning = opt.decoder_tuning;
   dec.memory_opt = opt.decoder_memory_opt;
   dec.dpb_mode = opt.decoder_dpb_mode;
+  dec.sched = opt.decoder_sched;
 
   simaai::neat::Graph graph;
   graph.add(RtspEncodedInput(encoded_options_from_decoded(opt, source_fps)));
