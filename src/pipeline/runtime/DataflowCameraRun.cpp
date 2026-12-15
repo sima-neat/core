@@ -691,8 +691,8 @@ DataflowDecodedFrame decoded_frame(const DecodeOp::FrameSpec& frames,
 
 // A layout as a refusal names it: "WxH NV12, pitch P".
 std::string layout_text(const DataflowDecodedFrame& frame) {
-  return std::to_string(frame.width) + "x" + std::to_string(frame.height) +
-         " " + dataflow_frame_format_name(frame.format) + ", pitch " + std::to_string(frame.pitch);
+  return std::to_string(frame.width) + "x" + std::to_string(frame.height) + " " +
+         dataflow_frame_format_name(frame.format) + ", pitch " + std::to_string(frame.pitch);
 }
 
 } // namespace
@@ -838,13 +838,13 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
   for (std::size_t k = 0; k < n && !by_layout; ++k) {
     if (run->layouts.of[k] != run->layouts.of[lead]) {
       pipeline_internal::throw_dataflow_not_carried(
-          where, {error_codes::kOptionOutOfRange, "the merge of " + std::to_string(n) + " cameras",
-                  "node " + planned.chains[k].decoder_text + " gives " +
-                      layout_text(run->layouts.layouts[run->layouts.of[k]]) + " frames and node " +
-                      first.decoder_text + " " +
-                      layout_text(run->layouts.layouts[run->layouts.of[lead]]) +
-                      ", and the cameras of a merge with a pushed Input give frames of one "
-                      "layout on this backend"});
+          where,
+          {error_codes::kOptionOutOfRange, "the merge of " + std::to_string(n) + " cameras",
+           "node " + planned.chains[k].decoder_text + " gives " +
+               layout_text(run->layouts.layouts[run->layouts.of[k]]) + " frames and node " +
+               first.decoder_text + " " + layout_text(run->layouts.layouts[run->layouts.of[lead]]) +
+               ", and the cameras of a merge with a pushed Input give frames of one "
+               "layout on this backend"});
     }
   }
   // A pushed Input of the merge declares the frames it pushes: the cameras' size.
@@ -927,13 +927,12 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
               std::find(run->layouts.of.begin(), run->layouts.of.end(), key) -
               run->layouts.of.begin());
           pipeline_internal::throw_dataflow_not_carried(
-              where, {layout.route ? error_codes::kOptionOutOfRange : why.code,
-                      "node " + planned.chains[k].decoder_text,
-                      "it gives " + std::to_string(frame.width) + "x" +
-                          std::to_string(frame.height) + " " +
-                          dataflow_frame_format_name(frame.format) +
-                          " frames, which the Model does not take behind this merge: " +
-                          std::move(fact)});
+              where,
+              {layout.route ? error_codes::kOptionOutOfRange : why.code,
+               "node " + planned.chains[k].decoder_text,
+               "it gives " + std::to_string(frame.width) + "x" + std::to_string(frame.height) +
+                   " " + dataflow_frame_format_name(frame.format) +
+                   " frames, which the Model does not take behind this merge: " + std::move(fact)});
         }
       }
     }
