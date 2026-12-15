@@ -118,7 +118,11 @@ import struct
 
 first = outputs[0]
 payload = first.to_numpy(copy=False)
+if payload.nbytes < 4:
+    raise RuntimeError(f"BBOX output has {payload.nbytes} bytes; expected a 4-byte count")
 count = struct.unpack_from("<I", payload, 0)[0]
+if 4 + 24 * count > payload.nbytes:
+    raise RuntimeError(f"BBOX count {count} exceeds the {payload.nbytes}-byte output")
 for i in range(count):
     x, y, w, h, score, cls = struct.unpack_from("<iiiifi", payload, 4 + 24 * i)
     # (x, y, w, h) in source pixels; x2 = x + w, y2 = y + h
@@ -168,39 +172,9 @@ C++ の `nodes::SimaBoxDecode(...)` や Python の `pyneat.nodes.sima_box_decode
 - `detection_threshold` と `nms_iou_threshold` を `0.0` のままにしておくことは、モデルアーカイブの検証済みのデフォルトを取得する最も安全な方法です。意図的に再調整する場合にのみ上書きしてください。
 - `detection_threshold` を低い値に設定する場合は、注意してください。値が低いほど、しきい値処理を通過する候補ボックスが多くなり、NMS のコストは、生き残ったボックスの数の 2 乗に比例して増加します。したがって、非常に低いしきい値は、後処理の計算量とレイテンシーを大幅に増加させる可能性があります。弱い検出を捉えるために必要な範囲までのみ値を下げ、`top_k` と組み合わせて、最悪の場合の数を制限します。
 
-### デコードタイプとテンソルの契約
+### デコードタイプ
 
-`BoxDecodeType` は型付き API (`simaai::neat::BoxDecodeType` / `neat.BoxDecodeType`) であり、デコードステージでは常に明示的に設定する必要があります。 以下のランタイムコントラクトは、`internals/gst_plugins/neatobjectdecode/gstneatboxdecode.cpp` (`infer_num_classes`、`infer_yolo_decoupled_classes`、`infer_yolo_packed_classes`、`compute_required_output_size`) から派生します。
-
-主要なテンソルコントラクトルール：
-- `yolov5` 検出以外の YOLO ファミリーのデコードタイプ (`yolo`、`yolov5-seg`、`yolov7*`、`yolov8*`、`yolov9*`、`yolov10*`):
-  - 分離されたヘッド：クラスヘッドの深さは繰り返し可能で、`> 4` である必要があります。
-  - パックされたヘッド：各ヘッドの深さは、`depth = 3 * (num_classes + 5)` を満たし、ヘッド間で一貫している必要があります。
-- `yolov5` 検出：ストライド 8/16/32 の形状と `3 * (num_classes + 5)` の深さを持つ、未デコードの P3/P4/P5 パック済みヘッドが正確に 3 つ必要です。
-- `yolo26`：4チャンネルの生の l/t/r/b バウンディングボックステンソルと、繰り返し可能なクラスヘッドの深さ `> 4` を持つ、分離されたグループ化されたヘッド。
-- `detr`：クラスチャネルは、ヘッド全体の最大深度から推測され、`> 4` である必要があります。
-- その他の非 YOLO デコードタイプ (`effdet`、`rcnn-stage1`、`centernet`): フォールバッククラス推論では、最大深度を使用し、`> 4` が必要です。
-- セグメンテーションデコードトークン (`*-seg`) は、v2 でセグメンテーションのような出力サイズを有効にします（検出ごとにマスクペイロードを追加します）。
-
-| API 列挙型 | バックエンド・トークン | 期待される契約 |
-|---|---|---|
-| `BoxDecodeType::Yolo` | `yolo` | YOLO 分離またはパックされた深度契約 |
-| `BoxDecodeType::YoloV5` | `yolov5` | 未デコードの P3/P4/P5 パック済みヘッド 3 つ |
-| `BoxDecodeType::YoloV5Seg` | `yolov5-seg` | YOLO 深度契約 + セグメンテーションパス |
-| `BoxDecodeType::YoloV7` | `yolov7` | YOLO 分離またはパックされた深度契約 |
-| `BoxDecodeType::YoloV7Seg` | `yolov7-seg` | YOLO 深度契約 + セグメンテーションパス |
-| `BoxDecodeType::YoloV8` | `yolov8` | YOLO 分離またはパックされた深度契約 |
-| `BoxDecodeType::YoloV8Seg` | `yolov8-seg` | YOLO 深度契約 + セグメンテーションパス |
-| `BoxDecodeType::YoloV8Pose` | `yolov8-pose` | YOLO 分離またはパックされた深度契約 |
-| `BoxDecodeType::YoloV9` | `yolov9` | YOLO 分離またはパックされた深度契約 |
-| `BoxDecodeType::YoloV9Seg` | `yolov9-seg` | YOLO 深度契約 + セグメンテーションパス |
-| `BoxDecodeType::YoloV10` | `yolov10` | YOLO 分離またはパックされた深度契約 |
-| `BoxDecodeType::YoloV10Seg` | `yolov10-seg` | YOLO 深度契約 + セグメンテーションパス |
-| `BoxDecodeType::YoloV26` | `yolo26` | YOLO26 グループ化された生の l/t/r/b バウンディングボックスヘッド + クラススコアヘッド |
-| `BoxDecodeType::Detr` | `detr` | `num_classes = max(depth)` (必ず `> 4` であること) |
-| `BoxDecodeType::EffDet` | `effdet` | フォールバック最大深度推論 (`> 4`) |
-| `BoxDecodeType::RcnnStage1` | `rcnn-stage1` | フォールバック最大深度推論 (`> 4`) |
-| `BoxDecodeType::Centernet` | `centernet` | フォールバック最大深度推論 (`> 4`) |
+`BoxDecodeType` は常に明示的に設定し、モデルの出力ヘッドに合ったタイプを選びます。各タイプと期待されるテンソルは [BoxDecode デコードの種類](/reference/boxdecode_decode_types) にまとめています。
 
 早期失敗動作:
 - `stages::BoxDecodeOptions` は、デコードタイプを使用して明示的に構築する必要があります。

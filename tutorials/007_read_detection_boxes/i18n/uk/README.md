@@ -137,7 +137,11 @@ import struct
 
 first = outputs[0]
 payload = first.to_numpy(copy=False)
+if payload.nbytes < 4:
+    raise RuntimeError(f"BBOX output has {payload.nbytes} bytes; expected a 4-byte count")
 count = struct.unpack_from("<I", payload, 0)[0]
+if 4 + 24 * count > payload.nbytes:
+    raise RuntimeError(f"BBOX count {count} exceeds the {payload.nbytes}-byte output")
 for i in range(count):
     x, y, w, h, score, cls = struct.unpack_from("<iiiifi", payload, 4 + 24 * i)
     # (x, y, w, h) in source pixels; x2 = x + w, y2 = y + h
@@ -199,41 +203,9 @@ box.top_k = 100;
   обчислення й затримку постобробки. Знижуйте його лише настільки, наскільки потрібно, щоб помітити
   слабкі виявлення, і поєднуйте з `top_k`, щоб обмежити найгірший випадок.
 
-### Типи декодування й контракти тензорів
+### Типи декодування
 
-`BoxDecodeType` — це типізований API (`simaai::neat::BoxDecodeType` / `neat.BoxDecodeType`), і для етапів декодування його слід завжди задавати явно. Наведений нижче контракт середовища виконання взято з `internals/gst_plugins/neatobjectdecode/gstneatboxdecode.cpp` (`infer_num_classes`, `infer_yolo_decoupled_classes`, `infer_yolo_packed_classes`, `compute_required_output_size`).
-
-Основні правила контракту тензорів:
-- Типи декодування родини YOLO, крім виявлення `yolov5` (`yolo`, `yolov5-seg`,
-  `yolov7*`, `yolov8*`, `yolov9*`, `yolov10*`):
-  - Роз’єднані виходи: глибина виходів класів має повторюватися й бути `> 4`.
-  - Упаковані виходи: глибина кожного виходу має відповідати `depth = 3 * (num_classes + 5)` і бути однаковою для всіх виходів.
-- Виявлення `yolov5`: рівно три недекодовані упаковані виходи P3/P4/P5
-  з геометрією кроку 8/16/32 і глибиною `3 * (num_classes + 5)`.
-- `yolo26`: роз’єднані згруповані виходи з 4-канальними тензорами необроблених рамок l/t/r/b і повторюваною глибиною виходів класів `> 4`.
-- `detr`: кількість каналів класів визначається за максимальною глибиною серед виходів і має бути `> 4`.
-- Інші типи декодування, не YOLO (`effdet`, `rcnn-stage1`, `centernet`): резервне визначення класів використовує максимальну глибину й вимагає `> 4`.
-- Токени декодування сегментації (`*-seg`) вмикають у v2 розрахунок розміру виходу як для сегментації (додають корисні дані маски для кожного виявлення).
-
-| Значення переліку API | Токен бекенду | Очікуваний контракт |
-| --- | --- | --- |
-| `BoxDecodeType::Yolo` | `yolo` | контракт глибини YOLO для роз’єднаних або упакованих виходів |
-| `BoxDecodeType::YoloV5` | `yolov5` | три недекодовані упаковані виходи P3/P4/P5 |
-| `BoxDecodeType::YoloV5Seg` | `yolov5-seg` | контракт глибини YOLO + шлях сегментації |
-| `BoxDecodeType::YoloV7` | `yolov7` | контракт глибини YOLO для роз’єднаних або упакованих виходів |
-| `BoxDecodeType::YoloV7Seg` | `yolov7-seg` | контракт глибини YOLO + шлях сегментації |
-| `BoxDecodeType::YoloV8` | `yolov8` | контракт глибини YOLO для роз’єднаних або упакованих виходів |
-| `BoxDecodeType::YoloV8Seg` | `yolov8-seg` | контракт глибини YOLO + шлях сегментації |
-| `BoxDecodeType::YoloV8Pose` | `yolov8-pose` | контракт глибини YOLO для роз’єднаних або упакованих виходів |
-| `BoxDecodeType::YoloV9` | `yolov9` | контракт глибини YOLO для роз’єднаних або упакованих виходів |
-| `BoxDecodeType::YoloV9Seg` | `yolov9-seg` | контракт глибини YOLO + шлях сегментації |
-| `BoxDecodeType::YoloV10` | `yolov10` | контракт глибини YOLO для роз’єднаних або упакованих виходів |
-| `BoxDecodeType::YoloV10Seg` | `yolov10-seg` | контракт глибини YOLO + шлях сегментації |
-| `BoxDecodeType::YoloV26` | `yolo26` | згруповані виходи YOLO26 з необробленими рамками l/t/r/b + виходи оцінок класів |
-| `BoxDecodeType::Detr` | `detr` | `num_classes = max(depth)` (має бути `> 4`) |
-| `BoxDecodeType::EffDet` | `effdet` | резервне визначення за максимальною глибиною (`> 4`) |
-| `BoxDecodeType::RcnnStage1` | `rcnn-stage1` | резервне визначення за максимальною глибиною (`> 4`) |
-| `BoxDecodeType::Centernet` | `centernet` | резервне визначення за максимальною глибиною (`> 4`) |
+Завжди явно задавайте `BoxDecodeType` і вибирайте тип, що відповідає вихідним головам моделі. Кожен тип і тензори, які він очікує, наведено на сторінці [BoxDecode: типи декодування](/reference/boxdecode_decode_types).
 
 Поведінка з негайною відмовою:
 - `stages::BoxDecodeOptions` треба створювати явно, із зазначенням типу декодування.
