@@ -72,6 +72,15 @@ std::string_view dataflow_camera_frames(const Node& decoder);
 
 // The camera chain's options as the native path takes them.
 struct DataflowCameraConfig {
+  /// The camera's bus: an IP camera (RTSPInput's chain), or a local CameraInput, a MIPI camera or a
+  /// USB camera (CameraInputOptions::transport). A local camera's chain is its CameraInput alone,
+  /// both its source and the node whose frames go on (decoder_text names it): it has no `source`,
+  /// URL, reconnect, tuning or tap; codec Jpeg and yuv422 are a USB camera's decoder's.
+  enum class Bus : unsigned char { Rtsp, Mipi, Usb };
+  Bus bus = Bus::Rtsp;
+  /// A local camera's CameraInput node: its options (and CameraInfo, capture buffer count) are read
+  /// from it when the camera is opened at the build, as an IP camera's URL from `source`.
+  std::shared_ptr<const Node> local;
   /// The source node: its URL is read from it when the session is opened, and kept nowhere else.
   std::shared_ptr<const RTSPInput> source;
   std::string source_text; ///< the source as a text names it, its credentials removed

@@ -122,6 +122,18 @@ std::vector<DataflowCameraComponent> start_dataflow_cameras(
     std::vector<std::function<void(const pipeline_internal::df::media::RtspSource::Event&)>>
         on_events);
 
+// A camera as the build opened it, which its component's source takes: an IP camera's RTSP
+// session, a MIPI camera acquired and configured, or a USB camera's checked options (the UvcSource
+// opens the node). None of them: a camera whose units are pushed, or a late camera.
+struct DataflowOpenedCamera {
+  std::optional<pipeline_internal::df::media::RtspSession> rtsp;
+  std::optional<pipeline_internal::df::media::CameraSource::Camera> mipi;
+  std::optional<pipeline_internal::df::media::UvcSource::Options> usb;
+  [[nodiscard]] bool opened() const noexcept {
+    return rtsp || mipi || usb;
+  }
+};
+
 // A camera's stream as its component is planned from it: the coded size and crop, the visible size,
 // the level and whether the SPS rules out reordering, and the frame rate. It comes from a camera's
 // open (dataflow_stream_description of its session's Description) or, for pushed units, from the
@@ -153,19 +165,20 @@ dataflow_stream_description(const pipeline_internal::df::media::RtspSession::Des
 //                  -> [the route] -> its Outputs
 //                and each pushed Input of it (C-M3): a Feed of the merge's frame spec -> depth 1
 //                  DropOldest -> the merge's next input, not counted against the caps
-// `sessions` are the cameras' opened RTSP sessions, which the Net's sources take; a camera whose
-// units are pushed has none, nor does a late camera (`late`, by camera; its description is its
-// planned one), whose source starts without a session. The first camera with a session gives the
-// frame, the frame rate and the route. Throws the build's NeatError: what the stream is that the
-// backend does not carry (a frame size the options state that is not the camera's, a stream the
+// `sessions` are the cameras as the build opened them (DataflowOpenedCamera), which the Net's
+// sources take: an IP camera's RTSP session (a local camera is not carried yet here); a camera
+// whose units are pushed has none, nor does a late camera (`late`, by camera; its description is
+// its planned one), whose source starts without a session. The first camera with a session gives
+// the frame, the frame rate and the route. Throws the build's NeatError: what the stream is that
+// the backend does not carry (a frame size the options state that is not the camera's, a stream the
 // decoder refuses, merged cameras of different frame sizes, a pushed Input of the merge that
 // declares another size, a model route not carried for the decoders' frames), and the runtime's
 // errors of the compile, the instantiation and the start (DataflowErrorMap.h).
-std::unique_ptr<DataflowCameraRun> plan_camera_component(
-    const DataflowRunConfig& config, std::size_t component,
-    std::span<const DataflowStreamDescription> descriptions,
-    std::vector<std::optional<pipeline_internal::df::media::RtspSession>> sessions,
-    std::vector<std::optional<DataflowLateCamera>> late = {});
+std::unique_ptr<DataflowCameraRun>
+plan_camera_component(const DataflowRunConfig& config, std::size_t component,
+                      std::span<const DataflowStreamDescription> descriptions,
+                      std::vector<DataflowOpenedCamera> sessions,
+                      std::vector<std::optional<DataflowLateCamera>> late = {});
 
 // The caps text of a pulled frame, as GStreamer's Sample::caps_string states a decoded NV12 frame
 // ("video/x-raw, format=(string)NV12, width=(int)W, height=(int)H, framerate=(fraction)N/D"), or
