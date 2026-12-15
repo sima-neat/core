@@ -827,12 +827,12 @@ std::optional<PullError> RunCore::graph_close_detail(simaai::neat::graph::NodeId
   return std::nullopt;
 }
 
-bool RunCore::graph_sink_closed(simaai::neat::graph::NodeId node_id) const {
+bool RunCore::graph_sink_drained(simaai::neat::graph::NodeId node_id) const {
   if (!graph_execution_) {
     return false;
   }
   const auto sink = graph_execution_->sinks.find(node_id);
-  return sink != graph_execution_->sinks.end() && sink->second && sink->second->closed();
+  return sink != graph_execution_->sinks.end() && sink->second && sink->second->drained();
 }
 
 bool RunCore::ensure_graph_pipeline_built(std::size_t index, const Sample& sample, std::string* err,
@@ -1570,21 +1570,23 @@ std::optional<RuntimeSinkQueueMsg> graph_pull_msg_impl(RunCore& core,
         if (first_slice) {
           slice = std::min(slice, std::chrono::milliseconds(wait_ms));
         } else {
-          slice = std::clamp(std::chrono::ceil<std::chrono::milliseconds>(
-                                 *deadline - std::chrono::steady_clock::now()),
-                             std::chrono::milliseconds::zero(), slice);
+          const auto now = std::chrono::steady_clock::now();
+          if (now >= *deadline)
+            break;
+          slice = std::min(slice, std::chrono::ceil<std::chrono::milliseconds>(*deadline - now));
         }
       }
-      const int slice_ms = static_cast<int>(slice.count());
-      popped = pop(slice_ms);
+      popped = pop(static_cast<int>(slice.count()));
       first_slice = false;
-      if (popped || slice_ms == 0)
+      if (popped)
         break;
       if (it->second->closed()) {
         // An output may have arrived between the timed-out pop and the close.
         popped = pop(0);
         break;
       }
+      if (deadline && std::chrono::steady_clock::now() >= *deadline)
+        break;
       run_internal::check_wait_interrupt();
     }
   }

@@ -112,6 +112,34 @@ PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
                                               simaai::neat::graph::NodeId node_id, int timeout_ms,
                                               std::string_view where, Sample& out, PullError* err) {
   const std::string label(where.empty() ? "Run::pull" : where);
+  const auto unavailable = [&] {
+    if (const std::optional<PullError> typed = core.graph_last_error_detail(); typed.has_value()) {
+      if (err) {
+        *err = *typed;
+      }
+      return PullStatus::Error;
+    }
+    const std::string graph_err = core.last_error();
+    if (!graph_err.empty()) {
+      pipeline_internal::error_util::set_pull_error(err, error_codes::kRuntimePull, graph_err);
+      return PullStatus::Error;
+    }
+    if (core.stop_started.load() || core.graph_sink_drained(node_id)) {
+      if (const std::optional<PullError> closed = core.graph_close_detail(node_id);
+          closed.has_value()) {
+        if (err) {
+          *err = *closed;
+        }
+      } else {
+        pipeline_internal::error_util::set_pull_error(err, error_codes::kRuntimePull,
+                                                      label + ": stream closed");
+      }
+      return PullStatus::Closed;
+    }
+    pipeline_internal::error_util::set_pull_error(err, error_codes::kRuntimePull,
+                                                  label + ": timeout waiting for graph output");
+    return PullStatus::Timeout;
+  };
   auto loan_wait = std::chrono::milliseconds::zero();
   std::optional<std::chrono::steady_clock::time_point> deadline;
   if (timeout_ms > 0) {
@@ -132,35 +160,8 @@ PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
     }
 
     auto queued = core.graph_pull_msg_with_restore_reservation(node_id, wait_ms);
-    if (!queued.has_value()) {
-      if (const std::optional<PullError> typed = core.graph_last_error_detail();
-          typed.has_value()) {
-        if (err) {
-          *err = *typed;
-        }
-        return PullStatus::Error;
-      }
-      const std::string graph_err = core.last_error();
-      if (!graph_err.empty()) {
-        pipeline_internal::error_util::set_pull_error(err, error_codes::kRuntimePull, graph_err);
-        return PullStatus::Error;
-      }
-      if (core.graph_sink_closed(node_id)) {
-        if (const std::optional<PullError> closed = core.graph_close_detail(node_id);
-            closed.has_value()) {
-          if (err) {
-            *err = *closed;
-          }
-        } else {
-          pipeline_internal::error_util::set_pull_error(err, error_codes::kRuntimePull,
-                                                        label + ": stream closed");
-        }
-        return PullStatus::Closed;
-      }
-      pipeline_internal::error_util::set_pull_error(err, error_codes::kRuntimePull,
-                                                    label + ": timeout waiting for graph output");
-      return PullStatus::Timeout;
-    }
+    if (!queued.has_value())
+      return unavailable();
 
     const auto delivery = core.graph_sink_delivery(node_id);
     std::string loan_error;
@@ -185,7 +186,10 @@ PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
         label + ": " +
         (loan_error.empty() ? std::string("zero-copy output loan unavailable") : loan_error) +
         "; release older zero-copy outputs and retry";
-    if (!core.graph_restore_reserved_sink_front(node_id, std::move(*queued))) {
+    const bool restored = core.graph_restore_reserved_sink_front(node_id, std::move(*queued));
+    if (core.stop_started.load())
+      return unavailable();
+    if (!restored) {
       pipeline_internal::error_util::set_pull_error(
           err, error_codes::kRuntimePull, message + " (failed to restore graph output queue)");
       return PullStatus::Error;
@@ -211,6 +215,8 @@ PullStatus pull_graph_output_with_public_loan(runtime::RunCore& core,
       run_internal::check_wait_interrupt();
       loan_wait = std::chrono::milliseconds::zero();
     }
+    if (core.stop_started.load())
+      return unavailable();
   }
 }
 
@@ -793,6 +799,12 @@ PullStatus runtime::RunCore::pull(int timeout_ms, Sample& out, PullError* err,
         return handle_stream_error(loop_err);
       }
 
+      // Ordinary EOS also sets stop_requested but must allow queued outputs to drain.
+      if (st->stop_started.load()) {
+        lock.unlock();
+        set_terminal_error(error_codes::kRuntimePull, "Run::pull: stream closed");
+        return PullStatus::Closed;
+      }
       if (timeout_ms == 0) {
         lock.unlock();
         set_terminal_error(error_codes::kRuntimePull, message);

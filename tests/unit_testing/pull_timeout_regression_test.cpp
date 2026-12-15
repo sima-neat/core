@@ -164,6 +164,24 @@ RUN_TEST("pull_timeout_regression_test", [] {
         "graph pull()", [&] { (void)graph_run.push("image", TensorList{seed}); },
         [&] { require(graph_run.pull("out", 2000).has_value(), "missed output"); });
     require_interrupted("graph pull()", [&] { (void)graph_run.pull("out"); });
+
+    // A returning signal handler can outlast the remaining timeout.
+    static thread_local runtime::GraphSinkQueue* delayed_sink = nullptr;
+    delayed_sink = sinks.begin()->second.get();
+    const run_internal::WaitInterruptScope interrupt([] {
+      std::this_thread::sleep_for(std::chrono::milliseconds(250));
+      delayed_sink->push(runtime::RuntimeSinkQueueMsg{});
+      delayed_sink->close();
+    });
+    Sample sample;
+    PullError error;
+    const auto late = graph_run.pull("out", 350, sample, &error);
+    delayed_sink = nullptr;
+    require(late == PullStatus::Timeout, "the handler exceeded the pull deadline");
+    require(graph_run.pull("out", 0, sample, &error) == PullStatus::Ok,
+            "an expired pull must leave a late output for the next pull");
+    require(graph_run.pull("out", 0, sample, &error) == PullStatus::Closed,
+            "the sink must report closure after its final output");
   }
 
   {
