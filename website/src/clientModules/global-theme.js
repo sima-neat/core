@@ -45,7 +45,11 @@ function writeCookieTheme(theme) {
   const domain = cookieDomain();
   const domainPart = domain ? `; Domain=.${domain}` : "";
   const securePart = window.location.protocol === "https:" ? "; Secure" : "";
-  document.cookie = `${THEME_COOKIE}=${encodeURIComponent(theme)}; Path=/; Max-Age=31536000; SameSite=Lax${securePart}${domainPart}`;
+  try {
+    document.cookie = `${THEME_COOKIE}=${encodeURIComponent(theme)}; Path=/; Max-Age=31536000; SameSite=Lax${securePart}${domainPart}`;
+  } catch (_) {
+    // Cookies may be unavailable in restricted browser modes; storage still holds the theme.
+  }
 }
 
 function writeLocalTheme(theme) {

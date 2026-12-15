@@ -17,7 +17,7 @@ const siteStorage = createSiteStorage({
 const inline = getThemeInlineScript({colorMode, siteStorage});
 const bridge = readFileSync(new URL('./global-theme.js', import.meta.url), 'utf8');
 
-function tab(shared, {blocked = false, hidden = false} = {}) {
+function tab(shared, {blocked = false, hidden = false, noCookies = false} = {}) {
   const attrs = new Map([['data-theme', 'light'], ['data-theme-choice', 'light']]);
   const events = new Map();
   const documentElement = {
@@ -35,8 +35,14 @@ function tab(shared, {blocked = false, hidden = false} = {}) {
     };
   }});
   const document = {documentElement, hidden, addEventListener: listen,
-    get cookie() { return shared.cookie; },
-    set cookie(value) { shared.cookie = value.split(';')[0]; },
+    get cookie() {
+      if (noCookies) throw new Error('Cookies unavailable');
+      return shared.cookie;
+    },
+    set cookie(value) {
+      if (noCookies) throw new Error('Cookies unavailable');
+      shared.cookie = value.split(';')[0];
+    },
   };
   let observer;
   const globals = vm.createContext({window, document, MutationObserver: class {
@@ -98,4 +104,13 @@ test('preference recovery preserves cookie precedence and ignores unusable value
   page.emit('visibilitychange');
   assert.deepEqual(page.theme(), ['light', 'light']);
   assert.doesNotThrow(() => vm.runInNewContext(bridge), 'SSR must not need browser globals');
+});
+
+test('a theme change is kept in storage when cookies are unavailable', () => {
+  const saved = preferences();
+  const page = tab(saved, {noCookies: true});
+  page.start();
+  assert.doesNotThrow(() => page.setTheme('dark'));
+  assert.deepEqual([...saved.storage], [['theme', 'dark'], ['portal-theme', 'dark']]);
+  assert.equal(saved.cookie, '');
 });
