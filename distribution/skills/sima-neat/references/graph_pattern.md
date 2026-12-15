@@ -1,33 +1,21 @@
 # Graph Pattern
 
-Typical structure:
+1. Construct a `simaai::neat::Graph`.
+2. For application-supplied inputs, add `nodes::Input(options)` with `InputOptions` matching
+   the payload. For a pipeline that produces its own input, add a source node or group instead.
+3. Add the model or other processing nodes, if needed, and end with `nodes::Output()` to
+   read results in the application.
+4. Build the graph, then drive the returned `Run`:
 
-1. Construct `simaai::neat::Graph`.
-2. Add input node/group.
-3. Add model pipeline or processing stages.
-4. Add output node/group.
-5. Build and run with `PipelineRun`.
+   - For application-supplied input, prefer `graph.build(inputs)` with a representative
+     `TensorList` or `Sample`. Even one tensor goes in a list.
+   - For a source graph, call `graph.build()` (or pass `RunOptions`) and pull outputs
+     without pushing input.
 
-Sketch:
+Use `run.run(inputs, timeout_ms)` for synchronous request/response on the built runner.
+For separate submission and retrieval, check `run.push(inputs)` and use a bounded
+`run.pull(...)`. Alternatively, use `graph.run(inputs)` for a single synchronous request
+without keeping a `Run`.
 
-```cpp
-#include <neat.h>
-
-int main() {
-  simaai::neat::Graph s;
-  s.add(simaai::neat::nodes::InputAppSrc());
-  s.add(simaai::neat::nodes::OutputAppSink());
-
-  // Build when you have a representative input tensor/sample.
-  // simaai::neat::Tensor input = ...;
-  // auto run = s.run(input);
-  // simaai::neat::Sample out = run.push_and_pull(input);
-  return 0;
-}
-```
-
-Notes:
-
-- `Graph::run(...)` is convenient for single-shot sync use.
-- `Graph::build(...)` + `PipelineRun` is preferred for repeated push/pull.
-- For source-like pipelines (no push input), use `build(const PipelineRunOptions&)`.
+See the [sync starter](../templates/graph_sync_main.cpp) and
+[async starter](../templates/graph_async_main.cpp) for runnable examples.

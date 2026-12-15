@@ -2,59 +2,44 @@
 
 ## 1) Sync request/response pipeline
 
-Use when you want one input to one output with straightforward control flow.
-
-- Build Graph with input + processing + output nodes.
-- Use `Graph::run(...)` for one-shot execution.
-- Use `push_and_pull(...)`.
+- For a single request, use `graph.run(inputs)`.
+- For a reusable runner, use `graph.build(inputs)`, then `run.run(inputs, timeout_ms)` for each request. See the [sync starter](../templates/graph_sync_main.cpp).
 
 ## 2) Async streaming pipeline
 
-Use for continuous throughput and decoupled producer/consumer.
-
-- Build Graph once.
-- Use `Graph::build(...)` for a reusable async runner.
-- `push(...)` in producer loop, `pull(...)` in consumer loop.
-- Close input with `close_input()` when done.
+- Build once with a representative `TensorList` or `Sample`.
+- Check `run.push(inputs)` in the producer and call `run.pull(timeout_ms, sample, &error)` in the consumer. See the [async starter](../templates/graph_async_main.cpp).
+- Call `run.close_input()` when done pushing and drain remaining output until `PullStatus::Closed`. Use bounded pulls and handle timeouts and errors explicitly.
 
 ## 3) Model pipeline via `Model`
 
-Use when model archive stage composition is required.
-
-- Construct `simaai::neat::Model`.
-- Add `model.preprocess()`, `model.inference()`, `model.postprocess()` or `model.graph()`.
-- Build/run through `Graph` or `Model::Runner`.
+- Construct a `simaai::neat::Model` from a compiled archive.
+- Use `graph.add(model)` between the graph's own input and output nodes. See the [model template](../templates/model_runner_main.cpp).
+- If no custom nodes are needed, consider `Model::run(...)` instead.
 
 ## 4) Source pipeline (no pushed input)
 
-Use for RTSP/file source-driven flows.
-
-- Build `Graph` with source node/group and terminal output.
-- Use `Graph::build(const PipelineRunOptions&)`.
-- Pull outputs from `PipelineRun`.
+- Build a `Graph` with a source such as an RTSP input node and a terminal `nodes::Output()`.
+- Call `graph.build()` (or pass `RunOptions`), then pull from the returned `Run` with a timeout. Do not push into a source graph.
 
 ## 5) Validation-first flow
 
-Use for pipeline generation/contract checks before execution.
-
-- `Graph::validate(...)`
-- Inspect `PipelineReport` for parse/caps/plugin failures.
+- Call `Graph::validate(...)` before execution.
+- Inspect the returned `GraphReport` for contract errors. Inspect `NeatError::report()` for structured build errors, including plugin or caps issues.
 
 ## 6) RTSP serving flow
 
 Use when you need to expose a Graph output over RTSP.
 
-- Build a source-driven Graph (image/video/rtsp input groups or equivalent).
+- Build a source-driven Graph whose output is an H.264 encoded stream.
 - Call `Graph::run_rtsp(const RtspServerOptions&)`.
 - Keep `RtspServerHandle` alive for serving lifetime.
 
-## 7) Input caps and renegotiation control
+## 7) Input caps and dynamic dimensions
 
-Use when input format or dimensions may vary.
-
-- `InputAppSrcOptions` controls negotiated caps behavior.
-- `caps_override` fixes caps and disables renegotiation behavior.
-- For dynamic dimensions, set max bounds (`max_width`, `max_height`, `max_depth`) and handle failures explicitly.
+- Use `InputOptions` to describe the input format and dimensions.
+- Set `caps_override` only when you need to supply the full GStreamer caps string instead of deriving it from the input.
+- Use `max_width`, `max_height`, and `max_depth` to bound pushed input and size pools. These bounds do not set the negotiated caps.
 
 ## 8) Model stage composition flow
 
@@ -64,25 +49,18 @@ Use when you need explicit model stages rather than a single opaque pipeline.
   - `model.preprocess()`
   - `model.inference()`
   - `model.postprocess()`
-- Or use `model.graph()` for full default model pipeline.
-- For advanced wiring, combine model groups with explicit nodes (boxdecode, joins, sinks).
+- Or use `graph.add(model)` for the full model route without its own endpoints.
+- For custom wiring, use public nodes such as `nodes::SimaBoxDecode(...)`.
 
-## 9) Hybrid graph flow (advanced)
+## 9) Connected graphs
 
-Use when you need DAG orchestration across pipeline and stage-style nodes.
-
-- Use `graph::Graph` + `graph::build`.
-- Key nodes for multistream:
-  - `StreamSchedulerNode`
-  - `FanOutNode`
-  - `JoinBundleNode`
-  - `LambdaStageNode`
-- Ensure stream metadata (`stream_id`, `frame_id`) is preserved for joins/schedulers.
+- Use named endpoints and `Graph::connect(...)` for explicit wiring.
+- In the Core repository, see `tutorials/013_build_a_custom_data_graph/` and `tutorials/015_run_multiple_streams/`.
 
 ## 10) PCIe flow
 
 Use for host/SoC send-receive and model execution via PCIe plugins.
 
-- Verify plugin availability (`element_exists(...)`) before run.
+- Verify plugin availability (`element_exists(...)` from `gst/GstHelpers.h`) before run.
 - Configure explicit buffer sizing and sink/source options.
-- Treat missing plugins as skip/fallback condition, not silent success.
+- Report missing required plugins rather than silently continuing.

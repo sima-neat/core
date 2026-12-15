@@ -2,50 +2,37 @@
 
 ## Plugin availability checks
 
-Before using hardware/path-specific flows, check required elements:
+Include `gst/GstHelpers.h` to check for required element factories before using
+hardware-specific flows. For example, use
+`simaai::neat::element_exists("neatkernelrunner")` for kernel-runner nodes or
+check for `neatpciesrc` and `neatpciesink` for PCIe. Report a missing required
+factory rather than silently continuing.
 
-- Example pattern: `simaai::neat::element_exists("...")`
-- If unavailable, return a clear skip/fallback path.
+## `InputOptions` for application-supplied data
 
-Use this for:
-
-- SimaAI processing plugins (`simaaiprocesscvu`, `simaaiprocessmla`, `neatobjectdecode`)
-- PCIe plugins (`simaaipciesrc`, `simaaipciesink`)
-
-## `InputAppSrcOptions` contract-heavy setups
-
-When generating appsrc-driven code:
-
-- Explicitly set format and dimensions when known.
-- Use `caps_override` only when truly fixed caps are desired.
-- Set dynamic bounds (`max_width`, `max_height`, `max_depth`) for variable inputs.
-- Keep `buffer_name` aligned with routing conventions when pushing `Sample` messages.
+- Set the payload type, format, and dimensions to match the data you push.
+- Use `caps_override` only to supply a full caps string, for example for multi-tensor caps.
+- For variable dimensions, `max_width`, `max_height`, and `max_depth` bound pushed input
+  and help size pools; they do not set caps.
+- For multi-input routing with a `Sample` bundle, set each field's `port_name` to its model
+  ingress name. Omit `buffer_name` unless you need a GStreamer buffer metadata name override.
 
 ## Sync vs async selection
 
-Prefer:
-
-- Sync for deterministic single request/response paths and simplest correctness.
-- Async for throughput and decoupled producer/consumer loops.
-
-In async code, always handle:
-
-- `PullStatus::Timeout`
-- `PullStatus::Closed`
-- `PullStatus::Error`
+Prefer synchronous execution for simple request/response paths and separate
+push/pull for decoupled producer and consumer loops. In async code, use a
+bounded pull and handle `PullStatus::Timeout`, `PullStatus::Closed`, and
+`PullStatus::Error` separately. See the [async starter](../templates/graph_async_main.cpp).
 
 ## Output policy tuning
 
-For terminal behavior and backpressure control:
-
-- Tune `OutputAppSinkOptions` (`max_buffers`, `drop`, `sync`)
-- Use `OutputTensorOptions::sink` when using `add_output_tensor(...)`.
+- Use `OutputOptions` with `nodes::Output(...)` to control buffering and clock synchronization.
+  Choose a preset such as `OutputOptions::Latest()` or `OutputOptions::EveryFrame()`.
+- Use `OutputTensorOptions` with `Graph::add_output_tensor(...)` to request a video format or
+  size for an `UInt8` tensor. This helper adds the sink; its options do not configure sink buffering.
 
 ## Graph multistream orchestration
 
-For multi-source or fairness-sensitive pipelines:
-
-- Use `StreamSchedulerNode` for fair scheduling.
-- Use `FanOutNode` to branch shared streams.
-- Use `JoinBundleNode` for synchronized multi-branch merge.
-- Preserve stream keys (`stream_id`, `frame_id`/`pts`) consistently.
+For multiple sources, use named endpoints and explicit connections where
+needed. See `tutorials/015_run_multiple_streams/` in the Core repository for
+an example with distinct per-stream results.

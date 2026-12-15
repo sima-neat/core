@@ -8,19 +8,20 @@
 
 `Sample` essentials:
 
-- `SampleKind::Tensor` carries single tensor in `sample.tensor`.
-- `SampleKind::Bundle` carries multiple fields in `sample.fields`.
-- Metadata fields (`stream_id`, `frame_id`, `pts_ns`, `port_name`) are used for routing/joins/diagnostics.
+- `SampleKind::Tensor` carries one tensor in `sample.tensor`.
+- `SampleKind::TensorSet` carries a flat list of tensors at one logical output in `sample.tensors`.
+- `SampleKind::Bundle` carries nested samples in `sample.fields`.
+- Metadata such as `stream_id`, `frame_id`, `pts_ns`, and `port_name` identifies streams, frames, and ports when available.
 
 Input rules:
 
-- Ensure `InputAppSrcOptions` (caps and optional max bounds) match produced tensor/image format.
-- For dynamic input modes, set reasonable max bounds to avoid pool/caps churn.
+- Pass a `TensorList` (one tensor per ingress) or a `Sample` to input-driven build, run, or push calls, not a bare tensor.
+- Match `InputOptions` to the payload format and shape. For dynamic inputs, set max dimensions to bound pushes, not to set caps.
 
 Output handling:
 
-- Check `sample.kind` before reading `sample.tensor`/`sample.fields`.
-- For bundle outputs, iterate `fields` and select by `port_name` or `payload_tag`.
+- Check `sample.kind` before reading `sample.tensor`, `sample.tensors`, or `sample.fields`.
+- For a bundle, inspect each field's kind and use its routing metadata, when present, to select the field you need. `payload_tag` describes the format, not the field's identity.
 
 Defensive checks to generate:
 
