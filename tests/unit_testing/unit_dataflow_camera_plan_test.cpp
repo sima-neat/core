@@ -46,11 +46,11 @@
 //              package) the Model's stages behind the decoder are planned before anything
 //              connects: an NV12 model goes on to the decoder (also behind a merge of 2 and 8
 //              cameras, and of an H.264 and an H.265 camera), a BGR one is refused; a Queue
-//              between the Model's stages is refused; a Model that does not read NV16 behind a
-//              4:2:2 Motion JPEG camera (out_format = NV16) is misconfig.media_format, also behind
-//              a merge with such a camera; an NV16 Model goes on to the decoder behind one or two
-//              NV16 cameras, and a merge of an NV12 and an NV16 camera into it is refused, as is a
-//              pushed Input of NV12 frames beside NV16 cameras (into the NV16 Model or an Output);
+//              between the Model's stages is refused; a Model that reads neither NV12 nor NV16
+//              behind a 4:2:2 Motion JPEG camera (out_format = NV16) is misconfig.media_format; an
+//              NV12 or NV16 Model goes on to the decoder behind one or two NV16 cameras and behind
+//              a merge of an NV12 and an NV16 camera; a pushed Input of NV12 frames beside NV16
+//              cameras is refused (into a Model or an Output);
 //              a tap beside a Motion JPEG decoder in front of a Model stays refused (an NV12 or
 //              NV16 decoder into a Model of its format: H.264 taps only; an NV16 decoder into an
 //              NV12 Model: misconfig.media_format first, as without the tap)
@@ -1267,7 +1267,8 @@ void model_rows(const std::string& archive) {
   unset_options.preprocess.color_convert.input_format =
       Model::Options{}.preprocess.color_convert.input_format;
   const Model unset(archive, unset_options);
-  // An NV16 camera in a merge, in front of a Model, is refused as one NV16 camera in front of it.
+  // A Model that reads NV12 frames takes an NV16 camera too, alone or in a merge beside an NV12
+  // camera: its preproc is asked for the camera's format. A Model of another format refuses it.
   const auto nv16_merge = [&] {
     const Graph into = detector(&nv12);
     Graph g;
@@ -1275,20 +1276,13 @@ void model_rows(const std::string& archive) {
     g.connect(nodes::groups::RtspDecodedInput(mjpeg422), into);
     return g;
   };
-  for (
-      const auto& [row, graph, expected] :
-      {std::tuple<const char*, std::function<Graph()>, const char*>{
+  carried("model: an NV16 camera into an NV12 Model", camera_into(nv12, mjpeg422));
+  carried("model: an H.264 and an NV16 camera into an NV12 Model (a merge)", nv16_merge(),
+          "SimaDecode", 2U, AfterBuild::Lost);
+  for (const auto& [row, graph, expected] :
+       {std::tuple<const char*, std::function<Graph()>, const char*>{
            "model: an NV16 camera, the Model's input format unset",
-           [&] { return camera_into(unset, mjpeg422); }, "RGB"},
-       {"model: an NV16 camera, an NV12 Model", [&] { return camera_into(nv12, mjpeg422); },
-        "NV12"},
-       {"model: an H.264 and an NV16 camera into an NV12 Model (a merge)", nv16_merge, "NV12"},
-       // C-M3: an Input joined into a merge of NV16 cameras in front of a Model that reads NV12
-       // frames: the Model's format is checked first, as for the cameras alone.
-       {"model: 2 NV16 cameras and an Input of NV12 frames into an NV12 Model (a merge): the Model "
-        "reads NV12",
-        [&] { return merged_with_input(2, detector(&nv12), nv12_frames(), 2U, nullptr, mjpeg422); },
-        "NV12"}}) {
+           [&] { return camera_into(unset, mjpeg422); }, "RGB"}}) {
     const std::size_t connections = camera().connections();
     std::string text;
     std::string code;
@@ -1312,7 +1306,7 @@ void model_rows(const std::string& archive) {
     std::cout << "[OK] " << row << "\n";
   }
   // DECISIONS.md 114 (d): a Model that reads NV16 frames runs behind 4:2:2 Motion JPEG cameras,
-  // one or several of one merge; a merge of an NV12 and an NV16 camera stays refused.
+  // one or several of one merge.
   const Model nv16(archive, model_options(PreprocessColorFormat::NV16));
   carried("model: an NV16 camera into an NV16 YOLOv8", camera_into(nv16, mjpeg422));
   carried("model: 2 NV16 cameras into an NV16 YOLOv8 (a merge)",
@@ -1378,7 +1372,12 @@ void model_rows(const std::string& archive) {
   // A pushed Input beside NV16 cameras stays refused: its frames are copied into an NV12 layout.
   for (const auto& [row, graph] :
        {std::pair<const char*, std::function<Graph()>>{
-            "model: 2 NV16 cameras and an Input of NV12 frames into an NV16 YOLOv8 (a merge): the "
+            "model: 2 NV16 cameras and an Input of NV12 frames into an NV12 Model (a merge): the "
+            "pushed Input takes NV12 frames",
+            [&] {
+              return merged_with_input(2, detector(&nv12), nv12_frames(), 2U, nullptr, mjpeg422);
+            }},
+        {"model: 2 NV16 cameras and an Input of NV12 frames into an NV16 YOLOv8 (a merge): the "
             "pushed Input takes NV12 frames",
             [&] {
               return merged_with_input(2, detector(&nv16), nv12_frames(), 2U, nullptr, mjpeg422);
@@ -1391,32 +1390,15 @@ void model_rows(const std::string& archive) {
             "Input of a merge on this backend takes NV12 frames");
   }
   {
-    const std::string row = "model: an NV12 and an NV16 camera into an NV16 YOLOv8 (a merge)";
+    // Cameras of two formats in front of a Model are planned once they answer, each by its own
+    // layout's preproc; a YOLOv8's BoxDecode stage refuses unlike frames there (the cameras here
+    // hang up first).
     const Graph into = detector(&nv16);
     Graph g;
     g.connect(nodes::groups::RtspDecodedInput(options()), into);
     g.connect(nodes::groups::RtspDecodedInput(mjpeg422), into);
-    const std::size_t before = camera().connections();
-    std::string what;
-    std::string code;
-    try {
-      (void)g.build(RunOptions{});
-    } catch (const NeatError& e) {
-      what = e.what();
-      code = e.report().error_code;
-    }
-    require(code == error_codes::kPipelineShape, row + ": code " + code + ": " + what);
-    require_contains(what,
-                     "Graph::build: the merge of 2 cameras is not carried by the Dataflow backend: "
-                     "node ",
-                     row);
-    require_contains(what,
-                     " NV12, and the cameras of one merge give frames of one format on this "
-                     "backend" +
-                         kHint,
-                     row);
-    require(camera().connections() == before, row + ": connected to the camera");
-    std::cout << "[OK] " << row << "\n";
+    carried("model: an NV12 and an NV16 camera into an NV16 YOLOv8 (a merge)", std::move(g),
+            "SimaDecode", 2U, AfterBuild::Lost);
   }
 }
 

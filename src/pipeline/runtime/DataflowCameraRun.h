@@ -92,6 +92,8 @@ struct DataflowCameraRun {
   std::uint32_t caps_fps_den = 0;
   std::shared_ptr<const DataflowModelRoute> model; ///< the route behind the decoder, or null
   std::shared_ptr<void> loaded;                    ///< its loaded model and kernels
+  /// A merge of unlike cameras in front of the route: per layout, its route and its streams.
+  std::vector<DataflowLayoutRoute> layout_routes;
 };
 
 // The frames link behind the decoder (DECISIONS.md 70): its overflow, the one place that decides
@@ -186,7 +188,7 @@ dataflow_stream_description(const pipeline_internal::df::media::RtspSession::Des
 // frames: no decoder; the camera's NV12 layout, Camera::frame_spec(), is the frame); a camera
 // whose units are pushed has none, nor does a late camera (`late`, by camera; its description is
 // its planned one), whose source starts without a session. The first camera with a session gives
-// the frame, the frame rate and the route. Throws the build's NeatError: what the stream is that
+// the frame, the frame rate and the route. `streams` are the cameras' stream ids. Throws the build's NeatError: what the stream is that
 // the backend does not carry (a frame size the options state that is not the camera's, a stream the
 // decoder refuses, merged cameras of different frame sizes, a pushed Input of the merge that
 // declares another size, a model route not carried for the decoders' frames), and the runtime's
@@ -194,6 +196,7 @@ dataflow_stream_description(const pipeline_internal::df::media::RtspSession::Des
 std::unique_ptr<DataflowCameraRun>
 plan_camera_component(const DataflowRunConfig& config, std::size_t component,
                       std::span<const DataflowStreamDescription> descriptions,
+                      std::span<const std::uint32_t> streams,
                       std::vector<DataflowOpenedCamera> sessions,
                       std::vector<std::optional<DataflowLateCamera>> late = {});
 

@@ -487,12 +487,22 @@ std::vector<DataflowJoinedInput> dataflow_joined_inputs(const DataflowModelRoute
 // for their memory only) and the spec of the last one's output port in `output`. The caller
 // connects them. `media`: every operator's ports carry the media row its input message brought
 // (a camera's frames: storage/media.h), handed on as it is.
+// A merge of cameras of unlike layouts (DataflowMergeLayouts) in front of `route`: each layout's
+// route (`route` planned for that layout's frame) and the streams of its cameras. `route`'s image
+// preproc then runs each frame with its layout's kernel, at its layout's plane offsets, the input
+// port the merge's bounded bytes; every other stage is `route`'s.
+struct DataflowLayoutRoute {
+  std::shared_ptr<const DataflowModelRoute> route;
+  std::vector<std::uint32_t> streams;
+};
+
 std::vector<std::uint32_t> add_dataflow_model_ops(pipeline_internal::df::Net& net,
                                                   const DataflowModelRoute& route,
                                                   const std::shared_ptr<void>& loaded,
                                                   const pipeline_internal::df::PortSpec& input,
                                                   pipeline_internal::df::PortSpec& output,
-                                                  bool joined = false, bool media = false);
+                                                  bool joined = false, bool media = false,
+                                                  std::span<const DataflowLayoutRoute> layouts = {});
 
 // The pulled tensor's Semantic behind an image preproc stage or a BoxDecode stage
 // (`pulled.frame_semantics`): the tiled output's storage description in Semantic::tess, the

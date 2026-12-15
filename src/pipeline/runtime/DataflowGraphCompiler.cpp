@@ -1127,7 +1127,9 @@ bool plan_camera_route(const DataflowGraphView& view, std::span<const std::size_
     }
     std::transform(format.begin(), format.end(), format.begin(),
                    [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
-    if (format != "NV16") {
+    // A Model that reads NV12 frames takes an NV16 camera too: the preproc's request is made for
+    // the camera's format.
+    if (format != "NV16" && format != "NV12") {
       throw_dataflow_camera_format(
           *nv16, (format.empty() ? std::string("NV12") : format) + " (the Model's input format)",
           "NV16 (out_format = NV16)",
@@ -1291,8 +1293,10 @@ void plan_cameras(const DataflowGraphView& view, const Qualification& q, Dataflo
         }
         merged.graph_options = view.options;
       }
+      // In front of a Model each camera's frames are run by its own layout's preproc
+      // (plan_camera_component); a merge into an Output gives frames of one layout.
       for (const DataflowCameraConfig& camera : planned.chains) {
-        if (camera.yuv422 != first.yuv422) {
+        if (merge.stages.empty() && camera.yuv422 != first.yuv422) {
           *why = {nullptr, "the merge of " + std::to_string(planned.chains.size()) + " cameras",
                   "node " + camera.decoder_text + " gives " + (camera.yuv422 ? "NV16" : "NV12") +
                       " frames and node " + first.decoder_text + " " +
@@ -1305,7 +1309,7 @@ void plan_cameras(const DataflowGraphView& view, const Qualification& q, Dataflo
       // merge of both is decided with their layouts (step C4).
       for (const DataflowCameraConfig& camera : planned.chains) {
         using Bus = DataflowCameraConfig::Bus;
-        if ((camera.bus == Bus::Mipi) != (first.bus == Bus::Mipi)) {
+        if (merge.stages.empty() && (camera.bus == Bus::Mipi) != (first.bus == Bus::Mipi)) {
           const DataflowCameraConfig& mipi = camera.bus == Bus::Mipi ? camera : first;
           const DataflowCameraConfig& decoded = camera.bus == Bus::Mipi ? first : camera;
           *why = {nullptr, "the merge of " + std::to_string(planned.chains.size()) + " cameras",

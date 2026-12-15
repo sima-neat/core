@@ -1198,7 +1198,20 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
   if (payload.image_transform || recipe.image_publication || stage.image_publication) {
     return "it is an image frontend (it publishes image planes)";
   }
-  const std::string format = upper(payload.input_img_type);
+  std::string format = upper(payload.input_img_type);
+  // A camera's frames: a Model that reads NV12 or NV16 frames takes a camera of either, the
+  // request made for the camera's own format (the model's tensor side is the same).
+  si::ProcessCvuStagePayload camera_payload;
+  const si::ProcessCvuStagePayload* request_payload = &payload;
+  if (decoded && (format == "NV12" || format == "NV16")) {
+    const char* const own = decoded->nv16 ? "NV16" : "NV12";
+    if (format != own) {
+      camera_payload = payload;
+      camera_payload.input_img_type = own;
+      request_payload = &camera_payload;
+      format = own;
+    }
+  }
   const bool nv12 = format == "NV12";
   // NV16 frames come from a camera's decoder only (a 4:2:2 Motion JPEG camera, DECISIONS.md 114
   // (d)): its frame is one buffer of two planes, as an NV12 decoder's.
@@ -1236,7 +1249,7 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
   } else if (const std::string why = planned_frame(declared, seed, nv12, frame); !why.empty()) {
     return why;
   }
-  auto checked = Adapter::check_policy(payload);
+  auto checked = Adapter::check_policy(*request_payload);
   if (const auto* error = std::get_if<client::Error>(&checked)) {
     return "the stage's image policy does not check: " + error->field + ": " + error->message;
   }
@@ -3842,7 +3855,8 @@ std::vector<DataflowJoinedInput> dataflow_joined_inputs(const DataflowModelRoute
 std::vector<std::uint32_t> add_dataflow_model_ops(df::Net& net, const DataflowModelRoute& route,
                                                   const std::shared_ptr<void>& loaded_route,
                                                   const df::PortSpec& input, df::PortSpec& output,
-                                                  bool joined, bool media) {
+                                                  bool joined, bool media,
+                                                  std::span<const DataflowLayoutRoute> layouts) {
   const auto loaded = std::static_pointer_cast<LoadedRoute>(loaded_route);
   std::vector<std::uint32_t> operators;
   // What the previous operator's output port carries, which the next one's input port must be.
@@ -3959,6 +3973,31 @@ std::vector<std::uint32_t> add_dataflow_model_ops(df::Net& net, const DataflowMo
             *frames, DataflowFrames::frame_word(extent.dims[kWidthAxis], extent.dims[kHeightAxis]),
             false);
       };
+    } else if (i == 0U && layouts.size() > 1U) {
+      // A merge of unlike cameras: a frame's kernel and its planes' offsets are its camera's
+      // layout's, found by the frame's stream; the port is the merge's bounded bytes.
+      std::vector<std::shared_ptr<df::soc::Kernel>> kernels;
+      std::vector<std::vector<std::size_t>> offsets;
+      for (std::uint32_t key = 0; key < layouts.size(); ++key) {
+        const DataflowModelStage& own = layouts[key].route->stages.front();
+        kernels.push_back(make_kernel(own, "Graph::build", pipeline_internal::DataflowErrorSite::Build));
+        offsets.emplace_back();
+        for (const DataflowModelStage::View& view :
+             std::get<DataflowModelStage::Kernel>(own.kind).packed_inputs) {
+          offsets.back().push_back(view.offset);
+        }
+        for (const std::uint32_t stream : layouts[key].streams) {
+          options.variants.streams.push_back({stream, key});
+        }
+      }
+      options.variants.input = std::get<df::TensorSpec>(carried.payload);
+      options.pack_inputs.bytes =
+          static_cast<std::size_t>(options.variants.input->shape.dims[0].max);
+      options.variants.make = [kernels](std::uint64_t key, const df::Extent&)
+          -> df::Result<std::shared_ptr<df::soc::Kernel>> { return kernels[key]; };
+      options.variants.input_offsets = [offsets](std::uint64_t key, const df::Extent&) {
+        return offsets[key];
+      };
     } else if (request.variants != Variants::None) {
       const bool decode = request.variants == Variants::DecodeByWord;
       options.variants.keyed = true; // the key is the stamp's user word (dataflow_frame_word)
@@ -3994,7 +4033,8 @@ dataflow_joined_inputs(const DataflowModelRoute&, const std::shared_ptr<void>&, 
 
 std::vector<std::uint32_t> add_dataflow_model_ops(df::Net&, const DataflowModelRoute&,
                                                   const std::shared_ptr<void>&, const df::PortSpec&,
-                                                  df::PortSpec&, bool, bool) {
+                                                  df::PortSpec&, bool, bool,
+                                                  std::span<const DataflowLayoutRoute>) {
   pipeline_internal::error_util::throw_session_error(
       error_codes::kPipelineShape,
       "Graph::build: this build of libsima_neat has no MLA operator (dataflow::soc)");
