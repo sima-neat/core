@@ -302,6 +302,9 @@ public:
   const CameraInfo* info() const {
     return info_ ? &*info_ : nullptr;
   }
+  std::uint32_t capture_buffer_count() const {
+    return capture_buffer_count_;
+  }
 
   std::string kind() const override {
     return base_.kind();
@@ -456,12 +459,21 @@ CameraInfo camera_info(const CameraInputOptions& opt) {
 
 namespace internal::camera {
 
-const CameraInputOptions* usb_camera_input_options(const Node& node) {
-  const CameraInputOptions* opt = nullptr;
+const CameraInputOptions* camera_input_options(const Node& node) {
   if (const auto* camera = dynamic_cast<const simaai::neat::CameraInput*>(&node))
-    opt = &camera->options();
-  else if (const auto* capture = dynamic_cast<const CameraInputCaptureNode*>(&node))
-    opt = &capture->options();
+    return &camera->options();
+  if (const auto* capture = dynamic_cast<const CameraInputCaptureNode*>(&node))
+    return &capture->options();
+  return nullptr;
+}
+
+std::uint32_t camera_input_capture_buffer_count(const Node& node) {
+  const auto* capture = dynamic_cast<const CameraInputCaptureNode*>(&node);
+  return capture ? capture->capture_buffer_count() : 0U;
+}
+
+const CameraInputOptions* usb_camera_input_options(const Node& node) {
+  const CameraInputOptions* opt = camera_input_options(node);
   return opt && opt->transport == CameraTransport::USB ? opt : nullptr;
 }
 

@@ -1,14 +1,21 @@
 #pragma once
 
-// A CameraInput with CameraTransport::USB, as the backend-neutral code reads it: the Dataflow
+// A CameraInput (either transport; USB below) as the backend-neutral code reads it: the Dataflow
 // planner (which carries it), Graph::save/load and Graph::describe.
 
 #include "nodes/io/CameraInput.h"
 
+#include <cstdint>
 #include <string>
 
 namespace simaai::neat::internal::camera {
 
+/// The options of a CameraInput node of either transport (made by any CameraInput factory);
+/// nullptr for any other node.
+const CameraInputOptions* camera_input_options(const Node& node);
+/// The capture_buffer_count given to nodes::CameraInput(opt, count) for `node`; 0 for any other
+/// CameraInput (the camera's own count) and any other node.
+std::uint32_t camera_input_capture_buffer_count(const Node& node);
 /// The options of a USB CameraInput node (made by any CameraInput factory); nullptr for any
 /// other node, a MIPI CameraInput included.
 const CameraInputOptions* usb_camera_input_options(const Node& node);
