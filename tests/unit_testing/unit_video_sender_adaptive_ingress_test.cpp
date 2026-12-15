@@ -4,6 +4,7 @@
 
 #include "builder/internal/InputSpecSpecialization.h"
 #include "gst/internal/ElementCapability.h"
+#include "nodes/common/Caps.h"
 #include "nodes/common/Output.h"
 #include "nodes/groups/RtspDecodedInput.h"
 #include "nodes/groups/VideoSender.h"
@@ -190,6 +191,26 @@ RUN_TEST(
       InputSpecSpecializationContext layout_aware_context;
       layout_aware_context.set_capability(kNeatEncoderInputLayoutAwareCapability, true);
 
+      for (bool resize : {false, true}) {
+        auto graph = make_explicit_push_source(FormatTag::NV12,
+                                               sima_test::legacy_input_policy::SystemMemory);
+        if (resize) {
+          graph.add(simaai::neat::nodes::Custom("videoscale ! video/x-raw,width=640,height=360"));
+        }
+        graph.add(simaai::neat::nodes::groups::VideoSender(
+            simaai::neat::nodes::groups::VideoSenderOptions::FromRaw({.fps = kFps})));
+        simaai::neat::Sample first;
+        first.kind = simaai::neat::SampleKind::Tensor;
+        first.tensor = resize ? make_nv12_tensor(kWidth, kHeight) : make_nv12_tensor(640, 360);
+        const auto plan = compile_with_context(graph, layout_aware_context, std::move(first));
+        const auto backend = plan_backend_for_kind(plan, kConvertKind);
+        require(backend.find("format=NV12,framerate=30/1") != std::string::npos &&
+                    backend.find("width=") == std::string::npos &&
+                    backend.find("height=") == std::string::npos,
+                resize ? "VideoSender must negotiate the size after a custom resize"
+                       : "VideoSender must accept a first frame smaller than the declared input");
+      }
+
       {
         simaai::neat::SimaEncodeOptions options;
         // Both public construction paths must select the same ingress policy.
@@ -223,8 +244,8 @@ RUN_TEST(
             require(count_substrings(backend, "neatencoderinput name=") == 1U &&
                         count_substrings(backend, "neatencoder name=") == 1U,
                     "standalone encoder must prepare and encode input exactly once");
-            require_contains(backend, "format=NV12,width=1280,height=720,framerate=30/1",
-                             "explicit input geometry must reach the encoder before startup");
+            require_contains(backend, "format=NV12,framerate=30/1",
+                             "standalone encoding must negotiate the actual frame size");
           }
           require(encoder->memory_contract() == simaai::neat::MemoryContract::AllowEitherButReport,
                   "specialization must not mutate a reusable public encoder");
@@ -275,8 +296,8 @@ RUN_TEST(
         const auto selected =
             specialize_pipeline_nodes_for_input(nodes, input, layout_aware_context);
         const auto fragment = selected.nodes.front()->backend_fragment(4);
-        require_contains(fragment, "format=NV12,width=1280,height=720,framerate=30000/1001",
-                         "encoder startup needs the exact rate alongside the known size");
+        require_contains(fragment, "format=NV12,framerate=30000/1001",
+                         "negotiating frame size must preserve the exact rate");
         require(fragment.find("enc-width=") == std::string::npos &&
                     fragment.find("enc-height=") == std::string::npos,
                 "explicit size properties would start the fractional stream at the integer rate");
