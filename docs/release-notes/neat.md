@@ -24,6 +24,10 @@ Release notes for the SiMa.ai Neat Library.
 
 - Set `OutputOptions::placement` to `OutputPlacement::DSP` to allocate a tensor output in DSP-accessible memory (CMA on Modalix). `Model::RouteOptions::output` also configures buffering, dropping, and clock sync.
 
+### Tensor input validation {#v070-tensor-input-validation}
+
+- A Run with an established tensor build input checks metadata before queue admission. An input whose media type, format, dtype, shape, or tensor envelope differs from the build input, within declared capacity, is synchronously rejected by `Run::push`, `Run::try_push`, and `Run::run` with `misconfig.input_shape`. Rejection does not consume queue capacity or stop the Run. Rebuild the Run to use a different tensor input.
+
 ### USB cameras {#v070-usb-cameras}
 
 - `UsbCameraInput` captures uncompressed YUYV modes. Set `UsbCameraInputOptions::format` to `UsbCameraFormat::YUYV`; `usb_camera_info()` checks the exact mode and returns the camera's color matrix, range and colorimetry. Pass them to `PreprocOptions::input_color` to run a model on the frames, and to `ColorConvertOptions::input_colorimetry` to convert them to NV12 for H.264. `SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` refuses any CPU conversion in front of the encoder. MJPEG stays the default. See [Use a USB Camera](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv).

@@ -1591,6 +1591,7 @@ set(PERF_TARGETS
   perf_runtime_encoder_test
   perf_runtime_graph_sync_rgb_test
   perf_runtime_graph_async_rgb_test
+  perf_runtime_tensor_push_test
   perf_runtime_graph_fanout_test
   perf_runtime_graph_join_bundle_test
   perf_runtime_codec_mjpeg_decode_test

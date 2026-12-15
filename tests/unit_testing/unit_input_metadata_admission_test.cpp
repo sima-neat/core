@@ -21,6 +21,34 @@
 #include "support/legacy_input_memory_policy.h"
 
 namespace {
+thread_local bool count_tensor_admission_allocations = false;
+thread_local unsigned tensor_admission_allocations = 0;
+} // namespace
+
+void* operator new(std::size_t size) {
+  if (count_tensor_admission_allocations)
+    ++tensor_admission_allocations;
+  if (void* memory = std::malloc(size ? size : 1U))
+    return memory;
+  throw std::bad_alloc();
+}
+void* operator new[](std::size_t size) {
+  return ::operator new(size);
+}
+void operator delete(void* memory) noexcept {
+  std::free(memory);
+}
+void operator delete[](void* memory) noexcept {
+  std::free(memory);
+}
+void operator delete(void* memory, std::size_t) noexcept {
+  std::free(memory);
+}
+void operator delete[](void* memory, std::size_t) noexcept {
+  std::free(memory);
+}
+
+namespace {
 using namespace simaai::neat;
 template <class Fn> void rejects(Fn fn, const char* code) {
   try {
@@ -220,6 +248,31 @@ void projected_tensor_admission() {
     validate_built_tensor_input(sample, built, shape, "Run::try_push", "image");
   };
   validate(seed);
+  require(built.tensor_envelope_transport,
+          "tensor admission allocation probe requires the tensor envelope transport");
+  Sample handbuilt_tensor_set;
+  handbuilt_tensor_set.kind = SampleKind::TensorSet;
+  handbuilt_tensor_set.tensors = {bytes};
+  Sample handbuilt_tensor;
+  handbuilt_tensor.kind = SampleKind::Tensor;
+  handbuilt_tensor.tensor = bytes;
+  auto tagged_tensor = handbuilt_tensor_set;
+  tagged_tensor.format = "INT8";
+  tagged_tensor.payload_tag = built.format;
+  // Warm each accepted hand-built representation before measuring so the
+  // probe excludes any one-time runtime initialization.
+  validate_built_tensor_input(handbuilt_tensor_set, built, shape, "Run::push");
+  validate_built_tensor_input(handbuilt_tensor, built, shape, "Run::push");
+  validate_built_tensor_input(tagged_tensor, built, shape, "Run::push");
+  tensor_admission_allocations = 0;
+  count_tensor_admission_allocations = true;
+  for (int i = 0; i < 100; ++i) {
+    validate_built_tensor_input(handbuilt_tensor_set, built, shape, "Run::push");
+    validate_built_tensor_input(handbuilt_tensor, built, shape, "Run::push");
+    validate_built_tensor_input(tagged_tensor, built, shape, "Run::push");
+  }
+  count_tensor_admission_allocations = false;
+  require(tensor_admission_allocations == 0, "accepted hand-built tensor admission allocated");
   auto batch = bytes;
   batch.shape = {1, 8, 12, 3};
   batch.strides_bytes.clear();
@@ -229,16 +282,16 @@ void projected_tensor_admission() {
   const auto wrong =
       Tensor::from_vector(std::vector<std::int8_t>(8 * 12 * 3), shape, TensorMemory::CPU);
   require_neat_error([&] { validate(sample_from_tensors({wrong})); }, error_codes::kInputShape,
-                     "Run::try_push input 'image'", "format=");
+                     "Run::try_push input 'image'", "format (");
   auto changed = built;
   changed.tensor_envelope_transport = false;
   changed.caps_key = capkey_from_spec(changed);
   require_neat_error([&] { validate_built_tensor_input(seed, changed, shape, "Run::run"); },
-                     error_codes::kInputShape, "envelope=0", "envelope=1");
+                     error_codes::kInputShape, "tensor envelope (expected 0, received 1)");
   changed = built;
   changed.format = "MLA";
   require_neat_error([&] { validate_built_tensor_input(seed, changed, shape, "Run::push"); },
-                     error_codes::kInputShape, "format=MLA");
+                     error_codes::kInputShape, "format (expected MLA");
 }
 
 void compare_tensor_admission_with_worker() {
@@ -269,17 +322,25 @@ void compare_tensor_admission_with_worker() {
     for (const auto& seed : samples) {
       const auto built = worker(seed);
       for (const auto& input : samples) {
-        const auto received = worker(input);
-        const bool matches =
-            tensor_spec_matches(built, received) && built.caps_key == received.caps_key;
-        bool accepted = true;
-        try {
-          validate_built_tensor_input(input, built, model, "Run::push");
-        } catch (const NeatError& e) {
-          require(e.report().error_code == error_codes::kInputShape, "wrong admission error");
-          accepted = false;
+        auto formatted = input;
+        formatted.format = built.format;
+        auto tagged = formatted;
+        tagged.format = "INT8";
+        tagged.payload_tag = built.format;
+        for (const auto* candidate : {&input, static_cast<const Sample*>(&formatted),
+                                      static_cast<const Sample*>(&tagged)}) {
+          const auto received = worker(*candidate);
+          const bool matches =
+              tensor_spec_matches(built, received) && built.caps_key == received.caps_key;
+          bool accepted = true;
+          try {
+            validate_built_tensor_input(*candidate, built, model, "Run::push");
+          } catch (const NeatError& e) {
+            require(e.report().error_code == error_codes::kInputShape, "wrong admission error");
+            accepted = false;
+          }
+          require(matches == accepted, "tensor admission and worker disagree");
         }
-        require(matches == accepted, "tensor admission and worker disagree");
       }
     }
   }
@@ -304,7 +365,7 @@ void runner_tensor_shape() {
   require(runner.run(TensorList{seed}, 2000).size() == 1, "warm run failed");
   const auto enqueued = core->inputs_enqueued.load();
   require_neat_error([&] { runner.run(small, 2000); }, error_codes::kInputShape,
-                     "does not match the input this Run was built with");
+                     "tensor input differs in shape");
   require_neat_error([&] { runner.push(small); }, error_codes::kInputShape);
   const auto ints = Tensor::from_vector(std::vector<std::int32_t>(48 * 64 * 3), {1, 48, 64, 3},
                                         TensorMemory::CPU);
@@ -347,7 +408,7 @@ void named_input_tensor_shape() {
                                           TensorMemory::CPU);
   for (const Tensor& bad : {small, ints}) {
     require_neat_error([&] { run.push(TensorList{bad}); }, error_codes::kInputShape,
-                       "does not match the input this Run was built with");
+                       "tensor input differs in");
     require_neat_error([&] { run.try_push("in", TensorList{bad}); }, error_codes::kInputShape,
                        "Run::try_push input 'in'");
     require_neat_error([&] { run.run(TensorList{bad}, 2000); }, error_codes::kInputShape,
@@ -370,6 +431,31 @@ void named_input_tensor_shape() {
   const TensorList ran = run.run(TensorList{valid}, 2000);
   require(ran.size() == 1 && ran.front().copy_dense_bytes_tight() == valid.copy_dense_bytes_tight(),
           "valid run did not return its tensor after a shape rejection");
+  run.stop();
+}
+
+void named_multi_input_tensor_shapes() {
+  InputOptions options;
+  options.payload_type = PayloadType::Tensor;
+  options.memory_policy = sima_test::legacy_input_policy::SystemMemory;
+  Graph app("named_multi_input_tensor_shapes");
+  app.connect(nodes::Input("left", options), nodes::Output("left_out"));
+  app.connect(nodes::Input("right", options), nodes::Output("right_out"));
+  Run run = app.build(RunOptions{});
+
+  const Tensor left_seed = make_float_tensor({8, 12, 3}, 0.25f);
+  const Tensor right_seed = make_float_tensor({6, 10, 3}, 0.5f);
+  require(run.push("left", TensorList{left_seed}), "left endpoint refused its initial tensor");
+  require(run.push("right", TensorList{right_seed}), "right endpoint refused its initial tensor");
+  Sample output;
+  require(run.pull("left_out", 2000, output) == PullStatus::Ok, "missing left seed output");
+  require(run.pull("right_out", 2000, output) == PullStatus::Ok, "missing right seed output");
+  const Tensor left_mismatch = make_float_tensor({7, 12, 3}, 0.75f);
+  const Tensor right_mismatch = make_float_tensor({6, 9, 3}, 0.75f);
+  require_neat_error([&] { run.push("left", TensorList{left_mismatch}); }, error_codes::kInputShape,
+                     "Run::push input 'left'", "shape");
+  require_neat_error([&] { run.push("right", TensorList{right_mismatch}); },
+                     error_codes::kInputShape, "Run::push input 'right'", "shape");
   run.stop();
 }
 
@@ -403,6 +489,24 @@ void queued_copy_without_batch_axis() {
   batched.strides_bytes.clear();
   batched.axis_semantics = {TensorAxisSemantic::N, TensorAxisSemantic::H, TensorAxisSemantic::W,
                             TensorAxisSemantic::C};
+  const auto built = derive_sample_spec_or_throw(sample_from_tensors({value}));
+  for (const bool copy_input : {false, true}) {
+    const auto original = sample_from_tensors({batched});
+    auto queued = original;
+    if (copy_input)
+      run_internal::force_copy_sample_if_zero_copy(queued, false);
+    const auto received = derive_sample_spec_or_throw(queued);
+    const bool matches =
+        tensor_spec_matches(built, received) && built.caps_key == received.caps_key;
+    bool accepted = true;
+    try {
+      validate_built_tensor_input(original, built, {}, "Run::push", {}, copy_input);
+    } catch (const NeatError& e) {
+      require(e.report().error_code == error_codes::kInputShape, "wrong copied tensor error");
+      accepted = false;
+    }
+    require(matches == accepted, "GstSample admission and queued tensor disagree");
+  }
   auto pressure_copy = sample_from_tensors({batched});
   run_internal::force_copy_sample_if_zero_copy(pressure_copy, true);
   require(pressure_copy.tensors.front().axis_semantics == batched.axis_semantics,
@@ -416,9 +520,9 @@ void queued_copy_without_batch_axis() {
   for (const bool named : {false, true}) {
     Run direct = build(RunOptions{}, named);
     require_neat_error([&] { direct.push(TensorList{batched}); }, error_codes::kInputShape,
-                       "shape=[1,48,64,3]");
+                       "received 1,48,64,3");
     require_neat_error([&] { direct.try_push(batch); }, error_codes::kInputShape,
-                       "shape=[1,48,64,3]");
+                       "received 1,48,64,3");
     direct.stop();
     RunOptions consumer_options;
     consumer_options.advanced.copy_input = true;
@@ -442,7 +546,7 @@ void queued_copy_without_batch_axis() {
       const auto core = run_internal::core(consumer);
       const auto before = core->inputs_enqueued.load();
       require_neat_error([&] { consumer.try_push(mixed); }, error_codes::kInputShape,
-                         "shape=[1,48,64,3]");
+                         "received 1,48,64,3");
       require(core->inputs_enqueued == before, "partially queued a mismatched Bundle batch");
     }
     consumer.stop();
@@ -460,5 +564,6 @@ RUN_TEST("unit_input_metadata_admission_test", ([] {
            compare_tensor_admission_with_worker();
            runner_tensor_shape();
            named_input_tensor_shape();
+           named_multi_input_tensor_shapes();
            queued_copy_without_batch_axis();
          }));

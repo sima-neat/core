@@ -24,6 +24,10 @@ SiMa.ai Neat Library 的版本資訊。
 
 - 將 `OutputOptions::placement` 設為 `OutputPlacement::DSP`，即可在 DSP 可存取的記憶體（Modalix 上為 CMA）配置輸出張量。`Model::RouteOptions::output` 也可設定緩衝、丟棄與時脈同步。
 
+### 張量輸入驗證 {#v070-tensor-input-validation}
+
+- 已確立張量建置輸入的 Run 會在輸入進入佇列前檢查中繼資料。若輸入在宣告容量內，但媒體類型、格式、dtype、形狀或張量封裝格式與建置輸入不同，`Run::push`、`Run::try_push` 和 `Run::run` 會同步以 `misconfig.input_shape` 拒絕；遭拒的輸入不會佔用佇列容量，也不會停止 Run。若要使用不同的張量輸入，請重新建置 Run。
+
 ### USB 攝影機 {#v070-usb-cameras}
 
 - `UsbCameraInput` 可擷取未壓縮的 YUYV 模式。將 `UsbCameraInputOptions::format` 設為 `UsbCameraFormat::YUYV`；`usb_camera_info()` 會檢查確切的模式，並傳回攝影機的色彩矩陣、範圍和色度資訊。將它們傳給 `PreprocOptions::input_color` 以對影格執行模型，並傳給 `ColorConvertOptions::input_colorimetry` 以轉換為 H.264 所需的 NV12。`SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` 會拒絕編碼器前的任何 CPU 轉換。預設格式仍為 MJPEG。請參閱[使用 USB 攝影機](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)。

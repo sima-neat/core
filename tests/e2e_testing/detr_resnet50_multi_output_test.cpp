@@ -410,8 +410,7 @@ int main(int argc, char** argv) {
     check_rejected("wrong input shape",
                    {simaai::neat::Tensor::from_vector(small, {1, 320, 320, 3},
                                                       simaai::neat::TensorMemory::DSP)},
-                   "does not match the input this Run was built with", false,
-                   "misconfig.input_shape");
+                   "tensor input differs in shape", false, "misconfig.input_shape");
     std::vector<uint8_t> bytes(static_cast<std::size_t>(kInputSize) * kInputSize * 3, 0);
     check_rejected("wrong input dtype",
                    {simaai::neat::Tensor::from_vector(bytes, {1, kInputSize, kInputSize, 3},

@@ -466,15 +466,16 @@ bool admit_input_queue_locked(runtime::RunCore& core, runtime::PipelineSegmentRu
 }
 
 bool push_mat_to_core(runtime::RunCore& core, const cv::Mat& input, bool block) {
+  const char* where = block ? "Run::push" : "Run::try_push";
   if (!core.pipeline.supports_push) {
     throw std::runtime_error(decorate_with_error_code(
-        error_codes::kRuntimePull, "Run::push: pipeline has no Input (push not supported)"));
+        error_codes::kRuntimePull,
+        std::string(where) + ": pipeline has no Input (push not supported)"));
   }
   if (core.pipeline.public_input_contract)
     pipeline_internal::validate_ordered_public_input(*core.pipeline.public_input_contract,
                                                      Sample{});
-  validate_public_input(input, declared_linear_input(core), core.pipeline.stream_opt,
-                        block ? "Run::push" : "Run::try_push");
+  validate_public_input(input, declared_linear_input(core), core.pipeline.stream_opt, where);
   auto* st = &core;
   {
     std::unique_lock<std::mutex> lock(st->pipeline.in_mu);
@@ -518,7 +519,8 @@ bool push_message_to_core(runtime::RunCore& core, const Sample& msg, bool block,
   }
   if (!core.pipeline.supports_push) {
     throw std::runtime_error(decorate_with_error_code(
-        error_codes::kRuntimePull, "Run::push: pipeline has no Input (push not supported)"));
+        error_codes::kRuntimePull,
+        std::string(where) + ": pipeline has no Input (push not supported)"));
   }
   if (!checked && core.pipeline.public_input_contract && !core.pipeline.input_route_processor)
     pipeline_internal::validate_ordered_public_input(*core.pipeline.public_input_contract, msg);
@@ -593,25 +595,25 @@ bool push_message_to_core(runtime::RunCore& core, const Sample& msg, bool block,
   return true;
 }
 
-bool push_sample_to_core(runtime::RunCore& core, const Sample& msg, bool block) {
-  if (core.pipeline.public_input_contract && !core.pipeline.input_route_processor)
+bool push_sample_to_core(runtime::RunCore& core, const Sample& msg, bool block,
+                         const char* where = "Run::push", bool checked = false) {
+  if (!checked && core.pipeline.public_input_contract && !core.pipeline.input_route_processor)
     pipeline_internal::validate_ordered_public_input(*core.pipeline.public_input_contract, msg);
   if (core.push_sample_policy == runtime::PushSamplePolicy::PreserveSample) {
-    return push_message_to_core(core, msg, block);
+    return push_message_to_core(core, msg, block, where, checked);
   }
   if (!input_prefers_device_storage(core) &&
       !input_options_expect_tensor_media(core.pipeline.tensor_input_opt_for_cv)) {
 #if defined(SIMA_WITH_OPENCV)
     // Validate the original before a possible snapshot; the queue helper checks
     // the new handoff. PreserveSample delegates directly to that helper instead.
-    validate_public_input(msg, declared_linear_input(core), core.pipeline.stream_opt,
-                          block ? "Run::push" : "Run::try_push");
+    validate_public_input(msg, declared_linear_input(core), core.pipeline.stream_opt, where);
     if (auto snapshot = try_materialize_image_sample(msg); snapshot.has_value()) {
-      return push_message_to_core(core, *snapshot, block);
+      return push_message_to_core(core, *snapshot, block, where, checked);
     }
 #endif
   }
-  return push_message_to_core(core, msg, block);
+  return push_message_to_core(core, msg, block, where, checked);
 }
 
 } // namespace
@@ -649,18 +651,20 @@ void Run::require_async_mode(const char* where) const {
 }
 
 bool Run::push_impl(const cv::Mat& input, bool block) {
+  const char* where = block ? "Run::push" : "Run::try_push";
   if (!core_) {
-    throw std::runtime_error(
-        decorate_with_error_code(error_codes::kRuntimePull, "Run::push: stream is closed"));
+    throw std::runtime_error(decorate_with_error_code(error_codes::kRuntimePull,
+                                                      std::string(where) + ": stream is closed"));
   }
   if (!core_->pipeline.supports_push) {
     throw std::runtime_error(decorate_with_error_code(
-        error_codes::kRuntimePull, "Run::push: pipeline has no Input (push not supported)"));
+        error_codes::kRuntimePull,
+        std::string(where) + ": pipeline has no Input (push not supported)"));
   }
   auto st = core_;
   if (st->pipeline.public_input_contract)
     pipeline_internal::validate_ordered_public_input(*st->pipeline.public_input_contract, Sample{});
-  validate_public_input(input, declared_linear_input(*st), st->pipeline.stream_opt, "Run::push");
+  validate_public_input(input, declared_linear_input(*st), st->pipeline.stream_opt, where);
   {
     std::unique_lock<std::mutex> lock(st->pipeline.in_mu);
     if (!admit_input_queue_locked(*st, st->pipeline, lock, block))
@@ -682,18 +686,20 @@ bool Run::push_impl(const cv::Mat& input, bool block) {
 }
 
 bool Run::push_impl(const simaai::neat::Tensor& input, bool block) {
+  const char* where = block ? "Run::push" : "Run::try_push";
   if (!core_) {
-    throw std::runtime_error(
-        decorate_with_error_code(error_codes::kRuntimePull, "Run::push: stream is closed"));
+    throw std::runtime_error(decorate_with_error_code(error_codes::kRuntimePull,
+                                                      std::string(where) + ": stream is closed"));
   }
   if (!core_->pipeline.supports_push) {
     throw std::runtime_error(decorate_with_error_code(
-        error_codes::kRuntimePull, "Run::push: pipeline has no Input (push not supported)"));
+        error_codes::kRuntimePull,
+        std::string(where) + ": pipeline has no Input (push not supported)"));
   }
   auto st = core_;
   if (st->pipeline.public_input_contract)
     pipeline_internal::validate_ordered_public_input(*st->pipeline.public_input_contract, input);
-  validate_public_input(input, declared_linear_input(*st), st->pipeline.stream_opt, "Run::push");
+  validate_public_input(input, declared_linear_input(*st), st->pipeline.stream_opt, where);
   {
     std::unique_lock<std::mutex> lock(st->pipeline.in_mu);
     if (!admit_input_queue_locked(*st, st->pipeline, lock, block))
@@ -1081,10 +1087,10 @@ bool Run::try_push_holder(const std::shared_ptr<void>& holder) {
   return push_holder_impl(holder, false);
 }
 
-bool runtime::RunCore::push_pipeline_sample(const Sample& sample, bool block) {
+bool runtime::RunCore::push_pipeline_sample(const Sample& sample, bool block, bool caller_checked) {
   if (pipeline.input_route_processor)
-    return push_samples(sample, block);
-  return push_sample_to_core(*this, sample, block);
+    return push_samples(sample, block, block ? "Run::push" : "Run::try_push");
+  return push_sample_to_core(*this, sample, block, "Run::push", caller_checked);
 }
 
 bool runtime::RunCore::push_samples(const Sample& msgs, bool block) {
@@ -1094,31 +1100,32 @@ bool runtime::RunCore::push_samples(const Sample& msgs, bool block) {
 bool runtime::RunCore::push_samples(const Sample& msgs, bool block, const char* where) {
   if (mode == RunMode::Sync) {
     throw std::runtime_error(decorate_with_error_code(
-        error_codes::kRuntimePull,
-        "Run::push: push/try_push are not allowed in sync mode; use run(...) instead"));
+        error_codes::kRuntimePull, std::string(where) +
+                                       ": push/try_push are not allowed in sync mode; use "
+                                       "run(...) instead"));
   }
   if (msgs.empty()) {
-    throw std::runtime_error(
-        decorate_with_error_code(error_codes::kRuntimePull, "Run::push: empty sample list"));
+    throw std::runtime_error(decorate_with_error_code(error_codes::kRuntimePull,
+                                                      std::string(where) + ": empty sample list"));
   }
   if (graph_execution_) {
     const auto& endpoint = graph_execution_->plan.default_input;
     if (!endpoint.has_value()) {
       throw std::runtime_error(decorate_with_error_code(
           error_codes::kRuntimePull,
-          "Run::push: graph has no unambiguous default input; use push(name, ...). Available "
-          "inputs: " +
+          std::string(where) +
+              ": graph has no unambiguous default input; use push(name, ...). Available inputs: " +
               available_input_names(*this)));
     }
     return push_graph_samples_to_endpoint(*this, *endpoint, default_input_name(*this), msgs, block,
                                           where);
   }
   if (pipeline.input_route_processor) {
-    return push_message_to_core(
-        *this, pipeline.input_route_processor->process_samples(msgs, "Run::push"), block);
+    return push_message_to_core(*this, pipeline.input_route_processor->process_samples(msgs, where),
+                                block, where);
   }
   for (const auto& msg : msgs) {
-    if (!push_sample_to_core(*this, msg, block)) {
+    if (!push_sample_to_core(*this, msg, block, where)) {
       return false;
     }
   }

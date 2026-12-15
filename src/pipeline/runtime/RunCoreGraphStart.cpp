@@ -1456,7 +1456,9 @@ void start_pipeline_push_thread(const std::shared_ptr<RunCore>& core, std::size_
               GraphLinkPolicy::RealtimeLatestByStream;
       bool pushed = false;
       try {
-        pushed = pipe.run_core && pipe.run_core->push_pipeline_sample(sample, !realtime_edge);
+        pushed = pipe.run_core &&
+                 pipe.run_core->push_pipeline_sample(sample, !realtime_edge,
+                                                     queued.edge_index == invalid_edge_index());
       } catch (const NeatError& error) {
         release_input_realtime_credits("pipeline-input-push-failed");
         core->graph_request_stop(error);

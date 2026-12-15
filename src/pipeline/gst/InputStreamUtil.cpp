@@ -2332,7 +2332,7 @@ void validate_built_tensor_input(const Sample& input, const SampleSpec& built,
   const bool drop_axes = copy_input && first && first->storage &&
                          first->storage->kind == StorageKind::GstSample &&
                          !first->axis_semantics.empty();
-  if (first && input.fields.empty() && input.payload_type == PayloadType::Tensor &&
+  if (first && input.fields.empty() && sample_payload_type(field) == PayloadType::Tensor &&
       built.tensor_envelope_transport && built.media_type == "application/vnd.simaai.tensor" &&
       (input.media_type.empty() || input.media_type == built.media_type) &&
       first->dtype == built.dtype && !first->semantic.image && !first->semantic.encoded &&
@@ -2362,25 +2362,40 @@ void validate_built_tensor_input(const Sample& input, const SampleSpec& built,
   if (tensor_spec_matches(built, received) && built.caps_key == received.caps_key)
     return;
 
-  const auto describe = [](const SampleSpec& spec) {
-    std::ostringstream oss;
-    oss << "dtype=" << fmt_from_dtype(spec.dtype) << " shape=[";
-    for (std::size_t i = 0; i < spec.shape.size(); ++i)
-      oss << (i ? "," : "") << spec.shape[i];
-    oss << "] media=" << spec.media_type << " format=" << spec.format
-        << " envelope=" << spec.tensor_envelope_transport;
-    return oss.str();
+  std::vector<std::string> differences;
+  const auto add_difference = [&differences](const char* name, const std::string& expected,
+                                             const std::string& received) {
+    if (expected != received)
+      differences.emplace_back(std::string(name) + " (expected " + expected + ", received " +
+                               received + ")");
   };
+  add_difference("media type", built.media_type, received.media_type);
+  add_difference("format", normalize_caps_format_for_media(built.media_type, built.format),
+                 normalize_caps_format_for_media(received.media_type, received.format));
+  add_difference("dtype", fmt_from_dtype(built.dtype), fmt_from_dtype(received.dtype));
+  add_difference("shape", tensor_shape_csv_local(built.shape),
+                 tensor_shape_csv_local(received.shape));
+  if (built.tensor_envelope_transport != received.tensor_envelope_transport)
+    differences.emplace_back(std::string("tensor envelope (expected ") +
+                             (built.tensor_envelope_transport ? "1" : "0") + ", received " +
+                             (received.tensor_envelope_transport ? "1" : "0") + ")");
+  if (differences.empty())
+    differences.emplace_back("tensor caps");
+  std::string diff_summary;
+  for (const auto& difference : differences) {
+    if (!diff_summary.empty())
+      diff_summary += "; ";
+    diff_summary += difference;
+  }
+
   std::string context = where;
   if (!input_name.empty())
     context += " input '" + std::string(input_name) + "'";
   if (first && first->shape != received.shape)
     context += " (supplied shape=[" + tensor_shape_csv_local(first->shape) + "])";
   pipeline_internal::error_util::throw_session_error(
-      error_codes::kInputShape,
-      context + ": tensor input does not match the input this Run was built with (expected " +
-          describe(built) + ", received " + describe(received) + ")",
-      {}, "Match the build input's dtype, shape and transport format, or rebuild the Run.");
+      error_codes::kInputShape, context + ": tensor input differs in " + diff_summary, {},
+      "Match the build input's dtype, shape and transport format, or rebuild the Run.");
 }
 
 namespace {
