@@ -197,6 +197,10 @@ void compile_and_start(DataflowCameraRun& run, const std::vector<std::size_t>& o
   if (const df::Error* error = df::failure(instantiated)) {
     fail(*error);
   }
+  // A failure from here on leaves the cameras with the Session's operators: the caller's `run`
+  // goes as the error leaves, and with it the Session, whose stop and destruction release each
+  // camera (a MIPI camera's CameraSource gives its camera back). Before the instantiation the Net
+  // (or the Plan) holds the operators and releases them the same way.
   run.session.emplace(std::get<df::Session>(std::move(instantiated)));
   if (df::Status started = run.session->start()) {
     fail(*started);

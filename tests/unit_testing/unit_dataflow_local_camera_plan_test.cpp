@@ -248,6 +248,35 @@ void carried_rows() {
       std::cout << "[OK] " << row << " (camera library present: " << got << ")\n";
     }
   }
+  {
+    // A failed build releases the MIPI camera it opened: the first camera opens, the USB camera
+    // after it is not found, and the same camera opens again in this process. Without the camera
+    // library the first open fails, before the USB camera is looked for.
+    const std::string row = "MIPI: released when a later camera fails";
+    Graph g;
+    g.connect(nodes::CameraInput(mipi("cam0")), nodes::Output("a"));
+    g.connect(nodes::CameraInput(usb("NV12", "usb-a")), nodes::Output("b"));
+    if (!camera_library()) {
+      carried(row, std::move(g), node(mipi("cam0")));
+    } else {
+      std::string what;
+      try {
+        (void)g.build(RunOptions{});
+      } catch (const std::exception& e) {
+        what = e.what();
+      }
+      if (what.find("CameraInput: no USB camera with ID 'usb-a'") != std::string::npos) {
+        std::string again;
+        try {
+          (void)to_output(nodes::CameraInput(mipi("cam0"))).build(RunOptions{});
+        } catch (const std::exception& e) {
+          again = e.what();
+        }
+        require(again.empty(), row + ": the camera opens again: " + again);
+      }
+      std::cout << "[OK] " << row << " (camera library present: " << what << ")\n";
+    }
+  }
   opens_usb("USB: NV12 to an Output", to_output(nodes::CameraInput(usb())), kId);
   opens_usb("USB: NV16 to an Output", to_output(nodes::CameraInput(usb("NV16"))), kId);
   opens_usb("USB: nv12 in lower case", to_output(nodes::CameraInput(usb("nv12"))), kId);
