@@ -14,6 +14,7 @@ SiMa.ai Neat Library のリリースノート。
 - Neat Library の C++ ABI は 8（`libsima_neat.so.8`）になりました。`UsbCameraInputOptions`、`UsbCameraInfo`、`PreprocOptions`、`ColorConvertOptions`、`SimaEncodeOptions` にフィールドが追加されました。`usb_camera_info()` は大きくなった `UsbCameraInfo` を値で返すため、MJPEG カメラだけを使う C++ アプリケーションも影響を受けます。対応するヘッダーとランタイムパッケージで C++ アプリケーション、プラグイン、Python バインディングを再ビルドしてください。ソースコードの変更は不要です。ABI 7 のバイナリ（0.6.2）を再利用したり、互換用のシンボリックリンクを追加したりしないでください。
 - `SimaBEVPool` は常に密な NHWC `[1,nX,nY,nZ*C]` テンソルを出力し、BEV モデルはこれをそのまま入力として受け取ります。`SimaBEVPoolOptions::output_storage` と `pyneat.SimaBEVPoolOptions.output_storage` は、それらが選択していた NCHW 出力とともに削除されました。NCHW が必要な場合は、bev を自分で転置してください。bev のチャネルは軸 3 で縮約してください（例: `SimaArgMaxOptions::axis = 3`）。`SimaBEVPoolOptions` のレイアウトは ABI 8（`libsima_neat.so.8`）で変更されます。対応するヘッダーで C++ アプリケーション、プラグイン、Python バインディングを再ビルドしてください。
 - Neat Library の C++ ABI は 8（`libsima_neat.so.8`）になりました。`OutputOptions` と `Model::RouteOptions` にフィールドが追加されました。対応するヘッダーとランタイムパッケージで C++ アプリケーション、プラグイン、Python バインディングを再ビルドしてください。
+- PyNeat で `Sample.tensor` または `Sample.tensors` を読み取ると、テンソルのメタデータがコピーされるようになりました。メタデータを編集したら、テンソルまたはリストをサンプルに代入し直してください。テンソルのデータは引き続き共有されます。
 - JSON のエクスポートでは、1024 を超えるインデントを `misconfig.option_out_of_range` で拒否するようになりました。以前は JSON が壊れたり、プロセスがクラッシュしたりすることがありました。計測した Run のエクスポートでは、各プラグインが所属ノードの下に一度だけ表示されるため、これらの行から計算した合計が変わる場合があります。
 
 ### グラフの出力名 {#v070-graph-outputs}
