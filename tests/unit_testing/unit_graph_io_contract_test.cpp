@@ -630,6 +630,16 @@ RUN_TEST(
             static_cast<int>(incompatible.decode_type);
         require_model_failure(mutated, incompatible, error_codes::kPipelineShape, "BoxDecode");
         mutated = saved;
+        auto& options = mutated["model_fragments"][0]["model_options"];
+        options["semantic_segmentation"] = {{"enable", true}, {"output_width", -1}};
+        reject(mutated, "set output_width and output_height both positive");
+        mutated = saved;
+        mutated["model_fragments"][0]["model_options"]["top_k"] = 1.9;
+        reject(mutated, "top_k");
+        mutated = saved;
+        mutated["model_fragments"][0]["model_options"]["score_threshold"] = "0.99";
+        reject(mutated, "score_threshold");
+        mutated = saved;
         mutated["model_fragments"][0]["start"] = 0.5;
         reject(mutated, "start");
         mutated = saved;

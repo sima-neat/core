@@ -726,6 +726,8 @@ template <typename T> T checked_scalar(const JsonValue& v, const std::string& fi
     if (v.type != JsonValue::Type::Bool)
       throw std::invalid_argument(field + " requires a boolean");
     return v.b;
+  } else if constexpr (std::is_enum_v<T>) {
+    return static_cast<T>(checked_json_integer<std::underlying_type_t<T>>(v, field));
   } else if constexpr (std::is_integral_v<T>) {
     return checked_json_integer<T>(v, field);
   } else {
@@ -1045,7 +1047,7 @@ ResizeSpec parse_resize_json(const JsonValue::JsonObject& obj) {
   spec.mode = enum_field(obj, "mode", spec.mode, ResizeMode::Crop);
   spec.pad_value = scalar_field(obj, "pad_value", spec.pad_value);
   spec.scaling_type = scalar_field(obj, "scaling_type", spec.scaling_type);
-  spec.placement = enum_field(obj, "placement", spec.placement, LetterboxPlacement::TopLeft);
+  spec.placement = scalar_field(obj, "placement", spec.placement);
   if (const auto* value = object_field(obj, "interpolation");
       value && value->type != JsonValue::Type::Null) {
     spec.interpolation = enum_field(obj, "interpolation", ResizeInterpolation::Nearest,
@@ -1057,13 +1059,7 @@ ResizeSpec parse_resize_json(const JsonValue::JsonObject& obj) {
       throw std::invalid_argument(e.report().repro_note);
     }
   }
-  if (const auto* value = object_field(obj, "shorter_side");
-      value && value->type != JsonValue::Type::Null) {
-    spec.shorter_side = size_field(obj, "shorter_side", 0);
-    if (*spec.shorter_side <= 0 || *spec.shorter_side > 4096 || spec.mode != ResizeMode::Crop)
-      throw std::invalid_argument(
-          "preprocess.resize.shorter_side requires Crop and a size in 1..4096");
-  }
+  spec.shorter_side = optional_field<int>(obj, "shorter_side", true);
   return spec;
 }
 
@@ -1158,28 +1154,19 @@ void write_transform_json(std::ostream& oss, const Transform& transform) {
   oss << "}";
 }
 
-Transform parse_transform_json(const JsonValue::JsonObject& obj) {
-  Transform transform;
-  transform.type = enum_field(obj, "type", transform.type, TransformType::Tessellate);
-  if (const auto* v = optional_object(obj, "resize")) {
-    transform.resize = parse_resize_json(*v);
-  }
-  if (const auto* v = optional_object(obj, "color_convert")) {
-    transform.color_convert = parse_color_convert_json(*v);
-  }
-  if (const auto* v = optional_object(obj, "layout_convert")) {
-    transform.layout_convert = parse_layout_convert_json(*v);
-  }
-  if (const auto* v = optional_object(obj, "normalize")) {
-    transform.normalize = parse_normalize_json(*v);
-  }
-  if (const auto* v = optional_object(obj, "quantize")) {
-    transform.quantize = parse_quantize_json(*v);
-  }
-  if (const auto* v = optional_object(obj, "tessellate")) {
-    transform.tessellate = parse_tessellate_json(*v);
-  }
-  return transform;
+void parse_preprocess_specs(const JsonValue::JsonObject& obj, auto& opt) {
+  if (const auto* v = optional_object(obj, "resize"))
+    opt.resize = parse_resize_json(*v);
+  if (const auto* v = optional_object(obj, "color_convert"))
+    opt.color_convert = parse_color_convert_json(*v);
+  if (const auto* v = optional_object(obj, "layout_convert"))
+    opt.layout_convert = parse_layout_convert_json(*v);
+  if (const auto* v = optional_object(obj, "normalize"))
+    opt.normalize = parse_normalize_json(*v);
+  if (const auto* v = optional_object(obj, "quantize"))
+    opt.quantize = parse_quantize_json(*v);
+  if (const auto* v = optional_object(obj, "tessellate"))
+    opt.tessellate = parse_tessellate_json(*v);
 }
 
 void write_preprocess_options_json(std::ostream& oss, const PreprocessOptions& opt) {
@@ -1228,36 +1215,21 @@ PreprocessOptions parse_preprocess_options_json(const JsonValue::JsonObject& obj
   opt.input_max_width = size_field(obj, "input_max_width", opt.input_max_width);
   opt.input_max_height = size_field(obj, "input_max_height", opt.input_max_height);
   opt.input_max_depth = size_field(obj, "input_max_depth", opt.input_max_depth);
-  if (const auto* v = optional_object(obj, "resize")) {
-    opt.resize = parse_resize_json(*v);
-  }
-  if (const auto* v = optional_object(obj, "color_convert")) {
-    opt.color_convert = parse_color_convert_json(*v);
-  }
-  if (const auto* v = optional_object(obj, "layout_convert")) {
-    opt.layout_convert = parse_layout_convert_json(*v);
-  }
-  if (const auto* v = optional_object(obj, "normalize")) {
-    opt.normalize = parse_normalize_json(*v);
-  }
-  if (const auto* v = optional_object(obj, "quantize")) {
-    opt.quantize = parse_quantize_json(*v);
-  }
-  if (const auto* v = optional_object(obj, "tessellate")) {
-    opt.tessellate = parse_tessellate_json(*v);
-  }
+  parse_preprocess_specs(obj, opt);
   if (const auto* transforms = optional_array(obj, "transforms")) {
-    for (const auto& item : *transforms)
-      opt.transforms.push_back(parse_transform_json(checked_object(item, "transforms entry")));
+    for (const auto& item : *transforms) {
+      const auto& fields = checked_object(item, "transforms entry");
+      auto& transform = opt.transforms.emplace_back();
+      transform.type = enum_field(fields, "type", transform.type, TransformType::Tessellate);
+      parse_preprocess_specs(fields, transform);
+    }
   }
   opt.preset = enum_field(obj, "preset", opt.preset, NormalizePreset::COCO_YOLO);
   opt.rescale_factor = optional_field<float>(obj, "rescale_factor", true);
   opt.quantization_step = optional_field<float>(obj, "quantization_step", true);
   opt.color_conversion_placement =
-      enum_field(obj, "color_conversion_placement", opt.color_conversion_placement,
-                 PreprocColorConversionPlacement::BeforeResize);
-  opt.floating_conversion = enum_field(obj, "floating_conversion", opt.floating_conversion,
-                                       PreprocFloatingConversion::NearestEven);
+      scalar_field(obj, "color_conversion_placement", opt.color_conversion_placement);
+  opt.floating_conversion = scalar_field(obj, "floating_conversion", opt.floating_conversion);
   return opt;
 }
 
@@ -1458,15 +1430,12 @@ Model::RouteOptions parse_model_route_options_json(const JsonValue::JsonObject& 
   opt.buffer_name = scalar_field(obj, "buffer_name", opt.buffer_name);
   opt.processcvu_requested_run_target =
       scalar_field(obj, "processcvu_requested_run_target", opt.processcvu_requested_run_target);
-  if (const auto* v = optional_object(obj, "processcvu")) {
+  if (const auto* v = optional_object(obj, "processcvu"))
     opt.processcvu = parse_processcvu_options_json(*v);
-  }
-  if (const auto* v = optional_object(obj, "processmla")) {
+  if (const auto* v = optional_object(obj, "processmla"))
     opt.processmla = parse_processmla_options_json(*v);
-  }
-  if (const auto* v = optional_object(obj, "prepared_runner")) {
+  if (const auto* v = optional_object(obj, "prepared_runner"))
     opt.prepared_runner = parse_prepared_runner_options_json(*v);
-  }
   opt.async_queue_depth = size_field(obj, "async_queue_depth", opt.async_queue_depth);
   opt.expose_all_outputs = scalar_field(obj, "expose_all_outputs", opt.expose_all_outputs);
   if (const auto* output = optional_object(obj, "output"))
@@ -1557,9 +1526,8 @@ std::string model_options_json_string(const Model::Options& opt) {
 
 Model::Options parse_model_options_json(const JsonValue::JsonObject& obj) {
   Model::Options opt;
-  if (const auto* v = optional_object(obj, "preprocess")) {
+  if (const auto* v = optional_object(obj, "preprocess"))
     opt.preprocess = parse_preprocess_options_json(*v);
-  }
   opt.decode_type = enum_field(obj, "decode_type", opt.decode_type, BoxDecodeType::EdgeTamTrack);
   opt.decode_type_option = enum_field(obj, "decode_type_option", opt.decode_type_option,
                                       BoxDecodeTypeOption::GroupedByRoleLogit);
@@ -1570,8 +1538,8 @@ Model::Options parse_model_options_json(const JsonValue::JsonObject& obj) {
   if (const auto* v = optional_object(obj, "semantic_segmentation")) {
     auto& seg = opt.semantic_segmentation;
     seg.enable = scalar_field(*v, "enable", seg.enable);
-    seg.output_width = size_field(*v, "output_width", seg.output_width);
-    seg.output_height = size_field(*v, "output_height", seg.output_height);
+    seg.output_width = scalar_field(*v, "output_width", seg.output_width);
+    seg.output_height = scalar_field(*v, "output_height", seg.output_height);
     seg.align_corners = scalar_field(*v, "align_corners", seg.align_corners);
   }
   if (const auto* v = optional_object(obj, "superpoint")) {
@@ -1611,15 +1579,12 @@ Model::Options parse_model_options_json(const JsonValue::JsonObject& obj) {
     terminal.last_plugin_id = optional_field<std::string>(*v, "last_plugin_id", true);
     terminal.last_processor = optional_field<std::string>(*v, "last_processor", true);
   }
-  if (const auto* v = optional_object(obj, "processcvu")) {
+  if (const auto* v = optional_object(obj, "processcvu"))
     opt.processcvu = parse_processcvu_options_json(*v);
-  }
-  if (const auto* v = optional_object(obj, "processmla")) {
+  if (const auto* v = optional_object(obj, "processmla"))
     opt.processmla = parse_processmla_options_json(*v);
-  }
-  if (const auto* v = optional_object(obj, "prepared_runner")) {
+  if (const auto* v = optional_object(obj, "prepared_runner"))
     opt.prepared_runner = parse_prepared_runner_options_json(*v);
-  }
   opt.async_queue_depth = size_field(obj, "async_queue_depth", opt.async_queue_depth);
   if (const auto* execution = optional_object(obj, "advanced_execution"))
     opt.advanced_execution = parse_execution_json(*execution);
