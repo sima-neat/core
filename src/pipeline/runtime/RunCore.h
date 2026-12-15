@@ -338,7 +338,9 @@ struct RunCore : std::enable_shared_from_this<RunCore> {
   // A graph transport thread may observe EOS while the graph owner is tearing
   // down the same child pipeline. Only one caller may join its worker threads.
   mutable std::mutex stop_mu;
-  bool stop_started = false;
+  // Set only by stop(), unlike stop_requested, which end of stream also sets. Atomic so a
+  // pull can read it without stop_mu, which stop() holds while it joins streaming threads.
+  std::atomic<bool> stop_started{false};
   std::unordered_map<GraphSampleIdentityKey, GraphSampleTimingState, GraphSampleIdentityKeyHash>
       graph_sample_timing_by_key;
   std::deque<GraphSampleTimingOrderEntry> graph_sample_timing_order;

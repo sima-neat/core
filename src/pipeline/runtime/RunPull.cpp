@@ -762,6 +762,12 @@ PullStatus runtime::RunCore::pull(int timeout_ms, Sample& out, PullError* err,
         lock.unlock();
         return handle_stream_error(loop_err);
       }
+      // The frame stays queued; stop() ends a wait for a loan that may never be released.
+      if (st->stop_started.load()) {
+        lock.unlock();
+        set_terminal_error(error_codes::kRuntimePull, message);
+        return PullStatus::Error;
+      }
 
       if (timeout_ms == 0) {
         lock.unlock();
