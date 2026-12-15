@@ -21,10 +21,12 @@
 
 #include <algorithm>
 #include <array>
+#include <barrier>
 #include <cstdlib>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <initializer_list>
 #include <nlohmann/json.hpp>
 #include <string_view>
@@ -601,6 +603,25 @@ RUN_TEST(
       ModelPack model(root.string());
       require(model.execution_admission().eligible(),
               "synthetic package did not pass strict multi-stage admission");
+
+      // One Model can be built from several threads, each working on its own copy of the pack.
+      const ModelPack shared_model(root.string());
+      std::vector<ModelPack> copies(8, shared_model);
+      std::barrier start(static_cast<std::ptrdiff_t>(copies.size()));
+      std::vector<std::future<void>> builds;
+      for (auto& copy : copies) {
+        builds.push_back(std::async(std::launch::async, [&] {
+          start.arrive_and_wait();
+          (void)shared_model.execution_plan();
+          (void)copy.execution_plan();
+        }));
+      }
+      for (auto& build : builds)
+        build.get();
+      for (const auto& copy : copies)
+        require(&copy.model_source_digest() == &shared_model.model_source_digest(),
+                "concurrent first use must compile one execution plan for every copy");
+
       require(model.mpk_contract().has_value(), "synthetic package lost its MPK contract");
       const auto& mpk = *model.mpk_contract();
       const auto* first_mla =

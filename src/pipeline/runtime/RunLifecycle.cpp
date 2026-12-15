@@ -421,7 +421,9 @@ void runtime::RunCore::close() {
     for (auto& pipe : st->graph_execution_->pipelines) {
       if (pipe && pipe->run_core) {
         pipe->run_core->close();
-        pipe->run_core.reset();
+        // run.json() or a MeasureScope may be reading this child from another thread.
+        std::atomic_store_explicit(&pipe->run_core, std::shared_ptr<RunCore>{},
+                                   std::memory_order_release);
       }
     }
   }

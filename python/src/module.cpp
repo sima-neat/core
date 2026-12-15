@@ -24,6 +24,7 @@
 #include "genai/VisionLanguageModel.h"
 #include "graphs/Fragments.h"
 #include "model/Model.h"
+#include "model/internal/ModelInternal.h"
 #include "nodes/common/Output.h"
 #include "nodes/common/Queue.h"
 #include "nodes/common/VideoConvert.h"
@@ -99,6 +100,7 @@
 #include "pipeline/internal/ErrorUtil.h"
 #include "pipeline/internal/TensorMath.h"
 #include "pipeline/internal/TensorUtil.h"
+#include "pipeline/runtime/RunCore.h"
 #include "pipeline/FormatSpec.h"
 #include "pipeline/EncodedSampleUtil.h"
 #include "neat/version.h"
@@ -1484,6 +1486,22 @@ bool detection_decode_type_error_message(const std::string& msg) {
   return msg.find("is not a ") != std::string::npos ||
          msg.find("expected a BBOX-family") != std::string::npos ||
          msg.find("format mismatch") != std::string::npos;
+}
+
+// Other Python threads may use this Run, so its core is taken and cleared under the GIL.
+void stop_run(Run& run) {
+  if (const auto core = simaai::neat::run_internal::core(run)) {
+    nb::gil_scoped_release release;
+    core->stop();
+  }
+}
+
+void close_run(Run& run) {
+  if (const auto core = simaai::neat::run_internal::core(run)) {
+    nb::gil_scoped_release release;
+    core->close();
+  }
+  run.close();
 }
 
 template <typename... Args> nb::tuple pull_status(Run& run, Args... args) {
@@ -3251,8 +3269,8 @@ NB_MODULE(_pyneat_core, m) {
             }
           },
           "report"_a, "path"_a, "options"_a = GraphRunExportOptions{})
-      .def("stop", &Run::stop)
-      .def("close", &Run::close);
+      .def("stop", &stop_run)
+      .def("close", &close_run);
 
   m.def(
       "run_to_json",
@@ -5196,7 +5214,9 @@ NB_MODULE(_pyneat_core, m) {
                &simaai::neat::Model::Runner::start_measurement),
            "options"_a = MeasureOptions{})
       .def("close_input", &simaai::neat::Model::Runner::close_input)
-      .def("close", &simaai::neat::Model::Runner::close);
+      .def("close", [](simaai::neat::Model::Runner& runner) {
+        close_run(simaai::neat::internal::ModelAccess::run(runner));
+      });
 
   nb::class_<simaai::neat::BenchmarkOptions>(m, "BenchmarkOptions")
       .def(nb::init<>())
@@ -5592,9 +5612,10 @@ NB_MODULE(_pyneat_core, m) {
   nb::class_<simaai::neat::Model>(m, "Model")
       // std::filesystem::path, not std::string: the caster routes through PyOS_FSPath, so str and
       // os.PathLike both work. Same as the GenAI constructors above.
-      .def(nb::init<std::filesystem::path>(), "model_path"_a)
+      .def(nb::init<std::filesystem::path>(), "model_path"_a,
+           nb::call_guard<nb::gil_scoped_release>())
       .def(nb::init<std::filesystem::path, const simaai::neat::Model::Options&>(), "model_path"_a,
-           "options"_a)
+           "options"_a, nb::call_guard<nb::gil_scoped_release>())
       .def("preprocess", &simaai::neat::Model::preprocess)
       .def("inference", &simaai::neat::Model::inference)
       .def("postprocess", &simaai::neat::Model::postprocess)
@@ -5649,12 +5670,14 @@ NB_MODULE(_pyneat_core, m) {
       .def("find_config_path_by_processor", &simaai::neat::Model::find_config_path_by_processor,
            "processor"_a)
       .def("infer_output_name", &simaai::neat::Model::infer_output_name)
-      .def("build", static_cast<simaai::neat::Model::Runner (simaai::neat::Model::*)()>(
-                        &simaai::neat::Model::build))
+      .def("build",
+           static_cast<simaai::neat::Model::Runner (simaai::neat::Model::*)()>(
+               &simaai::neat::Model::build),
+           nb::call_guard<nb::gil_scoped_release>())
       .def("build_with_route_options",
            static_cast<simaai::neat::Model::Runner (simaai::neat::Model::*)(
                const simaai::neat::Model::RouteOptions&)>(&simaai::neat::Model::build),
-           "options"_a)
+           "options"_a, nb::call_guard<nb::gil_scoped_release>())
       .def(
           "build",
           [](simaai::neat::Model& model, nb::object input,
@@ -5662,9 +5685,12 @@ NB_MODULE(_pyneat_core, m) {
              bool copy) {
             reject_single_tensor_or_sample(input, "Model.build");
             if (python_sequence_all_samples(input)) {
-              return model.build(sample_batch_from_python_input(input), route_options, run_options);
+              auto samples = sample_batch_from_python_input(input);
+              nb::gil_scoped_release release;
+              return model.build(samples, route_options, run_options);
             }
             auto tensors = tensor_batch_from_python_input(input, copy, std::nullopt, std::nullopt);
+            nb::gil_scoped_release release;
             return model.build(tensors, route_options, run_options);
           },
           "input"_a, "route_options"_a = simaai::neat::Model::RouteOptions{},

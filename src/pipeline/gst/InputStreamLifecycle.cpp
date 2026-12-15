@@ -150,10 +150,11 @@ std::optional<PullError> InputStream::source_close_detail() const {
 }
 
 std::string InputStream::last_error() const {
-  if (!state_)
+  const auto state = std::atomic_load_explicit(&state_, std::memory_order_acquire);
+  if (!state)
     return {};
-  std::lock_guard<std::mutex> lock(state_->error_mu);
-  return state_->terminal_error.has_value() ? state_->terminal_error->message : std::string{};
+  std::lock_guard<std::mutex> lock(state->error_mu);
+  return state->terminal_error.has_value() ? state->terminal_error->message : std::string{};
 }
 
 std::optional<PullError> InputStream::last_error_detail() const {

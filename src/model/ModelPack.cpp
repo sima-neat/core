@@ -3479,11 +3479,9 @@ void ModelPack::init(const std::string& tar_gz) {
 
 void ModelPack::init_from_config(const std::string& tar_gz, Config cfg) {
   options_ = std::move(cfg);
-  execution_admission_ = {};
   mpk_contract_.reset();
   mpk_package_.reset();
-  dmabuf_fragment_source_.reset();
-  route_graph_.reset();
+  derived_ = std::make_shared<DerivedPlans>();
   model_managed_route_flags_.reset();
   model_managed_post_kinds_.clear();
 
@@ -3624,14 +3622,15 @@ void ModelPack::init_from_config(const std::string& tar_gz, Config cfg) {
 }
 
 void ModelPack::ensure_dmabuf_execution_plan() const {
-  if (dmabuf_fragment_source_)
+  std::lock_guard<std::mutex> lock(derived_->mutex);
+  if (derived_->source)
     return;
   if (!mpk_contract_.has_value() || !mpk_package_.has_value()) {
     throw std::runtime_error("ModelPack: dmabuf-plan requires an exact mpk.json manifest");
   }
 
   auto compiled = pipeline_internal::try_compile_dmabuf_plan(*mpk_package_);
-  execution_admission_ = compiled.report;
+  derived_->admission = compiled.report;
   if (!compiled.eligible()) {
     throw std::runtime_error(std::string("ModelPack: dmabuf-plan admission failed [") +
                              pipeline_internal::dmabuf_eligibility_code_name(compiled.report.code) +
@@ -3640,7 +3639,7 @@ void ModelPack::ensure_dmabuf_execution_plan() const {
                              ": " + compiled.report.detail);
   }
 
-  dmabuf_fragment_source_ = std::make_shared<const ModelFragmentPlanSource>(
+  derived_->source = std::make_shared<const ModelFragmentPlanSource>(
       ModelFragmentPlanSource{std::move(*compiled.plan), std::move(*compiled.physical_plan),
                               mpk_contract_, std::move(compiled.source_digest)});
 }
@@ -3665,10 +3664,11 @@ const pipeline_internal::sima::RouteGraph& ModelPack::route_graph() const {
   if (!mpk_contract_.has_value()) {
     throw std::runtime_error("ModelPack: strict MPK contract required to derive the route graph");
   }
-  if (!route_graph_.has_value()) {
-    route_graph_ = pipeline_internal::sima::build_route_graph(*mpk_contract_);
+  std::lock_guard<std::mutex> lock(derived_->mutex);
+  if (!derived_->route_graph.has_value()) {
+    derived_->route_graph = pipeline_internal::sima::build_route_graph(*mpk_contract_);
   }
-  return *route_graph_;
+  return *derived_->route_graph;
 }
 
 ExecutionPlan ModelPack::semantic_execution_plan() const {
@@ -3690,8 +3690,8 @@ const pipeline_internal::sima::MpkPluginIoContract* ModelPack::semantic_boxdecod
 
 ExecutionPlan ModelPack::execution_plan() const {
   prepare_for_execution();
-  return build_execution_plan_from_model_plan(dmabuf_fragment_source_->execution,
-                                              dmabuf_fragment_source_->physical, *mpk_contract_);
+  return build_execution_plan_from_model_plan(derived_->source->execution,
+                                              derived_->source->physical, *mpk_contract_);
 }
 
 std::vector<std::size_t> select_mla_profile_plugins(const std::vector<ExecutionStage>& stages,
@@ -3746,11 +3746,11 @@ std::vector<ModelFragment::StageFacts>
 ModelPack::build_stage_facts(const std::vector<ExecutionStage>& stages,
                              ModelStage stage_context) const {
   auto facts = build_stage_facts_from_execution_plan(
-      stages, mpk_contract_, model_managed_route_flags_, stage_context,
-      dmabuf_fragment_source_->execution, dmabuf_fragment_source_->physical);
+      stages, mpk_contract_, model_managed_route_flags_, stage_context, derived_->source->execution,
+      derived_->source->physical);
   for (std::size_t index = 0; index < facts.size(); ++index) {
     if (facts[index].processcvu_contract) {
-      facts[index].processcvu_contract->model_execution_source = dmabuf_fragment_source_;
+      facts[index].processcvu_contract->model_execution_source = derived_->source;
       facts[index].processcvu_contract->physical_command_ids = stages[index].physical_command_ids;
     }
   }
@@ -3766,7 +3766,7 @@ ModelPack::stage_facts_for_model_stage(ModelStage stage) const {
   if (stage == ModelStage::MlaOnly) {
     return build_stage_facts_from_execution_plan(
         plan.infer, mpk_contract_, model_managed_route_flags_, ModelStage::MlaOnly,
-        dmabuf_fragment_source_->execution, dmabuf_fragment_source_->physical);
+        derived_->source->execution, derived_->source->physical);
   }
   if (stage == ModelStage::Postprocess) {
     return build_stage_facts(plan.post, ModelStage::Postprocess);
@@ -3777,7 +3777,7 @@ ModelPack::stage_facts_for_model_stage(ModelStage stage) const {
 
     auto infer_facts = build_stage_facts_from_execution_plan(
         plan.infer, mpk_contract_, model_managed_route_flags_, ModelStage::MlaOnly,
-        dmabuf_fragment_source_->execution, dmabuf_fragment_source_->physical);
+        derived_->source->execution, derived_->source->physical);
     auto post_facts = build_stage_facts(plan.post, ModelStage::Postprocess);
 
     out.reserve(pre_facts.size() + infer_facts.size() + post_facts.size());
@@ -3822,7 +3822,7 @@ std::vector<std::shared_ptr<Node>> ModelPack::to_nodes(ModelStage stage) const {
   if (frag.gst.empty())
     return {};
   const std::string label = stage_label(stage);
-  return make_fragment_nodes(frag, label, nullptr, dmabuf_fragment_source_,
+  return make_fragment_nodes(frag, label, nullptr, derived_->source,
                              flatten_execution_plan(execution_plan(), stage), stage,
                              model_managed_route_flags_);
 }
@@ -3830,7 +3830,7 @@ std::vector<std::shared_ptr<Node>> ModelPack::to_nodes(ModelStage stage) const {
 CompiledProcessCvuContract
 ModelPack::project_model_managed_preproc_contract(const PreprocOptions& options) const {
   prepare_for_execution();
-  if (!options.model_managed_contract || !dmabuf_fragment_source_) {
+  if (!options.model_managed_contract || !derived_->source) {
     throw std::runtime_error(
         "ModelPack: strict model-managed preproc projection requires the immutable "
         "execution and physical plans");
@@ -3842,8 +3842,8 @@ ModelPack::project_model_managed_preproc_contract(const PreprocOptions& options)
   std::vector<pipeline_internal::sima::static_contract::PhysicalCommandId> absorbed;
   std::string projection_error;
   if (!pipeline_internal::sima::static_contract::project_model_managed_preproc_contract(
-          dmabuf_fragment_source_->execution, dmabuf_fragment_source_->physical, &compiled,
-          &absorbed, &projection_error)) {
+          derived_->source->execution, derived_->source->physical, &compiled, &absorbed,
+          &projection_error)) {
     throw std::runtime_error("ModelPack: model-managed graph-200 ingress projection failed: " +
                              projection_error);
   }
@@ -3851,7 +3851,7 @@ ModelPack::project_model_managed_preproc_contract(const PreprocOptions& options)
     throw std::runtime_error(
         "ModelPack: model-managed graph-200 ingress projection absorbed no physical command");
   }
-  compiled.model_execution_source = dmabuf_fragment_source_;
+  compiled.model_execution_source = derived_->source;
   compiled.physical_command_ids = std::move(absorbed);
   return compiled;
 }
@@ -3870,15 +3870,14 @@ ModelPack::infer_block(const std::string& upstream_name,
   std::vector<ExecutionStage> infer_seq = plan.infer;
 
   if (absorb_model_managed_preproc) {
-    if (!dmabuf_fragment_source_) {
+    if (!derived_->source) {
       throw std::runtime_error(
           "ModelPack::infer_block: graph-200 absorption requires the strict physical plan");
     }
     std::string absorption_error;
     auto absorbed =
         pipeline_internal::sima::static_contract::resolve_model_managed_preproc_ingress_commands(
-            dmabuf_fragment_source_->execution, dmabuf_fragment_source_->physical,
-            &absorption_error);
+            derived_->source->execution, derived_->source->physical, &absorption_error);
     if (!absorbed || absorbed->empty()) {
       throw std::runtime_error("ModelPack::infer_block: graph-200 ingress absorption failed: " +
                                absorption_error);
@@ -3930,13 +3929,13 @@ ModelPack::infer_block(const std::string& upstream_name,
 
   auto stage_facts = build_stage_facts_from_execution_plan(
       infer_seq, mpk_contract_, model_managed_route_flags_, ModelStage::MlaOnly,
-      dmabuf_fragment_source_->execution, dmabuf_fragment_source_->physical);
+      derived_->source->execution, derived_->source->physical);
   ModelFragment frag =
       build_fragment_linear(infer_seq, upstream, options_.num_buffers_cvu, options_.num_buffers_mla,
                             options_.name_suffix, std::move(stage_facts));
   if (frag.gst.empty())
     return {};
-  return make_fragment_nodes(frag, "infer", std::move(model_lineage), dmabuf_fragment_source_,
+  return make_fragment_nodes(frag, "infer", std::move(model_lineage), derived_->source,
                              std::move(infer_seq), ModelStage::MlaOnly, model_managed_route_flags_);
 }
 
