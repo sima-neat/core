@@ -2651,9 +2651,8 @@ int64_t next_input_frame_id() {
 }
 
 namespace {
-// GstSimaMeta is registered by Scheduler's tensor_buffer_register_meta() after
-// gst_init(). Look it up lazily and keep only a registered custom meta: a
-// registration is never undone, and a later registration is still found.
+// Scheduler can register GstSimaMeta after gst_init(); look it up lazily.
+// Cache only a valid custom registration so an early miss cannot hide it.
 const GstMetaInfo* sima_meta_info() {
   static std::atomic<const GstMetaInfo*> cached{nullptr};
   const GstMetaInfo* info = cached.load(std::memory_order_acquire);

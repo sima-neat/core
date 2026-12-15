@@ -297,11 +297,8 @@ enum class SimaMetaWrite {
   Existing,     ///< Write only a GstSimaMeta the buffer already carries.
   AddIfMissing, ///< Add an empty GstSimaMeta when the buffer has none.
 };
-// The GstSimaMeta structure of `buffer` for an in-place write. A GstCustomMeta
-// structure takes its buffer's refcount as parent, so it is writable exactly
-// when the buffer is. nullptr for a shared buffer, for a missing meta with
-// Existing, or when GstSimaMeta is not registered. Never copies, removes or
-// re-adds the meta.
+// Edit in place only: the structure shares the buffer's refcount, so shared writes are refused.
+// Returns nullptr when shared, unregistered, or missing in Existing mode.
 GstStructure* sima_meta_structure_for_write(GstBuffer* buffer, SimaMetaWrite mode);
 bool maybe_add_simaai_meta(GstBuffer* buffer, int64_t frame_id, const InputOptions& opt);
 void dump_buffer_memories(GstBuffer* buffer, const char* label);

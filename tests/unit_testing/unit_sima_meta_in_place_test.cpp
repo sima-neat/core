@@ -1,7 +1,5 @@
-// GstSimaMeta writers edit the meta in place (issue #1867): a GstCustomMeta
-// structure is writable exactly when its buffer is, so a write to a writable
-// buffer keeps the same meta, structure and sequence number; a shared buffer is
-// refused without GLib criticals; a buffer copy owns an independent structure.
+// In-place updates preserve the meta, structure and sequence number.
+// Shared direct writes fail without GLib criticals, and copies own independent structures.
 #include "nodes/io/Input.h"
 #include "pipeline/graph/internal/GraphBuildInternal.h"
 #include "pipeline/graph/internal/GraphTestHooks.h"
