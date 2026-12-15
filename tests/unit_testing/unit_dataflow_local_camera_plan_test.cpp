@@ -16,11 +16,10 @@
 //             connected), a YUYV and an NV12 camera merged into an Output, a MIPI camera merged
 //             with a USB or an IP camera
 //   refused   a MIPI format other than NV12; a camera and a public Input (the source named by its
-//             kind); a USB camera's JPEGs into a Model (step C5); a SimaDecode behind a USB
-//             camera of format NV12 or YUYV; UsbCameraInput, GStreamer's node, by name; a local
-//             camera's own queue with leaky_queue = false in front of a merge (a Block link: the
-//             queue mapping), while leaky_queue = true and insert_queue = false are carried there
-//             (KeepLatest)
+//             kind); a USB camera's JPEGs into a Model; a SimaDecode behind a USB camera of format
+//             NV12 or YUYV; UsbCameraInput, GStreamer's node, by name; a local camera's own queue
+//             with leaky_queue = false in front of a merge (a Block link: the queue mapping), while
+//             leaky_queue = true and insert_queue = false are carried there (KeepLatest)
 #include "nodes/common/JpegParse.h"
 #include "nodes/common/Output.h"
 #include "nodes/common/Queue.h"

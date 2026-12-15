@@ -81,7 +81,8 @@ struct DataflowModelRoute; // DataflowModelRoute.h
 // A merge of cameras of unlike layouts (DataflowMergeLayouts) in front of a route: each layout's
 // route (the route planned for that layout's frame) and the streams of its cameras. The route's
 // image preproc then runs each frame with its layout's kernel, at its layout's plane offsets, the
-// input port the merge's bounded bytes; every other stage is the route's (add_dataflow_model_ops).
+// input port the merge's bounded bytes, and its BoxDecode stage with its layout's kernel (the
+// layout's image size and geometry); every other stage is the route's (add_dataflow_model_ops).
 struct __attribute__((visibility("hidden"))) DataflowLayoutRoute {
   std::shared_ptr<const DataflowModelRoute> route;
   std::vector<std::uint32_t> streams;
