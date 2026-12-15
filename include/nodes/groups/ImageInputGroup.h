@@ -49,10 +49,11 @@ struct ImageInputGroupOptions {
 
   /// Optional explicit output caps applied at the group's tail.
   struct OutputCaps {
-    bool enable = true;                  ///< If false, no caps filter is inserted.
+    /// Apply output caps even if no positive size or frame rate is set or inferred.
+    bool enable = true;
     FormatSpec format = FormatTag::NV12; ///< Pixel format the group should advertise.
-    int width = -1;                      ///< Output width (-1 = leave unspecified).
-    int height = -1;                     ///< Output height (-1 = leave unspecified).
+    int width = -1;                      ///< Output width (nonpositive = unspecified).
+    int height = -1;                     ///< Output height (nonpositive = unspecified).
     int fps = -1;                        ///< Output frame rate (-1 = leave unspecified).
     simaai::neat::CapsMemory memory =
         simaai::neat::CapsMemory::SystemMemory; ///< Buffer memory domain.
@@ -89,13 +90,15 @@ struct ImageInputGroupOptions {
 /**
  * @brief Build an image-input Graph: file source, decoder, and `imagefreeze` to a video stream.
  *
- * Typical chain: `FileInput` -> image decoder (`decodebin` / `jpegdec` / `pngdec` /
- * SiMa decoder) -> optional `videoconvert`/`videorate`/`videoscale` -> `imagefreeze`
- * with the configured output caps. Use this when a Graph should be driven by a
- * single still image rather than a live or file-based video source.
+ * The group decodes the still, repeats it with `imagefreeze`, and applies the configured
+ * frame rate, format, and size. When the group requests NV12 or I420 with an unspecified
+ * dimension, it negotiates an even pixel grid, scaling the decoded still only if needed
+ * and before repeating it. Resizing may change the pixel aspect ratio.
  *
  * @param opt Configuration controlling source path, decoder backend, and output caps.
  * @return The configured `Graph` ready to be `add()`ed to a Graph.
+ * @throws NeatError with `misconfig.caps` for a positive odd output width or height when
+ * the group requests NV12 or I420, including NV12 required by the SiMa decoder path.
  *
  * @see VideoInputGroup
  * @see RtspDecodedInput

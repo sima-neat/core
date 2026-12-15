@@ -939,6 +939,12 @@ if (NOT unit_image_group_runtime_test IN_LIST PIPELINESESSION_TEST_BLACKLIST)
   set_tests_properties(image_group_force_png_runtime_test PROPERTIES
     LABELS "strict;unit;codec;regression"
     TIMEOUT 60)
+  simaneat_add_test(NAME image_group_even_caps_runtime_test
+    COMMAND unit_image_group_runtime_test --even-caps)
+  simaneat_append_ctest_env(image_group_even_caps_runtime_test)
+  set_tests_properties(image_group_even_caps_runtime_test PROPERTIES
+    LABELS "strict;unit;codec;regression"
+    TIMEOUT 60)
 endif()
 
 add_pipeline_test(

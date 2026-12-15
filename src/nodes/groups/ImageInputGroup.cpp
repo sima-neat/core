@@ -1,5 +1,6 @@
 #include "nodes/groups/ImageInputGroup.h"
 
+#include "contracts/ConfigurationError.h"
 #include "nodes/common/Caps.h"
 #include "nodes/common/FileInput.h"
 #include "nodes/common/ImageDecode.h"
@@ -52,14 +53,8 @@ simaai::neat::Graph ImageInputGroup(const ImageInputGroupOptions& opt) {
     nodes.push_back(nodes::Custom(opt.extra_fragment));
   }
 
-  // Honor explicit finite source counts exactly.  A still-image fixture that asks for one frame
-  // must not be silently inflated into a large burst before the hardware encode/decode path; burst
-  // stress belongs in dedicated decoder tests, not in every finite image source.
-  nodes.push_back(nodes::ImageFreeze(opt.imagefreeze_num_buffers));
-
   auto caps = opt.output_caps;
   bool want_videorate = opt.use_videorate;
-  bool want_videoscale = opt.use_videoscale;
 
   if (caps.fps > 0) {
     want_videorate = true;
@@ -68,9 +63,41 @@ simaai::neat::Graph ImageInputGroup(const ImageInputGroupOptions& opt) {
     caps.fps = opt.fps;
     want_videorate = true;
   }
-  if (caps.width > 0 || caps.height > 0) {
-    want_videoscale = true;
+  const bool fixed_size = caps.width > 0 && caps.height > 0;
+  if (opt.sima_decoder.enable) {
+    if (!fixed_size) {
+      throw std::runtime_error("ImageInputGroup: sima_decoder requires output_caps.width/height");
+    }
+    if (caps.fps <= 0) {
+      throw std::runtime_error("ImageInputGroup: sima_decoder requires fps or output_caps.fps");
+    }
   }
+
+  const bool apply_output_caps = caps_enabled(caps);
+  const bool needs_even_size =
+      opt.sima_decoder.enable || (apply_output_caps && (caps.format.tag == FormatTag::NV12 ||
+                                                        caps.format.tag == FormatTag::I420));
+  if (needs_even_size &&
+      ((caps.width > 0 && caps.width % 2 != 0) || (caps.height > 0 && caps.height % 2 != 0))) {
+    const std::string format = opt.sima_decoder.enable ? "NV12" : caps.format.str();
+    contracts::throw_invalid_caps("ImageInputGroup: " + format +
+                                  " requires even output_caps.width and output_caps.height (got " +
+                                  std::to_string(caps.width) + "x" + std::to_string(caps.height) +
+                                  "). Set each specified dimension to an even value.");
+  }
+
+  const bool scale_still = needs_even_size && !fixed_size;
+  if (scale_still) {
+    // Scale the decoded still once, before repetition. 2147483646 is the largest even caps int.
+    nodes.push_back(nodes::VideoScale());
+    nodes.push_back(nodes::Custom(
+        R"(capsfilter caps="video/x-raw,width=(int)[2,2147483646,2],height=(int)[2,2147483646,2]")"));
+  }
+
+  // Honor explicit finite source counts exactly.  A still-image fixture that asks for one frame
+  // must not be silently inflated into a large burst before the hardware encode/decode path; burst
+  // stress belongs in dedicated decoder tests, not in every finite image source.
+  nodes.push_back(nodes::ImageFreeze(opt.imagefreeze_num_buffers));
 
   if (want_videorate) {
     nodes.push_back(nodes::VideoRate());
@@ -80,20 +107,11 @@ simaai::neat::Graph ImageInputGroup(const ImageInputGroupOptions& opt) {
     nodes.push_back(nodes::VideoConvert());
   }
 
-  if (want_videoscale) {
+  if (!scale_still && (opt.use_videoscale || caps.width > 0 || caps.height > 0)) {
     nodes.push_back(nodes::VideoScale());
   }
 
-  // caps configured above (may be updated to match requested rate/size)
-
   if (opt.sima_decoder.enable) {
-    if (caps.width <= 0 || caps.height <= 0) {
-      throw std::runtime_error("ImageInputGroup: sima_decoder requires output_caps.width/height");
-    }
-    if (caps.fps <= 0) {
-      throw std::runtime_error("ImageInputGroup: sima_decoder requires fps or output_caps.fps");
-    }
-
     nodes.push_back(nodes::CapsRaw("NV12", caps.width, caps.height, caps.fps,
                                    simaai::neat::CapsMemory::SystemMemory));
     if (opt.sima_decoder.use_sw_encoder) {
@@ -118,7 +136,7 @@ simaai::neat::Graph ImageInputGroup(const ImageInputGroupOptions& opt) {
     nodes.push_back(nodes::SimaDecode(dec));
   }
 
-  if (caps_enabled(caps)) {
+  if (apply_output_caps) {
     nodes.push_back(nodes::CapsRaw(caps.format, caps.width, caps.height, caps.fps, caps.memory));
   }
 
