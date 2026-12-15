@@ -94,7 +94,6 @@ def _push_graph(*, resize=False, float_tensor=False, fragment=None):
   graph = pn.Graph("validation_input")
   config = pn.InputOptions()
   config.is_live = False
-  config.memory_policy = pn.InputMemoryPolicy.SystemMemory
   config.width, config.height, config.depth = 32, 24, 1 if float_tensor else 3
   config.payload_type = pn.PayloadType.Tensor if float_tensor else pn.PayloadType.Image
   config.format = pn.Format.FP32 if float_tensor else pn.Format.RGB

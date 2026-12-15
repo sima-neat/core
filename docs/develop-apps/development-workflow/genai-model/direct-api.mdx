@@ -451,13 +451,34 @@ ambiguous prompt to the runtime.
 
 In PyNeat, `GenerationRequest.images`, `GenerationRequest.messages`, and `GenerationRequest.tools`, and `ChatMessage.images`, `ChatMessage.parts`, and `ChatMessage.tool_calls` are live lists when set to lists. Append, extend, replace slices, or reorder them before submission. Assigning a new list replaces the old one. Inserting a message copies its value; editing the inserted message does not edit the original. Repeating a list in place inserts independent message values.
 
-To switch a request from a prompt to messages, clear both prompts first:
+To switch a request from a prompt to messages, clear both prompts, then add the system text as a message:
 
 ```python
+import pyneat as neat
+
+model = neat.genai.GenAIModel(
+    "/media/nvme/llima/models/Qwen2.5-0.5B-Instruct-Autoround-a16w4"
+)
+
+request = neat.genai.GenerationRequest()
+request.system_prompt = "You are concise."
+request.prompt = "What is the capital of France?"
+request.max_new_tokens = 32
+print(model.run(request).text)
+
 request.prompt = None
 request.system_prompt = None
-request.messages.append(message)
+system = neat.genai.ChatMessage()
+system.role = "system"
+system.content = "You are concise."
+question = neat.genai.ChatMessage()
+question.role = "user"
+question.content = "What is the capital of Germany?"
+request.messages.extend([system, question])
+print(model.run(request).text)
 ```
+
+A message request refuses top-level images, cached images and audio, so put media on the message instead: `ChatMessage.images`, `ChatMessage.use_cached_images`, or audio in `ChatMessage.parts`.
 
 `run(request)` and `stream(request)` snapshot the request at submission. Later list edits cannot change an in-flight request. Tensor storage may still be shared: do not modify its contents while generation uses it. Use `list(request.images)` for a separate list if you only want to change membership locally.
 

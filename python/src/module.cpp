@@ -278,7 +278,7 @@ struct JsonRecursionGuard {
   JsonRecursionGuard& operator=(const JsonRecursionGuard&) = delete;
 };
 
-nlohmann::json python_to_json(nb::handle value) {
+nlohmann::json python_to_json(nb::handle value, const char* where) {
   if (value.is_none())
     return nullptr;
   if (PyBool_Check(value.ptr()))
@@ -293,7 +293,7 @@ nlohmann::json python_to_json(nb::handle value) {
     const JsonRecursionGuard recursion;
     nlohmann::json out = nlohmann::json::object();
     for (auto item : nb::borrow<nb::dict>(value)) {
-      out[nb::cast<std::string>(item.first)] = python_to_json(item.second);
+      out[nb::cast<std::string>(item.first)] = python_to_json(item.second, where);
     }
     return out;
   }
@@ -301,22 +301,24 @@ nlohmann::json python_to_json(nb::handle value) {
     const JsonRecursionGuard recursion;
     nlohmann::json out = nlohmann::json::array();
     for (auto item : nb::borrow<nb::sequence>(value)) {
-      out.push_back(python_to_json(item));
+      out.push_back(python_to_json(item, where));
     }
     return out;
   }
-  throw nb::type_error(
-      "config_json must be None or a JSON-like Python value (dict, list, str, int, float, bool)");
+  throw nb::type_error((std::string(where) +
+                        ": expected None, dict, list, tuple, str, int, float or bool, got " +
+                        Py_TYPE(value.ptr())->tp_name + "; pass JSON-like Python data")
+                           .c_str());
 }
 
-std::optional<nlohmann::json> python_to_optional_json(nb::handle value) {
+std::optional<nlohmann::json> python_to_optional_json(nb::handle value, const char* where) {
   if (value.is_none())
     return std::nullopt;
-  return python_to_json(value);
+  return python_to_json(value, where);
 }
 
-simaai::neat::genai::Json python_to_genai_json(nb::handle value) {
-  return simaai::neat::genai::Json::parse(python_to_json(value).dump());
+simaai::neat::genai::Json python_to_genai_json(nb::handle value, const char* where) {
+  return simaai::neat::genai::Json::parse(python_to_json(value, where).dump());
 }
 
 nb::object genai_json_to_python(const simaai::neat::genai::Json& value) {
@@ -1570,7 +1572,7 @@ void replace_request_images(nb::object& dest, const nb::object& values) {
 }
 
 nb::object copy_json_value(nb::handle value) {
-  return json_to_python(python_to_json(value));
+  return json_to_python(python_to_json(value, "GenAI request JSON value"));
 }
 
 nb::object request_json_collection(const nb::object& value) {
@@ -1639,7 +1641,7 @@ simaai::neat::genai::GenerationRequest
 snapshot_generation_request(const PythonGenerationRequest& request) {
   simaai::neat::genai::GenerationRequest snapshot = request;
   snapshot.images = snapshot_request_images(request.image_list);
-  snapshot.tools = python_to_genai_json(request.tool_list);
+  snapshot.tools = python_to_genai_json(request.tool_list, "GenerationRequest.tools");
   const auto messages = nb::borrow<nb::list>(request.message_list);
   snapshot.messages.reserve(messages.size());
   for (nb::handle value : messages) {
@@ -1650,7 +1652,7 @@ snapshot_generation_request(const PythonGenerationRequest& request) {
     simaai::neat::genai::ChatMessage native = message;
     native.images = snapshot_request_images(message.image_list);
     native.parts = nb::cast<std::vector<simaai::neat::genai::ChatContentPart>>(message.part_list);
-    native.tool_calls = python_to_genai_json(message.tool_call_list);
+    native.tool_calls = python_to_genai_json(message.tool_call_list, "ChatMessage.tool_calls");
     snapshot.messages.emplace_back(std::move(native));
   }
   return snapshot;
@@ -2747,7 +2749,7 @@ NB_MODULE(_pyneat_core, m) {
             return genai_json_to_python(request.tool_choice);
           },
           [](PythonGenerationRequest& request, nb::handle value) {
-            request.tool_choice = python_to_genai_json(value);
+            request.tool_choice = python_to_genai_json(value, "GenerationRequest.tool_choice");
           },
           nb::for_setter(nb::arg("tool_choice").none()));
 
@@ -2766,7 +2768,7 @@ NB_MODULE(_pyneat_core, m) {
             return genai_json_to_python(result.tool_calls);
           },
           [](simaai::neat::genai::GenerationResult& result, nb::handle value) {
-            result.tool_calls = python_to_genai_json(value);
+            result.tool_calls = python_to_genai_json(value, "GenerationResult.tool_calls");
           });
 
   nb::class_<simaai::neat::genai::TokenSample>(m, "TokenSample")
@@ -2785,7 +2787,7 @@ NB_MODULE(_pyneat_core, m) {
             return genai_json_to_python(sample.tool_calls);
           },
           [](simaai::neat::genai::TokenSample& sample, nb::handle value) {
-            sample.tool_calls = python_to_genai_json(value);
+            sample.tool_calls = python_to_genai_json(value, "TokenSample.tool_calls");
           });
 
   nb::class_<simaai::neat::genai::GenerationStream>(m, "GenerationStream")
@@ -6219,7 +6221,7 @@ NB_MODULE(_pyneat_core, m) {
             return json_to_python(*options.config_json);
           },
           [](simaai::neat::QuantTessOptions& options, nb::object value) {
-            options.config_json = python_to_optional_json(value);
+            options.config_json = python_to_optional_json(value, "QuantTessOptions.config_json");
           },
           "value"_a.none())
       .def_rw("element_name", &simaai::neat::QuantTessOptions::element_name)
@@ -6239,7 +6241,8 @@ NB_MODULE(_pyneat_core, m) {
             return json_to_python(*options.config_json);
           },
           [](simaai::neat::DetessDequantOptions& options, nb::object value) {
-            options.config_json = python_to_optional_json(value);
+            options.config_json =
+                python_to_optional_json(value, "DetessDequantOptions.config_json");
           },
           "value"_a.none())
       .def_rw("upstream_name", &simaai::neat::DetessDequantOptions::upstream_name)

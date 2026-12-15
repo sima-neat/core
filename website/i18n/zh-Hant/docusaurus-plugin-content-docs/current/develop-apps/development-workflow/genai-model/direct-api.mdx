@@ -398,13 +398,34 @@ fragment = neat.genai.graphs.vision_language(model, options, "vlm")
 
 在 PyNeat 中，若將 `GenerationRequest.images`、`GenerationRequest.messages`、`GenerationRequest.tools`、`ChatMessage.images`、`ChatMessage.parts` 和 `ChatMessage.tool_calls` 設為清單，對清單的變更會直接反映在請求中。提交前可以新增或批次加入項目、取代切片或調整順序。指定新清單會與原先的清單解除連結。插入訊息時會複製其值，因此編輯插入的訊息不會改變原始訊息。就地重複清單會插入彼此獨立的訊息值。
 
-若要將請求從提示切換為訊息，請先清除兩個提示：
+若要將請求從提示切換為訊息，請清除兩個提示，並將系統文字加入為訊息：
 
 ```python
+import pyneat as neat
+
+model = neat.genai.GenAIModel(
+    "/media/nvme/llima/models/Qwen2.5-0.5B-Instruct-Autoround-a16w4"
+)
+
+request = neat.genai.GenerationRequest()
+request.system_prompt = "You are concise."
+request.prompt = "What is the capital of France?"
+request.max_new_tokens = 32
+print(model.run(request).text)
+
 request.prompt = None
 request.system_prompt = None
-request.messages.append(message)
+system = neat.genai.ChatMessage()
+system.role = "system"
+system.content = "You are concise."
+question = neat.genai.ChatMessage()
+question.role = "user"
+question.content = "What is the capital of Germany?"
+request.messages.extend([system, question])
+print(model.run(request).text)
 ```
+
+訊息請求會拒絕最上層的影像、快取影像與音訊，因此請將媒體放在訊息上：`ChatMessage.images`、`ChatMessage.use_cached_images`，或 `ChatMessage.parts` 中的音訊。
 
 `run(request)` 和 `stream(request)` 在提交時會擷取請求的快照。提交後編輯清單不會影響處理中的請求。張量儲存空間仍可能共用：請勿在產生回應期間修改其中的資料。若只想在本機調整清單有哪些項目，請使用 `list(request.images)` 建立另一份清單。
 

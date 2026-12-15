@@ -522,6 +522,18 @@ def test_genai_request_list_mutation():
   holder.messages.append(null_items)
   assert holder.messages[0].tool_calls == [None, {"a": None}, None]
 
+  # A refused insertion names the value's type and leaves the list unchanged.
+  for owner, field in ((pyneat.GenerationRequest(), "tools"), (pyneat.ChatMessage(), "tool_calls")):
+    current = getattr(owner, field)
+    current.append({"keep": 1})
+    for insert in (lambda: current.append(object()),
+                   lambda: current.extend([{"ok": 2}, {"bad": object()}])):
+      with pytest.raises(TypeError, match="expected None, dict, list, tuple, str, int, float or "
+                         "bool, got object") as refused:
+        insert()
+      assert "config_json" not in str(refused.value)
+      assert getattr(owner, field) == [{"keep": 1}]
+
 
 @pytest.mark.parametrize("field", ["tools", "tool_calls", "messages"])
 @pytest.mark.parametrize("append", [False, True], ids=["assignment", "append"])
