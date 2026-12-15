@@ -395,25 +395,55 @@ import subprocess
 import sys
 import time
 
+cancelled = None
+
+def cancel(sig, _frame):
+    global cancelled
+    if cancelled is None:
+        cancelled = sig
+
 def signal_group(child, sig):
     try:
         os.killpg(child.pid, sig)
     except ProcessLookupError:
         pass
 
+for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+    signal.signal(sig, cancel)
+# An inherited ignored SIGCHLD would allow the kernel to reap the leader.
+signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+if cancelled is not None:
+    sys.exit(128 + cancelled)
+
+deadline = time.monotonic() + 15
 with subprocess.Popen(sys.argv[1:], start_new_session=True,
                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as child:
+    output = b""
     try:
-        output, _ = child.communicate(timeout=15)
-    except subprocess.TimeoutExpired as elapsed:
-        signal_group(child, signal.SIGTERM)
-        # Keep the leader unreaped: a helper can outlive it without holding the pipe.
-        time.sleep(1)
-        signal_group(child, signal.SIGKILL)
-        sys.stdout.buffer.write(elapsed.output or b"")
-        sys.exit(124)
+        while cancelled is None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            try:
+                output, _ = child.communicate(timeout=min(remaining, 0.1))
+            except subprocess.TimeoutExpired as elapsed:
+                # communicate retries report cumulative output, not new bytes.
+                if elapsed.output is not None:
+                    output = elapsed.output
+            else:
+                break
+    finally:
+        if child.returncode is None:
+            signal_group(child, signal.SIGTERM)
+            # Keep the leader unreaped through the grace period to retain group identity.
+            time.sleep(1)
+            signal_group(child, signal.SIGKILL)
 
     sys.stdout.buffer.write(output)
+    if cancelled is not None:
+        sys.exit(128 + cancelled)
+    if child.returncode is None:
+        sys.exit(124)
     rc = child.returncode
     if rc < 0:
         rc = 128 - rc

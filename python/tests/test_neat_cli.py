@@ -6,7 +6,9 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
+import sys
 import textwrap
 import time
 import venv
@@ -1654,6 +1656,95 @@ def test_devkit_pyneat_probe_stderr_is_not_a_reply(tmp_path: Path) -> None:
     assert "9.9.9" not in result.stderr
 
 
+def start_pyneat_supervisor(probe: str) -> subprocess.Popen[bytes]:
+    # Test the actual embedded watchdog, with a directly owned supervisor handle.
+    prefix = "probe_cmd=(/usr/bin/python3 -I -B -S -c '\n"
+    source = NEAT.read_text(encoding="utf-8")
+    assert source.count(prefix) == 1
+    code, _ = source.split(prefix, 1)[1].split("\n' \"${probe_bin}\")", 1)
+    return subprocess.Popen(
+        ["/usr/bin/python3", "-I", "-B", "-S", "-c", code,
+         sys.executable, "-I", "-B", "-S", "-c", probe],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+
+
+def assert_probe_stopped(pid: int, name: str) -> None:
+    stat = Path(f"/proc/{pid}/stat")
+    # A helper may become a zombie briefly if the host has not reaped it.
+    until = time.monotonic() + 1
+    while True:
+        try:
+            state = stat.read_text(encoding="utf-8").rsplit(") ", 1)[1].split()[0]
+        except FileNotFoundError:
+            return
+        if state == "Z":
+            return
+        assert time.monotonic() < until, f"{name} survived supervisor cleanup"
+        time.sleep(0.01)
+
+
+@pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP],
+                         ids=["int", "term", "hup"])
+def test_devkit_pyneat_supervisor_interrupt_reclaims_probe(
+    tmp_path: Path, sig: signal.Signals,
+) -> None:
+    leader = tmp_path / "leader"
+    helper = tmp_path / "helper"
+    probe = textwrap.dedent(f"""\
+        import os
+        import signal
+        import time
+        from pathlib import Path
+
+        print("importing\t1.0", flush=True)
+        if os.fork() == 0:
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            os.close(1)
+            os.close(2)
+            marker = Path({str(helper)!r})
+        else:
+            marker = Path({str(leader)!r})
+        marker.write_text(f"{{os.getpid()}} started", encoding="utf-8")
+        time.sleep(8)
+        marker.write_text(f"{{os.getpid()}} finished", encoding="utf-8")
+        os._exit(0)
+        """)
+    with start_pyneat_supervisor(probe) as supervisor:
+        until = time.monotonic() + 4
+        while True:
+            if leader.exists() and helper.exists():
+                states = [p.read_text(encoding="utf-8").split() for p in (leader, helper)]
+                if all(len(state) == 2 and state[1] == "started" for state in states):
+                    break
+            assert time.monotonic() < until, "private probe and helper never became ready"
+            time.sleep(0.01)
+        leader_pid, helper_pid = (int(state[0]) for state in states)
+        assert os.getpgid(leader_pid) == os.getpgid(helper_pid) == leader_pid
+        supervisor.send_signal(sig)
+        output, errors = supervisor.communicate(timeout=4)
+
+    with pytest.raises(ProcessLookupError):
+        os.kill(leader_pid, 0)
+    assert_probe_stopped(helper_pid, "same-group helper")
+    assert leader.read_text(encoding="utf-8") == f"{leader_pid} started"
+    assert helper.read_text(encoding="utf-8") == f"{helper_pid} started"
+    assert supervisor.returncode == 128 + sig
+    # Cancellation can arrive before the supervisor reads the first header.
+    assert output in (b"", b"importing\t1.0\n")
+    assert errors == b""
+
+
+def test_devkit_pyneat_supervisor_preserves_slow_success_reply() -> None:
+    with start_pyneat_supervisor(
+        'import time; print("importing\\t1.0", flush=True); time.sleep(0.4); print("installed")'
+    ) as supervisor:
+        output, errors = supervisor.communicate(timeout=4)
+    assert supervisor.returncode == 0
+    assert output == b"importing\t1.0\ninstalled\n"
+    assert errors == b""
+
+
 @pytest.mark.parametrize(
     ("ignore_term", "spawn_helper"),
     [(False, False), (True, False), (False, True)],
@@ -1707,9 +1798,9 @@ def test_devkit_pyneat_import_timeout_is_nonfatal(
     # Run the real supervisor with a shorter deadline and the same TERM grace.
     script = tmp_path / "neat"
     source = NEAT.read_text(encoding="utf-8")
-    deadline = "communicate(timeout=15)"
+    deadline = "deadline = time.monotonic() + 15"
     assert source.count(deadline) == 1
-    write_exe(script, source.replace(deadline, "communicate(timeout=2)"))
+    write_exe(script, source.replace(deadline, "deadline = time.monotonic() + 2"))
 
     def assert_probe_reaped() -> None:
         assert marker.read_text(encoding="utf-8") == "started"
@@ -1718,18 +1809,7 @@ def test_devkit_pyneat_import_timeout_is_nonfatal(
         if spawn_helper:
             helper_pid, state = helper_marker.read_text(encoding="utf-8").split()
             assert state == "started"
-            stat = Path(f"/proc/{int(helper_pid)}/stat")
-            # The kernel can finish delivering KILL after the leader is reaped.
-            until = time.monotonic() + 1
-            while True:
-                try:
-                    state = stat.read_text(encoding="utf-8").rsplit(") ", 1)[1].split()[0]
-                except FileNotFoundError:
-                    break
-                if state == "Z":
-                    break
-                assert time.monotonic() < until, "same-group helper survived the import deadline"
-                time.sleep(0.01)
+            assert_probe_stopped(int(helper_pid), "same-group helper")
             assert helper_marker.read_text(encoding="utf-8") == f"{helper_pid} started"
 
     text = run_neat(tmp_path, ["status", "--offline"], env, script=script)
