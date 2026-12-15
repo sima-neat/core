@@ -15,6 +15,11 @@ SiMa.ai Neat Library のリリースノート。
 - `SimaBEVPool` は常に密な NHWC `[1,nX,nY,nZ*C]` テンソルを出力し、BEV モデルはこれをそのまま入力として受け取ります。`SimaBEVPoolOptions::output_storage` と `pyneat.SimaBEVPoolOptions.output_storage` は、それらが選択していた NCHW 出力とともに削除されました。NCHW が必要な場合は、bev を自分で転置してください。bev のチャネルは軸 3 で縮約してください（例: `SimaArgMaxOptions::axis = 3`）。`SimaBEVPoolOptions` のレイアウトは ABI 8（`libsima_neat.so.8`）で変更されます。対応するヘッダーで C++ アプリケーション、プラグイン、Python バインディングを再ビルドしてください。
 - Neat Library の C++ ABI は 8（`libsima_neat.so.8`）になりました。`OutputOptions` と `Model::RouteOptions` にフィールドが追加されました。対応するヘッダーとランタイムパッケージで C++ アプリケーション、プラグイン、Python バインディングを再ビルドしてください。
 
+### グラフの出力名 {#v070-graph-outputs}
+
+- ファンアウトの各分岐でデータを取り出し続けるには、`Run::output_names()` にあるすべての名前からデータを取得してください。入力より先に名前のない出力を接続すると、`output` が以前とは別の分岐を指す場合があります。ルーティングを固定するには、分岐ごとに異なる `Output("name")` を使用してください。下流から先に分岐を接続した場合でも、明示的な名前が重複するとビルドに失敗するようになりました。
+- 接続されたグラフを保存すると、自動生成された出力名は明示的な名前として記録されます。読み込み後、`Graph::outputs()` はこれらの名前をノード順に列挙します。組み合わせる予定のフラグメントを保存する前に、重複しない名前を指定してください。
+
 ### 出力の配置 {#v070-output-placement}
 
 - テンソル出力を DSP からアクセスできるメモリ（Modalix では CMA）に割り当てるには、`OutputOptions::placement` を `OutputPlacement::DSP` に設定します。`Model::RouteOptions::output` では、バッファリング、ドロップ、クロック同期も設定できます。

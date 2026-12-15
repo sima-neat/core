@@ -299,7 +299,7 @@ SimaDecode(MJPEG)`를 사용합니다.
 
 | 필요 | 그룹 | 먼저 설정할 주요 필드 | 일반적인 후속 필드 |
 |---|---|---|---|
-| 정지 이미지 | `nodes::groups::ImageInputGroup(...)` / `pyneat.groups.image_input(...)` | `path` | `fps`, `imagefreeze_num_buffers`, `output_caps` |
+| 정지 이미지 | `nodes::groups::ImageInputGroup(...)` / `pyneat.groups.image_input(...)` | `path` | `use_videorate` 및 `fps`, `imagefreeze_num_buffers`, `output_caps` |
 | 비디오 파일 | `nodes::groups::VideoInputGroup(...)` / `pyneat.groups.video_input(...)` | `path` | `out_format`, `output_caps`, `sync_mode` |
 | 라이브 MIPI/libcamera 카메라 | `nodes::CameraInput(...)` / `pyneat.nodes.camera_input(...)` | `width`, `height`, `framerate_num`, `format`; 선택 사항 `camera_name` | `allow_cpu_fallback`, 큐 필드, `buffer_name` |
 | 라이브 RTSP 인코딩된 H.264, H.265 또는 MJPEG 스트림 | `nodes::groups::RtspEncodedInput(...)` / `pyneat.groups.rtsp_encoded_input(...)` | `url`, H.264가 아닌 경우 `codec` | `source_fps`, `latency_ms`, `tcp`, `drop_on_latency`, `buffer_mode`, RTP 페이로드 유형 |
