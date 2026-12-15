@@ -3,7 +3,6 @@
 #include "gst/GstHelpers.h"
 #include "pipeline/internal/contract/ContractFacts.h"
 #include "model/internal/ModelInternal.h"
-#include "model/internal/ModelPack.h"
 #include "pipeline/internal/sima/stagesemantics/DequantStageSemantics.h"
 #include "pipeline/internal/sima/stagesemantics/ProcessCvuStageSemantics.h"
 
@@ -35,13 +34,7 @@ std::shared_ptr<Dequant::ConfigHolder> init_config_holder(const DequantOptions& 
 } // namespace
 
 DequantOptions::DequantOptions(const simaai::neat::Model& model) {
-  simaai::neat::internal::ModelAccess::require_model_managed_stage(
-      model, simaai::neat::internal::StageNodeKind::Dequant, "DequantOptions(Model)");
-  const auto& pack = simaai::neat::internal::ModelAccess::pack(model);
-  model_managed = true;
-  num_buffers_model = pack.num_buffers_cvu();
-  num_buffers = num_buffers_model;
-  num_buffers_locked = true;
+  *this = internal::ModelAccess::build_dequant_stage_options(model, false);
 }
 
 Dequant::Dequant(DequantOptions opt) : opt_(std::move(opt)) {

@@ -32,24 +32,26 @@ struct CompiledProcessCvuContract;
  * @ingroup nodes_sima
  */
 struct DequantOptions {
-  /// Default-construct with framework-default values; tune fields after construction.
+  /// For standalone dequantization, default-construct and set both `q_scale` and `q_zp`.
   DequantOptions() = default;
-  /// Initialize options from a loaded `Model` (pulls scale/zp from the model's quant params).
+  /// Bind the compiled dequantization contract of a model with an unfused `Dequant` stage.
+  /// For grouped outputs, the scalar options mirror the first compiled member's parameters.
   explicit DequantOptions(const simaai::neat::Model& model);
 
-  std::string element_name;   ///< Optional GStreamer element name (default: auto-generated).
-  std::string stage_id;       ///< Logical stage identifier used for routing/diagnostics.
-  bool model_managed = false; ///< If true, the bound model owns scale/zp resolution.
+  std::string element_name; ///< Optional GStreamer element name (default: auto-generated).
+  std::string stage_id;     ///< Logical stage identifier used for routing/diagnostics.
+  bool model_managed =
+      false; ///< The model owns parameter resolution; this flag alone binds nothing.
 
   std::optional<double>
       q_scale; ///< Positive quantization multiplier. FP32 output is `(input - q_zp) / q_scale`.
   std::optional<std::int64_t>
-      q_zp; ///< Per-tensor dequantization zero-point; required unless `model_managed`.
+      q_zp; ///< Dequantization zero point; required without a compiled contract.
   std::shared_ptr<const CompiledDequantContract>
       compiled_contract; ///< Pre-compiled neatdequant contract; bypasses re-compilation.
   std::shared_ptr<const CompiledProcessCvuContract>
-      processcvu_compiled_contract; ///< Pre-compiled processcvu dequantize contract for
-                                    ///< model-managed A65/CVU routes.
+      processcvu_compiled_contract; ///< Model-bound ProcessCVU contract; takes precedence over the
+                                    ///< scalar options and retains each member's parameters.
 
   int num_buffers = 0; ///< Override for the element's buffer pool size; 0 = use default/model.
   int num_buffers_model = 0;       ///< Buffer count derived from the bound model.

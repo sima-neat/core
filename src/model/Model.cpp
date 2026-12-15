@@ -5695,16 +5695,11 @@ DetessDequantOptions make_detessdequant_options_from_typed_adapter(const Model& 
 
 DequantOptions make_dequant_options_from_typed_adapter(const Model& model,
                                                        const std::string& element_name, bool sync) {
-  const auto& pack =
-      sync ? internal::ModelAccess::pack_for_sync(model) : internal::ModelAccess::pack(model);
-  DequantOptions opt(model);
+  auto opt = internal::ModelAccess::build_dequant_stage_options(model, sync);
   if (!element_name.empty()) {
     opt.element_name = element_name;
     opt.stage_id = element_name;
   }
-  opt.processcvu_compiled_contract = std::make_shared<const CompiledProcessCvuContract>(
-      require_model_managed_postprocess_contract(pack, internal::ExecutionStageKind::Dequant));
-  lock_buffers_for_sync(&opt, sync);
   if (env_bool("SIMA_TYPED_ADAPTER_DEBUG", false)) {
     std::fprintf(stderr, "[typed-adapter] post kind=dequant include_post=1\n");
   }
@@ -8409,6 +8404,25 @@ DetessDequantOptions ModelAccess::build_detessdequant_stage_options(const Model&
       opt.element_name = stage.stage_name;
       break;
     }
+  }
+  return opt;
+}
+
+DequantOptions ModelAccess::build_dequant_stage_options(const Model& model, bool sync) {
+  require_model_managed_stage(model, StageNodeKind::Dequant, "DequantOptions(Model)");
+  const auto& pack = sync ? model.impl_->pack_for_sync() : model.impl_->pack;
+  DequantOptions opt;
+  opt.model_managed = true;
+  opt.num_buffers = opt.num_buffers_model = pack.num_buffers_cvu();
+  opt.num_buffers_locked = true;
+  opt.processcvu_compiled_contract = std::make_shared<const CompiledProcessCvuContract>(
+      require_model_managed_postprocess_contract(pack, internal::ExecutionStageKind::Dequant));
+  const auto& payload = opt.processcvu_compiled_contract->payload;
+  if (payload.has_q_scale) {
+    opt.q_scale = payload.q_scale;
+  }
+  if (payload.has_q_zp) {
+    opt.q_zp = payload.q_zp;
   }
   return opt;
 }
