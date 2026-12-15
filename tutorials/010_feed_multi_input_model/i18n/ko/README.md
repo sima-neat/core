@@ -35,15 +35,19 @@
 
 이제 다중 입력 이벤트를 구성합니다. 각 입력은 를 통해 이름을 받습니다. `make_tensor_sample(port_name, tensor)`그리고 해당 이름이 지정된 필드는 모델이 포트를 통해 처리하는 대상입니다. `left` 으로 가득 차 있습니다 `1.0` 그리고 `right` 함께 `2.0` 그래서 나갈 때 서로 구별할 수 있습니다.
 
-**C++:** `make_bundle_sample({...})` 이름이 지정된 필드를 하나로 묶습니다. `Sample` 누구의 `kind` 입니다 `Bundle`**Python:** 이름이 지정된 샘플 목록이 직접 전달됩니다. `push(...)`; pyneat이 번들 패키지를 생성합니다.
+**C++:** `make_bundle_sample({...})`는 이름이 지정된 필드를 `kind`가 `Bundle`인 하나의 `Sample`로 묶습니다.
+
+**Python:** `pyneat.Sample()`을 만들고 이름이 지정된 각 필드에 대해 `append(...)`를 한 번 호출합니다.
 
 ### 번들 패키지를 푸시하고 다시 읽어보세요. {#step-push-and-read}
 
-마지막으로, 번들을 전송하고 결과를 확인합니다. 출력 결과 또한 번들입니다. `Sample`그래서 우리는 읽었습니다. `out.fields` 하나의 텐서로 취급하는 대신 — `out.fields.size()` 다음과 같아야 합니다. `2`각 필드는 다음 값을 포함합니다. `port_name` 그리고 텐서 페이로드.
+번들 하나만 담은 배치를 보냅니다. 두 필드를 그대로 배치에 담으면 각각 별도의 이벤트로 전송됩니다.
 
-**C++:** `run.run(Sample{bundle}, timeout_ms)`는 하나의 `Sample`을 반환합니다. 논리적 결과에 여러 필드가 있기 때문에 반환된 `Sample` 자체는 `Bundle`입니다. 따라서 `out.kind == SampleKind::Bundle`을 확인하고 `front()` (번들 내부의 "첫 번째 필드"를 의미)가 아닌 `out.fields`를 반복합니다.
+`out.fields`를 순회합니다. 두 필드의 `field.port_name`은 각각 `left`와 `right`입니다. 두 필드 모두 `TensorSet`이므로 텐서 페이로드는 `field.tensors`에서 읽습니다.
 
-**Python:** `run.push(fields)` 다음에 `run.pull(timeout_ms=...)`가 출력 샘플을 반환합니다. `out.fields`를 반복하고 각 `field.port_name` 및 `field.tensor`를 읽습니다.
+**C++:** `batch.push_back(std::move(bundle))`로 빈 배치에 번들을 추가합니다. `run.run(batch, timeout_ms)`를 호출하고 `out.kind == SampleKind::Bundle`인지 확인합니다.
+
+**Python:** `run.push([bundle])`를 호출한 뒤 `run.pull(timeout_ms=...)`로 결과를 읽습니다. 결과의 종류가 `pyneat.SampleKind.Bundle`인지 확인합니다.
 
 ## Run
 
@@ -77,7 +81,15 @@ bundle_fields=2
 [OK] 010_feed_multi_input_model
 ```
 
-(Python 빌드는 `port=left has_tensor=True` 줄과 함께 동일한 필드 수를 출력합니다.) 이 챕터의 C++ 소스를 사용자 지정 `CMakeLists.txt`로 자신의 프로젝트에 통합하려면 (추가 폴더가 필요하지 않음) 랜딩 페이지의 [튜토리얼 실행 방법](/tutorials#compile-a-copy-yourself)을 참조하십시오.
+예상 출력 (Python):
+
+```text
+bundle_fields=2
+  port=left has_tensor=True
+  port=right has_tensor=True
+```
+
+이 장의 C++ 소스를 사용자 지정 `CMakeLists.txt`로 자신의 프로젝트에 통합하려면 (추가 폴더가 필요하지 않음) 랜딩 페이지의 [튜토리얼 실행 방법](/tutorials#compile-a-copy-yourself)을 참조하십시오.
 
 ## In Practice
 
@@ -91,7 +103,7 @@ bundle_fields=2
 ### 출력 번들 검사
 
 - 항상 먼저 `kind`를 기준으로 분기합니다. 다중 필드 결과는 `SampleKind.Bundle`이며, 단일 텐서로 읽으면 작동하지 않습니다.
-- 페이로드를 건드리기 전에 필드당 텐서 존재 여부(`field.tensor is not None` / `field.tensor.has_value()`)를 확인합니다. 필드에는 텐서 대신 메타데이터가 포함될 수 있습니다.
+- 필드에는 텐서 대신 메타데이터가 들어 있을 수 있습니다. 필드의 종류와 페이로드를 확인합니다. `TensorSet`의 텐서는 `field.tensors`에, `Tensor`의 단일 텐서는 `field.tensor`에 들어 있습니다.
 
 ## 소스 파일
 - C++: `tutorials/010_feed_multi_input_model/feed_multi_input_model.cpp`

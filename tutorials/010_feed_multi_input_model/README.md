@@ -37,15 +37,17 @@ Now assemble the multi-input event. Each input gets a name via `make_tensor_samp
 
 **C++:** `make_bundle_sample({...})` wraps the named fields into one `Sample` whose `kind` is `Bundle`.
 
-**Python:** The list of named samples is passed directly to `push(...)`; pyneat builds the bundle envelope for you.
+**Python:** Create a `pyneat.Sample()` and call `append(...)` once for each named field.
 
 ### Push the bundle and read it back {#step-push-and-read}
 
-Finally, send the bundle through and inspect the result. The output is itself a bundle `Sample`, so we read `out.fields` rather than treating it as a single tensor — `out.fields.size()` should be `2`, and each field carries the `port_name` and a tensor payload.
+Send a batch with one item: the bundle. A batch of the two fields would send them as separate events.
 
-**C++:** `run.run(Sample{bundle}, timeout_ms)` returns one `Sample`. Because the logical result has multiple fields, that returned `Sample` is itself a `Bundle` — so we check `out.kind == SampleKind::Bundle` and iterate `out.fields`, not `front()` (which would mean "first field inside the bundle").
+Iterate `out.fields`. Expect two fields named `left` and `right` in `field.port_name`. Both are `TensorSet` fields: read their tensor payload from `field.tensors`.
 
-**Python:** `run.push(fields)` then `run.pull(timeout_ms=...)` returns the output sample; iterate `out.fields` and read each `field.port_name` and `field.tensor`.
+**C++:** Add the bundle to an empty batch with `batch.push_back(std::move(bundle))`. Call `run.run(batch, timeout_ms)` and check `out.kind == SampleKind::Bundle`.
+
+**Python:** Call `run.push([bundle])`, then `run.pull(timeout_ms=...)` to read the result. Check that its kind is `pyneat.SampleKind.Bundle`.
 
 ## Run
 
@@ -79,7 +81,15 @@ bundle_fields=2
 [OK] 010_feed_multi_input_model
 ```
 
-(The Python build prints the same field count with `port=left has_tensor=True` lines.) To integrate this chapter's C++ source into your own project with a custom `CMakeLists.txt` (no extras folder required), see [How to Run Tutorials](/tutorials#compile-a-copy-yourself) on the landing page.
+Expected output (Python):
+
+```text
+bundle_fields=2
+  port=left has_tensor=True
+  port=right has_tensor=True
+```
+
+To integrate this chapter's C++ source into your own project with a custom `CMakeLists.txt` (no extras folder required), see [How to Run Tutorials](/tutorials#compile-a-copy-yourself) on the landing page.
 
 ## In Practice
 
@@ -93,7 +103,7 @@ How to apply the bundle pattern beyond this two-field demo.
 ### Inspecting output bundles
 
 - Always branch on `kind` first: a multi-field result is `SampleKind.Bundle`, and reading it as a single tensor will not work.
-- Check tensor presence per field (`field.tensor is not None` / `field.tensor.has_value()`) before touching the payload — a field may carry metadata rather than a tensor.
+- A field may carry metadata rather than a tensor. Check its kind and payload: `TensorSet` stores tensors in `field.tensors`; `Tensor` stores one in `field.tensor`.
 
 ## Source Files
 - C++: `tutorials/010_feed_multi_input_model/feed_multi_input_model.cpp`
