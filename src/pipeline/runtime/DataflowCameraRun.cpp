@@ -41,7 +41,6 @@ std::string dataflow_merge_layouts(std::span<const DataflowDecodedFrame> frames,
 #include "nodes/io/internal/UvcCamera.h"
 #include "nodes/io/internal/UvcCaptureFacts.h"
 
-#include <algorithm>
 #include <chrono>
 #include <exception>
 #include <numeric>
