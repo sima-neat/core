@@ -153,6 +153,8 @@ void project_model_input_spec(SampleSpec& spec, std::span<const std::int64_t> mo
 
 CapKey capkey_from_spec(const SampleSpec& spec);
 std::string caps_string_from_spec(const SampleSpec& spec);
+// Upper-case `format` field of a caps string, or empty; parses only strings that mention it.
+std::string caps_format_field(const std::string& caps_string);
 
 struct SampleSpec {
   SampleMediaKind kind = SampleMediaKind::Tensor;

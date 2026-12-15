@@ -1369,20 +1369,25 @@ void release_owned_copy_holder(gpointer holder) {
 }
 
 bool layout_requires_whole_carrier(const Tensor& tensor, const Sample& sample) {
-  const auto& format = sample.payload_tag.empty() ? sample.format : sample.payload_tag;
   const auto& tess = tensor.semantic.tess;
-  if (!tess) {
-    // A Sample's tag describes its lone tensor; each tensor of a set carries its own tag.
-    const bool lone = (sample.tensor ? 1U : 0U) + sample.tensors.size() == 1U;
-    return lone && !format.empty() && !parse_dtype_token(format);
-  }
   // Layout-bearing tags can require backing beyond the checked view itself.
-  if (tensor.has_tiled_storage() || !tess->slice_shape.empty() || !tess->axes.empty() ||
-      tensor.shape.empty() || parse_dtype_token(tess->format) != tensor.dtype) {
+  if (tess && (tensor.has_tiled_storage() || !tess->slice_shape.empty() || !tess->axes.empty() ||
+               tensor.shape.empty() || parse_dtype_token(tess->format) != tensor.dtype)) {
     return true;
   }
+  // A Sample's tag describes its lone tensor; each tensor of a set carries its own tag.
+  if (!tess && (sample.tensor ? 1U : 0U) + sample.tensors.size() != 1U) {
+    return false;
+  }
+  std::string_view format = sample.payload_tag.empty() ? sample.format : sample.payload_tag;
+  std::string caps_format;
+  if (!tess && format.empty()) {
+    // Without a tag of its own, the lone tensor's caps name its transport, as on re-entry.
+    caps_format = caps_format_field(sample.caps_string);
+    format = caps_format;
+  }
   // A per-view dtype cannot override an opaque or conflicting payload tag.
-  return !format.empty() && format != tess->format && parse_dtype_token(format) != tensor.dtype;
+  return !format.empty() && parse_dtype_token(format) != tensor.dtype;
 }
 
 // A plan belongs to one output operation. It retains source authority until all

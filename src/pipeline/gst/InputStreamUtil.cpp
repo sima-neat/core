@@ -659,27 +659,13 @@ bool sample_uses_single_tensor_envelope_transport(const Sample& sample) {
            up == "RAW-BYTES" || up == "OPAQUE_BYTES" || up == "OPAQUE-BYTES" || up == "MLA" ||
            up.find("TESS") != std::string::npos;
   };
-  const auto caps_transport_format = [&sample]() -> std::string {
-    if (sample.caps_string.empty()) {
-      return {};
-    }
-    GstCaps* caps = gst_caps_from_string(sample.caps_string.c_str());
-    if (!caps) {
-      return {};
-    }
-    const GstStructure* s = gst_caps_get_structure(caps, 0);
-    const char* caps_fmt = s ? gst_structure_get_string(s, "format") : nullptr;
-    const std::string out = caps_fmt ? upper_copy(std::string_view(caps_fmt)) : std::string{};
-    gst_caps_unref(caps);
-    return out;
-  };
 
   std::string fmt = !sample.payload_tag.empty() ? sample.payload_tag : sample.format;
   fmt = upper_copy(fmt);
   if (fmt.empty() && tensor->semantic.tess.has_value()) {
     fmt = upper_copy(tensor->semantic.tess->format);
   }
-  const std::string caps_fmt = caps_transport_format();
+  const std::string caps_fmt = caps_format_field(sample.caps_string);
   const bool raw_video_sample = sample_payload_type(sample) == PayloadType::Image;
   if (raw_video_sample && !tensor->semantic.tess.has_value()) {
     return false;
@@ -1345,6 +1331,21 @@ void read_tensor_video_interpretation(SampleSpec& spec, const Tensor& input) {
   }
 }
 } // namespace
+
+std::string caps_format_field(const std::string& caps_string) {
+  if (caps_string.find("format") == std::string::npos) {
+    return {};
+  }
+  GstCaps* caps = gst_caps_from_string(caps_string.c_str());
+  if (!caps) {
+    return {};
+  }
+  const GstStructure* s = gst_caps_get_structure(caps, 0);
+  const char* caps_fmt = s ? gst_structure_get_string(s, "format") : nullptr;
+  std::string out = caps_fmt ? upper_copy(std::string_view(caps_fmt)) : std::string{};
+  gst_caps_unref(caps);
+  return out;
+}
 
 std::string caps_string_from_spec(const SampleSpec& spec) {
   if (spec.kind == SampleMediaKind::Encoded) {

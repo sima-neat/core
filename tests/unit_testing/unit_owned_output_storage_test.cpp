@@ -321,15 +321,16 @@ void exercise_owned_span_boundaries() {
   const auto check = [&](const Tensor& view, std::size_t extent, std::size_t begin,
                          std::size_t length, const std::string& context,
                          PayloadType payload = PayloadType::Tensor,
-                         std::string_view payload_tag = {}) {
+                         std::string_view payload_tag = {}, std::string_view legacy_format = {},
+                         std::string_view caps = {}) {
     std::string error;
     const bool valid = view.validate(&error);
     require(valid, context + ": invalid Owned fixture: " + error);
     auto output = sample_from_tensors({view});
     output.payload_type = payload;
-    if (!payload_tag.empty()) {
-      output.payload_tag = payload_tag;
-    }
+    output.payload_tag = payload_tag;
+    output.format = legacy_format;
+    output.caps_string = caps;
     reset_tensor_io_stats();
     materialize_owned_output(output);
     const auto stats = snapshot_tensor_io_stats();
@@ -411,6 +412,30 @@ void exercise_owned_span_boundaries() {
   untagged.semantic.tess.reset();
   check(untagged, 64, 0, 64, "untagged view on opaque Sample", PayloadType::Tensor, "BYTESTREAM");
   check(untagged, 20, 8, 12, "untagged view on plain Sample", PayloadType::Tensor, "BF16");
+  check(untagged, 64, 0, 64, "untagged view on conflicting Sample", PayloadType::Tensor, "FP32");
+  check(untagged, 64, 0, 64, "untagged view on conflicting legacy format", PayloadType::Tensor, {},
+        "FP32");
+  constexpr std::string_view kOpaqueCaps =
+      "application/vnd.simaai.tensor,format=(string)BYTESTREAM";
+  check(untagged, 20, 8, 12, "untagged view with plain caps", PayloadType::Tensor, {}, {},
+        "application/vnd.simaai.tensor,format=(string)BF16");
+  check(untagged, 64, 0, 64, "untagged view with opaque caps", PayloadType::Tensor, {}, {},
+        kOpaqueCaps);
+  {
+    // Re-entry reads the same caps as packed transport, so it needs the whole carrier.
+    auto opaque = sample_from_tensors({untagged});
+    opaque.caps_string = kOpaqueCaps;
+    require(derive_sample_spec_or_throw(opaque).tensor_envelope_transport,
+            "caps-only opaque fixture must need envelope transport");
+    materialize_owned_output(opaque);
+    require(derive_sample_spec_or_throw(opaque).tensor_envelope_transport,
+            "caps-only opaque copy must still need envelope transport");
+    // Envelope transport pushes the carrier itself, so every source byte must be in it.
+    const auto mapping = opaque.tensors[0].storage->map(MapMode::Read);
+    require(mapping.data && mapping.size_bytes == source.size() &&
+                std::memcmp(mapping.data, source.data(), source.size()) == 0,
+            "caps-only opaque re-entry carrier lost source bytes");
+  }
   auto object = tagged;
   object.semantic.feature = FeatureSpec{"FEATURE_POINTS_V1"};
   check(object, 64, 0, 64, "plain dtype token on a structured payload");
