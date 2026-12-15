@@ -37,20 +37,11 @@ std::string pad_edge_id(const RunElementPadTimingStats& s) {
 void append_pad_metric(const RunElementPadTimingStats& before,
                        const RunElementPadTimingStats& after,
                        std::vector<MeasureEdgeLatency>* out) {
-  const std::uint64_t samples = delta_floor(before.samples, after.samples);
-  const std::uint64_t queue_samples =
-      delta_floor(before.queue_wait_samples, after.queue_wait_samples);
-  const std::uint64_t queue_total_us =
-      delta_floor(before.queue_wait_total_us, after.queue_wait_total_us);
-  if (samples == 0 && queue_samples == 0 && queue_total_us == 0) {
+  // Sink probes measure transport from the upstream source pad, not inter-arrival cadence.
+  const auto queue_samples = delta_floor(before.queue_wait_samples, after.queue_wait_samples);
+  if (!after.is_sink || queue_samples == 0)
     return;
-  }
-  // Inter-arrival is cadence, not transport latency.  The edge table should show
-  // upstream src departure -> downstream sink arrival.  Src pad probes stamp that departure on the
-  // buffer; sink pad probes aggregate it as queue_wait_*.
-  if (!after.is_sink || queue_samples == 0) {
-    return;
-  }
+  const auto queue_total_us = delta_floor(before.queue_wait_total_us, after.queue_wait_total_us);
 
   MeasureEdgeLatency metric;
   metric.from_element_name = after.transport_from_element_name;

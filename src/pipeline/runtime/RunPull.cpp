@@ -762,10 +762,10 @@ PullStatus runtime::RunCore::pull(int timeout_ms, Sample& out, PullError* err,
     out = std::move(st->pipeline.out_queue.front());
     st->pipeline.out_queue.pop_front();
     st->pipeline.loan_stall = {};
-    st->outputs_pulled.fetch_add(1, std::memory_order_relaxed);
     {
-      const auto now = std::chrono::steady_clock::now();
       std::lock_guard<std::mutex> timing_lock(st->latency_mu);
+      const auto now = std::chrono::steady_clock::now();
+      st->outputs_pulled.fetch_add(1, std::memory_order_relaxed);
       if (!st->pull_timing_init) {
         st->first_pull_at = now;
         st->pull_timing_init = true;
