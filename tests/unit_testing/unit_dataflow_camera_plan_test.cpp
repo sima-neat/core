@@ -57,6 +57,7 @@
 #include "graphs/Fragments.h"
 #include "model/Model.h"
 #include "nodes/common/JpegParse.h"
+#include "nodes/io/CameraInput.h"
 #include "nodes/common/Output.h"
 #include "nodes/common/Queue.h"
 #include "nodes/groups/RtspDecodedInput.h"
@@ -1290,6 +1291,56 @@ void model_rows(const std::string& archive) {
   carried("model: an NV16 camera into an NV16 YOLOv8", camera_into(nv16, mjpeg422));
   carried("model: 2 NV16 cameras into an NV16 YOLOv8 (a merge)",
           merged(2, detector(&nv16), nullptr, mjpeg422), "SimaDecode", 2U, AfterBuild::Lost);
+  // A USB camera of format "YUYV" in front of a Model that reads NV12, NV16 or YUYV frames: the
+  // route is planned for the camera's YUYV frames, and the build goes on to look for the camera
+  // (none is connected here: the probe's text). A Model of another format is refused with
+  // misconfig.media_format before the camera is looked for.
+  const auto usb_yuyv_into = [](const Model& model) {
+    CameraInputOptions opt;
+    opt.transport = CameraTransport::USB;
+    opt.camera_name = "usb-0000:00:14.0-1";
+    opt.width = 640;
+    opt.height = 480;
+    opt.format = "YUYV";
+    Graph g;
+    g.add(nodes::CameraInput(opt));
+    g.add(model.preprocess());
+    g.add(model.inference());
+    g.add(model.postprocess());
+    g.add(nodes::Output());
+    return g;
+  };
+  const Model yuyv(archive, model_options(PreprocessColorFormat::YUYV));
+  for (const auto& [row, model] :
+       {std::pair<const char*, const Model*>{"model: a YUYV camera into an NV12 YOLOv8", &nv12},
+        {"model: a YUYV camera into an NV16 YOLOv8", &nv16},
+        {"model: a YUYV camera into a YUYV YOLOv8", &yuyv}}) {
+    std::string text;
+    try {
+      (void)usb_yuyv_into(*model).build(RunOptions{});
+    } catch (const std::exception& e) {
+      text = e.what();
+    }
+    require_contains(text, "CameraInput: no USB camera with ID 'usb-0000:00:14.0-1'", row);
+    std::cout << "[OK] " << row << "\n";
+  }
+  {
+    const char* const row = "model: a YUYV camera into a BGR YOLOv8";
+    std::string text;
+    std::string code;
+    try {
+      (void)usb_yuyv_into(bgr).build(RunOptions{});
+    } catch (const NeatError& e) {
+      text = e.what();
+      code = e.report().error_code;
+    }
+    require(code == error_codes::kMediaFormat, std::string(row) + ": code " + code + ": " + text);
+    require_contains(text,
+                     "\nExpected format: BGR (the Model's input format)\nReceived format: YUYV "
+                     "(format \"YUYV\")",
+                     row);
+    std::cout << "[OK] " << row << "\n";
+  }
   // A tap beside a Motion JPEG camera's decoder (graphs::Branch behind RtspEncodedInput) whose
   // frames go into a Model: U1 carries H.264 taps only, whatever the Model reads; a Model that does
   // not read the decoder's NV16 frames is misconfig.media_format first, as without the tap.

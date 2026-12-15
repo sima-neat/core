@@ -1199,15 +1199,24 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
     return "it is an image frontend (it publishes image planes)";
   }
   std::string format = upper(payload.input_img_type);
-  // A camera's frames: a Model that reads NV12 or NV16 frames takes a camera of either, the
-  // request made for the camera's own format (the model's tensor side is the same).
+  // A camera's frames: a Model that reads NV12 or NV16 frames takes a camera of either, and one
+  // that reads NV12, NV16 or YUYV frames a YUYV camera, the request made for the camera's own
+  // format (the model's tensor side is the same). A YUYV request takes the frame's colour: the
+  // program's PreprocOptions::input_color when it set one, else the camera's (CameraInfo::color).
   si::ProcessCvuStagePayload camera_payload;
   const si::ProcessCvuStagePayload* request_payload = &payload;
-  if (decoded && (format == "NV12" || format == "NV16")) {
+  const bool camera_yuyv = decoded && decoded->format == DataflowDecodedFrame::Format::YUYV;
+  if (decoded && (format == "NV12" || format == "NV16" || (camera_yuyv && format == "YUYV"))) {
     const char* const own = dataflow_frame_format_name(decoded->format);
-    if (format != own) {
+    if (format != own || camera_yuyv) {
       camera_payload = payload;
       camera_payload.input_img_type = own;
+      if (camera_yuyv && !camera_payload.input_color) {
+        ImageColorOptions color;
+        color.matrix = decoded->matrix;
+        color.range = decoded->range;
+        camera_payload.input_color = color;
+      }
       request_payload = &camera_payload;
       format = own;
     }
@@ -1216,7 +1225,9 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
   // NV16 frames come from a camera's decoder only (a 4:2:2 Motion JPEG camera, DECISIONS.md 114
   // (d)): its frame is one buffer of two planes, as an NV12 decoder's.
   const bool nv16 = format == "NV16" && decoded;
-  if (format != "RGB" && format != "BGR" && !nv12 && !nv16) {
+  // YUYV frames come from a USB camera only: one packed plane at the camera's pitch.
+  const bool yuyv = format == "YUYV" && camera_yuyv;
+  if (format != "RGB" && format != "BGR" && !nv12 && !nv16 && !yuyv) {
     return "it reads " + (format.empty() ? std::string("an unnamed format") : format) +
            " frames: only packed RGB and BGR frames and NV12 frames run (I420 and NV16 are other "
            "plane layouts, GRAY another packing)";
@@ -1284,12 +1295,13 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
     if (frame.height <= 0) {
       frame.height = frame.seed_height;
     }
-    const auto bound = [nv12, nv16](std::int64_t declared_bound, std::size_t envelope) {
+    const auto bound = [nv12, nv16, yuyv](std::int64_t declared_bound, std::size_t envelope) {
       std::int64_t value = static_cast<std::int64_t>(envelope);
       if (declared_bound > 0 && declared_bound < value) {
         value = declared_bound;
       }
-      return nv12 || nv16 ? value & ~std::int64_t{1} : value; // a YUV frame's sizes are even
+      return nv12 || nv16 || yuyv ? value & ~std::int64_t{1}
+                                  : value; // a YUV frame's sizes are even
     };
     frame.width = bound(frame.width, envelope_width);
     frame.height = bound(frame.height, envelope_height);
@@ -1302,10 +1314,20 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
     frame.from = "the stage's largest frame (the camera's size is known once it is connected)";
     camera.width = static_cast<std::uint32_t>(frame.width);
     camera.height = static_cast<std::uint32_t>(frame.height);
-    camera.pitch = camera.width;
-    camera.uv_offset = std::uint64_t{camera.pitch} * camera.height;
-    camera.bytes = camera.uv_offset + (nv16 ? camera.uv_offset : camera.uv_offset / 2U);
-    camera.format = nv16 ? DataflowDecodedFrame::Format::NV16 : DataflowDecodedFrame::Format::NV12;
+    if (yuyv) {
+      // One packed plane, two bytes a pixel.
+      camera.pitch = camera.width * 2U;
+      camera.bytes = std::uint64_t{camera.pitch} * camera.height;
+      camera.format = DataflowDecodedFrame::Format::YUYV;
+      camera.matrix = decoded->matrix;
+      camera.range = decoded->range;
+    } else {
+      camera.pitch = camera.width;
+      camera.uv_offset = std::uint64_t{camera.pitch} * camera.height;
+      camera.bytes = camera.uv_offset + (nv16 ? camera.uv_offset : camera.uv_offset / 2U);
+      camera.format =
+          nv16 ? DataflowDecodedFrame::Format::NV16 : DataflowDecodedFrame::Format::NV12;
+    }
   }
   // The seed is a frame the Run will be pushed: it must be one the stage takes. A seed of the
   // bound's size is checked as the bound, below.
@@ -1372,7 +1394,16 @@ std::string plan_frame_stage(const si::StageStaticSpec& stage, bool first, bool 
   if (const std::string why = pad_to_mla_input(next, out_needs.front(), planned); !why.empty()) {
     return why;
   }
-  if (decoded) {
+  if (yuyv) {
+    // A YUYV camera's frame: one port of bytes, the camera's buffer, its one packed plane at 0.
+    kernel.packed_inputs.push_back({request.inputs[0], 0U, in_needs[0].storage_bytes});
+    planned.input_bytes = camera.bytes;
+    if (kernel.packed_inputs[0].bytes > camera.bytes) {
+      return "the camera's YUYV plane does not lie in its frame's bytes";
+    }
+    route.frame_shape = {static_cast<std::int64_t>(planned.input_bytes)};
+    route.planar_input = true;
+  } else if (decoded) {
     // A camera decoder's frame: one port of bytes, the decoder's buffer, each plane read where the
     // decoder wrote it.
     const std::uint64_t at[2] = {camera.y_offset, camera.uv_offset};
