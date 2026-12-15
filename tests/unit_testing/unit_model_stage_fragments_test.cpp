@@ -591,6 +591,12 @@ RUN_TEST(
       split_graph.add(post);
       split_graph.add(nodes::Output("classes"));
       check_saved_model_contracts(split_graph, save_path, 1, "linked split stages");
+      Model::Options unknown_target;
+      unknown_target.advanced_execution.postprocess_target = "EV47";
+      require_neat_error([&] { (void)Model(fixture.tar_path, unknown_target).inference(); },
+                         error_codes::kOptionOutOfRange, "advanced_execution.postprocess_target",
+                         "'EV47'");
+
       for (Graph* stages : {&split_graph, &full_stage}) {
         stages->save(save_path.string());
         std::ifstream in(save_path);

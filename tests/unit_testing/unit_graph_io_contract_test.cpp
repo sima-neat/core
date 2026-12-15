@@ -710,7 +710,7 @@ RUN_TEST(
         };
         mutated = saved;
         mutated["model_execution"]["preprocess_target"] = "EV47";
-        refuse_target(mutated, "model_execution");
+        refuse_target(mutated, "graph options");
         mutated = saved;
         mutated["model_fragments"][0]["route_options"]["processcvu_requested_run_target"] = "EV47";
         refuse_target(mutated, "model_fragments[0]");
@@ -720,6 +720,8 @@ RUN_TEST(
         refuse_target(mutated, "model_fragments[0]");
         mutated["model_fragments"][0]["model_options"]["advanced_execution"]["postprocess_target"] =
             "Auto";
+        // A newer advanced_execution target overrides the legacy field, which is then not checked.
+        mutated["model_fragments"][0]["model_options"]["processcvu"]["post_run_target"] = "EV47";
         mutated["model_execution"]["preprocess_target"] = "";
         write_text(path, mutated.dump());
         (void)Graph::load(path);

@@ -2354,11 +2354,9 @@ Graph Graph::load(const std::string& path) {
     };
 
     GraphOptions graph_options;
-    const char* options_context = "graph options";
     try {
       if (!fragments.empty()) {
         if (const auto* execution = optional_object(*root.obj, "model_execution")) {
-          options_context = "model_execution";
           graph_options.advanced_execution = parse_execution_json(*execution);
           graph_options.processcvu_requested_run_target =
               scalar_field(*execution, "processcvu_requested_run_target",
@@ -2383,7 +2381,7 @@ Graph Graph::load(const std::string& path) {
       try {
         return Graph(string_field(*root.obj, "graph_name"), graph_options);
       } catch (const NeatError& e) {
-        rethrow_load_error(e, std::string(options_context) + " (path='" + path + "')");
+        rethrow_load_error(e, "graph options (path='" + path + "')");
       }
     }();
     graph.opt_.element_name_suffix = graph_options.element_name_suffix;
