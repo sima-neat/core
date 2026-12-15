@@ -241,6 +241,16 @@ box_array = boxes[0].to_numpy(copy=True)
 
 У Python `Sample` є ітерабельним. Зразок, що не є набором, поводиться як один логічний елемент, а набір ітерується за своїми `fields`.
 
+У Python під час читання `sample.tensor` або `sample.tensors` метадані тензора копіюються, а самі дані залишаються спільними. Якщо змінити `sample.tensor.route.name` безпосередньо, зміна торкнеться лише тимчасової копії. Щоб оновити зразок, відредагуйте копію та знову присвойте її відповідному полю.
+
+```python
+tensor = sample.tensor
+tensor.route.name = "boxes"
+sample.tensor = tensor
+```
+
+Для `TensorSet` прочитайте список один раз за допомогою `tensors = sample.tensors`. Відредагуйте елементи та знову присвойте весь список полю за допомогою `sample.tensors = tensors`.
+
 ### Вибір `TensorSet` або `Bundle`
 
 `TensorSet` і `Bundle` містять кілька елементів корисних даних, але вони означають різні речі:

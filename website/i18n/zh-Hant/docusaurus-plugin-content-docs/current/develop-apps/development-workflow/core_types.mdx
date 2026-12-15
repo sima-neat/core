@@ -242,6 +242,16 @@ box_array = boxes[0].to_numpy(copy=True)
 
 Python `Sample` 是一個可迭代的物件。非 Bundle 樣本的行為就像一個邏輯項目；Bundle 會迭代其 `fields`。
 
+在 Python 中，讀取 `sample.tensor` 或 `sample.tensors` 時會複製張量的中繼資料，並共用底層資料。直接修改 `sample.tensor.route.name` 只會變更暫時的副本。若要更新樣本，請編輯副本後再將它指派回原本的欄位。
+
+```python
+tensor = sample.tensor
+tensor.route.name = "boxes"
+sample.tensor = tensor
+```
+
+使用 `TensorSet` 時，請用 `tensors = sample.tensors` 讀取一次清單。編輯項目後，再用 `sample.tensors = tensors` 將整份清單指派回原本的欄位。
+
 ### 選擇 `TensorSet` 或 `Bundle`
 
 `TensorSet` 和 `Bundle` 都攜帶多個有效載荷，但它們代表不同的意義：
