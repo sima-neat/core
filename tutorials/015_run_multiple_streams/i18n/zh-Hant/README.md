@@ -17,11 +17,11 @@
 
 前幾章介紹了單一輸入和單一輸出。真正的多攝影機和並行分支系統則更複雜：多個串流獨立進行，它們的結果必須在任何後續處理之前正確地*重新合併*。本章將展示用於實現此目的的合併基本元件——一個具有兩個命名輸入和一個命名輸出的合併圖，該圖僅在雙方都產生匹配的影格時才會輸出一個組合。
 
-您推送的每個樣本都帶有一個 `stream_id` 和一個 `frame_id`。合併策略 `ByFrame` 會等待，直到兩個命名輸入（`left` 和 `right`）都傳遞了具有相同 `frame_id` 的樣本，然後輸出精確一個組合。最後，您將建立一個合併圖，通過其兩個輸入將確定性的每個串流/每個影格的工作負載分發出去，並將合併的組合拉回——驗證輸出計數，並驗證每個組合都包含兩個欄位。
+每個推送的樣本都帶有 `stream_id` 和 `frame_id`。合併策略 `ByFrame` 會等到兩個具名輸入（`left` 和 `right`）都收到 `frame_id` 相同的樣本，再輸出合併後的 bundle。範例會逐對確認 bundle 包含兩個欄位，而且 bundle 與兩個欄位的 ID 均與推送時的值相同。
 
 ### 建立合併圖 {#step-build-combine-graph}
 
-`graphs::Combine` (C++) / `graphs.combine` (Python) 傳回一個普通的公共 `Graph` 片段——除了其形狀之外，它沒有什麼特別之處：兩個命名輸入、一個命名輸出和一個合併策略。我們將 `["left", "right"]` 作為輸入名稱，將 `"combined"` 作為輸出名稱，並將 `CombinePolicy.ByFrame` 傳遞給它，以選擇影格 ID 匹配。列印 `describe()` 會顯示生成的拓撲結構，而 `build()` 會將描述轉換為可執行的句柄。該圖預設以非同步方式運行，因此每個串流都可以獨立地進行。
+`graphs::Combine`（C++）與 `graphs.combine`（Python）都會傳回公開 API 的 `Graph` 片段。傳入 `["left", "right"]` 作為輸入名稱、`"combined"` 作為輸出名稱，再指定 `CombinePolicy.ByFrame`，讓配對依據影格 ID 進行。C++ 範例使用 `describe()` 輸出圖的拓撲。兩個範例都呼叫 `build()` 來建立可執行的物件。
 
 輸出佇列是有限制的。與為整個工作負載分配足夠的佇列空間不同，此範例在推送下一對之前，會先拉取每個合併的組合。生產者和消費者同步進行，因此隨著影格計數的增加，記憶體使用量保持在有限的範圍內。
 
@@ -29,7 +29,7 @@
 
 ### 推送串流 {#step-push-streams}
 
-現在我們驅動工作負載。對於每個影格和每個串流，我們都會合成一個小的確定性 RGB 樣本，並標記其 `stream_id` 和一個唯一的 `frame_id`，然後將其推送到*兩個*命名輸入中。由於 ID 是確定性地計算的 (`frame * streams + sid`)，因此合併具有明確的配對關係——`left` 影格 N 始終具有匹配的 `right` 影格 N。在匹配的 `right` 推送之後，我們會在移動到下一對之前，先清空該對的合併輸出。
+對每個串流與影格的組合，分別向兩個具名輸入推送具有相同 `stream_id` 和 `frame_id` 的合成 RGB 樣本。公式 `frame * streams + sid` 讓每一對在整個工作負載中都具有唯一的影格 ID。這很重要，因為 `ByFrame` 使用影格 ID 而非串流 ID 來配對。取出這一對的輸出後，再推送下一對。
 
 **C++：**每個樣本都是明確地建構而成，作為一個 `Sample`，它包含一個 `Tensor`（HWC、UInt8、RGB），並設定了 `frame_id` 和 `stream_id`；`run.push("left", sample)` 會傳回一個布林值，您應該將其與 `run.last_error()` 進行比較。
 
@@ -37,15 +37,17 @@
 
 ### 提取每個已合併的 bundle {#step-pull-bundles}
 
-在每次配對成功推送後，我們會從指定的輸出 `"combined"` 提取一次。每次成功的提取都會傳回執行階段在兩個輸入都傳遞了該幀之後發出的 bundle。在產生資料的同時進行提取，可以防止受限的輸出佇列填滿，並將反壓傳播到輸入端。兩個範例都會驗證每個 bundle 是否包含兩個已合併的欄位，然後呼叫 `close()` 以乾淨地結束執行。預期的 bundle 數量等於 `streams * frames`，證明沒有遺漏任何配對。
+推送一對樣本後，從 `"combined"` 取出一次結果，逾時設為兩秒。確認結果是包含兩個欄位的 bundle，再比對 bundle 的 `stream_id` 和 `frame_id` 以及兩個欄位的 ID，確認它們與剛推送的一對樣本相符。bundle 的標頭只會沿用其中一個輸入的 ID，因此只檢查標頭會漏掉另一個欄位的不一致。所有檢查都通過後才將該 bundle 計入總數。這種逐對檢查的方式不假設同時處理多對樣本時，輸出會依推送順序抵達。
 
-**C++：**`run.pull("combined", timeout_ms)` 傳回一個可選的 bundle；我們讀取 `bundle.stream_id` 和 `bundle.fields.size()`，並驗證每個 bundle 是否具有兩個欄位。
+**C++：** `run.pull("combined", timeout_ms)` 會傳回以 optional 包裝的樣本。若沒有輸出、樣本不是包含兩個欄位的 bundle，或任何 ID 與預期不同，範例就會停止。
 
-**Python：**`run.pull("combined", 2000)` 傳回 bundle 或 `None`；如果發生逾時，該範例會立即失敗，並驗證每個 bundle 的欄位數量。
+**Python：** `run.pull("combined", 2000)` 會傳回樣本或 `None`。執行相同的檢查，並在 `finally` 中呼叫 `run.close()`，確保檢查失敗時也會結束執行。
 
 ## Run
 
 本章不需要模型封存檔。從 **Neat 安裝根目錄**（包含 `share/` 和 `lib/` 的目錄）執行 **Python** 和 **C++（預先建置）** 命令；從 **程式碼庫根目錄** 執行 **從原始碼建置** 命令。
+
+`--streams` 和 `--frames` 都必須為正數。
 
 **Python:**
 ```bash
@@ -66,7 +68,7 @@ python3 share/sima-neat/tutorials/015_run_multiple_streams/run_multiple_streams.
   --streams 8 --frames 4
 ```
 
-預期的輸出（C++ 建置也會列印圖的描述；兩個建置都會列印前幾個 bundle）：
+若每一對都通過檢查，摘要中的 bundle 數量就是 `streams * frames`。單憑數量無法驗證配對是否正確。以八個串流、每個四個影格為例，預覽前幾個 bundle 後，會看到以下摘要（C++ 範例也會輸出圖的說明）：
 
 ```text
 received=32 fields=2

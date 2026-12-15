@@ -248,3 +248,47 @@ def test_tutorial_runs(folder: str, py_path: Path) -> None:
         f"--- STDOUT ---\n{r.stdout}\n"
         f"--- STDERR ---\n{r.stderr}"
     )
+  if tid == "012":
+    lines = r.stdout.splitlines()
+    assert not any(line.startswith("validate_error_code=") for line in lines), r.stdout
+    assert "inputs_enqueued=1 outputs_pulled=1" in lines, r.stdout
+    assert any(re.fullmatch(r"measure_text_size=[1-9][0-9]*", line) for line in lines), r.stdout
+  elif tid == "015":
+    lines = r.stdout.splitlines()
+    assert "received=32 fields=2" in lines, r.stdout
+    assert "[OK] 015_run_multiple_streams" in lines, r.stdout
+
+
+@pytest.mark.parametrize(
+    "stream_id,frame_id",
+    [("0", 1), ("wrong-stream", 0)],
+    ids=["frame", "stream"],
+)
+def test_015_rejects_wrong_identity(
+    stream_id: str,
+    frame_id: int,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+  if not PYNEAT_AVAILABLE:
+    _skip_or_fail("pyneat is not importable in this Python environment")
+
+  script = _tutorial_script_path(TUTORIALS_ROOT / "015_run_multiple_streams")
+  spec = importlib.util.spec_from_file_location("tutorial_015_run_multiple_streams", script)
+  assert spec is not None and spec.loader is not None
+  tutorial = importlib.util.module_from_spec(spec)
+  spec.loader.exec_module(tutorial)
+  make_rgb_sample = tutorial.make_rgb_sample
+
+  # Misstamp both inputs so the join still succeeds and the tutorial must reject the result.
+  def make_wrong_sample(_stream_id: str, _frame_id: int):
+    return make_rgb_sample(stream_id, frame_id)
+
+  monkeypatch.setattr(tutorial, "make_rgb_sample", make_wrong_sample)
+  diagnostic = (
+      "combined: expected stream_id=0 frame_id=0, "
+      f"got stream_id={stream_id} frame_id={frame_id}"
+  )
+  with pytest.raises(RuntimeError, match=re.escape(diagnostic)):
+    tutorial.main([str(script), "--streams", "1", "--frames", "1"])
+  assert "[OK]" not in capsys.readouterr().out
