@@ -990,11 +990,21 @@ dataflow_camera_on_event(std::shared_ptr<pipeline_internal::SourceEvents> events
   };
 }
 
+std::string_view dataflow_camera_runtime_text(std::string_view text) {
+  for (const std::string_view source : {"media::CameraSource: ", "CameraSource: ", "UvcSource: "}) {
+    if (text.starts_with(source)) {
+      return text.substr(source.size());
+    }
+  }
+  return text;
+}
+
 DataflowCameraFaultError dataflow_camera_fault_error(media::CameraFault fault,
                                                      std::string_view runtime_text,
                                                      std::string_view where,
                                                      std::string_view subject) {
   using F = media::CameraFault;
+  runtime_text = dataflow_camera_runtime_text(runtime_text);
   const std::string text =
       std::string(where) + ": " + std::string(subject) + ": " + std::string(runtime_text);
   const auto not_carried = [&](const char* code) {
@@ -1048,8 +1058,10 @@ void throw_dataflow_camera_fault(const simaai::dataflow::Error& error, std::stri
 void dataflow_local_camera_disconnected(pipeline_internal::SourceEvents* events,
                                         DataflowCameraEnd& end,
                                         const simaai::dataflow::Status& why) {
-  const char* reason =
-      why && why->message && *why->message ? why->message : "the camera was disconnected";
+  // The runtime's text without its class name (a suffix of the same static text).
+  const char* reason = why && why->message && *why->message
+                           ? dataflow_camera_runtime_text(why->message).data()
+                           : "the camera was disconnected";
   {
     // Recorded before the warning and the event, and all before the source finishes its port: a
     // pull that finds the end reads why, and the application finds the event first.

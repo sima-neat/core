@@ -644,6 +644,12 @@ DataflowCameraFaultError dataflow_camera_fault_error(simaai::dataflow::media::Ca
                                                      std::string_view where,
                                                      std::string_view subject);
 
+// The runtime's text of a local camera's failure without the runtime class name it starts with
+// ("UvcSource: ", "CameraSource: ", "media::CameraSource: "): what Core prints says what failed,
+// not which of the runtime's classes saw it. Any other text as it is. The result is a suffix of
+// `text`.
+std::string_view dataflow_camera_runtime_text(std::string_view text);
+
 // Throws the NeatError of dataflow_camera_fault_error, if `error` is a local camera's (its
 // CameraFault is not None); else returns.
 void throw_dataflow_camera_fault(const simaai::dataflow::Error& error, std::string_view where,
