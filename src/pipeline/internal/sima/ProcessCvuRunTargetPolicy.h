@@ -57,6 +57,9 @@ struct ProcessCvuBackendDecision {
   std::string reason; ///< Human-readable reason for the decision (for diagnostics).
 };
 
+void validate_processcvu_run_targets(const ProcessCvuOptions& options,
+                                     const std::string& requested);
+
 /// Normalize a run-target token (case-fold, alias collapse) — e.g., `"a65"` -> `"A65"`.
 std::string normalize_processcvu_run_target_token(std::string value);
 
