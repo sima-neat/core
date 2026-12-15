@@ -329,7 +329,9 @@ std::vector<GraphNodeMetrics> delta_node_metrics(const GraphMetricsReport& befor
 struct runtime::MeasurementObservers {
   explicit MeasurementObservers(std::uint64_t epoch) : epoch(epoch) {}
 
-  void disarm_queues() {
+  void disarm_window(RunCore& core) {
+    if (core.graph_execution_)
+      core.graph_execution_->message_trace_enabled.store(false, std::memory_order_release);
     if (queue_timing)
       queue_timing->active.store(false, std::memory_order_release);
   }
@@ -344,7 +346,6 @@ struct runtime::MeasurementObservers {
   }
 
   void retire(const std::shared_ptr<RunCore>& core) {
-    disarm_queues();
     disarm_trace(core);
     if (linear_input_measurement) {
       linear_input_measurement->discard(epoch);
@@ -393,7 +394,7 @@ struct MeasureScope::Impl {
       std::lock_guard<std::mutex> lock(core->latency_mu);
       if (core->measurement_epoch == measurement_epoch) {
         if (observers)
-          observers->disarm_queues();
+          observers->disarm_window(*core);
         core->measurement_observers.reset();
         core->measurement_active = false;
         core->measurement_output_timing_init = false;
@@ -458,7 +459,7 @@ MeasureReport MeasureScope::stop() {
     owns_window = core->measurement_epoch == impl_->measurement_epoch;
     if (owns_window) {
       if (observers)
-        observers->disarm_queues();
+        observers->disarm_window(*core);
       core->measurement_active = false;
       core->measurement_output_timing_init = false;
       latency_samples.swap(core->measurement_latencies_ms);
@@ -759,7 +760,7 @@ MeasureScope run_internal::start_measurement_on_core(std::shared_ptr<runtime::Ru
     if (auto previous = impl->core->measurement_observers.lock()) {
       {
         std::lock_guard<std::mutex> lock(impl->core->latency_mu);
-        previous->disarm_queues();
+        previous->disarm_window(*impl->core);
         impl->core->measurement_graph_entries.reset();
         impl->core->measurement_active = false;
         impl->core->measurement_output_timing_init = false;
@@ -815,7 +816,7 @@ MeasureScope run_internal::start_measurement_on_core(std::shared_ptr<runtime::Ru
     observers->trace_identity_applied = true;
     pipeline_internal::apply_lttng_trace_identity(
         impl->core, identities.node_metrics, trace_context.run_id_hash, trace_context.graph_id_hash,
-        true, impl->trace_messages, impl->measurement_epoch, &impl->trace_plugin_instances);
+        true, impl->measurement_epoch, &impl->trace_plugin_instances);
     if (impl->trace_plugins && !graph)
       observers->linear_input_measurement =
           impl->core->pipeline.stream.input_publication_measurement();
@@ -855,6 +856,8 @@ MeasureScope run_internal::start_measurement_on_core(std::shared_ptr<runtime::Ru
       observers->queue_timing->start = impl->start;
       observers->queue_timing->active.store(true, std::memory_order_release);
     }
+    if (graph && impl->trace_messages && observers->lttng_metrics)
+      impl->core->graph_execution_->message_trace_enabled.store(true, std::memory_order_release);
     if (observers && observers->linear_input_measurement)
       observers->linear_input_measurement->start(impl->measurement_epoch);
   }

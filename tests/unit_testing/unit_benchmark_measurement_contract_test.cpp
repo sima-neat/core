@@ -1,5 +1,6 @@
 #include "pipeline/internal/sima/BoxDecodeKernelAdmission.h"
 #include "support/legacy_input_memory_policy.h"
+#include "support/trace_probe.h"
 #ifndef SIMA_NEAT_INTERNAL
 #define SIMA_NEAT_INTERNAL 1
 #endif
@@ -1543,6 +1544,42 @@ void exclude_trace_startup(bool named) {
                "post-setup inference rate");
 }
 
+trace_fixture::ProbeState& add_trace_probe(const simaai::neat::Run& run) {
+  const auto& pipes = simaai::neat::run_internal::core(run)->graph_execution().pipelines;
+  require(pipes.size() == 1 && pipes.front()->run_core, "expected a live pipeline segment");
+  auto* pipeline = pipes.front()->run_core->pipeline.stream.pipeline_handle();
+  auto* probe = reinterpret_cast<trace_fixture::TraceProbe*>(
+      g_object_new(trace_fixture::trace_probe_get_type(), "name", "probe", nullptr));
+  require(gst_bin_add(GST_BIN(pipeline), GST_ELEMENT(probe)), "could not install trace probe");
+  return *probe->state;
+}
+
+void graph_message_trace_window() {
+  using namespace simaai::neat;
+  PrivateTraceCommands fixture;
+  auto run = make_measured_named_graph();
+  const auto& execution = run_internal::core(run)->graph_execution();
+  auto& probe = add_trace_probe(run);
+  // Complete a handoff synchronously after the element commits its identity, before activation.
+  probe.on_enable = std::packaged_task<void()>([&] {
+    submit_measured_frame(run, 0);
+    require(!execution.message_trace_enabled.load(), "message trace admitted pre-window work");
+  });
+  auto warmup = probe.on_enable.get_future();
+  auto options = make_fast_measure_options();
+  options.include_message_latency = true;
+  auto scope = run.start_measurement(options);
+  require(probe.enabled && warmup.wait_for(std::chrono::seconds(0)) == std::future_status::ready,
+          "identity setup did not run the warmup");
+  warmup.get();
+  require(execution.message_trace_enabled.load(), "message gate closed during measurement");
+  submit_measured_frame(run, 1);
+  const auto report = scope.stop();
+  require(report.outputs == 1 && !execution.message_trace_enabled.load(),
+          "message gate must close with the one-frame window");
+  run.close();
+}
+
 void graph_replaces_trace_with_auto(bool plugins) {
   using namespace simaai::neat;
   PrivateTraceCommands fixture;
@@ -1956,6 +1993,7 @@ RUN_TEST(
 
       run_case("linear_trace_start", [] { exclude_trace_startup(false); });
       run_case("graph_trace_start", [] { exclude_trace_startup(true); });
+      run_case("message_window", graph_message_trace_window);
       run_case("both_auto", [] { graph_replaces_trace_with_auto(true); });
       run_case("message_auto", [] { graph_replaces_trace_with_auto(false); });
       run_case("another_trace", [] { graph_optional_trace_unavailable(true); });
