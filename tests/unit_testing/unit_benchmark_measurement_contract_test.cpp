@@ -1407,6 +1407,7 @@ public:
       script << "#!/bin/sh\nprintf '%s\\n' '" << name << "' >> \"$SIMA_NEAT_TEST_TRACE_MARKER\"\n"
              << R"sh(
 dir=${0%/*}
+if [ "$1" = stop ] && [ -f "$dir/fail-stop" ]; then exit 1; fi
 if [ "$1" = start ]; then
   [ ! -f "$dir/fail" ] || exit 1
   if [ -f "$dir/gate" ]; then
@@ -1574,6 +1575,24 @@ void graph_optional_trace_unavailable(bool occupied) {
   owner.reset();
   run.close();
   other.close();
+}
+
+void graph_plugin_only_trace_failure() {
+  using namespace simaai::neat;
+  PrivateTraceCommands fixture;
+  auto run = make_measured_named_graph();
+  auto options = make_fast_measure_options();
+  options.include_plugin_latency = true;
+  options.plugin_latency_source = MetricsTraceSource::Auto;
+  auto previous = run.start_measurement(options);
+  auto next = run.start_measurement(options);
+  previous = std::move(next);
+  std::ofstream(fixture.directory() / "fail-stop").close();
+  const auto report = previous.stop();
+  require(report.plugin_latency_status == "failed" && report.message_latency_status == "off" &&
+              report.message_latency_source == "none",
+          "collector failure must not enable message tracing");
+  run.close();
 }
 
 void graph_auto_trace_off() {
@@ -1905,6 +1924,7 @@ RUN_TEST(
       run_case("message_auto", [] { graph_replaces_trace_with_auto(false); });
       run_case("another_trace", [] { graph_optional_trace_unavailable(true); });
       run_case("failed_trace", [] { graph_optional_trace_unavailable(false); });
+      run_case("plugin_only_failure", graph_plugin_only_trace_failure);
       run_case("auto_off", graph_auto_trace_off);
       run_case("latest_measurement", graph_latest_measurement);
       run_case("two_outputs", graph_two_output_cadence);
