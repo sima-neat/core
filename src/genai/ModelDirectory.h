@@ -11,7 +11,6 @@ struct ModelDirectoryInfo {
   GenAITask task = GenAITask::VisionLanguage;
   bool accepts_text = false;
   bool accepts_image = false;
-  bool accepts_audio = false;
 };
 ModelDirectoryInfo inspect_model_directory(const std::filesystem::path& model_dir);
 bool has_vision_capability(const nlohmann::json& config);
