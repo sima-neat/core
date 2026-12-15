@@ -1,5 +1,6 @@
 #include <simaai/scheduler/client/tensor_buffer.h>
 #include <simaai/scheduler/client/memory_access.h>
+#include <simaai/scheduler/client/dma_memory.h>
 // src/pipeline/internal/SampleUtil.cpp
 #include "pipeline/internal/SampleUtil.h"
 #include "gst/GstSampleAttributes.h"
@@ -2696,6 +2697,75 @@ bool tensor_has_dmabuf_memory(const Tensor& tensor) {
     return gst_is_dmabuf_memory(gst_buffer_peek_memory(buffer, tensor.route.memory_index));
   }
   return buffer_has_dmabuf_memory(buffer);
+}
+
+namespace {
+
+// The dma-buf GstMemory holding a dense tensor's bytes, or null. `memory_count`, when given,
+// receives the number of memories of the tensor's buffer.
+GstMemory* dense_tensor_dmabuf_memory(const Tensor& tensor, guint* memory_count = nullptr) {
+  if (!tensor.storage || tensor.storage->kind != StorageKind::GstSample ||
+      !tensor.storage->holder || !tensor.is_dense() || !tensor.is_contiguous() ||
+      tensor.byte_offset < 0 || tensor.route.memory_index < -1)
+    return nullptr;
+  auto* sample = static_cast<GstSample*>(tensor.storage->holder.get());
+  auto* buffer = sample && GST_IS_SAMPLE(sample) ? gst_sample_get_buffer(sample) : nullptr;
+  const guint count = buffer ? gst_buffer_n_memory(buffer) : 0U;
+  int index = tensor.route.memory_index;
+  if (index < 0 && count == 1U)
+    index = 0;
+  if (index < 0 || static_cast<guint>(index) >= count)
+    return nullptr;
+  if (memory_count)
+    *memory_count = count;
+  GstMemory* memory = gst_buffer_peek_memory(buffer, static_cast<guint>(index));
+  return gst_is_dmabuf_memory(memory) ? memory : nullptr;
+}
+
+// What SiMa target flags say about EV74 reach: EV74 yes, an MLA DMS target no, none unknown.
+std::optional<bool> target_flags_reach_ev74(std::uint64_t flags) {
+  if (flags & GST_SIMAAI_MEMORY_TARGET_EV74)
+    return true;
+  if (flags & (GST_SIMAAI_MEMORY_TARGET_DMS0 | GST_SIMAAI_MEMORY_TARGET_DMS1 |
+               GST_SIMAAI_MEMORY_TARGET_DMS2 | GST_SIMAAI_MEMORY_TARGET_DMS3))
+    return false;
+  return std::nullopt;
+}
+
+} // namespace
+
+bool tensor_dmabuf_reaches_ev74(const Tensor& tensor) {
+  guint memory_count = 0U;
+  GstMemory* memory = dense_tensor_dmabuf_memory(tensor, &memory_count);
+  if (!memory)
+    return false;
+  // The selected memory's own target decides. The storage's flags are the union over every
+  // memory of the buffer, so they describe this memory only when it is the buffer's only one
+  // (a driver dma-buf keeps its placement only in the storage).
+  auto reach = target_flags_reach_ev74(GST_MINI_OBJECT_FLAGS(memory));
+  if (!reach && memory_count == 1U)
+    reach = target_flags_reach_ev74(tensor.storage->sima_mem_target_flags);
+  if (reach)
+    return *reach;
+  // The heap is known only for buffers the Scheduler's allocator made; nothing is mapped.
+  namespace dma = ::simaai::scheduler::client::dma;
+  const auto retained = dma::DmaBufMemory::retain(memory);
+  const auto heap = retained ? retained->knownHeapKind() : std::nullopt;
+  return heap == dma::HeapKind::Cma || heap == dma::HeapKind::CmaUncached;
+}
+
+std::optional<DmaBufRegion> tensor_dmabuf_region(const Tensor& tensor) {
+  GstMemory* memory = dense_tensor_dmabuf_memory(tensor);
+  if (!memory)
+    return std::nullopt;
+  std::size_t bytes = dtype_bytes(tensor.dtype);
+  for (const auto dim : tensor.shape)
+    if (dim < 0 || !safe_mul(bytes, static_cast<std::size_t>(dim), &bytes))
+      return std::nullopt;
+  const auto offset = static_cast<std::size_t>(tensor.byte_offset);
+  if (offset > memory->size || bytes > memory->size - offset)
+    return std::nullopt;
+  return DmaBufRegion{gst_dmabuf_memory_get_fd(memory), memory->offset + offset, bytes};
 }
 
 bool tensor_has_certified_terminal_host_memory(const Tensor& tensor) {

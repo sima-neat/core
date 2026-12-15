@@ -54,6 +54,12 @@ void internal::ImageTransformAccess::set_policy(
 
 namespace {
 
+// A Preproc step with patches publishes a rank-2 table, which has no channel axis to complete.
+bool publishes_patch_table(const Preproc& node) {
+  const auto* policy = internal::ImageTransformAccess::policy(node);
+  return policy && policy->step && policy->step->patches;
+}
+
 int channels_from_format(const std::string& fmt, int fallback) {
   if (!fmt.empty()) {
     const std::string up = upper_copy(fmt);
@@ -549,7 +555,7 @@ Preproc::Preproc(PreprocOptions opt) : opt_(std::move(opt)) {
   if (opt_.output_img_type.empty()) {
     opt_.output_img_type = opt_.input_img_type;
   }
-  if (opt_.output_channels() <= 0) {
+  if (opt_.output_channels() <= 0 && !publishes_patch_table(*this)) {
     opt_.set_output_shape(
         compact_shape({opt_.output_height(), opt_.output_width(),
                        channels_from_format(opt_.output_img_type, opt_.input_channels())}));
@@ -643,16 +649,25 @@ void Preproc::materialize_config_from_input_contract(const InputContract& contra
     if (policy->mode == internal::ImageTransformMode::Normalization && format != "RGB" &&
         format != "BGR" && format != "GRAY8" && format != "GRAY")
       throw std::invalid_argument("Normalization requires RGB/BGR/GRAY8; use ColorConvert first");
+    if (policy->mode == internal::ImageTransformMode::Step && format != "RGB")
+      throw std::invalid_argument("A Preproc step requires RGB input");
     if (policy->mode == internal::ImageTransformMode::Resize ||
-        policy->mode == internal::ImageTransformMode::Normalization)
+        policy->mode == internal::ImageTransformMode::Normalization ||
+        policy->mode == internal::ImageTransformMode::Step)
       opt_.output_img_type = format;
-    if (!policy->dynamic_input()) {
+    if (policy->step) {
+      // The step's canvas, never the input's size; a patch table has no image axes.
+      opt_.set_output_shape(internal::preproc_step_output_shape(*policy->step));
+      opt_.scaled_width = policy->step->width;
+      opt_.scaled_height = policy->step->height;
+    } else if (!policy->dynamic_input()) {
       opt_.set_output_shape({contract.height, contract.width, channels_from_format(format, 0)});
       opt_.scaled_width = contract.width;
       opt_.scaled_height = contract.height;
     }
-    opt_.set_output_shape(
-        {opt_.output_height(), opt_.output_width(), channels_from_format(opt_.output_img_type, 0)});
+    if (!policy->step || !policy->step->patches)
+      opt_.set_output_shape({opt_.output_height(), opt_.output_width(),
+                             channels_from_format(opt_.output_img_type, 0)});
     const bool yuv_output = opt_.output_img_type == "NV12" || opt_.output_img_type == "I420" ||
                             opt_.output_img_type == "NV16";
     if (yuv_output && opt_.pad_value != 0)
@@ -706,7 +721,7 @@ void Preproc::materialize_config_from_input_contract(const InputContract& contra
   if (opt_.output_img_type.empty()) {
     opt_.output_img_type = opt_.input_img_type;
   }
-  if (opt_.output_channels() <= 0) {
+  if (opt_.output_channels() <= 0 && !publishes_patch_table(*this)) {
     opt_.set_output_shape(
         compact_shape({opt_.output_height(), opt_.output_width(),
                        channels_from_format(opt_.output_img_type, opt_.input_channels())}));
@@ -936,6 +951,13 @@ OutputSpec Preproc::output_spec(const OutputSpec& input) const {
     out.layout = "Planar";
   }
   out.dtype = tensor_output ? "BFloat16" : "UInt8";
+  if (image_policy && image_policy->step && image_policy->step->patches) {
+    // A patch table: one row per patch, no image axes.
+    out.height = opt_.output_shape.at(0);
+    out.width = opt_.output_shape.at(1);
+    out.depth = 1;
+    out.layout = "HW";
+  }
   if (image_policy) {
     out.fps_num = input.fps_num;
     out.fps_den = input.fps_den;
@@ -1082,3 +1104,76 @@ std::shared_ptr<simaai::neat::Node> Preproc(PreprocOptions opt) {
 }
 
 } // namespace simaai::neat::nodes
+
+namespace simaai::neat::internal {
+
+ImageTransformPolicy step_policy(PreprocStep step) {
+  ImageTransformPolicy policy;
+  policy.mode = ImageTransformMode::Step;
+  policy.step = std::move(step);
+  return policy;
+}
+
+const char* preproc_step_interpolation(PreprocStep::Sampler sampler) {
+  switch (sampler) {
+  case PreprocStep::Sampler::Identity:
+    return "identity";
+  case PreprocStep::Sampler::BilinearFp32:
+    return "bilinear_fp32";
+  case PreprocStep::Sampler::AreaOpenCv:
+    return "area_opencv";
+  case PreprocStep::Sampler::BicubicAntialiasedQ15:
+    return "bicubic_antialiased_q15";
+  case PreprocStep::Sampler::BicubicAntialiasedQ22:
+    return "bicubic_antialiased_q22";
+  }
+  throw std::invalid_argument("Preproc step: invalid sampler");
+}
+
+std::vector<int> preproc_step_output_shape(const PreprocStep& step) {
+  if (!step.patches)
+    return {step.height, step.width, 3};
+  const auto& p = *step.patches;
+  return {(step.height / p.size) * (step.width / p.size), p.size * p.size * 3 * p.temporal};
+}
+
+// Only what Core cannot state as a request or an output is refused here. What the kernel admits
+// (sampler limits, patch bands, ROI lists) the kernel decides when the chain is built.
+std::optional<std::string> unsupported_preproc_step(const PreprocStep& step, int /*input_height*/,
+                                                    int /*input_width*/) {
+  if (!step.patches)
+    return std::nullopt;
+  const auto& p = *step.patches;
+  if (step.output == PreprocStep::Output::UInt8)
+    return std::string("UInt8 patch-ordered output is not available through Preproc in this Neat "
+                       "release");
+  if (p.size < 1 || p.temporal < 1 || step.height % p.size != 0 || step.width % p.size != 0)
+    return "patches of " + std::to_string(p.size) + " x " + std::to_string(p.size) + " (" +
+           std::to_string(p.temporal) + " frames) that do not tile a " +
+           std::to_string(step.width) + " x " + std::to_string(step.height) +
+           " canvas are not available through Preproc in this Neat release";
+  return std::nullopt;
+}
+
+std::shared_ptr<Node> preproc_step_node(PreprocStep step, std::string element_name) {
+  if (step.height <= 0 || step.width <= 0)
+    throw std::invalid_argument("Preproc step: the canvas must have pixels");
+  // Only what the step decides is set here: its canvas and output type. Sampling, geometry and
+  // arithmetic reach the kernel from the step itself.
+  PreprocOptions opt;
+  opt.element_name = std::move(element_name);
+  opt.output_shape = preproc_step_output_shape(step);
+  opt.scaled_width = step.width;
+  opt.scaled_height = step.height;
+  opt.output_dtype = step.output == PreprocStep::Output::BFloat16 ? "BF16" : "UINT8";
+  opt.normalize = false;
+  opt.aspect_ratio = false;
+  opt.tessellate = false;
+  opt.dynamic_input_dims = false;
+  auto node = std::make_shared<simaai::neat::Preproc>(std::move(opt));
+  ImageTransformAccess::set_policy(
+      *node, std::make_shared<const ImageTransformPolicy>(step_policy(std::move(step))));
+  return node;
+}
+
+} // namespace simaai::neat::internal

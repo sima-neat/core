@@ -6,7 +6,9 @@
 #include "pipeline/GraphOptions.h"
 #include "nodes/io/Input.h"
 
+#include <cstdint>
 #include <memory>
+#include <optional>
 #include <functional>
 #include <string>
 
@@ -34,6 +36,18 @@ bool buffer_has_only_dmabuf_memory(GstBuffer* buffer);
 bool holder_has_dmabuf_memory(const std::shared_ptr<void>& holder);
 bool tensor_has_dmabuf_memory(const Tensor& tensor);
 bool sample_has_dmabuf_memory(const Sample& sample);
+// The dma-buf region holding a dense tensor's bytes: its fd stays open while the tensor's
+// storage is held. Nothing when the selected memory is not a dma-buf.
+struct DmaBufRegion {
+  int fd = -1;
+  std::uint64_t offset = 0;
+  std::uint64_t bytes = 0;
+};
+std::optional<DmaBufRegion> tensor_dmabuf_region(const Tensor& tensor);
+// True when a dense tensor's dma-buf is memory the EV74 reaches: tagged for the EV74, or
+// allocated from the CMA heap and not tagged for an MLA memory. A dma-buf of unknown origin
+// (a system heap, a foreign exporter) is false.
+bool tensor_dmabuf_reaches_ev74(const Tensor& tensor);
 // Selected payload authority; never reclassifies host storage as DMA.
 bool tensor_has_certified_terminal_host_memory(const Tensor& tensor);
 bool tensor_has_framework_output_memory(const Tensor& tensor);

@@ -8,6 +8,7 @@ using Json = nlohmann::ordered_json;
 enum class GenAITask {
   VisionLanguage,
   ASR,
+  VisionLanguageAction,
 };
 
 /// Whisper decoding task for ASR requests.

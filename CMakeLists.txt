@@ -440,12 +440,15 @@ if (NOT SimaLMM_FOUND)
   # used in a non-LLiMa build.
   list(REMOVE_ITEM SIMANEAT_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/genai/ASRModel.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/genai/CameraPreproc.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/genai/GenAIModel.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/genai/GraphFragments.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/genai/GenAIInternal.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/genai/GenAIServer.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/genai/VisionLanguageActionModel.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/genai/VisionLanguageModel.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/genai/nodes/SpeechTranscriberNode.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/genai/nodes/VisionLanguageActionNode.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/genai/nodes/VisionLanguageNode.cpp")
 endif()
 

@@ -104,6 +104,15 @@ fs::path write_vlm(const fs::path& root, std::optional<bool> is_draft = std::nul
   return root;
 }
 
+fs::path write_vla(const fs::path& root) {
+  fs::create_directories(root / "devkit");
+  fs::create_directories(root / "elf_files");
+  std::ofstream out(root / "devkit" / "vla_config.json");
+  out << nlohmann::json{{"family", "test"}}.dump();
+  require(static_cast<bool>(out), "failed to write VLA config");
+  return root;
+}
+
 fs::path write_packaged_vlm(const fs::path& package, const std::string& name,
                             std::optional<bool> is_draft) {
   return write_vlm(package / name, is_draft);
@@ -230,4 +239,37 @@ RUN_TEST(
       require_throws_contains(
           [&] { (void)internal::provider_model_context(asr_root, asr_files, draft_files); },
           "one target and one draft");
+
+      const auto vla_root = write_vla(temp.path() / "vla");
+      const auto vla = internal::inspect_model_directory(vla_root);
+      require(vla.task == simaai::neat::genai::GenAITask::VisionLanguageAction &&
+                  vla.accepts_text && vla.accepts_image && !vla.draft_root.has_value(),
+              "vla_config.json must select the vision-language-action task");
+      const auto wrapped_vla_root = temp.path() / "wrapped-vla";
+      (void)write_vla(wrapped_vla_root / "sima_files");
+      require(internal::inspect_model_directory(wrapped_vla_root).root ==
+                  wrapped_vla_root / "sima_files",
+              "a VLA build tree must normalize to its sima_files runtime root");
+      auto vla_files = std::make_shared<TrackingProvider>(vla_root);
+      require(internal::provider_model_context(vla_root, vla_files).info.task ==
+                  simaai::neat::genai::GenAITask::VisionLanguageAction,
+              "provider-backed VLA must report its task");
+
+      // A directory naming two tasks is refused instead of loading one of them.
+      const auto vla_vlm_root = write_vla(write_vlm(temp.path() / "vla-vlm"));
+      require_throws_contains([&] { (void)internal::inspect_model_directory(vla_vlm_root); },
+                              "has both vlm_config.json and vla_config.json");
+      auto vla_vlm_files = std::make_shared<TrackingProvider>(vla_vlm_root);
+      require_throws_contains(
+          [&] { (void)internal::provider_model_context(vla_vlm_root, vla_vlm_files); },
+          "exactly one devkit/vlm_config.json");
+      const auto vla_asr_root = write_vla(temp.path() / "vla-asr");
+      std::ofstream(vla_asr_root / "devkit/whisper_config.json") << "{}";
+      require_throws_contains([&] { (void)internal::inspect_model_directory(vla_asr_root); },
+                              "has both whisper_config.json and vla_config.json");
+      const auto empty_root = temp.path() / "no-task";
+      fs::create_directories(empty_root / "devkit");
+      fs::create_directories(empty_root / "elf_files");
+      require_throws_contains([&] { (void)internal::inspect_model_directory(empty_root); },
+                              "missing vlm_config.json, whisper_config.json or vla_config.json");
     }));

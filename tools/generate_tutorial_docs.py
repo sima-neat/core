@@ -106,7 +106,7 @@ CATEGORY_TUTORIAL_ORDER = {
     "Models & Inference": [1, 2, 3, 5, 6, 7, 9, 10, 11],
     "Graphs & Pipelines": [4, 8, 13, 14, 15, 12, 16, 17],
     "Cameras & Streaming": [18, 23],
-    "GenAI": [21, 19, 20, 22],
+    "GenAI": [21, 19, 20, 22, 30],
     "PCIe Co-Processing": [24, 25, 26, 27, 28],
 }
 

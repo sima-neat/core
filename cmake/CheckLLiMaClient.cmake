@@ -14,6 +14,7 @@ if(SimaLMM_FOUND)
   unset(SIMANEAT_LLIMA_CLIENT_LINKS CACHE)
   check_cxx_source_compiles([=[
 #include <nlohmann/json.hpp>
+#include <sima_lmm/ActionModel.hpp>
 #include <sima_lmm/Chat.hpp>
 #include <sima_lmm/VisionLanguageModel.hpp>
 #include <sima_lmm/WhisperModel.hpp>
@@ -36,8 +37,11 @@ int main(int argc, char** argv) {
     whisper.transcribe(argv[0], transcription);
     whisper.transcribe_from_pcm({}, 16000, transcription);
     simaai::llima::VisionLanguageModel candidate(argv[0], {.max_cache_slots = 2});
+    simaai::llima::ActionRequest action_request;
+    action_request.history = std::span<const float>{};
+    simaai::llima::ActionModel policy(argv[0]);
     return result.token_ids.empty() && candidate.get_cache_count() == 0 &&
-            candidate.get_cache_bytes_per_slot() > 0;
+            candidate.get_cache_bytes_per_slot() > 0 && policy.run(action_request).actions.empty();
   }
   return 0;
 }
@@ -49,7 +53,8 @@ int main(int argc, char** argv) {
     message(FATAL_ERROR
       "LLiMa client header/link check failed. Use the JSON development package "
       "matching the selected LLiMa C++ ABI. Select LLiMa with multimodal audio, named KV cache support "
-      "and request-scoped Whisper transcription. Check its runtime dependencies and "
+      "and request-scoped Whisper transcription, and with vision-language-action requests "
+      "that take the executed-action history. Check its runtime dependencies and "
       "see CMakeConfigureLog.yaml for details.")
   endif()
 endif()

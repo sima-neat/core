@@ -2,8 +2,10 @@
 #include "genai/GenAIModel.h"
 #include "genai/GenAIServer.h"
 #include "genai/GraphFragments.h"
+#include "genai/VisionLanguageActionModel.h"
 #include "genai/VisionLanguageModel.h"
 #include "genai/internal/SpeechTranscriberNodeFactory.h"
+#include "genai/internal/VisionLanguageActionNodeFactory.h"
 #include "genai/internal/VisionLanguageNodeFactory.h"
 
 #include <stdexcept>
@@ -23,6 +25,7 @@ namespace {
 
 struct GenAIModel::Impl {};
 struct GenAIServer::Impl {};
+struct VisionLanguageActionModel::Impl {};
 
 GenAIModel::GenAIModel(std::filesystem::path) {
   throw_genai_unavailable();
@@ -201,6 +204,24 @@ GenerationStream VisionLanguageModel::stream(const GenerationRequest&) {
   throw_genai_unavailable();
 }
 
+VisionLanguageActionModel::VisionLanguageActionModel(std::filesystem::path) {
+  throw_genai_unavailable();
+}
+VisionLanguageActionModel::~VisionLanguageActionModel() = default;
+VisionLanguageActionModel::VisionLanguageActionModel(VisionLanguageActionModel&&) noexcept =
+    default;
+VisionLanguageActionModel&
+VisionLanguageActionModel::operator=(VisionLanguageActionModel&&) noexcept = default;
+std::string VisionLanguageActionModel::model_id() const {
+  throw_genai_unavailable();
+}
+ActionResult VisionLanguageActionModel::run(const ActionRequest&) {
+  throw_genai_unavailable();
+}
+void VisionLanguageActionModel::clear_caches() {
+  throw_genai_unavailable();
+}
+
 namespace nodes {
 
 std::shared_ptr<graph::Node> VisionLanguage(std::shared_ptr<VisionLanguageModel>,
@@ -210,6 +231,11 @@ std::shared_ptr<graph::Node> VisionLanguage(std::shared_ptr<VisionLanguageModel>
 
 std::shared_ptr<graph::Node> SpeechTranscriber(std::shared_ptr<ASRModel>, SpeechTranscriberOptions,
                                                std::string) {
+  throw_genai_unavailable();
+}
+
+std::shared_ptr<graph::Node> VisionLanguageAction(std::shared_ptr<VisionLanguageActionModel>,
+                                                  std::string) {
   throw_genai_unavailable();
 }
 
@@ -228,6 +254,13 @@ Graph VisionLanguage(std::shared_ptr<VisionLanguageModel> model, VisionLanguageO
 Graph SpeechTranscriber(std::shared_ptr<ASRModel> model, SpeechTranscriberOptions, std::string) {
   if (!model) {
     throw std::invalid_argument("genai::graphs::SpeechTranscriber requires a non-null model");
+  }
+  throw_genai_unavailable();
+}
+
+Graph VisionLanguageAction(std::shared_ptr<VisionLanguageActionModel> model, std::string) {
+  if (!model) {
+    throw std::invalid_argument("genai::graphs::VisionLanguageAction requires a non-null model");
   }
   throw_genai_unavailable();
 }

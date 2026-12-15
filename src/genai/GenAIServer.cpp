@@ -884,8 +884,15 @@ struct GenAIServer::Impl {
     res.set_header("Access-Control-Allow-Headers", "Content-Type");
   }
 
+  static void reject_unservable(GenAITask task, const std::string& model) {
+    if (task == GenAITask::VisionLanguageAction)
+      throw std::invalid_argument("GenAIServer cannot serve vision-language-action model " + model +
+                                  "; use VisionLanguageActionModel");
+  }
+
   std::string add_model(std::filesystem::path model_dir) {
     const auto info = internal::inspect_model_directory(model_dir);
+    reject_unservable(info.task, info.package_root.string());
     return add_model(info.package_root, default_served_name(info.root));
   }
 
@@ -918,6 +925,7 @@ struct GenAIServer::Impl {
     if (!model) {
       throw std::invalid_argument("GenAIServer::add_model requires a non-null model");
     }
+    reject_unservable(model->task(), model->model_id());
     std::lock_guard<std::mutex> lock(registry_mutex);
     if (registry.contains(served_name)) {
       throw std::runtime_error("OpenAI served model already exists: " + served_name);
