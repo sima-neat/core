@@ -15,7 +15,7 @@ SiMa.ai Neat Library 的版本資訊。
 - `SimaBEVPool` 一律輸出密集的 NHWC `[1,nX,nY,nZ*C]` 張量，BEV 模型可直接將其作為輸入。`SimaBEVPoolOptions::output_storage` 與 `pyneat.SimaBEVPoolOptions.output_storage` 已連同其所選的 NCHW 輸出一併移除；若需要 NCHW，請自行轉置 bev。請在軸 3 上縮減 bev 的通道，例如 `SimaArgMaxOptions::axis = 3`。`SimaBEVPoolOptions` 的佈局在 ABI 8（`libsima_neat.so.8`）中變更：請使用相符的標頭重新建置 C++ 應用程式、外掛程式與 Python 繫結。
 - Neat Library 的 C++ ABI 現在是 8（`libsima_neat.so.8`）。`OutputOptions` 和 `Model::RouteOptions` 新增了欄位。請使用相符的標頭及執行階段套件，重新建置 C++ 應用程式、外掛程式與 Python 繫結。
 
-- `DequantOptions` 新增 `q_scale_by_output` 與 `q_zp_by_output`，用於繫結模型的反量化。具有分組輸出的模型會按名稱提供預設值。ABI 8 (`libsima_neat.so.8`) 的 C++ 配置已變更：請使用相符的標頭與執行階段套件重新建置 C++ 應用程式、外掛程式與 Python 繫結。
+- `DequantOptions` 新增 `q_scale_by_output` 與 `q_zp_by_output`，用於繫結模型的反量化。具有分組輸出的模型會按名稱提供預設值。覆寫純量 `q_scale` 或 `q_zp` 會變更所有輸出的對應參數；按名稱覆寫則只會變更指定的輸出。若同一參數的純量與具名值有互相衝突的修改，系統會拒絕這組設定。獨立的 `Dequant` 會使用明確設定的 `q_scale` 與 `q_zp`，而非上游的量化中繼資料。ABI 8 (`libsima_neat.so.8`) 的 C++ 配置已變更：請使用相符的標頭與執行階段套件重新建置 C++ 應用程式、外掛程式與 Python 繫結。
 
 ### 圖形輸出名稱 {#v070-graph-outputs}
 
