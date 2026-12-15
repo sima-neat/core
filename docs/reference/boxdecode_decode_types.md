@@ -99,10 +99,9 @@ read `semantic.preprocess` of the packed output tensor you decode. With several 
 each result's own tensor. It holds the canvas size (`resized_width` × `resized_height`), the
 source size and the model-to-original affine. If it is absent or incomplete, use the
 transform you saved when you preprocessed that frame; do not guess it from sizes alone.
-Metadata with only the source size has a zero canvas, which the example refuses. Without
-published `affine_*` fields the matrix keeps its default identity; that identity is a real
-transform only when the source sits unscaled at the canvas origin (`scaled_width` ×
-`scaled_height` equal to the source size, `pad_left` and `pad_top` 0).
+The example refuses metadata that carries only the source size. Preproc publishes the canvas
+and the affine together; an element of your own that writes these fields must write the
+`affine_*` fields too, because without them the matrix is the identity.
 
 ```python
 import cv2
