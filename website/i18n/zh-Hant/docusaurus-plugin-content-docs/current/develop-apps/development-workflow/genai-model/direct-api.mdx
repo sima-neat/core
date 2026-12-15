@@ -198,7 +198,7 @@ model = neat.genai.VisionLanguageModel(
 
 request = neat.genai.GenerationRequest()
 request.prompt = "What is visible in this image?"
-request.images = [image_tensor]
+request.images.append(image_tensor)
 request.max_new_tokens = 128
 
 print(model.run(request).text)
@@ -389,6 +389,12 @@ fragment = neat.genai.graphs.vision_language(model, options, "vlm")
 對於 GPT-OSS，`GenerationRequest.reasoning_effort` 可設為 `low`（預設）、`medium` 或 `high`；其他值會被拒絕。`enable_thinking` 控制是否傳回推理內容。
 
 這些規則可讓 Neat 在請求出現錯誤時及早失敗，並顯示明確的錯誤訊息，而不是將模糊的提示傳送到執行階段。
+
+### 在提交前編輯請求 {#edit-a-request-before-submitting-it}
+
+在 PyNeat 中，若將 `GenerationRequest.images`、`GenerationRequest.messages`、`GenerationRequest.tools`、`ChatMessage.images`、`ChatMessage.parts` 和 `ChatMessage.tool_calls` 設為清單，對清單的變更會直接反映在請求中。提交前可以新增或批次加入項目、取代切片或調整順序。指定新清單會與原先的清單解除連結。插入訊息時會複製其值，因此編輯插入的訊息不會改變原始訊息。就地重複清單會插入彼此獨立的訊息值。
+
+`run(request)` 和 `stream(request)` 在提交時會擷取請求的快照。提交後編輯清單不會影響處理中的請求。張量儲存空間仍可能共用：請勿在產生回應期間修改其中的資料。若只想在本機調整清單有哪些項目，請使用 `list(request.images)` 建立另一份清單。
 
 ## 後續步驟
 

@@ -419,6 +419,89 @@ def test_genai_value_types_and_text_sample_helpers():
   assert token.avg_logprob == pytest.approx(-0.4)
 
 
+def test_genai_request_list_mutation():
+  request = pyneat.GenerationRequest()
+  message = pyneat.ChatMessage()
+  source = np.full((2, 2, 3), 37, dtype=np.uint8)
+  tool = {"type": "function", "function": {"name": "lookup"}}
+  for owner, field, item in (
+      (request, "images", source), (request, "messages", message), (request, "tools", tool),
+      (message, "images", source), (message, "parts", "text"), (message, "tool_calls", tool),
+  ):
+    current = getattr(owner, field)
+    current.append(item)
+    assert isinstance(current, list) and getattr(owner, field) is current and len(current) == 1
+    current.clear()
+    assert getattr(owner, field) == []
+
+  request.images.append(source)
+  source.fill(0)
+  assert request.images[0].image_format() == pyneat.PixelFormat.RGB
+  assert request.images[0].layout == pyneat.TensorLayout.HWC
+  assert request.images[0].device.type == pyneat.DeviceType.CPU
+  np.testing.assert_array_equal(request.images[0].to_numpy(copy=True),
+                                np.full((2, 2, 3), 37, dtype=np.uint8))
+  stored = request.images[0]
+  request.images += [stored]
+  assert request.images[0].storage is request.images[1].storage
+  assert request.images[0] is not request.images[1]
+
+  audio = pyneat.EncodedAudio()
+  message.parts = ("one", Path("speech.wav"), audio, stored)
+  assert message.parts[:2] == ["one", Path("speech.wav")]
+  assert isinstance(message.parts[2], pyneat.EncodedAudio)
+  assert message.parts[3].storage is stored.storage
+  message.parts.insert(1, "two")
+  message.parts.extend(["three", "four"])
+  message.parts[0] = "first"
+  message.parts[1:2] = ("second", "third")
+  message.parts.remove("three")
+  message.parts.reverse()
+  assert message.parts[0] == "four" and message.parts[-1] == "first"
+  previous = message.parts[:]
+  for bad in (lambda: message.parts.extend(["valid", object()]),
+              lambda: message.parts.__setitem__(slice(0, 1), ["valid", object()])):
+    with pytest.raises((TypeError, RuntimeError)):
+      bad()
+    assert message.parts == previous
+
+  message.content = "original"
+  message.tool_calls.append(tool)
+  request.messages = [message]
+  live = request.messages
+  request.messages += [message]
+  request.messages *= 1
+  assert request.messages is live and len(live) == 2
+  request.messages *= 2
+  assert request.messages is live and len(live) == 4
+  live[0].content = "edited"
+  live[0].tool_calls[0]["function"]["name"] = "stored"
+  assert all(x.content == "original" for x in live[1:])
+  assert all(x.tool_calls[0]["function"]["name"] == "lookup" for x in live[1:])
+  assert message.content == "original" and message.tool_calls[0]["function"]["name"] == "lookup"
+  with pytest.raises((TypeError, RuntimeError)):
+    request.messages.extend([message, object()])
+  assert len(live) == 4
+  escaped = live[0]
+  request.messages = []
+  assert request.messages is not live and len(live) == 4
+  request.messages += [message]
+  emptied = request.messages
+  request.messages *= 0
+  assert request.messages is emptied and not emptied
+  del request, live
+  assert escaped.content == "edited" and escaped.tool_calls[0]["function"]["name"] == "stored"
+
+  other = pyneat.GenerationRequest()
+  other.tools.append(tool)
+  tool["function"]["name"] = "outside"
+  assert other.tools[0]["function"]["name"] == "lookup"
+  assert pyneat.GenerationRequest().tools == []
+  previous_tools = other.tools
+  other.tools = {"a": [1, True, None]}
+  assert other.tools == {"a": [1, True, None]} and len(previous_tools) == 1
+
+
 def test_genai_top_level_and_namespace_aliases_exist():
   assert pyneat.genai.ASRTask is pyneat.ASRTask
   assert pyneat.genai.CacheCapacityError is pyneat.CacheCapacityError
@@ -431,6 +514,7 @@ def test_genai_top_level_and_namespace_aliases_exist():
   assert pyneat.genai.GenAIServerOptions is pyneat.GenAIServerOptions
   assert pyneat.genai.ImageList is pyneat.ImageList
   assert pyneat.genai.GenerationRequest is pyneat.GenerationRequest
+  assert pyneat.genai.ChatMessage is pyneat.ChatMessage
   for model_type in (pyneat.VisionLanguageModel, pyneat.GenAIModel):
     assert hasattr(model_type, "set_lora")
     assert hasattr(model_type, "unset_lora")
@@ -553,14 +637,19 @@ def test_genai_direct_text_generation_and_streaming():
 
     system = pyneat.ChatMessage()
     system.role = "system"
-    system.parts = ["You are concise."]
+    system.parts.append("You are concise.")
     plain = pyneat.ChatMessage()
     plain.role = "user"
-    plain.parts = ["What is the capital", "of Germany?"]
+    plain.parts.extend(["What is the capital", "of Germany?"])
     history = pyneat.GenerationRequest()
-    history.messages = [system, plain]
+    history.messages.extend([system, plain])
     history.max_new_tokens = 24
     assert _trim_text(model.run(history).text) == _EXPECTED_TEXT
+    history_stream = model.stream(history)
+    history.messages[-1].parts.clear()
+    history_text = [chunk.text for chunk in history_stream if not chunk.is_final]
+    assert _trim_text("".join(history_text)) == _EXPECTED_TEXT
+    del history_stream
 
     generic = pyneat.GenAIModel(_text_model_dir())
     assert generic.task() == pyneat.GenAITask.VisionLanguage
@@ -581,6 +670,43 @@ def test_genai_direct_text_generation_and_streaming():
     assert generic_final is not None
     print(f"GENAI_PY_MODEL_LLM_STREAM text={''.join(generic_streamed_text)}")
     assert _trim_text("".join(generic_streamed_text)) == _EXPECTED_TEXT
+
+    image = np.zeros((8, 8, 3), dtype=np.uint8)
+    for text_model in (model, generic):
+      for message_level in (False, True):
+        errors = []
+        for append in (False, True):
+          invalid = _make_request()
+          owner = invalid
+          if message_level:
+            invalid.prompt = None
+            owner = pyneat.ChatMessage()
+            owner.role, owner.content = "user", _PROMPT
+          if append:
+            owner.images.append(image)
+          else:
+            owner.images = [image]
+          if message_level:
+            invalid.messages.append(owner)
+          with pytest.raises(ValueError, match="Model does not accept image input") as refused:
+            text_model.run(request=invalid)
+          errors.append(str(refused.value))
+        assert errors[0] == errors[1]
+
+      invalid = _make_request()
+      invalid.cache_id = request.cache_id
+      invalid.tools.append({})
+      with pytest.raises(RuntimeError, match=r"GenerationRequest::tools\[0\].*function.name"):
+        text_model.stream(request=invalid)
+      invalid.tools[0]["cycle"] = invalid.tools[0]
+      with pytest.raises(RecursionError):
+        text_model.stream(request=invalid)
+      invalid.tools.clear()
+      list.append(invalid.images, image)
+      with pytest.raises(TypeError, match="Tensor"):
+        text_model.run(request=invalid)
+      invalid.images.clear()
+      assert _trim_text(text_model.run(invalid).text) == _EXPECTED_TEXT
   except Exception as exc:
     _skip_if_dispatcher_unavailable(exc)
     raise

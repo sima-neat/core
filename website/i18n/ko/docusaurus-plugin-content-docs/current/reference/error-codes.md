@@ -39,6 +39,8 @@ Neat는 `NeatError` 및 `PullError`를 통해 유형 오류를 표시합니다. 
 | `misconfig.input_capacity` | `error_codes::kInputCapacity` | `pyneat.ERROR_INPUT_CAPACITY` |
 | `misconfig.tensor_dtype_missing` | `error_codes::kTensorDtypeMissing` | `pyneat.ERROR_TENSOR_DTYPE_MISSING` |
 | `misconfig.option_out_of_range` | `error_codes::kOptionOutOfRange` | `pyneat.ERROR_OPTION_OUT_OF_RANGE` |
+| `misconfig.kernel_request` | `error_codes::kKernelRequest` | `pyneat.ERROR_KERNEL_REQUEST` |
+| `misconfig.kernel_unsupported` | `error_codes::kKernelUnsupported` | `pyneat.ERROR_KERNEL_UNSUPPORTED` |
 | `build.parse_launch` | `error_codes::kParseLaunch` | `pyneat.ERROR_PARSE_LAUNCH` |
 | `build.pipeline_syntax` | `error_codes::kPipelineSyntax` | `pyneat.ERROR_PIPELINE_SYNTAX` |
 | `build.plugin_missing` | `error_codes::kPluginMissing` | `pyneat.ERROR_PLUGIN_MISSING` |
@@ -47,6 +49,8 @@ Neat는 `NeatError` 및 `PullError`를 통해 유형 오류를 표시합니다. 
 | `runtime.element_failed` | `error_codes::kRuntimeElementFailed` | `pyneat.ERROR_RUNTIME_ELEMENT_FAILED` |
 | `runtime.output_timeout` | `error_codes::kOutputTimeout` | `pyneat.ERROR_OUTPUT_TIMEOUT` |
 | `runtime.unexpected_eos` | `error_codes::kUnexpectedEos` | `pyneat.ERROR_UNEXPECTED_EOS` |
+| `runtime.kernel_binding` | `error_codes::kKernelBinding` | `pyneat.ERROR_KERNEL_BINDING` |
+| `runtime.kernel_dependency` | `error_codes::kKernelDependency` | `pyneat.ERROR_KERNEL_DEPENDENCY` |
 | `io.parse` | `error_codes::kIoParse` | `pyneat.ERROR_IO_PARSE` |
 | `io.open` | `error_codes::kIoOpen` | `pyneat.ERROR_IO_OPEN` |
 | `io.file_not_found` | `error_codes::kFileNotFound` | `pyneat.ERROR_FILE_NOT_FOUND` |
@@ -83,6 +87,8 @@ Neat는 `NeatError` 및 `PullError`를 통해 유형 오류를 표시합니다. 
 | `misconfig.input_capacity` | 원본 이미지가 구성된 전처리 입력 용량을 초과합니다. | `input_max_width` 및 `input_max_height` 값을 늘리거나, 모델 단계 전에 원본 이미지의 크기를 조정하십시오. |
 | `misconfig.tensor_dtype_missing` | 텐서 계약에서 데이터 유형 또는 형식이 누락되었습니다. | 상위 텐서 계약에서 지원되는 데이터 유형을 선언하십시오. |
 | `misconfig.option_out_of_range` | 현재 입력 계약에 대해 유효하지 않은 옵션입니다. | 진단에 표시된 범위 내의 값으로 옵션을 설정하십시오. |
+| `misconfig.kernel_request` | 커널 요청이 연산 계약을 충족하지 않습니다. | 스테이지를 준비하기 전에 진단에 표시된 텐서 사양이나 매개변수를 수정하세요. |
+| `misconfig.kernel_unsupported` | 커널 구현 또는 실행 대상이 요청을 지원하지 않습니다. | 서로 호환되는 런타임과 펌웨어에서 지원하는 구현, 대상, 형식을 선택하세요. |
 
 ## 빌드 실패
 
@@ -102,6 +108,8 @@ Neat는 `NeatError` 및 `PullError`를 통해 유형 오류를 표시합니다. 
 | `runtime.element_failed` | 파이프라인의 특정 단계가 더 자세한 분류 없이 중단되었습니다. | 보고된 단계 구성과 해당 단계의 상위 입력값을 수정하십시오. |
 | `runtime.output_timeout` | 관찰 제한 시간 내에 커널이 완료되지 않았습니다. | 완료되거나 장치 복구가 검증될 때까지 관련 버퍼를 유지하십시오. |
 | `runtime.unexpected_eos` | 파이프라인이 필요한 출력을 생성하기 전에 EOS(End of Stream)에 도달했습니다. | 입력 데이터에서 조기 EOS가 발생하는지 확인하고 충분한 입력 데이터가 제공되었는지 확인하십시오. |
+| `runtime.kernel_binding` | 커널 버퍼 바인딩이 준비된 계약을 충족하지 않습니다. | 버퍼 범위, 정렬, 접근 권한, 소유권 유지 여부, 선택한 장치에서 접근할 수 있는지 확인하세요. |
+| `runtime.kernel_dependency` | 커널 실행 전에 업스트림의 종속 작업이 실패했습니다. | 업스트림 오류를 해결하세요. 실패한 작업에 의존하는 출력은 사용하지 마세요. |
 
 ## 입출력 오류
 

@@ -198,7 +198,7 @@ model = neat.genai.VisionLanguageModel(
 
 request = neat.genai.GenerationRequest()
 request.prompt = "What is visible in this image?"
-request.images = [image_tensor]
+request.images.append(image_tensor)
 request.max_new_tokens = 128
 
 print(model.run(request).text)
@@ -399,6 +399,12 @@ fragment = neat.genai.graphs.vision_language(model, options, "vlm")
 Для GPT-OSS `GenerationRequest.reasoning_effort` задає `low` (за замовчуванням), `medium` або `high`; інші значення відхиляються. `enable_thinking` визначає, чи повертати міркування.
 
 Ці правила дозволяють Neat одразу повертати чітку помилку запиту, замість того щоб надсилати неоднозначний промпт до середовища виконання.
+
+### Редагування запиту перед надсиланням {#edit-a-request-before-submitting-it}
+
+У PyNeat зміни списків у полях `GenerationRequest.images`, `GenerationRequest.messages`, `GenerationRequest.tools`, `ChatMessage.images`, `ChatMessage.parts` і `ChatMessage.tool_calls` відразу відображаються в запиті. До надсилання можна додавати елементи, розширювати список, замінювати зрізи або змінювати порядок. Присвоєння нового списку від’єднує попередній. Під час вставлення повідомлення його значення копіюється, тому редагування вставленого повідомлення не змінює оригіналу. Повторення списку на місці додає незалежні копії повідомлень.
+
+`run(request)` і `stream(request)` фіксують стан запиту в момент надсилання. Подальші зміни списків не впливають на запит, що виконується. Сховище тензора може залишатися спільним, тому не змінюйте його вміст під час генерації. Якщо потрібно лише змінити набір елементів у локальному списку, створіть окремий список через `list(request.images)`.
 
 ## Наступні кроки
 

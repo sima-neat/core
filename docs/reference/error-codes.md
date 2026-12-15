@@ -44,6 +44,8 @@ The same values are available in both language APIs:
 | `misconfig.input_capacity` | `error_codes::kInputCapacity` | `pyneat.ERROR_INPUT_CAPACITY` |
 | `misconfig.tensor_dtype_missing` | `error_codes::kTensorDtypeMissing` | `pyneat.ERROR_TENSOR_DTYPE_MISSING` |
 | `misconfig.option_out_of_range` | `error_codes::kOptionOutOfRange` | `pyneat.ERROR_OPTION_OUT_OF_RANGE` |
+| `misconfig.kernel_request` | `error_codes::kKernelRequest` | `pyneat.ERROR_KERNEL_REQUEST` |
+| `misconfig.kernel_unsupported` | `error_codes::kKernelUnsupported` | `pyneat.ERROR_KERNEL_UNSUPPORTED` |
 | `build.parse_launch` | `error_codes::kParseLaunch` | `pyneat.ERROR_PARSE_LAUNCH` |
 | `build.pipeline_syntax` | `error_codes::kPipelineSyntax` | `pyneat.ERROR_PIPELINE_SYNTAX` |
 | `build.plugin_missing` | `error_codes::kPluginMissing` | `pyneat.ERROR_PLUGIN_MISSING` |
@@ -52,6 +54,8 @@ The same values are available in both language APIs:
 | `runtime.element_failed` | `error_codes::kRuntimeElementFailed` | `pyneat.ERROR_RUNTIME_ELEMENT_FAILED` |
 | `runtime.output_timeout` | `error_codes::kOutputTimeout` | `pyneat.ERROR_OUTPUT_TIMEOUT` |
 | `runtime.unexpected_eos` | `error_codes::kUnexpectedEos` | `pyneat.ERROR_UNEXPECTED_EOS` |
+| `runtime.kernel_binding` | `error_codes::kKernelBinding` | `pyneat.ERROR_KERNEL_BINDING` |
+| `runtime.kernel_dependency` | `error_codes::kKernelDependency` | `pyneat.ERROR_KERNEL_DEPENDENCY` |
 | `io.parse` | `error_codes::kIoParse` | `pyneat.ERROR_IO_PARSE` |
 | `io.open` | `error_codes::kIoOpen` | `pyneat.ERROR_IO_OPEN` |
 | `io.file_not_found` | `error_codes::kFileNotFound` | `pyneat.ERROR_FILE_NOT_FOUND` |
@@ -88,6 +92,8 @@ The same values are available in both language APIs:
 | `misconfig.input_capacity` | A source image exceeds the configured preprocessing input capacity. | Increase `input_max_width` and `input_max_height`, or scale the source before the model stage. |
 | `misconfig.tensor_dtype_missing` | A tensor contract omits its data type or format. | Declare a supported data type in the upstream tensor contract. |
 | `misconfig.option_out_of_range` | An option is invalid for the current input contract. | Set the option to a value in the range shown by the diagnostic. |
+| `misconfig.kernel_request` | The kernel request violates the operation contract. | Correct the reported tensor specification or parameter before preparing the stage. |
+| `misconfig.kernel_unsupported` | The kernel implementation or execution target does not support the request. | Choose a supported implementation, target, and format with matching runtime and firmware. |
 
 ## Build failures
 
@@ -106,6 +112,8 @@ The same values are available in both language APIs:
 | `runtime.element_failed` | A pipeline stage stops without a more specific classification. | Correct the reported stage configuration and its upstream input. |
 | `runtime.output_timeout` | A kernel does not complete within its observation timeout. | Retain affected buffers until completion or verified device recovery. |
 | `runtime.unexpected_eos` | The pipeline reaches EOS before producing a required output. | Check the input for premature EOS and confirm that enough input was supplied. |
+| `runtime.kernel_binding` | A kernel buffer binding violates the prepared contract. | Check its span, alignment, access rights, retained ownership, and accessibility to the selected device. |
+| `runtime.kernel_dependency` | An upstream dependency failed before the kernel could run. | Correct the upstream failure. Do not consume the affected dependent outputs. |
 
 ## I/O failures
 

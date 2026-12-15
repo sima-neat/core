@@ -39,6 +39,8 @@ Neat повідомляє про типізовані збої через `NeatE
 | `misconfig.input_capacity` | `error_codes::kInputCapacity` | `pyneat.ERROR_INPUT_CAPACITY` |
 | `misconfig.tensor_dtype_missing` | `error_codes::kTensorDtypeMissing` | `pyneat.ERROR_TENSOR_DTYPE_MISSING` |
 | `misconfig.option_out_of_range` | `error_codes::kOptionOutOfRange` | `pyneat.ERROR_OPTION_OUT_OF_RANGE` |
+| `misconfig.kernel_request` | `error_codes::kKernelRequest` | `pyneat.ERROR_KERNEL_REQUEST` |
+| `misconfig.kernel_unsupported` | `error_codes::kKernelUnsupported` | `pyneat.ERROR_KERNEL_UNSUPPORTED` |
 | `build.parse_launch` | `error_codes::kParseLaunch` | `pyneat.ERROR_PARSE_LAUNCH` |
 | `build.pipeline_syntax` | `error_codes::kPipelineSyntax` | `pyneat.ERROR_PIPELINE_SYNTAX` |
 | `build.plugin_missing` | `error_codes::kPluginMissing` | `pyneat.ERROR_PLUGIN_MISSING` |
@@ -47,6 +49,8 @@ Neat повідомляє про типізовані збої через `NeatE
 | `runtime.element_failed` | `error_codes::kRuntimeElementFailed` | `pyneat.ERROR_RUNTIME_ELEMENT_FAILED` |
 | `runtime.output_timeout` | `error_codes::kOutputTimeout` | `pyneat.ERROR_OUTPUT_TIMEOUT` |
 | `runtime.unexpected_eos` | `error_codes::kUnexpectedEos` | `pyneat.ERROR_UNEXPECTED_EOS` |
+| `runtime.kernel_binding` | `error_codes::kKernelBinding` | `pyneat.ERROR_KERNEL_BINDING` |
+| `runtime.kernel_dependency` | `error_codes::kKernelDependency` | `pyneat.ERROR_KERNEL_DEPENDENCY` |
 | `io.parse` | `error_codes::kIoParse` | `pyneat.ERROR_IO_PARSE` |
 | `io.open` | `error_codes::kIoOpen` | `pyneat.ERROR_IO_OPEN` |
 | `io.file_not_found` | `error_codes::kFileNotFound` | `pyneat.ERROR_FILE_NOT_FOUND` |
@@ -83,6 +87,8 @@ Neat повідомляє про типізовані збої через `NeatE
 | `misconfig.input_capacity` | Розміри зображення з джерела перевищують обмеження, задані для попередньої обробки. | Збільште `input_max_width` і `input_max_height` або змініть розмір зображення перед передаванням до моделі. |
 | `misconfig.tensor_dtype_missing` | У контракті тензора не вказано тип даних або формат. | Оголосіть підтримуваний тип даних у контракті тензора на попередньому етапі. |
 | `misconfig.option_out_of_range` | Параметр недійсний для поточного вхідного контракту. | Задайте параметру значення з діапазону, який показує діагностика. |
+| `misconfig.kernel_request` | Запит до ядра не відповідає контракту операції. | Перш ніж готувати етап, виправте специфікацію тензора або параметр, зазначені в діагностиці. |
+| `misconfig.kernel_unsupported` | Реалізація ядра або ціль виконання не підтримує запит. | Виберіть підтримувані реалізацію, ціль і формат із сумісними версіями середовища виконання та мікропрограми. |
 
 ## Помилки збирання
 
@@ -101,6 +107,8 @@ Neat повідомляє про типізовані збої через `NeatE
 | `runtime.element_failed` | Етап конвеєра зупиняється без конкретнішої класифікації. | Виправте конфігурацію зазначеного етапу та його вхідні дані з попередніх етапів. |
 | `runtime.output_timeout` | Обчислювальне ядро (kernel) не завершило виконання за відведений час очікування. | Звільняйте задіяні буфери тільки після завершення роботи ядра або підтвердженого відновлення пристрою. |
 | `runtime.unexpected_eos` | Конвеєр досягає EOS, перш ніж видати потрібний вихід. | Перевірте, чи немає у вхідних даних передчасного EOS, і переконайтеся, що вхідних даних надано достатньо. |
+| `runtime.kernel_binding` | Прив’язка буфера ядра не відповідає підготовленому контракту. | Перевірте діапазон буфера, вирівнювання, права доступу, збереження володіння й доступність для вибраного пристрою. |
+| `runtime.kernel_dependency` | Залежність вище за потоком завершилася помилкою до запуску ядра. | Виправте помилку вище за потоком. Не використовуйте вихідні дані, що залежать від невдалої операції. |
 
 ## Помилки введення/виведення
 

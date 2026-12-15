@@ -687,6 +687,33 @@ runner = model.build_with_route_options(route)
 </CodeTab>
 </CodeTabs>
 
+Ви можете налаштувати runner без початкового входу, не передаючи список вхідних даних. Для типового маршруту використовуйте `model.build(options)` у C++ або `model.build(run_options=options)` у Python. Щоб налаштувати runner для певного маршруту, передайте обидва об’єкти параметрів:
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+simaai::neat::RunOptions options;
+options.queue_depth = 2;
+options.overflow_policy = simaai::neat::OverflowPolicy::DropIncoming;
+auto runner = model.build(route, options);
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+options = pyneat.RunOptions()
+options.queue_depth = 2
+options.overflow_policy = pyneat.OverflowPolicy.DropIncoming
+runner = model.build(route_options=route, run_options=options)
+```
+
+</CodeTab>
+</CodeTabs>
+
+У Python також можна викликати `model.build_with_route_options(options=route, run_options=options)`. Перший іменований аргумент цього псевдоніма — `options`, а в `model.build(...)` — `route_options`.
+
 Передайте у збірку початковий зразок (seed), коли фактичний вхід має підтвердити сумісність форми, формату або корисних даних ще до першого робочого push:
 
 <CodeTabs>

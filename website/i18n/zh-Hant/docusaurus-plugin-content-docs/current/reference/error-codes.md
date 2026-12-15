@@ -39,6 +39,8 @@ Neat 透過 `NeatError` 和 `PullError` 呈現類型錯誤。 每次錯誤都會
 | `misconfig.input_capacity` | `error_codes::kInputCapacity` | `pyneat.ERROR_INPUT_CAPACITY` |
 | `misconfig.tensor_dtype_missing` | `error_codes::kTensorDtypeMissing` | `pyneat.ERROR_TENSOR_DTYPE_MISSING` |
 | `misconfig.option_out_of_range` | `error_codes::kOptionOutOfRange` | `pyneat.ERROR_OPTION_OUT_OF_RANGE` |
+| `misconfig.kernel_request` | `error_codes::kKernelRequest` | `pyneat.ERROR_KERNEL_REQUEST` |
+| `misconfig.kernel_unsupported` | `error_codes::kKernelUnsupported` | `pyneat.ERROR_KERNEL_UNSUPPORTED` |
 | `build.parse_launch` | `error_codes::kParseLaunch` | `pyneat.ERROR_PARSE_LAUNCH` |
 | `build.pipeline_syntax` | `error_codes::kPipelineSyntax` | `pyneat.ERROR_PIPELINE_SYNTAX` |
 | `build.plugin_missing` | `error_codes::kPluginMissing` | `pyneat.ERROR_PLUGIN_MISSING` |
@@ -47,6 +49,8 @@ Neat 透過 `NeatError` 和 `PullError` 呈現類型錯誤。 每次錯誤都會
 | `runtime.element_failed` | `error_codes::kRuntimeElementFailed` | `pyneat.ERROR_RUNTIME_ELEMENT_FAILED` |
 | `runtime.output_timeout` | `error_codes::kOutputTimeout` | `pyneat.ERROR_OUTPUT_TIMEOUT` |
 | `runtime.unexpected_eos` | `error_codes::kUnexpectedEos` | `pyneat.ERROR_UNEXPECTED_EOS` |
+| `runtime.kernel_binding` | `error_codes::kKernelBinding` | `pyneat.ERROR_KERNEL_BINDING` |
+| `runtime.kernel_dependency` | `error_codes::kKernelDependency` | `pyneat.ERROR_KERNEL_DEPENDENCY` |
 | `io.parse` | `error_codes::kIoParse` | `pyneat.ERROR_IO_PARSE` |
 | `io.open` | `error_codes::kIoOpen` | `pyneat.ERROR_IO_OPEN` |
 | `io.file_not_found` | `error_codes::kFileNotFound` | `pyneat.ERROR_FILE_NOT_FOUND` |
@@ -83,6 +87,8 @@ Neat 透過 `NeatError` 和 `PullError` 呈現類型錯誤。 每次錯誤都會
 | `misconfig.input_capacity` | 來源影像超過已設定的預處理輸入容量。| 請增加 `input_max_width` 和 `input_max_height`，或在模型階段之前縮放來源影像。|
 | `misconfig.tensor_dtype_missing` | 張量合約缺少其資料類型或格式。| 在上游張量合約中宣告一個受支援的資料類型。|
 | `misconfig.option_out_of_range` | 某個選項對於目前的輸入合約而言無效。| 請將該選項設定為診斷訊息中顯示的範圍內的值。|
+| `misconfig.kernel_request` | 核心請求不符合運算合約。 | 準備階段前，請修正診斷指出的張量規格或參數。 |
+| `misconfig.kernel_unsupported` | 核心實作或執行目標不支援這項請求。 | 選擇受支援的實作、目標和格式，並使用相容的執行階段與韌體版本。 |
 
 ## 建構失敗
 
@@ -101,6 +107,8 @@ Neat 透過 `NeatError` 和 `PullError` 呈現類型錯誤。 每次錯誤都會
 | `runtime.element_failed` | 管線的某個階段在沒有更明確分類的情況下停止。| 請修正已報告的階段設定及其上游輸入。|
 | `runtime.output_timeout` | 核心未在觀察逾時期限內完成。 | 保留相關緩衝區，直到執行完成或裝置復原經過驗證。 |
 | `runtime.unexpected_eos` | 管線在產生必要輸出之前就已達到資料流結束 (EOS)。| 請檢查輸入資料，確認是否過早達到資料流結束，並確認已提供足夠的輸入資料。|
+| `runtime.kernel_binding` | 核心緩衝區繫結不符合已準備的合約。 | 檢查緩衝區範圍、對齊、存取權限、是否保有擁有權，以及所選裝置能否存取。 |
+| `runtime.kernel_dependency` | 上游相依作業在核心執行前失敗。 | 請修正上游錯誤。不要使用受到相依作業失敗影響的輸出。 |
 
 ## I/O 錯誤
 

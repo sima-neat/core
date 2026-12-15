@@ -227,7 +227,7 @@ model = neat.genai.VisionLanguageModel(
 
 request = neat.genai.GenerationRequest()
 request.prompt = "What is visible in this image?"
-request.images = [image_tensor]
+request.images.append(image_tensor)
 request.max_new_tokens = 128
 
 print(model.run(request).text)
@@ -442,6 +442,12 @@ reasoning is returned.
 
 These rules let Neat fail early with a clear request error instead of sending an
 ambiguous prompt to the runtime.
+
+### Edit a request before submitting it {#edit-a-request-before-submitting-it}
+
+In PyNeat, `GenerationRequest.images`, `GenerationRequest.messages`, and `GenerationRequest.tools`, and `ChatMessage.images`, `ChatMessage.parts`, and `ChatMessage.tool_calls` are live lists when set to lists. Append, extend, replace slices, or reorder them before submission. Assigning a new list replaces the old one. Inserting a message copies its value; editing the inserted message does not edit the original. Repeating a list in place inserts independent message values.
+
+`run(request)` and `stream(request)` snapshot the request at submission. Later list edits cannot change an in-flight request. Tensor storage may still be shared: do not modify its contents while generation uses it. Use `list(request.images)` for a separate list if you only want to change membership locally.
 
 ## Next steps
 
