@@ -105,8 +105,9 @@ struct InputOptions {
   std::string caps_override;
 
   bool is_live = true; ///< Mark the source as live (`appsrc` `is-live`).
-  /// Enable source timestamping. Set both PTS and DTS to pipeline running time at submission
-  /// only when neither is set and running time is available.
+  /// Enable source timestamping. Set both PTS and DTS to pipeline running time only when neither
+  /// is set and running time is available: at submission, or on a non-live input when the frame
+  /// leaves the input queue.
   bool do_timestamp = true;
   bool block = true;           ///< Block on pool exhaustion instead of dropping.
   int stream_type = 0;         ///< `GST_APP_STREAM_TYPE_STREAM` by default.

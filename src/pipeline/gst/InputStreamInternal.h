@@ -290,13 +290,14 @@ void release_input_buffer(GstBuffer* buffer, const char* where);
 void log_push_failure(InputStream::State& st, const char* where, GstFlowReturn ret);
 bool handle_appsrc_push_fail(InputStream::State& st, const char* where, GstFlowReturn ret);
 
-static inline bool apply_input_timestamp_fallback(const InputStream::State& st,
-                                                  GstBuffer** buffer) {
-  if (!st.src_opt.do_timestamp || GST_BUFFER_PTS(*buffer) != GST_CLOCK_TIME_NONE ||
+// Sets PTS and DTS of a buffer that has neither to the running time of `appsrc`, if it has one.
+// Returns false only when the copy-on-write failed: the reference was consumed, *buffer is null.
+static inline bool stamp_untimed_buffer(GstElement* appsrc, GstBuffer** buffer) {
+  if (GST_BUFFER_PTS(*buffer) != GST_CLOCK_TIME_NONE ||
       GST_BUFFER_DTS(*buffer) != GST_CLOCK_TIME_NONE) {
     return true;
   }
-  const auto running_time = gst_element_get_current_running_time(st.appsrc);
+  const auto running_time = gst_element_get_current_running_time(appsrc);
   if (!GST_CLOCK_TIME_IS_VALID(running_time)) {
     return true;
   }
@@ -308,6 +309,12 @@ static inline bool apply_input_timestamp_fallback(const InputStream::State& st,
   GST_BUFFER_PTS(*buffer) = running_time;
   GST_BUFFER_DTS(*buffer) = running_time;
   return true;
+}
+
+// A non-live input is stamped when the frame leaves the appsrc queue (InputStream::create).
+static inline bool apply_input_timestamp_fallback(const InputStream::State& st,
+                                                  GstBuffer** buffer) {
+  return !st.src_opt.do_timestamp || !st.src_opt.is_live || stamp_untimed_buffer(st.appsrc, buffer);
 }
 
 struct BufferUnrefGuard {

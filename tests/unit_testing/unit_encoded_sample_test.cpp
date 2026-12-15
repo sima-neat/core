@@ -126,13 +126,14 @@ struct InputTimestampFixture {
   InputTimestampFixture(const simaai::neat::SampleSpec& spec,
                         const simaai::neat::InputOptions& source_options,
                         const simaai::neat::InputStreamOptions& stream_options,
-                        bool source_timestamps, bool start_paused = false) {
+                        bool source_timestamps, bool start_paused = false, bool live = true) {
     using namespace simaai::neat;
-    // No codec element: the raw sink observes exactly the header the source sends.
-    pipeline.reset(
-        gst_parse_launch("appsrc name=source is-live=true format=time "
-                         "! appsink name=sink sync=false async=false enable-last-sample=false",
-                         nullptr));
+    // No codec element: the raw sink observes exactly the header the source sends. A non-live
+    // source prerolls the sink with its first buffer before the pipeline has a clock.
+    const std::string launch =
+        std::string("appsrc name=source format=time is-live=") + (live ? "true" : "false") +
+        " ! appsink name=sink sync=false enable-last-sample=false" + (live ? " async=false" : "");
+    pipeline.reset(gst_parse_launch(launch.c_str(), nullptr));
     require(bool(pipeline), "could not create timestamp fixture");
     src.reset(gst_bin_get_by_name(GST_BIN(pipeline.get()), "source"));
     sink.reset(gst_bin_get_by_name(GST_BIN(pipeline.get()), "sink"));
@@ -149,7 +150,12 @@ struct InputTimestampFixture {
       gst_element_set_state(element, GST_STATE_NULL);
     };
     std::unique_ptr<GstElement, decltype(stop_fixture)> running(pipeline.get(), stop_fixture);
-    set_state(start_paused ? GST_STATE_PAUSED : GST_STATE_PLAYING);
+    if (live) {
+      set_state(start_paused ? GST_STATE_PAUSED : GST_STATE_PLAYING);
+    } else {
+      require(gst_element_set_state(pipeline.get(), GST_STATE_PLAYING) == GST_STATE_CHANGE_ASYNC,
+              "non-live timestamp fixture did not wait for preroll");
+    }
     stream = InputStream::create(
         GST_ELEMENT(gst_object_ref(pipeline.get())), GST_ELEMENT(gst_object_ref(src.get())),
         GST_ELEMENT(gst_object_ref(sink.get())), spec, source_options, stream_options, {}, nullptr);
@@ -185,7 +191,7 @@ struct InputTimestampFixture {
 struct EncodedTimestampFixture : InputTimestampFixture {
   EncodedTimestampFixture(const std::string& caps, const std::vector<uint8_t>& bytes,
                           bool source_timestamps, bool request_timestamps, bool copy_input,
-                          bool start_paused = false)
+                          bool start_paused = false, bool live = true)
       : InputTimestampFixture(
             simaai::neat::derive_sample_spec_or_throw(
                 simaai::neat::make_encoded_sample(bytes, caps)),
@@ -201,7 +207,62 @@ struct EncodedTimestampFixture : InputTimestampFixture {
               return options;
             }(),
             simaai::neat::InputStreamOptions{.copy_input = copy_input}, source_timestamps,
-            start_paused) {}
+            start_paused, live) {}
+};
+
+// Holds the first buffer on the input's source pad, after the input's own probe saw it, so a
+// non-live pipeline cannot preroll and start its clock until release().
+class FirstBufferHold {
+public:
+  explicit FirstBufferHold(GstElement* appsrc)
+      : appsrc_(appsrc), pad_(gst_element_get_static_pad(appsrc, "src")) {
+    require(pad_ != nullptr, "input source pad missing");
+    probe_ = gst_pad_add_probe(
+        pad_, static_cast<GstPadProbeType>(GST_PAD_PROBE_TYPE_BUFFER | GST_PAD_PROBE_TYPE_BLOCK),
+        +[](GstPad*, GstPadProbeInfo*, gpointer held) -> GstPadProbeReturn {
+          static_cast<std::atomic<bool>*>(held)->store(true);
+          return GST_PAD_PROBE_OK;
+        },
+        &held_, nullptr);
+    require(probe_ != 0, "could not hold the first input buffer");
+  }
+  FirstBufferHold(const FirstBufferHold&) = delete;
+  FirstBufferHold& operator=(const FirstBufferHold&) = delete;
+  ~FirstBufferHold() {
+    release();
+    gst_object_unref(pad_);
+  }
+
+  // Bounded wait until the first buffer is held and `queued` more wait inside appsrc.
+  void wait_until_queued(guint64 queued) {
+    using namespace std::chrono_literals;
+    guint64 level = 0;
+    const auto deadline = std::chrono::steady_clock::now() + 10s;
+    while (true) {
+      g_object_get(appsrc_, "current-level-buffers", &level, nullptr);
+      if ((held_.load() && level == queued) || std::chrono::steady_clock::now() > deadline)
+        break;
+      std::this_thread::sleep_for(1ms);
+    }
+    require(
+        held_.load() && level == queued,
+        "input burst did not reach the appsrc queue: first held=" + std::to_string(held_.load()) +
+            ", queued=" + std::to_string(level) + ", expected " + std::to_string(queued));
+    require(!GST_CLOCK_TIME_IS_VALID(gst_element_get_current_running_time(appsrc_)),
+            "non-live input has running time before its sink prerolled");
+  }
+
+  void release() {
+    if (probe_ != 0)
+      gst_pad_remove_probe(pad_, probe_);
+    probe_ = 0;
+  }
+
+private:
+  GstElement* appsrc_;
+  GstPad* pad_;
+  gulong probe_ = 0;
+  std::atomic<bool> held_{false};
 };
 
 void check_raw_source_timestamp_headers() {
@@ -777,6 +838,139 @@ void check_encoded_clock_and_source_options() {
   }
 }
 
+// A non-live pipeline gets its clock only after the first frame prerolled the sink. Frames queued
+// before that must get a running time when they leave the queue, as appsrc did on its own.
+void check_non_live_frames_queued_before_clock() {
+  using namespace simaai::neat;
+  const std::string caps = "video/x-h264,stream-format=(string)byte-stream,alignment=(string)au";
+  const std::vector<uint8_t> bytes{0, 0, 0, 1, 0x65};
+  const auto untimed = make_encoded_sample(bytes, caps);
+  // Frame 0 is held before preroll and stays outside the assertions, as on appsrc's own path.
+  // With default run options four more frames reach the appsrc queue behind it.
+  auto run_burst = [&](bool do_timestamp, const std::vector<Sample>& burst) {
+    Graph graph;
+    InputOptions source;
+    source.payload_type = PayloadType::Encoded;
+    source.caps_override = caps;
+    source.memory_policy = sima_test::legacy_input_policy::SystemMemory;
+    source.is_live = false;
+    source.do_timestamp = do_timestamp;
+    graph.add(nodes::Input(source));
+    graph.add(nodes::Output(OutputOptions::EveryFrame(16)));
+    RunOptions options;
+    options.output_memory = OutputMemory::ZeroCopy;
+    options.startup_preflight = false;
+    auto run = graph.build(Sample{untimed}, options);
+    const auto core = run_internal::core(run);
+    require(core != nullptr, "non-live fixture has no input worker");
+    GstIterator* sources = gst_bin_iterate_all_by_element_factory_name(
+        GST_BIN(core->pipeline.stream.pipeline_handle()), "appsrc");
+    GValue item = G_VALUE_INIT;
+    require(gst_iterator_next(sources, &item) == GST_ITERATOR_OK, "non-live fixture has no appsrc");
+    GstElementPtr appsrc(GST_ELEMENT(g_value_dup_object(&item)), gst_object_unref);
+    g_value_unset(&item);
+    gst_iterator_free(sources);
+
+    FirstBufferHold hold(appsrc.get());
+    for (const auto& frame : burst)
+      require(run.push(Sample{frame}), "non-live burst frame was not accepted");
+    hold.wait_until_queued(burst.size() - 1);
+    hold.release();
+    std::vector<EncodedHeader> seen;
+    for (std::size_t i = 0; i < burst.size(); ++i) {
+      const auto output = run.pull(5000);
+      require(output.has_value(), "non-live burst output timed out");
+      require_encoded_holder_sample(*output, EncodedSpec::Codec::H264, "non-live burst");
+      GstBuffer* buffer = gst_sample_get_buffer(
+          static_cast<GstSample*>(output->tensors.front().storage->holder.get()));
+      require(buffer != nullptr, "missing non-live burst header");
+      seen.push_back({GST_BUFFER_PTS(buffer), GST_BUFFER_DTS(buffer), GST_BUFFER_DURATION(buffer)});
+    }
+    run.close_input();
+    Sample extra;
+    require(run.pull(1000, extra) == PullStatus::Closed, "non-live burst did not drain");
+    run.stop();
+    return seen;
+  };
+  auto require_stamped = [](const EncodedHeader& header, GstClockTime previous, std::size_t i) {
+    require(GST_CLOCK_TIME_IS_VALID(header.pts) && header.pts == header.dts &&
+                header.pts >= previous,
+            "untimed frame queued before the clock left a non-live input without running time: "
+            "frame " +
+                std::to_string(i) + " PTS=" + std::to_string(header.pts) +
+                " DTS=" + std::to_string(header.dts) + " previous=" + std::to_string(previous));
+  };
+  auto require_untimed = [](const EncodedHeader& header) {
+    require(!GST_CLOCK_TIME_IS_VALID(header.pts) && !GST_CLOCK_TIME_IS_VALID(header.dts),
+            "disabled timestamping stamped a queued non-live frame");
+  };
+
+  const std::vector<Sample> untimed_burst(5, untimed);
+  const auto on = run_burst(true, untimed_burst);
+  const auto off = run_burst(false, untimed_burst);
+  GstClockTime previous = 0;
+  for (std::size_t i = 1; i < untimed_burst.size(); ++i) {
+    require_stamped(on[i], previous, i);
+    previous = on[i].pts;
+    require_untimed(off[i]);
+  }
+
+  const std::vector<Sample> timed_burst{untimed, make_encoded_sample(bytes, caps, 0),
+                                        make_encoded_sample(bytes, caps, 17),
+                                        make_encoded_sample(bytes, caps, -1, 31), untimed};
+  const auto timed_on = run_burst(true, timed_burst);
+  const auto timed_off = run_burst(false, timed_burst);
+  for (std::size_t i = 1; i < 4; ++i) {
+    require(timed_on[i].pts == timed_off[i].pts && timed_on[i].dts == timed_off[i].dts,
+            "timestamping changed a queued non-live frame that carried a time: frame " +
+                std::to_string(i));
+  }
+  require(timed_on[1].pts == 0 && !GST_CLOCK_TIME_IS_VALID(timed_on[1].dts) &&
+              timed_on[2].pts == 17 && !GST_CLOCK_TIME_IS_VALID(timed_on[2].dts) &&
+              timed_on[3].dts == 31,
+          "queued non-live frames lost a caller time or gained a DTS");
+  require_stamped(timed_on[4], 0, 4);
+  require_untimed(timed_off[4]);
+
+  // A queued header the caller still shares is copied before stamping; the payload is not.
+  const ScopedEnv view_disabled("SIMA_GST_ZERO_COPY_WRITABLE_VIEW", "0");
+  auto prepared = [&](gint64 seq) {
+    auto holder = make_gst_encoded_sample(caps, bytes);
+    GstBuffer* buffer = gst_sample_get_buffer(holder.get());
+    require(
+        gst_buffer_add_custom_meta(buffer, "GstSimaMeta") &&
+            update_simaai_meta_fields(buffer, std::nullopt, seq, seq, std::nullopt, std::nullopt) &&
+            write_sample_timing_to_gst_buffer(buffer, SampleTimingOverrides{}),
+        "could not prepare matching input metadata");
+    return holder;
+  };
+  EncodedTimestampFixture fixture(caps, bytes, true, true, false, false, /*live=*/false);
+  FirstBufferHold hold(fixture.src.get());
+  const auto first = prepared(0);
+  require(fixture.stream.try_push_message(sample_from_gst_encoded(first.get(), caps)),
+          "non-live held frame was not accepted");
+  const auto second = prepared(1);
+  GstBuffer* source = gst_sample_get_buffer(second.get());
+  GstMemory* memory = gst_buffer_peek_memory(source, 0);
+  std::unique_ptr<GstBuffer, decltype(&gst_buffer_unref)> shared(gst_buffer_ref(source),
+                                                                 gst_buffer_unref);
+  require(fixture.stream.try_push_message(sample_from_gst_encoded(second.get(), caps)),
+          "non-live shared frame was not accepted");
+  hold.wait_until_queued(1);
+  hold.release();
+  (void)fixture.pull();
+  const auto pulled = fixture.pull();
+  GstBuffer* output = gst_sample_get_buffer(pulled.get());
+  require(output && output != source && GST_CLOCK_TIME_IS_VALID(GST_BUFFER_PTS(output)) &&
+              GST_BUFFER_PTS(output) == GST_BUFFER_DTS(output) &&
+              gst_buffer_peek_memory(output, 0) == memory,
+          "shared non-live frame was not stamped on its own header over the same memory");
+  require(!GST_CLOCK_TIME_IS_VALID(GST_BUFFER_PTS(source)) &&
+              !GST_CLOCK_TIME_IS_VALID(GST_BUFFER_DTS(source)),
+          "stamping a queued non-live frame modified the caller's header");
+  fixture.finish();
+}
+
 void check_stop_with_pending_encoded_push() {
   using namespace simaai::neat;
   using namespace std::chrono_literals;
@@ -842,6 +1036,7 @@ int main() {
     check_retained_encoded_timing();
     check_failed_encoded_holder_release();
     check_encoded_clock_and_source_options();
+    check_non_live_frames_queued_before_clock();
     check_stop_with_pending_encoded_push();
 
     Sample sample =

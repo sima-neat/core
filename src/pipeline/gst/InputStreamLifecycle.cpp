@@ -51,6 +51,25 @@ void release_input_stream_resources_once(InputStream::State& state) {
   }
 }
 
+// A non-live pipeline has no running time until its first frame prerolled the sink and it started
+// playing, so its frames are stamped here, when they leave the queue, as appsrc did.
+GstPadProbeReturn stamp_untimed_on_dequeue(GstPad* pad, GstPadProbeInfo* info, gpointer) {
+  GstElement* appsrc = GST_PAD_PARENT(pad);
+  GstBuffer* buffer = GST_PAD_PROBE_INFO_BUFFER(info);
+  const bool stamped = stamp_untimed_buffer(appsrc, &buffer);
+  // make_writable consumed the probe's reference: the slot holds the result, even null.
+  GST_PAD_PROBE_INFO_DATA(info) = buffer;
+  if (stamped) {
+    return GST_PAD_PROBE_OK;
+  }
+  GST_ELEMENT_ERROR(appsrc, STREAM, FAILED,
+                    ("Input: could not copy a shared frame without PTS and DTS to give it a time; "
+                     "pass pts_ns, or set InputOptions.do_timestamp to false"),
+                    (nullptr));
+  GST_PAD_PROBE_INFO_FLOW_RETURN(info) = GST_FLOW_ERROR;
+  return GST_PAD_PROBE_HANDLED;
+}
+
 } // namespace
 
 InputStream InputStream::create(GstElement* pipeline, GstElement* appsrc, GstElement* appsink,
@@ -102,11 +121,18 @@ InputStream InputStream::create(GstElement* pipeline, GstElement* appsrc, GstEle
 
   if (appsrc) {
     gboolean configured = FALSE;
-    g_object_get(appsrc, "do-timestamp", &configured, nullptr);
+    gboolean live = TRUE;
+    g_object_get(appsrc, "do-timestamp", &configured, "is-live", &live, nullptr);
     state->src_opt.do_timestamp = src_opt.do_timestamp && configured;
+    state->src_opt.is_live = live;
     if (configured) {
       // BaseSrc can add a competing DTS even when the caller supplied PTS.
       g_object_set(appsrc, "do-timestamp", FALSE, nullptr);
+    }
+    if (state->src_opt.do_timestamp && !live) {
+      GstPad* pad = gst_element_get_static_pad(appsrc, "src");
+      gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER, stamp_untimed_on_dequeue, nullptr, nullptr);
+      gst_object_unref(pad);
     }
   }
 
