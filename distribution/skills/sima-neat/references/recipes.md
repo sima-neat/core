@@ -2,13 +2,13 @@
 
 ## 1) Sync request/response pipeline
 
-- For a single request, use `graph.run(inputs)`.
-- For a reusable runner, use `graph.build(inputs)`, then `run.run(inputs, timeout_ms)` for each request. See the [sync starter](../templates/graph_sync_main.cpp).
+- For a single ordinary tensor request, use `graph.run(inputs)`.
+- For a reusable runner or a bundle, use `graph.build(inputs)`, then `run.run(inputs, timeout_ms)` for each request. Pass a bundle as a one-item batch. See the [sync starter](../templates/graph_sync_main.cpp).
 
 ## 2) Async streaming pipeline
 
 - Build once with a representative `TensorList` or `Sample`.
-- Check `run.push(inputs)` in the producer and call `run.pull(timeout_ms, sample, &error)` in the consumer. See the [async starter](../templates/graph_async_main.cpp).
+- Check `run.push(inputs)` in the producer (a bundle goes in a one-item batch) and call `run.pull(timeout_ms, sample, &error)` in the consumer. See the [async starter](../templates/graph_async_main.cpp).
 - Call `run.close_input()` when done pushing and drain remaining output until `PullStatus::Closed`. Use bounded pulls and handle timeouts and errors explicitly.
 
 ## 3) Model pipeline via `Model`

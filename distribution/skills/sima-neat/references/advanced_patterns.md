@@ -14,8 +14,11 @@ factory rather than silently continuing.
 - Use `caps_override` only to supply a full caps string, for example for multi-tensor caps.
 - For variable dimensions, `max_width`, `max_height`, and `max_depth` bound pushed input
   and help size pools; they do not set caps.
-- For multi-input routing with a `Sample` bundle, set each field's `port_name` to its model
-  ingress name. Omit `buffer_name` unless you need a GStreamer buffer metadata name override.
+- A model takes bundle fields by position: order them as in `Model::input_specs()`. A
+  `port_name` does not reorder them, and swapped fields of equal shape are not detected.
+  Named graph endpoints (`nodes::Input("name")`) are different: address them by name with
+  `run.push(name, ...)`. Omit `buffer_name` unless you need a GStreamer buffer metadata name
+  override.
 
 ## Sync vs async selection
 

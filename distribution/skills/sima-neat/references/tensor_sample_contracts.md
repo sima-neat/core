@@ -16,6 +16,7 @@
 Input rules:
 
 - Pass a `TensorList` (one tensor per ingress) or a `Sample` to input-driven build, run, or push calls, not a bare tensor.
+- To send a bundle as one event, build a `Run` and pass a batch whose only item is the bundle: C++ `Sample batch; batch.push_back(std::move(bundle));`, Python `[bundle]`. A bare bundle is split into one event per field. `graph.run(...)` is for ordinary tensor requests; with a bundle it can return only the first output field.
 - Match `InputOptions` to the payload format and shape. For dynamic inputs, set max dimensions to bound pushes, not to set caps.
 
 Output handling:

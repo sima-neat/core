@@ -14,8 +14,9 @@
 
 Use `run.run(inputs, timeout_ms)` for synchronous request/response on the built runner.
 For separate submission and retrieval, check `run.push(inputs)` and use a bounded
-`run.pull(...)`. Alternatively, use `graph.run(inputs)` for a single synchronous request
-without keeping a `Run`.
+`run.pull(...)`. For a single ordinary tensor request, `graph.run(inputs)` works without
+keeping a `Run`. Send a bundle through a built `Run` as a one-item batch; see
+[Tensor and Sample Contracts](tensor_sample_contracts.md).
 
 See the [sync starter](../templates/graph_sync_main.cpp) and
 [async starter](../templates/graph_async_main.cpp) for runnable examples.
