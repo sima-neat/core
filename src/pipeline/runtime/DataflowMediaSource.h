@@ -622,6 +622,33 @@ DataflowCameraConfig::Codec dataflow_camera_codec(std::span<const DataflowCamera
 [[noreturn]] void throw_dataflow_camera_error(const DataflowCameraConfig& camera,
                                               const simaai::dataflow::Error& error);
 
+// What a local camera's failure becomes on Core's surface (build and pull alike), by the runtime's
+// CameraFault of it (media::camera_fault_of), never by its text, for MIPI and USB cameras alike.
+// `text` is "<where>: <subject>: <runtime_text>", or the not-carried form for what the camera stack
+// of this board cannot give this backend:
+//   Absent, Gone, Lost, Silent  io.camera_not_found      the camera is not there (any more)
+//   InUse, Bandwidth            io.open                  it is there and cannot be opened now
+//   Mode                        misconfig.media_caps     it does not offer the asked mode
+//   Pool                        misconfig.option_out_of_range  the frame links' depth
+//   Library                     build.plugin_missing     not carried: the camera library
+//   ZeroCopy                    misconfig.pipeline_shape not carried: no capture into DMA-BUFs
+// CameraFault::None gives a null `code`: the error is not a camera's, and the table's row
+// (DataflowErrorMap.h) maps it by its ErrorCode as before.
+struct DataflowCameraFaultError {
+  const char* code = nullptr;
+  std::string text;
+  std::string hint;
+};
+DataflowCameraFaultError dataflow_camera_fault_error(simaai::dataflow::media::CameraFault fault,
+                                                     std::string_view runtime_text,
+                                                     std::string_view where,
+                                                     std::string_view subject);
+
+// Throws the NeatError of dataflow_camera_fault_error, if `error` is a local camera's (its
+// CameraFault is not None); else returns.
+void throw_dataflow_camera_fault(const simaai::dataflow::Error& error, std::string_view where,
+                                 std::string_view subject);
+
 // GStreamer's media-format refusal of the camera's decoder (misconfig.media_format, the decoder's
 // element as its Stage, its "Expected format" and "Received format" facts, `actions`), as its
 // build gives it for a JPEG of another chroma than the decoder's out_format. Throws.

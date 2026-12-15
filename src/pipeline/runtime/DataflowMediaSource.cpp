@@ -990,6 +990,61 @@ dataflow_camera_on_event(std::shared_ptr<pipeline_internal::SourceEvents> events
   };
 }
 
+DataflowCameraFaultError dataflow_camera_fault_error(media::CameraFault fault,
+                                                     std::string_view runtime_text,
+                                                     std::string_view where,
+                                                     std::string_view subject) {
+  using F = media::CameraFault;
+  const std::string text =
+      std::string(where) + ": " + std::string(subject) + ": " + std::string(runtime_text);
+  const auto not_carried = [&](const char* code) {
+    const pipeline_internal::DataflowNotCarried what{code, std::string(subject),
+                                                     std::string(runtime_text)};
+    return DataflowCameraFaultError{
+        code ? code : error_codes::kPipelineShape,
+        std::string(where) + ": " + pipeline_internal::dataflow_not_carried_sentence(what) + ".",
+        pipeline_internal::dataflow_backend_action(what.remedy)};
+  };
+  switch (fault) {
+  case F::None:
+    return {};
+  case F::Absent:
+  case F::Gone:
+    return {error_codes::kCameraNotFound, text,
+            "Connect the camera, or pass the ID of a connected one (USB: usb_camera_ids(); "
+            "MIPI: `cam -l` on the board)."};
+  case F::Lost:
+  case F::Silent:
+    return {error_codes::kCameraNotFound, text, "Check the camera's cable and build again."};
+  case F::InUse:
+    return {error_codes::kIoOpen, text,
+            "Stop the other process that uses the camera, then build again."};
+  case F::Bandwidth:
+    return {error_codes::kIoOpen, text,
+            "Ask the other cameras on the same USB controller for a smaller mode or rate, or "
+            "connect this camera to another controller."};
+  case F::Mode:
+    return {error_codes::kMediaCaps, text,
+            "Ask for a format, size and frame rate the camera offers (camera_info() checks one)."};
+  case F::Pool:
+    return {error_codes::kOptionOutOfRange, text, {}};
+  case F::Library:
+    return not_carried(error_codes::kPluginMissing);
+  case F::ZeroCopy:
+    return not_carried(nullptr);
+  }
+  return {};
+}
+
+void throw_dataflow_camera_fault(const simaai::dataflow::Error& error, std::string_view where,
+                                 std::string_view subject) {
+  const DataflowCameraFaultError mapped = dataflow_camera_fault_error(
+      media::camera_fault_of(error), error.message ? error.message : "", where, subject);
+  if (mapped.code) {
+    pipeline_internal::error_util::throw_session_error(mapped.code, mapped.text, {}, mapped.hint);
+  }
+}
+
 void dataflow_local_camera_disconnected(pipeline_internal::SourceEvents* events,
                                         DataflowCameraEnd& end,
                                         const simaai::dataflow::Status& why) {

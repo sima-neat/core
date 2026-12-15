@@ -5,6 +5,7 @@
 #if defined(SIMANEAT_WITH_DATAFLOW_MEDIA) && defined(SIMANEAT_WITH_DATAFLOW_SOC_DECODE)
 
 #include "pipeline/ErrorCodes.h"
+#include "pipeline/NeatError.h"
 #include "pipeline/internal/ErrorUtil.h"
 #include "pipeline/internal/DataflowErrorMap.h"
 #include "pipeline/internal/DataflowNotCarried.h"
@@ -72,8 +73,11 @@ void require(df::Status status, const char* where) {
 // queue drops to a keyframe, as GStreamer's appsink behind h264parse. The component's Fetches are
 // put in its Outputs' order (`outputs`, DataflowCameraRun::fetches): a pull finds its own at its
 // Output's place, and every Output has one (else an internal error).
+// `chains` are the component's cameras (none for an encoded chain): a local camera's failure
+// (its CameraFault) is mapped as dataflow_camera_fault_error maps it, naming its node.
 void compile_and_start(DataflowCameraRun& run, const std::vector<std::size_t>& outputs,
-                       df::Net&& net, const char* where);
+                       df::Net&& net, const char* where,
+                       std::span<const DataflowCameraConfig> chains = {});
 
 // The source's access units as a Fetch takes them: one UInt8 tensor, at most the stream's bound.
 df::PortSpec units_spec(const media::StreamDescription& d) {
@@ -127,7 +131,25 @@ start_encoded(const DataflowRunConfig& config, const DataflowCameraConfig& camer
 }
 
 void compile_and_start(DataflowCameraRun& run, const std::vector<std::size_t>& outputs,
-                       df::Net&& net, const char* where) {
+                       df::Net&& net, const char* where,
+                       std::span<const DataflowCameraConfig> chains) {
+  // A local camera's error names its node: the camera whose source the error names, else the
+  // first local camera.
+  const auto fail = [&](const df::Error& error, std::string_view detail = {}) {
+    if (media::camera_fault_of(error) != media::CameraFault::None) {
+      std::size_t k = chains.size();
+      for (std::size_t i = 0; i < chains.size() && i < run.cameras.size(); ++i) {
+        if (run.cameras[i].bus != DataflowCameraConfig::Bus::Rtsp &&
+            (k == chains.size() || run.cameras[i].source == error.op)) {
+          k = i;
+        }
+      }
+      if (k < chains.size()) {
+        throw_dataflow_camera_fault(error, where, "node " + chains[k].source_text);
+      }
+    }
+    ::simaai::neat::runtime::fail(error, where, detail);
+  };
   std::vector<DataflowCameraRun::Fetched> ordered;
   ordered.reserve(outputs.size());
   for (const std::size_t output : outputs) {
@@ -147,15 +169,17 @@ void compile_and_start(DataflowCameraRun& run, const std::vector<std::size_t>& o
   compile.blocks = &df::runner::block_source();
   df::Result<df::Plan> plan = std::move(net).compile(compile);
   if (const df::Error* error = df::failure(plan)) {
-    fail(*error, where, failure.mismatch);
+    fail(*error, failure.mismatch);
   }
   df::Result<df::Session> instantiated =
       std::get<df::Plan>(std::move(plan)).instantiate(df::SessionOptions{});
   if (const df::Error* error = df::failure(instantiated)) {
-    fail(*error, where);
+    fail(*error);
   }
   run.session.emplace(std::get<df::Session>(std::move(instantiated)));
-  require(run.session->start(), where);
+  if (df::Status started = run.session->start()) {
+    fail(*started);
+  }
 }
 
 } // namespace
@@ -213,19 +237,58 @@ DataflowStreamDescription local_description(const DataflowCameraConfig& camera) 
           .chroma_format = static_cast<std::uint8_t>(camera.yuv422 ? 2U : 1U)};
 }
 
+// A failure of the USB probe (resolve_usb_camera_input, capture_facts) as the build's NeatError,
+// mapped as a runtime CameraFault is (dataflow_camera_fault_error), the probe's text kept. The
+// probe is the GStreamer node's too and gives no code of its own, so its fixed words decide: a
+// camera that is not connected (read again here) Absent; "is in use by another process" InUse; a
+// mode it does not list, adjusts or a rate it refuses Mode; JPEGs of another chroma than the asked
+// format misconfig.media_format; any other failure to open or read it io.open.
+[[noreturn]] void throw_usb_probe_error(const DataflowCameraConfig& camera, const std::string& id,
+                                        const std::string& what, const std::string& where) {
+  namespace uvc = simaai::neat::internal::uvc;
+  const std::string subject = "node " + camera.source_text;
+  const auto has = [&what](const char* words) { return what.find(words) != std::string::npos; };
+  if (has(" JPEGs, which decode to ")) {
+    pipeline_internal::error_util::throw_session_error(error_codes::kMediaFormat,
+                                                       where + ": " + subject + ": " + what);
+  }
+  const std::vector<std::string> ids = uvc::camera_ids(uvc::list_nodes());
+  media::CameraFault fault = media::CameraFault::None;
+  if (std::find(ids.begin(), ids.end(), id) == ids.end()) {
+    fault = media::CameraFault::Absent;
+  } else if (has("is in use by another process")) {
+    fault = media::CameraFault::InUse;
+  } else if (has(" has no MJPEG mode ") || has(" has no YUYV mode ") || has(" adjusted ") ||
+             has(" did not accept ")) {
+    fault = media::CameraFault::Mode;
+  }
+  if (fault == media::CameraFault::None) {
+    pipeline_internal::error_util::throw_session_error(error_codes::kIoOpen,
+                                                       where + ": " + subject + ": " + what);
+  }
+  const DataflowCameraFaultError mapped = dataflow_camera_fault_error(fault, what, where, subject);
+  pipeline_internal::error_util::throw_session_error(mapped.code, mapped.text, {}, mapped.hint);
+}
+
 // A USB camera's source, as the build reads it: the shared probe resolves the camera's node (it
 // reads a frame unless the node has a CameraInfo, and refuses a format its JPEGs do not decode to),
 // then capture_facts reads its bus and the mode's frame size. Nothing stays open. Throws the
-// probe's "CameraInput: " texts.
+// probe's failures as throw_usb_probe_error gives them.
 media::UvcSource::Options dataflow_usb_camera(const DataflowCameraConfig& camera,
-                                              std::uint32_t stream) {
+                                              std::uint32_t stream, const std::string& where) {
   namespace node = simaai::neat::internal::camera;
   const CameraInputOptions& opt = *node::camera_input_options(*camera.local);
-  const CameraInfo info =
-      node::resolve_usb_camera_input(opt, node::usb_camera_input_info(*camera.local));
-  const simaai::neat::internal::uvc::CaptureFacts facts =
-      simaai::neat::internal::uvc::capture_facts(opt.camera_name.value_or(""), info.device,
-                                                 opt.width, opt.height);
+  const std::string id = opt.camera_name.value_or("");
+  CameraInfo info;
+  simaai::neat::internal::uvc::CaptureFacts facts;
+  try {
+    info = node::resolve_usb_camera_input(opt, node::usb_camera_input_info(*camera.local));
+    facts = simaai::neat::internal::uvc::capture_facts(id, info.device, opt.width, opt.height);
+  } catch (const NeatError&) {
+    throw;
+  } catch (const std::runtime_error& e) {
+    throw_usb_probe_error(camera, id, e.what(), where);
+  }
   media::UvcSource::Options out;
   out.device = info.device;
   out.bus_info = facts.bus_info;
@@ -319,7 +382,7 @@ start_dataflow_cameras(const DataflowRunConfig& config, std::span<const std::uin
   std::vector<DataflowOpenedCamera> sessions(n);
   for (std::size_t k = 0; k < n; ++k) {
     if (cameras[k].config->bus == DataflowCameraConfig::Bus::Usb) {
-      sessions[k].usb = dataflow_usb_camera(*cameras[k].config, streams[k]);
+      sessions[k].usb = dataflow_usb_camera(*cameras[k].config, streams[k], config.where);
       sessions[k].usb->on_event = std::move(on_events[k].usb);
     }
   }
@@ -790,7 +853,7 @@ plan_camera_component(const DataflowRunConfig& config, std::size_t component,
     }
     require(net.connect(*head, op(0).in(), head_link), where);
   }
-  compile_and_start(*run, planned.outputs, std::move(net), where);
+  compile_and_start(*run, planned.outputs, std::move(net), where, planned.chains);
   return run;
 }
 
