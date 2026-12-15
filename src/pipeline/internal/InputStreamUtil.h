@@ -157,8 +157,8 @@ std::string caps_string_from_spec(const SampleSpec& spec);
 std::string caps_format_field(const std::string& caps_string);
 // Whether a format names a packed transport (byte stream, MLA or tessellated), ignoring case.
 bool is_packed_transport_format(std::string_view format) noexcept;
-// Parse-free pre-check: false when the caps have no `format` field, or when their one `format`
-// field is a plain word that names no packed transport; true otherwise.
+// False (skip the caps parse) when the text "format" is absent, or occurs once as `=WORD` or
+// `=(string)WORD` with a word that names no packed transport; otherwise the caller must parse.
 bool caps_may_name_packed_transport(std::string_view caps_string) noexcept;
 
 struct SampleSpec {
