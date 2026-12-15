@@ -33,15 +33,16 @@ HEVC equals H.265.
 Set `source_fps` when you already know the source cadence. If you omit it, this
 tutorial opens the RTSP source with OpenCV, reads its reported FPS, and supplies
 the detected value to `RtspDecodedInput`. The group itself does not probe the
-URL. Only the probing path needs OpenCV, and the Python version imports it on
-demand, so supplying `--source-fps` runs without it; to probe, install it with
-`pip install opencv-python`. For H.265, Neat propagates this value into the
-parsed stream caps and decoder configuration. It does not change the frame rate.
-The H.265 stream must use HEVC Main profile, 8-bit, 4:2:0 input.
+URL. In Python, supplying a positive `--source-fps` skips the probe and avoids
+importing OpenCV. To enable probing, install the module with
+`pip install opencv-python`. The C++ tutorial links against OpenCV even when
+you specify the frame rate. For H.265, Neat propagates this value into the parsed
+stream caps and decoder configuration. It does not change the frame rate. The
+H.265 stream must use HEVC Main profile, 8-bit, 4:2:0 input.
 
 The optional FPS probe can fail before the graph is built if OpenCV cannot open
-the stream or read a positive frame rate. Supplying `--source-fps` skips the
-probe, not the RTSP connection.
+the stream or read a positive frame rate. Skipping the probe does not skip the
+RTSP connection.
 
 Setting `tcp = true` carries RTP over TCP. TCP preserves order and retransmits
 lost segments, which can reduce visible loss compared with UDP but can increase
