@@ -13,7 +13,8 @@
 //             insert_queue = false, a lower-case USB format, two cameras in two components and in
 //             one merge, a USB and an IP camera in one merge (the local camera is opened before
 //             any IP camera is connected)
-//   refused   a MIPI format other than NV12; a USB camera's MJPEG and YUYV frames (steps C5, C6); a
+//   refused   a MIPI format other than NV12; a camera and a public Input (the source named by its
+//             kind); a USB camera's MJPEG and YUYV frames (steps C5, C6); a
 //             SimaDecode behind a USB camera; UsbCameraInput, GStreamer's node, by name; a MIPI
 //             camera merged with a USB or an IP camera (step C4); a local camera's own queue with
 //             leaky_queue = false in front of a merge (a Block link: the queue mapping), while
@@ -285,6 +286,15 @@ void refused_rows() {
              "camera ID" +
                  kHint});
     }
+  }
+  {
+    // The source is named by its kind: a CameraInput, not RTSPInput.
+    Graph g;
+    g.add(nodes::CameraInput(mipi()));
+    g.add(nodes::Input());
+    g.add(nodes::Output());
+    refused("a MIPI camera and a public Input", std::move(g), error_codes::kPipelineShape,
+            "this graph", "it has a camera source (CameraInput) and a public Input");
   }
   fails("a MIPI and a USB camera in one merge", merged({mipi("cam0"), usb()}),
         error_codes::kPipelineShape,

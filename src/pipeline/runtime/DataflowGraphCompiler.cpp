@@ -462,6 +462,12 @@ Qualification qualify(const DataflowGraphView& view) {
       }
       return kNoEdge;
     };
+    // The fact of a public Input that does not join a merge: the camera source named by its kind
+    // (RTSPInput, CameraInput), the first source's in the graph's order.
+    const auto with_public_input = [&] {
+      return "it has a camera source (" + view.vertices[sources.front()]->kind() +
+             ") and a public Input";
+    };
     // A public Input joins a camera graph only as an input of a merge (C-M3): its one link passes
     // a RealtimeLatestByStream edge into a Model's first stage or an Output that cameras' decoded
     // chains feed the same way (checked with the merges below).
@@ -469,7 +475,7 @@ Qualification qualify(const DataflowGraphView& view) {
       const std::vector<std::size_t> next = successors(input);
       if (next.size() != 1U || realtime_at(input, next.front()) == kNoEdge ||
           (kind[next.front()] != Kind::Out && kind[next.front()] != Kind::Fragment)) {
-        decline(kThisGraph, "it has a camera source (RTSPInput) and a public Input");
+        decline(kThisGraph, with_public_input());
         return q;
       }
     }
@@ -814,7 +820,7 @@ Qualification qualify(const DataflowGraphView& view) {
         continue;
       }
       if (merge_at[feed.target] == kNoCameraMerge) {
-        decline(kThisGraph, "it has a camera source (RTSPInput) and a public Input");
+        decline(kThisGraph, with_public_input());
         return q;
       }
       CameraMerge& merge = q.camera.merges[merge_at[feed.target]];

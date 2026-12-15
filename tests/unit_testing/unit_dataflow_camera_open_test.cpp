@@ -665,6 +665,7 @@ void local_camera_rows() {
     auto end = std::make_shared<runtime::DataflowCameraEnd>();
     end->label = "n1_camera_src";
     end->bus = runtime::DataflowCameraConfig::Bus::Usb;
+    end->node = "CameraInput 'cam'";
     simaai::dataflow::Error error;
     error.message = why;
     event.why = error;
@@ -681,7 +682,7 @@ void local_camera_rows() {
                                          answer) == PullStatus::Closed,
             row + ": Closed");
     const std::string message = std::string(graph_run ? "[io.camera_not_found] " : "") +
-                                "Run::pull: camera n1_camera_src: " + printed;
+                                "Run::pull: camera n1_camera_src (CameraInput 'cam'): " + printed;
     require(answer.code == error_codes::kCameraNotFound && answer.source == "n1_camera_src" &&
                 answer.message == message,
             row + ": " + answer.code + " " + answer.message);

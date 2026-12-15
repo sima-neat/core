@@ -289,6 +289,9 @@ public:
             end->label = dataflow_camera_source_label(*plan, chain.source_vertex);
           }
           end->bus = chain.bus;
+          if (chain.bus != DataflowCameraConfig::Bus::Rtsp) {
+            end->node = chain.source_text;
+          }
           camera_ends_.back().push_back(end);
           DataflowCameraOnEvent on_event;
           if (chain.bus == DataflowCameraConfig::Bus::Rtsp) {

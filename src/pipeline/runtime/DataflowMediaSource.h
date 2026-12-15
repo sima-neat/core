@@ -512,6 +512,9 @@ struct DataflowCameraEnd {
   std::uint32_t largest_datagram = 0;
   /// A local camera's Disconnected: the static text of its source's `why`.
   const char* local_why = nullptr;
+  /// A local camera's node as a text names it ("CameraInput '<id>'", DataflowCameraConfig::
+  /// source_text): its warning and its Output's end name the node beside the label.
+  std::string node;
 };
 
 // The source's on_event: each event pushed as {end->label, its SourceStatus} into `events`
@@ -526,7 +529,8 @@ dataflow_camera_on_event(std::shared_ptr<pipeline_internal::SourceEvents> events
                          std::shared_ptr<DataflowCameraEnd> end);
 
 // A local camera's Disconnected (its source's `why`, a static text): recorded in `end` first, then
-// one warning line on stderr as an IP camera's, then {end.label, SourceStatus::Disconnected}
+// one warning line on stderr, "[WARN] camera '<label>' (<node>) is disconnected (<why>)" (without
+// " (<node>)" when `end.node` is empty), then {end.label, SourceStatus::Disconnected}
 // pushed into `events` (none: not pushed). A local camera has no reconnect: its source sends this
 // once, for an unplugged or failing camera (Closed) and for a silent one (Timeout).
 void dataflow_local_camera_disconnected(pipeline_internal::SourceEvents* events,
@@ -549,8 +553,8 @@ dataflow_local_camera_on_event(std::shared_ptr<pipeline_internal::SourceEvents> 
 // its source said (`end`), naming `where`, in `out`, by the Run's shape (`graph_run`):
 //   no Disconnected (the server's BYE)  Closed, io.source_ended
 //   a local camera's Disconnected       Closed, io.camera_not_found, PullError::source the label,
-//                                       message "<where>: camera <label>: <why>" (a graph Run's
-//                                       starts with "[io.camera_not_found] ")
+//                                       message "<where>: camera <label> (<node>): <why>" (a graph
+//                                       Run's starts with "[io.camera_not_found] ")
 //   a lost camera (any other reason)    Closed, io.rtsp_connection_failed, PullError::source the
 //                                       label, message "RTSP source <label>: <reason>" as
 //                                       GStreamer's (RtspReconnect.cpp), with one sentence on the

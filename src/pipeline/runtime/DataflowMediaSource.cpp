@@ -1097,7 +1097,10 @@ void dataflow_local_camera_disconnected(pipeline_internal::SourceEvents* events,
     end.disconnected = true;
     end.local_why = reason;
   }
-  std::fprintf(stderr, "[WARN] camera '%s' is disconnected (%s)\n", end.label.c_str(), reason);
+  // The label is the Run's name of the source; the node is what the user made.
+  const std::string node = end.node.empty() ? std::string() : " (" + end.node + ")";
+  std::fprintf(stderr, "[WARN] camera '%s'%s is disconnected (%s)\n", end.label.c_str(),
+               node.c_str(), reason);
   if (events) {
     events->push({end.label, SourceStatus::Disconnected});
   }
@@ -1130,7 +1133,9 @@ PullStatus dataflow_camera_end(DataflowCameraEnd& end, std::uint32_t width, std:
   }
   if (end.bus != DataflowCameraConfig::Bus::Rtsp) {
     // A local camera unplugged, failing or silent: no reconnect, its stream closes (decided).
-    std::string message = where + ": camera " + end.label + ": " + end.local_why;
+    std::string message = where + ": camera " + end.label +
+                          (end.node.empty() ? std::string() : " (" + end.node + ")") + ": " +
+                          end.local_why;
     out = PullError{};
     out.source = end.label;
     out.code = error_codes::kCameraNotFound;
