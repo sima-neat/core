@@ -1547,18 +1547,17 @@ std::string run_to_json(const Run& run, const MeasureReport& report, const RunEx
       run_json["output_materialization"] = runtime::output_materialization_json(core_ptr->opt);
     }
     run_json["path_timing"] = std::move(measured.at("path_timing"));
-    if (opt.include_node_metrics) {
-      json& rows = measured.at("node_metrics");
-      if (!rows.empty() || !run_json.contains("node_metrics")) {
-        run_json["node_metrics"] = std::move(rows);
-      }
+    const bool use_lifetime_rows = opt.include_node_metrics &&
+                                   measured.at("node_metrics").empty() &&
+                                   run_json.contains("node_metrics");
+    if (opt.include_node_metrics && !use_lifetime_rows) {
+      run_json["node_metrics"] = std::move(measured.at("node_metrics"));
     }
     if (opt.include_plugin_metrics) {
-      json* node_metrics = opt.include_node_metrics && run_json.contains("node_metrics") &&
-                                   run_json.at("node_metrics").is_array()
-                               ? &run_json["node_metrics"]
-                               : nullptr;
-      run_json["plugin_metrics_unattributed"] = plugin_metrics_to_json(report, node_metrics);
+      // The report already attributed plugins to its measured rows.
+      run_json["plugin_metrics_unattributed"] =
+          use_lifetime_rows ? plugin_metrics_to_json(report, &run_json["node_metrics"])
+                            : std::move(measured.at("plugin_metrics_unattributed"));
     } else {
       run_json.erase("plugin_metrics_unattributed");
     }

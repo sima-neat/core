@@ -315,8 +315,19 @@ RUN_TEST("graph_migration_phaseA4_run_export_test", [] {
           "empty measured rows should preserve lifetime node metrics");
   MeasureReport with_nodes;
   with_nodes.node_metrics.emplace_back().node_id = "measured_node";
+  with_nodes.node_metrics.back().runtime_node_id = 7;
+  auto& measured_plugin = with_nodes.plugin_latency.emplace_back();
+  measured_plugin.runtime_node_id = 7;
+  measured_plugin.name = "A65:measured";
+  measured_plugin.calls = 1;
+  const auto standalone = nlohmann::json::parse(with_nodes.to_json());
+  require(standalone.at("node_metrics").at(0).at("plugins").size() == 1,
+          "standalone report should attribute the plugin once");
   const auto with_nodes_json = nlohmann::json::parse(run_to_json(run, with_nodes, opt, &err));
   const auto& rows = with_nodes_json.at("run").at("node_metrics");
+  require(rows.at(0).at("plugins").size() == 1,
+          "measured run should attribute the plugin once, got " +
+              std::to_string(rows.at(0).at("plugins").size()));
   require(rows.size() == 1 && rows.at(0).at("node_id") == "measured_node" &&
               rows.at(0).at("aggregation") == "measured_window",
           "measured rows should replace lifetime node metrics");
