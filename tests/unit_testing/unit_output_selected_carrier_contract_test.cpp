@@ -467,8 +467,9 @@ void broadcast_stride_publication_preserves_aliasing() {
       }
     }
     require(logical == expected, std::string(context) + ": changed logical broadcast values");
+    return logical;
   };
-  require_broadcast_values(tensor, "Owned broadcast");
+  const auto logical = require_broadcast_values(tensor, "Owned broadcast");
   (void)sima_test::require_owned_output(output, "independent broadcast carrier");
   const auto base = tensor.storage->map(neat::MapMode::Read);
   require(base.data && base.size_bytes == 8, "broadcast mapped capacity");
@@ -476,14 +477,32 @@ void broadcast_stride_publication_preserves_aliasing() {
   require(std::all_of(carrier, carrier + 4, [](auto byte) { return byte == 0; }) &&
               carrier[6] == 0 && carrier[7] == 0,
           "broadcast unused prefix and descriptor tail must be zero");
+  // Scheduler output admission preserves zero-stride views; SampleSpec input
+  // admission does not accept them, even when the output now owns its storage.
   std::string error;
-  auto holder = internal::sample_to_gst_envelope_holder(output, &error, true);
-  require(bool(holder), "broadcast re-entry: " + error);
+  const auto rejected = internal::sample_to_gst_envelope_holder(output, &error, true);
+  require(!rejected && error == "SampleSpec: tensor strides must be positive",
+          "broadcast re-entry must reject the original zero-stride view: " + error);
+
+  // Explicitly expand both logical rows into a separate positive-stride CPU tensor.
+  auto packed = neat::Tensor::from_vector(std::vector<std::int8_t>(logical.begin(), logical.end()),
+                                          tensor.shape, neat::TensorMemory::CPU);
+  packed.layout = tensor.layout;
+  error.clear();
+  const auto holder = internal::sample_to_gst_envelope_holder(
+      neat::sample_from_tensors(neat::TensorList{packed}), &error, true);
+  require(bool(holder), "packed broadcast values must be admitted: " + error);
   const auto restored = neat::sample_from_gst_envelope(static_cast<GstSample*>(holder.get()),
-                                                       "broadcast re-entry", false, nullptr);
-  require(restored.tensors.size() == 1, "broadcast re-entry must restore one view");
-  require_broadcast_values(restored.tensors[0], "broadcast re-entry");
+                                                       "packed broadcast re-entry", false, nullptr);
+  require(restored.tensors.size() == 1, "packed re-entry must restore one tensor");
+  const auto& dense = restored.tensors[0];
+  require(dense.dtype == tensor.dtype && dense.shape == tensor.shape &&
+              dense.strides_bytes == std::vector<int64_t>({2, 1}) && dense.byte_offset == 0 &&
+              dense.copy_dense_bytes_tight() == logical,
+          "packed re-entry changed the logical tensor or its contiguous layout");
+  (void)require_broadcast_values(tensor, "broadcast after re-entry controls");
 }
+
 void whole_fragmented_encoded_policy(bool all_dma) {
   auto input = frame(contract(true), {true, all_dma}, 67);
   neat::Tensor tensor;
