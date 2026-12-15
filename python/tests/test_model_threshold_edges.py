@@ -8,17 +8,16 @@ Model.h says bounding-box routes need a positive resolved value, so it is not an
 
 Needs SIMA_YOLO_TAR and tests/images/people.jpg.
 """
-from pathlib import Path
-
 import numpy as np
 import pytest
 
 import model_fixture_helpers as model_fixtures
 import pyneat
+from test_decode_bbox import _by_score, _yolov8_image_options
 from test_real_model_fixtures import (
     _decode_rgb_image,
     _release_accelerator_outputs,
-    _resolve_fixture_image,
+    _required_fixture_image,
     _rgb_tensor,
 )
 
@@ -29,25 +28,8 @@ WIDE_TOP_K = 300
 BBOX_RECORD_BYTES = 24
 
 
-def _yolov8_options(score_threshold, top_k):
-  opt = pyneat.ModelOptions()
-  opt.preprocess.kind = pyneat.InputKind.Image
-  opt.preprocess.preset = pyneat.NormalizePreset.COCO_YOLO
-  opt.decode_type = pyneat.BoxDecodeType.YoloV8
-  opt.score_threshold = score_threshold
-  opt.nms_iou_threshold = 0.45
-  opt.top_k = top_k
-  return opt
-
-
 def _model(opt):
   return pyneat.Model(str(model_fixtures.strict_model_tar_path("SIMA_YOLO_TAR")), opt)
-
-
-def _by_score(rows):
-  """Rows highest score first; equal scores ordered by box and class."""
-  keys = (rows[:, 5], rows[:, 3], rows[:, 2], rows[:, 1], rows[:, 0], -rows[:, 4])
-  return rows[np.lexsort(keys)]
 
 
 def _run(model, image):
@@ -70,16 +52,13 @@ def _run_new_model(opt, image):
 
 @pytest.fixture(scope="module")
 def image():
-  # A missing fixture must fail, not skip, or the check silently stops running.
-  path = _resolve_fixture_image(Path("tests/images/people.jpg"))
-  assert path is not None, "tests/images/people.jpg is not installed"
-  return _decode_rgb_image(path)
+  return _decode_rgb_image(_required_fixture_image("tests/images/people.jpg"))
 
 
 @pytest.fixture(scope="module")
 def wide(image):
   """(layout, rows) for score_threshold 0.05 and top_k 300."""
-  return _run_new_model(_yolov8_options(LOW_THRESHOLD, WIDE_TOP_K), image)
+  return _run_new_model(_yolov8_image_options(LOW_THRESHOLD, WIDE_TOP_K), image)
 
 
 def test_threshold_above_every_score_gives_an_empty_result_of_the_usual_shape(image, wide):
@@ -90,7 +69,7 @@ def test_threshold_above_every_score_gives_an_empty_result_of_the_usual_shape(im
   assert best < 1.0, f"best score {best} leaves no threshold above it"
   threshold = (best + 1.0) / 2
 
-  layout, rows = _run_new_model(_yolov8_options(threshold, WIDE_TOP_K), image)
+  layout, rows = _run_new_model(_yolov8_image_options(threshold, WIDE_TOP_K), image)
 
   assert rows.shape == (0, 6), f"threshold {threshold} above best {best} kept:\n{rows}"
   # Same top_k, so the raw output keeps the shape and dtype of the wide run.
@@ -98,7 +77,7 @@ def test_threshold_above_every_score_gives_an_empty_result_of_the_usual_shape(im
 
 
 def test_model_keeps_the_options_it_was_built_with(image):
-  opt = _yolov8_options(0.5, 100)
+  opt = _yolov8_image_options(0.5, 100)
   built = _model(opt)
   # Edit the options before the first run, which builds the pipeline and reads them.
   # A Model that still read the caller's object would build with the edited values.

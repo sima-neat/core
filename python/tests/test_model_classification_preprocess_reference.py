@@ -16,7 +16,7 @@ import pytest
 import model_fixture_helpers as model_fixtures
 import pyneat
 from test_detr_real_fixtures import IMAGENET_MEAN, IMAGENET_STD
-from test_real_model_fixtures import _decode_rgb_image, _resolve_fixture_image
+from test_real_model_fixtures import _decode_rgb_image, _required_fixture_image
 
 TIMEOUT_MS = 30000
 SIZE = 224
@@ -66,10 +66,7 @@ def _cosine(a: np.ndarray, b: np.ndarray) -> float:
 
 @pytest.fixture(scope="module")
 def labrador_rgb() -> np.ndarray:
-  # A missing fixture must fail, not skip, or the check silently stops running.
-  path = _resolve_fixture_image(LABRADOR)
-  assert path is not None, f"{LABRADOR} is not installed"
-  return _decode_rgb_image(path)
+  return _decode_rgb_image(_required_fixture_image(LABRADOR))
 
 
 @pytest.fixture(scope="module")
