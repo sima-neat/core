@@ -567,8 +567,8 @@ postprocess = model.fragment(pyneat.ModelStage.Postprocess)
 
 | 필요 | 필드 | 참고 사항 |
 |---|---|---|
-| 모델에서 관리하는 전처리 실행 위치 선택 | `advanced_execution.preprocess_target` | `"AUTO"`, `"CPU"` 또는 `"DSP"`와 같은 대상 토큰은 위치를 증명할 때만 사용하십시오. |
-| 모델에서 관리하는 후처리 실행 위치 선택 | `advanced_execution.postprocess_target` | 하나 이상의 대상에서 실행할 수 있는 후처리 단계에 사용합니다. |
+| 모델에서 관리하는 전처리 실행 위치 선택 | `advanced_execution.preprocess_target` | `AUTO`, `CPU` 또는 `DSP`를 사용하십시오. 인식할 수 없는 대상을 지정하면 `misconfig.option_out_of_range` 오류가 발생합니다. |
+| 모델에서 관리하는 후처리 실행 위치 선택 | `advanced_execution.postprocess_target` | 하나 이상의 대상에서 실행할 수 있는 후처리 단계에 사용합니다. `AUTO`, `CPU` 또는 `DSP`를 사용하십시오. 인식할 수 없는 대상을 지정하면 `misconfig.option_out_of_range` 오류가 발생합니다. |
 | 전처리를 비동기적으로 실행하도록 허용 | `advanced_execution.preprocess_async` | 활성화하기 전후에 지연 시간과 처리량을 측정합니다. |
 | MLA 추론을 비동기적으로 실행하도록 허용 | `advanced_execution.inference_async` | 작업을 계속 진행하는 스트리밍 워크로드에 유용합니다. |
 | 추론 출력 버퍼링 조정 | `advanced_execution.inference_output_buffers` | 측정 결과 출력 버퍼링이 병목 현상인 경우에만 늘립니다. |
