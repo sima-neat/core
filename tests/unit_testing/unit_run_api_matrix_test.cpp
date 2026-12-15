@@ -112,7 +112,7 @@ void push_error_contract(const simaai::neat::Tensor& seed) {
     require_neat_error([&] { push("in", std::vector<cv::Mat>{cv::Mat{}}); },
                        error_codes::kInputShape, where + "(name): empty image input at index 0");
     require_neat_error([&] { push(std::vector<cv::Mat>{image, image}); }, error_codes::kInputShape,
-                       where + ": raw-image ingress supports exactly one cv::Mat");
+                       where + ": raw-image ingress requires exactly one image per inference item");
     require_neat_error([&] { push("in", tensors); }, error_codes::kPipelineShape,
                        "Run::push(name): named inputs require a graph-backed Run");
   }
