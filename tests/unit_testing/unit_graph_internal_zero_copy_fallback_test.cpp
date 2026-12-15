@@ -1292,10 +1292,11 @@ void require_uncorrelated_graph_output_restores_sink_reservation() {
   } catch (const std::runtime_error& e) {
     rejected = std::string(e.what()).find("cannot correlate") != std::string::npos;
   }
-  require(rejected && sink->size() == 1U && core->run_recovery_unavailable,
+  require(rejected && sink->size() == 1U && core->run_outputs_owed == 1U,
           "uncorrelated output must fail while restoring the reserved sink item");
-  require(core->pull_impl(0, out, &error, true, false, 0U) == PullStatus::Ok && sink->size() == 0U,
-          "the restored sink item must remain pullable");
+  require(core->pull_impl(0, out, &error, true, false, 0U) == PullStatus::Ok &&
+              sink->size() == 0U && core->run_outputs_owed == 0U,
+          "pulling the restored sink item must settle the late output");
   require(sink->try_push(runtime::RuntimeSinkQueueMsg{Sample{}}),
           "a full-capacity sink must accept another item after the restored sample is pulled");
 }

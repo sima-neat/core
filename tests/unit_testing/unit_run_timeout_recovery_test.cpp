@@ -350,16 +350,22 @@ RUN_TEST("unit_run_timeout_recovery_test", [] {
     expect_no_output(run);
   }
   {
-    std::cerr << "case: caller sequences cannot recover safely after timeout\n";
+    std::cerr << "case: caller sequences can retry after draining the late output\n";
     Run run = build_test_run();
     auto first = sample_from_tensors(TensorList{input(0x40)});
     first.input_seq = 1;
     expect_run_failure(run, first, "caller-supplied input sequences");
     const auto enqueued = run_internal::core(run)->inputs_enqueued.load();
-    expect_run_failure(run, Sample{sample_from_tensors(TensorList{input(0x80)})},
-                       "recovery is unavailable");
+    expect_run_failure(run, Sample{sample_from_tensors(TensorList{input(0x80)})}, "pull()");
     require(run_internal::core(run)->inputs_enqueued.load() == enqueued,
-            "run() submitted another input after recovery became unavailable");
+            "run() submitted another input before the late output was drained");
+    const auto late = run.pull(kLongTimeoutMs);
+    require(late.has_value(), "pull() failed to drain the timed-out input");
+    expect_payload(tensors_from_sample(*late), 0x40, "pull()");
+    auto retry = sample_from_tensors(TensorList{input(0x80)});
+    retry.input_seq = 2;
+    expect_payload(tensors_from_sample(run.run(retry, kLongTimeoutMs)), 0x80, "retry after drain");
+    expect_no_output(run);
   }
   {
     std::cerr << "case: consecutive timeouts\n";
