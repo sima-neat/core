@@ -130,20 +130,20 @@ std::string upper(std::string text) {
   return text;
 }
 
-// A local camera's chain, its CameraInput alone (DataflowCameraConfig::Bus): the options as the
-// native path takes them (INTENT-CORE-LOCAL section 4), or nullopt and `why`. Nothing is opened.
-//   transport                 MIPI: Bus::Mipi; USB: Bus::Usb, its JPEGs decoded (codec Jpeg)
-//   format                    any case; MIPI "NV12" only; USB "NV12"/"NV16" (yuv422); MJPEG, YUYV
-//   refused width, height             the size its frames must have (stated: checked once it is
-//   open) framerate_num/den         asked of the camera; the caps text's fraction as asked, each
-//                             frame's duration from it
-//   insert_queue, leaky_queue, queue_depth
-//                             the frames link: insert && leaky -> KeepLatest (DropOldest), insert
-//                             && !leaky -> Block, each queue_depth deep (0: the Output's depth);
-//                             !insert -> KeepLatest at the Output's depth. A Queue node right
-//                             behind it decides instead (DECISIONS.md 70).
-//   buffer_name, allow_cpu_fallback, camera_name, capture_buffer_count
-//                             read from the node when the camera is opened (no effect here)
+// A local camera's chain, its CameraInput alone (DataflowCameraConfig::Bus), or nullopt and `why`.
+// Nothing is opened here. How each option is taken:
+// - transport: MIPI gives Bus::Mipi; USB gives Bus::Usb, its JPEGs decoded (codec Jpeg).
+// - format: compared in any case; a MIPI camera takes "NV12" only, a USB camera "NV12" or "NV16"
+//   (yuv422); MJPEG and YUYV are refused.
+// - width, height: the size its frames must have, checked once the camera is open.
+// - framerate_num, framerate_den: asked of the camera; the caps text carries the fraction as
+//   asked and each frame's duration comes from it.
+// - insert_queue, leaky_queue, queue_depth: the frames link. insert and leaky give KeepLatest
+//   (DropOldest), insert without leaky gives Block, each queue_depth deep (0: the Output's depth);
+//   no insert gives KeepLatest at the Output's depth. A Queue node right behind the camera decides
+//   instead.
+// - buffer_name, allow_cpu_fallback, camera_name, capture_buffer_count: read from the node when the
+//   camera is opened; no effect here.
 std::optional<DataflowCameraConfig> plan_local_camera(const std::shared_ptr<Node>& node,
                                                       std::size_t vertex, std::string element,
                                                       DataflowNotCarried* why) {
