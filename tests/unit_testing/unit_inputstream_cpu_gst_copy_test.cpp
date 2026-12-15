@@ -20,6 +20,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -336,20 +337,23 @@ void check_target_specific_refusals(const Layout& layout) {
     }
     require(!fixture.pull(0), "rejected CPU input must not reach appsink");
     require_contains(message, "CPU-backed Tensor", "flag-off device ingress must reject CPU");
+    require_contains(message, "tensor.dsp()", "refusal must explain how to transfer input");
+    require_contains(message, "OutputOptions.placement to DSP", "refusal must advise producers");
     return message;
   };
   const auto cma = refusal(InputMemoryTarget::Cma);
   const auto dms0 = refusal(InputMemoryTarget::Dms0);
   std::cout << "CMA refusal: " << cma << "\nDMS0 refusal: " << dms0 << '\n';
   require_contains(cma, "DSP-accessible memory (CMA)", "CMA refusal must name selected memory");
-  require_contains(cma, "tensor.dsp()", "CMA refusal must explain how to transfer input");
-  require_contains(cma, "OutputOptions.placement to DSP", "CMA refusal must advise producers");
-  require(cma.find("DMS") == std::string::npos && cma.find("MLA") == std::string::npos,
+  require_contains(cma, "TensorMemory::DSP", "CMA refusal must explain how to create input");
+  require_contains(cma, "TensorMemory.DSP", "CMA refusal must also guide Python callers");
+  require(cma.find("DMS") == std::string::npos && cma.find("MLA") == std::string::npos &&
+              cma.find("tensor.mla(") == std::string::npos,
           "CMA refusal must not name an unrelated target");
   require_contains(dms0, "MLA memory (DMS0)", "DMS0 refusal must name selected memory");
   require_contains(dms0, "TensorMemory::MLA", "DMS0 refusal must explain how to create input");
   require_contains(dms0, "TensorMemory.MLA", "DMS0 refusal must also guide Python callers");
-  require(dms0.find("DSP") == std::string::npos, "DMS0 refusal must not give DSP advice");
+  require_contains(dms0, "tensor.mla()", "DMS0 refusal must explain how to transfer input");
 }
 
 void check_envelope_failure_guidance() {
@@ -357,10 +361,13 @@ void check_envelope_failure_guidance() {
   auto missing = cpu;
   missing.storage.reset();
   const auto envelope = sample_from_tensors({cpu, missing});
-  for (const bool require_device : {false, true}) {
+  const std::pair<bool, InputMemoryTarget> cases[] = {{false, InputMemoryTarget::Cma},
+                                                      {true, InputMemoryTarget::Cma},
+                                                      {true, InputMemoryTarget::Dms0}};
+  for (const auto& [require_device, target] : cases) {
     // Exercise envelope conversion, not the guard, when compatibility copies are allowed.
     CopyPermission permission(require_device);
-    StreamFixture fixture(envelope, require_device, false, std::nullopt, InputMemoryTarget::Cma);
+    StreamFixture fixture(envelope, require_device, false, std::nullopt, target);
     std::string message;
     try {
       (void)fixture.stream.try_push_message(envelope);
@@ -372,7 +379,12 @@ void check_envelope_failure_guidance() {
     require_contains(message, "CPU-backed Tensor present.", "envelope guidance must be neutral");
     require(message.find("pushed into a device-visible route") == std::string::npos,
             "envelope failure must not be reported as a residency refusal");
-    if (require_device) {
+    require_contains(message, "tensor.dsp()", "envelope guidance must explain transfer");
+    require_contains(message, "OutputOptions.placement to DSP", "envelope must advise producers");
+    if (require_device && target == InputMemoryTarget::Dms0) {
+      require_contains(message, "MLA memory (DMS0)", "required memory must be named");
+      require_contains(message, "tensor.mla()", "DMS0 envelope guidance must explain transfer");
+    } else if (require_device) {
       require_contains(message, "DSP-accessible memory (CMA)", "required memory must be named");
     } else {
       require_contains(message, "If this input requires device-visible storage",

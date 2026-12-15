@@ -253,18 +253,19 @@ void append_device_visible_push_guidance(std::string& detail, const InputStreamO
   if (pipeline_internal::is_device_input_memory(target)) {
     detail += rejected_by_guard ? "CPU-backed Tensor pushed into a device-visible route. "
                                 : "CPU-backed Tensor present. ";
-    if (target == InputMemoryTarget::Dms0) {
-      detail += "This input selects MLA memory (DMS0). Create the Tensor with TensorMemory::MLA "
-                "(Python: TensorMemory.MLA).";
-      return;
-    }
-    detail += "This input uses DSP-accessible memory (CMA). To supply it, ";
+    detail += target == InputMemoryTarget::Dms0
+                  ? "This input selects MLA memory (DMS0). Create the Tensor with "
+                    "TensorMemory::MLA (Python: TensorMemory.MLA), or copy an existing one with "
+                    "tensor.mla() or tensor.dsp(). "
+                  : "This input uses DSP-accessible memory (CMA). Create the Tensor with "
+                    "TensorMemory::DSP (Python: TensorMemory.DSP), or copy an existing one with "
+                    "tensor.dsp(). ";
   } else {
-    detail += "CPU-backed Tensor present. If this input requires device-visible storage, ";
+    detail += "CPU-backed Tensor present. If this input requires device-visible storage, copy the "
+              "input with tensor.dsp(). ";
   }
-  detail += "copy the input with tensor.dsp(). If the input comes from a graph that supports DSP "
-            "output placement, set its OutputOptions.placement to DSP before building it to pass "
-            "its output directly.";
+  detail += "If the input comes from a graph that supports DSP output placement, set its "
+            "OutputOptions.placement to DSP before building it to pass its output directly.";
 }
 
 // Shared fail-fast guard. Throws the actionable message when the route demands
