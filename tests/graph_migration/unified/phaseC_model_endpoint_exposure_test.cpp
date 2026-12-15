@@ -559,6 +559,13 @@ RUN_TEST("graph_migration_phaseC_model_endpoint_exposure_test", [] {
                         "model output alias should survive re-save");
   (void)Graph::load(linear_saved_path.string());
 
+  const auto other = sima_test::make_strict_model_archive_fixture("phaseC_different_route", {},
+                                                                  true, "yolo_v9c_seg", true);
+  alias["model_fragments"][0]["source_path"] = other.tar_path;
+  std::ofstream(linear_saved_path) << alias.dump();
+  require_neat_error([&] { (void)Graph::load(linear_saved_path.string()); }, error_codes::kIoParse,
+                     "model_fragments[0]", "archive does not produce the saved nodes");
+
   Graph preprocess_fragment = model.preprocess();
   const std::filesystem::path pre_saved_path =
       tmp_path("phaseC_model_preprocess_fragment.neat.json");

@@ -645,12 +645,6 @@ RUN_TEST(
         mutated["model_fragments"][0]["stage_role"] = "inference";
         reject(mutated, "stage_role");
         mutated = saved;
-        mutated["nodes"][1]["elements"][0] = "different_element";
-        reject(mutated, "elements");
-        mutated = saved;
-        mutated["nodes"][1]["label"] = "different_label";
-        reject(mutated, "label");
-        mutated = saved;
         std::swap(mutated["nodes"][1], mutated["nodes"][2]);
         reject(mutated, "kind");
         mutated = saved;
@@ -672,18 +666,6 @@ RUN_TEST(
         mutated["edges"].push_back({{"from", outside}, {"to", 1}, {"kind", "implicit"}});
         reject(mutated, "enters a non-boundary model node");
         mutated = saved;
-        mutated["nodes"][0]["input_options"]["buffer_name"] = "not_frames";
-        reject(mutated, "input_options");
-        mutated = saved;
-        mutated["nodes"][0]["output_options"] = saved["nodes"].back()["output_options"];
-        reject(mutated, "output_options");
-        mutated = saved;
-        mutated["nodes"].back()["input_options"] = saved["nodes"][0]["input_options"];
-        reject(mutated, "input_options");
-        mutated = saved;
-        mutated["nodes"].back()["output_options"]["drop"] = false;
-        reject(mutated, "output_options");
-        mutated = saved;
         mutated["model_fragments"][0]["route_options"]["advanced_execution"]["inference_async"] = 0;
         reject(mutated, "inference_async");
         mutated = saved;
@@ -697,12 +679,15 @@ RUN_TEST(
         mutated["model_execution"]["internal_queue_depth"] = -1;
         reject(mutated, "internal_queue_depth");
         mutated = saved;
+        mutated["nodes"][1]["elements"][0] = "different_element";
+        mutated["nodes"][1]["label"] = "different_label";
         mutated["nodes"][1]["fragment"] = "not a model contract";
+        mutated["nodes"][0]["input_options"]["buffer_name"] = "not_frames";
+        mutated["nodes"].back()["output_options"]["drop"] = false;
         write_text(path, mutated.dump());
         Graph::load(path).save(path);
-        require(Json::parse(read_text(path))["nodes"][1]["fragment"] ==
-                    saved["nodes"][1]["fragment"],
-                "the loader must regenerate launch text rather than replaying it");
+        require(Json::parse(read_text(path))["nodes"] == saved["nodes"],
+                "the loader must regenerate model nodes rather than replaying their saved copies");
         for (const bool stale : {true, false}) {
           auto sparse = saved;
           auto& fragment = sparse["model_fragments"][0];

@@ -1767,125 +1767,23 @@ SavedModelFragment parse_saved_model_fragment(const JsonValue& item,
   return fragment;
 }
 
-// Sparse files need only agree on the fields they actually recorded.
-void match_boundary_options(const JsonValue& saved, const JsonValue& expected,
-                            const std::string& field) {
-  if (saved.type == expected.type) {
-    switch (saved.type) {
-    case JsonValue::Type::Null:
-      return;
-    case JsonValue::Type::Bool:
-      if (saved.b == expected.b)
-        return;
-      break;
-    case JsonValue::Type::Number:
-    case JsonValue::Type::String:
-      if (saved.str == expected.str)
-        return;
-      break;
-    case JsonValue::Type::Object:
-      for (const auto& [name, value] : *expected.obj) {
-        if (const auto* present = object_field(*saved.obj, name.c_str()))
-          match_boundary_options(*present, value, field + "." + name);
-      }
-      return;
-    case JsonValue::Type::Array:
-      if (saved.arr->size() == expected.arr->size()) {
-        for (std::size_t i = 0; i < saved.arr->size(); ++i)
-          match_boundary_options((*saved.arr)[i], (*expected.arr)[i], field);
-        return;
-      }
-      break;
-    }
-  }
-  throw std::invalid_argument(field + " does not match the generated boundary");
-}
-
-std::shared_ptr<Node> checked_model_node(const JsonValue::JsonObject& saved,
-                                         std::shared_ptr<Node> generated,
-                                         pipeline_internal::InputMemoryTarget allocation, int index,
-                                         const NameTransform& transform) {
+void restore_model_endpoint(const JsonValue::JsonObject& saved, std::shared_ptr<Node>& node) {
   const auto kind = scalar_field(saved, "kind", std::string{});
-  if (kind != generated->kind())
-    throw std::invalid_argument("kind mismatch: expected '" + generated->kind() + "', saved '" +
-                                kind + "'");
-  const auto endpoint = scalar_field(saved, "endpoint", std::string{});
-  const auto label = scalar_field(saved, "label", generated->user_label());
-  const bool boundary_alias =
-      (kind == "Input" || kind == "Output") && !endpoint.empty() && label == endpoint;
-  if (label != generated->user_label() && !boundary_alias)
-    throw std::invalid_argument("label mismatch: expected '" + generated->user_label() +
-                                "', saved '" + label + "'");
-  (void)optional_field<std::string>(saved, "fragment");
-  if (object_field(saved, "video_sender_raw_ingress"))
-    throw std::invalid_argument("unexpected video_sender_raw_ingress in model range");
-  if (const auto* elements = optional_array(saved, "elements")) {
-    const auto expected = make_node_fragment(generated, index, transform).element_names;
-    if (expected.size() != elements->size())
-      throw std::invalid_argument("elements count mismatch: expected " +
-                                  std::to_string(expected.size()) + ", saved " +
-                                  std::to_string(elements->size()));
-    for (std::size_t i = 0; i < expected.size(); ++i) {
-      const auto name = checked_scalar<std::string>((*elements)[i], "elements entry");
-      if (name != expected[i])
-        throw std::invalid_argument("elements mismatch: expected '" + expected[i] + "', saved '" +
-                                    name + "'");
-    }
+  if (kind != node->kind())
+    throw std::invalid_argument("the archive does not produce the saved nodes: expected kind '" +
+                                kind + "', got '" + node->kind() + "'");
+  const auto name = scalar_field(saved, "endpoint", std::string{});
+  if (name.empty())
+    return;
+  if (const auto* input = dynamic_cast<const Input*>(node.get())) {
+    if (name != input->endpoint_name())
+      node = nodes::Input(name, input->options());
+  } else if (const auto* output = dynamic_cast<const Output*>(node.get())) {
+    if (name != output->endpoint_name())
+      node = nodes::Output(name, output->options());
+  } else {
+    throw std::invalid_argument("unexpected endpoint '" + name + "' on " + kind);
   }
-
-  if (const auto* input = dynamic_cast<const Input*>(generated.get())) {
-    if (object_field(saved, "output_options"))
-      throw std::invalid_argument("output_options cannot be used on Input");
-    if (const auto* options = object_field(saved, "input_options")) {
-      auto checked = checked_object(*options, "input_options");
-      if (const auto* legacy = object_field(checked, "input_type");
-          legacy && !object_field(checked, "payload_type"))
-        checked.emplace("payload_type", *legacy);
-      if (const auto* legacy = object_field(checked, "media_type");
-          legacy && !object_field(checked, "payload_type") &&
-          input_type_from_media_type(checked_scalar<std::string>(*legacy, "media_type")) !=
-              input->options().payload_type)
-        throw std::invalid_argument("input_options.media_type does not match the generated Input");
-      if (const auto* legacy = object_field(checked, "use_simaai_pool")) {
-        const bool use_pool = checked_scalar<bool>(*legacy, "use_simaai_pool");
-        if (!object_field(checked, "memory_policy") && use_pool != input->options().use_simaai_pool)
-          throw std::invalid_argument("input_options.use_simaai_pool does not match the route");
-      }
-      if (const auto* policy = object_field(checked, "memory_policy");
-          policy &&
-          checked_json_integer(*policy, "memory_policy") == enum_int(InputMemoryPolicy::Auto) &&
-          input->options().memory_policy == InputMemoryPolicy::Auto)
-        checked.erase("memory_policy");
-      const bool has_meta = input->options().preprocess_meta.has_value();
-      if (const auto* meta = object_field(checked, "preprocess_meta");
-          meta && (meta->type != JsonValue::Type::Null) != has_meta)
-        throw std::invalid_argument("input_options.preprocess_meta does not match the route");
-      std::ostringstream canonical;
-      canonical.imbue(std::locale::classic());
-      write_input_options_json(canonical, input->options(), allocation);
-      JsonValue normalized;
-      normalized.type = JsonValue::Type::Object;
-      normalized.obj = std::make_unique<JsonValue::JsonObject>(std::move(checked));
-      match_boundary_options(normalized, JsonParser(canonical.str()).parse(), "input_options");
-    }
-    if (!endpoint.empty() && endpoint != input->endpoint_name())
-      return nodes::Input(endpoint, input->options());
-  } else if (const auto* output = dynamic_cast<const Output*>(generated.get())) {
-    if (object_field(saved, "input_options"))
-      throw std::invalid_argument("input_options cannot be used on Output");
-    if (const auto* options = object_field(saved, "output_options")) {
-      std::ostringstream canonical;
-      canonical.imbue(std::locale::classic());
-      write_output_options_json(canonical, output->options());
-      match_boundary_options(*options, JsonParser(canonical.str()).parse(), "output_options");
-    }
-    if (!endpoint.empty() && endpoint != output->endpoint_name())
-      return nodes::Output(endpoint, output->options());
-  } else if (!endpoint.empty() || object_field(saved, "input_options") ||
-             object_field(saved, "output_options")) {
-    throw std::invalid_argument("endpoint options on a non-boundary model node");
-  }
-  return generated;
 }
 
 template <typename Vertices>
@@ -2638,7 +2536,7 @@ Graph Graph::load(const std::string& path) {
           route.include_input = string_field(*nodes[plan.graph_start].obj, "kind") == "Input";
           route.include_output = string_field(*nodes[plan.graph_end - 1].obj, "kind") == "Output";
         }
-        Graph generated;
+        std::optional<Graph> generated;
         try {
           if (!model)
             model.emplace(source, fragment.model_options);
@@ -2657,17 +2555,17 @@ Graph Graph::load(const std::string& path) {
         } catch (const std::exception& e) {
           model_error(index, "cannot rebuild from source_path '" + source + "': " + e.what());
         }
-        auto& generated_composition = *generated.composition_;
+        auto& generated_composition = *generated->composition_;
         if (!generated_composition.fragments.empty())
           plan.boundary_hints = std::move(generated_composition.fragments.front().boundary_hints);
         if (!fragment.typed)
           continue;
 
         if (generated_composition.vertices.size() != plan.graph_end - plan.graph_start)
-          model_error(index, "stage_role '" + provenance.model_stage_role + "' generated " +
-                                 std::to_string(generated_composition.vertices.size()) +
-                                 " nodes, saved range has " +
-                                 std::to_string(plan.graph_end - plan.graph_start));
+          model_error(index, "the archive does not produce the saved nodes: expected " +
+                                 std::to_string(plan.graph_end - plan.graph_start) +
+                                 " for stage_role '" + provenance.model_stage_role + "', got " +
+                                 std::to_string(generated_composition.vertices.size()));
         provenance.model_plan_source =
             std::move(generated_composition.fragments.front().provenance.model_plan_source);
 
@@ -2688,9 +2586,7 @@ Graph Graph::load(const std::string& path) {
           const auto at = plan.graph_start + local;
           auto vertex = std::move(generated_composition.vertices[local]);
           try {
-            vertex.pipeline_node =
-                checked_model_node(*nodes[at].obj, std::move(vertex.pipeline_node),
-                                   vertex.input_allocation, static_cast<int>(at), transform);
+            restore_model_endpoint(*nodes[at].obj, vertex.pipeline_node);
           } catch (const std::exception& e) {
             model_error(index, "node_index=" + std::to_string(at) + ": " + e.what());
           }
