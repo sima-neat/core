@@ -426,13 +426,17 @@ void gstreamer_refuses_at_build() {
 void dataflow_describes_and_refuses() {
   require_contains(usb_graph(usb()).describe_backend(), kDescription,
                    "describe_backend() of a USB graph on Dataflow");
-  // The planner carries it; the build stops where the camera will be opened (step C1), before
-  // anything is opened.
+  // The planner carries it; the build looks for the camera, which is not connected: the probe's
+  // text, as camera_info(opt) gives it.
   Graph g = usb_graph(usb());
-  require_neat_error([&] { (void)g.build(); }, error_codes::kOptionOutOfRange,
-                     std::string("node CameraInput '") + kId +
-                         "' is not carried by the Dataflow backend: it is a USB camera, which "
-                         "this backend does not open yet");
+  std::string what;
+  try {
+    (void)g.build();
+  } catch (const std::exception& e) {
+    what = e.what();
+  }
+  require_contains(what, std::string("CameraInput: no USB camera with ID '") + kId + "'",
+                   "a USB graph's build on Dataflow, no camera");
 }
 
 } // namespace

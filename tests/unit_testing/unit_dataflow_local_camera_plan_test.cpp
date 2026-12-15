@@ -1,16 +1,18 @@
-// A local camera on the Dataflow backend (INTENT-CORE-LOCAL, step C1): a CameraInput, a MIPI camera
-// or a USB camera (CameraInputOptions::transport), is one more camera chain of the camera graph IP
-// cameras use. Which shapes the planner carries, and every refusal, in the one not-carried form
-// with its exact code, subject and fact. Public API only; no camera is needed: nothing is opened.
+// A local camera on the Dataflow backend: a CameraInput, a MIPI camera or a USB camera
+// (CameraInputOptions::transport), is one more camera chain of the camera graph IP cameras use.
+// Which shapes the planner carries, and every refusal, in the one not-carried form with its exact
+// code, subject and fact. Public API only; no camera is needed: no camera of these IDs exists.
 //
 // Rows:
-//   carried   a carried graph's build goes as far as the camera's open, which this step does not do
-//             yet: it ends with "it is a MIPI (USB) camera, which this backend does not open yet"
-//             (misconfig.option_out_of_range). MIPI and USB to an Output, a capture buffer count,
-//             allow_cpu_fallback, a lower-case nv12, a Queue node behind the camera (it decides
-//             instead of the node's own queue), insert_queue = false, a lower-case USB format, two
-//             cameras in two components and in one merge, a USB and an IP camera in one merge (the
-//             local camera stops the build before any IP camera is connected)
+//   carried   a carried graph's build goes as far as the camera's open. A MIPI camera is not opened
+//             yet: "it is a MIPI camera, which this backend does not open yet"
+//             (misconfig.option_out_of_range), before any camera is opened. A USB camera is looked
+//             for and not found: the probe's "CameraInput: no USB camera with ID '<id>'". MIPI and
+//             USB to an Output, a capture buffer count, allow_cpu_fallback, a lower-case nv12, a
+//             Queue node behind the camera (it decides instead of the node's own queue),
+//             insert_queue = false, a lower-case USB format, two cameras in two components and in
+//             one merge, a USB and an IP camera in one merge (the local camera is opened before
+//             any IP camera is connected)
 //   refused   a MIPI format other than NV12; a USB camera's MJPEG and YUYV frames (steps C5, C6); a
 //             SimaDecode behind a USB camera; UsbCameraInput, GStreamer's node, by name; a MIPI
 //             camera merged with a USB or an IP camera (step C4); a local camera's own queue with
@@ -70,12 +72,25 @@ void refused(const std::string& row, Graph g, const std::string& code, const std
         {"Graph::build: " + subject + " is not carried by the Dataflow backend: " + fact + kHint});
 }
 
-// Carried by the planner: the build goes on to open the camera named by `subject`, where this step
-// stops.
-void carried(const std::string& row, Graph g, const std::string& subject, bool mipi) {
+// Carried by the planner: the build goes on to open the MIPI camera named by `subject`, where the
+// build stops (a MIPI camera is not opened yet), before any camera is opened.
+void carried(const std::string& row, Graph g, const std::string& subject) {
   refused(row, std::move(g), error_codes::kOptionOutOfRange, subject,
-          std::string("it is a ") + (mipi ? "MIPI" : "USB") +
-              " camera, which this backend does not open yet");
+          "it is a MIPI camera, which this backend does not open yet");
+}
+
+// Carried by the planner: the build goes on to open the USB camera `id`, which the probe does not
+// find (no such camera is connected): its own text, as camera_info(opt) gives it.
+void opens_usb(const std::string& row, Graph g, const std::string& id) {
+  std::string what;
+  try {
+    (void)g.build(RunOptions{});
+  } catch (const std::exception& e) {
+    what = e.what();
+  }
+  require(!what.empty(), row + ": the build did not fail");
+  require_contains(what, "CameraInput: no USB camera with ID '" + id + "'", row);
+  std::cout << "[OK] " << row << "\n";
 }
 
 CameraInputOptions mipi(const std::string& name = "camera") {
@@ -126,13 +141,13 @@ std::string node(const CameraInputOptions& opt) {
 }
 
 void carried_rows() {
-  carried("MIPI: NV12 to an Output", to_output(nodes::CameraInput(mipi())), node(mipi()), true);
+  carried("MIPI: NV12 to an Output", to_output(nodes::CameraInput(mipi())), node(mipi()));
   carried("MIPI: a capture buffer count",
-          to_output(nodes::CameraInputWithCaptureBuffers(mipi(), 12)), node(mipi()), true);
+          to_output(nodes::CameraInputWithCaptureBuffers(mipi(), 12)), node(mipi()));
   {
     CameraInputOptions opt = mipi();
     opt.allow_cpu_fallback = true; // accepted, no effect: the ISP writes the frames' slots
-    carried("MIPI: allow_cpu_fallback", to_output(nodes::CameraInput(opt)), node(opt), true);
+    carried("MIPI: allow_cpu_fallback", to_output(nodes::CameraInput(opt)), node(opt));
   }
   {
     CameraInputOptions opt = mipi();
@@ -140,13 +155,13 @@ void carried_rows() {
     opt.framerate_den = 1001;
     opt.width = 1280;
     opt.height = 720;
-    carried("MIPI: another size and rate", to_output(nodes::CameraInput(opt)), node(opt), true);
+    carried("MIPI: another size and rate", to_output(nodes::CameraInput(opt)), node(opt));
   }
   {
     // The format in any case, as the GStreamer backend takes it (it upper-cases it).
     CameraInputOptions opt = mipi();
     opt.format = "nv12";
-    carried("MIPI: a lower-case nv12", to_output(nodes::CameraInput(opt)), node(opt), true);
+    carried("MIPI: a lower-case nv12", to_output(nodes::CameraInput(opt)), node(opt));
   }
   for (const OverflowPolicy policy :
        {OverflowPolicy::Block, OverflowPolicy::KeepLatest, OverflowPolicy::DropIncoming}) {
@@ -159,51 +174,49 @@ void carried_rows() {
     g.add(nodes::Queue(q));
     g.add(nodes::Output());
     carried("MIPI: a Queue node behind it, policy " + std::to_string(static_cast<int>(policy)),
-            std::move(g), node(mipi()), true);
+            std::move(g), node(mipi()));
   }
   {
     CameraInputOptions opt = mipi();
     opt.insert_queue = false;
-    carried("MIPI: insert_queue = false", to_output(nodes::CameraInput(opt)), node(opt), true);
+    carried("MIPI: insert_queue = false", to_output(nodes::CameraInput(opt)), node(opt));
   }
-  carried("USB: NV12 to an Output", to_output(nodes::CameraInput(usb())), node(usb()), false);
-  carried("USB: NV16 to an Output", to_output(nodes::CameraInput(usb("NV16"))), node(usb()), false);
-  carried("USB: nv12 in lower case", to_output(nodes::CameraInput(usb("nv12"))), node(usb()),
-          false);
+  opens_usb("USB: NV12 to an Output", to_output(nodes::CameraInput(usb())), kId);
+  opens_usb("USB: NV16 to an Output", to_output(nodes::CameraInput(usb("NV16"))), kId);
+  opens_usb("USB: nv12 in lower case", to_output(nodes::CameraInput(usb("nv12"))), kId);
   {
     CameraInputOptions opt = usb();
     opt.leaky_queue = false; // a Block link of depth 4 to its own Output
     opt.queue_depth = 4;
-    carried("USB: leaky_queue = false to an Output", to_output(nodes::CameraInput(opt)), node(opt),
-            false);
+    opens_usb("USB: leaky_queue = false to an Output", to_output(nodes::CameraInput(opt)), kId);
   }
   {
     // Two cameras, each with its own Output: two components; the first camera is opened first.
     Graph g;
     g.connect(nodes::CameraInput(mipi("cam0")), nodes::Output("a"));
     g.connect(nodes::CameraInput(mipi("cam1")), nodes::Output("b"));
-    carried("two MIPI cameras in two components", std::move(g), node(mipi("cam0")), true);
+    carried("two MIPI cameras in two components", std::move(g), node(mipi("cam0")));
   }
   {
     Graph g;
     g.connect(nodes::CameraInput(usb("NV12", "usb-a")), nodes::Output("a"));
     g.connect(nodes::CameraInput(mipi("cam1")), nodes::Output("b"));
-    carried("a USB and a MIPI camera in two components", std::move(g), node(usb("NV12", "usb-a")),
-            false);
+    // The MIPI camera stops the build before the USB camera is looked for.
+    carried("a USB and a MIPI camera in two components", std::move(g), node(mipi("cam1")));
   }
-  carried("two MIPI cameras in one merge", merged({mipi("cam0"), mipi("cam1")}), node(mipi("cam0")),
-          true);
-  carried("two USB cameras in one merge", merged({usb("NV12", "usb-a"), usb("NV12", "usb-b")}),
-          node(usb("NV12", "usb-a")), false);
+  carried("two MIPI cameras in one merge", merged({mipi("cam0"), mipi("cam1")}),
+          node(mipi("cam0")));
+  opens_usb("two USB cameras in one merge", merged({usb("NV12", "usb-a"), usb("NV12", "usb-b")}),
+            "usb-a");
   {
     CameraInputOptions opt = mipi("cam1");
     opt.insert_queue = false; // KeepLatest at the Output's depth: carried into a merge
     carried("a merge: insert_queue = false and the default queue", merged({mipi("cam0"), opt}),
-            node(mipi("cam0")), true);
+            node(mipi("cam0")));
   }
   {
-    // A USB camera and an IP camera in one merge: the local camera is opened first (here: the
-    // build stops there), before the IP camera is connected (its URL listens nowhere).
+    // A USB camera and an IP camera in one merge: the local camera is opened first (here: it is
+    // not found), before the IP camera is connected (its URL listens nowhere).
     nodes::groups::RtspDecodedInputOptions rtsp;
     rtsp.url = "rtsp://127.0.0.1:9/cam";
     rtsp.codec = nodes::groups::RtspCodec::MJPEG;
@@ -214,7 +227,7 @@ void carried_rows() {
     chain.add(nodes::CameraInput(usb()));
     g.connect(chain, into);
     g.connect(nodes::groups::RtspDecodedInput(rtsp), into);
-    carried("a USB and an IP camera in one merge", std::move(g), node(usb()), false);
+    opens_usb("a USB and an IP camera in one merge", std::move(g), kId);
   }
 }
 
