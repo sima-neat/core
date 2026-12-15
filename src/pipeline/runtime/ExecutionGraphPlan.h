@@ -46,7 +46,7 @@ class Graph;
 namespace internal {
 class InputSpecSpecializationContext;
 struct ModelFragmentPlanSource;
-}
+} // namespace internal
 } // namespace simaai::neat
 
 namespace simaai::neat::runtime {
