@@ -668,7 +668,7 @@ If you already use `RtspDecodedInput(...)` or `VideoInputGroup(...)`, do not add
 
 Use `nodes::Output` when the consumer needs a full [`Sample`](/develop-apps/development-workflow/core_types#use-sample-for-metadata): payload plus stream/frame/timestamp metadata.
 
-Use `OutputOptions` when pull behavior matters.
+Use `OutputOptions` to configure pull behavior or tensor storage placement.
 
 | Goal | Use |
 | --- | --- |
@@ -676,6 +676,7 @@ Use `OutputOptions` when pull behavior matters.
 | Pull every frame | `OutputOptions::EveryFrame(...)` / `pyneat.OutputOptions.every_frame(...)` |
 | Pace output to the graph clock | `OutputOptions::Clocked(...)` / `pyneat.OutputOptions.clocked(...)` |
 | Combine multiple producers | `combine_policy = CombinePolicy::ByFrame` or `ByPts` |
+| Hand off a tensor to a graph that uses the DSP | `OutputPlacement::DSP` / `pyneat.OutputPlacement.DSP` |
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
@@ -711,7 +712,7 @@ run = graph.build()
 </CodeTab>
 </CodeTabs>
 
-`OutputOptions` has four knobs, but the presets cover most apps:
+The `OutputOptions` presets cover common pull behavior. Set individual fields as needed:
 
 | Field | What it controls | Prefer |
 | --- | --- | --- |
@@ -719,6 +720,15 @@ run = graph.build()
 | `drop` | Whether overflow drops the oldest queued sample instead of blocking. | `Latest()` for live preview-style output. |
 | `sync` | Whether output syncs to the graph clock. | `Clocked(...)` for clock-paced output. |
 | `combine_policy` | How one public `Output` combines several upstream producers. | `CombinePolicy::ByFrame` only with valid `frame_id`; `ByPts` only with valid `pts_ns`. |
+| `placement` | Where Core allocates output tensor storage, not where nodes execute. | By default, `OutputPlacement::Auto` lets Core choose storage based on the graph's consumers. |
+
+To hand off a tensor to a separate graph that uses the DSP, set `placement` on the
+producer's `Output` to `OutputPlacement::DSP` (`pyneat.OutputPlacement.DSP`) before building.
+Core allocates the selected output directly in DSP-accessible memory (CMA on Modalix)
+instead of copying it at pull time. Use `OutputMemory::Auto` or `OutputMemory::ZeroCopy`,
+not `OutputMemory::Owned`. Core cannot relocate imported backing storage. See
+[Run a Graph](/develop-apps/development-workflow/pipeline) for output ownership and
+`route.output.placement`.
 
 Use `EveryFrame(...)` for records you must not lose. Use `Latest()` when freshness beats history. Do not make a live preview behave like a courtroom transcript.
 
@@ -810,8 +820,9 @@ Native 4:2:2 and high-bit-depth encoding are not supported by this API.
 entry points. Their arguments, getters and native input behavior remain supported.
 Like `H264Decode`, C++ calls warn when `SIMA_ENABLE_LEGACY_DEPRECATION` is defined
 before including the headers. Python calls emit `DeprecationWarning`.
-`H264EncodeSW` is unchanged. This release changes the C++ ABI to version 5;
-rebuild C++ consumers and use the matching rebuilt Python extension.
+`H264EncodeSW` is unchanged. When upgrading across a C++ ABI change, rebuild C++ consumers
+with headers that match the runtime libraries and use the matching Python bindings. See
+the [Neat Library Release Notes](/release-notes/neat/) for the C++ ABI by release.
 
 ## Selecting a VideoSender codec
 

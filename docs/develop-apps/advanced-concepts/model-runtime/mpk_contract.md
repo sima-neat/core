@@ -24,12 +24,13 @@ For byte-level contract and security rules, see
 ## Why a single `.tar.gz` archive
 
 Models on Modalix have many moving parts (compiled MLA graph, CVU kernels, configs,
-weights). Bundling them into one signed `.tar.gz` archive means:
+weights). Bundling them into one `.tar.gz` archive means:
 
 - **Atomicity** — either the whole model loads or none of it does.
 - **Versioning** — the MPK contract declares its schema version; incompatible contracts
   are rejected early.
-- **Provenance** — one artifact to checksum, sign, and ship.
+- **Provenance** — distributors can checksum or sign the archive before shipping it.
+  Core validates the archive contents and MPK contract; it does not verify a signature.
 - **Reproducibility** — given the same archive and MPK contract, the framework's planner
   makes the same routing decisions.
 
@@ -81,5 +82,3 @@ codes.
 ## Further reading
 
 - [MPK Contract (contributor reference)](/develop-apps/contribute/mpk_contract) — byte-level rules and field semantics.
-- "MPK contract" — §0.16, §15 of the design deep dive.
-- "Model archive security matrix" — §91 of the design deep dive.

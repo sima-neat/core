@@ -17,11 +17,13 @@ Neat 프레임워크의 파이프라인은 GStreamer 위에서 실행됩니다. 
 | 요소 이름(`name=…`) | `Node::element_names()`에서 결정적인 `n<idx>_<role>` |
 | 파이프라인 문자열(조각 연결) | `Graph::add()`는 파이프라인을 구축하고 연결합니다. |
 | Caps 협상 | `Graph::build()`는 `NodeCapsBehavior`를 통해 caps를 검증합니다. |
-| `gst_pipeline_set_state()` | `Graph::run()` / `Run::start()` |
-| 버스 메시지 | `GraphReport::bus_messages` |
+| `gst_element_set_state()` | `Graph::build(...)`와 `Graph::run(...)`이 시작을 관리합니다. |
+| 버스 메시지 | `GraphReport::bus` |
 | `appsrc` 푸시 API | `Run::push()` ( `InputRole::Push`가 있는 노드에서만) |
 | `appsink` 풀 API | `Run::pull()` |
-| 요소별 타이밍 | `Run::start_measurement()`에서 `MeasureReport` |
+| 요소별 타이밍 | `Run::start_measurement()`는 `MeasureScope`를 반환하고, `scope.stop()`은 `MeasureReport`를 반환합니다. |
+
+`Graph::build(...)`가 반환하는 `Run`은 이미 실행 중이므로 별도의 시작 호출이 필요하지 않습니다.
 
 애플리케이션은 런처 문자열을 직접 작성하거나, 요소를 직접 지정하거나, GStreamer C API에 직접 액세스하지 않습니다. 모든 것은 노드를 통해 이루어집니다.
 
@@ -39,7 +41,7 @@ Neat 프레임워크의 파이프라인은 GStreamer 위에서 실행됩니다. 
 
 일반적인 애플리케이션 코드에서는 필요하지 않습니다. 적절한 경우는 다음과 같습니다.
 
-- **사용자 지정 GStreamer 플러그인** - 프레임워크가 노드로 제공하지 않는 GStreamer 요소를 원할 경우, 플러그인을 래핑하고 올바른 `backend_fragment()`를 출력하는 노드 서브클래스를 작성하십시오. "사용자 지정 노드 빌드"를 디자인 심층 분석(§0.10)에서 참조하십시오.
+- **사용자 지정 GStreamer 플러그인** - 프레임워크가 노드로 제공하지 않는 GStreamer 요소를 원할 경우, 플러그인을 래핑하고 올바른 `backend_fragment()`를 출력하는 노드 서브클래스를 작성하십시오.
 - **진단 도구** - `Graph::describe()`에서 생성된 `repro_gst_launch` 재현기는 GStreamer가 소비할 런처 문자열과 정확히 동일합니다. 오프라인 디버깅을 위해 `gst-launch-1.0`에 붙여넣을 수 있습니다.
 - **플러그인 작성** - SiMa의 자체 GStreamer 플러그인( `sima*` 제품군)은 플러그인 매니페스트 ABI( [`gst/SimaPluginStaticManifestAbi.h`](/reference/cppapi/files/include-gst-simapluginstaticmanifestabi-h) 참조)에 설명되어 있으며 프레임워크에서 자동으로 로드됩니다.
 
@@ -55,7 +57,5 @@ Neat 프레임워크의 파이프라인은 GStreamer 위에서 실행됩니다. 
 
 ## 추가 정보
 
-- "GStreamer 추상화" — 디자인 심층 분석의 §0.8.
 - [노드 API](/reference/cppapi/groups/nodes) — 결정적인 백엔드 조각을 생성하는 구체적인 노드 래퍼.
 - [`Graph::describe()`](/reference/cppapi/classes/simaai-neat-graph) — 실행 문자열을 출력합니다.
-- "SiMa 플러그인 매니페스트" — 디자인 심층 분석의 §51 및 §95.

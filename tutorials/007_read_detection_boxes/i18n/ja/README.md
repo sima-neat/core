@@ -152,7 +152,7 @@ SimaBoxDecode(const Model& model,
 | `original_width` / `original_height` | `0` | 前処理メタデータからソースサイズを取得 |
 | `original_width` / `original_height` | 正の整数 | 有効な構成における `original_width` / `original_height` を書き換える |
 | `detection_threshold` | `0.0` | モデルアーカイブにパッケージ化された閾値を保持 |
-| `detection_threshold` | `> 0.0` | 上書き (YOLOv8 のクリフ警告もトリガー) |
+| `detection_threshold` | `> 0.0` | 上書き |
 | `nms_iou_threshold` | `0.0` | モデルアーカイブにパッケージ化された NMS IoU を保持 |
 | `nms_iou_threshold` | `> 0.0` | 上書き |
 | `top_k` | `0` | モデルアーカイブにパッケージ化されたトップ K を保持 |

@@ -37,7 +37,6 @@ namespace simaai::neat {
  * @endcode
  *
  * @see GraphReport for the structured payload
- * @see "Validation API" (§29 of the design deep dive)
  * @ingroup diagnostics
  */
 class NeatError : public std::runtime_error {

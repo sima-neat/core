@@ -171,21 +171,21 @@ run.push("image", std::vector<cv::Mat>{image});
 
 ```python
 for spec in model.input_specs():
-    print(spec.shape, spec.dtype, spec.layout)
+    print(spec.shape, spec.dtypes)
 
 for spec in model.output_specs():
-    print(spec.shape, spec.dtype, spec.layout)
+    print(spec.shape, spec.dtypes)
 ```
 
-張量合約可以包含：
+每份規格都是一個 `TensorConstraint`，描述張量在該邊界必須符合的條件。
 
-- 形狀和位元組大小；
-- `TensorDType`，例如整數、浮點數或 BF16 格式；
-- `TensorLayout`，例如 HWC 或模型特定的張量佈局；
-- 透過影像語義中繼資料來表示影像像素格式；
-- 量化、鑲嵌、檢測、文字、音訊、位元串流、編碼或預處理語義中繼資料。
+- `dtypes` 列出允許的資料型別。空清單表示不限制資料型別。
+- `rank` 指定所需的軸數；`-1` 表示不限制軸數。在 `shape` 中，`-1` 表示動態軸。
+- `image_format` 是選用欄位，可限制影像張量的像素格式。
+- `device` 和 `allowed_devices` 限制張量使用的裝置。`preferred_device` 是配置提示，而非必要條件。
+- `required_segments` 和 `required_segment_names` 限制記憶體區段。`allow_composite` 指定是否允許複合張量。
 
-不要假設每個公開邊界都是 FP32。請閱讀規格。
+請從實際的張量讀取 `dtype`、`layout` 和 `semantic`，而不是從規格讀取。請勿假設所有公開邊界的資料型別都是 FP32。
 
 ## 解碼模型輸出
 
@@ -348,7 +348,7 @@ if sample is not None:
 
 | 類型 | 何時使用 |
 |---|---|
-| `TensorConstraint` / `TensorSpec` | 在傳送張量之前，您需要檢查 dtype、rank、shape、裝置、圖像格式或區段限制。 |
+| `TensorConstraint` / `TensorSpec` | 傳送張量之前，檢查它必須符合的資料型別、秩、形狀、裝置、影像格式或記憶體區段條件。 |
 | `DeviceType` | 您需要檢查張量是否與 CPU、APU、CVU、MLA 或未知裝置相關聯。 |
 | `StorageKind` | 您需要了解記憶體是 CPU 擁有的、外部 CPU 記憶體、GStreamer 樣本還是裝置控制代碼。 |
 | `PlaneRole` | 您正在檢查多平面媒體，例如 Y、U、V 或 UV 平面。 |

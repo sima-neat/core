@@ -174,7 +174,7 @@ SimaBoxDecode(const Model& model,
 | `original_width` / `original_height` | `0` | взяти розмір початкового кадру з метаданих попередньої обробки |
 | `original_width` / `original_height` | додатне ціле число | переписати `original_width` / `original_height` у чинній конфігурації |
 | `detection_threshold` | `0.0` | зберегти поріг, упакований в архів моделі |
-| `detection_threshold` | `> 0.0` | перевизначити (також вмикає попередження YOLOv8 про різке зростання витрат, описане нижче) |
+| `detection_threshold` | `> 0.0` | перевизначити |
 | `nms_iou_threshold` | `0.0` | зберегти NMS IoU, упакований в архів моделі |
 | `nms_iou_threshold` | `> 0.0` | перевизначити |
 | `top_k` | `0` | зберегти top-K, упакований в архів моделі |

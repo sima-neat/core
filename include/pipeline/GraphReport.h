@@ -11,7 +11,6 @@
  * pipeline outside the framework, env-var suggestions, and a human-readable summary.
  *
  * @see NeatError for the exception type that carries this report
- * @see "Validation API" (§29 of the design deep dive)
  */
 #pragma once
 
@@ -135,7 +134,7 @@ struct BuildAdaptationSummary {
  * summary), then `bus[]` for first terminal errors, then `repro_gst_launch` to replay outside
  * the framework.
  *
- * @see NeatError, ValidateOptions, "Error code taxonomy" (§41)
+ * @see NeatError, ValidateOptions
  * @ingroup diagnostics
  */
 struct GraphReport {

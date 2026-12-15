@@ -79,6 +79,10 @@ gst-launch-1.0 -e libcamerasrc ! \
 
 Start with a raw MLA route. It proves that camera frames reach CVU preprocessing and MLA inference before you add model-specific postprocessing.
 
+This compatibility smoke test deliberately enables `allow_cpu_fallback` so the
+bridge can copy a frame if it cannot forward the camera's DMA-BUF. To check
+strict zero-copy instead, omit that assignment.
+
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
 
@@ -227,14 +231,14 @@ Leave `decode_type` unset and keep `mla_only = true` when you want raw MLA tenso
 
 | Mode | Use when | Behavior |
 | --- | --- | --- |
-| Strict zero-copy | Your `libcamerasrc` delivers each frame as one DMA-BUF (the normal case). | Neat forwards the camera's DMA-BUF to the accelerator stages and fails if a frame would need a copy. |
-| Adaptive fallback (explicit opt-in) | You need compatibility with a camera stack whose frames are not one DMA-BUF each. | Neat copies such frames into a CMA DMA-BUF for CVU/MLA handoff and still forwards frames that are one DMA-BUF. |
+| Strict zero-copy | Your `libcamerasrc` delivers each frame as one DMA-BUF with its planes laid out consecutively. | Neat forwards the camera's DMA-BUF and fails if a frame would need a copy. |
+| Adaptive fallback (explicit opt-in) | You need compatibility with frames the bridge cannot forward. | Neat copies only those frames into a CMA DMA-BUF for CVU/MLA handoff. |
 
-Strict zero-copy is the framework default. Neat never owns the camera's memory:
-any physically contiguous DMA-BUF is a valid EV74 input, and Neat's EV74 admission check accepts it when it comes from a CMA heap or the camera's contiguous capture allocator (`videobuf2_dma_contig`), so no `libcamerasrc` property is required. Set
-`camera.allow_cpu_fallback = true` only as an explicit compatibility escape
-hatch. The fallback copy is a bridge into the accelerator pipeline; it is not
-permission to add CPU color conversion or scaling to the hot path.
+Strict zero-copy is the default. No `libcamerasrc` property is needed to select
+Neat memory. Downstream EV74 admission still checks the DMA-BUF exporter, such
+as a CMA heap or the camera's contiguous capture allocator (`videobuf2_dma_contig`).
+Set `camera.allow_cpu_fallback = true` only when you need this compatibility mode.
+Keep color conversion and scaling off the CPU in the model pipeline.
 
 In both modes, Neat places its private memory bridge immediately after the
 camera caps and before any queue. The bridge asks the source to attach
@@ -274,7 +278,7 @@ The camera gives you frames. The CVU should do the frame math. The CPU should no
 | No camera appears | Confirm the selected `.dtbo`, cable orientation, power cycle, and kernel/libcamera logs. |
 | `libcamerasrc` is missing | Install the matching Neat/runtime camera image or camera packages for the DevKit build. |
 | `misconfig.media_caps` or `not-negotiated` | Validate the exact `format,width,height,framerate` with `gst-launch-1.0`. Try a known supported mode such as `NV12 1920x1080@30`. |
-| Strict zero-copy fails | Set `allow_cpu_fallback = true`, or use a camera stack that delivers each frame as one DMA-BUF. |
+| Strict zero-copy fails | Check that each frame is in one DMA-BUF with its planes laid out consecutively. Set `allow_cpu_fallback = true` only if you need to allow a bridge copy. |
 | Output colors look wrong | Confirm the frame is interpreted as `NV12`, not RGB/BGR. If a JPEG produced directly from `libcamerasrc` is also wrong, debug camera ISP/tuning before debugging Neat. |
 | Throughput is low | Remove CPU video conversion/scaling, pull continuously, and use a live-source queue policy that favors freshness. |
 

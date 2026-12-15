@@ -184,12 +184,8 @@ std::vector<PreprocessRoi> rois = {
 
 ## 涵蓋此行為的測試。
 
-這個儲存庫包含針對使用者介面路徑和功能性投資報酬行為的快速覆蓋測試：
-
-- `preproc_roi_batch_functional_test`
-- `preproc_roi_user_smoke_test`
-
-這些功能涵蓋多個影像、多個感興趣區域 (ROI)、超出畫面的填補、調整大小/黑邊處理行為、標準化輸出，以及密集/鑲嵌式的 BF16/INT8 運算路徑。
+- `preproc_roi_user_smoke_test` 針對使用者使用的 ROI 路徑執行部分端對端案例，作為基本驗證。
+- `preproc_roi_batch_functional_test` 執行完整的長時間端對端功能測試，涵蓋多張影像和多個 ROI、畫面外填補、縮放與黑邊處理、正規化輸出，以及密集與鑲嵌格式的 BF16/INT8 路徑。
 
 ## 請參閱
 

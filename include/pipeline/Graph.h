@@ -14,7 +14,6 @@
  *
  * @see Run for the runtime handle a built Graph produces
  * @see RtspServerHandle for server-mode Graphs
- * @see "Graphs: the assembly contract" (§0.12 of the design deep dive)
  */
 #pragma once
 

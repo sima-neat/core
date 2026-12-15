@@ -161,7 +161,7 @@ SimaBoxDecode(const Model& model,
 | `original_width` / `original_height` | `0` | 從預處理中繼資料取得來源尺寸 |
 | `original_width` / `original_height` | 正整數 | 覆寫有效設定中的 `original_width` / `original_height` |
 | `detection_threshold` | `0.0` | 保留模型封存檔封裝的閾值 |
-| `detection_threshold` | `> 0.0` | 覆寫（同時觸發下面的 YOLOv8 臨界警告） |
+| `detection_threshold` | `> 0.0` | 覆寫 |
 | `nms_iou_threshold` | `0.0` | 保留模型封存檔封裝的 NMS IoU |
 | `nms_iou_threshold` | `> 0.0` | 覆寫 |
 | `top_k` | `0` | 保留模型封存檔封裝的 top-K |

@@ -17,11 +17,13 @@ Neat フレームワークのパイプラインは、GStreamer 上で実行さ�
 | 要素名（`name=…`） | `Node::element_names()` からの決定的な `n<idx>_<role>` |
 | パイプライン文字列（連結されたフラグメント） | `Graph::add()` が構築および連結 |
 | Caps のネゴシエーション | `Graph::build()` が `NodeCapsBehavior` を介して Caps を検証 |
-| `gst_pipeline_set_state()` | `Graph::run()` / `Run::start()` |
-| バスメッセージ | `GraphReport::bus_messages` |
+| `gst_element_set_state()` | `Graph::build(...)` と `Graph::run(...)` が起動を管理します。 |
+| バスメッセージ | `GraphReport::bus` |
 | `appsrc` プッシュ API | `Run::push()`（`InputRole::Push` を持つノードのみ） |
 | `appsink` プル API | `Run::pull()` |
-| 要素ごとのタイミング | `Run::start_measurement()` からの `MeasureReport` |
+| 要素ごとのタイミング | `Run::start_measurement()` は `MeasureScope` を返し、`scope.stop()` は `MeasureReport` を返します。 |
+
+`Graph::build(...)` が返す `Run` はすでに稼働しており、別途起動する必要はありません。
 
 アプリケーションは、起動文字列を直接記述したり、要素を直接指定したり、GStreamer C API に直接アクセスしたりすることはありません。すべてはノードを介して行われます。
 
@@ -39,7 +41,7 @@ Neat フレームワークのパイプラインは、GStreamer 上で実行さ�
 
 通常、アプリケーションコードでは必要ありません。適切なケースは次のとおりです。
 
-- **カスタム GStreamer プラグイン** — フレームワークがノードとして提供していない GStreamer 要素が必要な場合は、プラグインをラップし、適切な `backend_fragment()` を出力するノードのサブクラスを作成します。詳細な設計の説明（§0.10）の「カスタムノードの構築」を参照してください。
+- **カスタム GStreamer プラグイン** — フレームワークがノードとして提供していない GStreamer 要素が必要な場合は、プラグインをラップし、適切な `backend_fragment()` を出力するノードのサブクラスを作成します。
 - **診断ツール** — `Graph::describe()` からの `repro_gst_launch` 再生ツールは、GStreamer が使用する起動文字列そのものです。オフラインデバッグのために、これを `gst-launch-1.0` に貼り付けることができます。
 - **プラグインの作成** — SiMa 独自の GStreamer プラグイン（`sima*` ファミリー）は、プラグインマニフェスト ABI（[`gst/SimaPluginStaticManifestAbi.h`](/reference/cppapi/files/include-gst-simapluginstaticmanifestabi-h) を参照）にドキュメント化されており、フレームワークによって自動的にロードされます。
 
@@ -55,7 +57,5 @@ Neat フレームワークのパイプラインは、GStreamer 上で実行さ�
 
 ## 詳細
 
-- 「GStreamer 抽象化」— デザインの詳細な解説の §0.8 を参照。
 - [Node API](/reference/cppapi/groups/nodes) — 決定論的なバックエンドフラグメントを生成する具体的なノードラッパー。
 - [`Graph::describe()`](/reference/cppapi/classes/simaai-neat-graph) — 起動文字列を出力します。
-- 「SiMa プラグインマニフェスト」— デザインの詳細な解説の §51 および §95 を参照。

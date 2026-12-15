@@ -17,11 +17,13 @@ Neat 框架的管線在 GStreamer 上運行。應用程式可見的幾乎所有�
 | 元素名稱（`name=…`） | 從 `Node::element_names()` 獲得的確定性 `n<idx>_<role>` |
 | 管線字串（連接的片段） | `Graph::add()` 會建立並連接 |
 | Caps 協商 | `Graph::build()` 透過 `NodeCapsBehavior` 驗證 caps |
-| `gst_pipeline_set_state()` | `Graph::run()` / `Run::start()` |
-| 匯流排訊息 | `GraphReport::bus_messages` |
+| `gst_element_set_state()` | 由 `Graph::build(...)` 和 `Graph::run(...)` 管理啟動。 |
+| 匯流排訊息 | `GraphReport::bus` |
 | `appsrc` 推送 API | `Run::push()`（僅適用於具有 `InputRole::Push` 的節點） |
 | `appsink` 拉取 API | `Run::pull()` |
-| 每個元素的定時 | 從 `Run::start_measurement()` 獲得的 `MeasureReport` |
+| 各元素的時間量測 | `Run::start_measurement()` 傳回 `MeasureScope`；`scope.stop()` 傳回 `MeasureReport`。 |
+
+`Graph::build(...)` 傳回的 `Run` 已啟動，不需要再呼叫啟動方法。
 
 應用程式永遠不會直接編寫啟動字串，永遠不會直接命名元素，也不會觸及 GStreamer C API。所有內容都透過節點進行。
 
@@ -39,7 +41,7 @@ Neat 框架的管線在 GStreamer 上運行。應用程式可見的幾乎所有�
 
 在正常的應用程式程式碼中，您不需要使用它。以下是一些適用情況：
 
-- **自訂 GStreamer 外掛程式**——如果您想要一個框架未作為節點提供的 GStreamer 元素，請編寫一個節點子類，該子類封裝您的外掛程式並發出正確的 `backend_fragment()`。請參閱設計深入探討（§0.10）中的「建立自訂節點」。
+- **自訂 GStreamer 外掛程式**——如果您想要一個框架未作為節點提供的 GStreamer 元素，請編寫一個節點子類，該子類封裝您的外掛程式並發出正確的 `backend_fragment()`。
 - **診斷工具**——`repro_gst_launch` 重現器來自 `Graph::describe()`，它完全是 GStreamer 將使用的啟動字串；您可以將其貼到 `gst-launch-1.0` 中，以進行離線偵錯。
 - **外掛程式作者**——SiMa 自己的 GStreamer 外掛程式（`sima*` 系列）記錄在外掛程式 manifest ABI 中（參見 [`gst/SimaPluginStaticManifestAbi.h`](/reference/cppapi/files/include-gst-simapluginstaticmanifestabi-h)），並且由框架自動載入。
 
@@ -55,7 +57,5 @@ Neat 框架的管線在 GStreamer 上運行。應用程式可見的幾乎所有�
 
 ## 更多資訊
 
-- “GStreamer 抽象化”——設計深入探討的第 0.8 節。
 - [節點 API](/reference/cppapi/groups/nodes)——產生確定性後端片段的具體節點包裝函式。
 - [`Graph::describe()`](/reference/cppapi/classes/simaai-neat-graph)——列印啟動字串。
-- “SiMa 外掛程式資訊檔”——設計深入探討的第 51 節和第 95 節。

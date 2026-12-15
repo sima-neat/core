@@ -671,7 +671,7 @@ out = run.pull("classes", timeout_ms=1000)
 
 export_opt = pyneat.RunExportOptions()
 export_opt.label = "after_smoke_test"
-export_opt.metadata = {"test_name": "smoke"}
+export_opt.metadata = [("test_name", "smoke")]
 
 run.save_json("/tmp/final.graph_run.json", export_opt)
 ```
@@ -967,4 +967,4 @@ run.save_json("/tmp/app.graph_run.json")
 - [텐서 및 샘플 프로그래밍 모델](/develop-apps/development-workflow/core_types)
 - [런타임 조정(튜토리얼 016)](/tutorials/tune-throughput-and-queues)
 - [문제 진단 (튜토리얼 012)](/tutorials/diagnose-a-pipeline)
-- [GStreamer 레이어](/develop-apps/advanced-concepts/gstreamer_layer)
+- [GStreamer 아래에](/develop-apps/advanced-concepts/gstreamer_layer)

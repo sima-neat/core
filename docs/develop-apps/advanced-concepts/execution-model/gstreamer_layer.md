@@ -17,11 +17,13 @@ The Neat framework's pipelines run on GStreamer. Almost all of what's visible to
 | Element name (`name=…`) | Deterministic `n<idx>_<role>` from `Node::element_names()` |
 | Pipeline string (concatenated fragments) | `Graph::add()` builds and concatenates |
 | Caps negotiation | `Graph::build()` validates caps via `NodeCapsBehavior` |
-| `gst_pipeline_set_state()` | `Graph::run()` / `Run::start()` |
-| Bus messages | `GraphReport::bus_messages` |
+| `gst_element_set_state()` | `Graph::build(...)` and `Graph::run(...)` manage startup. |
+| Bus messages | `GraphReport::bus` |
 | `appsrc` push API | `Run::push()` (only on Nodes with `InputRole::Push`) |
 | `appsink` pull API | `Run::pull()` |
-| Per-element timing | `MeasureReport` from `Run::start_measurement()` |
+| Per-element timing | `Run::start_measurement()` returns a `MeasureScope`; `scope.stop()` returns the `MeasureReport`. |
+
+The `Run` returned by `Graph::build(...)` is live; there is no separate start call.
 
 The application never writes a launch string directly, never names elements directly, and never touches the GStreamer C API. Everything goes through Nodes.
 
@@ -39,7 +41,7 @@ If you need to know the exact GStreamer launch string for a built Graph, call `G
 
 You don't need to in normal application code. The cases where it's appropriate:
 
-- **Custom GStreamer plugins** — if you want a GStreamer element the framework doesn't ship as a Node, write a Node subclass that wraps your plugin and emits the right `backend_fragment()`. See "Building a custom Node" in the design deep dive (§0.10).
+- **Custom GStreamer plugins** — if you want a GStreamer element the framework doesn't ship as a Node, write a Node subclass that wraps your plugin and emits the right `backend_fragment()`.
 - **Diagnostic tooling** — the `repro_gst_launch` reproducer from `Graph::describe()` is exactly the launch string GStreamer would consume; you can paste it into `gst-launch-1.0` for offline debugging.
 - **Plugin authoring** — SiMa's own GStreamer plugins (the `sima*` family) are documented in the plugin manifest ABI (see [`gst/SimaPluginStaticManifestAbi.h`](/reference/cppapi/files/include-gst-simapluginstaticmanifestabi-h)) and are loaded by the framework automatically.
 
@@ -55,7 +57,5 @@ The convention is `n<node_index>_<role>`, where `role` is a short stable identif
 
 ## Further reading
 
-- "GStreamer abstraction" — §0.8 of the design deep dive.
 - [Node APIs](/reference/cppapi/groups/nodes) — concrete Node wrappers that emit deterministic backend fragments.
 - [`Graph::describe()`](/reference/cppapi/classes/simaai-neat-graph) — print the launch string.
-- "SiMa plugin manifest" — §51 and §95 of the design deep dive.

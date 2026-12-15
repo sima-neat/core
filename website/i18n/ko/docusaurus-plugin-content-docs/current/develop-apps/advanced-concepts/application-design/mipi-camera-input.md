@@ -79,6 +79,8 @@ gst-launch-1.0 -e libcamerasrc ! \
 
 먼저 원본 MLA 경로를 사용하세요. 이를 통해 카메라 프레임이 모델별 후처리를 추가하기 전에 CVU 전처리 및 MLA 추론 단계에 도달하는지 확인할 수 있습니다.
 
+이 호환성 스모크 테스트는 브리지가 카메라의 DMA-BUF를 그대로 전달할 수 없는 경우 프레임을 복사할 수 있도록 `allow_cpu_fallback`을 명시적으로 활성화합니다. 엄격한 제로 복사를 확인하려면 이 대입문을 제거하십시오.
+
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
 
@@ -227,10 +229,10 @@ route.advanced_execution.postprocess_target = "DSP"
 
 | 모드 | 사용 시: | 행동 |
 | --- | --- | --- |
-| 엄격한 제로 복사 | `libcamerasrc`가 각 프레임을 하나의 DMA-BUF로 전달합니다(일반적인 경우). | Neat는 카메라의 DMA-BUF를 가속기 단계로 전달하며, 프레임에 복사가 필요한 경우 실패합니다. |
-| 적응형 대체 방식(명시적 선택) | 프레임이 각각 하나의 DMA-BUF가 아닌 카메라 스택과 호환되어야 합니다. | Neat는 이러한 프레임을 CVU/MLA 핸드오프를 위해 CMA DMA-BUF로 복사하며, 하나의 DMA-BUF인 프레임은 계속 그대로 전달합니다. |
+| 엄격한 제로 복사 | `libcamerasrc`가 프레임마다 각 평면이 연속해서 배치된 단일 DMA-BUF를 전달하는 경우입니다. | Neat는 카메라의 DMA-BUF를 그대로 전달하고 복사가 필요하면 실패합니다. |
+| 적응형 폴백(명시적으로 활성화) | 브리지가 직접 전달할 수 없는 프레임을 지원해야 하는 경우입니다. | Neat는 해당 프레임만 CVU/MLA에 전달할 CMA DMA-BUF로 복사합니다. |
 
-엄격한 제로 복사 방식이 프레임워크의 기본 설정입니다. Neat는 카메라의 메모리를 소유하지 않습니다. 물리적으로 연속된 DMA-BUF는 모두 유효한 EV74 입력이며 Neat의 EV74 허용 검사는 해당 DMA-BUF가 CMA 힙 또는 카메라의 연속 캡처 할당자(`videobuf2_dma_contig`)에서 온 경우 이를 받아들이므로, `libcamerasrc` 속성이 필요하지 않습니다. `camera.allow_cpu_fallback = true`는 명시적인 호환성 옵션으로만 설정하십시오. 폴백 복사는 가속 파이프라인으로 연결되는 다리 역할을 하며, CPU 색상 변환 또는 스케일링을 주요 경로에 추가할 수 있는 권한이 아닙니다.
+엄격한 제로 복사가 기본값입니다. Neat 메모리를 선택하기 위해 `libcamerasrc` 속성을 설정할 필요는 없습니다. 후속 EV74 단계의 허용 검사는 CMA 힙 또는 카메라의 연속 캡처 할당자(`videobuf2_dma_contig`)와 같은 DMA-BUF 내보내기 주체를 계속 확인합니다. 이 호환 모드가 필요한 경우에만 `camera.allow_cpu_fallback = true`를 설정하십시오. 모델 파이프라인에서 색상 변환과 크기 조정을 CPU에서 수행하지 마십시오.
 
 두 가지 모드 모두에서 Neat는 카메라 캡처 후 즉시, 그리고 모든 큐 이전에 자체 개인 메모리 브리지를 배치합니다. 이 브리지는 `GST_QUERY_ALLOCATION`을 통해 소스에 `GstVideoMeta`를 첨부하도록 요청하고, 평면들이 하나의 DMA-BUF 안에 연속으로 배치된 각 프레임을 단일 메모리로 전달하며, 모든 소비자가 해제할 때까지 카메라의 버퍼를 유지합니다. 이것은 일반적인 경로이며, 폴백 복사 경로는 아닙니다.
 
@@ -253,7 +255,7 @@ route.advanced_execution.postprocess_target = "DSP"
 | 카메라가 감지되지 않습니다. | 선택한 `.dtbo`, 케이블 방향, 전원 재부팅, 그리고 커널/libcamera 로그를 확인하십시오. |
 | `libcamerasrc`가 없습니다. | DevKit 빌드에 맞는 Neat/런타임 카메라 이미지 또는 카메라 패키지를 설치합니다. |
 | `misconfig.media_caps` 또는 `not-negotiated` | 정확한 `format,width,height,framerate`를 `gst-launch-1.0`를 사용하여 확인합니다. `NV12 1920x1080@30`과 같이 지원되는 것으로 알려진 모드를 사용해 보세요. |
-| 엄격한 제로 복사 실패 | `allow_cpu_fallback = true`를 설정하거나, 각 프레임을 하나의 DMA-BUF로 전달하는 카메라 스택을 사용하세요. |
+| 엄격한 제로 복사 실패 | 각 프레임의 평면이 연속해서 배치된 단일 DMA-BUF를 사용하는지 확인하십시오. 브리지에서 복사가 필요한 경우에만 `allow_cpu_fallback = true`를 설정하십시오. |
 | 출력되는 색상이 올바르지 않음 | 프레임이 RGB/BGR이 아닌 `NV12` 형식으로 해석되는지 확인합니다. `libcamerasrc`에서 직접 생성된 JPEG 이미지에도 문제가 있다면, Neat를 디버깅하기 전에 카메라 ISP/튜닝을 먼저 디버깅하십시오. |
 | 처리량이 낮습니다. | CPU를 사용한 비디오 변환/확대 기능을 제거하고, 지속적으로 데이터를 가져오며, 최신 데이터를 우선적으로 사용하는 실시간 소스 큐 정책을 적용합니다. |
 

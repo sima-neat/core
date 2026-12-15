@@ -15,7 +15,7 @@ Drop a model into a `Graph` with `model.graph()` and `model.graph(options)` — 
 
 ## Walkthrough
 
-Chapter 003 built a graph node-by-node. That is the most explicit path, but once you have a `Model`, you rarely want to hand-wire its internals. `model.graph(...)` hands you the model's pipeline as a group you drop into a `Graph` with one `add(...)`. The interesting question is *how much* of the boundary that group brings with it — and that is what `ModelRouteOptions` controls.
+Chapter 004 built a graph node-by-node. That is the most explicit path, but once you have a `Model`, you rarely want to hand-wire its internals. `model.graph(...)` hands you the model's pipeline as a group you drop into a `Graph` with one `add(...)`. The interesting question is *how much* of the boundary that group brings with it — and that is what `ModelRouteOptions` controls.
 
 This chapter contrasts two route configurations against the same model: a self-contained runnable graph that includes its own public input/output boundaries, and an attached graph that omits the input so it can hang off an upstream source (a camera, say) under an explicit name. By the end you will have composed both and printed each one's backend GStreamer string, so you can see exactly how the wiring differs.
 

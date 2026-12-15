@@ -17,11 +17,13 @@ slug: /develop-apps/advanced-concepts/gstreamer_layer
 | Ім’я елемента (`name=…`) | Детерміноване `n<idx>_<role>` з `Node::element_names()` |
 | Рядок конвеєра (об’єднані фрагменти) | `Graph::add()` формує та об’єднує фрагменти |
 | Узгодження caps | `Graph::build()` перевіряє caps через `NodeCapsBehavior` |
-| `gst_pipeline_set_state()` | `Graph::run()` / `Run::start()` |
-| Повідомлення шини | `GraphReport::bus_messages` |
+| `gst_element_set_state()` | Запуском керують `Graph::build(...)` і `Graph::run(...)`. |
+| Повідомлення шини | `GraphReport::bus` |
 | API push для `appsrc` | `Run::push()` (лише для вузлів із `InputRole::Push`) |
 | API pull для `appsink` | `Run::pull()` |
-| Часові показники окремих елементів | `MeasureReport` з `Run::start_measurement()` |
+| Часові показники окремих елементів | `Run::start_measurement()` повертає `MeasureScope`, а `scope.stop()` повертає `MeasureReport`. |
+
+`Graph::build(...)` повертає вже запущений `Run`; окремо викликати запуск не потрібно.
 
 Застосунок ніколи не пише рядок запуску напряму, ніколи не задає імена елементів напряму і ніколи не звертається до C API GStreamer. Усе проходить через вузли.
 
@@ -39,7 +41,7 @@ slug: /develop-apps/advanced-concepts/gstreamer_layer
 
 У звичайному коді застосунку це не потрібно. Випадки, коли це доречно:
 
-- **Власні плагіни GStreamer** — якщо вам потрібен елемент GStreamer, якого фреймворк не постачає у вигляді Node, напишіть підклас Node, який обгортає ваш плагін і генерує правильний `backend_fragment()`. Див. «Створення власного Node» у поглибленому огляді проєктування (§0.10).
+- **Власні плагіни GStreamer** — якщо вам потрібен елемент GStreamer, якого фреймворк не постачає у вигляді Node, напишіть підклас Node, який обгортає ваш плагін і генерує правильний `backend_fragment()`.
 - **Діагностичні інструменти** — команда відтворення `repro_gst_launch` з `Graph::describe()` — це саме той рядок запуску, який споживав би GStreamer; його можна вставити в `gst-launch-1.0` для офлайн-налагодження.
 - **Створення плагінів** — власні плагіни GStreamer від SiMa (сімейство `sima*`) описано в ABI маніфесту плагінів (див. [`gst/SimaPluginStaticManifestAbi.h`](/reference/cppapi/files/include-gst-simapluginstaticmanifestabi-h)), і фреймворк завантажує їх автоматично.
 
@@ -55,7 +57,5 @@ slug: /develop-apps/advanced-concepts/gstreamer_layer
 
 ## Додаткові матеріали
 
-- «Абстракція GStreamer» — §0.8 поглибленого огляду проєктування.
 - [API вузлів](/reference/cppapi/groups/nodes) — конкретні обгортки Node, які генерують детерміновані фрагменти бекенду.
 - [`Graph::describe()`](/reference/cppapi/classes/simaai-neat-graph) — вивести рядок запуску.
-- «Маніфест плагінів SiMa» — §51 і §95 поглибленого огляду проєктування.

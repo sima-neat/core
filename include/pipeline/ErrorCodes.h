@@ -118,7 +118,7 @@ inline constexpr const char* kDiskFull = "resource.disk_full";
  *
  * Returned when an MLA/EV74/A65 dispatcher can't be acquired. Common causes: EV74 firmware
  * not loaded (`/dev/rpmsg*` missing), MLA license missing, hardware fault. The framework
- * deliberately does not fall back to CPU — see "no host fallback" in §16.
+ * deliberately does not fall back to CPU.
  */
 inline constexpr const char* kDispatcherUnavailable = "infra.dispatcher_unavailable";
 /// The dispatcher was available, but accelerator execution failed.

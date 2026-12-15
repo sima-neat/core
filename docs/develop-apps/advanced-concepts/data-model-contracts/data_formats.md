@@ -47,7 +47,7 @@ Common tags:
 | `Encoded` | encoded media such as H.264, H.265, or JPEG | caps string, codec format, timestamps |
 | `Auto` | infer when possible | use only when tensor/sample metadata is enough |
 
-Text, audio, byte-stream, and opaque-byte payloads use tensor semantics or specialized specs. They are not separate `PayloadType` enum values in the public API reviewed for this release.
+Text, audio, byte-stream, and opaque-byte payloads use tensor semantics or specialized specs. They are not separate `PayloadType` enum values.
 
 ## Raw image mapping
 

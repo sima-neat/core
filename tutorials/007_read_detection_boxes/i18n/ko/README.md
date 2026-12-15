@@ -152,7 +152,7 @@ SimaBoxDecode(const Model& model,
 | `original_width` / `original_height` | `0` | 전처리 메타데이터에서 소스 크기를 가져옴 |
 | `original_width` / `original_height` | 양의 정수 | 유효한 구성에서 `original_width` / `original_height` 재작성 |
 | `detection_threshold` | `0.0` | 모델 아카이브에 패키징된 임계값 보존 |
-| `detection_threshold` | `> 0.0` | 재정의 (YOLOv8 경고도 트리거됨) |
+| `detection_threshold` | `> 0.0` | 재정의 |
 | `nms_iou_threshold` | `0.0` | 모델 아카이브에 패키징된 NMS IoU 보존 |
 | `nms_iou_threshold` | `> 0.0` | 재정의 |
 | `top_k` | `0` | 모델 아카이브에 패키징된 상위 K 값 보존 |

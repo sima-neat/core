@@ -185,7 +185,7 @@ and its Python twin `pyneat.nodes.sima_box_decode(model, ...)` use a simple
 | `original_width` / `original_height` | `0` | take the source size from preprocess metadata |
 | `original_width` / `original_height` | positive int | rewrite `original_width` / `original_height` in the effective config |
 | `detection_threshold` | `0.0` | preserve model archive packaged threshold |
-| `detection_threshold` | `> 0.0` | override (also triggers the YOLOv8 cliff-warning below) |
+| `detection_threshold` | `> 0.0` | override |
 | `nms_iou_threshold` | `0.0` | preserve model archive packaged NMS IoU |
 | `nms_iou_threshold` | `> 0.0` | override |
 | `top_k` | `0` | preserve model archive packaged top-K |

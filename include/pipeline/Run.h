@@ -18,7 +18,6 @@
  *
  * @see Graph::build for how a Run is constructed
  * @see GraphOptions for build-time options (Run takes runtime options here)
- * @see "Runs: the live pipeline (and the timing decision)" (§0.13 of the design deep dive)
  */
 #pragma once
 
@@ -622,7 +621,6 @@ private:
  *
  * @see Graph::build for how a Run is constructed
  * @see RunOptions for runtime configuration
- * @see "Runs and the parallelism story" (§0.13 of the design deep dive)
  * @ingroup pipeline
  */
 class Run {

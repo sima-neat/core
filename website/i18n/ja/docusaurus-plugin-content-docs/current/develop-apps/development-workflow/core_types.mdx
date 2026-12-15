@@ -170,21 +170,21 @@ run.push("image", std::vector<cv::Mat>{image});
 
 ```python
 for spec in model.input_specs():
-    print(spec.shape, spec.dtype, spec.layout)
+    print(spec.shape, spec.dtypes)
 
 for spec in model.output_specs():
-    print(spec.shape, spec.dtype, spec.layout)
+    print(spec.shape, spec.dtypes)
 ```
 
-テンソルの契約には、以下を含めることができます。
+各仕様は `TensorConstraint` であり、その境界でテンソルが満たすべき条件を表します。
 
-- 形状とバイトサイズ
-- `TensorDType`。例えば、整数、浮動小数点、またはBF16ペイロードなど。
-- `TensorLayout`。例えば、HWCまたはモデル固有のテンソルレイアウトなど。
-- 画像のセマンティックメタデータを通じて、画像のピクセル形式を指定。
-- 量子化、テッセレーション、検出、テキスト、オーディオ、バイトストリーム、エンコード済み、または前処理されたセマンティックメタデータ。
+- `dtypes` は許容するデータ型のリストです。空ならデータ型を制限しません。
+- `rank` は必要な軸の数です。`-1` なら軸の数を制限しません。`shape` の `-1` は動的な軸を示します。
+- `image_format` を指定すると、画像テンソルのピクセル形式を制限できます。
+- `device` と `allowed_devices` はテンソルのデバイスを制限します。`preferred_device` は配置のヒントであり、必須条件ではありません。
+- `required_segments` と `required_segment_names` はメモリセグメントの条件を指定します。`allow_composite` は複合テンソルを受け入れるかどうかを指定します。
 
-すべての公開境界がFP32であると仮定しないでください。仕様書を参照してください。
+`dtype`、`layout`、`semantic` は仕様ではなく実際のテンソルから読み取ります。すべてのパブリック境界が FP32 であるとは限りません。
 
 ## モデル出力のデコード
 
@@ -347,7 +347,7 @@ if sample is not None:
 
 | タイプ | 使用する場面 |
 |---|---|
-| `TensorConstraint` / `TensorSpec` | テンソルを送信する前に、dtype、ランク、形状、デバイス、画像形式、またはセグメントの制約を確認する必要がある場合。 |
+| `TensorConstraint` / `TensorSpec` | テンソルを送信する前に、許容されるデータ型、ランク、形状、デバイス、画像形式、メモリセグメントを確認します。 |
 | `DeviceType` | テンソルがCPU、APU、CVU、MLA、または不明なデバイスに関連付けられているかどうかを検査する必要がある場合。 |
 | `StorageKind` | ストレージがCPUによって所有されているか、外部のCPUメモリであるか、GStreamer サンプルであるか、デバイスハンドルであるかを理解する必要がある場合。 |
 | `PlaneRole` | Y、U、V、またはUVプレーンなどのマルチプレーンメディアを検査している場合。 |

@@ -11,10 +11,6 @@
  * the same composition, validation, and runtime machinery the Graph API exposes powers Model
  * underneath. New users start with `Model::run(input)`; advanced users compose their own
  * `Graph` from `model.graph()` plus extra Nodes.
- *
- * @see "Models" in the design deep dive (§0.7 — The main concepts)
- * @see "Graphs: the assembly contract" (§0.12) for what Model wraps
- * @see "MPK contract" (§0.16) for the inference contract embedded in model archives
  */
 #pragma once
 
@@ -221,7 +217,6 @@ struct BenchmarkOptions {
  * `model.graph()` plus your own input/output nodes.
  *
  * @see Graph
- * @see "Model is a Graph in disguise" (§0.12 of the design deep dive)
  * @ingroup model
  */
 class Model {
@@ -376,7 +371,6 @@ public:
    * these upgrades the framework's basic dtype-bridge stages into fused Generic Preproc / BoxDecode
    * kernels — same kernel slot, more work done in one pass.
    *
-   * @see "The dtype contract" (§0.5 of the design deep dive) for when adapters get attached
    * @see PreprocessOptions for the preprocess substructure
    * @see BoxDecodeType for the supported detection topologies
    */

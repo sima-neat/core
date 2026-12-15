@@ -1,4 +1,4 @@
-# 010 Read and Interpret Model Output
+# 011 Read and Interpret Model Output
 
 ## Metadata
 | Field | Value |
@@ -15,7 +15,7 @@ Read back from `run.pull()` or `model.run()` safely. Every run returns a `Sample
 
 ## Walkthrough
 
-Before you optimize throughput or add complex graph logic, you need a stable, defensive way to read whatever a run hands back. The output is always a `Sample`, but its shape varies: it might be a single tensor, or a bundle of named fields (as in chapter 009). Reaching for `.tensor` on a bundle — or assuming a shape that isn't there — is the bug this chapter teaches you to avoid.
+Before you optimize throughput or add complex graph logic, you need a stable, defensive way to read whatever a run hands back. The output is always a `Sample`, but its shape varies: it might be a single tensor, or a bundle of named fields (as in chapter 010). Reaching for `.tensor` on a bundle — or assuming a shape that isn't there — is the bug this chapter teaches you to avoid.
 
 We build the same minimal sync graph as before, run one frame, then *inspect* the result methodically: its `kind`, whether a tensor is present, how many fields it has, and the tensor's rank. By the end you will have a reusable output-reading pattern that works for any model the runtime serves.
 
