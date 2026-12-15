@@ -368,6 +368,19 @@ RUN_TEST(
       const std::string superpoint_options_path = tmp_json_path("graph_io_superpoint_options.json");
       write_text(superpoint_options_path, superpoint_options_json);
 
+      for (const char* target : {"pre_run_target", "post_run_target"}) {
+        auto saved = nlohmann::json::parse(superpoint_options_json);
+        auto& value = saved["model_fragments"][0]["model_options"]["processcvu"][target];
+        const auto path = tmp_json_path("graph_io_bad_processcvu.json");
+        value = "EV47";
+        write_text(path, saved.dump());
+        require_neat_error([&] { (void)Graph::load(path); }, error_codes::kOptionOutOfRange,
+                           std::string(target) + ") 'EV47'", "model_fragments[0]");
+        value = "AUTO";
+        write_text(path, saved.dump());
+        (void)Graph::load(path);
+      }
+
       auto nested_placement = superpoint_options_json;
       nested_placement.insert(nested_placement.find("\"stage_role\""),
                               "\"route_options\":{\"output\":{\"placement\":1}},");
