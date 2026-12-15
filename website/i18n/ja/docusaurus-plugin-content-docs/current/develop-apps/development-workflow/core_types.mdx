@@ -239,6 +239,16 @@ box_array = boxes[0].to_numpy(copy=True)
 
 Python の `Sample` はイテラブルです。バンドルでないサンプルは、1 つの論理アイテムのように動作します。バンドルは、その `fields` を反復処理します。
 
+Python で `sample.tensor` または `sample.tensors` を読み取ると、テンソルのメタデータがコピーされ、元のデータは共有されます。`sample.tensor.route.name` を直接変更しても、一時コピーだけが変わります。サンプルを更新するには、コピーを編集してから元のフィールドに代入します。
+
+```python
+tensor = sample.tensor
+tensor.route.name = "boxes"
+sample.tensor = tensor
+```
+
+`TensorSet` の場合は、`tensors = sample.tensors` でリストを一度だけ読み取ります。各要素を編集し、`sample.tensors = tensors` でリスト全体を元のフィールドに代入します。
+
 ### `TensorSet` または `Bundle` を選択する
 
 `TensorSet` と `Bundle` の両方で、1 つ以上のペイロードを伝送できますが、それぞれ意味が異なります。

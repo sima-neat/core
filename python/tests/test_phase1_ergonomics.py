@@ -46,6 +46,40 @@ def test_sample_front_back_not_exposed():
   assert not hasattr(pyneat.Sample, "reserve")
 
 
+def _cpu_tensor(values):
+  return pyneat.Tensor.from_list(values, memory=pyneat.TensorMemory.CPU)
+
+
+def test_sample_tensor_read_is_independent_of_the_sample():
+  sample = pyneat.Sample()
+  sample.tensor = _cpu_tensor([1, 2, 3, 4, 5, 6])
+  kept = sample.tensor
+
+  sample.tensor = _cpu_tensor([7, 8, 9])
+  assert kept.to_numpy().tolist() == [1, 2, 3, 4, 5, 6]
+
+  kept.route.name = "boxes"
+  assert sample.tensor.route.name == ""
+  sample.tensor = kept  # assigning the field is what changes the sample
+  assert sample.tensor.route.name == "boxes"
+
+
+def test_sample_tensors_read_is_independent_of_the_sample():
+  sample = pyneat.Sample()
+  sample.tensors = [_cpu_tensor([1, 2, 3, 4, 5, 6])]
+  kept = sample.tensors[0]
+
+  # Checked first: a handle that aliased the stored tensor would dangle after the
+  # reassignment below, and reading it could crash the interpreter.
+  kept.route.name = "boxes"
+  assert sample.tensors[0].route.name == ""
+
+  sample.tensors = [_cpu_tensor([7, 8, 9])] * 32
+  assert kept.route.name == "boxes"
+  assert kept.to_numpy().tolist() == [1, 2, 3, 4, 5, 6]
+  assert len(sample.tensors) == 32
+
+
 def test_tensor_from_list_with_shape_and_dtype():
   tensor = pyneat.Tensor.from_list([1.0, 2.0, 3.0, 4.0], shape=(2, 2), dtype="float32")
   out = tensor.to_numpy()

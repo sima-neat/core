@@ -241,6 +241,16 @@ Common fields:
 
 Python `Sample` is iterable. A non-bundle sample behaves like one logical item; a bundle iterates over its `fields`.
 
+In Python, reading `sample.tensor` or `sample.tensors` copies the tensor metadata and shares the underlying data. Editing `sample.tensor.route.name` directly changes only the temporary copy. To update the sample, edit the copy and assign it back.
+
+```python
+tensor = sample.tensor
+tensor.route.name = "boxes"
+sample.tensor = tensor
+```
+
+For a `TensorSet`, read the list once with `tensors = sample.tensors`. Edit the entries and assign the whole list back with `sample.tensors = tensors`.
+
 ### Choose `TensorSet` or `Bundle`
 
 `TensorSet` and `Bundle` both carry more than one payload, but they mean different things:
