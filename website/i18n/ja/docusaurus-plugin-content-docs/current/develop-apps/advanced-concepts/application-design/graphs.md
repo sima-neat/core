@@ -739,8 +739,11 @@ RTSP デコード入力グループは、C++ と Python で同じデコーダー
 | `num_buffers` | `-1` | デコード出力プール数。未設定なら自動設定します。 |
 | `decoder_tuning` | `""` | `throughput-low-latency` などの任意のデコーダープリセット。 |
 | `decoder_memory_opt` | `false` | 従来のメモリプリセット。明示的な `decoder_tuning` が優先されます。 |
+| `decoder_sched` | `""` | チャネル受け入れ: `realtime` または `non-realtime`。空ならデコーダーの既定値（`non-realtime`）。 |
 
 正のバッファー数の指定は、チューニングプリセットと併用しても有効です。未設定の数には `-1` を使用します。従来の 0 以下の値も、プロパティを未設定のままにします。`throughput-low-latency` プリセットは並べ替えを無効にするため、B フレームの表示順の並べ替えを必要としない互換ストリームで使用してください。入力バッファー数はバイト容量を設定しません。これらの制御は、`SimaDecodeOptions` の `input_buffers`、`num_buffers`、`decoder_tuning`、`memory_opt` として既に提供されています。
+
+`decoder_sched`（`SimaDecodeOptions` では `sched`）は `dec-sched` として `neatdecoder` に送られます。2 つのモードについてはノードのリファレンスを参照してください。`dec-sched` プロパティを持たない `neatdecoder` はパイプラインの解析に失敗します。
 
 ```python
 source = pyneat.RtspDecodedInputOptions()

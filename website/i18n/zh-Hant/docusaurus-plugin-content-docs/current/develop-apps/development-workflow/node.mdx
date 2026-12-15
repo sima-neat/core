@@ -168,6 +168,8 @@ Core 會將明確的 `num_buffers` 值傳給解碼器，由解碼器套用硬體
 `throughput-low-latency` 會停用解碼影像重新排序，720p 以下使用命令深度一，
 更大影格使用深度二。只適用於沒有 B 影格的串流；一般串流請維持未設定調校。
 
+`sched`（在 `RtspDecodedInputOptions` 中為 `decoder_sched`）用於選擇解碼器的通道准入方式：`""`（解碼器預設值，即 `non-realtime`）、`realtime` 或 `non-realtime`（也接受 `non_realtime`），忽略大小寫與前後空白；其他任何值都會使 `SimaDecode` 與 `RtspDecodedInput` 在建立時以 `misconfig.option_out_of_range` 拒絕。此值以 `dec-sched` 傳送給 `neatdecoder`，於下次解碼器啟動時生效。`realtime` 只將本程序的通道計入解碼器的容量，並拒絕放不下的通道（狀態 506）。`non-realtime` 不做負載檢查，因此總負載可能超過解碼器 IP 所能負擔的量，所有通道的影格率隨之下降。同一程序內不能混用 `realtime` 與 `non-realtime` 通道，另一種模式的通道會被拒絕。各程序之間不會協調。解碼器通道數上限為 96。沒有 `dec-sched` 屬性的 `neatdecoder` 會導致管線解析失敗，因此請僅搭配相符的排程器使用此選項。
+
 `nodes::JpegDecode()` 以及 `pyneat.nodes.jpeg_decode()` 是獨立的 CPU/GStreamer
 JPEG 解碼節點。將它們用於簡單的 CPU 影像管線。不要將它們用於模型預處理之前的原生 MJPEG 視訊解碼。
 

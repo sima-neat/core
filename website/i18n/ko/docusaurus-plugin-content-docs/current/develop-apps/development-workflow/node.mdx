@@ -159,6 +159,8 @@ H.265 디코더는 `codec_name=hevc`, `profile=Main` 및 `pix_fmt=yuv420p`를 �
 
 플러그인 기본값을 유지하려면 `decoder_tuning`을 비워 둡니다. `default`, `auto`를 포함한 명시적 값은 `memory_opt`와 버퍼 수 재정의와 함께 플러그인에 전달되어 디코더가 튜닝 우선순위를 적용합니다. 표준 프리셋은 `auto`, `default`, `low-memory`, `throughput-low-latency`이며 `low_memory`, `throughput` 같은 디코더 별칭도 허용됩니다. 대소문자와 앞뒤 공백은 무시하고 비교합니다. 그 외의 비어 있지 않은 값을 지정하면 `SimaDecode`와 `RtspDecodedInput`은 생성 시 `misconfig.option_out_of_range`로 거부합니다. `throughput-low-latency`는 디코딩된 프레임의 표시 순서 재정렬을 비활성화하고 720p 이하에서는 명령 깊이 1, 더 큰 프레임에서는 2를 사용합니다. B 프레임 없이 인코딩된 스트림에만 사용하고 일반 스트림은 튜닝을 설정하지 않습니다.
 
+`sched`(`RtspDecodedInputOptions`에서는 `decoder_sched`)는 디코더의 채널 허용 방식을 선택합니다. `""`(디코더 기본값이며 `non-realtime`), `realtime`, `non-realtime`(`non_realtime`도 허용) 중 하나이며 대소문자와 앞뒤 공백은 무시합니다. 그 밖의 값은 `SimaDecode`와 `RtspDecodedInput`이 생성 시 `misconfig.option_out_of_range`로 거부합니다. 값은 `dec-sched`로 `neatdecoder`에 전달되며 다음 디코더 시작부터 적용됩니다. `realtime`은 이 프로세스의 채널만 디코더 용량에 대해 계산하고, 맞지 않는 채널은 거부합니다(상태 506). `non-realtime`은 부하 검사를 하지 않으므로 전체 부하가 디코더 IP가 처리할 수 있는 양을 넘을 수 있으며, 그러면 모든 채널의 프레임 레이트가 떨어집니다. 한 프로세스에서 `realtime` 채널과 `non-realtime` 채널을 섞을 수 없으며, 다른 모드의 채널은 거부됩니다. 프로세스 간에는 조정되지 않습니다. 디코더 채널 수 한도는 96입니다. `dec-sched` 속성이 없는 `neatdecoder`는 파이프라인 구문 분석에 실패하므로, 이 옵션은 일치하는 스케줄러와만 사용하십시오.
+
 `nodes::JpegDecode()` 및 `pyneat.nodes.jpeg_decode()`는 별도의 CPU/GStreamer JPEG 디코딩 노드입니다. 간단한 CPU 이미지 파이프라인에 사용합니다. 모델 전처리기 전에 기본 MJPEG 비디오 디코딩에는 사용하지 마십시오.
 
 RTSP의 경우 소스 형식이 표준일 때 코덱을 인식하는 그룹을 사용하는 것이 좋습니다. H.264는 기본값으로 유지됩니다. H.265 또는 HEVC를 명시적으로 선택합니다.

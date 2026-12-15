@@ -41,6 +41,10 @@ Release notes for the SiMa.ai Neat Library.
 - `RunAdvancedOptions::prepare_output_cpu_visible` is deprecated in C++ and PyNeat and will be removed in 1.0. Leave it unset. Core handles CPU visibility when mapping output tensors.
 - `InputOptions::memory_policy` and `InputMemoryPolicy` are deprecated in C++ and PyNeat and will be removed in a future release. Leave input allocation to Core in new graphs. Existing overrides and saved graphs remain supported during migration.
 
+### Decoder {#v070-decoder}
+
+- New `SimaDecodeOptions::sched` (`RtspDecodedInputOptions::decoder_sched`; `pyneat` has both) selects the decoder's channel admission, `realtime` or `non-realtime`, and is sent to `neatdecoder` as `dec-sched`; empty keeps the decoder default, `non-realtime`. `realtime` refuses a channel that does not fit the decoder's capacity as counted for this process; `non-realtime` has no load check, so the total load can exceed what the decoder IP sustains and all frame rates drop. The two modes cannot be mixed in one process. A `neatdecoder` without the `dec-sched` property fails the pipeline parse, so use the option only with a scheduler that has it.
+
 ## 0.6.2 {#v062}
 
 ### Breaking changes {#v062-breaking}

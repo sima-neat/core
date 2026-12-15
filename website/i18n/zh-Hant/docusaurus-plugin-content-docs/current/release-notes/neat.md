@@ -41,6 +41,10 @@ SiMa.ai Neat Library 的版本資訊。
 - C++ 和 PyNeat 的 `RunAdvancedOptions::prepare_output_cpu_visible` 已棄用，並將於 1.0 移除。請勿設定此欄位。Core 會在對應輸出張量時處理 CPU 存取所需的同步。
 - C++ 和 PyNeat 的 `InputOptions::memory_policy` 和 `InputMemoryPolicy` 已棄用，將於未來版本移除。在新圖中，請讓 Core 選擇如何配置輸入記憶體。移轉期間仍支援現有的覆寫設定和已儲存的圖。
 
+### 解碼器 {#v070-decoder}
+
+- 新增的 `SimaDecodeOptions::sched`（`RtspDecodedInputOptions::decoder_sched`；`pyneat` 兩者皆有）用於選擇解碼器的通道准入方式（`realtime` 或 `non-realtime`），並以 `dec-sched` 傳送給 `neatdecoder`；留空則使用解碼器預設值 `non-realtime`。`realtime` 會拒絕不符合本程序所計算之解碼器容量的通道；`non-realtime` 不做負載檢查，因此總負載可能超過解碼器 IP 所能負擔的量，所有影格率隨之下降。兩種模式不能在同一程序中混用。沒有 `dec-sched` 屬性的 `neatdecoder` 會導致管線解析失敗，因此請僅搭配具有該屬性的排程器使用此選項。
+
 ## 0.6.2 {#v062}
 
 ### 重大變更 {#v062-breaking}

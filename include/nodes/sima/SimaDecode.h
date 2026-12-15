@@ -50,6 +50,8 @@ struct SimaDecodeOptions {
   /// "" = decoder default, "normal", "no-reordering" (the caller's promise of no reordering).
   /// Reordering stream: H.264 decoding order, HEVC unspecified order. AV1, JPEG: normal, warn.
   std::string dpb_mode;
+  /// Channel admission: "" = decoder default (non-realtime), "realtime" or "non-realtime".
+  std::string sched;
 };
 
 /**
@@ -63,7 +65,7 @@ struct SimaDecodeOptions {
 class SimaDecode final : public Node, public OutputSpecProvider {
 public:
   /// @throws NeatError `misconfig.option_out_of_range`: num_buffers or input_buffers above 0 and
-  /// outside 2..100, unknown decoder_tuning/dpb_mode, raw_output with unsupported out_format.
+  /// outside 2..100, unknown decoder_tuning/dpb_mode/sched, raw_output with unsupported out_format.
   explicit SimaDecode(SimaDecodeOptions opt = {});
 
   std::string kind() const override {
