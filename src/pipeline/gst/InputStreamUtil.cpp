@@ -2342,9 +2342,13 @@ void validate_built_tensor_input(const Sample& input, const SampleSpec& built,
     if (shape.size() == 4 && shape.front() == 1 &&
         std::ranges::equal(shape.subspan(1), model_input_shape))
       shape = shape.subspan(1);
-    if ((format.empty() ? std::string_view(fmt_from_dtype(first->dtype)) : format) ==
-            built.format &&
-        std::ranges::equal(shape, built.shape))
+    // A TensorList seed can carry the caps alias of an untagged Sample's dtype.
+    const char* dtype_format = fmt_from_dtype(first->dtype);
+    const bool format_matches = format.empty()
+                                    ? built.format == dtype_format ||
+                                          built.format == normalize_tensor_caps_format(dtype_format)
+                                    : format == built.format;
+    if (format_matches && std::ranges::equal(shape, built.shape))
       return;
   }
 

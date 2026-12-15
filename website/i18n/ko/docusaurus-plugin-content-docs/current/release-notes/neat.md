@@ -26,7 +26,7 @@ SiMa.ai Neat Library의 릴리스 노트입니다.
 
 ### 텐서 입력 검증 {#v070-tensor-input-validation}
 
-- 텐서 빌드 입력이 확정된 Run은 입력을 큐에 넣기 전에 메타데이터를 검사합니다. 선언된 용량 내에서 미디어 유형, 형식, dtype, shape 또는 텐서 엔벌로프가 빌드 입력과 다르면 `Run::push`, `Run::try_push`, `Run::run`은 `misconfig.input_shape`로 동기적으로 거부합니다. 거부된 입력은 큐 용량을 사용하지 않고 Run도 중단시키지 않습니다. 다른 텐서 입력을 사용하려면 Run을 다시 빌드하세요.
+- 텐서 빌드 입력이 확정된 Run은 입력을 큐에 넣기 전에 메타데이터를 검사합니다. 이 검사는 Core가 제출된 입력에서 텐서 사양을 도출할 수 있는 경우에만 적용됩니다. 선언된 용량 내에서 미디어 유형, 형식, dtype, shape 또는 텐서 엔벌로프가 빌드 입력과 다르면 `Run::push`, `Run::try_push`, `Run::run`은 `misconfig.input_shape`로 동기적으로 거부합니다. 거부된 입력은 큐 용량을 사용하지 않고 Run도 중단시키지 않습니다. 다른 텐서 입력을 사용하려면 Run을 다시 빌드하세요.
 
 ### USB 카메라 {#v070-usb-cameras}
 

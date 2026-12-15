@@ -259,17 +259,28 @@ void projected_tensor_admission() {
   auto tagged_tensor = handbuilt_tensor_set;
   tagged_tensor.format = "INT8";
   tagged_tensor.payload_tag = built.format;
+  InputOptions fp32_input;
+  fp32_input.payload_type = PayloadType::Tensor;
+  fp32_input.format = FormatTag::FP32;
+  Sample untagged;
+  untagged.kind = SampleKind::Tensor;
+  untagged.tensor = make_float_tensor({1, 16, 16}, 0.25f);
+  const auto fp32_built = derive_sample_spec_or_throw(
+      pipeline_internal::sample_from_tensors_for_input({*untagged.tensor}, fp32_input));
+  require(fp32_built.format == "EVXX_FLOAT32", "expected the TensorList FP32 caps alias");
   // Warm each accepted hand-built representation before measuring so the
   // probe excludes any one-time runtime initialization.
   validate_built_tensor_input(handbuilt_tensor_set, built, shape, "Run::push");
   validate_built_tensor_input(handbuilt_tensor, built, shape, "Run::push");
   validate_built_tensor_input(tagged_tensor, built, shape, "Run::push");
+  validate_built_tensor_input(untagged, fp32_built, {}, "Run::push");
   tensor_admission_allocations = 0;
   count_tensor_admission_allocations = true;
   for (int i = 0; i < 100; ++i) {
     validate_built_tensor_input(handbuilt_tensor_set, built, shape, "Run::push");
     validate_built_tensor_input(handbuilt_tensor, built, shape, "Run::push");
     validate_built_tensor_input(tagged_tensor, built, shape, "Run::push");
+    validate_built_tensor_input(untagged, fp32_built, {}, "Run::push");
   }
   count_tensor_admission_allocations = false;
   require(tensor_admission_allocations == 0, "accepted hand-built tensor admission allocated");
