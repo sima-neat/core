@@ -7,9 +7,11 @@
 
 #include <opencv2/core.hpp>
 
+#include <cstdint>
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -70,24 +72,51 @@ int main(int argc, char** argv) {
     opt.overflow_policy = parse_drop_policy(argc, argv);
     opt.output_memory = simaai::neat::OutputMemory::Owned;
 
-    auto run = graph.build(std::vector<cv::Mat>{rgb}, opt);
+    const std::vector<cv::Mat> inputs{rgb};
+    auto run = graph.build(inputs, opt);
     // END STEP
 
     // STEP push-workload
-    // try_push never blocks; pair it with close_input + drain pull loop.
     simaai::neat::MeasureOptions measure_opt;
     measure_opt.title = "tutorial 016 throughput";
     auto scope = run.start_measurement(measure_opt);
-    for (int i = 0; i < iters; ++i)
-      (void)run.try_push(std::vector<cv::Mat>{rgb});
+    const bool block = opt.overflow_policy == simaai::neat::OverflowPolicy::Block;
+    int pulled = 0;
+    for (int i = 0; i < iters; ++i) {
+      while (!run.try_push(inputs)) {
+        if (!block)
+          break;
+        // Free downstream space so the input queue can make progress.
+        if (!run.pull(/*timeout_ms=*/1000).has_value()) {
+          throw std::runtime_error(
+              "tutorial 016: pull returned no output within 1000 ms while retrying input " +
+              std::to_string(i + 1) + " under Block; check for a stalled or closed pipeline.");
+        }
+        ++pulled;
+      }
+    }
     run.close_input();
 
-    int pulled = 0;
     while (run.pull(/*timeout_ms=*/1000).has_value())
       ++pulled;
     const auto measured = scope.stop();
     if (measured.counters.inputs_enqueued <= 0 || pulled <= 0)
       throw std::runtime_error("throughput run produced no measured inputs/outputs");
+    const auto requested = static_cast<std::uint64_t>(iters);
+    const auto inputs_enqueued = measured.counters.inputs_enqueued;
+    const auto inputs_dropped = measured.counters.inputs_dropped;
+    const auto outputs_pulled = static_cast<std::uint64_t>(pulled);
+    const auto expected_enqueued = opt.overflow_policy == simaai::neat::OverflowPolicy::DropIncoming
+                                       ? outputs_pulled
+                                       : requested;
+    if (outputs_pulled + inputs_dropped != requested || inputs_enqueued != expected_enqueued ||
+        (block && inputs_dropped != 0)) {
+      throw std::runtime_error(
+          "tutorial 016: expected --iters=" + std::to_string(iters) +
+          " frames to be accounted for, got inputs_enqueued=" + std::to_string(inputs_enqueued) +
+          ", inputs_dropped=" + std::to_string(inputs_dropped) + ", outputs_pulled=" +
+          std::to_string(pulled) + "; check try_push results and drain all outputs.");
+    }
     // END STEP
     // END CORE LOGIC
 
