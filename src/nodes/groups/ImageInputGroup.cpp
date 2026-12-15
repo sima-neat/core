@@ -81,7 +81,7 @@ const std::string& formats_without_grid() {
 
 // Caps that keep the still on the chroma grid of its tail format, applied once before
 // imagefreeze; empty when there is nothing to constrain. Positive axes are pinned at the tail.
-std::string grid_caps(FormatTag tail, int width, int height) {
+std::string grid_caps(FormatTag tail, int width, int height, bool converts) {
   if (tail != FormatTag::Auto) {
     const auto grid = sampling_grid(tail);
     const SamplingGrid inferred{grid.even_width && width <= 0, grid.even_height && height <= 0};
@@ -96,7 +96,11 @@ std::string grid_caps(FormatTag tail, int width, int height) {
     if (!off_grid(grid, width, height))
       caps += grid_structure(tag == FormatTag::NV12 ? "{NV12,I420}" : "{NV16,YUY2}", grid) + ";";
   }
-  return caps + grid_structure(formats_without_grid(), {});
+  // Converting after an odd fixed axis, the group chooses the format, so it must be one Core
+  // can deliver at that size; otherwise the lowest-loss pick can be one Core cannot wrap.
+  const bool odd_axis = off_grid({true, true}, width, height);
+  return caps +
+         grid_structure(converts && odd_axis ? "{RGB,BGR,GRAY8}" : formats_without_grid(), {});
 }
 
 } // namespace
@@ -167,7 +171,7 @@ simaai::neat::Graph ImageInputGroup(const ImageInputGroupOptions& opt) {
   }
 
   // Convert, scale and constrain the decoded still once, before imagefreeze repeats it.
-  const std::string grid_filter = grid_caps(tail, caps.width, caps.height);
+  const std::string grid_filter = grid_caps(tail, caps.width, caps.height, opt.use_videoconvert);
   if (opt.use_videoconvert) {
     nodes.push_back(nodes::VideoConvert());
   }

@@ -12,11 +12,11 @@
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
-#include <optional>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -179,12 +179,12 @@ void check_yuv(const Tensor& tensor, std::int64_t payload_size, const std::strin
   }
 }
 
-// Pulls the two repeated frames and checks that each is a valid tensor. A zero expected axis
-// accepts any size; an odd expected axis that the format requires to be even accepts one less or
-// one more. Without an expected format any format that validates is accepted.
+// Pulls the two repeated frames and checks that each is a valid tensor in one of `formats` (any
+// format when empty). A zero expected axis accepts any size; an odd expected axis that the format
+// requires to be even accepts one less or one more.
 std::vector<std::uint8_t> check_still(Graph& graph, const std::string& label,
-                                      std::optional<PixelFormat> format, int width, int height,
-                                      bool check_dsp = false) {
+                                      const std::vector<PixelFormat>& formats, int width,
+                                      int height, bool check_dsp = false) {
   graph.add(simaai::neat::nodes::Output());
   auto run = graph.build();
 
@@ -217,7 +217,9 @@ std::vector<std::uint8_t> check_still(Graph& graph, const std::string& label,
     }
     std::cout << std::endl;
     require(valid, label + ": invalid tensor: " + why_invalid);
-    require(actual.has_value() && (!format || *actual == *format), label + ": wrong pixel format");
+    require(actual.has_value() && (formats.empty() || std::find(formats.begin(), formats.end(),
+                                                                *actual) != formats.end()),
+            label + ": wrong pixel format");
     const auto [even_width, even_height] = even_axes(*actual);
     const auto matches = [](int got, int expected, bool even) {
       return expected == 0 ||
@@ -242,7 +244,7 @@ std::vector<std::uint8_t> check_still(Graph& graph, const std::string& label,
       // This is a tensor transfer only; nothing is submitted to the DSP.
       const auto dsp = tensor.dsp();
       require(dsp.device.type == DeviceType::DSP && dsp.validate(nullptr) &&
-                  dsp.shape == tensor.shape && dsp.image_format() == format &&
+                  dsp.shape == tensor.shape && dsp.image_format() == actual &&
                   dsp.copy_nv12_contiguous() == payload,
               label + ": DSP transfer did not preserve the NV12 pixels");
     }
@@ -298,43 +300,56 @@ int run_even_caps() {
   opt.path = jpeg.string();
   opt.imagefreeze_num_buffers = kStillFrames;
   auto nv12 = ImageInputGroup(opt);
-  check_still(nv12, "default NV12 odd-height JPEG", PixelFormat::NV12, 640, 427, true);
+  check_still(nv12, "default NV12 odd-height JPEG", {PixelFormat::NV12}, 640, 427, true);
   require_scaler(nv12.describe_backend(), "default NV12", true);
 
   auto planar = opt;
   planar.output_caps.format = "YUV420";
   auto i420 = ImageInputGroup(planar);
-  check_still(i420, "I420 odd-height JPEG", PixelFormat::I420, 640, 427);
+  check_still(i420, "I420 odd-height JPEG", {PixelFormat::I420}, 640, 427);
 
   // Without a fixed format the decoder's native I420 must still land on the chroma grid.
   auto automatic = opt;
   automatic.output_caps.format = FormatTag::Auto;
   auto auto_graph = ImageInputGroup(automatic);
-  check_still(auto_graph, "Auto format odd-height JPEG", std::nullopt, 640, 427);
+  check_still(auto_graph, "Auto format odd-height JPEG", {}, 640, 427);
   automatic.use_videoconvert = false;
   auto native = ImageInputGroup(automatic);
-  check_still(native, "Auto format without conversion", PixelFormat::I420, 640, 427);
+  check_still(native, "Auto format without conversion", {PixelFormat::I420}, 640, 427);
   auto disabled = opt;
   disabled.output_caps.enable = false;
   auto disabled_graph = ImageInputGroup(disabled);
-  check_still(disabled_graph, "disabled output caps", std::nullopt, 640, 427);
+  check_still(disabled_graph, "disabled output caps", {}, 640, 427);
   disabled.use_videorate = true;
   auto fps_constrained = ImageInputGroup(disabled);
-  check_still(fps_constrained, "resolved fps enables NV12 caps", PixelFormat::NV12, 640, 427);
+  check_still(fps_constrained, "resolved fps enables NV12 caps", {PixelFormat::NV12}, 640, 427);
   require_scaler(fps_constrained.describe_backend(), "resolved fps enables NV12 caps", true);
+
+  // With conversion and an odd fixed size, the group must choose a format Core can deliver.
+  automatic.use_videoconvert = true;
+  automatic.output_caps.width = 639;
+  automatic.output_caps.height = 427;
+  auto odd_size = ImageInputGroup(automatic);
+  check_still(odd_size, "Auto format, odd fixed size",
+              {PixelFormat::RGB, PixelFormat::BGR, PixelFormat::GRAY8}, 639, 427);
+  automatic.output_caps.width = 640;
+  auto odd_height = ImageInputGroup(automatic);
+  check_still(odd_height, "Auto format, odd fixed height", {}, 640, 427);
+  automatic.output_caps.width = -1;
+  automatic.output_caps.height = -1;
 
   // Downstream can still choose a 4:2:2 format at the decoded size (regression).
   automatic.use_videoconvert = true;
   auto downstream = ImageInputGroup(automatic);
   downstream.add(simaai::neat::nodes::CapsRaw("NV16", 640, 427));
-  check_still(downstream, "Auto format, downstream NV16", PixelFormat::NV16, 640, 427);
+  check_still(downstream, "Auto format, downstream NV16", {PixelFormat::NV16}, 640, 427);
 
   auto fixed = opt;
   fixed.output_caps.width = 320;
   fixed.output_caps.enable = false; // A fixed width still enables the output caps.
   fixed.use_videoscale = true;
   auto fixed_width = ImageInputGroup(fixed);
-  check_still(fixed_width, "fixed width, inferred height", PixelFormat::NV12, 320, 427);
+  check_still(fixed_width, "fixed width, inferred height", {PixelFormat::NV12}, 320, 427);
   require_scaler(fixed_width.describe_backend(), "fixed width with use_videoscale", true);
 
   const cv::Mat image = cv::imread(jpeg.string());
@@ -346,12 +361,12 @@ int run_even_caps() {
   auto odd_width = ImageInputGroup(png);
   require(cv::imwrite(png.path, image(cv::Rect(0, 0, 639, 426))),
           "could not stage odd-width PNG after constructing the graph");
-  check_still(odd_width, "odd-width PNG", PixelFormat::NV12, 639, 426);
+  check_still(odd_width, "odd-width PNG", {PixelFormat::NV12}, 639, 426);
 
   auto nv16 = png;
   nv16.output_caps.format = FormatTag::NV16;
   auto nv16_odd_width = ImageInputGroup(nv16);
-  check_still(nv16_odd_width, "NV16 odd-width PNG", PixelFormat::NV16, 639, 426);
+  check_still(nv16_odd_width, "NV16 odd-width PNG", {PixelFormat::NV16}, 639, 426);
 
   // RGB and GRAY8 have no chroma grid: an odd still passes through unscaled.
   for (const auto tag : {FormatTag::RGB, FormatTag::GRAY8}) {
@@ -360,7 +375,7 @@ int run_even_caps() {
     auto graph = ImageInputGroup(packed);
     const bool rgb = tag == FormatTag::RGB;
     const std::string label = rgb ? "odd-width RGB PNG" : "odd-width GRAY8 PNG";
-    check_still(graph, label, rgb ? PixelFormat::RGB : PixelFormat::GRAY8, 639, 426);
+    check_still(graph, label, {rgb ? PixelFormat::RGB : PixelFormat::GRAY8}, 639, 426);
     require(graph.describe_backend().find("videoscale name=") == std::string::npos,
             label + ": an unexpected scaler was inserted");
   }
@@ -372,22 +387,22 @@ int run_even_caps() {
   odd_auto.output_caps.format = FormatTag::Auto;
   odd_auto.output_caps.width = 639;
   auto odd_auto_graph = ImageInputGroup(odd_auto);
-  check_still(odd_auto_graph, "Auto format, explicit odd width", PixelFormat::RGB, 639, 426);
+  check_still(odd_auto_graph, "Auto format, explicit odd width", {PixelFormat::RGB}, 639, 426);
 
   png.output_caps.height = 214;
   auto fixed_height = ImageInputGroup(png);
-  check_still(fixed_height, "fixed height, inferred width", PixelFormat::NV12, 0, 214);
+  check_still(fixed_height, "fixed height, inferred width", {PixelFormat::NV12}, 0, 214);
   require_scaler(fixed_height.describe_backend(), "fixed height", true);
 
   png.path = (dir.path / "even.png").string();
   require(cv::imwrite(png.path, image(cv::Rect(0, 0, 640, 426))), "could not write even PNG");
   png.output_caps.height = -1;
   auto even = ImageInputGroup(png);
-  const auto inferred_payload = check_still(even, "even PNG", PixelFormat::NV12, 640, 426);
+  const auto inferred_payload = check_still(even, "even PNG", {PixelFormat::NV12}, 640, 426);
   png.output_caps.width = 640;
   png.output_caps.height = 426;
   auto explicit_even = ImageInputGroup(png);
-  require(check_still(explicit_even, "explicit even PNG", PixelFormat::NV12, 640, 426) ==
+  require(check_still(explicit_even, "explicit even PNG", {PixelFormat::NV12}, 640, 426) ==
               inferred_payload,
           "even PNG changed pixels when its dimensions were inferred");
   // An explicit size is applied once to the decoded still, not to every repeated frame.
@@ -399,13 +414,13 @@ int run_even_caps() {
     auto graph = ImageInputGroup(unaffected);
     const bool rgb = tag == FormatTag::RGB;
     const std::string label = rgb ? "odd-height RGB" : "odd-height NV16";
-    check_still(graph, label, rgb ? PixelFormat::RGB : PixelFormat::NV16, 640, 427);
+    check_still(graph, label, {rgb ? PixelFormat::RGB : PixelFormat::NV16}, 640, 427);
   }
   auto nv16_height = opt;
   nv16_height.output_caps.format = FormatTag::NV16;
   nv16_height.output_caps.height = 427;
   auto explicit_nv16 = ImageInputGroup(nv16_height);
-  check_still(explicit_nv16, "NV16 explicit odd height", PixelFormat::NV16, 640, 427);
+  check_still(explicit_nv16, "NV16 explicit odd height", {PixelFormat::NV16}, 640, 427);
 
   // A custom tail can take a format with alpha at the decoded size (regression).
   cv::Mat bgra;
@@ -419,7 +434,7 @@ int run_even_caps() {
   auto rgba_graph = ImageInputGroup(rgba);
   rgba_graph.add(Custom(R"(capsfilter caps="video/x-raw,format=RGBA,width=640,height=427")"
                         " ! videoconvert ! video/x-raw,format=RGB"));
-  check_still(rgba_graph, "RGBA PNG, custom tail", PixelFormat::RGB, 640, 427);
+  check_still(rgba_graph, "RGBA PNG, custom tail", {PixelFormat::RGB}, 640, 427);
 
   check_odd_caps_errors(opt);
   std::cout << "[OK] ImageInputGroup respects the chroma grid\n";
