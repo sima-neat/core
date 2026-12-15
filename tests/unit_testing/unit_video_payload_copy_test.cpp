@@ -6,6 +6,7 @@
 #include "nodes/io/Input.h"
 #include "pipeline/Graph.h"
 #include "pipeline/internal/GstDataAdapter.h"
+#include "pipeline/internal/InputStreamUtil.h"
 #include "support/legacy_input_memory_policy.h"
 #include "test_main.h"
 
@@ -220,6 +221,33 @@ void side_by_side_through_graph() {
   run.close();
 }
 
+// One pixel per row: the column stride is never used, so any value is accepted.
+void one_pixel_rows() {
+  auto tensor = bgr_tensor(4, 1, 8);
+  tensor.strides_bytes = {8, 6, 1};
+  require_copy(tensor, {{0, 4, 3, 8}}, 32, "one-pixel BGR rows");
+
+  InputOptions options;
+  options.payload_type = PayloadType::Image;
+  options.format = FormatTag::BGR;
+  auto bytes = std::make_shared<std::vector<uint8_t>>(32, 1);
+  tensor.storage = make_cpu_external_storage(bytes->data(), bytes->size(), bytes, true);
+  const auto geometry = describe_tensor_geometry_or_throw(tensor, options, "one-pixel rows");
+  require(geometry.width == 1 && geometry.height == 4, "one-pixel rows must keep their geometry");
+  auto columns = bgr_tensor(3, 4, 32);
+  columns.strides_bytes = {32, 6, 1};
+  auto column_bytes = std::make_shared<std::vector<uint8_t>>(96, 1);
+  columns.storage =
+      make_cpu_external_storage(column_bytes->data(), column_bytes->size(), column_bytes, true);
+  try {
+    (void)describe_tensor_geometry_or_throw(columns, options, "column slice");
+  } catch (const std::exception& error) {
+    require_contains(error.what(), "packed video pixel stride 6", "column slice refusal");
+    return;
+  }
+  throw std::runtime_error("a column slice must be refused by the geometry check");
+}
+
 void refused_layouts() {
   std::vector<uint8_t> source(256, 1);
   std::vector<uint8_t> destination(256, kUnwritten);
@@ -243,5 +271,6 @@ RUN_TEST("unit_video_payload_copy_test", [] {
   padded_bgr();
   tight_layouts();
   refused_layouts();
+  one_pixel_rows();
   side_by_side_through_graph();
 });

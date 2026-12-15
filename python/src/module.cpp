@@ -816,14 +816,14 @@ std::string int64_list_text(const std::vector<int64_t>& values) {
 
 // A 2-D import with image_format=NV12 is the stacked frame: H rows of Y, then H/2 rows of
 // interleaved UV. Describe its planes, or refuse it rather than import it with the wrong shape.
+// A refused tensor is unchanged, so its shape and strides are formatted only on failure.
 void describe_stacked_nv12_or_throw(Tensor& tensor) {
-  const std::string shape = int64_list_text(tensor.shape);
-  const std::string strides = int64_list_text(tensor.strides_bytes);
   if (const char* reason = simaai::neat::pipeline_internal::describe_stacked_nv12(tensor)) {
     simaai::neat::pipeline_internal::error_util::throw_session_error(
         simaai::neat::error_codes::kInputShape,
         std::string("Tensor import: image_format=NV12 cannot use this array; ") + reason +
-            "; got shape=" + shape + ", strides_bytes=" + strides,
+            "; got shape=" + int64_list_text(tensor.shape) +
+            ", strides_bytes=" + int64_list_text(tensor.strides_bytes),
         {},
         "Pass a uint8 array of H*3/2 rows by W columns (H rows of Y, then H/2 rows of "
         "interleaved UV) with even H and W, and rows of contiguous bytes.");
@@ -910,6 +910,12 @@ Tensor tensor_from_dlpack_capsule_obj(PyObject* capsule_obj, bool copy,
   std::size_t byte_offset = static_cast<std::size_t>(managed->dl_tensor.byte_offset);
   auto* base = static_cast<uint8_t*>(managed->dl_tensor.data);
   auto* data_ptr = base + byte_offset;
+
+  // An empty NV12 array gets the NV12 refusal before span_bytes refuses its dimensions.
+  if (image_format == ImageSpec::PixelFormat::NV12 && ndim == 2 && !byte_format.has_value() &&
+      (out.shape[0] <= 0 || out.shape[1] <= 0)) {
+    describe_stacked_nv12_or_throw(out);
+  }
 
   std::size_t span = 0;
   if (ndim == 0) {

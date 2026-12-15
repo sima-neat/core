@@ -1807,8 +1807,9 @@ InputGeometry describe_tensor_geometry_or_throw(const simaai::neat::Tensor& inpu
           input.strides_bytes.back() != static_cast<int64_t>(dtype_bytes(input.dtype))) {
         throw std::invalid_argument(std::string(tag) + ": packed video element stride mismatch");
       }
-      // A column slice ([S, 2*C, 1]) keeps the element stride but skips pixels.
-      if (input.strides_bytes.size() > static_cast<size_t>(packed_w_index) + 1 &&
+      // A column slice ([S, 2*C, 1]) keeps the element stride but skips pixels. With one pixel per
+      // row the column stride is never used.
+      if (w > 1 && input.strides_bytes.size() > static_cast<size_t>(packed_w_index) + 1 &&
           input.strides_bytes[static_cast<size_t>(packed_w_index)] != expected_depth) {
         throw std::invalid_argument(
             std::string(tag) + ": packed video pixel stride " +

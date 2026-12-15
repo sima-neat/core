@@ -1214,7 +1214,7 @@ simaai::neat::Mapping map_tensor_view(const simaai::neat::Tensor& tensor,
 }
 
 const char* describe_stacked_nv12(simaai::neat::Tensor& tensor) {
-  if (!tensor.storage || tensor.is_composite() || tensor.has_tiled_storage())
+  if (tensor.is_composite() || tensor.has_tiled_storage())
     return "expected a dense tensor without planes";
   if (tensor.dtype != TensorDType::UInt8)
     return "NV12 needs UInt8 data";
@@ -1229,6 +1229,8 @@ const char* describe_stacked_nv12(simaai::neat::Tensor& tensor) {
   const int64_t stride = strides.empty() ? width : strides[0];
   if ((!strides.empty() && (strides.size() != 2 || strides[1] != 1)) || stride < width)
     return "NV12 rows must be contiguous bytes at a row stride of at least the width";
+  if (!tensor.storage)
+    return "the tensor has no storage";
   if (const char* error = dense_storage_bounds_error(tensor))
     return error;
   // The checked extent ends after the last UV row, so these offsets cannot overflow.
@@ -1238,8 +1240,11 @@ const char* describe_stacked_nv12(simaai::neat::Tensor& tensor) {
   tensor.strides_bytes = {stride, 1};
   tensor.layout = TensorLayout::HW;
   tensor.byte_offset = 0;
-  tensor.planes = {{PlaneRole::Y, {height, width}, {stride, 1}, y_offset},
-                   {PlaneRole::UV, {height / 2, width}, {stride, 1}, y_offset + height * stride}};
+  tensor.planes.clear();
+  tensor.planes.reserve(2);
+  tensor.planes.push_back({PlaneRole::Y, {height, width}, {stride, 1}, y_offset});
+  tensor.planes.push_back(
+      {PlaneRole::UV, {height / 2, width}, {stride, 1}, y_offset + height * stride});
   return nullptr;
 }
 

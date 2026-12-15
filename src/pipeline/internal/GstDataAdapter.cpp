@@ -390,8 +390,9 @@ const char* describe_visible_rows(const Tensor& tensor, VisibleLayout& layout) {
     std::size_t pixel_bytes = elem;
     if ((rank != 2 && rank != 3) || st.size() != rank || shape[1] <= 0 ||
         st[rank - 1] != std::int64_t(elem) ||
+        // With one pixel per row the column stride is never used.
         (rank == 3 && (shape[2] <= 0 || !safe_mul(std::size_t(shape[2]), elem, &pixel_bytes) ||
-                       st[1] < 0 || std::size_t(st[1]) != pixel_bytes)) ||
+                       (shape[1] > 1 && (st[1] < 0 || std::size_t(st[1]) != pixel_bytes)))) ||
         !safe_mul(std::size_t(shape[1]), pixel_bytes, &row_bytes) ||
         !add_visible_rows(layout, 0, shape[0], row_bytes, st[0]))
       return "video copy: rows are not packed pixels";

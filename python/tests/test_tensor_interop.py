@@ -501,7 +501,9 @@ def test_nv12_cpu_copy_is_independent_of_its_source():
     np.zeros((9, 16), np.float32),
     np.zeros((8, 16), np.uint8),  # rows not divisible by 3
     np.zeros((9, 15), np.uint8),  # odd width
-], ids=["column-stride", "float32", "rows", "odd-width"])
+    np.zeros((0, 16), np.uint8),  # no rows
+    np.zeros((9, 0), np.uint8),  # no columns
+], ids=["column-stride", "float32", "rows", "odd-width", "zero-rows", "zero-columns"])
 def test_stacked_nv12_import_refuses_other_arrays(array):
   with pytest.raises(pn.NeatError) as error:
     pn.Tensor.from_numpy(array, copy=False, image_format=pn.PixelFormat.NV12,
@@ -520,7 +522,8 @@ def test_flat_and_i420_imports_are_unchanged():
   assert list(i420.shape) == list(stacked.shape) and not i420.planes
 
 
-def test_graph_builds_and_pushes_stacked_nv12_arrays_and_tensors():
+@pytest.mark.parametrize("seed_kind", ["array", "tensor"])
+def test_graph_builds_and_pushes_stacked_nv12_arrays_and_tensors(seed_kind):
   graph = pn.Graph()
   options = pn.InputOptions()
   options.payload_type = pn.PayloadType.Image
@@ -528,7 +531,10 @@ def test_graph_builds_and_pushes_stacked_nv12_arrays_and_tensors():
   graph.add(pn.nodes.input("in", options))
   graph.add(pn.nodes.output())
   # Arrays and existing dense tensors take the NV12 meaning from image_format.
-  run = graph.build([_stacked_nv12(base=3)], image_format=pn.PixelFormat.NV12)
+  seed = _stacked_nv12(base=3)
+  if seed_kind == "tensor":
+    seed = pn.Tensor.from_numpy(seed)
+  run = graph.build([seed], image_format=pn.PixelFormat.NV12)
   try:
     frames = [(_stacked_nv12(base=11), 11), (pn.Tensor.from_numpy(_stacked_nv12(base=29)), 29)]
     for frame, base in frames:
