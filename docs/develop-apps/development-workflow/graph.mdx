@@ -759,15 +759,16 @@ run = loaded.build()
 
 Saved graph files are definitions, not model snapshots. Keep the original model archive available
 at the recorded `source_path`. Relative paths are resolved from the loading process's working
-directory, not the saved graph's directory. The previous extraction directory is not needed, and
-any saved model identifier is informational.
+directory, not the saved graph's directory. The previous extraction directory is not needed.
+The saved `model_id` is informational.
 
-The loader rebuilds model fragments from their archives and checks them against the saved graph.
-If loading or restoring a fragment reports a structured model error, the loader preserves that
-error and any recovery advice and identifies the saved graph and fragment. Malformed saved fields or inconsistent connections are
-still errors in the graph definition. If a changed archive or a different Core release cannot
-rebuild the same fragment, recreate the graph in code and save a new definition. A successful
-load does not prove that a replacement archive is identical to the original.
+Loading rebuilds model nodes from the archive and saved model and route options. The loader
+checks the node count and the kind of each node in order. It keeps saved endpoint names and
+connections.
+It ignores the saved copies of generated node options, labels and launch text. It does not
+verify that the archive is the original. If a different archive or Core release cannot reproduce
+the saved nodes, recreate the graph in code and save it again. A structured model error keeps
+its original diagnostic and recovery advice and identifies the saved graph and fragment.
 
 For a graph with a `Model` fragment, saving records the containing graph's nondefault
 `kernel_runner_a65_workers` setting, not a fragment's setting. The valid range is `1`–`64`;
