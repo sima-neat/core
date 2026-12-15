@@ -338,6 +338,20 @@ RUN_TEST(
           sender.encoder.bitrate_kbps = 3000;
           require_invalid_argument([&] { (void)VideoSender(sender); },
                                    "JPEG must reject video-only overrides");
+          // A profile is refused before and after the factory. After it, the default value
+          // cannot be told apart from an unset one, so it is accepted and not emitted.
+          sender = VideoSenderOptions::FromRaw(encode);
+          sender.encoder.profile = "baseline";
+          require_invalid_argument([&] { (void)VideoSender(sender); },
+                                   "JPEG must reject a profile set after the factory");
+          sender.encoder.profile = "main";
+          require(VideoSender(sender).describe_backend().find("enc-profile=") == std::string::npos,
+                  "JPEG sender at the default profile must emit none");
+          for (const char* profile : {"baseline", "main"}) {
+            encode.profile = profile;
+            require_invalid_argument([&] { (void)VideoSenderOptions::FromRaw(encode); },
+                                     "JPEG must reject a profile set before the factory");
+          }
         }
       }
       {
