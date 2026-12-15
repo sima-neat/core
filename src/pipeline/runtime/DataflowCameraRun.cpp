@@ -13,6 +13,7 @@
 #include "pipeline/runtime/DataflowMediaSource.h"
 #include "pipeline/runtime/DataflowModelRoute.h"
 #include "nodes/io/internal/CameraInputUsb.h"
+#include "nodes/io/internal/UvcCamera.h"
 #include "nodes/io/internal/UvcCaptureFacts.h"
 
 #include <algorithm>
