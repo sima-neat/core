@@ -2,6 +2,7 @@
 
 import gc
 import sys
+import threading
 import weakref
 
 import numpy as np
@@ -163,6 +164,49 @@ def test_sample_list_is_admitted_before_its_drops_are_reported(named, policy):
     assert not result
     assert counters.inputs_dropped == 1 and counters.inputs_enqueued <= 2
     assert reported == [first + counters.inputs_enqueued]
+
+
+def _image(width, height, frame_id):
+  tensor = pn.Tensor.from_numpy(np.full((height, width, 3), frame_id, dtype=np.uint8), copy=True,
+                                image_format=pn.PixelFormat.RGB, memory=pn.TensorMemory.CPU)
+  sample = pn.Sample()
+  sample.kind = pn.SampleKind.Tensor
+  sample.tensor = tensor
+  sample.frame_id = frame_id
+  return sample
+
+
+def test_format_change_drop_is_reported_from_the_input_worker():
+  """A format-change drop is reported on the Run's input worker, which takes the GIL itself."""
+  options = pn.InputOptions()
+  options.payload_type = pn.PayloadType.Image
+  options.format = pn.Format.RGB
+  options.max_width = 96
+  options.max_height = 96
+  options.max_depth = 3
+  graph = pn.Graph()
+  graph.add(pn.nodes.input(options))
+  graph.add(pn.nodes.output(pn.OutputOptions.every_frame(8)))
+  drops = []
+
+  def on_drop(info):
+    drops.append((info.reason, info.frame_id, info.width, info.height, threading.get_ident()))
+
+  run_options = pn.RunOptions()
+  run_options.preset = pn.RunPreset.Balanced
+  run_options.on_input_drop = on_drop
+  run = graph.build([_image(64, 48, 0).tensor], run_options)
+  try:
+    # Blocking push releases the GIL while the worker handles the size change.
+    for sample in (_image(64, 48, 1), _image(32, 24, 2), _image(64, 48, 3)):
+      assert run.push([sample])
+    for _ in range(2):
+      assert run.pull(3000) is not None
+  finally:
+    run.close()
+
+  assert [drop[:4] for drop in drops] == [("pending_regime_cancelled", 2, 32, 24)]
+  assert drops[0][4] != threading.get_ident()
 
 
 class _Recorder:
