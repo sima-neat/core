@@ -60,7 +60,10 @@ cv::Mat require_people_image() {
     try {
       image = cv::imread(path.string(), cv::IMREAD_COLOR);
     } catch (const cv::Exception& error) {
-      cause = std::string(" (") + error.what() + ")";
+      // OpenCV ends the text with a newline; drop it so the message stays on one line.
+      std::string text = error.what();
+      text.erase(text.find_last_not_of(" \t\r\n") + 1);
+      cause = " (" + text + ")";
     }
   }
   if (image.empty()) {
