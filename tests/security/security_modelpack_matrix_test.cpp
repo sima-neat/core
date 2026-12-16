@@ -92,26 +92,6 @@ void require_model_refused(const std::string& id, const std::string& archive, co
   }
 }
 
-// A strict archive that Model loads with default options; the rows below change one thing.
-sima_test::ModelArchiveFixture make_loadable_fixture(const std::string& tag,
-                                                     bool include_model_binary = true) {
-  return sima_test::make_strict_model_archive_fixture(
-      tag,
-      {{"etc/pipeline_sequence.json", R"json({"pipelines": [{"sequence": [
-  {"sequence_id": 1, "name": "preproc_0", "pluginId": "processcvu",
-   "configPath": "0_preproc.json", "processor": "CVU", "kernel": "preproc", "input": "decoder"},
-  {"sequence_id": 2, "name": "mla_0", "pluginId": "processmla",
-   "configPath": "0_process_mla.json", "processor": "MLA", "kernel": "infer",
-   "input": "preproc_0"}]}]})json"},
-       {"etc/0_preproc.json", R"json({"node_name": "preproc_0", "input_width": 1280,
-  "input_height": 720, "input_img_type": "RGB", "output_width": 640, "output_height": 640,
-  "output_img_type": "RGB"})json"},
-       {"etc/0_process_mla.json", R"json({"node_name": "mla_0",
-  "input_buffers": [{"name": "preproc_0"}], "data_type": ["INT8"], "output_width": [80],
-  "output_height": [80], "output_depth": [6]})json"}},
-      include_model_binary);
-}
-
 // Archives the fixture tree again under a new name; `extra` adds tar operands after it.
 std::string archive_tree(const sima_test::ModelArchiveFixture& fixture, const std::string& name,
                          const std::string& extra = {}) {
@@ -147,6 +127,9 @@ void executable_resolution_rows() {
       {"mla", &sc::resolve_mla_executable}, {"host", &sc::resolve_host_executable}};
 
   sima_test::write_text_file(base / "outside.elf", "x");
+  // An archive member bin/net.elf is unpacked as share/net.elf; a reference keeps bin/.
+  sima_test::write_text_file(root / "share" / "net.elf", "packaged");
+  sima_test::write_text_file(base / "cwd" / "bin" / "net.elf", "working directory");
   const fs::path cwd_dir = base / "cwd";
   sima_test::write_text_file(cwd_dir / "cwd_only.elf", "x");
   const fs::path cwd = fs::current_path();
@@ -161,6 +144,9 @@ void executable_resolution_rows() {
       require(resolve(manifest, "cwd_only.elf") == "cwd_only.elf",
               id + "_working_directory: a name the package lacks resolves from the working "
                    "directory");
+      require(resolve(manifest, "bin/net.elf") == "bin/net.elf",
+              id + "_flattened_member: the working-directory copy wins over the unpacked "
+                   "share/net.elf");
     }
   } catch (...) {
     fs::current_path(cwd);
@@ -227,12 +213,13 @@ void public_model_rows() {
   require_model_refused("public_mpk_invalid_json",
                         sima_test::make_malformed_model_archive_fixture("public_bad_mpk").tar_path,
                         error_codes::kIoParse, "schema_error");
-  require_model_refused("public_no_model_binary",
-                        make_loadable_fixture("public_no_binary", false).tar_path,
-                        error_codes::kIoParse, "missing model binary");
+  require_model_refused(
+      "public_no_model_binary",
+      sima_test::make_strict_model_archive_fixture("public_no_binary", {}, false).tar_path,
+      error_codes::kIoParse, "missing model binary");
 
   // Special entries next to an otherwise loadable package.
-  const auto special = make_loadable_fixture("public_special");
+  const auto special = sima_test::make_strict_model_archive_fixture("public_special", {});
   require_model_refused("public_device_entry", archive_tree(special, "device", " -C / dev/null"),
                         error_codes::kIoParse, "invalid_archive");
   require(::mkfifo((fs::path(special.root_dir) / "pipe").c_str(), 0600) == 0, "mkfifo");
@@ -240,9 +227,11 @@ void public_model_rows() {
                         "unsupported tar entry type");
 
   // Other regular files load but are not extracted; the package lands in a private directory.
-  const auto extra = make_loadable_fixture("public_skipped");
+  const auto extra = sima_test::make_strict_model_archive_fixture("public_skipped", {});
   sima_test::write_text_file(fs::path(extra.root_dir) / "docs" / "notes.txt", "notes");
   sima_test::write_text_file(fs::path(extra.root_dir) / "etc" / "build.log", "log");
+  sima_test::write_text_file(fs::path(extra.root_dir) / "cfg" / "labels.yaml", "yaml: 1\n");
+  sima_test::write_text_file(fs::path(extra.root_dir) / "cfg" / "colors.yml", "yml: 2\n");
   const std::string extra_tar = archive_tree(extra, "skipped");
   { simaai::neat::Model model(extra_tar); }
   const simaai::neat::internal::ModelPack pack(extra_tar);
@@ -252,6 +241,13 @@ void public_model_rows() {
     require(name != "notes.txt" && name != "build.log",
             "SEC_CASE=public_skip_other_files: extracted " + it.path().string());
   }
+  const auto read_text = [](const fs::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+  };
+  require(read_text(package_root / "etc" / "labels.yaml") == "yaml: 1\n" &&
+              read_text(package_root / "etc" / "colors.yml") == "yml: 2\n",
+          "SEC_CASE=public_extract_yaml: .yaml and .yml are extracted under etc/");
   bool private_root = false;
   for (fs::path dir = package_root; dir.has_relative_path(); dir = dir.parent_path()) {
     if (dir.filename().string().rfind("proc_run_", 0) != 0)
@@ -263,17 +259,19 @@ void public_model_rows() {
   require(private_root, "SEC_CASE=public_private_directory: " + package_root.string() +
                             " is not inside a directory only its owner can open");
   // An unpacked directory is used as it is: a link, refused in an archive, loads here.
-  fs::create_symlink("0_preproc.json", package_root / "etc" / "link.json");
+  fs::create_symlink("strict_seed_mpk.json", package_root / "etc" / "link.json");
   { simaai::neat::Model model(package_root.string()); }
 
   {
+    sima_test::ScopedEnvVar space_check("SIMA_NEAT_SPACE_CHECK", "1");
     sima_test::ScopedEnvVar reserve("SIMA_MPK_EXTRACT_MIN_FREE_BYTES", "1000000000000000000");
-    require_model_refused("public_no_free_space", make_loadable_fixture("public_space").tar_path,
+    require_model_refused("public_no_free_space",
+                          sima_test::make_strict_model_archive_fixture("public_space", {}).tar_path,
                           error_codes::kIoOpen, "insufficient free space");
   }
 
   // Entry limit: exactly 2,048 entries load, one more is refused.
-  const auto many = make_loadable_fixture("public_entries");
+  const auto many = sima_test::make_strict_model_archive_fixture("public_entries", {});
   const std::size_t base_entries = entry_count(archive_tree(many, "count"));
   require(base_entries < 2048U, "SEC_CASE=public_entry_limit: base fixture too large");
   for (std::size_t i = base_entries; i < 2048U; ++i)
@@ -327,6 +325,21 @@ void public_model_rows() {
   require_limit("limit_json_depth", depth_limit, "depth exceeds limit",
                 ModelArchiveErrorClass::SchemaError);
 }
+
+// Routes every fixture the rows generate into one new directory and removes it on any exit.
+class ScopedFixtureRoot {
+public:
+  ScopedFixtureRoot()
+      : root_(sima_test::make_temp_dir("model_archive_public_rows")), tmpdir_("TMPDIR", root_) {}
+  ~ScopedFixtureRoot() {
+    std::error_code ec;
+    std::filesystem::remove_all(root_, ec);
+  }
+
+private:
+  std::string root_;
+  sima_test::ScopedEnvVar tmpdir_;
+};
 
 } // namespace
 
@@ -384,8 +397,11 @@ RUN_TEST("security_modelpack_matrix_test", ([] {
            for (const auto& tc : matrix) {
              run_security_case(tc.id, tc.rel, tc.code);
            }
-           public_model_rows();
-           executable_resolution_rows();
+           {
+             const ScopedFixtureRoot generated;
+             public_model_rows();
+             executable_resolution_rows();
+           }
 
            ModelArchiveLoaderOptions tiny;
            tiny.max_archive_bytes = 8ULL * 1024ULL * 1024ULL;
