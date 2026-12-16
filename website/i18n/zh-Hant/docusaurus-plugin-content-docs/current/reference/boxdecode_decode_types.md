@@ -605,18 +605,18 @@ Core 保留這些逐埠資訊供 Kernels 准入使用，而不會將第一個輸
 
 ## 裁切座標映射 {#crop-coordinate-mapping}
 
-每次呼叫 BoxDecode 時只傳入一個有效的感興趣區域 (ROI)。若使用 ROI 清單，請將容量設為 1。請將目前影格的 Preproc 中繼資料與模型輸出一起保留。原始尺寸可留空，或設為完整來源影格的尺寸，而非 ROI 的尺寸。
+若要選取感興趣區域 (ROI)，每次呼叫 BoxDecode 時請只傳入一個有效的 ROI。若使用 ROI 清單，請將容量設為 1。Preproc 會對完整來源影像套用 Crop，不能同時指定 ROI。請將目前影格的 Preproc 中繼資料與模型輸出一起保留。原始尺寸可留空，或設為完整來源影格的尺寸，而非 ROI 的尺寸。
 
-篩選和 NMS 仍在模型座標中進行。解碼器會將選取的邊界框對應至來源影像的像素座標，並依影像邊界裁切。若 Crop 所需的轉換遺失或相互衝突，則會發生錯誤。
+篩選是在模型座標中進行的，使用 NMS 時也一樣。解碼器會將選取的邊界框對應至來源影像的像素座標，並依影像邊界裁切與座標軸平行的邊界框。若 Crop 所需的轉換遺失或相互衝突，則會發生錯誤。
 
 | 設定檔 | 對應至來源影像的像素座標 |
 | --- | --- |
 | YOLO 偵測（含 YOLOX）、已解碼的 YOLO、EfficientDet、CenterNet、DETR、DetrFocal | 邊界框會套用該影格的仿射轉換，使用 Crop 時亦然。 |
-| YOLO26 和 YOLOv8 (DFL) 姿態 | Letterbox 或 Crop：邊界框與關鍵點 |
-| YOLO26、YOLOv5、v7、v8、v9 和 v10 分割 | Letterbox 或 Crop：僅邊界框 |
+| YOLO26 和 YOLOv8 (DFL) 姿態 | Letterbox（完整影格或 ROI）或 Crop（僅限完整影格）：邊界框與關鍵點 |
+| YOLO26、YOLOv5、v7、v8、v9 和 v10 分割 | Letterbox（完整影格或 ROI）或 Crop（僅限完整影格）：僅邊界框 |
 | SSD，含 91 類別的 SSD-Mobile-300-v1 和 SSDlite-Mobile-320-v1 | 選取 ROI 後只能使用 `ResizeMode::Stretch`。不支援 Crop 和 Letterbox。 |
 | YOLOX 分割與姿態組合 | 邊界框與關鍵點 |
-| [旋轉邊界框](#yolo26-oriented-boxes) | 兩軸使用相同比例，允許取整至整數像素 |
+| [旋轉邊界框](#yolo26-oriented-boxes) | 兩軸使用相同比例，允許取整至整數像素，不依影像邊界裁切 |
 | RCNN 候選區域、Segment Anything | 僅限完整影像 |
 
 YOLO 遮罩保留在模型網格上。若要疊加遮罩，請先將遮罩網格的單元格座標縮放至模型畫布（例如從 160×160 放大至 640×640 時，兩軸各放大 4 倍），再套用該影格從模型座標到原始影像座標的仿射轉換。請勿直接對網格索引套用此轉換。

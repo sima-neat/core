@@ -296,7 +296,9 @@ PyNeat での `PreprocOptions.next_cpu` の設定は 0.7 で非推奨になり�
 
 ## メタデータとBoxDecode
 
-`SimaBoxDecode` の呼び出しごとに有効な ROI を 1 つ渡します。[対応プロファイル](/reference/boxdecode_decode_types#crop-coordinate-mapping)ではボックスとポーズのキーポイントはソースフレーム全体のピクセル座標で表されます。YOLO マスクはモデルのグリッド上に残ります。SSD では `ResizeMode::Stretch` で ROI をリサイズしてください。
+YOLO のポーズ推定とセグメンテーションでは、`SimaBoxDecode` の呼び出しごとに有効な ROI を 1 つ指定し、Letterbox でリサイズします。Crop を使う場合は ROI を指定せず、ソース画像全体を渡してください。SSD で ROI をリサイズする場合は `ResizeMode::Stretch` のみを使用します。
+
+[対応プロファイル](/reference/boxdecode_decode_types#crop-coordinate-mapping)ではボックスとポーズのキーポイントはソースフレーム全体のピクセル座標で表されます。YOLO マスクはモデルのグリッド上に残ります。
 
 重要なメタデータフィールドには、以下のようなものがあります。
 

@@ -296,7 +296,9 @@ Setting `PreprocOptions.next_cpu` in PyNeat is deprecated in 0.7. Leave it unset
 
 ## Metadata and BoxDecode
 
-Pass one valid ROI per `SimaBoxDecode` call. For [supported profiles](/reference/boxdecode_decode_types#crop-coordinate-mapping), boxes and pose keypoints use full source-frame pixels. YOLO masks stay on the model grid. For SSD, resize the ROI with `ResizeMode::Stretch`.
+For YOLO pose and segmentation, use Letterbox to resize one valid ROI per `SimaBoxDecode` call. To use Crop, pass the whole source without an ROI. For SSD, resize the ROI with `ResizeMode::Stretch` only.
+
+For [supported profiles](/reference/boxdecode_decode_types#crop-coordinate-mapping), boxes and pose keypoints use full source-frame pixels. YOLO masks stay on the model grid.
 
 Important metadata fields include:
 

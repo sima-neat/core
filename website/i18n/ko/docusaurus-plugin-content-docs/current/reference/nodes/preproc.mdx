@@ -297,7 +297,9 @@ PyNeat에서 `PreprocOptions.next_cpu` 설정은 0.7에서 사용 중단 예정�
 
 ## 메타데이터 및 BoxDecode
 
-`SimaBoxDecode`를 호출할 때마다 유효한 ROI 하나를 전달하세요. [지원되는 프로필](/reference/boxdecode_decode_types#crop-coordinate-mapping)에서는 박스와 포즈 키포인트가 전체 소스 프레임의 픽셀 좌표로 표시됩니다. YOLO 마스크는 모델 그리드에 남습니다. SSD에서는 `ResizeMode::Stretch`로 ROI 크기를 조정하세요.
+YOLO 포즈 및 세그멘테이션에서는 `SimaBoxDecode`를 호출할 때마다 Letterbox로 유효한 ROI 하나의 크기를 조정하세요. Crop을 사용하려면 ROI를 지정하지 않고 전체 소스 이미지를 전달하세요. SSD에서는 `ResizeMode::Stretch`로만 ROI 크기를 조정하세요.
+
+[지원되는 프로필](/reference/boxdecode_decode_types#crop-coordinate-mapping)에서는 박스와 포즈 키포인트가 전체 소스 프레임의 픽셀 좌표로 표시됩니다. YOLO 마스크는 모델 그리드에 남습니다.
 
 중요한 메타데이터 필드에는 다음이 포함됩니다.
 

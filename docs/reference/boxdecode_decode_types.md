@@ -792,18 +792,18 @@ fewer than 17 keypoints still publishes the fixed
 
 ## Crop coordinate mapping {#crop-coordinate-mapping}
 
-Pass one valid region of interest (ROI) per BoxDecode call. For an ROI list, use capacity 1. Keep the current frame's Preproc metadata with the model outputs. Leave the original dimensions unset or match the full source frame, not the ROI.
+If you select a region of interest (ROI), pass one valid ROI per BoxDecode call. For an ROI list, use capacity 1. Preproc applies Crop to the whole source and cannot combine it with an ROI. Keep the current frame's Preproc metadata with the model outputs. Leave the original dimensions unset or match the full source frame, not the ROI.
 
-Selection and NMS stay in model coordinates. The decoder maps accepted boxes to source pixels and clips them to the image. Missing or conflicting transforms for Crop are errors.
+Box selection and NMS (when applicable) use model coordinates. The decoder maps accepted boxes to source pixels and clips axis-aligned boxes to the image bounds. Missing or conflicting transforms for Crop are errors.
 
 | Profile | Mapping to source pixels |
 | --- | --- |
 | YOLO detection (including YOLOX), decoded YOLO, EfficientDet, CenterNet, DETR, DetrFocal | Boxes follow the frame's affine, including for Crop. |
-| YOLO26 and YOLOv8 (DFL) pose | Letterbox or Crop: boxes and keypoints |
-| YOLO26, YOLOv5, v7, v8, v9 and v10 segmentation | Letterbox or Crop: boxes only |
+| YOLO26 and YOLOv8 (DFL) pose | Letterbox (whole frame or ROI) or Crop (whole frame only): boxes and keypoints |
+| YOLO26, YOLOv5, v7, v8, v9 and v10 segmentation | Letterbox (whole frame or ROI) or Crop (whole frame only): boxes only |
 | SSD, including 91-class SSD-Mobile-300-v1 and SSDlite-Mobile-320-v1 | Select the ROI, then use `ResizeMode::Stretch` only. Crop and Letterbox are not supported. |
 | Combined YOLOX segmentation and pose | Boxes and keypoints |
-| [Oriented boxes](#yolo26-oriented-boxes) | One scale for both axes, allowing whole-pixel rounding |
+| [Oriented boxes](#yolo26-oriented-boxes) | One scale for both axes, allowing whole-pixel rounding; no clipping to image bounds |
 | RCNN proposals, Segment Anything | Whole image only |
 
 YOLO masks stay on the model grid. To overlay a mask, first scale the mask cell coordinates from the grid to the model canvas (for example, by 4 on each axis for 160×160 to 640×640). Then apply that frame's model-to-original affine. Do not apply it directly to grid indices.
