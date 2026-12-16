@@ -70,9 +70,8 @@ bool read_box(std::istream& in, std::uint64_t offset, std::uint64_t limit, Box& 
   return true;
 }
 
-// Visits the boxes laid out in [begin, end) in order. The visitor returns false to stop early.
-// Returns false when a header that could not be read or is malformed ended the walk before
-// `end`, so the boxes after it were never seen.
+// Visits the boxes in [begin, end) in order; the visitor returns false to stop early. Returns
+// false when an unreadable or malformed header ended the walk before `end`.
 template <typename Visit>
 bool for_each_box(std::istream& in, std::uint64_t begin, std::uint64_t end, Visit&& visit) {
   std::uint64_t offset = begin;
@@ -132,16 +131,14 @@ std::optional<int> count_iso_bmff_video_tracks(std::istream& in, std::uint64_t s
     // A walk cut short may have missed tracks, so its partial count is not an upper bound.
     const bool complete = for_each_box(in, box.payload_begin, box.end, [&](const Box& child) {
       if (child.type == "cmov") {
-        // QuickTime stores the whole movie header zlib-compressed here, so the traks are not
-        // readable in place. qtdemux decompresses it and plays the file, so leave the count
-        // unknown rather than reporting zero tracks.
+        // QuickTime keeps the movie header zlib-compressed here. qtdemux expands and plays it, so
+        // the count is unknown, not zero.
         unknown = true;
         return false;
       }
       if (child.type == "trak") {
-        // qtdemux exposes `vide` tracks as video pads, and may also expose a track with another
-        // handler (`auxv`, for one) when its sample description yields video caps. Only `vide`
-        // and `soun` are certain, so any other handler leaves the count unknown.
+        // qtdemux may also expose a track with another handler (`auxv`, for one) as video. Only
+        // `vide` and `soun` are certain, so any other handler leaves the count unknown.
         const std::string handler = trak_handler(in, child);
         if (handler == "vide") {
           ++video_tracks;

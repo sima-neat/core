@@ -2,9 +2,9 @@
  * @file
  * @brief Video track count of an ISO BMFF (MP4, M4V) or QuickTime (MOV) file.
  *
- * `qtdemux` exposes one `video_<n>` pad per `trak` box whose `hdlr` handler type is `vide`,
- * numbered from 0 in file order. `VideoInputGroup` reads that count before the pipeline is
- * built so a `demux_video_pad_index` the file cannot satisfy is refused as a configuration
+ * `qtdemux` exposes at most one `video_<n>` pad per `trak` box whose `hdlr` handler type is
+ * `vide`, numbered from 0 in file order. `VideoInputGroup` reads that count before the pipeline
+ * is built so a `demux_video_pad_index` the file cannot satisfy is refused as a configuration
  * error instead of surfacing as an unclassified stage failure at `build()`.
  */
 #pragma once

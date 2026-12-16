@@ -37,12 +37,8 @@ std::string video_track_count_text(int tracks) {
   return std::to_string(tracks) + " video tracks (indices 0.." + std::to_string(tracks - 1) + ")";
 }
 
-// The demuxer names a file's video tracks video_0, video_1, ... in file order. A pad the file
-// does not have is a configuration mistake, so refuse it here with the option named rather than
-// letting the pipeline fail at build() as an unclassified stage failure (#1561). Only an index
-// the file cannot satisfy is refused; one below the track count is still the demuxer's to
-// accept. A missing file stays with the pipeline, which reports it as io.file_not_found; a file
-// whose track index this check cannot read (not an MP4/MOV container) stays with the demuxer.
+// #1561: refuses only an index the file provably lacks. A missing file, or one whose tracks
+// cannot be read (not MP4/MOV), is left to the pipeline and the demuxer.
 void require_demux_video_pad_index(const VideoInputGroupOptions& opt) {
   const int index = opt.demux_video_pad_index;
   if (index < 0) {
