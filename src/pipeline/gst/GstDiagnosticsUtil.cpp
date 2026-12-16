@@ -679,16 +679,8 @@ bool claim_failure_report(GstElement* pipeline) {
                                 GINT_TO_POINTER(1), nullptr, nullptr) != FALSE;
 }
 
-// A decoder WARNING that predicts a silent stall (#1562): an explicit num-buffers below the
-// output count the stream needs. The plugin warns once and keeps the client's count, after
-// which the decoder never delivers its first picture. Core reports the warning to the user as
-// soon as it is seen and raises it as the run's error, so the pull fails instead of timing out
-// with an empty last_error(), once the stall window has passed with the decoder blocked on its
-// output pool: a pool's worth of compressed frames accepted, nothing output. A decoder that has
-// output any frame is not this failure (the bus is read at intervals, so a flowing stream may
-// surface the warning after its first frame), and neither is a decoder that has
-// accepted less input than that, such as a live source still waiting for an IDR. Both records live
-// on the decoder element, so one decoder's progress never hides another's stall.
+// #1562: the shortfall warning and the first output are recorded on each decoder element, so one
+// decoder's progress never hides another's stall.
 struct DecoderPoolShortfall {
   std::string message;
   std::string debug;
@@ -734,10 +726,8 @@ GstMessage* make_decoder_pool_shortfall_error_message(GstElement* decoder,
   return msg;
 }
 
-// neatdecoder counts the compressed frames it took in, copied into its input pool or decoded in
-// place. A pool of num-buffers pictures cannot run out before that many frames went in, so a
-// decoder that has accepted fewer is still waiting for input (a live source before its IDR, a
-// caller that pushed one access unit and paused) and must not be failed.
+// A pool of num-buffers pictures cannot run out before that many compressed frames went in. A
+// decoder that accepted fewer is still waiting for input, such as a live source before its IDR.
 bool decoder_accepted_input(GstElement* decoder) {
   guint64 accepted = 0;
   for (const char* counter : {"copy-count", "passthrough-count"}) {
@@ -995,10 +985,8 @@ void throw_if_decoder_pool_stalled_on_delivery(GstElement* pipeline,
     return;
   g_object_set_qdata(G_OBJECT(pipeline), serviced, GSIZE_TO_POINTER(now));
   try {
-    // The decoder's warning is only seen when the bus is read. A bus ERROR is left for the
-    // empty poll, so a failing pipeline still delivers the frames it already produced, and so
-    // is EOS, which every caller also reads from its appsink. Nothing read here is logged: a
-    // stream can deliver for days and the diagnostics log has no limit.
+    // A bus ERROR stays for the empty poll; EOS read here is also seen at the appsink. Nothing is
+    // logged: a stream can deliver for days and the diagnostics log has no limit.
     drain_bus(pipeline, nullptr, where, nullptr);
     throw_if_decoder_pool_stalled(pipeline, diag, where);
   } catch (...) {

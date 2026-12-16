@@ -40,9 +40,8 @@ struct NormalizedDiagnostic {
   RawGstError raw;
 };
 
-/// Diagnostic id of a decoder whose explicit `num-buffers` is below the output count the
-/// stream needs. The plugin posts it as a WARNING; Core raises it as the run's error once the
-/// decoder has delivered nothing since (see GstDiagnosticsUtil).
+/// Diagnostic id of a decoder whose explicit `num-buffers` is below what the stream needs. The
+/// plugin posts it as a WARNING; Core raises it as the run's error once the decoder stalls.
 inline constexpr const char* kDecoderOutputPoolBelowRecommendationId =
     "neatdecoder.output_pool_below_recommendation";
 

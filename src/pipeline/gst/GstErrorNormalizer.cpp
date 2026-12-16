@@ -1108,10 +1108,8 @@ std::string number_after(const std::string& text, std::string_view marker) {
   return text.substr(begin, end - begin);
 }
 
-// neatdecoder: "num-buffers=8 is below the decoder's recommended 22 for this 1280x720 stream;
-// a smaller zero-copy pool can stop output without an error. ..." The plugin keeps the explicit
-// count as the client's policy and warns once; the decoder then waits for a free picture
-// forever. Core reports it against the Neat option the user set.
+// neatdecoder warns once, "num-buffers=8 is below the decoder's recommended 22 for this ..." or
+// "... below the decoder minimum 9 ...", and keeps the count. Reported against `num_buffers`.
 NormalizedDiagnostic decoder_output_pool_below_recommendation(RawGstError raw) {
   const std::string text = combined_raw(raw);
   NormalizedDiagnostic out =
@@ -1485,7 +1483,8 @@ NormalizedDiagnostic classify_gst_error(RawGstError raw) {
     return dtype_missing(std::move(raw));
   }
   if (diagnostic_id == kDecoderOutputPoolBelowRecommendationId ||
-      (contains_ci(text, "below the decoder's recommended") && contains_ci(text, "num-buffers="))) {
+      (contains_ci(text, "num-buffers=") && (contains_ci(text, "below the decoder's recommended") ||
+                                             contains_ci(text, "below the decoder minimum")))) {
     return decoder_output_pool_below_recommendation(std::move(raw));
   }
   if (diagnostic_id.find("output_pool_exhausted") != std::string::npos ||

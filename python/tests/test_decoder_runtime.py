@@ -103,9 +103,8 @@ def _with_h264_level(stream, level_idc):
 
 
 def test_sima_decode_num_buffers_below_stream_need_fails_with_option_error(tmp_path):
-  # #1562: at 1280x720, level 5.2 allows 16 reference frames, so a decoder with 8 output
-  # buffers never delivers a frame. That used to be a silent pull timeout with an empty
-  # last_error(); it must be a misconfig.option_out_of_range error naming num_buffers.
+  # #1562: at 1280x720, level 5.2 allows 16 reference frames, so 8 output buffers never deliver a
+  # frame. That must be a misconfig.option_out_of_range error naming num_buffers, not a timeout.
   fixture = _installed_fixture("codec_perf_h264_fixture_rel")
   clip = tmp_path / "h264_720p_level52.h264"
   clip.write_bytes(_with_h264_level(fixture.read_bytes(), 52))
@@ -142,9 +141,8 @@ def test_sima_decode_num_buffers_below_stream_need_fails_with_option_error(tmp_p
   assert "num_buffers" in error and "1280x720" in error, error
   assert "No decoded frame for" in error, error
 
-  # The level 3.1 stream decodes with 8 buffers although the decoder warns. A stage after the
-  # decoder that holds the first frame longer than the 3 s stall window must not turn that warning
-  # into an error: the decoder did produce the frame.
+  # The level 3.1 stream decodes with 8 buffers although the decoder warns. A later stage that holds
+  # the first frame past the 3 s stall window must not turn that warning into an error.
   frames, error = decode(8, stream=fixture, frames_wanted=1,
                          downstream="identity sleep-time=4000000")
   assert frames == 1 and not error, (frames, error)

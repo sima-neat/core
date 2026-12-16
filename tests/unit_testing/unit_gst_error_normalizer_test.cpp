@@ -73,6 +73,11 @@ void require_drain_keeps_bus_error() {
 constexpr const char* kPoolShortfallWarning =
     "num-buffers=8 is below the decoder's recommended 22 for this 1280x720 stream; a smaller "
     "zero-copy pool can stop output without an error. Unset num-buffers to use the recommendation.";
+// The plugin's second wording, for a count below the decoder's minimum.
+constexpr const char* kPoolBelowMinimumWarning =
+    "num-buffers=4 is below the decoder minimum 9 for this 1280x720 stream; decoding continues "
+    "with 4 output buffers but may stall with no error. Use at least 9, or unset num-buffers to "
+    "use the recommended 22.";
 
 // The counters decoder_accepted_input() reads from neatdecoder, on a pad-less stand-in element.
 struct StandInDecoder {
@@ -120,9 +125,8 @@ static void stand_in_decoder_class_init(StandInDecoderClass* klass) {
 
 static void stand_in_decoder_init(StandInDecoder*) {}
 
-// A healthy appsrc -> appsink stream with the stand-in decoder beside it, built like the other
-// DevKit-run fixtures (no parse_launch). The stand-in posts the decoder's warning and reports the
-// compressed frames it accepted against a pool of eight.
+// A healthy appsrc -> appsink stream with the stand-in decoder beside it (no parse_launch). The
+// stand-in posts the decoder's warning and reports accepted frames against a pool of eight.
 struct ShortfallFixture {
   static constexpr gsize kFrameBytes = 64 * 48 * 3;
   GstElement* pipeline = nullptr;
@@ -157,9 +161,8 @@ struct ShortfallFixture {
   }
 
   // The warning neatdecoder posts for an explicit count below the recommendation.
-  void post_warning() const {
-    GError* warn =
-        g_error_new_literal(GST_RESOURCE_ERROR, GST_RESOURCE_ERROR_SETTINGS, kPoolShortfallWarning);
+  void post_warning(const char* text = kPoolShortfallWarning) const {
+    GError* warn = g_error_new_literal(GST_RESOURCE_ERROR, GST_RESOURCE_ERROR_SETTINGS, text);
     require(gst_element_post_message(
                 decoder, gst_message_new_warning(GST_OBJECT(decoder), warn,
                                                  "policy=explicit count=8 recommended=22")),
@@ -205,11 +208,8 @@ struct ShortfallFixture {
   }
 };
 
-// #1562: neatdecoder keeps an explicit num-buffers below the stream's need and only WARNs. Core
-// raises that as the run's error only with evidence the decoder is blocked on its output pool: a
-// pool's worth of compressed frames accepted and nothing output for the stall window. The stand-in
-// decoder reports the same counters as neatdecoder, so each guard is checked on its own here. The
-// escalation against the real decoder runs in the DevKit pytest.
+// #1562: each guard of the stall check on its own, with a stand-in that reports neatdecoder's
+// counters. The escalation against the real decoder runs in the DevKit pytest.
 void require_decoder_pool_shortfall_escalation() {
   using namespace simaai::neat;
   auto diag = std::make_shared<DiagCtx>();
@@ -224,10 +224,11 @@ void require_decoder_pool_shortfall_escalation() {
     require(!pull(fixture, 1500, "shortfall_no_input").has_value(),
             "a shortfall warning with no accepted input must stay a warning");
   }
-  {
-    // A pool's worth accepted and nothing output for the window: the pull fails, once.
+  for (const char* warning : {kPoolShortfallWarning, kPoolBelowMinimumWarning}) {
+    // A pool's worth accepted and nothing output for the window: the pull fails, once. Either
+    // wording of the warning starts the window.
     ShortfallFixture fixture("shortfall_stalled", 5, 3);
-    fixture.post_warning();
+    fixture.post_warning(warning);
     require_neat_error([&] { (void)pull(fixture, 1500, "shortfall_stalled"); },
                        error_codes::kOptionOutOfRange, "num_buffers");
     require(!pull(fixture, 600, "shortfall_reported").has_value(),
@@ -321,9 +322,8 @@ void require_decoder_pool_shortfall_escalation() {
   }
 }
 
-// Two bus errors of equal priority are reported in the order they were posted: the failing stage,
-// then the source error that follows it. A stream that keeps delivering reads the bus several
-// times before the empty poll reports them, and must leave them where they are.
+// Two bus errors of equal priority are reported in posting order, the failing stage first, even
+// when a delivering stream reads the bus several times before the empty poll.
 void require_delivery_keeps_bus_error_order() {
   using namespace simaai::neat;
   auto diag = std::make_shared<DiagCtx>();
@@ -374,11 +374,10 @@ RUN_TEST(
       require_decoder_pool_shortfall_escalation();
       require_delivery_keeps_bus_error_order();
 
-      {
-        // #1562: the decoder's num-buffers shortfall, as the plugin words it.
-        const NormalizedDiagnostic diagnostic =
-            classify_gst_error(raw_error("neatdecoder", "gst-resource-error-quark",
-                                         GST_RESOURCE_ERROR_SETTINGS, kPoolShortfallWarning));
+      for (const char* warning : {kPoolShortfallWarning, kPoolBelowMinimumWarning}) {
+        // #1562: the decoder's num-buffers shortfall, in both of the plugin's wordings.
+        const NormalizedDiagnostic diagnostic = classify_gst_error(raw_error(
+            "neatdecoder", "gst-resource-error-quark", GST_RESOURCE_ERROR_SETTINGS, warning));
         require_code(diagnostic, error_codes::kOptionOutOfRange);
         require(diagnostic.diagnostic_id == kDecoderOutputPoolBelowRecommendationId,
                 "decoder pool shortfall must use its own diagnostic id");
