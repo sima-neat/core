@@ -11,8 +11,6 @@
 
 #include "asset_utils.h"
 #include "e2e_pipelines/obj_detection/obj_detection_utils.h"
-#include "e2e_pipelines/obj_detection/yolov8_test_utils.h"
-#include "test_utils.h"
 
 #include <opencv2/imgcodecs.hpp>
 
@@ -48,6 +46,23 @@ std::string require_yolov8s_archive() {
                              " is not a readable, non-empty file");
   }
   return value;
+}
+
+// The extras package installs this fixture, so a missing or unreadable copy is a harness failure,
+// not a skip, and nothing is downloaded here.
+cv::Mat require_people_image() {
+  const fs::path path = sima_test::test_shared_asset_path("tests/images/people.jpg");
+  cv::Mat image;
+  if (sima_test::is_usable_regular_file(path)) {
+    image = cv::imread(path.string(), cv::IMREAD_COLOR);
+  }
+  if (image.empty()) {
+    throw std::runtime_error("cannot read " + path.string() +
+                             "; install the Core test extras that provide tests/images/people.jpg");
+  }
+  std::cerr << "YOLOv8s input: " << path.string() << " (" << image.cols << "x" << image.rows
+            << ")\n";
+  return image;
 }
 
 simaai::neat::Model::Options make_model_options() {
@@ -124,7 +139,7 @@ void validate_component_selection(
 
 } // namespace
 
-int main(int argc, char** argv) {
+int main() {
   try {
     using namespace simaai::neat;
 
@@ -132,11 +147,10 @@ int main(int argc, char** argv) {
     // messages to stderr until all measurements and validations are complete.
     sima_perf::ScopedStdoutToStderr progress_output;
 
-    const fs::path root = (argc > 1) ? fs::path(argv[1]) : fs::current_path();
     const int warmup = sima_perf::env_int("SIMA_YOLOV8S_PERF_WARMUP", 25);
     const int iterations = sima_perf::env_int("SIMA_PERF_ITERS", 1000);
     const std::string archive = require_yolov8s_archive();
-    const cv::Mat image = sima_yolov8_test::load_people_image_or_skip(root);
+    const cv::Mat image = require_people_image();
 
     Model model(archive, make_model_options());
     Graph graph;
@@ -253,13 +267,7 @@ int main(int argc, char** argv) {
     sima_perf::emit_metrics_json("yolov8s_boxdecode", iterations, metrics, "sync", &power, &report,
                                  &component_latency);
     return 0;
-  } catch (const SkipTest& error) {
-    std::cerr << "perf_yolov8s_boxdecode_test skipped: " << error.what() << "\n";
-    return skip_long_test(error.what());
   } catch (const std::exception& error) {
-    if (is_dispatcher_unavailable(error.what())) {
-      return skip_long_test("dispatcher unavailable");
-    }
     std::cerr << "perf_yolov8s_boxdecode_test exception: " << error.what() << "\n";
     return 1;
   }
