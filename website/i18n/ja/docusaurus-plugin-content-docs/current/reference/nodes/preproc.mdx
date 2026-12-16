@@ -178,7 +178,7 @@ Core はコンパイル済みモデルからリサイズ先の解像度を自動
 
 | オプション | 意味 |
 | --- | --- |
-| `opt.preprocess.resize.enable` | `Auto` は設定からリサイズの要否を判断します。`On` は既定値でもリサイズを要求し、`Off` はこの要求を無効にします。 |
+| `opt.preprocess.resize.enable` | `Auto` は、リサイズ関連のフィールドまたは `COCO_YOLO` プリセットが要求した場合にリサイズします。どちらもない画像入力では、`Auto` は各フレームを中央配置のレターボックス（パディング値 `0`）でモデル入力に合わせ、解決済みプランにもそれが反映されます。`On` は既定のレターボックスを要求し、`pad_value` でパディングします。`Off` はリサイズを行わず、フレームはモデル入力サイズと一致する必要があり、他のサイズは `misconfig.input_shape` で拒否されます。 |
 | `opt.preprocess.resize.mode` | `ResizeMode::Stretch`, `ResizeMode::Letterbox`または `ResizeMode::Crop`. |
 | `opt.preprocess.resize.pad_value` | レターボックスパディングに使用する塗りつぶし値。`114` は一般的な YOLO のデフォルト値です。|
 | `opt.preprocess.resize.placement` | レターボックスの配置：`LetterboxPlacement::Center`（デフォルト）または `LetterboxPlacement::TopLeft`。`ResizeMode::Letterbox` の場合にのみ有効です。 |

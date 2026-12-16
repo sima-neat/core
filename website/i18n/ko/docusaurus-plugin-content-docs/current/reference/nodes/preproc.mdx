@@ -179,7 +179,7 @@ Core는 컴파일된 모델에서 크기 조정의 대상 해상도를 자동으
 
 | 옵션 | 의미 |
 | --- | --- |
-| `opt.preprocess.resize.enable` | `Auto`는 설정에 따라 크기 조정 여부를 결정합니다. `On`은 기본값에서도 크기 조정을 요청하며 `Off`는 이 요청을 끕니다. |
+| `opt.preprocess.resize.enable` | `Auto`는 크기 조정 필드나 `COCO_YOLO` 프리셋이 요청할 때 크기를 조정합니다. 둘 다 없는 이미지 입력에서는 `Auto`가 각 프레임을 중앙 정렬 레터박스(패딩 값 `0`)로 모델 입력에 맞추며, 확정된 계획에도 이것이 반영됩니다. `On`은 기본 레터박스를 요청하며 `pad_value`로 패딩합니다. `Off`는 크기 조정을 하지 않으며, 프레임은 모델 입력 크기와 같아야 하고 다른 크기는 `misconfig.input_shape`로 거부됩니다. |
 | `opt.preprocess.resize.mode` | `ResizeMode::Stretch`, `ResizeMode::Letterbox`또는 `ResizeMode::Crop`. |
 | `opt.preprocess.resize.pad_value` | 레터박스 패딩에 사용되는 채우기 값입니다. `114`는 일반적인 YOLO 기본값입니다. |
 | `opt.preprocess.resize.placement` | 레터박스 배치: `LetterboxPlacement::Center`(기본값) 또는 `LetterboxPlacement::TopLeft`. `ResizeMode::Letterbox`에서만 유효합니다. |

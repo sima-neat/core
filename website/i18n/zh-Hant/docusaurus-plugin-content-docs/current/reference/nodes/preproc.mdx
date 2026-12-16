@@ -178,7 +178,7 @@ Core 會從已編譯的模型自動判斷調整大小後的目標解析度。
 
 | 選項 | 意義 |
 | --- | --- |
-| `opt.preprocess.resize.enable` | `Auto` 依設定判斷是否縮放。`On` 即使使用預設值也會要求縮放；`Off` 停用這項縮放要求。 |
+| `opt.preprocess.resize.enable` | `Auto` 會在縮放欄位或 `COCO_YOLO` 預設組要求時進行縮放。對於兩者皆無的影像輸入，`Auto` 會以置中的 letterbox（以 `0` 填補）將每個影格調整為模型輸入大小，解析後的計畫也會反映這一點。`On` 會要求預設的 letterbox，並以 `pad_value` 填補。`Off` 不執行縮放：影格必須符合模型輸入大小，其他大小會以 `misconfig.input_shape` 拒絕。 |
 | `opt.preprocess.resize.mode` | `ResizeMode::Stretch`, `ResizeMode::Letterbox`，或 `ResizeMode::Crop`. |
 | `opt.preprocess.resize.pad_value` | 用於信箱式填充的填充值。`114` 是常用的 YOLO 預設值。|
 | `opt.preprocess.resize.placement` | 信箱式放置位置：`LetterboxPlacement::Center`（預設）或 `LetterboxPlacement::TopLeft`。僅適用於 `ResizeMode::Letterbox`。 |

@@ -44,6 +44,8 @@ struct ModelLineageBinding {
   RequestedPostRouteKind requested_post = RequestedPostRouteKind::Auto;
   std::string requester_kind;
   std::vector<int> preproc_max_input_shape;
+  // {height, width}: the only frame size a Model-managed image Preproc accepts (resize Off).
+  std::vector<int> preproc_exact_input_shape;
 };
 
 class ModelLineageProvider {

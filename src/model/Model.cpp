@@ -1560,11 +1560,16 @@ bool user_explicit_off(const PreprocessOptions& request, bool transforms_overrid
   return false;
 }
 
-bool image_route_resize_explicit_off(const internal::PreprocessPlannerResult& plan) {
-  return plan.resolved_plan.requested.kind == InputKind::Image &&
-         route_uses_image_ingress(plan.session_route_plan) &&
-         user_explicit_off(plan.resolved_plan.requested, plan.resolved_plan.transforms_override,
-                           TransformType::Resize);
+// Frame size (W, H) the Model-managed image Preproc accepts when its resize was switched off;
+// nullopt when it fits frames of any size or the model input size is unknown.
+std::optional<std::pair<int, int>>
+required_image_frame_size(const internal::PreprocessPlannerResult& plan) {
+  if (!plan.requires_model_sized_frames || !route_uses_image_ingress(plan.session_route_plan))
+    return std::nullopt;
+  const auto& mla = plan.resolved_plan.mla_contract;
+  if (mla.width <= 0 || mla.height <= 0)
+    return std::nullopt;
+  return std::make_pair(mla.width, mla.height);
 }
 
 template <typename ContractT>
@@ -4457,16 +4462,6 @@ internal::PreprocessPlannerResult build_preprocess_plan(const std::string& tar_g
     }
   }
 
-  // An image route whose resize the caller switched off serves only model-sized frames.
-  if (image_route_resize_explicit_off(plan)) {
-    if (capability.mla_input_dims.width > 0) {
-      plan.modelpack_max_width = capability.mla_input_dims.width;
-    }
-    if (capability.mla_input_dims.height > 0) {
-      plan.modelpack_max_height = capability.mla_input_dims.height;
-    }
-  }
-
   if (!plan.include_preprocess_stage) {
     plan.resolved_plan.enabled = false;
     plan.resolved_plan.graph_family = PreprocessGraphFamily::Disabled;
@@ -4835,6 +4830,24 @@ struct Model::Impl {
           "PREPROC_REQ_WARN_DYNAMIC_INPUT_UNKNOWN",
           "resize was explicitly disabled while MLA contract expects fixed spatial dimensions.",
           "Enable resizing or supply inputs at the model's required size.");
+    }
+
+    if (const auto frame = required_image_frame_size(preprocess_plan)) {
+      const int iw = rp.effective.input_max_width;
+      const int ih = rp.effective.input_max_height;
+      if ((iw > 0 && iw != frame->first) || (ih > 0 && ih != frame->second)) {
+        const std::string model_size =
+            std::to_string(frame->first) + "x" + std::to_string(frame->second);
+        emit_requirement_warning(
+            internal::RequiredPreprocessOp::Resize, internal::RequirementSource::MlaContract,
+            "PREPROC_REQ_WARN_DYNAMIC_INPUT_UNKNOWN",
+            "preprocess.input_max_width/height (" + std::to_string(iw) + "x" + std::to_string(ih) +
+                ") differs from the model input size " + model_size +
+                " while preprocess.resize.enable is Off; only " + model_size +
+                " frames are accepted.",
+            "Remove preprocess.input_max_width/height, or leave preprocess.resize.enable at Auto "
+            "to fit frames up to that size.");
+      }
     }
 
     emit_model_planner_messages(options.verbose, rp.warnings, preprocess_plan.route_diagnostics);
@@ -5272,6 +5285,9 @@ int default_dynamic_image_capacity_height() {
 
 int resolve_preproc_max_input_width(const internal::PreprocessPlannerResult& plan,
                                     const InputInfo* input) {
+  if (const auto frame = required_image_frame_size(plan)) {
+    return frame->first;
+  }
   if (is_model_managed_image_preproc(plan)) {
     const auto& effective = plan.resolved_plan.effective;
     if (effective.input_max_width > 0) {
@@ -5294,6 +5310,9 @@ int resolve_preproc_max_input_width(const internal::PreprocessPlannerResult& pla
 
 int resolve_preproc_max_input_height(const internal::PreprocessPlannerResult& plan,
                                      const InputInfo* input) {
+  if (const auto frame = required_image_frame_size(plan)) {
+    return frame->second;
+  }
   if (is_model_managed_image_preproc(plan)) {
     const auto& effective = plan.resolved_plan.effective;
     if (effective.input_max_height > 0) {
@@ -5420,8 +5439,11 @@ void populate_model_managed_preproc_options(PreprocOptions* opt,
   const auto& effective = plan.resolved_plan.effective;
 
   opt->input_img_type = resolve_preproc_input_format(plan, input);
-  const int actual_input_height = resolve_preproc_input_height(plan, input);
-  const int actual_input_width = resolve_preproc_input_width(plan, input);
+  const auto required_frame = required_image_frame_size(plan);
+  const int actual_input_height =
+      required_frame ? required_frame->second : resolve_preproc_input_height(plan, input);
+  const int actual_input_width =
+      required_frame ? required_frame->first : resolve_preproc_input_width(plan, input);
   const int input_depth = resolve_preproc_input_depth(plan, input, opt->input_img_type);
   const int max_input_height = resolve_preproc_max_input_height(plan, input);
   const int max_input_width = resolve_preproc_max_input_width(plan, input);
@@ -5437,6 +5459,9 @@ void populate_model_managed_preproc_options(PreprocOptions* opt,
   if (opt->model_lineage) {
     auto lineage = std::make_shared<internal::ModelLineageBinding>(*opt->model_lineage);
     lineage->preproc_max_input_shape = std::move(max_input_shape);
+    if (required_frame) {
+      lineage->preproc_exact_input_shape = {required_frame->second, required_frame->first};
+    }
     opt->model_lineage = std::move(lineage);
   }
 #endif
@@ -5445,7 +5470,7 @@ void populate_model_managed_preproc_options(PreprocOptions* opt,
     // envelope. Runtime caps/sample metadata still rebind the actual frame.
     const bool dynamic_image_preproc =
         effective.kind == InputKind::Image && effective.resize.enable == AutoFlag::On &&
-        max_input_height > 0 && max_input_width > 0 &&
+        !plan.resize_fit_inferred && max_input_height > 0 && max_input_width > 0 &&
         ((actual_input_height > 0 && max_input_height > actual_input_height) ||
          (actual_input_width > 0 && max_input_width > actual_input_width));
     std::vector<int> input_shape = {
@@ -6472,29 +6497,6 @@ InputInfo require_input_info(const InputInfo& info, bool tensor_mode) {
   return info;
 }
 
-void require_model_sized_seed_when_resize_off(const internal::PreprocessPlannerResult& plan,
-                                              const InputInfo& input) {
-  if (!image_route_resize_explicit_off(plan)) {
-    return;
-  }
-  const auto& mla = plan.resolved_plan.mla_contract;
-  if (mla.width <= 0 || mla.height <= 0) {
-    return;
-  }
-  if (input.width == mla.width && input.height == mla.height) {
-    return;
-  }
-  const std::string model_size = std::to_string(mla.width) + "x" + std::to_string(mla.height);
-  throw_model_error(
-      error_codes::kInputShape,
-      "Model::build: preprocess.resize.enable is Off, so frames must match the model input size; "
-      "got a " +
-          std::to_string(input.width) + "x" + std::to_string(input.height) + " frame for a " +
-          model_size + " model input.",
-      "Leave preprocess.resize.enable at Auto or set it On to fit other frame sizes, or send " +
-          model_size + " frames.");
-}
-
 std::string tensor_appsrc_format_for_plan(const internal::PreprocessPlannerResult& plan,
                                           const InputOptions& src_opt) {
   std::string format =
@@ -6674,9 +6676,6 @@ build_pipeline_nodes(const Model& model, const internal::ModelPack& pack, const 
   if (popt.include_input) {
     if (input) {
       src_opt = appsrc_from_info(require_input_info(*input, tensor_mode));
-      if (!externalize_preprocess) {
-        require_model_sized_seed_when_resize_off(plan, *input);
-      }
       // A seed supplies the current shape, not the model's input capacity.
       const InputOptions capacity = pack.input_appsrc_options(tensor_mode);
       src_opt.max_width = capacity.max_width;
@@ -7732,7 +7731,13 @@ Model::Runner Model::build(const Model::RouteOptions& opt,
   TensorList dummy_inputs;
   dummy_inputs.reserve(src_opts.size());
   for (std::size_t i = 0; i < src_opts.size(); ++i) {
-    const auto& src_opt = src_opts[i];
+    InputOptions src_opt = src_opts[i];
+    // The only frame size an image Preproc with resize Off accepts is the model input size.
+    if (const auto frame =
+            tensor_mode ? std::nullopt : required_image_frame_size(impl_->preprocess_plan)) {
+      src_opt.width = frame->first;
+      src_opt.height = frame->second;
+    }
     const auto* contract =
         tensor_mode && i < ingress_contracts.size() ? &ingress_contracts[i] : nullptr;
     Tensor dummy = make_dummy_tensor(src_opt, contract);

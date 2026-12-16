@@ -133,6 +133,9 @@ struct InputStreamOptions {
   bool allow_ingress_cvu_format_renegotiation = false;
   // Canonical wire shape selected by a directly bound Model tensor ingress.
   std::vector<std::int64_t> model_input_shape;
+  // Frame size a directly bound Model image ingress accepts when its resize is Off (0: any).
+  int exact_frame_width = 0;
+  int exact_frame_height = 0;
   std::optional<OutputTensorOverride> output_override;
   std::function<void(const InputDropInfo&)> on_input_drop;
 };

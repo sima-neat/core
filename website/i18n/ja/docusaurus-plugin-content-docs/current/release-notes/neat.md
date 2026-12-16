@@ -23,6 +23,11 @@ SiMa.ai Neat Library のリリースノート。
 
 - `UsbCameraInput` で非圧縮の YUYV モードをキャプチャできるようになりました。`UsbCameraInputOptions::format` を `UsbCameraFormat::YUYV` に設定すると、`usb_camera_info()` が正確なモードを確認し、カメラの色行列、レンジ、カラリメトリを返します。フレームでモデルを実行するにはそれらを `PreprocOptions::input_color` に、H.264 用に NV12 へ変換するには `ColorConvertOptions::input_colorimetry` に渡します。`SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` を指定すると、エンコーダーの前段での CPU 変換を拒否します。既定値は引き続き MJPEG です。[USBカメラを使う](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv) を参照してください。
 
+### 前処理 {#v070-preprocessing}
+
+- 画像入力を受け取り、リサイズ関連のフィールドを何も設定していない Model は、前処理が実際に行うリサイズを報告するようになりました。`preprocess.resize.enable = Auto` は、モデル入力に合わせた中央配置のレターボックス（パディング値 `0`）に解決されます。モデルの出力は変わりません。解決済みの前処理プラン、前処理メタデータ、BoxDecode がこのレターボックスを反映します。このような Model で SSD デコーダーを使う場合は `ResizeMode::Stretch` が必要で、`boxdecode_resize_mode = ResizeMode::Stretch` は拒否されます。[Preproc](/reference/nodes/preproc#resize-and-aspect-ratio) を参照してください。
+- 画像入力で `preprocess.resize.enable = Off` を指定した場合、モデル入力と同じサイズのフレームのみを受け入れるようになりました。他のサイズでのビルドやプッシュは、暗黙にレターボックス処理されず `misconfig.input_shape` で失敗します。設定を `Auto` のままにするか `On` に設定するか、モデルと同じサイズのフレームを送信してください。
+
 ### 非推奨 {#v070-deprecations}
 
 - C++ と PyNeat の `RunAdvancedOptions::prepare_output_cpu_visible` は非推奨になり、1.0 で削除されます。このフィールドは設定しないでください。出力テンソルのマッピング時に、Core が CPU からのアクセスに必要な同期を行います。

@@ -717,6 +717,9 @@ replace `preprocess.input_max_width`, `input_max_height`, or `input_max_depth`.
 For example, a 640×640 seed with a declared 1920×1920 capacity accepts later
 800×800 and 1920×1080 frames on the same runner. Frames above the capacity are
 rejected. Omitting the limits keeps the same resolved capacity as an unseeded build.
+With `preprocess.resize.enable = Off`, the runner accepts only frames of the model
+input size, at build and on every push; other sizes are refused with
+`misconfig.input_shape`.
 
 ## Measure model execution
 

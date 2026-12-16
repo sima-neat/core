@@ -101,14 +101,18 @@ enum class LetterboxPlacement {
 /// Resize / letterbox / crop parameters.
 /// @ingroup model
 struct ResizeSpec {
-  /// Set On to resize to the model input dimensions, including with default letterbox settings.
+  /// Auto resizes when a resize field or the COCO_YOLO preset asks for it; on image input without
+  /// either it fits each frame into the model input with a centered letterbox padded with 0.
+  /// On resizes to the model input with these settings. Off accepts only model-sized frames.
   AutoFlag enable = AutoFlag::Auto;
   /// @deprecated Since 0.7. Leave at zero to use the compiled model's input width.
   int width = 0;
   /// @deprecated Since 0.7. Leave at zero to use the compiled model's input height.
   int height = 0;
   ResizeMode mode = ResizeMode::Letterbox; ///< How to handle aspect-ratio mismatch.
-  int pad_value = 114; ///< Pad fill value when `mode == Letterbox` (default 114, YOLO convention).
+  /// Letterbox fill value (default 114, YOLO convention). A letterbox inferred by Auto pads with 0;
+  /// an explicit 114 cannot be told apart from this default, so set enable = On to pad with 114.
+  int pad_value = 114;
   /// @deprecated Since 0.7. Use interpolation. Removal is planned for 1.0.
   std::string scaling_type = "BILINEAR";
   /// Typed sampler; omitted retains scaling_type and its legacy Bilinear default.

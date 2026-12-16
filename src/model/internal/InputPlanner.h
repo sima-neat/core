@@ -87,6 +87,10 @@ struct PreprocessPlannerResult {
   std::vector<std::string> route_diagnostics;
   SessionRoutePlan session_route_plan;
   bool image_preprocess_requested = false;
+  // Resize resolved On only because the Model-managed image Preproc fits every frame.
+  bool resize_fit_inferred = false;
+  // Resize was switched off on that route, so frames must match the model input size.
+  bool requires_model_sized_frames = false;
 
   std::string modelpack_media_type;
   std::string modelpack_format;

@@ -56,6 +56,63 @@ void require_throws_contains(const std::function<void()>& fn, const std::string&
   throw std::runtime_error(msg + " (no exception)");
 }
 
+void check_image_route_declares_fit(const PreprocessCapabilities& caps) {
+  using Configure = std::function<void(Model::Options&)>;
+  const std::pair<const char*, Configure> routes[] = {
+      {"preset", [](Model::Options& o) { o.preprocess.preset = NormalizePreset::ImageNet; }},
+      {"statistics", [](Model::Options& o) { o.preprocess.normalize.has_explicit_stats = true; }},
+      {"color format",
+       [](Model::Options& o) {
+         o.preprocess.color_convert.input_format = PreprocessColorFormat::BGR;
+       }},
+      {"rescale", [](Model::Options& o) { o.preprocess.rescale_factor = 1.f / 255.f; }}};
+  for (const auto& [label, configure] : routes) {
+    Model::Options opt;
+    opt.preprocess.kind = InputKind::Auto;
+    configure(opt);
+    const auto out = plan_preprocess(opt, caps);
+    const auto& resize = out.resolved_plan.effective.resize;
+    const std::string msg = std::string("planner: an image route must declare its fit: ") + label;
+    require(out.image_preprocess_requested, msg);
+    require(resize.enable == AutoFlag::On && resize.pad_value == 0, msg);
+    require(resize.mode == ResizeMode::Letterbox && resize.placement == LetterboxPlacement::Center,
+            msg);
+  }
+}
+
+void check_routes_left_alone(const PreprocessCapabilities& caps) {
+  const Model::Options defaults;
+  auto pack_owned = caps;
+  pack_owned.tensor_auto_family = PreprocessGraphFamily::Preproc;
+  for (const auto& c : {caps, pack_owned}) {
+    const auto out = plan_preprocess(defaults, c);
+    require(!out.image_preprocess_requested, "planner: default options request no image route");
+    require(out.resolved_plan.effective.resize.enable == AutoFlag::Off,
+            "planner: default options must leave resize Off");
+  }
+
+  Model::Options opt;
+  opt.preprocess.kind = InputKind::Image;
+  opt.preprocess.enable = AutoFlag::Off;
+  const auto& resize = plan_preprocess(opt, caps).resolved_plan.effective.resize;
+  require(resize.enable == AutoFlag::Off && resize.pad_value == 114,
+          "planner: a disabled preprocess plan must keep resize Off");
+}
+
+void check_families_without_resize(const PreprocessCapabilities& caps) {
+  PreprocessCapabilities no_resize_caps = caps;
+  no_resize_caps.quant.supports_resize = false;
+  no_resize_caps.tess.supports_resize = false;
+  no_resize_caps.quanttess.supports_resize = false;
+  Model::Options opt;
+  opt.preprocess.kind = InputKind::Image;
+  opt.preprocess.quantize.enable = AutoFlag::On;
+  (void)plan_preprocess(opt, no_resize_caps);
+  opt.preprocess.quantize.enable = AutoFlag::Auto;
+  opt.preprocess.tessellate.enable = AutoFlag::On;
+  (void)plan_preprocess(opt, no_resize_caps);
+}
+
 } // namespace
 
 RUN_TEST(
@@ -224,36 +281,10 @@ RUN_TEST(
                 "planner: COCO_YOLO stddev must default to 1");
       }
 
-      // An image route with no resize configured declares the centered letterbox it performs.
-      {
-        Model::Options opt;
-        opt.preprocess.kind = InputKind::Image;
-        const auto& resize = plan_preprocess(opt, caps).resolved_plan.effective.resize;
-        require(resize.enable == AutoFlag::On, "planner: image kind must infer the resize");
-        require(resize.pad_value == 0, "planner: inferred resize must pad with 0");
-        require(resize.mode == ResizeMode::Letterbox &&
-                    resize.placement == LetterboxPlacement::Center,
-                "planner: inferred resize must be a centered letterbox");
-
-        opt.preprocess.resize.enable = AutoFlag::Off;
-        require(plan_preprocess(opt, caps).resolved_plan.effective.resize.enable == AutoFlag::Off,
-                "planner: explicit resize Off must stay Off");
-        opt.preprocess.resize.enable = AutoFlag::On;
-        require(plan_preprocess(opt, caps).resolved_plan.effective.resize.pad_value == 114,
-                "planner: explicit resize On must keep the default pad");
-
-        // Families without a resize step stay valid for an image kind.
-        PreprocessCapabilities no_resize_caps = caps;
-        no_resize_caps.quant.supports_resize = false;
-        no_resize_caps.tess.supports_resize = false;
-        no_resize_caps.quanttess.supports_resize = false;
-        opt.preprocess.resize = {};
-        opt.preprocess.quantize.enable = AutoFlag::On;
-        (void)plan_preprocess(opt, no_resize_caps);
-        opt.preprocess.quantize.enable = AutoFlag::Auto;
-        opt.preprocess.tessellate.enable = AutoFlag::On;
-        (void)plan_preprocess(opt, no_resize_caps);
-      }
+      // Every option set that adds the Model-managed image Preproc declares its fit.
+      check_image_route_declares_fit(caps);
+      check_routes_left_alone(caps);
+      check_families_without_resize(caps);
 
       // The EfficientSAM3 encoder recipe applies statistics only when marked explicit.
       {

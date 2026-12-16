@@ -177,6 +177,26 @@ sima_test::ModelArchiveFixture make_quanttess_boxdecode_fixture() {
                                                       true, "yolo_v9c_seg", true);
 }
 
+// An image route without a resize field runs a letterbox, so a Stretch override must be refused.
+void check_stretch_override_refused(const std::string& tar_path,
+                                    simaai::neat::Model::Options options) {
+  using namespace simaai::neat;
+  const std::string kind =
+      options.preprocess.kind == InputKind::Auto ? "kind Auto: " : "kind Image: ";
+  const Model model(tar_path, options);
+  const auto& resize = model.resolved_preprocess_plan().effective.resize;
+  require(resize.enable == AutoFlag::On && resize.mode == ResizeMode::Letterbox,
+          kind + "the plan must report the letterbox it runs");
+  bool refused = false;
+  try {
+    (void)nodes::SimaBoxDecode(model, BoxDecodeType::YoloV8Seg, 0.25, 0.45, 100, "", std::nullopt,
+                               std::nullopt, 0, 0, 0, 0, ResizeMode::Stretch);
+  } catch (const std::invalid_argument& e) {
+    refused = std::string(e.what()).find("'letterbox'") != std::string::npos;
+  }
+  require(refused, kind + "a Stretch override must be refused");
+}
+
 } // namespace
 
 RUN_TEST(
@@ -428,6 +448,11 @@ RUN_TEST(
               "model-managed boxdecode should let metadata drive original width");
       require(managed_fragment.find("original-height=") == std::string::npos,
               "model-managed boxdecode should let metadata drive original height");
+
+      check_stretch_override_refused(tar_path, managed_opt);
+      auto auto_kind_opt = managed_opt;
+      auto_kind_opt.preprocess.kind = simaai::neat::InputKind::Auto;
+      check_stretch_override_refused(tar_path, auto_kind_opt);
 
       auto precedence_opt = managed_opt;
       precedence_opt.score_threshold = .70f;

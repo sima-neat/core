@@ -23,6 +23,11 @@ Release notes for the SiMa.ai Neat Library.
 
 - `UsbCameraInput` captures uncompressed YUYV modes. Set `UsbCameraInputOptions::format` to `UsbCameraFormat::YUYV`; `usb_camera_info()` checks the exact mode and returns the camera's color matrix, range and colorimetry. Pass them to `PreprocOptions::input_color` to run a model on the frames, and to `ColorConvertOptions::input_colorimetry` to convert them to NV12 for H.264. `SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` refuses any CPU conversion in front of the encoder. MJPEG stays the default. See [Use a USB Camera](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv).
 
+### Preprocessing {#v070-preprocessing}
+
+- A Model that takes image input and sets no resize field now reports the resize its preprocessing performs: `preprocess.resize.enable = Auto` resolves to a centered letterbox into the model input, padded with `0`. Model outputs are unchanged; the resolved preprocess plan, preprocess metadata and BoxDecode now describe that letterbox. SSD decoders on such a Model need `ResizeMode::Stretch`, and `boxdecode_resize_mode = ResizeMode::Stretch` is refused there. See [Preproc](/reference/nodes/preproc#resize-and-aspect-ratio).
+- `preprocess.resize.enable = Off` on image input now accepts only frames of the model input size. Builds and pushes with other sizes fail with `misconfig.input_shape` instead of being letterboxed silently. Leave the setting at `Auto`, set it `On`, or send model-sized frames.
+
 ### Deprecations {#v070-deprecations}
 
 - `RunAdvancedOptions::prepare_output_cpu_visible` is deprecated in C++ and PyNeat and will be removed in 1.0. Leave it unset. Core handles CPU visibility when mapping output tensors.
