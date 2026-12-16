@@ -47,8 +47,8 @@ public:
   void report(const InputDropCallback& callback) noexcept;
 
 private:
-  // The first record is stored inline, so a call that drops nothing, or only at its first
-  // admission, allocates no record storage. The record's own strings can still allocate.
+  // The first record is stored inline, so a call that drops nothing, or a call with one input,
+  // allocates no record storage. The record's own strings can still allocate.
   std::optional<InputDropInfo> first_;
   std::vector<InputDropInfo> more_;
 };
