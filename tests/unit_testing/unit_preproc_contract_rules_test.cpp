@@ -25,6 +25,7 @@
 
 #include <array>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -37,8 +38,55 @@
 #include <vector>
 
 #include <gst/gst.h>
+#include <unistd.h>
 
 namespace {
+
+// Redirects stderr to a file so a test can count one-time warnings, and replays it on exit.
+class StderrCapture {
+public:
+  StderrCapture() : file_(std::tmpfile()) {
+    require(file_ != nullptr, "could not open a stderr capture file");
+    std::fflush(stderr);
+    saved_ = ::dup(STDERR_FILENO);
+    require(saved_ >= 0 && ::dup2(::fileno(file_), STDERR_FILENO) >= 0, "could not capture stderr");
+  }
+  ~StderrCapture() {
+    const std::string log = text();
+    if (saved_ >= 0) {
+      (void)::dup2(saved_, STDERR_FILENO);
+      ::close(saved_);
+    }
+    std::fputs(log.c_str(), stderr);
+    std::fclose(file_);
+  }
+  StderrCapture(const StderrCapture&) = delete;
+  StderrCapture& operator=(const StderrCapture&) = delete;
+
+  // pread keeps the offset that stderr shares with the file, so later writes still append.
+  std::string text() const {
+    std::fflush(stderr);
+    std::string out;
+    char chunk[4096];
+    ssize_t count = 0;
+    while ((count = ::pread(::fileno(file_), chunk, sizeof(chunk), off_t(out.size()))) > 0) {
+      out.append(chunk, std::size_t(count));
+    }
+    return out;
+  }
+
+private:
+  FILE* file_ = nullptr;
+  int saved_ = -1;
+};
+
+std::size_t count_occurrences(const std::string& text, const std::string& needle) {
+  std::size_t count = 0;
+  for (auto at = text.find(needle); at != std::string::npos; at = text.find(needle, at + 1)) {
+    ++count;
+  }
+  return count;
+}
 
 void require_not_contains(const std::string& haystack, const std::string& needle,
                           const std::string& msg) {
@@ -358,7 +406,13 @@ RUN_TEST(
     "unit_preproc_contract_rules_test", ([] {
       using namespace simaai::neat;
 
+      // next_cpu is deprecated: unset writes no key and reports the input's memory. A legacy
+      // value keeps its old key and memory, and warns once per process.
       {
+        StderrCapture capture;
+        const std::string warning = "PreprocOptions::next_cpu is deprecated";
+        require(PreprocOptions{}.next_cpu.empty(), "PreprocOptions.next_cpu must default to unset");
+
         OutputSpec input;
         input.media_type = "video/x-raw";
         input.format = "RGB";
@@ -366,25 +420,49 @@ RUN_TEST(
         input.width = 16;
         input.height = 16;
         input.depth = 3;
-        input.memory = "SimaAI";
 
-        const auto check_next_cpu = [&](const char* target, const char* wire, const char* memory) {
+        const auto check_next_cpu = [&](const char* target, const char* wire,
+                                        const std::string& input_memory, const char* memory) {
           PreprocOptions opt;
-          opt.next_cpu = target;
+          if (target)
+            opt.next_cpu = target;
           opt.tessellate = false;
           opt.output_dtype = "UINT8";
           const Preproc node(opt);
+          input.memory = input_memory;
           const auto output = node.output_spec(input);
           const auto* config = node.config_json();
-          const std::string label = std::string("Preproc next_cpu=") + target;
-          require(config && config->at("next_cpu") == wire, label + " changed wire spelling");
+          const std::string label = std::string("Preproc next_cpu=") +
+                                    (target ? target : "<unset>") + " input=" + input_memory;
+          require(config && (wire ? config->value("next_cpu", "") == wire
+                                  : !config->contains("next_cpu")),
+                  label + " changed the next_cpu key");
           require(output.memory == memory, label + " changed output memory");
         };
-        check_next_cpu("APU", "APU", "SystemMemory");
-        check_next_cpu(next_cpu_domain_name(next_cpu_domain_from_string("APU")), "APU",
-                       "SystemMemory");
-        check_next_cpu("CVU", "CVU", "SimaAI");
-        check_next_cpu(next_cpu_domain_name(next_cpu_domain_from_string("CVU")), "CVU", "SimaAI");
+        const std::string input_memories[] = {"SystemMemory", "", "SimaAI"};
+        for (const auto& memory : input_memories) {
+          check_next_cpu(nullptr, nullptr, memory, memory.empty() ? "SimaAI" : memory.c_str());
+        }
+        const auto fixture = make_preproc_fixture("next_cpu_model_route");
+        Model::Options image;
+        image.preprocess.kind = InputKind::Image;
+        image.preprocess.enable = AutoFlag::On;
+        const PreprocOptions model_options(Model(fixture.tar_path, image));
+        require(model_options.next_cpu.empty(), "a model route must leave next_cpu unset");
+        const Preproc model_node(model_options);
+        require(count_occurrences(capture.text(), warning) == 0, "unset next_cpu must not warn");
+
+        for (const auto& memory : input_memories) {
+          const char* inherited = memory.empty() ? "SimaAI" : memory.c_str();
+          check_next_cpu("APU", "APU", memory, "SystemMemory");
+          check_next_cpu(next_cpu_domain_name(next_cpu_domain_from_string("APU")), "APU", memory,
+                         "SystemMemory");
+          check_next_cpu("CVU", "CVU", memory, inherited);
+          check_next_cpu(next_cpu_domain_name(next_cpu_domain_from_string("CVU")), "CVU", memory,
+                         inherited);
+        }
+        require(count_occurrences(capture.text(), warning) == 1,
+                "a set next_cpu must warn exactly once per process");
       }
 
       // Calibration extrema never specify a normalization recipe. In particular,

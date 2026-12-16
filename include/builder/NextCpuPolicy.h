@@ -1,12 +1,12 @@
 /**
  * @file
  * @ingroup builder
- * @brief Helpers for picking the downstream CPU/processor domain for a Node.
+ * @brief Helpers for the legacy `next_cpu` downstream-processor hint.
  *
- * Modalix Nodes can target multiple processor domains (APU, CVU, MLA). This
- * header provides the small enum + helpers the Builder uses to convert
- * domain hints (from plugin ids, JSON, or explicit caller intent) into the
- * `next_cpu` integer/string tags that the runtime plugins read.
+ * @deprecated Since 0.7, planned for removal in 1.0, together with
+ * `PreprocOptions::next_cpu`. Core plans where a Node's output memory lives from
+ * the connected consumers; no runtime plugin reads the `next_cpu` tags these
+ * helpers convert.
  */
 #pragma once
 
@@ -32,10 +32,7 @@ enum class NextCpuDomain {
 };
 
 /**
- * @brief Encoded `next_cpu` value pair used by plugin JSON.
- *
- * Plugins consume both the integer and string forms; both are kept here so
- * callers can stamp them consistently.
+ * @brief Encoded `next_cpu` value pair: the legacy integer and string forms.
  *
  * @ingroup builder
  */
@@ -60,8 +57,8 @@ NextCpuDomain next_cpu_domain_from_plugin_id(const std::string& plugin_id);
  * @brief Stamp `next_cpu` fields into a Node's JSON config for the given domain.
  *
  * Updates the conventional locations (`root`, `params`, optionally `memory`)
- * so downstream plugins read consistent values. Each `force_*` flag controls
- * whether to overwrite a pre-existing value at that location.
+ * with consistent values. Each `force_*` flag controls whether to overwrite a
+ * pre-existing value at that location.
  *
  * @param j             JSON config to mutate in place.
  * @param domain        Target processor domain.

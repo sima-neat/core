@@ -2108,7 +2108,9 @@ def test_preproc_next_cpu_assignments_warn():
   with warnings.catch_warnings():
     warnings.simplefilter("error", DeprecationWarning)
     options = pyneat.PreprocOptions()
-    assert options.next_cpu == "CVU"
+    assert options.next_cpu == ""
+    options.next_cpu = ""
+    assert options.next_cpu == ""
 
   for target in ("APU", "CVU", "apu", "cvu", "CPU", "DSP"):
     with pytest.warns(DeprecationWarning, match=r"PreprocOptions\.next_cpu.*Leave it unset") as seen:

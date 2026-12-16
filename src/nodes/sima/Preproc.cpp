@@ -24,6 +24,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <mutex>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -183,6 +184,14 @@ void canonicalize_quantized_output_defaults(PreprocOptions* opt) {
 
 void warn_preproc_option(const std::string& msg) {
   std::fprintf(stderr, "[WARN] Preproc: %s\n", msg.c_str());
+}
+
+void warn_deprecated_next_cpu_once() {
+  static std::once_flag warned;
+  std::call_once(warned, []() {
+    std::fprintf(stderr, "[WARN] PreprocOptions::next_cpu is deprecated. "
+                         "Leave it unset; Core plans the output memory.\n");
+  });
 }
 
 std::vector<float> ensure_three(const std::vector<float>& v, float def_val) {
@@ -466,6 +475,9 @@ void validate_input_color(const PreprocOptions& opt) {
 } // namespace
 
 Preproc::Preproc(PreprocOptions opt) : opt_(std::move(opt)) {
+  if (!opt_.next_cpu.empty()) {
+    warn_deprecated_next_cpu_once();
+  }
   opt_.input_img_type = normalize_caps_format_for_media("video/x-raw", opt_.input_img_type);
   if (opt_.num_buffers_locked) {
     if (opt_.num_buffers != opt_.num_buffers_model) {
