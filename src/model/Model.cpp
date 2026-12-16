@@ -7404,7 +7404,8 @@ const simaai::neat::RunOptions& Model::default_run_options() {
 
 namespace {
 
-// Tensor-mode Runners come from Model::build, which checked the seed against these ingress names.
+// Checked Runners require one tensor per ingress. Multi-ingress image Runners and
+// default-constructed ones skip this check.
 void require_runner_tensor_count(bool tensor_count_checked,
                                  const std::vector<std::string>& ingress_names, std::size_t actual,
                                  const char* where) {
@@ -7683,7 +7684,9 @@ Model::Runner Model::build(const Model::RouteOptions& opt,
     return runner_with_model_input(std::move(run), src_opts.front(), input_allocation,
                                    ingress_names);
   }
-  return Runner(std::move(run), ingress_names);
+  Runner runner(std::move(run), ingress_names);
+  internal::ModelAccess::check_tensor_count(runner);
+  return runner;
 }
 
 Model::Runner Model::build(const simaai::neat::TensorList& inputs, const Model::RouteOptions& opt,
@@ -7702,17 +7705,12 @@ Model::Runner Model::build_with_model_options(const simaai::neat::TensorList& in
   const bool tensor_mode = pipeline_requires_tensor_input(impl_->preprocess_plan);
   const auto ingress_contracts =
       normalized_ingress_contracts(impl_->preprocess_plan.session_route_plan);
-  if (tensor_mode) {
-    require_exact_ingress_count(inputs.size(), ingress_contracts, "Model::build", "tensor inputs");
-  } else if (inputs.size() != 1U) {
-    throw std::runtime_error(
-        "Model::build(TensorList): image-mode convenience expects exactly one image tensor; use "
-        "Graph for explicit multi-input pipelines.");
-  } else if (ingress_contracts.size() > 1U) {
+  if (!tensor_mode && ingress_contracts.size() > 1U) {
     throw std::runtime_error(
         "Model::build(TensorList): multi-ingress image convenience is unsupported; use "
         "Model::build(Sample)");
   }
+  require_exact_ingress_count(inputs.size(), ingress_contracts, "Model::build", "tensor inputs");
   const bool use_input_route_processor =
       plan_uses_model_input_route_processor(impl_->preprocess_plan);
   const bool externalize_preprocess = false;
@@ -7742,7 +7740,9 @@ Model::Runner Model::build_with_model_options(const simaai::neat::TensorList& in
   Run run = p.build(inputs, effective_run_opt);
   const auto ingress_names = ingress_names_from_contracts(ingress_contracts);
   if (!tensor_mode) {
-    return Runner(std::move(run), ingress_names);
+    Runner runner(std::move(run), ingress_names);
+    internal::ModelAccess::check_tensor_count(runner);
+    return runner;
   }
   const auto src_opts = model_input_appsrc_options_list(pack, impl_->preprocess_plan, true);
   const auto& src_opt = src_opts.front();
@@ -7770,11 +7770,12 @@ Model::Runner Model::build(const simaai::neat::Sample& inputs, const Model::Rout
   const bool tensor_mode = pipeline_requires_tensor_input(impl_->preprocess_plan);
   std::optional<InputInfo> image_input_info;
   if (!tensor_mode) {
-    if (inputs.size() != 1U) {
-      throw std::runtime_error(
-          "Model::build(Sample): image-mode convenience expects exactly one image sample; "
-          "use Graph for explicit multi-input pipelines.");
-    }
+    // Image mode takes exactly one Sample, also on a multi-ingress route (build(TensorList) sends
+    // those callers here), so an empty contract list stands for that single input.
+    const std::vector<internal::IngressTensorContract> no_contracts;
+    require_exact_ingress_count(inputs.size(),
+                                ingress_contracts.size() <= 1U ? ingress_contracts : no_contracts,
+                                "Model::build", "sample inputs");
     image_input_info = input_info_from_image_sample(inputs.front());
     require_explicit_image_input_info(*image_input_info, "Model::build(Sample)");
   }
@@ -7797,8 +7798,9 @@ Model::Runner Model::build(const simaai::neat::Sample& inputs, const Model::Rout
       impl_->preprocess_plan, run_opt, build_opt.output.placement);
   Run run = p.build(inputs, effective_run_opt);
   Runner runner(std::move(run), ingress_names);
-  if (tensor_mode) {
-    // The Run checks each cv::Mat against its own ingress; only the TensorList count is added.
+  // The Run checks each cv::Mat against its own ingress; only the TensorList count is added. A
+  // multi-ingress image Runner keeps its unchecked TensorList path, like its one-Sample build.
+  if (tensor_mode || ingress_contracts.size() <= 1U) {
     internal::ModelAccess::check_tensor_count(runner);
   }
   return runner;
@@ -7817,6 +7819,7 @@ Model::Runner Model::build(const std::vector<cv::Mat>& inputs, const Model::Rout
     throw std::runtime_error(
         "Model::build(cv::Mat): multi-ingress convenience is unsupported; use build(TensorList)");
   }
+  require_exact_ingress_count(inputs.size(), ingress_contracts, "Model::build", "image inputs");
   const bool tensor_mode = pipeline_requires_tensor_input(impl_->preprocess_plan);
   if (tensor_mode) {
     internal::ModelPack pack = impl_->pack;
@@ -7826,7 +7829,6 @@ Model::Runner Model::build(const std::vector<cv::Mat>& inputs, const Model::Rout
     const InputOptions src_opt = pack.input_appsrc_options(true);
     const auto input_allocation = resolve_model_input_allocation(
         impl_->preprocess_plan, route_options_from_model_route_options(build_opt, &impl_->options));
-    require_exact_ingress_count(inputs.size(), ingress_contracts, "Model::build", "image inputs");
     for (const auto& input : inputs)
       validate_public_input(input, src_opt, InputStreamOptions{}, "Model::build");
     TensorList tensors;
@@ -7862,7 +7864,9 @@ Model::Runner Model::build(const std::vector<cv::Mat>& inputs, const Model::Rout
   const RunOptions effective_run_opt = run_options_for_model_public_boundary(
       impl_->preprocess_plan, run_opt, build_opt.output.placement);
   Run run = p.build(inputs, effective_run_opt);
-  return Runner(std::move(run));
+  Runner runner(std::move(run), ingress_names_from_contracts(ingress_contracts));
+  internal::ModelAccess::check_tensor_count(runner);
+  return runner;
 }
 #endif
 

@@ -750,6 +750,59 @@ void check_synthetic_tensor_contract_shapes() {
   }
 }
 
+void check_image_route_input_count() {
+  Model::Options options;
+  options.preprocess.kind = InputKind::Image;
+  Model model(require_yolov9_tar(), options);
+  InputOptions image_options;
+  image_options.payload_type = PayloadType::Image;
+  image_options.format = FormatTag::RGB;
+  image_options.width = 8;
+  image_options.height = 6;
+  const auto image = internal::ModelAccess::make_dummy_input(image_options);
+
+  require_neat_error([&] { (void)model.build(TensorList{image, image}); }, error_codes::kInputShape,
+                     "Model::build: expected exactly 1 ingress tensor inputs (images)", "got 2");
+
+  Sample field;
+  field.kind = SampleKind::Tensor;
+  field.tensor = image;
+  Sample bundle;
+  bundle.push_back(field);
+  bundle.push_back(field);
+  require_neat_error([&] { (void)model.build(bundle); }, error_codes::kInputShape,
+                     "Model::build: expected exactly 1 ingress sample inputs (images)", "got 2");
+
+#if defined(SIMA_WITH_OPENCV)
+  const cv::Mat mat(6, 8, CV_8UC3, cv::Scalar(0, 0, 0));
+  require_neat_error([&] { (void)model.build(std::vector<cv::Mat>{mat, mat}); },
+                     error_codes::kInputShape,
+                     "Model::build: expected exactly 1 ingress image inputs (images)", "got 2");
+#endif
+
+  // A multi-ingress image Model still takes one Sample. The planner then refuses the route,
+  // because model-managed preprocessing needs one public input.
+  const auto fixture = make_evo_style_multi_ingress_fixture("model_image_multi_ingress_count");
+  sima_test::write_topology_elf(std::filesystem::path(fixture.root_dir) / "share/stage0.elf",
+                                "data.ifm.b0", 32U, "data.ofm.b0", 32U);
+  const std::string archive = "tar -czf " + sima_test::model_archive_shell_quote(fixture.tar_path) +
+                              " -C " + sima_test::model_archive_shell_quote(fixture.root_dir) +
+                              " .";
+  require(std::system(archive.c_str()) == 0, "failed to archive multi-ingress image fixture");
+  Model multi_ingress(fixture.tar_path, options);
+  std::string single_sample_error;
+  try {
+    (void)multi_ingress.build(field);
+  } catch (const std::exception& e) {
+    single_sample_error = e.what();
+  }
+  require_contains(single_sample_error,
+                   "model-managed preproc absorption requires exactly one public input",
+                   "one image Sample must pass the count check on a multi-ingress image Model");
+  require_neat_error([&] { (void)multi_ingress.build(bundle); }, error_codes::kInputShape,
+                     "Model::build: expected exactly 1 ingress sample inputs, got 2", "got 2");
+}
+
 } // namespace
 
 RUN_TEST(
@@ -762,6 +815,7 @@ RUN_TEST(
       check_model_input_projection();
       check_model_projection_keeps_tensor_views();
       check_multi_ingress_wire_projection();
+      check_image_route_input_count();
 
       {
         const std::string tar = require_yolov9_tar();
