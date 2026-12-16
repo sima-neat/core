@@ -88,6 +88,7 @@ STANDARD_SCENARIO_IDS = (
     "runtime_session_async_rgb",
     "runtime_tensor_push_tensor_list",
     "runtime_tensor_push_sample",
+    "runtime_graph_realtime_gate",
     "runtime_graph_fanout",
     "runtime_graph_join_bundle",
     "runtime_codec_mjpeg_decode",

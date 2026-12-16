@@ -56,6 +56,7 @@ STANDARD_SCENARIOS: tuple[ScenarioSpec, ...] = (
                  args=("--api", "tensor-list")),
     ScenarioSpec("runtime_tensor_push_sample", "perf_runtime_tensor_push_test",
                  args=("--api", "sample")),
+    ScenarioSpec("runtime_graph_realtime_gate", "perf_runtime_graph_realtime_gate_test"),
     ScenarioSpec("runtime_graph_fanout", "perf_runtime_graph_fanout_test"),
     ScenarioSpec("runtime_graph_join_bundle", "perf_runtime_graph_join_bundle_test"),
     ScenarioSpec("runtime_codec_mjpeg_decode", "perf_runtime_codec_mjpeg_decode_test"),
