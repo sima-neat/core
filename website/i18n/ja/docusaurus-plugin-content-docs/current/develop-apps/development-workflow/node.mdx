@@ -216,7 +216,7 @@ model_options.preprocess.color_convert.input_format = (
 </CodeTab>
 </CodeTabs>
 
-`HttpMjpegDecodedInput(...)` と `RtspDecodedInput(...)` は引き続きデコーダーに NV12 を要求するため、4:2:0 の MJPEG ストリームのみをサポートします。
+HTTP と RTSP の MJPEG では、`decoder_raw_output` が有効な場合（デフォルト）、4:2:0 なら `out_format` を `NV12`（デフォルト）に、4:2:2 なら `NV16` に設定します。`I420` は変換を使用するため、どちらでも動作します。ネイティブデコーダーは 4:4:4 をサポートしません。ソースが 4:2:0 または 4:2:2 を送信するように設定してください。
 
 ### RTSP 入力をエンコードされたままにする
 

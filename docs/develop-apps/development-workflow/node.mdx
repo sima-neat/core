@@ -263,8 +263,9 @@ model_options.preprocess.color_convert.input_format = (
 </CodeTab>
 </CodeTabs>
 
-`HttpMjpegDecodedInput(...)` and `RtspDecodedInput(...)` still request NV12 from the
-decoder, so they support 4:2:0 MJPEG streams only.
+For HTTP and RTSP MJPEG, with `decoder_raw_output` enabled (the default), set `out_format` to
+`NV12` (default) for 4:2:0 or `NV16` for 4:2:2. `I420` uses conversion and works with either.
+The native decoder does not support 4:4:4; configure the source to send 4:2:0 or 4:2:2.
 
 ### Keep RTSP input encoded
 

@@ -226,7 +226,7 @@ model_options.preprocess.color_convert.input_format = (
 </CodeTab>
 </CodeTabs>
 
-`HttpMjpegDecodedInput(...)` 與 `RtspDecodedInput(...)` 仍會向解碼器要求 NV12，因此只支援 4:2:0 MJPEG 串流。
+對於 HTTP 與 RTSP 的 MJPEG，在啟用 `decoder_raw_output`（預設）時，4:2:0 請將 `out_format` 設為 `NV12`（預設），4:2:2 則設為 `NV16`。`I420` 會使用轉換，兩者皆可運作。原生解碼器不支援 4:4:4；請將來源設定為傳送 4:2:0 或 4:2:2。
 
 ### 保留 RTSP 輸入的編碼格式
 
