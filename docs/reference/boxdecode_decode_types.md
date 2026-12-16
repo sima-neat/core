@@ -774,14 +774,16 @@ Decoded `Yolo` reads its layout from depth. A first head of `4` or `12` channels
 (`2` or `6` with split extents) holds the boxes, unless only the scores-first order
 fits `N`; any other first head holds the scores. A score head of `A * (N + 1)`
 channels carries objectness. Every level uses the anchors and objectness of the
-first level. Two cases follow:
+first level, so the first score head must have `A * N` or `A * (N + 1)` channels.
+Two cases follow:
 
 - Set `num_classes`. Left at `0`, the class count is guessed from head depth: a
   one-anchor score head with objectness then decodes the objectness channel as one
   more class, and three-anchor heads fail.
 - Declare boxes first. A set that fits only the scores-first order is decoded in
   that order: with split extents and two classes, `[3, 2, 2]` is scores with
-  objectness, then boxes and extents.
+  objectness, then boxes and extents. Channel padding does not change the order:
+  two `4`-channel heads with three classes are boxes, then scores with objectness.
 
 ## Python note
 

@@ -405,7 +405,7 @@ public:
         superpoint; ///< SuperPoint profile/output options when decode_type is SuperPoint.
     /// Number of classes produced by detection heads. Set this for detection MPKs whose raw
     /// class-head depth cannot be inferred reliably (for example single-class YOLO split heads).
-    /// `0` keeps legacy inference / MPK-provided metadata.
+    /// `0` infers the count from MPK metadata or the logical head depths, never a packed tile.
     /// A positive value must be the class count the exported heads encode for the selected
     /// decode type; building the pipeline fails when it contradicts the head depths (see the
     /// BoxDecode role-depth table). It does not select classes (filter decoded boxes by
