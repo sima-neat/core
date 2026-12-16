@@ -293,7 +293,7 @@ roi_tensors = pyneat.stages.preproc(
 | 런타임 연결: | 그래프 이름: `graph_name`, 노드 이름: `node_name`, 요소 이름: `element_name`, CPU: `cpu`, 상위 이름: `upstream_name`, 그래프 입력 이름: `graph_input_name` |
 | 고급 버퍼 제어 | `single_output_handoff`, `num_buffers`, `num_buffers_model`, `num_buffers_locked`, `model_managed_contract` |
 
-C++과 PyNeat의 `PreprocOptions.next_cpu`는 사용이 권장되지 않으며 1.0에서 제거됩니다. 이 필드는 설정하지 마세요. Core가 `Preproc`에 연결된 노드를 기준으로 출력 메모리를 결정합니다. 값을 설정하면 독립 실행형 `Preproc`가 보고하는 메모리가 여전히 바뀌며(`"APU"` 또는 `"CPU"`이면 `SystemMemory`), Core가 경고를 한 번 출력합니다.
+C++과 PyNeat의 `PreprocOptions.next_cpu`는 사용이 권장되지 않으며 1.0에서 제거됩니다. 이 필드는 설정하지 마세요. Core가 `Preproc`에 연결된 노드를 기준으로 출력 메모리를 결정합니다. 효과가 남아 있는 값은 `"APU"`와 `"CPU"`뿐이며, 이때 독립 실행형 `Preproc`는 `SystemMemory`를 보고합니다. `"CVU"`와 `"DSP"`는 설정하지 않은 것과 같습니다. C++에서는 이 필드를 설정하고 처음 `Preproc`를 만들 때 프로세스당 한 번 경고가 출력됩니다. PyNeat에서는 비어 있지 않은 값을 대입할 때마다 `DeprecationWarning`도 발생하며, Python 경고 필터 설정에 따라 표시되거나 숨겨질 수 있습니다.
 
 ## 메타데이터 및 BoxDecode
 

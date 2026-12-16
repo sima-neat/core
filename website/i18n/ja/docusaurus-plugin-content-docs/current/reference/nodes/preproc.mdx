@@ -292,7 +292,7 @@ roi_tensors = pyneat.stages.preproc(
 | ランタイムの接続設定：| グラフ名：`graph_name`、ノード名：`node_name`、要素名：`element_name`、CPU：`cpu`、アップストリーム名：`upstream_name`、グラフ入力名：`graph_input_name` |
 | 高度なバッファー制御 | `single_output_handoff`、`num_buffers`、`num_buffers_model`、`num_buffers_locked`、`model_managed_contract` |
 
-C++ と PyNeat の `PreprocOptions.next_cpu` は非推奨になり、1.0 で削除されます。このフィールドは設定しないでください。Core が `Preproc` に接続されたノードに基づいて出力メモリを決定します。値を設定した場合は、単独の `Preproc` が報告するメモリが引き続き変わり（`"APU"` または `"CPU"` では `SystemMemory`）、Core が警告を一度出力します。
+C++ と PyNeat の `PreprocOptions.next_cpu` は非推奨になり、1.0 で削除されます。このフィールドは設定しないでください。Core が `Preproc` に接続されたノードに基づいて出力メモリを決定します。効果が残っている値は `"APU"` と `"CPU"` だけで、その場合、単独の `Preproc` は `SystemMemory` を報告します。`"CVU"` と `"DSP"` は未設定と同じ動作です。C++ では、このフィールドを設定した最初の `Preproc` の作成時に、プロセスごとに一度だけ警告が出力されます。PyNeat では、空でない値を代入するたびに `DeprecationWarning` も発生します。これが表示されるかどうかは Python の警告フィルターによります。
 
 ## メタデータとBoxDecode
 
