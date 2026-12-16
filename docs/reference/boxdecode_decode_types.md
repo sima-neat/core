@@ -87,7 +87,7 @@ Axis-aligned detection-display graphs can feed the result to `SimaRender`. Use `
 
 ## Letterbox placement {#letterbox-placement}
 
-A non-centered letterbox, such as `LetterboxPlacement::TopLeft` (see [Preproc resize](/reference/nodes/preproc#resize-and-aspect-ratio)), is supported by the detection profiles, which map boxes through each frame's model-to-original affine: the YOLO detection families, decoded YOLO, EfficientDet, DETR, DetrFocal, CenterNet and SSD. Pose, segmentation and RCNN proposal profiles reject it instead of returning shifted results. Centered letterboxes keep their mapping. The Segment Anything types have their own requirements; see [Segment Anything rules](#segment-anything-rules).
+For a non-centered letterbox such as `LetterboxPlacement::TopLeft` (see [Preproc resize](/reference/nodes/preproc#resize-and-aspect-ratio)), the decoder needs the frame's model-to-original affine. This works for YOLO detection, decoded YOLO, EfficientDet, CenterNet and the [YOLO pose and segmentation profiles below](#crop-coordinate-mapping). Do not use Letterbox for DETR, DetrFocal or SSD. See the separate [Segment Anything rules](#segment-anything-rules).
 
 ## Classic DETR {#classic-detr}
 
@@ -792,17 +792,20 @@ fewer than 17 keypoints still publishes the fixed
 
 ## Crop coordinate mapping {#crop-coordinate-mapping}
 
-Model-managed Crop supplies the actual inverse image transform to supported detection profiles, including classic DETR, DetrFocal and ordinary YOLO detection. Selection and NMS stay in model coordinates; accepted boxes are then mapped and clipped to the original image. Missing or conflicting transform metadata fails explicitly. This does not enable new crop combinations for masks, pose, RCNN proposals or SSD multiclass. Oriented-box profiles need one scale for both axes, but accept the whole-pixel rounding of a resize; see [YOLO26 oriented boxes](#yolo26-oriented-boxes).
+Pass one valid region of interest (ROI) per BoxDecode call. For an ROI list, use capacity 1. Keep the current frame's Preproc metadata with the model outputs. Leave the original dimensions unset or match the full source frame, not the ROI.
 
-A Preproc that crops a region of interest (ROI) and letterboxes or stretches it into the model canvas publishes, for each frame, the affine that maps model coordinates back to the full source frame. The detection profiles decode every frame with the affine its preprocess published, so boxes come out in source-frame pixels for a single ROI, a centered or non-centered letterbox, a stretch and a whole frame alike. The source frame is the uncropped image, never the ROI. Whole-frame detections are reported in source-frame pixels. Ingress that publishes only the image dimensions, with no affine, keeps the whole-frame mapping.
+Selection and NMS stay in model coordinates. The decoder maps accepted boxes to source pixels and clips them to the image. Missing or conflicting transforms for Crop are errors.
 
-Pass one ROI per BoxDecode call. For an ROI-list buffer, use capacity 1.
-
-| Profile | Single ROI, crop or stretch |
+| Profile | Mapping to source pixels |
 | --- | --- |
-| YOLO26, YOLOv5, YOLOv6, YOLOv7, YOLOv8 to YOLOv11, YOLOX, decoded YOLO, EfficientDet, CenterNet, DETR, DetrFocal, SSD (not the 91-class multiclass SSD recipes) | Boxes in source-frame pixels |
-| YOLOX segmentation and pose, oriented boxes | Boxes in source-frame pixels (oriented boxes need one scale for both axes) |
-| Pose, segmentation (YOLOv5, v7, v8, v9, v10, YOLO26), RCNN proposals, 91-class multiclass SSD | Fails, naming the profile |
-| Segment Anything | Fails: it needs the whole image resized once |
+| YOLO detection (including YOLOX), decoded YOLO, EfficientDet, CenterNet, DETR, DetrFocal | Boxes follow the frame's affine, including for Crop. |
+| YOLO26 and YOLOv8 (DFL) pose | Letterbox or Crop: boxes and keypoints |
+| YOLO26, YOLOv5, v7, v8, v9 and v10 segmentation | Letterbox or Crop: boxes only |
+| SSD, including 91-class SSD-Mobile-300-v1 and SSDlite-Mobile-320-v1 | Select the ROI, then use `ResizeMode::Stretch` only. Crop and Letterbox are not supported. |
+| Combined YOLOX segmentation and pose | Boxes and keypoints |
+| [Oriented boxes](#yolo26-oriented-boxes) | One scale for both axes, allowing whole-pixel rounding |
+| RCNN proposals, Segment Anything | Whole image only |
 
-A profile fails instead of decoding in whole-frame coordinates because its kernel accepts no transform. It still decodes whole frames. A Crop resize requested for such a profile fails when the graph is built.
+YOLO masks stay on the model grid. To overlay a mask, first scale the mask cell coordinates from the grid to the model canvas (for example, by 4 on each axis for 160×160 to 640×640). Then apply that frame's model-to-original affine. Do not apply it directly to grid indices.
+
+Dimensions alone describe a whole frame. If the installed kernel cannot use the transform for pose, segmentation or 91-class multiclass SSD, BoxDecode rejects ROIs, Crop and off-center padding rather than shifting results. Use whole-frame preprocessing with centered padding where applicable, or install a package that supports the transform.

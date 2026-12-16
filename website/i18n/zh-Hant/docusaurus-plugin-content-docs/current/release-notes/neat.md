@@ -32,6 +32,10 @@ SiMa.ai Neat Library 的版本資訊。
 
 - `UsbCameraInput` 可擷取未壓縮的 YUYV 模式。將 `UsbCameraInputOptions::format` 設為 `UsbCameraFormat::YUYV`；`usb_camera_info()` 會檢查確切的模式，並傳回攝影機的色彩矩陣、範圍和色度資訊。將它們傳給 `PreprocOptions::input_color` 以對影格執行模型，並傳給 `ColorConvertOptions::input_colorimetry` 以轉換為 H.264 所需的 NV12。`SimaEncodeOptions::input_policy = EncoderInputPolicy::RequireDirect` 會拒絕編碼器前的任何 CPU 轉換。預設格式仍為 MJPEG。請參閱[使用 USB 攝影機](/develop-apps/advanced-concepts/usb-camera-input#capture-yuyv)。
 
+### BoxDecode 座標 {#v070-boxdecode}
+
+- 搭配相容的核心時，[BoxDecode](/reference/boxdecode_decode_types#crop-coordinate-mapping) 現在可將 YOLO 姿態與分割及 91 類別多類別 SSD（僅限 Stretch）的單一 ROI 結果對應至來源影像的像素座標。YOLO 遮罩保留在模型網格上。修正：即使先前的影格已置中，僅支援完整影格的解碼器也會拒絕未置中的信箱式調整，而不會傳回偏移的邊界框。
+
 ### 棄用項目 {#v070-deprecations}
 
 - C++ 和 PyNeat 的 `RunAdvancedOptions::prepare_output_cpu_visible` 已棄用，並將於 1.0 移除。請勿設定此欄位。Core 會在對應輸出張量時處理 CPU 存取所需的同步。
