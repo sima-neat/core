@@ -376,9 +376,9 @@ ResolvedCamera camera_from_info(const UsbCameraInputOptions& opt, const UsbCamer
                              "since, or the info is for another camera. Call usb_camera_info "
                              "again and pass the new info.");
   // The sampling was read in the recorded mode; another mode may sample differently.
-  if (info.width != 0 &&
-      (info.width != opt.width || info.height != opt.height ||
-       info.framerate_num != opt.framerate_num || info.framerate_den != opt.framerate_den))
+  if (info.width != 0 && (info.width != opt.width || info.height != opt.height ||
+                          !fraction_equal(info.framerate_num, info.framerate_den, opt.framerate_num,
+                                          opt.framerate_den)))
     camera.sampling = FormatTag::Auto;
   return camera;
 }

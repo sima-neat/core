@@ -800,6 +800,12 @@ void check_decode_format_check() {
     info.height = opt.height;
     refused(linear(from_info(), decode(FormatTag::NV16)), "JPEG 4:2:2 for out_format=NV16",
             "JPEG 4:2:0", "sampling read in this mode");
+    info.framerate_num = opt.framerate_num * 2;
+    info.framerate_den = opt.framerate_den * 2;
+    refused(linear(from_info(), decode(FormatTag::NV16)), "JPEG 4:2:2 for out_format=NV16",
+            "JPEG 4:2:0", "sampling read at an equal frame rate");
+    info.framerate_num = opt.framerate_num;
+    accepted(linear(from_info(), decode(FormatTag::NV16)), "sampling read at another frame rate");
     info.width = info.height = info.framerate_num = info.framerate_den = 0;
     refused(linear(from_info(), decode(FormatTag::NV16)), "JPEG 4:2:2 for out_format=NV16",
             "JPEG 4:2:0", "sampling without a recorded mode");
