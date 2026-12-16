@@ -204,7 +204,8 @@ int main() {
     require_neat_error([&] { (void)decode(opt); }, simaai::neat::error_codes::kMediaCaps,
                        "Upstream caps: video/x-h264", "source_fps");
 
-    opt.source_fps = 30;
+    // Not 30 and not the average of the frame durations (about 24): it can only come from here.
+    opt.source_fps = 20;
     for (const bool queue : {true, false}) {
       for (const bool au : {true, false}) {
         opt.insert_queue = queue;
@@ -213,6 +214,8 @@ int main() {
         require(decoded.pts == variable_base.pts,
                 describe(opt) + ": expected " + std::to_string(variable_base.pts.size()) +
                     " frames with the demuxed PTS, got " + std::to_string(decoded.pts.size()));
+        require_contains(decoded.caps, "framerate=(fraction)20/1",
+                         describe(opt) + ": the decoder should negotiate source_fps");
         std::cout << "[INFO] " << describe(opt) << ": " << decoded.pts.size() << " frames, caps "
                   << decoded.caps << "\n";
       }
