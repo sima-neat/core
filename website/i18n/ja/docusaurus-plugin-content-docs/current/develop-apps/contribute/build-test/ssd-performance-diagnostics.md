@@ -30,13 +30,13 @@ description: 受け入れ契約を変更せずに性能の証拠を保持する
 
 `rss_peak_kb` はプロセス存続期間中のピーク (`ru_maxrss`) で、計測ループの後に読み取ります。アーカイブの読み込み、画像のデコード、グラフ構築、ウォームアップ、計測、レイテンシ収集、マップされたライブラリを含みます。どの割り当てがメモリを所有するかは特定できず、プロセスにマップされていないアクセラレーターメモリも含みません。
 
-このシナリオは週次の long スイートで、`--include-long` が選択する最後のマトリクスシナリオとして実行されます。結果は、エントリーポイント、Platform ビルド、モデルアーカイブ、画像、Core ランタイムとヘッダーがすべて同じ場合にのみ比較してください。テスト実行ファイルは `RunOptions{}` などの既定オプションをビルド時のヘッダーからコンパイルするため、別の Core ランタイムに対して実行しないでください。CI のマトリクスステップは `SIMA_MPK_EXTRACT_ROOT` と `SIMA_GST_REGISTRY_DIR` を設定しないため、モデル展開は既定のストレージを、GStreamer レジストリは `/tmp` を使用します。CTest ステップは両方の変数を設定します。
+このシナリオは週次の long スイートで、`--include-long` が選択する最後のマトリクスシナリオとして実行されます。CI はこのシナリオを性能マトリクス経由でのみ実行します。CTest エントリーには `long` ラベルが付いており、CI の性能 CTest ステップはこれを除外するため、ローカルまたはインストール済み環境での確認にはそのエントリーを自分で実行してください。結果は、エントリーポイント、Platform ビルド、モデルアーカイブ、画像、Core ランタイムとヘッダーがすべて同じ場合にのみ比較してください。テスト実行ファイルは `RunOptions{}` などの既定オプションをビルド時のヘッダーからコンパイルするため、別の Core ランタイムに対して実行しないでください。CI のマトリクスステップは `SIMA_MPK_EXTRACT_ROOT` と `SIMA_GST_REGISTRY_DIR` を設定しないため、モデル展開は既定のストレージを、GStreamer レジストリは `/tmp` を使用します。
 
 どのフェーズでメモリ使用量が増えるかを確認するには、DevKit 上でインストール済み実行ファイルを実行し、プロセスの外部からサンプリングします。
 
 ```bash
 : "${CORE_TESTS:?set the installed target test directory}"
-: "${SIMA_YOLO_TAR:?set to the Model Browser yolov8s_w8a8_mpk.tar.gz}"
+export SIMA_YOLO_TAR="${SIMA_YOLO_TAR:?set to the Model Browser yolov8s_w8a8_mpk.tar.gz}"
 "$CORE_TESTS/perf_yolov8s_boxdecode_test" > boxdecode-metrics.json &
 pid=$!
 while kill -0 "$pid" 2> /dev/null; do
@@ -73,7 +73,7 @@ wait "$pid"
 : "${CORE_ROOT:?set the target Core checkout path}"
 : "${CORE_TESTS:?set the installed target test directory}"
 : "${SIMA_HARDWARE_SUPERVISOR_SOCKET:?use an admitted hardware-test scope}"
-: "${SIMA_YOLO_TAR:?set to the Model Browser yolov8s_w8a8_mpk.tar.gz}"
+export SIMA_YOLO_TAR="${SIMA_YOLO_TAR:?set to the Model Browser yolov8s_w8a8_mpk.tar.gz}"
 cd "$CORE_ROOT"
 export SIMA_NEAT_METRICS_RETAIN_TRACE=1
 export SIMA_NEAT_METRICS_TRACE_DIR="$CORE_ROOT/boxdecode-diagnostic-traces"

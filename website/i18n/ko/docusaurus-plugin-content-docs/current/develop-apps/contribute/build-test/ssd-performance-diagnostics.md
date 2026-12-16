@@ -52,19 +52,21 @@ Scheduler는 검증된 구성원을 Runner를 통해 제출합니다.
 알려 주지 않으며, 프로세스에 매핑되지 않은 가속기 메모리는 포함하지 않습니다.
 
 이 시나리오는 주간 long 스위트에서 `--include-long`이 선택하는 마지막 매트릭스
-시나리오로 실행됩니다. 진입점, Platform 빌드, 모델 아카이브, 이미지, Core
+시나리오로 실행됩니다. CI는 이 시나리오를 성능 매트릭스를 통해서만 실행합니다.
+CTest 항목에는 `long` 레이블이 있고 CI의 성능 CTest 단계는 이를 제외하므로, 로컬
+또는 설치된 환경에서 확인하려면 해당 항목을 직접 실행하세요. 진입점, Platform 빌드, 모델 아카이브, 이미지, Core
 런타임 및 헤더가 모두 같은 결과만 비교하세요. 테스트 실행 파일은
 `RunOptions{}` 같은 기본 옵션을 빌드할 때 사용한 헤더로 컴파일하므로 다른 Core
 런타임에서 실행하지 마세요. CI의 매트릭스 단계는 `SIMA_MPK_EXTRACT_ROOT`와
 `SIMA_GST_REGISTRY_DIR`를 설정하지 않으므로 모델 추출은 기본 저장소를 사용하고
-GStreamer 레지스트리는 `/tmp`를 사용합니다. CTest 단계는 두 변수를 모두 설정합니다.
+GStreamer 레지스트리는 `/tmp`를 사용합니다.
 
 어느 단계에서 메모리 사용량이 늘어나는지 확인하려면 DevKit에서 설치된 실행
 파일을 실행하고 프로세스 외부에서 샘플링하세요.
 
 ```bash
 : "${CORE_TESTS:?set the installed target test directory}"
-: "${SIMA_YOLO_TAR:?set to the Model Browser yolov8s_w8a8_mpk.tar.gz}"
+export SIMA_YOLO_TAR="${SIMA_YOLO_TAR:?set to the Model Browser yolov8s_w8a8_mpk.tar.gz}"
 "$CORE_TESTS/perf_yolov8s_boxdecode_test" > boxdecode-metrics.json &
 pid=$!
 while kill -0 "$pid" 2> /dev/null; do
@@ -118,7 +120,7 @@ wait "$pid"
 : "${CORE_ROOT:?set the target Core checkout path}"
 : "${CORE_TESTS:?set the installed target test directory}"
 : "${SIMA_HARDWARE_SUPERVISOR_SOCKET:?use an admitted hardware-test scope}"
-: "${SIMA_YOLO_TAR:?set to the Model Browser yolov8s_w8a8_mpk.tar.gz}"
+export SIMA_YOLO_TAR="${SIMA_YOLO_TAR:?set to the Model Browser yolov8s_w8a8_mpk.tar.gz}"
 cd "$CORE_ROOT"
 export SIMA_NEAT_METRICS_RETAIN_TRACE=1
 export SIMA_NEAT_METRICS_TRACE_DIR="$CORE_ROOT/boxdecode-diagnostic-traces"

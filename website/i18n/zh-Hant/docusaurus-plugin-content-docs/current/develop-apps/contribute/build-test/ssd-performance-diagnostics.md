@@ -46,18 +46,20 @@ Core 擁有輸出線路格式；Kernels 擁有數值操作。Scheduler 透過 Ru
 指出記憶體屬於哪個配置，也不包含未對映到程序中的加速器記憶體。
 
 此情境在每週 long 套件中執行，是 `--include-long` 所選的最後一個矩陣情境。
+CI 只透過效能矩陣執行此情境。CTest 項目帶有 `long` 標籤，而 CI 的效能 CTest
+步驟會排除該標籤，因此進行本機或已安裝環境的檢查時，請自行執行該項目。
 只比較進入點、Platform 組建、模型封存檔、影像以及 Core 執行階段與標頭都相同的
 結果。測試執行檔會以建置時的標頭編譯 `RunOptions{}` 等預設選項，因此請勿以其他
 Core 執行階段執行它。在 CI 中，矩陣步驟不設定 `SIMA_MPK_EXTRACT_ROOT` 與
 `SIMA_GST_REGISTRY_DIR`，因此模型解壓縮使用預設儲存位置，GStreamer 登錄檔使用
-`/tmp`。CTest 步驟會設定這兩個變數。
+`/tmp`。
 
 若要查看哪個階段使記憶體用量增加，請在 DevKit 上執行已安裝的執行檔，並從程序
 外部取樣：
 
 ```bash
 : "${CORE_TESTS:?set the installed target test directory}"
-: "${SIMA_YOLO_TAR:?set to the Model Browser yolov8s_w8a8_mpk.tar.gz}"
+export SIMA_YOLO_TAR="${SIMA_YOLO_TAR:?set to the Model Browser yolov8s_w8a8_mpk.tar.gz}"
 "$CORE_TESTS/perf_yolov8s_boxdecode_test" > boxdecode-metrics.json &
 pid=$!
 while kill -0 "$pid" 2> /dev/null; do
@@ -105,7 +107,7 @@ wait "$pid"
 : "${CORE_ROOT:?set the target Core checkout path}"
 : "${CORE_TESTS:?set the installed target test directory}"
 : "${SIMA_HARDWARE_SUPERVISOR_SOCKET:?use an admitted hardware-test scope}"
-: "${SIMA_YOLO_TAR:?set to the Model Browser yolov8s_w8a8_mpk.tar.gz}"
+export SIMA_YOLO_TAR="${SIMA_YOLO_TAR:?set to the Model Browser yolov8s_w8a8_mpk.tar.gz}"
 cd "$CORE_ROOT"
 export SIMA_NEAT_METRICS_RETAIN_TRACE=1
 export SIMA_NEAT_METRICS_TRACE_DIR="$CORE_ROOT/boxdecode-diagnostic-traces"

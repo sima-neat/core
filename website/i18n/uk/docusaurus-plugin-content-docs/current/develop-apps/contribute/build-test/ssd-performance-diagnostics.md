@@ -57,20 +57,23 @@ p99 стадії 0,85 ms абсолютна. Запис CTest `yolov8s_boxdecode
 прискорювача, не відображеної в процес.
 
 Сценарій виконується в щотижневому наборі long як останній сценарій матриці,
-вибраний `--include-long`. Порівнюйте лише результати з однаковою точкою входу,
+вибраний `--include-long`. CI запускає його лише через матрицю продуктивності.
+Запис CTest має мітку `long`, яку крок CTest продуктивності в CI виключає, тому
+для локальних або встановлених перевірок запускайте цей запис самостійно.
+Порівнюйте лише результати з однаковою точкою входу,
 збіркою Platform, архівом моделі, зображенням, середовищем виконання й заголовками
 Core. Тестовий виконуваний файл компілює типові параметри, як-от `RunOptions{}`,
 із заголовків, з якими його зібрано, тому не запускайте його з іншим середовищем
 виконання Core. У CI крок матриці не встановлює `SIMA_MPK_EXTRACT_ROOT` і
 `SIMA_GST_REGISTRY_DIR`, тому модель розпаковується в типове сховище, а реєстр
-GStreamer використовує `/tmp`. Крок CTest встановлює обидві змінні.
+GStreamer використовує `/tmp`.
 
 Щоб побачити, на якій фазі зростає використання пам'яті, запустіть встановлений
 виконуваний файл на DevKit і знімайте вибірки ззовні процесу:
 
 ```bash
 : "${CORE_TESTS:?set the installed target test directory}"
-: "${SIMA_YOLO_TAR:?set to the Model Browser yolov8s_w8a8_mpk.tar.gz}"
+export SIMA_YOLO_TAR="${SIMA_YOLO_TAR:?set to the Model Browser yolov8s_w8a8_mpk.tar.gz}"
 "$CORE_TESTS/perf_yolov8s_boxdecode_test" > boxdecode-metrics.json &
 pid=$!
 while kill -0 "$pid" 2> /dev/null; do
@@ -126,7 +129,7 @@ wait "$pid"
 : "${CORE_ROOT:?set the target Core checkout path}"
 : "${CORE_TESTS:?set the installed target test directory}"
 : "${SIMA_HARDWARE_SUPERVISOR_SOCKET:?use an admitted hardware-test scope}"
-: "${SIMA_YOLO_TAR:?set to the Model Browser yolov8s_w8a8_mpk.tar.gz}"
+export SIMA_YOLO_TAR="${SIMA_YOLO_TAR:?set to the Model Browser yolov8s_w8a8_mpk.tar.gz}"
 cd "$CORE_ROOT"
 export SIMA_NEAT_METRICS_RETAIN_TRACE=1
 export SIMA_NEAT_METRICS_TRACE_DIR="$CORE_ROOT/boxdecode-diagnostic-traces"
