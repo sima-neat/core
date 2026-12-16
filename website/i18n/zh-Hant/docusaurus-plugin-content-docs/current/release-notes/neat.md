@@ -18,7 +18,7 @@ SiMa.ai Neat Library 的版本資訊。
 - Neat Library 的 C++ ABI 現在是 8（`libsima_neat.so.8`）。`OutputOptions` 和 `Model::RouteOptions` 新增了欄位。請使用相符的標頭及執行階段套件，重新建置 C++ 應用程式、外掛程式與 Python 繫結。
 - C++ 和 Python 的 `queue_depth` 預設值現為 `-1`。若要沿用預設組態，請勿設定此值。明確指定 4 時，現在在 `Realtime` 下為 4（先前為 2）、在 `Reliable` 下為 4（先前為 8），同步執行也為 4（先前為 1）。未設定深度時，具有分支或具名輸入／輸出的非同步圖形會由所有輸出共用裝置記憶體樣本上限：`Realtime` 為 4 個（先前為 6 個）、`Balanced` 為 6 個、`Reliable` 為 10 個（先前為 6 個）。沒有名稱的簡單線性圖形維持區段本身的視窗。
 - 現在讀取 `Sample.tensor` 或 `Sample.tensors` 時，PyNeat 會複製張量的中繼資料。編輯中繼資料後，請將張量或清單指派回樣本的欄位。張量資料仍會共用。
-- 現在 `MetadataSender` 在建立時會拒絕超出 1 到 65535 範圍的目的地連接埠（`metadata_port_base + channel`）：`ok()` 為 `false`，`err` 會說明原因，而 `pyneat.MetadataSender` 會引發 `RuntimeError`。以前，總和為 0 或大於 65535 時，傳送器在建立時仍會接受該值（負數總和原本就會被拒絕）。大於 65535 的總和會送往該值除以 65536 的餘數所對應的連接埠：若結果是有效的連接埠，資料會送達該連接埠，且傳送回報成功；若結果為 0，則與總和為 0 時相同，第一次傳送會失敗。請修正設定中的連接埠基數或頻道。
+- 現在 `MetadataSender` 在建立時會拒絕超出 1 到 65535 範圍的目的地連接埠（`metadata_port_base + channel`）：`ok()` 為 `false`，`err` 會說明原因，而 `pyneat.MetadataSender` 會引發 `RuntimeError`。以前，總和為 0，或總和大於 65535 但仍在 `int` 範圍內時，傳送器在建立時仍會接受該值（負數總和原本就會被拒絕）。傳送器會以該總和除以 65536 的餘數作為連接埠：若結果是有效的連接埠，資料會傳送到該連接埠，且傳送回報成功；若結果為 0，第一次傳送會失敗。請修正設定中的連接埠基數或頻道。
 
 ### 圖形輸出名稱 {#v070-graph-outputs}
 
