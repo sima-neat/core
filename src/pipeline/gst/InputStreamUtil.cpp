@@ -506,50 +506,28 @@ bool gst_structure_read_legacy_preprocess_roi_fields_local(const GstStructure* s
   return !validate_preprocess_roi_list_local(*meta).has_value();
 }
 
-bool ensure_custom_meta_structure_mutable(GstBuffer* buffer, const char* meta_name,
-                                          GstCustomMeta** meta_out, GstStructure** structure_out) {
-  if (!buffer || !meta_name || !meta_out || !structure_out) {
-    return false;
+// Legacy GstSimaMeta writers: materialise the compact frame header first, then
+// edit the GstSimaMeta structure in place (added when missing).
+GstStructure* sima_meta_structure_for_legacy_write(GstBuffer* buffer) {
+  if (!buffer) {
+    return nullptr;
   }
   // A legacy writer is an explicit representation boundary. Never add a
   // second current-frame authority alongside the compact immutable header.
-  if (std::strcmp(meta_name, "GstSimaMeta") == 0) {
-    std::string error;
-    const auto* frame = simaai::gst::tensor_buffer_frame_metadata(buffer, &error);
-    if (!error.empty()) {
+  std::string error;
+  const auto* frame = simaai::gst::tensor_buffer_frame_metadata(buffer, &error);
+  if (!error.empty()) {
+    throw std::runtime_error(error);
+  }
+  if (frame) {
+    if (!gst_buffer_is_writable(buffer)) {
+      return nullptr;
+    }
+    if (!simaai::gst::tensor_buffer_materialize_frame_metadata(buffer, &error)) {
       throw std::runtime_error(error);
     }
-    if (frame) {
-      if (!gst_buffer_is_writable(buffer)) {
-        return false;
-      }
-      if (!simaai::gst::tensor_buffer_materialize_frame_metadata(buffer, &error)) {
-        throw std::runtime_error(error);
-      }
-    }
   }
-  GstCustomMeta* meta = gst_buffer_get_custom_meta(buffer, meta_name);
-  if (!meta) {
-    if (!gst_buffer_is_writable(buffer)) {
-      return false;
-    }
-    meta = gst_buffer_add_custom_meta(buffer, meta_name);
-  }
-  if (!meta) {
-    return false;
-  }
-  GstStructure* s = gst_custom_meta_get_structure(meta);
-  if (!s) {
-    return false;
-  }
-  // GstCustomMeta's structure follows the writability of its owning buffer.
-  if (!gst_buffer_is_writable(buffer)) {
-    return false;
-  }
-
-  *meta_out = meta;
-  *structure_out = s;
-  return true;
+  return sima_meta_structure_for_write(buffer, SimaMetaWrite::AddIfMissing);
 }
 
 std::optional<std::string> validate_axis_perm_vector_local(const std::vector<int>& perm,
@@ -2668,27 +2646,54 @@ int64_t next_input_frame_id() {
   return simaai::runtime::gstreamer::next_input_frame_id();
 }
 
+namespace {
+// Scheduler can register GstSimaMeta after gst_init(); look it up lazily.
+// Cache only a valid custom registration so an early miss cannot hide it.
+const GstMetaInfo* sima_meta_info() {
+  static std::atomic<const GstMetaInfo*> cached{nullptr};
+  const GstMetaInfo* info = cached.load(std::memory_order_acquire);
+  if (info) {
+    return info;
+  }
+  info = gst_meta_get_info("GstSimaMeta");
+  if (!info || !gst_meta_info_is_custom(info)) {
+    return nullptr;
+  }
+  cached.store(info, std::memory_order_release);
+  return info;
+}
+} // namespace
+
+GstCustomMeta* sima_meta_find(GstBuffer* buffer) {
+  const GstMetaInfo* info = buffer ? sima_meta_info() : nullptr;
+  return info ? reinterpret_cast<GstCustomMeta*>(gst_buffer_get_meta(buffer, info->api)) : nullptr;
+}
+
+GstStructure* sima_meta_structure_for_write(GstBuffer* buffer, SimaMetaWrite mode) {
+  if (!buffer || !gst_buffer_is_writable(buffer)) {
+    return nullptr;
+  }
+  const GstMetaInfo* info = sima_meta_info();
+  if (!info) {
+    return nullptr;
+  }
+  auto* meta = reinterpret_cast<GstCustomMeta*>(gst_buffer_get_meta(buffer, info->api));
+  if (!meta && mode == SimaMetaWrite::AddIfMissing) {
+    meta = reinterpret_cast<GstCustomMeta*>(gst_buffer_add_meta(buffer, info, nullptr));
+  }
+  return meta ? gst_custom_meta_get_structure(meta) : nullptr;
+}
+
 bool maybe_add_simaai_meta(GstBuffer* buffer, int64_t frame_id, const InputOptions& opt) {
 #if SIMA_HAS_SIMAAI_POOL
-  if (!buffer || !gst_buffer_is_writable(buffer))
+  if (!buffer)
     return false;
   dump_sima_meta(buffer, "maybe_add_simaai_meta(before)");
-  GstCustomMeta* meta = gst_buffer_get_custom_meta(buffer, "GstSimaMeta");
-  if (!meta) {
-    meta = gst_buffer_add_custom_meta(buffer, "GstSimaMeta");
-  }
-  if (!meta) {
-    if (pipeline_internal::env_bool("SIMA_INPUTSTREAM_META_DEBUG", false)) {
-      std::fprintf(stderr, "[DBG] GstSimaMeta add failed (buffer=%p)\n",
-                   static_cast<void*>(buffer));
-    }
-    return false;
-  }
-  GstStructure* s = gst_custom_meta_get_structure(meta);
+  GstStructure* s = sima_meta_structure_for_write(buffer, SimaMetaWrite::AddIfMissing);
   if (!s) {
-    if (pipeline_internal::env_bool("SIMA_INPUTSTREAM_META_DEBUG", false)) {
-      std::fprintf(stderr, "[DBG] GstSimaMeta missing structure (buffer=%p)\n",
-                   static_cast<void*>(buffer));
+    if (pipeline_internal::inputstream_meta_debug_enabled()) {
+      std::fprintf(stderr, "[DBG] GstSimaMeta not writable (buffer=%p writable=%d)\n",
+                   static_cast<void*>(buffer), gst_buffer_is_writable(buffer) ? 1 : 0);
     }
     return false;
   }
@@ -2701,7 +2706,7 @@ bool maybe_add_simaai_meta(GstBuffer* buffer, int64_t frame_id, const InputOptio
                     G_TYPE_STRING, "0", "origin_stage_id", G_TYPE_STRING, name.c_str(),
                     "origin_output_slot", G_TYPE_INT, 0, "timestamp", G_TYPE_UINT64,
                     static_cast<guint64>(0), nullptr);
-  if (pipeline_internal::env_bool("SIMA_INPUTSTREAM_META_DEBUG", false)) {
+  if (pipeline_internal::inputstream_meta_debug_enabled()) {
     std::fprintf(stderr, "[DBG] GstSimaMeta set name=%s frame=%lld\n", name.c_str(),
                  static_cast<long long>(frame_id));
   }
@@ -2715,26 +2720,8 @@ bool maybe_add_simaai_meta(GstBuffer* buffer, int64_t frame_id, const InputOptio
 #endif
 }
 
-void maybe_update_simaai_meta_name(GstBuffer* buffer, const std::string& name) {
-#if SIMA_HAS_SIMAAI_POOL
-  if (!buffer || name.empty() || !gst_buffer_is_writable(buffer))
-    return;
-  GstCustomMeta* meta = gst_buffer_get_custom_meta(buffer, "GstSimaMeta");
-  if (!meta)
-    return;
-  GstStructure* s = gst_custom_meta_get_structure(meta);
-  if (!s)
-    return;
-  gst_structure_set(s, "buffer-name", G_TYPE_STRING, name.c_str(), "origin_stage_id", G_TYPE_STRING,
-                    name.c_str(), nullptr);
-#else
-  (void)buffer;
-  (void)name;
-#endif
-}
-
 void dump_buffer_memories(GstBuffer* buffer, const char* label) {
-  if (!pipeline_internal::env_bool("SIMA_INPUTSTREAM_META_DEBUG", false))
+  if (!pipeline_internal::inputstream_meta_debug_enabled())
     return;
   const char* tag = label ? label : "buffer";
   if (!buffer) {
@@ -2759,7 +2746,7 @@ void dump_buffer_memories(GstBuffer* buffer, const char* label) {
 }
 
 void dump_sima_meta(GstBuffer* buffer, const char* label) {
-  if (!pipeline_internal::env_bool("SIMA_INPUTSTREAM_META_DEBUG", false))
+  if (!pipeline_internal::inputstream_meta_debug_enabled())
     return;
 #if SIMA_HAS_SIMAAI_POOL
   const char* tag = label ? label : "buffer";
@@ -2767,7 +2754,7 @@ void dump_sima_meta(GstBuffer* buffer, const char* label) {
     std::fprintf(stderr, "[DBG] %s GstSimaMeta=missing (null buffer)\n", tag);
     return;
   }
-  GstCustomMeta* meta = gst_buffer_get_custom_meta(buffer, "GstSimaMeta");
+  GstCustomMeta* meta = sima_meta_find(buffer);
   if (!meta) {
     std::fprintf(stderr, "[DBG] %s GstSimaMeta=missing\n", tag);
     return;
@@ -2777,10 +2764,8 @@ void dump_sima_meta(GstBuffer* buffer, const char* label) {
     std::fprintf(stderr, "[DBG] %s GstSimaMeta=missing-structure\n", tag);
     return;
   }
-  bool writable = true;
-#if defined(GST_STRUCTURE_IS_WRITABLE)
-  writable = GST_STRUCTURE_IS_WRITABLE(s);
-#endif
+  // GstCustomMeta structures are writable exactly when their buffer is.
+  const bool writable = gst_buffer_is_writable(buffer);
   const char* name = gst_structure_get_string(s, "buffer-name");
   gint64 frame_id = 0;
   gint64 phys_addr = 0;
@@ -2796,7 +2781,7 @@ void dump_sima_meta(GstBuffer* buffer, const char* label) {
 }
 
 void dump_sima_meta_full(GstBuffer* buffer, const char* label) {
-  if (!pipeline_internal::env_bool("SIMA_INPUTSTREAM_META_DEBUG", false))
+  if (!pipeline_internal::inputstream_meta_debug_enabled())
     return;
 #if SIMA_HAS_SIMAAI_POOL
   const char* tag = label ? label : "buffer";
@@ -2804,7 +2789,7 @@ void dump_sima_meta_full(GstBuffer* buffer, const char* label) {
     std::fprintf(stderr, "[DBG] %s GstSimaMeta=missing (null buffer)\n", tag);
     return;
   }
-  GstCustomMeta* meta = gst_buffer_get_custom_meta(buffer, "GstSimaMeta");
+  GstCustomMeta* meta = sima_meta_find(buffer);
   if (!meta) {
     std::fprintf(stderr, "[DBG] %s GstSimaMeta=missing\n", tag);
     return;
@@ -2814,10 +2799,8 @@ void dump_sima_meta_full(GstBuffer* buffer, const char* label) {
     std::fprintf(stderr, "[DBG] %s GstSimaMeta=missing-structure\n", tag);
     return;
   }
-  bool writable = true;
-#if defined(GST_STRUCTURE_IS_WRITABLE)
-  writable = GST_STRUCTURE_IS_WRITABLE(s);
-#endif
+  // GstCustomMeta structures are writable exactly when their buffer is.
+  const bool writable = gst_buffer_is_writable(buffer);
   const char* name = gst_structure_get_string(s, "buffer-name");
   const char* stream_id = gst_structure_get_string(s, "stream-id");
   gint64 frame_id = 0;
@@ -2863,7 +2846,7 @@ void debug_input_buffer_release(GstBuffer* buffer, const char* where) {
     return;
   if (!pipeline_internal::env_bool("SIMA_DEBUG_INPUT_POOL", false) &&
       !pipeline_internal::env_bool("SIMA_INPUTSTREAM_ALLOC_DEBUG", false) &&
-      !pipeline_internal::env_bool("SIMA_INPUTSTREAM_META_DEBUG", false)) {
+      !pipeline_internal::inputstream_meta_debug_enabled()) {
     return;
   }
   GstMemory* mem0 = gst_buffer_peek_memory(buffer, 0);
@@ -2889,15 +2872,9 @@ bool update_simaai_meta_fields(GstBuffer* buffer, const std::optional<int64_t>& 
 #if SIMA_HAS_SIMAAI_POOL
   if (!buffer)
     return false;
-  GstCustomMeta* meta = gst_buffer_get_custom_meta(buffer, "GstSimaMeta");
-  if (!meta)
-    return false;
-  GstStructure* s = gst_custom_meta_get_structure(meta);
+  GstStructure* s = sima_meta_structure_for_write(buffer, SimaMetaWrite::Existing);
   if (!s)
     return false;
-  if (!gst_buffer_is_writable(buffer)) {
-    return false;
-  }
   if (frame_id_override.has_value()) {
     gst_structure_set(s, "frame-id", G_TYPE_INT64, static_cast<gint64>(*frame_id_override),
                       nullptr);
@@ -2976,24 +2953,26 @@ SampleTimingOverrides sample_timing_overrides_from_sample(const Sample& sample) 
 }
 
 bool write_sample_timing_to_gst_buffer(GstBuffer* buffer, const SampleTimingOverrides& timing) {
-  if (!pipeline_internal::sample_timing_gst_detail::apply_to_buffer_header(buffer, timing)) {
+  if (!buffer) {
     return false;
   }
 
 #if SIMA_HAS_SIMAAI_POOL
-  GstCustomMeta* custom = nullptr;
-  GstStructure* s = nullptr;
-  if (!ensure_custom_meta_structure_mutable(buffer, "GstSimaMeta", &custom, &s)) {
-    return timing.empty();
-  }
-  (void)pipeline_internal::sample_timing_gst_detail::write_to_structure(s, timing);
-  (void)custom;
-#else
-  if (!timing.empty()) {
-    return true;
+  if (auto* s = sima_meta_structure_for_legacy_write(buffer)) {
+    (void)pipeline_internal::sample_timing_gst_detail::apply_to_buffer_header(buffer, timing);
+    return pipeline_internal::sample_timing_gst_detail::write_to_structure(s, timing);
   }
 #endif
+  if (!gst_buffer_is_writable(buffer)) {
+    return timing.empty();
+  }
+  // Keep the writable header-only behavior when GstSimaMeta is not registered.
+  (void)pipeline_internal::sample_timing_gst_detail::apply_to_buffer_header(buffer, timing);
+#if SIMA_HAS_SIMAAI_POOL
+  return timing.empty();
+#else
   return true;
+#endif
 }
 
 void restore_sample_timing_from_gst_buffer(GstBuffer* buffer, Sample* out) {
@@ -3079,15 +3058,14 @@ bool write_simaai_preprocess_meta(GstBuffer* buffer, const PreprocessRuntimeMeta
     }
     return false;
   }
-  GstCustomMeta* custom = nullptr;
-  GstStructure* s = nullptr;
-  if (!ensure_custom_meta_structure_mutable(buffer, "GstSimaMeta", &custom, &s)) {
+  GstStructure* s = sima_meta_structure_for_legacy_write(buffer);
+  if (!s) {
     if (trace) {
       std::fprintf(stderr,
                    "[PREPROC_META_TRACE] write failed: GstSimaMeta is not mutable "
                    "buffer=%p writable=%d has_meta=%d\n",
                    static_cast<void*>(buffer), gst_buffer_is_writable(buffer) ? 1 : 0,
-                   gst_buffer_get_custom_meta(buffer, "GstSimaMeta") ? 1 : 0);
+                   sima_meta_find(buffer) ? 1 : 0);
     }
     return false;
   }
@@ -3141,9 +3119,8 @@ bool merge_simaai_preprocess_axis_perm(GstBuffer* buffer, const std::vector<int>
       perm_error.has_value()) {
     return false;
   }
-  GstCustomMeta* custom = nullptr;
-  GstStructure* s = nullptr;
-  if (!ensure_custom_meta_structure_mutable(buffer, "GstSimaMeta", &custom, &s)) {
+  GstStructure* s = sima_meta_structure_for_legacy_write(buffer);
+  if (!s) {
     return false;
   }
   return gst_structure_set_int_vector_field_local(s, "preproc_axis_perm", axis_perm);
@@ -3244,7 +3221,7 @@ std::optional<PreprocessRuntimeMeta> read_simaai_preprocess_meta(GstBuffer* buff
     return facts ? std::optional<PreprocessRuntimeMeta>(preprocess_from_compact_facts(*facts))
                  : std::nullopt;
   }
-  GstCustomMeta* custom = gst_buffer_get_custom_meta(buffer, "GstSimaMeta");
+  GstCustomMeta* custom = sima_meta_find(buffer);
   GstStructure* s = custom ? gst_custom_meta_get_structure(custom) : nullptr;
   if (!s)
     return std::nullopt;
@@ -3344,7 +3321,7 @@ bool copy_simaai_preprocess_meta(GstBuffer* dst, GstBuffer* src, std::string* er
     return false;
   }
   // Snapshot origin before writing: source and destination may be the same envelope.
-  auto* source = gst_buffer_get_custom_meta(src, "GstSimaMeta");
+  auto* source = sima_meta_find(src);
   gboolean prospective = FALSE;
   if (source)
     gst_structure_get_boolean(gst_custom_meta_get_structure(source), "preproc_ingress_template",
@@ -3356,7 +3333,7 @@ bool copy_simaai_preprocess_meta(GstBuffer* dst, GstBuffer* src, std::string* er
   }
   // Copying metadata does not execute its prospective preprocessing policy.
   if (prospective) {
-    auto* target = gst_buffer_get_custom_meta(dst, "GstSimaMeta");
+    auto* target = sima_meta_find(dst);
     gst_structure_set(gst_custom_meta_get_structure(target), "preproc_ingress_template",
                       G_TYPE_BOOLEAN, TRUE, nullptr);
   }
@@ -3378,7 +3355,7 @@ validate_simaai_preprocess_meta_required_fields(GstBuffer* buffer,
   if (!buffer) {
     return std::string("missing GstBuffer while reading preprocess metadata");
   }
-  GstCustomMeta* custom = gst_buffer_get_custom_meta(buffer, "GstSimaMeta");
+  GstCustomMeta* custom = sima_meta_find(buffer);
   GstStructure* s = custom ? gst_custom_meta_get_structure(custom) : nullptr;
   if (!s) {
     return std::string("missing GstSimaMeta on input buffer");
@@ -3632,7 +3609,7 @@ bool apply_simaai_preprocess_meta_template(GstBuffer* buffer, const InputOptions
     return false;
   if (!write_simaai_preprocess_meta(buffer, *meta))
     return false;
-  auto* custom = gst_buffer_get_custom_meta(buffer, "GstSimaMeta");
+  auto* custom = sima_meta_find(buffer);
   if (!custom)
     return false;
   // Model/Stage ingress templates describe work still to execute, not spatial
@@ -3656,15 +3633,10 @@ GstBuffer* attach_simaai_meta_inplace(GstBuffer* buffer, const InputOptions& opt
   const std::string name = buffer_name_override.value.value_or(opt.buffer_name);
   dump_sima_meta(buffer, label);
 
-  GstCustomMeta* meta = gst_buffer_get_custom_meta(buffer, "GstSimaMeta");
-  GstStructure* s = meta ? gst_custom_meta_get_structure(meta) : nullptr;
   // GstCustomMeta ties structure writability to its containing GstBuffer.
   // make_writable above already copies a shared envelope; retain its metadata
   // here instead of snapshotting and copying every field a second time.
-  if (!meta) {
-    meta = gst_buffer_add_custom_meta(buffer, "GstSimaMeta");
-    s = meta ? gst_custom_meta_get_structure(meta) : nullptr;
-  }
+  GstStructure* s = sima_meta_structure_for_write(buffer, SimaMetaWrite::AddIfMissing);
   if (!s) {
     std::fprintf(stderr, "[DBG] %s GstSimaMeta add failed\n", label ? label : "buffer");
     return buffer;
