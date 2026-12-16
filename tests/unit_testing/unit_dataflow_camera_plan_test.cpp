@@ -1472,9 +1472,8 @@ void model_rows(const std::string& archive) {
     std::cout << "[OK] " << row << "\n";
   }
   // A tap beside a Motion JPEG camera's decoder (graphs::Branch behind RtspEncodedInput) whose
-  // frames go into a Model of the decoder's format: carried, the build goes on to the camera as
-  // without the tap; a Model that does not read the decoder's NV16 frames is
-  // misconfig.media_format, as without the tap.
+  // frames go into a Model: carried, the build goes on to the camera as without the tap; a Model
+  // that reads NV12 frames takes the decoder's NV16 frames too, as without the tap.
   const auto mjpeg_tap_into = [&](const Model& model, FormatTag out_format) {
     nodes::groups::RtspEncodedInputOptions o;
     o.url = camera().url();
@@ -1505,27 +1504,10 @@ void model_rows(const std::string& archive) {
             "model: a tap beside an NV16 Motion JPEG decoder into an NV16 YOLOv8",
             [&] { return mjpeg_tap_into(nv16, FormatTag::NV16); }},
         {"model: a tap beside an NV12 Motion JPEG decoder into an NV12 YOLOv8",
-         [&] { return mjpeg_tap_into(nv12, FormatTag::NV12); }}}) {
+         [&] { return mjpeg_tap_into(nv12, FormatTag::NV12); }},
+        {"model: a tap beside an NV16 Motion JPEG decoder into an NV12 YOLOv8",
+         [&] { return mjpeg_tap_into(nv12, FormatTag::NV16); }}}) {
     carried(row, graph());
-  }
-  {
-    const std::string row = "model: a tap beside an NV16 Motion JPEG decoder into an NV12 YOLOv8";
-    const std::size_t connections = camera().connections();
-    std::string text;
-    std::string code;
-    try {
-      (void)mjpeg_tap_into(nv12, FormatTag::NV16).build(RunOptions{});
-    } catch (const NeatError& e) {
-      text = e.what();
-      code = e.report().error_code;
-    }
-    require(code == error_codes::kMediaFormat, row + ": code " + code + ": " + text);
-    require_contains(text,
-                     "\nExpected format: NV12 (the Model's input format)\nReceived format: NV16 "
-                     "(out_format = NV16)",
-                     row);
-    require(camera().connections() == connections, row + ": connected to the camera");
-    std::cout << "[OK] " << row << "\n";
   }
   // A pushed Input beside NV16 cameras stays refused: its frames are copied into an NV12 layout.
   for (const auto& [row, graph] :
