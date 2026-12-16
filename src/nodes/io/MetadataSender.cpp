@@ -192,8 +192,19 @@ MetadataSender::MetadataSender(const MetadataSenderOptions& opt,
                                const MetadataSenderSendOptions& send_opt, std::string* err) {
   impl_ = std::make_unique<Impl>();
   impl_->host = opt.host.empty() ? "127.0.0.1" : opt.host;
-  impl_->metadata_port = opt.metadata_port_base + opt.channel;
   impl_->nonblocking = send_opt.nonblocking;
+
+  // A UDP port has 16 bits. glibc's getaddrinfo() accepts a larger numeric service and
+  // keeps only its low 16 bits, so refuse the sum here instead of sending to another port.
+  const long long port = static_cast<long long>(opt.metadata_port_base) + opt.channel;
+  if (port < 1 || port > 65535) {
+    if (err)
+      *err = "MetadataSenderOptions.metadata_port_base + channel must be in [1, 65535] (got " +
+             std::to_string(opt.metadata_port_base) + " + " + std::to_string(opt.channel) + " = " +
+             std::to_string(port) + ")";
+    return;
+  }
+  impl_->metadata_port = static_cast<int>(port);
 
   std::string addr_err;
   if (!resolve_udp_addr(impl_->host, impl_->metadata_port, impl_->addr, impl_->addr_len,

@@ -18,6 +18,7 @@ Release notes for the SiMa.ai Neat Library.
 - The Neat Library C++ ABI is now 8 (`libsima_neat.so.8`). `OutputOptions` and `Model::RouteOptions` gained fields. Rebuild C++ applications, plugins, and Python bindings with matching headers and runtime packages.
 - The C++ and Python default for `queue_depth` is now `-1`. Leave it unset for preset behavior. An explicit 4 now gives 4 instead of 2 for `Realtime`, 8 for `Reliable` or 1 for synchronous runs. With the depth unset, asynchronous graphs with branches or named inputs or outputs use a shared limit on device-backed samples held across all outputs of 4 for `Realtime` (was 6), 6 for `Balanced` and 10 for `Reliable` (was 6). Simple unnamed linear graphs keep their segment-local window.
 - PyNeat now copies tensor metadata when you read `Sample.tensor` or `Sample.tensors`. After editing metadata, assign the tensor or list back to the sample. The tensor data remains shared.
+- `MetadataSender` now fails when it is created if `metadata_port_base + channel` is outside 1 to 65535: `ok()` returns `false` and `err` gives the reason, and `pyneat.MetadataSender` raises `RuntimeError`. Before, a port of 0 or above 65535 was accepted, and the metadata went to a different port or was not sent. Correct the port base or channel in your configuration.
 
 ### Graph output names {#v070-graph-outputs}
 

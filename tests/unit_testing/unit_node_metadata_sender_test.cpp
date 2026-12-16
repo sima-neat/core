@@ -6,6 +6,7 @@
 
 #include <cerrno>
 #include <atomic>
+#include <climits>
 #include <cstddef>
 #include <cstdlib>
 #include <linux/filter.h>
@@ -339,6 +340,80 @@ RUN_TEST(
       const auto bad_stats = bad_sender.stats();
       require(bad_stats.send_attempts == 0,
               "uninitialized MetadataSender must not count a kernel send attempt");
+
+      // glibc's getaddrinfo() keeps the low 16 bits of a numeric service, so a port of
+      // P + 65536 would reach P. Observe the whole path before asserting.
+      sima_test::UdpReceiver wrap_rx;
+      simaai::neat::MetadataSenderOptions wrap_opt;
+      wrap_opt.host = "127.0.0.1";
+      wrap_opt.metadata_port_base = wrap_rx.port() + 65536;
+      std::string wrap_init_err;
+      simaai::neat::MetadataSender wrap_sender(wrap_opt, &wrap_init_err);
+      const bool wrap_constructed = wrap_sender.ok();
+      std::string wrap_send_err;
+      const bool wrap_sent = wrap_sender.send_raw_json("{}", &wrap_send_err);
+      std::string wrap_payload;
+      const bool wrap_received = wrap_rx.recv_one(&wrap_payload, 200);
+      const uint64_t wrap_datagrams_sent = wrap_sender.stats().datagrams_sent;
+      require(!wrap_constructed && !wrap_sent && !wrap_received && wrap_datagrams_sent == 0,
+              "MetadataSender must refuse a port above 65535 instead of sending modulo 65536: "
+              "constructed=" +
+                  std::to_string(wrap_constructed) + " sent=" + std::to_string(wrap_sent) +
+                  " received=" + std::to_string(wrap_received) +
+                  " datagrams_sent=" + std::to_string(wrap_datagrams_sent) +
+                  " metadata_port=" + std::to_string(wrap_sender.metadata_port()));
+      require_contains(wrap_init_err, "[1, 65535]", "MetadataSender port-range error mismatch");
+      require_contains(wrap_send_err, "not initialized",
+                       "MetadataSender refused-port send error mismatch");
+
+      constexpr int kRefusedPorts[][2] = {{91000, 0}, {65536, 9100}, {9100, 56436}, {65535, 1},
+                                          {0, 0},     {-1, 0},       {INT_MAX, 1},  {INT_MIN, -1}};
+      for (const auto& [port_base, channel] : kRefusedPorts) {
+        const std::string label = std::to_string(port_base) + " + " + std::to_string(channel);
+        simaai::neat::MetadataSenderOptions refused_opt;
+        refused_opt.host = "127.0.0.1";
+        refused_opt.channel = channel;
+        refused_opt.metadata_port_base = port_base;
+        std::string refused_init_err;
+        simaai::neat::MetadataSender refused_sender(refused_opt, &refused_init_err);
+        require(!refused_sender.ok(), "MetadataSender must refuse port " + label);
+        require_contains(refused_init_err, "[1, 65535]",
+                         "MetadataSender port-range error mismatch for " + label);
+        require(refused_sender.metadata_port() == 0,
+                "refused MetadataSender must report port 0 for " + label);
+        std::string refused_send_err;
+        require(!refused_sender.send_raw_json("{}", &refused_send_err),
+                "refused MetadataSender must not send for " + label);
+        require_contains(refused_send_err, "not initialized",
+                         "refused MetadataSender send error mismatch for " + label);
+        require(refused_sender.stats().send_attempts == 0,
+                "refused MetadataSender must not count a kernel send attempt for " + label);
+      }
+
+      simaai::neat::MetadataSenderOptions blocking_refused_opt;
+      blocking_refused_opt.metadata_port_base = 91000;
+      simaai::neat::MetadataSenderSendOptions blocking_send_opt;
+      blocking_send_opt.nonblocking = false;
+      std::string blocking_refused_err;
+      simaai::neat::MetadataSender blocking_refused_sender(blocking_refused_opt, blocking_send_opt,
+                                                           &blocking_refused_err);
+      require(!blocking_refused_sender.ok(), "MetadataSender must refuse port 91000");
+      require(!blocking_refused_sender.nonblocking(),
+              "refused MetadataSender must keep the requested send mode");
+      require_contains(blocking_refused_err, "[1, 65535]",
+                       "MetadataSender port-range error mismatch for the blocking sender");
+
+      for (const int port : {1, 65535}) {
+        simaai::neat::MetadataSenderOptions edge_opt;
+        edge_opt.host = "127.0.0.1";
+        edge_opt.metadata_port_base = port;
+        std::string edge_err;
+        simaai::neat::MetadataSender edge_sender(edge_opt, &edge_err);
+        require(edge_sender.ok(),
+                "MetadataSender must accept port " + std::to_string(port) + ": " + edge_err);
+        require(edge_sender.metadata_port() == port,
+                "MetadataSender metadata_port mismatch for port " + std::to_string(port));
+      }
 
       require_default_send_mode_flag();
       require_send_mode_flag(true);
