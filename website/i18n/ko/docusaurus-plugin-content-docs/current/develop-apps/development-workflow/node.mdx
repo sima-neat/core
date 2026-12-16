@@ -216,7 +216,7 @@ model_options.preprocess.color_convert.input_format = (
 </CodeTab>
 </CodeTabs>
 
-HTTP 및 RTSP MJPEG에서 `decoder_raw_output`이 활성화된 경우(기본값) 4:2:0이면 `out_format`을 `NV12`(기본값)로, 4:2:2이면 `NV16`으로 설정하세요. `I420`은 변환을 사용하므로 두 경우 모두 동작합니다. 네이티브 디코더는 4:4:4를 지원하지 않으므로 소스가 4:2:0 또는 4:2:2를 보내도록 설정하세요.
+HTTP 및 RTSP MJPEG에서 `decoder_raw_output`이 활성화된 경우(기본값) 4:2:0이면 `out_format`을 `NV12`(기본값)로, 4:2:2이면 `NV16`으로 설정하세요. `I420`은 변환을 사용하므로 두 경우 모두 동작합니다. 4:2:2의 경우 `NV16`과 `I420` 모두 샘플링 계수 Y=2x1, Cb=1x1, Cr=1x1이 필요합니다. 네이티브 디코더는 다른 4:2:2 레이아웃과 4:4:4를 지원하지 않으므로 소스가 4:2:0 또는 이 계수의 4:2:2를 보내도록 설정하세요.
 
 ### RTSP 입력을 인코딩된 상태로 유지
 
