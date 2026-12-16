@@ -119,10 +119,10 @@ std::vector<Writer> writers() {
        [](GstBuffer* b) {
          GstStructure* s = sima_meta_structure_for_write(b, SimaMetaWrite::Existing);
          if (s)
-           gst_structure_set(s, "buffer-id", G_TYPE_INT64, gint64(0), nullptr);
+           gst_structure_set(s, "buffer-id", G_TYPE_INT64, gint64(42), nullptr);
          return s != nullptr;
        },
-       [](GstBuffer* b) { require(int64_field(b, "buffer-id") == 0, "accessor write"); }},
+       [](GstBuffer* b) { require(int64_field(b, "buffer-id") == 42, "accessor write"); }},
       {"write_sample_timing_to_gst_buffer",
        [](GstBuffer* b) { return write_sample_timing_to_gst_buffer(b, timing()); },
        [](GstBuffer* b) {
