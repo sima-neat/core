@@ -93,6 +93,8 @@ with genai.GenAIModel("./models/Qwen3-0.6B-Autoround-a16w4", connection) as mode
 <CodeTab label="C++" lang="cpp">
 
 ```cpp
+genai::GenAIModel model("./models/Gemma-4-E2B-it-GPTQ-Multimodal-a16w4", connection);
+
 genai::GenerationRequest request;
 request.prompt = "Summarize the recording.";
 request.audio_file = "call.wav";
@@ -105,6 +107,7 @@ turn.parts = {image, std::filesystem::path{"call.wav"},
 genai::GenerationRequest chat;
 chat.messages = {turn};
 std::cout << model.run(chat).text << '\n';
+model.close();
 ```
 
 </CodeTab>
@@ -113,17 +116,19 @@ std::cout << model.run(chat).text << '\n';
 ```python
 from pathlib import Path
 
-request = genai.GenerationRequest()
-request.prompt = "Summarize the recording."
-request.audio_file = Path("call.wav")
-print(model.run(request).text)
+model_dir = "./models/Gemma-4-E2B-it-GPTQ-Multimodal-a16w4"
+with genai.GenAIModel(model_dir, connection) as model:
+    request = genai.GenerationRequest()
+    request.prompt = "Summarize the recording."
+    request.audio_file = Path("call.wav")
+    print(model.run(request).text)
 
-turn = genai.ChatMessage()
-turn.role = "user"
-turn.parts = [rgb, Path("call.wav"), "Does the speaker describe this picture?"]
-chat = genai.GenerationRequest()
-chat.messages = [turn]
-print(model.run(chat).text)
+    turn = genai.ChatMessage()
+    turn.role = "user"
+    turn.parts = [rgb, Path("call.wav"), "Does the speaker describe this picture?"]
+    chat = genai.GenerationRequest()
+    chat.messages = [turn]
+    print(model.run(chat).text)
 ```
 
 </CodeTab>
