@@ -334,7 +334,8 @@ nlohmann::json openai_tool_calls_to_ollama(const Json& tool_calls) {
 
 // The assistant message of an /api/chat reply that calls tools, in Ollama's form: "content"
 // is an empty string and each call's "arguments" is a JSON object. The streaming and the
-// non-streaming reply both build the message here, so they cannot differ.
+// non-streaming reply both build the message here, so their tool calls and content cannot
+// differ. The non-streaming reply also carries "thinking"; the streaming one sends it earlier.
 nlohmann::json ollama_tool_call_message(const Json& tool_calls) {
   nlohmann::json message = {{"role", "assistant"}, {"content", ""}};
   message["tool_calls"] = openai_tool_calls_to_ollama(tool_calls);
@@ -1660,7 +1661,7 @@ struct GenAIServer::Impl {
                 return true;
               }
               if (!sample->tool_calls.empty()) {
-                pending_tool_calls = sample->tool_calls;
+                pending_tool_calls = std::move(sample->tool_calls);
                 continue;
               }
               const bool reasoning = !sample->reasoning.empty();
