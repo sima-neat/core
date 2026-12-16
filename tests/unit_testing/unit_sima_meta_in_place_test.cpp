@@ -544,7 +544,7 @@ void compact_header_path() {
   error.clear();
   auto bundle = make_bundle_sample({tensor_field(writable.get()), malformed});
   holder = pipeline_internal::make_sample_holder_from_bundle(bundle, &error);
-  require(!holder && error.starts_with("Sample field metadata write failed: ") &&
+  require(!holder && error.starts_with("Sample field assembly failed: ") &&
               error.find(detail) != std::string::npos,
           "mixed second field: " + error);
   error.clear();

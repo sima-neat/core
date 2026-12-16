@@ -5,6 +5,7 @@
 #include "gst/GstSampleAttributes.h"
 
 #include "InputStreamUtil.h"
+#include "pipeline/NeatError.h"
 #include "pipeline/internal/GstDataAdapter.h"
 #include "pipeline/internal/GstDiagnosticsUtil.h"
 #include "pipeline/internal/HolderLoanGate.h"
@@ -3252,9 +3253,7 @@ std::shared_ptr<void> make_sample_holder_from_bundle(const Sample& bundle, std::
     log_bundle(bundle);
   }
 
-  constexpr const char* kOuterError = "Sample outer metadata write failed";
-  constexpr const char* kFieldError = "Sample field metadata write failed";
-  const char* metadata_error = kOuterError;
+  bool assembling_field = false;
   try {
     g_autoptr(GstBuffer) sample_buf = nullptr;
     g_autoptr(GstCaps) sample_caps = nullptr;
@@ -3394,7 +3393,7 @@ std::shared_ptr<void> make_sample_holder_from_bundle(const Sample& bundle, std::
         }
       }
     } else {
-      metadata_error = kFieldError;
+      assembling_field = true;
       std::string segmented_err;
       if (build_segmented_bundle_backing(bundle, &sample_buf, &sample_caps, &segmented_err,
                                          allow_zero_copy)) {
@@ -3417,7 +3416,7 @@ std::shared_ptr<void> make_sample_holder_from_bundle(const Sample& bundle, std::
         *err = "Sample buffer allocation failed";
       return {};
     }
-    metadata_error = kOuterError;
+    assembling_field = false;
     if (!make_bundle_buffer_writable(sample_buf, /*field=*/false, err)) {
       return {};
     }
@@ -3493,7 +3492,7 @@ std::shared_ptr<void> make_sample_holder_from_bundle(const Sample& bundle, std::
     auto* identity = ensure_sima_meta_fields(sample_buf, bundle, nullptr, "bundle");
     if (!identity) {
       if (err)
-        *err = metadata_error;
+        *err = "Sample outer metadata write failed";
       return {};
     }
     // Empty maps clear stale attributes on reused envelopes.
@@ -3522,7 +3521,7 @@ std::shared_ptr<void> make_sample_holder_from_bundle(const Sample& bundle, std::
             accessor_err.empty() ? "<empty>" : accessor_err.c_str());
       }
     } else {
-      metadata_error = kFieldError;
+      assembling_field = true;
       g_auto(GValue) list = G_VALUE_INIT;
       g_value_init(&list, GST_TYPE_LIST);
 
@@ -3568,7 +3567,7 @@ std::shared_ptr<void> make_sample_holder_from_bundle(const Sample& bundle, std::
         auto* field_identity = ensure_sima_meta_fields(buf, bundle, &field, buffer_name);
         if (!field_identity) {
           if (err)
-            *err = metadata_error;
+            *err = "Sample field metadata write failed";
           return {};
         }
         if (!gst_internal::write_attributes_to_structure(field_identity, field.attributes)) {
@@ -3586,7 +3585,7 @@ std::shared_ptr<void> make_sample_holder_from_bundle(const Sample& bundle, std::
           return {};
         }
       }
-      metadata_error = kOuterError;
+      assembling_field = false;
       gst_structure_set_value(s, "fields", &list);
     }
 
@@ -3606,9 +3605,11 @@ std::shared_ptr<void> make_sample_holder_from_bundle(const Sample& bundle, std::
     }
     return std::shared_ptr<void>(g_steal_pointer(&sample),
                                  [](void* p) { gst_sample_unref(static_cast<GstSample*>(p)); });
+  } catch (const NeatError&) {
+    throw;
   } catch (const std::runtime_error& e) {
     if (err) {
-      *err = metadata_error;
+      *err = assembling_field ? "Sample field assembly failed" : "Sample outer assembly failed";
       if (*e.what())
         err->append(": ").append(e.what());
     }

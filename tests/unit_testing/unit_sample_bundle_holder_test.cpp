@@ -1,5 +1,6 @@
 #include "gst/GstInit.h"
 #include "gst/SimaTensorSetMetaAbi.h"
+#include "pipeline/ErrorCodes.h"
 #include "pipeline/internal/OutputTensorOverride.h"
 #include "pipeline/internal/SampleUtil.h"
 #include "pipeline/internal/TensorBufferEnvelope.h"
@@ -155,6 +156,33 @@ void check_invalid_attributes_release_bundle() {
                 logs.count() == 0,
             "invalid attributes leaked field storage or logged warnings");
   }
+}
+
+void check_mapper_errors() {
+  using namespace simaai::neat;
+  auto field = make_named_tensor_field("boxes");
+  auto& mapper = field.tensors.front().storage->map_fn;
+  mapper = [](MapMode) -> Mapping {
+    GraphReport report;
+    report.error_code = error_codes::kRuntimeElementFailed;
+    report.repro_note = "mapping boxes";
+    throw NeatError("source map failed", std::move(report));
+  };
+  std::string err;
+  const auto assemble = [&](const Sample& sample) {
+    return pipeline_internal::make_sample_holder_from_bundle(sample, &err,
+                                                             /*allow_zero_copy=*/false);
+  };
+  require_neat_error([&] { assemble(field); }, error_codes::kRuntimeElementFailed,
+                     "source map failed", "mapping boxes");
+
+  mapper = [](MapMode) -> Mapping { throw std::runtime_error("source map failed"); };
+  auto holder = assemble(make_bundle_sample({field}));
+  require(!holder && err == "Sample field assembly failed: source map failed",
+          "unexpected field mapping error: " + err);
+  holder = assemble(field);
+  require(!holder && err == "Sample outer assembly failed: source map failed",
+          "unexpected outer mapping error: " + err);
 }
 
 void check_bundle_output_override_preserves_bundle_kind() {
@@ -369,6 +397,7 @@ int main() {
 
     check_invalid_second_field_releases_first();
     check_invalid_attributes_release_bundle();
+    check_mapper_errors();
     check_bundle_output_override_preserves_bundle_kind();
     check_many_shared_views_use_unique_memory_slots(simaai::neat::TensorDType::UInt8);
     check_many_shared_views_use_unique_memory_slots(simaai::neat::TensorDType::BFloat16);
