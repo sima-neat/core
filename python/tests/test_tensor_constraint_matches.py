@@ -2,8 +2,9 @@
 
 A HW uint8 GRAY8 tensor of shape (4, 6) in CPU memory is matched against constraints with one
 field set at a time: rank, shape with -1 as a wildcard, dtypes, device, allowed_devices,
-image_format and allow_composite. A tensor without an image format does not match an
-image_format constraint. Every shape here has the tensor's own rank.
+image_format and allow_composite. A tensor with one plane record is composite and does not
+match allow_composite=False. A tensor without an image format does not match an image_format
+constraint. Every shape here has the tensor's own rank.
 
 Needs no model package; the tensors stay in CPU memory.
 """
@@ -58,6 +59,12 @@ def test_tensor_constraint_checks_each_field():
   ]
   for fields, expected in cases:
     assert _constraint(**fields).matches(gray) is expected, fields
+
+  composite = _gray_tensor(pn.PixelFormat.GRAY8)
+  composite.planes = [pn.Plane()]
+  assert composite.is_composite()
+  assert _constraint().matches(composite)
+  assert not _constraint(allow_composite=False).matches(composite)
 
 
 def test_tensor_constraint_image_format_needs_an_image_tensor():
