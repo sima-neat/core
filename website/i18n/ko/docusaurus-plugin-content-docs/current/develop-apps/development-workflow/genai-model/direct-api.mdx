@@ -250,7 +250,7 @@ print(model.run(request).text)
 </CodeTab>
 </CodeTabs>
 
-파일 대신 샘플을 전달하려면 `request.audio_file` 대신 `request.audio`를 설정하세요. 텐서는 오디오 메타데이터가 있는 16 kHz 모노 샘플의 Float32 `[N]` 텐서여야 합니다. 여기서 `samples`는 `std::vector<float>` 또는 1차원 `float32` NumPy 배열입니다.
+파일 대신 샘플을 전달하려면 `request.audio_file`을 비운 뒤 `request.audio`를 설정하세요. 둘 다 설정된 요청은 거부됩니다. 텐서는 샘플이 하나 이상인 단일 플레인 Float32 `[N]` 텐서여야 하며, 오디오 메타데이터는 16 kHz, 1채널, 인터리브를 나타내야 합니다. 스트라이드가 있는 샘플도 허용됩니다. 여기서 `samples`는 `std::vector<float>` 또는 1차원 `float32` NumPy 배열입니다.
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
@@ -260,6 +260,7 @@ auto audio = simaai::neat::Tensor::from_vector(
     samples, {static_cast<std::int64_t>(samples.size())}, simaai::neat::TensorMemory::CPU);
 audio.semantic.audio =
     simaai::neat::AudioSpec{.sample_rate = 16000, .channels = 1, .interleaved = true};
+request.audio_file.reset();
 request.audio = audio;
 ```
 
@@ -273,6 +274,7 @@ spec.sample_rate = 16000
 spec.channels = 1
 spec.interleaved = True
 audio.semantic.audio = spec
+request.audio_file = None
 request.audio = audio
 ```
 

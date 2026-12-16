@@ -250,7 +250,7 @@ print(model.run(request).text)
 </CodeTab>
 </CodeTabs>
 
-若要傳入取樣值而非檔案，請設定 `request.audio`，而不是 `request.audio_file`。張量必須是帶有音訊中繼資料、內含 16 kHz 單聲道取樣值的 Float32 `[N]` 張量。其中 `samples` 是 `std::vector<float>` 或一維 `float32` NumPy 陣列：
+若要傳入取樣值而非檔案，請先清除 `request.audio_file`，再設定 `request.audio`；同時設定兩者的請求會遭到拒絕。張量必須是單一平面、至少含一個取樣值的 Float32 `[N]` 張量，且其音訊中繼資料必須標示 16 kHz、單聲道與交錯排列。有跨距（stride）的取樣值也可接受。其中 `samples` 是 `std::vector<float>` 或一維 `float32` NumPy 陣列：
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
@@ -260,6 +260,7 @@ auto audio = simaai::neat::Tensor::from_vector(
     samples, {static_cast<std::int64_t>(samples.size())}, simaai::neat::TensorMemory::CPU);
 audio.semantic.audio =
     simaai::neat::AudioSpec{.sample_rate = 16000, .channels = 1, .interleaved = true};
+request.audio_file.reset();
 request.audio = audio;
 ```
 
@@ -273,6 +274,7 @@ spec.sample_rate = 16000
 spec.channels = 1
 spec.interleaved = True
 audio.semantic.audio = spec
+request.audio_file = None
 request.audio = audio
 ```
 

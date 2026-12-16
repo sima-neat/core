@@ -284,10 +284,12 @@ print(model.run(request).text)
 </CodeTab>
 </CodeTabs>
 
-To pass samples instead of a file, set `request.audio` instead of
-`request.audio_file`. The tensor must be a Float32 `[N]` tensor of mono 16 kHz
-samples with audio metadata. Here `samples` is a `std::vector<float>` or
-a one-dimensional `float32` NumPy array:
+To pass samples instead of a file, clear `request.audio_file` and set
+`request.audio`; a request with both is rejected. The tensor must be a
+single-plane Float32 `[N]` tensor with at least one sample, and its audio
+metadata must say 16 kHz, one channel and interleaved. Strided samples are
+accepted. Here `samples` is a `std::vector<float>` or a one-dimensional
+`float32` NumPy array:
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
@@ -297,6 +299,7 @@ auto audio = simaai::neat::Tensor::from_vector(
     samples, {static_cast<std::int64_t>(samples.size())}, simaai::neat::TensorMemory::CPU);
 audio.semantic.audio =
     simaai::neat::AudioSpec{.sample_rate = 16000, .channels = 1, .interleaved = true};
+request.audio_file.reset();
 request.audio = audio;
 ```
 
@@ -310,6 +313,7 @@ spec.sample_rate = 16000
 spec.channels = 1
 spec.interleaved = True
 audio.semantic.audio = spec
+request.audio_file = None
 request.audio = audio
 ```
 

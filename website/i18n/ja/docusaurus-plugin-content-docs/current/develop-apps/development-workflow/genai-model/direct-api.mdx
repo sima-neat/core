@@ -250,7 +250,7 @@ print(model.run(request).text)
 </CodeTab>
 </CodeTabs>
 
-ファイルの代わりにサンプルを渡すには、`request.audio_file` ではなく `request.audio` を設定します。テンソルは、音声メタデータを持つ 16 kHz モノラルサンプルの Float32 `[N]` テンソルである必要があります。ここで `samples` は `std::vector<float>` または 1 次元の `float32` NumPy 配列です。
+ファイルの代わりにサンプルを渡すには、`request.audio_file` をクリアしてから `request.audio` を設定します。両方を設定したリクエストは拒否されます。テンソルは、少なくとも 1 つのサンプルを持つ単一プレーンの Float32 `[N]` テンソルで、その音声メタデータは 16 kHz、1 チャネル、インターリーブを示している必要があります。ストライド付きのサンプルも受け付けます。ここで `samples` は `std::vector<float>` または 1 次元の `float32` NumPy 配列です。
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
@@ -260,6 +260,7 @@ auto audio = simaai::neat::Tensor::from_vector(
     samples, {static_cast<std::int64_t>(samples.size())}, simaai::neat::TensorMemory::CPU);
 audio.semantic.audio =
     simaai::neat::AudioSpec{.sample_rate = 16000, .channels = 1, .interleaved = true};
+request.audio_file.reset();
 request.audio = audio;
 ```
 
@@ -273,6 +274,7 @@ spec.sample_rate = 16000
 spec.channels = 1
 spec.interleaved = True
 audio.semantic.audio = spec
+request.audio_file = None
 request.audio = audio
 ```
 

@@ -250,7 +250,7 @@ print(model.run(request).text)
 </CodeTab>
 </CodeTabs>
 
-Щоб передати відліки замість файлу, задайте `request.audio` замість `request.audio_file`. Тензор має бути тензором Float32 `[N]` з монофонічними відліками 16 кГц і аудіометаданими. Тут `samples` — це `std::vector<float>` або одновимірний масив NumPy `float32`:
+Щоб передати відліки замість файлу, очистьте `request.audio_file` і задайте `request.audio`; запит з обома полями відхиляється. Тензор має бути одноплощинним тензором Float32 `[N]` щонайменше з одним відліком, а його аудіометадані мають вказувати 16 кГц, один канал і чергування відліків. Відліки з довільними кроками (strides) також приймаються. Тут `samples` — це `std::vector<float>` або одновимірний масив NumPy `float32`:
 
 <CodeTabs>
 <CodeTab label="C++" lang="cpp">
@@ -260,6 +260,7 @@ auto audio = simaai::neat::Tensor::from_vector(
     samples, {static_cast<std::int64_t>(samples.size())}, simaai::neat::TensorMemory::CPU);
 audio.semantic.audio =
     simaai::neat::AudioSpec{.sample_rate = 16000, .channels = 1, .interleaved = true};
+request.audio_file.reset();
 request.audio = audio;
 ```
 
@@ -273,6 +274,7 @@ spec.sample_rate = 16000
 spec.channels = 1
 spec.interleaved = True
 audio.semantic.audio = spec
+request.audio_file = None
 request.audio = audio
 ```
 
