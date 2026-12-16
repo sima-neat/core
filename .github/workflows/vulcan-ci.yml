@@ -1587,13 +1587,18 @@ jobs:
           # SIMA_MPK_EXTRACT_ROOT and SIMA_GST_REGISTRY_DIR stay unset here, so ModelPack extracts
           # under its first writable default base (an NVMe mount, /data/simaai/coprocessing/models,
           # then ${TMPDIR:-/tmp}/simaai/coprocessing/models) and GStreamer keeps its registry in /tmp.
-          # Record that state read-only, with the installed image the YOLOv8s scenario reads. The
-          # registry caches are listed again when the step ends, so the log shows which one it used.
+          # Record that state read-only, with the installed image the YOLOv8s scenario reads. A base
+          # that does not exist yet is shown by its nearest existing parent, which ModelPack would
+          # create it under. The registry caches are listed again when the step ends, so the log
+          # shows which one it used.
           echo "Default storage for the matrix: user=$(id -un) TMPDIR=${TMPDIR:-<unset>}"
           grep '^/dev/nvme' /proc/mounts || echo "No /dev/nvme mounts"
           for base in $(awk '$1 ~ /^\/dev\/nvme/ {print $2 "/simaai/coprocessing/models"}' /proc/mounts) \
             /data/simaai/coprocessing/models "${TMPDIR:-/tmp}/simaai/coprocessing/models"; do
-            { ls -ld "${base}" && df -PT "${base}" | tail -n 1; } || true
+            dir="${base}"
+            while [[ ! -e "${dir}" ]]; do dir="$(dirname "${dir}")"; done
+            echo "${base}: $(ls -ld "${dir}")"
+            df -PT "${dir}" | tail -n 1 || true
           done
           registry_caches() {
             ls -l --time-style=full-iso /tmp/sima_gst_registry_*.bin || echo "No /tmp registry cache"
