@@ -12,6 +12,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace simaai::neat {
@@ -51,6 +52,25 @@ struct CameraInputOptions {
   // This is an explicit compatibility escape hatch for camera stacks that do
   // not deliver each frame as one DMA-BUF.
   bool allow_cpu_fallback = false;
+
+  // ── Camera controls ───────────────────────────────────────────────────────
+  // Unset (default) leaves the control to libcamera. A set value is a request: a camera may
+  // ignore a control it does not support or round a value to its own steps.
+
+  std::optional<bool> auto_exposure = std::nullopt;      ///< libcamerasrc `ae-enable`.
+  std::optional<bool> auto_white_balance = std::nullopt; ///< libcamerasrc `awb-enable`.
+  /// Exposure time in microseconds, positive (libcamerasrc `exposure-time`). Requires
+  /// auto_exposure = false.
+  std::optional<std::int32_t> exposure_time_us = std::nullopt;
+  /// Sensor gain in the camera's native units, at least 1 (libcamerasrc `analogue-gain`).
+  /// Requires auto_exposure = false.
+  std::optional<float> analogue_gain = std::nullopt;
+  /// Processing gain in the camera's native units, at least 1 (libcamerasrc `digital-gain`).
+  /// Requires auto_exposure = false.
+  std::optional<float> digital_gain = std::nullopt;
+  /// Red and blue gains in the camera's native units, nonnegative (libcamerasrc
+  /// `colour-gains`). Requires auto_white_balance = false.
+  std::optional<std::pair<float, float>> color_gains = std::nullopt;
 };
 
 class CameraInput final : public Node, public OutputSpecProvider {

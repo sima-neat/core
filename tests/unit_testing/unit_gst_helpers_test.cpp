@@ -1,5 +1,6 @@
 #include "gst/GstHelpers.h"
 #include "gst/GstInit.h"
+#include "gst/internal/ElementCapability.h"
 #include "pipeline/internal/GstDiagnosticsUtil.h"
 
 #include "test_utils.h"
@@ -10,6 +11,54 @@
 #include <iostream>
 #include <memory>
 #include <stdexcept>
+#include <string>
+
+namespace {
+
+std::string int_problem(GObjectClass* klass, const char* property, gint value) {
+  GValue v = G_VALUE_INIT;
+  g_value_init(&v, G_TYPE_INT);
+  g_value_set_int(&v, value);
+  std::string problem = simaai::neat::internal::property_assignment_problem(klass, property, v);
+  g_value_unset(&v);
+  return problem;
+}
+
+void check_property_assignment() {
+  using simaai::neat::internal::ElementClassRef;
+  require(ElementClassRef("not-a-real-factory").get() == nullptr,
+          "an unknown factory must give no element class");
+  require(ElementClassRef(nullptr).get() == nullptr, "a null factory must give no element class");
+
+  const ElementClassRef source("videotestsrc");
+  require(source.get() != nullptr, "videotestsrc element class missing");
+  require(int_problem(source.get(), "num-buffers", 5).empty(),
+          "a writable int property refused an int inside its range");
+  require_contains(int_problem(source.get(), "num-buffers", -5), "outside the property's range",
+                   "an int below the property's minimum was accepted");
+  require_contains(int_problem(source.get(), "not-a-real-property", 1), "no such property",
+                   "an unknown property was accepted");
+
+  GValue f = G_VALUE_INIT;
+  g_value_init(&f, G_TYPE_FLOAT);
+  g_value_set_float(&f, 5.0F);
+  const std::string wrong_type =
+      simaai::neat::internal::property_assignment_problem(source.get(), "num-buffers", f);
+  g_value_unset(&f);
+  require_contains(wrong_type, "takes gint, not gfloat", "a float was accepted by an int property");
+
+  const ElementClassRef queue("queue");
+  require(queue.get() != nullptr, "queue element class missing");
+  GValue level = G_VALUE_INIT;
+  g_value_init(&level, G_TYPE_UINT);
+  g_value_set_uint(&level, 1U);
+  const std::string read_only = simaai::neat::internal::property_assignment_problem(
+      queue.get(), "current-level-buffers", level);
+  g_value_unset(&level);
+  require_contains(read_only, "read-only", "a read-only property was accepted");
+}
+
+} // namespace
 
 int main() {
   try {
@@ -24,6 +73,7 @@ int main() {
             "element property discovery changed across repeated calls");
     require(!simaai::neat::element_property_exists("videotestsrc", "not-a-real-property"),
             "element property discovery accepted an unknown property");
+    check_property_assignment();
 
     const char* desc =
         "videotestsrc num-buffers=1 ! video/x-raw,format=NV12,width=16,height=16,framerate=30/1 ! "

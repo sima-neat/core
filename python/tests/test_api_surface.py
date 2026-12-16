@@ -140,6 +140,12 @@ CAMERA_INPUT_OPTION_FIELDS = (
     "leaky_queue",
     "queue_depth",
     "allow_cpu_fallback",
+    "auto_exposure",
+    "auto_white_balance",
+    "exposure_time_us",
+    "analogue_gain",
+    "digital_gain",
+    "color_gains",
 )
 
 

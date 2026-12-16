@@ -156,4 +156,12 @@ void throw_invalid_caps(std::string_view message) {
   pipeline_internal::error_util::throw_session_error(error_codes::kCaps, message);
 }
 
+void throw_plugin_missing(std::string_view message) {
+  pipeline_internal::error_util::throw_session_error(error_codes::kPluginMissing, message);
+}
+
+void throw_property_invalid(std::string_view message) {
+  pipeline_internal::error_util::throw_session_error(error_codes::kPropertyInvalid, message);
+}
+
 } // namespace simaai::neat::contracts
