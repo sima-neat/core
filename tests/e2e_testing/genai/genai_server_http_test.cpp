@@ -343,7 +343,8 @@ bool is_one_of(const Json& value, std::initializer_list<const char*> allowed) {
 
 // Which tool the model calls, if any, is up to the model. What the server guarantees is a
 // consistent answer, checked here against the paths that build it:
-// - chat_message_response sends content null with tool calls, and the text otherwise;
+// - chat_message_response sends content null with tool calls on /v1/chat/completions, and
+//   the text otherwise;
 // - VisionLanguageModel sets finish_reason to tool_calls or stop, and length takes
 //   precedence when the token limit is reached;
 // - llima's try_parse_tool_calls keeps only declared tool names and object arguments,
@@ -423,6 +424,81 @@ void request_pinned_weather_tool_call(int port) {
   require(called_weather_for_paris, label +
                                         ": the CI model should call get_weather for Paris, got " +
                                         message.at("tool_calls").dump());
+}
+
+// The pinned scenario above on the Ollama route. /api/chat must return the same assistant
+// message with and without streaming: each call's arguments as a JSON object and content as an
+// empty string. Both replies are printed before any check, so a failing run shows both forms.
+void request_pinned_ollama_weather_tool_call(int port) {
+  const std::string label = "pinned Ollama weather tool call";
+  Json request = {
+      {"model", "llm"},
+      {"options", {{"num_predict", 96}}},
+      {"tools", weather_and_time_tools()},
+      {"messages",
+       Json::array({{{"role", "user"}, {"content", "What's the weather in Paris in celsius?"}}})}};
+  auto client = make_client(port);
+  request["stream"] = false;
+  const Json single = parse_response(client.Post("/api/chat", request.dump(), "application/json"),
+                                     "POST /api/chat " + label);
+  request["stream"] = true;
+  const auto response = client.Post("/api/chat", request.dump(), "application/json");
+  require(static_cast<bool>(response),
+          label + ": streamed request failed: " + httplib::to_string(response.error()));
+  require(response->status == 200, label + ": streamed request returned HTTP " +
+                                       std::to_string(response->status) + ": " + response->body);
+  // The tool calls arrive in the last NDJSON line.
+  Json streamed;
+  std::istringstream lines(response->body);
+  for (std::string line; std::getline(lines, line);) {
+    if (!trim_text(line).empty()) {
+      streamed = Json::parse(line, nullptr, false);
+    }
+  }
+  const auto message_of = [](const Json& reply) {
+    return reply.is_object() ? reply.value("message", Json()) : reply;
+  };
+  std::cout << "GENAI_SERVER_OLLAMA_TOOL_CALL stream=false message=" << message_of(single).dump()
+            << "\n";
+  std::cout << "GENAI_SERVER_OLLAMA_TOOL_CALL stream=true message=" << message_of(streamed).dump()
+            << "\n";
+
+  const auto require_ollama_tool_call = [](const Json& reply, const std::string& reply_label) {
+    require(reply.is_object() && reply.value("done", false),
+            reply_label + ": done should be true, got " + reply.dump());
+    const Json& message = reply.at("message");
+    require(message.at("role") == "assistant", reply_label + ": message role should be assistant");
+    require(message.contains("tool_calls") && !message.at("tool_calls").empty(),
+            reply_label + ": the CI model should answer with a tool call");
+    bool called_weather_for_paris = false;
+    for (const Json& call : message.at("tool_calls")) {
+      const std::string name = call.at("function").at("name").get<std::string>();
+      require(find_tool(weather_and_time_tools(), name) != nullptr,
+              reply_label + ": tool call names an undeclared tool: " + name);
+      // Ollama sends the arguments as a JSON object, not as a string.
+      const Json& arguments = call.at("function").at("arguments");
+      require(arguments.is_object(),
+              reply_label + ": tool call arguments should be a JSON object, got " + call.dump());
+      if (name != "get_weather" || !arguments.contains("city") ||
+          !arguments.at("city").is_string()) {
+        continue;
+      }
+      std::string city = arguments.at("city").get<std::string>();
+      for (char& ch : city) {
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+      }
+      called_weather_for_paris = called_weather_for_paris || city == "paris";
+    }
+    require(called_weather_for_paris, reply_label +
+                                          ": the CI model should call get_weather for Paris, got " +
+                                          message.at("tool_calls").dump());
+    require(message.at("content") == "",
+            reply_label + ": with tool calls content should be an empty string");
+  };
+  require_ollama_tool_call(streamed, label + " (stream true)");
+  require_ollama_tool_call(single, label + " (stream false)");
+  require(single.at("message") == streamed.at("message"),
+          label + ": the stream:false and stream:true replies should carry the same message");
 }
 
 void request_with_tools(int port) {
@@ -854,6 +930,7 @@ int main(int argc, char** argv) {
     // checks need only a model that answers with text.
     if (default_text_model) {
       request_pinned_weather_tool_call(port);
+      request_pinned_ollama_weather_tool_call(port);
     } else {
       std::cout << "GENAI_SERVER_PINNED_TOOL_CALL not run: text model "
                 << text_model_dir.filename().string() << " is not the default\n";
