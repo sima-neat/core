@@ -286,6 +286,66 @@ void shrink_backing(Frame& second) {
   require(bool(second.sample), "short legacy fixture sample recreation");
 }
 
+void refused_window_releases_buffer() {
+  auto publication = contract();
+  publication.logical_outputs.resize(1);
+  auto& head = publication.logical_outputs.front();
+  head.dtype = SIMA_TENSOR_SET_DTYPE_UINT8_V1;
+  head.quant.reset();
+  neat::SampleSpec spec;
+  spec.kind = neat::SampleMediaKind::Tensor;
+  spec.media_type = "application/vnd.simaai.tensor";
+  spec.format = "UINT8";
+  spec.dtype = neat::TensorDType::UInt8;
+  spec.shape = head.shape;
+  spec.caps_key = neat::capkey_from_spec(spec);
+  neat::InputStreamOptions options;
+  options.teardown_policy = internal::InputStreamTeardownPolicy::MustReachNull;
+  options.class_map_window = neat::internal::ClassMapWindow{5, 4, 3, 4, 1};
+
+  std::string leaked;
+  for (const bool worker : {false, true}) {
+    auto input = frame(publication, {false}, 3);
+    auto* pipeline = gst_pipeline_new(nullptr);
+    auto* src = GST_ELEMENT(g_object_new(GST_TYPE_APP_SRC, nullptr));
+    auto* sink = GST_ELEMENT(g_object_new(GST_TYPE_APP_SINK, "sync", FALSE, nullptr));
+    gst_bin_add_many(GST_BIN(pipeline), src, sink, nullptr);
+    auto stream =
+        neat::InputStream::create(pipeline, GST_ELEMENT(gst_object_ref(src)),
+                                  GST_ELEMENT(gst_object_ref(sink)), spec, {}, options, {}, {});
+    require(gst_element_link(src, sink), "link class-map pipeline");
+    gst_app_src_set_caps(GST_APP_SRC(src), gst_sample_get_caps(input.sample.get()));
+    require(gst_element_set_state(pipeline, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE,
+            "start class-map pipeline");
+    if (worker)
+      stream.start([](neat::Sample) {});
+
+    // Transfer the only buffer reference so the fixture's weak notify tracks the actual carrier.
+    auto* buffer = gst_buffer_ref(input.buffer.get());
+    input.sample.reset();
+    input.buffer.reset();
+    require(gst_app_src_push_buffer(GST_APP_SRC(src), buffer) == GST_FLOW_OK, "push class map");
+    std::string failure;
+    if (worker) {
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+      while (stream.running() && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      failure = stream.last_error();
+    } else {
+      try {
+        (void)stream.pull(10000);
+      } catch (const std::runtime_error& error) {
+        failure = error.what();
+      }
+    }
+    require_contains(failure, "class-map window", "expected window refusal: " + failure);
+    stream.close();
+    if (!input.released->load())
+      leaked += worker ? " worker" : " direct";
+  }
+  require(leaked.empty(), "window refusal retained producer buffer:" + leaked);
+}
+
 void class_map_window() {
   for (const int batch : {0, 1, 2}) {
     const std::int64_t elem = batch == 2 ? 4 : 1;
@@ -961,6 +1021,7 @@ int main(int argc, char** argv) {
       model_tensor_publication_caps_match_dense_and_packed_consumers();
       producer_wire_publication_survives_conversion();
       class_map_window();
+      refused_window_releases_buffer();
     } else if (selected == "bounds") {
       warm_storage_extent_is_checked();
     } else if (selected == "table") {

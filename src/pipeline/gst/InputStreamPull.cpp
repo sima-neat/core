@@ -2106,7 +2106,8 @@ Sample InputStream::pull(int timeout_ms) {
     }
     throw std::runtime_error("InputStream::pull: timeout waiting for output");
   }
-  GstSample* sample = sample_opt.value();
+  std::unique_ptr<GstSample, decltype(&gst_sample_unref)> sample(sample_opt.value(),
+                                                                 gst_sample_unref);
   const std::int64_t inflight = state_->inflight.load(std::memory_order_relaxed);
   if (inflight > 0) {
     state_->inflight.fetch_sub(1, std::memory_order_relaxed);
@@ -2119,13 +2120,13 @@ Sample InputStream::pull(int timeout_ms) {
   InputStreamDecodeProfileScope decode_profile_scope(decode_profile_enabled ? &decode_profile
                                                                             : nullptr);
   const auto restore_buffer_meta_start = InputStreamDecodeProfileClock::now();
-  maybe_restore_cached_preprocess_meta(*state_, sample);
+  maybe_restore_cached_preprocess_meta(*state_, sample.get());
   if (g_inputstream_decode_profile) {
     g_inputstream_decode_profile->restore_buffer_meta_ms += inputstream_decode_profile_ms(
         InputStreamDecodeProfileClock::now() - restore_buffer_meta_start);
   }
   const auto envelope_start = InputStreamDecodeProfileClock::now();
-  Sample out = sample_from_gst_envelope(sample, "InputStream::pull", state_->opt.copy_output,
+  Sample out = sample_from_gst_envelope(sample.get(), "InputStream::pull", state_->opt.copy_output,
                                         &state_->opt.output_override, state_.get());
   if (g_inputstream_decode_profile) {
     g_inputstream_decode_profile->envelope_ms +=
@@ -2193,14 +2194,14 @@ Sample InputStream::pull(int timeout_ms) {
         inputstream_decode_profile_ms(t_decode_end - t_decode_start);
   }
   const bool pool_dbg = pipeline_internal::env_bool("SIMA_INPUTSTREAM_POOL_DEBUG", false);
-  GstBuffer* buf = gst_sample_get_buffer(sample);
-  const guint sample_ref = GST_MINI_OBJECT_REFCOUNT_VALUE(sample);
+  GstBuffer* buf = gst_sample_get_buffer(sample.get());
+  const guint sample_ref = GST_MINI_OBJECT_REFCOUNT_VALUE(sample.get());
   const guint buf_ref = buf ? GST_MINI_OBJECT_REFCOUNT_VALUE(buf) : 0u;
   const gboolean buf_writable = buf ? gst_buffer_is_writable(buf) : FALSE;
   const bool weak_dbg = pipeline_internal::env_bool("SIMA_INPUTSTREAM_WEAKREF_DEBUG", false);
   if (weak_dbg) {
     auto* sample_tag = new WeakRefTag{next_weak_id(), "sample"};
-    gst_mini_object_weak_ref(GST_MINI_OBJECT(sample), mini_object_weak_notify, sample_tag);
+    gst_mini_object_weak_ref(GST_MINI_OBJECT(sample.get()), mini_object_weak_notify, sample_tag);
     if (buf) {
       auto* buf_tag = new WeakRefTag{next_weak_id(), "buffer"};
       gst_mini_object_weak_ref(GST_MINI_OBJECT(buf), mini_object_weak_notify, buf_tag);
@@ -2215,7 +2216,7 @@ Sample InputStream::pull(int timeout_ms) {
                  buf ? static_cast<void*>(buf->pool) : nullptr, buf_writable ? "true" : "false");
   }
 
-  gst_sample_unref(sample);
+  sample.reset();
   if (decode_profile_enabled) {
     log_inputstream_decode_profile(decode_profile);
   }
