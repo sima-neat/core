@@ -1344,6 +1344,37 @@ void model_rows(const std::string& archive) {
     std::cout << "[OK] " << row << "\n";
   }
   {
+    // A USB camera's JPEGs (format "MJPEG") straight into a Model's first stage: refused by the
+    // planner, before any camera is opened (no camera of this ID exists).
+    const char* const row = "model: a USB MJPEG camera into a YOLOv8";
+    CameraInputOptions opt;
+    opt.transport = CameraTransport::USB;
+    opt.camera_name = "usb-0000:00:14.0-1";
+    opt.width = 640;
+    opt.height = 480;
+    opt.format = "MJPEG";
+    Graph g;
+    g.add(nodes::CameraInput(opt));
+    g.add(nv12.preprocess());
+    g.add(nv12.inference());
+    g.add(nv12.postprocess());
+    g.add(nodes::Output());
+    std::string text;
+    std::string code;
+    try {
+      (void)g.build(RunOptions{});
+    } catch (const NeatError& e) {
+      text = e.what();
+      code = e.report().error_code;
+    }
+    require(code == error_codes::kPipelineShape &&
+                text.find("is not carried by the Dataflow backend: it is fed a USB camera's JPEG "
+                          "frames (format \"MJPEG\"), which go on this backend to Outputs or to a "
+                          "SimaDecode of type MJPEG") != std::string::npos,
+            std::string(row) + ": code " + code + ": " + text);
+    std::cout << "[OK] " << row << "\n";
+  }
+  {
     // Without input_color a YUYV Model is refused before the camera is looked for, in the words
     // the GStreamer backend uses too.
     const char* const row = "model: a YUYV camera into a YUYV YOLOv8 without input_color";

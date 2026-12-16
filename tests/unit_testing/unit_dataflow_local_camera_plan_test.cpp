@@ -16,7 +16,7 @@
 //             connected), a YUYV and an NV12 camera merged into an Output, a MIPI camera merged
 //             with a USB or an IP camera
 //   refused   a MIPI format other than NV12; a camera and a public Input (the source named by its
-//             kind); a USB camera's JPEGs into a Model; a SimaDecode behind a USB camera of format
+//             kind); a SimaDecode behind a USB camera of format
 //             NV12 or YUYV; a pushed Input in a merge with a YUYV camera (not the first);
 //             UsbCameraInput, GStreamer's node, by name; a local camera's own queue
 //             with leaky_queue = false in front of a merge (a Block link: the queue mapping), while
@@ -404,18 +404,14 @@ void refused_rows() {
             "it captures RGB888 frames, and a MIPI camera on this backend gives NV12 frames");
   }
   {
-    // A "MJPEG" camera's JPEGs straight into a Model's stage, or into a node of no camera chain.
-    const std::string fact =
-        " is not carried by the Dataflow backend: it is fed a USB camera's JPEG frames (format "
-        "\"MJPEG\"), which go on this backend to Outputs or to a SimaDecode of type MJPEG: put "
-        "one in front of it, or set the camera's format to \"NV12\" or \"NV16\" for decoded "
-        "frames" +
-        kHint;
+    // A "MJPEG" camera into the Input of a graph that passes it to an Output: the Input is a
+    // public boundary inside the graph, elided, so the camera's JPEGs go to that Output (carried;
+    // a camera's JPEGs into a Model's stage are refused in unit_dataflow_camera_plan_test).
     Graph g;
     Graph chain;
     chain.add(nodes::CameraInput(usb("MJPEG")));
     g.connect(chain, detector());
-    fails("USB: MJPEG into a Model", std::move(g), error_codes::kPipelineShape, {fact});
+    opens_usb("USB: MJPEG through a graph's Input to its Output", std::move(g), kId);
   }
   {
     // A tap (units to an Output beside the decoder) is an IP camera's only.
