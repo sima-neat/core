@@ -2,10 +2,12 @@
 
 #include "builder/OutputSpec.h"
 #include "nodes/io/internal/UvcCamera.h"
+#include "nodes/sima/internal/JpegOutputFormat.h"
 
 #include <gst/video/video.h>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <utility>
@@ -28,7 +30,9 @@ std::string name(int node_index, const char* suffix) {
 
 // The camera's JPEG frames, captured into CMA DMA-BUFs that the hardware decoder reads in
 // place, for VideoSender passthrough and SimaDecode on the same Graph.
-class UvcCameraNode final : public Node, public OutputSpecProvider {
+class UvcCameraNode final : public Node,
+                            public OutputSpecProvider,
+                            public internal::JpegChromaSource {
 public:
   UvcCameraNode(UsbCameraInputOptions opt, internal::uvc::ResolvedCamera camera)
       : opt_(std::move(opt)), camera_(std::move(camera)) {}
@@ -116,6 +120,14 @@ public:
     out.note =
         raw ? "USB YUYV camera input, packed raw frames" : "USB MJPEG camera input, JPEG frames";
     return out;
+  }
+
+  // The sampling read from the camera's first JPEG, or copied from a caller's UsbCameraInfo.
+  std::optional<FormatTag> jpeg_decoded_format() const override {
+    if (camera_.format == UsbCameraFormat::MJPEG &&
+        (camera_.sampling == FormatTag::NV12 || camera_.sampling == FormatTag::NV16))
+      return camera_.sampling;
+    return std::nullopt;
   }
 
 private:
@@ -209,7 +221,7 @@ std::shared_ptr<simaai::neat::Node> UsbCameraInput(simaai::neat::UsbCameraInputO
   if (opt.format == UsbCameraFormat::MJPEG) {
     if (info.decoded_format == FormatTag::YUYV) // Other values keep the MJPEG behaviour.
       validate_capture_info_format(UsbCameraFormat::MJPEG, info);
-    return internal::uvc::camera_node(opt, internal::uvc::camera_from_info(opt.camera_name, info));
+    return internal::uvc::camera_node(opt, internal::uvc::camera_from_info(opt, info));
   }
   validate_capture_info_format(UsbCameraFormat::YUYV, info);
   if (opt.width != info.width || opt.height != info.height ||
@@ -240,7 +252,7 @@ std::shared_ptr<simaai::neat::Node> UsbCameraInput(simaai::neat::UsbCameraInputO
       (color.range == GST_VIDEO_COLOR_RANGE_0_255) != (info.color.range == ImageYuvRange::Full))
     throw std::invalid_argument(
         "UsbCameraInput: invalid YUYV color metadata; call usb_camera_info again");
-  auto camera = internal::uvc::camera_from_info(opt.camera_name, info);
+  auto camera = internal::uvc::camera_from_info(opt, info);
   camera.format = info.format;
   camera.row_stride = info.row_stride;
   camera.storage_bytes = info.storage_bytes;

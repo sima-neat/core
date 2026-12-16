@@ -214,6 +214,7 @@ graph.connect(source, pyneat.groups.video_sender(sender), video_link)
 | `sent no usable MJPEG frame` | Камера надсилає JPEG, які Neat не може декодувати, наприклад із субдискретизацією 4:4:4, або не надсилає кадрів зовсім. |
 | `is no longer /dev/videoN` | Після створення графа камеру від’єднали, перенесли або її номер змінився. Знову викличте `UsbCameraInput`. |
 | `is not at '/dev/videoN' as its UsbCameraInfo says` | Після виклику `usb_camera_info` камеру від’єднали, перенесли або її номер змінився, або ця інформація стосується іншої камери. Знову викличте `usb_camera_info` і передайте нову інформацію. |
+| `cannot decode the JPEG frames of UsbCameraInput '...'` | `out_format` декодера не відповідає субдискретизації JPEG-кадрів камери. Задайте `out_format` значення `usb_camera_info().decoded_format`, залиште `raw_output` увімкненим і задайте відповідне значення `preprocess.color_convert.input_format` моделі. |
 | `has no YUYV mode 640x480 at 30/1 fps; YUYV modes: ...` | Виберіть один із наведених режимів YUYV. |
 | `has no YUYV capture node` | Камера не надсилає YUYV. Захоплюйте MJPEG. |
 | `YUYV requires an even width` | Виберіть режим YUYV з парною шириною. |
