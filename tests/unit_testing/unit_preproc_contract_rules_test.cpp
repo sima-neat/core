@@ -5,6 +5,7 @@
 #include "model/internal/ModelInternal.h"
 #endif
 #include "model_archive_fixture_utils.h"
+#include "nodes/groups/ModelGroups.h"
 #include "nodes/sima/Preproc.h"
 #include "nodes/sima/Quant.h"
 #include "pipeline/internal/contract/ContractCompiler.h"
@@ -463,6 +464,42 @@ RUN_TEST(
         }
         require(count_occurrences(capture.text(), warning) == 1,
                 "a set next_cpu must warn exactly once per process");
+      }
+
+      // The model route sets its own buffers and queues; the InferOptions fields that asked
+      // for them are ignored and named in a warning on each call that changes them.
+      {
+        const auto fixture = make_preproc_fixture("ignored_infer_options");
+        const std::string warning = "are deprecated and ignored";
+        {
+          StderrCapture capture;
+          (void)nodes::groups::preprocessing(fixture.tar_path, nodes::groups::InferOptions{});
+          (void)nodes::groups::infer(fixture.tar_path, nodes::groups::InferOptions{});
+          require(count_occurrences(capture.text(), warning) == 0,
+                  "default InferOptions must not warn");
+        }
+        nodes::groups::InferOptions ignored;
+        ignored.preproc_next_cpu = "APU";
+        ignored.num_buffers_cvu = 2;
+        ignored.num_buffers_mla = 2;
+        ignored.queue_max_buffers = 3;
+        ignored.queue_max_time_ns = 1000;
+        ignored.queue_leaky = "downstream";
+        ignored.sync_mode = true;
+        StderrCapture capture;
+        (void)nodes::groups::preprocessing(fixture.tar_path, ignored);
+        (void)nodes::groups::infer(fixture.tar_path, ignored);
+        const std::string log = capture.text();
+        require(count_occurrences(log, warning) == 2,
+                "each InferOptions call with ignored fields must warn once:\n" + log);
+        for (const char* field :
+             {"preproc_next_cpu", "num_buffers_cvu", "num_buffers_mla", "queue_max_buffers",
+              "queue_max_time_ns", "queue_leaky", "sync_mode"}) {
+          require(count_occurrences(log, field) == 2,
+                  std::string("the InferOptions warning must name ") + field + ":\n" + log);
+        }
+        require_contains(log, "nodes::groups::preprocessing", "the warning must name its API");
+        require_contains(log, "nodes::groups::infer", "the warning must name its API");
       }
 
       // Calibration extrema never specify a normalization recipe. In particular,
