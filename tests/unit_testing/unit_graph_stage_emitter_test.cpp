@@ -23,7 +23,7 @@
 
 // Verifies that StageExecutor can emit graph outputs while on_input() is still
 // running through the public Graph -> Run path, including terminal routing,
-// downstream routing, and stop cancellation.
+// downstream routing, per-output queueing, and stop cancellation.
 namespace {
 
 struct StreamState {
@@ -133,6 +133,52 @@ private:
   int delay_ms_ = 0;
   simaai::neat::graph::PortId out_ = simaai::neat::graph::kInvalidPort;
 };
+
+// Emits the number of token samples its input text names, then one done sample, through two
+// output ports, the way the GenAI stages answer a request.
+class TokenDoneStage final : public simaai::neat::graph::StageExecutor {
+public:
+  void set_ports(const simaai::neat::graph::StagePorts& ports) override {
+    tokens_ = ports.out_port("tokens");
+    done_ = ports.out_port("done");
+  }
+
+  void set_emitter(simaai::neat::graph::StageEmitter* emitter) override {
+    emitter_ = emitter;
+  }
+
+  void on_input(simaai::neat::graph::StageMsg&& msg,
+                std::vector<simaai::neat::graph::StageOutMsg>&) override {
+    const int count = std::stoi(sample_text(msg.sample));
+    for (int i = 0; i < count; ++i) {
+      if (!emitter_->emit(simaai::neat::graph::StageOutMsg{
+              .out_port = tokens_,
+              .sample = make_text_sample("tokens", "token-" + std::to_string(i))})) {
+        return;
+      }
+    }
+    (void)emitter_->emit(simaai::neat::graph::StageOutMsg{
+        .out_port = done_, .sample = make_text_sample("done", "done")});
+  }
+
+private:
+  simaai::neat::graph::StageEmitter* emitter_ = nullptr;
+  simaai::neat::graph::PortId tokens_ = simaai::neat::graph::kInvalidPort;
+  simaai::neat::graph::PortId done_ = simaai::neat::graph::kInvalidPort;
+};
+
+std::shared_ptr<simaai::neat::graph::Node> make_token_done_node() {
+  using simaai::neat::OutputSpec;
+  using simaai::neat::graph::PortDesc;
+  using simaai::neat::graph::nodes::StageNode;
+
+  StageNode::StageExecutorFactory factory = [] { return std::make_unique<TokenDoneStage>(); };
+  std::vector<PortDesc> inputs = {PortDesc{.name = "in", .spec = OutputSpec{}}};
+  std::vector<PortDesc> outputs = {PortDesc{.name = "tokens", .spec = OutputSpec{}},
+                                   PortDesc{.name = "done", .spec = OutputSpec{}}};
+  return std::make_shared<StageNode>("TokenDone", std::move(factory), std::move(inputs),
+                                     std::move(outputs), "answer");
+}
 
 std::shared_ptr<simaai::neat::graph::Node>
 make_blocking_emitter_node(const std::shared_ptr<StreamState>& state) {
@@ -543,5 +589,48 @@ RUN_TEST("unit_graph_stage_emitter_test", [] {
     run.stop();
     require(state->request_stop_called.load(std::memory_order_acquire),
             "Run::stop did not call StageExecutor::request_stop");
+  }
+
+  // Each output has its own queue. Every token emitted before done is queued by the time done
+  // can be pulled, so a non-blocking drain of tokens after done returns all of them. A full
+  // tokens output (four samples by default) blocks the stage, so done waits and nothing drops.
+  {
+    simaai::neat::Graph graph;
+    const auto input = add_input_endpoint(graph, "prompt");
+    const auto stage = graph.append_runtime_vertex_for_internal_graph_(make_token_done_node());
+    const auto tokens = add_output_endpoint(graph, "tokens");
+    const auto done = add_output_endpoint(graph, "done");
+    connect_runtime(graph, input, "out", stage, "in");
+    connect_runtime(graph, stage, "tokens", tokens, "in");
+    connect_runtime(graph, stage, "done", done, "in");
+
+    simaai::neat::Run run = graph.build();
+    simaai::neat::Sample sample;
+    simaai::neat::PullError error;
+
+    require(run.push("prompt", make_text_sample("prompt", "3")), "push of a 3-token answer failed");
+    require(run.pull("done", 1000, sample, &error) == simaai::neat::PullStatus::Ok,
+            "3-token answer did not emit done");
+    for (int i = 0; i < 3; ++i) {
+      require(run.pull("tokens", 0, sample, &error) == simaai::neat::PullStatus::Ok,
+              "token emitted before done was not queued when done was pulled");
+      require(sample_text(sample) == "token-" + std::to_string(i), "queued tokens changed order");
+    }
+    require(run.pull("tokens", 0, sample, &error) == simaai::neat::PullStatus::Timeout,
+            "drain after done returned a token that was never emitted");
+
+    require(run.push("prompt", make_text_sample("prompt", "6")), "push of a 6-token answer failed");
+    require(run.pull("done", 200, sample, &error) == simaai::neat::PullStatus::Timeout,
+            "done was pulled while a token was waiting for room in the tokens output");
+    for (int i = 0; i < 6; ++i) {
+      require(run.pull("tokens", 1000, sample, &error) == simaai::neat::PullStatus::Ok,
+              "full tokens output dropped a token");
+      require(sample_text(sample) == "token-" + std::to_string(i), "blocked tokens changed order");
+    }
+    require(run.pull("done", 1000, sample, &error) == simaai::neat::PullStatus::Ok,
+            "6-token answer did not emit done after its tokens were read");
+    require(run.pull("tokens", 0, sample, &error) == simaai::neat::PullStatus::Timeout,
+            "drain after done returned a token that was never emitted");
+    run.stop();
   }
 });
