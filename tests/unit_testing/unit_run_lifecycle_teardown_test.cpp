@@ -12,6 +12,7 @@
 #include "pipeline/runtime/RunCore.h"
 #include "pipeline/runtime/GraphTransportLifecycle.h"
 #include "pipeline/graph/internal/GraphTestHooks.h"
+#include "pipeline/internal/InputStreamUtil.h"
 #include "runtime_test_utils.h"
 #include "test_main.h"
 #include "test_utils.h"
@@ -189,6 +190,151 @@ void stopped_source_construction_publishes_child_for_normal_teardown() {
   require(child->closed.load() &&
               child->stream_close_state.load() == runtime::InputStreamCloseState::Closed,
           "normal graph teardown did not close the child created during stop");
+}
+
+void block_message_release(gpointer user_data, GstMiniObject*) {
+  auto* probe = static_cast<BlockingProbe*>(user_data);
+  std::unique_lock<std::mutex> lock(probe->mu);
+  probe->entered = true;
+  probe->cv.notify_all();
+  probe->cv.wait(lock, [&] { return probe->released; });
+}
+
+// Run::close() drains a source-only stream before it takes the stop lock, so another thread's
+// Run::stop() can release the pipeline in the middle of the drain.
+void drain_keeps_pipeline_alive_during_concurrent_stop() {
+  using namespace simaai::neat;
+  GstElement* pipeline = gst_parse_launch("fakesrc ! appsink name=sink", nullptr);
+  require(pipeline != nullptr, "drain teardown: pipeline parse failed");
+  GstElement* appsink = find_appsink(pipeline);
+  require(appsink != nullptr, "drain teardown: missing appsink");
+  // READY opens the bus without starting a streaming thread, so every reference is ours.
+  require(gst_element_set_state(pipeline, GST_STATE_READY) == GST_STATE_CHANGE_SUCCESS,
+          "drain teardown: pipeline did not reach READY");
+
+  SampleSpec spec;
+  spec.kind = SampleMediaKind::Encoded;
+  spec.caps_string = "application/octet-stream";
+  spec.caps_key = capkey_from_spec(spec);
+  InputStreamOptions options;
+  options.teardown_policy = pipeline_internal::InputStreamTeardownPolicy::MustReachNull;
+  InputStream stream =
+      InputStream::create(pipeline, nullptr, appsink, spec, InputOptions{}, options, {}, nullptr);
+  GstElement* observed = stream.acquire_pipeline_ref();
+
+  // Releasing this error parks the drain between two uses of the pipeline.
+  BlockingProbe parked;
+  GError* error = g_error_new_literal(GST_STREAM_ERROR, GST_STREAM_ERROR_FAILED, "injected");
+  GstMessage* message = gst_message_new_error(GST_OBJECT(appsink), error, "injected");
+  g_error_free(error);
+  gst_mini_object_weak_ref(GST_MINI_OBJECT(message), block_message_release, &parked);
+  gst_element_post_message(pipeline, message);
+
+  bool drain_raised = false;
+  std::thread drain([&] {
+    try {
+      stream.drain_before_teardown(2000);
+    } catch (const NeatError&) {
+      drain_raised = true;
+    }
+  });
+  bool entered = false;
+  {
+    std::unique_lock<std::mutex> lock(parked.mu);
+    entered = parked.cv.wait_for(lock, std::chrono::seconds(5), [&] { return parked.entered; });
+  }
+  stream.stop();
+  const int references_while_draining = GST_OBJECT_REFCOUNT_VALUE(observed);
+  {
+    std::lock_guard<std::mutex> lock(parked.mu);
+    parked.released = true;
+  }
+  parked.cv.notify_all();
+  drain.join();
+  const int references_after_drain = GST_OBJECT_REFCOUNT_VALUE(observed);
+  stream.close();
+  gst_object_unref(observed);
+
+  require(entered && drain_raised, "drain teardown: the drain never read the injected error");
+  require(references_while_draining == 2,
+          "the drain must own a pipeline reference while stop() releases it; references=" +
+              std::to_string(references_while_draining));
+  require(references_after_drain == 1, "the drain must drop its pipeline reference");
+}
+
+// The NULL transition can free a Python-owned buffer, which needs the GIL, while the GIL's holder
+// waits in acquire_pipeline_ref().
+void stop_tears_down_outside_the_pipeline_lock() {
+  using namespace simaai::neat;
+  GstElement* pipeline = gst_parse_launch("fakesrc ! appsink name=sink", nullptr);
+  require(pipeline != nullptr, "unlocked teardown: pipeline parse failed");
+  GstElement* appsink = find_appsink(pipeline);
+  require(appsink != nullptr, "unlocked teardown: missing appsink");
+
+  SampleSpec spec;
+  spec.kind = SampleMediaKind::Encoded;
+  spec.caps_string = "application/octet-stream";
+  spec.caps_key = capkey_from_spec(spec);
+  InputStreamOptions options;
+  options.teardown_policy = pipeline_internal::InputStreamTeardownPolicy::MustReachNull;
+  InputStream stream =
+      InputStream::create(pipeline, nullptr, appsink, spec, InputOptions{}, options, {}, nullptr);
+
+  // Disposing the pipeline parks stop() inside the teardown.
+  BlockingProbe parked;
+  g_object_weak_ref(
+      G_OBJECT(pipeline),
+      [](gpointer user_data, GObject*) { block_message_release(user_data, nullptr); }, &parked);
+  std::thread stop([&] { stream.stop(); });
+  bool entered = false;
+  {
+    std::unique_lock<std::mutex> lock(parked.mu);
+    entered = parked.cv.wait_for(lock, std::chrono::seconds(5), [&] { return parked.entered; });
+  }
+  std::atomic<bool> answered{false};
+  std::thread reader([&] {
+    if (GstElement* held = stream.acquire_pipeline_ref())
+      gst_object_unref(held);
+    answered.store(true);
+  });
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (!answered.load() && std::chrono::steady_clock::now() < deadline)
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  const bool answered_during_teardown = answered.load();
+  {
+    std::lock_guard<std::mutex> lock(parked.mu);
+    parked.released = true;
+  }
+  parked.cv.notify_all();
+  reader.join();
+  stop.join();
+  stream.close();
+  require(entered, "unlocked teardown: stop() never released the pipeline");
+  require(answered_during_teardown, "stop() held the pipeline lock through the teardown");
+}
+
+// A queued input may own Python memory whose release needs the GIL, while the GIL's holder waits
+// for the input lock in try_push() or close_input().
+void stop_frees_queued_inputs_outside_the_input_lock() {
+  using namespace simaai::neat;
+  auto core = std::make_shared<runtime::RunCore>();
+  int payload = 0;
+  int releases = 0;
+  bool input_lock_free = false;
+  InputItem item;
+  item.holder = std::shared_ptr<void>(&payload, [&](void*) {
+    ++releases;
+    std::thread other([&] {
+      std::unique_lock<std::mutex> lock(core->pipeline.in_mu, std::try_to_lock);
+      input_lock_free = lock.owns_lock();
+    });
+    other.join();
+  });
+  core->pipeline.in_queue.push_back(std::move(item));
+  core->stop();
+  core->close();
+  require(releases == 1, "stop() must free the queued input exactly once");
+  require(input_lock_free, "stop() freed a queued input while holding the input lock");
 }
 
 template <class Predicate>
@@ -793,6 +939,9 @@ RUN_TEST("unit_run_lifecycle_teardown_test", ([] {
            detached_stream_close_keeps_measurement_reads_safe();
            input_thread_timeout_hands_off_stream_close();
            concurrent_stop_has_one_thread_owner();
+           drain_keeps_pipeline_alive_during_concurrent_stop();
+           stop_tears_down_outside_the_pipeline_lock();
+           stop_frees_queued_inputs_outside_the_input_lock();
            composite_child_handoff_preserves_measurement_node_metrics();
            realtime_graph_close_releases_runtime();
            failed_start_releases_runtime_guard(false);

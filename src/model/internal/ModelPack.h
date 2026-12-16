@@ -24,6 +24,7 @@
 #include <filesystem>
 #include <iosfwd>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
@@ -286,12 +287,12 @@ public:
 
   const pipeline_internal::DmabufEligibilityReport& execution_admission() const {
     prepare_for_execution();
-    return execution_admission_;
+    return derived_->admission;
   }
 
   const std::string& model_source_digest() const {
     prepare_for_execution();
-    return dmabuf_fragment_source_->digest;
+    return derived_->source->digest;
   }
 
   ModelPack clone_with_buffers(int num_buffers_cvu, int num_buffers_mla) const;
@@ -341,9 +342,14 @@ private:
   PipelineType pipeline_type_ = PipelineType::Preproc;
   std::optional<simaai::neat::pipeline_internal::sima::MpkContract> mpk_contract_;
   std::optional<simaai::neat::pipeline_internal::sima::static_contract::MpkPackage> mpk_package_;
-  mutable std::shared_ptr<const ModelFragmentPlanSource> dmabuf_fragment_source_;
-  mutable pipeline_internal::DmabufEligibilityReport execution_admission_;
-  mutable std::optional<simaai::neat::pipeline_internal::sima::RouteGraph> route_graph_;
+  // Computed on first use. Copies share it, so threads using one package compile it once.
+  struct DerivedPlans {
+    std::mutex mutex;
+    std::shared_ptr<const ModelFragmentPlanSource> source;
+    pipeline_internal::DmabufEligibilityReport admission;
+    std::optional<simaai::neat::pipeline_internal::sima::RouteGraph> route_graph;
+  };
+  std::shared_ptr<DerivedPlans> derived_;
   std::optional<pipeline_internal::sima::ModelManagedRouteFlags> model_managed_route_flags_;
   std::vector<ExecutionStageKind> model_managed_post_kinds_;
 };

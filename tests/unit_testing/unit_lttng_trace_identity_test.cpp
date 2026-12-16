@@ -1,9 +1,13 @@
 #include "pipeline/gst/TraceIdentity.h"
+#include "pipeline/internal/InputStreamUtil.h"
+#include "pipeline/runtime/RunCore.h"
 #include "test_main.h"
 
 #include <gst/gst.h>
 
 #include <algorithm>
+#include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -21,6 +25,7 @@ struct ProbeState {
   Snapshot current;
   std::vector<Snapshot> committed;
   std::vector<std::string> writes;
+  std::function<void()> on_enabled;
 };
 struct TraceProbe {
   GstElement parent;
@@ -39,8 +44,11 @@ void set_property(GObject* object, guint id, const GValue* value, GParamSpec* sp
   switch (id) {
   case Enabled:
     s.enabled = g_value_get_boolean(value);
-    if (s.enabled)
+    if (s.enabled) {
       s.committed.push_back(s.current);
+      if (s.on_enabled)
+        s.on_enabled();
+    }
     break;
   case Run:
     s.current.run = g_value_get_uint64(value);
@@ -113,6 +121,39 @@ void require_transaction(const ProbeState& state) {
           state.writes.back() == "trace-enabled",
       "each cold session must disable, write all identity fields, and enable last exactly once");
 }
+
+// A measurement may start or stop while another thread closes the same Run: the pipeline must
+// outlive both configuration passes even when the stream releases it after the first one.
+void stream_stop_during_configuration_keeps_pipeline_alive() {
+  using namespace simaai::neat;
+  auto* pipeline = gst_pipeline_new("trace-stop-test");
+  auto* owned =
+      reinterpret_cast<TraceProbe*>(g_object_new(trace_probe_get_type(), "name", "owned", nullptr));
+  auto* fallback = reinterpret_cast<TraceProbe*>(
+      g_object_new(trace_probe_get_type(), "name", "fallback", nullptr));
+  gst_bin_add_many(GST_BIN(pipeline), GST_ELEMENT(owned), GST_ELEMENT(fallback), nullptr);
+  gst_object_ref(fallback);
+
+  SampleSpec spec;
+  spec.kind = SampleMediaKind::Encoded;
+  spec.caps_string = "application/octet-stream";
+  spec.caps_key = capkey_from_spec(spec);
+  InputStreamOptions stream_options;
+  stream_options.teardown_policy = pipeline_internal::InputStreamTeardownPolicy::MustReachNull;
+  auto core = std::make_shared<runtime::RunCore>();
+  core->pipeline.stream = InputStream::create(pipeline, nullptr, nullptr, spec, InputOptions{},
+                                              stream_options, {}, nullptr);
+  owned->state->on_enabled = [&] { core->pipeline.stream.stop(); };
+
+  GraphNodeMetrics node;
+  node.element_names = {"owned"};
+  pipeline_internal::apply_lttng_trace_identity(core, {node}, 17, 23, true);
+  const bool fallback_configured = fallback->state->enabled;
+  gst_object_unref(fallback);
+  require(core->pipeline.stream.pipeline_handle() == nullptr,
+          "the stream must have released its pipeline during configuration");
+  require(fallback_configured, "configuration used a pipeline that stop() had already freed");
+}
 } // namespace
 
 RUN_TEST("unit_lttng_trace_identity_test", ([] {
@@ -171,4 +212,6 @@ RUN_TEST("unit_lttng_trace_identity_test", ([] {
            require(owned->state->committed.size() == 2 && fallback->state->committed.size() == 2,
                    "disable must not commit another session or mutate an earlier snapshot");
            gst_object_unref(pipeline);
+
+           stream_stop_during_configuration_keeps_pipeline_alive();
          }));

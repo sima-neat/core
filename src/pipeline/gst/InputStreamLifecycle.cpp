@@ -120,15 +120,18 @@ InputStream::~InputStream() {
 }
 
 InputStream::operator bool() const noexcept {
-  return state_ && state_->pipeline;
+  const auto state = std::atomic_load_explicit(&state_, std::memory_order_acquire);
+  return state && state->pipeline;
 }
 
 bool InputStream::can_push() const noexcept {
-  return state_ && state_->appsrc;
+  const auto state = std::atomic_load_explicit(&state_, std::memory_order_acquire);
+  return state && state->appsrc;
 }
 
 bool InputStream::can_pull() const noexcept {
-  return state_ && state_->appsink;
+  const auto state = std::atomic_load_explicit(&state_, std::memory_order_acquire);
+  return state && state->appsink;
 }
 
 bool InputStream::running() const {
@@ -150,17 +153,19 @@ std::optional<PullError> InputStream::source_close_detail() const {
 }
 
 std::string InputStream::last_error() const {
-  if (!state_)
+  const auto state = std::atomic_load_explicit(&state_, std::memory_order_acquire);
+  if (!state)
     return {};
-  std::lock_guard<std::mutex> lock(state_->error_mu);
-  return state_->terminal_error.has_value() ? state_->terminal_error->message : std::string{};
+  std::lock_guard<std::mutex> lock(state->error_mu);
+  return state->terminal_error.has_value() ? state->terminal_error->message : std::string{};
 }
 
 std::optional<PullError> InputStream::last_error_detail() const {
-  if (!state_)
+  const auto state = std::atomic_load_explicit(&state_, std::memory_order_acquire);
+  if (!state)
     return std::nullopt;
-  std::lock_guard<std::mutex> lock(state_->error_mu);
-  return state_->terminal_error;
+  std::lock_guard<std::mutex> lock(state->error_mu);
+  return state->terminal_error;
 }
 
 InputStreamStats InputStream::stats() const {
@@ -563,6 +568,7 @@ void InputStream::stop() {
   GstElement* pipeline_ref = nullptr;
   GstElement* appsrc_ref = nullptr;
   std::unique_ptr<InputStream::State::CallbackCtx> cb_ctx_local;
+  std::deque<GstSample*> dropped_samples;
   bool callbacks_active = false;
   {
     std::lock_guard<std::mutex> lock(state_->pipeline_mu);
@@ -572,10 +578,7 @@ void InputStream::stop() {
       gst_app_sink_set_callbacks(GST_APP_SINK(state_->appsink), &empty, nullptr, nullptr);
       {
         std::lock_guard<std::mutex> qlock(state_->cb_mu);
-        for (auto* sample : state_->cb_queue) {
-          gst_sample_unref(sample);
-        }
-        state_->cb_queue.clear();
+        dropped_samples.swap(state_->cb_queue);
       }
       state_->cb_eos.store(true);
       cb_ctx_local = std::move(state_->cb_ctx);
@@ -589,6 +592,9 @@ void InputStream::stop() {
       appsrc_ref = state_->appsrc;
     }
   }
+  // Unlocked for the same reason as the pipeline teardown below.
+  for (GstSample* sample : dropped_samples)
+    gst_sample_unref(sample);
   if (callbacks_active) {
     const int timeout_ms = inputstream_cb_stop_timeout_ms();
     if (timeout_ms > 0) {
@@ -707,12 +713,16 @@ void InputStream::stop() {
       std::fprintf(stderr, "[STOP] InputStream::stop teardown state=%p pipeline=%p\n",
                    static_cast<void*>(state_.get()), static_cast<void*>(pipeline_ref));
     }
-    std::lock_guard<std::mutex> lock(state_->pipeline_mu);
-    if (state_->pipeline && !state_->teardown_started.exchange(true)) {
-      GstElement* pipeline = state_->pipeline;
-      state_->pipeline = nullptr;
-      pipeline_internal::stop_and_unref_no_flush(pipeline, state_->opt.teardown_policy);
+    // Unlock before the NULL transition: it can be slow, and it can free Python-owned buffers that
+    // need the GIL while the GIL's holder waits in acquire_pipeline_ref().
+    GstElement* pipeline = nullptr;
+    {
+      std::lock_guard<std::mutex> lock(state_->pipeline_mu);
+      if (state_->pipeline && !state_->teardown_started.exchange(true))
+        pipeline = std::exchange(state_->pipeline, nullptr);
     }
+    if (pipeline)
+      pipeline_internal::stop_and_unref_no_flush(pipeline, state_->opt.teardown_policy);
   }
   if (state_->worker.joinable()) {
     if (stop_trace_enabled()) {
@@ -801,34 +811,38 @@ void InputStream::signal_eos() {
 }
 
 void InputStream::drain_before_teardown(int timeout_ms) {
-  if (!state_ || !state_->pipeline || !state_->appsink)
+  const auto state = std::atomic_load_explicit(&state_, std::memory_order_acquire);
+  if (!state || timeout_ms <= 0)
     return;
-  if (timeout_ms <= 0)
+  // Another thread may stop() this stream meanwhile; the reference also keeps the appsink alive.
+  g_autoptr(GstElement) pipeline = acquire_pipeline_ref();
+  GstElement* const appsink = state->appsink;
+  if (!pipeline || !appsink)
     return;
 
-  pipeline_internal::stop_rtsp_reconnect(state_->pipeline);
+  pipeline_internal::stop_rtsp_reconnect(pipeline);
   // Best-effort EOS to let downstream elements flush gracefully.
-  if (state_->appsrc) {
+  if (state->appsrc) {
     try {
       signal_eos();
     } catch (const std::exception&) {
       // Ignore EOS errors during teardown drain.
     }
   } else {
-    gst_element_send_event(state_->pipeline, gst_event_new_eos());
+    gst_element_send_event(pipeline, gst_event_new_eos());
   }
 
   const int worker_poll_ms = std::max(5, std::min(50, timeout_ms / 10));
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
   while (std::chrono::steady_clock::now() < deadline) {
     bool eos_seen = false;
-    auto sample_opt = pipeline_internal::try_pull_sample_sliced(
-        state_->pipeline, state_->appsink, worker_poll_ms, state_->diag,
-        "InputStream::drain_before_teardown", &eos_seen);
+    auto sample_opt =
+        pipeline_internal::try_pull_sample_sliced(pipeline, appsink, worker_poll_ms, state->diag,
+                                                  "InputStream::drain_before_teardown", &eos_seen);
     if (sample_opt.has_value()) {
       gst_sample_unref(sample_opt.value());
     }
-    if (eos_seen || gst_app_sink_is_eos(GST_APP_SINK(state_->appsink))) {
+    if (eos_seen || gst_app_sink_is_eos(GST_APP_SINK(appsink))) {
       break;
     }
   }

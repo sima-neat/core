@@ -339,6 +339,7 @@ struct RunCore : std::enable_shared_from_this<RunCore> {
   // down the same child pipeline. Only one caller may join its worker threads.
   mutable std::mutex stop_mu;
   bool stop_started = false;
+  std::mutex close_and_wait_mu; // See run_internal::close_and_wait().
   std::unordered_map<GraphSampleIdentityKey, GraphSampleTimingState, GraphSampleIdentityKeyHash>
       graph_sample_timing_by_key;
   std::deque<GraphSampleTimingOrderEntry> graph_sample_timing_order;
