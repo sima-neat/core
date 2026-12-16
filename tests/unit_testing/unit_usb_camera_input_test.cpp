@@ -1,15 +1,24 @@
 // nodes::UsbCameraInput: option validation, stable USB camera
 // IDs from format-faithful synthetic sysfs trees, and the generated pipeline. Camera
 // access itself (mode listing, first-frame sampling) is covered on a DevKit.
+#include "nodes/common/Caps.h"
+#include "nodes/common/JpegParse.h"
+#include "nodes/common/Output.h"
+#include "nodes/groups/VideoSender.h"
 #include "nodes/io/UsbCameraInput.h"
 #include "nodes/io/internal/UvcCamera.h"
 #include "nodes/io/internal/UvcMode.h"
+#include "nodes/sima/SimaDecode.h"
 #include <limits>
+#include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
+#include "pipeline/NeatError.h"
 #include "pipeline/graph/internal/GraphTestHooks.h"
+#include "pipeline/runtime/ExecutionGraphPlan.h"
 
 #include "test_utils.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -598,6 +607,138 @@ void check_yuyv_layout() {
   require(!uvc::yuyv_layout_valid(pix), "stride smaller than width * 2 rejected");
 }
 
+// A SimaDecode whose JPEG options do not match the camera's known sampling fails at build,
+// before any pipeline exists, with the run-time guard's error code and facts.
+void check_decode_format_check() {
+  using simaai::neat::SimaDecodeOptions;
+  namespace error_codes = simaai::neat::error_codes;
+  const auto opt = mjpeg_options();
+  const auto camera = [&](FormatTag sampling) {
+    return uvc::camera_node(opt, uvc::ResolvedCamera{"/dev/video1", sampling});
+  };
+  const auto decode = [](FormatTag out, bool raw_output = true) {
+    SimaDecodeOptions decode;
+    decode.type = simaai::neat::SimaDecodeType::MJPEG;
+    decode.out_format = out;
+    decode.raw_output = raw_output;
+    return decode;
+  };
+  const auto linear = [&](const std::shared_ptr<Node>& source, const SimaDecodeOptions& options,
+                          bool through_parse = false) {
+    Graph graph;
+    graph.add(source);
+    if (through_parse)
+      graph.add(simaai::neat::nodes::JpegParse());
+    graph.add(simaai::neat::nodes::SimaDecode(options));
+    graph.add(simaai::neat::nodes::Output());
+    return graph;
+  };
+  const auto compile = [](const Graph& graph) {
+    return simaai::neat::runtime::compile_public_graph(graph, simaai::neat::RunOptions{});
+  };
+  const auto refused = [&](const Graph& graph, const std::string& expected,
+                           const std::string& received, const std::string& label) {
+    try {
+      (void)compile(graph);
+    } catch (const simaai::neat::NeatError& e) {
+      require(e.report().error_code == error_codes::kMediaFormat,
+              label + ": error code " + e.report().error_code);
+      require_contains(e.what(), "Expected format: " + expected, label);
+      require_contains(e.what(), "Received format: " + received, label);
+      require_contains(e.what(), "SimaDecode", label + ": names the decoder");
+      require_contains(e.what(), "UsbCameraInput '" + opt.camera_name + "'",
+                       label + ": names the camera");
+      require_contains(e.report().repro_note, "usb_camera_info().decoded_format", label);
+      return;
+    }
+    throw std::runtime_error(label + ": expected misconfig.media_format at build");
+  };
+  const auto accepted = [&](const Graph& graph, const std::string& label) {
+    try {
+      (void)compile(graph);
+    } catch (const std::exception& e) {
+      throw std::runtime_error(label + ": unexpected build error: " + e.what());
+    }
+  };
+
+  // Every cell the decoder refuses (4:2:2 = NV16 sampling, 4:2:0 = NV12 sampling).
+  const std::string from_422 = "JPEG 4:2:0 for out_format=NV12";
+  refused(linear(camera(FormatTag::NV16), decode(FormatTag::NV12)), from_422, "JPEG 4:2:2",
+          "NV12 from 4:2:2");
+  refused(linear(camera(FormatTag::NV16),
+                 SimaDecodeOptions{.type = simaai::neat::SimaDecodeType::MJPEG}),
+          from_422, "JPEG 4:2:2", "default out_format from 4:2:2");
+  refused(linear(camera(FormatTag::NV16), decode(FormatTag::NV12, false)),
+          from_422 + " with raw_output=false", "JPEG 4:2:2", "converted NV12 from 4:2:2");
+  refused(linear(camera(FormatTag::NV16), decode(FormatTag::NV16, false)),
+          "JPEG 4:2:0 for out_format=NV16 with raw_output=false", "JPEG 4:2:2",
+          "converted NV16 from 4:2:2");
+  refused(linear(camera(FormatTag::NV16), decode(FormatTag::RGB, false)),
+          "JPEG 4:2:0 for out_format=RGB with raw_output=false", "JPEG 4:2:2",
+          "converted RGB from 4:2:2");
+  refused(linear(camera(FormatTag::NV12), decode(FormatTag::NV16)),
+          "JPEG 4:2:2 for out_format=NV16", "JPEG 4:2:0", "NV16 from 4:2:0");
+  refused(linear(camera(FormatTag::NV16), decode(FormatTag::NV12), true), from_422, "JPEG 4:2:2",
+          "through JpegParse");
+
+  // The guide's fan-out: camera -> {SimaDecode, VideoSender passthrough}.
+  const auto fan_out = [&](FormatTag sampling, FormatTag out) {
+    Graph source;
+    source.add(camera(sampling));
+    Graph decoder;
+    decoder.add(simaai::neat::nodes::SimaDecode(decode(out)));
+    decoder.add(simaai::neat::nodes::Output());
+    auto sender = simaai::neat::nodes::groups::VideoSenderOptions::Passthrough(
+        simaai::neat::nodes::groups::RtspCodec::MJPEG);
+    sender.host = "127.0.0.1";
+    simaai::neat::GraphLinkOptions video_link;
+    video_link.policy = simaai::neat::GraphLinkPolicy::RealtimeLatestByStream;
+    Graph graph("usb_camera_forward");
+    graph.connect(source, decoder);
+    graph.connect(source, simaai::neat::nodes::groups::VideoSender(sender), video_link);
+    return graph;
+  };
+  refused(fan_out(FormatTag::NV16, FormatTag::NV12), from_422, "JPEG 4:2:2", "connected fan-out");
+  accepted(fan_out(FormatTag::NV16, FormatTag::NV16), "connected fan-out, matching format");
+
+  // Matching formats, I420, and sources whose sampling is unknown are left to the decoder.
+  accepted(linear(camera(FormatTag::NV16), decode(FormatTag::NV16)), "NV16 from 4:2:2");
+  accepted(linear(camera(FormatTag::NV12), decode(FormatTag::NV12)), "NV12 from 4:2:0");
+  accepted(linear(camera(FormatTag::NV12), decode(FormatTag::RGB, false)),
+           "converted RGB from 4:2:0");
+  accepted(linear(camera(FormatTag::NV16), decode(FormatTag::I420)), "I420 from 4:2:2");
+  accepted(linear(camera(FormatTag::NV16), decode(FormatTag::I420, false)),
+           "converted I420 from 4:2:2");
+  accepted(linear(camera(FormatTag::Auto), decode(FormatTag::NV12)), "unset sampling");
+  uvc::ResolvedCamera yuyv{"/dev/video9", FormatTag::YUYV};
+  yuyv.format = simaai::neat::UsbCameraFormat::YUYV;
+  accepted(linear(uvc::camera_node(opt, yuyv), decode(FormatTag::NV12)), "YUYV capture");
+  accepted(
+      linear(simaai::neat::nodes::Custom("videotestsrc ! jpegenc", simaai::neat::InputRole::Source),
+             decode(FormatTag::NV12), true),
+      "a source that does not know its sampling");
+
+  // A saved graph keeps no camera sampling: the loaded graph compiles with the same decoder
+  // configuration, so the check is deferred to the decoder, not satisfied.
+  const Graph original = linear(camera(FormatTag::NV16), decode(FormatTag::NV12));
+  refused(original, from_422, "JPEG 4:2:2", "graph before save");
+  char tmpl[] = "/tmp/usb_camera_decode_XXXXXX";
+  const fs::path dir(::mkdtemp(tmpl));
+  const std::string path = (dir / "graph.json").string();
+  original.save(path);
+  const Graph loaded = Graph::load(path);
+  fs::remove_all(dir);
+  const auto plan = compile(loaded);
+  const auto decoder = std::find_if(plan.public_nodes.begin(), plan.public_nodes.end(),
+                                    [](const auto& node) { return node.kind == "SimaDecode"; });
+  require(decoder != plan.public_nodes.end() && decoder->public_node,
+          "the loaded graph keeps its SimaDecode node");
+  const std::string fragment =
+      decoder->public_node->backend_fragment(static_cast<int>(decoder->id));
+  for (const char* property : {"dec-type=mjpeg", "zero-copy-output=true", "dec-fmt=NV12"})
+    require_contains(fragment, property, "the loaded decoder keeps the refused configuration");
+}
+
 } // namespace
 
 int main() {
@@ -616,6 +757,7 @@ int main() {
     check_jpeg_pipeline();
     check_jpeg_reconnect();
     check_from_info();
+    check_decode_format_check();
   } catch (const std::exception& e) {
     std::cerr << "[FAIL] " << e.what() << "\n";
     return 1;

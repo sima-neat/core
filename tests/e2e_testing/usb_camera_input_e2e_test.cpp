@@ -1,9 +1,10 @@
 // nodes::UsbCameraInput on a DevKit USB camera. Set SIMA_NEAT_TEST_USB_CAMERA to an ID
 // from usb_camera_ids(); the camera must offer MJPEG 1920x1080 at 30 fps. The camera's JPEGs
 // are pulled as they are, then fed to a VideoSender passthrough and a SimaDecode on one Graph;
-// that decoder reads each frame in place from the camera's CMA buffer. When the camera lists a
-// YUYV mode with an even width and an integer frame rate, its packed frames also feed a model's
-// Preproc and, through ColorConvert, a strict H.264 VideoSender.
+// that decoder reads each frame in place from the camera's CMA buffer. A SimaDecode set to the
+// other layout before a model fails at build. When the camera lists a YUYV mode with an even
+// width and an integer frame rate, its packed frames also feed a model's Preproc and, through
+// ColorConvert, a strict H.264 VideoSender.
 #include "asset_utils.h"
 #include "model/Model.h"
 #include "nodes/common/Output.h"
@@ -12,6 +13,7 @@
 #include "nodes/sima/ImageTransform.h"
 #include "nodes/sima/Preproc.h"
 #include "nodes/sima/SimaDecode.h"
+#include "pipeline/ErrorCodes.h"
 #include "pipeline/FormatSpec.h"
 #include "pipeline/Graph.h"
 #include "pipeline/GraphOptions.h"
@@ -192,6 +194,30 @@ int main() {
       require_contains(sample->caps_string, "height=(int)1080", "decoded height");
     }
     run.stop();
+    // The other layout before a model is refused at build, before the camera streams.
+    {
+      const auto model_path = sima_test::resolve_yolov8s_tar();
+      require(!model_path.empty(), "missing model archive; set SIMA_YOLO_TAR or install yolo_v8s");
+      const bool nv16 = info.decoded_format == simaai::neat::FormatTag::NV16;
+      simaai::neat::Model::Options model_options;
+      model_options.preprocess.kind = simaai::neat::InputKind::Image;
+      model_options.preprocess.enable = simaai::neat::AutoFlag::On;
+      model_options.preprocess.color_convert.input_format =
+          nv16 ? simaai::neat::PreprocessColorFormat::NV12
+               : simaai::neat::PreprocessColorFormat::NV16;
+      model_options.preprocess.input_max_width = 1920;
+      model_options.preprocess.input_max_height = 1080;
+      const simaai::neat::Model model(model_path, model_options);
+      auto mismatched = decode;
+      mismatched.out_format = nv16 ? simaai::neat::FormatTag::NV12 : simaai::neat::FormatTag::NV16;
+      simaai::neat::Graph graph("usb_camera_decode_mismatch");
+      graph.add(UsbCameraInput(opt, info));
+      graph.add(simaai::neat::nodes::SimaDecode(mismatched));
+      graph.add(model);
+      graph.add(simaai::neat::nodes::Output());
+      require_neat_error([&] { (void)graph.build(); }, simaai::neat::error_codes::kMediaFormat,
+                         nv16 ? "Received format: JPEG 4:2:2" : "Received format: JPEG 4:2:0");
+    }
     opt.framerate_num = 1000;
     try {
       (void)UsbCameraInput(opt);

@@ -9,6 +9,7 @@
 #include "graph/nodes/PipelineNode.h"
 #include "graph/nodes/StageNode.h"
 #include "graph/nodes/StreamScheduler.h"
+#include "nodes/common/JpegParse.h"
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
 #include "nodes/io/UdpOutput.h"
@@ -17,6 +18,7 @@
 #include "nodes/rtp/H265Depacketize.h"
 #include "nodes/sima/PCIeSrc.h"
 #include "nodes/sima/SimaDecode.h"
+#include "nodes/sima/internal/JpegOutputFormat.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/Graph.h"
 #include "pipeline/graph/GraphDetail.h"
@@ -1679,6 +1681,59 @@ void validate_unique_source_buffer_names(
             "' on converging graph paths. Multi-source graphs must stamp a unique buffer_name "
             "before Branch/FanOut so downstream CVU/MLA/preprocess metadata is unambiguous.");
       }
+    }
+  }
+}
+
+// A JPEG SimaDecode whose source knows its sampling (through JpegParse at most) must be
+// configured for that sampling; the decoder would refuse the first frame at run time.
+// Sources that do not know their sampling, or other nodes in between, leave the check to it.
+template <typename Edges>
+void validate_jpeg_decode_formats(std::span<const std::shared_ptr<simaai::neat::Node>> vertices,
+                                  const Edges& edges) {
+  const auto predecessors = [&](std::size_t vertex) {
+    std::vector<std::size_t> from;
+    for (const auto& edge : edges) {
+      if (edge.to == vertex && edge.from < vertices.size()) {
+        from.push_back(edge.from);
+      }
+    }
+    return from;
+  };
+  for (std::size_t i = 0; i < vertices.size(); ++i) {
+    const auto* decode = dynamic_cast<const simaai::neat::SimaDecode*>(vertices[i].get());
+    if (!decode || (decode->options().type != SimaDecodeType::JPEG &&
+                    decode->options().type != SimaDecodeType::MJPEG)) {
+      continue;
+    }
+    std::vector<std::size_t> sources = predecessors(i);
+    for (std::size_t s = 0; s < sources.size(); ++s) {
+      if (dynamic_cast<const simaai::neat::JpegParse*>(vertices[sources[s]].get())) {
+        const auto upstream = predecessors(sources[s]);
+        sources.insert(sources.end(), upstream.begin(), upstream.end());
+      }
+    }
+    for (const std::size_t source : sources) {
+      const auto* chroma =
+          dynamic_cast<const simaai::neat::internal::JpegChromaSource*>(vertices[source].get());
+      const auto sampling = chroma ? chroma->jpeg_decoded_format() : std::nullopt;
+      if (!sampling || !simaai::neat::internal::jpeg_decode_refuses(decode->options(), *sampling)) {
+        continue;
+      }
+      const SimaDecodeOptions& opt = decode->options();
+      const bool received_422 = *sampling == FormatTag::NV16;
+      const std::string out_format = opt.out_format.empty() ? "NV12" : opt.out_format.str();
+      pipeline_internal::error_util::throw_session_error(
+          error_codes::kMediaFormat,
+          public_node_label(vertices[i], i) + " (node " + std::to_string(i) +
+              ") cannot decode the JPEG frames of " + vertices[source]->kind() + " '" +
+              public_node_label(vertices[source], source) + "' (node " + std::to_string(source) +
+              ").\nExpected format: JPEG " + (received_422 ? "4:2:0" : "4:2:2") +
+              " for out_format=" + out_format + (opt.raw_output ? "" : " with raw_output=false") +
+              "\nReceived format: JPEG " + (received_422 ? "4:2:2" : "4:2:0"),
+          {},
+          "Set SimaDecodeOptions::out_format to usb_camera_info().decoded_format, keep "
+          "raw_output on, and set the model's input format to match.");
     }
   }
 }
@@ -3422,6 +3477,7 @@ ExecutionGraphPlan compile_public_graph(const simaai::neat::Graph& public_graph,
   }
   (void)view.groups;
   validate_unique_source_buffer_names(view.vertices, view.edges);
+  validate_jpeg_decode_formats(view.vertices, view.edges);
 
   ExecutionGraphPlan empty_plan;
   empty_plan.linear_compat = true;

@@ -58,6 +58,11 @@ std::string native_decoder_output_format(const SimaDecodeOptions& opt) {
   return {};
 }
 
+// I420 requires conversion into the final output planes; every other format is zero-copy.
+bool zero_copy_output(const SimaDecodeOptions& opt) {
+  return public_output_format(opt.out_format) != "I420";
+}
+
 void require_raw_output_format_supported(const SimaDecodeOptions& opt) {
   if (!opt.raw_output || !native_decoder_output_format(opt).empty()) {
     return;
@@ -108,8 +113,7 @@ void require_decoder_tuning_supported(const SimaDecodeOptions& opt) {
 }
 
 void append_decoder_properties(std::ostringstream& ss, const SimaDecodeOptions& opt) {
-  // I420 requires conversion into the final output planes.
-  ss << " zero-copy-output=" << (public_output_format(opt.out_format) == "I420" ? "false" : "true");
+  ss << " zero-copy-output=" << (zero_copy_output(opt) ? "true" : "false");
   ss << " sima-allocator-type=" << opt.sima_allocator_type;
   ss << " dec-type=" << decoder_type_name(opt.type);
   if (!opt.decoder_name.empty()) {
@@ -177,6 +181,17 @@ FormatTag internal::jpeg_output_format(std::span<const std::uint8_t> jpeg) {
     pos += 2 + length;
   }
   throw std::invalid_argument("jpeg_output_format: no 3-component frame header before scan data");
+}
+
+// Mirrors the decoder's JPEG guard for the properties append_decoder_properties() emits: an
+// omitted dec-fmt leaves the decoder at its default, NV12.
+bool internal::jpeg_decode_refuses(const SimaDecodeOptions& opt, FormatTag sampling) {
+  std::string output = native_decoder_output_format(opt);
+  if (output.empty()) {
+    output = "NV12";
+  }
+  return (output == "NV12" && zero_copy_output(opt) && sampling == FormatTag::NV16) ||
+         (output == "NV16" && sampling == FormatTag::NV12);
 }
 
 SimaDecode::SimaDecode(SimaDecodeOptions opt) : opt_(std::move(opt)) {
