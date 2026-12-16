@@ -143,20 +143,22 @@ curl http://<modalix-ip>:9998/v1/chat/completions \
 ```bash
 curl http://<modalix-ip>:9998/v1/chat/completions \
   -H "Content-Type: application/json" \
-  -d '{
-    "model": "<audio-chat-model>",
-    "messages": [{
-      "role": "user",
-      "content": [
-        {"type": "input_audio", "input_audio": {"data": "<base64 WAV bytes>", "format": "wav"}},
-        {"type": "text", "text": "Summarize the recording."}
-      ]
-    }],
-    "stream": false
-  }'
+  --data-binary @- <<EOF
+{
+  "model": "<audio-chat-model>",
+  "messages": [{
+    "role": "user",
+    "content": [
+      {"type": "input_audio", "input_audio": {"data": "$(base64 < call.wav | tr -d '\n')", "format": "wav"}},
+      {"type": "text", "text": "Summarize the recording."}
+    ]
+  }],
+  "stream": false
+}
+EOF
 ```
 
-Аудіо, надіслане моделі, яка не приймає аудіо, повертає HTTP 400.
+Цей приклад читає `call.wav` і надсилає тіло запиту через стандартний вхід, бо текст base64 запису може перевищити обмеження оболонки на один аргумент командного рядка. Аудіо, надіслане моделі, яка не приймає аудіо, повертає HTTP 400.
 
 Якщо підказка не залишає місця для відповіді, повертається `context_length_exceeded` (HTTP 400 або помилка SSE, якщо потік уже розпочато). Досягнення межі контексту чи кількості вихідних токенів повертає `finish_reason: "length"`. Звичайне завершення повертає `"stop"`. Надсилайте повну історію повідомлень із кожним запитом чату.
 
@@ -199,22 +201,26 @@ curl http://<modalix-ip>:9998/api/generate \
 ```bash
 curl http://<modalix-ip>:9998/api/chat \
   -H "Content-Type: application/json" \
-  -d '{
-    "model": "<audio-chat-model>",
-    "messages": [
-      {"role": "user", "content": "Summarize the recording.", "images": ["<base64 WAV bytes>"]}
-    ],
-    "stream": false
-  }'
+  --data-binary @- <<EOF
+{
+  "model": "<audio-chat-model>",
+  "messages": [
+    {"role": "user", "content": "Summarize the recording.", "images": ["$(base64 < call.wav | tr -d '\n')"]}
+  ],
+  "stream": false
+}
+EOF
 
 curl http://<modalix-ip>:9998/api/generate \
   -H "Content-Type: application/json" \
-  -d '{
-    "model": "<audio-chat-model>",
-    "prompt": "Summarize the recording.",
-    "images": ["<base64 WAV bytes>"],
-    "stream": false
-  }'
+  --data-binary @- <<EOF
+{
+  "model": "<audio-chat-model>",
+  "prompt": "Summarize the recording.",
+  "images": ["$(base64 < call.wav | tr -d '\n')"],
+  "stream": false
+}
+EOF
 ```
 
 ## Моделі з міркуваннями

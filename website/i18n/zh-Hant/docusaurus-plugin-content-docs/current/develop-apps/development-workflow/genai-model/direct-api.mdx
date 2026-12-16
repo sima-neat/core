@@ -319,6 +319,42 @@ print(model.run(chat).text)
 
 在 Python 中，`parts` 接受用於文字的 `str`、用於音訊檔案的 `pathlib.Path`、`pyneat.Tensor` 和 `EncodedAudio`。像 `rgb` 這樣的 NumPy 圖片，請先以 `Tensor.from_numpy(..., image_format=neat.PixelFormat.RGB)` 轉換後再加入。
 
+若要傳送已在記憶體中的 WAV 或 MP3 位元組，請使用 `EncodedAudio` 部分，而不是路徑。在 C++ 中，`wav_base64` 是存放 base64 編碼檔案內容的 `std::string`：
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+simaai::neat::genai::ChatMessage spoken;
+spoken.role = "user";
+spoken.parts = {simaai::neat::genai::EncodedAudio{.data = wav_base64, .format = "wav"},
+                std::string{"Summarize the recording."}};
+
+chat.messages = {spoken};
+std::cout << model.run(chat).text << "\n";
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+import base64
+
+clip = neat.genai.EncodedAudio()
+clip.data = base64.b64encode(Path("call.wav").read_bytes()).decode("ascii")
+clip.format = "wav"
+
+spoken = neat.genai.ChatMessage()
+spoken.role = "user"
+spoken.parts = [clip, "Summarize the recording."]
+
+chat.messages = [spoken]
+print(model.run(chat).text)
+```
+
+</CodeTab>
+</CodeTabs>
+
 請透過模型的 `run()` 或 `stream()` 傳送音訊。`VisionLanguage` Graph 片段只接受 `prompt`、`image` 和 `use_cached_image` 輸入。
 
 ## 切換 LoRA 轉接器

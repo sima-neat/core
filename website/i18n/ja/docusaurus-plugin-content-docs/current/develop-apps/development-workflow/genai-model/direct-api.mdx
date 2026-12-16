@@ -319,6 +319,42 @@ print(model.run(chat).text)
 
 Python では、`parts` はテキスト用の `str`、音声ファイル用の `pathlib.Path`、`pyneat.Tensor`、`EncodedAudio` を受け付けます。`rgb` のような NumPy 画像は、追加する前に `Tensor.from_numpy(..., image_format=neat.PixelFormat.RGB)` で変換してください。
 
+メモリ上にある WAV または MP3 のバイト列を送るには、パスの代わりに `EncodedAudio` パートを使います。C++ の `wav_base64` は、ファイルを base64 エンコードした内容を保持する `std::string` です。
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+simaai::neat::genai::ChatMessage spoken;
+spoken.role = "user";
+spoken.parts = {simaai::neat::genai::EncodedAudio{.data = wav_base64, .format = "wav"},
+                std::string{"Summarize the recording."}};
+
+chat.messages = {spoken};
+std::cout << model.run(chat).text << "\n";
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+import base64
+
+clip = neat.genai.EncodedAudio()
+clip.data = base64.b64encode(Path("call.wav").read_bytes()).decode("ascii")
+clip.format = "wav"
+
+spoken = neat.genai.ChatMessage()
+spoken.role = "user"
+spoken.parts = [clip, "Summarize the recording."]
+
+chat.messages = [spoken]
+print(model.run(chat).text)
+```
+
+</CodeTab>
+</CodeTabs>
+
 音声はモデルの `run()` または `stream()` で送信します。`VisionLanguage` グラフフラグメントが受け付ける入力は `prompt`、`image`、`use_cached_image` だけです。
 
 ## LoRAアダプターの切り替え

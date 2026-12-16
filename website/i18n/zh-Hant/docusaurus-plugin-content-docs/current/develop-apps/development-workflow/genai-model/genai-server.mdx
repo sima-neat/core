@@ -140,20 +140,22 @@ curl http://<modalix-ip>:9998/v1/chat/completions \
 ```bash
 curl http://<modalix-ip>:9998/v1/chat/completions \
   -H "Content-Type: application/json" \
-  -d '{
-    "model": "<audio-chat-model>",
-    "messages": [{
-      "role": "user",
-      "content": [
-        {"type": "input_audio", "input_audio": {"data": "<base64 WAV bytes>", "format": "wav"}},
-        {"type": "text", "text": "Summarize the recording."}
-      ]
-    }],
-    "stream": false
-  }'
+  --data-binary @- <<EOF
+{
+  "model": "<audio-chat-model>",
+  "messages": [{
+    "role": "user",
+    "content": [
+      {"type": "input_audio", "input_audio": {"data": "$(base64 < call.wav | tr -d '\n')", "format": "wav"}},
+      {"type": "text", "text": "Summarize the recording."}
+    ]
+  }],
+  "stream": false
+}
+EOF
 ```
 
-將音訊傳送給不接受音訊的模型時，會傳回 HTTP 400。
+此範例會讀取 `call.wav`，並透過標準輸入傳送請求本文，因為錄音的 base64 文字可能超過 Shell 對單一命令列引數的長度上限。將音訊傳送給不接受音訊的模型時，會傳回 HTTP 400。
 
 若提示未留下回覆空間，會傳回 `context_length_exceeded`（HTTP 400，若串流已開始則傳回 SSE 錯誤）。生成達到上下文或輸出詞元上限時，會傳回 `finish_reason: "length"`。正常完成會傳回 `"stop"`。每個聊天請求都要傳送完整的訊息記錄。
 
@@ -194,22 +196,26 @@ Ollama 相容的端點預設會串流傳輸以換行符分隔的 JSON。將 `str
 ```bash
 curl http://<modalix-ip>:9998/api/chat \
   -H "Content-Type: application/json" \
-  -d '{
-    "model": "<audio-chat-model>",
-    "messages": [
-      {"role": "user", "content": "Summarize the recording.", "images": ["<base64 WAV bytes>"]}
-    ],
-    "stream": false
-  }'
+  --data-binary @- <<EOF
+{
+  "model": "<audio-chat-model>",
+  "messages": [
+    {"role": "user", "content": "Summarize the recording.", "images": ["$(base64 < call.wav | tr -d '\n')"]}
+  ],
+  "stream": false
+}
+EOF
 
 curl http://<modalix-ip>:9998/api/generate \
   -H "Content-Type: application/json" \
-  -d '{
-    "model": "<audio-chat-model>",
-    "prompt": "Summarize the recording.",
-    "images": ["<base64 WAV bytes>"],
-    "stream": false
-  }'
+  --data-binary @- <<EOF
+{
+  "model": "<audio-chat-model>",
+  "prompt": "Summarize the recording.",
+  "images": ["$(base64 < call.wav | tr -d '\n')"],
+  "stream": false
+}
+EOF
 ```
 
 ## 推論模型

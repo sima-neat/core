@@ -171,20 +171,25 @@ array order:
 ```bash
 curl http://<modalix-ip>:9998/v1/chat/completions \
   -H "Content-Type: application/json" \
-  -d '{
-    "model": "<audio-chat-model>",
-    "messages": [{
-      "role": "user",
-      "content": [
-        {"type": "input_audio", "input_audio": {"data": "<base64 WAV bytes>", "format": "wav"}},
-        {"type": "text", "text": "Summarize the recording."}
-      ]
-    }],
-    "stream": false
-  }'
+  --data-binary @- <<EOF
+{
+  "model": "<audio-chat-model>",
+  "messages": [{
+    "role": "user",
+    "content": [
+      {"type": "input_audio", "input_audio": {"data": "$(base64 < call.wav | tr -d '\n')", "format": "wav"}},
+      {"type": "text", "text": "Summarize the recording."}
+    ]
+  }],
+  "stream": false
+}
+EOF
 ```
 
-Audio sent to a model that does not accept audio returns HTTP 400.
+This example reads `call.wav` and sends the request body on standard input,
+because the base64 text of a recording can exceed the shell's limit for one
+command-line argument. Audio sent to a model that does not accept audio returns
+HTTP 400.
 
 Prompts that leave no room for a reply return `context_length_exceeded`
 (HTTP 400, or an SSE error after streaming begins). Generation that reaches
@@ -246,22 +251,26 @@ by the text:
 ```bash
 curl http://<modalix-ip>:9998/api/chat \
   -H "Content-Type: application/json" \
-  -d '{
-    "model": "<audio-chat-model>",
-    "messages": [
-      {"role": "user", "content": "Summarize the recording.", "images": ["<base64 WAV bytes>"]}
-    ],
-    "stream": false
-  }'
+  --data-binary @- <<EOF
+{
+  "model": "<audio-chat-model>",
+  "messages": [
+    {"role": "user", "content": "Summarize the recording.", "images": ["$(base64 < call.wav | tr -d '\n')"]}
+  ],
+  "stream": false
+}
+EOF
 
 curl http://<modalix-ip>:9998/api/generate \
   -H "Content-Type: application/json" \
-  -d '{
-    "model": "<audio-chat-model>",
-    "prompt": "Summarize the recording.",
-    "images": ["<base64 WAV bytes>"],
-    "stream": false
-  }'
+  --data-binary @- <<EOF
+{
+  "model": "<audio-chat-model>",
+  "prompt": "Summarize the recording.",
+  "images": ["$(base64 < call.wav | tr -d '\n')"],
+  "stream": false
+}
+EOF
 ```
 
 ## Reasoning models

@@ -142,20 +142,22 @@ OpenCVに対応した状態でビルドします。
 ```bash
 curl http://<modalix-ip>:9998/v1/chat/completions \
   -H "Content-Type: application/json" \
-  -d '{
-    "model": "<audio-chat-model>",
-    "messages": [{
-      "role": "user",
-      "content": [
-        {"type": "input_audio", "input_audio": {"data": "<base64 WAV bytes>", "format": "wav"}},
-        {"type": "text", "text": "Summarize the recording."}
-      ]
-    }],
-    "stream": false
-  }'
+  --data-binary @- <<EOF
+{
+  "model": "<audio-chat-model>",
+  "messages": [{
+    "role": "user",
+    "content": [
+      {"type": "input_audio", "input_audio": {"data": "$(base64 < call.wav | tr -d '\n')", "format": "wav"}},
+      {"type": "text", "text": "Summarize the recording."}
+    ]
+  }],
+  "stream": false
+}
+EOF
 ```
 
-音声を受け付けないモデルに音声を送ると、HTTP 400 が返されます。
+この例は `call.wav` を読み込み、リクエスト本文を標準入力で送信します。録音の base64 テキストは、コマンドライン引数 1 つに対するシェルの上限を超えることがあるためです。音声を受け付けないモデルに音声を送ると、HTTP 400 が返されます。
 
 応答用の空きがないプロンプトには `context_length_exceeded` を返します（HTTP 400、ストリーミング開始後は SSE エラー）。生成がコンテキストまたは出力トークン数の上限に達すると `finish_reason: "length"` を返します。正常に完了した場合は `"stop"` を返します。チャットリクエストごとにメッセージ履歴全体を送信してください。
 
@@ -196,22 +198,26 @@ Ollama互換のエンドポイントは、デフォルトで改行で区切ら�
 ```bash
 curl http://<modalix-ip>:9998/api/chat \
   -H "Content-Type: application/json" \
-  -d '{
-    "model": "<audio-chat-model>",
-    "messages": [
-      {"role": "user", "content": "Summarize the recording.", "images": ["<base64 WAV bytes>"]}
-    ],
-    "stream": false
-  }'
+  --data-binary @- <<EOF
+{
+  "model": "<audio-chat-model>",
+  "messages": [
+    {"role": "user", "content": "Summarize the recording.", "images": ["$(base64 < call.wav | tr -d '\n')"]}
+  ],
+  "stream": false
+}
+EOF
 
 curl http://<modalix-ip>:9998/api/generate \
   -H "Content-Type: application/json" \
-  -d '{
-    "model": "<audio-chat-model>",
-    "prompt": "Summarize the recording.",
-    "images": ["<base64 WAV bytes>"],
-    "stream": false
-  }'
+  --data-binary @- <<EOF
+{
+  "model": "<audio-chat-model>",
+  "prompt": "Summarize the recording.",
+  "images": ["$(base64 < call.wav | tr -d '\n')"],
+  "stream": false
+}
+EOF
 ```
 
 ## 推論モデル

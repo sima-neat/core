@@ -364,6 +364,44 @@ In Python, `parts` accepts `str` for text, `pathlib.Path` for an audio file,
 `pyneat.Tensor`, and `EncodedAudio`. Convert a NumPy image such as `rgb` with
 `Tensor.from_numpy(..., image_format=neat.PixelFormat.RGB)` before adding it.
 
+To send WAV or MP3 bytes that are already in memory, use an `EncodedAudio` part
+instead of a path. In C++, `wav_base64` is a `std::string` that holds the
+base64-encoded file:
+
+<CodeTabs>
+<CodeTab label="C++" lang="cpp">
+
+```cpp
+simaai::neat::genai::ChatMessage spoken;
+spoken.role = "user";
+spoken.parts = {simaai::neat::genai::EncodedAudio{.data = wav_base64, .format = "wav"},
+                std::string{"Summarize the recording."}};
+
+chat.messages = {spoken};
+std::cout << model.run(chat).text << "\n";
+```
+
+</CodeTab>
+<CodeTab label="Python" lang="python">
+
+```python
+import base64
+
+clip = neat.genai.EncodedAudio()
+clip.data = base64.b64encode(Path("call.wav").read_bytes()).decode("ascii")
+clip.format = "wav"
+
+spoken = neat.genai.ChatMessage()
+spoken.role = "user"
+spoken.parts = [clip, "Summarize the recording."]
+
+chat.messages = [spoken]
+print(model.run(chat).text)
+```
+
+</CodeTab>
+</CodeTabs>
+
 Send audio through the model's `run()` or `stream()`. The `VisionLanguage`
 graph fragment accepts only `prompt`, `image`, and `use_cached_image` inputs.
 
