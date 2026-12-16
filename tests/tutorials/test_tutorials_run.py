@@ -198,11 +198,13 @@ def test_walkthrough_002_python_pull_reads_tensor_set() -> None:
       r"\{#step-pull-results\}(.*?)(?=^#{2,3} )", readme_text, re.DOTALL | re.MULTILINE
   )
   assert step, "002 README has no {#step-pull-results} section"
-  python = re.search(r"^\*\*Python:\*\*(.*)$", step.group(1), re.MULTILINE)
+  python = re.search(
+      r"^\*\*Python:\*\*(.*?)(?=\n\s*\n|\Z)", step.group(1), re.DOTALL | re.MULTILINE
+  )
   assert python, "002 pull-results step has no **Python:** paragraph"
-  spans = re.findall(r"`([^`]+)`", python.group(1))
-  assert not [s for s in spans if s.startswith("sample.tensor.")], spans
-  assert [s for s in spans if s.startswith("sample.tensors[0]")], spans
+  paragraph = python.group(1)
+  assert not re.search(r"\bsample\.tensor\.", paragraph), paragraph
+  assert "sample.tensors[0].to_numpy()" in re.findall(r"`([^`]+)`", paragraph), paragraph
 
 
 def test_ctested_python_usage_comments_use_current_script_names() -> None:
