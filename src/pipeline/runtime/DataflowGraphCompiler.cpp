@@ -1152,8 +1152,8 @@ bool plan_camera_route(const DataflowGraphView& view, std::span<const std::size_
            "Add an explicit media-format conversion stage when the formats differ.",
            camera.yuyv ? "Set the Model's input format to NV12, NV16 or YUYV "
                          "(PreprocessColorFormat) for this camera's frames."
-                       : "Set the Model's input format to NV16 (PreprocessColorFormat::NV16) for "
-                         "this camera's frames."});
+                       : "Set the Model's input format to NV12 or NV16 (PreprocessColorFormat) "
+                         "for this camera's frames."});
     }
   }
   const std::shared_ptr<const DataflowModelRoute> model = plan_dataflow_model_route(

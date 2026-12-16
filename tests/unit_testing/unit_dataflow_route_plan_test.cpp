@@ -31,18 +31,19 @@
 // stage count, buffers handed on), `mla` (the MLA stage), `frames` (what the build says of the
 // frames: seed, declaration), `image` (the image preproc stage), `boxdecode`, `kernel` (a
 // canonical transform), `decoded` (a camera decoder's NV12 frames: the preproc on the decoder's
-// pitch and plane offsets), `padding` (a kernel stage's tensor in an MLA buffer that is longer than
-// it: the routes that plan, and each decline of a tensor that is not such a view), `invocations`
-// (the YOLOv8 package with BoxDecode off: a post stage of six dequantizations behind the MLA, on
-// the A65 and on the EV74; each decline of a stage of several invocations), `buffers` (a model of
-// several output buffers: the routes that plan, with the MLA stage last and with kernel stages
-// behind it reading each buffer; each decline of a buffer or a tensor that is not in its place),
-// `inputs` (a model of several inputs: its pre stage of one invocation per input in front of an
-// MLA stage of as many input buffers, on the EV74 and on the A65; each decline of such a pre
-// stage and of the MLA stage's input buffers), `batch` (a batched model: each output of its pre
-// stage read as one input buffer per batch entry, one output buffer per entry read back to back
-// by the post stage; each decline of entries that are not equal parts back to back). Each decline's
-// text is checked for the words that say what is not carried.
+// pitch and plane offsets), `yuyv_color` (a USB camera's YUYV frames: the preproc request takes the
+// Model's own input_color, else the camera's colour), `padding` (a kernel stage's tensor in an MLA
+// buffer that is longer than it: the routes that plan, and each decline of a tensor that is not
+// such a view), `invocations` (the YOLOv8 package with BoxDecode off: a post stage of six
+// dequantizations behind the MLA, on the A65 and on the EV74; each decline of a stage of several
+// invocations), `buffers` (a model of several output buffers: the routes that plan, with the MLA
+// stage last and with kernel stages behind it reading each buffer; each decline of a buffer or a
+// tensor that is not in its place), `inputs` (a model of several inputs: its pre stage of one
+// invocation per input in front of an MLA stage of as many input buffers, on the EV74 and on the
+// A65; each decline of such a pre stage and of the MLA stage's input buffers), `batch` (a batched
+// model: each output of its pre stage read as one input buffer per batch entry, one output buffer
+// per entry read back to back by the post stage; each decline of entries that are not equal parts
+// back to back). Each decline's text is checked for the words that say what is not carried.
 
 #include "model/Model.h"
 #include "model/internal/ModelInternal.h"
@@ -67,6 +68,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <exception>
 #include <functional>
 #include <iostream>
 #include <memory>
@@ -317,6 +319,69 @@ void decoded(const Yolo& y) {
   outside.decoded = &short_frame;
   declines(outside, "the camera decoder's NV12 planes do not lie in its frame's bytes",
            "a decoder's chroma plane beyond its frame");
+}
+
+// A USB camera's YUYV frames into a model whose preproc reads YUYV frames: the preproc request
+// takes the program's colour (PreprocOptions::input_color, here set on the stage) when it set one,
+// and the camera's (the frame's matrix and range) otherwise. The package's preproc of YUYV frames
+// alone, its Input as a camera's route declares it (plan_camera_route); a failure to make its
+// manifest is this row's.
+void yuyv_color(const std::string& yolo) {
+  Ask yuyv;
+  yuyv.declared.payload_type = PayloadType::Image;
+  yuyv.declared.format = FormatTag::NV12;
+  yuyv.declared.memory_policy = InputMemoryPolicy::Ev74;
+  try {
+    const Model model(yolo, image_options(PreprocessColorFormat::YUYV));
+    yuyv.manifest = manifest_of(model, yuyv.declared, true, false, false, GraphOptions{});
+  } catch (const std::exception& e) {
+    check(false, std::string("the YUYV preproc's manifest: ") + e.what());
+    return;
+  }
+  // The request's colour_matrix parameter of the route planned for `frame`.
+  const auto color = [](const Ask& ask, const runtime::DataflowDecodedFrame& frame,
+                        const std::string& what) -> std::string {
+    pipeline_internal::DataflowNotCarried why;
+    const auto route =
+        plan_dataflow_route_stages(ask.manifest, ask.declared, {}, ask.ev74_obstacle, &why, &frame);
+    check(static_cast<bool>(route),
+          what + ": declined: " + pipeline_internal::dataflow_not_carried_sentence(why));
+    const auto* kernel =
+        route ? std::get_if<runtime::DataflowModelStage::Kernel>(&route->stages.front().kind)
+              : nullptr;
+    for (const client::Parameter& parameter :
+         kernel ? kernel->parameters : std::vector<client::Parameter>{}) {
+      const auto* scalar = std::get_if<client::ParameterScalar>(&parameter.value.value);
+      const auto* text = scalar ? std::get_if<std::string>(&scalar->value) : nullptr;
+      if (parameter.name == "color_matrix" && text) {
+        return *text;
+      }
+    }
+    check(false, what + ": the preproc request has no color_matrix");
+    return {};
+  };
+  runtime::DataflowDecodedFrame camera{640, 480, 1280, 0, 0, 614400};
+  camera.format = runtime::DataflowDecodedFrame::Format::YUYV;
+  camera.matrix = ImageColorMatrix::Bt601;
+  camera.range = ImageYuvRange::Full;
+  runtime::DataflowDecodedFrame other = camera;
+  other.matrix = ImageColorMatrix::Bt709;
+  other.range = ImageYuvRange::Limited;
+  Ask own = yuyv;
+  ImageColorOptions program;
+  program.matrix = other.matrix;
+  program.range = other.range;
+  own.manifest.stages.front().processcvu.input_color = program;
+  const std::string camera_color = color(yuyv, camera, "a YUYV camera, no input_color");
+  const std::string program_color = color(yuyv, other, "a YUYV camera of BT.709 limited");
+  const std::string planned = color(own, camera, "a YUYV camera and the Model's own input_color");
+  check(!camera_color.empty() && camera_color != program_color,
+        "the camera's two colours give two requests (" + camera_color + ", " + program_color + ")");
+  check(planned == program_color,
+        "a Model's own input_color behind a YUYV camera: its request is the program's colour (" +
+            program_color + "), not the camera's (" + camera_color + "): " + planned);
+  std::cout << "[accepted] a YUYV camera's frames: the camera's colour " << camera_color
+            << ", the Model's own input_color " << planned << "\n";
 }
 
 void accepted(const Yolo& y, const Ask* resnet) {
@@ -1405,6 +1470,7 @@ int main(int argc, char** argv) {
     row("boxdecode", [&] { boxdecode(y); });
     row("kernel", [&] { kernel(y, r); });
     row("decoded", [&] { decoded(y); });
+    row("yuyv_color", [&] { yuyv_color(yolo); });
     if (!padded_archive.empty() && file_exists(padded_archive)) {
       Model::Options tensor;
       tensor.preprocess.kind = InputKind::Tensor;
