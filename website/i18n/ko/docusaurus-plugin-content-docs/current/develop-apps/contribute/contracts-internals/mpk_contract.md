@@ -63,12 +63,11 @@ slug: /develop-apps/contribute/mpk_contract
 거부되는 경로 형식:
 
 - 절대 경로(예: `/etc/passwd`)
-- 트래버스 세그먼트(`..`)
+- `..`와 같은 경로 구성 요소(`v1..2.json` 같은 이름은 허용됨)
 - Windows 드라이브 접두사(`C:`)
 - 혼합된 구분 기호 트래버스 형식(`..\\`, `..//`)
 - 유효하지 않은 UTF-8 경로 바이트
-- 유니코드 슬래시/백슬래시 혼동 가능 문자(예: `U+FF0F`, `U+2215`, `U+FF3C`)
-- 트래버스 유사 경로에서 사용되는 유니코드 점 혼동 가능 문자(예: `U+FF0E`, `U+2024`, `U+FE52`)
+- 경로의 어느 위치에 있든 다음 6개의 유니코드 문자: `U+FF0F`, `U+2215`, `U+FF3C`, `U+FF0E`, `U+2024`, `U+FE52`. 다른 혼동 가능 문자(예: `U+2044`)는 거부되지 않습니다.
 
 거부되는 항목 유형:
 
@@ -98,7 +97,7 @@ slug: /develop-apps/contribute/mpk_contract
 
 ## 오류 분류
 
-모든 모델 아카이브 또는 MPK 계약 데이터 수집 실패는 다음 클래스 중 하나에 매핑되어야 합니다.
+모든 `ModelArchiveLoader` 실패(`ModelArchiveError`)는 다음 클래스 중 하나에 매핑됩니다.
 
 - `invalid_archive`
 - `path_traversal`
@@ -110,7 +109,7 @@ slug: /develop-apps/contribute/mpk_contract
 - `not_found`
 
 공개 오류 메시지에는 분류의 결정성을 확인할 수 있도록 분류 체계 키가 포함되어야 합니다.
-`Model`은 `not_found`를 `io.model_not_found`로, `size_limit_exceeded`와 `output_storage_unavailable`을 `io.open`으로, 그 밖의 모든 클래스를 `io.parse`로 보고합니다. 고객용 요약은 [Neat이 모델 아카이브에서 확인하는 항목](/develop-apps/advanced-concepts/mpk_contract#archive-trust)입니다.
+`Model`은 이러한 로더 오류를 다음과 같이 보고합니다. `not_found`는 `io.model_not_found`로, `size_limit_exceeded`와 `output_storage_unavailable`은 `io.open`으로, 그 밖의 모든 클래스는 `io.parse`로 보고합니다. 로더 밖의 실패(예: `ModelPack`이 추출 루트를 만들 수 없는 경우)는 매핑되지 않으며 코드 없이 호출자에게 전달될 수 있습니다. 고객용 요약은 [Neat이 모델 아카이브에서 확인하는 항목](/develop-apps/advanced-concepts/mpk_contract#archive-trust)입니다.
 
 ## 결정성 요구 사항
 

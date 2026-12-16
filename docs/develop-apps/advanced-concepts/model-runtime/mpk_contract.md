@@ -27,8 +27,6 @@ Models on Modalix have many moving parts (compiled MLA graph, CVU kernels, confi
 weights). Bundling them into one `.tar.gz` archive means:
 
 - **Atomicity** — either the whole model loads or none of it does.
-- **Versioning** — the MPK contract declares its schema version; incompatible contracts
-  are rejected early.
 - **Provenance** — distributors can checksum or sign the archive before shipping it.
   Neat checks the archive's structure and MPK contract; it does not verify a signature.
 - **Reproducibility** — given the same archive and MPK contract, the framework's planner
@@ -58,19 +56,24 @@ archive is well formed. It does not check who made the archive.
 
 ### What Neat checks
 
-When `Model` unpacks a `.tar.gz` file, it refuses the archive with a `NeatError` in these cases:
+When `Model` unpacks a `.tar.gz` file, its archive checks refuse the archive with a `NeatError`
+in these cases:
 
 | Case | Error code |
 | --- | --- |
 | The `.tar.gz` file does not exist. | `io.model_not_found` |
 | The file name does not end in `.tar.gz` (lowercase), the path is not a regular file, or the file is not a valid gzip-compressed tar archive with at least one entry. | `io.parse` |
-| An entry path is absolute, contains `..`, or starts with a drive letter such as `C:`. | `io.parse` |
-| An entry path is not valid UTF-8, uses a look-alike slash or dot character, or repeats another entry. | `io.parse` |
+| An entry path is absolute, has a `..` component, or starts with a drive letter such as `C:`. | `io.parse` |
+| An entry path is not valid UTF-8, contains one of the selected slash, backslash or dot look-alike characters, or repeats another entry. | `io.parse` |
 | An entry is a link, a device or another special file. | `io.parse` |
 | The archive has no MPK manifest (`mpk.json` or `*_mpk.json`), or the manifest is not valid JSON, repeats a key, or is nested more than 64 levels deep. | `io.parse` |
 | The archive has no model binary (`*.elf` or `*.so`). | `io.parse` |
 | The archive is over a current limit: more than 2,048 entries, more than 32 MiB of JSON files in total, or more than 8 GiB for the archive file, for the unpacked tar data or for one entry. | `io.open` |
-| There is not enough free space to unpack the archive. | `io.open` |
+| The free-space check finds too little space to unpack the archive. | `io.open` |
+
+A failure outside these checks can reach you without an error code. For example, if Neat cannot
+create its extraction directory because the disk is full, `Model` throws an exception without a
+code.
 
 Neat extracts only `.json`, `.so`, `.elf`, `.yaml` and `.yml` files. It skips other regular
 files. It unpacks the archive into a new directory that only the user who runs the application
@@ -92,8 +95,9 @@ For each error code, see the [error code catalog](/reference/error-codes/).
   can load such a file from outside the archive in three cases:
   - The manifest gives an absolute path.
   - The manifest gives a relative path that contains `..`.
-  - The archive does not contain the named file. Neat then looks for it in the application's
-    working directory.
+  - No regular file exists at the named path inside the unpacked package. Neat then uses the path
+    relative to the application's working directory. This can happen even when the archive has
+    the file in a subdirectory, because Neat unpacks files without their directories.
 
   The path checks above do not cover these files. Deploy and authenticate them the same way as
   the archive.

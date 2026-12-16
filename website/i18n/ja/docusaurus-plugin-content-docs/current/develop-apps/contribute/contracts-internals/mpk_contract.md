@@ -63,12 +63,11 @@ slug: /develop-apps/contribute/mpk_contract
 拒否されるパス形式：
 
 - 絶対パス（例：`/etc/passwd`）
-- トラバーサルセグメント（`..`）
+- `..` と等しいパス要素（`v1..2.json` のような名前は許可されます）
 - Windowsドライブプレフィックス（`C:`）
 - 混合セパレータートラバーサル形式（`..\\`、`..//`）
 - 無効なUTF-8パスバイト
-- Unicodeスラッシュ/バックスラッシュの紛らわしい文字（例：`U+FF0F`、`U+2215`、`U+FF3C`）
-- トラバーサルに似たパスで使用されるUnicodeドットの紛らわしい文字（例：`U+FF0E`、`U+2024`、`U+FE52`）
+- パス内の任意の位置にある次の6つのUnicode文字：`U+FF0F`, `U+2215`, `U+FF3C`, `U+FF0E`, `U+2024`, `U+FE52`。その他の紛らわしい文字（例：`U+2044`）は拒否されません。
 
 拒否されるエントリタイプ：
 
@@ -98,7 +97,7 @@ slug: /develop-apps/contribute/mpk_contract
 
 ## エラー分類
 
-すべてのモデルアーカイブまたはMPK契約の取り込みエラーは、以下のいずれかのクラスにマッピングされる必要があります。
+`ModelArchiveLoader`のすべてのエラー（`ModelArchiveError`）は、以下のいずれかのクラスにマッピングされます。
 
 - `invalid_archive`
 - `path_traversal`
@@ -110,7 +109,7 @@ slug: /develop-apps/contribute/mpk_contract
 - `not_found`
 
 公開されるエラーメッセージには、分類の決定性を検証するために、タクソノミキーを含める必要があります。
-`Model`は、`not_found`を`io.model_not_found`として、`size_limit_exceeded`と`output_storage_unavailable`を`io.open`として、その他のすべてのクラスを`io.parse`として報告します。顧客向けの概要は、[モデルアーカイブで Neat が確認すること](/develop-apps/advanced-concepts/mpk_contract#archive-trust)です。
+`Model`は、これらのローダーエラーを次のように報告します。`not_found`を`io.model_not_found`として、`size_limit_exceeded`と`output_storage_unavailable`を`io.open`として、その他のすべてのクラスを`io.parse`として報告します。ローダー以外のエラー（たとえば、`ModelPack`が展開ルートを作成できない場合）はマッピングされず、コードなしで呼び出し元に届くことがあります。顧客向けの概要は、[モデルアーカイブで Neat が確認すること](/develop-apps/advanced-concepts/mpk_contract#archive-trust)です。
 
 ## 決定性の要件
 

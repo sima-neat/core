@@ -63,12 +63,11 @@ slug: /develop-apps/contribute/mpk_contract
 拒絕的檔案路徑格式：
 
 - 絕對路徑（例如 `/etc/passwd`）
-- 跨目錄路徑（`..`）
+- 等於 `..` 的路徑元件（允許 `v1..2.json` 之類的名稱）
 - Windows 磁碟機字首（`C:`）
 - 混合分隔符跨目錄路徑（`..\\`、`..//`）
 - 無效的 UTF-8 檔案路徑位元組
-- Unicode 斜線/反斜線混淆字元（例如 `U+FF0F`、`U+2215`、`U+FF3C`）
-- 用於類似跨目錄路徑的 Unicode 點混淆字元（例如 `U+FF0E`、`U+2024`、`U+FE52`）
+- 路徑中任何位置出現的下列六個 Unicode 字元：`U+FF0F`, `U+2215`, `U+FF3C`, `U+FF0E`, `U+2024`, `U+FE52`。其他容易混淆的字元（例如 `U+2044`）不會被拒絕。
 
 拒絕的條目類型：
 
@@ -98,7 +97,7 @@ slug: /develop-apps/contribute/mpk_contract
 
 ## 錯誤分類
 
-所有模型檔案或 MPK 合約導入失敗都必須對應到以下其中一個類別：
+每個 `ModelArchiveLoader` 失敗（`ModelArchiveError`）都對應到以下其中一個類別：
 
 - `invalid_archive`
 - `path_traversal`
@@ -110,7 +109,7 @@ slug: /develop-apps/contribute/mpk_contract
 - `not_found`
 
 公開的錯誤訊息必須包含分類法金鑰，以便測試可以驗證確定性的分類。
-`Model` 會將 `not_found` 回報為 `io.model_not_found`，將 `size_limit_exceeded` 和 `output_storage_unavailable` 回報為 `io.open`，其他所有類別則回報為 `io.parse`。面向客戶的摘要請參閱 [Neat 在模型封存檔中檢查的項目](/develop-apps/advanced-concepts/mpk_contract#archive-trust)。
+`Model` 會如下回報這些載入器錯誤：將 `not_found` 回報為 `io.model_not_found`，將 `size_limit_exceeded` 和 `output_storage_unavailable` 回報為 `io.open`，其他所有類別則回報為 `io.parse`。載入器以外的失敗（例如 `ModelPack` 無法建立解壓縮根目錄時）不會對應，可能不帶錯誤碼傳到呼叫端。面向客戶的摘要請參閱 [Neat 在模型封存檔中檢查的項目](/develop-apps/advanced-concepts/mpk_contract#archive-trust)。
 
 ## 確定性要求
 

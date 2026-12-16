@@ -78,12 +78,12 @@ Extraction must be fail-closed.
 Rejected path forms:
 
 - Absolute paths (for example `/etc/passwd`)
-- Traversal segments (`..`)
+- Path components equal to `..` (a name such as `v1..2.json` is allowed)
 - Windows drive prefixes (`C:`)
 - Mixed separator traversal forms (`..\\`, `..//`)
 - Invalid UTF-8 path bytes
-- Unicode slash/backslash confusables (for example `U+FF0F`, `U+2215`, `U+FF3C`)
-- Unicode dot confusables used in traversal-like paths (for example `U+FF0E`, `U+2024`, `U+FE52`)
+- Any of these six Unicode characters anywhere in the path: `U+FF0F`, `U+2215`, `U+FF3C`, `U+FF0E`, `U+2024`, `U+FE52`. Other look-alikes, for
+  example `U+2044`, are not rejected.
 
 Rejected entry types:
 
@@ -114,7 +114,7 @@ These failures are `schema_error`. Other JSON entries only count towards
 
 ## Error Taxonomy
 
-All model-archive or MPK-contract ingestion failures must map to one of the following classes:
+Every `ModelArchiveLoader` failure (`ModelArchiveError`) maps to one of the following classes:
 
 - `invalid_archive`
 - `path_traversal`
@@ -126,8 +126,10 @@ All model-archive or MPK-contract ingestion failures must map to one of the foll
 - `not_found`
 
 Public error messages must include the taxonomy key so tests can assert deterministic classification.
-`Model` reports `not_found` as `io.model_not_found`, `size_limit_exceeded` and
-`output_storage_unavailable` as `io.open`, and every other class as `io.parse`. The customer-facing
+`Model` reports these loader errors: `not_found` as `io.model_not_found`, `size_limit_exceeded` and
+`output_storage_unavailable` as `io.open`, and every other class as `io.parse`. Failures outside the
+loader, for example when `ModelPack` cannot create the extraction root, are not mapped and can
+reach the caller without a code. The customer-facing
 summary is [What Neat checks in a model archive](/develop-apps/advanced-concepts/mpk_contract#archive-trust).
 
 ## Determinism Requirements
