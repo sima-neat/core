@@ -3306,25 +3306,16 @@ std::shared_ptr<void> make_sample_holder_from_bundle(const Sample& bundle, std::
     log_bundle(bundle);
   }
 
-  GstBuffer* sample_buf = nullptr;
-  GstCaps* sample_caps = nullptr;
+  g_autoptr(GstBuffer) sample_buf = nullptr;
+  g_autoptr(GstCaps) sample_caps = nullptr;
   if (sample_has_tensor_list(bundle)) {
-    GstBuffer* shared_buffer = nullptr;
-    GstCaps* shared_caps = nullptr;
-    if (allow_zero_copy &&
-        try_collect_shared_bundle_backing(bundle, &shared_buffer, &shared_caps)) {
-      sample_buf = gst_buffer_ref(shared_buffer);
-      gst_buffer_unref(shared_buffer);
-      sample_caps = shared_caps;
+    if (allow_zero_copy && try_collect_shared_bundle_backing(bundle, &sample_buf, &sample_caps)) {
       if (bundle.payload_type == PayloadType::Tensor ||
           bundle.media_type == "application/vnd.simaai.tensor") {
         // This is an owned parent-retaining envelope, not the held source.
         // Reauthoring public subset/order descriptors is a legacy boundary and
         // must retire the immutable publication before attaching new views.
         if (!simaai::gst::tensor_buffer_materialize_publication(sample_buf, err)) {
-          gst_buffer_unref(sample_buf);
-          if (sample_caps)
-            gst_caps_unref(sample_caps);
           return {};
         }
         TensorList source_views = bundle.tensors;
@@ -3333,10 +3324,6 @@ std::shared_ptr<void> make_sample_holder_from_bundle(const Sample& bundle, std::
         for (auto& tensor : source_views) {
           const int memory_index = tensor_source_memory_index(tensor, sample_buf);
           if (memory_index < 0) {
-            gst_buffer_unref(sample_buf);
-            if (sample_caps) {
-              gst_caps_unref(sample_caps);
-            }
             if (err) {
               *err = "tensor-set shared view references invalid source memory index";
             }
@@ -3345,16 +3332,9 @@ std::shared_ptr<void> make_sample_holder_from_bundle(const Sample& bundle, std::
           tensor.route.memory_index = memory_index;
           memory_indices.push_back(memory_index);
         }
-        if (sample_caps) {
-          gst_caps_unref(sample_caps);
-          sample_caps = nullptr;
-        }
+        gst_clear_caps(&sample_caps);
         if (!build_tensor_set_envelope_caps(bundle, &sample_caps, err) ||
             !attach_public_tensor_views(sample_buf, source_views, memory_indices, err)) {
-          gst_buffer_unref(sample_buf);
-          if (sample_caps) {
-            gst_caps_unref(sample_caps);
-          }
           return {};
         }
       }
@@ -3426,9 +3406,6 @@ std::shared_ptr<void> make_sample_holder_from_bundle(const Sample& bundle, std::
                                                                      &descriptor, &direct_err) ||
               !attach_tensor_set_meta_from_descriptor_view_impl(sample_buf, descriptor,
                                                                 &direct_err)) {
-            gst_buffer_unref(sample_buf);
-            if (sample_caps)
-              gst_caps_unref(sample_caps);
             if (err)
               *err = direct_err.empty() ? "Sample single CPU tensor has no unique carrier"
                                         : direct_err;
@@ -3466,8 +3443,6 @@ std::shared_ptr<void> make_sample_holder_from_bundle(const Sample& bundle, std::
       }
     }
   } else {
-    GstBuffer* shared_buffer = nullptr;
-    GstCaps* shared_caps = nullptr;
     std::string segmented_err;
     if (build_segmented_bundle_backing(bundle, &sample_buf, &sample_caps, &segmented_err,
                                        allow_zero_copy)) {
@@ -3476,10 +3451,7 @@ std::shared_ptr<void> make_sample_holder_from_bundle(const Sample& bundle, std::
                      static_cast<size_t>(gst_buffer_get_size(sample_buf)));
       }
     } else if (allow_zero_copy &&
-               try_collect_shared_bundle_backing(bundle, &shared_buffer, &shared_caps)) {
-      sample_buf = gst_buffer_ref(shared_buffer);
-      gst_buffer_unref(shared_buffer);
-      sample_caps = shared_caps;
+               try_collect_shared_bundle_backing(bundle, &sample_buf, &sample_caps)) {
       if (sample_debug_enabled() && sample_buf) {
         std::fprintf(stderr, "[SAMPLE] bundle reusing shared backing buffer bytes=%zu\n",
                      static_cast<size_t>(gst_buffer_get_size(sample_buf)));
@@ -3489,21 +3461,14 @@ std::shared_ptr<void> make_sample_holder_from_bundle(const Sample& bundle, std::
     }
   }
   if (!sample_buf) {
-    if (sample_caps) {
-      gst_caps_unref(sample_caps);
-    }
     if (err)
       *err = "Sample buffer allocation failed";
     return {};
   }
   if (!gst_buffer_is_writable(sample_buf)) {
-    GstBuffer* sample_buf_before_writable = gst_buffer_ref(sample_buf);
+    g_autoptr(GstBuffer) sample_buf_before_writable = gst_buffer_ref(sample_buf);
     sample_buf = gst_buffer_make_writable(sample_buf);
     if (!sample_buf) {
-      gst_buffer_unref(sample_buf_before_writable);
-      if (sample_caps) {
-        gst_caps_unref(sample_caps);
-      }
       if (err) {
         *err = "Sample buffer not writable";
       }
@@ -3512,18 +3477,12 @@ std::shared_ptr<void> make_sample_holder_from_bundle(const Sample& bundle, std::
     std::string sample_meta_err;
     if (!restore_preprocess_meta_after_make_writable(sample_buf, sample_buf_before_writable,
                                                      &sample_meta_err)) {
-      gst_buffer_unref(sample_buf_before_writable);
-      gst_buffer_unref(sample_buf);
-      if (sample_caps) {
-        gst_caps_unref(sample_caps);
-      }
       if (err) {
         *err = sample_meta_err.empty() ? "Sample buffer preprocess meta restore failed"
                                        : sample_meta_err;
       }
       return {};
     }
-    gst_buffer_unref(sample_buf_before_writable);
   }
 
   if (sample_has_tensor_list(bundle) && !bundle.tensors.empty()) {
@@ -3555,10 +3514,6 @@ std::shared_ptr<void> make_sample_holder_from_bundle(const Sample& bundle, std::
       SampleSpec outer_spec;
       std::string outer_spec_err;
       if (!derive_field_spec(first_field, &outer_spec, &outer_spec_err)) {
-        gst_buffer_unref(sample_buf);
-        if (sample_caps) {
-          gst_caps_unref(sample_caps);
-        }
         if (err) {
           *err = outer_spec_err.empty() ? "Sample outer video caps missing" : outer_spec_err;
         }
@@ -3568,9 +3523,7 @@ std::shared_ptr<void> make_sample_holder_from_bundle(const Sample& bundle, std::
       // explicitly interprets its unchanged allocation as an image.
       if (!sample_caps || gst_caps_is_empty(sample_caps) || gst_caps_is_any(sample_caps) ||
           !gst_structure_has_name(gst_caps_get_structure(sample_caps, 0), "video/x-raw")) {
-        if (sample_caps) {
-          gst_caps_unref(sample_caps);
-        }
+        gst_clear_caps(&sample_caps);
         sample_caps = gst_caps_from_string(outer_spec.caps_string.c_str());
       }
       std::string outer_meta_err;
@@ -3581,10 +3534,6 @@ std::shared_ptr<void> make_sample_holder_from_bundle(const Sample& bundle, std::
       // logical Tensor views remain in the TensorSet descriptor. Reauthoring
       // GstVideoMeta here can shrink padding or rebase multi-memory planes.
       if (!native_video && !attach_video_meta(&sample_buf, outer_spec, &outer_meta_err)) {
-        gst_buffer_unref(sample_buf);
-        if (sample_caps) {
-          gst_caps_unref(sample_caps);
-        }
         if (err) {
           *err = outer_meta_err.empty() ? "Sample outer video meta attach failed" : outer_meta_err;
         }
@@ -3599,10 +3548,6 @@ std::shared_ptr<void> make_sample_holder_from_bundle(const Sample& bundle, std::
   }
   GstStructure* s = meta ? gst_custom_meta_get_structure(meta) : nullptr;
   if (!s) {
-    gst_buffer_unref(sample_buf);
-    if (sample_caps) {
-      gst_caps_unref(sample_caps);
-    }
     if (err)
       *err = "Sample meta attach failed";
     return {};
@@ -3620,10 +3565,6 @@ std::shared_ptr<void> make_sample_holder_from_bundle(const Sample& bundle, std::
   // child attributes remain on their own buffers. Writing unconditionally also clears stale
   // attributes on a reused destination.
   if (!gst_internal::write_attributes(sample_buf, bundle.attributes)) {
-    gst_buffer_unref(sample_buf);
-    if (sample_caps) {
-      gst_caps_unref(sample_caps);
-    }
     if (err) {
       *err = "Sample outer attributes attach failed";
     }
@@ -3647,23 +3588,22 @@ std::shared_ptr<void> make_sample_holder_from_bundle(const Sample& bundle, std::
                    accessor_err.empty() ? "<empty>" : accessor_err.c_str());
     }
   } else {
-    GValue list = G_VALUE_INIT;
+    g_auto(GValue) list = G_VALUE_INIT;
     g_value_init(&list, GST_TYPE_LIST);
 
     for (const auto& field : bundle.fields) {
       SampleSpec spec;
       std::string caps_err;
       if (!derive_field_spec(field, &spec, &caps_err)) {
-        gst_buffer_unref(sample_buf);
         if (err)
           *err = caps_err.empty() ? "Sample field caps missing" : caps_err;
         return {};
       }
 
       std::string field_err;
-      GstBuffer* buf = buffer_from_tensor_or_copy(field, spec, &field_err, allow_zero_copy);
+      g_autoptr(GstBuffer) buf =
+          buffer_from_tensor_or_copy(field, spec, &field_err, allow_zero_copy);
       if (!buf) {
-        gst_buffer_unref(sample_buf);
         if (err)
           *err = field_err.empty() ? "Sample field buffer failed" : field_err;
         return {};
@@ -3683,11 +3623,9 @@ std::shared_ptr<void> make_sample_holder_from_bundle(const Sample& bundle, std::
                          : (field.segment_name.empty() ? "field" : field.segment_name.c_str()),
                      buf_bytes);
       }
-      GstBuffer* field_buf_before_writable = gst_buffer_ref(buf);
+      g_autoptr(GstBuffer) field_buf_before_writable = gst_buffer_ref(buf);
       buf = gst_buffer_make_writable(buf);
       if (!buf) {
-        gst_buffer_unref(field_buf_before_writable);
-        gst_buffer_unref(sample_buf);
         if (err)
           *err = "Sample field buffer not writable";
         return {};
@@ -3695,16 +3633,12 @@ std::shared_ptr<void> make_sample_holder_from_bundle(const Sample& bundle, std::
       std::string field_meta_err;
       if (!restore_preprocess_meta_after_make_writable(buf, field_buf_before_writable,
                                                        &field_meta_err)) {
-        gst_buffer_unref(field_buf_before_writable);
-        gst_buffer_unref(buf);
-        gst_buffer_unref(sample_buf);
         if (err) {
           *err = field_meta_err.empty() ? "Sample field preprocess meta restore failed"
                                         : field_meta_err;
         }
         return {};
       }
-      gst_buffer_unref(field_buf_before_writable);
 
       const std::string buffer_name =
           !field.segment_name.empty()
@@ -3730,9 +3664,6 @@ std::shared_ptr<void> make_sample_holder_from_bundle(const Sample& bundle, std::
           bundle.stream_id.empty() ? std::nullopt : std::optional<std::string>(bundle.stream_id),
           std::optional<std::string>(buffer_name));
       if (!gst_internal::write_attributes(buf, field.attributes)) {
-        gst_buffer_unref(buf);
-        gst_buffer_unref(sample_buf);
-        g_value_unset(&list);
         if (err) {
           *err = "Sample field attributes attach failed";
         }
@@ -3742,23 +3673,15 @@ std::shared_ptr<void> make_sample_holder_from_bundle(const Sample& bundle, std::
       Sample field_with_caps = field;
       field_with_caps.caps_string = spec.caps_string;
       if (!add_field_to_list(&list, field_with_caps, buf, buffer_name)) {
-        gst_buffer_unref(buf);
-        gst_buffer_unref(sample_buf);
         if (err)
           *err = "Sample meta field insert failed";
         return {};
       }
-      gst_buffer_unref(buf);
     }
     gst_structure_set_value(s, "fields", &list);
-    g_value_unset(&list);
   }
 
-  GstSample* sample = gst_sample_new(sample_buf, sample_caps, nullptr, nullptr);
-  gst_buffer_unref(sample_buf);
-  if (sample_caps) {
-    gst_caps_unref(sample_caps);
-  }
+  g_autoptr(GstSample) sample = gst_sample_new(sample_buf, sample_caps, nullptr, nullptr);
   if (!sample) {
     if (err)
       *err = "Sample wrap failed";
@@ -3772,10 +3695,8 @@ std::shared_ptr<void> make_sample_holder_from_bundle(const Sample& bundle, std::
       attach_zero_copy_loan_to_gst_sample_local(sample, loan);
     }
   }
-  auto holder = std::shared_ptr<void>(
-      gst_sample_ref(sample), [](void* p) { gst_sample_unref(static_cast<GstSample*>(p)); });
-  gst_sample_unref(sample);
-  return holder;
+  return std::shared_ptr<void>(g_steal_pointer(&sample),
+                               [](void* p) { gst_sample_unref(static_cast<GstSample*>(p)); });
 }
 
 std::shared_ptr<void> tensor_to_gst_envelope_holder(const Tensor& tensor, std::string* err) {
