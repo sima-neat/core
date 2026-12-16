@@ -234,12 +234,27 @@ plan_dataflow_camera(std::span<const std::shared_ptr<Node>> chain,
                      std::span<const std::size_t> vertices, const std::string& prefix,
                      const std::string& suffix, pipeline_internal::DataflowNotCarried* why);
 
-// The stream_label and segment_name of a camera's pulled frames when they are not its stream's
-// name (DataflowCameraRun::Chain::label): a USB camera of its own (not `merged`) whose frames are
-// the CameraInput's own (YUYV, or the JPEGs it decodes) gives CameraInputOptions::buffer_name, the
-// buffer-name GStreamer's UsbCameraInput stamps on its frames; "" for any other (an IP camera's and
-// a SimaDecode's frames carry the decoder's name, a merge's frames their stream id).
-std::string dataflow_camera_frames_label(const DataflowCameraConfig& camera, bool merged);
+// How a camera's pulled frames name themselves when not by their stream's name (DataflowCameraRun::
+// Chain). GStreamer stamps the frames of a CameraInput (a MIPI camera's, a USB camera's YUYV
+// frames) at its source with the node's buffer name and no stream id, and its pull reads
+// Sample::stream_label and segment_name from that buffer name and Sample::stream_id (so
+// Stamp::stream_name) from that stream id; behind a merge its frames keep the buffer name and take
+// the merge's stream id (the link's, edge<from>_to_<to>_<port>).
+struct DataflowCameraFramesName {
+  /// The stream_label and segment_name: CameraInputOptions::buffer_name ("camera" unless the
+  /// program names it); empty: the stream's name.
+  std::string label;
+  /// No stream name (Sample::stream_id and Stamp::stream_name empty, Stamp::stream 0): the frames
+  /// of a camera of its own (no merge).
+  bool unnamed = false;
+};
+
+// The name of the frames of `camera` (`merged`: it feeds a merge): a CameraInput whose frames are
+// its own (MIPI; USB YUYV, or the JPEGs it decodes) gives its buffer name, and no stream name when
+// it is not merged; any other camera (a USB camera's JPEGs and a SimaDecode's frames, which carry
+// the decoder's name, an IP camera) none.
+DataflowCameraFramesName dataflow_camera_frames_name(const DataflowCameraConfig& camera,
+                                                     bool merged);
 
 // The frame size the options state against the camera's visible `width` x `height`: empty when they
 // agree or none is stated; otherwise the sentence naming the option and the camera's size, which

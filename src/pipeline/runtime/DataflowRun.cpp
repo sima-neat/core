@@ -1476,9 +1476,10 @@ private:
         camera_frame(camera, of, owned, message, frame);
         const Stamp& stamp = frame.stamp();
         pipeline_internal::apply_pulled_stamp(stamp, out);
-        const std::string& label = of < camera.chains.size() && !camera.chains[of].label.empty()
-                                       ? camera.chains[of].label
-                                       : stamp.stream_name;
+        const std::string& label =
+            of < camera.chains.size() && !camera.chains[of].name.label.empty()
+                ? camera.chains[of].name.label
+                : stamp.stream_name;
         out.stream_label = label;
         out.segment_name = label;
         out.input_seq = -1;
@@ -1503,12 +1504,19 @@ private:
 
   // A camera frame without a Model route as the Tensor a pull gives, in a Sample or a TensorList
   // alike: its planes and its envelope (the stamp and the media row, Tensor::metadata()), as camera
-  // `of` gives it (dataflow_frame_camera).
+  // `of` gives it (dataflow_frame_camera). The frames of a camera that names no stream
+  // (DataflowCameraFramesName::unnamed) carry none, as GStreamer's carry no stream id.
   void camera_frame(const DataflowCameraRun& camera, std::uint32_t of, bool owned,
                     const df::Message& message, Tensor& out) const {
     dataflow_device::pulled_camera_frame(dataflow_camera_layout(camera, of), owned, message, out);
-    out.envelope = codec::pulled_envelope(message.stamp(), message.media(), streams_,
-                                          dataflow_camera_frame_duration(camera, of));
+    auto envelope = std::make_shared<TensorEnvelope>();
+    codec::core_stamp(message.stamp(), streams_, envelope->stamp);
+    codec::core_media(message.media(), envelope->media, dataflow_camera_frame_duration(camera, of));
+    if (of < camera.chains.size() && camera.chains[of].name.unnamed) {
+      envelope->stamp.stream = 0;
+      envelope->stamp.stream_name.clear();
+    }
+    out.envelope = std::move(envelope);
   }
 
   // An encoded unit (a chain that ends encoded, or a tap beside the decoder) as the Tensor a pull

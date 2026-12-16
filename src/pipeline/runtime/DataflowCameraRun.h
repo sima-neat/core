@@ -99,9 +99,9 @@ struct DataflowCameraRun {
     /// caps text of its pulled frames states as UsbCameraInput's does; empty for another camera.
     std::string colorimetry;
     /// The stream_label and segment_name of the camera's pulled frames when they are not its
-    /// stream's name (dataflow_camera_frames_label: a USB camera's buffer_name); empty: the
-    /// stream's name.
-    std::string label;
+    /// stream's name, and whether they carry no stream name (dataflow_camera_frames_name: a
+    /// CameraInput's buffer name; no stream name unless merged).
+    DataflowCameraFramesName name;
   };
   std::vector<Chain> chains;
   /// Each camera of the component (its chains, in order): what a failed pull names of it
