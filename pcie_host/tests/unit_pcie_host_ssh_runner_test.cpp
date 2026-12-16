@@ -2,6 +2,7 @@
 #include "RemoteRuntime.h"
 
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <csignal>
 #include <cstdlib>
@@ -17,6 +18,8 @@
 #include <thread>
 #include <vector>
 
+#include <sys/resource.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 namespace pcie_internal = simaai::neat::pcie::internal;
@@ -134,6 +137,64 @@ void test_large_output_is_complete() {
           "large command output must be captured completely (got " +
               std::to_string(result.output.size()) + " of " + std::to_string(expected.size()) +
               " bytes)");
+}
+
+// Runs a command that writes to stdout and stderr from a forked copy of this process with the
+// descriptors in `closed` closed, so the runner's pipe lands on descriptors 0-2 while the test's
+// own descriptors stay open. A nonzero `descriptor_limit` also lowers RLIMIT_NOFILE. Returns the
+// runner's result as "<exit code>:<output>".
+std::string run_with_closed_descriptors(const std::vector<int>& closed,
+                                        const rlim_t descriptor_limit) {
+  Directory directory;
+  const auto report = directory.path / "result";
+  std::cout.flush();
+  std::cerr.flush();
+  const pid_t pid = ::fork();
+  require(pid >= 0, "fork failed");
+  if (pid == 0) {
+    for (const int fd : closed) {
+      ::close(fd);
+    }
+    const rlimit limit{descriptor_limit, descriptor_limit};
+    int code = 1;
+    try {
+      if (descriptor_limit == 0 || ::setrlimit(RLIMIT_NOFILE, &limit) == 0) {
+        const auto result = pcie_internal::SshRunner::run_for(
+            {"/bin/sh", "-c", "echo out; echo err >&2"}, seconds(2));
+        std::ofstream(report) << result.exit_code << ":" << result.output;
+        code = result.timed_out ? 2 : 0;
+      }
+    } catch (...) {
+    }
+    _exit(code);
+  }
+  int status = 0;
+  while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+  }
+  require(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+          "runner caller with closed standard descriptors failed");
+  return read_file(report);
+}
+
+void test_closed_standard_descriptors_keep_output() {
+  // The read end lands on 1, 2, 1 and 0; the write end on 2 and 1 in the last two cases.
+  const std::vector<std::vector<int>> cases{{1}, {2}, {1, 2}, {0, 1, 2}};
+  for (const auto& closed : cases) {
+    std::string name = "closed standard descriptors";
+    for (const int fd : closed) {
+      name += " " + std::to_string(fd);
+    }
+    const std::string result = run_with_closed_descriptors(closed, 0);
+    require(result == "0:out\nerr\n",
+            name + ": command output must be captured from stdout and stderr, got \"" + result +
+                "\"");
+  }
+
+  // The pipe takes descriptors 0 and 1, and descriptor 2 is beyond the limit, so stderr cannot
+  // be redirected and the command must not start.
+  const std::string result = run_with_closed_descriptors({0, 1}, 2);
+  require(result == "127:",
+          "a command whose stderr cannot be redirected must not start, got \"" + result + "\"");
 }
 
 std::set<std::string> open_pipes() {
@@ -356,6 +417,7 @@ int main() {
     test_start_failure_cleanup_classification();
     test_background_writers_do_not_delay_return();
     test_large_output_is_complete();
+    test_closed_standard_descriptors_keep_output();
     test_concurrent_commands_do_not_share_output_pipes();
     test_upload_disables_connection_sharing();
     std::cout << "[PASS] ssh runner\n";

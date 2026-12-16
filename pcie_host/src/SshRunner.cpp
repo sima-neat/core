@@ -88,11 +88,12 @@ CommandResult SshRunner::run_for(const std::vector<std::string>& args,
   if (pid == 0) {
     // exec closes both pipe ends. dup2 clears close-on-exec on the stdout and stderr copies,
     // except when the write end already is one of them (the caller had closed it), so clear
-    // the flag explicitly.
-    ::dup2(pipefd[1], STDOUT_FILENO);
-    ::dup2(pipefd[1], STDERR_FILENO);
-    ::fcntl(STDOUT_FILENO, F_SETFD, 0);
-    ::fcntl(STDERR_FILENO, F_SETFD, 0);
+    // the flag explicitly. A command that cannot be redirected is not started, so it cannot
+    // succeed with its output lost.
+    if (::dup2(pipefd[1], STDOUT_FILENO) < 0 || ::dup2(pipefd[1], STDERR_FILENO) < 0 ||
+        ::fcntl(STDOUT_FILENO, F_SETFD, 0) != 0 || ::fcntl(STDERR_FILENO, F_SETFD, 0) != 0) {
+      _exit(127);
+    }
 
     ::execvp(argv[0], argv.data());
     _exit(127);
