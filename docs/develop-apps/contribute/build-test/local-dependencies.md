@@ -41,7 +41,8 @@ To build Core against your own Scheduler or LLiMa build, pass its DEB folder:
 ./build.sh --scheduler ../scheduler-debs --llima ../llima/dist/debs
 ```
 
-Each option works alone; `build.sh` still downloads the other dependency. The
+Either option can be used alone when your build uses the same Runner build as the
+published version of the other dependency, which `build.sh` still downloads. The
 given Scheduler set replaces the published one in this checkout's `deps/`
 folder, and the given LLiMa packages replace the LLiMa in the SDK sysroot.
 
@@ -58,6 +59,14 @@ build Scheduler against it using Scheduler's build guide, put the resulting
 packages in one folder, and pass that folder with `--scheduler`. Scheduler's
 coordinator checks that the packages belong together and stops the build if they
 do not.
+
+LLiMa and the Scheduler set must use the same Runner build: `sima-lmm-core` and
+`simaai-scheduler` each require one exact `simaai-runner` version. `build.sh`
+compares the Runner version recorded in LLiMa's `resolved-dependencies.lock.json`
+with the `simaai-runner` package in the selected Scheduler set and stops before
+installing LLiMa when they differ. LLiMa packages built without this file are not
+compared. A Scheduler set built on its own Runner build therefore also needs a
+LLiMa built on that Runner build, passed with `--llima`, or `--no-llima`.
 
 `build.sh` stops with an error when a `NEAT_KERNELS_*`, `NEAT_RUNNER_*`,
 `NEAT_SCHEDULER_*` or `NEAT_CODECS_*` source or package variable is set. Use
@@ -215,7 +224,9 @@ Receipts retain the branch and immutable commit actually selected.
 `tools/ci/acquire_scheduler.py` verifies publisher hashes before
 running Scheduler's bootstrap. The installed Scheduler coordinator partitions and
 validates the bundled Runner, Kernels and Codecs archives. Core does not resolve
-those repositories independently.
+those repositories independently. If the selected LLiMa publication was built on a
+different Runner build than the selected Scheduler set, the build stops;
+`build.sh` does not try another LLiMa build.
 
 The selected Scheduler package installs its exact SDK policy. In the SDK,
 `build.sh` runs `scripts/ci/prepare_scheduler_sdk.sh`, which validates the active

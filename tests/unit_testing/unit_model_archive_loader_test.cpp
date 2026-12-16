@@ -207,6 +207,12 @@ RUN_TEST(
                                     std::string(rejected) + " should fail with invalid_archive");
       }
 
+      const fs::path missing =
+          fs::path(sima_test::make_temp_dir("model_archive_missing")) / "does_not_exist_mpk.tar.gz";
+      require_model_archive_error([&]() { (void)ModelArchiveLoader::inspect(missing.string()); },
+                                  ModelArchiveErrorClass::NotFound,
+                                  "a missing archive should fail with not_found");
+
       // One inflation per load is the #653 guarantee. Timing cannot prove it, so assert the count
       // directly.
       {

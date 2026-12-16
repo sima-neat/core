@@ -98,6 +98,12 @@ python3 share/sima-neat/tutorials/021_serve_genai_models/request_chat_completion
   "Give me three tips for designing a small REST API."
 ```
 
+### チャットリクエストに音声を追加する
+
+マルチモーダル版 Gemma 4 E2B や E4B など、音声入力に対応するモデルを使用します。C++ または Python API では、`GenerationRequest.prompt` と、`audio_file` または `audio`（モノラル 16 kHz Float32 PCM）を設定します。複数ターンの場合は、テキストと添付データをプロンプト内の順序で `ChatMessage.parts` に指定します。
+
+HTTP では WAV または MP3 ファイルを Base64 でエンコードします。`/v1/chat/completions` ではユーザーメッセージに `input_audio` コンテンツパートを追加します。`/api/chat` ではユーザーメッセージの `images` 配列に、`/api/generate` では `prompt` と同じ階層の `images` 配列にエンコード済み音声を指定します。
+
 ### LLM へのツール呼び出しリクエスト
 
 OpenAI 互換の `POST /v1/chat/completions` エンドポイントと、Ollama 互換の
@@ -170,8 +176,6 @@ python3 share/sima-neat/tutorials/021_serve_genai_models/request_audio_transcrip
 転写には、`POST /v1/audio/transcriptions` を使用します。両方のルートは `stream=true` をサポートします。提供されたクライアントは、テキストをストリーミングし、検出されたソース言語、`no_speech_prob`、および最終イベントからの `avg_logprob` を出力します。`no_speech_prob` が高いほど、Whisper は入力に音声が含まれていない可能性が高いと判断します。`avg_logprob` は、生成されたトークンの平均ログ確率であり、値が高い（絶対値が小さい）ほど、より確信を持ってデコードされたことを示します。
 
 ## In Practice
-
-ネットワーク境界が役立つ場合にサーバーを使用します。同じプロセス内でオーバーヘッドの少ないアプリケーションコードを実行するために、直接`GenAIModel`、`VisionLanguageModel`、および`ASRModel`を呼び出します。
 
 通常のアプリケーションでは、複数のモデル名を登録して、1つの`GenAIServer`プロセスを実行します。DevKitに十分なメモリがある場合、複数のサーバープロセスは異なるポートにバインドできますが、それぞれが独自のモデルインスタンスをロードし、同じMLAハードウェアゲートキーパーを共有するため、ハードウェアのスループットを増やす方法として扱うべきではありません。
 

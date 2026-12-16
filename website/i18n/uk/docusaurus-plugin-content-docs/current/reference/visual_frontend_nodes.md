@@ -8,7 +8,7 @@ sidebar_position: 8
 
 Використовуйте операції EV74 через публічні фабрики вузлів `Graph`. Установіть узгоджений набір пакетів Core, Scheduler, Runner, Kernels і прошивки EV74. Застарілі ідентифікатори графів не є перевіркою сумісності з нативною прошивкою; застосункам не потрібні ідентифікатори диспетчера.
 
-Параметри якості зберігають сумісність із наявним вихідним кодом і позиції виходів за замовчуванням, але змінюють розкладку `TrackKLTOptions` у C++; наявні бінарні файли C++ не є ABI-сумісними. Перезберіть застосунки C++ і розширення Python із відповідною версією Core. Для запитів трекера v2 використовуйте узгоджений набір Kernels, Runner, Scheduler і прошивки EV74. Наявні нативні запити v1 і далі підтримуються; це не робить запити v2 сумісними зі старішою прошивкою.
+Параметри якості зберігають сумісність із наявним початковим кодом і позиції виходів за замовчуванням, але змінюють розкладку `TrackKLTOptions` у C++; наявні бінарні файли C++ не є ABI-сумісними. Перезберіть застосунки C++ і розширення Python із відповідною версією Core. Для запитів трекера v2 використовуйте узгоджений набір Kernels, Runner, Scheduler і прошивки EV74. Наявні нативні запити v1 і далі підтримуються; це не робить запити v2 сумісними зі старішою прошивкою.
 
 | Фабрика вузлів | Призначення |
 | --- | --- |
@@ -60,14 +60,14 @@ TensorList track_pair(const std::vector<std::uint8_t>& previous,
                      const std::vector<std::int32_t>& xy) {
   constexpr int width = 640, height = 480, count = 64;
   auto image = [&](const auto& pixels, const char* name) {
-    auto tensor = Tensor::from_vector(pixels, {1, height, width}, TensorMemory::EV74);
+    auto tensor = Tensor::from_vector(pixels, {1, height, width}, TensorMemory::DSP);
     tensor.layout = TensorLayout::HW;
     tensor.axis_semantics = {TensorAxisSemantic::N, TensorAxisSemantic::H,
                             TensorAxisSemantic::W};
     tensor.route.name = name;
     return tensor;
   };
-  auto points = Tensor::from_vector(xy, {1, count, 2}, TensorMemory::EV74);
+  auto points = Tensor::from_vector(xy, {1, count, 2}, TensorMemory::DSP);
   points.route.name = "input_points";
   TensorList inputs{image(previous, "prev_image"), image(current, "cur_image"), points};
 
@@ -77,7 +77,6 @@ TensorList track_pair(const std::vector<std::uint8_t>& previous,
   input.width = input.max_width = width;
   input.height = input.max_height = height;
   input.depth = input.max_depth = 1;
-  input.memory_policy = InputMemoryPolicy::Ev74;
   input.buffer_name = "prev_image";
   input.caps_override = "application/vnd.simaai.tensor, representation=(string)tensor-set, "
                         "storage=(string)tensorbuffer";
@@ -131,7 +130,7 @@ TensorList track_pair(const std::vector<std::uint8_t>& previous,
 
 ## Параметри Python
 
-Python надає ті самі параметри. Створюйте вхідні тензори через `Tensor.from_numpy(..., memory="ev74")`, дотримуйтеся контракту впорядкованих входів і будуйте публічний вузол, як у C++.
+Python надає ті самі параметри. Створюйте вхідні тензори через `Tensor.from_numpy(..., memory="dsp")`, дотримуйтеся контракту впорядкованих входів і будуйте публічний вузол, як у C++.
 
 ```python
 import pyneat

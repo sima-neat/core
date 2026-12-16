@@ -43,6 +43,10 @@ RTP/JPEG の制限はより厳密です。MJPEG の生入力送信には、各�
 
 ハードウェアストレージのアラインメントは、表示されるジオメトリとは異なります。Neat は、要求された寸法を caps に保存し、ハードウェアに必要なピッチとストレージ高さでエンコーダーのサーフェスを生成します。カスタムの物理レイアウトを持つ生のバッファーは、信頼できるプレーンオフセットとストライドを持つ `GstVideoMeta` を含める必要があります。このメタデータがない場合、ネゴシエートされた GStreamer レイアウトが使用されます。プロパティによって制御されるファイル入力には、バッファーごとに正確に 1 つの緊密にパックされたフレームが含まれている必要があります。無効、切り捨てられた、またはサポートされていないレイアウトは、部分的にコピーされるのではなく、同期的にエラーとなります。
 
+### 厳格なエンコーダー入力 {#strict-encoder-input}
+
+`VideoSenderOptions::FromRaw` に渡すオプションの `SimaEncodeOptions::input_policy` を `EncoderInputPolicy::RequireDirect`（Python：`pyneat.EncoderInputPolicy.RequireDirect`）に設定すると、`VideoSender` は CPU で生のフレームを変換もコピーもしません。H.264、`ImageSurfaceLayout::EncoderNv12` を指定した `ColorConvert` からのエンコーダーのレイアウトの NV12 入力、およびエンコーダーの整数の `fps` と等しい入力フレームレートが必要です。それ以外の入力は、グラフの構築時に失敗します。入力の colorimetry（原色、伝達特性、行列、レンジを含む）を H.264 ストリームで伝えます。`input_policy` が `RequireDirect` の単体の `SimaEncode` にも同じ規則が適用されます。既定の `EncoderInputPolicy::Compatible` は、上記の変換を維持します。YUYV カメラのビューアーについては、[USBカメラを使う](./usb-camera-input.md#view-yuyv-frames-as-h264)を参照してください。
+
 ```cpp
 simaai::neat::Graph graph;
 const int channel = 0;
@@ -120,24 +124,18 @@ graph.add(pyneat.groups.video_sender(opt))
 
 ### エンコードされた RTSP を推論およびプレビューに分散する
 
-1 つのエンコードされた RTSP ソースが、デコード/推論と `VideoSender` の両方に供給される場合、ソースを直接送信先に接続します。Insight のようなライブプレビューの場合、エンコードされた送信エッジを `RealtimeLatestByStream` に設定します。
+1 つのエンコードされた RTSP ソースをデコード・推論と `VideoSender` の両方に供給する場合は、ソースを送信側に直接接続します。
 
 ```cpp
-simaai::neat::GraphLinkOptions video_link;
-video_link.policy = simaai::neat::GraphLinkPolicy::RealtimeLatestByStream;
-
 graph.connect(encoded_source, decoder);
 graph.connect(decoder, detector, detector_link);
-graph.connect(encoded_source, video_sender, video_link);
+graph.connect(encoded_source, video_sender);
 ```
 
 ```python
-video_link = pyneat.GraphLinkOptions()
-video_link.policy = pyneat.GraphLinkPolicy.RealtimeLatestByStream
-
 graph.connect(encoded_source, decoder)
 graph.connect(decoder, detector, detector_link)
-graph.connect(encoded_source, video_sender, video_link)
+graph.connect(encoded_source, video_sender)
 ```
 
-送信元ブランチは、`SimaDecode` の前に留まるため、ビデオを再エンコードしたり、デコードされたフレームを CPU にコピーしたりすることはありません。`RealtimeLatestByStream` を使用すると、統合された送信元ブランチは、保留中のエンコードされたアクセスユニットを最大 1 つだけ保持し、UDP 送出が遅延した場合に古いデータを置き換えます。デフォルトのエッジポリシーは、損失のない状態を維持し、そのデコーダーブランチを含む、共有されたエンコードされたソースに対してバックプレッシャーをかけることができます。すべてのアクセスユニットを保持することが、リアルタイム推論を最新の状態に保つことよりも重要な場合にのみ、デフォルトを使用してください。
+送信側の分岐は `SimaDecode` の前にあるため、映像を再エンコードしたり、デコード済みのフレームを CPU にコピーしたりしません。

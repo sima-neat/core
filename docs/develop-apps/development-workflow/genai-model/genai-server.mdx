@@ -26,9 +26,12 @@ model directory with a stable served name before starting the server:
 
 int main() {
   simaai::neat::genai::GenAIServer server;
+  simaai::neat::genai::GenAIModelOptions llm_options;
+  llm_options.max_cache_slots = 4;
   server.add_model(
       "/media/nvme/llima/models/Qwen3-4B-Instruct-2507-GPTQ-a16w4",
-      "llm");
+      "llm",
+      llm_options);
   server.add_model(
       "/media/nvme/llima/models/Qwen3-VL-4B-Instruct-GPTQ-a16w4",
       "vlm");
@@ -43,9 +46,12 @@ int main() {
 import pyneat as neat
 
 server = neat.genai.GenAIServer()
+llm_options = neat.genai.GenAIModelOptions()
+llm_options.max_cache_slots = 4
 server.add_model(
     "/media/nvme/llima/models/Qwen3-4B-Instruct-2507-GPTQ-a16w4",
     "llm",
+    llm_options,
 )
 server.add_model(
     "/media/nvme/llima/models/Qwen3-VL-4B-Instruct-GPTQ-a16w4",
@@ -69,6 +75,9 @@ registered model so the first client request does not pay the full initializatio
 cost. Warm-up does not print generated text or performance statistics.
 Calling `stop()` also removes every registered model; add the models again
 before restarting the same server object.
+`start()` waits until the server is listening. If the configured port is busy,
+it raises an exception and keeps the registered models. Retry once the port is
+free, or create a new server to use a different port.
 
 `GenAIServer` does not provide authentication or TLS termination, and it allows
 CORS requests from any origin. Bind it only to a trusted interface or place it
@@ -111,6 +120,8 @@ Every generation and audio request must use one of these served names in its
 | `POST` | `/stop` | Cancel active streams for one model or for all models. |
 | `POST` | `/set_lora` | Activate or replace a dynamic LoRA adapter. |
 | `POST` | `/unset_lora` | Return a dynamically adapted model to its baseline weights. |
+| `POST` | `/remove_cache` | Release one cache ID when cache management is enabled. |
+| `POST` | `/clear_caches` | Release all cache IDs for a model when cache management is enabled. |
 
 The compatibility aliases `/audio/transcriptions` and `/audio/translations`
 are also accepted. Prefer the `/v1/audio/...` routes in new clients.
@@ -152,7 +163,37 @@ For VLM requests, an OpenAI chat `image_url` content part must contain a base64
 data URI such as `data:image/jpeg;base64,...`. Image decoding requires a Neat
 build with OpenCV support.
 
-Prompts that leave no room in the compiled context return `context_length_exceeded` (HTTP 400, or an SSE error if streaming has begun). Reaching the context or output-token limit returns `finish_reason: "length"`; normal completion returns `"stop"`. Conversation history is preserved.
+Prompts that leave no room for a reply return `context_length_exceeded`
+(HTTP 400, or an SSE error after streaming begins). Generation that reaches
+the context or output-token limit returns `finish_reason: "length"`.
+Normal completion returns `"stop"`. Send the full message history with each
+chat request.
+
+## Reuse prompt contexts
+
+Add `"cache_id": "navigation"` next to `model` in an OpenAI- or Ollama-compatible
+generation request. Reuse that ID for the same context. Omit `cache_id` or set
+it to `null` to use the unnamed context. It counts toward the model's
+`max_cache_slots` limit, which defaults to one. The server keeps IDs assigned
+until they are released.
+
+All successful non-streaming generation responses include `cache_created`.
+OpenAI responses report `usage.cached_prompt_tokens`. Ollama responses report
+`cached_prompt_tokens` at the top level. Both formats include
+`cache_created` and `cached_prompt_tokens` at the top level of the final stream chunk.
+
+Set `GenAIServerOptions.enable_cache_management` to enable these routes.
+
+| Route | Required JSON fields | Action |
+| --- | --- | --- |
+| `POST /remove_cache` | `model`, `cache_id` | Release one ID. |
+| `POST /clear_caches` | `model` | Release all IDs for the model. |
+
+The owning application can perform the same operations with
+`server.remove_cache(served_name, cache_id)`,
+`server.clear_caches(served_name)`, and
+`server.cache_count(served_name)`. Aliases of the same `GenAIModel` share its
+slots, and startup warmup preserves existing assignments.
 
 ## Ollama-compatible requests
 
@@ -272,6 +313,8 @@ streaming generation; it does not cancel synchronous requests or stop the
 server process. Call `server.stop()` from the owning application to stop a
 server started with `server.start()`.
 
+A cancelled OpenAI-compatible chat or text completion stream sends a `request_cancelled` error event followed by `[DONE]`.
+
 ## LoRA adapter switching
 
 For a model compiled with LLiMa's `LORA_BRANCH` mode, activate an adapter from
@@ -300,16 +343,20 @@ supported for ASR, speculative-decoding packages, or permanently merged
 
 ## Errors
 
-Explicit endpoint validation failures return HTTP 400, including a missing
-`model`, invalid tool configuration, an incompatible model capability, or a
-missing multipart audio `file`. An unknown served model returns HTTP 404.
-Before a response stream is established, exceptions raised while parsing a
-request or running a model return HTTP 500.
+- HTTP 400 for invalid input, such as a missing `model` or audio `file`.
+  In generation requests, `cache_id` accepts a nonempty string or `null`.
+- HTTP 404 for an unknown served model.
+- HTTP 409 when cache management is requested while the model is busy.
+- HTTP 429 with error type `cache_capacity_error` for a new cache ID in a
+  non-streaming request when every slot is assigned.
+- HTTP 500 for other parsing or execution errors before streaming begins.
 
-Before streaming starts, failures use the JSON envelope
+Before streaming starts, failures use a JSON envelope, for example
 `{"error":{"message":"...","type":"invalid_request_error"}}`. After a
 streaming response has started, failures are emitted in the endpoint's SSE or
-NDJSON stream instead of changing the HTTP status.
+NDJSON stream. If the cache is full, an OpenAI-compatible stream sends an SSE
+error of type `cache_capacity_error` and ends with `[DONE]`. An Ollama-compatible
+stream ends with `code` set to `cache_capacity_error`.
 
 ## Next steps
 

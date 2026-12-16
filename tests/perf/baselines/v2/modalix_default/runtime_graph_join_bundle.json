@@ -5,7 +5,7 @@
   "run_mode": "graph",
   "iterations": 300,
   "metrics_thresholds": {
-    "throughput_min": 10.0,
+    "throughput_min": 12199.0,
     "p50_max": 550.0,
     "p95_max": 1300.0,
     "startup_max": 12000.0,

@@ -9,7 +9,8 @@ LLiMaのリリースノート。LLiMaは、SiMa.aiの生成AIモデルコンパ�
 
 | リリース | 対応する eLxr Platform / Palette SDK | 備考 |
 |---|---|---|
-| 0.6.2 | eLxr Platform 3.0.1 | [LLiMa 0.6.2](https://github.com/sima-neat/llima/releases/tag/v0.6.2) |
+| 0.7.0 | — | 開発中。 |
+| 0.6.2 | 3.0.1 | [LLiMa 0.6.2](https://github.com/sima-neat/llima/releases/tag/v0.6.2) |
 | 0.6.1 | 3.0.0.1 | [LLiMa 0.6.1](https://github.com/sima-neat/llima/releases/tag/v0.6.1) |
 | 0.4.0 | 2.1.3.0 | [LLiMa 0.4.0](https://github.com/sima-neat/llima/releases/tag/v0.4.0) |
 | 0.3.0 | 2.1.2.3 | [LLiMa 0.3.0](https://github.com/sima-neat/llima/releases/tag/v0.3.0) |

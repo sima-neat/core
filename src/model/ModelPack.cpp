@@ -940,12 +940,19 @@ static OrganizedModelPackage extract_and_organize(const std::string& tar_path,
     // Surface archive failures as a structured NeatError (not a flat std::runtime_error) so the
     // public Model boundary carries a machine-triage error_code, per the Model.h error contract.
     const ModelArchiveErrorClass cls = e.code();
+    if (cls == ModelArchiveErrorClass::NotFound) {
+      simaai::neat::pipeline_internal::error_util::throw_session_error(
+          error_codes::kModelNotFound, std::string("ModelPack: ") + e.what(),
+          /*pipeline_string=*/{},
+          "Correct the model path and confirm that the archive is installed.");
+    }
     const char* code = (cls == ModelArchiveErrorClass::SizeLimitExceeded ||
                         cls == ModelArchiveErrorClass::OutputStorageUnavailable)
                            ? error_codes::kIoOpen
                            : error_codes::kIoParse;
+    // e.what() already starts with the error class name.
     simaai::neat::pipeline_internal::error_util::throw_session_error(
-        code, std::string("ModelPack: ") + model_archive_error_class_name(cls) + ": " + e.what(),
+        code, std::string("ModelPack: ") + e.what(),
         /*pipeline_string=*/{},
         "Re-export the model archive and verify it contains a valid MPK contract.");
   }
@@ -2923,7 +2930,9 @@ static std::size_t resolve_terminal_index_or_throw(const std::vector<ExecutionSt
   if (policy.last_processor.has_value()) {
     const std::string want = to_lower(*policy.last_processor);
     for (std::size_t i = infer_seq.size(); i-- > 0;) {
-      if (to_lower(infer_seq[i].processor) == want)
+      const auto processor = to_lower(infer_seq[i].processor);
+      if (processor == want || (want == "cpu" && (processor == "a65" || processor == "apu")) ||
+          (want == "dsp" && (processor == "cvu" || processor == "ev74")))
         return i;
     }
     std::ostringstream msg;
@@ -3669,6 +3678,14 @@ ExecutionPlan ModelPack::semantic_execution_plan() const {
   }
   return build_execution_plan_from_mpk_contract(
       *mpk_contract_, pipeline_type_, model_managed_route_flags_, model_managed_post_kinds_);
+}
+
+const pipeline_internal::sima::MpkPluginIoContract* ModelPack::semantic_boxdecode_terminal() const {
+  for (const auto& stage : semantic_execution_plan().post) {
+    if (stage.kind == ExecutionStageKind::BoxDecode)
+      return find_mpk_stage_for_execution_stage(mpk_contract_, stage);
+  }
+  return nullptr;
 }
 
 ExecutionPlan ModelPack::execution_plan() const {

@@ -9,6 +9,7 @@
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
 #include "test_utils.h"
+#include "support/legacy_input_memory_policy.h"
 
 #include <gst/app/gstappsink.h>
 #include <gst/app/gstappsrc.h>
@@ -134,7 +135,7 @@ int main() {
       src_opt.payload_type = simaai::neat::PayloadType::Encoded;
       src_opt.format = simaai::neat::FormatTag::H264;
       src_opt.caps_override = h264_caps;
-      src_opt.memory_policy = simaai::neat::InputMemoryPolicy::SystemMemory;
+      src_opt.memory_policy = sima_test::legacy_input_policy::SystemMemory;
       roundtrip.add(nodes::Input(src_opt));
       roundtrip.add(nodes::Output(OutputOptions::Latest()));
 
@@ -154,7 +155,7 @@ int main() {
       src_opt.payload_type = simaai::neat::PayloadType::Encoded;
       src_opt.format = simaai::neat::FormatTag::H264;
       src_opt.caps_override = h264_caps;
-      src_opt.memory_policy = simaai::neat::InputMemoryPolicy::SystemMemory;
+      src_opt.memory_policy = sima_test::legacy_input_policy::SystemMemory;
       roundtrip.add(nodes::Input(src_opt));
       roundtrip.add(nodes::Output(OutputOptions::Latest()));
 
@@ -187,7 +188,7 @@ int main() {
       src_opt.payload_type = PayloadType::Encoded;
       src_opt.format = FormatTag::H264;
       src_opt.caps_override = h264_caps;
-      src_opt.memory_policy = InputMemoryPolicy::SystemMemory;
+      src_opt.memory_policy = sima_test::legacy_input_policy::SystemMemory;
       roundtrip.add(nodes::Input(src_opt));
       roundtrip.add(nodes::Output(OutputOptions::EveryFrame(8)));
 
@@ -251,8 +252,8 @@ int main() {
       require(gst_sample != nullptr, "failed to create pooled encoded GstSample");
       Sample holder_sample = sample_from_gst_encoded(gst_sample, h264_caps);
       gst_sample_unref(gst_sample);
-      holder_sample.tensors.front().device.type = DeviceType::SIMA_CVU;
-      holder_sample.tensors.front().storage->device.type = DeviceType::SIMA_CVU;
+      holder_sample.tensors.front().device.type = DeviceType::DSP;
+      holder_sample.tensors.front().storage->device.type = DeviceType::DSP;
       // Differ from the pooled buffer metadata so the push path must create a writable clone.
       holder_sample.input_seq = 1;
       holder_sample.orig_input_seq = 1;
@@ -267,7 +268,7 @@ int main() {
       src_opt.payload_type = PayloadType::Encoded;
       src_opt.format = FormatTag::H264;
       src_opt.caps_override = h264_caps;
-      src_opt.memory_policy = InputMemoryPolicy::Ev74;
+      src_opt.memory_policy = sima_test::legacy_input_policy::Cma;
       src_opt.block = true;
 
       GstElement* pipeline = gst_pipeline_new("zero-copy-parent-lifetime");
@@ -385,8 +386,8 @@ int main() {
       require(legacy_gst_sample != nullptr, "failed to create legacy metadata GstSample");
       Sample legacy_holder_sample = sample_from_gst_encoded(legacy_gst_sample, h264_caps);
       gst_sample_unref(legacy_gst_sample);
-      legacy_holder_sample.tensors.front().device.type = DeviceType::SIMA_CVU;
-      legacy_holder_sample.tensors.front().storage->device.type = DeviceType::SIMA_CVU;
+      legacy_holder_sample.tensors.front().device.type = DeviceType::DSP;
+      legacy_holder_sample.tensors.front().storage->device.type = DeviceType::DSP;
       legacy_holder_sample.input_seq = 3;
       legacy_holder_sample.orig_input_seq = 3;
       require(sample_timing_overrides_from_sample(legacy_holder_sample).empty(),
@@ -438,8 +439,8 @@ int main() {
               "no-loan transfer should preserve the original pooled memory");
 
       Sample replay_sample = sample_from_gst_encoded(legacy_pulled, h264_caps);
-      replay_sample.tensors.front().device.type = DeviceType::SIMA_CVU;
-      replay_sample.tensors.front().storage->device.type = DeviceType::SIMA_CVU;
+      replay_sample.tensors.front().device.type = DeviceType::DSP;
+      replay_sample.tensors.front().storage->device.type = DeviceType::DSP;
       replay_sample.input_seq = 4;
       replay_sample.orig_input_seq = 4;
       gst_sample_unref(legacy_pulled);
@@ -499,8 +500,8 @@ int main() {
       require(fanout_gst_sample != nullptr, "failed to create fan-out pooled GstSample");
       Sample fanout_holder_sample = sample_from_gst_encoded(fanout_gst_sample, h264_caps);
       gst_sample_unref(fanout_gst_sample);
-      fanout_holder_sample.tensors.front().device.type = DeviceType::SIMA_CVU;
-      fanout_holder_sample.tensors.front().storage->device.type = DeviceType::SIMA_CVU;
+      fanout_holder_sample.tensors.front().device.type = DeviceType::DSP;
+      fanout_holder_sample.tensors.front().storage->device.type = DeviceType::DSP;
       fanout_holder_sample.input_seq = 5;
       fanout_holder_sample.orig_input_seq = 5;
 
@@ -639,7 +640,7 @@ int main() {
       src_opt.payload_type = PayloadType::Encoded;
       src_opt.format = FormatTag::H264;
       src_opt.caps_override = h264_caps;
-      src_opt.memory_policy = InputMemoryPolicy::SystemMemory;
+      src_opt.memory_policy = sima_test::legacy_input_policy::SystemMemory;
       p.add(nodes::Input(src_opt));
       p.custom("fakesink name=encoded_holder_sink sync=false");
 
@@ -656,7 +657,7 @@ int main() {
       Graph p;
       InputOptions src_opt;
       src_opt.payload_type = simaai::neat::PayloadType::Auto;
-      src_opt.memory_policy = simaai::neat::InputMemoryPolicy::SystemMemory;
+      src_opt.memory_policy = sima_test::legacy_input_policy::SystemMemory;
       p.add(nodes::Input(src_opt));
       p.custom("fakesink name=encoded_seed_caps_sink sync=false");
 
@@ -677,7 +678,7 @@ int main() {
     Graph p;
     InputOptions src_opt;
     src_opt.payload_type = simaai::neat::PayloadType::Auto;
-    src_opt.memory_policy = simaai::neat::InputMemoryPolicy::SystemMemory;
+    src_opt.memory_policy = sima_test::legacy_input_policy::SystemMemory;
     p.add(nodes::Input(src_opt));
     p.custom("fakesink name=encoded_sink sync=false");
 

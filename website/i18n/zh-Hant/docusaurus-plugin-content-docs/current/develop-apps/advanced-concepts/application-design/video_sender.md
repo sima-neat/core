@@ -45,6 +45,10 @@ RTP/JPEG 的限制更嚴格：MJPEG 原始傳送的尺寸必須可被八整除�
 
 硬體儲存對齊與可見幾何分開處理。Neat 在 caps 中保留要求的尺寸，並產生符合硬體所需 pitch 與儲存高度的編碼器表面。使用自訂實體佈局的原始緩衝區必須攜帶 `GstVideoMeta`，提供具決定權的平面偏移與步長。缺少此中繼資料時，會使用協商的 GStreamer 佈局；由屬性驅動的檔案輸入，每個緩衝區必須恰好包含一個緊密排列的影格。無效、截斷或不受支援的佈局會同步失敗，不會只複製部分資料。
 
+### 嚴格的編碼器輸入 {#strict-encoder-input}
+
+在傳給 `VideoSenderOptions::FromRaw` 的選項中將 `SimaEncodeOptions::input_policy` 設為 `EncoderInputPolicy::RequireDirect`（Python：`pyneat.EncoderInputPolicy.RequireDirect`），`VideoSender` 便絕不會在 CPU 上轉換或複製原始影格。它需要 H.264、由使用 `ImageSurfaceLayout::EncoderNv12` 的 `ColorConvert` 產生且採用編碼器排列方式的 NV12 輸入，以及等於編碼器整數 `fps` 的輸入影格率。其他輸入會在建置圖時失敗。它會在 H.264 串流中傳遞輸入的 colorimetry，包括原色、傳遞特性、矩陣與範圍。`input_policy` 為 `RequireDirect` 的獨立 `SimaEncode` 也會套用相同規則。預設的 `EncoderInputPolicy::Compatible` 維持上述轉換。YUYV 攝影機檢視器請參閱[使用 USB 攝影機](./usb-camera-input.md#view-yuyv-frames-as-h264)。
+
 ```cpp
 simaai::neat::Graph graph;
 const int channel = 0;
@@ -125,24 +129,18 @@ graph.add(pyneat.groups.video_sender(opt))
 
 ### 將編碼後的 RTSP 訊號分發至推論和預覽
 
-當一個編碼後的 RTSP 來源同時提供解碼/推論和 `VideoSender` 時，請將該來源直接連接到傳送器。對於像 Insight 這樣的即時預覽，請將編碼後的傳送器邊緣設定為 `RealtimeLatestByStream`：
+當單一編碼後的 RTSP 來源同時供解碼、推論和 `VideoSender` 使用時，請將來源直接連接到傳送器。
 
 ```cpp
-simaai::neat::GraphLinkOptions video_link;
-video_link.policy = simaai::neat::GraphLinkPolicy::RealtimeLatestByStream;
-
 graph.connect(encoded_source, decoder);
 graph.connect(decoder, detector, detector_link);
-graph.connect(encoded_source, video_sender, video_link);
+graph.connect(encoded_source, video_sender);
 ```
 
 ```python
-video_link = pyneat.GraphLinkOptions()
-video_link.policy = pyneat.GraphLinkPolicy.RealtimeLatestByStream
-
 graph.connect(encoded_source, decoder)
 graph.connect(decoder, detector, detector_link)
-graph.connect(encoded_source, video_sender, video_link)
+graph.connect(encoded_source, video_sender)
 ```
 
-傳送端分支會在 `SimaDecode` 之前停止，因此它不會重新編碼影片或將已解碼的影格複製到 CPU。透過 `RealtimeLatestByStream`，合併後的傳送端分支最多會保留一個待處理的已編碼存取單元，如果 UDP 輸出速度變慢，則會取代過時的資料。預設的邊緣策略仍然是無損的，並且可以對共享的已編碼來源進行反壓，包括其解碼器分支。僅在保留每個存取單元比保持即時推論的新鮮度更重要時，才使用預設設定。
+傳送端分支位於 `SimaDecode` 之前，因此不會重新編碼影片，也不會將解碼後的影格複製到 CPU。

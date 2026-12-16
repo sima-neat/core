@@ -59,6 +59,7 @@ class RunCore;
 #ifdef SIMA_NEAT_INTERNAL
 namespace run_internal {
 std::shared_ptr<runtime::RunCore> release_core(Run& run);
+std::shared_ptr<runtime::RunCore> core(Run& run);
 std::shared_ptr<const runtime::RunCore> core(const Run& run);
 MeasureScope start_measurement_on_core(std::shared_ptr<runtime::RunCore> core,
                                        const MeasureOptions& opt);
@@ -90,8 +91,8 @@ enum class RunPreset {
  * Retained tensors and their mappings hold producer-buffer loans; release them
  * to allow the pool to progress. `Owned` explicitly copies into independent
  * framework-owned system memory, without retaining the producer pool loan or
- * using device (CMA) memory. Explicit CPU conversion remains available through
- * Tensor::cpu().
+ * using device (CMA) memory. It is not supported for outputs that require DSP
+ * placement. Explicit CPU conversion remains available through `Tensor::cpu()`.
  * An explicit owned environment override also applies
  * to `Auto`, but never overrides an explicit per-run choice.
  * @ingroup pipeline
@@ -109,13 +110,8 @@ struct RunAdvancedOptions {
   std::size_t max_input_bytes = 0; ///< Reject pushes larger than this many bytes (0 = no cap).
   int sync_num_buffers_override =
       -1; ///< Override the appsrc `num-buffers` for sync-mode runs (-1 = auto).
-  /**
-   * @brief Reserved compatibility hint for output CPU visibility.
-   *
-   * Runtime now acquires CPU visibility as part of each retained Tensor/GstMemory
-   * mapping. No separate eager synchronization is performed, regardless of this
-   * field. Keeping the field preserves the Run options layout for existing callers.
-   */
+  /// @deprecated Since 0.7. Leave this unset. Mapping output tensors handles CPU visibility.
+  /// This field will be removed in 1.0.
   bool prepare_output_cpu_visible = false;
 };
 
@@ -159,8 +155,13 @@ struct RunOptions {
    * Framework-created output queues also use this default. A public `Output` node owns its
    * terminal queue contract through `OutputOptions::max_buffers`, which takes precedence over this
    * value.
+   *
+   * With the default `-1`, synchronous runs use depth 1 and asynchronous runs use 2 for
+   * `Realtime`, 4 for `Balanced` and 8 for `Reliable`. An explicit depth overrides the default
+   * in either mode. Zero removes the queue limit, so latency and memory use can grow without
+   * bound. Values below -1 fail at build with `misconfig.option_out_of_range`.
    */
-  int queue_depth = 4;
+  int queue_depth = -1;
   /**
    * @brief Admission policy for `try_push()` on a full input queue.
    *
@@ -689,6 +690,10 @@ public:
   /// Send EOS into the pipeline. Drain remaining outputs by continuing to pull until
   /// `PullStatus::Closed`.
   void close_input();
+  /// Return the next RTSP source transition, or no value when none is pending.
+  /// Retains the most recent 256 transitions across all sources.
+  std::optional<SourceEvent> poll_source_event();
+
   /**
    * @brief Pull the next output sample with a structured status return.
    * @param timeout_ms Wait up to this many ms; `-1` waits forever; `0` is non-blocking.
@@ -742,6 +747,7 @@ private:
   friend class MeasureScope;
 #ifdef SIMA_NEAT_INTERNAL
   friend std::shared_ptr<runtime::RunCore> run_internal::release_core(Run& run);
+  friend std::shared_ptr<runtime::RunCore> run_internal::core(Run& run);
   friend std::shared_ptr<const runtime::RunCore> run_internal::core(const Run& run);
 #endif
   std::shared_ptr<runtime::RunCore> core_;

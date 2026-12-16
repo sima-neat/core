@@ -5,7 +5,7 @@
   "run_mode": "unpaced",
   "iterations": 1000,
   "metrics_thresholds": {
-    "throughput_min": 191.87457800160476,
+    "throughput_min": 241.0,
     "p50_max": 104.0270905,
     "p95_max": 104.12462099999999,
     "startup_max": 20000.0,

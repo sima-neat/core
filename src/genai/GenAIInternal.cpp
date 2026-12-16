@@ -1,10 +1,10 @@
 #include "genai/GenAIInternal.h"
 
-#include <sima_lmm/image_processor.hpp>
-#include <sima_lmm/file_provider.hpp>
-#include <sima_lmm/mla_model.hpp>
-#include <sima_lmm/setup.hpp>
-#include <sima_lmm/utils.hpp>
+#include <sima_lmm/ImageProcessor.hpp>
+#include <sima_lmm/FileProvider.hpp>
+#include <sima_lmm/MlaModel.hpp>
+#include <sima_lmm/Setup.hpp>
+#include <sima_lmm/Utils.hpp>
 
 #include <spdlog/spdlog.h>
 
@@ -40,8 +40,7 @@ ModelLoadContext provider_model_context(const std::filesystem::path& root,
   info.task = vlm ? GenAITask::VisionLanguage : GenAITask::ASR;
   info.accepts_text = vlm;
   info.accepts_image = vlm && has_vision_capability(config);
-  info.accepts_audio = asr;
-  return {std::move(info), std::move(files), std::move(draft_files)};
+  return {std::move(info), std::move(files), std::move(draft_files), {}};
 }
 
 ModelLoadContext local_model_context(const std::filesystem::path& root) {
@@ -50,7 +49,7 @@ ModelLoadContext local_model_context(const std::filesystem::path& root) {
   auto draft_files = info.draft_root
                          ? std::make_shared<simaai::llima::DiskFileProvider>(*info.draft_root)
                          : nullptr;
-  return {std::move(info), std::move(files), std::move(draft_files)};
+  return {std::move(info), std::move(files), std::move(draft_files), {}};
 }
 
 std::string model_id_from_path(const std::filesystem::path& path) {
@@ -63,7 +62,7 @@ void ensure_llima_runtime_connected() {
   std::call_once(once, [] {
     simaai::llima::set_log_level(spdlog::level::warn);
     simaai::llima::connect_mla_rt({});
-    simaai::llima::MLAModelWithBuffer::read_env_vars();
+    simaai::llima::MlaModelWithBuffer::read_env_vars();
     simaai::llima::ImageProcessor::read_env_vars();
     simaai::llima::initialize_default_sample_files();
   });

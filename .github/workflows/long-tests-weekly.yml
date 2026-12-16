@@ -12,37 +12,21 @@ permissions:
   packages: read
 
 jobs:
-  long-tests:
-    name: long-tests
-    runs-on: ubuntu-22.04
+  # A scheduled run always uses the default branch. Start the long-test run on
+  # develop instead, so Vulcan CI builds and tests develop's head.
+  dispatch-develop:
+    name: Dispatch long-test run on develop
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v5
-
-      - name: Install build dependencies
-        run: ./build.sh --install-deps-only
-
-      - name: Configure
-        run: cmake -S . -B build-long-tests
-
-      - name: Build
-        run: cmake --build build-long-tests -j8
-
-      - name: Run Modalix preflight
-        run: ctest --test-dir build-long-tests --output-on-failure -R "^unit_modalix_contract_preflight_test$"
-
-      - name: Run long tests only
+      - name: Dispatch on develop
         env:
-          SIMA_TEST_IS_LONG: "1"
-        run: |
-          ctest --test-dir build-long-tests \
-            --label-regex "long" \
-            --label-exclude "modalix-only" \
-            --output-on-failure \
-            --no-tests=error
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run long-tests-weekly.yml --repo "${GITHUB_REPOSITORY}" --ref develop
 
   modalix-python-long-tests:
     name: modalix-python-long-tests
+    if: github.event_name != 'schedule'
     uses: ./.github/workflows/vulcan-ci.yml
     with:
       build_mode: standard

@@ -991,7 +991,11 @@ ArchiveSnapshot::ArchiveSnapshot(const std::string& archive_path,
   }
 
   std::error_code ec;
-  if (!fs::exists(archive_fs_path, ec) || ec || !fs::is_regular_file(archive_fs_path, ec)) {
+  if (!fs::exists(archive_fs_path, ec) && !ec) {
+    throw_archive(ModelArchiveErrorClass::NotFound,
+                  "model archive does not exist: " + archive_path);
+  }
+  if (ec || !fs::is_regular_file(archive_fs_path, ec)) {
     throw_archive(ModelArchiveErrorClass::InvalidArchive,
                   "invalid_archive: archive path does not exist or is not a regular file: " +
                       archive_path);
@@ -1241,6 +1245,8 @@ const char* model_archive_error_class_name(ModelArchiveErrorClass code) {
     return "unsupported_extension";
   case ModelArchiveErrorClass::OutputStorageUnavailable:
     return "output_storage_unavailable";
+  case ModelArchiveErrorClass::NotFound:
+    return "not_found";
   }
   return "invalid_archive";
 }

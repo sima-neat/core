@@ -1,4 +1,5 @@
 #include "nodes/groups/RtspEncodedInput.h"
+#include "contracts/ConfigurationError.h"
 
 #include "nodes/common/EncodedCapsFixup.h"
 #include "nodes/common/JpegParse.h"
@@ -9,6 +10,7 @@
 #include "nodes/rtp/H265Depacketize.h"
 #include "nodes/rtp/RTPJpegDepacketize.h"
 #include "nodes/groups/internal/RtspCodecMapping.h"
+#include "nodes/groups/internal/RtspSourceGroup.h"
 #include "pipeline/internal/SyncBuild.h"
 
 #include <memory>
@@ -67,9 +69,8 @@ ResolvedH264Caps resolve_h264_caps(const RtspEncodedInputOptions& opt) {
       out.height = opt.fallback_h264_height;
     }
     if (out.fps <= 0 || out.width <= 0 || out.height <= 0) {
-      throw std::runtime_error(
-          "RtspEncodedInput: H.264 explicit caps require width, height, and fps when "
-          "auto_caps_from_stream is false");
+      contracts::throw_invalid_caps("RTSP H.264 explicit caps require width, height, and fps when "
+                                    "auto_caps_from_stream is false");
     }
   }
 
@@ -78,8 +79,9 @@ ResolvedH264Caps resolve_h264_caps(const RtspEncodedInputOptions& opt) {
 
 void add_source_and_optional_queue(std::vector<std::shared_ptr<simaai::neat::Node>>& nodes,
                                    const RtspEncodedInputOptions& opt, bool insert_queue) {
-  nodes.push_back(
-      nodes::RTSPInput(opt.url, opt.latency_ms, opt.tcp, opt.drop_on_latency, opt.buffer_mode));
+  nodes.push_back(nodes::RTSPInput(opt.url, opt.latency_ms, opt.tcp, opt.drop_on_latency,
+                                   opt.buffer_mode, opt.reconnect_interval_sec,
+                                   opt.reconnect_attempts));
   if (insert_queue) {
     nodes.push_back(nodes::Queue());
   }
@@ -148,6 +150,7 @@ simaai::neat::Graph RtspEncodedInput(const RtspEncodedInputOptions& opt) {
     throw std::invalid_argument("RtspEncodedInput: unsupported codec");
   }
 
+  RtspSourceGroup::bind(nodes);
   simaai::neat::Graph graph;
   for (auto& node : nodes) {
     graph.add(std::move(node));

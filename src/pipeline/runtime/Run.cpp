@@ -3,6 +3,7 @@
 
 #include "internal/InputStream.h"
 #include "pipeline/ErrorCodes.h"
+#include "pipeline/graph/internal/GraphBuildInternal.h"
 #include "pipeline/RunExport.h"
 #include "pipeline/NeatError.h"
 #include "pipeline/internal/Diagnostics.h"
@@ -245,6 +246,10 @@ std::shared_ptr<runtime::RunCore> run_internal::release_core(Run& run) {
   return std::move(run.core_);
 }
 
+std::shared_ptr<runtime::RunCore> run_internal::core(Run& run) {
+  return run.core_;
+}
+
 std::shared_ptr<const runtime::RunCore> run_internal::core(const Run& run) {
   return run.core_;
 }
@@ -265,7 +270,7 @@ Run::~Run() {
 
 std::shared_ptr<runtime::RunCore> runtime::RunCore::start_single_pipeline(
     InputStream stream, const RunOptions& opt, const InputStreamOptions& stream_opt, RunMode mode,
-    const std::optional<InputOptions>& tensor_input_opt_for_cv,
+    const std::optional<PipelineIngress>& tensor_input_opt_for_cv,
     pipeline_internal::InputRouteProcessorPtr input_route_processor,
     std::function<void()> after_pipeline_start_for_test) {
   auto st = std::make_shared<runtime::RunCore>();
@@ -273,6 +278,9 @@ std::shared_ptr<runtime::RunCore> runtime::RunCore::start_single_pipeline(
   RunCoreStartupGuard startup_guard(st);
   st->pipeline.stream = std::move(stream);
   st->opt = opt;
+  // Direct starts can bypass graph option resolution. Only an explicit zero is unbounded.
+  if (opt.queue_depth < 0)
+    st->opt.queue_depth = session_build_resolve_build_opt(mode, opt).queue_depth;
   st->opt.overflow_policy = resolve_overflow_policy(opt);
   st->pipeline.stream_opt = stream_opt;
   st->mode = mode;
@@ -286,7 +294,8 @@ std::shared_ptr<runtime::RunCore> runtime::RunCore::start_single_pipeline(
   // zero-copy tensor back to CPU violates the next segment's input contract.
   st->pipeline.zero_copy_fallback_enabled =
       stream_opt.public_output_contract && (opt.preset == RunPreset::Balanced) &&
-      !stream_opt.copy_output && opt.output_memory != OutputMemory::ZeroCopy;
+      stream_opt.output_placement == OutputPlacement::Auto && !stream_opt.copy_output &&
+      opt.output_memory != OutputMemory::ZeroCopy;
   if (stream_opt.holder_loan_credits > 0) {
     st->holder_loan_gate =
         std::make_shared<pipeline_internal::HolderLoanGate>(stream_opt.holder_loan_credits);

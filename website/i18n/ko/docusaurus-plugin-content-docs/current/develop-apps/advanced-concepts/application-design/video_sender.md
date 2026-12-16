@@ -43,6 +43,10 @@ RTP/JPEG는 크기 제한이 더 엄격합니다. MJPEG 원시 전송의 각 축
 
 하드웨어 저장 정렬은 표시 크기와 별개입니다. Neat는 요청한 크기를 caps에 유지하고 하드웨어에 필요한 피치와 저장 높이로 인코더 메모리를 생성합니다. 사용자 지정 물리 레이아웃을 가진 원시 버퍼에는 기준이 되는 평면 오프셋과 스트라이드를 포함한 `GstVideoMeta`가 있어야 합니다. 이 메타데이터가 없으면 협상된 GStreamer 레이아웃을 사용합니다. 속성 기반 파일 입력의 각 버퍼에는 조밀하게 패킹된 프레임이 정확히 하나 있어야 합니다. 잘못되거나 잘리거나 지원되지 않는 레이아웃은 일부만 복사되지 않고 동기적으로 실패합니다.
 
+### 엄격한 인코더 입력 {#strict-encoder-input}
+
+`VideoSenderOptions::FromRaw`에 전달하는 옵션의 `SimaEncodeOptions::input_policy`를 `EncoderInputPolicy::RequireDirect`(Python: `pyneat.EncoderInputPolicy.RequireDirect`)로 설정하면 `VideoSender`는 CPU에서 원시 프레임을 변환하거나 복사하지 않습니다. H.264, `ImageSurfaceLayout::EncoderNv12`를 사용하는 `ColorConvert`가 만든 인코더 레이아웃의 NV12 입력, 그리고 인코더의 정수 `fps`와 같은 입력 프레임 속도가 필요합니다. 그 밖의 입력은 그래프를 빌드할 때 실패합니다. 원색, 전달 특성, 행렬, 범위를 포함한 입력의 colorimetry를 H.264 스트림에 신호로 전달합니다. `input_policy`가 `RequireDirect`인 독립 실행형 `SimaEncode`에도 같은 규칙이 적용됩니다. 기본값인 `EncoderInputPolicy::Compatible`은 위에서 설명한 변환을 유지합니다. YUYV 카메라 뷰어는 [USB 카메라 사용하기](./usb-camera-input.md#view-yuyv-frames-as-h264)를 참조하세요.
+
 ```cpp
 simaai::neat::Graph graph;
 const int channel = 0;
@@ -120,24 +124,18 @@ graph.add(pyneat.groups.video_sender(opt))
 
 ### 인코딩된 RTSP를 추론 및 미리보기로 분산 전송
 
-하나의 인코딩된 RTSP 소스가 디코딩/추론 및 `VideoSender` 모두에 연결되는 경우, 소스를 직접 전송 장치에 연결합니다. Insight와 같은 실시간 미리 보기를 위해 인코딩된 전송 장치를 `RealtimeLatestByStream`으로 설정합니다.
+하나의 인코딩된 RTSP 소스가 디코딩·추론과 `VideoSender`에 모두 데이터를 공급하는 경우, 소스를 송신기에 직접 연결합니다.
 
 ```cpp
-simaai::neat::GraphLinkOptions video_link;
-video_link.policy = simaai::neat::GraphLinkPolicy::RealtimeLatestByStream;
-
 graph.connect(encoded_source, decoder);
 graph.connect(decoder, detector, detector_link);
-graph.connect(encoded_source, video_sender, video_link);
+graph.connect(encoded_source, video_sender);
 ```
 
 ```python
-video_link = pyneat.GraphLinkOptions()
-video_link.policy = pyneat.GraphLinkPolicy.RealtimeLatestByStream
-
 graph.connect(encoded_source, decoder)
 graph.connect(decoder, detector, detector_link)
-graph.connect(encoded_source, video_sender, video_link)
+graph.connect(encoded_source, video_sender)
 ```
 
-송신 브랜치는 `SimaDecode` 이전 상태를 유지하므로 비디오를 다시 인코딩하거나 디코딩된 프레임을 CPU로 복사하지 않습니다. `RealtimeLatestByStream`을 사용하면 융합된 송신 브랜치는 최대 하나의 대기 중인 인코딩된 액세스 유닛을 유지하고 UDP 전송 속도가 느려지면 오래된 데이터를 대체합니다. 기본 엣지 정책은 무손실 상태를 유지하며, 디코더 브랜치를 포함한 공유된 인코딩 소스에 역압력을 가할 수 있습니다. 모든 액세스 유닛을 보존하는 것이 실시간 추론을 최신 상태로 유지하는 것보다 더 중요할 때만 기본 설정을 사용하십시오.
+송신 브랜치는 `SimaDecode` 앞에서 분기하므로 비디오를 다시 인코딩하거나 디코딩된 프레임을 CPU로 복사하지 않습니다.

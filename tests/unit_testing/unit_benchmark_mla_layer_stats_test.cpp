@@ -170,7 +170,7 @@ void terminal_route_preserves_mpk_identity() {
   stages[3].stage_name = "tail";
   const std::vector<std::size_t> first{8}, both{8, 2};
   require(select_mla_profile_plugins(stages, {}) == both, "default route includes both MLA stages");
-  for (int selector = 0; selector < 4; ++selector) {
+  for (int selector = 0; selector < 5; ++selector) {
     InferenceTerminalPolicy policy;
     if (selector == 0)
       policy.last_stage_index = 1;
@@ -180,9 +180,16 @@ void terminal_route_preserves_mpk_identity() {
       policy.last_plugin_id = "PROCESSCVU";
     if (selector == 3)
       policy.last_processor = "a65";
+    if (selector == 4)
+      policy.last_processor = "CPU";
     require(select_mla_profile_plugins(stages, policy) == first,
             "same physical terminal selector excludes later MLA and preserves MPK index");
   }
+  stages[1].processor = "EV74";
+  InferenceTerminalPolicy dsp_terminal;
+  dsp_terminal.last_processor = "DSP";
+  require(select_mla_profile_plugins(stages, dsp_terminal) == first,
+          "DSP should select the existing EV74 terminal");
   InferenceTerminalPolicy policy;
   policy.mla_only = true;
   require(select_mla_profile_plugins(stages, policy) == both, "mla_only ends at last MLA");

@@ -315,6 +315,13 @@ else()
   # coherent without making LLiMa a hard dependency for normal Graph/Core builds.
   find_package(SimaLMM CONFIG QUIET)
 endif()
+if(SimaLMM_FOUND AND NOT SimaLMM_DEBIAN_VERSION)
+  if(SIMANEAT_CPP_TIDY OR SIMANEAT_DOCS_ONLY_CONFIGURE)
+    set(SimaLMM_FOUND FALSE)
+  else()
+    message(FATAL_ERROR "Select a LLiMa package with request-scoped generation and an exported Debian version")
+  endif()
+endif()
 if (SimaLMM_FOUND)
   message(STATUS "Using exported SimaLMM package from ${SimaLMM_DIR}")
 else()
@@ -590,7 +597,8 @@ if (HTTPLIB_FOUND)
   list(APPEND SIMANEAT_PRIVATE_LIBRARIES PkgConfig::HTTPLIB)
 endif()
 if (SimaLMM_FOUND)
-  list(APPEND SIMANEAT_PRIVATE_LIBRARIES SimaLMM::sima_lmm_runtime)
+  pkg_check_modules(AVFORMAT REQUIRED IMPORTED_TARGET libavformat)
+  list(APPEND SIMANEAT_PRIVATE_LIBRARIES SimaLMM::sima_lmm_runtime PkgConfig::AVFORMAT)
 endif()
 
 if (GST_FOUND)
@@ -1043,7 +1051,7 @@ set(SIMANEAT_CORE_DEBIAN_DEPENDS
   "libcpp-httplib0.18"
 )
 if (SimaLMM_FOUND)
-  list(APPEND SIMANEAT_CORE_DEBIAN_DEPENDS "sima-lmm-core")
+  list(APPEND SIMANEAT_CORE_DEBIAN_DEPENDS "sima-lmm-core (= ${SimaLMM_DEBIAN_VERSION})" "libavformat61")
 endif()
 string(JOIN ", " CPACK_DEBIAN_CORE_PACKAGE_DEPENDS ${SIMANEAT_CORE_DEBIAN_DEPENDS})
 set(SIMANEAT_DEV_DEBIAN_DEPENDS
@@ -1058,6 +1066,9 @@ set(SIMANEAT_DEV_DEBIAN_DEPENDS
   "nlohmann-json3-dev"
   "libyaml-cpp-dev"
 )
+if (SimaLMM_FOUND)
+  list(APPEND SIMANEAT_DEV_DEBIAN_DEPENDS "libavformat-dev")
+endif()
 string(JOIN ", " CPACK_DEBIAN_DEV_PACKAGE_DEPENDS ${SIMANEAT_DEV_DEBIAN_DEPENDS})
 set(CPACK_INSTALL_CMAKE_PROJECTS
   "${CMAKE_BINARY_DIR};SimaNeat;ALL;/"

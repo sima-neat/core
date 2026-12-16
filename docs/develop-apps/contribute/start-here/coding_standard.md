@@ -43,7 +43,7 @@ Public API compatibility is a hard requirement for all installed headers under `
 
 Before merging a breaking API change:
 
-1. Document the change in the PR description under a dedicated `Breaking API Change` section.
+1. Document the change in the PR description's `API, ABI, and migration` section.
 2. Include impact analysis: affected headers/symbols, expected downstream breakage, and migration steps.
 3. Include versioning/release intent (when the break is allowed to ship).
 4. Update docs and examples to the new API in the same change set.
@@ -87,8 +87,8 @@ documented contracts.
 
 Bug fixes, diagnostics, and internal refactoring do not automatically require documentation changes.
 Keep implementation rationale in the PR or source comments, and validation evidence in the PR.
-Select `No docs update needed` when existing guidance remains accurate and no new concept or workflow
-needs explanation.
+Write `No docs update needed` in **Docs impact** when existing guidance remains accurate and no new
+concept or workflow needs explanation.
 
 ## PR quality bar
 

@@ -50,6 +50,7 @@ GST_PLUGINS_VERSION=""
 RUNNER_VERSION=""
 SCHEDULER_VERSION=""
 LLIMA_VERSION=""
+declare -A DPKG_INCOMPLETE=()
 INSIGHT_VERSION=""
 INSIGHT_VERSION_STATE="missing"
 INSIGHT_CHANNEL=""
@@ -254,10 +255,11 @@ record_update_failure() {
 record_empty_update_response() {
   local label="$1"
   local url="$2"
+  local what="${3:-an empty response}"
   if [[ -n "${UPDATE_FAILURES}" ]]; then
     UPDATE_FAILURES+=$'\n'
   fi
-  UPDATE_FAILURES+="${label}: ${url} returned an empty response"
+  UPDATE_FAILURES+="${label}: ${url} returned ${what}"
 }
 
 record_update_config_failure() {
@@ -295,12 +297,12 @@ download_text_or_record() {
   local rc=0
 
   stderr_file="$(mktemp /tmp/neat-update-check.XXXXXX.err)"
-  if output="$(download_text "${url}" 2>"${stderr_file}")"; then
+  output="$(download_text "${url}" 2>"${stderr_file}")" || rc=$?
+  if [[ "${rc}" -eq 0 ]]; then
     rm -f "${stderr_file}"
     printf -v "${output_var}" '%s' "${output}"
     return 0
   fi
-  rc=$?
   record_update_failure "${label}" "${url}" "${rc}" "$(cat "${stderr_file}" 2>/dev/null || true)"
   rm -f "${stderr_file}"
   printf -v "${output_var}" '%s' ""
@@ -309,7 +311,8 @@ download_text_or_record() {
 
 json_field() {
   local field="$1"
-  python3 -c 'import json,sys; data=json.load(sys.stdin); print(data.get(sys.argv[1], ""))' "${field}" 2>/dev/null || true
+  # Print only a nonblank string; null, numbers and objects are not versions.
+  python3 -c 'import json,sys; v=json.load(sys.stdin).get(sys.argv[1]); print(v if isinstance(v, str) and v.strip() else "")' "${field}" 2>/dev/null || true
 }
 
 json_file_field() {
@@ -354,10 +357,10 @@ version_from_wheel() {
 }
 
 discover_distribution_version() {
-  local venv_dir="$1"
-  local package="$2"
-  local version_var="$3"
-  local state_var="$4"
+  local package="$1"
+  local version_var="$2"
+  local state_var="$3"
+  local venv_dir="${4:-}"
   local probe_bin=""
   local probe_output=""
   local probe_version=""
@@ -366,7 +369,10 @@ discover_distribution_version() {
 
   printf -v "${version_var}" '%s' ""
   printf -v "${state_var}" '%s' "missing"
-  if [[ -x "${venv_dir}/bin/python" ]]; then
+  if [[ -z "${venv_dir}" ]]; then
+    probe_bin="${NEAT_SYSTEM_PYTHON:-/usr/bin/python3}"
+    [[ -x "${probe_bin}" ]] || return 0
+  elif [[ -x "${venv_dir}/bin/python" ]]; then
     probe_bin="${venv_dir}/bin/python"
   elif [[ -x "${venv_dir}/bin/python3" ]]; then
     probe_bin="${venv_dir}/bin/python3"
@@ -470,7 +476,13 @@ print_component() {
   local version="$2"
   local detail="$3"
   local state="$4"
+  local package="${5:-${name}}"
+  local dpkg_state="${DPKG_INCOMPLETE[${package}]:-}"
   local color
+  if [[ -n "${dpkg_state}" ]]; then
+    detail="${dpkg_state}${detail:+, ${detail}}"
+    state="warning"
+  fi
   color="$(status_color "${state}")"
   if [[ -z "${version}" ]]; then
     if [[ "${state}" == "unknown" ]]; then
@@ -666,28 +678,32 @@ discover_sdk_components() {
   fi
 }
 
-dpkg_version() {
+discover_dpkg_package() {
   local package="$1"
-  if ! have_cmd dpkg-query; then
-    return 0
+  local version_var="$2"
+  local record state version
+  have_cmd dpkg-query || return 0
+  record="$(dpkg-query -W -f='${db:Status-Status} ${Version}\n' "${package}" 2>/dev/null)" || return 0
+  read -r state version <<< "${record}"
+  [[ -n "${version}" ]] || return 0
+  if [[ "${state}" != "installed" ]]; then
+    [[ "${state}" != "config-files" && "${state}" != "not-installed" ]] || return 0
+    DPKG_INCOMPLETE["${package}"]="${state}"
   fi
-  dpkg-query -W -f='${Version}' "${package}" 2>/dev/null || true
+  printf -v "${version_var}" '%s' "${version}"
 }
 
 discover_devkit_components() {
-  local core_version
-  local dev_version
-  core_version="$(dpkg_version sima-neat)"
-  dev_version="$(dpkg_version sima-neat-dev)"
-  if [[ -n "${core_version}" && -n "${dev_version}" ]]; then
-    CORE_VERSION="${core_version}"
+  discover_dpkg_package sima-neat CORE_VERSION
+  discover_dpkg_package neat-runtime RUNTIME_VERSION
+  discover_dpkg_package neat-gst-plugins GST_PLUGINS_VERSION
+  discover_dpkg_package simaai-runner RUNNER_VERSION
+  discover_dpkg_package simaai-scheduler SCHEDULER_VERSION
+  discover_dpkg_package sima-lmm-core LLIMA_VERSION
+  discover_distribution_version pyneat PYNEAT_VERSION PYNEAT_VERSION_STATE "${HOME}/pyneat"
+  if [[ "${PYNEAT_VERSION_STATE}" == "missing" ]]; then
+    discover_distribution_version pyneat PYNEAT_VERSION PYNEAT_VERSION_STATE
   fi
-  RUNTIME_VERSION="$(dpkg_version neat-runtime)"
-  GST_PLUGINS_VERSION="$(dpkg_version neat-gst-plugins)"
-  RUNNER_VERSION="$(dpkg_version simaai-runner)"
-  SCHEDULER_VERSION="$(dpkg_version simaai-scheduler)"
-  LLIMA_VERSION="$(dpkg_version sima-lmm-core)"
-  discover_distribution_version "${HOME}/pyneat" pyneat PYNEAT_VERSION PYNEAT_VERSION_STATE
 }
 
 discover_core_package_buildinfo() {
@@ -731,7 +747,7 @@ discover_insight() {
     INSIGHT_VENV_DIR="${HOME}/.simaai/neat-insight/venv"
   fi
 
-  discover_distribution_version "${INSIGHT_VENV_DIR}" neat-insight INSIGHT_VERSION INSIGHT_VERSION_STATE
+  discover_distribution_version neat-insight INSIGHT_VERSION INSIGHT_VERSION_STATE "${INSIGHT_VENV_DIR}"
 
   if have_cmd insight-admin; then
     status_output="$(insight-admin status 2>/dev/null || true)"
@@ -892,8 +908,15 @@ resolve_core_latest() {
     return 1
   fi
   CORE_METADATA_URL="${CORE_BASE_URL}/${channel_key}/${CORE_LATEST_TAG}/metadata-minimal.json"
-  if download_text_or_record "Neat core metadata" "${CORE_METADATA_URL}" metadata && [[ -n "${metadata}" ]]; then
+  if ! download_text_or_record "Neat core metadata" "${CORE_METADATA_URL}" metadata; then
+    # An explicit --tag must name a published artifact.
+    [[ "${TAG_INPUT}" == "latest" ]] || return 1
+  elif [[ -n "${metadata}" ]]; then
     CORE_LATEST_VERSION="$(printf '%s' "${metadata}" | json_field version)"
+  fi
+  if [[ "${TAG_INPUT}" != "latest" && -z "${CORE_LATEST_VERSION}" ]]; then
+    record_empty_update_response "Neat core metadata" "${CORE_METADATA_URL}" "no version"
+    return 1
   fi
 }
 
@@ -918,7 +941,9 @@ resolve_insight_latest() {
     return 1
   fi
   INSIGHT_METADATA_URL="${INSIGHT_BASE_URL}/${channel_key}/${INSIGHT_LATEST_TAG}/metadata.json"
-  if download_text_or_record "neat-insight metadata" "${INSIGHT_METADATA_URL}" metadata && [[ -n "${metadata}" ]]; then
+  if ! download_text_or_record "neat-insight metadata" "${INSIGHT_METADATA_URL}" metadata; then
+    [[ "${TAG_INPUT}" == "latest" ]] || return 1
+  elif [[ -n "${metadata}" ]]; then
     INSIGHT_LATEST_VERSION="$(printf '%s' "${metadata}" | json_field version)"
     if [[ -z "${INSIGHT_LATEST_VERSION}" ]]; then
       INSIGHT_LATEST_VERSION="$(printf '%s' "${metadata}" | json_field short_sha)"
@@ -926,6 +951,10 @@ resolve_insight_latest() {
         INSIGHT_LATEST_VERSION="0.0.0+${channel}.${INSIGHT_LATEST_VERSION}"
       fi
     fi
+  fi
+  if [[ "${TAG_INPUT}" != "latest" && -z "${INSIGHT_LATEST_VERSION}" ]]; then
+    record_empty_update_response "neat-insight metadata" "${INSIGHT_METADATA_URL}" "no version"
+    return 1
   fi
 }
 
@@ -973,6 +1002,11 @@ component_update_needed() {
   local current_tag="$1"
   local latest_tag="$2"
   ! component_tags_match "${current_tag}" "${latest_tag}"
+}
+
+core_update_needed() {
+  [[ -n "${DPKG_INCOMPLETE[sima-neat]:-}" ]] ||
+    component_update_needed "${CORE_TAG}" "${CORE_LATEST_TAG}"
 }
 
 format_insight_service_state() {
@@ -1159,6 +1193,7 @@ PY
 
 print_status_json() {
   local update_check_status="skipped"
+  local package dpkg_states=""
   if ! have_cmd python3; then
     die "--json requires python3"
   fi
@@ -1175,7 +1210,11 @@ print_status_json() {
   fi
 
   resolve_code_ui_access
+  for package in "${!DPKG_INCOMPLETE[@]}"; do
+    dpkg_states+="${package}=${DPKG_INCOMPLETE[${package}]}"$'\n'
+  done
   env \
+    NEAT_JSON_DPKG_INCOMPLETE="${dpkg_states}" \
     NEAT_JSON_PCIE_STATUS_FILE="${PCIE_STATUS_FILE}" \
     NEAT_JSON_CODE_UI_BACKEND="${CODE_UI_BACKEND}" \
     NEAT_JSON_CODE_UI_AUTH="${CODE_UI_AUTH}" \
@@ -1425,6 +1464,12 @@ payload = {
     "exposedPorts": ports,
 }
 
+dpkg_incomplete = dict(line.split("=", 1) for line in env("NEAT_JSON_DPKG_INCOMPLETE").splitlines())
+for key, component in payload["components"].items():
+    package = {"core": "sima-neat", "llima": "sima-lmm-core"}.get(key, component["name"])
+    if package in dpkg_incomplete:
+        component["dpkgState"] = dpkg_incomplete[package]
+
 pcie_file = env("NEAT_JSON_PCIE_STATUS_FILE")
 if pcie_file:
     payload["pcie"] = json.loads(Path(pcie_file).read_text())
@@ -1502,7 +1547,7 @@ print_status() {
   fi
 
   printf '%sComponents%s\n' "${BOLD}" "${RESET}"
-  print_component "Neat core" "${CORE_VERSION}" "${core_detail:-${CORE_DETAIL}}" "$([[ -n "${CORE_VERSION}" ]] && echo "${core_state}" || echo missing)"
+  print_component "Neat core" "${CORE_VERSION}" "${core_detail:-${CORE_DETAIL}}" "$([[ -n "${CORE_VERSION}" ]] && echo "${core_state}" || echo missing)" sima-neat
   print_component "PyNeat" "${PYNEAT_VERSION}" "${pyneat_detail}" "${pyneat_state}"
   if [[ -n "${RUNNER_VERSION}" || -n "${SCHEDULER_VERSION}" ]]; then
     print_component "simaai-runner" "${RUNNER_VERSION}" "" "$([[ -n "${RUNNER_VERSION}" ]] && echo installed || echo missing)"
@@ -1516,7 +1561,7 @@ print_status() {
   if [[ -n "${GST_PLUGINS_VERSION}" || ( -z "${RUNNER_VERSION}" && -z "${SCHEDULER_VERSION}" ) ]]; then
     print_component "neat-gst-plugins" "${GST_PLUGINS_VERSION}" "" "$([[ -n "${GST_PLUGINS_VERSION}" ]] && echo installed || echo missing)"
   fi
-  print_component "neat-llima" "${LLIMA_VERSION}" "" "$([[ -n "${LLIMA_VERSION}" ]] && echo installed || echo missing)"
+  print_component "neat-llima" "${LLIMA_VERSION}" "" "$([[ -n "${LLIMA_VERSION}" ]] && echo installed || echo missing)" sima-lmm-core
   print_component "neat-insight" "${INSIGHT_VERSION}" "${insight_detail}" "${insight_state}"
 
   if [[ "${MODEL_COMPILER_AVAILABLE}" -eq 1 ]]; then
@@ -1660,7 +1705,7 @@ run_skills_update() {
 print_update_plan() {
   printf '%sUpdate Plan%s\n' "${BOLD}" "${RESET}"
   if [[ "${UPDATE_CORE}" -eq 1 ]]; then
-    if component_update_needed "${CORE_TAG}" "${CORE_LATEST_TAG}"; then
+    if core_update_needed; then
       printf '  Neat core     %s -> %s (%s)\n' "${CORE_VERSION:-unknown}" "${CORE_LATEST_VERSION:-${CORE_LATEST_TAG:-unknown}}" "${CORE_METADATA_URL:-unresolved}"
     else
       printf '  Neat core     %s (already current)\n' "${CORE_VERSION:-unknown}"
@@ -1682,15 +1727,21 @@ run_update() {
   STATUS_OFFLINE=0
   discover_all "${UPDATE_INSIGHT}"
   reset_update_failures
+  local core_target="latest Neat core artifact"
+  local insight_target="latest neat-insight artifact"
+  if [[ "${TAG_INPUT}" != "latest" ]]; then
+    core_target="Neat core artifact for tag ${TAG_INPUT}"
+    insight_target="neat-insight artifact for tag ${TAG_INPUT}"
+  fi
   if [[ "${UPDATE_CORE}" -eq 1 ]] && ! resolve_core_latest; then
-    die "unable to resolve latest Neat core artifact$(update_failure_suffix)"
+    die "unable to resolve ${core_target}$(update_failure_suffix)"
   fi
   if [[ "${UPDATE_INSIGHT}" -eq 1 ]] && ! resolve_insight_latest; then
-    die "unable to resolve latest neat-insight artifact$(update_failure_suffix)"
+    die "unable to resolve ${insight_target}$(update_failure_suffix)"
   fi
   local core_needed=0
   local insight_needed=0
-  if [[ "${UPDATE_CORE}" -eq 1 ]] && component_update_needed "${CORE_TAG}" "${CORE_LATEST_TAG}"; then
+  if [[ "${UPDATE_CORE}" -eq 1 ]] && core_update_needed; then
     core_needed=1
   fi
   if [[ "${UPDATE_INSIGHT}" -eq 1 ]] && component_update_needed "${INSIGHT_TAG}" "${INSIGHT_LATEST_TAG}"; then
@@ -1794,6 +1845,10 @@ main() {
 
   if [[ "${command}" == "update" && "${OUTPUT_JSON}" -eq 1 ]]; then
     die "--json is only supported with status"
+  fi
+  # Core and Insight tags name different builds.
+  if [[ "${command}" == "update" && "${TAG_INPUT}" != "latest" && "${UPDATE_CORE}" -eq "${UPDATE_INSIGHT}" ]]; then
+    die "--tag requires --core-only or --insight-only"
   fi
 
   setup_color

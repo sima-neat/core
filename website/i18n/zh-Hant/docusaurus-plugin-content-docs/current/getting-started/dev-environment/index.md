@@ -51,7 +51,7 @@ Model Compiler 會在 SDK 設定期間提供。若要稍後安裝，請指定特
 - **Insight：** 透過瀏覽器檢查工作區檔案、媒體來源、串流傳遞和執行階段行為。
 - **已準備好的代理環境：** 使用包含的 Codex 和 Claude 技能，以及最新的 Neat 原始碼參考和範例。
 
-## 主機需求
+## 主機需求 {#host-requirements}
 
 在安裝 SDK 之前，請確認您的主機符合以下最低要求。
 為了在每個支援的主機上安裝 SDK，都需要管理員權限（`sudo`），這不僅僅是為了選用的 DevKit 網路功能，因為安裝 `sima-cli`、Docker Engine、SDK 映像檔和 NFS 套件都需要更高的權限。

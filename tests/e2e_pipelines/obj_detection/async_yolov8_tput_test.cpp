@@ -53,7 +53,7 @@ struct AsyncTestConfig {
   int queue_depth = 5;
   int excluded_preproc_dispatches = 5;
   int topk = 100;
-  double min_fps = 350.0;
+  double min_fps = 722.0;
   float boxdecode_score_threshold = 0.49f;
   float min_score = 0.49f;
   float min_iou = 0.30f;
@@ -254,7 +254,7 @@ cv::Mat maybe_resize_benchmark_input(const cv::Mat& img, const AsyncTestConfig& 
 simaai::neat::TensorList make_ev74_image_input(const cv::Mat& img) {
   simaai::neat::gst_init_once();
   return simaai::neat::TensorList{simaai::neat::Tensor::from_cv_mat(
-      img, simaai::neat::ImageSpec::PixelFormat::BGR, simaai::neat::TensorMemory::EV74)};
+      img, simaai::neat::ImageSpec::PixelFormat::BGR, simaai::neat::TensorMemory::DSP)};
 }
 
 std::vector<objdet::ExpectedBox>

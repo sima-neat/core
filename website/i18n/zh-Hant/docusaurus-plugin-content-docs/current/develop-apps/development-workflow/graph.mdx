@@ -45,7 +45,7 @@ classifier.add(model);
 classifier.add(simaai::neat::nodes::Output("classes"));
 ```
 
-在這裡，`image` 是輸入端點，而 `classes` 是輸出端點。圖的名稱，`classifier`，僅用於診斷和視覺化，它不會建立輸入或輸出。
+在這裡，`image` 是輸入端點，而 `classes` 是輸出端點。圖的名稱 `classifier` 本身不會建立端點。連接以 `add()` 建構的片段時，標籤可以用來命名未命名的 `Output`。其他輸出請使用不同名稱。
 
 ### 在建構之前檢查端點
 
@@ -140,7 +140,7 @@ graph.add(pyneat.nodes.output(
 
 `RunOptions::queue_depth` 控制圖的輸入和內部執行階段佇列。它不會取代公用 `Output` 的佇列合約：`OutputOptions::max_buffers` 和 `drop` 控制該終端佇列，並優先使用。框架建立的輸出佇列會回退到 `RunOptions` 的預設值。
 
-### 讓影格重疊執行，而不使佇列無限增長
+### 讓影格重疊執行，而不使佇列無限增長 {#overlap-frames-without-growing-queues-indefinitely}
 
 非同步提交可讓一個影格在裝置執行時，由 CPU 準備或使用另一個影格。
 只建置一次圖並重複使用，且維持有界數量的獨立輸入同時在途。
@@ -552,7 +552,7 @@ auto classes = run.pull();
 
 如果有多個輸入或輸出可用，未命名的 `push(...)` 或 `pull()` 將會失敗，並列出可用的端點名稱，而不是猜測您想要使用哪個。
 
-## 連接即時片段
+## 連接即時片段 {#connect-live-fragments}
 
 當連接需要執行階段原則或明確的原始影格傳輸限制時，請使用 [`GraphLinkOptions`](/reference/{lsa}/structs/simaai-neat-graphlinkoptions)。
 
@@ -617,7 +617,7 @@ C++ 和 Python 都會在 `GraphLinkOptions` 上公開這些欄位，該欄位會
 
 :::caution 升級預覽應用程式和已儲存的圖。
 
-`GraphLinkOptions` 的准入欄位是其公開 C++ 佈局的一部分。目前的 Neat Library C++ ABI 和共享函式庫 SONAME 為 7。請重新建置 C++ 應用程式和外掛程式，使其與對應的核心套件相容。請勿將為較早版本的 `libsima_neat` SONAME 建置的二進位檔與 `libsima_neat.so.7` 混合使用。
+`GraphLinkOptions` 的准入欄位是其公開 C++ 佈局的一部分。目前的 Neat Library C++ ABI 和共享函式庫 SONAME 為 8。請重新建置 C++ 應用程式和外掛程式，使其與對應的核心套件相容。請勿將為較早版本的 `libsima_neat` SONAME 建置的二進位檔與 `libsima_neat.so.8` 混合使用。
 
 請按照以下方式遷移預覽原始程式碼：
 
@@ -764,7 +764,7 @@ nodes::Output("sink1");   // describes runtime wiring instead of application mea
 nodes::Output("out");     // acceptable for small tests, but unclear in applications
 ```
 
-如果一個片段包含多個未命名的輸出，Neat 會指派確定性的後綴，例如 `classes_0`、`classes_1` 和 `classes_2`。 建議在應用程式程式碼中使用明確的名稱。
+直接連接三個未命名的 `Output()` 節點時，名稱依序為 `output`、`output_2` 和 `output_3`。如果 `Graph("classes")` 片段只包含使用 `add()` 新增的三個未命名輸出，名稱會是 `classes_0`、`classes_1` 和 `classes_2`。使用 `connect()` 時，具名片段中的輸出可能會保留預設名稱。明確指定的名稱和使用者命名的片段優先。
 
 ### 實用規則
 

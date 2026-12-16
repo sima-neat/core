@@ -96,9 +96,11 @@ namespace {
                                                                    /*pipeline_string=*/{}, hint);
 }
 
-void validate_requested_boxdecode_contract_type(BoxDecodeType contract_type,
-                                                BoxDecodeType requested_type,
-                                                std::string_view context) {
+} // namespace
+
+void internal::ModelAccess::validate_requested_boxdecode_contract_type(BoxDecodeType contract_type,
+                                                                       BoxDecodeType requested_type,
+                                                                       std::string_view context) {
   using pipeline_internal::sima::box_decode_type_matches_requested_contract;
   using pipeline_internal::sima::box_decode_type_token_string;
   if (box_decode_type_matches_requested_contract(contract_type, requested_type)) {
@@ -113,8 +115,10 @@ void validate_requested_boxdecode_contract_type(BoxDecodeType contract_type,
       << ", mpk_contract=" << (contract_token.empty() ? "unspecified" : contract_token)
       << "). Use the matching BoxDecodeType for this model, or leave the default Model route as "
          "raw tensors and attach an explicit compatible postprocess stage.";
-  throw std::runtime_error(oss.str());
+  throw_model_error(error_codes::kPipelineShape, oss.str());
 }
+
+namespace {
 
 void apply_model_superpoint_options(pipeline_internal::sima::BoxDecodeStagePayload* payload,
                                     const Model::Options& options, const char* context) {
@@ -259,6 +263,8 @@ convert_model_managed_post_kinds(const std::vector<internal::SessionPostStageOp>
 }
 using pipeline_internal::env_bool;
 using pipeline_internal::env_int;
+using pipeline_internal::InputMemoryTarget;
+using pipeline_internal::legacy_input_memory_policy;
 using pipeline_internal::upper_copy;
 namespace rendered_stage_query = pipeline_internal::rendered_stage_query;
 
@@ -1008,30 +1014,18 @@ void populate_effective_model_managed_contract_fields(internal::PreprocessPlanne
   }
 }
 
-const char* input_memory_policy_name(InputMemoryPolicy policy) {
-  switch (policy) {
-  case InputMemoryPolicy::Auto:
-    return "auto";
-  case InputMemoryPolicy::Ev74:
-    return "ev74";
-  case InputMemoryPolicy::Dms0:
-    return "dms0";
-  case InputMemoryPolicy::SystemMemory:
-    return "system";
-  }
-  return "auto";
-}
-
 const char* session_pre_stage_op_name(internal::SessionPreStageOp op);
 GraphOptions route_options_from_model_route_options(const Model::RouteOptions& opt,
                                                     const Model::Options* model_opt);
 
-InputMemoryPolicy resolve_model_ingress_memory_policy(const internal::PreprocessPlannerResult& plan,
-                                                      GraphOptions execution) {
-  if (!plan.session_route_plan.include_pre_stage || plan.session_route_plan.pre_chain.empty()) {
-    return InputMemoryPolicy::Dms0;
-  }
+InputMemoryTarget resolve_model_input_allocation(const internal::PreprocessPlannerResult& plan,
+                                                 GraphOptions execution) {
   execution.resolve_advanced_execution();
+  pipeline_internal::sima::validate_processcvu_run_targets(
+      execution.processcvu, execution.processcvu_requested_run_target);
+  if (!plan.session_route_plan.include_pre_stage || plan.session_route_plan.pre_chain.empty()) {
+    return InputMemoryTarget::Dms0;
+  }
   ContractCompileInput input;
   input.processcvu = execution.processcvu;
   input.processcvu_requested_run_target = execution.processcvu_requested_run_target;
@@ -1041,21 +1035,13 @@ InputMemoryPolicy resolve_model_ingress_memory_policy(const internal::Preprocess
       payload, input, {}, pipeline_internal::sima::static_contract::PhysicalCommandRole::Ingress);
   return decision.resolved_exec_backend ==
                  pipeline_internal::sima::ProcessCvuResolvedExecBackend::Evxx
-             ? InputMemoryPolicy::Ev74
-             : InputMemoryPolicy::Dms0;
-}
-
-void apply_model_ingress_memory_policy(InputOptions& opt,
-                                       const internal::PreprocessPlannerResult& plan,
-                                       const GraphOptions& execution) {
-  opt.memory_policy = resolve_model_ingress_memory_policy(plan, execution);
+             ? InputMemoryTarget::Cma
+             : InputMemoryTarget::Dms0;
 }
 
 std::vector<InputOptions>
 model_input_appsrc_options_list(const internal::ModelPack& pack,
-                                const internal::PreprocessPlannerResult& plan, bool tensor_mode,
-                                const Model::Options& model_options,
-                                const Model::RouteOptions& route_options);
+                                const internal::PreprocessPlannerResult& plan, bool tensor_mode);
 
 bool runner_debug_enabled() {
   static const bool enabled = env_bool("SIMA_MODEL_RUNNER_DEBUG", false);
@@ -1120,6 +1106,8 @@ ImageSpec::PixelFormat pixel_format_from_string(const std::string& fmt) {
     return ImageSpec::PixelFormat::GRAY8;
   if (up == "NV12")
     return ImageSpec::PixelFormat::NV12;
+  if (up == "YUY2" || up == "YUYV")
+    return ImageSpec::PixelFormat::YUYV;
   if (up == "NV16")
     return ImageSpec::PixelFormat::NV16;
   if (up == "I420")
@@ -1950,7 +1938,9 @@ Tensor make_dummy_tensor(const simaai::neat::InputOptions& opt,
     return t;
   }
 
-  const int depth = (pix == ImageSpec::PixelFormat::GRAY8) ? 1 : 3;
+  const int depth = pix == ImageSpec::PixelFormat::GRAY8  ? 1
+                    : pix == ImageSpec::PixelFormat::YUYV ? 2
+                                                          : 3;
   t.shape = (depth == 1) ? std::vector<int64_t>{h, w} : std::vector<int64_t>{h, w, depth};
   t.axis_semantics =
       (depth == 1) ? std::vector<TensorAxisSemantic>{TensorAxisSemantic::H, TensorAxisSemantic::W}
@@ -2601,8 +2591,8 @@ bool plan_uses_direct_mla_public_output_boundary(const internal::PreprocessPlann
 
 simaai::neat::RunOptions
 run_options_for_model_public_boundary(const internal::PreprocessPlannerResult& plan,
-                                      simaai::neat::RunOptions run_opt) {
-  if (run_opt.output_memory == OutputMemory::Auto &&
+                                      simaai::neat::RunOptions run_opt, OutputPlacement placement) {
+  if (run_opt.output_memory == OutputMemory::Auto && placement == OutputPlacement::Auto &&
       plan_uses_direct_mla_public_output_boundary(plan)) {
     // Direct MLA/QMLA public-IO artifacts expose the MLA session as the public
     // boundary: the input route processor stamps the single public input as a
@@ -3380,8 +3370,7 @@ public:
       : model_(std::move(model)), plan_(std::move(plan)), route_opt_(std::move(route_opt)),
         ingress_contracts_(normalized_ingress_contracts(plan_.session_route_plan)),
         source_options_(
-            model_input_appsrc_options_list(internal::ModelAccess::pack(model_), plan_, false,
-                                            internal::ModelAccess::options(model_), route_opt_)),
+            model_input_appsrc_options_list(internal::ModelAccess::pack(model_), plan_, false)),
         joined_consumer_identities_(main_route_joined_input_identities(model_)),
         joined_packed_segment_name_(main_route_joined_input_segment_name(model_)),
         consumer_keeps_distinct_physical_inputs_(
@@ -3473,25 +3462,29 @@ public:
     // The user-facing Preproc source contract, not the MLA resize output, owns
     // these limits. Check every member before the caller converts even the first.
     for (std::size_t i = 0; i < inputs.size(); ++i) {
-      validate_public_input(inputs[i], source_options_.at(i), InputStreamOptions{}, where);
-      validate_branch_geometry(describe_mat_geometry_or_throw(inputs[i], source_options_[i], where),
-                               i, where);
+      const std::string at = input_where(where, i);
+      validate_public_input(inputs[i], source_options_.at(i), InputStreamOptions{}, at.c_str());
+      validate_branch_geometry(
+          describe_mat_geometry_or_throw(inputs[i], source_options_[i], at.c_str()), i, at.c_str());
     }
   }
 
   void validate_tensors(const TensorList& inputs, const char* where) const {
     require_exact_ingress_count(inputs.size(), ingress_contracts_, where, "tensor inputs");
     for (std::size_t i = 0; i < inputs.size(); ++i) {
-      validate_public_input(inputs[i], source_options_.at(i), InputStreamOptions{}, where);
+      const std::string at = input_where(where, i);
+      validate_public_input(inputs[i], source_options_.at(i), InputStreamOptions{}, at.c_str());
       validate_branch_geometry(
-          describe_tensor_geometry_or_throw(inputs[i], source_options_[i], where), i, where);
+          describe_tensor_geometry_or_throw(inputs[i], source_options_[i], at.c_str()), i,
+          at.c_str());
     }
   }
 
   void validate_samples(const Sample& inputs, const char* where) const {
     require_exact_ingress_count(inputs.size(), ingress_contracts_, where, "sample inputs");
     for (std::size_t i = 0; i < inputs.size(); ++i) {
-      validate_public_input(inputs[i], source_options_.at(i), InputStreamOptions{}, where);
+      const std::string at = input_where(where, i);
+      validate_public_input(inputs[i], source_options_.at(i), InputStreamOptions{}, at.c_str());
       // Branch ingress is one logical tensor per input; inspect the retained
       // value directly rather than copying or mapping tensors_from_sample().
       const auto& sample = inputs[i];
@@ -3501,12 +3494,12 @@ public:
                                  : nullptr;
       if (!uses_direct_tensor_set_route() && !tensor)
         throw_model_error(error_codes::kInputShape,
-                          std::string(where) +
-                              ": branch ingress requires one tensor per logical input",
+                          at + ": branch ingress requires one tensor per logical input",
                           "Pass inputs in declared order.");
       if (tensor)
         validate_branch_geometry(
-            describe_tensor_geometry_or_throw(*tensor, source_options_[i], where), i, where);
+            describe_tensor_geometry_or_throw(*tensor, source_options_[i], at.c_str()), i,
+            at.c_str());
     }
   }
 
@@ -3534,6 +3527,7 @@ public:
   Sample seed_samples(const Sample& inputs, const char* where) const override {
     if (inputs.size() == 1U &&
         sample_represents_atomic_tensor_set_ingress_item(inputs.front(), ingress_contracts_)) {
+      validate_sample_attributes(inputs.front(), where);
       Sample seed = seed_tensors(inputs.front().tensors, where);
       propagate_atomic_sample_identity(inputs.front(), &seed);
       return seed;
@@ -3573,6 +3567,7 @@ public:
   Sample process_samples(const Sample& inputs, const char* where) const override {
     if (inputs.size() == 1U &&
         sample_represents_atomic_tensor_set_ingress_item(inputs.front(), ingress_contracts_)) {
+      validate_sample_attributes(inputs.front(), where);
       Sample processed = process_tensors(inputs.front().tensors, where);
       propagate_atomic_sample_identity(inputs.front(), &processed);
       return processed;
@@ -3655,6 +3650,14 @@ public:
   }
 
 private:
+  // Names the ingress tensor in per-input refusals, as require_exact_ingress_count does.
+  std::string input_where(const char* where, std::size_t i) const {
+    const std::string name =
+        i < ingress_contracts_.size() ? ingress_contracts_[i].source_tensor_name : std::string();
+    return std::string(where) + " input '" + (name.empty() ? "ifm" + std::to_string(i) : name) +
+           "'";
+  }
+
   void validate_branch_geometry(const InputGeometry& geometry, std::size_t i,
                                 const char* where) const {
     // Image/Preproc source dimensions are dynamic and constrained by the
@@ -3671,12 +3674,26 @@ private:
                               ? TensorLayout::CHW
                           : expected.layout == "HW" ? TensorLayout::HW
                                                     : TensorLayout::Unknown;
-      if (!input_geometry_matches_logical_shape(geometry, expected.logical_shape, layout))
+      if (!input_geometry_matches_logical_shape(geometry, expected.logical_shape, layout)) {
+        auto dims = [](auto shape) {
+          std::string out = "[";
+          for (std::size_t k = 0; k < shape.size(); ++k)
+            out += (k ? "," : "") + std::to_string(shape[k]);
+          return out + "]";
+        };
+        // A Mat carries no shape span: print the HW or HWC dimensions the matcher compared.
+        const std::array<std::int64_t, 3> mat{geometry.height, geometry.width, geometry.depth};
+        const auto got = geometry.shape.empty()
+                             ? std::span<const std::int64_t>(
+                                   mat.data(), geometry.layout == TensorLayout::HW ? 2U : 3U)
+                             : geometry.shape;
         throw_model_error(
             error_codes::kInputShape,
             std::string(where) + ": ingress[" + std::to_string(i) +
-                "] does not match canonical logical_shape",
+                "] does not match canonical logical_shape " + dims(expected.logical_shape) +
+                ", got " + dims(got),
             "Pass every logical axis, including non-unit batch, as declared by the model.");
+      }
       return;
     }
     const auto dims = geometry.shape.empty()
@@ -3684,11 +3701,18 @@ private:
                           : tensor_compat_dims_from_shape(geometry.shape, geometry.layout);
     if ((expected.width > 0 && dims.width != expected.width) ||
         (expected.height > 0 && dims.height != expected.height) ||
-        (expected.depth > 0 && dims.depth != expected.depth))
+        (expected.depth > 0 && dims.depth != expected.depth)) {
+      auto whd = [](auto w, auto h, auto d) {
+        return "width=" + std::to_string(w) + " height=" + std::to_string(h) +
+               " depth=" + std::to_string(d);
+      };
       throw_model_error(error_codes::kInputShape,
                         std::string(where) + ": ingress[" + std::to_string(i) +
-                            "] shape does not match the declared logical input",
+                            "] shape does not match the declared logical input: expected " +
+                            whd(expected.width, expected.height, expected.depth) + ", got " +
+                            whd(dims.width, dims.height, dims.depth),
                         "Pass inputs with their declared shapes before branch preprocessing.");
+    }
   }
 
   bool uses_direct_tensor_set_route() const {
@@ -3876,8 +3900,7 @@ private:
     // contracts, and the seed is only using the appsrc options as a base
     // before the MLA contract override below becomes authoritative.
     const auto src_opts =
-        model_input_appsrc_options_list(internal::ModelAccess::pack(model_), plan_, true,
-                                        internal::ModelAccess::options(model_), route_opt_);
+        model_input_appsrc_options_list(internal::ModelAccess::pack(model_), plan_, true);
     InputOptions opt = !src_opts.empty()
                            ? src_opts.front()
                            : internal::ModelAccess::pack(model_).input_appsrc_options(true);
@@ -4278,7 +4301,8 @@ internal::PreprocessPlannerResult build_preprocess_plan(const std::string& tar_g
         internal::build_route_plan(raw, model_semantics, &capability, &capability_pack);
     if (raw_plan.boxdecode_selected || !raw_plan.include_post_stage ||
         raw_plan.selected_post_kind == internal::PostRouteStageKind::BoxDecode)
-      throw std::runtime_error(
+      throw_model_error(
+          error_codes::kPipelineShape,
           "BoxDecodeType::EdgeTamTrack: this model's route without BoxDecode does not return its "
           "output tensors through a postprocess stage, so there are no raw outputs to return "
           "next to the BoxDecode tensor; use EdgeTamSeg for the mask alone");
@@ -4759,10 +4783,69 @@ struct Model::Impl {
   }
 };
 
+namespace {
+
+bool includes_postprocess(const internal::ModelPack& pack,
+                          const internal::SessionRoutePlan& route) {
+  return route.include_post_stage && !pack.has_terminal_policy();
+}
+
+void validate_boxdecode_selection(const internal::ModelPack& pack, BoxDecodeType requested) {
+  if (requested == BoxDecodeType::Unspecified)
+    return;
+  if (const auto* terminal = pack.semantic_boxdecode_terminal()) {
+    if (const auto declared =
+            pipeline_internal::sima::parse_box_decode_type_token(terminal->decode_type))
+      internal::ModelAccess::validate_requested_boxdecode_contract_type(*declared, requested,
+                                                                        "Model");
+    return;
+  }
+
+  if (!pack.mpk_contract() ||
+      (requested != BoxDecodeType::Detr && requested != BoxDecodeType::YoloV8))
+    return;
+  const auto& mpk = *pack.mpk_contract();
+  std::unordered_set<std::size_t> producers;
+  for (const auto& edge : mpk.edges)
+    producers.insert(edge.src_plugin_index);
+  // A single terminal pass-through explicitly publishes its logical heads in order.
+  if (producers.size() + 1 != mpk.plugins.size())
+    return;
+  for (std::size_t i = 0; i < mpk.plugins.size(); ++i) {
+    const auto& output = mpk.plugins[i];
+    if (producers.contains(i) || output.kernel != "pass_through" ||
+        output.input_tensors.size() != output.output_tensors.size())
+      continue;
+    const auto& heads = output.input_tensors;
+    if (requested == BoxDecodeType::Detr && heads.size() > 2)
+      throw_model_error(error_codes::kPipelineShape,
+                        "Classic DETR BoxDecode requires two logical heads.");
+    if (requested == BoxDecodeType::YoloV8 && heads.size() == 10) {
+      // Accept arbitrary export names; only the complete authored segmentation
+      // signature proves that the plain detection decoder is incompatible.
+      constexpr std::array<std::string_view, 10> mask_heads{
+          "bbox_0",       "bbox_1",       "bbox_2",       "class_prob_0", "class_prob_1",
+          "class_prob_2", "mask_coeff_0", "mask_coeff_1", "mask_coeff_2", "mask"};
+      if (std::equal(heads.begin(), heads.end(), mask_heads.begin(),
+                     [](const auto& head, std::string_view name) {
+                       const auto pos = head.name.rfind('/');
+                       return std::string_view(head.name).substr(pos + 1) == name;
+                     }))
+        throw_model_error(error_codes::kPipelineShape,
+                          "YOLOv8 BoxDecode cannot consume the MPK's instance-segmentation heads.");
+    }
+  }
+}
+
+} // namespace
+
 Model::Model(const std::string& model_path) : Model(model_path, Options{}) {}
 
-Model::Model(const std::string& model_path, const Options& opt) {
-  impl_ = std::make_unique<Impl>(model_path, opt);
+Model::Model(const std::string& model_path, const Options& opt)
+    : impl_(std::make_unique<Impl>(model_path, opt)) {
+  const auto& route = impl_->preprocess_plan.session_route_plan;
+  if (route.boxdecode_selected && includes_postprocess(impl_->pack, route))
+    validate_boxdecode_selection(impl_->pack, opt.decode_type);
 }
 
 Model::Model(Model&&) noexcept = default;
@@ -6442,14 +6525,10 @@ void validate_pre_adapter_ingress_expectation(const internal::PreprocessPlannerR
 
 std::vector<InputOptions>
 model_input_appsrc_options_list(const internal::ModelPack& pack,
-                                const internal::PreprocessPlannerResult& plan, bool tensor_mode,
-                                const Model::Options& model_options,
-                                const Model::RouteOptions& route_options) {
+                                const internal::PreprocessPlannerResult& plan, bool tensor_mode) {
   const bool route_requires_tensor = pipeline_requires_tensor_input(plan);
   const bool effective_tensor_mode = tensor_mode || route_requires_tensor;
   InputOptions base = pack.input_appsrc_options(effective_tensor_mode);
-  apply_model_ingress_memory_policy(
-      base, plan, route_options_from_model_route_options(route_options, &model_options));
   base.preprocess_meta = make_preprocess_meta_template(plan);
 
   const auto ingress_contracts = normalized_ingress_contracts(plan.session_route_plan);
@@ -6477,8 +6556,7 @@ build_pipeline_nodes(const Model& model, const internal::ModelPack& pack, const 
   const bool tensor_mode = externalize_preprocess ? true : pipeline_requires_tensor_input(plan);
   const bool include_preprocess_stage =
       externalize_preprocess ? false : plan.session_route_plan.include_pre_stage;
-  const bool include_postprocess_stage =
-      plan.session_route_plan.include_post_stage && !pack.has_terminal_policy();
+  const bool include_postprocess_stage = includes_postprocess(pack, plan.session_route_plan);
   const std::string pre_name =
       include_preprocess_stage ? resolved_pre_stage_name(pack, plan) : std::string{};
 
@@ -6521,8 +6599,6 @@ build_pipeline_nodes(const Model& model, const internal::ModelPack& pack, const 
     } else if (!popt.name_suffix.empty()) {
       src_opt.buffer_name = std::string("decoder") + popt.name_suffix;
     }
-    apply_model_ingress_memory_policy(src_opt, plan,
-                                      route_options_from_model_route_options(popt, &opt));
     src_opt.preprocess_meta = make_preprocess_meta_template(plan);
     if (runner_debug_enabled()) {
       const InputOptions pack_opt = pack.input_appsrc_options(tensor_mode);
@@ -6565,12 +6641,11 @@ build_pipeline_nodes(const Model& model, const internal::ModelPack& pack, const 
       }
       std::fprintf(stderr,
                    "[model-runner] build_pipeline_nodes sync=%d tensor_mode=%d input_ptr=%d "
-                   "src_opt{media=%s format=%s w=%d h=%d d=%d mem_policy=%s} "
+                   "src_opt{media=%s format=%s w=%d h=%d d=%d} "
                    "first_pre=%s include_pre=%d include_post=%d\n",
                    sync ? 1 : 0, tensor_mode ? 1 : 0, input ? 1 : 0,
                    resolve_input_media_type(src_opt).c_str(), src_opt.format.str().c_str(),
-                   src_opt.width, src_opt.height, src_opt.depth,
-                   input_memory_policy_name(src_opt.memory_policy), first_pre,
+                   src_opt.width, src_opt.height, src_opt.depth, first_pre,
                    include_preprocess_stage ? 1 : 0, include_postprocess_stage ? 1 : 0);
     }
     nodes.push_back(simaai::neat::nodes::Input(src_opt));
@@ -6602,7 +6677,7 @@ build_pipeline_nodes(const Model& model, const internal::ModelPack& pack, const 
   }
 
   if (popt.include_output) {
-    nodes.push_back(simaai::neat::nodes::Output());
+    nodes.push_back(simaai::neat::nodes::Output(popt.output));
   }
 
   return nodes;
@@ -6661,9 +6736,11 @@ simaai::neat::GraphOptions route_options_from_model_route_options(const Model::R
   return sess_opt;
 }
 
-void add_nodes_to_graph(Graph& graph, std::vector<std::shared_ptr<Node>> nodes) {
+void add_nodes_to_graph(Graph& graph, std::vector<std::shared_ptr<Node>> nodes,
+                        InputMemoryTarget allocation = InputMemoryTarget::Unspecified) {
   for (auto& node : nodes) {
-    graph.add(std::move(node));
+    graph.add_node_for_internal_graph_(std::move(node), allocation);
+    allocation = InputMemoryTarget::Unspecified;
   }
 }
 
@@ -7280,16 +7357,21 @@ InputOptions Model::input_appsrc_options(bool tensor_mode) const {
   const bool route_requires_tensor = pipeline_requires_tensor_input(impl_->preprocess_plan);
   const bool effective_tensor_mode = tensor_mode || route_requires_tensor;
   InputOptions opt = impl_->pack.input_appsrc_options(effective_tensor_mode);
-  apply_model_ingress_memory_policy(
-      opt, impl_->preprocess_plan,
-      route_options_from_model_route_options(Model::RouteOptions{}, &impl_->options));
+  opt.memory_policy = legacy_input_memory_policy(resolve_model_input_allocation(
+      impl_->preprocess_plan,
+      route_options_from_model_route_options(Model::RouteOptions{}, &impl_->options)));
   opt.preprocess_meta = make_preprocess_meta_template(impl_->preprocess_plan);
   return opt;
 }
 
 std::vector<InputOptions> Model::input_appsrc_options_list(bool tensor_mode) const {
-  return model_input_appsrc_options_list(impl_->pack, impl_->preprocess_plan, tensor_mode,
-                                         impl_->options, Model::RouteOptions{});
+  auto inputs = model_input_appsrc_options_list(impl_->pack, impl_->preprocess_plan, tensor_mode);
+  const auto policy = legacy_input_memory_policy(resolve_model_input_allocation(
+      impl_->preprocess_plan,
+      route_options_from_model_route_options(Model::RouteOptions{}, &impl_->options)));
+  for (auto& input : inputs)
+    input.memory_policy = policy;
+  return inputs;
 }
 
 std::string Model::find_config_path_by_plugin(const std::string& plugin_id) const {
@@ -7320,17 +7402,38 @@ const simaai::neat::RunOptions& Model::default_run_options() {
   return opt;
 }
 
-namespace {} // namespace
+namespace {
+
+// Tensor-mode Runners come from Model::build, which checked the seed against these ingress names.
+void require_runner_tensor_count(bool tensor_count_checked,
+                                 const std::vector<std::string>& ingress_names, std::size_t actual,
+                                 const char* where) {
+  if (!tensor_count_checked || actual == ingress_names.size()) {
+    return;
+  }
+  std::vector<internal::IngressTensorContract> ingress_contracts;
+  ingress_contracts.reserve(ingress_names.size());
+  for (std::size_t i = 0; i < ingress_names.size(); ++i) {
+    internal::IngressTensorContract ingress;
+    ingress.ingress_index = static_cast<int>(i);
+    ingress.source_tensor_name = ingress_names[i];
+    ingress_contracts.push_back(std::move(ingress));
+  }
+  require_exact_ingress_count(actual, ingress_contracts, where, "tensor inputs");
+}
+
+} // namespace
 
 Model::Runner::Runner(simaai::neat::Run run) : run_(std::move(run)), ingress_names_({"ifm0"}) {}
 
 Model::Runner::Runner(simaai::neat::Run run, const simaai::neat::InputOptions& tensor_input_opt)
-    : run_(std::move(run)), tensor_input_opt_for_cv_(tensor_input_opt), ingress_names_({"ifm0"}) {}
+    : run_(std::move(run)), tensor_input_opt_for_cv_(tensor_input_opt), ingress_names_({"ifm0"}),
+      tensor_count_checked_(true) {}
 
 Model::Runner::Runner(simaai::neat::Run run, const simaai::neat::InputOptions& tensor_input_opt,
                       std::vector<std::string> ingress_names)
     : run_(std::move(run)), tensor_input_opt_for_cv_(tensor_input_opt),
-      ingress_names_(std::move(ingress_names)) {
+      ingress_names_(std::move(ingress_names)), tensor_count_checked_(true) {
   if (ingress_names_.empty()) {
     ingress_names_.push_back("ifm0");
   }
@@ -7342,6 +7445,24 @@ Model::Runner::Runner(simaai::neat::Run run, std::vector<std::string> ingress_na
     ingress_names_.push_back("ifm0");
   }
 }
+
+namespace {
+
+Model::Runner runner_with_model_input(Run run, const InputOptions& input,
+                                      InputMemoryTarget allocation,
+                                      std::vector<std::string> ingress_names) {
+  run_internal::core(run)->model_input_allocation = allocation;
+  return Model::Runner(std::move(run), input, std::move(ingress_names));
+}
+
+#if defined(SIMA_WITH_OPENCV)
+InputMemoryTarget model_runner_input_allocation(const Run& run) {
+  const auto core = run_internal::core(run);
+  return core ? core->model_input_allocation : InputMemoryTarget::Unspecified;
+}
+#endif
+
+} // namespace
 
 Model::Runner::operator bool() const noexcept {
   return static_cast<bool>(run_);
@@ -7366,6 +7487,7 @@ bool Model::Runner::push(const std::vector<cv::Mat>& inputs) {
                                   "image inputs");
     }
     run_internal::validate_original_images(run_, inputs, "Model::Runner::push");
+    const auto allocation = model_runner_input_allocation(run_);
     for (const auto& input : inputs)
       validate_public_input(input, *tensor_input_opt_for_cv_, InputStreamOptions{},
                             "Model::Runner::push");
@@ -7381,8 +7503,8 @@ bool Model::Runner::push(const std::vector<cv::Mat>& inputs) {
             tensor_input_opt_for_cv_->height, tensor_input_opt_for_cv_->depth);
       }
       const cv::Mat prepared = maybe_resize_mat_to_tensor_caps(input, *tensor_input_opt_for_cv_);
-      Tensor tensor =
-          tensor_from_cv_mat(prepared, *tensor_input_opt_for_cv_, "Model::Runner::push");
+      Tensor tensor = tensor_from_cv_mat(prepared, *tensor_input_opt_for_cv_, "Model::Runner::push",
+                                         allocation);
       tensor.route.name = ingress_names_[i];
       tensor.route.segment_name = ingress_names_[i];
       tensor.route.backend_name = ingress_names_[i];
@@ -7395,6 +7517,8 @@ bool Model::Runner::push(const std::vector<cv::Mat>& inputs) {
 #endif
 
 bool Model::Runner::push(const simaai::neat::TensorList& inputs) {
+  require_runner_tensor_count(tensor_count_checked_, ingress_names_, inputs.size(),
+                              "Model::Runner::push");
   return run_.push(inputs);
 }
 
@@ -7403,6 +7527,8 @@ bool Model::Runner::push(const simaai::neat::Sample& inputs) {
 }
 
 bool Model::Runner::try_push(const simaai::neat::TensorList& inputs) {
+  require_runner_tensor_count(tensor_count_checked_, ingress_names_, inputs.size(),
+                              "Model::Runner::try_push");
   return run_.try_push(inputs);
 }
 
@@ -7434,6 +7560,7 @@ simaai::neat::TensorList Model::Runner::run(const std::vector<cv::Mat>& inputs, 
                                   "image inputs");
     }
     run_internal::validate_original_images(run_, inputs, "Model::Runner::run");
+    const auto allocation = model_runner_input_allocation(run_);
     for (const auto& input : inputs)
       validate_public_input(input, *tensor_input_opt_for_cv_, InputStreamOptions{},
                             "Model::Runner::run");
@@ -7449,7 +7576,8 @@ simaai::neat::TensorList Model::Runner::run(const std::vector<cv::Mat>& inputs, 
             tensor_input_opt_for_cv_->height, tensor_input_opt_for_cv_->depth);
       }
       const cv::Mat prepared = maybe_resize_mat_to_tensor_caps(input, *tensor_input_opt_for_cv_);
-      Tensor tensor = tensor_from_cv_mat(prepared, *tensor_input_opt_for_cv_, "Model::Runner::run");
+      Tensor tensor =
+          tensor_from_cv_mat(prepared, *tensor_input_opt_for_cv_, "Model::Runner::run", allocation);
       tensor.route.name = ingress_names_[i];
       tensor.route.segment_name = ingress_names_[i];
       tensor.route.backend_name = ingress_names_[i];
@@ -7463,6 +7591,8 @@ simaai::neat::TensorList Model::Runner::run(const std::vector<cv::Mat>& inputs, 
 
 simaai::neat::TensorList Model::Runner::run(const simaai::neat::TensorList& inputs,
                                             int timeout_ms) {
+  require_runner_tensor_count(tensor_count_checked_, ingress_names_, inputs.size(),
+                              "Model::Runner::run");
   return run_.run(inputs, timeout_ms);
 }
 
@@ -7511,8 +7641,11 @@ Model::Runner Model::build(const Model::RouteOptions& opt,
     throw std::runtime_error(
         "Model::build(): multi-ingress image convenience is unsupported; use build(TensorList)");
   }
-  const auto src_opts = model_input_appsrc_options_list(impl_->pack, impl_->preprocess_plan,
-                                                        tensor_mode, impl_->options, build_opt);
+  const auto graph_options = route_options_from_model_route_options(build_opt, &impl_->options);
+  const auto input_allocation =
+      resolve_model_input_allocation(impl_->preprocess_plan, graph_options);
+  const auto src_opts =
+      model_input_appsrc_options_list(impl_->pack, impl_->preprocess_plan, tensor_mode);
   TensorList dummy_inputs;
   dummy_inputs.reserve(src_opts.size());
   for (std::size_t i = 0; i < src_opts.size(); ++i) {
@@ -7520,10 +7653,10 @@ Model::Runner Model::build(const Model::RouteOptions& opt,
     const auto* contract =
         tensor_mode && i < ingress_contracts.size() ? &ingress_contracts[i] : nullptr;
     Tensor dummy = make_dummy_tensor(src_opt, contract);
-    if (src_opt.memory_policy == InputMemoryPolicy::Ev74) {
-      dummy = dummy.to({DeviceType::SIMA_CVU, 0});
-    } else if (src_opt.memory_policy == InputMemoryPolicy::Dms0) {
-      dummy = dummy.to({DeviceType::SIMA_MLA, 0});
+    if (input_allocation == InputMemoryTarget::Cma) {
+      dummy = dummy.to({DeviceType::DSP, 0});
+    } else if (input_allocation == InputMemoryTarget::Dms0) {
+      dummy = dummy.to({DeviceType::MLA, 0});
     }
     dummy_inputs.push_back(std::move(dummy));
   }
@@ -7537,17 +7670,18 @@ Model::Runner Model::build(const Model::RouteOptions& opt,
   const bool externalize_preprocess = false;
   auto nodes = build_pipeline_nodes(*this, pack, impl_->options, impl_->preprocess_plan, build_opt,
                                     nullptr, false, externalize_preprocess);
-  Graph p(route_options_from_model_route_options(build_opt, &impl_->options));
-  add_nodes_to_graph(p, std::move(nodes));
+  Graph p(graph_options);
+  add_nodes_to_graph(p, std::move(nodes), input_allocation);
   if (use_input_route_processor) {
     internal::ModelAccess::configure_session_input_route(p, *this, build_opt);
   }
-  const RunOptions effective_run_opt =
-      run_options_for_model_public_boundary(impl_->preprocess_plan, run_opt);
+  const RunOptions effective_run_opt = run_options_for_model_public_boundary(
+      impl_->preprocess_plan, run_opt, build_opt.output.placement);
   Run run = p.build(dummy_inputs, effective_run_opt);
   const auto ingress_names = ingress_names_from_contracts(ingress_contracts);
   if (tensor_mode) {
-    return Runner(std::move(run), src_opts.front(), ingress_names);
+    return runner_with_model_input(std::move(run), src_opts.front(), input_allocation,
+                                   ingress_names);
   }
   return Runner(std::move(run), ingress_names);
 }
@@ -7595,20 +7729,22 @@ Model::Runner Model::build_with_model_options(const simaai::neat::TensorList& in
   auto nodes = build_pipeline_nodes(*this, pack, model_opt, impl_->preprocess_plan, build_opt,
                                     image_input_info ? &*image_input_info : nullptr, false,
                                     externalize_preprocess);
-  Graph p(route_options_from_model_route_options(build_opt, &model_opt));
-  add_nodes_to_graph(p, std::move(nodes));
+  const auto graph_options = route_options_from_model_route_options(build_opt, &model_opt);
+  const auto input_allocation =
+      resolve_model_input_allocation(impl_->preprocess_plan, graph_options);
+  Graph p(graph_options);
+  add_nodes_to_graph(p, std::move(nodes), input_allocation);
   if (use_input_route_processor) {
     internal::ModelAccess::configure_session_input_route(p, *this, build_opt);
   }
-  const RunOptions effective_run_opt =
-      run_options_for_model_public_boundary(impl_->preprocess_plan, run_opt);
+  const RunOptions effective_run_opt = run_options_for_model_public_boundary(
+      impl_->preprocess_plan, run_opt, build_opt.output.placement);
   Run run = p.build(inputs, effective_run_opt);
   const auto ingress_names = ingress_names_from_contracts(ingress_contracts);
   if (!tensor_mode) {
     return Runner(std::move(run), ingress_names);
   }
-  const auto src_opts =
-      model_input_appsrc_options_list(pack, impl_->preprocess_plan, true, model_opt, build_opt);
+  const auto src_opts = model_input_appsrc_options_list(pack, impl_->preprocess_plan, true);
   const auto& src_opt = src_opts.front();
   if (runner_debug_enabled()) {
     std::fprintf(stderr,
@@ -7616,7 +7752,7 @@ Model::Runner Model::build_with_model_options(const simaai::neat::TensorList& in
                  resolve_input_media_type(src_opt).c_str(), src_opt.format.str().c_str(),
                  src_opt.width, src_opt.height, src_opt.depth);
   }
-  return Runner(std::move(run), src_opt, ingress_names);
+  return runner_with_model_input(std::move(run), src_opt, input_allocation, ingress_names);
 }
 
 Model::Runner Model::build(const simaai::neat::Sample& inputs, const Model::RouteOptions& opt,
@@ -7650,15 +7786,22 @@ Model::Runner Model::build(const simaai::neat::Sample& inputs, const Model::Rout
   auto nodes = build_pipeline_nodes(*this, pack, impl_->options, impl_->preprocess_plan, build_opt,
                                     image_input_info ? &*image_input_info : nullptr, false,
                                     externalize_preprocess);
-  Graph p(route_options_from_model_route_options(build_opt, &impl_->options));
-  add_nodes_to_graph(p, std::move(nodes));
+  const auto graph_options = route_options_from_model_route_options(build_opt, &impl_->options);
+  Graph p(graph_options);
+  add_nodes_to_graph(p, std::move(nodes),
+                     resolve_model_input_allocation(impl_->preprocess_plan, graph_options));
   if (use_input_route_processor) {
     internal::ModelAccess::configure_session_input_route(p, *this, build_opt);
   }
-  const RunOptions effective_run_opt =
-      run_options_for_model_public_boundary(impl_->preprocess_plan, run_opt);
+  const RunOptions effective_run_opt = run_options_for_model_public_boundary(
+      impl_->preprocess_plan, run_opt, build_opt.output.placement);
   Run run = p.build(inputs, effective_run_opt);
-  return Runner(std::move(run), ingress_names);
+  Runner runner(std::move(run), ingress_names);
+  if (tensor_mode) {
+    // The Run checks each cv::Mat against its own ingress; only the TensorList count is added.
+    internal::ModelAccess::check_tensor_count(runner);
+  }
+  return runner;
 }
 
 #if defined(SIMA_WITH_OPENCV)
@@ -7680,10 +7823,9 @@ Model::Runner Model::build(const std::vector<cv::Mat>& inputs, const Model::Rout
     if (!build_opt.name_suffix.empty()) {
       pack = pack.clone_with_overrides(std::string{}, build_opt.name_suffix);
     }
-    InputOptions src_opt = pack.input_appsrc_options(true);
-    apply_model_ingress_memory_policy(
-        src_opt, impl_->preprocess_plan,
-        route_options_from_model_route_options(build_opt, &impl_->options));
+    const InputOptions src_opt = pack.input_appsrc_options(true);
+    const auto input_allocation = resolve_model_input_allocation(
+        impl_->preprocess_plan, route_options_from_model_route_options(build_opt, &impl_->options));
     require_exact_ingress_count(inputs.size(), ingress_contracts, "Model::build", "image inputs");
     for (const auto& input : inputs)
       validate_public_input(input, src_opt, InputStreamOptions{}, "Model::build");
@@ -7692,8 +7834,8 @@ Model::Runner Model::build(const std::vector<cv::Mat>& inputs, const Model::Rout
     for (const auto& input : inputs) {
       const cv::Mat prepared_input =
           maybe_resize_tensor_ingress_mat_for_pre_adapter(input, impl_->preprocess_plan, src_opt);
-      tensors.emplace_back(
-          simaai::neat::tensor_from_cv_mat(prepared_input, src_opt, "Model::build"));
+      tensors.emplace_back(simaai::neat::tensor_from_cv_mat(prepared_input, src_opt, "Model::build",
+                                                            input_allocation));
     }
     return build(tensors, build_opt, run_opt);
   }
@@ -7713,10 +7855,12 @@ Model::Runner Model::build(const std::vector<cv::Mat>& inputs, const Model::Rout
   }
   auto nodes = build_pipeline_nodes(*this, pack, impl_->options, impl_->preprocess_plan, build_opt,
                                     &info, false, false);
-  Graph p(route_options_from_model_route_options(build_opt, &impl_->options));
-  add_nodes_to_graph(p, std::move(nodes));
-  const RunOptions effective_run_opt =
-      run_options_for_model_public_boundary(impl_->preprocess_plan, run_opt);
+  const auto graph_options = route_options_from_model_route_options(build_opt, &impl_->options);
+  Graph p(graph_options);
+  add_nodes_to_graph(p, std::move(nodes),
+                     resolve_model_input_allocation(impl_->preprocess_plan, graph_options));
+  const RunOptions effective_run_opt = run_options_for_model_public_boundary(
+      impl_->preprocess_plan, run_opt, build_opt.output.placement);
   Run run = p.build(inputs, effective_run_opt);
   return Runner(std::move(run));
 }
@@ -7975,7 +8119,7 @@ Tensor materialize_dense_ingress_tail(Tensor tensor, const std::size_t required_
       }
       std::memset(bytes + logical_bytes, 0, required_storage_bytes - logical_bytes);
     }
-    if (tensor.device.type == DeviceType::SIMA_MLA || tensor.device.type == DeviceType::SIMA_CVU) {
+    if (tensor.device.type == DeviceType::MLA || tensor.device.type == DeviceType::DSP) {
       carrier = pipeline_internal::transfer_to_device(carrier, tensor.device, nullptr);
     }
   }
@@ -8075,6 +8219,10 @@ Run& ModelAccess::run(Model::Runner& runner) {
 
 const Run& ModelAccess::run(const Model::Runner& runner) {
   return runner.run_;
+}
+
+void ModelAccess::check_tensor_count(Model::Runner& runner) {
+  runner.tensor_count_checked_ = true;
 }
 
 Model::Runner ModelAccess::build_benchmark_runner(Model& model, const TensorList& inputs,
@@ -8356,17 +8504,17 @@ CompiledBoxDecodeContract finish_model_boxdecode_contract(CompiledBoxDecodeContr
   apply_model_sam_options(&compiled.payload, options, "Model-managed boxdecode stage");
   return with_boxdecode_raw_outputs(std::move(compiled), plan);
 }
-} // namespace
 
-CompiledBoxDecodeContract ModelAccess::build_boxdecode_stage_contract(const Model& model,
-                                                                      bool sync) {
-  require_model_managed_stage(model, StageNodeKind::BoxDecode, "SimaBoxDecode(Model)");
-  const auto& pack = sync ? model.impl_->pack_for_sync() : model.impl_->pack;
-  const auto& opt = model.impl_->options;
-  if (auto compiled = try_model_managed_boxdecode_contract(pack); compiled.has_value()) {
-    validate_requested_boxdecode_contract_type(compiled->payload.decode_type, opt.decode_type,
-                                               "Model-managed boxdecode stage");
-    if (model.impl_->options.num_classes > 0) {
+CompiledBoxDecodeContract
+compile_selected_boxdecode_contract(std::optional<CompiledBoxDecodeContract> compiled,
+                                    const std::optional<pipeline_internal::sima::MpkContract>& mpk,
+                                    const pipeline_internal::sima::MpkPluginIoContract* terminal,
+                                    const Model::Options& opt,
+                                    const internal::PreprocessPlannerResult& plan) {
+  if (compiled) {
+    ModelAccess::validate_requested_boxdecode_contract_type(
+        compiled->payload.decode_type, opt.decode_type, "Model-managed boxdecode stage");
+    if (opt.num_classes > 0) {
       // The MPK depth is authoritative for SSD; the resolved profile decides whether an explicit
       // class count must match exactly or may select a contiguous prefix.
       const int encoded_num_classes =
@@ -8374,12 +8522,12 @@ CompiledBoxDecodeContract ModelAccess::build_boxdecode_stage_contract(const Mode
               compiled->payload.decode_type, compiled->payload.ssd_class_selection,
               compiled->payload.num_classes);
       pipeline_internal::sima::stagesemantics::validate_ssd_num_classes(
-          compiled->payload.decode_type, compiled->payload.ssd_recipe_id,
-          model.impl_->options.num_classes, encoded_num_classes, "Model-managed boxdecode stage");
+          compiled->payload.decode_type, compiled->payload.ssd_recipe_id, opt.num_classes,
+          encoded_num_classes, "Model-managed boxdecode stage");
       const int resolved_num_classes =
           pipeline_internal::sima::stagesemantics::resolve_boxdecode_num_classes_override(
-              compiled->payload.decode_type, compiled->payload.num_classes,
-              model.impl_->options.num_classes, "Model-managed BoxDecode");
+              compiled->payload.decode_type, compiled->payload.num_classes, opt.num_classes,
+              "Model-managed BoxDecode");
       if (compiled->payload.num_classes > 0 &&
           compiled->payload.num_classes != resolved_num_classes &&
           !box_decode_type_is_ssd_family(compiled->payload.decode_type)) {
@@ -8403,8 +8551,7 @@ CompiledBoxDecodeContract ModelAccess::build_boxdecode_stage_contract(const Mode
               compiled->payload.decode_type, opt.yolox_seg_pose.pose_classes,
               compiled->payload.num_classes, "Model-managed boxdecode stage");
     }
-    return finish_model_boxdecode_contract(std::move(*compiled), opt,
-                                           model.impl_->preprocess_plan.session_route_plan);
+    return finish_model_boxdecode_contract(std::move(*compiled), opt, plan.session_route_plan);
   }
 
   if (!pipeline_internal::sima::is_box_decode_type_specified(opt.decode_type)) {
@@ -8414,12 +8561,10 @@ CompiledBoxDecodeContract ModelAccess::build_boxdecode_stage_contract(const Mode
         "exported heads, such as YoloV8 for raw DFL or Yolo for decoded model-pixel cx/cy/w/h.");
   }
 
-  const auto& mpk = pack.mpk_contract();
   if (!mpk.has_value()) {
     throw std::runtime_error("Model-managed boxdecode derivation requires a parsed MPK contract");
   }
-  auto route_flags =
-      model_route_flags_for_boxdecode_stage(model.impl_->preprocess_plan.session_route_plan);
+  auto route_flags = model_route_flags_for_boxdecode_stage(plan.session_route_plan);
   if (!route_flags.has_value()) {
     throw std::runtime_error(
         "Model-managed boxdecode derivation requires the resolved route to select BoxDecode");
@@ -8427,32 +8572,34 @@ CompiledBoxDecodeContract ModelAccess::build_boxdecode_stage_contract(const Mode
   std::string exact_route_error;
   auto exact_route_flags =
       pipeline_internal::sima::resolve_model_managed_boxdecode_route_flags_from_mpk(
-          *mpk, nullptr, &exact_route_error, opt.decode_type);
+          *mpk, terminal, &exact_route_error, opt.decode_type);
   if (!exact_route_flags.has_value()) {
-    throw std::runtime_error(
+    throw_model_error(
+        error_codes::kPipelineShape,
         "Model-managed external boxdecode route facts could not be derived from exact MPK "
         "lineages: " +
-        (exact_route_error.empty() ? std::string("missing MPK/upstream route facts")
-                                   : exact_route_error));
+            (exact_route_error.empty() ? std::string("missing MPK/upstream route facts")
+                                       : exact_route_error));
   }
   *route_flags = pipeline_internal::sima::reconcile_exact_boxdecode_route_flags(*route_flags,
                                                                                 *exact_route_flags);
 
   std::string contract_error;
   auto contract = pipeline_internal::sima::build_boxdecode_static_contract_from_mpk(
-      *mpk, *route_flags, nullptr, &contract_error,
+      *mpk, *route_flags, terminal, &contract_error,
       (opt.decode_type == BoxDecodeType::Detr || opt.decode_type == BoxDecodeType::DetrFocal ||
        pipeline_internal::sima::box_decode_type_is_sam(opt.decode_type))
           ? opt.decode_type
           : BoxDecodeType::Unspecified);
   if (!contract.has_value()) {
-    throw std::runtime_error(
+    throw_model_error(
+        error_codes::kPipelineShape,
         "Model-managed boxdecode derivation failed to derive tensor contract from MPK: " +
-        (contract_error.empty() ? std::string("missing MPK/upstream facts") : contract_error));
+            (contract_error.empty() ? std::string("missing MPK/upstream facts") : contract_error));
   }
 
-  validate_requested_boxdecode_contract_type(contract->decode_type, opt.decode_type,
-                                             "Model-managed boxdecode derivation");
+  ModelAccess::validate_requested_boxdecode_contract_type(contract->decode_type, opt.decode_type,
+                                                          "Model-managed boxdecode derivation");
 
   contract->decode_type = opt.decode_type;
   contract->topk = opt.top_k;
@@ -8461,8 +8608,7 @@ CompiledBoxDecodeContract ModelAccess::build_boxdecode_stage_contract(const Mode
   contract->pose_classes = opt.yolox_seg_pose.pose_classes;
   contract->model_owned_flags = true;
   contract->quant_contract_required = route_flags->quant_contract_required;
-  contract->required_preprocess_meta_fields =
-      model.impl_->preprocess_plan.resolved_plan.meta_contract.required_fields;
+  contract->required_preprocess_meta_fields = plan.resolved_plan.meta_contract.required_fields;
   if (contract->decode_type == BoxDecodeType::SuperPoint) {
     pipeline_internal::sima::apply_superpoint_profile_override(&contract->superpoint,
                                                                opt.superpoint.profile);
@@ -8475,28 +8621,31 @@ CompiledBoxDecodeContract ModelAccess::build_boxdecode_stage_contract(const Mode
   auto finalized = pipeline_internal::sima::stagesemantics::finalize_boxdecode_static_contract(
       *contract, opt.decode_type, std::nullopt, route_flags, opt.decode_type_option,
       opt.score_threshold, opt.nms_iou_threshold, opt.top_k, opt.num_classes,
-      model.impl_->preprocess_plan.resolved_plan.meta_contract.required_fields);
+      plan.resolved_plan.meta_contract.required_fields);
   const int effective_num_classes = finalized.num_classes;
 
   if (boxdecode_type_expects_grouped_yolo_dfl_local(opt.decode_type)) {
     if (effective_num_classes <= 0) {
-      throw std::runtime_error(
+      throw_model_error(
+          error_codes::kPipelineShape,
           "YOLO BoxDecode fallback requires Model::Options.num_classes for split raw DFL heads "
           "(for the Anti-UAV one-class model, set opts.num_classes = 1).");
     }
     if (boxdecode_looks_interleaved_yolo_dfl_local(*contract, effective_num_classes)) {
-      throw std::runtime_error(
+      throw_model_error(
+          error_codes::kPipelineShape,
           "YOLO BoxDecode contract has interleaved raw DFL outputs. Expected grouped-by-role "
           "order [reg_p3, reg_p4, reg_p5, cls_p3, cls_p4, cls_p5], but observed [" +
-          boxdecode_tensor_order_summary_local(*contract) +
-          "]. Fix the ONNX graph surgery/export output order and recompile the MPK.");
+              boxdecode_tensor_order_summary_local(*contract) +
+              "]. Fix the ONNX graph surgery/export output order and recompile the MPK.");
     }
     if (!boxdecode_looks_grouped_yolo_dfl_local(*contract, effective_num_classes)) {
-      throw std::runtime_error(
+      throw_model_error(
+          error_codes::kPipelineShape,
           "YOLO BoxDecode fallback could not validate grouped-by-role raw DFL output order. "
           "Expected [reg_p3, reg_p4, reg_p5, cls_p3, cls_p4, cls_p5] with class depth equal to "
           "Model::Options.num_classes; observed [" +
-          boxdecode_tensor_order_summary_local(*contract) + "].");
+              boxdecode_tensor_order_summary_local(*contract) + "].");
     }
     // Grouped DFL describes tensor arrangement, not score domain.  Preserve
     // the domain inferred from semantic names/quantization (class_prob versus
@@ -8507,7 +8656,26 @@ CompiledBoxDecodeContract ModelAccess::build_boxdecode_stage_contract(const Mode
 
   return finish_model_boxdecode_contract(
       pipeline_internal::sima::stagesemantics::build_boxdecode_compiled_contract(finalized), opt,
-      model.impl_->preprocess_plan.session_route_plan);
+      plan.session_route_plan);
+}
+} // namespace
+
+CompiledBoxDecodeContract ModelAccess::build_boxdecode_stage_contract(const Model& model,
+                                                                      bool sync) {
+  require_model_managed_stage(model, StageNodeKind::BoxDecode, "SimaBoxDecode(Model)");
+  const auto& pack = sync ? model.impl_->pack_for_sync() : model.impl_->pack;
+  const auto& opt = model.impl_->options;
+  // A caller can explicitly bind BoxDecode even when the full route ends at MLA.
+  if (pack.has_terminal_policy())
+    validate_boxdecode_selection(pack, opt.decode_type);
+  auto compiled = try_model_managed_boxdecode_contract(pack);
+  try {
+    return compile_selected_boxdecode_contract(std::move(compiled), pack.mpk_contract(),
+                                               pack.semantic_boxdecode_terminal(), opt,
+                                               model.impl_->preprocess_plan);
+  } catch (const std::invalid_argument& error) {
+    throw_model_error(error_codes::kPipelineShape, error.what());
+  }
 }
 
 void ModelAccess::configure_session_input_route(simaai::neat::Graph& session, const Model& model,
@@ -8662,8 +8830,12 @@ Graph ModelAccess::build_graph_fragment(const Model& model, Model::RouteOptions 
   // admission behind that existing API boundary rather than exposing a new
   // customer-visible preparation step.
   model.impl_->pack.prepare_for_execution();
-  Graph graph(route_options_from_model_route_options(opt, &model.impl_->options));
-  add_nodes_to_graph(graph, ModelAccess::build_public_route_nodes(model, opt));
+  const auto graph_options = route_options_from_model_route_options(opt, &model.impl_->options);
+  const auto input_allocation =
+      resolve_model_input_allocation(model.impl_->preprocess_plan, graph_options);
+  Graph graph(graph_options);
+  add_nodes_to_graph(graph, ModelAccess::build_public_route_nodes(model, opt),
+                     opt.include_input ? input_allocation : InputMemoryTarget::Unspecified);
 
   runtime::FragmentBoundaryHints fragment_hints;
   const bool tensor_mode = pipeline_requires_tensor_input(model.impl_->preprocess_plan);
@@ -8672,8 +8844,9 @@ Graph ModelAccess::build_graph_fragment(const Model& model, Model::RouteOptions 
       plan_uses_model_input_route_processor(model.impl_->preprocess_plan);
   fragment_hints.tensor_mode = tensor_mode;
   fragment_hints.bundled_fan_in = bundled_fan_in;
-  fragment_hints.ingress_inputs = model_input_appsrc_options_list(
-      model.impl_->pack, model.impl_->preprocess_plan, tensor_mode, model.impl_->options, opt);
+  fragment_hints.ingress_inputs =
+      model_input_appsrc_options_list(model.impl_->pack, model.impl_->preprocess_plan, tensor_mode);
+  fragment_hints.ingress_allocation = input_allocation;
   fragment_hints.ingress_endpoint_names =
       make_unique_endpoint_names(ingress_names_from_contracts(normalized_ingress_contracts(
                                      model.impl_->preprocess_plan.session_route_plan)),
@@ -8725,6 +8898,7 @@ Graph ModelAccess::build_graph_fragment(const Model& model, Model::RouteOptions 
   provenance.model_route.prepared_runner = opt.prepared_runner;
   provenance.model_route.async_queue_depth = opt.async_queue_depth;
   provenance.model_route.expose_all_outputs = opt.expose_all_outputs;
+  provenance.model_route.output = opt.output;
   graph.attach_fragment_boundary_hints_(0, range_end, std::move(fragment_hints),
                                         std::move(provenance));
 

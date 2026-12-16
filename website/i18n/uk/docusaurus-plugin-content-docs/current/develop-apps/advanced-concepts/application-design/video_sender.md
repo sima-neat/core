@@ -49,6 +49,10 @@ RTP/JPEG має суворіші обмеження: передавання си
 Вирівнювання апаратного сховища відокремлене від видимої геометрії. Neat зберігає запитані розміри в caps і створює поверхні енкодера з кроком рядка та висотою сховища, потрібними апаратному забезпеченню.
 Сирий буфер із власним фізичним розміщенням має містити `GstVideoMeta` з достовірними зсувами площин і кроками. Без цих метаданих використовується узгоджене розміщення GStreamer; файловий вхід, заданий властивостями, має містити рівно один щільно упакований кадр у буфері. Недопустимі, обрізані або непідтримувані розміщення завершуються синхронною помилкою замість часткового копіювання.
 
+### Строгий вхід кодувальника {#strict-encoder-input}
+
+Задайте `SimaEncodeOptions::input_policy` значення `EncoderInputPolicy::RequireDirect` (Python: `pyneat.EncoderInputPolicy.RequireDirect`) у параметрах, які передаєте в `VideoSenderOptions::FromRaw`, і `VideoSender` ніколи не перетворює й не копіює сирі кадри на CPU. Він потребує H.264, входу NV12 у розміщенні кодувальника від `ColorConvert` з `ImageSurfaceLayout::EncoderNv12` і вхідної частоти кадрів, що дорівнює цілому `fps` кодувальника. Інший вхід завершується помилкою під час збирання графа. Він передає в потоці H.264 colorimetry входу, зокрема первинні кольори, передавальну характеристику, матрицю й діапазон. Окремий `SimaEncode`, у якого `input_policy` дорівнює `RequireDirect`, застосовує ті самі правила. Типова `EncoderInputPolicy::Compatible` зберігає описане вище перетворення. Переглядач для камери YUYV див. у розділі [Використання USB-камери](./usb-camera-input.md#view-yuyv-frames-as-h264).
+
 ```cpp
 simaai::neat::Graph graph;
 const int channel = 0;
@@ -129,24 +133,18 @@ graph.add(pyneat.groups.video_sender(opt))
 
 ### Розповсюджуйте закодований сигнал RTSP для обробки та попереднього перегляду.
 
-Коли один кодований джерело RTSP передає дані як для декодування/аналізу, так і для `VideoSender`, під’єднайте джерело безпосередньо до відправника. Для перегляду в реальному часі, наприклад, у Insight, встановіть для кодованого відправника значення `RealtimeLatestByStream`:
+Коли одне джерело кодованого RTSP-відео подає дані і в декодер для інференсу, і у `VideoSender`, під’єднайте джерело безпосередньо до передавача.
 
 ```cpp
-simaai::neat::GraphLinkOptions video_link;
-video_link.policy = simaai::neat::GraphLinkPolicy::RealtimeLatestByStream;
-
 graph.connect(encoded_source, decoder);
 graph.connect(decoder, detector, detector_link);
-graph.connect(encoded_source, video_sender, video_link);
+graph.connect(encoded_source, video_sender);
 ```
 
 ```python
-video_link = pyneat.GraphLinkOptions()
-video_link.policy = pyneat.GraphLinkPolicy.RealtimeLatestByStream
-
 graph.connect(encoded_source, decoder)
 graph.connect(decoder, detector, detector_link)
-graph.connect(encoded_source, video_sender, video_link)
+graph.connect(encoded_source, video_sender)
 ```
 
-Відправна гілка залишається перед `SimaDecode`, тому вона не повторно кодує відео та не копіює декодовані кадри до ЦП. За допомогою `RealtimeLatestByStream`, об’єднана відправна гілка зберігає не більше одного незавершеного закодованого блоку доступу та замінює застарілі дані, якщо швидкість передачі UDP зменшується. За замовчуванням використовується політика без втрат, яка може здійснювати зворотний тиск на спільне джерело кодування, включно з його гілкою декодера. Використовуйте налаштування за замовчуванням лише тоді, коли збереження кожного блоку доступу є важливішим, ніж підтримка актуальності даних для обчислень у реальному часі.
+Гілка передавання відгалужується перед `SimaDecode`, тому відео не кодується повторно, а декодовані кадри не копіюються до ЦП.

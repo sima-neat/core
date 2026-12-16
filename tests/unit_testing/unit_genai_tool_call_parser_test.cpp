@@ -1,6 +1,6 @@
 #include "test_main.h"
 
-#include <sima_lmm/tool_call_parser.hpp>
+#include <sima_lmm/ToolCallParser.hpp>
 
 #include <nlohmann/json.hpp>
 
@@ -151,17 +151,17 @@ RUN_TEST(
                                                        "\"arguments\":{\"city\":\"Tokyo\"}}]"}),
           "get_weather", "Tokyo");
 
-      require(simaai::llima::tool_call_format_for_model("vlm-lfm2_vl") == ToolCallFormat::Lfm,
+      require(simaai::llima::get_tool_call_format_for_model("vlm-lfm2_vl") == ToolCallFormat::Lfm,
               "LFM format lookup mismatch");
-      require(simaai::llima::tool_call_special_tokens(ToolCallFormat::Lfm) ==
+      require(simaai::llima::get_tool_call_special_tokens(ToolCallFormat::Lfm) ==
                   std::vector<std::string>{"<|tool_call_start|>", "<|tool_call_end|>"},
               "LFM special token table mismatch");
-      require(simaai::llima::tool_call_special_tokens(ToolCallFormat::Gemma) ==
+      require(simaai::llima::get_tool_call_special_tokens(ToolCallFormat::Gemma) ==
                   std::vector<std::string>{"<|tool_call>", "<tool_call|>", "<|\"|>"},
               "Gemma special token table mismatch");
-      require(simaai::llima::tool_call_format_for_model("llm-qwen3") == ToolCallFormat::Qwen,
+      require(simaai::llima::get_tool_call_format_for_model("llm-qwen3") == ToolCallFormat::Qwen,
               "Qwen format lookup mismatch");
-      require(simaai::llima::tool_call_special_tokens(ToolCallFormat::Qwen).empty(),
+      require(simaai::llima::get_tool_call_special_tokens(ToolCallFormat::Qwen).empty(),
               "Qwen tool tags are visible tokens and must not be preserved");
 
       const auto quoted_brace = collect_tool_calls(

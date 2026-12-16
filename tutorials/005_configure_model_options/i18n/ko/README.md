@@ -27,11 +27,11 @@
 
 ### 후처리 선언 {#step-set-postproc}
 
-두 번째 블록은 검출기의 출력을 형성합니다. `decode_type` YOLOv8 박스 디코딩 경로를 선택하고, `score_threshold`, `nms_iou_threshold`그리고 `top_k` 원시 감지 결과를 필터링합니다. 즉, 신뢰도가 낮은 감지 결과는 제거하고, 겹치는 감지 결과는 병합하며, 최종적으로 남을 감지 결과의 수를 제한합니다. `boxdecode_original_width`/`boxdecode_original_height` 디코더가 정규화된 좌표를 픽셀에 다시 매핑하는 데 필요한 소스 프레임의 기하학적 정보를 제공하고, `name_suffix` 생성된 단계 이름을 안정화하여 다른 단계와 결합할 때 파이프라인 그래프가 읽기 쉬운 상태를 유지합니다.
+두 번째 블록은 검출기의 출력을 형성합니다. `decode_type` YOLOv8 박스 디코딩 경로를 선택하고, `score_threshold`, `nms_iou_threshold`그리고 `top_k` 원시 감지 결과를 필터링합니다. 즉, 신뢰도가 낮은 감지 결과는 제거하고, 겹치는 감지 결과는 병합하며, 최종적으로 남을 감지 결과의 수를 제한합니다. 디코더는 전처리가 각 프레임과 함께 기록하는 프레임 크기와 리사이즈 정보를 사용해 박스를 소스 프레임 픽셀로 다시 매핑하므로 크기 옵션이 필요하지 않습니다. `name_suffix` 생성된 단계 이름을 안정화하여 다른 단계와 결합할 때 파이프라인 그래프가 읽기 쉬운 상태를 유지합니다.
 
-**C++:** `decode_type = BoxDecodeType::YoloV8`; 기하학 필드는 다음과 같습니다. `boxdecode_original_width`/`boxdecode_original_height`.
+**C++:** `decode_type = BoxDecodeType::YoloV8`.
 
-**Python:** `decode_type = pyneat.BoxDecodeType.YoloV8`; 기하학 필드는 다음과 같습니다. `boxdecode_original_width`/`boxdecode_original_height`.
+**Python:** `decode_type = pyneat.BoxDecodeType.YoloV8`.
 
 ### 해결된 계약을 불러오고 검사합니다. {#step-load-and-inspect}
 

@@ -13,8 +13,8 @@ sidebar_position: 6
 ## 런타임 백엔드
 
 BoxDecode와 SuperPoint는 검증된 Kernels 실행 파일과 함께 `neatkernelrunner`를
-사용합니다. 기존 감지 및 특징 출력 형식은 바뀌지 않습니다. YOLO26 회전 박스 디코딩은 별도의 버전 지정 형식을 사용합니다. 텐서를 직접 입력할
-때는 디코딩이 A65에서 실행되더라도 공유 CMA 텐서(`TensorMemory::EV74`)를 사용합니다.
+사용합니다. 포즈 및 분할 출력은 기존 페이로드 레이아웃을 유지하며 각 작업에 맞는 형식 태그를 사용합니다. YOLO26 회전 박스 디코딩은 별도의 버전 지정 형식을 사용합니다. 텐서를 직접 입력할
+때는 디코딩이 A65에서 실행되더라도 공유 CMA 텐서(`TensorMemory::DSP`)를 사용합니다.
 이 메모리 선택은 실행 타깃이 아니라 DMA-BUF 전송을 제공합니다.
 
 RCNN 단계 1은 Kernels가 소유한 수준별 top-K 계약을 사용합니다. 전역 NMS 후
@@ -87,7 +87,7 @@ opt.top_k = 100;
 
 ## 레터박스 배치 {#letterbox-placement}
 
-`LetterboxPlacement::TopLeft` 같은 가운데가 아닌 레터박스([Preproc 크기 조정](/reference/nodes/preproc#resize-and-aspect-ratio) 참조)는 검출 프로필이 지원하며, 검출 프로필은 각 프레임의 모델-원본 아핀 변환으로 박스를 변환합니다. 대상은 YOLO 검출 계열, 디코딩된 YOLO, EfficientDet, DETR, DetrFocal, CenterNet, SSD입니다. 포즈, 세그멘테이션, 91개 클래스 다중 클래스 SSD는 설치된 Kernels 릴리스가 해당 변환을 받으면([자르기 좌표 매핑](#crop-coordinate-mapping) 참조) 같은 방식으로 처리하고, 그렇지 않은 경우와 RCNN 제안은 어긋난 결과를 반환하는 대신 이를 거부합니다. 가운데 배치 레터박스는 기존 변환을 유지합니다. Segment Anything 유형에는 별도의 요구 사항이 있습니다. [Segment Anything 규칙](#segment-anything-rules)을 참조하세요.
+`LetterboxPlacement::TopLeft` 같은 가운데가 아닌 레터박스([Preproc 크기 조정](/reference/nodes/preproc#resize-and-aspect-ratio) 참조)는 검출 프로필이 지원하며, 검출 프로필은 각 프레임의 모델-원본 아핀 변환으로 박스를 변환합니다. 대상은 YOLO 검출 계열, 디코딩된 YOLO, EfficientDet, DETR, DetrFocal, CenterNet, SSD입니다. 포즈, 세그멘테이션, RCNN 제안 프로필은 어긋난 결과를 반환하는 대신 이를 거부합니다. 가운데 배치 레터박스는 기존 변환을 유지합니다. Segment Anything 유형에는 별도의 요구 사항이 있습니다. [Segment Anything 규칙](#segment-anything-rules)을 참조하세요.
 
 ## 기존 DETR {#classic-detr}
 
@@ -176,7 +176,7 @@ BoxDecode 텐서는 [버전이 지정된 마스크 페이로드](#versioned-mask
 
 - **디코더 출력.** 프롬프트 디코더는 지정한 모델의 마스크 수(1, 3 또는 4)만큼의 마스크 로짓, 마스크마다 하나의 예측 IoU, 그리고 EdgeTAM의 경우 객체 점수를 내보냅니다. INT8, BF16, FP32 출력을 허용합니다. 개념 이미지 모델은 검출 `[Q, 6]`과 쿼리별 마스크 로짓을 내보냅니다.
 - **옵션.** 프롬프트 디코더: `top_k`는 0 또는 1로, `nms_iou_threshold`는 0으로 두세요. `score_threshold`는 1보다 작아야 하며 그 밖에는 무시됩니다. `num_classes`는 마스크 수 또는 0입니다. 개념 이미지 모델: `top_k`를 1..Q로 설정하세요.
-- **이미지 기하 정보.** 캔버스, 원본 이미지 크기, 리사이즈는 디코더 입력의 `tensor.semantic.preprocess`에서 가져오며 표와 일치해야 합니다. 일치하지 않으면 빌드가 바꿔야 할 설정을 알려 주며 실패합니다. 인코더 출력을 `.cvu()`로 디코더에 전달하고, 프롬프트 디코더는 `build(inputs)` 또는 `execution_plan(inputs)`로 입력에서 빌드하세요. 개념 이미지 모델의 텐서 경로에서는 그 픽셀 텐서에 이 정보를 붙이세요.
+- **이미지 기하 정보.** 캔버스, 원본 이미지 크기, 리사이즈는 디코더 입력의 `tensor.semantic.preprocess`에서 가져오며 표와 일치해야 합니다. 일치하지 않으면 빌드가 바꿔야 할 설정을 알려 주며 실패합니다. 인코더 출력을 `.dsp()`로 디코더에 전달하고, 프롬프트 디코더는 `build(inputs)` 또는 `execution_plan(inputs)`로 입력에서 빌드하세요. 개념 이미지 모델의 텐서 경로에서는 그 픽셀 텐서에 이 정보를 붙이세요.
 - **한 번 리사이즈된 이미지 전체.** 리사이즈 전 크롭이나 ROI는 거부되며, 디코더가 재현하지 못하는 스케일 크기도 마찬가지입니다. MobileSAM은 단독 `Preproc` 노드가 아니라 이미지를 전처리하는 Model에서 `resize.placement=TopLeft`로 레터박스를 적용하세요. 이 방식은 Segment Anything과 같이 반올림합니다. 직접 붙이는 정보에는 아핀 변환을 포함하세요. `affine_m00` = 원본 너비 / 스케일된 너비, `affine_m11` = 원본 높이 / 스케일된 높이입니다.
 - **러너당 이미지 크기 하나.** 마스크가 원본 이미지 크기를 가지므로, 빌드된 러너는 하나의 크기만 처리합니다. `Model::run`은 새 크기에 대해 다른 러너를 빌드합니다. 스트리밍 그래프는 크기가 다른 프레임을 거부합니다.
 
@@ -198,8 +198,8 @@ options.multimask_output = False  # a box prompt; keep True for one click
 decoder = pyneat.Model("/path/to/mobile_sam_prompt_decoder_mpk.tar.gz", options)
 
 embeddings = encoder.run([image])[0]
-# .cvu() keeps the encoder's preprocess metadata on the embeddings.
-outputs = decoder.run([embeddings.cvu(), point_encoding, point_types])
+# .dsp() keeps the encoder's preprocess metadata on the embeddings.
+outputs = decoder.run([embeddings.dsp(), point_encoding, point_types])
 result = pyneat.decode_segmentation(outputs)[0]
 box = result.boxes.to_numpy()[0]  # x1, y1, x2, y2, IoU, mask index
 mask = result.masks.to_numpy()[0]  # uint8 [H, W], 0 or 255
@@ -270,9 +270,9 @@ INT8 헤드에는 양의 유한한 텐서별 양자화 메타데이터와 INT8 �
 
 양수 `top_k`와 `nms_iou_threshold = 0`을 사용하십시오. 클래스 로짓에 sigmoid를 적용하고 최대 활성화 점수로 앵커를 선택한 뒤 앵커/클래스 쌍을 선택합니다. 동점이면 첫 단계의 순위와 클래스 순서를 유지합니다. 점수 기준은 엄격한 부등식(`score > detection_threshold`)입니다. 원시 각도는 이미 라디안 단위이므로 디코더는 sigmoid를 적용하거나 범위를 정규화하지 않습니다.
 
-전처리 메타데이터에는 모델 좌표에서 원본 좌표로의 명시적인 유한 변환이 필요합니다. X/Y 배율은 양수이며 같아야 하고 전단 변환이 없어야 합니다. 모델 크기의 타일에도 명시적인 항등 변환이 필요합니다. 변환이 없거나 비등방성이면 회전 사각형을 근사하지 않고 거부합니다. 부호가 있는 유한 너비/높이를 유지하며 이미지 경계에서 자르지 않습니다. 타일 기반 DOTA 평가에서는 각 타일에 항등 변환을 사용하고, 타일 오프셋 복원과 타일 간 다각형 억제는 애플리케이션에서 수행하십시오.
+전처리 메타데이터에는 모델 좌표에서 원본 좌표로의 명시적인 유한 변환이 필요합니다. 두 축에 공통된 하나의 양수 배율을 가져야 하고 전단 변환이 없어야 합니다. 모델 크기의 타일에도 명시적인 항등 변환이 필요합니다. 레터박스나 자르기는 크기 조정된 이미지를 정수 픽셀로 반올림하므로 X와 Y 배율이 약간 다를 수 있습니다. 그 차이가 크기 조정된 이미지 전체에서 모델 픽셀 하나보다 작으면 프로파일은 둘 중 한 배율로 디코딩합니다. 박스 중심이 크기 조정된 이미지 안에 있으면 중심의 이동 거리는 최대 모델 픽셀의 절반입니다. 중심이 레터박스의 패딩 영역에 있으면 더 많이 이동할 수 있습니다. 변환이 없거나 스트레치처럼 차이가 더 크면 회전 사각형을 근사하지 않고 거부합니다. 부호가 있는 유한 너비/높이를 유지하며 이미지 경계에서 자르지 않습니다. 타일 기반 DOTA 평가에서는 각 타일에 항등 변환을 사용하고, 타일 오프셋 복원과 타일 간 다각형 억제는 애플리케이션에서 수행하십시오.
 
-소스 구동 그래프에서 Core는 검증된 업스트림 Preproc 계약으로부터 초기 준비용 지오메트리를 도출합니다. 이는 준비용 초기값일 뿐이며, 모든 프레임에는 유한하고 양수인 균일 아핀 변환과 모델에 일치하는 캔버스 크기가 여전히 필요합니다. 프레임 변환이 없으면 오류가 발생하며 항등 변환으로 폴백하지 않습니다.
+소스 구동 그래프에서 Core는 검증된 업스트림 Preproc 계약으로부터 초기 준비용 지오메트리를 도출합니다. 이는 준비용 초기값일 뿐이며, 모든 프레임에는 같은 배율 조건을 만족하는 유한하고 양수인 아핀 변환과 모델에 일치하는 캔버스 크기가 여전히 필요합니다. 프레임 변환이 없으면 오류가 발생하며 항등 변환으로 폴백하지 않습니다.
 
 출력 태그는 `BBOX_OBB_V1`입니다. 32바이트 버전 지정 헤더 뒤에 32바이트 레코드가 `top_k`개 이어집니다. 사용하지 않는 레코드는 0입니다. `decode_obb_tensor(tensor)`는 단일 캐리어를 검증하고, `decode_obb(tensors)`는 캐리어마다 형식이 지정된 결과 하나를 반환합니다. 둘 다 소유권이 있는 CPU 텐서로 복사하며 클래스 ID는 INT32로 유지합니다. 예:
 
@@ -414,16 +414,15 @@ options.yolox_seg_pose.pose_classes = [0, 5]
 
 ### 버전이 지정된 마스크 페이로드 {#versioned-masks-payload}
 
-Segment Anything 출력처럼 160×160이 아닌 마스크는 앞부분의 개수 대신 버전이 지정된 헤더를 사용합니다. 레이아웃은 `pipeline/DetectionTypes.h`의 [`SegmentationMasksHeaderV1`](/reference/cppapi/structs/simaai-neat-segmentationmasksheaderv1)이며, 헤더 뒤에 `RawBox` 레코드가 오고, 그 뒤에 레코드마다 하나의 `uint8` 마스크(값 0 또는 255)가 옵니다. `decode_segmentation`으로 읽으세요. 이 함수는 박스와 마스크를 반환하고 잘못된 헤더나 범위는 거부합니다. 텐서에는 `BBOX` 태그가 그대로 유지되며, `decode_segmentation`과 `decode_bbox`는 매직 값으로 페이로드를 인식하므로 기존 분할 페이로드는 변경되지 않습니다. `SimaRender`는 이 페이로드를 받지 않습니다.
+Segment Anything 출력처럼 160×160이 아닌 마스크는 앞부분의 개수 대신 버전이 지정된 헤더를 사용합니다. 레이아웃은 `pipeline/DetectionTypes.h`의 [`SegmentationMasksHeaderV1`](/reference/cppapi/structs/simaai-neat-segmentationmasksheaderv1)이며, 헤더 뒤에 `RawBox` 레코드가 오고, 그 뒤에 레코드마다 하나의 `uint8` 마스크(값 0 또는 255)가 옵니다. `decode_segmentation`으로 읽으세요. 이 함수는 박스와 마스크를 반환하고 잘못된 헤더나 범위는 거부합니다. 새 텐서에는 `BBOX_SEGMENTATION` 태그가 붙습니다. `decode_segmentation`과 `decode_bbox`는 마스크 헤더를 통해 이전 형식의 `BBOX` 텐서도 식별합니다. `SimaRender`는 이 페이로드를 받지 않습니다.
 
 ## `model.run`이 원본 헤더를 반환할 때
 
-일부 모델 경로는 디코딩된 `BBOX` 텐서 대신 `model.run(...)`에서 원시 특징 맵 헤드를 반환합니다. 이는 실패한 실행이 아닙니다. 모델이 실행되었지만 해당 경로에 출력을 읽는 시점에 BoxDecode가 포함되지 않았다는 의미입니다.
+일부 모델 경로는 디코딩된 검출 텐서 대신 `model.run(...)`에서 원시 특징 맵 헤드를 반환합니다. 이는 실패한 실행이 아닙니다. 모델이 실행되었지만 해당 경로에 출력을 읽는 시점에 BoxDecode가 포함되지 않았다는 의미입니다.
 
 다음 규칙을 사용하십시오.
 
-- `detections=...` 또는 `BBOX` 텐서: 압축된 BBOX 페이로드를 파싱하거나 사용합니다.
-  디코딩 도우미 함수.
+- 디코딩된 텐서에서 키포인트를 읽으려면 `decode_pose()`를, 마스크를 읽으려면 `decode_segmentation()`을 사용합니다.
 - `raw_output_heads=...`: BoxDecode 단계를 추가하거나, 모델 경로를 검사하거나.
   모델별 후처리를 통해 원시 텐서를 처리합니다.
 
@@ -510,7 +509,7 @@ MPK는 텐서 계약과 디코딩 계열 정보를 제공합니다. 필터링 �
 
 ## 올바른 유형을 선택하세요.
 
-- 내보낸 헤드 계약에 따라 선택합니다. `YoloV6`는 원시 l/t/r/b 거리와 클래스 로짓을 요구합니다. 그래프 안에서 박스를 디코딩한 YOLOv6 패키지에는 `Yolo`를 사용합니다. `[bbox_0..2, class_prob_0..2]` 순서로 묶인 출력에는 `decode_type_option=GroupedByRoleProbability`와 학습된 클래스 수에 맞는 `num_classes`를 설정합니다.
+- 내보낸 헤드 계약에 따라 선택합니다. `YoloV6`는 원시 l/t/r/b 거리와 클래스 로짓을 요구합니다. 그래프 안에서 박스를 디코딩한 YOLOv6 패키지에는 `Yolo`를 사용합니다. `[bbox_0..2, class_prob_0..2]` 순서로 묶인 출력에는 `decode_type_option=GroupedByRoleProbability`와 학습된 클래스 수에 맞는 `num_classes`를 설정합니다. `YoloV26`, `YoloV26Seg`, `YoloV26Pose`, `YoloV6`의 박스 채널 수는 정확히 4개여야 합니다. 다른 깊이에서는 `misconfig.pipeline_shape` 오류가 발생합니다. 정확히 64채널(변당 16개 구간)인 DFL 헤드에는 `YoloV8` 등 해당 DFL 디코더를 사용하세요. Core에는 68채널 DFL 헤드용 디코더가 없습니다.
 - 경계 상자가 잘못 이동하거나 크기가 조정된 경우 이미지 크기 조정 정책을 확인하십시오. `resize_mode_override`는 그래프에 크기 조정 메타데이터를 기록하는 상위 `Preproc` 단계가 없을 때만 사용하십시오.
 - 사용자 지정 모델 패키지를 제작하는 경우, 아카이브에 감지 헤드에 대한 정확한 정보(텐서 순서, 논리적 형태, 물리적 저장 방식, dtype/양자화, 점수 범위, 클래스 수, 슬라이싱된 출력 등)가 명확하게 설명되어 있는지 확인하십시오. 애플리케이션 코드는 이러한 세부 사항을 보정할 필요가 없습니다.
 
@@ -592,7 +591,7 @@ masks = seg.masks.to_numpy()
 
 ## 업그레이드
 
-이전 BoxDecode 옵션은 ABI 6을 도입했습니다. 현재 원본 연산 옵션은 ABI 7 (`libsima_neat.so.7`)이 필요합니다. 일치하는 헤더와 라이브러리로 C++ 앱, 플러그인, Python 바인딩을 다시 빌드하고 호환성 심볼릭 링크로 ABI 5 또는 6 바이너리를 로드하지 마세요.
+이전 BoxDecode 옵션은 ABI 6을 도입했습니다. 원본 연산 옵션은 ABI 7을 도입했습니다. 현재 ABI는 8 (`libsima_neat.so.8`)입니다. 일치하는 헤더와 라이브러리로 C++ 앱, 플러그인, Python 바인딩을 다시 빌드하고 호환성 심볼릭 링크로 ABI 5, 6 또는 7 바이너리를 로드하지 마세요.
 
 
 ### 결합 YOLOX 입력 허용 검사
@@ -617,7 +616,7 @@ masks = seg.masks.to_numpy()
 
 ## 자르기 좌표 매핑 {#crop-coordinate-mapping}
 
-모델 관리 Crop은 기존 DETR, DetrFocal 및 일반 YOLO 검출을 포함한 지원 프로파일에 실제 이미지 역변환을 전달합니다. 선택과 NMS는 모델 좌표에서 수행한 뒤 선택된 상자를 원본 이미지에 매핑하고 클리핑합니다. 변환 메타데이터가 없거나 충돌하면 명시적으로 실패합니다. RCNN 제안에는 자르기를 활성화하지 않습니다. 기존 회전 상자 프로파일은 여전히 동일한 축 배율을 요구하며 정수 크기 조정으로 배율이 달라질 수 있습니다.
+모델 관리 Crop은 기존 DETR, DetrFocal 및 일반 YOLO 검출을 포함한 지원 프로파일에 실제 이미지 역변환을 전달합니다. 선택과 NMS는 모델 좌표에서 수행한 뒤 선택된 상자를 원본 이미지에 매핑하고 클리핑합니다. 변환 메타데이터가 없거나 충돌하면 명시적으로 실패합니다. 마스크, 포즈, RCNN 제안 또는 SSD multiclass의 새 자르기 조합은 활성화하지 않습니다. 회전 박스 프로파일에는 두 축에 공통된 하나의 배율이 필요하지만, 크기 조정 시 정수 픽셀로 반올림되는 것은 허용됩니다. [YOLO26 회전 박스](#yolo26-oriented-boxes)를 참조하십시오.
 
 관심 영역(ROI)을 잘라 모델 캔버스에 레터박스하거나 늘이는 Preproc는 프레임마다 모델 좌표를 전체 소스 프레임으로 되돌리는 아핀 변환을 게시합니다. 검출 프로필은 각 프레임을 해당 전처리가 게시한 아핀 변환으로 디코딩하므로, 단일 ROI, 가운데 또는 가운데가 아닌 레터박스, 늘이기, 전체 프레임 모두에서 박스가 소스 프레임 픽셀 단위로 나옵니다. 소스 프레임은 자르지 않은 이미지이며 ROI가 아닙니다. 전체 프레임 검출 결과도 소스 프레임 픽셀 단위로 보고됩니다. 이미지 크기만 게시하고 아핀 변환을 게시하지 않는 입력은 전체 프레임 매핑을 유지합니다.
 
@@ -626,11 +625,8 @@ BoxDecode 호출마다 ROI를 하나씩 전달하세요. ROI 목록 버퍼에는
 | 프로필 | 단일 ROI, 자르기 또는 늘이기 |
 | --- | --- |
 | YOLO26, YOLOv5, YOLOv6, YOLOv7, YOLOv8~YOLOv11, YOLOX, 디코딩된 YOLO, EfficientDet, CenterNet, DETR, DetrFocal, SSD(91개 클래스 다중 클래스 SSD 레시피 제외) | 소스 프레임 픽셀 단위의 박스 |
-| YOLOX 세그멘테이션 및 포즈, 방향 박스 | 소스 프레임 픽셀 단위의 박스(방향 박스는 두 축의 배율이 같아야 함) |
-| 포즈(YOLOv8, YOLO26), 세그멘테이션(YOLOv5, v7, v8, v9, v10, YOLO26), 91개 클래스 다중 클래스 SSD | 설치된 Kernels 릴리스가 해당 프로필의 변환을 받으면 소스 프레임 픽셀 단위의 박스와 키포인트, 그렇지 않으면 프로필 이름을 알리며 실패 |
-| RCNN 제안 | 프로필 이름을 알리며 실패 |
+| YOLOX 세그멘테이션 및 포즈, 방향 박스 | 소스 프레임 픽셀 단위의 박스(방향 박스는 두 축에 공통된 하나의 배율이 필요함) |
+| 포즈, 세그멘테이션(YOLOv5, v7, v8, v9, v10, YOLO26), RCNN 제안, 91개 클래스 다중 클래스 SSD | 프로필 이름을 알리며 실패 |
 | Segment Anything | 실패: 전체 이미지를 한 번만 크기 조정해야 함 |
 
-세그멘테이션 마스크는 모델 공간에 남습니다. 각 160×160 마스크는 박스나 소스 프레임이 아니라 모델 캔버스 전체를 덮으며 모델 좌표의 박스로 잘립니다. 따라서 마스크는 ROI를 따라 이동하거나 확대되지 않지만 박스는 그렇게 됩니다. 마스크 픽셀을 소스 프레임에 매핑하려면 해당 프레임에 대해 Preproc가 게시한 것과 같은 아핀 변환을 사용하세요.
-
-프로필의 커널이 변환을 받지 않으면(RCNN 제안은 항상, 포즈, 세그멘테이션, 다중 클래스 SSD는 변환보다 이전의 Kernels 릴리스에서) 프로필은 전체 프레임 좌표로 디코딩하는 대신 실패합니다. 전체 프레임은 계속 디코딩합니다. 이러한 프로필에 요청한 Crop 크기 조정은 그래프를 빌드할 때 실패합니다.
+프로필의 커널이 변환을 받지 않으므로, 프로필은 전체 프레임 좌표로 디코딩하는 대신 실패합니다. 전체 프레임은 계속 디코딩합니다. 이러한 프로필에 요청한 Crop 크기 조정은 그래프를 빌드할 때 실패합니다.

@@ -45,7 +45,7 @@ classifier.add(model);
 classifier.add(simaai::neat::nodes::Output("classes"));
 ```
 
-여기서 `image`는 입력 엔드포인트이고, `classes`는 출력 엔드포인트입니다. 그래프 이름인 `classifier`는 진단 및 시각화를 위한 레이블일 뿐이며, 입력 또는 출력을 생성하지 않습니다.
+여기서 `image`는 입력 엔드포인트이고 `classes`는 출력 엔드포인트입니다. 그래프 이름 `classifier`만으로는 엔드포인트가 생성되지 않습니다. `add()`로 구성한 프래그먼트를 연결할 때 레이블이 이름 없는 `Output`의 이름이 될 수 있습니다. 다른 출력에는 서로 다른 이름을 지정하세요.
 
 ### 빌드하기 전에 엔드포인트를 검사하십시오.
 
@@ -140,7 +140,7 @@ graph.add(pyneat.nodes.output(
 
 `RunOptions::queue_depth`는 그래프 입력 및 내부 런타임 큐를 제어합니다. 이는 공개 `Output`의 큐 계약을 대체하지 않습니다. `OutputOptions::max_buffers` 및 `drop`은 해당 터미널 큐를 제어하며 우선 적용됩니다. 프레임워크에서 생성된 출력 큐는 `RunOptions`의 기본값으로 되돌아갑니다.
 
-### 큐를 무한히 늘리지 않고 프레임 겹치기
+### 큐를 무한히 늘리지 않고 프레임 겹치기 {#overlap-frames-without-growing-queues-indefinitely}
 
 비동기 제출을 사용하면 장치가 한 프레임을 실행하는 동안 CPU가 다른 프레임을
 준비하거나 소비할 수 있습니다. 그래프를 한 번 빌드해 재사용하고, 독립된 입력을
@@ -559,7 +559,7 @@ auto classes = run.pull();
 
 둘 이상의 입력 또는 출력이 사용 가능한 경우, 이름이 지정되지 않은 `push(...)` 또는 `pull()` 작업이 실패하고, 사용자가 의도한 엔드포인트를 추측하는 대신 사용 가능한 엔드포인트 이름을 나열합니다.
 
-## 실시간으로 조각들을 연결합니다.
+## 실시간으로 조각들을 연결합니다. {#connect-live-fragments}
 
 런타임 정책이나 명시적인 원본 프레임 허용 제한이 필요한 연결을 설정할 때는 [`GraphLinkOptions`](/reference/{lsa}/structs/simaai-neat-graphlinkoptions)를 사용합니다.
 
@@ -624,7 +624,7 @@ C++와 Python 모두 `GraphLinkOptions`에서 이러한 필드를 노출하며, 
 
 :::caution 미리 보기 애플리케이션을 업그레이드하고 저장된 그래프를 업데이트합니다.
 
-`GraphLinkOptions`의 허용 필드는 공개 C++ 레이아웃의 일부입니다. 현재 Neat Library C++ ABI 및 공유 라이브러리 SONAME은 7입니다. 해당 Core 패키지에 맞춰 C++ 애플리케이션과 플러그인을 다시 빌드하십시오. 이전 `libsima_neat` SONAME으로 빌드된 바이너리와 `libsima_neat.so.7`을 혼합하지 마십시오.
+`GraphLinkOptions`의 허용 필드는 공개 C++ 레이아웃의 일부입니다. 현재 Neat Library C++ ABI 및 공유 라이브러리 SONAME은 8입니다. 해당 Core 패키지에 맞춰 C++ 애플리케이션과 플러그인을 다시 빌드하십시오. 이전 `libsima_neat` SONAME으로 빌드된 바이너리와 `libsima_neat.so.8`을 혼합하지 마십시오.
 
 다음과 같이 미리보기 소스 코드를 마이그레이션하십시오.
 
@@ -771,7 +771,7 @@ nodes::Output("sink1");   // describes runtime wiring instead of application mea
 nodes::Output("out");     // acceptable for small tests, but unclear in applications
 ```
 
-프래그먼트에 여러 개의 이름이 지정되지 않은 출력이 포함된 경우, Neat는 `classes_0`, `classes_1` 및 `classes_2`와 같은 결정론적 접미사를 할당합니다. 애플리케이션 코드에서는 명시적인 이름을 사용하는 것이 좋습니다.
+이름 없는 `Output()` 노드 세 개를 직접 연결하면 `output`, `output_2`, `output_3`이라는 이름이 지정됩니다. `Graph("classes")` 프래그먼트에 `add()`로 추가한 이름 없는 출력 세 개만 있으면 각각 `classes_0`, `classes_1`, `classes_2`라는 이름이 지정됩니다. `connect()`를 사용하면 이름이 있는 프래그먼트 안에서 출력이 기본 이름을 유지할 수 있습니다. 명시적인 이름과 사용자가 이름을 지정한 프래그먼트가 우선합니다.
 
 ### 일반적인 지침
 
