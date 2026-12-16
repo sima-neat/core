@@ -35,7 +35,7 @@ SiMa.ai Neat Library 的版本資訊。
 
 - C++ 和 PyNeat 的 `RunAdvancedOptions::prepare_output_cpu_visible` 已棄用，並將於 1.0 移除。請勿設定此欄位。Core 會在對應輸出張量時處理 CPU 存取所需的同步。
 - C++ 和 PyNeat 的 `InputOptions::memory_policy` 和 `InputMemoryPolicy` 已棄用，將於未來版本移除。在新圖中，請讓 Core 選擇如何配置輸入記憶體。移轉期間仍支援現有的覆寫設定和已儲存的圖。
-- C++ 和 PyNeat 的 `PreprocOptions::next_cpu` 已棄用，將與 `builder/NextCpuPolicy.h` 中的 C++ 輔助函式一同於 1.0 移除。此欄位的預設值現在為空。請勿設定此欄位；Core 會依據已連接的節點規劃輸出記憶體。已設定的值會保留原有效果：Core 每個程序輸出一次警告，PyNeat 則在每次指派時引發 `DeprecationWarning`。若移除 `"APU"` 或 `"CPU"`，獨立的 `Preproc` 會回報其輸入的記憶體，而非 `SystemMemory`；輸入未指明記憶體時則回報 `SimaAI`。在 CPU 上讀取輸出的行為不變。饋入同一個輸入的分支必須一致，因此請在所有分支中一起移除此值；否則圖會因輸入記憶體不一致而建置失敗。
+- C++ 和 PyNeat 的 `PreprocOptions::next_cpu` 已棄用，將與 `builder/NextCpuPolicy.h` 中的 C++ 輔助函式一同於 1.0 移除。此欄位的預設值現在為空。請勿設定此欄位；Core 會依據已連接的節點規劃輸出記憶體。已設定的值會保留原有效果：Core 每個程序輸出一次警告，PyNeat 則在每次指派非空值時引發 `DeprecationWarning`。若移除 `"APU"` 或 `"CPU"`，獨立的 `Preproc` 會回報其輸入的記憶體，而非 `SystemMemory`；輸入未指明記憶體時則回報 `SimaAI`。在 CPU 上讀取輸出的行為不變。多個 `Preproc` 分支饋入同一個輸入時，它們回報的記憶體必須一致，否則圖會因輸入記憶體不一致而建置失敗。移除此值時請確認這一點：沒有此值時，輸入位於不同記憶體的分支會回報不同的記憶體。
 - `nodes::groups::InferOptions` 的 `preproc_next_cpu`、`num_buffers_cvu`、`num_buffers_mla`、`queue_max_buffers`、`queue_max_time_ns`、`queue_leaky` 和 `sync_mode` 欄位已棄用，並將於 1.0 移除。由於模型路徑會自行決定緩衝區和佇列，這些欄位從未生效。`nodes::groups::preprocessing()` 和 `nodes::groups::infer()` 現在會輸出警告，列出您變更的欄位。請將這些欄位保留為預設值。
 - 已從環境變數參考中移除 `SIMA_MLA_NEXT_CPU`。此變數在任何已發行版本中都沒有作用。
 
