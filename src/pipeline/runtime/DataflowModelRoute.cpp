@@ -2456,7 +2456,8 @@ void check_seed_preprocess(const std::vector<std::shared_ptr<Node>>& route,
 
 std::optional<si::SimaPluginStaticManifest>
 dataflow_model_manifest(const std::vector<std::shared_ptr<Node>>& route,
-                        const GraphOptions& options, pipeline_internal::DataflowNotCarried* why) {
+                        const GraphOptions& options, pipeline_internal::DataflowNotCarried* why,
+                        const DataflowDecodedFrame* decoded) {
   const auto decline = [why](std::string fact) {
     why->subject = "this model";
     why->fact = std::move(fact);
@@ -2481,6 +2482,21 @@ dataflow_model_manifest(const std::vector<std::shared_ptr<Node>>& route,
     return decline(
         "the model's contracts do not compile" +
         (diagnostics.errors.empty() ? std::string() : ": " + diagnostics.errors.front()));
+  }
+  // A camera's YUYV frames: the image preproc of YUYV frames that states no input colour takes the
+  // camera's, which the lowering below asks of every YUYV request (a colour the stage states is
+  // the program's and is kept).
+  if (decoded && decoded->format == DataflowDecodedFrame::Format::YUYV) {
+    for (si::StageStaticSpec& stage : manifest->stages) {
+      si::ProcessCvuStagePayload& payload = stage.processcvu;
+      if (stage.payload_kind != si::StagePayloadKind::ProcessMla && !payload.image_transform &&
+          !payload.input_color && upper(payload.input_img_type) == "YUYV") {
+        ImageColorOptions color;
+        color.matrix = decoded->matrix;
+        color.range = decoded->range;
+        payload.input_color = color;
+      }
+    }
   }
   // The kernel stages' checked recipes, by the function GStreamer's build lowers them with: the
   // canonical operation, its tensors and parameters, checked by the Kernels package for the
@@ -2631,7 +2647,7 @@ plan_dataflow_model_route(const std::vector<std::shared_ptr<Node>>& route,
                           std::span<const Tensor> seed, pipeline_internal::DataflowNotCarried* why,
                           const DataflowDecodedFrame* decoded) {
   std::optional<si::SimaPluginStaticManifest> manifest =
-      dataflow_model_manifest(route, options, why);
+      dataflow_model_manifest(route, options, why, decoded);
   if (!manifest) {
     return nullptr;
   }

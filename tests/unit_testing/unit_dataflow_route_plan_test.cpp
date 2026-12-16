@@ -29,11 +29,11 @@
 //
 // Rows: `accepted` (the unchanged manifests plan), `route` (the route's shape: stage kinds, the
 // stage count, buffers handed on), `mla` (the MLA stage), `frames` (what the build says of the
-// frames: seed, declaration), `image` (the image preproc stage), `boxdecode`, `kernel` (a
-// canonical transform), `decoded` (a camera decoder's NV12 frames: the preproc on the decoder's
-// pitch and plane offsets), `yuyv_color` (a USB camera's YUYV frames: the preproc request takes the
-// Model's own input_color, else the camera's colour), `padding` (a kernel stage's tensor in an MLA
-// buffer that is longer than it: the routes that plan, and each decline of a tensor that is not
+// frames: seed, declaration), `image` (the image preproc stage), `boxdecode`, `kernel` (a canonical
+// transform), `decoded` (a camera decoder's NV12 frames: the preproc on the decoder's pitch and
+// plane offsets), `yuyv_color` (a USB camera's YUYV frames: the preproc request takes the camera's
+// colour, or the input_color a program's Preproc states), `padding` (a kernel stage's tensor in an
+// MLA buffer that is longer than it: the routes that plan, and each decline of a tensor that is not
 // such a view), `invocations` (the YOLOv8 package with BoxDecode off: a post stage of six
 // dequantizations behind the MLA, on the A65 and on the EV74; each decline of a stage of several
 // invocations), `buffers` (a model of several output buffers: the routes that plan, with the MLA
@@ -49,6 +49,7 @@
 #include "model/internal/ModelInternal.h"
 #include "nodes/common/Output.h"
 #include "nodes/io/Input.h"
+#include "nodes/sima/Preproc.h"
 #include "nodes/sima/internal/ImageTransformPolicy.h"
 #include "pipeline/ErrorCodes.h"
 #include "pipeline/GraphOptions.h"
@@ -321,29 +322,67 @@ void decoded(const Yolo& y) {
            "a decoder's chroma plane beyond its frame");
 }
 
-// A USB camera's YUYV frames into a model whose preproc reads YUYV frames: the preproc request
-// takes the program's colour (PreprocOptions::input_color, here set on the stage) when it set one,
-// and the camera's (the frame's matrix and range) otherwise. The package's preproc of YUYV frames
-// alone, its Input as a camera's route declares it (plan_camera_route); a failure to make its
-// manifest is this row's.
+// A USB camera's YUYV frames into a model whose preproc reads YUYV frames: the manifest's YUYV
+// preproc that states no colour takes the camera's (the frame's matrix and range), and a preproc
+// that states one (a program's Preproc with PreprocOptions::input_color) keeps it; with no camera's
+// frames such a preproc does not lower, in the words GStreamer's build gives. The package's
+// preproc of YUYV frames alone, its Input as a camera's route declares it (plan_camera_route); a
+// failure to make a manifest is this row's.
 void yuyv_color(const std::string& yolo) {
-  Ask yuyv;
-  yuyv.declared.payload_type = PayloadType::Image;
-  yuyv.declared.format = FormatTag::NV12;
-  yuyv.declared.memory_policy = InputMemoryPolicy::Ev74;
+  InputOptions declared;
+  declared.payload_type = PayloadType::Image;
+  declared.format = FormatTag::NV12;
+  declared.memory_policy = InputMemoryPolicy::Ev74;
+  std::optional<Model> model;
   try {
-    const Model model(yolo, image_options(PreprocessColorFormat::YUYV));
-    yuyv.manifest = manifest_of(model, yuyv.declared, true, false, false, GraphOptions{});
+    model.emplace(yolo, image_options(PreprocessColorFormat::YUYV));
   } catch (const std::exception& e) {
-    check(false, std::string("the YUYV preproc's manifest: ") + e.what());
+    check(false, std::string("the YUYV model: ") + e.what());
     return;
   }
-  // The request's colour_matrix parameter of the route planned for `frame`.
-  const auto color = [](const Ask& ask, const runtime::DataflowDecodedFrame& frame,
-                        const std::string& what) -> std::string {
+  runtime::DataflowDecodedFrame camera{640, 480, 1280, 0, 0, 614400};
+  camera.format = runtime::DataflowDecodedFrame::Format::YUYV;
+  camera.matrix = ImageColorMatrix::Bt601;
+  camera.range = ImageYuvRange::Full;
+  runtime::DataflowDecodedFrame other = camera;
+  other.matrix = ImageColorMatrix::Bt709;
+  other.range = ImageYuvRange::Limited;
+  // Input -> the Model's preproc, or a Preproc of the program's colour (`other`'s) -> Output.
+  const auto route_of = [&](bool stated) {
+    std::vector<std::shared_ptr<Node>> nodes{nodes::Input(declared)};
+    if (stated) {
+      PreprocOptions o(*model);
+      ImageColorOptions program;
+      program.matrix = other.matrix;
+      program.range = other.range;
+      o.input_color = program;
+      nodes.push_back(nodes::Preproc(std::move(o)));
+    } else {
+      for (std::shared_ptr<Node>& node :
+           internal::ModelAccess::build_public_preprocess_nodes(*model)) {
+        nodes.push_back(std::move(node));
+      }
+    }
+    nodes.push_back(output());
+    return nodes;
+  };
+  // The request's colour_matrix parameter of the route made and planned for `frame`.
+  const auto color = [&](bool stated, const runtime::DataflowDecodedFrame& frame,
+                         const std::string& what) -> std::string {
     pipeline_internal::DataflowNotCarried why;
-    const auto route =
-        plan_dataflow_route_stages(ask.manifest, ask.declared, {}, ask.ev74_obstacle, &why, &frame);
+    std::optional<si::SimaPluginStaticManifest> manifest;
+    try {
+      manifest = dataflow_model_manifest(route_of(stated), GraphOptions{}, &why, &frame);
+    } catch (const std::exception& e) {
+      check(false, what + ": the manifest throws: " + e.what());
+      return {};
+    }
+    check(manifest.has_value(),
+          what + ": the manifest: " + pipeline_internal::dataflow_not_carried_sentence(why));
+    if (!manifest) {
+      return {};
+    }
+    const auto route = plan_dataflow_route_stages(*manifest, declared, {}, {}, &why, &frame);
     check(static_cast<bool>(route),
           what + ": declined: " + pipeline_internal::dataflow_not_carried_sentence(why));
     const auto* kernel =
@@ -360,28 +399,29 @@ void yuyv_color(const std::string& yolo) {
     check(false, what + ": the preproc request has no color_matrix");
     return {};
   };
-  runtime::DataflowDecodedFrame camera{640, 480, 1280, 0, 0, 614400};
-  camera.format = runtime::DataflowDecodedFrame::Format::YUYV;
-  camera.matrix = ImageColorMatrix::Bt601;
-  camera.range = ImageYuvRange::Full;
-  runtime::DataflowDecodedFrame other = camera;
-  other.matrix = ImageColorMatrix::Bt709;
-  other.range = ImageYuvRange::Limited;
-  Ask own = yuyv;
-  ImageColorOptions program;
-  program.matrix = other.matrix;
-  program.range = other.range;
-  own.manifest.stages.front().processcvu.input_color = program;
-  const std::string camera_color = color(yuyv, camera, "a YUYV camera, no input_color");
-  const std::string program_color = color(yuyv, other, "a YUYV camera of BT.709 limited");
-  const std::string planned = color(own, camera, "a YUYV camera and the Model's own input_color");
-  check(!camera_color.empty() && camera_color != program_color,
-        "the camera's two colours give two requests (" + camera_color + ", " + program_color + ")");
-  check(planned == program_color,
-        "a Model's own input_color behind a YUYV camera: its request is the program's colour (" +
-            program_color + "), not the camera's (" + camera_color + "): " + planned);
+  const std::string camera_color = color(false, camera, "a YUYV camera of BT.601 full range");
+  const std::string other_color = color(false, other, "a YUYV camera of BT.709 limited range");
+  const std::string stated = color(true, camera, "a YUYV camera and the program's input_color");
+  check(!camera_color.empty() && camera_color != other_color,
+        "the camera's two colours give two requests (" + camera_color + ", " + other_color + ")");
+  check(stated == other_color,
+        "a program's input_color behind a YUYV camera: its request is the program's colour (" +
+            other_color + "), not the camera's (" + camera_color + "): " + stated);
+  // No camera's frames: the YUYV preproc that states no colour does not lower.
+  pipeline_internal::DataflowNotCarried why;
+  std::optional<si::SimaPluginStaticManifest> alone;
+  try {
+    alone = dataflow_model_manifest(route_of(false), GraphOptions{}, &why);
+  } catch (const std::exception& e) {
+    check(false, std::string("no camera: the manifest throws: ") + e.what());
+  }
+  check(
+      !alone && why.fact.find("YUYV requires explicit input color") != std::string::npos,
+      "no camera: a YUYV preproc without input_color does not lower: " +
+          (alone ? std::string("it does") : pipeline_internal::dataflow_not_carried_sentence(why)));
   std::cout << "[accepted] a YUYV camera's frames: the camera's colour " << camera_color
-            << ", the Model's own input_color " << planned << "\n";
+            << ", another camera's " << other_color << ", the program's input_color " << stated
+            << "\n";
 }
 
 void accepted(const Yolo& y, const Ask* resnet) {

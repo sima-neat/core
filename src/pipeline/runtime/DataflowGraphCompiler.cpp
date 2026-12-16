@@ -325,6 +325,15 @@ Qualification qualify(const DataflowGraphView& view) {
               "it is a standalone BoxDecode node: BoxDecode runs as the model's own stage, "
               "Model::postprocess() behind Model::inference()");
       return q;
+    } else if (camera && node->kind() == "Preproc" && chain_frames(vertex) == "YUYV") {
+      // A program's own Preproc, which on GStreamer gives a YUYV Model the camera's colour.
+      decline("node " + node_text(*node),
+              "it is a Preproc of the program's own behind a camera's YUYV frames, and on this "
+              "backend such frames go to a Model's own preprocess (Model::preprocess(), set up "
+              "by Model::Options::preprocess), which takes the camera's colour "
+              "(camera_info().color): use it in place of this Preproc, or run this Preproc on "
+              "the GStreamer backend");
+      return q;
     } else {
       decline("node " + node_text(*node), kRuns);
       return q;
@@ -1105,7 +1114,8 @@ std::string text_of(const DataflowGraphView& view, std::size_t vertex) {
 // build's misconfig.media_format when the Model reads frames its preproc's request cannot be made
 // for, before its route is planned and before the camera connects (DECISIONS.md 114 (c); GStreamer
 // runs it and gives no result); a Model that reads NV12 or NV16 frames (a YUYV camera: or YUYV
-// frames) is planned for the first such camera's frames (114 (d)).
+// frames) is planned for the first such camera's frames (114 (d)). A Model's preproc of YUYV frames
+// takes the camera's colour (dataflow_model_manifest).
 bool plan_camera_route(const DataflowGraphView& view, std::span<const std::size_t> stages,
                        std::size_t output, const std::string& decoder_text,
                        std::span<const DataflowCameraConfig> cameras,
@@ -1128,8 +1138,13 @@ bool plan_camera_route(const DataflowGraphView& view, std::span<const std::size_
       continue;
     }
     if (!own) {
+      // A YUYV camera's colour is known once it is open: the route's YUYV preproc is lowered here
+      // with a frame's default colour, and planned again for the camera's own (CameraInfo::color)
+      // at the build (plan_camera_component).
+      camera_frames.format =
+          camera.yuyv ? DataflowDecodedFrame::Format::YUYV : DataflowDecodedFrame::Format::NV16;
       const std::optional<pipeline_internal::sima::SimaPluginStaticManifest> manifest =
-          dataflow_model_manifest(route, view.options, why);
+          dataflow_model_manifest(route, view.options, why, &camera_frames);
       if (!manifest) {
         return false;
       }
@@ -1142,8 +1157,6 @@ bool plan_camera_route(const DataflowGraphView& view, std::span<const std::size_
       std::transform(format.begin(), format.end(), format.begin(),
                      [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
       own = &camera;
-      camera_frames.format =
-          camera.yuyv ? DataflowDecodedFrame::Format::YUYV : DataflowDecodedFrame::Format::NV16;
     }
     // A Model that reads NV12 or NV16 frames takes an NV16 camera too, and one that reads NV12,
     // NV16 or YUYV frames a YUYV camera: the preproc's request is made for the camera's format.

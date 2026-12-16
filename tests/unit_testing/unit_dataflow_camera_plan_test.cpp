@@ -1296,10 +1296,11 @@ void model_rows(const std::string& archive) {
   carried("model: 2 NV16 cameras into an NV16 YOLOv8 (a merge)",
           merged(2, detector(&nv16), nullptr, mjpeg422), "SimaDecode", 2U, AfterBuild::Lost);
   // A USB camera of format "YUYV" in front of a Model that reads NV12, NV16 or YUYV frames: the
-  // route is planned for the camera's YUYV frames, and the build goes on to look for the camera
-  // (none is connected here: the probe's text). A Model of another format is refused with
-  // misconfig.media_format before the camera is looked for.
-  // `preproc`: the program's own preproc node in place of the Model's (a YUYV Model's colour).
+  // route is planned for the camera's YUYV frames (a YUYV Model's preproc with the camera's
+  // colour), and the build goes on to look for the camera (none is connected here: the probe's
+  // text). A Model of another format is refused with misconfig.media_format before the camera is
+  // looked for. `preproc`: the program's own preproc node in place of the Model's (GStreamer's way
+  // to give a YUYV Model its colour).
   const auto usb_yuyv_into = [](const Model& model, std::shared_ptr<Node> preproc = nullptr) {
     CameraInputOptions opt;
     opt.transport = CameraTransport::USB;
@@ -1320,8 +1321,8 @@ void model_rows(const std::string& archive) {
     return g;
   };
   const Model yuyv(archive, model_options(PreprocessColorFormat::YUYV));
-  // A YUYV Model's preproc takes its frames' colour from the program (PreprocOptions::input_color),
-  // on both backends: here BT.601 limited range, as a webcam states it.
+  // On GStreamer a YUYV Model's preproc takes its frames' colour from the program
+  // (PreprocOptions::input_color): here BT.601 limited range, as a webcam states it.
   const auto stating_colour = [](const Model& model) -> std::shared_ptr<Node> {
     PreprocOptions o(model);
     ImageColorOptions colour;
@@ -1330,14 +1331,13 @@ void model_rows(const std::string& archive) {
     o.input_color = colour;
     return nodes::Preproc(std::move(o));
   };
-  for (const auto& [row, model, colour] :
-       {std::tuple<const char*, const Model*, bool>{"model: a YUYV camera into an NV12 YOLOv8",
-                                                    &nv12, false},
-        {"model: a YUYV camera into an NV16 YOLOv8", &nv16, false},
-        {"model: a YUYV camera into a YUYV YOLOv8 that states its input_color", &yuyv, true}}) {
+  for (const auto& [row, model] :
+       {std::pair<const char*, const Model*>{"model: a YUYV camera into an NV12 YOLOv8", &nv12},
+        {"model: a YUYV camera into an NV16 YOLOv8", &nv16},
+        {"model: a YUYV camera into a YUYV YOLOv8", &yuyv}}) {
     std::string text;
     try {
-      (void)usb_yuyv_into(*model, colour ? stating_colour(*model) : nullptr).build(RunOptions{});
+      (void)usb_yuyv_into(*model).build(RunOptions{});
     } catch (const std::exception& e) {
       text = e.what();
     }
@@ -1378,19 +1378,25 @@ void model_rows(const std::string& archive) {
     std::cout << "[OK] " << row << "\n";
   }
   {
-    // Without input_color a YUYV Model is refused before the camera is looked for, in the words
-    // the GStreamer backend uses too.
-    const char* const row = "model: a YUYV camera into a YUYV YOLOv8 without input_color";
+    // A program's own Preproc stating input_color in front of a YUYV Model's inference (the
+    // GStreamer backend's way): refused by the planner, saying what to use, before the camera is
+    // looked for.
+    const char* const row = "model: a YUYV camera into a program's Preproc that states input_color";
     std::string text;
+    std::string code;
     try {
-      (void)usb_yuyv_into(yuyv).build(RunOptions{});
-    } catch (const std::exception& e) {
+      (void)usb_yuyv_into(yuyv, stating_colour(yuyv)).build(RunOptions{});
+    } catch (const NeatError& e) {
       text = e.what();
+      code = e.report().error_code;
     }
-    require(text.find("YUYV requires explicit input color") != std::string::npos &&
+    require(code == error_codes::kPipelineShape &&
+                text.find("it is a Preproc of the program's own behind a camera's YUYV frames, "
+                          "and on this backend such frames go to a Model's own preprocess") !=
+                    std::string::npos &&
                 text.find("no USB camera") == std::string::npos,
-            std::string(row) + ": the build says: " + text);
-    std::cout << "[OK] " << row << ": " << text.substr(0, text.find('\n')) << "\n";
+            std::string(row) + ": code " + code + ": " + text);
+    std::cout << "[OK] " << row << "\n";
   }
   {
     const char* const row = "model: a YUYV camera into a BGR YOLOv8";
