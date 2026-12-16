@@ -709,6 +709,39 @@ void check_decode_format_check() {
   refused(fan_out(FormatTag::NV16, FormatTag::NV12), from_422, "JPEG 4:2:2", "connected fan-out");
   accepted(fan_out(FormatTag::NV16, FormatTag::NV16), "connected fan-out, matching format");
 
+  // One JpegParse shared by two decoders: the mismatched one is reported, wherever it is.
+  const auto shared_parse = [&](FormatTag first, FormatTag second) {
+    const auto parse = simaai::neat::nodes::JpegParse();
+    Graph graph("usb_camera_shared_parse");
+    graph.connect(camera(FormatTag::NV16), parse);
+    for (const FormatTag out : {first, second}) {
+      const auto decoder = simaai::neat::nodes::SimaDecode(decode(out));
+      graph.connect(parse, decoder);
+      graph.connect(decoder, simaai::neat::nodes::Output());
+    }
+    return graph;
+  };
+  refused(shared_parse(FormatTag::NV16, FormatTag::NV12), from_422, "JPEG 4:2:2",
+          "shared JpegParse, second decoder mismatched");
+  refused(shared_parse(FormatTag::NV12, FormatTag::NV16), from_422, "JPEG 4:2:2",
+          "shared JpegParse, first decoder mismatched");
+  accepted(shared_parse(FormatTag::NV16, FormatTag::NV16), "shared JpegParse, both matching");
+
+  // Two cameras converging on one JpegParse: the camera whose sampling is refused is named.
+  {
+    auto other = opt;
+    other.camera_name = "/base/pci@7000000000-3.2:1.0-046d:08e5";
+    other.buffer_name = "camera2";
+    const auto parse = simaai::neat::nodes::JpegParse();
+    Graph graph("usb_camera_converging");
+    graph.connect(camera(FormatTag::NV12), parse);
+    graph.connect(uvc::camera_node(other, uvc::ResolvedCamera{"/dev/video5", FormatTag::NV16}),
+                  parse);
+    graph.connect(parse, simaai::neat::nodes::SimaDecode(decode(FormatTag::NV12)));
+    require_neat_error([&] { (void)compile(graph); }, error_codes::kMediaFormat,
+                       "UsbCameraInput '" + other.camera_name + "'");
+  }
+
   // A JpegParse cycle still ends in the compiler's DAG error.
   const auto first_parse = simaai::neat::nodes::JpegParse();
   const auto second_parse = simaai::neat::nodes::JpegParse();

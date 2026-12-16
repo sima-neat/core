@@ -1685,58 +1685,64 @@ void validate_unique_source_buffer_names(
   }
 }
 
-// A JPEG SimaDecode whose source knows its sampling (through JpegParse at most) must be
-// configured for that sampling; the decoder would refuse the first frame at run time.
-// Sources that do not know their sampling, or other nodes in between, leave the check to it.
+// A JPEG SimaDecode fed by a source that knows its sampling, directly or through JpegParse
+// nodes only, must be configured for that sampling; the decoder would refuse the first frame at
+// run time. Sources that do not know their sampling, or other nodes in between, leave the check
+// to it. One walk per sampling marks each vertex once, so the check is O(V + E) and also ends on
+// a cycle, which is reported later.
 template <typename Edges>
 void validate_jpeg_decode_formats(std::span<const std::shared_ptr<simaai::neat::Node>> vertices,
                                   const Edges& edges) {
-  std::vector<std::vector<std::size_t>> incoming(vertices.size());
+  std::vector<std::vector<std::size_t>> outgoing(vertices.size());
   for (const auto& edge : edges) {
-    if (edge.from < incoming.size() && edge.to < incoming.size()) {
-      incoming[edge.to].push_back(edge.from);
+    if (edge.from < outgoing.size() && edge.to < outgoing.size()) {
+      outgoing[edge.from].push_back(edge.to);
     }
   }
-  for (std::size_t i = 0; i < vertices.size(); ++i) {
-    const auto* decode = dynamic_cast<const simaai::neat::SimaDecode*>(vertices[i].get());
-    if (!decode || (decode->options().type != SimaDecodeType::JPEG &&
-                    decode->options().type != SimaDecodeType::MJPEG)) {
-      continue;
+  constexpr std::size_t kNone = std::numeric_limits<std::size_t>::max();
+  for (const FormatTag sampling : {FormatTag::NV16, FormatTag::NV12}) {
+    // The first source of this sampling that reaches each vertex.
+    std::vector<std::size_t> source(vertices.size(), kNone);
+    std::vector<std::size_t> pending;
+    for (std::size_t i = 0; i < vertices.size(); ++i) {
+      const auto* chroma =
+          dynamic_cast<const simaai::neat::internal::JpegChromaSource*>(vertices[i].get());
+      if (chroma && chroma->jpeg_decoded_format() == sampling) {
+        source[i] = i;
+        pending.push_back(i);
+      }
     }
-    // Each vertex once: the graph is not yet checked for cycles here.
-    std::vector<bool> seen(vertices.size(), false);
-    seen[i] = true;
-    std::vector<std::size_t> sources;
-    std::vector<std::size_t> pending{i};
     while (!pending.empty()) {
       const std::size_t current = pending.back();
       pending.pop_back();
-      for (const std::size_t from : incoming[current]) {
-        if (seen[from]) {
+      for (const std::size_t to : outgoing[current]) {
+        if (source[to] != kNone) {
           continue;
         }
-        seen[from] = true;
-        sources.push_back(from);
-        if (dynamic_cast<const simaai::neat::JpegParse*>(vertices[from].get())) {
-          pending.push_back(from);
+        source[to] = source[current];
+        if (dynamic_cast<const simaai::neat::JpegParse*>(vertices[to].get())) {
+          pending.push_back(to);
         }
       }
     }
-    for (const std::size_t source : sources) {
-      const auto* chroma =
-          dynamic_cast<const simaai::neat::internal::JpegChromaSource*>(vertices[source].get());
-      const auto sampling = chroma ? chroma->jpeg_decoded_format() : std::nullopt;
-      if (!sampling || !simaai::neat::internal::jpeg_decode_refuses(decode->options(), *sampling)) {
+    for (std::size_t i = 0; i < vertices.size(); ++i) {
+      const auto* decode = dynamic_cast<const simaai::neat::SimaDecode*>(vertices[i].get());
+      if (!decode || source[i] == kNone) {
         continue;
       }
       const SimaDecodeOptions& opt = decode->options();
-      const bool received_422 = *sampling == FormatTag::NV16;
+      if ((opt.type != SimaDecodeType::JPEG && opt.type != SimaDecodeType::MJPEG) ||
+          !simaai::neat::internal::jpeg_decode_refuses(opt, sampling)) {
+        continue;
+      }
+      const std::size_t from = source[i];
+      const bool received_422 = sampling == FormatTag::NV16;
       const std::string out_format = opt.out_format.empty() ? "NV12" : opt.out_format.str();
       pipeline_internal::error_util::throw_session_error(
           error_codes::kMediaFormat,
           public_node_label(vertices[i], i) + " (node " + std::to_string(i) +
-              ") cannot decode the JPEG frames of " + vertices[source]->kind() + " '" +
-              public_node_label(vertices[source], source) + "' (node " + std::to_string(source) +
+              ") cannot decode the JPEG frames of " + vertices[from]->kind() + " '" +
+              public_node_label(vertices[from], from) + "' (node " + std::to_string(from) +
               ").\nExpected format: JPEG " + (received_422 ? "4:2:0" : "4:2:2") +
               " for out_format=" + out_format + (opt.raw_output ? "" : " with raw_output=false") +
               "\nReceived format: JPEG " + (received_422 ? "4:2:2" : "4:2:0"),
