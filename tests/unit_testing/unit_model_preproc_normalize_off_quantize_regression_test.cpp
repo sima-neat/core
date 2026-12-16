@@ -119,7 +119,8 @@ RUN_TEST("unit_model_preproc_normalize_off_quantize_regression_test", ([] {
              require_quantized_stage(*fixture, preset, true, name + "preset");
              for (const auto* options : {&image_quant, &letterbox_quant}) {
                const std::string label =
-                   name + (options == &image_quant ? "image, quantize On" : "letterbox, quantize On");
+                   name +
+                   (options == &image_quant ? "image, quantize On" : "letterbox, quantize On");
                require_quantized_stage(*fixture, *options, true, label);
                const auto plan = Model(fixture->tar_path, *options).resolved_preprocess_plan();
                require(plan.resolved_kind == InputKind::Image &&
@@ -128,7 +129,8 @@ RUN_TEST("unit_model_preproc_normalize_off_quantize_regression_test", ([] {
                        label + ": the image route must plan the Preproc family, normalized");
              }
              // Quantize intent without image hints keeps the pack's tensor route, unnormalized.
-             const auto tensor_plan = Model(fixture->tar_path, tensor_quant).resolved_preprocess_plan();
+             const auto tensor_plan =
+                 Model(fixture->tar_path, tensor_quant).resolved_preprocess_plan();
              require(tensor_plan.resolved_kind == InputKind::Tensor &&
                          tensor_plan.graph_family != PreprocessGraphFamily::Preproc &&
                          tensor_plan.effective.normalize.enable == AutoFlag::Off,
