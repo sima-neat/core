@@ -600,7 +600,8 @@ derived from the MPK tensor contract:
 | Any supported model | positive integer | same value | Use the configured class count. |
 | Model with an ambiguous class split | positive integer | unavailable | Use the configured class count. This is required when a split single-class head cannot be inferred reliably. |
 | YOLOv5 or YOLO26 | positive integer | different value | Fail before pipeline construction and report both values. These raw-head layouts derive their class count from tensor depth. |
-| SSD or another pre-YOLO26 non-pose YOLO family | positive integer | different value | Apply the existing family-specific explicit-override behavior. Pose decoders and SuperPoint retain their family-specific rules. |
+| SSD | positive integer | different value | SSD300 selects the first `num_classes` classes; the other SSD profiles require the encoded count. See the SSD `num_classes` contract below. |
+| Another pre-YOLO26 non-pose YOLO family, EfficientDet, CenterNet or DETR | positive integer | different value | Use the configured class count. Every head must then have exactly the depth that count requires ([role depths](#role-depths)), or the build fails with `misconfig.pipeline_shape`. `num_classes` is the number of classes the heads encode, not a selection: to keep some classes, filter the decoded boxes by `class_id`, and raise `top_k` if other classes fill the output. Pose decoders and SuperPoint retain their family-specific rules. |
 
 `detection_threshold` is the name used by the BoxDecode node/stage
 constructors. `ModelOptions.score_threshold` is the model-route option that
@@ -737,6 +738,44 @@ Advanced tensor-contract rules:
 
 If a custom model pack does not match either complete ordered signature, prepare a
 new explicitly supported profile rather than weakening the matcher.
+
+### Role depths {#role-depths}
+
+Every head must have exactly the logical depth its role needs for `decode_type`,
+`decode_type_option` and `num_classes` (`N` below). Channel padding of a dense
+carrier and the tile of packed storage are storage, not role depth. A head with
+another depth fails with `misconfig.pipeline_shape`; the message names the decode
+type, the input and both depths.
+
+| Decode type | Role depths per feature level |
+| --- | --- |
+| `YoloV5`, `YoloV7` | One combined head: `3 * (N + 5)` |
+| `YoloV5Seg`, `YoloV7Seg` | Combined head `3 * (N + 5)`, mask coefficients `96`; one prototype of `32` |
+| `YoloV6`, `YoloV26` | Boxes `4`, classes `N` |
+| `YoloV8`, `YoloV9`, `YoloV10` | Boxes `64`, classes `N` |
+| `YoloV8Seg`, `YoloV9Seg`, `YoloV10Seg` | Boxes `64`, classes `N`, mask coefficients `32`; one prototype of `32` |
+| `YoloV26Seg` | Boxes `4`, classes `N`, mask coefficients `32`; one prototype of `32` |
+| `YoloV8Pose`, `YoloV26Pose` | Boxes `64` or `4`, one class, keypoints `51` |
+| `YoloV8Obb`, `YoloV26Obb` | Boxes `64` or `4`, classes `N`, angle `1` |
+| `YoloX` | Boxes `4`, objectness `1`, classes `N` |
+| `YoloXSegPose` | Boxes `4`, objectness and classes `N + 1`, mask coefficients `32`, keypoints in triplets (`3` to `51`); one prototype of `32` |
+| `EffDet` | Boxes `36`, classes `9 * N` (nine anchors) |
+| `RcnnStage1` | Boxes `12`, scores `3` (three anchors, one class) |
+| `Centernet` | Classes `N`, then two heads of `2` |
+| `Detr` | Boxes `4`, classes `N + 1` (background included) |
+| `DetrFocal` | Boxes `4`, classes `N` |
+| `Ssd` | Per level, localization `4 * priors` and confidence `classes * priors` of the selected profile |
+| `Yolo` | Boxes `4 * A` with `A` anchors; scores `A * N`, or `A * (N + 1)` with objectness. With a `Split3*` option, centers and extents of `2 * A` each |
+
+Decoded `Yolo` reads its layout from depth. A first head of `4` or `12` channels
+(`2` or `6` with split extents) holds the boxes; any other first head holds the
+scores. A score head of `A * (N + 1)` channels carries objectness. Two cases follow:
+
+- Set `num_classes` on a head with objectness. Left at `0`, the class count is read
+  from the score depth, so the objectness channel is decoded as one more class.
+- Declare the heads in this order. A set that also fits the other order is decoded
+  in that order: with split extents and two classes, `[3, 2, 2]` is scores with
+  objectness, then boxes and extents.
 
 ## Python note
 
