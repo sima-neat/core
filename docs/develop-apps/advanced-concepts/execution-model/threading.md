@@ -29,10 +29,9 @@ User code appears in these places:
 
 - **Direct API calls**: `build(...)`, `run(...)`, `push(...)`, `try_push(...)`, `pull(...)`, `close_input()`, `stop()`, and `close()` run on the application thread that invokes them.
 - **Drop callbacks**: `RunOptions.on_input_drop` runs without any `Run` lock held. Keep it short; count and return.
-  - For inputs that `try_push(...)` dropped, it runs on the pushing thread after the call has finished admitting its inputs. It may push to, pull from, close or stop the `Run`.
+  - For inputs that `try_push(...)` dropped, and for a sample a legacy `GraphRun::push(...)` refused, it runs on the pushing thread after the call has finished admitting its inputs. It may push to, pull from, close or stop the `Run`. A callback of another thread's `try_push(...)` can still be running when `close()` returns.
   - For inputs discarded during an input-format change, it runs on the `Run`'s input worker. There it must not push to that `Run` (not even with `try_push(...)`), must not stop, close or destroy it, and must not wait for work that needs the worker. The same applies to a `ModelRunner` and its `Run`.
   - An exception from the callback is logged and does not change the push result. In Python it goes to `sys.unraisablehook`.
-  - Call `close()` on a `Run` or `ModelRunner` before you discard it, so that a Python callback waiting for the GIL can finish.
 - **Tensor callbacks**: `Graph::set_tensor_callback(...)` is C++ callback-style consumption. Keep callbacks short because long work backpressures the runtime path.
 - **Custom node description**: public node construction and graph composition happen at build time, on the application thread.
 

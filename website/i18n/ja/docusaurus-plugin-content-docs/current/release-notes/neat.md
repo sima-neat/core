@@ -34,11 +34,11 @@ SiMa.ai Neat Library のリリースノート。
 
 ### 入力ドロップの通知 {#v070-input-drops}
 
-- `RunOptions::on_input_drop` は、入力キューが満杯のときに `try_push` が破棄した各入力を通知するようになりました。拒否した入力には `overflow_drop_incoming`、置き換えた古い入力には `overflow_keep_latest` を使います。拒否されたレガシー `GraphRun::push` も `graph_push_rejected` として通知します。`MeasureCounters::inputs_dropped` は変わらず、同じオーバーフローによる破棄を数えます。
-- 各通知には、破棄した入力自身の種類、`frame_id`、`stream_id`、`port_name` が含まれます。`try_push` による破棄でストリームまたはポートがない場合は、入力をプッシュした先の入力名を通知します。テンソルリストにはフレーム ID がないため、`-1` を通知します。破棄した各入力を特定するには、異なる `frame_id` を持つサンプルをプッシュします。入力形式の変更中に破棄した入力の通知で、すべての入力を `TensorSet` と表示することはなくなりました。
-- コールバックは `Run` のロックを保持せずに実行されます。`try_push` では、呼び出し全体が入力を受け入れた後に、プッシュしたスレッドで実行されます。コールバックの例外はログに記録され、Run を停止しなくなりました。PyNeat では `sys.unraisablehook` に渡されます。[スレッドモデル](/develop-apps/advanced-concepts/execution-model/threading)を参照してください。
+- `RunOptions::on_input_drop` は、入力キューが満杯のときに `try_push` が破棄した各入力を通知するようになりました。拒否した入力には `overflow_drop_incoming`、置き換えた古い入力には `overflow_keep_latest` を使います。レガシーな `GraphRun::push` が拒否したサンプルも `graph_push_rejected` として通知します。`MeasureCounters::inputs_dropped` は変わらず、同じオーバーフローによる破棄を数えます。
+- 各通知には、破棄した入力自身の種類、`frame_id`、`stream_id`、`port_name` が含まれます。ストリームまたはポートがない場合は、入力をプッシュした先の入力名を通知します（`GraphRun::push` では `graph_input.n<node>`）。テンソルリストにはフレーム ID がないため、`-1` を通知します。破棄した各入力を特定するには、異なる `frame_id` を持つサンプルをプッシュします。入力形式の変更中に破棄した入力の通知（`pending_regime_cancelled`、`pending_regime_overwrite`）で、すべての入力を `TensorSet` と表示することはなくなりました。
+- コールバックは `Run` のロックを保持せずに実行されます。`try_push` では、呼び出し全体が入力を受け入れた後に、プッシュしたスレッドで実行されます。コールバックの例外はログに記録され、Run を停止しなくなりました。PyNeat では `sys.unraisablehook` に渡されます。[スレッドモデル](/develop-apps/advanced-concepts/threading)を参照してください。
 - PyNeat の `Run.close_input()` と `ModelRunner.close_input()` は実行中に GIL を解放します。
-- `MeasureReport.input.dropped_frames` の意味は変わりません。1 つのパイプラインとして実行される Run で入力形式の変更を待った入力の数であり、グラフとして実行される Run では 0 です。損失のカウンターではありません。
+- `MeasureReport.input.dropped_frames` の意味は変わりません。1 つのパイプラインとして実行される Run で入力形式の変更のために保留された入力の数であり、グラフとして実行される Run では 0 です。保留された入力は、後で置き換えられるか取り消されるか（どちらも `on_input_drop` が通知します）、Run を閉じるときに解放されます。
 
 ### 非推奨 {#v070-deprecations}
 

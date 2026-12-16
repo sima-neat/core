@@ -658,7 +658,7 @@ runner.close()
 
 `push`는 입력 큐에 공간이 생길 때까지 기다립니다. 기다리지 않고 제출하려면 C++에서는 `Sample` 또는 `TensorList`를 받는 `runner.try_push`, Python에서는 `runner.try_push_samples` / `runner.try_push_tensors`를 사용합니다. 러너를 빌드하기 전에 `RunOptions.queue_depth`와 `overflow_policy`를 설정합니다. 제한된 큐가 가득 차면 `KeepLatest`는 가장 오래된 대기 샘플을 교체하고 `true`를 반환하며, `Block`과 `DropIncoming`은 `false`를 반환합니다. 입력이 닫혔을 때도 `false`를 반환합니다. 한 프레임에 대응하는 텐서들은 하나의 TensorSet 샘플에 함께 넣습니다. 교체는 실행 중인 추론을 취소하지 않으며 전달 메서드는 페이로드를 복사하지 않습니다.
 
-`try_push`가 폐기한 각 입력을 확인하려면 러너를 빌드하기 전에 `RunOptions.on_input_drop`을 설정합니다. 폐기된 `TensorList`는 `frame_id`로 -1을 보고합니다. 입력을 식별하려면 서로 다른 `frame_id` 값을 가진 샘플을 푸시하십시오. 러너를 삭제하기 전에 `close()`를 호출하십시오. 콜백이 실행되는 위치와 콜백에서 할 수 있는 작업은 [스레드 모델](/develop-apps/advanced-concepts/execution-model/threading)을 참조하십시오.
+`try_push`가 폐기한 각 입력을 확인하려면 러너를 빌드하기 전에 `RunOptions.on_input_drop`을 설정합니다. 폐기된 `TensorList`는 `frame_id`로 -1을 보고합니다. 입력을 식별하려면 서로 다른 `frame_id` 값을 가진 샘플을 푸시하십시오. 콜백이 실행되는 위치와 콜백에서 할 수 있는 작업은 [스레드 모델](/develop-apps/advanced-concepts/threading)을 참조하십시오.
 
 ### 특정 경로에 대한 러너 구축
 

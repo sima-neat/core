@@ -34,11 +34,11 @@ SiMa.ai Neat Library 的版本資訊。
 
 ### 輸入丟棄回報 {#v070-input-drops}
 
-- `RunOptions::on_input_drop` 現在會回報輸入佇列已滿時 `try_push` 丟棄的每個輸入：被拒絕的輸入為 `overflow_drop_incoming`，被取代的較舊輸入為 `overflow_keep_latest`。被拒絕的舊版 `GraphRun::push` 也會回報為 `graph_push_rejected`。`MeasureCounters::inputs_dropped` 不變，計算相同的溢位丟棄。
-- 每筆回報都帶有被丟棄輸入本身的種類、`frame_id`、`stream_id` 和 `port_name`。對於 `try_push` 丟棄的輸入，若缺少串流或連接埠，會回報該輸入所推送到的輸入名稱。張量清單沒有影格 ID，因此回報 `-1`；若要識別每個被丟棄的輸入，請推送具有不同 `frame_id` 值的樣本。輸入格式變更期間丟棄的輸入，其回報不再將每個輸入標示為 `TensorSet`。
-- 回呼執行時不持有任何 `Run` 鎖。對於 `try_push`，它會在整個呼叫接受輸入後，於推送的執行緒上執行。回呼擲出的例外會記錄到日誌，不再停止 Run；在 PyNeat 中會交給 `sys.unraisablehook`。請參閱[執行緒模型](/develop-apps/advanced-concepts/execution-model/threading)。
+- `RunOptions::on_input_drop` 現在會回報輸入佇列已滿時 `try_push` 丟棄的每個輸入：被拒絕的輸入為 `overflow_drop_incoming`，被取代的較舊輸入為 `overflow_keep_latest`。舊版 `GraphRun::push` 拒絕的樣本也會回報為 `graph_push_rejected`。`MeasureCounters::inputs_dropped` 不變，計算相同的溢位丟棄。
+- 每筆回報都帶有被丟棄輸入本身的種類、`frame_id`、`stream_id` 和 `port_name`。若缺少串流或連接埠，會回報該輸入所推送到的輸入名稱（`GraphRun::push` 為 `graph_input.n<node>`）。張量清單沒有影格 ID，因此回報 `-1`；若要識別每個被丟棄的輸入，請推送具有不同 `frame_id` 值的樣本。輸入格式變更期間丟棄的輸入，其回報（`pending_regime_cancelled`、`pending_regime_overwrite`）不再將每個輸入標示為 `TensorSet`。
+- 回呼執行時不持有任何 `Run` 鎖。對於 `try_push`，它會在整個呼叫接受輸入後，於推送的執行緒上執行。回呼擲出的例外會記錄到日誌，不再停止 Run；在 PyNeat 中會交給 `sys.unraisablehook`。請參閱[執行緒模型](/develop-apps/advanced-concepts/threading)。
 - 在 PyNeat 中，`Run.close_input()` 和 `ModelRunner.close_input()` 執行時會釋放 GIL。
-- `MeasureReport.input.dropped_frames` 的意義不變：在以單一管線執行的 Run 中等待輸入格式變更的輸入數，以圖形執行的 Run 為 0。它不是遺失計數器。
+- `MeasureReport.input.dropped_frames` 的意義不變：在以單一管線執行的 Run 中因輸入格式變更而保留的輸入數，以圖形執行的 Run 為 0。每個保留的輸入之後會被取代或取消（兩者都由 `on_input_drop` 回報），或在 Run 關閉時釋放。
 
 ### 棄用項目 {#v070-deprecations}
 

@@ -110,7 +110,7 @@ tensor_rank=3
 - `queue_depth`：ランタイムキューの深さ。
 - `overflow_policy`：キューのオーバーフロー動作（`Block`、`KeepLatest`、`DropIncoming`）。
 - `output_memory`：出力の所有権ポリシー（`Auto`、`ZeroCopy`、`Owned`）。
-- `on_input_drop`：入力キューが満杯のときに `try_push` が破棄した入力、または入力形式の変更中に破棄した入力に対するコールバック。実行されるスレッドについては[スレッドモデル](/develop-apps/advanced-concepts/execution-model/threading)を参照してください。
+- `on_input_drop`：入力キューが満杯のときに `try_push` が破棄した入力、または入力形式の変更中に破棄した入力に対するコールバック。実行されるスレッドについては[スレッドモデル](/develop-apps/advanced-concepts/threading)を参照してください。
 
 キューの深さ、オーバーフロー、および負荷下での測定については、[スループットとキューの深さを調整する](/tutorials/tune-throughput-and-queues)を参照してください。
 
