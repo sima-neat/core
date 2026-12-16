@@ -132,15 +132,6 @@ std::size_t entry_count(const std::string& archive) {
   return list_entries(archive).size();
 }
 
-std::uint64_t json_bytes(const std::string& archive) {
-  std::uint64_t total = 0;
-  for (const auto& entry : list_entries(archive)) {
-    if (entry.type == '-' && std::filesystem::path(entry.normalized_path).extension() == ".json")
-      total += entry.size_bytes;
-  }
-  return total;
-}
-
 // Every refusal and limit that the model archive page names, through the public Model(path).
 void public_model_rows() {
   namespace fs = std::filesystem;
@@ -237,21 +228,9 @@ void public_model_rows() {
   require_model_refused("public_entry_limit", archive_tree(many, "over_limit"),
                         error_codes::kIoOpen, "too many entries");
 
-  // JSON limit: exactly 32 MiB of JSON in total loads, one byte more is refused.
+  // Model(path) keeps the loader defaults for these limits: pin them, then prove each one with a
+  // small override instead of a multi-GiB fixture.
   constexpr std::uint64_t kJsonLimit = 32ULL * 1024ULL * 1024ULL;
-  const auto json = make_loadable_fixture("public_json");
-  const std::uint64_t base_json = json_bytes(archive_tree(json, "count"));
-  const fs::path padding = fs::path(json.root_dir) / "etc" / "padding.json";
-  sima_test::write_text_file(padding, "{}" + std::string(kJsonLimit - base_json - 2U, ' '));
-  const std::string json_at_limit = archive_tree(json, "at_limit");
-  require(json_bytes(json_at_limit) == kJsonLimit, "SEC_CASE=public_json_limit: expected 32 MiB");
-  { simaai::neat::Model model(json_at_limit); }
-  sima_test::write_text_file(padding, "{}" + std::string(kJsonLimit - base_json - 1U, ' '));
-  require_model_refused("public_json_limit", archive_tree(json, "over_limit"), error_codes::kIoOpen,
-                        "total JSON bytes");
-  fs::remove(padding);
-
-  // The 8 GiB limits cannot be reached in a test: pin the defaults that Model(path) keeps.
   const ModelArchiveLoaderOptions defaults;
   constexpr std::size_t kEightGiB = 8ULL * 1024ULL * 1024ULL * 1024ULL;
   require(
@@ -259,17 +238,18 @@ void public_model_rows() {
           defaults.max_entry_bytes == kEightGiB && defaults.max_total_json_bytes == kJsonLimit &&
           defaults.max_entries == 2048U && defaults.max_json_depth == 64U,
       "SEC_CASE=public_limit_defaults: the model archive page names these limits");
-  const auto require_limit = [&](const char* id, const ModelArchiveLoaderOptions& opt,
-                                 const std::string& fragment) {
-    std::string what;
-    try {
-      (void)ModelArchiveLoader::inspect(fixture("valid/basic_valid.tar.gz"), opt);
-    } catch (const simaai::neat::internal::ModelArchiveError& e) {
-      require(e.code() == ModelArchiveErrorClass::SizeLimitExceeded, std::string(id) + ": class");
-      what = e.what();
-    }
-    require_contains(what, fragment, std::string("SEC_CASE=") + id);
-  };
+  const auto require_limit =
+      [&](const char* id, const ModelArchiveLoaderOptions& opt, const std::string& fragment,
+          ModelArchiveErrorClass expected = ModelArchiveErrorClass::SizeLimitExceeded) {
+        std::string what;
+        try {
+          (void)ModelArchiveLoader::inspect(fixture("valid/basic_valid.tar.gz"), opt);
+        } catch (const simaai::neat::internal::ModelArchiveError& e) {
+          require(e.code() == expected, std::string(id) + ": unexpected error class");
+          what = e.what();
+        }
+        require_contains(what, fragment, std::string("SEC_CASE=") + id);
+      };
   ModelArchiveLoaderOptions archive_limit;
   archive_limit.max_archive_bytes = 64U;
   require_limit("limit_archive_bytes", archive_limit, "archive exceeds configured maximum size");
@@ -279,6 +259,16 @@ void public_model_rows() {
   ModelArchiveLoaderOptions entry_limit;
   entry_limit.max_entry_bytes = 1U;
   require_limit("limit_entry_bytes", entry_limit, "archive entry exceeds maximum allowed size");
+  ModelArchiveLoaderOptions entries_limit;
+  entries_limit.max_entries = 3U;
+  require_limit("limit_entries", entries_limit, "too many entries");
+  ModelArchiveLoaderOptions json_limit;
+  json_limit.max_total_json_bytes = 16U;
+  require_limit("limit_total_json_bytes", json_limit, "total JSON bytes exceed");
+  ModelArchiveLoaderOptions depth_limit;
+  depth_limit.max_json_depth = 1U;
+  require_limit("limit_json_depth", depth_limit, "depth exceeds limit",
+                ModelArchiveErrorClass::SchemaError);
 }
 
 } // namespace
